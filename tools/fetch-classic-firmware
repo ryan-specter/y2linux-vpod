@@ -4,11 +4,11 @@
 The build needs firmware/.cache/classic/qemu/Firmware-38.9.0.5 (95,735,808 B),
 the firmware partition the guest's boot loader reads. It is not tracked, and a
 fresh clone cannot make it from the tracked guest set. This tool takes it from
-a release asset (--url), from a local file or IPSW (--from), or only checks the
-cache copy (no arguments), and refuses anything that does not match the pinned
-SHA-256.
+a local file or IPSW (--from), or downloads Apple's own 2.0.5 IPSW when the
+cache has none (no arguments; --url names another address), and refuses anything
+that does not match the pinned SHA-256.
 
-    tools/fetch-classic-firmware                    verify the cache
+    tools/fetch-classic-firmware                    verify the cache, or fill it
     tools/fetch-classic-firmware --url URL          download, verify, install
     tools/fetch-classic-firmware --from FILE        copy or extract, verify
     tools/fetch-classic-firmware --force            replace a cached file
@@ -29,6 +29,9 @@ from pathlib import Path
 PINNED_SHA256 = "9450c5b51f8785d41c1eef041eac3c7a521d0b325d730f591759b49d041086aa"
 PINNED_SIZE = 95_735_808
 MEMBER = "Firmware-38.9.0.5"
+# Apple's iPod Classic 2.0.5 update (63,515,008 B); it holds MEMBER.
+APPLE_IPSW = ("https://secure-appldnld.apple.com/iPod/SBML/osx/bundles/"
+              "041-8552.20121203.Bile3/iPod_38.2.0.5.ipsw")
 ROOT = Path(__file__).resolve().parent.parent
 CACHE = ROOT / "firmware/.cache/classic/qemu" / MEMBER
 
@@ -89,23 +92,21 @@ def main():
     a = ap.parse_args()
     if a.url and a.src:
         raise SystemExit("pass one of --url or --from, not both")
-    if a.url:
-        tmp = Path(tempfile.mkdtemp(prefix="classic-fw-")) / MEMBER
-        print(f"get\t{a.url}")
-        with urllib.request.urlopen(a.url) as r, open(tmp, "wb") as out:
-            shutil.copyfileobj(r, out)
-        install(tmp, a.force)
+    if a.url or not (a.src or CACHE.is_file()):
+        url = a.url or APPLE_IPSW
+        with tempfile.TemporaryDirectory(prefix="classic-fw-") as tmp:
+            tmp = Path(tmp) / "download"
+            print(f"get\t{url}")
+            with urllib.request.urlopen(url) as r, open(tmp, "wb") as out:
+                shutil.copyfileobj(r, out)
+            install(from_ipsw(tmp), a.force)
     elif a.src:
         p = Path(a.src)
         if not p.is_file():
             raise SystemExit(f"{p}: no such file")
         install(from_ipsw(p), a.force)
-    elif CACHE.is_file():
-        check(CACHE, str(CACHE))
     else:
-        raise SystemExit(
-            f"missing {CACHE}; run with --url (release asset) or --from "
-            f"(local {MEMBER} or 2.0.5 IPSW), see docs/CLASSIC-REPRISE.md")
+        check(CACHE, str(CACHE))
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@
 #                negative flags
 #   ssh_no       SSH off over both Wi-Fi and USB
 #   ssh_usb_no   SSH on Wi-Fi, off over USB
+#   ssh_wifi_no  SSH on USB, off over Wi-Fi
 #   wifi_ssh_guest
 #                keep Wi-Fi SSH on while a vPod guest owns the USB port;
 #                ssh_no still wins, and an image built with --ssh-on
@@ -20,8 +21,10 @@
 #                Keep screen on (USB) writes the same file
 #   (none)       SSH on Wi-Fi and USB
 #
-# ssh_on wins over both negatives. ssh_no wins over ssh_usb_no and over
-# wifi_ssh_guest. Files in
+# ssh_on wins over the negatives. ssh_no wins over ssh_usb_no, ssh_wifi_no
+# and wifi_ssh_guest. The Iridium Settings page and the Quick Menu change these
+# files only through "switches" and "set" below, so the two menus always show
+# the same state. Files in
 # /data/podium/flags/manual work as well
 # for a shell without a card. The iPod disk's files are imported when USB disk
 # mode releases the disk (podium-usb disk off), because the player kernel has
@@ -42,9 +45,12 @@
 # Wi-Fi SSH in guest writes it. It only lifts the guest suppression; ssh_no
 # always wins, so turning SSH off cannot leave a listener reachable.
 #
-# Usage: podium-flags apply|watch|status|allow usb|allow wifi|import-disk [DEV]
+# Usage: podium-flags apply|watch|status|switches|allow usb|allow wifi
+#        podium-flags set wifi|usb|wifi-guest on|off
+#        podium-flags import-disk [DEV]
 # Exit: apply/status/allow 0 on success, 1 when the queried interface is off;
-# import-disk 1 when the disk cannot be read.
+# set 1 on a player built without remote access; import-disk 1 when the disk
+# cannot be read.
 set -u
 
 CARD=${PODIUM_CARD:-/media/sd}
@@ -290,6 +296,7 @@ apply()
 {
     no=0
     usb_no=0
+    wifi_off=0
     force=0
     guest=0
     present ssh_on && force=1
@@ -301,6 +308,7 @@ apply()
         sealed && no=1
         present ssh_no && no=1
         present ssh_usb_no && usb_no=1
+        present ssh_wifi_no && wifi_off=1
     fi
     guest_running && guest=1
     # A guest owns the USB port, so its session cannot have USB SSH: never
@@ -314,6 +322,7 @@ apply()
     # the Wi-Fi listener down. ssh_no always wins, so SSH off means off even
     # during a guest; ssh_on is the recovery override.
     wifi_no=$no
+    [ "$wifi_off" = 1 ] && wifi_no=1
     [ "$guest" = 1 ] && [ "$force" = 0 ] && ! present wifi_ssh_guest && wifi_no=1
 
     wifi_on=0
@@ -335,7 +344,7 @@ apply()
 
     old=$(cat "$MODE_FILE" 2>/dev/null || echo unknown)
     if [ "$old" != "$mode" ]; then
-        log "mode $old -> $mode (ssh_no=$no ssh_usb_no=$usb_no guest=$guest wifi_ssh_guest=$(present wifi_ssh_guest && echo yes || echo no))"
+        log "mode $old -> $mode (ssh_no=$no ssh_usb_no=$usb_no ssh_wifi_no=$wifi_off guest=$guest wifi_ssh_guest=$(present wifi_ssh_guest && echo yes || echo no))"
         printf '%s\n' "$mode" > "$MODE_FILE" 2>/dev/null || :
     fi
 }
@@ -347,6 +356,7 @@ status()
     printf 'ssh_on=%s\n' "$(present ssh_on && echo yes || echo no)"
     printf 'ssh_no=%s\n' "$(present ssh_no && echo yes || echo no)"
     printf 'ssh_usb_no=%s\n' "$(present ssh_usb_no && echo yes || echo no)"
+    printf 'ssh_wifi_no=%s\n' "$(present ssh_wifi_no && echo yes || echo no)"
     printf 'guest=%s\n' "$(guest_running && echo running || echo stopped)"
     printf 'wifi_ssh_guest=%s\n' "$(present wifi_ssh_guest && echo yes || echo no)"
     printf 'keep_awake_usb=%s\n' "$(present keep_awake_usb && echo yes || echo no)"
@@ -378,15 +388,64 @@ import_disk()
         return 1
     fi
     mkdir -p "$DISK" 2>/dev/null || return 1
-    rm -f "$DISK/ssh_on" "$DISK/ssh_no" "$DISK/ssh_usb_no" "$DISK/wifi_ssh_guest" \
-          "$DISK/keep_awake_usb"
+    rm -f "$DISK/ssh_on" "$DISK/ssh_no" "$DISK/ssh_usb_no" "$DISK/ssh_wifi_no" \
+          "$DISK/wifi_ssh_guest" "$DISK/keep_awake_usb"
     for f in $out; do
         case "$f" in
-        ssh_on|ssh_no|ssh_usb_no|wifi_ssh_guest|keep_awake_usb) : > "$DISK/$f" ;;
+        ssh_on|ssh_no|ssh_usb_no|ssh_wifi_no|wifi_ssh_guest|keep_awake_usb) : > "$DISK/$f" ;;
         esac
     done
     log "disk: imported ${out:-no flags} from $dev"
     apply
+}
+
+# The owner's setting for one interface (wifi or usb), as the menus show it:
+# on unless ssh_no or that interface's own off flag is present, or the
+# ssh_on recovery file forces it on. A running guest does not change the
+# setting, only what apply() starts (the guest owns the USB port).
+setting_on()
+{
+    sealed && return 1
+    present ssh_on && return 0
+    present ssh_no && return 1
+    present "ssh_$1_no" && return 1
+    return 0
+}
+
+# Change one menu switch and leave the others as they were. For wifi and usb
+# every copy of ssh_on, ssh_no, ssh_wifi_no and ssh_usb_no on the card, in the
+# iPod-disk import and in the manual folder is removed, then the smallest
+# equivalent flag is written to the manual folder (ssh_no for both off), so the
+# menu wins over a file set earlier; a flag still on the iPod disk returns at
+# its next import. wifi-guest is the keep-Wi-Fi-SSH-while-a-firmware-runs
+# switch. The watcher applies the change within two seconds.
+set_switch()
+{
+    if sealed; then
+        echo "podium-flags: this player was built without remote access" >&2
+        return 1
+    fi
+    mkdir -p "$MANUAL" || return 1
+    if [ "$1" = wifi-guest ]; then
+        rm -f "$CARD/wifi_ssh_guest" "$DISK/wifi_ssh_guest" "$MANUAL/wifi_ssh_guest"
+        [ "$2" = on ] && : > "$MANUAL/wifi_ssh_guest"
+        log "menu: Wi-Fi SSH while a firmware runs $2"
+        return 0
+    fi
+    wifi=$(setting_on wifi && echo on || echo off)
+    usb=$(setting_on usb && echo on || echo off)
+    if [ "$1" = wifi ]; then wifi=$2; else usb=$2; fi
+    for f in ssh_on ssh_no ssh_wifi_no ssh_usb_no; do
+        rm -f "$CARD/$f" "$DISK/$f" "$MANUAL/$f"
+    done
+    if [ "$wifi" = off ] && [ "$usb" = off ]; then
+        : > "$MANUAL/ssh_no"
+    elif [ "$wifi" = off ]; then
+        : > "$MANUAL/ssh_wifi_no"
+    elif [ "$usb" = off ]; then
+        : > "$MANUAL/ssh_usb_no"
+    fi
+    log "menu: Wi-Fi SSH $wifi, USB SSH $usb"
 }
 
 watch()
@@ -439,6 +498,23 @@ watch)
 status)
     status
     ;;
+switches)
+    # One line per menu switch, for the Settings page and the Quick Menu.
+    printf 'wifi=%s\n' "$(setting_on wifi && echo on || echo off)"
+    printf 'usb=%s\n' "$(setting_on usb && echo on || echo off)"
+    printf 'wifi_guest=%s\n' "$(present wifi_ssh_guest && ! sealed && echo on || echo off)"
+    ;;
+set)
+    case "${2:-}:${3:-}" in
+    wifi:on|wifi:off|usb:on|usb:off|wifi-guest:on|wifi-guest:off)
+        set_switch "$2" "$3" || exit 1
+        ;;
+    *)
+        echo "usage: podium-flags set wifi|usb|wifi-guest on|off" >&2
+        exit 2
+        ;;
+    esac
+    ;;
 allow)
     case "${2:-}" in
     usb)
@@ -456,6 +532,7 @@ allow)
         sealed && exit 1
         present ssh_on && exit 0
         present ssh_no && exit 1
+        present ssh_wifi_no && exit 1
         guest_running && ! present wifi_ssh_guest && exit 1
         exit 0
         ;;
@@ -470,7 +547,7 @@ import-disk)
     import_disk "$@"
     ;;
 *)
-    sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR > 1 && /^set -u$/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"
     exit 2
     ;;
 esac

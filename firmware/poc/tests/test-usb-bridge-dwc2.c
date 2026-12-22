@@ -319,30 +319,32 @@ int main(void)
     }
     printf("bulk IN: completed at the arm, line followed the ack\n");
 
-    /* A read larger than one full-speed transfer: the guest splits 4096 bytes
-     * into 960-byte transfers (15 packets of its 64-byte endpoint). The bridge
-     * must send them at the computer's 512-byte packet size and never end the
-     * computer's data stage short in the middle (macOS reset the bus there). */
+    /* A read larger than one full-speed transfer: the guest splits 12288 bytes
+     * into 960-byte transfers (like a Mac's 3 x 4 KiB FAT READ(10)). The bridge
+     * must hold the partial transfers and send the whole stage as one UDC
+     * request, then the status block as its own short transfer. Sending one
+     * request per 512 bytes cost 5.7 ms per command on the host. */
     {
-        static uint8_t data[4096];
+        static uint8_t data[12288];
         static const uint8_t csw[13] = { 'U', 'S', 'B', 'S', 2, 0, 0, 0, 0, 0, 0, 0, 0 };
         int base = ep_write_n;
         uint32_t s0 = ep_write_stream_len;
 
         for (i = 0; i < (int)sizeof data; i++) data[i] = (uint8_t)(i * 7 + 3);
         cbw_in_seq++;
-        cbw_in_len = 4096;
-        for (uint32_t off = 0, n; off < 4096; off += n) {
-            n = 4096 - off < 960 ? 4096 - off : 960;
+        cbw_in_len = sizeof data;
+        for (uint32_t off = 0, n; off < sizeof data; off += n) {
+            n = sizeof data - off < 960 ? (uint32_t)(sizeof data - off) : 960;
             send_in(1, 0x4000, data + off, n);
             assert((rd(DIEPINT(1)) & XFERCOMP) && !(rd(DIEPCTL(1)) & EPENA));
             wr(DIEPINT(1), 0xffu);
+            /* Partial transfers are held: no UDC request before the stage ends. */
+            if (off + n < sizeof data) assert(ep_write_n == base);
             ops->ep_done(1, 1, NULL, n);   /* the computer read what was flushed */
         }
-        assert(ep_write_stream_len - s0 == 4096);
-        assert(!memcmp(ep_write_stream + s0, data, 4096));
-        for (int k = base; k < ep_write_n; k++)
-            assert(ep_write_lens[k] % 512u == 0);
+        assert(ep_write_n == base + 1 && ep_write_lens[base] == sizeof data);
+        assert(ep_write_stream_len - s0 == sizeof data);
+        assert(!memcmp(ep_write_stream + s0, data, sizeof data));
         /* the status block follows as its own short transfer */
         send_in(1, 0x4000, csw, sizeof csw);
         assert(ep_write_len == 13 && ep_write_lens[ep_write_n - 1] == 13);
@@ -350,7 +352,7 @@ int main(void)
         wr(DIEPINT(1), 0xffu);
         ops->ep_done(1, 1, NULL, 13);
     }
-    printf("bulk IN: 4096 bytes in 960-byte guest transfers, no short packet early\n");
+    printf("bulk IN: 12288 bytes in 960-byte guest transfers sent as one segment\n");
 
     /* An answer shorter than the computer's allocation (INQUIRY page: 252 of
      * 255): the guest's short transfer ends the data stage; the 13-byte

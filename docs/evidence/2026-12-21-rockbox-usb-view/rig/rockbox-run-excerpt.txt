@@ -1,0 +1,12 @@
+disk extent: sectors 0..7 from /home/ryan.guest/usbrig/rb-view/view/rockbox-view.img+0 (read-write, in RAM)
+disk extent: sectors 8..1081343 from /home/ryan.guest/usbrig/rb-view/drive.img+8 (read-write)
+rockbox root: .rockbox-ipod6g is this build's .rockbox (cluster 3; stock at 4900)
+pmu edge in: 4b=03 12=e5 03=00
+usb bridge: guest: USBCMD.RUN 1 (986 ms after the cable)
+usb bridge: computer ejected the disk (START STOP UNIT)
+pmu edge out: 4b=00 12=e1 03=20
+usb bridge: guest: USBCMD.RUN 0
+pmu edge in: 4b=03 12=e5 03=10
+usb bridge: guest: USBCMD.RUN 1 (25 ms after the cable)
+usb bridge: computer ejected the disk (START STOP UNIT)
+runner exit 0

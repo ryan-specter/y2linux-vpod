@@ -1,0 +1,35 @@
+audio lines from /data/podium/logs/emulator.log (line numbers are the log's).
+
+3570: audio: guest volume 65535 cB -> runtime gain
+3572: audio: sink pid 7859 on default at 48000 Hz
+3573: audio: guest volume 65535 cB -> runtime gain
+3577: audio: sink pid 7961 on default at 44100 Hz
+3578: audio: guest volume 65535 cB -> runtime gain
+3628: audio: sink pid 11662 on default at 48000 Hz
+3629: audio: guest volume 65535 cB -> runtime gain
+3634: audio: sink pid 11755 on default at 44100 Hz
+3635: audio: guest volume 65535 cB -> runtime gain
+3679: audio: sink pid 14616 on default at 48000 Hz
+3680: audio: guest volume 65535 cB -> runtime gain
+3682: audio: sink pid 14678 on default at 44100 Hz
+3683: audio: guest volume 65535 cB -> runtime gain
+3705: audio: sink pid 16480 on default at 48000 Hz
+3706: audio: guest volume 65535 cB -> runtime gain
+3709: audio: sink pid 16528 on default at 44100 Hz
+3710: audio: guest volume 65535 cB -> runtime gain
+3725: audio: sink pid 17345 on default at 48000 Hz
+3726: audio: guest volume 65535 cB -> runtime gain
+3747: audio: sink pid 19276 on default at 44100 Hz
+3748: audio: guest volume 65535 cB -> runtime gain
+3784: audio: sink pid 22197 on default at 48000 Hz
+3785: audio: guest volume 65535 cB -> runtime gain
+3787: audio: guest volume 2408 cB -> runtime gain
+3788: audio: guest volume 1806 cB -> runtime gain
+3790: audio: guest volume 1704 cB -> runtime gain
+3791: audio: guest volume 1806 cB -> runtime gain
+3796: audio: guest volume 2408 cB -> runtime gain
+3797: audio: guest volume 65535 cB -> runtime gain
+3799: audio: guest volume 2658 cB -> runtime gain
+3800: audio: guest volume 65535 cB -> runtime gain
+3802: audio: sink pid 23446 on default at 44100 Hz
+3803: audio: guest volume 65535 cB -> runtime gain

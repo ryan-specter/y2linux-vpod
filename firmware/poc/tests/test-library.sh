@@ -60,4 +60,29 @@ link=$(find "$tmp/views/Genres" -type l -name '* one.WAV' 2>/dev/null | head -n 
     "$tmp/disk/iPod_Control/Music" > "$tmp/out2.txt" || fail "second run failed"
 grep -q "unchanged" "$tmp/out2.txt" || fail "the second run rebuilt an unchanged library"
 
+# With the iPod's GUID the database is signed for it: no computer accepts
+# another. The signature is what the separate signer makes of the same file.
+db="$tmp/disk/iPod_Control/iTunes/iTunesDB"
+guid=000A270000C0FFEE
+run() { "$tmp/podium-library" --guid $guid "$tmp/disk" "$tmp/manifest" "$tmp/music" "$tmp/disk/iPod_Control/Music"; }
+first=$(find "$tmp/music" -type f | head -n 1)
+cp "$first" "$tmp/music/signed ${first##*/}"
+run > "$tmp/out3.txt" || fail "the signed run failed"
+grep -q "5 tracks" "$tmp/out3.txt" || fail "the signed library does not list five tracks: $(cat "$tmp/out3.txt")"
+cp "$db" "$tmp/signed.db"
+python3 "$here/../sign-db.py" "$tmp/signed.db" --guid=$guid > /dev/null || fail "the separate signer failed"
+cmp -s "$db" "$tmp/signed.db" || fail "the database is not signed for the iPod"
+[ "$(od -An -tu1 -j16 -N1 "$db" | tr -d ' ')" = 48 ] || fail "the database is not version 0x30"
+
+# It is still ours, so the next new song joins it. Finder's own database, with
+# its longer header, is left as it is.
+cp "$first" "$tmp/music/next ${first##*/}"
+run > "$tmp/out4.txt" || fail "the run after a signed one failed"
+grep -q "6 tracks" "$tmp/out4.txt" || fail "a new song did not join the signed database: $(cat "$tmp/out4.txt")"
+printf '\364' | dd of="$db" bs=1 seek=4 conv=notrunc 2>/dev/null
+cp "$db" "$tmp/finder.db"
+cp "$first" "$tmp/music/late ${first##*/}"
+run > "$tmp/out5.txt" || fail "the run over a computer's database failed"
+cmp -s "$db" "$tmp/finder.db" || fail "a computer's database was overwritten"
+
 echo "test-library: ok"

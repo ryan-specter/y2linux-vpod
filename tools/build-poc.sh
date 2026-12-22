@@ -96,7 +96,7 @@ mkdir -p "$root/firmware/.cache/poc"
         dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c dev_usb.c \
         disk_extent.c dock.c dram_backing.c frameout.c hle.c hostprof.c \
         image_patch.c interp.c jit.c machine.c main.c media.c privtrap.c \
-        pv.c rb_root.c s5l8702.c uartc.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c vcpu.c vdisk.c video.c \
+        pv.c rb_root.c s5l8702.c uartc.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c usb_role.c vcpu.c vdisk.c video.c \
         "$root"/firmware/runner/faad/*.o \
         -lpthread -lm -Wl,-Ttext-segment=0x30000000 -Wl,-z,noseparate-code \
         -o "$root/firmware/.cache/poc/runner-y2") || die "the runner failed to build"
@@ -119,7 +119,15 @@ build "$root/firmware/poc/iridium-splash.c" "$root/firmware/poc/iridium-splash" 
 build "$root/firmware/poc/iridium-testkeys.c" "$root/firmware/poc/iridium-testkeys"
 build "$root/firmware/poc/iridium-ipsw.c" "$root/firmware/poc/iridium-ipsw"
 build "$root/firmware/poc/iridium-fatmove.c" "$root/firmware/poc/iridium-fatmove"
+build "$root/firmware/poc/iridium-fatlabel.c" "$root/firmware/poc/iridium-fatlabel"
+build "$root/firmware/poc/reprise-assemble.c" "$root/firmware/poc/reprise-assemble"
 build "$root/firmware/poc/iridium-panel.c" "$root/firmware/poc/iridium-panel" -lm
+build "$root/firmware/poc/iridium-screenshot.c" "$root/firmware/poc/iridium-screenshot"
+build "$root/firmware/poc/iridium-ctld.c" "$root/firmware/poc/iridium-ctld"
+# The VNC bridge the Iridium menus switch on for remote viewing.
+build "$root/firmware/poc/iridium-vncd.c" "$root/firmware/poc/iridium-vncd"
+build "$root/firmware/poc/iridium-y2-settings.c" \
+    "$root/firmware/poc/desktop-overlay/usr/bin/iridium-y2-settings"
 
 # YouTube Music: the 480x360 screen and the helper that performs OAuth,
 # search, playlists and downloads. install-vpod.py ships both, so they are

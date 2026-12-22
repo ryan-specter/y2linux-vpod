@@ -290,6 +290,24 @@ static void vol_write_pct(int pct, int muted)
     }
 }
 
+/* Read a persistent flag the same way podium-emulator and podium-conduit
+ * do: a missing file uses the default; 0/no/false/off is off and anything
+ * else is on. */
+static int flag_file_on(const char *path, int on_by_default)
+{
+    char buf[16] = "";
+    if (read_first_line(path, buf, sizeof(buf)) != 0)
+        return on_by_default;
+    const char *p = buf;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    int c0 = tolower((unsigned char)p[0]);
+    int c1 = tolower((unsigned char)p[1]);
+    if (c0 == '0' || c0 == 'n' || c0 == 'f' || (c0 == 'o' && c1 == 'f'))
+        return 0;
+    return 1;
+}
+
 static void handle_status(int cfd)
 {
     int vol = vol_read_pct();
@@ -329,6 +347,13 @@ static void handle_status(int cfd)
     read_first_line(upscale_path, upscale, sizeof(upscale));
     int upscale_on = !(upscale[0] == '0' ||
                        (upscale[0] == 'o' && upscale[1] == 'f'));
+    /* Extra Classic RAM defaults on; the GPU presenter defaults off because
+     * the CPU scaler was faster on the Y2 (2026-12-20 live measurement). */
+    char flag_path[512];
+    snprintf(flag_path, sizeof(flag_path), "%s/gpu-presenter", g_state);
+    int gpu_on = flag_file_on(flag_path, 0);
+    snprintf(flag_path, sizeof(flag_path), "%s/extra-ram", g_state);
+    int ram_on = flag_file_on(flag_path, 1);
     // The port's mode is asked of the tool that owns the port, so the panel
     // cannot report a mode the computer cannot see. It used to be derived here
     // from a disk marker and defaulted to "mtp", which went on claiming MTP
@@ -346,10 +371,10 @@ static void handle_status(int cfd)
     dprintf_err(cfd,
                 "volume\t%d\nmuted\t%d\nbrightness\t%d\nbrightness_max\t%d\n"
                 "audio\t%s\nbt\t%s\nwifi\t%s\nusb_rb\t%s\nusb_mode\t%s\nvnc_mode\t%s\n"
-                "upscale\t%d\n",
+                "upscale\t%d\ngpu\t%d\nram\t%d\n",
                 vol, muted, bcur, bmax, route, bt_state, wifi_state,
                 rb_fork[0] ? rb_fork : "default", usb_mode,
-                vnc_mode[0] ? vnc_mode : "mirror", upscale_on);
+                vnc_mode[0] ? vnc_mode : "mirror", upscale_on, gpu_on, ram_on);
 }
 
 static void handle_volume(int cfd, int ntok, char **tok)
@@ -474,15 +499,17 @@ static void dispatch_request(int cfd, char *line)
             dprintf_err(cfd, "error\tfailed to write vnc-mode\n");
         else
             dprintf_err(cfd, "ok\t%s\n", tok[1]);
-    } else if (!strcmp(v, "upscale")) {
+    } else if (!strcmp(v, "upscale") || !strcmp(v, "gpu") || !strcmp(v, "ram")) {
         if (ntok < 2 || (strcmp(tok[1], "on") && strcmp(tok[1], "off"))) {
-            dprintf_err(cfd, "error\tusage: upscale on|off\n");
+            dprintf_err(cfd, "error\tusage: %s on|off\n", v);
             return;
         }
+        const char *name = !strcmp(v, "upscale") ? "upscale" :
+                           !strcmp(v, "gpu") ? "gpu-presenter" : "extra-ram";
         char pbuf[512];
-        snprintf(pbuf, sizeof(pbuf), "%s/upscale", g_state);
+        snprintf(pbuf, sizeof(pbuf), "%s/%s", g_state, name);
         if (write_text_file(pbuf, !strcmp(tok[1], "on") ? "1\n" : "0\n") != 0)
-            dprintf_err(cfd, "error\tfailed to write upscale\n");
+            dprintf_err(cfd, "error\tfailed to write %s\n", name);
         else
             dprintf_err(cfd, "ok\t%s\n", tok[1]);
     } else if (!strcmp(v, "audio") && ntok >= 2) {

@@ -12,13 +12,10 @@
 #include "rv_menus.h"
 #include "rv_ui.h"
 
-static const char *const asked[] = {
-    "Update requested.",
-    "Iridium installs it the next time the menu starts. Music and settings stay.",
-};
+static const rv_text_id asked[] = {RV_TEXT(requested), RV_TEXT(requested_detail)};
 
 static const struct rv_screen screens[] = {
-    RV_SCREEN_TEXT("asked", "Update RepriseOS", asked),
+    RV_SCREEN_TEXT("asked", RV_TEXT(update_repriseos), asked),
 };
 
 /* Write "latest" to <data folder>/request, then confirm on screen.
@@ -39,8 +36,8 @@ static void request(const struct rv_context *ctx)
 /* After Legal, which is the last stock Settings row, so the entry stays in the
  * same place on every RepriseOS version. */
 static const struct rv_menu_entry entries[] = {
-    RV_MENU_ENTRY(RV_MENU_SETTINGS, RV_SETTINGS_LEGAL, RV_ROW_ACTION("Update RepriseOS", request),
-                  .pane = RV_PANE(.caption = "Install the latest release")),
+    RV_MENU_ENTRY(RV_MENU_SETTINGS, RV_SETTINGS_LEGAL, RV_ROW_ACTION(RV_TEXT(update_repriseos), request),
+                  .pane = RV_PANE(.caption = RV_TEXT(install_latest))),
 };
 
 static const struct rv_descriptor extension = {

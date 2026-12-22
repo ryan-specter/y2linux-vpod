@@ -1,0 +1,29 @@
+Captured from Y2 over SSH with `head -22 /data/podium/run/runner.log`
+after the guest restart at 17:09Z.
+
+Before deployment (old 5-word patch, /data/podium/run/runner.log):
+patches: 5 applied from /data/podium/guest/classic/image-patches/read10-direct-055.patch
+
+After deployment (17:09Z):
+guest: RepriseOS (Classic S5L8702 machine) image /data/podium/guest/classic/reprise.bin
+runner: core 1
+runner: nice -10
+disk extent: sectors 0..7 from /data/podium/classic-view/real/classic-view.img+0 (read-write, in RAM)
+disk extent: sectors 8..186991 from /data/podium/fw-38.9.0.5+0 (read-write, in RAM)
+disk extent: sectors 186992..202486383 from /dev/mmcblk1p2+32768 (read-write)
+s5l8702: page 0 not mappable (Invalid argument); page 0 runs interpreted (64 MB DRAM)
+pmu edge in: 4b=03 12=e5 03=00
+s5l8702: pmu trace off (PMU_TRACE) build unknown
+pmu reset: 4b=03 12=e5 03=10
+s5l8702: identity MB565 serial=8M8371TA2C7 guid=000A2700137F2820 HwVr=0x00130300 (SCfg 0x00130100)
+patches: 10 applied from /data/podium/guest/classic/image-patches/read10-direct-055.patch
+s5l8702: placed 99064 CFW payload bytes at 0x08b3c000
+s5l8702: 8 interrupt mask functions paravirtual
+hooks: wheel-detent at 001bbce4 runs natively
+hooks: classic-output at 001b165c reports the guest volume
+hooks: clicker-route at 00051594 runs natively
+s5l8702: hooks installed
+s5l8702: loaded flat S5L8702 body (10632448 B main, 99064 B cfw, 228 trap words)
+runner: S5L8702 cold boot at 08000000 (sp 00000000)
+
+Processes after restart: runner-y2 pid 14439, podium-emulator pid 14143.

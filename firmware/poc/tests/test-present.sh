@@ -22,9 +22,24 @@ ctlsh="$poc/podium-radio-ctl"
 mkdir -p "$tmp/config" "$tmp/ui1" "$tmp/ui2" "$tmp/fm" "$tmp/bin"
 printf '0\n' > "$tmp/fm/power"
 : > "$tmp/fm/frequency"
-# The kernel's tuner capture, without ALSA: only the device name is needed.
-printf '#!/bin/sh\ncase "$1" in -l) echo "card 0: MT [MT], device 2: FM Capture [FM Capture]";; *) exit 1;; esac\n' \
-    > "$tmp/bin/arecord"
+# The kernel's tuner capture, without ALSA: only the device names are needed.
+# Marker files $tmp/mic and $tmp/bt add an internal microphone capture line
+# and a BlueALSA SCO capture PCM so the preference and fallback paths can be
+# checked without sound hardware.
+cat > "$tmp/bin/arecord" <<EOF
+#!/bin/sh
+case "\$1" in
+-l)
+    echo "card 0: MT [MT], device 2: FM Capture [FM Capture]"
+    [ -f "$tmp/mic" ] && echo "card 1: Y2Audio [Y2Audio], device 1: Microphone [Y2 Capture]"
+    exit 0;;
+-L)
+    [ -f "$tmp/bt" ] && echo "bluealsa:DEV=AA:BB:CC:DD:EE:FF,PROFILE=sco"
+    echo default
+    exit 0;;
+*) exit 1;;
+esac
+EOF
 chmod 755 "$tmp/bin/arecord"
 
 # --- the action layer -------------------------------------------------------
@@ -38,8 +53,12 @@ run_ctl() {          # run_ctl MODE VERB [ARG...]
     PODIUM_MIC_CAPTURE="${PODIUM_MIC_CAPTURE-alsa:test-mic}" \
     PODIUM_FM_CAPTURE="${PODIUM_FM_CAPTURE-}" \
     PODIUM_FM_SYSFS="$tmp/fm" \
+    PODIUM_MIC_WATCH_DISABLE=1 PODIUM_MIC_WATCH_PID="$tmp/mic-watch.pid" \
     PATH="$tmp/bin:$PATH" \
         "$ctlsh" "$@"
+}
+run_ctl_nomem() {    # no PODIUM_MIC_CAPTURE: the board sources decide
+    (PODIUM_MIC_CAPTURE=; export PODIUM_MIC_CAPTURE; run_ctl "$@")
 }
 
 run_ctl rockbox present > "$tmp/present.txt" || fail "present failed"
@@ -81,12 +100,17 @@ run_ctl rockbox present-set charge > /dev/null || fail "a Rockbox guest was refu
 # Accessories, including the frequency line the runtime reads.
 run_ctl rockbox acc-mic on > /dev/null || fail "acc-mic on failed"
 [ "$(cat "$tmp/acc/mic")" = on ] || fail "the microphone state was not stored"
-run_ctl rockbox acc-fm on 101700 > /dev/null || fail "acc-fm on failed"
-[ "$(cat "$tmp/fm/power")" = 1 ] || fail "the tuner was not powered"
-[ "$(cat "$tmp/fm/frequency")" = 101700 ] || fail "the tuner was not tuned"
+mkdir -p "$tmp/fm"
+printf '1\n' > "$tmp/fm/power"
+printf '91700\n' > "$tmp/fm/frequency"
+run_ctl rockbox acc-fm on > /dev/null || fail "acc-fm on failed"
+[ "$(cat "$tmp/fm/power")" = 1 ] || fail "the menu powered the tuner itself"
+[ "$(cat "$tmp/fm/frequency")" = 91700 ] || fail "the menu tuned the tuner itself"
 [ "$(cat "$tmp/acc/fm-device")" = alsa:plughw:0,2 ] || fail "the tuner capture was not recorded"
 [ "$(sed -n 1p "$tmp/acc/fm")" = on ] || fail "the FM switch was not stored"
-[ "$(sed -n 2p "$tmp/acc/fm")" = 101700 ] || fail "the frequency was not stored"
+# The guest's Radio Remote writes the station it tunes. Toggling the menu
+# switch must preserve that frequency line and never touch the tuner itself.
+printf 'on\n101700\n' > "$tmp/acc/fm"
 run_ctl rockbox acc-state > "$tmp/acc.txt" || fail "acc-state failed"
 grep -qx "mic	on" "$tmp/acc.txt" || fail "acc-state misses the microphone"
 grep -qx "fm	on" "$tmp/acc.txt" || fail "acc-state misses the FM radio"
@@ -94,11 +118,48 @@ grep -qx "freq	101700" "$tmp/acc.txt" || fail "acc-state misses the frequency"
 grep -qx "mic_available	1" "$tmp/acc.txt" || fail "acc-state misses the microphone device"
 grep -qx "fm_available	1" "$tmp/acc.txt" || fail "acc-state misses the FM device"
 run_ctl rockbox acc-fm off > /dev/null || fail "acc-fm off failed"
-[ "$(cat "$tmp/fm/power")" = 0 ] || fail "the tuner was not powered off"
+[ "$(cat "$tmp/fm/power")" = 1 ] || fail "the menu powered the tuner off itself"
 [ "$(sed -n 1p "$tmp/acc/fm")" = off ] || fail "the FM switch was not cleared"
 [ "$(sed -n 2p "$tmp/acc/fm")" = 101700 ] || fail "switching the radio dropped the station"
-run_ctl rockbox acc-fm on 12 > /dev/null 2>&1 && fail "a kHz value of 12 was accepted"
+run_ctl rockbox acc-fm on > /dev/null || fail "acc-fm on again failed"
+[ "$(cat "$tmp/fm/frequency")" = 91700 ] || fail "the menu retuned on attach"
+[ "$(sed -n 2p "$tmp/acc/fm")" = 101700 ] || fail "reattaching dropped the station"
+run_ctl rockbox acc-fm on 12 > /dev/null 2>&1 && fail "acc-fm still accepted a frequency"
+run_ctl rockbox mic-source bogus >/dev/null 2>&1 && fail "mic-source accepted an unknown source"
 pass "ctl state and capability gating"
+
+# The microphone accessory is always presentable: without any capture source it
+# still turns on (acc.c feeds silence) so the guest keeps Voice Memos. Device
+# selection follows the preference and falls back to the other source.
+rm -f "$tmp/mic" "$tmp/bt" "$tmp/acc/mic.pcm" "$tmp/acc/mic-device"
+run_ctl_nomem rockbox acc-mic on > /dev/null || fail "acc-mic on refused without a capture source"
+[ "$(cat "$tmp/acc/mic")" = on ] || fail "the microphone state was not stored without a source"
+[ -e "$tmp/acc/mic-device" ] && fail "a capture device was named with no source present"
+: > "$tmp/mic"
+run_ctl_nomem rockbox mic-refresh > /dev/null || fail "mic-refresh failed"
+[ "$(cat "$tmp/acc/mic-device")" = alsa:plughw:1,1 ] || fail "the internal capture device was not selected"
+: > "$tmp/bt"
+run_ctl_nomem rockbox mic-source bluetooth > /dev/null || fail "mic-source bluetooth failed"
+[ "$(cat "$tmp/acc/mic-source")" = bluetooth ] || fail "the Bluetooth preference was not stored"
+[ "$(cat "$tmp/acc/mic-device")" = "bluealsa:DEV=AA:BB:CC:DD:EE:FF,PROFILE=sco" ] ||
+    fail "the Bluetooth microphone was not preferred when available"
+run_ctl rockbox acc-state > "$tmp/acc-bt.txt" || fail "acc-state failed"
+grep -qx "mic_source	bluetooth" "$tmp/acc-bt.txt" || fail "acc-state misses the microphone source"
+rm -f "$tmp/bt"
+run_ctl_nomem rockbox mic-refresh > /dev/null || fail "mic-refresh fallback failed"
+[ "$(cat "$tmp/acc/mic-device")" = alsa:plughw:1,1 ] ||
+    fail "Bluetooth preference did not fall back to the internal microphone"
+rm -f "$tmp/mic"
+: > "$tmp/bt"
+run_ctl_nomem rockbox mic-source internal > /dev/null || fail "mic-source internal failed"
+[ "$(cat "$tmp/acc/mic-source")" = internal ] || fail "the internal preference was not stored"
+[ "$(cat "$tmp/acc/mic-device")" = "bluealsa:DEV=AA:BB:CC:DD:EE:FF,PROFILE=sco" ] ||
+    fail "Internal preference did not fall back to the Bluetooth microphone"
+rm -f "$tmp/mic" "$tmp/bt"
+run_ctl_nomem rockbox mic-refresh > /dev/null || fail "mic-refresh with no source failed"
+[ -e "$tmp/acc/mic-device" ] && fail "a stale capture device remained with no source"
+[ "$(cat "$tmp/acc/mic")" = on ] || fail "mic-refresh withdrew the microphone accessory"
+pass "microphone source preference and fallbacks"
 
 # --- the menu page ----------------------------------------------------------
 cc -O2 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -I"$poc" \
@@ -112,8 +173,12 @@ cat > "$tmp/ctl" <<'EOF'
 printf '%s\n' "$*" >> "$PODIUM_TEST_LOG"
 case "$1" in
 present)   printf 'computer\t%s\n' "${PODIUM_TEST_GUEST:-rockbox}" ;;
-acc-state) printf 'mic\toff\nfm\t%s\nfreq\t98500\n' "${PODIUM_TEST_FM:-off}" ;;
+acc-state) printf 'mic\toff\nfm\t%s\nfreq\t98500\nmic_source\t%s\n' "${PODIUM_TEST_FM:-off}" "${PODIUM_TEST_MIC_SOURCE:-internal}" ;;
 route)     printf 'speaker\n' ;;
+upscale|enhance)
+    f="$PODIUM_TEST_LOG.$1"
+    if [ $# -ge 2 ]; then printf '%s\n' "$2" > "$f"; echo ok
+    else cat "$f" 2>/dev/null || echo off; fi ;;
 *)         echo ok ;;
 esac
 EOF
@@ -126,12 +191,14 @@ menu() {             # menu KEYS LOGFILE UIDIR GUEST [FM]
         fail "podium-radio exited non-zero for keys $1"
 }
 
-# Top page: Connect FM is row 0, Advanced row 1 (Connect to computer and USB
-# settings live inside it). Advanced > USB settings > Connection type is the
-# page that owns the roles; Down twice there reaches the iAP dock row. The
-# guest is Rockbox, so the page must explain and store nothing.
+# Top page: FM Radio is row 0, USB row 1, Restart iPod, Shut Down iPod and Power Off Y2
+# rows 7 to 9, Advanced the last, row 10. The USB page holds
+# only Connect now and Mode; the roles page (Connection type) is a developer's
+# page: Advanced > Development (row 0) > USB details (row 1) > Connection type.
+# Down twice there reaches the iAP dock row. The guest is Rockbox, so the page
+# must explain and store nothing.
 : > "$tmp/log1"
-menu "dsdssddsbb" "$tmp/log1" "$tmp/ui1" rockbox
+menu "ddddddddddssdssddsbb" "$tmp/log1" "$tmp/ui1" rockbox
 grep -qx "present" "$tmp/log1" || fail "the page never asked for the connection"
 grep -qx "acc-state" "$tmp/log1" || fail "the page never asked for the accessory state"
 grep -q "^present-set" "$tmp/log1" && fail "the menu stored a choice for Rockbox"
@@ -140,7 +207,7 @@ pass "menu refuses an unsupported accessory"
 
 # One Down reaches Charger, which Rockbox can use: the ctl must be called.
 : > "$tmp/log2"
-menu "dsdssdsbb" "$tmp/log2" "$tmp/ui2" rockbox
+menu "ddddddddddssdssdsbb" "$tmp/log2" "$tmp/ui2" rockbox
 grep -qx "present-set charge" "$tmp/log2" || fail "the charger choice never reached the ctl"
 pass "menu sends a supported connection to the ctl"
 
@@ -148,30 +215,38 @@ pass "menu sends a supported connection to the ctl"
 # the refusal above is the guest check and not a row the keys never reached.
 mkdir -p "$tmp/ui3"
 : > "$tmp/log3"
-menu "dsdssddsbb" "$tmp/log3" "$tmp/ui3" ipod
+menu "ddddddddddssdssddsbb" "$tmp/log3" "$tmp/ui3" ipod
 grep -qx "present-set dock" "$tmp/log3" || fail "the dock row is unreachable for the iPod software"
 pass "menu offers the dock to the iPod software"
 
-# The adapted-cable row is two pages in: Quick Menu > USB settings >
+# The adapted-cable row: Advanced > Development > USB details >
 # Connection type > iAP cable. Rockbox is refused there, the iPod software can
 # choose it.
 mkdir -p "$tmp/ui4" "$tmp/ui5"
 : > "$tmp/log4"
-menu "dsdssdddsbb" "$tmp/log4" "$tmp/ui4" rockbox
+menu "ddddddddddssdssdddsbb" "$tmp/log4" "$tmp/ui4" rockbox
 grep -q "^present-set" "$tmp/log4" && fail "the menu stored the iAP cable for Rockbox"
 : > "$tmp/log5"
-menu "dsdssdddsbb" "$tmp/log5" "$tmp/ui5" ipod
+menu "ddddddddddssdssdddsbb" "$tmp/log5" "$tmp/ui5" ipod
 grep -qx "present-set serial" "$tmp/log5" || fail "the cable row is unreachable for the iPod software"
 pass "menu offers the iAP cable to the iPod software only"
 
-# The connection: Quick Menu > Advanced > Connect to computer runs the ctl
-# verb that makes the port a computer's iPod. There is exactly one such row,
+# The connection: Quick Menu > USB > Connect now runs the ctl verb that
+# presents the player to the computer on the cable. There is exactly one such row,
 # so a second path cannot drift.
 : > "$tmp/log8"
 mkdir -p "$tmp/ui8"
 menu "dssb" "$tmp/log8" "$tmp/ui8" ipod
-grep -qx "connect-computer" "$tmp/log8" || fail "the connect-to-computer row never reached the ctl"
+grep -qx "usb-connect-now" "$tmp/log8" || fail "the Connect now row never reached the ctl"
 pass "menu connects the player to a computer in one press"
+
+# Mode: the USB page's second row switches Default (the guest's own USB) to
+# Alternative (Iridium presents the same iPod) in one press.
+: > "$tmp/log13"
+mkdir -p "$tmp/ui13"
+menu "dsdsb" "$tmp/log13" "$tmp/ui13" ipod
+grep -qx "usb-prefer linux" "$tmp/log13" || fail "the Mode row never switched to Alternative"
+pass "menu switches the USB mode in one press"
 
 # With the radio remote attached the top page must not offer a radio of its
 # own: the firmware's Radio menu is the radio then. Row 0 says so and does
@@ -182,22 +257,45 @@ mkdir -p "$tmp/ui6" "$tmp/ui7"
 menu "sb" "$tmp/log6" "$tmp/ui6" ipod on
 grep -q "^acc-fm" "$tmp/log6" && fail "the page still offers a radio while the remote is attached"
 : > "$tmp/log7"
-menu "dsdssddsb" "$tmp/log7" "$tmp/ui7" ipod on
+menu "ddddddddddssdssddsb" "$tmp/log7" "$tmp/ui7" ipod on
 grep -qx "present" "$tmp/log7" || fail "the connection page moved when the radio row changed"
 pass "menu hands the radio to the firmware once the remote is attached"
 
-# Advanced holds the actions that change the whole player: Restart iPod and
-# Stop guest both ask first (Cancel is the default), then send their verb.
-# Stop guest also closes the menu so the selector can own the panel.
+# Restart iPod and Shut Down iPod are on the top page. Both ask first, then send
+# their verb. Shutting down also closes the menu so the selector can own the
+# panel; Back at the question sends nothing.
 mkdir -p "$tmp/ui9" "$tmp/ui10"
 : > "$tmp/log9"
-menu "dsddsus" "$tmp/log9" "$tmp/ui9" ipod
+menu "dddddddss" "$tmp/log9" "$tmp/ui9" ipod
 grep -qx "guest-restart" "$tmp/log9" || fail "Restart iPod never reached the ctl"
 grep -q "^present-set" "$tmp/log9" && fail "Restart iPod changed the USB role"
-pass "menu restarts the guest from Advanced"
+pass "menu restarts the guest from its top page"
 : > "$tmp/log10"
-menu "dsdddsus" "$tmp/log10" "$tmp/ui10" ipod
+menu "ddddddddss" "$tmp/log10" "$tmp/ui10" ipod
 grep -qx "guest-stop" "$tmp/log10" || fail "Stop guest never reached the ctl"
-pass "menu stops the guest from Advanced"
+pass "menu stops the guest from its top page"
+: > "$tmp/log10b"
+menu "dddddddsb" "$tmp/log10b" "$tmp/ui10" ipod
+grep -q "guest-restart" "$tmp/log10b" && fail "Restart iPod did not wait for an answer"
+pass "restarting waits for an answer"
+
+# Development is nested under Advanced: Quick Menu > Advanced > Development >
+# Microphone source > Bluetooth calls the ctl. There is no duplicate SSH or
+# microphone row on the Advanced page itself.
+mkdir -p "$tmp/ui11"
+: > "$tmp/log11"
+menu "ddddddddddsssdsbbbb" "$tmp/log11" "$tmp/ui11" ipod
+grep -qx "mic-source bluetooth" "$tmp/log11" ||
+    fail "the microphone-source choice never reached the ctl"
+pass "menu nests microphone source under Advanced > Development"
+
+# Image settings default off when the ctl says "off" ("off" starts with the
+# same letter as "on") and one Select toggles each row to on.
+mkdir -p "$tmp/ui12"
+: > "$tmp/log12"
+menu "ddddddddddsddsusddsb" "$tmp/log12" "$tmp/ui12" ipod
+grep -qx "enhance on" "$tmp/log12" || fail "Image enhancement did not toggle from off to on"
+grep -qx "upscale on" "$tmp/log12" || fail "Upscaling did not toggle from off to on"
+pass "menu toggles upscaling and image enhancement from off to on"
 
 echo "test-present: ok"

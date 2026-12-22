@@ -296,7 +296,13 @@ int mach_disk_read_raw(uint64_t lba, uint32_t n, uint8_t *buf) {
     }
     extent_map_once();
     int fd = mach_disk_fd();
-    if (fd < 0 || pread(fd, buf, (size_t)n * 512, (off_t)(lba * 512)) != (ssize_t)n * 512)
+    /* Bounded by the disk, not by the image file: in a view the file is only
+     * the table block and every later sector comes from an extent, so a
+     * short read past the file is zeros that the extents then fill. */
+    if (fd < 0 || lba + n > mach_disk_sectors())
+        return -1;
+    memset(buf, 0, (size_t)n * 512);
+    if (pread(fd, buf, (size_t)n * 512, (off_t)(lba * 512)) < 0)
         return -1;
     disk_extent_apply_read(lba, n, buf);
     return 0;
@@ -1208,7 +1214,8 @@ static int click_key(char c) {
 static void key_dispatch(char c) {
     if (s5l8702_enabled()) s5l8702_wheel_key(c);
     else wheel_key(c);
-    if (click_key(c)) mach_click_host();
+    if (click_key(c) && !(s5l8702_enabled() && s5l8702_hold_on()))
+        mach_click_host();
 }
 
 static int is_hex_byte(char c) {
@@ -1352,21 +1359,71 @@ static void overlay_checkpoint(void) {
         fprintf(stderr, "vdisk: the written sectors are saved\n");
 }
 
+/* HOUSE_PROF=1: where mach_housekeeping() spends host time. Unlike
+ * TICK_PROF's single house figure this splits the calls so the hot one is
+ * named. Off by default; one clock read costs ~0.5 us here. */
+extern uint64_t s5l_hp_hash_ns, s5l_hp_compose_ns, s5l_hp_frameout_ns, s5l_hp_usb_ns;
+extern uint64_t s5l_hp_hash_n, s5l_hp_compose_n;
+static uint64_t house_prof_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
 void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
+    static int hprof = -1;
+    static uint64_t acc[10], calls, last_print;
+    static const char *names[10] = { "poll", "serial", "usb", "overlay", "video",
+                                     "frame", "wheel", "volume", "power", "other" };
+    uint64_t ht0 = 0, ht = 0;
+    if (hprof < 0) hprof = getenv("HOUSE_PROF") != NULL;
+    if (hprof) ht = ht0 = house_prof_ns();
     poll_input();
+    if (hprof) { uint64_t n = house_prof_ns(); acc[0] += n - ht; ht = n; }
     serial_tick();              /* the accessory UART link, when a bridge is up */
+    if (hprof) { uint64_t n = house_prof_ns(); acc[1] += n - ht; ht = n; }
     usb_bridge_poll();          /* the guest's USB controller, when the port is ours */
+    if (hprof) { uint64_t n = house_prof_ns(); acc[2] += n - ht; ht = n; }
     overlay_checkpoint();       /* the disk edits, saved while the guest runs */
+    if (hprof) { uint64_t n = house_prof_ns(); acc[3] += n - ht; ht = n; }
     if (s5l8702_enabled()) {
         struct s5l_video_plane vp;
-        video_classic_tick(s5l8702_video_plane(&vp)); /* host movie -> guest plane */
+        int plane_active = s5l8702_video_plane(&vp);
+        int plane_valid = s5l8702_video_frame_valid();
+        video_classic_tick(plane_active, plane_valid, s5l8702_dsp_jobs()); /* host movie -> guest plane */
+        s5l8702_set_movie_audio_rate((unsigned)video_audio_rate());
+        if (hprof) { uint64_t n = house_prof_ns(); acc[4] += n - ht; ht = n; }
         s5l8702_frame_poll(cpu_guest_time_us());
+        if (hprof) { uint64_t n = house_prof_ns(); acc[5] += n - ht; ht = n; }
         s5l8702_wheel_poll(host_ns() / 1000u);
+        if (hprof) { uint64_t n = house_prof_ns(); acc[6] += n - ht; ht = n; }
         s5l8702_volume_poll(host_ns() / 1000u);
+        if (hprof) { uint64_t n = house_prof_ns(); acc[7] += n - ht; ht = n; }
     } else {
         bcm_frame_poll(cpu_guest_time_us());
     }
     guest_power_poll();
+    if (hprof) {
+        uint64_t n = house_prof_ns();
+        acc[8] += n - ht;
+        calls++;
+        if (n - last_print >= 2000000000ull) {
+            last_print = n;
+            uint64_t total = 0;
+            for (int i = 0; i < 9; i++) total += acc[i];
+            fprintf(stderr, "house: calls %llu total %llu us",
+                    (unsigned long long)calls, (unsigned long long)(total / 1000));
+            for (int i = 0; i < 9; i++)
+                fprintf(stderr, " %s %llu", names[i], (unsigned long long)(acc[i] / 1000));
+            fprintf(stderr, " | frame: hash %llu us/%llu compose %llu us/%llu out %llu us usb %llu us\n",
+                    (unsigned long long)(s5l_hp_hash_ns / 1000), (unsigned long long)s5l_hp_hash_n,
+                    (unsigned long long)(s5l_hp_compose_ns / 1000), (unsigned long long)s5l_hp_compose_n,
+                    (unsigned long long)(s5l_hp_frameout_ns / 1000), (unsigned long long)(s5l_hp_usb_ns / 1000));
+            memset(acc, 0, sizeof acc);
+            calls = 0;
+            s5l_hp_hash_ns = s5l_hp_compose_ns = s5l_hp_frameout_ns = s5l_hp_usb_ns = 0;
+            s5l_hp_hash_n = s5l_hp_compose_n = 0;
+        }
+    }
     if (!s5l8702_enabled() && !g_snap_saved && g_frame_presented && getenv("SNAPSHOT"))
         snapshot_save(c, v);
     if (g_hibernate) {

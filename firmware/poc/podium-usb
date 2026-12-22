@@ -74,6 +74,7 @@ FFS_FUNC=$GADGET/functions/ffs.ipod
 FFS_MNT=${PODIUM_FFS_MNT:-/dev/ffs-ipod}
 MSC_BIN=${PODIUM_MSC_BIN:-/usr/bin/podium-msc}
 MSC_STATE=${PODIUM_MSC_STATE:-/run/podium-msc}
+DRIVE_BIN=${PODIUM_DRIVE_BIN:-/usr/bin/podium-drive}
 CHECKPOINT_FILE=${PODIUM_CHECKPOINT_FILE:-/data/podium/checkpoint.xml}
 GUEST_IDENTITY_FILE=${PODIUM_GUEST_IDENTITY_FILE:-/data/podium/guest/identity}
 if [ -n "${PODIUM_SD_DEV:-}" ]; then
@@ -521,6 +522,33 @@ mode() {
     esac
 }
 
+# The userspace LUN spec for IMAGE. For the vPod drive (or any whole iPod disk)
+# podium-drive's export-spec names the data volume inside it; exporting that
+# range with 4096-byte logical blocks makes Alternative mode show the host
+# the same FAT32 or HFS+ volume Default mode (the guest's own USB) shows,
+# instead of the whole disk with its partition table and firmware partition.
+msc_lun_spec() {
+    _ml_img=$1 _ml_mode=$2 _ml_ro=$3
+    if [ "$_ml_mode" = ipod ]; then
+        _ml_tail="$_ml_ro:ipod"
+    else
+        _ml_tail="$_ml_ro:disk:label=vPod Media"
+    fi
+    if [ -n "$_ml_img" ] && [ -x "$DRIVE_BIN" ]; then
+        _ml_spec=$("$DRIVE_BIN" export-spec "$_ml_img" 2>/dev/null) || _ml_spec=
+        if [ -n "$_ml_spec" ]; then
+            # shellcheck disable=SC2086
+            set -- $_ml_spec
+            if [ "$#" = 3 ]; then
+                printf '%s:offset=%s:size=%s:sector=%s%s\n' \
+                    "$_ml_img" "$1" "$2" "$3" "$_ml_tail"
+                return 0
+            fi
+        fi
+    fi
+    printf '%s%s\n' "${_ml_img:-none}" "$_ml_tail"
+}
+
 # Add the mass-storage function for $1 (and optional dual LUN mode $2) to the configuration.
 attach() {
     img=$1
@@ -536,12 +564,12 @@ attach() {
         [ "${PODIUM_USB_RO:-0}" = 1 ] && ro_tag=:ro
         if [ "$mode" = ipod ]; then
             if [ -n "$img" ]; then
-                start_msc --lun "$img$ro_tag:ipod" || return 1
+                start_msc --lun "$(msc_lun_spec "$img" ipod "$ro_tag")" || return 1
             else
                 start_msc --lun "none$ro_tag:ipod" || return 1
             fi
         else
-            lun0=${img:-none}$ro_tag:disk:label="vPod Media"
+            lun0=$(msc_lun_spec "$img" disk "$ro_tag")
             if [ -n "$img" ] && prepare_sd_lun1; then
                 start_msc --lun "$lun0" --lun "$SD_DEV$ro_tag:disk:label=Y2Linux" || return 1
             else
@@ -855,8 +883,8 @@ identity_profile() {
              MODEL_NUM_STR="MB147"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=11; UPDATER_FAMILY_ID=24
              FIRMWARE_VERSION="1.1.2"; BUILD_ID_INT=16908288; HW_REV="0x00130000"; DB_VERSION=3 ;;
     classic65) IDENTITY_NAME="iPod Classic (6.5G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            1.62"
-             MODEL_NUM_STR="MB565"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=11; UPDATER_FAMILY_ID=33
-             FIRMWARE_VERSION="2.0.5"; BUILD_ID_INT=33882112; HW_REV="0x00130100"; DB_VERSION=3 ;;
+             MODEL_NUM_STR="MB565"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=11; UPDATER_FAMILY_ID=38
+             FIRMWARE_VERSION="2.0.5"; BUILD_ID_INT=33882112; HW_REV="0x00130100"; DB_VERSION=48 ;;
     classic7) IDENTITY_NAME="iPod Classic (7G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            1.62"
              MODEL_NUM_STR="MC297"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=11; UPDATER_FAMILY_ID=38
              FIRMWARE_VERSION="2.0.5"; BUILD_ID_INT=33882112; HW_REV="0x00130000"; DB_VERSION=3 ;;
@@ -1064,8 +1092,8 @@ image_volume_format() {
     [ -n "$img" ] || return 0
     # The player's own drive is already identified by podium-drive, which
     # knows the partition offset; do not guess it from the boot sector.
-    if [ "$img" = "$(/usr/bin/podium-drive path 2>/dev/null)" ]; then
-        t=$(/usr/bin/podium-drive fs 2>/dev/null | awk '{print $1}')
+    if [ "$img" = "$("$DRIVE_BIN" path 2>/dev/null)" ]; then
+        t=$("$DRIVE_BIN" fs 2>/dev/null | awk '{print $1}')
         case "$t" in
         vfat|msdos|fat) echo "FAT32"; return 0 ;;
         hfs|hfsplus) echo "HFS+"; return 0 ;;
@@ -1095,7 +1123,7 @@ image_volume_format() {
 write_sysinfo() {
     root=$1
     fmt=${2:-}
-    [ -d "$root" ] || die "not a mounted volume directory: $root"
+    (cd "$root") 2>/dev/null || die "not a mounted volume directory: $root"
     load_identity
     guid=$(firewire_guid | tr -d '\r\n')
     serial=$(apple_serial | tr -d '\r\n')
@@ -1484,7 +1512,7 @@ case "${1:-} ${2:-}" in
     if [ -d "$DROOT/media/iPod" ] && mountpoint -q "$DROOT/proc" 2>/dev/null; then
         uid=$(awk -F: '$3 >= 1000 && $3 < 60000 { print $3; exit }' "$DROOT/etc/passwd" 2>/dev/null || echo 1000)
         gid=$(awk -F: '$3 >= 1000 && $3 < 60000 { print $4; exit }' "$DROOT/etc/passwd" 2>/dev/null || echo 100)
-        if iridium-vpod mount "$DROOT/media/iPod" rw "${uid:-1000}" "${gid:-100}" >/dev/null 2>&1; then
+        if iridium-vpod mount "$DROOT/media/iPod" any "${uid:-1000}" "${gid:-100}" >/dev/null 2>&1; then
             loop=$(awk -v m="$DROOT/media/iPod" '$2 == m { print $1; exit }' /proc/mounts)
             [ -n "$loop" ] && echo "$loop /media/iPod vfat rw,noauto,user 0 0" > "$DROOT/etc/fstab"
             iridium-vpod bind "$DROOT/media/iPod" >/dev/null 2>&1 || :

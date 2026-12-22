@@ -18,6 +18,7 @@
 #define ARM_CPSR_Z (1u << 30)
 #define ARM_CPSR_C (1u << 29)
 #define ARM_CPSR_V (1u << 28)
+#define ARM_CPSR_Q (1u << 27)   /* sticky saturation flag (ARMv5TE) */
 #define ARM_CPSR_T (1u << 5)
 
 /* r[15] is the address of the instruction to emulate. On success it is the

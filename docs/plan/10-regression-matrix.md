@@ -38,6 +38,7 @@ however green the last session felt.
 | R0.21 | Time after cold boot / resume / network loss | Clock and AOD show host local time | FAIL (Nov 2053) |
 | R0.22 | Charger screen vs battery gauge | bolt, percentage and AOD agree with the pack | PARTIAL (80 % pack, AOD full) |
 | R0.23 | Coverage gate on a reference run | six ledgers complete, verdict pass | TODO |
+| R0.24 | USB Passthrough (Default): attach, mount, write, eject, replug, mount again; run for RepriseOS **and** Rockbox | host reads the write back; no `guest requested reboot` and no "Restarting" screen in the cycle | RepriseOS: PASS on the USB rig with the view's presented-disk partition table, no restart after Linux wrote block 0 or 1 (2026-12-21, `docs/evidence/2026-12-21-usb-restart-layout/`); not yet on the player. Rockbox 6G: PASS on the rig on the drive's 4 KiB-block view (`podium-drive rockbox-view`), replug re-enumerates in 25 ms and the write is on the drive; RepriseOS re-run on the same runner build (2ce03b0), PASS (2026-12-21, `docs/evidence/2026-12-21-rockbox-usb-view/`). The earlier replug failure was a rig volume under 65,525 clusters, which Rockbox does not mount. Not yet on the player; the front end gives Rockbox the view from the commit after ba8a8f3. Re-run on 9d5a046 (bus resets decided from the session, not a leftover file) with a stale disk-state file planted: both PASS, 0 faults; the previous runner never enumerated in that state (2026-12-22, `docs/evidence/2026-12-22-usb-stale-disk-state/`). Re-run on the DMA link fix: RepriseOS, Rockbox 6G and RockPod each PASS with 0 faults (2026-12-22, `docs/evidence/2026-12-22-rockbox-dma-screen/`). Re-run on the audio DMA fixes (link write on a finished playback chain, one terminal count per interrupt): all three PASS, 0 faults, HID keys unchanged (2026-12-22, `docs/evidence/2026-12-22-rockbox-audio/`) |
 
 ---
 
@@ -76,11 +77,11 @@ however green the last session felt.
 
 | # | Path | Observable | Status |
 |---|---|---|---|
-| R2.1 | Boot to menu | menu frame, no fault | PASS earlier |
-| R2.2 | Play MP3/FLAC/AAC | audible, position advances | TODO |
+| R2.1 | Boot to menu | menu frame, no fault | PASS on the USB rig after the DMA link fix: menu with status bar, logo bottom-right, 0 faults; every runner from 2026-12-12 drew each frame 4095 pixels early (status bar off screen), so the earlier pass dates from 2026-12-10 (2026-12-22, `docs/evidence/2026-12-22-rockbox-dma-screen/`). Not yet on the player |
+| R2.2 | Play MP3/FLAC/AAC | audible, position advances | PASS on the USB rig for MP3 and WAV: the whole 45 s track reaches I2S0 and matches the decoded file from 0.1 s to 44.8 s, -25 dB (Rockbox default volume); before the DMA fixes of 2026-12-22 only the first second was right (`docs/evidence/2026-12-22-rockbox-audio/`). FLAC/AAC not tried; not heard on the player |
 | R2.3 | Wheel scroll + buttons | one row per detent, correct keys | TODO (4-count contract) |
-| R2.4 | USB mass storage | host mounts, file round-trip | FAIL (setup packet) |
-| R2.5 | USB HID | host sees keys | TODO |
+| R2.4 | USB mass storage | host mounts, file round-trip | PASS on the USB rig through the bridge, on the drive's 4 KiB-block view: mount, write, eject, replug, read back (2026-12-21/22, `docs/evidence/2026-12-21-rockbox-usb-view/`, `docs/evidence/2026-12-22-usb-stale-disk-state/`). Not yet on the player |
+| R2.5 | USB HID | host sees keys | PASS on the USB rig through the bridge: the computer binds the HID interface beside the disk (class 03/01/01, usbhid) and receives Play, Next, Previous and Menu as consumer-control reports 0xCD, 0xB5, 0xB6, 0xB7 with releases (2026-12-22, `docs/evidence/2026-12-22-usb-stale-disk-state/`). Not yet on the player or a Mac |
 | R2.6 | Settings persist | reboot keeps settings | TODO |
 | R2.7 | Theme/WPS | correct draw, no artifact | TODO |
 | R2.8 | Database/tagcache | scans the shared library | TODO |
@@ -111,10 +112,12 @@ Same rows as R2, on the PP5022 model, plus:
 | # | Path | Observable | Status |
 |---|---|---|---|
 | R4.1 | PodBox `ipod6g` boot | menu | TODO (local builds Video-only) |
-| R4.2 | RockPod `ipod6g` boot | menu | TODO |
+| R4.2 | RockPod `ipod6g` boot | menu | PASS on the USB rig: menu and Quick Screen drawn correctly on the DMA link fix (2026-12-22, `docs/evidence/2026-12-22-rockbox-dma-screen/`). Not yet on the player |
 | R4.3 | Fork features (its own UI, MFi) | named feature works | TODO |
 | R4.4 | Shared library | same tracks, no duplication | TODO |
 | R4.5 | Settings isolation | fork settings do not leak | TODO |
+| R4.6 | RockPod `ipod6g` USB mass storage | host mounts, file round-trip | PASS on the USB rig through the bridge (built from source for `ipod6g`): attach, mount, write, eject, replug, read back, 0 faults (2026-12-22, `docs/evidence/2026-12-22-rockpod-classic-usb/`). Not yet on the player |
+| R4.7 | RockPod `ipod6g` USB HID | host sees keys | PASS on the USB rig: Play, Next, Previous, Menu reach the computer as consumer-control 0xCD, 0xB5, 0xB6, 0xB7 with releases (2026-12-22, same evidence). Not yet on the player or a Mac |
 
 ---
 

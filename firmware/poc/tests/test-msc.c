@@ -121,6 +121,68 @@ static void test_smart_commands(msc_ctx_t *ctx) {
     unsetenv("PODIUM_SMART_STATUS");
 }
 
+/*
+ * A LUN can export a byte range of its backing file with its own logical
+ * sector size: the vPod's data-volume export (offset 16 MiB, 4096-byte
+ * blocks) must read/write at that offset, report the range capacity, and
+ * not inherit the whole-disk firmware guard.
+ */
+static void test_range_lun(const char *dir) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/range.img", dir);
+    uint8_t buf[64 * 512];
+    for (size_t i = 0; i < sizeof(buf); i++) buf[i] = (uint8_t)(i * 7 + 3);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    assert(fd >= 0);
+    assert(write(fd, buf, sizeof(buf)) == (ssize_t)sizeof(buf));
+    close(fd);
+
+    /* A whole-disk MBR at offset 0 with a firmware entry at sector 1; the
+     * exported range starts at LBA 16 (8192 bytes) and must be writable. */
+    char spec[PATH_MAX + 64];
+    snprintf(spec, sizeof(spec), "%s:offset=8192:size=16384:sector=4096:ipod", path);
+    msc_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    copy_padded(ctx.vendor, 8, "Apple   ");
+    copy_padded(ctx.product, 16, "iPod            ");
+    copy_padded(ctx.rev, 4, "1.62");
+    assert(parse_lun_spec(&ctx, 0, spec) == 0);
+    ctx.num_luns = 1;
+    assert(ctx.luns[0].offset == 8192 && ctx.luns[0].range_size == 16384);
+    assert(ctx.luns[0].sector_size == 4096 && ctx.luns[0].num_blocks == 4);
+    assert(ctx.luns[0].protect_blocks == 0);
+
+    uint8_t cap[10] = { SCSI_READ_CAPACITY_10, 0 };
+    uint8_t rsp[512];
+    uint32_t len = 0;
+    assert(podium_msc_test_exec(&ctx, 0, cap, sizeof(cap), NULL, 0, rsp, &len) == 0);
+    assert(len == 8 && be32(rsp) == 3U && be32(rsp + 4) == 4096U);
+
+    uint8_t rd_cdb[10] = { SCSI_READ_10, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    assert(podium_msc_test_exec(&ctx, 0, rd_cdb, 10, NULL, 0, rsp, &len) == 0);
+    assert(len == 4096);
+    assert(memcmp(rsp, buf + 8192, 4096) == 0);
+
+    uint8_t wr[4096];
+    memset(wr, 0x5A, sizeof(wr));
+    uint8_t wr_cdb[10] = { SCSI_WRITE_10, 0, 0, 0, 0, 3, 0, 0, 1, 0 };
+    assert(podium_msc_test_exec(&ctx, 0, wr_cdb, 10, wr, sizeof(wr), NULL, NULL) == 0);
+    uint8_t back[4096];
+    int rfd = open(path, O_RDONLY);
+    assert(rfd >= 0);
+    assert(pread(rfd, back, sizeof(back), 8192 + 3 * 4096) == (ssize_t)sizeof(back));
+    close(rfd);
+    assert(memcmp(back, wr, sizeof(wr)) == 0);
+    close(ctx.luns[0].fd);
+
+    /* An unsupported sector size or a range past the file is refused. */
+    char bad[PATH_MAX + 64];
+    snprintf(bad, sizeof(bad), "%s:offset=0:size=4096:sector=1024", path);
+    assert(parse_lun_spec(&ctx, 0, bad) != 0);
+    snprintf(bad, sizeof(bad), "%s:offset=8192:size=999999999", path);
+    assert(parse_lun_spec(&ctx, 0, bad) != 0);
+}
+
 int main(void) {
     /* The FunctionFS strings write returns EINVAL if the table has any byte
      * after the last string. The inner language record used to be padded to
@@ -130,6 +192,7 @@ int main(void) {
 
     char tmpdir[] = "/tmp/podium-msc-test-XXXXXX";
     assert(mkdtemp(tmpdir) != NULL);
+    test_range_lun(tmpdir);
 
     char lun0_path[PATH_MAX], lun1_path[PATH_MAX], ro_path[PATH_MAX], cp_path[PATH_MAX];
     snprintf(lun0_path, sizeof(lun0_path), "%s/lun0.img", tmpdir);

@@ -46,6 +46,12 @@ int pv_patch_scan(uint32_t *image, size_t words) { (void)image; (void)words; ret
  * whole-function hooks to a Classic body. pv_active() is 0 here, so the call
  * is never reached; the stub exists so the link does not depend on that. */
 int hle_patch(uint32_t *image, size_t words) { (void)image; (void)words; return 0; }
+/* The loader applies body patches through machine.c; this host build has no
+ * patch directory (test-patches.sh covers the patch code). */
+void image_patches_apply_path(uint32_t *image, size_t bytes, const char *path)
+{
+    (void)image; (void)bytes; (void)path;
+}
 uint64_t cpu_guest_time_us(void) { return g_test_us; }
 void cpu_clock_poll(void) {}
 void mach_backlight(int level) { (void)level; }
@@ -63,6 +69,7 @@ void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf) {
     (void)lba; (void)n; (void)buf;
 }
 int usb_bridge_vbus(void) { return 1; }
+int usb_bridge_host_attached(void) { return 1; }
 uint64_t mach_disk_sectors(void) { return VOL_BYTES / 512ull; }
 void mach_disk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     memset(buf, 0, n * 512u);
@@ -171,6 +178,14 @@ static void expect_csw_ex(uint32_t tag, uint8_t want_status, uint32_t want_resid
               ((uint32_t)csw[10] << 16) | ((uint32_t)csw[11] << 24);
     assert(residue == want_residue);
     assert(csw[12] == want_status);
+    /* The last packet of the status block clears both the transfer size and
+     * the packet count; a driver reads that one word to decide whether the
+     * transfer is over (see the guest's IN completion path at 0x080fcafc). */
+    {
+        uint32_t tsiz = 0;
+        assert(s5l8702_mem_read(0x38400970u, 4, &tsiz) == 0);
+        assert((tsiz & ((0x3ffu << 19) | 0x7ffffu)) == 0);
+    }
 }
 
 static void expect_csw(uint32_t tag) {
@@ -255,7 +270,7 @@ int main(int argc, char **argv) {
     assert((buf[8] | buf[9] << 8) == 0x05ac);   /* the guest's vendor id */
     assert((buf[10] | buf[11] << 8) == 0x1261); /* the guest's Classic product id */
     assert(buf[14] == 1 && buf[15] == 2 && buf[16] == 3);
-    assert(buf[17] == 1);
+    assert(buf[17] == 2);                       /* storage, and Audio/HID like the real Classic */
 
     assert(dwc2_host_control(0x00, 5, 5, 0, 0, NULL, 0, NULL, 0) == 0);
 

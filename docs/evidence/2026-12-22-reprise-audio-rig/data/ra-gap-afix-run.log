@@ -1,0 +1,260 @@
+runner: core 1
+runner: setrlimit RLIMIT_NICE: Operation not permitted
+runner: setpriority: Permission denied
+runner: nice -10
+s5l8702: page 0 IRAM mapped natively (96 MB DRAM)
+pmu edge out: 4b=00 12=e1 03=00
+s5l8702: pmu trace off (PMU_TRACE) build unknown
+pmu reset: 4b=00 12=e1 03=00
+s5l8702: identity MB565 serial=8M8371TA2C7 guid=000A2700137F2820 HwVr=0x00130300 (SCfg 0x00130100)
+patches: 10 applied from /Users/ryan/Documents/GitHub/vpod-linux/firmware/.cache/usbrig-exp/patch10.patch
+s5l8702: placed 86596 CFW payload bytes at 0x08b3c000
+s5l8702: 8 interrupt mask functions paravirtual
+hooks: classic-output at 001b165c reports the guest volume
+hooks: clicker-route at 00051594 runs natively
+s5l8702: hooks installed
+s5l8702: loaded flat S5L8702 body (10632448 B main, 86596 B cfw, 224 trap words)
+runner: S5L8702 cold boot at 08000000 (sp 00000000)
+cpu: host interpreter, pc=08000000 cpsr=000000d3 sp=00000000
+st pc=08000194 cpsr=200000d3 traps=0 guest=4096 interp=0 jit=4096 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=0 sleep=0 gt=0ms pcwatch=0 | s5l8702 vic0=00000000/00000000 vic1=00000000 bl=0 hold=0 wfi=0 sctlr=0000 ttb=00000000 dctl=00000000 l0=00000000 frgo=0 ata=0/0 blr=20/01 usb=0/0 audio 0 KB (0 KB lost, gap 0 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 0
+classic: output level 128/256 -> host 602 cB
+codec: volume 602/602 cB
+st pc=08181e60 cpsr=60000013 traps=0 guest=63506895 interp=0 jit=63506895 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=2655 sleep=539 gt=2154ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=00000000 l0=00000000 frgo=0 ata=155/127 blr=20/01 usb=0/0 audio 220 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 152 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 0
+irqs: L2=1 L3=1 L8=1591 L16=236 L21=538 L29=288 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=0814b4c4 cpsr=20000013 traps=0 guest=124840207 interp=0 jit=124840207 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=4428 sleep=539 gt=4154ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118101 l0=00000000 frgo=1 ata=222/127 blr=20/01 usb=0/0 audio 564 KB (0 KB lost, gap 25 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 0
+irqs: L3=1 L8=1499 L16=148 L21=58 L29=67 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=0814b4dc cpsr=20000013 traps=0 guest=179532778 interp=0 jit=179532778 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=5858 sleep=745 gt=6218ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118101 l0=00000000 frgo=1 ata=222/127 blr=20/01 usb=0/0 audio 920 KB (0 KB lost, gap 69 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 63 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 0
+irqs: L8=1201 L16=89 L21=140 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=0829b738 cpsr=80000013 traps=0 guest=241410966 interp=0 jit=241410966 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=7477 sleep=851 gt=8253ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118101 l0=00000000 frgo=1 ata=222/127 blr=20/01 usb=0/0 audio 1272 KB (0 KB lost, gap 50 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 32 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 0
+irqs: L8=1461 L16=88 L21=70 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=00001d6c cpsr=20000113 traps=0 guest=305270256 interp=0 jit=305270256 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=9162 sleep=953 gt=10284ms pcwatch=0 | s5l8702 vic0=00010000/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118101 l0=00000000 frgo=1 ata=222/127 blr=20/01 usb=0/0 audio 1624 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 31 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 0
+irqs: L8=1528 L16=87 L21=70 dspjobs=0  vic0 en 21a7010f raw 00010000 vic1 en 00000002 raw 00000000
+st pc=0814b40c cpsr=60000013 traps=0 guest=370310547 interp=0 jit=370310547 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=10747 sleep=953 gt=12284ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118101 l0=00000000 frgo=1 ata=222/127 blr=20/01 usb=0/0 audio 1968 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 0
+irqs: L8=1498 L16=87 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=081513ac cpsr=60000013 traps=0 guest=432824730 interp=0 jit=432824730 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=13821 sleep=2384 gt=14668ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118101 l0=00000000 frgo=1 ata=298/127 blr=20/01 usb=0/0 audio 2376 KB (0 KB lost, gap 25 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 384 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 0
+irqs: L8=1791 L16=191 L21=1016 L29=76 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=00001d6c cpsr=20000113 traps=0 guest=496896879 interp=0 jit=496896879 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=15263 sleep=2384 gt=16670ms pcwatch=0 | s5l8702 vic0=00010000/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118101 l0=00000000 frgo=1 ata=298/127 blr=20/01 usb=0/0 audio 2724 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 0
+irqs: L8=1356 L16=86 dspjobs=0  vic0 en 21a7010f raw 00010000 vic1 en 00000002 raw 00000000
+st pc=0815135c cpsr=60000013 traps=0 guest=561876166 interp=0 jit=561876166 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=16754 sleep=2384 gt=18670ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118101 l0=00000000 frgo=1 ata=304/127 blr=20/01 usb=0/0 audio 3068 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 0
+irqs: L8=1373 L16=112 L29=6 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=08043048 cpsr=80000013 traps=0 guest=623243459 interp=0 jit=623243459 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=18448 sleep=2540 gt=20817ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118101 l0=00000000 frgo=1 ata=319/127 blr=20/01 usb=0/0 audio 3436 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 146 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 0
+irqs: L8=1587 L16=92 L29=15 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=0806a9d8 cpsr=20000013 traps=0 guest=699145522 interp=0 jit=699145522 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=20108 sleep=2540 gt=22817ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118101 l0=00000000 frgo=1 ata=349/127 blr=20/01 usb=0/0 audio 3760 KB (0 KB lost, gap 151 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 0
+irqs: L8=1550 L16=80 L29=30 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=0802dcac cpsr=20000013 traps=0 guest=790246502 interp=0 jit=790246502 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=22431 sleep=2540 gt=24818ms pcwatch=0 | s5l8702 vic0=20000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118101 l0=00000000 frgo=1 ata=441/127 blr=20/01 usb=0/0 audio 4104 KB (0 KB lost, gap 25 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 0
+irqs: L8=1920 L16=312 L29=91 dspjobs=0  vic0 en 21a7010f raw 20000000 vic1 en 00000002 raw 00000000
+st pc=0802cdf4 cpsr=80000013 traps=0 guest=849892593 interp=0 jit=849892593 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=24782 sleep=2654 gt=26867ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=13 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118161 l0=0978c1a8 frgo=1 ata=594/127 blr=1a/01 usb=0/0 audio 4456 KB (0 KB lost, gap 25 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 48 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 2
+irqs: L8=1549 L16=559 L21=89 L29=154 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=891362895 interp=0 jit=891362895 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=28895 sleep=5532 gt=30929ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=13 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/01 usb=0/0 audio 5156 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 637 ms, COP 0 ms, caught up 1424 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3511 L16=211 L21=326 L29=65 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=895438635 interp=0 jit=895438635 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=32739 sleep=9051 gt=34930ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=13 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/01 usb=0/0 audio 5844 KB (0 KB lost, gap 16 ms)
+time: handlers 0 (0 ms, of it asleep 1865 ms, COP 0 ms, caught up 134 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3462 L16=174 L21=208 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+backlight: level 0
+st pc=22003b70 cpsr=60000013 traps=0 guest=899937746 interp=0 jit=899937746 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=36466 sleep=12512 gt=38930ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 6536 KB (0 KB lost, gap 17 ms)
+time: handlers 0 (0 ms, of it asleep 1866 ms, COP 0 ms, caught up 133 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3469 L16=175 L21=83 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=903589228 interp=0 jit=903589228 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=40119 sleep=15932 gt=42931ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 7224 KB (0 KB lost, gap 13 ms)
+time: handlers 0 (0 ms, of it asleep 1875 ms, COP 0 ms, caught up 124 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3410 L16=173 L21=70 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=907984175 interp=0 jit=907984175 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=43807 sleep=19346 gt=46931ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 7912 KB (0 KB lost, gap 22 ms)
+time: handlers 0 (0 ms, of it asleep 1854 ms, COP 0 ms, caught up 145 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3434 L16=174 L21=80 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=911762145 interp=0 jit=911762145 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=47509 sleep=22801 gt=50932ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 8604 KB (0 KB lost, gap 14 ms)
+time: handlers 0 (0 ms, of it asleep 1877 ms, COP 0 ms, caught up 123 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3449 L16=173 L21=80 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=915520208 interp=0 jit=915520208 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=51318 sleep=26374 gt=54933ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 9292 KB (0 KB lost, gap 14 ms)
+time: handlers 0 (0 ms, of it asleep 1881 ms, COP 0 ms, caught up 118 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3567 L16=172 L21=70 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=919906851 interp=0 jit=919906851 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=54989 sleep=29789 gt=58934ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 9980 KB (0 KB lost, gap 19 ms)
+time: handlers 0 (0 ms, of it asleep 1866 ms, COP 0 ms, caught up 133 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3416 L16=175 L21=80 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=924063967 interp=0 jit=924063967 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=58851 sleep=33305 gt=62935ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 10672 KB (0 KB lost, gap 14 ms)
+time: handlers 0 (0 ms, of it asleep 1869 ms, COP 0 ms, caught up 131 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3430 L16=174 L21=258 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=928500276 interp=0 jit=928500276 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=62611 sleep=36792 gt=66935ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 11360 KB (0 KB lost, gap 18 ms)
+time: handlers 0 (0 ms, of it asleep 1860 ms, COP 0 ms, caught up 139 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3507 L16=173 L21=80 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=932162283 interp=0 jit=932162283 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=66334 sleep=40286 gt=70935ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 12048 KB (0 KB lost, gap 13 ms)
+time: handlers 0 (0 ms, of it asleep 1889 ms, COP 0 ms, caught up 110 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3480 L16=173 L21=70 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=935996318 interp=0 jit=935996318 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=70057 sleep=43756 gt=74935ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 12736 KB (0 KB lost, gap 13 ms)
+time: handlers 0 (0 ms, of it asleep 1883 ms, COP 0 ms, caught up 116 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3470 L16=173 L21=80 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=940426123 interp=0 jit=940426123 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=73795 sleep=47217 gt=78935ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 13428 KB (0 KB lost, gap 13 ms)
+time: handlers 0 (0 ms, of it asleep 1859 ms, COP 0 ms, caught up 140 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3484 L16=174 L21=80 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=944117576 interp=0 jit=944117576 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=77522 sleep=50697 gt=82936ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 14116 KB (0 KB lost, gap 13 ms)
+time: handlers 0 (0 ms, of it asleep 1884 ms, COP 0 ms, caught up 116 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3482 L16=175 L21=70 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=948560253 interp=0 jit=948560253 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=81275 sleep=54193 gt=86937ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 14804 KB (0 KB lost, gap 18 ms)
+time: handlers 0 (0 ms, of it asleep 1861 ms, COP 0 ms, caught up 139 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3500 L16=173 L21=80 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=952387470 interp=0 jit=952387470 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=85017 sleep=57682 gt=90938ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 15496 KB (0 KB lost, gap 13 ms)
+time: handlers 0 (0 ms, of it asleep 1874 ms, COP 0 ms, caught up 126 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3488 L16=174 L21=80 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=956485508 interp=0 jit=956485508 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=88915 sleep=61271 gt=94938ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 16184 KB (0 KB lost, gap 14 ms)
+time: handlers 0 (0 ms, of it asleep 1878 ms, COP 0 ms, caught up 121 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3517 L16=173 L21=208 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=960988311 interp=0 jit=960988311 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=92647 sleep=64738 gt=98939ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 16872 KB (0 KB lost, gap 16 ms)
+time: handlers 0 (0 ms, of it asleep 1863 ms, COP 0 ms, caught up 136 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3479 L16=173 L21=80 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=964673506 interp=0 jit=964673506 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=96396 sleep=68246 gt=102940ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 17560 KB (0 KB lost, gap 13 ms)
+time: handlers 0 (0 ms, of it asleep 1889 ms, COP 0 ms, caught up 110 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3505 L16=174 L21=70 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=969104783 interp=0 jit=969104783 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=100093 sleep=71680 gt=106943ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 18252 KB (0 KB lost, gap 14 ms)
+time: handlers 0 (0 ms, of it asleep 1867 ms, COP 0 ms, caught up 133 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3444 L16=173 L21=80 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=972914362 interp=0 jit=972914362 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=103815 sleep=75148 gt=110944ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 18940 KB (0 KB lost, gap 16 ms)
+time: handlers 0 (0 ms, of it asleep 1864 ms, COP 0 ms, caught up 135 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3469 L16=173 L21=80 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=976603485 interp=0 jit=976603485 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=107547 sleep=78639 gt=114944ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 19628 KB (0 KB lost, gap 14 ms)
+time: handlers 0 (0 ms, of it asleep 1890 ms, COP 0 ms, caught up 109 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3490 L16=172 L21=70 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=981053824 interp=0 jit=981053824 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=111301 sleep=82123 gt=118944ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 20320 KB (0 KB lost, gap 14 ms)
+time: handlers 0 (0 ms, of it asleep 1852 ms, COP 0 ms, caught up 147 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3499 L16=175 L21=80 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=985209552 interp=0 jit=985209552 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=115210 sleep=85700 gt=122944ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 21008 KB (0 KB lost, gap 14 ms)
+time: handlers 0 (0 ms, of it asleep 1870 ms, COP 0 ms, caught up 129 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=3479 L16=172 L21=258 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000
+audio: guest now playing (first non-silent samples)
+audio: guest playback stopped after silence
+st pc=080bfcfc cpsr=80000013 traps=0 guest=1016805690 interp=0 jit=1016805690 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=117941 sleep=87500 gt=125969ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 21528 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 935 ms, COP 0 ms, caught up 87 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=2519 L16=132 L21=78 L23=2 dspjobs=0  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=08265268 cpsr=80000013 traps=0 guest=1076631048 interp=0 jit=1076631048 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=119387 sleep=87558 gt=127987ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/00 usb=0/0 audio 21876 KB (0 KB lost, gap 32 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 17 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=1320 L16=87 L21=39 dspjobs=0  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1121205077 interp=0 jit=1121205077 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=123212 sleep=90335 gt=132046ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/01 usb=0/0 audio 22576 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 596 ms, COP 0 ms, caught up 1462 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 18
+irqs: L8=3583 L16=176 L21=66 dspjobs=0  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1125288740 interp=0 jit=1125288740 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=127271 sleep=94195 gt=136046ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/01 usb=0/0 audio 23264 KB (0 KB lost, gap 13 ms)
+time: handlers 0 (0 ms, of it asleep 1877 ms, COP 0 ms, caught up 122 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 18
+irqs: L8=3806 L16=173 L21=80 dspjobs=0  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+audio: guest now playing (first non-silent samples)
+audio: guest playback stopped after silence
+st pc=22003b70 cpsr=60000013 traps=0 guest=1163784037 interp=0 jit=1163784037 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=131233 sleep=97266 gt=140047ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/01 usb=0/0 audio 23956 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1007 ms, COP 0 ms, caught up 993 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 30
+irqs: L8=3709 L16=177 L21=74 L23=2 dspjobs=0  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1167901019 interp=0 jit=1167901019 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=134739 sleep=100503 gt=144048ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/01 usb=0/0 audio 24644 KB (0 KB lost, gap 13 ms)
+time: handlers 0 (0 ms, of it asleep 1811 ms, COP 0 ms, caught up 188 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 30
+irqs: L8=3262 L16=174 L21=70 dspjobs=0  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+audio: guest now playing (first non-silent samples)
+audio: guest playback stopped after silence
+st pc=22003b70 cpsr=60000013 traps=0 guest=1189928082 interp=0 jit=1189928082 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=138699 sleep=103791 gt=148048ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/01 usb=0/0 audio 25332 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1220 ms, COP 0 ms, caught up 780 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 45
+irqs: L8=3684 L16=173 L21=92 L23=11 dspjobs=0  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+audio: guest now playing (first non-silent samples)
+audio: guest playback stopped after silence
+st pc=22003b70 cpsr=60000013 traps=0 guest=1212888749 interp=0 jit=1212888749 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=142729 sleep=107155 gt=152049ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/01 usb=0/0 audio 26020 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1198 ms, COP 0 ms, caught up 801 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 59
+irqs: L8=3612 L16=173 L21=234 L23=11 dspjobs=0  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+audio: guest now playing (first non-silent samples)
+audio: guest playback stopped after silence
+st pc=08268818 cpsr=00000013 traps=0 guest=1235248980 interp=0 jit=1235248980 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=146280 sleep=110049 gt=155675ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/01 usb=0/0 audio 26648 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1223 ms, COP 0 ms, caught up 402 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 71
+irqs: L8=3309 L16=159 L21=72 L23=11 dspjobs=0  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+audio: guest now playing (first non-silent samples)
+st pc=08291abc cpsr=20000013 traps=0 guest=1256161813 interp=0 jit=1256161813 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=150282 sleep=113427 gt=159732ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/01 usb=0/0 audio 27344 KB (0 KB lost, gap 36 ms)
+time: handlers 0 (0 ms, of it asleep 1241 ms, COP 0 ms, caught up 814 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 83
+irqs: L8=3722 L16=177 L21=92 L23=11 dspjobs=0  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+audio: guest playback stopped after silence
+audio: guest now playing (first non-silent samples)
+st pc=08292eac cpsr=20000013 traps=0 guest=1279160508 interp=0 jit=1279160508 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=154217 sleep=116691 gt=163708ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/01 usb=0/0 audio 28032 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1230 ms, COP 0 ms, caught up 745 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 87
+irqs: L8=3666 L16=176 L21=82 L23=11 dspjobs=0  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+audio: guest playback stopped after silence
+audio: guest now playing (first non-silent samples)
+st pc=080a8cb0 cpsr=20000013 traps=0 guest=1317586846 interp=0 jit=1317586846 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=158089 sleep=119602 gt=167775ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=627/158 blr=1a/01 usb=0/0 audio 28732 KB (0 KB lost, gap 25 ms)
+time: handlers 0 (0 ms, of it asleep 717 ms, COP 0 ms, caught up 1349 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 96
+irqs: L8=3613 L16=176 L21=72 L23=11 dspjobs=0  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+audio: guest playback stopped after silence
+audio: guest now playing (first non-silent samples)
+st pc=080a8ca8 cpsr=60000013 traps=0 guest=1359909646 interp=0 jit=1359909646 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=161603 sleep=122062 gt=171547ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/01 usb=0/0 audio 29380 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 596 ms, COP 0 ms, caught up 1175 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 100
+irqs: L8=3286 L16=162 L21=64 L23=2 dspjobs=0  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+audio: guest playback stopped after silence
+st pc=22003b70 cpsr=60000013 traps=0 guest=1378255408 interp=0 jit=1378255408 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=166104 sleep=126014 gt=176053ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=627/158 blr=1a/01 usb=0/0 audio 30156 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1372 ms, COP 0 ms, caught up 1133 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 109
+irqs: L8=4224 L16=196 L21=81 dspjobs=0  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+audio: guest now playing (first non-silent samples)
+st pc=0802d8d8 cpsr=60000013 traps=0 guest=1395342690 interp=0 jit=1395342690 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=169847 sleep=129137 gt=179686ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=650/158 blr=1a/01 usb=0/0 audio 30784 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1425 ms, COP 0 ms, caught up 205 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 109
+irqs: L8=3361 L16=168 L21=184 L23=2 L29=28 dspjobs=0  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+audio: guest playback stopped after silence
+audio: guest now playing (first non-silent samples)
+st pc=0802d938 cpsr=80000013 traps=0 guest=1447020794 interp=0 jit=1447020794 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=173827 sleep=131496 gt=183506ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118161 l0=0978c1a8 frgo=1 ata=697/167 blr=1a/01 usb=0/0 audio 31440 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 168 ms, COP 0 ms, caught up 1651 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 124
+irqs: L8=3267 L16=184 L18=160 L21=312 L29=57 dspjobs=160  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1469623118 interp=0 jit=1469623118 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=177866 sleep=134833 gt=187583ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118161 l0=0978c1a8 frgo=1 ata=697/167 blr=1a/01 usb=0/0 audio 32144 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1301 ms, COP 0 ms, caught up 775 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 128
+irqs: L8=3626 L16=176 L18=157 L21=80 dspjobs=317  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+backlight: level 0
+st pc=22003b70 cpsr=60000013 traps=0 guest=1497489017 interp=0 jit=1497489017 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=181797 sleep=137935 gt=191583ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118161 l0=08a828cc frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 32832 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1114 ms, COP 0 ms, caught up 885 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 132
+irqs: L8=3512 L16=175 L18=153 L21=91 dspjobs=470  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1522106508 interp=0 jit=1522106508 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=185734 sleep=141116 gt=195583ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118161 l0=08a828cc frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 33520 KB (0 KB lost, gap 25 ms)
+time: handlers 0 (0 ms, of it asleep 1231 ms, COP 0 ms, caught up 768 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 136
+irqs: L8=3541 L16=173 L18=153 L21=70 dspjobs=623  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1546800027 interp=0 jit=1546800027 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=189686 sleep=144308 gt=199584ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118161 l0=08a828cc frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 34212 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1225 ms, COP 0 ms, caught up 774 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 140
+irqs: L8=3540 L16=179 L18=153 L21=80 dspjobs=776  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=08124018 cpsr=20000013 traps=0 guest=1574859005 interp=0 jit=1574859005 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=193593 sleep=147346 gt=203582ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118161 l0=0978c1a8 frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 34900 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1099 ms, COP 0 ms, caught up 897 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 144
+irqs: L8=3499 L16=175 L18=153 L21=80 dspjobs=929  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=0802da24 cpsr=20000013 traps=0 guest=1596595483 interp=0 jit=1596595483 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=197505 sleep=150556 gt=207551ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118161 l0=08a828cc frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 35584 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1335 ms, COP 0 ms, caught up 634 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 147
+irqs: L8=3519 L16=172 L18=151 L21=70 dspjobs=1080  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=220001a4 cpsr=20000013 traps=0 guest=1626011384 interp=0 jit=1626011384 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=201410 sleep=153564 gt=211422ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118161 l0=0978c1a8 frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 36252 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1051 ms, COP 0 ms, caught up 818 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 151
+irqs: L8=3378 L16=170 L18=149 L21=208 dspjobs=1229  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1651040269 interp=0 jit=1651040269 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=205537 sleep=156891 gt=215587ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118161 l0=08a828cc frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 36968 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1214 ms, COP 0 ms, caught up 949 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 155
+irqs: L8=3704 L16=183 L18=160 L21=80 dspjobs=1389  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1675644808 interp=0 jit=1675644808 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=209478 sleep=160104 gt=219588ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118161 l0=08a828cc frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 37656 KB (0 KB lost, gap 25 ms)
+time: handlers 0 (0 ms, of it asleep 1230 ms, COP 0 ms, caught up 769 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 159
+irqs: L8=3528 L16=180 L18=153 L21=80 dspjobs=1542  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1703849329 interp=0 jit=1703849329 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=213461 sleep=163195 gt=223589ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118161 l0=0978c1a8 frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 38348 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1106 ms, COP 0 ms, caught up 894 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 163
+irqs: L8=3484 L16=175 L18=153 L21=166 L29=5 dspjobs=1695  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+backlight: level 0
+audio: guest playback stopped after silence
+st pc=22003b70 cpsr=60000013 traps=0 guest=1733677727 interp=0 jit=1733677727 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=217324 sleep=166272 gt=227589ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 39036 KB (0 KB lost, gap 24 ms)
+time: handlers 0 (0 ms, of it asleep 1061 ms, COP 0 ms, caught up 938 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 165
+irqs: L8=3584 L16=173 L18=29 L21=77 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1739709981 interp=0 jit=1739709981 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=221312 sleep=170041 gt=231590ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 39724 KB (0 KB lost, gap 18 ms)
+time: handlers 0 (0 ms, of it asleep 1813 ms, COP 0 ms, caught up 186 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 165
+irqs: L8=3685 L16=174 L21=128 L29=1 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1744925985 interp=0 jit=1744925985 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=225249 sleep=173795 gt=235591ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 40412 KB (0 KB lost, gap 13 ms)
+time: handlers 0 (0 ms, of it asleep 1853 ms, COP 0 ms, caught up 146 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 165
+irqs: L8=3693 L16=174 L21=70 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1750238955 interp=0 jit=1750238955 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=229184 sleep=177524 gt=239591ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 41104 KB (0 KB lost, gap 25 ms)
+time: handlers 0 (0 ms, of it asleep 1823 ms, COP 0 ms, caught up 176 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 165
+irqs: L8=3681 L16=174 L21=80 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1756536933 interp=0 jit=1756536933 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=233311 sleep=181360 gt=243591ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 41792 KB (0 KB lost, gap 14 ms)
+time: handlers 0 (0 ms, of it asleep 1817 ms, COP 0 ms, caught up 182 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 165
+irqs: L8=3696 L16=173 L21=258 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1761896996 interp=0 jit=1761896996 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=237231 sleep=185079 gt=247591ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0978c1a8 frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 42480 KB (0 KB lost, gap 14 ms)
+time: handlers 0 (0 ms, of it asleep 1849 ms, COP 0 ms, caught up 150 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 165
+irqs: L8=3666 L16=174 L21=80 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1767866988 interp=0 jit=1767866988 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=241186 sleep=188824 gt=251592ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 43172 KB (0 KB lost, gap 14 ms)
+time: handlers 0 (0 ms, of it asleep 1835 ms, COP 0 ms, caught up 164 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 165
+irqs: L8=3700 L16=175 L21=80 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=0 guest=1773063700 interp=0 jit=1773063700 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=245117 sleep=192568 gt=255593ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=697/167 blr=1a/00 usb=0/0 audio 43860 KB (0 KB lost, gap 15 ms)
+time: handlers 0 (0 ms, of it asleep 1860 ms, COP 0 ms, caught up 139 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 165
+irqs: L8=3683 L16=178 L21=70 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000

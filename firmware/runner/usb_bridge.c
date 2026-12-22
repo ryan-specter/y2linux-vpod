@@ -18,7 +18,10 @@
  */
 #define _GNU_SOURCE
 #include "usb_bridge.h"
+#include "cable.h"
+#include "usb_role.h"
 #include "dev.h"
+#include "s5l8702.h"
 #include "raw_gadget.h"
 #include <dirent.h>
 #include <errno.h>
@@ -80,6 +83,12 @@ static time_t g_run_retry_at, g_run_delay;
  * must not restart the guest and drop the host's mount. Removed on eject,
  * medium-not-present, and whenever the bridge stops. */
 #define BRIDGE_DISK_STATE "/run/podium/guest-usb-disk"
+/* Written when a computer sends Apple's vendor SCSI firmware stream (0xC6).
+ * Repartition (0x94) means restore; a firmware upload followed by START STOP
+ * UNIT means update. The conduit stops the guest and runs the matching
+ * on-device flow. */
+#define APPLE_RESTORE_REQUEST "/run/podium/usb-restore-request"
+#define APPLE_UPDATE_REQUEST "/run/podium/usb-update-request"
 
 /* The selected iPod profile's USB product id. The retail guest's device
  * descriptor is a template: it carries idProduct 0x1200 and 255 configurations
@@ -183,11 +192,22 @@ void usb_bridge_log(const char *fmt, ...) {
     }
 }
 
+/* This session's disk state as bridge_disk_state() last set it: 1 while the
+ * guest has its medium ready, 0 when not, -1 before the first change. The
+ * bus-reset decision reads this, not BRIDGE_DISK_STATE: a runner that was
+ * killed (the wedge guard, a forced stop, a crash) leaves the file behind,
+ * and the next runner then ignored the computer's first bus reset, so the
+ * guest's controller never armed its control endpoint and the computer's
+ * GET_DESCRIPTOR timed out until the cable was pulled (USB rig, 2026-12-21,
+ * Rockbox 6G after a killed run). */
+static int g_disk_on = -1;
+
+/* Record whether the guest's disk is ready, in g_disk_on and in
+ * BRIDGE_DISK_STATE for the front end. Repeated values write nothing. */
 static void bridge_disk_state(int on)
 {
-    static int last = -1;
-    if (last == on) return;
-    last = on;
+    if (g_disk_on == on) return;
+    g_disk_on = on;
     if (on) {
         FILE *f = fopen(BRIDGE_DISK_STATE, "w");
         if (f) fclose(f);
@@ -234,6 +254,30 @@ static uint32_t g_cbw_tag;
  * a guest transfer boundary never ends the computer's data stage early. */
 static uint32_t g_cbw_in_len;
 static uint32_t g_cbw_seq;
+/* Apple firmware upload (C6) handled locally: it must never reach the guest's
+ * ATA path, where its LBA 0x3f writes would hit the visible FAT32 volume. */
+static int g_apple_upload;
+static int g_apple_restore;
+/* A computer's eject (START STOP UNIT, LoEj=1, Start=0) is answered by the
+ * guest before the bridge lets go: 1 while that command waits for the
+ * guest's CSW, then the monotonic time the CSW went out. The bridge request
+ * is withdrawn EJECT_GRACE_MS after that, so the computer receives "good"
+ * status for its eject. Withdrawing on the command block itself took the
+ * bus down under the guest's answer: Linux logged the eject as DID_ERROR
+ * (2026-12-20 rig), which a Mac reports as a disk not ejected properly.
+ * Set and read on the guest thread only. */
+#define EJECT_GRACE_MS 300
+static int g_eject_wait_csw;
+static long long g_eject_cbw_at, g_eject_csw_at;
+static uint32_t g_apple_data_left;
+static uint32_t g_apple_csw_tag;
+static int g_apple_csw_pending;
+/* WRITE BUFFER (0x3b) OUT data capture: iTunes sets the iPod clock with a
+ * 12-byte civil-calendar payload. The guest still receives the transfer; the
+ * bridge also decodes it so the Y2 host clock (and RTC) follow the sync. */
+static int g_wb_pending;
+static uint32_t g_wb_have;
+static uint8_t g_wb_buf[12];
 
 
 static int g_wake_fd = -1;              /* eventfd: an event is queued for the guest */
@@ -984,7 +1028,6 @@ static void *ep_main(void *arg) {
              * the CSW then waits until the host asks for the status phase. */
             uint32_t sent = 0, pos = 0;
             int rc = 0;
-            uint16_t maxp = t->maxpacket ? t->maxpacket : 512;
             if (len == 0)
                 rc = ep_io(USB_RAW_IOCTL_EP_WRITE, handle, data, 0);
             for (int c = 0; len && c < (nchunks ? nchunks : 1); c++) {
@@ -992,7 +1035,14 @@ static void *ep_main(void *arg) {
                 if (seg > len - pos) seg = len - pos;
                 uint32_t off = 0;
                 while (off < seg) {
-                    uint32_t chunk = seg - off > maxp ? maxp : seg - off;
+                    /* One UDC request per data segment (capped at 16 KiB as
+                     * order-2 memory, like the OUT reads). Sending a 12 KiB
+                     * READ(10) as 24 separate 512-byte requests cost 5.7 ms
+                     * per command on the host: with USB 2.0 the packets
+                     * already split at wMaxPacketSize, and data and CSW are
+                     * separate segments from in_flush(), so the host never
+                     * receives a status block inside its data stage. */
+                    uint32_t chunk = seg - off > 16384u ? 16384u : seg - off;
                     rc = ep_io(USB_RAW_IOCTL_EP_WRITE, handle, data + pos + off, chunk);
                     if (rc <= 0) break;
                     off += (uint32_t)rc;
@@ -1567,14 +1617,18 @@ static void bridge_start(void) {
      * the guest spun at 58k interrupts/s and the panel froze on its USB
      * screen). The request stays until the cable returns; the poll starts
      * the session on the tick after usb_bridge_cable() reads power again. */
-    if (!usb_bridge_cable()) {
+    if (!usb_bridge_role_start_allowed(usb_bridge_cable(),
+                                       cable_usb_insert_allowed())) {
         static time_t said;
         if (time(NULL) != said) {
             said = time(NULL);
-            usb_bridge_log("the cable is out; not starting the guest's USB");
+            usb_bridge_log("the USB role is not ready (power, data host, or accessory withdrawal); not starting the guest's USB");
         }
         return;
     }
+    /* A request from an older session must not survive into a new guest. */
+    unlink(APPLE_RESTORE_REQUEST);
+    unlink(APPLE_UPDATE_REQUEST);
     /* A previous stop that timed out left its control thread detached. Do
      * not open the controller again while that thread may still be in its
      * last ioctl: it could share the new descriptor and forward a stale
@@ -1588,7 +1642,13 @@ static void bridge_start(void) {
         }
         return;
     }
-    g_fd = open(RAW_DEVICE, O_RDWR);
+    /* Close-on-exec: the runner execs long-lived helpers (arecord for the
+     * accessory input, podium-video). The kernel releases a raw gadget only
+     * when its last descriptor closes, so a helper holding a copy keeps a
+     * bound gadget on the controller after the bridge closes its own, and
+     * the next RUN cannot bind. Seen on the Y2 on 2026-12-21: the runner's
+     * arecord held /dev/raw-gadget as its fd 11. */
+    g_fd = open(RAW_DEVICE, O_RDWR | O_CLOEXEC);
     if (g_fd < 0) {
         usb_bridge_log("%s: %s", RAW_DEVICE, strerror(errno));
         start_backoff();
@@ -1617,7 +1677,7 @@ static void bridge_start(void) {
             return;
         }
         usb_bridge_log("high-speed USB init failed: %s; retrying full speed", strerror(high_err));
-        g_fd = open(RAW_DEVICE, O_RDWR);
+        g_fd = open(RAW_DEVICE, O_RDWR | O_CLOEXEC);      /* see above */
         if (g_fd < 0) { usb_bridge_log("%s: %s", RAW_DEVICE, strerror(errno)); start_backoff(); return; }
         init.speed = USB_SPEED_FULL;
         if (ioctl(g_fd, USB_RAW_IOCTL_INIT, &init) < 0) {
@@ -1688,11 +1748,11 @@ static void bridge_retake(void) {
  * only repeat the same error. */
 static void bridge_connect(void) {
     if (g_fd < 0 || g_bus) return;
-    /* The guest can raise RUN while the cable is out (it starts its USB task
-     * from its own sense lines). Connecting then would present a session the
-     * computer cannot answer; the attach poll calls this again once power is
-     * back. */
-    if (!usb_bridge_cable()) return;
+    /* The guest can raise RUN while the cable is out or while a charge-only
+     * source is on the port. Connecting then would present a session no data
+     * host can answer; the attach poll calls this again once a data host is
+     * back and the accessory has withdrawn. */
+    if (!usb_bridge_cable() || !usb_bridge_host_attached()) return;
     if (ioctl(g_fd, USB_RAW_IOCTL_RUN, 0) < 0) {
         int err = errno;
         static time_t said;
@@ -1828,6 +1888,12 @@ static void bridge_stop(void) {
     }
     for (int i = 0; i < MAX_EPS; i++) g_eps[i].used = 0;
     g_bus = 0;
+    g_apple_upload = 0;
+    g_apple_restore = 0;
+    g_eject_wait_csw = 0;
+    g_eject_cbw_at = g_eject_csw_at = 0;
+    g_apple_data_left = 0;
+    g_apple_csw_pending = 0;
     g_soft_off = 0;                     /* the next RUN binds the gadget and attaches anew */
     g_start_retry_at = 0;
     g_start_delay = 0;
@@ -1837,6 +1903,28 @@ static void bridge_stop(void) {
     unlink(BRIDGE_REQUEST);
     bridge_disk_state(0);
     usb_bridge_log("stopped");
+}
+
+static void apple_marker(const char *path, const char *what) {
+    FILE *f = fopen(path, "w");
+    if (f) { fprintf(f, "%s\n", what); fclose(f); }
+    usb_bridge_log("apple request: %s (%s)", what, path);
+}
+
+static void apple_send_csw(uint32_t tag) {
+    struct ep_thread *t = NULL;
+    for (int i = 0; i < MAX_EPS; i++)
+        if (g_eps[i].used && g_eps[i].in) {
+            if (!t || g_eps[i].ep == 2) t = &g_eps[i];
+        }
+    if (!t) return;
+    uint8_t *csw = malloc(13);
+    if (!csw) return;
+    memcpy(csw, "USBS", 4);
+    memcpy(csw + 4, &tag, 4);
+    memset(csw + 8, 0, 4);
+    csw[12] = 0;
+    usb_bridge_ep_write(t->ep, csw, 13, NULL, 0);
 }
 
 /* One clock for everything in this file: the guest's USBCMD.RUN timing, the
@@ -1854,6 +1942,11 @@ static long long bridge_now_ms(void) {
 void usb_bridge_poll(void) {
     static long long last;
     long long now = bridge_now_ms();
+
+    /* This runner's first poll, cable or not: a disk state file here was
+     * left by a runner that did not stop cleanly, and no session of this
+     * one has started, so the guest's disk is not ready. */
+    if (g_disk_on < 0) bridge_disk_state(0);
 
     /* Four times a second: a cable plugged in during a session is noticed
      * and presented to the guest in at most 250 ms, not up to a second later
@@ -1875,17 +1968,31 @@ void usb_bridge_poll(void) {
             bridge_stop();
             return;
         }
-        /* Only start on power at the port, never on the request alone: a
-         * request that outlives the cable (the daemon re-creates it while
-         * the platform's presence supply still says in) would otherwise
-         * start, connect and stop in a loop that wedges the guest's USB
-         * task. bridge_start() checks the same condition for its other
-         * callers; this keeps the 250 ms tick from even opening the
-         * controller then. */
-        if (want && g_fd < 0 && usb_bridge_cable() &&
+        if (g_fd >= 0 && !usb_bridge_host_attached()) {
+            usb_bridge_log("the USB source is charge-only or unknown; disconnecting the guest's USB");
+            g_ctl->disconnect();
+            bridge_stop();
+            return;
+        }
+        /* Only start on power at the port with a classified data host and
+         * after the connector role machine has withdrawn the accessory and
+         * left its link idle; a request alone never takes the controller. */
+        if (want && g_fd < 0 &&
+            usb_bridge_role_start_allowed(usb_bridge_cable(),
+                                          cable_usb_insert_allowed()) &&
             time(NULL) >= g_start_retry_at) {
             bridge_start();
             g_opened_ms = now;
+        }
+        /* The eject's status has had its grace on the wire: withdraw the
+         * request, as the CBW handler used to do at once. A guest that has
+         * not answered the eject in 2 s is let go all the same. */
+        if ((g_eject_csw_at && now - g_eject_csw_at >= EJECT_GRACE_MS) ||
+            (g_eject_wait_csw && now - g_eject_cbw_at >= 2000)) {
+            g_eject_csw_at = 0;
+            g_eject_wait_csw = 0;
+            unlink(BRIDGE_REQUEST);
+            want = 0;
         }
         if (want && g_fd >= 0 && g_bus && !g_guest_run &&
             usb_bridge_eject_is_due(g_run_off_at, now)) {
@@ -1922,7 +2029,7 @@ void usb_bridge_poll(void) {
              * so the sync dies at the first reset.  While the guest's disk is
              * mounted the reset is the host's own retry, not a cable event;
              * keep the guest's session and let the next CBW continue. */
-            if (access(BRIDGE_DISK_STATE, F_OK) == 0) {
+            if (g_disk_on == 1) {
                 usb_bridge_log("bus reset ignored: the guest's disk is mounted");
                 break;
             }
@@ -1951,7 +2058,18 @@ void usb_bridge_poll(void) {
              * names a residue.  The CDB starts at byte 15.  Any bulk OUT
              * endpoint can carry it: the Video's guest uses endpoint 1 and
              * the Classic's endpoint 2, so the test is the block itself. */
-            if (!e->in && e->len == 31 && e->data &&
+            int apple_local = 0;
+            if (!e->in && e->data && e->len && g_apple_data_left) {
+                /* Data phase of a C6 firmware chunk: drain it, then finish
+                 * the command with a success status the guest never saw. */
+                uint32_t n = e->len < g_apple_data_left ? e->len : g_apple_data_left;
+                g_apple_data_left -= n;
+                apple_local = 1;
+                if (!g_apple_data_left && g_apple_csw_pending) {
+                    g_apple_csw_pending = 0;
+                    apple_send_csw(g_apple_csw_tag);
+                }
+            } else if (!e->in && e->len == 31 && e->data &&
                 !memcmp(e->data, "USBC", 4)) {
                 lat_event(0);
                 uint32_t xfer = (uint32_t)e->data[8] | ((uint32_t)e->data[9] << 8) |
@@ -1987,11 +2105,109 @@ void usb_bridge_poll(void) {
                     usb_bridge_log("CBW op 0x%02x (%u bytes); tag %02x%02x%02x%02x",
                                    op, xfer, e->data[4], e->data[5], e->data[6], e->data[7]);
                 }
-                /* START STOP UNIT with LoEj=1, Start=0 ejects the medium. */
-                if (op == 0x1b && (e->data[19] & 3u) == 2u)
+                if (op == 0xc6) {
+                    /* Apple vendor firmware stream: 90 start, 91 chunk,
+                     * 92 end, 94 repartition. Acknowledge locally so the
+                     * host reaches its reboot request, and keep the data
+                     * away from the guest's visible disk. */
+                    unsigned sub = e->data[16];
+                    apple_local = 1;
+                    if (sub == 0x90) {
+                        uint32_t fwlen = ((uint32_t)e->data[18] << 24) |
+                                         ((uint32_t)e->data[19] << 16) |
+                                         ((uint32_t)e->data[20] << 8) | e->data[21];
+                        g_apple_upload = 1;
+                        usb_bridge_log("Apple firmware upload start (kind %u, %u bytes); kept off the vPod disk",
+                                       e->data[17] & 0xffu, fwlen);
+                        if (xfer && !(e->data[12] & 0x80)) {
+                            g_apple_data_left = xfer; g_apple_csw_tag = g_cbw_tag;
+                            g_apple_csw_pending = 1;
+                        } else {
+                            apple_send_csw(g_cbw_tag);
+                        }
+                    } else if (sub == 0x91) {
+                        usb_bridge_log("Apple firmware chunk (%u bytes); kept off the vPod disk", xfer);
+                        if (xfer && !(e->data[12] & 0x80)) {
+                            g_apple_data_left = xfer; g_apple_csw_tag = g_cbw_tag;
+                            g_apple_csw_pending = 1;
+                        } else {
+                            apple_send_csw(g_cbw_tag);
+                        }
+                    } else if (sub == 0x92) {
+                        usb_bridge_log("Apple firmware upload end");
+                        apple_send_csw(g_cbw_tag);
+                    } else if (sub == 0x94) {
+                        g_apple_restore = 1;
+                        apple_marker(APPLE_RESTORE_REQUEST, "restore");
+                        apple_send_csw(g_cbw_tag);
+                        unlink(BRIDGE_REQUEST);
+                    } else {
+                        apple_local = 0;    /* 0x95 size query is read-only */
+                    }
+                }
+                /* FORMAT UNIT is a restore request: acknowledge it locally so
+                 * the host closes the command and the guest's volume is not
+                 * low-level formatted. A WRITE to LBA 0 is not: the guest's
+                 * LUN is the data volume alone, so block 0 is its boot sector,
+                 * written by every mount, Mac Erase (HFS+) and PC format
+                 * (rig 2026-12-20: taking it for a restore cut the session
+                 * and lost the write); the guest answers it. */
+                if (op == 0x04 && !g_apple_restore) {
+                    g_apple_restore = 1;
+                    apple_local = 1;
+                    apple_marker(APPLE_RESTORE_REQUEST, "restore");
+                    usb_bridge_log("host FORMAT UNIT: kept off the vPod disk");
+                    if (xfer && !(e->data[12] & 0x80)) {
+                        g_apple_data_left = xfer; g_apple_csw_tag = g_cbw_tag;
+                        g_apple_csw_pending = 1;
+                    } else {
+                        apple_send_csw(g_cbw_tag);
+                    }
+                    unlink(BRIDGE_REQUEST);
+                }
+                /* START STOP UNIT with LoEj=1, Start=0 ejects the medium.
+                 * RepriseOS leaves its USB stack running after this command,
+                 * so the guest panel stayed on "Connected" forever. Record
+                 * the eject and withdraw the bridge request: poll stops the
+                 * bridge, and podium-usbd keeps the port for the guest but
+                 * waits for a cable replug before offering the disk again.
+                 * After an Apple firmware upload this is the reboot request. */
+                if (op == 0x1b && (e->data[19] & 3u) == 2u) {
+                    if (g_apple_upload && !g_apple_restore &&
+                        access(APPLE_RESTORE_REQUEST, F_OK) != 0)
+                        apple_marker(APPLE_UPDATE_REQUEST, "update");
                     bridge_disk_state(0);
+                    usb_bridge_log("computer ejected the disk (START STOP UNIT)");
+                    g_eject_wait_csw = 1;   /* withdrawn once the guest answers */
+                    g_eject_cbw_at = bridge_now_ms();
+                }
+                /* WRITE BUFFER (CDB at byte 15): low 5 bits of CDB byte 1
+                 * are mode 1, CDB byte 2 (buffer ID) is zero, and the high
+                 * offset byte (CDB byte 3) is at least 0x0c (the clock
+                 * buffer sits at 0x0c0000). iTunes sets the iPod clock with
+                 * this 12-byte command; keep the payload for the host clock. */
+                if (op == 0x3b && !(e->data[12] & 0x80) &&
+                    (e->data[16] & 0x1f) == 1 && e->data[17] == 0 &&
+                    e->data[18] >= 0x0c && xfer >= 12u) {
+                    g_wb_pending = 1;
+                    g_wb_have = 0;
+                } else {
+                    g_wb_pending = 0;
+                    g_wb_have = 0;
+                }
+            } else if (!e->in && e->data && e->len && g_wb_pending) {
+                uint32_t take = e->len;
+                if (take > sizeof g_wb_buf - g_wb_have)
+                    take = (uint32_t)sizeof g_wb_buf - g_wb_have;
+                memcpy(g_wb_buf + g_wb_have, e->data, take);
+                g_wb_have += take;
+                if (g_wb_have >= sizeof g_wb_buf) {
+                    g_wb_pending = 0;
+                    s5l8702_clock_from_write_buffer(g_wb_buf);
+                }
             }
-            g_ctl->ep_done(e->ep, e->in, e->data, e->len);
+            if (!apple_local)
+                g_ctl->ep_done(e->ep, e->in, e->data, e->len);
             break;
         case EV_DISCONNECT:
             /* The computer stopped driving the port, not the cable leaving:
@@ -2163,6 +2379,10 @@ void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len,
         }
     }
     lat_event(is_csw ? 2 : 1);
+    if (is_csw && g_eject_wait_csw) {
+        g_eject_wait_csw = 0;
+        g_eject_csw_at = bridge_now_ms();
+    }
     if (is_csw && !data[12] &&
         (g_cbw_op == 0x00 || g_cbw_op == 0x12 || g_cbw_op == 0x25 ||
          g_cbw_op == 0x28 || g_cbw_op == 0x2a))

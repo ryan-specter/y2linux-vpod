@@ -85,3 +85,13 @@ another agent starts with the preamble in that skill.
   them. Treat guest and runner as realtime priority, optimise aggressively,
   keep the HAL firmware-neutral, and test Rockbox audio, video, plugins, games,
   rendering and expanded memory on the player with capture and Mac recordings.
+- **Product aims (every design choice):** one firmware-agnostic runner;
+  Accurate and Enhanced modes, Enhanced the default for a new setup where the
+  firmware, its extensions and its patch set allow it; flashable packages with
+  the owner's firmware preinstalled (SP Flash Tool, MTKclient, Innioasis
+  Updater); firmwares managed and updated on the player through Iridium, with
+  osos 2.0.5 always present for RepriseOS; the guest owns the Y2's USB port
+  unless the cable is charge-only; GUI performance is measured on the Y2, not
+  the Mac. Apply `reverse-engineer-anything` and `embedded-systems` on every
+  task, named or not, and weigh how the related projects and firmwares work
+  inside (`AGENTS.md` section 2b).

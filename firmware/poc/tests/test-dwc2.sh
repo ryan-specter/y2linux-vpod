@@ -15,5 +15,5 @@ fi
 cc -std=gnu99 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I"$runner" "$here/test-dwc2.c" "$runner/s5l8702.c" "$runner/cable.c" \
     "$runner/dock.c" "$runner/uartc.c" "$runner/privtrap.c" \
-    "$runner/dev_dwc2.c" "$runner/usb_classic.c" -lm -o "$out"
+    "$runner/dev_dwc2.c" "$runner/usb_classic.c" "$runner/acc.c" -lm -o "$out"
 "$out" "$body"

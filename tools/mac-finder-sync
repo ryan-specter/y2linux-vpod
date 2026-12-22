@@ -1,0 +1,73 @@
+#!/bin/sh
+# mac-finder-sync: trigger Finder's own iPod sync when the vPod volume mounts.
+#
+# Finder syncs everything selected in its device page (Music, Movies, TV Shows,
+# Podcasts, Photos) and writes the database back under the device's name. The
+# missing part was that nothing opened that device page automatically. This
+# script is safe to run from launchd every time /Volumes changes: it acts only
+# when the vPod volume is mounted, holds a single-instance lock, keeps the Mac
+# awake while AMPDevicesAgent copies, and returns when the sync finishes.
+#
+# Usage: tools/mac-finder-sync
+set -u
+
+GUID=${VPOD_FINDER_GUID:-000A2700137F2820}
+VOL=${VPOD_FINDER_VOLUME:-"/Volumes/RYAN'S Y2"}
+TMP=${TMPDIR:-/tmp}
+LOCK="$TMP/iridium-vpod-finder-sync.lock"
+LOG="${VPOD_FINDER_SYNC_LOG:-$HOME/Library/Logs/iridium-vpod-finder-sync.log}"
+DB="$VOL/iPod_Control/iTunes/iTunesDB"
+
+log() {
+    mkdir -p "${LOG%/*}" 2>/dev/null || :
+    printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG" 2>/dev/null || :
+}
+
+[ -f "$DB" ] || exit 0
+mkdir "$LOCK" 2>/dev/null || exit 0
+caffeinate -dimsu -w $$ >/dev/null 2>&1 &
+CAF=$!
+cleanup() { kill "$CAF" 2>/dev/null || :; rmdir "$LOCK" 2>/dev/null || :; }
+trap cleanup EXIT INT TERM
+
+stamp() { stat -f '%m %z' "$DB" 2>/dev/null || echo none; }
+before=$(stamp)
+log "sync start: volume=$VOL guid=$GUID db=$before"
+
+osascript -e "tell application \"Finder\" to open location \"x-finder-iTunes:$GUID\"" >/dev/null 2>&1 || {
+    log "Finder could not open the device page for $GUID"
+    exit 1
+}
+
+# Finder writes iTunesLock while AMPDevicesAgent has the device open for sync.
+# Wait briefly for it (or for a database change) so a no-op mount does not
+# sleep for the whole timeout.
+i=0
+while [ "$i" -lt 20 ]; do
+    if [ -e "$VOL/iPod_Control/iTunes/iTunesLock" ] || [ "$(stamp)" != "$before" ]; then
+        break
+    fi
+    sleep 1
+    i=$((i + 1))
+done
+seen=0
+[ -e "$VOL/iPod_Control/iTunes/iTunesLock" ] && seen=1
+[ "$(stamp)" != "$before" ] && seen=1
+if [ "$seen" = 0 ]; then
+    log "sync done: no changes needed"
+    exit 0
+fi
+
+# A full library sync can run for minutes; wait for the lock to clear, then
+# two quiet seconds while Finder finishes writing the database and artwork.
+i=0
+while [ "$i" -lt 1800 ]; do
+    if [ ! -e "$VOL/iPod_Control/iTunes/iTunesLock" ]; then
+        sleep 2
+        [ -e "$VOL/iPod_Control/iTunes/iTunesLock" ] || break
+    fi
+    sleep 1
+    i=$((i + 1))
+done
+after=$(stamp)
+log "sync done: db=$after lock_seen=$seen waited=${i}s"

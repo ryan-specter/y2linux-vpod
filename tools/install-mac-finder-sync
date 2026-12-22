@@ -1,0 +1,19 @@
+#!/bin/sh
+# install-mac-finder-sync: install and start the Finder auto-sync LaunchAgent.
+# It keeps a copy of tools/mac-finder-sync outside Documents so launchd is not
+# blocked by the Documents privacy gate.
+#
+# Usage: tools/install-mac-finder-sync
+set -eu
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+DEST="$HOME/Library/Application Support/iridium-vpod"
+AGENT="$HOME/Library/LaunchAgents/com.iridium.vpod-finder-sync.plist"
+mkdir -p "$DEST" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+cp "$HERE/mac-finder-sync" "$DEST/mac-finder-sync"
+chmod 755 "$DEST/mac-finder-sync"
+sed "s|/Users/ryan/Documents/GitHub/vpod-linux/tools/mac-finder-sync|$DEST/mac-finder-sync|" \
+    "$HERE/com.iridium.vpod-finder-sync.plist" > "$AGENT"
+launchctl bootout "gui/$(id -u)/com.iridium.vpod-finder-sync" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$AGENT"
+echo "installed $AGENT"

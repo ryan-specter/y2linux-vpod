@@ -1,0 +1,13 @@
+04:31:01Z boot wait 75.0s runner=/home/ryan.guest/usbrig/runner-host.dmafix (copy /home/ryan.guest/usbrig/fb-runner-ra-gap-dmafix) img=/home/ryan.guest/usbrig/ra-gap-afix.img guid=000A2700137F2820
+04:32:16Z language: press C (English)
+04:32:24Z main menu: press C (Music)
+04:32:28Z step 0: frame frame-0024.ppm blue_top 23 row 1
+04:32:30Z step 1: frame frame-0040.ppm blue_top 48 row 2
+04:32:32Z step 2: frame frame-0058.ppm blue_top 73 row 3
+04:32:34Z step 3: frame frame-0075.ppm blue_top 98 row 4
+04:32:36Z step 4: frame frame-0091.ppm blue_top 123 row 5
+04:32:38Z step 5: frame frame-0106.ppm blue_top 147 row 6
+04:32:40Z step 6: frame frame-0118.ppm blue_top 171 row 7
+04:32:40Z Songs selected: press C
+04:32:44Z Songs screen frame frame-0127.ppm blue_top 24
+04:32:44Z play: press C

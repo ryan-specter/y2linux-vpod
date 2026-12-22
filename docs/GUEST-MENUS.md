@@ -126,7 +126,7 @@ with (`simplelist`/`gui_synclist` for lists, `kbd_input` for the Wi-Fi
 password, `splash` for progress), compiled freestanding for the plugin load
 address, and given the header of a plugin from the same build, as
 `firmware/poc/rockbox_plugins.py` already does for the one-call plugins. A
-fork without a plugin system (PodBox) keeps the Left+Right chord to the Linux
+fork without a plugin system (PodBox) keeps the Menu+Select chord to the Linux
 menu.
 
 ## retailOS: Settings rows

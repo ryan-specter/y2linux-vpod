@@ -10,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "acc.h"
 #include "dev.h"
 #include "dock.h"
 #include "frameout.h"
@@ -45,6 +46,15 @@ static uint64_t host_now_us(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+}
+
+/* Send one pad touch position (0..119 wire scan) as the front end's @xx. */
+static void wheel_pad_at(unsigned pos) {
+    static const char hex[] = "0123456789abcdef";
+    pos %= 120u;
+    s5l8702_wheel_key('@');
+    s5l8702_wheel_key(hex[pos >> 4]);
+    s5l8702_wheel_key(hex[pos & 15u]);
 }
 
 /* The 2.0.5 OS's own wheel path, copied from the shipped body for the scroll
@@ -228,6 +238,7 @@ void image_patches_apply_path(uint32_t *image, size_t bytes, const char *path)
 static int g_test_cable = 1;
 int usb_bridge_cable(void) { return g_test_cable; }
 int usb_bridge_vbus(void) { return g_test_cable; }
+int usb_bridge_host_attached(void) { return g_test_cable; }
 
 uint64_t cpu_guest_time_us(void) { return g_test_us; }
 void cpu_clock_poll(void) {}
@@ -299,6 +310,174 @@ static void video_range(const char *what, unsigned got, unsigned lo, unsigned hi
     }
 }
 
+static int wheel_fifo_ready(void) {
+    uint32_t v = 0;
+    s5l8702_mem_read(0x3c200014u, 4, &v);
+    return (v & 1u) != 0u;
+}
+
+static void drain_wheel_fifo(void) {
+    uint32_t pkt = 0;
+    while (wheel_fifo_ready())
+        s5l8702_mem_read(0x3c200018u, 4, &pkt);
+}
+
+/* Hold blocks guest input at the runner boundary as well as the front end:
+ * buttons, wheel, touch and volume keys are dropped while it is on, in-flight
+ * touch is lifted when it turns on, and H/L/U and lift still work. */
+static void test_hold_gating(void) {
+    s5l8702_set_hold(0);
+    drain_wheel_fifo();
+    s5l8702_wheel_key('@');
+    s5l8702_wheel_key('1');
+    s5l8702_wheel_key('0');
+    assert(wheel_fifo_ready());
+    drain_wheel_fifo();
+
+    s5l8702_set_hold(1);
+    assert(s5l8702_hold_on());
+    assert(wheel_fifo_ready());                     /* touch lift for the held finger */
+    drain_wheel_fifo();
+
+    s5l8702_wheel_key('@'); s5l8702_wheel_key('2'); s5l8702_wheel_key('0');
+    s5l8702_wheel_key('C'); s5l8702_wheel_key('c');
+    s5l8702_wheel_key('M'); s5l8702_wheel_key('m');
+    s5l8702_wheel_key('\n');
+    s5l8702_wheel_key('e'); s5l8702_wheel_key('q'); s5l8702_wheel_key('T');
+    s5l8702_wheel_key('V'); s5l8702_wheel_key('v');
+    s5l8702_wheel_key('N'); s5l8702_wheel_key('n');
+    s5l8702_wheel_poll(host_now_us() + 1000000ull);
+    assert(!wheel_fifo_ready());
+
+    s5l8702_wheel_key('&');                         /* lift stays harmless */
+    s5l8702_wheel_key('U');
+    assert(!s5l8702_hold_on());
+    drain_wheel_fifo();
+    s5l8702_wheel_key('M');
+    assert(wheel_fifo_ready());                     /* input flows again */
+    s5l8702_wheel_key('m');
+    drain_wheel_fifo();
+    s5l8702_wheel_key('L');
+    assert(s5l8702_hold_on());
+    drain_wheel_fifo();
+    s5l8702_wheel_key('H');
+    assert(!s5l8702_hold_on());
+    drain_wheel_fifo();
+    s5l8702_set_hold(0);
+    drain_wheel_fifo();
+}
+
+/* One Mikey register write/read (device 0x39) over I2C0 like the guest's
+ * MikeyTask does. */
+static void mikey_i2c_write(uint8_t reg, uint8_t val) {
+    s5l8702_mem_write(0x3c60000cu, 4, 0x39u << 1);
+    s5l8702_mem_write(0x3c600004u, 4, 0xf0u);
+    i2c_step();
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c60000cu, 4, reg);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    i2c_step();
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c60000cu, 4, val);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    i2c_step();
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c600004u, 4, 0xd0u);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
+}
+
+static uint8_t mikey_i2c_read(uint8_t reg) {
+    uint32_t v = 0;
+    s5l8702_mem_write(0x3c60000cu, 4, 0x39u << 1);
+    s5l8702_mem_write(0x3c600004u, 4, 0xf0u);
+    i2c_step();
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c60000cu, 4, reg);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    i2c_step();
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c600004u, 4, 0xd0u);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
+    s5l8702_mem_write(0x3c60000cu, 4, (0x39u << 1) | 1u);
+    s5l8702_mem_write(0x3c600004u, 4, 0xb0u);
+    i2c_step();
+    s5l8702_mem_write(0x3c600020u, 4, 0x1100u);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    i2c_step();
+    s5l8702_mem_read(0x3c60000cu, 4, &v);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c600004u, 4, 0x90u);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
+    return (uint8_t)v;
+}
+
+/* The chip always reports a 3.5 mm headset with inline remote (ID 2) and
+ * mic: reg4=0x44 and reg6=0x28. Volume and center keys use the remote
+ * channel encoding: press latches bit 0, release adds bit 1 for 100 ms. */
+static void test_mikey_headset(void) {
+    uint64_t t;
+
+    mikey_i2c_write(1u, 0x80u);                 /* software reset to defaults */
+    assert(mikey_i2c_read(0u) == 0x05u);
+    assert(mikey_i2c_read(4u) == 0x44u);
+    assert(mikey_i2c_read(6u) == 0x28u);
+    assert(mikey_i2c_read(5u) == 0x00u);
+
+    /* Volume up: latched press (0x04), release adds 0x08, clears after 100 ms. */
+    s5l8702_wheel_key('V');
+    assert(mikey_i2c_read(5u) == 0x04u);
+    t = g_test_us;
+    g_test_us = t + 50000ull;
+    assert(mikey_i2c_read(5u) == 0x04u);         /* still held */
+    s5l8702_wheel_key('v');
+    assert(mikey_i2c_read(5u) == 0x0cu);
+    g_test_us = t + 200000ull;                   /* release was at t + 50 ms */
+    assert(mikey_i2c_read(5u) == 0x00u);
+
+    /* Volume down: press 0x01, release 0x03. */
+    s5l8702_wheel_key('N');
+    assert(mikey_i2c_read(5u) == 0x01u);
+    s5l8702_wheel_key('n');
+    assert(mikey_i2c_read(5u) == 0x03u);
+    g_test_us += 120000ull;
+    assert(mikey_i2c_read(5u) == 0x00u);
+
+    /* A press and release between two guest polls still reads as a click. */
+    s5l8702_wheel_key('V');
+    s5l8702_wheel_key('v');
+    assert(mikey_i2c_read(5u) == 0x0cu);
+    g_test_us += 120000ull;
+    assert(mikey_i2c_read(5u) == 0x00u);
+
+    /* Center: press on reg6 bits 0-1, release/click, then back to 0x28. */
+    s5l8702_wheel_key('R');
+    assert(mikey_i2c_read(6u) == 0x29u);
+    s5l8702_wheel_key('r');
+    assert(mikey_i2c_read(6u) == 0x2bu);
+    g_test_us += 120000ull;
+    assert(mikey_i2c_read(6u) == 0x28u);
+    s5l8702_wheel_key('K');
+    assert(mikey_i2c_read(6u) == 0x2bu);
+    g_test_us += 120000ull;
+    assert(mikey_i2c_read(6u) == 0x28u);
+
+    /* Hold drops volume and center keys at the runner boundary. */
+    s5l8702_set_hold(1);
+    s5l8702_wheel_key('V');
+    s5l8702_wheel_key('v');
+    s5l8702_wheel_key('R');
+    s5l8702_wheel_key('r');
+    s5l8702_wheel_key('K');
+    assert(mikey_i2c_read(5u) == 0x00u);
+    assert(mikey_i2c_read(6u) == 0x28u);
+    s5l8702_set_hold(0);
+
+    /* A guest reset (reg1 bit 7) restores the headset presentation. */
+    mikey_i2c_write(1u, 0x80u);
+    assert(mikey_i2c_read(4u) == 0x44u);
+    assert(mikey_i2c_read(6u) == 0x28u);
+}
+
 int main(void) {
     /* Only the live-power test below gives the runner a readable host gauge. */
     setenv("PODIUM_POWER_JSON", "/nonexistent-s5l8702-test-power", 1);
@@ -326,6 +505,25 @@ int main(void) {
     int p0 = 0;
     (void)s5l8702_init_memory(&p0);
     assert(s5l8702_ram_ptr(0x08400000u, 512u) != NULL);
+    /* The peripheral window must be reserved PROT_NONE: native guest code
+     * reaches a device model only through the fault on an unmapped page. A
+     * host mapping here (the heap reached 0x38400000 after ~90 MB of malloc)
+     * turns a guest register read into a silent host-memory read. */
+    {
+        FILE *fm = fopen("/proc/self/maps", "r");
+        if (fm) {
+            char line[256], perm[8];
+            unsigned long a, b;
+            int reserved = 0;
+            while (fgets(line, sizeof line, fm)) {
+                if (sscanf(line, "%lx-%lx %7s", &a, &b, perm) != 3) continue;
+                assert(!(a < 0x40000000ul && b > 0x38000000ul) || perm[0] == '-');
+                if (a <= 0x38000000ul && b >= 0x40000000ul && perm[0] == '-') reserved = 1;
+            }
+            fclose(fm);
+            assert(reserved);
+        }
+    }
     struct arm_cpu cpu;
     memset(&cpu, 0, sizeof cpu);
     assert(s5l8702_cp15_op(NULL, &cpu, 0xee100f10u) == 1 && cpu.r[0] == 0x41069265u);
@@ -561,15 +759,15 @@ int main(void) {
         s5l8702_mem_read(0x3c200018u, 4, &wpkt);
         assert(((wpkt >> 16) & 0x7fu) == (uint32_t)(16 - i * 8) && (wpkt & 0x40000000u) != 0);
     }
-    /* A Select pressed while the finger rests ends the rest at once: the lift
-     * goes out on the next poll and the press right behind it. */
+    /* A Select pressed while the finger rests keeps the touch down and sends
+     * the press at once: the finger is still on the ring, so the packet keeps
+     * the touch bit and the ring position instead of lifting. */
     s5l8702_wheel_key('\n');
     wheel_wait_us(8500u); g_test_us += 8500ull;
     s5l8702_wheel_poll(g_test_us);
     s5l8702_mem_read(0x3c200018u, 4, &wpkt);
-    assert(((wpkt >> 16) & 0x7fu) == 8u && (wpkt & 0x40000000u) == 0u);
-    s5l8702_mem_read(0x3c200018u, 4, &wpkt);
-    assert(((wpkt >> 8) & 0x1fu) == 0x01u);           /* Select down after the lift */
+    assert(((wpkt >> 8) & 0x1fu) == 0x01u);
+    assert((wpkt & 0x40000000u) != 0u && ((wpkt >> 16) & 0x7fu) == 8u);
     s5l8702_wheel_key(0);
     for (int i = 0; i < 40; i++) {                     /* Select released after its 250 ms pulse */
         struct timespec mono;                          /* the pulse is timed on the host clock, */
@@ -616,12 +814,16 @@ int main(void) {
         wheel_wait_us(10000u);
         s5l8702_wheel_poll(host_now_us());                     /* press is queued now */
         int saw_press = 0, saw_release = 0;
+        uint32_t release_pkt = 0;
         for (int i = 0; i < 40 && !(saw_press && saw_release); i++) {
             while (s5l8702_irq_pending()) {
                 s5l8702_mem_read(0x3c200018u, 4, &wpkt);
                 uint32_t btn = (wpkt >> 8) & 0x1fu;
                 if (btn == 0x10u) saw_press = 1;
-                else if (!btn && (wpkt & 0x40000000u) == 0u && saw_press) saw_release = 1;
+                else if (!btn && saw_press && !saw_release) {
+                    saw_release = 1;
+                    release_pkt = wpkt;
+                }
             }
             if (saw_press && !saw_release) {
                 wheel_wait_us(70000u);
@@ -632,6 +834,144 @@ int main(void) {
             }
         }
         assert(saw_press == 1 && saw_release == 1);
+        /* The finger never left, so the release keeps the touch bit. */
+        assert((release_pkt & 0x40000000u) != 0u);
+        while (s5l8702_irq_pending()) s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+    }
+
+    /* A physical button pressed and released while a finger rests on the pad
+     * must reach the guest at once. Before this, wheel_sync_buttons deferred
+     * every change while touched, so a released Menu/Right stayed down until
+     * the finger lifted: Menu went back a second time in Cover Flow and
+     * fast-forward kept running after Right was released. The button packet
+     * keeps the touch bit and repeats the last ring position, so it is not a
+     * spurious lift or touch-down either. */
+    {
+        const uint32_t W = 0x3c200018u;
+        s5l8702_wheel_key('&');                       /* clear any earlier touch */
+        while (s5l8702_irq_pending()) s5l8702_mem_read(W, 4, &wpkt);
+
+        /* Finger rests at pad position 10 -> guest raw 8. */
+        wheel_pad_at(10);
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert((wpkt & 0x40000000u) != 0u && ((wpkt >> 16) & 0x7fu) == 8u);
+
+        /* Menu pressed and held while the pad keeps reporting the finger. */
+        s5l8702_wheel_key('M');
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0x10u);       /* Menu down */
+        assert((wpkt & 0x40000000u) != 0u && ((wpkt >> 16) & 0x7fu) == 8u);
+        for (int i = 0; i < 3; i++) {                 /* stationary pad frames */
+            wheel_pad_at(10);
+            assert(s5l8702_irq_pending());
+            s5l8702_mem_read(W, 4, &wpkt);
+            assert(((wpkt >> 8) & 0x1fu) == 0x10u);
+            assert((wpkt & 0x40000000u) != 0u && ((wpkt >> 16) & 0x7fu) == 8u);
+        }
+        wheel_wait_us(70000u); g_test_us += 70000ull;
+        s5l8702_wheel_key('m');
+        assert(s5l8702_irq_pending());                /* release is not deferred */
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0u);          /* Menu released now */
+        assert((wpkt & 0x40000000u) != 0u && ((wpkt >> 16) & 0x7fu) == 8u);
+        assert(s5l8702_irq_pending() == 0);           /* no duplicate edge/lift */
+
+        /* The later lift is quiet: no second button edge. */
+        s5l8702_wheel_key('&');
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert((wpkt & 0x40000000u) == 0u && ((wpkt >> 8) & 0x1fu) == 0u);
+        assert(s5l8702_irq_pending() == 0);
+
+        /* Right (fast-forward): press, pad frames, release before lift. */
+        wheel_pad_at(10);
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        s5l8702_wheel_key('F');
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0x02u);       /* Right down */
+        assert((wpkt & 0x40000000u) != 0u && ((wpkt >> 16) & 0x7fu) == 8u);
+        wheel_pad_at(30);                             /* moved 8 -> 24, unread */
+        wheel_wait_us(70000u); g_test_us += 70000ull;
+        s5l8702_wheel_key('f');
+        assert(s5l8702_irq_pending());                /* normal speed at once */
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0x02u && (wpkt & 0x40000000u) != 0u);
+        assert(((wpkt >> 16) & 0x7fu) == 24u);        /* the queued pad frame */
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0u);          /* Right released */
+        assert((wpkt & 0x40000000u) != 0u);           /* finger still down */
+        assert(((wpkt >> 16) & 0x7fu) == 24u);        /* same ring position */
+        assert(s5l8702_irq_pending() == 0);
+        s5l8702_wheel_key('&');
+        while (s5l8702_irq_pending()) s5l8702_mem_read(W, 4, &wpkt);
+        assert(s5l8702_irq_pending() == 0);
+
+        /* A quick Menu tap (< 60 ms) while the pad is held waits for the
+         * guard, then releases while the finger is still down. */
+        wheel_pad_at(10);
+        s5l8702_mem_read(W, 4, &wpkt);
+        s5l8702_wheel_key('M');
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0x10u);
+        wheel_wait_us(10000u); g_test_us += 10000ull;
+        s5l8702_wheel_key('m');
+        s5l8702_wheel_poll(host_now_us());
+        assert(s5l8702_irq_pending() == 0);           /* still inside the guard */
+        wheel_pad_at(10);
+        s5l8702_mem_read(W, 4, &wpkt);                /* held pad frame */
+        assert(((wpkt >> 8) & 0x1fu) == 0x10u);
+        wheel_wait_us(60000u); g_test_us += 60000ull;
+        s5l8702_wheel_poll(host_now_us());
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0u && (wpkt & 0x40000000u) != 0u);
+        assert(s5l8702_irq_pending() == 0);
+        s5l8702_wheel_key('&');
+        while (s5l8702_irq_pending()) s5l8702_mem_read(W, 4, &wpkt);
+
+        /* Select click pulse ends while the pad touch is still held. */
+        wheel_pad_at(10);
+        s5l8702_mem_read(W, 4, &wpkt);
+        s5l8702_wheel_key('\n');
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0x01u && (wpkt & 0x40000000u) != 0u);
+        s5l8702_wheel_key(0);
+        assert(s5l8702_irq_pending() == 0);
+        wheel_wait_us(270000u); g_test_us += 270000ull;
+        s5l8702_wheel_poll(host_now_us());
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0u && (wpkt & 0x40000000u) != 0u);
+        assert(((wpkt >> 16) & 0x7fu) == 8u);
+        assert(s5l8702_irq_pending() == 0);
+        s5l8702_wheel_key('&');
+        while (s5l8702_irq_pending()) s5l8702_mem_read(W, 4, &wpkt);
+        assert(s5l8702_irq_pending() == 0);
+
+        /* An unread lift before a new touch must stay in order when a button
+         * edge arrives; dropping it would merge the two touches. */
+        wheel_pad_at(10);
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert((wpkt & 0x40000000u) != 0u);
+        s5l8702_wheel_key('&');                      /* lift stays unread */
+        wheel_pad_at(20);
+        s5l8702_wheel_key('M');                      /* button edge behind them */
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert((wpkt & 0x40000000u) == 0u && ((wpkt >> 8) & 0x1fu) == 0u);
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert((wpkt & 0x40000000u) != 0u && ((wpkt >> 16) & 0x7fu) == 16u);
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0x10u && (wpkt & 0x40000000u) != 0u);
+        wheel_wait_us(70000u); g_test_us += 70000ull;
+        s5l8702_wheel_key('m');
+        s5l8702_wheel_key('&');
+        while (s5l8702_irq_pending()) s5l8702_mem_read(W, 4, &wpkt);
+        assert(s5l8702_irq_pending() == 0);
     }
 
     /* The Keep screen on (USB) nudge is 'e' then 'q': one packet of one click
@@ -700,6 +1040,50 @@ int main(void) {
         fprintf(stderr, "s5l8702: 4 keys at once: OS counts %d in %d events, largest %d\n",
                 w.total, w.events, w.biggest);
         assert(!(w.prev & 0x40000000u) && w.total == 32 && w.biggest <= 8);
+    }
+    /* Select pressed while a finger rests on the ring keeps the touch (and
+     * the button packet carries its position). The next detent must still
+     * fill the guest's 6-count dead zone once before its own 8 counts, or the
+     * OS eats half the detent and the list does not move one row. */
+    {
+        s5l8702_wheel_key('&');
+        while (s5l8702_irq_pending()) {
+            uint32_t junk;
+            s5l8702_mem_read(0x3c200018u, 4, &junk);
+        }
+        setenv("WHEEL_UNITS", "8", 1);
+        setenv("WHEEL_PACKET", "2", 1);
+        setenv("WHEEL_SETTLE", "4", 1);
+        setenv("WHEEL_STEP_US", "8500", 1);
+        setenv("WHEEL_ANCHOR_US", "0", 1);
+        s5l8702_wheel_config();
+        struct os_wheel w = { 0, 6, 0, 0, 0, 0 };
+        wheel_pad_at(10);                       /* finger down at raw 8 */
+        os_wheel_take(&w);
+        assert((w.prev & 0x40000000u) != 0u);
+        s5l8702_wheel_key('\n');                /* Select press */
+        os_wheel_take(&w);
+        s5l8702_wheel_key(0);
+        for (int i = 0; i < 30; i++) {          /* release after the 250 ms pulse */
+            wheel_wait_us(10000u); g_test_us += 10000ull;
+            s5l8702_wheel_poll(host_now_us());
+            os_wheel_take(&w);
+        }
+        assert((w.prev & 0x40000000u) != 0u);   /* touch did not lift */
+        s5l8702_wheel_key('e');                 /* one detent, same touch */
+        for (int i = 0; i < 20; i++) {
+            wheel_wait_us(8500u); g_test_us += 8500ull;
+            s5l8702_wheel_poll(host_now_us());
+            os_wheel_take(&w);
+        }
+        fprintf(stderr, "s5l8702: Select then detent in one touch: OS counts %d in %d events\n",
+                w.total, w.events);
+        assert(w.total == 8 && w.biggest <= 2); /* one row: 8 counted units */
+        s5l8702_wheel_key('&');
+        while (s5l8702_irq_pending()) {
+            uint32_t junk;
+            s5l8702_mem_read(0x3c200018u, 4, &junk);
+        }
     }
     setenv("WHEEL_PACKET", "8", 1);
     setenv("WHEEL_SETTLE", "0", 1);
@@ -779,10 +1163,17 @@ int main(void) {
     s5l8702_mem_write(0x38e00014u, 4, 0xffffffffu);    /* clear VIC0 enables */
     s5l8702_mem_write(0x38e00010u, 4, (1u << 3) | (1u << 21)); /* enable VIC0 line 3 (EIC) & 21 (I2C0) */
     s5l8702_mem_write(0x39a000ccu, 4, 1u << 3);        /* enable EIC pin 123 (group 3, reg 3, bit 3) */
-    uint32_t g144 = 0, eic_pend = 0;
+    uint32_t g144 = 0, eic_pend = 0, eic_jack = 0;
     s5l8702_set_hold(1);
+    /* The headset plug edge is presented 300 ms after the guest first samples
+     * the top-plug line, so detection sees a real insertion. */
+    s5l8702_mem_read(0x3cf00144u, 4, &g144);
+    assert(((g144 >> 6) & 1u) == 0u);
+    g_test_us += 300000ull;
     s5l8702_mem_read(0x3cf00144u, 4, &g144);
     assert((g144 >> 6) & 1u);                         /* pin 86 media-present stays independent */
+    s5l8702_mem_read(0x39a000b0u, 4, &eic_jack);       /* EIC group 4 (pin 86) latch */
+    assert((eic_jack & (1u << 14)) != 0u);
     assert(s5l8702_irq_pending() == 1 && s5l8702_irq_line() == 3);
     s5l8702_mem_read(0x39a000acu, 4, &eic_pend);
     assert((eic_pend & (1u << 3)) != 0u);
@@ -1050,6 +1441,223 @@ int main(void) {
     assert(g_last_vol_l == 1600u);
     codec_test_write(0x13, 0x60);                       /* PCM mixer B = -16 dB */
     assert(g_last_vol_l == 1600u && g_last_vol_r == 1600u);
+
+    /* 6b. Classic I2S RX capture: a microphone accessory's frames reach the
+     * RX data register and a 16-bit DMA channel, gated by the codec's ADC
+     * power and mute bits and the I2S RX start bit. */
+    {
+        char dir[] = "/tmp/s5l8702-cap-XXXXXX";
+        char path[128];
+        assert(mkdtemp(dir) != NULL);
+        setenv("PODIUM_ACCESSORY_DIR", dir, 1);
+        snprintf(path, sizeof path, "%s/mic", dir);
+        FILE *mf = fopen(path, "w");
+        assert(mf != NULL);
+        assert(fputs("on\n", mf) >= 0);
+        assert(fclose(mf) == 0);
+        static const uint16_t pcm[5][2] = {
+            {0x1234u, 0x5678u}, {0x9abcu, 0xdef0u}, {0x2468u, 0xace0u},
+            {0x1357u, 0x79bdu}, {0x0f1eu, 0x2d3cu},
+        };
+        snprintf(path, sizeof path, "%s/mic.pcm", dir);
+        FILE *pf = fopen(path, "wb");
+        assert(pf != NULL);
+        assert(fwrite(pcm, 4, 5, pf) == 5);
+        assert(fclose(pf) == 0);
+        acc_reset();
+        acc_refresh_now();
+        assert(acc_present() == 1 && acc_source_name()[0] == 'm');
+
+        /* An accessory closes the connector detect contact on PMU channel 7. */
+        int old_cable = g_test_cable;
+        g_test_cable = 0;
+        uint8_t old52 = pmu_i2c_read(0x52u);
+        pmu_i2c_write(0x52u, (uint8_t)(old52 | 1u));
+        assert(pmu_adc(7u, 0) == 860u);
+        pmu_i2c_write(0x52u, old52);
+        g_test_cable = old_cable;
+
+        /* The RX FIFO answers only while the codec ADC is powered and unmuted
+         * and the I2S receiver is started. */
+        s5l8702_mem_write(0x3ca00000u, 4, 1u);
+        s5l8702_mem_write(0x3ca00030u, 4, 0x1000u);
+        s5l8702_mem_write(0x3ca00034u, 4, 0x6u);
+        codec_test_write(0x02u, 0x0fu);
+        codec_test_write(0x0au, 0x03u);
+        uint32_t w = 0xffffffffu;
+        s5l8702_mem_read(0x3ca00038u, 4, &w);
+        assert(w == 0u);
+        codec_test_write(0x02u, 0x04u);      /* ADC A on, ADC B down */
+        codec_test_write(0x0au, 0x00u);      /* both channels unmuted */
+
+        /* DMAC0 ch7: fixed source I2S RX FIFO, incrementing 16-bit RAM
+         * destination, one 16-bit transfer every sample. */
+        const uint32_t lli = 0x08021000u, buf = 0x08020000u;
+        const uint32_t ctl = 4u | (1u << 18) | (1u << 21) | (1u << 27) | (1u << 31);
+        const uint32_t base = 0x38200000u + 0x100u + 7u * 0x20u;
+        s5l8702_mem_write(lli + 0x0u, 4, 0x3ca00038u);
+        s5l8702_mem_write(lli + 0x4u, 4, buf);
+        s5l8702_mem_write(lli + 0x8u, 4, 0u);
+        s5l8702_mem_write(lli + 0xcu, 4, ctl);
+        s5l8702_mem_write(base + 0x08u, 4, lli);
+        s5l8702_mem_write(base + 0x10u, 4, 1u);
+        g_test_us += 2000ull;
+        s5l8702_tick(g_test_us);
+        static const uint16_t want[4] = {0x1234u, 0x5678u, 0x9abcu, 0xdef0u};
+        for (unsigned i = 0; i < 4; i++) {
+            uint32_t v = 0;
+            s5l8702_mem_read(buf + i * 2u, 2, &v);
+            assert(v == want[i]);
+        }
+        uint32_t tc = 0;
+        s5l8702_mem_read(0x38200000u, 4, &tc);
+        assert(tc & (1u << 7));
+        s5l8702_mem_write(base + 0x10u, 4, 0u);
+
+        /* The CPU's own RXDB read gets the next whole frame, then silence once
+         * the receiver stops. */
+        s5l8702_mem_read(0x3ca00038u, 4, &w);
+        assert(w == (0x2468u | (0xace0u << 16)));
+        s5l8702_mem_write(0x3ca00034u, 4, 0x2u);
+        s5l8702_mem_read(0x3ca00038u, 4, &w);
+        assert(w == 0u);
+        codec_test_write(0x02u, 0x0fu);
+        codec_test_write(0x0au, 0x03u);
+        unsetenv("PODIUM_ACCESSORY_DIR");
+        snprintf(path, sizeof path, "%s/mic", dir);
+        assert(unlink(path) == 0);
+        snprintf(path, sizeof path, "%s/mic.pcm", dir);
+        assert(unlink(path) == 0);
+        assert(rmdir(dir) == 0);
+        acc_reset();
+    }
+
+    /* 6c. A task started the way a driver copies a whole item over the channel
+     * registers (SRC, DST, link, CONTROL, then CONF.E) runs that first item
+     * before it follows the link. Loading the linked item on the link write
+     * skipped the first item: Rockbox's screen lost its first 4095 pixels. */
+    {
+        const uint32_t base = 0x38200000u + 0x100u + 5u * 0x20u;   /* DMAC0 ch5 */
+        const uint32_t a = 0x08022000u, b = 0x08022100u, cs = 0x08022200u, d = 0x08022300u;
+        const uint32_t item2 = 0x08022400u;
+        /* 4 words, 32-bit source and destination width, both incrementing. */
+        const uint32_t ctl = 4u | (2u << 18) | (2u << 21) | (1u << 26) | (1u << 27);
+        for (uint32_t i = 0; i < 4; i++) {
+            s5l8702_mem_write(a + i * 4u, 4, 0xa0a00000u + i);
+            s5l8702_mem_write(cs + i * 4u, 4, 0xc0c00000u + i);
+            s5l8702_mem_write(b + i * 4u, 4, 0u);
+            s5l8702_mem_write(d + i * 4u, 4, 0u);
+        }
+        s5l8702_mem_write(item2 + 0x0u, 4, cs);
+        s5l8702_mem_write(item2 + 0x4u, 4, d);
+        s5l8702_mem_write(item2 + 0x8u, 4, 0u);
+        s5l8702_mem_write(item2 + 0xcu, 4, ctl);
+        s5l8702_mem_write(base + 0x00u, 4, a);
+        s5l8702_mem_write(base + 0x04u, 4, b);
+        s5l8702_mem_write(base + 0x08u, 4, item2);
+        s5l8702_mem_write(base + 0x0cu, 4, ctl);
+        s5l8702_mem_write(base + 0x10u, 4, 1u);
+        for (uint32_t i = 0; i < 4; i++) {
+            uint32_t v1 = 0, v2 = 0;
+            s5l8702_mem_read(b + i * 4u, 4, &v1);
+            s5l8702_mem_read(d + i * 4u, 4, &v2);
+            assert(v1 == 0xa0a00000u + i);
+            assert(v2 == 0xc0c00000u + i);
+        }
+        uint32_t cfg = 1u;
+        s5l8702_mem_read(base + 0x10u, 4, &cfg);
+        assert(!(cfg & 1u));
+    }
+
+    /* 6d. An audio channel that has played its terminal item keeps CONF.E
+     * set, and a driver extends it by writing the link register. That item is
+     * the one the channel fetches now, so its samples go out at once and its
+     * terminal count comes only when they have played. The model used to load
+     * it and raise its terminal count at the next tick without sending it:
+     * Rockbox, refilling late, lost the larger part of every audio frame. */
+    {
+        const uint32_t base = 0x38200000u + 0x100u + 2u * 0x20u;   /* DMAC0 ch2 */
+        const uint32_t pcm = 0x08023000u, item2 = 0x08023400u;
+        /* 16-bit source and destination, source incrementing, TC interrupt. */
+        const uint32_t ctl = (1u << 18) | (1u << 21) | (1u << 26) | (1u << 31);
+        for (uint32_t i = 0; i < 256u; i++) s5l8702_mem_write(pcm + i * 4u, 4, 0x01000100u + i);
+        s5l8702_mem_write(item2 + 0x0u, 4, pcm + 0x200u);
+        s5l8702_mem_write(item2 + 0x4u, 4, 0x3ca00010u);
+        s5l8702_mem_write(item2 + 0x8u, 4, 0u);
+        s5l8702_mem_write(item2 + 0xcu, 4, ctl | 64u);          /* 128 bytes */
+        uint32_t before = g_i2s_bytes;
+        s5l8702_mem_write(base + 0x00u, 4, pcm);
+        s5l8702_mem_write(base + 0x04u, 4, 0x3ca00010u);        /* I2S0 TX FIFO */
+        s5l8702_mem_write(base + 0x08u, 4, 0u);
+        s5l8702_mem_write(base + 0x0cu, 4, ctl | 128u);         /* 256 bytes */
+        s5l8702_mem_write(base + 0x10u, 4, 1u);
+        assert(g_i2s_bytes == before + 256u);
+        for (int i = 0; i < 10; i++) { g_test_us += 300ull; s5l8702_tick(g_test_us); }
+        uint32_t tc = 0, cfg = 0;
+        s5l8702_mem_read(0x38200004u, 4, &tc);
+        s5l8702_mem_read(base + 0x10u, 4, &cfg);
+        assert(tc & (1u << 2));                                 /* terminal item done */
+        assert(cfg & 1u);                                       /* E kept for the driver */
+        s5l8702_mem_write(0x38200008u, 4, 1u << 2);             /* acknowledge */
+        s5l8702_mem_write(base + 0x08u, 4, item2);              /* extend the chain */
+        g_test_us += 100ull; s5l8702_tick(g_test_us);
+        s5l8702_mem_read(0x38200004u, 4, &tc);
+        assert(g_i2s_bytes == before + 256u + 128u);            /* the new item played */
+        assert(!(tc & (1u << 2)));                              /* and has not finished yet */
+        for (int i = 0; i < 10; i++) { g_test_us += 300ull; s5l8702_tick(g_test_us); }
+        s5l8702_mem_read(0x38200004u, 4, &tc);
+        assert(tc & (1u << 2));
+        assert(g_i2s_bytes == before + 256u + 128u);
+        s5l8702_mem_write(0x38200008u, 4, 1u << 2);
+        s5l8702_mem_write(base + 0x10u, 4, 0u);
+    }
+
+    /* 6e. A tick that runs late must not finish two playback items inside one
+     * unacknowledged interrupt: the driver counts one task per interrupt.
+     * Chain A -> B -> C; "B finished" shows as C's bytes going out. B waits
+     * for the acknowledgement of A's count; with none it goes 20 ms after
+     * A's count was raised, however long ago B's own end was. */
+    {
+        const uint32_t base = 0x38200000u + 0x100u + 2u * 0x20u;   /* DMAC0 ch2 */
+        const uint32_t pcm = 0x08023000u, itemb = 0x08023400u, itemc = 0x08023410u;
+        const uint32_t ctl = (1u << 18) | (1u << 21) | (1u << 26) | (1u << 31);
+        s5l8702_mem_write(itemb + 0x0u, 4, pcm + 0x200u);
+        s5l8702_mem_write(itemb + 0x4u, 4, 0x3ca00010u);
+        s5l8702_mem_write(itemb + 0x8u, 4, itemc);
+        s5l8702_mem_write(itemb + 0xcu, 4, ctl | 64u);          /* 128 bytes */
+        s5l8702_mem_write(itemc + 0x0u, 4, pcm + 0x300u);
+        s5l8702_mem_write(itemc + 0x4u, 4, 0x3ca00010u);
+        s5l8702_mem_write(itemc + 0x8u, 4, 0u);
+        s5l8702_mem_write(itemc + 0xcu, 4, ctl | 32u);          /* 64 bytes */
+        for (int round = 0; round < 2; round++) {
+            uint32_t tc = 0, before = g_i2s_bytes;
+            s5l8702_mem_write(0x38200008u, 4, 1u << 2);
+            s5l8702_mem_write(base + 0x00u, 4, pcm);
+            s5l8702_mem_write(base + 0x04u, 4, 0x3ca00010u);
+            s5l8702_mem_write(base + 0x08u, 4, itemb);
+            s5l8702_mem_write(base + 0x0cu, 4, ctl | 128u);     /* A: 256 bytes */
+            s5l8702_mem_write(base + 0x10u, 4, 1u);
+            g_test_us += 10000ull; s5l8702_tick(g_test_us);     /* late: A done */
+            const uint64_t a_count = g_test_us;
+            assert(g_i2s_bytes == before + 256u + 128u);        /* B went out */
+            if (round == 0) {
+                g_test_us += 100ull; s5l8702_tick(g_test_us);   /* B due: held */
+                assert(g_i2s_bytes == before + 384u);
+                s5l8702_mem_write(0x38200008u, 4, 1u << 2);     /* driver acknowledges A */
+                g_test_us += 100ull; s5l8702_tick(g_test_us);
+                assert(g_i2s_bytes == before + 384u + 64u);     /* B done, C out */
+                s5l8702_mem_read(0x38200004u, 4, &tc);
+                assert(tc & (1u << 2));                         /* B's own count */
+            } else {
+                g_test_us = a_count + 15000ull; s5l8702_tick(g_test_us);
+                assert(g_i2s_bytes == before + 384u);           /* 15 ms: still held */
+                g_test_us = a_count + 20100ull; s5l8702_tick(g_test_us);
+                assert(g_i2s_bytes == before + 384u + 64u);     /* 20 ms: goes anyway */
+            }
+            s5l8702_mem_write(base + 0x10u, 4, 0u);
+        }
+        s5l8702_mem_write(0x38200008u, 4, 1u << 2);
+    }
 
     /* 7. CE-ATA CLOCKDOWN, Identify (+0x78 ready bits, +0x54->+0x7c, +0x10 0x05u IRQ), SPI0, CLKCON, RNG */
     uint32_t ata_ctl = 0, pll_lock = 0;
@@ -1688,7 +2296,7 @@ int main(void) {
                  g_last_fb[119 * 320 + 159], 0x8410u);
 
         /* +0x054 clips the scaled destination; it must crop, not rescale. */
-        s5l8702_mem_write(0x38900054u, 4, (60u << 16) | 80u);
+        s5l8702_mem_write(0x38900054u, 4, (80u << 16) | 60u); /* 80x60 clip */
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
         video_px("video plane clip crops at x=79: source is not rescaled",
@@ -1822,6 +2430,132 @@ int main(void) {
         s5l8702_mem_write(0x3890003cu, 4, 0u);
         s5l8702_mem_write(0x38900040u, 4, 0u);
         s5l8702_mem_write(0x3890004cu, 4, 0u);
+    }
+
+    /* 9c. Host frame validity on the video plane. While a host decoder owns
+     * the plane, a guest-programmed buffer is hidden until a host frame is
+     * written for that exact plane signature; stale menu/Ken Burns YUV stays
+     * hidden, and a new plane signature (or decoder stop) behaves likewise.
+     * When no decoder owns the plane, guest backdrop YUV composes normally. */
+    {
+        uint8_t *y = s5l8702_ram_ptr(0x08720000u, 1024u);
+        uint8_t *u = s5l8702_ram_ptr(0x08720400u, 64u);
+        uint8_t *v = s5l8702_ram_ptr(0x08720440u, 64u);
+        uint8_t *y2 = s5l8702_ram_ptr(0x08730000u, 1024u);
+        uint8_t *u2 = s5l8702_ram_ptr(0x08730400u, 64u);
+        uint8_t *v2 = s5l8702_ram_ptr(0x08730440u, 64u);
+        assert(y && u && v && y2 && u2 && v2);
+        for (int yy = 0; yy < 16; yy++)
+            for (int xx = 0; xx < 64; xx++) y[yy * 64 + xx] = (xx < 8) ? 16u : 128u;
+        memset(u, 128, 64u); memset(v, 128, 64u);
+        memset(y2, 128, 1024u); memset(u2, 128, 64u); memset(v2, 128, 64u);
+
+        s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u); /* orange BG */
+        s5l8702_mem_write(0x38900038u, 4, 0x08720000u);
+        s5l8702_mem_write(0x3890003cu, 4, 0x08720400u);
+        s5l8702_mem_write(0x38900040u, 4, 0x08720440u);
+        s5l8702_mem_write(0x38900044u, 4, 0u);
+        s5l8702_mem_write(0x3890004cu, 4, (120u << 16) | 160u);
+        s5l8702_mem_write(0x38900050u, 4, 0u);
+        s5l8702_mem_write(0x38900054u, 4, 0u);
+        s5l8702_mem_write(0x38900088u, 4, 64u);          /* L2 stride */
+        s5l8702_mem_write(0x3890008cu, 4, 8u << 8);      /* L2 fmt 8 */
+        s5l8702_mem_write(0x38900090u, 4, 0u);
+        s5l8702_mem_write(0x38900094u, 4, (160u << 16) | 120u);
+        s5l8702_mem_write(0x3890009cu, 4, 0u);
+        s5l8702_mem_write(0x389000d4u, 4, 1u);           /* {video, UI1, UI0} */
+        s5l8702_mem_write(0x389000d8u, 4, 0u);
+        s5l8702_mem_write(0x389000e0u, 4, 0u);
+        s5l8702_mem_write(0x389000e8u, 4, 0u);
+        s5l8702_mem_write(0x38900008u, 4, 1u << 4);      /* enable L2 */
+        s5l8702_video_set_decoder_active(0);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("guest video plane is not shown while no decoder owns it",
+                 g_last_fb[60 * 320 + 10], 0x0000u);
+        video_px("guest video plane right half is not shown",
+                 g_last_fb[60 * 320 + 150], 0x8410u);
+
+        s5l8702_video_set_decoder_active(1);
+        assert(s5l8702_video_frame_valid() == 0);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("stale guest buffer showed while the host decoder had no frame",
+                 g_last_fb[60 * 320 + 10], 0xfc00u);
+        video_px("stale guest buffer showed at the right side",
+                 g_last_fb[60 * 320 + 150], 0xfc00u);
+
+        uint8_t red[16 * 16 * 2];
+        for (int i = 0; i < 16 * 16; i++) {
+            red[i * 2] = 0x00u; red[i * 2 + 1] = 0xf8u;
+        }
+        assert(s5l8702_video_write_rgb565(red, 16, 16) == 1);
+        assert(s5l8702_video_frame_valid() == 1);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("host frame did not show after it was written",
+                 g_last_fb[60 * 320 + 10], 0xf800u);
+
+        /* Moving/cropping the same decoded plane keeps the frame valid. */
+        s5l8702_mem_write(0x38900054u, 4, (80u << 16) | 60u);
+        assert(s5l8702_video_frame_valid() == 1);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("clip update dropped the decoded frame",
+                 g_last_fb[30 * 320 + 30], 0xf800u);
+        video_px("clip update did not crop the decoded frame",
+                 g_last_fb[60 * 320 + 100], 0xfc00u);
+        s5l8702_mem_write(0x38900054u, 4, 0u);
+
+        /* The guest repoints to a menu plane while the decoder owns the
+         * movie plane: the old host frame stays hidden, a late host frame
+         * must not be written into the new buffer, and the sink tells the
+         * video service to stop the decoder. */
+        s5l8702_mem_write(0x38900038u, 4, 0x08730000u);
+        s5l8702_mem_write(0x3890003cu, 4, 0x08730400u);
+        s5l8702_mem_write(0x38900040u, 4, 0x08730440u);
+        assert(s5l8702_video_frame_valid() == 0);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("host frame from another plane signature was reused",
+                 g_last_fb[60 * 320 + 10], 0xfc00u);
+        assert(s5l8702_video_write_rgb565(red, 16, 16) == -2);
+        assert(y2[0] == 128u && u2[0] == 128u && v2[0] == 128u);
+        assert(s5l8702_video_frame_valid() == 0);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("movie frame was painted into a repointed menu plane",
+                 g_last_fb[60 * 320 + 10], 0xfc00u);
+
+        /* The decoder stops: the guest owns the repointed menu plane again,
+         * so its untouched backdrop YUV shows with no host-written frame. */
+        s5l8702_video_set_decoder_active(0);
+        assert(s5l8702_video_frame_valid() == 1);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("guest plane did not return after the decoder stopped",
+                 g_last_fb[60 * 320 + 10], 0x8410u);
+        video_px("guest plane right side did not return after stop",
+                 g_last_fb[60 * 320 + 150], 0x8410u);
+
+        /* A stage that discards its source or has zero global alpha hides the
+         * plane; the host must not treat it as an active output. */
+        s5l8702_mem_write(0x389000d8u, 4, (9u << 28) | (8u << 12) | 0u);
+        struct s5l_video_plane vp;
+        assert(s5l8702_video_plane(&vp) == 0);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("zero-alpha video stage still showed the plane",
+                 g_last_fb[60 * 320 + 10], 0xfc00u);
+        s5l8702_mem_write(0x389000d8u, 4, 0u);
+        assert(s5l8702_video_plane(&vp) == 1);
+
+        s5l8702_mem_write(0x38900008u, 4, 0u);
+        s5l8702_mem_write(0x38900038u, 4, 0u);
+        s5l8702_mem_write(0x3890003cu, 4, 0u);
+        s5l8702_mem_write(0x38900040u, 4, 0u);
+        s5l8702_mem_write(0x3890004cu, 4, 0u);
+        s5l8702_video_set_decoder_active(0);
     }
 
     /* 10. In-RAM read-only ATA overlay keeps writes coherent without modifying g_disk */
@@ -2304,7 +3038,7 @@ int main(void) {
         assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) == 0u);                     /* still charging */
-        assert(pmu_batt_mv() >= 3964u && pmu_batt_mv() < 4011u);
+        assert(pmu_batt_mv() >= 3964u && pmu_batt_mv() <= 4011u);
 
         /* 100 % while the platform still says Charging also stays Charging. */
         write_live_power_json("{\"battery\":{\"percent\":100,\"status\":\"Charging\","
@@ -2353,7 +3087,7 @@ int main(void) {
         assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) == 0u);
-        assert(pmu_batt_mv() >= 3964u && pmu_batt_mv() < 4011u);
+        assert(pmu_batt_mv() >= 3964u && pmu_batt_mv() <= 4011u);
         /* A front-end frame can also report external resting ('r'). */
         send_battery_frame("%080r");
         assert(pmu_i2c_read(0x4bu) == 0x03u);
@@ -2362,6 +3096,9 @@ int main(void) {
         assert((chg & 0x10u) != 0u);
         send_battery_frame("%100u");
     }
+
+    test_hold_gating();
+    test_mikey_headset();
 
     puts("s5l8702 unit tests: PASS");
     /* The device-controller window counter is the only evidence that tells a

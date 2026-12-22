@@ -19,7 +19,8 @@ if command -v cc >/dev/null 2>&1; then
     # would need stubs for the machine the accessory never touches.
     cc -O2 -Wall -Wextra -I"$root/firmware/runner" \
         "$here/test-dock.c" "$root/firmware/runner/dock.c" \
-        "$root/firmware/runner/acc.c" -o "$tmp/test-dock"
+        "$root/firmware/runner/acc.c" "$root/firmware/runner/cable.c" \
+        "$root/firmware/runner/usb_role.c" -o "$tmp/test-dock"
     "$tmp/test-dock"
     exit 0
 fi
@@ -30,5 +31,6 @@ docker run --rm --network host -v "$root":/src -w /src debian:bookworm \
             DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=10 install -y -qq gcc libc6-dev >/dev/null &&
             cc -O2 -Wall -Wextra -I/src/firmware/runner \
                 /src/firmware/poc/tests/test-dock.c /src/firmware/runner/dock.c \
-                /src/firmware/runner/acc.c -o /tmp/test-dock &&
+                /src/firmware/runner/acc.c /src/firmware/runner/cable.c \
+                /src/firmware/runner/usb_role.c -o /tmp/test-dock &&
             /tmp/test-dock'

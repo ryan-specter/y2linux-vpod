@@ -1,19 +1,24 @@
 /*
  * iridium-click.h: the click wheel's click, for every Iridium screen.
  *
- * An iPod clicks a small piezo speaker once per wheel step and button press.
- * The Y2 has no piezo but has a vibration motor ("regulator-haptic", a
- * force-feedback input device), so the click is a very short pulse of the
- * motor: felt in the hand where the iPod's was heard, at the same moments.
+ * An iPod clicks a small piezo speaker as the wheel turns. The Y2 has no
+ * piezo but has a vibration motor ("regulator-haptic", a force-feedback input
+ * device), so each click is a 5 ms pulse of the motor: felt in the hand where
+ * the iPod's was heard, at the same moments.
  *
- * The owner chooses it in Iridium > Settings > Click; the choice is the file
- * CLICK_SETTING ("haptic" or "off"; absent means haptic). Readers re-check
- * the file at most once a second, so a change applies without a restart.
+ * The iPod's own Settings > Clicker decides whether there are clicks at all.
+ * While the vPod runs, the front end pulses the motor exactly when the
+ * firmware pulses its piezo (click_pulse) and notes in CLICK_SETTING whether
+ * it does ("on" or "off"). Iridium's own screens follow that note (click), so
+ * one setting covers both; without a note they click, as a new iPod does.
+ * Readers re-check the file at most once a second.
  *
  * Header-only, so the static front ends each get their own copy:
  *   click_init()   find the motor and upload the pulse (cheap to call again)
- *   click()        one click, if enabled; never blocks
- * Nothing is written while the motor is missing or the setting is off.
+ *   click()        one click, if the vPod's clicker is on; never blocks
+ *   click_pulse()  one click because the piezo fired
+ *   click_note()   record whether the vPod clicks
+ * Nothing is written while the motor is missing.
  */
 #ifndef IRIDIUM_CLICK_H
 #define IRIDIUM_CLICK_H
@@ -27,10 +32,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#define CLICK_SETTING   "/data/iridium/click"
+#define CLICK_SETTING   "/data/iridium/vpod-clicker"
 #define CLICK_DEVICE    "regulator-haptic"
-#define CLICK_PULSE_MS  20       /* a vibration motor needs ~20 ms to spin up enough to feel */
-#define CLICK_GAP_MS    30       /* a fast turn sends steps closer than this: merge them */
+#define CLICK_PULSE_MS  5        /* a tick, not a buzz */
+#define CLICK_GAP_MS    20       /* a fast turn sends steps closer than this: merge them */
 
 static struct {
     int fd;                  /* the motor's event device, -1 when absent */
@@ -104,12 +109,9 @@ static __attribute__((unused)) void click_init(void)
         closedir(d);
 }
 
-/* One click: start the pulse (the motor stops by itself after it). */
-static __attribute__((unused)) void click(void)
+/* Start one pulse (the motor stops by itself after it). */
+static __attribute__((unused)) void click_pulse(void)
 {
-    click_setting();
-    if (!click_state.on)
-        return;
     click_init();
     if (click_state.fd < 0)
         return;
@@ -123,6 +125,28 @@ static __attribute__((unused)) void click(void)
     ev.code = (unsigned short)click_state.effect;
     ev.value = 1;
     if (write(click_state.fd, &ev, sizeof ev) < 0) { /* a busy motor drops a click */ }
+}
+
+/* One click of an Iridium screen, if the vPod's clicker is on. */
+static __attribute__((unused)) void click(void)
+{
+    click_setting();
+    if (click_state.on)
+        click_pulse();
+}
+
+/* Record whether the vPod's clicker is on; writes only when it changes. */
+static __attribute__((unused)) void click_note(int on)
+{
+    static int noted = -1;
+    if (on == noted)
+        return;
+    FILE *f = fopen(CLICK_SETTING ".new", "we");
+    if (!f)
+        return;
+    fputs(on ? "on\n" : "off\n", f);
+    if (fclose(f) == 0 && rename(CLICK_SETTING ".new", CLICK_SETTING) == 0)
+        noted = on;
 }
 
 #endif

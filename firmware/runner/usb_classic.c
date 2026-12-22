@@ -92,8 +92,8 @@ static void build_descriptors(void)
         18, 1, 0x00, 0x02, 0x00, 0x00, 0x00, 64,     /* 0x9e3b27 template */
         0xac, 0x05,                                  /* vendor 0x05ac        */
         (uint8_t)(USB_CLASSIC_PID & 0xff), (uint8_t)(USB_CLASSIC_PID >> 8),
-        0x00, 0x12,                                  /* bcdDevice 0x1200     */
-        1, 2, 3, 1                                   /* strings, 1 config    */
+        0x00, 0x01,                                  /* bcdDevice 0x0100     */
+        1, 2, 3, 2                                   /* strings, 2 configs   */
     };
     /* The guest's own config template (body 0x9e3b14) carries 0xc0 and 0xfa
      * for these two fields: self-powered, 500 mA. Its wTotalLength and
@@ -381,7 +381,7 @@ static void exec_cbw(void)
             inq[4] = 31;
             memcpy(inq + 8, "Apple   ", 8);          /* guest 0xfd314 */
             memcpy(inq + 16, "iPod            ", 16); /* guest 0xfd320 */
-            memcpy(inq + 32, "1.00", 4);
+            memcpy(inq + 32, "1.62", 4);
             send_in_clamped(inq, sizeof inq);
         }
         m.nleft = 0;

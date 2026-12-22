@@ -5,6 +5,9 @@
  * Keeps TCP port 5900 open at ~0% CPU even when the LXDE desktop and x11vnc
  * are stopped. An incoming VNC client is checked against /data/iridium/vnc-off;
  * if VNC is allowed:
+ *   0. While x11vnc is not running, the listener sends the RFB greeting itself
+ *      and acts only once the client answers with its RFB version, so a port
+ *      scan or any stray connection never stops the player.
  *   1. If x11vnc is already listening on 127.0.0.1:5901, proxies straight in.
  *   2. Otherwise writes /run/iridium/vnc-ondemand and /data/podium/next-mode
  *      ("desktop-vnc"), stops any safe running player process (podium-emulator,
@@ -192,6 +195,61 @@ static int write_all_fd(int fd, const uint8_t *buf, size_t n)
     return 0;
 }
 
+/* Read exactly n bytes from fd within ms milliseconds in total. Returns 0 when
+ * all n bytes arrived, -1 on a timeout, an error or the peer closing. */
+static int read_full_timeout(int fd, uint8_t *buf, size_t n, int ms)
+{
+    size_t off = 0;
+    while (off < n) {
+        struct pollfd p = { .fd = fd, .events = POLLIN };
+        int rc = poll(&p, 1, ms);
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc <= 0) return -1;
+        ssize_t r = read(fd, buf + off, n - off);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return -1;
+        off += (size_t)r;
+        ms = ms > 250 ? ms - 250 : 250;   /* coarse budget: a viewer answers at once */
+    }
+    return 0;
+}
+
+/* RFB ProtocolVersion: the server speaks first with these 12 bytes and a VNC
+ * viewer answers with its own 12 ("RFB 003.00x\n"). A port scan, a router's
+ * device probe or any other stray TCP connection sends nothing, so only a
+ * viewer's answer may stop the guest and start the desktop. */
+#define RFB_VERSION     "RFB 003.008\n"
+#define RFB_VERSION_LEN 12
+#define RFB_ANSWER_MS   10000
+
+/* Greet a new client as the RFB server would and wait for its version reply.
+ * Returns 0 and fills answer[12] when the client is a VNC viewer; -1 for
+ * anything else (no answer within RFB_ANSWER_MS, a hang-up, other bytes).
+ * Changes no player state. */
+static int rfb_client_hello(int cfd, uint8_t answer[RFB_VERSION_LEN])
+{
+    if (write_all_fd(cfd, (const uint8_t *)RFB_VERSION, RFB_VERSION_LEN) != 0)
+        return -1;
+    if (read_full_timeout(cfd, answer, RFB_VERSION_LEN, RFB_ANSWER_MS) != 0)
+        return -1;
+    if (memcmp(answer, "RFB 003.", 8) != 0 || answer[RFB_VERSION_LEN - 1] != '\n')
+        return -1;
+    return 0;
+}
+
+/* Finish the version exchange with x11vnc on behalf of a client that already
+ * answered our greeting: drop x11vnc's own 12-byte greeting (the client has
+ * had one) and pass on the client's answer. Both offer 3.8, so the answer the
+ * client chose for ours is valid for x11vnc too. Returns 0 on success. */
+static int rfb_server_hello(int tfd, const uint8_t answer[RFB_VERSION_LEN])
+{
+    uint8_t greeting[RFB_VERSION_LEN];
+    if (read_full_timeout(tfd, greeting, RFB_VERSION_LEN, 5000) != 0 ||
+        memcmp(greeting, "RFB ", 4) != 0)
+        return -1;
+    return write_all_fd(tfd, answer, RFB_VERSION_LEN);
+}
+
 /* Bidirectional poll() proxy between VNC client cfd and local x11vnc tfd. */
 static void proxy_loop(int cfd, int tfd)
 {
@@ -301,6 +359,14 @@ int main(int argc, char **argv)
 
         int tfd = connect_local(target_port);
         if (tfd < 0) {
+            /* Nothing is listening yet, so starting the desktop would stop the
+             * guest: do it only for a client that speaks VNC. This loop
+             * serves one client at a time, which is all the desktop takes. */
+            uint8_t answer[RFB_VERSION_LEN];
+            if (rfb_client_hello(cfd, answer) != 0) {
+                close(cfd);
+                continue;
+            }
             /* Request desktop remote VNC session and wait up to 20s for x11vnc. */
             write_text(ondemand_path, "1\n");
             write_text(next_mode, "desktop-vnc\n");
@@ -316,6 +382,10 @@ int main(int argc, char **argv)
                 tfd = connect_local(target_port);
                 if (tfd >= 0)
                     break;
+            }
+            if (tfd >= 0 && rfb_server_hello(tfd, answer) != 0) {
+                close(tfd);
+                tfd = -1;
             }
         }
         if (tfd < 0) {

@@ -4,10 +4,15 @@
  *
  * Uses direct kernel DRM/KMS ioctls (<drm/drm.h>, <drm/drm_mode.h>) so it runs
  * in early initramfs and on the root filesystem with zero shared-library
- * dependencies. Displays Iridium branding while crediting Y2Linux and Reborn,
- * advances a progress bar as boot phase tokens arrive over /run/reborn-splash,
- * and hands display mastership cleanly to the UI service on READY 1 / RELEASED 1
- * / PRESENTED 1.
+ * dependencies. Shows the OSOS Apple-logo boot screen from iridium-boot-render.h
+ * (actual OSOS 2.0.5 background and logo, 240p then upscaled like the guest)
+ * with a status line that follows the boot phase tokens in /run/reborn-splash.
+ * Hands display mastership cleanly to the UI service on READY 1 /
+ * RELEASED 1 / PRESENTED 1.
+ *
+ * "--start" must return at once: init calls it before the display driver is
+ * loaded and waits for it, so anything that waits for the display belongs in
+ * the child (tests/test-splash-boot.sh).
  *
  * Does not touch panel hardware clocks or power regulators beyond blanking
  * /sys/class/backlight/x/bl_power ("4\n" -> SETCRTC+VBLANK -> "0\n") during
@@ -41,7 +46,37 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "iridium-splash-art.h"
+#include "iridium-boot-render.h"
+#include "iridium-scaler.h"
+
+/* What the owner reads while each boot phase runs. The tokens are the
+ * platform's: init and rcS write them to the phase file. A token that is not
+ * listed leaves the line as it is. */
+static const struct { const char *token, *status; } PHASES[] = {
+    {"start", "Starting Iridium"},
+    {"storage_discovery", "Starting Iridium"},
+    {"rescue_update", "Updating"},
+    {"storage_preflight", "Checking Storage"},
+    {"fsck_start", "Checking Storage"},
+    {"root_data_mounted", "Starting Iridium"},
+    {"switch_root", "Starting Iridium"},
+    {"media_setup", "Setting Up Storage"},
+    {"rc_time", "Setting the Clock"},
+    {"rc_power", "Starting Power"},
+    {"rc_bluetooth", "Starting Bluetooth"},
+    {"rc_connectivity", "Starting Connectivity"},
+    {"conn_wifi_wait", "Starting Wi-Fi"},
+    {"conn_wifi", "Starting Wi-Fi"},
+    {"conn_bluetooth_wait", "Starting Bluetooth"},
+    {"conn_bluetooth", "Starting Bluetooth"},
+    /* Written by S02iridium-split: work on the card the owner asked for. */
+    {"card_setup", "Setting Up Your Card"},
+    {"card_space", "Changing iPod Space"},
+    {"card_erase", "Erasing Your Card"},
+};
+#define PHASE_COUNT (sizeof PHASES / sizeof PHASES[0])
+/* The token init writes when it gives up and stays in its rescue shell. */
+#define FAILURE_TOKEN "rescue"
 
 #define DEFAULT_SPLASH_DIR   "/run/reborn-splash"
 #define BOOT_META_PATH       "/sys/firmware/y2_boot/metadata"
@@ -94,8 +129,7 @@ typedef struct {
     uint64_t map_size;
     uint32_t *pixels;
 
-    uint16_t fill_px;
-    unsigned char label_idx;
+    const char *status;         /* the line under the logo */
     int failed;
     char current_token[64];
     char last_phase_file[64];
@@ -451,86 +485,31 @@ static void drm_cleanup(SplashCtx *ctx)
     }
 }
 
-/* Fill a solid XRGB8888 rectangle inside ctx->pixels. */
-static void fill_rect(SplashCtx *ctx, int x, int y, int w, int h, uint32_t rgb)
-{
-    if (!ctx->pixels || w <= 0 || h <= 0) return;
-    uint32_t px = 0xff000000u | rgb;
-    int stride = (int)(ctx->pitch / 4u);
-    int x0 = x < 0 ? 0 : x;
-    int y0 = y < 0 ? 0 : y;
-    int x1 = (x + w > (int)ctx->width) ? (int)ctx->width : x + w;
-    int y1 = (y + h > (int)ctx->height) ? (int)ctx->height : y + h;
-    for (int py = y0; py < y1; py++) {
-        uint32_t *row = ctx->pixels + py * stride;
-        for (int px_i = x0; px_i < x1; px_i++)
-            row[px_i] = px;
-    }
-}
+/* Render the Apple-logo boot screen at 320x240 and present it through the
+ * same scaler, sharpening, contrast and upscale setting as every Iridium
+ * screen and guest frame. Performs the initial CRTC modeset if needed. */
+static struct surface splash_surface;
+static uint32_t splash_src[IR_BOOT_SRC_W * IR_BOOT_SRC_H];
 
-/* Decode one RLE-packed RGB888 image (count, r, g, b tuples) onto the centered
- * 480x360 artwork canvas inside ctx->pixels. */
-static void draw_rle_image(SplashCtx *ctx, const ir_image *img, int ox, int oy)
-{
-    if (!ctx->pixels || !img || img->length == 0) return;
-    const unsigned char *p = ir_art_rle + img->offset;
-    const unsigned char *end = p + img->length;
-    int stride = (int)(ctx->pitch / 4u);
-    int dst_x0 = ox + (int)img->x;
-    int dst_y0 = oy + (int)img->y;
-    int total = (int)img->w * (int)img->h;
-    int pos = 0;
-
-    while (p + 3 < end && pos < total) {
-        unsigned cnt = p[0];
-        uint32_t col = 0xff000000u | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
-        p += 4;
-        while (cnt-- && pos < total) {
-            int lx = pos % (int)img->w;
-            int ly = pos / (int)img->w;
-            int dx = dst_x0 + lx;
-            int dy = dst_y0 + ly;
-            if (dx >= 0 && dx < (int)ctx->width && dy >= 0 && dy < (int)ctx->height)
-                ctx->pixels[dy * stride + dx] = col;
-            pos++;
-        }
-    }
-}
-
-/* Render the full splash canvas (wordmark, progress track/fill, phase label,
- * and Y2Linux/Reborn credit line) and perform initial CRTC modeset if needed. */
 static void render_frame(SplashCtx *ctx)
 {
     if (!ctx->pixels) return;
-    int ox = ((int)ctx->width - 480) / 2;
-    int oy = ((int)ctx->height - 360) / 2;
-
-    fill_rect(ctx, 0, 0, (int)ctx->width, (int)ctx->height, IR_BG);
-    draw_rle_image(ctx, &ir_mark, ox, oy);
-    draw_rle_image(ctx, &ir_credit, ox, oy);
-
     if (ctx->failed) {
-        for (size_t i = 0; i < IR_FAILURE_LABEL_COUNT; i++) {
-            unsigned idx = ir_failure_labels[i];
-            if (idx < sizeof(ir_images) / sizeof(ir_images[0]))
-                draw_rle_image(ctx, &ir_images[idx], ox, oy);
-        }
+        struct ir_canvas c = { splash_src, IR_BOOT_SRC_W, IR_BOOT_SRC_H };
+        ir_boot_screen(splash_src, "Can't Start Up");
+        ir_text_centred(&c, &UI_TITLE, IR_BOOT_SRC_W / 2, 196,
+                        "Hold Power for 10 seconds,", 0xFFFFFFu, 296);
+        ir_text_centred(&c, &UI_TITLE, IR_BOOT_SRC_W / 2, 212,
+                        "then turn it on again.", 0xFFFFFFu, 296);
     } else {
-        /* 3 px rounded track feel: track background + filled bar + bright leading dot. */
-        fill_rect(ctx, ox + (int)IR_BAR_X, oy + (int)IR_BAR_Y,
-                  (int)IR_BAR_W, (int)IR_BAR_H, IR_BAR_TRACK);
-        uint32_t fill_w = ((uint32_t)ctx->fill_px * IR_BAR_W) / 1000u;
-        if (fill_w > IR_BAR_W) fill_w = IR_BAR_W;
-        if (fill_w > 0) {
-            fill_rect(ctx, ox + (int)IR_BAR_X, oy + (int)IR_BAR_Y,
-                      (int)fill_w, (int)IR_BAR_H, IR_BAR_FILL);
-            uint32_t dot_w = fill_w >= 3u ? 3u : fill_w;
-            fill_rect(ctx, ox + (int)IR_BAR_X + (int)(fill_w - dot_w),
-                      oy + (int)IR_BAR_Y, (int)dot_w, (int)IR_BAR_H, IR_BAR_DOT);
-        }
-        if ((size_t)ctx->label_idx < sizeof(ir_images) / sizeof(ir_images[0]))
-            draw_rle_image(ctx, &ir_images[ctx->label_idx], ox, oy);
+        ir_boot_screen(splash_src, ctx->status);
     }
+    struct ir_scale_out out = {
+        ctx->pixels, (int)ctx->width, (int)ctx->height, (int)ctx->pitch
+    };
+    int upscale = ir_upscale_setting();
+    int enhance = ir_enhance_setting();
+    ir_present_240p(&out, splash_src, &splash_surface, upscale, enhance);
 
     if (!ctx->test_mode && ctx->drm_fd >= 0 && !ctx->crtc_set) {
         /* Blank panel power briefly around initial SETCRTC + vblank sync so the
@@ -559,6 +538,15 @@ static void render_frame(SplashCtx *ctx)
             }
         }
         set_all_backlights_power("0\n");
+    } else if (ctx->test_mode) {
+        /* For tests/test-splash-boot.sh: the picture as it would be scanned out. */
+        char path[320];
+        snprintf(path, sizeof path, "%s/frame.raw", ctx->dir);
+        FILE *f = fopen(path, "wb");
+        if (f) {
+            fwrite(ctx->pixels, ctx->pitch, ctx->height, f);
+            fclose(f);
+        }
     } else if (!ctx->test_mode && ctx->drm_fd >= 0 && ctx->crtc_set && ctx->fb_id) {
         /* Flush manual-update DSI command panels cleanly; no-op if unsupported. */
         struct drm_mode_fb_dirty_cmd dirty = {0};
@@ -579,9 +567,8 @@ static long long mono_ms(void)
 static void write_state_file(const SplashCtx *ctx)
 {
     char buf[256];
-    snprintf(buf, sizeof buf, "token=%s fill=%u failed=%d\n",
-             ctx->current_token[0] ? ctx->current_token : "start",
-             (unsigned)ctx->fill_px, ctx->failed);
+    snprintf(buf, sizeof buf, "token=%s failed=%d\n",
+             ctx->current_token[0] ? ctx->current_token : "start", ctx->failed);
     write_small_file(ctx->state_path, buf);
     snprintf(buf, sizeof buf,
              "{\"state\":\"%s\",\"pid\":%ld,\"mono_ms\":%llu}\n",
@@ -590,7 +577,8 @@ static void write_state_file(const SplashCtx *ctx)
     write_small_file(ctx->json_state_path, buf);
 }
 
-/* Match incoming phase/failure token against generated phase table and repaint. */
+/* Follow a phase or failure token: change the status line and repaint when it
+ * reads differently. */
 static void apply_token(SplashCtx *ctx, const char *tok_in)
 {
     if (!tok_in || !*tok_in) return;
@@ -603,28 +591,28 @@ static void apply_token(SplashCtx *ctx, const char *tok_in)
     tok[n] = '\0';
     if (!tok[0]) return;
 
-    for (size_t i = 0; i < IR_FAILURE_TOKEN_COUNT; i++) {
-        if (strcmp(tok, ir_failure_tokens[i]) == 0) {
-            ctx->failed = 1;
-            snprintf(ctx->current_token, sizeof ctx->current_token, "%s", tok);
-            render_frame(ctx);
-            write_state_file(ctx);
-            return;
-        }
+    if (strcmp(tok, FAILURE_TOKEN) == 0) {
+        ctx->failed = 1;
+        snprintf(ctx->current_token, sizeof ctx->current_token, "%s", tok);
+        render_frame(ctx);
+        write_state_file(ctx);
+        return;
     }
 
-    for (size_t i = 0; i < IR_PHASE_COUNT; i++) {
-        if (strcmp(tok, ir_phases[i].token) == 0) {
-            /* Monotonic fill: only advance progress bar forward cleanly. */
-            if (ir_phases[i].fill >= ctx->fill_px)
-                ctx->fill_px = ir_phases[i].fill;
-            ctx->label_idx = ir_phases[i].label;
-            ctx->failed = 0;
-            snprintf(ctx->current_token, sizeof ctx->current_token, "%s", tok);
+    for (size_t i = 0; i < PHASE_COUNT; i++) {
+        size_t len = strlen(PHASES[i].token);
+        /* "media_setup" also covers its percentages, "media_setup_40" say. */
+        if (strncmp(tok, PHASES[i].token, len) != 0 ||
+            (tok[len] && !(tok[len] == '_' && isdigit((unsigned char)tok[len + 1]))))
+            continue;
+        int same = !ctx->failed && ctx->status && strcmp(ctx->status, PHASES[i].status) == 0;
+        ctx->status = PHASES[i].status;
+        ctx->failed = 0;
+        snprintf(ctx->current_token, sizeof ctx->current_token, "%s", tok);
+        if (!same)
             render_frame(ctx);
-            write_state_file(ctx);
-            return;
-        }
+        write_state_file(ctx);
+        return;
     }
 }
 
@@ -711,9 +699,8 @@ static void init_ctx(SplashCtx *ctx, const char *dir, const char *sock)
     snprintf(ctx->pid_path, sizeof ctx->pid_path, "%s/pid", base);
     snprintf(ctx->ready_path, sizeof ctx->ready_path, "%s/ready", base);
     snprintf(ctx->released_path, sizeof ctx->released_path, "%s/released", base);
-    ctx->fill_px = ir_phases[0].fill;
-    ctx->label_idx = ir_phases[0].label;
-    snprintf(ctx->current_token, sizeof ctx->current_token, "%s", ir_phases[0].token);
+    ctx->status = PHASES[0].status;
+    snprintf(ctx->current_token, sizeof ctx->current_token, "%s", PHASES[0].token);
 }
 
 /* Poll /run/reborn-splash/phase written by initramfs/rcS y2_stage() hooks. */

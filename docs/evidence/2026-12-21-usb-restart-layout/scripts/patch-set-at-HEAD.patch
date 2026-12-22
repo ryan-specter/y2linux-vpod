@@ -1,0 +1,38 @@
+# Classic S5L8702 OS body: RepriseOS 0.5.5 (md5 b090a433efc88dca390c9d3e2d5aff10).
+# The same words also match retail OSOS 2.0.5 and RepriseOS 0.5.1.
+# Offsets are into the loaded body before relocation. Offsets at or above
+# 0xAF98 are in the main image: runtime address = offset + 0x08000000 - 0xAF98.
+# Offsets below 0xAF98 are in the loader prefix used before relocation.
+# The 0.5.5 image has a 0x800-byte container header before the loaded body.
+
+# USB mass-storage cache coherence. The guest's READ(10) read-ahead cache path
+# serves a block its fill did not read, returns 0 bytes, stalls IN 0x83 and
+# leaves the USB stack stopped after the host clears the halt. Force READ(10)
+# to its direct path at runtime 0x080EDFE0 (was `ldrb r0, [r4, #1852]`).
+# The WRITE(10) cache-enabled test at runtime 0x080EE738 is the same word, so
+# disable it too. READ(10) direct no longer reads the slot cache, and a cached
+# WRITE(10) would otherwise stay invisible to host and ATA reads until a flush,
+# so host renames and file writes read back stale or corrupt.
+f8f78 e5d4073c e3a00000
+f96d0 e5d4073c e3a00000
+
+# SYNCHRONIZE CACHE must flush the USB slot cache before the disk sync
+# callback. The handler at runtime 0x080F20F8 checks disk vtable+0x14 and then
+# tail-calls vtable+0x68, but never calls the all-slots flush 0x080F1720.
+# At runtime 0x080F2114 replace the media check with:
+#   mov r0, r4; bl 0x080F1720; mov r0, #1; nop
+# so the original `cmp r0, #0` at 0x080F2124 takes the existing sync tail call.
+fd0ac e5940000 e1a00004
+fd0b0 e5901000 ebfffd80
+fd0b4 e5911014 e3a00001
+fd0b8 e12fff31 e320f000
+
+# Audio EOS NULL decoder guard: the empty decoder slot 0x22008d58 points to a
+# dummy object in the zero padding at live 0x0802d3c8. Its vtable is
+# 0x0802d314; both virtual slots the audio service calls
+# (+0xbc at 0x0802d3d0 and +0xc4 at 0x0802d3d8) hold 0x22000610 (`bx lr`).
+# A missing or unopenable track can then post EOS events without a NULL call.
+38360 00000000 0802d314
+38368 00000000 22000610
+38370 00000000 22000610
+8d58 00000000 0802d3c8

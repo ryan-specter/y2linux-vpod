@@ -1,0 +1,42 @@
+Capture manifest - 2026-12-17 RepriseOS video playback crash
+Guest: /data/podium/guest/classic/reprise.bin, 10,733,560 B,
+  md5 b090a433efc88dca390c9d3e2d5aff10,
+  SHA-256 1a172158e6f0109c6bcec3f38c3121960438ec23a27e5f33d9d117b19540249b
+Live state: crash run pid 18003 requested software reset at 14:21:18Z;
+  runner pid 20030 started 14:21:20Z and still ran at 14:38:53Z
+  (live tail then: presents=5044, ata=7068/32).
+
+Saved files:
+- runner.log.1
+    source: /data/podium/run/runner.log.1
+    copied 2026-12-17T14:30:43Z from Y2
+    18,672 B; SHA-256 a5cba7aaae46c063582db1fb002ba604e8ad1c2fc885716ed88971fc5b4f1ff2
+    source SHA-256 verified identical at 14:37:41Z and 14:38:53Z
+- emulator-reboot-context.txt
+    original lines 3832-3873 of /data/podium/logs/emulator.log
+    full snapshot taken ~14:38:21Z: 4,814 lines, 209,780 B,
+      SHA-256 80d3df1c8b285ffb55ecc671c264799ffa4a55b570f986017aac4d6860e17e86
+    excerpt: 2,288 B; SHA-256 92f9e408e3c61ca502d3e62d80432590b4bc5639e3a7383e309a804851af1811
+- runner-post-crash-excerpt.txt
+    original lines 1-28 and 5474-5476 of /data/podium/run/runner.log
+    full snapshot taken ~14:38:21Z: 5,476 lines, 611,380 B,
+      SHA-256 cc85ea3c5059e624497aaafa7bf27b226de2af7d176f08837b5e08bdcd95a433
+    excerpt: 3,074 B; SHA-256 1db02fcac815370d2a89a1d81917a30aaad9512ef0878215388a26393a6c3115
+    grep -n -iE 'fault|unmapped|crash|reset requested' on full snapshot: no matches
+- crashes-empty.txt
+    read-only loop mount checks at 14:24:22Z, ~14:26Z, 14:28:34Z,
+      14:37:41Z, 14:38:53Z; 0 files each time
+    1,961 B; SHA-256 651b517fa6a7be933f27e9701e288a08773b1dc94f9bc3ab15ce370770530111
+
+Commands:
+  ssh y2pod 'cat /data/podium/run/runner.log.1' > ...        (14:30:43Z)
+  ssh y2pod 'cat /data/podium/run/runner.log' > ...          (~14:38:21Z)
+  ssh y2pod 'cat /data/podium/logs/emulator.log' > ...       (~14:38:21Z)
+  Read-only mount on Y2:
+    lp=$(busybox losetup -f)
+    busybox losetup -r -o 16777216 "$lp" /dev/mmcblk1p2
+    mount -t vfat -o ro "$lp" "$d"
+    ls -la --full-time "$d/Reprise/Crashes"
+    umount "$d"; busybox losetup -d "$lp"
+
+No guest write, guest reset, USB change, or lock was used.

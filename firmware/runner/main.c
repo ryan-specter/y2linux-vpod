@@ -142,7 +142,13 @@ int main(int argc, char **argv) {
         return 2;
     }
     s5l8702_detect_at_startup(argv[1]);
-    if (s5l8702_enabled()) video_set_sink(s5l8702_video_write_rgb565);
+    if (s5l8702_enabled()) {
+        video_set_sink(s5l8702_video_write_rgb565);
+        video_set_host_hook(s5l8702_video_set_decoder_active);
+        /* Reserve the device window before any large allocation can grow the
+         * heap into it; a guest MMIO access must trap, never hit host memory. */
+        if (s5l8702_reserve_peripherals() != 0) return 1;
+    }
     /* The host loader puts the program and its libraries at random addresses.
      * If one of them is in a guest range, start again for a new layout. */
     if (!guest_ranges_free()) {

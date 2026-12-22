@@ -1,0 +1,17 @@
+path: /Volumes/IPOD/iPod_Control/iTunes/iTunesDB
+size: 45151 bytes
+sha256: 244179f249add0fb44c95e78ccca3ad1cb6e2ed7979303b3efbe8ddc4e97ed44
+magic: mhbd
+header_len: 244 (0xf4)
+total_len: 45151
+version: 0x75
+children: 5
+db_id_0x18: 334ad0d747b22bf1
+field_0x20: 01006302245f7122799f695500000000
+hashing_scheme_0x30: 1
+field_0x32: 0000000000000000000000000000000000000000
+stored_hash58_0x58: 2543437f7960fe824982ba8f1476aa940614d627
+computed_hash58: 2543437f7960fe824982ba8f1476aa940614d627
+hash58_matches: True
+sections: type=4 off=244 len=2202, type=1 off=2446 len=20851, type=3 off=23297 len=5668, type=2 off=28965 len=5522, type=5 off=34487 len=10664
+tracks: 9

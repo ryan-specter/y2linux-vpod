@@ -1,0 +1,62 @@
+# Package host-side checks (2026-12-17T12:53:46Z)
+
+## 1. SHA256SUMS
+BOOTIMG.img: OK
+CACHE.img: OK
+EXPDB.img: OK
+FAT.img: OK
+LOGO.img: OK
+MISC.img: OK
+MT6582_Android_scatter.txt: OK
+MT6582_preserve_data_scatter.txt: OK
+RECOVERY.img: OK
+Y2DATA.img: OK
+Y2ROOT.img: OK
+flash-mtkclient.py: OK
+install.md: OK
+manifest.json: OK
+metadata/PMT.bin: OK
+metadata/layout.json: OK
+metadata/live-layout.json: OK
+metadata/not-for-flash/BOOT2.bin: OK
+metadata/not-for-flash/DO-NOT-FLASH.txt: OK
+metadata/not-for-flash/EBR1.img: OK
+metadata/not-for-flash/EBR2.img: OK
+metadata/not-for-flash/MBR.img: OK
+metadata/not-for-flash/NVRAM.img: OK
+metadata/not-for-flash/PRELOADER.bin: OK
+metadata/not-for-flash/PROTECT_F.img: OK
+metadata/not-for-flash/PROTECT_S.img: OK
+metadata/not-for-flash/PRO_INFO.img: OK
+metadata/not-for-flash/SECCFG.img: OK
+metadata/not-for-flash/SEC_RO.img: OK
+metadata/not-for-flash/UBOOT.img: OK
+metadata/pmt.json: OK
+
+## 2. Raw readback slice equality and manifest checks
+user-full.bin sha256: a2d654b1563c4db3be0f3041d791b25d8d583ad361305d3c3467f49d3d1ca1c1
+19 EMMC_USER split images match raw readback slices and manifest
+PRELOADER split matches PRELOADER.bin (EMMC_BOOT_1 readback)
+BOOT2 and PMT page match readback
+primary: ['BOOTIMG', 'RECOVERY', 'MISC', 'LOGO', 'EXPDB', 'ANDROID', 'CACHE', 'USRDATA', 'FAT']
+preserve: ['BOOTIMG', 'ANDROID']
+protected rows are never downloadable; preserve profile is BOOTIMG+ANDROID
+
+## 3. Innioasis Updater CE package/scatter loader checks
+read_package: OK (model=Y2, primary scatter selected, preserve variant present)
+primary downloaded (Updater parser): ['BOOTIMG', 'RECOVERY', 'MISC', 'LOGO', 'EXPDB', 'ANDROID', 'CACHE', 'USRDATA', 'FAT']
+preserve downloaded (Updater parser): ['BOOTIMG', 'ANDROID']
+all 12 protected/unused PMT rows have is_download=false and file_name=NONE
+Updater address candidate present: UserAddressCandidate(mode='physical', bias=12058624, source='physical_start_addr + 0xB80000')
+pre-erase needed for full-size split images: none
+
+## 4. Sibling outputs
+982f12c465b6192d56ef658575c60daad6200ea16c83b9fe77635b3b838d3c0c  Y2Linux-1.0.0-beta.9.3.53-current-state-20261217/MT6582_Android_scatter.txt
+d44905fca3ae18340a6fcde92fad1d6edeaf70c22a1fcceba11f198a2b724a2c  Y2Linux-1.0.0-beta.9.3.53-current-state-20261217/MT6582_preserve_data_scatter.txt
+7387208e88ecbc6fd91380b16c3dc823f33bd64335c0db59935837bb02e1226b  Y2Linux-1.0.0-beta.9.3.53-current-state-20261217/manifest.json
+ea9265225a394eb33f1a596edf7518a3ebb452f80129a735382558a3c8b575c8  Y2Linux-1.0.0-beta.9.3.53-current-state-20261217/SHA256SUMS
+d8e7ae998215e51a452fd70b04be796cde45041204571db2787d3d532152f798  y2-readback-20261217/pmt.bin
+3ce0757f203a93c9da226e235449f45ee4fc306d1fb577be2ed333a8c9f1267f  y2-readback-20261217/pmt.json
+
+## Result
+All host-side checks passed. No device/USB flash was performed.

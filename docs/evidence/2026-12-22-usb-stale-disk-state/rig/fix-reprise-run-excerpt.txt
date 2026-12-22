@@ -1,0 +1,60 @@
+runner: core 1
+runner: nice -10
+runner: S5L8702 cold boot at 08000000 (sp 00000000)
+usb bridge: the guest's USB controller is on dummy_udc.0 (high speed); cable in, waiting for the guest's driver
+usb bridge: no USBCMD.RUN from the guest 20 s after the cable; the computer cannot enumerate
+usb bridge: classic: guest armed OUT 0
+usb bridge: guest: USBCMD.RUN 1 (39369 ms after the cable)
+usb bridge: udc ep[0] ep1in-bulk addr=01 bulk=1 int=0 in=1 out=0 max=65535
+usb bridge: udc ep[1] ep2out-bulk addr=02 bulk=1 int=0 in=0 out=1 max=65535
+usb bridge: udc ep[2] ep5in-int addr=05 bulk=0 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[3] ep6in-bulk addr=06 bulk=1 int=0 in=1 out=0 max=65535
+usb bridge: udc ep[4] ep7out-bulk addr=07 bulk=1 int=0 in=0 out=1 max=65535
+usb bridge: udc ep[5] ep10in-int addr=0a bulk=0 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[6] ep11in-bulk addr=0b bulk=1 int=0 in=1 out=0 max=65535
+usb bridge: udc ep[7] ep12out-bulk addr=0c bulk=1 int=0 in=0 out=1 max=65535
+usb bridge: udc ep[8] ep15in-int addr=0f bulk=0 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[9] ep1out-bulk addr=01 bulk=1 int=0 in=0 out=1 max=65535
+usb bridge: udc ep[10] ep2in-bulk addr=02 bulk=1 int=0 in=1 out=0 max=65535
+usb bridge: udc ep[11] ep-aout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[12] ep-bin addr=ff bulk=1 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[13] ep-cout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[14] ep-dout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[15] ep-ein addr=ff bulk=1 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[16] ep-fout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[17] ep-gin addr=ff bulk=1 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[18] ep-hout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[19] ep-iout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[20] ep-jin addr=ff bulk=1 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[21] ep-kout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[22] ep-lin addr=ff bulk=1 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[23] ep-mout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: the guest's driver runs: on the bus
+usb bridge: computer connected
+usb bridge: to guest: connect
+usb bridge: bridge: bus reset
+usb bridge: to guest: bus reset
+usb bridge: to guest: setup 00 05 (own SET_ADDRESS)
+usb bridge: request 80 06 0100 0000 64
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 18
+usb bridge: guest device descriptor 05ac:1261 bcd 0001 configs 2; presented as the guest gave it, but the identity files name 1209: descriptor, Checkpoint and SysInfo disagree
+usb bridge: bridge: bus reset
+usb bridge: to guest: bus reset
+usb bridge: to guest: setup 00 05 (own SET_ADDRESS)
+usb bridge: request 80 06 0100 0000 18
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 18
+usb bridge: guest device descriptor 05ac:1261 bcd 0001 configs 2; presented as the guest gave it, but the identity files name 1209: descriptor, Checkpoint and SysInfo disagree
+usb bridge: request 80 06 0200 0000 9
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 9
+usb bridge: request 80 06 0200 0000 32
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 32
+usb bridge: cfg 1: iface 0 alt 0 class 08/06/50, 2 endpoints
+usb bridge: cfg 1:   ep 83 in bulk maxp 512 interval 0
+usb bridge: cfg 1:   ep 02 out bulk maxp 512 interval 0
+usb bridge: request 80 06 0201 0000 9
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 9

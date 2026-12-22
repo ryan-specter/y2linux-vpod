@@ -1,0 +1,36 @@
+== date
+2026-12-18T01:57:57Z
+== source
+ M firmware/poc/iridium-games
+== deployed
+9f0633a295ffae063d39d036490f8bab  /usr/bin/iridium-games
+296864f868d81b81b37ff9ff5da737ab  /usr/bin/iridium-repair
+repair_rc=0
+== catalog
+25:clickwheel	14005	Ms. PAC-MAN Demo	1.0	Ms. PAC-MAN Demo 1.0 [14005].zip	2d844b2945be641469fa74b65cff07659a6506c2c73a6658c5dcbca2bac392ab	2950333
+29:clickwheel	14020	PAC-MAN	1.1	PAC-MAN 1.1 [14020].zip	7df00642754d720fa0bdb5a7aa727b7bdbf6798add39bfbcd6736d1bb2c27749	9405988
+== zip hash
+7df00642754d720fa0bdb5a7aa727b7bdbf6798add39bfbcd6736d1bb2c27749  games/clickwheel-games/PAC-MAN 1.1 [14020].zip
+== platform3 executable
+ea2566008a844d4b2d6255539bd3569e9074f3867ef25352cf54a993947b6070  -
+== volume
+2048
+Peggle 1.1 [12104]
+bounce
+gravity-defied
+invadrox
+reprise-doom
+spacerocks
+-- gamedata
+bounce
+reprise-doom
+spacerocks
+== process
+21150 /usr/bin/podium-emulator /dev/fb0
+21500 runner-y2 /data/podium/guest/classic/reprise.bin /data/podium/classic-view/real/classic-view.img
+== mount
+/dev/disk4 on /Volumes/IPOD (msdos, local, nodev, nosuid, noowners, noatime, fskit)
+== lock
+absent
+== keep-awake
+absent

@@ -122,6 +122,60 @@ cable_switch_hint() {
 	[ "$(cat "$CABLE_SWITCH" 2>/dev/null)" = 0 ] || return 0
 	log "the cable switch $CABLE_SWITCH=0 keeps the guest's USB down; remove it"
 }
+
+# Pull the runtime's cable switch for 3 s, then put back what was there. A
+# guest whose USB went down (an eject, or a bridge that stopped under it)
+# raises USBCMD.RUN again only on a cable edge (rig, 2026-12-21: RUN 1 came
+# 24-27 s after a cable in, never without one). The runtime reads the switch
+# every 250 ms; the 3 s also keeps a withdrawn bridge request absent past a
+# bridge poll tick, which re-creating it in the same pass did not
+# (2026-12-20 23:17Z).
+cable_pulse() {
+	_cp_prev=$(cat "$CABLE_SWITCH" 2>/dev/null) || _cp_prev=
+	echo 0 > "$CABLE_SWITCH"
+	sleep 3
+	if [ -n "$_cp_prev" ]; then
+		echo "$_cp_prev" > "$CABLE_SWITCH"
+	else
+		rm -f "$CABLE_SWITCH"
+	fi
+}
+
+# Once per bridge session: when the bridge reports that the guest never raised
+# USBCMD.RUN after the cable, give it the cable edge it waits for. Seen on the
+# Y2 (2026-12-21 01:35-02:30Z, every boot): RUN came 7.6-7.8 s after the
+# cable, the first connect answered EBUSY, usbd took the controller back at
+# 180 s, the guest cleared RUN when its bridge stopped, and every later offer
+# waited the full 180 s because VBUS never changed. Returns 1 when it did
+# nothing. Needs since_enter, BRIDGE_LOG and log.
+rerun_stuck_guest() {
+	since_enter | grep -q "no USBCMD.RUN from the guest" || return 1
+	since_enter | grep -q "usbd: cable pulse" && return 1
+	echo "$(date +%s) usbd: cable pulse for a guest waiting on a cable edge" >> "$BRIDGE_LOG"
+	log "the guest's USB waits for a cable edge; pulling the cable switch for 3 s"
+	cable_pulse
+}
+
+# Print one line per process, other than the runner and its children, that
+# holds /dev/raw-gadget open: "command line (pid N, parent P)". The kernel keeps a
+# bound raw gadget on the controller until its last descriptor closes, so
+# such a process makes every later bridge fail with EBUSY. On 2026-12-21 an
+# ntpd restarted through the runner kept one for over an hour. Reads only;
+# PROC_ROOT stands in for /proc in tests.
+raw_gadget_strays() {
+	_rg_runner=" $(pidof runner-y2 2>/dev/null | tr '\n' ' ') "
+	for _rg_dir in "${PROC_ROOT:-/proc}"/[0-9]*; do
+		_rg_pid=${_rg_dir##*/}
+		case $_rg_runner in *" $_rg_pid "*) continue ;; esac
+		ls -l "$_rg_dir/fd" 2>/dev/null | grep -q -- '-> /dev/raw-gadget$' || continue
+		_rg_ppid=$(sed -n 's/^PPid:[[:space:]]*//p' "$_rg_dir/status" 2>/dev/null)
+		case $_rg_runner in *" $_rg_ppid "*) continue ;; esac
+		# The command line, not comm: a BusyBox applet's comm is "busybox".
+		_rg_cmd=$(tr '\0' ' ' < "$_rg_dir/cmdline" 2>/dev/null | cut -c1-48 | sed 's/ *$//')
+		[ -n "$_rg_cmd" ] || _rg_cmd=$(cat "$_rg_dir/comm" 2>/dev/null)
+		echo "$_rg_cmd (pid $_rg_pid, parent $_rg_ppid)"
+	done
+}
 # <<< cable-switch
 
 # The USB controller's state: "configured" when a computer uses the device,
@@ -204,6 +258,11 @@ RAW_MODULE=/data/podium/kmod/raw_gadget.ko
 # an iPod. The earlier opt-in marker usb-guest-bridge is no longer needed; a
 # player that still carries it is unaffected.
 LINUX_DISK=/data/podium/usb-linux-disk
+# Quick Menu > USB > Connect now (podium-radio-ctl usb-connect-now): one
+# request to (re)present the player to the computer on the cable now, for a
+# plug-in the port missed or a computer that ejected the disk and wants it
+# back without a replug. Consumed by the first loop that acts on it.
+CONNECT_NOW=/run/podium/usb-connect-now
 # USB over the network (Settings > Advanced > USB over network): the guest's
 # own USB is presented to a computer through USB/IP (podium-usbipd) instead
 # of the cable. The cable then stays Linux's own port (MTP, USB SSH) and this
@@ -305,6 +364,17 @@ since_enter() {
     tail -n +"${n:-1}" "$BRIDGE_LOG" 2>/dev/null
 }
 
+# >>> recent
+# Bridge-log lines from this session no older than $1 seconds (default 15).
+# Refusal and eject rules must not read resets or sense lines from a mount
+# that finished minutes ago: on 2026-12-20 those old lines plus the resets
+# from unplugging fired the disk hand-over rule at cable-out and re-created
+# the bridge request with no computer on the port.
+recent_enter() {
+    since_enter | awk -v cut="$(( $(date +%s) - ${1:-15} ))" '$1 ~ /^[0-9]+$/ && $1 >= cut'
+}
+# <<< recent
+
 # Start a session in the bridge log: the previous sessions move to .1 and the
 # mark opens a new file. Only the lines after the last mark are ever read, so
 # this keeps the log the size of one session instead of growing for good.
@@ -358,6 +428,30 @@ vbus() {
         ;;
     esac
     [ "$(cat "$VBUS" 2>/dev/null)" = 1 ]
+}
+
+# 1 when the kernel's BC1.1 classification names a data host on the port.
+# The power_supply usb_type file prints the active type in brackets and then
+# the supported list, for example "[SDP] SDP DCP CDP BrickID".  Only the
+# bracketed active value (or a bare SDP/CDP from a simple test fixture)
+# counts; DCP and APPLE_BRICK_ID (BrickID) are charge-only sources; UNKNOWN
+# (detecting, or no source) and a missing file are not data hosts.  Only this
+# signal may create the guest's USB bridge request or claim the port for a
+# host; vbus() alone is power and a charger raises it too.
+# PODIUM_USB_TYPE_FILE lets a test point at a file.
+usb_host_attached() {
+    online=$(cat "$POWER_SUPPLY/y2-usb-presence/online" 2>/dev/null | tr -d ' \t\r\n')
+    [ -z "$online" ] || [ "$online" = 1 ] || return 1
+    f=${PODIUM_USB_TYPE_FILE:-$POWER_SUPPLY/y2-usb-presence/usb_type}
+    type=$(cat "$f" 2>/dev/null | tr -d '\r\n')
+    case "$type" in
+    *"[SDP]"*|*"[CDP]"*) return 0 ;;
+    esac
+    type=$(printf '%s' "$type" | tr -d ' \t')
+    case "$type" in
+    SDP|CDP) return 0 ;;
+    *) return 1 ;;
+    esac
 }
 
 # The running guest as this daemon's session kind, from the front end's mode
@@ -560,19 +654,24 @@ enter_guest() {
     # register_driver succeed (it failed with EBUSY while "y2" stayed bound).
     echo "" > "$GADGET/UDC"                 # Linux lets go of the controller
     : > "$BRIDGE"
-    # The bridge must take the controller within 60 s, or Linux gets it back.
-    # A Classic guest can spend longer than 20 s on its first boot (mounting
-    # the data volume) before its USB driver raises USBCMD.RUN; taking the
-    # controller back then left that driver waiting for a host that was gone.
-    for _ in $(seq 1 60); do
+    # The bridge must take the controller within 180 s, or Linux gets it back.
+    # A cold guest boot on the Y2 spent ~65 s before its USB driver raised
+    # USBCMD.RUN (2026-12-20 live log: bridge started 11:59:40, killed at
+    # 12:00:42, guest RUN at 12:01:02). Taking the controller back at 60 s left
+    # the driver waiting for a host that was gone, then restarted the bridge
+    # only after the USB task had to be woken again.
+    for _ in $(seq 1 180); do
         sleep 1
         if bridge_up; then
             start_iap
             return 0
         fi
         retired && break
+        rerun_stuck_guest || :
     done
 	cable_switch_hint
+	_strays=$(raw_gadget_strays | tr '\n' ';')
+	[ -z "$_strays" ] || log "these keep a USB gadget bound until they exit, so the bridge cannot start: ${_strays%;}"
 	log "the bridge did not start; Linux takes the controller back"
 	leave_guest
 	return 1
@@ -774,7 +873,7 @@ guest_session() {
     session_seen_frames=0
     waited=0; answered=0; kept=0
     left=0
-    replugged=0
+    ejected=0
     # The guest owns the port until it exits or the owner hands it to Linux
     # on purpose (`want_guest_bridge` goes false then). The bridge's own
     # request disappearing is NOT the end of the session: on a real dock that
@@ -783,13 +882,46 @@ guest_session() {
     # mid-session plug-in go through the whole main-loop gauntlet again, and a
     # guest that had booted without a cable was never picked up (2026-12-04).
     while guest_running && want_guest_bridge; do
+        # Connect now: forget an eject's wait-for-replug, and if the bridge
+        # is up but the computer never saw the guest, withdraw the request so
+        # the bridge disconnects the guest's USB; the branch below offers it
+        # again within a second, which the computer sees as a fresh plug-in.
+        if [ -e "$CONNECT_NOW" ]; then
+            rm -f "$CONNECT_NOW"
+            ejected=0
+            if usb_host_attached; then
+                rm -f "$BRIDGE"
+                left=1
+                log "Connect now: presenting the guest's USB to the computer again"
+                # A guest that took an eject has cleared its own run bit, so
+                # withdrawing the request alone left it disconnected.
+                cable_pulse
+                continue
+            else
+                log "Connect now: no computer on the cable (charger or nothing); nothing to present"
+            fi
+        fi
         if [ ! -e "$BRIDGE" ]; then
-            [ "$left" = 1 ] || log "the computer left; the guest keeps the port until a computer plugs in again"
+            if [ "$left" = 0 ]; then
+                if recent_enter 15 | grep -q -e "guest cleared USBCMD.RUN (eject)" -e "computer ejected the disk (START STOP UNIT)"; then
+                    ejected=1
+                    log "the computer ejected the disk; the guest keeps the port until the cable is replugged"
+                else
+                    log "the computer left; the guest keeps the port until a computer plugs in again"
+                fi
+            fi
             left=1
+            usb_host_attached || ejected=0
             # Re-request inside the session, where the port is already claimed
             # and the platform's gadget is already unbound, so the runtime's
-            # bridge can take the controller back the moment vbus returns.
-            if vbus && [ ! -e "$BRIDGE" ]; then
+            # bridge can take the controller back the moment a data host
+            # (SDP/CDP) returns.  A charge-only source has power but no host,
+            # so it must not create the request and take the port from the
+            # accessory. An ejected disk waits for the cable to come out:
+            # the computer still classifies as a data host after an eject,
+            # and offering the port again immediately woke the guest's UI
+            # without a host asking for the disk.
+            if [ "$ejected" = 0 ] && usb_host_attached && [ ! -e "$BRIDGE" ]; then
                 : > "$BRIDGE"
                 log "a computer is back; offering it the guest's USB"
             fi
@@ -835,7 +967,7 @@ guest_session() {
         # grep -c always prints a count (0 included) but exits 1 on no match,
         # so the count must not be followed by a second `echo 0`: that made
         # the value "0\n0" and the comparison below fail every second.
-        resets=$(since_enter | grep -c "bus reset" 2>/dev/null) || :
+        resets=$(recent_enter 15 | grep -c "bus reset" 2>/dev/null) || :
         # The guest's own disk could not be mapped onto this controller (a
         # remap drop, or its bulk OUT endpoint failing to enable - the
         # 2026-12-03 log). Do not stop the guest for this: a drawing guest is
@@ -865,24 +997,16 @@ guest_session() {
         # flicker the guest experience must not have. The owner can hand the
         # drive to Linux deliberately from the Quick Menu; nothing does it
         # behind their back.
-        if [ "${resets:-0}" -ge 4 ] && since_enter | grep -q "sense key 2 asc 04 ascq 01"; then
+        if [ "${resets:-0}" -ge 4 ] && [ -e "$BRIDGE" ] && usb_host_attached &&
+           recent_enter 15 | grep -q "sense key 2 asc 04 ascq 01"; then
             [ "$kept" = 1 ] || log "the guest's USB refused the computer's disk commands; the guest keeps the port until it exits"
             kept=1
-            # One re-announcement, not a loop: the guest has now had time to
-            # finish the disk hand-over that its first TEST UNIT READY burst
-            # started. Recreating the bridge request disconnects and reconnects
-            # the guest's USB; the next probe sees the media already granted.
-            # Gate on the exact 2/04/01 sense, not any failed command, so a
-            # mounted volume that answers one unsupported command is untouched.
-            # The guest keeps running and the panel keeps its own screen.
-            if [ "$replugged" = 0 ]; then
-                replugged=1
-                log "re-announcing the guest's USB after its disk hand-over"
-                rm -f "$BRIDGE"
-                sleep 2
-                [ -e "$BRIDGE" ] || : > "$BRIDGE"
-                left=0
-            fi
+            # Do not recreate the bridge request here: the 2/04/01 unit
+            # attention and the resets are also what a normal Mac mount
+            # produces. On 2026-12-20 23:07Z that re-announcement fired right
+            # after the volume mounted and the guest bridge then could not
+            # RUN again (EINVAL until the guest restarted). The guest keeps
+            # running and the panel keeps its own screen.
         fi
         if since_enter | grep -q "mass-storage interface cannot be served" ||
            since_enter | grep -qE "attr 0?2 .*failed"; then
@@ -906,6 +1030,18 @@ guest_session() {
         fi
     done
     leave_guest
+    if [ -e "$LINUX_DISK" ] && [ "$(present_mode)" = computer ] && usb_host_attached; then
+        # Quick Menu > USB > Mode chose Alternative while this session held
+        # the port: stop the guest and give the computer Iridium's own disk
+        # now, instead of waiting for a replug that will not come.
+        log "USB mode is Alternative; entering disk mode"
+        if enter "$mode"; then
+            in_disk=1; seen_config=0; gone=0; guest=$mode
+        else
+            wait_unplug=1; bound_seen=0; out_polls=0
+        fi
+        return 0
+    fi
     if [ "$answered" = 0 ] && ! guest_has_drawn; then
         # The guest never answered (its USB stack did not reach RUN) and it
         # never drew a frame either. Give the host the real disk instead of an
@@ -1002,6 +1138,12 @@ adopted=$?
 [ "$adopted" = 2 ] && { podium-usb disk off >> "$LOG" 2>&1 || : ; }
 share_try=0
 last_guest_pid=
+host_seen=0        # previous poll's host-attached answer, for a plug-in edge
+# A computer already on the cable when this copy starts (after an eject the
+# conduit restarts the daemon while the Mac stays attached) is not a new
+# plug-in: otherwise Alternative mode re-entered disk mode right after the
+# guest came back and the guest never stayed on screen.
+usb_host_attached && host_seen=1
 # Keep storage off the port while no guest runs. The platform daemon binds
 # its own gadget (MTP and the network) when it starts or restarts, so "off" is
 # not a one-time edit made at boot: the link is re-checked once a pass and
@@ -1051,6 +1193,14 @@ while :; do
     fi
     last_guest_pid=$cur_pid
     last_mode=$cur_mode
+    # Connect now outside a guest session: an eject's wait-for-unplug is
+    # forgotten, so the next pass presents the player again with the cable
+    # still in. (Inside a guest session guest_session consumes the request.)
+    if [ -e "$CONNECT_NOW" ] && ! guest_running; then
+        rm -f "$CONNECT_NOW"
+        wait_unplug=0; bound_seen=0; out_polls=0; configured=0
+        log "Connect now: presenting the player to the computer again"
+    fi
     storage_policy
     if [ "$share_try" -le 0 ]; then
         menu_share
@@ -1058,6 +1208,17 @@ while :; do
     fi
     share_try=$((share_try - 1))
     state=$(udc_state)
+    host_now=0
+    usb_host_attached && host_now=1
+    host_plugged=0
+    [ "$host_now" = 1 ] && [ "$host_seen" = 0 ] && host_plugged=1
+    host_seen=$host_now
+    # Mode switched back to Default while a guest runs: forget an old eject
+    # wait so the guest's own USB is offered on the cable without a replug.
+    if [ "$wait_unplug" = 1 ] && [ "$host_now" = 1 ] &&
+       guest_running && want_guest_bridge; then
+        wait_unplug=0; bound_seen=0; out_polls=0; configured=0
+    fi
     # After an eject the cable stays in and the guest starts again. Leaving
     # disk mode rebinds the gadget, which reports "not attached" for a moment,
     # so that state alone does not mean the cable is out: wait until the
@@ -1073,6 +1234,14 @@ while :; do
         # cable coming out, so wait for the gadget to be bound again (without
         # this the player went back into disk mode ~50 s after every eject).
         if [ "$port_changed" = 1 ]; then bound_seen=0; out_polls=0; continue; fi
+        # On this board Linux's gadget lives on usbip-vudc.0, so the real
+        # controller stays "not attached" even with the cable in. A host
+        # that disappears for three polls is the cable out all the same.
+        if [ "$host_now" = 0 ]; then
+            out_polls=$((out_polls + 1))
+            [ "$out_polls" -ge 3 ] && { wait_unplug=0; bound_seen=0; out_polls=0; configured=0; }
+            continue
+        fi
         if [ "$state" != "not attached" ]; then
             bound_seen=1; out_polls=0; continue
         fi
@@ -1128,7 +1297,8 @@ while :; do
             continue
         fi
         net_said=0
-        if guest_running && want_guest_bridge && vbus && [ ! -e "$BRIDGE" ] &&
+        if guest_running && want_guest_bridge && usb_host_attached &&
+           [ ! -e "$BRIDGE" ] &&
            [ "$present" != charge ] && [ "$present" != audio ]; then
             mode=$(guest_kind)
             case "$present:$mode" in
@@ -1144,6 +1314,20 @@ while :; do
             # after the guest started.
             if [ -n "$mode" ]; then
                 guest_session "$mode" && continue
+            fi
+        fi
+        # Alternative USB Mode: a computer that plugs in while the guest runs
+        # gets Iridium's disk, not the guest's USB. Only a new plug-in starts
+        # disk mode here (choosing Alternative in the menu is handled when the
+        # session ends); after an eject the guest keeps running with the same
+        # computer attached until the cable or the Mode changes.
+        if [ "$present" = computer ] && [ "$host_plugged" = 1 ] &&
+           [ -e "$LINUX_DISK" ] && guest_running && [ ! -e "$AUTO_OFF" ] &&
+           podium-drive path > /dev/null 2>&1; then
+            mode=$(guest_kind)
+            if [ -n "$mode" ] && enter "$mode"; then
+                in_disk=1; seen_config=0; gone=0; guest=$mode
+                continue
             fi
         fi
         guest_port
@@ -1186,6 +1370,11 @@ while :; do
         # volume.  The guest is stopped by enter() as it always is in disk
         # mode; eject cold-boots it again.
         if ! want_guest_bridge; then
+            # Alternative mode: only a new plug-in enters disk mode (the
+            # edge is handled above); without one the guest keeps running
+            # with the computer still attached until the cable or Mode
+            # changes.
+            [ "$host_plugged" = 1 ] || continue
             if enter "$mode"; then
                 in_disk=1; seen_config=0; gone=0; guest=$mode
             else
@@ -1193,6 +1382,7 @@ while :; do
             fi
             continue
         fi
+        usb_host_attached || continue
         guest_session "$mode" && continue
         # The bridge could not start. A running guest owns the port until it
         # exits, so it is never stopped to make room for Linux's disk: that

@@ -43,6 +43,12 @@ void mach_mem_write(uint32_t addr, int size, uint32_t val)
 }
 void intc_set_irq(int irq, int level) { (void)irq; (void)level; }
 void gpio_set_input(unsigned port, unsigned bit, int level) { (void)port; (void)bit; (void)level; }
+/* usb_bridge.c calls this on WRITE BUFFER; this test has no S5L machine. */
+int s5l8702_clock_from_write_buffer(const uint8_t payload[12])
+{
+    (void)payload;
+    return 0;
+}
 
 static struct {
     int count;

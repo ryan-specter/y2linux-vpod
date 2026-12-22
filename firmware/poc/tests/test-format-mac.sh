@@ -25,7 +25,9 @@ trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
 
-mkfs="$root/firmware/.cache/hfsprogs-build/out-host/mkfs.hfsplus"
+# IRIDIUM_MKFS_HFS picks another build (the 32-bit ARM pass uses the
+# player's static one); the default is the host build.
+mkfs=${IRIDIUM_MKFS_HFS:-"$root/firmware/.cache/hfsprogs-build/out-host/mkfs.hfsplus"}
 if [ ! -x "$mkfs" ]; then
     echo "skip: no host mkfs.hfsplus (run firmware/poc/hfsprogs/build-fsck-hfsplus.sh --host)"
     exit 0
@@ -67,6 +69,8 @@ type=$(dd if="$img" bs=1 skip=466 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n
 [ "$type" = af ] || fail "partition 2 type is $type, not af (HFS+)"
 sig=$(dd if="$img" bs=1 skip=$((32768 * 512 + 1024)) count=2 2>/dev/null)
 [ "$sig" = "H+" ] || fail "no HFS+ volume header at the data partition"
+[ "$(dd if="$img" bs=1 skip=$((32768 * 512 + 3)) count=8 2>/dev/null)" != "MSDOS5.0" ] ||
+    fail "erase for Mac left a stale FAT boot sector behind"
 [ "$(dd if="$img" bs=1 skip=$((63 * 512)) count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" = a5 ] ||
     fail "the firmware partition changed"
 [ "$(dd if="$img" bs=1 skip=446 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 00 ] ||
@@ -90,15 +94,44 @@ grep -q "refusing to erase" "$tmp/n.txt" || fail "the refusal is unclear"
 cmp -s "$img" "$tmp/keep.img" || fail "the drive changed without consent"
 pass "no erase without explicit consent"
 
-# And the FAT erase refuses an HFS+ partition by name instead of making a
-# half-converted disk.
-if IRIDIUM_FORMAT_SLICE_TEST=1 IRIDIUM_FORMAT_IMG="$img" IRIDIUM_MKFS_FAT=/bin/false \
-   IRIDIUM_VPOD=/nonexistent IRIDIUM_LIBRARY=/nonexistent \
-       sh "$poc/iridium-format-vpod" --yes >"$tmp/w.txt" 2>&1; then
-    fail "erase for Windows accepted an HFS+ partition"
+# Converting a Mac-formatted (0xAF) drive back to FAT32 must clear the old
+# HFS+ header and switch the MBR partition type back to 0x0B.
+if command -v mkfs.fat >/dev/null 2>&1; then
+    rt="$tmp/roundtrip.img"
+    truncate -s 320M "$rt"
+    python3 - "$rt" <<'PY'
+import struct, sys
+lba, secs = 32768, 320 * 2048 - 32768
+with open(sys.argv[1], "r+b") as f:
+    mbr = bytearray(512)
+    mbr[446:462] = struct.pack("<B3sB3sII", 0, b"\0\0\0", 0, b"\0\0\0", 63, lba - 63)
+    mbr[462:478] = struct.pack("<B3sB3sII", 0, b"\0\0\0", 0x0b, b"\0\0\0", lba, secs)
+    mbr[510:512] = b"\x55\xaa"
+    f.seek(0); f.write(mbr)
+    f.seek(lba * 512); f.write(b"\xeb\x58\x90MSDOS5.0")
+PY
+    IRIDIUM_FORMAT_SLICE_TEST=1 IRIDIUM_FORMAT_IMG="$rt" \
+    IRIDIUM_MKFS_HFS="$mkfs" IRIDIUM_MKFS_FAT="$(command -v mkfs.fat)" \
+    IRIDIUM_VPOD=/nonexistent IRIDIUM_LIBRARY=/nonexistent \
+        sh "$poc/iridium-format-vpod" --mac --yes >/dev/null ||
+        fail "roundtrip erase for Mac failed"
+    [ "$(dd if="$rt" bs=1 skip=466 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" = af ] ||
+        fail "roundtrip partition type is not af"
+    [ "$(dd if="$rt" bs=1 skip=$((32768 * 512 + 3)) count=8 2>/dev/null)" != "MSDOS5.0" ] ||
+        fail "roundtrip erase for Mac kept stale FAT header"
+    IRIDIUM_FORMAT_SLICE_TEST=1 IRIDIUM_FORMAT_IMG="$rt" \
+    IRIDIUM_MKFS_HFS="$mkfs" IRIDIUM_MKFS_FAT="$(command -v mkfs.fat)" \
+    IRIDIUM_VPOD=/nonexistent IRIDIUM_LIBRARY=/nonexistent \
+        sh "$poc/iridium-format-vpod" --yes >/dev/null ||
+        fail "erase for Windows refused to convert an HFS+ volume"
+    [ "$(dd if="$rt" bs=1 skip=466 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 0b ] ||
+        fail "roundtrip partition type did not return to 0b (FAT32)"
+    [ "$(dd if="$rt" bs=1 skip=$((32768 * 512 + 82)) count=5 2>/dev/null)" = "FAT32" ] ||
+        fail "roundtrip FAT32 signature missing"
+    [ "$(dd if="$rt" bs=1 skip=$((32768 * 512 + 1024)) count=2 2>/dev/null)" != "H+" ] ||
+        fail "erase for Windows left a stale HFS+ header behind"
+    pass "erase switches cleanly between Mac (HFS+) and Windows (FAT32)"
 fi
-grep -qi "Erase for Mac" "$tmp/w.txt" || fail "the Windows refusal does not say what to do"
-pass "erase for Windows refuses a Mac volume and says why"
 
 # The card layout this player ships: the vPod drive is a whole partition with
 # no table inside it. The erase must format it in place rather than refuse it.

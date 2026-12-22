@@ -148,6 +148,9 @@ typedef struct {
     char     product[17];
     char     rev[5];
     int      fd;
+    uint64_t offset;       /* byte offset of this LUN's range in path */
+    uint64_t range_size;   /* exported bytes: the volume, or the whole path */
+    uint64_t sector_size;  /* logical block size reported to the host */
     uint64_t num_blocks;
     int      is_ipod;
     int      read_only;
@@ -431,9 +434,9 @@ static ssize_t image_pread_all(int fd, void *buf, size_t count, uint64_t off) {
  * file-system type is only a hint on FAT16/12, so the cluster count and the
  * 0x55AA signature are checked as well.
  */
-static int fat32_boot_at(int fd, uint64_t off) {
+static int fat32_boot_at(int fd, uint64_t base, uint64_t off) {
     uint8_t b[512];
-    if (image_pread_all(fd, b, sizeof(b), off) != (ssize_t)sizeof(b)) return 0;
+    if (image_pread_all(fd, b, sizeof(b), base + off) != (ssize_t)sizeof(b)) return 0;
     if (b[510] != 0x55 || b[511] != 0xAA) return 0;
     if (memcmp(b + 0x52, "FAT32", 5) != 0) return 0;
     uint32_t fat_sz = le32_rd(b + 0x24);
@@ -447,11 +450,11 @@ static int fat32_boot_at(int fd, uint64_t off) {
  * because the Classic's own MBR counts 4 KiB device blocks. Returns -1 when
  * there is no FAT32 volume (an HFS+ disk, for example).
  */
-static int64_t fat32_volume_offset(int fd, uint64_t bytes) {
-    if (fat32_boot_at(fd, 0)) return 0;
+static int64_t fat32_volume_offset(int fd, uint64_t base, uint64_t bytes) {
+    if (fat32_boot_at(fd, base, 0)) return 0;
 
     uint8_t mbr[512];
-    if (image_pread_all(fd, mbr, sizeof(mbr), 0) != (ssize_t)sizeof(mbr)) return -1;
+    if (image_pread_all(fd, mbr, sizeof(mbr), base) != (ssize_t)sizeof(mbr)) return -1;
     if (mbr[510] != 0x55 || mbr[511] != 0xAA) return -1;
     for (int i = 0; i < 4; i++) {
         const uint8_t *e = mbr + 446 + i * 16;
@@ -459,7 +462,7 @@ static int64_t fat32_volume_offset(int fd, uint64_t bytes) {
         uint64_t start = le32_rd(e + 8);
         for (uint64_t unit = 512; unit <= 4096; unit *= 8) {
             uint64_t off = start * unit;
-            if (off + 512 <= bytes && fat32_boot_at(fd, off)) return (int64_t)off;
+            if (off + 512 <= bytes && fat32_boot_at(fd, base, off)) return (int64_t)off;
         }
     }
     return -1;
@@ -470,9 +473,9 @@ static int64_t fat32_volume_offset(int fd, uint64_t bytes) {
 #define FAT_ATTR_DIR 0x10U
 
 /* Follow one FAT32 cluster-chain entry; 0 means end, -1 means damage. */
-static int32_t fat32_next(int fd, uint64_t fat_base, uint32_t cluster) {
+static int32_t fat32_next(int fd, uint64_t base, uint64_t fat_base, uint32_t cluster) {
     uint8_t b[4];
-    if (image_pread_all(fd, b, sizeof(b), fat_base + (uint64_t)cluster * 4) !=
+    if (image_pread_all(fd, b, sizeof(b), base + fat_base + (uint64_t)cluster * 4) !=
         (ssize_t)sizeof(b)) return -1;
     uint32_t v = le32_rd(b) & 0x0FFFFFFFU;
     if (v >= 0x0FFFFFF8U) return 0;
@@ -498,7 +501,7 @@ static void fat32_lfn_piece(const uint8_t *de, char *lfn, size_t cap) {
  * entry's first cluster and size; returns 0 for no such name, -1 for an
  * unreadable chain. Names are compared case-insensitively, as VFAT does.
  */
-static int fat32_find_in_dir(int fd, uint64_t data_base, uint32_t bps,
+static int fat32_find_in_dir(int fd, uint64_t base, uint64_t data_base, uint32_t bps,
                              uint32_t spc, uint64_t fat_base, uint32_t first,
                              const char *name, uint32_t *out_cluster,
                              uint32_t *out_size, int *out_is_dir) {
@@ -512,7 +515,7 @@ static int fat32_find_in_dir(int fd, uint64_t data_base, uint32_t bps,
 
     while (cluster >= 2) {
         uint64_t off = data_base + (uint64_t)(cluster - 2) * cluster_bytes;
-        if (image_pread_all(fd, buf, cluster_bytes, off) != (ssize_t)cluster_bytes) {
+        if (image_pread_all(fd, buf, cluster_bytes, base + off) != (ssize_t)cluster_bytes) {
             free(buf);
             return -1;
         }
@@ -562,7 +565,7 @@ static int fat32_find_in_dir(int fd, uint64_t data_base, uint32_t bps,
             lfn_len = 0;
             found_lfn = 0;
         }
-        int32_t next = fat32_next(fd, fat_base, cluster);
+        int32_t next = fat32_next(fd, base, fat_base, cluster);
         if (next < 0) { free(buf); return -1; }
         cluster = (uint32_t)next;
     }
@@ -575,11 +578,11 @@ static int fat32_find_in_dir(int fd, uint64_t data_base, uint32_t bps,
  * it. Returns 0 for disk use off, 1 for on, -1 when the file or volume is not
  * readable (the caller then leaves disk use enabled, as a real iPod does).
  */
-static int fat32_itunes_disk_use(int fd, uint64_t bytes) {
-    int64_t vol = fat32_volume_offset(fd, bytes);
+static int fat32_itunes_disk_use(int fd, uint64_t base, uint64_t bytes) {
+    int64_t vol = fat32_volume_offset(fd, base, bytes);
     if (vol < 0) return -1;
     uint8_t bpb[512];
-    if (image_pread_all(fd, bpb, sizeof(bpb), (uint64_t)vol) != (ssize_t)sizeof(bpb)) return -1;
+    if (image_pread_all(fd, bpb, sizeof(bpb), base + (uint64_t)vol) != (ssize_t)sizeof(bpb)) return -1;
     uint32_t bps = le16_rd(bpb + 0x0B);
     uint32_t spc = bpb[0x0D];
     uint32_t reserved = le16_rd(bpb + 0x0E);
@@ -595,7 +598,7 @@ static int fat32_itunes_disk_use(int fd, uint64_t bytes) {
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
         uint32_t next = 0, size = 0;
         int is_dir = 0;
-        int rc = fat32_find_in_dir(fd, data_base, bps, spc, fat_base, cluster,
+        int rc = fat32_find_in_dir(fd, base, data_base, bps, spc, fat_base, cluster,
                                    parts[i], &next, &size, &is_dir);
         if (rc != 1) return -1;
         if (i + 1 == sizeof(parts) / sizeof(parts[0])) {
@@ -634,7 +637,7 @@ static int lun_disk_use_init(msc_lun_t *lun) {
         return lun->disk_use;
     }
     if (lun->fd >= 0 && lun->num_blocks) {
-        int rc = fat32_itunes_disk_use(lun->fd, lun->num_blocks * MSC_SECTOR_SIZE);
+        int rc = fat32_itunes_disk_use(lun->fd, lun->offset, lun->range_size);
         if (rc >= 0) lun->disk_use = rc;
     }
     return lun->disk_use;
@@ -796,6 +799,7 @@ static int parse_lun_spec(msc_ctx_t *ctx, int idx, const char *spec) {
     msc_lun_t *lun = &ctx->luns[idx];
     memset(lun, 0, sizeof(*lun));
     lun->fd = -1;
+    lun->sector_size = MSC_SECTOR_SIZE;
     /* Default identity inherits global daemon vendor/product/rev */
     memcpy(lun->vendor, ctx->vendor, sizeof(lun->vendor));
     memcpy(lun->product, ctx->product, sizeof(lun->product));
@@ -825,6 +829,20 @@ static int parse_lun_spec(msc_ctx_t *ctx, int idx, const char *spec) {
             copy_padded(lun->rev, 4, "1.00");
         } else if (strncmp(tok, "label=", 6) == 0) {
             copy_padded(lun->product, 16, tok + 6);
+        } else if (strncmp(tok, "offset=", 7) == 0 ||
+                   strncmp(tok, "size=", 5) == 0 ||
+                   strncmp(tok, "sector=", 7) == 0) {
+            const char *val = strchr(tok, '=') + 1;
+            char *end = NULL;
+            errno = 0;
+            unsigned long long v = strtoull(val, &end, 0);
+            if (errno || !end || *end) return -1;
+            if (strncmp(tok, "offset=", 7) == 0) lun->offset = (uint64_t)v;
+            else if (strncmp(tok, "size=", 5) == 0) lun->range_size = (uint64_t)v;
+            else {
+                if (v != 512 && v != 4096) return -1;
+                lun->sector_size = (uint64_t)v;
+            }
         } else {
             return -1;
         }
@@ -855,9 +873,34 @@ static int parse_lun_spec(msc_ctx_t *ctx, int idx, const char *spec) {
     } else if (fstat(lun->fd, &st) == 0) {
         bytes = (uint64_t)st.st_size;
     }
-    lun->num_blocks = bytes / MSC_SECTOR_SIZE;
-    fwguard_range range;
-    fwguard_detect(lun->fd, &range);
+    if (lun->offset > bytes) {
+        close(lun->fd);
+        lun->fd = -1;
+        return -1;
+    }
+    uint64_t avail = bytes - lun->offset;
+    if (lun->range_size) {
+        if (lun->range_size > avail) {
+            close(lun->fd);
+            lun->fd = -1;
+            return -1;
+        }
+        avail = lun->range_size;
+    } else {
+        lun->range_size = avail;
+    }
+    if (lun->offset % lun->sector_size) {
+        close(lun->fd);
+        lun->fd = -1;
+        return -1;
+    }
+    lun->num_blocks = avail / lun->sector_size;
+    /* The guard protects a firmware partition inside a whole-disk export. A
+     * range export starts at the data volume, which holds no firmware; the
+     * whole-disk MBR at offset 0 must not make LBA 63 of the volume look
+     * protected. */
+    fwguard_range range = { 0, 0 };
+    if (lun->offset == 0) fwguard_detect(lun->fd, &range);
     lun->protect_start = range.start;
     lun->protect_blocks = range.blocks;
     lun_disk_use_init(lun);
@@ -872,7 +915,7 @@ static ssize_t lun_pread_all(const msc_lun_t *lun, void *buf, size_t count, uint
     uint8_t *p = (uint8_t *)buf;
     size_t done = 0;
     while (done < count) {
-        ssize_t n = pread(lun->fd, p + done, count - done, (off_t)(off + done));
+        ssize_t n = pread(lun->fd, p + done, count - done, (off_t)(lun->offset + off + done));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return -1;
         done += (size_t)n;
@@ -885,7 +928,7 @@ static ssize_t lun_pwrite_all(const msc_lun_t *lun, const void *buf, size_t coun
     const uint8_t *p = (const uint8_t *)buf;
     size_t done = 0;
     while (done < count) {
-        ssize_t n = pwrite(lun->fd, p + done, count - done, (off_t)(off + done));
+        ssize_t n = pwrite(lun->fd, p + done, count - done, (off_t)(lun->offset + off + done));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return -1;
         done += (size_t)n;
@@ -1146,9 +1189,9 @@ static int scsi_prepare_cmd(msc_ctx_t *ctx, int lun_idx, const uint8_t *cdb,
         buf[3] = 8U;
         put_be32(buf + 4, blk32);
         buf[8] = 0x02U; /* Formatted media */
-        buf[9] = (uint8_t)((MSC_SECTOR_SIZE >> 16) & 0xFFU);
-        buf[10] = (uint8_t)((MSC_SECTOR_SIZE >> 8) & 0xFFU);
-        buf[11] = (uint8_t)(MSC_SECTOR_SIZE & 0xFFU);
+        buf[9] = (uint8_t)((lun->sector_size >> 16) & 0xFFU);
+        buf[10] = (uint8_t)((lun->sector_size >> 8) & 0xFFU);
+        buf[11] = (uint8_t)(lun->sector_size & 0xFFU);
         uint32_t n = alloc_len < sizeof(buf) ? alloc_len : (uint32_t)sizeof(buf);
         if (n) memcpy(rsp_buf, buf, n);
         *out_len = n;
@@ -1162,7 +1205,7 @@ static int scsi_prepare_cmd(msc_ctx_t *ctx, int lun_idx, const uint8_t *cdb,
         uint64_t last = lun->num_blocks - 1ULL;
         uint32_t last32 = last > 0xFFFFFFFFULL ? 0xFFFFFFFFU : (uint32_t)last;
         put_be32(rsp_buf, last32);
-        put_be32(rsp_buf + 4, MSC_SECTOR_SIZE);
+        put_be32(rsp_buf + 4, (uint32_t)lun->sector_size);
         *out_len = 8U;
         clear_sense(lun);
         return 0;
@@ -1176,7 +1219,7 @@ static int scsi_prepare_cmd(msc_ctx_t *ctx, int lun_idx, const uint8_t *cdb,
             uint8_t buf[32];
             memset(buf, 0, sizeof(buf));
             put_be64(buf, lun->num_blocks - 1ULL);
-            put_be32(buf + 8, MSC_SECTOR_SIZE);
+            put_be32(buf + 8, (uint32_t)lun->sector_size);
             uint32_t n = alloc_len < sizeof(buf) ? alloc_len : (uint32_t)sizeof(buf);
             if (n) memcpy(rsp_buf, buf, n);
             *out_len = n;
@@ -1274,16 +1317,16 @@ int podium_msc_test_exec(msc_ctx_t *ctx, int lun_idx, const uint8_t *cdb, uint8_
         return 0;
     }
 
-    size_t byte_len = (size_t)blocks * MSC_SECTOR_SIZE;
     msc_lun_t *lun = &ctx->luns[lun_idx];
+    size_t byte_len = (size_t)blocks * (size_t)lun->sector_size;
     if (dir == DIR_IN) {
-        if (lun_pread_all(lun, in_data, byte_len, lba * MSC_SECTOR_SIZE) < 0) {
+        if (lun_pread_all(lun, in_data, byte_len, lba * lun->sector_size) < 0) {
             return set_sense(lun, SK_MEDIUM_ERROR, ASC_READ_ERROR, 0x00);
         }
         if (in_len) *in_len = (uint32_t)byte_len;
     } else if (dir == DIR_OUT) {
         if (out_len < byte_len) return 1;
-        if (lun_pwrite_all(lun, out_data, byte_len, lba * MSC_SECTOR_SIZE) < 0) {
+        if (lun_pwrite_all(lun, out_data, byte_len, lba * lun->sector_size) < 0) {
             return set_sense(lun, SK_MEDIUM_ERROR, ASC_WRITE_ERROR, 0x00);
         }
     }
@@ -1615,10 +1658,10 @@ static void run_bot_loop(msc_ctx_t *ctx) {
             }
         } else {
             msc_lun_t *lun = &ctx->luns[lun_idx];
-            uint64_t total_bytes = (uint64_t)rw_blocks * MSC_SECTOR_SIZE;
+            uint64_t total_bytes = (uint64_t)rw_blocks * lun->sector_size;
             uint32_t target = (total_bytes < xfer_len) ? (uint32_t)total_bytes : xfer_len;
             uint32_t done = 0;
-            uint64_t off = rw_lba * MSC_SECTOR_SIZE;
+            uint64_t off = rw_lba * lun->sector_size;
             int io_err = 0;
 
             while (done < target) {

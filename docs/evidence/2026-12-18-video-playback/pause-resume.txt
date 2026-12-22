@@ -1,0 +1,44 @@
+DDBN run 1: pause holds frame 420 and dspjobs=2413; resume moves to frame 510.
+
+5438: dspjobs=2366
+5454: dspjobs=2413
+5468: dspjobs=2413
+5482: dspjobs=2413
+5495: dspjobs=2413
+5509: dspjobs=2413
+5522: dspjobs=2413
+5535: dspjobs=2413
+5549: dspjobs=2413
+5563: dspjobs=2413
+5580: dspjobs=2472
+
+== video frame lines around the pause (runner.log) ==
+5434: video: frame 360 on the panel (320x240, seq 360)
+5435: video: frame 375 on the panel (320x240, seq 375)
+5444: video: frame 390 on the panel (320x240, seq 390)
+5445: video: frame 405 on the panel (320x240, seq 405)
+5451: video: frame 420 on the panel (320x240, seq 420)
+5569: video: frame 435 on the panel (320x240, seq 435)
+5576: video: frame 450 on the panel (320x240, seq 450)
+5577: video: frame 465 on the panel (320x240, seq 465)
+5586: video: frame 480 on the panel (320x240, seq 480)
+5587: video: frame 495 on the panel (320x240, seq 495)
+
+== resume section (runner.log 5568-5584) ==
+5568: usb bridge: SCSI sense key 2 asc 3a ascq 00
+5569: video: frame 435 on the panel (320x240, seq 435)
+5570: usb bridge: scsi timing: 10 commands in 5052 ms; avg ms: to first data 1.9, data 0.5, between commands 502.8
+5571: usb bridge: CBW op 0x00 (0 bytes); tag b8080000
+5572: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+5573: usb bridge: CBW op 0x03 (18 bytes); tag b9080000
+5574: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+5575: usb bridge: SCSI sense key 2 asc 3a ascq 00
+5576: video: frame 450 on the panel (320x240, seq 450)
+5577: video: frame 465 on the panel (320x240, seq 465)
+5578: st pc=22001cb0 cpsr=60000093 traps=2387432 guest=482215522 interp=252 jit=482215270 blocks=9954220/124782/277/0/4 p0=0 thumb=0 exec=378 stop=0 irq=500209 sleep=360517 gt=463980ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=411180c1 l0=08a828cc frgo=1 ata=3765/135 blr=06/01 usb=178916/73569 audio 70979 KB (344 KB lost, gap 56 ms)
+5579: time: handlers 10301 (1772 ms, of it asleep 188 ms, COP 0 ms, caught up 959 ms) jit: step 252 read 7773804 write 1817070 link 99932 validate 0 priv 4116814 stepcls 219/0/0/33 cop 0 at 00000000 (asleep) native 0 presents 2420
+5580: irqs: L8=1700 L16=88 L18=59 L19=10 L21=48 L23=2 dspjobs=2472  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+5581: usb bridge: CBW op 0x00 (0 bytes); tag ba080000
+5582: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+5583: usb bridge: CBW op 0x03 (18 bytes); tag bb080000
+5584: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00

@@ -75,10 +75,30 @@ file_mtime() {
 # the same database at once. The lock is a directory, atomic on FAT/ext4.
 take_lock() {
     mkdir -p "$RUN" 2>/dev/null || :
-    mkdir "$LOCK" 2>/dev/null
+    if mkdir "$LOCK" 2>/dev/null; then
+        echo $$ > "$LOCK/pid" 2>/dev/null || :
+        return 0
+    fi
+    # A job killed by a reboot or a signal leaves the directory behind. The
+    # pid names whether anything still owns the rebuild; a lock from an older
+    # script has no pid and is stale once it is a couple of minutes old.
+    holder=$(cat "$LOCK/pid" 2>/dev/null || :)
+    stale=
+    if [ -n "$holder" ]; then
+        kill -0 "$holder" 2>/dev/null || stale=1
+    elif [ -n "$(find "$LOCK" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
+        stale=1
+    fi
+    [ -n "$stale" ] || return 1
+    log "removed a stale library lock (pid ${holder:-none})"
+    rm -rf "$LOCK"
+    mkdir "$LOCK" 2>/dev/null || return 1
+    echo $$ > "$LOCK/pid" 2>/dev/null || :
+    return 0
 }
 
 drop_lock() {
+    rm -f "$LOCK/pid" 2>/dev/null || :
     rmdir "$LOCK" 2>/dev/null || :
 }
 
@@ -93,7 +113,11 @@ import_drop() {
     find "$imp" -type f 2>/dev/null | while IFS= read -r f; do
         base=${f##*/}
         case "$base" in
+            ._*|.DS_Store) continue ;;   # Finder resource forks, not media
             *.mp3|*.MP3|*.m4a|*.M4A|*.m4b|*.M4B|*.wav|*.WAV) ;;
+            # Videos take the same path: the builder lists an .mp4/.m4v/.mov
+            # under iPod_Control/Music as a movie for Videos > Movies.
+            *.mp4|*.MP4|*.m4v|*.M4V|*.mov|*.MOV) ;;
             *) continue ;;
         esac
         [ -s "$f" ] || continue

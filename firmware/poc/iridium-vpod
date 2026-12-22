@@ -9,9 +9,13 @@
 # at a time, so the volume never has two writers).
 #
 # Usage:
-#   iridium-vpod mount DIR [ro|rw] [UID GID]   mount the volume at DIR
+#   iridium-vpod mount DIR [ro|rw|any] [UID GID]
+#                                              mount the volume at DIR
 #                                              (read-only by default; files
-#                                              owned by UID:GID)
+#                                              owned by UID:GID). rw fails, with
+#                                              the reason on stderr, when the
+#                                              volume cannot be written; any
+#                                              falls back to read-only
 #   iridium-vpod umount DIR                    flush and release it
 #   iridium-vpod offset                        the volume's byte offset
 #   iridium-vpod share                         show the volume over MTP: mount
@@ -37,6 +41,21 @@
 #   iridium-vpod refresh-identity              write the selected model's SysInfo
 #                                              into the volume; exit 2 means another
 #                                              owner still has it, so no guest
+#   iridium-vpod name [NAME]                   read or set the vPod's name (the
+#                                              iTunesDB master playlist title and
+#                                              the fallback name file); cached in
+#                                              /data/iridium/vpod-name
+#   iridium-vpod name --card                   read the name from the card only
+#   iridium-vpod label [LABEL]                 read or set the drive label (FAT32 or HFS+)
+#                                              (default: derived from the iPod
+#                                              name); cached in
+#                                              /data/iridium/vpod-label
+#   iridium-vpod label --from-name [NAME]      set the drive label from NAME
+#                                              NAME or the current iPod name
+#   iridium-vpod screenshots                   copy queued screenshots from
+#                                              /data/podium/screenshots into the
+#                                              vPod's Photos folder; leaves them
+#                                              queued while the guest owns the drive
 #
 # Only one read-write user at a time: "mount" and disk mode take the MTP
 # share away first, and "share" refuses while anything else has the drive.
@@ -78,9 +97,51 @@ LOG=/data/podium/logs/vpod-mount.log
 # is modified so a failed or interrupted sync still invalidates cached guest
 # library state. The marker is on /data, whose files do carry an mtime.
 SYNC_STAMP=/data/podium/vpod-sync.stamp
+# One sync at a time: S90conduit runs a detached first scan and the front end
+# may ask for one before the first guest starts.
+SYNC_LOCK=$RUN/vpod-sync.lock
 
 # One line to the log with the time.
 log() { echo "$(date '+%F %T') vpod: $*" >> "$LOG"; }
+
+# Serialize library syncs with an atomic directory lock. The owner of the
+# directory is alive while its pid exists; a killed sync leaves a stale lock
+# that the next waiter removes.
+acquire_sync_lock() {
+    mkdir -p "$RUN" 2>/dev/null || :
+    _sl_n=0
+    _sl_missing=0
+    while ! mkdir "$SYNC_LOCK" 2>/dev/null; do
+        _sl_p=$(cat "$SYNC_LOCK/pid" 2>/dev/null || :)
+        if [ -n "$_sl_p" ] && ! kill -0 "$_sl_p" 2>/dev/null; then
+            rm -rf "$SYNC_LOCK" 2>/dev/null || :
+            continue
+        fi
+        if [ -z "$_sl_p" ]; then
+            _sl_missing=$((_sl_missing + 1))
+            [ "$_sl_missing" -lt 10 ] || { rm -rf "$SYNC_LOCK" 2>/dev/null || :; continue; }
+        else
+            _sl_missing=0
+        fi
+        [ "$_sl_n" -lt 3600 ] || return 1
+        sleep 0.2
+        _sl_n=$((_sl_n + 1))
+    done
+    echo $$ > "$SYNC_LOCK/pid" 2>/dev/null || :
+    trap 'rm -rf "$SYNC_LOCK" 2>/dev/null || :' EXIT INT TERM HUP
+    return 0
+}
+
+# Remember the card's first sector after a successful sync. The front end
+# compares it before starting a guest: a different card (even one inserted
+# while the player was off) invalidates drive-in-use and triggers a new sync.
+save_drive_boot() {
+    [ -b "$DEV" ] || [ -f "$DEV" ] || return 0
+    dd if="$DEV" of=/data/podium/drive-boot.tmp bs=512 count=1 2>/dev/null &&
+        mv -f /data/podium/drive-boot.tmp /data/podium/drive-boot 2>/dev/null ||
+        rm -f /data/podium/drive-boot.tmp 2>/dev/null || :
+    return 0
+}
 
 # The state file that remembers which loop device serves DIR.
 state_of() { echo "$RUN/vpod$(echo "$1" | tr '/' '_').loop"; }
@@ -109,19 +170,19 @@ has_hfs_at() {
 
 # Read a little-endian or big-endian integer from a file at a byte offset.
 # BusyBox has no structured disk reader; od plus awk assembles the bytes.
-le16_at() { od -An -tu1 -j "$2" -N 2 "$1" 2>/dev/null | awk '{print $1 + $2 * 256}'; }
+le16_at() { od -An -tu1 -j "$2" -N 2 "$1" 2>/dev/null | awk 'NF {print $1 + $2 * 256}'; }
 le32_at() {
     od -An -tu1 -j "$2" -N 4 "$1" 2>/dev/null |
-        awk '{print $1 + $2 * 256 + $3 * 65536 + $4 * 16777216}'
+        awk 'NF {printf "%.0f\n", $1 + $2 * 256 + $3 * 65536 + $4 * 16777216}'
 }
 le64_at() {
     od -An -tu1 -j "$2" -N 8 "$1" 2>/dev/null |
-        awk '{print $1 + $2*256 + $3*65536 + $4*16777216 + $5*4294967296 + $6*1099511627776 + $7*281474976710656 + $8*72057594037927936}'
+        awk 'NF {printf "%.0f\n", $1 + $2*256 + $3*65536 + $4*16777216 + $5*4294967296 + $6*1099511627776 + $7*281474976710656 + $8*72057594037927936}'
 }
-be16_at() { od -An -tu1 -j "$2" -N 2 "$1" 2>/dev/null | awk '{print $1 * 256 + $2}'; }
+be16_at() { od -An -tu1 -j "$2" -N 2 "$1" 2>/dev/null | awk 'NF {print $1 * 256 + $2}'; }
 be32_at() {
     od -An -tu1 -j "$2" -N 4 "$1" 2>/dev/null |
-        awk '{print $1*16777216 + $2*65536 + $3*256 + $4}'
+        awk 'NF {printf "%.0f\n", $1*16777216 + $2*65536 + $3*256 + $4}'
 }
 
 # Bytes covered by the HFS+ volume whose primary header is at $2 + 1024.
@@ -154,6 +215,97 @@ hfs_volume_bytes() {
         _hv_size=$_hv_end
     fi
     echo "$_hv_size"
+}
+
+# Write a big-endian 32-bit integer at OFFSET of FILE.
+be32_put() {        # FILE OFFSET VALUE
+    _pv=$3
+    printf "\\$(printf '%03o' $(( (_pv >> 24) & 255 )))\\$(printf '%03o' $(( (_pv >> 16) & 255 )))\\$(printf '%03o' $(( (_pv >> 8) & 255 )))\\$(printf '%03o' $(( _pv & 255 )))" |
+        dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
+
+# How Linux may write the HFS+ volume whose header is at $2 + 1024. Prints
+# "rw" for a clean volume, and otherwise prints why the volume stays read-only
+# and returns 1.
+#
+# The kernel's driver writes HFS+ without journaling. A cleanly unmounted
+# journaled volume is made writable by turning its journal off: the journaled
+# attribute is cleared in the primary and alternate volume headers and the
+# journal info block pointer is zeroed. A non-journaled HFS+ volume mounts
+# read-write on Linux, and a Mac still mounts, syncs and uses the drive. A
+# locked, inconsistent or dirty volume is never changed here; hfs_ready
+# repairs a dirty one with fsck.hfsplus first and then asks again.
+#
+# Volume header (big-endian): attributes at +4 (bit 7 hardware lock, bit 8
+# cleanly unmounted, bit 11 inconsistent, bit 13 journaled, bit 15 software
+# lock), journal info block number at +12, block size at +40, block count at
+# +44.
+hfs_write_mode() {
+    _hw_dev=$1 _hw_base=$2 _hw_tmp=$RUN/hfs-write.$$
+    dd if="$_hw_dev" bs=512 skip=$((_hw_base / 512 + 2)) count=1 of="$_hw_tmp" 2>/dev/null
+    _hw_attr=$(be32_at "$_hw_tmp" 4)
+    _hw_bs=$(be32_at "$_hw_tmp" 40)
+    _hw_blocks=$(be32_at "$_hw_tmp" 44)
+    rm -f "$_hw_tmp"
+    [ -n "$_hw_attr" ] && [ -n "$_hw_bs" ] || { echo "unreadable volume header"; return 1; }
+    [ $((_hw_attr & 0x8080)) = 0 ] || { echo "the volume is locked"; return 1; }
+    [ $((_hw_attr & 0x0800)) = 0 ] || { echo "the volume is marked inconsistent"; return 1; }
+    [ $((_hw_attr & 0x0100)) != 0 ] || { echo "the volume was not unmounted cleanly"; return 1; }
+    if [ $((_hw_attr & 0x2000)) = 0 ]; then
+        echo rw
+        return 0
+    fi
+    _hw_attr=$((_hw_attr & 0xffffdfff))
+    be32_put "$_hw_dev" $((_hw_base + 1024 + 4)) "$_hw_attr" &&
+        be32_put "$_hw_dev" $((_hw_base + 1024 + 12)) 0 || {
+        echo "could not turn the journal off"; return 1; }
+    _hw_size=$((_hw_bs * _hw_blocks))
+    if [ "$_hw_size" -gt 2048 ]; then
+        _hw_alt=$((_hw_base + _hw_size - 1024))
+        _hw_asig=$(dd if="$_hw_dev" bs=1 skip="$_hw_alt" count=2 2>/dev/null)
+        case "$_hw_asig" in
+        H+|HX)
+            dd if="$_hw_dev" bs=512 skip=$((_hw_alt / 512)) count=1 of="$_hw_tmp" 2>/dev/null
+            _hw_aattr=$(be32_at "$_hw_tmp" 4)
+            rm -f "$_hw_tmp"
+            [ -n "$_hw_aattr" ] || { echo "unreadable alternate volume header"; return 1; }
+            _hw_aattr=$((_hw_aattr & 0xffffdfff))
+            be32_put "$_hw_dev" $((_hw_alt + 4)) "$_hw_aattr" &&
+                be32_put "$_hw_dev" $((_hw_alt + 12)) 0 || {
+                echo "could not turn the journal off"; return 1; }
+            ;;
+        esac
+    fi
+    sync
+    echo rw
+}
+
+# Ready the HFS+ volume at byte offset $1 for writing. Prints the mount option
+# it needs ("rw"), or why it stays read-only and returns 1.
+#
+# Two things come first. The driver must be the build with the B-tree fix
+# (kmod/kernel/patches): the stock one damages the catalog on this 32-bit
+# kernel whenever a B-tree page lands in high memory. And a volume that was
+# pulled out without an eject is repaired, as a Mac does when it attaches it.
+# A dirty volume is repaired with fsck.hfsplus first, then hfs_write_mode
+# turns the journal off and mounts it read-write.
+HFS_DRIVER=${IRIDIUM_HFS_DRIVER:-/sys/module/hfsplus/version}
+hfs_ready() {
+    _hr_v=$(cat "$HFS_DRIVER" 2>/dev/null || :)
+    [ "$_hr_v" = iridium-1 ] || { echo "this build of Iridium can only read Mac-format drives"; return 1; }
+    _hr_mode=$(hfs_write_mode "$DEV" "$1") && { echo "$_hr_mode"; return 0; }
+    case "$_hr_mode" in
+    *"not unmounted cleanly"|*"marked inconsistent") ;;
+    *) echo "$_hr_mode"; return 1 ;;
+    esac
+    command -v fsck.hfsplus >/dev/null 2>&1 || { echo "$_hr_mode"; return 1; }
+    log "HFS+: $_hr_mode; repairing"
+    _hr_loop=$(losetup -f) && losetup -o "$1" "$_hr_loop" "$DEV" || { echo "no loop device for the repair"; return 1; }
+    fsck.hfsplus -fy "$_hr_loop" >> "$LOG" 2>&1
+    _hr_rc=$?
+    losetup -d "$_hr_loop"
+    log "HFS+ repair finished ($_hr_rc)"
+    hfs_write_mode "$DEV" "$1"
 }
 
 # The byte offset of the data volume inside a whole iPod disk. Mac-formatted
@@ -265,32 +417,115 @@ volume_fs() {
 # 1 while an iPod system (the runtime) runs.
 guest_running() { pidof runner-y2 >/dev/null 2>&1; }
 
+# Say why the drive cannot be used, on stderr for the screen that asked and in
+# the log. The words reach the owner, so they name what to do.
+refuse() { log "$*"; echo "$*" >&2; }
+
+# fat_repair OFFSET: correct a FAT32 volume's mistakes, as a computer does when
+# it finds a card that was pulled out. Files are kept; loose ends become
+# FSCK*.REC. Returns 1 when it could not.
+fat_repair() {
+    command -v fsck.vfat >/dev/null 2>&1 || return 1
+    _fr_loop=$(losetup -f) && losetup -o "$1" "$_fr_loop" "$DEV" || return 1
+    fsck.vfat -a "$_fr_loop" >> "$LOG" 2>&1
+    _fr_rc=$?
+    losetup -d "$_fr_loop"
+    log "FAT32 repair finished ($_fr_rc)"
+    [ "$_fr_rc" -le 1 ]
+}
+
+# fat_unclean OFFSET: true when Linux had the volume open for writing and never
+# closed it (the player lost power, or the card was pulled out). Linux keeps
+# that mark in byte 65 of a FAT32 boot sector.
+fat_unclean() {
+    _fu=$(od -An -tu1 -j$(($1 + 65)) -N1 "$DEV" 2>/dev/null | tr -d ' ')
+    [ $((${_fu:-0} & 1)) -ne 0 ]
+}
+
+# One mount or unmount at a time. Two starts at once each found the card free,
+# opened it as two file systems and wrote over each other, and a repair ran
+# under an open one (Y2, 2026-12-22). A caller that holds the lock keeps it.
+vpod_lock() {
+    [ -z "${VPOD_LOCKED:-}" ] || return 1
+    mkdir -p "$RUN"
+    exec 8> "$RUN/vpod-mount.lock"
+    flock 8
+    VPOD_LOCKED=1
+}
+vpod_unlock() { VPOD_LOCKED=; exec 8>&-; }
+
+# open_at DIR: where else this volume is open for writing now, through any loop
+# device of it.
+open_at() {
+    for _oa in "$DEV" $(losetup -a 2>/dev/null | grep -F "$DEV" | cut -d: -f1); do
+        awk -v v="$_oa" -v d="$1" '$1 == v && $2 != d && ("," $4 ",") ~ /,rw,/ { print $2 }' /proc/mounts
+    done | head -n 1
+}
+
+# mount_is_rw DIR: whether what is mounted there takes writes. The kernel turns
+# a FAT32 volume read-only as soon as it meets a mistake in it.
+mount_is_rw() {
+    awk -v d="$1" '$2 == d { o = "," $4 "," } END { exit o !~ /,rw,/ }' /proc/mounts
+}
+
 do_mount() {
+    if vpod_lock; then
+        mount_volume "$@"
+        _dm_rc=$?
+        vpod_unlock
+        return $_dm_rc
+    fi
+    mount_volume "$@"
+}
+
+mount_volume() {
     dir=$1 mode=${2:-ro} uid=${3:-0} gid=${4:-0}
     # Any other user takes the MTP share away first: two mounts of one FAT
     # volume must never both write.
     [ "$dir" != "${SHARE:-/media/internal/music}" ] && mountpoint -q "${SHARE:-/media/internal/music}" 2>/dev/null &&
         do_umount "${SHARE:-/media/internal/music}"
-    [ -b "$DEV" ] || { log "no vPod drive at $DEV"; return 1; }
-    guest_running && { log "an iPod system is running; not mounting"; return 1; }
-    [ -f /run/podium-usb.disk ] && { log "the drive is on USB; not mounting"; return 1; }
-    mountpoint -q "$dir" 2>/dev/null && return 0
+    [ -b "$DEV" ] || { refuse "There is no vPod drive. Set up your microSD card first."; return 1; }
+    guest_running && { refuse "Your iPod is still running. Stop it, then try again."; return 1; }
+    [ -f /run/podium-usb.disk ] && { refuse "Your computer is using the vPod. Eject it, then try again."; return 1; }
+    if mountpoint -q "$dir" 2>/dev/null; then
+        case "$mode" in ro) return 0;; esac
+        mount_is_rw "$dir" && return 0
+        # Asked to write to a folder that has turned read-only: start over.
+        # An HFS+ volume that may only be read ends up here again, unchanged.
+        log "$dir is read-only; mounting it again"
+        do_umount "$dir"
+    fi
     [ -e /dev/loop-control ] || insmod "$KMOD/loop.ko" max_loop=8 2>/dev/null
     [ -e /dev/loop-control ] || { log "no loop support"; return 1; }
+    # Open already: use that one. Only one file system may write to the card,
+    # and only one that nobody uses may be repaired.
+    _dm_at=$(open_at "$dir")
+    if [ -n "$_dm_at" ]; then
+        mkdir -p "$RUN" "$dir"
+        if mount --bind "$_dm_at" "$dir"; then
+            echo shared > "$(state_of "$dir")"
+            log "mounted at $dir (shared with $_dm_at)"
+            return 0
+        fi
+    fi
     off=$(offset)
     [ -n "$off" ] || { log "no data volume on the vPod drive"; return 1; }
     fs=$(volume_fs "$off") || { log "no FAT or HFS+ volume at offset $off"; return 1; }
     mkdir -p "$RUN" "$dir"
     if [ "$fs" = hfsplus ]; then
-        # The kernel's HFS+ driver refuses writes to a journaled volume (the
-        # format Disk Utility makes by default), and its write path is not a
-        # safe place to put a music library. A Mac-formatted volume is read
-        # by Linux, Reborn, the desktop and Rockbox; only the guest or the
-        # Mac writes it. Request ro deliberately instead of asking for a
-        # write that the kernel would turn into a read-only mount.
-        [ "$mode" = rw ] && log "HFS+ is mounted read-only from Linux"
-        mode=ro
         opts="ro,noatime"
+        if [ "$mode" != ro ]; then
+            if why=$(hfs_ready "$off"); then
+                mode=rw
+                opts="rw,noatime"
+            elif [ "$mode" = rw ]; then
+                refuse "$why"
+                return 1
+            else
+                log "HFS+ stays read-only: $why"
+                mode=ro
+            fi
+        fi
         # util-linux's mount loop setup supports a byte sizelimit; BusyBox
         # losetup on this player does not. The HFS+ alternate volume header
         # is at the volume's end, which can be a few sectors before the APM
@@ -308,43 +543,84 @@ do_mount() {
         log "the HFS+ volume did not mount at $dir"
         return 1
     fi
-    loop=$(losetup -f) || return 1
-    if [ "$mode" = rw ]; then losetup -o "$off" "$loop" "$DEV"; else losetup -r -o "$off" "$loop" "$DEV"; fi || return 1
-    if [ "$fs" = vfat ]; then
-        opts="$mode,noatime,uid=$uid,gid=$gid,fmask=0022,dmask=0022,utf8,shortname=mixed"
-        [ "$mode" = rw ] && opts="$opts,flush"
+    [ "$mode" = any ] && mode=rw                # Linux can always write FAT32
+    opts="$mode,noatime,uid=$uid,gid=$gid,fmask=0022,dmask=0022,utf8,shortname=mixed"
+    [ "$mode" = rw ] && opts="$opts,flush"
+    repaired=
+    if [ "$mode" = rw ]; then
+        if [ "$(blockdev --getro "$DEV" 2>/dev/null)" = 1 ]; then
+            refuse "Your card can't be written to. Put in another card."
+            return 1
+        fi
+        if fat_unclean "$off"; then
+            log "FAT32: the volume was not closed; repairing"
+            fat_repair "$off"
+            repaired=1
+        fi
     fi
-    if mount -t "$fs" -o "$opts" "$loop" "$dir"; then
-        echo "$loop" > "$(state_of "$dir")"
-        log "mounted at $dir ($mode, $loop)"
-        return 0
-    fi
-    losetup -d "$loop"
-    log "the volume did not mount at $dir"
+    # A volume that will not open, or opens but takes no writes, is repaired
+    # once and tried again before anyone hears of it.
+    while :; do
+        loop=$(losetup -f) || return 1
+        if [ "$mode" = rw ]; then losetup -o "$off" "$loop" "$DEV"; else losetup -r -o "$off" "$loop" "$DEV"; fi || return 1
+        if mount -t "$fs" -o "$opts" "$loop" "$dir"; then
+            if [ "$mode" = ro ] || mount_is_rw "$dir"; then
+                echo "$loop" > "$(state_of "$dir")"
+                log "mounted at $dir ($mode, $loop)"
+                return 0
+            fi
+            umount "$dir"
+        fi
+        losetup -d "$loop"
+        [ -z "$repaired" ] && [ "$(blockdev --getro "$DEV" 2>/dev/null)" != 1 ] || break
+        log "the volume did not open; repairing"
+        fat_repair "$off"
+        repaired=1
+    done
+    refuse "Your card can't be used. Take it out, put it back in and try again."
     return 1
 }
 
 do_umount() {
-    dir=$1
-    st=$(state_of "$dir")
+    if vpod_lock; then
+        umount_volume "$1"
+        vpod_unlock
+    else
+        umount_volume "$1"
+    fi
+    return 0
+}
+
+umount_volume() {
+    # Names of its own: a shell function shares its variables with its caller,
+    # and do_mount calls this for the MTP share while it holds the folder it
+    # was asked to mount in dir. Taking dir over mounted the card back at the
+    # share, and what the caller then wrote (RepriseOS's extensions) went into
+    # an empty folder in memory (found 2026-12-22).
+    _um_dir=$1
+    _um_state=$(state_of "$_um_dir")
     # No global sync here: it waits for every dirty page on the player, so a
     # library scan or a desktop image copy on the card held guest launches for
     # minutes. umount flushes this filesystem before it returns.
-    if mountpoint -q "$dir" 2>/dev/null; then
-        umount "$dir" 2>/dev/null || umount -l "$dir"
+    if mountpoint -q "$_um_dir" 2>/dev/null; then
+        umount "$_um_dir" 2>/dev/null || umount -l "$_um_dir"
     fi
-    if [ -f "$st" ]; then
-        loop=$(cat "$st")
+    # A place that shares the volume of another only lets go of itself.
+    if [ -f "$_um_state" ] && [ "$(cat "$_um_state")" != shared ]; then
+        _um_loop=$(cat "$_um_state")
         # The mount may have propagated to other places (Reborn's start
         # mirrors /data/music at /media/internal/music): release them all,
         # or the loop device and the volume stay in use.
-        for m in $(awk -v d="$loop" '$1 == d { print $2 }' /proc/mounts); do
-            umount "$m" 2>/dev/null || umount -l "$m"
+        # A place of ours that shares it stays: Linux frees the loop device
+        # when the last one is gone.
+        for _um_at in $(awk -v d="$_um_loop" '$1 == d { print $2 }' /proc/mounts); do
+            [ ! -f "$(state_of "$_um_at")" ] || continue
+            umount "$_um_at" 2>/dev/null || umount -l "$_um_at"
         done
-        losetup -d "$loop" 2>/dev/null
+        losetup -d "$_um_loop" 2>/dev/null
     fi
-    rm -f "$st"
-    log "released $dir"
+    rm -f "$_um_state"
+    log "released $_um_dir"
     return 0
 }
 
@@ -373,11 +649,11 @@ refresh_identity() {
     /usr/bin/podium-drive check >> "$LOG" 2>&1 || log "drive check reported problems"
     dir=$RUN/identity
     mkdir -p "$dir" || return 1
-    # A Mac-formatted volume has no writable Linux path: journaled HFS+ is
-    # read-only in this kernel, and forcing a write would risk the Mac's
-    # journal. The Mac/iTunes owns SysInfo on such a drive. Compare what is
-    # there (so a matching launch is a no-op) and let the guest start; a
-    # missing SysInfo is repaired by the next Mac sync, not by Linux.
+    # The Mac/iTunes owns SysInfo on an HFS+ drive. Compare what is there
+    # read-only (so a matching launch is a no-op) and let the guest start; a
+    # missing SysInfo is repaired by the next Mac sync, not by Linux. The
+    # library sync (do_sync) writes the volume once hfs_ready has turned the
+    # journal off.
     _id_fs=$(volume_fs "$(offset 2>/dev/null)" 2>/dev/null || :)
     _id_fmt=
     case "$_id_fs" in
@@ -466,7 +742,11 @@ GAMES_TOOL=${IRIDIUM_GAMES:-/usr/bin/podium-games}
 # state files of do_mount), or an iPod system or the desktop runs.
 busy() {
     guest_running && return 0
-    pidof podium-emulator >/dev/null 2>&1 && return 0   # a guest is starting or running
+    # The front end calls sync once before it starts a guest on a freshly
+    # inserted card; IRIDIUM_VPOD_ALLOW_EMULATOR permits that one call.
+    if [ "${IRIDIUM_VPOD_ALLOW_EMULATOR:-0}" != 1 ]; then
+        pidof podium-emulator >/dev/null 2>&1 && return 0   # a guest is starting or running
+    fi
     for st in "$RUN"/vpod*.loop; do
         [ -f "$st" ] || continue
         [ "$st" = "$(state_of "$SHARE")" ] && continue
@@ -491,20 +771,20 @@ prepare_dirs() {
 do_sync() {
     guest_running && { log "sync refused while an iPod system is running"; return 1; }
     [ -f /run/podium-usb.disk ] && { log "sync refused while USB disk mode is active"; return 1; }
+    acquire_sync_lock || { log "sync refused while another sync is still running"; return 1; }
 
     # Invalidate a guest snapshot before the first write. A block device's
     # inode mtime does not change, so a failed sync would otherwise look
     # older than a snapshot that still describes the previous library.
     : > "$SYNC_STAMP" 2>/dev/null || :
 
-    # A Mac-formatted volume is a first-class vPod, not a reason to fall back
-    # to the folder disk. Mount it read-only and mark the real drive usable:
-    # retailOS gets the drive itself (its own HFS+ driver writes it), and
-    # Rockbox gets the generated FAT view from the same mount. Linux must not
-    # rewrite iTunesDB or move files here: the Mac owns the library, and the
-    # journal is not writable through this kernel driver.
-    _sync_fs=$(volume_fs "$(offset 2>/dev/null)" 2>/dev/null || :)
-    if [ "$_sync_fs" = hfsplus ]; then
+    # A Mac-formatted volume takes the same path as a Windows one when Linux
+    # may write it. When it may not (hfs_ready says why), the drive is still
+    # the guests' library: mark it usable and leave its files alone.
+    _sync_off=$(offset 2>/dev/null)
+    _sync_fs=$(volume_fs "$_sync_off" 2>/dev/null || :)
+    if [ "$_sync_fs" = hfsplus ] && ! _sync_why=$(hfs_ready "$_sync_off"); then
+        log "HFS+ library kept as it is: $_sync_why"
         mnt=/run/iridium/vpod-sync
         do_mount "$mnt" ro 0 0 || return 1
         if [ -f "$mnt/iPod_Control/iTunes/iTunesDB" ]; then
@@ -515,6 +795,7 @@ do_sync() {
         : > /data/podium/drive-in-use
         : > /data/podium/drive-mac
         do_umount "$mnt"
+        save_drive_boot
         log "the Mac-formatted drive is the guests' library"
         return 0
     fi
@@ -523,7 +804,7 @@ do_sync() {
     temp_mnt=0
     if mountpoint -q "$SHARE" 2>/dev/null && [ -w "$SHARE" ]; then
         mnt=$SHARE
-    elif ! busy && grep -q " /media/sd vfat rw" /proc/mounts 2>/dev/null && do_mount "$SHARE" rw 0 0; then
+    elif ! busy && do_mount "$SHARE" rw 0 0; then
         # Leave $SHARE mounted as the active MTP share when free.
         mnt=$SHARE
     else
@@ -595,18 +876,31 @@ do_sync() {
             [ -d "$r" ] && roots="$roots $r"
         done
         if [ -n "$roots" ]; then
+            # A Finder-synced (native, version >= 0x30) database is the
+            # authority for the library and its signature. Repair a damaged
+            # copy from the guest's backups instead of replacing it with the
+            # simple builder: a bare rebuilt database makes Finder offer only
+            # Restore. The builder's own native-db guard then leaves a valid
+            # native database alone. --force is used only when no valid
+            # database exists, so a fresh or damaged drive still gets music.
+            pguid=$(identity_guid)
+            force=
+            if [ ! -s "$mnt/iPod_Control/iTunes/iTunesDB" ] || \
+               ! /usr/bin/podium-library --repair "$mnt" ${pguid:+--guid "$pguid"} >> "$LOG" 2>&1; then
+                force=--force
+            fi
             # Tag views are symlinks into the tracks tree and must point at the
             # persistent $SHARE path rather than a temporary mount that is
             # unmounted immediately after sync; omit views if using temp mount.
             if [ "$mnt" = "$SHARE" ]; then
                 # shellcheck disable=SC2086
-                /usr/bin/podium-library --force --ingest "$mnt/Add-to-iPod" \
+                /usr/bin/podium-library $force ${pguid:+--guid "$pguid"} --ingest "$mnt/Add-to-iPod" \
                     --views /data/podium/library-views \
                     "$mnt" /data/podium/vpod-volume.manifest $roots >> "$LOG" 2>&1 || ok=0
             else
                 log "views skipped: $SHARE unavailable"
                 # shellcheck disable=SC2086
-                /usr/bin/podium-library --force --ingest "$mnt/Add-to-iPod" \
+                /usr/bin/podium-library $force ${pguid:+--guid "$pguid"} --ingest "$mnt/Add-to-iPod" \
                     "$mnt" /data/podium/vpod-volume.manifest $roots >> "$LOG" 2>&1 || ok=0
             fi
             [ "$ok" = 1 ] || log "library build failed; the drive is not marked usable"
@@ -625,9 +919,162 @@ do_sync() {
         else
             rm -f /data/podium/drive-mac 2>/dev/null || :
         fi
+        save_drive_boot
     fi
     [ "$temp_mnt" = 1 ] && do_umount "$mnt"
     log "synced library on $mnt"
+    return 0
+}
+
+# The FireWire GUID of the active identity: the runner gives the guest this
+# GUID and the guest checks an iTunesDB hash58 against it. A pinned GUID file
+# wins; otherwise ask podium-usb, whose real profile carries the captured
+# unit's GUID. Never read a stale SysInfo from the card for signing.
+identity_guid() {
+    pguid=$(sed -n '1p' /data/podium/firewire-guid 2>/dev/null | tr -d '[:space:]')
+    if [ -z "$pguid" ] && [ -x "$PODIUM_USB" ]; then
+        pguid=$("$PODIUM_USB" identity show 2>/dev/null | sed -n 's/^guid:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]')
+    fi
+    printf '%s\n' "$pguid"
+}
+
+# Read or set the vPod's name. The name lives in the iTunesDB master playlist
+# (what iTunes shows and edits) plus a fallback file for a fresh or empty
+# database. The cache lets the menu show the last known name while a guest
+# owns the drive.
+# Read or set the drive label (FAT32 or HFS+). The label is what Windows,
+# macOS and Linux show as the mounted drive's name, so it follows the iPod name
+# unless the owner sets a separate label here. HFS+ keeps the full sanitized
+# name; FAT32 derives an 11-character uppercase label.
+label_cache=/data/iridium/vpod-label
+vpod_label_cmd() {
+    fatlabel=${IRIDIUM_FATLABEL:-/usr/bin/iridium-fatlabel}
+    mode=${1:-}
+    arg=${2:-}
+    case "$mode" in
+    --from-name)
+        name=${arg:-}
+        [ -n "$name" ] || name=$(vpod_name_cmd --card 2>/dev/null || sed -n 1p /data/iridium/vpod-name 2>/dev/null || :)
+        [ -n "$name" ] || name=iPod
+        [ -x "$fatlabel" ] || { echo "error: iridium-fatlabel is missing" >&2; return 1; }
+        busy && { echo "error: the vPod drive is busy (stop the iPod)" >&2; return 1; }
+        label=$("$fatlabel" name "$name" 2>/dev/null) || { echo "error: could not set the drive label" >&2; return 1; }
+        [ -n "$label" ] || label=IPOD
+        if mkdir -p /data/iridium 2>/dev/null; then
+            printf '%s\n' "$label" > "$label_cache.new" 2>/dev/null && mv -f "$label_cache.new" "$label_cache" 2>/dev/null || :
+        fi
+        printf '%s\n' "$label"
+        ;;
+    "")
+        if [ -x "$fatlabel" ] && label=$("$fatlabel" get 2>/dev/null) && [ -n "$label" ]; then
+            if mkdir -p /data/iridium 2>/dev/null; then
+                printf '%s\n' "$label" > "$label_cache.new" 2>/dev/null && mv -f "$label_cache.new" "$label_cache" 2>/dev/null || :
+            fi
+            printf '%s\n' "$label"
+        elif [ -s "$label_cache" ]; then
+            sed -n 1p "$label_cache"
+        else
+            echo IPOD
+        fi
+        ;;
+    *)
+        [ -x "$fatlabel" ] || { echo "error: iridium-fatlabel is missing" >&2; return 1; }
+        busy && { echo "error: the vPod drive is busy (stop the iPod)" >&2; return 1; }
+        label=$("$fatlabel" set "$mode" 2>/dev/null) || { echo "error: could not set the drive label" >&2; return 1; }
+        [ -n "$label" ] || label=$("$fatlabel" get 2>/dev/null || printf '%s' "$mode")
+        if mkdir -p /data/iridium 2>/dev/null; then
+            printf '%s\n' "$label" > "$label_cache.new" 2>/dev/null && mv -f "$label_cache.new" "$label_cache" 2>/dev/null || :
+        fi
+        printf '%s\n' "$label"
+        ;;
+    esac
+    return 0
+}
+
+vpod_name_cmd() {
+    arg=${1:-}
+    card_only=0
+    case "$arg" in --card) card_only=1; arg=;; esac
+    lib=${IRIDIUM_LIBRARY:-/usr/bin/podium-library}
+    cache=/data/iridium/vpod-name
+    [ -x "$lib" ] || { echo "error: podium-library is missing" >&2; return 1; }
+    if [ -n "$arg" ]; then
+        busy && { echo "error: the vPod drive is busy (stop the iPod)" >&2; return 1; }
+        mnt=$(mktemp -d /tmp/vpod-name.XXXXXX) || return 1
+        if ! do_mount "$mnt" rw >/dev/null 2>&1; then
+            rmdir "$mnt" 2>/dev/null || :
+            echo "error: could not open the vPod drive" >&2
+            return 1
+        fi
+        # Sign the renamed database with the GUID the running identity gives
+        # the guest, not the card's possibly stale SysInfo copy.
+        host_guid=$(identity_guid)
+        set -- --name "$mnt" "$arg"
+        [ -n "$host_guid" ] && set -- "$@" --guid "$host_guid"
+        if "$lib" "$@" >/dev/null 2>&1; then
+            mkdir -p /data/iridium
+            printf '%s\n' "$arg" > "$cache.new" && mv -f "$cache.new" "$cache"
+            do_umount "$mnt" >/dev/null 2>&1
+            rmdir "$mnt" 2>/dev/null || :
+            # iTunes-style rename: the mounted drive label follows the name.
+            vpod_label_cmd --from-name "$arg" >/dev/null 2>&1 || :
+            printf 'ok\t%s\n' "$arg"
+            return 0
+        fi
+        do_umount "$mnt" >/dev/null 2>&1
+        rmdir "$mnt" 2>/dev/null || :
+        echo "error: could not set the vPod name" >&2
+        return 1
+    fi
+    mnt=$(mktemp -d /tmp/vpod-name.XXXXXX) || return 1
+    if do_mount "$mnt" ro >/dev/null 2>&1; then
+        if name=$("$lib" --name "$mnt" 2>/dev/null) && [ -n "$name" ]; then
+            mkdir -p /data/iridium
+            printf '%s\n' "$name" > "$cache.new" && mv -f "$cache.new" "$cache"
+            do_umount "$mnt" >/dev/null 2>&1
+            rmdir "$mnt" 2>/dev/null || :
+            printf '%s\n' "$name"
+            return 0
+        fi
+        do_umount "$mnt" >/dev/null 2>&1
+    fi
+    rmdir "$mnt" 2>/dev/null || :
+    if [ "$card_only" = 0 ] && [ -s "$cache" ]; then
+        sed -n 1p "$cache"
+        return 0
+    fi
+    return 1
+}
+
+# Copy queued screenshots into the vPod's Photos folder. The guest owns the
+# volume while it runs, so the queue is left alone then and flushed when the
+# guest stops (the conduit calls this on every return to the menu).
+screenshots_cmd() {
+    q=/data/podium/screenshots
+    [ -d "$q" ] || return 0
+    set -- "$q"/*.png
+    [ -e "$1" ] || return 0
+    mnt=$(mktemp -d /tmp/vpod-shots.XXXXXX) || return 1
+    if ! do_mount "$mnt" rw >/dev/null 2>&1; then
+        rmdir "$mnt" 2>/dev/null || :
+        echo queued
+        return 0
+    fi
+    mkdir -p "$mnt/Photos" 2>/dev/null || :
+    ok=1
+    for f in "$q"/*.png; do
+        [ -e "$f" ] || continue
+        b=$(basename "$f")
+        if cp "$f" "$mnt/Photos/$b" && cmp -s "$f" "$mnt/Photos/$b"; then
+            rm -f "$f"
+        else
+            ok=0
+        fi
+    done
+    sync
+    do_umount "$mnt" >/dev/null 2>&1
+    rmdir "$mnt" 2>/dev/null || :
+    [ "$ok" = 1 ] && echo copied || echo queued
     return 0
 }
 
@@ -635,8 +1082,7 @@ case "${1:-}" in
 share)
     mountpoint -q "$SHARE" 2>/dev/null && exit 0
     busy && exit 1
-    grep -q " /media/sd vfat rw" /proc/mounts || exit 1   # the card is not writable yet
-    do_mount "$SHARE" rw 0 0
+    do_mount "$SHARE" any 0 0
     exit $?
     ;;
 bind)
@@ -665,5 +1111,8 @@ refresh-identity) refresh_identity ;;
 mount)  [ -n "${2:-}" ] || exit 2; do_mount "$2" "${3:-ro}" "${4:-0}" "${5:-0}" ;;
 umount) [ -n "${2:-}" ] || exit 2; do_umount "$2" ;;
 offset) offset ;;
-*)      sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+name)   shift; vpod_name_cmd "${1:-}" ;;
+label)  shift; vpod_label_cmd "${1:-}" "${2:-}" ;;
+screenshots) screenshots_cmd ;;
+*)      sed -n '2,55p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

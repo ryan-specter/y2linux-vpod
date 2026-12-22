@@ -1,10 +1,11 @@
 id = "extension-manager"
 name = "Extensions"
-description = "Lists installed extensions and asks Iridium to add or remove them."
-version = "0.1.0"
+description = "Lists installed extensions and games, and asks Iridium to add or remove them."
+version = "0.3.0"
 author = "Iridium"
 license = "GPL-3.0-only"
-api = "2.4"
+repository = "https://github.com/ryan-specter/y2linux-vpod"
+api = "2.12"
 category = "system"
 
 [[module]]

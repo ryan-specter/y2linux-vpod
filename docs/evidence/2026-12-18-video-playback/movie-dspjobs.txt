@@ -1,0 +1,52 @@
+dspjobs from /data/podium/run/runner.log irqs status lines (one every ~2 s).
+DDBN presentation duration 30.528 s = 1431 AAC frames x 1024 samples @ 48000 Hz.
+
+== DDBN run 1 (log lines 4990-5725) ==
+4996: dspjobs=1731
+5337: dspjobs=1790
+5356: dspjobs=1893
+5373: dspjobs=1991
+5391: dspjobs=2085
+5408: dspjobs=2178
+5420: dspjobs=2271
+5438: dspjobs=2366
+5454: dspjobs=2413
+5468: dspjobs=2413
+5482: dspjobs=2413
+5495: dspjobs=2413
+5509: dspjobs=2413
+5522: dspjobs=2413
+5535: dspjobs=2413
+5549: dspjobs=2413
+5563: dspjobs=2413
+5580: dspjobs=2472
+5597: dspjobs=2567
+5614: dspjobs=2660
+5632: dspjobs=2756
+5649: dspjobs=2848
+5667: dspjobs=2947
+5684: dspjobs=3041
+5701: dspjobs=3134
+5718: dspjobs=3162
+first=dspjobs=1731 last=dspjobs=3162 delta=1431
+
+== DDBN run 2 (log lines 6165-6675) ==
+6172: dspjobs=3162
+6384: dspjobs=3201
+6401: dspjobs=3296
+6418: dspjobs=3390
+6440: dspjobs=3483
+6457: dspjobs=3578
+6479: dspjobs=3668
+6496: dspjobs=3764
+6513: dspjobs=3853
+6531: dspjobs=3958
+6548: dspjobs=4051
+6566: dspjobs=4144
+6583: dspjobs=4238
+6602: dspjobs=4322
+6622: dspjobs=4418
+6639: dspjobs=4510
+6663: dspjobs=4593
+first=dspjobs=3162 last=dspjobs=4593 delta=1431
+

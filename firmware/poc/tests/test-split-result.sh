@@ -34,17 +34,47 @@ run_stage() {       # MESSAGE -> the result file's line
 
 out=$(run_stage "the new volume could not be unmounted; reboot before using the card")
 case "$out" in
-*"Reboot the player"*) ;;
+*"Restart your Y2"*) ;;
 *) fail "the unmount failure does not tell the owner to reboot: $out" ;;
 esac
 case "$out" in
-*"Run Set up microSD card again"*) fail "the unmount failure tells the owner to reformat: $out" ;;
+*"Set Up microSD Card"*) fail "the unmount failure tells the owner to reformat: $out" ;;
 esac
 
 out=$(run_stage "the volume is too small")
 case "$out" in
-*"Run Set up microSD card again"*) ;;
+*"Settings > vPod Drive > Set Up microSD Card"*) ;;
 *) fail "an ordinary stage failure does not say what to do: $out" ;;
 esac
+
+# Erase microSD card: the request "factory" reaches the tool as its verb, and
+# the result tells the owner what comes next (set-up) or what to retry.
+printf '#!/bin/sh\necho "$*" > "%s/verb"\n' "$tmp" > "$fake"; chmod 755 "$fake"
+printf 'factory\n' > "$tmp/request"
+IRIDIUM_SPLIT_REQUEST="$tmp/request" IRIDIUM_SPLIT_RESULT="$tmp/result" \
+IRIDIUM_SPLIT_LOG="$tmp/log/split.log" IRIDIUM_SPLIT_TOOL="$fake" \
+    sh "$poc/S02iridium-split" start
+[ "$(cat "$tmp/verb")" = factory ] || fail "the factory request ran '$(cat "$tmp/verb")'"
+grep -q "Set it up to use it with your iPod again" "$tmp/result" ||
+    fail "a finished erase does not point to the set-up: $(cat "$tmp/result")"
+make_fake "mkfs.exfat failed"
+printf 'factory\n' > "$tmp/request"
+IRIDIUM_SPLIT_REQUEST="$tmp/request" IRIDIUM_SPLIT_RESULT="$tmp/result" \
+IRIDIUM_SPLIT_LOG="$tmp/log/split.log" IRIDIUM_SPLIT_TOOL="$fake" \
+    sh "$poc/S02iridium-split" start
+grep -q "Settings > vPod Drive > Erase microSD Card" "$tmp/result" ||
+    fail "a failed erase does not say what to do: $(cat "$tmp/result")"
+
+# The start-up screen says what is being done to the card, then goes on.
+mkdir -p "$tmp/splash"
+printf '#!/bin/sh\ncat "%s/splash/phase" > "%s/seen"\n' "$tmp" "$tmp" > "$fake"; chmod 755 "$fake"
+for want in "stage 80 mac=card_setup" "factory=card_erase" "70=card_space"; do
+    printf '%s\n' "${want%=*}" > "$tmp/request"
+    IRIDIUM_SPLIT_REQUEST="$tmp/request" IRIDIUM_SPLIT_RESULT="$tmp/result" IRIDIUM_SPLIT_PHASE="$tmp/splash/phase" \
+    IRIDIUM_SPLIT_LOG="$tmp/log/split.log" IRIDIUM_SPLIT_TOOL="$fake" sh "$poc/S02iridium-split" start
+    [ "$(cat "$tmp/seen")" = "${want#*=}" ] || fail "the start-up screen says '$(cat "$tmp/seen")' during '${want%=*}'"
+    [ "$(cat "$tmp/splash/phase")" = start ] || fail "the start-up screen does not move on"
+    grep -q "\"${want#*=}\"" "$poc/iridium-splash.c" || fail "iridium-splash does not know ${want#*=}"
+done
 
 echo "test-split-result: ok"

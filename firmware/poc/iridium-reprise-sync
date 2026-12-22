@@ -22,6 +22,30 @@ SEED=${IRIDIUM_REPRISE_SEED:-/data/podium/guest/classic/extensions}
 EXCLUDE=battery-percentage.rvx
 MNT=
 
+# The RepriseOS core loads no extension unless the body it runs is also at
+# /Reprise/Firmware/reprise.bin, where a RepriseOS install leaves it on an
+# iPod (measured 2026-12-22: with the file, Settings lists CFW Info and the
+# extension rows; without it, none). The runner boots the body from /data, so
+# the volume gets the same bytes. Copied and compared before it replaces the
+# old copy, so a short write never leaves a truncated body on the volume.
+# shortcut: the core accepts only the release file with its 2048-byte header
+# (measured on 0.5.1 and 0.5.5); a bare body is copied but ignored, so a
+# build that stages a bare body must stage the headed release file instead.
+BODY=${IRIDIUM_REPRISE_BODY:-/data/podium/guest/classic/reprise.bin}
+install_body() {
+    fw="$MNT/Reprise/Firmware/reprise.bin"
+    [ -f "$BODY" ] || return 0
+    cmp -s "$BODY" "$fw" && return 0
+    if mkdir -p "$MNT/Reprise/Firmware" && cp "$BODY" "$fw.new" && cmp -s "$BODY" "$fw.new" &&
+        mv "$fw.new" "$fw"; then
+        echo "installed: the RepriseOS body at /Reprise/Firmware/reprise.bin"
+        return 0
+    fi
+    rm -f "$fw.new"
+    echo "error: cannot copy the RepriseOS body to the vPod volume (is it full?)" >&2
+    return 1
+}
+
 cleanup() {
     [ -n "$MNT" ] || return 0
     "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1
@@ -35,8 +59,9 @@ if pidof runner-y2 >/dev/null 2>&1 || pidof podium-emulator >/dev/null 2>&1; the
     echo "skip: the Classic guest is running"
     exit 0
 fi
+printf '@progress 0 Checking RepriseOS extensions\n'
 MNT=$(mktemp -d /tmp/reprise-sync.XXXXXX) || exit 1
-"$VPOD" mount "$MNT" rw >/dev/null 2>&1 || { echo "error: the vPod volume is busy" >&2; exit 1; }
+why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || { echo "error: ${why:-Your vPod is busy. Try again.}" >&2; exit 1; }
 R="$MNT/Reprise/Extensions"
 mkdir -p "$R" || { echo "error: the guest volume has no Reprise folder" >&2; exit 1; }
 
@@ -47,24 +72,65 @@ for f in "$SEED"/*.rvx; do
     b=$(basename "$f")
     [ "$b" = "$EXCLUDE" ] && continue
     n=$((n + 1))
+    # Removed by the owner in Extras > Extensions: it stays removed.
+    [ -e "$R.removed/$b" ] && continue
     if [ "$MODE" = "apply" ] || [ ! -f "$R/$b" ] || ! cmp -s "$f" "$R/$b"; then
         need=1
     fi
 done
 [ "$n" -gt 0 ] || { echo "error: the seed has no .rvx files" >&2; exit 1; }
 [ -e "$R/$EXCLUDE" ] && need=1
+install_body || exit 1
+
+# Extras > Extensions lists installed.txt from its own data folder. The guest
+# makes that folder only when the extension first saves something (rig
+# 2026-12-22: no extension-manager folder after the app was opened), and an
+# up-to-date set returns below before the list, so a fresh install showed
+# "None yet" with every extension loaded. Made here when the app is
+# installed, refreshed on every run, and rewritten only when it changed.
+D="$MNT/Reprise/Data/Extensions/extension-manager"
+write_manager_list() {
+    [ -e "$R/extension-manager.rvx" ] || return 0
+    # Built off the card, so an unchanged list costs the volume no write.
+    list=$(mktemp /tmp/reprise-list.XXXXXX) || return 0
+    for f in "$R"/*.rvx; do
+        [ -e "$f" ] && printf 'ext:%s\n' "$(basename "$f")" >> "$list"
+    done
+    for g in "$MNT/Reprise/Games"/*; do
+        [ -d "$g" ] || continue
+        # A click-wheel game's folder is its numeric id; the catalog's title
+        # follows a tab so Extras > Extensions shows "PAC-MAN", not "14020".
+        id=$(basename "$g")
+        title=$(awk -F '\t' -v id="$id" '$1 == "clickwheel" && $2 == id { print $3; exit }' \
+            "${IRIDIUM_GAMES:-/usr/share/iridium/games}/catalog-clickwheel.tsv" 2>/dev/null)
+        if [ -n "$title" ]; then printf 'game:%s\t%s\n' "$id" "$title"; else printf 'game:%s\n' "$id"; fi >> "$list"
+    done
+    if ! cmp -s "$list" "$D/installed.txt" && mkdir -p "$D" &&
+        cp "$list" "$D/installed.txt.new"; then
+        mv "$D/installed.txt.new" "$D/installed.txt"
+    fi
+    rm -f "$list" "$D/installed.txt.new"
+}
+
 if [ "$need" -eq 0 ]; then
+    write_manager_list
+    printf '@progress 100 Extensions already up to date\n'
     echo "ok: $n seeded extensions match the volume"
     exit 0
 fi
 
+printf '@progress 35 Copying RepriseOS extensions\n'
 STAGE="$R.new"
 rm -rf "$STAGE"
 mkdir -p "$STAGE" || { echo "error: cannot write to the guest volume" >&2; exit 1; }
+i=0
 for f in "$SEED"/*.rvx; do
     [ -e "$f" ] || continue
     b=$(basename "$f")
     [ "$b" = "$EXCLUDE" ] && continue
+    i=$((i + 1))
+    [ -e "$R.removed/$b" ] && continue
+    printf '@progress %s Copying RepriseOS extensions\n' "$((35 + i * 35 / n))"
     cp "$f" "$STAGE/" || { echo "error: cannot copy $b" >&2; exit 1; }
     cmp -s "$f" "$STAGE/$b" || { echo "error: $b did not copy" >&2; exit 1; }
 done
@@ -77,21 +143,14 @@ for f in "$R"/*.rvx; do
     [ "$b" = "$EXCLUDE" ] && continue
     [ -e "$STAGE/$b" ] || cp "$f" "$STAGE/$b" || { echo "error: cannot keep $b" >&2; exit 1; }
 done
+printf '@progress 75 Switching to the new extension set\n'
 rm -rf "$MNT/Reprise/Extensions.old"
 mv "$R" "$MNT/Reprise/Extensions.old" || { echo "error: cannot move the old set" >&2; exit 1; }
 mv "$STAGE" "$R" || { echo "error: cannot switch to the new set" >&2; exit 1; }
 
-# The Extras > Extensions app reads these two files as its list and answer.
-D="$MNT/Reprise/Data/Extensions/extension-manager"
-if [ -d "$D" ]; then
-    : > "$D/installed.txt"
-    for f in "$R"/*.rvx; do
-        [ -e "$f" ] && printf 'ext:%s\n' "$(basename "$f")" >> "$D/installed.txt"
-    done
-    for g in "$MNT/Reprise/Games"/*; do
-        [ -d "$g" ] && printf 'game:%s\n' "$(basename "$g")" >> "$D/installed.txt"
-    done
-    printf '%s\n%s\n' "$n extensions installed" "Start the Classic guest" > "$D/result.txt"
-fi
+write_manager_list
+if [ "$n" = 1 ]; then installed="1 extension installed"; else installed="$n extensions installed"; fi
+[ -d "$D" ] && printf '%s\n%s\n' "$installed" "Start the Classic guest" > "$D/result.txt"
 sync
+printf '@progress 100 RepriseOS extensions installed\n'
 echo "updated: $n seeded extensions installed"

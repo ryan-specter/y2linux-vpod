@@ -1,0 +1,468 @@
+#!/bin/sh
+# iridium-profile: keep the vPod profile on the microSD and the internal store
+# in sync.
+#
+# A vPod has two homes for its personal settings: the inserted microSD card
+# (the source the owner carries between players) and the Y2's internal store
+# (/data/podium/profile). The profile holds:
+#   host/   name, clicker, start-up iPod, theme, timezone, tz-lat, volume, upscale,
+#           Rockbox USB fork, drive label cache, /etc/TZ
+#   guest/  the guest firmware's settings and prefs from the vPod drive:
+#           iPod_Control/Device/CFWPreferences(.bak), Prefs,
+#           iPod_Control/iTunes/iTunesPrefs and vpod-name,
+#           Reprise/Data/Extensions, and .rockbox* config.cfg/fixed.cfg/eqs
+# The encrypted Wi-Fi/Bluetooth secrets stay in iridium-keychain on the card.
+#
+# Restore rules (at boot, before naming/onboarding):
+#   - card has a profile that is new, changed (different id), or newer than the
+#     internal store: copy card -> internal, apply host and guest settings
+#   - same id and internal newer: copy internal -> card
+#   - no card profile, internal exists: apply internal and seed the card
+#   - neither exists: create a profile from the current vPod/host settings
+# Save rules (after a guest stops, or after a host setting changes):
+#   - capture the current settings into internal (stamp "updated")
+#   - write internal -> card when the card is blank or belongs to the same id
+#   - a card that belongs to a different profile is never overwritten
+#
+# Usage: iridium-profile restore | save | save-host | forget-guest | status | present
+# Storage: /media/sd/.vpod/profile when the card's data volume is writable,
+# otherwise .vpod-profile on the vPod drive.
+set -u
+umask 022
+
+SD_ROOT=${IRIDIUM_PROFILE_SD:-/media/sd}
+INTERNAL=${IRIDIUM_PROFILE_INTERNAL:-/data/podium/profile}
+STATE_DIR=${IRIDIUM_HOST_STATE:-/data/iridium}
+TZ_FILE=${IRIDIUM_TZ_FILE:-/etc/TZ}
+PODIUM_DIR=${IRIDIUM_PODIUM_DIR:-/data/podium}
+VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+KEYCHAIN=${IRIDIUM_KEYCHAIN_BIN:-/usr/bin/iridium-keychain}
+FATLABEL=${IRIDIUM_FATLABEL_BIN:-/usr/bin/iridium-fatlabel}
+LOG=${IRIDIUM_PROFILE_LOG:-/data/podium/logs/profile.log}
+GUEST_DIR=${IRIDIUM_PROFILE_GUEST_DIR:-}
+HOST_NAMES="vpod-name vpod-clicker theme timezone tz-lat volume upscale rb-usb-fork vpod-label"
+GUEST_FILES="iPod_Control/Device/CFWPreferences iPod_Control/Device/CFWPreferences.bak iPod_Control/Device/Prefs iPod_Control/iTunes/iTunesPrefs iPod_Control/iTunes/vpod-name"
+CHANGED=""
+
+log() { echo "$(date '+%F %T') profile: $*" >> "$LOG" 2>/dev/null || :; }
+now() { if [ -n "${IRIDIUM_PROFILE_NOW:-}" ]; then echo "$IRIDIUM_PROFILE_NOW"; else date +%s; fi; }
+read_file() { [ -s "$1" ] && sed -n 1p "$1" | tr -d '\r\n'; }
+
+# ---- guest drive mount helpers (IRIDIUM_PROFILE_GUEST_DIR overrides for tests)
+GDIR=""
+GMOUNT=""
+MOUNTED=0
+guest_mount() {
+    gm_mode=$1
+    if [ -n "$GUEST_DIR" ]; then
+        GDIR=$GUEST_DIR
+        [ -d "$GDIR" ]
+        return $?
+    fi
+    [ -d "$GDIR" ] && return 0
+    GMOUNT=$(mktemp -d /tmp/iridium-profile-mnt.XXXXXX 2>/dev/null) || return 1
+    if "$VPOD" mount "$GMOUNT" "$gm_mode" >/dev/null 2>&1; then
+        GDIR=$GMOUNT
+        MOUNTED=1
+        return 0
+    fi
+    rmdir "$GMOUNT" 2>/dev/null || :
+    GMOUNT=""
+    return 1
+}
+guest_umount() {
+    [ -n "$GUEST_DIR" ] && return 0
+    if [ "$MOUNTED" = 1 ] && [ -n "$GMOUNT" ]; then
+        "$VPOD" umount "$GMOUNT" >/dev/null 2>&1 || umount "$GMOUNT" >/dev/null 2>&1 || :
+        rmdir "$GMOUNT" 2>/dev/null || :
+    fi
+    MOUNTED=0
+    GDIR=""
+    GMOUNT=""
+}
+# A temporary directory for card fallback and staging; cleaned on exit.
+WORK=""
+cleanup() {
+    guest_umount
+    [ -n "$WORK" ] && rm -rf "$WORK"
+    [ -n "${CARD_TMP:-}" ] && rm -rf "$CARD_TMP"
+}
+trap cleanup EXIT HUP INT TERM
+mkwork() {
+    [ -n "$WORK" ] && [ -d "$WORK" ] && return 0
+    WORK=$(mktemp -d /tmp/iridium-profile.XXXXXX 2>/dev/null) || return 1
+    return 0
+}
+
+# ---- card profile location and fallback to the vPod drive root
+CARD_MODE=none
+CARD_DIR=""
+CARD_TMP=""
+card_prepare() {
+    if mkdir -p "$SD_ROOT/.vpod" 2>/dev/null && [ -d "$SD_ROOT/.vpod" ] && [ -w "$SD_ROOT/.vpod" ]; then
+        CARD_MODE=primary
+        CARD_DIR="$SD_ROOT/.vpod/profile"
+        return 0
+    fi
+    mkdir -p /tmp 2>/dev/null || :
+    CARD_TMP=$(mktemp -d /tmp/iridium-profile-card.XXXXXX 2>/dev/null) || { CARD_MODE=none; return 1; }
+    if guest_mount rw; then
+        if [ -d "$GDIR/.vpod-profile" ]; then
+            cp -a "$GDIR/.vpod-profile" "$CARD_TMP/profile" 2>/dev/null || :
+        fi
+        guest_umount
+        CARD_MODE=fallback
+        CARD_DIR="$CARD_TMP/profile"
+        return 0
+    fi
+    rm -rf "$CARD_TMP"
+    CARD_TMP=""
+    CARD_MODE=none
+    return 1
+}
+card_commit() {
+    [ "$CARD_MODE" = fallback ] || return 0
+    [ -d "$CARD_DIR" ] || return 0
+    guest_mount rw || return 1
+    rm -rf "$GDIR/.vpod-profile" 2>/dev/null || :
+    cp -a "$CARD_DIR" "$GDIR/.vpod-profile" 2>/dev/null || :
+    sync
+    guest_umount
+    return 0
+}
+
+# ---- snapshots
+copy_host_to() {
+    ch_dst=$1
+    rm -rf "$ch_dst"
+    mkdir -p "$ch_dst/state"
+    for n in $HOST_NAMES; do
+        [ -e "$STATE_DIR/$n" ] || continue
+        cp -a "$STATE_DIR/$n" "$ch_dst/state/$n" 2>/dev/null || :
+    done
+    [ -e "$TZ_FILE" ] && cp -a "$TZ_FILE" "$ch_dst/TZ" 2>/dev/null || :
+    # The iPod this Y2 starts by itself, for a Y2 whose storage is erased.
+    [ -e "$PODIUM_DIR/autoboot" ] && [ -s "$PODIUM_DIR/mode" ] &&
+        cp "$PODIUM_DIR/mode" "$ch_dst/start-mode" 2>/dev/null || :
+    return 0
+}
+apply_host_from() {
+    ah_src=$1
+    [ -d "$ah_src" ] || return 0
+    if [ -d "$ah_src/state" ]; then
+        mkdir -p "$STATE_DIR" 2>/dev/null || :
+        for n in $HOST_NAMES; do
+            [ -e "$ah_src/state/$n" ] || continue
+            cp -f "$ah_src/state/$n" "$STATE_DIR/$n.new" 2>/dev/null &&
+                mv -f "$STATE_DIR/$n.new" "$STATE_DIR/$n" 2>/dev/null || :
+        done
+    fi
+    if [ -e "$ah_src/TZ" ]; then
+        mkdir -p "${TZ_FILE%/*}" 2>/dev/null || :
+        cp -f "$ah_src/TZ" "$TZ_FILE.new" 2>/dev/null &&
+            mv -f "$TZ_FILE.new" "$TZ_FILE" 2>/dev/null || :
+    fi
+    # Only on a Y2 that has never started anything: a choice made here wins.
+    # A mode this image does not carry is ignored by the selector.
+    if [ -s "$ah_src/start-mode" ] && [ ! -e "$PODIUM_DIR/mode" ]; then
+        cp "$ah_src/start-mode" "$PODIUM_DIR/mode" 2>/dev/null && : > "$PODIUM_DIR/autoboot"
+    fi
+    return 0
+}
+extract_guest() {
+    eg_src=$1 eg_dst=$2
+    rm -rf "$eg_dst"
+    mkdir -p "$eg_dst"
+    for rel in $GUEST_FILES; do
+        [ -e "$eg_src/$rel" ] || continue
+        mkdir -p "$eg_dst/${rel%/*}" 2>/dev/null || :
+        cp -a "$eg_src/$rel" "$eg_dst/$rel" 2>/dev/null || :
+    done
+    # RepriseOS extension settings and manifests live under
+    # Reprise/Data/Extensions; keep the whole tree so settings survive a swap.
+    if [ -d "$eg_src/Reprise/Data/Extensions" ]; then
+        mkdir -p "$eg_dst/Reprise/Data" 2>/dev/null || :
+        cp -a "$eg_src/Reprise/Data/Extensions" "$eg_dst/Reprise/Data/Extensions" 2>/dev/null || :
+    fi
+    # Rockbox keeps its settings in each build's folder.
+    for rb in "$eg_src"/.rockbox "$eg_src"/.rockbox-*; do
+        [ -d "$rb" ] || continue
+        b=${rb##*/}
+        for f in config.cfg fixed.cfg eqs; do
+            [ -e "$rb/$f" ] || continue
+            mkdir -p "$eg_dst/$b" 2>/dev/null || :
+            cp -a "$rb/$f" "$eg_dst/$b/$f" 2>/dev/null || :
+        done
+    done
+    [ -z "$(ls -A "$eg_dst" 2>/dev/null)" ] && return 1
+    return 0
+}
+capture_guest_to() {
+    cg_dst=$1
+    guest_mount ro || guest_mount rw || return 1
+    extract_guest "$GDIR" "$cg_dst"
+    cg_rc=$?
+    guest_umount
+    return $cg_rc
+}
+apply_guest_from() {
+    ag_src=$1
+    [ -d "$ag_src" ] || return 0
+    [ -n "$(ls -A "$ag_src" 2>/dev/null)" ] || return 0
+    guest_mount rw || guest_mount ro || return 0
+    cp -a "$ag_src/." "$GDIR/" 2>/dev/null || :
+    if [ -z "$GUEST_DIR" ]; then sync; fi
+    guest_umount
+    return 0
+}
+
+# ---- identity and internal store
+current_id() {
+    iid=$(read_file "$INTERNAL/id")
+    if [ -n "$iid" ]; then printf '%s\n' "$iid"; return 0; fi
+    if [ -n "${IRIDIUM_PROFILE_ID:-}" ]; then printf '%s\n' "$IRIDIUM_PROFILE_ID"; return 0; fi
+    if [ -s /data/podium/firewire-guid ]; then
+        gw=$(tr -d '[:space:]' < /data/podium/firewire-guid)
+        if [ -n "$gw" ]; then printf 'y2-%s\n' "$gw"; return 0; fi
+    fi
+    gw="vpod-$(date +%s)-$$"
+    mkdir -p "$INTERNAL" 2>/dev/null || :
+    printf '%s\n' "$gw" > "$INTERNAL/id" 2>/dev/null || :
+    printf '%s\n' "$gw"
+}
+install_internal() {
+    ii_stage=$1
+    mkdir -p "${INTERNAL%/*}" 2>/dev/null || :
+    rm -rf "$INTERNAL.new" 2>/dev/null || :
+    cp -a "$ii_stage" "$INTERNAL.new" 2>/dev/null || return 1
+    rm -rf "$INTERNAL" 2>/dev/null || :
+    mv "$INTERNAL.new" "$INTERNAL" 2>/dev/null || return 1
+    return 0
+}
+copy_card_to_internal() {
+    mkwork || return 1
+    ci_stage=$(mktemp -d "$WORK/card.XXXXXX" 2>/dev/null) || return 1
+    cp -a "$CARD_DIR/." "$ci_stage/" 2>/dev/null || :
+    install_internal "$ci_stage"
+    rm -rf "$ci_stage"
+}
+# Write internal -> card unless the card already belongs to another profile.
+publish_internal_to_card() {
+    pi_iid=$(read_file "$INTERNAL/id")
+    pi_cid=$(read_file "$CARD_DIR/id")
+    if [ -n "$pi_cid" ] && [ "$pi_cid" != "$pi_iid" ]; then
+        log "card profile $pi_cid differs from internal $pi_iid; not overwriting card"
+        return 1
+    fi
+    mkdir -p "${CARD_DIR%/*}" 2>/dev/null || :
+    pi_tmp="$CARD_DIR.new.$$"
+    rm -rf "$pi_tmp" 2>/dev/null || :
+    mkdir -p "$pi_tmp" 2>/dev/null || return 1
+    cp -a "$INTERNAL/." "$pi_tmp/" 2>/dev/null || :
+    rm -rf "$CARD_DIR" 2>/dev/null || :
+    mv "$pi_tmp" "$CARD_DIR" 2>/dev/null || return 1
+    sync
+    card_commit
+    CHANGED=1
+    return 0
+}
+stamp_internal() {
+    si_stage=$1
+    si_id=$(current_id)
+    mkdir -p "$si_stage"
+    printf '%s\n' "$si_id" > "$si_stage/id"
+    printf '%s\n' "$(now)" > "$si_stage/updated"
+    install_internal "$si_stage"
+}
+
+# ---- commands
+cmd_restore() {
+    card_prepare || log "no writable card profile location"
+    cid=$(read_file "$CARD_DIR/id" 2>/dev/null)
+    cupd=$(read_file "$CARD_DIR/updated" 2>/dev/null)
+    iid=$(read_file "$INTERNAL/id" 2>/dev/null)
+    iupd=$(read_file "$INTERNAL/updated" 2>/dev/null)
+    ACTION=""
+    FROM=""
+    if [ -n "$cid" ]; then
+        if [ -z "$iid" ] || [ "$cid" != "$iid" ] || [ "${cupd:-0}" -gt "${iupd:-0}" ]; then
+            log "restore: card profile $cid ($cupd) -> internal ($iid $iupd)"
+            if copy_card_to_internal; then
+                apply_host_from "$CARD_DIR/host"
+                apply_guest_from "$CARD_DIR/guest"
+                ACTION="card-to-internal"
+                FROM=card
+                CHANGED=1
+            fi
+        elif [ "${iupd:-0}" -gt "${cupd:-0}" ]; then
+            log "restore: card profile $cid ($cupd) older than internal ($iupd); internal -> card"
+            apply_host_from "$INTERNAL/host"
+            apply_guest_from "$INTERNAL/guest"
+            publish_internal_to_card || :
+            ACTION="internal-to-card"
+        else
+            log "restore: profile $cid in sync"
+            apply_host_from "$CARD_DIR/host"
+            apply_guest_from "$CARD_DIR/guest"
+            ACTION="in-sync"
+            FROM=card
+        fi
+    elif [ -n "$iid" ]; then
+        log "restore: no card profile; internal $iid -> card and vPod"
+        apply_host_from "$INTERNAL/host"
+        apply_guest_from "$INTERNAL/guest"
+        publish_internal_to_card || :
+        ACTION="internal-to-card"
+    else
+        log "restore: no profile; adopting current settings"
+        if mkwork; then
+            st=$(mktemp -d "$WORK/init.XXXXXX" 2>/dev/null) || st=""
+            if [ -n "$st" ]; then
+                copy_host_to "$st/host"
+                capture_guest_to "$st/guest" || :
+                stamp_internal "$st"
+                publish_internal_to_card || :
+                rm -rf "$st"
+            fi
+        fi
+        ACTION="created"
+    fi
+    # Wi-Fi and Bluetooth secrets travel in iridium-keychain on the card.
+    if [ -x "$KEYCHAIN" ]; then
+        "$KEYCHAIN" restore >/dev/null 2>&1 || :
+    fi
+    [ "$ACTION" = "card-to-internal" ] && FROM=card
+    printf '%s\n' "${ACTION:-none}"
+}
+
+cmd_save() {
+    # Adopt an iPod name that iTunes changed on the drive, then keep the drive
+    # label (FAT32 or HFS+) in step with it (the same rule Settings > Name uses).
+    oldname=$(read_file "$STATE_DIR/vpod-name")
+    if [ -n "$GUEST_DIR" ]; then
+        gname=$(read_file "$GUEST_DIR/iPod_Control/iTunes/vpod-name")
+        if [ -n "$gname" ] && [ "$gname" != "$oldname" ]; then
+            mkdir -p "$STATE_DIR" 2>/dev/null || :
+            printf '%s\n' "$gname" > "$STATE_DIR/vpod-name.new" 2>/dev/null &&
+                mv -f "$STATE_DIR/vpod-name.new" "$STATE_DIR/vpod-name" 2>/dev/null || :
+        fi
+    elif [ -x "$VPOD" ]; then
+        # iridium-vpod name --card reads the name from the drive's iTunesDB
+        # and refreshes the host cache when iTunes renamed the iPod.
+        "$VPOD" name --card >/dev/null 2>&1 || :
+    fi
+    newname=$(read_file "$STATE_DIR/vpod-name")
+    if [ -n "$newname" ] && [ "$newname" != "$oldname" ] && [ -x "$FATLABEL" ]; then
+        nlabel=$("$FATLABEL" name "$newname" 2>/dev/null || :)
+        if [ -n "$nlabel" ]; then
+            mkdir -p "$STATE_DIR" 2>/dev/null || :
+            printf '%s\n' "$nlabel" > "$STATE_DIR/vpod-label.new" 2>/dev/null &&
+                mv -f "$STATE_DIR/vpod-label.new" "$STATE_DIR/vpod-label" 2>/dev/null || :
+            log "save: iTunes name '$newname' -> drive label $nlabel"
+        fi
+    fi
+
+    mkwork || { log "save: no work directory"; return 1; }
+    sv=$(mktemp -d "$WORK/save.XXXXXX" 2>/dev/null) || return 1
+    copy_host_to "$sv/host"
+    if ! capture_guest_to "$sv/guest"; then
+        # Keep the last guest snapshot (or an empty folder) if the drive is
+        # mounted read-only or unavailable.
+        rm -rf "$sv/guest"
+        if [ -d "$INTERNAL/guest" ]; then cp -a "$INTERNAL/guest" "$sv/guest" 2>/dev/null || :; else mkdir -p "$sv/guest"; fi
+    fi
+    # The current drive label is a host setting that goes with the profile.
+    if [ -x "$FATLABEL" ]; then
+        lbl=$("$FATLABEL" get 2>/dev/null || :)
+        if [ -n "$lbl" ]; then
+            mkdir -p "$sv/host/state" 2>/dev/null || :
+            printf '%s\n' "$lbl" > "$sv/host/state/vpod-label" 2>/dev/null || :
+            mkdir -p "$STATE_DIR" 2>/dev/null || :
+            printf '%s\n' "$lbl" > "$STATE_DIR/vpod-label.new" 2>/dev/null &&
+                mv -f "$STATE_DIR/vpod-label.new" "$STATE_DIR/vpod-label" 2>/dev/null || :
+        fi
+    fi
+    stamp_internal "$sv"
+    rm -rf "$sv"
+    card_prepare || :
+    publish_internal_to_card || log "save: card not updated"
+    echo "saved"
+}
+
+cmd_save_host() {
+    mkwork || { log "save-host: no work directory"; return 1; }
+    shd=$(mktemp -d "$WORK/host.XXXXXX" 2>/dev/null) || return 1
+    copy_host_to "$shd/host"
+    if [ -d "$INTERNAL/guest" ]; then
+        cp -a "$INTERNAL/guest" "$shd/guest" 2>/dev/null || :
+    elif ! capture_guest_to "$shd/guest"; then
+        mkdir -p "$shd/guest"
+    fi
+    stamp_internal "$shd"
+    rm -rf "$shd"
+    card_prepare || :
+    publish_internal_to_card || log "save-host: card not updated"
+    echo "saved-host"
+}
+
+cmd_forget_guest() {
+    mkwork || { log "forget-guest: no work directory"; return 1; }
+    # Both erase formats name the fresh volume IPOD; keep the cached label in
+    # step with that so Settings shows the real drive label.
+    if mkdir -p "$STATE_DIR" 2>/dev/null; then
+        printf 'IPOD\n' > "$STATE_DIR/vpod-label.new" 2>/dev/null &&
+            mv -f "$STATE_DIR/vpod-label.new" "$STATE_DIR/vpod-label" 2>/dev/null || :
+    fi
+    fg=$(mktemp -d "$WORK/forget.XXXXXX" 2>/dev/null) || return 1
+    copy_host_to "$fg/host"
+    mkdir -p "$fg/guest"
+    stamp_internal "$fg"
+    rm -rf "$fg"
+    card_prepare || :
+    publish_internal_to_card || log "forget-guest: card not updated"
+    echo "forgot-guest"
+}
+
+cmd_status() {
+    iid=$(read_file "$INTERNAL/id" 2>/dev/null)
+    iupd=$(read_file "$INTERNAL/updated" 2>/dev/null)
+    printf 'internal: %s updated %s\n' "${iid:-none}" "${iupd:-0}"
+    if card_prepare; then
+        cid=$(read_file "$CARD_DIR/id" 2>/dev/null)
+        cupd=$(read_file "$CARD_DIR/updated" 2>/dev/null)
+        printf 'card: %s updated %s (%s)\n' "${cid:-none}" "${cupd:-0}" "$CARD_MODE"
+        card_commit || :
+    else
+        echo "card: unavailable"
+    fi
+}
+
+cmd_present() {
+    if [ -s "$SD_ROOT/.vpod/profile/id" ] || [ -s "$SD_ROOT/.vpod/keychain.enc" ]; then
+        exit 0
+    fi
+    if [ -x "$KEYCHAIN" ] && "$KEYCHAIN" present >/dev/null 2>&1; then
+        exit 0
+    fi
+    if card_prepare; then
+        if [ -s "$CARD_DIR/id" ]; then
+            card_commit || :
+            exit 0
+        fi
+        guest_umount
+    fi
+    exit 1
+}
+
+case "${1:-}" in
+restore)   cmd_restore ;;
+save)      cmd_save ;;
+save-host) cmd_save_host ;;
+forget-guest) cmd_forget_guest ;;
+status)    cmd_status ;;
+present)   cmd_present ;;
+*)
+    sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

@@ -1,0 +1,39 @@
+Sun Dec 20 21:03:30 UTC 2026
+attach1: dev=sda after 35s
+mount1: ok
+Reprise
+rig-write-test.txt
+write1: ok
+umount1: ok
+eject1: sent
+cable: out
+cable: in (bridge offered again, as podium-usbd does)
+attach2: dev=sda after 34s
+mount2: ok
+Reprise
+rig-write-test.txt
+readback2: Sun Dec 20 21:04:08 GMT 2026
+umount2: ok
+eject2: sent
+===
+pmu edge in: 4b=03 12=e5 03=00
+usb bridge: no USBCMD.RUN from the guest 20 s after the cable; the computer cannot enumerate
+usb bridge: guest: USBCMD.RUN 1 (29299 ms after the cable)
+usb bridge: computer ejected the disk (START STOP UNIT)
+usb bridge: stopped
+usb bridge: guest: USBCMD.RUN 0
+pmu edge out: 4b=00 12=e1 03=20
+s5l8702: software reset requested (watchdog cleared, 0x3c500050 <= 0xAA5) pc=0835e948 lr=0810b60c sp=0dede258
+runner exit 75
+pmu edge out: 4b=00 12=e1 03=00
+pmu edge in: 4b=03 12=e5 03=10
+usb bridge: no USBCMD.RUN from the guest 20 s after the cable; the computer cannot enumerate
+usb bridge: guest: USBCMD.RUN 1 (28475 ms after the cable)
+usb bridge: computer ejected the disk (START STOP UNIT)
+usb bridge: stopped
+usb bridge: guest: USBCMD.RUN 0
+runner exit 0
+===
+Sun Dec 20 21:05:15 UTC 2026
+
+[exited with code 0]

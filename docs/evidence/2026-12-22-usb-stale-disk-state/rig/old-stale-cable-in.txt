@@ -1,0 +1,7 @@
+runner: 7d6f38b8b3d0089618d5788da84dabb9
+planted: -rw-r--r-- 1 root root 0 Dec 22 00:10 /run/podium/guest-usb-disk
+attach: no Apple device after 60 s
+bus reset ignored: 5
+reset passed to guest: 0
+descriptor stalls: 11
+faults: 0

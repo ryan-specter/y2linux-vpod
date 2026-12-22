@@ -7,10 +7,8 @@
 # Preserves MBR and partition 1 (iPod firmware partition) untouched, refuses
 # internal eMMC (/dev/mmcblk0*) unconditionally, initializes iPod_Control,
 # Music, Import, the empty iTunesDB and the installed guest's SysInfo (model,
-# serial and FireWire GUID) on the FAT32 volume, removes any stale guest
-# snapshot, and triggers iridium-library sync. An HFS+ volume is left empty
-# for the Mac: writes through this kernel's hfsplus driver corrupt its
-# catalog, so the Mac writes SysInfo and iTunesDB on its first sync.
+# serial and FireWire GUID) on the new volume, removes any stale guest
+# snapshot, and triggers iridium-library sync.
 set -eu
 
 MKFS=${IRIDIUM_MKFS_FAT:-/usr/bin/mkfs.fat}
@@ -67,7 +65,9 @@ is_internal_mmc() {
     return 1
 }
 
-[ -x "$MKFS" ] || die "mkfs.fat is not installed at $MKFS"
+if [ "$MAC" = 0 ] && [ ! -x "$MKFS" ]; then
+    die "mkfs.fat is not installed at $MKFS"
+fi
 if [ -z "$DEV" ]; then
     DEV=$(/usr/bin/podium-drive path 2>/dev/null || :)
 fi
@@ -90,7 +90,8 @@ fi
 # Read partition 2 LBA start (offset 470) and sector count (offset 474) from MBR.
 le32_at() {
     dd if="$1" bs=1 skip="$2" count=4 2>/dev/null | od -An -tu1 |
-        awk '{ printf "%.0f\n", $1 + $2*256 + $3*65536 + $4*16777216 }'
+        awk '{ for (i = 1; i <= NF; i++) b[++n] = $i }
+             END { printf "%.0f\n", b[1] + b[2]*256 + b[3]*65536 + b[4]*16777216 }'
 }
 put_le32() {
     val=$3
@@ -141,9 +142,8 @@ if [ "$MAC" = 1 ]; then
     [ -x "$MKFS_HFS" ] || die "mkfs.hfsplus is not installed at $MKFS_HFS"
 else
     case "$ptype" in
-    0b|0c|06|0e|whole) ;;
-    af) die "the drive is a Mac-formatted iPod; choose Erase for Mac, or Erase for Windows to make it FAT32" ;;
-    *) die "partition 2 is not a DOS/FAT volume (type=$ptype); erase for Mac first, or erase for Windows" ;;
+    0b|0c|06|0e|af|whole) ;;
+    *) die "partition 2 is not an iPod data volume (type=$ptype)" ;;
     esac
 fi
 
@@ -187,6 +187,9 @@ else
     [ "${part_lba:-0}" -gt 0 ] && [ "${part_secs:-0}" -ge 65536 ] ||
         die "invalid partition 2 geometry (start=$part_lba secs=$part_secs)"
 fi
+# Clear stale filesystem signatures inside the data partition before formatting.
+dd if=/dev/zero of="$DEV" bs=512 count=16 seek="$part_lba" conv=notrunc 2>/dev/null ||
+    die "clearing old volume header failed"
 FAT_HIDDEN=$((part_lba * 512 / FAT_BYTES))
 
 if [ -x "$VPOD" ] && [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ]; then
@@ -198,28 +201,41 @@ if [ "$MAC" = 0 ] && { [ -e /dev/loop-control ] || insmod "$KMOD/loop.ko" max_lo
 fi
 
 if [ "$MAC" = 1 ]; then
-    # HFS+ cannot be made in place through this kernel in a way that is worth
-    # the risk (no loop device for a partition offset), so the volume is made
-    # in a sparse scratch file and copied in. Only the blocks the formatter
-    # wrote are not holes, and dd's conv=sparse turns the holes into seeks, so
-    # the copy is metadata-sized rather than volume-sized on the card.
-    tmp_hfs="${DEV}.hfs.tmp.$$"
-    rm -f "$tmp_hfs"
-    trap 'rm -f "$tmp_hfs"' EXIT
-    truncate -s $((part_secs * 512)) "$tmp_hfs" || die "truncate scratch failed"
-    "$MKFS_HFS" -v IPOD "$tmp_hfs" >/dev/null || die "mkfs.hfsplus failed"
-    if [ $((part_lba % 2048)) -eq 0 ]; then
-        dd if="$tmp_hfs" of="$DEV" bs=1M seek=$((part_lba / 2048)) conv=sparse,notrunc,fsync 2>/dev/null ||
-            die "writing the HFS+ volume failed"
+    # The HFS+ volume is made in place with Apple's own formatter on a loop
+    # device at the partition's offset: mkfs.hfsplus writes only metadata, so
+    # the card is not rewritten with a volume of zeros. The player's BusyBox
+    # dd has no conv=sparse, so the old sparse-file copy could not run there.
+    # The scratch copy stays for the host slice test (no loop device), and
+    # falls back to a plain copy where dd has no conv=sparse.
+    if [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ] && [ "$(id -u)" = 0 ] &&
+       { [ -e /dev/loop-control ] || insmod "$KMOD/loop.ko" max_loop=8 2>/dev/null; }; then
+        hloop=$(losetup -f) || die "no free loop device"
+        trap 'losetup -d "$hloop" 2>/dev/null || :' EXIT
+        losetup -o $((part_lba * 512)) "$hloop" "$DEV" || die "losetup failed"
+        "$MKFS_HFS" -v IPOD "$hloop" >/dev/null || die "mkfs.hfsplus failed"
+        losetup -d "$hloop"
+        trap - EXIT
     else
-        dd if="$tmp_hfs" of="$DEV" bs=512 seek="$part_lba" conv=sparse,notrunc,fsync 2>/dev/null ||
-            die "writing the HFS+ volume failed"
+        tmp_hfs="${DEV}.hfs.tmp.$$"
+        rm -f "$tmp_hfs"
+        trap 'rm -f "$tmp_hfs"' EXIT
+        truncate -s $((part_secs * 512)) "$tmp_hfs" || die "truncate scratch failed"
+        "$MKFS_HFS" -v IPOD "$tmp_hfs" >/dev/null || die "mkfs.hfsplus failed"
+        if [ $((part_lba % 2048)) -eq 0 ]; then
+            { dd if="$tmp_hfs" of="$DEV" bs=1M seek=$((part_lba / 2048)) conv=sparse,notrunc,fsync 2>/dev/null ||
+              dd if="$tmp_hfs" of="$DEV" bs=1M seek=$((part_lba / 2048)) conv=notrunc,fsync 2>/dev/null; } ||
+                die "writing the HFS+ volume failed"
+        else
+            { dd if="$tmp_hfs" of="$DEV" bs=512 seek="$part_lba" conv=sparse,notrunc,fsync 2>/dev/null ||
+              dd if="$tmp_hfs" of="$DEV" bs=512 seek="$part_lba" conv=notrunc,fsync 2>/dev/null; } ||
+                die "writing the HFS+ volume failed"
+        fi
+        rm -f "$tmp_hfs"
+        trap - EXIT
     fi
     # The partition type a Mac expects for HFS+; the map itself is unchanged.
     printf '\257' | dd of="$DEV" bs=1 seek=466 conv=notrunc 2>/dev/null ||
         die "writing the partition type failed"
-    rm -f "$tmp_hfs"
-    trap - EXIT
 elif [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ] && [ -e /dev/loop-control ] && [ "$(id -u)" = 0 ]; then
     loop=$(losetup -f) || die "no free loop device"
     cleanup_loop() { losetup -d "$loop" 2>/dev/null || :; }
@@ -255,7 +271,17 @@ else
     trap - EXIT
 fi
 
+if [ "$MAC" = 0 ]; then
+    # Partition type for FAT32; converts cleanly back from an HFS+ (0xAF) drive.
+    printf '\013' | dd of="$DEV" bs=1 seek=466 conv=notrunc 2>/dev/null ||
+        die "writing the partition type failed"
+fi
+
 rm -f /data/podium/snap.bin /data/podium/rb-usb-swap.state /data/podium/library-broker.tsv 2>/dev/null || :
+if [ -d /data/podium ] && [ -w /data/podium ]; then
+    if [ "$MAC" = 1 ]; then printf 'mac\n' > /data/podium/vpod-host 2>/dev/null || :
+    else printf 'windows\n' > /data/podium/vpod-host 2>/dev/null || :; fi
+fi
 
 mnt=${TMPDIR:-/tmp}/iridium-fmt-$$
 mounted=0
@@ -271,15 +297,13 @@ cleanup_mnt() {
 }
 trap cleanup_mnt EXIT
 mkdir -p "$mnt"
-# Only the FAT32 volume can be initialized from Linux. The kernel's HFS+
-# writer damages the catalog on a freshly made volume (fsck_hfs reports
-# invalid B-tree records after one file), so the Mac gets a clean, empty
-# HFS+ volume and writes SysInfo/iTunesDB itself on its first sync.
-if [ "$MAC" = 0 ] && [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ]; then
+if [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ]; then
     [ -x "$VPOD" ] || die "iridium-vpod is missing; the volume has no iPod files"
     IRIDIUM_VPOD_DEV="$DEV" "$VPOD" mount "$mnt" rw 0 0 ||
         die "the formatted volume could not be mounted for its first iPod files"
     mounted=1
+    # mkfs.hfsplus sets root atime to 2040-02-06, which overflows 32-bit stat().
+    touch "$mnt" 2>/dev/null || :
     mkdir -p "$mnt/iPod_Control/Device" "$mnt/iPod_Control/Music" "$mnt/iPod_Control/iTunes" \
              "$mnt/Music" "$mnt/Import"
     [ -x "$USB" ] || die "podium-usb is missing; no SysInfo written"
@@ -303,7 +327,7 @@ if [ -x "$LIB" ] && [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ]; then
     "$LIB" sync >/dev/null 2>&1 || :
 fi
 if [ "$MAC" = 1 ]; then
-    echo "ok\tHFS+ formatted ($DEV); the Mac initializes the iPod"
+    echo "ok\tHFS+ formatted ($DEV)"
 else
     echo "ok\tFAT32 formatted ($DEV)"
 fi

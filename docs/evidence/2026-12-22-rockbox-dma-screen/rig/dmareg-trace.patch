@@ -1,0 +1,11 @@
+--- a/firmware/b/firmware/runner/s5l8702.c	2026-12-22 01:14:32
++++ b/firmware/runner/s5l8702.c	2026-12-22 01:01:58
+@@ -4363,6 +4363,8 @@
+     if (off >= 0x100u && off < 0x200u) {
+         int ch = (int)((off - 0x100u) / 0x20u);
+         struct pl080_ch *c = &s5l.dmac[w][ch];
++        { static int on = -1, n; if (on < 0) on = getenv("DMAREG_TRACE") != NULL;
++          if (on && n < 4000) { n++; fprintf(stderr, "dmareg %d.%d +%02x <= %08x cfg %08x src %08x dst %08x lli %08x ctl %08x\n", w, ch, off & 0x1fu, val, c->cfg, c->src, c->dst, c->lli, c->ctl); } }
+         switch (off & 0x1fu) {
+         case 0x00: c->src = val; break;
+         case 0x04: c->dst = val; break;

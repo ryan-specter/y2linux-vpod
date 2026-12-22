@@ -1,0 +1,9 @@
+1. id=34 title='Touched by the BBC' artist='Crewkerne Gazette' album='Touched by the BBC - Single' path=':iPod_Control:Music:F33:SZXC.m4a' size=5303733 tracklen=142800
+2. id=37 title='Nicole Kidman' artist='ADÉLA' album='PRIMA' path=':iPod_Control:Music:F17:NUBC.m4a' size=6801107 tracklen=181270
+3. id=39 title='Nightshift' artist='The Commodores' album='Nightshift' path=':iPod_Control:Music:F28:WXHB.m4a' size=11299721 tracklen=303427
+4. id=41 title='Money For Nothing (Remastered 1996)' artist='Dire Straits' album='Brothers In Arms (Remastered 1996)' path=':iPod_Control:Music:F20:HPGM.m4a' size=17320704 tracklen=505333
+5. id=43 title='file_example_MP4_1280_10MG-2 2' artist='' album='' path=':iPod_Control:Music:F21:DDBN.mp4' size=3432139 tracklen=30527
+6. id=1487 title='Financial Audit’s Most Toxic Wife' artist='Caleb Hammer' album='Financial Audit' path=':iPod_Control:Music:F16:ZFES.mp3' size=122377269 tracklen=6116623
+7. id=1492 title='Intergalactic Underground' artist='Starjunk95' album='Starjunk95' path=':iPod_Control:Music:F47:VYXJ.mp3' size=2021522 tracklen=125701
+8. id=1497 title='Funk Dust Soul (Original Mix)' artist='Starjunk95' album='Starjunk95' path=':iPod_Control:Music:F32:AQTV.mp3' size=3275400 tracklen=204068
+9. id=1501 title='Beat Keep Rockin_' artist='Starjunk95' album='Starjunk95' path=':iPod_Control:Music:F27:LMRR.mp3' size=2953153 tracklen=183928

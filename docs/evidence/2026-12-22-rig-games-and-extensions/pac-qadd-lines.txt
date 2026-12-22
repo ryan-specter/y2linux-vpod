@@ -1,0 +1,7 @@
+before fix (word watch run): s5l8702: guest section 0x18000000 -> DRAM 0x0df00000 (native)
+before fix (word watch run): cpu: cannot interpret 00000000 at pc 18049384 (no model)
+before fix (word watch run): runner exit 1
+after fix (runner-host.qadd 197a5b3b): s5l8702: guest section 0x18000000 -> DRAM 0x0df00000 (native)
+after fix (runner-host.qadd 197a5b3b): stop: hibernated (input asked for it)
+after fix (runner-host.qadd 197a5b3b): runner exit 0
+word watch: gt=24189328ms 0df00000=70706165* 0df00004=10001000* 0df10000=e1a05000* 0df20000=e59f1d74* 0df30000=e1a0e445* 0df40000=e3100001* 0df49384=e100805c* 0df80000=cdc1ff43*

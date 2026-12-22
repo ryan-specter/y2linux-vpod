@@ -1,0 +1,25 @@
+# hold timed from the item end: a 43 ms late tick ends three items at once and the channel stops
+dtr w +008 <= 00000004 | src 0815c000 lli 0815d5b0 cfg 0000ca81 armed 1 tc 4 t 10527737096
+dtr end src 0815c000 lli 0815d5b0 tc 0 late 3031 t 10527741942
+dtr hold ch2 due 10527741813 t 10527741962
+dtr w +008 <= 00000004 | src 0815cec0 lli 00000000 cfg 0000ca81 armed 1 tc 4 t 10527741975
+dtr w +148 <= 0815d580 | src 0815cec0 lli 00000000 cfg 0000ca81 armed 1 tc 0 t 10527741993
+dtr end src 0815cec0 lli 0815d580 tc 0 late 212 t 10527742025
+dtr w +008 <= 00000004 | src 0815bc00 lli 0815d590 cfg 0000ca81 armed 1 tc 4 t 10527742037
+dtr end src 0815bc00 lli 0815d590 tc 0 late 1534 t 10527746249
+dtr w +008 <= 00000004 | src 0815c6c0 lli 00000000 cfg 0000ca81 armed 1 tc 4 t 10527746412
+dtr w +148 <= 0815d5a0 | src 0815c6c0 lli 00000000 cfg 0000ca81 armed 1 tc 0 t 10527746517
+dtr end src 0815c6c0 lli 0815d5a0 tc 0 late 1528 t 10527749145
+dtr w +008 <= 00000004 | src 0815c000 lli 0815d5b0 cfg 0000ca81 armed 1 tc 4 t 10527749282
+dtr end src 0815c000 lli 0815d5b0 tc 0 late 2404 t 10527752923
+dtr w +008 <= 00000004 | src 0815cec0 lli 00000000 cfg 0000ca81 armed 1 tc 4 t 10527753145
+dtr w +148 <= 0815d580 | src 0815cec0 lli 00000000 cfg 0000ca81 armed 1 tc 0 t 10527753169
+dtr end src 0815cec0 lli 0815d580 tc 0 late 0 t 10527753421
+dtr w +008 <= 00000004 | src 0815bc00 lli 0815d590 cfg 0000ca81 armed 1 tc 4 t 10527753487
+dtr end src 0815bc00 lli 0815d590 tc 0 late 139 t 10527756462
+dtr w +008 <= 00000004 | src 0815c6c0 lli 00000000 cfg 0000ca81 armed 1 tc 4 t 10527756565
+dtr w +148 <= 0815d5a0 | src 0815c6c0 lli 00000000 cfg 0000ca81 armed 1 tc 0 t 10527756584
+dtr end src 0815c6c0 lli 0815d5a0 tc 0 late 43397 t 10527802622
+dtr end src 0815c000 lli 0815d5b0 tc 4 late 40665 t 10527802792
+dtr end src 0815cec0 lli 00000000 tc 4 late 37777 t 10527802806
+dtr w +008 <= 00000004 | src 0815cec0 lli 00000000 cfg 0000ca81 armed 0 tc 4 t 10527802914

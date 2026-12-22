@@ -1,0 +1,45 @@
+# runner-host md5 7d7555763429db94f71253d747ae0399 (LBA 0 restore rule removed), 21:15-21:19Z
+=== cycle-hfs 21:15:39
+attach1: dev=sda after 34s
+format1: hfs+ ok
+mount1: ok
+write1: ok
+umount1: ok
+eject1: sent
+cable: out
+cable: in (bridge offered again, as podium-usbd does)
+attach2: dev=sda after 33s
+mount2: ok
+rig-write-test.txt
+readback2: Sun Dec 20 21:16:27 GMT 2026
+umount2: ok
+eject2: sent
+restore-marks: 0
+      1 runner exit 0
+      1 runner exit 75
+      1 s5l8702: software reset requested (watchdog cleared, 0x3c500050 <= 0xAA5)
+[23129.118430] I/O error, dev sda, sector 523552 op 0x0:(READ) flags 0x80700 phys_seg 1 prio class 2
+[23129.144482] I/O error, dev sda, sector 523552 op 0x0:(READ) flags 0x0 phys_seg 1 prio class 2
+[23129.144504] Buffer I/O error on dev sda, logical block 65444, async page read
+=== cycle2 21:17:33
+attach1: dev=sda after 34s
+mount1: ok
+rig-write-test.txt
+write1: ok
+umount1: ok
+eject1: sent
+cable: out
+cable: in (bridge offered again, as podium-usbd does)
+attach2: dev=sda after 30s
+mount2: ok
+rig-write-test.txt
+readback2: Sun Dec 20 21:18:10 GMT 2026
+umount2: ok
+eject2: sent
+restore-marks: 0
+      1 runner exit 0
+      1 runner exit 75
+      1 s5l8702: software reset requested (watchdog cleared, 0x3c500050 <= 0xAA5)
+end 21:19:13
+
+[exited with code 0]

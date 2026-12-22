@@ -1,0 +1,7 @@
+podium-drive: Rockbox view for /home/ryan.guest/usbrig/rb-view/drive.img: FAT32 at block 4096, 131072 blocks; 553648128 bytes
+0 8 /home/ryan.guest/usbrig/rb-view/view/rockbox-view.img 0 w
+8 1081336 /home/ryan.guest/usbrig/rb-view/drive.img 8 w
+553648128
+ 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+ 00 fe ff ff 0b fe ff ff 00 10 00 00 00 00 02 00
+cde604d800c332fa9c4ff7121300c0bd  /home/ryan.guest/usbrig/rb-view/drive.img

@@ -129,36 +129,32 @@ things:
 For a Classic identity the plist must say `3`, and the database must carry a
 valid hash58 at `mhbd+0x58`. A Video identity says `1` and carries no hash.
 
-### 2.2 hash58 is real, but the repo and libgpod disagree on the exact bytes
+### 2.2 hash58 resolved: Finder/Music, libgpod and the guest agree (2026-12-17)
 
-Established by measurement on this guest (`da1dfe0`, `firmware/poc/sign-db.py`):
+Measured on the Y2 guest and the Apple-written database
+(`docs/evidence/2026-12-17-apple-music-sync/`):
 
-- the guest zeroes **only** the 20-byte hash field at `0x58`;
-- it computes HMAC-SHA1 over the whole database with a 64-byte key (20-byte
-  key + 44 zero bytes);
-- it does **not** zero `db_id` (`0x18`) or the unknown field (`0x32`), and it
-  does **not** run libgpod's extra XOR step;
-- the pristine database re-signed that way is the one the guest reads; its
-  trace ends at `31eafa7c4761a6933a68b455fbfd4f1b4dc73e9a`, and the Music menu
-  reports **29 Songs** where it reported "No Music" before.
+- Finder/Music wrote a 26,244-byte `mhbd` `0x75` database with scheme 1,
+  non-zero `db_id` (`f47b0a696833ea34`), zero bytes at `0x32`, and hash
+  `f97973c9a4d56f4b7a4d8878a4c31b5e06e489b9`.
+- libgpod's hash58 (`itdb_hash58.c`) with the real GUID
+  `000A2700137F2820` reproduces that hash byte for byte: set scheme 1, zero
+  `db_id` (`0x18`, 8 bytes), the 20 bytes at `0x32` and the 20-byte hash at
+  `0x58`, then HMAC-SHA1 over the whole file with the 64-byte GUID-derived key.
+- The guest accepts and plays that database, and accepts a libgpod 0.8.3
+  written `0x30` scheme-1 database too. The recorded guest trace
+  `31eafa7c4761a6933a68b455fbfd4f1b4dc73e9a` is libgpod's hash of
+  `iTunesDB.itunes-before-wheel-test` with the real GUID.
+- The earlier disagreement came from `firmware/poc/sign-db.py`: its `TABLE2`
+  was missing the first 64 bytes and it did not zero `db_id`/`0x32`. It is fixed
+  and verified against these vectors in `hash58-vectors.txt`.
+- The volume's `SysInfoExtended` said `DBVersion` 48, which makes libgpod 0.8.3
+  fail `itdb_write` with "Unsupported checksum type"; it was changed to 3 for
+  the Classic identity.
 
-libgpod and independent ports (`saltpod`, `Syncopation-Pro`, `pygpod`) describe
-hash58 as: set `hashing_scheme = 1` at `0x30`, zero `db_id` (`0x18`), the
-20 bytes at `0x32` and the hash at `0x58`, derive a key from the GUID with the
-LCM and substitution tables, then an HMAC-SHA1 with an XOR step. `saltpod`
-states it reproduces what iTunes wrote to a real 160 GB Classic byte for byte.
-
-Both cannot be right for the same input. The likely reconciliation is that an
-iTunes-written Classic database already has zero at `0x18` and `0x32`, so the
-two descriptions coincide on real files and diverge only on synthetic ones.
-**This is the single most important sync experiment** (E3 below). Until it is
-run, do not claim that a Finder-written database will be accepted by the guest,
-and do not "fix" `sign-db.py` to match libgpod.
-
-Also unresolved in public sources: some third-party tools claim the Classic
-needs hash72. The weight of evidence (libgpod's `DBVersion 3`, `pygpod`'s
-per-model table, `saltpod`'s hardware verification) says **hash58**. Treat a
-hash72 claim as wrong unless a capture from this unit shows otherwise.
+This confirms hash58 (not hash72) for the Classic. Keep the Mac awake with
+`tools/mac-sync-keepawake` during a long Finder sync because macOS ejects
+removable disks when the screen locks.
 
 ### 2.3 What breaks a signed library
 

@@ -1,0 +1,5 @@
+== ARM build (Docker Debian bookworm, tools/build-poc.sh)
+34:build-poc: /src/firmware/poc/podium-conduit
+167:build-poc: /src/firmware/poc/iridium-fatlabel
+342:build-poc: done
+343:BUILD_RC=0

@@ -1,0 +1,45 @@
+Synced video through the Finder path and the guest's own Folder Sync.
+
+1. Guest stopped; /media/internal/music (vPod volume) mounted rw; Apple iTunesDB
+   backup restored (45,151 B, sha256 244179f2...); clip removed from F00.
+2. Guest booted with the USB cable (no /run/podium/usb-cable-sim). /Volumes/IPOD
+   mounted on the Mac at 04:40-04:41Z.
+3. Finder copy (AppleScript, same as the earlier Finder-copy evidence):
+     osascript -e 'tell application "Finder" to make new folder at disk "IPOD" with properties {name:"TV Shows"}'
+     osascript -e 'tell application "Finder" to duplicate (POSIX file "/tmp/vpod-video/sync-test-clip.mp4" as alias) to folder "TV Shows" of disk "IPOD"'
+   /Volumes/IPOD/TV Shows/sync-test-clip.mp4 257,211 bytes
+   sha256 d9e92575363ca379958ad72fedca81452861617b17b70291a9bde47a437579aa
+   (identical to the local source; Finder wrote ._sync-test-clip.mp4 beside it).
+4. diskutil eject /Volumes/IPOD -> guest ran Folder Sync. It rewrote
+   iPod_Control/iTunes/iTunesDB (46,743 B, mhbd 0x75) and added:
+     title "sync-test-clip", path ":TV Shows:sync-test-clip.mp4", media type 64.
+   libgpod parses the folder-sync DB: version=117 tracks=10 playlists=2.
+5. Guest UI: Videos > TV Shows lists "sync-test-clip / 1 Episode"
+   (panel-synced-video-tv-shows.png). It played (panels g4/g5) and returned to
+   the episode list (panel-synced-video-end-list.png).
+   Runner log lines 2796-2890:
+2799: irqs: L8=1809 L16=200 L18=31 L19=10 L21=132 L23=2 L29=85 L35=8 dspjobs=31  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+2801: podium-video: /mnt/ipod/TV Shows/sync-test-clip.mp4: h264 320x240, duration 6000 ms, 30.00 fps, audio 48000 Hz
+2802: audio: output rate 48000 Hz (movie)
+2803: video: frame 1 on the panel (320x240, seq 1)
+2804: audio: guest now playing (first non-silent samples)
+2810: video: frame 15 on the panel (320x240, seq 15)
+2811: video: frame 30 on the panel (320x240, seq 30)
+2818: video: frame 45 on the panel (320x240, seq 45)
+2821: irqs: L8=1848 L16=96 L18=95 L19=10 L21=90 L29=1 dspjobs=127  vic0 en 21af010f raw 00040000 vic1 en 0000000a raw 00000000
+2822: video: frame 60 on the panel (320x240, seq 60)
+2828: video: frame 75 on the panel (320x240, seq 75)
+2829: video: frame 90 on the panel (320x240, seq 90)
+2835: video: frame 105 on the panel (320x240, seq 105)
+2838: irqs: L8=1646 L16=94 L18=94 L19=10 L21=40 dspjobs=220  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+2839: video: frame 120 on the panel (320x240, seq 120)
+2845: video: frame 135 on the panel (320x240, seq 135)
+2846: video: frame 150 on the panel (320x240, seq 150)
+2852: video: frame 165 on the panel (320x240, seq 165)
+2855: irqs: L8=1815 L16=94 L18=62 L19=10 L21=34 L23=9 dspjobs=282  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+2862: audio: guest playback stopped after silence
+2870: irqs: L8=1852 L16=94 L19=10 L21=10 dspjobs=282  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+2883: irqs: L8=1871 L16=94 L19=10 L21=170 L35=1 dspjobs=282  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+2889: audio: output rate 44100 Hz
+
+First attempts used host_path fallback /media/internal/music (unmounted junk dir) and failed; after remounting the read-only /mnt/ipod view of the volume, playback used /mnt/ipod/TV Shows/sync-test-clip.mp4.

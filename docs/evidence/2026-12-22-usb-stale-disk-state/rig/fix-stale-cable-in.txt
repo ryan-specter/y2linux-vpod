@@ -1,0 +1,7 @@
+runner: d937991a9e37c8340e999db91d25ae15
+planted: -rw-r--r-- 1 root root 0 Dec 22 00:13 /run/podium/guest-usb-disk
+attach: 3-1 05ac:1261 after 3s
+bus reset ignored: 0
+reset passed to guest: 2
+descriptor stalls: 0
+faults: 0

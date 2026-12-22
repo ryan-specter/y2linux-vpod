@@ -11,6 +11,7 @@ set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 poc="$here/.."
+root=$(cd "$poc/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -134,6 +135,47 @@ with open(sys.argv[1], "rb") as f:
     assert struct.unpack_from("<H", f.read(512), 11)[0] == 512, "Y2Linux volume changed sector size"
 PY
     echo "split stage 4096 check: ok"
+    # The setup page can choose Mac for the vPod side: the vPod partition
+    # carries an HFS+ volume (MBR type 0xAF) while Y2Linux stays 512-byte FAT32.
+    mkfs_hfs=${IRIDIUM_MKFS_HFS:-"$root/firmware/.cache/hfsprogs-build/out-host/mkfs.hfsplus"}
+    if [ -x "$mkfs_hfs" ]; then
+        mcard="$tmp/card-mac.img"
+        truncate -s 900M "$mcard"
+        if ! IRIDIUM_SPLIT_CARD="$mcard" IRIDIUM_SPLIT_STATE="$tmp/state-mac" \
+            IRIDIUM_MKFS_FAT="$mkfs" IRIDIUM_MKFS_HFS="$mkfs_hfs" \
+            IRIDIUM_FATMOVE=/nonexistent IRIDIUM_SPLIT_MIN_SIDE=200000 \
+            IRIDIUM_VPOD=/nonexistent IRIDIUM_PODIUM_USB=/nonexistent \
+            IRIDIUM_PODIUM_LIBRARY=/nonexistent \
+            sh "$poc/iridium-split" stage 50 mac >"$tmp/stage-mac.out" 2>&1; then
+            cat "$tmp/stage-mac.out" >&2
+            fail "iridium-split stage mac failed"
+        fi
+        python3 - "$mcard" <<'PY' || fail "split stage mac did not make an HFS+ vPod volume"
+import struct, sys
+with open(sys.argv[1], "rb") as f:
+    mbr = f.read(512)
+    p1_start = struct.unpack_from("<I", mbr, 454)[0]
+    p2_start = struct.unpack_from("<I", mbr, 470)[0]
+    assert mbr[466] == 0xDA, ("card vPod partition type", hex(mbr[466]))
+    f.seek(p2_start * 512)
+    ipod = f.read(512)
+    assert ipod[510:512] == b"\x55\xaa", "vPod MBR missing"
+    assert ipod[466] == 0xAF, "vPod data partition is not HFS+"
+    dstart, _ = struct.unpack_from("<II", ipod, 470)
+    assert dstart == 32768, dstart
+    base = (p2_start + dstart) * 512
+    f.seek(base + 1024)
+    hdr = f.read(512)
+    assert hdr[0:2] == b"H+", "no HFS+ volume header"
+    bsize, btotal = struct.unpack_from(">II", hdr, 40)
+    assert bsize == 4096 and btotal > 0, (bsize, btotal)
+    f.seek(p1_start * 512)
+    assert struct.unpack_from("<H", f.read(512), 11)[0] == 512, "Y2Linux volume changed sector size"
+PY
+        echo "split stage mac (HFS+) check: ok"
+    else
+        echo "note: no host mkfs.hfsplus; split stage mac check not run"
+    fi
 else
     echo "note: sfdisk is not installed; split stage check not run"
 fi

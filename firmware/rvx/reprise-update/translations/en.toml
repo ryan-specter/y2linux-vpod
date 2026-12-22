@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-only
+update_repriseos = "Update RepriseOS"
+install_latest = "Install the latest release"
+requested = "Update requested."
+requested_detail = "Iridium installs it the next time the menu starts. Music and settings stay."

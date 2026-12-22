@@ -1,0 +1,46 @@
+[22352.982813] docker0: port 2(veth429939a) entered disabled state
+[22352.983002] vethc9da4ae: renamed from eth0
+[22353.017435] docker0: port 2(veth429939a) entered disabled state
+[22353.018362] veth429939a (unregistering): left allmulticast mode
+[22353.018372] veth429939a (unregistering): left promiscuous mode
+[22353.018392] docker0: port 2(veth429939a) entered disabled state
+[22382.071560] usb 3-1: new high-speed USB device number 7 using dummy_hcd
+[22382.241552] usb 3-1: New USB device found, idVendor=05ac, idProduct=1261, bcdDevice= 0.01
+[22382.241559] usb 3-1: New USB device strings: Mfr=1, Product=2, SerialNumber=3
+[22382.241560] usb 3-1: Product: iPod
+[22382.241561] usb 3-1: Manufacturer: Apple Inc.
+[22382.241562] usb 3-1: SerialNumber: 000A2700137F2820
+[22382.255674] usb-storage 3-1:1.0: USB Mass Storage device detected
+[22382.256548] scsi host0: usb-storage 3-1:1.0
+[22383.303010] scsi 0:0:0:0: Direct-Access     Apple    iPod             1.62 PQ: 0 ANSI: 0
+[22383.305359] sd 0:0:0:0: Attached scsi generic sg0 type 0
+[22383.339221] sd 0:0:0:0: [sda] Spinning up disk...
+[22385.783821] .ready
+[22385.800205] sd 0:0:0:0: [sda] 65536 4096-byte logical blocks: (268 MB/256 MiB)
+[22385.805875] sd 0:0:0:0: [sda] Write Protect is off
+[22385.805878] sd 0:0:0:0: [sda] Mode Sense: 68 00 00 08
+[22385.811677] sd 0:0:0:0: [sda] Write cache: disabled, read cache: enabled, doesn't support DPO or FUA
+[22385.856883]  sda:
+[22385.860947] sd 0:0:0:0: [sda] Attached SCSI removable disk
+[22390.711000] sda: detected capacity change from 524288 to 0
+[22391.074315] apple-mfi-fastcharge 3-1: USB disconnect, device number 7
+[22437.579943] usb 3-1: new high-speed USB device number 8 using dummy_hcd
+[22437.751816] usb 3-1: New USB device found, idVendor=05ac, idProduct=1261, bcdDevice= 0.01
+[22437.751823] usb 3-1: New USB device strings: Mfr=1, Product=2, SerialNumber=3
+[22437.751824] usb 3-1: Product: iPod
+[22437.751825] usb 3-1: Manufacturer: Apple Inc.
+[22437.751826] usb 3-1: SerialNumber: 000A2700137F2820
+[22437.764096] usb-storage 3-1:1.0: USB Mass Storage device detected
+[22437.765831] scsi host0: usb-storage 3-1:1.0
+[22438.787374] scsi 0:0:0:0: Direct-Access     Apple    iPod             1.62 PQ: 0 ANSI: 0
+[22438.789422] sd 0:0:0:0: Attached scsi generic sg0 type 0
+[22438.822415] sd 0:0:0:0: [sda] Spinning up disk...
+[22441.588308] .ready
+[22441.607305] sd 0:0:0:0: [sda] 65536 4096-byte logical blocks: (268 MB/256 MiB)
+[22441.613128] sd 0:0:0:0: [sda] Write Protect is off
+[22441.613132] sd 0:0:0:0: [sda] Mode Sense: 68 00 00 08
+[22441.618903] sd 0:0:0:0: [sda] Write cache: disabled, read cache: enabled, doesn't support DPO or FUA
+[22441.663389]  sda:
+[22441.667215] sd 0:0:0:0: [sda] Attached SCSI removable disk
+[22446.548042] sda: detected capacity change from 524288 to 0
+[22446.975810] apple-mfi-fastcharge 3-1: USB disconnect, device number 8

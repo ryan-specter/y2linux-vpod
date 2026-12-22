@@ -1,0 +1,46 @@
+# Source: /data/podium/logs/emulator.log
+# Snapshot taken 2026-12-17T14:38:21Z: 4,814 lines, 209,780 B, SHA-256 80d3df1c8b285ffb55ecc671c264799ffa4a55b570f986017aac4d6860e17e86
+# Lines 3832-3873: both reboots (3836, 3861) and runner starts (3841, 3866).
+--- lines 3832-3873 ---
+wheel: touch N (mask 030)
+wheel: touch W (mask 003)
+present: frames=1200 gpu=0 avg_latency_us=26272 avg_cpu_us=19507
+wheel: touch W (mask 002)
+runner: guest requested reboot; restarting
+audio: bluealsa:DEV=4C:FE:2E:5D:0A:40,PROFILE=a2dp is not connected; keeping default
+audio: sink pid 18002 on default at 44100 Hz
+backlight: guest asked 32, panel 20
+screen: guest start
+runner: started pid 18003
+guest: RepriseOS (Classic S5L8702 machine) image /data/podium/guest/classic/reprise.bin
+audio: guest volume 148 cB -> runtime gain
+panel: dark=0 lit=0 level=0 held=0 guest_off=0 active=1 read=1321 presented=1318 dropped=0 drop=none q=1321 d=1321 busy=0
+panel: dark=0 lit=1 level=0 held=0 guest_off=0 active=1 read=1322 presented=1319 dropped=0 drop=none q=1322 d=1322 busy=0
+backlight: guest asked 3, panel 3
+present: frames=1320 gpu=0 avg_latency_us=26184 avg_cpu_us=19428
+wheel: touch NW (mask 006)
+wheel: touch NW (mask 01c)
+wheel: touch NW (mask 006)
+wheel: touch NE (mask 070)
+wheel: touch W (mask 001)
+wheel: touch N (mask 030)
+wheel: touch NE (mask 020)
+present: frames=1440 gpu=0 avg_latency_us=26421 avg_cpu_us=19602
+wheel: touch N (mask 010)
+wheel: touch N (mask 030)
+wheel: touch W (mask 003)
+wheel: touch N (mask 030)
+wheel: touch SE (mask 200)
+runner: guest requested reboot; restarting
+audio: bluealsa:DEV=4C:FE:2E:5D:0A:40,PROFILE=a2dp is not connected; keeping default
+audio: sink pid 20029 on default at 44100 Hz
+backlight: guest asked 32, panel 20
+screen: guest start
+runner: started pid 20030
+guest: RepriseOS (Classic S5L8702 machine) image /data/podium/guest/classic/reprise.bin
+audio: guest volume 148 cB -> runtime gain
+panel: dark=0 lit=0 level=0 held=0 guest_off=0 active=1 read=1550 presented=1547 dropped=0 drop=none q=1550 d=1550 busy=0
+backlight: guest asked 3, panel 3
+panel: dark=0 lit=1 level=3 held=0 guest_off=0 active=1 read=1551 presented=1548 dropped=0 drop=none q=1551 d=1551 busy=0
+present: frames=1560 gpu=0 avg_latency_us=26402 avg_cpu_us=19535
+wheel: touch W (mask 003)

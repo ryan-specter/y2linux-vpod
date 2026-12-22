@@ -35,6 +35,9 @@ firmware/poc/iridium-testkeys
 firmware/poc/iridium-ipsw
 firmware/poc/iridium-fatmove
 firmware/poc/iridium-rbroot
+firmware/poc/iridium-fatlabel
+firmware/poc/reprise-assemble
+firmware/poc/iridium-screenshot
 # Desktop overlay ELFs and additional built tools
 firmware/poc/iridium-ctld
 firmware/poc/iridium-vncd
@@ -82,6 +85,8 @@ firmware/poc/desktop-overlay/usr/bin/rofi
 .env
 .env.*
 *.pem
+# RepriseOS's release public key (Ed25519): public, and needed to check releases.
+!firmware/guest/classic-2.0.5/release/release-key.pem
 *.key
 *.p12
 *.pfx
@@ -123,10 +128,9 @@ firmware/poc/*.mirror
 # the Classic 2.0.5 OS images a build must have to run retail OS or RepriseOS.
 # Keeping those two out of the tree left a fresh clone unable to boot the
 # Classic guest at all, which is the case a build has to work.
-
+/firmware/guest/*
+!/firmware/guest/classic-2.0.5/
+firmware/classic/
 
 # RVX build output: rebuilt by tools/build-rvx, carried in firmware/guest.
 firmware/rvx/*/build/
-
-# Game assets under games/ are committed directly, including zip archives.
-!/games/**

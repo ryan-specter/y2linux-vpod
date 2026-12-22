@@ -1,0 +1,5 @@
+# Classic 6G 4 KiB-block view of /home/ryan.guest/usbrig/view-hfs/drive.img (made by podium-drive classic-view, HFS+).
+# guest_sector count store store_sector [w]; the data volume is served whole.
+0 32 /home/ryan.guest/usbrig/view-hfs/view/classic-view.img 0 w
+32 186984 /home/ryan.guest/usbrig/view-hfs/fw.bin 0 w
+187016 524288 /home/ryan.guest/usbrig/view-hfs/drive.img 32768 w

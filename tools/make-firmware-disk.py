@@ -75,8 +75,16 @@ Layout written (byte offsets are exact; ATA LBA = block x 8):
                    the FAT32 data volume (type 0x0B); signature 0xAA55
     block 63       Firmware-38.9.0.5 verbatim, so its own `]ih[` at image
                    offset 0x100 lands at offset 0x100 of this block
-    after it       the FAT32 data volume, copied from classic-disk.img at ATA
-                   LBA 187048, on a block boundary so its MBR entry can name it
+    after it       one block holding a partition table whose one FAT32 entry
+                   starts at its block 1. The OS opens its data volume at the
+                   block after the firmware partition, probes it like a disk
+                   (0xAA55 plus a table at 0x1BE, or "FAT" at 0x34), and its
+                   USB presents the disk from that block on. This is the
+                   player's layout (podium-drive classic-view); a bare volume
+                   there restarted the guest after a host wrote its boot sector
+    then           the FAT32 data volume, copied from classic-disk.img at ATA
+                   LBA 187048 (or, with --minimal-data, a fresh volume that
+                   also carries "FAT" at 0x34, as the player's volumes do)
 
 Usage: python3 tools/make-firmware-disk.py OUT.img [--rvx DIR] [--games DIR]
                                          [--minimal-data]
@@ -142,6 +150,11 @@ FW_BLOCK = 63
 # volume the layer builds today.
 SRC_DATA_LBA = 187048
 DATA_SEC = 524288
+# A freshly formatted volume uses the guest's 4096-byte sectors, one per
+# cluster. FAT32 needs at least 65,525 clusters, and a host that types the
+# volume by cluster count (mtools, macOS) reads a 256 MiB one as FAT16 and
+# refuses it, so the formatted volume is 512 MiB (131,072 clusters).
+MINIMAL_DATA_SEC = 2 * DATA_SEC
 
 MBR_TYPE_FIRMWARE = 0x00  # accepted by the scan at 0x80a9244, alongside 0x3F
 MBR_TYPE_FAT32_LBA = 0x0B
@@ -164,8 +177,9 @@ def mbr_entry(boot, typ, start_block, block_count):
     return entry
 
 
-def minimal_volume():
-    """Return a freshly formatted 256 MiB FAT32 volume with no files.
+def minimal_volume(sectors):
+    """Return a freshly formatted FAT32 volume of `sectors` 512-byte sectors
+    with no files.
 
     The UI gate needs a valid data volume, not a particular one. Formatting it
     here removes the stock disk image from that gate's inputs. The volume id is
@@ -177,16 +191,43 @@ def minimal_volume():
     with tempfile.TemporaryDirectory(prefix="classic-vol-") as directory:
         path = Path(directory) / "volume.img"
         # -C makes the file; the size is in 1024-byte blocks. -i fixes the
-        # volume serial so the image is reproducible.
+        # volume serial so the image is reproducible. -S BLOCK: the partition
+        # table counts 4096-byte blocks, so the guest's USB disk reports
+        # 4096-byte logical blocks, and a host refuses a FAT whose sector is
+        # smaller than that (Linux: "logical sector size too small for
+        # device"). The Y2's own formatter writes the same 4096-byte sectors.
         subprocess.run(
-            ["mkfs.fat", "-F", "32", "-i", "1D0D0D0C", "-n", "IPOD",
-             "-C", str(path), str(DATA_SEC * SEC // 1024)],
+            ["mkfs.fat", "-F", "32", "-S", str(BLOCK), "-i", "1D0D0D0C",
+             "-n", "IPOD", "-C", str(path), str(sectors * SEC // 1024)],
             check=True, capture_output=True)
         volume = path.read_bytes()
-    if len(volume) != DATA_SEC * SEC:
+    if len(volume) != sectors * SEC:
         raise SystemExit(
-            f"mkfs.fat produced {len(volume)} bytes, expected {DATA_SEC * SEC}")
-    return volume
+            f"mkfs.fat produced {len(volume)} bytes, expected {sectors * SEC}")
+    return mark_volume(volume)
+
+
+def mark_volume(volume):
+    """Return the FAT32 volume with the iPod OS's volume mark written in.
+
+    The Classic OS opens its data volume at the block right after the firmware
+    partition and probes that block like a disk: it needs 0xAA55 and either a
+    partition table at 0x1BE or the bytes "FAT" at 0x34 (measured on the player
+    2026-12-12; see tools/classic-real-view). mkfs.fat writes neither, and the
+    OS then never mounts the volume: no music, no settings, no RepriseOS
+    extensions (rig trace 2026-12-22: one read of the volume, no FAT read).
+    0x34 is in the 12 bytes FAT32 reserves; computers ignore it. The mark goes
+    into the boot sector and its backup (BPB_BkBootSec logical sectors later),
+    the same two places `podium-drive mark` writes on the player.
+    """
+    out = bytearray(volume)
+    if out[0x52:0x5A] != b"FAT32   " or out[510:512] != b"\x55\xaa":
+        raise SystemExit("mark_volume: not a FAT32 boot sector")
+    sector_bytes = struct.unpack_from("<H", out, 11)[0]
+    backup = struct.unpack_from("<H", out, 50)[0] * sector_bytes
+    for base in (0, backup):
+        out[base + 0x34:base + 0x37] = b"FAT"
+    return bytes(out)
 
 
 def install_rvx(image, offset, directory):
@@ -323,8 +364,15 @@ def main(out_path, rvx_dir=None, games_dir=None, minimal_data=False):
         raise SystemExit("the firmware partition must not start at block 0")
 
     fw_blocks = (len(firmware) + BLOCK - 1) // BLOCK
-    data_block = FW_BLOCK + fw_blocks
-    total_sectors = (data_block + DATA_SEC // PER_BLOCK) * PER_BLOCK
+    # The block after the firmware partition is where the OS opens its data
+    # volume and the first block its USB presents to a computer, so it holds a
+    # one-entry partition table, as on the player (podium-drive classic-view):
+    # a bare volume there restarted the guest after every USB session whose
+    # host wrote the boot sector (docs/evidence/2026-12-21-usb-restart-layout).
+    table_block = FW_BLOCK + fw_blocks
+    data_block = table_block + 1
+    data_sec = MINIMAL_DATA_SEC if minimal_data else DATA_SEC
+    total_sectors = (data_block + data_sec // PER_BLOCK) * PER_BLOCK
     out = bytearray(total_sectors * SEC)
 
     # The firmware image goes down verbatim: every offset in its header and in
@@ -335,7 +383,7 @@ def main(out_path, rvx_dir=None, games_dir=None, minimal_data=False):
 
     data_byte = data_block * BLOCK
     if minimal_data:
-        out[data_byte:data_byte + DATA_SEC * SEC] = minimal_volume()
+        out[data_byte:data_byte + data_sec * SEC] = minimal_volume(data_sec)
     else:
         out[data_byte:data_byte + DATA_SEC * SEC] = \
             stock[SRC_DATA_LBA * SEC:(SRC_DATA_LBA + DATA_SEC) * SEC]
@@ -345,10 +393,17 @@ def main(out_path, rvx_dir=None, games_dir=None, minimal_data=False):
     mbr = bytearray(SEC)
     mbr[446:462] = mbr_entry(True, MBR_TYPE_FIRMWARE, FW_BLOCK, fw_blocks)
     mbr[462:478] = mbr_entry(
-        False, MBR_TYPE_FAT32_LBA, data_block, DATA_SEC // PER_BLOCK
+        False, MBR_TYPE_FAT32_LBA, data_block, data_sec // PER_BLOCK
     )
     mbr[510:512] = b"\x55\xaa"
     out[0:SEC] = mbr
+
+    # The presented disk's own table: the volume at its block 1, in the
+    # 4096-byte blocks the guest presents.
+    table = bytearray(SEC)
+    table[446:462] = mbr_entry(False, MBR_TYPE_FAT32_LBA, 1, data_sec // PER_BLOCK)
+    table[510:512] = b"\x55\xaa"
+    out[table_block * BLOCK:table_block * BLOCK + SEC] = table
 
     with open(out_path, "wb") as handle:
         handle.write(bytes(out))
@@ -370,8 +425,10 @@ def main(out_path, rvx_dir=None, games_dir=None, minimal_data=False):
         f"  image directory     block {directory_block} (ATA LBA "
         f"{directory_block * PER_BLOCK}); header 0x104 = "
         f"0x{directory_offset:x}, image offset 0x{directory_offset + BLOCK:x}\n"
+        f"  presented table     block {table_block} (ATA LBA "
+        f"{table_block * PER_BLOCK}), volume at its block 1\n"
         f"  data volume         block {data_block} (ATA LBA "
-        f"{data_block * PER_BLOCK}), {DATA_SEC // PER_BLOCK} blocks"
+        f"{data_block * PER_BLOCK}), {data_sec // PER_BLOCK} blocks"
         + (f"\n  extensions          {written} .rvx in /Reprise/Extensions" if rvx_dir else "")
         + (f"\n  games               {games} bundle(s) in /iPod_Control/Games_RO"
            + (" with IC-Info.sidb" if licence else "")

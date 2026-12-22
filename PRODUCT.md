@@ -38,8 +38,9 @@ A click-wheel game and Rockbox preservation platform as well as a player.
 - The home screen should feel like part of the iPod: an iPod-style menu
   (title bar, full-width rows, highlighted selection, wheel scrolls, Center
   opens, Menu goes back). No Apple logos, trademarks or copied assets.
-- Rescue paths must always be documented on the device: hold Menu 2 s inside
-  a system returns here; Power toggles the iPod hold switch.
+- Rescue paths must always be documented on the device: Menu + Select opens
+  the Iridium Quick Menu, whose Advanced > Shut down iPod returns here; Power
+  toggles the iPod hold switch.
 
 ## Content
 

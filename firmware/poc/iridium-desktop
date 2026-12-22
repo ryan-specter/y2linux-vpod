@@ -214,7 +214,7 @@ mount_vpod() {
     user=$1
     uid=$(in_root id -u "$user" 2>/dev/null || echo 1000)
     gid=$(in_root id -g "$user" 2>/dev/null || echo 100)
-    if /usr/bin/iridium-vpod mount "$ROOT/media/iPod" rw "$uid" "$gid"; then
+    if /usr/bin/iridium-vpod mount "$ROOT/media/iPod" any "$uid" "$gid"; then
         # A user-mountable fstab line gives the mount a volume in GIO, and
         # music managers (Rhythmbox's iPod support, through libgpod) only
         # adopt mounts that have one.

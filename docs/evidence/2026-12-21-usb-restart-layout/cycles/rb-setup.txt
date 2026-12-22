@@ -1,0 +1,2 @@
+. .. .rockbox .rockbox-ipod6g Reprise 
+/dev/loop0      256M   39M  217M  16% /mnt/rbfat

@@ -19,13 +19,18 @@
 #include <sys/stat.h>
 
 #include "acc.h"
+#include "cable.h"
 #include "dock.h"
 #include "usb_bridge.h"
+#include "usb_role.h"
 
-/* The USB bridge is not part of this test. The accessory asks it only whether
- * a host is on the guest's USB port, so the test answers that directly. */
-static int test_host_on_usb;
-int usb_bridge_vbus(void) { return test_host_on_usb; }
+/* The role test feeds the real BC1.1 classification from a power-supply
+ * fixture.  usb_bridge.c is not linked here, so a small stand-in models its
+ * open session (g_fd >= 0) using the same shared start gate the real bridge
+ * calls.  That keeps the ordering check honest: the port is claimed only when
+ * usb_bridge_role_start_allowed() passes after the accessory withdrew. */
+static char ps_dir[320];
+static int bridge_claimed;
 
 static char dir[256];
 static int fails;
@@ -34,6 +39,77 @@ static unsigned packets;
 static void fail(const char *what) {
     fprintf(stderr, "test-dock: FAIL: %s\n", what);
     fails++;
+}
+
+static void write_ps(const char *name, const char *text) {
+    char path[380];
+    FILE *f;
+
+    snprintf(path, sizeof path, "%s/y2-usb-presence/%s", ps_dir, name);
+    f = fopen(path, "w");
+    if (!f) {
+        fail(path);
+        return;
+    }
+    fputs(text, f);
+    fclose(f);
+}
+
+static void unlink_ps(const char *name) {
+    char path[380];
+
+    snprintf(path, sizeof path, "%s/y2-usb-presence/%s", ps_dir, name);
+    unlink(path);
+}
+
+static void set_usb_source(const char *online, const char *type) {
+    write_ps("online", online);
+    if (type) write_ps("usb_type", type);
+    else unlink_ps("usb_type");
+}
+
+static int fixture_online(void) {
+    char path[380], buf[16];
+    FILE *f;
+
+    snprintf(path, sizeof path, "%s/y2-usb-presence/online", ps_dir);
+    f = fopen(path, "r");
+    if (!f) return 0;
+    if (!fgets(buf, sizeof buf, f)) buf[0] = 0;
+    fclose(f);
+    return buf[0] == '1';
+}
+
+int usb_bridge_cable(void) { return fixture_online(); }
+int usb_bridge_vbus(void) { return bridge_claimed; }
+
+/* One housekeeping pass of the stand-in bridge, in the same order as the
+ * runtime: dock_poll() drives the role machine, then the bridge sees whether
+ * the shared gate allows it to take or must release the port. */
+static void bridge_step(void) {
+    int power = usb_bridge_cable();
+    int host = usb_bridge_host_attached();
+
+    if (bridge_claimed && (!power || !host))
+        bridge_claimed = 0;
+    else if (!bridge_claimed &&
+             usb_bridge_role_start_allowed(power, cable_usb_insert_allowed()))
+        bridge_claimed = 1;
+    if (bridge_claimed && (cable_accessory_present() || dock_presented()))
+        fail("the USB port was claimed while the accessory was presented");
+    if (bridge_claimed && dock_guest_available())
+        fail("accessory bytes were offered while the USB port was claimed");
+    if (bridge_claimed && !cable_ordering_kept())
+        fail("the connector ordering law was broken");
+}
+
+/* One housekeeping tick, spaced as the runtime spaces them: dock_poll()
+ * re-reads the USB supply and drives the role machine at most every 50 ms
+ * (DOCK_ROLE_POLL_MS in dock.c), so calls made back to back would never see
+ * the supply change. Used by the role tests, which change the supply. */
+static void role_tick(void) {
+    usleep(55000);
+    dock_poll();
 }
 
 static void digest(const char *text, unsigned v) {
@@ -179,6 +255,7 @@ static int expect(uint8_t lingo, uint8_t cmd, const char *what,
 static void poll_wait(void) {
     usleep(300000);
     dock_poll();
+    bridge_step();
 }
 
 /* A frequency as RetTunerFreq and TunerSeekDone carry it: 4 big-endian kHz. */
@@ -187,31 +264,260 @@ static unsigned freq_of(const uint8_t *d) {
            ((unsigned)d[2] << 8) | d[3];
 }
 
-/* A host on the guest's USB port must withdraw the simulated remote.
- *
- * The FM remote is the runtime's invention, not the owner's hardware. A
- * firmware that boots with it attached has a dock to identify and talk to,
- * and one that follows that path can sit on its loading screen instead of
- * entering USB mode, which is what a plugged-in player showed. Withdrawing it
- * also opens the connector's detect contact, so the firmware sees it leave. */
-static void test_usb_host_withdraws(void) {
+static void expect_tuner_caps(const char *what) {
+    uint8_t data[256];
+    unsigned n;
+    unsigned caps;
+
+    guest_send(0x07, 0x01, NULL, 0);
+    if (!expect(0x07, 0x02, what, data, &n)) return;
+    if (n != 6) {
+        fprintf(stderr, "test-dock: %s returned %u bytes\n", what, n);
+        fail(what);
+        return;
+    }
+    caps = ((unsigned)data[0] << 24) | ((unsigned)data[1] << 16) |
+           ((unsigned)data[2] << 8) | data[3];
+    if (caps != 0x07050302u) {
+        fprintf(stderr, "test-dock: %s caps %08x\n", what, caps);
+        fail("the radio-capability surface changed");
+    }
+}
+
+/* The complete identity a retail or RepriseOS guest consumes: StartIDPS,
+ * IdentifyDeviceLingoes (mask 0x8D, options 0x0E, device ID 3), EndIDPS and
+ * the RF Tuner capability word. */
+static void expect_remote_identity(const char *what) {
+    uint8_t data[256];
+    unsigned n;
+
+    if (!expect(0x00, 0x38, what, data, &n)) return;
+    if (n != 2 || data[0] != 0) fail("StartIDPS fields");
+    guest_ack(0x00, 0x38);
+    if (!expect(0x00, 0x13, "IdentifyDeviceLingoes after StartIDPS", data, &n)) return;
+    if (n != 12) fail("IdentifyDeviceLingoes length");
+    else if (!(data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 0x8D))
+        fail("IdentifyDeviceLingoes mask is not 0x8D");
+    else if (data[4] || data[5] || data[6] || data[7] != 0x0E ||
+             data[8] || data[9] || data[10] || data[11] != 0x03)
+        fail("IdentifyDeviceLingoes options/device ID are not 0x0E/3");
+    guest_ack(0x00, 0x13);
+    if (!expect(0x00, 0x3B, "EndIDPS", data, &n)) return;
+    if (n != 3 || data[2] != 0) fail("EndIDPS status");
+    expect_tuner_caps("radio capability surface");
+    digest(what, packets);
+}
+
+static void expect_withdrawn(const char *why) {
     uint8_t c;
 
+    if (dock_presented())
+        fail(why);
+    if (cable_accessory_present())
+        fail(why);
+    if (dock_guest_available())
+        fail(why);
+    if (dock_guest_read(&c))
+        fail("a withdrawn remote offered a byte to the guest");
+}
+
+/* BC1.1 source classification from the kernel's y2-usb-presence/usb_type.
+ * The kernel brackets the active type and lists the supported types after
+ * it: "[SDP] SDP DCP CDP BrickID".  SDP and CDP are data hosts; DCP and
+ * APPLE_BRICK_ID (BrickID) are charge-only; UNKNOWN (detecting, or no source)
+ * and an offline cable are not hosts.  Bare tokens remain accepted. */
+static void test_usb_role_classifier(void) {
+    set_usb_source("1", "[SDP] SDP DCP CDP BrickID");
+    if (!usb_bridge_host_attached()) fail("[SDP] was not classified as a data host");
+    set_usb_source("1", "[CDP] SDP DCP CDP BrickID");
+    if (!usb_bridge_host_attached()) fail("[CDP] was not classified as a data host");
+    set_usb_source("1", "[DCP] SDP DCP CDP BrickID");
+    if (usb_bridge_host_attached()) fail("[DCP] was classified as a data host");
+    set_usb_source("1", "[BrickID] SDP DCP CDP BrickID");
+    if (usb_bridge_host_attached()) fail("[BrickID] was classified as a data host");
+    set_usb_source("1", "[Unknown] SDP DCP CDP BrickID");
+    if (usb_bridge_host_attached()) fail("[Unknown] was classified as a data host");
+    set_usb_source("0", "[SDP] SDP DCP CDP BrickID");
+    if (usb_bridge_host_attached()) fail("an offline stale [SDP] was classified as a data host");
+    set_usb_source("0", NULL);
+    if (usb_bridge_host_attached()) fail("a missing usb_type was classified as a data host");
+    set_usb_source("1", "[SDP] SDP DCP CDP BrickID");
+    if (!usb_bridge_host_attached()) fail("bare SDP was not classified as a data host");
+    set_usb_source("1", "[CDP] SDP DCP CDP BrickID");
+    if (!usb_bridge_host_attached()) fail("bare CDP was not classified as a data host");
+    /* A simulated unplug withdraws the computer too, even with a real data
+     * host still on the supply; otherwise the remote never returns. */
+    setenv("PODIUM_USB_CABLE", "0", 1);
+    if (usb_bridge_host_attached()) fail("a simulated unplug left a data host attached");
+    unsetenv("PODIUM_USB_CABLE");
+    if (!usb_bridge_host_attached()) fail("clearing the simulated unplug did not bring the host back");
+    set_usb_source("0", "[Unknown] SDP DCP CDP BrickID");
+    bridge_claimed = 0;
+    digest("USB role classification", 1);
+}
+
+/* Presence, identity, port freedom and runtime transitions through the real
+ * role machine and shared bridge-start gate:
+ *   no host -> DCP -> APPLE_BRICK_ID -> UNKNOWN -> SDP -> CDP -> DCP -> SDP
+ *   -> DCP (mid-identification) -> SDP -> DCP -> no host.
+ * Each transition must leave either a fully identified accessory with the port
+ * free, or no accessory with the port available to the bridge. */
+static void test_usb_roles_and_transitions(void) {
+    uint8_t data[256];
+    unsigned n;
+    int i;
+
     write_state("fm", "on\n87600\n");
-    test_host_on_usb = 0;
+    unsetenv("PODIUM_DOCK_JACK");
+    set_usb_source("0", "[Unknown] SDP DCP CDP BrickID");
+    bridge_claimed = 0;
     dock_reset();
-    poll_wait();
-    if (!dock_presented()) fail("the remote is not presented before a host arrives");
-    if (!dock_guest_available()) fail("the identification did not start");
-    test_host_on_usb = 1;
-    poll_wait();
-    if (dock_presented()) fail("a host on the USB port did not withdraw the remote");
-    if (dock_guest_read(&c)) fail("the withdrawn remote kept talking");
-    test_host_on_usb = 0;
-    poll_wait();
-    if (!dock_presented()) fail("the remote did not return when the host left");
-    if (!dock_guest_available()) fail("the returning remote did not identify again");
-    digest("USB host withdrawal", 1);
+    role_tick();
+    bridge_step();
+    if (!dock_presented() || !cable_accessory_present())
+        fail("no host: the radio remote is not presented");
+    if (cable_role() != CABLE_ROLE_ACCESSORY)
+        fail("no host: the role machine did not choose the accessory");
+    if (bridge_claimed || usb_bridge_role_start_allowed(1, cable_usb_insert_allowed()))
+        fail("no host: the bridge claimed the USB port while the remote was presented");
+    expect_remote_identity("no-host radio remote identity");
+
+    /* Charge-only DCP: the live accessory stays; the port stays free. */
+    set_usb_source("1", "[DCP] SDP DCP CDP BrickID");
+    role_tick();
+    bridge_step();
+    if (!dock_presented() || !cable_accessory_present())
+        fail("DCP charge-only withdrew the radio remote");
+    if (cable_role() != CABLE_ROLE_CHARGER)
+        fail("DCP is not the charger role");
+    if (bridge_claimed)
+        fail("DCP charge-only claimed the USB port");
+    expect_tuner_caps("DCP live radio caps");
+
+    set_usb_source("1", "[BrickID] SDP DCP CDP BrickID");
+    role_tick();
+    bridge_step();
+    if (!dock_presented() || !cable_accessory_present())
+        fail("APPLE_BRICK_ID withdrew the radio remote");
+    if (bridge_claimed)
+        fail("APPLE_BRICK_ID claimed the USB port");
+    expect_tuner_caps("APPLE_BRICK_ID live radio caps");
+
+    set_usb_source("1", "[Unknown] SDP DCP CDP BrickID");
+    role_tick();
+    bridge_step();
+    if (!dock_presented() || !cable_accessory_present() || bridge_claimed)
+        fail("UNKNOWN source did not keep the accessory and free port");
+
+    /* Data host SDP: withdrawn first, no stale byte, then port after quiet polls. */
+    set_usb_source("1", "[SDP] SDP DCP CDP BrickID");
+    role_tick();
+    bridge_step();
+    expect_withdrawn("SDP data host did not withdraw the radio remote");
+    if (bridge_claimed || usb_bridge_role_start_allowed(1, cable_usb_insert_allowed()))
+        fail("SDP claimed the port before the remote withdrew");
+    /* Bytes the guest sends while withdrawn are ignored, and none come back. */
+    guest_send(0x07, 0x01, NULL, 0);
+    if (dock_guest_available() || dock_guest_read(&data[0]))
+        fail("the withdrawn remote answered a command");
+    for (i = 0; i < 4 && !bridge_claimed; i++) {
+        role_tick();
+        bridge_step();
+    }
+    if (!bridge_claimed)
+        fail("SDP never got the USB port after the remote withdrew");
+    if (!cable_ordering_kept() || !cable_usb_insert_allowed())
+        fail("SDP: the connector ordering law was not kept");
+    if (dock_presented() || cable_accessory_present())
+        fail("SDP: accessory still advertised while the port was claimed");
+
+    /* CDP is also a data host: the port stays claimed and the remote stays out. */
+    set_usb_source("1", "[CDP] SDP DCP CDP BrickID");
+    role_tick();
+    bridge_step();
+    if (!bridge_claimed || usb_bridge_host_attached() != 1)
+        fail("CDP did not keep the data-host role");
+    expect_withdrawn("CDP advertised the remote while the host owned the port");
+
+    /* Data host -> charge-only: the bridge stops first, then the remote returns. */
+    set_usb_source("1", "[DCP] SDP DCP CDP BrickID");
+    role_tick();  /* bridge still open: the remote must not return yet */
+    if (dock_presented() || cable_accessory_present())
+        fail("the remote returned before the bridge stopped");
+    bridge_step();
+    if (bridge_claimed)
+        fail("the bridge stayed claimed on DCP");
+    for (i = 0; i < 6 && !cable_accessory_present(); i++) {
+        role_tick();
+        bridge_step();
+    }
+    if (!dock_presented() || !cable_accessory_present())
+        fail("DCP did not restore the radio remote after the host left");
+    if (cable_role() != CABLE_ROLE_CHARGER)
+        fail("restored charge-only role is not charger");
+    if (bridge_claimed || usb_bridge_role_start_allowed(1, cable_usb_insert_allowed()))
+        fail("restored charge-only claimed the USB port");
+    expect_remote_identity("charge-only radio remote identity after host");
+
+    /* Start identification, then attach a data host before the first ACK:
+     * no half-identified link, no stale bytes, fresh StartIDPS on return. */
+    set_usb_source("1", "[SDP] SDP DCP CDP BrickID");
+    for (i = 0; i < 6 && !bridge_claimed; i++) {
+        role_tick();
+        bridge_step();
+    }
+    if (!bridge_claimed)
+        fail("second SDP attach did not claim the port");
+    expect_withdrawn("second SDP attach left the remote advertised");
+    set_usb_source("1", "[DCP] SDP DCP CDP BrickID");
+    role_tick();
+    bridge_step();
+    for (i = 0; i < 6 && !cable_accessory_present(); i++) {
+        role_tick();
+        bridge_step();
+    }
+    if (!dock_presented() || !cable_accessory_present())
+        fail("the remote did not return after the second host");
+    if (!expect(0x00, 0x38, "StartIDPS before mid-identification withdraw", data, &n)) return;
+    if (n != 2 || data[0] != 0)
+        fail("StartIDPS fields before mid-identification withdraw");
+    /* Send a partial guest frame, then the host arrives before identification ends. */
+    dock_guest_byte(0xFF);
+    dock_guest_byte(0x55);
+    dock_guest_byte(0x04);
+    set_usb_source("1", "[SDP] SDP DCP CDP BrickID");
+    role_tick();
+    bridge_step();
+    expect_withdrawn("mid-identification host left the accessory or a partial frame");
+    for (i = 0; i < 6 && !bridge_claimed; i++) {
+        role_tick();
+        bridge_step();
+    }
+    if (!bridge_claimed)
+        fail("mid-identification SDP attach did not claim the port");
+    set_usb_source("1", "[DCP] SDP DCP CDP BrickID");
+    role_tick();
+    bridge_step();
+    for (i = 0; i < 6 && !cable_accessory_present(); i++) {
+        role_tick();
+        bridge_step();
+    }
+    if (!dock_presented() || !cable_accessory_present())
+        fail("accessory missing after mid-identification host cycle");
+    expect_remote_identity("fresh radio remote identity after mid-identify withdraw");
+
+    /* Charge-only -> no host: the live accessory continues; the port stays free. */
+    set_usb_source("0", "[Unknown] SDP DCP CDP BrickID");
+    role_tick();
+    bridge_step();
+    if (!dock_presented() || !cable_accessory_present())
+        fail("charge-only to no-host removed the radio remote");
+    if (cable_role() != CABLE_ROLE_ACCESSORY)
+        fail("no-host role after charge-only is not accessory");
+    if (bridge_claimed)
+        fail("no host claimed the USB port");
+    expect_tuner_caps("no-host live radio caps after transitions");
+    digest("USB roles and transitions", packets);
 }
 
 static void test_detached(void) {
@@ -717,23 +1023,24 @@ static void test_jack_priority_and_immediate_sync(void) {
      * immediately rather than dropping early guest iAP packets. */
     write_state("fm", "off\n0\n");
     unsetenv("PODIUM_DOCK_JACK");
-    test_host_on_usb = 0;
+    set_usb_source("0", "[Unknown] SDP DCP CDP BrickID");
+    bridge_claimed = 0;
     dock_reset();
     dock_poll();
     if (dock_presented()) fail("detached baseline still presented");
 
     setenv("PODIUM_DOCK_JACK", "1", 1);
-    if (!dock_presented()) fail("jack did not present FM remote when !usb_bridge_vbus");
+    if (!dock_presented()) fail("jack did not present FM remote when no USB host");
     guest_send(0x07, 0x01, NULL, 0);
     if (!dock_guest_available()) fail("jack did not sync before 250 ms poll");
     /* First packets in queue are StartIDPS followed by RetTunerCaps. */
     if (!expect(0x00, 0x38, "StartIDPS on immediate jack sync", data, &n)) return;
     if (!expect(0x07, 0x02, "RetTunerCaps on immediate jack sync", data, &n)) return;
 
-    /* An active USB host withdraws presentation even when the 3.5mm jack is in. */
-    test_host_on_usb = 1;
+    /* A data host withdraws presentation even when the 3.5mm jack is in. */
+    set_usb_source("1", "[SDP] SDP DCP CDP BrickID");
     if (dock_presented()) fail("USB host did not override jack presentation");
-    test_host_on_usb = 0;
+    set_usb_source("0", "[Unknown] SDP DCP CDP BrickID");
     unsetenv("PODIUM_DOCK_JACK");
     dock_reset();
     digest("jack priority and immediate sync", packets);
@@ -753,9 +1060,19 @@ int main(void) {
         setenv("PODIUM_FM_SYSFS", fm, 1);
     }
     unsetenv("PODIUM_DOCK_JACK");
+    {
+        char ps[380];
+        snprintf(ps_dir, sizeof ps_dir, "%s/ps", dir);
+        mkdir(ps_dir, 0700);
+        snprintf(ps, sizeof ps, "%s/y2-usb-presence", ps_dir);
+        mkdir(ps, 0700);
+        setenv("PODIUM_POWER_SUPPLY_DIR", ps_dir, 1);
+        set_usb_source("0", "[Unknown] SDP DCP CDP BrickID");
+    }
 
     test_detached();
-    test_usb_host_withdraws();
+    test_usb_role_classifier();
+    test_usb_roles_and_transitions();
     test_identification();
     test_auth_v1();
     test_tuner();
@@ -780,6 +1097,6 @@ int main(void) {
         fprintf(stderr, "test-dock: %d failures\n", fails);
         return 1;
     }
-    printf("test-dock: ok (frame, identification, tuner, RDS, seek, jack, snapshot)\n");
+    printf("test-dock: ok (frame, identification, tuner, RDS, seek, jack, snapshot, USB roles)\n");
     return 0;
 }

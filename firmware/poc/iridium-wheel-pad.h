@@ -38,6 +38,7 @@
 #ifndef IRIDIUM_WHEEL_PAD_H
 #define IRIDIUM_WHEEL_PAD_H
 
+#include <errno.h>
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
@@ -147,18 +148,35 @@ static int iwp_open(struct iwp_src *src, const char *path)
 }
 
 /* The 15 pad bits of the controller's last frame, or -1 on a bus error or a
- * frame that is not the wheel's. Registers 7 and 8 carry the mask. */
+ * frame that is not the wheel's. Registers 7 and 8 carry the mask.
+ *
+ * One I2C_RDWR transaction with a repeated START, the same shape the kernel's
+ * apt32f-wheel IRQ handler uses. Two separate write()/read() transfers put a
+ * STOP between the register pointer and the frame; on the Y2 that left the
+ * controller/adapter waiting in mtk_i2c_transfer for seconds at a time and
+ * stalled the whole front end. */
 static int iwp_mask(struct iwp_src *src)
 {
     unsigned char reg = 0;
     unsigned char frame[9];
+    struct i2c_msg msgs[2] = {
+        { .addr = IWP_ADDR, .flags = 0, .len = 1, .buf = &reg },
+        { .addr = IWP_ADDR, .flags = I2C_M_RD, .len = sizeof frame, .buf = frame },
+    };
+    struct i2c_rdwr_ioctl_data xfer = { .msgs = msgs, .nmsgs = 2 };
 
     if (src->fd < 0)
         return -1;
-    if (write(src->fd, &reg, 1) != 1)
-        return -1;
-    if (read(src->fd, frame, sizeof frame) != (ssize_t)sizeof frame)
-        return -1;
+    if (ioctl(src->fd, I2C_RDWR, &xfer) != 2) {
+        /* Host tests and other non-i2c fds do not support I2C_RDWR; keep the
+         * old two-transfer shape there. A real bus timeout stays an error. */
+        if (errno != ENOTTY && errno != EINVAL)
+            return -1;
+        if (write(src->fd, &reg, 1) != 1)
+            return -1;
+        if (read(src->fd, frame, sizeof frame) != (ssize_t)sizeof frame)
+            return -1;
+    }
     if (frame[0] != 0xaa || frame[1] != 0x55)
         return -1;
     return (frame[7] | (frame[8] << 8)) & ((1 << IWP_PADS) - 1);

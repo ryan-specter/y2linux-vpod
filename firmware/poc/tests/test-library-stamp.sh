@@ -58,4 +58,33 @@ WRITE_DB=0 FAIL_BUILD=1 run_sync
 [ "$(stat -c %Y "$stamp")" != 100 ] ||
     { echo "FAIL: a failed build left the old marker" >&2; exit 1; }
 
+# 4. A lock left by a killed job does not block the next rebuild, and a video
+#    dropped in Import is moved into the managed music folder.
+mkdir -p "$share/Import"
+printf 'clip' > "$share/Import/clip.mp4"
+printf 'fork' > "$share/Import/._clip.mp4"
+sh -c 'exit 0' &
+dead=$!
+wait "$dead" || :
+mkdir -p "$run/library.lock"
+echo "$dead" > "$run/library.lock/pid"
+WRITE_DB=1 FAIL_BUILD=0 run_sync
+[ ! -e "$run/library.lock" ] || { echo "FAIL: a stale lock was not cleared" >&2; exit 1; }
+[ -f "$share/iPod_Control/Music/F00/clip.mp4" ] && [ ! -e "$share/Import/clip.mp4" ] &&
+    [ -f "$share/Import/._clip.mp4" ] && [ ! -e "$share/iPod_Control/Music/F00/._clip.mp4" ] ||
+    { echo "FAIL: a video dropped in Import was not imported, or a Finder fork was" >&2; exit 1; }
+
+# 5. A live holder keeps its lock and makes the next sync skip.
+sleep 30 &
+live=$!
+mkdir -p "$run/library.lock"
+echo "$live" > "$run/library.lock/pid"
+if WRITE_DB=0 FAIL_BUILD=0 sh "$here/../iridium-library" sync >/dev/null 2>&1; then
+    echo "FAIL: a live lock holder was ignored" >&2; kill "$live" 2>/dev/null || :; exit 1
+fi
+[ -f "$run/library.lock/pid" ] || { echo "FAIL: a live lock was removed" >&2; kill "$live" 2>/dev/null || :; exit 1; }
+kill "$live" 2>/dev/null || :
+wait "$live" 2>/dev/null || :
+rm -rf "$run/library.lock"
+
 echo "test-library-stamp: ok"

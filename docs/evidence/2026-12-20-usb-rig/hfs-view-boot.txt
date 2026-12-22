@@ -1,0 +1,16 @@
+attach: dev=sda after 34s
+blkid: DEVNAME=/dev/sda UUID=b0b323e2-1e40-3107-aae9-7bbe19c95726 BLOCK_SIZE=4096 LABEL=IPOD TYPE=hfsplus 
+mount: ok
+readback: Sun Dec 20 21:16:27 GMT 2026
+eject: sent
+===
+     15 usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+     12 usb bridge: SCSI sense key 2 asc 3a ascq 00
+      3 usb bridge: SCSI sense key 2 asc 04 ascq 01
+      2 usb bridge: READ CAPACITY: last block 65535, 4096-byte blocks (268 MB)
+      1 usb bridge: CBW INQUIRY evpd 0 page 0x00 alloc 36 (36 bytes); tag 01000000
+      1 disk extent: sectors 32..187015 from /home/ryan.guest/usbrig/view-hfs/fw.bin+0 (read-write, in RAM)
+      1 disk extent: sectors 187016..711303 from /home/ryan.guest/usbrig/view-hfs/drive.img+32768 (read-write)
+      1 disk extent: sectors 0..31 from /home/ryan.guest/usbrig/view-hfs/view/classic-view.img+0 (read-write, in RAM)
+
+[exited with code 0]

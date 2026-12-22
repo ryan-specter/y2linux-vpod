@@ -131,7 +131,7 @@ power on -> conduit -> front end -> choose mode -> load guest image
    -> seed machine state -> guest boots -> interactive
    -> USB attach -> guest stack or Linux disk mode -> host
    -> idle -> guest sleep / host suspend
-   -> hold Menu -> exit to selector (or wedge; see gaps)
+   -> Quick Menu > Shut down iPod -> exit to selector (or wedge; see gaps)
 ```
 
 1. **Conduit** (`S90conduit`, `podium-conduit`) prepares the disk, checks the

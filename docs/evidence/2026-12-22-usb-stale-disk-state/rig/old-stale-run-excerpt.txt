@@ -1,0 +1,40 @@
+usb bridge: the guest's USB controller is on dummy_udc.0 (high speed); cable in, waiting for the guest's driver
+usb bridge: guest: USBCMD.RUN 1 (1193 ms after the cable)
+usb bridge: the guest's driver runs: on the bus
+usb bridge: computer connected
+usb bridge: to guest: connect
+usb bridge: bridge: bus reset
+usb bridge: bus reset ignored: the guest's disk is mounted
+usb bridge: to guest: setup 00 05 (own SET_ADDRESS)
+usb bridge: request 80 06 0100 0000 64
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: stall/timeout 0
+usb bridge: request 80 06 0100 0000 64
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: stall/timeout 0
+usb bridge: request 80 06 0100 0000 64
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: stall/timeout 0
+usb bridge: bridge: bus reset
+usb bridge: bus reset ignored: the guest's disk is mounted
+usb bridge: to guest: setup 00 05 (own SET_ADDRESS)
+usb bridge: classic: 4 SETUPs waiting for the guest; dropping the oldest
+usb bridge: request 80 06 0100 0000 64
+usb bridge: to guest: setup 80 06
+usb bridge: classic: 4 SETUPs waiting for the guest; dropping the oldest
+usb bridge:   guest: stall/timeout 0
+usb bridge: request 80 06 0100 0000 64
+usb bridge: to guest: setup 80 06
+usb bridge: classic: 4 SETUPs waiting for the guest; dropping the oldest
+usb bridge:   guest: stall/timeout 0
+usb bridge: request 80 06 0100 0000 64
+usb bridge: to guest: setup 80 06
+usb bridge: classic: 4 SETUPs waiting for the guest; dropping the oldest
+usb bridge:   guest: stall/timeout 0
+usb bridge: bridge: bus reset
+usb bridge: bus reset ignored: the guest's disk is mounted
+usb bridge: to guest: setup 00 05 (own SET_ADDRESS)
+usb bridge: classic: 4 SETUPs waiting for the guest; dropping the oldest
+usb bridge: bridge: bus reset
+usb bridge: bus reset ignored: the guest's disk is mounted
+usb bridge: to guest: setup 00 05 (own SET_ADDRESS)

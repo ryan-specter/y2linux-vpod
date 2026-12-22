@@ -87,6 +87,14 @@ iPod Video install format. **PodBox and RockPod as held here target the PP5022
 nothing about Classic hardware. A Classic-targeted fork would ship a
 `rockbox.bin` for `ipod6g`, as the stock 6G build does.
 
+RockPod itself does target the Classic: its source builds `ipod6g` by
+default. A build made from it on 2026-12-22 booted on the Classic machine and
+passed USB storage and HID through the bridge on the USB rig
+(`docs/evidence/2026-12-22-rockpod-classic-usb/`). It presents two USB
+configurations (storage + HID, and USB Audio), and its INQUIRY carries the
+drive's own identity (`APPLE HD`) rather than `Apple`. No Classic PodBox build
+has been found.
+
 ## The Mikey chip, and why it is a firmware fact
 
 The headset remote / accessory IC sits on I2C bus 0 at 7-bit address `0x72`,

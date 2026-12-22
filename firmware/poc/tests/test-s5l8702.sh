@@ -5,7 +5,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 runner=$(cd "$here/../../runner" && pwd)
 out=$(mktemp)
 trap 'rm -f "$out"' EXIT
-cc -std=gnu99 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+# The model maps guest RAM at fixed low addresses; on 32-bit ARM those
+# overlap AddressSanitizer's shadow region and the run dies inside ASan, so
+# keep only the undefined-behaviour checks there.
+case $(uname -m) in
+    arm*) san=-fsanitize=undefined ;;
+    *) san=-fsanitize=address,undefined ;;
+esac
+cc -std=gnu99 -O2 -Wall -Wextra -Werror $san \
     -DS5L8702_TEST_AAC -I"$runner" "$here/test-s5l8702.c" "$runner/s5l8702.c" "$runner/privtrap.c" \
-    "$runner/dev_dwc2.c" "$runner/usb_classic.c" "$runner/uartc.c" "$runner/dock.c" "$runner/cable.c" -lm -o "$out"
+    "$runner/dev_dwc2.c" "$runner/usb_classic.c" "$runner/uartc.c" "$runner/dock.c" "$runner/cable.c" \
+    "$runner/acc.c" -lm -o "$out"
 "$out"

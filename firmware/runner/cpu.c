@@ -626,6 +626,21 @@ static void env_semihost(void *ctx, struct arm_cpu *c) {
         if (ch != '\n' && n < sizeof line - 1) { line[n++] = (char)ch; continue; }
         line[n] = 0;
         fprintf(stderr, "guest: %s\n", line);
+        if (getenv("VPOD_GUEST_FAULT_DUMP") &&
+            (strstr(line, "Arithmetic exception") || strstr(line, "Divide By Zero") ||
+             strstr(line, "PANIC"))) {
+            fprintf(stderr, "guest fault: pc=%08x cpsr=%08x lr=%08x sp=%08x"
+                    " r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x"
+                    " r8=%08x r9=%08x r10=%08x r11=%08x r12=%08x\n",
+                    c->r[15], c->cpsr, c->r[14], c->r[13], c->r[0], c->r[1],
+                    c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7],
+                    c->r[8], c->r[9], c->r[10], c->r[11], c->r[12]);
+            for (uint32_t off = 0; off < 512u; off += 4u) {
+                uint32_t w;
+                if (mach_mem_read(c->r[13] + off, 4, &w) == 0)
+                    fprintf(stderr, "guest fault stack %08x: %08x\n", c->r[13] + off, w);
+            }
+        }
         n = 0;
     }
     c->r[0] = result;
@@ -840,7 +855,6 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
                     (unsigned long long)(g_pv_ticks ? g_pv_ns[PV_TOTAL] / g_pv_ticks / 1000u : 0),
                     (unsigned long long)(g_ns_handler / 1000000u), (unsigned long long)STATUS_PERIOD_US / 1000u);
             memset(g_pv_ns, 0, sizeof g_pv_ns);
-            g_pv_ticks = g_pv_faults = 0;
         }
         if (tick_prof_on()) {
             fprintf(stderr, "chk: %llu | clock %llu us timers %llu cop %llu irq %llu | per check %llu ns | clock source %s, %llu reads\n",
@@ -860,6 +874,7 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
                     (unsigned long long)(g_pv_fns[PV_EXIT] / 1000u),
                     (unsigned long long)(g_pv_faults ? g_pv_fns[PV_TOTAL] / g_pv_faults / 1000u : 0));
             memset(g_pv_fns, 0, sizeof g_pv_fns);
+            g_pv_ticks = g_pv_faults = 0;
         }
         g_ns_handler = g_ns_sleep = g_n_handler = g_ns_catchup = g_ns_cop = 0;
         if (g_cop_live) {                               /* debug: where the COP is */
@@ -999,14 +1014,30 @@ static int sleep_until_irq(const struct arm_cpu *c) {
         if (wait < SLEEP_MIN_US) wait = SLEEP_MIN_US;     /* guest time jumped: check the timers again */
         struct timespec ts = { 0, (long)wait * 1000 };
         uint64_t t0 = host_now_ns();
-        /* Wait on the USB bridge's eventfd so a command from the computer
-         * reaches the guest at once instead of after this timeout. */
+        /* Wait on stdin (the front end's key stream) and the USB bridge's
+         * eventfd so a key or computer command reaches the guest at once
+         * instead of after this sleep timeout. */
+        struct pollfd pfd[2];
+        int nfds = 0, stdin_i = -1, usb_i = -1;
+        pfd[nfds].fd = 0;
+        pfd[nfds].events = POLLIN;
+        pfd[nfds].revents = 0;
+        stdin_i = nfds++;
         int wfd = usb_bridge_wake_fd();
-        if (wfd >= 0) {
-            struct pollfd pfd = { .fd = wfd, .events = POLLIN };
-            if (ppoll(&pfd, 1, &ts, NULL) > 0) { uint64_t v; ssize_t r = read(wfd, &v, sizeof v); (void)r; }
-        } else {
-            nanosleep(&ts, NULL);
+        if (wfd >= 0 && wfd != 0) {
+            pfd[nfds].fd = wfd;
+            pfd[nfds].events = POLLIN;
+            pfd[nfds].revents = 0;
+            usb_i = nfds++;
+        }
+        if (ppoll(pfd, (nfds_t)nfds, &ts, NULL) > 0) {
+            if (usb_i >= 0 && (pfd[usb_i].revents & POLLIN)) {
+                uint64_t v;
+                ssize_t r = read(wfd, &v, sizeof v);
+                (void)r;
+            }
+            if (stdin_i >= 0 && (pfd[stdin_i].revents & (POLLIN | POLLHUP)))
+                mach_housekeeping(c, &g_vcpu);
         }
         uint64_t t1 = host_now_ns(), slept = t1 - t0;
         guest_time_advance(slept);              /* the wait is guest time */
@@ -1435,6 +1466,35 @@ static int fast_guest_fix(struct arm_cpu *c) {
     uint32_t pc = c->r[15], insn = 0, next = 0;
     if (c->cpsr & ARM_CPSR_T) return 0;
     if (!mach_fetch(pc, &insn)) return 0;
+    if (!mach_fetch(pc + 4u, &next)) return 0;
+
+    /* RepriseOS Classic syscall entry: the hot trap pair at 0x0802dca8 is
+     * mrs r2, CPSR; msr CPSR_c, #0x93, and 0x0802dcd0 is msr CPSR_c, #0x13
+     * followed by bl 0x0802cf08. It runs about 5,000 times per second during
+     * a menu scroll, and each trap costs a signal and a JIT stretch. Replace
+     * the pair and the interrupt-enable trap with native stubs in the PV page,
+     * then emulate this first pair in place. Only the exact words of that
+     * build are patched, and only while the guest runs in SVC mode. */
+    if (pc == 0x0802dca8u && pv_active() && insn == 0xe7f200f2u && next == 0xe7f819f3u &&
+        (native_vcpu()->mode & VCPU_MODE_MASK) == VCPU_SVC) {
+        uint32_t w28 = 0, w2c = 0;
+        if (mach_fetch(pc + 0x28u, &w28) && mach_fetch(pc + 0x2cu, &w2c) &&
+            w28 == 0xe7f811f3u && w2c == 0xebfffc8bu) {
+            mach_mem_write(pc, 4, 0xe51ff004u);
+            mach_mem_write(pc + 4u, 4, PV_SYS_ENTER);
+            mach_mem_write(pc + 0x28u, 4, 0xe51ff004u);
+            mach_mem_write(pc + 0x2cu, 4, PV_SYS_ENABLE);
+            __builtin___clear_cache((char *)(uintptr_t)pc, (char *)(uintptr_t)(pc + 8u));
+            __builtin___clear_cache((char *)(uintptr_t)(pc + 0x28u), (char *)(uintptr_t)(pc + 0x30u));
+            c->r[2] = vcpu_cpsr(native_vcpu(), c);
+            c->r[15] = pc + 4u;
+            if (vcpu_emu_priv(native_vcpu(), c, 0xe321f093u, &g_bus) != ARM_EMU_OK) {
+                c->r[15] = pc;
+                return 0;
+            }
+            return 1;
+        }
+    }
 
     /* Harmless CP15 c7 MCR (DCache clean/invalidate, drain write buffer).
      * Not WFI (crm 0, op2 4) and not ICache invalidation (crm 5 or 7), which
@@ -1753,8 +1813,13 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
         g_n_interp += run.n;
         if (rc == INTERP_STOP && pv_emulate(&g_vcpu, &c, &g_bus)) continue;
         if (rc == INTERP_STOP) {
-            fprintf(stderr, "cpu: cannot interpret %08x at pc %08x (%s)\n",
-                    (unsigned)0, c.r[15], (c.cpsr & ARM_CPSR_T) ? "Thumb" : "no model");
+            /* Name the word that stopped the run: printing a constant here
+             * once read as "the code is zero" and sent a search the wrong way. */
+            uint32_t word = 0;
+            char text[12] = "unreadable";
+            if (mach_fetch(c.r[15], &word)) snprintf(text, sizeof text, "%08x", word);
+            fprintf(stderr, "cpu: cannot interpret %s at pc %08x (%s)\n",
+                    text, c.r[15], (c.cpsr & ARM_CPSR_T) ? "Thumb" : "no model");
             failed = 1;
             break;
         }

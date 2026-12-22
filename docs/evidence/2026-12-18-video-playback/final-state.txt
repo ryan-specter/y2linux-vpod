@@ -1,0 +1,66 @@
+Final state on Y2 (2026-12-18 05:57Z):
+
+Repository:
+- Single HEAD handover commit; `git status` clean. It contains the
+  2026-12-17/18 runtime, library, front-end, test, tool, doc changes,
+  docs/evidence/2026-12-18-video-playback/ and journal/2026-12-18.md.
+- Binaries deployed from committed source (rebuilt with tools/build-poc.sh;
+  runner embeds __DATE__/__TIME__, so its md5 changes on every build, the
+  others rebuild byte-identically):
+  - /data/podium/guest/runner-y2  md5 685eed835f6accc1a30513751ad0ed21 (1,264,732 B)
+  - /usr/bin/podium-library       md5 3c6038ec8ee36bb7679cdf69aa34a8c4 (has the native-DB guard)
+  - /usr/bin/podium-emulator      md5 4061dbb1e30e11e8f3ad52ff4354d9d6
+  - /usr/bin/iridium-library      md5 e171d445b677b71cc62a4295114565a1
+  - /usr/bin/iridium-games        md5 9f0633a295ffae063d39d036490f8bab
+  - /usr/bin/iridium-repair       md5 296864f868d81b81b37ff9ff5da737ab
+  - /usr/bin/podium-usbd          md5 4975187a76bc0e1979c929498b0eedca
+  - /data/podium/bin/podium-video md5 9763fcbdc26824c328053678b99d23db
+  The previous stale podium-library (d7294c2a...), podium-emulator
+  (6605f170...) and runner (30b9eef8...) are backed up in
+  /data/podium/backups/2026-12-18-truthful-binaries/.
+
+Final-restart live verification (after the last guest stop/start):
+- Guest booted with the committed-source binaries to Connected
+  (panel-final-restart-connected.png) and macOS mounted /Volumes/IPOD
+  (/dev/disk4).
+- /Volumes/IPOD ejected; guest showed the main menu. Navigated Videos >
+  Movies: list showed only file_example_MP4_1280_10M / 30 Seconds
+  (panel-final-restart-videos-menu.png, panel-final-restart-movies-list.png).
+  Videos > TV Shows showed "No TV Shows"
+  (panel-final-restart-tv-shows-empty.png).
+- To leave the volume mounted without another restart, /run/podium/usb-cable-sim
+  was set to 0 for 2 s and then removed; the runner re-enumerated USB on the
+  same boot (same pids). macOS remounted /Volumes/IPOD and the panel returned
+  to Connected (panel-final-restart-replug-connected.png). The sim file is
+  left absent; leaving 0 in place would keep the guest USB down and unmount
+  /Volumes/IPOD.
+
+Volume (/Volumes/IPOD, mounted on the Mac at /dev/disk4):
+- iTunesDB: 45,365 bytes, mhbd 0x75, sha256
+  c0c477db372fddb4413b768b39c9b48126ceb309899e4a10977dfbafc5432afa,
+  9 tracks (4 existing + 4 Apple-synced + DDBN.mp4), hash58
+  48f41a2f7c4a57abca576688723b02a6565f0258; no stale sync-test/sync-movie
+  record.
+- No test clips, temp files, AppleDouble forks or .DS_Store files: all 1,335
+  pre-existing ._* files and .DS_Store files were removed; no sync-movie,
+  sync-test, ytest or test file remains.
+- Pre-existing macOS metadata directories (.Spotlight-V100, .fseventsd,
+  .Trashes) and pre-existing backup files (Reprise/Extensions.* backups,
+  FSCK*.REC, .vpod-before-johnj-20261212) were not created in this test and
+  were left untouched.
+- /mnt/ipod is a read-only loop mount of /dev/mmcblk1p2 at offset 16777216,
+  refreshed after the last volume change; its iTunesDB sha256 is
+  c0c477db... and it has 0 ._* files.
+
+Processes running (same pids across the final boot and USB replug):
+- 7105 /usr/bin/podium-emulator /dev/fb0
+- 7429 runner-y2 /data/podium/guest/classic/reprise.bin /data/podium/classic-view/real/classic-view.img
+- 7428 aplay -q -t raw -f S16_LE -r 44100 -c 2 -B 120000 -D default
+- No podium-video helper.
+
+State flags:
+- /data/podium/LOCK removed.
+- /data/podium/keep-awake and /data/podium/flags/manual/keep_awake_usb absent.
+- /data/podium/run/audio.tee absent; /tmp/vpod-video absent on Y2; no
+  /tmp/vpod* temp trees on the Mac.
+- /run/podium/usb-cable-sim and /run/podium-usb.disk absent.

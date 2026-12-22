@@ -25,13 +25,35 @@ set -u
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 GAMES=${IRIDIUM_GAMES:-/usr/share/iridium/games}
 REPO_RAW=${IRIDIUM_GAMES_REPO:-https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main}
+# The public repo keeps the game zips in Git LFS. raw.githubusercontent.com
+# returns the 133-byte LFS pointer for them; media.githubusercontent.com serves
+# the file itself. Catalog files are ordinary blobs and stay on raw.
+if [ -n "${IRIDIUM_GAMES_MEDIA:-}" ]; then
+    REPO_MEDIA=$IRIDIUM_GAMES_MEDIA
+else
+    case "$REPO_RAW" in
+        https://raw.githubusercontent.com/*)
+            REPO_MEDIA="https://media.githubusercontent.com/media/${REPO_RAW#https://raw.githubusercontent.com/}"
+            ;;
+        *) REPO_MEDIA=$REPO_RAW ;;
+    esac
+fi
+# The community copy of the same repository, tried when ours does not answer.
+# A repository given by the environment (a test, a local mirror) has none.
+MIRROR_RAW=
+MIRROR_MEDIA=
+if [ -z "${IRIDIUM_GAMES_REPO:-}${IRIDIUM_GAMES_MEDIA:-}" ]; then
+    MIRROR_RAW=https://raw.githubusercontent.com/y1-community/y2linux-vpod/main
+    MIRROR_MEDIA=https://media.githubusercontent.com/media/y1-community/y2linux-vpod/main
+fi
+FETCH=${IRIDIUM_FETCH:-/usr/bin/iridium-fetch}
 CAT_CLICK="$GAMES/catalog-clickwheel.tsv"
 CAT_REPRISE="$GAMES/catalog-reprise.tsv"
 MNT=
 TMP=
 DATA=
 
-PROGRESS=${IRIDIUM_GAMES_PROGRESS:-0}
+PROGRESS=${IRIDIUM_GAMES_PROGRESS:-1}
 say() { printf '%s\n' "$*"; }
 fail() { say "error: $*" >&2; exit 1; }
 progress() {
@@ -59,7 +81,7 @@ need_volume() {
         fail "stop the Classic guest first"
     fi
     MNT=$(mktemp -d /tmp/iridium-games.XXXXXX) || fail "no temp folder"
-    "$VPOD" mount "$MNT" rw >/dev/null 2>&1 || fail "the vPod volume is busy"
+    why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || fail "${why:-Your vPod is busy. Try again.}"
     # Invalidate any guest snapshot older than this volume change.
     : > "${IRIDIUM_VPOD_SYNC_STAMP:-/data/podium/vpod-sync.stamp}" 2>/dev/null || :
     TMP=$(mktemp -d /run/iridium-games.XXXXXX 2>/dev/null || mktemp -d /tmp/iridium-games.XXXXXX) ||
@@ -126,48 +148,79 @@ install_one() {
         reprise)    dir=reprise ;;
         *) fail "bad game kind: $rkind" ;;
     esac
-    url="$REPO_RAW/games/$dir/$(urlencode "$rfile")"
+    file=$(urlencode "$rfile")
+    url_media="$REPO_MEDIA/games/$dir/$file"
+    url_raw="$REPO_RAW/games/$dir/$file"
     zip="$TMP/$rfile"
-    say "downloading $rname $rver ($rsize bytes)..."
-    progress 2 "Downloading $rname"
-    rm -f "$zip"
-    curl -fsSL --retry 2 --connect-timeout 15 -o "$zip" "$url" >/dev/null 2>&1 &
-    cpid=$!
-    total=$rsize
-    case "$total" in ''|*[!0-9]*) total=0 ;; esac
-    last_pct=-1
-    while kill -0 "$cpid" 2>/dev/null; do
-        sleep 0.25 2>/dev/null || sleep 1
-        if [ "$total" -gt 0 ]; then
-            sz=0
-            [ -f "$zip" ] && sz=$(wc -c < "$zip" 2>/dev/null | tr -dc '0-9')
-            sz=${sz:-0}
-            pct=$((sz * 60 / total + 4))
-            [ "$pct" -gt 64 ] && pct=64
-            if [ "$pct" -ne "$last_pct" ]; then
-                last_pct=$pct
-                progress "$pct" "Downloading $rname"
-            fi
-        fi
-    done
-    wait "$cpid"
-    rc=$?
-    [ "$rc" -eq 0 ] || fail "download failed: $rname"
+    # The LFS media host serves the file itself; the plain address is for a
+    # game kept outside LFS or a local mirror. The community copy is last.
+    set -- "$url_media" "$url_raw"
+    [ -z "$MIRROR_MEDIA" ] || set -- "$@" "$MIRROR_MEDIA/games/$dir/$file" "$MIRROR_RAW/games/$dir/$file"
+    "$FETCH" "$zip" "$rsize" "$rname" "$@" ||
+        fail "$rname didn't download. Check your Wi-Fi and try again."
+    if head -c 64 "$zip" 2>/dev/null | grep -q '^version https://git-lfs.github.com/spec/v1'; then
+        fail "download failed: $rname (Git LFS pointer, not the game file)"
+    fi
     progress 66 "Checking $rname"
     got=$(sha256sum "$zip" | awk '{print $1}')
     [ "$got" = "$rsha" ] || fail "checksum mismatch for $rname (got $got)"
     progress 70 "Installing $rname"
     if [ "$rkind" = clickwheel ]; then
         guid=${rid%%-copy*}
+        case "$guid" in ''|*/*|*\\*) fail "bad game id: $rid" ;; esac
         stage="$TMP/stage"
         rm -rf "$stage"
         mkdir -p "$stage" || fail "no staging folder"
         unzip -oq "$zip" -d "$stage" || fail "cannot unpack $rname"
-        target="$MNT/iPod_Control/Games_RO/$guid"
-        mkdir -p "$target" || fail "cannot create $target"
-        cp -a "$stage"/. "$target/" || fail "cannot install $rname"
-        rm -f "$target/.DS_Store"
-        say "ok: installed $rname into Games_RO/$guid"
+        mf="$stage/Manifest.plist"
+        [ -f "$mf" ] || fail "$rname has no Manifest.plist"
+        # The catalog zips carry plain click-wheel payloads. RepriseOS launches
+        # unsigned games under Reprise/Games, so clear the encrypted markers.
+        awk '
+            {
+                if (want == "DRM") {
+                    if ($0 ~ /<true\/>/) { sub(/<true\/>/, "<false/>"); want = "" }
+                    else if ($0 ~ /<false\/>/) want = ""
+                } else if (want == "Verify") {
+                    if ($0 ~ /<true\/>/) { sub(/<true\/>/, "<false/>"); want = "" }
+                    else if ($0 ~ /<false\/>/) want = ""
+                }
+                if ($0 ~ /<key>DRM<\/key>/ && $0 !~ /<true\/>/ && $0 !~ /<false\/>/) want = "DRM"
+                if ($0 ~ /<key>Verify<\/key>/ && $0 !~ /<true\/>/ && $0 !~ /<false\/>/) want = "Verify"
+                if ($0 ~ /<key>DRM<\/key>/ && $0 ~ /<true\/>/) sub(/<true\/>/, "<false/>")
+                if ($0 ~ /<key>Verify<\/key>/ && $0 ~ /<true\/>/) sub(/<true\/>/, "<false/>")
+                print
+            }
+        ' "$mf" > "$mf.new" && mv "$mf.new" "$mf" || fail "cannot update Manifest.plist"
+        # The Classic is platform 3. Platform-1-only zips carry the old
+        # click-wheel executable whose interface IDs the Classic OS does not
+        # resolve, so refuse them instead of adding a platform entry that
+        # cannot launch.
+        has_platform() {
+            awk -v id="$1" '
+                /<key>PlatformID<\/key>/ {
+                    line = $0
+                    if (line ~ /<integer>/) {
+                        sub(/.*<integer>/, "", line); sub(/<\/integer>.*/, "", line)
+                        if (line == id) found = 1
+                    } else if (getline > 0) {
+                        line = $0
+                        sub(/.*<integer>/, "", line); sub(/<\/integer>.*/, "", line)
+                        if (line == id) found = 1
+                    }
+                }
+                END { exit !found }
+            ' "$mf"
+        }
+        has_platform 3 || fail "$rname has no iPod classic (platform 3) executable"
+        find "$stage" -type f -name '*.sinf' 2>/dev/null | while IFS= read -r s; do rm -f "$s"; done
+        find "$stage" -type f -name '._*' 2>/dev/null | while IFS= read -r s; do rm -f "$s"; done
+        rm -f "$stage/Manifest.plist.p7b" "$stage/.DS_Store"
+        target="$MNT/Reprise/Games/$guid"
+        mkdir -p "$MNT/Reprise/Games" || fail "cannot create Reprise/Games"
+        rm -rf "$target" || fail "cannot replace $target"
+        mv "$stage" "$target" || fail "cannot install $rname"
+        say "ok: installed $rname into Reprise/Games/$guid"
     else
         unzip -oq "$zip" -d "$MNT" || fail "cannot unpack $rname"
         say "ok: installed $rname into Reprise/Games"
@@ -229,11 +282,14 @@ status() {
 }
 
 update_catalog() {
+    # A player that never got the shipped catalogs has no folder for them.
+    mkdir -p "$GAMES" || fail "cannot create $GAMES"
     for pair in "clickwheel-games/catalog.tsv:$CAT_CLICK" "reprise/catalog.tsv:$CAT_REPRISE"; do
         src=${pair%%:*}
         dst=${pair#*:}
         tmp="$TMP/$(basename "$dst")"
-        if curl -fsSL --connect-timeout 15 -o "$tmp" "$REPO_RAW/games/$src"; then
+        if curl -fsSL --connect-timeout 15 -o "$tmp" "$REPO_RAW/games/$src" ||
+           { [ -n "$MIRROR_RAW" ] && curl -fsSL --connect-timeout 15 -o "$tmp" "$MIRROR_RAW/games/$src"; }; then
             cp "$tmp" "$dst" || fail "cannot write $dst"
             say "ok: updated $(basename "$dst")"
         else

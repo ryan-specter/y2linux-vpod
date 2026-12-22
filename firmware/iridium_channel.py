@@ -22,6 +22,8 @@ Iridium's system image with the stock one. So an Iridium image
 The private key never enters an image or the repository; see
 make-flash-package.py --update-key.
 """
+from __future__ import annotations
+
 import gzip
 import importlib.util
 import json
@@ -203,10 +205,13 @@ def _pack_boot_from_template(template: bytes, kernel: bytes, ramdisk: bytes, rec
     return bytes(hdr) + pad(kw) + pad(rw) + tail
 
 
-def patch_boot(path: Path, seq: int, limit: int) -> None:
+def patch_boot(path: Path, seq: int, limit: int, splash: bytes | None = None) -> None:
     """Put Iridium's trust list and sequence into the initramfs of a BOOTIMG
     or RECOVERY image, rebuilt with Y2Linux's image writer or the built-in
-    template packer. limit: the partition's size."""
+    template packer. limit: the partition's size. splash: the boot screen
+    program to put in place of the platform's (a package with one iPod shows
+    the iPod's own start-up screen from the first frame); None keeps the
+    platform's program with Iridium's wordmark."""
     image = path.read_bytes()
     if (UPDATE_TOOLS / "build/bootimage.py").is_file():
         y2_pack = _tool("y2_bootimage", "build/bootimage.py").pack
@@ -236,11 +241,11 @@ def patch_boot(path: Path, seq: int, limit: int) -> None:
         COMPAT: json.dumps(compat, separators=(",", ":")).encode(),
     }
     if "sbin/reborn-splash" in names:
-        sys.path.insert(0, str(HERE / "poc"))
-        import patch_reborn_splash
-        replacements["sbin/reborn-splash"] = patch_reborn_splash.patch_bytes(
-            names["sbin/reborn-splash"]
-        )
+        if splash is None:
+            sys.path.insert(0, str(HERE / "poc"))
+            import patch_reborn_splash
+            splash = patch_reborn_splash.patch_bytes(names["sbin/reborn-splash"])
+        replacements["sbin/reborn-splash"] = splash
     new = _cpio_replace(cpio, replacements)
     out = pack(kernel, gzip.compress(new, 9, mtime=0), recovery)
     if len(out) > limit:

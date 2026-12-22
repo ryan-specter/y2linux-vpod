@@ -371,6 +371,16 @@ Implication: "RockPod/PodBox on Classic" is not a configuration that exists
 today. Either the fork publishes an `ipod6g` build, or the request is really
 "Rockbox 6G with that look", which is a theme/settings package, not a fork.
 
+**Correction, 2026-12-22 (source read, not yet run):** RockPod targets the
+Classic first. Its source (`github.com/nuxcodes/rockpod`, shallow clone at
+`/Users/ryan/Documents/GitHub/rockpod`, commit `951d17c0`, 2026-08-28)
+builds `ipod6g` by default (`build-hw.sh`: "iPod Classic 6G/7G (default)")
+and its README lists a `rockbox-ipod6g.zip` release; its S5L8702 changes
+touch `storage_ata-6g.c`, `power-6g.c` and `powermgmt-6g.c`, and it gates
+USB charging itself, so it is a second Classic Rockbox for the USB rows,
+not a theme. Only the copies held here are Video builds. No PodBox source
+or Classic build was found (web search, 2026-12-22).
+
 ---
 
 ## 11. HAL mapping table

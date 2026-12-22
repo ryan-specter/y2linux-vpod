@@ -20,8 +20,13 @@
  *   iridium-panel watch [TEXT]    Interactive panel daemon for remote VNC mode
  *   iridium-panel blank           Blank /dev/fb0
  *   iridium-panel unblank         Unblank /dev/fb0
- *   iridium-panel msg TEXT...     Render one dark notice screen cleanly
+ *   iridium-panel msg TEXT...     Render one themed notice screen cleanly
  *   iridium-panel --preview PATH  Render a 480x360 XRGB8888 frame to PATH (host test)
+ *
+ * The screen is drawn at 320x240 in the shared OSOS/RepriseOS style
+ * (iridium-theme.h, iridium-osos.h, podium-ui-font.h) and presented through
+ * iridium-scaler.h, the same scaler, sharpening, contrast and upscale toggle
+ * the guest and every other Iridium screen use.
  *
  * Renders directly in-process to /dev/fb0 (no fork() workers, zero zombies)
  * and unblanks /dev/fb0 on every exit path. Does not manage Xorg or Xvfb.
@@ -48,7 +53,11 @@
 
 #include "iridium-click.h"
 #include "iridium-volume.h"
+#include "iridium-theme.h"
+#include "iridium-osos.h"
+#include "iridium-scaler.h"
 #include "podium-ui-font.h"
+#include "podium-button-glyphs.h"
 
 #define PANEL_PATH        "/dev/fb0"
 #define BLANK_PATH        "/sys/class/graphics/fb0/blank"
@@ -61,15 +70,15 @@
 #define VNC_OFF_FILE      IRIDIUM_STATE "/vnc-off"
 #define AUDIO_ROUTE_FILE  "/data/podium/audio-route"
 
-#define PANEL_W           480
-#define PANEL_H           360
-#define UI_TITLE_H        40
-#define UI_ROW_H          42
-#define UI_PAD            18
-#define INFO_Y            UI_TITLE_H
-#define INFO_H            64
-#define ROWS_Y            114
-#define FOOT_H            28
+/* 320x240 Iridium UI geometry: the same 240p grid as the selector, Quick
+ * Menu, YouTube Music and every other Iridium screen. */
+#define TITLE_H           20
+#define ROW_H             28
+#define MARGIN            12
+#define INFO_Y            TITLE_H
+#define INFO_H            42
+#define ROWS_Y            (INFO_Y + INFO_H)
+#define FOOT_H            24
 #define MAX_INPUTS        16
 
 /* Auto-sleep timeout after launch or last key press (ms). */
@@ -77,25 +86,22 @@
 /* Transient volume banner lifetime while awake (ms). */
 #define VOL_HUD_MS        1500
 
-/* Sleep-friendly dark palette adhering to DESIGN.md metrics and selection bar. */
-#define C_GROUND          0x0E1117u
-#define C_HDR_BG          0x161B24u
-#define C_HDR_RULE        0x2A313Du
-#define C_STRIP_BG        0x131820u
-#define C_RULE            0x232A36u
-#define C_ROW_DIV         0x1C222Eu
-#define C_SEL_TOP         0x4C95FFu
-#define C_SEL_BOT         0x1764DCu
-#define C_ON_SEL          0xFFFFFFu
-#define C_ON_SEL_VAL      0xE6F0FFu
-#define C_INK             0xE6EDF3u
-#define C_SOFT            0x9AA4B2u
-#define C_GREEN           0x3FB950u
+/* Colours from the shared Light or Dark palette (iridium-theme.h). */
+#define C_BACK            (iridium_theme_current()->ground)
+#define C_TEXT            (iridium_theme_current()->ink)
+#define C_DIM             (iridium_theme_current()->ink_soft)
+#define C_SEL_TOP         (iridium_theme_current()->sel_top)
+#define C_SEL_BOT         (iridium_theme_current()->sel_bottom)
+#define C_ONSEL           (iridium_theme_current()->on_sel)
+#define C_ROW_DIV         (iridium_theme_current()->row_div)
+#define C_FOOT            (iridium_theme_current()->foot)
+#define C_ACCENT          (iridium_theme_current()->accent)
+#define C_BAR_INK         (iridium_theme_is_dark() ? 0xE8E8E8u : 0x000000u)
 
 struct panel {
     int fd;
     uint32_t *px;
-    uint32_t back[PANEL_W * PANEL_H];
+    uint32_t back[IR_UI_W * IR_UI_H];
     size_t bytes;
     int w, h, stride;
 };
@@ -180,15 +186,25 @@ static void panel_close(struct panel *p)
     }
 }
 
-/* Push backbuffer into /dev/fb0 and trigger panel refresh via FBIOPUT_VSCREENINFO. */
+static struct surface panel_scale_surface;
+static uint32_t panel_scale_out[480 * 360];
+
+/* Present the 320x240 Iridium picture through the guest's own scaler,
+ * sharpening, contrast and upscale toggle (iridium-scaler.h). */
 static void panel_present(struct panel *p)
 {
-    if (!p->px || p->fd < 0) return;
-    int cw = p->w < PANEL_W ? p->w : PANEL_W;
-    int ch = p->h < PANEL_H ? p->h : PANEL_H;
+    struct ir_scale_out o = { panel_scale_out, 480, 360, 480 * 4 };
+    ir_present_240p(&o, p->back, &panel_scale_surface,
+                    ir_upscale_setting(), ir_enhance_setting());
+    if (!p->px)
+        return;
+    int cw = p->w < 480 ? p->w : 480;
+    int ch = p->h < 360 ? p->h : 360;
     for (int y = 0; y < ch; y++)
         memcpy(p->px + (size_t)y * (size_t)p->stride,
-               p->back + (size_t)y * PANEL_W, (size_t)cw * 4u);
+               panel_scale_out + (size_t)y * 480, (size_t)cw * 4u);
+    if (p->fd < 0)
+        return;
     struct fb_var_screeninfo var;
     if (ioctl(p->fd, FBIOGET_VSCREENINFO, &var) == 0) {
         var.activate = FB_ACTIVATE_NOW;
@@ -212,10 +228,10 @@ static void ui_fill(struct panel *p, int x, int y, int w, int h, uint32_t rgb)
 {
     int x0 = x < 0 ? 0 : x;
     int y0 = y < 0 ? 0 : y;
-    int x1 = x + w > PANEL_W ? PANEL_W : x + w;
-    int y1 = y + h > PANEL_H ? PANEL_H : y + h;
+    int x1 = x + w > IR_UI_W ? IR_UI_W : x + w;
+    int y1 = y + h > IR_UI_H ? IR_UI_H : y + h;
     for (int r = y0; r < y1; r++) {
-        uint32_t *row = p->back + (size_t)r * PANEL_W;
+        uint32_t *row = p->back + (size_t)r * IR_UI_W;
         for (int c = x0; c < x1; c++)
             row[c] = rgb;
     }
@@ -229,18 +245,10 @@ static void ui_vgrad(struct panel *p, int x, int y, int w, int h, uint32_t top, 
 
 static void ui_blend(struct panel *p, int x, int y, uint32_t rgb, unsigned alpha)
 {
-    if (x < 0 || y < 0 || x >= PANEL_W || y >= PANEL_H || !alpha)
+    if (x < 0 || y < 0 || x >= IR_UI_W || y >= IR_UI_H || !alpha)
         return;
-    uint32_t *px = &p->back[(size_t)y * PANEL_W + x];
+    uint32_t *px = &p->back[(size_t)y * IR_UI_W + x];
     *px = ui_mix(*px, rgb, alpha);
-}
-
-static void ui_circle(struct panel *p, int cx, int cy, int r, uint32_t rgb)
-{
-    for (int dy = -r; dy <= r; dy++)
-        for (int dx = -r; dx <= r; dx++)
-            if (dx * dx + dy * dy <= r * r)
-                ui_blend(p, cx + dx, cy + dy, rgb, 255);
 }
 
 static int ui_text_width(const struct ui_font *f, const char *s)
@@ -255,8 +263,16 @@ static int ui_text_width(const struct ui_font *f, const char *s)
 static int ui_text(struct panel *p, const struct ui_font *f, int x, int y,
                    const char *s, uint32_t rgb, int max_w)
 {
+    if (max_w <= 0)
+        return x;
     int end = x + max_w;
-    int cut = ui_text_width(f, s) > max_w ? end - ui_text_width(f, "...") : end;
+    int cut = end;
+    if (ui_text_width(f, s) > max_w) {
+        int ell = ui_text_width(f, "...");
+        if (max_w <= ell)
+            return x;               /* no room for text or an ellipsis */
+        cut = end - ell;
+    }
     for (const unsigned char *c = (const unsigned char *)s; *c; c++) {
         if (*c < 32 || *c > 126) continue;
         const struct ui_glyph *g = &f->glyphs[*c - 32];
@@ -274,11 +290,37 @@ static int ui_text(struct panel *p, const struct ui_font *f, int x, int y,
     return x;
 }
 
-static void ui_chevron(struct panel *p, int x, int cy, uint32_t rgb)
+/* Hardware button glyph hints (shared with the selector's footer strip). */
+struct ui_hint { int glyph; const char *label; };
+
+static int ui_hint_width(const struct ui_hint *h, int n, int gap)
 {
-    for (int i = 0; i <= 6; i++) {
-        ui_fill(p, x + i, cy - 6 + i, 2, 2, rgb);
-        ui_fill(p, x + i, cy + 6 - i, 2, 2, rgb);
+    int w = 0;
+    for (int i = 0; i < n; i++)
+        w += UI_BTN[h[i].glyph].w + 5 + ui_text_width(&UI_SMALL, h[i].label);
+    return w + gap * (n > 0 ? n - 1 : 0);
+}
+
+/* Draw one centred line of glyph + label prompts, top at y_top. */
+static void ui_hint_row(struct panel *p, const struct ui_hint *h, int n, int y_top, uint32_t rgb)
+{
+    int gap = 16, total = ui_hint_width(h, n, gap);
+    if (total > IR_UI_W - 2 * MARGIN) {
+        gap = 8;
+        total = ui_hint_width(h, n, gap);
+    }
+    int x = (IR_UI_W - total) / 2;
+    if (x < MARGIN)
+        x = MARGIN;
+    for (int i = 0; i < n; i++) {
+        const struct ui_btn_glyph *g = &UI_BTN[h[i].glyph];
+        for (int r = 0; r < g->h; r++)
+            for (int c = 0; c < g->w; c++)
+                ui_blend(p, x + c, y_top + r, rgb, g->data[r * g->w + c]);
+        x += g->w + 5;
+        int tw = ui_text_width(&UI_SMALL, h[i].label);
+        ui_text(p, &UI_SMALL, x, y_top + 13, h[i].label, rgb, tw + 1);
+        x += tw + gap;
     }
 }
 
@@ -393,103 +435,120 @@ static const struct {
 };
 #define N_PANEL_ROWS 4
 
+/* Fill the picture with the theme ground and draw the OSOS title bar:
+ * StatusBarWhite gradient (or Classic Dark tint), title at left and the
+ * OSOS battery gauge at right, as on every other Iridium screen. */
+static void panel_frame(struct panel *p, const char *title)
+{
+    ui_fill(p, 0, 0, IR_UI_W, IR_UI_H, C_BACK);
+    ir_osos_titlebar(p->back, IR_UI_W, TITLE_H, iridium_theme_is_dark());
+    ui_text(p, &UI_TITLE, MARGIN, 14, title, C_BAR_INK, IR_UI_W - 2 * MARGIN - 60);
+    int pct, mark;
+    ir_osos_battery_state(&pct, &mark);
+    ir_osos_battery(p->back, IR_UI_W, TITLE_H, IR_UI_W - MARGIN,
+                    iridium_theme_is_dark(), pct, mark);
+}
+
+/* One info line: the left label keeps its space and the value is right-aligned
+ * when it fits, or clipped (with an ellipsis) beside the label when it does
+ * not, so a long password or IP never hides the label. */
+static void ui_pair(struct panel *p, int y, const char *left, const char *right, uint32_t rgb)
+{
+    int max = IR_UI_W - 2 * MARGIN;
+    int lw = ui_text_width(&UI_SMALL, left);
+    if (lw > max)
+        lw = max;
+    ui_text(p, &UI_SMALL, MARGIN, y, left, rgb, lw + 2);
+    int rx = MARGIN + lw + 12;
+    int rw = IR_UI_W - MARGIN - rx;
+    if (rw <= 0)
+        return;
+    int tw = ui_text_width(&UI_SMALL, right);
+    if (tw <= rw)
+        ui_text(p, &UI_SMALL, IR_UI_W - MARGIN - tw, y, right, rgb, tw + 2);
+    else
+        ui_text(p, &UI_SMALL, rx, y, right, rgb, rw);
+}
+
 static void render_watch_frame(struct panel *p, const struct vnc_info *vi,
                                int sel, int vol_pct, long long vol_until, long long now)
 {
-    ui_fill(p, 0, 0, PANEL_W, PANEL_H, C_GROUND);
+    panel_frame(p, "Remote VNC");
 
-    /* Header bar (40 px): centered title + right-aligned live client badge. */
-    ui_fill(p, 0, 0, PANEL_W, UI_TITLE_H - 1, C_HDR_BG);
-    ui_fill(p, 0, UI_TITLE_H - 1, PANEL_W, 1, C_HDR_RULE);
-
+    /* Live client state, right-aligned in the title bar before the battery. */
     const char *badge = vi->connected ? "Connected" : "Waiting";
     int bw = ui_text_width(&UI_SMALL, badge);
-    int badge_x = PANEL_W - UI_PAD - bw;
-    int dot_x = badge_x - 10;
+    int badge_x = IR_UI_W - MARGIN - IR_OSOS_BATT_W - 8 - bw;
+    if (badge_x < MARGIN)
+        badge_x = MARGIN;
+    ui_text(p, &UI_SMALL, badge_x, 14, badge, C_BAR_INK, bw + 2);
 
-    const char *title = "Remote VNC";
-    int tw = ui_text_width(&UI_TITLE, title);
-    int tx = (PANEL_W - tw) / 2;
-    /* Preserve clean breathing room before the live status badge. */
-    if (tx + tw > dot_x - 18) tx = UI_PAD;
-    ui_text(p, &UI_TITLE, tx, 27, title, C_INK, dot_x - 14 - tx);
-
-    ui_circle(p, dot_x, 20, 4, vi->connected ? C_GREEN : C_SOFT);
-    ui_text(p, &UI_SMALL, badge_x, 26, badge, vi->connected ? C_INK : C_SOFT, bw + 2);
-
-    /* Info strip (y=40..104): clean two-row summary with left/right scan anchors. */
-    ui_fill(p, 0, INFO_Y, PANEL_W, INFO_H, C_STRIP_BG);
-    ui_fill(p, 0, INFO_Y + INFO_H - 1, PANEL_W, 1, C_RULE);
-
+    /* Info strip: VNC address and password, screen size and AI endpoint. */
     char left1[80], right1[48], left2[48], right2[80];
     snprintf(left1, sizeof left1, "VNC  %s:5900", vi->ip);
     snprintf(right1, sizeof right1, "Pass: %s", vi->pass);
-    int r1w = ui_text_width(&UI_SMALL, right1);
-    ui_text(p, &UI_SMALL, PANEL_W - UI_PAD - r1w, INFO_Y + 25, right1, C_INK, r1w + 2);
-    ui_text(p, &UI_SMALL, UI_PAD, INFO_Y + 25, left1, C_INK, PANEL_W - 2 * UI_PAD - r1w - 12);
+    int y1 = INFO_Y + 16;
+    ui_pair(p, y1, left1, right1, C_TEXT);
 
     snprintf(left2, sizeof left2, "Screen: %s", vi->size);
     if (strcmp(vi->ip, "offline") == 0)
         snprintf(right2, sizeof right2, "AI: port 7420");
     else
         snprintf(right2, sizeof right2, "AI: http://%s:7420", vi->ip);
-    int r2w = ui_text_width(&UI_SMALL, right2);
-    ui_text(p, &UI_SMALL, PANEL_W - UI_PAD - r2w, INFO_Y + 50, right2, C_SOFT, r2w + 2);
-    ui_text(p, &UI_SMALL, UI_PAD, INFO_Y + 50, left2, C_SOFT, PANEL_W - 2 * UI_PAD - r2w - 12);
+    int y2 = INFO_Y + 33;
+    ui_pair(p, y2, left2, right2, C_DIM);
+    ui_fill(p, 0, INFO_Y + INFO_H - 1, IR_UI_W, 1, C_ROW_DIV);
 
-    /* 4 interactive action rows starting at y=114. */
+    /* 4 interactive action rows. */
     for (int i = 0; i < N_PANEL_ROWS; i++) {
-        int y = ROWS_Y + i * UI_ROW_H;
+        int y = ROWS_Y + i * ROW_H;
         int on = (i == sel);
-        if (on) {
-            ui_vgrad(p, 0, y, PANEL_W, UI_ROW_H, C_SEL_TOP, C_SEL_BOT);
-        } else if (i > 0 && i - 1 != sel) {
-            ui_fill(p, UI_PAD, y, PANEL_W - 2 * UI_PAD, 1, C_ROW_DIV);
-        }
-        int right = PANEL_W - UI_PAD;
-        if (PANEL_ROWS[i].chevron) {
-            ui_chevron(p, right - 8, y + UI_ROW_H / 2, on ? C_ON_SEL : C_SOFT);
+        if (on)
+            ui_vgrad(p, 0, y, IR_UI_W, ROW_H, C_SEL_TOP, C_SEL_BOT);
+        int right = IR_UI_W - MARGIN;
+        if (PANEL_ROWS[i].chevron && on) {      /* the selected row only, as on the iPod */
+            ir_osos_chevron(p->back, IR_UI_W, IR_UI_H, right - 9, y + (ROW_H - IR_CHEVRON_H) / 2,
+                            C_ONSEL);
             right -= 20;
         }
         int vw = ui_text_width(&UI_SMALL, PANEL_ROWS[i].value);
-        ui_text(p, &UI_SMALL, right - vw, y + 27, PANEL_ROWS[i].value,
-                on ? C_ON_SEL_VAL : C_SOFT, vw + 2);
-        right -= vw + 14;
-        ui_text(p, &UI_ROW, UI_PAD, y + 29, PANEL_ROWS[i].label,
-                on ? C_ON_SEL : C_INK, right - UI_PAD);
+        ui_text(p, &UI_SMALL, right - vw, y + 18, PANEL_ROWS[i].value,
+                on ? C_ONSEL : C_ACCENT, vw + 2);
+        right -= vw + 10;
+        ui_text(p, &UI_ROW, MARGIN, y + 20, PANEL_ROWS[i].label,
+                on ? C_ONSEL : C_TEXT, right - MARGIN);
     }
 
-    /* Optional transient volume readout in the lower breathing band (y=292..324). */
+    /* Optional transient volume readout above the footer. */
     if (vol_pct >= 0 && now < vol_until) {
         char vbuf[48];
         snprintf(vbuf, sizeof vbuf, "%s volume  %d%%",
                  g_headphones ? "Headphone" : "Speaker", vol_pct);
-        ui_text(p, &UI_SMALL, UI_PAD, 310, vbuf, C_INK, 220);
-        int bx = 250, bw_bar = PANEL_W - UI_PAD - bx;
-        ui_fill(p, bx, 302, bw_bar, 6, C_ROW_DIV);
-        int fw = (bw_bar * vol_pct) / 100;
-        if (fw > 0)
-            ui_vgrad(p, bx, 302, fw, 6, C_SEL_TOP, C_SEL_BOT);
+        ui_text(p, &UI_SMALL, MARGIN, 196, vbuf, C_TEXT, 180);
+        ir_osos_bar(p->back, IR_UI_W, IR_UI_H, 204, 184, IR_UI_W - MARGIN - 204, 12,
+                    vol_pct, iridium_theme_is_dark());
     }
 
-    /* Calm dark footer bar with control legend. */
-    int fy = PANEL_H - FOOT_H;
-    ui_fill(p, 0, fy, PANEL_W, FOOT_H, C_STRIP_BG);
-    ui_fill(p, 0, fy, PANEL_W, 1, C_RULE);
-    const char *hint = "Wheel: choose   Center: select   Menu: exit";
-    int hw = ui_text_width(&UI_SMALL, hint);
-    ui_text(p, &UI_SMALL, (PANEL_W - hw) / 2, fy + 20, hint, C_SOFT, PANEL_W - 2 * UI_PAD);
+    /* Footer strip with the shared hardware button glyphs. */
+    static const struct ui_hint hints[] = {{UG_WHEEL, "Choose"}, {UG_OK, "Select"}, {UG_BACK, "Exit"}};
+    int fy = IR_UI_H - FOOT_H;
+    ui_fill(p, 0, fy, IR_UI_W, 1, C_ROW_DIV);
+    ui_fill(p, 0, fy + 1, IR_UI_W, FOOT_H - 1, C_FOOT);
+    ui_hint_row(p, hints, 3, fy + 7, C_DIM);
 }
 
 static void render_msg_frame(struct panel *p, const char *line)
 {
-    ui_fill(p, 0, 0, PANEL_W, PANEL_H, C_GROUND);
+    panel_frame(p, "Iridium");
+    int max = IR_UI_W - 2 * MARGIN;
+    int cy = (TITLE_H + IR_UI_H) / 2;    /* centre below the title bar */
     int w1 = ui_text_width(&UI_ROW, line);
-    int x1 = w1 < PANEL_W - 2 * UI_PAD ? (PANEL_W - w1) / 2 : UI_PAD;
-    ui_text(p, &UI_ROW, x1, PANEL_H / 2 - 12, line, C_INK, PANEL_W - 2 * UI_PAD);
+    int x1 = w1 < max ? (IR_UI_W - w1) / 2 : MARGIN;
+    ui_text(p, &UI_ROW, x1, cy - 12, line, C_TEXT, max);
     const char *sub = "Press Menu to return to Iridium";
     int w2 = ui_text_width(&UI_SMALL, sub);
-    ui_text(p, &UI_SMALL, (PANEL_W - w2) / 2, PANEL_H / 2 + 24, sub, C_SOFT, PANEL_W - 2 * UI_PAD);
+    int x2 = w2 < max ? (IR_UI_W - w2) / 2 : MARGIN;
+    ui_text(p, &UI_SMALL, x2, cy + 24, sub, C_DIM, max);
 }
 
 /* Write action ("mirror" or "menu") atomically for iridium-desktop to consume. */
@@ -744,16 +803,18 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "--preview") == 0 && argc >= 3) {
         struct panel *p = calloc(1, sizeof *p);
         if (!p) return 1;
+        p->fd = -1;
         struct vnc_info vi;
         collect_vnc_info(&vi, 1);
         render_watch_frame(p, &vi, 0, 68, 2000, 1000);
+        panel_present(p);               /* scale through the shared scaler */
         FILE *f = fopen(argv[2], "wb");
         if (!f) { free(p); return 1; }
         /* Emit BGRA byte order matching ffmpeg -pix_fmt bgra (little-endian XRGB). */
-        size_t n = fwrite(p->back, 4, PANEL_W * PANEL_H, f);
+        size_t n = fwrite(panel_scale_out, 4, 480 * 360, f);
         fclose(f);
         free(p);
-        return n == PANEL_W * PANEL_H ? 0 : 1;
+        return n == 480 * 360 ? 0 : 1;
     }
 
     if (strcmp(argv[1], "msg") == 0 && argc >= 3) {

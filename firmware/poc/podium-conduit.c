@@ -43,11 +43,19 @@
 #include <unistd.h>
 
 #include "podium-ui-font.h"
-#include "iridium-brightness.h"
+#include "podium-button-glyphs.h"
+#include "iridium-charset.h"
 #include "iridium-click.h"
 #include "iridium-inputs.h"
 #include "iridium-volume.h"
 #include "iridium-theme.h"
+#include "iridium-osos.h"
+#include "iridium-list.h"
+#include "iridium-entry.h"
+#include "iridium-sky.h"
+#include "iridium-net.h"
+#include "iridium-scaler.h"
+#include "iridium-overlay.h"
 
 #define PANEL_PATH "/dev/fb0"
 #define EMULATOR_PATH "/usr/bin/podium-emulator"
@@ -67,16 +75,13 @@
 #define PKG_INSTALLED_MAX 2048
 #define IRIDIUM_STATE "/data/iridium"               /* Iridium's settings */
 #define BACKLIGHT_PATH "/sys/class/backlight/y2-backlight/brightness"
-/* SSH off on both paths (podium-flags reads both). The menu writes the copy
- * on the SD card, which MTP shows: deleting it from a computer turns SSH on
- * again without the player's buttons. The /data copy is the release
- * default and is removed when SSH is turned on here. */
-#define SSH_OFF_FLAG "/media/sd/ssh_no"
-#define SSH_OFF_FLAG_DATA "/data/podium/flags/manual/ssh_no"
-static int ssh_is_off(void)
-{
-    return access(SSH_OFF_FLAG, F_OK) == 0 || access(SSH_OFF_FLAG_DATA, F_OK) == 0;
-}
+/* The Wi-Fi and USB SSH switches. podium-flags owns the flag files and the
+ * rules between them (ssh_no, ssh_wifi_no, ssh_usb_no and the ssh_on recovery
+ * file), and the Quick Menu changes them through the same commands, so the two
+ * menus cannot disagree. The flags watcher applies a change within two
+ * seconds. Defined beside the toggles, after run_capture(). */
+#define FLAGS_TOOL "/usr/bin/podium-flags"
+static void ssh_switches(int *wifi, int *usb);
 
 /* Wi-Fi SSH while a vPod guest owns the USB port. A guest session has no USB
  * SSH (the guest's own USB stack is on that port), so this is the route a
@@ -99,7 +104,50 @@ static int keep_awake_on(void)
 {
     return access(KEEP_AWAKE_FLAG, F_OK) == 0;
 }
-static int click_enabled(void);
+
+/* Persistent performance flags shared with the front end and iridium-ctld.
+ * A missing file uses the given default (extra Classic RAM on, GPU presenter
+ * off, matching podium-emulator); an explicit 0/off/no/false turns the flag
+ * off and an explicit 1/on/yes/true turns it on. */
+static int file_flag_on(const char *path, int on_by_default)
+{
+    char buf[16] = "";
+    FILE *f = fopen(path, "re");
+    if (!f)
+        return on_by_default;
+    if (!fgets(buf, sizeof buf, f))
+        buf[0] = 0;
+    fclose(f);
+    char *p = buf;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    int c0 = tolower((unsigned char)p[0]);
+    int c1 = tolower((unsigned char)p[1]);
+    if (c0 == '0' || c0 == 'n' || c0 == 'f' || (c0 == 'o' && c1 == 'f'))
+        return 0;
+    return 1;
+}
+/* The vPod's name, as iTunes sees it. Read from the card at selector start
+ * and cached in /data/iridium/vpod-name while a guest owns the drive. */
+static char vpod_name_cache[128];
+static int vpod_name_known;
+static int onboarding_offered;
+/* What the last onboarding page asked for: a system index to start now,
+ * ONBOARDING_MENU to open the Iridium menu instead of auto-starting once,
+ * or -1 for nothing. Read and cleared by onboarding_take(). */
+#define ONBOARDING_MENU (-3)
+static int onboarding_next = -1;
+/* Set by Settings > Reset > Set up again: onboarding asks every question
+ * even though the card already names the iPod. */
+static int onboarding_force;
+static int card_profile_at_boot;
+static int card_setup_announced;
+static void profile_save_host(void);
+static void profile_save_guest(void);
+static void profile_forget_guest(void);
+static int write_text_atomic(const char *path, const char *text);
+static const char *sd_block_name(char *buf, size_t size);
+static void trim_name(char *s);
 #define LOG_PATH "/data/podium/logs/conduit.log"
 /* The selector writes the chosen guest here; the emulator reads it. */
 #define MODE_FILE "/data/podium/mode"
@@ -107,6 +155,8 @@ static int click_enabled(void);
 /* The Classic guest's image. Its presence is what puts the RepriseOS row in
  * the list: the front end boots that file with the Classic SoC model. */
 #define CLASSIC_REPRISE "/data/podium/guest/classic/reprise.bin"
+/* Apple's unmodified 2.0.5 image: the third guest row on a triple-boot image. */
+#define CLASSIC_OSOS "/data/podium/guest/classic/osos-2.0.5.body"
 #define POWER_STATE_PATH "/run/y2/power.json"
 /* With a remembered mode and no input, the selector continues after this. */
 #define SELECT_TIMEOUT_MS 3000
@@ -127,13 +177,23 @@ static int click_enabled(void);
 #define SPLIT_TOOL "/usr/bin/iridium-split"
 #define SPLIT_REQUEST "/data/podium/split-request"
 #define SPLIT_RESULT "/data/podium/split-result"
+/* Setup in progress: the answers and the player chosen before the restart
+ * that stages the card. Removed only when onboarding finishes. */
+#define ONBOARDING_FILE "/data/podium/onboarding"
 
 /* RepriseOS extension install. The online updater is a python3 script and
- * this image ships no python3 (measured 2026-12-15); iridium-reprise-sync is
- * the shell tool that installs the extension set seeded with the body. */
+ * this image ships no python3 (measured 2026-12-15); iridium-reprise-update.sh
+ * is the shell updater that downloads, verifies and installs the release
+ * without python3, and iridium-reprise-sync installs the seeded set. */
 static int have_python3(void) { return access("/usr/bin/python3", X_OK) == 0; }
+static int reprise_shell_update(void) { return access("/usr/bin/iridium-reprise-update.sh", X_OK) == 0; }
 static int reprise_online_update(void) {
-    return have_python3() && access("/usr/bin/iridium-reprise-update", X_OK) == 0;
+    return reprise_shell_update() ||
+           (have_python3() && access("/usr/bin/iridium-reprise-update", X_OK) == 0);
+}
+static const char *reprise_update_cmd(void) {
+    return reprise_shell_update() ? "/usr/bin/iridium-reprise-update.sh --update 2>&1"
+                                  : "/usr/bin/iridium-reprise-update --update 2>&1";
 }
 static int reprise_sync_tool(void) { return access("/usr/bin/iridium-reprise-sync", X_OK) == 0; }
 static int reprise_update_available(void) { return reprise_online_update() || reprise_sync_tool(); }
@@ -141,6 +201,8 @@ static int reprise_update_available(void) { return reprise_online_update() || re
 /* Present: the next start goes straight into the remembered system, once
  * (written by podium-usbd when USB disk mode ends). */
 #define RESUME_FILE "/run/podium-resume"
+#define USB_RESTORE_REQ "/run/podium/usb-restore-request"
+#define USB_UPDATE_REQ "/run/podium/usb-update-request"
 #define SELECT_FAILSAFE_MS 15000   /* start anyway this long after the selector appeared */
 #define SELECT_SETTLE_MS   600     /* ignore keys this long: devices report a press on open */
 #define MAX_INPUTS 32
@@ -373,8 +435,7 @@ static int panel_open(struct panel *p)
         ssize_t bn = read(blfd, bbuf, sizeof(bbuf) - 1);
         if (bn <= 0 || atoi(bbuf) <= 0) {
             char lvl[16];
-            unsigned scaled = brightness_scale(32);
-            int ln = snprintf(lvl, sizeof(lvl), "%u\n", scaled ? scaled : 16u);
+            int ln = snprintf(lvl, sizeof(lvl), "32\n");
             lseek(blfd, 0, SEEK_SET);
             if (write(blfd, lvl, (size_t)ln) < 0) { /* best effort */ }
         }
@@ -624,6 +685,14 @@ static int experience_allows(const char *mode)
     return 0;
 }
 
+/* Whether this package has RepriseOS: it is one of its systems and its body
+ * is on the player. */
+static int package_has_reprise(void)
+{
+    return experience_allows("reprise") &&
+           access("/data/podium/guest/classic/reprise.bin", R_OK) == 0;
+}
+
 /* Say what the package asked for, once per start, so a log answers "why is
  * this system first" without reading /data/podium by hand. */
 static void experience_log(void)
@@ -659,13 +728,16 @@ static void systems_scan(void)
     int n;
 
     N_SYSTEMS = 0;
-    /* One iPod row, and it is the Classic guest: the front end boots it with
-     * the S5L8702 model and the reprise image. The image follows the file
-     * rather than the build, so a player without it keeps the older Video
-     * selection instead of offering a row that starts nothing. */
-    if (access(CLASSIC_REPRISE, R_OK) == 0)
-        system_add("iPod", "Classic 2.0.5", "reprise");
-    else
+    /* The rows follow the installed images: RepriseOS at the top, Rockbox
+     * next, then Apple's unmodified iPod Classic at the bottom of a
+     * triple-boot image. Each row boots with the S5L8702 Classic model and
+     * its own image. A player without the Classic images keeps the older
+     * Video selection instead of offering a row that starts nothing. */
+    int has_reprise = access(CLASSIC_REPRISE, R_OK) == 0;
+    int has_retail = access(CLASSIC_OSOS, R_OK) == 0;
+    if (has_reprise)
+        system_add("RepriseOS", "Classic 2.0.5", "reprise");
+    else if (!has_retail)
         system_add("iPod", "", "ipod");
     /* The Rockbox row is the 6G build's own image whenever it is installed:
      * the image is a second-stage binary for this SoC, so a Video build cannot
@@ -712,6 +784,8 @@ static void systems_scan(void)
         free(names[i]);
     }
     free(names);
+    if (has_retail)
+        system_add("iPod Classic", "Retail OS 2.0.5", "classic");
     /* "linux" stays the stored mode of Reborn, so a remembered choice from
      * an older menu still starts it. A firmware-only package hides it. */
     if (xp_reborn)
@@ -798,24 +872,6 @@ static void mode_store(int index)
 
 /* The battery line from the platform's power service, e.g. "BATTERY 91% CHARGING".
  * Empty when the service has not published a state yet. */
-static void battery_text(char *out, size_t len)
-{
-    char text[4096];
-    int fd = open(POWER_STATE_PATH, O_RDONLY | O_CLOEXEC);
-    ssize_t n = fd >= 0 ? read(fd, text, sizeof(text) - 1) : -1;
-    out[0] = 0;
-    if (fd >= 0)
-        close(fd);
-    if (n <= 0)
-        return;
-    text[n] = 0;
-    char *b = strstr(text, "\"battery\":{");
-    char *pct = b ? strstr(b, "\"percent\":") : NULL;
-    if (!pct)
-        return;
-    snprintf(out, len, "BATTERY %d%%%s", atoi(pct + strlen("\"percent\":")),
-             strstr(b, "\"charging\":true") ? " CHARGING" : "");
-}
 
 /* Discard queued events: keys pressed in a guest must not drive the selector. */
 static void inputs_drain(struct inputs *in)
@@ -886,8 +942,9 @@ static void autoboot_toggle(void)
  *   Help   button combinations and rescue
  *
  * Everything is drawn into an off-screen picture (ui.back) and copied to
- * the panel in one step, so a redraw never flickers. Text uses the
- * anti-aliased Source Sans 3 tables of podium-ui-font.h. */
+ * the panel in one step, so a redraw never flickers. Lists follow the
+ * iPod's own recipe (iridium-list.h) in the iPod's own typeface
+ * (podium-ui-font.h). */
 
 /* Colours (0xRRGGBB) from the active Light or Dark palette (iridium-theme.h).
  * Dark mode matches the Remote VNC hardware panel (#0E1117 base) and switches
@@ -905,40 +962,60 @@ static void autoboot_toggle(void)
 #define UI_FOOT          (iridium_theme_current()->foot)
 #define UI_FIELD         (iridium_theme_current()->field)
 #define UI_ROW_DIV       (iridium_theme_current()->row_div)
+#define UI_ACCENT        (iridium_theme_current()->accent)
+#define UI_BAR_INK       (iridium_theme_is_dark() ? 0xE8E8E8u : 0x000000u)
 
-#define UI_TITLE_H       40             /* title bar height, px */
-#define UI_ROW_H         42             /* list row height */
-#define UI_PAD           18             /* left and right text inset */
-#define UI_FOOT_H        34             /* the countdown strip */
+#define UI_TITLE_H       20             /* OSOS 320x20 title bar */
+#define UI_PAD           12             /* left and right text inset of a page (lists: iridium-list.h) */
+#define UI_FOOT_H        28             /* footer / hint strip */
 
 static struct {
-    uint32_t *back;                     /* width x height, 0xRRGGBB */
+    uint32_t *back;                     /* 320x240, 0xRRGGBB */
     int w, h;
 } ui;
 
-/* Make the off-screen picture for panel p. 0 on success. */
+static struct surface ui_scale_surface;
+static uint32_t ui_scale_out[480 * 360];
+
+/* Every Iridium screen is drawn at 320x240 and presented through the guest's
+ * own scaler/sharpening/contrast path with the shared upscale toggle. */
 static int ui_open(const struct panel *p)
 {
-    if (ui.back && ui.w == p->width && ui.h == p->height)
+    (void)p;
+    if (ui.back)
         return 0;
-    free(ui.back);
-    ui.w = p->width;
-    ui.h = p->height;
+    ui.w = IR_UI_W;
+    ui.h = IR_UI_H;
     ui.back = calloc((size_t)ui.w * (size_t)ui.h, sizeof(uint32_t));
     return ui.back ? 0 : -1;
 }
 
 /* Copy the picture to the panel (32 or 16 bits per pixel). */
+static unsigned ui_frames;              /* pages shown so far */
 static void ui_present(const struct panel *p)
 {
-    for (int y = 0; y < ui.h; y++) {
-        const uint32_t *src = ui.back + (size_t)y * ui.w;
-        if (p->bpp == 32) {
-            memcpy(p->mem + (size_t)y * p->stride, src, (size_t)ui.w * 4);
-        } else if (p->bpp == 16) {
-            uint16_t *row = (uint16_t *)(p->mem + (size_t)y * p->stride);
-            for (int x = 0; x < ui.w; x++)
-                row[x] = (uint16_t)pixel_value(p, src[x]);
+    if (!ui.back)
+        return;
+    ui_frames++;
+    int upscale = ir_upscale_setting();
+    int enhance = ir_enhance_setting();
+    if (p->bpp == 32 && p->mem) {
+        struct ir_scale_out o = { (uint32_t *)p->mem, p->width, p->height, p->stride };
+        ir_present_240p(&o, ui.back, &ui_scale_surface, upscale, enhance);
+    } else if (p->mem) {
+        struct ir_scale_out o = { ui_scale_out, 480, 360, 480 * 4 };
+        ir_present_240p(&o, ui.back, &ui_scale_surface, upscale, enhance);
+        int w = p->width < 480 ? p->width : 480;
+        int h = p->height < 360 ? p->height : 360;
+        for (int y = 0; y < h; y++) {
+            if (p->bpp == 32) {
+                memcpy(p->mem + (size_t)y * p->stride, ui_scale_out + (size_t)y * 480,
+                       (size_t)w * 4);
+            } else if (p->bpp == 16) {
+                uint16_t *row = (uint16_t *)(p->mem + (size_t)y * p->stride);
+                for (int x = 0; x < w; x++)
+                    row[x] = (uint16_t)pixel_value(p, ui_scale_out[(size_t)y * 480 + x]);
+            }
         }
     }
     struct fb_var_screeninfo var;
@@ -965,13 +1042,6 @@ static uint32_t ui_mix(uint32_t a, uint32_t b, unsigned alpha)
         out |= ((ca * (255 - alpha) + cb * alpha + 127) / 255) << shift;
     }
     return out;
-}
-
-/* Fill a rectangle with a vertical gradient from top to bottom colour. */
-static void ui_vgrad(int x, int y, int w, int h, uint32_t top, uint32_t bottom)
-{
-    for (int r = 0; r < h; r++)
-        ui_fill(x, y + r, w, 1, ui_mix(top, bottom, h > 1 ? (unsigned)(r * 255 / (h - 1)) : 0));
 }
 
 /* Blend one pixel of colour rgb at coverage alpha. */
@@ -1017,58 +1087,33 @@ static int ui_text(const struct ui_font *f, int x, int y, const char *text, uint
     return x;
 }
 
-/* A chevron (">") centred on (x, cy), the sign of a row that opens a
- * screen: two 2 px strokes meeting at the right. */
-static void ui_chevron(int x, int cy, uint32_t rgb)
+/* The 320x240 picture as a canvas for the shared list code. */
+static struct ir_canvas ui_canvas(void)
 {
-    for (int i = 0; i <= 6; i++) {
-        ui_fill(x + i, cy - 6 + i, 2, 2, rgb);
-        ui_fill(x + i, cy + 6 - i, 2, 2, rgb);
-    }
+    return (struct ir_canvas){ ui.back, ui.w, ui.h };
 }
 
-/* The battery in the title bar: an outlined cell with its charge filled,
- * and a small bolt shape (a filled tip) while charging. pct < 0: unknown. */
-static void ui_battery(int x, int y, int pct, int charging)
-{
-    const int w = 26, h = 13;
-    ui_fill(x, y, w, 1, UI_INK);
-    ui_fill(x, y + h - 1, w, 1, UI_INK);
-    ui_fill(x, y, 1, h, UI_INK);
-    ui_fill(x + w - 1, y, 1, h, UI_INK);
-    ui_fill(x + w, y + 4, 2, h - 8, UI_INK);                     /* the terminal */
-    if (pct < 0)
-        return;
-    int fill = (w - 4) * (pct > 100 ? 100 : pct) / 100;
-    uint32_t colour = pct <= 15 && !charging ? 0xD93A2Bu : charging ? 0x2E9D4Bu : UI_INK;
-    ui_fill(x + 2, y + 2, fill, h - 4, colour);
-}
-
-/* The battery state from the platform's power service: percent (-1 when
- * not known yet) and charging. */
-static void battery_state(int *pct, int *charging)
-{
-    char line[64];
-    battery_text(line, sizeof(line));
-    *pct = -1;
-    *charging = 0;
-    const char *n = strpbrk(line, "0123456789");
-    if (n) {
-        *pct = atoi(n);
-        *charging = strstr(line, "CHARGING") != NULL;
-    }
-}
-
-/* The title bar: title centred, battery at the right. */
+/* The iPod's title bar across the screen, with the battery at the right. */
 static void ui_title_bar(const char *title)
 {
-    int pct, charging;
-    ui_vgrad(0, 0, ui.w, UI_TITLE_H - 1, UI_BAR_TOP, UI_BAR_BOTTOM);
-    ui_fill(0, UI_TITLE_H - 1, ui.w, 1, UI_BAR_RULE);
-    int tw = ui_text_width(&UI_TITLE, title);
-    ui_text(&UI_TITLE, (ui.w - tw) / 2, 27, title, UI_INK, ui.w - 120);
-    battery_state(&pct, &charging);
-    ui_battery(ui.w - UI_PAD - 28, 14, pct, charging);
+    struct ir_canvas c = ui_canvas();
+    ir_title_bar(&c, ui.w, title);
+}
+
+/* The first visible row of the list called title, with row sel of n chosen.
+ * Remembers where the list stood between redraws, so the bar travels and the
+ * list scrolls only at its edge; another list starts at its top. */
+static int ui_list_first(const char *title, int sel, int n)
+{
+    static char last[40];
+    static int first, count;
+    if (n != count || strncmp(last, title, sizeof(last) - 1) != 0) {
+        snprintf(last, sizeof(last), "%s", title);
+        count = n;
+        first = 0;
+    }
+    ir_list_follow(&first, sel, n);
+    return first;
 }
 
 /* ---- the menu model ---- */
@@ -1081,18 +1126,20 @@ enum row_kind {
     ROW_NOTE,           /* text only: never selectable */
 };
 enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_PACKAGES, SCREEN_TWEAKS, SCREEN_HELP, SCREEN_SETTINGS,
-                 SCREEN_DRIVE, SCREEN_SETUP };
-enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_QUICK, TOOL_USB, TOOL_YOUTUBE,
+                 SCREEN_DRIVE, SCREEN_SETUP, SCREEN_UPDATE, SCREEN_GENERAL, SCREEN_REMOTE };
+enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_USB, TOOL_YOUTUBE,
                TOOL_SSH_SHOW, TOOL_SSH_NEW,
-               TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_UPDATE, TOOL_REPRISE_UPDATE,
+               TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_CARD_RESET,
+               TOOL_REPRISE_UPDATE,
                TOOL_REPRISE_EXTENSIONS, TOOL_REPRISE_GAMES, TOOL_GAMES,
-               TOOL_BRIGHTNESS, TOOL_THEME, TOOL_TIMEZONE, TOOL_CLICK, TOOL_SSH_TOGGLE,
-               TOOL_WIFI_GUEST, TOOL_KEEP_AWAKE,
+               TOOL_THEME, TOOL_TIMEZONE, TOOL_SSH_TOGGLE,
+               TOOL_SSH_USB, TOOL_WIFI_GUEST, TOOL_KEEP_AWAKE,
                TOOL_VNC, TOOL_VNC_MODE, TOOL_VNC_SHOW, TOOL_DESKTOP_PASSWORD,
-               TOOL_RB_USB, TOOL_REPAIR, TOOL_ABOUT, TOOL_IPSW, TOOL_STORAGE, TOOL_LIBRARY,
+               TOOL_RB_USB, TOOL_REPAIR, TOOL_ABOUT, TOOL_POWER, TOOL_IPSW, TOOL_STORAGE, TOOL_LIBRARY,
                TOOL_FIREFOX, TOOL_PKG_BROWSE, TOOL_PKG_SEARCH, TOOL_PKG_INSTALLED,
                TOOL_PKG_UPDATE, TOOL_PKG_UPGRADE, TOOL_TWEAKS_INSTALL, TOOL_TWEAKS_APPLY,
-               TOOL_SETUP_RESET };
+               TOOL_SETUP_RESET, TOOL_NAME, TOOL_LABEL, TOOL_RAM, TOOL_RESET, TOOL_IRIDIUM_UPDATE,
+               TOOL_RB_UPDATE = 1000 };    /* + the index in SYSTEMS of the build to update */
 
 struct row {
     char label[40];
@@ -1102,10 +1149,11 @@ struct row {
     const char *reason;
 };
 
-#define MAX_ROWS 24
+#define MAX_ROWS 64
 struct menu {
     struct row rows[MAX_ROWS];
     int n;
+    int split;          /* list on the left half, the row's icon on the right */
     const char *title;
 };
 
@@ -1351,12 +1399,56 @@ static int package_free_mb(void)
 
 static void packages_page(struct panel *p, struct inputs *in, int action);
 
-/* Build screen id into m. mac: the drive is Mac-formatted. */
-static void menu_build(struct menu *m, int id, int mac)
+/* The name this package gives system i: its own label when it carries only that
+ * one, so a package named PodBox says PodBox everywhere. */
+static const char *system_name(int i)
+{
+    if (xp_label[0] && xp_single[0] && same_experience(SYSTEMS[i].mode, xp_single))
+        return xp_label;
+    return SYSTEMS[i].label;
+}
+
+/* The build id iridium-rbupdate knows Rockbox system i by, or NULL when i is
+ * not a Rockbox build or has no published download. */
+static const char *rockbox_fork(int i)
+{
+    const char *mode = SYSTEMS[i].mode;
+    if (strncmp(mode, "rockbox", 7) != 0 || (mode[7] && mode[7] != ':'))
+        return NULL;
+    if (!mode[7])
+        return "default";
+    const char *id = mode + 8;
+    if (!id[0] || strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") != strlen(id))
+        return NULL;
+    char url[96];
+    snprintf(url, sizeof url, "/data/podium/rb/%.48s/url", id);
+    return !strcmp(id, "ipod6g") || access(url, R_OK) == 0 ? id : NULL;
+}
+
+/* One update row for each firmware this package carries, by its own name:
+ * a RepriseOS package never mentions Rockbox, and a PodBox one says PodBox. */
+static void menu_add_updates(struct menu *m)
+{
+    char label[40];
+    if (reprise_update_available() && package_has_reprise())
+        menu_add(m, "Update RepriseOS", m->split ? "Get the Latest Version" : NULL, ROW_TOOL, TOOL_REPRISE_UPDATE);
+    if (access("/usr/bin/iridium-rbupdate", X_OK) != 0)
+        return;
+    for (int i = 0; i < N_SYSTEMS; i++)
+        if (experience_allows(SYSTEMS[i].mode) && rockbox_fork(i)) {
+            snprintf(label, sizeof label, "Update %s", system_name(i));
+            menu_add(m, label, m->split ? "Get the Latest Version" : NULL, ROW_TOOL, TOOL_RB_UPDATE + i);
+        }
+}
+
+/* Build screen id into m. */
+static void menu_build(struct menu *m, int id)
 {
     m->n = 0;
+    /* The two main menus have the iPod's preview pane. */
+    m->split = id == SCREEN_HOME || id == SCREEN_SETTINGS;
     if (id == SCREEN_HOME) {
-        m->title = "Iridium";
+        m->title = vpod_name_cache[0] ? vpod_name_cache : "Iridium";
         for (int i = 0; i < N_SYSTEMS; i++) {
             /* A targeted package carries only the systems it staged. The
              * contract's systems list is authoritative here as well as at
@@ -1364,77 +1456,67 @@ static void menu_build(struct menu *m, int id, int mac)
              * firmware, Reborn or the desktop. */
             if (!experience_allows(SYSTEMS[i].mode))
                 continue;
-            /* A single-system package keeps the menu for its extras, so the
-             * one row reads Restart <firmware> instead of looking like a
-             * picker with a single choice. */
             char restart[40];
             const char *label = SYSTEMS[i].label;
             if (xp_single[0] && same_experience(SYSTEMS[i].mode, xp_single)) {
-                snprintf(restart, sizeof(restart), "Restart %s",
-                         xp_label[0] ? xp_label : SYSTEMS[i].label);
+                snprintf(restart, sizeof(restart), "Start %s", system_name(i));
                 label = restart;
             }
             menu_add(m, label, SYSTEMS[i].detail, ROW_SYSTEM, i);
         }
-        if (mac)
-            menu_add(m, "Rockbox reads Mac format read-only", NULL, ROW_NOTE, 0);
-        /* One row per job: radios, the vPod's drive, software, settings.
-         * Each screen is reachable from here only, so nothing is listed
-         * twice (2026-12-06 clean-up). */
-        menu_add(m, "Wi-Fi & Bluetooth", "Audio, USB", ROW_TOOL, TOOL_QUICK);
-        menu_add(m, "vPod Drive", "microSD", ROW_OPEN, SCREEN_DRIVE);
-        menu_add(m, "Apps & Software", NULL, ROW_OPEN, SCREEN_TOOLS);
-        menu_add(m, "Settings", NULL, ROW_OPEN, SCREEN_SETTINGS);
-        menu_add(m, "Help", NULL, ROW_OPEN, SCREEN_HELP);
+        /* The iPod is the product: everything else is one press away, in
+         * Settings. */
+        menu_add(m, "Settings", "Wi-Fi, Updates and More", ROW_OPEN, SCREEN_SETTINGS);
+        menu_add(m, "Power Off Y2", "Turn Everything Off", ROW_TOOL, TOOL_POWER);
     } else if (id == SCREEN_TOOLS) {
-        m->title = "Apps & Software";
+        m->title = "Apps & Extras";
         if (xp_youtube)
-            menu_add(m, "YouTube Music", "Search/Sync", ROW_TOOL, TOOL_YOUTUBE);
+            menu_add(m, "YouTube Music", NULL, ROW_TOOL, TOOL_YOUTUBE);
         if (xp_wireless)
-            menu_add(m, "Wireless audio", "AirPlay/DLNA", ROW_TOOL, TOOL_WIRELESS);
+            menu_add(m, "AirPlay and DLNA", NULL, ROW_TOOL, TOOL_WIRELESS);
         if (access("/usr/bin/iridium-tweaks", X_OK) == 0)
-            menu_add(m, "Tweaks", "Patches", ROW_OPEN, SCREEN_TWEAKS);
+            menu_add(m, "Tweaks", NULL, ROW_OPEN, SCREEN_TWEAKS);
         if (xp_packages && package_available())
-            menu_add(m, "Packages", "APK", ROW_OPEN, SCREEN_PACKAGES);
-        menu_add(m, "Install iPod software", "IPSW", ROW_TOOL, TOOL_IPSW);
-        if (access("/usr/bin/iridium-rbupdate", X_OK) == 0)
-            menu_add(m, "Update Rockbox builds", "Wi-Fi", ROW_TOOL, TOOL_UPDATE);
-        /* Only when a Classic guest is installed: the row updates that guest,
-         * so it must not appear on a player that has none. */
-        if (reprise_update_available() &&
-            access("/data/podium/guest/classic/reprise.bin", R_OK) == 0)
-            menu_add(m, "Update RepriseOS", reprise_online_update() ? "Wi-Fi" : "Matching set",
-                     ROW_TOOL, TOOL_REPRISE_UPDATE);
+            menu_add(m, "Packages", NULL, ROW_OPEN, SCREEN_PACKAGES);
+        /* iPod Video software: only a package that carries that iPod. */
+        if (access("/data/podium/guest/osos.bin", R_OK) == 0)
+            menu_add(m, "Install iPod Software", NULL, ROW_TOOL, TOOL_IPSW);
         /* The on-device manager: the guest's Extras > Extensions writes a
          * request, and this row runs the volume work on the shared drive. */
-        if (access("/usr/bin/iridium-reprise-extensions", X_OK) == 0 &&
-            access("/data/podium/guest/classic/reprise.bin", R_OK) == 0) {
-            menu_add(m, "RepriseOS extensions", "Install/remove", ROW_TOOL, TOOL_REPRISE_EXTENSIONS);
-            menu_add(m, "RepriseOS games", "Homebrew", ROW_TOOL, TOOL_REPRISE_GAMES);
+        if (access("/usr/bin/iridium-reprise-extensions", X_OK) == 0 && package_has_reprise()) {
+            menu_add(m, "RepriseOS Extensions", NULL, ROW_TOOL, TOOL_REPRISE_EXTENSIONS);
+            menu_add(m, "RepriseOS Games", NULL, ROW_TOOL, TOOL_REPRISE_GAMES);
         }
-        if (access("/usr/bin/iridium-games", X_OK) == 0 &&
-            access("/data/podium/guest/classic/reprise.bin", R_OK) == 0)
-            menu_add(m, "Get Games", "Click-wheel/Homebrew", ROW_TOOL, TOOL_GAMES);
-        if (access(DESKTOP_TOOL, X_OK) == 0)
+        if (access("/usr/bin/iridium-games", X_OK) == 0 && package_has_reprise())
+            menu_add(m, "Get Games", NULL, ROW_TOOL, TOOL_GAMES);
+        if (xp_desktop && xp_packages && access(DESKTOP_TOOL, X_OK) == 0)
             menu_add(m, "Install Firefox", access(IRIDIUM_STATE "/firefox-installed", F_OK) == 0
                      ? "Installed" : "Wi-Fi", ROW_TOOL, TOOL_FIREFOX);
+    } else if (id == SCREEN_UPDATE) {
+        m->title = "Software Update";
+        menu_add_updates(m);
+        menu_add(m, "Update Iridium", NULL, ROW_TOOL, TOOL_IRIDIUM_UPDATE);
         if (access("/usr/bin/iridium-repair", X_OK) == 0 || access(IRIDIUM_STATE "/repair.sh", X_OK) == 0)
-            menu_add(m, "System self-repair", "Overlay", ROW_TOOL, TOOL_REPAIR);
+            menu_add(m, "Repair Iridium", NULL, ROW_TOOL, TOOL_REPAIR);
     } else if (id == SCREEN_DRIVE) {
         /* Everything about the microSD drive the vPod uses as its disk. */
         m->title = "vPod Drive";
         if (access(SPLIT_TOOL, X_OK) == 0)
-            menu_add(m, "Set up microSD card", "Size", ROW_TOOL, TOOL_STORAGE);
-        menu_add(m, "USB settings", "Computer", ROW_TOOL, TOOL_USB);
+            menu_add(m, "Set Up microSD Card", NULL, ROW_TOOL, TOOL_STORAGE);
+        menu_add(m, "USB", NULL, ROW_TOOL, TOOL_USB);
         if (access("/usr/bin/iridium-library", X_OK) == 0)
-            menu_add(m, "Rebuild music library", "iTunesDB", ROW_TOOL, TOOL_LIBRARY);
+            menu_add(m, "Rebuild Music Library", NULL, ROW_TOOL, TOOL_LIBRARY);
         if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/bin/mkfs.fat", X_OK) == 0)
-            menu_add(m, "Erase for Windows", "FAT32", ROW_TOOL, TOOL_FORMAT_WIN);
+            menu_add(m, "Erase for Windows", NULL, ROW_TOOL, TOOL_FORMAT_WIN);
         /* The Mac volume is made on the player, so a Mac is not needed to set
          * the card up; the row appears only when the formatter is installed. */
         if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/sbin/mkfs.hfsplus", X_OK) == 0)
-            menu_add(m, "Erase for Mac", "HFS+", ROW_TOOL, TOOL_FORMAT_MAC);
-        if (access("/usr/bin/iridium-rbroot", X_OK) == 0) {
+            menu_add(m, "Erase for Mac", NULL, ROW_TOOL, TOOL_FORMAT_MAC);
+        /* The full reset: the whole card, both sides, back to new; set-up
+         * and onboarding follow as for a new card. */
+        if (access(SPLIT_TOOL, X_OK) == 0 && access("/usr/sbin/mkfs.exfat", X_OK) == 0)
+            menu_add(m, "Erase microSD Card", NULL, ROW_TOOL, TOOL_CARD_RESET);
+        if (access("/usr/bin/iridium-rbroot", X_OK) == 0 && experience_allows("rockbox")) {
             char rbpref[24] = "default";
             FILE *rf = fopen(IRIDIUM_STATE "/rb-usb-fork", "re");
             if (rf) {
@@ -1444,29 +1526,18 @@ static void menu_build(struct menu *m, int id, int mac)
             }
             menu_add(m, "Rockbox folder on USB", rbpref[0] ? rbpref : "default", ROW_TOOL, TOOL_RB_USB);
         }
-        menu_add(m, "A Mac erases it in Finder", NULL, ROW_NOTE, 0);
     } else if (id == SCREEN_SETUP) {
         /* Initial installation after Menu+Select held for 12 s: the guest is
          * stopped, so the drive can be reset and the latest builds installed. */
         m->title = "vPod Setup";
         if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 &&
-            access("/usr/bin/mkfs.fat", X_OK) == 0 &&
-            reprise_update_available() &&
-            access("/usr/bin/iridium-rbupdate", X_OK) == 0 &&
-            access("/data/podium/guest/classic/reprise.bin", R_OK) == 0)
-            menu_add(m, "Reset + install latest", "Reprise/Rockbox", ROW_TOOL, TOOL_SETUP_RESET);
+            access("/usr/bin/mkfs.fat", X_OK) == 0)
+            menu_add(m, "Erase and Reinstall", NULL, ROW_TOOL, TOOL_SETUP_RESET);
+        menu_add_updates(m);
         if (access(SPLIT_TOOL, X_OK) == 0)
-            menu_add(m, "Storage size", "microSD", ROW_TOOL, TOOL_STORAGE);
-        if (reprise_update_available() &&
-            access("/data/podium/guest/classic/reprise.bin", R_OK) == 0)
-            menu_add(m, "Update RepriseOS only", reprise_online_update() ? "Wi-Fi" : "Matching set",
-                     ROW_TOOL, TOOL_REPRISE_UPDATE);
-        if (access("/usr/bin/iridium-rbupdate", X_OK) == 0)
-            menu_add(m, "Update Rockbox only", "Wi-Fi", ROW_TOOL, TOOL_UPDATE);
-        if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/bin/mkfs.fat", X_OK) == 0)
-            menu_add(m, "Erase vPod drive", "FAT32", ROW_TOOL, TOOL_FORMAT_WIN);
-        menu_add(m, "A reset erases music on the vPod drive", NULL, ROW_NOTE, 0);
-        menu_add(m, "Builds come from their sources", NULL, ROW_NOTE, 0);
+            menu_add(m, "Change iPod Space", NULL, ROW_TOOL, TOOL_STORAGE);
+        if (access(SPLIT_TOOL, X_OK) == 0 && access("/usr/sbin/mkfs.exfat", X_OK) == 0)
+            menu_add(m, "Erase microSD Card", NULL, ROW_TOOL, TOOL_CARD_RESET);
     } else if (id == SCREEN_TWEAKS) {
         m->title = "Tweaks";
         tweaks_scan();
@@ -1495,24 +1566,61 @@ static void menu_build(struct menu *m, int id, int mac)
             menu_add(m, "Packages go in the desktop", NULL, ROW_NOTE, 0);
         }
     } else if (id == SCREEN_SETTINGS) {
-        char value[24];
         m->title = "Settings";
-        snprintf(value, sizeof(value), "%d%%", (brightness_setting() * 100 + 16) / 32);
-        menu_add(m, "Brightness", value, ROW_TOOL, TOOL_BRIGHTNESS);
+        menu_add(m, "Wi-Fi", "Networks", ROW_TOOL, TOOL_WIFI);
+        menu_add(m, "Bluetooth", "Headphones and Speakers", ROW_TOOL, TOOL_BLUETOOTH);
+        menu_add(m, "Software Update", "Get the Latest Version", ROW_OPEN, SCREEN_UPDATE);
+        menu_add(m, "Apps & Extras", "Music, Games and More", ROW_OPEN, SCREEN_TOOLS);
+        menu_add(m, "vPod Drive", "microSD Card", ROW_OPEN, SCREEN_DRIVE);
+        menu_add(m, "General", "Name, Time and More", ROW_OPEN, SCREEN_GENERAL);
+        if (xp_remote)
+            menu_add(m, "Remote Access", "SSH", ROW_OPEN, SCREEN_REMOTE);
+        menu_add(m, "Help", "Buttons and Tips", ROW_OPEN, SCREEN_HELP);
+        menu_add(m, "About", "Storage and Versions", ROW_TOOL, TOOL_ABOUT);
+        menu_add(m, "Reset", "Set Up Again", ROW_TOOL, TOOL_RESET);
+    } else if (id == SCREEN_GENERAL) {
+        char value[24];
+        m->title = "General";
+        menu_add(m, "Name", vpod_name_cache[0] ? vpod_name_cache : "iPod", ROW_TOOL, TOOL_NAME);
+        {
+            char label[24] = "IPOD";
+            FILE *lf = fopen(IRIDIUM_STATE "/vpod-label", "re");
+            if (lf) {
+                if (fgets(label, sizeof label, lf))
+                    label[strcspn(label, "\r\n \t")] = 0;
+                fclose(lf);
+            }
+            menu_add(m, "Drive Name", label[0] ? label : "IPOD", ROW_TOOL, TOOL_LABEL);
+        }
         iridium_theme_label(value, sizeof(value));
         menu_add(m, "Appearance", value, ROW_TOOL, TOOL_THEME);
         iridium_tz_label(value, sizeof(value));
-        menu_add(m, "Time zone", value, ROW_TOOL, TOOL_TIMEZONE);
-        menu_add(m, "Click", click_enabled() ? "Vibrate" : "Off", ROW_TOOL, TOOL_CLICK);
-        menu_add(m, "Start last system at power-on", access(AUTOBOOT_FILE, F_OK) == 0 ? "On" : "Off",
-                 ROW_TOOL, TOOL_AUTOSTART);
-        menu_add(m, "Keep screen on (USB)", keep_awake_on() ? "On" : "Off",
+        menu_add(m, "Time Zone", value, ROW_TOOL, TOOL_TIMEZONE);
+        /* The vPod's own Clicker setting decides (iridium-click.h). */
+        menu_add(m, "Click", "Set in your vPod", ROW_NOTE, 0);
+        /* A package with one iPod always starts it. */
+        if (!xp_single[0])
+            menu_add(m, "Start Last iPod", access(AUTOBOOT_FILE, F_OK) == 0 ? "On" : "Off",
+                     ROW_TOOL, TOOL_AUTOSTART);
+        menu_add(m, "Keep Screen On", keep_awake_on() ? "On" : "Off",
                  ROW_TOOL, TOOL_KEEP_AWAKE);
-        if (xp_remote) {
-            menu_add(m, "SSH", ssh_is_off() ? "Off" : "On", ROW_TOOL, TOOL_SSH_TOGGLE);
-            menu_add(m, "Wi-Fi SSH in guest", wifi_guest_on() ? "On" : "Off", ROW_TOOL, TOOL_WIFI_GUEST);
-            menu_add(m, "SSH login", "Show", ROW_TOOL, TOOL_SSH_SHOW);
-            menu_add(m, "New SSH password", NULL, ROW_TOOL, TOOL_SSH_NEW);
+        menu_add(m, "Brightness", "Set in your vPod", ROW_NOTE, 0);
+        /* No GPU presenter row: on the Y2 it drew 430-600 ms frames, lost
+         * quality against the CPU scaler and hid the Quick Menu (owner,
+         * 2026-12-21). The emulator keeps it for developers through
+         * PODIUM_GPU=1 or /data/iridium/gpu-presenter. */
+        menu_add(m, "Extra Memory", file_flag_on(IRIDIUM_STATE "/extra-ram", 1) ? "On" : "Off",
+                 ROW_TOOL, TOOL_RAM);
+    } else if (id == SCREEN_REMOTE) {
+        m->title = "Remote Access";
+        {
+            int ssh_wifi, ssh_usb;
+            ssh_switches(&ssh_wifi, &ssh_usb);
+            menu_add(m, "SSH over Wi-Fi", ssh_wifi ? "On" : "Off", ROW_TOOL, TOOL_SSH_TOGGLE);
+            menu_add(m, "SSH over USB", ssh_usb ? "On" : "Off", ROW_TOOL, TOOL_SSH_USB);
+            menu_add(m, "While iPod Runs", wifi_guest_on() ? "On" : "Off", ROW_TOOL, TOOL_WIFI_GUEST);
+            menu_add(m, "Show Login", NULL, ROW_TOOL, TOOL_SSH_SHOW);
+            menu_add(m, "New Password", NULL, ROW_TOOL, TOOL_SSH_NEW);
         }
         if (xp_desktop && access(DESKTOP_TOOL, X_OK) == 0) {
             if (xp_remote) {
@@ -1524,7 +1632,6 @@ static void menu_build(struct menu *m, int id, int mac)
             }
             menu_add(m, "Desktop password", "Change", ROW_TOOL, TOOL_DESKTOP_PASSWORD);
         }
-        menu_add(m, "About this player", NULL, ROW_TOOL, TOOL_ABOUT);
     }
 }
 
@@ -1546,8 +1653,10 @@ static const struct help_line HELP[] = {
     { "Wheel: move. Center: open or start.", HELP_ALWAYS },
     { "Menu: back. Power: hold switch.", HELP_ALWAYS },
     { "#Back to this screen", HELP_ALWAYS },
-    { "Inside any system, hold Menu for 1.5 s.", HELP_ALWAYS },
-    { "Reborn is the Y2's own music player.", HELP_REBORN },
+    { "In a system, press Menu and Select for", HELP_ALWAYS },
+    { "the Quick Menu. Then choose Advanced >", HELP_ALWAYS },
+    { "Shut down iPod.", HELP_ALWAYS },
+    { "Y2 Linux is the Y2's own music player.", HELP_REBORN },
     { "Desktop: Leave desktop, or hold Menu", HELP_DESKTOP },
     { "and Play together for 2 s.", HELP_DESKTOP },
     { "#Desktop", HELP_DESKTOP },
@@ -1555,12 +1664,12 @@ static const struct help_line HELP[] = {
     { "pointer. Wheel: scroll. Center: click.", HELP_DESKTOP },
     { "Hold Center: right click, keyboard.", HELP_DESKTOP },
     { "#Settings", HELP_ALWAYS },
-    { "Brightness, dark mode, time zone, click,", HELP_ALWAYS },
-    { "SSH. A file named ssh_no on", HELP_REMOTE },
-    { "the SD card also turns SSH off.", HELP_REMOTE },
+    { "Name, time zone and other settings.", HELP_ALWAYS },
+    { "SSH over Wi-Fi and USB turn on and", HELP_REMOTE },
+    { "off here or in the Quick Menu.", HELP_REMOTE },
     { "VNC is under Settings when installed.", HELP_DESKTOP | HELP_REMOTE },
-    { "#Quick Access", HELP_ALWAYS },
-    { "Press Left and Right together inside a", HELP_ALWAYS },
+    { "#Quick Menu", HELP_ALWAYS },
+    { "Press Menu and Select together inside a", HELP_ALWAYS },
     { "system for Wi-Fi, Bluetooth, USB & Sync.", HELP_ALWAYS },
     { "#Packages", HELP_PACKAGES },
     { "Browse, search or remove Alpine", HELP_PACKAGES },
@@ -1613,102 +1722,125 @@ static void help_render(struct panel *p, int first)
 {
     ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
     ui_title_bar("Help");
-    int y = UI_TITLE_H + 26;
-    for (int i = first; i < N_HELP_VISIBLE && y < ui.h - 6; i++) {
+    int y = UI_TITLE_H + 18;
+    for (int i = first; i < N_HELP_VISIBLE && y < ui.h - 4; i++) {
         const char *text = HELP_VISIBLE[i]->text;
         if (text[0] == '#') {
             if (i != first)
-                y += 8;                                 /* more space above a heading than below */
+                y += 5;
             ui_text(&UI_ROW, UI_PAD, y, text + 1, UI_INK, ui.w - 2 * UI_PAD);
-            y += 28;
+            y += 20;
         } else {
             ui_text(&UI_SMALL, UI_PAD, y, text, UI_INK_SOFT, ui.w - 2 * UI_PAD);
-            y += 24;
+            y += 16;
         }
     }
     ui_present(p);
 }
 
-/* Draw a message page (a reason, a result): title and wrapped text. */
-static void message_render(struct panel *p, const char *title, const char *text)
+static const struct ui_hint MSG_OK_HINT[] = {{UG_OK, "OK"}};
+
+/* The question on the screen: page_wait() turns the wheel into the choice that
+ * is lit and the centre button into that choice, for every page that asks. */
+static struct {
+    struct panel *p;
+    unsigned frame;             /* ui_frames when it was drawn */
+    int n, sel;
+    struct ui_hint choice[IR_DIALOG_MAX];
+    char title[64], text[700], label[IR_DIALOG_MAX][48];
+} asked;
+
+static void asked_draw(void)
 {
-    char line[96];
-    ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
-    ui_title_bar(title);
-    int y = UI_TITLE_H + 34, max = ui.w - 2 * UI_PAD;
-    const char *t = text;
-    while (*t && y < ui.h - 40) {
-        /* take whole words while they fit */
-        int len = 0, last_space = 0;
-        while (t[len] && len < (int)sizeof(line) - 1) {
-            memcpy(line, t, (size_t)len + 1);
-            line[len + 1] = 0;
-            if (ui_text_width(&UI_ROW, line) > max)
-                break;
-            if (t[len] == ' ')
-                last_space = len;
-            len++;
-        }
-        if (t[len] && last_space)
-            len = last_space;
-        memcpy(line, t, (size_t)len);
-        line[len] = 0;
-        ui_text(&UI_ROW, UI_PAD, y, line, UI_INK, max);
-        y += 32;
-        t += len;
-        while (*t == ' ')
-            t++;
+    struct ir_canvas c = ui_canvas();
+    ir_dialog(&c, asked.title, asked.text, asked.choice, asked.n, asked.sel);
+    ui_present(asked.p);
+    asked.frame = ui_frames;
+}
+
+/* Ask the owner something, or tell them something that OK closes. choice[0] is
+ * what the page is for. It is lit first, unless symbol is IR_SYM_ALERT: then
+ * something would be lost and the way out is. */
+static void message_render_hints(struct panel *p, int symbol, const char *title, const char *text,
+                                 const struct ui_hint *hints, int n)
+{
+    asked.p = p;
+    asked.n = n > IR_DIALOG_MAX ? IR_DIALOG_MAX : n;
+    asked.sel = symbol == IR_SYM_ALERT ? asked.n - 1 : 0;
+    snprintf(asked.title, sizeof asked.title, "%s", title);
+    snprintf(asked.text, sizeof asked.text, "%s", text);
+    for (int i = 0; i < asked.n; i++) {
+        snprintf(asked.label[i], sizeof asked.label[i], "%s", hints[i].label);
+        asked.choice[i] = (struct ui_hint){ hints[i].glyph, asked.label[i] };
     }
-    ui_text(&UI_SMALL, UI_PAD, ui.h - 16, "Menu: back", UI_INK_SOFT, max);
+    asked_draw();
+}
+
+static void message_render(struct panel *p, int symbol, const char *title, const char *text)
+{
+    message_render_hints(p, symbol, title, text, MSG_OK_HINT, 1);
+}
+
+/* Work is going on and no button does anything yet: the iPod's own
+ * "Synchronizing" page, saying what is being done and, below, a detail. */
+static void busy_render(struct panel *p, const char *title, const char *doing, const char *detail)
+{
+    struct ir_canvas c = ui_canvas();
+    ir_sky_working(&c, title, doing, detail, -1, (int)(now_ms() / 120));
     ui_present(p);
+}
+
+/* The firmware's own icon for a row of a split menu. */
+static int row_icon(const struct row *r)
+{
+    if (r->kind == ROW_SYSTEM)
+        return IR_ICON_IPOD;
+    if (r->kind == ROW_OPEN)
+        return r->arg == SCREEN_TOOLS ? IR_ICON_EXTENSIONS : r->arg == SCREEN_HELP ? IR_ICON_INFO
+             : r->arg == SCREEN_UPDATE ? IR_ICON_RESET : r->arg == SCREEN_DRIVE ? IR_ICON_IPOD
+             : r->arg == SCREEN_REMOTE ? IR_ICON_WIFI : IR_ICON_MENU;
+    return r->arg == TOOL_WIFI ? IR_ICON_WIFI : r->arg == TOOL_BLUETOOTH ? IR_ICON_BT : r->arg == TOOL_ABOUT ? IR_ICON_INFO
+         : r->arg == TOOL_POWER ? IR_ICON_POWER : IR_ICON_RESET;
+}
+
+/* Whether a row opens another page, which the iPod shows with an arrow. */
+static int row_pushes(const struct row *r)
+{
+    return r->kind == ROW_OPEN || (r->kind == ROW_TOOL && (r->arg == TOOL_WIFI || r->arg == TOOL_BLUETOOTH ||
+                                                           r->arg == TOOL_ABOUT));
 }
 
 /* Draw menu m with row sel selected; countdown (s) when >= 0 shows the
- * auto-start strip, frac its remaining part (0-1000). */
+ * auto-start strip over the last row, frac its remaining part (0-1000). */
 static void menu_render(struct panel *p, const struct menu *m, int sel, int countdown, int frac)
 {
-    int list_h = ui.h - UI_TITLE_H - (countdown >= 0 ? UI_FOOT_H : 0);
-    int rows = list_h / UI_ROW_H;
-    int first = sel - rows / 2;
-    if (first > m->n - rows)
-        first = m->n - rows;
-    if (first < 0)
-        first = 0;
+    struct ir_canvas c = ui_canvas();
+    int first = ui_list_first(m->title, sel, m->n);
+    int list_w = m->split ? IR_SPLIT_W : ui.w;
 
     ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
-    ui_title_bar(m->title);
-    for (int i = first; i < m->n && i < first + rows; i++) {
+    if (m->split)
+        ir_pane(&c, row_icon(&m->rows[sel]), m->rows[sel].label, m->rows[sel].value);
+    ir_title_bar(&c, list_w, m->title);
+    for (int i = first; i < m->n && i < first + IR_LIST_ROWS; i++) {
         const struct row *r = &m->rows[i];
-        int y = UI_TITLE_H + (i - first) * UI_ROW_H;
-        int on = i == sel;
-        uint32_t ink = on ? UI_ON_SEL : r->enabled ? UI_INK : UI_INK_OFF;
-        if (on)
-            ui_vgrad(0, y, ui.w, UI_ROW_H, UI_SEL_TOP, UI_SEL_BOTTOM);
-        int right = ui.w - UI_PAD;
-        if (r->kind == ROW_OPEN) {
-            ui_chevron(right - 8, y + UI_ROW_H / 2, on ? UI_ON_SEL : UI_INK_SOFT);
-            right -= 20;
-        }
-        if (r->value[0]) {
-            int vw = ui_text_width(&UI_SMALL, r->value);
-            ui_text(&UI_SMALL, right - vw, y + 27, r->value, on ? UI_ON_SEL : UI_INK_SOFT, vw + 1);
-            right -= vw + 14;
-        }
-        const struct ui_font *f = r->kind == ROW_NOTE ? &UI_SMALL : &UI_ROW;
-        ui_text(f, UI_PAD, y + 29, r->label, r->kind == ROW_NOTE ? UI_INK_SOFT : ink, right - UI_PAD);
+        if (r->kind == ROW_NOTE && !r->value[0])
+            ui_text(&UI_SMALL, IR_LIST_INSET, ir_row_base(i - first), r->label, UI_INK_SOFT,
+                    list_w - 2 * IR_LIST_INSET);
+        else
+            ir_list_row(&c, i - first, list_w, r->label, m->split ? NULL : r->value,
+                        (i == sel ? IR_ROW_SELECTED : 0) | (r->enabled ? 0 : IR_ROW_DIMMED) |
+                        (row_pushes(r) ? IR_ROW_PUSHES : 0));
     }
-    if (first + rows < m->n)                    /* more below: a fade at the list's foot */
-        for (int k = 0; k < 10; k++)
-            for (int x = 0; x < ui.w; x++)
-                ui_blend(x, UI_TITLE_H + rows * UI_ROW_H - 10 + k, UI_GROUND, (unsigned)(k * 22));
+    ir_list_scrollbar(&c, list_w, first, m->n);
     if (countdown >= 0) {
         char line[96];
-        const struct row *r = &m->rows[sel];
         int top = ui.h - UI_FOOT_H;
         ui_fill(0, top, ui.w, UI_FOOT_H, UI_FOOT);
         ui_fill(0, top, ui.w * frac / 1000, 3, UI_SEL_BOTTOM);     /* the time left */
-        snprintf(line, sizeof(line), "Starting %s in %d s. Any button stays here.", r->label, countdown);
-        ui_text(&UI_SMALL, UI_PAD, top + 24, line, UI_INK_SOFT, ui.w - 2 * UI_PAD);
+        snprintf(line, sizeof(line), "%s starts in %d. Press any button to stay.",
+                 m->rows[sel].label, countdown);
+        ui_text(&UI_SMALL, UI_PAD, top + 16, line, UI_INK_SOFT, ui.w - 2 * UI_PAD);
     }
     ui_present(p);
 }
@@ -1725,18 +1857,28 @@ static int menu_step(const struct menu *m, int sel, int dir)
 }
 
 /* Run one of the Linux menus (the radio menu's page) on the panel and come
- * back. The menu draws and reads the keys itself. */
-static void run_radio_page(struct inputs *in, const char *page)
+ * back. The menu draws and reads the keys itself. Returns the page's exit
+ * status (podium-radio wifi-setup: 0 connected, 1 set up later), or -1 when
+ * it could not run or was stopped. */
+static int run_radio_page(struct inputs *in, const char *page)
 {
+    int status = -1;
     pid_t pid = fork();
     if (pid == 0) {
         execl("/usr/bin/podium-radio", "podium-radio", page, (char *)NULL);
         _exit(127);
     }
     if (pid > 0)
-        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR && !stop_requested)
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR && !stop_requested)
             ;
     inputs_drain(in);
+    /* Host-side Wi-Fi/Bluetooth pages run with the guest stopped, so this is
+     * the safe point to save the radio keychain. The Quick Menu changes are
+     * saved after the guest stops (same call below run_emulator). */
+    if (access("/usr/bin/iridium-keychain", X_OK) == 0)
+        system("/usr/bin/iridium-keychain save >/dev/null 2>&1");
+    profile_save_host();
+    return pid > 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
 /* 1 if headphones are currently routed (audio-route override or EV_SW jack). */
@@ -1761,6 +1903,46 @@ static int headphones_plugged(const struct inputs *in)
             return 1;
     }
     return 0;
+}
+
+/* Take a screenshot of the panel without blocking the menu. The helper reads
+ * /dev/fb0 and queues the copy into the vPod Photos folder. */
+static void screenshot_take(void)
+{
+    pid_t pid = fork();
+    if (pid == 0) {
+        pid_t g = fork();
+        if (g == 0) {
+            execl("/usr/bin/iridium-screenshot", "iridium-screenshot", (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    if (pid > 0)
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) { }
+}
+
+/* Both volume buttons together take a screenshot. Track the two keys and fire
+ * once per chord; releasing either button arms the next one. */
+static int vol_up_down, vol_down_down, vol_chord_fired;
+static void vol_chord_event(int code, int value)
+{
+    if (code == KEY_VOLUMEUP)
+        vol_up_down = value != 0;
+    else if (code == KEY_VOLUMEDOWN)
+        vol_down_down = value != 0;
+    else
+        return;
+    if (value == 0) {
+        if (!vol_up_down || !vol_down_down)
+            vol_chord_fired = 0;
+        return;
+    }
+    if (value == 1 && vol_up_down && vol_down_down && !vol_chord_fired) {
+        vol_chord_fired = 1;
+        logline("conduit: volume chord: screenshot");
+        screenshot_take();
+    }
 }
 
 /* Wait for one key press that follows a release of the same key (see
@@ -1796,6 +1978,25 @@ static int key_press(struct inputs *in, int timeout_ms)
             int take = 0;
             if (e->type != EV_KEY || e->code >= KEY_MAX)
                 continue;
+            /* Prev+Next+Play/Pause toggles the shared upscale setting from any
+             * Iridium screen, the same chord as inside a guest. */
+            {
+                static struct iridium_overlay_chord ui_chord;
+                int ck = e->code == KEY_LEFT || e->code == KEY_RIGHT || e->code == KEY_PLAYPAUSE;
+                if (ck) {
+                    int act = iridium_overlay_chord_event(
+                        0, 0, 0, e->code == KEY_LEFT, e->code == KEY_RIGHT,
+                        e->code == KEY_PLAYPAUSE, e->value, &ui_chord);
+                    if (act == IRIDIUM_OVERLAY_UPSCALE) {
+                        ir_upscale_save(!ir_upscale_setting());
+                        return 0;       /* redraw the current screen */
+                    }
+                    if (ui_chord.fired)
+                        continue;       /* swallow the rest of the chord */
+                }
+            }
+            if (e->code == KEY_VOLUMEUP || e->code == KEY_VOLUMEDOWN)
+                vol_chord_event(e->code, e->value);
             if (e->value == 0) {
                 key_released_state[e->code / 8] |= (unsigned char)(1u << (e->code % 8));
                 continue;
@@ -1813,7 +2014,7 @@ static int key_press(struct inputs *in, int timeout_ms)
              * later one is the owner's. Requiring a release for every key
              * after boot made the first click on each row do nothing. */
             else if (e->value == 1 &&
-                     (long long)e->time.tv_sec * 1000000 + e->time.tv_usec > in->opened_us + 500000)
+                     (long long)e->input_event_sec * 1000000 + e->input_event_usec > in->opened_us + 500000)
                 take = 1;
             if (!take)
                 continue;
@@ -1840,8 +2041,9 @@ static int key_press(struct inputs *in, int timeout_ms)
 }
 
 /* Show the SSH login in a message page; rotate makes a new password first.
- * The tool's lines are joined for the wrapper, and the panel's font is
- * upper-case, which is why the default password is upper-case too. */
+ * The tool prints one item per line (user, password, each address, then why
+ * SSH cannot be reached, if it cannot), and the page keeps those lines: run
+ * together, the password was hard to pick out of the paragraph. */
 static void ssh_page(struct panel *p, struct inputs *in, int rotate)
 {
     char text[640] = {0};
@@ -1860,11 +2062,10 @@ static void ssh_page(struct panel *p, struct inputs *in, int rotate)
         if (text[0] == 0)
             snprintf(text, sizeof(text),
                      "The SSH tool did not answer. See /data/podium/logs/ssh.log.");
-        for (char *c = text; *c; c++)
-            if (*c == '\n')
-                *c = ' ';
     }
-    message_render(p, rotate ? "New SSH password" : "SSH access", text);
+    struct ir_canvas c = ui_canvas();
+    ir_sky_login(&c, rotate ? "New Password" : "Login", text);
+    ui_present(p);
     for (;;) {
         int key = key_press(in, 1000);
         if (key < 0 || stop_requested)
@@ -1877,14 +2078,6 @@ static void ssh_page(struct panel *p, struct inputs *in, int rotate)
 }
 
 /* ---- Settings, the desktop login and the desktop handoff ---- */
-
-/* 1 when the click (a vibration pulse) is on; see iridium-click.h. */
-static int click_enabled(void)
-{
-    click_state.checked_ms = 0;          /* read the file now, not from the cache */
-    click_setting();
-    return click_state.on;
-}
 
 /* Write a small text file atomically (path.new, then rename). */
 static void write_setting(const char *path, const char *text)
@@ -1912,28 +2105,44 @@ static void flag_set(const char *path, int on)
         close(fd);
 }
 
-/* Light the panel for the menu: full level, scaled by the owner's setting. */
+/* Light the panel for the menu at the guest's full level. */
 static void backlight_menu(void)
 {
     char text[8];
     int fd = open(BACKLIGHT_PATH, O_WRONLY | O_CLOEXEC);
     if (fd < 0)
         return;
-    int n = snprintf(text, sizeof(text), "%u\n", brightness_scale(32));
+    int n = snprintf(text, sizeof(text), "32\n");
     if (write(fd, text, (size_t)n) != n)
         logline("conduit: backlight write failed: %s", strerror(errno));
     close(fd);
 }
 
-/* Wait for a key that leaves a page (anything but the wheel); -1 on stop. */
+/* Wait for a key that leaves a page (anything but the wheel); -1 on stop. On a
+ * question the wheel lights another choice, and the centre button returns the
+ * key that the lit one stands for. */
 static int page_wait(struct inputs *in)
 {
     for (;;) {
         int key = key_press(in, 1000);
+        int question = asked.n > 0 && asked.frame == ui_frames;
+        int back = key == KEY_UP || key == KEY_PAGEUP, on = key == KEY_DOWN || key == KEY_PAGEDOWN;
         if (key < 0 || stop_requested)
             return -1;
-        if (key == 0 || key == KEY_UP || key == KEY_DOWN || key == KEY_PAGEUP || key == KEY_PAGEDOWN)
+        if (question && (back || on || key == KEY_LEFT || key == KEY_RIGHT)) {
+            int sel = ir_dialog_turn(asked.sel, asked.n, on || key == KEY_RIGHT);
+            if (sel != asked.sel) {
+                asked.sel = sel;
+                asked_draw();
+            }
             continue;
+        }
+        if (key == 0 || back || on)
+            continue;
+        if (question && key == KEY_ENTER) {
+            int glyph = asked.choice[asked.sel].glyph;
+            return glyph == UG_BACK ? KEY_BACK : glyph == UG_PLAY ? KEY_PLAYPAUSE : KEY_ENTER;
+        }
         return key;
     }
 }
@@ -1972,143 +2181,335 @@ static int run_capture(const char *cmd, char *out, size_t len)
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 
-/* The last non-empty line of captured output: the line a tool ends with is
- * its answer, and the panel shows the first lines, so a long progress log
- * must not bury the verdict under them. */
+/* Ask one question: Center does what `ok` says, Menu cancels. Returns 1 for
+ * Center. */
+static int confirm_page(struct panel *p, struct inputs *in, int symbol, const char *title,
+                        const char *text, const char *ok)
+{
+    const struct ui_hint hints[] = {{UG_OK, ok}, {UG_BACK, "Cancel"}};
+    message_render_hints(p, symbol, title, text, hints, 2);
+    return page_wait(in) == KEY_ENTER;
+}
+
+/* Tell the owner how something ended and wait for a key. */
+static void result_page(struct panel *p, struct inputs *in, int ok, const char *title, const char *text)
+{
+    message_render(p, ok ? IR_SYM_DONE : IR_SYM_ALERT, title, text);
+    page_wait(in);
+}
+
+/* ---- profile and download preflight ------------------------------------- */
+
+/* Save host settings to the internal profile and the inserted microSD. */
+static void profile_save_host(void)
+{
+    if (access("/usr/bin/iridium-profile", X_OK) == 0)
+        system("/usr/bin/iridium-profile save-host >/dev/null 2>&1");
+}
+
+/* Save guest and host settings after the vPod drive is released. */
+static void profile_save_guest(void)
+{
+    if (access("/usr/bin/iridium-profile", X_OK) == 0)
+        system("/usr/bin/iridium-profile save >/dev/null 2>&1");
+}
+
+/* Erasing the drive discards its guest preferences from the profile while the
+ * host settings and the card's identity stay. */
+static void profile_forget_guest(void)
+{
+    if (access("/usr/bin/iridium-profile", X_OK) == 0)
+        system("/usr/bin/iridium-profile forget-guest >/dev/null 2>&1");
+}
+
+/* True when the inserted microSD carries an iridium/vPod profile (or radio
+ * keychain) to load, primary path or fallback on the vPod drive. */
+static int card_has_profile(void)
+{
+    if (access("/usr/bin/iridium-profile", X_OK) == 0)
+        return system("/usr/bin/iridium-profile present >/dev/null 2>&1") == 0;
+    if (access("/usr/bin/iridium-keychain", X_OK) == 0)
+        return system("/usr/bin/iridium-keychain present >/dev/null 2>&1") == 0;
+    return 0;
+}
+
+/* The Wi-Fi step every setup path shares: podium-radio's wifi-setup page
+ * switches the radio on, lists networks at once and ends by itself when one
+ * connects. A joined network still needs its address before a download can
+ * start, so this waits up to 10 s for one (wifi-state's third field), with a
+ * screen saying so. Returns 1 when the player is online, 0 when the owner
+ * chose to set Wi-Fi up later or the network gave no address. */
+static int wifi_setup(struct panel *p, struct inputs *in)
+{
+    if (run_radio_page(in, "wifi-setup") != 0)
+        return iridium_online();
+    for (int i = 0; i < 20 && !stop_requested; i++) {
+        char out[256] = "", *ip;
+        if (run_capture("/usr/bin/podium-radio-ctl wifi-state 2>/dev/null", out, sizeof out) == 0 &&
+            (ip = strrchr(out, '\t')) && ip[1] && ip[1] != '\n')
+            return 1;
+        if (i == 0)
+            busy_render(p, "Wi-Fi", "Connecting", NULL);
+        usleep(500000);
+    }
+    return iridium_online();
+}
+
+/* Every download passes here first. Online returns 1 at once. Offline says why
+ * Wi-Fi is needed, opens the network list with the radio already on, and
+ * returns 1 once connected; 0 when the owner cancels. what completes "to". */
+static int prompt_wifi_for_download(struct panel *p, struct inputs *in, const char *what)
+{
+    if (iridium_online())
+        return 1;
+    char text[200];
+    snprintf(text, sizeof text, "Connect to Wi-Fi\n\nYou need it to %s.", what);
+    while (confirm_page(p, in, IR_SYM_WIFI, "Wi-Fi", text, "Choose a Network")) {
+        if (wifi_setup(p, in))
+            return 1;
+        snprintf(text, sizeof text, "Not connected yet\n\nYou need Wi-Fi to %s.", what);
+    }
+    return 0;
+}
+
+/* The last line of a tool's output is its answer. The tools prefix a failure
+ * with their own name or "error:" for the log; the owner reads the sentence. */
 static const char *last_line(const char *s)
 {
     const char *last = s;
     for (const char *c = s; *c; c++)
         if (*c == '\n' && c[1])
             last = c + 1;
+    if (!strncmp(last, "iridium-", 8) || !strncmp(last, "podium-", 7)) {
+        const char *colon = strstr(last, ": ");
+        if (colon && !memchr(last, ' ', (size_t)(colon - last)))
+            last = colon + 2;
+    }
+    if (!strncmp(last, "error: ", 7))
+        last += 7;
     return last;
 }
 
-/* The Brightness page: a bar the wheel moves (1-32), applied live. Center
- * or Menu keeps the level. */
-static void brightness_page(struct panel *p, struct inputs *in)
+/* Append bytes to the tail of a captured-output buffer. */
+static void tail_add(char *out, size_t len, size_t *n, const char *s, size_t slen)
 {
-    int level = brightness_setting();
-    for (;;) {
-        char pct[16];
-        ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
-        ui_title_bar("Brightness");
-        int x = UI_PAD + 6, w = ui.w - 2 * (UI_PAD + 6), y = ui.h / 2 - 14, h = 22;
-        ui_fill(x, y, w, h, UI_BAR_RULE);
-        ui_fill(x + 1, y + 1, w - 2, h - 2, UI_FOOT);
-        ui_vgrad(x + 1, y + 1, (w - 2) * level / 32, h - 2, UI_SEL_TOP, UI_SEL_BOTTOM);
-        snprintf(pct, sizeof(pct), "%d%%", (level * 100 + 16) / 32);
-        int tw = ui_text_width(&UI_ROW, pct);
-        ui_text(&UI_ROW, (ui.w - tw) / 2, y - 22, pct, UI_INK, ui.w);
-        ui_text(&UI_SMALL, UI_PAD, ui.h - 16, "Wheel: adjust. Center or Menu: done.", UI_INK_SOFT, ui.w - 2 * UI_PAD);
-        ui_present(p);
-        int key = key_press(in, 1000);
-        if (key < 0)
-            return;
-        if (key == KEY_UP || key == KEY_PAGEUP || key == KEY_LEFT)
-            level -= key == KEY_PAGEUP ? 4 : 1;
-        else if (key == KEY_DOWN || key == KEY_PAGEDOWN || key == KEY_RIGHT)
-            level += key == KEY_PAGEDOWN ? 4 : 1;
-        else if (key == KEY_ENTER || key == KEY_BACK)
-            return;
-        else
-            continue;
-        level = level < 1 ? 1 : level > 32 ? 32 : level;
-        brightness_set(level);
-        backlight_menu();
+    size_t keep = len - 1;
+    if (slen >= keep) {
+        memcpy(out, s + slen - keep, keep);
+        *n = keep;
+    } else {
+        if (*n + slen > keep) {
+            memmove(out, out + *n + slen - keep, keep - slen);
+            *n = keep - slen;
+        }
+        memcpy(out + *n, s, slen);
+        *n += slen;
     }
+    out[*n] = 0;
 }
 
-/* The character sets of the text entry, switched with Play. */
-static const char *const ENTRY_SETS[] = {
-    "abcdefghijklmnopqrstuvwxyz",
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-    "0123456789",
-    "!@#$%^&*()-_=+.,:;?/'\"[]{}<>|\\`~ ",
-};
-static const char *const ENTRY_SET_NAMES[] = { "abc", "ABC", "123", "#+=" };
+/* Run a command and show how far it is (struct ir_progress). Its other output
+ * is kept in out (the tail), as run_capture does. Returns the exit status. */
+static int run_progress(struct panel *p, const char *title, const char *cmd, char *out, size_t len)
+{
+    struct ir_progress g = { .pct = -1, .doing = "Getting Ready" };
+    struct ir_canvas c = ui_canvas();
+    char buf[1024];
+    size_t outn = 0, blen = 0;
+    FILE *f = popen(cmd, "r");
+    out[0] = 0;
+    if (!f)
+        return -1;
+    int fd = fileno(f);
+    long long drawn = 0;
+    for (;;) {
+        struct pollfd pfd = { .fd = fd, .events = POLLIN };
+        char chunk[512];
+        if (now_ms() - drawn >= 120) {          /* the arrows turn eight times a second */
+            drawn = now_ms();
+            ir_progress_draw(&c, title, &g, drawn);
+            ui_present(p);
+        }
+        int pr = poll(&pfd, 1, 120);
+        if (pr < 0 && errno != EINTR)
+            break;
+        if (pr <= 0)
+            continue;
+        ssize_t r = read(fd, chunk, sizeof chunk);
+        if (r <= 0)
+            break;
+        for (ssize_t i = 0; i < r; i++) {
+            if (chunk[i] == '\n') {
+                buf[blen] = 0;
+                if (blen && !ir_progress_line(&g, buf, now_ms())) {
+                    tail_add(out, len, &outn, buf, blen);
+                    tail_add(out, len, &outn, "\n", 1);
+                }
+                blen = 0;
+            } else if (chunk[i] != '\r' && blen + 1 < sizeof buf) {
+                buf[blen++] = chunk[i];
+            }
+        }
+    }
+    buf[blen] = 0;
+    if (blen && !ir_progress_line(&g, buf, now_ms()))
+        tail_add(out, len, &outn, buf, blen);
+    while (outn && (out[outn - 1] == '\n' || out[outn - 1] == ' '))
+        out[--outn] = 0;
+    int st = pclose(f);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+static void card_cid(char *cid, size_t cap)
+{
+    cid[0] = 0;
+    char sd[32], path[160];
+    const char *dev = sd_block_name(sd, sizeof sd);
+    if (!dev)
+        return;
+    snprintf(path, sizeof path, "/sys/block/%s/device/cid", dev);
+    FILE *f = fopen(path, "re");
+    if (!f)
+        return;
+    if (fgets(cid, cap, f))
+        cid[strcspn(cid, "\r\n")] = 0;
+    else
+        cid[0] = 0;
+    fclose(f);
+}
+
+/* Read the vPod's name from the card. The selector runs with no guest, so a
+ * failed read means the card is gone or unnamed: forget the old name instead
+ * of showing a stale cache (and so onboarding runs for a new unnamed card). */
+static void vpod_name_refresh(void)
+{
+    char out[160] = "";
+    int rc = run_capture("/usr/bin/iridium-vpod name --card 2>/dev/null", out, sizeof out);
+    if (rc == 0 && out[0]) {
+        char *nl = strchr(out, '\n');
+        if (nl) *nl = 0;
+        snprintf(vpod_name_cache, sizeof vpod_name_cache, "%s", out);
+        vpod_name_known = 1;
+        return;
+    }
+    /* A card profile can carry the name in its host settings while the
+     * guest's iTunesDB is not readable yet; restore already applied it. An
+     * HFS+ card cannot be renamed from Linux, so the name chosen at setup is
+     * cached here together with the card's CID. */
+    int cached = card_profile_at_boot;
+    if (!cached) {
+        char cid[80] = "", saved[80] = "", path[64];
+        card_cid(cid, sizeof cid);
+        snprintf(path, sizeof path, "%s/vpod-name-cid", IRIDIUM_STATE);
+        FILE *cf = fopen(path, "re");
+        if (cf) {
+            if (fgets(saved, sizeof saved, cf))
+                saved[strcspn(saved, "\r\n")] = 0;
+            fclose(cf);
+            if (!strcmp(saved, cid))
+                cached = 1;
+        }
+    }
+    if (cached) {
+        FILE *f = fopen(IRIDIUM_STATE "/vpod-name", "re");
+        if (f) {
+            if (fgets(out, sizeof out, f)) {
+                out[strcspn(out, "\r\n")] = 0;
+                fclose(f);
+                if (out[0]) {
+                    snprintf(vpod_name_cache, sizeof vpod_name_cache, "%s", out);
+                    vpod_name_known = 1;
+                    return;
+                }
+            } else {
+                fclose(f);
+            }
+        }
+    }
+    vpod_name_known = 0;
+    vpod_name_cache[0] = 0;
+}
+
+/* Set the vPod's name through iridium-vpod (no shell quoting: the name is an
+ * argv element). Returns 0 on success. */
+static int run_vpod_name_set(const char *name)
+{
+    pid_t pid = fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0) {
+        execl("/usr/bin/iridium-vpod", "iridium-vpod", "name", name, (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
 
 /* Type a line of text with the wheel. The wheel picks a character from the
- * strip, Center adds it, Left removes the last one, Play changes the set
- * (abc, ABC, 123, symbols), Right accepts and Menu cancels. secret: show
- * dots instead of the text (the character being chosen is always shown).
+ * strip (ending in the Return/Enter glyph), Center adds it or accepts on the
+ * glyph, Left removes the last one, Play changes the set (abc, ABC, 123,
+ * symbols), Next-track (Enter) accepts and Menu cancels. secret: show dots
+ * instead of the text (the character being chosen is always shown).
  * hint: one line of small print under the field, may be NULL.
  * Returns 1 when accepted (out holds the text), 0 when cancelled, -1 on stop. */
-static int text_entry(struct panel *p, struct inputs *in, const char *title, const char *hint,
-                      char *out, size_t len, int secret)
+static int text_entry_ex(struct panel *p, struct inputs *in, const char *title, const char *hint,
+                         char *out, size_t len, int secret, const char *initial)
 {
     int set = 0, pos = 0;
-    size_t n = 0;
-    out[0] = 0;
+    if (initial && initial != out)
+        snprintf(out, len, "%s", initial);
+    else if (!initial)
+        out[0] = 0;
+    size_t n = strlen(out);
     for (;;) {
-        const char *chars = ENTRY_SETS[set];
+        const char *chars = IR_CHARSET_SETS[set];
         int count = (int)strlen(chars);
+        int choices = ir_charset_choices(set);
         char shown[80];
-        ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
-        ui_title_bar(title);
-
-        /* the field */
-        int fy = UI_TITLE_H + 22;
-        ui_fill(UI_PAD, fy, ui.w - 2 * UI_PAD, 44, UI_BAR_RULE);
-        ui_fill(UI_PAD + 1, fy + 1, ui.w - 2 * UI_PAD - 2, 42, UI_FIELD);
         size_t k;
         for (k = 0; k < n && k < sizeof(shown) - 1; k++)
             shown[k] = secret ? '*' : out[k];
         shown[k] = 0;
-        int tw = ui_text_width(&UI_ROW, shown);
-        int maxw = ui.w - 2 * UI_PAD - 30;
-        const char *visible = shown;
-        while (tw > maxw && *visible)                      /* keep the end in view */
-            tw = ui_text_width(&UI_ROW, ++visible);
-        ui_text(&UI_ROW, UI_PAD + 12, fy + 31, visible, UI_INK, maxw);
-        ui_fill(UI_PAD + 13 + tw, fy + 10, 2, 26, UI_SEL_BOTTOM);   /* the caret */
-        if (hint)
-            ui_text(&UI_SMALL, UI_PAD, fy + 68, hint, UI_INK_SOFT, ui.w - 2 * UI_PAD);
-
-        /* the strip: the chosen character large in the middle */
-        int sy = fy + 86, cell = 40;
-        ui_vgrad(ui.w / 2 - cell / 2, sy, cell, 52, UI_SEL_TOP, UI_SEL_BOTTOM);
-        for (int d = -5; d <= 5; d++) {
-            char c[2] = { chars[((pos + d) % count + count) % count], 0 };
-            const char *label = c[0] == ' ' ? "_" : c;
-            int cw = ui_text_width(&UI_ROW, label);
-            uint32_t ink = d == 0 ? UI_ON_SEL : (d == -1 || d == 1) ? UI_INK : UI_INK_SOFT;
-            ui_text(&UI_ROW, ui.w / 2 + d * cell - cw / 2, sy + 35, label, ink, cell);
-        }
-        char sets[64];
-        snprintf(sets, sizeof(sets), "Play: %s", ENTRY_SET_NAMES[(set + 1) % 4]);
-        ui_text(&UI_SMALL, UI_PAD, ui.h - 40, "Center: add   Left: delete   Right: done", UI_INK_SOFT, ui.w - 2 * UI_PAD);
-        ui_text(&UI_SMALL, UI_PAD, ui.h - 14, sets, UI_INK_SOFT, ui.w / 2);
-        int mw = ui_text_width(&UI_SMALL, "Menu: cancel");
-        ui_text(&UI_SMALL, ui.w - UI_PAD - mw, ui.h - 14, "Menu: cancel", UI_INK_SOFT, mw + 1);
+        struct ir_canvas c = ui_canvas();
+        ir_entry_screen(&c, title, title, hint, shown, set, pos, strncmp(title, "Search", 6) == 0);
         ui_present(p);
 
         int key = key_press(in, 1000);
         if (key < 0)
             return -1;
         if (key == KEY_UP)
-            pos = (pos - 1 + count) % count;
+            pos = (pos - 1 + choices) % choices;
         else if (key == KEY_DOWN)
-            pos = (pos + 1) % count;
+            pos = (pos + 1) % choices;
         else if (key == KEY_PAGEUP)
-            pos = (pos - 4 + count * 4) % count;
+            pos = (pos - 4 + choices * 4) % choices;
         else if (key == KEY_PAGEDOWN)
-            pos = (pos + 4) % count;
-        else if (key == KEY_ENTER && n + 1 < len) {
-            out[n++] = chars[pos];
-            out[n] = 0;
+            pos = (pos + 4) % choices;
+        else if (key == KEY_ENTER) {
+            if (pos == count)
+                return 1;
+            if (n + 1 < len) {
+                out[n++] = chars[pos];
+                out[n] = 0;
+            }
         } else if (key == KEY_LEFT && n) {
             out[--n] = 0;
         } else if (key == KEY_PLAYPAUSE) {
-            set = (set + 1) % 4;
+            set = (set + 1) % IR_CHARSET_COUNT;
             pos = 0;
-        } else if (key == KEY_RIGHT) {
+        } else if (key == KEY_RIGHT || key == KEY_NEXTSONG) {
             return 1;
         } else if (key == KEY_BACK) {
-            out[0] = 0;
-            return 0;
+            return 0;                   /* keep typed text for the caller */
         }
     }
+}
+
+static int text_entry(struct panel *p, struct inputs *in, const char *title, const char *hint,
+                      char *out, size_t len, int secret)
+{
+    return text_entry_ex(p, in, title, hint, out, len, secret, NULL);
 }
 
 /* Feed text to a command's standard input; returns its exit status (-1 if
@@ -2271,14 +2672,14 @@ static void pkg_busy_render(struct panel *p, const char *title, const char *out,
     snprintf(dots, sizeof(dots), "%.*s", n, "...");
     ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
     ui_title_bar(title);
-    ui_text(&UI_ROW, UI_PAD, UI_TITLE_H + 54, "Working", UI_INK, ui.w - 2 * UI_PAD);
-    ui_text(&UI_ROW, UI_PAD + ui_text_width(&UI_ROW, "Working"), UI_TITLE_H + 54,
+    ui_text(&UI_ROW, UI_PAD, UI_TITLE_H + 34, "Working", UI_INK, ui.w - 2 * UI_PAD);
+    ui_text(&UI_ROW, UI_PAD + ui_text_width(&UI_ROW, "Working"), UI_TITLE_H + 34,
             dots, UI_SEL_BOTTOM, 40);
-    ui_text(&UI_SMALL, UI_PAD, UI_TITLE_H + 84,
+    ui_text(&UI_SMALL, UI_PAD, UI_TITLE_H + 58,
             "Keep the player on. Wi-Fi may be needed.", UI_INK_SOFT, ui.w - 2 * UI_PAD);
     if (tail[0])
-        ui_text(&UI_SMALL, UI_PAD, UI_TITLE_H + 116, tail, UI_INK, ui.w - 2 * UI_PAD);
-    ui_text(&UI_SMALL, UI_PAD, ui.h - 16, "This can take a minute.", UI_INK_SOFT,
+        ui_text(&UI_SMALL, UI_PAD, UI_TITLE_H + 82, tail, UI_INK, ui.w - 2 * UI_PAD);
+    ui_text(&UI_SMALL, UI_PAD, ui.h - 8, "This can take a minute.", UI_INK_SOFT,
             ui.w - 2 * UI_PAD);
     ui_present(p);
 }
@@ -2534,55 +2935,27 @@ static int pkg_matches(const char *name, const char *query)
     return 0;
 }
 
-/* Draw one page of the browser. Package names can be long, so the version
- * gets the right-hand column and the name is truncated before it. */
+/* Draw one page of the package browser: installed packages say so, the rest
+ * show their version. */
 static void pkg_list_render(struct panel *p, const struct pkg_entry *list, const int *hits,
                             int n, int sel, const char *title)
 {
-    int rows = (ui.h - UI_TITLE_H - 28) / UI_ROW_H;
-    int first = sel - rows / 2;
-    if (first > n - rows) first = n - rows;
-    if (first < 0) first = 0;
+    struct ir_canvas c = ui_canvas();
+    int first = ui_list_first(title, sel, n);
     ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
     ui_title_bar(title);
-    for (int i = first; i < n && i < first + rows; i++) {
+    for (int i = first; i < n && i < first + IR_LIST_ROWS; i++) {
         const struct pkg_entry *e = &list[hits[i]];
-        int y = UI_TITLE_H + (i - first) * UI_ROW_H;
-        int on = i == sel;
-        if (on) {
-            ui_vgrad(0, y, ui.w, UI_ROW_H, UI_SEL_TOP, UI_SEL_BOTTOM);
-            ui_fill(6, y + 19, 4, 7, UI_ON_SEL);
-        } else if (e->installed) {
-            ui_fill(6, y + 19, 4, 7, UI_SEL_BOTTOM);
-        }
-        int right = ui.w - UI_PAD;
-        int vw = ui_text_width(&UI_SMALL, e->version);
-        if (vw > ui.w / 2)
-            vw = ui.w / 2;
-        ui_text(&UI_SMALL, right - vw, y + 27, e->version,
-                on ? UI_ON_SEL : UI_INK_SOFT, vw + 1);
-        int maxw = right - vw - 14 - UI_PAD;
-        ui_text(&UI_ROW, UI_PAD, y + 29, e->name, on ? UI_ON_SEL : UI_INK, maxw);
+        ir_list_row(&c, i - first, ui.w, e->name, e->installed ? "Installed" : e->version,
+                    i == sel ? IR_ROW_SELECTED : 0);
     }
-    if (first + rows < n)
-        for (int k = 0; k < 10; k++)
-            for (int x = 0; x < ui.w; x++)
-                ui_blend(x, UI_TITLE_H + rows * UI_ROW_H - 10 + k, UI_GROUND, (unsigned)(k * 22));
-    char line[96];
-    snprintf(line, sizeof(line), "%d-%d of %d", first + 1,
-             first + rows < n ? first + rows : n, n);
-    ui_text(&UI_SMALL, UI_PAD, ui.h - 16, line, UI_INK_SOFT, ui.w / 2);
-    int mw = ui_text_width(&UI_SMALL, "Open: Center. Back: Menu.");
-    if (mw < ui.w - 2 * UI_PAD)
-        ui_text(&UI_SMALL, ui.w - UI_PAD - mw, ui.h - 16, "Open: Center. Back: Menu.",
-                UI_INK_SOFT, mw + 1);
+    ir_list_scrollbar(&c, ui.w, first, n);
     ui_present(p);
 }
 
 static int pkg_confirm(struct panel *p, struct inputs *in, const char *title, const char *text)
 {
-    message_render(p, title, text);
-    return page_wait(in) == KEY_ENTER;
+    return confirm_page(p, in, IR_SYM_SYNC, title, text, "Continue");
 }
 
 static void pkg_show_result(struct panel *p, struct inputs *in, const char *title,
@@ -2600,7 +2973,7 @@ static void pkg_show_result(struct panel *p, struct inputs *in, const char *titl
         snprintf(text, sizeof(text), "APK reported an error. %s",
                  tail[0] ? tail : "No details were returned. Check Wi-Fi and free space.");
     logline("conduit: packages: %s: %s", title, tail[0] ? tail : "(no output)");
-    message_render(p, title, text);
+    message_render(p, status ? IR_SYM_ALERT : IR_SYM_DONE, title, text);
     page_wait(in);
 }
 
@@ -2613,7 +2986,7 @@ static void pkg_install_page(struct panel *p, struct inputs *in, const struct pk
     char *argv[] = { "apk", "add", "--no-cache", (char *)e->name, NULL };
 
     if (package_free_mb() < 12) {
-        message_render(p, "Packages",
+        message_render(p, IR_SYM_ALERT, "Packages",
                        "There is not enough free space in desktop storage for another package. "
                        "Remove some packages or free card space first.");
         page_wait(in);
@@ -2623,14 +2996,15 @@ static void pkg_install_page(struct panel *p, struct inputs *in, const struct pk
     if (installed)
         snprintf(text, sizeof(text),
                  "%s is installed (%s). APK will reinstall it or upgrade it with the repository version"
-                 " (%s). Center: install. Menu: cancel.",
+                 " (%s).",
                  e->name, installed, e->version);
     else
         snprintf(text, sizeof(text),
-                 "Install %s %s? It will be stored in desktop storage (MicroSD overlay when available). "
-                 "Center: install. Menu: cancel.",
+                 "Install %s %s? It will be stored in desktop storage (MicroSD overlay when available).",
                  e->name, e->version);
     if (!pkg_confirm(p, in, title, text))
+        return;
+    if (!prompt_wifi_for_download(p, in, "download the package"))
         return;
     int status = apk_capture(argv, &out, 64 * 1024, p, title, 300000);
     if (status == 0) {
@@ -2676,13 +3050,12 @@ static int pkg_uninstall_page(struct panel *p, struct inputs *in, const struct p
         snprintf(text, sizeof(text),
                  "%s is a core desktop or package-manager package and cannot be removed here.",
                  e->name);
-        message_render(p, title, text);
+        message_render(p, IR_SYM_ALERT, title, text);
         page_wait(in);
         return 0;
     }
     snprintf(text, sizeof(text),
-             "Uninstall %s (%s)? Unused dependencies installed for it may also be removed. "
-             "Center: uninstall. Menu: cancel.",
+             "Uninstall %s (%s)? Unused dependencies installed for it may also be removed.",
              e->name, e->version[0] ? e->version : "installed");
     if (!pkg_confirm(p, in, title, text))
         return 0;
@@ -2710,31 +3083,17 @@ static void pkg_action_page(struct panel *p, struct inputs *in, const struct pkg
     int core = pkg_is_core(e->name);
     int sel = 0;
     for (;;) {
-        const char *labels[2] = { "Reinstall / Upgrade", "Uninstall package" };
-        const char *values[2] = { e->version[0] ? e->version : installed,
-                                  core ? "Protected" : "Remove" };
+        const char *labels[2] = { "Update or Reinstall", "Remove" };
+        const char *values[2] = { installed, "" };
         ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
         ui_title_bar(e->name);
-        for (int i = 0; i < 2; i++) {
-            int y = UI_TITLE_H + i * UI_ROW_H;
-            int on = (i == sel);
-            int enabled = (i == 0 || !core);
-            uint32_t ink = on ? UI_ON_SEL : (enabled ? UI_INK : UI_INK_OFF);
-            if (on)
-                ui_vgrad(0, y, ui.w, UI_ROW_H, UI_SEL_TOP, UI_SEL_BOTTOM);
-            int right = ui.w - UI_PAD;
-            int vw = ui_text_width(&UI_SMALL, values[i]);
-            ui_text(&UI_SMALL, right - vw, y + 27, values[i],
-                    on ? UI_ON_SEL : UI_INK_SOFT, vw + 1);
-            ui_text(&UI_ROW, UI_PAD, y + 29, labels[i], ink, right - vw - 14 - UI_PAD);
-        }
-        char info[128];
-        snprintf(info, sizeof(info), "Installed: %s (%s)", installed,
-                 core ? "core package protected" : "removable");
-        ui_text(&UI_SMALL, UI_PAD, UI_TITLE_H + 2 * UI_ROW_H + 22, info,
-                UI_INK_SOFT, ui.w - 2 * UI_PAD);
-        ui_text(&UI_SMALL, UI_PAD, ui.h - 16,
-                "Wheel: choose. Center: open. Menu: back.", UI_INK_SOFT, ui.w - 2 * UI_PAD);
+        struct ir_canvas c = ui_canvas();
+        for (int i = 0; i < 2; i++)
+            ir_list_row(&c, i, ui.w, labels[i], values[i],
+                        (i == sel ? IR_ROW_SELECTED : 0) | (i == 1 && core ? IR_ROW_DIMMED : 0));
+        if (core)
+            ui_text(&UI_SMALL, IR_LIST_INSET, ir_row_base(2), "Iridium needs this package.",
+                    UI_INK_SOFT, ui.w - 2 * IR_LIST_INSET);
         ui_present(p);
         int key = key_press(in, 1000);
         if (key < 0 || key == KEY_BACK)
@@ -2748,7 +3107,7 @@ static void pkg_action_page(struct panel *p, struct inputs *in, const struct pkg
                 return;
             }
             if (core) {
-                message_render(p, e->name,
+                message_render(p, IR_SYM_ALERT, e->name,
                                "Core system and desktop packages cannot be uninstalled safely.");
                 page_wait(in);
             } else {
@@ -2770,7 +3129,7 @@ static void pkg_browse(struct panel *p, struct inputs *in, const char *query, in
         list = pkg_installed;
         n = pkg_installed_n;
     } else if (pkg_load_available(p) != 0) {
-        message_render(p, "Packages", pkg_error[0] ? pkg_error : "APK did not return a package list.");
+        message_render(p, IR_SYM_ALERT, "Packages", pkg_error[0] ? pkg_error : "APK did not return a package list.");
         page_wait(in);
         return;
     } else {
@@ -2778,7 +3137,7 @@ static void pkg_browse(struct panel *p, struct inputs *in, const char *query, in
         n = pkg_available_n;
     }
     if (n == 0) {
-        message_render(p, installed_only ? "Installed packages" : "Packages",
+        message_render(p, IR_SYM_INFO, installed_only ? "Installed packages" : "Packages",
                        installed_only ? "No packages are installed yet." : "No packages are available.");
         page_wait(in);
         return;
@@ -2792,7 +3151,7 @@ static void pkg_browse(struct panel *p, struct inputs *in, const char *query, in
         if (pkg_matches(list[i].name, query))
             hits[count++] = i;
     if (count == 0) {
-        message_render(p, "Packages", "No package matches that search. Try a shorter name.");
+        message_render(p, IR_SYM_ALERT, "Packages", "No package matches that search. Try a shorter name.");
         page_wait(in);
         free(hits);
         return;
@@ -2844,7 +3203,7 @@ static void pkg_browse(struct panel *p, struct inputs *in, const char *query, in
 static void packages_page(struct panel *p, struct inputs *in, int action)
 {
     if (!package_available()) {
-        message_render(p, "Packages", "The desktop's Alpine package keeper is not installed.");
+        message_render(p, IR_SYM_ALERT, "Packages", "The desktop's Alpine package keeper is not installed.");
         page_wait(in);
         return;
     }
@@ -2853,13 +3212,15 @@ static void packages_page(struct panel *p, struct inputs *in, int action)
     } else if (action == TOOL_PKG_SEARCH) {
         char query[64] = {0};
         int got = text_entry(p, in, "Search packages",
-                             "Wheel picks a letter. Right: search. Menu: back.",
+                             "Type a package name.",
                              query, sizeof(query), 0);
         if (got > 0)
             pkg_browse(p, in, query, 0);
     } else if (action == TOOL_PKG_INSTALLED) {
         pkg_browse(p, in, "", 1);
     } else if (action == TOOL_PKG_UPDATE) {
+        if (!prompt_wifi_for_download(p, in, "update the package lists"))
+            return;
         char *out = NULL;
         char *argv[] = { "apk", "update", NULL };
         int status = apk_capture(argv, &out, 64 * 1024, p, "Package lists", 180000);
@@ -2869,14 +3230,16 @@ static void packages_page(struct panel *p, struct inputs *in, int action)
         free(out);
     } else if (action == TOOL_PKG_UPGRADE) {
         if (package_free_mb() < 16) {
-            message_render(p, "Upgrade packages",
+            message_render(p, IR_SYM_ALERT, "Upgrade packages",
                            "There is not enough free space to upgrade safely. Free some space first.");
             page_wait(in);
             return;
         }
         if (!pkg_confirm(p, in, "Upgrade packages",
                          "Upgrade all installed Alpine packages? This needs Wi-Fi and can take "
-                         "a few minutes. Center: upgrade. Menu: cancel."))
+                         "a few minutes."))
+            return;
+        if (!prompt_wifi_for_download(p, in, "upgrade packages"))
             return;
         char *out = NULL;
         char *argv[] = { "apk", "upgrade", "--no-cache", NULL };
@@ -2919,11 +3282,11 @@ static int desktop_login(struct panel *p, struct inputs *in, char *user, size_t 
     char users[8][32], pw[64], title[64];
     int n = desktop_users(users, 8), pick = 0;
     if (n == 0) {
-        message_render(p, "Desktop", "The desktop has no accounts. Reinstall Iridium's desktop.");
+        message_render(p, IR_SYM_ALERT, "Desktop", "The desktop has no accounts. Reinstall Iridium's desktop.");
         return page_wait(in) < 0 ? -1 : 0;
     }
     if (n > 1) {
-        struct menu m;
+        struct menu m = {0};
         m.n = 0;
         m.title = "Who is this?";
         for (int i = 0; i < n; i++)
@@ -2952,7 +3315,7 @@ static int desktop_login(struct panel *p, struct inputs *in, char *user, size_t 
             return got;
         char cmd[128];
         snprintf(cmd, sizeof(cmd), DESKTOP_TOOL " check %.31s", users[pick]);
-        message_render(p, "Desktop", "Checking...");
+        busy_render(p, "Desktop", "Checking", NULL);
         int ok = run_with_input(cmd, pw) == 0;
         memset(pw, 0, sizeof(pw));
         if (ok) {
@@ -2960,7 +3323,7 @@ static int desktop_login(struct panel *p, struct inputs *in, char *user, size_t 
             return 1;
         }
         logline("conduit: desktop login for %s refused", users[pick]);
-        message_render(p, "Desktop", "That password is not right. Try again, or press Menu to go back.");
+        message_render(p, IR_SYM_ALERT, "Desktop", "That password is not right. Try again, or press Menu to go back.");
         if (page_wait(in) < 0)
             return -1;
     }
@@ -2978,14 +3341,14 @@ static void desktop_password_page(struct panel *p, struct inputs *in)
     if (text_entry(p, in, "Type it again", NULL, again, sizeof(again), 1) <= 0)
         return;
     if (strcmp(pw, again) != 0) {
-        message_render(p, "Desktop password", "The two passwords were different. Nothing was changed.");
+        message_render(p, IR_SYM_ALERT, "Desktop password", "The two passwords were different. Nothing was changed.");
     } else {
         snprintf(cmd, sizeof(cmd), DESKTOP_TOOL " passwd %s", user);
         if (run_with_input(cmd, pw) == 0) {
             flag_set(IRIDIUM_STATE "/desktop-password-set", 1);
-            message_render(p, "Desktop password", "Changed. Use it next time you start the desktop.");
+            message_render(p, IR_SYM_DONE, "Desktop password", "Changed. Use it next time you start the desktop.");
         } else {
-            message_render(p, "Desktop password", "The password could not be changed. See /data/podium/logs/desktop.log.");
+            message_render(p, IR_SYM_ALERT, "Desktop password", "The password could not be changed. See /data/podium/logs/desktop.log.");
         }
     }
     memset(pw, 0, sizeof(pw));
@@ -3002,28 +3365,105 @@ static void vnc_page(struct panel *p, struct inputs *in)
                 ip, sizeof(ip));
     snprintf(text, sizeof(text), "Password: %s. While the desktop runs, connect a VNC viewer to %s port 5900.",
              pw[0] ? pw : "(none)", ip[0] ? ip : "this player");
-    message_render(p, "VNC password", text);
+    message_render(p, IR_SYM_INFO, "VNC password", text);
     page_wait(in);
 }
 
-/* Settings > About this player: credits, addresses, and installed components. */
-static void about_page(struct panel *p, struct inputs *in)
+/* The value of a "key": "value" member of a small JSON file, or "". */
+static const char *json_value(const char *path, const char *key, char *out, size_t size)
 {
-    char ip[96], text[512], kernel[64];
-    run_capture("ip -4 -o addr show 2>/dev/null | awk '$2 != \"lo\" {sub(\"/.*\", \"\", $4); printf \"%s \", $4}'",
-                ip, sizeof(ip));
-    run_capture("uname -r", kernel, sizeof(kernel));
-    /* The credit line is required by the licences of the code the player
-     * carries; the full texts are staged by make-flash-package.py. */
-    snprintf(text, sizeof(text),
-             "Iridium — built on Y2Linux %s, includes Reborn. The vPod runner derives from "
-             "retailos-y1 by spirk0 (GPL-2.0); RepriseOS by lgreitis and contributors "
-             "(GPL-3.0); Rockbox by its contributors (GPL-2.0+). Licences and credits: "
-             "/usr/share/podium/licenses. Addresses: %s. Systems: %d. Desktop: %s.",
-             kernel, ip[0] ? ip : "none", N_SYSTEMS,
-             access(DESKTOP_ROOT "/usr/bin/Xorg", X_OK) == 0 ? "installed" : "not installed");
-    message_render(p, "About this player", text);
-    page_wait(in);
+    char text[4096], want[48];
+    out[0] = 0;
+    FILE *f = fopen(path, "re");
+    if (!f)
+        return out;
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    snprintf(want, sizeof want, "\"%s\"", key);
+    char *p = strstr(text, want);
+    p = p ? strchr(p + strlen(want), ':') : NULL;
+    if (p && p[1 + strspn(p + 1, " \t\r\n")] == '"') {
+        p = strchr(p, '"') + 1;
+        snprintf(out, size, "%.*s", (int)strcspn(p, "\""), p);
+    }
+    return out;
+}
+
+/* Settings > About, in the look of the iPod's own About: the wheel turns the
+ * pages (storage, versions, how to update Iridium, credits), Menu leaves. */
+enum { ABOUT_STORAGE, ABOUT_VERSIONS, ABOUT_UPDATE, ABOUT_CREDITS, ABOUT_PAGES };
+static void about_page(struct panel *p, struct inputs *in, int page)
+{
+    char used[32] = "", free_text[32] = "", iridium[32], reprise[32], linux_ver[64], ip[96], out[256] = "";
+    long card = 0, lin = 0, lin_used = 0, vp = 0, vp_used = 0;
+    const char *title = vpod_name_cache[0] ? vpod_name_cache : "iPod";
+    if (run_capture(SPLIT_TOOL " status 2>/dev/null", out, sizeof out) != 0 ||
+        sscanf(out, "card %ld linux %ld %ld vpod %ld %ld", &card, &lin, &lin_used, &vp, &vp_used) != 5 ||
+        vp <= 0 || vp_used < 0)
+        vp = 0;
+    if (vp) {
+        snprintf(used, sizeof used, "%.1f GB Used", vp_used / 1024.0);
+        snprintf(free_text, sizeof free_text, "%.1f GB Free", (vp - vp_used) / 1024.0);
+    }
+    json_value("/etc/y2linux/versions.json", "release_version", iridium, sizeof iridium);
+    json_value("/data/podium/guest/classic/release/classic-manifest.json", "version", reprise, sizeof reprise);
+    run_capture("uname -r", linux_ver, sizeof linux_ver);
+    linux_ver[strcspn(linux_ver, "-")] = 0;
+    run_capture("ip -4 -o addr show wlan0 2>/dev/null | awk '{sub(\"/.*\", \"\", $4); print $4; exit}'", ip, sizeof ip);
+    /* Iridium's own revision is what its owner can compare with a download. */
+    char *rev = strstr(iridium, "-iridium.");
+    const char *label[6], *value[6];
+    int n = 0;
+    label[n] = "Iridium", value[n++] = rev ? rev + 9 : iridium[0] ? iridium : "Unknown";
+    if (package_has_reprise() && reprise[0])
+        label[n] = "RepriseOS", value[n++] = reprise;
+    label[n] = "Linux", value[n++] = linux_ver[0] ? linux_ver : "Unknown";
+    label[n] = "Wi-Fi", value[n++] = ip[0] ? ip : "Not Connected";
+    static const char *const credits[] = {
+        "Iridium is built on Y2Linux. The vPod is",
+        "based on retailos-y1 by spirk0 (GPL-2.0).",
+        "RepriseOS by lgreitis and contributors",
+        "(GPL-3.0). Rockbox by its contributors",
+        "(GPL-2.0 or later). Licences are in",
+        "/usr/share/podium/licenses on your Y2.",
+    };
+    static const char *const update[] = {
+        "Connect your Y2 to a computer and use",
+        "Innioasis Updater to install the latest",
+        "Iridium. Your music, name and settings",
+        "stay on your microSD card.",
+    };
+    for (;;) {
+        struct ir_canvas c = ui_canvas();
+        if (page == ABOUT_STORAGE) {
+            if (vp)
+                ir_sky_capacity(&c, title, used, free_text, (int)(vp_used * 100 / vp));
+            else
+                ir_sky_facts(&c, title, (const char *const[]){"Storage"}, (const char *const[]){"No Card"}, 1);
+        } else if (page == ABOUT_VERSIONS) {
+            ir_sky_facts(&c, title, label, value, n);
+        } else {
+            const char *const *text = page == ABOUT_UPDATE ? update : credits;
+            int lines = page == ABOUT_UPDATE ? 4 : 6;
+            ir_sky_page(&c, title);
+            ir_text_centred(&c, &UI_HEAD, ui.w / 2, 62, page == ABOUT_UPDATE ? "Updating Iridium" : "Credits",
+                            0xFFFFFFu, ui.w - 24);
+            for (int i = 0; i < lines; i++)
+                ir_text_centred(&c, &UI_SMALL, ui.w / 2, 92 + i * 19, text[i], 0xF0F0F0u, ui.w - 16);
+        }
+        ir_sky_dots(&c, page, ABOUT_PAGES);
+        ui_present(p);
+        int key = key_press(in, 1000);
+        if (key < 0 || key == KEY_BACK)
+            return;
+        if (key == KEY_UP || key == KEY_PAGEUP)
+            page = page > 0 ? page - 1 : 0;
+        else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
+            page = page < ABOUT_PAGES - 1 ? page + 1 : page;
+        else if (key == KEY_ENTER)
+            page = (page + 1) % ABOUT_PAGES;
+    }
 }
 
 /* Choose which Rockbox fork a computer sees at /.rockbox in USB disk mode. */
@@ -3038,7 +3478,7 @@ static void rb_usb_page(struct panel *p, struct inputs *in)
     run_capture("dev=$(/usr/bin/podium-drive path 2>/dev/null) && [ -n \"$dev\" ] && /usr/bin/iridium-rbroot list \"$dev\" 2>/dev/null",
                 list_out, sizeof(list_out));
 
-    struct menu m;
+    struct menu m = {0};
     memset(&m, 0, sizeof(m));
     m.title = "Rockbox USB fork";
     menu_add(&m, "default", strcmp(cur, "default") == 0 ? "Active" : NULL, ROW_TOOL, 0);
@@ -3073,54 +3513,41 @@ static void rb_usb_page(struct panel *p, struct inputs *in)
             snprintf(cmd, sizeof(cmd), "/usr/bin/iridium-rbroot pref '%s' 2>&1", m.rows[sel].label);
             run_capture(cmd, res, sizeof(res));
             snprintf(res, sizeof(res), "USB disk mode will show '%s' at /.rockbox.", m.rows[sel].label);
-            message_render(p, "Rockbox USB fork", res);
+            message_render(p, IR_SYM_INFO, "Rockbox USB fork", res);
             page_wait(in);
             return;
         }
     }
 }
 
-/* Format partition 2 of the vPod drive as a clean FAT32 iPod after explicit
- * consent. The tool writes the empty iTunesDB too: without it libgpod and
- * Apple's hosts treat the formatted volume as an uninitialized disk. */
-static void format_win_page(struct panel *p, struct inputs *in)
+/* Erase the vPod drive for a Mac (HFS+) or for Windows and Linux (FAT32) after
+ * a clear yes. The tool also writes the empty iPod folders and database, so
+ * the iPod and the computer both know the drive. Nothing else on the card or
+ * in the Y2 is touched, and no restart is needed. */
+static void format_page(struct panel *p, struct inputs *in, int mac)
 {
-    message_render(p, "Format drive for Windows",
-                   "Erase all music and data on the vPod drive and format as FAT32? "
-                   "Internal Y2Linux storage stays untouched. Center: erase & format. Menu: cancel.");
-    if (page_wait(in) != KEY_ENTER)
-        return;
-    message_render(p, "Format drive for Windows", "Formatting vPod partition as FAT32...");
+    const char *title = mac ? "Erase for Mac" : "Erase for Windows";
     char out[512] = "";
-    int rc = run_capture("/usr/bin/iridium-format-vpod --yes 2>&1", out, sizeof(out));
-    message_render(p, "Format drive for Windows",
-                   rc == 0 ? "vPod drive is ready as a FAT32 iPod (IPOD)." : (out[0] ? last_line(out) : "Format failed."));
-    page_wait(in);
-}
-
-/* Erase the vPod drive as a Mac-formatted iPod: the data volume becomes a
- * fresh HFS+ volume named IPOD and the partition is marked as one. The Mac
- * initializes the iPod on its first connection: this kernel's HFS+ writer
- * corrupts a new volume's catalog, so the player leaves it empty and clean.
- * The firmware partition and the card's other partition are untouched, as in
- * the Windows erase; the owner's music and games were on the volume, so the
- * consent screen counts them. */
-static void format_mac_page(struct panel *p, struct inputs *in)
-{
-    message_render(p, "Erase for Mac",
-                   "Erase all music and data on the vPod drive and set it up as a Mac-formatted "
-                   "iPod (HFS+)? The Mac initializes it on its first connection; Erase for "
-                   "Windows initializes it here. Internal Y2Linux storage stays untouched. "
-                   "Center: erase & format. Menu: cancel.");
-    if (page_wait(in) != KEY_ENTER)
+    if (!confirm_page(p, in, IR_SYM_ALERT, title,
+                      mac ? "Erase this iPod for Mac?\n\n"
+                            "All its music and settings are erased. You can't undo this."
+                          : "Erase this iPod for Windows?\n\n"
+                            "All its music and settings are erased. You can't undo this. "
+                            "This format also works with Linux and with a Mac.", "Erase"))
         return;
-    message_render(p, "Erase for Mac", "Formatting the vPod drive as HFS+...");
-    char out[512] = "";
-    int rc = run_capture("/usr/bin/iridium-format-vpod --mac --yes 2>&1", out, sizeof(out));
-    message_render(p, "Erase for Mac",
-                   rc == 0 ? "Fresh HFS+ volume (IPOD). The Mac sets up the iPod on its first connection."
-                           : (out[0] ? last_line(out) : "Format failed."));
-    page_wait(in);
+    busy_render(p, title, "Erasing", "Keep your Y2 turned on.");
+    int rc = run_capture(mac ? "/usr/bin/iridium-format-vpod --mac --yes 2>&1"
+                             : "/usr/bin/iridium-format-vpod --yes 2>&1", out, sizeof(out));
+    if (rc == 0) {
+        profile_forget_guest();
+        if (package_has_reprise() && access("/usr/bin/iridium-reprise-sync", X_OK) == 0) {
+            busy_render(p, title, "Installing RepriseOS", "Keep your Y2 turned on.");
+            rc = run_capture("/usr/bin/iridium-reprise-sync apply 2>&1", out, sizeof(out));
+        }
+    }
+    logline("conduit: format %s: rc %d %s", mac ? "mac" : "windows", rc, out[0] ? last_line(out) : "");
+    result_page(p, in, rc == 0, title, rc == 0 ? "Your iPod is ready\n\nConnect it to your computer to add music."
+                                               : (out[0] ? last_line(out) : "The iPod wasn't erased. Try again."));
 }
 
 /* Settings > Rebuild music library: ask the library service for one fresh
@@ -3130,127 +3557,206 @@ static void format_mac_page(struct panel *p, struct inputs *in)
 static void library_page(struct panel *p, struct inputs *in)
 {
     char out[512] = "";
-    message_render(p, "Music library", "Rebuilding iTunesDB and the tag views...");
+    busy_render(p, "Music Library", "Updating Library", NULL);
     int rc = run_capture("/usr/bin/iridium-library sync 2>&1", out, sizeof(out));
     if (rc == 0)
-        message_render(p, "Music library", out[0] ? last_line(out)
-            : "The library update finished; see the service log for details.");
+        message_render(p, IR_SYM_DONE, "Music library", out[0] ? last_line(out)
+            : "Your music library is ready.");
     else
-        message_render(p, "Music library", out[0] ? last_line(out)
-            : "The library was not rebuilt; see the service log.");
+        message_render(p, IR_SYM_ALERT, "Music library", out[0] ? last_line(out)
+            : "The library wasn't rebuilt. Try again.");
     page_wait(in);
 }
 
-/* Update stock Rockbox over Wi-Fi using iridium-rbupdate. */
-static void rb_update_page(struct panel *p, struct inputs *in)
+/* Home > Update <Rockbox build>: download and install the latest build of
+ * system i (iridium-rbupdate). Music and settings stay. */
+static void rb_update_page(struct panel *p, struct inputs *in, int i)
 {
-    message_render(p, "Update Rockbox builds",
-                   "Download the latest Rockbox build over Wi-Fi and update /.rockbox? "
-                   "Music files are kept. Center: update. Menu: cancel.");
-    if (page_wait(in) != KEY_ENTER)
+    const char *fork = i >= 0 && i < N_SYSTEMS ? rockbox_fork(i) : NULL;
+    char title[48], text[160], out[512] = "", cmd[128];
+    if (!fork)
         return;
-    message_render(p, "Update Rockbox builds", "Downloading and verifying Rockbox build...");
-    char out[512] = "";
-    int rc = run_capture("/usr/bin/iridium-rbupdate default 2>&1", out, sizeof(out));
-    message_render(p, "Update Rockbox builds",
-                   rc == 0 ? "Rockbox updated cleanly." : (out[0] ? last_line(out) : "Update failed (check Wi-Fi)."));
-    page_wait(in);
+    snprintf(title, sizeof title, "Update %s", system_name(i));
+    snprintf(text, sizeof text, "Install the latest %s?\n\nYour music and settings stay on your iPod.",
+             system_name(i));
+    if (!confirm_page(p, in, IR_SYM_SYNC, title, text, "Install"))
+        return;
+    snprintf(text, sizeof text, "download %s", system_name(i));
+    if (!prompt_wifi_for_download(p, in, text))
+        return;
+    snprintf(cmd, sizeof cmd, "/usr/bin/iridium-rbupdate %s 2>&1", fork);
+    int rc = run_progress(p, title, cmd, out, sizeof(out));
+    snprintf(text, sizeof text, "%s is up to date.", system_name(i));
+    result_page(p, in, rc == 0, title, rc == 0 ? text : (out[0] ? last_line(out) : "The update didn't finish. Try again."));
+    profile_save_guest();
 }
 
-/* Apps & Software > Update RepriseOS: download the latest published release
- * over Wi-Fi and install its extensions and version marker into the Classic
- * guest. The updater refuses while a guest runs and reports that in one line,
- * so this page only has to show the answer. It does not replace the guest's
- * OS body: a release carries patches, not a per-device assembly. */
+/* Home > Update RepriseOS: download the latest release from RepriseOS, build
+ * its OS body on the player and install it with its extensions. A player that
+ * cannot go online can put back the version its package came with. */
 static void reprise_update_page(struct panel *p, struct inputs *in)
 {
-    int online = reprise_online_update();
-    message_render(p, "Update RepriseOS", online
-                   ? "Download the latest RepriseOS release over Wi-Fi and install its "
-                     "extensions into the Classic guest? Music and settings are kept. "
-                     "Center: update. Menu: cancel."
-                   : "Install the RepriseOS extension set that matches the installed "
-                     "guest body? Music and settings are kept. "
-                     "Center: install. Menu: cancel.");
-    if (page_wait(in) != KEY_ENTER)
-        return;
+    static const struct ui_hint offline[] = {{UG_OK, "Choose a Network"}, {UG_BACK, "Use Included"}};
+    const char *title = "Update RepriseOS";
     char out[512] = "";
-    message_render(p, "Update RepriseOS", online ? "Downloading and checking the release..."
-                                                  : "Installing the matching extension set...");
-    int rc = run_capture(online ? "/usr/bin/iridium-reprise-update --update 2>&1"
-                                 : "/usr/bin/iridium-reprise-sync apply 2>&1", out, sizeof(out));
-    message_render(p, "Update RepriseOS",
-                   rc == 0 ? "RepriseOS extensions installed. Start the Classic guest to load them."
-                           : (out[0] ? last_line(out) : "Update failed."));
-    page_wait(in);
+    int online = reprise_online_update();
+    if (online && !iridium_online()) {
+        if (reprise_sync_tool()) {
+            message_render_hints(p, IR_SYM_WIFI, title,
+                                 "Connect to Wi-Fi\n\nYou need it to download the latest RepriseOS. "
+                                 "Or reinstall the version that came with your Y2.", offline, 2);
+            int key = page_wait(in);
+            if (key < 0)
+                return;
+            online = key == KEY_ENTER && wifi_setup(p, in);
+        } else if (!prompt_wifi_for_download(p, in, "download RepriseOS")) {
+            return;
+        }
+    }
+    if (!confirm_page(p, in, IR_SYM_SYNC, title,
+                      online ? "Install the latest RepriseOS?\n\nYour music and settings stay on your iPod."
+                             : "Reinstall the RepriseOS that came with your Y2?\n\n"
+                               "Your music and settings stay on your iPod.", "Install"))
+        return;
+    int rc = run_progress(p, title, online ? reprise_update_cmd()
+                                           : "/usr/bin/iridium-reprise-sync apply 2>&1", out, sizeof(out));
+    result_page(p, in, rc == 0, title, rc == 0 ? "RepriseOS is installed."
+                                               : (out[0] ? last_line(out) : "The update didn't finish. Try again."));
+    profile_save_guest();
 }
 
-/* vPod Setup > Reset with latest RepriseOS + Rockbox: the initial-install
- * path behind the 12 s Menu+Select hold. The guest is already stopped. It
- * formats the vPod drive, downloads and verifies the latest RepriseOS release
- * extensions and the latest stock Rockbox build, and stops at the first step
- * that fails so the user sees why. */
+/* vPod Setup > Erase and reinstall (behind the 12 s Menu+Select hold; the
+ * guest is already stopped): erase the vPod drive in the format it has, then
+ * install the latest version of each firmware this package carries. It stops
+ * at the first step that fails and says which. */
 static void setup_reset_page(struct panel *p, struct inputs *in)
 {
-    message_render(p, "Reset vPod",
-                   "Reset the vPod drive and install the latest RepriseOS and Rockbox builds? "
-                   "This erases all music and data on the vPod drive. Internal storage stays "
-                   "untouched. Wi-Fi is needed. Center: reset. Menu: cancel.");
-    if (page_wait(in) != KEY_ENTER)
+    const char *title = "Erase and reinstall";
+    char out[512] = "", msg[320], cmd[128];
+    if (!confirm_page(p, in, IR_SYM_ALERT, title,
+                      "Erase and reinstall?\n\n"
+                      "All music and settings on this iPod are erased, then the latest software is "
+                      "installed. You can't undo this.", "Erase"))
         return;
-    char out[512] = "";
-    message_render(p, "Reset vPod", "Formatting the vPod drive as FAT32...");
-    if (run_capture("/usr/bin/iridium-format-vpod --yes 2>&1", out, sizeof(out)) != 0) {
-        message_render(p, "Reset vPod", out[0] ? last_line(out) : "Format failed.");
-        page_wait(in);
+    if (!prompt_wifi_for_download(p, in, "download the latest software"))
         return;
-    }
-    message_render(p, "Reset vPod", "Installing RepriseOS extensions...");
-    const char *rpx = reprise_online_update() ? "/usr/bin/iridium-reprise-update --update 2>&1"
-                                               : "/usr/bin/iridium-reprise-sync apply 2>&1";
-    if (run_capture(rpx, out, sizeof(out)) != 0) {
-        char msg[320];
-        snprintf(msg, sizeof msg, "The drive was erased, but RepriseOS did not install: %s",
-                 out[0] ? last_line(out) : "use Update RepriseOS only.");
-        message_render(p, "Reset vPod", msg);
-        page_wait(in);
+    busy_render(p, title, "Erasing", "Keep your Y2 turned on.");
+    if (run_capture(drive_is_mac() ? "/usr/bin/iridium-format-vpod --mac --yes 2>&1"
+                                   : "/usr/bin/iridium-format-vpod --yes 2>&1", out, sizeof(out)) != 0) {
+        result_page(p, in, 0, title, out[0] ? last_line(out) : "The iPod wasn't erased. Try again.");
         return;
     }
-    message_render(p, "Reset vPod", "Downloading and installing Rockbox...");
-    if (run_capture("/usr/bin/iridium-rbupdate default 2>&1", out, sizeof(out)) != 0) {
-        char msg[320];
-        snprintf(msg, sizeof msg, "The drive was erased and RepriseOS is installed, but Rockbox failed: %s",
-                 out[0] ? last_line(out) : "check Wi-Fi, then use Update Rockbox only.");
-        message_render(p, "Reset vPod", msg);
-        page_wait(in);
+    profile_forget_guest();
+    if (package_has_reprise() && reprise_update_available() &&
+        run_progress(p, title, reprise_online_update() ? reprise_update_cmd()
+                                                       : "/usr/bin/iridium-reprise-sync apply 2>&1",
+                     out, sizeof(out)) != 0) {
+        snprintf(msg, sizeof msg, "RepriseOS didn't install\n\nYour iPod is erased. %s",
+                 out[0] ? last_line(out) : "Choose Update RepriseOS to try again.");
+        result_page(p, in, 0, title, msg);
         return;
     }
-    message_render(p, "Reset vPod", "Ready: RepriseOS and Rockbox are installed. Start the Classic guest.");
-    page_wait(in);
+    for (int i = 0; i < N_SYSTEMS; i++) {
+        const char *fork = experience_allows(SYSTEMS[i].mode) ? rockbox_fork(i) : NULL;
+        if (!fork || access("/usr/bin/iridium-rbupdate", X_OK) != 0)
+            continue;
+        snprintf(cmd, sizeof cmd, "/usr/bin/iridium-rbupdate %s 2>&1", fork);
+        if (run_progress(p, title, cmd, out, sizeof(out)) != 0) {
+            snprintf(msg, sizeof msg, "%s didn't install\n\nYour iPod is erased. %s",
+                     system_name(i), out[0] ? last_line(out) : "Try the update again.");
+            result_page(p, in, 0, title, msg);
+            return;
+        }
+    }
+    profile_save_guest();
+    result_page(p, in, 1, title, "Your iPod is ready\n\nConnect it to your computer to add music.");
 }
 
-/* Apps & Software > RepriseOS extensions/games: the host side of the guest's
- * Extras > Extensions app. The app can only write its own data folder, so it
- * leaves a request there; this page runs the tool, which mounts the shared
- * volume, does the copy or the removal and writes the list back for the app. */
+/* Settings > Apps & Extras > RepriseOS Extensions: RepriseOS's own catalog,
+ * read and installed on the player (iridium-extension-catalog). Each row says
+ * Installed, Update or nothing; choosing one installs, updates or removes it.
+ * RepriseOS Games installs the homebrew games the image carries. */
 static void reprise_extensions_page(struct panel *p, struct inputs *in, int games)
 {
-    char out[1024] = "";
-    const char *cmd = games ? "/usr/bin/iridium-reprise-extensions --games 2>&1"
-                            : "/usr/bin/iridium-reprise-extensions --process 2>&1";
-    const char *title = games ? "RepriseOS games" : "RepriseOS extensions";
+    static const char *const cache = "/run/podium/extension-catalog.tsv";
+    char out[1024] = "", cmd[160], text[200];
+    const char *title = "RepriseOS Extensions";
 
-    message_render(p, title, games
-        ? "Install the homebrew games into the Classic guest? Stop the guest first. Center: install. Menu: cancel."
-        : "Install or update the Classic guest's extensions? Stop the guest first. Center: install. Menu: cancel.");
-    if (page_wait(in) != KEY_ENTER)
+    if (games) {
+        if (confirm_page(p, in, IR_SYM_SYNC, "RepriseOS Games", "Install the RepriseOS games?\n\nYou'll find them in Extras > Games.", "Install")) {
+            int rc = run_progress(p, "RepriseOS Games", "/usr/bin/iridium-reprise-extensions --games 2>&1",
+                                  out, sizeof out);
+            result_page(p, in, rc == 0, "RepriseOS Games", rc == 0 ? "Your games are installed\n\nThey're in Extras > Games."
+                                                                   : out[0] ? last_line(out) : "The games didn't install. Try again.");
+        }
         return;
-    message_render(p, title, "Working on the shared volume...");
-    int rc = run_capture(cmd, out, sizeof(out));
-    message_render(p, title, out[0] ? last_line(out)
-                                    : (rc == 0 ? "Finished. Start the Classic guest."
-                                               : "The tool did not finish."));
-    page_wait(in);
+    }
+    /* What the owner removed or asked for in Extras > Extensions comes first,
+     * so the list below shows it done. It needs no network. */
+    if (access("/usr/bin/iridium-extension-catalog", X_OK) != 0) {
+        result_page(p, in, 0, title, "Extensions aren't available on this Y2.");
+        return;
+    }
+    run_progress(p, title, "/usr/bin/iridium-reprise-extensions --requests 2>&1", out, sizeof out);
+    if (!prompt_wifi_for_download(p, in, "get extensions from RepriseOS"))
+        return;
+    static struct menu m;
+    static char ids[MAX_ROWS][48];
+    int sel = 0;
+    for (;;) {
+        /* The list goes to a file; progress and any error come here. */
+        int rc = run_progress(p, title, "/usr/bin/iridium-extension-catalog list /run/podium/extension-catalog.tsv 2>&1",
+                              out, sizeof out);
+        FILE *f = rc == 0 ? fopen(cache, "re") : NULL;
+        if (!f) {
+            result_page(p, in, 0, title, out[0] ? last_line(out) : "Couldn't reach RepriseOS. Try again.");
+            return;
+        }
+        memset(&m, 0, sizeof m);
+        m.title = title;
+        menu_add(&m, "Update All", NULL, ROW_TOOL, -1);
+        char line[256];
+        while (m.n < MAX_ROWS && fgets(line, sizeof line, f)) {
+            char *id = strtok(line, "\t\n"), *name = strtok(NULL, "\t\n"), *ver = strtok(NULL, "\t\n");
+            char *state = strtok(NULL, "\t\n");
+            if (!id || !name || !ver || strlen(id) >= sizeof ids[0])
+                continue;
+            snprintf(ids[m.n], sizeof ids[0], "%s", id);
+            menu_add(&m, name, state, ROW_TOOL, m.n);
+        }
+        fclose(f);
+        if (sel >= m.n)
+            sel = 0;
+        int key;
+        for (;;) {
+            menu_render(p, &m, sel, -1, 0);
+            key = key_press(in, 1000);
+            if (key < 0 || key == KEY_BACK)
+                return;
+            if (key == KEY_UP || key == KEY_PAGEUP)
+                sel = menu_step(&m, sel, -1);
+            else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
+                sel = menu_step(&m, sel, 1);
+            else if (key == KEY_ENTER)
+                break;
+        }
+        const struct row *r = &m.rows[sel];
+        if (r->arg >= 0 && !strcmp(r->value, "Installed")) {
+            snprintf(text, sizeof text, "Remove %s?\n\nIt's installed on your iPod.", r->label);
+            if (!confirm_page(p, in, IR_SYM_INFO, title, text, "Remove"))
+                continue;
+            snprintf(cmd, sizeof cmd, "/usr/bin/iridium-reprise-extensions --remove %s 2>&1", ids[r->arg]);
+        } else if (r->arg >= 0) {
+            snprintf(text, sizeof text, "%s %s?", r->value[0] ? "Update" : "Install", r->label);
+            if (!confirm_page(p, in, IR_SYM_SYNC, title, text, r->value[0] ? "Update" : "Install"))
+                continue;
+            snprintf(cmd, sizeof cmd, "/usr/bin/iridium-extension-catalog get %s 2>&1", ids[r->arg]);
+        } else {
+            snprintf(cmd, sizeof cmd, "/usr/bin/iridium-extension-catalog update 2>&1");
+        }
+        if (run_progress(p, title, cmd, out, sizeof out) != 0)
+            result_page(p, in, 0, title, out[0] ? last_line(out) : "That didn't work. Try again.");
+    }
 }
 
 /* Apps & Software > Get Games: the host side of the guest's Extras > Games >
@@ -3261,65 +3767,81 @@ static void games_page(struct panel *p, struct inputs *in)
 {
     char out[1024] = "";
 
-    message_render(p, "Get Games",
-        "Install the game requested in Extras > Games > Get Games? Stop the guest first. Center: install. Menu: cancel.");
-    if (page_wait(in) != KEY_ENTER)
+    if (!confirm_page(p, in, IR_SYM_SYNC, "Get Games",
+                      "Install your game?\n\nIt's the one you chose in Extras > Games > Get Games.", "Install"))
         return;
-    message_render(p, "Get Games", "Downloading and installing...");
-    int rc = run_capture("/usr/bin/iridium-games --process 2>&1", out, sizeof(out));
-    message_render(p, "Get Games", out[0] ? last_line(out)
-        : (rc == 0 ? "Finished. Start the Classic guest."
-                   : "The tool did not finish."));
-    page_wait(in);
+    if (!prompt_wifi_for_download(p, in, "download games"))
+        return;
+    int rc = run_progress(p, "Get Games", "/usr/bin/iridium-games --process 2>&1", out, sizeof(out));
+    result_page(p, in, rc == 0, "Get Games", out[0] ? last_line(out)
+                                    : rc == 0 ? "Your game is installed." : "The game didn't install. Try again.");
 }
 
 /* Tools > System self-repair: verifies modular overlay and repairs OTA drift. */
 static void repair_page(struct panel *p, struct inputs *in)
 {
-    char out[512] = "", text[640];
+    char out[512] = "", cmd[128];
+    const char *title = "Repair Iridium";
     const char *tool = access(IRIDIUM_STATE "/repair.sh", X_OK) == 0
                      ? IRIDIUM_STATE "/repair.sh" : "/usr/bin/iridium-repair";
-    char cmd[128];
     snprintf(cmd, sizeof cmd, "%s check 2>&1", tool);
     int rc = run_capture(cmd, out, sizeof(out));
+    logline("conduit: repair check rc %d: %s", rc, out[0] ? last_line(out) : "");
     if (rc == 0) {
-        snprintf(text, sizeof(text), "%s Modular overlay is intact. Menu: back.",
-                 out[0] ? last_line(out) : "Iridium overlay verified.");
-        message_render(p, "System self-repair", text);
-        page_wait(in);
+        result_page(p, in, 1, title, "Nothing to repair\n\nIridium is working properly.");
         return;
     }
-    snprintf(text, sizeof(text),
-             "%s Center: run self-repair now (preserves Reborn updates and new trust keys). Menu: back.",
-             out[0] ? last_line(out) : "Overlay drift detected.");
-    message_render(p, "System self-repair", text);
-    if (page_wait(in) != KEY_ENTER)
+    if (!confirm_page(p, in, IR_SYM_ALERT, title,
+                      "Repair Iridium?\n\n"
+                      "Some of its files are damaged or missing. Your music and settings stay.", "Repair"))
         return;
     snprintf(cmd, sizeof cmd, "%s repair 2>&1", tool);
     rc = run_capture(cmd, out, sizeof(out));
-    message_render(p, "System self-repair",
-                   out[0] ? last_line(out) : (rc == 0 ? "Self-repair finished. Menu: back."
-                                          : "Self-repair did not finish. See Tools > Logs?"));
-    page_wait(in);
+    logline("conduit: repair rc %d: %s", rc, out[0] ? last_line(out) : "");
+    result_page(p, in, rc == 0, title, rc == 0 ? "Iridium is repaired." : "The repair didn't finish. Try again.");
 }
 
-/* Settings > SSH. Turning it on removes both flags. Turning it off asks
- * first, says how to undo it, and writes the flag on the SD card. */
-static void ssh_toggle(struct panel *p, struct inputs *in)
+/* Read the two switches from `podium-flags switches` ("wifi=on", "usb=off").
+ * A missing or failing tool reads as both off, which is what the player does
+ * without it. */
+static void ssh_switches(int *wifi, int *usb)
 {
-    if (ssh_is_off()) {
-        flag_set(SSH_OFF_FLAG, 0);
-        flag_set(SSH_OFF_FLAG_DATA, 0);
-        logline("conduit: SSH on");
+    char out[96];
+    *wifi = *usb = 0;
+    if (run_capture(FLAGS_TOOL " switches 2>/dev/null", out, sizeof out) != 0)
         return;
+    *wifi = strstr(out, "wifi=on") != NULL;
+    *usb = strstr(out, "usb=on") != NULL;
+}
+
+/* Settings > Wi-Fi SSH and Settings > USB SSH: flip one interface, leave the
+ * other as it was, and say what changed. Logins take the password shown in
+ * Settings > SSH login; no key is needed. */
+static void ssh_switch_toggle(struct panel *p, struct inputs *in, int usb_row)
+{
+    int wifi, usb;
+    ssh_switches(&wifi, &usb);
+    int on = !(usb_row ? usb : wifi);
+    char cmd[96], out[256];
+    snprintf(cmd, sizeof cmd, FLAGS_TOOL " set %s %s 2>&1", usb_row ? "usb" : "wifi",
+             on ? "on" : "off");
+    int rc = run_capture(cmd, out, sizeof out);
+    logline("conduit: %s SSH %s (rc %d)", usb_row ? "USB" : "Wi-Fi", on ? "on" : "off", rc);
+    if (rc != 0) {
+        message_render(p, IR_SYM_ALERT, "Remote Access", out[0] ? last_line(out)
+                                                                : "That didn't work. Try again.");
+    } else if (usb_row) {
+        message_render(p, IR_SYM_INFO, "Remote Access",
+                       on ? "SSH over USB is on\n\nYour address is 10.42.0.1 while Iridium is on the screen. "
+                            "Your user name and password are under Show Login."
+                          : "SSH over USB is off.");
+    } else {
+        message_render(p, IR_SYM_WIFI, "Remote Access",
+                       on ? "SSH over Wi-Fi is on\n\nYour address, user name and password are under "
+                            "Show Login. You don't need a key."
+                          : "SSH over Wi-Fi is off.");
     }
-    message_render(p, "Turn SSH off?",
-                   "Center turns SSH off on Wi-Fi and USB. To turn it on again, use this "
-                   "row, or delete the file ssh_no from the SD card over USB. Menu keeps it on.");
-    if (page_wait(in) != KEY_ENTER)
-        return;
-    flag_set(SSH_OFF_FLAG, 1);
-    logline("conduit: SSH off (%s)", SSH_OFF_FLAG);
+    page_wait(in);
 }
 
 /* Settings > Wi-Fi SSH in guest. Off by default. Turning it on keeps the Wi-Fi
@@ -3330,11 +3852,9 @@ static void wifi_guest_toggle(struct panel *p, struct inputs *in)
     int on = !wifi_guest_on();
     flag_set(WIFI_GUEST_FLAG, on);
     logline("conduit: Wi-Fi SSH during guests %s", on ? "on" : "off");
-    message_render(p, on ? "Wi-Fi SSH in guest: on" : "Wi-Fi SSH in guest: off",
-                   on ? "SSH stays reachable on the Wi-Fi address while a firmware runs. "
-                        "USB SSH is off then. Menu: back."
-                      : "SSH is off on Wi-Fi while a firmware runs, and USB SSH is off then "
-                        "too. Menu: back.");
+    message_render(p, IR_SYM_WIFI, "Remote Access",
+                   on ? "You can log in over Wi-Fi while your iPod runs."
+                      : "You can log in only while Iridium is on the screen.");
     page_wait(in);
 }
 
@@ -3348,13 +3868,370 @@ static void keep_awake_toggle(struct panel *p, struct inputs *in)
     int on = !keep_awake_on();
     flag_set(KEEP_AWAKE_FLAG, on);
     logline("conduit: keep awake on USB %s", on ? "on" : "off");
-    message_render(p, on ? "Keep screen on: on" : "Keep screen on: off",
-                   on ? "USB or charger power keeps the guest awake. It gets one wheel nudge "
-                        "every 20 s: a click down and back, so the selection stays put. "
-                        "Menu: back."
-                      : "The guest sleeps on its own idle timer again, as a real iPod does. "
-                        "Menu: back.");
+    message_render(p, IR_SYM_INFO, "Keep Screen On",
+                   on ? "The screen stays on while your Y2 is plugged in."
+                      : "The screen turns off by itself, as on any iPod.");
     page_wait(in);
+}
+
+/* ---- setup progress and naming helpers ---------------------------------- */
+
+static int pending_exists(void)
+{
+    return access(ONBOARDING_FILE, F_OK) == 0;
+}
+
+static int pending_read(const char *key, char *out, size_t len)
+{
+    out[0] = 0;
+    FILE *f = fopen(ONBOARDING_FILE, "re");
+    if (!f)
+        return 0;
+    size_t kl = strlen(key);
+    char line[512];
+    int found = 0;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strncmp(line, key, kl) && line[kl] == '=') {
+            snprintf(out, len, "%s", line + kl + 1);
+            found = 1;
+            break;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+/* Say that the player goes down, run cmd (init's reboot or poweroff, which
+ * returns at once) and keep the page up, taking no buttons, until it does:
+ * going back to the menu let owners keep navigating until the screen went
+ * dark. */
+static void go_down(struct panel *p, const char *doing, const char *detail, const char *cmd)
+{
+    busy_render(p, "Y2", doing, detail);
+    sync();
+    if (system(cmd) != 0) {
+        logline("conduit: %s failed", cmd);
+        return;
+    }
+    for (int i = 0; i < 250; i++) {
+        busy_render(p, "Y2", doing, detail);
+        usleep(120000);
+    }
+}
+
+static void conduit_reboot(struct panel *p, const char *detail)
+{
+    go_down(p, "Restarting Your Y2", detail, "/sbin/reboot");
+}
+
+/* Home > Power Off Y2. */
+static void power_off_page(struct panel *p, struct inputs *in)
+{
+    if (confirm_page(p, in, IR_SYM_INFO, "Y2", "Turn off your Y2?", "Turn Off"))
+        go_down(p, "Turning Off Your Y2", NULL, "/sbin/poweroff");
+}
+
+/* Save the setup answers before the restart; fsync so a power loss after the
+ * reboot still resumes with the name and firmware the owner chose. */
+static int pending_save(const char *user, const char *player, const char *host,
+                        int pct, const char *fw)
+{
+    char text[768];
+    int n = snprintf(text, sizeof text, "user=%s\nplayer=%s\nhost=%s\npct=%d\nfirmware=%s\n",
+                     user ? user : "", player, host, pct, fw ? fw : "");
+    if (n < 0 || (size_t)n >= sizeof text)
+        return -1;
+    char tmp[128];
+    snprintf(tmp, sizeof tmp, "%s.new", ONBOARDING_FILE);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return -1;
+    int ok = write(fd, text, (size_t)n) == n && fsync(fd) == 0;
+    if (close(fd) != 0)
+        ok = 0;
+    if (!ok || rename(tmp, ONBOARDING_FILE) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+static void save_vpod_name_cache(const char *name)
+{
+    char line[180], cid[80];
+    snprintf(line, sizeof line, "%s\n", name);
+    if (write_text_atomic(IRIDIUM_STATE "/vpod-name", line) != 0)
+        logline("conduit: could not save vPod name cache");
+    card_cid(cid, sizeof cid);
+    snprintf(line, sizeof line, "%s\n", cid);
+    write_text_atomic(IRIDIUM_STATE "/vpod-name-cid", line);
+    snprintf(vpod_name_cache, sizeof vpod_name_cache, "%s", name);
+    vpod_name_known = 1;
+}
+
+/* iridium-vpod label --from-name works on both FAT32 and HFS+ (through
+ * iridium-fatlabel's catalog patch) and updates the cached drive label. */
+static int set_vpod_label_from_name(const char *name)
+{
+    pid_t pid = fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0) {
+        execl("/usr/bin/iridium-vpod", "iridium-vpod", "label", "--from-name", name, (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+/* The firmware this package will start after setup: the single system for a
+ * one-firmware image, else the remembered choice, else RepriseOS. */
+static const char *onboarding_target_firmware(void)
+{
+    static char fw[48];
+    fw[0] = 0;
+    int idx = xp_single[0] && experience_allows(xp_single) ? system_index(xp_single) : -1;
+    if (idx < 0)
+        idx = mode_remembered();
+    if (idx < 0)
+        idx = system_index("reprise");
+    if (idx < 0)
+        idx = system_index("rockbox");
+    if (idx < 0)
+        for (int i = 0; i < N_SYSTEMS; i++)
+            if (strcmp(SYSTEMS[i].mode, "desktop") != 0) {
+                idx = i;
+                break;
+            }
+    if (idx >= 0)
+        snprintf(fw, sizeof fw, "%s", SYSTEMS[idx].mode);
+    else if (xp_single[0])
+        snprintf(fw, sizeof fw, "%s", xp_single);
+    return fw;
+}
+
+/* 1 when the card has a readable vPod volume (podium-drive's own check). */
+static int vpod_drive_ready(void)
+{
+    char out[256] = "";
+    if (run_capture("/usr/bin/podium-drive path 2>/dev/null", out, sizeof out) != 0)
+        return 0;
+    char *nl = strchr(out, '\n');
+    if (nl) *nl = 0;
+    return out[0] == '/';
+}
+
+/* The same, after one repair: a card that lost power or was pulled out is put
+ * right as a computer would, before its owner hears that it can't be used. */
+static int vpod_drive_heal(struct panel *p)
+{
+    if (vpod_drive_ready())
+        return 1;
+    busy_render(p, "microSD Card", "Checking Your Card", NULL);
+    if (system("/usr/bin/podium-drive check >>/data/podium/logs/drive-check.log 2>&1") != 0)
+        logline("conduit: the card's check found a problem it could not correct");
+    return vpod_drive_ready();
+}
+
+static int has_guest_system(void)
+{
+    for (int i = 0; i < N_SYSTEMS; i++)
+        if (strcmp(SYSTEMS[i].mode, "desktop") != 0)
+            return 1;
+    return 0;
+}
+
+/* Ask which computer the vPod drive is for: Mac uses HFS+, Windows and
+ * Linux use FAT32. Returns 1 with fmt set to "mac" or "windows",
+ * 0 on Back/stop. */
+static int ask_host_fmt(struct panel *p, struct inputs *in, char *fmt, size_t cap)
+{
+    struct menu m = {0};
+    m.n = 0;
+    m.title = "Which computer do you use?";
+    menu_add(&m, "Mac", NULL, ROW_TOOL, 0);
+    menu_add(&m, "Windows or Linux", NULL, ROW_TOOL, 1);
+    int sel = 0;
+    for (;;) {
+        menu_render(p, &m, sel, -1, 0);
+        int key = key_press(in, 1000);
+        if (key < 0 || key == KEY_BACK)
+            return 0;
+        if (key == KEY_UP || key == KEY_PAGEUP)
+            sel = menu_step(&m, sel, -1);
+        else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
+            sel = menu_step(&m, sel, 1);
+        else if (key == KEY_ENTER)
+            break;
+    }
+    snprintf(fmt, cap, "%s", sel == 0 ? "mac" : "windows");
+    return 1;
+}
+
+/* Ask how much of the card the iPod gets, in 5 % steps from 10 to 90 %. *want
+ * holds the choice; the sizes are MiB. ipod_used and other_used are what is on
+ * each side now, or -1 on a card that is about to be erased. Returns 1 on
+ * Center, 0 on Menu, -1 on stop. */
+static int space_page(struct panel *p, struct inputs *in, long total_mb, int *want,
+                      long ipod_used, long other_used)
+{
+    for (;;) {
+        char line[96];
+        long ipod = total_mb * *want / 100;
+        const struct { const char *name; long mb, used; } side[2] = {
+            {"iPod", ipod, ipod_used}, {"Other files", total_mb - ipod, other_used},
+        };
+        struct ir_canvas c = ui_canvas();
+        ir_sky_page(&c, "iPod Space");
+        ir_text_centred(&c, &UI_HEAD, ui.w / 2, 62, "How much space for your iPod?", 0xFFFFFFu, ui.w - 24);
+        IR_SKY_BAR3(&c, 13, 82, 294, CAP);
+        IR_SKY_BAR3(&c, 13, 82, 294 * *want / 100, USED);
+        for (int i = 0; i < 2; i++) {
+            int y = 144 + i * 26;
+            snprintf(line, sizeof line, "%.1f GB", side[i].mb / 1024.0);
+            ir_text(&c, &UI_HEAD, 20, y, side[i].name, 0xFFFFFFu, 110);
+            ir_text(&c, &UI_HEAD, 130, y, line, 0xFFFFFFu, 90);
+            if (side[i].used >= 0) {
+                snprintf(line, sizeof line, "%.1f GB used", side[i].used / 1024.0);
+                ir_text(&c, &UI_SMALL, 300 - ir_text_width(&UI_SMALL, line), y, line, 0xF0F0F0u, 90);
+            }
+        }
+        ir_text_centred(&c, &UI_SMALL, ui.w / 2, 208, "Turn the wheel to change it.", 0xF0F0F0u, ui.w - 24);
+        ir_text_centred(&c, &UI_SMALL, ui.w / 2, 224, "Press the centre button to continue.", 0xF0F0F0u,
+                        ui.w - 24);
+        ui_present(p);
+        int key = key_press(in, 1000);
+        if (key < 0)
+            return -1;
+        if (key == KEY_BACK)
+            return 0;
+        if (key == KEY_ENTER)
+            return 1;
+        if (key == KEY_UP || key == KEY_PAGEUP || key == KEY_LEFT)
+            *want -= 5;
+        else if (key == KEY_DOWN || key == KEY_PAGEDOWN || key == KEY_RIGHT)
+            *want += 5;
+        *want = *want < 10 ? 10 : *want > 90 ? 90 : *want;
+    }
+}
+
+/* Onboarding for a card that needs its vPod space: name, suggested player
+ * name (editable), computer format, storage share, then a restart that stages
+ * the card. After the restart onboarding completes with Wi-Fi and firmware. */
+static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb)
+{
+    static const struct ui_hint name_hints[] = {
+        {UG_OK, "Use This Name"}, {UG_PLAY, "Edit"}, {UG_BACK, "Back"},
+    };
+    char name[128] = "", suggestion[160] = "", host[16] = "windows";
+    int want = 80;
+    if (pending_exists()) {
+        pending_read("user", name, sizeof name);
+        pending_read("player", suggestion, sizeof suggestion);
+        char tmp[32] = "";
+        if (pending_read("host", tmp, sizeof tmp) && tmp[0])
+            snprintf(host, sizeof host, "%s", tmp);
+        if (pending_read("pct", tmp, sizeof tmp)) {
+            int v = atoi(tmp);
+            if (v >= 10 && v <= 90)
+                want = v;
+        }
+    }
+    /* A Y2 that has a name gives it to every card, and a set-up that was cut
+     * short keeps its answers. Settings > General > Name changes it. */
+    int ask_name = !suggestion[0];
+    if (ask_name && !onboarding_force && vpod_name_known && vpod_name_cache[0]) {
+        snprintf(name, sizeof name, "%s", vpod_name_cache);
+        snprintf(suggestion, sizeof suggestion, "%s", vpod_name_cache);
+        ask_name = 0;
+    }
+    int redraw_name = ask_name;
+    for (;;) {
+        if (redraw_name) {
+            int got = text_entry_ex(p, in, "Your name", "Turn the wheel to choose letters.",
+                                    name, sizeof name, 0, name[0] ? name : NULL);
+            if (got <= 0)
+                return;
+            trim_name(name);
+            if (!name[0])
+                snprintf(name, sizeof name, "My");
+            if (!suggestion[0])
+                snprintf(suggestion, sizeof suggestion, "%s's Y2", name);
+            redraw_name = 0;
+        }
+        int back = 0;
+        while (ask_name) {
+            char text[360];
+            snprintf(text, sizeof text,
+                     "%s\n\nThis is your iPod's name. You can change it later in Settings.",
+                     suggestion);
+            message_render_hints(p, IR_SYM_INFO, "Name Your iPod", text, name_hints, 3);
+            int key = page_wait(in);
+            if (key < 0)
+                return;
+            if (key == KEY_ENTER)
+                break;
+            if (key == KEY_PLAYPAUSE) {
+                char edited[160];
+                snprintf(edited, sizeof edited, "%s", suggestion);
+                int got = text_entry_ex(p, in, "iPod name", "Turn the wheel to choose letters.",
+                                        edited, sizeof edited, 0, edited);
+                if (got < 0)
+                    return;
+                if (got == 1) {
+                    trim_name(edited);
+                    if (edited[0])
+                        snprintf(suggestion, sizeof suggestion, "%s", edited);
+                }
+                continue;
+            }
+            back = 1;
+            break;
+        }
+        if (back) {
+            redraw_name = 1;
+            continue;
+        }
+        if (!ask_host_fmt(p, in, host, sizeof host)) {
+            if (!ask_name)
+                return;
+            continue;
+        }
+        int go = space_page(p, in, card_mb, &want, -1, -1);
+        if (go < 0)
+            return;
+        if (!go)
+            continue;
+        char cmd[64];
+        if (!confirm_page(p, in, IR_SYM_ALERT, "Set Up microSD Card",
+                          "Set up this card?\n\n"
+                          "Everything on it is erased. Your Y2 restarts to prepare it, then you "
+                          "finish setting up your iPod.",
+                          "Erase and Restart"))
+            return;
+        char fw[48];
+        snprintf(fw, sizeof fw, "%s", onboarding_target_firmware());
+        if (pending_save(name, suggestion, host, want, fw) != 0) {
+            result_page(p, in, 0, "Set Up microSD Card", "That didn't work\n\nNothing on the card was changed. Try again.");
+            return;
+        }
+        int fd = open(SPLIT_REQUEST, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        int n = snprintf(cmd, sizeof(cmd), "stage %d %s\n", want, host);
+        if (fd < 0 || write(fd, cmd, (size_t)n) != n) {
+            if (fd >= 0)
+                close(fd);
+            unlink(ONBOARDING_FILE);
+            result_page(p, in, 0, "Set Up microSD Card", "That didn't work\n\nNothing on the card was changed. Try again.");
+            return;
+        }
+        fsync(fd);
+        close(fd);
+        logline("conduit: storage stage %d%% for %s requested; restarting", want, host);
+        conduit_reboot(p, "Then it sets up your card. Don't take it out.");
+        return;
+    }
 }
 
 /* Settings > Storage: how the microSD card is shared between Y2Linux (its
@@ -3364,67 +4241,41 @@ static void keep_awake_toggle(struct panel *p, struct inputs *in)
  * confirm. The change needs the card unmounted, so it is recorded in
  * SPLIT_REQUEST and the player restarts: S02iridium-split applies it before
  * the card is mounted, keeping every file. */
+static void onboarding_ask_name_and_finish(struct panel *p, struct inputs *in);
+
 static void storage_page(struct panel *p, struct inputs *in)
 {
     char info[128] = "", out[512] = "";
     long card_mb = 0;
-    message_render(p, "Storage", "Inspecting microSD card...");
+    busy_render(p, "iPod Space", "Checking Card", NULL);
     run_capture(SPLIT_TOOL " card-info 2>/dev/null", info, sizeof(info));
     if (!strncmp(info, "missing", 7)) {
-        message_render(p, "Storage",
-                       "No microSD card detected. Iridium starts and runs from internal storage. "
-                       "Insert a microSD card, then choose vPod Drive > Set up microSD card.");
+        message_render(p, IR_SYM_CARD, "iPod Space",
+                       "No microSD card\n\nYour iPod keeps its music on the card. Put one in and try again.");
         page_wait(in);
         return;
     }
-    if ((!strncmp(info, "single ", 7) || !strncmp(info, "unpartitioned ", 14)) &&
-        sscanf(strchr(info, ' ') + 1, "%ld", &card_mb) == 1 && card_mb > 0) {
-        int want = 80;
-        for (;;) {
-            char line[96];
-            long nvp = card_mb * want / 100, nlin = card_mb - nvp;
-            ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
-            ui_title_bar("Prepare microSD card");
-            int x = UI_PAD, w = ui.w - 2 * UI_PAD, y = UI_TITLE_H + 52, h = 30;
-            int split = w * (100 - want) / 100;
-            ui_fill(x, y, w, h, UI_BAR_RULE);
-            ui_fill(x + 1, y + 1, split - 1, h - 2, UI_FOOT);
-            ui_vgrad(x + split, y + 1, w - split - 1, h - 2, UI_SEL_TOP, UI_SEL_BOTTOM);
-            snprintf(line, sizeof(line), "Media / vPod share: %d%% of %.1f GB card", want, card_mb / 1024.0);
-            ui_text(&UI_ROW, x, y - 14, line, UI_INK, w);
-            snprintf(line, sizeof(line), "Y2Linux apps & docs:  %.1f GB", nlin / 1024.0);
-            ui_text(&UI_SMALL, x, y + h + 26, line, UI_INK, w);
-            snprintf(line, sizeof(line), "vPod / Music pool:    %.1f GB", nvp / 1024.0);
-            ui_text(&UI_SMALL, x, y + h + 50, line, UI_INK, w);
-            ui_text(&UI_SMALL, UI_PAD, ui.h - 16, "Wheel: adjust. Center: stage card. Menu: back.",
-                    UI_INK_SOFT, ui.w - 2 * UI_PAD);
-            ui_present(p);
-            int key = key_press(in, 1000);
-            if (key < 0 || key == KEY_BACK) return;
-            if (key == KEY_UP || key == KEY_PAGEUP || key == KEY_LEFT) want -= 5;
-            else if (key == KEY_DOWN || key == KEY_PAGEDOWN || key == KEY_RIGHT) want += 5;
-            else if (key == KEY_ENTER) break;
-            want = want < 10 ? 10 : want > 90 ? 90 : want;
-        }
-        char text[512], cmd[64];
-        snprintf(text, sizeof(text),
-                 "Format the microSD card only (internal storage is untouched): %.1f GB for Y2Linux apps/docs "
-                 "and %.1f GB for vPod/Music. Center: restart & prepare card. Menu: cancel.",
-                 (card_mb - card_mb * want / 100) / 1024.0, (card_mb * want / 100) / 1024.0);
-        message_render(p, "Prepare microSD?", text);
-        if (page_wait(in) != KEY_ENTER) return;
-        int fd = open(SPLIT_REQUEST, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-        int n = snprintf(cmd, sizeof(cmd), "stage %d\n", want);
-        if (fd < 0 || write(fd, cmd, (size_t)n) != n) {
-            if (fd >= 0) close(fd);
-            message_render(p, "Storage", "Could not save card request.");
+    if (sscanf(strchr(info, ' ') ? strchr(info, ' ') + 1 : info, "%ld", &card_mb) != 1 || card_mb <= 0)
+        card_mb = 0;
+    /* A new card, a setup that did not finish (its answers are still
+     * pending), or a split card whose vPod volume is unreadable runs the full
+     * wizard: name, player name, computer format, space and the restart. */
+    int is_split = !strncmp(info, "split ", 6);
+    int needs_stage = pending_exists() || (is_split && !vpod_drive_ready()) ||
+        ((!strncmp(info, "single ", 7) || !strncmp(info, "unpartitioned ", 14)) && card_mb > 0);
+    if (needs_stage) {
+        if (card_mb > 0) {
+            card_setup_wizard(p, in, card_mb);
+        } else {
+            message_render(p, IR_SYM_ALERT, "iPod Space", "Your Y2 can't read this card. Take it out, put it back in and try again.");
             page_wait(in);
-            return;
         }
-        fsync(fd); close(fd);
-        message_render(p, "Storage", "Restarting to stage microSD card...");
-        sync();
-        if (system("/sbin/reboot") != 0) logline("conduit: reboot failed");
+        return;
+    }
+    /* A prepared card without a stored player name finishes onboarding
+     * without reformatting its music volume. */
+    if (is_split && !vpod_name_known) {
+        onboarding_ask_name_and_finish(p, in);
         return;
     }
 
@@ -3433,71 +4284,34 @@ static void storage_page(struct panel *p, struct inputs *in)
     if (run_capture(SPLIT_TOOL " status 2>&1", out, sizeof(out)) != 0 ||
         sscanf(out, "card %ld linux %ld %ld vpod %ld %ld vpod_percent %d",
                &card, &lin, &lin_used, &vp, &vp_used, &pct) < 6) {
-        message_render(p, "Storage", out[0] ? last_line(out) : "The card could not be read.");
+        message_render(p, IR_SYM_ALERT, "iPod Space", out[0] ? last_line(out) : "Your Y2 can't read this card.");
         page_wait(in);
         return;
     }
     int want = (pct + 2) / 5 * 5;
-    for (;;) {
-        char line[96];
-        long total = lin + vp, nvp = total * want / 100, nlin = total - nvp;
-        ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
-        ui_title_bar("Storage");
-        /* the card as one bar: Y2Linux's part plain, the vPod's selected */
-        int x = UI_PAD, w = ui.w - 2 * UI_PAD, y = UI_TITLE_H + 52, h = 30;
-        int split = w * (100 - want) / 100;
-        ui_fill(x, y, w, h, UI_BAR_RULE);
-        ui_fill(x + 1, y + 1, split - 1, h - 2, UI_FOOT);
-        ui_vgrad(x + split, y + 1, w - split - 1, h - 2, UI_SEL_TOP, UI_SEL_BOTTOM);
-        snprintf(line, sizeof(line), "vPod drive: %d%% of the card", want);
-        ui_text(&UI_ROW, x, y - 14, line, UI_INK, w);
-        snprintf(line, sizeof(line), "Y2Linux  %.1f GB  (now %.1f GB, %.1f GB used)",
-                 nlin / 1024.0, lin / 1024.0, lin_used / 1024.0);
-        ui_text(&UI_SMALL, x, y + h + 26, line, UI_INK, w);
-        snprintf(line, sizeof(line), "vPod  %.1f GB  (now %.1f GB, %.1f GB used)",
-                 nvp / 1024.0, vp / 1024.0, vp_used / 1024.0);
-        ui_text(&UI_SMALL, x, y + h + 50, line, UI_INK, w);
-        ui_text(&UI_SMALL, UI_PAD, ui.h - 16, "Wheel: change. Center: apply. Menu: back.",
-                UI_INK_SOFT, ui.w - 2 * UI_PAD);
-        ui_present(p);
-        int key = key_press(in, 1000);
-        if (key < 0 || key == KEY_BACK)
-            return;
-        if (key == KEY_UP || key == KEY_PAGEUP || key == KEY_LEFT)
-            want -= 5;
-        else if (key == KEY_DOWN || key == KEY_PAGEDOWN || key == KEY_RIGHT)
-            want += 5;
-        else if (key == KEY_ENTER)
-            break;
-        want = want < 10 ? 10 : want > 90 ? 90 : want;
-    }
-    if (want == (pct + 2) / 5 * 5)
+    if (space_page(p, in, lin + vp, &want, vp_used, lin_used) != 1 || want == (pct + 2) / 5 * 5)
         return;
     char cmd[96], plan[512], text[600];
-    message_render(p, "Storage", "Checking that the files fit...");
+    busy_render(p, "iPod Space", "Checking Files", NULL);
     snprintf(cmd, sizeof(cmd), SPLIT_TOOL " plan %d 2>&1", want);
     long plin = 0, pvp = 0, move = 0;
     if (run_capture(cmd, plan, sizeof(plan)) != 0 ||
         sscanf(plan, "linux %ld vpod %ld move_mb %ld", &plin, &pvp, &move) != 3) {
-        snprintf(text, sizeof(text), "This split does not fit: %s",
-                 strncmp(plan, "iridium-split: ", 15) ? plan : plan + 15);
-        message_render(p, "Storage", text);
-        page_wait(in);
+        logline("conduit: split plan %d%%: %s", want, plan);
+        snprintf(text, sizeof(text), "Your files don't fit\n\nChoose another size. %s", last_line(plan));
+        result_page(p, in, 0, "iPod Space", text);
         return;
     }
     snprintf(text, sizeof(text),
-             "Y2Linux gets %.1f GB and the vPod drive %.1f GB. Every file stays. The player "
-             "restarts and changes the card before it starts; %s Keep it charging. "
-             "Center: restart and change. Menu: cancel.",
-             plin / 1024.0, pvp / 1024.0,
-             move > 256 ? "files must move, so this can take several minutes." : "this takes about a minute.");
-    message_render(p, "Change the split?", text);
-    if (page_wait(in) != KEY_ENTER)
+             "Change iPod space?\n\n%.1f GB for your iPod, %.1f GB for other files. Your files stay. "
+             "Your Y2 restarts to make the change%s. Keep it plugged in.",
+             pvp / 1024.0, plin / 1024.0, move > 256 ? ", which can take several minutes" : "");
+    if (!confirm_page(p, in, IR_SYM_CARD, "iPod Space", text, "Change and Restart"))
         return;
     int fd = open(SPLIT_REQUEST, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     int n = snprintf(cmd, sizeof(cmd), "%d\n", want);
     if (fd < 0 || write(fd, cmd, (size_t)n) != n) {
-        message_render(p, "Storage", "The request could not be saved; nothing was changed.");
+        message_render(p, IR_SYM_ALERT, "iPod Space", "That didn't work, and nothing was changed. Try again.");
         if (fd >= 0)
             close(fd);
         page_wait(in);
@@ -3506,10 +4320,7 @@ static void storage_page(struct panel *p, struct inputs *in)
     fsync(fd);
     close(fd);
     logline("conduit: storage split to vPod %d%% requested; restarting", want);
-    message_render(p, "Storage", "Restarting to change the card...");
-    sync();
-    if (system("/sbin/reboot") != 0)
-        logline("conduit: reboot failed");
+    conduit_reboot(p, "Then it changes your iPod's space. Keep it plugged in.");
 }
 
 /* Name (e.g. "mmcblk0") of the removable microSD card, or NULL when absent. */
@@ -3553,10 +4364,149 @@ static int vpod_card_present(void)
     return info[0] && strncmp(info, "missing", 7) != 0;
 }
 
+/* 1 when a guest may start: the microSD card is split, its vPod volume is
+ * readable, and no setup step is pending. The desktop needs no card. */
+static int guest_ready_for_mode(const char *mode)
+{
+    if (mode && !strcmp(mode, "desktop"))
+        return 1;
+    char info[64] = "";
+    if (access(SPLIT_TOOL, X_OK) == 0)
+        run_capture(SPLIT_TOOL " card-info 2>/dev/null", info, sizeof(info));
+    else
+        snprintf(info, sizeof info, "%s", vpod_card_present() ? "split 0" : "missing");
+    if (strncmp(info, "split ", 6) != 0)
+        return 0;
+    if (pending_exists() || !vpod_name_known)
+        return 0;
+    return vpod_drive_ready();
+}
+
+/* Detect a microSD card inserted or swapped while the selector runs. The
+ * first call records the boot card (main already restored its profile); a
+ * later change adopts the new card's name, settings and Wi-Fi/Bluetooth. */
+static char card_seen_cid[64];
+static int card_seen_ready;
+static int card_profile_changed(void)
+{
+    char cid[80] = "", path[160], sd[32];
+    const char *dev = sd_block_name(sd, sizeof sd);
+    if (dev) {
+        snprintf(path, sizeof path, "/sys/block/%s/device/cid", dev);
+        FILE *f = fopen(path, "re");
+        if (f) {
+            if (!fgets(cid, sizeof cid, f))
+                cid[0] = 0;
+            fclose(f);
+        }
+        cid[strcspn(cid, "\r\n")] = 0;
+    }
+    if (!card_seen_ready) {
+        card_seen_ready = 1;
+        snprintf(card_seen_cid, sizeof card_seen_cid, "%s", cid);
+        return 0;
+    }
+    if (!strcmp(cid, card_seen_cid))
+        return 0;
+    logline("conduit: microSD %s", cid[0] ? "changed" : "removed");
+    snprintf(card_seen_cid, sizeof card_seen_cid, "%s", cid);
+    if (!cid[0])
+        return 0;
+    if (access("/usr/bin/iridium-profile", X_OK) == 0)
+        system("/usr/bin/iridium-profile restore >/dev/null 2>&1");
+    else if (access("/usr/bin/iridium-keychain", X_OK) == 0)
+        system("/usr/bin/iridium-keychain restore >/dev/null 2>&1");
+    card_profile_at_boot = card_has_profile();
+    onboarding_offered = 0;
+    card_setup_announced = 0;
+    return 1;
+}
+
 /* First use of a card: one that is not yet split for the vPod is offered
- * the set-up once (its CID is remembered, so "Not now" sticks). The same
- * flow stays in vPod Drive > Set up microSD card. */
+ * the set-up once (its CID is remembered, so "Not Now" sticks). The same
+ * flow stays in Settings > vPod Drive > Set Up microSD Card. */
 #define CARDS_SEEN "/data/podium/cards-seen"
+
+/* The first-use set-up prompt. Kept as a macro so the render test shows the
+ * same text. */
+#define CARD_SETUP_TEXT \
+    "Set up this card for your iPod?\n\n" \
+    "You'll name your iPod and choose how much space it gets. Everything on the card is erased."
+
+/* vPod Drive > Erase microSD card: reset the vPod by erasing the whole card
+ * (music, videos, games, the iPod's settings and Y2Linux's files on it) and
+ * setting it up again. Two confirmations, then the card's "seen" mark, the
+ * guest profile and the stored vPod name are dropped so the next start
+ * treats it as a new card; S02iridium-split erases it before anything mounts
+ * it (iridium-split factory), and the start after that offers the set-up
+ * (space for the vPod), then naming and Wi-Fi. Internal storage is not
+ * touched. A card set up elsewhere that is inserted instead is adopted, as
+ * at any start. */
+static void card_reset_page(struct panel *p, struct inputs *in)
+{
+    static const struct ui_hint go[] = {{UG_OK, "Continue"}, {UG_BACK, "Cancel"}};
+    static const struct ui_hint erase[] = {{UG_OK, "Erase"}, {UG_BACK, "Cancel"}};
+    char cid_path[128], sd[32], cid[64] = "", line[80];
+
+    if (!sd_block_name(sd, sizeof sd)) {
+        message_render(p, IR_SYM_CARD, "Erase microSD Card", "There's no card in your Y2.");
+        page_wait(in);
+        return;
+    }
+    message_render_hints(p, IR_SYM_CARD, "Erase microSD Card",
+                         "Erase this card?\n\nAll its music, videos, games and settings are erased. "
+                         "Then you can set up your iPod as new.",
+                         go, 2);
+    if (page_wait(in) != KEY_ENTER)
+        return;
+    message_render_hints(p, IR_SYM_ALERT, "Erase microSD Card",
+                         "Erase everything?\n\nYou can't undo this. To get your music back, sync your "
+                         "iPod with your computer afterwards.", erase, 2);
+    if (page_wait(in) != KEY_ENTER)
+        return;
+
+    /* Forget that this card was offered its set-up, so it is offered again. */
+    snprintf(cid_path, sizeof cid_path, "/sys/block/%s/device/cid",
+             sd_block_name(sd, sizeof sd) ? sd : "mmcblk1");
+    FILE *f = fopen(cid_path, "re");
+    if (f) {
+        if (!fgets(cid, sizeof cid, f))
+            cid[0] = 0;
+        fclose(f);
+    }
+    cid[strcspn(cid, "\r\n")] = 0;
+    FILE *in_f = fopen(CARDS_SEEN, "re"), *out_f = fopen(CARDS_SEEN ".new", "we");
+    if (in_f && out_f) {
+        while (fgets(line, sizeof line, in_f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (line[0] && strcmp(line, cid))
+                fprintf(out_f, "%s\n", line);
+        }
+    }
+    if (in_f)
+        fclose(in_f);
+    if (out_f) {
+        fclose(out_f);
+        rename(CARDS_SEEN ".new", CARDS_SEEN);
+    }
+    profile_forget_guest();
+    unlink(IRIDIUM_STATE "/vpod-name");
+    unlink(IRIDIUM_STATE "/vpod-name-cid");
+    unlink(ONBOARDING_FILE);
+
+    int fd = open(SPLIT_REQUEST, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0 || write(fd, "factory\n", 8) != 8) {
+        if (fd >= 0)
+            close(fd);
+        message_render(p, IR_SYM_ALERT, "Erase microSD Card", "That didn't work, and nothing was erased. Try again.");
+        page_wait(in);
+        return;
+    }
+    fsync(fd);
+    close(fd);
+    logline("conduit: microSD card %s erase requested; restarting", cid[0] ? cid : "(no CID)");
+    conduit_reboot(p, "Then it erases your card. Don't take it out.");
+}
 static void card_onboarding(struct panel *p, struct inputs *in)
 {
     char info[64] = "", cid[64] = "", line[80], sd[32], cid_path[128];
@@ -3592,13 +4542,508 @@ static void card_onboarding(struct panel *p, struct inputs *in)
         fprintf(f, "%s\n", cid);
         fclose(f);
     }
+    static const struct ui_hint hints[] = {{UG_OK, "Set Up"}, {UG_BACK, "Not Now"}};
     logline("conduit: new microSD card %s (%s): offering set-up", cid, info);
-    message_render(p, "New microSD card",
-                   "The vPod keeps its music and iPod data on the microSD card, like an iPod's "
-                   "own drive. Set this card up now and choose how much of it the vPod gets. "
-                   "Center: set up. Menu: not now (vPod Drive > Set up microSD card).");
+    message_render_hints(p, IR_SYM_CARD, "New microSD Card", CARD_SETUP_TEXT, hints, 2);
     if (page_wait(in) == KEY_ENTER)
         storage_page(p, in);
+}
+
+static void trim_name(char *s)
+{
+    char *p = s;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (p != s)
+        memmove(s, p, strlen(p) + 1);
+    size_t n = strlen(s);
+    while (n && (s[n - 1] == ' ' || s[n - 1] == '\t'))
+        s[--n] = 0;
+}
+
+/* Apply the player name to the card where the format allows it, and cache it
+ * so the selector knows the name on every later start. HFS+ cannot be renamed
+ * through the kernel mount; iridium-vpod label --from-name patches its label
+ * directly through iridium-fatlabel. */
+static void onboarding_apply_name(const char *player, const char *host)
+{
+    int mac = host && !strcmp(host, "mac");
+    if (!mac && run_vpod_name_set(player) == 0) {
+        logline("conduit: vPod named %s", player);
+    } else {
+        if (set_vpod_label_from_name(player) == 0)
+            logline("conduit: vPod label follows %s", player);
+        else
+            logline("conduit: vPod label could not be set");
+    }
+    save_vpod_name_cache(player);
+    profile_save_host();
+}
+
+/* Onboarding's Wi-Fi step, shown only while the player is offline. OK goes
+ * straight to the network list with the radio already switched on, and a
+ * connection moves setup on by itself (wifi_setup). Returns 1 when online. */
+static int onboarding_wifi(struct panel *p, struct inputs *in)
+{
+    static const struct ui_hint wifi_hints[] = {{UG_OK, "Choose a Network"}, {UG_BACK, "Skip"}};
+    if (iridium_online())
+        return 1;
+    message_render_hints(p, IR_SYM_WIFI, "Wi-Fi",
+                         "Connect to Wi-Fi\n\nYour Y2 uses it to download the latest software for your iPod.",
+                         wifi_hints, 2);
+    return page_wait(in) == KEY_ENTER ? wifi_setup(p, in) : 0;
+}
+
+/* Offer the latest version of the firmware this image starts, once Wi-Fi is
+ * there. The version the package came with is already installed, so skipping
+ * leaves a working iPod; the stock iPod firmware has no newer version. */
+static void onboarding_firmware(struct panel *p, struct inputs *in, const char *fw)
+{
+    int i = fw ? system_index(fw) : -1;
+    int reprise = i >= 0 && (!strcmp(fw, "reprise") || !strcmp(fw, "ipod"));
+    if (i < 0 || !iridium_online())
+        return;
+    const char *fork = rockbox_fork(i);
+    char cmd[160], title[48], text[160], out[512] = "";
+    if (reprise && reprise_online_update() && package_has_reprise())
+        snprintf(cmd, sizeof cmd, "%s", reprise_update_cmd());
+    else if (fork && access("/usr/bin/iridium-rbupdate", X_OK) == 0)
+        snprintf(cmd, sizeof cmd, "/usr/bin/iridium-rbupdate %s 2>&1", fork);
+    else
+        return;
+    static const struct ui_hint hints[] = {{UG_OK, "Install"}, {UG_BACK, "Skip"}};
+    snprintf(title, sizeof title, "Install %s", system_name(i));
+    snprintf(text, sizeof text, "Install the latest %s now?\n\nYou can also do this later from the menu.",
+             system_name(i));
+    message_render_hints(p, IR_SYM_SYNC, title, text, hints, 2);
+    if (page_wait(in) != KEY_ENTER)
+        return;
+    if (run_progress(p, title, cmd, out, sizeof out) == 0) {
+        profile_save_guest();
+        return;                         /* the next page says it is ready */
+    }
+    result_page(p, in, 0, title, out[0] ? last_line(out) : "The install didn't finish. You can try again from the menu.");
+}
+
+/* The last onboarding steps: Wi-Fi, the firmware's own setup, then the
+ * finish page. When the card can run the image's firmware, the finish page
+ * starts it (OK) and turns on "Start last system at power-on", so setup ends
+ * inside RepriseOS (or the image's single firmware) instead of on a menu;
+ * Menu opens the Iridium menu without starting anything. A card that cannot
+ * run a guest yet (a Mac volume waiting for its first Mac connection) gets
+ * the old "open Iridium" page. The pending file is removed before the
+ * readiness check, because guest_ready_for_mode() refuses a guest while setup
+ * is pending; all of setup's work is done by then. */
+static void onboarding_finish(struct panel *p, struct inputs *in, const char *player,
+                              const char *host, const char *fw)
+{
+    static const struct ui_hint ok_cont[] = {{UG_OK, "Open Iridium"}};
+    onboarding_wifi(p, in);
+    const char *target = fw && fw[0] ? fw : onboarding_target_firmware();
+    onboarding_firmware(p, in, target);
+    unlink(ONBOARDING_FILE);
+    sync();
+    profile_save_host();
+    onboarding_force = 0;
+
+    const char *name = vpod_name_cache[0] ? vpod_name_cache : player;
+    int idx = target && target[0] ? system_index(target) : -1;
+    int can_start = idx >= 0 && guest_ready_for_mode(SYSTEMS[idx].mode);
+    char text[320];
+    if (can_start) {
+        char ok_label[48];
+        snprintf(ok_label, sizeof ok_label, "Start %s", system_name(idx));
+        const struct ui_hint start_hints[] = {{UG_OK, ok_label}, {UG_BACK, "Iridium Menu"}};
+        snprintf(text, sizeof text,
+                 "You're all set\n\n%s is ready. To add music, connect it to your computer.", name);
+        message_render_hints(p, IR_SYM_DONE, "iPod", text, start_hints, 2);
+        int key = page_wait(in);
+        if (key == KEY_ENTER) {
+            mode_store(idx);
+            if (access(AUTOBOOT_FILE, F_OK) != 0)
+                autoboot_toggle();
+            onboarding_next = idx;
+        } else if (key >= 0) {
+            onboarding_next = ONBOARDING_MENU;
+        }
+    } else {
+        snprintf(text, sizeof text, "You're all set\n\n%s is set up.", name);
+        message_render_hints(p, IR_SYM_DONE, "iPod", text, ok_cont, 1);
+        if (page_wait(in) >= 0)
+            onboarding_next = ONBOARDING_MENU;
+    }
+    logline("conduit: onboarding complete name=%s host=%s fw=%s start=%d next=%d",
+            vpod_name_cache, host ? host : "", target ? target : "", can_start, onboarding_next);
+}
+
+/* What the finished onboarding asked for, once: a system index to start,
+ * ONBOARDING_MENU to stay on the menu, or -1. */
+static int onboarding_take(void)
+{
+    int next = onboarding_next;
+    onboarding_next = -1;
+    return next;
+}
+
+static void onboarding_complete_pending(struct panel *p, struct inputs *in)
+{
+    char user[128] = "", player[160] = "", host[16] = "windows", fw[48] = "";
+    pending_read("user", user, sizeof user);
+    pending_read("player", player, sizeof player);
+    pending_read("host", host, sizeof host);
+    pending_read("firmware", fw, sizeof fw);
+    if (!host[0])
+        snprintf(host, sizeof host, "windows");
+    if (!player[0])
+        snprintf(player, sizeof player, "%s's Y2", user[0] ? user : "My");
+    logline("conduit: finishing card setup name=%s host=%s fw=%s", player, host, fw[0] ? fw : "(default)");
+    onboarding_apply_name(player, host);
+    onboarding_finish(p, in, player, host, fw);
+}
+
+/* Split card without a stored name (prepared on another player or earlier
+ * build): ask the name, then Wi-Fi and firmware setup. No card space or
+ * restart is needed because the vPod volume already exists. */
+static void onboarding_ask_name_and_finish(struct panel *p, struct inputs *in)
+{
+    static const struct ui_hint name_hints[] = {
+        {UG_OK, "Use This Name"}, {UG_PLAY, "Edit"}, {UG_BACK, "Back"},
+    };
+    char name[128] = "", suggestion[160] = "";
+    int got = text_entry_ex(p, in, "Your name", "Turn the wheel to choose letters.",
+                            name, sizeof name, 0, NULL);
+    if (got <= 0)
+        return;
+    trim_name(name);
+    if (!name[0])
+        snprintf(name, sizeof name, "My");
+    snprintf(suggestion, sizeof suggestion, "%s's Y2", name);
+    for (;;) {
+        char text[360];
+        snprintf(text, sizeof text,
+                 "%s\n\nThis is your iPod's name. You can change it later in Settings.",
+                 suggestion);
+        message_render_hints(p, IR_SYM_INFO, "Name Your iPod", text, name_hints, 3);
+        int key = page_wait(in);
+        if (key < 0)
+            return;
+        if (key == KEY_ENTER)
+            break;
+        if (key == KEY_PLAYPAUSE) {
+            char edited[160];
+            snprintf(edited, sizeof edited, "%s", suggestion);
+            int g = text_entry_ex(p, in, "iPod name", "Turn the wheel to choose letters.",
+                                  edited, sizeof edited, 0, edited);
+            if (g < 0)
+                return;
+            if (g == 1) {
+                trim_name(edited);
+                if (edited[0])
+                    snprintf(suggestion, sizeof suggestion, "%s", edited);
+            }
+            continue;
+        }
+        return;
+    }
+    char host[16] = "windows";
+    FILE *hf = fopen("/data/podium/vpod-host", "re");
+    if (hf) {
+        if (fgets(host, sizeof host, hf)) {
+            host[strcspn(host, "\r\n \t")] = 0;
+            if (strcmp(host, "mac") != 0)
+                snprintf(host, sizeof host, "windows");
+        } else {
+            host[0] = 0;
+        }
+        fclose(hf);
+    }
+    if (!host[0])
+        snprintf(host, sizeof host, "%s", drive_is_mac() ? "mac" : "windows");
+    char fw[48];
+    snprintf(fw, sizeof fw, "%s", onboarding_target_firmware());
+    onboarding_apply_name(suggestion, host);
+    onboarding_finish(p, in, suggestion, host, fw);
+}
+
+/* Onboarding before any guest can auto-start. A pending setup resumes after
+ * its restart; a new or erased card asks for name, player name, computer,
+ * space and reboot; a missing card gives guidance instead of a dead end; a
+ * ready card with a name skips every question. */
+/* The card this player last showed "Setup found" for, or finished setting up,
+ * by its SD CID. The notice is news only for a card the player has not met: a
+ * new or swapped card, or the first start after a fresh install (no file).
+ * Shown on every start it only repeated the iPod's name, so a known card
+ * starts straight into the iPod. A card without a CID (a reader that hides
+ * it) is treated as known, which keeps the old card quiet rather than nagging. */
+#define CARD_ANNOUNCED "/data/podium/card-announced"
+
+/* True when CID is the card recorded in CARD_ANNOUNCED. Reads only. */
+static int card_announced(const char *cid)
+{
+    char line[80] = "";
+    FILE *f = fopen(CARD_ANNOUNCED, "re");
+    if (!f)
+        return 0;
+    if (!fgets(line, sizeof line, f))
+        line[0] = 0;
+    fclose(f);
+    line[strcspn(line, "\r\n")] = 0;
+    return line[0] && !strcmp(line, cid);
+}
+
+/* Record the inserted card in CARD_ANNOUNCED (write and rename, so a power
+ * cut leaves the old record or the new one, never half of one). No card or
+ * no CID records nothing. */
+static void card_mark_announced(void)
+{
+    char cid[80];
+    card_cid(cid, sizeof cid);
+    if (!cid[0])
+        return;
+    FILE *f = fopen(CARD_ANNOUNCED ".new", "we");
+    if (!f)
+        return;
+    int ok = fprintf(f, "%s\n", cid) > 0;
+    ok = (fclose(f) == 0) && ok;
+    if (ok && rename(CARD_ANNOUNCED ".new", CARD_ANNOUNCED) == 0)
+        logline("conduit: microSD %s recorded as known", cid);
+    else
+        unlink(CARD_ANNOUNCED ".new");
+}
+
+static void onboarding_run(struct panel *p, struct inputs *in);
+
+/* Say that there is no card, until one is put in or the owner goes on without.
+ * Returns 1 when a card went in; its settings are loaded by then. */
+static int ask_for_card(struct panel *p, struct inputs *in, const char *without)
+{
+    const struct ui_hint hints[] = {{UG_BACK, without}};
+    message_render_hints(p, IR_SYM_CARD, "microSD Card",
+                         "No microSD card\n\nPut one in to use your iPod. A card you have used before "
+                         "starts as you left it, and a new one is set up first.",
+                         hints, 1);
+    for (;;) {
+        int key = key_press(in, 1000);
+        if (card_profile_changed()) {
+            char sd[32];
+            if (sd_block_name(sd, sizeof sd))
+                return 1;
+        }
+        if (key < 0 || stop_requested || key == KEY_BACK || key == KEY_ENTER)
+            return 0;
+    }
+}
+
+/* Start was chosen, but the card can't run an iPod yet: ask for one when there
+ * is none, else set it up now, instead of sending the owner to Settings. A
+ * set-up that ends with Start leaves that for onboarding_take(). */
+static void card_make_ready(struct panel *p, struct inputs *in)
+{
+    char sd[32];
+    if (sd_block_name(sd, sizeof sd))
+        storage_page(p, in);
+    else if (ask_for_card(p, in, "Back"))
+        onboarding_run(p, in);
+}
+
+static void onboarding_run(struct panel *p, struct inputs *in)
+{
+    static const struct ui_hint again[] = {{UG_OK, "Try Again"}, {UG_BACK, "Not Now"}};
+    static const struct ui_hint setup[] = {{UG_OK, "Set Up"}, {UG_BACK, "Not Now"}};
+    if (onboarding_offered)
+        return;
+    onboarding_offered = 1;
+    vpod_name_refresh();
+    char info[64] = "";
+    if (access(SPLIT_TOOL, X_OK) == 0)
+        run_capture(SPLIT_TOOL " card-info 2>/dev/null", info, sizeof(info));
+    else
+        snprintf(info, sizeof info, "%s", vpod_card_present() ? "split 0" : "missing");
+    int split = !strncmp(info, "split ", 6);
+    int missing = !info[0] || !strncmp(info, "missing", 7);
+    int profile = card_profile_at_boot || card_has_profile();
+    logline("conduit: onboarding known=%d card=%s pending=%d online=%d profile=%d",
+            vpod_name_known, info[0] ? info : "missing", pending_exists(), iridium_online(), profile);
+    if (pending_exists()) {
+        if (split && vpod_drive_heal(p)) {
+            onboarding_complete_pending(p, in);
+            card_mark_announced();      /* set up here: not news next start */
+        } else {
+            logline("conduit: card setup pending; card not ready");
+            if (has_guest_system()) {
+                message_render_hints(p, IR_SYM_CARD, "microSD Card",
+                                     "Setup didn't finish\n\nYour Y2 may have lost power. Your answers are kept, "
+                                     "so you can go straight on.", again, 2);
+                if (page_wait(in) == KEY_ENTER)
+                    card_make_ready(p, in);
+            }
+        }
+        return;
+    }
+    if (missing) {
+        if (has_guest_system()) {
+            logline("conduit: no microSD card; showing guidance");
+            if (ask_for_card(p, in, "Continue"))
+                onboarding_run(p, in);
+        }
+        return;
+    }
+    /* Desktop-only images do not stage an iPod drive or ask its setup. */
+    if (!has_guest_system())
+        return;
+    if (!split) {
+        card_onboarding(p, in);
+        return;
+    }
+    if (!vpod_drive_heal(p)) {
+        logline("conduit: split card has no readable vPod volume");
+        if (has_guest_system()) {
+            message_render_hints(p, IR_SYM_CARD, "microSD Card",
+                                 "Your Y2 can't read this card\n\nSet it up again to use it with your iPod. "
+                                 "That erases what is on it.", setup, 2);
+            if (page_wait(in) == KEY_ENTER)
+                card_make_ready(p, in);
+        }
+        return;
+    }
+    if (!vpod_name_known || onboarding_force) {
+        onboarding_ask_name_and_finish(p, in);
+        card_mark_announced();
+        return;
+    }
+    char cid[80];
+    card_cid(cid, sizeof cid);
+    if (!cid[0] || card_announced(cid)) {
+        /* A known card: no "Setup found" and no Wi-Fi offer on every start
+         * (Settings > Wi-Fi stays one press away). */
+        logline("conduit: microSD %s known; no setup notice", cid[0] ? cid : "(no CID)");
+        card_setup_announced = 1;
+        return;
+    }
+    /* A card set up before, in this Y2 or another, or before this Y2's
+     * storage was erased: its name, settings and Wi-Fi were restored with its
+     * profile, so there is nothing to ask. Start its iPod, as every other
+     * time the Y2 is turned on. */
+    int idx = system_index(onboarding_target_firmware());
+    card_setup_announced = 1;
+    card_mark_announced();
+    logline("conduit: set-up card found (\"%s\", profile %d); starting without questions",
+            vpod_name_cache, profile);
+    if (idx >= 0 && guest_ready_for_mode(SYSTEMS[idx].mode))
+        onboarding_next = idx;
+}
+
+/* Settings > Reset: set the player up again at any time. "Set up again"
+ * runs onboarding now with every question (name, Wi-Fi, the firmware's setup,
+ * then Start) and keeps the card, its music and the saved Wi-Fi networks;
+ * backing out of the name question changes nothing. "Erase microSD Card" is
+ * the full reset (card_reset_page): it restarts the player, erases the card
+ * and sets it up as new. Returns the system the finish page started, or -1. */
+static int reset_page(struct panel *p, struct inputs *in)
+{
+    struct menu m = {0};
+    m.n = 0;
+    m.title = "Reset";
+    menu_add(&m, "Set up again", "Keeps music", ROW_TOOL, 0);
+    if (access(SPLIT_TOOL, X_OK) == 0 && access("/usr/sbin/mkfs.exfat", X_OK) == 0)
+        menu_add(&m, "Erase microSD Card", "Erases music", ROW_TOOL, 1);
+    int sel = 0;
+    for (;;) {
+        menu_render(p, &m, sel, -1, 0);
+        int key = key_press(in, 1000);
+        if (key < 0 || key == KEY_BACK)
+            return -1;
+        if (key == KEY_UP || key == KEY_PAGEUP)
+            sel = menu_step(&m, sel, -1);
+        else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
+            sel = menu_step(&m, sel, 1);
+        else if (key == KEY_ENTER)
+            break;
+    }
+    if (m.rows[sel].arg == 1) {
+        card_reset_page(p, in);
+        return -1;
+    }
+    logline("conduit: setting up again (Settings > Reset)");
+    onboarding_offered = 0;
+    card_setup_announced = 0;
+    onboarding_force = 1;
+    onboarding_run(p, in);
+    onboarding_force = 0;
+    int next = onboarding_take();
+    return next >= 0 ? next : -1;
+}
+
+/* Settings > Name: rename the vPod. The name is written to iTunesDB and the
+ * fallback file, so iTunes shows it on the next sync. */
+static void name_page(struct panel *p, struct inputs *in)
+{
+    char name[128];
+    snprintf(name, sizeof name, "%s", vpod_name_cache[0] ? vpod_name_cache : "iPod");
+    if (text_entry_ex(p, in, "iPod name", "iTunes shows this name.",
+                      name, sizeof name, 0, name) <= 0)
+        return;
+    trim_name(name);
+    if (!name[0])
+        return;
+    if (run_vpod_name_set(name) == 0) {
+        snprintf(vpod_name_cache, sizeof vpod_name_cache, "%s", name);
+        vpod_name_known = 1;
+        profile_save_host();
+        message_render(p, IR_SYM_DONE, "iPod name",
+                       "Your iPod has a new name\n\niTunes shows it the next time you sync.");
+    } else {
+        message_render(p, IR_SYM_ALERT, "iPod name",
+                       "The name wasn't saved. Try again.");
+    }
+    page_wait(in);
+}
+
+/* Settings > Drive label: the FAT32 or HFS+ volume label a computer mounts
+ * the iPod drive under. Separate from the iPod name; changing the iPod name
+ * updates the label from the name again (see iridium-vpod name). */
+static void label_page(struct panel *p, struct inputs *in)
+{
+    char label[1024] = "IPOD", text[1400];
+    FILE *lf = fopen(IRIDIUM_STATE "/vpod-label", "re");
+    if (lf) {
+        if (fgets(label, sizeof label, lf))
+            label[strcspn(label, "\r\n")] = 0;
+        fclose(lf);
+    }
+    if (!label[0])
+        snprintf(label, sizeof label, "IPOD");
+    snprintf(text, sizeof text,
+             "Your computer shows this name for the drive.%s",
+             drive_is_mac() ? "" : " Up to 11 letters.");
+    if (text_entry_ex(p, in, "Drive label", text, label, sizeof label, 0, label) <= 0)
+        return;
+    trim_name(label);
+    if (!label[0]) {
+        message_render(p, IR_SYM_ALERT, "Drive label", "Type a name first.");
+        page_wait(in);
+        return;
+    }
+    // iridium-vpod label takes one argv value; avoid shell quoting entirely.
+    pid_t pid = fork();
+    if (pid == 0) {
+        execl("/usr/bin/iridium-vpod", "iridium-vpod", "label", label, (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    if (pid > 0) {
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+            profile_save_host();
+            message_render(p, IR_SYM_DONE, "Drive label",
+                           "Your computer shows the new name the next time you connect.");
+            page_wait(in);
+            return;
+        }
+    }
+    message_render(p, IR_SYM_ALERT, "Drive label",
+                   "The name wasn't saved. Try again.");
+    page_wait(in);
 }
 
 /* Tools > Install Firefox: the full web browser for the desktop, put on the
@@ -3607,28 +5052,32 @@ static void card_onboarding(struct panel *p, struct inputs *in)
  * is always there). Shows the installer's last line. */
 static void firefox_page(struct panel *p, struct inputs *in)
 {
+    if (!xp_desktop || !xp_packages)
+        return;                 /* only a build with the desktop's packages runs this */
     char out[1024];
-    message_render(p, "Install Firefox",
-                   "Firefox needs Wi-Fi and about 300 MB on the SD card. It goes on the card's "
-                   "Y2Linux side and opens from the desktop. Center: install. Menu: back.");
-    if (page_wait(in) != KEY_ENTER)
+    if (!confirm_page(p, in, IR_SYM_SYNC, "Install Firefox",
+                      "Firefox needs about 300 MB on the microSD card. You can open it from the desktop.",
+                      "Install"))
         return;
-    message_render(p, "Install Firefox", "Installing. This takes a few minutes...");
-    int rc = run_capture(DESKTOP_TOOL " install-firefox 2>&1", out, sizeof(out));
+    if (!prompt_wifi_for_download(p, in, "download Firefox"))
+        return;
+    int rc = run_progress(p, "Install Firefox", DESKTOP_TOOL " install-firefox 2>&1", out, sizeof(out));
     char text[sizeof out + 64];
     /* The status is the verdict; the last captured line is the evidence
      * under it (the panel shows the first lines, so a long log would
      * otherwise hide the line that says what failed). */
     const char *tail = last_line(out);
     snprintf(text, sizeof text, "%s%s%s",
-             rc == 0 ? "Firefox is installed." : "The installer did not finish.",
+             rc == 0 ? "Firefox is installed." : "Firefox didn't install.",
              tail[0] ? " " : "", tail);
     logline("conduit: firefox: %s", out);
-    message_render(p, "Install Firefox", text);
+    message_render(p, rc ? IR_SYM_ALERT : IR_SYM_DONE, "Install Firefox", text);
     page_wait(in);
 }
 
-/* After a start that changed the storage split: show its result once. */
+/* After a start that worked on the card (S02iridium-split): show how it went,
+ * once. A card set up for the first time needs no page of its own, because
+ * setting up goes straight on from here. */
 static void storage_result(struct panel *p, struct inputs *in)
 {
     char text[300] = {0};
@@ -3637,11 +5086,11 @@ static void storage_result(struct panel *p, struct inputs *in)
         return;
     ssize_t n = read(fd, text, sizeof(text) - 1);
     close(fd);
-    if (n > 0) {
-        text[strcspn(text, "\n")] = 0;
-        message_render(p, "Storage", text);
-        page_wait(in);
-    }
+    while (n > 0 && text[n - 1] == '\n')
+        text[--n] = 0;
+    int ready = !strncmp(text, "Your card is ", 13);
+    if (n > 0 && !(ready && pending_exists()))
+        result_page(p, in, ready, "microSD Card", text);
     rename(SPLIT_RESULT, SPLIT_RESULT ".seen");
 }
 
@@ -3651,7 +5100,7 @@ static void storage_result(struct panel *p, struct inputs *in)
 static void ipsw_page(struct panel *p, struct inputs *in)
 {
     char list[2048], files[16][160];
-    struct menu m;
+    struct menu m = {0};
     int n = 0, sel = 0;
     run_capture("/usr/bin/iridium-ipsw-install --list 2>/dev/null | tr '\\n' '|'", list, sizeof(list));
     m.n = 0;
@@ -3667,10 +5116,9 @@ static void ipsw_page(struct panel *p, struct inputs *in)
     if (prev)
         menu_add(&m, "Previous iPod software", "Restore", ROW_TOOL, -1);
     if (m.n == 0) {
-        message_render(p, "Install iPod software",
-                       "Copy an iPod Video IPSW, or a firmware file edited on a computer, to the "
-                       "SD card (its top folder, or a folder named iPod Software) over USB, then "
-                       "come back here.");
+        message_render(p, IR_SYM_INFO, "Install iPod software",
+                       "Copy an iPod software file (.ipsw) from your computer to the microSD card, "
+                       "then come back here.");
         page_wait(in);
         return;
     }
@@ -3692,10 +5140,9 @@ static void ipsw_page(struct panel *p, struct inputs *in)
         snprintf(cmd, sizeof(cmd), "/usr/bin/iridium-ipsw-install --restore 2>&1");
     else
         snprintf(cmd, sizeof(cmd), "/usr/bin/iridium-ipsw-install '%s' 2>&1", files[arg]);
-    message_render(p, "Install iPod software", "Installing. This takes about half a minute.");
-    run_capture(cmd, result, sizeof(result));
+    run_progress(p, "Install iPod software", cmd, result, sizeof(result));
     logline("conduit: ipsw: %s", result);
-    message_render(p, "Install iPod software", result[0] ? result : "The installer did not answer.");
+    message_render(p, IR_SYM_INFO, "Install iPod software", result[0] ? last_line(result) : "The software didn't install. Try again.");
     page_wait(in);
 }
 
@@ -3819,39 +5266,15 @@ static void timezone_page(struct panel *p, struct inputs *in)
         }
     }
     int sel = current >= 0 ? current : 0;
-    int rows = (ui.h - UI_TITLE_H - 28) / UI_ROW_H;
     for (;;) {
-        int first = sel - rows / 2;
-        if (first > IRIDIUM_TZ_COUNT - rows)
-            first = IRIDIUM_TZ_COUNT - rows;
-        if (first < 0)
-            first = 0;
+        struct ir_canvas c = ui_canvas();
+        int first = ui_list_first("Time Zone", sel, IRIDIUM_TZ_COUNT);
         ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
-        ui_title_bar("Time zone");
-        for (int i = first; i < IRIDIUM_TZ_COUNT && i < first + rows; i++) {
-            int y = UI_TITLE_H + (i - first) * UI_ROW_H;
-            int on = (i == sel);
-            if (on)
-                ui_vgrad(0, y, ui.w, UI_ROW_H, UI_SEL_TOP, UI_SEL_BOTTOM);
-            int right = ui.w - UI_PAD;
-            const char *tag = (i == current) ? "Current" : "";
-            int vw = tag[0] ? ui_text_width(&UI_SMALL, tag) : 0;
-            if (vw > 0) {
-                ui_text(&UI_SMALL, right - vw, y + 27, tag,
-                        on ? UI_ON_SEL : UI_INK_SOFT, vw + 1);
-                right -= vw + 14;
-            }
-            ui_text(&UI_ROW, UI_PAD, y + 29, IRIDIUM_TZ_PRESETS[i].label,
-                    on ? UI_ON_SEL : UI_INK, right - UI_PAD);
-        }
-        time_t now = time(NULL);
-        struct tm tm;
-        char foot[80];
-        memset(&tm, 0, sizeof(tm));
-        localtime_r(&now, &tm);
-        snprintf(foot, sizeof(foot), "Local %02d:%02d  Center: set. Menu: back.",
-                 tm.tm_hour, tm.tm_min);
-        ui_text(&UI_SMALL, UI_PAD, ui.h - 16, foot, UI_INK_SOFT, ui.w - 2 * UI_PAD);
+        ui_title_bar("Time Zone");
+        for (int i = first; i < IRIDIUM_TZ_COUNT && i < first + IR_LIST_ROWS; i++)
+            ir_list_row(&c, i - first, ui.w, IRIDIUM_TZ_PRESETS[i].label,
+                        i == current ? "Current" : "", i == sel ? IR_ROW_SELECTED : 0);
+        ir_list_scrollbar(&c, ui.w, first, IRIDIUM_TZ_COUNT);
         ui_present(p);
         int key = key_press(in, 1000);
         if (key < 0 || key == KEY_BACK)
@@ -3903,17 +5326,52 @@ static void wheel_pad_restore_normal(void)
 static void wheel_pad_restore_normal(void) {}
 #endif
 
+/* The front end sent the card here and set-up found nothing to ask. Start the
+ * iPod again: the card may only have needed its repair. When it comes back
+ * within a minute the card itself is the trouble, so offer the one thing that
+ * helps. Returns the system to start, or -1 for the menu. */
+static int card_try_again(struct panel *p, struct inputs *in, int system)
+{
+    static const struct ui_hint setup[] = {{UG_OK, "Set Up"}, {UG_BACK, "Not Now"}};
+    static long long tried;
+    char sd[32], text[200];
+    if (system < 0 || !sd_block_name(sd, sizeof sd) || !vpod_drive_ready())
+        return -1;                      /* the owner chose to go on without */
+    if (!tried || now_ms() - tried > 60000) {
+        tried = now_ms();
+        return system;
+    }
+    tried = 0;
+    snprintf(text, sizeof text, "%s can't use this card\n\nSet it up again to use it with your iPod. "
+             "That erases what is on it.", system_name(system));
+    message_render_hints(p, IR_SYM_CARD, "microSD Card", text, setup, 2);
+    if (page_wait(in) != KEY_ENTER)
+        return -1;
+    card_make_ready(p, in);
+    return onboarding_take();
+}
+
 static int selector(struct panel *p, struct inputs *in, int allow_timeout, int open_packages)
 {
-    struct menu m;
-    int screen = open_packages ? SCREEN_PACKAGES : SCREEN_HOME, home_sel = 0;
-    /* Menu + Select held for 12 s stopped the guest and asked for setup:
-     * open on vPod Drive (microSD allocation, erase, software) instead. */
-    if (access("/run/podium/setup-request", F_OK) == 0) {
+    struct menu m = {0};
+    int screen = open_packages ? SCREEN_PACKAGES : SCREEN_HOME;
+    struct { int screen, sel; } back[8];    /* where Menu goes, innermost last */
+    int depth = 0;
+    /* The front end could not use the card (start_setup in podium-emulator.c):
+     * look at it afresh. Any other request opens on vPod Drive instead of
+     * Home. */
+    int card_request = 0;
+    FILE *request = fopen("/run/podium/setup-request", "re");
+    if (request) {
+        char what[16] = "";
+        card_request = fgets(what, sizeof what, request) && !strncmp(what, "card", 4);
+        fclose(request);
         unlink("/run/podium/setup-request");
-        screen = SCREEN_SETUP;
+        if (card_request)
+            onboarding_offered = 0;
+        else
+            screen = SCREEN_SETUP;
     }
-    int mac = drive_is_mac();
     int remembered = mode_remembered();
     long long started_ms = now_ms();
     int touched = 0;
@@ -3924,18 +5382,28 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
     if (ui_open(p) < 0)
         return remembered >= 0 ? remembered : 0;
     backlight_menu();
-    if (!open_packages)
-        card_onboarding(p, in);
+    if (!open_packages) {
+        card_profile_changed();
+        onboarding_run(p, in);
+        int ob = onboarding_take();
+        if (card_request && ob == -1)
+            ob = card_try_again(p, in, remembered);
+        if (ob >= 0)
+            return ob;                      /* setup ended with Start */
+        if (ob == ONBOARDING_MENU || card_request)
+            allow_timeout = 0;              /* the owner asked for the menu */
+    }
     allow_timeout = allow_timeout && access(AUTOBOOT_FILE, F_OK) == 0;
-    menu_build(&m, screen, mac);
+    menu_build(&m, screen);
     int sel = menu_step(&m, -1, 1);
     if (screen == SCREEN_HOME)
         for (int i = 0; i < m.n; i++)
             if (m.rows[i].kind == ROW_SYSTEM && m.rows[i].arg == remembered)
                 sel = i;
-    /* The remembered system may be hidden (Rockbox on a Mac drive): then
-     * nothing starts by itself. */
+    /* The remembered system may be hidden (Rockbox on a Mac drive) or its
+     * microSD card may not be set up: then nothing starts by itself. */
     int counting = !open_packages && allow_timeout && remembered >= 0 &&
+                   guest_ready_for_mode(SYSTEMS[remembered].mode) &&
                    m.rows[sel].kind == ROW_SYSTEM &&
                    m.rows[sel].arg == remembered && !menu_held(in);
     long long deadline = started_ms + SELECT_TIMEOUT_MS;
@@ -3949,6 +5417,7 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
          * seen) must not stop the boot; once the user touches anything,
          * the screen waits for them. */
         if (!counting && !touched && allow_timeout && remembered >= 0 &&
+            guest_ready_for_mode(SYSTEMS[remembered].mode) &&
             now_ms() - started_ms >= SELECT_FAILSAFE_MS)
             return remembered;
         if (screen == SCREEN_HELP)
@@ -3962,8 +5431,23 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
             return -2;
         if (key < 0)
             return -1;
-        if (key == 0)
+        if (key == 0) {
+            /* A card swapped while the menu is open: adopt it like a boot. */
+            if (!open_packages && card_profile_changed()) {
+                onboarding_run(p, in);
+                int ob = onboarding_take();
+                if (ob >= 0)
+                    return ob;
+                menu_build(&m, screen);
+                sel = menu_step(&m, -1, 1);
+                if (screen == SCREEN_HOME)
+                    for (int i = 0; i < m.n; i++)
+                        if (m.rows[i].kind == ROW_SYSTEM && m.rows[i].arg == remembered)
+                            sel = i;
+                counting = 0;
+            }
             continue;                           /* a redraw: battery, countdown */
+        }
         counting = 0;                           /* any key stops the countdown */
         touched = 1;
 
@@ -3972,11 +5456,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                 sel = sel > 0 ? sel - 1 : 0;
             else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
                 sel = sel < N_HELP_VISIBLE - 1 ? sel + 1 : sel;
-            else if (key == KEY_BACK || key == KEY_ENTER) {
-                screen = SCREEN_HOME;
-                menu_build(&m, screen, mac);
-                sel = home_sel;
-            }
+            else if (key == KEY_BACK || key == KEY_ENTER)
+                goto go_back;
             continue;
         }
         if (key == KEY_UP || key == KEY_PAGEUP) {
@@ -3984,15 +5465,18 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
         } else if (key == KEY_DOWN || key == KEY_PAGEDOWN) {
             sel = menu_step(&m, sel, 1);
         } else if (key == KEY_BACK) {
+go_back:
             if (screen != SCREEN_HOME) {
-                screen = SCREEN_HOME;
-                menu_build(&m, screen, mac);
-                sel = home_sel;
+                screen = depth ? back[depth - 1].screen : SCREEN_HOME;
+                menu_build(&m, screen);
+                sel = depth ? back[--depth].sel : menu_step(&m, -1, 1);
+                if (sel >= m.n)
+                    sel = m.n - 1;
             }
         } else if (key == KEY_ENTER) {
             struct row *r = &m.rows[sel];
             if (!r->enabled) {
-                message_render(p, r->label, r->reason ? r->reason : "Not available.");
+                message_render(p, IR_SYM_ALERT, r->label, r->reason ? r->reason : "Not available.");
                 while ((key = key_press(in, 1000)) == 0 || key == KEY_UP || key == KEY_DOWN ||
                        key == KEY_PAGEUP || key == KEY_PAGEDOWN)
                     ;
@@ -4003,6 +5487,18 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                 continue;
             }
             if (r->kind == ROW_SYSTEM) {
+                if (!guest_ready_for_mode(SYSTEMS[r->arg].mode)) {
+                    card_make_ready(p, in);
+                    if (wake_next_mode)
+                        return -2;
+                    if (stop_requested)
+                        return -1;
+                    int ob = onboarding_take();
+                    if (ob >= 0)
+                        return ob;
+                    if (!guest_ready_for_mode(SYSTEMS[r->arg].mode))
+                        continue;
+                }
                 /* The desktop asks who is using it before it starts. */
                 if (!strcmp(SYSTEMS[r->arg].mode, "desktop")) {
                     int ok = desktop_login(p, in, desktop_user, sizeof(desktop_user));
@@ -4014,23 +5510,25 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                 return r->arg;
             }
             if (r->kind == ROW_OPEN) {
-                if (screen == SCREEN_HOME)
-                    home_sel = sel;
+                if (depth < (int)(sizeof back / sizeof back[0])) {
+                    back[depth].screen = screen;
+                    back[depth++].sel = sel;
+                }
                 screen = r->arg;
                 if (screen == SCREEN_HELP) {
                     sel = 0;
                 } else {
-                    menu_build(&m, screen, mac);
+                    menu_build(&m, screen);
                     sel = menu_step(&m, -1, 1);
                 }
             } else if (r->kind == ROW_TWEAK) {
                 int at = sel;
                 if (tweak_toggle(r->arg) == 0) {
-                    menu_build(&m, screen, mac);
+                    menu_build(&m, screen);
                     if (at < m.n)
                         sel = at;
                 } else {
-                    message_render(p, "Tweaks", "That tweak could not be changed. Check the package and try again.");
+                    message_render(p, IR_SYM_ALERT, "Tweaks", "That tweak could not be changed. Check the package and try again.");
                     page_wait(in);
                 }
             } else if (r->kind == ROW_TOOL) {
@@ -4041,8 +5539,6 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                     run_radio_page(in, "bluetooth");
                 else if (r->arg == TOOL_WIRELESS)
                     run_radio_page(in, "wireless");
-                else if (r->arg == TOOL_QUICK)
-                    run_radio_page(in, "top");
                 else if (r->arg == TOOL_USB)
                     run_radio_page(in, "usb");
                 else if (r->arg == TOOL_YOUTUBE)
@@ -4057,20 +5553,24 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                     ssh_page(p, in, 1);
                 else if (r->arg == TOOL_AUTOSTART)
                     autoboot_toggle();
-                else if (r->arg == TOOL_BRIGHTNESS)
-                    brightness_page(p, in);
+                else if (r->arg == TOOL_NAME)
+                    name_page(p, in);
+                else if (r->arg == TOOL_LABEL)
+                    label_page(p, in);
                 else if (r->arg == TOOL_THEME)
                     toggle_theme_mode();
                 else if (r->arg == TOOL_TIMEZONE)
                     timezone_page(p, in);
-                else if (r->arg == TOOL_CLICK)
-                    write_setting(CLICK_SETTING, click_enabled() ? "off\n" : "haptic\n");
-                else if (r->arg == TOOL_SSH_TOGGLE)
-                    ssh_toggle(p, in);
+                else if (r->arg == TOOL_SSH_TOGGLE || r->arg == TOOL_SSH_USB)
+                    ssh_switch_toggle(p, in, r->arg == TOOL_SSH_USB);
                 else if (r->arg == TOOL_WIFI_GUEST)
                     wifi_guest_toggle(p, in);
                 else if (r->arg == TOOL_KEEP_AWAKE)
                     keep_awake_toggle(p, in);
+                else if (r->arg == TOOL_RAM) {
+                    write_setting(IRIDIUM_STATE "/extra-ram",
+                                  file_flag_on(IRIDIUM_STATE "/extra-ram", 1) ? "0\n" : "1\n");
+                }
                 else if (r->arg == TOOL_VNC)
                     flag_set(IRIDIUM_STATE "/vnc-off", access(IRIDIUM_STATE "/vnc-off", F_OK) != 0);
                 else if (r->arg == TOOL_VNC_MODE)
@@ -4082,11 +5582,13 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                 else if (r->arg == TOOL_RB_USB)
                     rb_usb_page(p, in);
                 else if (r->arg == TOOL_FORMAT_WIN)
-                    format_win_page(p, in);
+                    format_page(p, in, 0);
                 else if (r->arg == TOOL_FORMAT_MAC)
-                    format_mac_page(p, in);
-                else if (r->arg == TOOL_UPDATE)
-                    rb_update_page(p, in);
+                    format_page(p, in, 1);
+                else if (r->arg == TOOL_CARD_RESET)
+                    card_reset_page(p, in);
+                else if (r->arg >= TOOL_RB_UPDATE)
+                    rb_update_page(p, in, r->arg - TOOL_RB_UPDATE);
                 else if (r->arg == TOOL_REPRISE_UPDATE)
                     reprise_update_page(p, in);
                 else if (r->arg == TOOL_SETUP_RESET)
@@ -4099,8 +5601,17 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                     games_page(p, in);
                 else if (r->arg == TOOL_REPAIR)
                     repair_page(p, in);
+                else if (r->arg == TOOL_IRIDIUM_UPDATE)
+                    about_page(p, in, ABOUT_UPDATE);
                 else if (r->arg == TOOL_ABOUT)
-                    about_page(p, in);
+                    about_page(p, in, 0);
+                else if (r->arg == TOOL_POWER)
+                    power_off_page(p, in);
+                else if (r->arg == TOOL_RESET) {
+                    int start = reset_page(p, in);
+                    if (start >= 0)
+                        return start;          /* setup ended with Start */
+                }
                 else if (r->arg == TOOL_FIREFOX)
                     firefox_page(p, in);
                 else if (r->arg == TOOL_STORAGE)
@@ -4115,18 +5626,22 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                     packages_page(p, in, r->arg);
                 else if (r->arg == TOOL_TWEAKS_INSTALL) {
                     int st = run_tweaks("install-dir", "/media/sd/Tweaks");
-                    message_render(p, "Tweaks", st == 0
+                    message_render(p, st ? IR_SYM_ALERT : IR_SYM_DONE, "Tweaks", st == 0
                         ? "Installed. Start the iPod system to apply."
                         : "No package was installed. Put .itweak files in SD Card/Tweaks and try again.");
                     page_wait(in);
                 } else if (r->arg == TOOL_TWEAKS_APPLY) {
                     int st = run_tweaks("apply", NULL);
-                    message_render(p, "Tweaks", st == 0
+                    message_render(p, st ? IR_SYM_ALERT : IR_SYM_DONE, "Tweaks", st == 0
                         ? "Patch set rebuilt. Start the iPod system to apply it."
                         : "The patch set could not be rebuilt.");
                     page_wait(in);
                 }
-                menu_build(&m, screen, mac);    /* values may have changed */
+                if (r->arg == TOOL_NAME || r->arg == TOOL_LABEL ||
+                    r->arg == TOOL_THEME || r->arg == TOOL_TIMEZONE ||
+                    r->arg == TOOL_RB_USB)
+                    profile_save_host();
+                menu_build(&m, screen);    /* values may have changed */
                 sel = at;
             }
         }
@@ -4210,21 +5725,11 @@ static int run_emulator(struct panel *p, const char *label)
      * below can take seconds on a large card, and a menu that stays put
      * reads as a click that was missed. */
     if (ui_open(p) == 0) {
-        ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
-        ui_title_bar(label);
-        const char *msg = "Starting...";
-        const int msg_y = ui.h / 2;
-        ui_text(&UI_ROW, (ui.w - ui_text_width(&UI_ROW, msg)) / 2, msg_y, msg,
-                UI_INK, ui.w - 2 * UI_PAD);
-        /* The first screen an owner sees while a guest starts must name the way
-         * out. A guest that hands the front end a few frames and then stops
-         * drawing leaves this splash up, and the only escape is holding Menu
-         * for 1.5 s in the front end that this splash precedes; without the
-         * line the player reads as locked up. The front end repeats the same
-         * advice on its own boot screen. */
-        const char *hint = "Hold Menu to return";
-        ui_text(&UI_ROW, (ui.w - ui_text_width(&UI_ROW, hint)) / 2, msg_y + UI_ROW_H,
-                hint, UI_INK_SOFT, ui.w - 2 * UI_PAD);
+        /* The same screen the boot splash and the front end show, so a player
+         * that starts straight into its iPod never leaves the Apple logo. */
+        char status[64];
+        snprintf(status, sizeof(status), "Starting %s", label);
+        ir_boot_screen(ui.back, status);
         ui_present(p);
     }
 
@@ -4255,23 +5760,32 @@ static int run_emulator(struct panel *p, const char *label)
         _exit(127);
     }
     for (;;) {
-        pid_t done = waitpid(pid, &status, 0);
+        pid_t done = waitpid(pid, &status, WNOHANG);
         if (done == pid) {
             logline("conduit: emulator exited status 0x%x", status);
             break;
         }
-        if (done < 0 && errno == EINTR) {
-            if (stop_requested) {
-                kill(pid, SIGTERM);
-                while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
-                    ;
-                logline("conduit: emulator stopped on request");
-                break;
-            }
-            continue;
+        if (done < 0 && errno != EINTR) {
+            logline("conduit: wait failed: %s", strerror(errno));
+            break;
         }
-        logline("conduit: wait failed: %s", strerror(errno));
-        break;
+        if (stop_requested) {
+            kill(pid, SIGTERM);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                ;
+            logline("conduit: emulator stopped on request");
+            break;
+        }
+        if (access(USB_RESTORE_REQ, F_OK) == 0 || access(USB_UPDATE_REQ, F_OK) == 0) {
+            logline("conduit: the computer asked for a %s; stopping the guest",
+                    access(USB_RESTORE_REQ, F_OK) == 0 ? "restore" : "update");
+            kill(pid, SIGTERM);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                ;
+            logline("conduit: guest stopped for the computer's request");
+            break;
+        }
+        usleep(100000);
     }
     if (panel_open(p) < 0)
         logline("conduit: panel did not come back: %s", strerror(errno));
@@ -4314,6 +5828,46 @@ static int panel_owned_by_another(void)
     }
     closedir(d);
     return found;
+}
+
+/* A restore erases the drive and installs the latest RepriseOS extensions;
+ * an update keeps media and settings and installs the latest extensions. */
+static int usb_request_install(struct panel *p, int restore) {
+    char out[512] = "";
+    const char *title = restore ? "iTunes Restore" : "iTunes Update";
+
+    if (restore) {
+        busy_render(p, title, "Erasing", "Keep your Y2 turned on.");
+        if (run_capture(drive_is_mac() ? "/usr/bin/iridium-format-vpod --mac --yes 2>&1"
+                                       : "/usr/bin/iridium-format-vpod --yes 2>&1", out, sizeof(out)) != 0) {
+            logline("conduit: USB restore format failed: %s", out[0] ? last_line(out) : "unknown");
+            message_render(p, IR_SYM_ALERT, title, out[0] ? last_line(out) : "The iPod wasn't erased.");
+            sleep(2);
+            return -1;
+        }
+        profile_forget_guest();
+    }
+    const char *cmd = reprise_online_update() && iridium_online() ? reprise_update_cmd()
+                    : reprise_sync_tool() ? "/usr/bin/iridium-reprise-sync apply 2>&1" : NULL;
+    if (!cmd) {
+        logline("conduit: USB %s: no RepriseOS installer available", restore ? "restore" : "update");
+        message_render(p, IR_SYM_ALERT, title, "RepriseOS isn't on this Y2.");
+        sleep(3);
+        return -1;
+    }
+    if (run_progress(p, title, cmd, out, sizeof(out)) != 0) {
+        logline("conduit: USB %s install failed: %s", restore ? "restore" : "update",
+                out[0] ? last_line(out) : "unknown");
+        message_render(p, IR_SYM_ALERT, title, out[0] ? last_line(out) : "RepriseOS didn't install.");
+        sleep(3);
+        return -1;
+    }
+    logline("conduit: USB %s installed latest RepriseOS", restore ? "restore" : "update");
+    if (!restore)
+        profile_save_guest();
+    busy_render(p, title, "Restarting", NULL);
+    sleep(1);
+    return 0;
 }
 
 /* Entry point: prepare state, draw, then serve input until terminated. */
@@ -4372,9 +5926,28 @@ int main(void)
     else
         logline("conduit: panel %dx%d %dbpp stride %d", panel.width, panel.height,
                 panel.bpp, panel.stride);
+    /* The card's settings and the extension check take a few seconds: they
+     * pass under the iPod's own start-up screen. */
+    if (panel.fd >= 0 && ui_open(&panel) == 0) {
+        ir_boot_screen(ui.back, "Starting Iridium");
+        ui_present(&panel);
+    }
 
+    unlink(USB_RESTORE_REQ);
+    unlink(USB_UPDATE_REQ);
     inputs_open(&in);
+    /* Remember whether the inserted card already carried a profile, so a
+     * fresh card still gets the Wi-Fi offer after restore seeds it. */
+    card_profile_at_boot = card_has_profile();
+    /* Load the inserted card's profile (host settings, guest prefs, Wi-Fi and
+     * Bluetooth secrets) before naming/onboarding runs. */
+    if (access("/usr/bin/iridium-profile", X_OK) == 0)
+        system("/usr/bin/iridium-profile restore >/dev/null 2>&1");
+    else if (access("/usr/bin/iridium-keychain", X_OK) == 0)
+        system("/usr/bin/iridium-keychain restore >/dev/null 2>&1");
     reprise_seed_sync();
+    if (access("/usr/bin/iridium-vpod", X_OK) == 0)
+        system("/usr/bin/iridium-vpod screenshots >/dev/null 2>&1");
 
     /* Selector, then the chosen guest; a guest that exits returns here. */
     for (int first = 1; !stop_requested; first = 0) {
@@ -4395,8 +5968,12 @@ int main(void)
          * guest still lands on the menu, where the only system row restarts
          * it and Tools/Settings/Help stay available. */
         int single = xp_single[0] ? system_index(xp_single) : -1;
-        if (first && panel.fd >= 0 && ui_open(&panel) == 0)
+        int onboarded = -1;
+        if (first && panel.fd >= 0 && ui_open(&panel) == 0) {
             storage_result(&panel, &in);
+            onboarding_run(&panel, &in);
+            onboarded = onboarding_take();
+        }
         int confirm = first && update_pending() ? system_index("linux") : -1;
         if (confirm >= 0)
             logline("conduit: a system update waits for Reborn to confirm it");
@@ -4433,10 +6010,15 @@ int main(void)
         int autostart = first && (resume || access(AUTOBOOT_FILE, F_OK) == 0) && remembered >= 0
                             ? remembered
                             : first && single >= 0 ? single : -1;
+        /* Onboarding just ran: its finish page decides, Start or the menu. */
+        if (onboarded >= 0)
+            autostart = onboarded;
+        else if (onboarded == ONBOARDING_MENU)
+            autostart = -1;
         int choice = next >= 0 ? next
                      : confirm >= 0 ? confirm
                      : autostart >= 0 ? autostart
-                     : selector(&panel, &in, first, want_packages);
+                     : selector(&panel, &in, first && onboarded != ONBOARDING_MENU, want_packages);
         want_packages = 0;
         if (choice == -2) {
             wake_next_mode = 0;
@@ -4444,6 +6026,11 @@ int main(void)
         }
         if (choice < 0)
             break;
+        if (!guest_ready_for_mode(SYSTEMS[choice].mode)) {
+            logline("conduit: not starting %s: microSD card is not set up", SYSTEMS[choice].mode);
+            inputs_drain(&in);
+            continue;
+        }
         mode_store(choice);
         logline("conduit: selected %s", SYSTEMS[choice].mode);
         if (strcmp(SYSTEMS[choice].mode, "linux") == 0) {
@@ -4484,21 +6071,38 @@ int main(void)
                 break;
             continue;
         }
-        if (!vpod_card_present()) {
-            logline("conduit: no microSD card; %s not started", SYSTEMS[choice].mode);
-            if (ui_open(&panel) == 0) {
-                message_render(&panel, SYSTEMS[choice].label,
-                               "The vPod's drive is the microSD card. Insert one, then start "
-                               "again; a new card is set up from vPod Drive.");
-                page_wait(&in);
-            }
-            inputs_drain(&in);
-            continue;
-        }
         inputs_close(&in);
         int emu_rc = run_emulator(&panel, SYSTEMS[choice].label);
         inputs_open(&in);
         key_press_reset();
+        /* The guest owned the vPod drive while it ran: save its changed
+         * settings back to the internal profile and the inserted card, and
+         * save the Quick Menu's Wi-Fi/Bluetooth changes now. */
+        profile_save_guest();
+        if (access("/usr/bin/iridium-keychain", X_OK) == 0)
+            system("/usr/bin/iridium-keychain save >/dev/null 2>&1");
+        if (access("/usr/bin/iridium-vpod", X_OK) == 0)
+            system("/usr/bin/iridium-vpod screenshots >/dev/null 2>&1");
+        int usb_restore = access(USB_RESTORE_REQ, F_OK) == 0;
+        int usb_update = access(USB_UPDATE_REQ, F_OK) == 0;
+        if ((usb_restore || usb_update) && emu_rc == 0 && !stop_requested) {
+            unlink(USB_RESTORE_REQ);
+            unlink(USB_UPDATE_REQ);
+            logline("conduit: running the computer's %s request", usb_restore ? "restore" : "update");
+            inputs_close(&in);
+            int usb_rc = usb_request_install(&panel, usb_restore);
+            inputs_open(&in);
+            key_press_reset();
+            inputs_drain(&in);
+            if (usb_rc == 0 && !stop_requested) {
+                inputs_close(&in);
+                emu_rc = run_emulator(&panel, SYSTEMS[choice].label);
+                inputs_open(&in);
+                key_press_reset();
+                profile_save_guest();
+                inputs_drain(&in);
+            }
+        }
         if (emu_rc == -2) {
             /* A live guest owns the panel. Do not fall through to the
              * selector and paint the Iridium menu over it: leave the panel

@@ -20,6 +20,16 @@ static struct kb kb;
 
 static const char *account_label(const struct rv_context *ctx);
 
+/* The account is the player's, not this screen's: a sign-in made in Iridium's
+ * YouTube Music counts here and the other way round. Ask each time the screen
+ * opens, because it may have changed since. */
+static void main_opened(const struct rv_context *ctx)
+{
+    (void)ctx;
+    ytm_refresh_account(&model);
+    rv_ui_refresh(self, NULL);
+}
+
 static void account_opened(const struct rv_context *ctx)
 {
     (void)ctx;
@@ -62,13 +72,15 @@ static const char *main_row(const struct rv_context *ctx, uint32_t index,
         *detail = model.signed_in ? model.who : "Sign in";
         return "Account";
     case 1:
-        *detail = "Liked Music";
+        /* Liked Music is the account's own list, so it needs a sign-in, as
+         * Playlists does; a detail that repeats the label says nothing. */
+        *detail = model.signed_in ? NULL : "Sign in first";
         return "Liked Music";
     case 2:
         *detail = model.signed_in ? NULL : "Sign in first";
         return "Playlists";
     case 3:
-        *detail = "Search";
+        *detail = NULL;
         return "Search";
     default:
         *detail = NULL;
@@ -255,36 +267,44 @@ static int dialog_ok(const struct rv_context *ctx, uint32_t button)
     return 1;
 }
 
-static const char *const one_ok[] = { "OK" };
+/* The queued dialog names the track just queued, known only at run time. */
+static const char *queued_detail(const struct rv_context *ctx)
+{
+    (void)ctx;
+    return queued_title;
+}
+
+static const rv_text_id one_ok[] = {RV_TEXT(ok)};
 
 static const struct rv_screen screens[] = {
-    RV_SCREEN_DYNAMIC_LIST("youtube-music", "YouTube Music", main_count, main_row,
+    RV_SCREEN_DYNAMIC_LIST("youtube-music", RV_TEXT(youtube_music), main_count, main_row,
                            .dynamic.select = main_select,
                            .dynamic.detail = RV_DETAIL_BESIDE,
-                           .layout = RV_LAYOUT_FULL),
-    RV_SCREEN_DYNAMIC_LIST("ytm-account", "YouTube Music", account_count, account_row,
+                           .layout = RV_LAYOUT_FULL,
+                           .opened = main_opened),
+    RV_SCREEN_DYNAMIC_LIST("ytm-account", RV_TEXT(youtube_music), account_count, account_row,
                            .dynamic.select = account_select,
                            .dynamic.detail = RV_DETAIL_BESIDE,
                            .opened = account_opened),
-    RV_SCREEN_DYNAMIC_LIST("ytm-auth", "Sign in", auth_count, auth_row,
+    RV_SCREEN_DYNAMIC_LIST("ytm-auth", RV_TEXT(sign_in), auth_count, auth_row,
                            .dynamic.select = auth_select,
                            .dynamic.detail = RV_DETAIL_BESIDE,
                            .opened = auth_opened),
-    RV_SCREEN_DYNAMIC_LIST("ytm-playlists", "Playlists", list_count, list_row,
+    RV_SCREEN_DYNAMIC_LIST("ytm-playlists", RV_TEXT(playlists), list_count, list_row,
                            .dynamic.select = playlist_select,
                            .dynamic.detail = RV_DETAIL_BESIDE,
-                           .dynamic.empty = "No playlists",
+                           .dynamic.empty = RV_TEXT(no_playlists),
                            .opened = playlists_opened),
-    RV_SCREEN_CANVAS("ytm-search", "Search", search_draw, search_input,
+    RV_SCREEN_CANVAS("ytm-search", RV_TEXT(search), search_draw, search_input,
                      .closed = search_closed),
-    RV_SCREEN_DYNAMIC_LIST("ytm-tracks", "Tracks", list_count, list_row,
+    RV_SCREEN_DYNAMIC_LIST("ytm-tracks", RV_TEXT(tracks), list_count, list_row,
                            .dynamic.select = track_select,
                            .dynamic.detail = RV_DETAIL_BESIDE,
-                           .dynamic.empty = "No tracks",
+                           .dynamic.empty = RV_TEXT(no_tracks),
                            .opened = tracks_opened),
-    RV_SCREEN_DIALOG("ytm-queued", "YouTube Music", "Download queued", queued_title,
-                     one_ok, dialog_ok),
-    RV_SCREEN_DIALOG("ytm-error", "YouTube Music", "Download failed", "Check Wi-Fi and sign-in",
+    RV_SCREEN_DIALOG("ytm-queued", RV_TEXT(youtube_music), RV_TEXT(download_queued), 0,
+                     one_ok, dialog_ok, .dialog.detail_text = queued_detail),
+    RV_SCREEN_DIALOG("ytm-error", RV_TEXT(youtube_music), RV_TEXT(download_failed), RV_TEXT(check_wifi),
                      one_ok, dialog_ok),
 };
 
@@ -293,7 +313,7 @@ static const struct rv_menu_entry entries[] = {
      * extension cannot add a row inside it, so the app sits directly under
      * Apps in Extras and never under Music. */
     RV_MENU_ENTRY(RV_MENU_EXTRAS, RV_EXTRAS_GAMES,
-                  RV_ROW_PUSH("YouTube Music", "youtube-music"),
+                  RV_ROW_PUSH(RV_TEXT(youtube_music), "youtube-music"),
                   .pane = RV_PANE(.caption_text = account_label,
                                   .bitmap = RV_BITMAP("apps"))),
 };

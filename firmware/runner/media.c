@@ -32,7 +32,8 @@ struct media_movie { uint32_t cluster; char path[NAME_LEN]; };
 
 static struct {
     int mbr;                    /* the partition table is known */
-    uint32_t vol_start;         /* the FAT32 volume's first sector */
+    uint64_t vol_start;         /* the FAT32 volume's first sector (512-byte units) */
+    uint64_t vol_start_alt;     /* partition start x8: a 4 KiB-unit table on a 512-byte view */
     int bpb;                    /* the volume's BIOS parameter block is known */
     uint32_t spc, reserved, fats, fat_size, root_cluster, data_start;
     /* The FAT sectors the guest read while following a folder's chain: the
@@ -262,13 +263,14 @@ void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf) {
                 const uint8_t *e = s + 0x1be + p * 16;
                 if (e[4] == 0x0b || e[4] == 0x0c) {
                     m.vol_start = le32(e + 8);
+                    m.vol_start_alt = m.vol_start * 8u;
                     m.mbr = 1;
                     break;
                 }
             }
             continue;
         }
-        if (m.mbr && !m.bpb && a == m.vol_start) {
+        if (m.mbr && !m.bpb && (a == m.vol_start || a == m.vol_start_alt)) {
             uint32_t bps = le16(s + 11);
             if ((bps == 512 || bps == 4096) && s[13] && s[16] && le32(s + 36)) {
                 /* Work in 512-byte disk sectors: the guest's ATA reads and this
@@ -282,6 +284,7 @@ void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf) {
                 m.fat_size = le32(s + 36) * unit;
                 m.root_cluster = le32(s + 44);
                 m.data_start = m.reserved + m.fats * m.fat_size;
+                m.vol_start = a;        /* this candidate is the volume base */
                 m.bpb = 1;
                 add_dir(m.root_cluster, "", "");
             }
@@ -290,8 +293,8 @@ void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf) {
         if (!m.bpb) continue;
         /* The guest's own FAT reads carry the folder chains; keep the sectors
          * so dir_of_cluster() can follow a folder past its first cluster. */
-        if (a >= (uint64_t)m.vol_start + m.reserved &&
-            a < (uint64_t)m.vol_start + m.reserved + (uint64_t)m.fats * m.fat_size) {
+        if (a >= m.vol_start + m.reserved &&
+            a < m.vol_start + m.reserved + (uint64_t)m.fats * m.fat_size) {
             uint32_t sec = (uint32_t)(a - m.vol_start - m.reserved) % m.fat_size;
             int slot = -1;
             for (int i = 0; i < m.nfat; i++) if (m.fat[i].sector == sec) { slot = i; break; }
@@ -304,7 +307,7 @@ void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf) {
             memcpy(m.fat[slot].bytes, s, 512);
             continue;
         }
-        if (a < (uint64_t)m.vol_start + m.data_start) continue;
+        if (a < m.vol_start + m.data_start) continue;
         uint32_t cluster = (uint32_t)(a - m.vol_start - m.data_start) / m.spc + 2;
         int dir = dir_of_cluster(cluster);
         if (dir >= 0) { scan_dir(s, &m.dirs[dir]); continue; }

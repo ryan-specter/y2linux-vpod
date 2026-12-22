@@ -1,0 +1,3 @@
+t   0.0s lag +2039 resid 166.91 gain 0.0477
+t   0.1s lag   +36 resid 0.55 gain 0.0562
+t  44.9s lag  -766 resid 36.34 gain 0.0557

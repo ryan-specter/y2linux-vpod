@@ -550,7 +550,13 @@ static int http_call(const char *url, const char *post_body, const char *const *
             ;
         if (WIFEXITED(st) && WEXITSTATUS(st) == 0 && out->n >= 4) {
             /* Strip the trailing "\nNNN" status code line written by curl -w. */
-            char *nl = memrchr(out->p, '\n', out->n);
+            char *nl = NULL;
+            for (size_t i = out->n; i > 0; i--) {
+                if (out->p[i - 1] == '\n') {
+                    nl = out->p + i - 1;
+                    break;
+                }
+            }
             int code = nl ? atoi(nl + 1) : 0;
             if (nl) { out->n = (size_t)(nl - out->p); out->p[out->n] = 0; }
             return code;
@@ -597,6 +603,7 @@ static int http_download_file(const char *url, const char *ua, const char *out_p
  * (&range=START-END) with Accept-Encoding: identity. Newly issued CDN links can
  * return transient 403 immediately after resolve, so each slice retries with
  * short exponential backoff before failing cleanly for a fresh re-resolve. */
+static const char *song_name = "Song";      /* what a download line calls it */
 static int http_download_stream(const char *url, const char *ua, const char *out_path,
                                 long long expected_len)
 {
@@ -676,6 +683,9 @@ static int http_download_stream(const char *url, const char *ua, const char *out
         }
         free(buf);
         off += (long long)got;
+        /* The bar, speed and time left of the screen that runs this. */
+        printf("@download %lld %lld %s\n", off, expected_len > 0 ? expected_len : 0LL, song_name);
+        fflush(stdout);
         if ((size_t)off > MAX_MEDIA_BYTES) {
             free(rurl);
             fclose(out);
@@ -970,7 +980,7 @@ static int cmd_auth_begin(void)
 {
     char cid[256], csec[256];
     if (fetch_tv_client_identity(cid, sizeof(cid), csec, sizeof(csec)) != 0) {
-        printf("error\tCould not reach YouTube sign-in service.\n");
+        printf("error\tCouldn't reach YouTube. Check your Wi-Fi and try again.\n");
         return 1;
     }
     unsigned int r1 = (unsigned int)time(NULL) ^ (unsigned int)getpid();
@@ -1240,6 +1250,71 @@ static void parse_video_row(const struct jv *r, struct yt_row *out)
         snprintf(out->thumb, sizeof(out->thumb), "https://i.ytimg.com/vi/%s/hqdefault.jpg", out->id);
 }
 
+/* The code sign-in is for YouTube's TV interface, and that answers with tiles:
+ * one for each video or playlist, contentType saying which. These read what
+ * both kinds share: the title, the first line under it (who it is by), and the
+ * text over the picture (a length, or how many videos). */
+static int tile_is(const struct jv *t, const char *kind)
+{
+    return strstr(jstr(jkey(t, "contentType")), kind) != NULL;
+}
+
+static void tile_title(const struct jv *t, char *out, size_t size)
+{
+    jtext(jkey(jkey(jkey(t, "metadata"), "tileMetadataRenderer"), "title"), out, size);
+}
+
+static void tile_line(const struct jv *t, char *out, size_t size)
+{
+    struct jv *lines = jkey(jkey(jkey(t, "metadata"), "tileMetadataRenderer"), "lines");
+    out[0] = 0;
+    if (!lines || lines->type != J_ARR || !lines->len)
+        return;
+    struct jv *items = jkey(jkey(lines->items[0], "lineRenderer"), "items");
+    for (size_t i = 0; items && items->type == J_ARR && i < items->len && !out[0]; i++)
+        jtext(jkey(jkey(items->items[i], "lineItemRenderer"), "text"), out, size);
+}
+
+static void tile_overlay(const struct jv *t, char *out, size_t size)
+{
+    struct jv *all = jkey(jkey(jkey(t, "header"), "tileHeaderRenderer"), "thumbnailOverlays");
+    out[0] = 0;
+    for (size_t i = 0; all && all->type == J_ARR && i < all->len && !out[0]; i++)
+        jtext(jkey(jkey(all->items[i], "thumbnailOverlayTimeStatusRenderer"), "text"), out, size);
+}
+
+static void parse_tile_row(const struct jv *t, struct yt_row *out)
+{
+    memset(out, 0, sizeof(*out));
+    const char *id = jstr(jkey(t, "contentId"));
+    if (!id[0])
+        id = jstr(jkey(jkey(jkey(t, "onSelectCommand"), "watchEndpoint"), "videoId"));
+    if (!id[0] || !tile_is(t, "VIDEO"))
+        return;
+    snprintf(out->id, sizeof(out->id), "%s", id);
+    tile_title(t, out->title, sizeof(out->title));
+    tile_line(t, out->artist, sizeof(out->artist));
+    tile_overlay(t, out->dur, sizeof(out->dur));
+    extract_thumb(jkey(jkey(jkey(t, "header"), "tileHeaderRenderer"), "thumbnail"),
+                  out->thumb, sizeof(out->thumb));
+    if (!out->thumb[0])
+        snprintf(out->thumb, sizeof(out->thumb), "https://i.ytimg.com/vi/%s/hqdefault.jpg", out->id);
+}
+
+/* Where the next page of a list starts, or "". A long playlist comes 15 songs
+ * at a time. */
+static const char *next_page(struct jv *v, int depth)
+{
+    const char *at = "";
+    if (!v || depth > 28)
+        return at;
+    if (v->type == J_OBJ)
+        at = jstr(jkey(jkey(v, "nextContinuationData"), "continuation"));
+    for (size_t i = 0; !at[0] && (v->type == J_OBJ || v->type == J_ARR) && i < v->len; i++)
+        at = next_page(v->items[i], depth + 1);
+    return at;
+}
+
 /* Recursively gather track rows from any InnerTube search or playlist tree. */
 static void collect_tracks(struct jv *v, struct yt_row *rows, int *n, int max, int depth)
 {
@@ -1257,6 +1332,12 @@ static void collect_tracks(struct jv *v, struct yt_row *rows, int *n, int max, i
         if (vr) {
             struct yt_row row;
             parse_video_row(vr, &row);
+            add_row_unique(rows, n, max, &row);
+        }
+        struct jv *tile = jkey(v, "tileRenderer");
+        if (tile) {
+            struct yt_row row;
+            parse_tile_row(tile, &row);
             add_row_unique(rows, n, max, &row);
         }
         for (size_t i = 0; i < v->len && *n < max; i++)
@@ -1335,6 +1416,13 @@ static void collect_playlists(struct jv *v, struct pl_row *pls, int *n, int max,
             if (!cnt[0]) jtext(jkey(gr, "videoCountText"), cnt, sizeof(cnt));
             add_pl_unique(pls, n, max, pid, cnt, title);
         }
+        struct jv *tile = jkey(v, "tileRenderer");
+        if (tile && tile_is(tile, "PLAYLIST")) {
+            char title[160], cnt[32];
+            tile_title(tile, title, sizeof(title));
+            tile_overlay(tile, cnt, sizeof(cnt));
+            add_pl_unique(pls, n, max, jstr(jkey(tile, "contentId")), cnt, title);
+        }
         struct jv *mr = jkey(v, "musicTwoRowItemRenderer");
         if (mr) {
             const char *bid = jstr(jkey(jkey(jkey(mr, "navigationEndpoint"), "browseEndpoint"), "browseId"));
@@ -1353,6 +1441,53 @@ static void collect_playlists(struct jv *v, struct pl_row *pls, int *n, int max,
     }
 }
 
+/* Ask the TV interface for a page of its lists: browse_id, or where the last
+ * page left off. */
+static struct jv *tv_browse(const char *browse_id, const char *from, const char *bearer, int *st)
+{
+    struct sbuf f = { 0 };
+    sb_str(&f, from ? "\"continuation\":" : "\"browseId\":");
+    sb_json_str(&f, from ? from : browse_id);
+    struct jv *doc = innertube_post("www.youtube.com", "TVHTML5", "7.20260707.07.00",
+                                    7, UA_TV, NULL, bearer, "browse", f.p, st);
+    free(f.p);
+    return doc;
+}
+
+/* Read browse_id's list to its end, or for at most pages pages, handing each
+ * page to take. */
+static void tv_list(const char *browse_id, const char *bearer, int pages,
+                    void (*take)(struct jv *page, void *into), void *into)
+{
+    char from[2048] = "";
+    for (int i = 0; i < pages && (i == 0 || from[0]); i++) {
+        int st = 0;
+        struct jv *doc = tv_browse(browse_id, i ? from : NULL, bearer, &st);
+        from[0] = 0;
+        if (doc && st == 200) {
+            const char *next = next_page(doc, 0);
+            if (strlen(next) < sizeof(from))
+                snprintf(from, sizeof(from), "%s", next);
+            take(doc, into);
+        }
+        jv_free(doc);
+    }
+}
+
+struct pl_list { struct pl_row row[40]; int n; };
+static void take_playlists(struct jv *page, void *into)
+{
+    struct pl_list *l = into;
+    collect_playlists(page, l->row, &l->n, 40, 0);
+}
+
+struct track_list { struct yt_row row[50]; int n; };
+static void take_tracks(struct jv *page, void *into)
+{
+    struct track_list *l = into;
+    collect_tracks(page, l->row, &l->n, 50, 0);
+}
+
 static int cmd_playlists(void)
 {
     struct auth_state a;
@@ -1360,18 +1495,11 @@ static int cmd_playlists(void)
         printf("error\tSign in with YouTube code first.\n");
         return 1;
     }
-    struct pl_row pls[40];
-    int n = 0, st = 0;
-    const char *bids[] = { "FEplaylist_aggregation", "FEmusic_liked_playlists", NULL };
-    for (int b = 0; bids[b]; b++) {
-        struct sbuf f = { 0 };
-        sb_str(&f, "\"browseId\":"); sb_json_str(&f, bids[b]);
-        struct jv *doc = innertube_post("www.youtube.com", "TVHTML5", "7.20260707.07.00",
-                                        7, UA_TV, NULL, a.access_token, "browse", f.p, &st);
-        free(f.p);
-        if (doc && st == 200) collect_playlists(doc, pls, &n, 40, 0);
-        jv_free(doc);
-    }
+    /* The owner's playlists, YouTube Music's among them: they are the same. */
+    static struct pl_list l;
+    struct pl_row *pls = l.row;
+    tv_list("FEplaylist_aggregation", a.access_token, 3, take_playlists, &l);
+    int n = l.n;
     /* Always offer Liked Music / Liked Videos shortcut when signed in. */
     add_pl_unique(pls, &n, 40, "LM", "", "Liked Music");
     add_pl_unique(pls, &n, 40, "LL", "", "Liked Videos");
@@ -1391,16 +1519,10 @@ static int cmd_playlist(const char *pid)
     if (!strncmp(pid, "VL", 2)) snprintf(bid, sizeof(bid), "%s", pid);
     else snprintf(bid, sizeof(bid), "VL%s", pid);
 
-    struct sbuf f = { 0 };
-    sb_str(&f, "\"browseId\":"); sb_json_str(&f, bid);
-    int st = 0;
-    struct jv *doc = innertube_post("www.youtube.com", "TVHTML5", "7.20260707.07.00",
-                                    7, UA_TV, NULL, bearer, "browse", f.p, &st);
-    free(f.p);
-    struct yt_row rows[50];
-    int n = 0;
-    if (doc && st == 200) collect_tracks(doc, rows, &n, 50, 0);
-    jv_free(doc);
+    static struct track_list l;
+    struct yt_row *rows = l.row;
+    tv_list(bid, bearer, 4, take_tracks, &l);
+    int n = l.n;
     for (int i = 0; i < n; i++)
         printf("%s\t%s\t%s\t%s\t%s\t%s\n",
                rows[i].id, rows[i].dur[0] ? rows[i].dur : "--:--",
@@ -1947,12 +2069,20 @@ static void stop_other_players(void)
     int rc = system("for p in podium-emulator runner-y2 podium-reborn; do "
                     "for pid in $(pidof $p 2>/dev/null); do kill \"$pid\" 2>/dev/null; done; done");
     (void)rc;
-    usleep(300000);
+    /* The guest flushes its disk before it exits, which takes a while on a
+     * large card, and the drive stays closed to Linux until it has. */
+    for (int i = 0; i < 50 && system("pidof runner-y2 podium-emulator >/dev/null 2>&1") == 0; i++)
+        usleep(200000);
 }
 
-/* Locate or mount <vPod>/Import for writing the downloaded track. */
-static int find_import_dir(char *dst, size_t sz)
+/* Find the vPod's Music/YTMusic folder, mounting the drive when needed, and
+ * put its path in dst. RepriseOS Folder Sync scans /Music without
+ * modification, and Rockbox's database walks the same folder. A drive that
+ * has no iPod folders yet is a new vPod, not a missing one. Returns 0, or -1
+ * with the reason for the owner in why. */
+static int find_import_dir(char *dst, size_t sz, char *why, size_t why_sz)
 {
+    snprintf(why, why_sz, "Your vPod could not be opened. Restart, then try again.");
     const char *over = getenv("IRIDIUM_YT_OUTDIR");
     if (over && over[0]) {
         mkdir_p(over);
@@ -1960,20 +2090,32 @@ static int find_import_dir(char *dst, size_t sz)
         return 0;
     }
     if (access(VPOD_TOOL, X_OK) == 0) {
-        int rc = system(VPOD_TOOL " share >/dev/null 2>&1 || true");
-        (void)rc;
+        FILE *tool = popen(VPOD_TOOL " share 2>&1", "r");
+        if (tool) {
+            char line[160] = "";
+            if (fgets(line, sizeof(line), tool)) {
+                line[strcspn(line, "\r\n")] = 0;
+                if (line[0])
+                    snprintf(why, why_sz, "%s", line);
+            }
+            pclose(tool);
+        }
     }
     static const char *const candidates[] = {
         "/media/internal/music", "/data/iridium/desktop/media/iPod", "/data/music/iPod", NULL
     };
     for (int i = 0; candidates[i]; i++) {
-        char check[512];
-        snprintf(check, sizeof(check), "%s/iPod_Control", candidates[i]);
-        if (access(check, F_OK) == 0) {
-            snprintf(dst, sz, "%s/Import", candidates[i]);
-            mkdir_p(dst);
+        struct stat here, parent;
+        char up[512];
+        snprintf(up, sizeof(up), "%s/..", candidates[i]);
+        /* a mounted volume is on another device than the folder above it */
+        if (stat(candidates[i], &here) != 0 || stat(up, &parent) != 0 || here.st_dev == parent.st_dev)
+            continue;
+        snprintf(dst, sz, "%s/Music/YTMusic", candidates[i]);
+        mkdir_p(dst);
+        if (access(dst, W_OK) == 0)
             return 0;
-        }
+        snprintf(why, why_sz, "Your vPod is read-only. Connect it to your Mac once, then try again.");
     }
     return -1;
 }
@@ -2080,17 +2222,18 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
     if (in_thumb && in_thumb[0]) snprintf(thumb, sizeof(thumb), "%s", in_thumb);
     else snprintf(thumb, sizeof(thumb), "https://i.ytimg.com/vi/%s/hqdefault.jpg", vid);
 
+    song_name = title;
     char stream_url[8192], stream_ua[320];
     long long content_len = -1;
     if (resolve_audio_stream(vid, stream_url, sizeof(stream_url), stream_ua, sizeof(stream_ua), &content_len) != 0) {
-        printf("error\tNo playable audio stream was returned for this track.\n");
+        printf("error\tThis song isn't available to download.\n");
         return 1;
     }
 
     stop_other_players();
-    char import_dir[512];
-    if (find_import_dir(import_dir, sizeof(import_dir)) != 0) {
-        printf("error\tThe iPod drive is not mounted.\n");
+    char import_dir[512], why[200];
+    if (find_import_dir(import_dir, sizeof(import_dir), why, sizeof(why)) != 0) {
+        printf("error\t%s\n", why);
         return 1;
     }
 
@@ -2102,11 +2245,13 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
         if (resolve_audio_stream(vid, stream_url, sizeof(stream_url),
                                  stream_ua, sizeof(stream_ua), &content_len) != 0 ||
             http_download_stream(stream_url, stream_ua, tmp_audio, content_len) != 0) {
-            printf("error\tAudio download failed.\n");
+            printf("error\tThe song didn't download. Check your Wi-Fi and try again.\n");
             return 1;
         }
     }
 
+    printf("@progress 100 Adding to Your iPod\n");
+    fflush(stdout);
     enrich_itunes_metadata(artist, title, album, sizeof(album), genre, sizeof(genre),
                            year, sizeof(year), art_url, sizeof(art_url));
 
@@ -2123,7 +2268,7 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
     unlink(tmp_img);
     if (!raw) {
         free(img);
-        printf("error\tCould not read downloaded audio.\n");
+        printf("error\tThe song was damaged on the way. Try again.\n");
         return 1;
     }
 
@@ -2135,7 +2280,7 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
     free(raw);
     free(img);
     if (mrc != 0) {
-        printf("error\tCould not build tagged M4A file.\n");
+        printf("error\tYour Y2 is out of space.\n");
         return 1;
     }
 

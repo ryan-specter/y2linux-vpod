@@ -274,10 +274,13 @@ static void in_append(unsigned ep, const uint8_t *p, uint32_t n)
     b.inlen[ep] += n;
 }
 
-/* Hand the bridge as much held IN data as the computer can take without a
- * short packet in the middle of its data stage: whole 512-byte packets while
- * the stage has more to come, and the exact remainder (or a short answer from
- * the guest) when the stage ends. */
+/* Hand the bridge one whole data segment (up to 16 KiB) at a time, not one
+ * 512-byte packet per host request: the 12 KiB FAT reads of a Mac mount took
+ * 5.7 ms each because each command issued 24 endpoint ioctls. The guest's IN
+ * transfers complete at the arm (dwc2_bridge_in_done below), so it can fill
+ * inbuf to the whole stage before anything is sent; data and the trailing CSW
+ * still go out as separate segments. */
+#define IN_SEGMENT_MAX 16384u
 static void in_flush(unsigned ep)
 {
     uint32_t len, seq, want;
@@ -296,17 +299,17 @@ static void in_flush(unsigned ep)
         want = b.inlen[ep];
     } else {
         uint32_t rem = len - b.in_sent[ep];
+        uint32_t seg = rem > IN_SEGMENT_MAX ? IN_SEGMENT_MAX : rem;
 
         if (b.inlen[ep] >= rem)
             want = rem;                      /* finish the data stage exactly */
         else if (b.in_short[ep]) {
             want = b.inlen[ep];              /* the guest ended its answer short */
             closes = 1;                      /* and ended the computer's stage with it */
-        } else {
-            want = b.inlen[ep] & ~(IN_HOST_MPS - 1);
-            if (!want)
-                return;                      /* hold the tail for the next transfer */
-        }
+        } else if (b.inlen[ep] >= seg)
+            want = seg;                      /* a full segment: fewer host requests */
+        else
+            return;                          /* hold until a segment or the stage is ready */
     }
     if (in_trace_on())
         usb_bridge_log("in flush ep=%u len=%u seq=%u sent=%u inlen=%u short=%d want=%u closes=%d",

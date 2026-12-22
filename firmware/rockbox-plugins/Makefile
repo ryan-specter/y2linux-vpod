@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Build native Rockbox 4.0 (ipod6g) plugins for Wi-Fi, Bluetooth and
+# YouTube Music, and run host unit tests.
+#
+# Targets:
+#   make            Build build/wi-fi.rock, build/bluetooth.rock,
+#                   build/youtube_music.rock (requires an ARM cross-compiler;
+#                   override ARM_CC / ARM_OBJCOPY if not arm-linux-gnueabihf-*)
+#   make test       Compile and run host unit tests (uses native HOST_CC)
+#   make verify     Check built .rock headers match Rockbox 4.0 ipod6g ABI
+#   make clean      Remove build/
+
+ARM_PREFIX  ?= arm-linux-gnueabihf-
+ARM_CC      ?= $(ARM_PREFIX)gcc
+ARM_OBJCOPY ?= $(ARM_PREFIX)objcopy
+ARM_NM      ?= $(ARM_PREFIX)nm
+HOST_CC     ?= cc
+
+OUT         := build
+
+# Freestanding ARMv5TE soft-float flags matching Rockbox 4.0 ipod6g (ARM926EJ-S).
+# -marm ensures hypercall UDF 0xe7f600f5 is always a 32-bit ARM instruction.
+ARM_CFLAGS  := -mcpu=arm926ej-s -marm -mfloat-abi=soft \
+               -ffreestanding -nostdlib -fno-pic -fno-pie -fno-builtin \
+               -ffunction-sections -fdata-sections -fomit-frame-pointer \
+               -std=c11 -Os -Wall -Wextra -Werror
+ARM_LDFLAGS := -T rb_plugin.lds -nostdlib -Wl,--gc-sections -Wl,--build-id=none -Wl,--no-warn-rwx-segments
+
+HOST_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -DRB_HOST_TEST -I.
+
+COMMON_ARM  := rb_crt0.c rb_radio.c
+
+ROCKS       := $(OUT)/wi-fi.rock $(OUT)/bluetooth.rock $(OUT)/youtube_music.rock
+TESTS       := $(OUT)/test_radio $(OUT)/test_wifi $(OUT)/test_bluetooth $(OUT)/test_youtube_music
+
+.PHONY: all rocks test verify clean
+
+all: rocks
+
+rocks: $(ROCKS)
+
+$(OUT):
+	mkdir -p $(OUT)
+
+$(OUT)/wi-fi.elf: $(COMMON_ARM) wifi_model.c wifi.c rb_api.h rb_radio.h wifi_model.h rb_plugin.lds | $(OUT)
+	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) wifi_model.c wifi.c -o $@
+
+$(OUT)/bluetooth.elf: $(COMMON_ARM) bt_model.c bluetooth.c rb_api.h rb_radio.h bt_model.h rb_plugin.lds | $(OUT)
+	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) bt_model.c bluetooth.c -o $@
+
+$(OUT)/youtube_music.elf: $(COMMON_ARM) ytm_model.c youtube_music.c rb_api.h rb_radio.h ytm_model.h rb_plugin.lds | $(OUT)
+	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) ytm_model.c youtube_music.c -o $@
+
+$(OUT)/%.rock: $(OUT)/%.elf
+	$(ARM_OBJCOPY) -O binary $< $@
+
+$(OUT)/test_radio: tests/test_radio.c rb_radio.c rb_radio.h | $(OUT)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_radio.c rb_radio.c -o $@
+
+$(OUT)/test_wifi: tests/test_wifi.c wifi_model.c wifi.c rb_radio.c rb_api.h rb_radio.h wifi_model.h | $(OUT)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_wifi.c wifi_model.c wifi.c rb_radio.c -o $@
+
+$(OUT)/test_bluetooth: tests/test_bluetooth.c bt_model.c bluetooth.c rb_radio.c rb_api.h rb_radio.h bt_model.h | $(OUT)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_bluetooth.c bt_model.c bluetooth.c rb_radio.c -o $@
+
+$(OUT)/test_youtube_music: tests/test_youtube_music.c ytm_model.c youtube_music.c rb_radio.c rb_api.h rb_radio.h ytm_model.h | $(OUT)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_youtube_music.c ytm_model.c youtube_music.c rb_radio.c -o $@
+
+test: $(TESTS)
+	@for t in $(TESTS); do echo "=== $$t ==="; "./$$t" || exit 1; done
+
+verify: $(ROCKS)
+	python3 -c 'import struct, sys; \
+	[print(f, "ok:", len(d), "B, entry", hex(h[4]), "api", hex(h[5]), "end", hex(h[3])) \
+	 for f in sys.argv[1:] for d in [open(f,"rb").read()] for h in [struct.unpack("<7I", d[:28])] \
+	 if not (h[0]==0x526f634b and h[1]==((273<<16)|71) and h[2]==0x0bdfc000 and h[6]==0x66c and h[3]>h[2] and h[4]>=h[2]+28 and h[4]<h[2]+len(d) and h[5]>=h[2]+28 and h[5]+4<=h[2]+len(d) and (h[3]&7)==0) \
+	 and (_ for _ in ()).throw(SystemExit("BAD HEADER: "+f+" "+str([hex(x) for x in h]))) or True]' $(ROCKS)
+
+clean:
+	rm -rf $(OUT)

@@ -174,18 +174,32 @@ is unobserved.
 
 ## What an update can and cannot replace
 
-A published release is a set of **patches and extensions**, not a finished OS
-image: the body is assembled from those patches and Apple's 2.0.5 inputs, with
-each device's identity in its companion. So:
+A published release is not a finished OS image. From 0.5.5 it is a signed
+manifest (`manifest.json`, Ed25519, `manifest.json.sig`) and blobs named by
+their SHA-256; the OS component is a recipe and a data blob that turn Apple's
+decrypted 2.0.5 OS image into the release file `reprise.bin` (a 2048-byte
+header, then the body). The other components (the NOR template, the USB
+helper, the companion) are for a real iPod's flash and are not used here.
+Extensions are no longer in the release: each is published in the RepriseOS
+extension catalog. So:
 
-- the **extensions and the release marker** update in place, which is what the
-  three paths above install;
-- the **OS body** (`reprise.bin`) is produced by the vendor's installer or its
-  assembler and can be replaced with `iridium-reprise-update --body FILE`;
-- `tools/fetch-reprise --assemble` runs the assembler only when the full Apple
-  input set is present and otherwise names the inputs that are missing
-  (`aupd-body.bin`, `apple-loader.bin`, the PE32 modules). The OS image itself
-  is tracked; the rest are IPSW-extracted, not committed.
+- the **OS body** is built on the player: `iridium-reprise-update.sh --update`
+  downloads the latest release, checks the manifest signature against the
+  release key the image carries (`/data/podium/guest/classic/repriseos-release.pem`)
+  and every blob against its name, runs `reprise-assemble` on the kept
+  `osos-2.0.5.body`, installs the result in `/data` (the old body is kept as
+  `reprise.bin.prev`) and on the vPod volume, and keeps the release files in
+  `/data/podium/guest/classic/release/`;
+- `iridium-reprise-update.sh --assemble` rebuilds the body from those kept
+  files with no network, then installs the seeded set;
+- the **extensions** come from RepriseOS's own catalog.
+  `iridium-extension-catalog` reads it on the player, checks each package's
+  size and SHA-256 against the catalog, and installs, updates or lists what is
+  there; Settings > Apps & Extras > RepriseOS Extensions is its page, and
+  Update RepriseOS runs its update after the OS. The catalog itself carries no
+  signature, so what vouches for it is the HTTPS connection to RepriseOS's
+  repository. An extension the owner removed stays removed. A release up to
+  0.5.3 still brings its own set, which is installed from the release.
 
 This is stated plainly rather than hidden: a row that claims to replace the
 whole firmware while only reinstalling extensions would be a lie on the panel.
@@ -213,8 +227,10 @@ which is why the file can only load on this OS.
 - The RVX builds and packs (`RVX0`, five core imports), but it has not been
   loaded by RepriseOS on the player, so the Settings row and the request file
   are unobserved on hardware.
-- A release does not carry an assembled body, so a body update still needs the
-  vendor installer or an assembly this project has not automated.
+- The on-player body build and update (`reprise-assemble`,
+  `iridium-reprise-update.sh --update/--assemble`) ran on the host against the
+  real 0.5.5 release files with the network and volume stubbed
+  (`firmware/poc/tests/test-reprise-update-sh.sh`), not yet on the player.
 
 ## Building from a clone
 

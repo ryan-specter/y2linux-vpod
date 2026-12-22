@@ -52,6 +52,30 @@ presentation and must describe what it declares, never disguise one firmware as
 another to satisfy a host. A fix proven for only one guest is not done: add a
 synthetic-host or second-firmware case that exercises the same path.
 
+Work that improves one firmware in the runner is finished only when every other
+firmware on the same path has been run again and compared with its last good
+result (Classic: RepriseOS or osos 2.0.5 and Rockbox; Video: retail and
+Rockbox; both when the runner's shared code changed). USB in Passthrough
+(Default) mode is the standing case: each firmware enumerates, mounts, takes a
+write, ejects and comes back after a replug without the guest restarting. A
+regression in another firmware blocks the change until it is fixed or
+reverted; the journal and handoff log name each firmware's result or why it
+could not run.
+
+## Product aims (hard rule)
+
+`AGENTS.md` section 2b is the test every design choice passes: one
+firmware-agnostic runner; Accurate and Enhanced modes, Enhanced by default for
+a new setup wherever the firmware, its extensions and its patch set allow it;
+flashable packages with the owner's firmware preinstalled for SP Flash Tool,
+MTKclient and Innioasis Updater; firmware management on the player through
+Iridium, with osos 2.0.5 always present so RepriseOS can be installed there;
+the guest owning the Y2's USB port unless the cable is charge-only; GUI
+performance measured on the Y2, never inferred from the Mac.
+`reverse-engineer-anything` and `embedded-systems` apply to every task whether
+or not a prompt names them, after weighing how the related projects and
+firmwares work inside.
+
 ## The preamble: every prompt, both directions
 
 Every prompt to an agent — a subagent, another AI CLI on another machine, or a

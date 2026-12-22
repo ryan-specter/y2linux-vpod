@@ -1,0 +1,15 @@
+Rig files and md5s (Colima VM /home/ryan.guest/usbrig; measured 2026-12-22)
+image ra-gap-afix.img 632864768 dd196f42b708b5caa4a13084741b0c3c
+pre-gap image ra-libgpod.img 632864768 942f08ca5cce84158720b2056323d016
+runner-host.audiofix f0a20e06427f98dedcb32e582218f21f (commit 4573629)
+runner-host.dmafix d27e633853c3dd4946b796914ebf1269 (previous)
+ra-gap-afix.pcm 45473792 180566a48e9b62cd73388953cb3378fd
+ra-gap-dmafix.pcm 48439296 13a3fa5bf509e655636cefdd03d94a9d
+waltz-ffmpeg.pcm 7938000 225cbba19211bd01b844acd6f608c6fc
+ra-tracks/POD0001.MP3 1081644 5805589d5944a102abf74b6e7d8f4f30
+ra-tracks/POD0001.ref.pcm 7938000 225cbba19211bd01b844acd6f608c6fc
+in-image libgpod449288.mp3 1081644 5805589d5944a102abf74b6e7d8f4f30
+ra-gap-afix-run.log 48631 366cd41d74ad663a975a2c7dfc54bde8
+ra-gap-dmafix-run.log 48618 00a3f1397e4dec3fca578aa583bad279
+ra-gap-afix-keys.log 788 be78953807ce2d9809559c3b6850227a
+ra-gap-dmafix-keys.log 788 f3520edec255144645763f5d4f61103f

@@ -52,6 +52,15 @@ for tool in mkfs.fat mmd mcopy; do
 done
 
 echo "test-classic-ui: building the production machine for this host"
+# On a 32-bit ARM host s5l8702.c decodes AAC jobs with the vendored FAAD2
+# objects (ARM hard-float, as build-poc.sh links them); other hosts build
+# without that decoder. There the guest also runs natively, so the binary is
+# linked static at 0x30000000 like runner-y2, which keeps host mappings out of
+# the guest's address ranges.
+faad=
+case $(uname -m) in arm*)
+    faad="$(echo "$root"/firmware/runner/faad/*.o) -static -Wl,-Ttext-segment=0x30000000 -Wl,-z,noseparate-code" ;;
+esac
 # The file list mirrors tools/build-poc.sh's runner-y2 target. The host build
 # compiles the same machine, device and front-end objects.
 (cd "$root/firmware/runner" &&
@@ -60,8 +69,8 @@ echo "test-classic-ui: building the production machine for this host"
         dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c \
         dev_usb.c disk_extent.c dock.c dram_backing.c frameout.c hle.c \
         hostprof.c image_patch.c interp.c jit.c machine.c main.c media.c \
-        privtrap.c pv.c rb_root.c s5l8702.c uartc.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c \
-        vcpu.c vdisk.c video.c \
+        privtrap.c pv.c rb_root.c s5l8702.c uartc.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c usb_role.c \
+        vcpu.c vdisk.c video.c $faad \
         -lpthread -lm -o "$tmp/runner-host") ||
     { echo "FAIL: the host build of the production machine failed"; exit 1; }
 

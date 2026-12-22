@@ -1,0 +1,34 @@
+4:pmu edge in: 4b=03 12=e5 03=00
+8:patches: 10 applied from /Users/ryan/Documents/GitHub/vpod-linux/firmware/patches/classic/read10-direct-055.patch
+52:usb bridge: guest: USBCMD.RUN 1 (18927 ms after the cable)
+145:usb bridge: READ CAPACITY: last block 65535, 4096-byte blocks (268 MB)
+152:usb bridge: READ CAPACITY: last block 65535, 4096-byte blocks (268 MB)
+299:usb bridge: CBW op 0x2a lba 0 blocks 1 (4096 bytes); tag 96000000
+301:usb bridge: CBW op 0x2a lba 1 blocks 1 (4096 bytes); tag 98000000
+308:usb bridge: CBW op 0x2a lba 1 blocks 1 (4096 bytes); tag 9f000000
+309:usb bridge: CBW op 0x2a lba 0 blocks 1 (4096 bytes); tag a0000000
+319:usb bridge: CBW op 0x2a lba 0 blocks 1 (4096 bytes); tag aa000000
+324:usb bridge: READ CAPACITY: last block 65535, 4096-byte blocks (268 MB)
+339:usb bridge: computer ejected the disk (START STOP UNIT)
+422:usb bridge: stopped
+425:usb bridge: guest: USBCMD.RUN 0
+453:s5l8702: software reset requested (watchdog cleared, 0x3c500050 <= 0xAA5) pc=0835e948 lr=0810b60c sp=0dede258
+455:runner exit 75
+459:pmu edge in: 4b=03 12=e5 03=00
+463:patches: 10 applied from /Users/ryan/Documents/GitHub/vpod-linux/firmware/patches/classic/read10-direct-055.patch
+474:pmu edge out: 4b=00 12=e1 03=20
+489:pmu edge in: 4b=03 12=e5 03=10
+509:usb bridge: guest: USBCMD.RUN 1 (10994 ms after the cable)
+602:usb bridge: READ CAPACITY: last block 65535, 4096-byte blocks (268 MB)
+609:usb bridge: READ CAPACITY: last block 65535, 4096-byte blocks (268 MB)
+756:usb bridge: CBW op 0x2a lba 0 blocks 1 (4096 bytes); tag 96000000
+761:usb bridge: CBW op 0x2a lba 1 blocks 1 (4096 bytes); tag 9b000000
+763:usb bridge: CBW op 0x2a lba 0 blocks 1 (4096 bytes); tag 9d000000
+771:usb bridge: computer ejected the disk (START STOP UNIT)
+828:usb bridge: stopped
+834:usb bridge: guest: USBCMD.RUN 0
+862:s5l8702: software reset requested (watchdog cleared, 0x3c500050 <= 0xAA5) pc=0835e948 lr=0810b60c sp=0dede258
+864:runner exit 75
+868:pmu edge in: 4b=03 12=e5 03=00
+872:patches: 10 applied from /Users/ryan/Documents/GitHub/vpod-linux/firmware/patches/classic/read10-direct-055.patch
+884:runner exit 0

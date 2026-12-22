@@ -43,13 +43,25 @@ void video_poll(void);
  * Without one, frames go to frameout as on VideoCore. */
 void video_set_sink(int (*sink)(const uint8_t *, int, int));
 
-/* Classic/Rockbox have no VideoCore select command. The guest programming its
- * own planar video plane is the start signal; a movie-file read is the second
- * one. `plane_active` is s5l8702_video_plane()'s result for this tick. Starts
- * or restarts the decoder, then polls it. Called from housekeeping. */
-void video_classic_tick(int plane_active);
+/* Install a hook told when the host decoder starts owning the Classic video
+ * plane and when it releases it (1 = owns, 0 = idle). The composer uses it to
+ * keep stale guest YUV buffers hidden until the decoder writes a frame into
+ * the plane the guest currently points at. */
+void video_set_host_hook(void (*hook)(int active));
+
+/* Classic/Rockbox have no VideoCore select command. A fresh movie-file read
+ * (media_serial advancing) while the guest's planar video plane is up starts
+ * the decoder; the plane rising alone is a menu backdrop or home art and must
+ * not start the last scanned film. `plane_active` is s5l8702_video_plane()'s
+ * result; `plane_valid` is s5l8702_video_frame_valid() (the current plane
+ * holds a host-written frame); `dsp_jobs` is the guest's audio DSP job count,
+ * which stops while the guest's Play/Pause key has the film paused. Stops the
+ * decoder promptly on plane loss or when a stale plane has no host frame,
+ * follows the guest's pause, then polls it. Called from housekeeping. */
+void video_classic_tick(int plane_active, int plane_valid, uint64_t dsp_jobs);
 
 unsigned video_frames(void);        /* frames put on the panel */
+int video_audio_rate(void);         /* the movie's audio rate in Hz, 0 when idle */
 int video_duration_ms(void);
 int video_elapsed_ms(void);
 const char *video_state(void);      /* playing, suspended, eof, idle */

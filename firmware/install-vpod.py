@@ -108,6 +108,11 @@ BUILT = [
     (POC / "podium-youtube", "usr/bin/podium-youtube", 0o755),
     (POC / "podium-ytauth", "usr/bin/podium-ytauth", 0o755),
     (POC / "podium-games", "usr/bin/podium-games", 0o755),
+    (POC / "iridium-games", "usr/bin/iridium-games", 0o755),
+    # The Get Games catalogs: without them the guest's Get Games page reads
+    # "No catalog" (seen on the Y2 2026-12-21, /usr/share/iridium absent).
+    (POC / "games" / "catalog-clickwheel.tsv", "usr/share/iridium/games/catalog-clickwheel.tsv", 0o644),
+    (POC / "games" / "catalog-reprise.tsv", "usr/share/iridium/games/catalog-reprise.tsv", 0o644),
     (POC / "podium-wireless", "usr/bin/podium-wireless", 0o755),
     (POC / "podium-wireless-tap.so", "usr/lib/podium-wireless-tap.so", 0o755),
     (POC / "podium-drive", "usr/bin/podium-drive", 0o755),
@@ -130,6 +135,10 @@ BUILT = [
     (POC / "iridium-splash", "usr/bin/iridium-splash", 0o755),
     (POC / "iridium-repair", "usr/bin/iridium-repair", 0o755),
     (POC / "iridium-testkeys", "usr/bin/iridium-testkeys", 0o755),
+    (POC / "iridium-screenshot", "usr/bin/iridium-screenshot", 0o755),
+    (POC / "iridium-keychain", "usr/bin/iridium-keychain", 0o755),
+    (POC / "iridium-profile", "usr/bin/iridium-profile", 0o755),
+    (POC / "iridium-time-sync", "usr/bin/iridium-time-sync", 0o755),
     (POC / "iridium-ctld", "usr/bin/iridium-ctld", 0o755),
     (POC / "iridium-vncd", "usr/bin/iridium-vncd", 0o755),
     (POC / "iridium-youtube", "usr/bin/iridium-youtube", 0o755),
@@ -137,14 +146,23 @@ BUILT = [
     (POC / "iridium-tweaks", "usr/bin/iridium-tweaks", 0o755),
     (POC / "iridium-rbroot", "usr/bin/iridium-rbroot", 0o755),
     (POC / "iridium-rbupdate", "usr/bin/iridium-rbupdate", 0o755),
+    (POC / "iridium-fetch", "usr/bin/iridium-fetch", 0o755),
+    (POC / "iridium-extension-catalog", "usr/bin/iridium-extension-catalog", 0o755),
     (POC / "iridium-reprise-update", "usr/bin/iridium-reprise-update", 0o755),
+    (POC / "iridium-reprise-update.sh", "usr/bin/iridium-reprise-update.sh", 0o755),
     (POC / "iridium-reprise-sync", "usr/bin/iridium-reprise-sync", 0o755),
+    # Apps & Software > RepriseOS extensions runs it, and the row only shows
+    # when it is installed: without it Extras > Extensions requests never run.
+    (POC / "iridium-reprise-extensions", "usr/bin/iridium-reprise-extensions", 0o755),
     (POC / "iridium-format-vpod", "usr/bin/iridium-format-vpod", 0o755),
     (POC / "mkfs.fat", "usr/bin/mkfs.fat", 0o755),
     # Tools > Install iPod software: an IPSW copied to the SD card
     (POC / "iridium-ipsw", "usr/bin/iridium-ipsw", 0o755),
     (POC / "iridium-ipsw-install", "usr/bin/iridium-ipsw-install", 0o755),
     (POC / "iridium-fatmove", "usr/bin/iridium-fatmove", 0o755),
+    (POC / "iridium-fatlabel", "usr/bin/iridium-fatlabel", 0o755),
+    (POC / "reprise-assemble", "usr/bin/reprise-assemble", 0o755),
+    (POC / "iridium-sd-readme", "usr/bin/iridium-sd-readme", 0o755),
     (POC / "iridium-split", "usr/bin/iridium-split", 0o755),
     (POC / "bridge-session.sh", "usr/share/podium/bridge-session.sh", 0o755),
     (POC / "S02iridium-split", "etc/init.d/S02iridium-split", 0o755),
@@ -181,12 +199,23 @@ OPTIONAL = [
     # data/podium so the flash seed installs it on first boot;
     # podium-youtube also checks /data/bin for a hand-installed copy.
     (CACHE / "media-tools" / "yt-dlp", "data/podium/bin/yt-dlp", 0o755),
+    # The host video decoder helper the Classic guest's Videos menu runs
+    # (firmware/poc/podium-video.c, built against the device's FFmpeg libs).
+    # It lives under data/podium so the flash seed installs it on first boot.
+    (CACHE / "video" / "podium-video", "data/podium/bin/podium-video", 0o755),
 ]
 
 
 def staged_files() -> list[tuple[Path, str, int]]:
     """Every file to stage: BUILT, plus each OPTIONAL entry that exists."""
-    return BUILT + [entry for entry in OPTIONAL if entry[0].exists()]
+    files = BUILT + [entry for entry in OPTIONAL if entry[0].exists()]
+    ident = HERE / "guest" / "classic-2.0.5" / "identity"
+    for name, rel in (("real-identity.env", "data/podium/real-identity"),
+                      ("SysInfo", "data/podium/real/SysInfo"),
+                      ("SysInfoExtended", "data/podium/real/SysInfoExtended")):
+        if (ident / name).is_file():
+            files.append((ident / name, rel, 0o644))
+    return files
 
 
 def detect_ipsw_identity(part: bytes | bytearray) -> str:
@@ -338,7 +367,7 @@ def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox",
         # Plugins that open the Linux radio menus (Plugins > Applications),
         # with the header of a plugin of this same build.
         # A build without plugins (some forks have none) gets none of
-        # these; its owner reaches the radio menu with Left + Right.
+        # these; its owner reaches the Quick Menu with Menu + Select.
         reference = next((z.read(i) for i in z.infolist()
                           if i.filename.startswith(".rockbox/rocks/apps/") and i.filename.endswith(".rock")), None)
         for name, page in (rockbox_plugins.PLUGINS.items() if reference else ()):
@@ -353,16 +382,19 @@ def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox",
 BUILD_ID = re.compile(r"^[a-z0-9-]{1,32}$")
 
 
-def parse_rockbox_build(text: str) -> tuple[str, Path, str]:
-    """Parse --rockbox-build ID=ZIP[=LABEL[|DESCRIPTION]] into (id, zip,
-    label file text). The id names /data/podium/rb/<id>/ and the drive's
+def parse_rockbox_build(text: str) -> tuple[str, Path, str, str]:
+    """Parse --rockbox-build ID=ZIP[=LABEL[|DESCRIPTION[|URL]]] into (id, zip,
+    label file text, URL). The player updates the build from URL (Settings >
+    Software Update); a build without one shows no update row. The id names /data/podium/rb/<id>/ and the drive's
     /.rockbox-<id>, so it is letters, digits and '-' only."""
     parts = text.split("=", 2)
     if len(parts) < 2 or not BUILD_ID.match(parts[0]):
         raise SystemExit(f"--rockbox-build {text}: expected ID=ZIP[=LABEL], ID of a-z 0-9 -")
     label = parts[2] if len(parts) == 3 else parts[0]
-    name, _, detail = label.partition("|")
-    return parts[0], Path(parts[1]), f"{name}\n{detail or 'ROCKBOX BUILD'}\n"
+    name, detail, url = (label.split("|", 2) + ["", ""])[:3]
+    if url and not url.startswith("https://"):
+        raise SystemExit(f"--rockbox-build {text}: the update address must be https")
+    return parts[0], Path(parts[1]), f"{name}\n{detail or 'ROCKBOX BUILD'}\n", url
 
 
 def stage_rockbox_builds(stage: Path, builds: list[str]) -> None:
@@ -370,9 +402,11 @@ def stage_rockbox_builds(stage: Path, builds: list[str]) -> None:
     selector's label in data/podium/rb/<id>/, the build's folder as
     /.rockbox-<id> of the vPod drive."""
     for text in builds or []:
-        ident, zpath, label = parse_rockbox_build(text)
+        ident, zpath, label, url = parse_rockbox_build(text)
         put(stage, f"data/podium/rb/{ident}/rockbox.bin", from_rockbox(zpath, stage, f".rockbox-{ident}"), 0o644)
         put(stage, f"data/podium/rb/{ident}/label", label.encode(), 0o644)
+        if url:
+            put(stage, f"data/podium/rb/{ident}/url", f"{url}\n".encode(), 0o644)
 
 
 def put(stage: Path, rel: str, data: bytes, mode: int) -> None:

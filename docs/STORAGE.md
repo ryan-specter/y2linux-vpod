@@ -6,9 +6,16 @@ The card has two partitions:
    over MTP, Reborn's music, IPSWs to install, and the desktop's **apps
    volume** (`.iridium/apps.img`, an ext4 file mounted at `/opt/apps` in the
    desktop) for programs too big for the internal storage, such as Firefox.
+   The root has `README.txt`, written at boot by `/usr/bin/iridium-sd-readme`
+   when it is missing or empty (an owner's copy is kept), explaining the two
+   partitions and not to format the hidden one.
 2. **The vPod drive** (type `0xda`): a whole iPod disk, its own partition
-   table, the firmware partition (sector 63) and the FAT32 volume that
-   iTunes, the iPod software and Rockbox use, 16 MB in.
+   table, the firmware partition (sector 63) and the FAT32 or HFS+ volume that
+   iTunes, the iPod software and Rockbox use, 16 MB in. It is not a Linux
+   filesystem. Windows Explorer shows only the Y2Linux partition because of
+   the outer type `0xda`, so the reserved space looks missing on a PC; Disk
+   Management can show the partition as unknown. Only `.iridium/apps.img`
+   (inside Y2Linux) is an ext4 Linux filesystem.
 
 ## First setup, and setting the drive up for one computer
 
@@ -213,16 +220,28 @@ foreign plugin out rather than adding one that will not link.
 
 ## When the card is missing or pulled
 
-- **No usable drive at boot:** the guest does not start. The panel says
-  `Insert the microSD card` and names the model whose library lives on it,
-  instead of quietly booting an empty iPod on a folder view. An explicit
-  `PODIUM_DISK` or `PODIUM_DISK_IMAGE` (a test, a desktop run) is the one
-  exception, because those name a drive the caller supplied.
+- **No usable drive at boot:** the guest does not start, and a page in the
+  iPod's own style says which of these it is and what to do: `No microSD
+  card`, `This card isn't set up yet`, `RepriseOS can't use this card`, or
+  `RepriseOS can't start` when the player's own software is incomplete. The
+  centre button tries again, Menu goes to Iridium, and putting a card in
+  starts the iPod by itself. An explicit `PODIUM_DISK` or `PODIUM_DISK_IMAGE`
+  (a test, a desktop run) is the one exception, because those name a drive the
+  caller supplied.
+- **The iPod's firmware partition** (fonts and resources; the OS cannot draw
+  without it) is part of the drive a Classic guest sees. Every package carries
+  it at `/usr/share/podium/fw-38.9.0.5` in the system image, and
+  `podium-drive classic-view` gives the iPod its own copy in `/data/podium/`,
+  again whenever that copy is missing or incomplete. Packages built before
+  2026-12-22 had no copy at all, and every set-up ended at "Classic disk not
+  found"; the packager now refuses to build one like that, and
+  `firmware/poc/tests/first-install-rig.sh` sets up blank cards with a finished
+  zip's own system image and starts RepriseOS from them.
 - **Card pulled while a guest runs:** the front end tests the drive every two
   seconds with a read of its first sector (the block node often stays behind
   when a card is removed, so its presence proves nothing). The guest is
-  stopped the polite way, settings flushed, and the panel says `microSD card
-  removed` with the model and `Put it back in, then restart`.
+  stopped the polite way, settings flushed, and the panel says `Your card is
+  out`. Putting it back starts the iPod again.
 
 The same supervision stops a guest whose CPU spins (see `docs/RUNTIME-HAL.md`)
 and one that holds the board above 78 C for fifteen seconds, below the
@@ -242,3 +261,60 @@ disk export), `podium-usbd` keeps the vPod volume mounted read-write at
 place and builds tag view symlinks (`/data/podium/library-views`) only when the
 persistent `/media/internal/music` share path is mounted (so symlinks never
 point at a temporary sync mount).
+
+## vPod profile and microSD sync
+
+The inserted microSD is the portable source of a vPod's personal settings.
+`iridium-profile` keeps a profile on the card at `/media/sd/.vpod/profile/`
+(fallback `.vpod-profile` on the vPod drive when the card's first partition
+is read-only) and mirrors it to `/data/podium/profile/`:
+
+- `host/` holds `/data/iridium/{vpod-name,brightness,click,theme,timezone,tz-lat,volume,upscale,rb-usb-fork,vpod-label}`
+  and `/etc/TZ`.
+- `guest/` holds the guest's settings from the vPod drive:
+  `iPod_Control/Device/CFWPreferences` and `.bak`, `iPod_Control/Device/Prefs`,
+  `iPod_Control/iTunes/iTunesPrefs`, `iPod_Control/iTunes/vpod-name`,
+  `Reprise/Data/Extensions`, and `.rockbox`/`.rockbox-*` `config.cfg`,
+  `fixed.cfg` and `eqs`.
+
+At conduit start `iridium-profile restore` runs before naming/onboarding. A
+card profile that is new, has a different id, or is newer than internal
+replaces internal and applies its host settings, guest prefs and encrypted
+radio keychain (`iridium-keychain`) to the player and drive. With the same id,
+a newer internal stamp writes internal back to the card; a blank card is
+seeded from internal; a card with a different profile id is never overwritten.
+`iridium-profile save` runs after a guest stops and writes both guest and host
+changes back to internal and to the same card; `save-host` runs after host
+setting/name/label changes; `forget-guest` clears drive prefs after an erase.
+
+`iridium-vpod name NAME` and `iridium-vpod label [LABEL]` update the volume
+label through `iridium-fatlabel` for both FAT32 and HFS+. FAT32 writes the
+primary and backup boot sector plus the root volume-label entry and derives
+an 11-character uppercase label from the iPod name. HFS+ keeps the full
+sanitized name (up to 255 UTF-16 characters; `/`, `:` and control characters
+become spaces) and writes the root folder's catalog key and folder thread
+record in its catalog B-tree on one consistent leaf node. It validates the
+volume header, alternate header, catalog extents and record layout first, and
+refuses a volume that is not cleanly unmounted, is marked inconsistent, has a
+journal with pending changes, or has an invalid catalog. A cleanly unmounted
+journaled volume with an empty journal (`needInit` or start equal to end) is
+accepted, because there is nothing for the Mac to replay. A PC or Mac mounts
+the drive under the new label without reporting corruption and without a
+reformat. If iTunes renames the iPod on a sync, the next profile save adopts
+that name, derives/keeps the drive label, and stores both in the profile.
+Renaming from the Mac or PC (without formatting) is also safe: the player
+reads the filesystem's label instead of keeping a separate copy.
+
+During a sync, the runner's USB bridge reads the host's SCSI WRITE BUFFER
+calendar (year, day-of-year, effective quarter-hour offset, time and DST), sets
+the Y2 host clock (persisted with `hwclock -w -u`), then starts
+`iridium-time-sync` in the background. That helper restarts `S43y2-time` when
+the network is Online, so a fresh `ntpd` steps the host clock from network time
+at once; when offline it stops the old daemon so the platform starts a fresh
+one when the network comes Online. The guest's RTC window (`pmu_read`
+0x59..0x5f) reads the host local clock on every read, so the guest follows
+both the iTunes clock and the later network step; the Video machine's PMU RTC
+drops any guest-set offset when the host clock jumps. `S43y2-time` keeps the
+host clock from the network with `ntpd` when online. Before any on-device
+download the conduit checks the network and offers the Wi-Fi page when offline;
+it aborts with "Nothing was downloaded" if the connection is still absent.

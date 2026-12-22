@@ -1,0 +1,56 @@
+== ra-gap-afix-run.log
+249:st pc=22003b70 cpsr=60000013 traps=0 guest=1756536933 interp=0 jit=1756536933 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=233311 sleep=181360 gt=243591ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sct
+250:time: handlers 0 (0 ms, of it asleep 1817 ms, COP 0 ms, caught up 182 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 165
+251:irqs: L8=3696 L16=173 L21=258 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+252:st pc=22003b70 cpsr=60000013 traps=0 guest=1761896996 interp=0 jit=1761896996 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=237231 sleep=185079 gt=247591ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sct
+253:time: handlers 0 (0 ms, of it asleep 1849 ms, COP 0 ms, caught up 150 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 165
+254:irqs: L8=3666 L16=174 L21=80 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+255:st pc=22003b70 cpsr=60000013 traps=0 guest=1767866988 interp=0 jit=1767866988 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=241186 sleep=188824 gt=251592ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sct
+256:time: handlers 0 (0 ms, of it asleep 1835 ms, COP 0 ms, caught up 164 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 165
+257:irqs: L8=3700 L16=175 L21=80 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+258:st pc=22003b70 cpsr=60000013 traps=0 guest=1773063700 interp=0 jit=1773063700 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=245117 sleep=192568 gt=255593ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sct
+259:time: handlers 0 (0 ms, of it asleep 1860 ms, COP 0 ms, caught up 139 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 165
+260:irqs: L8=3683 L16=178 L21=70 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+== ra-gap-dmafix-run.log
+248:st pc=22003b70 cpsr=60000013 traps=0 guest=1774312113 interp=0 jit=1774312113 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=213305 sleep=165073 gt=259688ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sct
+249:time: handlers 0 (0 ms, of it asleep 1758 ms, COP 0 ms, caught up 241 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 184
+250:irqs: L8=3627 L16=175 L21=80 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+251:st pc=22003b70 cpsr=60000013 traps=0 guest=1779442630 interp=0 jit=1779442630 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=217095 sleep=168641 gt=263689ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sct
+252:time: handlers 0 (0 ms, of it asleep 1773 ms, COP 0 ms, caught up 226 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 184
+253:irqs: L8=3535 L16=175 L21=80 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+254:st pc=22003b70 cpsr=60000013 traps=0 guest=1785246139 interp=0 jit=1785246139 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=220987 sleep=172319 gt=267689ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sct
+255:time: handlers 0 (0 ms, of it asleep 1808 ms, COP 0 ms, caught up 191 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 184
+256:irqs: L8=3648 L16=174 L21=70 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+257:st pc=22003b70 cpsr=60000013 traps=0 guest=1790917290 interp=0 jit=1790917290 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=225064 sleep=176136 gt=271689ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sct
+258:time: handlers 0 (0 ms, of it asleep 1832 ms, COP 0 ms, caught up 167 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 184
+259:irqs: L8=3681 L16=178 L21=218 dspjobs=1724  vic0 en 21a7010f raw 00000080 vic1 en 00000002 raw 00000000
+
+== keys
+-- aspect afix
+04:27:41Z boot wait 75.0s runner=/home/ryan.guest/usbrig/runner-host.audiofix (copy /home/ryan.guest/usbrig/fb-runner-ra-gap-afix) img=/home/ryan.guest/usbrig/ra-gap-afix.img guid=000A2700137F2820
+04:28:56Z language: press C (English)
+04:29:04Z main menu: press C (Music)
+04:29:08Z step 0: frame frame-0030.ppm blue_top 23 row 1
+04:29:10Z step 1: frame frame-0045.ppm blue_top 48 row 2
+04:29:12Z step 2: frame frame-0059.ppm blue_top 73 row 3
+04:29:14Z step 3: frame frame-0072.ppm blue_top 98 row 4
+04:29:17Z step 4: frame frame-0084.ppm blue_top 123 row 5
+04:29:19Z step 5: frame frame-0092.ppm blue_top 147 row 6
+04:29:21Z step 6: frame frame-0100.ppm blue_top 171 row 7
+04:29:21Z Songs selected: press C
+04:29:25Z Songs screen frame frame-0109.ppm blue_top 24
+04:29:25Z play: press C
+-- aspect dmafix
+04:31:01Z boot wait 75.0s runner=/home/ryan.guest/usbrig/runner-host.dmafix (copy /home/ryan.guest/usbrig/fb-runner-ra-gap-dmafix) img=/home/ryan.guest/usbrig/ra-gap-afix.img guid=000A2700137F2820
+04:32:16Z language: press C (English)
+04:32:24Z main menu: press C (Music)
+04:32:28Z step 0: frame frame-0024.ppm blue_top 23 row 1
+04:32:30Z step 1: frame frame-0040.ppm blue_top 48 row 2
+04:32:32Z step 2: frame frame-0058.ppm blue_top 73 row 3
+04:32:34Z step 3: frame frame-0075.ppm blue_top 98 row 4
+04:32:36Z step 4: frame frame-0091.ppm blue_top 123 row 5
+04:32:38Z step 5: frame frame-0106.ppm blue_top 147 row 6
+04:32:40Z step 6: frame frame-0118.ppm blue_top 171 row 7
+04:32:40Z Songs selected: press C
+04:32:44Z Songs screen frame frame-0127.ppm blue_top 24
+04:32:44Z play: press C

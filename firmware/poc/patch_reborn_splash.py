@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Replace the top wordmark sprite inside the upstream Y2Linux reborn-splash
 DRM binary with crisp "Iridium" branding while keeping all executable code,
-DRM modeset, control socket, state files, phase table and subtitle sprites intact.
+DRM modeset, control socket, state files, phase table and status labels intact.
+The wordmark carries no Reborn or Y2Linux subtitle.
 
 Usage:
     python3 firmware/poc/patch_reborn_splash.py IN_BIN OUT_BIN [--preview-ppm OUT.ppm]
@@ -126,14 +127,15 @@ def render_wordmark_rgb() -> list[tuple[int, int, int]]:
     tw, th, tbuf = _render_text_alpha("Iridium", data, glyphs)
     scale = 1.85
     draw_w = int(round(tw * scale))
+    draw_h = int(round(th * scale))
     dot_r = 4
     total_w = draw_w + dot_r * 2 + 8
     tx = (WORDMARK_W - total_w) // 2 + dot_r * 2 + 8
-    ty = 11
+    ty = (WORDMARK_H - draw_h) // 2
 
     # Subtle Iridium blue circular badge to the left of the wordmark.
     dcx = (WORDMARK_W - total_w) // 2 + dot_r
-    dcy = ty + int(round(th * scale * 0.52))
+    dcy = ty + int(round(draw_h * 0.52))
     for py in range(dcy - dot_r - 2, dcy + dot_r + 3):
         if py < 0 or py >= WORDMARK_H:
             continue
@@ -151,13 +153,6 @@ def render_wordmark_rgb() -> list[tuple[int, int, int]]:
                 )
 
     _blit_scaled(canvas, WORDMARK_W, WORDMARK_H, tbuf, tw, th, tx, ty, scale, (244, 245, 247))
-
-    # Thin subtle divider rule + Y2LINUX · REBORN subtitle inside sprite 0.
-    sw, sh, sbuf = _render_text_alpha("Y2LINUX  -  REBORN", data, glyphs)
-    sscale = 0.52
-    sdw = int(round(sw * sscale))
-    _blit_scaled(canvas, WORDMARK_W, WORDMARK_H, sbuf, sw, sh,
-                 (WORDMARK_W - sdw) // 2, 56, sscale, (132, 142, 158))
     return canvas
 
 

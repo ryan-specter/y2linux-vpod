@@ -1,0 +1,57 @@
+runner d27e633853c3dd4946b796914ebf1269 (old d937991a9e37c8340e999db91d25ae15)
+gap block 23435 nested MBR: entry 0 start 1 size 65536
+== RepriseOS cycle
+attach1: dev=sda after 45s
+mount1: ok
+write1: ok
+umount1: ok
+eject1: sent
+cable: out
+cable: in (bridge offered again, as podium-usbd does)
+attach2: dev=sda after 5s
+mount2: ok
+readback2: Tue Dec 22 01:14:48 GMT 2026
+umount2: ok
+eject2: sent
+faults: 0  exits: runner exit 0 
+== stock body edb9f2bf3394a9cf18b9caace646e800
+attach1: dev=sda after 5s
+mount1: ok
+write1: ok
+eject1: sent
+cable: out
+cable: in (bridge offered again, as podium-usbd does)
+attach2: dev=sda after 3s
+mount2: ok
+readback2: Tue Dec 22 01:15:46 GMT 2026
+eject2: sent
+faults: 0
+reports (50 bytes):
+   02 cd 00 00 00 02 00 00 00 00 02 cd 00 00 00 02
+   00 00 00 00 02 b5 00 00 00 02 00 00 00 00 02 b6
+   00 00 00 02 00 00 00 00 02 b7 00 00 00 02 00 00
+   00 00
+faults: 0
+== rockpod body 44459f50c2195f6705b4a1470b5dc563
+attach1: dev=sda after 5s
+mount1: ok
+write1: ok
+eject1: sent
+cable: out
+cable: in (bridge offered again, as podium-usbd does)
+attach2: dev=sda after 3s
+mount2: ok
+readback2: Tue Dec 22 01:17:06 GMT 2026
+eject2: sent
+faults: 0
+reports (50 bytes):
+   02 cd 00 00 00 02 00 00 00 00 02 cd 00 00 00 02
+   00 00 00 00 02 b5 00 00 00 02 00 00 00 00 02 b6
+   00 00 00 02 00 00 00 00 02 b7 00 00 00 02 00 00
+   00 00
+faults: 0
+frame-capture: 10 frames, 13.4 fps, p95 80.8 ms, max 87.1 ms
+reprise-old last: frame-0010.ppm md5 84885d0496a8563a473be87985d1a204
+frame-capture: 10 frames, 12.6 fps, p95 82.3 ms, max 85.2 ms
+reprise-fix last: frame-0010.ppm md5 84885d0496a8563a473be87985d1a204
+done

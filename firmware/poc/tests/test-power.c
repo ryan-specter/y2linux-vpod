@@ -59,6 +59,13 @@ uint32_t dev_access_pc(void) { return 0; }
 int snap_rw(FILE *f, void *p, size_t n, int save) { (void)f; (void)p; (void)n; (void)save; return 0; }
 void backlight_dim_pin(int level) { (void)level; }
 void backlight_pins(int enable, int led) { (void)enable; (void)led; }
+/* usb_bridge.c calls the S5L clock helper on WRITE BUFFER; this test has no
+ * S5L machine and never sends that command. */
+int s5l8702_clock_from_write_buffer(const uint8_t payload[12])
+{
+    (void)payload;
+    return 0;
+}
 
 /* Plug or unplug the simulated cable through the bridge's own override,
  * which the real usb_bridge_cable() reads. */

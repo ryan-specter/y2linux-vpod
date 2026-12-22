@@ -1,0 +1,44 @@
+RepriseOS Folder Sync scan roots and TV-show media type
+(source: https://github.com/RepriseOS/repriseos-extensions folder-sync
+manifest.toml version 0.1.6, libsync.c; device extension manifest 0.1.1)
+
+libsync.c:3672-3710 (scan roots):
+    LS_SNPRINTF(g_path, sizeof g_path, "%s/Music", o->root);
+    ...
+        g_video = 0;
+        if (scan(6, 0) < 0) return -1;
+    ...
+    LS_SNPRINTF(g_path, sizeof g_path, "%s/TV Shows", o->root);
+    ...
+        g_video = 1;
+        if (scan(9, 0) < 0) return -1;
+        g_video = 0;
+    ...
+    LS_SNPRINTF(g_path, sizeof g_path, "%s/Playlists", o->root);
+    ...
+        if (scan(10, 0) < 0) return -1;
+
+No "/Movies" root is opened or scanned.
+
+libsync.c:1728-1790 (make_video):
+    static int make_video(const struct fent *f, uint32_t id, const struct trk *old)
+    ...
+    n = mhod_len(...)  /* title, show, "Show, Season N", SnnEnn, type, path */
+    ...
+    p32(h + 0xd0, MT_TVSHOW);   /* MT_TVSHOW = 0x40 (libsync.c:25) */
+    h[0xb1] = 1;                /* video */
+
+libsync.c:1645-1660 (tv_name):
+    /* /TV Shows/<show>/[Season N/]<name>: season and episode from the folder,
+       SnnEnn or a leading number; the rest of the name is the title */
+
+manifest.toml:
+    id = "folder-sync"
+    description = "Import music, TV episodes and playlists."
+    version = "0.1.6"
+    repository = "https://github.com/RepriseOS/repriseos-extensions"
+
+The folder /TV Shows is therefore always indexed as TV episodes (media type
+0x40). There is no code path that writes media type 2 (Movies). The guest
+was proved to honour media type 2 in the signed 0x75 database; see
+synced-movie-in-movies.txt.

@@ -123,6 +123,22 @@ int main(void)
     }
     assert(rows == -1);
 
+    /* A fast, sustained swipe (two full turns at four and a half turns a
+     * second) keeps one touch, wraps the ring, and accumulates enough rows for
+     * QuickScroll's alphabet jump without being reset as another finger. */
+    iwp_prepare(&f);
+    assert(iwp_read(&f, 0, 4000, &ev) == 1 && ev.down);
+    rows = 0;
+    int downs = 0;
+    for (int i = 1; i <= 64; i++) {
+        int p = i % IWP_POSITIONS;
+        assert(iwp_read(&f, p, 4000 + (long long)i * 4, &ev) >= 0);
+        rows += ev.rows;
+        if (ev.down) downs++;
+    }
+    assert(downs == 0);
+    assert(rows >= 16);
+
     /* A one-position reverse while scrolling is sensor jitter: it must not
      * emit a row in the opposite direction. */
     iwp_prepare(&f);

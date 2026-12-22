@@ -42,10 +42,16 @@
 #                            iAP dock and no iAP serial accessory), and audio
 #                            only when the kernel's UAC1 gadget function is
 #                            installed
-#   acc-state                mic<TAB>on|off, fm<TAB>on|off and freq<TAB>kHz, one
-#                            line each: the HLE accessories the layer presents
+#   acc-state                mic<TAB>on|off, fm<TAB>on|off, freq<TAB>kHz,
+#                            mic_source<TAB>internal|bluetooth and availability,
+#                            one line each: the HLE accessories the layer presents
 #   acc-mic on|off           present (or withdraw) the microphone accessory
-#   acc-fm on|off [KHZ]      present the FM radio accessory, optionally tuned
+#   acc-fm on|off            present (or withdraw) the FM radio remote; the guest tunes
+#   mic-source [internal|bluetooth]  print or choose the microphone preference
+#   mic-refresh              re-pick the microphone capture device for the
+#                            preference, with fallback to the other source
+#   upscale [on|off]         print or set the 1.5x panel upscaler
+#   enhance [on|off]         print or set contrast/detail enhancement
 #
 # The USB connection and accessory choices are read by the runtime and by the
 # USB daemon, so the menu only has to write them:
@@ -99,6 +105,8 @@ fail() { printf 'error\t%s\n' "$*"; exit 1; }
 # files so every process sees the same choice without a daemon in the middle.
 PRESENT_FILE=${PODIUM_PRESENT_FILE:-/data/podium/usb-present}
 ACC_DIR=${PODIUM_ACCESSORY_DIR:-/data/podium/accessory}
+UPSCALE_FILE=${PODIUM_UPSCALE_FILE:-/data/iridium/upscale}
+ENHANCE_FILE=${PODIUM_ENHANCE_FILE:-/data/iridium/enhance}
 # The Y2 kernel's MT6627 tuner: power, frequency (kHz), signal and scan. The
 # remote's SetTunerCtrl/SetTunerFreq writes these, so the guest tunes the same
 # tuner whose capture ALSA feeds into its radio app.
@@ -124,7 +132,10 @@ state_write() {
     dir=${file%/*}
     if ! { mkdir -p "$dir" 2>/dev/null && printf '%s\n' "$@" > "$file.new.$$" 2>/dev/null; }; then
         rm -f "$file.new.$$" 2>/dev/null || :
-        file="/run/podium/${file#/data/podium/}"
+        case "$file" in
+            /data/podium/*) file="/run/podium/${file#/data/podium/}" ;;
+            *) return 1 ;;
+        esac
         dir=${file%/*}
         mkdir -p "$dir" 2>/dev/null || :
         printf '%s\n' "$@" > "$file.new.$$" 2>/dev/null || return 1
@@ -202,8 +213,9 @@ route_set() {
 mic_available() {
     [ -n "${PODIUM_MIC_CAPTURE:-}" ] && return 0
     [ -s "$ACC_DIR/mic.pcm" ] && return 0
-    arecord -l 2>/dev/null | grep -q 'capture' || return 1
-    ! arecord -l 2>/dev/null | grep -q 'FM Capture'
+    [ -s "$ACC_DIR/mic-device" ] && return 0
+    arecord -l 2>/dev/null | grep -i 'capture' | grep -v 'FM Capture' | grep -q . && return 0
+    [ "$(mic_source_pref)" = bluetooth ] && bt_mic_device >/dev/null 2>&1
 }
 fm_available() {
     [ -n "${PODIUM_FM_CAPTURE:-}" ] && return 0
@@ -212,12 +224,16 @@ fm_available() {
     arecord -l 2>/dev/null | grep -q 'FM Capture'
 }
 
-# The ALSA capture the kernel exposes for the tuner, as acc.c's arecord needs
-# it. "card 0: ..., device 2: FM Capture" becomes alsa:plughw:0,2 (plughw
-# resamples the tuner's 48 kHz to acc.c's 44.1 kHz). No arecord or no such
-# line means no file; the state file's fm.pcm fallback still works.
-fm_capture_device() {
-    line=$(arecord -l 2>/dev/null | grep 'FM Capture' | head -n 1) || :
+# The ALSA capture the kernel exposes, as acc.c's arecord needs it. "card 0:
+# ..., device 2: FM Capture" becomes alsa:plughw:0,2 (plughw resamples the
+# tuner's 48 kHz to acc.c's 44.1 kHz). The mic capture is any capture line
+# that is not the FM tuner. No arecord or no such line means no file; the
+# state file's PCM fallback still works.
+capture_device() {
+    line=$(arecord -l 2>/dev/null | grep -i 'capture' | grep -v 'FM Capture' | head -n 1) || :
+    if [ "${1:-}" = fm ]; then
+        line=$(arecord -l 2>/dev/null | grep 'FM Capture' | head -n 1) || :
+    fi
     [ -n "$line" ] || return 1
     card=$(printf '%s\n' "$line" | sed -n 's/^card \([0-9][0-9]*\).*/\1/p')
     dev=$(printf '%s\n' "$line" | sed -n 's/.*device \([0-9][0-9]*\):.*/\1/p')
@@ -225,18 +241,72 @@ fm_capture_device() {
     printf 'alsa:plughw:%s,%s\n' "$card" "$dev"
 }
 
-# fm_tune KHZ: power the tuner and select the station. No sysfs means an
-# older kernel or a test that names a capture source directly; then this is a
-# no-op and the state file still labels the capture.
-fm_tune() {
-    [ -e "$FM_SYSFS/power" ] || return 0
-    printf '1\n' > "$FM_SYSFS/power" 2>/dev/null || return 1
-    printf '%s\n' "$1" > "$FM_SYSFS/frequency" 2>/dev/null || return 1
+# The microphone preference: internal (the default) or bluetooth.
+mic_source_pref() {
+    v=$(state_read "$ACC_DIR/mic-source" internal)
+    case "$v" in bluetooth) printf 'bluetooth\n';; *) printf 'internal\n';; esac
 }
 
-fm_tune_off() {
-    [ -e "$FM_SYSFS/power" ] || return 0
-    printf '0\n' > "$FM_SYSFS/power" 2>/dev/null || :
+# The HFP/SCO capture PCM of a connected Bluetooth headset, if there is one.
+# BlueALSA's PCM name carries the profile; a headset that the plugin does not
+# list yet is found through its Handsfree/Headset UUID on the connection.
+bt_mic_device() {
+    dev=$(arecord -L 2>/dev/null | sed -n 's/^[[:space:]]*\(bluealsa:DEV=[^,[:space:]]*,PROFILE=sco\).*/\1/p' | head -n 1) || :
+    [ -n "$dev" ] && { printf '%s\n' "$dev"; return 0; }
+    addr=$(timeout 3 bluetoothctl devices Connected 2>/dev/null | awk 'NR == 1 { print $2 }') || :
+    case "$addr" in ??:??:??:??:??:??) ;; *) return 1;; esac
+    info=$(btctl info "$addr")
+    case "$info" in
+    *0000111e-0000-1000-8000-00805f9b34fb*|*00001108-0000-1000-8000-00805f9b34fb*)
+        printf 'bluealsa:DEV=%s,PROFILE=sco\n' "$addr"; return 0;;
+    esac
+    return 1
+}
+
+# Pick the capture device for the preference, falling back to the other
+# source when the preferred one is missing. acc.c opens the named PCM; with
+# no device at all it still feeds silence to the guest, so Voice Memos stays
+# available even before the microphone driver is present.
+mic_refresh() {
+    [ -n "${PODIUM_MIC_CAPTURE:-}" ] && return 0
+    [ -s "$ACC_DIR/mic.pcm" ] && return 0
+    if [ "$(mic_source_pref)" = bluetooth ]; then
+        dev=$(bt_mic_device) || dev=$(capture_device mic) || dev=
+    else
+        dev=$(capture_device mic) || dev=$(bt_mic_device) || dev=
+    fi
+    if [ -n "${dev:-}" ]; then
+        state_write "$ACC_DIR/mic-device" "$dev" 2>/dev/null || :
+    else
+        rm -f "$ACC_DIR/mic-device" 2>/dev/null || :
+    fi
+}
+
+# While Bluetooth is the preferred source, a small watcher keeps the capture
+# device in step with the headset: disconnect falls back to the internal mic
+# and reconnect selects the headset again. It exists only while needed.
+MIC_WATCH_PID=${PODIUM_MIC_WATCH_PID:-/run/podium-mic-watch.pid}
+mic_watch_running() {
+    [ -s "$MIC_WATCH_PID" ] || return 1
+    kill -0 "$(cat "$MIC_WATCH_PID" 2>/dev/null)" 2>/dev/null
+}
+mic_watch_sync() {
+    if [ -z "${PODIUM_MIC_WATCH_DISABLE:-}" ] &&
+       [ "$(state_read "$ACC_DIR/mic" off)" = on ] &&
+       [ "$(mic_source_pref)" = bluetooth ]; then
+        mic_watch_running && return 0
+        setsid "$0" mic-watch >/dev/null 2>&1 </dev/null &
+        return 0
+    fi
+    if [ -s "$MIC_WATCH_PID" ]; then
+        kill "$(cat "$MIC_WATCH_PID" 2>/dev/null)" 2>/dev/null || :
+        rm -f "$MIC_WATCH_PID" 2>/dev/null || :
+    fi
+}
+mic_refresh_if_on() {
+    [ "$(state_read "$ACC_DIR/mic" off)" = on ] || return 0
+    mic_refresh
+    mic_watch_sync
 }
 
 case "${1:-}" in
@@ -247,6 +317,7 @@ bt-state)
     esac;;
 bt-power)
     case "${2:-}" in on|off) y2-radio bluetooth "$2" >/dev/null 2>&1 || fail "the radio did not switch";; *) fail usage;; esac
+    mic_refresh_if_on
     ok;;
 bt-scan)
     secs=${2:-8}
@@ -281,6 +352,7 @@ bt-connect)
     if [ "$(info_field "$info" Connected)" = yes ]; then
         mkdir -p "${BT_PREF%/*}" && printf '%s\n' "$addr" > "$BT_PREF"
         route_set "bluealsa:DEV=$addr,PROFILE=a2dp"
+        mic_refresh_if_on
         ok
     fi
     # Paired but not bonded is such a pairing without a key: pair again.
@@ -316,17 +388,22 @@ bt-connect)
     # Y2Linux's radio daemon reconnects the preferred audio device at power-on.
     mkdir -p "${BT_PREF%/*}" && printf '%s\n' "$addr" > "$BT_PREF"
     route_set "bluealsa:DEV=$addr,PROFILE=a2dp"
+    /usr/bin/iridium-keychain save >/dev/null 2>&1 || :
+    mic_refresh_if_on
     ok;;
 bt-disconnect)
     addr=${2:-}; [ -n "$addr" ] || fail usage
     btctl disconnect "$addr" >/dev/null
     case "$(cat "$ROUTE" 2>/dev/null)" in *"$addr"*) route_set "";; esac
+    mic_refresh_if_on
     ok;;
 bt-forget)
     addr=${2:-}; [ -n "$addr" ] || fail usage
     btctl remove "$addr" >/dev/null
     case "$(cat "$ROUTE" 2>/dev/null)" in *"$addr"*) route_set "";; esac
     [ "$(cat "$BT_PREF" 2>/dev/null)" = "$addr" ] && rm -f "$BT_PREF"
+    /usr/bin/iridium-keychain save >/dev/null 2>&1 || :
+    mic_refresh_if_on
     ok;;
 route)
     if [ $# -ge 2 ]; then route_set "$2"; ok; fi
@@ -371,6 +448,7 @@ wifi-join)
     fi
     $WPA select_network "$id" >/dev/null
     $WPA save_config >/dev/null 2>&1 || :
+    /usr/bin/iridium-keychain save >/dev/null 2>&1 || :
     for _ in $(seq 1 20); do
         st=$($WPA status 2>/dev/null)
         case "$st" in *wpa_state=COMPLETED*)
@@ -387,6 +465,7 @@ wifi-forget)
     id=${2:-}; [ -n "$id" ] || fail usage
     $WPA remove_network "$id" | grep -q OK || fail "no such network"
     $WPA save_config >/dev/null 2>&1 || :
+    /usr/bin/iridium-keychain save >/dev/null 2>&1 || :
     ok;;
 wireless-list)
     mkdir -p "$PODIUM_WIRELESS_DIR"
@@ -434,18 +513,32 @@ wireless-start)
 wireless-stop)
     /usr/bin/podium-wireless --stop >/dev/null 2>&1 || :
     ok;;
+upscale)
+    if [ $# -ge 2 ]; then
+        case "$2" in on|off) ;; *) fail usage;; esac
+        state_write "$UPSCALE_FILE" "$2" || fail "could not save the upscale setting"
+        ok
+    fi
+    state_read "$UPSCALE_FILE" on;;
+enhance)
+    if [ $# -ge 2 ]; then
+        case "$2" in on|off) ;; *) fail usage;; esac
+        state_write "$ENHANCE_FILE" "$2" || fail "could not save the enhancement setting"
+        ok
+    fi
+    state_read "$ENHANCE_FILE" on;;
 present)
     printf '%s\t%s\n' "$(state_read "$PRESENT_FILE" computer)" "$(guest_now)";;
-connect-computer)
-    # One action for "make this player appear on my computer": the port
-    # becomes a computer's iPod (the guest's own USB stack, which is what a
-    # Mac's Finder and iTunes expect), and the Linux disk-mode override is
-    # cleared so a stale flag cannot turn the port into a generic drive
-    # instead. Nothing else is touched: the accessories stay as they are, and
-    # the layer withdraws the simulated dock on its own while a host is on
-    # the port.
-    rm -f /data/podium/usb-linux-disk
+usb-connect-now)
+    # Quick Menu > USB > Connect now: present the player to the computer on
+    # the cable again (a plug-in the port missed, or a disk the computer
+    # ejected and wants back without a replug). podium-usbd consumes the
+    # request within a second. The role becomes "computer" so a charger or
+    # dock choice cannot hide the iPod; the owner's Mode (Default or
+    # Alternative) is left as it is.
     state_write "$PRESENT_FILE" computer || fail "could not save the USB connection"
+    mkdir -p /run/podium && : > /run/podium/usb-connect-now ||
+        fail "could not reach the USB daemon"
     ok;;
 guest-restart)
     # The Quick Menu's "Restart iPod": SIGUSR1 makes the emulator stop the
@@ -490,43 +583,58 @@ acc-state)
     printf 'fm\t%s\n' "$(state_read "$ACC_DIR/fm" off)"
     freq=$(sed -n 2p "$ACC_DIR/fm" 2>/dev/null | tr -d ' \r') || :
     printf 'freq\t%s\n' "${freq:-98500}"
+    printf 'mic_source\t%s\n' "$(mic_source_pref)"
     mic_available && printf 'mic_available\t1\n' || printf 'mic_available\t0\n'
     fm_available && printf 'fm_available\t1\n' || printf 'fm_available\t0\n';;
 acc-mic)
     case "${2:-}" in on|off) ;; *) fail usage;; esac
-    if [ "$2" = on ] && ! mic_available; then
-        fail "no microphone source: this board has only the FM tuner until the MT6323 codec driver is built (name one with PODIUM_MIC_CAPTURE or $ACC_DIR/mic.pcm)"
-    fi
     state_write "$ACC_DIR/mic" "$2" || fail "could not save the microphone state"
+    if [ "$2" = on ]; then
+        mic_refresh
+    fi
+    mic_watch_sync
     ok;;
+mic-source)
+    if [ $# -ge 2 ]; then
+        case "$2" in internal|bluetooth) ;; *) fail usage;; esac
+        state_write "$ACC_DIR/mic-source" "$2" || fail "could not save the microphone source"
+        [ "$(state_read "$ACC_DIR/mic" off)" = on ] && mic_refresh
+        mic_watch_sync
+        ok
+    fi
+    mic_source_pref;;
+mic-refresh)
+    mic_refresh
+    mic_watch_sync
+    ok;;
+mic-watch)
+    echo $$ > "$MIC_WATCH_PID" 2>/dev/null || :
+    trap 'rm -f "$MIC_WATCH_PID" 2>/dev/null || :; exit 0' TERM INT HUP
+    while [ "$(state_read "$ACC_DIR/mic" off)" = on ] &&
+          [ "$(mic_source_pref)" = bluetooth ]; do
+        mic_refresh
+        sleep 2
+    done
+    rm -f "$MIC_WATCH_PID" 2>/dev/null || :
+    exit 0;;
 acc-fm)
     case "${2:-}" in on|off) ;; *) fail usage;; esac
+    [ -z "${3:-}" ] || fail "the guest controls FM tuning; acc-fm only attaches the radio remote"
     if [ "$2" = on ] && ! fm_available; then
         fail "no FM source: install the MT6627 firmware or name one with PODIUM_FM_CAPTURE or $ACC_DIR/fm.pcm"
     fi
-    freq=${3:-}
-    if [ -z "$freq" ]; then
-        # Keep the tuned station when only the switch changes.
-        prev=$(sed -n 2p "$ACC_DIR/fm" 2>/dev/null | tr -d ' \r') || :
-        case "${prev:-}" in ''|*[!0-9]*) freq=98500;; *) freq=$prev;; esac
-    else
-        case "$freq" in *[!0-9]*) fail "the frequency must be in kHz";; esac
-        [ ${#freq} -ge 4 ] || fail "the frequency must be in kHz"
-    fi
-    state_write "$ACC_DIR/fm" "$2" "$freq" || fail "could not save the FM radio state"
+    # The guest's Radio Remote tunes the station; keep the last heard
+    # frequency line so the menu switch and the guest stay in step.
+    prev=$(sed -n 2p "$ACC_DIR/fm" 2>/dev/null | tr -d ' \r') || :
+    case "${prev:-}" in ''|*[!0-9]*) prev=98500;; esac
+    state_write "$ACC_DIR/fm" "$2" "$prev" || fail "could not save the FM radio state"
     if [ "$2" = on ]; then
         # acc.c opens an ALSA source when one is named; record the kernel's
         # capture so the guest's radio app gets the sound, not just a label.
         if [ -z "${PODIUM_FM_CAPTURE:-}" ] && [ ! -s "$ACC_DIR/fm.pcm" ]; then
-            dev=$(fm_capture_device) || dev=
+            dev=$(capture_device fm) || dev=
             [ -n "$dev" ] && state_write "$ACC_DIR/fm-device" "$dev" 2>/dev/null || :
         fi
-        fm_tune "$freq" || {
-            state_write "$ACC_DIR/fm" off "$freq" 2>/dev/null || :
-            fail "could not tune the FM tuner to $freq kHz"
-        }
-    else
-        fm_tune_off
     fi
     ok;;
 usb-state)

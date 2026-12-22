@@ -714,10 +714,11 @@ static void track_location(int i, const struct track *t, const char *disk,
 }
 
 /* True when the volume already carries an iTunesDB that this builder did
- * not write. iTunes/libgpod write version 0x30 or later with a signature;
- * this builder writes 0x0d. A Classic rejects the bare 0x0d file as "No
- * Music", so a scheduled scan must leave the synced database alone unless
- * the caller passes --force. */
+ * not write, so a scheduled scan must leave it alone unless the caller passes
+ * --force. iTunes and Finder write version 0x30 or later with a longer header
+ * (0xbc or 0xf4 bytes); this builder's is always DB_HEADER bytes, signed or
+ * not. */
+#define DB_HEADER 0x6cu
 static int native_db(const char *disk)
 {
     char path[1200];
@@ -731,22 +732,687 @@ static int native_db(const char *disk)
     if (n < sizeof h || memcmp(h, "mhbd", 4)) return 0;
     uint32_t v = (uint32_t)h[0x10] | (uint32_t)h[0x11] << 8 |
                  (uint32_t)h[0x12] << 16 | (uint32_t)h[0x13] << 24;
-    return v >= 0x30u;
+    uint32_t header = (uint32_t)h[4] | (uint32_t)h[5] << 8 |
+                      (uint32_t)h[6] << 16 | (uint32_t)h[7] << 24;
+    return v >= 0x30u && header != DB_HEADER;
 }
 
-/* Write the database and the manifest atomically (temporary file + rename). */
-static int write_outputs(const char *disk, const char *manifest)
+/* ---- hash58 ---------------------------------------------------------
+ *
+ * Classic verifies the 20-byte HMAC-SHA1 at mhbd+0x58 over the whole DB
+ * with db_id (0x18), the 20 bytes at 0x32 and the hash itself zeroed. The
+ * 64-byte HMAC key is SHA-1(FIXED + y), where y comes from the first 8
+ * bytes of the FireWire GUID. This mirrors firmware/poc/sign-db.py, which
+ * documents and tests the algorithm against Finder's signed database. */
+static const uint8_t HASH58_FIXED[18] = {
+    0x67, 0x23, 0xfe, 0x30, 0x45, 0x33, 0xf8, 0x90, 0x99,
+    0x21, 0x07, 0xc1, 0xd0, 0x12, 0xb2, 0xa1, 0x07, 0x81,
+};
+static const uint8_t HASH58_T1[256] = {
+    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
+    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
+    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
+    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
+    0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
+    0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
+    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
+    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
+    0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
+    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
+    0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
+    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
+    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
+    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
+    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
+    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
+};
+static const uint8_t HASH58_T2[256] = {
+    0x52, 0x09, 0x6a, 0xd5, 0x30, 0x36, 0xa5, 0x38, 0xbf, 0x40, 0xa3, 0x9e, 0x81, 0xf3, 0xd7, 0xfb,
+    0x7c, 0xe3, 0x39, 0x82, 0x9b, 0x2f, 0xff, 0x87, 0x34, 0x8e, 0x43, 0x44, 0xc4, 0xde, 0xe9, 0xcb,
+    0x54, 0x7b, 0x94, 0x32, 0xa6, 0xc2, 0x23, 0x3d, 0xee, 0x4c, 0x95, 0x0b, 0x42, 0xfa, 0xc3, 0x4e,
+    0x08, 0x2e, 0xa1, 0x66, 0x28, 0xd9, 0x24, 0xb2, 0x76, 0x5b, 0xa2, 0x49, 0x6d, 0x8b, 0xd1, 0x25,
+    0x72, 0xf8, 0xf6, 0x64, 0x86, 0x68, 0x98, 0x16, 0xd4, 0xa4, 0x5c, 0xcc, 0x5d, 0x65, 0xb6, 0x92,
+    0x6c, 0x70, 0x48, 0x50, 0xfd, 0xed, 0xb9, 0xda, 0x5e, 0x15, 0x46, 0x57, 0xa7, 0x8d, 0x9d, 0x84,
+    0x90, 0xd8, 0xab, 0x00, 0x8c, 0xbc, 0xd3, 0x0a, 0xf7, 0xe4, 0x58, 0x05, 0xb8, 0xb3, 0x45, 0x06,
+    0xd0, 0x2c, 0x1e, 0x8f, 0xca, 0x3f, 0x0f, 0x02, 0xc1, 0xaf, 0xbd, 0x03, 0x01, 0x13, 0x8a, 0x6b,
+    0x3a, 0x91, 0x11, 0x41, 0x4f, 0x67, 0xdc, 0xea, 0x97, 0xf2, 0xcf, 0xce, 0xf0, 0xb4, 0xe6, 0x73,
+    0x96, 0xac, 0x74, 0x22, 0xe7, 0xad, 0x35, 0x85, 0xe2, 0xf9, 0x37, 0xe8, 0x1c, 0x75, 0xdf, 0x6e,
+    0x47, 0xf1, 0x1a, 0x71, 0x1d, 0x29, 0xc5, 0x89, 0x6f, 0xb7, 0x62, 0x0e, 0xaa, 0x18, 0xbe, 0x1b,
+    0xfc, 0x56, 0x3e, 0x4b, 0xc6, 0xd2, 0x79, 0x20, 0x9a, 0xdb, 0xc0, 0xfe, 0x78, 0xcd, 0x5a, 0xf4,
+    0x1f, 0xdd, 0xa8, 0x33, 0x88, 0x07, 0xc7, 0x31, 0xb1, 0x12, 0x10, 0x59, 0x27, 0x80, 0xec, 0x5f,
+    0x60, 0x51, 0x7f, 0xa9, 0x19, 0xb5, 0x4a, 0x0d, 0x2d, 0xe5, 0x7a, 0x9f, 0x93, 0xc9, 0x9c, 0xef,
+    0xa0, 0xe0, 0x3b, 0x4d, 0xae, 0x2a, 0xf5, 0xb0, 0xc8, 0xeb, 0xbb, 0x3c, 0x83, 0x53, 0x99, 0x61,
+    0x17, 0x2b, 0x04, 0x7e, 0xba, 0x77, 0xd6, 0x26, 0xe1, 0x69, 0x14, 0x63, 0x55, 0x21, 0x0c, 0x7d,
+};
+
+typedef struct {
+    uint32_t h[5];
+    uint64_t len;
+    uint8_t buf[64];
+    size_t n;
+} sha1_ctx;
+
+static uint32_t rol32(uint32_t v, unsigned b) { return (v << b) | (v >> (32 - b)); }
+
+static void sha1_block(sha1_ctx *c, const uint8_t *p)
 {
+    uint32_t w[80];
+    for (int i = 0; i < 16; i++)
+        w[i] = ((uint32_t)p[i * 4] << 24) | ((uint32_t)p[i * 4 + 1] << 16) |
+               ((uint32_t)p[i * 4 + 2] << 8) | (uint32_t)p[i * 4 + 3];
+    for (int i = 16; i < 80; i++)
+        w[i] = rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    uint32_t a = c->h[0], b = c->h[1], d = c->h[2], e = c->h[3], f = c->h[4];
+    for (int i = 0; i < 80; i++) {
+        uint32_t k, t;
+        if (i < 20) { k = 0x5a827999u; t = (b & d) | (~b & e); }
+        else if (i < 40) { k = 0x6ed9eba1u; t = b ^ d ^ e; }
+        else if (i < 60) { k = 0x8f1bbcdcu; t = (b & d) | (b & e) | (d & e); }
+        else { k = 0xca62c1d6u; t = b ^ d ^ e; }
+        t += rol32(a, 5) + f + k + w[i];
+        f = e; e = d; d = rol32(b, 30); b = a; a = t;
+    }
+    c->h[0] += a; c->h[1] += b; c->h[2] += d; c->h[3] += e; c->h[4] += f;
+}
+
+static void sha1_init(sha1_ctx *c)
+{
+    c->h[0] = 0x67452301u; c->h[1] = 0xefcdab89u; c->h[2] = 0x98badcfeu;
+    c->h[3] = 0x10325476u; c->h[4] = 0xc3d2e1f0u; c->len = 0; c->n = 0;
+}
+
+static void sha1_update(sha1_ctx *c, const void *data, size_t len)
+{
+    const uint8_t *p = data;
+    c->len += len;
+    if (c->n) {
+        size_t take = 64 - c->n;
+        if (take > len) take = len;
+        memcpy(c->buf + c->n, p, take);
+        c->n += take; p += take; len -= take;
+        if (c->n < 64) return;
+        sha1_block(c, c->buf);
+        c->n = 0;
+    }
+    while (len >= 64) { sha1_block(c, p); p += 64; len -= 64; }
+    if (len) { memcpy(c->buf, p, len); c->n = len; }
+}
+
+static void sha1_final(uint8_t md[20], sha1_ctx *c)
+{
+    uint64_t bits = c->len * 8;
+    uint8_t pad = 0x80, zero = 0;
+    sha1_update(c, &pad, 1);
+    while (c->n != 56) sha1_update(c, &zero, 1);
+    uint8_t tail[8];
+    for (int i = 0; i < 8; i++) tail[i] = (uint8_t)(bits >> (56 - i * 8));
+    memcpy(c->buf + 56, tail, 8);
+    sha1_block(c, c->buf);
+    for (int i = 0; i < 5; i++) {
+        md[i * 4] = (uint8_t)(c->h[i] >> 24);
+        md[i * 4 + 1] = (uint8_t)(c->h[i] >> 16);
+        md[i * 4 + 2] = (uint8_t)(c->h[i] >> 8);
+        md[i * 4 + 3] = (uint8_t)c->h[i];
+    }
+}
+
+static int hex_digit(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int guid_from_text(const char *s, uint8_t out[8])
+{
+    if (!s) return 0;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+    for (int i = 0; i < 8; i++) {
+        int hi = hex_digit(s[i * 2]), lo = hex_digit(s[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return 0;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 1;
+}
+
+/* Read the FireWire GUID from SysInfo or SysInfoExtended (and the guest's
+ * .fake.bak copies when the main files are empty). */
+static int read_guid_file(const char *path, uint8_t out[8])
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+    long sz = ftell(f);
+    if (sz <= 0 || sz > 1024 * 1024) { fclose(f); return 0; }
+    rewind(f);
+    char *b = malloc((size_t)sz + 1);
+    if (!b) { fclose(f); return 0; }
+    size_t got = fread(b, 1, (size_t)sz, f);
+    fclose(f);
+    b[got] = 0;
+    int ok = 0;
+    char *p = strcasestr(b, "firewireguid");
+    if (p) {
+        char *q = p + strlen("firewireguid");
+        while (*q == ' ' || *q == '\t' || *q == ':') q++;
+        if (guid_from_text(q, out)) {
+            ok = 1;
+        } else {
+            char *s = strstr(q, "<string>");
+            if (s) {
+                s += strlen("<string>");
+                while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+                if (guid_from_text(s, out)) ok = 1;
+            }
+        }
+    }
+    free(b);
+    return ok;
+}
+
+static int read_device_guid(const char *disk, uint8_t out[8])
+{
+    static const char *const names[] = { "SysInfo", "SysInfo.fake.bak",
+                                         "SysInfoExtended", "SysInfoExtended.fake.bak" };
+    char path[1200];
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        snprintf(path, sizeof path, "%s/iPod_Control/Device/%s", disk, names[i]);
+        if (read_guid_file(path, out)) return 1;
+    }
+    return 0;
+}
+
+/* Sign a native iTunesDB with hash58, matching sign-db.py. */
+static int hash58_sign(uint8_t *db, size_t n, const uint8_t guid[8])
+{
+    if (n < 0x6c || memcmp(db, "mhbd", 4) != 0) return 0;
+    db[0x30] = 1; db[0x31] = 0;                /* hashing_scheme = 1 */
+    uint8_t y[16];
+    for (int i = 0; i < 4; i++) {
+        unsigned a = guid[i * 2], b = guid[i * 2 + 1];
+        unsigned cur;
+        if (a == 0 || b == 0) {
+            cur = 1;
+        } else {
+            unsigned x = a, yy = b;
+            while (yy) { unsigned t = x % yy; x = yy; yy = t; }
+            cur = (a / x) * b;
+        }
+        unsigned hi = (cur >> 8) & 0xff, lo = cur & 0xff;
+        y[i * 4] = HASH58_T1[hi]; y[i * 4 + 1] = HASH58_T2[hi];
+        y[i * 4 + 2] = HASH58_T1[lo]; y[i * 4 + 3] = HASH58_T2[lo];
+    }
+    uint8_t key[64] = { 0 };
+    sha1_ctx c;
+    sha1_init(&c);
+    sha1_update(&c, HASH58_FIXED, sizeof HASH58_FIXED);
+    sha1_update(&c, y, sizeof y);
+    sha1_final(key, &c);
+    uint8_t ipad[64], opad[64];
+    for (int i = 0; i < 64; i++) { ipad[i] = key[i] ^ 0x36; opad[i] = key[i] ^ 0x5c; }
+    uint8_t zero[20] = { 0 };
+    sha1_init(&c);
+    sha1_update(&c, ipad, sizeof ipad);
+    sha1_update(&c, db, 0x18);
+    sha1_update(&c, zero, 8);
+    sha1_update(&c, db + 0x20, 0x12);
+    sha1_update(&c, zero, 20);
+    sha1_update(&c, db + 0x46, 0x12);
+    sha1_update(&c, zero, 20);
+    sha1_update(&c, db + 0x6c, n - 0x6c);
+    uint8_t inner[20];
+    sha1_final(inner, &c);
+    sha1_init(&c);
+    sha1_update(&c, opad, sizeof opad);
+    sha1_update(&c, inner, sizeof inner);
+    sha1_final(db + 0x58, &c);
+    return 1;
+}
+
+/* ---- vPod name ----------------------------------------------------
+ *
+ * The iPod's name is the master playlist title in iTunesDB. The database
+ * carries two playlist datasets with a master playlist: type 2 (Finder/guest
+ * playlists) and type 3 (the second playlist copy Finder uses for the device
+ * name). Both must change together; a rename of only one leaves Finder and
+ * the guest with different names. A small file next to iTunesDB keeps the
+ * name when the database is missing or empty (a fresh card before its first
+ * library build).
+ */
+static char vpod_name[128] = "iPod";
+
+static uint32_t rd32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static void wr32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+/* Structural check for an iTunesDB. A truncated write (the volume used to end
+ * at 64 KiB while mhbd still claimed 160 KiB) leaves Finder offering only
+ * Restore. Header, totals, every child record and the master-playlist list
+ * must all fit the file exactly. */
+static int itunesdb_valid(const uint8_t *b, size_t n)
+{
+    if (n < 0x6c || memcmp(b, "mhbd", 4) != 0)
+        return 0;
+    uint32_t hdr = rd32(b + 4), tot = rd32(b + 8);
+    if (hdr < 0x68 || hdr > n || tot != n)
+        return 0;
+    uint32_t children = rd32(b + 0x14);
+    if (children == 0 || children > 64)
+        return 0;
+    size_t o = hdr;
+    int master = 0;
+    for (uint32_t i = 0; i < children; i++) {
+        if (o + 0x10 > n || memcmp(b + o, "mhsd", 4) != 0)
+            return 0;
+        uint32_t h = rd32(b + o + 4), t = rd32(b + o + 8);
+        if (h < 0x60 || t < h || o + t > n)
+            return 0;
+        if (rd32(b + o + 0xc) == 2) {
+            if (h < 0x5c || o + t < o + h + 0x5c || memcmp(b + o + h, "mhlp", 4) != 0)
+                return 0;
+            master = 1;
+        }
+        o += t;
+    }
+    return master && o == n;
+}
+
+static uint8_t *itunesdb_load(const char *path, size_t *n_out)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long sz = ftell(f);
+    if (sz < 0x6c || sz > 64 * 1024 * 1024) { fclose(f); return NULL; }
+    rewind(f);
+    uint8_t *b = malloc((size_t)sz);
+    if (!b) { fclose(f); return NULL; }
+    size_t got = fread(b, 1, (size_t)sz, f);
+    fclose(f);
+    if (got != (size_t)sz) { free(b); return NULL; }
+    *n_out = got;
+    return b;
+}
+
+static int itunesdb_file_valid(const char *path)
+{
+    size_t n = 0;
+    uint8_t *b = itunesdb_load(path, &n);
+    if (!b) return 0;
+    int ok = itunesdb_valid(b, n);
+    free(b);
+    return ok;
+}
+
+static size_t utf8_to_utf16le(const char *s, uint8_t *out, size_t max)
+{
+    size_t n = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t c = *p++;
+        if (c >= 0xf0 && p[0] && p[1] && p[2]) { c = (c & 7) << 18 | (p[0] & 0x3f) << 12 | (p[1] & 0x3f) << 6 | (p[2] & 0x3f); p += 3; }
+        else if (c >= 0xe0 && p[0] && p[1]) { c = (c & 15) << 12 | (p[0] & 0x3f) << 6 | (p[1] & 0x3f); p += 2; }
+        else if (c >= 0xc0 && p[0]) { c = (c & 31) << 6 | (p[0] & 0x3f); p += 1; }
+        else if (c >= 0x80) c = '?';
+        if (c >= 0x10000) {
+            c -= 0x10000;
+            uint32_t hi = 0xd800 + (c >> 10), lo = 0xdc00 + (c & 0x3ff);
+            if (n + 4 > max) break;
+            out[n++] = (uint8_t)hi; out[n++] = (uint8_t)(hi >> 8);
+            out[n++] = (uint8_t)lo; out[n++] = (uint8_t)(lo >> 8);
+        } else {
+            if (n + 2 > max) break;
+            out[n++] = (uint8_t)c; out[n++] = (uint8_t)(c >> 8);
+        }
+    }
+    return n;
+}
+
+static void utf16le_to_utf8(const uint8_t *p, size_t bytes, char *out, size_t len)
+{
+    size_t o = 0;
+    for (size_t i = 0; i + 1 < bytes && o + 4 < len; i += 2) {
+        uint32_t c = (uint32_t)p[i] | (uint32_t)p[i + 1] << 8;
+        if (c >= 0xd800 && c <= 0xdbff && i + 3 < bytes) {
+            uint32_t d = (uint32_t)p[i + 2] | (uint32_t)p[i + 3] << 8;
+            if (d >= 0xdc00 && d <= 0xdfff) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i += 2; }
+        }
+        if (c < 0x80) out[o++] = (char)c;
+        else if (c < 0x800) { out[o++] = (char)(0xc0 | (c >> 6)); out[o++] = (char)(0x80 | (c & 0x3f)); }
+        else if (c < 0x10000) { out[o++] = (char)(0xe0 | (c >> 12)); out[o++] = (char)(0x80 | ((c >> 6) & 0x3f)); out[o++] = (char)(0x80 | (c & 0x3f)); }
+        else { out[o++] = (char)(0xf0 | (c >> 18)); out[o++] = (char)(0x80 | ((c >> 12) & 0x3f)); out[o++] = (char)(0x80 | ((c >> 6) & 0x3f)); out[o++] = (char)(0x80 | (c & 0x3f)); }
+    }
+    out[o] = 0;
+}
+
+static int itunesdb_find_master_title(const uint8_t *b, size_t n, uint32_t want_type,
+                                      size_t *mhod_off, size_t *mhod_len,
+                                      size_t *mhyp_off, size_t *mhsd_off, size_t *str_off, uint32_t *str_bytes)
+{
+    if (n < 0x6c || memcmp(b, "mhbd", 4) != 0)
+        return 0;
+    uint32_t mhbd_hdr = rd32(b + 4), mhbd_tot = rd32(b + 8);
+    if (mhbd_hdr < 0x68 || mhbd_hdr > n)
+        return 0;
+    if (mhbd_tot > n || mhbd_tot < mhbd_hdr)
+        mhbd_tot = (uint32_t)n;
+    size_t o = mhbd_hdr;
+    while (o + 12 <= mhbd_tot) {
+        if (memcmp(b + o, "mhsd", 4) != 0)
+            break;
+        uint32_t hdr = rd32(b + o + 4), tot = rd32(b + o + 8);
+        if (hdr < 0x60 || tot < hdr || o + tot > mhbd_tot)
+            break;
+        if (rd32(b + o + 0xc) == want_type) {
+            size_t mhlp = o + hdr;
+            if (mhlp + 12 <= o + tot && memcmp(b + mhlp, "mhlp", 4) == 0) {
+                uint32_t count = rd32(b + mhlp + 8);
+                size_t mo = mhlp + rd32(b + mhlp + 4);
+                for (uint32_t pi = 0; pi < count; pi++) {
+                    if (mo + 12 > o + tot || memcmp(b + mo, "mhyp", 4) != 0)
+                        break;
+                    uint32_t mh = rd32(b + mo + 4), mt = rd32(b + mo + 8);
+                    if (mh < 0x6c || mt < mh || mo + mt > o + tot)
+                        break;
+                    size_t ho = mo + mh;
+                    while (ho + 12 <= mo + mt) {
+                        if (memcmp(b + ho, "mhod", 4) != 0)
+                            break;
+                        uint32_t hh = rd32(b + ho + 4), ht = rd32(b + ho + 8);
+                        if (hh < 0x18 || ht < hh || ho + ht > mo + mt)
+                            break;
+                        if (rd32(b + ho + 0xc) == 1) {
+                            uint32_t bytes = rd32(b + ho + 0x1c);
+                            if (0x28 + (size_t)bytes <= ht && (bytes % 2) == 0) {
+                                *mhod_off = ho; *mhod_len = ht; *mhyp_off = mo; *mhsd_off = o;
+                                *str_off = ho + 0x28; *str_bytes = bytes;
+                                return 1;
+                            }
+                        }
+                        ho += ht;
+                    }
+                    mo += mt;
+                }
+            }
+        }
+        o += tot;
+    }
+    return 0;
+}
+
+static int itunesdb_read_name_file(const char *path, char *out, size_t len)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+    long sz = ftell(f);
+    if (sz < 0x6c || sz > 64 * 1024 * 1024) { fclose(f); return 0; }
+    rewind(f);
+    uint8_t *b = malloc((size_t)sz);
+    if (!b) { fclose(f); return 0; }
+    size_t got = fread(b, 1, (size_t)sz, f);
+    fclose(f);
+    if (got != (size_t)sz) { free(b); return 0; }
+    size_t mo, ml, po, so, stro;
+    uint32_t bytes;
+    int ok = itunesdb_find_master_title(b, got, 3, &mo, &ml, &po, &so, &stro, &bytes) ||
+             itunesdb_find_master_title(b, got, 2, &mo, &ml, &po, &so, &stro, &bytes);
+    if (ok)
+        utf16le_to_utf8(b + stro, bytes, out, len);
+    free(b);
+    return ok && out[0] != 0;
+}
+
+/* Read the master playlist title. A card whose main iTunesDB is empty (the
+ * guest has not written it yet) still carries its name in the backups the
+ * guest keeps beside it; adopt that name instead of asking again. */
+static int itunesdb_read_name(const char *disk, char *out, size_t len)
+{
+    static const char *const names[] = { "iTunesDB", "iTunesDB.fake.bak", "iTunesDB.rfs-old" };
+    char path[1200];
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        snprintf(path, sizeof path, "%s/iPod_Control/iTunes/%s", disk, names[i]);
+        if (itunesdb_read_name_file(path, out, len))
+            return 1;
+    }
+    return 0;
+}
+
+/* Rename the master playlist title in one playlist dataset (type 2 or 3).
+ * Returns 1 when a title was replaced, 0 when that dataset is absent and -1
+ * on allocation failure. Sizes of the containing records grow by the UTF-16
+ * length difference; the caller validates and signs once, after both copies. */
+static int itunesdb_rename_dataset(uint8_t **pb, size_t *pn, uint32_t ds_type, const char *name)
+{
+    uint8_t *b = *pb;
+    size_t got = *pn;
+    size_t mo, ml, po, so, stro;
+    uint32_t bytes;
+    if (!itunesdb_find_master_title(b, got, ds_type, &mo, &ml, &po, &so, &stro, &bytes))
+        return 0;
+    uint8_t u16[512];
+    size_t u16n = utf8_to_utf16le(name, u16, sizeof u16);
+    size_t new_len = 0x28 + u16n;
+    long delta = (long)new_len - (long)ml;
+    size_t new_size = (size_t)((long)got + delta);
+    uint8_t *nb = malloc(new_size);
+    if (!nb) return -1;
+    memcpy(nb, b, mo);
+    memcpy(nb + mo, "mhod", 4);
+    wr32(nb + mo + 4, 0x18);
+    wr32(nb + mo + 8, (uint32_t)new_len);
+    wr32(nb + mo + 0xc, 1);
+    wr32(nb + mo + 0x10, 0);
+    wr32(nb + mo + 0x14, 0);
+    wr32(nb + mo + 0x18, 1);
+    wr32(nb + mo + 0x1c, (uint32_t)u16n);
+    wr32(nb + mo + 0x20, 1);
+    wr32(nb + mo + 0x24, 0);
+    memcpy(nb + mo + 0x28, u16, u16n);
+    memcpy(nb + mo + new_len, b + mo + ml, got - (mo + ml));
+    wr32(nb + 8, (uint32_t)((long)rd32(b + 8) + delta));
+    wr32(nb + so + 8, (uint32_t)((long)rd32(b + so + 8) + delta));
+    wr32(nb + po + 8, (uint32_t)((long)rd32(b + po + 8) + delta));
+    free(b);
+    *pb = nb;
+    *pn = new_size;
+    return 1;
+}
+
+static int itunesdb_set_name_file(const char *path, const char *name, const uint8_t *guid)
+{
+    char tmp[1300];
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 1;                               /* no database yet: fallback file only */
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+    long sz = ftell(f);
+    if (sz < 0x6c || sz > 64 * 1024 * 1024) { fclose(f); return 1; }
+    rewind(f);
+    uint8_t *b = malloc((size_t)sz);
+    if (!b) { fclose(f); return -1; }
+    size_t got = fread(b, 1, (size_t)sz, f);
+    fclose(f);
+    if (got != (size_t)sz) { free(b); return -1; }
+    if (!itunesdb_valid(b, got)) { free(b); return 1; }
+    int r3 = itunesdb_rename_dataset(&b, &got, 3, name);
+    int r2 = itunesdb_rename_dataset(&b, &got, 2, name);
+    if (r3 < 0 || r2 < 0) { free(b); return -1; }
+    if (r3 == 0 && r2 == 0) { free(b); return 1; }
+    /* A native (version >= 0x30) DB must be re-signed or Classic rejects it.
+     * Re-check the structure first: each rename changes three total sizes. */
+    if (!itunesdb_valid(b, got) ||
+        (rd32(b + 0x10) >= 0x30 && (!guid || !hash58_sign(b, got, guid)))) {
+        free(b);
+        return -1;
+    }
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *out = fopen(tmp, "wb");
+    int rc = 0;
+    if (!out || fwrite(b, 1, got, out) != got || fclose(out) != 0 || rename(tmp, path) != 0)
+        rc = -1;
+    free(b);
+    return rc;
+}
+
+static int copy_file_atomic(const char *from, const char *to)
+{
+    size_t n = 0;
+    uint8_t *b = itunesdb_load(from, &n);
+    if (!b) return -1;
+    char tmp[1300];
+    snprintf(tmp, sizeof tmp, "%s.tmp", to);
+    FILE *out = fopen(tmp, "wb");
+    int rc = 0;
+    if (!out || fwrite(b, 1, n, out) != n || fclose(out) != 0 || rename(tmp, to) != 0)
+        rc = -1;
+    free(b);
+    return rc;
+}
+
+/* Make the main iTunesDB structurally sound and signed for the active GUID.
+ * A damaged main database is restored from the guest's newest valid backup.
+ * Returns 0 when the main database is valid at return, 1 when no valid copy
+ * exists (the caller may then rebuild it from the music folders), -1 on I/O
+ * or signing failure. */
+static int itunesdb_repair(const char *disk, const char *guid_hex)
+{
+    static const char *const backups[] = { "iTunesDB.fake.bak", "iTunesDB.rfs-old" };
+    char path[1200], bak[1200];
+    uint8_t guid[8];
+    /* The active identity's GUID (--guid) is the one the guest verifies
+     * against; the card's SysInfo can be stale after a model change. */
+    int have_guid = guid_hex && guid_from_text(guid_hex, guid);
+    if (!have_guid)
+        have_guid = read_device_guid(disk, guid);
+    snprintf(path, sizeof path, "%s/iPod_Control/iTunes/iTunesDB", disk);
+    if (!itunesdb_file_valid(path)) {
+        int restored = 0;
+        for (size_t i = 0; i < sizeof backups / sizeof backups[0]; i++) {
+            snprintf(bak, sizeof bak, "%s/iPod_Control/iTunes/%s", disk, backups[i]);
+            if (itunesdb_file_valid(bak) && copy_file_atomic(bak, path) == 0) {
+                restored = 1;
+                break;
+            }
+        }
+        if (!restored)
+            return 1;
+    }
+    size_t n = 0;
+    uint8_t *b = itunesdb_load(path, &n);
+    if (!b) return -1;
+    if (!itunesdb_valid(b, n)) { free(b); return 1; }
+    int rc = 0;
+    if (rd32(b + 0x10) >= 0x30) {
+        if (!have_guid) { free(b); return -1; }
+        uint8_t old[20];
+        memcpy(old, b + 0x58, 20);
+        if (!hash58_sign(b, n, guid)) { free(b); return -1; }
+        if (memcmp(old, b + 0x58, 20) != 0) {
+            char tmp[1300];
+            snprintf(tmp, sizeof tmp, "%s.tmp", path);
+            FILE *out = fopen(tmp, "wb");
+            if (!out || fwrite(b, 1, n, out) != n || fclose(out) != 0 || rename(tmp, path) != 0)
+                rc = -1;
+        }
+    }
+    free(b);
+    return rc;
+}
+
+static int itunesdb_set_name(const char *disk, const char *name, const char *guid_hex)
+{
+    static const char *const names[] = { "iTunesDB", "iTunesDB.fake.bak", "iTunesDB.rfs-old" };
+    char path[1200];
+    uint8_t guid[8];
+    int have_guid = guid_hex && guid_from_text(guid_hex, guid);
+    if (!have_guid)
+        have_guid = read_device_guid(disk, guid);
+    /* Repair first: if the main database was truncated, the rename must act
+     * on a restored copy, not silently skip it and leave Finder a corrupt iPod. */
+    (void)itunesdb_repair(disk, guid_hex);
+    int rc = 0;
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        snprintf(path, sizeof path, "%s/iPod_Control/iTunes/%s", disk, names[i]);
+        int r = itunesdb_set_name_file(path, name, have_guid ? guid : NULL);
+        if (r < 0)
+            rc = -1;
+    }
+    return rc;
+}
+
+static int read_name_file(const char *disk, char *out, size_t len)
+{
+    char path[1200];
+    snprintf(path, sizeof path, "%s/iPod_Control/iTunes/vpod-name", disk);
+    FILE *f = fopen(path, "re");
+    if (!f)
+        return 0;
+    if (!fgets(out, (int)len, f)) { fclose(f); return 0; }
+    fclose(f);
+    out[strcspn(out, "\r\n")] = 0;
+    return out[0] != 0;
+}
+
+static int write_name_file(const char *disk, const char *name)
+{
+    char dir[1200], path[1300], tmp[1400];
+    snprintf(dir, sizeof dir, "%s/iPod_Control", disk);
+    mkdir(dir, 0700);
+    snprintf(dir, sizeof dir, "%s/iPod_Control/iTunes", disk);
+    mkdir(dir, 0700);
+    snprintf(path, sizeof path, "%s/iPod_Control/iTunes/vpod-name", disk);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "w");
+    if (!f)
+        return -1;
+    int ok = fprintf(f, "%s\n", name) > 0 && fclose(f) == 0 && rename(tmp, path) == 0;
+    return ok ? 0 : -1;
+}
+
+/* 1 when the card carries a chosen name (a custom iTunesDB title or the
+ * fallback file); 0 for a fresh card whose title is still the default. */
+static int load_vpod_name(const char *disk)
+{
+    char dbname[128] = "";
+    int have_db = itunesdb_read_name(disk, dbname, sizeof dbname);
+    if (have_db && dbname[0] && strcmp(dbname, "iPod") != 0) {
+        snprintf(vpod_name, sizeof vpod_name, "%s", dbname);
+        return 1;
+    }
+    if (read_name_file(disk, vpod_name, sizeof vpod_name))
+        return 1;
+    snprintf(vpod_name, sizeof vpod_name, "iPod");
+    return 0;
+}
+
+/* Write the database and the manifest atomically (temporary file + rename).
+ * With the iPod's GUID (guid_hex, else the card's SysInfo) the database is
+ * signed for it, as version 0x30: without that a Classic shows "No Music" and
+ * Finder and iTunes say that the iPod's contents could not be read and offer
+ * only Restore (Y2 and macOS, 2026-12-22). */
+static int write_outputs(const char *disk, const char *manifest, const char *guid_hex)
+{
+    uint8_t guid[8];
     uint32_t mac = (uint32_t)time(NULL) + MAC_EPOCH;
     struct buf b = { 0 };
     char colon[1024], slash[1024], path[1200], tmp[1300];
     FILE *mf;
     size_t dlen = strlen(disk);
     while (dlen > 1 && disk[dlen - 1] == '/') dlen--;
+    int named = load_vpod_name(disk);
 
-    size_t db = rec_start(&b, "mhbd", 0x68);
+    size_t db = rec_start(&b, "mhbd", DB_HEADER);
     u32(&b, 1); u32(&b, 0x0d); u32(&b, 2); u64(&b, 0x5eed5eed5eed5eedull); u16(&b, 2);
-    rec_header_end(&b, db, 0x68);
+    rec_header_end(&b, db, DB_HEADER);
 
     size_t sd = rec_start(&b, "mhsd", 0x60);
     u32(&b, 1);
@@ -766,7 +1432,7 @@ static int write_outputs(const char *disk, const char *manifest)
     u32(&b, 1); u32(&b, (uint32_t)n_tracks); u32(&b, 1); u32(&b, mac);
     u64(&b, 0x2000000000000001ull); u32(&b, 0); u16(&b, 1); u16(&b, 0);
     rec_header_end(&b, pl, 0x6c);
-    mhod_string(&b, 1, "iPod");
+    mhod_string(&b, 1, vpod_name);
     for (int i = 0; i < n_tracks; i++) {
         size_t it = rec_start(&b, "mhip", 0x4c);
         u32(&b, 1); u16(&b, 0); u16(&b, 0); u32(&b, 0x1000 + (uint32_t)i + 1);
@@ -778,6 +1444,11 @@ static int write_outputs(const char *disk, const char *manifest)
     rec_end(&b, pl);
     rec_end(&b, sd);
     rec_end(&b, db);
+    if ((guid_hex && guid_from_text(guid_hex, guid)) || read_device_guid(disk, guid)) {
+        b.p[db + 0x10] = 0x30;
+        hash58_sign(b.p + db, b.n - db, guid);
+    } else
+        fprintf(stderr, "podium-library: no GUID; a computer will not accept this iTunesDB\n");
 
     snprintf(path, sizeof(path), "%s/iPod_Control", disk);
     mkdir(path, 0700);                               /* may already exist */
@@ -799,6 +1470,8 @@ static int write_outputs(const char *disk, const char *manifest)
         fprintf(mf, "%s\t%s\n", slash, tracks[i].path);
     }
     if (fclose(mf) || rename(tmp, manifest)) { perror("podium-library: manifest"); return -1; }
+    if (named)
+        write_name_file(disk, vpod_name);
     return 0;
 }
 
@@ -839,7 +1512,8 @@ static void sig_walk(const char *dir, int depth)
 int main(int argc, char **argv)
 {
     int force = 0, i = 1;
-    const char *views = NULL, *drop = NULL, *state = NULL;
+    const char *views = NULL, *drop = NULL, *state = NULL, *name_disk = NULL, *name_set = NULL,
+               *name_guid = NULL, *repair_disk = NULL;
     for (; i < argc && argv[i][0] == '-'; i++) {
         if (!strcmp(argv[i], "--force")) force = 1;
         else if (!strcmp(argv[i], "--views") && i + 1 < argc) views = argv[++i];
@@ -848,12 +1522,50 @@ int main(int argc, char **argv)
          * and the manifest's .sig file is the only state needed. */
         else if (!strcmp(argv[i], "--in-place")) continue;
         else if (!strcmp(argv[i], "--state") && i + 1 < argc) state = argv[++i];
+        else if (!strcmp(argv[i], "--guid") && i + 1 < argc) name_guid = argv[++i];
+        else if (!strcmp(argv[i], "--repair") && i + 1 < argc) repair_disk = argv[++i];
+        else if (!strcmp(argv[i], "--name") && i + 1 < argc) {
+            name_disk = argv[++i];
+            if (i + 1 < argc && argv[i + 1][0] != '-') name_set = argv[++i];
+        }
         else { fprintf(stderr, "podium-library: unknown option %s\n", argv[i]); return 2; }
     }
     (void)state;
+    if (repair_disk) {
+        int r = itunesdb_repair(repair_disk, name_guid);
+        if (r > 0) {
+            fprintf(stderr, "podium-library: no valid iTunesDB backup\n");
+            return 1;
+        }
+        if (r < 0) {
+            fprintf(stderr, "podium-library: cannot repair iTunesDB\n");
+            return 1;
+        }
+        printf("podium-library: iTunesDB ok\n");
+        return 0;
+    }
+    if (name_disk) {
+        if (name_set) {
+            if (itunesdb_set_name(name_disk, name_set, name_guid) < 0) {
+                fprintf(stderr, "podium-library: cannot update iTunesDB\n");
+                return 1;
+            }
+            if (write_name_file(name_disk, name_set) != 0) {
+                fprintf(stderr, "podium-library: cannot write the vPod name\n");
+                return 1;
+            }
+            printf("ok\t%s\n", name_set);
+            return 0;
+        }
+        if (load_vpod_name(name_disk)) {
+            printf("%s\n", vpod_name);
+            return 0;
+        }
+        return 1;
+    }
     if (argc - i < 3) {
         fprintf(stderr, "usage: %s [--force] [--ingest DIR] [--views DIR] "
-                        "[--in-place] [--state FILE] DISK_DIR MANIFEST ROOT...\n", argv[0]);
+                        "[--in-place] [--state FILE] [--guid HEX] [--name DISK [NAME]] DISK_DIR MANIFEST ROOT...\n", argv[0]);
         return 2;
     }
     const char *disk = argv[i], *manifest = argv[i + 1];
@@ -897,7 +1609,7 @@ int main(int argc, char **argv)
         walk(argv[i], media, 0);
     }
     qsort(tracks, (size_t)n_tracks, sizeof(*tracks), by_path);
-    if (write_outputs(disk, manifest)) return 1;
+    if (write_outputs(disk, manifest, name_guid)) return 1;
     if (views) {
         int made = write_views(views);
         if (made < 0) {

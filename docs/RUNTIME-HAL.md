@@ -455,31 +455,95 @@ off) to the runtime, which drives the modelled switch line (port A bit 5, low
 up with the switch in the other position from the one the front end shows. A
 long press never reaches this path: that is the platform's hardware reset.
 
-A press is three cases, chosen so a dark device is never unlocked by accident:
+Power toggles hold and never sends a guest key of its own. Locking leaves the
+panel as it is; a lit screen stays lit, and the guest's own backlight timeout
+decides when it goes dark. Unlocking a dark panel relights it at the guest's
+last brightness so the player is usable again.
 
-| Panel | Switch | A press does |
-|---|---|---|
-| dark | hold on | lights the panel only; stays locked |
-| lit | hold on | unlocks (switch off) |
-| lit | hold off | locks (switch on) |
-
-A locked guest still receives keys only as "the user touched the device": any
-button lights a dark panel for the wake window and nothing else, which is what
-the iPod's hold screen shows, and the wheel's click is silenced while the
-switch is on.
+While no running guest owns the panel (no runner, or a started guest that has
+not presented a visible frame yet, including hidden black frames; the boot,
+restart, stopped and error screens), a Power press that would lock is ignored.
+A press that would unlock still works. This stops a lock pressed during
+startup from changing the guest's boot state or locking the owner out of the
+boot screen. Normal toggling resumes at the guest's first visible frame.
 
 **The light has two owners and they must not fight.** The guest firmware owns
-the backlight (it writes the level, and its own screen timeout turns it off);
-the front end has to light the panel for a press, because the press is the
-switch and no keypress reaches the guest. When a press lit the panel while the
-guest still believed its screen was off, the guest's next backlight message was
-0 and obeying it turned the panel off in the same second - a flash. So a
-request to darken that arrives inside a wake window is remembered and not
-applied; at the window's end the front end applies the guest's wish. If the
-guest asked for 0 the panel goes dark; if the guest is lit, the panel is left
-to the guest and its own timeout takes over. That is the rule the owner asked
-for: a lock or unlock keeps the screen on for the platform's wake period, and
-after that the system decides.
+the backlight (it writes the level, and its own screen timeout turns it off).
+The front end lights the panel only when the guest cannot: a button press on a
+locked, dark screen lights the guest's last frame so the owner can see the
+screensaver, and the press is swallowed (with its repeats and release) so the
+guest does not dismiss it. The wheel never wakes a locked screen. The wake uses
+the guest's last nonzero brightness and the guest's own backlight timeout once
+learned (5 s until then).
+
+On an unlocked guest, any button or wheel input wakes the panel at once and
+also goes to the guest, as on a real iPod. The guest's rising backlight level
+is applied immediately, with no settle delay. A request to darken that arrives
+inside a host wake window is remembered and applied when the window ends; if
+the guest is lit, the panel is left to the guest and its own timeout takes
+over. A guest start replaces the exported guest-power state with `booting`,
+and the runner's screen-off state is a fallback only after the new guest has
+lit the panel and the grace has passed, so a stale state from the previous
+guest cannot darken the boot screen.
+
+While hold is on, the front end drops every other guest key and wheel input,
+lit or dark, and refuses the Quick Menu chord (**Menu + Select**) and the
+upscale chord (**Left + Right + Play/Pause**). Power still toggles hold, and
+the volume screenshot chord still works. There is no host hold-Menu exit:
+outside the chords above, every button press and hold, Menu included, goes to
+the guest so the firmware sees it. The Quick Menu's **Advanced > Shut down
+iPod** row stops the guest and returns to the selector. Menu + Select opens
+the Quick Menu on the boot, restart, stopped and error screens too, so the
+owner can reach that row when no guest owns the panel.
+
+**Real iPod Classic check.** The Classic user guide says "Turn on the
+backlight: Press any button or use the Click Wheel." It also says the Hold
+switch disables the controls. The guest-side rules match that model: with
+hold off, a button or wheel press wakes the backlight and reaches the
+firmware; with hold on, the runner drops guest input and the guest's own
+timeout turns the backlight off. The host adds deliberate divergences. First,
+on a real Classic the transflective LCD stays readable with hold on and the
+backlight off, so a locked press does nothing; on the Y2 the panel needs the
+backlight, so a face-button press on a locked dark screen lights the guest's
+locked frame and is swallowed, while the wheel never wakes it. Second, while
+hold is on the front end drops every other guest key and wheel input, lit or
+dark, so a guest's own policy for locked input is not exercised. Third, the
+Y2 power button acting as the Hold switch is a host mapping, not a Classic
+control.
+
+**Verification.** Host: `sh firmware/poc/tests/test-emulator-hal.sh` compiles
+the real `firmware/poc/podium-emulator.c` with `main` renamed, redirects the
+backlight, guest-power, brightness and click paths to temp files, fakes
+`CLOCK_MONOTONIC`, and drives synthetic evdev events and a fake I2C wheel
+controller through `handle_event()`, `wheel_pad_poll()`, `hal_event()` and
+`hal_poll()`. It passes these checks: Power only toggles hold and never
+changes the panel or sends Menu; a locked dark button wake uses the last
+nonzero brightness and the learned timeout (5 s fallback), applies on the
+first `hal_poll` with no settle delay, swallows press/repeat/release, and
+darkens on the timeout; locked dark wheel input (step keys and pad touch)
+never wakes or reaches the guest; unlocked dark button and wheel input wakes
+immediately and reaches the guest; hold blocks lit input; guest hold changes
+sync; stale guest-power does not darken a just-lit panel; a new guest start
+replaces stale guest-power with `booting` and keeps the boot screen lit;
+Power is ignored during startup, after a hidden black frame, with no running
+guest and on a stopped guest's screen, and resumes at the first visible
+frame; Menu press and hold reaches the guest with no host leave; Menu +
+Select opens the Quick Menu once (a stopped guest's screen included) and
+swallows the later chord-key releases; Left + Right alone opens nothing;
+rising guest backlight levels apply immediately; and a later button press
+views the locked screensaver again. The gesture test
+`sh firmware/poc/tests/test-overlay-gate.sh` checks that Menu + Select opens
+the Quick Menu, Left + Right + Play/Pause toggles upscaling in any key order,
+Left + Right alone stays guest navigation, hold refuses both chords, and a
+chord begun under the lock cannot complete after unlock.
+Device: not verified on this build. The Y2 at 192.168.1.78 did not answer
+ping or SSH on 2026-12-18, so this build was not deployed or tested on the
+player. A host run of the real Classic guest (a host build from the current
+dirty runner tree; the shipped ARM runner is the live-tested `c5ef5a88...`;
+RepriseOS 0.5.5 with lock-screen.rvx) reached its first visible frame with
+hold applied at 0 s, at 5 s and unlocked after 1 s; the guest itself starts
+with hold on, so the fix keeps the front end from trapping the owner. The ARM
+cross-compile and package rebuild are checked in the r7 evidence.
 
 ## 6. Open questions
 

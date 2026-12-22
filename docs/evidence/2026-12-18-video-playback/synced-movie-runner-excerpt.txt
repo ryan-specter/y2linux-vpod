@@ -1,0 +1,30 @@
+2640: media: the guest re-read TV Shows/sync-movie-test.mp4 -> /mnt/ipod/TV Shows/sync-movie-test.mp4
+2654: video: decoding /mnt/ipod/TV Shows/sync-movie-test.mp4 (pid 32167)
+2667: irqs: L8=1827 L16=145 L18=30 L19=10 L21=135 L23=2 L29=41 L35=8 dspjobs=30  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+2669: podium-video: /mnt/ipod/TV Shows/sync-movie-test.mp4: h264 320x240, duration 6000 ms, 30.00 fps, audio 48000 Hz
+2670: audio: output rate 48000 Hz (movie)
+2671: video: frame 1 on the panel (320x240, seq 1)
+2672: audio: guest now playing (first non-silent samples)
+2673: video: frame 15 on the panel (320x240, seq 15)
+2679: video: frame 30 on the panel (320x240, seq 30)
+2680: video: frame 45 on the panel (320x240, seq 45)
+2688: irqs: L8=1824 L16=96 L18=97 L19=10 L21=140 L29=1 dspjobs=127  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+2689: video: frame 60 on the panel (320x240, seq 60)
+2690: video: frame 75 on the panel (320x240, seq 75)
+2696: video: frame 90 on the panel (320x240, seq 90)
+2697: video: frame 105 on the panel (320x240, seq 105)
+2703: video: frame 120 on the panel (320x240, seq 120)
+2706: irqs: L8=1569 L16=93 L18=93 L19=11 L21=40 dspjobs=221  vic0 en 21af010f raw 00040000 vic1 en 0000000a raw 00000000
+2707: video: frame 135 on the panel (320x240, seq 135)
+2714: video: frame 150 on the panel (320x240, seq 150)
+2715: video: frame 165 on the panel (320x240, seq 165)
+2723: irqs: L8=1686 L16=94 L18=62 L19=11 L21=40 dspjobs=282  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+2727: audio: guest playback stopped after silence
+2737: irqs: L8=1833 L16=94 L19=10 L21=10 L23=9 dspjobs=282  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+2751: irqs: L8=1880 L16=94 L19=10 L21=20 L35=1 dspjobs=282  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+2752: audio: output rate 44100 Hz
+
+Emulator audio sink lines:
+4096:audio: sink pid 26509 on default at 44100 Hz
+4161:audio: sink pid 32224 on default at 48000 Hz
+4164:audio: sink pid 32682 on default at 44100 Hz

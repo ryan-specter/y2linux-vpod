@@ -77,6 +77,14 @@ static void feed(uint64_t lba)
     media_disk_read(lba, 1, b);
 }
 
+/* A sink that reports the guest repointed the Classic plane; the service must
+ * stop the decoder instead of writing the frame into the new plane. */
+static int plane_changed_sink(const uint8_t *p, int w, int h)
+{
+    (void)p; (void)w; (void)h;
+    return 2;
+}
+
 /* A stand-in for podium-video: it writes the duration and one 1x1 RGB565
  * frame to the fifo, so the video service's dispatch can be checked without
  * libavcodec. */
@@ -410,6 +418,123 @@ int main(void)
     feed(cluster_lba(mv2));                     /* the guest opens it now */
     assert(media_file(out, sizeof out) == 0);
     assert(strcmp(out, mv2->host) == 0);
+
+    /* ---- Classic plane lifecycle: a menu backdrop plane must not start the
+     * last scanned movie; a fresh movie read starts it; leaving the player
+     * stops it promptly and a later menu plane does not restart it. ---- */
+    {
+        char hold[1200];
+        snprintf(hold, sizeof hold, "%s/hold.sh", base);
+        FILE *hf = fopen(hold, "w");
+        assert(hf != NULL);
+        fputs("#!/bin/sh\n"
+              "printf 'duration_ms=3000\\n' > \"$3\"\n"
+              "exec sleep 30\n", hf);
+        fclose(hf);
+        assert(chmod(hold, 0755) == 0);
+        setenv("PODIUM_VIDEO", hold, 1);
+        media_init();
+        feed(0);
+        feed(PART_LBA);
+        feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors);
+        feed(cluster_lba(ip2));
+        feed(cluster_lba(mu2));
+        feed(fat_lba(mu2->first));
+        feed(cluster_lba(mu2) + 1);
+        feed(cluster_lba(mu2) + 2);
+        feed(cluster_lba(fa2));
+        feed(cluster_lba(ex2));
+        feed(fat_lba(ex2->first));
+        feed(cluster_lba(ex2) + 1);
+        video_stop();
+        g_classic_serial = -1;
+        g_classic_read_at = 0;
+        g_classic_read_serial = 0;
+        g_classic_started_serial = 0;
+        g_plane_lost_at = 0;
+        g_dsp_jobs = 0;
+        g_dsp_job_at = 0;
+
+        /* A library scan read happened while the plane was down. Raising a
+         * menu backdrop plane later must not play that film. */
+        feed(cluster_lba(mv2));
+        video_classic_tick(0, 1, 0);
+        assert(!video_active());
+        g_classic_read_at -= CLASSIC_START_WINDOW_MS + 1000;
+        video_classic_tick(1, 1, 0);
+        assert(!video_active());
+
+        /* The guest opens the movie while its plane is already up. */
+        feed(cluster_lba(mv2));
+        video_classic_tick(1, 1, 0);
+        assert(video_active());
+        assert(strcmp(g_file, mv2->host) == 0);
+        video_stop();
+
+        /* A read just before the plane rises starts within the short window. */
+        feed(cluster_lba(mv2));
+        video_classic_tick(0, 1, 0);
+        assert(!video_active());
+        video_classic_tick(1, 1, 0);
+        assert(video_active());
+
+        /* Leaving drops the plane: stop after the short grace, not a second. */
+        video_classic_tick(0, 1, 0);
+        assert(video_active());
+        g_plane_lost_at -= 1000;
+        video_classic_tick(0, 1, 0);
+        assert(!video_active());
+
+        /* Navigating into a pane backdrop after leaving must not restart the
+         * film from media_current with no fresh read. */
+        video_classic_tick(1, 1, 0);
+        assert(!video_active());
+
+        /* A fresh read of the movie is a new play and starts again. */
+        feed(cluster_lba(mv2));
+        video_classic_tick(1, 1, 0);
+        assert(video_active());
+
+        /* A plane with no host frame (Ken Burns art replacing the movie plane)
+         * while the audio jobs stop means the guest left the player: stop. */
+        video_classic_tick(1, 0, 0);
+        g_started -= 2000;
+        g_dsp_job_at -= 1000;
+        video_classic_tick(1, 0, 0);
+        assert(!video_active());
+
+        /* A valid movie plane with stopped audio jobs is the pause key:
+         * keep the picture paused, not stopped. */
+        feed(cluster_lba(mv2));
+        video_classic_tick(1, 1, 7);
+        assert(video_active() && !video_paused());
+        g_started -= 2000;
+        g_dsp_job_at -= 1000;
+        video_classic_tick(1, 1, 7);
+        assert(video_active() && video_paused());
+        video_stop();
+
+        /* A sink reporting a repointed Classic plane stops the decoder at
+         * once instead of writing a movie frame into the new buffer. */
+        char slow[1200];
+        snprintf(slow, sizeof slow, "%s/slow.sh", base);
+        FILE *sf = fopen(slow, "w");
+        assert(sf != NULL);
+        fputs("#!/bin/sh\n"
+              "sleep 0.05\n"
+              "printf '\\111\\120\\126\\061\\001\\000\\001\\000\\000\\000\\000\\000\\000\\000\\000\\000\\377\\377' > \"$2\"\n",
+              sf);
+        fclose(sf);
+        assert(chmod(slow, 0755) == 0);
+        setenv("PODIUM_VIDEO", slow, 1);
+        video_set_sink(plane_changed_sink);
+        feed(cluster_lba(mv2));
+        video_classic_tick(1, 1, 0);
+        assert(video_active());
+        pump(100);
+        assert(!video_active());
+        video_set_sink(NULL);
+    }
 
     /* A BPB with 4096-byte FAT sectors scales to the 512-byte disk sectors
      * the guest's ATA reads and the media cache use. */

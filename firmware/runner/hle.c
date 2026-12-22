@@ -27,7 +27,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <unistd.h>
 
 #define LDR_PC_NEXT 0xe51ff004u         /* ldr pc, [pc, #-4] */
@@ -155,40 +154,6 @@ static void hle_ata_read(struct arm_cpu *c) {
     c->r[15] = c->r[14];
 }
 
-/* The OS's scroll step: object in r0, wheel delta in r1 (position counts),
- * speed in r2; returns in r0 the number of items to move.
- *
- * Every scrolling screen of the Classic OS reaches this one function through
- * one wrapper (0x081b0e4c, 23 callers: the lists, Cover Flow, the volume and
- * scrub bars), each with an object of its own. The OS's version (0x081b0d4c)
- * multiplies the delta by an acceleration factor [+12], which doubles every
- * [+48] ms while events keep arriving within 400 ms of each other. It then
- * divides by the screen's own counts per item [+24], 2 to 24 depending on the
- * screen. That suits a ring the finger slides over. The Y2's wheel has
- * detents, and the model sends one fixed packet per detent. So the same
- * detent moved one row in a list, two or three covers in Cover Flow and more
- * than one volume step, and a quick turn moved several items per detent once
- * the factor had doubled.
- *
- * This keeps the OS's arithmetic and the state it carries: the remainder at
- * +20 and the last delta at +16. It divides by the model's counts per detent,
- * so a slow turn is exactly one item on every screen. A fast turn adds a
- * curve here: the OS's own factor doubled on a fixed 48 ms cadence, which
- * moved one Cover Flow album by two or three on a quick detent and made the
- * volume jump in large steps. The interval between completed detents is the
- * speed, measured on the host clock, so it does not depend on the guest's
- * clock stopping in wfi. Reversal and a pause reset the curve. The two
- * deadlines at +4 and +8 are read only by the OS's version, so they are left
- * as they are. Does not play the click: the callers do that with the count
- * returned here. */
-
-/* Host milliseconds, only for the wheel curve. Monotonic: the guest clock
- * advances in bursts and would make a slow turn look fast. */
-static uint64_t hle_now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
-}
 /* Audio_SetOutputLevel(level, channel): the OSOS mixer's applied output stages.
  * The volume object (SetVolume at 0x08155d00) calls it twice per change:
  * channel 0 with the user level after the volume limit (0..256), then
@@ -239,89 +204,11 @@ static void hle_clicker_route(struct arm_cpu *c) {
     c->r[15] = c->r[14];
 }
 
-static void hle_wheel_detent(struct arm_cpu *c) {
-    static int trace = -1, shown;
-    static uint64_t last_move_ms;
-    static uint32_t last_obj;
-    static int32_t last_sign, streak, pending;
-    uint32_t obj = c->r[0], rem = 0, step = 0;
-    int32_t delta = (int32_t)c->r[1];
-    int32_t per = (int32_t)s5l8702_wheel_detent_counts();
-    if (per <= 0) per = 1;                         /* WHEEL_UNITS=0 must not divide by zero */
-    if (obj != last_obj) {
-        streak = 0;
-        pending = 0;
-        last_sign = 0;
-        last_move_ms = 0;
-        last_obj = obj;
-    }
-    mach_mem_read(obj + 20, 4, &rem);
-    int32_t total = (int32_t)rem + delta;
-    int32_t base = total / per;                    /* truncates toward zero, as the OS's divide does */
-    int32_t sign = delta > 0 ? 1 : delta < 0 ? -1 : 0;
-    int32_t moves = 0;
-    int mult = 1;
-    /* The OS's scroll step takes a positive move count as a downward move.
-     * The raw ring position rises on a clockwise turn. The sign that reaches
-     * this hook is the converted delta; returning sign made a clockwise turn
-     * move the selection down on the player (runner 8b46), while -sign moved
-     * it up. This is separate from the pad's absolute orientation: the pad map
-     * is already clockwise, and a game reads its touch position unchanged. */
-
-    if (sign && last_sign && sign != last_sign) {
-        pending = 0;                               /* a reversal drops the tail */
-        streak = 0;
-    }
-    if (base) {
-        uint64_t now = hle_now_ms();
-        uint64_t gap = last_move_ms && now >= last_move_ms ? now - last_move_ms : 1000u;
-        /* 150 ms between detents is a slow turn: one item. Under 80 ms the
-         * turn is a spin. The first two detents of a spin still move one
-         * item each, so a quick two-notch flick is exactly two covers; then
-         * the rate rises 2, 3, 4 and stays at four. This is the useful part
-         * of the OS's acceleration without its unbounded doubling. */
-        if (gap >= 150u) {
-            streak = 0;
-            pending = 0;                           /* a pause drops the tail */
-        } else if (gap < 80u && streak < 8) {
-            streak++;
-        } else if (gap >= 80u) {
-            streak = 0;
-        }
-        if (streak > 2)
-            mult = streak - 1 > 4 ? 4 : streak - 1;
-        if (sign) last_sign = sign;
-        last_move_ms = now;
-        /* The screen consumes at most one item per call: a 16-count delta
-         * returned as 2 moved nothing in Cover Flow and the menu (measured).
-         * Give it one, and keep the rest as pending items for the delta-0
-         * calls each packet already makes, so no detent is lost and a spin
-         * still drains at the accelerated rate. */
-        int32_t want = base * mult;
-        moves = sign;                              /* clockwise turns move down */
-        pending += want - sign;                    /* the tail stays in input counts */
-        if (pending > 6) pending = 6;
-        if (pending < -6) pending = -6;
-    } else if (!delta && pending) {
-        moves = pending > 0 ? 1 : -1;              /* drain one per guest call */
-        pending -= pending > 0 ? 1 : -1;
-    }
-    mach_mem_write(obj + 12, 4, 1);                /* factor 1: this hook did the curve */
-    mach_mem_write(obj + 16, 4, (uint32_t)delta);  /* last delta: the OS's reversal test */
-    mach_mem_write(obj + 20, 4, (uint32_t)(total - base * per));
-    if (trace < 0)
-        trace = getenv("WHEEL_TRACE") != NULL ||
-                access("/run/podium/wheel-trace", F_OK) == 0;
-    if (trace && shown < 200) {
-        shown++;
-        mach_mem_read(obj + 24, 4, &step);
-        fprintf(stderr, "hooks: wheel-detent obj %08x delta %d (screen step %u, per detent %d) -> %d pending %d x%d\n",
-                obj, delta, step, per, moves, pending, mult);
-    }
-    g_calls++;
-    c->r[0] = (uint32_t)moves;
-    c->r[15] = c->r[14];
-}
+/* The OS's wheel scroll step (0x081b0d4c) is left to the stock guest code.
+ * Native WheelAccumulator_AccumulateMotion already accelerates on its 350 ms
+ * interval up to the screen's max multiplier and returns the move count that
+ * QuickScroll's gate (0x0827d958) needs (abs(moves) >= 16 and IsFastTurn).
+ * An HLE override blocked that acceleration and could not arm QuickScroll. */
 
 static const struct hook HOOKS[] = {
     /* memcpy: cmp r2, #3 / bls <byte tail> / ands ip, r0, #3 — the forward
@@ -338,12 +225,6 @@ static const struct hook HOOKS[] = {
      * a run that does not name them is byte-for-byte the old behaviour. */
     { "ata-write", 0x0c4d0cu, { 0xe59f3014u, 0xe5932078u, 0xe3120002u }, hle_ata_write, 0, 0 },
     { "ata-read", 0x0c4cd4u, { 0xe59f302cu, 0xe5932078u, 0xe3120002u }, hle_ata_read, 0, 0 },
-    /* The Classic OS's scroll step (hle_wheel_detent): file offset 0x1bbce4,
-     * which executes at 0x081b0d4c once the image has moved down by 0xaf98.
-     * It sits at the same offset in the retail 2.0.5 OS and in RepriseOS.
-     * On the Classic it is on by default: the OS's fixed cadence does not fit
-     * the Y2's discrete detents. HLE=none turns it off. */
-    { "wheel-detent", 0x1bbce4u, { 0xe92d41f0u, 0xe1a06002u, 0xe1a05001u }, hle_wheel_detent, 0, 0 },
     /* Audio_SetOutputLevel: mov r5,r0; mov r4,r1; bl ... at 0x081A66C4. */
     { "classic-output", 0x1b165cu, { 0xe1a05000u, 0xe1a04001u, 0xebfa1aadu },
       hle_classic_output, 1, 0x81a66ccu },
@@ -369,8 +250,7 @@ int hle_patch(uint32_t *image, size_t words) {
         size_t w = h->addr / 4;
         int wanted = strstr(e, h->name) != NULL ||
                      (classic && (!strncmp(h->name, "classic-", 8) ||
-                                  !strncmp(h->name, "clicker-", 8) ||
-                                  !strcmp(h->name, "wheel-detent")));
+                                  !strncmp(h->name, "clicker-", 8)));
         if (!wanted) continue;
         if (w + 3 > words) continue;
         if (memcmp(&image[w], h->prologue, sizeof h->prologue)) {

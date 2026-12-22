@@ -12,6 +12,32 @@ interface feel like an iPod Classic (or better), and add modern capabilities
 through Iridium and guest extensions without sacrificing realtime behaviour on
 a small battery-powered device.
 
+## 2026-12-21 update
+
+Read `17-progress-review-2026-12-21.md` for the full evidence table and ranked
+owners. The state of the 12-16 missions on 2026-12-21:
+
+| ID | Mission | State on 2026-12-21 |
+|---|---|---|
+| **M1** | Upscaling toggle | Implemented in repo; toggle/chord tests pass. Not deployed or tested on Y2 in this pass. The 12-21 addendum requires every Iridium 240p screen to use the same presenter/scaler path, so M1 and M6 now share one gate. |
+| **M2** | Sharp 240p look and A/B performance | Open. CPU/NEON Catmull scaler live 02:08Z measured 14.5 ms latency / 12.2 ms CPU over 360 frames; Y2 A/B upscaling on/off (contrast/sharpness, temperature) still unmeasured. |
+| **M3** | Dev/Debug and default-off debug profile | Partial. upscale toggle and Dev/Debug tab in repo; SSH login page `90db9df`; fresh-image SSH still needs rebuild/verification; Y2 SSH currently off (port 22 refused). |
+| **M4** | Realtime guest/runner and power | Open. Idle burn/heat and scheduler proof still missing. |
+| **M5** | Larger guest memory pool | Open investigation; target 1M tracks unchanged. |
+| **M6** | Iridium GUI craft pass | In progress: `963e888` adds 240p OSOS boot screen, widgets, YouTube/radio/conduit pieces; most conduit menus are still 480x360. Task 4 unifies all screens into a 320x240 buffer through the guest presenter, including the upscale toggle, and needs Y2 frame-time measurement. YouTube Music sign-in crash placement still open. |
+| **M7** | Guest extensions and maintainer docs | Open. USB Debug extension menu still missing on Y2; radio-control and YTM ingest need on-device proof. |
+| **M8** | Rockbox parity matrix | Open. `ba8a8f3` rockbox-view fixes the 4 KiB MBR unit mismatch on the rig; front-end boot on that view and the post-replug `USBCMD.RUN` fault remain; player untested. |
+| **M9** | Self-direction and chronology protocol | Active. This dated update comes from the 12-21 review of Claude, Freebuff, Antigravity and Grok histories. |
+
+New missions from the 12-20/21 owner briefs:
+
+| ID | Mission | Gate |
+|---|---|---|
+| **M10** | One first-install package per firmware, Classic-only Iridium full build, no desktop/Firefox options in per-firmware spins, RepriseOS 0.5.5 tracked body/extensions, SSH username/password auth shown in Iridium menus. | Four CI-rehearsed zips from committed HEAD with SHA-256s; fresh-image SSH and spin-menu check; `tools/classic-inputs` ok. |
+| **M11** | Novice on-device reset and onboarding at any time, with and without microSD, never losing live runner/podium-usbd builds or breaking Iridium. | Owner-reset readback diagnosis; reset/onboard on camera; current runner `6986dd36`/usbd `9cd91f48` preserved or re-seeded. |
+| **M12** | USB Debug extension disk-use control for testing and guest-exclusive USB while running (except charge-only). | Menu visible in RepriseOS guest; disk-use switch verified; passthrough/eject/replug on Mac host. |
+| **M13** | Working dogfood loop from the device: arm32 VM, SSH, USB Debug, camera/mic verification, no regressions to live syncing or wheel. | Morning gap list from 12-21 rerun after deploy; camera/mic recordings; fresh handoff evidence. |
+
 ## Chronology sanity check
 
 - Proven on the player (from the truth snapshot): Retail/Reprise Classic boots
@@ -84,7 +110,7 @@ Reference projects may be named here only (Rule 1). Cloned trees are in
 
 | ID | Mission | State after this pass | Gate / evidence |
 |---|---|---|---|
-| **M1** | **Upscaling toggle.** Prev + Next + Play/Pause toggles live between upscaled 480x360 and native 320x240 (centred 1:1 with black borders); setting persists in `/data/iridium/upscale`; CPU and GPU presenters both honour it; Quick Menu chord still opens on Left+Right. | Implemented in the working tree. Host chord test passes; Control Center Dev/Debug tab renders headlessly. Not deployed, not tested on the player. | On-player test with the chord, camera frame of both modes, `/run/podium/panel-state` shows `upscale=0/1`, paired real-Classic frame. |
+| **M1** | **Upscaling toggle.** Prev + Next + Play/Pause toggles live between upscaled 480x360 and native 320x240 (centred 1:1 with black borders); setting persists in `/data/iridium/upscale`; CPU and GPU presenters both honour it; Quick Menu opens on Menu+Select. | Implemented in the working tree. Host chord test passes; Control Center Dev/Debug tab renders headlessly. Not deployed, not tested on the player. | On-player test with the chord, camera frame of both modes, `/run/podium/panel-state` shows `upscale=0/1`, paired real-Classic frame. |
 | **M2** | **Sharp 240p look and A/B performance.** Replace or complement bilinear smoothing with a presentation that resembles the Classic's sharp, non-antialiased 240p dot grid on the 360p panel (nearest/integer-style scaling or dot-grid shader); measure CPU, latency, present rate and temperature with upscaling on and off on the Y2. | Open. Current upscaled default is bilinear 1.5x; off mode is native 1:1. | Paired panel+camera captures at both settings, `present: avg_latency_us/avg_cpu_us` and temperature samples, Classic comparison. |
 | **M3** | **Advanced Settings > Dev/Debug and default-off debug profile.** Dev/Debug tab exposes performance enhancements (starting with upscaling) live via `iridium-ctld`; add SSH/debug-access and other verified switches; confirm a fresh flash has SSH/debug off until enabled. | Dev/Debug tab and `upscale on|off` verb implemented in repo. SSH toggle not yet added; `ssh_no` default already exists in the flash package. | Headless render, on-device click-through, fresh-image `podium-flags status` shows `ssh_no`, camera proof. |
 | **M4** | **Realtime guest/runner and power.** Treat the guest/runner as an RTOS-like realtime workload: verify scheduling priority and affinity, cut idle burn (~one core, warm player), remove avoidable timers/wakeups, and make debug tools opt-in. | Open. | `ps`/`chrt`/scheduler trace, idle CPU and temperature before/after, no audio underruns, regression rows. |
@@ -97,7 +123,7 @@ Reference projects may be named here only (Rule 1). Cloned trees are in
 ## Order of attack
 
 1. Verify M1 on the player with the chord and camera/panel evidence; fix any
-   interaction between the new 220 ms Left+Right hold and existing input.
+   interaction between the chords and existing input.
 2. Start M2 measurement on the same run (upscaling on vs off) so M1 doubles as
    the performance A/B baseline.
 3. Land M3's remaining toggles and audit the default profile/M4 realtime

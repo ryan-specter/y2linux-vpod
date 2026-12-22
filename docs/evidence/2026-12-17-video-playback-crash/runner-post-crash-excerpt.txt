@@ -1,0 +1,37 @@
+# Source: /data/podium/run/runner.log (guest pid 20030, post-crash boot)
+# Snapshot taken 2026-12-17T14:38:21Z: 5,476 lines, 611,380 B, SHA-256 cc85ea3c5059e624497aaafa7bf27b226de2af7d176f08837b5e08bdcd95a433
+# Lines 1-28: boot header. Lines 5474-5476: last stat block.
+# grep -n -iE 'fault|unmapped|crash|reset requested' on the full snapshot: no matches.
+--- lines 1-28 ---
+guest: RepriseOS (Classic S5L8702 machine) image /data/podium/guest/classic/reprise.bin
+runner: core 1
+runner: nice -10
+disk extent: sectors 0..7 from /data/podium/classic-view/real/classic-view.img+0 (read-write, in RAM)
+disk extent: sectors 8..186991 from /data/podium/fw-38.9.0.5+0 (read-write, in RAM)
+disk extent: sectors 186992..202486383 from /dev/mmcblk1p2+32768 (read-write)
+s5l8702: page 0 not mappable (Invalid argument); page 0 runs interpreted (64 MB DRAM)
+pmu edge in: 4b=03 12=e5 03=00
+s5l8702: pmu trace off (PMU_TRACE) build unknown
+pmu reset: 4b=03 12=e5 03=10
+s5l8702: identity MB565 serial=8M8371TA2C7 guid=000A2700137F2820 HwVr=0x00130300 (SCfg 0x00130100)
+patches: 5 applied from /data/podium/guest/classic/image-patches/read10-direct-055.patch
+s5l8702: placed 99064 CFW payload bytes at 0x08b3c000
+s5l8702: 8 interrupt mask functions paravirtual
+hooks: wheel-detent at 001bbce4 runs natively
+hooks: classic-output at 001b165c reports the guest volume
+hooks: clicker-route at 00051594 runs natively
+s5l8702: hooks installed
+s5l8702: loaded flat S5L8702 body (10632448 B main, 99064 B cfw, 228 trap words)
+runner: S5L8702 cold boot at 08000000 (sp 00000000)
+cpu: COP off
+cpu: JIT on
+cpu: one trap costs 5051 ns
+cpu: enter guest pc=08000000 cpsr=000000d3 sp=00000000
+usb bridge: the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver
+power: host battery 13 %, charging
+st pc=22000198 cpsr=200000d3 traps=0 guest=0 interp=0 jit=0 blocks=0/0/1/0/0 p0=0 thumb=0 exec=0 stop=0 irq=0 sleep=0 gt=1ms pcwatch=0 | s5l8702 vic0=00800000/00000000 vic1=00000000 bl=0 hold=0 wfi=0 sctlr=0000 ttb=00000000 dctl=00000000 l0=00000000 frgo=0 ata=0/0 blr=20/01 usb=0/0 audio 0 KB (0 KB lost, gap 0 ms)
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 stepcls 0/0/0/0 cop 0 at 00000000 (asleep) native 0 presents 0
+--- lines 5474-5476 ---
+st pc=22002718 cpsr=40000193 traps=6820130 guest=1534187502 interp=1396 jit=1534186106 blocks=30782417/228271/288/0/56 p0=0 thumb=0 exec=1690 stop=0 irq=1170410 sleep=717780 gt=1017437ms pcwatch=0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118161 l0=09fe8098 frgo=1 ata=7068/32 blr=06/01 usb=200240/103900 audio 156668 KB (0 KB lost, gap 28 ms)
+time: handlers 15505 (1229 ms, of it asleep 175 ms, COP 0 ms, caught up 486 ms) jit: step 1396 read 18234564 write 4486443 link 186066 validate 0 priv 12115750 stepcls 1046/0/10/340 cop 0 at 00000000 (asleep) native 0 presents 4951
+irqs: L8=1996 L16=86 L18=86 L21=358 L23=250  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000

@@ -19,7 +19,9 @@
  * charge and this one stays silent; otherwise this one answers.
  */
 #include "dock.h"
+#include "cable.h"
 #include "usb_bridge.h"
+#include "usb_role.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -32,6 +34,10 @@
 
 #define DOCK_DIR_DEFAULT "/data/podium/accessory"
 #define DOCK_POLL_MS 250u           /* the state files are re-read, at most */
+/* The role poll reads the jack switch and the USB supplies from sysfs. At
+ * 10 ms housekeeping it cost ~420 us per call (~8% of a core) while nothing
+ * was attached; 20 Hz is still 12x faster than the 250 ms state refresh. */
+#define DOCK_ROLE_POLL_MS 50u
 #define DOCK_STEP_MS 350u            /* between two identification steps */
 #define DOCK_JACK_SWITCH "/sys/class/switch/h2w/state"
 #define DOCK_HEADSET_BIT 0x02u      /* the standard h2w headphone bit */
@@ -360,15 +366,65 @@ int dock_presented(void) {
     unsigned khz;
 
     if (dock_link_published()) return 0;    /* an external accessory owns the port */
-    /* A host on the USB port means no simulated accessory at all. This is the
-     * answer the connector's detect contact is built from, so it has to say
-     * "gone" and not merely stop answering commands: a firmware that keeps a
-     * remote's contact closed will keep offering its remote screens and never
-     * reach its USB one. Stated here rather than only in dock_poll() because
-     * every caller (the detect contact, the status line, the presentation
-     * poll) must get the same answer. */
-    if (usb_bridge_vbus()) return 0;
+    /* A data host on the USB port means no simulated accessory at all. This
+     * is the answer the connector's detect contact is built from, so it has
+     * to say "gone" and not merely stop answering commands: a firmware that
+     * keeps a remote's contact closed will keep offering its remote screens
+     * and never reach its USB one. usb_bridge_vbus() keeps this true while
+     * an already-open bridge session is still stopping after the source
+     * changed to charge-only. Charge-only DCP/APPLE_BRICK_ID is not a data
+     * host, so the remote stays presented and the body can show charging and
+     * Radio together. */
+    if (usb_bridge_host_attached() || usb_bridge_vbus()) return 0;
     return dock_read_fm(&power, &khz) || dock_jack();
+}
+
+/* Drop the accessory's link state completely: no half-assembled guest frame,
+ * no queued answer, and the tuner powered down.  A later attach starts a
+ * fresh identification, so no byte from the old session can be mistaken for
+ * part of the new one. */
+static void dock_clear_link(void) {
+    dock.presented = 0;
+    dock.phase = 0;
+    pkt_n = 0;
+    pkt_len = 0;
+    dock.tx_n = 0;
+    dock.tx_next = 0;
+    dock.power = 0;
+    dock.status = 0;
+    dock.rds_pending = 0;
+    dock.mask_status = 0;
+    dock.mask_rds = 0;
+    dock_hw_fm();
+}
+
+static void dock_withdraw(int host_owned) {
+    int was = dock.presented || dock.phase || dock.tx_n || pkt_n;
+
+    if (!was) return;
+    dock_clear_link();
+    if (dock_link_published()) {
+        /* An external accessory owns the UART; stay silent. */
+    } else if (host_owned) {
+        fprintf(stderr, "dock: a host is on the USB port; the FM remote is withdrawn\n");
+    } else {
+        fprintf(stderr, "dock: the FM remote was detached\n");
+    }
+}
+
+/* Drive the shared 30-pin role machine every poll, even between the 250 ms
+ * state-file reads.  The host input includes an open bridge session so the
+ * accessory stays away until the bridge has actually stopped, and the role
+ * machine lets the USB bridge start only after the accessory has withdrawn
+ * and its link has been quiet for two polls. */
+static void dock_role_poll(void) {
+    int wanted = (dock.fm_power || dock_jack()) && !dock_link_published();
+    int powered = usb_bridge_cable();
+    int host = usb_bridge_host_attached() || usb_bridge_vbus();
+
+    cable_inputs(wanted, powered, host);
+    cable_link_idle(dock.tx_n == 0 && pkt_n == 0);
+    cable_poll();
 }
 
 /* ---------- the platform's RDS file ---------- */
@@ -470,11 +526,19 @@ static void dock_car_queries(void);
  * drops a corrupted command; the search for the next sync pair starts at
  * the byte after the bad sync, so a stray 0xFF cannot swallow a frame. */
 void dock_guest_byte(uint8_t c) {
+    if (dock_link_published() || usb_bridge_host_attached() || usb_bridge_vbus()) {
+        dock_withdraw(usb_bridge_host_attached() || usb_bridge_vbus());
+        return;                             /* a data host owns the port */
+    }
     /* If the jack or FM state became presented between 250 ms poll intervals,
      * sync immediately so the guest's first iAP byte is never dropped. */
     if (!dock.presented && dock_presented()) {
         dock.read_once = 0;
         dock_poll();
+        if (!dock.presented && dock_presented()) {
+            dock_role_poll();
+            dock_poll();
+        }
     }
     if (!dock.presented) return;             /* a detached accessory is not listening */
     if (pkt_n == 0) {
@@ -1029,6 +1093,7 @@ static void dock_dispatch(uint8_t lingo, uint8_t cmd, const uint8_t *d, unsigned
 /* ---------- the guest's side ---------- */
 
 int dock_guest_read(uint8_t *c) {
+    if (!dock.presented || dock_link_published()) return 0;
     if (!dock.tx_n) return 0;
     *c = dock.tx[dock.tx_next++];
     if (dock.tx_next == dock.tx_n) {
@@ -1039,7 +1104,7 @@ int dock_guest_read(uint8_t *c) {
 }
 
 int dock_guest_available(void) {
-    return dock.tx_n > 0;
+    return dock.presented && !dock_link_published() && dock.tx_n > 0;
 }
 
 void dock_guest_configured(void) {
@@ -1091,70 +1156,50 @@ static void dock_notify(void) {
     if (status) dock_send(LINGO_RF_TUNER, RC_STATUS_CHANGE_NOTIFY, &status, 1);
 }
 
+/* Apply the role machine's decision to the guest-visible accessory.  The
+ * role machine owns the ordering; this function starts a fresh identification
+ * on attach and drops the whole link on withdraw. */
+static void dock_sync_role(unsigned khz, int host_owned, int fresh_read) {
+    int attached = cable_accessory_present();
+
+    if (attached == dock.presented) return;
+    if (attached) {
+        dock.presented = 1;
+        dock.phase = 0;
+        pkt_n = 0;
+        pkt_len = 0;
+        dock.tx_n = 0;
+        dock.tx_next = 0;
+        /* The tuner starts where the menu put it, not at 0 kHz. */
+        if (fresh_read && khz) dock.khz = khz;
+        dock_identify();
+    } else {
+        dock_withdraw(host_owned);
+    }
+}
+
 void dock_poll(void) {
+    static unsigned long long role_ms;
     unsigned long long now = dock_ms();
-    int power, presented;
+    int power, host_owned;
     unsigned khz;
 
+    host_owned = usb_bridge_host_attached() || usb_bridge_vbus();
     if (dock.read_once && now - dock.read_ms < DOCK_POLL_MS) {
+        if (now - role_ms >= DOCK_ROLE_POLL_MS) {
+            role_ms = now;
+            dock_role_poll();
+            dock_sync_role(0, host_owned, 0);
+        }
         dock_idps_steps(now);
         return;
     }
+    role_ms = now;
     dock.read_ms = now;
     dock.read_once = 1;
-    if (dock_link_published()) {
-        /* The external accessory on the link answers the guest; this one
-         * withdraws without a word. */
-        dock.presented = 0;
-        dock.phase = 0;
-        pkt_n = 0;                /* abandon any half-assembled guest packet */
-        dock.tx_n = 0;
-        dock.tx_next = 0;
-        return;
-    }
-    if (usb_bridge_vbus()) {
-        /* A host is on the USB port, so this runtime must not also offer an
-         * accessory on the 30-pin link. The FM remote is ours, not the
-         * owner's hardware: leaving it attached gives the firmware a dock to
-         * identify and talk to at boot, and a firmware that spends its dock
-         * path there never reaches its USB screen (the frozen loading
-         * spinner a plugged-in player showed). Withdrawing it also opens the
-         * connector's detect contact (acc_detect_counts), so the firmware
-         * sees the accessory leave rather than being told about a device it
-         * can no longer reach.
-         *
-         * A charger does not raise the guest's USB session, so the remote
-         * still works while charging; it comes back by itself when the host
-         * goes away, because the presentation is recomputed below. */
-        if (dock.presented || dock.phase) {
-            dock.presented = 0;
-            dock.phase = 0;
-            pkt_n = 0;
-            dock.tx_n = 0;
-            dock.tx_next = 0;
-            dock.power = 0;
-            dock_hw_fm();
-            fprintf(stderr, "dock: a host is on the USB port; the FM remote is withdrawn\n");
-        }
-        return;
-    }
     dock.fm_power = dock_read_fm(&power, &khz);
-    presented = dock.fm_power || dock_jack();
-    if (presented != dock.presented) {
-        dock.presented = presented;
-        dock.phase = 0;
-        dock.tx_n = 0;
-        dock.tx_next = 0;
-        if (presented) {
-            /* The tuner starts where the menu put it, not at 0 kHz. */
-            if (khz) dock.khz = khz;
-            dock_identify();
-        } else {
-            dock.power = 0;
-            dock_hw_fm();
-            fprintf(stderr, "dock: the FM remote was detached\n");
-        }
-    }
+    dock_role_poll();
+    dock_sync_role(khz, host_owned, 1);
     if (dock.presented && dock.phase == 0) dock_identify();
     dock_idps_steps(now);
     dock_read_rds();
@@ -1169,6 +1214,7 @@ void dock_reset(void) {
     dock.band = BAND_FM_EU_US;
     dock.seek_rssi = SEEK_RSSI_DEFAULT;
     dock.mode = MODE_RES_100K;
+    cable_reset();
 }
 
 static int dock_snap(FILE *f, void *p, size_t n, int save) {

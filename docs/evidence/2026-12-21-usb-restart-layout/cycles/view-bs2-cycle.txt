@@ -1,0 +1,39 @@
+attach1: dev=sda after 19s
+lsblk1: NAME    SIZE TYPE
+lsblk1: sda     256M disk
+lsblk1: └─sda1  256M part
+fdisk1: Device     Boot Start   End Sectors  Size Id Type
+fdisk1: /dev/sda1           1 65536   65536  256M  b W95 FAT32
+part1: /dev/sda1
+mount1: ok
+Calendars
+Contacts
+Notes
+Recordings
+Reprise
+iPod_Control
+rig-write-test.txt
+write1: ok
+umount1: ok
+lba01: partition boot sector rewritten unchanged
+eject1: sent
+cable: out
+cable: in (bridge offered again, as podium-usbd does)
+attach2: dev=sda after 4s
+lsblk2: NAME    SIZE TYPE
+lsblk2: sda     256M disk
+lsblk2: └─sda1  256M part
+fdisk2: Device     Boot Start   End Sectors  Size Id Type
+fdisk2: /dev/sda1           1 65536   65536  256M  b W95 FAT32
+part2: /dev/sda1
+mount2: ok
+Calendars
+Contacts
+Notes
+Recordings
+Reprise
+iPod_Control
+rig-write-test.txt
+readback2: Mon Dec 21 21:23:08 GMT 2026
+umount2: ok
+eject2: sent

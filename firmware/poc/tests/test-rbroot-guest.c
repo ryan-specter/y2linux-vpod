@@ -66,10 +66,13 @@ static int make_disk(const char *disk, const char *fs) {
     out = open(disk, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (out < 0) { perror(disk); close(in); return 1; }
     while ((n = pread(in, s, SECTOR, (off_t)total * SECTOR)) > 0) total++;
+    /* MBR_4K=1: the table counts 4 KiB blocks, as a real Classic's does and
+     * as the view a computer is shown does; the bytes stay where they are. */
+    uint32_t unit = getenv("MBR_4K") ? 8u : 1u;
     memset(mbr, 0, sizeof mbr);
     mbr[0x1ce + 4] = 0x0b;                      /* partition 2: FAT32, LBA */
-    put32(mbr + 0x1ce + 8, PART_LBA);           /* first sector */
-    put32(mbr + 0x1ce + 12, (uint32_t)total);   /* sector count */
+    put32(mbr + 0x1ce + 8, PART_LBA / unit);    /* first sector or block */
+    put32(mbr + 0x1ce + 12, (uint32_t)(total / unit)); /* count in the same unit */
     mbr[510] = 0x55; mbr[511] = 0xaa;
     if (pwrite(out, mbr, sizeof mbr, 0) != (ssize_t)sizeof mbr) { perror("mbr"); goto fail; }
     for (uint64_t i = 0; i < total; i++) {
@@ -96,9 +99,14 @@ static int volume(struct volume *v) {
     p = s + 446 + 16;
     if (p[4] != 0x0b && p[4] != 0x0c) return -1;
     uint64_t base = le16(p + 8) | (uint64_t)(le16(p + 10) << 16);
-    if (mach_disk_read_raw(base, 1, s)) return -1;
-    uint32_t bps = le16(s + 11);
-    if (bps != 512 && bps != 4096) return -1;
+    uint32_t bps = 0;
+    for (unsigned unit = 1; unit <= 8 && !bps; unit *= 8) {
+        if (mach_disk_read_raw(base * unit, 1, s)) return -1;
+        bps = le16(s + 11);
+        if (bps == 512 || bps == 4096) base *= unit;
+        else bps = 0;
+    }
+    if (!bps) return -1;
     uint32_t unit = bps / SECTOR;
     v->spc = (uint32_t)s[13] * unit;
     v->fat = base + (uint64_t)le16(s + 14) * unit;

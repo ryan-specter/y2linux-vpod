@@ -28,7 +28,7 @@ adapter and no cable.
 
 ## Connect FM in the Quick Menu
 
-The Quick Menu (hold Left and Right in either system) has one top-level row
+The Quick Menu (press Menu and Select together in either system) has one top-level row
 for this whole layer: **Connect FM** when the remote is not attached,
 **Disconnect FM** when it is. The row calls `podium-radio-ctl acc-fm on|off`,
 which writes the same state file the Wireless menu writes, so the two
@@ -38,12 +38,14 @@ The row is deliberately more than an audio source. Turning it on attaches the
 virtual accessory below, and that attachment is what makes the retail
 firmware add its own **Radio** item to its main menu. The panel confirms it
 with "The radio remote is connected. Open Radio in the iPod menus." The USB
-connection page has the same FM row, with the frequency beside it.
+connection page has an FM radio accessory row that only attaches or withdraws
+the virtual remote; it never tunes or shows a station frequency.
 
-`podium-radio-ctl acc-state` is what the rows read: `mic`, `fm`, `freq` and
-`fm_available`, one per line. The frequency row retunes with
-`acc-fm on KHZ`; a value outside 87,500-108,000 kHz is refused, and switching
-the row off keeps the last station so switching it on again returns to it.
+`podium-radio-ctl acc-state` reports `mic`, `fm`, `freq` and `fm_available`,
+but the menus use only `fm` and `fm_available`. Station selection belongs to
+the guest's own Radio screen, which sends tuner commands over the iAP link;
+switching the accessory off leaves the tuner state alone so the guest controls
+the whole radio experience.
 
 ## When the guest sees it
 
