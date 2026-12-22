@@ -276,3 +276,12 @@ reference; output in `r024-qadd-runner.txt`.
 RepriseOS boot frames: last frame md5 `84885d04` on both runners. This is
 the same result as the last good run on `runner-host.audiofix`. Terminal
 only: rig, Y2 offline.
+
+## 07:31Z: unit test for the saturating forms
+
+`firmware/poc/tests/test-interp-dsp.sh` runs QADD, QSUB, QDADD and QDSUB
+through `interp_run()` with ten cases, covering the sums, saturation at both
+ends, doubling saturation and the sticky Q flag. Run in the Linux VM: PASS on
+this tree, and FAIL on the interpreter from before 13c95bc (`rc 1`, the
+instruction stopped the run). `test-s5l8702.sh` also passes in the VM on this
+tree. Both need Linux, so on this Mac they run through `colima ssh`.
