@@ -260,3 +260,19 @@ In the game's menus one wheel detent moved one row. Log: 0 lines matching
 Terminal only: rig, Y2 offline. No camera, no paired Classic, and no audio
 check (the rig writes audio to a file). The Y2 runner executes this code
 natively, so this run proves the interpreter path, not the player.
+
+## 07:01Z: R0.24 on the QADD runner (cross-firmware rule, AGENTS 2a)
+
+`rig/qadd-r024.sh` is the R0.24 rig cycle with `runner-host.qadd` as the
+runner under test and `runner-host.audiofix` (the last good) as the
+reference; output in `r024-qadd-runner.txt`.
+
+| firmware | attach, mount, write, eject | replug, mount, read back | faults | HID taps |
+| --- | --- | --- | --- | --- |
+| RepriseOS 0.5.5 | ok (41 s first attach) | ok | 0 | n/a |
+| Rockbox 6G stock (`edb9f2bf`) | ok | ok | 0 | 02 cd/b5/b6/b7 |
+| RockPod (`44459f50`) | ok | ok | 0 | 02 cd/b5/b6/b7 |
+
+RepriseOS boot frames: last frame md5 `84885d04` on both runners. This is
+the same result as the last good run on `runner-host.audiofix`. Terminal
+only: rig, Y2 offline.
