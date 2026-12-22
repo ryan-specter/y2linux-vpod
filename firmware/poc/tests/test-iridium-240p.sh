@@ -2,8 +2,9 @@
 # test-iridium-240p: every Iridium screen is drawn at 320x240 and presented
 # through the shared guest scaler (upscale, sharpen, contrast). Headless:
 # renders the selector, Settings, drive page, onboarding, progress, boot
-# splash, Quick Menu, Wi-Fi, Bluetooth, YouTube Music and its character row.
-# Set RENDER_OUT=DIR to keep the 480x360 PPM frames.
+# splash, Quick Menu, Wi-Fi, Bluetooth, YouTube Music and its character row,
+# and the Remote VNC control screen in Light and Dark.
+# Set RENDER_OUT=DIR to keep the PPM frames.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 poc=$(cd "$here/.." && pwd)
@@ -176,6 +177,71 @@ cc -std=gnu99 -O2 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -I"$poc" -I"$poc/../runne
 mkdir -p "$tmp/conduit"
 IRIDIUM_STATE_DIR="$tmp/state" IRIDIUM_THEME=light "$tmp/render" "$tmp/conduit"
 
+# --- iridium-panel: Remote VNC control screen (Light and Dark, 320x240 and
+# through the shared scaler at 480x360) ---
+cat > "$tmp/panel.c" <<'EOF'
+#define main iridium_panel_main
+#include "iridium-panel.c"
+#undef main
+#include <sys/stat.h>
+
+static void dump_rgb(const char *dir, const char *name, const uint32_t *px, int w, int h)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s.ppm", dir, name);
+    FILE *f = fopen(path, "wb");
+    if (!f) { perror(path); exit(1); }
+    fprintf(f, "P6 %d %d 255\n", w, h);
+    for (int i = 0; i < w * h; i++) {
+        uint32_t v = px[i];
+        fputc((int)(v >> 16 & 0xff), f);
+        fputc((int)(v >> 8 & 0xff), f);
+        fputc((int)(v & 0xff), f);
+    }
+    fclose(f);
+}
+
+int main(int argc, char **argv)
+{
+    const char *out480 = argv[1], *out320 = argv[2];
+    setenv("IRIDIUM_UPSCALE", "1", 1);
+    setenv("IRIDIUM_ENHANCE", "1", 1);
+    static struct panel p;
+    memset(&p, 0, sizeof p);
+    p.fd = -1;
+    p.w = 480; p.h = 360; p.stride = 480;
+    static uint32_t out[480 * 360];
+    p.px = out;                    /* memory panel: panel_present scales into out */
+    struct vnc_info vi;
+    collect_vnc_info(&vi, 1);      /* sample state: connected, 192.168.1.245 */
+    for (int dark = 0; dark < 2; dark++) {
+        setenv("IRIDIUM_THEME", dark ? "dark" : "light", 1);
+        iridium_theme_invalidate();
+        render_watch_frame(&p, &vi, 0, 68, 2000, 1000);
+        dump_rgb(out320, dark ? "dark" : "light", p.back, IR_UI_W, IR_UI_H);
+        memset(out, 0, sizeof out);
+        panel_present(&p);
+        dump_rgb(out480, dark ? "dark" : "light", out, 480, 360);
+        render_msg_frame(&p, "Switching to local screen");
+        dump_rgb(out320, dark ? "msg-dark" : "msg-light", p.back, IR_UI_W, IR_UI_H);
+    }
+    return 0;
+}
+EOF
+cc -std=gnu99 -O2 -Wall -Wextra -Wno-unused-function -I"$poc" -I"$poc/../runner" \
+    -o "$tmp/panel-render" "$tmp/panel.c" -lm -lpthread || fail "iridium-panel render harness does not build"
+mkdir -p "$tmp/panel" "$tmp/panel-320"
+IRIDIUM_STATE_DIR="$tmp/state" "$tmp/panel-render" "$tmp/panel" "$tmp/panel-320"
+
+# The shipped tool itself builds clean and --preview still emits 480x360 BGRA.
+cc -std=gnu99 -O2 -Wall -Wextra -Werror -I"$poc" -I"$poc/../runner" \
+    -o "$tmp/iridium-panel" "$poc/iridium-panel.c" -lm -lpthread ||
+    fail "iridium-panel does not build on the host"
+IRIDIUM_STATE_DIR="$tmp/state" IRIDIUM_THEME=light \
+    "$tmp/iridium-panel" --preview "$tmp/panel-preview.bin" || fail "iridium-panel --preview failed"
+[ "$(wc -c < "$tmp/panel-preview.bin")" -eq $((480 * 360 * 4)) ] ||
+    fail "iridium-panel --preview is not a 480x360 BGRA frame"
+
 # --- boot splash (Apple logo on grey gradient, 320x240 -> shared scaler) ---
 cat > "$tmp/boot.c" <<'EOF'
 #include "iridium-osos.h"
@@ -267,7 +333,8 @@ IRIDIUM_UPSCALE=1 IRIDIUM_ENHANCE=1 IRIDIUM_THEME=light \
 # --- checks -----------------------------------------------------------------
 frames=0
 for f in "$tmp"/conduit/*.ppm "$tmp"/quick/*.ppm "$tmp"/wifi/*.ppm \
-         "$tmp"/bluetooth/*.ppm "$tmp"/wifi-setup/*.ppm "$tmp"/youtube/*.ppm; do
+         "$tmp"/bluetooth/*.ppm "$tmp"/wifi-setup/*.ppm "$tmp"/youtube/*.ppm \
+         "$tmp"/panel/*.ppm; do
     [ -e "$f" ] || continue
     head -c 15 "$f" | grep -q 'P6 480 360 255' || fail "$f is not 480x360 PPM"
     python3 - "$f" <<'PY' || exit 1
@@ -280,6 +347,11 @@ PY
 done
 [ -s "$tmp/conduit/boot.ppm" ] || fail "no boot splash frame"
 [ -s "$tmp/conduit/conduit-home.ppm" ] || fail "no selector frame"
+[ -s "$tmp/panel/light.ppm" ] || fail "no iridium-panel Light 480 frame"
+[ -s "$tmp/panel/dark.ppm" ] || fail "no iridium-panel Dark 480 frame"
+for f in light dark msg-light msg-dark; do
+    [ -s "$tmp/panel-320/$f.ppm" ] || fail "no iridium-panel 320x240 frame $f"
+done
 [ -s "$tmp/quick/000.ppm" ] || fail "no Quick Menu frame"
 [ -s "$tmp/wifi/000.ppm" ] || fail "no Wi-Fi frame"
 [ -s "$tmp/bluetooth/001.ppm" ] || fail "no Bluetooth list frame"
@@ -368,8 +440,90 @@ if abs(qw - sw) > 2:
     raise SystemExit(f'Quick Menu chevron width {qw} differs from selector {sw}')
 PY
 
+# iridium-panel Remote VNC screen: 320x240 Light/Dark frames use the shared
+# theme, OSOS title bar, selection bar and 9-row chevron; the 480x360 frames
+# come from panel_present() through the shared scaler (scaled past 320x240,
+# black inset border).
+python3 - "$tmp/panel-320/light.ppm" "$tmp/panel-320/dark.ppm" \
+         "$tmp/panel-320/msg-light.ppm" "$tmp/panel-320/msg-dark.ppm" \
+         "$tmp/panel/light.ppm" "$tmp/panel/dark.ppm" <<'PY' || fail "iridium-panel 240p screen checks failed"
+import sys
+
+def load(path, exp_w, exp_h):
+    raw = open(path, 'rb').read()
+    head, body = raw.split(b'\n', 1)
+    if head != f'P6 {exp_w} {exp_h} 255'.encode():
+        sys.exit(f'{path}: bad header {head!r}')
+    if len(body) != exp_w * exp_h * 3:
+        sys.exit(f'{path}: bad size')
+    return body
+
+def px(body, w, x, y):
+    i = (y * w + x) * 3
+    return body[i], body[i + 1], body[i + 2]
+
+light, dark, mlight, mdark, s_light, s_dark = sys.argv[1:7]
+lb = load(light, 320, 240)
+db = load(dark, 320, 240)
+mlb = load(mlight, 320, 240)
+mdb = load(mdark, 320, 240)
+slb = load(s_light, 480, 360)
+sdb = load(s_dark, 480, 360)
+
+# Theme ground in both themes (below the rows, left of the volume bar).
+if px(lb, 320, 4, 190) != (255, 255, 255):
+    sys.exit(f'light ground is {px(lb, 320, 4, 190)}')
+if px(db, 320, 4, 190) != (24, 24, 24):
+    sys.exit(f'dark ground is {px(db, 320, 4, 190)}')
+if px(mlb, 320, 4, 190) != (255, 255, 255) or px(mdb, 320, 4, 190) != (24, 24, 24):
+    sys.exit('iridium-panel msg frame is not themed')
+
+# Selected row 0 (y=62..89) carries the blue selection bar; the OSOS title
+# bar (y=0..19) is the real StatusBarWhite bitmap, not the flat ground.
+for body, ground, name in ((lb, (255, 255, 255), 'light'), (db, (24, 24, 24), 'dark')):
+    r, g, b = px(body, 320, 4, 75)
+    if not (b > r + 40 and b > g):
+        sys.exit(f'{name}: selected row is not the theme selection bar: {(r, g, b)}')
+    if px(body, 320, 4, 6) == ground:
+        sys.exit(f'{name}: OSOS title bar is missing')
+
+# Row 1 chevron is the shared 9-row OSOS glyph: 9 rows, 2 px wide, one pixel
+# right per row. Row 1 is unselected, so it is drawn in ink_soft on ground.
+def check_chevron(body, dark):
+    x0, cy = 320 - 12 - 8, 62 + 28 + 14
+    dim = (0xB0, 0xB0, 0xB0) if dark else (0x3F, 0x3F, 0x3F)
+    ground = (24, 24, 24) if dark else (255, 255, 255)
+    for y in range(cy - 5, cy + 6):
+        for x in range(x0 - 2, x0 + 10):
+            want = 0
+            for i in range(5):
+                if (y == cy - 4 + i or y == cy + 4 - i) and (x == x0 + i or x == x0 + i + 1):
+                    want = 1
+            c = px(body, 320, x, y)
+            if want and c != dim:
+                sys.exit(f'chevron pixel {x},{y} is {c}, want {dim}')
+            if not want and c != ground:
+                sys.exit(f'chevron background {x},{y} is {c}, want {ground}')
+
+check_chevron(lb, False)
+check_chevron(db, True)
+
+# 480x360 frames come from panel_present(): pixel (420,270) maps past the
+# native 320x240 area (white ground in Light, ~17 dark ground in Dark), and
+# (0,0) is the black inset border of the shared Catmull-Rom scaler.
+for body, dark, name in ((slb, False, 'light'), (sdb, True, 'dark')):
+    if px(body, 480, 0, 0) != (0, 0, 0):
+        sys.exit(f'{name}: scaled frame corner is not the black inset border')
+    r, g, b = px(body, 480, 420, 270)
+    if dark:
+        if not (10 <= r <= 35 and abs(r - g) <= 2 and abs(r - b) <= 2):
+            sys.exit(f'{name}: scaled dark ground is {(r, g, b)}, expected the scaled theme ground')
+    elif min(r, g, b) < 245:
+        sys.exit(f'{name}: scaled light ground is {(r, g, b)}, expected near white')
+PY
+
 if [ -n "${RENDER_OUT:-}" ]; then
-    for suite in conduit quick wifi bluetooth wifi-setup youtube; do
+    for suite in conduit quick wifi bluetooth wifi-setup youtube panel panel-320; do
         mkdir -p "$RENDER_OUT/$suite"
         cp "$tmp/$suite"/*.ppm "$RENDER_OUT/$suite"/ 2>/dev/null || true
     done
