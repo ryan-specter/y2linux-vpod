@@ -25,15 +25,18 @@ for p in video video55 photo classic6 classic7 nano3 nano4 nano5; do
 done
 grep -q "(selected)" "$tmp/list.txt" || fail "no profile is marked selected"
 
-# The default ("auto" with video55 guest hint or video fallback).
+# The default ("auto" with Classic 6.5G / MB565 fallback, promoting to real
+# when a captured unit identity is installed).
 PODIUM_IDENTITY_FILE="$tmp/id" \
 PODIUM_GUEST_IDENTITY_FILE="$tmp/guest_id" \
 PODIUM_FIREWIRE_GUID_FILE="$tmp/guid" \
 PODIUM_SERIAL_FILE="$tmp/serial" \
     "$poc/podium-usb" identity show > "$tmp/show.txt" || fail "identity show failed"
-grep -q "0x05ac:0x1209" "$tmp/show.txt" || fail "default identity is not an iPod Video"
+grep -q "0x05ac:0x1261" "$tmp/show.txt" || fail "default identity is not an iPod Classic 6.5G"
+grep -q "MB565" "$tmp/show.txt" || fail "default identity model is not MB565"
 grep -q "Apple   iPod" "$tmp/show.txt" || fail "no SCSI inquiry string"
-grep -q "serial:   8K" "$tmp/show.txt" || fail "missing automatic Apple serial"
+grep -q "serial:   8" "$tmp/show.txt" || fail "missing automatic Apple serial"
+grep -q "2C7" "$tmp/show.txt" || fail "default serial does not match MB565 (2C7)"
 grep -q "guid:     000A27" "$tmp/show.txt" || fail "missing Apple FireWire GUID"
 
 # Auto identity reads guest/identity (e.g. video55 -> MA450).

@@ -139,18 +139,18 @@ IPOD_VENDOR=0x05ac
 # VisibleBuildID, DBVersion, GUID) and iPod_Control/Device/SysInfo. Any one of
 # them naming another model leaves a device that mounts as a disk but is not
 # offered for syncing.
-IDENTITY=video
-IDENTITY_NAME="iPod Video (5G)"
-IPOD_PRODUCT=0x1209
+IDENTITY=classic65
+IDENTITY_NAME="iPod Classic (6.5G)"
+IPOD_PRODUCT=0x1261
 IPOD_INQUIRY="Apple   iPod            1.62"
-MODEL_NUM_STR="MA002"
-BOARD_HW_NAME="iPod M25"
-HW_REV="0x000B0000"
-FAMILY_ID=6
-UPDATER_FAMILY_ID=13
-FIRMWARE_VERSION="1.3"
-BUILD_ID_INT=20086784    # 0x01308000
-DB_VERSION=1             # iTunesDB with no track hash
+MODEL_NUM_STR="MB565"
+BOARD_HW_NAME="iPod P39"
+HW_REV="0x00130100"
+FAMILY_ID=11
+UPDATER_FAMILY_ID=38
+FIRMWARE_VERSION="2.0.5"
+BUILD_ID_INT=33882112    # 0x02050000
+DB_VERSION=48            # Classic 6.5G / 2.0.5 iTunesDB
 VOLUME_FORMAT="HFS+"
 # Set by identity_profile(real) from the captured unit; empty for every
 # generated profile, so a model change can never leave the real serial or
@@ -821,19 +821,20 @@ apple_serial() {
 }
 
 # Fill the identity variables for the profile in $1. "auto" resolves from
-# GUEST_IDENTITY_FILE (or video when unset).
+# GUEST_IDENTITY_FILE (or classic65 when unset, promoting to real when the
+# captured unit identity is installed).
 identity_profile() {
-    IDENTITY=${1:-video}
+    IDENTITY=${1:-classic65}
     REAL_SERIAL=; REAL_GUID=
     if [ "$IDENTITY" = auto ]; then
         if [ -r "$GUEST_IDENTITY_FILE" ]; then
             g=$(tr -d ' \t\r\n' < "$GUEST_IDENTITY_FILE")
         else
-            g=video
+            g=classic65
         fi
         case "$g" in
         video|video55|photo|classic6|classic65|classic7|nano3|nano4|nano5|real) IDENTITY=$g ;;
-        *) IDENTITY=video ;;
+        *) IDENTITY=classic65 ;;
         esac
         # A 6.5G guest is the captured unit; use its exact identity when the
         # capture is installed. Other Classic revisions keep their own model.
