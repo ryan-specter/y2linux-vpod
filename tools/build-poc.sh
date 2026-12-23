@@ -71,7 +71,7 @@ build() {
     src=$1; out=$2; shift 2
     echo "build-poc: $out"
     mkdir -p "$(dirname "$out")"
-    "$CC" $ARCH -std=gnu99 $WARN -static -I"$root/firmware/runner" "$@" -o "$out" "$src" ||
+    "$CC" $ARCH -std=gnu99 $WARN -static -I"$root/firmware/runner" -o "$out" "$src" "$@" ||
         die "$src failed to build"
     "$STRIP" "$out"
 }

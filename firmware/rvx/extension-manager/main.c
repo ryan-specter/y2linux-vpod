@@ -29,6 +29,35 @@ int raise(int sig)
 #define MAX_ITEMS 128
 #define REPLY_SIZE 8192
 #define LEFT 10
+#define TOP 10
+#define PARAGRAPH_SPACING 3
+#define BTN_OK_SIZE 20
+
+/* 20x20 monochrome alpha mask for the Center/OK button prompt glyph.
+ * Derived from y1-community/solar app/src/main/assets/y1/btn_ok.png
+ * (Apache License 2.0, compatible with GPL-3.0-only). */
+static const uint8_t btn_ok_data[BTN_OK_SIZE * BTN_OK_SIZE] = {
+    0, 0, 1, 3, 0, 12, 93, 174, 223, 248, 250, 228, 181, 102, 18, 0, 2, 1, 0, 0,
+    0, 1, 1, 0, 84, 212, 255, 255, 255, 255, 255, 255, 255, 255, 222, 99, 0, 1, 1, 0,
+    1, 2, 0, 144, 255, 255, 253, 252, 254, 255, 255, 254, 253, 253, 255, 255, 150, 1, 2, 1,
+    3, 0, 147, 255, 251, 253, 255, 255, 255, 255, 255, 255, 255, 255, 253, 251, 255, 150, 0, 3,
+    0, 92, 255, 250, 251, 252, 252, 252, 254, 255, 254, 252, 255, 255, 252, 253, 250, 255, 85, 0,
+    16, 223, 254, 253, 255, 255, 255, 255, 255, 255, 255, 255, 255, 253, 255, 255, 253, 254, 221, 14,
+    101, 255, 253, 254, 157, 79, 73, 146, 250, 255, 189, 125, 252, 255, 135, 135, 255, 252, 255, 100,
+    181, 254, 255, 122, 1, 123, 134, 10, 99, 255, 131, 11, 255, 145, 0, 196, 255, 250, 254, 181,
+    225, 255, 249, 19, 118, 255, 255, 152, 0, 250, 145, 37, 185, 3, 175, 255, 252, 254, 255, 226,
+    248, 255, 237, 9, 164, 251, 251, 184, 1, 235, 157, 4, 0, 101, 255, 250, 255, 255, 255, 248,
+    250, 255, 239, 9, 163, 254, 254, 187, 0, 238, 150, 26, 100, 26, 231, 254, 253, 255, 255, 245,
+    226, 255, 253, 32, 82, 255, 255, 114, 11, 254, 142, 34, 255, 43, 65, 255, 254, 253, 255, 221,
+    177, 254, 255, 166, 4, 49, 54, 1, 147, 255, 132, 14, 254, 218, 0, 116, 254, 250, 254, 173,
+    91, 255, 253, 255, 211, 150, 149, 202, 255, 255, 220, 187, 253, 255, 204, 174, 253, 254, 255, 89,
+    11, 213, 254, 251, 255, 255, 255, 255, 253, 255, 255, 255, 255, 254, 255, 255, 253, 254, 213, 11,
+    0, 78, 255, 250, 252, 251, 251, 252, 255, 255, 253, 252, 255, 255, 253, 251, 250, 255, 77, 0,
+    3, 0, 139, 255, 251, 253, 255, 255, 255, 255, 255, 255, 255, 255, 253, 252, 255, 138, 0, 3,
+    1, 2, 0, 140, 255, 255, 253, 252, 254, 255, 254, 254, 252, 253, 255, 255, 139, 0, 2, 1,
+    0, 0, 1, 0, 84, 211, 255, 255, 255, 255, 255, 255, 255, 255, 210, 83, 0, 1, 0, 0,
+    0, 0, 0, 3, 0, 10, 89, 169, 216, 242, 239, 215, 169, 88, 10, 0, 3, 0, 0, 0,
+};
 
 enum { KINDS = 4 };
 enum { KIND_CLICKWHEEL, KIND_GAME, KIND_APP, KIND_EXTENSION };
@@ -50,13 +79,14 @@ static int list_kind;
 static char detail_buf[64];
 
 static struct info {
-    char name[96], version[32], author[64], description[256], needs[64];
+    char name[96], version[32], author[64], description[512], needs[64];
     uint32_t bytes;
     uint8_t state;
 } info;
 static int info_kind;
+static uint8_t info_armed;
 static char info_id[48];
-static char info_reply[1024];
+static char info_reply[2048];
 
 static char say_title[96], say_text[200];
 /* The host refreshes installed-state.tsv whenever RepriseOS is stopped. Until
@@ -429,19 +459,10 @@ static const char *action_label(void)
     if (info.state == ST_INSTALLED)
         return T(remove);
     if (info.state == ST_UPDATE)
-        return T(update_available);
-    return T(install);
-}
-
-static const char *action_hint(void)
-{
-    if (info.state == ST_INSTALLED)
-        return T(press_select_remove);
-    if (info.state == ST_UPDATE)
-        return T(press_select_update);
+        return T(update);
     if (info.state == ST_STAGED)
-        return T(press_select_finish);
-    return T(press_select_install);
+        return T(finish_action);
+    return T(install);
 }
 
 /* A restart is what puts a staged install or removal in place. Linux stops
@@ -518,47 +539,158 @@ static void do_action(void)
                   request, staged_done);
 }
 
+static int same_text(const char *a, const char *b)
+{
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+static void info_opened(const struct rv_context *ctx)
+{
+    (void)ctx;
+    info_armed = 0;
+}
+
+/* Right-aligned 1.5 px rounded pill matching RepriseOS extension-info. */
+static int state_pill(int width, int y, uint8_t state, int *left)
+{
+    rv_color c;
+    const char *name;
+
+    *left = width - LEFT;
+    if (state == ST_INSTALLED) {
+        c = 0xff2e8b57u;
+        name = T(installed);
+    } else if (state == ST_UPDATE) {
+        c = 0xffde894eu;
+        name = T(update_available);
+    } else if (state == ST_STAGED) {
+        c = 0xff0084dcu;
+        name = T(staged_state);
+    } else {
+        return y;
+    }
+    int16_t w = (int16_t)(rv_gfx_measure(RV_FONT_TEXT, name) + 12);
+    int16_t h = (int16_t)(rv_gfx_line_height(RV_FONT_TEXT) - 1);
+    int16_t x = (int16_t)(width - LEFT - w);
+    int16_t top = (int16_t)(y - 1);
+    struct rv_rect r = { x, top, w, h };
+
+    rv_gfx_fill(&r, (c & 0x00ffffffu) | 0x8b000000u);
+    r.y = (int16_t)(top + 1);
+    r.height = (int16_t)(h - 2);
+    rv_gfx_fill(&r, c);
+    r = (struct rv_rect){ (int16_t)(x + 1), top, (int16_t)(w - 2), h };
+    rv_gfx_fill(&r, c);
+    rv_gfx_text(x + 6, y, RV_FONT_TEXT, 0xffffffffu, name);
+    *left = x - 6;
+    return top + h;
+}
+
+/* Draw the 20x20 Center/OK button mask tinted to `ink`, batching horizontal
+ * runs of equal alpha so it takes far fewer fill calls. */
+static void draw_ok_glyph(int x, int y, rv_color ink)
+{
+    rv_color rgb = ink & 0x00ffffffu;
+
+    for (int row = 0; row < BTN_OK_SIZE; row++) {
+        const uint8_t *src = btn_ok_data + row * BTN_OK_SIZE;
+        int col = 0;
+        while (col < BTN_OK_SIZE) {
+            uint8_t a = src[col];
+            int start = col++;
+            while (col < BTN_OK_SIZE && src[col] == a)
+                col++;
+            if (a >= 8) {
+                struct rv_rect r = { (int16_t)(x + start), (int16_t)(y + row),
+                                     (int16_t)(col - start), 1 };
+                rv_gfx_fill(&r, rgb | ((rv_color)a << 24));
+            }
+        }
+    }
+}
+
 static void info_draw(const struct rv_context *ctx, int width, int height)
 {
     (void)ctx;
-    rv_color dim = rv_gfx_color(RV_COLOR_DIM), text = rv_gfx_color(RV_COLOR_PARAGRAPH),
-             line = rv_gfx_color(RV_COLOR_SEPARATOR);
+    struct rv_rect all = { 0, 0, (int16_t)width, (int16_t)height };
+    rv_color bg = rv_gfx_color(RV_COLOR_BACKGROUND);
+    rv_color title_ink = rv_gfx_color(RV_COLOR_TEXT);
+    rv_color text_ink = rv_gfx_color(RV_COLOR_PARAGRAPH);
+    rv_color line_ink = rv_gfx_color(RV_COLOR_SEPARATOR);
     int across = width - 2 * LEFT;
-    int bottom = height - 3 * RV_GFX_ROW_HEIGHT;
-    char line_buf[160], size_buf[24];
-    char *end = line_buf + sizeof line_buf;
+    int step = rv_gfx_line_height(RV_FONT_TEXT) + PARAGRAPH_SPACING;
+    int show_needs = info.needs[0] && !same_text(info.needs, "None") &&
+                     !same_text(info.needs, T(none_word));
+    int meta_rows = 1 + (show_needs ? 1 : 0);
+    int top_rows = height - (meta_rows + 1) * RV_GFX_ROW_HEIGHT;
+    char header[160], size_buf[24];
+    int has_ver = info.version[0] && !same_text(info.version, "-");
 
-    rv_gfx_about_top(0, width, info.name, info.version, RV_BITMAP("extras"));
-    int y = 43;
-    if (info.author[0]) {
-        char *at = put_text(line_buf, end, T(by));
-        at = put_text(at, end, " ");
-        put_text(at, end, info.author);
-        y = rv_gfx_paragraph(LEFT, y, across, RV_FONT_TEXT, dim, line_buf, 1);
+    rv_gfx_fill(&all, bg);
+
+    if (has_ver && info.author[0]) {
+        char *at = put_text(header, header + sizeof header, T(version_prefix));
+        at = put_text(at, header + sizeof header, " ");
+        at = put_text(at, header + sizeof header, info.version);
+        at = put_text(at, header + sizeof header, " ");
+        at = put_text(at, header + sizeof header, T(by_lower));
+        at = put_text(at, header + sizeof header, " ");
+        put_text(at, header + sizeof header, info.author);
+    } else if (has_ver) {
+        char *at = put_text(header, header + sizeof header, T(version_prefix));
+        at = put_text(at, header + sizeof header, " ");
+        put_text(at, header + sizeof header, info.version);
+    } else if (info.author[0]) {
+        char *at = put_text(header, header + sizeof header, T(by));
+        at = put_text(at, header + sizeof header, " ");
+        put_text(at, header + sizeof header, info.author);
+    } else {
+        put_text(header, header + sizeof header, info.name);
     }
-    y += 4;
-    int room = bottom - y - 8;
-    int step = rv_gfx_line_height(RV_FONT_TEXT) + 2;
+
+    int left = width - LEFT;
+    int pill = state_pill(width, TOP, info.state, &left);
+    int y = rv_gfx_paragraph(LEFT, TOP, left - LEFT, RV_FONT_TITLE, title_ink, header, 2);
+    if (y < pill)
+        y = pill;
+    y += 10;
+
+    int room = top_rows - y - 8;
     if (room > 0 && info.description[0])
-        rv_gfx_paragraph(LEFT, y, across, RV_FONT_TEXT, text, info.description,
+        rv_gfx_paragraph(LEFT, y, across, RV_FONT_TEXT, text_ink, info.description,
                          (uint32_t)(room / (step > 0 ? step : 1)));
 
-    int row = bottom;
+    int row = top_rows;
     if (info.bytes)
         put_size(info.bytes, size_buf, sizeof size_buf);
     else
         put_text(size_buf, size_buf + sizeof size_buf, "-");
     struct rv_rect rule = { 0, (int16_t)row, (int16_t)width, 1 };
-    rv_gfx_fill(&rule, line);
+    rv_gfx_fill(&rule, line_ink);
     rv_gfx_row(row, width, T(size_label), size_buf, 0);
     row += RV_GFX_ROW_HEIGHT;
+    if (show_needs) {
+        rule.y = (int16_t)row;
+        rv_gfx_fill(&rule, line_ink);
+        rv_gfx_row(row, width, T(needs_label), info.needs, 0);
+        row += RV_GFX_ROW_HEIGHT;
+    }
+
+    /* Bottom action bar: Center/OK button prompt glyph beside the action label. */
     rule.y = (int16_t)row;
-    rv_gfx_fill(&rule, line);
-    rv_gfx_row(row, width, T(needs_label), info.needs[0] ? info.needs : T(none_word), 0);
-    row += RV_GFX_ROW_HEIGHT;
-    rule.y = (int16_t)row;
-    rv_gfx_fill(&rule, line);
-    rv_gfx_row(row, width, action_label(), action_hint(), 0);
+    rv_gfx_fill(&rule, line_ink);
+    const char *act = action_label();
+    int act_w = rv_gfx_measure(RV_FONT_TITLE, act);
+    int total_w = BTN_OK_SIZE + 6 + act_w;
+    int ax = (width - total_w) / 2;
+    draw_ok_glyph(ax, row + (RV_GFX_ROW_HEIGHT - BTN_OK_SIZE) / 2 + 1, title_ink);
+    struct rv_rect act_rect = { (int16_t)(ax + BTN_OK_SIZE + 6), (int16_t)(row + 1),
+                                (int16_t)(act_w + 4), (int16_t)(RV_GFX_ROW_HEIGHT - 1) };
+    rv_gfx_text_in(&act_rect, RV_FONT_TITLE, title_ink, act, RV_ALIGN_LEFT);
 }
 
 static int info_input(const struct rv_context *ctx, const struct rv_input *input)
@@ -566,8 +698,21 @@ static int info_input(const struct rv_context *ctx, const struct rv_input *input
     (void)ctx;
     if (input->button != RV_BUTTON_CENTER)
         return 0;
-    if (input->kind == RV_INPUT_PRESS)
-        do_action();
+    if (input->kind == RV_INPUT_PRESS) {
+        info_armed = 1;
+        return 1;
+    }
+    if (input->kind == RV_INPUT_LONG_PRESS) {
+        info_armed = 0;
+        return 1;
+    }
+    if (input->kind == RV_INPUT_RELEASE) {
+        int go = info_armed;
+        info_armed = 0;
+        if (go)
+            do_action();
+        return 1;
+    }
     return 1;
 }
 
@@ -582,7 +727,7 @@ static const struct rv_screen screens[] = {
                            .dynamic.detail = RV_DETAIL_BESIDE,
                            .dynamic.empty = RV_TEXT(no_items), .opened = list_opened),
     RV_SCREEN_CANVAS("extras-info", 0, info_draw, info_input,
-                     .title_text = info_title, .canvas.background = RV_BACKGROUND_ABOUT),
+                     .title_text = info_title, .opened = info_opened),
     WORKING_PAGE("extras-working", RV_TEXT(menu_cancels)),
     RV_SCREEN_DIALOG("extras-remove", RV_TEXT(remove), RV_TEXT(remove_question),
                      RV_TEXT(remove_detail), remove_buttons, remove_chosen),

@@ -294,6 +294,11 @@ int main(int argc, char **argv)
         "Off while the iPod runs. Change it in Settings > Remote Access.\n");
     ui_present(&p);
     dump(&p, dir, "conduit-ssh");
+    struct ir_canvas einfo = ui_canvas();
+    extras_info_render(&einfo, "Spore Origins", "1.0", "vPod games", "44564480", "None",
+                       "installed", "Click-wheel game for your iPod. Grow your creature through tidepool stages and unlock new parts using the wheel.");
+    ui_present(&p);
+    dump(&p, dir, "conduit-extras-info");
     if (!check_message_fits()) {
         fprintf(stderr, "FAIL: a long message runs into the title bar or the buttons\n");
         return 1;
