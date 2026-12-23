@@ -143,3 +143,8 @@ tag_prefix = "library-sorting/v"
 repo = "RepriseOS/repriseos-extensions"
 path = "extensions/extension-info"
 tag_prefix = "extension-info/v"
+
+[credits]
+repo = "RepriseOS/repriseos-extensions"
+path = "extensions/credits"
+tag_prefix = "credits/v"

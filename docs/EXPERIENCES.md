@@ -5,9 +5,11 @@ and nothing else. The package builder decides which:
 
 | Experience | Boots into | The Iridium menu is for |
 | --- | --- | --- |
-| `iridium` | the selector: RepriseOS, Rockbox 6G and iPod Classic 2.0.5 (plus Desktop when staged) | choosing a Classic system and every tool |
+| `iridium` | the selector: RepriseOS, Rockbox 6G, PodBox, RockPod and iPod Classic 2.0.5 (plus Desktop when staged) | choosing a Classic system and every tool |
 | `vpod-reprise` | RepriseOS, straight away | radio, networking, USB, SSH, Restart RepriseOS |
 | `vpod-rockbox` | Rockbox 6G, straight away | the same, and Restart Rockbox 6G |
+| `vpod-podbox` | PodBox, straight away | the same, and Restart PodBox |
+| `vpod-rockpod` | RockPod, straight away | the same, and Restart RockPod |
 | `vpod-classic` | stock iPod Classic 2.0.5, straight away | the same, and Restart iPod Classic |
 | `ipod` | the iPod software, straight away | radio, networking, USB, SSH, Restart iPod |
 | `rockbox` | Rockbox (or one named build), straight away | the same, and Restart Rockbox |
@@ -18,7 +20,10 @@ Video Rockbox inputs are ignored). The `vpod-*` release spins carry one
 firmware each and stage no desktop, no Firefox and no package keeper, so the
 whole player is left to the target firmware; SSH ships off, logs in with a
 username and password, and every build has the Wi-Fi SSH and USB SSH switches
-in Settings and in the Quick Menu.
+in Settings and in the Quick Menu. The Rockbox spins are `vpod-rockbox`
+(Rockbox 6G), `vpod-podbox` (PodBox) and `vpod-rockpod` (RockPod); each stages
+its build at `/data/podium/rb/<id>` with the drive folder `/.rockbox-<id>`,
+a `label`, a `url` with its published update source and a `classic` marker.
 
 The point of the narrower ones is a firmware package that behaves like a
 dedicated device: someone porting an iPod firmware gets a Y2 image that starts
@@ -42,6 +47,8 @@ python3 firmware/make-flash-package.py --experience iridium \
     --classic-reprise firmware/.cache/reprise-0.5.5.bin \
     --classic-osos firmware/.cache/classic/qemu/osos-2.0.5.body \
     --classic-rockbox firmware/.cache/rockbox/ipod6g/rockbox-ipod6g-4.0.zip \
+    --classic-podbox firmware/.cache/ci-inputs/podbox-rockbox-ipod6g.zip \
+    --classic-rockpod firmware/.cache/ci-inputs/rockpod-rockbox-ipod6g.zip \
     --desktop-root firmware/.cache/iridium/desktop-root.tar \
     --out firmware/out/iridium
 
@@ -319,6 +326,79 @@ Tools page, replaces the firmware without touching the card's music.
 RepoClay, RepriseOS, revisionOS and revaliOS need their firmware images
 before a package can be built for them; the same command with their osos and
 firmware files is all it takes.
+
+## Rockbox on a FAT32 card, and its updates
+
+Rockbox builds have no HFS+ driver, so a Rockbox guest needs a FAT32 vPod
+drive. The conduit enforces that before one starts:
+
+- `systems_scan()` lists every installed Rockbox build folder (`ipod6g`,
+  `podbox`, `rockpod`, or any other id with `rockbox.bin`) once, by its
+  `label` file; `rockbox_fork()` knows `ipod6g`, `podbox` and `rockpod` without
+  a URL file and accepts another fork when `/data/podium/rb/<id>/url` exists.
+- `package_rockbox_only()` and `package_wants_fat32()` recognize a Rockbox-only
+  spin or a Rockbox target mode. `drive_is_mac()` reads the vPod drive's table
+  (and the inner iPod disk) to spot an HFS+ drive.
+- `onboarding_run()` and the selector route a Rockbox target on an HFS+ drive
+  through `rockbox_fat32_setup()`: it explains why, then opens
+  `card_setup_wizard(..., fat32_only=1)`, which fixes the host format to Windows
+  (FAT32) and says so before the card is erased. A Rockbox-only first-install
+  package on a card this Y2 has never recorded also runs onboarding, so a fresh
+  card is named, formatted and connected to Wi-Fi before `onboarding_firmware`
+  fetches the latest build.
+- `guest_ready_for_mode()` refuses a Rockbox mode while the drive is HFS+.
+
+Updates on the player go through `iridium-rbupdate <id>`; it prints
+`@progress ...` and calls `iridium-fetch`, whose `@download DONE TOTAL NAME`
+lines drive the progress bar. The three Classic ids update from their published
+releases: `ipod6g` from `https://download.rockbox.org/release/4.0/rockbox-ipod6g-4.0.zip`,
+`podbox` from `anthonyfletcher/podbox`'s latest GitHub release and `rockpod`
+from `nuxcodes/rockpod`'s latest GitHub release (each `rockbox-ipod6g.zip`).
+A staged `/data/podium/rb/<id>/url` file can override the address.
+
+`tools/fetch-first-install-inputs` fetches the PodBox and RockPod zips from
+their latest releases and checks them against the sha256 digest the GitHub API
+publishes; `.github/workflows/first-install.yml` builds all six presets
+(`iridium`, `vpod-reprise`, `vpod-rockbox`, `vpod-podbox`, `vpod-rockpod`,
+`vpod-classic`) with all three Classic Rockbox builds passed to each job.
+
+Host checks: `firmware/poc/tests/test-experience-presets.py` (contracts, staged
+builds, labels, URLs, Classic markers), `test-rbupdate-ipod6g.sh` (all three
+forks, progress output, URL override, published sources) and
+`test-rockbox-onboarding.sh` (selector rows, Rockbox-only detection, fork
+recognition, HFS+ drive detection). The first boot and the onboarding flow on
+the Y2 itself still need a hardware check.
+
+## Credits, donors and the ko-fi link
+
+Every face of the system has the same credits data, generated by
+`tools/gen-credits-data` from `licenses/donors.csv` (the cached copy of
+`https://innioasis.app/donors.csv`) and `licenses/donated-projects.txt`:
+
+- **Iridium**: Settings > About > Credits scrolls the ko-fi line
+  (`Support us at ko-fi.com/teamslide`), the project attributions, the projects
+  we have donated to and the supporter names. The wheel scrolls the list in
+  pages; Menu leaves. The image ships the CSV at
+  `/usr/share/podium/licenses/donors.csv`; when online, opening Credits starts
+  a background fetch of `/data/podium/donors.csv` from
+  `https://innioasis.app/donors.csv` and the next open uses the refreshed copy
+  when its `Name,` header is valid.
+- **RepriseOS**: the `credits` extension adds Settings > Legal > Credits as a
+  scrollable text page, built with `tools/build-rvx` and shipped as
+  `firmware/guest/classic-2.0.5/extensions/credits.rvx` in the classic
+  extension set.
+- **Rockbox**: `firmware/rockbox-plugins/credits.c` builds `credits.rock`
+  with the same data. It is copied into the stock `ipod6g` build's
+  `rocks/apps` folder by `make-flash-package.py` and by `from_rockbox()` when
+  a build has the same Rockbox 4.0 plugin header (API version, target and load
+  address), so forks with another plugin ABI keep their own plugins. PodBox's
+  published zip has no plugins folder, so its copy has no plugin menu.
+
+Host checks: `firmware/poc/tests/test-credits.sh` (CSV reader with BOM,
+quoted names, header rejection and the compiled-in data),
+`test-experience-presets.py` (licenses files in Y2ROOT.img, `credits.rock`
+in stock Rockbox) and the Rockbox plugin host tests. On-device credits screens
+still need a Y2/Classic test session while the Y2 is offline.
 
 ## Limits worth knowing
 

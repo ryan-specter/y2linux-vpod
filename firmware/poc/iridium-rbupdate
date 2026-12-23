@@ -3,7 +3,10 @@
 # over Wi-Fi onto the vPod drive and /data/podium/rb, or restore its folder
 # on the card from the internal copy without a network.
 #
-# Usage: iridium-rbupdate [default|<fork_id>] [--url URL] [--from-disk]
+# Usage: iridium-rbupdate [default|ipod6g|podbox|rockpod|<fork_id>] [--url URL] [--from-disk]
+#
+# The iPod Classic builds (ipod6g, podbox, rockpod) update from their own
+# published releases; another fork uses its /data/podium/rb/<id>/url file.
 #
 # --from-disk copies /data/podium/disk/.rockbox* onto the card (for example
 # .rockbox-ipod6g when it is missing) and does not download or touch
@@ -48,12 +51,14 @@ VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 LIB=${IRIDIUM_LIBRARY:-/usr/bin/iridium-library}
 FETCH=${IRIDIUM_FETCH:-/usr/bin/iridium-fetch}
 
+DEFAULT_URL=
+DEFAULT_NAME=Rockbox
 case "$FORK" in
 default|.rockbox)
     FORK=default
     BIN_DIR=$RB_DIR
     RB_FOLDER=.rockbox
-    [ -n "$URL" ] || URL="https://download.rockbox.org/daily/ipodvideo/rockbox-ipodvideo.zip"
+    DEFAULT_URL="https://download.rockbox.org/daily/ipodvideo/rockbox-ipodvideo.zip"
     ;;
 ipod6g)
     # iPod Classic 6G build: the Y2 runs it as the Classic guest's Rockbox.
@@ -62,7 +67,26 @@ ipod6g)
     FORK=ipod6g
     BIN_DIR=$RB_DIR/ipod6g
     RB_FOLDER=.rockbox-ipod6g
-    [ -n "$URL" ] || URL="https://download.rockbox.org/daily/ipod6g/rockbox-ipod6g.zip"
+    DEFAULT_URL="https://download.rockbox.org/release/4.0/rockbox-ipod6g-4.0.zip"
+    DEFAULT_NAME="Rockbox 6G"
+    ;;
+podbox)
+    # PodBox is a Rockbox fork for the iPod Classic (model tag ip6g). It
+    # updates from its own latest published release.
+    FORK=podbox
+    BIN_DIR=$RB_DIR/podbox
+    RB_FOLDER=.rockbox-podbox
+    DEFAULT_URL="https://github.com/anthonyfletcher/podbox/releases/latest/download/rockbox-ipod6g.zip"
+    DEFAULT_NAME=PodBox
+    ;;
+rockpod)
+    # RockPod is a Rockbox fork for the iPod Classic (model tag ip6g). It
+    # updates from its own latest published release.
+    FORK=rockpod
+    BIN_DIR=$RB_DIR/rockpod
+    RB_FOLDER=.rockbox-rockpod
+    DEFAULT_URL="https://github.com/nuxcodes/rockpod/releases/latest/download/rockbox-ipod6g.zip"
+    DEFAULT_NAME=RockPod
     ;;
 *[!a-z0-9-]*|"")
     die "invalid fork id: $FORK"
@@ -70,12 +94,16 @@ ipod6g)
 *)
     BIN_DIR=$RB_DIR/$FORK
     RB_FOLDER=.rockbox-$FORK
-    if [ -z "$URL" ] && [ -s "$BIN_DIR/url" ]; then
-        URL=$(tr -d '\r\n' < "$BIN_DIR/url")
-    fi
-    [ -n "$URL" ] || die "no update URL configured for fork '$FORK'"
     ;;
 esac
+
+# --url wins; then the URL file a package staged; then the published release.
+# An unknown fork without either cannot be updated.
+if [ -z "$URL" ] && [ -s "$BIN_DIR/url" ]; then
+    URL=$(tr -d '\r\n' < "$BIN_DIR/url")
+fi
+[ -n "$URL" ] || URL=$DEFAULT_URL
+[ -n "$URL" ] || die "no update URL configured for fork '$FORK'"
 
 if [ "$FROM_DISK" = "1" ]; then
     SOURCE=${IRIDIUM_RB_SOURCE:-/data/podium/disk/$RB_FOLDER}
@@ -85,7 +113,7 @@ fi
 
 # The build's own name for the screen: the first line of its label.
 NAME=$(head -n 1 "$BIN_DIR/label" 2>/dev/null) || :
-NAME=${NAME:-Rockbox}
+NAME=${NAME:-$DEFAULT_NAME}
 
 pidof runner-y2 >/dev/null 2>&1 && die "stop the running iPod/Rockbox guest before updating"
 [ -f /run/podium-usb.disk ] && die "disconnect USB disk mode before updating"

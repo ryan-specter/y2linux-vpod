@@ -380,6 +380,17 @@ def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox",
         for name, page in (rockbox_plugins.PLUGINS.items() if reference else ()):
             put(stage, f"data/podium/disk/{folder}/rocks/apps/{name}",
                 rockbox_plugins.build(reference, page), 0o644)
+        # Our Credits plugin, only when this build has the same plugin header
+        # (API version, target and load address) as the Rockbox 4.0 one it was
+        # built against. Forks with another plugin ABI keep their own plugins.
+        credits = HERE / "rockbox-plugins" / "build" / "credits.rock"
+        if reference and credits.is_file():
+            built = credits.read_bytes()
+            try:
+                if rockbox_plugins.header_of(built) == rockbox_plugins.header_of(reference):
+                    put(stage, f"data/podium/disk/{folder}/rocks/apps/credits.rock", built, 0o644)
+            except ValueError:
+                pass
         wrapped = wrapped_asset(reference)
         if wrapped:
             put(stage, f"data/podium/disk/{folder}/rocks/apps/wrapped.rock", wrapped, 0o644)

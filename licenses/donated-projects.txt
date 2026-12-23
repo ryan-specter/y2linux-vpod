@@ -1,0 +1,10 @@
+# Open source projects this project has donated to.
+# One project name per line; lines starting with # are ignored.
+Rockbox
+RepriseOS
+Y2Linux
+Y2Reborn
+PodBox
+RockPod
+qemu-ipod-classic
+nugget-y1

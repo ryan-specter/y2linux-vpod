@@ -109,6 +109,68 @@ scene('lime', '<h2 class="left">It can fill its own&nbsp;iPod.</h2><p class="big
 scene('violet', '<h2 class="off">Or borrow a bigger&nbsp;screen.</h2><p class="big off">On the same Wi-Fi, your computer can open the player’s desktop in a window and use it with a real keyboard. When you’re done, hold Menu and Play for two seconds and it’s a music player again.</p>') +
 onward('yellow', 'guide/', 'Enough looking. Time to hold one.', 'Your first evening with it.'))
 
+page('examples/', 'Everyday examples: what to press for the small things', 'Concrete ways to use the player in ordinary life: the train, the kitchen, a friend’s question, a card from a Mac, and an evening that needs starting again.', 'orange',
+lead('Small things, done&nbsp;well.', 'Not a tour of features. A pile of ordinary moments, and what to do in each one.', y2('wheel/cf-open.png', 320, 240, 'The Entertainer open from Cover Flow')) +
+'''<section class="poster" data-poster="paper"><div class="read">
+<h2>Pick your moment</h2>
+<div class="scroll"><table><thead><tr><th>If this is you</th><th>Start here</th></tr></thead><tbody>
+<tr><th>On the train, one hand on the rail</th><td><a href="#train">Shuffle Songs, then put it away</a></td></tr>
+<tr><th>Cooking, with flour on both hands</th><td><a href="#kitchen">The speaker by the window</a></td></tr>
+<tr><th>Somebody asks what it is</th><td><a href="#guest">The hidden Quick Menu</a></td></tr>
+<tr><th>You know the cover, not the title</th><td><a href="#cover">Music, then Cover Flow</a></td></tr>
+<tr><th>New music from your computer</th><td><a href="#computer">Plug in, sync, eject</a></td></tr>
+<tr><th>A long ride with no signal</th><td><a href="#offline">What works without Wi-Fi</a></td></tr>
+<tr><th>A song you only heard once</th><td><a href="#find">Extras, then YouTube Music</a></td></tr>
+<tr><th>A card that lived in a Mac</th><td><a href="#card">Windows or Linux, especially for Rockbox</a></td></tr>
+<tr><th>You want a different set of rules</th><td><a href="#rockbox">Rockbox, PodBox or RockPod</a></td></tr>
+<tr><th>It has stopped answering</th><td><a href="#stuck">Restart it, or wake the USB</a></td></tr>
+<tr><th>You would like to begin again</th><td><a href="#again">Keep the music, or erase the card</a></td></tr>
+</tbody></table></div>
+<p>Some of these have only happened on our test bench so far. <a href="../progress/">What works tonight</a> says which, plainly.</p>
+</div></section>''' +
+day('train', 'yellow', 'The 7:42, one hand on the&nbsp;rail.', 'You don’t want to choose. You want the player to choose. Turn to Shuffle Songs in the first menu, press the middle button, and put it in your coat. Press Power once and the wheel goes to sleep, so the bag strap can’t skip a song.',
+    ['Music', 'Shuffle Songs', 'middle button', 'Power once'], img('wheel/now-0.png', 320, 240, 'Now Playing: Sugar Plum Fairy from The Nutcracker'), 'bleed') +
+day('kitchen', 'cyan', 'Something on, both hands in the&nbsp;flour.', 'The speaker in the kitchen has been paired since the week you bought it. Press Menu and the middle button together, choose Output, pick the speaker and let the screen fade. Menu closes the door behind you.',
+    ['Menu + middle', 'Output', 'your speaker', 'Menu'], img('radio.png', 480, 360, 'Bluetooth and Wi-Fi in the iPod’s Settings'), 'flip') +
+day('guest', 'violet', 'Somebody picks it up and asks what it&nbsp;is.', 'No account, no feed and no shop to explain. Hand it over on Now Playing and let them turn the wheel. If they want to see more, Menu and the middle button together is the hidden door: USB, Wi-Fi, Bluetooth, Output, Extras. FM Radio is listed there too, but it doesn’t play yet.',
+    ['Menu + middle', 'Extras', 'turn', 'Menu'], img('iridium-dark-quickmenu.png', 480, 360, 'The Quick Menu lying over a running iPod'), 'rise') +
+day('cover', 'night', 'You remember the sleeve, not the&nbsp;title.', 'It was green, or maybe blue, and there was a planet on it. Open Music, choose Cover Flow, and turn the wheel until the right sleeve faces you. Press the middle button to open the tracks and play the one you came for.',
+    ['Music', 'Cover Flow', 'turn', 'middle button'], img('wheel/c-03.png', 320, 240, 'Cover Flow with The Planets in front'), 'bleed') +
+day('computer', 'lime', 'The album you ripped at the&nbsp;weekend.', 'Plug in the cable. Your computer calls it an iPod, because that is what it has always known. Open Finder on a Mac, or iTunes on Windows, tick the album and press Apply. When the player says it is safe, eject and unplug.',
+    ['Plug in', 'Finder or iTunes', 'Sync', 'Eject'], img('y2-connected.png', 480, 360, 'The player after a sync: OK to Disconnect'), 'flip') +
+'''<article class="read">
+<h2 id="offline">What works without Wi-Fi</h2>
+<p>Almost everything that makes it a music player. Songs, playlists, Cover Flow, Shuffle Songs, Bluetooth and Rockbox all come from the card in your hand. Wi-Fi is only for the extra shelves and for fetching new music: additions from Extras, a song from YouTube Music. On a long ride through no bars, the player does not even ask.</p>
+<h2 id="find">A song you only heard&nbsp;once</h2>
+<p>Open Extras, then YouTube Music. The first time, it gives you a short code to type into the page it names on your phone or computer. Then search for what you remember, choose the one with the right cover, and watch the download bar. It joins the rest of your library, so Shuffle Songs finds it later.</p>
+<p>The last step has been checked furthest on our test bench. <a href="../progress/">What works tonight</a> says where it has reached on the player.</p>
+<h2 id="card">The card that came out of a&nbsp;Mac</h2>
+<p>A memory card is laid out one of two ways. A Mac card (HFS+) is at home in a Mac. A Windows or Linux card (FAT32) is at home almost everywhere, and it is the only kind Rockbox can read. If you might ever want Rockbox, choose Windows or Linux when you set the card up.</p>
+<p>Already set up as a Mac card? You can change your mind in Iridium’s settings under vPod Drive. That erases the iPod’s part of the card, so you fill it again afterwards. Everything else on the card stays where it is.</p>
+<h2 id="rockbox">Rockbox, PodBox and RockPod</h2>
+<p>Apple’s iPod software follows the iPod’s rules, and RepriseOS builds on the same habits. Rockbox follows yours: folders as deep as you like, FLAC and Ogg, an equalizer with more bands than most people have opinions. PodBox and RockPod are two Rockbox forks made for the iPod classic by <a href="https://github.com/anthonyfletcher/podbox">Anthony Fletcher</a> and <a href="https://github.com/nuxcodes/rockpod">nuxcodes</a>.</p>
+<p>The build makes a first-install package for each of the five: iPod Classic, RepriseOS, Rockbox, PodBox and RockPod. A package for one of them boots straight into that firmware; the full Iridium package keeps them together, one press apart. Rockbox has played with sound on our test bench; its first evening on the player itself is still ahead of us, and <a href="../progress/">What works tonight</a> says when that changes.</p>
+<h2 id="stuck">When it stops&nbsp;answering</h2>
+<ol class="steps">
+<li><strong>Restart the iPod.</strong> Press Menu and the middle button together, choose Restart iPod, and let it come back. Your music isn’t touched.</li>
+<li><strong>Wake the computer connection.</strong> If the computer doesn’t see the player, open the Quick Menu, choose USB, then Connect now. Try another cable too; many cables only carry power and keep quiet about the rest.</li>
+<li><strong>Still nothing?</strong> Hold Power until the screen goes dark, then hold it again to start. Nothing on the card is changed.</li>
+</ol>
+<h2 id="again">Begin again, with or without the&nbsp;music</h2>
+<p>Open Iridium’s Settings, then Reset. <strong>Set up again</strong> runs the questions from the first evening and keeps the card, your music and your saved Wi-Fi. <strong>Erase microSD Card</strong> starts with a clean card, asks you to confirm, and means it. The name you chose lives on the card, so a new card starts by asking for it.</p>
+<h2>A few more, quickly</h2>
+<div class="scroll"><table><thead><tr><th>When you want to</th><th>Do this</th></tr></thead><tbody>
+<tr><th>stop your pocket skipping songs</th><td>Press Power briefly while a song plays. The wheel sleeps.</td></tr>
+<tr><th>make it louder</th><td>Turn the wheel while a song plays.</td></tr>
+<tr><th>jump to the good part</th><td>Press the middle button while it plays, then turn the wheel.</td></tr>
+<tr><th>move your music to another Y2</th><td>Move the card. Your songs, playlists, settings and name go with it.</td></tr>
+<tr><th>skip the menu and go straight to one firmware</th><td>Choose a single-firmware package for the iPod, RepriseOS, Rockbox, PodBox, RockPod or Classic.</td></tr>
+<tr><th>record your voice or listen to FM radio</th><td>Not yet. <a href="../ipod-classic/#not-yet">Here is why, and what we have in mind</a>.</td></tr>
+</tbody></table></div>
+<p>Want the story rather than the recipe? <a href="../days/">A week with it</a> has seven ordinary days; <a href="../guide/">Your first evening</a> starts from an empty card.</p>
+</article>''' +
+onward('cyan', 'guide/', 'None of this is any use on an empty card.', 'Your first evening'))
+
 page('guide/', 'Your first evening with Iridium', 'From a bare player and an empty memory card to your own music in your ears: how the first evening goes.', 'yellow',
 lead('Your first evening with&nbsp;it.', 'A player, an empty memory card, a cable and about an hour. Put the kettle on.', y2('classic-language.png', 640, 480, 'The iPod’s Welcome screen with a list of languages')) +
 '''<article class="read">
@@ -320,5 +382,6 @@ scene('cyan', '<h2 class="left">The ones who lent us their&nbsp;tools.</h2><ul c
  '<li><strong>FAAD2 and minimp3</strong>M. Bakker, and lieff. Every AAC and every MP3 you hear.</li>'
  '<li><strong>stb_image</strong>Sean Barrett. Album covers, in one file.</li>'
  '<li><strong>Source Sans</strong>Adobe. The letters you are reading.</li></ul>') +
-scene('lime', '<h2 class="off">And the ones who made us want&nbsp;to.</h2><p class="big off">Classy by Henrique Ferrolho, Jonasz Potoniec and Jaejoong Lee. Rondo by jarvissax. Podbox, Rockpod, and everybody on a forum who answered a question about a hard disk connector in 2011.</p><p class="big off">Is your name missing, or did we get something wrong? <a href="https://github.com/ryan-specter/y2linux-vpod/issues">Tell us and we’ll fix it.</a> The exact licences are in <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/licenses/THIRD-PARTY.md">the licence file</a>.</p>') +
+scene('lime', '<h2 class="off">And the ones who made us want&nbsp;to.</h2><p class="big off">Classy by Henrique Ferrolho, Jonasz Potoniec and Jaejoong Lee. Rondo by jarvissax. <a href="https://github.com/anthonyfletcher/podbox">PodBox</a> by Anthony Fletcher and <a href="https://github.com/nuxcodes/rockpod">RockPod</a> by nuxcodes, and everybody on a forum who answered a question about a hard disk connector in 2011.</p><p class="big off">Is your name missing, or did we get something wrong? <a href="https://github.com/ryan-specter/y2linux-vpod/issues">Tell us and we’ll fix it.</a> The exact licences are in <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/licenses/THIRD-PARTY.md">the licence file</a>.</p>') +
+scene('cyan', '<h2 class="left">The list is in your&nbsp;pocket too.</h2><p class="big left">Settings &gt; About &gt; Credits on Iridium, Settings &gt; Legal &gt; Credits in RepriseOS and Plugins &gt; Applications &gt; Credits in Rockbox scroll the same list: every supporter from <a href="https://innioasis.app/donors.csv">innioasis.app/donors.csv</a>, the open source projects vPod and Iridium have donated to, the projects they are built with, and how to support the work at <a href="https://ko-fi.com/teamslide">ko-fi.com/teamslide</a>. The donors list is built into the player and refreshes over Wi-Fi when online.</p>') +
 onward('night', '', 'That’s everyone.', 'Turn the wheel again.'))

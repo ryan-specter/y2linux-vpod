@@ -58,6 +58,7 @@
 #include "iridium-net.h"
 #include "iridium-scaler.h"
 #include "iridium-overlay.h"
+#include "credits_data.h"
 
 #define PANEL_PATH "/dev/fb0"
 #define EMULATOR_PATH "/usr/bin/podium-emulator"
@@ -689,6 +690,27 @@ static int experience_allows(const char *mode)
     return 0;
 }
 
+/* 1 when mode starts a Rockbox build, stock or a fork. */
+static int mode_is_rockbox(const char *mode)
+{
+    return mode && !strncmp(mode, "rockbox", 7) && (mode[7] == 0 || mode[7] == ':');
+}
+
+/* 1 when every guest this player offers is a Rockbox build: Rockbox has no
+ * HFS+ driver, so such a player needs a FAT32 vPod drive. */
+static int package_rockbox_only(void)
+{
+    int rockbox = 0;
+    for (int i = 0; i < N_SYSTEMS; i++) {
+        if (!strcmp(SYSTEMS[i].mode, "desktop"))
+            continue;
+        if (!mode_is_rockbox(SYSTEMS[i].mode))
+            return 0;
+        rockbox = 1;
+    }
+    return rockbox;
+}
+
 /* Whether this package has RepriseOS: it is one of its systems and its body
  * is on the player. */
 static int package_has_reprise(void)
@@ -762,8 +784,8 @@ static void systems_scan(void)
         system_add("iPod", "", "ipod");
     /* The Rockbox row is the 6G build's own image whenever it is installed:
      * the image is a second-stage binary for this SoC, so a Video build cannot
-     * stand in for it. Only the 6G build is listed, and the loop below skips
-     * that id so the same build is not offered twice. */
+     * stand in for it. The loop below lists any other installed build (PodBox,
+     * RockPod, ...) and skips the 6G id so it is not offered twice. */
     int rockbox_6g = access(ROCKBOX_BUILDS "/ipod6g/rockbox.bin", R_OK) == 0;
     /* One row, naming the build it starts: the 6G build when it is installed
      * (its label file reads "Rockbox 6G"), the stock image otherwise. */
@@ -776,7 +798,7 @@ static void systems_scan(void)
         /* "stock" is podium-rbview's view of the stock build, which is
          * already the Rockbox row above: listing it showed one build twice. */
         if (id[0] != '.' && strlen(id) <= 32 && strcmp(id, "stock") != 0 &&
-            !rockbox_6g &&
+            strcmp(id, "ipod6g") != 0 &&
             strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == strlen(id)) {
             snprintf(path, sizeof(path), ROCKBOX_BUILDS "/%s/rockbox.bin", id);
             if (access(path, R_OK) == 0) {
@@ -1459,7 +1481,10 @@ static const char *rockbox_fork(int i)
         return NULL;
     char url[96];
     snprintf(url, sizeof url, "/data/podium/rb/%.48s/url", id);
-    return !strcmp(id, "ipod6g") || access(url, R_OK) == 0 ? id : NULL;
+    /* The Classic builds have a published release; any other fork needs its
+     * update address in .../url. */
+    return !strcmp(id, "ipod6g") || !strcmp(id, "podbox") || !strcmp(id, "rockpod") ||
+           access(url, R_OK) == 0 ? id : NULL;
 }
 
 /* One update row for each firmware this package carries, by its own name:
@@ -3615,6 +3640,149 @@ static const char *json_value(const char *path, const char *key, char *out, size
     return out;
 }
 
+/* Settings > About credits: the built-in list (licenses/donors.csv in the
+ * image, generated into credits_data.h) with donors, projects we support and
+ * attributions. When online, refresh /data/podium/donors.csv in the
+ * background from https://innioasis.app/donors.csv; the next open uses it. */
+#define CREDITS_CACHE "/data/podium/donors.csv"
+#define CREDITS_BUILTIN "/usr/share/podium/licenses/donors.csv"
+static char credits_lines[420][IR_LINE_MAX];
+static int credits_line_count;
+
+static void credits_refresh_async(void)
+{
+    static int tried;
+    if (tried || !iridium_online())
+        return;
+    tried = 1;
+    pid_t pid = fork();
+    if (pid < 0)
+        return;
+    if (pid == 0) {
+        pid_t g = fork();
+        if (g == 0) {
+            execl("/bin/sh", "sh", "-c",
+                  "curl -fsSL --max-time 20 -o /data/podium/donors.csv.new "
+                  "https://innioasis.app/donors.csv && "
+                  "grep -q '^Name,' /data/podium/donors.csv.new && "
+                  "mv /data/podium/donors.csv.new /data/podium/donors.csv || "
+                  "rm -f /data/podium/donors.csv.new", (char *)NULL);
+            _exit(127);
+        }
+        _exit(g < 0);
+    }
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) { }
+}
+
+/* First CSV field of each donor row (header "Name,..." skipped), up to cap
+ * names. Handles an optional UTF-8 BOM and quoted names. Returns the count. */
+static int credits_read_csv(const char *path, char names[][48], int cap)
+{
+    FILE *f = fopen(path, "re");
+    if (!f)
+        return 0;
+    char line[512];
+    int n = 0;
+    int first = 1;
+    int saw_header = 0;
+    while (n < cap && fgets(line, sizeof line, f)) {
+        char *p = line;
+        if (first && (unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB &&
+            (unsigned char)p[2] == 0xBF)
+            p += 3;
+        first = 0;
+        if (p[0] == '\r' || p[0] == '\n' || p[0] == 0)
+            continue;
+        char name[48] = "";
+        if (*p == '"') {
+            p++;
+            size_t k = 0;
+            while (*p && *p != '"' && *p != '\r' && *p != '\n' && k + 1 < sizeof name)
+                name[k++] = *p++;
+            name[k] = 0;
+        } else {
+            char *end = strpbrk(p, ",\r\n");
+            size_t len = end ? (size_t)(end - p) : strlen(p);
+            if (len >= sizeof name)
+                len = sizeof name - 1;
+            memcpy(name, p, len);
+            name[len] = 0;
+        }
+        if (!name[0])
+            continue;
+        if (!saw_header) {
+            if (strcmp(name, "Name")) {
+                fclose(f);
+                return 0;
+            }
+            saw_header = 1;
+            continue;
+        }
+        if (!strcmp(name, "Name"))
+            continue;
+        snprintf(names[n], 48, "%s", name);
+        n++;
+    }
+    fclose(f);
+    return n;
+}
+
+static void credits_add_line(const struct ui_font *f, int width, const char *text)
+{
+    if (!text || !text[0]) {
+        if (credits_line_count < 420)
+            credits_lines[credits_line_count++][0] = 0;
+        return;
+    }
+    char wrapped[8][IR_LINE_MAX];
+    int n = ir_wrap(f, text, text + strlen(text), width, wrapped, 8);
+    if (n > 8)
+        n = 8;
+    for (int i = 0; i < n && credits_line_count < 420; i++) {
+        size_t len = strlen(wrapped[i]);
+        if (len >= IR_LINE_MAX)
+            len = IR_LINE_MAX - 1;
+        memcpy(credits_lines[credits_line_count], wrapped[i], len);
+        credits_lines[credits_line_count][len] = 0;
+        credits_line_count++;
+    }
+}
+
+static void credits_build(const struct ir_canvas *c)
+{
+    static char donor_names[220][48];
+    credits_line_count = 0;
+    int width = c->w - 16;
+    for (int i = 0; i < CREDITS_STATIC_COUNT; i++)
+        credits_add_line(&UI_SMALL, width, CREDITS_STATIC[i]);
+    credits_add_line(&UI_SMALL, width, "");
+    credits_add_line(&UI_SMALL, width, "Open source projects we have donated to:");
+    char joined[512] = "";
+    for (int i = 0; i < CREDITS_PROJECTS_COUNT; i++) {
+        if (joined[0])
+            strncat(joined, ", ", sizeof joined - strlen(joined) - 1);
+        strncat(joined, CREDITS_PROJECTS[i], sizeof joined - strlen(joined) - 1);
+    }
+    credits_add_line(&UI_SMALL, width, joined);
+    credits_add_line(&UI_SMALL, width, "");
+    int n = credits_read_csv(CREDITS_CACHE, donor_names, 220);
+    if (!n)
+        n = credits_read_csv(CREDITS_BUILTIN, donor_names, 220);
+    if (n) {
+        char hdr[40];
+        snprintf(hdr, sizeof hdr, "Donors (%d)", n);
+        credits_add_line(&UI_SMALL, width, hdr);
+        for (int i = 0; i < n; i++)
+            credits_add_line(&UI_SMALL, width, donor_names[i]);
+    } else {
+        char hdr[40];
+        snprintf(hdr, sizeof hdr, "Donors (%d)", CREDITS_DONOR_COUNT);
+        credits_add_line(&UI_SMALL, width, hdr);
+        for (int i = 0; i < CREDITS_DONOR_COUNT; i++)
+            credits_add_line(&UI_SMALL, width, CREDITS_DONORS[i]);
+    }
+}
+
 /* Settings > About, in the look of the iPod's own About: the wheel turns the
  * pages (storage, versions, how to update Iridium, credits), Menu leaves. */
 enum { ABOUT_STORAGE, ABOUT_VERSIONS, ABOUT_UPDATE, ABOUT_CREDITS, ABOUT_PAGES };
@@ -3631,6 +3799,8 @@ static void about_page(struct panel *p, struct inputs *in, int page)
         snprintf(used, sizeof used, "%.1f GB Used", vp_used / 1024.0);
         snprintf(free_text, sizeof free_text, "%.1f GB Free", (vp - vp_used) / 1024.0);
     }
+    if (page == ABOUT_CREDITS)
+        credits_refresh_async();
     json_value("/etc/y2linux/versions.json", "release_version", iridium, sizeof iridium);
     json_value("/data/podium/guest/classic/release/classic-manifest.json", "version", reprise, sizeof reprise);
     run_capture("uname -r", linux_ver, sizeof linux_ver);
@@ -3645,20 +3815,14 @@ static void about_page(struct panel *p, struct inputs *in, int page)
         label[n] = "RepriseOS", value[n++] = reprise;
     label[n] = "Linux", value[n++] = linux_ver[0] ? linux_ver : "Unknown";
     label[n] = "Wi-Fi", value[n++] = ip[0] ? ip : "Not Connected";
-    static const char *const credits[] = {
-        "Iridium is built on Y2Linux. The vPod is",
-        "based on retailos-y1 by spirk0 (GPL-2.0).",
-        "RepriseOS by lgreitis and contributors",
-        "(GPL-3.0). Rockbox by its contributors",
-        "(GPL-2.0 or later). Licences are in",
-        "/usr/share/podium/licenses on your Y2.",
-    };
     static const char *const update[] = {
         "Connect your Y2 to a computer and use",
         "Innioasis Updater to install the latest",
         "Iridium. Your music, name and settings",
         "stay on your microSD card.",
     };
+    static int credits_scroll;
+    int credits_shown = 0;
     for (;;) {
         struct ir_canvas c = ui_canvas();
         if (page == ABOUT_STORAGE) {
@@ -3668,26 +3832,50 @@ static void about_page(struct panel *p, struct inputs *in, int page)
                 ir_sky_facts(&c, title, (const char *const[]){"Storage"}, (const char *const[]){"No Card"}, 1);
         } else if (page == ABOUT_VERSIONS) {
             ir_sky_facts(&c, title, label, value, n);
-        } else {
-            const char *const *text = page == ABOUT_UPDATE ? update : credits;
-            int lines = page == ABOUT_UPDATE ? 4 : 6;
+        } else if (page == ABOUT_UPDATE) {
             ir_sky_page(&c, title);
-            ir_text_centred(&c, &UI_HEAD, ui.w / 2, 62, page == ABOUT_UPDATE ? "Updating Iridium" : "Credits",
-                            0xFFFFFFu, ui.w - 24);
-            for (int i = 0; i < lines; i++)
-                ir_text_centred(&c, &UI_SMALL, ui.w / 2, 92 + i * 19, text[i], 0xF0F0F0u, ui.w - 16);
+            ir_text_centred(&c, &UI_HEAD, ui.w / 2, 62, "Updating Iridium", 0xFFFFFFu, ui.w - 24);
+            for (int i = 0; i < 4; i++)
+                ir_text_centred(&c, &UI_SMALL, ui.w / 2, 92 + i * 19, update[i], 0xF0F0F0u, ui.w - 16);
+        } else {
+            if (!credits_shown++) {
+                credits_build(&c);
+                if (credits_scroll > credits_line_count - 7)
+                    credits_scroll = credits_line_count > 7 ? credits_line_count - 7 : 0;
+            }
+            if (credits_scroll < 0)
+                credits_scroll = 0;
+            ir_sky_page(&c, title);
+            ir_text_centred(&c, &UI_HEAD, ui.w / 2, 52, "Credits", 0xFFFFFFu, ui.w - 24);
+            for (int i = 0; i < 7 && credits_scroll + i < credits_line_count; i++)
+                ir_text_centred(&c, &UI_SMALL, ui.w / 2, 78 + i * 19, credits_lines[credits_scroll + i],
+                                i == 0 && credits_scroll == 0 ? 0xFFFFFFu : 0xF0F0F0u, ui.w - 16);
         }
         ir_sky_dots(&c, page, ABOUT_PAGES);
         ui_present(p);
         int key = key_press(in, 1000);
         if (key < 0 || key == KEY_BACK)
             return;
-        if (key == KEY_UP || key == KEY_PAGEUP)
+        if (page == ABOUT_CREDITS && key == KEY_UP) {
+            if (credits_scroll > 0)
+                credits_scroll--;
+        } else if (page == ABOUT_CREDITS && key == KEY_DOWN) {
+            if (credits_scroll + 7 < credits_line_count)
+                credits_scroll++;
+        } else if (page == ABOUT_CREDITS && key == KEY_PAGEUP) {
+            credits_scroll = credits_scroll > 7 ? credits_scroll - 7 : 0;
+        } else if (page == ABOUT_CREDITS && key == KEY_PAGEDOWN) {
+            if (credits_scroll + 7 < credits_line_count)
+                credits_scroll = credits_scroll + 7 < credits_line_count - 7 ? credits_scroll + 7
+                                                                             : credits_line_count - 7;
+        } else if (key == KEY_UP || key == KEY_PAGEUP)
             page = page > 0 ? page - 1 : 0;
         else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
             page = page < ABOUT_PAGES - 1 ? page + 1 : page;
-        else if (key == KEY_ENTER)
+        else if (key == KEY_ENTER) {
+            credits_scroll = 0;
             page = (page + 1) % ABOUT_PAGES;
+        }
     }
 }
 
@@ -4521,6 +4709,13 @@ static const char *onboarding_target_firmware(void)
     return fw;
 }
 
+/* 1 when this start is headed for a Rockbox build (the only system, or the
+ * one setup will start): Rockbox needs a FAT32 vPod drive. */
+static int package_wants_fat32(void)
+{
+    return package_rockbox_only() || mode_is_rockbox(onboarding_target_firmware());
+}
+
 /* 1 when the card has a readable vPod volume (podium-drive's own check). */
 static int vpod_drive_ready(void)
 {
@@ -4629,7 +4824,7 @@ static int space_page(struct panel *p, struct inputs *in, long total_mb, int *wa
 /* Onboarding for a card that needs its vPod space: name, suggested player
  * name (editable), computer format, storage share, then a restart that stages
  * the card. After the restart onboarding completes with Wi-Fi and firmware. */
-static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb)
+static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb, int fat32_only)
 {
     static const struct ui_hint name_hints[] = {
         {UG_OK, "Use This Name"}, {UG_PLAY, "Edit"}, {UG_BACK, "Back"},
@@ -4648,6 +4843,9 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb)
                 want = v;
         }
     }
+    /* Rockbox cannot read an HFS+ drive: fix the host format to Windows. */
+    if (fat32_only)
+        snprintf(host, sizeof host, "windows");
     /* A Y2 that has a name gives it to every card, and a set-up that was cut
      * short keeps its answers. Settings > General > Name changes it. */
     int ask_name = !suggestion[0];
@@ -4703,7 +4901,9 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb)
             redraw_name = 1;
             continue;
         }
-        if (!ask_host_fmt(p, in, host, sizeof host)) {
+        if (fat32_only)
+            snprintf(host, sizeof host, "windows");
+        else if (!ask_host_fmt(p, in, host, sizeof host)) {
             if (!ask_name)
                 return;
             continue;
@@ -4714,11 +4914,14 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb)
         if (!go)
             continue;
         char cmd[64];
-        if (!confirm_page(p, in, IR_SYM_ALERT, "Set Up microSD Card",
-                          "Set up this card?\n\n"
-                          "Everything on it is erased. Your Y2 restarts to prepare it, then you "
-                          "finish setting up your iPod.",
-                          "Erase and Restart"))
+        const char *confirm = fat32_only
+            ? "Set up this card for Rockbox?\n\n"
+              "Rockbox needs a Windows-format (FAT32) iPod drive. Everything on the card "
+              "is erased. Your Y2 restarts to prepare it, then you finish setting up your iPod."
+            : "Set up this card?\n\n"
+              "Everything on it is erased. Your Y2 restarts to prepare it, then you "
+              "finish setting up your iPod.";
+        if (!confirm_page(p, in, IR_SYM_ALERT, "Set Up microSD Card", confirm, "Erase and Restart"))
             return;
         char fw[48];
         snprintf(fw, sizeof fw, "%s", onboarding_target_firmware());
@@ -4741,6 +4944,33 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb)
         conduit_reboot(p, "Then it sets up your card. Don't take it out.");
         return;
     }
+}
+
+/* A Rockbox build cannot read an HFS+ vPod drive. Explain why and run the
+ * card setup with the format fixed to Windows (FAT32), erasing the card.
+ * Returns 1 when the setup wizard was opened. */
+static int rockbox_fat32_setup(struct panel *p, struct inputs *in)
+{
+    static const struct ui_hint hints[] = {{UG_OK, "Set Up"}, {UG_BACK, "Not Now"}};
+    logline("conduit: Rockbox needs a FAT32 vPod drive; offering card setup");
+    message_render_hints(p, IR_SYM_CARD, "Rockbox Needs FAT32",
+                         "This card has a Mac-formatted (HFS+) iPod drive.\n\n"
+                         "Rockbox can't read that. Setting up the card makes a Windows-format "
+                         "(FAT32) drive for Rockbox. Everything on the card is erased.",
+                         hints, 2);
+    if (page_wait(in) != KEY_ENTER)
+        return 0;
+    char info[64] = "";
+    long mb = 0;
+    if (run_capture(SPLIT_TOOL " card-info 2>/dev/null", info, sizeof info) == 0 &&
+        sscanf(info, "split %ld", &mb) == 1 && mb > 0) {
+        card_setup_wizard(p, in, mb, 1);
+        return 1;
+    }
+    message_render(p, IR_SYM_ALERT, "Rockbox Needs FAT32",
+                   "Your Y2 can't read this card. Take it out, put it back in and try again.");
+    page_wait(in);
+    return 0;
 }
 
 /* Settings > Storage: how the microSD card is shared between Y2Linux (its
@@ -4774,7 +5004,7 @@ static void storage_page(struct panel *p, struct inputs *in)
         ((!strncmp(info, "single ", 7) || !strncmp(info, "unpartitioned ", 14)) && card_mb > 0);
     if (needs_stage) {
         if (card_mb > 0) {
-            card_setup_wizard(p, in, card_mb);
+            card_setup_wizard(p, in, card_mb, package_wants_fat32());
         } else {
             message_render(p, IR_SYM_ALERT, "iPod Space", "Your Y2 can't read this card. Take it out, put it back in and try again.");
             page_wait(in);
@@ -4887,6 +5117,9 @@ static int guest_ready_for_mode(const char *mode)
     if (strncmp(info, "split ", 6) != 0)
         return 0;
     if (pending_exists() || !vpod_name_known)
+        return 0;
+    /* Rockbox has no HFS+ driver: an HFS+ card cannot start it. */
+    if (mode_is_rockbox(mode) && drive_is_mac())
         return 0;
     return vpod_drive_ready();
 }
@@ -5204,7 +5437,7 @@ static void onboarding_complete_pending(struct panel *p, struct inputs *in)
     pending_read("player", player, sizeof player);
     pending_read("host", host, sizeof host);
     pending_read("firmware", fw, sizeof fw);
-    if (!host[0])
+    if (!host[0] || package_wants_fat32())
         snprintf(host, sizeof host, "windows");
     if (!player[0])
         snprintf(player, sizeof player, "%s's Y2", user[0] ? user : "My");
@@ -5269,7 +5502,9 @@ static void onboarding_ask_name_and_finish(struct panel *p, struct inputs *in)
         }
         fclose(hf);
     }
-    if (!host[0])
+    if (package_wants_fat32())
+        snprintf(host, sizeof host, "windows");     /* Rockbox needs FAT32 */
+    else if (!host[0])
         snprintf(host, sizeof host, "%s", drive_is_mac() ? "mac" : "windows");
     char fw[48];
     snprintf(fw, sizeof fw, "%s", onboarding_target_firmware());
@@ -5301,6 +5536,12 @@ static int card_announced(const char *cid)
     fclose(f);
     line[strcspn(line, "\r\n")] = 0;
     return line[0] && !strcmp(line, cid);
+}
+
+/* 1 when this card has a CID and has not been recorded on this Y2 yet. */
+static int card_is_new_here(const char *cid)
+{
+    return cid[0] && !card_announced(cid);
 }
 
 /* Record the inserted card in CARD_ANNOUNCED (write and rename, so a power
@@ -5418,6 +5659,14 @@ static void onboarding_run(struct panel *p, struct inputs *in)
         }
         return;
     }
+    /* A Rockbox build cannot read an HFS+ vPod drive (from a Mac, Disk
+     * Utility or an iPod): take the user through setup so the card gets a
+     * FAT32 vPod drive for Rockbox. */
+    if (package_wants_fat32() && drive_is_mac()) {
+        logline("conduit: Rockbox target on an HFS+ vPod drive; offering FAT32 setup");
+        rockbox_fat32_setup(p, in);
+        return;
+    }
     if (!vpod_name_known || onboarding_force) {
         onboarding_ask_name_and_finish(p, in);
         card_mark_announced();
@@ -5425,6 +5674,15 @@ static void onboarding_run(struct panel *p, struct inputs *in)
     }
     char cid[80];
     card_cid(cid, sizeof cid);
+    /* A Rockbox first-install package on a Y2 that has never run Iridium+vPod
+     * (no card recorded here yet) also runs onboarding, so its FAT32 drive,
+     * Wi-Fi and latest Rockbox are set up. */
+    if (package_rockbox_only() && card_is_new_here(cid)) {
+        logline("conduit: first Rockbox setup on this Y2; running onboarding");
+        onboarding_ask_name_and_finish(p, in);
+        card_mark_announced();
+        return;
+    }
     if (!cid[0] || card_announced(cid)) {
         /* A known card: no "Setup found" and no Wi-Fi offer on every start
          * (Settings > Wi-Fi stays one press away). */
@@ -5955,6 +6213,17 @@ go_back:
                 continue;
             }
             if (r->kind == ROW_SYSTEM) {
+                if (mode_is_rockbox(SYSTEMS[r->arg].mode) && drive_is_mac()) {
+                    rockbox_fat32_setup(p, in);
+                    if (wake_next_mode)
+                        return -2;
+                    if (stop_requested)
+                        return -1;
+                    int ob = onboarding_take();
+                    if (ob >= 0)
+                        return ob;
+                    continue;
+                }
                 if (!guest_ready_for_mode(SYSTEMS[r->arg].mode)) {
                     card_make_ready(p, in);
                     if (wake_next_mode)

@@ -59,7 +59,9 @@ for unpacking:
 - the iPod Video firmware (from an Apple .ipsw), copyright Apple Inc.;
 - the iPod classic 2.0.5 OS and RepriseOS (see the rows above);
 - Rockbox builds for the iPod Video and the iPod classic, copyright the
-  Rockbox contributors, GPL-2.0-or-later;
+  Rockbox contributors, GPL-2.0-or-later, and the iPod classic Rockbox forks
+  PodBox (Anthony Fletcher, github.com/anthonyfletcher/podbox) and RockPod
+  (nuxcodes, github.com/nuxcodes/rockpod), GPL-2.0;
 - Wi-Fi, Bluetooth, FM and modem firmware for the MT6582 from the stock
   Innioasis Y2 system image, copyright MediaTek Inc. and Innioasis;
 - the Y2Linux release it extends, including its Linux kernel (copyright Linus

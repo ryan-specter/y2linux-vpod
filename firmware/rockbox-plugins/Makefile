@@ -31,7 +31,7 @@ HOST_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -DRB_HOST_TEST -I.
 
 COMMON_ARM  := rb_crt0.c rb_radio.c
 
-ROCKS       := $(OUT)/wi-fi.rock $(OUT)/bluetooth.rock $(OUT)/youtube_music.rock
+ROCKS       := $(OUT)/wi-fi.rock $(OUT)/bluetooth.rock $(OUT)/youtube_music.rock $(OUT)/credits.rock
 TESTS       := $(OUT)/test_radio $(OUT)/test_wifi $(OUT)/test_bluetooth $(OUT)/test_youtube_music
 
 .PHONY: all rocks test verify clean
@@ -51,6 +51,9 @@ $(OUT)/bluetooth.elf: $(COMMON_ARM) bt_model.c bluetooth.c rb_api.h rb_radio.h b
 
 $(OUT)/youtube_music.elf: $(COMMON_ARM) ytm_model.c youtube_music.c rb_api.h rb_radio.h ytm_model.h rb_plugin.lds | $(OUT)
 	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) ytm_model.c youtube_music.c -o $@
+
+$(OUT)/credits.elf: $(COMMON_ARM) credits.c credits_data.h rb_api.h rb_radio.h rb_plugin.lds | $(OUT)
+	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) credits.c -o $@
 
 $(OUT)/%.rock: $(OUT)/%.elf
 	$(ARM_OBJCOPY) -O binary $< $@

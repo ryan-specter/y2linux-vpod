@@ -10,6 +10,8 @@
 #   - the Y2Linux first-install zip, checked against that release's SHA256SUMS,
 #     and unpacked;
 #   - the Rockbox 4.0 build for the iPod Classic 6G, checked against a pinned hash;
+#   - PodBox's and RockPod's latest published iPod Classic Rockbox builds,
+#     each checked against the sha256 digest its GitHub release publishes;
 #   - the iPod Classic 2.0.5 firmware partition RepriseOS and the iPod Classic
 #     need to start, from Apple (tools/fetch-classic-firmware, pinned hash);
 #   - the reviewed Wi-Fi/Bluetooth/FM/modem firmware, a tar.gz of the files listed
@@ -20,8 +22,9 @@
 #   - optionally the Iridium desktop root tar (DESKTOP_ROOT_URL), for full builds
 #     that carry the Linux desktop.
 #
-# Prints KEY=VALUE lines on stdout (RELEASE_DIR, ROCKBOX_ZIP, RADIOFW_DIR and,
-# when fetched, DESKTOP_ROOT), so a CI step can append them to $GITHUB_ENV.
+# Prints KEY=VALUE lines on stdout (RELEASE_DIR, ROCKBOX_ZIP, PODBOX_ZIP,
+# ROCKPOD_ZIP, RADIOFW_DIR and, when fetched, DESKTOP_ROOT), so a CI step can
+# append them to $GITHUB_ENV.
 # Progress goes to stderr. Nothing on the player or in git is touched.
 set -eu
 
@@ -79,6 +82,48 @@ got=$(sha256 "$rb" | cut -c1-64)
 [ "$got" = "$rockbox_sha" ] || { rm -f "$rb"; die "$(basename "$rb"): sha256 $got, expected $rockbox_sha"; }
 say "Rockbox 6G verified"
 
+# fetch_fork REPO ASSET LOCAL_NAME VAR: fetch ASSET from REPO's latest GitHub
+# release and verify it against the sha256 digest GitHub publishes beside it.
+# A cached file is reused only when it still matches the latest digest.
+fetch_fork() {
+    repo=$1 asset=$2 name=$3 var=$4
+    meta="$out/.$name.release.json"
+    curl -fsSL --retry 3 -o "$meta" "https://api.github.com/repos/$repo/releases/latest" ||
+        die "$var: could not read $repo's latest release"
+    info=$(python3 - "$meta" "$asset" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    release = json.load(f)
+for asset in release.get("assets", []):
+    if asset.get("name") == sys.argv[2]:
+        print(asset.get("browser_download_url", ""))
+        print((asset.get("digest") or "").replace("sha256:", "", 1))
+        break
+PY
+)
+    rm -f "$meta"
+    url=$(printf '%s\n' "$info" | sed -n 1p)
+    want=$(printf '%s\n' "$info" | sed -n 2p)
+    [ -n "$url" ] || die "$var: $repo's latest release has no $asset asset"
+    [ "${#want}" -eq 64 ] || die "$var: $repo's latest release publishes no sha256 for $asset"
+    file="$out/$name"
+    got=
+    [ -s "$file" ] && got=$(sha256 "$file" | cut -c1-64)
+    if [ "$got" != "$want" ]; then
+        rm -f "$file"
+        fetch "$url" "$file"
+        got=$(sha256 "$file" | cut -c1-64)
+    fi
+    [ "$got" = "$want" ] || { rm -f "$file"; die "$var: $name sha256 $got, expected $want"; }
+    say "$var verified (latest release of $repo)"
+}
+
+# PodBox and RockPod: the latest published iPod Classic build of each fork.
+podbox_repo=${PODBOX_REPO:-anthonyfletcher/podbox}
+rockpod_repo=${ROCKPOD_REPO:-nuxcodes/rockpod}
+fetch_fork "$podbox_repo" rockbox-ipod6g.zip podbox-rockbox-ipod6g.zip PODBOX
+fetch_fork "$rockpod_repo" rockbox-ipod6g.zip rockpod-rockbox-ipod6g.zip ROCKPOD
+
 # The iPod Classic firmware partition, kept where make-flash-package.py looks.
 "$root/tools/fetch-classic-firmware" >&2 || die "no iPod Classic firmware partition"
 
@@ -93,6 +138,8 @@ say "radio firmware verified ($(wc -l < "$out/radiofw/SHA256SUMS" | tr -d ' ') f
 
 echo "RELEASE_DIR=$release_dir"
 echo "ROCKBOX_ZIP=$rb"
+echo "PODBOX_ZIP=$out/podbox-rockbox-ipod6g.zip"
+echo "ROCKPOD_ZIP=$out/rockpod-rockbox-ipod6g.zip"
 echo "RADIOFW_DIR=$out/radiofw"
 
 # The desktop root has no public source; it is fetched only when its URL is set.

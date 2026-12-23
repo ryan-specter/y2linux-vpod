@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        experience: [iridium, vpod-reprise, vpod-rockbox, vpod-classic]
+        experience: [iridium, vpod-reprise, vpod-rockbox, vpod-podbox, vpod-rockpod, vpod-classic]
     env:
       Y2LINUX_TAG: ${{ inputs.y2linux_tag || 'baseline-324' }}
     steps:
@@ -110,6 +110,7 @@ jobs:
         run: |
           set -- --experience "${{ matrix.experience }}" --release "$RELEASE_DIR" \
                  --radio-firmware "$RADIOFW_DIR" --classic-rockbox "$ROCKBOX_ZIP" \
+                 --classic-podbox "$PODBOX_ZIP" --classic-rockpod "$ROCKPOD_ZIP" \
                  --no-owner-key --out firmware/out
           # Without a published desktop root a full build must not offer a
           # Linux desktop it cannot install.
@@ -134,7 +135,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The four jobs race to create the release; a loser's create fails
+          # The jobs race to create the release; a loser's create fails
           # harmlessly because the release then exists.
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \

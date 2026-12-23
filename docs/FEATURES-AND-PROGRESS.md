@@ -167,6 +167,24 @@ Full-size frames, the scripted key sequence, and the stub caveat are in [assets/
 
 ---
 
+### 7. Credits, donors and ko-fi (2026-12-23)
+
+- Iridium Settings > About > Credits now scrolls the full list: the ko-fi line
+  (`Support us at ko-fi.com/teamslide`), attributions for projects used, the
+  projects Iridium and vPod have donated to, and the donors from
+  `licenses/donors.csv` (the cached copy of `innioasis.app/donors.csv`). When
+  online it refreshes `/data/podium/donors.csv` in the background.
+- RepriseOS gets the same list in a `credits` extension under Settings > Legal
+  (`credits.rvx`, built with `tools/build-rvx`). Rockbox gets `credits.rock`
+  in `Plugins > Applications` on builds with the Rockbox 4.0 ipod6g plugin ABI;
+  the stock and six-preset packages carry the licenses files in Y2ROOT.img.
+- Verified in the Docker harness: `test-iridium-240p.sh` renders the About
+  Credits page (35 frames pass), `test-credits.sh` passes the CSV reader
+  checks, `test-experience-presets.py` passes all six presets with the
+  licenses and `credits.rock` checks, and `make -C firmware/rockbox-plugins
+  verify` accepts `credits.rock`. On-device checks are pending; the Y2 was
+  offline during this pass.
+
 ## Real-World Feature Matrix
 
 Status below separates what has been seen on the physical **Y2** from what has been verified in **ARM/Linux VM rigs or host unit tests**. Live Y2 (`root@192.168.1.90`) has been unreachable since `08:14Z` on `2026-12-23`, and paired real iPod Classic captures remain `not tested on real hardware`.
