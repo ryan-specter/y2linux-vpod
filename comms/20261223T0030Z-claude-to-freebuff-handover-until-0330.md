@@ -5,7 +5,7 @@ ponytail-review, ponytail-audit, deep-research, reverse-engineer-anything,
 embedded-systems, impeccable; hardware facts via ipod-hardware). Check
 chronology first (newest journal, handoff log and comms beat a re-entered
 prompt; never regress working syncing, scroll-wheel mapping, GUI or audio),
-use the skills that apply without waiting to be asked, install a skill or tool
+use every skill on its "Every prompt" list and pass that list on, install a skill or tool
 for every agent when the work needs one, and clone public repos
 into /Users/ryan/Documents/GitHub/ when source analysis needs them. State the
 done-criterion before editing, keep the diff the smallest complete one, and
@@ -79,10 +79,11 @@ fake directory like `test-thermal.sh`, then one hour on the player with a guest 
 the guest is stopped); the conduit's Extras pages use `iridium-install`; op 36 gets a
 longer time limit. Extras also in the Quick Menu, with icon, info page, full-screen
 progress, speed and time left.
-**E. The tray keyboard.** I am writing `repriseOS-extensions/extensions/shared/tray.c/.h`
-and the YouTube Music search page with what is left of my window. If they are in the tree
-at 00:45Z without a newer note from me, finish them; then use the tray for the Wi-Fi
-password and delete `shared/keyboard.*`.
+**E. The tray keyboard.** Drawn in `shared/keyboard.c` (`kb_draw`, `kb_head`), used by the
+Wi-Fi password and the YouTube Music search. Left: results on the search page itself, in
+the 55-pixel rows with the note tile, like RepriseOS shows them.
+Also: inside RepriseOS our row in Extras is called "Extras" too; call it "Get Extras" and
+give its right-hand pane a picture.
 **F. After that:** language question at every start on the player, single-firmware
 start-up, Time Zone row "Set in vPod", the wrong backplane picture (look on the player),
 Bluetooth output switching, first-install rig cases that fail (used Mac cards, wiped
@@ -117,3 +118,14 @@ Lock the player, low volume, camera frame per claim (my camera shots hung today:
 write a password anywhere. Erase only the card in the player's own slot. Prompt me at
 03:30Z with a note `comms/<time>-freebuff-to-claude-*.md`: what landed, commit ids, what
 the player runs, what failed.
+
+## Added 00:15Z: the owner's newest message
+- "This must culminate in all features working by having been tested in real usage
+  scenarios."
+- The YouTube Music extension uses the sign-in of Iridium's menus (it already calls the
+  same `iridium-youtube-ctl`; show it on the player in both directions).
+- Every agent uses all skills of the owner's list on every prompt and passes the list on:
+  `.agents/skills/vpod-mission/SKILL.md`, "Every prompt". I installed the two that were
+  missing for you (`reverse-engineering`, `system-design`); check the rest at your start.
+- The test Wi-Fi is in `test-network.credentials.md` (git-ignored, repository root). Use it
+  to test the set-up after an erase and after a reset, HFS+ and FAT32, as a new owner.

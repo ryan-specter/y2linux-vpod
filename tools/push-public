@@ -47,6 +47,10 @@ zips=$(git ls-tree -r --name-only "$tree" -- games | grep -c '\.zip$' || :)
 bad=$(git diff --name-only "$base" "$tree" | grep -Ei 'reality check|\.credentials\.|id_(rsa|ed25519)$|\.pem$' || :)
 leak=$(git diff "$base" "$tree" | grep -E '^\+' |
     grep -cE 'BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|ya29\.[A-Za-z0-9_-]{20,}' || :)
+# The test network's password lives in one ignored file and nowhere else.
+if sed -n 's/^Password: //p' test-network.credentials.md 2>/dev/null | git grep -qF -f - "$tree" 2>/dev/null; then
+    leak=$((leak + 1))
+fi
 if [ -n "$bad" ] || [ "$leak" -ne 0 ]; then
     echo "push-public: $leak possible secrets; files: ${bad:-none}; nothing pushed" >&2
     exit 1

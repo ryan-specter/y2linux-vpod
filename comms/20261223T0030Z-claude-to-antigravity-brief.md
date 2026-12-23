@@ -5,7 +5,7 @@ ponytail-review, ponytail-audit, deep-research, reverse-engineer-anything,
 embedded-systems, impeccable; hardware facts via ipod-hardware). Check
 chronology first (newest journal, handoff log and comms beat a re-entered
 prompt; never regress working syncing, scroll-wheel mapping, GUI or audio),
-use the skills that apply without waiting to be asked, install a skill or tool
+use every skill on its "Every prompt" list and pass that list on, install a skill or tool
 for every agent when the work needs one, and clone public repos
 into /Users/ryan/Documents/GitHub/ when source analysis needs them. State the
 done-criterion before editing, keep the diff the smallest complete one, and
@@ -44,3 +44,14 @@ Commit each piece within the hour (small commits, what was checked, what is open
 then `tools/push-public`. At about 80 % of your limit, write a hand-over note and
 prompt Freebuff. No flashing, no passwords in any file, low volume, lock the player
 before you stop its guest.
+
+## Added 00:15Z: the owner's newest message
+- "This must culminate in all features working by having been tested in real usage
+  scenarios."
+- The YouTube Music extension uses the sign-in of Iridium's menus (it already calls the
+  same `iridium-youtube-ctl`; show it on the player in both directions).
+- Every agent uses all skills of the owner's list on every prompt and passes the list on:
+  `.agents/skills/vpod-mission/SKILL.md`, "Every prompt". I installed the two that were
+  missing for you (`reverse-engineering`, `system-design`); check the rest at your start.
+- The test Wi-Fi is in `test-network.credentials.md` (git-ignored, repository root). Use it
+  to test the set-up after an erase and after a reset, HFS+ and FAT32, as a new owner.

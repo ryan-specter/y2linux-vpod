@@ -393,6 +393,14 @@ is not advisory: it decides the order of work and what "done" means.
   hand over to Freebuff, Freebuff to Antigravity or Claude. The agent that takes
   over prompts the first one again when its limit has reset. No stretch of the
   night goes without somebody working.
+- **All of the owner's skills, on every prompt, passed on (owner, 2026-12-23):** the list
+  and how to use it are in `.agents/skills/vpod-mission/SKILL.md`, "Every prompt". It holds
+  for a prompt you get, one you write for yourself and one you send. The work ends with
+  every feature used on the player as an owner uses it.
+- **Test network (owner, 2026-12-23):** `test-network.credentials.md` in this folder
+  (git-ignored) holds the Wi-Fi for set-up tests after an erase or a reset, in Mac and in
+  Windows format. Type it only on the player's own Wi-Fi pages. It never goes into a
+  tracked file, a note, a prompt, a log or a picture; `tools/push-public` checks for it.
 - **Cadence:** work is committed as it lands, with the check that proved it in
 the handoff log. A long-running effort leaves the next agent a runnable next
   step, not a summary.
