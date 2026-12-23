@@ -8,7 +8,7 @@ import os, re
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.normpath(os.path.join(HERE, '..', '..', 'www'))
 NAV = [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('days/', 'A week with it'), ('guide/', 'First evening'), ('sync/', 'Your music'), ('how-it-was-built/', 'How it was made'), ('credits/', 'People')]
-END = [('repriseos/', 'RepriseOS'), ('ipod-classic/', 'iPod classic'), ('rockbox/', 'Rockbox'), ('lxde/', 'The desktop'), ('progress/', 'What works tonight'), ('developers/', 'For developers')]
+END = [('repriseos/', 'RepriseOS'), ('ipod-classic/', 'iPod classic'), ('rockbox/', 'Rockbox'), ('lxde/', 'The desktop'), ('examples/', 'Everyday examples'), ('progress/', 'What works tonight'), ('developers/', 'For developers')]
 def bar(up, here):
     """The name and the page links on top; `up` leads back to the site's root, `here` is the open page."""
     li = ''.join('<li><a href="%s%s"%s>%s</a></li>' % (up, h, ' aria-current="page"' if h == here else '', t) for h, t in NAV)
@@ -20,7 +20,7 @@ def end(up):
     return ('<!-- end --><footer class="end"><div>\n<ul>%s<li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul>\n'
             '<p class="small">Iridium and vPod are made by Ryan Specter. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. '
             'Every screen on this site is a real picture taken from the running software.</p>\n</div></footer><!-- /end -->' % li)
-KIND = {'days/': 'flip', 'iridium/': 'bleed', 'vpod/': 'flip', 'repriseos/': 'rise', 'ipod-classic/': 'bleed', 'rockbox/': 'flip', 'lxde/': 'rise', 'sync/': 'flip', 'how-it-was-built/': 'bleed'}
+KIND = {'days/': 'flip', 'iridium/': 'bleed', 'vpod/': 'flip', 'repriseos/': 'rise', 'ipod-classic/': 'bleed', 'rockbox/': 'flip', 'lxde/': 'rise', 'examples/': 'rise', 'sync/': 'flip', 'how-it-was-built/': 'bleed'}
 def page(path, title, desc, colour, body, scripts=''):
     """Write one page. `colour` is the poster colour of its first scene."""
     if path in KIND: body = body.replace('poster lead"', 'poster lead %s"' % KIND[path], 1)

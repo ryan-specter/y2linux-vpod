@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """The single-firmware presets stage exactly their own iPod Classic firmware.
 
-Builds each release preset (iridium, vpod-reprise, vpod-rockbox and
-vpod-classic) against a small synthetic release, with the inputs CI passes to
-every preset (including --classic-rockbox and Video inputs). Checks the
-experience contract read back from Y2ROOT.img and the firmware files written
-to Y2DATA.img: the full build carries all three Classic firmwares and no Video
-ones; each vpod-* spin carries exactly its one firmware and stages no other
-system, no desktop and no package keeper.
+Builds each release preset (iridium, vpod-reprise, vpod-rockbox, vpod-podbox,
+vpod-rockpod and vpod-classic) against a small synthetic release, with the
+inputs CI passes to every preset (including --classic-rockbox, --classic-podbox,
+--classic-rockpod and Video inputs). Checks the experience contract read back
+from Y2ROOT.img and the firmware files written to Y2DATA.img: the full build
+carries RepriseOS, Rockbox 6G, PodBox, RockPod and stock iPod Classic; each
+vpod-* spin carries exactly its one firmware and stages no other system, no
+desktop and no package keeper.
 """
 from __future__ import annotations
 
@@ -136,9 +137,9 @@ def make_stub_release(root: Path) -> tuple[Path, Path, Path]:
     return release, y2root, y2data
 
 
-def make_rockbox_zip(path: Path) -> None:
+def make_rockbox_zip(path: Path, payload: bytes = b"stub-rockbox") -> None:
     with zipfile.ZipFile(path, "w") as z:
-        z.writestr(".rockbox/rockbox.ipod", b"\1\2\3\4ip6g" + b"stub-rockbox")
+        z.writestr(".rockbox/rockbox.ipod", b"\1\2\3\4ip6g" + payload)
         z.writestr(".rockbox/readme.txt", b"stub")
 
 
@@ -158,6 +159,10 @@ def main() -> None:
             release, y2root_stub, y2data_stub = make_stub_release(tmp)
             rockbox = tmp / "rockbox-ipod6g-4.0.zip"
             make_rockbox_zip(rockbox)
+            podbox = tmp / "podbox-rockbox-ipod6g.zip"
+            make_rockbox_zip(podbox, b"stub-podbox")
+            rockpod = tmp / "rockpod-rockbox-ipod6g.zip"
+            make_rockbox_zip(rockpod, b"stub-rockpod")
             ipod_fw = tmp / "Firmware-38.9.0.5"
             ipod_fw.write_bytes(b"\0" * 0x100 + b"]ih[" + b"\0" * (1024 - 0x104))
             radio = tmp / "radio"
@@ -193,7 +198,16 @@ def main() -> None:
                             "/podium/guest/classic/repriseos-release.pem",
                             "/podium/guest/classic/extensions",
                             "/podium/guest/classic/REPRISE-VERSION",
-                            "/podium/rb/ipod6g/rockbox.bin"],
+                            "/podium/rb/ipod6g/rockbox.bin",
+                            "/podium/rb/podbox/rockbox.bin",
+                            "/podium/rb/podbox/label",
+                            "/podium/rb/podbox/url",
+                            "/podium/rb/podbox/classic",
+                            "/podium/disk/.rockbox-podbox/rockbox.ipod",
+                            "/podium/rb/rockpod/rockbox.bin",
+                            "/podium/rb/rockpod/url",
+                            "/podium/rb/rockpod/classic",
+                            "/podium/disk/.rockbox-rockpod/rockbox.ipod"],
                     "not": [],
                 },
                 "vpod-reprise": {
@@ -212,7 +226,9 @@ def main() -> None:
                             "/podium/guest/classic/REPRISE-VERSION",
                             "/podium/guest/classic/extensions"],
                     "not": ["/podium/rb/ipod6g/rockbox.bin",
-                            "/podium/disk/.rockbox-ipod6g"],
+                            "/podium/disk/.rockbox-ipod6g",
+                            "/podium/rb/podbox/rockbox.bin",
+                            "/podium/rb/rockpod/rockbox.bin"],
                 },
                 "vpod-rockbox": {
                     "name": "Rockbox-6G-1.0.0-test-r14-first-flash",
@@ -228,6 +244,52 @@ def main() -> None:
                             "/podium/guest/classic/release",
                             "/podium/guest/classic/REPRISE-VERSION",
                             "/podium/guest/classic/image-patches",
+                            "/podium/guest/classic/extensions",
+                            "/podium/rb/podbox/rockbox.bin",
+                            "/podium/rb/rockpod/rockbox.bin"],
+                },
+                "vpod-podbox": {
+                    "name": "PodBox-1.0.0-test-r14-first-flash",
+                    "contract": {
+                        "single": "rockbox:podbox", "systems": "rockbox:podbox",
+                        "desktop": "no", "reborn": "no", "remote": "yes",
+                        "packages": "no", "youtube": "yes", "wireless": "yes",
+                    },
+                    "has": ["/podium/rb/podbox/rockbox.bin",
+                            "/podium/rb/podbox/label",
+                            "/podium/rb/podbox/url",
+                            "/podium/rb/podbox/classic",
+                            "/podium/disk/.rockbox-podbox/rockbox.ipod"],
+                    "not": ["/podium/rb/ipod6g/rockbox.bin",
+                            "/podium/rb/rockpod/rockbox.bin",
+                            "/podium/disk/.rockbox-ipod6g",
+                            "/podium/disk/.rockbox-rockpod",
+                            "/podium/guest/classic/reprise.bin",
+                            "/podium/guest/classic/osos-2.0.5.body",
+                            "/podium/guest/classic/release",
+                            "/podium/guest/classic/REPRISE-VERSION",
+                            "/podium/guest/classic/extensions"],
+                },
+                "vpod-rockpod": {
+                    "name": "RockPod-1.0.0-test-r14-first-flash",
+                    "contract": {
+                        "single": "rockbox:rockpod", "systems": "rockbox:rockpod",
+                        "desktop": "no", "reborn": "no", "remote": "yes",
+                        "packages": "no", "youtube": "yes", "wireless": "yes",
+                    },
+                    "has": ["/podium/rb/rockpod/rockbox.bin",
+                            "/podium/rb/rockpod/label",
+                            "/podium/rb/rockpod/url",
+                            "/podium/rb/rockpod/classic",
+                            "/podium/disk/.rockbox-rockpod/rockbox.ipod"],
+                    "not": ["/podium/rb/ipod6g/rockbox.bin",
+                            "/podium/rb/podbox/rockbox.bin",
+                            "/podium/disk/.rockbox-ipod6g",
+                            "/podium/disk/.rockbox-podbox",
+                            "/podium/guest/classic/reprise.bin",
+                            "/podium/guest/classic/osos-2.0.5.body",
+                            "/podium/guest/classic/release",
+                            "/podium/guest/classic/REPRISE-VERSION",
                             "/podium/guest/classic/extensions"],
                 },
                 "vpod-classic": {
@@ -242,6 +304,8 @@ def main() -> None:
                             "/podium/guest/classic/image-patches"],
                     "not": ["/podium/guest/classic/reprise.bin",
                             "/podium/rb/ipod6g/rockbox.bin",
+                            "/podium/rb/podbox/rockbox.bin",
+                            "/podium/rb/rockpod/rockbox.bin",
                             "/podium/guest/classic/REPRISE-VERSION",
                             "/podium/guest/classic/extensions"],
                 },
@@ -253,7 +317,9 @@ def main() -> None:
                 out_root.mkdir()
                 argv = [str(FIRMWARE / "make-flash-package.py"), "--release", str(release),
                         "--experience", experience, "--radio-firmware", str(radio),
-                        "--classic-rockbox", str(rockbox), "--no-owner-key",
+                        "--classic-rockbox", str(rockbox),
+                        "--classic-podbox", str(podbox),
+                        "--classic-rockpod", str(rockpod), "--no-owner-key",
                         "--iridium-revision", "14", "--out", str(out_root), "--no-zip",
                         "--classic-fw", str(ipod_fw),
                         "--ipsw", str(tmp / "missing-video.ipsw"),
@@ -291,6 +357,19 @@ def main() -> None:
                 for path in case["not"]:
                     if debugfs_exists(y2data, path):
                         raise SystemExit(f"{experience}: unexpected {path} in Y2DATA.img")
+                # Every staged Classic Rockbox build carries its own label, its
+                # published update URL and the Classic-machine marker.
+                for fid, (rb_name, rb_detail, rb_url) in module.CLASSIC_ROCKBOX_FORKS.items():
+                    if not debugfs_exists(y2data, f"/podium/rb/{fid}/rockbox.bin"):
+                        continue
+                    if debugfs_cat(y2data, f"/podium/rb/{fid}/label") != f"{rb_name}\n{rb_detail}\n":
+                        raise SystemExit(f"{experience}: {fid} label is wrong")
+                    if debugfs_cat(y2data, f"/podium/rb/{fid}/url").strip() != rb_url:
+                        raise SystemExit(f"{experience}: {fid} update URL is wrong")
+                    if not debugfs_exists(y2data, f"/podium/rb/{fid}/classic"):
+                        raise SystemExit(f"{experience}: {fid} Classic marker is missing")
+                    if not debugfs_exists(y2data, f"/podium/disk/.rockbox-{fid}/rockbox.ipod"):
+                        raise SystemExit(f"{experience}: {fid} drive folder is missing")
                 for path in ("/podium/guest/osos.bin", "/podium/guest/firmware.bin",
                              "/podium/rb/rockbox.bin"):
                     if debugfs_exists(y2data, path):
@@ -298,8 +377,18 @@ def main() -> None:
                 # RepriseOS and the iPod Classic cannot start without their
                 # firmware partition; Rockbox has no use for its 96 MB.
                 staged = debugfs_exists(y2root, "/usr/share/podium/fw-38.9.0.5")
-                if staged != (experience != "vpod-rockbox"):
+                if staged != (experience not in ("vpod-rockbox", "vpod-podbox", "vpod-rockpod")):
                     raise SystemExit(f"{experience}: iPod firmware partition staged={staged}")
+                # The credits cache and donated-to list ship in the root image.
+                for path in ("/usr/share/podium/licenses/donors.csv",
+                             "/usr/share/podium/licenses/donated-projects.txt"):
+                    if not debugfs_exists(y2root, path):
+                        raise SystemExit(f"{experience}: missing {path} in Y2ROOT.img")
+                # A staged stock Rockbox build also gets the Credits plugin.
+                if debugfs_exists(y2data, "/podium/rb/ipod6g/rockbox.bin"):
+                    credits_rock = "/podium/disk/.rockbox-ipod6g/rocks/apps/credits.rock"
+                    if not debugfs_exists(y2data, credits_rock):
+                        raise SystemExit(f"{experience}: missing {credits_rock} in Y2DATA.img")
                 # The seed in Y2ROOT.img carries the contract, not firmware images.
                 for path in ("/usr/share/podium/seed/podium/guest/classic/reprise.bin",
                              "/usr/share/podium/seed/podium/guest/classic/osos-2.0.5.body",
@@ -318,6 +407,7 @@ def main() -> None:
                 # Updater metadata names the firmware and carries an icon.
                 ini = (pkg / "fw_package.ini").read_text()
                 expected_name = {"vpod-reprise": "RepriseOS", "vpod-rockbox": "Rockbox 6G",
+                                 "vpod-podbox": "PodBox", "vpod-rockpod": "RockPod",
                                  "vpod-classic": "iPod Classic", "iridium": "Iridium"}[experience]
                 if f"name = {expected_name}" not in ini or not (pkg / "updater.png").is_file():
                     raise SystemExit(f"{experience}: metadata/icon is missing ({ini!r})")

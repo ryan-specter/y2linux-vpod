@@ -1,0 +1,13 @@
+id = "credits"
+name = "Credits"
+description = "Show the donors, the open source projects we donate to and the projects Iridium and vPod are built with."
+version = "0.1.0"
+author = "Ryan Specter"
+license = "GPL-3.0-only"
+api = "2.4"
+stability = "beta"
+category = "system"
+
+[[module]]
+name = "main"
+trigger = "always"

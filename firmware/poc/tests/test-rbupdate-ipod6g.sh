@@ -48,4 +48,50 @@ sh "$here/../iridium-rbupdate" ipod6g --from-disk > "$tmp/out3" 2>&1 &&
     fail "--from-disk overwrote an existing folder"
 grep -q "already on the vPod drive" "$tmp/out3" ||
     { cat "$tmp/out3"; fail "no already-present error"; }
+
+# PodBox and RockPod: each fork updates into its own folder and drive folder,
+# prints download progress with its name, and can use the URL staged by the
+# package when no --url/IRIDIUM_RB_URL is given.
+python3 - "$tmp/podbox.zip" "$tmp/rockpod.zip" <<'PY'
+import sys, zipfile
+for path, tag in zip(sys.argv[1:], (b"PAYLOAD-PODBOX", b"PAYLOAD-ROCKPOD")):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(".rockbox/rockbox.ipod", b"\1\2\3\4ip6g" + tag)
+        z.writestr(".rockbox/config.cfg", "volume: 0\n")
+PY
+mkdir -p "$tmp/rb2/podbox" "$tmp/rb2/rockpod" "$tmp/mnt-pb" "$tmp/mnt-rp"
+printf 'PodBox\nRockbox fork\n' > "$tmp/rb2/podbox/label"
+IRIDIUM_RB_URL="file://$tmp/podbox.zip" IRIDIUM_RB_DIR="$tmp/rb2" \
+IRIDIUM_RB_MOUNT="$tmp/mnt-pb" IRIDIUM_FETCH="$here/../iridium-fetch" \
+sh "$here/../iridium-rbupdate" podbox > "$tmp/pb-out" 2>&1 ||
+    { cat "$tmp/pb-out"; fail "rbupdate podbox failed"; }
+grep -q "updated podbox" "$tmp/pb-out" || { cat "$tmp/pb-out"; fail "no updated podbox line"; }
+grep -q "@download .*PodBox" "$tmp/pb-out" ||
+    { cat "$tmp/pb-out"; fail "no PodBox download progress"; }
+grep -q "@progress 100" "$tmp/pb-out" ||
+    { cat "$tmp/pb-out"; fail "no completion progress"; }
+[ "$(cat "$tmp/rb2/podbox/rockbox.bin")" = "PAYLOAD-PODBOX" ] ||
+    fail "podbox rockbox.bin header not stripped"
+[ -s "$tmp/mnt-pb/.rockbox-podbox/rockbox.ipod" ] || fail ".rockbox-podbox not copied"
+[ ! -e "$tmp/mnt-pb/.rockbox-ipod6g" ] || fail "podbox touched .rockbox-ipod6g"
+printf 'file://%s\n' "$tmp/rockpod.zip" > "$tmp/rb2/rockpod/url"
+IRIDIUM_RB_DIR="$tmp/rb2" IRIDIUM_RB_MOUNT="$tmp/mnt-rp" \
+IRIDIUM_FETCH="$here/../iridium-fetch" \
+sh "$here/../iridium-rbupdate" rockpod > "$tmp/rp-out" 2>&1 ||
+    { cat "$tmp/rp-out"; fail "rbupdate rockpod failed"; }
+grep -q "updated rockpod" "$tmp/rp-out" || { cat "$tmp/rp-out"; fail "no updated rockpod line"; }
+grep -q "@download .*RockPod" "$tmp/rp-out" ||
+    { cat "$tmp/rp-out"; fail "no RockPod download progress"; }
+[ "$(cat "$tmp/rb2/rockpod/rockbox.bin")" = "PAYLOAD-ROCKPOD" ] ||
+    fail "rockpod rockbox.bin header not stripped"
+[ -s "$tmp/mnt-rp/.rockbox-rockpod/rockbox.ipod" ] || fail ".rockbox-rockpod not copied"
+
+# The published update sources: Rockbox 6G from the Rockbox 4.0 release, the
+# forks from their own latest GitHub releases.
+for want in \
+    'https://download.rockbox.org/release/4.0/rockbox-ipod6g-4.0.zip' \
+    'https://github.com/anthonyfletcher/podbox/releases/latest/download/rockbox-ipod6g.zip' \
+    'https://github.com/nuxcodes/rockpod/releases/latest/download/rockbox-ipod6g.zip'; do
+    grep -Fq "$want" "$here/../iridium-rbupdate" || fail "missing update source $want"
+done
 echo "rbupdate ipod6g tests passed"
