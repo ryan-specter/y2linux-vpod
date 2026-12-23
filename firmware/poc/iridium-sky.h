@@ -265,14 +265,23 @@ IR_SKY_FN void ir_dialog(const struct ir_canvas *c, const char *title, const cha
     for (int i = 0; i < fits; y += body[i++][0] ? 16 : 7)
         ir_text(c, &UI_SMALL, 22, y, body[i], pal->ink, c->w - 44);
 
-    IR_SKY_IMAGE(c, 12, IR_DIALOG_BAR, DIALOG_L);
-    for (int i = 12 + IR_SKY_DIALOG_L_W; i < c->w - 12 - IR_SKY_DIALOG_R_W; i++)
-        for (int k = 0; k < IR_SKY_DIALOG_M_H; k++) {
-            int at = k * IR_SKY_DIALOG_M_W + i % IR_SKY_DIALOG_M_W;
-            ir_osos_blend(c->px, c->w, c->h, i, IR_DIALOG_BAR + k, ir_osos_rgb565(IR_SKY_DIALOG_M[at]),
-                          IR_SKY_DIALOG_M_A[at]);
-        }
-    IR_SKY_IMAGE(c, c->w - 12 - IR_SKY_DIALOG_R_W, IR_DIALOG_BAR, DIALOG_R);
+    int dark = iridium_theme_is_dark();
+    if (dark) {
+        ir_osos_slice3(c->px, c->w, c->h, 12, IR_DIALOG_BAR, c->w - 24, 58,
+                       IR_OSOS_OVERLAY_CAP, IR_OSOS_OVERLAY_H,
+                       IR_OSOS_OVERLAY_L, IR_OSOS_OVERLAY_L_A,
+                       IR_OSOS_OVERLAY_M, IR_OSOS_OVERLAY_M_A,
+                       IR_OSOS_OVERLAY_R, IR_OSOS_OVERLAY_R_A);
+    } else {
+        IR_SKY_IMAGE(c, 12, IR_DIALOG_BAR, DIALOG_L);
+        for (int i = 12 + IR_SKY_DIALOG_L_W; i < c->w - 12 - IR_SKY_DIALOG_R_W; i++)
+            for (int k = 0; k < IR_SKY_DIALOG_M_H; k++) {
+                int at = k * IR_SKY_DIALOG_M_W + i % IR_SKY_DIALOG_M_W;
+                ir_osos_blend(c->px, c->w, c->h, i, IR_DIALOG_BAR + k, ir_osos_rgb565(IR_SKY_DIALOG_M[at]),
+                              IR_SKY_DIALOG_M_A[at]);
+            }
+        IR_SKY_IMAGE(c, c->w - 12 - IR_SKY_DIALOG_R_W, IR_DIALOG_BAR, DIALOG_R);
+    }
 
     for (int i = 0; i < n; i++)
         wide += w[i] = ir_text_width(&UI_TITLE, choice[i].label) + pad;
@@ -282,11 +291,12 @@ IR_SKY_FN void ir_dialog(const struct ir_canvas *c, const char *title, const cha
         wide -= 18 * n;
     }
     int x = (c->w - wide) / 2;
-    ir_osos_option(c->px, c->w, c->h, x, IR_DIALOG_BAR + 13, wide, 0);
+    int opt_y = IR_DIALOG_BAR + (dark ? 16 : 13);
+    ir_osos_option_themed(c->px, c->w, c->h, x, opt_y, wide, 0, dark);
     for (int i = n - 1; i >= 0; x += w[i--]) {
         if (i == sel)
-            ir_osos_option(c->px, c->w, c->h, x, IR_DIALOG_BAR + 13, w[i], 1);
-        ir_text_centred(c, &UI_TITLE, x + w[i] / 2, IR_DIALOG_BAR + 32, choice[i].label, 0xFFFFFFu, w[i] - 4);
+            ir_osos_option_themed(c->px, c->w, c->h, x, opt_y, w[i], 1, dark);
+        ir_text_centred(c, &UI_TITLE, x + w[i] / 2, opt_y + (dark ? 17 : 19), choice[i].label, 0xFFFFFFu, w[i] - 4);
     }
 }
 

@@ -35,6 +35,7 @@ OSOS = ROOT / "firmware/guest/classic-2.0.5/osos.bin"
 OUT = ROOT / "firmware/poc/iridium-osos-art.h"
 SKY_OUT = ROOT / "firmware/poc/iridium-sky-art.h"
 EXT = ROOT / "repriseOS-extensions/extensions"
+DARK_THEME = ROOT / "repriseos-main/themes/dark"
 TITLE_W, TITLE_H = 320, 20
 PANE_GRID_W, PANE_GRID_H = 11, 25
 ICON_W, ICON_H = 78, 121
@@ -69,6 +70,15 @@ def resample_mask(mask: list[int], w: int, h: int, nw: int, nh: int) -> list[int
             sx = min(w - 1, x * w // nw)
             out.append(mask[sy * w + sx])
     return out
+
+
+def png_rgba(path: Path, want_w: int, want_h: int) -> tuple[list[int], list[int]]:
+    w, h, rgba = bitmaps.read_png(path.read_bytes())
+    if (w, h) != (want_w, want_h):
+        raise ValueError(f"{path}: {w}x{h}, expected {want_w}x{want_h}")
+    px = [rgb565(*rgba[i : i + 3]) for i in range(0, len(rgba), 4)]
+    al = [rgba[i + 3] for i in range(0, len(rgba), 4)]
+    return px, al
 
 
 def arr_u16(name: str, vals: list[int]) -> str:
@@ -252,20 +262,29 @@ def main() -> int:
     info, rgba = load_osos(cat, fw_bytes, "StatusBarWhite_Background_Image")
     assert (info["width"], info["height"]) == (TITLE_W, TITLE_H)
     title = [rgb565(*rgba[i : i + 3]) for i in range(0, len(rgba), 4)]
+    title_dark, _ = png_rgba(DARK_THEME / "status-bar-background.png", TITLE_W, TITLE_H)
 
-    # OSOS battery gauge: 23 charge levels plus the charging symbols.
+    # OSOS battery gauge: 23 charge levels plus the charging symbols (Light and Dark sets).
     batt_px, batt_a = [], []
+    batt_dark_px, batt_dark_a = [], []
     bw = bh = 0
     for level in range(23):
         info, brgba = load_osos(cat, fw_bytes, f"StatusBarWhite_Battery_Image_{level}")
         bw, bh = info["width"], info["height"]
         batt_px += [rgb565(*brgba[i : i + 3]) for i in range(0, len(brgba), 4)]
         batt_a += [brgba[i + 3] for i in range(0, len(brgba), 4)]
+        dpx, da = png_rgba(DARK_THEME / f"status-bar-battery-{level}.png", bw, bh)
+        batt_dark_px += dpx
+        batt_dark_a += da
     extra = {}
+    extra_dark = {}
     for name in ("Plug", "Charge"):
         info, ergba = load_osos(cat, fw_bytes, f"StatusBarWhite_Battery_Image_{name}")
         extra[name] = ([rgb565(*ergba[i : i + 3]) for i in range(0, len(ergba), 4)],
                        [ergba[i + 3] for i in range(0, len(ergba), 4)])
+        info_d, drgba = load_osos(cat, fw_bytes, f"StatusBarBlack_Battery_Image_{name}")
+        extra_dark[name] = ([rgb565(*drgba[i : i + 3]) for i in range(0, len(drgba), 4)],
+                            [drgba[i + 3] for i in range(0, len(drgba), 4)])
 
     info, prgba = load_osos(cat, fw_bytes, "Settings_BasePanel_Image")
     assert (info["width"], info["height"]) == (ICON_W, ICON_H)
@@ -310,12 +329,16 @@ def main() -> int:
     info, bg = load_osos(cat, fw_bytes, "Background_LightBlue_Image")
     bg_w, bg_h = info["width"], info["height"]
     pane = []
+    dw, dh, dbg = bitmaps.read_png((DARK_THEME / "background-dark-image.png").read_bytes())
+    assert (dw, dh) == (bg_w, bg_h)
+    pane_dark = []
     for gy in range(PANE_GRID_H):
         sy = round(gy * (bg_h - 1) / (PANE_GRID_H - 1))
         for gx in range(PANE_GRID_W):
             sx = bg_w // 2 + round(gx * (bg_w // 2 - 1) / (PANE_GRID_W - 1))
             i = (sy * bg_w + sx) * 4
             pane.append(rgb565(*bg[i : i + 3]))
+            pane_dark.append(rgb565(*dbg[i : i + 3]))
     # The shadow the list casts on the pane: black, by column. The bitmap's
     # rows differ by one level at most, so one row stands for all of them.
     info, srgba = load_osos(cat, fw_bytes, "PreviewArea_Shadow_Image")
@@ -354,8 +377,32 @@ def main() -> int:
             entry.append(arr_u16(f"IR_OSOS_{base}_{part}", [rgb565(*rgba[i : i + 3]) for i in at]))
             entry.append(arr_u8(f"IR_OSOS_{base}_{part}_A", [rgba[i + 3] for i in at]))
     info, rgba = load_osos(cat, fw_bytes, "Media_SearchProxy_Image")
+    search_dark_px, _ = png_rgba(DARK_THEME / "media-search-proxy.png", info["width"], info["height"])
     entry += [f"#define IR_OSOS_SEARCH_W {info['width']}", f"#define IR_OSOS_SEARCH_H {info['height']}",
-              arr_u16("IR_OSOS_SEARCH", [rgb565(*rgba[i : i + 3]) for i in range(0, len(rgba), 4)]), ""]
+              arr_u16("IR_OSOS_SEARCH", [rgb565(*rgba[i : i + 3]) for i in range(0, len(rgba), 4)]),
+              arr_u16("IR_OSOS_SEARCH_DARK", search_dark_px), ""]
+
+    # Real OSOS scrollbar 3-part bitmaps (Light from osos.bin, Dark from dark theme set).
+    scroll_defs = []
+    for part, osos_name, dark_name in (
+        ("TOP", "System_ScrollbarTop_Image", "system-scrollbar-top.png"),
+        ("CENTER", "System_ScrollbarCenter_Image", "system-scrollbar-center.png"),
+        ("BOTTOM", "System_ScrollbarBottom_Image", "system-scrollbar-bottom.png"),
+    ):
+        info, srgba = load_osos(cat, fw_bytes, osos_name)
+        sw, sh = info["width"], info["height"]
+        lpx = [rgb565(*srgba[i : i + 3]) for i in range(0, len(srgba), 4)]
+        la = [srgba[i + 3] for i in range(0, len(srgba), 4)]
+        dpx, da = png_rgba(DARK_THEME / dark_name, sw, sh)
+        scroll_defs += [
+            f"#define IR_OSOS_SCROLL_{part}_W {sw}",
+            f"#define IR_OSOS_SCROLL_{part}_H {sh}",
+            arr_u16(f"IR_OSOS_SCROLL_{part}", lpx),
+            arr_u8(f"IR_OSOS_SCROLL_{part}_A", la),
+            arr_u16(f"IR_OSOS_SCROLL_DARK_{part}", dpx),
+            arr_u8(f"IR_OSOS_SCROLL_DARK_{part}_A", da),
+            "",
+        ]
 
     out = [
         "/* Generated by firmware/poc/make-iridium-osos-art.py; do not edit.",
@@ -367,16 +414,23 @@ def main() -> int:
         f"#define IR_OSOS_TITLE_W {TITLE_W}",
         f"#define IR_OSOS_TITLE_H {TITLE_H}",
         arr_u16("IR_OSOS_TITLE", title),
+        arr_u16("IR_OSOS_TITLE_DARK", title_dark),
         "",
         f"#define IR_OSOS_BATT_W {bw}",
         f"#define IR_OSOS_BATT_H {bh}",
         "#define IR_OSOS_BATT_LEVELS_N 23",
         arr_u16("IR_OSOS_BATT_LEVELS", batt_px),
         arr_u8("IR_OSOS_BATT_LEVELS_A", batt_a),
+        arr_u16("IR_OSOS_BATT_DARK_LEVELS", batt_dark_px),
+        arr_u8("IR_OSOS_BATT_DARK_LEVELS_A", batt_dark_a),
         arr_u16("IR_OSOS_BATT_PLUG", extra["Plug"][0]),
         arr_u8("IR_OSOS_BATT_PLUG_A", extra["Plug"][1]),
         arr_u16("IR_OSOS_BATT_CHARGE", extra["Charge"][0]),
         arr_u8("IR_OSOS_BATT_CHARGE_A", extra["Charge"][1]),
+        arr_u16("IR_OSOS_BATT_DARK_PLUG", extra_dark["Plug"][0]),
+        arr_u8("IR_OSOS_BATT_DARK_PLUG_A", extra_dark["Plug"][1]),
+        arr_u16("IR_OSOS_BATT_DARK_CHARGE", extra_dark["Charge"][0]),
+        arr_u8("IR_OSOS_BATT_DARK_CHARGE_A", extra_dark["Charge"][1]),
         "",
         f"#define IR_OSOS_ICON_W {ICON_W}",
         f"#define IR_OSOS_ICON_H {ICON_H}",
@@ -393,6 +447,7 @@ def main() -> int:
         f"#define IR_OSOS_PANE_W {PANE_GRID_W}",
         f"#define IR_OSOS_PANE_H {PANE_GRID_H}",
         arr_u16("IR_OSOS_PANE", pane),
+        arr_u16("IR_OSOS_PANE_DARK", pane_dark),
         f"#define IR_OSOS_SHADOW_W {len(shadow)}",
         arr_u8("IR_OSOS_SHADOW", shadow),
         "",
@@ -408,6 +463,7 @@ def main() -> int:
                 out.append(arr_u8(base + "_A", al))
                 out.append("")
     out += entry
+    out += scroll_defs
     out.append("#endif")
     OUT.write_text("\n".join(out) + "\n")
     print(f"wrote {OUT} ({OUT.stat().st_size} bytes)")
