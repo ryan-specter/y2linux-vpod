@@ -67,8 +67,21 @@ ensure_loop_nodes() {
     command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || :
     for _el_n in 1 2; do
         _el_s=/sys/class/block/${_el_dev##*/}p$_el_n
-        if [ -r "$_el_s/dev" ] && [ ! -b "${_el_dev}p$_el_n" ]; then
-            _el_v=$(cat "$_el_s/dev")
+        _el_i=0
+        while [ ! -r "$_el_s/dev" ] && [ "$_el_i" -lt 20 ]; do
+            if [ "$_el_i" -eq 5 ] && command -v partx >/dev/null 2>&1; then
+                partx -u "$_el_dev" >/dev/null 2>&1 || :
+            fi
+            sleep 0.05
+            _el_i=$((_el_i + 1))
+        done
+        [ -r "$_el_s/dev" ] || continue
+        _el_v=$(cat "$_el_s/dev")
+        _el_want=$(printf '%x:%x' "${_el_v%:*}" "${_el_v#*:}")
+        _el_have=""
+        [ -b "${_el_dev}p$_el_n" ] && _el_have=$(stat -c '%t:%T' "${_el_dev}p$_el_n" 2>/dev/null || :)
+        if [ "$_el_have" != "$_el_want" ]; then
+            rm -f "${_el_dev}p$_el_n"
             mknod -m 660 "${_el_dev}p$_el_n" b "${_el_v%:*}" "${_el_v#*:}"
         fi
     done
@@ -435,14 +448,27 @@ damage() {          # damage CARD: what a card pulled out of a running player lo
     python3 -I - "$1"p2 <<'PY'
 import struct, sys
 f = open(sys.argv[1], "r+b")
-b = f.read(1536)
-if b[82:87] == b"FAT32":            # still open, and clusters no file owns
+b0 = f.read(1536)
+cands = [0]
+if len(b0) >= 512 and b0[510:512] == b"\x55\xaa":
+    lba = struct.unpack_from("<I", b0, 446 + 8)[0]
+    if lba:
+        cands.append(lba * 512)
+cands.append(16777216)
+off, b = None, None
+for c in dict.fromkeys(cands):
+    f.seek(c)
+    cand = f.read(1536)
+    if len(cand) >= 90 and cand[82:87] == b"FAT32":
+        off, b = c, cand
+        break
+if off is not None:                 # still open, and clusters no file owns
     bps, _, rsv, nfat = struct.unpack_from("<HBHB", b, 11)
     size, count = struct.unpack_from("<I", b, 36)[0], struct.unpack_from("<I", b, 32)[0]
-    f.seek(65); f.write(b"\x01")
+    f.seek(off + 65); f.write(b"\x01")
     at = min(count // b[13], size * bps // 4) - 100
     for n in range(nfat):
-        f.seek((rsv + n * size) * bps + at * 4)
+        f.seek(off + (rsv + n * size) * bps + at * 4)
         f.write(struct.pack("<III", at + 1, at + 2, 0x0FFFFFFF))
 else:                               # HFS+ in a Mac's map: not unmounted, one free block too many
     f.seek(0); head = f.read(64 << 20)
