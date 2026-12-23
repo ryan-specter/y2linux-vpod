@@ -35,7 +35,7 @@ flowchart TD
 ```mermaid
 flowchart LR
     A["Power on Y2"] --> B{"Existing vPod drive?"}
-    B -- "No (blank card)" --> C["Setup Wizard: owner name, iPod name, Mac (HFS+) or Windows/Linux (FAT32), card split"]
+    B -- "No (blank card)" --> C["Setup Wizard: owner name, iPod name, card split; card formatted FAT32 and the prepared guest starts"]
     C --> D["Restart -> S02iridium-split formats card -> S90conduit installs guest files"]
     B -- "Yes" --> E["Keep music & profile intact (no erase)"]
     D --> F["Iridium Selector or direct Guest boot"]
@@ -62,14 +62,14 @@ flowchart LR
 
 ### First start and card format
 
-- **Mac (`HFS+`):** Pick **Mac** if you sync strictly with Finder or Apple Music and run iPod Classic or RepriseOS. Rockbox cannot read HFS+.
-- **Windows or Linux (`FAT32`):** Pick **Windows or Linux** if you use Windows, Linux, switch between computers, or plan to run Rockbox.
+- **FAT32 (default):** Card setup, erase and reset always format the drive as FAT32. It works with Windows, Linux, macOS and all five firmware options, and Rockbox needs FAT32.
+- **HFS+ (experimental):** Open **Settings > Developer** and choose **Erase as HFS+** for Mac-only use with iPod Classic or RepriseOS. Rockbox cannot read HFS+.
 - **No card inserted:** Iridium displays a notice asking for a card and stays in its menu without formatting anything.
 - **Existing vPod card / swapped card:** Iridium detects the existing drive, keeps music and playlists, and reads the card's profile without erasing it.
 
 ### Adding music and syncing
 
-- **Computer sync (`Default` / passthrough):** Plug the Y2 into a Mac (Finder/Apple Music), Windows PC (iTunes/Apple Devices), or Linux (Rhythmbox). The guest talks to the host directly as an iPod Classic. Eject on the computer before unplugging.
+- **Computer sync (`Default` / passthrough):** Plug the Y2 into a Mac (Finder/Apple Music), Windows PC (iTunes/Apple Devices), or Linux (Rhythmbox). The guest talks to the host directly as an iPod Classic. Eject on the computer before unplugging. The "connect to a computer" step is shown only in Alternative USB mode, never during onboarding, reset or setup.
 - **Computer sync (`Alternative`):** Pauses the guest while USB is connected and lets Linux present the same backing drive and serial number directly. Toggle under **Quick Menu > USB** or **Settings > vPod Drive > USB**.
 - **Folder Sync (`Music/Imported/`):** Files dropped into `Music/` are moved into `Music/Imported/` by `iridium-library` so the `.iridium-originals/` vault preserves them across syncs (`86c711e4`).
 - **YouTube Music:** Open from **Quick Menu**, Iridium **Extras**, or RepriseOS **Extras > YouTube Music**. Sign in once at `google.com/device` with the code on screen; downloads are saved onto the iPod drive for offline playback.

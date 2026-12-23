@@ -16,3 +16,6 @@ all of these skills, and names them so that the next agent does the same:
   the way an owner would, fix what is wrong, use it again. A feature works when it has
   been used like that, in RepriseOS and in Iridium's menus, on a Mac-format and a
   Windows-format card.
+- Drive that use with automated input (Y2 key fifo / `tools/e2e-guest.sh`, or Colima
+  guest stdin) and capture `tools/cam-shot` plus a microphone sample. A host test
+  without those captures is unfinished.

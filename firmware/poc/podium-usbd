@@ -228,9 +228,15 @@ share_allowed() {
 # in front. S90conduit does this at boot; this covers a return from a guest or
 # the desktop without restarting the selector. share is idempotent, and a
 # failure is not fatal: the port can still be used for disk mode.
+# The HFS+ root atime from mkfs.hfsplus overflows 32-bit stat, so mountpoint(1)
+# cannot see this share. /proc/mounts can.
+share_mounted() {
+    awk '$2 == "/media/internal/music" { found = 1 } END { exit !found }' /proc/mounts
+}
+
 menu_share() {
     share_allowed || return 0
-    mountpoint -q /media/internal/music 2>/dev/null && return 0
+    share_mounted && return 0
     /usr/bin/iridium-vpod share >/dev/null 2>&1 || :
 }
 
@@ -812,7 +818,7 @@ leave() {
 guest_port() {
     # Only when the MTP share is mounted: running the whole iridium-vpod
     # script every second during a guest session was most of this daemon's CPU.
-    guest_running && mountpoint -q /media/internal/music 2>/dev/null &&
+    guest_running && share_mounted &&
         iridium-vpod unshare >/dev/null 2>&1
     port_changed=0
     # A charger or the sound-card role presents nothing to the guest: binding

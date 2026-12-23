@@ -1,0 +1,16 @@
+before cleanup:
+/dev/disk2s5   244605332 207959288   7969012    97%  975002 79690120    1%   /System/Volumes/Data
+
+after cleanup:
+/dev/disk2s5   244605332 204541428  11386872    95%  974962 113868720    1%   /System/Volumes/Data
+
+later 22:31Z (t55u tree still present; worker may have written):
+/dev/disk2s5   233Gi   195Gi    10Gi    95%
+
+firmware/out:
+first-install-t44u-chg
+first-install-t55u
+
+docker image prune -f: Total reclaimed space: 56.01MB
+Deleted: firmware/.cache/hfs-inspect, /tmp/card-copy-inspect, /tmp/iridium-full-090, /tmp/full090, /tmp/repriseos-vpod-055, /tmp/hfs-inspect, /tmp/y2root-reprise.img
+Kept: first-install-t44u-chg, first-install-t55u, /tmp/gm-inspect

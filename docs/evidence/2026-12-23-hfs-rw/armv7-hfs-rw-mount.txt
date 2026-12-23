@@ -1,0 +1,10 @@
+Linux 7391de53d233 6.8.0-117-generic #117-Ubuntu SMP PREEMPT_DYNAMIC Thu May  7 17:26:37 UTC 2026 armv7l GNU/Linux
+ok: read-only HFS+ refuses mkdir
+ok: HFS+ journal off, rw write, unmount, fsck
+ok: journal re-enable is turned off again, fsck OK
+ok: podium-drive rw refuses HFS+ without the write-safe driver
+ok: podium-drive HFS+ journal off, rw write, unmount, fsck
+ok: podium-drive journal re-enable is turned off again, fsck OK
+ok: FAT32 rw write still works
+ok: podium-drive FAT32 rw write still works
+test-hfs-rw-mount: PASS

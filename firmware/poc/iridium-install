@@ -27,8 +27,12 @@ NETWORK=${IRIDIUM_NETWORK_STATE:-/run/y2/network.json}
 ASSEMBLE=${IRIDIUM_REPRISE_ASSEMBLE:-/usr/bin/reprise-assemble}
 SEED=${IRIDIUM_REPRISE_SEED:-/data/podium/guest/classic/extensions}
 BODY=${IRIDIUM_REPRISE_BODY:-/data/podium/guest/classic/reprise.bin}
+# The RepriseOS Installer desktop app reads these same two addresses for its
+# extension and homebrew catalogs. Only our own extensions are not in them.
 BASE=${IRIDIUM_EXTENSION_CATALOG:-https://raw.githubusercontent.com/RepriseOS/extensions/catalog}
 HOMEBREW=${IRIDIUM_HOMEBREW_CATALOG:-https://raw.githubusercontent.com/RepriseOS/homebrew/catalog/catalog-v1.json}
+# Click-wheel game zips come from our repository, with the community mirror as
+# the fallback when the main repository cannot serve one.
 REPO_RAW=${IRIDIUM_GAMES_REPO:-https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main}
 STAGE=${IRIDIUM_STAGED:-/data/iridium/staged}
 STATE_DIR=${IRIDIUM_INSTALL_CACHE:-/run/iridium-install}
@@ -462,11 +466,25 @@ stage_one() { # kind id
         f=games/clickwheel-games/$(urlencode "$file")
         set -- "$REPO_MEDIA/$f" "$REPO_RAW/$f"
         [ -z "$MIRROR_MEDIA" ] || set -- "$@" "$MIRROR_MEDIA/$f" "$MIRROR_RAW/$f"
-        download_item "$part" "$bytes" "$name" "$@" || no_download "$name"
-        if head -c 64 "$part" 2>/dev/null | grep -q '^version https://git-lfs.github.com/spec/v1'; then
+        got=0
+        pointer=0
+        for item_url in "$@"; do
             rm -f "$part"
-            fail "Download failed: $name (Git LFS pointer, not the package)."
-        fi
+            download_item "$part" "$bytes" "$name" "$item_url" || continue
+            if head -c 64 "$part" 2>/dev/null | grep -q '^version https://git-lfs.github.com/spec/v1'; then
+                pointer=1
+                rm -f "$part"
+                continue
+            fi
+            if [ -s "$part" ]; then
+                got=1
+                break
+            fi
+        done
+        [ "$got" = 1 ] || {
+            [ "$pointer" = 0 ] || fail "Download failed: $name (Git LFS pointer, not the package)."
+            no_download "$name"
+        }
     elif [ -n "$file" ]; then
         # An extension that came with this firmware.
         cp "$file" "$part" || fail "Your Y2 is out of space."

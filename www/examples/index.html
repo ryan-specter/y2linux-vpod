@@ -5,6 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Everyday examples: what to press for the small things</title>
 <meta name="description" content="Concrete ways to use the player in ordinary life: the train, the kitchen, a friend’s question, a card from a Mac, and an evening that needs starting again.">
+<link rel="canonical" href="https://ryan-specter.github.io/y2linux-vpod/examples/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Iridium and vPod">
+<meta property="og:title" content="Everyday examples: what to press for the small things">
+<meta property="og:description" content="Concrete ways to use the player in ordinary life: the train, the kitchen, a friend’s question, a card from a Mac, and an evening that needs starting again.">
+<meta property="og:url" content="https://ryan-specter.github.io/y2linux-vpod/examples/">
+<meta property="og:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Everyday examples: what to press for the small things">
+<meta name="twitter:description" content="Concrete ways to use the player in ordinary life: the train, the kitchen, a friend’s question, a card from a Mac, and an evening that needs starting again.">
+<meta name="twitter:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
 <meta name="theme-color" content="#ff8126">
 <link rel="preload" href="../assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../shared/poster.css">
@@ -24,7 +35,7 @@
 <tr><th>New music from your computer</th><td><a href="#computer">Plug in, sync, eject</a></td></tr>
 <tr><th>A long ride with no signal</th><td><a href="#offline">What works without Wi-Fi</a></td></tr>
 <tr><th>A song you only heard once</th><td><a href="#find">Extras, then YouTube Music</a></td></tr>
-<tr><th>A card that lived in a Mac</th><td><a href="#card">Windows or Linux, especially for Rockbox</a></td></tr>
+<tr><th>A card that lived in a Mac</th><td><a href="#card">Set it up again as FAT32</a></td></tr>
 <tr><th>You want a different set of rules</th><td><a href="#rockbox">Rockbox, PodBox or RockPod</a></td></tr>
 <tr><th>It has stopped answering</th><td><a href="#stuck">Restart it, or wake the USB</a></td></tr>
 <tr><th>You would like to begin again</th><td><a href="#again">Keep the music, or erase the card</a></td></tr>
@@ -38,8 +49,8 @@
 <p>The last step has been checked furthest on our test bench. <a href="../progress/">What works tonight</a> says where it has reached on the player.</p>
 <p>Rockbox, PodBox and RockPod have <a href="../guide/rockbox/">their own first evening</a>, because they play folders rather than an iTunes library.</p>
 <h2 id="card">The card that came out of a&nbsp;Mac</h2>
-<p>A memory card is laid out one of two ways. A Mac card (HFS+) is at home in a Mac. A Windows or Linux card (FAT32) is at home almost everywhere, and it is the only kind Rockbox can read. If you might ever want Rockbox, choose Windows or Linux when you set the card up.</p>
-<p>Already set up as a Mac card? You can change your mind in Iridium’s settings under iPod Drive. That erases the iPod’s part of the card, so you fill it again afterwards. Everything else on the card stays where it is.</p>
+<p>Card setup, resets and erases make a Windows-format (FAT32) card. It is at home almost everywhere, including Macs, and it is the only kind Rockbox can read. A Mac card (HFS+) is an experimental option for developers only, under Iridium’s Settings, Developer.</p>
+<p>Already set up as a Mac card? Open Settings, Reset, Set up again to make it FAT32. That erases the iPod’s part of the card, so you fill it again afterwards. Everything else on the card stays where it is.</p>
 <h2 id="rockbox">Rockbox, PodBox and RockPod</h2>
 <p>Apple’s iPod software follows the iPod’s rules, and RepriseOS builds on the same habits. Rockbox follows yours: folders as deep as you like, FLAC and Ogg, an equalizer with more bands than most people have opinions. PodBox and RockPod are two Rockbox forks made for the iPod classic by <a href="https://github.com/anthonyfletcher/podbox">Anthony Fletcher</a> and <a href="https://github.com/nuxcodes/rockpod">nuxcodes</a>.</p>
 <p>The build makes a first-install package for each of the five: iPod Classic, RepriseOS, Rockbox, PodBox and RockPod. A package for one of them boots straight into that firmware; the full Iridium package keeps them together, one press apart. Rockbox has played with sound on our test bench; its first evening on the player itself is still ahead of us, and <a href="../progress/">What works tonight</a> says when that changes.</p>
@@ -65,6 +76,7 @@
 </main>
 <!-- end --><footer class="end"><div>
 <ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../days/">A week with it</a></li><li><a href="../guide/">First evening</a></li><li><a href="../get/">How to get it</a></li><li><a href="../sync/">Your music</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../credits/">People</a></li><li><a href="../repriseos/">RepriseOS</a></li><li><a href="../repriseos/extensions/">All extensions</a></li><li><a href="../ipod-classic/">iPod classic</a></li><li><a href="../rockbox/">Rockbox</a></li><li><a href="../lxde/">The desktop</a></li><li><a href="../examples/">Everyday examples</a></li><li><a href="../get/">How to get it</a></li><li><a href="../progress/">What works tonight</a></li><li><a href="../developers/">For developers</a></li><li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul>
+<p class="small"><strong>vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2.</strong> Iridium is the Linux distribution, forked from <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a>, that runs it on the Innioasis Y2.</p>
 <p class="small">Iridium and vPod are made by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. Every screen on this site is a real picture taken from the running software.</p>
 </div></footer><!-- /end -->
 </body>

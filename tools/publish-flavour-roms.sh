@@ -3,11 +3,11 @@
 # releases. Notes must say which Colima and Y2 rows actually ran.
 #
 # Usage: tools/publish-flavour-roms.sh
-# Needs: gh, the zips in firmware/out/first-install-t44u-chg, updater.png
+# Needs: gh, the zips in firmware/out/first-install-t56u, updater.png
 # from the current 0.5.5 Iridium Full release (or a local copy).
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-out="$root/firmware/out/first-install-t44u-chg"
+out="$root/firmware/out/first-install-t56u"
 icon=${UPDATER_PNG:-"$root/updater.png"}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

@@ -5,6 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Your first evening with PodBox on the Y2</title>
 <meta name="description" content="After PodBox is installed: the same card and Wi-Fi questions as Rockbox, then PodBox’s own menus and folders.">
+<link rel="canonical" href="https://ryan-specter.github.io/y2linux-vpod/guide/podbox/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Iridium and vPod">
+<meta property="og:title" content="Your first evening with PodBox on the Y2">
+<meta property="og:description" content="After PodBox is installed: the same card and Wi-Fi questions as Rockbox, then PodBox’s own menus and folders.">
+<meta property="og:url" content="https://ryan-specter.github.io/y2linux-vpod/guide/podbox/">
+<meta property="og:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Your first evening with PodBox on the Y2">
+<meta name="twitter:description" content="After PodBox is installed: the same card and Wi-Fi questions as Rockbox, then PodBox’s own menus and folders.">
+<meta name="twitter:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
 <meta name="theme-color" content="#ffd21f">
 <link rel="preload" href="../../assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../../shared/poster.css">
@@ -15,9 +26,9 @@
 <nav aria-label="Pages"><details><summary>Menu</summary><ul><li><a href="../../iridium/">Iridium</a></li><li><a href="../../vpod/">vPod</a></li><li><a href="../../days/">A week with it</a></li><li><a href="../../guide/">First evening</a></li><li><a href="../../get/">How to get it</a></li><li><a href="../../sync/">Your music</a></li><li><a href="../../how-it-was-built/">How it was made</a></li><li><a href="../../credits/">People</a></li></ul></details></nav></header><!-- /bar -->
 <main id="main">
 <section class="poster lead"><div class="in"><div class="left"><h1>Your first evening with&nbsp;PodBox.</h1><p class="big">PodBox is a Rockbox fork. The first hour is Rockbox’s hour, with PodBox’s own look once it opens.</p></div><div class="right"><div class="player"><img class="y2" src="../../assets/y2.webp" srcset="../../assets/y2-611.webp 611w, ../../assets/y2.webp 1222w" sizes="(min-width: 56rem) 40rem, 84vw" width="1222" height="1979" fetchpriority="high" alt=""><div class="screen"><img src="../../assets/rockbox-audio.png" width="320" height="240" alt="A Rockbox-family player showing a song"></div></div></div></div></section><article class="read">
-<div class="aside"><p><strong>Have your music and files off the microSD card first.</strong> Flash PodBox first. The flash leaves the card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned for vPod on that first start. Like Rockbox, PodBox needs a Windows or Linux card. Choose that when Iridium asks.</p><p>PodBox is made by <a href="https://github.com/anthonyfletcher/podbox">Anthony Fletcher</a>.</p></div>
+<div class="aside"><p><strong>Have your music and files off the microSD card first.</strong> Flash PodBox first. The flash leaves the card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned as FAT32 for vPod on that first start, which PodBox reads.</p><p>PodBox is made by <a href="https://github.com/anthonyfletcher/podbox">Anthony Fletcher</a>.</p></div>
 <h2>Name, card, Wi-Fi</h2>
-<p>Iridium asks your name, then Windows or Linux, then whether it may prepare the card. After that, Select is <strong>Choose a Network</strong> and Menu is <strong>Don't connect</strong>. If you join, Play, Previous and Next work as on every other first evening: change the letters, rub out, done. If it offers newer software, Select is <strong>Install</strong> and Menu is <strong>Use this version</strong>. A failed download offers <strong>Try Again</strong> or <strong>Use this version</strong>.</p>
+<p>Iridium asks your name, then whether it may prepare the card as FAT32. After that, Select is <strong>Choose a Network</strong> and Menu is <strong>Don't connect</strong>. If you join, Play, Previous and Next work as on every other first evening: change the letters, rub out, done. If it offers newer software, Select is <strong>Install</strong> and Menu is <strong>Use this version</strong>. A failed download offers <strong>Try Again</strong> or <strong>Use this version</strong>.</p>
 <h2>PodBox opens</h2>
 <p>You land in PodBox, not in Apple’s menus. Open Files, find a folder, play a song. The menus follow PodBox, so a setting you know from stock Rockbox may sit under a different heading.</p>
 <h2>Put music on it</h2>
@@ -30,6 +41,7 @@
 </main>
 <!-- end --><footer class="end"><div>
 <ul><li><a href="../../iridium/">Iridium</a></li><li><a href="../../vpod/">vPod</a></li><li><a href="../../days/">A week with it</a></li><li><a href="../../guide/">First evening</a></li><li><a href="../../get/">How to get it</a></li><li><a href="../../sync/">Your music</a></li><li><a href="../../how-it-was-built/">How it was made</a></li><li><a href="../../credits/">People</a></li><li><a href="../../repriseos/">RepriseOS</a></li><li><a href="../../repriseos/extensions/">All extensions</a></li><li><a href="../../ipod-classic/">iPod classic</a></li><li><a href="../../rockbox/">Rockbox</a></li><li><a href="../../lxde/">The desktop</a></li><li><a href="../../examples/">Everyday examples</a></li><li><a href="../../get/">How to get it</a></li><li><a href="../../progress/">What works tonight</a></li><li><a href="../../developers/">For developers</a></li><li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul>
+<p class="small"><strong>vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2.</strong> Iridium is the Linux distribution, forked from <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a>, that runs it on the Innioasis Y2.</p>
 <p class="small">Iridium and vPod are made by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. Every screen on this site is a real picture taken from the running software.</p>
 </div></footer><!-- /end -->
 </body>

@@ -137,18 +137,26 @@ cat > "$tmp/bin/iridium-fetch" <<STUB
 #!/bin/sh
 out=\$1; size=\$2; name=\$3; shift 3
 for url in "\$@"; do
+    src=
     case "\$url" in
-        https://example.invalid/*|file://*)
-            src=\${url#file://}
-            [ "\$src" = "\$url" ] && src=$tmp/net/\${url#https://example.invalid/}
-            if [ -f "\$src" ]; then
-                rm -f "\$out"; cp "\$src" "\$out" || exit 1
-                total=\$(wc -c < "\$out" | tr -d ' ')
-                printf '@download 0 %s %s\n' "\$total" "\$name"
-                printf '@download %s %s %s\n' "\$total" "\$total" "\$name"
-                exit 0
-            fi ;;
+        https://example.invalid/*) src=$tmp/net/\${url#https://example.invalid/} ;;
+        file://*) src=\${url#file://} ;;
+        https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main/*)
+            src=$tmp/net/primary-raw/\${url#https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main/} ;;
+        https://media.githubusercontent.com/media/ryan-specter/y2linux-vpod/main/*)
+            src=$tmp/net/primary-media/\${url#https://media.githubusercontent.com/media/ryan-specter/y2linux-vpod/main/} ;;
+        https://raw.githubusercontent.com/y1-community/y2linux-vpod/main/*)
+            src=$tmp/net/mirror/\${url#https://raw.githubusercontent.com/y1-community/y2linux-vpod/main/} ;;
+        https://media.githubusercontent.com/media/y1-community/y2linux-vpod/main/*)
+            src=$tmp/net/mirror/\${url#https://media.githubusercontent.com/media/y1-community/y2linux-vpod/main/} ;;
     esac
+    if [ -n "\$src" ] && [ -f "\$src" ]; then
+        rm -f "\$out"; cp "\$src" "\$out" || exit 1
+        total=\$(wc -c < "\$out" | tr -d ' ')
+        printf '@download 0 %s %s\n' "\$total" "\$name"
+        printf '@download %s %s %s\n' "\$total" "\$total" "\$name"
+        exit 0
+    fi
 done
 rm -f "\$out"; exit 1
 STUB
@@ -173,6 +181,18 @@ run() {
     IRIDIUM_REPRISE_BODY="$tmp/body.bin" IRIDIUM_STAGED="$tmp/stage" \
     IRIDIUM_INSTALL_CACHE="$tmp/cache" IRIDIUM_INSTALL_STATE="$tmp/cache/installed-state.tsv" \
     IRIDIUM_GAMES_REPO="file://$tmp/net" IRIDIUM_EXTENSION_CATALOG="file://$tmp/net" \
+        sh "$poc/iridium-install" "$@"
+}
+
+# The same command with the default public game repository addresses, so the
+# y1-community mirror can be exercised without changing the script.
+run_default() {
+    PATH="$tmp/bin:$PATH" IRIDIUM_VPOD="$tmp/bin/iridium-vpod" IRIDIUM_FETCH="$tmp/bin/iridium-fetch" \
+    IRIDIUM_REPRISE_ASSEMBLE="$tmp/bin/reprise-assemble" IRIDIUM_GAMES="$tmp/games" \
+    IRIDIUM_REPRISE_SEED="$tmp/seed" IRIDIUM_HOMEBREW_CATALOG="file://$tmp/net/homebrew.json" \
+    IRIDIUM_REPRISE_BODY="$tmp/body.bin" IRIDIUM_STAGED="$tmp/stage" \
+    IRIDIUM_INSTALL_CACHE="$tmp/cache" IRIDIUM_INSTALL_STATE="$tmp/cache/installed-state.tsv" \
+    IRIDIUM_EXTENSION_CATALOG="file://$tmp/net" \
         sh "$poc/iridium-install" "$@"
 }
 
@@ -357,6 +377,22 @@ mkdir -p "$tmp/vol/iPod_Control/Device"
 make_zip "$tmp/build/cw" "$tmp/net/games/clickwheel-games/new.zip" .
 printf 'clickwheel\tcw\tClick Game\t1.0\tnew.zip\t%s\t%s\tExample Games Ltd.\t2007\n' \
     "$(sum "$tmp/net/games/clickwheel-games/new.zip")" "$(sz "$tmp/net/games/clickwheel-games/new.zip")" > "$tmp/games/catalog-clickwheel.tsv"
+
+# Click-wheel games use our repository first. If it serves an LFS pointer (or
+# nothing), the y1-community mirror is tried next.
+mkdir -p "$tmp/net/primary-raw/games/clickwheel-games" "$tmp/net/mirror/games/clickwheel-games"
+printf 'version https://git-lfs.github.com/spec/v1\noid sha256:0000\nsize 1\n' \
+    > "$tmp/net/primary-raw/games/clickwheel-games/new.zip"
+cp "$tmp/net/games/clickwheel-games/new.zip" "$tmp/net/mirror/games/clickwheel-games/new.zip"
+rm -rf "$tmp/stage/clickwheel"
+run_default --stage clickwheel cw > "$tmp/out" || { cat "$tmp/out"; fail "mirror fallback for a click-wheel game"; }
+[ -f "$tmp/stage/clickwheel/cw.meta" ] && [ -f "$tmp/stage/clickwheel/cw.pkg" ] || fail "mirror fallback did not stage the game"
+run_default --unstage clickwheel cw > /dev/null
+rm -f "$tmp/net/mirror/games/clickwheel-games/new.zip"
+if run_default --stage clickwheel cw > "$tmp/out" 2>&1; then fail "an LFS pointer was staged"; fi
+grep -q 'Git LFS pointer' "$tmp/out" || { cat "$tmp/out"; fail "no plain sentence for an LFS pointer"; }
+echo "PASS: click-wheel game repository fallback"
+
 for kind in clickwheel game app extension; do
     run --list "$kind" > "$tmp/out" || { cat "$tmp/out"; fail "list $kind on a new card"; }
     [ -s "$tmp/out" ] && ! grep -qv '	-$' "$tmp/out" || { cat "$tmp/out"; fail "a new card shows something installed"; }

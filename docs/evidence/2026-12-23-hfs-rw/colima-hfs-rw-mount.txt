@@ -1,0 +1,9 @@
+ok: read-only HFS+ refuses mkdir
+ok: HFS+ journal off, rw write, unmount, fsck
+ok: journal re-enable is turned off again, fsck OK
+ok: podium-drive rw refuses HFS+ without the write-safe driver
+ok: podium-drive HFS+ journal off, rw write, unmount, fsck
+ok: podium-drive journal re-enable is turned off again, fsck OK
+ok: FAT32 rw write still works
+ok: podium-drive FAT32 rw write still works
+test-hfs-rw-mount: PASS

@@ -1176,7 +1176,8 @@ enum row_kind {
     ROW_NOTE,           /* text only: never selectable */
 };
 enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_PACKAGES, SCREEN_TWEAKS, SCREEN_HELP, SCREEN_SETTINGS,
-                 SCREEN_DRIVE, SCREEN_SETUP, SCREEN_UPDATE, SCREEN_GENERAL, SCREEN_REMOTE };
+                 SCREEN_DRIVE, SCREEN_SETUP, SCREEN_UPDATE, SCREEN_GENERAL, SCREEN_REMOTE,
+                 SCREEN_DEVELOPER };
 enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_USB, TOOL_YOUTUBE,
                TOOL_SSH_SHOW, TOOL_SSH_NEW,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_CARD_RESET,
@@ -1550,12 +1551,18 @@ static void menu_build(struct menu *m, int id)
         /* iPod Video software: only a package that carries that iPod. */
         if (access("/data/podium/guest/osos.bin", R_OK) == 0)
             menu_add(m, "Install iPod Software", NULL, ROW_TOOL, TOOL_IPSW);
-        /* RepriseOS extensions, apps and games through the one installer
-         * backend (iridium-install), shared with the guest's Extras. */
-        if (access("/usr/bin/iridium-install", X_OK) == 0 && package_has_reprise()) {
-            menu_add(m, "RepriseOS Extensions", NULL, ROW_TOOL, TOOL_REPRISE_EXTENSIONS);
-            menu_add(m, "RepriseOS Apps", NULL, ROW_TOOL, TOOL_REPRISE_APPS);
-            menu_add(m, "Get Games", NULL, ROW_TOOL, TOOL_GAMES);
+        /* Get More lists the same catalogs as RepriseOS Extras > Get More.
+         * Click-wheel games run on Classic OS and RepriseOS, so that row
+         * follows package_has_osos(); extensions, apps and homebrew games
+         * need the Reprise body. iridium-install is the one backend. */
+        if (access("/usr/bin/iridium-install", X_OK) == 0) {
+            if (package_has_osos())
+                menu_add(m, "Click-wheel Games", NULL, ROW_TOOL, TOOL_GAMES);
+            if (package_has_reprise()) {
+                menu_add(m, "RepriseOS Games", NULL, ROW_TOOL, TOOL_REPRISE_GAMES);
+                menu_add(m, "RepriseOS Apps", NULL, ROW_TOOL, TOOL_REPRISE_APPS);
+                menu_add(m, "RepriseOS Extensions", NULL, ROW_TOOL, TOOL_REPRISE_EXTENSIONS);
+            }
         }
         if (xp_desktop && xp_packages && access(DESKTOP_TOOL, X_OK) == 0)
             menu_add(m, "Install Firefox", access(IRIDIUM_STATE "/firefox-installed", F_OK) == 0
@@ -1574,12 +1581,6 @@ static void menu_build(struct menu *m, int id)
         menu_add(m, "USB", NULL, ROW_TOOL, TOOL_USB);
         if (access("/usr/bin/iridium-library", X_OK) == 0)
             menu_add(m, "Rebuild Music Library", NULL, ROW_TOOL, TOOL_LIBRARY);
-        if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/bin/mkfs.fat", X_OK) == 0)
-            menu_add(m, "Erase for Windows", NULL, ROW_TOOL, TOOL_FORMAT_WIN);
-        /* The Mac volume is made on the player, so a Mac is not needed to set
-         * the card up; the row appears only when the formatter is installed. */
-        if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/sbin/mkfs.hfsplus", X_OK) == 0)
-            menu_add(m, "Erase for Mac", NULL, ROW_TOOL, TOOL_FORMAT_MAC);
         /* The full reset: the whole card, both sides, back to new; set-up
          * and onboarding follow as for a new card. */
         if (access(SPLIT_TOOL, X_OK) == 0 && access("/usr/sbin/mkfs.exfat", X_OK) == 0)
@@ -1640,6 +1641,8 @@ static void menu_build(struct menu *m, int id)
         menu_add(m, "Software Update", "Get the Latest Version", ROW_OPEN, SCREEN_UPDATE);
         menu_add(m, "iPod Drive", "microSD Card", ROW_OPEN, SCREEN_DRIVE);
         menu_add(m, "General", "Name, Time and More", ROW_OPEN, SCREEN_GENERAL);
+        if (access("/usr/bin/iridium-format-vpod", X_OK) == 0)
+            menu_add(m, "Developer", "Advanced and Experimental", ROW_OPEN, SCREEN_DEVELOPER);
         if (xp_remote)
             menu_add(m, "Remote Access", "SSH", ROW_OPEN, SCREEN_REMOTE);
         menu_add(m, "Help", "Buttons and Tips", ROW_OPEN, SCREEN_HELP);
@@ -1679,6 +1682,13 @@ static void menu_build(struct menu *m, int id)
          * PODIUM_GPU=1 or /data/iridium/gpu-presenter. */
         menu_add(m, "Extra Memory", file_flag_on(IRIDIUM_STATE "/extra-ram", 1) ? "On" : "Off",
                  ROW_TOOL, TOOL_RAM);
+    } else if (id == SCREEN_DEVELOPER) {
+        m->title = "Developer";
+        if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/bin/mkfs.fat", X_OK) == 0)
+            menu_add(m, "Erase as FAT32", "Default, all computers", ROW_TOOL, TOOL_FORMAT_WIN);
+        if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/sbin/mkfs.hfsplus", X_OK) == 0)
+            menu_add(m, "Erase as HFS+", "Experimental, Mac only", ROW_TOOL, TOOL_FORMAT_MAC);
+        menu_add(m, "Onboarding and resets make FAT32", NULL, ROW_NOTE, 0);
     } else if (id == SCREEN_REMOTE) {
         m->title = "Remote Access";
         {
@@ -3737,18 +3747,93 @@ static void credits_refresh_async(void)
     while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) { }
 }
 
-/* First CSV field of each donor row (header "Name,..." skipped), up to cap
- * names. Handles an optional UTF-8 BOM and quoted names. Returns the count. */
+static int credits_csv_field(char **pp, char *out, size_t cap)
+{
+    char *p = *pp;
+    size_t k = 0;
+    if (*p == '"') {
+        p++;
+        while (*p && *p != '\r' && *p != '\n') {
+            if (*p == '"') {
+                if (p[1] == '"') {
+                    if (k + 1 < cap)
+                        out[k++] = '"';
+                    p += 2;
+                    continue;
+                }
+                p++;
+                break;
+            }
+            if (k + 1 < cap)
+                out[k++] = *p;
+            p++;
+        }
+    } else {
+        while (*p && *p != ',' && *p != '\r' && *p != '\n') {
+            if (k + 1 < cap)
+                out[k++] = *p;
+            p++;
+        }
+    }
+    out[k] = 0;
+    if (*p == ',')
+        p++;
+    *pp = p;
+    return 1;
+}
+
+static int credits_folded_eq(const char *a, const char *b)
+{
+    return strcasecmp(a, b) == 0;
+}
+
+static int credits_anonymous(const char *name)
+{
+    return credits_folded_eq(name, "Supporter") ||
+           credits_folded_eq(name, "Anonymous") ||
+           credits_folded_eq(name, "Anon") ||
+           credits_folded_eq(name, "Someone");
+}
+
+static int credits_self(const char *name)
+{
+    return credits_folded_eq(name, "Innioasis") ||
+           credits_folded_eq(name, "Y1") ||
+           strncasecmp(name, "innioasis", 9) == 0;
+}
+
+static int credits_date_key(const char *d)
+{
+    int day = 0, month = 0, year = 0;
+    if (sscanf(d, "%d/%d/%d", &day, &month, &year) != 3)
+        return 0;
+    if (year < 100)
+        year += 2000;
+    return year * 10000 + month * 100 + day;
+}
+
+struct credits_row {
+    char name[48];
+    int date;
+};
+
+static int credits_row_newer(const void *a, const void *b)
+{
+    const struct credits_row *ra = a, *rb = b;
+    return rb->date - ra->date;
+}
+
+/* Donor rows, newest first, deduped by name. Anonymous names keep every row.
+ * Outbound donations and our own names are never listed as donors. */
 static int credits_read_csv(const char *path, char names[][48], int cap)
 {
     FILE *f = fopen(path, "re");
     if (!f)
         return 0;
     char line[512];
-    int n = 0;
-    int first = 1;
-    int saw_header = 0;
-    while (n < cap && fgets(line, sizeof line, f)) {
+    struct credits_row rows[220];
+    int n = 0, first = 1, saw_header = 0;
+    while (n < 220 && fgets(line, sizeof line, f)) {
         char *p = line;
         if (first && (unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB &&
             (unsigned char)p[2] == 0xBF)
@@ -3756,21 +3841,10 @@ static int credits_read_csv(const char *path, char names[][48], int cap)
         first = 0;
         if (p[0] == '\r' || p[0] == '\n' || p[0] == 0)
             continue;
-        char name[48] = "";
-        if (*p == '"') {
-            p++;
-            size_t k = 0;
-            while (*p && *p != '"' && *p != '\r' && *p != '\n' && k + 1 < sizeof name)
-                name[k++] = *p++;
-            name[k] = 0;
-        } else {
-            char *end = strpbrk(p, ",\r\n");
-            size_t len = end ? (size_t)(end - p) : strlen(p);
-            if (len >= sizeof name)
-                len = sizeof name - 1;
-            memcpy(name, p, len);
-            name[len] = 0;
-        }
+        char name[48] = "", amount[24] = "", date[16] = "";
+        credits_csv_field(&p, name, sizeof name);
+        credits_csv_field(&p, amount, sizeof amount);
+        credits_csv_field(&p, date, sizeof date);
         if (!name[0])
             continue;
         if (!saw_header) {
@@ -3783,11 +3857,33 @@ static int credits_read_csv(const char *path, char names[][48], int cap)
         }
         if (!strcmp(name, "Name"))
             continue;
-        snprintf(names[n], 48, "%s", name);
+        if (amount[0] == '-')
+            continue;
+        if (credits_self(name))
+            continue;
+        snprintf(rows[n].name, sizeof rows[n].name, "%s", name);
+        rows[n].date = credits_date_key(date);
         n++;
     }
     fclose(f);
-    return n;
+    qsort(rows, (size_t)n, sizeof rows[0], credits_row_newer);
+    int out = 0;
+    for (int i = 0; i < n && out < cap; i++) {
+        if (!credits_anonymous(rows[i].name)) {
+            int dup = 0;
+            for (int j = 0; j < out; j++) {
+                if (credits_folded_eq(names[j], rows[i].name)) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (dup)
+                continue;
+        }
+        snprintf(names[out], 48, "%s", rows[i].name);
+        out++;
+    }
+    return out;
 }
 
 static void credits_add_line(const struct ui_font *f, int width, const char *text)
@@ -4093,16 +4189,16 @@ static void wait_bg_emulator(struct panel *p);
 
 static void format_page(struct panel *p, struct inputs *in, int mac)
 {
-    const char *title = mac ? "Erase for Mac" : "Erase for Windows";
+    const char *title = mac ? "Erase as HFS+" : "Erase as FAT32";
     char out[512] = "";
     if (screen_lock_require(p, in, 0, title) != 1)
         return;
     if (!confirm_page(p, in, IR_SYM_ALERT, title,
-                      mac ? "Erase this iPod for Mac?\n\n"
-                            "All its music and settings are erased. You can't undo this."
-                          : "Erase this iPod for Windows?\n\n"
+                      mac ? "Erase this iPod as HFS+?\n\n"
+                            "Experimental Mac-only format. All its music and settings are erased. You can't undo this."
+                          : "Erase this iPod as FAT32?\n\n"
                             "All its music and settings are erased. You can't undo this. "
-                            "This format also works with Linux and with a Mac.", "Erase"))
+                            "This format works with Windows, Linux and Mac.", "Erase"))
         return;
     wait_bg_emulator(p);
     busy_render(p, title, "Erasing", "Keep your Y2 turned on.");
@@ -4117,7 +4213,7 @@ static void format_page(struct panel *p, struct inputs *in, int mac)
         }
     }
     logline("conduit: format %s: rc %d %s", mac ? "mac" : "windows", rc, out[0] ? last_line(out) : "");
-    result_page(p, in, rc == 0, title, rc == 0 ? "Your iPod is ready\n\nConnect it to your computer to add music."
+    result_page(p, in, rc == 0, title, rc == 0 ? "Your iPod is ready."
                                                : (out[0] ? last_line(out) : "The iPod wasn't erased. Try again."));
 }
 
@@ -4235,8 +4331,7 @@ static void setup_reset_page(struct panel *p, struct inputs *in)
     } else if (!prompt_wifi_for_download(p, in, "download the latest software"))
         return;
     busy_render(p, title, "Erasing", "Keep your Y2 turned on.");
-    if (run_capture(drive_is_mac() ? "/usr/bin/iridium-format-vpod --mac --yes 2>&1"
-                                   : "/usr/bin/iridium-format-vpod --yes 2>&1", out, sizeof(out)) != 0) {
+    if (run_capture("/usr/bin/iridium-format-vpod --yes 2>&1", out, sizeof(out)) != 0) {
         result_page(p, in, 0, title, out[0] ? last_line(out) : "The iPod wasn't erased. Try again.");
         return;
     }
@@ -4272,7 +4367,7 @@ static void setup_reset_page(struct panel *p, struct inputs *in)
         }
     }
     profile_save_guest();
-    result_page(p, in, 1, title, "Your iPod is ready\n\nConnect it to your computer to add music.");
+    result_page(p, in, 1, title, "Your iPod is ready.");
 }
 
 /* Extras: RepriseOS extensions, apps and games through iridium-install, the
@@ -4547,30 +4642,6 @@ static void extras_catalog_page(struct panel *p, struct inputs *in, const char *
         if (rc == 0)
             profile_save_guest();
     }
-}
-
-static void games_page(struct panel *p, struct inputs *in)
-{
-    static struct menu m;
-    memset(&m, 0, sizeof m);
-    m.title = "Get Games";
-    menu_add(&m, "Click-wheel Games", NULL, ROW_TOOL, 0);
-    menu_add(&m, "RepriseOS Games", NULL, ROW_TOOL, 1);
-    int sel = 0, key;
-    for (;;) {
-        menu_render(p, &m, sel, -1, 0);
-        key = key_press(in, 1000);
-        if (key < 0 || key == KEY_BACK)
-            return;
-        if (key == KEY_UP || key == KEY_PAGEUP)
-            sel = menu_step(&m, sel, -1);
-        else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
-            sel = menu_step(&m, sel, 1);
-        else if (key == KEY_ENTER)
-            break;
-    }
-    extras_catalog_page(p, in, m.rows[sel].arg == 0 ? "clickwheel" : "game",
-                        m.rows[sel].arg == 0 ? "Click-wheel Games" : "RepriseOS Games");
 }
 
 /* Tools > System self-repair: verifies modular overlay and repairs OTA drift. */
@@ -4848,33 +4919,6 @@ static int has_guest_system(void)
     return 0;
 }
 
-/* Ask which computer the vPod drive is for: Mac uses HFS+, Windows and
- * Linux use FAT32. Returns 1 with fmt set to "mac" or "windows",
- * 0 on Back/stop. */
-static int ask_host_fmt(struct panel *p, struct inputs *in, char *fmt, size_t cap)
-{
-    struct menu m = {0};
-    m.n = 0;
-    m.title = "Which computer do you use?";
-    menu_add(&m, "Mac", NULL, ROW_TOOL, 0);
-    menu_add(&m, "Windows or Linux", NULL, ROW_TOOL, 1);
-    int sel = 0;
-    for (;;) {
-        menu_render(p, &m, sel, -1, 0);
-        int key = key_press(in, 1000);
-        if (key < 0 || key == KEY_BACK)
-            return 0;
-        if (key == KEY_UP || key == KEY_PAGEUP)
-            sel = menu_step(&m, sel, -1);
-        else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
-            sel = menu_step(&m, sel, 1);
-        else if (key == KEY_ENTER)
-            break;
-    }
-    snprintf(fmt, cap, "%s", sel == 0 ? "mac" : "windows");
-    return 1;
-}
-
 /* Ask how much of the card the iPod gets, in 5 % steps from 10 to 90 %. *want
  * holds the choice; the sizes are MiB. ipod_used and other_used are what is on
  * each side now, or -1 on a card that is about to be erased. Returns 1 on
@@ -4924,8 +4968,10 @@ static int space_page(struct panel *p, struct inputs *in, long total_mb, int *wa
 }
 
 /* Onboarding for a card that needs its vPod space: name, suggested player
- * name (editable), computer format, storage share, then a restart that stages
- * the card. After the restart onboarding completes with Wi-Fi and firmware. */
+ * name (editable), storage share, then a restart that stages the card as a
+ * FAT32 (Windows-format) iPod for the widest compatibility. HFS+ is an
+ * experimental option in Settings > Developer only. After the restart
+ * onboarding completes with Wi-Fi, firmware and starting the prepared guest. */
 static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb, int fat32_only)
 {
     static const struct ui_hint name_hints[] = {
@@ -4945,9 +4991,10 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb, 
                 want = v;
         }
     }
-    /* Rockbox cannot read an HFS+ drive: fix the host format to Windows. */
-    if (fat32_only)
-        snprintf(host, sizeof host, "windows");
+    /* Every onboarding, reset and erase makes a FAT32 (Windows-format) iPod,
+     * including Rockbox builds; HFS+ is an experimental Developer option. */
+    snprintf(host, sizeof host, "windows");
+    (void)fat32_only;
     /* A Y2 that has a name gives it to every card, and a set-up that was cut
      * short keeps its answers. Settings > General > Name changes it. */
     int ask_name = !suggestion[0];
@@ -5003,13 +5050,7 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb, 
             redraw_name = 1;
             continue;
         }
-        if (fat32_only)
-            snprintf(host, sizeof host, "windows");
-        else if (!ask_host_fmt(p, in, host, sizeof host)) {
-            if (!ask_name)
-                return;
-            continue;
-        }
+        snprintf(host, sizeof host, "windows");
         int go = space_page(p, in, card_mb, &want, -1, -1);
         if (go < 0)
             return;
@@ -5505,15 +5546,13 @@ static void onboarding_firmware(struct panel *p, struct inputs *in, const char *
     }
 }
 
-/* The last onboarding steps: Wi-Fi, the firmware's own setup, then the
- * finish page. When the card can run the image's firmware, the finish page
- * starts it (OK) and turns on "Start last system at power-on", so setup ends
- * inside RepriseOS (or the image's single firmware) instead of on a menu;
- * Menu opens the Iridium menu without starting anything. A card that cannot
- * run a guest yet (a Mac volume waiting for its first Mac connection) gets
- * the old "open Iridium" page. The pending file is removed before the
- * readiness check, because guest_ready_for_mode() refuses a guest while setup
- * is pending; all of setup's work is done by then. */
+/* The last onboarding steps: Wi-Fi, the firmware's own setup, then start the
+ * prepared guest straight away. Setup ends inside the ready firmware, so the
+ * owner can sync through USB passthrough instead of being sent to a computer.
+ * The pending file is removed before the readiness check, because
+ * guest_ready_for_mode() refuses a guest while setup is pending; all of
+ * setup's work is done by then. A card that cannot run a guest yet gets the
+ * short ready page and opens the Iridium menu. */
 static void onboarding_finish(struct panel *p, struct inputs *in, const char *player,
                               const char *host, const char *fw)
 {
@@ -5531,26 +5570,14 @@ static void onboarding_finish(struct panel *p, struct inputs *in, const char *pl
     const char *name = vpod_name_cache[0] ? vpod_name_cache : player;
     int idx = target && target[0] ? system_index(target) : -1;
     int can_start = idx >= 0 && guest_ready_for_mode(SYSTEMS[idx].mode);
-    char text[320];
     if (can_start) {
-        char ok_label[48];
-        snprintf(ok_label, sizeof ok_label, "Start %s", system_name(idx));
-        const struct ui_hint start_hints[] = {{UG_OK, ok_label}, {UG_BACK, "Iridium Menu"}};
-        snprintf(text, sizeof text,
-                 "You're all set\n\n%s is ready. To add music, connect it to your computer.", name);
-        inputs_drain(in);
-        message_render_hints(p, IR_SYM_DONE, "iPod", text, start_hints, 2);
-        int key = page_wait(in);
-        if (key == KEY_ENTER) {
-            mode_store(idx);
-            if (access(AUTOBOOT_FILE, F_OK) != 0)
-                autoboot_toggle();
-            onboarding_next = idx;
-        } else if (key >= 0) {
-            onboarding_next = ONBOARDING_MENU;
-        }
+        mode_store(idx);
+        if (access(AUTOBOOT_FILE, F_OK) != 0)
+            autoboot_toggle();
+        onboarding_next = idx;
     } else {
-        snprintf(text, sizeof text, "You're all set\n\n%s is set up.", name);
+        char text[320];
+        snprintf(text, sizeof text, "Your iPod is ready\n\n%s is set up.", name);
         inputs_drain(in);
         message_render_hints(p, IR_SYM_DONE, "iPod", text, ok_cont, 1);
         if (page_wait(in) == KEY_ENTER)
@@ -6512,7 +6539,7 @@ go_back:
                 else if (r->arg == TOOL_REPRISE_GAMES)
                     extras_catalog_page(p, in, "game", "RepriseOS Games");
                 else if (r->arg == TOOL_GAMES)
-                    games_page(p, in);
+                    extras_catalog_page(p, in, "clickwheel", "Click-wheel Games");
                 else if (r->arg == TOOL_REPAIR)
                     repair_page(p, in);
                 else if (r->arg == TOOL_IRIDIUM_UPDATE)
@@ -6700,6 +6727,10 @@ static int run_emulator(struct panel *p, const char *label)
     /* The guest's disk must have no other writer: MTP's view of it goes. */
     if (system("/usr/bin/iridium-vpod unshare >/dev/null 2>&1") != 0)
         logline("conduit: the vPod drive's MTP folder did not unmount");
+    /* Repair or seed the valid Preferences right before the guest starts, so
+     * a fresh card never asks for the language again (seed, 2026-12-23). */
+    if (access("/usr/bin/iridium-profile", X_OK) == 0)
+        system("/usr/bin/iridium-profile prefs >/dev/null 2>&1");
     /* Do not rewrite the disk's SysInfo here. The guest owns the disk's
      * identity; a write changes what the guest sees, touches
      * /data/podium/vpod-sync.stamp and drops the guest snapshot, so the next

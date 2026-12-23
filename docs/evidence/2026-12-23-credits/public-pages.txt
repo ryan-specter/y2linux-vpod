@@ -1,0 +1,12 @@
+Public pages checked 2026-12-23 ~22:26Z with curl. Titles from HTML.
+ko-fi.com/teamslide : Support Ryan Specter / 87 Supporters (inbound page)
+buymeacoffee.com/ryanspecter : Ryan Specter / 18 supporters (inbound page)
+boosty.to/leska1337 : Leska1337, better-Y developer, Donate
+ko-fi.com/panda21023 and /shop : Panda, Y1 themes shop
+boosty.to/arthurmoss post ee857e14 : Arthur Moss Pip-Boy themes, Ryan Specter comment on page
+github.com/sippedaway : sippedaway (sipped), web developer
+ko-fi.com/N7X822166I -> Support SPYCE ko-fi.com/spycemagic
+ko-fi.com/S8J823WMNX -> ismileblue, Developer of JJ Launcher
+ko-fi.com/D1J022JDWT -> Support TheSolarProject ko-fi.com/thesolarproject
+rockbox.org Donate link exists; no CSV outbound row to Rockbox
+repriseos.com, github.com/SchulzCode/Y2Linux: project pages, no donation row

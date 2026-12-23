@@ -5,6 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Your first evening with Rockbox on the Y2</title>
 <meta name="description" content="After Rockbox is installed: set up the card for Windows or Linux, put songs on as files, and play them from the folders you already keep.">
+<link rel="canonical" href="https://ryan-specter.github.io/y2linux-vpod/guide/rockbox/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Iridium and vPod">
+<meta property="og:title" content="Your first evening with Rockbox on the Y2">
+<meta property="og:description" content="After Rockbox is installed: set up the card for Windows or Linux, put songs on as files, and play them from the folders you already keep.">
+<meta property="og:url" content="https://ryan-specter.github.io/y2linux-vpod/guide/rockbox/">
+<meta property="og:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Your first evening with Rockbox on the Y2">
+<meta name="twitter:description" content="After Rockbox is installed: set up the card for Windows or Linux, put songs on as files, and play them from the folders you already keep.">
+<meta name="twitter:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
 <meta name="theme-color" content="#ff8126">
 <link rel="preload" href="../../assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../../shared/poster.css">
@@ -15,14 +26,13 @@
 <nav aria-label="Pages"><details><summary>Menu</summary><ul><li><a href="../../iridium/">Iridium</a></li><li><a href="../../vpod/">vPod</a></li><li><a href="../../days/">A week with it</a></li><li><a href="../../guide/">First evening</a></li><li><a href="../../get/">How to get it</a></li><li><a href="../../sync/">Your music</a></li><li><a href="../../how-it-was-built/">How it was made</a></li><li><a href="../../credits/">People</a></li></ul></details></nav></header><!-- /bar -->
 <main id="main">
 <section class="poster lead"><div class="in"><div class="left"><h1>Your first evening with&nbsp;Rockbox.</h1><p class="big">Same player, same card questions, then a different way of listening. Folders, files, and the wheel.</p></div><div class="right"><div class="player"><img class="y2" src="../../assets/y2.webp" srcset="../../assets/y2-611.webp 611w, ../../assets/y2.webp 1222w" sizes="(min-width: 56rem) 40rem, 84vw" width="1222" height="1979" fetchpriority="high" alt=""><div class="screen"><img src="../../assets/rockbox-audio.png" width="320" height="240" alt="A song playing in Rockbox"></div></div></div></div></section><article class="read">
-<div class="aside"><p><strong>Have your music and files off the microSD card first.</strong> Flash Rockbox first. The flash leaves the card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned for vPod on that first start. Rockbox reads a card laid out for Windows or Linux. Choose that when Iridium asks. A Mac can still copy files onto that card.</p></div>
+<div class="aside"><p><strong>Have your music and files off the microSD card first.</strong> Flash Rockbox first. The flash leaves the card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned as FAT32 for vPod on that first start, which Rockbox reads.</p></div>
 <h2>Flash, then put the card in</h2>
 <p>Install the package, wait until the player starts, then put the microSD card in if it is not already there. With no card, the player asks for one.</p>
 <h2>It asks your name</h2>
 <p>The Y2 wakes up and asks who you are, then what to call the player. Turn the wheel through the letters. Play changes the set. Previous rubs out. Next means done.</p>
-<h2>Choose Windows or Linux</h2>
-<p>This is the question that matters for Rockbox. Windows or Linux lays the card out so Rockbox can see your files. Mac format is for people who will only ever use Apple’s iPod software.</p>
-<p>Then it asks whether it may wipe and repartition the card for vPod. If the card already holds a vPod, it keeps what is there.</p>
+<h2>The card is prepared</h2>
+<p>Setup lays the card out as FAT32 (Windows format) automatically, so Rockbox can see your files. It asks whether it may wipe and repartition the card for vPod. If the card already holds a vPod, it keeps what is there.</p>
 <h2>Wi-Fi can wait</h2>
 <p>Select is <strong>Choose a Network</strong>. Menu is <strong>Don't connect</strong>. If you join, pick the network and type the password with the wheel. Play cycles small letters, capitals, numbers and symbols. Previous deletes. Next finishes. If the player is online it may offer newer Rockbox. Select is <strong>Install</strong>. Menu is <strong>Use this version</strong>. If a download fails, Select is <strong>Try Again</strong>. Menu is still <strong>Use this version</strong>.</p>
 <h2>Rockbox opens</h2>
@@ -39,6 +49,7 @@
 </main>
 <!-- end --><footer class="end"><div>
 <ul><li><a href="../../iridium/">Iridium</a></li><li><a href="../../vpod/">vPod</a></li><li><a href="../../days/">A week with it</a></li><li><a href="../../guide/">First evening</a></li><li><a href="../../get/">How to get it</a></li><li><a href="../../sync/">Your music</a></li><li><a href="../../how-it-was-built/">How it was made</a></li><li><a href="../../credits/">People</a></li><li><a href="../../repriseos/">RepriseOS</a></li><li><a href="../../repriseos/extensions/">All extensions</a></li><li><a href="../../ipod-classic/">iPod classic</a></li><li><a href="../../rockbox/">Rockbox</a></li><li><a href="../../lxde/">The desktop</a></li><li><a href="../../examples/">Everyday examples</a></li><li><a href="../../get/">How to get it</a></li><li><a href="../../progress/">What works tonight</a></li><li><a href="../../developers/">For developers</a></li><li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul>
+<p class="small"><strong>vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2.</strong> Iridium is the Linux distribution, forked from <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a>, that runs it on the Innioasis Y2.</p>
 <p class="small">Iridium and vPod are made by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. Every screen on this site is a real picture taken from the running software.</p>
 </div></footer><!-- /end -->
 </body>

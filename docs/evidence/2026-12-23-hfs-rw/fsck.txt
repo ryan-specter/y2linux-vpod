@@ -1,0 +1,35 @@
+Colima 22:31Z, sudo, kernel 6.8.0-117 aarch64.
+Journaled volume attr before Linux mount: 0x80002100
+iridium-vpod mount rw, mkdir LinuxWrite, copy, umount.
+
+=== fsck after first write ===
+** /dev/loop0 (NO WRITE)
+   Executing fsck_hfs (version 540.1-Linux).
+** Checking non-journaled HFS Plus Volume.
+   The volume name is IPOD
+** Checking extents overflow file.
+** Checking catalog file.
+** Checking multi-linked files.
+** Checking catalog hierarchy.
+** Checking extended attributes file.
+** Checking volume bitmap.
+** Checking volume information.
+** The volume IPOD appears to be OK.
+after attr 0x80000100 jib 0 journaled False
+
+re-enabled journal bits (attr | 0x2100, jib 2)
+
+=== fsck after journal re-enable ===
+** /dev/loop0 (NO WRITE)
+   Executing fsck_hfs (version 540.1-Linux).
+** Checking non-journaled HFS Plus Volume.
+   The volume name is IPOD
+** Checking extents overflow file.
+** Checking catalog file.
+** Checking multi-linked files.
+** Checking catalog hierarchy.
+** Checking extended attributes file.
+** Checking volume bitmap.
+** Checking volume information.
+** The volume IPOD appears to be OK.
+after2 attr 0x80000100 jib 0 journaled False

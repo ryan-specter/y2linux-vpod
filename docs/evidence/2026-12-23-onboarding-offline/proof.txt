@@ -1,0 +1,26 @@
+Proof email for onboarding
+
+claim      offline Skip keeps packaged firmware; player not verified
+date       2026-12-23 (UTC)
+agent      ryan@MacBookAir.lan
+evidence   /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-23-onboarding-offline
+
+build
+  update.sh=6472bf97
+  rbupdate=03ef79c3
+  conduit-tree=16316ed9
+
+commands
+  sh firmware/poc/tests/test-reprise-update-sh.sh
+  tools/cam-shot docs/evidence/2026-12-23-onboarding-offline/cam-y2.png
+
+observed
+  - Host tests named Wi-Fi/internet/server/listing/download failures; --seed still installs; camera shows Y2 Login
+
+not observed
+  - new onboarding pages on the Y2; Classic pair; zip rebuild; deploy
+
+attachments (the proof; open these)
+  cam-y2.png                                  1194976 B  sha256 5eca1a4d8a191a48b6e1c6c87c7316eb812590e3c92f73a7b0f6649ffeb880cf
+
+Next: when SSH works, film Don't connect and a failed update on the Y2 with the Classic

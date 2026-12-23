@@ -1,0 +1,3 @@
+test-credits-filter: PASS
+fixture: Supporter, Supporter, Ada
+live inbound unique: 133; projects: 7

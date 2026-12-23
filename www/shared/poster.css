@@ -195,6 +195,13 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 .read th, .read td { text-align: left; vertical-align: top; padding: .85rem .9rem .85rem 0; border-bottom: 2px solid var(--ring); }
 .read th { font-weight: 700; } .read thead th { border-bottom-color: var(--ink); }
 .scroll { overflow-x: auto; }
+@media (max-width: 55.99rem) {
+  .read .scroll.spec > table, .read .scroll.spec thead, .read .scroll.spec tbody, .read .scroll.spec tr, .read .scroll.spec th, .read .scroll.spec td { display: block; width: auto; }
+  .read .scroll.spec thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .read .scroll.spec tr { padding: .9rem 0 1.1rem; border-bottom: 2px solid var(--ring); }
+  .read .scroll.spec th, .read .scroll.spec td { padding: .15rem 0; border-bottom: 0; }
+  .read .scroll.spec tbody th { font-size: 1.18rem; }
+}
 .preview { margin-top: 1.4rem; }
 .preview table { width: 100%; border-collapse: collapse; font-size: 1.1rem; line-height: 1.4; }
 .preview th, .preview td { text-align: left; vertical-align: top; padding: .85rem .9rem .85rem 0; border-bottom: 2px solid currentColor; }

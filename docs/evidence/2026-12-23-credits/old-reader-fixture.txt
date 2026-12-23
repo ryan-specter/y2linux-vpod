@@ -1,0 +1,23 @@
+Command: Colima cc of current firmware/poc/podium-conduit.c credits_read_csv
+Fixture:
+Name,Amount,Date,URL,Method,Message
+Supporter,1,06/01/2026,,Ko-fi,
+Ada,2,02/01/2026,,Ko-fi,
+innioasis,3,04/01/2026,,PayPal,
+Leska,-7,05/01/2026,,Boosty,
+Ada,4,01/01/2026,,Ko-fi,
+Supporter,5,03/01/2026,,Ko-fi,
+Y1,6,07/01/2026,,PayPal,
+
+old_csv_count 7
+old_csv[0]=Supporter
+old_csv[1]=Ada
+old_csv[2]=innioasis
+old_csv[3]=Leska
+old_csv[4]=Ada
+old_csv[5]=Supporter
+old_csv[6]=Y1
+
+Later test-credits.sh fixture also had "Quoted, Name". Unpatched reader printed:
+csv returned 8: Supporter | Ada | innioasis | Leska
+FAIL: credits checks failed

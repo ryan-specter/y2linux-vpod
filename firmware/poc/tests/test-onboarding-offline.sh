@@ -27,6 +27,12 @@ grep -q 'download failed' "$u" || fail "update script does not name a failed dow
 grep -q 'Check your Wi-Fi and try again' "$r" &&
     fail "rbupdate still uses the generic Wi-Fi download error"
 grep -q 'download failed' "$r" || fail "rbupdate does not name a failed download"
+grep -q 'You.re all set' "$c" && fail "setup finish still shows an all-set page"
+grep -q 'To add music, connect it to your computer' "$c" &&
+    fail "setup finish still tells the owner to connect to a computer"
+grep -q 'onboarding_next = idx;' "$c" || fail "setup finish does not start the prepared guest"
+grep -q 'iridium-profile prefs' "$c" ||
+    fail "guest start does not seed the valid Preferences"
 grep -q 'inputs_drain(in);' "$c" || fail "onboarding pages no longer drain leftover keys"
 grep -q 'n == 1' "$c" || fail "one-choice pages lost the Menu/Back rule"
 

@@ -1,0 +1,8 @@
+fetched: 2026-12-23T22:28:21Z
+url: https://innioasis.app/donors.csv
+HTTP/2 200 
+content-type: text/csv; charset=utf-8
+last-modified: Wed, 23 Dec 2026 20:18:50 GMT
+etag: W/"6b2c2caa-4a32"
+sha256: 8f7dfb6b44c72a46091d9561c41c20f92d37a85b5d6a452b339534e38199a5a6
+lines:      160

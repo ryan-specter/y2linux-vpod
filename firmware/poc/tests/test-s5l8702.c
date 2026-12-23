@@ -2816,6 +2816,59 @@ int main(void) {
         assert(chg == 0u);                              /* no charger-ID voltage */
     }
 
+    /* Host percent must land in the Classic gauge bucket a real Classic would
+     * show for that charge. The OS counts how many of the 15 ADC thresholds
+     * at 0x089d34da are <= the reading (0x082b2f9c); a wrong mV/ADC map puts
+     * 10 %, 50 % or 90 % in the same bucket or in the neighbour. */
+    {
+        static const uint16_t thresh[15] = {
+            675, 721, 732, 750, 761, 769, 776, 784, 792, 801, 825, 847, 865, 877, 901
+        };
+        /* Inclusive host-percent ranges for levels 0..15, from that gauge. */
+        static const int last_pct[16] = {
+            2, 10, 16, 23, 30, 36, 43, 50, 56, 63, 70, 76, 83, 90, 96, 100
+        };
+        int pct, level, expect;
+        uint32_t adc, adc40_batt, adc40_chg;
+        char frame[8];
+
+        g_test_cable = 0;
+        wheel_wait_us(260000u); s5l8702_pmu_tick();
+        for (pct = 0; pct <= 100; pct++) {
+            snprintf(frame, sizeof frame, "%%%03du", pct);
+            send_battery_frame(frame);
+            adc = pmu_adc(1u, 0);
+            level = 0;
+            while (level < 15 && thresh[level] <= adc) level++;
+            expect = 0;
+            while (expect < 15 && pct > last_pct[expect]) expect++;
+            if (level != expect) {
+                fprintf(stderr, "battery map: host %d %% adc %u -> level %d, want %d\n",
+                        pct, adc, level, expect);
+                assert(level == expect);
+            }
+        }
+        send_battery_frame("%040u");
+        adc40_batt = pmu_adc(1u, 0);
+        send_battery_frame("%010u");
+        {
+            uint32_t a10 = pmu_adc(1u, 0);
+            send_battery_frame("%050u");
+            uint32_t a50 = pmu_adc(1u, 0);
+            send_battery_frame("%090u");
+            uint32_t a90 = pmu_adc(1u, 0);
+            assert(a10 < a50 && a50 < a90);            /* 10/50/90 are distinct fills */
+        }
+        g_test_cable = 1;
+        wheel_wait_us(260000u); s5l8702_pmu_tick();
+        send_battery_frame("%040c");
+        adc40_chg = pmu_adc(1u, 0);
+        assert(adc40_chg == adc40_batt);               /* charging does not force full ADC */
+        printf("battery map: 0..100 buckets ok; 40%% adc batt=%u chg=%u\n",
+               adc40_batt, adc40_chg);
+        send_battery_frame("%100u");
+    }
+
     /* 3d. Audio DSP at 0x38500000: the start (+0x984) reports the program running
      * in +0xA98 bit 2 without an interrupt (the OS polls it, 0x0809ADAC); +0xC48
      * clears the bits written; a job posted to the mailbox +0x100 completes with

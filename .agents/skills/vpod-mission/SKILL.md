@@ -196,6 +196,10 @@ A task is done when all of these hold, and the reply says which ones were not
 reached:
 
 - the done-criterion from step 2 is met and its check was actually run;
+- GUI or audio work drove real input (Y2 `tools/e2e-guest.sh` / `e2e-media` /
+  `e2e-use`, or Colima guest stdin Select/wheel/Menu) and captured
+  `tools/cam-shot` plus a microphone sample; `tools/test-all` includes
+  `test-owner-observe` for that camera and mic;
 - the smallest relevant check passes (`firmware/build-package.py`,
   `tools/y2`, `tools/test-all`, or the narrower test the change touches);
 - every live action (a deploy, a guest restart, an attach, a sync, a check)
