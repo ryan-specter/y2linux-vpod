@@ -23,7 +23,7 @@
       <a class="go" href="#body">Hear the story</a>
     </div>
     <div class="right stage">
-      <svg class="cable from-player" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M50 0 V100"/></svg>
+      <svg class="cable from-player" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="edge w" d="M50 0 V100"/><path class="body w" d="M50 0 V100"/><path class="gloss w" d="M50 0 V100"/></svg>
       <div class="player hint" data-player data-frames="assets/wheel/">
         <img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 56rem) 26.7rem, 84vw" width="1222" height="1979" fetchpriority="high" alt="A silver Innioasis Y2 seen from the front">
         <div class="screen"><img src="assets/wheel/main-0.png" width="320" height="240" alt="iPod main menu, Music selected" fetchpriority="high"></div>
@@ -37,6 +37,23 @@
         </div>
         <p class="quiet" aria-live="polite"></p>
       </div>
+      <div class="player-end" aria-hidden="true"><svg viewBox="0 0 80 158" aria-hidden="true">
+      <defs>
+        <linearGradient id="pe-shell" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#9ca3ad"/><stop offset=".13" stop-color="#d6dbe1"/><stop offset=".34" stop-color="#ffffff"/><stop offset=".56" stop-color="#f2f4f7"/><stop offset=".8" stop-color="#c8ced6"/><stop offset="1" stop-color="#8d949f"/></linearGradient>
+        <linearGradient id="pe-metal" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#7a818c"/><stop offset=".2" stop-color="#c8ced6"/><stop offset=".43" stop-color="#f5f7f9"/><stop offset=".68" stop-color="#b9c0ca"/><stop offset=".88" stop-color="#8a919c"/><stop offset="1" stop-color="#6e7580"/></linearGradient>
+        <linearGradient id="pe-boot" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8d949e"/><stop offset=".2" stop-color="#d2d6dc"/><stop offset=".45" stop-color="#ffffff"/><stop offset=".72" stop-color="#d9dde2"/><stop offset="1" stop-color="#969da7"/></linearGradient>
+      </defs>
+      <g transform="translate(0 158) scale(1 -1)">
+        <path d="M33.5 0h13v27c0 6 2.5 10.5 6.5 15H27c4-4.5 6.5-9 6.5-15z" fill="url(#pe-boot)" stroke="#8d949e" stroke-width=".8"/>
+        <rect x="32.8" y="9" width="14.4" height="2.4" rx="1.2" fill="#9ea5af" opacity=".75"/><rect x="31.8" y="17" width="16.4" height="2.4" rx="1.2" fill="#9ea5af" opacity=".75"/><rect x="30.2" y="25" width="19.6" height="2.4" rx="1.2" fill="#9ea5af" opacity=".75"/>
+        <rect x="17.5" y="40" width="45" height="80" rx="12" fill="url(#pe-shell)" stroke="#8d949e" stroke-width=".9"/>
+        <rect x="22.6" y="47" width="4.4" height="62" rx="2.2" fill="#ffffff" opacity=".6"/>
+        <rect x="22.5" y="117" width="35" height="8" rx="3" fill="url(#pe-boot)" stroke="#858c96" stroke-width=".8"/>
+        <rect x="25.5" y="124" width="29" height="29" rx="6.5" fill="url(#pe-metal)" stroke="#6e7580" stroke-width=".9"/>
+        <rect x="27.6" y="127.2" width="24.8" height="2.1" rx="1.05" fill="#ffffff" opacity=".55"/>
+        <rect x="29" y="145.5" width="22" height="1.8" rx=".9" fill="#565d67" opacity=".8"/>
+      </g>
+    </svg></div>
       <button class="clicker" type="button" aria-pressed="false">Clicker</button>
     </div>
   </div>
@@ -44,7 +61,7 @@
 
 <section class="poster" id="body" data-poster="orange">
   <div class="in">
-    <svg class="cable" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="w" d="M84.6 0 C84.6 17 54 5 54 30 V66 C54 94 15 80 15 100"/><path class="n" d="M50 0 C50 7 104 3 104 15 V85 C104 97 50 93 50 100"/></svg>
+    <svg class="cable" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="edge w" d="M84.6 0 C84.6 17 54 5 54 30 V66 C54 94 15 80 15 100"/><path class="body w" d="M84.6 0 C84.6 17 54 5 54 30 V66 C54 94 15 80 15 100"/><path class="gloss w" d="M84.6 0 C84.6 17 54 5 54 30 V66 C54 94 15 80 15 100"/><path class="edge n" d="M50 0 C50 7 104 3 104 15 V85 C104 97 50 93 50 100"/><path class="body n" d="M50 0 C50 7 104 3 104 15 V85 C104 97 50 93 50 100"/><path class="gloss n" d="M50 0 C50 7 104 3 104 15 V85 C104 97 50 93 50 100"/></svg>
     <h2 class="left">First, it needed a&nbsp;body.</h2>
     <div class="right big">
       <p>Apple stopped making the iPod. The songs stayed. So did the habit: thumb on a wheel, eyes somewhere else.</p>
@@ -55,7 +72,7 @@
 
 <section class="poster" data-poster="violet">
   <div class="in">
-    <svg class="cable" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="w" d="M15 0 C15 30 22 60 22 100"/><path class="n" d="M50 0 V30"/></svg>
+    <svg class="cable" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="edge w" d="M15 0 C15 30 22 60 22 100"/><path class="body w" d="M15 0 C15 30 22 60 22 100"/><path class="gloss w" d="M15 0 C15 30 22 60 22 100"/><path class="edge n" d="M50 0 V30"/><path class="body n" d="M50 0 V30"/><path class="gloss n" d="M50 0 V30"/></svg>
     <figure class="frame left5"><img src="assets/iridium-dark-home.png" width="480" height="360" loading="lazy" alt="Iridium's first menu on a dark background: iPod, Rockbox, Linux, Extras, Settings, Power Off"></figure>
     <div class="right7">
       <h2>Then, a&nbsp;stage.</h2>
@@ -74,7 +91,7 @@
 
 <section class="poster" data-poster="yellow">
   <div class="in">
-    <svg class="cable" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="w" d="M22 0 C22 9 66 3 66 14 V29 C66 46 17 35 17 53 V82 C17 97 80.3 90 80.3 100"/><path class="n" d="M50 0 C50 7 104 3 104 13 V88 C104 97 50 94 50 100"/></svg>
+    <svg class="cable" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="edge w" d="M22 0 C22 9 66 3 66 14 V29 C66 46 17 35 17 53 V82 C17 97 80.3 90 80.3 100"/><path class="body w" d="M22 0 C22 9 66 3 66 14 V29 C66 46 17 35 17 53 V82 C17 97 80.3 90 80.3 100"/><path class="gloss w" d="M22 0 C22 9 66 3 66 14 V29 C66 46 17 35 17 53 V82 C17 97 80.3 90 80.3 100"/><path class="edge n" d="M50 0 C50 7 104 3 104 13 V88 C104 97 50 94 50 100"/><path class="body n" d="M50 0 C50 7 104 3 104 13 V88 C104 97 50 94 50 100"/><path class="gloss n" d="M50 0 C50 7 104 3 104 13 V88 C104 97 50 94 50 100"/></svg>
     <div class="left">
       <h2>Then, a good&nbsp;lie.</h2>
       <p class="big">The iPod’s software only knows one world: its own circuit board. vPod is a second circuit board, made of nothing. It sits between the two and answers every question with a straight face.</p>
@@ -95,7 +112,23 @@
       <p class="big">Plug it in and an iPod appears where iPods always appeared. Drag an album across, eject, walk out of the door.</p>
       <a class="go" href="sync/">Plug it in</a>
     </div>
-    <div class="plug right" aria-hidden="true"><svg viewBox="0 0 80 156"><path class="boot" d="M34.3 0h11.4v30c0 6 2.3 10 6.3 14H28c4-4 6.3-8 6.3-14z"/><rect class="rib" x="33.5" y="10" width="13" height="2.2" rx="1.1"/><rect class="rib" x="32.5" y="18" width="15" height="2.2" rx="1.1"/><rect class="rib" x="31" y="26" width="18" height="2.2" rx="1.1"/><rect class="body" x="19" y="42" width="42" height="76" rx="9"/><rect class="collar" x="24" y="116" width="32" height="7" rx="2"/><rect class="ferrule" x="26" y="122" width="28" height="26" rx="5"/><rect class="seam" x="29" y="141" width="22" height="2" rx="1"/><rect class="rib" x="28" y="124" width="24" height="2.5" rx="1"/></svg></div>
+    <div class="plug right" aria-hidden="true">
+    <svg viewBox="0 0 80 158" aria-hidden="true">
+      <defs>
+        <linearGradient id="ps-shell" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#9ca3ad"/><stop offset=".13" stop-color="#d6dbe1"/><stop offset=".34" stop-color="#ffffff"/><stop offset=".56" stop-color="#f2f4f7"/><stop offset=".8" stop-color="#c8ced6"/><stop offset="1" stop-color="#8d949f"/></linearGradient>
+        <linearGradient id="ps-metal" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#7a818c"/><stop offset=".2" stop-color="#c8ced6"/><stop offset=".43" stop-color="#f5f7f9"/><stop offset=".68" stop-color="#b9c0ca"/><stop offset=".88" stop-color="#8a919c"/><stop offset="1" stop-color="#6e7580"/></linearGradient>
+        <linearGradient id="ps-boot" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8d949e"/><stop offset=".2" stop-color="#d2d6dc"/><stop offset=".45" stop-color="#ffffff"/><stop offset=".72" stop-color="#d9dde2"/><stop offset="1" stop-color="#969da7"/></linearGradient>
+      </defs>
+      <path d="M33.5 0h13v27c0 6 2.5 10.5 6.5 15H27c4-4.5 6.5-9 6.5-15z" fill="url(#ps-boot)" stroke="#8d949e" stroke-width=".8"/>
+        <rect x="32.8" y="9" width="14.4" height="2.4" rx="1.2" fill="#9ea5af" opacity=".75"/><rect x="31.8" y="17" width="16.4" height="2.4" rx="1.2" fill="#9ea5af" opacity=".75"/><rect x="30.2" y="25" width="19.6" height="2.4" rx="1.2" fill="#9ea5af" opacity=".75"/>
+        <rect x="17.5" y="40" width="45" height="80" rx="12" fill="url(#ps-shell)" stroke="#8d949e" stroke-width=".9"/>
+        <rect x="22.6" y="47" width="4.4" height="62" rx="2.2" fill="#ffffff" opacity=".6"/>
+        <rect x="22.5" y="117" width="35" height="8" rx="3" fill="url(#ps-boot)" stroke="#858c96" stroke-width=".8"/>
+        <rect x="25.5" y="124" width="29" height="29" rx="6.5" fill="url(#ps-metal)" stroke="#6e7580" stroke-width=".9"/>
+        <rect x="27.6" y="127.2" width="24.8" height="2.1" rx="1.05" fill="#ffffff" opacity=".55"/>
+        <rect x="29" y="145.5" width="22" height="1.8" rx=".9" fill="#565d67" opacity=".8"/>
+    </svg>
+    </div>
     <ul class="hosts"><li>Finder</li><li>iTunes</li><li>Apple Devices</li><li>Rhythmbox</li></ul>
   </div>
 </section>
