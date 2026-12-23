@@ -331,6 +331,10 @@ static enum key key_wait(int timeout_ms)
             k = test_keys ? test_keys : "";
         if (timeout_ms >= 0 && *k != 'w')
             return K_TIMEOUT;
+        if (*k == 'w') {
+            k++;
+            return K_TIMEOUT;
+        }
         switch (*k ? *k++ : 'b') {
         case 'u': return K_UP;
         case 'd': return K_DOWN;
@@ -338,7 +342,6 @@ static enum key key_wait(int timeout_ms)
         case 'l': return K_LEFT;
         case 'r': return K_RIGHT;
         case 'p': return K_PLAY;
-        case 'w': return K_TIMEOUT;
         default: return K_BACK;
         }
     }
@@ -701,7 +704,9 @@ static int enter_text(const char *title, char *out, size_t size)
         case K_DOWN: pick = (pick + 1) % choices; break;
         case K_SELECT:
             if (pick == enter) return 1;
-            if (len + 1 < size) { out[len++] = ir_charset_pick(set, pick); out[len] = 0; }
+            if (pick == ir_charset_delete_index(set)) {
+                if (len) { out[--len] = 0; }
+            } else if (len + 1 < size) { out[len++] = ir_charset_pick(set, pick); out[len] = 0; }
             break;
         case K_LEFT:
             if (len) out[--len] = 0;
@@ -723,14 +728,12 @@ struct track_row {
     char thumb[256];
 };
 
-/* Parse TSV lines output by search/playlist into track_row array and show list + download UI. */
-static void track_list_page(const char *heading, char *raw)
+/* Parse TSV search/playlist output into tracks[]. Returns count parsed. */
+static int parse_tracks(char *raw, struct track_row *tracks, int max_tracks)
 {
-    struct track_row tracks[MAX_ITEMS];
-    struct item items[MAX_ITEMS];
-    int nt = 0, ni = 0, sel = 0;
+    int nt = 0;
 
-    for (char *p = raw; p && *p && nt < MAX_ITEMS; ) {
+    for (char *p = raw; p && *p && nt < max_tracks; ) {
         char *nl = strchr(p, '\n');
         if (nl) *nl++ = 0;
         if (!p[0] || !strcmp(p, "ok")) { p = nl; continue; }
@@ -744,13 +747,42 @@ static void track_list_page(const char *heading, char *raw)
             snprintf(t->artist, sizeof(t->artist), "%s", nf > 3 ? f[3] : "");
             snprintf(t->album, sizeof(t->album), "%s", nf > 4 ? f[4] : "");
             snprintf(t->thumb, sizeof(t->thumb), "%s", nf > 5 ? f[5] : "");
-            if (t->artist[0] && strcmp(t->artist, "YouTube") != 0)
-                add_item(items, &ni, 1, nt, t->dur, "%s - %s", t->title, t->artist);
-            else
-                add_item(items, &ni, 1, nt, t->dur, "%s", t->title);
             nt++;
         }
         p = nl;
+    }
+    return nt;
+}
+
+static void download_track(const struct track_row *t)
+{
+    song_progress = (struct ir_progress){ .pct = -1, .doing = "Getting Ready" };
+    char out[2048] = "";
+    int rc = yt_ctl(out, sizeof(out), 1, "download", t->id, t->title, t->artist, t->album);
+    song_progress.doing[0] = 0;
+    if (rc == -2)
+        return;
+    if (rc == 0 && strstr(out, "ok\t")) {
+        message(IR_SYM_DONE, "YouTube Music", "The song is on your iPod", 2500);
+    } else {
+        const char *why = ctl_error(out);
+        message(IR_SYM_ALERT, "YouTube Music", why ? why : "The song didn't download. Try again.", 5000);
+    }
+}
+
+/* Parse TSV lines output by search/playlist into track_row array and show list + download UI. */
+static void track_list_page(const char *heading, char *raw)
+{
+    struct track_row tracks[MAX_ITEMS];
+    struct item items[MAX_ITEMS];
+    int nt = parse_tracks(raw, tracks, MAX_ITEMS), ni = 0, sel = 0;
+
+    for (int i = 0; i < nt; i++) {
+        const struct track_row *t = &tracks[i];
+        if (t->artist[0] && strcmp(t->artist, "YouTube") != 0)
+            add_item(items, &ni, 1, i, t->dur, "%s - %s", t->title, t->artist);
+        else
+            add_item(items, &ni, 1, i, t->dur, "%s", t->title);
     }
 
     if (nt == 0) {
@@ -761,40 +793,281 @@ static void track_list_page(const char *heading, char *raw)
     for (;;) {
         int k = choose(heading, items, ni, &sel);
         if (k < 0) return;
-        struct track_row *t = &tracks[items[k].tag];
-        song_progress = (struct ir_progress){ .pct = -1, .doing = "Getting Ready" };
-        char out[2048] = "";
-        int rc = yt_ctl(out, sizeof(out), 1, "download", t->id, t->title, t->artist, t->album);
-        song_progress.doing[0] = 0;
-        if (rc == -2)
-            continue;
-        if (rc == 0 && strstr(out, "ok\t")) {
-            message(IR_SYM_DONE, "YouTube Music", "The song is on your iPod", 2500);
-        } else {
-            const char *why = ctl_error(out);
-            message(IR_SYM_ALERT, "YouTube Music", why ? why : "The song didn't download. Try again.", 5000);
-        }
+        download_track(&tracks[items[k].tag]);
     }
 }
 
-/* Search flow using the clickwheel picker. */
+/* Unified iPod-Classic-style live YouTube Music search:
+ * - While the keyboard tray is open, typing triggers a debounced (~450 ms)
+ *   non-blocking search whose matching rows appear live above the tray.
+ * - Pressing Menu dismisses the keyboard tray to browse the full results list
+ *   (or exits Search if the query and results are empty).
+ * - In results mode, Row 0 re-opens the keyboard tray; selecting a song
+ *   downloads it; Menu exits back to YouTube Music home. */
 static void search_page(void)
 {
-    char query[96] = "";
-    if (!enter_text("Search YouTube", query, sizeof(query)) || !query[0])
-        return;
+    char query[96] = "", searched[96] = "";
+    struct track_row tracks[MAX_ITEMS];
+    int nt = 0, set = 0, pick = 0;
+    int tray_open = 1, sel = 0, top = 0;
+    int searching = 0;
+    long long debounce_at = 0;
+    pid_t spid = -1;
+    int sfd = -1;
+    char sbuf[16384];
+    size_t slen = 0;
 
-    busy_message("YouTube Music", "Searching");
-    char out[16384] = "";
-    int rc = yt_ctl(out, sizeof(out), 1, "search", query, NULL, NULL, NULL);
-    if (rc == -2)
-        return;
-    if (rc != 0) {
-        const char *why = ctl_error(out);
-        message(IR_SYM_ALERT, "YouTube Music", why ? why : "The search didn't work\n\nCheck your Wi-Fi and try again.", 4500);
-        return;
+    for (;;) {
+        struct ir_canvas c = { panel.back, panel.width, panel.height };
+        const struct iridium_palette *pal = iridium_theme_current();
+        const char *tool = getenv("IRIDIUM_YT_CTL");
+        if (!tool || !tool[0]) tool = CTL;
+
+        /* Reap finished or readable async search output without blocking UI. */
+        if (sfd >= 0) {
+            char tmp[512];
+            for (;;) {
+                ssize_t r = read(sfd, tmp, sizeof tmp);
+                if (r > 0) {
+                    size_t take = (size_t)r < sizeof(sbuf) - 1 - slen ? (size_t)r : sizeof(sbuf) - 1 - slen;
+                    if (take) { memcpy(sbuf + slen, tmp, take); slen += take; }
+                } else if (r == 0) {
+                    int st = 0;
+                    sbuf[slen] = 0;
+                    close(sfd); sfd = -1;
+                    if (spid > 0) { waitpid(spid, &st, 0); spid = -1; }
+                    searching = 0;
+                    if (WIFEXITED(st) && WEXITSTATUS(st) == 0)
+                        nt = parse_tracks(sbuf, tracks, MAX_ITEMS);
+                    else
+                        nt = 0;
+                    break;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        /* Start debounced background search once the user pauses typing. */
+        if (debounce_at && now_ms() >= debounce_at) {
+            debounce_at = 0;
+            if (spid > 0) {
+                kill(-spid, SIGTERM);
+                waitpid(spid, NULL, 0);
+                spid = -1;
+            }
+            if (sfd >= 0) { close(sfd); sfd = -1; }
+            if (query[0]) {
+                snprintf(searched, sizeof searched, "%s", query);
+                slen = 0; sbuf[0] = 0;
+                int pfd[2];
+                if (pipe2(pfd, O_CLOEXEC | O_NONBLOCK) == 0) {
+                    pid_t pid = fork();
+                    if (pid == 0) {
+                        setpgid(0, 0);
+                        int dn = open("/dev/null", O_RDONLY);
+                        if (dn >= 0) { dup2(dn, STDIN_FILENO); if (dn > 2) close(dn); }
+                        dup2(pfd[1], STDOUT_FILENO);
+                        close(pfd[0]); close(pfd[1]);
+                        execl(tool, tool, "search", query, (char *)NULL);
+                        _exit(127);
+                    }
+                    close(pfd[1]);
+                    if (pid > 0) {
+                        setpgid(pid, pid);
+                        spid = pid; sfd = pfd[0]; searching = 1;
+                        if (test_dir) {
+                            struct pollfd pf = { .fd = sfd, .events = POLLIN };
+                            while (poll(&pf, 1, 2000) > 0) {
+                                char t[512];
+                                ssize_t r = read(sfd, t, sizeof t);
+                                if (r > 0) {
+                                    size_t take = (size_t)r < sizeof(sbuf) - 1 - slen ? (size_t)r : sizeof(sbuf) - 1 - slen;
+                                    if (take) { memcpy(sbuf + slen, t, take); slen += take; }
+                                } else if (r == 0) {
+                                    break;
+                                }
+                            }
+                            int st = 0;
+                            sbuf[slen] = 0;
+                            close(sfd); sfd = -1;
+                            waitpid(spid, &st, 0); spid = -1;
+                            searching = 0;
+                            nt = (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? parse_tracks(sbuf, tracks, MAX_ITEMS) : 0;
+                        }
+                    } else {
+                        close(pfd[0]);
+                    }
+                }
+            } else {
+                searched[0] = 0;
+                nt = 0;
+                searching = 0;
+            }
+        }
+
+        /* Render screen. */
+        fill(0, 0, panel.width, panel.height, C_BACK);
+        ir_title_bar(&c, panel.width, "Search YouTube");
+        if (tray_open) {
+            const uint16_t *icon = iridium_theme_is_dark() ? IR_OSOS_SEARCH_DARK : IR_OSOS_SEARCH;
+            for (int i = 0; i < IR_OSOS_SEARCH_W * IR_OSOS_SEARCH_H; i++)
+                ir_osos_put(c.px, c.w, c.h, i % IR_OSOS_SEARCH_W, IR_LIST_TOP + i / IR_OSOS_SEARCH_W,
+                            ir_osos_rgb565(icon[i]));
+            ir_text(&c, &UI_ROW, 66, 43, query[0] ? query : "Search", pal->ink, c.w - 78);
+            char status[64];
+            if (searching) snprintf(status, sizeof status, "Searching...");
+            else if (!query[0]) snprintf(status, sizeof status, "Type a song or artist");
+            else if (nt > 0) snprintf(status, sizeof status, "%d result%s  (Menu: browse)", nt, nt == 1 ? "" : "s");
+            else snprintf(status, sizeof status, "No songs found yet");
+            ir_text(&c, &UI_SMALL, 66, 61, status, pal->ink_soft, c.w - 78);
+            for (int k = 0; k < c.w; k++)
+                ir_osos_put(c.px, c.w, c.h, k, IR_LIST_TOP + IR_OSOS_SEARCH_H, pal->row_div);
+            /* Show up to 3 live matching tracks above the floating tray. */
+            int show = nt < 3 ? nt : 3;
+            for (int i = 0; i < show; i++) {
+                char row[160];
+                int ry = IR_LIST_TOP + IR_OSOS_SEARCH_H + 1 + i * 24;
+                if (ry + 24 > c.h - IR_OSOS_OVERLAY_H + 4)
+                    break;
+                if (tracks[i].artist[0] && strcmp(tracks[i].artist, "YouTube") != 0)
+                    snprintf(row, sizeof row, "%s - %s", tracks[i].title, tracks[i].artist);
+                else
+                    snprintf(row, sizeof row, "%s", tracks[i].title);
+                ir_text(&c, &UI_SMALL, 12, ry + 16, row, pal->ink, c.w - 64);
+                ir_text(&c, &UI_SMALL, c.w - 46, ry + 16, tracks[i].dur, pal->ink_soft, 38);
+                for (int k = 0; k < c.w; k++)
+                    ir_osos_put(c.px, c.w, c.h, k, ry + 24 - 1, pal->row_div);
+            }
+            ir_entry_tray(&c, query, set, pick, 0);
+        } else {
+            int total = 1 + nt;
+            if (sel >= total) sel = total - 1;
+            if (sel < 0) sel = 0;
+            ir_list_follow(&top, sel, total);
+            for (int i = top; i < total && i < top + IR_LIST_ROWS; i++) {
+                if (i == 0) {
+                    char head[128];
+                    snprintf(head, sizeof head, "Search: %s", query[0] ? query : "(empty)");
+                    ir_list_row(&c, i - top, panel.width, head, "Edit",
+                                (sel == 0 ? IR_ROW_SELECTED : 0) | IR_ROW_PUSHES);
+                } else {
+                    const struct track_row *t = &tracks[i - 1];
+                    char row[160];
+                    if (t->artist[0] && strcmp(t->artist, "YouTube") != 0)
+                        snprintf(row, sizeof row, "%s - %s", t->title, t->artist);
+                    else
+                        snprintf(row, sizeof row, "%s", t->title);
+                    ir_list_row(&c, i - top, panel.width, row, t->dur,
+                                (i == sel ? IR_ROW_SELECTED : 0) | IR_ROW_PUSHES);
+                }
+            }
+            ir_list_scrollbar(&c, panel.width, top, total);
+        }
+        panel_present();
+
+        int wait_ms = (searching || debounce_at) ? 80 : -1;
+        enum key k = key_wait(wait_ms);
+        if (k == K_TIMEOUT) {
+            if (test_dir && debounce_at) debounce_at = now_ms() - 1;
+            continue;
+        }
+
+        if (tray_open) {
+            int del = ir_charset_delete_index(set);
+            int enter = ir_charset_enter_index(set);
+            int choices = enter + 1;
+            size_t len = strlen(query);
+            int changed = 0;
+            switch (k) {
+            case K_UP: if (pick > 0) pick--; break;
+            case K_DOWN: if (pick + 1 < choices) pick++; break;
+            case K_SELECT:
+                if (pick == del) {
+                    if (len) { query[--len] = 0; changed = 1; }
+                } else if (pick == enter) {
+                    if (query[0] && strcmp(query, searched) != 0) {
+                        if (spid > 0) { kill(-spid, SIGTERM); waitpid(spid, NULL, 0); spid = -1; }
+                        if (sfd >= 0) { close(sfd); sfd = -1; }
+                        searching = 0; debounce_at = 0;
+                        busy_message("YouTube Music", "Searching");
+                        char out[16384] = "";
+                        int rc = yt_ctl(out, sizeof out, 1, "search", query, NULL, NULL, NULL);
+                        if (rc == 0) {
+                            snprintf(searched, sizeof searched, "%s", query);
+                            nt = parse_tracks(out, tracks, MAX_ITEMS);
+                        }
+                    }
+                    tray_open = 0;
+                    sel = nt > 0 ? 1 : 0;
+                } else if (len + 1 < sizeof query) {
+                    query[len++] = ir_charset_pick(set, pick);
+                    query[len] = 0;
+                    changed = 1;
+                }
+                break;
+            case K_LEFT:
+                if (len) { query[--len] = 0; changed = 1; }
+                break;
+            case K_PLAY:
+                set = (set + 1) % IR_CHARSET_COUNT;
+                pick = 0;
+                break;
+            case K_RIGHT:
+                if (query[0] && strcmp(query, searched) != 0) {
+                    if (spid > 0) { kill(-spid, SIGTERM); waitpid(spid, NULL, 0); spid = -1; }
+                    if (sfd >= 0) { close(sfd); sfd = -1; }
+                    searching = 0; debounce_at = 0;
+                    busy_message("YouTube Music", "Searching");
+                    char out[16384] = "";
+                    int rc = yt_ctl(out, sizeof out, 1, "search", query, NULL, NULL, NULL);
+                    if (rc == 0) {
+                        snprintf(searched, sizeof searched, "%s", query);
+                        nt = parse_tracks(out, tracks, MAX_ITEMS);
+                    }
+                }
+                tray_open = 0;
+                sel = nt > 0 ? 1 : 0;
+                break;
+            case K_BACK:
+                if (query[0] || nt > 0 || searching) {
+                    tray_open = 0;
+                    sel = nt > 0 ? 1 : 0;
+                } else {
+                    if (spid > 0) { kill(-spid, SIGTERM); waitpid(spid, NULL, 0); }
+                    if (sfd >= 0) close(sfd);
+                    return;
+                }
+                break;
+            default: break;
+            }
+            if (changed) {
+                if (spid > 0) { kill(-spid, SIGTERM); waitpid(spid, NULL, 0); spid = -1; }
+                if (sfd >= 0) { close(sfd); sfd = -1; }
+                searching = 0;
+                debounce_at = query[0] ? now_ms() + (test_dir ? 0 : 450) : 0;
+                if (!query[0]) { nt = 0; searched[0] = 0; }
+            }
+        } else {
+            int total = 1 + nt;
+            switch (k) {
+            case K_UP: if (sel > 0) sel--; break;
+            case K_DOWN: if (sel + 1 < total) sel++; break;
+            case K_SELECT: case K_RIGHT:
+                if (sel == 0) {
+                    tray_open = 1;
+                } else if (sel - 1 < nt) {
+                    download_track(&tracks[sel - 1]);
+                }
+                break;
+            case K_BACK: case K_LEFT:
+                if (spid > 0) { kill(-spid, SIGTERM); waitpid(spid, NULL, 0); }
+                if (sfd >= 0) close(sfd);
+                return;
+            default: break;
+            }
+        }
     }
-    track_list_page(query, out);
 }
 
 /* Device-code sign-in screen: displays URL + user code and polls until approved or Menu. */
@@ -935,6 +1208,7 @@ static void home_page(void)
     int sel = 0;
     for (;;) {
         char who[64];
+        busy_message("YouTube Music", "Loading");
         int signed_in = check_signed_in(who, sizeof(who));
         struct item it[8];
         int n = 0;
@@ -964,6 +1238,7 @@ static void home_page(void)
             sign_in_page();
         else if (it[k].tag == 'o') {
             char out[256] = "";
+            busy_message("YouTube Music", "Signing Out");
             yt_ctl(out, sizeof(out), 0, "auth-logout", NULL, NULL, NULL, NULL);
             message(IR_SYM_DONE, "YouTube Music", "You're signed out", 1800);
         } else if (it[k].tag == 'y')

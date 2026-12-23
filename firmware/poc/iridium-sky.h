@@ -233,13 +233,16 @@ IR_SKY_FN void ir_sky_message(const struct ir_canvas *c, const char *title, int 
  * measured on a guest frame of a stock question. */
 #define IR_DIALOG_MAX 3
 #define IR_DIALOG_BAR 175       /* the silver bar's top */
-IR_SKY_FN void ir_dialog(const struct ir_canvas *c, const char *title, const char *text,
-                         const struct ui_hint *choice, int n, int sel)
+/* Draw the dialog with the blue pill smoothly positioned at pos_x256
+ * (fixed-point slot index, 256 per option from choice[n-1] left to choice[0]
+ * right). Subtle rubber-band clamp past either end matches iPod/RepriseOS. */
+IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const char *text,
+                            const struct ui_hint *choice, int n, int sel, int pos_x256)
 {
     static char head[3][IR_LINE_MAX], body[8][IR_LINE_MAX];
     const struct iridium_palette *pal = iridium_theme_current();
     const char *end = text + strlen(text), *stop = strchr(text, '\n');
-    int w[IR_DIALOG_MAX], wide = 0, pad = 32, y = 56;
+    int w[IR_DIALOG_MAX], left_x[IR_DIALOG_MAX], wide = 0, pad = 32, y = 56;
 
     if (!stop)
         stop = end;
@@ -290,14 +293,43 @@ IR_SKY_FN void ir_dialog(const struct ir_canvas *c, const char *title, const cha
             w[i] -= 18;
         wide -= 18 * n;
     }
-    int x = (c->w - wide) / 2;
+    int x0 = (c->w - wide) / 2, x = x0;
     int opt_y = IR_DIALOG_BAR + (dark ? 16 : 13);
-    ir_osos_option_themed(c->px, c->w, c->h, x, opt_y, wide, 0, dark);
-    for (int i = n - 1; i >= 0; x += w[i--]) {
-        if (i == sel)
-            ir_osos_option_themed(c->px, c->w, c->h, x, opt_y, w[i], 1, dark);
-        ir_text_centred(c, &UI_TITLE, x + w[i] / 2, opt_y + (dark ? 17 : 19), choice[i].label, 0xFFFFFFu, w[i] - 4);
+    for (int i = n - 1; i >= 0; i--) {
+        left_x[i] = x;
+        x += w[i];
     }
+    ir_osos_option_themed(c->px, c->w, c->h, x0, opt_y, wide, 0, dark);
+    if (n > 0) {
+        int max_pos = (n - 1) << 8;
+        int px = left_x[sel], pw = w[sel];
+        if (pos_x256 < 0) {
+            px = left_x[0] + (pos_x256 * 3) / 256;
+            pw = w[0];
+        } else if (pos_x256 > max_pos) {
+            px = left_x[n - 1] + ((pos_x256 - max_pos) * 3) / 256;
+            pw = w[n - 1];
+        } else if (n > 1) {
+            int i0 = pos_x256 >> 8;
+            int i1 = i0 + 1 < n ? i0 + 1 : i0;
+            int frac = pos_x256 & 0xff;
+            px = left_x[i0] + ((left_x[i1] - left_x[i0]) * frac) / 256;
+            pw = w[i0] + ((w[i1] - w[i0]) * frac) / 256;
+        }
+        /* Clamp rubber-band pill inside the silver tray. */
+        if (px < 14) px = 14;
+        if (px + pw > c->w - 14) px = c->w - 14 - pw;
+        ir_osos_option_themed(c->px, c->w, c->h, px, opt_y, pw, 1, dark);
+    }
+    x = x0;
+    for (int i = n - 1; i >= 0; x += w[i--])
+        ir_text_centred(c, &UI_TITLE, x + w[i] / 2, opt_y + (dark ? 17 : 19), choice[i].label, 0xFFFFFFu, w[i] - 4);
+}
+
+IR_SKY_FN void ir_dialog(const struct ir_canvas *c, const char *title, const char *text,
+                         const struct ui_hint *choice, int n, int sel)
+{
+    ir_dialog_at(c, title, text, choice, n, sel, sel << 8);
 }
 
 /* The choice a turn of the wheel lights next: forward goes to the right, and

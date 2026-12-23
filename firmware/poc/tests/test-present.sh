@@ -198,7 +198,7 @@ menu() {             # menu KEYS LOGFILE UIDIR GUEST [FM]
 # Down twice there reaches the iAP dock row. The guest is Rockbox, so the page
 # must explain and store nothing.
 : > "$tmp/log1"
-menu "ddddddddddssdssddsbb" "$tmp/log1" "$tmp/ui1" rockbox
+menu "dddddddddddssdssddsbb" "$tmp/log1" "$tmp/ui1" rockbox
 grep -qx "present" "$tmp/log1" || fail "the page never asked for the connection"
 grep -qx "acc-state" "$tmp/log1" || fail "the page never asked for the accessory state"
 grep -q "^present-set" "$tmp/log1" && fail "the menu stored a choice for Rockbox"
@@ -207,7 +207,7 @@ pass "menu refuses an unsupported accessory"
 
 # One Down reaches Charger, which Rockbox can use: the ctl must be called.
 : > "$tmp/log2"
-menu "ddddddddddssdssdsbb" "$tmp/log2" "$tmp/ui2" rockbox
+menu "dddddddddddssdssdsbb" "$tmp/log2" "$tmp/ui2" rockbox
 grep -qx "present-set charge" "$tmp/log2" || fail "the charger choice never reached the ctl"
 pass "menu sends a supported connection to the ctl"
 
@@ -215,7 +215,7 @@ pass "menu sends a supported connection to the ctl"
 # the refusal above is the guest check and not a row the keys never reached.
 mkdir -p "$tmp/ui3"
 : > "$tmp/log3"
-menu "ddddddddddssdssddsbb" "$tmp/log3" "$tmp/ui3" ipod
+menu "dddddddddddssdssddsbb" "$tmp/log3" "$tmp/ui3" ipod
 grep -qx "present-set dock" "$tmp/log3" || fail "the dock row is unreachable for the iPod software"
 pass "menu offers the dock to the iPod software"
 
@@ -224,10 +224,10 @@ pass "menu offers the dock to the iPod software"
 # choose it.
 mkdir -p "$tmp/ui4" "$tmp/ui5"
 : > "$tmp/log4"
-menu "ddddddddddssdssdddsbb" "$tmp/log4" "$tmp/ui4" rockbox
+menu "dddddddddddssdssdddsbb" "$tmp/log4" "$tmp/ui4" rockbox
 grep -q "^present-set" "$tmp/log4" && fail "the menu stored the iAP cable for Rockbox"
 : > "$tmp/log5"
-menu "ddddddddddssdssdddsbb" "$tmp/log5" "$tmp/ui5" ipod
+menu "dddddddddddssdssdddsbb" "$tmp/log5" "$tmp/ui5" ipod
 grep -qx "present-set serial" "$tmp/log5" || fail "the cable row is unreachable for the iPod software"
 pass "menu offers the iAP cable to the iPod software only"
 
@@ -257,7 +257,7 @@ mkdir -p "$tmp/ui6" "$tmp/ui7"
 menu "sb" "$tmp/log6" "$tmp/ui6" ipod on
 grep -q "^acc-fm" "$tmp/log6" && fail "the page still offers a radio while the remote is attached"
 : > "$tmp/log7"
-menu "ddddddddddssdssddsb" "$tmp/log7" "$tmp/ui7" ipod on
+menu "dddddddddddssdssddsb" "$tmp/log7" "$tmp/ui7" ipod on
 grep -qx "present" "$tmp/log7" || fail "the connection page moved when the radio row changed"
 pass "menu hands the radio to the firmware once the remote is attached"
 
@@ -266,16 +266,16 @@ pass "menu hands the radio to the firmware once the remote is attached"
 # panel; Back at the question sends nothing.
 mkdir -p "$tmp/ui9" "$tmp/ui10"
 : > "$tmp/log9"
-menu "dddddddss" "$tmp/log9" "$tmp/ui9" ipod
+menu "ddddddddss" "$tmp/log9" "$tmp/ui9" ipod
 grep -qx "guest-restart" "$tmp/log9" || fail "Restart iPod never reached the ctl"
 grep -q "^present-set" "$tmp/log9" && fail "Restart iPod changed the USB role"
 pass "menu restarts the guest from its top page"
 : > "$tmp/log10"
-menu "ddddddddss" "$tmp/log10" "$tmp/ui10" ipod
+menu "dddddddddss" "$tmp/log10" "$tmp/ui10" ipod
 grep -qx "guest-stop" "$tmp/log10" || fail "Stop guest never reached the ctl"
 pass "menu stops the guest from its top page"
 : > "$tmp/log10b"
-menu "dddddddsb" "$tmp/log10b" "$tmp/ui10" ipod
+menu "ddddddddsb" "$tmp/log10b" "$tmp/ui10" ipod
 grep -q "guest-restart" "$tmp/log10b" && fail "Restart iPod did not wait for an answer"
 pass "restarting waits for an answer"
 
@@ -284,7 +284,7 @@ pass "restarting waits for an answer"
 # microphone row on the Advanced page itself.
 mkdir -p "$tmp/ui11"
 : > "$tmp/log11"
-menu "ddddddddddsssdsbbbb" "$tmp/log11" "$tmp/ui11" ipod
+menu "dddddddddddsssdsbbbb" "$tmp/log11" "$tmp/ui11" ipod
 grep -qx "mic-source bluetooth" "$tmp/log11" ||
     fail "the microphone-source choice never reached the ctl"
 pass "menu nests microphone source under Advanced > Development"
@@ -293,7 +293,7 @@ pass "menu nests microphone source under Advanced > Development"
 # same letter as "on") and one Select toggles each row to on.
 mkdir -p "$tmp/ui12"
 : > "$tmp/log12"
-menu "ddddddddddsddsusddsb" "$tmp/log12" "$tmp/ui12" ipod
+menu "dddddddddddsddsusddsb" "$tmp/log12" "$tmp/ui12" ipod
 grep -qx "enhance on" "$tmp/log12" || fail "Image enhancement did not toggle from off to on"
 grep -qx "upscale on" "$tmp/log12" || fail "Upscaling did not toggle from off to on"
 pass "menu toggles upscaling and image enhancement from off to on"
