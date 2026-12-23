@@ -2507,8 +2507,13 @@ static const char *last_line(const char *s)
     }
     if (!strncmp(last, "error: ", 7))
         last += 7;
-    else if (!strncmp(last, "error\t", 6))
+    else if (!strncmp(last, "error\t", 6)) {
+        /* A field after the sentence is for programs ("offline"). */
+        static char said[256];
         last += 6;
+        snprintf(said, sizeof said, "%.*s", (int)strcspn(last, "\t\n"), last);
+        return said;
+    }
     return last;
 }
 

@@ -53,6 +53,9 @@ enum radio_op {
     /* Hands the wheel to Iridium's own Wi-Fi page (its password screen joins
      * the network); the host answers as soon as the menu has started. */
     RADIO_OP_WIFI_MENU = 28,
+    /* Switches Wi-Fi on and waits for a network it knows; an error when none
+     * is in reach. Only as a job (job.h). */
+    RADIO_OP_WIFI_ONLINE = 38,
 };
 
 /* What a call returned: RADIO_ANSWERED and `reply` holds the lines, or one of
@@ -100,5 +103,8 @@ void radio_copy(char *dst, uint32_t capacity, const char *src);
 void radio_add(char *dst, uint32_t capacity, const char *src);
 int radio_is_ok(const char *reply);
 int radio_error_detail(const char *reply, char *out, uint32_t capacity);
+/* 1 when the program failed because there is no internet: it says so with
+ * "offline" after the sentence of its error line. */
+int radio_is_offline(const char *reply);
 
 #endif

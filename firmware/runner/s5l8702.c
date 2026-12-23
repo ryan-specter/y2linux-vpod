@@ -8356,7 +8356,7 @@ static int radio_cmd(uint32_t op, char *req, struct radio_cmd *c) {
         { 9, 0, "wifi-join", 25000 },      { 10, 0, "audio-routes", 3000 },
         { 11, 0, "audio-route", 3000 },    { 13, 0, "bt-list", 3000 },
         { 14, 0, "bt-disconnect", 3000 },  { 15, 0, "bt-power", 3000 },
-        { 16, 0, "wifi-power", 3000 },     { 17, 0, "wifi-saved", 3000 },
+        { 16, 0, "wifi-power", 10000 },    { 17, 0, "wifi-saved", 3000 },
         { 18, 0, "wifi-forget", 3000 },    { 19, 1, "auth-state", 3000 },
         { 20, 1, "auth-begin", 20000 },    { 21, 1, "auth-poll", 20000 },
         { 22, 1, "auth-logout", 3000 },    { 23, 1, "playlist", 20000 },
@@ -8364,6 +8364,7 @@ static int radio_cmd(uint32_t op, char *req, struct radio_cmd *c) {
         { 26, 1, "download", 30000 },      { 27, 1, "search", 20000 },
         { 34, 2, "--list", 10000 },        { 35, 2, "--info", 10000 },
         { 36, 2, "--stage", 300000 },       { 37, 2, "--remove", 10000 },
+        { 38, 0, "wifi-online", 15000 },
     };
     static const char *const envs[] = { "VPOD_RADIO_CTL", "VPOD_YOUTUBE_CTL", "VPOD_INSTALL_CTL" };
     static const char *const tools[] = {
@@ -8472,8 +8473,8 @@ int32_t s5l8702_radio_data(uint32_t block_addr) {
         if (!g_dev_replay) frameout_event(FRAMEOUT_EVENT_GAME, 1);
         guest_reply(reply_ptr, reply_cap, "ok\n");
         return 0;
-    case 36:
-        return -2;              /* takes minutes: only as a job */
+    case 36: case 38:
+        return -2;              /* longer than a menu may stand still: only as a job */
     }
     if (radio_cmd(op, req, &c) != 0) return -2;
     rc = run_radio_ctl(c.env, c.tool, c.argv, out, sizeof out, c.timeout_ms, c.input);

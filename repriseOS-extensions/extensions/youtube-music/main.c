@@ -9,6 +9,7 @@
 
 #include "keyboard.h"
 #include "library.h"
+#include "online.h"
 #include "osos-2.0.5.h"
 #include "rv_api.h"
 #include "rv_libc.h"
@@ -224,6 +225,8 @@ static void load_playlists(void)
 static void search_opened(const struct rv_context *ctx) { (void)ctx; kb_reset(&kb, 0); }
 static void search_closed(const struct rv_context *ctx) { (void)ctx; kb_wipe(&kb); }
 
+static void open_search(void) { rv_ui_push(self, "ytm-search", NULL); }
+
 static void search_draw(const struct rv_context *ctx, int width, int height)
 {
     (void)ctx;
@@ -405,7 +408,7 @@ static int main_select(const struct rv_context *ctx, uint32_t index)
     (void)ctx;
     switch (rows[ytm.signed_in][index]) {
     case SIGN_IN: sign_in(0); break;
-    case SEARCH: rv_ui_push(self, "ytm-search", NULL); break;
+    case SEARCH: online_first(open_search); break;
     case PLAYLISTS:
         if (ytm.signed_in)
             load_playlists();
@@ -460,6 +463,7 @@ static const struct rv_screen screens[] = {
                      RV_TEXT(restart_detail), restart_buttons, restart_chosen),
     RV_SCREEN_DIALOG("ytm-sign-out", RV_TEXT(youtube_music), RV_TEXT(sign_out_question),
                      RV_TEXT(sign_out_detail), sign_out_buttons, sign_out_chosen),
+    ONLINE_PAGES,
 };
 
 static const struct rv_menu_entry entries[] = {
@@ -479,5 +483,6 @@ static const struct rv_descriptor extension = {
 const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
     self = handle;
+    online_init(self);
     return &extension;
 }

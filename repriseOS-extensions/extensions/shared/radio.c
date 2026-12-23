@@ -221,3 +221,17 @@ int radio_error_detail(const char *reply, char *out, uint32_t capacity)
     }
     return 0;
 }
+
+int radio_is_offline(const char *reply)
+{
+    uint32_t i, n = radio_line_count(reply);
+    char tok[16];
+
+    for (i = 0; i < n; i++) {
+        const char *ln = radio_line(reply, i);
+
+        if (radio_field(ln, 0, tok, sizeof tok) && field_eq(tok, "error"))
+            return radio_field(ln, 2, tok, sizeof tok) && field_eq(tok, "offline");
+    }
+    return 0;
+}

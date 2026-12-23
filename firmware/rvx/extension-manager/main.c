@@ -10,6 +10,7 @@
  * Extras and the separate Game Installer. */
 
 #include "job.h"
+#include "online.h"
 #include "rv_api.h"
 #include "rv_libc.h"
 #include "rv_menus.h"
@@ -733,6 +734,7 @@ static const struct rv_screen screens[] = {
                      RV_TEXT(remove_detail), remove_buttons, remove_chosen),
     RV_SCREEN_DIALOG("extras-say", 0, 0, 0, ok_only, NULL,
                      .title_text = said_title, .dialog.message_text = said_text),
+    ONLINE_PAGES,
 };
 
 static const struct rv_menu_entry entries[] = {
@@ -750,5 +752,6 @@ static const struct rv_descriptor extension = {
 const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
     self = handle;
+    online_init(self);
     return &extension;
 }

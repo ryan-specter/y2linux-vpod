@@ -45,6 +45,7 @@
 #include "iridium-volume.h"
 #include "podium-ui-font.h"
 #include "iridium-list.h"
+#include "iridium-net.h"
 #include "iridium-sky.h"
 #include "iridium-entry.h"
 
@@ -513,20 +514,13 @@ static int ctl_exec(const char *tool_path, char *out, size_t size, int cancellab
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
-static int yt_ctl(char *out, size_t size, int cancellable, const char *a,
-                  const char *b, const char *c, const char *d, const char *e)
-{
-    const char *tool = getenv("IRIDIUM_YT_CTL");
-    return ctl_exec(tool && tool[0] ? tool : CTL, out, size, cancellable, a, b, c, d, e);
-}
-
-/* Extract "error\tWHY" reason string if present. */
+/* Extract "error\tWHY" reason string if present; a field after it is for programs. */
 static const char *ctl_error(char *out)
 {
     char *line = strstr(out, "error\t");
     if (!line) return NULL;
     line += 6;
-    line[strcspn(line, "\r\n")] = 0;
+    line[strcspn(line, "\t\r\n")] = 0;
     return line;
 }
 
@@ -555,6 +549,38 @@ static void busy_message(const char *title, const char *text)
                                                                  : "\n\nPress Menu to cancel.");
     ir_sky_message(&c, title, IR_SYM_SYNC, both);
     panel_present();
+}
+
+/* The player has no Wi-Fi: say what it is needed for and open the list of
+ * networks. Returns 1 once the player is connected. */
+static int connect_wifi(void)
+{
+    message(IR_SYM_WIFI, "YouTube Music", "Connect to Wi-Fi\n\nYou need it for YouTube Music. Choose a network to continue.", 3500);
+    pid_t pid = fork();
+    if (pid == 0) {
+        execl("/usr/bin/podium-radio", "podium-radio", "wifi-setup", (char *)NULL);
+        _exit(127);
+    }
+    while (pid > 0 && waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+        ;
+    inputs_drain();
+    return iridium_online();
+}
+
+/* Ask the YouTube Music tool. When it fails because the player went offline,
+ * the owner connects and the same request goes out once more. */
+static int yt_ctl(char *out, size_t size, int cancellable, const char *a,
+                  const char *b, const char *c, const char *d, const char *e)
+{
+    const char *tool = getenv("IRIDIUM_YT_CTL");
+    if (!tool || !tool[0])
+        tool = CTL;
+    int rc = ctl_exec(tool, out, size, cancellable, a, b, c, d, e);
+    if (rc != 0 && rc != -2 && !test_dir && !iridium_online() && connect_wifi()) {
+        busy_message("YouTube Music", "Loading");
+        rc = ctl_exec(tool, out, size, cancellable, a, b, c, d, e);
+    }
+    return rc;
 }
 
 /* Split tab-separated line in place into at most max pointers. */
