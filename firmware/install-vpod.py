@@ -139,6 +139,10 @@ BUILT = [
     (POC / "iridium-screenshot", "usr/bin/iridium-screenshot", 0o755),
     (POC / "iridium-keychain", "usr/bin/iridium-keychain", 0o755),
     (POC / "iridium-profile", "usr/bin/iridium-profile", 0o755),
+    # Known-good iPod_Control/Device/Preferences; iridium-profile seeds it when
+    # the file is missing, empty or all zeros (RepriseOS then asks for the
+    # language at every start).
+    (POC / "Preferences.seed", "usr/share/iridium/Preferences.seed", 0o644),
     (POC / "iridium-time-sync", "usr/bin/iridium-time-sync", 0o755),
     (POC / "iridium-ctld", "usr/bin/iridium-ctld", 0o755),
     (POC / "iridium-vncd", "usr/bin/iridium-vncd", 0o755),

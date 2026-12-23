@@ -17,7 +17,7 @@ firmware reads it:
 
     mhbd                        database header
       mhsd 1 -> mhlt            track list, one mhit per track
-        mhit (0xf4-byte header) + mhod strings: title(1) location(2)
+        mhit (0x270-byte header) + mhod strings: title(1) location(2)
                                 album(3) artist(4) genre(5) type text(6)
       mhsd 2 -> mhlp            playlist list
         mhyp master playlist    one mhip per track, in track order
@@ -38,7 +38,7 @@ import time
 
 MAC_EPOCH = 2082844800          # seconds from 1904-01-01 (iPod dates) to 1970-01-01
 FIRST_TRACK_ID = 100
-MHIT_SIZE = 0xF4
+MHIT_SIZE = 0x270
 
 MEDIA_MUSIC, MEDIA_MOVIE, MEDIA_PODCAST, MEDIA_AUDIOBOOK = 1, 2, 4, 8
 
@@ -140,6 +140,7 @@ def mhit(track_id, t, mac):
     f += u8(2) + u8(spoken) + u8(spoken) + u8(t["media"] == MEDIA_PODCAST)  # 0xa4..0xa7
     f += b"\0" * (0xD0 - 0xA8)
     f += u32(t["media"])                          # 0xd0: media type
+    f += b"\0" * (0x12C - 0xD4) + u32(t["size"])  # 0x12c: the file's size once more
     return record(b"mhit", MHIT_SIZE, f, body)
 
 

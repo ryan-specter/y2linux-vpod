@@ -40,7 +40,7 @@ bit-0x08000000-PORTSC-HS	bit	0x08000000	PORTSC.HS	speed field reads high speed; 
 bit-0x100-OTGSC-ID	bit	0x100	OTGSC.ID	1 = B-device (peripheral); the firmware checks it before acting as a device	firmware/runner/dev_arc.c	OTGSC_ID	code
 bit-0x200-OTGSC-AVV	bit	0x200	OTGSC.AVV	A-VBUS valid; the retail USB power sense reads this	firmware/runner/dev_arc.c	OTGSC_AVV	code
 bit-0x400-OTGSC-ASV	bit	0x400	OTGSC.ASV	A-session valid	firmware/runner/dev_arc.c	OTGSC_ASV	code
-nor-0x20004034-FireWire-GUID	nor	0x20004034	FireWire GUID	64-bit serial source; the 16 hex digits a USB iSerial is built from	AGENTS.md	0x20004034	code
+nor-0x20004034-FireWire-GUID	nor	0x20004034	FireWire GUID	64-bit serial source; the 16 hex digits a USB iSerial is built from	docs/handoff-archive-2026-12.md	0x20004034	code
 nor-0x4001fe00-boot-handoff-block	nor	0x4001fe00	boot handoff block	`IsyS` structure carrying board, serial, GUID and model to the OS	firmware/runner/machine.c	0x4001fe00	code
 nor-0x20000000-NOR-mirror	nor	0x20000000	NOR mirror	the flash readable at its boot address inside the guest	firmware/runner/machine.c	NOR_MIRROR	code
 usb-0x05ac-0x1209-device-id	usb	0x05ac:0x1209	device id	the Video's own id; the bridge presents the guest's descriptor unchanged when it names one	firmware/runner/usb_bridge.c	(05ac:1209 for the Video)	code
@@ -66,7 +66,7 @@ scsi-op-0x2A-WRITE-10	scsi	op 0x2A	WRITE(10)	one host OUT transfer spans several
 dock-contact-L3-FireWire-power	dock	contact L3	FireWire power	asserted it makes the retail firmware treat the cable as FireWire; held high (never asserted)	firmware/runner/dev_i2c.c	L3 is the FireWire power input.	code
 dock-contact-L4-VBUS-sense	dock	contact L4	USB host detect	high while a USB host is attached; the bridge holds it while it owns the port	firmware/runner/dev_i2c.c	the bridge holds it while it owns the port, and only then	code
 dock-contact-L5-USB-power-sense	dock	contact L5	USB power sense	active-low power present; the retail USBPowerSense task (0x284a54) reads pin 101	firmware/runner/dev_i2c.c	The retail firmware's USBPowerSense task	code
-kernel-sys-class-udc-usbip-vudc-0-virtual-UDC	kernel	/sys/class/udc/usbip-vudc.0	virtual UDC	the interface USB/IP exports the gadget through	AGENTS.md	usbip-vudc.0	code
+kernel-sys-class-udc-usbip-vudc-0-virtual-UDC	kernel	/sys/class/udc/usbip-vudc.0	virtual UDC	the interface USB/IP exports the gadget through	docs/handoff-archive-2026-12.md	usbip-vudc.0	code
 kernel-usbipd-tcp-3240-export-daemon	kernel	usbipd tcp 3240	export daemon	the player's own usbipd; usb-matrix probes it on 3240 (no passing row in USB-MEASUREMENTS yet)	tools/usb-matrix	usbipd not answering on	code
 kernel-sys-devices-platform-vhci-hcd-0-attach-attach-switch	kernel	/sys/devices/platform/vhci_hcd.0/attach	attach switch	root-only sysfs write behind `usbip attach`, which usb-matrix runs on the player	tools/usb-matrix	usbip attach -r	code
 mmio-0x30000000-BCM2722-ports	mmio	0x30000000	BCM2722 host ports	write/read pointer, data port and control for two ports, 64 KB apart; all chip memory and every display call goes through them	firmware/runner/dev_bcm.c	0x30000000: a write pointer	code

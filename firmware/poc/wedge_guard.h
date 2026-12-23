@@ -27,6 +27,25 @@ static inline long long wedge_guest_ms(const char *tail)
     return gt;
 }
 
+/* Disk transfers the guest has asked for so far (ata=READS/WRITES in the newest
+ * status line of the tail), or -1 when there is none. A guest whose count moves
+ * is at work: RepriseOS shows one still page while it reads the song list and
+ * every new file, and a key pressed meanwhile draws nothing. Taking that for a
+ * dead screen restarted it in the middle of an import (Y2, 2026-12-23). */
+static inline long long wedge_guest_disk(const char *tail)
+{
+    long long disk = -1;
+    const char *p = tail;
+    while ((p = strstr(p, "ata=")) != NULL) {
+        char *end = NULL;
+        long long reads = strtoll(p + 4, &end, 10);
+        if (end != p + 4 && end[0] == '/' && end[1] >= '0' && end[1] <= '9')
+            disk = reads + strtoll(end + 1, NULL, 10);
+        p += 4;
+    }
+    return disk;
+}
+
 /* 1 when a busy guest that has not drawn is not advancing its own clock.
  * A healthy guest tracks wall time; the restore stub runs under 1 %. The 10 %
  * floor leaves room for a slow but real workload (tag database, decode). */
@@ -67,14 +86,14 @@ static inline int wedge_usb_active(time_t mtime, time_t now, int fresh_s)
 static inline int wedge_input_ignored(long long last_input_ms,
                                       long long last_frame_ms,
                                       long long now_ms, int silent_ms,
-                                      int usb_disk_ready)
+                                      int working)
 {
     if (last_input_ms <= 0)
         return 0;                       /* no key to answer */
     if (last_frame_ms >= last_input_ms)
         return 0;                       /* the guest drew after the key */
-    if (usb_disk_ready)
-        return 0;                       /* Connected screen ignores keys */
+    if (working)
+        return 0;                       /* a USB session, or its disk is busy */
     return now_ms - last_input_ms >= silent_ms;
 }
 

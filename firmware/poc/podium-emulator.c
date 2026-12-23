@@ -4871,6 +4871,7 @@ static int runner_exit_early(struct runtime *runtime)
 #define WEDGE_SAMPLES 3
 #define WEDGE_STATUS_STALE_S 6      /* three status periods without a write */
 #define WEDGE_INPUT_SILENT_S 20     /* a press this long unanswered is a stall */
+#define WEDGE_DISK_QUIET_S 10       /* unless the guest used its disk this recently */
 
 /* The silence threshold above, overridable for a test run:
  * PODIUM_WEDGE_INPUT_SILENT_S=<seconds>. A run sets it low to prove the
@@ -4975,11 +4976,13 @@ static unsigned long long runner_irq_total(void)
 
 /* The guest's own clock from the newest status line, or -1. A wedged guest
  * keeps writing this line, so it is the signal a stale log cannot give. */
-static long long runner_guest_ms(void)
+static long long runner_guest_ms(long long *disk)
 {
     char buf[SPIN_TAIL_BYTES + 1];
+    *disk = -1;
     if (runner_log_tail(buf, SPIN_TAIL_BYTES) < 0)
         return -1;
+    *disk = wedge_guest_disk(buf);
     return wedge_guest_ms(buf);
 }
 
@@ -5656,7 +5659,8 @@ int main(int argc, char **argv)
             static time_t wedge_at, wedge_window;
             static unsigned long long wedge_cpu;
             static long long wedge_log, wedge_log_moved;
-            static long long wedge_gt;
+            static long long wedge_gt, wedge_disk;
+            static time_t wedge_disk_moved;
             static int wedge_hits, wedge_deaf_hits, wedge_restarts;
             static int wedge_cold_tried;   /* one reset boot per front end */
             time_t wedge_now = time(NULL);
@@ -5665,7 +5669,8 @@ int main(int argc, char **argv)
                 wedge_at = wedge_now;
                 wedge_cpu = proc_cpu_ticks(runtime.pid);
                 wedge_log = runner_log_size();
-                wedge_gt = runner_guest_ms();
+                wedge_gt = runner_guest_ms(&wedge_disk);
+                wedge_disk_moved = wedge_now;
                 wedge_log_moved = wedge_now;
                 wedge_hits = 0;
                 wedge_deaf_hits = 0;
@@ -5679,7 +5684,12 @@ int main(int argc, char **argv)
                 int idle_ms = runtime.last_frame_ms
                     ? (int)(now_ms() - runtime.last_frame_ms) : 0;
                 long long wall_ms = (long long)(wedge_now - wedge_at) * 1000;
-                long long gt = runner_guest_ms();
+                long long disk;
+                long long gt = runner_guest_ms(&disk);
+                if (disk != wedge_disk) {
+                    wedge_disk = disk;
+                    wedge_disk_moved = wedge_now;
+                }
                 long long gt_delta = -1;
                 if (gt >= 0 && wedge_gt >= 0) {
                     gt_delta = gt - wedge_gt;
@@ -5714,10 +5724,11 @@ int main(int argc, char **argv)
                  * bridge's disk flag (or a live transfer) stands the deaf rule
                  * down so a key can never restart the guest and drop the host's
                  * mount. Once USB ends a silent key is still caught. */
-                int usb_grace = usb_disk_ready || usb_bridge_active(wedge_now);
+                int working = usb_disk_ready || usb_bridge_active(wedge_now) ||
+                    wedge_now - wedge_disk_moved < WEDGE_DISK_QUIET_S;
                 int deaf = awake && idle_ms >= WEDGE_IDLE_S * 1000 &&
                     wedge_input_ignored(runtime.last_input_ms, runtime.last_frame_ms,
-                                        now_ms(), wedge_silent_s() * 1000, usb_grace);
+                                        now_ms(), wedge_silent_s() * 1000, working);
                 if (deaf)
                     wedge_deaf_hits++;
                 else

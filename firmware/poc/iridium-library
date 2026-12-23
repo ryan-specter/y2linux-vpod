@@ -137,15 +137,17 @@ import_drop() {
     find "$imp" -mindepth 1 -type d -empty -delete 2>/dev/null || :
 }
 
+# Keep the five newest different versions of the song database. The watcher
+# comes by every five seconds, so an unchanged file is not copied again: it
+# would push every older version out within half a minute.
 backup_db() {
     db="$1/iPod_Control/iTunes/iTunesDB"
     [ -s "$db" ] || return 0
     mkdir -p "$BACKUP" 2>/dev/null || return 0
+    newest=$(ls -1t "$BACKUP"/iTunesDB.2* 2>/dev/null | head -n 1)
+    [ -n "$newest" ] && cmp -s "$db" "$newest" && return 0
     cp -f "$db" "$BACKUP/iTunesDB.$(date +%Y%m%d-%H%M%S)" 2>/dev/null || return 0
-    # Keep the five newest backups. ls -t is available in the platform shell.
-    ls -1t "$BACKUP"/iTunesDB.* 2>/dev/null | tail -n +6 | while IFS= read -r old; do
-        rm -f "$old"
-    done
+    ls -1t "$BACKUP"/iTunesDB.2* 2>/dev/null | tail -n +6 | xargs rm -f
 }
 
 # Rebuild one mounted volume. A zero-byte database (the state left by an
@@ -178,7 +180,11 @@ sync_one() {
         echo "scan skipped: another library job is running; try again"
         return 5
     fi
-    trap 'drop_lock' EXIT HUP INT TERM
+    # A signal ends the pass. Handling it and going on is not an option: the
+    # player's shell (BusyBox 1.38) then never returns from its next "read",
+    # which left one core busy for a night (2026-12-23).
+    trap 'drop_lock' EXIT
+    trap 'exit 1' HUP INT TERM
     mkdir -p "$VIEWS" "${MANIFEST%/*}" "${STATE%/*}" 2>/dev/null || :
     # A file in Import means this pass is about to move media even if the
     # builder's signature check later decides the index is unchanged.
@@ -233,7 +239,9 @@ watch() {
     while :; do
         if mount=$(find_mount); then
             if ! guest_running; then
-                sync_one "$mount" >/dev/null 2>&1 || :
+                # In a shell of its own: sync_one sets and clears the traps
+                # above, and the watcher must keep the ones it has.
+                (sync_one "$mount") >/dev/null 2>&1 || :
             fi
         fi
         sleep 5
@@ -252,7 +260,13 @@ stop_watch() {
     case "$cmd" in
         *iridium-library*watch*)
             kill "$pid" 2>/dev/null || :
-            sleep 1
+            # It leaves once the pass it is in has ended, so the song database
+            # is not cut off half written. A pass over an unchanged library
+            # takes under a second.
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 1
+            done
             kill -9 "$pid" 2>/dev/null || :
             ;;
     esac

@@ -129,4 +129,33 @@ case "$out" in
     *) fail "the builder failure was not reported: $out" ;;
 esac
 
+# A pass over an unchanged library adds no backup: the watcher comes by every
+# five seconds and would push every older version out within half a minute.
+service() {
+    IRIDIUM_SHARE="$tmp/mnt" IRIDIUM_VIEWS="$tmp/views" \
+    IRIDIUM_MANIFEST="$tmp/manifest" IRIDIUM_LIBRARY_STATE="$tmp/state" \
+    IRIDIUM_BACKUP="$tmp/backup" IRIDIUM_RUN="$tmp/run" \
+    IRIDIUM_LIBRARY_LOG="$tmp/log" IRIDIUM_SYNC_STAMP="$tmp/sync.stamp" \
+    PODIUM_LIBRARY_BIN="$1" sh "$here/../iridium-library" "$2"
+}
+rm -rf "$tmp/backup"
+service "$tmp/podium-library" sync >/dev/null
+service "$tmp/podium-library" sync >/dev/null
+[ "$(ls "$tmp/backup" | wc -l | tr -d ' ')" = 1 ] || fail "unchanged passes added backups: $(ls "$tmp/backup")"
+
+# (The stop finds its watcher through /proc, so this part runs on Linux only.)
+if [ -d /proc/self ]; then
+# Stopping the watcher in the middle of a pass lets the pass finish, removes
+# its lock and leaves no process behind.
+printf '#!/bin/sh\necho start >> "%s/pass"\nsleep 2\necho end >> "%s/pass"\n' "$tmp" "$tmp" > "$tmp/slow"
+chmod 755 "$tmp/slow"
+service "$tmp/slow" watch >/dev/null 2>&1 &
+watcher=$!
+n=0; until [ -s "$tmp/pass" ] || [ "$n" -ge 50 ]; do sleep 0.1; n=$((n + 1)); done
+service "$tmp/slow" stop
+[ "$(tail -n 1 "$tmp/pass")" = end ] || fail "the stop cut a pass off"
+[ ! -e "$tmp/run/library.lock" ] || fail "the stopped watcher left its lock"
+kill -0 "$watcher" 2>/dev/null && fail "the watcher still runs"
+fi
+
 echo "test-library-service: ok"

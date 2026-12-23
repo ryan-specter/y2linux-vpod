@@ -117,13 +117,13 @@ def mhod_raw(kind, payload):
     return bytes(h)
 
 def mhit(tid, dbid, title, artist, album, loc, playcount, lastplayed, rating, bookmark, media=1):
-    hdr = bytearray(0x184)
+    hdr = bytearray(0x270)                      # the length Finder writes
     hdr[:4] = b"mhit"
     mhods = b"".join([
         mhod_str(1, title), mhod_str(2, loc), mhod_str(3, album),
         mhod_str(4, artist), mhod_str(6, "AAC audio file"),
     ])
-    struct.pack_into("<IIII", hdr, 4, 0x184, 0x184 + len(mhods), 5, tid)
+    struct.pack_into("<IIII", hdr, 4, 0x270, 0x270 + len(mhods), 5, tid)
     struct.pack_into("<I", hdr, 0x14, 1)
     hdr[0x18:0x1c] = b" A4M"
     hdr[0x1f] = rating
@@ -297,6 +297,8 @@ def verify_merge(orig_path, merged_path, signer, guid_hex, expected_added):
     )
     for i in range(len(otracks)):
         assert mtracks[i]["raw"] == otracks[i]["raw"], f"Finder track {i} altered"
+    for t in mtracks:       # RepriseOS's Folder Sync refuses the whole file over one shorter record
+        assert struct.unpack_from("<I", t["raw"], 4)[0] >= 0x270, f"short track record {t['strings'][2]}"
     tids = [t["tid"] for t in mtracks]
     dbids = [t["dbid"] for t in mtracks]
     assert len(set(tids)) == len(tids), f"duplicate track ids: {tids}"
@@ -369,6 +371,25 @@ if __name__ == "__main__":
         assert not (must_not & locs), f"unexpected present {must_not & locs}"
     elif cmd == "make_wav":
         make_wav(sys.argv[5], 550)
+    elif cmd == "shorten":
+        # Cut the last track's header to the 0xf4 bytes our own builds wrote
+        # until 2026-12-23, keep a copy, and sign the file again.
+        b = bytearray(open(db_path, "rb").read())
+        shutil.copyfile(db_path, os.path.join(root, "full.db"))
+        at = bytes(b).rfind(b"mhit")
+        cut = 0x270 - 0xf4
+        sd = bytes(b).rfind(b"mhsd", 0, at)
+        assert struct.unpack_from("<I", b, at + 4)[0] == 0x270
+        for o, v in ((at + 4, 0xf4), (at + 8, struct.unpack_from("<I", b, at + 8)[0] - cut),
+                     (sd + 8, struct.unpack_from("<I", b, sd + 8)[0] - cut), (8, len(b) - cut)):
+            struct.pack_into("<I", b, o, v)
+        del b[at + 0xf4:at + 0x270]
+        open(db_path, "wb").write(bytes(b))
+        subprocess.check_call([sys.executable, signer, db_path, "--guid=" + guid_hex], stdout=subprocess.DEVNULL)
+    elif cmd == "same_as_full":
+        b = verify_hash58(db_path, signer, guid_hex)
+        full = open(os.path.join(root, "full.db"), "rb").read()
+        assert b[0x6c:] == full[0x6c:], "the widened record differs from a full-length one"
 PY
 
 db="$tmp/disk/iPod_Control/iTunes/iTunesDB"
@@ -464,5 +485,14 @@ run_lib > "$tmp/noguid.txt" 2>"$tmp/noguid.err" || fail "no-guid run failed"
 cmp -s "$db" "$tmp/before_noguid.db" || fail "native DB was modified without a GUID"
 grep -q "preserved native iTunesDB" "$tmp/noguid.txt" || fail "no-guid run did not report preserved"
 [ -f "$vault/Music/YTMusic/NoGuid.wav" ] || fail "NoGuid.wav not kept safe in vault"
+
+# 5. A song record of an older build (0xf4 bytes) is brought to full length by
+# the repair every guest start runs, and the result is signed.
+python3 "$tmp/dbtool.py" shorten "$tmp" "$signer" "$GUID"
+"$tmp/podium-library" --repair "$tmp/disk" --guid "$GUID" > "$tmp/repair.txt" || fail "repair of a short record failed"
+python3 "$tmp/dbtool.py" same_as_full "$tmp" "$signer" "$GUID"
+cp "$db" "$tmp/repaired.db"
+"$tmp/podium-library" --repair "$tmp/disk" --guid "$GUID" >/dev/null || fail "second repair failed"
+cmp -s "$db" "$tmp/repaired.db" || fail "a repair of a sound database changed it"
 
 echo "test-library-merge: ok"
