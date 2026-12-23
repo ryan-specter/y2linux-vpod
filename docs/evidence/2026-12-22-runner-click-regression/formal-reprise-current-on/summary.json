@@ -1,0 +1,234 @@
+{
+  "name": "formal-reprise-current-on",
+  "runner": "/tmp/click-regression/build/runner-host-current",
+  "body": "/tmp/click-regression/bodies/reprise.bin",
+  "disk": "/tmp/click-regression/runs/formal-reprise-current-on/disk.img",
+  "disk_source": "/tmp/click-regression/disks/reprise.img",
+  "disk_bytes": 632868864,
+  "total_seconds_requested": 420.0,
+  "elapsed_seconds": 191.373,
+  "container_exit_code": 0,
+  "frames_received": 44,
+  "last_frame_seq": 44,
+  "click_events": 0,
+  "click_event_times_s": [],
+  "click_event_min_interval_s": null,
+  "click_events_under_40ms": 0,
+  "event_counts": {
+    "2:39453274": 1,
+    "3:0": 7,
+    "3:13": 33,
+    "5:44100": 1
+  },
+  "keys_sent": [
+    {
+      "at": 66.716,
+      "key": "L",
+      "kind": "key"
+    },
+    {
+      "at": 67.354,
+      "key": "U",
+      "kind": "key"
+    },
+    {
+      "at": 69.897,
+      "key": "C",
+      "kind": "press"
+    },
+    {
+      "at": 69.98,
+      "key": "c",
+      "kind": "release"
+    },
+    {
+      "at": 83.798,
+      "key": "e",
+      "kind": "goto_row",
+      "target": 4,
+      "detent": 1
+    },
+    {
+      "at": 92.533,
+      "key": "e",
+      "kind": "goto_row",
+      "target": 4,
+      "detent": 2
+    },
+    {
+      "at": 93.076,
+      "key": "e",
+      "kind": "goto_row",
+      "target": 4,
+      "detent": 3
+    },
+    {
+      "at": 101.533,
+      "key": "e",
+      "kind": "goto_row",
+      "target": 4,
+      "detent": 4
+    },
+    {
+      "at": 101.967,
+      "key": "e",
+      "kind": "goto_row",
+      "target": 4,
+      "detent": 5
+    },
+    {
+      "at": 110.437,
+      "key": "e",
+      "kind": "goto_row",
+      "target": 4,
+      "detent": 6
+    },
+    {
+      "at": 110.881,
+      "key": "e",
+      "kind": "goto_row",
+      "target": 4,
+      "detent": 7
+    },
+    {
+      "at": 119.355,
+      "key": "e",
+      "kind": "goto_row",
+      "target": 4,
+      "detent": 8
+    },
+    {
+      "at": 119.881,
+      "key": "C",
+      "kind": "press"
+    },
+    {
+      "at": 119.965,
+      "key": "c",
+      "kind": "release"
+    },
+    {
+      "at": 125.797,
+      "key": "M",
+      "kind": "press"
+    },
+    {
+      "at": 125.878,
+      "key": "m",
+      "kind": "release"
+    }
+  ],
+  "markers": [
+    {
+      "label": "ui-ready",
+      "at": 58.679,
+      "frames": 10
+    },
+    {
+      "label": "main-menu-ready",
+      "at": 83.734,
+      "frames": 19
+    },
+    {
+      "label": "wheel4-start",
+      "at": 83.792
+    },
+    {
+      "label": "goto_row",
+      "target": 4,
+      "start_row": 0,
+      "row": 4,
+      "detents": 8,
+      "at": 119.804
+    },
+    {
+      "label": "wheel4-end-row4",
+      "at": 119.804
+    },
+    {
+      "label": "select-ready",
+      "at": 125.701,
+      "frames": 34
+    },
+    {
+      "label": "back-ready",
+      "at": 129.994,
+      "frames": 41
+    },
+    {
+      "label": "idle60-start",
+      "at": 130.057
+    },
+    {
+      "label": "idle60-end",
+      "at": 190.105
+    }
+  ],
+  "shots": [
+    {
+      "label": "01-main-row0-music",
+      "at": 83.734,
+      "seq": 19,
+      "frame_at": 81.18,
+      "file": "/tmp/click-regression/results/formal-reprise-current-on/shots/01-main-row0-music.ppm"
+    },
+    {
+      "label": "02-main-row4-podcasts",
+      "at": 119.804,
+      "seq": 29,
+      "frame_at": 119.472,
+      "file": "/tmp/click-regression/results/formal-reprise-current-on/shots/02-main-row4-podcasts.ppm"
+    },
+    {
+      "label": "03-after-select",
+      "at": 125.701,
+      "seq": 34,
+      "frame_at": 123.165,
+      "file": "/tmp/click-regression/results/formal-reprise-current-on/shots/03-after-select.ppm"
+    },
+    {
+      "label": "04-after-back",
+      "at": 129.994,
+      "seq": 41,
+      "frame_at": 127.453,
+      "file": "/tmp/click-regression/results/formal-reprise-current-on/shots/04-after-back.ppm"
+    },
+    {
+      "label": "05-after-idle60",
+      "at": 190.105,
+      "seq": 44,
+      "frame_at": 163.207,
+      "file": "/tmp/click-regression/results/formal-reprise-current-on/shots/05-after-idle60.ppm"
+    }
+  ],
+  "audio_out_bytes": 51888128,
+  "audio_sha256": null,
+  "log_lines": 319,
+  "presents_max": 44,
+  "presents_last": 44,
+  "final_st": "st pc=22003b70 cpsr=60000013 traps=0 guest=1551851944 interp=0 jit=1551851944 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=275487 sleep=170968 gt=296849ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=642/176 blr=1a/00 usb=0/0 audio 50260 KB (0 KB lost, gap 17 ms)",
+  "final_irq": 275487,
+  "final_guest_ms": 296849,
+  "irq_report_sum": 275487,
+  "irq_report_by_line": {
+    "2": 1,
+    "3": 4,
+    "8": 252420,
+    "16": 13965,
+    "21": 8202,
+    "23": 64,
+    "29": 831
+  },
+  "log_audio_kb": 50260,
+  "fatal_count": 0,
+  "fatal_lines": [],
+  "abort_count": 0,
+  "abort_lines": [],
+  "stops": [
+    "stop: hibernated (input asked for it)"
+  ],
+  "runner_exit_lines": [],
+  "reader_error": null,
+  "log_file": "/tmp/click-regression/results/formal-reprise-current-on/runner.log",
+  "pcm_file": "/tmp/click-regression/runs/formal-reprise-current-on/audio.pcm"
+}

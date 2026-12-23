@@ -1,0 +1,173 @@
+{
+  "name": "formal-lean-reprise-new-on2",
+  "runner": "/tmp/click-regression/build/runner-host-current-new",
+  "body": "/tmp/click-regression/bodies/reprise.bin",
+  "disk": "/tmp/click-regression/runs/formal-lean-reprise-new-on2/disk.img",
+  "disk_source": "/tmp/click-regression/disks/reprise.img",
+  "disk_bytes": 632868864,
+  "total_seconds_requested": 165.0,
+  "elapsed_seconds": 168.91,
+  "container_exit_code": 124,
+  "frames_received": 76,
+  "last_frame_seq": 76,
+  "click_events": 0,
+  "click_event_times_s": [],
+  "click_event_min_interval_s": null,
+  "click_events_under_40ms": 0,
+  "event_counts": {
+    "2:39453274": 1,
+    "3:0": 2,
+    "3:13": 25,
+    "5:44100": 1
+  },
+  "keys_sent": [
+    {
+      "at": 128.102,
+      "key": "L",
+      "kind": "key"
+    },
+    {
+      "at": 128.706,
+      "key": "U",
+      "kind": "key"
+    },
+    {
+      "at": 131.237,
+      "key": "C",
+      "kind": "press"
+    },
+    {
+      "at": 131.318,
+      "key": "c",
+      "kind": "release"
+    },
+    {
+      "at": 142.674,
+      "key": "e",
+      "kind": "wheel",
+      "row": 1
+    },
+    {
+      "at": 143.675,
+      "key": "e",
+      "kind": "wheel",
+      "row": 2
+    },
+    {
+      "at": 144.675,
+      "key": "e",
+      "kind": "wheel",
+      "row": 3
+    },
+    {
+      "at": 145.675,
+      "key": "e",
+      "kind": "wheel",
+      "row": 4
+    },
+    {
+      "at": 147.788,
+      "key": "C",
+      "kind": "press"
+    },
+    {
+      "at": 147.868,
+      "key": "c",
+      "kind": "release"
+    },
+    {
+      "at": 152.022,
+      "key": "M",
+      "kind": "press"
+    },
+    {
+      "at": 152.102,
+      "key": "m",
+      "kind": "release"
+    }
+  ],
+  "markers": [
+    {
+      "label": "ui-ready",
+      "at": 120.036,
+      "frames": 0
+    },
+    {
+      "label": "menu-ready",
+      "at": 142.56,
+      "frames": 9
+    },
+    {
+      "label": "wheel4-start",
+      "at": 142.674
+    },
+    {
+      "label": "wheel4-end",
+      "at": 147.707
+    },
+    {
+      "label": "idle60-start",
+      "at": 155.255
+    }
+  ],
+  "shots": [
+    {
+      "label": "01-main",
+      "at": 142.561,
+      "seq": 9,
+      "frame_at": 140.002,
+      "file": "/tmp/click-regression/results/formal-lean-reprise-new-on2/shots/01-main.ppm"
+    },
+    {
+      "label": "02-after-wheel4",
+      "at": 147.707,
+      "seq": 66,
+      "frame_at": 146.659,
+      "file": "/tmp/click-regression/results/formal-lean-reprise-new-on2/shots/02-after-wheel4.ppm"
+    },
+    {
+      "label": "03-after-select",
+      "at": 151.912,
+      "seq": 66,
+      "frame_at": 146.659,
+      "file": "/tmp/click-regression/results/formal-lean-reprise-new-on2/shots/03-after-select.ppm"
+    },
+    {
+      "label": "04-after-back",
+      "at": 155.138,
+      "seq": 66,
+      "frame_at": 146.659,
+      "file": "/tmp/click-regression/results/formal-lean-reprise-new-on2/shots/04-after-back.ppm"
+    }
+  ],
+  "audio_out_bytes": 30760960,
+  "audio_sha256": null,
+  "log_lines": 278,
+  "presents_max": 76,
+  "presents_last": 76,
+  "final_st": "st pc=22003b70 cpsr=60000013 traps=0 guest=1128240701 interp=0 jit=1128240701 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=131807 sleep=20631 gt=178424ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=097d72d8 frgo=1 ata=473/1 blr=1a/00 usb=0/0 audio 29976 KB (0 KB lost, gap 614 ms)",
+  "final_irq": 131807,
+  "final_guest_ms": 178424,
+  "irq_report_sum": 131807,
+  "irq_report_by_line": {
+    "2": 1,
+    "3": 4,
+    "8": 119211,
+    "16": 8458,
+    "21": 3604,
+    "23": 36,
+    "29": 493
+  },
+  "log_audio_kb": 29976,
+  "fatal_count": 0,
+  "fatal_lines": [],
+  "abort_count": 0,
+  "abort_lines": [],
+  "stops": [
+    "stop: hibernated (input asked for it)"
+  ],
+  "runner_exit_lines": [],
+  "reader_error": null,
+  "log_file": "/tmp/click-regression/results/formal-lean-reprise-new-on2/runner.log",
+  "pcm_file": "/tmp/click-regression/runs/formal-lean-reprise-new-on2/audio.pcm"
+}
