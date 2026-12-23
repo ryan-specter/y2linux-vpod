@@ -89,12 +89,6 @@ h2 + .big, h1 + .big { margin-top: clamp(1.4rem, 2.6vw, 2.6rem); }
 .cable .body { stroke: var(--cable-mid); stroke-width: calc(var(--cable-w) * .82); }
 .cable .lit { stroke: color-mix(in oklab, var(--cable-mid) 40%, var(--cable)); stroke-width: calc(var(--cable-w) * .6); }
 .cable .gloss { stroke: var(--cable); stroke-width: calc(var(--cable-w) * .34); }
-@supports (animation-timeline: view()) {
-  @media (prefers-reduced-motion: no-preference) {
-    .in > .cable { animation: run linear both; animation-timeline: view(); animation-range: entry 10% cover 58%; }
-    @keyframes run { from { clip-path: inset(0 -9% 100%); } to { clip-path: inset(0 -9% 0); } }
-  }
-}
 
 /* The first scene */
 .hero { min-height: min(100svh, 62rem); display: grid; padding-block: clamp(5.5rem, 9vh, 7rem) clamp(2.5rem, 6vh, 5rem); }

@@ -62,18 +62,19 @@
   addEventListener('load', warm); tell();
 })();
 
-/* The cable leaves the first scene where the player is plugged in. That place depends on the
-   window, so the next scene's cable starts there and not where it is drawn in the page.
-   Without this script the two ends sit a few pixels apart. */
+/* The cable is drawn scene by scene. It begins where the player is plugged in and ends at the plug
+   for the computer. Both places depend on the window, so the pieces next to them are moved there.
+   Without this script those two joints sit a few pixels apart. */
 (function () {
-  const plug = document.querySelector('.player-end'), next = document.querySelector('#body .in');
-  if (!plug || !next) return;
-  const lines = [...next.querySelectorAll('.cable .w')].map((p) => [p, p.getAttribute('d')]);
-  const join = () => {
-    const a = plug.getBoundingClientRect(), b = next.getBoundingClientRect();
-    const x = ((a.left + a.width / 2 - b.left) / b.width * 100).toFixed(2);
-    lines.forEach(([p, d]) => p.setAttribute('d', d.replaceAll('84.6', x)));
-  };
+  const joints = [['.player-end', '#body .in', '84.6'], ['.plug', '[data-poster="yellow"] .in', '80.3']].flatMap(([plug, scene, x]) => {
+    const end = document.querySelector(plug), box = document.querySelector(scene);
+    return end && box ? [...box.querySelectorAll('.cable .w')].map((p) => [end, box, p, p.getAttribute('d'), x]) : [];
+  });
+  if (!joints.length) return;
+  const join = () => joints.forEach(([end, box, p, d, x]) => {
+    const a = end.getBoundingClientRect(), b = box.getBoundingClientRect();
+    p.setAttribute('d', d.replaceAll(x, ((a.left + a.width / 2 - b.left) / b.width * 100).toFixed(2)));
+  });
   join();
   addEventListener('resize', join, { passive: true });
 })();
