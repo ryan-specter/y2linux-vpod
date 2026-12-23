@@ -8355,7 +8355,7 @@ static int radio_cmd(uint32_t op, char *req, struct radio_cmd *c) {
         { 24, 1, "playlists", 20000 },     { 25, 1, "playlist", 20000 },
         { 26, 1, "download", 30000 },      { 27, 1, "search", 20000 },
         { 34, 2, "--list", 10000 },        { 35, 2, "--info", 10000 },
-        { 36, 2, "--stage", 30000 },       { 37, 2, "--remove", 10000 },
+        { 36, 2, "--stage", 300000 },       { 37, 2, "--remove", 10000 },
     };
     static const char *const envs[] = { "VPOD_RADIO_CTL", "VPOD_YOUTUBE_CTL", "VPOD_INSTALL_CTL" };
     static const char *const tools[] = {

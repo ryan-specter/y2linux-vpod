@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "iridium-osos-art.h"
 
@@ -82,6 +83,15 @@ static __attribute__((unused)) void ir_osos_titlebar(uint32_t *px, int w, int ba
 /* What the battery gauge shows over its level. */
 enum ir_battery_mark { IR_BATT_NONE, IR_BATT_BOLT, IR_BATT_PLUG };
 
+/* True once charging on this cable reached the end voltage. podium-charge
+ * keeps /run/podium/charged while the cable stays in and the pack stays above
+ * 4.0 V; every Iridium screen reads the plug through this one helper. */
+static __attribute__((unused)) int ir_osos_charged(void)
+{
+    const char *path = getenv("IRIDIUM_CHARGED_PATH");
+    return access(path && *path ? path : "/run/podium/charged", F_OK) == 0;
+}
+
 /* Battery percent (-1 when unknown) and mark from the platform power service:
  * the bolt while it charges, the plug once it is full or rests on the cable. */
 static __attribute__((unused)) void ir_osos_battery_state(int *pct, int *mark)
@@ -101,8 +111,8 @@ static __attribute__((unused)) void ir_osos_battery_state(int *pct, int *mark)
     if (!p)
         return;
     *pct = atoi(p + strlen("\"percent\":"));
-    if (strstr(b, "\"full_latched\":true") || strstr(b, "\"status\":\"Full\"") ||
-        strstr(b, "\"status\":\"Not charging\""))
+    if (ir_osos_charged() || strstr(b, "\"full_latched\":true") ||
+        strstr(b, "\"status\":\"Full\"") || strstr(b, "\"status\":\"Not charging\""))
         *mark = IR_BATT_PLUG;
     else if (strstr(b, "\"charging\":true") || strstr(b, "\"status\":\"Charging\""))
         *mark = IR_BATT_BOLT;

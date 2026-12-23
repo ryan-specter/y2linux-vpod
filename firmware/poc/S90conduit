@@ -198,6 +198,9 @@ start)
     if [ -x /usr/bin/podium-thermal ]; then
         /usr/bin/podium-thermal </dev/null >>/data/podium/logs/thermal.log 2>&1 &
     fi
+    if [ -x /usr/bin/podium-charge ]; then
+        /usr/bin/podium-charge </dev/null >>/data/podium/logs/charge.log 2>&1 &
+    fi
 
     n=0
     while [ "$n" -lt 10 ]; do

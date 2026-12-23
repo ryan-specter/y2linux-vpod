@@ -3094,6 +3094,8 @@ static int platform_battery(int *percent, char *state)
             *state = 'u';
         else if (cable == 1 && *state == 'u')
             *state = 'r';
+        if (cable == 1 && ir_osos_charged())
+            *state = 'f';
     }
     return 0;
 }
@@ -5144,7 +5146,9 @@ static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
     uint64_t drawn = 0;
 
     snprintf(err, err_sz, "The game didn't install. Try again.");
-    FILE *f = popen("IRIDIUM_GAMES_GUEST_STOPPED=1 /usr/bin/iridium-games --process 2>&1", "r");
+    FILE *f = popen("IRIDIUM_INSTALL_GUEST_STOPPED=1 /usr/bin/iridium-install --apply 2>&1; "
+                    "rc=$?; if [ $rc -eq 0 ]; then /usr/bin/iridium-library sync 2>&1 || :; fi; exit $rc",
+                    "r");
     if (!f)
         return 0;
     for (;;) {
@@ -5174,7 +5178,12 @@ static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
             if (!line[0] || ir_progress_line(&g, line, (long long)now_ms()))
                 continue;
             logline("games: %s", line);
-            snprintf(err, err_sz, "%s", strncmp(line, "error: ", 7) == 0 ? line + 7 : line);
+            const char *msg = line;
+            if (!strncmp(msg, "error\t", 6))
+                msg += 6;
+            else if (!strncmp(msg, "error: ", 7))
+                msg += 7;
+            snprintf(err, err_sz, "%s", msg);
         }
     }
     int status = pclose(f);
