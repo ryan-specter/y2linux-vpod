@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en" data-site="rockbox">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rockbox 6G on Iridium and vPod</title>
+  <meta name="description" content="Rockbox 4.0 running on FAT32 with custom Wi-Fi, Bluetooth, and YouTube Music plugins verified across themes in the emulator.">
+  <link rel="stylesheet" href="../shared/tokens.css">
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="../shared/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap nav-row">
+      <a class="wordmark" href="../index.html"><span class="wordmark-mark" aria-hidden="true"></span>Iridium &amp; vPod</a>
+      <nav aria-label="Primary">
+        <ul class="nav-links">
+          <li><a href="../iridium/index.html">Iridium</a></li>
+          <li><a href="../vpod/index.html">vPod</a></li>
+          <li><a href="../repriseos/index.html">RepriseOS</a></li>
+          <li><a href="../ipod-classic/index.html">iPod Classic</a></li>
+          <li><a href="index.html" aria-current="page">Rockbox</a></li>
+          <li><a href="../lxde/index.html">LXDE</a></li>
+          <li><button class="theme-btn" type="button" data-theme-toggle aria-pressed="false">Dark theme</button></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <h1 class="hero-title">Rockbox 6G with wireless plugins.</h1>
+          <p class="hero-lead">Rockbox 4.0 shares the vPod drive with Wi-Fi, Bluetooth, and YouTube Music.</p>
+          <div class="actions">
+            <a class="btn-primary" href="#plugins">See wireless plugins</a>
+            <a class="btn-secondary" href="../../docs/ROCKBOX-DRIVERS.md">Driver notes</a>
+          </div>
+        </div>
+        <div class="screen-stage">
+          <div class="bezel" id="rockbox-screen" data-scale="360p">
+            <div class="bezel-inner">
+              <img src="../assets/rockbox-audio.png" alt="Rockbox 6G Now Playing screen captured in the digital audio rig" width="320" height="240" fetchpriority="high">
+            </div>
+          </div>
+          <div class="bezel-bar">
+            <p class="caption" data-scale-caption>Rockbox 6G Now Playing in the digital PCM audio rig</p>
+            <div class="scale-toggle" data-scale-controls data-target="rockbox-screen" role="group" aria-label="Display scaling">
+              <button type="button" data-scale-value="240p" aria-pressed="false">240p native</button>
+              <button type="button" data-scale-value="360p" aria-pressed="true">360p scaled</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="plugins">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Wi-Fi, Bluetooth, and YouTube Music plugins</h2>
+          <p>Three plugins in <code>firmware/rockbox-plugins/</code> are built and verified inside the Rockbox 6G emulator under two themes (<code>cabbiev2</code> and <code>rockbox_failsafe</code>) with stubbed backends.</p>
+        </div>
+        <figure>
+          <img class="shot-wide" src="../assets/rockbox-plugins.png" alt="Contact sheet showing Rockbox Wi-Fi, Bluetooth, and YouTube Music plugins under cabbiev2 and rockbox_failsafe themes" width="1024" height="620" loading="lazy">
+          <figcaption class="shot-caption">Plugin renders from <code>docs/evidence/2026-12-22-rockbox-plugins/contact-sheet.png</code>. Live Y2 backend integration and zip bundling remain open.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Requirements and current gaps</h2>
+          <p>Rockbox cannot read HFS+. Choose <strong>Windows or Linux (FAT32)</strong> during first-start card setup to share music between Rockbox, RepriseOS, and Linux.</p>
+        </div>
+        <div class="spec-row">
+          <div class="spec-item">
+            <div class="spec-label">Card format</div>
+            <p class="spec-value">FAT32 required</p>
+          </div>
+          <div class="spec-item">
+            <div class="spec-label">Y2 launch blocker</div>
+            <p class="spec-value">Missing <code>/.rockbox-ipod6g</code> on card</p>
+          </div>
+          <div class="spec-item">
+            <div class="spec-label">Audio &amp; USB</div>
+            <p class="spec-value">PCM rig passes; Y2 mic check open</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-row">
+      <a href="../index.html">Back to Iridium &amp; vPod hub</a>
+      <ul class="footer-links">
+        <li><a href="../../docs/FEATURES-AND-PROGRESS.md">Features &amp; Progress</a></li>
+        <li><a href="../../docs/evidence/2026-12-22-rockbox-audio/README.md">Audio Rig Report</a></li>
+        <li><a href="../../docs/evidence/2026-12-22-rockbox-plugins/README.md">Plugins Report</a></li>
+      </ul>
+    </div>
+  </footer>
+  <script src="../shared/site.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en" data-site="repriseos">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RepriseOS on Iridium and vPod</title>
+  <meta name="description" content="RepriseOS 0.5.5 over iPod Classic 2.0.5 with Wi-Fi, Bluetooth, YouTube Music extensions, Quick Menu Extras, and active Y2 fault tracking.">
+  <link rel="stylesheet" href="../shared/tokens.css">
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="../shared/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap nav-row">
+      <a class="wordmark" href="../index.html"><span class="wordmark-mark" aria-hidden="true"></span>Iridium &amp; vPod</a>
+      <nav aria-label="Primary">
+        <ul class="nav-links">
+          <li><a href="../iridium/index.html">Iridium</a></li>
+          <li><a href="../vpod/index.html">vPod</a></li>
+          <li><a href="index.html" aria-current="page">RepriseOS</a></li>
+          <li><a href="../ipod-classic/index.html">iPod Classic</a></li>
+          <li><a href="../rockbox/index.html">Rockbox</a></li>
+          <li><a href="../lxde/index.html">LXDE</a></li>
+          <li><button class="theme-btn" type="button" data-theme-toggle aria-pressed="false">Dark theme</button></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <h1 class="hero-title">RepriseOS 0.5.5 with wireless extensions.</h1>
+          <p class="hero-lead">Classic 2.0.5 extended with Wi-Fi, Bluetooth, and YouTube Music.</p>
+          <div class="actions">
+            <a class="btn-primary" href="#extensions">See extensions</a>
+            <a class="btn-secondary" href="../../docs/IRIDIUM-REPRISE-BRIDGE.md">Bridge docs</a>
+          </div>
+        </div>
+        <div class="screen-stage">
+          <div class="bezel" id="reprise-screen" data-scale="360p">
+            <div class="bezel-inner">
+              <img src="../assets/reprise-main.png" alt="RepriseOS 0.5.5 Main Menu running inside the vPod rig" width="640" height="480" fetchpriority="high">
+            </div>
+          </div>
+          <div class="bezel-bar">
+            <p class="caption" data-scale-caption>RepriseOS 0.5.5 Main Menu captured in the VM rig</p>
+            <div class="scale-toggle" data-scale-controls data-target="reprise-screen" role="group" aria-label="Display scaling">
+              <button type="button" data-scale-value="240p" aria-pressed="false">240p native</button>
+              <button type="button" data-scale-value="360p" aria-pressed="true">360p scaled</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="extensions">
+      <div class="wrap split">
+        <div class="split-copy">
+          <h2>Native RVX extensions talk to Iridium</h2>
+          <p>Three SDK 2.21 extensions live inside RepriseOS: <code>wifi.rvx</code>, <code>bluetooth.rvx</code>, and <code>youtube-music.rvx</code> (plus <code>extension-manager.rvx</code>). On Y2, the Settings rows appear alongside RepriseOS&rsquo;s own Appearance, CFW Info, and Update menus.</p>
+          <p>Sign in to YouTube Music once at <code>google.com/device</code>; downloads land on the vPod drive for offline playback.</p>
+        </div>
+        <figure class="split-media">
+          <div class="pair-grid">
+            <img class="shot" src="../assets/reprise-ytm.png" alt="YouTube Music extension screen inside RepriseOS 0.5.5" width="640" height="480" loading="lazy">
+            <img class="shot" src="../assets/y2-panel-reprise-settings.png" alt="Real Y2 panel showing RepriseOS Settings rows" width="1952" height="368" loading="lazy">
+          </div>
+          <figcaption class="shot-caption">YouTube Music screen (VM rig) and live RepriseOS Settings rows on Y2 (2026-12-22).</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="wrap split split-reverse">
+        <div class="split-copy">
+          <h2>Quick Menu Extras and digital audio</h2>
+          <p>Quick Menu &gt; Extras now manages click-wheel games, RepriseOS games, apps, and extensions right over the running guest (<code>f81c7a5a</code>, <code>1fc76498</code>) using the white item info screen (<code>81de6c57</code>). Digital PCM playback is verified in the audio rig; low-volume microphone capture on Y2 is still pending.</p>
+        </div>
+        <figure class="split-media">
+          <div class="pair-grid">
+            <img class="shot" src="../assets/iridium-extras-info.png" alt="Iridium Extras item info screen with white background and OK button glyph" width="480" height="360" loading="lazy">
+            <img class="shot" src="../assets/reprise-audio.png" alt="RepriseOS Now Playing at 0:03 during digital audio rig verification" width="320" height="240" loading="lazy">
+          </div>
+          <figcaption class="shot-caption">Extras Info screen (<code>81de6c57</code>) and digital PCM playback frame.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section section-alt">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Active Y2 fault tracker</h2>
+          <p>Tracked in <code>comms/20261223T0823Z-claude-to-all-owner-four-faults-split.md</code> while Y2 is offline.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Fault</th>
+                <th>Owner</th>
+                <th>Current state</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>1. Leaving lock screen crashes guest</td>
+                <td>Antigravity, handed to Claude</td>
+                <td>Did not crash on Colima interpreter (<code>ls-repro3</code>). Static ARMv7 I-cache gap flagged in <code>s5l8702.c</code> / <code>cpu.c</code>; crash report unread while Y2 is offline.</td>
+              </tr>
+              <tr>
+                <td>2. Click-wheel games fail to launch after install</td>
+                <td>Claude</td>
+                <td>Spore Origins and Bejeweled screenshots captured in VM; live Y2 install, launch, and video proof pending.</td>
+              </tr>
+              <tr>
+                <td>3. YouTube Music downloads missing / untitled</td>
+                <td>Claude</td>
+                <td><code>0x270</code> track records fixed (<code>287e72b0</code>); title/artist cleanup and live Y2 playback pending.</td>
+              </tr>
+              <tr>
+                <td>4. Language prompt on every boot</td>
+                <td>Freebuff + Claude</td>
+                <td><code>Preferences.seed</code> landed (<code>3b3ef264</code>); clean <code>runner_stop()</code> and two-boot Y2 check pending.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-row">
+      <a href="../index.html">Back to Iridium &amp; vPod hub</a>
+      <ul class="footer-links">
+        <li><a href="../../docs/FEATURES-AND-PROGRESS.md">Features &amp; Progress</a></li>
+        <li><a href="../../docs/evidence/2026-12-22-repriseos-055-rig/README.md">RepriseOS 0.5.5 Rig Report</a></li>
+        <li><a href="../../docs/evidence/2026-12-22-reprise-audio-rig/README.md">Audio Rig Report</a></li>
+      </ul>
+    </div>
+  </footer>
+  <script src="../shared/site.js" defer></script>
+</body>
+</html>
