@@ -59,7 +59,7 @@ WRITE_DB=0 FAIL_BUILD=1 run_sync
     { echo "FAIL: a failed build left the old marker" >&2; exit 1; }
 
 # 4. A lock left by a killed job does not block the next rebuild, and a video
-#    dropped in Import is moved into the managed music folder.
+#    dropped in Import is moved into Music/Imported.
 mkdir -p "$share/Import"
 printf 'clip' > "$share/Import/clip.mp4"
 printf 'fork' > "$share/Import/._clip.mp4"
@@ -70,8 +70,8 @@ mkdir -p "$run/library.lock"
 echo "$dead" > "$run/library.lock/pid"
 WRITE_DB=1 FAIL_BUILD=0 run_sync
 [ ! -e "$run/library.lock" ] || { echo "FAIL: a stale lock was not cleared" >&2; exit 1; }
-[ -f "$share/iPod_Control/Music/F00/clip.mp4" ] && [ ! -e "$share/Import/clip.mp4" ] &&
-    [ -f "$share/Import/._clip.mp4" ] && [ ! -e "$share/iPod_Control/Music/F00/._clip.mp4" ] ||
+[ -f "$share/Music/Imported/clip.mp4" ] && [ ! -e "$share/Import/clip.mp4" ] &&
+    [ -f "$share/Import/._clip.mp4" ] && [ ! -e "$share/Music/Imported/._clip.mp4" ] ||
     { echo "FAIL: a video dropped in Import was not imported, or a Finder fork was" >&2; exit 1; }
 
 # 5. A live holder keeps its lock and makes the next sync skip.

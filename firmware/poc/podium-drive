@@ -246,7 +246,8 @@ partition_base() {
     _pb_dev=$1
     [ -b "$_pb_dev" ] || [ -f "$_pb_dev" ] || return 1
     _pb_tmp=$(mktemp) || return 1
-    trap 'rm -f "$_pb_tmp"' EXIT HUP INT TERM
+    trap 'rm -f "$_pb_tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
     dd if="$_pb_dev" of="$_pb_tmp" bs=512 count=1 2>/dev/null || { rm -f "$_pb_tmp"; return 1; }
     _pb_sig=$(od -An -tx1 -j 510 -N 2 "$_pb_tmp" 2>/dev/null | tr -d ' \n')
     _pb_hfs=
@@ -579,7 +580,8 @@ apm_prepare() {
     _ap_fw=${2:-$FIRMWARE}
     [ -b "$_ap_dev" ] || [ -f "$_ap_dev" ] || die "no drive at $_ap_dev"
     _ap_tmp=$(mktemp -d) || die "no temporary directory"
-    trap 'rm -rf "$_ap_tmp"' EXIT HUP INT TERM
+    trap 'rm -rf "$_ap_tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
     dd if="$_ap_dev" of="$_ap_tmp/block0" bs=512 count=1 2>/dev/null ||
         die "cannot read the partition table"
     [ "$(dd if="$_ap_tmp/block0" bs=1 count=2 2>/dev/null)" = ER ] ||
@@ -848,7 +850,8 @@ classic_view() {
     _cv_fw_w=w
     [ "$_cv_fw" != "$CLASSIC_FIRMWARE_IMAGE" ] || _cv_fw_w=
     _cv_tmp=$(mktemp -d) || die "no temporary directory"
-    trap 'rm -rf "$_cv_tmp"' EXIT HUP INT TERM
+    trap 'rm -rf "$_cv_tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
     dd if="$_cv_drv" of="$_cv_tmp/mbr" bs=512 count=1 2>/dev/null ||
         die "cannot read the partition table of $_cv_drv"
     [ "$(wc -c < "$_cv_tmp/mbr")" -eq 512 ] || die "short read of $_cv_drv partition table"
@@ -955,7 +958,8 @@ rockbox_view() {
     _rv_drv=$(drive_path) || die "no drive"
     [ -f "$_rv_drv" ] || [ -b "$_rv_drv" ] || die "no drive at $_rv_drv"
     _rv_tmp=$(mktemp -d) || die "no temporary directory"
-    trap 'rm -rf "$_rv_tmp"' EXIT HUP INT TERM
+    trap 'rm -rf "$_rv_tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
     dd if="$_rv_drv" of="$_rv_tmp/mbr" bs=512 count=1 2>/dev/null ||
         die "cannot read the partition table of $_rv_drv"
     [ "$(wc -c < "$_rv_tmp/mbr")" -eq 512 ] &&

@@ -494,6 +494,12 @@ static void mhod_position(struct buf *b, uint32_t pos)
     rec_end(b, at);
 }
 
+/* Bytes in a track record's header, as Finder writes it. A shorter one is
+ * legal for the iPod's own software, but RepriseOS's Folder Sync reads fields
+ * up to 0x268 and refuses the whole database ("iTunesDB track size bad") over
+ * a single short record, so one song added here stopped every later import. */
+#define MHIT_HEADER 0x270
+
 /* One track record with its string records. dbid is the 64-bit persistent id
  * stored at mhit+0x70; callers pass a unique value when merging into an
  * existing database so new tracks never collide with computer-synced ids. */
@@ -501,7 +507,7 @@ static void mhit(struct buf *b, uint32_t id, uint64_t dbid, const struct track *
 {
     int mp3 = !strcmp(t->type_code, "MP3 ");
     uint32_t strings = 2 + !!t->album[0] + !!t->artist[0] + !!t->genre[0] + 1;
-    size_t at = rec_start(b, "mhit", 0xf4);
+    size_t at = rec_start(b, "mhit", MHIT_HEADER);
     u32(b, strings); u32(b, id); u32(b, 1);
     /* the 4-character type is stored as a little-endian integer, i.e. reversed */
     for (int i = 3; i >= 0; i--) u8(b, (uint8_t)t->type_code[i]);
@@ -520,7 +526,8 @@ static void mhit(struct buf *b, uint32_t id, uint64_t dbid, const struct track *
     u8(b, 0); u8(b, t->media == MEDIA_MOVIE);        /* 0xb0: lyrics flag, movie flag */
     zero(b, 0xd0 - 0xb2);
     u32(b, t->media);                                /* 0xd0: media type */
-    rec_header_end(b, at, 0xf4);
+    rec_header_end(b, at, MHIT_HEADER);
+    set32(b, at + 0x12c, t->size);                   /* the file's size once more, as Finder repeats it */
     mhod_string(b, 1, t->title);
     mhod_string(b, 2, location);
     if (t->album[0]) mhod_string(b, 3, t->album);
@@ -1289,6 +1296,60 @@ static int copy_file_atomic(const char *from, const char *to)
     return rc;
 }
 
+/* Give every track record of a valid database a header of MHIT_HEADER bytes.
+ * The added fields are zero, except the repeated file size. Earlier builds of
+ * this tool, and other sync programs, wrote shorter ones. The caller signs the
+ * result. Returns how many records grew, or -1 without memory (*pb is then
+ * unchanged). */
+static int find_mhsd(const uint8_t *b, size_t n, uint32_t want_type,
+                     size_t *off, uint32_t *hdr, uint32_t *tot);
+static int widen_tracks(uint8_t **pb, size_t *pn)
+{
+    const uint8_t *b = *pb;
+    size_t sd;
+    uint32_t sd_hdr, sd_tot;
+    if (!find_mhsd(b, *pn, 1, &sd, &sd_hdr, &sd_tot)) return 0;
+    size_t list = sd + sd_hdr, end = sd + sd_tot;
+    if (list + 0x0c > end || memcmp(b + list, "mhlt", 4) != 0) return 0;
+    size_t first = list + rd32(b + list + 4), o = first;
+    uint32_t count = rd32(b + list + 8);
+    int grown = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if (o + 0x28 > end || memcmp(b + o, "mhit", 4) != 0) return 0;
+        uint32_t hdr = rd32(b + o + 4), tot = rd32(b + o + 8);
+        if (hdr < 0x28 || tot < hdr || tot > end - o) return 0;   /* damaged: not ours to rewrite */
+        grown += hdr < MHIT_HEADER;
+        o += tot;
+    }
+    if (!grown) return 0;
+
+    uint8_t *out = calloc(1, *pn + (size_t)grown * MHIT_HEADER);
+    if (!out) return -1;
+    memcpy(out, b, first);
+    size_t w = first;
+    o = first;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t hdr = rd32(b + o + 4), tot = rd32(b + o + 8);
+        uint32_t wide = hdr < MHIT_HEADER ? MHIT_HEADER : hdr;
+        memcpy(out + w, b + o, hdr);
+        memcpy(out + w + wide, b + o + hdr, tot - hdr);
+        wr32(out + w + 4, wide);
+        wr32(out + w + 8, tot - hdr + wide);
+        if (hdr <= 0x12c)
+            wr32(out + w + 0x12c, rd32(b + o + 0x24));
+        w += tot - hdr + wide;
+        o += tot;
+    }
+    memcpy(out + w, b + o, *pn - o);
+    uint32_t added = (uint32_t)(w - o);
+    wr32(out + sd + 8, sd_tot + added);
+    wr32(out + 8, rd32(b + 8) + added);
+    *pn += added;
+    free(*pb);
+    *pb = out;
+    return grown;
+}
+
 /* Make the main iTunesDB structurally sound and signed for the active GUID.
  * A damaged main database is restored from the guest's newest valid backup.
  * Returns 0 when the main database is valid at return, 1 when no valid copy
@@ -1324,10 +1385,12 @@ static int itunesdb_repair(const char *disk, const char *guid_hex)
     int rc = 0;
     if (rd32(b + 0x10) >= 0x30) {
         if (!have_guid) { free(b); return -1; }
+        int grown = widen_tracks(&b, &n);
+        if (grown < 0) { free(b); return -1; }
         uint8_t old[20];
         memcpy(old, b + 0x58, 20);
         if (!hash58_sign(b, n, guid)) { free(b); return -1; }
-        if (memcmp(old, b + 0x58, 20) != 0) {
+        if (grown || memcmp(old, b + 0x58, 20) != 0) {
             char tmp[1300];
             snprintf(tmp, sizeof tmp, "%s.tmp", path);
             FILE *out = fopen(tmp, "wb");

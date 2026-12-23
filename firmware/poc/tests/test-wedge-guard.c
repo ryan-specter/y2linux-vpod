@@ -54,6 +54,13 @@ int main(void)
     assert(!wedge_input_ignored(9000, 4000, 26000, 20000, 0));  /* 17 s since the key */
     assert(!wedge_input_ignored(5000, 4000, 30000, 20000, 1));  /* USB Connected ignores keys */
 
+    /* A guest that reads its disk is at work, whatever its screen does: the
+     * newest count of the tail, reads and writes together. */
+    assert(wedge_guest_disk("s5l8702 frgo=3 ata=940/1 blr=1\ns5l8702 frgo=3 ata=955/2 blr=1\n") == 957);
+    assert(wedge_guest_disk("frgo=3 ata=940/1 blr=1\nfrgo=3 ata=95") == 941);   /* a line half written */
+    assert(wedge_guest_disk("no status yet") == -1);
+    assert(wedge_guest_disk("") == -1);
+
     /* Live bridge traffic keeps the USB grace alive through a long sync. */
     assert(wedge_usb_active(1000, 1000, 20));
     assert(wedge_usb_active(1000, 1020, 20));

@@ -589,7 +589,8 @@ install_one() {
     mkdir -p "$dir" || die "cannot create $dir"
     tmp=$dir/.podium-games.$$
     rm -rf "$tmp"
-    trap 'rm -rf "$tmp"' EXIT INT TERM
+    trap 'rm -rf "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
     unpack "$src" "$tmp"
     manifest=$tmp/bundle/Manifest.plist
     [ -f "$manifest" ] || die "$src has no Manifest.plist at its root"
