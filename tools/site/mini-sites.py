@@ -5,6 +5,7 @@ Writes local/release/repos/<repo>/docs (the site) and README.md (the repo page).
 The docs folder is ready to commit as the GitHub Pages source.
 """
 from pathlib import Path
+import html
 import shutil
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,6 +15,20 @@ MAIN = "https://ryan-specter.github.io/y2linux-vpod/"
 KO_FI = "https://ko-fi.com/teamslide"
 GET = MAIN + "get/#updater"
 AGENTS = ('Claude, Antigravity, Freebuff and Grok Build')
+EXPERIENCE = {
+    "repriseos-vpod": "vpod-reprise",
+    "rockbox-vpod": "vpod-rockbox",
+    "podbox-vpod": "vpod-podbox",
+    "rockpod-vpod": "vpod-rockpod",
+    "ipod-classic-vpod": "vpod-classic",
+}
+BUILD_INPUT = {
+    "repriseos-vpod": "--classic-reprise firmware/guest/classic-2.0.5/reprise.bin --classic-osos firmware/guest/classic-2.0.5/osos.bin --classic-rvx firmware/guest/classic-2.0.5/extensions",
+    "rockbox-vpod": "--classic-rockbox firmware/.cache/ci-inputs/rockbox-ipod6g-4.0.zip",
+    "podbox-vpod": "--classic-podbox firmware/.cache/ci-inputs/podbox-rockbox-ipod6g.zip",
+    "rockpod-vpod": "--classic-rockpod firmware/.cache/ci-inputs/rockpod-rockbox-ipod6g.zip",
+    "ipod-classic-vpod": "--classic-osos firmware/guest/classic-2.0.5/osos.bin",
+}
 
 FLAVOURS = [
     {
@@ -22,9 +37,10 @@ FLAVOURS = [
         "tag": "0.5.5",
         "version": "RepriseOS 0.5.5",
         "colour": "pink",
-        "title": "RepriseOS on an Innioasis Y2",
+        "title": "RepriseOS on the Innioasis Y2 with the vPod iPod Classic emulator",
         "h1": "The iPod, kept going.",
-        "lead": "RepriseOS is iPod classic firmware. vPod lets it run on your Innioasis Y2.",
+        "lead": "RepriseOS is iPod classic firmware. vPod, the iPod Classic emulator, runs it on the Innioasis Y2 on top of Iridium, the Linux distribution forked from Y2Linux.",
+        "desc": "RepriseOS is iPod classic firmware. vPod, the iPod Classic emulator, runs it on the Y2 atop Iridium, the Linux distribution forked from Y2Linux.",
         "body": "RepriseOS builds on the iPod classic software with extra menu tools and extensions. This build carries the vPod extensions made for the Y2, including Wi-Fi, Bluetooth, YouTube Music, Credits and Get More, on the osos 2.0.5 base.",
         "inside": [
             "RepriseOS 0.5.5 for iPod classic hardware, run by vPod on the Y2.",
@@ -39,7 +55,7 @@ FLAVOURS = [
             ("wheel/c-04.png", "Cover Flow on the iPod classic wheel"),
         ],
         "extra": '<p>Read about <a href="' + MAIN + 'repriseos/extensions/">the RepriseOS extensions on the Y2</a>, including the official catalog and the extensions made here.</p>',
-        "sha": "f49c09a23c2bb2e04ec317704ba9431a46f7fce5d76f3ed3b034c3896151cde7",
+        "sha": "1519d4e5fb1435aa3a523bf88a7a6f9e603bcaa90822b6e8f4d949eb7551a3b3",
     },
     {
         "repo": "rockbox-vpod",
@@ -47,9 +63,10 @@ FLAVOURS = [
         "tag": "4.0",
         "version": "Rockbox 4.0",
         "colour": "orange",
-        "title": "Rockbox on an Innioasis Y2",
+        "title": "Rockbox on the Innioasis Y2 with the vPod iPod Classic emulator",
         "h1": "Your iPod, your rules.",
-        "lead": "Rockbox 4.0 is iPod classic firmware. vPod lets it run on your Innioasis Y2.",
+        "lead": "Rockbox 4.0 is iPod classic firmware. vPod, the iPod Classic emulator, runs it on the Innioasis Y2 on top of Iridium, the Linux distribution forked from Y2Linux.",
+        "desc": "Rockbox is open iPod classic firmware. vPod, the iPod Classic emulator, runs it on the Y2 atop Iridium, the Linux distribution forked from Y2Linux.",
         "body": "Rockbox gives you folders, FLAC and Ogg, plugins and themes. This is the Rockbox 6G build made for iPod classic hardware, carried to your Y2 by vPod and Iridium.",
         "inside": [
             "Rockbox 4.0 for iPod classic 6G, run by vPod on the Y2.",
@@ -63,7 +80,7 @@ FLAVOURS = [
             ("rockbox-plugins.png", "Rockbox plugins"),
         ],
         "extra": '<p>Rockbox source and documentation: <a href="https://github.com/Rockbox/rockbox">Rockbox on GitHub</a>.</p>',
-        "sha": "7602e6520dbda8297a77cffe38219095cdeab2e59a588d465d54e96a591bed3c",
+        "sha": "b8dfbc321097a248395c617e1e3ecb3b671414341f0a238416948edd99f500f5",
     },
     {
         "repo": "podbox-vpod",
@@ -71,9 +88,10 @@ FLAVOURS = [
         "tag": "26.12.19",
         "version": "PodBox 26.12.19",
         "colour": "yellow",
-        "title": "PodBox on an Innioasis Y2",
+        "title": "PodBox on the Innioasis Y2 with the vPod iPod Classic emulator",
         "h1": "Rockbox, with a different plan.",
-        "lead": "PodBox is a Rockbox fork for iPod classic hardware. vPod lets it run on your Innioasis Y2.",
+        "lead": "PodBox is a Rockbox fork for iPod classic hardware. vPod, the iPod Classic emulator, runs it on the Innioasis Y2 on top of Iridium, the Linux distribution forked from Y2Linux.",
+        "desc": "PodBox is a Rockbox fork for iPod classic hardware. vPod, the iPod Classic emulator, runs it on the Y2 atop Iridium, the Linux distribution forked from Y2Linux.",
         "body": "PodBox is made by <a href=\"https://github.com/anthonyfletcher/podbox\">Anthony Fletcher</a>. This package carries the latest PodBox iPod 6G build, with vPod and Iridium underneath.",
         "inside": [
             "PodBox build 261219 for iPod classic 6G, run by vPod on the Y2.",
@@ -84,7 +102,7 @@ FLAVOURS = [
         "status": "Preview package built from the latest PodBox iPod 6G build. Hardware verification is incomplete.",
         "shots": [],
         "extra": '<p>PodBox source: <a href="https://github.com/anthonyfletcher/podbox">anthonyfletcher/podbox on GitHub</a>.</p>',
-        "sha": "02e796b624fd07cac26585d68ee6de15a73c3a324cc00b861edf9092b24cb74e",
+        "sha": "be7b5fb950aad38ea9ce071bc2240dfaafd0df711f245f0e37596b611df53df2",
     },
     {
         "repo": "rockpod-vpod",
@@ -92,9 +110,10 @@ FLAVOURS = [
         "tag": "5.5",
         "version": "RockPod 5.5",
         "colour": "cyan",
-        "title": "RockPod on an Innioasis Y2",
+        "title": "RockPod on the Innioasis Y2 with the vPod iPod Classic emulator",
         "h1": "Another take on the classic.",
-        "lead": "RockPod is a Rockbox fork for iPod classic hardware. vPod lets it run on your Innioasis Y2.",
+        "lead": "RockPod is a Rockbox fork for iPod classic hardware. vPod, the iPod Classic emulator, runs it on the Innioasis Y2 on top of Iridium, the Linux distribution forked from Y2Linux.",
+        "desc": "RockPod is a Rockbox fork for iPod classic hardware. vPod, the iPod Classic emulator, runs it on the Y2 atop Iridium, the Linux distribution forked from Y2Linux.",
         "body": "RockPod is made by <a href=\"https://github.com/nuxcodes/rockpod\">nuxcodes</a>. This package carries the RockPod 5.5 build, with vPod and Iridium underneath.",
         "inside": [
             "RockPod 5.5 for iPod classic 6G, run by vPod on the Y2.",
@@ -105,7 +124,7 @@ FLAVOURS = [
         "status": "Preview package built from RockPod 5.5. Hardware verification is incomplete.",
         "shots": [],
         "extra": '<p>RockPod source: <a href="https://github.com/nuxcodes/rockpod">nuxcodes/rockpod on GitHub</a>.</p>',
-        "sha": "f396ccba7a4638b65d66010995a5e51c95acdb70b531d20aad53d33b7caf5c8d",
+        "sha": "f5a043629d750527cddddb8095e914d12003e3b5aee5c04f8c5745e1b165df0e",
     },
     {
         "repo": "ipod-classic-vpod",
@@ -113,9 +132,10 @@ FLAVOURS = [
         "tag": "2.0.5",
         "version": "iPod classic 2.0.5",
         "colour": "lime",
-        "title": "iPod classic on an Innioasis Y2",
+        "title": "iPod classic on the Innioasis Y2 with the vPod iPod Classic emulator",
         "h1": "Exactly as you left it.",
-        "lead": "The iPod classic 2.0.5 software is iPod classic firmware. vPod lets it run on your Innioasis Y2.",
+        "lead": "iPod classic 2.0.5 is Apple’s iPod classic firmware. vPod, the iPod Classic emulator, runs it on the Innioasis Y2 on top of Iridium, the Linux distribution forked from Y2Linux.",
+        "desc": "iPod classic 2.0.5 is Apple’s iPod classic firmware. vPod, the iPod Classic emulator, runs it on the Y2 atop Iridium, the Linux distribution forked from Y2Linux.",
         "body": "The menu, the wheel, the clicker and the original iPod classic look. This build carries the Apple iPod classic 2.0.5 firmware for iPod classic hardware, with vPod and Iridium underneath.",
         "inside": [
             "Apple iPod classic 2.0.5 software, run by vPod on the Y2.",
@@ -130,7 +150,7 @@ FLAVOURS = [
             ("wheel/cf-open.png", "Cover Flow in iPod classic"),
         ],
         "extra": '',
-        "sha": "243c5fb294dd1f07069aba97b49bc164afdc59334465df971e9e09d59758c0f5",
+        "sha": "d649b3c8c269fbba29c8e3579fab11f32b659ae3ce27996020c29d97ba5bea94",
     },
 ]
 
@@ -188,7 +208,7 @@ footer a{color:var(--paper)}
 
 
 def esc(text):
-    return (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+    return html.escape(text, quote=True)
 
 
 def build_site(f, docs):
@@ -207,13 +227,23 @@ def build_site(f, docs):
         shot_html = '<section id="shots"><div class="wrap"><p class="kicker">On the screen</p><h2>What it looks like.</h2><div class="shots%s">%s</div></div></section>' % (
             " two-shots" if len(shots) == 2 else "", "".join(figs))
     inside = "".join("<li>%s</li>" % esc(x) for x in f["inside"])
+    site_url = "https://y1-community.github.io/" + f["repo"] + "/"
     html = '''<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>%(title)s</title>
-<meta name="description" content="%(lead)s Preview development build for the Innioasis Y2.">
+<meta name="description" content="%(desc)s">
+<link rel="canonical" href="%(site_url)s">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Iridium and vPod">
+<meta property="og:title" content="%(title)s">
+<meta property="og:description" content="%(desc)s">
+<meta property="og:url" content="%(site_url)s">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="%(title)s">
+<meta name="twitter:description" content="%(desc)s">
 <link rel="stylesheet" href="assets/mini.css">
 </head>
 <body style="--c:var(--%(colour)s)">
@@ -227,6 +257,7 @@ def build_site(f, docs):
 <h1>%(h1)s</h1>
 <p class="lead">%(lead)s</p>
 <p class="body">%(body)s</p>
+<p class="small"><strong>What is vPod?</strong> vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2. <strong>What is Iridium?</strong> Iridium is the Linux distribution forked from <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a> that runs it on the Innioasis Y2. <a href="%(main)show-it-was-built/">Read the technical story for developers</a>.</p>
 <p class="actions"><a class="btn" href="%(release_url)s">Preview release</a><a class="btn" href="%(issues)s">Report issues</a><a class="btn" href="%(main)sget/#preview">All preview builds</a><a class="btn" href="#get-it">Get it in Innioasis Updater</a></p>
 <p class="small">Preview development build. Not a finished public release. Innioasis Updater entry: coming soon. Discord: <a href="https://discord.gg/zHrT2zrcek">Innioasis / Timmkoo mod community</a>.</p>
 </div></section>
@@ -234,7 +265,7 @@ def build_site(f, docs):
 <section class="updater" id="get-it"><div class="wrap two">
 <div><p class="kicker">iPod classic firmware on your Y2</p><h2>Get it in Innioasis&nbsp;Updater.</h2></div>
 <div>
-<p><strong>This is iPod classic firmware.</strong> %(name)s is made for iPod classic hardware. vPod lets it run on your Innioasis Y2, and Innioasis Updater installs it for you.</p>
+<p><strong>This is iPod classic firmware.</strong> %(name)s is made for iPod classic hardware. vPod is the iPod Classic emulator that runs it on your Innioasis Y2, on top of Iridium, the Linux distribution forked from Y2Linux. Innioasis Updater installs it for you.</p>
 <p><strong>Flash first. Then the card.</strong> Installing %(name)s writes the player and leaves the microSD card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned for vPod on that first start. Copy your music and files off the card first. A card that already holds a vPod is kept as it is. Select is Choose a Network. Menu is Don't connect.</p>
 <p class="small">When the Updater entry opens:</p>
 <ol><li>Connect your Y2 to your computer and open <strong>Innioasis Updater</strong>.</li>
@@ -265,21 +296,68 @@ def build_site(f, docs):
 </main>
 <footer><div class="wrap">
 <p><strong><a href="%(main)s">Iridium and vPod</a></strong></p>
+<p><strong>vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2.</strong> Iridium is the Linux distribution, forked from <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a>, that runs it on the Innioasis Y2.</p>
 <p>Built by <a href="%(kofi)s">Ryan Specter</a> with agentic development tools %(agents)s. %(credits)s</p>
-<p><a href="%(repo_url)s">Repository</a> / <a href="%(release_url)s">Preview release</a> / <a href="%(main)sget/">How to get it</a> / <a href="%(main)srepriseos/extensions/">Extensions</a> / <a href="%(kofi)s">Support on Ko-fi</a></p>
+<p><a href="%(repo_url)s">Repository</a> / <a href="%(release_url)s">Preview release</a> / <a href="%(main)sget/">How to get it</a> / <a href="%(main)srepriseos/extensions/">Extensions</a> / <a href="%(main)show-it-was-built/">How it was made for developers</a> / <a href="%(kofi)s">Support on Ko-fi</a></p>
 </div></footer>
 </body>
 </html>
 ''' % {
-        "title": esc(f["title"]), "lead": esc(f["lead"]), "main": MAIN, "colour": f["colour"],
+        "title": esc(f["title"]), "lead": esc(f["lead"]), "desc": esc(f["desc"]), "main": MAIN, "colour": f["colour"],
         "name": esc(f["name"]), "h1": esc(f["h1"]), "body": f["body"], "release_url": release_url,
         "get": GET, "version": esc(f["version"]), "inside": inside, "extra": f["extra"],
         "shots": shot_html, "status": f["status"], "sha": f["sha"], "kofi": KO_FI,
         "agents": AGENTS, "credits": f["credits"], "repo_url": repo_url,
         "issues": "https://github.com/ryan-specter/y2linux-vpod/issues/new",
+        "site_url": site_url,
     }
     (docs / "index.html").write_text(html, encoding="utf-8")
+    (docs / "sitemap.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        '  <url><loc>%s</loc></url>\n</urlset>\n' % site_url, encoding="utf-8")
+    (docs / "robots.txt").write_text(
+        'User-agent: *\nAllow: /\n\nSitemap: %ssitemap.xml\n' % site_url, encoding="utf-8")
 
+    exp = EXPERIENCE[f["repo"]]
+    build_md = '''## Build this zip yourself
+
+The zip is built from the main [vPod Linux tree](https://github.com/ryan-specter/y2linux-vpod). Every flavour uses the same host tools, runner, extensions and addons; only the curated firmware and the inputs below change.
+
+**Dependencies.** A Linux machine (or Docker, or Colima on macOS), Python 3.11 or later, `git`, `curl`, `unzip`, GNU `make`, the ARM cross compiler (`arm-linux-gnueabihf-gcc`, `arm-linux-gnueabihf-objcopy`, `arm-linux-gnueabihf-nm`), and e2fsprogs (`debugfs`, `e2fsck`, `mke2fs`). About 4 GB of free disk space is enough for one flavour. Firmware images and large inputs stay outside git.
+
+```sh
+git clone https://github.com/ryan-specter/y2linux-vpod.git
+cd y2linux-vpod
+# Y2Linux 1.0 Beta 9.3.71, radio firmware, Rockbox/PodBox/RockPod and Classic inputs
+tools/fetch-first-install-inputs baseline-324
+# ARM binaries, host tools, RVX extension and Rockbox plugin builds (Linux with the cross compiler)
+CROSS=arm-linux-gnueabihf- tools/build-poc.sh
+REPRISE_SDK=firmware/.cache/rvx-sdk tools/build-rvx repriseOS-extensions/extensions/credits
+make -C firmware/rockbox-plugins rocks
+# Build this flavour (output: firmware/out/%(output)s)
+python3 firmware/make-flash-package.py --experience %(exp)s \\
+  --release firmware/.cache/ci-inputs/y2linux/Y2Linux-1.0.0-beta.9.3.71-first-install \\
+  --radio-firmware firmware/.cache/ci-inputs/radiofw \\
+  %(inputs)s \\
+  --no-owner-key --out firmware/out
+```
+
+Rename the built `<package>.zip` to `rom_y2.zip` when publishing it as a GitHub release asset for Innioasis Updater CE. The package folder also contains `MT6582_Android_scatter.txt` for SP Flash Tool (use **Download Only**) and `flash-mtkclient.py` for `mtkclient`.
+
+The builder reads every firmware payload from the tree or the fetched inputs: the Classic 2.0.5 OS and firmware partition, the RepriseOS body and its RVX extensions, the Rockbox family zips, the reviewed radio firmware and the pinned Y2Linux release. `--classic-fw` defaults to the file `tools/fetch-classic-firmware` verifies. To bundle a different Classic firmware, use `firmware/iridium-build.py` or `firmware/make-flash-package.py` with `--osos` and `--firmware` (and `--identity`); the full options are in `docs/EXPERIENCES.md`, `docs/CLASSIC-REPRISE.md` and `docs/PREVIEW.md`.
+
+## Contribute and keep flavours aligned
+
+- Make generic improvements upstream in [ryan-specter/y2linux-vpod](https://github.com/ryan-specter/y2linux-vpod). Do not fork the runner, host tools or shared extensions inside a flavour repository.
+- Firmware-specific behaviour belongs in that firmware project, or in an ordinary extension/addon using the documented Linux bridge (`docs/IRIDIUM-REPRISE-BRIDGE.md` for RepriseOS, the Rockbox plugin API for Rockbox forks). The host does not patch a firmware's core.
+- Keep all bundled extensions and addons at the same latest revision in every flavour. A fix for one firmware must be checked against the others before release.
+- Official RepriseOS extensions come from the same catalog the RepriseOS Installer desktop app reads (`https://raw.githubusercontent.com/RepriseOS/extensions/catalog/catalog-v2.json`). Homebrew apps and games come from the same homebrew catalog the desktop app reads (`https://raw.githubusercontent.com/RepriseOS/homebrew/catalog/catalog-v1.json`). Our own extensions are built in this tree and are not in either catalog.
+- Click-wheel game zips download from `games/clickwheel-games` in [ryan-specter/y2linux-vpod](https://github.com/ryan-specter/y2linux-vpod), with [y1-community/y2linux-vpod](https://github.com/y1-community/y2linux-vpod) as the fallback.
+- Report issues and open pull requests in the main project; a flavour repo only carries its release asset, site and this README.
+''' % {
+        "exp": exp, "inputs": BUILD_INPUT[f["repo"]],
+        "output": "<Package>-1.0.0-beta.9.3.71-r1-first-flash.zip",
+    }
     readme = '''# %(title)s
 
 %(lead)s
@@ -291,10 +369,11 @@ def build_site(f, docs):
 - SHA-256 of `rom_y2.zip`: `%(sha)s`
 - Main project, documentation and progress: %(main)s
 - How to get it: %(main)sget/
+- How it was made, for developers: %(main)show-it-was-built/
 
 ## Get it in Innioasis Updater
 
-**This is iPod classic firmware.** %(name)s is made for iPod classic hardware. vPod lets it run on your Innioasis Y2, and Innioasis Updater installs it for you.
+**This is iPod classic firmware.** %(name)s is made for iPod classic hardware. vPod is the iPod Classic emulator that runs it on your Innioasis Y2, on top of Iridium, the Linux distribution forked from Y2Linux. Innioasis Updater installs it for you.
 
 1. Connect your Y2 to your computer and open Innioasis Updater.
 2. Choose %(name)s in the firmware list for Y2.
@@ -309,6 +388,8 @@ def build_site(f, docs):
 
 %(inside_md)s
 
+%(build_md)s
+
 ## Status
 
 %(status)s
@@ -320,6 +401,7 @@ Built by [Ryan Specter](%(kofi)s) with agentic development tools %(agents)s.
         "title": f["title"], "lead": f["lead"], "repo": f["repo"], "release_url": release_url,
         "sha": f["sha"], "main": MAIN, "name": f["name"],
         "inside_md": "\n".join("- " + x for x in f["inside"]),
+        "build_md": build_md,
         "status": f["status"], "kofi": KO_FI, "agents": AGENTS,
         "credits_md": f["credits"],
     }

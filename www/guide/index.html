@@ -5,6 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Your first evening with Iridium</title>
 <meta name="description" content="From a bare player and an empty memory card to your own music in your ears: how the first evening goes.">
+<link rel="canonical" href="https://ryan-specter.github.io/y2linux-vpod/guide/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Iridium and vPod">
+<meta property="og:title" content="Your first evening with Iridium">
+<meta property="og:description" content="From a bare player and an empty memory card to your own music in your ears: how the first evening goes.">
+<meta property="og:url" content="https://ryan-specter.github.io/y2linux-vpod/guide/">
+<meta property="og:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Your first evening with Iridium">
+<meta name="twitter:description" content="From a bare player and an empty memory card to your own music in your ears: how the first evening goes.">
+<meta name="twitter:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
 <meta name="theme-color" content="#ffd21f">
 <link rel="preload" href="../assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../shared/poster.css">
@@ -20,19 +31,15 @@
 <p>Install the package, wait until the player starts, then put the microSD card in if it is not already there. With no card, the player asks for one. A card you have used before starts as you left it. A new one is set up first.</p>
 <h2>It asks your name</h2>
 <p>The Y2 wakes up and introduces itself. You tell it your name, then your iPod’s name, turning the wheel through the letters. Take your time over the second one. You’ll see it every day.</p>
-<h2>It asks about your computer</h2>
-<p>This is the only question with consequences, so here they are.</p>
-<ul>
-<li><strong>Windows or Linux.</strong> The card works with everything, Macs included. If you’re unsure, or if you want Rockbox, this is the one.</li>
-<li><strong>Mac.</strong> The card is laid out the way Apple likes it. Only for people who will only ever use a Mac.</li>
-</ul>
-<p>Then it asks whether it may wipe and repartition the card for vPod. The card is split in two: one partition belongs to your iPod, and the other is ordinary storage for the Y2. If the card already holds a vPod, it won’t ask. It recognises an old friend and leaves everything where it is.</p>
+<h2>It prepares the card</h2>
+<p>There is no format question. The card is laid out as FAT32 (Windows format), which works with Windows, Linux and Mac. It asks whether it may wipe and repartition the card for vPod. The card is split in two: one partition belongs to your iPod, and the other is ordinary storage for the Y2. If the card already holds a vPod, it won’t ask. It recognises an old friend and leaves everything where it is.</p>
+<p>HFS+ is an experimental option for developers only, under Iridium’s Settings, Developer.</p>
 <h2>Wi-Fi can wait</h2>
 <p>Iridium asks about Wi-Fi. Select is <strong>Choose a Network</strong>. Menu is <strong>Don't connect</strong>. You can keep the version already on this Y2 and go on without a network.</p>
 <p>If you join, pick your network and type the password with the wheel. Play changes between small letters, capitals, numbers and symbols. Previous rubs out. Next means “done”.</p>
 <p>If the player is online it may offer a newer copy of the iPod software. Select is <strong>Install</strong>. Menu is <strong>Use this version</strong>. If a download fails, Select is <strong>Try Again</strong>. Menu is still <strong>Use this version</strong>.</p>
 <h2>It becomes an iPod</h2>
-<p>The apple appears. A language, a menu, a silence that wants filling. This is the moment to <a href="../sync/">plug it into your computer</a>.</p>
+<p>The apple appears, a menu, a silence that wants filling. Setup starts the prepared firmware straight away, so you can <a href="../sync/">plug it into your computer</a> now. The running iPod handles the USB cable. If you chose Alternative USB mode, the iPod stops and Linux handles the sync.</p>
 <h2>You find the hidden door</h2>
 <p>With a song playing, press Menu and the middle button at the same time. That is the Quick Menu. Learn this one and you’ve learned the player.</p>
 </article><section class="poster" data-poster="orange"><div class="in"><div class="left"><h2>Behind the&nbsp;door.</h2><p class="big">Headphones without a cable. Another speaker in the house. A restart when the iPod sulks. It lies over whatever is running, and Menu closes it again.</p><p>You’ll see FM Radio in the list. It doesn’t play yet, and Voice Memos can’t record yet. <a href="../ipod-classic/#not-yet">Here is why</a>.</p></div><div class="right"><figure class="frame"><img src="../assets/iridium-dark-quickmenu.png" width="480" height="360" loading="lazy" alt="The Quick Menu"></figure></div></div></section><article class="read">
@@ -60,6 +67,7 @@
 </main>
 <!-- end --><footer class="end"><div>
 <ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../days/">A week with it</a></li><li><a href="../guide/">First evening</a></li><li><a href="../get/">How to get it</a></li><li><a href="../sync/">Your music</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../credits/">People</a></li><li><a href="../repriseos/">RepriseOS</a></li><li><a href="../repriseos/extensions/">All extensions</a></li><li><a href="../ipod-classic/">iPod classic</a></li><li><a href="../rockbox/">Rockbox</a></li><li><a href="../lxde/">The desktop</a></li><li><a href="../examples/">Everyday examples</a></li><li><a href="../get/">How to get it</a></li><li><a href="../progress/">What works tonight</a></li><li><a href="../developers/">For developers</a></li><li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul>
+<p class="small"><strong>vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2.</strong> Iridium is the Linux distribution, forked from <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a>, that runs it on the Innioasis Y2.</p>
 <p class="small">Iridium and vPod are made by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. Every screen on this site is a real picture taken from the running software.</p>
 </div></footer><!-- /end -->
 </body>

@@ -101,8 +101,8 @@ day('sunday', 'yellow', 'Sunday, the good&nbsp;headphones.', 'Nobody needs you b
 </div></section>''' +
 onward('pink', 'guide/', 'Before Monday comes an evening.', 'Your first evening'))
 
-page('iridium/', 'Iridium: the first thing you see', 'Iridium wakes the player, asks who you want to be today, and looks after the card, the network and the battery while the iPod sings.', 'violet',
-lead('The first thing you&nbsp;see.', 'Iridium is the stage manager. It opens the doors, tunes the lights, keeps your music safe, and then has the good manners to disappear.',
+page('iridium/', 'Iridium: the Linux distribution that runs vPod on the Y2', 'Iridium is the Linux distribution forked from Y2Linux that runs vPod, the iPod Classic emulator, and iPod firmware on the Innioasis Y2.', 'violet',
+lead('The first thing you&nbsp;see.', 'Iridium is the Linux distribution forked from Y2Linux that runs on the Innioasis Y2. It is the stage manager: it opens the doors, starts vPod, the iPod Classic emulator, tunes the lights, keeps your music safe, and then has the good manners to disappear.',
      y2('iridium-dark-home.png', 480, 360, 'Iridium’s first menu: iPod, Rockbox, Linux, Extras, Settings, Power Off')) +
 scene('night', '<h2 class="left">Who do you want to be&nbsp;today?</h2><div class="right big"><p>Press the button and a short list appears. An iPod. A rebel. A tiny desktop computer. Turn the wheel, press the middle, and the player becomes that thing completely.</p><p>Only ever want the iPod? Then Iridium skips the question and walks you straight in.</p></div>') +
 scene('orange', '<div class="left"><h2>The menu behind the&nbsp;menu.</h2><p class="big">The iPod’s own software has never heard of Wi-Fi. So Iridium waits in the wings. Press Menu and the middle button together, in the middle of a song, and it steps forward: headphones, a network, another speaker across the room.</p><p class="big">Press Menu and it’s gone. The song never stopped.</p><p>The first line says FM Radio. That one is still being built and <a href="../ipod-classic/#not-yet">doesn’t play yet</a>.</p></div><div class="right">' + img('iridium-dark-quickmenu.png', 480, 360, 'The Quick Menu lying over a running iPod: FM Radio, USB, Wi-Fi, Bluetooth, Output, Wireless Audio, YouTube Music, Extras') + '</div>') +
@@ -114,8 +114,8 @@ scene('cyan', '<h2 class="left">It packs the&nbsp;bag.</h2><div class="right big
   ('iridium-lock.png', 480, 360, 'Iridium Screen Lock tumbler matching the iPod classic', 'A four-number lock that follows your iPod.')])) +
 onward('yellow', 'vpod/', 'So how does an iPod run on something that isn’t one?', 'With a good lie.'))
 
-page('vpod/', 'vPod: the good lie', 'vPod convinces the iPod’s own software that it is at home. How that works, told without the jargon.', 'yellow',
-lead('The good&nbsp;lie.', 'The iPod’s software is loyal. It will only ever work for an iPod. So vPod became one.', y2('wheel/now-0.png', 320, 240, 'Now Playing on the iPod software running on vPod')) +
+page('vpod/', 'vPod: the iPod Classic emulator for the Innioasis Y2', 'vPod is an iPod Classic emulator on the Innioasis Y2. It runs iPod firmware on top of Iridium, the Linux distribution forked from Y2Linux.', 'yellow',
+lead('The good&nbsp;lie.', 'vPod is an iPod Classic emulator. The iPod’s software is loyal. It will only ever work for an iPod. So vPod became one.', y2('wheel/now-0.png', 320, 240, 'Now Playing on the iPod software running on vPod, the iPod Classic emulator')) +
 scene('night', '<h2 class="left">They speak the same&nbsp;language.</h2><div class="right big"><p>Here is the lucky part. The chip inside the iPod classic and the chip inside the Y2 come from the same family. A sentence written for one makes sense to the other.</p><p>So nothing is translated. The iPod’s program runs on the Y2’s processor directly, at full speed, word for word as Apple wrote it.</p></div>') +
 scene('yellow', '<div class="left"><h2>Then it reaches for something.</h2><p class="big">A program doesn’t only think. It touches things: the screen, the wheel, the disk. And the moment the iPod’s software reaches out, its hand closes on nothing, because none of those parts are here.</p><p class="big">That is where vPod stands.</p></div><dl class="talk off"><div><dt>“Draw this picture.”</dt><dd>vPod carries it to the Y2’s own screen, dot by dot.</dd></div><div><dt>“Read song number 212.”</dt><dd>It fetches the right piece of your memory card and calls it a hard disk.</dd></div><div><dt>“Send this to the headphone chip.”</dt><dd>It hands the sound to Linux, which knows where your headphones are.</dd></div><div><dt>“Somebody plugged in a cable.”</dt><dd>It lets the iPod do the talking. The computer hears an iPod because it is one.</dd></div></dl>') +
 scene('pink', '<h2>Four storeys, one&nbsp;song.</h2><ul class="layers"><li data-poster="paper"><strong>The iPod</strong><span>Apple’s software, RepriseOS or Rockbox. It believes everything it is told.</span></li><li data-poster="yellow"><strong>vPod</strong><span>Plays every part of an iPod’s circuit board that isn’t the processor.</span></li><li data-poster="violet"><strong>Iridium and Linux</strong><span>Run the real screen, the real wheel, Wi-Fi, Bluetooth, the card and the battery.</span></li><li data-poster="night"><strong>The Y2</strong><span>Metal, glass and a wheel. The only thing here you can drop.</span></li></ul>') +
@@ -123,7 +123,7 @@ scene('cyan', '<div class="left"><h2>A lie has to be&nbsp;quick.</h2><p class="b
 scene('lime', '<h2 class="off">It never takes&nbsp;sides.</h2><div class="off big"><p>vPod copies the machine and never the person using it. It stands on the shared research of <a href="https://github.com/davidmonterocrespo24/qemu-ipod-classic">qemu-ipod-classic</a>, <a href="https://github.com/spirk0/retailos-y1">retailos-y1</a>, <a href="https://github.com/xXJSONDeruloXx/fliwheel">fliwheel</a>, and <a href="https://github.com/daniel5151/clicky">clicky</a>, and has no idea whether it is talking to Apple’s software, to RepriseOS or to Rockbox. It never edits any of them to make its own life easier. If one of them asks a question an iPod would answer, vPod answers it.</p><p>When it gets an answer wrong, that’s our bug, and we go and find it. <a href="../how-it-was-built/">Some of those hunts are good stories.</a></p></div>') +
 onward('cyan', 'sync/', 'It even fools your computer.', 'Plug it in.'))
 
-page('repriseos/', 'RepriseOS on the Y2: the iPod, continued', 'RepriseOS picks up where Apple stopped. On the Y2 it also gets Wi-Fi, Bluetooth, YouTube Music and a shelf of games.', 'pink',
+page('repriseos/', 'RepriseOS on the Y2 with vPod, the iPod Classic emulator', 'RepriseOS on the Innioasis Y2: vPod, the iPod Classic emulator, runs it on Iridium, the Linux distribution forked from Y2Linux, with Wi-Fi and YouTube Music.', 'pink',
 lead('The iPod, continued.', 'Apple put down the pen in 2014. A handful of people picked it up again and called the next chapter RepriseOS.', y2('wheel/c-05.png', 320, 240, 'Cover Flow in RepriseOS')) +
 scene('paper', '<h2 class="left">Everything you remember, plus the things you asked&nbsp;for.</h2><div class="right big"><p>It is still the iPod. Cover Flow still flips, the clock still ticks. But there is a proper equalizer now, a queue you can add to, new looks, and a folder you can fill with music from any computer.</p><p>All of that is the work of the <a href="https://repriseos.com">RepriseOS</a> team. We only gave it a new place to live.</p><p>Two things still wait for their turn, here and on the iPod classic: <a href="../ipod-classic/#not-yet">recording your voice, and FM radio</a>.</p></div>') +
 scene('night', '<h2 class="left5">Then we taught it to go&nbsp;online.</h2><p class="big right7">The Y2 has an antenna. No iPod classic ever did. So we wrote four additions that look as if they had always been there.</p>' + strip([
@@ -144,8 +144,8 @@ scene('pink', '<h2 class="off">We don’t touch a&nbsp;thing.</h2><p class="big 
 updater_lander('RepriseOS', 'yellow', 'https://github.com/y1-community/repriseos-vpod', '0.5.5') +
 onward('lime', 'ipod-classic/', 'Prefer it the way it was?', 'Exactly as you left it.'))
 
-page('ipod-classic/', 'iPod classic on the Y2: exactly as you left it', 'Apple’s last iPod classic software, untouched, running on a new player.', 'lime',
-lead('Exactly as you left&nbsp;it.', 'Version 2.0.5. The last one Apple made. Not a comma has been changed.', y2('wheel/music-0.png', 320, 240, 'The Music menu of the iPod classic software')) +
+page('ipod-classic/', 'iPod classic on the Y2: Apple’s firmware through vPod', 'Apple’s iPod classic software, menus unchanged, runs on the Y2 through vPod, the iPod Classic emulator, on Iridium, the Linux distribution forked from Y2Linux.', 'lime',
+lead('Exactly as you left&nbsp;it.', 'Version 2.0.5. The last one Apple made. The menus are exactly as Apple left them. It runs on the Innioasis Y2 through vPod, the iPod Classic emulator, on top of Iridium.', y2('wheel/music-0.png', 320, 240, 'The Music menu of the iPod classic software, running in vPod')) +
 scene('paper', '<div class="mid big"><p>You know this one. You know that a slow thumb goes one song at a time and a fast thumb goes through the alphabet. You know the screen where you typed your name with a wheel. You know that holding the middle button does something, though you’re not sure what.</p><p>There was a 160-gigabyte brick in your coat for years, and it never once asked you to update an app.</p></div>') +
 scene('violet', '<div class="left"><h2>Nothing new.<br>That’s the feature.</h2><p class="big">No additions, no accounts, no network. Playlists, Genius, Notes, a stopwatch, and a combination lock for your diary. If you want to know what the rest of this project is measured against, it is this.</p></div><div class="right">' + img('classic-lock.png', 320, 240, 'The combination lock screen of the iPod') + '</div>') +
 scene('cyan" id="not-yet', '<h2 class="left">Two things it can’t do&nbsp;yet.</h2><div class="right big"><p><strong>Hear you.</strong> Voice Memos is in the menu and the Y2 has a microphone, but the two haven’t met. Recording doesn’t work yet.</p><p><strong>Play the radio.</strong> The Y2 has an FM radio. No iPod classic ever had one. Apple sold it separately: a little remote control on the headphone cable, with the radio inside. Plug it in, and the iPod grew a Radio page.</p><p>That is our way in, and it’s a long one. We want to find out exactly what Apple’s iPod Radio Remote and the iPod say to each other. Then the Y2 can answer in its place, and the iPod’s own Radio page will tune the Y2.</p></div>') +
@@ -153,11 +153,11 @@ scene('night', '<h2 class="left">And when you miss the&nbsp;future?</h2><p class
 updater_lander('iPod classic', 'violet', 'https://github.com/y1-community/ipod-classic-vpod', '2.0.5') +
 onward('orange', 'rockbox/', 'There’s always one who won’t do as told.', 'The rebel.'))
 
-page('rockbox/', 'Rockbox on the Y2: the rebel', 'Rockbox has replaced the software on music players since 2001. It runs on the Y2 because vPod treats it like any other iPod owner.', 'orange',
+page('rockbox/', 'Rockbox on the Y2 with vPod, the iPod Classic emulator', 'Rockbox, the open iPod firmware, runs on the Innioasis Y2 through vPod, the iPod Classic emulator, on Iridium, the Linux distribution forked from Y2Linux.', 'orange',
 lead('The rebel.', 'Rockbox has been throwing out the software on music players since 2001. It wasn’t going to skip this one.', y2('rockbox-audio.png', 320, 240, 'A song playing in Rockbox')) +
 scene('night', '<h2 class="left">It plays what you&nbsp;have.</h2><div class="right big"><p>FLAC, Ogg, that one strange file from 2004. No library to build, no computer to ask. Drop a folder on the card and press play.</p><p>Then change the way it looks, the way it sounds, the way it scrolls. Rockbox has a setting for everything, and a setting for how you’d like to see the settings.</p></div>') +
 scene('orange', '<div class="left5">' + img('rockbox-plugins.png', 1024, 620, 'Six Rockbox screens in two themes with our add-ons for Wi-Fi, Bluetooth and YouTube Music') + '</div><div class="right7"><h2>It keeps its own&nbsp;style.</h2><p class="big">We added Wi-Fi, Bluetooth and YouTube Music here too. They wear whatever theme you picked, because telling Rockbox what to wear has never worked for anyone.</p></div>') +
-scene('yellow', '<h2 class="off">Two things to&nbsp;know.</h2><div class="off big"><p>Rockbox can’t read a card laid out for a Mac. Choose “Windows or Linux” when Iridium asks, and it reads everything. A Mac can still use that card.</p><p>And it shares the songs with the iPod. Same card, same folder, two very different opinions about how to play them.</p><p>FM radio and voice recording <a href="../ipod-classic/#not-yet">don’t work yet</a>, not even for a rebel.</p><p>Rockbox runs on our test bench with sound. Its first evening on the player itself is still ahead of us, and <a href="../progress/">we’ll say so when it has happened</a>.</p><p>After Rockbox is on the player, read <a href="../guide/rockbox/">your first evening with Rockbox</a>.</p></div>') +
+scene('yellow', '<h2 class="off">Two things to&nbsp;know.</h2><div class="off big"><p>Rockbox can’t read a card laid out for a Mac. Card setup always makes a Windows-format (FAT32) card, which works with Macs too.</p><p>And it shares the songs with the iPod. Same card, same folder, two very different opinions about how to play them.</p><p>FM radio and voice recording <a href="../ipod-classic/#not-yet">don’t work yet</a>, not even for a rebel.</p><p>Rockbox runs on our test bench with sound. Its first evening on the player itself is still ahead of us, and <a href="../progress/">we’ll say so when it has happened</a>.</p><p>After Rockbox is on the player, read <a href="../guide/rockbox/">your first evening with Rockbox</a>.</p></div>') +
 updater_lander('Rockbox', 'cyan', 'https://github.com/y1-community/rockbox-vpod', '4.0') +
 onward('cyan', 'lxde/', 'One more. You won’t believe this one.', 'A desktop in your pocket.'))
 
@@ -183,7 +183,7 @@ lead('Small things, done&nbsp;well.', 'Not a tour of features. A pile of ordinar
 <tr><th>New music from your computer</th><td><a href="#computer">Plug in, sync, eject</a></td></tr>
 <tr><th>A long ride with no signal</th><td><a href="#offline">What works without Wi-Fi</a></td></tr>
 <tr><th>A song you only heard once</th><td><a href="#find">Extras, then YouTube Music</a></td></tr>
-<tr><th>A card that lived in a Mac</th><td><a href="#card">Windows or Linux, especially for Rockbox</a></td></tr>
+<tr><th>A card that lived in a Mac</th><td><a href="#card">Set it up again as FAT32</a></td></tr>
 <tr><th>You want a different set of rules</th><td><a href="#rockbox">Rockbox, PodBox or RockPod</a></td></tr>
 <tr><th>It has stopped answering</th><td><a href="#stuck">Restart it, or wake the USB</a></td></tr>
 <tr><th>You would like to begin again</th><td><a href="#again">Keep the music, or erase the card</a></td></tr>
@@ -208,8 +208,8 @@ day('computer', 'lime', 'The album you ripped at the&nbsp;weekend.', 'Plug in th
 <p>The last step has been checked furthest on our test bench. <a href="../progress/">What works tonight</a> says where it has reached on the player.</p>
 <p>Rockbox, PodBox and RockPod have <a href="../guide/rockbox/">their own first evening</a>, because they play folders rather than an iTunes library.</p>
 <h2 id="card">The card that came out of a&nbsp;Mac</h2>
-<p>A memory card is laid out one of two ways. A Mac card (HFS+) is at home in a Mac. A Windows or Linux card (FAT32) is at home almost everywhere, and it is the only kind Rockbox can read. If you might ever want Rockbox, choose Windows or Linux when you set the card up.</p>
-<p>Already set up as a Mac card? You can change your mind in Iridium’s settings under iPod Drive. That erases the iPod’s part of the card, so you fill it again afterwards. Everything else on the card stays where it is.</p>
+<p>Card setup, resets and erases make a Windows-format (FAT32) card. It is at home almost everywhere, including Macs, and it is the only kind Rockbox can read. A Mac card (HFS+) is an experimental option for developers only, under Iridium’s Settings, Developer.</p>
+<p>Already set up as a Mac card? Open Settings, Reset, Set up again to make it FAT32. That erases the iPod’s part of the card, so you fill it again afterwards. Everything else on the card stays where it is.</p>
 <h2 id="rockbox">Rockbox, PodBox and RockPod</h2>
 <p>Apple’s iPod software follows the iPod’s rules, and RepriseOS builds on the same habits. Rockbox follows yours: folders as deep as you like, FLAC and Ogg, an equalizer with more bands than most people have opinions. PodBox and RockPod are two Rockbox forks made for the iPod classic by <a href="https://github.com/anthonyfletcher/podbox">Anthony Fletcher</a> and <a href="https://github.com/nuxcodes/rockpod">nuxcodes</a>.</p>
 <p>The build makes a first-install package for each of the five: iPod Classic, RepriseOS, Rockbox, PodBox and RockPod. A package for one of them boots straight into that firmware; the full Iridium package keeps them together, one press apart. Rockbox has played with sound on our test bench; its first evening on the player itself is still ahead of us, and <a href="../progress/">What works tonight</a> says when that changes.</p>
@@ -242,19 +242,15 @@ lead('Your first evening with&nbsp;it.', 'A player, an empty memory card, a cabl
 <p>Install the package, wait until the player starts, then put the microSD card in if it is not already there. With no card, the player asks for one. A card you have used before starts as you left it. A new one is set up first.</p>
 <h2>It asks your name</h2>
 <p>The Y2 wakes up and introduces itself. You tell it your name, then your iPod’s name, turning the wheel through the letters. Take your time over the second one. You’ll see it every day.</p>
-<h2>It asks about your computer</h2>
-<p>This is the only question with consequences, so here they are.</p>
-<ul>
-<li><strong>Windows or Linux.</strong> The card works with everything, Macs included. If you’re unsure, or if you want Rockbox, this is the one.</li>
-<li><strong>Mac.</strong> The card is laid out the way Apple likes it. Only for people who will only ever use a Mac.</li>
-</ul>
-<p>Then it asks whether it may wipe and repartition the card for vPod. The card is split in two: one partition belongs to your iPod, and the other is ordinary storage for the Y2. If the card already holds a vPod, it won’t ask. It recognises an old friend and leaves everything where it is.</p>
+<h2>It prepares the card</h2>
+<p>There is no format question. The card is laid out as FAT32 (Windows format), which works with Windows, Linux and Mac. It asks whether it may wipe and repartition the card for vPod. The card is split in two: one partition belongs to your iPod, and the other is ordinary storage for the Y2. If the card already holds a vPod, it won’t ask. It recognises an old friend and leaves everything where it is.</p>
+<p>HFS+ is an experimental option for developers only, under Iridium’s Settings, Developer.</p>
 <h2>Wi-Fi can wait</h2>
 <p>Iridium asks about Wi-Fi. Select is <strong>Choose a Network</strong>. Menu is <strong>Don't connect</strong>. You can keep the version already on this Y2 and go on without a network.</p>
 <p>If you join, pick your network and type the password with the wheel. Play changes between small letters, capitals, numbers and symbols. Previous rubs out. Next means “done”.</p>
 <p>If the player is online it may offer a newer copy of the iPod software. Select is <strong>Install</strong>. Menu is <strong>Use this version</strong>. If a download fails, Select is <strong>Try Again</strong>. Menu is still <strong>Use this version</strong>.</p>
 <h2>It becomes an iPod</h2>
-<p>The apple appears. A language, a menu, a silence that wants filling. This is the moment to <a href="../sync/">plug it into your computer</a>.</p>
+<p>The apple appears, a menu, a silence that wants filling. Setup starts the prepared firmware straight away, so you can <a href="../sync/">plug it into your computer</a> now. The running iPod handles the USB cable. If you chose Alternative USB mode, the iPod stops and Linux handles the sync.</p>
 <h2>You find the hidden door</h2>
 <p>With a song playing, press Menu and the middle button at the same time. That is the Quick Menu. Learn this one and you’ve learned the player.</p>
 </article>''' +
@@ -286,14 +282,13 @@ onward('cyan', 'sync/', 'Silence is nice. Music is nicer.', 'Plug it in.'))
 page('guide/rockbox/', 'Your first evening with Rockbox on the Y2', 'After Rockbox is installed: set up the card for Windows or Linux, put songs on as files, and play them from the folders you already keep.', 'orange',
 lead('Your first evening with&nbsp;Rockbox.', 'Same player, same card questions, then a different way of listening. Folders, files, and the wheel.', y2('rockbox-audio.png', 320, 240, 'A song playing in Rockbox', '../../assets/')) +
 '''<article class="read">
-<div class="aside"><p><strong>Have your music and files off the microSD card first.</strong> Flash Rockbox first. The flash leaves the card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned for vPod on that first start. Rockbox reads a card laid out for Windows or Linux. Choose that when Iridium asks. A Mac can still copy files onto that card.</p></div>
+<div class="aside"><p><strong>Have your music and files off the microSD card first.</strong> Flash Rockbox first. The flash leaves the card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned as FAT32 for vPod on that first start, which Rockbox reads.</p></div>
 <h2>Flash, then put the card in</h2>
 <p>Install the package, wait until the player starts, then put the microSD card in if it is not already there. With no card, the player asks for one.</p>
 <h2>It asks your name</h2>
 <p>The Y2 wakes up and asks who you are, then what to call the player. Turn the wheel through the letters. Play changes the set. Previous rubs out. Next means done.</p>
-<h2>Choose Windows or Linux</h2>
-<p>This is the question that matters for Rockbox. Windows or Linux lays the card out so Rockbox can see your files. Mac format is for people who will only ever use Apple’s iPod software.</p>
-<p>Then it asks whether it may wipe and repartition the card for vPod. If the card already holds a vPod, it keeps what is there.</p>
+<h2>The card is prepared</h2>
+<p>Setup lays the card out as FAT32 (Windows format) automatically, so Rockbox can see your files. It asks whether it may wipe and repartition the card for vPod. If the card already holds a vPod, it keeps what is there.</p>
 <h2>Wi-Fi can wait</h2>
 <p>Select is <strong>Choose a Network</strong>. Menu is <strong>Don't connect</strong>. If you join, pick the network and type the password with the wheel. Play cycles small letters, capitals, numbers and symbols. Previous deletes. Next finishes. If the player is online it may offer newer Rockbox. Select is <strong>Install</strong>. Menu is <strong>Use this version</strong>. If a download fails, Select is <strong>Try Again</strong>. Menu is still <strong>Use this version</strong>.</p>
 <h2>Rockbox opens</h2>
@@ -312,9 +307,9 @@ onward('cyan', '../../sync/', 'Files on a disk. Songs in your ears.', 'Copy a fo
 page('guide/podbox/', 'Your first evening with PodBox on the Y2', 'After PodBox is installed: the same card and Wi-Fi questions as Rockbox, then PodBox’s own menus and folders.', 'yellow',
 lead('Your first evening with&nbsp;PodBox.', 'PodBox is a Rockbox fork. The first hour is Rockbox’s hour, with PodBox’s own look once it opens.', y2('rockbox-audio.png', 320, 240, 'A Rockbox-family player showing a song', '../../assets/')) +
 '''<article class="read">
-<div class="aside"><p><strong>Have your music and files off the microSD card first.</strong> Flash PodBox first. The flash leaves the card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned for vPod on that first start. Like Rockbox, PodBox needs a Windows or Linux card. Choose that when Iridium asks.</p><p>PodBox is made by <a href="https://github.com/anthonyfletcher/podbox">Anthony Fletcher</a>.</p></div>
+<div class="aside"><p><strong>Have your music and files off the microSD card first.</strong> Flash PodBox first. The flash leaves the card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned as FAT32 for vPod on that first start, which PodBox reads.</p><p>PodBox is made by <a href="https://github.com/anthonyfletcher/podbox">Anthony Fletcher</a>.</p></div>
 <h2>Name, card, Wi-Fi</h2>
-<p>Iridium asks your name, then Windows or Linux, then whether it may prepare the card. After that, Select is <strong>Choose a Network</strong> and Menu is <strong>Don't connect</strong>. If you join, Play, Previous and Next work as on every other first evening: change the letters, rub out, done. If it offers newer software, Select is <strong>Install</strong> and Menu is <strong>Use this version</strong>. A failed download offers <strong>Try Again</strong> or <strong>Use this version</strong>.</p>
+<p>Iridium asks your name, then whether it may prepare the card as FAT32. After that, Select is <strong>Choose a Network</strong> and Menu is <strong>Don't connect</strong>. If you join, Play, Previous and Next work as on every other first evening: change the letters, rub out, done. If it offers newer software, Select is <strong>Install</strong> and Menu is <strong>Use this version</strong>. A failed download offers <strong>Try Again</strong> or <strong>Use this version</strong>.</p>
 <h2>PodBox opens</h2>
 <p>You land in PodBox, not in Apple’s menus. Open Files, find a folder, play a song. The menus follow PodBox, so a setting you know from stock Rockbox may sit under a different heading.</p>
 <h2>Put music on it</h2>
@@ -326,12 +321,12 @@ lead('Your first evening with&nbsp;PodBox.', 'PodBox is a Rockbox fork. The firs
 </article>''' +
 onward('orange', '../rockbox/', 'PodBox is one Rockbox. The stock one is another.', 'Rockbox’s first evening'))
 
-page('guide/rockpod/', 'Your first evening with RockPod on the Y2', 'After RockPod is installed: Windows or Linux card, files on the drive, and RockPod’s own menus.', 'cyan',
+page('guide/rockpod/', 'Your first evening with RockPod on the Y2', 'After RockPod is installed: FAT32 card, files on the drive, and RockPod’s own menus.', 'cyan',
 lead('Your first evening with&nbsp;RockPod.', 'RockPod is a Rockbox fork. Set the card up, copy your folders, and learn RockPod’s menus with the wheel.', y2('rockbox-audio.png', 320, 240, 'A Rockbox-family player showing a song', '../../assets/')) +
 '''<article class="read">
-<div class="aside"><p><strong>Have your music and files off the microSD card first.</strong> Flash RockPod first. The flash leaves the card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned for vPod on that first start. RockPod, like Rockbox, reads a Windows or Linux card. Choose that when Iridium asks.</p><p>RockPod is made by <a href="https://github.com/nuxcodes/rockpod">nuxcodes</a>.</p></div>
+<div class="aside"><p><strong>Have your music and files off the microSD card first.</strong> Flash RockPod first. The flash leaves the card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned as FAT32 for vPod on that first start, which RockPod reads.</p><p>RockPod is made by <a href="https://github.com/nuxcodes/rockpod">nuxcodes</a>.</p></div>
 <h2>Name, card, Wi-Fi</h2>
-<p>The player asks your name, how the card should be laid out, and whether it may prepare it. Then Select is <strong>Choose a Network</strong> and Menu is <strong>Don't connect</strong>. If you join, type the password with the wheel. Play changes the letters. Previous deletes. Next is done. If it offers newer software, Select is <strong>Install</strong> and Menu is <strong>Use this version</strong>. A failed download offers <strong>Try Again</strong> or <strong>Use this version</strong>.</p>
+<p>The player asks your name and whether it may prepare the card as FAT32. Then Select is <strong>Choose a Network</strong> and Menu is <strong>Don't connect</strong>. If you join, type the password with the wheel. Play changes the letters. Previous deletes. Next is done. If it offers newer software, Select is <strong>Install</strong> and Menu is <strong>Use this version</strong>. A failed download offers <strong>Try Again</strong> or <strong>Use this version</strong>.</p>
 <h2>RockPod opens</h2>
 <p>RockPod greets you with its own menus. Files is still the honest way in: open a folder, press the middle button, listen. Themes and plugins follow RockPod, not Apple’s Settings list.</p>
 <h2>Put music on it</h2>
@@ -362,13 +357,9 @@ lead('Plug it&nbsp;in.', 'Your computer says hello to an iPod. The iPod says hel
 </article>''' +
 scene('yellow', '<h2 class="left">Two ways to pick up the&nbsp;phone.</h2><div class="right big"><p>When your computer calls, somebody on the player has to answer. Normally the iPod’s own software does, just like the real thing. That is called <strong>Default</strong>.</p><p>If your computer and the iPod can’t agree on something, switch to <strong>Alternative</strong> in the Quick Menu, under USB. Now the iPod takes a nap and Linux answers for it, in the same voice, with the same music.</p></div>') +
 '''<article class="read">
-<h2>Mac card or Windows card?</h2>
-<p>A memory card is laid out for one or the other. You chose on the first evening.</p>
-<div class="scroll"><table><thead><tr><th></th><th>Windows or Linux card</th><th>Mac card</th></tr></thead><tbody>
-<tr><th>Works with</th><td>Everything, Macs too</td><td>Macs</td></tr>
-<tr><th>Rockbox</th><td>Yes</td><td>No</td></tr>
-<tr><th>Its other name</th><td>FAT32</td><td>HFS+</td></tr></tbody></table></div>
-<p>You can change your mind in Iridium’s settings under iPod Drive. It means erasing the iPod’s part of the card, so fill it again afterwards.</p>
+<h2>The card format</h2>
+<p>Card setup, resets and erases make a FAT32 (Windows format) card. It works with Windows, Linux and Macs, and it is the only kind Rockbox can read. HFS+ is an experimental option for developers only, under Iridium’s Settings, Developer.</p>
+<p>To change an old Mac card, open Iridium’s Settings, Reset, Set up again. It erases the iPod’s part of the card, so fill it again afterwards.</p>
 <h2>The one rule</h2>
 <p>Eject before you unplug. An iPod writes its list of songs last, and if you pull the cable a moment too soon, that list is the thing that’s missing. The songs are there. The iPod just doesn’t know it.</p>
 <p>Did it anyway? We all do. Plug it back in, choose <strong>Connect now</strong> in the Quick Menu, and eject properly this time.</p>
@@ -377,33 +368,74 @@ scene('yellow', '<h2 class="left">Two ways to pick up the&nbsp;phone.</h2><div c
 </article>''' +
 onward('night', 'how-it-was-built/', 'All of this took a while.', 'How it was made.'))
 
-page('how-it-was-built/', 'How Iridium and vPod were made', 'Four weeks in November and December 2026: how an iPod’s software learned to live in another player, and everything that went wrong on the way.', 'night',
-lead('How it was&nbsp;made.', 'It began on the last day of November with a simple idea: don’t imitate the iPod. Let it move in.', img('iridium-dark-bolt.png', 480, 360, 'Iridium’s first menu while charging', lazy=False)) +
+page('how-it-was-built/', 'How the iPod Classic emulator vPod was made', 'How vPod, the iPod Classic emulator, and Iridium, the Linux distribution forked from Y2Linux, were built: ARM guest execution, S5L8702 models and guest firmware.', 'night',
+lead('How it was&nbsp;made.', 'vPod is an iPod Classic emulator. Iridium is the Linux distribution, forked from Y2Linux, that it runs on. This is the engineering story: what executes where, how the iPod classic hardware is modeled, and what the failures taught us.', img('iridium-dark-bolt.png', 480, 360, 'Iridium’s first menu while charging', lazy=False)) +
 '''<article class="read">
-<h2>30 November. The idea</h2>
-<p>There are two ways to bring back an old machine. You can build an imitation of all of it, chip by chip, and run the old program inside. That’s called emulation, and it’s heavy work: every step the program takes costs many steps underneath.</p>
-<p>But the iPod classic and the Y2 both have ARM processors. They understand the same instructions. So the iPod’s program could simply run, on the real processor, at its real speed. Only its surroundings would have to be invented.</p>
-<p>That invented surrounding is vPod.</p>
-<h2>The first two weeks. Teaching it to wake up</h2>
-<p>When an iPod starts, its software walks through the house and checks every room. Is the memory there? The clock? The battery? The disk? Each check is a number written to a certain address, and each answer has to be exactly right, or it stops dead with a blank screen and no explanation.</p>
-<p>We put a guard on each of those addresses. When the program touches one, the processor stops it and calls vPod, which works out what the real part would have said. Then the program goes on, none the wiser. Room by room, blank screen by blank screen, it got a little further. By 10 December it had reached the main menu.</p>
-<h2>The diary that ate the music</h2>
-<p>Then we pressed play, and out came a song at a seventh of its speed. Everything looked right. Nothing was fast.</p>
-<p>Each of those little interruptions took 155 millionths of a second, nearly forty times longer than it should. It turned out Linux had been told, years ago and by somebody else, to write a full report about every interruption. Thousands of reports a second, about nothing. We switched the diary off. An interruption now takes 4 millionths of a second, and the song plays as it should.</p>
-<h2>The song under the noise</h2>
-<p>One afternoon the music dissolved into hiss, and if you listened closely, the tune was still there underneath. The memory card had been laid out in a way iPods don’t expect, so the music and the iPod’s own system files were sitting in the same place, each reading the other’s pages. Now vPod looks at the card first, and refuses politely if the furniture is in the wrong place.</p>
-<h2>15 December. Company</h2>
-<p>RepriseOS moved in next. It’s the iPod’s software, extended by people who understand it better than most of Apple still does, and it lets others add things. That opened a door for us: if the iPod could be extended, it could be taught to ask Linux for help. One quiet instruction, one that no real iPod would ever use, and vPod knows the iPod is asking for the outside world. Wi-Fi, Bluetooth and YouTube Music all go through that one small door.</p>
-<h2>21 December. The computer believes it</h2>
-<p>We had two choices for the cable. Linux could pretend to be an iPod, or the iPod’s own software could do the talking, with us passing on every word. We chose the honest one, and it was much harder. A computer and an iPod have a long, fussy conversation in the first second, and every pause means something.</p>
-<p>On 21 December, a small white iPod appeared in Finder. The next day it took its first songs, let go of the cable, and played them.</p>
-<h2>The same question, every single morning</h2>
-<p>For days, RepriseOS asked for your language each time it started. English. Fine. Next morning: which language? The answer was never written down, because an iPod saves its settings when it falls asleep, and we were switching it off like a lamp. It taught us something bigger: you don’t stop an iPod. You let it go to bed.</p>
-<h2>The mono song</h2>
-<p>To take the pictures on this site we made a small record collection and drew the covers ourselves. We pressed Shuffle Songs, and the iPod crashed.</p>
-<p>The songs were recorded in mono. vPod’s stand-in for the iPod’s sound chip always answered in stereo, so the iPod read twice as far as it should and walked off the end of its own memory. Any old audiobook would have done the same. It was fixed within the hour, and it’s a good argument for making silly things with your own work.</p>
-<h2>What’s next</h2>
-<p>The last stretch is the least glamorous and the most important: using it, every day, the way you would. Filling it, dropping it, pulling the cable too early. <a href="../progress/">We keep a list.</a></p>
+<p class="small">This page is the technical companion to the story on the <a href="../">home page</a>. The short version is for everybody; this one is for developers who want to know where the guest code runs, which registers are real, and why the layer is shaped this way. <a href="../developers/">The developer page</a> has the build commands and extension guide.</p>
+<h2>The machine in one page</h2>
+<p>An Innioasis Y2 is a small Linux handheld: a MediaTek MT6582 (four Cortex-A7 cores, 32-bit ARMv7), about 1 GB of RAM, a 480 by 360 panel, Wi-Fi, Bluetooth, an FM tuner, a microSD slot and a USB port. Iridium is the Linux distribution that runs on it. It is a fork of <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a>, with the Iridium menu and selector, first-time setup, the card split, wireless controls, updates, YouTube Music and the desktop added on top.</p>
+<p>vPod is the iPod Classic emulator inside Iridium. It presents the hardware of an iPod classic (S5L8702, the 6G/7G chip) to guest firmware: Apple’s iPod classic 2.0.5, RepriseOS, Rockbox 6G, PodBox and RockPod. The guest supplies its own kernel, drivers, menus and audio code; vPod supplies the machine underneath. The Apple-based Classic images carry only the small 10-word storage patch described below; the Rockbox family runs its own builds, and the device model never checks which firmware is running.</p>
+<p>The word emulator needs one qualification. vPod emulates the iPod classic’s hardware, but it does not emulate the ARM CPU cycle by cycle. The guest is ARMv5 code for an ARM926EJ-S. The Y2’s Cortex-A7 runs AArch32, so the same ARM instructions execute directly on the real processor. vPod only traps what a normal Linux process is not allowed to do: access unmapped device registers, run privileged ARM instructions, or touch memory outside its mapped view. That is why the project sometimes calls the layer a runtime or a paravirtual layer rather than a classic interpreter-based emulator.</p>
+<h2>Iridium underneath: one owner at a time</h2>
+<p>Iridium is a fork of <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a>, not a separate OS. Y2Linux supplies the kernel, Buildroot userland and init scripts; Iridium adds the boot hooks, selector, storage split, wireless services, desktop, update channel and first-boot data seed on top. That boundary matters when debugging: a problem in <code>/data/podium</code> is usually Iridium, while a kernel or driver problem usually belongs upstream.</p>
+<p><strong>The selector owns the handoff.</strong> <code>podium-conduit</code> starts last at boot, after Linux’s own services, and runs one experience at a time: an iPod family guest through <code>podium-emulator</code> and <code>runner-y2</code>, Reborn, or the LXDE-style desktop. It writes the choice to <code>/data/podium/mode</code> and the USB identity to <code>/data/podium/usb-identity</code>, and checks that the vPod drive is free before exporting it. The panel, buttons, audio device and USB port each have one owner; switching experiences stops the old owner first.</p>
+<p><strong>One library, two card partitions.</strong> The microSD card is split between a FAT32 Y2Linux shared area (label <code>Y2</code>, mounted at <code>/media/sd</code>) and the whole-disk vPod drive (type <code>0xda</code>, described above). <code>S02iridium-split</code> runs before anything mounts the card. <code>iridium-split</code> and <code>iridium-fatmove</code> can move the boundary from 10% to 90% in 5% steps by rewriting FAT cluster numbers and copying only the used clusters that would fall outside the new volume, with journaled undo data in <code>/data/podium/split</code>. <code>podium-library</code> writes <code>iTunesDB</code> and a track manifest for the guest disk; <code>vdisk.c</code> builds the guest FAT32 in memory from that manifest, and <code>iridium-vpod</code> loop-mounts the same volume for Linux tools at the offset stored in the drive’s partition table. Only one writer is allowed at a time.</p>
+<p><strong>Services stay on the host.</strong> Wi-Fi, Bluetooth, FM radio and audio routing are Linux services behind <code>podium-radio</code>, <code>podium-radio-ctl</code>, <code>podium-wireless</code> and <code>podium-btvol</code>. Guest extensions reach them through the hypercalls below, and the Iridium menu uses the same tools, so a radio fix does not need a guest firmware rebuild. The desktop is an Alpine Linux armv7 (musl) root with its own Xorg, Openbox, PCManFM, LXTerminal and Rhythmbox with libgpod. <code>iridium-desktop</code> bind-mounts <code>/proc</code>, <code>/sys</code>, <code>/dev</code>, the card and the vPod drive, starts Xorg and x11vnc, and tears the session down on exit; <code>iridium-pointer</code> turns the wheel and buttons into a mouse and keyboard through uinput.</p>
+<p><strong>Updates and self-repair.</strong> Iridium updates through Y2Linux’s signed channel, republished with Iridium’s system and recovery images, its own release key and a revision suffix (<code>1.0.0-beta.9.3.53-iridium.1</code>), so Update Now keeps Iridium and never writes <code>/data</code>. Because an upstream image or service can overwrite root files, <code>iridium-repair snapshot</code> mirrors Iridium’s userspace overlay to <code>/data/iridium</code> and the boot hook checks its SHA-256 sums, restoring only Iridium’s files. A user-space apk split by package churn (<code>iridium-runner</code>, <code>iridium-core</code>, <code>iridium-media</code>, keys and so on) is designed in <a href="''' + DOC + '''plan/20-iridium-apk-packages.md">docs/plan/20-iridium-apk-packages.md</a>; it is a plan, not a shipped updater yet.</p>
+<h2>Where the guest code runs</h2>
+<p>The host side is two programs. <code>runner-y2</code> owns the guest’s memory, CPU state and device models. <code>podium-emulator</code> is the front end: it owns the panel, the keys, the frame stream and the guest life cycle. The selector, <code>podium-conduit</code>, decides which experience runs and keeps one owner for the screen, audio, disk and USB port.</p>
+<ul>
+<li><strong>Memory.</strong> Guest DRAM is mapped at the addresses the firmware expects (<code>0x08000000</code> and its aliases), so guest pointers need no translation. Other windows cover IRAM, the NOR identity area and the S5L8702 peripheral range.</li>
+<li><strong>Device accesses.</strong> Device register pages are left unmapped. A load or store there raises a fault. The runner’s signal handler decodes the instruction and address, asks the matching C model what the chip would return, updates the model state, and resumes the guest.</li>
+<li><strong>Privileged instructions and vectors.</strong> MRS, MSR, CP15 and exception returns are replaced by trap words when a page is first executed. A small just-in-time translator handles the code right after a trap and the guest exception vectors, which live at addresses Linux will not map. Ordinary guest code runs natively.</li>
+<li><strong>Hot stubs.</strong> Two guest functions that mask and unmask interrupts run thousands of times a second. The loader rewrites them to native stubs in <code>pv.c</code> that update a shadow copy of the interrupt state, so the common case avoids a trap without changing what the guest sees.</li>
+</ul>
+<p>Each full trap costs about 4.2 microseconds on the player once Linux is configured correctly. That number is the core performance budget of the whole layer. The first working build used the stock kernel command line, which includes <code>user_debug=31</code>: Linux wrote a full register dump to the kernel log on every fault. A trap took about 155 microseconds, nearly forty times longer, and music played at roughly a seventh of real time. Disabling that logging with the <code>y2_udebug.ko</code> module, loaded at boot by <code>S85user-debug</code>, is the single change that made real-time audio possible. Optimising inside the runtime could not have recovered that gap.</p>
+<h2>What vPod models</h2>
+<p>The machine model lives in <code>firmware/runner/s5l8702.c</code> and the device files beside it. The rule is to model the chip, never the guest: nothing checks whether the firmware is Apple’s, RepriseOS or Rockbox. Both kinds of firmware see the same hardware contract.</p>
+<div class="scroll spec"><table><thead><tr><th>Guest sees</th><th>Model and source</th></tr></thead><tbody>
+<tr><th>Interrupts, timers, DMA, LCD, I2S, ATA, PMU, click wheel, audio mailbox</th><td><code>s5l8702.c</code> and the <code>dev_*.c</code> models decode register windows and keep guest time at real time with deadlines.</td></tr>
+<tr><th>Display</th><td>The guest’s 320 by 240 RGB565 frames are composed by the modeled layer compositor, sent over a pipe to <code>podium-emulator.c</code>, and scaled 1.5 times to the Y2’s 480 by 360 panel. The default CPU bilinear scaler costs about 12.6 ms per frame and 21.6 ms of latency on the player. A GPU path through Lima and EGL was built and measured slower (14.5 ms and 23.4 ms), so it is optional.</td></tr>
+<tr><th>Disk</th><td>The second microSD partition is a whole iPod disk (type <code>0xda</code>): a partition table, a firmware partition at sector 63 and a FAT32 or HFS+ volume 16 MB in. <code>vdisk.c</code> maps sectors through <code>disk_extent</code>; firmware sectors are answered from internal MMC so card clusters cannot overwrite the firmware bytes. The guest sees 4096-byte logical blocks, and ATA IDENTIFY reports a non-rotating device so firmware can skip platter spin-up waits.</td></tr>
+<tr><th>Audio</th><td>The SM1 DSP program is not executed. When the guest posts MP3 or AAC frames to the DSP mailbox, the host decodes them natively with minimp3 or FAAD and writes PCM into the slot ring the guest reads. The I2S DMA FIFO is drained to Linux audio. Volume maps to the guest’s own steps and the ALSA master is left at unity.</td></tr>
+<tr><th>Battery and charger</th><td>The PCF50635 PMU model answers the guest’s ADC, MBCS1/2/3 and GPIO reads from the live host battery file (<code>/run/y2/power.json</code> or <code>PODIUM_POWER_JSON</code>). Host percent is mapped to the ADC thresholds of the guest’s own gauge, not to a forced icon. The stock Apple status bar forces a full green cell with a bolt while charging and a full cell with a plug when charged; Rockbox draws its own gauge and plug from the same PMU and GPIO signals. Both are correct because each firmware reads the signals its own way. vPod does not patch the guest’s status-bar code to override that.</td></tr>
+<tr><th>Input</th><td>The click wheel controller at <code>0x3C200000</code> and the hold switch are modeled; the front end forwards the real Y2 wheel and button events from Linux input.</td></tr>
+<tr><th>USB</th><td>The guest’s DesignWare DWC2 OTG controller is backed by Linux’s raw-gadget device. In Default mode the guest’s own USB stack enumerates and speaks mass storage, so a computer sees an iPod because the iPod code is answering. In Alternative mode Linux presents the same disk and serial number. Only one owner has the port at a time.</td></tr>
+</tbody></table></div>
+<h2>How the guest firmwares differ</h2>
+<p>Apple’s iPod classic 2.0.5 and RepriseOS share the same RTXC kernel, the Silver UI framework, the SQLite iTunes database and the same hardware probes. They expect orderly sleep and shutdown because that is when preferences and library state are flushed; killing the guest like a lamp loses that state. RepriseOS adds its extension system and an SDK, which is what makes the Linux bridge possible without changing its core.</p>
+<p>Rockbox 6G, PodBox and RockPod are different firmware on the same chip. They bring their own drivers, filesystem code and user interface. Rockbox reads the charger pin from PMU GPIO group 11, uses its own voltage tables for battery percentage, and cannot read an HFS+ volume, so on a Mac-format card vPod exposes a generated FAT view of the same music and keeps Rockbox’s writes in a small overlay. None of these differences appears in the runner as a firmware check; they are all consequences of the same modeled hardware and the storage the host provides.</p>
+<p>The host bridge is the one deliberate guest-visible extension. A RepriseOS extension issues ARM <code>UDF 0xe7f600f5</code>; the runner traps it and routes <code>r0</code> to the front end or host tools. Operation <code>0x100</code> opens an Iridium page over the paused guest, <code>0x101</code> makes a synchronous data call, and <code>0x102</code> asks Iridium to stage an install and restart the guest. Wi-Fi, Bluetooth, YouTube Music and installs use this path. The guest extension is an ordinary relocatable <code>.rvx</code>, and the host owns the network, downloads and the volume when the guest is not running. One writer at a time protects the library.</p>
+<h2>What went wrong, and what it taught us</h2>
+<h3>Starting the machine</h3>
+<p>The first two weeks were spent turning a blank screen into a booting OS. The firmware walks through memory, clocks, the PMU, the disk and the display in a fixed order. Every read had to match what the real chip would have returned, or the boot stopped with no message. The bring-up record is the list of those answers. The machine reached the main menu on 10 December. The hardware map and the compatibility documents still check each claim against the shipped code or a live trace.</p>
+<h3>The song under the noise</h3>
+<p>When music first played, it dissolved into hiss with the tune still faintly underneath. The card had been laid out as a whole filesystem instead of an iPod disk, so the filesystem’s cluster chains resolved through the range reserved for the firmware partition. vPod now serves the firmware range from internal MMC, and the drive tools refuse a volume whose sector 0 is a filesystem instead of a partition table. The same rule keeps every later format and resize safe.</p>
+<h3>The cable and the cache</h3>
+<p>For USB sync, the project chose to let the guest’s own stack do the talking and pass bytes through raw-gadget, rather than have Linux impersonate an iPod. That preserved the real identity, but exposed bugs in the guest’s USB mass-storage path. The Apple-based Classic guests (Retail OS 2.0.5 and RepriseOS) carry a small 10-word cache patch: READ(10) and WRITE(10) take the direct path, and SYNCHRONIZE CACHE flushes the slot cache before the disk sync callback. Those are storage correctness fixes, not UI or battery overrides. On 21 December the Y2 appeared in Finder as an iPod; the next day it synced music, ejected cleanly and played it.</p>
+<h3>Sleep, settings and mono audio</h3>
+<p>RepriseOS asked for a language every morning because the guest was being cut off instead of put to sleep. An iPod writes settings when it sleeps; the runtime now follows that lifecycle and writes back state. The mono-song crash came from the DSP slot geometry: the host answered every frame as if it were stereo, so a mono stream advanced the guest’s ring pointer by twice its real length. Fixing the frame stride fixed every mono recording.</p>
+<h3>Battery and charging status</h3>
+<p>Battery status was a signal problem, not an icon problem. The cable predicate lives in PMU MBCS1 bit 2; the charger pin is GPIO group 11 bit 4; charging, full and external-resting states also show in MBCS2 and MBCS3. Once those signals match a real iPod, the stock Apple UI draws its full-cell charging bolt and charged plug by itself. The open Rockbox guest keeps its own gauge and plug. The project removed an experimental status-bar patch after checking the stock image: the stock Classic forces a full cell on a charger and does not show a live percentage in the status bar. The host feeds the signals; the firmware owns the drawing.</p>
+<h2>Building and testing it</h2>
+<p>Most of the work happens on a bench that boots the same runner and guest images inside a Colima VM on a Mac. That lets us crash, rewind and repeat a boot in seconds. The Y2, when reachable, is the final judge: the same package, the real panel, the real card and the real USB port. A result is marked on the player, on the bench or not yet for that reason. A bench pass is useful evidence, not proof about the hardware.</p>
+<pre><code>tools/test-all                 host tests, ARM builds, read-only live checks
+tools/hwmap check              register map against its sources
+tools/test-classic-ui          boot a guest, send keys, capture frames
+tools/e2e-guest.sh             boot, keys, frames and power on the bench
+firmware/build-package.py      build a flashable package for the Y2
+tools/site-check               links, images, credits and copy checks for this site</code></pre>
+<p>The project does not flash a player without the owner’s word, and release notes say what was built, what was tested and what was not. The same rule applies to this site: every screenshot is a frame from the running software, not a drawing.</p>
+<h2>Read the code and notes</h2>
+<ul>
+<li><a href="''' + DOC + '''HOW-IT-WORKS.md">How Iridium works</a>, the mechanism guide</li>
+<li><a href="''' + DOC + '''COMPATIBILITY-LAYER.md">Compatibility layer</a>, what the layer promises a guest</li>
+<li><a href="''' + DOC + '''CLASSIC-6G.md">Classic 6G hardware contract</a> and the <a href="''' + DOC + '''HARDWARE-MAP.md">hardware map</a></li>
+<li><a href="''' + DOC + '''IRIDIUM-REPRISE-BRIDGE.md">Iridium and RepriseOS bridge</a>, the hypercall contract</li>
+<li><a href="''' + DOC + '''STORAGE.md">Storage</a>, <a href="''' + DOC + '''UPDATES.md">Updates</a> and <a href="''' + DOC + '''DESKTOP.md">the desktop</a></li>
+<li><a href="''' + DOC + '''USB-BRIDGE.md">USB bridge</a> and <a href="''' + DOC + '''USB-SYNC.md">USB sync</a></li>
+<li><a href="''' + DOC + '''FEATURES-AND-PROGRESS.md">Features and progress</a> and <a href="''' + DOC + '''TESTING.md">Testing</a></li>
+</ul>
 </article>''' +
 scene('lime', '<h2 class="left">Made by one person and a&nbsp;crowd.</h2><p class="big right"><a href="https://ko-fi.com/teamslide">Ryan Specter</a> makes Iridium and vPod with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. A real player on the desk keeps everybody honest. The knowledge underneath belongs to people who’ve studied iPods for twenty years. <a href="../credits/">Meet them.</a></p>') +
 onward('pink', 'credits/', 'None of this started with us.', 'Nobody builds this alone.'))
@@ -437,11 +469,12 @@ lead('What works tonight.', 'Three kinds of true. It worked on the player in our
 </article>''' +
 onward('pink', 'credits/', 'It took more than four weeks, really.', 'Nobody builds this alone.'))
 
-page('developers/', 'For developers: how Iridium and vPod work inside', 'The runtime, the bridge between RepriseOS and Linux, writing an extension, building and testing.', 'cyan',
-lead('Take the back&nbsp;off.', 'The story ends here and the engineering begins. Addresses, traps and file names from now on.', img('extras-item.png', 480, 360, 'An item page drawn by our extension', lazy=False)) +
+page('developers/', 'For developers: inside the vPod iPod Classic emulator and Iridium', 'Inside the vPod iPod Classic emulator and Iridium, the Linux distribution forked from Y2Linux: native ARM execution, device models, bridge and tests.', 'cyan',
+lead('Take the back&nbsp;off.', 'vPod is an iPod Classic emulator. Iridium is the Linux distribution, forked from Y2Linux, that runs it. The story ends here and the engineering begins: addresses, traps and file names from now on.', img('extras-item.png', 480, 360, 'An item page drawn by our extension', lazy=False)) +
 '''<article class="read">
 <h2>The short version</h2>
 <p>vPod runs iPod firmware for the S5L8702 (iPod classic) natively on the MT6582 of the Innioasis Y2. Guest code executes in place on a Cortex-A7. The runner supplies the MMU view, the privileged state and the devices. Iridium is the Linux side: selector, storage, radio, power, packages.</p>
+<p>The longer engineering story, including the first bring-up, the trap cost and the guest firmware differences, is in <a href="../how-it-was-built/">How it was made</a>.</p>
 <h2>How a guest runs</h2>
 <ul>
 <li><strong>Memory.</strong> Guest DRAM is mapped at the guest’s own addresses (0x08000000 and its aliases), so pointers need no translation.</li>
@@ -472,15 +505,56 @@ op 34-37      iridium-install       list, info, stage, remove</code></pre>
 <h2>Write an extension</h2>
 <ol class="steps"><li>Get the RepriseOS SDK and build one of its samples. An extension is a relocatable <code>.rvx</code> with a manifest.</li><li>Look at <code>firmware/rvx/</code>. The shared pieces are <code>radio.c</code> (the data call), <code>working.c</code> (the waiting page), <code>online.c</code> (asks for Wi-Fi first when there’s no network) and <code>keyboard.c</code> (the letters along the bottom).</li><li>Test for Linux before you offer anything that needs it.</li><li>Try it in the bench runner, then on a player.</li></ol>
 <p>RepriseOS’s own <strong>USB Debug</strong> extension works here too. It gives you frames and key presses over the cable without any help from Linux.</p>
+<h3>Where extensions, apps and games come from</h3>
+<p>Official RepriseOS extensions come from <code>https://raw.githubusercontent.com/RepriseOS/extensions/catalog/catalog-v2.json</code>, the same catalog branch and file that the RepriseOS Installer desktop app reads. Homebrew apps and games come from <code>https://raw.githubusercontent.com/RepriseOS/homebrew/catalog/catalog-v1.json</code>, also the same catalog the desktop app reads. The device tools <code>iridium-install</code> and <code>iridium-extension-catalog</code> read those addresses and check every package by SHA-256.</p>
+<p>The official extensions bundled in <code>firmware/guest/classic-2.0.5/extensions</code> are the stable packages from that RepriseOS catalog. Our own extensions (<code>wifi</code>, <code>bluetooth</code>, <code>voice-memos</code>, <code>youtube-music</code>, <code>credits</code>, <code>power-off</code>, <code>reprise-update</code> and <code>extension-manager</code>) are built from this repository and are not in the RepriseOS catalog.</p>
+<p>Click-wheel games download as zips from <code>games/clickwheel-games</code> in <code>ryan-specter/y2linux-vpod</code>, with <code>y1-community/y2linux-vpod</code> as the fallback. The catalog of those zips is <code>firmware/poc/games/catalog-clickwheel.tsv</code>, generated by <code>tools/games-catalog</code>.</p>
+<h3>Add your own firmware</h3>
+<p>A firmware package is ordinary Y2Linux plus vPod plus the firmware files. The active contract is one manifest and one experience file; no firmware core patch is needed when the firmware can load an extension or addon. For a new Classic firmware, give the builder the decrypted <code>osos.bin</code> and its matching <code>firmware.bin</code> with <code>--osos</code>, <code>--firmware</code> and <code>--identity</code>, or use the desktop wrapper:</p>
+<pre><code>python3 firmware/iridium-build.py --experience ipod \\
+  --release firmware/.cache/rel/Y2Linux-1.0.0-beta.9.3.71-first-install \\
+  --unpacked osos.bin firmware.bin --identity 2.0.5 \\
+  --label \"My firmware\" --no-owner-key --out firmware/out/my-firmware</code></pre>
+<p>For a Rockbox fork, pass its iPod 6G zip with <code>--rockbox</code> or <code>--rockbox-build ID=ZIP=LABEL|DESCRIPTION</code>. For RepriseOS, replace the body with <code>--classic-reprise</code> and keep the stock OS beside it for on-device updates. The package carries <code>MT6582_Android_scatter.txt</code> for SP Flash Tool (use <strong>Download Only</strong>), <code>flash-mtkclient.py</code> for mtkclient, and the same folder as <code>rom_y2.zip</code> for Innioasis Updater CE. The builder never writes the preloader, boot loader, NVRAM or calibration partitions.</p>
+<h3>Make the zip from source</h3>
+<p>These are the dependencies and commands for a reproducible package on Linux, or in Docker or Colima on macOS. You need Python 3.11 or later, <code>git</code>, <code>curl</code>, <code>unzip</code>, GNU <code>make</code>, e2fsprogs (<code>debugfs</code>, <code>e2fsck</code>, <code>mke2fs</code>) and an ARM cross compiler (<code>arm-linux-gnueabihf-gcc</code>, <code>arm-linux-gnueabihf-objcopy</code>, <code>arm-linux-gnueabihf-nm</code>).</p>
+<pre><code>git clone https://github.com/ryan-specter/y2linux-vpod.git
+cd y2linux-vpod
+tools/fetch-first-install-inputs baseline-324
+CROSS=arm-linux-gnueabihf- tools/build-poc.sh
+tools/build-rvx --sdk firmware/.cache/rvx-sdk repriseOS-extensions/extensions/credits
+make -C firmware/rockbox-plugins rocks
+python3 firmware/make-flash-package.py --experience vpod-reprise \\
+  --release firmware/.cache/ci-inputs/y2linux/Y2Linux-1.0.0-beta.9.3.71-first-install \\
+  --radio-firmware firmware/.cache/ci-inputs/radiofw \\
+  --classic-reprise firmware/guest/classic-2.0.5/reprise.bin \\
+  --classic-osos firmware/guest/classic-2.0.5/osos.bin \\
+  --classic-rvx firmware/guest/classic-2.0.5/extensions \\
+  --no-owner-key --out firmware/out</code></pre>
+<p>The <code>vpod-reprise</code>, <code>vpod-rockbox</code>, <code>vpod-podbox</code>, <code>vpod-rockpod</code>, <code>vpod-classic</code> and <code>iridium</code> experiences use the same builder. Every flavour ships the same host tools, runner, RVX extensions and Rockbox addons; only the curated firmware and its inputs differ. The full recipes are in <a href="''' + DOC + '''EXPERIENCES.md">Experiences</a>, <a href="''' + DOC + '''CLASSIC-REPRISE.md">Classic and RepriseOS</a>, and <a href="''' + DOC + '''PREVIEW.md">the preview guide</a>.</p>
+<h3>Upstream first</h3>
+<p>Generic fixes belong upstream in the <a href="https://github.com/ryan-specter/y2linux-vpod">vPod Linux tree</a>. A firmware-specific change belongs in that firmware’s own project, or in an ordinary extension or addon written against the documented bridge. Do not fork the runner or patch host tools in a flavour repo. Keep every flavour on the same latest extensions and addons, and test the other firmwares before release.</p>
+<h2>Preview packages and their repositories</h2>
+<p>Each preview release is a separate repository with the flashable <code>rom_y2.zip</code>, its release notes and a short build guide:</p>
+<ul>
+<li><a href="https://github.com/y1-community/repriseos-vpod/releases/tag/0.5.5">RepriseOS preview</a> and <a href="https://y1-community.github.io/repriseos-vpod/">site</a></li>
+<li><a href="https://github.com/y1-community/rockbox-vpod/releases/tag/4.0">Rockbox preview</a> and <a href="https://y1-community.github.io/rockbox-vpod/">site</a></li>
+<li><a href="https://github.com/y1-community/podbox-vpod/releases/tag/26.12.19">PodBox preview</a> and <a href="https://y1-community.github.io/podbox-vpod/">site</a></li>
+<li><a href="https://github.com/y1-community/rockpod-vpod/releases/tag/5.5">RockPod preview</a> and <a href="https://y1-community.github.io/rockpod-vpod/">site</a></li>
+<li><a href="https://github.com/y1-community/ipod-classic-vpod/releases/tag/2.0.5">iPod classic preview</a> and <a href="https://y1-community.github.io/ipod-classic-vpod/">site</a></li>
+<li><a href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">Iridium Full preview</a></li>
+</ul>
 <h2>Build and test</h2>
 <pre><code>tools/test-all                 host tests, builds, live checks
-firmware/build-package.py      the flashable package
+firmware/make-flash-package.py the flashable package builder
+firmware/build-package.py      an owner-personalised SSH package
 tools/hwmap check              the hardware map against its sources
-tools/e2e-guest                boot, keys, frames, power</code></pre>
+tools/e2e-guest.sh             boot, keys, frames, power</code></pre>
 <p>Never write to the preloader, the boot loader, NVRAM or the calibration partitions. The package touches BOOTIMG, RECOVERY, ANDROID and USRDATA and nothing else.</p>
 <h2>Read on</h2>
 <ul>
 <li><a href="''' + DOC + '''HOW-IT-WORKS.md">How it works</a>, the long version</li>
+<li><a href="''' + DOC + '''IRIDIUM-REPRISE-BRIDGE.md">RepriseOS and Linux bridge</a>, the hypercall, jobs and install API</li>
 <li><a href="''' + DOC + '''COMPATIBILITY-LAYER.md">Compatibility layer</a>, what the runner promises a guest</li>
 <li><a href="''' + DOC + '''CLASSIC-6G.md">Classic 6G</a> and the <a href="''' + DOC + '''HARDWARE-MAP.md">hardware map</a></li>
 <li><a href="''' + DOC + '''USB-BRIDGE.md">USB bridge</a> and <a href="''' + DOC + '''USB-SYNC.md">USB sync</a></li>
@@ -497,7 +571,7 @@ page('get/', 'How to get it: Innioasis Updater, the six builds and what is comin
 scene('pink', '<h2 class="left" id="card-wipe">The first start sets up the&nbsp;card.</h2><div class="right big"><p><strong>The flash leaves the microSD card as it is.</strong> Put the card in if it is out. A new card is wiped and repartitioned for vPod so one partition belongs to your iPod and the other is ordinary storage for the Y2. Copy your music and files off the card before that first start.</p><p>If the card already holds a vPod, setup keeps it and your music stays where it is. With no card, the player asks you to put one in.</p></div>') +
 scene('lime', '<h2 class="off">Coming soon to Innioasis&nbsp;Updater.</h2><div class="off big"><p>The public Updater entries are <strong>coming soon</strong>. Until they arrive, testers can try a preview build from the table on this page. There is nothing to pay for.</p><p class="updater-actions"><a class="go" href="#preview">See the preview builds</a> <a class="go" href="https://discord.gg/zHrT2zrcek">Discord</a></p><p>When the switch happens, installation will be the same as any other Y2 firmware: connect the player, open Innioasis Updater CE, choose your firmware and click Install.</p></div>') +
 scene('night', '<h2 class="left" id="updater">Pick your firmware. Click&nbsp;Install.</h2><ol class="steps right big"><li>Back up the music and files on your Y2 and its microSD card first. Installing firmware writes the player. The first start then sets the card up for vPod.</li><li>Connect the Y2 to your computer and open <strong>Innioasis Updater CE</strong>.</li><li>In the firmware list for Y2, select the iPod classic firmware you actually want: <strong>RepriseOS</strong>, <strong>Rockbox</strong>, <strong>PodBox</strong>, <strong>RockPod</strong> or <strong>iPod classic</strong>. That is the normal path for almost everybody.</li><li>Only if you want the full Iridium experience with every system on the card, select <strong>Iridium (dev)</strong> instead. It is listed last on purpose.</li><li>Click <strong>Install</strong> and leave the cable alone until it finishes.</li><li>When the player starts, put the microSD card in if it is out, then follow the questions. Select is <strong>Choose a Network</strong>. Menu is <strong>Don\'t connect</strong>. If it offers newer iPod software, Menu is <strong>Use this version</strong>. A failed download offers <strong>Try Again</strong>.</li></ol>') +
-scene('cyan', '<h2 class="left" id="flavours">Six builds, one&nbsp;choice.</h2><p class="big right">Each single-firmware build starts straight into its own firmware. The firmware itself is untouched; vPod and Iridium sit underneath and make the Y2 act like the iPod it expects.</p>') +
+scene('cyan', '<h2 class="left" id="flavours">Six builds, one&nbsp;choice.</h2><p class="big right">Each single-firmware build starts straight into its own firmware. Its menus are the firmware’s own; vPod and Iridium sit underneath and make the Y2 act like the iPod it expects.</p>') +
 '''<section class="poster" data-poster="paper"><div class="read">
 <h2>Which one is for you?</h2>
 <div class="scroll"><table><thead><tr><th>Choose in Updater</th><th>What it is</th><th>Who it is for</th></tr></thead><tbody>

@@ -3,11 +3,49 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Iridium and vPod: it thinks it's an iPod</title>
-<meta name="description" content="The story of a small music player that fell asleep as one thing and woke up as an iPod. Turn the wheel, then read how Iridium and vPod make it happen.">
+<title>vPod: iPod Classic emulator for the Innioasis Y2 | Iridium</title>
+<meta name="description" content="vPod is an iPod emulator: an iPod Classic emulator for the Innioasis Y2. It runs iPod firmware on Iridium, the Linux distribution forked from Y2Linux.">
+<link rel="canonical" href="https://ryan-specter.github.io/y2linux-vpod/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Iridium and vPod">
+<meta property="og:title" content="vPod: iPod Classic emulator for the Innioasis Y2">
+<meta property="og:description" content="vPod is an iPod emulator: an iPod Classic emulator for the Innioasis Y2. It runs iPod firmware on Iridium, the Linux distribution forked from Y2Linux.">
+<meta property="og:url" content="https://ryan-specter.github.io/y2linux-vpod/">
+<meta property="og:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="vPod: iPod Classic emulator for the Innioasis Y2">
+<meta name="twitter:description" content="vPod is an iPod emulator: an iPod Classic emulator for the Innioasis Y2. It runs iPod firmware on Iridium, the Linux distribution forked from Y2Linux.">
+<meta name="twitter:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
 <meta name="theme-color" content="#b9e628">
 <link rel="preload" href="assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="shared/poster.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://ryan-specter.github.io/y2linux-vpod/#website",
+      "url": "https://ryan-specter.github.io/y2linux-vpod/",
+      "name": "Iridium and vPod",
+      "description": "vPod is an iPod emulator: an iPod Classic emulator for the Innioasis Y2. It runs iPod firmware on Iridium, the Linux distribution forked from Y2Linux.",
+      "inLanguage": "en"
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://ryan-specter.github.io/y2linux-vpod/#vpod",
+      "name": "vPod",
+      "alternateName": ["iPod Classic emulator", "iPod emulator"],
+      "applicationCategory": "Emulator",
+      "operatingSystem": "Iridium (Linux distribution forked from Y2Linux)",
+      "description": "vPod is an iPod Classic emulator that runs Apple’s iPod classic firmware, RepriseOS, Rockbox, PodBox and RockPod on the Innioasis Y2. Guest ARM code runs natively while vPod emulates the iPod Classic hardware around it.",
+      "url": "https://ryan-specter.github.io/y2linux-vpod/vpod/",
+      "sameAs": "https://github.com/ryan-specter/y2linux-vpod",
+      "isAccessibleForFree": true
+    }
+  ]
+}
+</script>
 </head>
 <body data-poster="lime">
 <!-- bar --><!-- /bar -->
@@ -17,14 +55,14 @@
   <div class="in">
     <div class="left">
       <h1>It thinks it’s an&nbsp;iPod.</h1>
-      <p class="big">The iPod’s own software woke up inside a brand-new player. It hasn’t noticed.</p>
+      <p class="big"><strong>vPod is an iPod Classic emulator</strong> for the Innioasis Y2. The iPod’s own software woke up inside a brand-new player. It hasn’t noticed.</p>
       <a class="go" href="#body">Hear the story</a>
     </div>
     <div class="right stage">
       <svg class="cable from-player" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="edge w" d="M50 0 V100"/><path class="body w" d="M50 0 V100"/><path class="lit w" d="M50 0 V100"/><path class="gloss w" d="M50 0 V100"/></svg>
       <div class="player hint" data-player data-frames="assets/wheel/">
-        <img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 56rem) 26.7rem, 84vw" width="1222" height="1979" fetchpriority="high" alt="A silver Innioasis Y2 seen from the front">
-        <div class="screen"><img src="assets/wheel/main-0.png" width="320" height="240" alt="iPod main menu, Music selected" fetchpriority="high"></div>
+        <img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 56rem) 26.7rem, 84vw" width="1222" height="1979" fetchpriority="high" alt="The iPod Classic emulator vPod showing the iPod main menu on a silver Innioasis Y2">
+        <div class="screen"><img src="assets/wheel/main-0.png" width="320" height="240" alt="iPod Classic main menu, Music selected, running in vPod" fetchpriority="high"></div>
         <div class="wheel" role="group" aria-label="Click wheel. Arrow keys turn it, the centre button opens, Menu goes back.">
           <button class="m" data-k="m" type="button" aria-label="Menu, go back"></button>
           <button class="b" data-k="b" type="button" aria-label="Up one line"></button>
@@ -73,7 +111,7 @@
     <figure class="frame left5"><img src="assets/iridium-dark-home.png" width="480" height="360" loading="lazy" alt="Iridium's first menu on a dark background: iPod, Rockbox, Linux, Extras, Settings, Power Off"></figure>
     <div class="right7">
       <h2>Then, a&nbsp;stage.</h2>
-      <p class="big">Iridium is the first thing you see when the Y2 wakes. It asks one friendly question: who do you want to be today? Then it turns down the lights and lets the act on.</p>
+      <p class="big">Iridium is the Linux distribution forked from Y2Linux that runs on the Innioasis Y2. It is the first thing you see when the Y2 wakes. It asks one friendly question: who do you want to be today? Then it turns down the lights and lets the act on.</p>
       <p class="big"><a href="iridium/">Meet Iridium</a></p>
     </div>
   </div>
@@ -85,6 +123,16 @@
   <a href="rockbox/" data-poster="yellow"><div><h3>Rockbox</h3><p>For people who take the back off things.</p></div><div class="player"><img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 64rem) 29vw, 50vw" width="1222" height="1979" loading="lazy" alt=""><div class="screen"><img src="assets/rockbox-audio.png" width="320" height="240" loading="lazy" alt="A song playing in Rockbox"></div></div></a>
   <a href="lxde/" data-poster="cyan"><div><h3>A desktop</h3><p>Yes, really. In your pocket.</p></div><div class="player"><img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 64rem) 29vw, 50vw" width="1222" height="1979" loading="lazy" alt=""><div class="screen"><img src="assets/desktop.png" width="480" height="360" loading="lazy" alt="The Linux desktop on the player's screen"></div></div></a>
 </nav>
+
+<section class="poster" data-poster="paper">
+  <div class="read">
+    <h2>What is vPod?</h2>
+    <p><strong>vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2.</strong> It recreates the hardware inside an iPod classic, so the real iPod classic software, RepriseOS, Rockbox, PodBox and RockPod can run on the Innioasis Y2. vPod answers the guest firmware’s questions about the screen, click wheel, disk, sound, battery and USB cable. The guest firmware still runs its own menus and plays its own music.</p>
+    <h2>What is Iridium?</h2>
+    <p><strong>Iridium is the Linux distribution that runs underneath vPod.</strong> It is a fork of <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a> made for the Innioasis Y2, with its own menu, first-time setup, storage tools, wireless controls, updates and desktop. Iridium starts vPod when you choose an iPod, and steps back while the guest owns the screen and the cable.</p>
+    <p><a href="vpod/">How vPod works</a> / <a href="iridium/">More about Iridium</a> / <a href="how-it-was-built/">The technical story for developers</a></p>
+  </div>
+</section>
 
 <section class="poster" data-poster="yellow">
   <div class="in">

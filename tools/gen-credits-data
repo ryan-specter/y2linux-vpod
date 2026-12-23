@@ -8,6 +8,11 @@ and licenses/donated-projects.txt, then writes:
   firmware/rockbox-plugins/credits_data.h
   repriseOS-extensions/extensions/credits/data.h
 
+Inbound rows (amount >= 0) become the supporter list: skip Innioasis and Y1,
+keep every anonymous Supporter, show each other name once, newest first.
+Negative amounts are donations we made; they never appear as supporters.
+A donated-to name is kept only when donors.csv has a matching outbound row.
+
 Run it whenever the cached donors list or the donated-to projects change.
 Iridium refreshes its donors cache on the player over Wi-Fi; the built-in copy
 is the fallback and what ships before the first connection.
@@ -15,7 +20,7 @@ is the fallback and what ships before the first connection.
 from __future__ import annotations
 
 import csv
-import re
+import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,26 +41,119 @@ ATTRIBUTIONS = [
     "Licences are in /usr/share/podium/licenses on your Y2.",
 ]
 
+# Published anonymous labels on the coffee pages. Repeats stay; named people do not.
+ANONYMOUS = {"supporter", "anonymous", "anon", "someone"}
+# The CSV also lists the hardware maker and the Y1 as payers. They are not supporters.
+SELF = {"innioasis", "y1"}
 
-def donors() -> list[str]:
+
+def parse_amount(raw: str) -> float | None:
+    try:
+        return float((raw or "").strip())
+    except ValueError:
+        return None
+
+
+def parse_date(raw: str) -> datetime.date | None:
+    text = (raw or "").strip()
+    for fmt in ("%d/%m/%Y", "%d/%m/%y"):
+        try:
+            return datetime.datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def is_anonymous(name: str) -> bool:
+    return name.strip().lower() in ANONYMOUS
+
+
+def is_self(name: str) -> bool:
+    folded = name.strip().lower()
+    return folded in SELF or folded.startswith("innioasis")
+
+
+def read_rows(path: Path) -> list[dict]:
+    rows: list[dict] = []
+    with path.open(newline="", encoding="utf-8-sig") as f:
+        for row in csv.DictReader(f):
+            name = (row.get("Name") or "").strip()
+            if not name or name == "Name":
+                continue
+            rows.append(
+                {
+                    "name": name,
+                    "amount": parse_amount(row.get("Amount") or ""),
+                    "date": parse_date(row.get("Date") or ""),
+                    "url": (row.get("URL") or "").strip(),
+                    "method": (row.get("Method") or "").strip(),
+                }
+            )
+    return rows
+
+
+def date_key(row: dict) -> datetime.date:
+    return row["date"] or datetime.date.min
+
+
+def inbound_names(path: Path) -> list[str]:
+    """Supporter names from inbound CSV rows, newest first."""
+    inbound = []
+    for row in read_rows(path):
+        if row["amount"] is not None and row["amount"] < 0:
+            continue
+        if is_self(row["name"]):
+            continue
+        inbound.append(row)
+    inbound.sort(key=date_key, reverse=True)
     names: list[str] = []
-    with DONORS.open(newline="", encoding="utf-8-sig") as f:
-        for row in csv.reader(f):
-            if not row or not row[0].strip():
-                continue
-            if row[0].strip() == "Name":
-                continue
-            names.append(row[0].strip())
+    seen: set[str] = set()
+    for row in inbound:
+        if is_anonymous(row["name"]):
+            names.append(row["name"])
+            continue
+        key = row["name"].casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        names.append(row["name"])
     return names
 
 
+def outbound_names(path: Path) -> list[str]:
+    """Unique outbound recipient names from negative CSV rows, newest first."""
+    outbound = [row for row in read_rows(path) if row["amount"] is not None and row["amount"] < 0]
+    outbound.sort(key=date_key, reverse=True)
+    names: list[str] = []
+    seen: set[str] = set()
+    for row in outbound:
+        key = row["name"].casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        names.append(row["name"])
+    return names
+
+
+def donors() -> list[str]:
+    return inbound_names(DONORS)
+
+
 def projects() -> list[str]:
-    out = []
+    listed = []
     for line in PROJECTS.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line and not line.startswith("#"):
-            out.append(line)
-    return out
+            listed.append(line)
+    proved = {name.casefold() for name in outbound_names(DONORS)}
+    kept = []
+    for name in listed:
+        if name.casefold() not in proved:
+            raise SystemExit(
+                f"gen-credits-data: {name!r} has no outbound row in {DONORS.name}"
+            )
+        kept.append(name)
+    return kept
 
 
 def c_str(s: str) -> str:

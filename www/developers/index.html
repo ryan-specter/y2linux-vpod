@@ -3,8 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>For developers: how Iridium and vPod work inside</title>
-<meta name="description" content="The runtime, the bridge between RepriseOS and Linux, writing an extension, building and testing.">
+<title>For developers: inside the vPod iPod Classic emulator and Iridium</title>
+<meta name="description" content="Inside the vPod iPod Classic emulator and Iridium, the Linux distribution forked from Y2Linux: native ARM execution, device models, bridge and tests.">
+<link rel="canonical" href="https://ryan-specter.github.io/y2linux-vpod/developers/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Iridium and vPod">
+<meta property="og:title" content="For developers: inside the vPod iPod Classic emulator and Iridium">
+<meta property="og:description" content="Inside the vPod iPod Classic emulator and Iridium, the Linux distribution forked from Y2Linux: native ARM execution, device models, bridge and tests.">
+<meta property="og:url" content="https://ryan-specter.github.io/y2linux-vpod/developers/">
+<meta property="og:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="For developers: inside the vPod iPod Classic emulator and Iridium">
+<meta name="twitter:description" content="Inside the vPod iPod Classic emulator and Iridium, the Linux distribution forked from Y2Linux: native ARM execution, device models, bridge and tests.">
+<meta name="twitter:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
 <meta name="theme-color" content="#2cc3f2">
 <link rel="preload" href="../assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../shared/poster.css">
@@ -14,9 +25,10 @@
 <header class="bar"><a class="name" href="../">Iridium &amp; vPod</a>
 <nav aria-label="Pages"><details><summary>Menu</summary><ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../days/">A week with it</a></li><li><a href="../guide/">First evening</a></li><li><a href="../get/">How to get it</a></li><li><a href="../sync/">Your music</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../credits/">People</a></li></ul></details></nav></header><!-- /bar -->
 <main id="main">
-<section class="poster lead"><div class="in"><div class="left"><h1>Take the back&nbsp;off.</h1><p class="big">The story ends here and the engineering begins. Addresses, traps and file names from now on.</p></div><div class="right"><figure class="frame"><img src="../assets/extras-item.png" width="480" height="360" fetchpriority="high" alt="An item page drawn by our extension"></figure></div></div></section><article class="read">
+<section class="poster lead"><div class="in"><div class="left"><h1>Take the back&nbsp;off.</h1><p class="big">vPod is an iPod Classic emulator. Iridium is the Linux distribution, forked from Y2Linux, that runs it. The story ends here and the engineering begins: addresses, traps and file names from now on.</p></div><div class="right"><figure class="frame"><img src="../assets/extras-item.png" width="480" height="360" fetchpriority="high" alt="An item page drawn by our extension"></figure></div></div></section><article class="read">
 <h2>The short version</h2>
 <p>vPod runs iPod firmware for the S5L8702 (iPod classic) natively on the MT6582 of the Innioasis Y2. Guest code executes in place on a Cortex-A7. The runner supplies the MMU view, the privileged state and the devices. Iridium is the Linux side: selector, storage, radio, power, packages.</p>
+<p>The longer engineering story, including the first bring-up, the trap cost and the guest firmware differences, is in <a href="../how-it-was-built/">How it was made</a>.</p>
 <h2>How a guest runs</h2>
 <ul>
 <li><strong>Memory.</strong> Guest DRAM is mapped at the guest’s own addresses (0x08000000 and its aliases), so pointers need no translation.</li>
@@ -47,15 +59,56 @@ op 34-37      iridium-install       list, info, stage, remove</code></pre>
 <h2>Write an extension</h2>
 <ol class="steps"><li>Get the RepriseOS SDK and build one of its samples. An extension is a relocatable <code>.rvx</code> with a manifest.</li><li>Look at <code>firmware/rvx/</code>. The shared pieces are <code>radio.c</code> (the data call), <code>working.c</code> (the waiting page), <code>online.c</code> (asks for Wi-Fi first when there’s no network) and <code>keyboard.c</code> (the letters along the bottom).</li><li>Test for Linux before you offer anything that needs it.</li><li>Try it in the bench runner, then on a player.</li></ol>
 <p>RepriseOS’s own <strong>USB Debug</strong> extension works here too. It gives you frames and key presses over the cable without any help from Linux.</p>
+<h3>Where extensions, apps and games come from</h3>
+<p>Official RepriseOS extensions come from <code>https://raw.githubusercontent.com/RepriseOS/extensions/catalog/catalog-v2.json</code>, the same catalog branch and file that the RepriseOS Installer desktop app reads. Homebrew apps and games come from <code>https://raw.githubusercontent.com/RepriseOS/homebrew/catalog/catalog-v1.json</code>, also the same catalog the desktop app reads. The device tools <code>iridium-install</code> and <code>iridium-extension-catalog</code> read those addresses and check every package by SHA-256.</p>
+<p>The official extensions bundled in <code>firmware/guest/classic-2.0.5/extensions</code> are the stable packages from that RepriseOS catalog. Our own extensions (<code>wifi</code>, <code>bluetooth</code>, <code>voice-memos</code>, <code>youtube-music</code>, <code>credits</code>, <code>power-off</code>, <code>reprise-update</code> and <code>extension-manager</code>) are built from this repository and are not in the RepriseOS catalog.</p>
+<p>Click-wheel games download as zips from <code>games/clickwheel-games</code> in <code>ryan-specter/y2linux-vpod</code>, with <code>y1-community/y2linux-vpod</code> as the fallback. The catalog of those zips is <code>firmware/poc/games/catalog-clickwheel.tsv</code>, generated by <code>tools/games-catalog</code>.</p>
+<h3>Add your own firmware</h3>
+<p>A firmware package is ordinary Y2Linux plus vPod plus the firmware files. The active contract is one manifest and one experience file; no firmware core patch is needed when the firmware can load an extension or addon. For a new Classic firmware, give the builder the decrypted <code>osos.bin</code> and its matching <code>firmware.bin</code> with <code>--osos</code>, <code>--firmware</code> and <code>--identity</code>, or use the desktop wrapper:</p>
+<pre><code>python3 firmware/iridium-build.py --experience ipod \
+  --release firmware/.cache/rel/Y2Linux-1.0.0-beta.9.3.71-first-install \
+  --unpacked osos.bin firmware.bin --identity 2.0.5 \
+  --label "My firmware" --no-owner-key --out firmware/out/my-firmware</code></pre>
+<p>For a Rockbox fork, pass its iPod 6G zip with <code>--rockbox</code> or <code>--rockbox-build ID=ZIP=LABEL|DESCRIPTION</code>. For RepriseOS, replace the body with <code>--classic-reprise</code> and keep the stock OS beside it for on-device updates. The package carries <code>MT6582_Android_scatter.txt</code> for SP Flash Tool (use <strong>Download Only</strong>), <code>flash-mtkclient.py</code> for mtkclient, and the same folder as <code>rom_y2.zip</code> for Innioasis Updater CE. The builder never writes the preloader, boot loader, NVRAM or calibration partitions.</p>
+<h3>Make the zip from source</h3>
+<p>These are the dependencies and commands for a reproducible package on Linux, or in Docker or Colima on macOS. You need Python 3.11 or later, <code>git</code>, <code>curl</code>, <code>unzip</code>, GNU <code>make</code>, e2fsprogs (<code>debugfs</code>, <code>e2fsck</code>, <code>mke2fs</code>) and an ARM cross compiler (<code>arm-linux-gnueabihf-gcc</code>, <code>arm-linux-gnueabihf-objcopy</code>, <code>arm-linux-gnueabihf-nm</code>).</p>
+<pre><code>git clone https://github.com/ryan-specter/y2linux-vpod.git
+cd y2linux-vpod
+tools/fetch-first-install-inputs baseline-324
+CROSS=arm-linux-gnueabihf- tools/build-poc.sh
+tools/build-rvx --sdk firmware/.cache/rvx-sdk repriseOS-extensions/extensions/credits
+make -C firmware/rockbox-plugins rocks
+python3 firmware/make-flash-package.py --experience vpod-reprise \
+  --release firmware/.cache/ci-inputs/y2linux/Y2Linux-1.0.0-beta.9.3.71-first-install \
+  --radio-firmware firmware/.cache/ci-inputs/radiofw \
+  --classic-reprise firmware/guest/classic-2.0.5/reprise.bin \
+  --classic-osos firmware/guest/classic-2.0.5/osos.bin \
+  --classic-rvx firmware/guest/classic-2.0.5/extensions \
+  --no-owner-key --out firmware/out</code></pre>
+<p>The <code>vpod-reprise</code>, <code>vpod-rockbox</code>, <code>vpod-podbox</code>, <code>vpod-rockpod</code>, <code>vpod-classic</code> and <code>iridium</code> experiences use the same builder. Every flavour ships the same host tools, runner, RVX extensions and Rockbox addons; only the curated firmware and its inputs differ. The full recipes are in <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/EXPERIENCES.md">Experiences</a>, <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/CLASSIC-REPRISE.md">Classic and RepriseOS</a>, and <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/PREVIEW.md">the preview guide</a>.</p>
+<h3>Upstream first</h3>
+<p>Generic fixes belong upstream in the <a href="https://github.com/ryan-specter/y2linux-vpod">vPod Linux tree</a>. A firmware-specific change belongs in that firmware’s own project, or in an ordinary extension or addon written against the documented bridge. Do not fork the runner or patch host tools in a flavour repo. Keep every flavour on the same latest extensions and addons, and test the other firmwares before release.</p>
+<h2>Preview packages and their repositories</h2>
+<p>Each preview release is a separate repository with the flashable <code>rom_y2.zip</code>, its release notes and a short build guide:</p>
+<ul>
+<li><a href="https://github.com/y1-community/repriseos-vpod/releases/tag/0.5.5">RepriseOS preview</a> and <a href="https://y1-community.github.io/repriseos-vpod/">site</a></li>
+<li><a href="https://github.com/y1-community/rockbox-vpod/releases/tag/4.0">Rockbox preview</a> and <a href="https://y1-community.github.io/rockbox-vpod/">site</a></li>
+<li><a href="https://github.com/y1-community/podbox-vpod/releases/tag/26.12.19">PodBox preview</a> and <a href="https://y1-community.github.io/podbox-vpod/">site</a></li>
+<li><a href="https://github.com/y1-community/rockpod-vpod/releases/tag/5.5">RockPod preview</a> and <a href="https://y1-community.github.io/rockpod-vpod/">site</a></li>
+<li><a href="https://github.com/y1-community/ipod-classic-vpod/releases/tag/2.0.5">iPod classic preview</a> and <a href="https://y1-community.github.io/ipod-classic-vpod/">site</a></li>
+<li><a href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">Iridium Full preview</a></li>
+</ul>
 <h2>Build and test</h2>
 <pre><code>tools/test-all                 host tests, builds, live checks
-firmware/build-package.py      the flashable package
+firmware/make-flash-package.py the flashable package builder
+firmware/build-package.py      an owner-personalised SSH package
 tools/hwmap check              the hardware map against its sources
-tools/e2e-guest                boot, keys, frames, power</code></pre>
+tools/e2e-guest.sh             boot, keys, frames, power</code></pre>
 <p>Never write to the preloader, the boot loader, NVRAM or the calibration partitions. The package touches BOOTIMG, RECOVERY, ANDROID and USRDATA and nothing else.</p>
 <h2>Read on</h2>
 <ul>
 <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/HOW-IT-WORKS.md">How it works</a>, the long version</li>
+<li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/IRIDIUM-REPRISE-BRIDGE.md">RepriseOS and Linux bridge</a>, the hypercall, jobs and install API</li>
 <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/COMPATIBILITY-LAYER.md">Compatibility layer</a>, what the runner promises a guest</li>
 <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/CLASSIC-6G.md">Classic 6G</a> and the <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/HARDWARE-MAP.md">hardware map</a></li>
 <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/USB-BRIDGE.md">USB bridge</a> and <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/USB-SYNC.md">USB sync</a></li>
@@ -65,6 +118,7 @@ tools/e2e-guest                boot, keys, frames, power</code></pre>
 </main>
 <!-- end --><footer class="end"><div>
 <ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../days/">A week with it</a></li><li><a href="../guide/">First evening</a></li><li><a href="../get/">How to get it</a></li><li><a href="../sync/">Your music</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../credits/">People</a></li><li><a href="../repriseos/">RepriseOS</a></li><li><a href="../repriseos/extensions/">All extensions</a></li><li><a href="../ipod-classic/">iPod classic</a></li><li><a href="../rockbox/">Rockbox</a></li><li><a href="../lxde/">The desktop</a></li><li><a href="../examples/">Everyday examples</a></li><li><a href="../get/">How to get it</a></li><li><a href="../progress/">What works tonight</a></li><li><a href="../developers/">For developers</a></li><li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul>
+<p class="small"><strong>vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2.</strong> Iridium is the Linux distribution, forked from <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a>, that runs it on the Innioasis Y2.</p>
 <p class="small">Iridium and vPod are made by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. Every screen on this site is a real picture taken from the running software.</p>
 </div></footer><!-- /end -->
 </body>

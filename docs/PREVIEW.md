@@ -59,10 +59,10 @@ Flash the package first. The flash writes `BOOTIMG`, `RECOVERY`, `ANDROID` and `
 
 What you see on first boot depends on the card in the slot:
 
-- A blank or brand-new card triggers the card setup flow. Iridium asks for your name, suggests an iPod name you can edit, asks **Which computer do you use?** (**Mac** or **Windows or Linux**), and lets you choose how much of the card to give to your iPod (10% to 90%, default 80%). Confirm **Erase and Restart** and leave the card inserted while the Y2 restarts, formats the drive, and installs the iPod folders and RepriseOS extensions.
+- A blank or brand-new card triggers the card setup flow. Iridium asks for your name, suggests an iPod name you can edit, and lets you choose how much of the card to give to your iPod (10% to 90%, default 80%). Confirm **Erase and Restart** and leave the card inserted while the Y2 restarts, formats the drive as FAT32, and installs the iPod folders and RepriseOS extensions. When setup finishes, the Y2 starts the prepared guest directly; there is no separate computer-connection step.
 - After the card is ready, Wi-Fi is optional. Select is **Choose a Network**. Menu is **Don't connect**. You can keep the firmware already on this Y2.
 - If the player is online, it may offer a newer copy of the iPod software. Select is **Install**. Menu is **Use this version**. If a download fails, Select is **Try Again** and Menu is still **Use this version**.
-- Choose **Windows or Linux** (FAT32) if you use Windows or Linux, if you switch between a Mac and another computer, or if you plan to run Rockbox (Rockbox cannot read a Mac-formatted drive). Choose **Mac** (HFS+) only if you sync strictly with a Mac and run iPod Classic or RepriseOS.
+- Onboarding always formats the card as FAT32, which works with Windows, Linux, macOS and all five firmware options. HFS+ is an experimental option for Mac-only iPod Classic or RepriseOS use: open **Settings > Developer** and choose **Erase as HFS+**. It erases all music and settings on the iPod drive.
 - A card that already has a vPod drive is left alone. Iridium detects the existing drive and keeps your music and settings without erasing the card.
 - With no card inserted, Iridium shows a notice asking for one and stays in its own menu until you put a card in.
 - To run the first-start questions again later, open **Settings > Reset > Set up again**. That keeps the card, the music and the saved Wi-Fi. **Erase microSD Card** is the full wipe.
@@ -98,7 +98,7 @@ YouTube Music downloads songs onto your iPod drive rather than streaming. Songs 
 
 ### Extras
 
-Open **Quick Menu > Extras** while an iPod system is running to browse **Click-wheel Games**, **RepriseOS Games**, **Apps**, and **Extensions** from the same catalog as Iridium's Extras and RepriseOS's **Get More...**. Select an item to read its version, author, description, size, and requirements on the info screen, then confirm **Install** or **Remove**. Downloads show progress, and when you leave Extras with something staged the Quick Menu offers one **Restart** to apply it. Installed state is cached on the card at start, so a fresh boot or reset card shows the right Installed or Update badges. Inside RepriseOS, **Get More...** opens the same catalog without leaving the guest.
+Open **Quick Menu > Extras** while an iPod system is running to browse **Click-wheel Games**, **RepriseOS Games**, **Apps**, and **Extensions** from the same catalog as Iridium's Extras and RepriseOS's **Get More...**. RepriseOS extensions and homebrew apps and games come from the RepriseOS catalogs that the RepriseOS Installer desktop app reads. Click-wheel game zips come from `ryan-specter/y2linux-vpod`, with `y1-community/y2linux-vpod` as the fallback. Select an item to read its version, author, description, size, and requirements on the info screen, then confirm **Install** or **Remove**. Downloads show progress, and when you leave Extras with something staged the Quick Menu offers one **Restart** to apply it. Installed state is cached on the card at start, so a fresh boot or reset card shows the right Installed or Update badges. Inside RepriseOS, **Get More...** opens the same catalog without leaving the guest.
 
 ### Rockbox
 
@@ -113,7 +113,7 @@ To turn it on, open **Settings > Remote Access** (or **Quick Menu > Advanced > D
 ## Getting back
 
 - To leave the iPod and return to Iridium, press **Menu + Select** together and choose **Shut Down iPod** (or **Restart iPod** to reboot just the iPod).
-- To switch between Mac and Windows format, open **Settings > vPod Drive** and pick **Erase for Mac** or **Erase for Windows**. Both erase all music and settings on the iPod drive and cannot be undone.
+- The drive is FAT32 by default. To erase it again, open **Settings > Developer** and choose **Erase as FAT32**. **Erase as HFS+** is the experimental Mac-format option. Both erase all music and settings on the iPod drive and cannot be undone.
 - To run setup again or wipe the card, open **Settings > Reset** and choose **Set up again** (keeps your music) or **Erase microSD Card** (erases everything on the card).
 - To return to stock Innioasis Y2 firmware, flash the stock package with Innioasis Updater CE, SP Flash Tool (**Download Only**), or `mtkclient`. Because this install never writes the preloader, bootloader, or NVRAM, the stock recovery path stays intact.
 
@@ -121,7 +121,7 @@ To turn it on, open **Settings > Remote Access** (or **Quick Menu > Advanced > D
 
 Parts of this preview have only been verified in a Linux emulator rig or on earlier builds, not yet on a real Y2 with the 2026-12-22 preview package:
 
-- First-start card setup on a real Y2 (both Mac HFS+ and Windows FAT32). Blank card setup, reusing an existing Windows card after a data wipe, Erase for Mac/Windows, and no-card handling passed in a 64-bit Linux chroot and emulator rig on 2026-12-22, but physical card timing and the Y2's 32-bit HFS+ kernel driver have not been tested together on a real player yet.
+- First-start card setup on a real Y2. FAT32 setup, booting the prepared guest after setup, reusing an existing FAT32 card after a data wipe, Developer-menu Erase as FAT32 and Erase as HFS+, and no-card handling passed in the Linux chroot and emulator rig on 2026-12-23, but physical card timing and the Y2's 32-bit HFS+ kernel driver have not been tested together on a real player yet.
 - Full Mac Finder/Apple Music and Windows iTunes/Apple Devices sync on the 2026-12-22 build. A real Y2 running today's build booted RepriseOS and appeared to a Mac as an iPod, and an earlier build (2026-12-18) completed a live Mac sync, but a full sync, eject, replug, **Connect now**, **Alternative** USB mode, and Windows syncing have not been run on a real Y2 on this build (today's passthrough/eject/replug tests ran in the Linux USB rig only).
 - Physical microSD card swaps between two Y2 players and hot-swapping cards on a real Y2.
 - Flashing and booting the rebuilt `Iridium`, `Rockbox-6G`, and `iPod-Classic` first-install zips on a real Y2.

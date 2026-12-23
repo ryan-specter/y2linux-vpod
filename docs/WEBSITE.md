@@ -7,8 +7,10 @@ library: plain pages, one stylesheet, one script.
 ## Who it is for
 
 Somebody who once loved an iPod and has never opened a terminal. Every page tells a story in the
-words such a person would use. Technical words belong on `/developers/`, and on `/progress/` where
-a result needs them. A sentence that would not be said aloud to a friend is rewritten.
+words such a person would use. Technical words belong on `/developers/`, on `/how-it-was-built/`
+(the engineering deep dive) and on `/progress/` where a result needs them. The rest of the main site
+and the firmware mini-sites stay novice-friendly. A sentence that would not be said aloud to a
+friend is rewritten.
 
 ## The look
 
@@ -33,13 +35,18 @@ real pictures, listed in `www/assets/wheel/walk.js`.
 | The silver player | `tools/site/y2.py` makes `www/assets/y2.webp`; `y2()` in `tools/site/pages.py` puts a screen into it |
 
 Then run `python3 tools/site/gen.py` and `tools/site-check`, look at the pages at 1280 and 390
-pixels wide, and use the wheel once with the keyboard. `www/**/index.html` is written by the
-generator; a change made there by hand is lost.
+pixels wide, and use the wheel once with the keyboard. `gen.py` also writes `www/sitemap.xml` and
+`www/robots.txt`. `python3 tools/site/mini-sites.py` rebuilds the firmware mini-sites under
+`local/release/repos/`. `www/**/index.html` is written by the generator; a change made there by hand
+is lost.
 
 ## What may be said and shown
 
 - A feature is described as working only if `docs/evidence/` proves it. `/progress/` separates
   "on the player", "on the bench" and "still to come", and is changed when a result changes.
+- The site says plainly that vPod is an iPod Classic emulator and that Iridium is the Linux distribution
+  forked from Y2Linux that it runs on. Keep those two definitions near the top of the home page and in
+  the footer and mini-site copy so searches for an iPod Classic emulator find the project.
 - No download is offered until there is a public package.
 - The player on the pages is the silver Y2 itself, never a drawing. Its wheel carries the symbols printed on the real one.
 - FM radio and voice recording are not supported yet. Every page that comes near them says so and links to `ipod-classic/#not-yet`.

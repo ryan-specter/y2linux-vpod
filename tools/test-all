@@ -450,7 +450,7 @@ def find_player(timeout: float) -> Optional[tuple[str, list[str]]]:
     exactly when the health probe is most useful.
     """
     configured = os.environ.get("Y2_HOST")
-    hosts = [configured] if configured else ["192.168.1.229", "10.42.0.1"]
+    hosts = [configured] if configured else ["192.168.1.90", "192.168.1.229", "10.42.0.1"]
     user = os.environ.get("Y2_USER", "root")
     key = Path(os.environ.get("Y2_KEY", "~/.ssh/y2_ed25519")).expanduser()
     port = os.environ.get("Y2_PORT", "22")

@@ -5,6 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Put your music on it: Finder, iTunes, Apple Devices, Rhythmbox</title>
 <meta name="description" content="How to fill the player from a Mac, a Windows PC or Linux, and why your computer thinks it is an iPod.">
+<link rel="canonical" href="https://ryan-specter.github.io/y2linux-vpod/sync/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Iridium and vPod">
+<meta property="og:title" content="Put your music on it: Finder, iTunes, Apple Devices, Rhythmbox">
+<meta property="og:description" content="How to fill the player from a Mac, a Windows PC or Linux, and why your computer thinks it is an iPod.">
+<meta property="og:url" content="https://ryan-specter.github.io/y2linux-vpod/sync/">
+<meta property="og:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Put your music on it: Finder, iTunes, Apple Devices, Rhythmbox">
+<meta name="twitter:description" content="How to fill the player from a Mac, a Windows PC or Linux, and why your computer thinks it is an iPod.">
+<meta name="twitter:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
 <meta name="theme-color" content="#2cc3f2">
 <link rel="preload" href="../assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../shared/poster.css">
@@ -29,13 +40,9 @@
 <ol class="steps"><li>Plug in and open <strong>Rhythmbox</strong>. The iPod is in the list on the left.</li><li>Drag songs onto it.</li><li>Right-click it, choose Eject.</li></ol>
 <p>Rather not use a music program at all? Open the player like a memory stick and drop files into its <strong>Music</strong> folder. The next time the iPod starts, they’re in the library.</p>
 </article><section class="poster" data-poster="yellow"><div class="in"><h2 class="left">Two ways to pick up the&nbsp;phone.</h2><div class="right big"><p>When your computer calls, somebody on the player has to answer. Normally the iPod’s own software does, just like the real thing. That is called <strong>Default</strong>.</p><p>If your computer and the iPod can’t agree on something, switch to <strong>Alternative</strong> in the Quick Menu, under USB. Now the iPod takes a nap and Linux answers for it, in the same voice, with the same music.</p></div></div></section><article class="read">
-<h2>Mac card or Windows card?</h2>
-<p>A memory card is laid out for one or the other. You chose on the first evening.</p>
-<div class="scroll"><table><thead><tr><th></th><th>Windows or Linux card</th><th>Mac card</th></tr></thead><tbody>
-<tr><th>Works with</th><td>Everything, Macs too</td><td>Macs</td></tr>
-<tr><th>Rockbox</th><td>Yes</td><td>No</td></tr>
-<tr><th>Its other name</th><td>FAT32</td><td>HFS+</td></tr></tbody></table></div>
-<p>You can change your mind in Iridium’s settings under iPod Drive. It means erasing the iPod’s part of the card, so fill it again afterwards.</p>
+<h2>The card format</h2>
+<p>Card setup, resets and erases make a FAT32 (Windows format) card. It works with Windows, Linux and Macs, and it is the only kind Rockbox can read. HFS+ is an experimental option for developers only, under Iridium’s Settings, Developer.</p>
+<p>To change an old Mac card, open Iridium’s Settings, Reset, Set up again. It erases the iPod’s part of the card, so fill it again afterwards.</p>
 <h2>The one rule</h2>
 <p>Eject before you unplug. An iPod writes its list of songs last, and if you pull the cable a moment too soon, that list is the thing that’s missing. The songs are there. The iPod just doesn’t know it.</p>
 <p>Did it anyway? We all do. Plug it back in, choose <strong>Connect now</strong> in the Quick Menu, and eject properly this time.</p>
@@ -45,6 +52,7 @@
 </main>
 <!-- end --><footer class="end"><div>
 <ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../days/">A week with it</a></li><li><a href="../guide/">First evening</a></li><li><a href="../get/">How to get it</a></li><li><a href="../sync/">Your music</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../credits/">People</a></li><li><a href="../repriseos/">RepriseOS</a></li><li><a href="../repriseos/extensions/">All extensions</a></li><li><a href="../ipod-classic/">iPod classic</a></li><li><a href="../rockbox/">Rockbox</a></li><li><a href="../lxde/">The desktop</a></li><li><a href="../examples/">Everyday examples</a></li><li><a href="../get/">How to get it</a></li><li><a href="../progress/">What works tonight</a></li><li><a href="../developers/">For developers</a></li><li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul>
+<p class="small"><strong>vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2.</strong> Iridium is the Linux distribution, forked from <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a>, that runs it on the Innioasis Y2.</p>
 <p class="small">Iridium and vPod are made by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. Every screen on this site is a real picture taken from the running software.</p>
 </div></footer><!-- /end -->
 </body>

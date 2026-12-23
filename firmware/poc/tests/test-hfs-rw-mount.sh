@@ -3,10 +3,11 @@
 #
 # What it proves, as root on a kernel with hfsplus, loop and the player tools:
 # a journaled HFS+ volume refuses a write while mounted read-only; iridium-vpod
-# turns the journal off, mounts rw, takes a mkdir and a file copy, unmounts
-# through iridium-vpod (not a manual umount), and fsck.hfsplus -f -n reports
-# the volume OK; the same sequence still works after the journal bits are set
-# again, as a Mac does; FAT32 takes the same mkdir and copy.
+# and podium-drive turn the journal off, mount rw, take a mkdir and a file
+# copy, unmount, and fsck.hfsplus -f -n reports the volume OK; the same
+# sequence still works after the journal bits are set again, as a Mac does;
+# a missing iridium-1 driver makes podium-drive rw fail instead of mounting
+# read-only; FAT32 takes the same mkdir and copy.
 #
 # The unmount step is the 32-bit check: mkfs.hfsplus stamps the root atime as
 # 2040-02-06, mountpoint(1) then fails with EOVERFLOW, and an unmount that
@@ -43,7 +44,7 @@ modprobe vfat 2>/dev/null || :
 
 tmp=$(mktemp -d)
 cleanup() {
-    for d in "$tmp/mnt" "$tmp/fmnt" "$tmp/ro"; do
+    for d in "$tmp/mnt" "$tmp/fmnt" "$tmp/ro" "$tmp/dmnt" "$tmp/dfmnt"; do
         if awk -v d="$d" '$2 == d { found = 1 } END { exit !found }' /proc/mounts; then
             umount "$d" 2>/dev/null || umount -l "$d" 2>/dev/null || :
         fi
@@ -55,7 +56,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$tmp/mnt" "$tmp/fmnt" "$tmp/ro" /run/iridium /data/podium/logs
+mkdir -p "$tmp/mnt" "$tmp/fmnt" "$tmp/ro" "$tmp/dmnt" "$tmp/dfmnt" /run/iridium /data/podium/logs
 echo iridium-1 > "$tmp/hfs-driver"
 echo hello > "$tmp/src.txt"
 
@@ -136,6 +137,54 @@ grep -q "appears to be OK" "$tmp/fsck2" || { cat "$tmp/fsck2"; fail "fsck after 
 echo "ok: journal re-enable is turned off again, fsck OK"
 losetup -d "$LOOP"
 
+# --- podium-drive HFS+ ---
+# podium-drive path accepts a bare HFS+ volume only as a block device.
+truncate -s 96M "$tmp/drive.img"
+LOOP=$(losetup -f --show "$tmp/drive.img")
+mkfs.hfsplus -J -v IPOD "$LOOP" >/dev/null || fail "mkfs.hfsplus -J for podium-drive failed"
+echo "$LOOP" > "$tmp/drive-scratch"
+export PODIUM_DRIVE_SCRATCH="$tmp/drive-scratch" IRIDIUM_HFS_DRIVER="$tmp/hfs-driver"
+
+echo stock > "$tmp/stock-driver"
+if IRIDIUM_HFS_DRIVER="$tmp/stock-driver" sh "$poc/podium-drive" mount "$tmp/dmnt" rw; then
+    fail "podium-drive mounted HFS+ rw without the iridium-1 driver"
+fi
+mounted "$tmp/dmnt" && fail "podium-drive left HFS+ mounted after a refused rw"
+echo "ok: podium-drive rw refuses HFS+ without the write-safe driver"
+
+sh "$poc/podium-drive" mount "$tmp/dmnt" rw || fail "podium-drive did not mount HFS+ rw"
+mounted "$tmp/dmnt" || fail "podium-drive HFS+ rw mount is not in /proc/mounts"
+awk -v d="$tmp/dmnt" '$2 == d { o = "," $4 "," } END { exit o !~ /,rw,/ }' /proc/mounts ||
+    fail "podium-drive mounted HFS+ read-only"
+mkdir "$tmp/dmnt/DriveWrite" || fail "mkdir on podium-drive HFS+ rw failed"
+cp "$tmp/src.txt" "$tmp/dmnt/DriveWrite/copied.txt" || fail "copy onto podium-drive HFS+ failed"
+cmp -s "$tmp/src.txt" "$tmp/dmnt/DriveWrite/copied.txt" || fail "podium-drive HFS+ copy differs"
+sh "$poc/podium-drive" umount "$tmp/dmnt" || fail "podium-drive umount failed"
+mounted "$tmp/dmnt" && fail "podium-drive umount left HFS+ mounted"
+sync
+losetup "$LOOP" >/dev/null 2>&1 || LOOP=$(losetup -f --show "$tmp/drive.img")
+journal_off "$tmp/drive.img" || fail "journal still on after the podium-drive write"
+fsck.hfsplus -f -n "$LOOP" > "$tmp/fsckd1" 2>&1 || { cat "$tmp/fsckd1"; fail "fsck after podium-drive HFS+ write"; }
+grep -q "appears to be OK" "$tmp/fsckd1" || { cat "$tmp/fsckd1"; fail "fsck after podium-drive HFS+ write"; }
+echo "ok: podium-drive HFS+ journal off, rw write, unmount, fsck"
+
+losetup -d "$LOOP" 2>/dev/null || :
+journal_on "$tmp/drive.img" || fail "could not set the podium-drive journal bits again"
+LOOP=$(losetup -f --show "$tmp/drive.img")
+echo "$LOOP" > "$tmp/drive-scratch"
+sh "$poc/podium-drive" mount "$tmp/dmnt" rw || fail "podium-drive HFS+ rw mount failed after journal re-enable"
+mkdir "$tmp/dmnt/AfterHostJournal" || fail "mkdir after podium-drive journal re-enable failed"
+echo again > "$tmp/dmnt/AfterHostJournal/file.txt" || fail "write after podium-drive journal re-enable failed"
+sh "$poc/podium-drive" umount "$tmp/dmnt" || fail "podium-drive umount after journal re-enable failed"
+mounted "$tmp/dmnt" && fail "podium-drive umount left HFS+ mounted after journal re-enable"
+sync
+losetup "$LOOP" >/dev/null 2>&1 || LOOP=$(losetup -f --show "$tmp/drive.img")
+journal_off "$tmp/drive.img" || fail "journal stayed on after the second podium-drive mount"
+fsck.hfsplus -f -n "$LOOP" > "$tmp/fsckd2" 2>&1 || { cat "$tmp/fsckd2"; fail "fsck after podium-drive journal re-enable"; }
+grep -q "appears to be OK" "$tmp/fsckd2" || { cat "$tmp/fsckd2"; fail "fsck after podium-drive journal re-enable"; }
+echo "ok: podium-drive journal re-enable is turned off again, fsck OK"
+losetup -d "$LOOP" 2>/dev/null || :
+
 # --- FAT32 ---
 if command -v mkfs.vfat >/dev/null 2>&1; then
     truncate -s 96M "$tmp/fat.img"
@@ -152,6 +201,22 @@ if command -v mkfs.vfat >/dev/null 2>&1; then
     fi
     losetup -d "$FLOOP"
     echo "ok: FAT32 rw write still works"
+
+    truncate -s 96M "$tmp/dfat.img"
+    DFLOOP=$(losetup -f --show "$tmp/dfat.img")
+    mkfs.vfat -F 32 -n IPOD "$DFLOOP" >/dev/null || fail "mkfs.vfat for podium-drive failed"
+    echo "$DFLOOP" > "$tmp/drive-scratch"
+    sh "$poc/podium-drive" mount "$tmp/dfmnt" rw || fail "podium-drive FAT32 rw mount failed"
+    mkdir "$tmp/dfmnt/DriveWrite" || fail "mkdir on podium-drive FAT32 failed"
+    cp "$tmp/src.txt" "$tmp/dfmnt/DriveWrite/copied.txt" || fail "copy onto podium-drive FAT32 failed"
+    sh "$poc/podium-drive" umount "$tmp/dfmnt" || fail "podium-drive FAT32 umount failed"
+    mounted "$tmp/dfmnt" && fail "podium-drive FAT32 umount left the volume mounted"
+    losetup "$DFLOOP" >/dev/null 2>&1 || DFLOOP=$(losetup -f --show "$tmp/dfat.img")
+    if command -v fsck.vfat >/dev/null 2>&1; then
+        fsck.vfat -n "$DFLOOP" > "$tmp/fsckdfat" 2>&1 || { cat "$tmp/fsckdfat"; fail "fsck.vfat podium-drive"; }
+    fi
+    losetup -d "$DFLOOP" 2>/dev/null || :
+    echo "ok: podium-drive FAT32 rw write still works"
 else
     echo "SKIP: mkfs.vfat missing; FAT32 write not run"
 fi

@@ -87,7 +87,14 @@ repair_profiles() {
     return 0
 }
 ensure_drive_prefs() {
-    guest_mount rw || return 0
+    # A detached library scan can hold the drive for a moment at boot; retry
+    # so a fresh card always gets its valid Preferences before the guest runs.
+    edp_try=0
+    while ! guest_mount rw; do
+        edp_try=$((edp_try + 1))
+        [ "$edp_try" -lt 15 ] || return 0
+        sleep 0.2
+    done
     ensure_guest_prefs "$GDIR"
     if [ -z "$GUEST_DIR" ]; then sync; fi
     guest_umount
@@ -492,6 +499,10 @@ cmd_status() {
     fi
 }
 
+cmd_prefs() {
+    ensure_drive_prefs
+}
+
 cmd_present() {
     if [ -s "$SD_ROOT/.vpod/profile/id" ] || [ -s "$SD_ROOT/.vpod/keychain.enc" ]; then
         exit 0
@@ -514,6 +525,7 @@ restore)   cmd_restore ;;
 save)      cmd_save ;;
 save-host) cmd_save_host ;;
 forget-guest) cmd_forget_guest ;;
+prefs)     cmd_prefs ;;
 status)    cmd_status ;;
 present)   cmd_present ;;
 *)

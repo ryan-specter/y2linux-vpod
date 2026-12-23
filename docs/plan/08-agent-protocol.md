@@ -188,6 +188,17 @@ for. The per-area commands and the current gate list are in
 > frames with the vPod frames. If the Classic is not on USB debug, film both
 > together, record what it showed, and label that side `not tested on real
 > hardware`. A vPod-only check is not parity evidence.
+>
+> **Automate the owner's input, then look and listen.** On this Mac run
+> `tools/cam-shot` and a short microphone capture (`tools/capture-camera.sh`
+> or ffmpeg avfoundation). Drive keys the way an owner does: on the Y2,
+> `tools/e2e-guest.sh --host root@ADDR --no-restart` (or `tools/e2e-media` /
+> `tools/e2e-use`) after the lock rules; on Colima, boot the guest and write
+> Select (`\n`), wheel (`e`/`q`) and Menu (`M`) to the runner's stdin, then
+> read the frames. `tools/test-all` runs `test-owner-observe`, which fails
+> when the Mac camera or microphone does not capture. A log without that
+> input and those captures is not a GUI or audio result. If the Y2 is down,
+> finish the VM path and label the player `built, not verified`.
 
 ### Definition of done (device-facing)
 

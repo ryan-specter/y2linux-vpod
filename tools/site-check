@@ -2,11 +2,13 @@
 """Check the static Iridium and vPod website under www/.
 
 Verifies that local links and images exist, every image has alt text, width and
-height, the last block of every page links to all pages, no page contains an em
-dash, and neither the ignored test-network password nor a private address or home
-folder appears anywhere in the site.
+height, the last block of every page links to all pages, every page has its
+canonical and social metadata, JSON-LD parses, sitemap.xml and robots.txt are
+present, no page contains an em dash, and neither the ignored test-network
+password nor a private address or home folder appears anywhere in the site.
 """
 import html.parser
+import json
 import os
 import re
 import sys
@@ -14,6 +16,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WWW = os.path.join(ROOT, "www")
 IGNORED = os.path.join(ROOT, "test-network.credentials.md")
+SITE = "https://ryan-specter.github.io/y2linux-vpod/"
 # A player's or computer's own address, or a home folder: neither belongs on the site.
 PRIVATE = re.compile(r"\b(?:192\.168|10\.\d+|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+|/Users/\w")
 MENU = ["iridium", "vpod", "repriseos", "ipod-classic", "rockbox", "lxde",
@@ -30,6 +33,11 @@ class Check(html.parser.HTMLParser):
         self.in_nav = False
         self.images = []
         self.links = []
+        self.canonical = None
+        self.meta = {}
+        self.ld = []
+        self.in_ld = False
+        self.ld_text = ""
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
@@ -43,10 +51,26 @@ class Check(html.parser.HTMLParser):
             self.links.append(a["href"])
         if tag in ("script", "img") and "src" in a:
             self.links.append(a["src"])
+        if tag == "link" and a.get("rel") == "canonical":
+            self.canonical = a.get("href")
+        if tag == "meta":
+            key = a.get("name") or a.get("property")
+            if key:
+                self.meta[key] = a.get("content", "")
+        if tag == "script" and a.get("type") == "application/ld+json":
+            self.in_ld = True
+            self.ld_text = ""
+
+    def handle_data(self, data):
+        if self.in_ld:
+            self.ld_text += data
 
     def handle_endtag(self, tag):
         if tag == "footer":
             self.in_nav = False
+        if tag == "script" and self.in_ld:
+            self.ld.append(self.ld_text)
+            self.in_ld = False
 
     def _target(self, href):
         return os.path.normpath(os.path.join(os.path.dirname(self.path), href))
@@ -67,6 +91,23 @@ class Check(html.parser.HTMLParser):
         missing = {os.path.join(WWW, name) for name in MENU} - set(self.nav)
         if missing:
             self.errors.append("last block misses " + ", ".join(sorted(map(os.path.basename, missing))))
+        rel = os.path.relpath(os.path.dirname(self.path), WWW).replace(os.sep, "/")
+        expected = SITE if rel == "." else SITE + rel + "/"
+        if self.canonical != expected:
+            self.errors.append("canonical is %r, expected %s" % (self.canonical, expected))
+        if not self.meta.get("description"):
+            self.errors.append("meta description is missing")
+        for key in ("og:title", "og:description", "og:url", "og:image",
+                    "twitter:card", "twitter:title", "twitter:description", "twitter:image"):
+            if not self.meta.get(key):
+                self.errors.append("meta %s is missing" % key)
+        if self.meta.get("og:url") != expected:
+            self.errors.append("og:url is %r, expected %s" % (self.meta.get("og:url"), expected))
+        for block in self.ld:
+            try:
+                json.loads(block)
+            except ValueError as exc:
+                self.errors.append("invalid JSON-LD: %s" % exc)
         if "\u2014" in raw:
             self.errors.append("em dash found")
         if "\u2013" in raw:
@@ -115,6 +156,25 @@ def main():
                 errors.append(f"{os.path.relpath(path, ROOT)}: test-network password found")
             if PRIVATE.search(text):
                 errors.append(f"{os.path.relpath(path, ROOT)}: private address or path found")
+    sitemap = os.path.join(WWW, "sitemap.xml")
+    robots = os.path.join(WWW, "robots.txt")
+    if not os.path.isfile(sitemap):
+        errors.append("www/sitemap.xml is missing")
+    else:
+        text = open(sitemap, encoding="utf-8").read()
+        locs = set(re.findall(r"<loc>([^<]+)</loc>", text))
+        expected = set()
+        for path in pages:
+            rel = os.path.relpath(os.path.dirname(path), WWW).replace(os.sep, "/")
+            expected.add(SITE if rel == "." else SITE + rel + "/")
+        for url in sorted(expected - locs):
+            errors.append("sitemap.xml is missing " + url)
+        for url in sorted(locs - expected):
+            errors.append("sitemap.xml has unknown " + url)
+    if not os.path.isfile(robots):
+        errors.append("www/robots.txt is missing")
+    elif ("Sitemap: " + SITE + "sitemap.xml") not in open(robots, encoding="utf-8").read():
+        errors.append("robots.txt does not point at sitemap.xml")
     if errors:
         for err in errors:
             print(f"FAIL {err}")

@@ -200,8 +200,10 @@ le64_at() {
 }
 be16_at() { od -An -tu1 -j "$2" -N 2 "$1" 2>/dev/null | awk '{print $1 * 256 + $2}'; }
 be32_at() {
+    # %.0f: a 32-bit awk prints values above 2^31-1 in scientific notation,
+    # and the shell then cannot mask the HFS+ attribute word (0x80002100).
     od -An -tu1 -j "$2" -N 4 "$1" 2>/dev/null |
-        awk 'NF {print $1*16777216 + $2*65536 + $3*256 + $4}'
+        awk 'NF {printf "%.0f\n", $1*16777216 + $2*65536 + $3*256 + $4}'
 }
 
 # Bytes covered by the HFS+ volume whose primary header is at $2 + 1024.
@@ -489,6 +491,17 @@ be32_put() {
     printf "\\$(printf '%03o' $(( (_bp_v >> 24) & 255 )))\\$(printf '%03o' $(( (_bp_v >> 16) & 255 )))\\$(printf '%03o' $(( (_bp_v >> 8) & 255 )))\\$(printf '%03o' $(( _bp_v & 255 )))" |
         dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
 }
+
+# Whether DIR is a mount point. /proc/mounts does not stat the inode.
+# mkfs.hfsplus stamps the volume root atime as 2040-02-06, which overflows
+# 32-bit time_t, so mountpoint(1) fails with EOVERFLOW (2026-12-23).
+is_mounted() {
+    awk -v d="$1" '$2 == d { found = 1 } END { exit !found }' /proc/mounts
+}
+
+# The patched HFS+ module writes a catalog this 32-bit kernel can keep intact.
+# Stock drivers report no iridium-1 version, the same gate as iridium-vpod.
+HFS_DRIVER=${IRIDIUM_HFS_DRIVER:-/sys/module/hfsplus/version}
 
 # Linux writes HFS+ only when the journal is off. A clean journaled volume
 # has bit 13 cleared and the journal info block zeroed in both headers, the
@@ -1056,7 +1069,7 @@ rockbox_view() {
 case "${1:-}" in
 create)
     "$0" path > /dev/null && die "the vPod has a drive already: $("$0" path)"
-    mountpoint -q "$CARD" || die "no microSD card at $CARD"
+    is_mounted "$CARD" || die "no microSD card at $CARD"
     # A card laid out by make-vpod-drive.py already has the drive's place: its
     # second partition. Formatting that in place is what makes the card's
     # layout real, and it costs nothing from the card's free space, unlike a
@@ -1218,13 +1231,13 @@ mount)
     _m_base=$(volume_base "$_m_drive") || die "no volume in $_m_drive"
     _m_fs=$(volume_type "$_m_drive" "$_m_base") || die "unknown file system in $_m_drive"
     _m_mode=${3:-rw}
-    # Journaled HFS+ mounts read-only. Turn the journal off on a clean volume
-    # so a Linux rw request can write; otherwise keep the volume read-only.
+    # Journaled HFS+ mounts read-only. A Linux rw request turns a clean
+    # journal off and needs the write-safe driver; if that cannot be done,
+    # fail rather than mount read-only and look like a write.
     if [ "$_m_fs" = hfsplus ] && [ "$_m_mode" = rw ]; then
-        if ! hfs_journal_off "$_m_drive" "$_m_base"; then
-            echo "podium-drive: HFS+ is mounted read-only from Linux" >&2
-            _m_mode=ro
-        fi
+        _m_drv=$(cat "$HFS_DRIVER" 2>/dev/null || :)
+        [ "$_m_drv" = iridium-1 ] || die "this build of Iridium can only read Mac-format drives"
+        hfs_journal_off "$_m_drive" "$_m_base" || die "HFS+ cannot be written from Linux"
     fi
     _m_opts="$_m_mode,noatime"
     # vfat maps every file to one owner; hfsplus keeps the Mac's ownership
@@ -1233,6 +1246,14 @@ mount)
     if [ "$_m_fs" = hfsplus ]; then
         _m_size=$(hfs_volume_bytes "$_m_drive" "$_m_base") || die "could not read the HFS+ volume size"
         mount -t hfsplus -o "$_m_opts,loop,offset=$_m_base,sizelimit=$_m_size" "$_m_drive" "$2" || die "mount failed"
+        if [ "$_m_mode" = rw ]; then
+            awk -v d="$2" '$2 == d { o = "," $4 "," } END { exit o !~ /,rw,/ }' /proc/mounts || {
+                umount "$2" 2>/dev/null || :
+                die "HFS+ is mounted read-only from Linux"
+            }
+            # Refresh the root stamp so 32-bit stat, ls and [ -w ] work.
+            touch "$2" 2>/dev/null || :
+        fi
         exit 0
     fi
     if [ "$_m_base" = 0 ] && [ -b "$_m_drive" ]; then
@@ -1253,7 +1274,11 @@ fs)
 umount)
     [ -n "${2:-}" ] || die "usage: podium-drive umount DIR"
     loop=$(awk -v d="$2" '$2 == d {print $1}' /proc/mounts)
-    umount "$2" && [ -n "$loop" ] && losetup -d "$loop"
+    if is_mounted "$2"; then
+        umount "$2" || umount -l "$2" || die "umount failed"
+    fi
+    # mount -o loop already releases the nested device on umount.
+    [ -n "$loop" ] && losetup -d "$loop" 2>/dev/null || :
     ;;
 path)
     drive_path || die "no drive"
