@@ -18,6 +18,8 @@
 #                            KIND: audio when it plays music, other otherwise
 #   bt-connect ADDR          pair if needed, trust, connect, route audio to it
 #   bt-disconnect ADDR       disconnect; audio goes back to the Y2
+#   bt-route-sync            one pass: route to a newly connected audio sink,
+#   bt-route-watch           keep following BlueZ and switch audio back on disconnect
 #   bt-forget ADDR           remove the pairing
 #   route [PCM]              print or set the ALSA PCM the vPod plays to
 #   wifi-state               state<TAB>ssid<TAB>ip
@@ -70,11 +72,12 @@
 set -u
 
 export LC_ALL=C
-if [ -z "${PODIUM_CONFIG_DIR:-}" ]; then
+CONFIG_ROOT=${PODIUM_CONFIG_ROOT:-/data/podium/config}
+config_resolve() {
     mode=${PODIUM_MODE:-$(cat /data/podium/mode 2>/dev/null | tr -d '\r\n')}
     case "$mode" in
     linux|reborn|'') name=reborn;;
-    ipod) name=ipod;;
+    ipod|reprise|classic) name=ipod;;
     rockbox) name=rockbox;;
     rockbox:*)
         suffix=${mode#rockbox:}
@@ -82,21 +85,29 @@ if [ -z "${PODIUM_CONFIG_DIR:-}" ]; then
         ''|*[!abcdefghijklmnopqrstuvwxyz0123456789-]*) name=rockbox;;
         *) name="rockbox-$suffix";;
         esac;;
-    *) name=$(printf '%s' "$mode" | tr -c 'abcdefghijklmnopqrstuvwxyz0123456789-' '-');;
+    *) name=default;;
     esac
-    [ -n "$name" ] || name=default
-    PODIUM_CONFIG_DIR="/data/podium/config/$name"
-fi
-case "$PODIUM_CONFIG_DIR" in
-/*) ;;
-*) PODIUM_CONFIG_DIR="/data/podium/config/$PODIUM_CONFIG_DIR";;
-esac
-mkdir -p "$PODIUM_CONFIG_DIR"
-PODIUM_WIRELESS_DIR=${PODIUM_WIRELESS_DIR:-"$PODIUM_CONFIG_DIR/wireless"}
-export PODIUM_CONFIG_DIR PODIUM_WIRELESS_DIR
-ROUTE="$PODIUM_CONFIG_DIR/audio-route"
+    PODIUM_CONFIG_DIR="$CONFIG_ROOT/$name"
+    case "$PODIUM_CONFIG_DIR" in
+    /*) ;;
+    *) PODIUM_CONFIG_DIR="$CONFIG_ROOT/$PODIUM_CONFIG_DIR";;
+    esac
+    mkdir -p "$PODIUM_CONFIG_DIR"
+    PODIUM_WIRELESS_DIR=${PODIUM_WIRELESS_DIR:-"$PODIUM_CONFIG_DIR/wireless"}
+    export PODIUM_CONFIG_DIR PODIUM_WIRELESS_DIR
+    ROUTE="$PODIUM_CONFIG_DIR/audio-route"
+}
 BT_PREF=${PODIUM_BT_PREF:-/data/bluetooth/preferred-audio}
+BT_ROUTE_STATE=${PODIUM_BT_ROUTE_STATE:-/run/podium/bt-route-state}
+BT_ENABLED_FILE=${PODIUM_BT_ENABLED_FILE:-/data/bluetooth/enabled}
 WPA="wpa_cli -i wlan0"
+# bt-route-watch follows the active guest's mode every pass; every other
+# command resolves its fork once here.
+if [ "${1:-}" = bt-route-watch ] && [ -z "${PODIUM_CONFIG_DIR:-}" ]; then
+    ROUTE=
+else
+    config_resolve
+fi
 
 ok() { echo ok; exit 0; }
 fail() { printf 'error\t%s\n' "$*"; exit 1; }
@@ -200,10 +211,106 @@ info_field() { printf '%s\n' "$1" | sed -n "s/^[[:space:]]*$2: //p" | head -n1; 
 
 # Set the vPod's audio output and tell the running front end (it watches the
 # file). An empty PCM means the Y2's own output.
+route_set_at() {
+    file=$1
+    mkdir -p "${file%/*}" 2>/dev/null || :
+    if [ -n "$2" ]; then
+        printf '%s\n' "$2" > "$file.new.$$" 2>/dev/null &&
+            mv -f "$file.new.$$" "$file" 2>/dev/null || rm -f "$file.new.$$" 2>/dev/null || :
+    else
+        rm -f "$file" 2>/dev/null || :
+    fi
+}
 route_set() {
-    mkdir -p "${ROUTE%/*}"
-    if [ -n "$1" ]; then printf '%s\n' "$1" > "$ROUTE.new" && mv -f "$ROUTE.new" "$ROUTE"
-    else rm -f "$ROUTE"; fi
+    route_set_at "$ROUTE" "$1"
+}
+
+# Whether ADDR is a connected audio sink in BlueZ's eyes.
+bt_audio_addr() {
+    info=$(timeout 5 bluetoothctl info "$1" 2>/dev/null) || return 1
+    case "$info" in
+    *"Audio Sink"*|*0000110b-0000-1000-8000-00805f9b34fb*|*"Icon: audio-"*) return 0;;
+    esac
+    return 1
+}
+
+# One pass of Bluetooth audio switching: a device that connects becomes the
+# output, and the output goes back to the Y2 when it disconnects. Only a
+# change of connected device or fork is acted on, so a manual Speaker or
+# Headphones choice is left alone while the same device stays connected.
+bt_route_sync() {
+    if [ "${PODIUM_CONFIG_DYNAMIC:-0}" = 1 ] || [ -z "${ROUTE:-}" ]; then
+        PODIUM_CONFIG_DIR=
+        PODIUM_WIRELESS_DIR=
+        ROUTE=
+        config_resolve
+    fi
+    last_addr=
+    last_dir=
+    if [ -r "$BT_ROUTE_STATE" ]; then
+        while IFS='	' read -r la ld; do
+            last_addr=$la
+            last_dir=$ld
+            break
+        done < "$BT_ROUTE_STATE"
+    fi
+    conn=
+    # The radio daemon writes 1 here while Bluetooth is on. Skip BlueZ when
+    # it is off so the watcher does not wake the controller every few seconds.
+    if [ ! -r "$BT_ENABLED_FILE" ] ||
+       [ "$(tr -d ' \r\n' < "$BT_ENABLED_FILE" 2>/dev/null || :)" = 1 ]; then
+        conn=$(timeout 3 bluetoothctl devices Connected 2>/dev/null |
+               awk '$1 == "Device" && $2 ~ /^..:..:..:..:..:..$/ { print $2 }') || conn=
+    fi
+    pref=$(cat "$BT_PREF" 2>/dev/null | tr -d '\r\n' || :)
+    chosen=
+    if [ -n "$conn" ]; then
+        for addr in $conn; do
+            if [ -n "$pref" ] && [ "$addr" = "$pref" ] && bt_audio_addr "$addr"; then
+                chosen=$addr
+                break
+            fi
+        done
+        if [ -z "$chosen" ]; then
+            for addr in $conn; do
+                if bt_audio_addr "$addr"; then
+                    chosen=$addr
+                    break
+                fi
+            done
+        fi
+    fi
+    dir=$PODIUM_CONFIG_DIR
+    if [ -n "$chosen" ]; then
+        if [ "$chosen" != "$last_addr" ] || [ "$dir" != "$last_dir" ]; then
+            route="bluealsa:DEV=$chosen,PROFILE=a2dp"
+            cur=$(cat "$ROUTE" 2>/dev/null | tr -d '\r\n' || :)
+            if [ "$chosen" = "$last_addr" ] && [ -n "$last_dir" ] &&
+               [ "$cur" != "" ] && [ "$cur" != "default" ]; then
+                :   # the new fork already has a manual output choice
+            else
+                route_set "$route"
+            fi
+            state_write "$BT_ROUTE_STATE" "$chosen	$dir"
+            mic_refresh_if_on
+        fi
+    elif [ -n "$last_addr" ]; then
+        # All audio devices are gone: drop every Bluetooth route so each fork
+        # returns to the Y2's own output. A manual Speaker/Headphones file is
+        # not a bluealsa route and stays.
+        for d in "$CONFIG_ROOT"/*; do
+            [ -d "$d" ] || continue
+            file="$d/audio-route"
+            cur=$(cat "$file" 2>/dev/null | tr -d '\r\n' || :)
+            case "$cur" in bluealsa:*) rm -f "$file" 2>/dev/null || :;; esac
+        done
+        if [ -n "${ROUTE:-}" ]; then
+            cur=$(cat "$ROUTE" 2>/dev/null | tr -d '\r\n' || :)
+            case "$cur" in bluealsa:*) rm -f "$ROUTE" 2>/dev/null || :;; esac
+        fi
+        state_write "$BT_ROUTE_STATE" ""
+        mic_refresh_if_on
+    fi
 }
 
 # The capture devices this board has: card 0 exposes the MT6627 tuner as
@@ -352,6 +459,7 @@ bt-connect)
     if [ "$(info_field "$info" Connected)" = yes ]; then
         mkdir -p "${BT_PREF%/*}" && printf '%s\n' "$addr" > "$BT_PREF"
         route_set "bluealsa:DEV=$addr,PROFILE=a2dp"
+        state_write "$BT_ROUTE_STATE" "$addr	$PODIUM_CONFIG_DIR" 2>/dev/null || :
         mic_refresh_if_on
         ok
     fi
@@ -388,6 +496,7 @@ bt-connect)
     # Y2Linux's radio daemon reconnects the preferred audio device at power-on.
     mkdir -p "${BT_PREF%/*}" && printf '%s\n' "$addr" > "$BT_PREF"
     route_set "bluealsa:DEV=$addr,PROFILE=a2dp"
+    state_write "$BT_ROUTE_STATE" "$addr	$PODIUM_CONFIG_DIR" 2>/dev/null || :
     /usr/bin/iridium-keychain save >/dev/null 2>&1 || :
     mic_refresh_if_on
     ok;;
@@ -395,16 +504,37 @@ bt-disconnect)
     addr=${2:-}; [ -n "$addr" ] || fail usage
     btctl disconnect "$addr" >/dev/null
     case "$(cat "$ROUTE" 2>/dev/null)" in *"$addr"*) route_set "";; esac
+    state_write "$BT_ROUTE_STATE" "" 2>/dev/null || :
     mic_refresh_if_on
     ok;;
 bt-forget)
     addr=${2:-}; [ -n "$addr" ] || fail usage
     btctl remove "$addr" >/dev/null
     case "$(cat "$ROUTE" 2>/dev/null)" in *"$addr"*) route_set "";; esac
+    state_write "$BT_ROUTE_STATE" "" 2>/dev/null || :
     [ "$(cat "$BT_PREF" 2>/dev/null)" = "$addr" ] && rm -f "$BT_PREF"
     /usr/bin/iridium-keychain save >/dev/null 2>&1 || :
     mic_refresh_if_on
     ok;;
+bt-route-sync)
+    bt_route_sync
+    ok;;
+bt-route-watch)
+    pidfile=${PODIUM_BT_ROUTE_PID:-/run/podium/bt-route-watch.pid}
+    if [ -f "$pidfile" ]; then
+        old=$(cat "$pidfile" 2>/dev/null || :)
+        case $old in ''|*[!0-9]*) :;; *)
+            kill -0 "$old" 2>/dev/null && exit 0 ;;
+        esac
+    fi
+    mkdir -p "${pidfile%/*}" 2>/dev/null || :
+    echo $$ > "$pidfile" 2>/dev/null || :
+    trap 'rm -f "$pidfile" 2>/dev/null || :' EXIT
+    [ "${PODIUM_CONFIG_DIR:-}" = "" ] && PODIUM_CONFIG_DYNAMIC=1
+    while :; do
+        bt_route_sync
+        sleep "${PODIUM_BT_ROUTE_INTERVAL:-5}"
+    done;;
 route)
     if [ $# -ge 2 ]; then route_set "$2"; ok; fi
     cat "$ROUTE" 2>/dev/null || echo default;;
