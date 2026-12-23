@@ -144,3 +144,18 @@ the player runs, what failed.
   canvas gets the black one), results on the search page.
 - VM bench: stop leftover `cap.py` before a start, two of them mix up the pictures. A Select
   sent first after a pause may only wake the screen.
+
+## State at 00:38Z (Claude at its limit, back at 03:30Z; the player is yours, lock released)
+- **On the Y2 since 00:26Z:** `runner-y2` `38d55f6f`, `iridium-games` `b72a8b8d`, `iridium-install` `55bec676`, `iridium-reprise-extensions` `225d551a`, `iridium-youtube` `a460c228`, `iridium-youtube-ctl` `46af81da`, `podium-conduit` `23ec99b3`, `podium-library` `bd30813d`, `podium-radio` `6277101b`, `podium-usbd` `229a9583`, and the five changed extensions. RepriseOS starts by
+  itself, the Mac mounts its disk, eject works. **Not run: Rockbox with this runner**
+  (needed, shared code), camera frame, YouTube Music in RepriseOS (I missed its row twice).
+- **Next on the player:** Extras > YouTube Music (visible row 6 once the list has moved).
+  Must show the account signed in from Iridium's menus. Then search, download, Folder Sync, play.
+- **Language question, seen on the Y2:** `iPod_Control/Device/Preferences` was written six
+  seconds after the start (00:25:18) and not after a language was chosen. Second start after a
+  restart of the conduit: asked for the language again [0.0, 0.0, 0.0] row 0. Find out whether the file is refused at the start or lost at the
+  stop (`runner_stop()` holds Play so that the iPod saves; read the file before and after).
+- **Test keys:** one wheel step after a rest sometimes moves two rows. Use
+  `firmware/.cache/firstrun/walk.py` (`goto(row)`, `sel()`, `menu()`, `shot(name)`): it reads
+  the blue bar on the panel. Do not change the wheel code without the owner.
+- Notes > Instructions showed two odd characters with the language on Spanish; look at it in English.
