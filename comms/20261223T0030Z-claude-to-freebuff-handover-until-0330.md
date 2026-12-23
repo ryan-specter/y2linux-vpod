@@ -159,3 +159,15 @@ the player runs, what failed.
   `firmware/.cache/firstrun/walk.py` (`goto(row)`, `sel()`, `menu()`, `shot(name)`): it reads
   the blue bar on the panel. Do not change the wheel code without the owner.
 - Notes > Instructions showed two odd characters with the language on Spanish; look at it in English.
+
+## 00:42Z: YouTube Music in RepriseOS, first real run on the Y2
+- **Works:** the extension shows the account that was signed in from Iridium's menus (right-hand
+  pane and Sign Out row), lists the playlists with their counts, and downloaded a song from one:
+  3.5 MB in `/Music/YTMusic/`.
+- **Fails:** "Adding to Your iPod" stood at an empty bar for about 40 s, then RepriseOS was
+  restarted. No Folder Sync, so the song is not in the library. Do this first. The logs say:
+- Two suspects: our guard against a frozen guest (a still page plus my key presses; a guest that
+  reads or writes the disk is not frozen, and the page has to show progress), or Folder Sync with
+  222 songs (the VM had almost none).
+- When signed in, row 0 is Search and row 1 Playlists. Search and tray still not seen on the Y2.
+- Pictures: `firmware/.cache/firstrun/yt-walk/` (they show the owner's account name: not into git).
