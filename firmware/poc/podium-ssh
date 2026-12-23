@@ -69,7 +69,8 @@ stored_hash() { sed -n 's/^hash=//p' "$CRED" 2>/dev/null | head -n1; }
 # local network: 12 upper-case letters/digits, without I, O, 0 or 1.
 random_password()
 {
-    pw=$(tr -dc 'A-HJ-NP-Z2-9' < /dev/urandom 2>/dev/null | head -c 12)
+    # macOS tr stops on a high urandom byte unless the locale is C; BusyBox is C.
+    pw=$(LC_ALL=C tr -dc 'A-HJ-NP-Z2-9' < /dev/urandom 2>/dev/null | head -c 12)
     [ "${#pw}" -eq 12 ] || return 1
     printf '%s' "$pw"
 }
