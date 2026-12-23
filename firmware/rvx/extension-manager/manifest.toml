@@ -1,7 +1,7 @@
 id = "extension-manager"
-name = "Extensions"
-description = "Lists installed extensions and games, and asks Iridium to add or remove them."
-version = "0.3.0"
+name = "Extras"
+description = "Games, apps and extensions in one place: information, install, update and remove."
+version = "0.4.0"
 author = "Iridium"
 license = "GPL-3.0-only"
 repository = "https://github.com/ryan-specter/y2linux-vpod"
@@ -11,3 +11,8 @@ category = "system"
 [[module]]
 name = "main"
 trigger = "always"
+
+[[asset]]
+name = "extras"
+file = "assets/extras.png"
+kind = "icon"

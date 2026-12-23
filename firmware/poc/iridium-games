@@ -143,6 +143,7 @@ install_one() {
     IFS=$oldifs
     # fields: kind id name version file sha256 size
     rkind=$1; rid=$2; rname=$3; rver=$4; rfile=$5; rsha=$6; rsize=$7
+    progress 0 "Preparing $rname"
     case "$rkind" in
         clickwheel) dir=clickwheel-games ;;
         reprise)    dir=reprise ;;
@@ -298,6 +299,19 @@ update_catalog() {
     done
 }
 
+# New Extras stages downloads under /data/iridium/staged and asks the host to
+# restart. The emulator still runs this script for that request, so hand any
+# new staged work to iridium-install, the one backend both menus use.
+new_staged() {
+    staged=${IRIDIUM_STAGED:-/data/iridium/staged}
+    for d in extension clickwheel game app remove; do
+        for f in "$staged/$d"/*; do
+            [ -f "$f" ] && return 0
+        done
+    done
+    return 1
+}
+
 case "${1:---status}" in
     --list)
         catalog_rows "${2:-}"
@@ -311,6 +325,14 @@ case "${1:---status}" in
         sync_catalog
         ;;
     --process)
+        if new_staged; then
+            INSTALL=${IRIDIUM_INSTALL:-/usr/bin/iridium-install}
+            [ -x "$INSTALL" ] || fail "iridium-install is missing"
+            out=$(IRIDIUM_GAMES_GUEST_STOPPED=${IRIDIUM_GAMES_GUEST_STOPPED:-1} "$INSTALL" --apply 2>&1)
+            rc=$?
+            printf '%s\n' "$out" | sed 's/^error	/error: /'
+            exit "$rc"
+        fi
         need_volume
         process_request
         ;;

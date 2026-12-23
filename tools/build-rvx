@@ -59,13 +59,18 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 ln -s "$sdk" "$tmp/sdk"
 ln -s "$crossdir" "$tmp/tc"
 mkdir "$tmp/$id"
+# Extensions beside RepriseOS's shared helpers (job, working, radio) include
+# them as ../shared; put the same tree beside the copied extension.
+if [ -d "$root/repriseOS-extensions/extensions/shared" ]; then
+    cp -R "$root/repriseOS-extensions/extensions/shared" "$tmp/shared"
+fi
 cp -R "$src/." "$tmp/$id/"
 rm -rf "$tmp/$id/build" "$tmp/$id/$id.rvx"
 
 # -mfloat-abi=soft: the ARM926EJ-S has no VFP, and a hard-float default makes
 # Thumb-1 code uncompilable. A soft-float toolchain ignores the flag.
 make -C "$tmp/$id" all SDK="$tmp/sdk" CROSS_COMPILE="$tmp/tc/$crossname" PYTHON=python3 \
-    EXTRA_CFLAGS="-mfloat-abi=soft"
+    EXTRA_CFLAGS="-mfloat-abi=soft -I$tmp/shared"
 
 mkdir -p "$src/build"
 cp "$tmp/$id/build/$id.rvx" "$src/build/$id.rvx"
