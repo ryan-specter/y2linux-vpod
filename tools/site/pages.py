@@ -19,7 +19,7 @@ def updater_lander(firmware, colour, repo):
     """The clear Updater path shown on every iPod classic firmware lander."""
     return scene(colour, '<h2 class="left" id="get-it">Get it in Innioasis&nbsp;Updater.</h2><div class="right big">'
         '<p><strong>This is iPod classic firmware.</strong> %s is made for iPod classic hardware. vPod lets that same firmware run on your Innioasis Y2, and Innioasis Updater installs it for you.</p>'
-        '<ol class="steps"><li>Connect your Y2 to your computer and open <strong>Innioasis Updater</strong>.</li>'
+        '<p class="small">When the Updater entry opens:</p><ol class="steps"><li>Connect your Y2 to your computer and open <strong>Innioasis Updater</strong>.</li>'
         '<li>Choose <strong>%s</strong> in the firmware list for Y2.</li>'
         '<li>Click <strong>Install</strong> and leave the cable alone until the player finishes.</li></ol>'
         '<p class="updater-actions"><span class="go soon">Coming Soon in Innioasis Updater</span> <a class="go" href="../get/#updater">Install steps</a></p>'
@@ -165,7 +165,7 @@ day('computer', 'lime', 'The album you ripped at the&nbsp;weekend.', 'Plug in th
 <h2 id="offline">What works without Wi-Fi</h2>
 <p>Almost everything that makes it a music player. Songs, playlists, Cover Flow, Shuffle Songs, Bluetooth and Rockbox all come from the card in your hand. Wi-Fi is only for the extra shelves and for fetching new music: additions from Extras, a song from YouTube Music. On a long ride through no bars, the player does not even ask.</p>
 <h2 id="find">A song you only heard&nbsp;once</h2>
-<p>Open Extras, then YouTube Music. The first time, it gives you a short code to type into the page it names on your phone or computer. Then search for what you remember, choose the one with the right cover, and watch the download bar. It joins the rest of your library, so Shuffle Songs finds it later.</p>
+<p>Open Extras, then YouTube Music. The first time, it gives you a short code to type into the page it names on your phone or computer. Then search for what you remember, choose the one with the right cover, and watch the download bar. On the test bench it joins the rest of your library, so Shuffle Songs finds it later. That last step is still being finished on the player.</p>
 <p>The last step has been checked furthest on our test bench. <a href="../progress/">What works tonight</a> says where it has reached on the player.</p>
 <h2 id="card">The card that came out of a&nbsp;Mac</h2>
 <p>A memory card is laid out one of two ways. A Mac card (HFS+) is at home in a Mac. A Windows or Linux card (FAT32) is at home almost everywhere, and it is the only kind Rockbox can read. If you might ever want Rockbox, choose Windows or Linux when you set the card up.</p>
@@ -308,17 +308,17 @@ page('progress/', 'What works tonight', 'An honest list: what has worked on the 
 lead('What works tonight.', 'Three kinds of true. It worked on the player in our hands. It works on the test bench. Or not yet.', img('wheel/main-6.png', 320, 240, 'The iPod’s Settings row with its free space', lazy=False)) +
 '''<article class="read">
 <p>The bench is a computer that behaves like the Y2 and runs the very same software, so we can crash it as often as we like. It’s good at finding mistakes and bad at proving there are none. Only the player can do that, which is why the first column is the one that counts.</p>
-<p>Last written on 23 December 2026. The player has been out of reach since that morning, so anything newer than breakfast sits in the second column.</p>
+<p>Last written on 23 December 2026. Where a check happened on the player later that day, the table says so.</p>
 <div class="scroll wide"><table><thead><tr><th>What</th><th>On the player</th><th>On the bench</th><th>Still to come</th></tr></thead><tbody>
 <tr><th>RepriseOS starts, menus, wheel</th><td>Yes</td><td>Yes</td><td>Side by side with a real iPod classic</td></tr>
 <tr><th>Songs from Finder on a Mac</th><td>Yes, 22 December: synced, ejected, played</td><td>Yes</td><td>Windows, Linux, and a Mac card on the player</td></tr>
 <tr><th>Songs you hear</th><td>Played, but not yet recorded with a microphone</td><td>Yes. Mono songs crashed until 23 December, now they play</td><td>Speaker, headphones and Bluetooth, measured</td></tr>
 <tr><th>First set-up of an empty card</th><td>Once, Windows card</td><td>Both kinds of card</td><td>Again with the new package, start to finish</td></tr>
-<tr><th>Click wheel games</th><td>Installed. Starting them failed, and the fix isn’t on the player yet</td><td>Yes: Bejeweled, PAC-MAN, Tetris, Vortex and others start and play</td><td>The same on the player</td></tr>
-<tr><th>Get More</th><td>An older version</td><td>Installs games, apps and additions, also on a card with none</td><td>A download followed from start to song on the player</td></tr>
+<tr><th>Click wheel games</th><td>Yes, 23 December: Pirates of the Caribbean starts. The full set was not retested</td><td>Yes: Bejeweled, PAC-MAN, Tetris, Vortex and others start and play</td><td>A full play-through on the player</td></tr>
+<tr><th>Get More</th><td>Yes, 23 December: Get More works</td><td>Installs games, apps and additions, also on a card with none</td><td>A download followed from start to song on the player</td></tr>
 <tr><th>YouTube Music</th><td>Searches and downloads. The songs didn’t show up in the library</td><td>Yes, all the way to playing</td><td>The fix on the player</td></tr>
 <tr><th>Wi-Fi and Bluetooth menus</th><td>Yes</td><td>Yes</td><td>A headset for a whole day</td></tr>
-<tr><th>Your language stays chosen</th><td>No, it asks at every start</td><td>Yes</td><td>The fix on the player, and a gentler way to switch off</td></tr>
+<tr><th>Your language stays chosen</th><td>Yes, 23 December: no language question on two starts</td><td>Yes</td><td>A gentler way to switch off</td></tr>
 <tr><th>Combination lock in Iridium</th><td>Not yet</td><td>Yes</td><td>Setting it and opening it on the player</td></tr>
 <tr><th>Leaving the lock screen</th><td>Crashed RepriseOS on 23 December</td><td>Doesn’t happen</td><td>We think we know why. The fix is being written</td></tr>
 <tr><th>Rockbox</th><td>Not on this version</td><td>Yes, with sound</td><td>Its first evening on the player</td></tr>
@@ -424,7 +424,7 @@ scene('yellow', '<h2 class="off">That is the whole&nbsp;path.</h2><div class="of
 page('credits/', 'Nobody builds this alone: the people behind Iridium and vPod', 'Iridium and vPod are made with AI coding tools Claude, Antigravity, Freebuff and Grok Build. These are the people and projects whose work made that possible.', 'pink',
 '''<section class="poster lead"><div class="in"><h1>Nobody builds this&nbsp;alone.</h1><p class="big left">Iridium and vPod are designed and developed by <strong><a href="https://ko-fi.com/teamslide">Ryan Specter</a></strong> with AI coding tools (agentic development tools): <strong>Claude</strong>, <strong>Antigravity</strong>, <strong>Freebuff</strong> and <strong>Grok Build</strong>. Everything below was there first, and most of it was made at night, for nothing, by people who simply wanted their music player to live.</p></div></section>''' +
 scene('night', '<h2 class="left5">The ones who kept the iPod&nbsp;alive.</h2><ul class="names right7">'
- '<li><strong><a href="https://www.rockbox.org">Rockbox</a></strong>Since 2001, hundreds of contributors. It runs here as itself. Its sound filters, by Thom Johansen, Bertrik Sikken, Michael Sevakis, Jeffrey Goode and Chiwen Chang, also live on in the equalizer you find in RepriseOS. GPL.</li>'
+ '<li><strong><a href="https://www.rockbox.org">Rockbox</a></strong>Since 2001, hundreds of contributors. It runs here as itself. Its sound filters, by <a href="https://www.rockbox.org/">Thom Johansen</a>, <a href="https://www.rockbox.org/">Bertrik Sikken</a>, <a href="https://www.rockbox.org/">Michael Sevakis</a>, <a href="https://www.rockbox.org/">Jeffrey Goode</a> and <a href="https://www.rockbox.org/">Chiwen Chang</a>, also live on in the equalizer you find in RepriseOS. GPL.</li>'
  '<li><strong><a href="https://repriseos.com">RepriseOS</a></strong><a href="https://repriseos.com">lgreitis, Paul-Vincent Roll, Alex Ball</a> and their contributors. The iPod’s software with a future, the SDK our additions are written with, and Folder Sync. GPL-3.0.</li>'
  '<li><strong><a href="https://github.com/spirk0/retailos-y1">spirk0, retailos-y1</a></strong>Showed first that the iPod’s software can run natively on one of these little players. Parts of vPod’s runner grew out of it. GPL-2.0.</li></ul>') +
 scene('orange', '<ul class="names left">'

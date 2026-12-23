@@ -64,7 +64,7 @@ def _official_card(www, x):
             '<p class="extlinks"><a href="%s">Read it on repriseos.com</a> <span aria-hidden="true">/</span> <a href="%s">Source: %s</a></p>'
             '</article>'
             % (_e(x.get("slug", "")), _icon(www, x.get("icon", ""), "Icon for %s" % x.get("name", "")),
-               _e(x.get("name", "")), _badge(x.get("status")), _e(x.get("repriseos_url", "https://repriseos.com/extensions")), _e(meta), _e(x.get("description", "")),
+               _e(x.get("name", "")), _badge(x.get("status")), _e(x.get("source_url") if x.get("slug") in ("skip", "lock-screen") else x.get("repriseos_url", "https://repriseos.com/extensions")), _e(meta), _e(x.get("description", "")),
                '<p class="extdetail">%s</p>' % _e(x.get("detail", "")) if x.get("detail") else "",
                _shots(www, x.get("screenshots", []), x.get("name", "")),
                _e(x.get("repriseos_url", "https://repriseos.com/extensions")),
@@ -121,7 +121,7 @@ def build_body(www):
 <div class="extgrid featuregrid">%s</div></div>''' % "".join(_feature_card(www, f) for f in features))
 
     out.append('''<div class="wide"><h2 id="official">The official RepriseOS extension catalog</h2>
-<p>%d extensions are listed in the official catalog on 23 December 2026, including the community entries that repriseos.com also lists (Skip by Matteo Sandrin and Lock Screen by Dr.RetroMod). The wording comes from each catalog card and extension page; the pictures come from repriseos.com and the extension repositories. <a href="https://repriseos.com/extensions">Browse the live catalog on repriseos.com</a>.</p></div>''' % len(official))
+<p>%d extensions are listed in the official catalog on 23 December 2026, including the community entries that repriseos.com also lists (Skip by <a href="https://github.com/matteosandrin/ipod-skip">Matteo Sandrin</a> and Lock Screen by <a href="https://github.com/DrRetroMod/lock-screen">Dr.RetroMod</a>). The wording comes from each catalog card and extension page; the pictures come from repriseos.com and the extension repositories. <a href="https://repriseos.com/extensions">Browse the live catalog on repriseos.com</a>.</p></div>''' % len(official))
     for idx, group in enumerate(groups):
         items = [x for x in official if x.get("group") == group]
         if not items:
