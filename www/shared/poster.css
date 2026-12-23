@@ -228,3 +228,44 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 .end ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: .2rem 1.8rem; font-size: 1.12rem; font-weight: 600; } .end li a { display: inline-block; padding: .55rem 0; text-decoration: none; } .end li a:hover { text-decoration: underline; }
 .end .small { font-size: 1.05rem; line-height: 1.45; max-width: 46em; color: var(--mist); }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { transition-duration: 1ms !important; animation: none !important; } }
+
+
+/* Extension catalog, added 23 December 2026 */
+.read.extpage { grid-template-columns: minmax(0, 1fr) minmax(0, 76rem) minmax(0, 1fr); }
+.extgroup { margin-top: clamp(2.4rem, 5vw, 4.5rem); }
+.extgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); gap: clamp(1rem, 2.2vw, 1.8rem); align-items: start; margin-top: 1.6rem; }
+.extgrid.ours { grid-template-columns: repeat(auto-fill, minmax(min(100%, 23rem), 1fr)); }
+.ext { background: var(--paper); color: var(--ink); border: 2px solid var(--ink); border-radius: 1.3rem; padding: 1.25rem 1.35rem 1.1rem; display: flex; flex-direction: column; gap: .45rem; min-width: 0; }
+.ext.ourown { background: var(--yellow); }
+.ext.feature { background: var(--fog); }
+.ext.lyrics { background: var(--cyan); }
+.ext p { margin-top: 0; font-size: 1.04rem; line-height: 1.45; }
+.ext p + p { margin-top: .5rem; }
+.exthead { display: flex; align-items: center; gap: .9rem; }
+.exthead > div { min-width: 0; }
+.ext h3 { margin: 0; font-size: clamp(1.25rem, 1.1rem + .5vw, 1.55rem); line-height: 1.05; letter-spacing: -.02em; }
+.extmeta { margin: .3rem 0 0; font-size: .92rem !important; line-height: 1.25 !important; color: var(--label); font-weight: 600; }
+.extstatus { display: inline-block; margin-left: .35rem; padding: .12rem .55rem; border-radius: 2rem; background: var(--ink); color: var(--paper); font-size: .78rem; font-weight: 700; letter-spacing: .02em; vertical-align: middle; }
+.exticon { flex: none; width: clamp(2.9rem, 5vw, 3.7rem); height: clamp(2.9rem, 5vw, 3.7rem); object-fit: contain; border-radius: .65rem; background: rgb(11 11 13 / .06); padding: .22rem; image-rendering: auto; }
+.ourown .exticon { background: var(--paper); }
+.ext .extdesc { font-size: 1.09rem; font-weight: 600; line-height: 1.4; }
+.ext .extdetail { color: #2b2e34; font-size: .98rem; }
+.ourown .extdetail, .lyrics .extdetail { color: var(--ink); }
+.extshots { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: .55rem; margin-top: .35rem; }
+.extshots figure { margin: 0 !important; }
+.extshot { display: block; width: 100%; height: auto; border: 3px solid var(--ink); border-radius: .6rem; background: var(--ink); image-rendering: pixelated; }
+.ext .extlinks { margin-top: auto; padding-top: .65rem; font-size: .94rem; font-weight: 600; line-height: 1.35; }
+.ext .extlinks a { overflow-wrap: anywhere; }
+.ext .extnote { margin-top: .5rem; padding: .8rem .9rem; border-radius: .8rem; background: rgb(11 11 13 / .1); font-size: .95rem; }
+.credits { margin-top: clamp(2.8rem, 5vw, 5rem); padding-top: .5rem; border-top: 2px solid var(--ink); }
+.credits p { font-size: 1.08rem; }
+/* How to get it */
+.poster ol.steps { list-style: none; padding: 0; counter-reset: gs; display: grid; gap: .85rem; }
+.poster ol.steps > li { counter-increment: gs; position: relative; padding-left: 2.9rem; }
+.poster ol.steps > li::before { content: counter(gs); position: absolute; left: 0; top: 0; width: 2rem; height: 2rem; display: grid; place-items: center; border-radius: 50%; background: var(--paper); color: var(--ink); font-weight: 700; font-size: 1.05rem; }
+@media (max-width: 55.99rem) { .extgrid, .extgrid.ours { grid-template-columns: minmax(0, 1fr); } }
+
+/* Get it in Innioasis Updater, on every firmware lander */
+.updater-actions { display: flex; flex-wrap: wrap; gap: .8rem; align-items: center; margin-top: 1.5rem; }
+.go.soon { background: transparent; color: var(--on); border: 2px solid currentColor; padding: calc(.82rem - 2px) calc(1.7rem - 2px); cursor: default; }
+@media (hover: hover) and (pointer: fine) { .go.soon:hover { transform: none; } }

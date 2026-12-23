@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Build the small poster-style GitHub Pages sites for the five firmware repos.
+
+Writes local/release/repos/<repo>/docs (the site) and README.md (the repo page).
+The docs folder is ready to commit as the GitHub Pages source.
+"""
+from pathlib import Path
+import shutil
+
+ROOT = Path(__file__).resolve().parents[2]
+WWW = ROOT / "www"
+OUT = ROOT / "local" / "release" / "repos"
+MAIN = "https://ryan-specter.github.io/y2linux-vpod/"
+KO_FI = "https://ko-fi.com/teamslide"
+GET = MAIN + "get/#updater"
+AGENTS = ('Claude, Antigravity, Freebuff and Grok Build')
+
+FLAVOURS = [
+    {
+        "repo": "repriseos-vpod",
+        "name": "RepriseOS",
+        "tag": "0.5.5",
+        "version": "RepriseOS 0.5.5",
+        "colour": "pink",
+        "title": "RepriseOS on an Innioasis Y2",
+        "h1": "The iPod, kept going.",
+        "lead": "RepriseOS is iPod classic firmware. vPod lets it run on your Innioasis Y2.",
+        "body": "RepriseOS builds on the iPod classic software with extra menu tools and extensions. This build carries the vPod extensions made for the Y2, including Wi-Fi, Bluetooth, YouTube Music, Credits, Get More and ExtDiag, on the osos 2.0.5 base.",
+        "inside": [
+            "RepriseOS 0.5.5 for iPod classic hardware, run by vPod on the Y2.",
+            "The vPod extensions: Wi-Fi, Bluetooth, YouTube Music, Credits, Get More and ExtDiag.",
+            "The osos 2.0.5 base firmware.",
+        ],
+        "credits": 'RepriseOS is made by its maintainers at <a href="https://repriseos.com">repriseos.com</a> and is not an official RepriseOS release.',
+        "status": "Preview package. Not every real-world row has been re-tested on this exact build. The project website and the release notes say what is verified and what is not.",
+        "shots": [
+            ("reprise/equalizer.png", "Equalizer settings in RepriseOS"),
+            ("ytm.png", "YouTube Music through vPod on the Y2"),
+            ("wheel/c-04.png", "Cover Flow on the iPod classic wheel"),
+        ],
+        "extra": '<p>Read about <a href="' + MAIN + 'repriseos/extensions/">the RepriseOS extensions on the Y2</a>, including the official catalog and the extensions made here.</p>',
+        "sha": "49643143350981ca0dfa7b2e9c5f94a1c807649ea2375d93f1f8ccf756d9815d",
+    },
+    {
+        "repo": "rockbox-vpod",
+        "name": "Rockbox",
+        "tag": "4.0",
+        "version": "Rockbox 4.0",
+        "colour": "orange",
+        "title": "Rockbox on an Innioasis Y2",
+        "h1": "Your iPod, your rules.",
+        "lead": "Rockbox 4.0 is iPod classic firmware. vPod lets it run on your Innioasis Y2.",
+        "body": "Rockbox gives you folders, FLAC and Ogg, plugins and themes. This is the Rockbox 6G build made for iPod classic hardware, carried to your Y2 by vPod and Iridium.",
+        "inside": [
+            "Rockbox 4.0 for iPod classic 6G, run by vPod on the Y2.",
+            "Iridium and vPod support underneath.",
+            "Rockbox plugins and themes, with the limits listed in the release notes.",
+        ],
+        "credits": 'Rockbox is made by the Rockbox contributors at <a href="https://www.rockbox.org">rockbox.org</a>.',
+        "status": "Preview package. Hardware rows are not all complete for this exact build. Rockbox expects a Windows (FAT32) format card. The project website lists what is verified.",
+        "shots": [
+            ("rockbox-audio.png", "Rockbox audio settings"),
+            ("rockbox-plugins.png", "Rockbox plugins"),
+        ],
+        "extra": '<p>Rockbox source and documentation: <a href="https://github.com/Rockbox/rockbox">Rockbox on GitHub</a>.</p>',
+        "sha": "a831ffc84557e05b708fde8763b5665c944931f98e203b1780104a0f93d142cd",
+    },
+    {
+        "repo": "podbox-vpod",
+        "name": "PodBox",
+        "tag": "26.12.19",
+        "version": "PodBox 26.12.19",
+        "colour": "yellow",
+        "title": "PodBox on an Innioasis Y2",
+        "h1": "Rockbox, with a different plan.",
+        "lead": "PodBox is a Rockbox fork for iPod classic hardware. vPod lets it run on your Innioasis Y2.",
+        "body": "PodBox is made by Anthony Fletcher. This package carries the latest PodBox iPod 6G build, with vPod and Iridium underneath.",
+        "inside": [
+            "PodBox build 261219 for iPod classic 6G, run by vPod on the Y2.",
+            "Iridium and vPod support underneath.",
+            "A Rockbox fork with its own layout and changes.",
+        ],
+        "credits": 'PodBox is made by <a href="https://github.com/anthonyfletcher/podbox">Anthony Fletcher</a> at <a href="https://github.com/anthonyfletcher/podbox">anthonyfletcher/podbox</a>.',
+        "status": "Preview package built from the latest PodBox iPod 6G build. Hardware verification is incomplete.",
+        "shots": [],
+        "extra": '<p>PodBox source: <a href="https://github.com/anthonyfletcher/podbox">anthonyfletcher/podbox on GitHub</a>.</p>',
+        "sha": "6cfd55fb281278f6f56abff8dc299d1db64466f08900f9c0b5cc519c2d805837",
+    },
+    {
+        "repo": "rockpod-vpod",
+        "name": "RockPod",
+        "tag": "5.5",
+        "version": "RockPod 5.5",
+        "colour": "cyan",
+        "title": "RockPod on an Innioasis Y2",
+        "h1": "Another take on the classic.",
+        "lead": "RockPod is a Rockbox fork for iPod classic hardware. vPod lets it run on your Innioasis Y2.",
+        "body": "RockPod is made by nuxcodes. This package carries the RockPod 5.5 build, with vPod and Iridium underneath.",
+        "inside": [
+            "RockPod 5.5 for iPod classic 6G, run by vPod on the Y2.",
+            "Iridium and vPod support underneath.",
+            "A Rockbox fork with its own changes and look.",
+        ],
+        "credits": 'RockPod is made by <a href="https://github.com/nuxcodes/rockpod">nuxcodes</a> at <a href="https://github.com/nuxcodes/rockpod">nuxcodes/rockpod</a>.',
+        "status": "Preview package built from RockPod 5.5. Hardware verification is incomplete.",
+        "shots": [],
+        "extra": '<p>RockPod source: <a href="https://github.com/nuxcodes/rockpod">nuxcodes/rockpod on GitHub</a>.</p>',
+        "sha": "0950f18f4f4268a9f700079d70b3d88995e6cc5296de17b8f98d1ea6d2b245f2",
+    },
+    {
+        "repo": "ipod-classic-vpod",
+        "name": "iPod classic",
+        "tag": "2.0.5",
+        "version": "iPod classic 2.0.5",
+        "colour": "lime",
+        "title": "iPod classic on an Innioasis Y2",
+        "h1": "Exactly as you left it.",
+        "lead": "The iPod classic 2.0.5 software is iPod classic firmware. vPod lets it run on your Innioasis Y2.",
+        "body": "The menu, the wheel, the clicker and the original iPod classic look. This build carries the Apple iPod classic 2.0.5 firmware for iPod classic hardware, with vPod and Iridium underneath.",
+        "inside": [
+            "Apple iPod classic 2.0.5 software, run by vPod on the Y2.",
+            "The iPod classic menu, wheel and clicker.",
+            "Iridium and vPod support underneath.",
+        ],
+        "credits": 'iPod classic software is made by Apple. This project is a hobby project with no tie to Apple or Innioasis.',
+        "status": "Preview package. Not every hardware row is complete for this build. The project website lists the verified results.",
+        "shots": [
+            ("wheel/music-0.png", "The Music menu on the iPod classic wheel"),
+            ("classic-lock.png", "The iPod classic lock screen"),
+            ("wheel/cf-open.png", "Cover Flow in iPod classic"),
+        ],
+        "extra": '',
+        "sha": "831a7135ec4218c73871129085e11eb7cccca6b083bafc2bd07b089fb11b13c5",
+    },
+]
+
+CSS = r'''@font-face{font-family:"Source Sans 3";src:url(../assets/fonts/source-sans-3-latin.woff2) format("woff2");font-weight:400 700;font-style:normal;font-display:swap}
+:root{--ink:#17130f;--paper:#fffdf7;--pink:#ffaccd;--lime:#b6ff5f;--cyan:#5ce1ff;--yellow:#ffdc33;--orange:#ff8a3d;--font:"Source Sans 3","Helvetica Neue",Arial,sans-serif}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 18px/1.45 var(--font);-webkit-font-smoothing:antialiased}
+a{color:inherit;text-underline-offset:.16em;text-decoration-thickness:.08em}
+.wrap{width:min(100% - 48px,1080px);margin:0 auto}
+.top{background:var(--ink);color:var(--paper);font-weight:700;font-size:.8rem;letter-spacing:.1em;text-transform:uppercase;padding:14px 0}
+.top .wrap{display:flex;flex-wrap:wrap;gap:10px 24px;justify-content:space-between;align-items:center}
+.top nav{display:flex;flex-wrap:wrap;gap:10px 18px}
+.top a{text-decoration:none}
+.top a:hover{text-decoration:underline}
+.hero{background:var(--c,var(--yellow));padding:56px 0 64px;border-bottom:3px solid var(--ink)}
+.kicker{font-weight:700;font-size:.8rem;letter-spacing:.14em;text-transform:uppercase;margin:0 0 18px}
+h1{font-size:clamp(3rem,8.4vw,6.8rem);line-height:.88;letter-spacing:-.055em;font-weight:700;margin:0 0 26px;max-width:14ch}
+.lead{font-size:clamp(1.3rem,2.6vw,2rem);line-height:1.16;max-width:40ch;margin:0 0 28px;font-weight:400}
+.hero p.body{max-width:62ch;font-size:1.08rem;margin:0 0 26px}
+.actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 16px}
+.btn,.soon{display:inline-block;border:2px solid currentColor;border-radius:999px;padding:.72rem 1.3rem;font-weight:700;line-height:1.1;text-decoration:none}
+.btn:hover{background:var(--ink);color:var(--paper)}
+.soon{cursor:default}
+section{padding:60px 0;border-bottom:3px solid var(--ink)}
+h2{font-size:clamp(2rem,4.6vw,3.5rem);line-height:.95;letter-spacing:-.04em;font-weight:700;margin:0 0 22px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:28px 56px}
+p{margin:0 0 1em}
+.small{font-size:.9rem;line-height:1.45}
+ul.clean{padding-left:0;list-style:none;margin:0}
+ul.clean li{border-top:2px solid var(--ink);padding:12px 0;font-size:1.05rem}
+ul.clean li:last-child{border-bottom:2px solid var(--ink)}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.82em;overflow-wrap:anywhere}
+.updater{background:var(--ink);color:var(--paper)}
+.updater .kicker{color:var(--c,var(--yellow))}
+.updater .btn:hover{background:var(--paper);color:var(--ink)}
+.updater a{color:var(--paper)}
+.updater .soon{border-color:var(--paper)}
+.updater ol{padding-left:1.35em;margin:0 0 1.3em}
+.updater li{margin-bottom:.5em}
+.shots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin-top:26px}
+.shots figure{margin:0}
+.shots img{width:100%;height:auto;display:block;border:2px solid var(--ink);border-radius:14px;background:#000}
+.shots figcaption{font-size:.84rem;margin-top:8px}
+.shots.two-shots{grid-template-columns:repeat(2,minmax(0,1fr));max-width:760px}
+.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;margin-top:24px}
+.card{border:2px solid var(--ink);border-radius:16px;padding:20px;background:var(--paper)}
+.card h3{font-size:1.25rem;line-height:1.05;letter-spacing:-.02em;margin:0 0 8px}
+footer{background:var(--ink);color:var(--paper);padding:38px 0 48px;font-size:.94rem}
+footer p{max-width:78ch}
+footer a{color:var(--paper)}
+@media(max-width:760px){body{font-size:17px}.two,.cards{grid-template-columns:1fr}.shots,.shots.two-shots{grid-template-columns:1fr}.hero{padding:40px 0 46px}section{padding:42px 0}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+'''
+
+
+def esc(text):
+    return (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def build_site(f, docs):
+    repo_url = "https://github.com/y1-community/" + f["repo"]
+    release_url = repo_url + "/releases/tag/" + f["tag"]
+    shots = f["shots"]
+    shot_html = ""
+    if shots:
+        figs = []
+        for rel, alt in shots:
+            dest = docs / "assets" / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(WWW / "assets" / rel, dest)
+            figs.append('<figure><img src="assets/%s" alt="%s" width="640" height="480" loading="lazy"><figcaption>%s</figcaption></figure>'
+                        % (rel, alt, alt))
+        shot_html = '<section id="shots"><div class="wrap"><p class="kicker">On the screen</p><h2>What it looks like.</h2><div class="shots%s">%s</div></div></section>' % (
+            " two-shots" if len(shots) == 2 else "", "".join(figs))
+    inside = "".join("<li>%s</li>" % esc(x) for x in f["inside"])
+    html = '''<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>%(title)s</title>
+<meta name="description" content="%(lead)s Preview development build for the Innioasis Y2.">
+<link rel="stylesheet" href="assets/mini.css">
+</head>
+<body style="--c:var(--%(colour)s)">
+<header class="top"><div class="wrap">
+<a href="%(main)s">Iridium and vPod</a>
+<nav><a href="#get-it">Get it in Updater</a><a href="#preview">Preview build</a><a href="%(main)sget/">All firmware</a></nav>
+</div></header>
+<main>
+<section class="hero"><div class="wrap">
+<p class="kicker">%(name)s / iPod classic firmware for the Innioasis Y2</p>
+<h1>%(h1)s</h1>
+<p class="lead">%(lead)s</p>
+<p class="body">%(body)s</p>
+<p class="actions"><a class="btn" href="%(release_url)s">Preview release</a><a class="btn" href="#get-it">Get it in Innioasis Updater</a></p>
+<p class="small">Preview development build. Not a finished public release. Innioasis Updater entry: coming soon.</p>
+</div></section>
+
+<section class="updater" id="get-it"><div class="wrap two">
+<div><p class="kicker">iPod classic firmware on your Y2</p><h2>Get it in Innioasis&nbsp;Updater.</h2></div>
+<div>
+<p><strong>This is iPod classic firmware.</strong> %(name)s is made for iPod classic hardware. vPod lets it run on your Innioasis Y2, and Innioasis Updater installs it for you.</p>
+<ol><li>Connect your Y2 to your computer and open <strong>Innioasis Updater</strong>.</li>
+<li>Choose <strong>%(name)s</strong> in the firmware list for Y2.</li>
+<li>Click <strong>Install</strong> and leave the cable alone until the player finishes.</li></ol>
+<p class="actions"><span class="soon">Coming Soon in Innioasis Updater</span> <a class="btn" href="%(get)s">Install steps</a></p>
+<p class="small">Innioasis Updater releases are coming soon. Preview development builds for testers are in the release below. They are not the public Updater release yet.</p>
+</div>
+</div></section>
+
+<section><div class="wrap two">
+<div><p class="kicker">What is inside</p><h2>%(version)s.</h2></div>
+<div><ul class="clean">%(inside)s</ul>%(extra)s</div>
+</div></section>
+
+%(shots)s
+
+<section id="preview"><div class="wrap two">
+<div><p class="kicker">Preview development build</p><h2>For testers.</h2></div>
+<div>
+<p>%(status)s</p>
+<p><a class="btn" href="%(release_url)s">Open the %(version)s release</a></p>
+<p class="small">File: <code>rom_y2.zip</code>. SHA-256: <code>%(sha)s</code>. Back up your music and card first. Installing firmware erases the player.</p>
+<p class="small"><a href="%(get)s">Read the full Innioasis Updater steps on the main site</a>.</p>
+</div>
+</div></section>
+</main>
+<footer><div class="wrap">
+<p><strong><a href="%(main)s">Iridium and vPod</a></strong></p>
+<p>Built by <a href="%(kofi)s">Ryan Specter</a> with agentic development tools %(agents)s. %(credits)s</p>
+<p><a href="%(repo_url)s">Repository</a> / <a href="%(release_url)s">Preview release</a> / <a href="%(main)sget/">How to get it</a> / <a href="%(main)srepriseos/extensions/">Extensions</a> / <a href="%(kofi)s">Support on Ko-fi</a></p>
+</div></footer>
+</body>
+</html>
+''' % {
+        "title": esc(f["title"]), "lead": esc(f["lead"]), "main": MAIN, "colour": f["colour"],
+        "name": esc(f["name"]), "h1": esc(f["h1"]), "body": f["body"], "release_url": release_url,
+        "get": GET, "version": esc(f["version"]), "inside": inside, "extra": f["extra"],
+        "shots": shot_html, "status": f["status"], "sha": f["sha"], "kofi": KO_FI,
+        "agents": AGENTS, "credits": f["credits"], "repo_url": repo_url,
+    }
+    (docs / "index.html").write_text(html, encoding="utf-8")
+
+    readme = '''# %(title)s
+
+%(lead)s
+
+**Preview development build. Not a finished public release. Innioasis Updater entry: coming soon.**
+
+- Small site: https://y1-community.github.io/%(repo)s/
+- Preview release and `rom_y2.zip`: %(release_url)s
+- SHA-256 of `rom_y2.zip`: `%(sha)s`
+- Main project, documentation and progress: %(main)s
+- How to get it: %(main)sget/
+
+## Get it in Innioasis Updater
+
+**This is iPod classic firmware.** %(name)s is made for iPod classic hardware. vPod lets it run on your Innioasis Y2, and Innioasis Updater installs it for you.
+
+1. Connect your Y2 to your computer and open Innioasis Updater.
+2. Choose %(name)s in the firmware list for Y2.
+3. Click Install and leave the cable alone until the player finishes.
+
+**Coming Soon in Innioasis Updater.** Innioasis Updater releases are coming soon. Preview development builds for testers are in the release above. They are not the public Updater release yet.
+
+## What is inside
+
+%(inside_md)s
+
+## Status
+
+%(status)s
+
+%(credits_md)s
+
+Built by [Ryan Specter](%(kofi)s) with agentic development tools %(agents)s.
+''' % {
+        "title": f["title"], "lead": f["lead"], "repo": f["repo"], "release_url": release_url,
+        "sha": f["sha"], "main": MAIN, "name": f["name"],
+        "inside_md": "\n".join("- " + x for x in f["inside"]),
+        "status": f["status"], "kofi": KO_FI, "agents": AGENTS,
+        "credits_md": f["credits"],
+    }
+    (docs.parent / "README.md").write_text(readme, encoding="utf-8")
+
+
+def main():
+    if OUT.exists():
+        shutil.rmtree(OUT)
+    for f in FLAVOURS:
+        base = OUT / f["repo"]
+        docs = base / "docs"
+        (docs / "assets" / "fonts").mkdir(parents=True, exist_ok=True)
+        (docs / "assets" / "mini.css").write_text(CSS, encoding="utf-8")
+        for font in ("source-sans-3-latin.woff2", "source-sans-3-latin-ext.woff2"):
+            shutil.copy2(WWW / "assets" / "fonts" / font, docs / "assets" / "fonts" / font)
+        build_site(f, docs)
+        print("built", f["repo"])
+
+
+if __name__ == "__main__":
+    main()
