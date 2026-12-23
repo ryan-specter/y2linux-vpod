@@ -2861,7 +2861,8 @@ int main(void) {
         s5l8702_mem_write(D + 0x100u, 4, DESC | 1u);
         memcpy(&h, s5l8702_ram_ptr(0x2203ff28u, 2u), 2u); assert(h & 1u);
         memcpy(&h, s5l8702_ram_ptr(0x2203800au, 2u), 2u); assert(h == 1u);
-        memcpy(&h, s5l8702_ram_ptr(0x2203800cu, 2u), 2u); assert(h == 2304u);
+        /* One channel in the song: 1152 samples, though the slot holds pairs. */
+        memcpy(&h, s5l8702_ram_ptr(0x2203800cu, 2u), 2u); assert(h == 1152u);
         const uint8_t *pcm = s5l8702_ram_ptr(0x22038100u, 4608u);
         unsigned nonzero = 0;
         for (unsigned i = 0; i < 2304u; i++) {
@@ -2902,10 +2903,21 @@ int main(void) {
         memcpy(desc, dw, sizeof dw);
         s5l8702_mem_write(D + 0x100u, 4, DESC | 1u);
         memcpy(&h, s5l8702_ram_ptr(0x22038016u, 2u), 2u); assert(h == 1u);
-        memcpy(&h, s5l8702_ram_ptr(0x22038018u, 2u), 2u); assert(h == 2304u);
+        memcpy(&h, s5l8702_ram_ptr(0x22038018u, 2u), 2u); assert(h == 1152u);
+
+        /* The same two with the other channel count: a stereo MPEG header, and an
+         * AAC frame that opens with a single-channel element (an audiobook). */
+        src[3] = 0x04;
+        s5l8702_mem_write(D + 0x100u, 4, DESC | 1u);
+        memcpy(&h, s5l8702_ram_ptr(0x2203801cu, 2u), 2u); assert(h == 2304u);
+        memset(src, 0x01, sizeof aac);
+        dw[1] = ((uint32_t)sizeof aac << 16) | 0x0f80u;
+        memcpy(desc, dw, sizeof dw);
+        s5l8702_mem_write(D + 0x100u, 4, DESC | 1u);
+        memcpy(&h, s5l8702_ram_ptr(0x22038020u, 2u), 2u); assert(h == 64u);
         s5l8702_mem_write(D + 0xc48u, 4, 4u);
         s5l8702_mem_write(0x38e00014u, 4, 0xffffffffu);
-        printf("dsp: one MPEG frame -> slot 0, 2304 samples, %u non-zero; AAC priming -> silent slot 1; AAC -> slot 2, %u non-zero; MP3 -> slot 3\n",
+        printf("dsp: one mono MPEG frame -> slot 0, 1152 samples, %u non-zero; AAC priming -> silent slot 1; AAC -> slot 2, %u non-zero; MP3 -> slot 3\n",
                nonzero, aac_nonzero);
     }
 
