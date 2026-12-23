@@ -278,7 +278,7 @@ lead('How it was&nbsp;made.', 'It began on the last day of November with a simpl
 <h2>What’s next</h2>
 <p>The last stretch is the least glamorous and the most important: using it, every day, the way you would. Filling it, dropping it, pulling the cable too early. <a href="../progress/">We keep a list.</a></p>
 </article>''' +
-scene('lime', '<h2 class="left">Made by one person and a&nbsp;crowd.</h2><p class="big right">Ryan Specter makes Iridium and vPod, with a real player on the desk to keep everybody honest. The knowledge underneath belongs to people who’ve studied iPods for twenty years. <a href="../credits/">Meet them.</a></p>') +
+scene('lime', '<h2 class="left">Made by one person and a&nbsp;crowd.</h2><p class="big right">Ryan Specter makes Iridium and vPod with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. A real player on the desk keeps everybody honest. The knowledge underneath belongs to people who’ve studied iPods for twenty years. <a href="../credits/">Meet them.</a></p>') +
 onward('pink', 'credits/', 'None of this started with us.', 'Nobody builds this alone.'))
 
 page('progress/', 'What works tonight', 'An honest list: what has worked on the player itself, what works on the test bench, and what is still being written.', 'lime',
@@ -362,8 +362,8 @@ tools/e2e-guest                boot, keys, frames, power</code></pre>
 </article>''' +
 onward('pink', 'credits/', 'Every address on this page was found by somebody first.', 'Nobody builds this alone.'))
 
-page('credits/', 'Nobody builds this alone: the people behind Iridium and vPod', 'Ryan Specter makes Iridium and vPod. These are the people and projects whose work made that possible.', 'pink',
-'''<section class="poster lead"><div class="in"><h1>Nobody builds this&nbsp;alone.</h1><p class="big left">Iridium and vPod are designed and developed by <strong>Ryan Specter</strong>. Everything below was there first, and most of it was made at night, for nothing, by people who simply wanted their music player to live.</p></div></section>''' +
+page('credits/', 'Nobody builds this alone: the people behind Iridium and vPod', 'Ryan Specter makes Iridium and vPod with AI coding tools Claude, Antigravity, Freebuff and Grok Build. These are the people and projects whose work made that possible.', 'pink',
+'''<section class="poster lead"><div class="in"><h1>Nobody builds this&nbsp;alone.</h1><p class="big left">Iridium and vPod are designed and developed by <strong>Ryan Specter</strong> with AI coding tools (agentic development tools): <strong>Claude</strong>, <strong>Antigravity</strong>, <strong>Freebuff</strong> and <strong>Grok Build</strong>. Everything below was there first, and most of it was made at night, for nothing, by people who simply wanted their music player to live.</p></div></section>''' +
 scene('night', '<h2 class="left5">The ones who kept the iPod&nbsp;alive.</h2><ul class="names right7">'
  '<li><strong><a href="https://www.rockbox.org">Rockbox</a></strong>Since 2001, hundreds of contributors. It runs here as itself. Its sound filters, by Thom Johansen, Bertrik Sikken, Michael Sevakis, Jeffrey Goode and Chiwen Chang, also live on in the equalizer you find in RepriseOS. GPL.</li>'
  '<li><strong><a href="https://repriseos.com">RepriseOS</a></strong>lgreitis, Paul-Vincent Roll, Alex Ball and their contributors. The iPod’s software with a future, the SDK our additions are written with, and Folder Sync. GPL-3.0.</li>'

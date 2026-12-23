@@ -18,7 +18,7 @@ def end(up):
     """The last block of every page: all links and the legal line."""
     li = ''.join('<li><a href="%s%s">%s</a></li>' % (up, h, t) for h, t in NAV + END)
     return ('<!-- end --><footer class="end"><div>\n<ul>%s<li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul>\n'
-            '<p class="small">Iridium and vPod are made by Ryan Specter. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. '
+            '<p class="small">Iridium and vPod are made by Ryan Specter with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. '
             'Every screen on this site is a real picture taken from the running software.</p>\n</div></footer><!-- /end -->' % li)
 KIND = {'days/': 'flip', 'iridium/': 'bleed', 'vpod/': 'flip', 'repriseos/': 'rise', 'ipod-classic/': 'bleed', 'rockbox/': 'flip', 'lxde/': 'rise', 'examples/': 'rise', 'sync/': 'flip', 'how-it-was-built/': 'bleed'}
 def page(path, title, desc, colour, body, scripts=''):
