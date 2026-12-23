@@ -117,6 +117,14 @@ zips, the desktop's root and the reviewed radio firmware. It writes only
 BOOTIMG, RECOVERY, ANDROID and USRDATA. See
 [docs/IRIDIUM-FLASH.md](docs/IRIDIUM-FLASH.md).
 
+Flash first. The flash leaves the microSD card as it is. Put the card in if it
+is out, then follow the first-start questions. Wi-Fi is optional: Select is
+**Choose a Network**, Menu is **Don't connect**. If the player offers newer
+iPod software, Menu is **Use this version**. A failed download offers
+**Try Again**. To run those questions again later, open Settings, Reset,
+**Set up again**. That keeps the music. The longer owner guide is
+[docs/PREVIEW.md](docs/PREVIEW.md).
+
 ### Targeted builds
 
 `firmware/iridium-build.py` (and its local GUI, `firmware/iridium-build-gui.py`)

@@ -55,12 +55,17 @@ To update an existing Iridium or Y2Linux install while keeping your settings and
 
 ## First start and microSD cards
 
+Flash the package first. The flash writes `BOOTIMG`, `RECOVERY`, `ANDROID` and `USRDATA`, and leaves the microSD card as it is. Then put the card in if it is out, and follow the questions on the player.
+
 What you see on first boot depends on the card in the slot:
 
-- A blank or brand-new card triggers the card setup flow. Iridium asks for your name, suggests an iPod name you can edit, asks **Which computer do you use?** (**Mac** or **Windows or Linux**), and lets you choose how much of the card to give to your iPod (10% to 90%, default 80%). Confirm **Erase and Restart** and leave the card inserted while the Y2 restarts, formats the drive, installs the iPod folders and RepriseOS extensions, offers Wi-Fi and updates, and opens your iPod system (Language picker, then main menu).
+- A blank or brand-new card triggers the card setup flow. Iridium asks for your name, suggests an iPod name you can edit, asks **Which computer do you use?** (**Mac** or **Windows or Linux**), and lets you choose how much of the card to give to your iPod (10% to 90%, default 80%). Confirm **Erase and Restart** and leave the card inserted while the Y2 restarts, formats the drive, and installs the iPod folders and RepriseOS extensions.
+- After the card is ready, Wi-Fi is optional. Select is **Choose a Network**. Menu is **Don't connect**. You can keep the firmware already on this Y2.
+- If the player is online, it may offer a newer copy of the iPod software. Select is **Install**. Menu is **Use this version**. If a download fails, Select is **Try Again** and Menu is still **Use this version**.
 - Choose **Windows or Linux** (FAT32) if you use Windows or Linux, if you switch between a Mac and another computer, or if you plan to run Rockbox (Rockbox cannot read a Mac-formatted drive). Choose **Mac** (HFS+) only if you sync strictly with a Mac and run iPod Classic or RepriseOS.
 - A card that already has a vPod drive is left alone. Iridium detects the existing drive and keeps your music and settings without erasing the card.
 - With no card inserted, Iridium shows a notice asking for one and stays in its own menu until you put a card in.
+- To run the first-start questions again later, open **Settings > Reset > Set up again**. That keeps the card, the music and the saved Wi-Fi. **Erase microSD Card** is the full wipe.
 
 Your music, playlists, iPod name, theme, time zone, iPod preferences, RepriseOS extension settings, and Rockbox config and EQ files travel on the microSD card. If you re-flash your Y2 or swap cards, Iridium picks up that card's profile without asking to erase it. Saved Wi-Fi networks and Bluetooth pairings also travel on the card in an encrypted keychain tied to your Y2; on the same Y2 they come back automatically, while moving a card to a different Y2 requires re-entering Wi-Fi and pairing Bluetooth again.
 
