@@ -61,3 +61,19 @@
   document.querySelector('.clicker')?.addEventListener('click', e => { clicks = !clicks; e.currentTarget.setAttribute('aria-pressed', clicks); tick(); });
   addEventListener('load', warm); tell();
 })();
+
+/* The cable leaves the first scene where the player is plugged in. That place depends on the
+   window, so the next scene's cable starts there and not where it is drawn in the page.
+   Without this script the two ends sit a few pixels apart. */
+(function () {
+  const plug = document.querySelector('.player-end'), next = document.querySelector('#body .in');
+  if (!plug || !next) return;
+  const lines = [...next.querySelectorAll('.cable .w')].map((p) => [p, p.getAttribute('d')]);
+  const join = () => {
+    const a = plug.getBoundingClientRect(), b = next.getBoundingClientRect();
+    const x = ((a.left + a.width / 2 - b.left) / b.width * 100).toFixed(2);
+    lines.forEach(([p, d]) => p.setAttribute('d', d.replaceAll('84.6', x)));
+  };
+  join();
+  addEventListener('resize', join, { passive: true });
+})();
