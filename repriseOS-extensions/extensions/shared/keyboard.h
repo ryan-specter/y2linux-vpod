@@ -34,6 +34,11 @@
 /* The longest text a field holds: a WPA passphrase's maximum. */
 #define KB_MAX 63
 
+/* The tray's pop-up: it rises from the bottom edge in eight frames, 240 ms in
+ * all, eased out as the iPod's Search tray opens. */
+#define KB_ANIM_FRAMES 8
+#define KB_ANIM_STEP 30 /* milliseconds between frames */
+
 /* The four pages of characters, as Iridium's iridium-charset.h. */
 enum kb_page { KB_LOWER, KB_UPPER, KB_DIGITS, KB_SYMBOLS, KB_PAGE_COUNT };
 
@@ -63,6 +68,7 @@ struct kb {
     uint8_t confirm_armed; /* 1 after Next or Enter press, fires KB_DONE on release */
     uint16_t key;          /* the highlighted key */
     uint16_t first;        /* the first key on the strip; kb_draw moves it */
+    uint8_t appear;        /* frames of the pop-up still to show */
 };
 
 struct rv_input;
@@ -104,6 +110,14 @@ int kb_clear(struct kb *k);
 /* The field as it is shown: the text, or '*' for all but the newest character
  * of a secret field. Always NUL-terminated within `capacity`. */
 void kb_display(const struct kb *k, char *out, uint32_t capacity);
+
+/* Start the pop-up from the bottom edge again (kb_reset does this too). */
+void kb_appear(struct kb *k);
+
+/* 1 while the pop-up still has frames to show. The caller keeps a repeating
+ * timer of KB_ANIM_STEP ms that calls kb_anim_advance and redraws. */
+int kb_animating(const struct kb *k);
+void kb_anim_advance(struct kb *k);
 
 /* Apply one input: wheel, center press, Previous (delete, long clears), Next
  * (confirm) and Play/Pause (switch set) are consumed. KB_IGNORED for Menu and

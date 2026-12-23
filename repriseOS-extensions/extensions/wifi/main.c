@@ -27,6 +27,7 @@ static struct wifi_model model;
 static uint32_t selected_idx;
 static uint32_t join_idx;
 static struct kb wifi_kb;
+static struct rv_timer *kb_slide;
 static char dlg_message[72];
 static char dlg_detail[64];
 static char job_ssid[64];
@@ -332,15 +333,33 @@ static const char *dlg_detail_text(const struct rv_context *ctx)
     return dlg_detail;
 }
 
+/* The tray's pop-up: kb_draw slides it up while the frames last. */
+static void kb_slide_tick(void *arg)
+{
+    (void)arg;
+    kb_anim_advance(&wifi_kb);
+    rv_ui_invalidate(self, NULL);
+    if (!kb_animating(&wifi_kb))
+        rv_timer_cancel(self, &kb_slide);
+}
+
+static void kb_slide_start(void)
+{
+    rv_timer_cancel(self, &kb_slide);
+    kb_slide = rv_timer_start(self, KB_ANIM_STEP, 1, kb_slide_tick, NULL);
+}
+
 static void password_opened(const struct rv_context *ctx)
 {
     (void)ctx;
     kb_reset(&wifi_kb, 1);
+    kb_slide_start();
 }
 
 static void password_closed(const struct rv_context *ctx)
 {
     (void)ctx;
+    rv_timer_cancel(self, &kb_slide);
     kb_wipe(&wifi_kb);
 }
 
