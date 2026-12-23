@@ -120,15 +120,18 @@ static __attribute__((unused)) void ir_osos_battery_layer(uint32_t *px, int w, i
                                                           int dark)
 {
     (void)dark;
-    for (int i = 0; i < IR_OSOS_BATT_W * IR_OSOS_BATT_H; i++)
-        ir_osos_blend(px, w, h, x0 + i % IR_OSOS_BATT_W, y0 + i / IR_OSOS_BATT_W,
-                      ir_osos_rgb565(art[i]), alpha[i]);
+    for (int i = 0; i < IR_OSOS_BATT_W * IR_OSOS_BATT_H; i++) {
+        uint32_t rgb = ir_osos_rgb565(art[i]);
+        if (dark)
+            rgb = 0xE8E8E8u;            /* white bolt/plug glyphs stay legible on the dark gauge */
+        ir_osos_blend(px, w, h, x0 + i % IR_OSOS_BATT_W, y0 + i / IR_OSOS_BATT_W, rgb, alpha[i]);
+    }
 }
 
 /* Draw the OSOS battery gauge ending at x right of a title bar bar_h high:
  * the level (0..22) and over it, as the guest does, the bolt or the plug.
  * Dark mode uses the dedicated dark-theme battery levels and StatusBarBlack
- * bolt/plug overlays so no white matte edges appear. */
+ * bolt/plug alpha masks tinted light for contrast. */
 static __attribute__((unused)) void ir_osos_battery(uint32_t *px, int w, int bar_h, int right,
                                                     int dark, int pct, int mark)
 {
@@ -144,11 +147,11 @@ static __attribute__((unused)) void ir_osos_battery(uint32_t *px, int w, int bar
     if (mark == IR_BATT_BOLT)
         ir_osos_battery_layer(px, w, bar_h, x0, y0,
                               dark ? IR_OSOS_BATT_DARK_CHARGE : IR_OSOS_BATT_CHARGE,
-                              dark ? IR_OSOS_BATT_DARK_CHARGE_A : IR_OSOS_BATT_CHARGE_A, 0);
+                              dark ? IR_OSOS_BATT_DARK_CHARGE_A : IR_OSOS_BATT_CHARGE_A, dark);
     else if (mark == IR_BATT_PLUG)
         ir_osos_battery_layer(px, w, bar_h, x0, y0,
                               dark ? IR_OSOS_BATT_DARK_PLUG : IR_OSOS_BATT_PLUG,
-                              dark ? IR_OSOS_BATT_DARK_PLUG_A : IR_OSOS_BATT_PLUG_A, 0);
+                              dark ? IR_OSOS_BATT_DARK_PLUG_A : IR_OSOS_BATT_PLUG_A, dark);
 }
 
 /* RepriseOS right pane: the OSOS sky gradient with a real settings icon tile
