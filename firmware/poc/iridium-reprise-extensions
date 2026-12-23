@@ -45,7 +45,7 @@ if pidof runner-y2 >/dev/null 2>&1 || pidof podium-emulator >/dev/null 2>&1; the
     fail "Close your iPod first."
 fi
 MNT=$(mktemp -d /tmp/reprise-ext.XXXXXX) || fail "no temp folder"
-why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || fail "${why:-Your vPod is busy. Try again.}"
+why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || fail "${why:-Your iPod is busy. Try again.}"
 R="$MNT/Reprise"
 DATA="$R/Data/Extensions/extension-manager"
 mkdir -p "$DATA" || fail "the guest volume has no Reprise folder"

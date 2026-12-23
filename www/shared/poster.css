@@ -9,6 +9,8 @@
   --ink: #0b0b0d; --paper: #ffffff; --ring: #e6e9ed; --label: #575c64; --fog: #f2f3f5; --mist: #c9cdd3; --press: rgb(11 11 13 / .1);
   --lime: #b9e628; --pink: #ff6cb0; --orange: #ff8126; --cyan: #2cc3f2; --violet: #ab90ff; --yellow: #ffd21f;
   --poster: var(--lime); --on: var(--ink); --cable: var(--paper);
+  --cable-w: clamp(6px, 0.72vw, 10px);
+  --plug-shell: #d7dbe1; --plug-rim: #aeb5bf; --plug-seam: #7c8491;
   --face: "Source Sans 3", "Myriad Pro", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --t0: clamp(1.09rem, 1rem + .4vw, 1.3rem);
@@ -81,7 +83,7 @@ h2 + .big, h1 + .big { margin-top: clamp(1.4rem, 2.6vw, 2.6rem); }
   .off { grid-column: 5 / -1; } .mid { grid-column: 3 / span 8; }
 }
 .cable { position: absolute; inset: calc(var(--pad) * -1) 0 auto; width: 100%; height: calc(100% + 2 * var(--pad)); overflow: visible; z-index: -1; pointer-events: none; }
-.cable path { fill: none; stroke: var(--cable); stroke-width: clamp(7px, .85vw, 13px); stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.cable path { fill: none; stroke: var(--cable); stroke-width: var(--cable-w); stroke-linecap: round; vector-effect: non-scaling-stroke; }
 @supports (animation-timeline: view()) {
   @media (prefers-reduced-motion: no-preference) {
     .in > .cable { animation: run linear both; animation-timeline: view(); animation-range: entry 10% cover 58%; }
@@ -95,9 +97,15 @@ h2 + .big, h1 + .big { margin-top: clamp(1.4rem, 2.6vw, 2.6rem); }
 .hero .big { max-width: 21em; font-weight: 500; }
 .stage { position: relative; display: grid; justify-items: center; gap: 1.1rem; }
 .stage .cable { inset: 50% auto auto 0; height: 120svh; }
-.plug { position: relative; justify-self: center; align-self: start; width: clamp(8rem, 17vw, 15rem); margin-top: calc(var(--pad) * -.35); }
-.plug::before { content: ""; position: absolute; left: 50%; bottom: 98%; height: 60rem; width: clamp(7px, .85vw, 13px); background: var(--paper); transform: translateX(-50%); }
-.plug svg { display: block; width: 100%; height: auto; fill: var(--paper); } .plug .tip { fill: var(--ring); } .plug .hole { fill: var(--label); }
+.plug { position: relative; justify-self: center; align-self: start; width: clamp(2.8rem, 4.9vw, 4.4rem); margin-top: calc(var(--pad) * -.35); }
+.plug::before { content: ""; position: absolute; left: 50%; bottom: 99%; height: 60rem; width: var(--cable-w); background: var(--paper); transform: translateX(-50%); }
+.plug svg { display: block; width: 100%; height: auto; overflow: visible; }
+.plug .boot { fill: var(--paper); }
+.plug .rib { fill: var(--ring); }
+.plug .body { fill: var(--paper); }
+.plug .collar { fill: var(--ring); }
+.plug .ferrule { fill: var(--plug-shell); stroke: var(--plug-rim); stroke-width: 1; }
+.plug .seam { fill: var(--plug-seam); }
 .hosts { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: .1em .55em; font-size: var(--t3); font-weight: 700; line-height: 1; letter-spacing: -.035em; }
 .hosts a { text-decoration-thickness: .05em; }
 @media (min-width: 56rem) { .hero .left { grid-area: 1 / 1 / auto / span 8; } .hero .right { grid-area: 1 / 8 / auto / -1; justify-self: end; } }

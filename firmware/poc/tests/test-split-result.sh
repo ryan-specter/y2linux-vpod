@@ -43,7 +43,7 @@ esac
 
 out=$(run_stage "the volume is too small")
 case "$out" in
-*"Settings > vPod Drive > Set Up microSD Card"*) ;;
+*"Settings > iPod Drive > Set Up microSD Card"*) ;;
 *) fail "an ordinary stage failure does not say what to do: $out" ;;
 esac
 
@@ -62,7 +62,7 @@ printf 'factory\n' > "$tmp/request"
 IRIDIUM_SPLIT_REQUEST="$tmp/request" IRIDIUM_SPLIT_RESULT="$tmp/result" \
 IRIDIUM_SPLIT_LOG="$tmp/log/split.log" IRIDIUM_SPLIT_TOOL="$fake" \
     sh "$poc/S02iridium-split" start
-grep -q "Settings > vPod Drive > Erase microSD Card" "$tmp/result" ||
+grep -q "Settings > iPod Drive > Erase microSD Card" "$tmp/result" ||
     fail "a failed erase does not say what to do: $(cat "$tmp/result")"
 
 # The start-up screen says what is being done to the card, then goes on.

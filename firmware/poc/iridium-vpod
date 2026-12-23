@@ -485,9 +485,9 @@ mount_volume() {
     # volume must never both write.
     [ "$dir" != "${SHARE:-/media/internal/music}" ] && mountpoint -q "${SHARE:-/media/internal/music}" 2>/dev/null &&
         do_umount "${SHARE:-/media/internal/music}"
-    [ -b "$DEV" ] || { refuse "There is no vPod drive. Set up your microSD card first."; return 1; }
+    [ -b "$DEV" ] || { refuse "There is no iPod drive. Set up your microSD card first."; return 1; }
     guest_running && { refuse "Your iPod is still running. Stop it, then try again."; return 1; }
-    [ -f /run/podium-usb.disk ] && { refuse "Your computer is using the vPod. Eject it, then try again."; return 1; }
+    [ -f /run/podium-usb.disk ] && { refuse "Your computer is using the iPod. Eject it, then try again."; return 1; }
     if mountpoint -q "$dir" 2>/dev/null; then
         case "$mode" in ro) return 0;; esac
         mount_is_rw "$dir" && return 0

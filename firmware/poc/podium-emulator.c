@@ -5987,9 +5987,13 @@ int main(int argc, char **argv)
                 wheel_pad_start();
             }
             if (runtime.started) {
+                char apply_err[160];
                 logline("runner: restart requested from the Quick Menu");
                 backlight_write(32);
                 runner_stop(&runtime);
+                if (access("/data/iridium/staged", F_OK) == 0 &&
+                    !run_game_installer(&panel, apply_err, sizeof apply_err))
+                    logline("runner: get-more apply failed: %s", apply_err);
                 last_percent = -1;
                 last_state = 0;
                 guest_running = guest_start(&runtime, &panel, "Restarting");

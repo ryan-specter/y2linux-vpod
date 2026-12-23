@@ -1527,11 +1527,11 @@ static void menu_build(struct menu *m, int id)
             menu_add(m, label, SYSTEMS[i].detail, ROW_SYSTEM, i);
         }
         /* The iPod is the product: everything else is one press away. */
-        menu_add(m, "Extras", "Music, Games and More", ROW_OPEN, SCREEN_TOOLS);
+        menu_add(m, "Get More", "Music, Games and More", ROW_OPEN, SCREEN_TOOLS);
         menu_add(m, "Settings", "Wi-Fi, Updates and More", ROW_OPEN, SCREEN_SETTINGS);
         menu_add(m, "Power Off Y2", "Turn Everything Off", ROW_TOOL, TOOL_POWER);
     } else if (id == SCREEN_TOOLS) {
-        m->title = "Extras";
+        m->title = "Get More";
         if (xp_youtube)
             menu_add(m, "YouTube Music", NULL, ROW_TOOL, TOOL_YOUTUBE);
         if (xp_wireless)
@@ -1560,8 +1560,8 @@ static void menu_build(struct menu *m, int id)
         if (access("/usr/bin/iridium-repair", X_OK) == 0 || access(IRIDIUM_STATE "/repair.sh", X_OK) == 0)
             menu_add(m, "Repair Iridium", NULL, ROW_TOOL, TOOL_REPAIR);
     } else if (id == SCREEN_DRIVE) {
-        /* Everything about the microSD drive the vPod uses as its disk. */
-        m->title = "vPod Drive";
+        /* Everything about the microSD drive the iPod uses as its disk. */
+        m->title = "iPod Drive";
         if (access(SPLIT_TOOL, X_OK) == 0)
             menu_add(m, "Set Up microSD Card", NULL, ROW_TOOL, TOOL_STORAGE);
         menu_add(m, "USB", NULL, ROW_TOOL, TOOL_USB);
@@ -1590,7 +1590,7 @@ static void menu_build(struct menu *m, int id)
     } else if (id == SCREEN_SETUP) {
         /* Initial installation after Menu+Select held for 12 s: the guest is
          * stopped, so the drive can be reset and the latest builds installed. */
-        m->title = "vPod Setup";
+        m->title = "iPod Setup";
         if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 &&
             access("/usr/bin/mkfs.fat", X_OK) == 0)
             menu_add(m, "Erase and Reinstall", NULL, ROW_TOOL, TOOL_SETUP_RESET);
@@ -1631,7 +1631,7 @@ static void menu_build(struct menu *m, int id)
         menu_add(m, "Wi-Fi", "Networks", ROW_TOOL, TOOL_WIFI);
         menu_add(m, "Bluetooth", "Headphones and Speakers", ROW_TOOL, TOOL_BLUETOOTH);
         menu_add(m, "Software Update", "Get the Latest Version", ROW_OPEN, SCREEN_UPDATE);
-        menu_add(m, "vPod Drive", "microSD Card", ROW_OPEN, SCREEN_DRIVE);
+        menu_add(m, "iPod Drive", "microSD Card", ROW_OPEN, SCREEN_DRIVE);
         menu_add(m, "General", "Name, Time and More", ROW_OPEN, SCREEN_GENERAL);
         if (xp_remote)
             menu_add(m, "Remote Access", "SSH", ROW_OPEN, SCREEN_REMOTE);
@@ -1656,16 +1656,16 @@ static void menu_build(struct menu *m, int id)
         menu_add(m, "Appearance", value, ROW_TOOL, TOOL_THEME);
         /* Y2 sets the clock and time zone over the network and iTunes sync;
          * the vPod's own Time Zone setting is the one the owner chooses. */
-        menu_add(m, "Time Zone", "Set in your vPod", ROW_NOTE, 0);
-        /* The vPod's own Clicker setting decides (iridium-click.h). */
-        menu_add(m, "Click", "Set in your vPod", ROW_NOTE, 0);
+        menu_add(m, "Time Zone", "Set in your iPod", ROW_NOTE, 0);
+        /* The iPod's own Clicker setting decides (iridium-click.h). */
+        menu_add(m, "Click", "Set in your iPod", ROW_NOTE, 0);
         /* A player with one firmware always starts it. */
         if (only_system() < 0)
             menu_add(m, "Start Last iPod", access(AUTOBOOT_FILE, F_OK) == 0 ? "On" : "Off",
                      ROW_TOOL, TOOL_AUTOSTART);
         menu_add(m, "Keep Screen On", keep_awake_on() ? "On" : "Off",
                  ROW_TOOL, TOOL_KEEP_AWAKE);
-        menu_add(m, "Brightness", "Set in your vPod", ROW_NOTE, 0);
+        menu_add(m, "Brightness", "Set in your iPod", ROW_NOTE, 0);
         /* No GPU presenter row: on the Y2 it drew 430-600 ms frames, lost
          * quality against the CPU scaler and hid the Quick Menu (owner,
          * 2026-12-21). The emulator keeps it for developers through
@@ -1737,7 +1737,7 @@ static const struct help_line HELP[] = {
     { "packages using MicroSD desktop storage.", HELP_PACKAGES },
     { "Update lists before looking for new ones.", HELP_PACKAGES },
     { "#Computer", HELP_ALWAYS },
-    { "Plug in USB: the vPod drive appears as", HELP_ALWAYS },
+    { "Plug in USB: the iPod drive appears as", HELP_ALWAYS },
     { "an iPod. Eject it on the computer first.", HELP_ALWAYS },
     { "#Rescue", HELP_ALWAYS },
     { "Hold Menu while this screen appears to", HELP_ALWAYS },
@@ -4357,7 +4357,7 @@ static void extras_catalog_page(struct panel *p, struct inputs *in, const char *
         snprintf(cmd, sizeof cmd, "/usr/bin/iridium-install --list %s 2>&1", kind);
         FILE *f = popen(cmd, "r");
         if (!f) {
-            result_page(p, in, 0, title, "Extras isn't available on this Y2.");
+            result_page(p, in, 0, title, "Get More isn't available on this Y2.");
             return;
         }
         out[0] = 0;
@@ -4785,7 +4785,8 @@ static int space_page(struct panel *p, struct inputs *in, long total_mb, int *wa
         char line[96];
         long ipod = total_mb * *want / 100;
         const struct { const char *name; long mb, used; } side[2] = {
-            {"iPod", ipod, ipod_used}, {"Other files", total_mb - ipod, other_used},
+            {"iPod", ipod, ipod_used},
+            {only_system() >= 0 ? "Player system" : "Desktop & files", total_mb - ipod, other_used},
         };
         struct ir_canvas c = ui_canvas();
         ir_sky_page(&c, "iPod Space");
@@ -4802,7 +4803,7 @@ static int space_page(struct panel *p, struct inputs *in, long total_mb, int *wa
                 ir_text(&c, &UI_SMALL, 300 - ir_text_width(&UI_SMALL, line), y, line, 0xF0F0F0u, 90);
             }
         }
-        ir_text_centred(&c, &UI_SMALL, ui.w / 2, 208, "Turn the wheel to change it.", 0xF0F0F0u, ui.w - 24);
+        ir_text_centred(&c, &UI_SMALL, ui.w / 2, 208, "Turn the wheel to assign space for your iPod.", 0xF0F0F0u, ui.w - 24);
         ir_text_centred(&c, &UI_SMALL, ui.w / 2, 224, "Press the centre button to continue.", 0xF0F0F0u,
                         ui.w - 24);
         ui_present(p);
@@ -4830,7 +4831,7 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb, 
         {UG_OK, "Use This Name"}, {UG_PLAY, "Edit"}, {UG_BACK, "Back"},
     };
     char name[128] = "", suggestion[160] = "", host[16] = "windows";
-    int want = 80;
+    int want = only_system() >= 0 ? 90 : 80;
     if (pending_exists()) {
         pending_read("user", name, sizeof name);
         pending_read("player", suggestion, sizeof suggestion);
@@ -4865,7 +4866,7 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb, 
             if (!name[0])
                 snprintf(name, sizeof name, "My");
             if (!suggestion[0])
-                snprintf(suggestion, sizeof suggestion, "%s's Y2", name);
+                snprintf(suggestion, sizeof suggestion, "%s's iPod", name);
             redraw_name = 0;
         }
         int back = 0;
@@ -6758,11 +6759,16 @@ int main(void)
             autostart = onboarded;
         else if (onboarded == ONBOARDING_MENU)
             autostart = -1;
+        int open_extras = unlink(EXTRAS_OPEN_FILE) == 0;
+        if (open_extras) {
+            autostart = -1;
+            confirm = -1;
+        }
         int choice = next >= 0 ? next
                      : confirm >= 0 ? confirm
                      : autostart >= 0 ? autostart
                      : selector(&panel, &in, first && onboarded != ONBOARDING_MENU, want_packages,
-                                unlink(EXTRAS_OPEN_FILE) == 0);
+                                open_extras);
         conduit_wheel_stop();
         want_packages = 0;
         if (choice == -2) {

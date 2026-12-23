@@ -25,8 +25,8 @@ day('tuesday', 'cyan', 'Tuesday, a song from a&nbsp;café.', 'It was playing whe
     ['Extras', 'YouTube Music', 'Search'], img('ytm.png', 320, 240, 'The YouTube Music page in RepriseOS'), 'flip') +
 day('wednesday', 'night', 'Wednesday, flour on both&nbsp;hands.', 'The player sits on the shelf and the speaker by the window does the singing. You chose it once, weeks ago. Everything you own, in any order, and not one message about a parcel in the middle of the&nbsp;onions.',
     ['Settings', 'Bluetooth', 'your speaker', 'Shuffle Songs'], img('radio.png', 480, 360, 'Bluetooth and Wi-Fi in the iPod’s Settings')) +
-day('thursday', 'lime', 'Thursday, the back&nbsp;seat.', 'Somebody is seven, and it is an hour to grandma’s. You can hand this over without a second thought: there is no feed in it, no shop and nobody to talk to. There is a ball that has to bounce up a tower, and that turns out to be plenty.',
-    ['Extras', 'Games', 'Bounce'], img('wheel/games-list.png', 320, 240, 'The Games list in RepriseOS'), 'rise') +
+day('thursday', 'lime', 'Thursday, the back&nbsp;seat.', 'Somebody is seven, and it is an hour to grandma’s. You can hand this over without a second thought: there is no feed in it, no shop and nobody to talk to. Just a board of gems and a wheel to turn, and that turns out to be plenty.',
+    ['Get More', 'Games', 'Bejeweled'], img('bejeweled-round.png', 980, 240, 'Bejeweled gameplay frames running on the iPod click wheel'), 'rise') +
 day('friday', 'orange', 'Friday, eleven hours by&nbsp;train.', 'You packed on Thursday night: the cable, two audiobooks, a pile of podcasts. The computer said it was done, the player said it was fine to pull the plug. From here on you need a window seat and no signal at all.',
     ['Plug it in', 'drag it over', 'eject', 'go'], img('y2-connected.png', 480, 360, 'The player after a sync: OK to Disconnect'), 'flip') +
 day('saturday', 'violet', 'Saturday, a box in the&nbsp;attic.', 'Inside is a laptop with a cracked hinge, and on it a library that stops in 2009. You plug the player in. The old program sees an iPod, because it has only ever known iPods, and gives it everything, down to the playlist you made for somebody whose name you now say differently.',
@@ -43,7 +43,7 @@ day('sunday', 'yellow', 'Sunday, the good&nbsp;headphones.', 'Nobody needs you b
 <tr><th>lose the cable</th><td>open Settings, then Bluetooth, and pick your headphones.</td></tr>
 <tr><th>get online</th><td>open Settings, then Wi-Fi. Play changes the letters, Previous rubs out, Next is done.</td></tr>
 <tr><th>have a song you don’t own yet</th><td>open Extras, then YouTube Music, and search.</td></tr>
-<tr><th>have a new game</th><td>open Extras, then Get More..., and choose one. It says how big it is and how long it will take.</td></tr>
+<tr><th>have a new game</th><td>open Get More and choose one. It says how big it is and how long it will take.</td></tr>
 <tr><th>put your own music on it</th><td>plug it into <a href="../sync/">your computer</a>, which will think it’s an iPod.</td></tr>
 <tr><th>switch to another speaker, or restart a sulking iPod</th><td>press Menu and the middle button together, wherever you are.</td></tr>
 <tr><th>stop your pocket from skipping songs</th><td>press Power briefly. The wheel goes to sleep.</td></tr>
@@ -59,10 +59,11 @@ lead('The first thing you&nbsp;see.', 'Iridium is the stage manager. It opens th
 scene('night', '<h2 class="left">Who do you want to be&nbsp;today?</h2><div class="right big"><p>Press the button and a short list appears. An iPod. A rebel. A tiny desktop computer. Turn the wheel, press the middle, and the player becomes that thing completely.</p><p>Only ever want the iPod? Then Iridium skips the question and walks you straight in.</p></div>') +
 scene('orange', '<div class="left"><h2>The menu behind the&nbsp;menu.</h2><p class="big">The iPod’s own software has never heard of Wi-Fi. So Iridium waits in the wings. Press Menu and the middle button together, in the middle of a song, and it steps forward: headphones, a network, another speaker across the room.</p><p class="big">Press Menu and it’s gone. The song never stopped.</p><p>The first line says FM Radio. That one is still being built and <a href="../ipod-classic/#not-yet">doesn’t play yet</a>.</p></div><div class="right">' + img('iridium-dark-quickmenu.png', 480, 360, 'The Quick Menu lying over a running iPod: FM Radio, USB, Wi-Fi, Bluetooth, Output, Wireless Audio, YouTube Music, Extras') + '</div>') +
 scene('lime', '<div class="left5">' + img('iridium-light-general.png', 480, 360, 'Iridium’s General settings in the iPod’s light style') + '</div><div class="right7"><h2>It borrowed the iPod’s handwriting.</h2><p class="big">Same letters, same blue bar, same slide from one page to the next. The scroll bar only shows itself while your thumb is on the wheel, because that is when you need it. If you can’t tell where the iPod ends and Iridium begins, we did it right.</p></div>') +
-scene('cyan', '<h2 class="left">It packs the&nbsp;bag.</h2><div class="right big"><p>The first time you put in a memory card, Iridium asks your name and which computer you own, and lays the card out for you. Your songs, playlists and settings live on that card. Move it to another Y2 and your iPod moves with it.</p><p>It also goes shopping. Extras is a shelf of games, little apps and additions for the iPod, with a proper page for each: what it is, who made it, how big it is.</p></div>' + strip([
-  ('extras-item.png', 480, 360, 'An item’s page in Extras with its description, size and what it needs', 'Everything you want to know before you say yes.', ),
+scene('cyan', '<h2 class="left">It packs the&nbsp;bag.</h2><div class="right big"><p>The first time you put in a memory card, Iridium asks your name and which computer you own, and lets you assign space for your iPod. Your songs, playlists and settings live on that card. Move it to another Y2 and your iPod moves with it.</p><p>It also goes shopping. Get More is a shelf of games, little apps and additions for your iPod, with a proper page for each: what it is, who made it, how big it is.</p></div>' + strip([
+  ('extras-item.png', 480, 360, 'An item’s page in Get More with its description, size and what it needs', 'Everything you want to know before you say yes.', ),
   ('extras-progress.png', 480, 360, 'A download with a progress bar in megabytes', 'It tells you how far along it is.'),
-  ('extras-restart-confirm.png', 480, 360, 'A question: restart your iPod to finish?', 'And it asks before it interrupts the music.')])) +
+  ('extras-restart-confirm.png', 480, 360, 'A question: restart your iPod to finish?', 'And it asks before it interrupts the music.'),
+  ('iridium-lock.png', 480, 360, 'Iridium Screen Lock tumbler matching the iPod classic', 'A four-number lock that follows your iPod.')])) +
 onward('yellow', 'vpod/', 'So how does an iPod run on something that isn’t one?', 'With a good lie.'))
 
 page('vpod/', 'vPod: the good lie', 'vPod convinces the iPod’s own software that it is at home. How that works, told without the jargon.', 'yellow',
@@ -78,10 +79,10 @@ page('repriseos/', 'RepriseOS on the Y2: the iPod, continued', 'RepriseOS picks 
 lead('The iPod, continued.', 'Apple put down the pen in 2014. A handful of people picked it up again and called the next chapter RepriseOS.', y2('wheel/c-05.png', 320, 240, 'Cover Flow in RepriseOS')) +
 scene('paper', '<h2 class="left">Everything you remember, plus the things you asked&nbsp;for.</h2><div class="right big"><p>It is still the iPod. Cover Flow still flips, the clock still ticks. But there is a proper equalizer now, a queue you can add to, new looks, and a folder you can fill with music from any computer.</p><p>All of that is the work of the <a href="https://repriseos.com">RepriseOS</a> team. We only gave it a new place to live.</p><p>Two things still wait for their turn, here and on the iPod classic: <a href="../ipod-classic/#not-yet">recording your voice, and FM radio</a>.</p></div>') +
 scene('night', '<h2 class="left5">Then we taught it to go&nbsp;online.</h2><p class="big right7">The Y2 has an antenna. No iPod classic ever did. So we wrote four additions that look as if they had always been there.</p>' + strip([
-  ('wheel/more-0.png', 320, 240, 'Get More... in RepriseOS', '<strong>Get More...</strong> A shelf of games, apps and additions, right inside the iPod.'),
+  ('wheel/more-0.png', 320, 240, 'Get More in RepriseOS', '<strong>Get More.</strong> A shelf of games, apps and additions, right inside the iPod.'),
   ('ytm.png', 320, 240, 'YouTube Music in RepriseOS', '<strong>YouTube Music.</strong> Find a song with the wheel and keep it for the train.'),
   ('radio.png', 480, 360, 'Settings in RepriseOS on the player, with Bluetooth and Wi-Fi in the list', '<strong>Wi-Fi and Bluetooth.</strong> In Settings, between Appearance and Audiobooks, where you’d look for them.')])) +
-scene('yellow', '<div class="left5">' + img('wheel/games-list.png', 320, 240, 'The Games list in RepriseOS') + '</div><div class="right7"><h2>Yes, the games.</h2><p class="big">Somewhere in a drawer you still have a high score. The old click wheel games run again, and next to them the new ones fans have written since: a 2048, a bouncing red ball, and, as the law requires, Doom.</p></div>') +
+scene('yellow', '<div class="left5">' + img('bejeweled-round.png', 980, 240, 'Bejeweled playing on the iPod click wheel') + '</div><div class="right7"><h2>Yes, the games.</h2><p class="big">Somewhere in a drawer you still have a high score. The old click wheel games run again, and next to them the new ones fans have written since: a 2048, a bouncing red ball, and, as the law requires, Doom.</p></div>') +
 scene('pink', '<h2 class="off">We don’t touch a&nbsp;thing.</h2><p class="big off">RepriseOS on the Y2 is RepriseOS, straight from its makers. Our additions are ordinary extensions, the kind anybody can write. When they release a new version, you get the new version.</p><p class="big off"><a href="../developers/">How to write one yourself</a></p>') +
 onward('lime', 'ipod-classic/', 'Prefer it the way it was?', 'Exactly as you left it.'))
 
@@ -146,7 +147,7 @@ day('computer', 'lime', 'The album you ripped at the&nbsp;weekend.', 'Plug in th
 <p>The last step has been checked furthest on our test bench. <a href="../progress/">What works tonight</a> says where it has reached on the player.</p>
 <h2 id="card">The card that came out of a&nbsp;Mac</h2>
 <p>A memory card is laid out one of two ways. A Mac card (HFS+) is at home in a Mac. A Windows or Linux card (FAT32) is at home almost everywhere, and it is the only kind Rockbox can read. If you might ever want Rockbox, choose Windows or Linux when you set the card up.</p>
-<p>Already set up as a Mac card? You can change your mind in Iridium’s settings under vPod Drive. That erases the iPod’s part of the card, so you fill it again afterwards. Everything else on the card stays where it is.</p>
+<p>Already set up as a Mac card? You can change your mind in Iridium’s settings under iPod Drive. That erases the iPod’s part of the card, so you fill it again afterwards. Everything else on the card stays where it is.</p>
 <h2 id="rockbox">Rockbox, PodBox and RockPod</h2>
 <p>Apple’s iPod software follows the iPod’s rules, and RepriseOS builds on the same habits. Rockbox follows yours: folders as deep as you like, FLAC and Ogg, an equalizer with more bands than most people have opinions. PodBox and RockPod are two Rockbox forks made for the iPod classic by <a href="https://github.com/anthonyfletcher/podbox">Anthony Fletcher</a> and <a href="https://github.com/nuxcodes/rockpod">nuxcodes</a>.</p>
 <p>The build makes a first-install package for each of the five: iPod Classic, RepriseOS, Rockbox, PodBox and RockPod. A package for one of them boots straight into that firmware; the full Iridium package keeps them together, one press apart. Rockbox has played with sound on our test bench; its first evening on the player itself is still ahead of us, and <a href="../progress/">What works tonight</a> says when that changes.</p>
@@ -194,8 +195,8 @@ lead('Your first evening with&nbsp;it.', 'A player, an empty memory card, a cabl
 scene('orange', '<div class="left"><h2>Behind the&nbsp;door.</h2><p class="big">Headphones without a cable. Another speaker in the house. A restart when the iPod sulks. It lies over whatever is running, and Menu closes it again.</p><p>You’ll see FM Radio in the list. It doesn’t play yet, and Voice Memos can’t record yet. <a href="../ipod-classic/#not-yet">Here is why</a>.</p></div><div class="right">' + img('iridium-dark-quickmenu.png', 480, 360, 'The Quick Menu') + '</div>') +
 '''<article class="read">
 <h2>Later that evening</h2>
-<h3>Get more</h3>
-<p>In RepriseOS, open Extras and then Get More.... In Iridium, open Extras. It’s the same shelf from two sides: games, small apps, additions. Read the page, press the middle button, watch the bar fill. If the iPod has to restart to finish, it asks you first.</p>
+<h3>Get More</h3>
+<p>In RepriseOS, open Extras and then Get More. In Iridium, open Get More. It’s the same shelf from two sides: games, small apps, additions. Read the page, press the middle button, watch the bar fill. If the iPod has to restart to finish, it asks you first.</p>
 <h3>A song you don’t own yet</h3>
 <p>YouTube Music is on that same menu. The first time, it shows you a short code. Type it into the page it names, on your phone or computer, and you’re signed in everywhere on the player. Search, choose, download. The song goes into your library with the others.</p>
 <h3>A lock</h3>
@@ -241,7 +242,7 @@ scene('yellow', '<h2 class="left">Two ways to pick up the&nbsp;phone.</h2><div c
 <tr><th>Works with</th><td>Everything, Macs too</td><td>Macs</td></tr>
 <tr><th>Rockbox</th><td>Yes</td><td>No</td></tr>
 <tr><th>Its other name</th><td>FAT32</td><td>HFS+</td></tr></tbody></table></div>
-<p>You can change your mind in Iridium’s settings under vPod Drive. It means erasing the iPod’s part of the card, so fill it again afterwards.</p>
+<p>You can change your mind in Iridium’s settings under iPod Drive. It means erasing the iPod’s part of the card, so fill it again afterwards.</p>
 <h2>The one rule</h2>
 <p>Eject before you unplug. An iPod writes its list of songs last, and if you pull the cable a moment too soon, that list is the thing that’s missing. The songs are there. The iPod just doesn’t know it.</p>
 <p>Did it anyway? We all do. Plug it back in, choose <strong>Connect now</strong> in the Quick Menu, and eject properly this time.</p>
@@ -292,7 +293,7 @@ lead('What works tonight.', 'Three kinds of true. It worked on the player in our
 <tr><th>Songs you hear</th><td>Played, but not yet recorded with a microphone</td><td>Yes. Mono songs crashed until 23 December, now they play</td><td>Speaker, headphones and Bluetooth, measured</td></tr>
 <tr><th>First set-up of an empty card</th><td>Once, Windows card</td><td>Both kinds of card</td><td>Again with the new package, start to finish</td></tr>
 <tr><th>Click wheel games</th><td>Installed. Starting them failed, and the fix isn’t on the player yet</td><td>Yes: Bejeweled, PAC-MAN, Tetris, Vortex and others start and play</td><td>The same on the player</td></tr>
-<tr><th>Get More... and Extras</th><td>An older version</td><td>Installs games, apps and additions, also on a card with none</td><td>A download followed from start to song on the player</td></tr>
+<tr><th>Get More</th><td>An older version</td><td>Installs games, apps and additions, also on a card with none</td><td>A download followed from start to song on the player</td></tr>
 <tr><th>YouTube Music</th><td>Searches and downloads. The songs didn’t show up in the library</td><td>Yes, all the way to playing</td><td>The fix on the player</td></tr>
 <tr><th>Wi-Fi and Bluetooth menus</th><td>Yes</td><td>Yes</td><td>A headset for a whole day</td></tr>
 <tr><th>Your language stays chosen</th><td>No, it asks at every start</td><td>Yes</td><td>The fix on the player, and a gentler way to switch off</td></tr>

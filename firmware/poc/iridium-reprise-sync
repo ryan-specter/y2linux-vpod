@@ -61,7 +61,7 @@ if pidof runner-y2 >/dev/null 2>&1 || pidof podium-emulator >/dev/null 2>&1; the
 fi
 printf '@progress 0 Checking RepriseOS extensions\n'
 MNT=$(mktemp -d /tmp/reprise-sync.XXXXXX) || exit 1
-why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || { echo "error: ${why:-Your vPod is busy. Try again.}" >&2; exit 1; }
+why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || { echo "error: ${why:-Your iPod is busy. Try again.}" >&2; exit 1; }
 R="$MNT/Reprise/Extensions"
 mkdir -p "$R" || { echo "error: the guest volume has no Reprise folder" >&2; exit 1; }
 

@@ -255,7 +255,7 @@ def stage_from_seed(stage: Path, seed_dir: Path) -> None:
         put(stage, f"data/podium/{rel}", src.read_bytes(), 0o644)
     ident_src = seed_dir / "guest/identity"
     if ident_src.is_file():
-        ident = ident_src.read_text().strip() or "video"
+        ident = ident_src.read_text().strip() or "classic65"
     else:
         ident = detect_ipsw_identity((seed_dir / "guest/firmware.bin").read_bytes())
     put(stage, "data/podium/guest/identity", f"{ident}\n".encode(), 0o644)

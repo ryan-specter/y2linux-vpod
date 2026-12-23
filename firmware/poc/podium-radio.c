@@ -1908,7 +1908,7 @@ static void extras_catalog_page(const char *kind, const char *title)
 
         if (extras_install(out, sizeof out, NULL, "--list", kind, NULL) != 0) {
             const char *why = ctl_error(out);
-            message(IR_SYM_ALERT, title, why ? why : "Extras isn't available on this Y2.", 5000);
+            message(IR_SYM_ALERT, title, why ? why : "Get More isn't available on this Y2.", 5000);
             return;
         }
         for (char *p = out; *p && n < MAX_ITEMS; ) {
@@ -1959,10 +1959,10 @@ static void extras_catalog_page(const char *kind, const char *title)
         snprintf(text, sizeof text, "%s %s?\n\n%s", remove ? "Remove" : "Install", label,
                  remove ? "It is removed after a restart."
                         : "It downloads now and installs after a restart.");
-        if (!confirm("Extras", text, remove ? "Remove" : "Install"))
+        if (!confirm("Get More", text, remove ? "Remove" : "Install"))
             continue;
         if (!remove && !test_dir && !iridium_online()) {
-            message(IR_SYM_WIFI, "Extras", "Connect to Wi-Fi\n\nYou need it to download from Extras.", 3500);
+            message(IR_SYM_WIFI, "Get More", "Connect to Wi-Fi\n\nYou need it to download from Get More.", 3500);
             if (wifi_setup_page() != 0)
                 continue;
         }
@@ -2016,7 +2016,7 @@ static void extras_page(void)
         add(it, &n, 1, 'g', NULL, "RepriseOS Games");
         add(it, &n, 1, 'a', NULL, "Apps");
         add(it, &n, 1, 'e', NULL, "Extensions");
-        int k = choose_pane("Extras", it, n, &sel, IR_ICON_EXTENSIONS);
+        int k = choose_pane("Get More", it, n, &sel, IR_ICON_EXTENSIONS);
         if (k < 0)
             break;
         if (it[k].tag == 'c')
@@ -2029,7 +2029,7 @@ static void extras_page(void)
             extras_catalog_page("extension", "Extensions");
     }
     if (extras_any_staged() &&
-        confirm("Extras", "Restart your iPod to finish?\n\nThe music stops for a moment.", "Restart") &&
+        confirm("Get More", "Restart your iPod to finish?\n\nThe music stops for a moment.", "Restart") &&
         act("iPod", "Restarting Your iPod", NULL, "guest-restart", NULL, NULL)) {
         usleep(1200000);                /* until the front end draws its own screen */
         menu_leave = 1;
@@ -2272,7 +2272,7 @@ static void top_page(void)
         add(it, &n, 1, 'a', route, "Output");
         add(it, &n, 1, 's', NULL, "Wireless Audio");
         add(it, &n, 1, 'y', NULL, "YouTube Music");
-        add(it, &n, 1, 'e', NULL, "Extras");
+        add(it, &n, 1, 'e', NULL, "Get More");
         add(it, &n, 1, 'R', "The Music Stops", "Restart iPod");
         add(it, &n, 1, 'S', "Back to Iridium", "Shut Down iPod");
         add(it, &n, 1, 'P', "Turn Everything Off", "Power Off Y2");

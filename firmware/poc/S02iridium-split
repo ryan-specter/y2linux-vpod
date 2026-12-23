@@ -91,7 +91,7 @@ start)
             say "No microSD card" "Put your card back in and try again."
             ;;
         factory:*)
-            say "Your card wasn't erased" "To try again, choose Settings > vPod Drive > Erase microSD Card."
+            say "Your card wasn't erased" "To try again, choose Settings > iPod Drive > Erase microSD Card."
             ;;
         # A set-up formats before it mounts, and there is no undo for the
         # format. A volume that will not unmount needs a restart, not another
@@ -100,7 +100,7 @@ start)
             say "Restart your Y2" "Your card is set up, but it needs a restart before you use it."
             ;;
         stage\ *)
-            say "Your card isn't set up" "To try again, choose Settings > vPod Drive > Set Up microSD Card."
+            say "Your card isn't set up" "To try again, choose Settings > iPod Drive > Set Up microSD Card."
             ;;
         *)
             # A step that failed after others were done: put them back. If

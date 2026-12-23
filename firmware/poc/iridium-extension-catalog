@@ -45,7 +45,7 @@ trap 'exit 1' INT TERM
 
 mount_vpod() {
     MNT=$(mktemp -d /tmp/ext-catalog.XXXXXX) || fail "Your Y2 is out of space."
-    why=$("$VPOD" mount "$MNT" "$1" 2>&1 >/dev/null) || { rmdir "$MNT"; MNT=; fail "${why:-Your vPod is busy. Try again.}"; }
+    why=$("$VPOD" mount "$MNT" "$1" 2>&1 >/dev/null) || { rmdir "$MNT"; MNT=; fail "${why:-Your iPod is busy. Try again.}"; }
 }
 
 # sha FILE: its SHA-256, or nothing.
