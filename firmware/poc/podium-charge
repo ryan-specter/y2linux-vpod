@@ -86,6 +86,7 @@ number() {
 }
 
 in_finish=0
+prev_finish=0
 best=
 while :; do
     if read_state; then
@@ -108,6 +109,7 @@ while :; do
             fi
             restore
             in_finish=0
+            prev_finish=0
             best=
         else
             if [ "$below" = 1 ] && [ -f "$charged" ]; then
@@ -115,7 +117,10 @@ while :; do
                 logline "pack below 4.0 V: plug mark cleared"
             fi
             if [ "$finish" != 0 ] && [ "$below" = 0 ]; then
-                if [ "$below" = 0 ] && [ ! -f "$charged" ]; then
+                # Set the plug mark once on the transition to finish; a pack
+                # that falls below 4.0 V and rises again while the kernel
+                # still reports the same finish must not flicker it back on.
+                if [ "$prev_finish" = 0 ] && [ ! -f "$charged" ]; then
                     : > "$charged" 2>/dev/null || :
                     logline "end voltage reached: plug mark set"
                 fi
@@ -148,6 +153,7 @@ while :; do
                 in_finish=0
                 best=
             fi
+            if [ "$finish" != 0 ]; then prev_finish=1; else prev_finish=0; fi
         fi
     fi
     sleep "$interval"

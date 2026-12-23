@@ -82,6 +82,16 @@ write_state 3999000 0 1 1 1 CONSTANT_CURRENT
 sleep 2
 [ ! -f "$tmp/charged" ] || { echo "test-charge: below 4.0 V did not clear the plug mark" >&2; exit 1; }
 
+# Rising above 4.0 V while finish stays set must not flicker the mark back on.
+write_state 4020000 0 1 1 1 CONSTANT_CURRENT
+sleep 2
+[ ! -f "$tmp/charged" ] || { echo "test-charge: plug mark came back before a new finish" >&2; exit 1; }
+write_state 4020000 0 0 1 1 CONSTANT_CURRENT
+sleep 2
+write_state 4020000 0 1 1 1 CONSTANT_CURRENT
+sleep 2
+[ -f "$tmp/charged" ] || { echo "test-charge: a new finish did not set the plug mark" >&2; exit 1; }
+
 [ "$(cat "$tmp/ceiling")" = 650000 ] || { echo "test-charge: final ceiling is not the old one" >&2; exit 1; }
 grep -q "ceiling 70000 uA" "$tmp/charge.log" || { echo "test-charge: step was not logged" >&2; exit 1; }
 
