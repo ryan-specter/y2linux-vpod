@@ -666,8 +666,7 @@ static int enter_text(const char *title, char *out, size_t size)
     size_t len = strlen(out);
 
     for (;;) {
-        const char *chars = IR_CHARSET_SETS[set];
-        int n = (int)strlen(chars), choices = ir_charset_choices(set);
+        int enter = ir_charset_enter_index(set), choices = enter + 1;
         struct ir_canvas c = { panel.back, panel.width, panel.height };
         ir_entry_screen(&c, title, "Search", "Find a song on YouTube Music", out, set, pick, 1);
         panel_present();
@@ -675,8 +674,8 @@ static int enter_text(const char *title, char *out, size_t size)
         case K_UP: pick = (pick + choices - 1) % choices; break;
         case K_DOWN: pick = (pick + 1) % choices; break;
         case K_SELECT:
-            if (pick == n) return 1;
-            if (len + 1 < size) { out[len++] = chars[pick]; out[len] = 0; }
+            if (pick == enter) return 1;
+            if (len + 1 < size) { out[len++] = ir_charset_pick(set, pick); out[len] = 0; }
             break;
         case K_LEFT:
             if (len) out[--len] = 0;

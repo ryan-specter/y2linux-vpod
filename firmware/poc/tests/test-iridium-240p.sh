@@ -150,6 +150,27 @@ static int check_setup_copy(void)
     return words <= 30;
 }
 
+/* Every character set has a Space key: two wheel-up stops from the first
+ * character wrap to Space, and Select types it. */
+static int check_space_entry(struct panel *p, struct inputs *in)
+{
+    static const int keys[] = { KEY_UP, KEY_UP, KEY_ENTER, KEY_RIGHT };
+    for (int set = 0; set < IR_CHARSET_COUNT; set++) {
+        char out[8] = "";
+        key_q_head = 0;
+        key_q_count = 0;
+        if (set) {
+            key_queue[key_q_count++] = KEY_PLAYPAUSE;
+        }
+        for (unsigned k = 0; k < sizeof keys / sizeof keys[0]; k++)
+            key_queue[key_q_count++] = keys[k];
+        if (text_entry_ex(p, in, "Your name", NULL, out, sizeof out, 0, "") != 1 ||
+            strcmp(out, " ") != 0)
+            return 0;
+    }
+    return 1;
+}
+
 /* The next keys a page reads, so a page that waits for input can be drawn. */
 static void press(int a, int b)
 {
@@ -208,6 +229,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "FAIL: the set-up copy is longer than 30 words\n");
         return 1;
     }
+    struct inputs in;
+    memset(&in, 0, sizeof in);
+    if (!check_space_entry(&p, &in)) {
+        fprintf(stderr, "FAIL: the keyboard cannot type a space on every character set\n");
+        return 1;
+    }
     system_add("iPod", "Classic", "ipod");
     system_add("Rockbox", "Player", "rockbox");
     system_add("Linux", "Desktop", "linux");
@@ -237,8 +264,6 @@ int main(int argc, char **argv)
     static const struct ui_hint hints[] = {{UG_OK, "Set Up"}, {UG_BACK, "Not Now"}};
     message_render_hints(&p, IR_SYM_CARD, "New microSD Card", CARD_SETUP_TEXT, hints, 2);
     dump(&p, dir, "conduit-onboarding");
-    struct inputs in;
-    memset(&in, 0, sizeof in);
     int share = 80;
     press(KEY_BACK, 0);
     space_page(&p, &in, 122000, &share, 9500, 2048);

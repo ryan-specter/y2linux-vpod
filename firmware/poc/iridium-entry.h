@@ -42,7 +42,9 @@ IR_LIST_FN void ir_entry_screen(const struct ir_canvas *c, const char *title, co
     static int first, last_set = -1;    /* the strip's first letter, and for which set */
     const struct iridium_palette *pal = iridium_theme_current();
     const char *chars = IR_CHARSET_SETS[set];
-    int n = (int)strlen(chars), choices = n + 1, x = search ? 66 : 12, room = c->w - x - 12;
+    int space = ir_charset_space_index(set);
+    int enter = ir_charset_enter_index(set), choices = enter + 1;
+    int x = search ? 66 : 12, room = c->w - x - 12;
 
     for (int i = 0; i < c->w * c->h; i++)
         c->px[i] = pal->ground;
@@ -88,12 +90,14 @@ IR_LIST_FN void ir_entry_screen(const struct ir_canvas *c, const char *title, co
         int kx = 108 + (i - first) * IR_ENTRY_KEY_W, cx = kx + IR_ENTRY_KEY_W / 2;
         if (i == pick)
             IR_ENTRY_SLICE(c, kx, 184, IR_ENTRY_KEY_W, KEY);
-        if (i == n) {                   /* the last choice is Return */
+        if (i == enter) {               /* the last choice is Return */
             for (int k = 0; k < IR_ENTER_GLYPH_W * IR_ENTER_GLYPH_H; k++)
                 ir_osos_blend(c->px, c->w, c->h, cx - IR_ENTER_GLYPH_W / 2 + k % IR_ENTER_GLYPH_W,
                               187 + k / IR_ENTER_GLYPH_W, 0xFFFFFFu, IR_ENTER_GLYPH[k]);
+        } else if (i == space) {
+            ir_text_centred(c, &UI_TITLE, cx, 199, "SPC", 0xFFFFFFu, IR_ENTRY_KEY_W + 4);
         } else {
-            char key[2] = { chars[i] == ' ' ? '_' : chars[i], 0 };
+            char key[2] = { chars[i], 0 };
             ir_text_centred(c, &UI_HEAD, cx, 201, key, 0xFFFFFFu, IR_ENTRY_KEY_W + 4);
         }
     }

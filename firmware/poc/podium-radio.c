@@ -793,8 +793,7 @@ static int enter_text(const char *title, char *out, size_t size, int secret)
 
     out[0] = 0;
     for (;;) {
-        const char *chars = IR_CHARSET_SETS[set];
-        int n = (int)strlen(chars), choices = ir_charset_choices(set);
+        int enter = ir_charset_enter_index(set), choices = enter + 1;
         char stars[256];
         size_t m = len < sizeof(stars) - 1 ? len : sizeof(stars) - 1;
         memset(stars, '*', m);
@@ -806,10 +805,10 @@ static int enter_text(const char *title, char *out, size_t size, int secret)
         case K_UP: pick = (pick + choices - 1) % choices; break;
         case K_DOWN: pick = (pick + 1) % choices; break;
         case K_SELECT:
-            if (pick == n)
+            if (pick == enter)
                 return 1;
             if (len + 1 < size) {
-                out[len++] = chars[pick];
+                out[len++] = ir_charset_pick(set, pick);
                 out[len] = 0;
             }
             break;

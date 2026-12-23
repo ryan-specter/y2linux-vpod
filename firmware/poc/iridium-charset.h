@@ -1,10 +1,10 @@
 /* Shared on-screen character sets and Return glyph for Iridium text entry.
  *
  * All Iridium text inputs (conduit, radio, YouTube Music) use these four
- * sets, like OSOS song search (abc, ABC, 123, symbols with space). Every set
- * adds one final choice, the Return/Enter glyph, so the wheel can select it
- * on screen and Select accepts; the Next-track button also confirms and is
- * named "Enter" in hints. */
+ * sets, like OSOS song search (abc, ABC, 123, symbols). Every set adds a
+ * Space key and one final Return/Enter glyph after the characters, so the
+ * wheel can always type a space and select Enter on screen; the Next-track
+ * button also confirms and is named "Enter" in hints. */
 #ifndef IRIDIUM_CHARSET_H
 #define IRIDIUM_CHARSET_H
 
@@ -16,7 +16,7 @@ static const char *const IR_CHARSET_SETS[IR_CHARSET_COUNT] = {
     "abcdefghijklmnopqrstuvwxyz",
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
     "0123456789",
-    "!@#$%^&*()-_=+.,:;?/'\"[]{}<>|\\`~ ",
+    "!@#$%^&*()-_=+.,:;?/'\"[]{}<>|\\`~",
 };
 static const char *const IR_CHARSET_NAMES[IR_CHARSET_COUNT] = { "abc", "ABC", "123", "#+=" };
 
@@ -42,10 +42,28 @@ static const uint8_t IR_ENTER_GLYPH[IR_ENTER_GLYPH_W * IR_ENTER_GLYPH_H] = {
       0,   0,   0,   0,   0,   0,   0,  42,   0,   0,   0,   0,   0,   0,   0,   0,
 };
 
-/* Number of character choices (the last choice is Enter). */
+/* Index of the Space choice, which follows the set's characters. */
+static inline int ir_charset_space_index(int set)
+{
+    return (int)strlen(IR_CHARSET_SETS[set]);
+}
+
+/* Index of the Enter choice (the last choice in every set). */
+static inline int ir_charset_enter_index(int set)
+{
+    return ir_charset_space_index(set) + 1;
+}
+
+/* Number of character choices (characters, Space, then Enter). */
 static inline int ir_charset_choices(int set)
 {
-    return (int)strlen(IR_CHARSET_SETS[set]) + 1;
+    return ir_charset_enter_index(set) + 1;
+}
+
+/* The character of a choice that is not Enter. */
+static inline char ir_charset_pick(int set, int pick)
+{
+    return pick == ir_charset_space_index(set) ? ' ' : IR_CHARSET_SETS[set][pick];
 }
 
 #endif
