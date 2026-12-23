@@ -400,4 +400,36 @@ guest_session ipod || fail "the session returned nonzero on the second replug"
 [ ! -s "$tmp/charge_error" ] || fail "a charge-only cable created a bridge request after the eject test: $(cat "$tmp/charge_error")"
 [ -e "$BRIDGE" ] || fail "the session did not offer the port again after the second replug"
 
+# ---- Connect now in Alternative mode after an eject ----
+# The guest keeps running after the eject, so the main loop used to see
+# guest_running and never consume the request. The action helper must name the
+# disk export and the main loop must treat it like a new plug-in.
+sed -n '/^# >>> connect-now/,/^# <<< connect-now/p' "$src" > "$tmp/cn.sh"
+[ -s "$tmp/cn.sh" ] || fail "the Connect now helper is not marked in podium-usbd"
+# shellcheck disable=SC1090
+. "$tmp/cn.sh"
+in_disk=0
+guest_running() { return 0; }
+usb_host_attached() { return 0; }
+: > "$CONNECT_NOW"; : > "$LINUX_DISK"
+[ "$(connect_now_action)" = disk ] || fail "Alternative mode after an eject did not ask for the disk"
+usb_host_attached() { return 1; }
+[ "$(connect_now_action)" = charger ] || fail "Connect now with a charger did not report no host"
+usb_host_attached() { return 0; }
+rm -f "$LINUX_DISK"
+[ "$(connect_now_action)" = session ] || fail "default mode did not leave Connect now to the session"
+rm -f "$CONNECT_NOW"
+guest_running() { return 1; }
+[ "$(connect_now_action)" = none ] || fail "no request must be a no-op"
+: > "$CONNECT_NOW"
+[ "$(connect_now_action)" = player ] || fail "Connect now outside a guest did not present the player"
+rm -f "$CONNECT_NOW"
+
+# The loop consumes it and sets host_plugged so the Alternative-mode block
+# runs with the cable still attached.
+grep -q 'connect_now_action' "$src" || fail "the main loop does not call the Connect now helper"
+grep -q 'connect_now_plug=1' "$src" || fail "Connect now does not mark a new plug-in for Alternative mode"
+
 echo "test-usbd-guest: ok"
+
+# ---- bridge start wait ----

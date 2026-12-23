@@ -126,7 +126,7 @@ write_result() {
 status() {
     write_list
     summary="$(counted "$(count_ext)" extension extensions), $(counted "$(count_games)" game games)"
-    write_result "$summary" "Settings > Apps & Extras"
+    write_result "$summary" "Extras"
     say "ok: $summary"
 }
 

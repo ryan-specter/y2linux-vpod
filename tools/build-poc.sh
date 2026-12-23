@@ -95,7 +95,7 @@ mkdir -p "$root/firmware/.cache/poc"
         acc.c armemu.c cable.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c \
         dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c dev_usb.c \
         disk_extent.c dock.c dram_backing.c frameout.c hle.c hostprof.c \
-        image_patch.c interp.c jit.c machine.c main.c media.c privtrap.c \
+        image_patch.c interp.c jit.c jobs.c machine.c main.c media.c privtrap.c \
         pv.c rb_root.c s5l8702.c uartc.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c usb_role.c vcpu.c vdisk.c video.c \
         "$root"/firmware/runner/faad/*.o \
         -lpthread -lm -Wl,-Ttext-segment=0x30000000 -Wl,-z,noseparate-code \

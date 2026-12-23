@@ -575,6 +575,24 @@ port_release() { [ -x "$PORT" ] && "$PORT" release "$1" >/dev/null 2>&1; }
 # (2026-12-03: pids 767 and 27512, both past their first poll).
 retired() { [ "$(cat "$GENFILE" 2>/dev/null)" != "$gen" ]; }
 
+# >>> connect-now
+# What a Connect now request asks for right now: "session" means the guest's
+# own USB session will consume it; "player" presents the player from the main
+# loop; "disk" asks Alternative mode to export the disk again with the same
+# computer attached; "charger" has no data host and consumes the request.
+# After an eject in Alternative mode the guest keeps running, so the old
+# main-loop test (only when no guest runs) left the request forever.
+connect_now_action() {
+    [ -e "$CONNECT_NOW" ] || { echo none; return 0; }
+    if ! guest_running; then echo player; return 0; fi
+    if [ -e "$LINUX_DISK" ] && [ "$in_disk" = 0 ]; then
+        if usb_host_attached; then echo disk; else echo charger; fi
+        return 0
+    fi
+    echo session
+}
+# <<< connect-now
+
 # The guest never answered: leave its bridge and hand the drive to Linux's
 # disk mode so the computer can still mount and sync. Disk mode ends on the
 # next cable-out. $1 is the reason for the log.
@@ -1193,14 +1211,28 @@ while :; do
     fi
     last_guest_pid=$cur_pid
     last_mode=$cur_mode
-    # Connect now outside a guest session: an eject's wait-for-unplug is
-    # forgotten, so the next pass presents the player again with the cable
-    # still in. (Inside a guest session guest_session consumes the request.)
-    if [ -e "$CONNECT_NOW" ] && ! guest_running; then
+    # Connect now outside a guest session, and in Alternative mode while the
+    # guest keeps running after an eject: forget an eject's wait-for-unplug and
+    # present the player or disk again with the cable still in. (Inside a
+    # default guest session guest_session consumes the request itself.)
+    connect_now_plug=0
+    case "$(connect_now_action)" in
+    player)
         rm -f "$CONNECT_NOW"
         wait_unplug=0; bound_seen=0; out_polls=0; configured=0
         log "Connect now: presenting the player to the computer again"
-    fi
+        ;;
+    disk)
+        rm -f "$CONNECT_NOW"
+        wait_unplug=0; bound_seen=0; out_polls=0; configured=0
+        connect_now_plug=1
+        log "Connect now: presenting the disk to the computer again"
+        ;;
+    charger)
+        rm -f "$CONNECT_NOW"
+        log "Connect now: no computer on the cable (charger or nothing); nothing to present"
+        ;;
+    esac
     storage_policy
     if [ "$share_try" -le 0 ]; then
         menu_share
@@ -1212,6 +1244,7 @@ while :; do
     usb_host_attached && host_now=1
     host_plugged=0
     [ "$host_now" = 1 ] && [ "$host_seen" = 0 ] && host_plugged=1
+    [ "$connect_now_plug" = 1 ] && [ "$host_now" = 1 ] && host_plugged=1
     host_seen=$host_now
     # Mode switched back to Default while a guest runs: forget an old eject
     # wait so the guest's own USB is offered on the cable without a replug.

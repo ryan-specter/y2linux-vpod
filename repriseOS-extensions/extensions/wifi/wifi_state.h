@@ -58,6 +58,15 @@ void wifi_model_forget(struct wifi_model *m, uint32_t idx);
  * screen announces before it blocks on the host (such as joining). */
 void wifi_model_note(struct wifi_model *m, const char *text);
 
+/* Apply the reply of a background scan job (operations 29/30), then refresh
+ * the adapter state and saved list. */
+void wifi_model_scan_reply(struct wifi_model *m, const char *reply);
+
+/* Build a join request for a background job. Returns 0 after putting the
+ * validation message in `m->notice` when a password is needed or invalid. */
+int wifi_model_join_request(struct wifi_model *m, uint32_t idx, const char *password,
+                            char *out, uint32_t capacity);
+
 /* Short caption for the Settings preview pane. */
 const char *wifi_model_pane_caption(const struct wifi_model *m);
 

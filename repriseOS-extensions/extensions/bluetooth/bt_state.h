@@ -46,6 +46,13 @@ void bt_model_connect(struct bt_model *m, uint32_t idx);
 void bt_model_disconnect(struct bt_model *m, uint32_t idx);
 void bt_model_forget(struct bt_model *m, uint32_t idx);
 
+/* Apply a background scan job's reply (operations 29/30) and refresh. */
+void bt_model_scan_reply(struct bt_model *m, const char *reply);
+
+/* Apply a background action job's result (connect, disconnect, forget,
+ * power) and refresh. `ok` is 0 with the error text in `reply`. */
+void bt_model_action_reply(struct bt_model *m, int ok, const char *reply);
+
 /* Return a short caption suitable for the Settings preview pane. */
 const char *bt_model_pane_caption(const struct bt_model *m);
 

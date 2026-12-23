@@ -16,9 +16,9 @@
 # process and network namespaces of its own:
 #   mac, windows  a blank card: the set-up wizard's request, the restart that
 #                 prepares the card (S02iridium-split), the start that installs
-#                 RepriseOS on it (S90conduit), then the iPod
+#                 the package's guest files on it (S90conduit), then the iPod
 #   wiped, wiped-mac
-#                 the windows (or mac) card again, as RepriseOS left it, in a
+#                 the windows (or mac) card again, as the guest left it, in a
 #                 player whose data was erased: the card is used as it is, under
 #                 its own name, with no question asked
 #   erase-mac, erase-windows
@@ -34,8 +34,10 @@
 #   swap          one player, two cards: the windows card, then the mac one,
 #                 then the windows one again. Each starts as the iPod it is
 #   no-card       no card: nothing is prepared and the player says so
-# The iPod is the package's own RepriseOS in RUNNER on the package's own view
-# of the card. It passes when it draws its interface and names no missing disk.
+# The package flavour (reprise, rockbox, classic) is detected from its
+# experience contract (or RIG_KIND=reprise|rockbox|classic). The iPod is the
+# package's own guest in RUNNER on the package's own view of the card. It
+# passes when it draws its interface and names no missing disk.
 # Daemons, radio and USB tools are stubs: they need the player.
 set -eu
 zip=${1:?package zip}
@@ -56,6 +58,34 @@ free() {
 trap free EXIT
 free
 
+# Wait for udev and create any missing /dev/loopNp{1,2} nodes from sysfs.
+# Reusing a loop minor right after losetup -d (e.g. mac -> wiped-mac) can leave
+# sysfs populated while the host /dev/loopNp2 node is missing or lagging.
+ensure_loop_nodes() {
+    _el_dev=$1
+    case "$_el_dev" in /dev/loop[0-9]*) ;; *) return 0;; esac
+    command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || :
+    for _el_n in 1 2; do
+        _el_s=/sys/class/block/${_el_dev##*/}p$_el_n
+        if [ -r "$_el_s/dev" ] && [ ! -b "${_el_dev}p$_el_n" ]; then
+            _el_v=$(cat "$_el_s/dev")
+            mknod -m 660 "${_el_dev}p$_el_n" b "${_el_v%:*}" "${_el_v#*:}"
+        fi
+    done
+}
+attach_card() {
+    _ac_dev=$(losetup -f --show -P "$1")
+    ensure_loop_nodes "$_ac_dev"
+    echo "$_ac_dev"
+}
+
+if [ -n "${RIG_KIND:-}" ]; then
+    case "$RIG_KIND" in
+    reprise|rockbox|classic) ;;
+    *) fail "unknown RIG_KIND=$RIG_KIND (expected reprise, rockbox, or classic)";;
+    esac
+fi
+
 if [ ! -s "$work/Y2ROOT.img" ]; then
     python3 - "$zip" "$work" <<'PY'
 import os, sys, zipfile
@@ -73,12 +103,38 @@ modprobe -a loop hfsplus vfat exfat nls_utf8 2>/dev/null || :
 mkdir -p "$work/lower"
 mountpoint -q "$work/lower" || mount -o loop,ro "$work/Y2ROOT.img" "$work/lower"
 
+detect_kind() {
+    if [ -n "${RIG_KIND:-}" ]; then
+        echo "$RIG_KIND"; return 0
+    fi
+    _exp="$work/lower/usr/share/podium/seed/podium/experience"
+    if [ -r "$_exp" ]; then
+        case "$(sed -n 's/^single=//p' "$_exp" | head -n 1)" in
+        rockbox*) echo rockbox; return 0;;
+        classic)  echo classic; return 0;;
+        reprise)  echo reprise; return 0;;
+        esac
+    fi
+    if command -v debugfs >/dev/null 2>&1 && [ -s "$work/Y2DATA.img" ]; then
+        if debugfs -R 'stat /podium/guest/classic/reprise.bin' "$work/Y2DATA.img" 2>/dev/null | grep -q 'Inode:'; then
+            echo reprise; return 0
+        elif debugfs -R 'stat /podium/rb/ipod6g/rockbox.bin' "$work/Y2DATA.img" 2>/dev/null | grep -q 'Inode:'; then
+            echo rockbox; return 0
+        elif debugfs -R 'stat /podium/guest/classic/osos-2.0.5.body' "$work/Y2DATA.img" 2>/dev/null | grep -q 'Inode:'; then
+            echo classic; return 0
+        fi
+    fi
+    echo reprise
+}
+rig_kind=$(detect_kind)
+echo "first-install-rig: package kind=$rig_kind"
+
 # --- inside the player ------------------------------------------------------
 # Runs in the namespaces: $1 the case's folder, $2 its card (or none), $3 the
-# request of the restart (or none).
+# request of the restart (or none), $4 the package kind (reprise|rockbox|classic).
 cat > "$work/player.sh" <<'EOF'
 set -eu
-c=$1 card=$2 request=$3 r=$1/root
+c=$1 card=$2 request=$3 kind=${4:-reprise} r=$1/root
 mount --make-rprivate /
 mount -t overlay overlay -o "lowerdir=$c/../lower,upperdir=$c/upper,workdir=$c/wk" "$r"
 mount -o loop "$c/data.img" "$r/data"
@@ -147,7 +203,7 @@ y2() { chroot "$r" /bin/sh -c "$1"; }
 
 case $request in cut*)                      # the battery goes while the card is prepared
     secs=${request#cut} request=${request#* } secs=${secs%% *}
-    printf "user=Ryan\nplayer=Ryan's Y2\nhost=%s\npct=80\nfirmware=reprise\n" "${request##* }" \
+    printf "user=Ryan\nplayer=Ryan's Y2\nhost=%s\npct=80\nfirmware=%s\n" "${request##* }" "$kind" \
         > "$r/data/podium/onboarding"
     echo "$request" > "$r/data/podium/split-request"
     y2 "/etc/init.d/S02iridium-split start" > "$c/s02.log" 2>&1 &
@@ -157,7 +213,7 @@ case $request in cut*)                      # the battery goes while the card is
     exit 0;;
 esac
 case $request in stage\ *)                  # the restart that prepares the card
-    printf "user=Ryan\nplayer=Ryan's Y2\nhost=%s\npct=80\nfirmware=reprise\n" "${request##* }" \
+    printf "user=Ryan\nplayer=Ryan's Y2\nhost=%s\npct=80\nfirmware=%s\n" "${request##* }" "$kind" \
         > "$r/data/podium/onboarding"
     echo "$request" > "$r/data/podium/split-request"
     y2 "/etc/init.d/S02iridium-split start" > "$c/s02.log" 2>&1 || :
@@ -188,15 +244,28 @@ if grep -q '^/dev/' "$c/path"; then
     # What the front end does before it starts the iPod: the library, the card
     # released, the view of it (it builds the view first; the order of those
     # two makes no difference to either).
-    y2 "iridium-reprise-sync apply" > "$c/reprise-sync.log" 2>&1 || echo "reprise-sync: status $?" >> "$c/problems"
+    read -r type offset < "$c/fs"
+    if [ "$kind" = reprise ]; then
+        y2 "iridium-reprise-sync apply" > "$c/reprise-sync.log" 2>&1 || echo "reprise-sync: status $?" >> "$c/problems"
+    fi
     y2 "IRIDIUM_VPOD_ALLOW_EMULATOR=1 iridium-vpod sync" > "$c/sync.log" 2>&1 || echo "vpod sync: status $?" >> "$c/problems"
     y2 "iridium-vpod unshare" > "$c/unshare.log" 2>&1 || echo "unshare: status $?" >> "$c/problems"
-    y2 "podium-drive classic-view" > "$c/view.log" 2>&1 || echo "classic-view: status $?" >> "$c/problems"
+    if [ "$kind" = rockbox ]; then
+        # Rockbox reads FAT32 directly via rockbox-view; on HFS+ the runner
+        # builds a virtual FAT view from the read-only mount (podium-emulator.c).
+        if [ "$type" = vfat ]; then
+            y2 "podium-drive rockbox-view" > "$c/view.log" 2>&1 || echo "rockbox-view: status $?" >> "$c/problems"
+        else
+            echo "note: hfsplus card uses VDISK mount for Rockbox" > "$c/view.log"
+        fi
+    else
+        y2 "podium-drive classic-view" > "$c/view.log" 2>&1 || echo "classic-view: status $?" >> "$c/problems"
+    fi
     # Read the card as another machine would, not through the player's tools.
-    read -r type offset < "$c/fs"
     mkdir -p "$c/card"
     if mount -t "$type" -o "ro,loop,offset=$offset" "$r/dev/mmcblk1p2" "$c/card" 2>> "$c/problems"; then
-        ( cd "$c/card" && find . -maxdepth 3 | sort ) > "$c/files"
+        # depth 4 covers ./.rockbox-ipod6g/rocks/apps/*.rock
+        ( cd "$c/card" && find . -maxdepth 4 | sort ) > "$c/files"
         umount "$c/card"
     fi
     [ -s "$c/problems" ] || rm -f "$c/problems"
@@ -205,9 +274,22 @@ cp -a "$r/data/podium/logs" "$c/player-logs" 2>/dev/null || :
 sync
 umount "$r/media/sd" 2>/dev/null || :
 rm -rf "$c/out"; mkdir -p "$c/out"
-cp "$r/data/podium/classic-view/real/"* "$c/out/" 2>/dev/null || :
-cp "$r/data/podium/fw-38.9.0.5" "$c/out/fw" 2>/dev/null || :
-cp "$r/data/podium/guest/classic/reprise.bin" "$r/data/podium/guest/classic/image-patches/"* "$c/out/" 2>/dev/null || :
+case "$kind" in
+rockbox)
+    cp "$r/data/podium/rockbox-view/"* "$c/out/" 2>/dev/null || :
+    cp "$r/data/podium/rb/ipod6g/rockbox.bin" "$c/out/" 2>/dev/null || :
+    if [ -s "$c/fs" ] && grep -q '^hfsplus ' "$c/fs" && [ -d "$r/data/podium/disk/.rockbox-ipod6g" ]; then
+        cp -a "$r/data/podium/disk/.rockbox-ipod6g" "$c/out/" 2>/dev/null || :
+    fi;;
+classic)
+    cp "$r/data/podium/classic-view/real/"* "$c/out/" 2>/dev/null || :
+    cp "$r/data/podium/fw-38.9.0.5" "$c/out/fw" 2>/dev/null || :
+    cp "$r/data/podium/guest/classic/osos-2.0.5.body" "$r/data/podium/guest/classic/image-patches/"* "$c/out/" 2>/dev/null || :;;
+*)
+    cp "$r/data/podium/classic-view/real/"* "$c/out/" 2>/dev/null || :
+    cp "$r/data/podium/fw-38.9.0.5" "$c/out/fw" 2>/dev/null || :
+    cp "$r/data/podium/guest/classic/reprise.bin" "$r/data/podium/guest/classic/image-patches/"* "$c/out/" 2>/dev/null || :;;
+esac
 EOF
 
 # --- each case ---------------------------------------------------------------
@@ -220,39 +302,98 @@ player() {          # player CASE CARD REQUEST [CASE]: one start of a freshly fl
     else
         cp --sparse=always "$work/Y2DATA.img" "$c/data.img"
     fi
-    unshare -m -p -n -f --kill-child sh "$work/player.sh" "$c" "$2" "$3" > "$c/player.log" 2>&1 ||
+    unshare -m -p -n -f --kill-child sh "$work/player.sh" "$c" "$2" "$3" "$rig_kind" > "$c/player.log" 2>&1 ||
         { tail -n 20 "$c/player.log"; fail "$1: the player's own scripts did not run"; }
 }
 
-boot() {            # boot CASE CARD: RepriseOS on the player's view of the card
+boot() {            # boot CASE CARD: the package's guest on the player's view of the card
     c=$work/$1 o=$work/$1/out
-    [ -s "$o/classic.extents" ] || { cat "$c/problems" "$c/view.log" 2>/dev/null; fail "$1: the iPod has no drive"; }
-    sed -e "s#/data/podium/classic-view/real/#$o/#g; s#/data/podium/fw-38.9.0.5#$o/fw#g; s#/dev/mmcblk1p#${2}p#g; s#/dev/mmcblk1#$2#g" \
-        "$o/classic.extents" > "$o/extents.host"
-    grep -v '^#' "$o/extents.host" | while read -r _ _ store _; do
-        [ -r "$store" ] || { echo "$store" > "$c/lost"; break; }
-    done
-    [ ! -e "$c/lost" ] || fail "$1: the view names $(cat "$c/lost"), which is not there"
+    ensure_loop_nodes "$2"
+    read -r _fs_type _fs_off < "$c/fs"
+    _mounted=0
+    case "$rig_kind" in
+    rockbox) _label="Rockbox 6G"; _bin="$o/rockbox.bin";;
+    classic) _label="iPod Classic"; _bin="$o/osos-2.0.5.body";;
+    *)       _label="RepriseOS"; _bin="$o/reprise.bin";;
+    esac
+    [ -s "$_bin" ] || fail "$1: missing guest image $_bin"
+    if [ "$rig_kind" = rockbox ] && [ "$_fs_type" = hfsplus ]; then
+        mkdir -p "$c/card"
+        mount -t hfsplus -o "ro,loop,offset=$_fs_off" "${2}p2" "$c/card" ||
+            { ls -l "${2}"* "/sys/class/block/${2##*/}"*/dev 2>&1 || :; fail "$1: cannot mount HFS+ card ${2}p2"; }
+        _mounted=1
+        _manifest=
+        if [ -d "$o/.rockbox-ipod6g" ]; then
+            _manifest="$o/rockbox-folders.manifest"
+            ( cd "$o/.rockbox-ipod6g" && find . -type f | sort | while IFS= read -r _f; do
+                _f=${_f#./}
+                printf '.rockbox-ipod6g/%s\t%s/.rockbox-ipod6g/%s\n' "$_f" "$o" "$_f"
+            done ) > "$_manifest"
+        fi
+    else
+        if [ "$rig_kind" = rockbox ]; then
+            _ext_src="$o/rockbox.extents"
+            _view_img="$o/rockbox-view.img"
+            _view_size="$o/rockbox-view.size"
+            _view_dir="/data/podium/rockbox-view/"
+        else
+            _ext_src="$o/classic.extents"
+            _view_img="$o/classic-view.img"
+            _view_size="$o/classic-view.size"
+            _view_dir="/data/podium/classic-view/real/"
+        fi
+        [ -s "$_ext_src" ] || { cat "$c/problems" "$c/view.log" 2>/dev/null; fail "$1: the iPod has no drive"; }
+        sed -e "s#$_view_dir#$o/#g; s#/data/podium/fw-38.9.0.5#$o/fw#g; s#/dev/mmcblk1p#${2}p#g; s#/dev/mmcblk1#$2#g" \
+            "$_ext_src" > "$o/extents.host"
+        grep -v '^#' "$o/extents.host" | while read -r _ _ store _; do
+            [ -r "$store" ] || { echo "$store" > "$c/lost"; break; }
+        done
+        if [ -e "$c/lost" ]; then
+            ls -l "${2}"* "/sys/class/block/${2##*/}"*/dev 2>&1 || :
+            fail "$1: the view names $(cat "$c/lost"), which is not there"
+        fi
+    fi
     rm -f "$c/frames.fifo"
     python3 "$root/tools/frame-capture" read "$c/frames.fifo" --frames 400 --timeout 200 --min-colors 1 \
         --out "$c/frames" --json "$c/frames.json" > "$c/capture.log" 2>&1 &
     cap=$!
     sleep 0.5
-    # Select on the language page, then the main menu, Music and back.
-    ( sleep 70; for k in '\n' '\0' e e '\n' '\0' M m; do printf "$k"; sleep 3; done; sleep 40 ) |
-    RUNNER_TMP="$c/" VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=96 VPOD_USB_VBUS=0 \
-        IMAGE_PATCHES="$(ls "$o"/*.patch 2>/dev/null | head -n 1)" FRAMES_FIFO="$c/frames.fifo" \
-        DISK_EXTENTS="$o/extents.host" DISK_WRITE=1 PODIUM_DISK_BYTES="$(cat "$o/classic-view.size")" \
-        timeout 160 "$runner" "$o/reprise.bin" "$o/classic-view.img" > "$c/runner.log" 2>&1 || :
+    if [ "$rig_kind" = rockbox ]; then
+        # Main menu: 6 steps from Files to Plugins; Plugins: Games (0), Applications (1).
+        ( sleep 55; for k in e e e e e e '\n' '\0' e '\n' '\0'; do printf "$k"; sleep 1.5; done; sleep 30 ) |
+        if [ "$_fs_type" = hfsplus ]; then
+            RUNNER_TMP="$c/" VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=96 VPOD_USB_VBUS=0 \
+                CODE_RANGES=image PV=0 EXIT_ON_POWEROFF=1 ROCKBOX_ROOT=.rockbox-ipod6g \
+                VDISK="$c/card" VDISK_MANIFEST_EXTRA="$_manifest" PODIUM_LIBRARY=0 \
+                FRAMES_FIFO="$c/frames.fifo" \
+                timeout 160 "$runner" "$_bin" > "$c/runner.log" 2>&1 || :
+        else
+            RUNNER_TMP="$c/" VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=96 VPOD_USB_VBUS=0 \
+                CODE_RANGES=image PV=0 EXIT_ON_POWEROFF=1 ROCKBOX_ROOT=.rockbox-ipod6g \
+                FRAMES_FIFO="$c/frames.fifo" DISK_EXTENTS="$o/extents.host" DISK_WRITE=1 \
+                PODIUM_DISK_VIEW=1 PODIUM_DISK_BYTES="$(cat "$_view_size")" \
+                timeout 160 "$runner" "$_bin" "$_view_img" > "$c/runner.log" 2>&1 || :
+        fi
+        _panic_re="OS PANIC|FATAL|DATA ABORT"
+    else
+        # Select on the language page, then the main menu, Music and back.
+        ( sleep 70; for k in '\n' '\0' e e '\n' '\0' M m; do printf "$k"; sleep 3; done; sleep 40 ) |
+        RUNNER_TMP="$c/" VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=96 VPOD_USB_VBUS=0 \
+            IMAGE_PATCHES="$(ls "$o"/*.patch 2>/dev/null | head -n 1)" FRAMES_FIFO="$c/frames.fifo" \
+            DISK_EXTENTS="$o/extents.host" DISK_WRITE=1 PODIUM_DISK_BYTES="$(cat "$_view_size")" \
+            timeout 160 "$runner" "$_bin" "$_view_img" > "$c/runner.log" 2>&1 || :
+        _panic_re="OS PANIC|FATAL|DATA ABORT|no partition carries"
+    fi
     kill "$cap" 2>/dev/null || :
     wait "$cap" 2>/dev/null || :
-    if grep -qaE "OS PANIC|FATAL|DATA ABORT|no partition carries" "$c/runner.log"; then
-        grep -aE "OS PANIC|FATAL|DATA ABORT|no partition carries" "$c/runner.log" | head -n 3
-        fail "$1: RepriseOS stopped"
+    [ "$_mounted" = 1 ] && umount "$c/card" 2>/dev/null || :
+    if grep -qaE "$_panic_re" "$c/runner.log"; then
+        grep -aE "$_panic_re" "$c/runner.log" | head -n 3
+        fail "$1: $_label stopped"
     fi
     n=$(find "$c/frames" -name '*.ppm' 2>/dev/null | wc -l)
-    [ "$n" -gt 5 ] || { tail -n 5 "$c/runner.log" "$c/capture.log"; fail "$1: RepriseOS drew $n frames"; }
-    python3 - "$c/frames" <<'PY' || fail "$1: RepriseOS drew no interface"
+    [ "$n" -gt 5 ] || { tail -n 5 "$c/runner.log" "$c/capture.log"; fail "$1: $_label drew $n frames"; }
+    python3 - "$c/frames" <<'PY' || fail "$1: $_label drew no interface"
 import glob, sys
 best = 0
 for f in sorted(glob.glob(sys.argv[1] + "/*.ppm"))[-40:]:
@@ -262,19 +403,32 @@ print(f"  {best} colours on the richest of the last frames")
 sys.exit(best < 64)
 PY
     # Keep the logs and frames; the player's images would fill the disk.
-    rm -rf "${c:?}/upper" "${c:?}/wk" "${c:?}/data.img" "$o/fw"
-    echo "PASS: $1: RepriseOS starts from the card ($n frames)"
+    rm -rf "${c:?}/upper" "${c:?}/wk" "${c:?}/data.img" "$o/fw" "$o/.rockbox-ipod6g"
+    echo "PASS: $1: $_label starts from the card ($n frames)"
 }
 
 checks() {          # checks CASE: what the card must hold before the iPod starts
     c=$work/$1
     [ ! -e "$c/problems" ] || { cat "$c/problems" "$c"/format.log "$c"/view.log "$c"/reprise-sync.log "$c"/sync.log 2>/dev/null | tail -n 12; fail "$1: preparing the iPod failed"; }
     for f in ./iPod_Control/iTunes/iTunesDB ./iPod_Control/Device/SysInfo ./iPod_Control/Device/SysInfoExtended \
-             ./iPod_Control/Music ./Reprise/Extensions/usb-debug.rvx; do
+             ./iPod_Control/Music; do
         grep -qx "$f" "$c/files" || { cat "$c/files" | head -n 30; fail "$1: the card has no $f"; }
     done
+    case "$rig_kind" in
+    reprise)
+        grep -qx ./Reprise/Extensions/usb-debug.rvx "$c/files" || { cat "$c/files" | head -n 30; fail "$1: the card has no ./Reprise/Extensions/usb-debug.rvx"; }
+        _extra="$(grep -c 'Extensions/.*rvx' "$c/files") extensions";;
+    rockbox)
+        for f in ./.rockbox-ipod6g/rocks/apps/bluetooth.rock ./.rockbox-ipod6g/rocks/apps/wi-fi.rock \
+                 ./.rockbox-ipod6g/rocks/apps/youtube_music.rock; do
+            grep -qx "$f" "$c/files" || { cat "$c/files" | head -n 40; fail "$1: the card has no $f"; }
+        done
+        _extra="Rockbox 6G with 3 plugins";;
+    classic)
+        _extra="stock iPod Classic";;
+    esac
     grep -q '^split ' "$c/card-info" || fail "$1: Iridium would offer to set this card up again: $(cat "$c/card-info")"
-    echo "PASS: $1: $(cat "$c/fs"), an iPod to a computer, $(grep -c 'Extensions/.*rvx' "$c/files") extensions"
+    echo "PASS: $1: $(cat "$c/fs"), an iPod to a computer, $_extra"
 }
 
 damage() {          # damage CARD: what a card pulled out of a running player looks like
@@ -305,7 +459,7 @@ for case_ in "$@"; do
     mac|windows)
         img=$work/card-$case_.img
         rm -f "$img"; truncate -s 4G "$img"
-        card=$(losetup -f --show -P "$img")
+        card=$(attach_card "$img")
         player "$case_" "$card" "stage 80 $case_"
         [ "$(head -n 1 "$work/$case_/split-result" 2>/dev/null)" = "Your card is ready" ] ||
             { tail -n 12 "$work/$case_/s02.log"; losetup -d "$card"; fail "$case_: $(cat "$work/$case_/split-result" 2>/dev/null)"; }
@@ -316,7 +470,7 @@ for case_ in "$@"; do
         img=$work/card-windows.img
         [ "$case_" = wiped ] || img=$work/card-mac.img
         [ -s "$img" ] || fail "$case_ needs the card of the mac or windows case first"
-        card=$(losetup -f --show -P "$img")
+        card=$(attach_card "$img")
         player "$case_" "$card" none
         checks "$case_"
         grep -qx "Ryan's Y2" "$work/$case_/name" || fail "$case_: set-up would ask for a name: $(cat "$work/$case_/name")"
@@ -327,7 +481,7 @@ for case_ in "$@"; do
         img=$work/card-windows.img
         [ "$case_" = pulled ] || img=$work/card-mac.img
         [ -s "$img" ] || fail "$case_ needs the card of the mac or windows case first"
-        card=$(losetup -f --show -P "$img")
+        card=$(attach_card "$img")
         damage "$card"
         player "$case_" "$card" none
         checks "$case_"
@@ -340,15 +494,23 @@ for case_ in "$@"; do
         last=
         for n in 1:windows:vfat 2:mac:hfsplus 3:windows:vfat; do
             which=${n#*:} kind=${n##*:} which=${which%%:*}
-            card=$(losetup -f --show -P "$work/card-$which.img")
+            card=$(attach_card "$work/card-$which.img")
             player "swap${n%%:*}" "$card" none $last
             last=swap${n%%:*}
             checks "$last"
             grep -q "^$kind " "$work/$last/fs" || fail "$last: the player uses the wrong card: $(cat "$work/$last/fs")"
             grep -qx "Ryan's Y2" "$work/$last/name" || fail "$last: the card lost its name: $(cat "$work/$last/name")"
-            size=$(cat "$work/$last/out/classic-view.size")
-            grep -q "$(awk 'NR > 1 && !/^#/ { print $1; exit }' "$work/$last/out/classic.extents")" "$work/$last/out/classic.extents" &&
-                [ "${size:-0}" -gt 0 ] || fail "$last: no iPod drive for this card"
+            if [ "$rig_kind" = rockbox ] && [ "$kind" = vfat ]; then
+                size=$(cat "$work/$last/out/rockbox-view.size")
+                grep -q "$(awk 'NR > 1 && !/^#/ { print $1; exit }' "$work/$last/out/rockbox.extents")" "$work/$last/out/rockbox.extents" &&
+                    [ "${size:-0}" -gt 0 ] || fail "$last: no Rockbox drive for this card"
+            elif [ "$rig_kind" = rockbox ]; then
+                [ -s "$work/$last/out/rockbox.bin" ] || fail "$last: no Rockbox image for this card"
+            else
+                size=$(cat "$work/$last/out/classic-view.size")
+                grep -q "$(awk 'NR > 1 && !/^#/ { print $1; exit }' "$work/$last/out/classic.extents")" "$work/$last/out/classic.extents" &&
+                    [ "${size:-0}" -gt 0 ] || fail "$last: no iPod drive for this card"
+            fi
             [ "$last" = swap3 ] || losetup -d "$card"
         done
         echo "PASS: swap: each card starts as the iPod it is"
@@ -358,9 +520,9 @@ for case_ in "$@"; do
         for secs in 1 3 6 12; do
             img=$work/card-cut.img
             rm -f "$img"; truncate -s 4G "$img"
-            card=$(losetup -f --show -P "$img")
+            card=$(attach_card "$img")
             player cut "$card" "cut$secs stage 80 windows"
-            losetup -d "$card"; card=$(losetup -f --show -P "$img")
+            losetup -d "$card"; card=$(attach_card "$img")
             player cut-next "$card" none
             if grep -q '^/dev/' "$work/cut-next/path"; then
                 checks cut-next
@@ -372,12 +534,13 @@ for case_ in "$@"; do
             fi
             [ "$secs" = 12 ] || losetup -d "$card"
         done
-        last=cut-next; [ -s "$work/cut-next/out/classic.extents" ] || last=cut-again
+        last=cut-next
+        [ -s "$work/cut-next/out/classic.extents" ] || [ -s "$work/cut-next/out/rockbox.extents" ] || last=cut-again
         boot "$last" "$card"
         losetup -d "$card";;
     erase-*)
         [ -s "$work/card-windows.img" ] || fail "$case_ needs the windows case first"
-        card=$(losetup -f --show -P "$work/card-windows.img")
+        card=$(attach_card "$work/card-windows.img")
         player "$case_" "$card" "erase ${case_#erase-}"
         checks "$case_"
         case "$case_:$(cat "$work/$case_/fs")" in
@@ -389,7 +552,7 @@ for case_ in "$@"; do
     no-card)
         player no-card none none
         ! grep -q '^/dev/' "$work/no-card/path" || fail "no-card: a drive was found: $(cat "$work/no-card/path")"
-        [ ! -s "$work/no-card/out/classic.extents" ] || fail "no-card: an iPod drive was made"
+        [ ! -s "$work/no-card/out/classic.extents" ] && [ ! -s "$work/no-card/out/rockbox.extents" ] || fail "no-card: an iPod drive was made"
         echo "PASS: no-card: no drive is offered";;
     *) fail "unknown case $case_";;
     esac

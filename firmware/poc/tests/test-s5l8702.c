@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -245,6 +246,7 @@ void cpu_clock_poll(void) {}
 void mach_backlight(int level) { g_last_bl = level; }
 void mach_volume(uint32_t l, uint32_t r) { g_last_vol_l = l; g_last_vol_r = r; }
 void mach_click(void) {}
+void mach_click_host(void) {}
 void mach_request_poweroff(void) { g_poweroff_called++; }
 void mach_request_reboot(void) { g_reboot_called++; }
 void mach_key_log_present(void) {}
@@ -476,6 +478,85 @@ static void test_mikey_headset(void) {
     mikey_i2c_write(1u, 0x80u);
     assert(mikey_i2c_read(4u) == 0x44u);
     assert(mikey_i2c_read(6u) == 0x28u);
+}
+
+/* One data call as an extension makes it: request in, reply out, both in guest
+ * memory. Returns what the call returns. */
+static int32_t radio_call(uint32_t op, const char *request, char *reply, uint32_t cap)
+{
+    const uint32_t block = 0x08800000u, req = 0x08800100u, rep = 0x08801000u;
+    const uint32_t words[6] = { op, req, (uint32_t)strlen(request), rep, cap, 0 };
+    int32_t rc;
+
+    for (int i = 0; i < 6; i++) s5l8702_mem_write(block + 4u * (uint32_t)i, 4, words[i]);
+    memcpy(s5l8702_ram_ptr(req, (uint32_t)strlen(request) + 1u), request, strlen(request) + 1u);
+    rc = s5l8702_radio_data(block);
+    memcpy(reply, s5l8702_ram_ptr(rep, cap), cap);
+    return rc;
+}
+
+/* Look at a job until it has ended; its answer is left in reply. */
+static void radio_finish(const char *started, char *reply, uint32_t cap)
+{
+    char number[16];
+
+    assert(strncmp(started, "ok\t", 3) == 0);
+    snprintf(number, sizeof number, "%d", atoi(started + 3));
+    for (int i = 0; i < 500; i++) {
+        assert(radio_call(30, number, reply, cap) == 0);
+        if (strncmp(reply, "run\t", 4) != 0) return;
+        usleep(10000);
+    }
+    assert(!"the job never ended");
+}
+
+/* Calls 29 to 32: a song fetched while the guest runs, and a password that
+ * reaches the radio tool without ever being an argument. */
+static void test_radio_jobs(void)
+{
+    char dir[] = "/tmp/test-radio.XXXXXX", tool[64], in[64], started[64], reply[4096], line[96];
+    FILE *f;
+
+    assert(mkdtemp(dir));
+    snprintf(tool, sizeof tool, "%s/tool", dir);
+    snprintf(in, sizeof in, "%s/in", dir);
+    f = fopen(tool, "w");
+    assert(f);
+    fprintf(f, "#!/bin/sh\ncase $1 in\n"
+               "download) [ \"$2 $3 $4\" = 'dQw4 Halo Some One' ] || exit 1; printf 'the song' > \"$IRIDIUM_YT_OUTDIR/Halo.m4a\"\n"
+               "  printf 'ok\\t%%s/Halo.m4a\\n' \"$IRIDIUM_YT_OUTDIR\" ;;\n"
+               "wifi-join) read -r p; printf 'ok\\t%%s|%%s|%%s\\n' \"$#\" \"$2\" \"$p\" ;;\nesac\n");
+    fclose(f);
+    assert(chmod(tool, 0755) == 0);
+    setenv("VPOD_YOUTUBE_CTL", tool, 1);
+    setenv("VPOD_RADIO_CTL", tool, 1);
+    setenv("VPOD_INCOMING", in, 1);
+
+    assert(radio_call(29, "26\tdQw4\tHalo\tSome One", started, sizeof started) == 0);
+    radio_finish(started, reply, sizeof reply);
+    assert(strcmp(reply, "ok\tHalo.m4a\t8\n") == 0);
+    snprintf(line, sizeof line, "%d\t4", atoi(started + 3));
+    assert(radio_call(32, line, reply, sizeof reply) == 4 && memcmp(reply, "song", 4) == 0);
+    snprintf(line, sizeof line, "%d\t8", atoi(started + 3));
+    assert(radio_call(32, line, reply, sizeof reply) == 0);
+    snprintf(line, sizeof line, "%d", atoi(started + 3));
+    assert(radio_call(31, line, reply, sizeof reply) == 0);
+    assert(radio_call(32, line, reply, sizeof reply) < 0);
+
+    assert(radio_call(29, "9\tHome\tnot in the arguments", started, sizeof started) == 0);
+    radio_finish(started, reply, sizeof reply);
+    assert(strcmp(reply, "ok\t2|Home|not in the arguments\n") == 0);
+
+    /* Not a song's id, not an operation with a program, and one that takes too
+     * long to be asked for inside a call. */
+    assert(radio_call(29, "26\t../x", reply, sizeof reply) == 0 && strncmp(reply, "error\t", 6) == 0);
+    assert(radio_call(29, "33", reply, sizeof reply) == 0 && strncmp(reply, "error\t", 6) == 0);
+    assert(radio_call(36, "extension\tflac", reply, sizeof reply) == -2);
+
+    unlink(tool);
+    rmdir(in);
+    rmdir(dir);
+    puts("radio jobs: PASS");
 }
 
 int main(void) {
@@ -3099,6 +3180,7 @@ int main(void) {
 
     test_hold_gating();
     test_mikey_headset();
+    test_radio_jobs();
 
     puts("s5l8702 unit tests: PASS");
     /* The device-controller window counter is the only evidence that tells a

@@ -67,6 +67,7 @@ void frameout_event(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 #include <time.h>
 #include <unistd.h>
 #include "fd_cloexec.h"
+#include "jobs.h"
 #ifdef __ARM_NEON
 #include <arm_neon.h>
 #endif
@@ -2572,7 +2573,7 @@ static void disp_composite_ui_layer(uint16_t *composed, int k,
  * the chroma layout when U and V are not adjacent. The format code then picks
  * 4:2:0/4:2:2/4:4:4 until a trace of the case-5 format argument settles it. */
 struct disp_video {
-    int valid, fmt, sw, sh, dw, dh, dx, dy, cw, ch;
+    int valid, fmt, sx, sy, sw, sh, dw, dh, dx, dy, cw, ch;
     int y_stride, uv_stride, sub;
     uint32_t y, u, v;
 };
@@ -2624,16 +2625,48 @@ static struct disp_video disp_video_host_sig;
  * back to 1:1 and make it exact with a trace of the scaler setup at
  * 0x08127d8c/0x08127e20 or the decoder's buffer handoff. */
 static int disp_video_source(struct disp_video *v) {
-    /* The video layer stores Y, U and V in separate allocations, often in
-     * reverse order (V, U, Y) with an 8-byte decoder header before each plane.
-     * +0x02C carries the strides: low 16 = luma stride, high 16 = chroma
-     * stride. Use those first; fall back to the plane gaps when unset. */
+    /* +0x02C carries the strides: low 16 = luma stride, high 16 = chroma
+     * stride. When the firmware also sets the destination size (+0x054),
+     * +0x030 (x0<<16|y0) and +0x034 (x1<<16|y1) carry the exact source
+     * rectangle (0x0814f7ec), so never guess height from malloc gaps: separate
+     * V/U/Y allocations produce bogus heights (60, 888, ~2100) that read heap
+     * bytes into the backdrop. */
     uint32_t sr = s5l.disp_reg[0x02c / 4];
     int ys = (int)(sr & 0xffffu);
     int uvs = (int)((sr >> 16) & 0xffffu);
     if (ys <= 0) ys = v->y_stride;
     if (uvs <= 0) uvs = v->uv_stride;
     if (ys <= 0) return 0;
+
+    if (sr != 0u && uvs > 0 && s5l.disp_reg[0x054 / 4] != 0u) {
+        uint32_t r0 = s5l.disp_reg[0x030 / 4];
+        uint32_t r1 = s5l.disp_reg[0x034 / 4];
+        int sx0 = (int16_t)(r0 >> 16), sy0 = (int16_t)(r0 & 0xffffu);
+        int sx1 = (int16_t)(r1 >> 16), sy1 = (int16_t)(r1 & 0xffffu);
+        int w = sx1 - sx0, h = sy1 - sy0;
+        if (sx0 >= 0 && sy0 >= 0 && w > 0 && h > 0 && w <= 4096 && h <= 4096) {
+            if (sx0 + w > ys) w = ys - sx0;
+            if (w <= 0) return 0;
+            v->sw = w; v->sh = h;
+            v->sx = sx0; v->sy = sy0;
+            v->sub = 420;
+            v->y_stride = ys; v->uv_stride = uvs;
+            return 1;
+        }
+        uint32_t sc = s5l.disp_reg[0x04c / 4];
+        int hsc = (int)((sc >> 16) & 0xffffu), vsc = (int)(sc & 0xffffu);
+        if (hsc > 0 && vsc > 0 && v->dw > 0 && v->dh > 0) {
+            w = (int)(((uint64_t)(uint32_t)v->dw * (uint32_t)hsc + 2048u) >> 12);
+            h = (int)(((uint64_t)(uint32_t)v->dh * (uint32_t)vsc + 2048u) >> 12);
+            if (w > ys) w = ys;
+            if (w > 0 && h > 0 && w <= 4096 && h <= 4096) {
+                v->sw = w; v->sh = h;
+                v->sub = 420;
+                v->y_stride = ys; v->uv_stride = uvs;
+                return 1;
+            }
+        }
+    }
 
     /* Find the gap between Y and U (the luma allocation) and between the two
      * chroma planes. The measured format-8 layout is V < U < Y, each chroma
@@ -2815,9 +2848,10 @@ int s5l8702_video_frame_valid(void) {
 static void disp_video_blit(uint16_t *composed, const struct disp_video *v,
                             enum disp_blend_mode bmode, uint32_t galpha) {
     if (!v->valid || v->dw <= 0 || v->dh <= 0) return;
-    int uh = (v->sub == 420) ? (v->sh + 1) / 2 : v->sh;
+    int y_end = v->sy + v->sh;
+    int uh = (v->sub == 420) ? (y_end + 1) / 2 : y_end;
     int uvsz = v->uv_stride * uh;
-    const uint8_t *yp = s5l8702_ram_ptr(v->y, (uint32_t)(v->y_stride * v->sh));
+    const uint8_t *yp = s5l8702_ram_ptr(v->y, (uint32_t)(v->y_stride * y_end));
     const uint8_t *up = s5l8702_ram_ptr(v->u, (uint32_t)uvsz);
     const uint8_t *vp = s5l8702_ram_ptr(v->v, (uint32_t)uvsz);
     if (!yp || !up || !vp) return;
@@ -2839,16 +2873,16 @@ static void disp_video_blit(uint16_t *composed, const struct disp_video *v,
     int span = rx1 - rx0;
     int div_u = (v->sub == 444) ? 1 : 2;
     for (int i = 0; i < span; i++) {
-        int sx = (int)(((long long)(rx0 + i - v->dx) * v->sw) / v->dw);
+        int sx = v->sx + (int)(((long long)(rx0 + i - v->dx) * v->sw) / v->dw);
         sx_tab[i] = sx;
         ux_tab[i] = sx / div_u;
     }
 
-    int can_neon_1to1 = (v->sw == v->dw && v->sub == 420 && eff_a >= 255 && ((rx0 - v->dx) & 1) == 0);
+    int can_neon_1to1 = (v->sx == 0 && v->sw == v->dw && v->sub == 420 && eff_a >= 255 && ((rx0 - v->dx) & 1) == 0);
     (void)can_neon_1to1;
 
     for (int dy = ry0; dy < ry1; dy++) {
-        int sy = (int)(((long long)(dy - v->dy) * v->sh) / v->dh);
+        int sy = v->sy + (int)(((long long)(dy - v->dy) * v->sh) / v->dh);
         int uy = sy / (v->sub == 420 ? 2 : 1);
         const uint8_t *yrow = yp + sy * v->y_stride;
         const uint8_t *urow = up + uy * v->uv_stride;
@@ -3411,8 +3445,9 @@ static void disp_compose(uint64_t now_us, int from_frgo) {
                 if ((bmode == DISP_BLEND_OPAQUE || bmode == DISP_BLEND_PIXEL) &&
                     vid.dx <= 0 && vid.dy <= 0 &&
                     vid.dx + vid.cw >= (int)PANEL_W && vid.dy + vid.ch >= (int)PANEL_H) {
-                    int uh = (vid.sub == 420) ? (vid.sh + 1) / 2 : vid.sh;
-                    if (s5l8702_ram_ptr(vid.y, (uint32_t)(vid.y_stride * vid.sh)) &&
+                    int y_end = vid.sy + vid.sh;
+                    int uh = (vid.sub == 420) ? (y_end + 1) / 2 : y_end;
+                    if (s5l8702_ram_ptr(vid.y, (uint32_t)(vid.y_stride * y_end)) &&
                         s5l8702_ram_ptr(vid.u, (uint32_t)(vid.uv_stride * uh)) &&
                         s5l8702_ram_ptr(vid.v, (uint32_t)(vid.uv_stride * uh)))
                         full_opaque_covered = 1;
@@ -4754,6 +4789,11 @@ static int wheel_input_msg(char c) {
     return 1;
 }
 
+/* One row is 12 counts on the guest's 0..95 ring (8 rows a turn). The Classic
+ * clicker GPIO/PWM is not modelled, so the runner owns the tick for a pad row
+ * just as for a wheel key; the clicker-route preference and CLICKER gate it. */
+static int wheel_touch_click_acc, wheel_touch_click_last, wheel_touch_click_have;
+
 /* A finger resting on the wheel, from the front end's pad source: one packet
  * with the touch bit and the ring position it reports. The stock wheel sends
  * this on every packet while a thumb is down, even when it does not move, and
@@ -4780,6 +4820,22 @@ static void wheel_touch_at(unsigned pos) {
     } else {
         s5l.wheel_settle = s5l.wheel_cfg_settle;
     }
+    if (s5l.wheel_touching && wheel_touch_click_have) {
+        int d = (int)raw - wheel_touch_click_last;
+        if (d > 48) d -= 96;
+        else if (d < -48) d += 96;
+        if (d && ((d > 0) != (wheel_touch_click_acc > 0)))
+            wheel_touch_click_acc = 0;
+        wheel_touch_click_acc += d;
+        while (wheel_touch_click_acc >= 12 || wheel_touch_click_acc <= -12) {
+            wheel_touch_click_acc += wheel_touch_click_acc > 0 ? -12 : 12;
+            mach_click_host();
+        }
+    } else {
+        wheel_touch_click_acc = 0;
+    }
+    wheel_touch_click_last = (int)raw;
+    wheel_touch_click_have = 1;
     if (wheel_trace_on()) {
         fprintf(stderr, "wheel: touch wire %u raw %u\n", pos % 120u, raw);
         fflush(stderr);   /* the check reads the trace while the runner runs */
@@ -4806,6 +4862,8 @@ static void wheel_touch_lift(void) {
     s5l.wheel_touching = 0;
     s5l.wheel_move = 0;
     s5l.wheel_queue = 0;
+    wheel_touch_click_acc = 0;
+    wheel_touch_click_have = 0;
     s5l.wheel_quiet_until_us = 0;
     s5l.wheel_next_us = wheel_host_us() + s5l.wheel_cfg_lift_us;
     s5l.wheel_host_gate_us = wheel_host_us() + s5l.wheel_cfg_lift_us;
@@ -8256,14 +8314,130 @@ static int yt_download_async(const char *req, uint32_t reply_ptr, uint32_t reply
     return 0;
 }
 
+/* Put text in the guest's reply buffer, cut after the last whole line that fits. */
+static void guest_reply(uint32_t ptr, uint32_t cap, const char *text) {
+    size_t n = strlen(text);
+    if (n >= cap) {
+        n = cap - 1u;
+        for (size_t k = n; k > 0; k--)
+            if (text[k - 1u] == '\n') { n = k; break; }
+    }
+    for (size_t i = 0; i < n; i++)
+        s5l8702_mem_write(ptr + (uint32_t)i, 1, (uint8_t)text[i]);
+    s5l8702_mem_write(ptr + (uint32_t)n, 1, 0);
+}
+
+/* One operation of the data call that a program answers. */
+struct radio_cmd {
+    const char *env, *tool;     /* the program: a test's own one, else this path */
+    char *argv[6];
+    const char *input;          /* a line for its standard input */
+    int timeout_ms;             /* how long the guest is held for it at most */
+    const char *folder_env;     /* it makes a file (jobs.h); only as a job */
+};
+
+/* Which program answers operation op, and how to start it. req is cut at its
+ * tabs into the arguments. Returns 0, or -2 for an operation without one. */
+static int radio_cmd(uint32_t op, char *req, struct radio_cmd *c) {
+    static const struct { uint8_t op, tool; const char *verb; int timeout_ms; } table[] = {
+        /* tool 0: radio and sound, 1: YouTube Music, 2: games, apps, extensions */
+        { 1, 0, "features", 3000 },        { 2, 0, "bt-state", 3000 },
+        { 3, 0, "bt-scan", 10000 },        { 4, 0, "bt-pair", 15000 },
+        { 5, 0, "bt-connect", 35000 },     { 6, 0, "bt-forget", 3000 },
+        { 7, 0, "wifi-state", 3000 },      { 8, 0, "wifi-scan", 10000 },
+        { 9, 0, "wifi-join", 25000 },      { 10, 0, "audio-routes", 3000 },
+        { 11, 0, "audio-route", 3000 },    { 13, 0, "bt-list", 3000 },
+        { 14, 0, "bt-disconnect", 3000 },  { 15, 0, "bt-power", 3000 },
+        { 16, 0, "wifi-power", 3000 },     { 17, 0, "wifi-saved", 3000 },
+        { 18, 0, "wifi-forget", 3000 },    { 19, 1, "auth-state", 3000 },
+        { 20, 1, "auth-begin", 20000 },    { 21, 1, "auth-poll", 20000 },
+        { 22, 1, "auth-logout", 3000 },    { 23, 1, "playlist", 20000 },
+        { 24, 1, "playlists", 20000 },     { 25, 1, "playlist", 20000 },
+        { 26, 1, "download", 30000 },      { 27, 1, "search", 20000 },
+        { 34, 2, "--list", 10000 },        { 35, 2, "--info", 10000 },
+        { 36, 2, "--stage", 30000 },       { 37, 2, "--remove", 10000 },
+    };
+    static const char *const envs[] = { "VPOD_RADIO_CTL", "VPOD_YOUTUBE_CTL", "VPOD_INSTALL_CTL" };
+    static const char *const tools[] = {
+        "/usr/bin/podium-radio-ctl", "/usr/bin/iridium-youtube-ctl", "/usr/bin/iridium-install"
+    };
+    size_t i = 0;
+    int n = 2;
+
+    while (i < sizeof table / sizeof table[0] && table[i].op != op) i++;
+    if (i == sizeof table / sizeof table[0]) return -2;
+    memset(c, 0, sizeof *c);
+    c->env = envs[table[i].tool];
+    c->tool = tools[table[i].tool];
+    c->timeout_ms = table[i].timeout_ms;
+    c->argv[0] = (char *)strrchr(c->tool, '/') + 1;
+    c->argv[1] = (char *)table[i].verb;
+    if (op == 23) {
+        c->argv[2] = (char *)"LM";          /* the list of liked songs */
+        return 0;
+    }
+    if (op == 26) c->folder_env = "IRIDIUM_YT_OUTDIR";
+    while (req && *req && n < 5) {
+        char *tab = strchr(req, '\t');
+        if (tab) *tab++ = 0;
+        c->argv[n++] = req;
+        if (op == 9) {
+            c->input = tab;                 /* the passphrase: never an argument */
+            break;
+        }
+        req = tab;
+    }
+    if (op == 26 && !yt_id_ok(c->argv[2] ? c->argv[2] : "")) return -2;
+    return 0;
+}
+
+/* Operations 29 to 32: the same programs as jobs, so the guest runs on while
+ * they work (jobs.h). Returns what the call returns to the guest. */
+static int32_t radio_job(uint32_t op, char *req, uint32_t reply_ptr, uint32_t reply_cap) {
+    static uint8_t piece[65536];
+    char text[8192];
+    char *rest = strchr(req, '\t');
+    struct radio_cmd c;
+    struct job_spec spec;
+    const char *why = "This is not part of this build.", *tool;
+    int id = atoi(req);
+
+    if (rest) *rest++ = 0;
+    if (op == 30) {
+        job_look(id, text, sizeof text);
+    } else if (op == 31) {
+        job_stop(id);
+        snprintf(text, sizeof text, "ok\n");
+    } else if (op == 32) {
+        uint32_t want = reply_cap < sizeof piece ? reply_cap : (uint32_t)sizeof piece;
+        long got = job_read(id, rest ? strtoul(rest, NULL, 10) : 0, piece, want);
+        /* Not read straight into the guest's memory: a system call fails on a
+         * page the translator has write-protected, a copy is let through. */
+        uint8_t *to = got > 0 ? s5l8702_ram_ptr(reply_ptr, (uint32_t)got) : NULL;
+        if (to) memcpy(to, piece, (size_t)got);
+        else for (long i = 0; i < got; i++)
+            s5l8702_mem_write(reply_ptr + (uint32_t)i, 1, piece[i]);
+        return got < 0 ? -2 : (int32_t)got;
+    } else {
+        id = 0;
+        if (radio_cmd((uint32_t)atoi(req), rest, &c) == 0) {
+            tool = getenv(c.env);
+            spec = (struct job_spec){ tool && *tool ? tool : c.tool, c.argv, c.input,
+                                      c.timeout_ms * 2, c.folder_env };
+            id = job_start(&spec, &why);
+        }
+        if (id) snprintf(text, sizeof text, "ok\t%d\n", id);
+        else snprintf(text, sizeof text, "error\t%s\n", why);
+    }
+    guest_reply(reply_ptr, reply_cap, text);
+    return 0;
+}
+
 int32_t s5l8702_radio_data(uint32_t block_addr) {
-    uint32_t hdr[6];
+    uint32_t hdr[6] = { 0 };
     char req[1024] = "", out[8192] = "";
-    const char *cmd = NULL, *tool_env = "VPOD_RADIO_CTL";
-    const char *tool = "/usr/bin/podium-radio-ctl";
-    char *argv[6] = { "podium-radio-ctl", NULL, NULL, NULL, NULL, NULL };
-    const char *input = NULL;
-    int timeout_ms = 3000, rc;
+    struct radio_cmd c;
+    int rc;
 
     for (int i = 0; i < 6; i++)
         s5l8702_mem_read(block_addr + 4u * (uint32_t)i, 4, &hdr[i]);
@@ -8272,81 +8446,32 @@ int32_t s5l8702_radio_data(uint32_t block_addr) {
     if (req_ptr) guest_str(req_ptr, req, sizeof req);
 
     switch (op) {
-    case 1:  cmd = "features"; break;
-    case 2:  cmd = "bt-state"; break;
-    case 3:  cmd = "bt-scan"; timeout_ms = 10000; break;
-    case 4:  cmd = "bt-pair"; timeout_ms = 15000; break;
-    case 5:  cmd = "bt-connect"; timeout_ms = 35000; break;
-    case 6:  cmd = "bt-forget"; break;
-    case 7:  cmd = "wifi-state"; break;
-    case 8:  cmd = "wifi-scan"; timeout_ms = 10000; break;
-    case 9:  cmd = "wifi-join"; timeout_ms = 25000; break;
-    case 10: cmd = "audio-routes"; break;
-    case 11: cmd = "audio-route"; break;
     case 12:
         /* Synchronous text ask not applicable natively without modal; empty string. */
         s5l8702_mem_write(reply_ptr, 1, 0);
         return 0;
-    case 13: cmd = "bt-list"; break;
-    case 14: cmd = "bt-disconnect"; break;
-    case 15: cmd = "bt-power"; break;
-    case 16: cmd = "wifi-power"; break;
-    case 17: cmd = "wifi-saved"; break;
-    case 18: cmd = "wifi-forget"; break;
-    case 19: cmd = "auth-state"; goto youtube;
-    case 20: cmd = "auth-begin"; timeout_ms = 20000; goto youtube;
-    case 21: cmd = "auth-poll"; timeout_ms = 20000; goto youtube;
-    case 22: cmd = "auth-logout"; goto youtube;
-    case 23: cmd = "playlist"; timeout_ms = 20000; req[0] = 0; argv[2] = (char *)"LM"; goto youtube;
-    case 24: cmd = "playlists"; timeout_ms = 20000; goto youtube;
-    case 25: cmd = "playlist"; timeout_ms = 20000; goto youtube;
     case 26:
         return yt_download_async(req, reply_ptr, reply_cap);
-    case 27: cmd = "search"; timeout_ms = 20000; goto youtube;
     case 28:
-        /* The guest has no wheel keyboard for a WPA key: open Iridium's own
-         * Wi-Fi page, which types the key and joins the network. */
+        /* Open Iridium's own Wi-Fi page over the guest. */
         if (!g_dev_replay) frameout_event(FRAMEOUT_EVENT_RADIO, 2);
         s5l8702_mem_write(reply_ptr, 1, 0);
         return 0;
-    default: return -2;
+    case 29: case 30: case 31: case 32:
+        return radio_job(op, req, reply_ptr, reply_cap);
+    case 33:
+        /* Stop the guest, put in place what jobs have fetched, start it again. */
+        if (!g_dev_replay) frameout_event(FRAMEOUT_EVENT_GAME, 1);
+        guest_reply(reply_ptr, reply_cap, "ok\n");
+        return 0;
+    case 36:
+        return -2;              /* takes minutes: only as a job */
     }
-    /* Every radio operation above runs podium-radio-ctl; only the YouTube
-     * cases jump to the other tool. Without this the switch fell through and
-     * sent bt-state to iridium-youtube-ctl, which has no such verb. */
-    goto args;
-
-youtube:
-    tool_env = "VPOD_YOUTUBE_CTL";
-    tool = "/usr/bin/iridium-youtube-ctl";
-    argv[0] = (char *)"iridium-youtube-ctl";
-    argv[1] = (char *)cmd;
-    if (op == 23)
-        goto run;
-
-args:
-    argv[1] = (char *)cmd;
-    if (req[0]) {
-        char *tab = strchr(req, '\t');
-        if (tab) {
-            *tab++ = 0;
-            argv[2] = req;
-            if (op == 9)
-                input = tab;              /* podium-radio-ctl reads the PSK from stdin */
-            else
-                argv[3] = tab;
-        } else {
-            argv[2] = req;
-        }
-    }
-run:
-    rc = run_radio_ctl(tool_env, tool, argv, out, sizeof out, timeout_ms, input);
+    if (radio_cmd(op, req, &c) != 0) return -2;
+    rc = run_radio_ctl(c.env, c.tool, c.argv, out, sizeof out, c.timeout_ms, c.input);
     /* Copy the tool's own lines even on a failure: its "error\t..." line is
      * the only explanation the guest can show. */
-    size_t n = strlen(out);
-    if (n >= reply_cap) n = reply_cap - 1u;
-    for (size_t i = 0; i < n; i++) s5l8702_mem_write(reply_ptr + (uint32_t)i, 1, (uint8_t)out[i]);
-    s5l8702_mem_write(reply_ptr + (uint32_t)n, 1, 0);
+    guest_reply(reply_ptr, reply_cap, out);
     return rc == 0 ? 0 : rc;
 }
 

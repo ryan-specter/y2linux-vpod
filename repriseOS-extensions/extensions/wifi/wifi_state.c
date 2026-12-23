@@ -322,6 +322,44 @@ void wifi_model_note(struct wifi_model *m, const char *text)
     update_status_detail(m);
 }
 
+void wifi_model_scan_reply(struct wifi_model *m, const char *reply)
+{
+    m->notice[0] = 0;
+    query_state_and_saved(m);
+    if (m->status_err) {
+        update_status_detail(m);
+        return;
+    }
+    if (reply && *reply)
+        parse_scan_nets(m, reply);
+    sort_nets(m);
+    update_status_detail(m);
+}
+
+int wifi_model_join_request(struct wifi_model *m, uint32_t idx, const char *password,
+                            char *out, uint32_t capacity)
+{
+    uint32_t plen = radio_strlen(password);
+
+    if (idx >= m->net_count)
+        return 0;
+    if (wifi_model_needs_password(m, idx)) {
+        if (plen == 0) {
+            wifi_model_note(m, "Password needed");
+            return 0;
+        }
+        if (plen < 8 || plen > 63) {
+            wifi_model_note(m, "Passwords are 8 to 63 characters");
+            return 0;
+        }
+    }
+    radio_copy(out, capacity, m->nets[idx].ssid);
+    radio_add(out, capacity, "\t");
+    if (plen)
+        radio_add(out, capacity, password);
+    return 1;
+}
+
 void wifi_model_connect(struct wifi_model *m, uint32_t idx, const char *password)
 {
     /* SSID (32 bytes), a tab and a passphrase (63) fit with room to spare. */

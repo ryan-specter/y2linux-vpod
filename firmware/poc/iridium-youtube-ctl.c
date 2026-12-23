@@ -15,15 +15,20 @@
  *   auth-begin                              -> code\tUSER_CODE\tURL\tINT\tEXP
  *   auth-poll                               -> pending | slow_down | ok\tNAME\tHANDLE | error\tWHY
  *   auth-logout                             -> ok
- *   search QUERY                            -> lines of VID\tDUR\tTITLE\tARTIST\tALBUM\tTHUMB
+ *   search QUERY [brief]                    -> lines of VID\tDUR\tTITLE\tARTIST\tALBUM\tTHUMB
  *   playlists                               -> lines of PID\tCOUNT\tTITLE
- *   playlist PLAYLIST_ID                    -> lines of VID\tDUR\tTITLE\tARTIST\tALBUM\tTHUMB
+ *   playlist PLAYLIST_ID [brief]            -> lines of VID\tDUR\tTITLE\tARTIST\tALBUM\tTHUMB
  *   download VID TITLE ARTIST ALBUM THUMB   -> ok\tDEST_PATH
+ *
+ * With "brief" a line ends after ALBUM: a guest's answer is 8 KB at most, and
+ * cover addresses are most of it. A download without ALBUM or THUMB takes them
+ * from the last list that showed the song.
  */
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -468,6 +473,11 @@ static struct jv *jfind_key(struct jv *v, const char *want, int depth)
 
 /* Execute curl to fetch or POST url. When post_body != NULL it is sent via
  * stdin (--data-binary @-). On success returns HTTP status and fills out. */
+/* 1 once any server has answered: an empty list is then really empty, and not
+ * a player without a connection. */
+static int online;
+#define OFFLINE "Couldn't reach YouTube. Check your Wi-Fi and try again."
+
 static int http_call(const char *url, const char *post_body, const char *const *headers,
                      int max_time_s, struct sbuf *out)
 {
@@ -558,6 +568,7 @@ static int http_call(const char *url, const char *post_body, const char *const *
                 }
             }
             int code = nl ? atoi(nl + 1) : 0;
+            if (code > 0) online = 1;
             if (nl) { out->n = (size_t)(nl - out->p); out->p[out->n] = 0; }
             return code;
         }
@@ -604,6 +615,25 @@ static int http_download_file(const char *url, const char *ua, const char *out_p
  * return transient 403 immediately after resolve, so each slice retries with
  * short exponential backoff before failing cleanly for a fresh re-resolve. */
 static const char *song_name = "Song";      /* what a download line calls it */
+
+/* The files of a download that is not finished. A download is stopped with
+ * SIGTERM (Menu, or the iPod starting): then they go too, because /tmp is
+ * memory. */
+static char unfinished[3][64];
+static void stopped(int sig)
+{
+    (void)sig;
+    for (int i = 0; i < 3; i++)
+        if (unfinished[i][0]) unlink(unfinished[i]);
+    _exit(1);
+}
+
+/* The line that the bar, speed and time left of a screen are made of. */
+static void say_download(long long got, long long total)
+{
+    printf("@download %lld %lld %s\n", got, total > 0 ? total : 0LL, song_name);
+    fflush(stdout);
+}
 static int http_download_stream(const char *url, const char *ua, const char *out_path,
                                 long long expected_len)
 {
@@ -621,8 +651,9 @@ static int http_download_stream(const char *url, const char *ua, const char *out
     const char *sep = strchr(url, '?') ? "&" : "?";
 
     long long off = 0;
-    char tmp_chunk[256];
-    snprintf(tmp_chunk, sizeof(tmp_chunk), "/tmp/yt-part-%ld", (long)getpid());
+    const char *tmp_chunk = unfinished[0];
+    snprintf(unfinished[0], sizeof(unfinished[0]), "/tmp/yt-part-%ld", (long)getpid());
+    say_download(0, expected_len);
 
     for (int iter = 0; iter < 128; iter++) {
         if (expected_len > 0 && off >= expected_len)
@@ -636,6 +667,7 @@ static int http_download_stream(const char *url, const char *ua, const char *out
         int ok = 0;
         for (int tries = 0; tries < 4 && !ok; tries++) {
             if (backoff_ms[tries] > 0) usleep((useconds_t)backoff_ms[tries] * 1000u);
+            unlink(tmp_chunk);
             pid_t pid = fork();
             if (pid < 0) break;
             if (pid == 0) {
@@ -653,9 +685,15 @@ static int http_download_stream(const char *url, const char *ua, const char *out
                        "-o", tmp_chunk, rurl, (char *)NULL);
                 _exit(127);
             }
+            /* A song is only a few slices: say how far this one is, or the bar
+             * stands still and then jumps. */
             int st = 0;
-            while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
-                ;
+            for (int tick = 1; waitpid(pid, &st, WNOHANG) == 0; tick++) {
+                struct stat part;
+                usleep(50000);
+                if (tick % 5 == 0 && stat(tmp_chunk, &part) == 0)
+                    say_download(off + (long long)part.st_size, expected_len);
+            }
             if (WIFEXITED(st) && WEXITSTATUS(st) == 0) ok = 1;
         }
         if (!ok) {
@@ -683,9 +721,7 @@ static int http_download_stream(const char *url, const char *ua, const char *out
         }
         free(buf);
         off += (long long)got;
-        /* The bar, speed and time left of the screen that runs this. */
-        printf("@download %lld %lld %s\n", off, expected_len > 0 ? expected_len : 0LL, song_name);
-        fflush(stdout);
+        say_download(off, expected_len);
         if ((size_t)off > MAX_MEDIA_BYTES) {
             free(rurl);
             fclose(out);
@@ -980,7 +1016,7 @@ static int cmd_auth_begin(void)
 {
     char cid[256], csec[256];
     if (fetch_tv_client_identity(cid, sizeof(cid), csec, sizeof(csec)) != 0) {
-        printf("error\tCouldn't reach YouTube. Check your Wi-Fi and try again.\n");
+        printf("error\t" OFFLINE "\n");
         return 1;
     }
     unsigned int r1 = (unsigned int)time(NULL) ^ (unsigned int)getpid();
@@ -1009,7 +1045,7 @@ static int cmd_auth_begin(void)
     free(resp.p);
     if (!root || st != 200) {
         jv_free(root);
-        printf("error\tYouTube refused the sign-in request.\n");
+        printf("error\tYouTube didn't give a code. Try again in a minute.\n");
         return 1;
     }
     const char *dev_code = jstr(jkey(root, "device_code"));
@@ -1019,7 +1055,7 @@ static int cmd_auth_begin(void)
     long long exp_in = jnum(jkey(root, "expires_in"), 1800);
     if (!dev_code[0] || !user_code[0]) {
         jv_free(root);
-        printf("error\tYouTube returned an incomplete sign-in code.\n");
+        printf("error\tYouTube didn't give a code. Try again in a minute.\n");
         return 1;
     }
     if (!vurl[0]) vurl = "https://www.google.com/device";
@@ -1052,14 +1088,14 @@ static int cmd_auth_poll(void)
     struct jv *pj = raw ? json_parse(raw) : NULL;
     free(raw);
     if (!pj) {
-        printf("error\tNo sign-in is pending.\n");
+        printf("error\tThe code ran out. Try again to get a new one.\n");
         return 1;
     }
     long long exp_at = jnum(jkey(pj, "expires_at"), 0);
     if ((long long)time(NULL) >= exp_at) {
         jv_free(pj);
         unlink(pp);
-        printf("error\tThe sign-in code expired.\n");
+        printf("error\tThe code ran out. Try again to get a new one.\n");
         return 1;
     }
     struct sbuf body = { 0 };
@@ -1092,7 +1128,9 @@ static int cmd_auth_poll(void)
     const char *acc = jstr(jkey(tj, "access_token"));
     const char *ref = jstr(jkey(tj, "refresh_token"));
     if (err[0] || st != 200 || !acc[0] || !ref[0]) {
-        printf("error\t%s\n", !strcmp(err, "access_denied") ? "Sign-in was declined." : "Sign-in failed.");
+        printf("error\t%s\n", !strcmp(err, "access_denied")
+               ? "You didn't allow the sign-in. Try again if you want to use your playlists."
+               : "The sign-in didn't work. Try again.");
         jv_free(tj); jv_free(pj);
         unlink(pp);
         return 1;
@@ -1348,9 +1386,51 @@ static void collect_tracks(struct jv *v, struct yt_row *rows, int *n, int max, i
     }
 }
 
-static int cmd_search(const char *query)
+/* Print the songs of a list, and keep them for cmd_download(). */
+static int say_rows(const struct yt_row *rows, int n, int brief)
 {
-    if (!query || !query[0]) { printf("error\tEmpty query.\n"); return 1; }
+    char p[512];
+    struct sbuf b = { 0 };
+    if (n == 0 && !online) {
+        printf("error\t" OFFLINE "\n");
+        return 1;
+    }
+    for (int i = 0; i < n; i++) {
+        char line[1024];
+        snprintf(line, sizeof(line), "%s\t%s\t%s\t%s\t%s", rows[i].id,
+                 rows[i].dur[0] ? rows[i].dur : "--:--", rows[i].title,
+                 rows[i].artist[0] ? rows[i].artist : "YouTube", rows[i].album);
+        printf(brief ? "%s\n" : "%s\t%s\n", line, rows[i].thumb);
+        sb_str(&b, line); sb_str(&b, "\t"); sb_str(&b, rows[i].thumb); sb_str(&b, "\n");
+    }
+    printf("ok\n");
+    auth_path(p, sizeof(p), "youtube-rows.tsv");
+    if (n) write_file_atomic(p, b.p, b.n, 0644);
+    free(b.p);
+    return 0;
+}
+
+/* The album and cover of song vid from the last list, where they are empty. */
+static void recall_row(const char *vid, char *album, size_t asz, char *thumb, size_t tsz)
+{
+    char p[512], *save = NULL;
+    size_t len = strlen(vid);
+    auth_path(p, sizeof(p), "youtube-rows.tsv");
+    char *all = read_file_all(p, 262144, NULL);
+    for (char *line = all ? strtok_r(all, "\n", &save) : NULL; line; line = strtok_r(NULL, "\n", &save)) {
+        char *f[6] = { 0 };
+        if (strncmp(line, vid, len) != 0 || line[len] != '\t') continue;
+        for (int i = 0; line && i < 6; i++) f[i] = strsep(&line, "\t");
+        if (!album[0] && f[4]) snprintf(album, asz, "%s", f[4]);
+        if (!thumb[0] && f[5]) snprintf(thumb, tsz, "%s", f[5]);
+        break;
+    }
+    free(all);
+}
+
+static int cmd_search(const char *query, int brief)
+{
+    if (!query || !query[0]) { printf("error\tType what you want to find.\n"); return 1; }
     struct yt_row rows[25];
     int n = 0;
     struct sbuf qf = { 0 };
@@ -1373,13 +1453,7 @@ static int cmd_search(const char *query)
         jv_free(doc);
     }
 
-    for (int i = 0; i < n; i++)
-        printf("%s\t%s\t%s\t%s\t%s\t%s\n",
-               rows[i].id, rows[i].dur[0] ? rows[i].dur : "--:--",
-               rows[i].title, rows[i].artist[0] ? rows[i].artist : "YouTube",
-               rows[i].album, rows[i].thumb);
-    printf("ok\n");
-    return 0;
+    return say_rows(rows, n, brief);
 }
 
 
@@ -1492,7 +1566,7 @@ static int cmd_playlists(void)
 {
     struct auth_state a;
     if (!ensure_tv_bearer(&a)) {
-        printf("error\tSign in with YouTube code first.\n");
+        printf("error\t%s\n", online || !a.refresh_token[0] ? "Sign in to YouTube Music first." : OFFLINE);
         return 1;
     }
     /* The owner's playlists, YouTube Music's among them: they are the same. */
@@ -1500,6 +1574,10 @@ static int cmd_playlists(void)
     struct pl_row *pls = l.row;
     tv_list("FEplaylist_aggregation", a.access_token, 3, take_playlists, &l);
     int n = l.n;
+    if (!n && !online) {
+        printf("error\t" OFFLINE "\n");
+        return 1;
+    }
     /* Always offer Liked Music / Liked Videos shortcut when signed in. */
     add_pl_unique(pls, &n, 40, "LM", "", "Liked Music");
     add_pl_unique(pls, &n, 40, "LL", "", "Liked Videos");
@@ -1510,7 +1588,7 @@ static int cmd_playlists(void)
 }
 
 
-static int cmd_playlist(const char *pid)
+static int cmd_playlist(const char *pid, int brief)
 {
     if (!pid || !pid[0]) { printf("error\tMissing playlist id.\n"); return 1; }
     struct auth_state a;
@@ -1523,13 +1601,7 @@ static int cmd_playlist(const char *pid)
     struct yt_row *rows = l.row;
     tv_list(bid, bearer, 4, take_tracks, &l);
     int n = l.n;
-    for (int i = 0; i < n; i++)
-        printf("%s\t%s\t%s\t%s\t%s\t%s\n",
-               rows[i].id, rows[i].dur[0] ? rows[i].dur : "--:--",
-               rows[i].title, rows[i].artist[0] ? rows[i].artist : "YouTube",
-               rows[i].album, rows[i].thumb);
-    printf("ok\n");
-    return 0;
+    return say_rows(rows, n, brief);
 }
 
 
@@ -2061,11 +2133,12 @@ static void enrich_itunes_metadata(const char *artist, const char *title,
     jv_free(root);
 }
 
-/* Stop active guest/Reborn (so vPod drive can mount RW) unless disabled. */
+/* Stop active guest/Reborn (so vPod drive can mount RW) unless disabled. A
+ * download for the running iPod names its own folder and needs no drive. */
 static void stop_other_players(void)
 {
     const char *keep = getenv("IRIDIUM_YT_KEEP_SESSION");
-    if (keep && keep[0] == '1') return;
+    if ((keep && keep[0] == '1') || getenv("IRIDIUM_YT_OUTDIR")) return;
     int rc = system("for p in podium-emulator runner-y2 podium-reborn; do "
                     "for pid in $(pidof $p 2>/dev/null); do kill \"$pid\" 2>/dev/null; done; done");
     (void)rc;
@@ -2120,22 +2193,50 @@ static int find_import_dir(char *dst, size_t sz, char *why, size_t why_sz)
     return -1;
 }
 
-static void safe_filename(const char *artist, const char *title, char *dst, size_t sz)
+/* The letter that stands for a character in a file name, or 0 for none. */
+static char plain_letter(unsigned u)
+{
+    /* U+00C0 to U+017F, each without its accent */
+    static const char latin[] =
+        "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo-ouuuuyty"
+        "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLl"
+        "NnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
+    if (u < 0x20 || (u < 0x80 && strchr("/\\:*?\"<>|", (int)u))) return '_';
+    if (u < 0x80) return (char)u;
+    if (u >= 0xC0 && u <= 0x17F) return latin[u - 0xC0];
+    if (u == 0x2013 || u == 0x2014) return '-';
+    if (u == 0x2018 || u == 0x2019) return '\'';
+    return 0;
+}
+
+/* The file name for a song, in plain ASCII: the iPod's own file functions, FAT
+ * and HFS+ each spell other letters their own way. Accents go. A name that
+ * lost whole letters gets the song's id, so that two such songs stay two
+ * files. The title the iPod shows is in the song's tags. */
+static void safe_filename(const char *artist, const char *title, const char *vid,
+                          char *dst, size_t sz)
 {
     char raw[300];
+    int lost = 0;
+    size_t o = 0, most = sz - 24 < 120 ? sz - 24 : 120;     /* " [id].m4a" fits after it */
     if (artist && artist[0] && strcmp(artist, "YouTube") != 0)
         snprintf(raw, sizeof(raw), "%s - %s", artist, title);
     else
         snprintf(raw, sizeof(raw), "%s", title);
-    size_t o = 0;
-    for (const char *p = raw; *p && o + 6 < sz; p++) {
-        unsigned char c = (unsigned char)*p;
-        if (c < 0x20 || strchr("/\\:*?\"<>|", c)) c = '_';
-        dst[o++] = (char)c;
+    for (const unsigned char *p = (const unsigned char *)raw; *p && o < most;) {
+        unsigned u = *p++;
+        if (u >= 0xC0) {        /* UTF-8: the first byte says how many follow */
+            u &= u >= 0xF0 ? 0x07 : u >= 0xE0 ? 0x0F : 0x1F;
+            while ((*p & 0xC0) == 0x80) u = u << 6 | (*p++ & 0x3F);
+        }
+        char c = plain_letter(u);
+        if (c) dst[o++] = c;
+        else lost = 1;
     }
     while (o && (dst[o - 1] == ' ' || dst[o - 1] == '.')) o--;
-    if (!o) { memcpy(dst, "track", 5); o = 5; }
-    strcpy(dst + o, ".m4a");
+    dst[o] = 0;
+    if (lost || !o) snprintf(dst + o, sz - o, "%s[%s]", o ? " " : "", vid);
+    strcat(dst, ".m4a");
 }
 
 static int resolve_audio_stream(const char *vid, char *url_out, size_t url_sz,
@@ -2219,14 +2320,15 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
     clean_tsv(in_title && in_title[0] ? in_title : vid, title, sizeof(title));
     clean_tsv(in_artist ? in_artist : "", artist, sizeof(artist));
     clean_tsv(in_album ? in_album : "", album, sizeof(album));
-    if (in_thumb && in_thumb[0]) snprintf(thumb, sizeof(thumb), "%s", in_thumb);
-    else snprintf(thumb, sizeof(thumb), "https://i.ytimg.com/vi/%s/hqdefault.jpg", vid);
+    snprintf(thumb, sizeof(thumb), "%s", in_thumb ? in_thumb : "");
+    recall_row(vid, album, sizeof(album), thumb, sizeof(thumb));
+    if (!thumb[0]) snprintf(thumb, sizeof(thumb), "https://i.ytimg.com/vi/%s/hqdefault.jpg", vid);
 
     song_name = title;
     char stream_url[8192], stream_ua[320];
     long long content_len = -1;
     if (resolve_audio_stream(vid, stream_url, sizeof(stream_url), stream_ua, sizeof(stream_ua), &content_len) != 0) {
-        printf("error\tThis song isn't available to download.\n");
+        printf("error\t%s\n", online ? "This song can't be downloaded. Choose another one." : OFFLINE);
         return 1;
     }
 
@@ -2237,9 +2339,10 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
         return 1;
     }
 
-    char tmp_audio[256], tmp_img[256];
-    snprintf(tmp_audio, sizeof(tmp_audio), "/tmp/yt-aud-%ld.m4a", (long)getpid());
-    snprintf(tmp_img, sizeof(tmp_img), "/tmp/yt-img-%ld.jpg", (long)getpid());
+    const char *tmp_audio = unfinished[1], *tmp_img = unfinished[2];
+    snprintf(unfinished[1], sizeof(unfinished[1]), "/tmp/yt-aud-%ld.m4a", (long)getpid());
+    snprintf(unfinished[2], sizeof(unfinished[2]), "/tmp/yt-img-%ld.jpg", (long)getpid());
+    signal(SIGTERM, stopped);
     if (http_download_stream(stream_url, stream_ua, tmp_audio, content_len) != 0) {
         /* Re-resolve once in case the stream URL rotated or rejected the first slice. */
         if (resolve_audio_stream(vid, stream_url, sizeof(stream_url),
@@ -2250,7 +2353,7 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
         }
     }
 
-    printf("@progress 100 Adding to Your iPod\n");
+    printf("@progress 100 Getting the Cover\n");
     fflush(stdout);
     enrich_itunes_metadata(artist, title, album, sizeof(album), genre, sizeof(genre),
                            year, sizeof(year), art_url, sizeof(art_url));
@@ -2272,8 +2375,10 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
         return 1;
     }
 
-    char fname[320], dest[900];
-    safe_filename(artist, title, fname, sizeof(fname));
+    printf("@progress 100 Adding to Your iPod\n");
+    fflush(stdout);
+    char fname[160], dest[900];
+    safe_filename(artist, title, vid, fname, sizeof(fname));
     snprintf(dest, sizeof(dest), "%s/%s", import_dir, fname);
 
     int mrc = mp4_build_tagged_m4a(raw, raw_len, dest, title, artist, album, genre, year, img, img_len);
@@ -2304,9 +2409,9 @@ int main(int argc, char **argv)
     if (!strcmp(cmd, "auth-begin")) return cmd_auth_begin();
     if (!strcmp(cmd, "auth-poll")) return cmd_auth_poll();
     if (!strcmp(cmd, "auth-logout")) return cmd_auth_logout();
-    if (!strcmp(cmd, "search")) return cmd_search(argc > 2 ? argv[2] : "");
+    if (!strcmp(cmd, "search")) return cmd_search(argc > 2 ? argv[2] : "", argc > 3 && !strcmp(argv[3], "brief"));
     if (!strcmp(cmd, "playlists")) return cmd_playlists();
-    if (!strcmp(cmd, "playlist")) return cmd_playlist(argc > 2 ? argv[2] : "");
+    if (!strcmp(cmd, "playlist")) return cmd_playlist(argc > 2 ? argv[2] : "", argc > 3 && !strcmp(argv[3], "brief"));
     if (!strcmp(cmd, "download"))
         return cmd_download(argc > 2 ? argv[2] : "", argc > 3 ? argv[3] : "",
                             argc > 4 ? argv[4] : "", argc > 5 ? argv[5] : "",

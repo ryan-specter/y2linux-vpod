@@ -218,6 +218,25 @@ static void run_action(struct bt_model *m, enum radio_op op, const char *req)
     bt_model_refresh(m);
 }
 
+void bt_model_scan_reply(struct bt_model *m, const char *reply)
+{
+    m->notice[0] = 0;
+    bt_model_refresh(m);
+    if (reply && looks_like_mac(reply))
+        parse_dev_list(m, reply, 0);
+}
+
+void bt_model_action_reply(struct bt_model *m, int ok, const char *reply)
+{
+    m->notice[0] = 0;
+    if (!ok)
+        radio_copy(m->notice, sizeof m->notice,
+                   reply && reply[0] ? reply : "Radio control failed");
+    else if (reply && reply[0] && !radio_is_ok(reply))
+        radio_copy(m->notice, sizeof m->notice, "Action failed");
+    bt_model_refresh(m);
+}
+
 void bt_model_scan(struct bt_model *m)
 {
     static char reply[2048];
