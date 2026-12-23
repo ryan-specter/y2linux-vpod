@@ -20,7 +20,7 @@ struct vcpu;   /* the live core, needed by the reset entry point below */
 
 #define S5L_DRAM_BASE        0x08000000u
 #define S5L_DRAM_DEFAULT_MB  64u
-#define S5L_DRAM_MAX_MB      96u         /* stops at 0x0E000000 below PV_BASE 0x0F000000 */
+#define S5L_DRAM_MAX_MB      256u        /* stops at 0x18000000 below eapp game section & PV_BASE 0x21000000 */
 #define S5L_DRAM_UNCACHED48  0x48000000u /* Rockbox MMU uncached DRAM mirror */
 #define S5L_DRAM_UNCACHED88  0x88000000u /* S5L8702 uncached DRAM mirror */
 

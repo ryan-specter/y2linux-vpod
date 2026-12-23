@@ -5379,6 +5379,35 @@ static int drive_here(void)
     return drive_path(drive, sizeof drive) && drive_alive(drive);
 }
 
+#define EXTRAS_HANDOFF_FILE "/run/podium/extras-handoff"
+#define GUEST_STOPPING_FILE "/run/podium/guest-stopping"
+
+static int extras_handoff_requested;
+
+static void write_guest_stopping_pid(void)
+{
+    char tmp[64];
+    mkdir("/run/podium", 0755);
+    snprintf(tmp, sizeof tmp, "%s.tmp", GUEST_STOPPING_FILE);
+    FILE *f = fopen(tmp, "w");
+    if (!f)
+        return;
+    fprintf(f, "%d\n", (int)getpid());
+    if (fclose(f) == 0)
+        rename(tmp, GUEST_STOPPING_FILE);
+    else
+        unlink(tmp);
+}
+
+static void write_oom_score_adj(int val)
+{
+    FILE *f = fopen("/proc/self/oom_score_adj", "w");
+    if (f) {
+        fprintf(f, "%d\n", val);
+        fclose(f);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *framebuffer = DEFAULT_PANEL;
@@ -5576,12 +5605,27 @@ int main(int argc, char **argv)
         splash_render(&panel, g_os_name);
     message_had_card = guest_running || no_runner || drive_here();
 
+    write_oom_score_adj(-500);
     int test_fd = test_keys_open();
     while (!stop_requested) {
         struct pollfd pfds[MAX_INPUTS + 2];
         nfds_t nfds = 0;
         int test_idx = -1, fifo_idx = -1;
         int ready;
+
+        if (access(EXTRAS_HANDOFF_FILE, F_OK) == 0) {
+            unlink(EXTRAS_HANDOFF_FILE);
+            extras_handoff_requested = 1;
+            write_guest_stopping_pid();
+            logline("handoff: releasing panel immediately for Iridium Get More");
+            presenter_stop();
+            iwp_close(&wheel_pad);
+            wheel_pad_on = 0;
+            inputs_close(&inputs);
+            panel_close(&panel);
+            stop_requested = 1;
+            break;
+        }
 
         if (seconds > 0) {
             struct timespec now;
@@ -6086,20 +6130,26 @@ int main(int argc, char **argv)
             continue;
     }
 
-    presenter_stop();
-    capture_frame(&panel, capture);
-    iwp_close(&wheel_pad);
-    wheel_pad_on = 0;
+    if (!extras_handoff_requested) {
+        presenter_stop();
+        capture_frame(&panel, capture);
+        iwp_close(&wheel_pad);
+        wheel_pad_on = 0;
+    }
     runner_write(&runtime, "mcbpf&", 6);
     runner_stop(&runtime);
-    inputs_close(&inputs);
-    backlight_write(32);
-    if (panel.fd >= 0)
-        ioctl(panel.fd, FBIOBLANK, FB_BLANK_UNBLANK);
-    panel_close(&panel);
+    if (!extras_handoff_requested) {
+        inputs_close(&inputs);
+        backlight_write(32);
+        if (panel.fd >= 0)
+            ioctl(panel.fd, FBIOBLANK, FB_BLANK_UNBLANK);
+        panel_close(&panel);
+    }
     free(surface);
     if (access("/usr/bin/iridium-vpod", X_OK) == 0)
         system("/usr/bin/iridium-vpod screenshots >/dev/null 2>&1");
+    if (extras_handoff_requested)
+        unlink(GUEST_STOPPING_FILE);
     logline("podium-emulator: stopped");
     return 0;
 }

@@ -12,7 +12,7 @@
 #include "armemu.h"
 #include "vcpu.h"
 
-#define PV_BASE             0x0f000000u /* host page: shadow state and stubs (no guest address) */
+#define PV_BASE             0x21000000u /* host page: shadow state and stubs (between NOR and IRAM) */
 #define PV_DISABLE          (PV_BASE + 0x100u)
 #define PV_RESTORE          (PV_BASE + 0x140u)
 #define PV_MASK_SAVE        (PV_BASE + 0x180u)  /* the run-on-system-stack mask pair */

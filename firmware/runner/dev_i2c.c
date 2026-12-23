@@ -237,13 +237,17 @@ void power_set(unsigned percent, char state) {
      * cannot disagree if the cable changes between two reads. */
     cable = usb_bridge_cable();
     /* A wall adapter still powers the port (cable=1) even with no USB host
-     * session; only a cable that is really out clears the charge state. */
+     * session; only a cable that is really out clears the charge state. A
+     * cable in with an unknown/resting state is external power resting ('r'),
+     * so OOCS stays present and only the charging pin stays high. */
     if (!cable)
         state = 'u';
+    else if (state == 'u')
+        state = 'r';
     /* Keep PCF50605 OOCS (0x08) synchronized with the cable alongside GPIO
      * L4/L5 so PMU-polling firmwares reflect live power state. Bit 2 is USB
-     * power present: set while the cable is in ('c' or 'f') and clear when
-     * it is out, so a battery-powered board reports no charger. Bit 3 is the
+     * power present: set while the cable is in and clear when it is out, so
+     * a battery-powered board reports no charger. Bit 3 is the
      * 30-pin adapter/FireWire input, which this board does not have: while
      * the model set it, the retail firmware read a USB cable as a FireWire
      * charger and answered it with "FireWire connections are not supported"
@@ -371,6 +375,10 @@ static int host_battery(int *percent, char *state) {
         }
         if (*state == 'u' && (v = json_battery_field(json, "charging")) && !strncmp(v, "true", 4))
             *state = 'c';
+        /* Cable present with Discharging (kernel charge start not finished or
+         * charger inhibited) is external resting, never on-battery. */
+        if (*state == 'u')
+            *state = 'r';
         /* full_latched and status are the platform's truth; the guest derives
          * Charging, Charged or on battery from the PMU and pins. */
         return 0;

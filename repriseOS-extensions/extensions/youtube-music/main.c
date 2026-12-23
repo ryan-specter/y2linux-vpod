@@ -220,35 +220,207 @@ static void load_playlists(void)
                   "", playlists_came);
 }
 
-/* ---- Search --------------------------------------------------------------- */
+/* ---- Search (iPod-Classic-style live results + dismissible tray) --------- */
 
-static void search_opened(const struct rv_context *ctx) { (void)ctx; kb_reset(&kb, 0); }
-static void search_closed(const struct rv_context *ctx) { (void)ctx; kb_wipe(&kb); }
+static uint8_t tray_open;
+static uint32_t result_sel;
+static char searched_query[KB_MAX + 1];
+static struct job live_search;
+static struct rv_timer *live_debounce;
+static struct rv_timer *live_poll;
+static uint8_t live_busy;
+
+static int same_text(const char *a, const char *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+static void live_stop(void)
+{
+    rv_timer_cancel(self, &live_debounce);
+    rv_timer_cancel(self, &live_poll);
+    job_stop(&live_search);
+    live_busy = 0;
+}
+
+static void live_poll_tick(void *arg)
+{
+    static char reply[8192];
+
+    (void)arg;
+    if (!live_search.id[0]) {
+        rv_timer_cancel(self, &live_poll);
+        live_busy = 0;
+        return;
+    }
+    if (job_look(&live_search, reply, sizeof reply))
+        return;
+    live_search.id[0] = 0;
+    live_busy = 0;
+    rv_timer_cancel(self, &live_poll);
+    if (!radio_error_detail(reply, NULL, 0))
+        ytm_read_songs(&ytm, reply);
+    else
+        ytm.song_count = 0;
+    rv_ui_invalidate(self, NULL);
+}
+
+static void live_debounce_tick(void *arg)
+{
+    static char reply[256];
+
+    (void)arg;
+    rv_timer_cancel(self, &live_debounce);
+    if (!kb.text[0]) {
+        ytm.song_count = 0;
+        searched_query[0] = 0;
+        live_busy = 0;
+        rv_ui_invalidate(self, NULL);
+        return;
+    }
+    rv_copy_utf8(searched_query, sizeof searched_query, kb.text);
+    if (job_start(&live_search, RADIO_OP_YTM_SEARCH, kb.text, reply, sizeof reply)) {
+        live_busy = 1;
+        rv_timer_cancel(self, &live_poll);
+        live_poll = rv_timer_start(self, 200, 1, live_poll_tick, NULL);
+    } else {
+        live_busy = 0;
+    }
+    rv_ui_invalidate(self, NULL);
+}
+
+static void live_schedule(void)
+{
+    rv_timer_cancel(self, &live_debounce);
+    rv_timer_cancel(self, &live_poll);
+    job_stop(&live_search);
+    if (!kb.text[0]) {
+        ytm.song_count = 0;
+        searched_query[0] = 0;
+        live_busy = 0;
+        return;
+    }
+    live_busy = 1;
+    live_debounce = rv_timer_start(self, 450, 0, live_debounce_tick, NULL);
+}
+
+static void search_opened(const struct rv_context *ctx)
+{
+    (void)ctx;
+    live_stop();
+    kb_reset(&kb, 0);
+    ytm.song_count = 0;
+    searched_query[0] = 0;
+    tray_open = 1;
+    result_sel = 0;
+}
+
+static void search_closed(const struct rv_context *ctx)
+{
+    (void)ctx;
+    live_stop();
+    kb_wipe(&kb);
+}
 
 static void open_search(void) { rv_ui_push(self, "ytm-search", NULL); }
 
 static void search_draw(const struct rv_context *ctx, int width, int height)
 {
+    struct rv_rect all = { 0, 0, (int16_t)width, (int16_t)height };
+
     (void)ctx;
-    kb_head(KB_TILE_SEARCH, T(youtube_music), kb.text[0] ? kb.text : T(search_prompt), width);
-    kb_draw(&kb, width, height);
+    rv_gfx_fill(&all, rv_gfx_color(RV_COLOR_BACKGROUND));
+    if (tray_open) {
+        const char *status = live_busy ? T(searching)
+                           : !kb.text[0] ? T(search_prompt)
+                           : ytm.song_count ? "Menu: browse results"
+                           : T(no_songs);
+        kb_head(KB_TILE_SEARCH, kb.text[0] ? kb.text : T(youtube_music), status, width);
+        int y = 55;
+        int limit = height - 80;
+        for (uint32_t i = 0; i < ytm.song_count && y + RV_GFX_ROW_HEIGHT <= limit + 8; i++) {
+            rv_gfx_row(y, width, ytm.songs[i].title, ytm.songs[i].artist, 0);
+            y += RV_GFX_ROW_HEIGHT;
+        }
+        kb_draw_tray(&kb, width, height);
+    } else {
+        uint32_t total = 1u + ytm.song_count;
+        uint32_t visible = (uint32_t)(height / RV_GFX_ROW_HEIGHT);
+        uint32_t first = 0;
+        char head[112];
+
+        if (result_sel >= total) result_sel = total - 1u;
+        if (result_sel >= visible) first = result_sel - visible + 1u;
+        rv_format(head, sizeof head, "%s: %s", T(search), kb.text[0] ? kb.text : "...");
+        for (uint32_t i = first; i < total && i < first + visible; i++) {
+            int y = (int)(i - first) * RV_GFX_ROW_HEIGHT;
+            int sel = i == result_sel;
+            if (i == 0)
+                rv_gfx_row(y, width, head, "Edit", sel);
+            else
+                rv_gfx_row(y, width, ytm.songs[i - 1u].title, ytm.songs[i - 1u].artist, sel);
+        }
+    }
 }
 
-/* The words stay in the field while the page is open, so Menu in the list of
- * songs leads back to them. */
+/* Menu dismisses the keyboard tray into results browsing while the tray is
+ * open and a query or results exist; a second Menu exits Search. */
 static int search_input(const struct rv_context *ctx, const struct rv_input *input)
 {
-    int result = kb_input(&kb, input);
-
     (void)ctx;
-    if (result == KB_DONE && kb.text[0]) {
-        rv_copy_utf8(heading, sizeof heading, kb.text);
-        working_start(self, "ytm-working", T(search), T(searching), RADIO_OP_YTM_SEARCH, kb.text,
-                      songs_came);
-    } else if (result == KB_CHANGED) {
-        rv_ui_invalidate(self, NULL);
+    if (tray_open) {
+        if (input->button == RV_BUTTON_MENU && input->kind == RV_INPUT_PRESS &&
+            (kb.len > 0 || ytm.song_count > 0 || live_busy)) {
+            tray_open = 0;
+            result_sel = ytm.song_count ? 1u : 0u;
+            rv_ui_invalidate(self, NULL);
+            return 1;
+        }
+        int prev_len = kb.len;
+        int result = kb_input(&kb, input);
+        if (result == KB_DONE && kb.text[0]) {
+            live_stop();
+            rv_copy_utf8(heading, sizeof heading, kb.text);
+            if (!same_text(kb.text, searched_query) || !ytm.song_count) {
+                working_start(self, "ytm-working", T(search), T(searching),
+                              RADIO_OP_YTM_SEARCH, kb.text, songs_came);
+            } else {
+                tray_open = 0;
+                result_sel = ytm.song_count ? 1u : 0u;
+                rv_ui_invalidate(self, NULL);
+            }
+        } else if (result == KB_CHANGED) {
+            if (kb.len != prev_len)
+                live_schedule();
+            rv_ui_invalidate(self, NULL);
+        }
+        return result != KB_IGNORED;
     }
-    return result != KB_IGNORED;
+
+    if (input->kind == RV_INPUT_WHEEL) {
+        int32_t next = (int32_t)result_sel + input->delta;
+        int32_t last = (int32_t)ytm.song_count;
+        if (next < 0) next = 0;
+        if (next > last) next = last;
+        if ((uint32_t)next != result_sel) {
+            result_sel = (uint32_t)next;
+            rv_ui_invalidate(self, NULL);
+        }
+        return 1;
+    }
+    if (input->button == RV_BUTTON_CENTER && input->kind == RV_INPUT_PRESS) {
+        if (result_sel == 0) {
+            tray_open = 1;
+            rv_ui_invalidate(self, NULL);
+        } else if (result_sel - 1u < ytm.song_count) {
+            song_select(ctx, result_sel - 1u);
+        }
+        return 1;
+    }
+    if (input->button == RV_BUTTON_MENU)
+        return 0; /* pop back to YouTube Music menu */
+    return 1;
 }
 
 /* ---- The account ---------------------------------------------------------- */

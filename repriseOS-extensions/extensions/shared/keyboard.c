@@ -324,7 +324,7 @@ void kb_head(uint32_t tile, const char *title, const char *line, int width)
     block(0, 54, width, 1, rv_gfx_color(RV_COLOR_SEPARATOR));
 }
 
-void kb_draw(struct kb *k, int width, int height)
+void kb_draw_tray(struct kb *k, int width, int height)
 {
     const rv_color white = rv_gfx_stock_text(0xffffffffu), black = rv_gfx_stock_text(0xff000000u);
     int field_w = k->secret ? FIELD_WIDE : FIELD_WIDTH;
@@ -334,24 +334,6 @@ void kb_draw(struct kb *k, int width, int height)
     char shown[KB_MAX + 1], buf[4];
     const char *visible = shown;
     uint32_t key, count = kb_key_count(k);
-    const char *next_name = page_names[(k->page + 1) % KB_PAGE_COUNT];
-    struct rv_rect hint_rect = {.x = 12, .y = 74, .width = (int16_t)(width - 24), .height = 18};
-    char set_hint[32];
-
-    set_hint[0] = 0;
-    {
-        static const char prefix[] = "Play/Pause: ";
-        uint32_t p = 0, q = 0;
-        while (prefix[p])
-            set_hint[p] = prefix[p], p++;
-        while (next_name[q] && p + 1 < sizeof set_hint)
-            set_hint[p++] = next_name[q++];
-        set_hint[p] = 0;
-    }
-    rv_gfx_text_in(&hint_rect, RV_FONT_TEXT, rv_gfx_color(RV_COLOR_DIM), set_hint, RV_ALIGN_CENTER);
-    hint_rect.y = 94;
-    rv_gfx_text_in(&hint_rect, RV_FONT_TEXT, rv_gfx_color(RV_COLOR_DIM),
-                   "Previous: delete    Next: done", RV_ALIGN_CENTER);
 
     bar(tray, y, TRAY_WIDTH, PIC_TRAY_LEFT, PIC_TRAY_MIDDLE, PIC_TRAY_RIGHT, 8);
     y += TRAY_INSET;
@@ -390,6 +372,29 @@ void kb_draw(struct kb *k, int width, int height)
             rv_gfx_text(x + KEY_PAD, y + ((TRAY_ROW - line) >> 1), RV_FONT_TITLE, white,
                         strip_label(k, key, buf));
     }
+}
+
+void kb_draw(struct kb *k, int width, int height)
+{
+    const char *next_name = page_names[(k->page + 1) % KB_PAGE_COUNT];
+    struct rv_rect hint_rect = {.x = 12, .y = 74, .width = (int16_t)(width - 24), .height = 18};
+    char set_hint[32];
+
+    set_hint[0] = 0;
+    {
+        static const char prefix[] = "Play/Pause: ";
+        uint32_t p = 0, q = 0;
+        while (prefix[p])
+            set_hint[p] = prefix[p], p++;
+        while (next_name[q] && p + 1 < sizeof set_hint)
+            set_hint[p++] = next_name[q++];
+        set_hint[p] = 0;
+    }
+    rv_gfx_text_in(&hint_rect, RV_FONT_TEXT, rv_gfx_color(RV_COLOR_DIM), set_hint, RV_ALIGN_CENTER);
+    hint_rect.y = 94;
+    rv_gfx_text_in(&hint_rect, RV_FONT_TEXT, rv_gfx_color(RV_COLOR_DIM),
+                   "Previous: delete    Next: done", RV_ALIGN_CENTER);
+    kb_draw_tray(k, width, height);
 }
 
 #endif

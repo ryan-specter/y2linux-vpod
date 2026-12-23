@@ -1274,6 +1274,12 @@ static int s5l_host_battery(int *percent, char *state) {
                 (v = s5l_json_battery_field(json, "charging")) &&
                 !strncmp(v, "true", 4))
                 st = 'c';
+            /* The kernel reports Discharging while it is still starting the
+             * charge (and if the charger is inhibited). The cable is present,
+             * so this is external power resting, not an on-battery reading; a
+             * guest that only hears 'u' would not show the plug until later. */
+            if (cable && st == 'u')
+                st = 'r';
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
             *percent = pct;
@@ -1305,20 +1311,25 @@ static int s5l_host_battery(int *percent, char *state) {
     return -1;
 }
 
-static void s5l_host_power_poll(void) {
+static int s5l_host_power_sync(void) {
     int pct;
     char st;
 
     if (s5l_host_battery(&pct, &st) != 0)
-        return;
+        return 0;
     if (pct == s5l.batt_pct && st == s5l.batt_state)
-        return;
+        return 0;
     s5l.batt_pct = pct;
     s5l.batt_state = st;
-    pmu_update_battery();
     fprintf(stderr, "power: host battery %d %%, %s\n", pct,
             st == 'c' ? "charging" : st == 'f' ? "full" :
             st == 'r' ? "external, not charging" : "on battery");
+    return 1;
+}
+
+static void s5l_host_power_poll(void) {
+    if (s5l_host_power_sync())
+        pmu_update_battery();
 }
 
 /* Refresh PCF50635 battery ADC (0x55..0x57), MBCS1 (0x4b), MBCS2/3 and INT3 charger latches from batt_pct/state. */
@@ -1347,8 +1358,10 @@ static void pmu_update_battery(void) {
             s5l.pmu[0x04] |= 0x01u;    /* INT3.BATFULL */
         else if (s5l.batt_state == 'r' && (prev == 'c' || prev == 'f'))
             s5l.pmu[0x04] |= 0x02u;    /* INT3.CHGHALT */
+        else if (s5l.batt_state == 'c' && (prev == 'r' || prev == 'f'))
+            s5l.pmu[0x04] |= 0x10u;    /* INT3.USBLIMON: charge (re)started */
         s5l.charge_last = s5l.batt_state;
-        if (s5l.pmu[0x04] & 0x03u)
+        if (s5l.pmu[0x04] & 0x13u)
             pmu_int_pin_update();
     }
     /* The guest power task re-reads MBCS1 only on the PMU edge. A wall adapter
@@ -1554,6 +1567,11 @@ static void peripheral_reset(void) {
     s5l.vic[1].latch = -1;
     s5l.batt_pct = 100;
     s5l.batt_state = 'u';
+    /* Learn the host gauge before the boot cable edge is latched: a cable
+     * already connected at power-on must report charging, not a resting PMU
+     * whose INT2 edge the guest consumes before the first 1 s poll. */
+    (void)s5l_host_power_sync();
+    pmu_cable_state = -1;
     s5l.pmu[0x00] = 0x35;                /* PCF50635 device ID */
     s5l.pmu[0x12] = 0xe1u;               /* OOCSTAT: ONKEY|SYSOK|BATOK|TMPOK */
     s5l.pmu[0x87] = 0x02;                /* GPIOSTAT: hold switch off */
@@ -1571,7 +1589,7 @@ static void peripheral_reset(void) {
      * as the chip does, and the guest finds it set at boot. This does not by
      * itself explain the 0x22003b70 wfi park: a build without it and a build
      * with it both park, on the same disk. */
-    pmu_cable_state = pmu_vbus();
+    pmu_cable_state = pmu_charge_power();
     s5l.pmu[0x03] = pmu_latch_next(s5l.pmu[0x03], 0, pmu_cable_state);
     pmu_int_pin_update();
     fprintf(stderr, "pmu reset: 4b=%02x 12=%02x 03=%02x\n",
@@ -1709,7 +1727,13 @@ int s5l8702_load_image(const char *path, struct arm_cpu *cpu) {
     fclose(f);
 
     peripheral_reset();
-    memset(s5l.dram, 0, s5l.dram_size);
+    /* A brand-new memfd is already zeroed lazily by the kernel. Skipping the
+     * eager memset avoids faulting all 64-256 MiB up front, cutting cold-start
+     * time and host RAM pressure until the guest actually writes each page. */
+    static int dram_dirty;
+    if (dram_dirty)
+        memset(s5l.dram, 0, s5l.dram_size);
+    dram_dirty = 1;
     memset(s5l.iram, 0, S5L_IRAM_SIZE);
     memset(s5l.nor, 0xff, S5L_NOR_SIZE);
     populate_identity();
@@ -1855,7 +1879,7 @@ static void eic_update_levels(void) {
 static void pmu_int_pin_update(void) {
     int hold  = (s5l.pmu[0x85] & 0x02u) && !(s5l.pmu[0x86] & 0x02u);
     int cable = (s5l.pmu[0x03] & pmu_int2_any()) != 0u;
-    int charge = (s5l.pmu[0x04] & 0x03u) != 0u;
+    int charge = (s5l.pmu[0x04] & 0x13u) != 0u;   /* BATFULL|CHGHALT|USBLIMON */
     if (hold || cable || charge)
         s5l.eic[0x0acu / 4u] |= (1u << 3);
     else
@@ -5352,8 +5376,17 @@ static int pmu_vbus(void) {
  * USBOK only, but OOCSTAT and the USB-inserted pin stay off, because the guest
  * power driver starts its USB stack from OOCSTAT.EXTON2, not from MBCS1. */
 static int pmu_charge_power(void) {
-    return pmu_vbus() || s5l.batt_state == 'c' || s5l.batt_state == 'f' ||
-           s5l.batt_state == 'r';
+    /* The PMU's external-power state follows the known host charge letter,
+     * not the raw live cable: on a charge-only cable the cable can appear
+     * before the kernel reports Charging. If the PMU latched EXT2ON2R in that
+     * window, the guest woke to a resting charger (MBCS2 HALT, pin high) and
+     * missed the charging state that arrived a moment later. OOCSTAT and the
+     * USB PHY still use pmu_vbus() directly, so host enumeration and sync are
+     * unaffected. A test may force external power with VPOD_USB_VBUS. */
+    if (s5l.batt_state == 'c' || s5l.batt_state == 'f' ||
+        s5l.batt_state == 'r')
+        return 1;
+    return getenv("VPOD_USB_VBUS") && pmu_vbus() != 0;
 }
 
 static uint8_t pmu_mbcs1_power(void) {
@@ -5368,9 +5401,11 @@ static uint8_t pmu_mbcs1_power(void) {
 static void pmu_cable_edge(void) {
     /* External power, not just a USB host: the guest power task takes MBCS1
      * as the charger state, and a wall adapter has no OOCSTAT cable bit. */
-    int live = pmu_charge_power();
-    if (pmu_cable_state >= 0)
-        s5l.pmu[0x03] = pmu_latch_next(s5l.pmu[0x03], pmu_cable_state, live);
+    int live;
+    if (pmu_cable_state < 0)
+        return;                     /* peripheral_reset() latches the boot edge */
+    live = pmu_charge_power();
+    s5l.pmu[0x03] = pmu_latch_next(s5l.pmu[0x03], pmu_cable_state, live);
     if (live != pmu_cable_state) {
         s5l.pmu[0x4b] = pmu_mbcs1_power(); /* the edge refreshes the stored byte */
         pmu_refresh_mbcs23();               /* charger state follows the same edge */

@@ -25,10 +25,10 @@ FLAVOURS = [
         "title": "RepriseOS on an Innioasis Y2",
         "h1": "The iPod, kept going.",
         "lead": "RepriseOS is iPod classic firmware. vPod lets it run on your Innioasis Y2.",
-        "body": "RepriseOS builds on the iPod classic software with extra menu tools and extensions. This build carries the vPod extensions made for the Y2, including Wi-Fi, Bluetooth, YouTube Music, Credits, Get More and ExtDiag, on the osos 2.0.5 base.",
+        "body": "RepriseOS builds on the iPod classic software with extra menu tools and extensions. This build carries the vPod extensions made for the Y2, including Wi-Fi, Bluetooth, YouTube Music, Credits and Get More, on the osos 2.0.5 base.",
         "inside": [
             "RepriseOS 0.5.5 for iPod classic hardware, run by vPod on the Y2.",
-            "The vPod extensions: Wi-Fi, Bluetooth, YouTube Music, Credits, Get More and ExtDiag.",
+            "The vPod extensions: Wi-Fi, Bluetooth, YouTube Music, Credits and Get More.",
             "The osos 2.0.5 base firmware.",
         ],
         "credits": 'RepriseOS is made by its maintainers at <a href="https://repriseos.com">repriseos.com</a> and is not an official RepriseOS release.',
@@ -39,7 +39,7 @@ FLAVOURS = [
             ("wheel/c-04.png", "Cover Flow on the iPod classic wheel"),
         ],
         "extra": '<p>Read about <a href="' + MAIN + 'repriseos/extensions/">the RepriseOS extensions on the Y2</a>, including the official catalog and the extensions made here.</p>',
-        "sha": "49643143350981ca0dfa7b2e9c5f94a1c807649ea2375d93f1f8ccf756d9815d",
+        "sha": "de2308cc88d550e66cf283f01d9433235c4450490c091b2b0f390522b6f43154",
     },
     {
         "repo": "rockbox-vpod",

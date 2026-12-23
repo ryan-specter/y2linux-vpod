@@ -48,22 +48,34 @@ static inline int ir_charset_space_index(int set)
     return (int)strlen(IR_CHARSET_SETS[set]);
 }
 
-/* Index of the Enter choice (the last choice in every set). */
-static inline int ir_charset_enter_index(int set)
+/* Index of the Delete choice, which follows Space (matching RepriseOS keyboard.h). */
+static inline int ir_charset_delete_index(int set)
 {
     return ir_charset_space_index(set) + 1;
 }
 
-/* Number of character choices (characters, Space, then Enter). */
+/* Index of the Enter/Done choice (the last choice in every set). */
+static inline int ir_charset_enter_index(int set)
+{
+    return ir_charset_space_index(set) + 2;
+}
+
+/* Number of character choices (characters, Space, Delete, then Enter). */
 static inline int ir_charset_choices(int set)
 {
     return ir_charset_enter_index(set) + 1;
 }
 
-/* The character of a choice that is not Enter. */
+/* The character of a choice. Space is a space; Delete and Enter are not
+ * characters, so those picks return 0 and the caller must not append them. */
 static inline char ir_charset_pick(int set, int pick)
 {
-    return pick == ir_charset_space_index(set) ? ' ' : IR_CHARSET_SETS[set][pick];
+    int space = ir_charset_space_index(set);
+    if (pick == space)
+        return ' ';
+    if (pick < 0 || pick >= space)
+        return 0;
+    return IR_CHARSET_SETS[set][pick];
 }
 
 #endif

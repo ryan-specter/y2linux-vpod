@@ -32,6 +32,69 @@ IR_LIST_FN const char *ir_text_tail(const struct ui_font *f, const char *s, int 
     return s;
 }
 
+/* 12x12 left-arrow Delete glyph matching RepriseOS keyboard.c. */
+IR_LIST_FN void ir_entry_draw_delete(const struct ir_canvas *c, int cx, int cy, uint32_t col)
+{
+    int x = cx - 5, y = cy - 4;
+    for (int i = 0; i < 4; i++)
+        for (int dy = -i; dy <= i; dy++)
+            ir_osos_put(c->px, c->w, c->h, x + i, y + 4 + dy, col);
+    for (int dx = 4; dx <= 9; dx++)
+        ir_osos_put(c->px, c->w, c->h, x + dx, y + 4, col);
+    for (int dy = 1; dy <= 6; dy++)
+        ir_osos_put(c->px, c->w, c->h, x + 9, y + dy, col);
+}
+
+/* Draw just the floating glossy black keyboard tray at the bottom of the
+ * screen so callers (such as YouTube Music live search) can show live results
+ * above it without overlapping hint text. */
+IR_LIST_FN void ir_entry_tray(const struct ir_canvas *c, const char *typed, int set, int pick, int wide_field)
+{
+    static int first, last_set = -1;
+    const char *chars = IR_CHARSET_SETS[set];
+    int space = ir_charset_space_index(set);
+    int del = ir_charset_delete_index(set);
+    int enter = ir_charset_enter_index(set), choices = enter + 1;
+    int field_w = wide_field ? 128 : 66;
+    int strip_x = 30 + field_w + 8;
+    int vis_keys = (290 - strip_x - 8) / IR_ENTRY_KEY_W;
+    if (vis_keys < 6) vis_keys = 6;
+    if (vis_keys > IR_ENTRY_KEYS) vis_keys = IR_ENTRY_KEYS;
+
+    IR_ENTRY_SLICE(c, 22, c->h - IR_OSOS_OVERLAY_H, 276, OVERLAY);
+    IR_ENTRY_SLICE(c, 30, 182, field_w, FIELD);
+    const char *tail = ir_text_tail(&UI_SMALL, typed, field_w - 16);
+    int caret = ir_text(c, &UI_SMALL, 37, 199, tail, 0x000000u, field_w - 14);
+    for (int r = 0; r < 15; r++)
+        ir_osos_put(c->px, c->w, c->h, caret + 1, 187 + r, 0x2A7FD6u);
+    IR_ENTRY_SLICE(c, strip_x, 182, vis_keys * IR_ENTRY_KEY_W + 8, STRIP);
+
+    if (set != last_set)
+        first = 0;
+    last_set = set;
+    if (first > pick)
+        first = pick;
+    if (first < pick - vis_keys + 1)
+        first = pick - vis_keys + 1;
+    for (int i = first; i < choices && i < first + vis_keys; i++) {
+        int kx = strip_x + 4 + (i - first) * IR_ENTRY_KEY_W, cx = kx + IR_ENTRY_KEY_W / 2;
+        if (i == pick)
+            IR_ENTRY_SLICE(c, kx, 184, IR_ENTRY_KEY_W, KEY);
+        if (i == enter) {
+            for (int k = 0; k < IR_ENTER_GLYPH_W * IR_ENTER_GLYPH_H; k++)
+                ir_osos_blend(c->px, c->w, c->h, cx - IR_ENTER_GLYPH_W / 2 + k % IR_ENTER_GLYPH_W,
+                              187 + k / IR_ENTER_GLYPH_W, 0xFFFFFFu, IR_ENTER_GLYPH[k]);
+        } else if (i == del) {
+            ir_entry_draw_delete(c, cx, 195, 0xFFFFFFu);
+        } else if (i == space) {
+            ir_text_centred(c, &UI_TITLE, cx, 199, "SPC", 0xFFFFFFu, IR_ENTRY_KEY_W + 4);
+        } else {
+            char key[2] = { chars[i], 0 };
+            ir_text_centred(c, &UI_HEAD, cx, 201, key, 0xFFFFFFu, IR_ENTRY_KEY_W + 4);
+        }
+    }
+}
+
 /* Draw the whole screen. label names what is asked for, hint explains it
  * while nothing is typed (may be NULL), typed is the text so far as it should
  * be read (stars for a password), set and pick choose the character. search
@@ -39,11 +102,7 @@ IR_LIST_FN const char *ir_text_tail(const struct ui_font *f, const char *s, int 
 IR_LIST_FN void ir_entry_screen(const struct ir_canvas *c, const char *title, const char *label,
                                 const char *hint, const char *typed, int set, int pick, int search)
 {
-    static int first, last_set = -1;    /* the strip's first letter, and for which set */
     const struct iridium_palette *pal = iridium_theme_current();
-    const char *chars = IR_CHARSET_SETS[set];
-    int space = ir_charset_space_index(set);
-    int enter = ir_charset_enter_index(set), choices = enter + 1;
     int x = search ? 66 : 12, room = c->w - x - 12;
 
     for (int i = 0; i < c->w * c->h; i++)
@@ -72,37 +131,7 @@ IR_LIST_FN void ir_entry_screen(const struct ir_canvas *c, const char *title, co
     ir_text_centred(c, &UI_SMALL, c->w / 2, 136, "Previous: delete    Next: done", pal->ink_soft,
                     c->w - 24);
 
-    /* the bar */
-    IR_ENTRY_SLICE(c, 22, c->h - IR_OSOS_OVERLAY_H, 276, OVERLAY);
-    IR_ENTRY_SLICE(c, 30, 182, 66, FIELD);
-    const char *tail = ir_text_tail(&UI_SMALL, typed, 50);
-    int caret = ir_text(c, &UI_SMALL, 37, 199, tail, 0x000000u, 52);
-    for (int r = 0; r < 15; r++)
-        ir_osos_put(c->px, c->w, c->h, caret + 1, 187 + r, 0x2A7FD6u);
-    IR_ENTRY_SLICE(c, 104, 182, IR_ENTRY_KEYS * IR_ENTRY_KEY_W + 8, STRIP);
-
-    if (set != last_set)
-        first = 0;
-    last_set = set;
-    if (first > pick)
-        first = pick;
-    if (first < pick - IR_ENTRY_KEYS + 1)
-        first = pick - IR_ENTRY_KEYS + 1;
-    for (int i = first; i < choices && i < first + IR_ENTRY_KEYS; i++) {
-        int kx = 108 + (i - first) * IR_ENTRY_KEY_W, cx = kx + IR_ENTRY_KEY_W / 2;
-        if (i == pick)
-            IR_ENTRY_SLICE(c, kx, 184, IR_ENTRY_KEY_W, KEY);
-        if (i == enter) {               /* the last choice is Return */
-            for (int k = 0; k < IR_ENTER_GLYPH_W * IR_ENTER_GLYPH_H; k++)
-                ir_osos_blend(c->px, c->w, c->h, cx - IR_ENTER_GLYPH_W / 2 + k % IR_ENTER_GLYPH_W,
-                              187 + k / IR_ENTER_GLYPH_W, 0xFFFFFFu, IR_ENTER_GLYPH[k]);
-        } else if (i == space) {
-            ir_text_centred(c, &UI_TITLE, cx, 199, "SPC", 0xFFFFFFu, IR_ENTRY_KEY_W + 4);
-        } else {
-            char key[2] = { chars[i], 0 };
-            ir_text_centred(c, &UI_HEAD, cx, 201, key, 0xFFFFFFu, IR_ENTRY_KEY_W + 4);
-        }
-    }
+    ir_entry_tray(c, typed, set, pick, 0);
 }
 
 #endif

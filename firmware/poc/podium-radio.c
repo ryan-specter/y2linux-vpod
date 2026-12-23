@@ -809,7 +809,10 @@ static int enter_text(const char *title, char *out, size_t size, int secret)
         case K_SELECT:
             if (pick == enter)
                 return 1;
-            if (len + 1 < size) {
+            if (pick == ir_charset_delete_index(set)) {
+                if (len)
+                    out[--len] = 0;
+            } else if (len + 1 < size) {
                 out[len++] = ir_charset_pick(set, pick);
                 out[len] = 0;
             }
@@ -945,6 +948,7 @@ static void wifi_saved_page(void)
         int n = 0;
 
         out[0] = 0;
+        busy_message("Wi-Fi", "Loading Saved Networks", 0);
         ctl(out, sizeof(out), NULL, "wifi-saved", NULL, NULL);
         for (char *line = strtok(out, "\n"); line; line = strtok(NULL, "\n")) {
             char *g[3] = { "", "", "" };
@@ -981,6 +985,7 @@ static void wifi_page(void)
         int n = 0;
 
         state[0] = 0;
+        busy_message("Wi-Fi", "Checking Wi-Fi", 0);
         ctl(state, sizeof(state), NULL, "wifi-state", NULL, NULL);
         fields(state, f, 3);
         const char *st = f[0], *ssid = f[1], *ip = f[2];
@@ -1151,6 +1156,7 @@ static void wireless_page(void)
      * new discovery in the background; returning to the list (after an
      * action) reads the refreshed cache. "Search for receivers" waits for a
      * full discovery. */
+    busy_message("Wireless Audio", "Looking for Receivers", 0);
     ctl(kick, sizeof(kick), NULL, "wireless-refresh", NULL, NULL);
 
     for (;;) {
@@ -1253,6 +1259,7 @@ static void output_page(void)
     int sel = 0;
     char kick[64];
 
+    busy_message("Wireless Audio", "Looking for Receivers", 0);
     ctl(kick, sizeof(kick), NULL, "wireless-refresh", NULL, NULL);
     for (;;) {
         char route[256], state[512], bt[8192], net[8192];
@@ -1614,12 +1621,28 @@ static int confirm(const char *title, const char *text, const char *yes)
     const struct ui_hint choice[] = {{UG_OK, yes}, {UG_BACK, "Cancel"}};
     struct ir_canvas c = canvas();
     long long shown = now_ms();
-    for (int sel = 0;;) {
-        ir_dialog(&c, title, text, choice, 2, sel);
+    int sel = 0, last_pos = 0;
+    for (;;) {
+        ir_dialog_at(&c, title, text, choice, 2, sel, last_pos);
         panel_present();
         enum key k = key_wait(-1);
-        if (k == K_UP || k == K_DOWN || k == K_LEFT || k == K_RIGHT)
-            sel = ir_dialog_turn(sel, 2, k == K_DOWN || k == K_RIGHT);
+        if (k == K_UP || k == K_DOWN || k == K_LEFT || k == K_RIGHT) {
+            int next = ir_dialog_turn(sel, 2, k == K_DOWN || k == K_RIGHT);
+            if (next != sel) {
+                int from = last_pos, to = next << 8;
+                sel = next;
+                if (!test_dir) {
+                    for (int step = 1; step <= 6; step++) {
+                        int inv = 6 - step;
+                        ir_dialog_at(&c, title, text, choice, 2, sel,
+                                     to + ((from - to) * inv * inv) / 36);
+                        panel_present();
+                        usleep(12000);
+                    }
+                }
+                last_pos = to;
+            }
+        }
         /* The press that opened this page may have been a double one. */
         if (k == K_SELECT && (test_dir || now_ms() - shown > 400))
             return sel == 0;
@@ -1849,6 +1872,7 @@ static int extras_info_page(const char *kind, const char *id, const char *title,
     char out[2048], version[48] = "-", author[80] = "", desc[512] = "";
     char size[24] = "0", needs[120] = "None";
 
+    busy_message(title, "Loading Details", 0);
     if (extras_install(out, sizeof out, NULL, "--info", kind, id) != 0) {
         const char *why = ctl_error(out);
         message(IR_SYM_ALERT, title, why ? why : "That didn't load. Try again.", 5000);
@@ -1906,6 +1930,7 @@ static void extras_catalog_page(const char *kind, const char *title)
         char ids[MAX_ITEMS][48];
         int n = 0;
 
+        busy_message(title, "Loading List", 0);
         if (extras_install(out, sizeof out, NULL, "--list", kind, NULL) != 0) {
             const char *why = ctl_error(out);
             message(IR_SYM_ALERT, title, why ? why : "Get More isn't available on this Y2.", 5000);
@@ -2004,11 +2029,26 @@ static int extras_any_staged(void)
     return 0;
 }
 
-/* Quick Menu > Extras: the same lists as Iridium and RepriseOS's Get More...,
- * over the running guest. Nothing sends the owner to Iridium; only a staged
- * item asks for one restart when the owner leaves. */
+/* Quick Menu > Get More: confirm temporarily shutting down the iPod, then
+ * open Iridium's Get More immediately while the guest stops cleanly in the
+ * background. */
 static void extras_page(void)
 {
+    if (!test_dir) {
+        if (!confirm("Get More",
+                     "Shut down your iPod temporarily?\n\n"
+                     "Opens Iridium Get More now while your iPod shuts down cleanly. "
+                     "Restart your iPod from Iridium's main menu when finished.",
+                     "Open Get More"))
+            return;
+        mkdir("/run/podium", 0755);
+        FILE *f = fopen("/run/podium/extras-open", "w");
+        if (f) fclose(f);
+        f = fopen("/run/podium/extras-handoff", "w");
+        if (f) fclose(f);
+        menu_leave = 1;
+        return;
+    }
     for (;;) {
         struct item it[6];
         int n = 0, sel = 0;

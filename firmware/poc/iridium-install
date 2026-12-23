@@ -718,6 +718,15 @@ TMP=$(mktemp -d /run/iridium-install.XXXXXX 2>/dev/null || mktemp -d /tmp/iridiu
 case "$1" in
     --list)
         [ $# -eq 2 ] || fail "Give a kind: clickwheel, game, app or extension."
+        if [ "$2" = "__open_iridium_get_more__" ]; then
+            _eo=${IRIDIUM_EXTRAS_OPEN_FILE:-/run/podium/extras-open}
+            _eh=${IRIDIUM_EXTRAS_HANDOFF_FILE:-/run/podium/extras-handoff}
+            mkdir -p "$(dirname "$_eo")" "$(dirname "$_eh")"
+            : > "$_eo"
+            : > "$_eh"
+            say "ok"
+            exit 0
+        fi
         do_list "$2" ;;
     --info)
         [ $# -eq 3 ] || fail "Give a kind and an id."

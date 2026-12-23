@@ -1,0 +1,152 @@
+{
+  "name": "formal-lean-reprise-head-on",
+  "runner": "/tmp/click-regression/build/runner-host-head",
+  "body": "/tmp/click-regression/bodies/reprise.bin",
+  "disk": "/tmp/click-regression/runs/formal-lean-reprise-head-on/disk.img",
+  "disk_source": "/tmp/click-regression/disks/reprise.img",
+  "disk_bytes": 632868864,
+  "total_seconds_requested": 165.0,
+  "elapsed_seconds": 168.144,
+  "container_exit_code": 124,
+  "frames_received": 60,
+  "last_frame_seq": 60,
+  "click_events": 5,
+  "click_event_times_s": [
+    131.671,
+    161.025,
+    162.024,
+    163.092,
+    164.084
+  ],
+  "click_event_min_interval_s": 0.992,
+  "click_events_under_40ms": 0,
+  "event_counts": {
+    "1:11380": 5,
+    "2:39453274": 1,
+    "3:0": 1,
+    "3:13": 17,
+    "5:44100": 1
+  },
+  "keys_sent": [
+    {
+      "at": 128.22,
+      "key": "L",
+      "kind": "key"
+    },
+    {
+      "at": 129.022,
+      "key": "U",
+      "kind": "key"
+    },
+    {
+      "at": 131.542,
+      "key": "C",
+      "kind": "press"
+    },
+    {
+      "at": 131.675,
+      "key": "c",
+      "kind": "release"
+    },
+    {
+      "at": 161.018,
+      "key": "e",
+      "kind": "wheel",
+      "row": 1
+    },
+    {
+      "at": 162.019,
+      "key": "e",
+      "kind": "wheel",
+      "row": 2
+    },
+    {
+      "at": 163.042,
+      "key": "e",
+      "kind": "wheel",
+      "row": 3
+    },
+    {
+      "at": 164.07,
+      "key": "e",
+      "kind": "wheel",
+      "row": 4
+    },
+    {
+      "at": 166.322,
+      "key": "C",
+      "kind": "press"
+    },
+    {
+      "at": 166.403,
+      "key": "c",
+      "kind": "release"
+    }
+  ],
+  "markers": [
+    {
+      "label": "ui-ready",
+      "at": 120.04,
+      "frames": 0
+    },
+    {
+      "label": "menu-ready",
+      "at": 160.706,
+      "frames": 8
+    },
+    {
+      "label": "wheel4-start",
+      "at": 161.014
+    },
+    {
+      "label": "wheel4-end",
+      "at": 166.111
+    }
+  ],
+  "shots": [
+    {
+      "label": "01-main",
+      "at": 160.707,
+      "seq": 8,
+      "frame_at": 158.167,
+      "file": "/tmp/click-regression/results/formal-lean-reprise-head-on/shots/01-main.ppm"
+    },
+    {
+      "label": "02-after-wheel4",
+      "at": 166.112,
+      "seq": 60,
+      "frame_at": 165.103,
+      "file": "/tmp/click-regression/results/formal-lean-reprise-head-on/shots/02-after-wheel4.ppm"
+    }
+  ],
+  "audio_out_bytes": 27181056,
+  "audio_sha256": null,
+  "log_lines": 265,
+  "presents_max": 45,
+  "presents_last": 45,
+  "final_st": "st pc=0802cdf0 cpsr=80000013 traps=0 guest=946120650 interp=0 jit=946120650 blocks=0/0/0/0/0 p0=0 thumb=0 exec=0 stop=0 irq=100832 sleep=3571 gt=161969ms pcwatch=0 | s5l8702 vic0=00000080/21a7010f vic1=00000000 bl=13 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118141 l0=097d72e0 frgo=1 ata=472/1 blr=1a/01 usb=0/0 audio 26188 KB (0 KB lost, gap 35 ms)",
+  "final_irq": 100832,
+  "final_guest_ms": 161969,
+  "irq_report_sum": 100832,
+  "irq_report_by_line": {
+    "2": 1,
+    "3": 4,
+    "8": 90059,
+    "16": 7424,
+    "21": 2821,
+    "23": 32,
+    "29": 491
+  },
+  "log_audio_kb": 26188,
+  "fatal_count": 0,
+  "fatal_lines": [],
+  "abort_count": 0,
+  "abort_lines": [],
+  "stops": [
+    "stop: hibernated (input asked for it)"
+  ],
+  "runner_exit_lines": [],
+  "reader_error": null,
+  "log_file": "/tmp/click-regression/results/formal-lean-reprise-head-on/runner.log",
+  "pcm_file": "/tmp/click-regression/runs/formal-lean-reprise-head-on/audio.pcm"
+}

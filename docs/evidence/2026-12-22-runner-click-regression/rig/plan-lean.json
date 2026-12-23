@@ -1,0 +1,30 @@
+{
+  "total_seconds": 165,
+  "terminate_after_steps": true,
+  "steps": [
+    {"action":"wait_frames","frames":10,"timeout":120,"label":"ui-ready","at":0},
+    {"action":"delay","seconds":8,"at":0},
+    {"action":"key","key":"L","at":0},
+    {"action":"delay","seconds":0.6,"at":0},
+    {"action":"key","key":"U","at":0},
+    {"action":"delay","seconds":2.5,"at":0},
+    {"action":"press","key":"C","at":0},
+    {"action":"wait_stable","min_new":2,"timeout":45,"quiet":2.5,"label":"menu-ready","at":0},
+    {"action":"shot","label":"01-main","at":0},
+    {"action":"mark","label":"wheel4-start","at":0},
+    {"action":"wheel","rows":4,"direction":"down","spacing":1.0,"at":0},
+    {"action":"delay","seconds":2,"at":0},
+    {"action":"mark","label":"wheel4-end","at":0},
+    {"action":"shot","label":"02-after-wheel4","at":0},
+    {"action":"press","key":"C","at":0},
+    {"action":"delay","seconds":4,"at":0},
+    {"action":"shot","label":"03-after-select","at":0},
+    {"action":"press","key":"M","at":0},
+    {"action":"delay","seconds":3,"at":0},
+    {"action":"shot","label":"04-after-back","at":0},
+    {"action":"mark","label":"idle60-start","at":0},
+    {"action":"delay","seconds":60,"at":0},
+    {"action":"mark","label":"idle60-end","at":0},
+    {"action":"shot","label":"05-after-idle60","at":0}
+  ]
+}

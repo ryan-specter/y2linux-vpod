@@ -100,6 +100,31 @@ static char installed_game[64][48];
 static uint32_t installed_game_n;
 static const rv_text_id ok_only[] = { RV_TEXT(ok) };
 static const rv_text_id remove_buttons[] = { RV_TEXT_STOCK(cancel), RV_TEXT(remove) };
+static const rv_text_id open_get_more_buttons[] = { RV_TEXT_STOCK(cancel), RV_TEXT(open_get_more_ok) };
+
+static void say(const char *title, const char *text);
+
+static int open_get_more_chosen(const struct rv_context *ctx, uint32_t button)
+{
+    char reply[128];
+    char err[120];
+    int result;
+
+    (void)ctx;
+    if (!button)
+        return 1;
+    result = radio_call((enum radio_op)JOB_OP_LIST, "__open_iridium_get_more__", reply, sizeof reply);
+    if (result != RADIO_ANSWERED) {
+        const char *why = radio_status_text(result);
+        say(T(extras), why ? why : T(restart_failed));
+        return 0;
+    }
+    if (radio_error_detail(reply, err, sizeof err)) {
+        say(T(extras), err);
+        return 0;
+    }
+    return 1;
+}
 
 static char *put_text(char *out, const char *end, const char *text)
 {
@@ -720,9 +745,11 @@ static int info_input(const struct rv_context *ctx, const struct rv_input *input
 /* ---- Screens and entry ---------------------------------------------------- */
 
 static const struct rv_screen screens[] = {
-    RV_SCREEN_DYNAMIC_LIST("extras", RV_TEXT(extras), category_count, category_row,
-                           .dynamic.select = category_select, .dynamic.detail = RV_DETAIL_BESIDE,
-                           .bitmap = RV_BITMAP("extras")),
+    RV_SCREEN_DIALOG("extras", RV_TEXT(extras), RV_TEXT(open_get_more_question),
+                     RV_TEXT(open_get_more_detail), open_get_more_buttons, open_get_more_chosen,
+                     .bitmap = RV_BITMAP("extras")),
+    RV_SCREEN_DYNAMIC_LIST("extras-browse", RV_TEXT(extras), category_count, category_row,
+                           .dynamic.select = category_select, .dynamic.detail = RV_DETAIL_BESIDE),
     RV_SCREEN_DYNAMIC_LIST("extras-list", 0, list_count, list_row,
                            .title_text = list_title, .dynamic.select = list_select,
                            .dynamic.detail = RV_DETAIL_BESIDE,

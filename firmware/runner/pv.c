@@ -61,7 +61,7 @@
 #define CPSR_FLAGS      0xf8000000u
 
 static const uint32_t stub_disable[] = {
-    0xe3a0c40fu,                        /* mov r12, #PV_BASE */
+    0xe3a0c421u,                        /* mov r12, #PV_BASE */
     0xe59c0000u,                        /* ldr r0, [r12]: V */
     0xe10f1000u,                        /* mrs r1, cpsr: the flags (user mode may read them) */
     0xe20114f8u,                        /* and r1, r1, #0xf8000000 */
@@ -73,7 +73,7 @@ static const uint32_t stub_disable[] = {
 };
 
 static const uint32_t stub_restore[] = {
-    0xe3a0c40fu,                        /*  0 mov r12, #PV_BASE */
+    0xe3a0c421u,                        /*  0 mov r12, #PV_BASE */
     0xe59c1000u,                        /*  1 ldr r1, [r12]: V */
     0xe0211000u,                        /*  2 eor r1, r1, r0 */
     0xe311001fu,                        /*  3 tst r1, #0x1f */
@@ -110,7 +110,7 @@ static const uint32_t stub_mask_save[] = {
     0xe92d5000u,                        /* push {r12, lr} */
     0xe10fc000u,                        /* mrs r12, cpsr: the flags */
     0xe20cc0f8u,                        /* and r12, r12, #0xf8000000 */
-    0xe3a0e40fu,                        /* mov lr, #PV_BASE */
+    0xe3a0e421u,                        /* mov lr, #PV_BASE */
     0xe59e3000u,                        /* ldr r3, [lr]: V */
     0xe18c2003u,                        /* orr r2, r12, r3: the old CPSR */
     0xe3823080u,                        /* orr r3, r2, #0x80: with I */
@@ -131,7 +131,7 @@ static const uint32_t stub_mask_save[] = {
 
 /* Disable IRQ+FIQ, returning old (I|F) in r0 without altering APSR flags. */
 static const uint32_t stub_if_disable[] = {
-    0xe3a0c40fu,                        /* mov r12, #PV_BASE */
+    0xe3a0c421u,                        /* mov r12, #PV_BASE */
     0xe59c1000u,                        /* ldr r1, [r12] */
     0xe20100c0u,                        /* and r0, r1, #0xc0 */
     0xe38110c0u,                        /* orr r1, r1, #0xc0 */
@@ -144,7 +144,7 @@ static const uint32_t stub_if_disable[] = {
 static const uint32_t stub_if_restore[] = {
     0xe92d1004u,                        /*  0 push {r2, r12} */
     0xe10fc000u,                        /*  1 mrs r12, apsr */
-    0xe3a0240fu,                        /*  2 mov r2, #PV_BASE */
+    0xe3a02421u,                        /*  2 mov r2, #PV_BASE */
     0xe5921000u,                        /*  3 ldr r1, [r2] */
     0xe3c110c0u,                        /*  4 bic r1, r1, #0xc0 */
     0xe1810000u,                        /*  5 orr r0, r1, r0 */
@@ -169,7 +169,7 @@ static const uint32_t stub_if_restore[] = {
 
 /* Return 1 if IRQs are unmasked (I == 0), else 0; preserves APSR flags. */
 static const uint32_t stub_irq_enabled[] = {
-    0xe3a0c40fu,                        /* mov r12, #PV_BASE */
+    0xe3a0c421u,                        /* mov r12, #PV_BASE */
     0xe59c0000u,                        /* ldr r0, [r12] */
     0xe3a01001u,                        /* mov r1, #1 */
     0xe1c103a0u,                        /* bic r0, r1, r0, lsr #7 */
@@ -178,7 +178,7 @@ static const uint32_t stub_irq_enabled[] = {
 
 /* Return FIQ (0x11) or IRQ (0x12) mode if in interrupt mode, else 0. */
 static const uint32_t stub_in_int[] = {
-    0xe3a0c40fu,                        /* mov r12, #PV_BASE */
+    0xe3a0c421u,                        /* mov r12, #PV_BASE */
     0xe59c0000u,                        /* ldr r0, [r12] */
     0xe200101fu,                        /* and r1, r0, #0x1f */
     0xe3510011u,                        /* cmp r1, #0x11 */
@@ -190,7 +190,7 @@ static const uint32_t stub_in_int[] = {
 
 /* Store old (I|F) to *r0 and disable I+F, preserving r0 and APSR flags. */
 static const uint32_t stub_if_disable_ptr[] = {
-    0xe3a0c40fu,                        /* mov r12, #PV_BASE */
+    0xe3a0c421u,                        /* mov r12, #PV_BASE */
     0xe59c1000u,                        /* ldr r1, [r12] */
     0xe20120c0u,                        /* and r2, r1, #0xc0 */
     0xe38110c0u,                        /* orr r1, r1, #0xc0 */
@@ -201,7 +201,7 @@ static const uint32_t stub_if_disable_ptr[] = {
 
 /* Return full old CPSR in r0 and disable I+F, preserving APSR flags. */
 static const uint32_t stub_if_disable_full[] = {
-    0xe3a0c40fu,                        /* mov r12, #PV_BASE */
+    0xe3a0c421u,                        /* mov r12, #PV_BASE */
     0xe59c0000u,                        /* ldr r0, [r12] */
     0xe38010c0u,                        /* orr r1, r0, #0xc0 */
     0xe58c1000u,                        /* str r1, [r12] */
@@ -214,7 +214,7 @@ static const uint32_t stub_if_disable_full[] = {
 
 /* Return full old CPSR in r0 and mask IRQ (I only), preserving APSR flags. */
 static const uint32_t stub_rb_irq_save[] = {
-    0xe3a0c40fu,                        /* mov r12, #PV_BASE */
+    0xe3a0c421u,                        /* mov r12, #PV_BASE */
     0xe59c0000u,                        /* ldr r0, [r12] */
     0xe3803080u,                        /* orr r3, r0, #0x80 */
     0xe58c3000u,                        /* str r3, [r12] */
@@ -227,7 +227,7 @@ static const uint32_t stub_rb_irq_save[] = {
 
 /* Mask IRQ (I only) using r3 scratch, preserving r0..r2 and APSR flags. */
 static const uint32_t stub_rb_irq_off[] = {
-    0xe3a0c40fu,                        /* mov r12, #PV_BASE */
+    0xe3a0c421u,                        /* mov r12, #PV_BASE */
     0xe59c3000u,                        /* ldr r3, [r12] */
     0xe3833080u,                        /* orr r3, r3, #0x80 */
     0xe58c3000u,                        /* str r3, [r12] */
@@ -238,7 +238,7 @@ static const uint32_t stub_rb_irq_off[] = {
 static const uint32_t stub_rb_irq_on[] = {
     0xe92d1006u,                        /*  0 push {r1, r2, r12} */
     0xe10fc000u,                        /*  1 mrs r12, apsr */
-    0xe3a0240fu,                        /*  2 mov r2, #PV_BASE */
+    0xe3a02421u,                        /*  2 mov r2, #PV_BASE */
     0xe5923000u,                        /*  3 ldr r3, [r2] */
     0xe3c33080u,                        /*  4 bic r3, r3, #0x80 */
     0xe5823000u,                        /*  5 str r3, [r2] */
@@ -282,7 +282,7 @@ static const uint32_t stub_rb_irq_on[] = {
 static const uint32_t stub_cl_restore[] = {
     0xe92d100eu,                        /*  0 push {r1, r2, r3, r12} */
     0xe10fc000u,                        /*  1 mrs r12, apsr: the caller's flags */
-    0xe3a0240fu,                        /*  2 mov r2, #PV_BASE */
+    0xe3a02421u,                        /*  2 mov r2, #PV_BASE */
     0xe5921000u,                        /*  3 ldr r1, [r2]: V */
     0xe0213000u,                        /*  4 eor r3, r1, r0 */
     0xe313001fu,                        /*  5 tst r3, #0x1f: another mode? */
@@ -310,7 +310,7 @@ static const uint32_t stub_cl_restore[] = {
 static const uint32_t stub_cl_disable[] = {
     0xe92d1006u,                        /*  0 push {r1, r2, r12} */
     0xe10fc000u,                        /*  1 mrs r12, apsr: the caller's flags, and the host's */
-    0xe3a0240fu,                        /*  2 mov r2, #PV_BASE */
+    0xe3a02421u,                        /*  2 mov r2, #PV_BASE */
     0xe5920000u,                        /*  3 ldr r0, [r2]: V */
     0xe20c14f8u,                        /*  4 and r1, r12, #0xf8000000 */
     0xe1800001u,                        /*  5 orr r0, r0, r1: the old CPSR as the guest sees it */
