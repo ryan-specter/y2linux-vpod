@@ -51,10 +51,12 @@ IR_LIST_FN void ir_entry_screen(const struct ir_canvas *c, const char *title, co
     ir_title_bar(c, c->w, title);
 
     /* the row: what is asked for, and the text in full */
-    if (search)
+    if (search) {
+        const uint16_t *icon = iridium_theme_is_dark() ? IR_OSOS_SEARCH_DARK : IR_OSOS_SEARCH;
         for (int i = 0; i < IR_OSOS_SEARCH_W * IR_OSOS_SEARCH_H; i++)
             ir_osos_put(c->px, c->w, c->h, i % IR_OSOS_SEARCH_W, IR_LIST_TOP + i / IR_OSOS_SEARCH_W,
-                        ir_osos_rgb565(IR_OSOS_SEARCH[i]));
+                        ir_osos_rgb565(icon[i]));
+    }
     ir_text(c, &UI_ROW, x, 43, label, pal->ink, room);
     if (typed[0])
         ir_text(c, &UI_SMALL, x, 61, ir_text_tail(&UI_SMALL, typed, room), pal->ink_soft, room);

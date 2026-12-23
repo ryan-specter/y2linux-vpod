@@ -177,14 +177,10 @@ IR_LIST_FN void ir_list_scrollbar(const struct ir_canvas *c, int list_w, int fir
 IR_LIST_FN void ir_title_bar(const struct ir_canvas *c, int bar_w, const char *title)
 {
     int pct, mark, dark = iridium_theme_is_dark();
+    const uint16_t *src = dark ? IR_OSOS_TITLE_DARK : IR_OSOS_TITLE;
     for (int y = 0; y < IR_LIST_TOP; y++)       /* the bitmap's columns are all alike */
-        for (int x = 0; x < bar_w; x++) {
-            uint32_t rgb = ir_osos_rgb565(IR_OSOS_TITLE[y * IR_OSOS_TITLE_W + x]);
-            if (dark)
-                rgb = (rgb >> 16 & 255) * 22 / 100 << 16 | (rgb >> 8 & 255) * 22 / 100 << 8 |
-                      (rgb & 255) * 22 / 100;
-            ir_osos_put(c->px, c->w, c->h, x, y, rgb);
-        }
+        for (int x = 0; x < bar_w; x++)
+            ir_osos_put(c->px, c->w, c->h, x, y, ir_osos_rgb565(src[y * IR_OSOS_TITLE_W + x]));
     ir_text(c, &UI_TITLE, 6, 14, title, dark ? 0xE8E8E8u : 0x000000u, bar_w - 6 - 38);
     ir_osos_battery_state(&pct, &mark);
     ir_osos_battery(c->px, c->w, IR_LIST_TOP, bar_w - 5, dark, pct, mark);

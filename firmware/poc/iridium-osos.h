@@ -60,22 +60,18 @@ static __attribute__((unused)) void ir_osos_blend(uint32_t *px, int w, int h, in
     *p = o;
 }
 
-/* Draw the OSOS title bar bitmap across the top, scaled to bar_h. The dark
- * theme darkens the same real gradient instead of inventing another one. */
+/* Draw the OSOS title bar bitmap across the top, scaled to bar_h. Dark mode
+ * uses the dark-theme status bar bitmap instead of darkening the white one. */
 static __attribute__((unused)) void ir_osos_titlebar(uint32_t *px, int w, int bar_h, int dark)
 {
     if (bar_h < 1)
         bar_h = 1;
+    const uint16_t *src = dark ? IR_OSOS_TITLE_DARK : IR_OSOS_TITLE;
     for (int y = 0; y < bar_h; y++) {
         int sy = y * IR_OSOS_TITLE_H / bar_h;
         for (int x = 0; x < w; x++) {
             int sx = x * IR_OSOS_TITLE_W / w;
-            uint32_t rgb = ir_osos_rgb565(IR_OSOS_TITLE[sy * IR_OSOS_TITLE_W + sx]);
-            if (dark) {
-                unsigned r = (rgb >> 16) & 0xff, g = (rgb >> 8) & 0xff, b = rgb & 0xff;
-                rgb = ((r * 22 / 100) << 16) | ((g * 22 / 100) << 8) | (b * 22 / 100);
-            }
-            ir_osos_put(px, w, bar_h, x, y, rgb);
+            ir_osos_put(px, w, bar_h, x, y, ir_osos_rgb565(src[sy * IR_OSOS_TITLE_W + sx]));
         }
     }
 }
@@ -123,20 +119,16 @@ static __attribute__((unused)) void ir_osos_battery_layer(uint32_t *px, int w, i
                                                           const uint16_t *art, const uint8_t *alpha,
                                                           int dark)
 {
-    for (int i = 0; i < IR_OSOS_BATT_W * IR_OSOS_BATT_H; i++) {
-        uint32_t rgb = ir_osos_rgb565(art[i]);
-        if (dark) {
-            unsigned r = (rgb >> 16) & 0xff, g = (rgb >> 8) & 0xff, b = rgb & 0xff;
-            rgb = (((r + 40 > 255 ? 255 : r + 40) * 80 / 100) << 16) |
-                  (((g + 40 > 255 ? 255 : g + 40) * 80 / 100) << 8) |
-                  ((b + 40 > 255 ? 255 : b + 40) * 80 / 100);
-        }
-        ir_osos_blend(px, w, h, x0 + i % IR_OSOS_BATT_W, y0 + i / IR_OSOS_BATT_W, rgb, alpha[i]);
-    }
+    (void)dark;
+    for (int i = 0; i < IR_OSOS_BATT_W * IR_OSOS_BATT_H; i++)
+        ir_osos_blend(px, w, h, x0 + i % IR_OSOS_BATT_W, y0 + i / IR_OSOS_BATT_W,
+                      ir_osos_rgb565(art[i]), alpha[i]);
 }
 
 /* Draw the OSOS battery gauge ending at x right of a title bar bar_h high:
- * the level (0..22) and over it, as the guest does, the bolt or the plug. */
+ * the level (0..22) and over it, as the guest does, the bolt or the plug.
+ * Dark mode uses the dedicated dark-theme battery levels and StatusBarBlack
+ * bolt/plug overlays so no white matte edges appear. */
 static __attribute__((unused)) void ir_osos_battery(uint32_t *px, int w, int bar_h, int right,
                                                     int dark, int pct, int mark)
 {
@@ -146,11 +138,17 @@ static __attribute__((unused)) void ir_osos_battery(uint32_t *px, int w, int bar
         lvl = IR_OSOS_BATT_LEVELS_N - 1;
     int x0 = right - IR_OSOS_BATT_W, y0 = (bar_h - IR_OSOS_BATT_H) / 2;
     size_t at = (size_t)lvl * IR_OSOS_BATT_W * IR_OSOS_BATT_H;
-    ir_osos_battery_layer(px, w, bar_h, x0, y0, IR_OSOS_BATT_LEVELS + at, IR_OSOS_BATT_LEVELS_A + at, dark);
+    const uint16_t *lv = dark ? IR_OSOS_BATT_DARK_LEVELS : IR_OSOS_BATT_LEVELS;
+    const uint8_t *la = dark ? IR_OSOS_BATT_DARK_LEVELS_A : IR_OSOS_BATT_LEVELS_A;
+    ir_osos_battery_layer(px, w, bar_h, x0, y0, lv + at, la + at, 0);
     if (mark == IR_BATT_BOLT)
-        ir_osos_battery_layer(px, w, bar_h, x0, y0, IR_OSOS_BATT_CHARGE, IR_OSOS_BATT_CHARGE_A, 0);
+        ir_osos_battery_layer(px, w, bar_h, x0, y0,
+                              dark ? IR_OSOS_BATT_DARK_CHARGE : IR_OSOS_BATT_CHARGE,
+                              dark ? IR_OSOS_BATT_DARK_CHARGE_A : IR_OSOS_BATT_CHARGE_A, 0);
     else if (mark == IR_BATT_PLUG)
-        ir_osos_battery_layer(px, w, bar_h, x0, y0, IR_OSOS_BATT_PLUG, IR_OSOS_BATT_PLUG_A, 0);
+        ir_osos_battery_layer(px, w, bar_h, x0, y0,
+                              dark ? IR_OSOS_BATT_DARK_PLUG : IR_OSOS_BATT_PLUG,
+                              dark ? IR_OSOS_BATT_DARK_PLUG_A : IR_OSOS_BATT_PLUG_A, 0);
 }
 
 /* RepriseOS right pane: the OSOS sky gradient with a real settings icon tile
@@ -165,7 +163,8 @@ static __attribute__((unused)) void ir_osos_pane(uint32_t *px, int w, int h, int
 {
     if (pw < 1 || ph < 1)
         return;
-    /* Bilinear OSOS sky sample across the pane. */
+    /* Bilinear sky sample across the pane (dedicated dark backdrop in Dark mode). */
+    const uint16_t *pane_src = dark ? IR_OSOS_PANE_DARK : IR_OSOS_PANE;
     for (int y = 0; y < ph; y++) {
         int gy = (y * (IR_OSOS_PANE_H - 1) * 256) / (ph > 1 ? ph - 1 : 1);
         int iy = gy >> 8, fy = gy & 255;
@@ -183,10 +182,10 @@ static __attribute__((unused)) void ir_osos_pane(uint32_t *px, int w, int h, int
             }
             int ix2 = ix + 1 < IR_OSOS_PANE_W ? ix + 1 : ix;
             uint32_t c[4] = {
-                ir_osos_rgb565(IR_OSOS_PANE[iy * IR_OSOS_PANE_W + ix]),
-                ir_osos_rgb565(IR_OSOS_PANE[iy * IR_OSOS_PANE_W + ix2]),
-                ir_osos_rgb565(IR_OSOS_PANE[iy2 * IR_OSOS_PANE_W + ix]),
-                ir_osos_rgb565(IR_OSOS_PANE[iy2 * IR_OSOS_PANE_W + ix2]),
+                ir_osos_rgb565(pane_src[iy * IR_OSOS_PANE_W + ix]),
+                ir_osos_rgb565(pane_src[iy * IR_OSOS_PANE_W + ix2]),
+                ir_osos_rgb565(pane_src[iy2 * IR_OSOS_PANE_W + ix]),
+                ir_osos_rgb565(pane_src[iy2 * IR_OSOS_PANE_W + ix2]),
             };
             uint32_t o = 0;
             for (int sh = 0; sh <= 16; sh += 8) {
@@ -195,8 +194,6 @@ static __attribute__((unused)) void ir_osos_pane(uint32_t *px, int w, int h, int
                 unsigned top = (c0 * (256 - fx) + c1 * fx) >> 8;
                 unsigned bot = (c2 * (256 - fx) + c3 * fx) >> 8;
                 unsigned v = (top * (256 - fy) + bot * fy) >> 8;
-                if (dark)
-                    v = v * 26 / 100;
                 o |= v << sh;
             }
             if (x < IR_OSOS_SHADOW_W) {
@@ -320,9 +317,26 @@ static __attribute__((unused)) void ir_osos_bar(uint32_t *px, int w, int h, int 
 }
 
 /* One piece of a question's choices at the picture's own height: the dark well
- * they lie in, or, lit, the blue one that is chosen. */
-static __attribute__((unused)) void ir_osos_option(uint32_t *px, int w, int h, int x, int y, int width, int lit)
+ * they lie in, or, lit, the blue one that is chosen. dark selects the Black
+ * 3-slice set so dark dialogs have no light matte halo. */
+static __attribute__((unused)) void ir_osos_option_themed(uint32_t *px, int w, int h, int x, int y,
+                                                          int width, int lit, int dark)
 {
+    if (dark) {
+        if (lit)
+            ir_osos_slice3(px, w, h, x, y, width, IR_OSOS_BAR_BLACK_THUMB_LEFTCAP_H,
+                           IR_OSOS_BAR_BLACK_THUMB_LEFTCAP_W, IR_OSOS_BAR_BLACK_THUMB_LEFTCAP_H,
+                           IR_OSOS_BAR_BLACK_THUMB_LEFTCAP, IR_OSOS_BAR_BLACK_THUMB_LEFTCAP_A,
+                           IR_OSOS_BAR_BLACK_THUMB_CENTER, IR_OSOS_BAR_BLACK_THUMB_CENTER_A,
+                           IR_OSOS_BAR_BLACK_THUMB_RIGHTCAP, IR_OSOS_BAR_BLACK_THUMB_RIGHTCAP_A);
+        else
+            ir_osos_slice3(px, w, h, x, y, width, IR_OSOS_BAR_BLACK_WELL_LEFTCAP_H,
+                           IR_OSOS_BAR_BLACK_WELL_LEFTCAP_W, IR_OSOS_BAR_BLACK_WELL_LEFTCAP_H,
+                           IR_OSOS_BAR_BLACK_WELL_LEFTCAP, IR_OSOS_BAR_BLACK_WELL_LEFTCAP_A,
+                           IR_OSOS_BAR_BLACK_WELL_CENTER, IR_OSOS_BAR_BLACK_WELL_CENTER_A,
+                           IR_OSOS_BAR_BLACK_WELL_RIGHTCAP, IR_OSOS_BAR_BLACK_WELL_RIGHTCAP_A);
+        return;
+    }
     if (lit)
         ir_osos_slice3(px, w, h, x, y, width, IR_OSOS_BAR_WHITE_THUMB_LEFTCAP_H,
                        IR_OSOS_BAR_WHITE_THUMB_LEFTCAP_W, IR_OSOS_BAR_WHITE_THUMB_LEFTCAP_H,
@@ -335,6 +349,11 @@ static __attribute__((unused)) void ir_osos_option(uint32_t *px, int w, int h, i
                        IR_OSOS_BAR_WHITE_WELL_LEFTCAP, IR_OSOS_BAR_WHITE_WELL_LEFTCAP_A,
                        IR_OSOS_BAR_WHITE_WELL_CENTER, IR_OSOS_BAR_WHITE_WELL_CENTER_A,
                        IR_OSOS_BAR_WHITE_WELL_RIGHTCAP, IR_OSOS_BAR_WHITE_WELL_RIGHTCAP_A);
+}
+
+static __attribute__((unused)) void ir_osos_option(uint32_t *px, int w, int h, int x, int y, int width, int lit)
+{
+    ir_osos_option_themed(px, w, h, x, y, width, lit, 0);
 }
 
 /* Return 1 inside a rounded pill (w x h) at (c,r): full-height rounded ends. */
