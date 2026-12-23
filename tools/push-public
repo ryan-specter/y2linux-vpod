@@ -1,0 +1,79 @@
+#!/bin/sh
+# Publish master on GitHub, without the files that must stay on this computer.
+#
+# GitHub's main is a filtered copy of master, never master itself. Left out are:
+#   - the unpacked programs of the click-wheel games and games/reprise/doom.zip
+#     (the download zips in games/clickwheel-games stay on GitHub);
+#   - pictures and recordings under docs/evidence that GitHub does not have yet:
+#     they can show the owner's desk, screen or room.
+# Kept from GitHub are the files only it carries (the game zips and their
+# settings). The copy is built in a temporary index, so neither the working tree
+# nor the staged files change. Nothing is pushed when a check fails, and the push
+# is always fast-forward.
+#
+# Usage: tools/push-public [--check]     --check builds and checks, pushes nothing
+set -eu
+
+check_only=0
+[ "${1:-}" = --check ] && check_only=1
+cd "$(git rev-parse --show-toplevel)"
+
+git fetch -q origin main
+base=$(git rev-parse origin/main)
+
+GIT_INDEX_FILE=$(mktemp -u "${TMPDIR:-/tmp}/push-public.XXXXXX")
+export GIT_INDEX_FILE
+trap 'rm -f "$GIT_INDEX_FILE"' EXIT INT TERM
+git read-tree master
+
+# What stays here: game programs, and evidence media GitHub has never had.
+{
+    git ls-files 'games/clickwheel/*/Executables/*' games/reprise/doom.zip
+    git diff --name-only --no-renames --diff-filter=A "$base" master -- docs/evidence |
+        grep -Ei '\.(png|jpe?g|heic|gif|wav|pcm|m4a|mp3|mp4|mov)$' || :
+} | git update-index --force-remove --stdin
+
+# What only GitHub has: the downloadable game zips and their settings.
+git ls-tree -r "$base" -- games/clickwheel-games updater.png .gitattributes |
+    git update-index --index-info
+
+tree=$(git write-tree)
+
+# Checks. The players download the zips from here, so they may never go missing.
+zips=$(git ls-tree -r --name-only "$tree" -- games | grep -c '\.zip$' || :)
+[ "$zips" -ge 72 ] || { echo "push-public: only $zips game zips, expected 72 or more; nothing pushed" >&2; exit 1; }
+
+# No key, token or credentials file may appear in what this push adds.
+bad=$(git diff --name-only "$base" "$tree" | grep -Ei 'reality check|\.credentials\.|id_(rsa|ed25519)$|\.pem$' || :)
+leak=$(git diff "$base" "$tree" | grep -E '^\+' |
+    grep -cE 'BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|ya29\.[A-Za-z0-9_-]{20,}' || :)
+if [ -n "$bad" ] || [ "$leak" -ne 0 ]; then
+    echo "push-public: $leak possible secrets; files: ${bad:-none}; nothing pushed" >&2
+    exit 1
+fi
+
+if [ "$tree" = "$(git rev-parse "$base^{tree}")" ]; then
+    echo "push-public: GitHub already has this"
+    exit 0
+fi
+
+echo "push-public: $(git diff --name-only "$base" "$tree" | wc -l | tr -d ' ') files change, $zips game zips stay"
+[ "$check_only" -eq 0 ] || exit 0
+
+# One commit per push; its text lists the commits of master it brings.
+since=$(git log -1 --format=%B "$base" | sed -n 's/^Copy of master \([0-9a-f]\{7,40\}\)$/\1/p' | tail -1)
+{
+    git log -1 --format=%s master
+    echo
+    [ -z "$since" ] || git log --format='- %s' "$since..master" | head -60
+    echo
+    echo "Copy of master $(git rev-parse --short master)"
+} > "$GIT_INDEX_FILE.msg"
+commit=$(git commit-tree "$tree" -p "$base" -F "$GIT_INDEX_FILE.msg")
+rm -f "$GIT_INDEX_FILE.msg"
+
+git push -q origin "$commit:refs/heads/main"
+git fetch -q origin main
+[ "$(git rev-parse origin/main)" = "$commit" ] || { echo "push-public: GitHub does not show the new commit" >&2; exit 1; }
+git branch -f public-main "$commit"
+echo "push-public: GitHub main is now $(git rev-parse --short "$commit")"

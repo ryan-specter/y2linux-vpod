@@ -246,6 +246,7 @@ void cpu_clock_poll(void) {}
 void mach_backlight(int level) { g_last_bl = level; }
 void mach_volume(uint32_t l, uint32_t r) { g_last_vol_l = l; g_last_vol_r = r; }
 void mach_click(void) {}
+void mach_click_host(void) {}
 void mach_request_poweroff(void) { g_poweroff_called++; }
 void mach_request_reboot(void) { g_reboot_called++; }
 void mach_key_log_present(void) {}
