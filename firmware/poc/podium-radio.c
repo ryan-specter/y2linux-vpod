@@ -595,7 +595,7 @@ static const char *ctl_error(char *out)
     if (!line)
         return NULL;
     line += 6;
-    line[strcspn(line, "\n")] = 0;
+    line[strcspn(line, "\t\n")] = 0;
     return line;
 }
 
@@ -1628,6 +1628,415 @@ static int confirm(const char *title, const char *text, const char *yes)
     }
 }
 
+/* ---- Extras (Quick Menu): games, apps and extensions through
+ * iridium-install, the one backend the guest's Get More... and Iridium's
+ * Extras use. RepriseOS keeps running while an item downloads: --list, --info
+ * and --stage never write the guest's volume (IRIDIUM_INSTALL_GUEST_STOPPED=1
+ * only selects the cached state). Leaving with something staged offers one
+ * restart, at which the front end applies it. */
+#define EXTRAS_INSTALL "/usr/bin/iridium-install"
+
+/* Run iridium-install with verb, kind and id (id may be NULL). With a title,
+ * draw the working page and follow @progress lines like Iridium's Extras do;
+ * out receives the other lines. Returns the exit status, or -1. */
+static int extras_install(char *out, size_t size, const char *title,
+                          const char *verb, const char *kind, const char *id)
+{
+    struct ir_progress g = { .pct = -1, .doing = "Getting Ready" };
+    struct ir_canvas c = canvas();
+    char buf[1024], chunk[512];
+    size_t outn = 0, blen = 0;
+    long long drawn = 0;
+    int fds[2], status = 0;
+    pid_t pid;
+
+    if (size)
+        out[0] = 0;
+    if (pipe2(fds, O_CLOEXEC) != 0)
+        return -1;
+    pid = fork();
+    if (pid == 0) {
+        const char *tool = getenv("PODIUM_INSTALL_CTL"); /* test mode: a stand-in */
+        if (!tool || !tool[0])
+            tool = EXTRAS_INSTALL;
+        setpgid(0, 0);
+        dup2(fds[1], STDOUT_FILENO);
+        dup2(fds[1], STDERR_FILENO);
+        close(fds[0]);
+        close(fds[1]);
+        setenv("IRIDIUM_INSTALL_GUEST_STOPPED", "1", 1);
+        if (id)
+            execl(tool, tool, verb, kind, id, (char *)NULL);
+        else
+            execl(tool, tool, verb, kind, (char *)NULL);
+        _exit(127);
+    }
+    close(fds[1]);
+    if (pid < 0) {
+        close(fds[0]);
+        return -1;
+    }
+    for (;;) {
+        struct pollfd pfd = { .fd = fds[0], .events = POLLIN };
+        if (title) {
+            long long t = now_ms();
+            if (t - drawn >= 120) {         /* the arrows turn eight times a second */
+                drawn = t;
+                ir_progress_draw(&c, title, &g, t);
+                panel_present();
+            }
+        }
+        int pr = poll(&pfd, 1, title ? 120 : -1);
+        if (pr < 0 && errno == EINTR)
+            continue;
+        if (pr == 0)
+            continue;
+        if (pr < 0)
+            break;
+        ssize_t r = read(fds[0], chunk, sizeof chunk);
+        if (r <= 0)
+            break;
+        for (ssize_t i = 0; i < r; i++) {
+            if (chunk[i] == '\n') {
+                buf[blen] = 0;
+                if (!ir_progress_line(&g, buf, now_ms())) {
+                    if (out && size && outn + 1 < size) {
+                        size_t n = blen;
+                        if (outn + n >= size)
+                            n = size - 1 - outn;
+                        memcpy(out + outn, buf, n);
+                        outn += n;
+                        out[outn] = 0;
+                        if (outn + 1 < size) {
+                            out[outn++] = '\n';
+                            out[outn] = 0;
+                        }
+                    }
+                }
+                blen = 0;
+            } else if (chunk[i] != '\r' && blen + 1 < sizeof buf) {
+                buf[blen++] = chunk[i];
+            }
+        }
+    }
+    close(fds[0]);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    if (out && outn)
+        while (outn && (out[outn - 1] == '\n' || out[outn - 1] == ' '))
+            out[--outn] = 0;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+/* Render a white/theme-background item info screen matching RepriseOS
+ * extension-info and Iridium's Extras: version/author header with rounded
+ * status pill, full description, bottom metadata rows (size, optional needs),
+ * and a bottom action bar with the Center/OK button prompt glyph. */
+static void extras_info_render(const struct ir_canvas *c, const char *title,
+                               const char *version, const char *author,
+                               const char *size_bytes, const char *needs,
+                               const char *state, const char *desc)
+{
+    const struct iridium_palette *pal = iridium_theme_current();
+    const int left = 10, row_h = 25;
+    int across = c->w - 2 * left;
+    int show_needs = needs && needs[0] && strcmp(needs, "None") != 0;
+    int meta_rows = 1 + (show_needs ? 1 : 0);
+    int top_rows = c->h - (meta_rows + 1) * row_h;
+    int has_ver = version && version[0] && strcmp(version, "-") != 0;
+    char header[160], size_str[32];
+    static char hlines[2][IR_LINE_MAX], dlines[8][IR_LINE_MAX];
+
+    for (int i = 0; i < c->w * c->h; i++)
+        c->px[i] = pal->ground;
+    ir_title_bar(c, c->w, title);
+
+    int pill_left = c->w - left;
+    const char *pill = !strcmp(state, "installed") ? "Installed" :
+                       !strcmp(state, "update") ? "Update" :
+                       !strcmp(state, "staged") ? "Staged" : NULL;
+    uint32_t pill_rgb = !strcmp(state, "installed") ? 0x2e8b57u :
+                        !strcmp(state, "update") ? 0xde894eu : 0x0084dcu;
+    if (pill) {
+        int pw = ir_text_width(&UI_SMALL, pill) + 12, ph = 15;
+        int px = c->w - left - pw, py = IR_LIST_TOP + 8;
+        for (int yy = 0; yy < ph; yy++)
+            for (int xx = 0; xx < pw; xx++) {
+                int corner = (yy == 0 || yy == ph - 1) && (xx == 0 || xx == pw - 1);
+                ir_osos_blend(c->px, c->w, c->h, px + xx, py + yy, pill_rgb, corner ? 0x8bu : 0xffu);
+            }
+        ir_text_centred(c, &UI_SMALL, px + pw / 2, py + 11, pill, 0xFFFFFFu, pw - 4);
+        pill_left = px - 6;
+    }
+
+    if (has_ver && author && author[0])
+        snprintf(header, sizeof header, "Version %s by %s", version, author);
+    else if (has_ver)
+        snprintf(header, sizeof header, "Version %s", version);
+    else if (author && author[0])
+        snprintf(header, sizeof header, "By %s", author);
+    else
+        snprintf(header, sizeof header, "%s", title);
+
+    int nh = ir_wrap(&UI_ROW, header, header + strlen(header), pill_left - left, hlines, 2);
+    int y = IR_LIST_TOP + 22;
+    for (int i = 0; i < nh && i < 2; i++, y += 17)
+        ir_text(c, &UI_ROW, left, y, hlines[i], pal->ink, pill_left - left);
+    y += 4;
+
+    if (desc && desc[0] && top_rows - y > 16) {
+        int max_lines = (top_rows - y - 6) / 16;
+        if (max_lines > 8)
+            max_lines = 8;
+        int nd = ir_wrap(&UI_SMALL, desc, desc + strlen(desc), across, dlines, max_lines);
+        for (int i = 0; i < nd && i < max_lines; i++, y += 16)
+            ir_text(c, &UI_SMALL, left, y + 8, dlines[i], pal->ink_soft, across);
+    }
+
+    long long bytes = size_bytes ? strtoll(size_bytes, NULL, 10) : 0;
+    if (bytes > 0) {
+        double per = 1.0;
+        const char *unit = ir_size_unit(bytes, &per);
+        if (bytes >= 1000LL)
+            snprintf(size_str, sizeof size_str, "%.1f %s", (double)bytes / per, unit);
+        else
+            snprintf(size_str, sizeof size_str, "%lld B", bytes);
+    } else {
+        snprintf(size_str, sizeof size_str, "-");
+    }
+
+    int row = top_rows;
+    for (int x = 0; x < c->w; x++)
+        ir_osos_put(c->px, c->w, c->h, x, row, pal->row_div);
+    ir_text(c, &UI_ROW, 8, row + 17, "Size", pal->ink, 120);
+    int sw = ir_text_width(&UI_ROW, size_str);
+    ir_text(c, &UI_ROW, c->w - 8 - sw, row + 17, size_str, pal->ink_soft, sw + 4);
+    row += row_h;
+
+    if (show_needs) {
+        for (int x = 0; x < c->w; x++)
+            ir_osos_put(c->px, c->w, c->h, x, row, pal->row_div);
+        ir_text(c, &UI_ROW, 8, row + 17, "Needs", pal->ink, 100);
+        int nw = ir_text_width(&UI_ROW, needs);
+        if (nw > c->w - 110)
+            nw = c->w - 110;
+        ir_text(c, &UI_ROW, c->w - 8 - nw, row + 17, needs, pal->ink_soft, nw + 4);
+        row += row_h;
+    }
+
+    for (int x = 0; x < c->w; x++)
+        ir_osos_put(c->px, c->w, c->h, x, row, pal->row_div);
+    const char *act = !strcmp(state, "installed") ? "Remove" :
+                      !strcmp(state, "update") ? "Update" :
+                      !strcmp(state, "staged") ? "Restart to Finish" : "Install";
+    const struct ui_btn_glyph *gl = &UI_BTN[UG_OK];
+    int aw = ir_text_width(&UI_ROW, act);
+    int ax = (c->w - (gl->w + 6 + aw)) / 2;
+    int gy = row + (row_h - gl->h) / 2 + 1;
+    for (int yy = 0; yy < gl->h; yy++)
+        for (int xx = 0; xx < gl->w; xx++) {
+            uint8_t a = gl->data[yy * gl->w + xx];
+            if (a >= 8)
+                ir_osos_blend(c->px, c->w, c->h, ax + xx, gy + yy, pal->ink, a);
+        }
+    ir_text(c, &UI_ROW, ax + gl->w + 6, row + 17, act, pal->ink, aw + 4);
+}
+
+/* Show iridium-install --info as the info screen. Returns 1 on Center/OK,
+ * 0 on Back or a failure; name and state carry what the caller needs. */
+static int extras_info_page(const char *kind, const char *id, const char *title,
+                            char *name, size_t name_sz, char *state, size_t state_sz)
+{
+    char out[2048], version[48] = "-", author[80] = "", desc[512] = "";
+    char size[24] = "0", needs[120] = "None";
+
+    if (extras_install(out, sizeof out, NULL, "--info", kind, id) != 0) {
+        const char *why = ctl_error(out);
+        message(IR_SYM_ALERT, title, why ? why : "That didn't load. Try again.", 5000);
+        return 0;
+    }
+    state[0] = 0;
+    for (char *p = out; *p; ) {
+        char *line = p, *nl = strchr(p, '\n');
+        if (nl) {
+            *nl = 0;
+            p = nl + 1;
+        } else {
+            p += strlen(p);
+        }
+        char *f[2];
+        if (fields(line, f, 2) != 2)
+            continue;
+        if (!strcmp(f[0], "name"))
+            snprintf(name, name_sz, "%s", f[1]);
+        else if (!strcmp(f[0], "version"))
+            snprintf(version, sizeof version, "%s", f[1]);
+        else if (!strcmp(f[0], "author"))
+            snprintf(author, sizeof author, "%s", f[1]);
+        else if (!strcmp(f[0], "description"))
+            snprintf(desc, sizeof desc, "%s", f[1]);
+        else if (!strcmp(f[0], "size"))
+            snprintf(size, sizeof size, "%s", f[1]);
+        else if (!strcmp(f[0], "needs"))
+            snprintf(needs, sizeof needs, "%s", f[1]);
+        else if (!strcmp(f[0], "state"))
+            snprintf(state, state_sz, "%s", f[1]);
+    }
+    if (!state[0])
+        snprintf(state, state_sz, "-");
+    for (;;) {
+        struct ir_canvas c = canvas();
+        extras_info_render(&c, name[0] ? name : title, version, author, size, needs, state, desc);
+        panel_present();
+        enum key k = key_wait(-1);
+        if (k == K_BACK || k == K_LEFT)
+            return 0;
+        if (k == K_SELECT || k == K_RIGHT)
+            return 1;
+    }
+}
+
+/* One Extras list (clickwheel, game, app or extension). */
+static void extras_catalog_page(const char *kind, const char *title)
+{
+    int sel = 0;
+
+    for (;;) {
+        char out[4096] = "";
+        struct item it[MAX_ITEMS];
+        char ids[MAX_ITEMS][48];
+        int n = 0;
+
+        if (extras_install(out, sizeof out, NULL, "--list", kind, NULL) != 0) {
+            const char *why = ctl_error(out);
+            message(IR_SYM_ALERT, title, why ? why : "Extras isn't available on this Y2.", 5000);
+            return;
+        }
+        for (char *p = out; *p && n < MAX_ITEMS; ) {
+            char *line = p, *nl = strchr(p, '\n');
+            char *f[6];
+            if (nl) {
+                *nl = 0;
+                p = nl + 1;
+            } else {
+                p += strlen(p);
+            }
+            if (fields(line, f, 6) != 6 || strcmp(f[0], kind) != 0)
+                continue;
+            int safe = f[1][0] && strlen(f[1]) < sizeof ids[0];
+            for (const char *q = f[1]; safe && *q; q++)
+                safe = (*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') ||
+                       (*q >= '0' && *q <= '9') || *q == '.' || *q == '_' || *q == '-';
+            if (!safe)
+                continue;
+            snprintf(ids[n], sizeof ids[0], "%s", f[1]);
+            const char *detail = !strcmp(f[5], "installed") ? "Installed" :
+                                 !strcmp(f[5], "update") ? "Update" :
+                                 !strcmp(f[5], "staged") ? "Staged" : f[3];
+            add(it, &n, 1, n, detail, "%s", f[2]);
+        }
+        if (!n) {
+            message(IR_SYM_INFO, title, "Nothing to install\n\nConnect to Wi-Fi, then try again.", 3500);
+            return;
+        }
+        if (sel >= n)
+            sel = n - 1;
+        int k = choose_pane(title, it, n, &sel, IR_ICON_EXTENSIONS);
+        if (k < 0)
+            return;
+        const char *id = ids[k];
+        char name[96] = "", state[16] = "-";
+        if (!extras_info_page(kind, id, title, name, sizeof name, state, sizeof state))
+            continue;
+        const char *label = name[0] ? name : it[k].label;
+        if (!strcmp(state, "staged")) {
+            char done[180];
+            snprintf(done, sizeof done, "%s is ready to install.\n\nRestart your iPod to finish.", label);
+            message(IR_SYM_DONE, title, done, 5000);
+            continue;
+        }
+        int remove = !strcmp(state, "installed");
+        char text[200];
+        snprintf(text, sizeof text, "%s %s?\n\n%s", remove ? "Remove" : "Install", label,
+                 remove ? "It is removed after a restart."
+                        : "It downloads now and installs after a restart.");
+        if (!confirm("Extras", text, remove ? "Remove" : "Install"))
+            continue;
+        if (!remove && !test_dir && !iridium_online()) {
+            message(IR_SYM_WIFI, "Extras", "Connect to Wi-Fi\n\nYou need it to download from Extras.", 3500);
+            if (wifi_setup_page() != 0)
+                continue;
+        }
+        out[0] = 0;
+        if (extras_install(out, sizeof out, title, remove ? "--remove" : "--stage", kind, id) == 0) {
+            char done[200];
+            snprintf(done, sizeof done, "%s %s\n\nRestart your iPod to finish.", label,
+                     remove ? "is ready to be removed." : "is downloaded.");
+            message(IR_SYM_DONE, title, done, 5000);
+        } else {
+            const char *why = ctl_error(out);
+            message(IR_SYM_ALERT, title, why ? why : "That didn't finish. Try again.", 5000);
+        }
+    }
+}
+
+/* True when any kind has an item waiting in /data/iridium/staged. */
+static int extras_any_staged(void)
+{
+    static const char *const kinds[] = { "clickwheel", "game", "app", "extension" };
+
+    for (unsigned i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
+        char out[4096] = "";
+        if (extras_install(out, sizeof out, NULL, "--list", kinds[i], NULL) != 0)
+            continue;
+        for (char *p = out; *p; ) {
+            char *line = p, *nl = strchr(p, '\n');
+            char *f[6];
+            if (nl) {
+                *nl = 0;
+                p = nl + 1;
+            } else {
+                p += strlen(p);
+            }
+            if (fields(line, f, 6) == 6 && !strcmp(f[0], kinds[i]) && !strcmp(f[5], "staged"))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+/* Quick Menu > Extras: the same lists as Iridium and RepriseOS's Get More...,
+ * over the running guest. Nothing sends the owner to Iridium; only a staged
+ * item asks for one restart when the owner leaves. */
+static void extras_page(void)
+{
+    for (;;) {
+        struct item it[6];
+        int n = 0, sel = 0;
+        add(it, &n, 1, 'c', NULL, "Click-wheel Games");
+        add(it, &n, 1, 'g', NULL, "RepriseOS Games");
+        add(it, &n, 1, 'a', NULL, "Apps");
+        add(it, &n, 1, 'e', NULL, "Extensions");
+        int k = choose_pane("Extras", it, n, &sel, IR_ICON_EXTENSIONS);
+        if (k < 0)
+            break;
+        if (it[k].tag == 'c')
+            extras_catalog_page("clickwheel", "Click-wheel Games");
+        else if (it[k].tag == 'g')
+            extras_catalog_page("game", "RepriseOS Games");
+        else if (it[k].tag == 'a')
+            extras_catalog_page("app", "Apps");
+        else if (it[k].tag == 'e')
+            extras_catalog_page("extension", "Extensions");
+    }
+    if (extras_any_staged() &&
+        confirm("Extras", "Restart your iPod to finish?\n\nThe music stops for a moment.", "Restart") &&
+        act("iPod", "Restarting Your iPod", NULL, "guest-restart", NULL, NULL)) {
+        usleep(1200000);                /* until the front end draws its own screen */
+        menu_leave = 1;
+    }
+}
+
 /* Read the login or make a new password through the same tool the desktop
  * Settings page uses, and show its output on the panel. */
 static void ssh_details(int rotate)
@@ -1902,18 +2311,10 @@ static void top_page(void)
             youtube_page();
         if (it[k].tag == 'a')
             output_page();
-        if (it[k].tag == 'e' && !menu_leave &&
-            confirm("Extras", "Close RepriseOS to manage games, apps and extensions?", "Open")) {
-            /* Stop the guest and let Iridium's Extras page open in its place. */
-            if (!test_dir) {
-                int fd = open("/run/podium/extras-open", O_WRONLY | O_CREAT | O_TRUNC, 0600);
-                if (fd >= 0)
-                    close(fd);
-            }
-            if (act("iPod", "Opening Extras", NULL, "guest-stop", NULL, NULL))
-                menu_leave = 1;
-            else if (!test_dir)
-                unlink("/run/podium/extras-open");
+        if (it[k].tag == 'e') {
+            extras_page();
+            if (menu_leave)
+                return;
         }
     }
 }
