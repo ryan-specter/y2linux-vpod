@@ -394,7 +394,8 @@ is not advisory: it decides the order of work and what "done" means.
   over prompts the first one again when its limit has reset. No stretch of the
   night goes without somebody working.
 - **All of the owner's skills, on every prompt, passed on (owner, 2026-12-23):** the list
-  and how to use it are in `.agents/skills/vpod-mission/SKILL.md`, "Every prompt". It holds
+  and how to use it are in `.agents/skills/vpod-mission/SKILL.md`, "Every prompt", and in
+  `.agents/rules/every-prompt.md`; read the list at the start of every session. It holds
   for a prompt you get, one you write for yourself and one you send. The work ends with
   every feature used on the player as an owner uses it.
 - **Test network (owner, 2026-12-23):** `test-network.credentials.md` in this folder
