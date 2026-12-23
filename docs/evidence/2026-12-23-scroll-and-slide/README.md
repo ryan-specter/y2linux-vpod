@@ -60,7 +60,26 @@ Note on duration: the Colima emulator ran at ~0.9 fps host time (`frames.json`),
 - `sh firmware/poc/tests/test-iridium-240p.sh` inside Docker `uitest`
 - `cc -Wall -Wextra -Werror` on `podium-radio.c` and `iridium-youtube.c` inside `uitest`
 
+## 4. `podium-conduit.c` integration and host timing (2026-12-23)
+
+- Wired `ir_wheel_finger_set()` into `conduit_wheel_poll()` (via `iridium-wheel-pad.h` idle-gated 4/16/250 ms cadence, plus `BTN_TOUCH` and 600 ms evdev key fallback when the pad is absent) and replaced `wheel_pad_restore_normal()` with `conduit_wheel_start()` / `conduit_wheel_stop()` in `selector()`, `run_radio_page()`, and `main()`.
+- Factored `menu_draw()` out of `menu_render()` and wired `menu_slide()` (`ir_slide_ease_q16()` + `ir_slide_composite()`, `IR_SLIDE_FRAMES=8`, `IR_SLIDE_MS=250`) into `selector()` on `ROW_OPEN` (push) and `go_back` (pop), skipping `SCREEN_HELP`.
+- Unified General copy: `"Time Zone"` -> `"Set in your vPod"`.
+- Measured inside Docker `uitest` (`x86_64`/host VM, `IRIDIUM_NO_SLIDE_DELAY=1`, `p.fd=-1`, **not** Y2 hardware):
+
+| Transition | `upscale=1` | `upscale=0` |
+|---|---:|---:|
+| split 160 px push | `1507 us/frame` (`1.51 ms/frame`) | `151 us/frame` (`0.15 ms/frame`) |
+| full 320 px push | `1156 us/frame` (`1.16 ms/frame`) | `190 us/frame` (`0.19 ms/frame`) |
+| full 320 px pop | `553 us/frame` (`0.55 ms/frame`) | `140 us/frame` (`0.14 ms/frame`) |
+
+- Verification (Docker `uitest`):
+  - `sh firmware/poc/tests/test-conduit-scroll-slide.sh` -> `test-conduit-scroll-slide: ok`
+  - `sh firmware/poc/tests/test-screen-lock.sh` -> `test-screen-lock: ok`
+  - `sh firmware/poc/tests/test-scroll-slide.sh` -> `test-scroll-slide: ok`
+  - `sh firmware/poc/tests/test-iridium-240p.sh` -> `test-iridium-240p: PASS (34 frames, 320x240 through shared scaler)`
+
 ## Not verified
 
-- Live Y2 wheel capacitive-touch wiring and slide frame rate (Freebuff holds the player and `.c` files until 03:30Z).
+- Y2 hardware frame rate and capacitive-touch wheel timing (`not measured on Y2` — Y2 unreachable at `192.168.1.90`).
 - Paired real iPod Classic wall-clock slide duration (`not tested on real hardware`).
