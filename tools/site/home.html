@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Iridium and vPod: it thinks it's an iPod</title>
+<meta name="description" content="The story of a small music player that fell asleep as one thing and woke up as an iPod. Turn the wheel, then read how Iridium and vPod make it happen.">
+<meta name="theme-color" content="#b9e628">
+<link rel="preload" href="assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="shared/poster.css">
+</head>
+<body data-poster="lime">
+<!-- bar --><!-- /bar -->
+<main id="main">
+
+<section class="poster hero">
+  <div class="in">
+    <div class="left">
+      <h1>It thinks it’s an&nbsp;iPod.</h1>
+      <p class="big">The iPod’s own software woke up inside a brand-new player. It hasn’t noticed.</p>
+      <a class="go" href="#body">Hear the story</a>
+    </div>
+    <div class="right stage">
+      <svg class="cable from-player" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M50 0 V100"/></svg>
+      <div class="player hint" data-player data-frames="assets/wheel/">
+        <div class="screen"><img src="assets/wheel/main-0.png" width="320" height="240" alt="iPod main menu, Music selected" fetchpriority="high"></div>
+        <div class="wheel" role="group" aria-label="Click wheel. Arrow keys turn it, the centre button opens, Menu goes back.">
+          <button class="m" data-k="m" type="button" aria-label="Menu, go back">MENU</button>
+          <button class="b" data-k="b" type="button" aria-label="Up one line"><svg viewBox="0 0 24 14" aria-hidden="true"><path d="M0 0h2.6v14H0zM13 0v14L3 7zM24 0v14L14 7z"/></svg></button>
+          <button class="f" data-k="f" type="button" aria-label="Down one line"><svg viewBox="0 0 24 14" aria-hidden="true"><path d="M21.4 0H24v14h-2.6zM11 0v14l10-7zM0 0v14l10-7z"/></svg></button>
+          <button class="p" data-k="p" type="button" aria-label="Play, open Now Playing"><svg viewBox="0 0 24 14" aria-hidden="true"><path d="M0 0v14l12-7zM15 0h3v14h-3zM21 0h3v14h-3z"/></svg></button>
+          <button class="ok" data-k="ok" type="button" aria-label="Open"></button>
+          <span class="thumb" aria-hidden="true"></span>
+        </div>
+        <p class="quiet" aria-live="polite"></p>
+      </div>
+      <button class="clicker" type="button" aria-pressed="false">Clicker</button>
+    </div>
+  </div>
+</section>
+
+<section class="poster" id="body" data-poster="orange">
+  <div class="in">
+    <svg class="cable" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="w" d="M84.6 0 C84.6 17 54 5 54 30 V66 C54 94 15 80 15 100"/><path class="n" d="M50 0 C50 7 104 3 104 15 V85 C104 97 50 93 50 100"/></svg>
+    <h2 class="left">First, it needed a&nbsp;body.</h2>
+    <div class="right big">
+      <p>Apple stopped making the iPod. The songs stayed. So did the habit: thumb on a wheel, eyes somewhere else.</p>
+      <p>Then a small player called the Innioasis Y2 turned up with a wheel, a bright screen and a slot for a memory card. It had everything an iPod has, except the iPod.</p>
+    </div>
+  </div>
+</section>
+
+<section class="poster" data-poster="violet">
+  <div class="in">
+    <svg class="cable" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="w" d="M15 0 C15 30 22 60 22 100"/><path class="n" d="M50 0 V30"/></svg>
+    <figure class="frame left5"><img src="assets/iridium-dark-home.png" width="480" height="360" loading="lazy" alt="Iridium's first menu on a dark background: iPod, Rockbox, Linux, Extras, Settings, Power Off"></figure>
+    <div class="right7">
+      <h2>Then, a&nbsp;stage.</h2>
+      <p class="big">Iridium is the first thing you see when the Y2 wakes. It asks one friendly question: who do you want to be today? Then it turns down the lights and lets the act on.</p>
+      <p class="big"><a href="iridium/">Meet Iridium</a></p>
+    </div>
+  </div>
+</section>
+
+<nav class="wall" aria-label="Four ways to use the player">
+  <a href="repriseos/" data-poster="pink"><div><h3>RepriseOS</h3><p>The iPod, if somebody had kept going.</p></div><img class="shot" src="assets/wheel/c-04.png" width="320" height="240" loading="lazy" alt="Cover Flow in RepriseOS"></a>
+  <a href="ipod-classic/" data-poster="lime"><div><h3>iPod classic</h3><p>Exactly as you left it.</p></div><img class="shot" src="assets/wheel/now-0.png" width="320" height="240" loading="lazy" alt="Now Playing on the iPod"></a>
+  <a href="rockbox/" data-poster="yellow"><div><h3>Rockbox</h3><p>For people who take the back off things.</p></div><img class="shot" src="assets/rockbox-audio.png" width="320" height="240" loading="lazy" alt="A song playing in Rockbox"></a>
+  <a href="lxde/" data-poster="cyan"><div><h3>A desktop</h3><p>Yes, really. In your pocket.</p></div><img class="shot" src="assets/desktop.png" width="480" height="360" loading="lazy" alt="The Linux desktop on the player's screen"></a>
+</nav>
+
+<section class="poster" data-poster="yellow">
+  <div class="in">
+    <svg class="cable" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="w" d="M22 0 C22 9 66 3 66 14 V29 C66 46 17 35 17 53 V82 C17 97 80.3 90 80.3 100"/><path class="n" d="M50 0 C50 7 104 3 104 13 V88 C104 97 50 94 50 100"/></svg>
+    <div class="left">
+      <h2>Then, a good&nbsp;lie.</h2>
+      <p class="big">The iPod’s software only knows one world: its own circuit board. vPod is a second circuit board, made of nothing. It sits between the two and answers every question with a straight face.</p>
+    </div>
+    <dl class="talk off">
+      <div><dt>“Where is my hard disk?”</dt><dd>Right here, says vPod, and holds out your memory card.</dd></div>
+      <div><dt>“Is somebody touching the wheel?”</dt><dd>A thumb. Clockwise. Quite fast, actually.</dd></div>
+      <div><dt>“Who is at the other end of this cable?”</dt><dd>Your old friend the computer. Go on, say hello.</dd></div>
+    </dl>
+    <p class="big off"><a href="vpod/">How vPod keeps the story straight</a></p>
+  </div>
+</section>
+
+<section class="poster" data-poster="cyan">
+  <div class="in">
+        <div class="left">
+      <h2>Your computer believes it&nbsp;too.</h2>
+      <p class="big">Plug it in and an iPod appears where iPods always appeared. Drag an album across, eject, walk out of the door.</p>
+      <a class="go" href="sync/">Plug it in</a>
+    </div>
+    <div class="plug right" aria-hidden="true"><svg viewBox="0 0 120 170"><path d="M52 0h16v24H52z"/><rect x="18" y="20" width="84" height="92" rx="16"/><rect class="tip" x="32" y="112" width="56" height="50"/><path class="hole" d="M44 126h12v13H44zM64 126h12v13H64z"/></svg></div>
+    <ul class="hosts"><li>Finder</li><li>iTunes</li><li>Apple Devices</li><li>Rhythmbox</li></ul>
+  </div>
+</section>
+
+<section class="poster" data-poster="night">
+  <div class="in">
+    <h2 class="left">And then it learned new&nbsp;tricks.</h2>
+    <p class="big right">No iPod ever went looking for Wi-Fi. This one does, in the iPod’s own handwriting, so nothing feels bolted on.</p>
+    <ul class="strip">
+      <!-- strip --><li><figure class="frame"><img src="assets/wheel/more-0.png" width="320" height="240" loading="lazy" alt="Get More... in RepriseOS"><figcaption>Games, small apps and additions, from inside the iPod.</figcaption></figure></li>
+      <li><figure class="frame"><img src="assets/ytm.png" width="320" height="240" loading="lazy" alt="YouTube Music in RepriseOS"><figcaption>YouTube Music, found with a thumb.</figcaption></figure></li>
+      <li><figure class="frame"><img src="assets/radio.png" width="480" height="360" loading="lazy" alt="Bluetooth and Wi-Fi in the iPod’s Settings"><figcaption>Bluetooth and Wi-Fi, right where you’d look.</figcaption></figure></li>
+      <li><figure class="frame"><img src="assets/iridium-dark-quickmenu.png" width="480" height="360" loading="lazy" alt="Iridium’s Quick Menu"><figcaption>A hidden menu over whatever is playing.</figcaption></figure></li>
+      <li><figure class="frame"><img src="assets/extras-progress.png" width="480" height="360" loading="lazy" alt="A game downloading"><figcaption>A new game, on its way through the air.</figcaption></figure></li><!-- /strip -->
+    </ul>
+  </div>
+</section>
+
+<section class="poster" data-poster="lime">
+  <div class="in">
+    <h2 class="off">It isn’t finished.</h2>
+    <div class="off big">
+      <p>On 22 December the Y2 on our desk joined a Mac, took its music, let go of the cable and played. A day later, on the test bench, Bejeweled started from a memory card that had never seen a game.</p>
+      <p>Some chapters are still being written: songs downloaded on the player itself, a long night on the charger, the first package for everybody to try. We write down what works on the evening it works.</p>
+      <p><a href="progress/">What works tonight</a></p>
+    </div>
+  </div>
+</section>
+
+<section class="poster" data-poster="pink">
+  <div class="in">
+    <h2>Nobody builds this alone.</h2>
+    <p class="big left">Iridium and vPod are made by Ryan Specter. They stand on years of patient, mostly unpaid work by people who took iPods apart because they loved them.</p>
+    <ul class="names crowd">
+      <li><strong>Rockbox</strong>twenty-five years of it</li>
+      <li><strong>RepriseOS</strong>who kept the iPod growing</li>
+      <li><strong>spirk0</strong>whose retailos-y1 went first</li>
+      <li><strong>Y2Linux</strong>who opened the player up</li>
+      <li><strong>Chikuma</strong>who mapped the chip</li>
+      <li><strong>qemu-ipod-classic</strong>who listened to it boot</li>
+    </ul>
+    <p class="big"><a href="credits/">Everyone, and what we owe them</a></p>
+  </div>
+</section>
+
+</main>
+<!-- end --><!-- /end -->
+<script src="assets/wheel/walk.js" defer></script>
+<script src="shared/wheel.js" defer></script>
+</body>
+</html>

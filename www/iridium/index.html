@@ -1,110 +1,24 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Iridium: the Y2 Linux shell, menus, and Quick Menu</title>
-  <meta name="description" content="Iridium is the Linux system layer for the Innioasis Y2: selector, first-start card setup, shared library, Quick Menu, Extras, Screen Lock, and recovery.">
-  <link rel="stylesheet" href="../shared/tokens.css?v=3">
-  <link rel="stylesheet" href="../shared/base.css?v=3">
-  <link rel="stylesheet" href="../shared/site.css?v=3">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Iridium: the first thing you see</title>
+<meta name="description" content="Iridium wakes the player, asks who you want to be today, and looks after the card, the radio and the battery while the iPod sings.">
+<meta name="theme-color" content="#ab90ff">
+<link rel="preload" href="../assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../shared/poster.css">
 </head>
-<body>
-  <a class="skip-link" href="#main">Skip to content</a>
-
-  <header class="site-header">
-    <div class="wrap nav-row">
-      <a class="wordmark" href="../index.html">Iridium <span>&amp; vPod</span></a>
-      <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false" aria-label="Switch to dark theme">Dark</button>
-    </div>
-    <div class="contents-bar">
-      <nav class="wrap site-nav" aria-label="Site contents">
-        <ul>
-          <li><a href="../iridium/index.html" aria-current="page">Iridium</a></li>
-          <li><a href="../vpod/index.html">vPod</a></li>
-          <li><a href="../repriseos/index.html">RepriseOS</a></li>
-          <li><a href="../ipod-classic/index.html">iPod Classic</a></li>
-          <li><a href="../rockbox/index.html">Rockbox</a></li>
-          <li><a href="../lxde/index.html">LXDE</a></li>
-          <li><a href="../guide/index.html">Guide</a></li>
-          <li><a href="../sync/index.html">Sync</a></li>
-          <li><a href="../how-it-was-built/index.html">How it was built</a></li>
-          <li><a href="../progress/index.html">Progress</a></li>
-          <li><a href="../developers/index.html">Developers</a></li>
-          <li><a href="../credits/index.html">Credits</a></li>
-        </ul>
-      </nav>
-    </div>
-  </header>
-
-  <main id="main">
-    <section class="page-head">
-      <div class="wrap">
-        <h1>Iridium</h1>
-        <p class="lead">Iridium is the Linux side of the player: the menus, card setup, shared library, Quick Menu, Extras, Screen Lock, and the services that keep the Y2 running while an iPod system has the screen.</p>
-      </div>
-    </section>
-    <section class="section">
-      <div class="wrap">
-      <div class="wrap split">
-        <div class="split-copy">
-          <div class="prose">
-            <h2>The shell around the iPod experience</h2>
-            <p>Iridium starts after Y2Linux has brought up the screen, card, sound, and wireless services. It shows a selector with the installed experiences. You move with the wheel and choose with the center button. Only one experience runs at a time, and the selector comes back when that experience stops.</p>
-            <p>Iridium also owns the parts that should not change when you switch software. A single music library is shared between RepriseOS, stock Classic, and Rockbox. Card setup and repair live here. So do the battery guard, the remote access switches, and the menu that installs extra games and extensions.</p>
-            <p>The menus follow the iPod&rsquo;s visual language rather than a separate settings app. There are light and dark title bars, real battery sprites, a finger-only scroll bar, and measured page slides. A key chord switches between sharp 240p and the full 480x360 panel at any time.</p>
-          </div>
-        </div>
-        <div class="split-media">
-<figure class="figure"><img src="../assets/iridium-light-general.png" alt="Iridium light General settings menu with Name and drive options" width="480" height="360"><figcaption>Light General settings, rendered by the host UI test.</figcaption></figure>
-        </div>
-      </div>
-      </div>
-    </section>
-    <section class="section section-warm">
-      <div class="wrap">
-        <div class="section-head">
-          <h2>What you can do from Iridium</h2>
-          <p>These features are part of Iridium itself. Some are verified in the host tests; the list marks what still needs a live check on the Y2.</p>
-        </div>
-        <div class="figure-grid">
-          <figure class="figure"><img src="../assets/iridium-dark-quickmenu.png" alt="Iridium dark Quick Menu over a running guest" width="480" height="360"><figcaption>Quick Menu opens with Menu and Select over a running guest.</figcaption></figure>
-          <figure class="figure"><img src="../assets/iridium-lock.png" alt="Iridium four-digit Screen Lock tumbler screen" width="480" height="360"><figcaption>The Screen Lock tumbler mirrors the native iPod Classic code.</figcaption></figure>
-        </div>
-      </div>
-    </section>
-    <section class="section">
-      <div class="wrap">
-        <div class="prose">
-          <h2>Card setup and first start</h2>
-          <p>Put a blank microSD card in the Y2 and Iridium walks through setup on the player. It asks for your name, an iPod name, and which computer you use. Choose <strong>Mac (HFS+)</strong> if you sync only with a Mac and run Classic or RepriseOS. Choose <strong>Windows or Linux (FAT32)</strong> for Windows, Linux, or Rockbox. Rockbox cannot read HFS+.</p>
-          <p>The card is split into two parts: ordinary Y2Linux storage and a whole iPod disk. The default gives eighty percent to the iPod drive, and the wheel can change that share later in steps of five percent. An existing vPod card keeps its music and settings. A card that is missing shows a notice and nothing is erased.</p>
-          <h2>Quick Menu and Extras</h2>
-          <p>Press <strong>Menu and Select</strong> together while an iPod system runs. The Quick Menu gives you FM Radio, USB, Wi-Fi, Bluetooth, Output, Wireless Audio, YouTube Music, Extras, Restart, Shut Down, Power Off, and Advanced settings.</p>
-          <p><strong>Extras</strong> browses Click-wheel Games, RepriseOS Games, Apps, and Extensions without leaving the guest. Each item opens a full info page with version, author, description, size, and requirements. Downloads show a progress page. If you stage something and leave Extras, Iridium offers one restart to apply it, and the installed state is cached on the card so it survives a fresh boot or a reset card.</p>
-          <h2>Screen Lock, remote access, and recovery</h2>
-          <p>Iridium reads the native four-digit Screen Lock stored by Classic and RepriseOS and keeps a protected copy in its own data folder. Removing or swapping the card does not bypass the code. With no code set, no prompt appears. A forgotten code is cleared only by reinstalling Iridium.</p>
-          <p>SSH ships off, with no developer keys installed. Turn on SSH over Wi-Fi or USB under Settings, Remote Access, or through Advanced, Development in the Quick Menu. The login page shows the address, user, and a generated password. To leave a guest, use Quick Menu, Shut Down iPod. To run setup again without erasing music, use Settings, Reset, Set up again.</p>
-          <div class="callout"><strong>Flashing safety:</strong> Iridium packages write only BOOTIMG, RECOVERY, ANDROID, and USRDATA. They never write the preloader, bootloader, partition tables, NVRAM, or calibration partitions. In SP Flash Tool, always pick Download Only.</div>
-          <h2>How it is verified</h2>
-          <p>The light and dark menus, scroll bar, page slide, Screen Lock UI, Quick Menu, and Extras flow pass the host UI tests. Mac Finder sync and RepriseOS settings rows were seen on the real Y2 on 22 December 2026. Live Y2 timing, the Screen Lock entry and release cycle, and Extras install and restart are still open. Read <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and Progress</a> and <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/assets/quick-menu-extras/README.md">the Extras host proof</a> for the full record.</p>
-        </div>
-      </div>
-    </section>
-
-  </main>
-
-  <footer class="site-footer">
-    <div class="wrap footer-row">
-      <p>Iridium and vPod are independent projects by Ryan Specter. They have no tie to Apple or Innioasis. There is no public release yet.</p>
-      <ul class="footer-links">
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod">Repository</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and progress</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/licenses/THIRD-PARTY.md">Licences</a></li>
-        <li><a href="../credits/index.html">Credits</a></li>
-      </ul>
-    </div>
-  </footer>
-  <script src="../shared/site.js?v=3" defer></script>
+<body data-poster="violet">
+<!-- bar --><a class="skip" href="#main">Skip to the story</a>
+<header class="bar"><a class="name" href="../">Iridium &amp; vPod</a>
+<nav aria-label="Pages"><details><summary>Menu</summary><ul><li><a href="../iridium/" aria-current="page">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../guide/">First evening</a></li><li><a href="../sync/">Your music</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../credits/">People</a></li></ul></details></nav></header><!-- /bar -->
+<main id="main">
+<section class="poster lead bleed"><div class="in"><div class="left"><h1>The first thing you&nbsp;see.</h1><p class="big">Iridium is the stage manager. It opens the doors, tunes the lights, keeps your music safe, and then has the good manners to disappear.</p></div><div class="right"><figure class="frame"><img src="../assets/iridium-dark-home.png" width="480" height="360" fetchpriority="high" alt="Iridium’s first menu: iPod, Rockbox, Linux, Extras, Settings, Power Off"></figure></div></div></section><section class="poster" data-poster="night"><div class="in"><h2 class="left">Who do you want to be&nbsp;today?</h2><div class="right big"><p>Press the button and a short list appears. An iPod. A rebel. A tiny desktop computer. Turn the wheel, press the middle, and the player becomes that thing completely.</p><p>Only ever want the iPod? Then Iridium skips the question and walks you straight in.</p></div></div></section><section class="poster" data-poster="orange"><div class="in"><div class="left"><h2>The menu behind the&nbsp;menu.</h2><p class="big">The iPod’s own software has never heard of Wi-Fi. So Iridium waits in the wings. Press Menu and the middle button together, in the middle of a song, and it steps forward: headphones, radio, a network, another speaker across the room.</p><p class="big">Press Menu and it’s gone. The song never stopped.</p></div><div class="right"><figure class="frame"><img src="../assets/iridium-dark-quickmenu.png" width="480" height="360" loading="lazy" alt="The Quick Menu lying over a running iPod: FM Radio, USB, Wi-Fi, Bluetooth, Output, Wireless Audio, YouTube Music, Extras"></figure></div></div></section><section class="poster" data-poster="lime"><div class="in"><div class="left5"><figure class="frame"><img src="../assets/iridium-light-general.png" width="480" height="360" loading="lazy" alt="Iridium’s General settings in the iPod’s light style"></figure></div><div class="right7"><h2>It borrowed the iPod’s handwriting.</h2><p class="big">Same letters, same blue bar, same slide from one page to the next. The scroll bar only shows itself while your thumb is on the wheel, because that is when you need it. If you can’t tell where the iPod ends and Iridium begins, we did it right.</p></div></div></section><section class="poster" data-poster="cyan"><div class="in"><h2 class="left">It packs the&nbsp;bag.</h2><div class="right big"><p>The first time you put in a memory card, Iridium asks your name and which computer you own, and lays the card out for you. Your songs, playlists and settings live on that card. Move it to another Y2 and your iPod moves with it.</p><p>It also goes shopping. Extras is a shelf of games, little apps and additions for the iPod, with a proper page for each: what it is, who made it, how big it is.</p></div><ul class="strip"><li><figure class="frame"><img src="../assets/extras-item.png" width="480" height="360" loading="lazy" alt="An item’s page in Extras with its description, size and what it needs"><figcaption>Everything you want to know before you say yes.</figcaption></figure></li><li><figure class="frame"><img src="../assets/extras-progress.png" width="480" height="360" loading="lazy" alt="A download with a progress bar in megabytes"><figcaption>It tells you how far along it is.</figcaption></figure></li><li><figure class="frame"><img src="../assets/extras-restart-confirm.png" width="480" height="360" loading="lazy" alt="A question: restart your iPod to finish?"><figcaption>And it asks before it interrupts the music.</figcaption></figure></li></ul></div></section><a class="onward" data-poster="yellow" href="../vpod/"><span>So how does an iPod run on something that isn’t one?</span><strong>With a good lie.</strong></a>
+</main>
+<!-- end --><footer class="end"><div>
+<ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../guide/">First evening</a></li><li><a href="../sync/">Your music</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../credits/">People</a></li><li><a href="../repriseos/">RepriseOS</a></li><li><a href="../ipod-classic/">iPod classic</a></li><li><a href="../rockbox/">Rockbox</a></li><li><a href="../lxde/">The desktop</a></li><li><a href="../progress/">What works tonight</a></li><li><a href="../developers/">For developers</a></li><li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul>
+<p class="small">Iridium and vPod are made by Ryan Specter. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. Every screen on this site is a real picture taken from the running software.</p>
+</div></footer><!-- /end -->
 </body>
 </html>

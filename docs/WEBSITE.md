@@ -1,0 +1,49 @@
+# The website
+
+`www/` is what <https://ryan-specter.github.io/y2linux-vpod/> shows. `.github/workflows/pages.yml`
+publishes it whenever `main` on GitHub gets a change below `www/`. There is no build service and no
+library: plain pages, one stylesheet, one script.
+
+## Who it is for
+
+Somebody who once loved an iPod and has never opened a terminal. Every page tells a story in the
+words such a person would use. Technical words belong on `/developers/`, and on `/progress/` where
+a result needs them. A sentence that would not be said aloud to a friend is rewritten.
+
+## The look
+
+The old iPod posters: one loud flat colour per scene, black type set very large, and white kept
+for the player. Its white cable leaves the player on the first screen, runs down the page and ends
+in the plug where the computer comes in. No cards, shadows, badges, small capitals above headlines
+or dark/light switch: the colours are the identity. Every page opens in its own way (a screen that
+runs off the page, one that comes in from the left, one that rises from below), so no two feel alike.
+
+The click wheel on the first page works, with a finger, a mouse or the arrow keys. It walks through
+real pictures, listed in `www/assets/wheel/walk.js`.
+
+## Changing something
+
+| To change | Edit |
+|---|---|
+| Words or pictures of the first page | `tools/site/home.html` |
+| Words or pictures of any other page | `tools/site/pages.py` |
+| The links on top and at the end | `tools/site/gen.py` |
+| Colours, type, layout | `www/shared/poster.css` |
+| The wheel | `www/shared/wheel.js`, `www/assets/wheel/walk.js` |
+
+Then run `python3 tools/site/gen.py` and `tools/site-check`, look at the pages at 1280 and 390
+pixels wide, and use the wheel once with the keyboard. `www/**/index.html` is written by the
+generator; a change made there by hand is lost.
+
+## What may be said and shown
+
+- A feature is described as working only if `docs/evidence/` proves it. `/progress/` separates
+  "on the player", "on the bench" and "still to come", and is changed when a result changes.
+- No download is offered until there is a public package.
+- Pictures come from the running software. Those in `www/assets/wheel/` are RepriseOS 0.5.5 on the
+  test bench, 320x240, on 23 December 2026, with a library of public-domain titles whose covers were
+  drawn for this purpose. `y2-connected.png` and `radio.png` were read from the player's own panel.
+- No address, password, file path or owner's name in a picture or on a page. Ryan Specter is named
+  as the developer.
+- `/credits/` says who made what we stand on and agrees with `licenses/THIRD-PARTY.md`. Nobody
+  removes a credit.

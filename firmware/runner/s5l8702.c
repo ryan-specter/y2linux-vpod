@@ -7444,8 +7444,11 @@ static void dsp_job_trace(uint32_t posted) {
  *   - output ring 0x22038000: +2 the slot count, +4 the slot size in 16-bit
  *     samples (the OS reads the slot address as base + index * [ring+4] * 2 at
  *     0x080BDDFC; left at 0 every read lands on slot 0, so each seventh frame
- *     plays seven times); slot i's ready flag at +10+4i and its 16-bit sample
- *     count at +12+4i;
+ *     plays seven times); slot i's ready flag at +10+4i and its count of 16-bit
+ *     samples at +12+4i, counted in the song's own channels: a slot always holds
+ *     stereo pairs, and the OS copies count / channels * 4 bytes of it (0x22006430).
+ *     Counting a mono song as stereo makes it read twice the slot: each frame
+ *     lasts twice its time and slot 6 runs off the end of the SRAM, a data abort;
  *   - the slots, from 0x22038100 up to the status area at 0x2203FF00.
  * Per job the OS takes one slot (0x080BDDA8), clears its ready flag and copies
  * its samples into its own output queue, which its DMA sends to I2S
@@ -7565,8 +7568,9 @@ static void aac_reset(void) {
     g_aac_rate = 0;
 }
 
-/* Returns frames written, 0 for a job that is not AAC, or -1 for a valid AAC
- * frame with no output yet (the first frame of a stream). */
+/* Returns the stereo frames written, 0 for a job that is not AAC, or -1 for a
+ * valid AAC frame with no output yet (the first frame of a stream). *channels
+ * becomes the channel count of the song, not of what is written. */
 static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
                       unsigned max, int *channels) {
     unsigned rate = s5l.i2s_bytes_per_sec / 4u;
@@ -7611,13 +7615,12 @@ static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
         pcm[2u * i] = (int16_t)l;
         pcm[2u * i + 1u] = (int16_t)r;
     }
-    ch = 2;
     if (!g_aac_logged) {
         g_aac_logged = 1;
         fprintf(stderr, "dsp: AAC frame -> %u frames, %d channel(s), %lu Hz\n",
                 frames, ch, info.i.samplerate);
     }
-    *channels = ch;
+    *channels = ch > 1 ? 2 : 1;
     return (int)frames;
 }
 #elif defined(S5L8702_TEST_AAC)
@@ -7627,7 +7630,7 @@ static int aac_first = 1;
 static void aac_reset(void) { aac_first = 1; }
 static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
                       unsigned max, int *channels) {
-    (void)in;
+    (void)in; (void)channels;                          /* as the frame's first bits say */
     if (!n) return 0;
     if (aac_first) { aac_first = 0; return -1; }
     unsigned frames = max < 64u ? max : 64u;
@@ -7635,7 +7638,6 @@ static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
         pcm[2u * i] = 0x1234;
         pcm[2u * i + 1u] = 0x1234;
     }
-    *channels = 2;
     return (int)frames;
 }
 #else
@@ -7664,15 +7666,17 @@ static unsigned dsp_job(uint32_t posted) {
     }
     unsigned want = mpeg_frame_samples(dsp.in, n);
     unsigned got;
-    int ch = 2;
+    int ch = 2;                                  /* channels laid out in dsp.pcm */
+    /* Channels of the song. An AAC frame opens with the kind of its first
+     * element (3 bits, 0 = a single channel); an MPEG header ends with it. */
+    int song = n && dsp.in[0] >> 5 ? 2 : 1;
     if (!want) {
-        int aac = aac_decode(dsp.in, n, (int16_t *)dsp.pcm, DSP_STRIDE / 2u, &ch);
+        int aac = aac_decode(dsp.in, n, (int16_t *)dsp.pcm, DSP_STRIDE / 2u, &song);
         if (aac < 0) {
             /* The first frame of an AAC stream primes FAAD and decodes to no
              * samples. Give the OS its slot so the track does not end, and
              * keep time with one frame of silence. */
             got = 1024;
-            ch = 2;
             memset(dsp.pcm, 0, sizeof dsp.pcm);
             if (!dsp.primed++) fprintf(stderr, "dsp: AAC priming -> silent slot\n");
         } else if (!aac) {
@@ -7690,6 +7694,7 @@ static unsigned dsp_job(uint32_t posted) {
         memset(&info, 0, sizeof info);
         int frames = mp3dec_decode_frame(&dsp.mp3, dsp.in, (int)(n + 4u), dsp.pcm, &info);
         ch = info.channels == 1 ? 1 : 2;
+        song = dsp.in[3] >> 6 == 3 ? 1 : 2;
         if (frames <= 0) {
             /* A frame whose bit reservoir is not there yet (a stream's start, a seek)
              * decodes to nothing; it still covers its own length of time. */
@@ -7713,7 +7718,7 @@ static unsigned dsp_job(uint32_t posted) {
     if (!tee_init++ && getenv("DSP_TEE")) tee = fopen(getenv("DSP_TEE"), "wb");
     if (tee) fwrite(out, 4u, (size_t)got, tee);
     dsp_put16(DSP_RING + 10u + 4u * dsp.wr, 1u);
-    dsp_put16(DSP_RING + 12u + 4u * dsp.wr, (uint32_t)got * 2u);
+    dsp_put16(DSP_RING + 12u + 4u * dsp.wr, (uint32_t)got * (uint32_t)song);
     dsp.wr = (dsp.wr + 1u) % DSP_SLOTS;
     /* shortcut: both "ready" bits are set because the OS tests bit 1 for one
      * codec index and bit 0 for the rest (0x080BDDCC); revisit if a reader is

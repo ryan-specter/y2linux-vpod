@@ -1,136 +1,62 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Owner&rsquo;s guide: using Iridium and vPod on the Y2</title>
-  <meta name="description" content="How to use the Y2 with Iridium and vPod: controls, card setup, Wi-Fi, Quick Menu, Extras, games, YouTube Music, Bluetooth, Screen Lock, charging, reset, and recovery.">
-  <link rel="stylesheet" href="../shared/tokens.css?v=3">
-  <link rel="stylesheet" href="../shared/base.css?v=3">
-  <link rel="stylesheet" href="../shared/site.css?v=3">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your first evening with Iridium</title>
+<meta name="description" content="From a bare player and an empty memory card to your own music in your ears: how the first evening goes.">
+<meta name="theme-color" content="#ffd21f">
+<link rel="preload" href="../assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../shared/poster.css">
 </head>
-<body>
-  <a class="skip-link" href="#main">Skip to content</a>
-
-  <header class="site-header">
-    <div class="wrap nav-row">
-      <a class="wordmark" href="../index.html">Iridium <span>&amp; vPod</span></a>
-      <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false" aria-label="Switch to dark theme">Dark</button>
-    </div>
-    <div class="contents-bar">
-      <nav class="wrap site-nav" aria-label="Site contents">
-        <ul>
-          <li><a href="../iridium/index.html">Iridium</a></li>
-          <li><a href="../vpod/index.html">vPod</a></li>
-          <li><a href="../repriseos/index.html">RepriseOS</a></li>
-          <li><a href="../ipod-classic/index.html">iPod Classic</a></li>
-          <li><a href="../rockbox/index.html">Rockbox</a></li>
-          <li><a href="../lxde/index.html">LXDE</a></li>
-          <li><a href="../guide/index.html" aria-current="page">Guide</a></li>
-          <li><a href="../sync/index.html">Sync</a></li>
-          <li><a href="../how-it-was-built/index.html">How it was built</a></li>
-          <li><a href="../progress/index.html">Progress</a></li>
-          <li><a href="../developers/index.html">Developers</a></li>
-          <li><a href="../credits/index.html">Credits</a></li>
-        </ul>
-      </nav>
-    </div>
-  </header>
-
-  <main id="main">
-    <section class="page-head">
-      <div class="wrap">
-        <h1>Owner&rsquo;s guide</h1>
-        <p class="lead">How to use Iridium and vPod on the Y2: buttons, card setup, Wi-Fi, the Quick Menu, Extras, games, YouTube Music, Bluetooth, Screen Lock, charging, reset, and what to do when something goes wrong.</p>
-      </div>
-    </section>
-    <section class="section">
-      <div class="wrap">
-        <div class="prose">
-          <h2>Buttons and the wheel</h2>
-          <p>The wheel scrolls and the center button selects. Menu goes back. A short press on Power toggles Hold. Hold stops the wheel and button chords from acting until you release it.</p>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>Action</th><th>In Iridium menus</th><th>Inside an iPod or Rockbox guest</th></tr></thead>
-              <tbody>
-                <tr><td><strong>Turn the wheel</strong></td><td>Move the selection. A thin scroll bar appears only while your finger touches the wheel.</td><td>Native guest wheel behavior.</td></tr>
-                <tr><td><strong>Center</strong></td><td>Open an item or confirm.</td><td>Native guest select.</td></tr>
-                <tr><td><strong>Menu</strong></td><td>Go back.</td><td>Native guest back.</td></tr>
-                <tr><td><strong>Short Power</strong></td><td>Toggle Hold.</td><td>Toggle guest Hold.</td></tr>
-                <tr><td><strong>Menu and Select</strong></td><td>Return to the selector where available.</td><td>Open the Quick Menu.</td></tr>
-                <tr><td><strong>Prev, Next, Play/Pause</strong></td><td>Switch 240p and 360p.</td><td>Switch 240p and 360p live.</td></tr>
-                <tr><td><strong>Volume plus and minus</strong></td><td>Adjust Linux master volume.</td><td>Guest or click-wheel volume step.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    </section>
-    <section class="section section-warm">
-      <div class="wrap">
-        <div class="prose">
-          <h2>The card and first start</h2>
-          <p>The microSD card has two parts: ordinary Y2Linux storage and a complete iPod disk. The first start asks for your name, an iPod name, and which computer you use.</p>
-          <ol class="steps">
-            <li><strong>Choose the format.</strong> Pick Mac (HFS+) if you sync only with a Mac and use Classic or RepriseOS. Pick Windows or Linux (FAT32) for Windows, Linux, or Rockbox. Rockbox cannot read HFS+.</li>
-            <li><strong>Choose the split.</strong> The default gives eighty percent of the card to the iPod drive. You can change it later in steps of five percent.</li>
-            <li><strong>Confirm Erase and Restart.</strong> Leave the card in while the Y2 restarts, formats the drive, installs the iPod folders and RepriseOS extensions, and opens the Language picker.</li>
-            <li><strong>Keep an existing card.</strong> A card that already holds a vPod drive is detected and left alone. Its music, profile, and settings are kept.</li>
-            <li><strong>No card.</strong> Iridium shows a notice and waits in its own menu without formatting anything.</li>
-          </ol>
-          <div class="callout"><strong>Your data travels on the card.</strong> Music, playlists, iPod name, theme, time zone, preferences, extension settings, and Rockbox files live there. A re-flash or a different card changes only what is on that card.</div>
-        </div>
-      </div>
-    </section>
-    <section class="section">
-      <div class="wrap">
-        <div class="prose">
-          <h2>Wi-Fi and the Quick Menu</h2>
-          <p>Open Wi-Fi from Iridium Settings or from the Quick Menu while an iPod runs. Choose a network and type the password with the click wheel keyboard. The four key pages are lower case, capitals, numbers, and symbols. Play/Pause changes page, Prev deletes, and Next confirms on release so it cannot trigger playback.</p>
-          <p>Press <strong>Menu and Select</strong> together over a running guest to open the Quick Menu. It holds FM Radio, USB, Wi-Fi, Bluetooth, Output, Wireless Audio (AirPlay, DLNA, and Cast), YouTube Music, Extras, Restart iPod, Shut Down iPod, Power Off Y2, and Advanced.</p>
-          <h2>Extras and games</h2>
-          <p>Quick Menu, Extras browses Click-wheel Games, RepriseOS Games, Apps, and Extensions without leaving the guest. Read the info page, choose Install or Remove, and wait for the progress page. If you stage an item, leaving Extras offers one Restart to finish. Installed state is cached on the card, so a fresh boot or reset card shows the right labels.</p>
-          <p>Inside RepriseOS, <strong>Get More&hellip;</strong> opens the same catalog. Iridium&rsquo;s own Extras menu is also under Apps and Software in the selector. On 23 December 2026 the host render path and state cache pass checks; live Y2 install, restart, and game launch are still being tested.</p>
-          <h2>YouTube Music</h2>
-          <p>Open YouTube Music from the Quick Menu, Iridium Extras, or RepriseOS Extras. Sign in once at <code>google.com/device</code> on a phone or computer and enter the code shown on the Y2. Search, playlists, and downloads use the shared sign-in. Songs are saved onto the iPod drive for offline playback and appear in the library after an iPod restart.</p>
-          <p>The current work on the player is title and artist cleanup, live download progress, library ingest, and low-volume playback proof. Those are not all confirmed on the Y2 yet; the progress page tracks them honestly.</p>
-          <h2>Bluetooth and sound</h2>
-          <p>Open Bluetooth from the Quick Menu or Settings. Turn it on, find your headphones or speaker, and connect. The output row switches between speaker, headphones, and the connected device. A watcher follows Bluetooth audio devices and routes a newly connected headset automatically while leaving a manual choice alone when you set one.</p>
-          <p>Digital PCM playback passes in the rig for RepriseOS and Rockbox. A real speaker or headphone check with a microphone at low volume is still open on the current Y2 build.</p>
-        </div>
-      </div>
-    </section>
-    <section class="section section-warm">
-      <div class="wrap">
-        <div class="prose">
-          <h2>Screen Lock, charging, reset, and recovery</h2>
-          <h3>Screen Lock</h3>
-          <p>Set a four-digit code in the iPod Classic or RepriseOS settings. Iridium reads that native lock and keeps a protected copy, so removing or swapping the card does not bypass it. With no code set, Iridium does not ask. A forgotten code is cleared only by reinstalling Iridium.</p>
-          <h3>Charging</h3>
-          <p>A charge guard reads the battery every fifteen seconds, steps the charge current gently near the top, and restores the ceiling when the pack falls back. The plug symbol shows charging state. A full one-hour charge test with the symbol watched in each system is still on the open list.</p>
-          <h3>Reset</h3>
-          <p>Use Settings, Reset, Set up again to run setup without erasing your music. Erase microSD Card erases everything on the card and cannot be undone. To change between Mac and Windows formats, use Settings, vPod Drive, Erase for Mac or Erase for Windows. Both erase the iPod drive and ask on the panel first.</p>
-          <h3>If something goes wrong</h3>
-          <p>If a guest stops answering, open the Quick Menu and choose Restart iPod or Shut Down iPod. When a mode exits, the Iridium selector returns, and holding Menu while it is up keeps it on screen without a timeout. Check that the microSD card is seated before erasing anything.</p>
-          <p>Do not use Format All plus Download or Firmware Upgrade in SP Flash Tool. Iridium packages write only BOOTIMG, RECOVERY, ANDROID, and USRDATA. They never touch the preloader, bootloader, partition tables, NVRAM, or calibration sectors. There is no public release yet, so do not follow download links from anywhere else.</p>
-          <p>More detail: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/PREVIEW.md">Owner&rsquo;s guide</a>, <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and Progress</a>, and <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/IRIDIUM-FLASH.md">flashing safety</a>.</p>
-        </div>
-      </div>
-    </section>
-
-  </main>
-
-  <footer class="site-footer">
-    <div class="wrap footer-row">
-      <p>Iridium and vPod are independent projects by Ryan Specter. They have no tie to Apple or Innioasis. There is no public release yet.</p>
-      <ul class="footer-links">
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod">Repository</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and progress</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/licenses/THIRD-PARTY.md">Licences</a></li>
-        <li><a href="../credits/index.html">Credits</a></li>
-      </ul>
-    </div>
-  </footer>
-  <script src="../shared/site.js?v=3" defer></script>
+<body data-poster="yellow">
+<!-- bar --><a class="skip" href="#main">Skip to the story</a>
+<header class="bar"><a class="name" href="../">Iridium &amp; vPod</a>
+<nav aria-label="Pages"><details><summary>Menu</summary><ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../guide/" aria-current="page">First evening</a></li><li><a href="../sync/">Your music</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../credits/">People</a></li></ul></details></nav></header><!-- /bar -->
+<main id="main">
+<section class="poster lead"><div class="in"><div class="left"><h1>Your first evening with&nbsp;it.</h1><p class="big">A player, an empty memory card, a cable and about an hour. Put the kettle on.</p></div><div class="right"><figure class="frame"><img src="../assets/classic-language.png" width="640" height="480" fetchpriority="high" alt="The iPod’s Welcome screen with a list of languages"></figure></div></div></section><article class="read">
+<div class="aside"><p><strong>We’re not open yet.</strong> There is no public download today. If a page somewhere offers you one, it isn’t ours. This is how the evening goes when the first package is ready.</p></div>
+<h2>It asks your name</h2>
+<p>The Y2 wakes up and introduces itself. You tell it your name, then your iPod’s name, turning the wheel through the letters. Take your time over the second one. You’ll see it every day.</p>
+<h2>It asks about your computer</h2>
+<p>This is the only question with consequences, so here they are.</p>
+<ul>
+<li><strong>Windows or Linux.</strong> The card works with everything, Macs included. If you’re unsure, or if you want Rockbox, this is the one.</li>
+<li><strong>Mac.</strong> The card is laid out the way Apple likes it. Only for people who will only ever use a Mac.</li>
+</ul>
+<p>Then it asks whether it may erase the card. If the card already holds a vPod, it won’t ask. It recognises an old friend and leaves everything where it is.</p>
+<h2>It joins your Wi-Fi</h2>
+<p>Pick your network and type the password with the wheel. It’s nicer than it sounds once you know three things: Play changes between small letters, capitals, numbers and symbols. Previous rubs out. Next means “done”.</p>
+<h2>It becomes an iPod</h2>
+<p>The apple appears. A language, a menu, a silence that wants filling. This is the moment to <a href="../sync/">plug it into your computer</a>.</p>
+<h2>You find the hidden door</h2>
+<p>With a song playing, press Menu and the middle button at the same time. That is the Quick Menu. Learn this one and you’ve learned the player.</p>
+</article><section class="poster" data-poster="orange"><div class="in"><div class="left"><h2>Behind the&nbsp;door.</h2><p class="big">Headphones without a cable. The radio. Another speaker in the house. A restart when the iPod sulks. It lies over whatever is running, and Menu closes it again.</p></div><div class="right"><figure class="frame"><img src="../assets/iridium-dark-quickmenu.png" width="480" height="360" loading="lazy" alt="The Quick Menu"></figure></div></div></section><article class="read">
+<h2>Later that evening</h2>
+<h3>Get more</h3>
+<p>In RepriseOS, open Extras and then Get More.... In Iridium, open Extras. It’s the same shelf from two sides: games, small apps, additions. Read the page, press the middle button, watch the bar fill. If the iPod has to restart to finish, it asks you first.</p>
+<h3>A song you don’t own yet</h3>
+<p>YouTube Music is on that same menu. The first time, it shows you a short code. Type it into the page it names, on your phone or computer, and you’re signed in everywhere on the player. Search, choose, download. The song goes into your library with the others.</p>
+<h3>A lock</h3>
+<p>Extras, then Screen Lock, and choose four numbers. Iridium asks for the same four, so nobody walks around the lock by leaving the iPod. If you forget them, the only way back is to install the player again. We mean that kindly.</p>
+<h2>Which button does what</h2>
+<div class="scroll"><table><thead><tr><th>You do this</th><th>And this happens</th></tr></thead><tbody>
+<tr><th>Turn the wheel</th><td>Up and down the list. Faster thumb, bigger steps.</td></tr>
+<tr><th>Middle button</th><td>Open it, or say yes.</td></tr>
+<tr><th>Menu</th><td>One step back.</td></tr>
+<tr><th>Menu and middle together</th><td>The Quick Menu, over anything.</td></tr>
+<tr><th>Power, briefly</th><td>Hold. The wheel goes to sleep so your pocket can’t skip songs.</td></tr>
+<tr><th>Previous, Next and Play together</th><td>Switches the picture between small and sharp, and large.</td></tr>
+</tbody></table></div>
+<h2>When something goes wrong</h2>
+<p><strong>The iPod stopped answering.</strong> Quick Menu, then Restart iPod. Your music isn’t touched.</p>
+<p><strong>The computer doesn’t see it.</strong> Quick Menu, USB, Connect now. Then try another cable. Many cables only carry power and keep quiet about it.</p>
+<p><strong>You’d like to begin again.</strong> Iridium’s Settings, Reset. “Set up again” keeps your music. “Erase microSD Card” does not, and it will make sure you meant it.</p>
+</article><a class="onward" data-poster="cyan" href="../sync/"><span>Silence is nice. Music is nicer.</span><strong>Plug it in.</strong></a>
+</main>
+<!-- end --><footer class="end"><div>
+<ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../guide/">First evening</a></li><li><a href="../sync/">Your music</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../credits/">People</a></li><li><a href="../repriseos/">RepriseOS</a></li><li><a href="../ipod-classic/">iPod classic</a></li><li><a href="../rockbox/">Rockbox</a></li><li><a href="../lxde/">The desktop</a></li><li><a href="../progress/">What works tonight</a></li><li><a href="../developers/">For developers</a></li><li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul>
+<p class="small">Iridium and vPod are made by Ryan Specter. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. Every screen on this site is a real picture taken from the running software.</p>
+</div></footer><!-- /end -->
 </body>
 </html>
