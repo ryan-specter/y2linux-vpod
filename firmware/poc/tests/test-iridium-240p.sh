@@ -334,6 +334,9 @@ int main(int argc, char **argv)
     menu_build(&m, SCREEN_GENERAL);
     menu_render(&p, &m, 0, -1, 0);
     dump(&p, dir, "conduit-general");
+    ir_sky_lock(&c, "Screen Lock", "1234", 1, "Enter Combination", NULL);
+    ui_present(&p);
+    dump(&p, dir, "conduit-lock");
     setenv("IRIDIUM_UPSCALE", "0", 1);
     menu_build(&m, SCREEN_HOME);
     menu_render(&p, &m, 0, -1, 0);

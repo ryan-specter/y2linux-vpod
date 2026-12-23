@@ -53,6 +53,7 @@
 #include "iridium-list.h"
 #include "iridium-entry.h"
 #include "iridium-sky.h"
+#include "iridium-lock.h"
 #include "iridium-net.h"
 #include "iridium-scaler.h"
 #include "iridium-overlay.h"
@@ -693,6 +694,23 @@ static int package_has_reprise(void)
 {
     return experience_allows("reprise") &&
            access("/data/podium/guest/classic/reprise.bin", R_OK) == 0;
+}
+
+/* Whether this package includes an OSOS-like firmware (RepriseOS or Classic
+ * 2.0.5) that owns Screen Lock. A Rockbox-only or Linux-only package has no
+ * screen lock at all. */
+static int package_has_osos(void)
+{
+    const char *force_off = getenv("IRIDIUM_LOCK_FORCE_OFF");
+    if (force_off && force_off[0] == '1')
+        return 0;
+    const char *dir = getenv("IRIDIUM_LOCK_DRIVE_DIR");
+    if (dir && dir[0])
+        return experience_allows("reprise") || experience_allows("classic") ||
+               experience_allows("ipod");
+    return (experience_allows("reprise") && access(CLASSIC_REPRISE, R_OK) == 0) ||
+           (experience_allows("classic") && access(CLASSIC_OSOS, R_OK) == 0) ||
+           (experience_allows("ipod") && access("/data/podium/guest/osos.bin", R_OK) == 0);
 }
 
 /* Say what the package asked for, once per start, so a log answers "why is
@@ -3537,6 +3555,95 @@ static void rb_usb_page(struct panel *p, struct inputs *in)
     }
 }
 
+/* Read the inserted microSD card's CID for Screen Lock mirror reconciliation. */
+static void conduit_card_cid(char *cid, size_t sz)
+{
+    char sd[32], path[160];
+    cid[0] = 0;
+    const char *env_cid = getenv("IRIDIUM_LOCK_CID");
+    if (env_cid && env_cid[0]) {
+        snprintf(cid, sz, "%s", env_cid);
+        return;
+    }
+    const char *dev = sd_block_name(sd, sizeof sd);
+    if (!dev)
+        return;
+    snprintf(path, sizeof path, "/sys/block/%s/device/cid", dev);
+    FILE *f = fopen(path, "re");
+    if (!f)
+        return;
+    if (!fgets(cid, (int)sz, f))
+        cid[0] = 0;
+    fclose(f);
+    cid[strcspn(cid, "\r\n")] = 0;
+}
+
+/* Native 4-digit Screen Lock tumbler prompt. Returns 1 on match, 0 when
+ * cancelled (only if allow_cancel != 0), or -1 on stop/wake. */
+static int screen_lock_prompt(struct panel *p, struct inputs *in, const char *title,
+                              const char *prompt, int allow_cancel,
+                              const struct ir_lock_state *st)
+{
+    char digits[5] = "0000";
+    int slot = 0;
+    const char *msg = (prompt && prompt[0]) ? prompt : "Enter Combination";
+    const char *sub = NULL;
+
+    for (;;) {
+        struct ir_canvas c = ui_canvas();
+        ir_sky_lock(&c, title, digits, slot, msg, sub);
+        ui_present(p);
+        int key = key_press(in, 1000);
+        if (key < 0 || stop_requested)
+            return -1;
+        if (key == 0)
+            continue;
+        if (key == KEY_DOWN || key == KEY_PAGEDOWN) {
+            digits[slot] = (char)('0' + (digits[slot] - '0' + 1) % 10);
+        } else if (key == KEY_UP || key == KEY_PAGEUP) {
+            digits[slot] = (char)('0' + (digits[slot] - '0' + 9) % 10);
+        } else if (key == KEY_BACK) {
+            if (slot > 0)
+                slot--;
+            else if (allow_cancel)
+                return 0;
+        } else if (key == KEY_ENTER) {
+            if (slot < 3) {
+                slot++;
+            } else if (strcmp(digits, st->code) == 0) {
+                return 1;
+            } else {
+                msg = "Incorrect Combination";
+                sub = "Forgotten code? Reinstall Iridium.";
+                strcpy(digits, "0000");
+                slot = 0;
+            }
+        }
+    }
+}
+
+/* Enforce Screen Lock when the package carries an OSOS-like firmware and a
+ * combination is set. startup_menu=1 asks only while _locked; startup_menu=0
+ * (reset, format, card erase) asks whenever any combination is set. */
+static int screen_lock_require(struct panel *p, struct inputs *in, int startup_menu,
+                               const char *title)
+{
+    if (!package_has_osos())
+        return 1;
+    struct ir_lock_state st;
+    char cid[64];
+    conduit_card_cid(cid, sizeof cid);
+    ir_lock_sync_and_load(&st, cid);
+    if (!st.has_code)
+        return 1;
+    if (startup_menu && !st.locked)
+        return 1;
+    int rc = screen_lock_prompt(p, in, title, "Enter Combination", !startup_menu, &st);
+    if (rc == 1 && startup_menu)
+        ir_lock_unlock_persist(&st);
+    return rc;
+}
+
 /* Erase the vPod drive for a Mac (HFS+) or for Windows and Linux (FAT32) after
  * a clear yes. The tool also writes the empty iPod folders and database, so
  * the iPod and the computer both know the drive. Nothing else on the card or
@@ -3545,6 +3652,8 @@ static void format_page(struct panel *p, struct inputs *in, int mac)
 {
     const char *title = mac ? "Erase for Mac" : "Erase for Windows";
     char out[512] = "";
+    if (screen_lock_require(p, in, 0, title) != 1)
+        return;
     if (!confirm_page(p, in, IR_SYM_ALERT, title,
                       mac ? "Erase this iPod for Mac?\n\n"
                             "All its music and settings are erased. You can't undo this."
@@ -3556,6 +3665,7 @@ static void format_page(struct panel *p, struct inputs *in, int mac)
     int rc = run_capture(mac ? "/usr/bin/iridium-format-vpod --mac --yes 2>&1"
                              : "/usr/bin/iridium-format-vpod --yes 2>&1", out, sizeof(out));
     if (rc == 0) {
+        ir_lock_clear_after_erase();
         profile_forget_guest();
         if (package_has_reprise() && access("/usr/bin/iridium-reprise-sync", X_OK) == 0) {
             busy_render(p, title, "Installing RepriseOS", "Keep your Y2 turned on.");
@@ -3650,6 +3760,8 @@ static void setup_reset_page(struct panel *p, struct inputs *in)
 {
     const char *title = "Erase and reinstall";
     char out[512] = "", msg[320], cmd[128];
+    if (screen_lock_require(p, in, 0, title) != 1)
+        return;
     if (!confirm_page(p, in, IR_SYM_ALERT, title,
                       "Erase and reinstall?\n\n"
                       "All music and settings on this iPod are erased, then the latest software is "
@@ -3663,6 +3775,7 @@ static void setup_reset_page(struct panel *p, struct inputs *in)
         result_page(p, in, 0, title, out[0] ? last_line(out) : "The iPod wasn't erased. Try again.");
         return;
     }
+    ir_lock_clear_after_erase();
     profile_forget_guest();
     if (package_has_reprise() && reprise_update_available() &&
         run_progress(p, title, reprise_online_update() ? reprise_update_cmd()
@@ -4538,6 +4651,8 @@ static void card_reset_page(struct panel *p, struct inputs *in)
     static const struct ui_hint erase[] = {{UG_OK, "Erase"}, {UG_BACK, "Cancel"}};
     char cid_path[128], sd[32], cid[64] = "", line[80];
 
+    if (screen_lock_require(p, in, 0, "Erase microSD Card") != 1)
+        return;
     if (!sd_block_name(sd, sizeof sd)) {
         message_render(p, IR_SYM_CARD, "Erase microSD Card", "There's no card in your Y2.");
         page_wait(in);
@@ -4579,6 +4694,7 @@ static void card_reset_page(struct panel *p, struct inputs *in)
         fclose(out_f);
         rename(CARDS_SEEN ".new", CARDS_SEEN);
     }
+    ir_lock_clear_after_erase();
     profile_forget_guest();
     unlink(IRIDIUM_STATE "/vpod-name");
     unlink(IRIDIUM_STATE "/vpod-name-cid");
@@ -5031,6 +5147,8 @@ static void onboarding_run(struct panel *p, struct inputs *in)
  * and sets it up as new. Returns the system the finish page started, or -1. */
 static int reset_page(struct panel *p, struct inputs *in)
 {
+    if (screen_lock_require(p, in, 0, "Reset") != 1)
+        return -1;
     struct menu m = {0};
     m.n = 0;
     m.title = "Reset";
@@ -5416,6 +5534,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
     if (ui_open(p) < 0)
         return remembered >= 0 ? remembered : 0;
     backlight_menu();
+    if (screen_lock_require(p, in, 1, "Screen Lock") != 1)
+        return -1;
     if (!open_packages && !open_extras) {
         card_profile_changed();
         onboarding_run(p, in);
@@ -5468,6 +5588,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
         if (key == 0) {
             /* A card swapped while the menu is open: adopt it like a boot. */
             if (!open_packages && card_profile_changed()) {
+                if (screen_lock_require(p, in, 1, "Screen Lock") != 1)
+                    return -1;
                 onboarding_run(p, in);
                 int ob = onboarding_take();
                 if (ob >= 0)
@@ -6060,6 +6182,15 @@ int main(void)
             continue;
         }
         if (choice < 0)
+            break;
+        /* RepriseOS and Classic enforce _locked natively; gate non-OSOS
+         * auto-starts (Rockbox, Linux, Desktop) before handing off the panel. */
+        if (autostart >= 0 && choice == autostart &&
+            strcmp(SYSTEMS[choice].mode, "reprise") != 0 &&
+            strcmp(SYSTEMS[choice].mode, "classic") != 0 &&
+            strcmp(SYSTEMS[choice].mode, "ipod") != 0 &&
+            panel.fd >= 0 && ui_open(&panel) == 0 &&
+            screen_lock_require(&panel, &in, 1, "Screen Lock") != 1)
             break;
         if (!guest_ready_for_mode(SYSTEMS[choice].mode)) {
             logline("conduit: not starting %s: microSD card is not set up", SYSTEMS[choice].mode);

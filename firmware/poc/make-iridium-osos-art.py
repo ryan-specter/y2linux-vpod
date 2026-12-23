@@ -192,7 +192,10 @@ def write_sky_art(cat, fw_bytes: bytes) -> None:
     images = [("DISC", "DiskModeImage_SyncIcon"), ("CONNECTED", "DiskModeImage_ConnectedIcon"),
               ("DISCONNECT", "DiskModeImage_DisconnectIcon"), ("BAND", "Settings_About_Band_Image"),
               ("DOT_ON", "Settings_About_Bubble_Selected_Image"),
-              ("DOT_OFF", "Settings_About_Bubble_Deselected_Image")]
+              ("DOT_OFF", "Settings_About_Bubble_Deselected_Image"),
+              ("LOCK_PAD", "LockScreen_Padlock_Image"),
+              ("LOCK_TUMBLER", "LockScreen_TumblerBgnd_Image"),
+              ("LOCK_FOCUS", "LockScreen_TumblerFocus_Image")]
     for part, key in (("LeftCap", "L"), ("Fill", "M"), ("RightCap", "R")):
         images.append((f"EMPTY_{key}", f"DiskModeImage_Progress_Empty_{part}"))
         images.append((f"FULL_{key}", f"DiskModeImage_Progress_Full_{part}"))

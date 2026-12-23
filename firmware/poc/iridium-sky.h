@@ -461,4 +461,27 @@ IR_SKY_FN void ir_progress_draw(const struct ir_canvas *c, const char *title,
     ir_sky_working(c, title, g->doing, g->detail[0] ? g->detail : NULL, g->pct, (int)(now_ms / 120));
 }
 
+/* Native iPod Classic / RepriseOS Screen Lock tumbler page at 320x240, using
+ * LockScreen_Padlock_Image (116x165), LockScreen_TumblerBgnd_Image (182x57),
+ * and LockScreen_TumblerFocus_Image (26x54). Coordinates measured from
+ * docs/evidence/2026-12-23-screen-lock-re/screen-lock-new.png. */
+IR_SKY_FN void ir_sky_lock(const struct ir_canvas *c, const char *title,
+                           const char digits[4], int slot,
+                           const char *prompt, const char *sub)
+{
+    ir_sky_page(c, title && title[0] ? title : "Screen Lock");
+    IR_SKY_IMAGE(c, 19, 22, LOCK_PAD);
+    IR_SKY_IMAGE(c, 127, 105, LOCK_TUMBLER);
+    if (slot >= 0 && slot < 4)
+        IR_SKY_IMAGE(c, 144 + slot * 40, 107, LOCK_FOCUS);
+    for (int i = 0; i < 4; i++) {
+        char s[2] = { digits ? digits[i] : '0', 0 };
+        ir_text_centred(c, &UI_HEAD, 157 + i * 40, 140, s, 0xFFFFFFu, 26);
+    }
+    if (prompt && prompt[0])
+        ir_text_centred(c, &UI_HEAD, c->w / 2, 212, prompt, 0xFFFFFFu, c->w - 24);
+    if (sub && sub[0])
+        ir_text_centred(c, &UI_SMALL, c->w / 2, 231, sub, 0xD8D8D8u, c->w - 16);
+}
+
 #endif
