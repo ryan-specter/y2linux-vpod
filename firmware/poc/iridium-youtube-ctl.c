@@ -2157,7 +2157,7 @@ static void stop_other_players(void)
  * with the reason for the owner in why. */
 static int find_import_dir(char *dst, size_t sz, char *why, size_t why_sz)
 {
-    snprintf(why, why_sz, "Your vPod could not be opened. Restart, then try again.");
+    snprintf(why, why_sz, "Your iPod could not be opened. Restart, then try again.");
     const char *over = getenv("IRIDIUM_YT_OUTDIR");
     if (over && over[0]) {
         mkdir_p(over);
@@ -2190,7 +2190,7 @@ static int find_import_dir(char *dst, size_t sz, char *why, size_t why_sz)
         mkdir_p(dst);
         if (access(dst, W_OK) == 0)
             return 0;
-        snprintf(why, why_sz, "Your vPod is read-only. Connect it to your Mac once, then try again.");
+        snprintf(why, why_sz, "Your iPod is read-only. Connect it to your Mac once, then try again.");
     }
     return -1;
 }

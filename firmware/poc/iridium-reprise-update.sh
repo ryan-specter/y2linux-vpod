@@ -223,7 +223,7 @@ fi
 progress 80 "Installing RepriseOS $tag"
 total_files=$(ls "$TMP/extensions"/*.rvx 2>/dev/null | wc -l)
 MNT=$(mktemp -d /tmp/reprise-update-mnt.XXXXXX) || die "cannot create a mount point"
-why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || die "${why:-Your vPod is busy. Try again.}"
+why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || die "${why:-Your iPod is busy. Try again.}"
 # The body changes only once the volume it must also reach is writable.
 if [ "$body" = 1 ]; then
     replace_body "$TMP/reprise.bin"

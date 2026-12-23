@@ -355,7 +355,7 @@ static void render_ui(struct ix_app *a)
         /* Y2 & USB tab */
         cy = 46;
         ix_box(a, 12, cy, a->w - 24, 44, IX_CARD, IX_BORDER);
-        ix_text(a, &UI_SMALL, 24, cy + 18, "Brightness is set in your vPod.", IX_TEXT, a->w - 48);
+        ix_text(a, &UI_SMALL, 24, cy + 18, "Brightness is set in your iPod.", IX_TEXT, a->w - 48);
         ix_text(a, &UI_SMALL, 24, cy + 36, "The host follows the guest's backlight level.", IX_DIM, a->w - 48);
 
         cy += 50;

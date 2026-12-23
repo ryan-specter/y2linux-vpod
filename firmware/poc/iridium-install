@@ -107,7 +107,7 @@ need_volume_rw() {
     [ -x "$VPOD" ] || fail "iridium-vpod is missing."
     guest_running && fail "Close RepriseOS first."
     MNT=$(mktemp -d /tmp/iridium-install.XXXXXX) || fail "Your Y2 is out of space."
-    why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || fail "${why:-Your vPod is busy. Try again.}"
+    why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || fail "${why:-Your iPod is busy. Try again.}"
     sync_stamp=${IRIDIUM_VPOD_SYNC_STAMP:-/data/podium/vpod-sync.stamp}
     # touch, not the special builtin :, which aborts the shell if the folder is absent
     touch "$sync_stamp" 2>/dev/null || :
@@ -493,7 +493,7 @@ do_stage() {
     kind=$1 id=$2
     kind_ok "$kind" || fail "Unknown kind: $kind."
     safe_id "$id" || fail "Bad id: $id."
-    [ "$kind$id" = "extension$EXCLUDE" ] && fail "That extension is not used on vPod."
+    [ "$kind$id" = "extension$EXCLUDE" ] && fail "That extension is not used on this iPod."
     mkdir -p "$TMP"
     staging_seen=
     stage_one "$kind" "$id"
