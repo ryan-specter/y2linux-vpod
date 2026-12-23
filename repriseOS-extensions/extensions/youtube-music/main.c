@@ -227,7 +227,7 @@ static void search_closed(const struct rv_context *ctx) { (void)ctx; kb_wipe(&kb
 static void search_draw(const struct rv_context *ctx, int width, int height)
 {
     (void)ctx;
-    kb_head(KB_TILE_SEARCH, T(youtube_music), T(search_prompt), width);
+    kb_head(KB_TILE_SEARCH, T(youtube_music), kb.text[0] ? kb.text : T(search_prompt), width);
     kb_draw(&kb, width, height);
 }
 

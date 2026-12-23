@@ -4,6 +4,7 @@
  * and, outside a host test, its drawing and input on a canvas screen. */
 
 #include "keyboard.h"
+#include "rv_api.h"
 #include <stddef.h>
 
 /* libgcc keeps its 32-bit divide helper in the same object as the 64-bit
@@ -11,16 +12,17 @@
  * zero; the weak stub lets the freestanding link resolve without a libc. */
 __attribute__((weak)) void raise(int sig) { (void)sig; }
 
-/* Each page's characters, in the order the wheel visits them. Together they
- * are every printable ASCII character but the space, which has its own key. */
+/* Each page's characters, in the order the wheel visits them: the same four
+ * sets as Iridium's text entry (iridium-charset.h). Together they are every
+ * printable ASCII character but the space, which has its own key. */
 static const char *const page_chars[KB_PAGE_COUNT] = {
     "abcdefghijklmnopqrstuvwxyz",
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-    "1234567890-_.@!?#$%&*+=/\\:;,'\"()[]{}<>^~`|",
+    "0123456789",
+    "!@#$%^&*()-_=+.,:;?/'\"[]{}<>|\\`~",
 };
 
-/* A page switch is named after the page it opens. */
-static const char *const page_names[KB_PAGE_COUNT] = {"abc", "ABC", "123"};
+static const char *const page_names[KB_PAGE_COUNT] = {"abc", "ABC", "123", "#+="};
 
 static uint32_t text_len(const char *s)
 {
@@ -50,6 +52,7 @@ void kb_wipe(struct kb *k)
         p[i] = 0;
     k->len = 0;
     k->reveal = 0;
+    k->confirm_armed = 0;
 }
 
 uint32_t kb_char_count(const struct kb *k)
@@ -62,31 +65,6 @@ uint32_t kb_key_count(const struct kb *k)
     return kb_char_count(k) + KB_SPECIAL_COUNT;
 }
 
-/* The page a switch key opens: the pages other than the current one, in
- * order, so the A key on the upper-case page returns to lower case. */
-static uint8_t switch_target(const struct kb *k, int which)
-{
-    uint8_t found = 0, page;
-
-    for (page = 0; page < KB_PAGE_COUNT; page++) {
-        if (page == k->page)
-            continue;
-        if (found++ == which)
-            return page;
-    }
-    return KB_LOWER;
-}
-
-/* A search has no key for capitals: it does not care, and its letters show as
- * capitals already, as on the Search page. */
-static int key_hidden(const struct kb *k, uint32_t key)
-{
-    uint32_t chars = kb_char_count(k);
-
-    return !k->secret && key >= chars && key - chars <= KB_SWITCH_B &&
-           switch_target(k, (int)(key - chars)) == KB_UPPER;
-}
-
 const char *kb_key_label(const struct kb *k, uint32_t key, char buf[2])
 {
     uint32_t chars = kb_char_count(k);
@@ -97,9 +75,7 @@ const char *kb_key_label(const struct kb *k, uint32_t key, char buf[2])
         return buf;
     }
     switch (key - chars) {
-    case KB_SWITCH_A: return page_names[switch_target(k, 0)];
-    case KB_SWITCH_B: return page_names[switch_target(k, 1)];
-    case KB_SPACE: return "Space";
+    case KB_SPACE: return "SPC";
     case KB_DELETE: return "Delete";
     case KB_ENTER: return "Done";
     default: return "";
@@ -115,9 +91,8 @@ int kb_wheel(struct kb *k, int delta)
         next = 0;
     if (next > last)
         next = last;
-    if (key_hidden(k, (uint32_t)next))
-        next += delta > 0 ? 1 : -1;
     k->reveal = 0;
+    k->confirm_armed = 0;
     if ((uint16_t)next == k->key)
         return KB_UNCHANGED;
     k->key = (uint16_t)next;
@@ -160,13 +135,6 @@ int kb_press(struct kb *k)
         return kb_type(k, page_chars[k->page][k->key]);
     special = k->key - chars;
     switch (special) {
-    case KB_SWITCH_A:
-    case KB_SWITCH_B:
-        /* The new page starts at its first character, with the strip. */
-        k->page = switch_target(k, special == KB_SWITCH_A ? 0 : 1);
-        k->key = 0;
-        k->reveal = 0;
-        return KB_CHANGED;
     case KB_SPACE:
         return kb_type(k, ' ');
     case KB_DELETE:
@@ -176,6 +144,69 @@ int kb_press(struct kb *k)
         return KB_DONE;
     default:
         return KB_UNCHANGED;
+    }
+}
+
+int kb_next_page(struct kb *k)
+{
+    k->page = (uint8_t)((k->page + 1) % KB_PAGE_COUNT);
+    k->key = 0;
+    k->first = 0;
+    k->reveal = 0;
+    k->confirm_armed = 0;
+    return KB_CHANGED;
+}
+
+/* The buttons of Iridium's text entry: Play/Pause changes the set, Previous
+ * deletes (long clears), Next confirms on release. Firing KB_DONE on release
+ * keeps the matching ButtonUp inside this canvas so it never leaks to media
+ * playback when the caller pops or covers the screen. Only Menu goes to the
+ * system, which closes the screen. */
+int kb_input(struct kb *k, const struct rv_input *input)
+{
+    switch (input->kind) {
+    case RV_INPUT_WHEEL:
+        return kb_wheel(k, input->delta);
+    case RV_INPUT_PRESS:
+        switch (input->button) {
+        case RV_BUTTON_CENTER:
+            if (k->key == kb_char_count(k) + KB_ENTER) {
+                k->confirm_armed = 1;
+                k->reveal = 0;
+                return KB_UNCHANGED;
+            }
+            k->confirm_armed = 0;
+            return kb_press(k);
+        case RV_BUTTON_PREVIOUS:
+            k->confirm_armed = 0;
+            return kb_delete(k);
+        case RV_BUTTON_NEXT:
+            k->confirm_armed = 1;
+            k->reveal = 0;
+            return KB_UNCHANGED;
+        case RV_BUTTON_PLAY:
+            return kb_next_page(k);
+        default:
+            return KB_IGNORED; /* Menu: the system closes the screen */
+        }
+    case RV_INPUT_LONG_PRESS:
+        k->confirm_armed = 0;
+        if (input->button == RV_BUTTON_PREVIOUS)
+            return kb_clear(k);
+        return input->button == RV_BUTTON_MENU ? KB_IGNORED : KB_UNCHANGED;
+    case RV_INPUT_RELEASE:
+        if (input->button == RV_BUTTON_MENU)
+            return KB_IGNORED;
+        if ((input->button == RV_BUTTON_NEXT || input->button == RV_BUTTON_CENTER) &&
+            k->confirm_armed) {
+            k->confirm_armed = 0;
+            return KB_DONE;
+        }
+        return KB_UNCHANGED;
+    case RV_INPUT_HOLD:
+        return KB_UNCHANGED;
+    default:
+        return KB_IGNORED;
     }
 }
 
@@ -243,19 +274,14 @@ static void block(int x, int y, int width, int height, rv_color color)
     rv_gfx_fill(&r, color);
 }
 
-/* The keys after the letters are signs, drawn here because the firmware's keyboard
- * has none: a space bar, a delete arrow and a return arrow. `x` is the key's left. */
+/* The keys after the characters are a space key labelled SPC (as Iridium's),
+ * then signs drawn here because the firmware's keyboard has none: a delete
+ * arrow and a return arrow. `x` is the key's left. */
 static void draw_sign(int which, int x, int y, rv_color c)
 {
     int i;
 
     x += 3;
-    if (which == KB_SPACE) {
-        block(x, y + 15, 10, 1, c);
-        block(x, y + 12, 1, 3, c);
-        block(x + 9, y + 12, 1, 3, c);
-        return;
-    }
     for (i = 0; i < 4; i++) /* the arrow's head, pointing left */
         block(x + i, y + 13 - i, 1, 2 * i + 1, c);
     block(x + 4, y + 13, 6, 1, c);
@@ -265,7 +291,7 @@ static void draw_sign(int which, int x, int y, rv_color c)
         block(x + 9, y + 10, 1, 7, c);
 }
 
-/* The label as the strip shows it: capitals in a search. */
+/* The label as the strip shows it: the page's own case (abc, ABC), or SPC. */
 static const char *strip_label(const struct kb *k, uint32_t key, char out[4])
 {
     char one[2];
@@ -273,7 +299,7 @@ static const char *strip_label(const struct kb *k, uint32_t key, char out[4])
     int i;
 
     for (i = 0; i < 3 && label[i]; i++)
-        out[i] = !k->secret && label[i] >= 'a' && label[i] <= 'z' ? (char)(label[i] - 32) : label[i];
+        out[i] = label[i];
     out[i] = 0;
     return out;
 }
@@ -282,10 +308,7 @@ static int key_width(const struct kb *k, uint32_t key)
 {
     char buf[4];
 
-    if (key_hidden(k, key))
-        return 0;
-
-    if (key >= kb_char_count(k) + KB_SPACE)
+    if (key >= kb_char_count(k) + KB_DELETE)
         return KEY_DRAWN;
     return rv_gfx_measure(RV_FONT_TITLE, strip_label(k, key, buf)) + 2 * KEY_PAD;
 }
@@ -311,6 +334,24 @@ void kb_draw(struct kb *k, int width, int height)
     char shown[KB_MAX + 1], buf[4];
     const char *visible = shown;
     uint32_t key, count = kb_key_count(k);
+    const char *next_name = page_names[(k->page + 1) % KB_PAGE_COUNT];
+    struct rv_rect hint_rect = {.x = 12, .y = 74, .width = (int16_t)(width - 24), .height = 18};
+    char set_hint[32];
+
+    set_hint[0] = 0;
+    {
+        static const char prefix[] = "Play/Pause: ";
+        uint32_t p = 0, q = 0;
+        while (prefix[p])
+            set_hint[p] = prefix[p], p++;
+        while (next_name[q] && p + 1 < sizeof set_hint)
+            set_hint[p++] = next_name[q++];
+        set_hint[p] = 0;
+    }
+    rv_gfx_text_in(&hint_rect, RV_FONT_TEXT, rv_gfx_color(RV_COLOR_DIM), set_hint, RV_ALIGN_CENTER);
+    hint_rect.y = 94;
+    rv_gfx_text_in(&hint_rect, RV_FONT_TEXT, rv_gfx_color(RV_COLOR_DIM),
+                   "Previous: delete    Next: done", RV_ALIGN_CENTER);
 
     bar(tray, y, TRAY_WIDTH, PIC_TRAY_LEFT, PIC_TRAY_MIDDLE, PIC_TRAY_RIGHT, 8);
     y += TRAY_INSET;
@@ -343,35 +384,11 @@ void kb_draw(struct kb *k, int width, int height)
             continue;
         if (key == k->key)
             bar(x, y, w, PIC_LENS_LEFT, PIC_LENS_LEFT + 1, PIC_LENS_LEFT + 2, 6);
-        if (key >= kb_char_count(k) + KB_SPACE)
+        if (key >= kb_char_count(k) + KB_DELETE)
             draw_sign((int)(key - kb_char_count(k)), x, y, white);
         else
             rv_gfx_text(x + KEY_PAD, y + ((TRAY_ROW - line) >> 1), RV_FONT_TITLE, white,
                         strip_label(k, key, buf));
-    }
-}
-
-int kb_input(struct kb *k, const struct rv_input *input)
-{
-    switch (input->kind) {
-    case RV_INPUT_WHEEL:
-        return kb_wheel(k, input->delta);
-    case RV_INPUT_PRESS:
-        switch (input->button) {
-        case RV_BUTTON_CENTER: return kb_press(k);
-        case RV_BUTTON_PREVIOUS: return kb_delete(k);
-        case RV_BUTTON_NEXT: return kb_type(k, ' ');
-        case RV_BUTTON_PLAY: return KB_DONE;
-        default: return KB_IGNORED; /* Menu: the system closes the screen */
-        }
-    case RV_INPUT_LONG_PRESS:
-        if (input->button == RV_BUTTON_PREVIOUS)
-            return kb_clear(k);
-        return input->button == RV_BUTTON_MENU ? KB_IGNORED : KB_UNCHANGED;
-    case RV_INPUT_RELEASE:
-        return input->button == RV_BUTTON_MENU ? KB_IGNORED : KB_UNCHANGED;
-    default:
-        return KB_IGNORED;
     }
 }
 

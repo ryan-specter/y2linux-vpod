@@ -11,17 +11,21 @@
  *     draw:   kb_draw(&kb, width, height);
  *     input:  r = kb_input(&kb, input);  KB_DONE -> use kb.text, then kb_wipe
  *
- * Keys, in the order the wheel visits them: the page's characters, then the
- * two page switches (each named after the page it opens), Space, Delete and
- * Done. The buttons are shortcuts: Previous deletes, a long Previous clears
- * the field, Next types a space, Play/Pause is Done, and Menu is left to the
- * system, which closes the screen (the caller treats that as Cancel).
+ * The same buttons as Iridium's text entry: the wheel moves the lens, Select
+ * types the highlighted key, Play/Pause switches the character set (abc, ABC,
+ * 123, #+=), Previous deletes (a long Previous clears the field), Next
+ * confirms, and Menu goes back to the system, which closes the screen (the
+ * caller treats that as Cancel). While the keyboard is open every one of these
+ * presses is consumed, so Previous, Next and Play/Pause never reach media
+ * playback. The on-screen strip keeps a Space key for spaces, a Delete key and
+ * a Done (return) key after the characters.
  *
  * Only printable ASCII is typed: a WPA passphrase is 8-63 printable ASCII
  * characters, and the OS's fonts have every glyph of that range.
  *
- * Define KEYBOARD_HOST_TEST to build the model without the drawing and input
- * parts, which need the RVX core. */
+ * Define KEYBOARD_HOST_TEST to build the model without the drawing part,
+ * which needs the RVX core. kb_input only reads rv_input, so host tests can
+ * still exercise the button map. */
 
 #ifndef KEYBOARD_H
 #define KEYBOARD_H
@@ -30,16 +34,14 @@
 /* The longest text a field holds: a WPA passphrase's maximum. */
 #define KB_MAX 63
 
-/* The three pages of characters. */
-enum kb_page { KB_LOWER, KB_UPPER, KB_SYMBOLS, KB_PAGE_COUNT };
+/* The four pages of characters, as Iridium's iridium-charset.h. */
+enum kb_page { KB_LOWER, KB_UPPER, KB_DIGITS, KB_SYMBOLS, KB_PAGE_COUNT };
 
 /* The keys after a page's characters, in wheel order. */
 enum kb_special {
-    KB_SWITCH_A, /* opens the first page that is not this one */
-    KB_SWITCH_B, /* opens the other one */
-    KB_SPACE,
-    KB_DELETE,
-    KB_ENTER,
+    KB_SPACE,  /* inserts a space, as Iridium's on-screen SPC key */
+    KB_DELETE, /* deletes the last character, as Previous */
+    KB_ENTER,  /* confirms and finishes, as Next */
     KB_SPECIAL_COUNT,
 };
 
@@ -56,11 +58,14 @@ struct kb {
     char text[KB_MAX + 1];
     uint8_t len;
     uint8_t page;   /* enum kb_page */
-    uint8_t secret; /* show '*' for every character but the newest */
-    uint8_t reveal; /* 1 while the newest character may still show */
-    uint16_t key;   /* the highlighted key */
-    uint16_t first; /* the first key on the strip; kb_draw moves it */
+    uint8_t secret;        /* show '*' for every character but the newest */
+    uint8_t reveal;        /* 1 while the newest character may still show */
+    uint8_t confirm_armed; /* 1 after Next or Enter press, fires KB_DONE on release */
+    uint16_t key;          /* the highlighted key */
+    uint16_t first;        /* the first key on the strip; kb_draw moves it */
 };
+
+struct rv_input;
 
 /* Empty field, lower-case page, first key highlighted. A secret field shows
  * its characters as '*', the last one typed excepted until the next action. */
@@ -84,8 +89,12 @@ const char *kb_key_label(const struct kb *k, uint32_t key, char buf[2]);
  * list does. KB_CHANGED when it moved. */
 int kb_wheel(struct kb *k, int delta);
 
-/* Select on the highlighted key: type it, switch page, or finish. */
+/* Select on the highlighted key: type it, insert a space, delete or finish. */
 int kb_press(struct kb *k);
+
+/* Play/Pause: open the next character set, at its first key, as Iridium's
+ * text entry does. */
+int kb_next_page(struct kb *k);
 
 /* The button shortcuts and the specials' actions. */
 int kb_type(struct kb *k, char c);
@@ -95,6 +104,13 @@ int kb_clear(struct kb *k);
 /* The field as it is shown: the text, or '*' for all but the newest character
  * of a secret field. Always NUL-terminated within `capacity`. */
 void kb_display(const struct kb *k, char *out, uint32_t capacity);
+
+/* Apply one input: wheel, center press, Previous (delete, long clears), Next
+ * (confirm) and Play/Pause (switch set) are consumed. KB_IGNORED for Menu and
+ * anything else the system should handle, KB_DONE for Done or Next, otherwise
+ * whether the canvas needs a redraw. A release is reported as KB_UNCHANGED
+ * (consumed): its press went to this screen. */
+int kb_input(struct kb *k, const struct rv_input *input);
 
 #ifndef KEYBOARD_HOST_TEST
 #include "rv_api.h"
@@ -109,12 +125,6 @@ void kb_head(uint32_t tile, const char *title, const char *line, int width);
 /* Draw the tray over the bottom of the canvas being drawn: the field left, the keys
  * right. A secret field is wider, because it has to be read back. */
 void kb_draw(struct kb *k, int width, int height);
-
-/* Apply one input. KB_IGNORED for Menu and anything else the system should
- * handle, KB_DONE for Done or Play/Pause, otherwise whether the canvas needs a
- * redraw. A release is reported as KB_UNCHANGED (consumed): its press went to
- * this screen. */
-int kb_input(struct kb *k, const struct rv_input *input);
 #endif
 
 #endif

@@ -32,7 +32,7 @@
     "dsp": "38add4d3e288bb82145c2e764d542bcdb10e7bb5a1c60ac9f85866d094957683",
     "equalizer": "def467cabba3246e937326033bc051a395f23de57e6986610822d98bf8b9c0a6",
     "eu-volume-limit": "ec911a338f0a3423b333ffaf4a0659589cc7182a7ee4c3aa5ff60f2b8a8d5ef1",
-    "extension-manager": "b2b863009808a33a941c7482a440abac660cbf58be3f989d681185cb99333ec6",
+    "extension-manager": "182ebdb9c1c584516a9e628d61157af27bec5c6412caf0e65ca5d12074ed4308",
     "file-info": "082b2345b8f015dae678c3333cd1a16f1d51dac3bf2aaded195e322ef91cbe9a",
     "folder-sync": "22dccfc1e92a99f023a6a0b0e7cbedbf59984dd98f6c338c7f57f5f1e959da48",
     "homebrew": "560689a853729921cb38c37bb3c64559e8e6b1fca1b99fd3a79e21456dda2638",
@@ -42,8 +42,8 @@
     "reprise-update": "5880753ce52dbcc9423fce99e3305bcd8e0e665077f48dea67ab100c7aec2a63",
     "usb-debug": "532be6cc5bd5652193d995975154cca3c4d2f07676256bb439bd3603b2ead28b",
     "voice-memos": "c58583bef596540aa463548bdb166ba6b98b7c27cf6518b75222d7763b9567b6",
-    "wifi": "d4d6650b584271741c9a30e3db6765dd24ba8d00ce832194ce4100157372cb36",
-    "youtube-music": "28e31e22a5328f1f2976de11d8f7473b3139426199760c898421635072844b3e"
+    "wifi": "18ebc1acf7ad140e52fa32c22e37dd5a261b679c21f43562e04bc5c710b03a3d",
+    "youtube-music": "819bf4f5565f7a1aaf80d6127905d1f51bc46123cead48a408bcaeed51b8ac3d"
   },
   "minimum_installer_version": "0.4.0",
   "tag": "v0.5.5",

@@ -3990,6 +3990,122 @@ static void setup_reset_page(struct panel *p, struct inputs *in)
 /* Extras: RepriseOS extensions, apps and games through iridium-install, the
  * one backend the guest's Extras extension also uses. The guest is stopped
  * in Iridium's menus, so an install stages and applies in one step. */
+/* Render a white/theme-background item info screen matching RepriseOS
+ * extension-info: version/author header with rounded status pill, full
+ * description, bottom metadata rows (formatted size, optional needs), and a
+ * bottom action bar with the Center/OK button prompt glyph. */
+static void extras_info_render(const struct ir_canvas *c, const char *title,
+                               const char *version, const char *author,
+                               const char *size_bytes, const char *needs,
+                               const char *state, const char *desc)
+{
+    const struct iridium_palette *pal = iridium_theme_current();
+    const int left = 10, row_h = 25;
+    int across = c->w - 2 * left;
+    int show_needs = needs && needs[0] && strcmp(needs, "None") != 0;
+    int meta_rows = 1 + (show_needs ? 1 : 0);
+    int top_rows = c->h - (meta_rows + 1) * row_h;
+    int has_ver = version && version[0] && strcmp(version, "-") != 0;
+    char header[160], size_str[32];
+    static char hlines[2][IR_LINE_MAX], dlines[8][IR_LINE_MAX];
+
+    for (int i = 0; i < c->w * c->h; i++)
+        c->px[i] = pal->ground;
+    ir_title_bar(c, c->w, title);
+
+    /* Right-aligned rounded status pill. */
+    int pill_left = c->w - left;
+    const char *pill = !strcmp(state, "installed") ? "Installed" :
+                       !strcmp(state, "update") ? "Update" :
+                       !strcmp(state, "staged") ? "Staged" : NULL;
+    uint32_t pill_rgb = !strcmp(state, "installed") ? 0x2e8b57u :
+                        !strcmp(state, "update") ? 0xde894eu : 0x0084dcu;
+    if (pill) {
+        int pw = ir_text_width(&UI_SMALL, pill) + 12, ph = 15;
+        int px = c->w - left - pw, py = IR_LIST_TOP + 8;
+        for (int yy = 0; yy < ph; yy++)
+            for (int xx = 0; xx < pw; xx++) {
+                int corner = (yy == 0 || yy == ph - 1) && (xx == 0 || xx == pw - 1);
+                ir_osos_blend(c->px, c->w, c->h, px + xx, py + yy, pill_rgb, corner ? 0x8bu : 0xffu);
+            }
+        ir_text_centred(c, &UI_SMALL, px + pw / 2, py + 11, pill, 0xFFFFFFu, pw - 4);
+        pill_left = px - 6;
+    }
+
+    if (has_ver && author && author[0])
+        snprintf(header, sizeof header, "Version %s by %s", version, author);
+    else if (has_ver)
+        snprintf(header, sizeof header, "Version %s", version);
+    else if (author && author[0])
+        snprintf(header, sizeof header, "By %s", author);
+    else
+        snprintf(header, sizeof header, "%s", title);
+
+    int nh = ir_wrap(&UI_ROW, header, header + strlen(header), pill_left - left, hlines, 2);
+    int y = IR_LIST_TOP + 22;
+    for (int i = 0; i < nh && i < 2; i++, y += 17)
+        ir_text(c, &UI_ROW, left, y, hlines[i], pal->ink, pill_left - left);
+    y += 4;
+
+    if (desc && desc[0] && top_rows - y > 16) {
+        int max_lines = (top_rows - y - 6) / 16;
+        if (max_lines > 8)
+            max_lines = 8;
+        int nd = ir_wrap(&UI_SMALL, desc, desc + strlen(desc), across, dlines, max_lines);
+        for (int i = 0; i < nd && i < max_lines; i++, y += 16)
+            ir_text(c, &UI_SMALL, left, y + 8, dlines[i], pal->ink_soft, across);
+    }
+
+    long long bytes = size_bytes ? strtoll(size_bytes, NULL, 10) : 0;
+    if (bytes > 0) {
+        double per = 1.0;
+        const char *unit = ir_size_unit(bytes, &per);
+        if (bytes >= 1000LL)
+            snprintf(size_str, sizeof size_str, "%.1f %s", (double)bytes / per, unit);
+        else
+            snprintf(size_str, sizeof size_str, "%lld B", bytes);
+    } else {
+        snprintf(size_str, sizeof size_str, "-");
+    }
+
+    int row = top_rows;
+    for (int x = 0; x < c->w; x++)
+        ir_osos_put(c->px, c->w, c->h, x, row, pal->row_div);
+    ir_text(c, &UI_ROW, 8, row + 17, "Size", pal->ink, 120);
+    int sw = ir_text_width(&UI_ROW, size_str);
+    ir_text(c, &UI_ROW, c->w - 8 - sw, row + 17, size_str, pal->ink_soft, sw + 4);
+    row += row_h;
+
+    if (show_needs) {
+        for (int x = 0; x < c->w; x++)
+            ir_osos_put(c->px, c->w, c->h, x, row, pal->row_div);
+        ir_text(c, &UI_ROW, 8, row + 17, "Needs", pal->ink, 100);
+        int nw = ir_text_width(&UI_ROW, needs);
+        if (nw > c->w - 110)
+            nw = c->w - 110;
+        ir_text(c, &UI_ROW, c->w - 8 - nw, row + 17, needs, pal->ink_soft, nw + 4);
+        row += row_h;
+    }
+
+    /* Bottom action bar: Center/OK glyph beside the action label. */
+    for (int x = 0; x < c->w; x++)
+        ir_osos_put(c->px, c->w, c->h, x, row, pal->row_div);
+    const char *act = !strcmp(state, "installed") ? "Remove" :
+                      !strcmp(state, "update") ? "Update" :
+                      !strcmp(state, "staged") ? "Restart to Finish" : "Install";
+    const struct ui_btn_glyph *g = &UI_BTN[UG_OK];
+    int aw = ir_text_width(&UI_ROW, act);
+    int ax = (c->w - (g->w + 6 + aw)) / 2;
+    int gy = row + (row_h - g->h) / 2 + 1;
+    for (int yy = 0; yy < g->h; yy++)
+        for (int xx = 0; xx < g->w; xx++) {
+            uint8_t a = g->data[yy * g->w + xx];
+            if (a >= 8)
+                ir_osos_blend(c->px, c->w, c->h, ax + xx, gy + yy, pal->ink, a);
+        }
+    ir_text(c, &UI_ROW, ax + g->w + 6, row + 17, act, pal->ink, aw + 4);
+}
+
 static int extras_info_page(struct panel *p, struct inputs *in, const char *kind,
                              const char *id, const char *title,
                              char *name, size_t name_sz, char *desc, size_t desc_sz,
@@ -3997,7 +4113,7 @@ static int extras_info_page(struct panel *p, struct inputs *in, const char *kind
                              char *author, size_t author_sz, char *size, size_t size_sz,
                              char *needs, size_t needs_sz)
 {
-    char cmd[160], out[2048] = "", text[900];
+    char cmd[160], out[2048] = "";
     snprintf(cmd, sizeof cmd, "/usr/bin/iridium-install --info %s %s 2>&1", kind, id);
     if (run_capture(cmd, out, sizeof out) != 0) {
         result_page(p, in, 0, title, out[0] ? last_line(out) : "That didn't load. Try again.");
@@ -4021,16 +4137,16 @@ static int extras_info_page(struct panel *p, struct inputs *in, const char *kind
         if (!nl) break;
         line = nl + 1;
     }
-    snprintf(text, sizeof text, "Version: %s\nAuthor: %s\nSize: %s bytes\nNeeds: %s\nState: %s\n\n%s",
-             version[0] ? version : "-", author[0] ? author : "-", size[0] ? size : "-",
-             needs[0] ? needs : "None",
-             !strcmp(state, "installed") ? "Installed" : !strcmp(state, "update") ? "Update" : "Available",
-             desc);
-    struct ir_canvas c = ui_canvas();
-    ir_sky_login(&c, name[0] ? name : title, text);
-    ui_present(p);
-    (void)page_wait(in);
-    return 1;
+    for (;;) {
+        struct ir_canvas c = ui_canvas();
+        extras_info_render(&c, name[0] ? name : title, version, author, size, needs, state, desc);
+        ui_present(p);
+        int key = page_wait(in);
+        if (key < 0 || key == KEY_BACK)
+            return 0;
+        if (key == KEY_ENTER)
+            return 1;
+    }
 }
 
 static void extras_catalog_page(struct panel *p, struct inputs *in, const char *kind, const char *title)
