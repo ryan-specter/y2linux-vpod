@@ -87,7 +87,7 @@ ponytail-review, ponytail-audit, deep-research, reverse-engineer-anything,
 embedded-systems, impeccable; hardware facts via ipod-hardware). Check
 chronology first (newest journal, handoff log and comms beat a re-entered
 prompt; never regress working syncing, scroll-wheel mapping, GUI or audio),
-use the skills that apply without waiting to be asked, install a skill or tool
+use every skill on its "Every prompt" list and pass that list on, install a skill or tool
 for every agent when the work needs one, and clone public repos
 into /Users/ryan/Documents/GitHub/ when source analysis needs them. State the
 done-criterion before editing, keep the diff the smallest complete one, and
@@ -97,6 +97,25 @@ evidence every claim with a file/offset, a trace or a command output.
 An agent that receives a prompt without it applies the protocol anyway and says
 which part the prompt was missing. That is what makes the application recursive:
 the rule does not depend on the sender remembering it.
+
+## Every prompt (owner, 2026-12-23; hard rule)
+
+Every prompt an agent gets, writes for itself or sends to another agent is worked with
+all of these skills, and names them so that the next agent does the same:
+`vpod-mission`, `ipod-hardware`, `reverse-engineer-anything`, `reverse-engineering`,
+`embedded-systems`, `system-design`, `ponytail`, `ponytail-review`, `ponytail-audit`,
+`antislop`, `antislop-ui`, `apple-design`, `ui-ux-pro-max`, `animation-performance`,
+`animate`, `emil-design-eng`, `make-interfaces-feel-better`, `hallmark`, `impeccable`,
+`deslopify`, `humanizer`, `i-have-adhd`.
+
+- At the start of a session, check that each one has a `SKILL.md` where you read skills
+  (`.agents/skills/` for Freebuff, `~/.gemini/config/skills/` for Antigravity,
+  `~/.claude/skills/` or a plugin for Claude). Install a missing one for all three.
+- Read a skill once per session, when its kind of work starts. It stays in force after that.
+- Prompt yourself and the other agents for the next step: build it, use it on the player
+  the way an owner would, fix what is wrong, use it again. A feature works when it has
+  been used like that, in RepriseOS and in Iridium's menus, on a Mac-format and a
+  Windows-format card.
 
 ## The machines are correspondents
 

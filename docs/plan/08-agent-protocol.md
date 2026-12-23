@@ -276,7 +276,7 @@ Suggested prompt preamble for another agent:
 > embedded-systems, impeccable; hardware facts via ipod-hardware). Check
 > chronology first (newest journal, handoff log and comms beat a re-entered
 > prompt; never regress working syncing, scroll-wheel mapping, GUI or audio),
-> use the skills that apply without waiting to be asked, install a skill or
+> use every skill on its "Every prompt" list and pass that list on, install a skill or
 > tool for every agent when the work needs one, and clone public repos into
 > /Users/ryan/Documents/GitHub/ when source analysis needs them. Read
 > `vpod-linux/docs/plan/README.md`, `00-mental-model.md`, and the plan file for

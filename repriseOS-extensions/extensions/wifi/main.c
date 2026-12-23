@@ -269,8 +269,9 @@ static void password_closed(const struct rv_context *ctx)
 static void password_draw(const struct rv_context *ctx, int width, int height)
 {
     (void)ctx;
-    kb_draw(&wifi_kb, join_idx < model.net_count ? model.nets[join_idx].ssid : NULL,
-            width, height);
+    kb_head(0, join_idx < model.net_count ? model.nets[join_idx].ssid : "", T(password_prompt),
+            width);
+    kb_draw(&wifi_kb, width, height);
 }
 
 static int password_input(const struct rv_context *ctx, const struct rv_input *input)

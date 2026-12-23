@@ -22,10 +22,6 @@ static const char *const page_chars[KB_PAGE_COUNT] = {
 /* A page switch is named after the page it opens. */
 static const char *const page_names[KB_PAGE_COUNT] = {"abc", "ABC", "123"};
 
-/* Columns of the character grid: ten keys of about 30 pixels fit the 320-pixel
- * screen with a margin, and ten is the most a person counts at a glance. */
-#define KB_COLUMNS 10
-
 static uint32_t text_len(const char *s)
 {
     uint32_t n = 0;
@@ -81,6 +77,16 @@ static uint8_t switch_target(const struct kb *k, int which)
     return KB_LOWER;
 }
 
+/* A search has no key for capitals: it does not care, and its letters show as
+ * capitals already, as on the Search page. */
+static int key_hidden(const struct kb *k, uint32_t key)
+{
+    uint32_t chars = kb_char_count(k);
+
+    return !k->secret && key >= chars && key - chars <= KB_SWITCH_B &&
+           switch_target(k, (int)(key - chars)) == KB_UPPER;
+}
+
 const char *kb_key_label(const struct kb *k, uint32_t key, char buf[2])
 {
     uint32_t chars = kb_char_count(k);
@@ -109,6 +115,8 @@ int kb_wheel(struct kb *k, int delta)
         next = 0;
     if (next > last)
         next = last;
+    if (key_hidden(k, (uint32_t)next))
+        next += delta > 0 ? 1 : -1;
     k->reveal = 0;
     if ((uint16_t)next == k->key)
         return KB_UNCHANGED;
@@ -154,9 +162,9 @@ int kb_press(struct kb *k)
     switch (special) {
     case KB_SWITCH_A:
     case KB_SWITCH_B:
-        /* Keep the highlight on the same switch, so a second press goes back. */
+        /* The new page starts at its first character, with the strip. */
         k->page = switch_target(k, special == KB_SWITCH_A ? 0 : 1);
-        k->key = (uint16_t)(kb_char_count(k) + special);
+        k->key = 0;
         k->reveal = 0;
         return KB_CHANGED;
     case KB_SPACE:
@@ -185,110 +193,161 @@ void kb_display(const struct kb *k, char *out, uint32_t capacity)
 }
 
 #ifndef KEYBOARD_HOST_TEST
+#include "osos-2.0.5.h"
 
-/* Outer margin and the gaps between the prompt, the field and the grid. */
-#define KB_MARGIN 8
-#define KB_GAP 6
-/* Text inset inside the field, and the caret's width. */
-#define KB_INSET 6
-#define KB_CARET 2
-/* The tallest a key row gets on a screen with room to spare. */
-#define KB_ROW_MAX 26
+/* The firmware's own Search tray, by picture id (osos 2.0.5): the glossy tray, the
+ * white field, the dark letter strip and the blue lens over the chosen key. The
+ * pictures stay in the firmware; nothing of them is copied here. */
+#define PIC_TRAY_LEFT 0x0dad0175u    /* 8 x 80, shadow included */
+#define PIC_TRAY_RIGHT 0x0dad0176u   /* 8 x 80 */
+#define PIC_TRAY_MIDDLE 0x0dad0177u  /* 9 x 80, repeated */
+#define PIC_FIELD_LEFT 0x0dad0197u   /* 10 x 26 */
+#define PIC_FIELD_RIGHT 0x0dad0198u  /* 10 x 26 */
+#define PIC_FIELD_MIDDLE 0x0dad0199u /* 10 x 26, repeated */
+#define PIC_STRIP_LEFT 0x0dad0187u   /* 6 x 26, then its middle and right */
+#define PIC_LENS_LEFT 0x0dad018au    /* 6 x 26, then its middle and right */
 
-/* `a / b` for the small non-negative layout numbers below. The ARM926 has no
- * divide instruction and the core's libc carries no division helpers, so a
- * `/` here would pull in the toolchain's Linux runtime; the values are a few
- * hundred at most, so counting is cheap. */
-static int quotient(int a, int b)
+/* The tray's place, measured on the Search page: 280 pixels wide, the picture ends
+ * with the screen, field and strip 22 below its top. */
+#define TRAY_WIDTH 280
+#define TRAY_UP 80
+#define TRAY_INSET 22
+#define TRAY_ROW 26
+#define FIELD_X 8       /* from the tray's left edge */
+#define FIELD_WIDTH 65  /* the Search page's field */
+#define FIELD_WIDE 150  /* a password's: it has to be read back */
+#define STRIP_GAP 12    /* between field and strip */
+#define STRIP_END 5     /* from the strip to the tray's right edge */
+#define KEY_PAD 3       /* on each side of a letter */
+#define KEY_DRAWN 16    /* a key with a drawn sign */
+#define KB_CARET 1
+
+static const void *picture(uint32_t id)
 {
-    int q = 0;
-
-    while (b > 0 && a >= b) {
-        a -= b;
-        q++;
-    }
-    return q;
+    return ResourceService_GetBitmap(UI_GetResourceService(), id);
 }
 
-/* One key: a selection bar when highlighted, its label centred. Done is in
- * the accent colour so the way out of the screen is easy to find. */
-static void draw_key(const struct kb *k, uint32_t key, const struct rv_rect *cell)
+/* A bar of three pictures: left end, repeated middle, right end. */
+static void bar(int x, int y, int width, uint32_t left, uint32_t middle, uint32_t right, int cap)
 {
-    char buf[2];
-    const char *label = kb_key_label(k, key, buf);
-    int done = key == kb_char_count(k) + KB_ENTER;
-    uint8_t role = done ? RV_COLOR_ACCENT_TEXT : RV_COLOR_TEXT;
-
-    if (key == k->key) {
-        rv_gfx_bar(cell);
-        role = RV_COLOR_HIGHLIGHT_TEXT;
-    }
-    rv_gfx_text_in(cell, RV_FONT_TEXT, rv_gfx_color(role), label, RV_ALIGN_CENTER);
+    rv_gfx_bmap(x, y, picture(left));
+    rv_gfx_bmap_tile(x + cap, y, width - 2 * cap, picture(middle));
+    rv_gfx_bmap(x + width - cap, y, picture(right));
 }
 
-void kb_draw(const struct kb *k, const char *prompt, int width, int height)
+static void block(int x, int y, int width, int height, rv_color color)
 {
-    char shown[KB_MAX + 1];
+    struct rv_rect r = {.x = (int16_t)x, .y = (int16_t)y,
+                        .width = (int16_t)width, .height = (int16_t)height};
+
+    rv_gfx_fill(&r, color);
+}
+
+/* The keys after the letters are signs, drawn here because the firmware's keyboard
+ * has none: a space bar, a delete arrow and a return arrow. `x` is the key's left. */
+static void draw_sign(int which, int x, int y, rv_color c)
+{
+    int i;
+
+    x += 3;
+    if (which == KB_SPACE) {
+        block(x, y + 15, 10, 1, c);
+        block(x, y + 12, 1, 3, c);
+        block(x + 9, y + 12, 1, 3, c);
+        return;
+    }
+    for (i = 0; i < 4; i++) /* the arrow's head, pointing left */
+        block(x + i, y + 13 - i, 1, 2 * i + 1, c);
+    block(x + 4, y + 13, 6, 1, c);
+    if (which == KB_ENTER)
+        block(x + 9, y + 8, 1, 5, c);
+    else
+        block(x + 9, y + 10, 1, 7, c);
+}
+
+/* The label as the strip shows it: capitals in a search. */
+static const char *strip_label(const struct kb *k, uint32_t key, char out[4])
+{
+    char one[2];
+    const char *label = kb_key_label(k, key, one);
+    int i;
+
+    for (i = 0; i < 3 && label[i]; i++)
+        out[i] = !k->secret && label[i] >= 'a' && label[i] <= 'z' ? (char)(label[i] - 32) : label[i];
+    out[i] = 0;
+    return out;
+}
+
+static int key_width(const struct kb *k, uint32_t key)
+{
+    char buf[4];
+
+    if (key_hidden(k, key))
+        return 0;
+
+    if (key >= kb_char_count(k) + KB_SPACE)
+        return KEY_DRAWN;
+    return rv_gfx_measure(RV_FONT_TITLE, strip_label(k, key, buf)) + 2 * KEY_PAD;
+}
+
+void kb_head(uint32_t tile, const char *title, const char *line, int width)
+{
+    int x = tile ? 65 : 12;
+
+    if (tile)
+        rv_gfx_bmap(0, 0, picture(tile));
+    rv_gfx_text(x, 9, RV_FONT_TITLE, rv_gfx_color(RV_COLOR_TEXT), title);
+    rv_gfx_text(x, 28, RV_FONT_TEXT, rv_gfx_color(RV_COLOR_DIM), line);
+    block(0, 54, width, 1, rv_gfx_color(RV_COLOR_SEPARATOR));
+}
+
+void kb_draw(struct kb *k, int width, int height)
+{
+    const rv_color white = rv_gfx_stock_text(0xffffffffu), black = rv_gfx_stock_text(0xff000000u);
+    int field_w = k->secret ? FIELD_WIDE : FIELD_WIDTH;
+    int tray = (width - TRAY_WIDTH) >> 1, y = height - TRAY_UP;
+    int strip = tray + FIELD_X + field_w + STRIP_GAP, end = tray + TRAY_WIDTH - STRIP_END;
+    int line = rv_gfx_line_height(RV_FONT_TITLE), x, w;
+    char shown[KB_MAX + 1], buf[4];
     const char *visible = shown;
-    int line = rv_gfx_line_height(RV_FONT_TEXT);
-    int inner = width - 2 * KB_MARGIN;
-    int y = KB_GAP;
-    uint32_t chars = kb_char_count(k);
-    int rows = quotient((int)chars + KB_COLUMNS - 1, KB_COLUMNS);
-    uint32_t i;
-    int cell_w = quotient(inner, KB_COLUMNS);
-    int row_h, text_w, col = 0, row = 0;
-    struct rv_rect field, cell;
+    uint32_t key, count = kb_key_count(k);
 
-    if (prompt && prompt[0]) {
-        rv_gfx_text(KB_MARGIN, y, RV_FONT_TEXT, rv_gfx_color(RV_COLOR_DIM), prompt);
-        y += line + 2;
-    }
+    bar(tray, y, TRAY_WIDTH, PIC_TRAY_LEFT, PIC_TRAY_MIDDLE, PIC_TRAY_RIGHT, 8);
+    y += TRAY_INSET;
 
     /* The field. A long entry shows its end, where the caret is. */
-    field.x = KB_MARGIN;
-    field.y = (int16_t)y;
-    field.width = (int16_t)inner;
-    field.height = (int16_t)(line + 8);
-    rv_gfx_fill(&field, rv_gfx_color(RV_COLOR_FILL));
+    bar(tray + FIELD_X, y, field_w, PIC_FIELD_LEFT, PIC_FIELD_MIDDLE, PIC_FIELD_RIGHT, 10);
     kb_display(k, shown, sizeof shown);
-    while (*visible && rv_gfx_measure(RV_FONT_TEXT, visible) >
-                           inner - 2 * KB_INSET - KB_CARET)
+    while (*visible && rv_gfx_measure(RV_FONT_TITLE, visible) > field_w - 10)
         visible++;
-    rv_gfx_text(field.x + KB_INSET, field.y + 4, RV_FONT_TEXT, rv_gfx_color(RV_COLOR_TEXT),
-                visible);
-    text_w = *visible ? rv_gfx_measure(RV_FONT_TEXT, visible) : 0;
-    cell.x = (int16_t)(field.x + KB_INSET + text_w + 1);
-    cell.y = (int16_t)(field.y + 4);
-    cell.width = KB_CARET;
-    cell.height = (int16_t)line;
-    rv_gfx_fill(&cell, rv_gfx_color(RV_COLOR_ACCENT_TEXT));
-    y += field.height + KB_GAP + 2;
+    x = tray + FIELD_X + 3;
+    rv_gfx_text(x, y + ((TRAY_ROW - line) >> 1), RV_FONT_TITLE, black, visible);
+    x += *visible ? rv_gfx_measure(RV_FONT_TITLE, visible) : 0;
+    block(x, y + 5, KB_CARET, 16, rv_gfx_color(RV_COLOR_ACCENT_TEXT));
 
-    /* The grid: character rows, then one row of the five specials. */
-    row_h = quotient(height - y - KB_GAP, rows + 1);
-    if (row_h > KB_ROW_MAX)
-        row_h = KB_ROW_MAX;
-    for (i = 0; i < chars; i++) {
-        cell.x = (int16_t)(KB_MARGIN + col * cell_w);
-        cell.y = (int16_t)(y + row * row_h);
-        cell.width = (int16_t)cell_w;
-        cell.height = (int16_t)row_h;
-        draw_key(k, i, &cell);
-        if (++col == KB_COLUMNS) {
-            col = 0;
-            row++;
-        }
-    }
-    y += rows * row_h;
-    /* Five specials across ten columns: two columns each, aligned with the
-     * character keys above them. */
-    for (i = 0; i < KB_SPECIAL_COUNT; i++) {
-        cell.x = (int16_t)(KB_MARGIN + (int)i * 2 * cell_w);
-        cell.y = (int16_t)y;
-        cell.width = (int16_t)(2 * cell_w);
-        cell.height = (int16_t)row_h;
-        draw_key(k, chars + i, &cell);
+    /* The strip stands still while the lens walks over it, and moves only when the
+     * chosen key would leave it: the way the Search page does it. */
+    bar(strip, y, end - strip, PIC_STRIP_LEFT, PIC_STRIP_LEFT + 1, PIC_STRIP_LEFT + 2, 6);
+    if (k->first > k->key || k->first >= count)
+        k->first = k->key;
+    for (w = 0, key = k->first; key <= k->key; key++)
+        w += key_width(k, key);
+    while (w > end - strip - 2 && k->first < k->key)
+        w -= key_width(k, k->first++);
+
+    for (x = strip + 1, key = k->first; key < count; key++, x += w) {
+        w = key_width(k, key);
+        if (x + w > end)
+            break;
+        if (!w)
+            continue;
+        if (key == k->key)
+            bar(x, y, w, PIC_LENS_LEFT, PIC_LENS_LEFT + 1, PIC_LENS_LEFT + 2, 6);
+        if (key >= kb_char_count(k) + KB_SPACE)
+            draw_sign((int)(key - kb_char_count(k)), x, y, white);
+        else
+            rv_gfx_text(x + KEY_PAD, y + ((TRAY_ROW - line) >> 1), RV_FONT_TITLE, white,
+                        strip_label(k, key, buf));
     }
 }
 

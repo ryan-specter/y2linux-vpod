@@ -227,7 +227,8 @@ static void search_closed(const struct rv_context *ctx) { (void)ctx; kb_wipe(&kb
 static void search_draw(const struct rv_context *ctx, int width, int height)
 {
     (void)ctx;
-    kb_draw(&kb, T(search_prompt), width, height);
+    kb_head(KB_TILE_SEARCH, T(youtube_music), T(search_prompt), width);
+    kb_draw(&kb, width, height);
 }
 
 /* The words stay in the field while the page is open, so Menu in the list of
@@ -314,21 +315,22 @@ static void sign_in_closed(const struct rv_context *ctx)
 /* The code large in the middle, as a thing to copy; around it what to do. */
 static void sign_in_draw(const struct rv_context *ctx, int width, int height)
 {
-    rv_color dark = rv_gfx_color(RV_COLOR_TEXT), text = rv_gfx_color(RV_COLOR_PARAGRAPH);
+    /* White, as every text on the About background. */
+    rv_color white = rv_gfx_stock_text(0xffffffffu);
     struct rv_rect line = {.x = 0, .y = height / 2 - 78, .width = width, .height = 20};
 
     (void)ctx;
-    rv_gfx_text_in(&line, RV_FONT_TEXT, text, T(sign_in_go_to), RV_ALIGN_CENTER);
+    rv_gfx_text_in(&line, RV_FONT_TEXT, white, T(sign_in_go_to), RV_ALIGN_CENTER);
     line.y += 22;
-    rv_gfx_text_in(&line, RV_FONT_TITLE, dark, ytm.address, RV_ALIGN_CENTER);
+    rv_gfx_text_in(&line, RV_FONT_TITLE, white, ytm.address, RV_ALIGN_CENTER);
     line.y += 26;
-    rv_gfx_text_in(&line, RV_FONT_TEXT, text, T(sign_in_type), RV_ALIGN_CENTER);
+    rv_gfx_text_in(&line, RV_FONT_TEXT, white, T(sign_in_type), RV_ALIGN_CENTER);
     line.y += 26;
     line.height = 34;
-    rv_gfx_text_in(&line, RV_FONT_LARGE, dark, ytm.code, RV_ALIGN_CENTER);
+    rv_gfx_text_in(&line, RV_FONT_LARGE, white, ytm.code, RV_ALIGN_CENTER);
     line.y += 48;
     line.height = 20;
-    rv_gfx_text_in(&line, RV_FONT_TEXT, text, T(sign_in_waiting), RV_ALIGN_CENTER);
+    rv_gfx_text_in(&line, RV_FONT_TEXT, white, T(sign_in_waiting), RV_ALIGN_CENTER);
 }
 
 static int sign_in_input(const struct rv_context *ctx, const struct rv_input *input)
