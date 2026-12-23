@@ -10,6 +10,28 @@ trap 'rm -rf "${tmp:?}"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 sum() { sha256sum "$1" | cut -c1-64; }
 sz() { wc -c < "$1" | tr -d ' '; }
+# zip is not in the ARM build image; python3 is. Make the same archive either way.
+make_zip() {
+    d=$1 out=$2; shift 2
+    if command -v zip >/dev/null 2>&1; then
+        (cd "$d" && zip -q -r "$out" "$@")
+    else
+        python3 - "$d" "$out" "$@" <<'PYZIP'
+import os, sys, zipfile
+d, out, names = sys.argv[1], sys.argv[2], sys.argv[3:]
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    for name in names:
+        path = os.path.join(d, name)
+        if os.path.isdir(path):
+            for root, _, files in os.walk(path):
+                for f in sorted(files):
+                    full = os.path.join(root, f)
+                    z.write(full, os.path.relpath(full, d))
+        else:
+            z.write(path, name)
+PYZIP
+    fi
+}
 
 mkdir -p "$tmp/bin" "$tmp/net/assets" "$tmp/net/games/clickwheel-games" "$tmp/net/games/reprise" "$tmp/net/games/apps" "$tmp/games" "$tmp/bundle" "$tmp/seed" \
     "$tmp/stage" "$tmp/cache" "$tmp/vol/Reprise/Games" "$tmp/vol/Reprise/Apps" \
@@ -32,15 +54,15 @@ cat > "$tmp/build/cw/Manifest.plist" <<'PL'
 PL
 echo game > "$tmp/build/cw/Game.sinfin"
 : > "$tmp/build/cw/Game.sinf"
-(cd "$tmp/build/cw" && zip -q -r "$tmp/net/games/clickwheel-games/cw.zip" .)
+make_zip "$tmp/build/cw" "$tmp/net/games/clickwheel-games/cw.zip" .
 # A platform-1-only zip must be refused.
 sed 's/<integer>3<\/integer>/<integer>1<\/integer>/' "$tmp/build/cw/Manifest.plist" > "$tmp/build/cw/Manifest1.plist"
-(cd "$tmp/build/cw" && mv Manifest1.plist Manifest.plist && zip -q -r "$tmp/net/games/clickwheel-games/cw1.zip" Manifest.plist && \
-    sed 's/<integer>1<\/integer>/<integer>3<\/integer>/' Manifest.plist > Manifest1.plist && mv Manifest1.plist Manifest.plist)
+(mv "$tmp/build/cw/Manifest1.plist" "$tmp/build/cw/Manifest.plist" && make_zip "$tmp/build/cw" "$tmp/net/games/clickwheel-games/cw1.zip" Manifest.plist && \
+    sed 's/<integer>1<\/integer>/<integer>3<\/integer>/' "$tmp/build/cw/Manifest.plist" > "$tmp/build/cw/Manifest1.plist" && mv "$tmp/build/cw/Manifest1.plist" "$tmp/build/cw/Manifest.plist")
 echo demo > "$tmp/pack/Reprise/Games/demo/run"
 echo calc > "$tmp/pack/app/Reprise/Apps/calc/run"
-(cd "$tmp/pack" && zip -q -r "$tmp/net/games/reprise/reprise.zip" Reprise/Games)
-(cd "$tmp/pack/app" && zip -q -r "$tmp/net/games/apps/app.zip" Reprise/Apps)
+make_zip "$tmp/pack" "$tmp/net/games/reprise/reprise.zip" Reprise/Games
+make_zip "$tmp/pack/app" "$tmp/net/games/apps/app.zip" Reprise/Apps
 
 printf 'clickwheel\tcw\tClick Game\t1.0\tcw.zip\t%s\t%s\n' "$(sum "$tmp/net/games/clickwheel-games/cw.zip")" "$(sz "$tmp/net/games/clickwheel-games/cw.zip")" > "$tmp/games/catalog-clickwheel.tsv"
 printf 'clickwheel\told-one\tOld Game\t1.0\tcw1.zip\t%s\t%s\n' "$(sum "$tmp/net/games/clickwheel-games/cw1.zip")" "$(sz "$tmp/net/games/clickwheel-games/cw1.zip")" >> "$tmp/games/catalog-clickwheel.tsv"
@@ -87,10 +109,40 @@ cat > "$tmp/bin/pidof" <<STUB
 case "\$1" in runner-y2|podium-emulator) exit 0 ;; esac
 exit 1
 STUB
+cat > "$tmp/bin/iridium-fetch" <<STUB
+#!/bin/sh
+out=\$1; size=\$2; name=\$3; shift 3
+for url in "\$@"; do
+    case "\$url" in
+        file://*)
+            src=\${url#file://}
+            if [ -f "\$src" ]; then
+                rm -f "\$out"; cp "\$src" "\$out" || exit 1
+                total=\$(wc -c < "\$out" | tr -d ' ')
+                printf '@download 0 %s %s\n' "\$total" "\$name"
+                printf '@download %s %s %s\n' "\$total" "\$total" "\$name"
+                exit 0
+            fi ;;
+    esac
+done
+rm -f "\$out"; exit 1
+STUB
+cat > "$tmp/bin/unzip" <<'STUB'
+#!/bin/sh
+[ "$1" = "-oq" ] && shift
+archive=$1; shift
+dest=.
+[ "${1:-}" = "-d" ] && { dest=$2; shift 2; }
+python3 - "$archive" "$dest" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    z.extractall(sys.argv[2])
+PY
+STUB
 chmod 755 "$tmp/bin"/*
 
 run() {
-    PATH="$tmp/bin:$PATH" IRIDIUM_VPOD="$tmp/bin/iridium-vpod" IRIDIUM_FETCH="$poc/iridium-fetch" \
+    PATH="$tmp/bin:$PATH" IRIDIUM_VPOD="$tmp/bin/iridium-vpod" IRIDIUM_FETCH="$tmp/bin/iridium-fetch" \
     IRIDIUM_REPRISE_ASSEMBLE="$tmp/bin/reprise-assemble" IRIDIUM_GAMES="$tmp/games" \
     IRIDIUM_RVX_BUNDLE="$tmp/bundle" IRIDIUM_REPRISE_SEED="$tmp/seed" \
     IRIDIUM_REPRISE_BODY="$tmp/body.bin" IRIDIUM_STAGED="$tmp/stage" \

@@ -83,7 +83,8 @@ need_volume_rw() {
     MNT=$(mktemp -d /tmp/iridium-install.XXXXXX) || fail "Your Y2 is out of space."
     why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || fail "${why:-Your vPod is busy. Try again.}"
     sync_stamp=${IRIDIUM_VPOD_SYNC_STAMP:-/data/podium/vpod-sync.stamp}
-    : > "$sync_stamp" 2>/dev/null || :
+    # touch, not the special builtin :, which aborts the shell if the folder is absent
+    touch "$sync_stamp" 2>/dev/null || :
 }
 
 sha256() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
