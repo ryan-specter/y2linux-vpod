@@ -124,6 +124,7 @@ BUILT = [
     (POC / "podium-flags", "usr/bin/podium-flags", 0o755),
     (POC / "podium-flagdisk", "usr/bin/podium-flagdisk", 0o755),
     (POC / "podium-thermal", "usr/bin/podium-thermal", 0o755),
+    (POC / "podium-charge", "usr/bin/podium-charge", 0o755),
     # Iridium: the desktop launcher, its wheel pointer, self-repair, vPod
     # drive and scripted test keypad
     (POC / "iridium-desktop", "usr/bin/iridium-desktop", 0o755),

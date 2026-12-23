@@ -667,6 +667,7 @@ static int pane_icon_for(int tag)
     case 'w': return IR_ICON_WIFI;
     case 'b': return IR_ICON_BT;
     case 'y': return IR_ICON_YTM;
+    case 'e': return IR_ICON_EXTENSIONS;
     case 'f': return IR_ICON_RADIO;
     case 'a': case 's': return IR_ICON_SPEAKER;
     case 'x': return IR_ICON_MENU;
@@ -683,6 +684,7 @@ static const char *pane_hint_for(int tag)
     case 'w': return "Choose a Network";
     case 'b': return "Headphones and Speakers";
     case 'y': return "Songs and Playlists";
+    case 'e': return "Extensions, Apps and Games";
     case 'U': return "Finder and iTunes";
     case 'a': return "Speaker or Headphones";
     case 'x': return "Display and Development";
@@ -1862,6 +1864,7 @@ static void top_page(void)
         add(it, &n, 1, 'a', route, "Output");
         add(it, &n, 1, 's', NULL, "Wireless Audio");
         add(it, &n, 1, 'y', NULL, "YouTube Music");
+        add(it, &n, 1, 'e', NULL, "Extras");
         add(it, &n, 1, 'R', "The Music Stops", "Restart iPod");
         add(it, &n, 1, 'S', "Back to Iridium", "Shut Down iPod");
         add(it, &n, 1, 'P', "Turn Everything Off", "Power Off Y2");
@@ -1899,6 +1902,19 @@ static void top_page(void)
             youtube_page();
         if (it[k].tag == 'a')
             output_page();
+        if (it[k].tag == 'e' && !menu_leave &&
+            confirm("Extras", "Close RepriseOS to manage games, apps and extensions?", "Open")) {
+            /* Stop the guest and let Iridium's Extras page open in its place. */
+            if (!test_dir) {
+                int fd = open("/run/podium/extras-open", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                if (fd >= 0)
+                    close(fd);
+            }
+            if (act("iPod", "Opening Extras", NULL, "guest-stop", NULL, NULL))
+                menu_leave = 1;
+            else if (!test_dir)
+                unlink("/run/podium/extras-open");
+        }
     }
 }
 

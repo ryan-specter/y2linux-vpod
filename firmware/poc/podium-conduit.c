@@ -167,6 +167,8 @@ static void trim_name(char *s);
 /* Written by the desktop (its menu, its panel launchers, iridium-switch) to
  * ask for another experience when the session ends. One start only. */
 #define NEXT_MODE_FILE "/data/podium/next-mode"
+/* Written by the Quick Menu before it stops the guest: open Extras after. */
+#define EXTRAS_OPEN_FILE "/run/podium/extras-open"
 /* Present: the desktop starts at power-on with its first account instead of
  * asking for a password. The player is a personal device and the desktop is
  * its own account database; the Settings row that turns this off is the
@@ -1131,7 +1133,7 @@ enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_USB, TOOL_YOUTUBE,
                TOOL_SSH_SHOW, TOOL_SSH_NEW,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_CARD_RESET,
                TOOL_REPRISE_UPDATE,
-               TOOL_REPRISE_EXTENSIONS, TOOL_REPRISE_GAMES, TOOL_GAMES,
+               TOOL_REPRISE_EXTENSIONS, TOOL_REPRISE_GAMES, TOOL_REPRISE_APPS, TOOL_GAMES,
                TOOL_THEME, TOOL_TIMEZONE, TOOL_SSH_TOGGLE,
                TOOL_SSH_USB, TOOL_WIFI_GUEST, TOOL_KEEP_AWAKE,
                TOOL_VNC, TOOL_VNC_MODE, TOOL_VNC_SHOW, TOOL_DESKTOP_PASSWORD,
@@ -1497,14 +1499,13 @@ static void menu_build(struct menu *m, int id)
         /* iPod Video software: only a package that carries that iPod. */
         if (access("/data/podium/guest/osos.bin", R_OK) == 0)
             menu_add(m, "Install iPod Software", NULL, ROW_TOOL, TOOL_IPSW);
-        /* The on-device manager: the guest's Extras > Extensions writes a
-         * request, and this row runs the volume work on the shared drive. */
-        if (access("/usr/bin/iridium-reprise-extensions", X_OK) == 0 && package_has_reprise()) {
+        /* RepriseOS extensions, apps and games through the one installer
+         * backend (iridium-install), shared with the guest's Extras. */
+        if (access("/usr/bin/iridium-install", X_OK) == 0 && package_has_reprise()) {
             menu_add(m, "RepriseOS Extensions", NULL, ROW_TOOL, TOOL_REPRISE_EXTENSIONS);
-            menu_add(m, "RepriseOS Games", NULL, ROW_TOOL, TOOL_REPRISE_GAMES);
-        }
-        if (access("/usr/bin/iridium-games", X_OK) == 0 && package_has_reprise())
+            menu_add(m, "RepriseOS Apps", NULL, ROW_TOOL, TOOL_REPRISE_APPS);
             menu_add(m, "Get Games", NULL, ROW_TOOL, TOOL_GAMES);
+        }
         if (xp_desktop && xp_packages && access(DESKTOP_TOOL, X_OK) == 0)
             menu_add(m, "Install Firefox", access(IRIDIUM_STATE "/firefox-installed", F_OK) == 0
                      ? "Installed" : "Wi-Fi", ROW_TOOL, TOOL_FIREFOX);
@@ -2302,6 +2303,8 @@ static const char *last_line(const char *s)
     }
     if (!strncmp(last, "error: ", 7))
         last += 7;
+    else if (!strncmp(last, "error\t", 6))
+        last += 6;
     return last;
 }
 
@@ -3685,59 +3688,100 @@ static void setup_reset_page(struct panel *p, struct inputs *in)
     result_page(p, in, 1, title, "Your iPod is ready\n\nConnect it to your computer to add music.");
 }
 
-/* Settings > Apps & Extras > RepriseOS Extensions: RepriseOS's own catalog,
- * read and installed on the player (iridium-extension-catalog). Each row says
- * Installed, Update or nothing; choosing one installs, updates or removes it.
- * RepriseOS Games installs the homebrew games the image carries. */
-static void reprise_extensions_page(struct panel *p, struct inputs *in, int games)
+/* Extras: RepriseOS extensions, apps and games through iridium-install, the
+ * one backend the guest's Extras extension also uses. The guest is stopped
+ * in Iridium's menus, so an install stages and applies in one step. */
+static void extras_info_page(struct panel *p, struct inputs *in, const char *kind,
+                             const char *id, const char *title,
+                             char *name, size_t name_sz, char *desc, size_t desc_sz,
+                             char *state, size_t state_sz, char *version, size_t version_sz,
+                             char *author, size_t author_sz, char *size, size_t size_sz,
+                             char *needs, size_t needs_sz)
 {
-    static const char *const cache = "/run/podium/extension-catalog.tsv";
-    char out[1024] = "", cmd[160], text[200];
-    const char *title = "RepriseOS Extensions";
-
-    if (games) {
-        if (confirm_page(p, in, IR_SYM_SYNC, "RepriseOS Games", "Install the RepriseOS games?\n\nYou'll find them in Extras > Games.", "Install")) {
-            int rc = run_progress(p, "RepriseOS Games", "/usr/bin/iridium-reprise-extensions --games 2>&1",
-                                  out, sizeof out);
-            result_page(p, in, rc == 0, "RepriseOS Games", rc == 0 ? "Your games are installed\n\nThey're in Extras > Games."
-                                                                   : out[0] ? last_line(out) : "The games didn't install. Try again.");
+    char cmd[160], out[2048] = "", text[900];
+    snprintf(cmd, sizeof cmd, "/usr/bin/iridium-install --info %s %s 2>&1", kind, id);
+    if (run_capture(cmd, out, sizeof out) != 0) {
+        result_page(p, in, 0, title, out[0] ? last_line(out) : "That didn't load. Try again.");
+        return;
+    }
+    name[0] = desc[0] = state[0] = version[0] = author[0] = size[0] = needs[0] = 0;
+    for (char *line = out; *line; ) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = 0;
+        char *tab = strchr(line, '\t');
+        if (tab) {
+            *tab++ = 0;
+            if (!strcmp(line, "name")) snprintf(name, name_sz, "%s", tab);
+            else if (!strcmp(line, "description")) snprintf(desc, desc_sz, "%s", tab);
+            else if (!strcmp(line, "state")) snprintf(state, state_sz, "%s", tab);
+            else if (!strcmp(line, "version")) snprintf(version, version_sz, "%s", tab);
+            else if (!strcmp(line, "author")) snprintf(author, author_sz, "%s", tab);
+            else if (!strcmp(line, "size")) snprintf(size, size_sz, "%s", tab);
+            else if (!strcmp(line, "needs")) snprintf(needs, needs_sz, "%s", tab);
         }
-        return;
+        if (!nl) break;
+        line = nl + 1;
     }
-    /* What the owner removed or asked for in Extras > Extensions comes first,
-     * so the list below shows it done. It needs no network. */
-    if (access("/usr/bin/iridium-extension-catalog", X_OK) != 0) {
-        result_page(p, in, 0, title, "Extensions aren't available on this Y2.");
-        return;
-    }
-    run_progress(p, title, "/usr/bin/iridium-reprise-extensions --requests 2>&1", out, sizeof out);
-    if (!prompt_wifi_for_download(p, in, "get extensions from RepriseOS"))
-        return;
+    snprintf(text, sizeof text, "Version: %s\nAuthor: %s\nSize: %s bytes\nNeeds: %s\nState: %s\n\n%s",
+             version[0] ? version : "-", author[0] ? author : "-", size[0] ? size : "-",
+             needs[0] ? needs : "None",
+             !strcmp(state, "installed") ? "Installed" : !strcmp(state, "update") ? "Update" : "Available",
+             desc);
+    struct ir_canvas c = ui_canvas();
+    ir_sky_login(&c, name[0] ? name : title, text);
+    ui_present(p);
+    (void)page_wait(in);
+}
+
+static void extras_catalog_page(struct panel *p, struct inputs *in, const char *kind, const char *title)
+{
     static struct menu m;
     static char ids[MAX_ROWS][48];
+    char cmd[220], line[512], out[1024] = "", text[200];
     int sel = 0;
+
+    if (!strcmp(kind, "extension") && !prompt_wifi_for_download(p, in, "browse extensions"))
+        return;
     for (;;) {
-        /* The list goes to a file; progress and any error come here. */
-        int rc = run_progress(p, title, "/usr/bin/iridium-extension-catalog list /run/podium/extension-catalog.tsv 2>&1",
-                              out, sizeof out);
-        FILE *f = rc == 0 ? fopen(cache, "re") : NULL;
-        if (!f) {
-            result_page(p, in, 0, title, out[0] ? last_line(out) : "Couldn't reach RepriseOS. Try again.");
-            return;
-        }
         memset(&m, 0, sizeof m);
         m.title = title;
-        menu_add(&m, "Update All", NULL, ROW_TOOL, -1);
-        char line[256];
+        snprintf(cmd, sizeof cmd, "/usr/bin/iridium-install --list %s 2>&1", kind);
+        FILE *f = popen(cmd, "r");
+        if (!f) {
+            result_page(p, in, 0, title, "Extras isn't available on this Y2.");
+            return;
+        }
+        out[0] = 0;
         while (m.n < MAX_ROWS && fgets(line, sizeof line, f)) {
-            char *id = strtok(line, "\t\n"), *name = strtok(NULL, "\t\n"), *ver = strtok(NULL, "\t\n");
+            if (!strncmp(line, "error\t", 6)) {
+                snprintf(out, sizeof out, "%s", line);
+                continue;
+            }
+            char *k = strtok(line, "\t\n");
+            char *id = strtok(NULL, "\t\n"), *name = strtok(NULL, "\t\n");
+            char *ver = strtok(NULL, "\t\n"), *bytes = strtok(NULL, "\t\n");
             char *state = strtok(NULL, "\t\n");
-            if (!id || !name || !ver || strlen(id) >= sizeof ids[0])
+            (void)bytes;
+            if (!k || !id || !name || !ver || !state || strcmp(k, kind) != 0)
+                continue;
+            int safe = id[0] && strlen(id) < sizeof ids[0];
+            for (const char *c = id; safe && *c; c++)
+                safe = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') ||
+                       (*c >= '0' && *c <= '9') || *c == '.' || *c == '_' || *c == '-';
+            if (!safe)
                 continue;
             snprintf(ids[m.n], sizeof ids[0], "%s", id);
-            menu_add(&m, name, state, ROW_TOOL, m.n);
+            const char *detail = !strcmp(state, "installed") ? "Installed" :
+                                 !strcmp(state, "update") ? "Update" :
+                                 !strcmp(state, "staged") ? "Staged" : ver;
+            menu_add(&m, name, detail, ROW_TOOL, m.n);
         }
-        fclose(f);
+        pclose(f);
+        if (!m.n) {
+            result_page(p, in, 0, title, out[0] ? last_line(out) :
+                        "Nothing to install\n\nConnect to Wi-Fi, then try again.");
+            return;
+        }
         if (sel >= m.n)
             sel = 0;
         int key;
@@ -3754,89 +3798,46 @@ static void reprise_extensions_page(struct panel *p, struct inputs *in, int game
                 break;
         }
         const struct row *r = &m.rows[sel];
-        if (r->arg >= 0 && !strcmp(r->value, "Installed")) {
-            snprintf(text, sizeof text, "Remove %s?\n\nIt's installed on your iPod.", r->label);
-            if (!confirm_page(p, in, IR_SYM_INFO, title, text, "Remove"))
-                continue;
-            snprintf(cmd, sizeof cmd, "/usr/bin/iridium-reprise-extensions --remove %s 2>&1", ids[r->arg]);
-        } else if (r->arg >= 0) {
-            snprintf(text, sizeof text, "%s %s?", r->value[0] ? "Update" : "Install", r->label);
-            if (!confirm_page(p, in, IR_SYM_SYNC, title, text, r->value[0] ? "Update" : "Install"))
-                continue;
-            snprintf(cmd, sizeof cmd, "/usr/bin/iridium-extension-catalog get %s 2>&1", ids[r->arg]);
-        } else {
-            snprintf(cmd, sizeof cmd, "/usr/bin/iridium-extension-catalog update 2>&1");
-        }
-        if (run_progress(p, title, cmd, out, sizeof out) != 0)
-            result_page(p, in, 0, title, out[0] ? last_line(out) : "That didn't work. Try again.");
-    }
-}
-
-/* Apps & Extras > Get Games: pick a game from the catalog, download it on
- * the host, then write it onto the shared volume the guest reads. The guest's
- * own Extras > Games > Get Games extension uses the same catalog and request
- * path, so either screen can start the install. */
-static void games_catalog_page(struct panel *p, struct inputs *in, int kind)
-{
-    static struct menu m;
-    static char ids[MAX_ROWS][48];
-    const char *title = kind ? "RepriseOS Games" : "Click-wheel Games";
-    const char *kind_name = kind ? "reprise" : "clickwheel";
-    char cmd[160], line[512], out[1024] = "";
-
-    snprintf(cmd, sizeof cmd, "/usr/bin/iridium-games --list %s", kind_name);
-    FILE *f = popen(cmd, "r");
-    if (!f) {
-        result_page(p, in, 0, title, "Games aren't available on this Y2.");
-        return;
-    }
-    memset(&m, 0, sizeof m);
-    m.title = title;
-    while (m.n < MAX_ROWS && fgets(line, sizeof line, f)) {
-        char *k = strtok(line, "\t\n");
-        char *id = strtok(NULL, "\t\n"), *name = strtok(NULL, "\t\n");
-        char *ver = strtok(NULL, "\t\n");
-        if (!k || !id || !name || !ver || strcmp(k, kind_name) != 0)
+        char info_name[96], info_desc[300], info_state[16], info_ver[48], info_author[80];
+        char info_size[24], info_needs[120];
+        extras_info_page(p, in, kind, ids[r->arg], title, info_name, sizeof info_name,
+                         info_desc, sizeof info_desc, info_state, sizeof info_state,
+                         info_ver, sizeof info_ver, info_author, sizeof info_author,
+                         info_size, sizeof info_size, info_needs, sizeof info_needs);
+        const char *label = info_name[0] ? info_name : r->label;
+        int remove = !strcmp(info_state, "installed");
+        int update = !strcmp(info_state, "update");
+        snprintf(text, sizeof text, "%s %s?%s", remove ? "Remove" : update ? "Update" : "Install",
+                 label, remove ? "\n\nIt's installed on your iPod." :
+                 "\n\nIt downloads to your iPod. Keep your Y2 on Wi-Fi.");
+        if (!confirm_page(p, in, remove ? IR_SYM_INFO : IR_SYM_SYNC, title, text,
+                          remove ? "Remove" : update ? "Update" : "Install"))
             continue;
-        int safe = id[0] && strlen(id) < sizeof ids[0];
-        for (const char *c = id; safe && *c; c++)
-            safe = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') ||
-                   (*c >= '0' && *c <= '9') || *c == '.' || *c == '_' || *c == '-';
-        if (!safe)
+        if (!remove && !prompt_wifi_for_download(p, in,
+                !strcmp(kind, "game") || !strcmp(kind, "clickwheel") ? "download games" :
+                !strcmp(kind, "extension") ? "download extensions" : "download apps"))
             continue;
-        snprintf(ids[m.n], sizeof ids[0], "%s", id);
-        menu_add(&m, name, ver, ROW_TOOL, m.n);
+        if (remove)
+            snprintf(cmd, sizeof cmd,
+                     "IRIDIUM_INSTALL_GUEST_STOPPED=1 /usr/bin/iridium-install --remove %s %s 2>&1 && "
+                     "IRIDIUM_INSTALL_GUEST_STOPPED=1 /usr/bin/iridium-install --apply 2>&1",
+                     kind, ids[r->arg]);
+        else
+            snprintf(cmd, sizeof cmd,
+                     "IRIDIUM_INSTALL_GUEST_STOPPED=1 /usr/bin/iridium-install --stage %s %s 2>&1 && "
+                     "IRIDIUM_INSTALL_GUEST_STOPPED=1 /usr/bin/iridium-install --apply 2>&1",
+                     kind, ids[r->arg]);
+        int rc = run_progress(p, title, cmd, out, sizeof out);
+        char done[240];
+        if (rc == 0)
+            snprintf(done, sizeof done, "%s%s\n\n%s", label, remove ? " removed" : " installed",
+                     !strcmp(kind, "extension") ? "Start RepriseOS to use it." :
+                     !strcmp(kind, "app") ? "Start RepriseOS to open it." : "Start RepriseOS to play it.");
+        result_page(p, in, rc == 0, title,
+                    rc == 0 ? done : out[0] ? last_line(out) : "That didn't finish. Try again.");
+        if (rc == 0)
+            profile_save_guest();
     }
-    pclose(f);
-    if (!m.n) {
-        result_page(p, in, 0, title,
-                    "No games are in the list yet.\n\nConnect to Wi-Fi and try again.");
-        return;
-    }
-    int sel = 0, key;
-    for (;;) {
-        menu_render(p, &m, sel, -1, 0);
-        key = key_press(in, 1000);
-        if (key < 0 || key == KEY_BACK)
-            return;
-        if (key == KEY_UP || key == KEY_PAGEUP)
-            sel = menu_step(&m, sel, -1);
-        else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
-            sel = menu_step(&m, sel, 1);
-        else if (key == KEY_ENTER)
-            break;
-    }
-    char text[160];
-    snprintf(text, sizeof text, "Install %s?\n\nIt downloads to your iPod. Keep your Y2 on Wi-Fi.",
-             m.rows[sel].label);
-    if (!confirm_page(p, in, IR_SYM_SYNC, title, text, "Install"))
-        return;
-    if (!prompt_wifi_for_download(p, in, "download games"))
-        return;
-    snprintf(cmd, sizeof cmd, "/usr/bin/iridium-games --install %s %s 2>&1", kind_name, ids[sel]);
-    int rc = run_progress(p, title, cmd, out, sizeof out);
-    result_page(p, in, rc == 0, title, rc == 0 ? "Your game is installed\n\nStart RepriseOS to play it."
-                                                  : out[0] ? last_line(out) : "The game didn't install. Try again.");
 }
 
 static void games_page(struct panel *p, struct inputs *in)
@@ -3859,10 +3860,8 @@ static void games_page(struct panel *p, struct inputs *in)
         else if (key == KEY_ENTER)
             break;
     }
-    if (m.rows[sel].arg == 0)
-        games_catalog_page(p, in, 0);
-    else
-        games_catalog_page(p, in, 1);
+    extras_catalog_page(p, in, m.rows[sel].arg == 0 ? "clickwheel" : "game",
+                        m.rows[sel].arg == 0 ? "Click-wheel Games" : "RepriseOS Games");
 }
 
 /* Tools > System self-repair: verifies modular overlay and repairs OTA drift. */
@@ -5439,10 +5438,10 @@ static int card_try_again(struct panel *p, struct inputs *in, int system)
     return onboarding_take();
 }
 
-static int selector(struct panel *p, struct inputs *in, int allow_timeout, int open_packages)
+static int selector(struct panel *p, struct inputs *in, int allow_timeout, int open_packages, int open_extras)
 {
     struct menu m = {0};
-    int screen = open_packages ? SCREEN_PACKAGES : SCREEN_HOME;
+    int screen = open_packages ? SCREEN_PACKAGES : open_extras ? SCREEN_TOOLS : SCREEN_HOME;
     struct { int screen, sel; } back[8];    /* where Menu goes, innermost last */
     int depth = 0;
     /* The front end could not use the card (start_setup in podium-emulator.c):
@@ -5470,7 +5469,7 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
     if (ui_open(p) < 0)
         return remembered >= 0 ? remembered : 0;
     backlight_menu();
-    if (!open_packages) {
+    if (!open_packages && !open_extras) {
         card_profile_changed();
         onboarding_run(p, in);
         int ob = onboarding_take();
@@ -5682,9 +5681,11 @@ go_back:
                 else if (r->arg == TOOL_SETUP_RESET)
                     setup_reset_page(p, in);
                 else if (r->arg == TOOL_REPRISE_EXTENSIONS)
-                    reprise_extensions_page(p, in, 0);
+                    extras_catalog_page(p, in, "extension", "RepriseOS Extensions");
+                else if (r->arg == TOOL_REPRISE_APPS)
+                    extras_catalog_page(p, in, "app", "RepriseOS Apps");
                 else if (r->arg == TOOL_REPRISE_GAMES)
-                    reprise_extensions_page(p, in, 1);
+                    extras_catalog_page(p, in, "game", "RepriseOS Games");
                 else if (r->arg == TOOL_GAMES)
                     games_page(p, in);
                 else if (r->arg == TOOL_REPAIR)
@@ -6106,7 +6107,8 @@ int main(void)
         int choice = next >= 0 ? next
                      : confirm >= 0 ? confirm
                      : autostart >= 0 ? autostart
-                     : selector(&panel, &in, first && onboarded != ONBOARDING_MENU, want_packages);
+                     : selector(&panel, &in, first && onboarded != ONBOARDING_MENU, want_packages,
+                                unlink(EXTRAS_OPEN_FILE) == 0);
         want_packages = 0;
         if (choice == -2) {
             wake_next_mode = 0;

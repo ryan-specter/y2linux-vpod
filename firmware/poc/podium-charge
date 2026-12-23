@@ -1,0 +1,154 @@
+#!/bin/sh
+# Let the Y2 keep charging while a guest runs.
+#
+# The kernel lowers the charger to 70 mA at the end of a charge cycle and stays
+# there until the cycle ends. That is too little for a running guest, so the
+# pack can slowly empty on the cable. The kernel ends the cycle when the
+# voltage stops rising at 70 mA (10 minutes), then starts a new one at full
+# current after 60 s below 4.07 V. This script watches charging_state and, once
+# finish is set, drops the charge ceiling to 70 mA when the voltage falls 10 mV
+# from the best value of that step; it puts the old ceiling back on hold or
+# when finish clears. All voltage, time and heat limits stay the kernel's, and
+# this script never writes more than 650000 uA.
+#
+# It also keeps /run/podium/charged: made when finish is first not 0 on this
+# cable, removed when the cable goes or the pack falls below 4.0 V. The guest
+# and Iridium screens show the plug from it.
+#
+# Paths and the interval are overridable so the script can be exercised on a
+# build host:
+#   PODIUM_CHARGING_STATE    BAT0 charging_state file
+#   PODIUM_CHARGE_CEILING    BAT0 constant_charge_current_max file
+#   PODIUM_CHARGED_FILE      /run/podium/charged
+#   PODIUM_CHARGE_LOG        /data/podium/logs/charge.log
+#   PODIUM_CHARGE_PID        /run/podium-charge.pid
+#   PODIUM_CHARGE_INTERVAL   seconds between reads (default 15)
+set -u
+
+state=${PODIUM_CHARGING_STATE:-/sys/class/power_supply/BAT0/charging_state}
+ceiling=${PODIUM_CHARGE_CEILING:-/sys/class/power_supply/BAT0/constant_charge_current_max}
+charged=${PODIUM_CHARGED_FILE:-/run/podium/charged}
+log=${PODIUM_CHARGE_LOG:-/data/podium/logs/charge.log}
+pidfile=${PODIUM_CHARGE_PID:-/run/podium-charge.pid}
+interval=${PODIUM_CHARGE_INTERVAL:-15}
+
+# One copy only: S90conduit can be restarted by an update or by hand.
+if [ -f "$pidfile" ]; then
+    old=$(cat "$pidfile" 2>/dev/null || :)
+    case $old in ''|*[!0-9]*) :;; *)
+        kill -0 "$old" 2>/dev/null && exit 0 ;;
+    esac
+fi
+echo $$ > "$pidfile" 2>/dev/null || :
+
+held=0
+saved=
+restore() {
+    if [ "$held" = 1 ] && [ -n "$saved" ]; then
+        echo "$saved" > "$ceiling" 2>/dev/null || :
+        logline "ceiling restored to ${saved} uA"
+    fi
+    held=0
+}
+cleanup() {
+    restore
+    rm -f "$pidfile" 2>/dev/null || :
+}
+logline() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') charge guard: $*" >> "$log" 2>/dev/null || :
+}
+trap cleanup EXIT
+trap 'exit 0' TERM INT
+
+mkdir -p "${charged%/*}" 2>/dev/null || :
+
+read_state() {
+    phase= online= present= battery_uv= hold= finish=
+    [ -r "$state" ] || return 1
+    while IFS= read -r line; do
+        for kv in $line; do
+            case $kv in
+            phase=*) [ -z "$phase" ] && phase=${kv#*=} ;;
+            online=*) [ -z "$online" ] && online=${kv#*=} ;;
+            present=*) [ -z "$present" ] && present=${kv#*=} ;;
+            battery_uv=*) [ -z "$battery_uv" ] && battery_uv=${kv#*=} ;;
+            hold=*) [ -z "$hold" ] && hold=${kv#*=} ;;
+            finish=*) [ -z "$finish" ] && finish=${kv#*=} ;;
+            esac
+        done
+    done < "$state"
+    return 0
+}
+
+number() {
+    case ${1:-} in ''|*[!0-9]*) return 1 ;; esac
+    return 0
+}
+
+in_finish=0
+best=
+while :; do
+    if read_state; then
+        online_now=1
+        case $phase in NO_SOURCE) online_now=0 ;; esac
+        [ "${online:-1}" = 0 ] && online_now=0
+        [ "${present:-1}" = 0 ] && online_now=0
+        below=0
+        number "$battery_uv" || battery_uv=
+        number "$hold" || hold=0
+        number "$finish" || finish=0
+        if [ -n "$battery_uv" ] && [ "$battery_uv" -lt 4000000 ]; then
+            below=1
+        fi
+
+        if [ "$online_now" = 0 ]; then
+            if [ -f "$charged" ]; then
+                rm -f "$charged" 2>/dev/null || :
+                logline "cable removed: plug mark cleared"
+            fi
+            restore
+            in_finish=0
+            best=
+        else
+            if [ "$below" = 1 ] && [ -f "$charged" ]; then
+                rm -f "$charged" 2>/dev/null || :
+                logline "pack below 4.0 V: plug mark cleared"
+            fi
+            if [ "$finish" != 0 ] && [ "$below" = 0 ]; then
+                if [ "$below" = 0 ] && [ ! -f "$charged" ]; then
+                    : > "$charged" 2>/dev/null || :
+                    logline "end voltage reached: plug mark set"
+                fi
+                if [ "$hold" = 1 ]; then
+                    restore
+                    in_finish=0
+                    best=
+                else
+                    if [ "$in_finish" = 0 ]; then
+                        in_finish=1
+                        best=$battery_uv
+                    fi
+                    if [ "$held" = 0 ] && [ -w "$ceiling" ] && [ -n "$best" ] &&
+                       number "$battery_uv"; then
+                        if [ "$battery_uv" -gt "$best" ]; then
+                            best=$battery_uv
+                        elif [ "$battery_uv" -le $((best - 10000)) ]; then
+                            saved=$(cat "$ceiling" 2>/dev/null || :)
+                            case $saved in ''|*[!0-9]*) saved=650000 ;; esac
+                            [ "$saved" -gt 650000 ] && saved=650000
+                            if echo 70000 > "$ceiling" 2>/dev/null; then
+                                held=1
+                                logline "voltage fell 10 mV from ${best} uV: ceiling 70000 uA"
+                            fi
+                        fi
+                    fi
+                fi
+            else
+                restore
+                in_finish=0
+                best=
+            fi
+        fi
+    fi
+    sleep "$interval"
+done

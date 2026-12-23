@@ -187,7 +187,7 @@ if [ "$card" != none ]; then
 fi
 # What only the player has: a stub that says it was called.
 printf '#!/bin/sh\necho "${0##*/} $*" >> /data/podium/logs/stubs.log\n' > "$r/tmp/stub"
-for p in usr/bin/podium-conduit usr/bin/podium-usbd usr/bin/podium-thermal usr/bin/podium-radio \
+for p in usr/bin/podium-conduit usr/bin/podium-usbd usr/bin/podium-thermal usr/bin/podium-charge usr/bin/podium-radio \
          usr/bin/umtprd usr/sbin/dropbear sbin/insmod sbin/modprobe sbin/reboot \
          etc/init.d/S50dropbear etc/init.d/S41y2-connectivity; do
     [ -e "$r/$p" ] || [ -L "$r/$p" ] || continue
