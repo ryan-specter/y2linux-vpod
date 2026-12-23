@@ -2,8 +2,9 @@
 """Check the static Iridium and vPod website under www/.
 
 Verifies that local links and images exist, every image has alt text, width and
-height, every page carries the same menu, no page contains an em dash, and the
-ignored test-network password does not appear anywhere in the site.
+height, the last block of every page links to all pages, no page contains an em
+dash, and neither the ignored test-network password nor a private address or home
+folder appears anywhere in the site.
 """
 import html.parser
 import os
@@ -13,6 +14,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WWW = os.path.join(ROOT, "www")
 IGNORED = os.path.join(ROOT, "test-network.credentials.md")
+# A player's or computer's own address, or a home folder: neither belongs on the site.
+PRIVATE = re.compile(r"\b(?:192\.168|10\.\d+|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+|/Users/\w")
 MENU = ["iridium", "vpod", "repriseos", "ipod-classic", "rockbox", "lxde",
         "guide", "sync", "how-it-was-built", "progress", "developers", "credits"]
 
@@ -29,9 +32,9 @@ class Check(html.parser.HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
-        if tag == "nav" and a.get("aria-label") == "Site contents":
+        if tag == "footer" and a.get("class") == "end":
             self.in_nav = True
-        if tag == "a" and self.in_nav and "href" in a:
+        if tag == "a" and self.in_nav and not a.get("href", "http").startswith("http"):
             self.nav.append(self._target(a["href"]))
         if tag == "img":
             self.images.append(a)
@@ -41,7 +44,7 @@ class Check(html.parser.HTMLParser):
             self.links.append(a["src"])
 
     def handle_endtag(self, tag):
-        if tag == "nav":
+        if tag == "footer":
             self.in_nav = False
 
     def _target(self, href):
@@ -58,9 +61,9 @@ class Check(html.parser.HTMLParser):
             target = self._target(href.split("#")[0].split("?")[0])
             if not os.path.exists(target):
                 self.errors.append(f"missing local target: {href}")
-        expected = [os.path.normpath(os.path.join(WWW, name, "index.html")) for name in MENU]
-        if self.nav != expected:
-            self.errors.append(f"menu mismatch: {len(self.nav)} links, expected {len(expected)}")
+        missing = {os.path.join(WWW, name) for name in MENU} - set(self.nav)
+        if missing:
+            self.errors.append("last block misses " + ", ".join(sorted(map(os.path.basename, missing))))
         if "\u2014" in raw:
             self.errors.append("em dash found")
         if "\u2013" in raw:
@@ -90,8 +93,6 @@ def main():
         check.feed(raw)
         check.finish(raw)
         rel = os.path.relpath(path, ROOT)
-        if check.nav != [os.path.normpath(os.path.join(WWW, name, "index.html")) for name in MENU]:
-            pass
         errors.extend(f"{rel}: {err}" for err in check.errors)
         if password and password in raw:
             errors.append(f"{rel}: test-network password found")
@@ -105,6 +106,8 @@ def main():
                 errors.append(f"{os.path.relpath(path, ROOT)}: em dash found")
             if password and password in text:
                 errors.append(f"{os.path.relpath(path, ROOT)}: test-network password found")
+            if PRIVATE.search(text):
+                errors.append(f"{os.path.relpath(path, ROOT)}: private address or path found")
     if errors:
         for err in errors:
             print(f"FAIL {err}")

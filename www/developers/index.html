@@ -1,120 +1,69 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Developers: building and extending Iridium and vPod</title>
-  <meta name="description" content="Folders, build and test commands, how RepriseOS extensions call Linux through hypercalls and request files, and the rules for safe device work.">
-  <link rel="stylesheet" href="../shared/tokens.css?v=3">
-  <link rel="stylesheet" href="../shared/base.css?v=3">
-  <link rel="stylesheet" href="../shared/site.css?v=3">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>For developers: how Iridium and vPod work inside</title>
+<meta name="description" content="The runtime, the bridge between RepriseOS and Linux, writing an extension, building and testing.">
+<meta name="theme-color" content="#2cc3f2">
+<link rel="preload" href="../assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../shared/poster.css">
 </head>
-<body>
-  <a class="skip-link" href="#main">Skip to content</a>
+<body data-poster="cyan">
+<!-- bar --><a class="skip" href="#main">Skip to the story</a>
+<header class="bar"><a class="name" href="../">Iridium &amp; vPod</a>
+<nav aria-label="Pages"><details><summary>Menu</summary><ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../guide/">First evening</a></li><li><a href="../sync/">Your music</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../credits/">People</a></li></ul></details></nav></header><!-- /bar -->
+<main id="main">
+<section class="poster lead"><div class="in"><div class="left"><h1>Take the back&nbsp;off.</h1><p class="big">The story ends here and the engineering begins. Addresses, traps and file names from now on.</p></div><div class="right"><figure class="frame"><img src="../assets/extras-item.png" width="480" height="360" fetchpriority="high" alt="An item page drawn by our extension"></figure></div></div></section><article class="read">
+<h2>The short version</h2>
+<p>vPod runs iPod firmware for the S5L8702 (iPod classic) natively on the MT6582 of the Innioasis Y2. Guest code executes in place on a Cortex-A7. The runner supplies the MMU view, the privileged state and the devices. Iridium is the Linux side: selector, storage, radio, power, packages.</p>
+<h2>How a guest runs</h2>
+<ul>
+<li><strong>Memory.</strong> Guest DRAM is mapped at the guest’s own addresses (0x08000000 and its aliases), so pointers need no translation.</li>
+<li><strong>Privileged instructions.</strong> MRS, MSR, CP15 and exception returns are replaced by trap words when a page is first executed. Each lands in the runner’s signal handler and costs about 4.2 µs.</li>
+<li><strong>Devices.</strong> The register windows stay unmapped. A fault is decoded and answered by a model in <code>s5l8702.c</code>: interrupt controllers, timers, DMA, LCD, ATA, I2S, the PMU, the click wheel and the audio DSP’s mailbox.</li>
+<li><strong>Audio.</strong> The DSP program isn’t run. A posted frame is decoded natively (minimp3, FAAD) into the slot ring that the OS reads.</li>
+<li><strong>USB.</strong> In Default mode the guest’s own device stack drives the port through raw-gadget. In Alternative mode Linux presents the same disk and serial number.</li>
+<li><strong>Neutrality.</strong> The runner branches on hardware state and never on a firmware’s name. A fix counts when RepriseOS and Rockbox have both passed on the player.</li>
+</ul>
+<h2>RepriseOS talks to Linux</h2>
+<p>An extension reaches Linux with one undefined instruction, <code>0xe7f600f5</code>. <code>r0</code> holds the operation, <code>r1</code> the argument. RepriseOS and its SDK are unchanged, and on a real iPod the extension sees no answer and says so.</p>
+<pre><code>0x100  open one of Iridium's pages over the iPod
+0x101  data call: { op, request, length, reply, size, ticket }
+0x102  apply staged installs, then restart the iPod
 
-  <header class="site-header">
-    <div class="wrap nav-row">
-      <a class="wordmark" href="../index.html">Iridium <span>&amp; vPod</span></a>
-      <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false" aria-label="Switch to dark theme">Dark</button>
-    </div>
-    <div class="contents-bar">
-      <nav class="wrap site-nav" aria-label="Site contents">
-        <ul>
-          <li><a href="../iridium/index.html">Iridium</a></li>
-          <li><a href="../vpod/index.html">vPod</a></li>
-          <li><a href="../repriseos/index.html">RepriseOS</a></li>
-          <li><a href="../ipod-classic/index.html">iPod Classic</a></li>
-          <li><a href="../rockbox/index.html">Rockbox</a></li>
-          <li><a href="../lxde/index.html">LXDE</a></li>
-          <li><a href="../guide/index.html">Guide</a></li>
-          <li><a href="../sync/index.html">Sync</a></li>
-          <li><a href="../how-it-was-built/index.html">How it was built</a></li>
-          <li><a href="../progress/index.html">Progress</a></li>
-          <li><a href="../developers/index.html" aria-current="page">Developers</a></li>
-          <li><a href="../credits/index.html">Credits</a></li>
-        </ul>
-      </nav>
-    </div>
-  </header>
+ticket   0 answered   -1 no tool   -2 failed   -3 timed out
+request  up to 1,023 bytes    reply  up to 8 KB, tab-separated lines
 
-  <main id="main">
-    <section class="page-head">
-      <div class="wrap">
-        <h1>Developers</h1>
-        <p class="lead">How the tree is laid out, how to run the checks, how an extension talks to Linux inside RepriseOS, and where the host and device boundaries sit.</p>
-      </div>
-    </section>
-    <section class="section">
-      <div class="wrap">
-        <div class="prose">
-          <h2>Folders and commands</h2>
-          <p>The project has no public release yet. Build and test from a checkout with the caches present; large binaries stay outside git under <code>firmware/.cache/</code>.</p>
-          <ul class="plain-list">
-            <li><strong><code>firmware/runner/</code></strong> the native ARM runner, CPU models, hardware models, display, disk, and power.</li>
-            <li><strong><code>firmware/poc/</code></strong> the front end, Iridium selector, Quick Menu, Extras, library, profile, and radio tools.</li>
-            <li><strong><code>firmware/guest/</code></strong> the Classic 2.0.5 guest set, RepriseOS body, extensions, and manifests.</li>
-            <li><strong><code>firmware/rvx/</code> and <code>repriseOS-extensions/</code></strong> our extensions and the shared extension sources.</li>
-            <li><strong><code>www/</code></strong> this site, plain HTML and relative links. <strong><code>docs/</code></strong> guides, proofs, and evidence.</li>
-            <li><strong><code>tools/</code></strong> test runners, flashing checks, push filter, and <code>site-check</code>.</li>
-          </ul>
-          <h2>Build and test</h2>
-          <pre><code>tools/test-all                 # host tests, cross-build, and the live probe when a player answers
-sh firmware/.cache/firstrun/rebuild.sh
-tools/e2e-guest.sh --host root@192.168.1.90 --modes "rockbox:podbox ipod"
-tools/site-check                # links, pictures, shared menu, and no em dash
-python3 -m http.server -d www   # browse the site from a folder</code></pre>
-          <p>Tests run on the host and in Docker <code>uitest</code> and <code>vpod-arm</code>. The live probe is read-only and skips when <code>/data/podium/LOCK</code> is held. Device operations use the lock, write new files beside old ones, verify hashes, and rename into place. The test network credentials are kept only in an ignored file and never belong in a tracked file, log, note, or picture.</p>
-          <h2>Read before editing</h2>
-          <p>Check the newest journal entry, handoff log, and <code>comms/</code> notes first. Keep the smallest complete diff. Prove each claim with a file, offset, trace, or command output. Never write the preloader, bootloader, partition tables, NVRAM, or calibration sectors. Flashing a player needs a fresh owner decision.</p>
-          <p>See <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/TESTING.md">Testing</a> and <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/AGENTS.md">project rules</a>.</p>
-        </div>
-      </div>
-    </section>
-    <section class="section section-warm">
-      <div class="wrap">
-        <div class="split">
-          <div class="split-copy">
-            <h2>How an extension talks to Linux</h2>
-            <p>RepriseOS extensions are <code>.rvx</code> files loaded by the guest at boot. They cannot open a Linux socket. Instead, the guest makes a small hypercall and Linux answers from a fixed verb in <code>podium-radio-ctl</code> or <code>iridium-youtube-ctl</code>. No shell is involved.</p>
-            <ul>
-              <li><strong>Data call <code>0x101</code>:</strong> Wi-Fi scans and joins, Bluetooth lists and actions, YouTube search and playlists, audio output, and status queries.</li>
-              <li><strong>Menu call <code>0x100</code>:</strong> opens the Linux menu when text or PIN entry is better handled outside the guest.</li>
-              <li><strong>Install call <code>0x102</code>:</strong> starts the shared installer for games, apps, and extensions.</li>
-              <li><strong>Shared volume:</strong> <code>/Reprise/Extensions/</code> holds <code>.rvx</code> files, <code>/Reprise/Data/Extensions/&lt;id&gt;/</code> holds each extension&rsquo;s data and request files.</li>
-            </ul>
-            <p>A Wi-Fi passphrase goes as standard input to the join helper, never as a command argument. A slow tool is killed at its deadline and returns an error line instead of blocking the guest.</p>
-          </div>
-          <figure class="figure figure-frame">
-            <img src="../assets/y2-panel-reprise-settings.png" alt="Real Y2 panel showing RepriseOS Settings rows for wireless services" width="1952" height="368" loading="lazy">
-            <figcaption>The guest draws its own Settings rows. Linux supplies the data and the work behind them.</figcaption>
-          </figure>
-        </div>
-        <div class="prose prose-after">
-          <h2>Writing an extension</h2>
-          <ol class="steps">
-            <li>Start from <code>repriseOS-extensions/</code> and build with the Classic SDK toolchain used in the tree.</li>
-            <li>Use the shared data helper for status and actions. Keep strings in the extension translation files.</li>
-            <li>Build the <code>.rvx</code>, add it to the guest extension list, and run the host tests for the command side.</li>
-            <li>Run on the VM rig and then on the Y2 with the guest running. Save the panel frame, log, and paired hardware observation under <code>docs/evidence/</code>.</li>
-          </ol>
-          <p>The full call table is in <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/IRIDIUM-REPRISE-BRIDGE.md">Iridium and RepriseOS bridge</a> and the extension update path is in <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/CLASSIC-REPRISE.md">Classic guest and extensions</a>.</p>
-        </div>
-      </div>
-    </section>
-
-  </main>
-
-  <footer class="site-footer">
-    <div class="wrap footer-row">
-      <p>Iridium and vPod are independent projects by Ryan Specter. They have no tie to Apple or Innioasis. There is no public release yet.</p>
-      <ul class="footer-links">
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod">Repository</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and progress</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/licenses/THIRD-PARTY.md">Licences</a></li>
-        <li><a href="../credits/index.html">Credits</a></li>
-      </ul>
-    </div>
-  </footer>
-  <script src="../shared/site.js?v=3" defer></script>
+op 1-18, 38   podium-radio-ctl      Wi-Fi, Bluetooth, audio output
+op 19-27      iridium-youtube-ctl   sign-in, search, playlists
+op 29-33      jobs                  start, look, stop, collect, restart
+op 34-37      iridium-install       list, info, stage, remove</code></pre>
+<p>A long task is a job. Op 30 returns its percentage, bytes, speed and seconds left, so the extension can draw progress while the iPod keeps running. The contract is in <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/IRIDIUM-REPRISE-BRIDGE.md">the bridge document</a>.</p>
+<h3>Who may write to the disk</h3>
+<p>While RepriseOS runs, only RepriseOS writes to its volume. Linux keeps finished downloads outside it, hands them over in pieces (op 32), and Folder Sync files them. When RepriseOS isn’t running, Linux may write. Breaking this rule is how libraries get lost.</p>
+<h2>Write an extension</h2>
+<ol class="steps"><li>Get the RepriseOS SDK and build one of its samples. An extension is a relocatable <code>.rvx</code> with a manifest.</li><li>Look at <code>firmware/rvx/</code>. The shared pieces are <code>radio.c</code> (the data call), <code>working.c</code> (the waiting page), <code>online.c</code> (asks for Wi-Fi first when there’s no network) and <code>keyboard.c</code> (the letters along the bottom).</li><li>Test for Linux before you offer anything that needs it.</li><li>Try it in the bench runner, then on a player.</li></ol>
+<p>RepriseOS’s own <strong>USB Debug</strong> extension works here too. It gives you frames and key presses over the cable without any help from Linux.</p>
+<h2>Build and test</h2>
+<pre><code>tools/test-all                 host tests, builds, live checks
+firmware/build-package.py      the flashable package
+tools/hwmap check              the hardware map against its sources
+tools/e2e-guest                boot, keys, frames, power</code></pre>
+<p>Never write to the preloader, the boot loader, NVRAM or the calibration partitions. The package touches BOOTIMG, RECOVERY, ANDROID and USRDATA and nothing else.</p>
+<h2>Read on</h2>
+<ul>
+<li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/HOW-IT-WORKS.md">How it works</a>, the long version</li>
+<li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/COMPATIBILITY-LAYER.md">Compatibility layer</a>, what the runner promises a guest</li>
+<li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/CLASSIC-6G.md">Classic 6G</a> and the <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/HARDWARE-MAP.md">hardware map</a></li>
+<li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/USB-BRIDGE.md">USB bridge</a> and <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/USB-SYNC.md">USB sync</a></li>
+<li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/GAMES.md">Games</a> and <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/DESKTOP.md">the desktop</a></li>
+</ul>
+</article><a class="onward" data-poster="pink" href="../credits/"><span>Every address on this page was found by somebody first.</span><strong>Nobody builds this alone.</strong></a>
+</main>
+<!-- end --><footer class="end"><div>
+<ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../guide/">First evening</a></li><li><a href="../sync/">Your music</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../credits/">People</a></li><li><a href="../repriseos/">RepriseOS</a></li><li><a href="../ipod-classic/">iPod classic</a></li><li><a href="../rockbox/">Rockbox</a></li><li><a href="../lxde/">The desktop</a></li><li><a href="../progress/">What works tonight</a></li><li><a href="../developers/">For developers</a></li><li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul>
+<p class="small">Iridium and vPod are made by Ryan Specter. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. Every screen on this site is a real picture taken from the running software.</p>
+</div></footer><!-- /end -->
 </body>
 </html>

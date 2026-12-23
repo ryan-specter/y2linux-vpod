@@ -1,99 +1,24 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>iPod Classic 2.0.5 on the Innioasis Y2</title>
-  <meta name="description" content="Unmodified iPod Classic 2.0.5 runs on the Y2 through vPod, with native Screen Lock compatibility and computer sync through Iridium.">
-  <link rel="stylesheet" href="../shared/tokens.css?v=3">
-  <link rel="stylesheet" href="../shared/base.css?v=3">
-  <link rel="stylesheet" href="../shared/site.css?v=3">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iPod classic on the Y2: exactly as you left it</title>
+<meta name="description" content="Apple’s last iPod classic software, untouched, running on a new player.">
+<meta name="theme-color" content="#b9e628">
+<link rel="preload" href="../assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../shared/poster.css">
 </head>
-<body>
-  <a class="skip-link" href="#main">Skip to content</a>
-
-  <header class="site-header">
-    <div class="wrap nav-row">
-      <a class="wordmark" href="../index.html">Iridium <span>&amp; vPod</span></a>
-      <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false" aria-label="Switch to dark theme">Dark</button>
-    </div>
-    <div class="contents-bar">
-      <nav class="wrap site-nav" aria-label="Site contents">
-        <ul>
-          <li><a href="../iridium/index.html">Iridium</a></li>
-          <li><a href="../vpod/index.html">vPod</a></li>
-          <li><a href="../repriseos/index.html">RepriseOS</a></li>
-          <li><a href="../ipod-classic/index.html" aria-current="page">iPod Classic</a></li>
-          <li><a href="../rockbox/index.html">Rockbox</a></li>
-          <li><a href="../lxde/index.html">LXDE</a></li>
-          <li><a href="../guide/index.html">Guide</a></li>
-          <li><a href="../sync/index.html">Sync</a></li>
-          <li><a href="../how-it-was-built/index.html">How it was built</a></li>
-          <li><a href="../progress/index.html">Progress</a></li>
-          <li><a href="../developers/index.html">Developers</a></li>
-          <li><a href="../credits/index.html">Credits</a></li>
-        </ul>
-      </nav>
-    </div>
-  </header>
-
-  <main id="main">
-    <section class="page-head">
-      <div class="wrap">
-        <h1>iPod Classic 2.0.5</h1>
-        <p class="lead">The stock Apple firmware, unmodified. It is the reference for how the menus, wheel, Screen Lock, and computer sync should feel on the Y2.</p>
-      </div>
-    </section>
-    <section class="section">
-      <div class="wrap">
-      <div class="wrap split">
-        <div class="split-copy">
-          <div class="prose">
-            <h2>The familiar player, unchanged</h2>
-            <p>Stock iPod Classic 2.0.5 runs inside vPod without a custom skin or a replacement menu. The software draws its own screens, handles its own wheel input, and writes its own library database. A Mac sees an iPod Classic; so does a Windows PC and a Linux music player.</p>
-            <p>Iridium adds the useful parts around it. It keeps the music drive and card profile, applies the native Screen Lock code before entering Iridium menus or erasing a card, and switches the display between sharp 240p and the full 360p panel. The iPod software does not need to know that Iridium is there.</p>
-          </div>
-        </div>
-        <div class="split-media">
-<figure class="figure"><div class="figure-frame"><img src="../assets/classic-language.png" alt="Unmodified iPod Classic 2.0.5 language picker screen" width="640" height="480"></div><figcaption>The stock firmware language picker in the VM rig.</figcaption></figure>
-        </div>
-      </div>
-      </div>
-    </section>
-    <section class="section section-warm">
-      <div class="wrap">
-        <div class="figure-grid">
-          <figure class="figure"><div class="figure-frame"><img src="../assets/classic-lock.png" alt="Native iPod Classic four-digit Screen Lock tumbler screen" width="320" height="240"></div><figcaption>Native Screen Lock format compatibility, seen in the Colima VM.</figcaption></figure>
-          <figure class="figure"><div class="figure-frame"><img src="../assets/y2-panel-after-sync.png" alt="Real Y2 panel after a seven-song Mac Finder sync" width="1952" height="736"></div><figcaption>After a seven-song Mac Finder sync on the real Y2, seven songs appear in the library.</figcaption></figure>
-        </div>
-      </div>
-    </section>
-    <section class="section">
-      <div class="wrap">
-        <div class="prose">
-          <h2>Daily use</h2>
-          <p>Pick iPod Classic in the selector. Scroll with the wheel, press Center to choose, and press Menu to go back. Hold Power to lock the controls. Use Settings, Screen Lock to set a four-digit code; Iridium mirrors it so a swapped card cannot bypass the lock.</p>
-          <p>For music, connect the Y2 to a computer while the iPod software runs. Default mode lets the iPod talk to Finder, Apple Music, Apple Devices, or iTunes directly. Alternative mode pauses the guest and lets Linux present the same disk and serial number. Eject on the computer before unplugging.</p>
-          <p>To leave, open the Quick Menu with Menu and Select and choose Shut Down iPod. To change to a Mac or Windows format, open Iridium Settings, vPod Drive. Both erase options wipe the drive and ask for consent on the panel first.</p>
-          <h2>Status</h2>
-          <p>Stock Classic runs in the VM rig, and the 22 December 2026 Y2 boot used the Classic 2.0.5 base inside RepriseOS. A standalone stock Classic first-install run on the Y2, full library sync, and the paired real iPod Classic comparison are still open. The native lock format was decoded and checked in <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-23-screen-lock-re/README.md">the Screen Lock report</a>.</p>
-        </div>
-      </div>
-    </section>
-
-  </main>
-
-  <footer class="site-footer">
-    <div class="wrap footer-row">
-      <p>Iridium and vPod are independent projects by Ryan Specter. They have no tie to Apple or Innioasis. There is no public release yet.</p>
-      <ul class="footer-links">
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod">Repository</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and progress</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/licenses/THIRD-PARTY.md">Licences</a></li>
-        <li><a href="../credits/index.html">Credits</a></li>
-      </ul>
-    </div>
-  </footer>
-  <script src="../shared/site.js?v=3" defer></script>
+<body data-poster="lime">
+<!-- bar --><a class="skip" href="#main">Skip to the story</a>
+<header class="bar"><a class="name" href="../">Iridium &amp; vPod</a>
+<nav aria-label="Pages"><details><summary>Menu</summary><ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../guide/">First evening</a></li><li><a href="../sync/">Your music</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../credits/">People</a></li></ul></details></nav></header><!-- /bar -->
+<main id="main">
+<section class="poster lead bleed"><div class="in"><div class="left"><h1>Exactly as you left&nbsp;it.</h1><p class="big">Version 2.0.5. The last one Apple made. Not a comma has been changed.</p></div><div class="right"><figure class="frame"><img src="../assets/wheel/music-0.png" width="320" height="240" fetchpriority="high" alt="The Music menu of the iPod classic software"></figure></div></div></section><section class="poster" data-poster="paper"><div class="in"><div class="mid big"><p>You know this one. You know that a slow thumb goes one song at a time and a fast thumb goes through the alphabet. You know the screen where you typed your name with a wheel. You know that holding the middle button does something, though you’re not sure what.</p><p>There was a 160-gigabyte brick in your coat for years, and it never once asked you to update an app.</p></div></div></section><section class="poster" data-poster="violet"><div class="in"><div class="left"><h2>Nothing new.<br>That’s the feature.</h2><p class="big">No additions, no accounts, no network. Playlists, Genius, Notes, a stopwatch, and a combination lock for your diary. If you want to know what the rest of this project is measured against, it is this.</p></div><div class="right"><figure class="frame"><img src="../assets/classic-lock.png" width="320" height="240" loading="lazy" alt="The combination lock screen of the iPod"></figure></div></div></section><section class="poster" data-poster="night"><div class="in"><h2 class="left">And when you miss the&nbsp;future?</h2><p class="big right">Press Menu and the middle button together. Iridium leans in from the side with Wi-Fi, Bluetooth and the radio, and Apple’s software never finds out.</p></div></section><a class="onward" data-poster="orange" href="../rockbox/"><span>There’s always one who won’t do as told.</span><strong>The rebel.</strong></a>
+</main>
+<!-- end --><footer class="end"><div>
+<ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../guide/">First evening</a></li><li><a href="../sync/">Your music</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../credits/">People</a></li><li><a href="../repriseos/">RepriseOS</a></li><li><a href="../ipod-classic/">iPod classic</a></li><li><a href="../rockbox/">Rockbox</a></li><li><a href="../lxde/">The desktop</a></li><li><a href="../progress/">What works tonight</a></li><li><a href="../developers/">For developers</a></li><li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul>
+<p class="small">Iridium and vPod are made by Ryan Specter. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. Every screen on this site is a real picture taken from the running software.</p>
+</div></footer><!-- /end -->
 </body>
 </html>

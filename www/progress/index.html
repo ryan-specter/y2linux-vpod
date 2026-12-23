@@ -1,106 +1,46 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Progress: what works on the Y2 and in the VM</title>
-  <meta name="description" content="An honest status table for Iridium and vPod: what has been used on the real Y2, what is verified in the VM or host rig, and what is still open, with proof links.">
-  <link rel="stylesheet" href="../shared/tokens.css?v=3">
-  <link rel="stylesheet" href="../shared/base.css?v=3">
-  <link rel="stylesheet" href="../shared/site.css?v=3">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What works tonight</title>
+<meta name="description" content="An honest list: what has worked on the player itself, what works on the test bench, and what is still being written.">
+<meta name="theme-color" content="#b9e628">
+<link rel="preload" href="../assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../shared/poster.css">
 </head>
-<body>
-  <a class="skip-link" href="#main">Skip to content</a>
-
-  <header class="site-header">
-    <div class="wrap nav-row">
-      <a class="wordmark" href="../index.html">Iridium <span>&amp; vPod</span></a>
-      <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false" aria-label="Switch to dark theme">Dark</button>
-    </div>
-    <div class="contents-bar">
-      <nav class="wrap site-nav" aria-label="Site contents">
-        <ul>
-          <li><a href="../iridium/index.html">Iridium</a></li>
-          <li><a href="../vpod/index.html">vPod</a></li>
-          <li><a href="../repriseos/index.html">RepriseOS</a></li>
-          <li><a href="../ipod-classic/index.html">iPod Classic</a></li>
-          <li><a href="../rockbox/index.html">Rockbox</a></li>
-          <li><a href="../lxde/index.html">LXDE</a></li>
-          <li><a href="../guide/index.html">Guide</a></li>
-          <li><a href="../sync/index.html">Sync</a></li>
-          <li><a href="../how-it-was-built/index.html">How it was built</a></li>
-          <li><a href="../progress/index.html" aria-current="page">Progress</a></li>
-          <li><a href="../developers/index.html">Developers</a></li>
-          <li><a href="../credits/index.html">Credits</a></li>
-        </ul>
-      </nav>
-    </div>
-  </header>
-
-  <main id="main">
-    <section class="page-head">
-      <div class="wrap">
-        <h1>Progress</h1>
-        <p class="lead">What has been used on the real Y2, what has only been seen in the VM or host rig, and what is still open. Every row points to its proof.</p>
-      </div>
-    </section>
-    <section class="section">
-      <div class="wrap">
-        <div class="callout"><strong>Status note:</strong> the live Y2 at 192.168.1.90 has been unreachable since 08:14Z on 23 December 2026. Rows marked used on the Y2 come from 22 December 2026 or earlier. Nothing newer has been claimed as hardware verified.</div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Feature</th><th>Used on the Y2</th><th>Seen in the VM or host</th><th>Open work and proof</th></tr></thead>
-            <tbody>
-              <tr><td><strong>RepriseOS 0.5.5 boot and menus</strong></td><td><span class="state state-ok">22 December 2026</span></td><td><span class="state state-ok">Pass</span></td><td>Runner address fix awaits deploy. Proof: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-22-repriseos-055-rig/README.md">RepriseOS 0.5.5 rig</a>.</td></tr>
-              <tr><td><strong>Mac Finder sync, Default mode</strong></td><td><span class="state state-ok">7 songs synced, ejected, played</span></td><td><span class="state state-ok">Pass</span></td><td>Full library, Alternative mode, Windows iTunes, HFS+ on Y2. Proof: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-22-y2-first-start/README.md">first Y2 start</a>.</td></tr>
-              <tr><td><strong>First-install card setup, HFS+ and FAT32</strong></td><td><span class="state state-warn">Blank Windows card once</span></td><td><span class="state state-warn">Rig fixes landed</span></td><td>Six-case rerun needs a fresh zip with <code>fw-38.9.0.5</code>; live HFS+ setup open. Proof: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-22-first-install-rig/README.md">first-install rig</a>.</td></tr>
-              <tr><td><strong>Language prompt persistence</strong></td><td><span class="state state-open">Open on Y2</span></td><td><span class="state state-ok">Seed tests pass</span></td><td>Deploy, clean stop save, and two-boot check. Proof: journal 23 December, commit <code>3b3ef264</code>.</td></tr>
-              <tr><td><strong>Lock screen exit crash</strong></td><td><span class="state state-open">Open on Y2</span></td><td><span class="state state-warn">Interpreter clean</span></td><td>Native cache clear fix in progress; crash report unread while offline. Proof: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/comms/20261223T1036Z-antigravity-to-claude-and-freebuff-docs-rig-lock-status.md">handoff note</a>.</td></tr>
-              <tr><td><strong>Native Screen Lock in Iridium</strong></td><td><span class="state state-warn">Waiting for deploy</span></td><td><span class="state state-ok">RE and UI tests pass</span></td><td>Lock, code entry, and release on the Y2 card. Proof: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-23-screen-lock-re/README.md">Screen Lock RE</a>.</td></tr>
-              <tr><td><strong>Light and dark menus, scroll bar, page slide</strong></td><td><span class="state state-warn">Waiting for deploy</span></td><td><span class="state state-ok">Pass with host timings</span></td><td>Y2 frame timing not measured. Proof: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-23-scroll-and-slide/README.md">scroll and slide report</a>.</td></tr>
-              <tr><td><strong>Click-wheel games install and launch</strong></td><td><span class="state state-open">Install worked, launch failed before fix</span></td><td><span class="state state-warn">Spore and Bejeweled captured</span></td><td>Fresh-card install and live launch with video. Proof: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-23-clickwheel-games/README.md">click-wheel games</a>.</td></tr>
-              <tr><td><strong>Quick Menu Extras over a running guest</strong></td><td><span class="state state-warn">Waiting for deploy</span></td><td><span class="state state-ok">Host render flow and state cache pass</span></td><td>Restart apply hook and live Y2 run. Proof: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/assets/quick-menu-extras/README.md">Extras proof</a>.</td></tr>
-              <tr><td><strong>YouTube Music download, progress, library ingest, playback</strong></td><td><span class="state state-open">Open on Y2</span></td><td><span class="state state-warn">Search and playlists work in VM</span></td><td>Artist cleanup, ingest, and low-volume playback. Proof: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-22-repriseos-055-rig/README.md">RepriseOS rig</a>.</td></tr>
-              <tr><td><strong>Rockbox 6G audio and plugins</strong></td><td><span class="state state-open">Missing card folder</span></td><td><span class="state state-ok">Audio rig and plugins pass</span></td><td>Restore <code>/.rockbox-ipod6g</code>, test audio, USB, and live plugins. Proof: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-22-rockbox-audio/README.md">Rockbox audio</a>.</td></tr>
-              <tr><td><strong>LXDE desktop and VNC</strong></td><td><span class="state state-open">Not captured on current build</span></td><td><span class="state state-ok">Overlay and panels rendered</span></td><td>Live desktop and VNC session on the Y2. Proof: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/DESKTOP.md">desktop guide</a>.</td></tr>
-              <tr><td><strong>Speaker and headphone audio</strong></td><td><span class="state state-warn">Digital playback only</span></td><td><span class="state state-ok">PCM rigs pass</span></td><td>Low-volume microphone recording on the real Y2. Proof: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-22-reprise-audio-rig/README.md">audio rig</a>.</td></tr>
-              <tr><td><strong>Signal hang in BusyBox read</strong></td><td><span class="state state-open">Old binary still on Y2</span></td><td><span class="state state-ok">Patched source builds and passes</span></td><td>Ship the patched root file system. Proof: journal 23 December, <code>y2linux</code> commit <code>f5a458b2</code>.</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-    <section class="section section-warm">
-      <div class="wrap">
-        <div class="prose">
-          <h2>Next goals</h2>
-          <ol>
-            <li>Get the Y2 back on the network, read the crash report, and deploy the current build with the cache fix and restart apply hook.</li>
-            <li>Install and start a click-wheel game, a homebrew game, an app, and an extension on a fresh FAT32 card and a fresh HFS+ card, from Iridium Extras and from RepriseOS Get More.</li>
-            <li>Confirm YouTube Music download progress, library ingest, correct artist tags, and low-volume playback on the player.</li>
-            <li>Make the guest stop cleanly so settings, songs, and language are saved, and confirm two cold boots skip the language picker.</li>
-            <li>Restore <code>/.rockbox-ipod6g</code> on the card, then test Rockbox launch, wheel, audio, plugins, and USB cycling.</li>
-            <li>Watch a full one-hour charge with the plug symbol in each system, and test a card swap while running.</li>
-            <li>Finish the paired real iPod Classic visual comparison and package the first install zips on the current tree.</li>
-          </ol>
-          <p>The full evidence index is in <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and Progress</a> and <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/STATUS.md">Status</a>.</p>
-        </div>
-      </div>
-    </section>
-
-  </main>
-
-  <footer class="site-footer">
-    <div class="wrap footer-row">
-      <p>Iridium and vPod are independent projects by Ryan Specter. They have no tie to Apple or Innioasis. There is no public release yet.</p>
-      <ul class="footer-links">
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod">Repository</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and progress</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/licenses/THIRD-PARTY.md">Licences</a></li>
-        <li><a href="../credits/index.html">Credits</a></li>
-      </ul>
-    </div>
-  </footer>
-  <script src="../shared/site.js?v=3" defer></script>
+<body data-poster="lime">
+<!-- bar --><a class="skip" href="#main">Skip to the story</a>
+<header class="bar"><a class="name" href="../">Iridium &amp; vPod</a>
+<nav aria-label="Pages"><details><summary>Menu</summary><ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../guide/">First evening</a></li><li><a href="../sync/">Your music</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../credits/">People</a></li></ul></details></nav></header><!-- /bar -->
+<main id="main">
+<section class="poster lead"><div class="in"><div class="left"><h1>What works tonight.</h1><p class="big">Three kinds of true. It worked on the player in our hands. It works on the test bench. Or not yet.</p></div><div class="right"><figure class="frame"><img src="../assets/wheel/main-6.png" width="320" height="240" fetchpriority="high" alt="The iPod’s Settings row with its free space"></figure></div></div></section><article class="read">
+<p>The bench is a computer that behaves like the Y2 and runs the very same software, so we can crash it as often as we like. It’s good at finding mistakes and bad at proving there are none. Only the player can do that, which is why the first column is the one that counts.</p>
+<p>Last written on 23 December 2026. The player has been out of reach since that morning, so anything newer than breakfast sits in the second column.</p>
+<div class="scroll wide"><table><thead><tr><th>What</th><th>On the player</th><th>On the bench</th><th>Still to come</th></tr></thead><tbody>
+<tr><th>RepriseOS starts, menus, wheel</th><td>Yes</td><td>Yes</td><td>Side by side with a real iPod classic</td></tr>
+<tr><th>Songs from Finder on a Mac</th><td>Yes, 22 December: synced, ejected, played</td><td>Yes</td><td>Windows, Linux, and a Mac card on the player</td></tr>
+<tr><th>Songs you hear</th><td>Played, but not yet recorded with a microphone</td><td>Yes. Mono songs crashed until 23 December, now they play</td><td>Speaker, headphones and Bluetooth, measured</td></tr>
+<tr><th>First set-up of an empty card</th><td>Once, Windows card</td><td>Both kinds of card</td><td>Again with the new package, start to finish</td></tr>
+<tr><th>Click wheel games</th><td>Installed. Starting them failed, and the fix isn’t on the player yet</td><td>Yes: Bejeweled, PAC-MAN, Tetris, Vortex and others start and play</td><td>The same on the player</td></tr>
+<tr><th>Get More... and Extras</th><td>An older version</td><td>Installs games, apps and additions, also on a card with none</td><td>A download followed from start to song on the player</td></tr>
+<tr><th>YouTube Music</th><td>Searches and downloads. The songs didn’t show up in the library</td><td>Yes, all the way to playing</td><td>The fix on the player</td></tr>
+<tr><th>Wi-Fi and Bluetooth menus</th><td>Yes</td><td>Yes</td><td>A headset for a whole day</td></tr>
+<tr><th>Your language stays chosen</th><td>No, it asks at every start</td><td>Yes</td><td>The fix on the player, and a gentler way to switch off</td></tr>
+<tr><th>Combination lock in Iridium</th><td>Not yet</td><td>Yes</td><td>Setting it and opening it on the player</td></tr>
+<tr><th>Leaving the lock screen</th><td>Crashed RepriseOS on 23 December</td><td>Doesn’t happen</td><td>We think we know why. The fix is being written</td></tr>
+<tr><th>Rockbox</th><td>Not on this version</td><td>Yes, with sound</td><td>Its first evening on the player</td></tr>
+<tr><th>The desktop</th><td>On an earlier version</td><td>Yes</td><td>Again on this one</td></tr>
+<tr><th>Charging while it plays</th><td>Charges slowly</td><td>Can’t be tested there</td><td>A full hour, watched</td></tr>
+</tbody></table></div>
+<h2>Next on the list</h2>
+<ol class="steps"><li>Put everything that works on the bench onto the player and live with it for a day.</li><li>Teach the iPod to fall asleep properly, so it always remembers.</li><li>Make the first package for everybody, and set it up like somebody who has never seen it before. Then do that again.</li></ol>
+<p>Developers will find the tests, pictures and measurements behind every line in <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and progress</a>.</p>
+</article><a class="onward" data-poster="pink" href="../credits/"><span>It took more than four weeks, really.</span><strong>Nobody builds this alone.</strong></a>
+</main>
+<!-- end --><footer class="end"><div>
+<ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../guide/">First evening</a></li><li><a href="../sync/">Your music</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../credits/">People</a></li><li><a href="../repriseos/">RepriseOS</a></li><li><a href="../ipod-classic/">iPod classic</a></li><li><a href="../rockbox/">Rockbox</a></li><li><a href="../lxde/">The desktop</a></li><li><a href="../progress/">What works tonight</a></li><li><a href="../developers/">For developers</a></li><li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul>
+<p class="small">Iridium and vPod are made by Ryan Specter. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. Every screen on this site is a real picture taken from the running software.</p>
+</div></footer><!-- /end -->
 </body>
 </html>
