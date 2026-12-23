@@ -26,7 +26,7 @@ day('tuesday', 'cyan', 'Tuesday, a song from a&nbsp;café.', 'It was playing whe
 day('wednesday', 'night', 'Wednesday, flour on both&nbsp;hands.', 'The player sits on the shelf and the speaker by the window does the singing. You chose it once, weeks ago. Everything you own, in any order, and not one message about a parcel in the middle of the&nbsp;onions.',
     ['Settings', 'Bluetooth', 'your speaker', 'Shuffle Songs'], img('radio.png', 480, 360, 'Bluetooth and Wi-Fi in the iPod’s Settings')) +
 day('thursday', 'lime', 'Thursday, the back&nbsp;seat.', 'Somebody is seven, and it is an hour to grandma’s. You can hand this over without a second thought: there is no feed in it, no shop and nobody to talk to. Just a board of gems and a wheel to turn, and that turns out to be plenty.',
-    ['Get More', 'Games', 'Bejeweled'], img('game-bejeweled.png', 320, 240, 'Bejeweled on the iPod, with the on-screen wheel hint'), 'rise') +
+    ['Get More', 'Games', 'Bejeweled'], img('game-bejeweled.png', 320, 240, 'Bejeweled on the iPod: a full board, one red gem selected'), 'rise') +
 day('friday', 'orange', 'Friday, eleven hours by&nbsp;train.', 'You packed on Thursday night: the cable, two audiobooks, a pile of podcasts. The computer said it was done, the player said it was fine to pull the plug. From here on you need a window seat and no signal at all.',
     ['Plug it in', 'drag it over', 'eject', 'go'], img('y2-connected.png', 480, 360, 'The player after a sync: OK to Disconnect'), 'flip') +
 day('saturday', 'violet', 'Saturday, a box in the&nbsp;attic.', 'Inside is a laptop with a cracked hinge, and on it a library that stops in 2009. You plug the player in. The old program sees an iPod, because it has only ever known iPods, and gives it everything, down to the playlist you made for somebody whose name you now say differently.',
@@ -83,7 +83,7 @@ scene('night', '<h2 class="left5">Then we taught it to go&nbsp;online.</h2><p cl
   ('ytm.png', 320, 240, 'YouTube Music in RepriseOS', '<strong>YouTube Music.</strong> Find a song with the wheel and keep it for the train.'),
   ('radio.png', 480, 360, 'Settings in RepriseOS on the player, with Bluetooth and Wi-Fi in the list', '<strong>Wi-Fi and Bluetooth.</strong> In Settings, between Appearance and Audiobooks, where you’d look for them.')])) +
 scene('yellow', '<h2 class="left">Yes, the games.</h2><p class="big right">Somewhere in a drawer you still have a high score. The old click-wheel games run again, and next to them the new ones fans have written since: a 2048, and arcade favourites like PAC-MAN. Here is what they look like on the wheel.</p>' + strip([
-  ('game-bejeweled.png', 320, 240, 'Bejeweled on the iPod, with the on-screen wheel hint', 'Bejeweled.'),
+  ('game-bejeweled.png', 320, 240, 'Bejeweled on the iPod: a full board, one red gem selected', 'Bejeweled.'),
   ('game-pacman.png', 320, 240, 'PAC-MAN played with the click wheel: 70 points on stage 1', 'PAC-MAN.'),
   ('game-tetris.png', 320, 240, 'Tetris on the iPod: a red piece falling over level 1', 'Tetris.'),
   ('game-spore.png', 320, 240, 'Spore Origins, level 1, played with the click wheel', 'Spore Origins.'),
