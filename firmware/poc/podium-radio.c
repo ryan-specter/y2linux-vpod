@@ -1631,9 +1631,9 @@ static int confirm(const char *title, const char *text, const char *yes)
 /* ---- Extras (Quick Menu): games, apps and extensions through
  * iridium-install, the one backend the guest's Get More... and Iridium's
  * Extras use. RepriseOS keeps running while an item downloads: --list, --info
- * and --stage never write the guest's volume (IRIDIUM_INSTALL_GUEST_STOPPED=1
- * only selects the cached state). Leaving with something staged offers one
- * restart, at which the front end applies it. */
+ * and --stage never write the guest's volume (iridium-install sees runner-y2
+ * and uses the cached installed state). Leaving with something staged offers
+ * one restart, at which the front end applies it. */
 #define EXTRAS_INSTALL "/usr/bin/iridium-install"
 
 /* Run iridium-install with verb, kind and id (id may be NULL). With a title,
@@ -1664,7 +1664,6 @@ static int extras_install(char *out, size_t size, const char *title,
         dup2(fds[1], STDERR_FILENO);
         close(fds[0]);
         close(fds[1]);
-        setenv("IRIDIUM_INSTALL_GUEST_STOPPED", "1", 1);
         if (id)
             execl(tool, tool, verb, kind, id, (char *)NULL);
         else
