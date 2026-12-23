@@ -1,0 +1,210 @@
+# Iridium and vPod: Features, Usage, and Verification Status
+
+Updated: `2026-12-23T10:35Z`
+
+Iridium is a modular Linux distribution for the Innioasis Y2 (built on Y2Linux and crediting Reborn). **vPod** is its native ARMv7 runtime that executes iPod Classic software directly on the Y2's CPU while Linux serves the display, wheel, audio, storage, power, and USB port.
+
+This guide explains how the system works, how an owner uses it day to day, what screenshots and traces prove today on real Y2 hardware versus the ARM/Linux VM rigs, and what is still open.
+
+> **Safety reminder:** Never write the preloader, bootloader (`LK`), partition tables, NVRAM, or calibration partitions. In SP Flash Tool, always select **Download Only**. No Wi-Fi passwords or test-network credentials appear in tracked files; onboarding test credentials live only in the git-ignored files `test-network.credentials.md` and `local/wifi-testing.md`.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TD
+    HW["Innioasis Y2 Hardware (MT6582 / Cortex-A7 / 480x360 panel / click wheel / microSD)"]
+    OS["Y2Linux Kernel and Iridium Services (S02iridium-split, S90conduit, podium-conduit, podium-radio, podium-emulator, iridium-profile, iridium-library)"]
+    RUN["vPod Runner (ARMv7 native + template JIT on Y2; host interpreter on Colima aarch64)"]
+    G1["RepriseOS 0.5.5 (Apple Classic 2.0.5 base + SDK 2.21 RVX extensions)"]
+    G2["Rockbox 6G 4.0 (native audio/UI + wireless plugins)"]
+    G3["Stock iPod Classic 2.0.5 (unmodified)"]
+    OTHER["Reborn Player and LXDE Desktop (Openbox, PCManFM, Rhythmbox, Gemini Voice)"]
+
+    HW --> OS
+    OS --> RUN
+    OS --> OTHER
+    RUN --> G1
+    RUN --> G2
+    RUN --> G3
+```
+
+### First-boot and daily use flow
+
+```mermaid
+flowchart LR
+    A["Power on Y2"] --> B{"Existing vPod drive?"}
+    B -- "No (blank card)" --> C["Setup Wizard: owner name, iPod name, Mac (HFS+) or Windows/Linux (FAT32), card split"]
+    C --> D["Restart -> S02iridium-split formats card -> S90conduit installs guest files"]
+    B -- "Yes" --> E["Keep music & profile intact (no erase)"]
+    D --> F["Iridium Selector or direct Guest boot"]
+    E --> F
+    F --> G["Guest owns USB port (Default passthrough or Alternative disk mode)"]
+    F --> H["Menu + Select -> Quick Menu (Radio, Wi-Fi, BT, Output, Extras, YouTube Music, Restart/Shut Down, Advanced)"]
+```
+
+---
+
+## How to Use Iridium and vPod
+
+### Controls
+
+| Action | Inside Iridium menus | Inside iPod / Rockbox guest |
+|---|---|---|
+| Scroll wheel | Move selection; finger-only 6 px scrollbar appears while touching the wheel | Native guest wheel behavior |
+| Center (`Select`) | Open item or confirm | Native guest select |
+| `Menu` | Go back | Native guest menu/back |
+| `Power` (short press) | Toggle Hold | Toggle guest Hold switch |
+| `Menu + Select` | — | Open the **Quick Menu** overlay |
+| `Prev + Next + Play/Pause` | Toggle crisp 1:1 native 240p (centered) vs 360p scaled | Toggle 240p vs 360p live |
+| `Volume +` / `Volume -` | Adjust ALSA `Master` volume | Click-wheel step / guest volume |
+
+### First start and card format
+
+- **Mac (`HFS+`):** Pick **Mac** if you sync strictly with Finder or Apple Music and run iPod Classic or RepriseOS. Rockbox cannot read HFS+.
+- **Windows or Linux (`FAT32`):** Pick **Windows or Linux** if you use Windows, Linux, switch between computers, or plan to run Rockbox.
+- **No card inserted:** Iridium displays a notice asking for a card and stays in its menu without formatting anything.
+- **Existing vPod card / swapped card:** Iridium detects the existing drive, keeps music and playlists, and reads the card's profile without erasing it.
+
+### Adding music and syncing
+
+- **Computer sync (`Default` / passthrough):** Plug the Y2 into a Mac (Finder/Apple Music), Windows PC (iTunes/Apple Devices), or Linux (Rhythmbox). The guest talks to the host directly as an iPod Classic. Eject on the computer before unplugging.
+- **Computer sync (`Alternative`):** Pauses the guest while USB is connected and lets Linux present the same backing drive and serial number directly. Toggle under **Quick Menu > USB** or **Settings > vPod Drive > USB**.
+- **Folder Sync (`Music/Imported/`):** Files dropped into `Music/` are moved into `Music/Imported/` by `iridium-library` so the `.iridium-originals/` vault preserves them across syncs (`86c711e4`).
+- **YouTube Music:** Open from **Quick Menu**, Iridium **Extras**, or RepriseOS **Extras > YouTube Music**. Sign in once at `google.com/device` with the code on screen; downloads are saved onto the iPod drive for offline playback.
+
+### Native Screen Lock integration
+
+- Iridium reads the native iPod Classic / RepriseOS 4-digit Screen Lock state (`_locked` / `_unlocked`, 32-byte XOR format proven in `docs/evidence/2026-12-23-screen-lock-re/README.md`) and mirrors it to `/data/iridium/screen-lock` (`0600`) so the lock remains enforced if the card is removed or swapped.
+- Iridium asks for the combination with its OSOS-styled tumbler screen before entering Iridium menus, resetting settings, or erasing a card.
+- If no combination is set, or the package has no OSOS-like firmware, no lock prompt is shown. A forgotten code is cleared only by reinstalling Iridium.
+
+### Remote access (SSH) and recovery
+
+- SSH ships **off** by default with no developer keys installed. Enable **SSH over Wi-Fi** or **SSH over USB** in **Settings > Remote Access** or **Quick Menu > Advanced > Development**, and open **Show Login** for the address, `root` user, and generated password.
+- Leave a guest with **Menu + Select > Shut Down iPod** (or **Restart iPod**).
+- To run setup again without erasing music, use **Settings > Reset > Set up again**. To return to stock firmware, flash the stock package with Innioasis Updater CE, SP Flash Tool (**Download Only**), or `mtkclient`.
+
+---
+
+## Visual Feature Tour
+
+### 1. Real Y2 hardware and Mac Finder sync (2026-12-22)
+
+Captured on a real Y2 with a 128 GB Windows-format card paired with a MacBook Air on macOS 27 (`evidence/2026-12-22-y2-first-start/README.md`). The Finder picture includes the player through the Mac camera at the same moment; `panel-*` frames come from the player's framebuffer.
+
+| Finder sync in Default mode (7 songs copied) | After eject: library updated and playing |
+|---|---|
+| ![Finder sync default mode with Y2 in camera](evidence/2026-12-22-y2-first-start/finder-sync-default-mode-2.png) | ![Y2 panel showing 7 Songs after sync](evidence/2026-12-22-y2-first-start/panel-after-sync.png) |
+
+| RepriseOS Settings rows on Y2 | Wi-Fi and Bluetooth rows on Y2 |
+|---|---|
+| ![RepriseOS Settings rows on Y2 panel](evidence/2026-12-22-y2-first-start/panel-repriseos-settings.png) | ![RepriseOS Wi-Fi and Bluetooth rows on Y2 panel](evidence/2026-12-22-y2-first-start/panel-wifi-bluetooth-rows.png) |
+
+### 2. Iridium Light & Dark menus, scrollbar, and page slide (2026-12-23)
+
+Rendered in the Docker `uitest` harness (`test-iridium-240p.sh`, `test-scroll-slide.sh`, `test-conduit-scroll-slide.sh`). Live Y2 timing and paired Classic captures are pending while the Y2 is offline.
+
+| Dark home menu (`9540ea79`) | Dark Quick Menu (`9540ea79`) |
+|---|---|
+| ![Iridium dark home menu](evidence/2026-12-23-dark-menus/after-conduit-home.png) | ![Iridium dark Quick Menu](evidence/2026-12-23-dark-menus/after-quick-menu.png) |
+
+| Dark battery bolt contrast fix (`294debfb`) | Light General menu with plug icon (`294debfb`) |
+|---|---|
+| ![Dark home battery bolt fix](evidence/2026-12-23-iridium-screen-walk/dark-home-bolt-fix.png) | ![Light General menu plug icon](evidence/2026-12-23-iridium-screen-walk/light-general-plug.png) |
+
+Measured `quad-out` push slide (`N=8`, `IR_SLIDE_MS=250`, 160 px split list from `evidence/2026-12-23-scroll-and-slide/README.md`):
+
+![Measured page slide frames 28 to 35](evidence/2026-12-23-scroll-and-slide/push-frames-28-35.png)
+
+### 3. Native Screen Lock integration (2026-12-23)
+
+| Native iPod Classic / RepriseOS Screen Lock (Colima VM) | Iridium tumbler UI (`28b16041`, Docker `uitest`) |
+|---|---|
+| ![Native Screen Lock on guest](evidence/2026-12-23-screen-lock-re/screen-lock-locked.png) | ![Iridium Screen Lock tumbler screen](evidence/2026-12-23-screen-lock-ui/conduit-lock.png) |
+
+### 4. RepriseOS 0.5.5, Extras, YouTube Music, and audio (VM rigs)
+
+| Main Menu (RepriseOS 0.5.5 rig) | YouTube Music screen (RepriseOS 0.5.5 rig) |
+|---|---|
+| ![RepriseOS 0.5.5 main menu](evidence/2026-12-22-repriseos-055-rig/02-main-menu.png) | ![YouTube Music extension screen](evidence/2026-12-22-repriseos-055-rig/10-youtube-music-fixed.png) |
+
+| Now Playing with extensions active | Iridium Extras item info screen (`81de6c57`) |
+|---|---|
+| ![RepriseOS Now Playing with extensions](evidence/2026-12-22-repriseos-055-rig/13-now-playing-with-extensions.png) | ![Iridium Extras white info screen](evidence/2026-12-23-kbd-and-get-more/conduit-extras-info.png) |
+
+| RepriseOS audio playback (digital PCM rig) |
+|---|
+| ![RepriseOS Now Playing 0m03s](evidence/2026-12-22-reprise-audio-rig/frames/afix-0125-now-playing-0m03s.png) |
+
+### 5. Rockbox 6G and wireless plugins (VM rigs)
+
+| Rockbox 6G audio playback (digital PCM rig) | Rockbox Wi-Fi, Bluetooth & YTM plugins (emulated themes) |
+|---|---|
+| ![Rockbox 6G Now Playing](evidence/2026-12-22-rockbox-audio/after-now-playing.png) | ![Rockbox wireless plugins contact sheet](evidence/2026-12-22-rockbox-plugins/contact-sheet.png) |
+
+### 6. Native 240p scaling and remote VNC (Docker `uitest`)
+
+| Light Remote/VNC screen (480x360) | Dark Remote/VNC screen (`9540ea79`) |
+|---|---|
+| ![Light Remote VNC 480x360](evidence/2026-12-22-iridium-panel-240p/remote-vnc-light-480x360.png) | ![Dark Remote VNC screen](evidence/2026-12-23-dark-menus/after-panel-vnc.png) |
+
+---
+
+## Real-World Feature Matrix
+
+Status below separates what has been seen on the physical **Y2** from what has been verified in **ARM/Linux VM rigs or host unit tests**. Live Y2 (`root@192.168.1.90`) has been unreachable since `08:14Z` on `2026-12-23`, and paired real iPod Classic captures remain `not tested on real hardware`.
+
+| Feature | Real Y2 Hardware | ARM/Linux VM & Host Rig | Evidence / Commits | Open Gaps |
+|---|---|---|---|---|
+| RepriseOS 0.5.5 boot & menu navigation | Verified on 2026-12-22 build | Verified in Colima rig | `evidence/2026-12-22-y2-first-start/`, `5c46c35a` | Runner ASLR fix (`5c46c35a`) not yet deployed to Y2 |
+| Mac Finder sync (Default passthrough) | 7 songs synced, ejected, played (2026-12-22) | USB rig passes | `evidence/2026-12-22-y2-first-start/finder-sync-default-mode-2.png` | Full 221-song sync, Alternative mode, Windows iTunes, HFS+ card on Y2 not yet tested |
+| First-install card setup (`HFS+` / `FAT32`) | Blank Windows card set up once (2026-12-22) | `ensure_loop_nodes()` + MBR `damage()` fixed in `first-install-rig.sh` | `evidence/2026-12-22-first-install-rig/`, Piece 3 commit | Full 6-case rig rerun awaits fresh zip carrying `fw-38.9.0.5`; live Y2 HFS+ onboarding unverified |
+| Language prompt persistence (Fault 4) | **Open** on Y2 (asked every boot before fix) | `Preferences.seed` (`3b3ef264`) passes tests 10–12 | `3b3ef264`, `comms/20261223T0932Z-...` | Deploy + clean `runner_stop()` (Claude) + two-boot Y2 check pending |
+| RepriseOS lock screen exit crash (Fault 1) | **Open** on Y2 (`/Reprise/Crashes/9B69D433.TXT` unread) | `ls-repro3` did not crash on Colima `aarch64` interpreter | `ls-repro3`, `s5l8702.c:2144-2148`, `cpu.c:1505` | Static ARMv7 finding: guest CP15 ICache invalidation calls `jit_flush()` without `__builtin___clear_cache()`; crash report blocked while Y2 is offline |
+| Native Screen Lock in Iridium | Not yet deployed to Y2 | RE proven on `osos.bin`; UI & enforcement tests pass | `28b16041`, `evidence/2026-12-23-screen-lock-{re,ui}/` | Deploy to Y2 and verify lock/unlock cycle on card |
+| Dark menus, scrollbar & page slides | Not yet deployed to Y2 | `test-conduit-scroll-slide`, `test-scroll-slide`, `test-iridium-240p` pass | `9540ea79`, `cb614b4f`, `294debfb`, `064c3280` | Host timing only (`upscale=1`: 0.55–1.51 ms/frame; `upscale=0`: 0.14–0.19 ms/frame); Y2 timing `not measured on Y2` |
+| Click-wheel games install & launch (Fault 2) | Install works (Spore Origins); launch failed on Y2 before fix | Spore & Bejeweled screenshots captured in VM | `evidence/2026-12-23-clickwheel-games/` | Claude owns Fault 2; live Y2 install + launch + video proof pending |
+| Quick Menu > Extras over RepriseOS | Not yet deployed to Y2 | `podium-radio.c` host harness passes (`f81c7a5a`, `1fc76498`) | `comms/20261223T1022Z-...` | Needs `run_game_installer()` hook in `podium-emulator.c` `restart_requested` (Claude) + live Y2 run |
+| YouTube Music download, progress, ingest & playback (Fault 3) | Search/playlists/download UI works; ingest/title broken before fix | `0x270` `mhit` fix (`287e72b0`) + host tests pass | `287e72b0`, `evidence/2026-12-22-repriseos-055-rig/` | Title/artist cleanup, live ingest, and low-volume mic-recorded playback on Y2 pending (Claude) |
+| Rockbox 6G audio & plugins | Failed to launch on Y2 on 2026-12-23 morning (missing `/.rockbox-ipod6g`) | Audio PCM rig + 3 plugins under 2 themes pass | `evidence/2026-12-22-rockbox-{audio,plugins}/` | Bundle plugins, restore `/.rockbox-ipod6g` on card, test audio + USB on Y2 |
+| BusyBox 1.38 signal-read hang | Hung `iridium-library` for 7h before `287e72b0` | Patched `ash.c` verified in `vpod-arm` (`y2linux` `f5a458b2`) | `comms/20261223T0932Z-...` | Next rootfs image build; `/bin/busybox` untouched on Y2 |
+| Audio through speaker / headphone jack | Digital playback confirmed; no mic recording on current build | PCM output verified for RepriseOS & Rockbox | `evidence/2026-12-22-reprise-audio-rig/`, `rockbox-audio/` | Low-volume microphone recording on real Y2 pending |
+
+---
+
+## Developer and Verification Guide
+
+### Running checks
+
+- **All host tests + ARM cross-build:** `tools/test-all` (logs under `firmware/.cache/tests/`).
+- **UI & conduit checks (Docker `uitest`):**
+  - `sh firmware/poc/tests/test-screen-lock.sh`
+  - `sh firmware/poc/tests/test-scroll-slide.sh`
+  - `sh firmware/poc/tests/test-conduit-scroll-slide.sh`
+  - `sh firmware/poc/tests/test-iridium-240p.sh`
+- **ARMv7 cross-build (no Y2 deploy):** `sh firmware/.cache/firstrun/rebuild.sh` (rebuild after today's commits, and remember to copy `wifi.rvx`, `youtube-music.rvx`, and `extension-manager.rvx` separately from `firmware/guest/classic-2.0.5/extensions/`).
+- **First-install rig (Colima, 1 guest at a time):** `firmware/poc/tests/first-install-rig.sh <zip> <runner> <work> mac wiped-mac pulled-mac windows wiped pulled`.
+- **HFS+ & FAT32 Wi-Fi onboarding tests:** Use only the owner-approved test network whose name and credentials are in git-ignored `test-network.credentials.md` and `local/wifi-testing.md`. Never copy them into tracked files, logs, notes, or screenshots.
+
+### Chronological evidence index (2026-12-22 to 2026-12-23)
+
+- `evidence/2026-12-22-y2-first-start/README.md` — Real Y2 boot through signed `iTunesDB` and Mac Finder sync (7 songs).
+- `evidence/2026-12-22-first-install-rig/README.md` — Blank card setup, wipe reuse, and repair cases.
+- `evidence/2026-12-22-reprise-audio-rig/README.md` — RepriseOS digital audio playback rig.
+- `evidence/2026-12-22-reprise-library-rig/README.md` — Library GUID, FAT32, and database layout checks.
+- `evidence/2026-12-22-repriseos-055-rig/README.md` — RepriseOS 0.5.5 boot, extensions, games, and YouTube Music UI.
+- `evidence/2026-12-22-rig-games-and-extensions/README.md` — Extension and click-wheel game install/remove flows.
+- `evidence/2026-12-22-rockbox-audio/README.md` — Rockbox 6G audio output fix.
+- `evidence/2026-12-22-rockbox-dma-screen/README.md` — DMA screen fix across RepriseOS, Rockbox, and RockPod.
+- `evidence/2026-12-22-rockbox-plugins/README.md` — Rockbox Wi-Fi, Bluetooth, and YouTube Music plugins (`cabbiev2`, `rockbox_failsafe`).
+- `evidence/2026-12-22-garbled-pane/README.md` — Right-pane corruption fix.
+- `evidence/2026-12-22-iridium-panel-240p/` — Native 240p and 360p scaler renders.
+- `evidence/2026-12-23-screen-lock-re/README.md` — `osos.bin` `_locked`/`_unlocked` 32-byte XOR proof.
+- `evidence/2026-12-23-screen-lock-ui/conduit-lock.png` — Iridium Screen Lock tumbler render.
+- `evidence/2026-12-23-dark-menus/README.md` — Dark menu bitmap swap and before/after frames.
+- `evidence/2026-12-23-scroll-and-slide/README.md` — Finger-only scrollbar, `quad-out` slide curve, and `podium-conduit.c` host timings.
+- `evidence/2026-12-23-iridium-screen-walk/README.md` — Light/Dark screen walk and battery bolt contrast fix.
+- `evidence/2026-12-23-kbd-and-get-more/conduit-extras-info.png` — White Extras Info screen (`81de6c57`).
+- `evidence/2026-12-23-clickwheel-games/` — Spore Origins and Bejeweled VM frames.

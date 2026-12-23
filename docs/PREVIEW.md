@@ -2,7 +2,7 @@
 
 Iridium runs iPod Classic software on an Innioasis Y2. You do not need an Apple `.ipsw` file, a real iPod, or a separate Wi-Fi, Bluetooth, and FM radio firmware download; everything needed to run the player is already inside the preview package.
 
-This is a preview release. Read the **Not tested yet** section at the bottom before you flash your daily player.
+This is a preview release. Read the **Not tested yet** section at the bottom before you flash your daily player. For screenshots, architecture diagrams, and the current Y2 vs VM verification matrix, see [FEATURES-AND-PROGRESS.md](FEATURES-AND-PROGRESS.md).
 
 ## What you need
 
