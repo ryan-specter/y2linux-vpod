@@ -1,0 +1,13 @@
+id = "power-off"
+name = "Power Off"
+description = "Turns the Y2 off from Settings. The iPod shows Powering Off while the host unmounts and powers down."
+version = "0.1.0"
+author = "Iridium"
+license = "GPL-3.0-only"
+repository = "https://github.com/ryan-specter/y2linux-vpod"
+api = "2.12"
+category = "system"
+
+[[module]]
+name = "main"
+trigger = "always"

@@ -116,6 +116,7 @@ implementation.
 | `25 YTM_PLAYLIST` | playlist id | track lines as 23, then `ok` |
 | `26 YTM_DOWNLOAD` | `id\ttitle\tartist` | `ok\tqueued` (the download runs in the background; the host uses the title and artist for the file name and tags) |
 | `27 YTM_SEARCH` | query | track lines as 23, then `ok` |
+| `39 SYSTEM_POWEROFF` | — | `ok`; the host stops the guest, unmounts, and powers the Y2 off |
 
 `AUDIO_ROUTES` and `AUDIO_ROUTE` are absent when `wireless=no` (only speaker,
 headphones and Bluetooth are listed). On a sealed build no operation reaches
