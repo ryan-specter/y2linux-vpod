@@ -201,7 +201,7 @@ le64_at() {
 be16_at() { od -An -tu1 -j "$2" -N 2 "$1" 2>/dev/null | awk '{print $1 * 256 + $2}'; }
 be32_at() {
     od -An -tu1 -j "$2" -N 4 "$1" 2>/dev/null |
-        awk '{print $1*16777216 + $2*65536 + $3*256 + $4}'
+        awk 'NF {print $1*16777216 + $2*65536 + $3*256 + $4}'
 }
 
 # Bytes covered by the HFS+ volume whose primary header is at $2 + 1024.
@@ -488,6 +488,46 @@ be32_put() {
     _bp_v=$3
     printf "\\$(printf '%03o' $(( (_bp_v >> 24) & 255 )))\\$(printf '%03o' $(( (_bp_v >> 16) & 255 )))\\$(printf '%03o' $(( (_bp_v >> 8) & 255 )))\\$(printf '%03o' $(( _bp_v & 255 )))" |
         dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
+
+# Linux writes HFS+ only when the journal is off. A clean journaled volume
+# has bit 13 cleared and the journal info block zeroed in both headers, the
+# same contract as iridium-vpod. Locked, dirty or inconsistent volumes stay
+# unchanged so a write mount cannot paper over damage. Returns 0 when the
+# volume may be mounted rw.
+hfs_journal_off() {
+    _hj_dev=$1 _hj_base=$2 _hj_tmp=${TMPDIR:-/tmp}/hfs-j.$$
+    dd if="$_hj_dev" bs=512 skip=$((_hj_base / 512 + 2)) count=1 of="$_hj_tmp" 2>/dev/null
+    _hj_attr=$(be32_at "$_hj_tmp" 4)
+    _hj_bs=$(be32_at "$_hj_tmp" 40)
+    _hj_blocks=$(be32_at "$_hj_tmp" 44)
+    rm -f "$_hj_tmp"
+    [ -n "$_hj_attr" ] && [ -n "$_hj_bs" ] || return 1
+    [ $((_hj_attr & 0x8080)) = 0 ] || return 1
+    [ $((_hj_attr & 0x0800)) = 0 ] || return 1
+    [ $((_hj_attr & 0x0100)) != 0 ] || return 1
+    [ $((_hj_attr & 0x2000)) = 0 ] && return 0
+    _hj_attr=$((_hj_attr & 0xffffdfff))
+    be32_put "$_hj_dev" $((_hj_base + 1024 + 4)) "$_hj_attr" &&
+        be32_put "$_hj_dev" $((_hj_base + 1024 + 12)) 0 || return 1
+    _hj_size=$((_hj_bs * _hj_blocks))
+    if [ "$_hj_size" -gt 2048 ]; then
+        _hj_alt=$((_hj_base + _hj_size - 1024))
+        _hj_asig=$(dd if="$_hj_dev" bs=1 skip="$_hj_alt" count=2 2>/dev/null)
+        case "$_hj_asig" in
+        H+|HX)
+            dd if="$_hj_dev" bs=512 skip=$((_hj_alt / 512)) count=1 of="$_hj_tmp" 2>/dev/null
+            _hj_aattr=$(be32_at "$_hj_tmp" 4)
+            rm -f "$_hj_tmp"
+            [ -n "$_hj_aattr" ] || return 1
+            _hj_aattr=$((_hj_aattr & 0xffffdfff))
+            be32_put "$_hj_dev" $((_hj_alt + 4)) "$_hj_aattr" &&
+                be32_put "$_hj_dev" $((_hj_alt + 12)) 0 || return 1
+            ;;
+        esac
+    fi
+    sync
+    return 0
 }
 
 # Put the 32-byte, NUL-padded APM name/type field $3 at byte offset $2 of
@@ -1178,13 +1218,13 @@ mount)
     _m_base=$(volume_base "$_m_drive") || die "no volume in $_m_drive"
     _m_fs=$(volume_type "$_m_drive" "$_m_base") || die "unknown file system in $_m_drive"
     _m_mode=${3:-rw}
-    # The kernel refuses writes to journaled HFS+ and mounts the volume
-    # read-only after a warning. Make that state explicit instead of asking
-    # for a write that cannot happen; the guest or the Mac is the writer on a
-    # Mac-formatted iPod.
+    # Journaled HFS+ mounts read-only. Turn the journal off on a clean volume
+    # so a Linux rw request can write; otherwise keep the volume read-only.
     if [ "$_m_fs" = hfsplus ] && [ "$_m_mode" = rw ]; then
-        echo "podium-drive: HFS+ is mounted read-only from Linux" >&2
-        _m_mode=ro
+        if ! hfs_journal_off "$_m_drive" "$_m_base"; then
+            echo "podium-drive: HFS+ is mounted read-only from Linux" >&2
+            _m_mode=ro
+        fi
     fi
     _m_opts="$_m_mode,noatime"
     # vfat maps every file to one owner; hfsplus keeps the Mac's ownership
