@@ -6,13 +6,14 @@ static const char *const CREDITS_STATIC[] = {
     "Y2Linux by Luca (SchulzCode) and Jonas Sevcik. Y2Reborn by the same workshop.",
     "RepriseOS by lgreitis, Paul-Vincent Roll, Alex Ball and contributors.",
     "Rockbox by its contributors since 2001. PodBox by Anthony Fletcher. RockPod by nuxcodes.",
-    "retailos-y1 by spirk0. Chikuma (manz). qemu-ipod-classic by David Montero Crespo. freemyipod.",
+    "retailos-y1 by spirk0. qemu-ipod-classic by David Montero Crespo.",
+    "fliwheel by xXJSONDeruloXx. clicky by daniel5151. Chikuma (manz). freemyipod.",
     "Vincent Mobile 3D Rendering Library by Hans-Martin Will.",
     "nugget-y1 by norocoral. FAAD2 by M. Bakker. minimp3 by lieff. stb_image by Sean Barrett.",
     "Source Sans by Adobe. Classy, Rondo. Solar (y1-community) button drawings.",
     "Licences are in /usr/share/podium/licenses on your Y2.",
 };
-#define CREDITS_STATIC_COUNT 11
+#define CREDITS_STATIC_COUNT 12
 static const char *const CREDITS_PROJECTS[] = {
     "Rockbox",
     "RepriseOS",
