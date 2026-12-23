@@ -205,6 +205,8 @@ refresh_state() {
     if "$VPOD" mount "$MNT" any >/dev/null 2>&1; then
         note_installed "$MNT"
         "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1
+    else
+        rm -f "$STATE_FILE"             # nobody knows what is on this card
     fi
     rmdir "$MNT" 2>/dev/null; MNT=
 }
@@ -432,7 +434,9 @@ stage_one() { # kind id
     now=$ver
     [ "$kind" = extension ] && now=$sha
     # Already installed at this exact version: nothing to fetch or restart for.
-    if [ "$(state_of "$kind" "$id" "$now")" = installed ] && [ ! -f "$meta" ]; then
+    # The note can still be about the card that was in before, so look again.
+    [ "$(state_of "$kind" "$id" "$now")" != installed ] || refresh_state
+    if [ "$(state_of "$kind" "$id" "$now")" = installed ]; then
         progress 100 "$name is already installed"
         return 0
     fi

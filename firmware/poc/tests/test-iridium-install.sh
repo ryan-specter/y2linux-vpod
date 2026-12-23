@@ -344,7 +344,6 @@ echo "not a zip" > "$tmp/net/games/clickwheel-games/cw.zip"
 awk -F '	' -v OFS='	' -v sha="$(sum "$tmp/net/games/clickwheel-games/cw.zip")" '$2 == "cw" { $6 = sha } { print }' \
     "$tmp/games/catalog-clickwheel.tsv" > "$tmp/games/new" && mv "$tmp/games/new" "$tmp/games/catalog-clickwheel.tsv"
 rm -r "$tmp/vol/Reprise/Games/cw"
-run --list clickwheel > /dev/null
 run --stage clickwheel cw > /dev/null || fail "stage of the bad package"
 if run --apply > "$tmp/out" 2>/dev/null; then fail "a bad package was installed"; fi
 grep -q "^error	Click Game can't be unpacked. Install it again.$" "$tmp/out" || { cat "$tmp/out"; fail "no sentence for a bad package"; }
@@ -371,5 +370,11 @@ done
 plain_check "$tmp/vol/Reprise/Games/cw/Manifest.plist"
 run --list clickwheel | grep -q '	installed$' || fail "a new card does not show its first game"
 echo "PASS: first installs on a new card"
+
+# Another empty card, and nobody has listed it: the note still speaks of the last one.
+rm -r "$tmp/vol/Reprise/Games/cw"
+run --stage clickwheel cw > /dev/null && [ -f "$tmp/stage/clickwheel/cw.pkg" ] ||
+    fail "the note about the last card stopped an install"
+echo "PASS: a card nobody has looked at yet"
 
 echo "test-iridium-install: ok"
