@@ -34,12 +34,39 @@ static const char *pane_caption(const struct rv_context *ctx)
     return bt_model_pane_caption(&model);
 }
 
+static void start_scan(void);
+
+static void bt_power_done(int ok, char *text)
+{
+    (void)text;
+    working_close();
+    bt_model_refresh(&model);
+    if (ok && model.powered)
+        start_scan();
+    else
+        rv_ui_refresh(self, "bluetooth");
+}
+
+static void toggle_power(void)
+{
+    if (model.powered) {
+        bt_model_toggle_power(&model);
+        rv_ui_refresh(self, NULL);
+    } else {
+        working_start(self, "bt-working", T(bluetooth), "Turning On",
+                      RADIO_OP_BT_POWER, "on", bt_power_done);
+    }
+}
+
 static void screen_opened(const struct rv_context *ctx)
 {
     (void)ctx;
     model.notice[0] = 0;
     bt_model_refresh(&model);
-    rv_ui_refresh(self, "bluetooth");
+    if (model.powered)
+        start_scan();
+    else
+        rv_ui_refresh(self, "bluetooth");
 }
 
 static uint32_t list_count(const struct rv_context *ctx)
@@ -69,15 +96,12 @@ static const char *list_row(const struct rv_context *ctx, uint32_t index,
     return "";
 }
 
-static void start_scan(void);
-
 static int list_select(const struct rv_context *ctx, uint32_t index)
 {
     (void)ctx;
     if (index == 0) {
-        bt_model_toggle_power(&model);
-        rv_ui_refresh(self, NULL);
-        return 1;
+        toggle_power();
+        return 0;
     }
     if (index == 1) {
         start_scan();
@@ -123,8 +147,7 @@ static void ctx_scan(const struct rv_context *ctx)
 static void ctx_toggle(const struct rv_context *ctx)
 {
     (void)ctx;
-    bt_model_toggle_power(&model);
-    rv_ui_refresh(self, NULL);
+    toggle_power();
 }
 
 static void action_done(int ok, char *text)

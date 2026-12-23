@@ -125,6 +125,10 @@ void kb_head(uint32_t tile, const char *title, const char *line, int width);
 /* Draw the tray over the bottom of the canvas being drawn: the field left, the keys
  * right. A secret field is wider, because it has to be read back. */
 void kb_draw(struct kb *k, int width, int height);
+
+/* Draw only the glossy tray at the bottom, without the centered hint lines,
+ * so live search results can sit cleanly above the keyboard tray. */
+void kb_draw_tray(struct kb *k, int width, int height);
 #endif
 
 #endif
