@@ -86,6 +86,7 @@ run_profile() {
     IRIDIUM_HOST_STATE="$state" IRIDIUM_TZ_FILE="$tz" \
     IRIDIUM_PROFILE_GUEST_DIR="$drive" IRIDIUM_KEYCHAIN_BIN="$tmp/keychain" \
     IRIDIUM_FATLABEL_BIN="$tmp/fatlabel" IRIDIUM_PROFILE_LOG="$tmp/profile.log" \
+    IRIDIUM_PROFILE_PREFS_SEED="$here/../Preferences.seed" \
     IRIDIUM_PROFILE_ID="vpod-test" IRIDIUM_PROFILE_NOW="$now" \
     "$tmp/iridium-profile" "$@"
 }
@@ -221,4 +222,52 @@ now=900
 # The foreign card on sd2 is not touched by a forget-guest on the main card.
 [ "$(cat "$sd2/.vpod/profile/id")" = "foreign" ] || fail "foreign card overwritten by save"
 [ "$(cat "$sd2/.vpod/profile/guest/iPod_Control/Device/CFWPreferences")" = "guest-new" ] || fail "foreign card guest changed"
+
+# 10. A fresh profile with no Preferences on the drive gets the known-good
+# seed in the profile, the card and on the drive, so RepriseOS does not ask
+# for the language at every start.
+seed=$here/../Preferences.seed
+unset PROFILE_SD 2>/dev/null || :
+sd=$tmp/sd4; internal=$tmp/internal4; state=$tmp/state4; drive=$tmp/drive4; tz=$tmp/TZ4
+mkdir -p "$sd" "$drive/iPod_Control/Device" "$drive/iPod_Control/iTunes" "$state"
+card=$sd/.vpod/profile
+printf 'GMT0\n' > "$tz"
+now=1000
+[ "$(run_profile restore)" = created ] || fail "seed restore result"
+cmp -s "$internal/guest/iPod_Control/Device/Preferences" "$seed" || fail "missing Preferences not seeded in internal"
+cmp -s "$card/guest/iPod_Control/Device/Preferences" "$seed" || fail "missing Preferences not seeded on card"
+cmp -s "$drive/iPod_Control/Device/Preferences" "$seed" || fail "missing Preferences not seeded on drive"
+
+# 11. Empty and all-zero Preferences in the profile, the card and on the
+# drive are replaced by the seed on restore.
+: > "$internal/guest/iPod_Control/Device/Preferences"
+: > "$card/guest/iPod_Control/Device/Preferences"
+: > "$drive/iPod_Control/Device/Preferences"
+[ "$(run_profile restore)" = in-sync ] || fail "empty Preferences restore result"
+cmp -s "$internal/guest/iPod_Control/Device/Preferences" "$seed" || fail "empty Preferences not seeded in internal"
+cmp -s "$card/guest/iPod_Control/Device/Preferences" "$seed" || fail "empty Preferences not seeded on card"
+cmp -s "$drive/iPod_Control/Device/Preferences" "$seed" || fail "empty Preferences not seeded on drive"
+dd if=/dev/zero of="$internal/guest/iPod_Control/Device/Preferences" bs=2960 count=1 2>/dev/null
+dd if=/dev/zero of="$card/guest/iPod_Control/Device/Preferences" bs=2960 count=1 2>/dev/null
+dd if=/dev/zero of="$drive/iPod_Control/Device/Preferences" bs=2960 count=1 2>/dev/null
+[ "$(run_profile restore)" = in-sync ] || fail "zero Preferences restore result"
+cmp -s "$internal/guest/iPod_Control/Device/Preferences" "$seed" || fail "zero Preferences not seeded in internal"
+cmp -s "$card/guest/iPod_Control/Device/Preferences" "$seed" || fail "zero Preferences not seeded on card"
+cmp -s "$drive/iPod_Control/Device/Preferences" "$seed" || fail "zero Preferences not seeded on drive"
+
+# 12. Save keeps a good profile Preferences when the drive has zeros, and
+# the next restore writes it back to the drive.
+good=$tmp/prefs-good
+cp "$seed" "$good"
+printf 'X' | dd of="$good" bs=1 seek=2 count=1 conv=notrunc 2>/dev/null
+cp "$good" "$internal/guest/iPod_Control/Device/Preferences"
+cp "$good" "$card/guest/iPod_Control/Device/Preferences"
+dd if=/dev/zero of="$drive/iPod_Control/Device/Preferences" bs=2960 count=1 2>/dev/null
+now=1300
+run_profile save >/dev/null
+cmp -s "$internal/guest/iPod_Control/Device/Preferences" "$good" || fail "save overwrote good internal Preferences"
+cmp -s "$card/guest/iPod_Control/Device/Preferences" "$good" || fail "save overwrote good card Preferences"
+[ "$(cat "$card/updated")" = "1300" ] || fail "save update stamp"
+[ "$(run_profile restore)" = in-sync ] || fail "kept Preferences restore result"
+cmp -s "$drive/iPod_Control/Device/Preferences" "$good" || fail "good Preferences not written back to drive"
 echo "profile tests passed"

@@ -42,11 +42,57 @@ LOG=${IRIDIUM_PROFILE_LOG:-/data/podium/logs/profile.log}
 GUEST_DIR=${IRIDIUM_PROFILE_GUEST_DIR:-}
 HOST_NAMES="vpod-name vpod-clicker theme timezone tz-lat volume upscale rb-usb-fork vpod-label"
 GUEST_FILES="iPod_Control/Device/CFWPreferences iPod_Control/Device/CFWPreferences.bak iPod_Control/Device/Prefs iPod_Control/Device/Preferences iPod_Control/iTunes/iTunesPrefs iPod_Control/iTunes/vpod-name"
+PREFS_REL=iPod_Control/Device/Preferences
+PREFS_SEED=${IRIDIUM_PROFILE_PREFS_SEED:-/usr/share/iridium/Preferences.seed}
 CHANGED=""
 
 log() { echo "$(date '+%F %T') profile: $*" >> "$LOG" 2>/dev/null || :; }
 now() { if [ -n "${IRIDIUM_PROFILE_NOW:-}" ]; then echo "$IRIDIUM_PROFILE_NOW"; else date +%s; fi; }
 read_file() { [ -s "$1" ] && sed -n 1p "$1" | tr -d '\r\n'; }
+
+# A missing, empty or all-zero iPod_Control/Device/Preferences makes RepriseOS
+# and the iPod software ask for the language at every start (Y2, 2026-12-23).
+# Only a file with some non-zero setting counts as valid.
+prefs_good() {
+    [ -s "$1" ] || return 1
+    [ "$(LC_ALL=C tr -d '\000' < "$1" 2>/dev/null | wc -c)" -gt 0 ]
+}
+write_pref() { # good source -> target when the target is not valid
+    wp_src=$1 wp_dst=$2
+    prefs_good "$wp_src" || return 1
+    prefs_good "$wp_dst" && return 0
+    mkdir -p "${wp_dst%/*}" 2>/dev/null || return 1
+    cp "$wp_src" "$wp_dst.new" 2>/dev/null && mv -f "$wp_dst.new" "$wp_dst" 2>/dev/null || {
+        rm -f "$wp_dst.new" 2>/dev/null || :
+        return 1
+    }
+}
+# Give a guest snapshot or the drive a valid Preferences: keep an existing good
+# copy (internal, then card), otherwise seed the known-good file.
+ensure_guest_prefs() {
+    eg_dst="$1/$PREFS_REL"
+    prefs_good "$eg_dst" && return 0
+    prefs_good "$INTERNAL/guest/$PREFS_REL" && write_pref "$INTERNAL/guest/$PREFS_REL" "$eg_dst" && return 0
+    if [ -n "$CARD_DIR" ] && prefs_good "$CARD_DIR/guest/$PREFS_REL"; then
+        write_pref "$CARD_DIR/guest/$PREFS_REL" "$eg_dst" && return 0
+    fi
+    if [ -f "$PREFS_SEED" ]; then
+        write_pref "$PREFS_SEED" "$eg_dst" && { CHANGED=1; log "seeded $PREFS_REL"; return 0; }
+    fi
+    return 0
+}
+repair_profiles() {
+    [ -s "$INTERNAL/id" ] && ensure_guest_prefs "$INTERNAL/guest"
+    [ -n "$CARD_DIR" ] && [ -s "$CARD_DIR/id" ] && ensure_guest_prefs "$CARD_DIR/guest"
+    return 0
+}
+ensure_drive_prefs() {
+    guest_mount rw || return 0
+    ensure_guest_prefs "$GDIR"
+    if [ -z "$GUEST_DIR" ]; then sync; fi
+    guest_umount
+    return 0
+}
 
 # ---- guest drive mount helpers (IRIDIUM_PROFILE_GUEST_DIR overrides for tests)
 GDIR=""
@@ -175,6 +221,8 @@ extract_guest() {
     mkdir -p "$eg_dst"
     for rel in $GUEST_FILES; do
         [ -e "$eg_src/$rel" ] || continue
+        # Never capture an empty or all-zero Preferences over a good one.
+        if [ "$rel" = "$PREFS_REL" ] && ! prefs_good "$eg_src/$rel"; then continue; fi
         mkdir -p "$eg_dst/${rel%/*}" 2>/dev/null || :
         cp -a "$eg_src/$rel" "$eg_dst/$rel" 2>/dev/null || :
     done
@@ -203,6 +251,7 @@ capture_guest_to() {
     extract_guest "$GDIR" "$cg_dst"
     cg_rc=$?
     guest_umount
+    [ "$cg_rc" -eq 0 ] && ensure_guest_prefs "$cg_dst"
     return $cg_rc
 }
 apply_guest_from() {
@@ -211,6 +260,7 @@ apply_guest_from() {
     [ -n "$(ls -A "$ag_src" 2>/dev/null)" ] || return 0
     guest_mount rw || guest_mount ro || return 0
     cp -a "$ag_src/." "$GDIR/" 2>/dev/null || :
+    ensure_guest_prefs "$GDIR"
     if [ -z "$GUEST_DIR" ]; then sync; fi
     guest_umount
     return 0
@@ -327,6 +377,9 @@ cmd_restore() {
         fi
         ACTION="created"
     fi
+    repair_profiles
+    ensure_drive_prefs
+    card_commit || :
     # Wi-Fi and Bluetooth secrets travel in iridium-keychain on the card.
     if [ -x "$KEYCHAIN" ]; then
         "$KEYCHAIN" restore >/dev/null 2>&1 || :
@@ -371,6 +424,7 @@ cmd_save() {
         rm -rf "$sv/guest"
         if [ -d "$INTERNAL/guest" ]; then cp -a "$INTERNAL/guest" "$sv/guest" 2>/dev/null || :; else mkdir -p "$sv/guest"; fi
     fi
+    ensure_guest_prefs "$sv/guest"
     # The current drive label is a host setting that goes with the profile.
     if [ -x "$FATLABEL" ]; then
         lbl=$("$FATLABEL" get 2>/dev/null || :)
@@ -398,6 +452,7 @@ cmd_save_host() {
     elif ! capture_guest_to "$shd/guest"; then
         mkdir -p "$shd/guest"
     fi
+    ensure_guest_prefs "$shd/guest"
     stamp_internal "$shd"
     rm -rf "$shd"
     card_prepare || :
