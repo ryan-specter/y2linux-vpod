@@ -37,7 +37,7 @@
           <p class="hero-lead">Manage cards, wireless audio, updates, and guests from the wheel.</p>
           <div class="actions">
             <a class="btn-primary" href="../vpod/index.html">Inspect vPod runtime</a>
-            <a class="btn-secondary" href="../../docs/PREVIEW.md">Owner&rsquo;s guide</a>
+            <a class="btn-secondary" href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/PREVIEW.md">Owner&rsquo;s guide</a>
           </div>
         </div>
         <div class="screen-stage">
@@ -112,6 +112,34 @@
     <section class="section">
       <div class="wrap">
         <div class="section-head">
+          <h2>Quick Menu &gt; Extras over the running guest</h2>
+          <p>Browse Click-wheel Games, RepriseOS Games, Apps, and Extensions from inside any running guest without leaving it (<code>f81c7a5a</code>, <code>1fc76498</code>). Each item opens an info screen with version, author, description, size, and requirements (<code>81de6c57</code>). Downloads show progress, staged items get one Restart offer, and installed state is cached on the card at start (<code>6386cef8</code>) so fresh boot or reset cards show the right badges.</p>
+        </div>
+        <div class="pair-grid">
+          <figure>
+            <img class="shot" src="../assets/iridium-extras-info.png" alt="Extras item info screen showing version, author, description, size, needs, and OK prompt" width="480" height="360" loading="lazy">
+            <figcaption class="shot-caption">Item info page (host render).</figcaption>
+          </figure>
+          <figure>
+            <img class="shot" src="../assets/extras-progress.png" alt="Extras working page following download progress while RepriseOS keeps running" width="480" height="360" loading="lazy">
+            <figcaption class="shot-caption">Download progress over the running guest.</figcaption>
+          </figure>
+          <figure>
+            <img class="shot" src="../assets/extras-staged.png" alt="Extras list after staging a game, showing the item marked Staged" width="480" height="360" loading="lazy">
+            <figcaption class="shot-caption">Staged item in the catalog.</figcaption>
+          </figure>
+          <figure>
+            <img class="shot" src="../assets/extras-restart-confirm.png" alt="Extras restart confirmation asking to restart the iPod to finish" width="480" height="360" loading="lazy">
+            <figcaption class="shot-caption">One restart offer after leaving Extras.</figcaption>
+          </figure>
+        </div>
+        <p class="shot-caption">Host-render proof with a deterministic stub catalog, not real Y2 hardware. Full frames and caveats: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/assets/quick-menu-extras/README.md">Quick Menu Extras proof</a>. Live Y2 install/update/restart verification is pending.</p>
+      </div>
+    </section>
+
+    <section class="section section-alt">
+      <div class="wrap">
+        <div class="section-head">
           <h2>First start, card formats, and flashing safety</h2>
           <p>Blank microSD cards launch the setup wizard to pick <strong>Mac (HFS+)</strong> or <strong>Windows or Linux (FAT32)</strong>. Existing vPod drives keep their music and settings without erasing.</p>
         </div>
@@ -140,9 +168,10 @@
     <div class="wrap footer-row">
       <a href="../index.html">Back to Iridium &amp; vPod hub</a>
       <ul class="footer-links">
-        <li><a href="../../docs/FEATURES-AND-PROGRESS.md">Features &amp; Progress</a></li>
-        <li><a href="../../docs/evidence/2026-12-23-dark-menus/README.md">Dark Menus Report</a></li>
-        <li><a href="../../docs/evidence/2026-12-23-scroll-and-slide/README.md">Scroll &amp; Slide Report</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features &amp; Progress</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/assets/quick-menu-extras/README.md">Quick Menu Extras Proof</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-23-dark-menus/README.md">Dark Menus Report</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-23-scroll-and-slide/README.md">Scroll &amp; Slide Report</a></li>
       </ul>
     </div>
   </footer>
