@@ -3692,7 +3692,7 @@ static void setup_reset_page(struct panel *p, struct inputs *in)
 /* Extras: RepriseOS extensions, apps and games through iridium-install, the
  * one backend the guest's Extras extension also uses. The guest is stopped
  * in Iridium's menus, so an install stages and applies in one step. */
-static void extras_info_page(struct panel *p, struct inputs *in, const char *kind,
+static int extras_info_page(struct panel *p, struct inputs *in, const char *kind,
                              const char *id, const char *title,
                              char *name, size_t name_sz, char *desc, size_t desc_sz,
                              char *state, size_t state_sz, char *version, size_t version_sz,
@@ -3703,7 +3703,7 @@ static void extras_info_page(struct panel *p, struct inputs *in, const char *kin
     snprintf(cmd, sizeof cmd, "/usr/bin/iridium-install --info %s %s 2>&1", kind, id);
     if (run_capture(cmd, out, sizeof out) != 0) {
         result_page(p, in, 0, title, out[0] ? last_line(out) : "That didn't load. Try again.");
-        return;
+        return 0;
     }
     name[0] = desc[0] = state[0] = version[0] = author[0] = size[0] = needs[0] = 0;
     for (char *line = out; *line; ) {
@@ -3732,6 +3732,7 @@ static void extras_info_page(struct panel *p, struct inputs *in, const char *kin
     ir_sky_login(&c, name[0] ? name : title, text);
     ui_present(p);
     (void)page_wait(in);
+    return 1;
 }
 
 static void extras_catalog_page(struct panel *p, struct inputs *in, const char *kind, const char *title)
@@ -3801,10 +3802,11 @@ static void extras_catalog_page(struct panel *p, struct inputs *in, const char *
         const struct row *r = &m.rows[sel];
         char info_name[96], info_desc[300], info_state[16], info_ver[48], info_author[80];
         char info_size[24], info_needs[120];
-        extras_info_page(p, in, kind, ids[r->arg], title, info_name, sizeof info_name,
-                         info_desc, sizeof info_desc, info_state, sizeof info_state,
-                         info_ver, sizeof info_ver, info_author, sizeof info_author,
-                         info_size, sizeof info_size, info_needs, sizeof info_needs);
+        if (!extras_info_page(p, in, kind, ids[r->arg], title, info_name, sizeof info_name,
+                              info_desc, sizeof info_desc, info_state, sizeof info_state,
+                              info_ver, sizeof info_ver, info_author, sizeof info_author,
+                              info_size, sizeof info_size, info_needs, sizeof info_needs))
+            continue;
         const char *label = info_name[0] ? info_name : r->label;
         int remove = !strcmp(info_state, "installed");
         int update = !strcmp(info_state, "update");
