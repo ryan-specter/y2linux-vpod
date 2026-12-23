@@ -30,6 +30,7 @@ def wav(path, hz):
         w.writeframes(b"".join(struct.pack("<h", int(5000 * math.sin(2 * math.pi * hz * i / 44100)))
                                for i in range(4410)))
 wav(os.path.join(root, "mnt", "Music", "user.wav"), 440)
+wav(os.path.join(root, "mnt", "Import", "dropped.wav"), 550)
 wav(os.path.join(root, "mnt", "iPod_Control", "Music", "F00", "synced.wav"), 660)
 PY
 
@@ -41,6 +42,9 @@ IRIDIUM_LIBRARY_LOG="$tmp/log" IRIDIUM_SYNC_STAMP="$tmp/sync.stamp" \
 PODIUM_LIBRARY_BIN="$tmp/podium-library" \
     sh "$here/../iridium-library" sync || fail "the service sync failed"
 
+[ -f "$tmp/mnt/Music/Imported/dropped.wav" ] || fail "import drop did not move to Music/Imported/"
+[ -f "$tmp/mnt/.iridium-originals/Music/Imported/dropped.wav" ] || fail "imported file was not vaulted"
+[ ! -e "$tmp/mnt/Import/dropped.wav" ] || fail "import drop left source file behind"
 [ -s "$tmp/mnt/iPod_Control/iTunes/iTunesDB" ] || fail "no iTunesDB was written"
 # RepriseOS Folder Sync rejects an mhbd header shorter than 0x6c.
 python3 - "$tmp/mnt/iPod_Control/iTunes/iTunesDB" <<'PY'
@@ -51,11 +55,12 @@ assert struct.unpack_from("<I", b, 8)[0] == len(b), "mhbd total size wrong"
 assert b[0x58:0x6c] == b"\0" * 20, "builder DB must be unsigned"
 PY
 [ -f "$tmp/sync.stamp" ] || fail "the database write did not advance the snapshot marker"
-[ "$(wc -l < "$tmp/manifest" | tr -d ' ')" = 2 ] || fail "the manifest is not two lines"
+[ "$(wc -l < "$tmp/manifest" | tr -d ' ')" = 3 ] || fail "the manifest is not three lines"
 [ -n "$(find "$tmp/views/Synced from iTunes" -type l 2>/dev/null | head -n 1)" ] \
     || fail "the iTunes-managed file has no view"
 grep -q "usage:" "$tmp/log" && fail "the builder rejected the service's arguments"
-grep -q "library updated: 2 files" "$tmp/log" || fail "the service did not report the scan"
+grep -q "library updated: 3 files" "$tmp/log" || fail "the service did not report the scan"
+grep -q "imported dropped.wav -> Music/Imported" "$tmp/log" || fail "import log did not record Music/Imported"
 
 # A signed iTunesDB from iTunes/libgpod must survive a scheduled scan. The
 # builder used to replace it with its bare 0x0d database, which a Classic
