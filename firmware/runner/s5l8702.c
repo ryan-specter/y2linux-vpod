@@ -681,19 +681,20 @@ uint32_t s5l8702_dram_bytes(void) {
 }
 
 void s5l8702_guest_ranges(const uint32_t **starts, const uint32_t **ends, size_t *count) {
-    static uint32_t s_starts[7], s_ends[7];
+    static uint32_t s_starts[8], s_ends[8];
     uint32_t ram_sz = s5l8702_dram_bytes();
 
     s_starts[0] = 0x00000000u;           s_ends[0] = S5L_IRAM_SIZE;
     s_starts[1] = S5L_DRAM_BASE;         s_ends[1] = S5L_DRAM_BASE + ram_sz;
     s_starts[2] = S5L_IRAM_BASE;         s_ends[2] = S5L_IRAM_BASE + S5L_IRAM_SIZE;
-    s_starts[3] = S5L_IRAM_UNCACHED40;   s_ends[3] = S5L_IRAM_UNCACHED40 + S5L_IRAM_SIZE;
-    s_starts[4] = S5L_DRAM_UNCACHED48;   s_ends[4] = S5L_DRAM_UNCACHED48 + ram_sz;
-    s_starts[5] = S5L_IRAM_UNCACHED62;   s_ends[5] = S5L_IRAM_UNCACHED62 + S5L_IRAM_SIZE;
-    s_starts[6] = S5L_DRAM_UNCACHED88;   s_ends[6] = S5L_DRAM_UNCACHED88 + ram_sz;
+    s_starts[3] = 0x38000000u;           s_ends[3] = 0x40000000u;
+    s_starts[4] = S5L_IRAM_UNCACHED40;   s_ends[4] = S5L_IRAM_UNCACHED40 + S5L_IRAM_SIZE;
+    s_starts[5] = S5L_DRAM_UNCACHED48;   s_ends[5] = S5L_DRAM_UNCACHED48 + ram_sz;
+    s_starts[6] = S5L_IRAM_UNCACHED62;   s_ends[6] = S5L_IRAM_UNCACHED62 + S5L_IRAM_SIZE;
+    s_starts[7] = S5L_DRAM_UNCACHED88;   s_ends[7] = S5L_DRAM_UNCACHED88 + ram_sz;
     *starts = s_starts;
     *ends = s_ends;
-    *count = 7;
+    *count = 8;
 }
 
 static int map_fixed(uint32_t va, uint32_t size, int fd, off_t off, const char *what) {
@@ -718,13 +719,20 @@ static int map_fixed(uint32_t va, uint32_t size, int fd, off_t off, const char *
  * fall back to mmap, which the kernel places outside the guest window. */
 int s5l8702_reserve_peripherals(void) {
 #if defined(__linux__)
-    void *p = mmap((void *)(uintptr_t)0x38000000u, 0x08000000u, PROT_NONE,
-                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+    static int reserved;
+    if (reserved) return 0;
+#ifdef MAP_FIXED_NOREPLACE
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_NORESERVE;
+#else
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE;
+#endif
+    void *p = mmap((void *)(uintptr_t)0x38000000u, 0x08000000u, PROT_NONE, flags, -1, 0);
     if (p == MAP_FAILED) {
         fprintf(stderr, "s5l8702: cannot reserve peripheral window 0x38000000..0x40000000: %s\n",
                 strerror(errno));
         return -1;
     }
+    reserved = 1;
 #endif
     return 0;
 }
