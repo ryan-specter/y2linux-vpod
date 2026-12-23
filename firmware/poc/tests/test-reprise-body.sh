@@ -108,4 +108,19 @@ rm -rf "$t/vol/Reprise/Data" "$t/seed/extension-manager.rvx" "$t/vol/Reprise/Ext
 sh "$here/iridium-reprise-sync" ensure >/dev/null 2>&1
 check "without the app no data folder is made" '[ ! -e "$t/vol/Reprise/Data" ]'
 
+# Lock Screen left the set: a card with the set's copy loses it once, and one the
+# owner installs afterwards stays.
+sed "s/^LOCK_SCREEN=.*/LOCK_SCREEN=$(printf 'old set' | sha256sum | cut -d' ' -f1)/" "$here/iridium-reprise-sync" > "$t/sync"
+rm -rf "$t/vol/Reprise/Extensions.removed"
+printf 'old set' > "$t/vol/Reprise/Extensions/lock-screen.rvx"
+sh "$t/sync" ensure >/dev/null 2>&1
+check "the set's Lock Screen leaves the card" '[ ! -e "$t/vol/Reprise/Extensions/lock-screen.rvx" ]'
+printf 'old set' > "$t/vol/Reprise/Extensions/lock-screen.rvx"
+sh "$t/sync" ensure >/dev/null 2>&1
+check "a Lock Screen the owner installs later stays" '[ -e "$t/vol/Reprise/Extensions/lock-screen.rvx" ]'
+rm -rf "$t/vol/Reprise/Extensions.removed"
+printf 'a newer one' > "$t/vol/Reprise/Extensions/lock-screen.rvx"
+sh "$t/sync" ensure >/dev/null 2>&1
+check "another version of Lock Screen stays" '[ -e "$t/vol/Reprise/Extensions/lock-screen.rvx" ]'
+
 [ "$fails" -eq 0 ] && echo "test-reprise-body: PASS" || { echo "test-reprise-body: $fails failed"; exit 1; }
