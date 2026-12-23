@@ -53,6 +53,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -61,6 +62,9 @@
 #define MUSIC_FOLDERS 50          /* F00..F49, as the iPod spreads its files */
 #define MAC_EPOCH 2082844800u     /* seconds from 1904 (iPod dates) to 1970 */
 #define FIRST_TRACK_ID 100
+#define VAULT_DIR ".iridium-originals"
+#define VAULT_STAMP "db.stamp"
+#define VAULT_SPACE_MARGIN (1024u * 1024u) /* keep 1 MiB free headroom */
 
 /* iTunesDB media-type bits (mhit+0xd0): the value picks the menu a track is
  * listed under. Values from libgpod 0.8.3 itdb.h (Itdb_Mediatype). */
@@ -490,8 +494,10 @@ static void mhod_position(struct buf *b, uint32_t pos)
     rec_end(b, at);
 }
 
-/* One track record with its string records. */
-static void mhit(struct buf *b, uint32_t id, const struct track *t, const char *location, uint32_t mac)
+/* One track record with its string records. dbid is the 64-bit persistent id
+ * stored at mhit+0x70; callers pass a unique value when merging into an
+ * existing database so new tracks never collide with computer-synced ids. */
+static void mhit(struct buf *b, uint32_t id, uint64_t dbid, const struct track *t, const char *location, uint32_t mac)
 {
     int mp3 = !strcmp(t->type_code, "MP3 ");
     uint32_t strings = 2 + !!t->album[0] + !!t->artist[0] + !!t->genre[0] + 1;
@@ -504,7 +510,7 @@ static void mhit(struct buf *b, uint32_t id, const struct track *t, const char *
     u32(b, t->year); u32(b, t->kbps); u32(b, t->rate << 16);
     zero(b, 28);                                     /* 0x40: volume, times, play counts */
     u32(b, 0); u32(b, 0); u32(b, 0); u32(b, mac); u32(b, 0);   /* 0x5c: disc, discs, user, added, bookmark */
-    u64(b, 0x1000000000000000ull + id);             /* 0x70: database id */
+    u64(b, dbid);                                    /* 0x70: database id */
     zero(b, 4);                                      /* 0x78: checked, rating, BPM */
     u16(b, 0); u16(b, 0); u32(b, 0);                 /* 0x7c: artwork */
     zero(b, 0xa4 - 0x84);
@@ -992,6 +998,11 @@ static void wr32(uint8_t *p, uint32_t v)
     p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
 }
 
+static uint64_t rd64(const uint8_t *p)
+{
+    return (uint64_t)rd32(p) | ((uint64_t)rd32(p + 4) << 32);
+}
+
 /* Structural check for an iTunesDB. A truncated write (the volume used to end
  * at 64 KiB while mhbd still claimed 160 KiB) leaves Finder offering only
  * Restore. Header, totals, every child record and the master-playlist list
@@ -1420,7 +1431,8 @@ static int write_outputs(const char *disk, const char *manifest, const char *gui
     list_header(&b, "mhlt", (uint32_t)n_tracks);
     for (int i = 0; i < n_tracks; i++) {
         track_location(i, &tracks[i], disk, dlen, colon, sizeof(colon), slash, sizeof(slash));
-        mhit(&b, FIRST_TRACK_ID + (uint32_t)i, &tracks[i], colon, mac);
+        uint32_t tid = FIRST_TRACK_ID + (uint32_t)i;
+        mhit(&b, tid, 0x1000000000000000ull + tid, &tracks[i], colon, mac);
     }
     rec_end(&b, sd);
 
@@ -1508,6 +1520,984 @@ static void sig_walk(const char *dir, int depth)
     closedir(d);
 }
 
+/* ---- Native iTunesDB merge -----------------------------------------
+ *
+ * When a computer syncs the iPod, it writes a native iTunesDB (version >= 0x30,
+ * longer mhbd header) containing only the computer's library, while leaving
+ * files outside iPod_Control/ (such as Music/YTMusic/ downloaded on the player)
+ * untouched on disk. To make those player-downloaded songs survive a sync
+ * without losing any computer track, playlist, smart playlist, or play count,
+ * this merges only non-iPod_Control/ tracks that are absent from mhsd type 1
+ * (mhlt), appends matching mhip entries to the master playlist in mhsd type 2
+ * (and type 3 when it carries an explicit master playlist), leaves every other
+ * record byte-for-byte intact, and re-signs with hash58. */
+
+/* Replace [off, off + old_len) in *pb (length *pn) with ins[0..ins_len). */
+static int buf_splice(uint8_t **pb, size_t *pn, size_t off, size_t old_len,
+                      const uint8_t *ins, size_t ins_len)
+{
+    if (off > *pn || old_len > *pn - off) return -1;
+    if (ins_len > old_len && ins_len - old_len > SIZE_MAX - *pn) return -1;
+    size_t new_n = *pn - old_len + ins_len;
+    uint8_t *nb = malloc(new_n ? new_n : 1);
+    if (!nb) return -1;
+    if (off) memcpy(nb, *pb, off);
+    if (ins_len) memcpy(nb + off, ins, ins_len);
+    size_t tail = *pn - (off + old_len);
+    if (tail) memcpy(nb + off + ins_len, *pb + off + old_len, tail);
+    free(*pb);
+    *pb = nb;
+    *pn = new_n;
+    return 0;
+}
+
+/* Locate the mhsd dataset matching want_type in a validated iTunesDB. */
+static int find_mhsd(const uint8_t *b, size_t n, uint32_t want_type,
+                     size_t *off_out, uint32_t *hdr_out, uint32_t *tot_out)
+{
+    size_t o = rd32(b + 4);
+    uint32_t children = rd32(b + 0x14);
+    for (uint32_t i = 0; i < children && o + 0x10 <= n; i++) {
+        uint32_t h = rd32(b + o + 4), t = rd32(b + o + 8);
+        if (memcmp(b + o, "mhsd", 4) != 0 || h < 0x60 || t < h || t > n - o)
+            return 0;
+        if (rd32(b + o + 0xc) == want_type) {
+            *off_out = o;
+            *hdr_out = h;
+            *tot_out = t;
+            return 1;
+        }
+        o += t;
+    }
+    return 0;
+}
+
+/* Growable list of existing track location strings from mhlt. */
+struct loc_list {
+    char **items;
+    size_t n, cap;
+};
+
+static int loc_list_add(struct loc_list *l, const char *s)
+{
+    if (l->n == l->cap) {
+        size_t nc = l->cap ? l->cap * 2 : 64;
+        char **ni = realloc(l->items, nc * sizeof(*ni));
+        if (!ni) return -1;
+        l->items = ni;
+        l->cap = nc;
+    }
+    char *copy = strdup(s);
+    if (!copy) return -1;
+    l->items[l->n++] = copy;
+    return 0;
+}
+
+static int loc_list_has(const struct loc_list *l, const char *s)
+{
+    for (size_t i = 0; i < l->n; i++) {
+        if (strcasecmp(l->items[i], s) == 0) return 1;
+    }
+    return 0;
+}
+
+static void loc_list_free(struct loc_list *l)
+{
+    for (size_t i = 0; i < l->n; i++) free(l->items[i]);
+    free(l->items);
+    l->items = NULL;
+    l->n = l->cap = 0;
+}
+
+/* Walk mhsd type 1 (mhlt) to collect existing location strings, highest
+ * track id, highest 64-bit dbid, track count, and byte offset right after the
+ * last mhit where new mhit records can be inserted. */
+static int scan_mhlt(const uint8_t *b, size_t n, struct loc_list *locs,
+                     uint32_t *count_out, uint32_t *max_tid_out,
+                     uint64_t *max_dbid_out, size_t *ins_off_out)
+{
+    size_t sd_off;
+    uint32_t sd_hdr, sd_tot;
+    if (!find_mhsd(b, n, 1, &sd_off, &sd_hdr, &sd_tot)) return 0;
+    size_t sd_end = sd_off + sd_tot;
+    size_t mhlt = sd_off + sd_hdr;
+    if (mhlt + 0x0c > sd_end || memcmp(b + mhlt, "mhlt", 4) != 0) return 0;
+    uint32_t mhlt_hdr = rd32(b + mhlt + 4);
+    uint32_t count = rd32(b + mhlt + 8);
+    if (mhlt_hdr < 0x5c || mhlt_hdr > sd_end - mhlt) return 0;
+
+    uint32_t max_tid = FIRST_TRACK_ID - 1;
+    uint64_t max_dbid = 0x1000000000000000ull;
+    size_t mo = mhlt + mhlt_hdr;
+    for (uint32_t ti = 0; ti < count; ti++) {
+        if (mo + 0x14 > sd_end || memcmp(b + mo, "mhit", 4) != 0) return 0;
+        uint32_t mh = rd32(b + mo + 4), mt = rd32(b + mo + 8);
+        uint32_t n_mhod = rd32(b + mo + 0x0c);
+        if (mh < 0x14 || mt < mh || mt > sd_end - mo) return 0;
+        uint32_t tid = rd32(b + mo + 0x10);
+        if (tid > max_tid) max_tid = tid;
+        if (mh >= 0x78) {
+            uint64_t dbid = rd64(b + mo + 0x70);
+            if (dbid > max_dbid) max_dbid = dbid;
+        }
+        size_t ho = mo + mh, mhit_end = mo + mt;
+        for (uint32_t hi = 0; hi < n_mhod && ho + 0x18 <= mhit_end; hi++) {
+            if (memcmp(b + ho, "mhod", 4) != 0) return 0;
+            uint32_t hh = rd32(b + ho + 4), ht = rd32(b + ho + 8);
+            if (hh < 0x18 || ht < hh || ht > mhit_end - ho) return 0;
+            if (rd32(b + ho + 0x0c) == 2 && ht >= 0x28) {
+                uint32_t enc = rd32(b + ho + 0x20);
+                uint32_t bytes = rd32(b + ho + 0x1c);
+                if (bytes <= ht - 0x28) {
+                    char loc[1024];
+                    loc[0] = 0;
+                    if (enc == 2) {
+                        size_t cpy = bytes < sizeof(loc) - 1 ? bytes : sizeof(loc) - 1;
+                        memcpy(loc, b + ho + 0x28, cpy);
+                        loc[cpy] = 0;
+                    } else if ((bytes % 2) == 0) {
+                        utf16le_to_utf8(b + ho + 0x28, bytes, loc, sizeof(loc));
+                    }
+                    if (loc[0] && loc_list_add(locs, loc) != 0) return -1;
+                }
+            }
+            ho += ht;
+        }
+        mo = mhit_end;
+    }
+    *count_out = count;
+    *max_tid_out = max_tid;
+    *max_dbid_out = max_dbid;
+    *ins_off_out = mo;
+    return 1;
+}
+
+/* Append new_ids[0..n_add-1] as mhip entries to the master playlist inside
+ * mhsd ds_type (2 or 3). Every non-master playlist (user, smart, podcast) and
+ * every existing mhip is preserved byte-for-byte. Stale master-playlist sort
+ * index / jump table records (mhod 52 and 53) are dropped because their array
+ * lengths would no longer match the updated mhip count. Returns 1 when updated,
+ * 0 when no matching master playlist is present, -1 on error. */
+static int merge_master_playlist(uint8_t **pb, size_t *pn, uint32_t ds_type,
+                                 const uint32_t *new_ids, int n_add, uint32_t mac)
+{
+    uint8_t *b = *pb;
+    size_t n = *pn;
+    size_t sd_off;
+    uint32_t sd_hdr, sd_tot;
+    if (!find_mhsd(b, n, ds_type, &sd_off, &sd_hdr, &sd_tot)) return 0;
+    size_t sd_end = sd_off + sd_tot;
+    size_t mhlp = sd_off + sd_hdr;
+    if (mhlp + 0x0c > sd_end || memcmp(b + mhlp, "mhlp", 4) != 0) return 0;
+    uint32_t mhlp_hdr = rd32(b + mhlp + 4);
+    uint32_t pl_count = rd32(b + mhlp + 8);
+    if (mhlp_hdr < 0x5c || mhlp_hdr > sd_end - mhlp) return 0;
+
+    size_t po = mhlp + mhlp_hdr;
+    size_t master_off = 0, first_off = 0;
+    int found_master = 0, found_first = 0;
+    for (uint32_t pi = 0; pi < pl_count; pi++) {
+        if (po + 0x18 > sd_end || memcmp(b + po, "mhyp", 4) != 0) return -1;
+        uint32_t ph = rd32(b + po + 4), pt = rd32(b + po + 8);
+        if (ph < 0x6c || pt < ph || pt > sd_end - po) return -1;
+        if (!found_first) { first_off = po; found_first = 1; }
+        if (b[po + 0x14] == 1) { master_off = po; found_master = 1; break; }
+        po += pt;
+    }
+    if (!found_master) {
+        if (ds_type == 2 && found_first) master_off = first_off;
+        else return 0;
+    }
+
+    uint32_t ph = rd32(b + master_off + 4);
+    uint32_t pt = rd32(b + master_off + 8);
+    uint32_t mhod_cnt = rd32(b + master_off + 0x0c);
+    uint32_t mhip_cnt = rd32(b + master_off + 0x10);
+    size_t master_end = master_off + pt;
+
+    struct buf nb = { 0 };
+    put(&nb, b + master_off, ph);
+
+    uint32_t kept_mhods = 0;
+    size_t ho = master_off + ph;
+    for (uint32_t hi = 0; hi < mhod_cnt; hi++) {
+        if (ho + 0x18 > master_end || memcmp(b + ho, "mhod", 4) != 0) { free(nb.p); return -1; }
+        uint32_t hh = rd32(b + ho + 4), ht = rd32(b + ho + 8);
+        if (hh < 0x18 || ht < hh || ht > master_end - ho) { free(nb.p); return -1; }
+        uint32_t kind = rd32(b + ho + 0x0c);
+        if (kind == 52 || kind == 53) {
+            /* Drop precomputed sort index / jump table; entry count is now stale. */
+            ho += ht;
+            continue;
+        }
+        put(&nb, b + ho, ht);
+        kept_mhods++;
+        ho += ht;
+    }
+
+    uint32_t max_gid = 0x1000u;
+    size_t io = ho;
+    for (uint32_t ii = 0; ii < mhip_cnt; ii++) {
+        if (io + 0x24 > master_end || memcmp(b + io, "mhip", 4) != 0) { free(nb.p); return -1; }
+        uint32_t ih = rd32(b + io + 4), it = rd32(b + io + 8);
+        if (ih < 0x24 || it < ih || it > master_end - io) { free(nb.p); return -1; }
+        uint32_t gid = rd32(b + io + 0x14);
+        if (gid > max_gid) max_gid = gid;
+        put(&nb, b + io, it);
+        io += it;
+    }
+
+    if (io != master_end) {
+        free(nb.p);
+        return -1;
+    }
+
+    for (int k = 0; k < n_add; k++) {
+        size_t it_at = rec_start(&nb, "mhip", 0x4c);
+        u32(&nb, 1); u16(&nb, 0); u16(&nb, 0);
+        u32(&nb, max_gid + 1u + (uint32_t)k);
+        u32(&nb, new_ids[k]);
+        u32(&nb, mac);
+        u32(&nb, 0);
+        rec_header_end(&nb, it_at, 0x4c);
+        mhod_position(&nb, mhip_cnt + (uint32_t)k + 1u);
+        rec_end(&nb, it_at);
+    }
+
+    if (nb.n > UINT32_MAX) { free(nb.p); return -1; }
+    int64_t delta = (int64_t)nb.n - (int64_t)pt;
+    int64_t new_sd = (int64_t)sd_tot + delta;
+    int64_t new_db = (int64_t)rd32(b + 8) + delta;
+    if (new_sd < 0 || new_sd > UINT32_MAX || new_db < 0 || new_db > UINT32_MAX) {
+        free(nb.p);
+        return -1;
+    }
+
+    set32(&nb, 8, (uint32_t)nb.n);
+    set32(&nb, 0x0c, kept_mhods);
+    set32(&nb, 0x10, mhip_cnt + (uint32_t)n_add);
+
+    if (buf_splice(pb, pn, master_off, pt, nb.p, nb.n) != 0) {
+        free(nb.p);
+        return -1;
+    }
+    free(nb.p);
+    wr32(*pb + sd_off + 8, (uint32_t)new_sd);
+    wr32(*pb + 8, (uint32_t)new_db);
+    return 1;
+}
+
+/* True when t lives under disk and outside iPod_Control/ (so computer-managed
+ * files in iPod_Control/Music/ and non-disk virtual paths are never merged). */
+static int track_is_player_local(const struct track *t, const char *disk, size_t dlen)
+{
+    if (dlen == 0 || strncmp(t->path, disk, dlen) != 0 || t->path[dlen] != '/')
+        return 0;
+    const char *rel = t->path + dlen + 1;
+    if (strncasecmp(rel, "iPod_Control/", 13) == 0)
+        return 0;
+    return 1;
+}
+
+/* Merge player-downloaded tracks (outside iPod_Control/) into a valid native
+ * iTunesDB and re-sign with hash58. Returns 1 if tracks were merged, 0 if the
+ * DB was left untouched, -1 on fatal write/memory error. */
+static int merge_native_db(const char *disk, const char *guid_hex,
+                           int first_root, int argc, char **argv, const char *views)
+{
+    char dbpath[1200], tmp[1300];
+    snprintf(dbpath, sizeof dbpath, "%s/iPod_Control/iTunes/iTunesDB", disk);
+    size_t db_n = 0;
+    uint8_t *db = itunesdb_load(dbpath, &db_n);
+    if (!db || !itunesdb_valid(db, db_n)) {
+        free(db);
+        return 0;
+    }
+
+    size_t dlen = strlen(disk);
+    while (dlen > 1 && disk[dlen - 1] == '/') dlen--;
+
+    tracks = calloc(MAX_TRACKS, sizeof(*tracks));
+    if (!tracks) {
+        free(db);
+        perror("podium-library: memory");
+        return -1;
+    }
+    n_tracks = 0;
+    for (int i = first_root; i < argc; i++) {
+        /* Skip iPod_Control/ roots outright; Finder owns those files. */
+        if (dlen > 0 && strncmp(argv[i], disk, dlen) == 0 && argv[i][dlen] == '/') {
+            const char *rel = argv[i] + dlen + 1;
+            if (strcasecmp(rel, "iPod_Control") == 0 ||
+                strncasecmp(rel, "iPod_Control/", 13) == 0)
+                continue;
+        }
+        const char *base = strrchr(argv[i], '/');
+        uint32_t media = (base && !strcasecmp(base + 1, "Audiobooks")) ? MEDIA_AUDIOBOOK : MEDIA_MUSIC;
+        walk(argv[i], media, 0);
+    }
+    if (n_tracks == 0) {
+        free(db);
+        free(tracks);
+        tracks = NULL;
+        return 0;
+    }
+
+    struct loc_list locs = { 0 };
+    uint32_t mhlt_count = 0, max_tid = 0;
+    uint64_t max_dbid = 0;
+    size_t mhlt_ins = 0;
+    int sr = scan_mhlt(db, db_n, &locs, &mhlt_count, &max_tid, &max_dbid, &mhlt_ins);
+    if (sr <= 0) {
+        loc_list_free(&locs);
+        free(db);
+        free(tracks);
+        tracks = NULL;
+        return sr < 0 ? -1 : 0;
+    }
+
+    qsort(tracks, (size_t)n_tracks, sizeof(*tracks), by_path);
+
+    int *add_idx = malloc((size_t)n_tracks * sizeof(*add_idx));
+    uint32_t *new_ids = malloc((size_t)n_tracks * sizeof(*new_ids));
+    if (!add_idx || !new_ids) {
+        free(add_idx);
+        free(new_ids);
+        loc_list_free(&locs);
+        free(db);
+        free(tracks);
+        tracks = NULL;
+        perror("podium-library: memory");
+        return -1;
+    }
+
+    int n_add = 0;
+    char colon[1024], slash[1024];
+    for (int i = 0; i < n_tracks; i++) {
+        if (!track_is_player_local(&tracks[i], disk, dlen)) continue;
+        track_location(i, &tracks[i], disk, dlen, colon, sizeof(colon), slash, sizeof(slash));
+        if (loc_list_has(&locs, colon)) continue;
+        if (loc_list_add(&locs, colon) != 0) {
+            free(add_idx); free(new_ids); loc_list_free(&locs); free(db); free(tracks); tracks = NULL;
+            return -1;
+        }
+        add_idx[n_add++] = i;
+    }
+    loc_list_free(&locs);
+
+    if (n_add == 0) {
+        free(add_idx);
+        free(new_ids);
+        free(db);
+        free(tracks);
+        tracks = NULL;
+        return 0;
+    }
+
+    uint8_t guid[8];
+    int have_guid = (guid_hex && guid_from_text(guid_hex, guid)) || read_device_guid(disk, guid);
+    if (!have_guid) {
+        fprintf(stderr, "podium-library: no GUID; cannot re-sign merged native iTunesDB\n");
+        free(add_idx);
+        free(new_ids);
+        free(db);
+        free(tracks);
+        tracks = NULL;
+        return 0;
+    }
+
+    if ((uint64_t)mhlt_count + (uint64_t)n_add > UINT32_MAX ||
+        (uint64_t)max_tid + (uint64_t)n_add > UINT32_MAX) {
+        free(add_idx); free(new_ids); free(db); free(tracks); tracks = NULL;
+        return -1;
+    }
+
+    uint32_t mac = (uint32_t)time(NULL) + MAC_EPOCH;
+    struct buf new_mhits = { 0 };
+    for (int k = 0; k < n_add; k++) {
+        int ti = add_idx[k];
+        uint32_t tid = max_tid + 1u + (uint32_t)k;
+        uint64_t dbid = max_dbid + 1u + (uint64_t)k;
+        new_ids[k] = tid;
+        track_location(ti, &tracks[ti], disk, dlen, colon, sizeof(colon), slash, sizeof(slash));
+        mhit(&new_mhits, tid, dbid, &tracks[ti], colon, mac);
+    }
+
+    size_t sd1_off;
+    uint32_t sd1_hdr, sd1_tot;
+    if (!find_mhsd(db, db_n, 1, &sd1_off, &sd1_hdr, &sd1_tot)) {
+        free(new_mhits.p); free(add_idx); free(new_ids); free(db); free(tracks); tracks = NULL;
+        return -1;
+    }
+    int64_t new_sd1 = (int64_t)sd1_tot + (int64_t)new_mhits.n;
+    int64_t new_db = (int64_t)rd32(db + 8) + (int64_t)new_mhits.n;
+    if (new_sd1 > UINT32_MAX || new_db > UINT32_MAX ||
+        buf_splice(&db, &db_n, mhlt_ins, 0, new_mhits.p, new_mhits.n) != 0) {
+        free(new_mhits.p); free(add_idx); free(new_ids); free(db); free(tracks); tracks = NULL;
+        return -1;
+    }
+    free(new_mhits.p);
+    wr32(db + sd1_off + sd1_hdr + 8, mhlt_count + (uint32_t)n_add);
+    wr32(db + sd1_off + 8, (uint32_t)new_sd1);
+    wr32(db + 8, (uint32_t)new_db);
+
+    int r2 = merge_master_playlist(&db, &db_n, 2, new_ids, n_add, mac);
+    int r3 = merge_master_playlist(&db, &db_n, 3, new_ids, n_add, mac);
+    free(add_idx);
+    free(new_ids);
+    if (r2 < 0 || r3 < 0 || !itunesdb_valid(db, db_n) || !hash58_sign(db, db_n, guid)) {
+        fprintf(stderr, "podium-library: failed to merge into native iTunesDB\n");
+        free(db);
+        free(tracks);
+        tracks = NULL;
+        return -1;
+    }
+
+    snprintf(tmp, sizeof tmp, "%s.tmp", dbpath);
+    FILE *out = fopen(tmp, "wb");
+    if (!out || fwrite(db, 1, db_n, out) != db_n || fclose(out) != 0 || rename(tmp, dbpath) != 0) {
+        if (out) fclose(out);
+        unlink(tmp);
+        perror("podium-library: iTunesDB");
+        free(db);
+        free(tracks);
+        tracks = NULL;
+        return -1;
+    }
+    free(db);
+
+    if (views) {
+        int made = write_views(views);
+        if (made < 0)
+            fprintf(stderr, "podium-library: cannot write the view at %s\n", views);
+    }
+    free(tracks);
+    tracks = NULL;
+    printf("podium-library: merged %d track(s) into native iTunesDB\n", n_add);
+    return 1;
+}
+
+/* ---- Vault + working-copy survival across repeated computer syncs ---
+ *
+ * A computer sync (Finder/iTunes) removes BOTH the iTunesDB entry and the file
+ * on disk for any song listed in iTunesDB that is absent from the computer's
+ * library — even for files stored outside iPod_Control/. To keep
+ * player-downloaded songs alive across every sync:
+ *
+ *   - Originals live in <disk>/.iridium-originals/<relpath>, a dot-prefixed
+ *     vault folder that no iTunesDB entry ever points to.
+ *   - Working copies live at <disk>/<relpath>, which iTunesDB references.
+ *   - <disk>/.iridium-originals/db.stamp stores the last seen iTunesDB byte
+ *     size, SHA-1 digest, and active working-copy relative paths.
+ *   - If iTunesDB changed since db.stamp (a computer sync), missing working
+ *     copies are restored from the vault (when free space allows) and merged.
+ *   - If iTunesDB did NOT change since db.stamp and a previously active
+ *     working copy is missing, the owner deleted it on the player: remove its
+ *     vault original and prune any DB entry so it stays deleted.
+ *   - When free space is insufficient for a working copy, keep the original in
+ *     the vault, leave the song out of iTunesDB, and report it on stderr. */
+
+struct vault_stamp {
+    int has_stamp;
+    uint64_t db_size;
+    uint8_t db_sha1[20];
+    struct loc_list active;
+};
+
+static int db_fingerprint(const char *path, uint64_t *size_out, uint8_t sha1_out[20])
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    sha1_ctx c;
+    sha1_init(&c);
+    uint8_t buf[8192];
+    uint64_t total = 0;
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
+        sha1_update(&c, buf, n);
+        total += n;
+    }
+    int err = ferror(f);
+    fclose(f);
+    if (err || total == 0) return 0;
+    sha1_final(sha1_out, &c);
+    *size_out = total;
+    return 1;
+}
+
+static int hex_decode(const char *s, uint8_t *out, size_t nbytes)
+{
+    for (size_t i = 0; i < nbytes; i++) {
+        int hi = hex_digit(s[i * 2]), lo = hex_digit(s[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return 0;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 1;
+}
+
+static void stamp_load(const char *disk, struct vault_stamp *st)
+{
+    memset(st, 0, sizeof(*st));
+    char path[1200];
+    snprintf(path, sizeof path, "%s/" VAULT_DIR "/" VAULT_STAMP, disk);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[1200];
+    if (fgets(line, sizeof line, f)) {
+        char *sp = strchr(line, ' ');
+        if (sp) {
+            *sp++ = 0;
+            uint64_t sz = strtoull(line, NULL, 10);
+            sp[strcspn(sp, "\r\n")] = 0;
+            if (strlen(sp) == 40 && hex_decode(sp, st->db_sha1, 20)) {
+                st->has_stamp = 1;
+                st->db_size = sz;
+            }
+        }
+    }
+    if (st->has_stamp) {
+        while (fgets(line, sizeof line, f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (line[0]) (void)loc_list_add(&st->active, line);
+        }
+    }
+    fclose(f);
+}
+
+static int stamp_save(const char *disk, const struct loc_list *active)
+{
+    char dir[1200], path[1300], tmp[1400], dbpath[1200];
+    uint64_t sz = 0;
+    uint8_t sha1[20] = { 0 };
+    snprintf(dbpath, sizeof dbpath, "%s/iPod_Control/iTunes/iTunesDB", disk);
+    int have = db_fingerprint(dbpath, &sz, sha1);
+    if (!have) sz = 0;
+
+    snprintf(dir, sizeof dir, "%s/" VAULT_DIR, disk);
+    if (make_dirs(dir) != 0) return -1;
+    snprintf(path, sizeof path, "%s/" VAULT_DIR "/" VAULT_STAMP, disk);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return -1;
+    fprintf(f, "%llu ", (unsigned long long)sz);
+    for (int i = 0; i < 20; i++) fprintf(f, "%02x", sha1[i]);
+    fputc('\n', f);
+    for (size_t i = 0; i < active->n; i++)
+        fprintf(f, "%s\n", active->items[i]);
+    if (fclose(f) != 0 || rename(tmp, path) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+static int vault_dir_exists(const char *disk)
+{
+    char dir[1200];
+    struct stat st;
+    snprintf(dir, sizeof dir, "%s/" VAULT_DIR, disk);
+    return stat(dir, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static int make_parent_dirs(const char *path)
+{
+    char tmp[1200];
+    if (snprintf(tmp, sizeof tmp, "%s", path) >= (int)sizeof tmp) return -1;
+    char *slash = strrchr(tmp, '/');
+    if (!slash || slash == tmp) return 0;
+    *slash = 0;
+    return make_dirs(tmp);
+}
+
+/* Best-effort cleanup of empty parent directories strictly under vault_root. */
+static void prune_empty_parents(const char *path, const char *vault_root)
+{
+    char tmp[1200];
+    size_t vlen = strlen(vault_root);
+    if (snprintf(tmp, sizeof tmp, "%s", path) >= (int)sizeof tmp) return;
+    for (;;) {
+        char *slash = strrchr(tmp, '/');
+        if (!slash || (size_t)(slash - tmp) <= vlen) break;
+        *slash = 0;
+        if (rmdir(tmp) != 0) break;
+    }
+}
+
+/* Available bytes on disk, optionally capped by PODIUM_LIBRARY_MAX_FREE_BYTES
+ * for deterministic low-space testing. */
+static uint64_t avail_bytes(const char *disk)
+{
+    const char *cap = getenv("PODIUM_LIBRARY_MAX_FREE_BYTES");
+    uint64_t limit = UINT64_MAX;
+    if (cap && cap[0]) limit = strtoull(cap, NULL, 10);
+    struct statvfs sv;
+    if (statvfs(disk, &sv) != 0) return limit;
+    uint64_t fs_free = (uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize;
+    return fs_free < limit ? fs_free : limit;
+}
+
+static int move_to_vault(const char *work, const char *orig)
+{
+    if (make_parent_dirs(orig) != 0) return -1;
+    if (rename(work, orig) == 0) return 0;
+    if (errno == EXDEV && copy_file(work, orig) == 0 && unlink(work) == 0) return 0;
+    return -1;
+}
+
+/* Copy vault original -> working copy only if free space covers file + margin.
+ * Returns 1 when copied, 0 when skipped for low space, -1 on I/O error. */
+static int materialize_from_vault(const char *disk, const char *rel,
+                                  const char *orig, const char *work, uint64_t fsize)
+{
+    uint64_t avail = avail_bytes(disk);
+    if (fsize > UINT64_MAX - VAULT_SPACE_MARGIN || avail < fsize + VAULT_SPACE_MARGIN) {
+        fprintf(stderr,
+                "podium-library: low space: kept %s in vault (%llu bytes free, need %llu)\n",
+                rel, (unsigned long long)avail,
+                (unsigned long long)(fsize <= UINT64_MAX - VAULT_SPACE_MARGIN
+                                         ? fsize + VAULT_SPACE_MARGIN
+                                         : UINT64_MAX));
+        return 0;
+    }
+    if (make_parent_dirs(work) != 0 || copy_file(orig, work) != 0) {
+        fprintf(stderr, "podium-library: could not restore %s from vault; original kept\n", rel);
+        return -1;
+    }
+    return 1;
+}
+
+/* Walk a player-local working tree root, vaulting any new supported file and
+ * recording active working copies (and every relpath visited in this pass so
+ * vault_scan_orig does not retry a file just deferred for low space). */
+static void vault_scan_work(const char *disk, size_t dlen, const char *dir, int depth,
+                            struct loc_list *active, struct loc_list *seen)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    if (!d || depth > 8) { if (d) closedir(d); return; }
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.' || !strcmp(e->d_name, "LOST.DIR")) continue;
+        char p[1024];
+        struct stat st;
+        if (snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p) continue;
+        if (stat(p, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            vault_scan_work(disk, dlen, p, depth + 1, active, seen);
+            continue;
+        }
+        if (!S_ISREG(st.st_mode) || st.st_size <= 0 || !supported(e->d_name)) continue;
+        if (strncmp(p, disk, dlen) != 0 || p[dlen] != '/') continue;
+        const char *rel = p + dlen + 1;
+        if (strncasecmp(rel, "iPod_Control/", 13) == 0) continue;
+        if (!loc_list_has(seen, rel))
+            (void)loc_list_add(seen, rel);
+        char orig[1200];
+        if (snprintf(orig, sizeof orig, "%s/" VAULT_DIR "/%s", disk, rel) >= (int)sizeof orig)
+            continue;
+        struct stat ost;
+        if (stat(orig, &ost) != 0) {
+            if (move_to_vault(p, orig) != 0) {
+                fprintf(stderr, "podium-library: could not vault %s\n", rel);
+                continue;
+            }
+            if (materialize_from_vault(disk, rel, orig, p, (uint64_t)st.st_size) == 1)
+                (void)loc_list_add(active, rel);
+        } else {
+            if (!loc_list_has(active, rel))
+                (void)loc_list_add(active, rel);
+        }
+    }
+    closedir(d);
+}
+
+/* Walk the vault directory to restore Finder-removed copies (db_changed) or
+ * finalize owner deletions (!db_changed and rel was previously active). */
+static void vault_scan_orig(const char *disk, const char *vault_root, const char *dir, int depth,
+                            int db_changed, const struct vault_stamp *prev,
+                            const struct loc_list *seen,
+                            struct loc_list *active, struct loc_list *deleted)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    if (!d || depth > 8) { if (d) closedir(d); return; }
+    size_t vlen = strlen(vault_root);
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.' || (depth == 0 && !strcmp(e->d_name, VAULT_STAMP))) continue;
+        char orig[1200];
+        struct stat st;
+        if (snprintf(orig, sizeof orig, "%s/%s", dir, e->d_name) >= (int)sizeof orig) continue;
+        if (stat(orig, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            vault_scan_orig(disk, vault_root, orig, depth + 1, db_changed, prev, seen, active, deleted);
+            continue;
+        }
+        if (!S_ISREG(st.st_mode) || st.st_size <= 0 || !supported(e->d_name)) continue;
+        if (strncmp(orig, vault_root, vlen) != 0 || orig[vlen] != '/') continue;
+        const char *rel = orig + vlen + 1;
+        if (loc_list_has(seen, rel)) continue;
+        char work[1200];
+        if (snprintf(work, sizeof work, "%s/%s", disk, rel) >= (int)sizeof work) continue;
+        struct stat wst;
+        if (stat(work, &wst) == 0) {
+            if (!loc_list_has(active, rel)) (void)loc_list_add(active, rel);
+            continue;
+        }
+        if (!db_changed && loc_list_has(&prev->active, rel)) {
+            /* iTunesDB is unchanged since db.stamp, so the owner removed this
+             * working copy on the player: delete the vault original too. */
+            if (unlink(orig) == 0) {
+                prune_empty_parents(orig, vault_root);
+                (void)loc_list_add(deleted, rel);
+            }
+        } else {
+            /* Computer sync changed iTunesDB (or file was previously held back
+             * for low space): restore the working copy if space allows. */
+            if (materialize_from_vault(disk, rel, orig, work, (uint64_t)st.st_size) == 1) {
+                if (!loc_list_has(active, rel)) (void)loc_list_add(active, rel);
+            }
+        }
+    }
+    closedir(d);
+}
+
+static void sync_vault(const char *disk, int first_root, int argc, char **argv,
+                       struct vault_stamp *prev, struct loc_list *active, struct loc_list *deleted)
+{
+    size_t dlen = strlen(disk);
+    while (dlen > 1 && disk[dlen - 1] == '/') dlen--;
+
+    char dbpath[1200], vault_root[1200];
+    snprintf(dbpath, sizeof dbpath, "%s/iPod_Control/iTunes/iTunesDB", disk);
+    snprintf(vault_root, sizeof vault_root, "%s/" VAULT_DIR, disk);
+
+    uint64_t cur_size = 0;
+    uint8_t cur_sha1[20];
+    int have_db = db_fingerprint(dbpath, &cur_size, cur_sha1);
+    stamp_load(disk, prev);
+    int db_changed = !prev->has_stamp || !have_db ||
+                     prev->db_size != cur_size ||
+                     memcmp(prev->db_sha1, cur_sha1, 20) != 0;
+
+    struct loc_list seen = { 0 };
+    for (int i = first_root; i < argc; i++) {
+        if (dlen == 0 || strncmp(argv[i], disk, dlen) != 0 || argv[i][dlen] != '/')
+            continue;
+        const char *rel = argv[i] + dlen + 1;
+        if (strcasecmp(rel, "iPod_Control") == 0 ||
+            strncasecmp(rel, "iPod_Control/", 13) == 0)
+            continue;
+        vault_scan_work(disk, dlen, argv[i], 0, active, &seen);
+    }
+    if (vault_dir_exists(disk))
+        vault_scan_orig(disk, vault_root, vault_root, 0, db_changed, prev, &seen, active, deleted);
+    loc_list_free(&seen);
+}
+
+/* Remove any track whose location matches one of the colon paths in del_locs
+ * from a validated native iTunesDB (mhsd 1, plus referencing mhips in mhsd 2
+ * and 3), re-validate, and re-sign with hash58. Returns 1 when pruned, 0 when
+ * untouched, -1 on error. */
+static int tid_in_list(uint32_t tid, const uint32_t *list, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        if (list[i] == tid) return 1;
+    return 0;
+}
+
+static int prune_mhlp(uint8_t **pb, size_t *pn, uint32_t ds_type,
+                      const uint32_t *rm_tids, size_t n_rm)
+{
+    size_t sd_off;
+    uint32_t sd_hdr, sd_tot;
+    if (!find_mhsd(*pb, *pn, ds_type, &sd_off, &sd_hdr, &sd_tot)) return 0;
+    size_t sd_end = sd_off + sd_tot;
+    size_t mhlp = sd_off + sd_hdr;
+    if (mhlp + 0x0c > sd_end || memcmp(*pb + mhlp, "mhlp", 4) != 0) return 0;
+    uint32_t mhlp_hdr = rd32(*pb + mhlp + 4);
+    uint32_t pl_count = rd32(*pb + mhlp + 8);
+    if (mhlp_hdr < 0x5c || mhlp_hdr > sd_end - mhlp) return 0;
+
+    int touched = 0;
+    size_t po = mhlp + mhlp_hdr;
+    for (uint32_t pi = 0; pi < pl_count; pi++) {
+        uint8_t *b = *pb;
+        if (po + 0x18 > sd_end || memcmp(b + po, "mhyp", 4) != 0) return -1;
+        uint32_t ph = rd32(b + po + 4), pt = rd32(b + po + 8);
+        uint32_t mhod_cnt = rd32(b + po + 0x0c), mhip_cnt = rd32(b + po + 0x10);
+        if (ph < 0x6c || pt < ph || pt > sd_end - po) return -1;
+        size_t pl_end = po + pt;
+        size_t ho = po + ph;
+        for (uint32_t hi = 0; hi < mhod_cnt; hi++) {
+            if (ho + 0x18 > pl_end || memcmp(b + ho, "mhod", 4) != 0) return -1;
+            uint32_t hh = rd32(b + ho + 4), ht = rd32(b + ho + 8);
+            if (hh < 0x18 || ht < hh || ht > pl_end - ho) return -1;
+            ho += ht;
+        }
+        size_t mhips_start = ho, io = ho;
+        int has_rm = 0;
+        for (uint32_t ii = 0; ii < mhip_cnt; ii++) {
+            if (io + 0x24 > pl_end || memcmp(b + io, "mhip", 4) != 0) return -1;
+            uint32_t ih = rd32(b + io + 4), it = rd32(b + io + 8);
+            if (ih < 0x24 || it < ih || it > pl_end - io) return -1;
+            if (tid_in_list(rd32(b + io + 0x18), rm_tids, n_rm)) has_rm = 1;
+            io += it;
+        }
+        if (!has_rm) { po = pl_end; continue; }
+        if (io != pl_end) return -1;
+
+        struct buf nb = { 0 };
+        put(&nb, b + po, ph);
+        uint32_t kept_mhods = 0, kept_mhips = 0;
+        ho = po + ph;
+        for (uint32_t hi = 0; hi < mhod_cnt; hi++) {
+            uint32_t ht = rd32(b + ho + 8);
+            uint32_t kind = rd32(b + ho + 0x0c);
+            if (kind == 52 || kind == 53) { ho += ht; continue; }
+            put(&nb, b + ho, ht);
+            kept_mhods++;
+            ho += ht;
+        }
+        io = mhips_start;
+        for (uint32_t ii = 0; ii < mhip_cnt; ii++) {
+            uint32_t it = rd32(b + io + 8);
+            if (!tid_in_list(rd32(b + io + 0x18), rm_tids, n_rm)) {
+                put(&nb, b + io, it);
+                kept_mhips++;
+            }
+            io += it;
+        }
+        set32(&nb, 8, (uint32_t)nb.n);
+        set32(&nb, 0x0c, kept_mhods);
+        set32(&nb, 0x10, kept_mhips);
+        int64_t delta = (int64_t)nb.n - (int64_t)pt;
+        if (buf_splice(pb, pn, po, pt, nb.p, nb.n) != 0) { free(nb.p); return -1; }
+        size_t new_pl_len = nb.n;
+        free(nb.p);
+        sd_tot = (uint32_t)((int64_t)sd_tot + delta);
+        sd_end = sd_off + sd_tot;
+        wr32(*pb + sd_off + 8, sd_tot);
+        wr32(*pb + 8, (uint32_t)((int64_t)rd32(*pb + 8) + delta));
+        po += new_pl_len;
+        touched = 1;
+    }
+    return touched;
+}
+
+static int prune_native_db(const char *disk, const char *guid_hex, const struct loc_list *deleted)
+{
+    if (deleted->n == 0) return 0;
+    char dbpath[1200], tmp[1300];
+    snprintf(dbpath, sizeof dbpath, "%s/iPod_Control/iTunes/iTunesDB", disk);
+    size_t db_n = 0;
+    uint8_t *db = itunesdb_load(dbpath, &db_n);
+    if (!db || !itunesdb_valid(db, db_n)) { free(db); return 0; }
+
+    uint8_t guid[8];
+    int have_guid = (guid_hex && guid_from_text(guid_hex, guid)) || read_device_guid(disk, guid);
+    if (!have_guid) { free(db); return 0; }
+
+    struct loc_list del_colons = { 0 };
+    for (size_t i = 0; i < deleted->n; i++) {
+        char colon[1024];
+        colon[0] = ':';
+        size_t o = 1;
+        for (const char *p = deleted->items[i]; *p && o + 1 < sizeof colon; p++)
+            colon[o++] = (*p == '/') ? ':' : *p;
+        colon[o] = 0;
+        if (loc_list_add(&del_colons, colon) != 0) { loc_list_free(&del_colons); free(db); return -1; }
+    }
+
+    size_t sd1_off;
+    uint32_t sd1_hdr, sd1_tot;
+    if (!find_mhsd(db, db_n, 1, &sd1_off, &sd1_hdr, &sd1_tot)) {
+        loc_list_free(&del_colons); free(db); return 0;
+    }
+    size_t sd1_end = sd1_off + sd1_tot;
+    size_t mhlt = sd1_off + sd1_hdr;
+    if (mhlt + 0x0c > sd1_end || memcmp(db + mhlt, "mhlt", 4) != 0) {
+        loc_list_free(&del_colons); free(db); return 0;
+    }
+    uint32_t mhlt_hdr = rd32(db + mhlt + 4), count = rd32(db + mhlt + 8);
+    if (mhlt_hdr < 0x5c || mhlt_hdr > sd1_end - mhlt) {
+        loc_list_free(&del_colons); free(db); return 0;
+    }
+
+    struct buf kept = { 0 };
+    uint32_t *rm_tids = malloc((count ? count : 1) * sizeof(*rm_tids));
+    if (!rm_tids) { loc_list_free(&del_colons); free(db); return -1; }
+    size_t n_rm = 0;
+    uint32_t n_kept = 0;
+    size_t mo = mhlt + mhlt_hdr, items_start = mo;
+    for (uint32_t ti = 0; ti < count; ti++) {
+        if (mo + 0x14 > sd1_end || memcmp(db + mo, "mhit", 4) != 0) {
+            free(rm_tids); free(kept.p); loc_list_free(&del_colons); free(db); return -1;
+        }
+        uint32_t mh = rd32(db + mo + 4), mt = rd32(db + mo + 8), n_mhod = rd32(db + mo + 0x0c);
+        if (mh < 0x14 || mt < mh || mt > sd1_end - mo) {
+            free(rm_tids); free(kept.p); loc_list_free(&del_colons); free(db); return -1;
+        }
+        int drop_it = 0;
+        size_t ho = mo + mh, mhit_end = mo + mt;
+        for (uint32_t hi = 0; hi < n_mhod && ho + 0x18 <= mhit_end; hi++) {
+            uint32_t hh = rd32(db + ho + 4), ht = rd32(db + ho + 8);
+            if (hh < 0x18 || ht < hh || ht > mhit_end - ho) break;
+            if (rd32(db + ho + 0x0c) == 2 && ht >= 0x28) {
+                uint32_t enc = rd32(db + ho + 0x20), bytes = rd32(db + ho + 0x1c);
+                if (bytes <= ht - 0x28) {
+                    char loc[1024];
+                    loc[0] = 0;
+                    if (enc == 2) {
+                        size_t cpy = bytes < sizeof(loc) - 1 ? bytes : sizeof(loc) - 1;
+                        memcpy(loc, db + ho + 0x28, cpy);
+                        loc[cpy] = 0;
+                    } else if ((bytes % 2) == 0) {
+                        utf16le_to_utf8(db + ho + 0x28, bytes, loc, sizeof(loc));
+                    }
+                    if (loc[0] && loc_list_has(&del_colons, loc)) drop_it = 1;
+                }
+            }
+            ho += ht;
+        }
+        if (drop_it) rm_tids[n_rm++] = rd32(db + mo + 0x10);
+        else { put(&kept, db + mo, mt); n_kept++; }
+        mo = mhit_end;
+    }
+    loc_list_free(&del_colons);
+
+    if (n_rm == 0) {
+        free(rm_tids); free(kept.p); free(db); return 0;
+    }
+
+    size_t old_len = mo - items_start;
+    int64_t delta = (int64_t)kept.n - (int64_t)old_len;
+    if (buf_splice(&db, &db_n, items_start, old_len, kept.p, kept.n) != 0) {
+        free(rm_tids); free(kept.p); free(db); return -1;
+    }
+    free(kept.p);
+    wr32(db + mhlt + 8, n_kept);
+    wr32(db + sd1_off + 8, (uint32_t)((int64_t)sd1_tot + delta));
+    wr32(db + 8, (uint32_t)((int64_t)rd32(db + 8) + delta));
+
+    int r2 = prune_mhlp(&db, &db_n, 2, rm_tids, n_rm);
+    int r3 = prune_mhlp(&db, &db_n, 3, rm_tids, n_rm);
+    free(rm_tids);
+    if (r2 < 0 || r3 < 0 || !itunesdb_valid(db, db_n) || !hash58_sign(db, db_n, guid)) {
+        free(db); return -1;
+    }
+    snprintf(tmp, sizeof tmp, "%s.tmp", dbpath);
+    FILE *out = fopen(tmp, "wb");
+    if (!out || fwrite(db, 1, db_n, out) != db_n || fclose(out) != 0 || rename(tmp, dbpath) != 0) {
+        if (out) fclose(out);
+        unlink(tmp);
+        perror("podium-library: iTunesDB");
+        free(db);
+        return -1;
+    }
+    free(db);
+    printf("podium-library: removed %zu deleted track(s) from native iTunesDB\n", n_rm);
+    return 1;
+}
+
 /* Entry point: see the file comment for arguments and options. */
 int main(int argc, char **argv)
 {
@@ -1580,8 +2570,30 @@ int main(int argc, char **argv)
         else if (moved) printf("podium-library: %d files added from %s\n", moved, drop);
     }
 
+    /* Move new player-local files into the hidden vault, restore missing
+     * working copies after a computer sync, or delete originals when the owner
+     * deleted a working copy without a sync. */
+    struct vault_stamp vprev = { 0 };
+    struct loc_list vactive = { 0 }, vdeleted = { 0 };
+    sync_vault(disk, first_root, argc, argv, &vprev, &vactive, &vdeleted);
+    int use_vault = vprev.has_stamp || vactive.n > 0 || vdeleted.n > 0 || vault_dir_exists(disk);
+
     if (!force && native_db(disk)) {
-        printf("podium-library: preserved native iTunesDB (version >= 0x30)\n");
+        int pruned = prune_native_db(disk, name_guid, &vdeleted);
+        if (pruned < 0) {
+            loc_list_free(&vprev.active); loc_list_free(&vactive); loc_list_free(&vdeleted);
+            return 1;
+        }
+        int merged = merge_native_db(disk, name_guid, first_root, argc, argv, views);
+        if (merged < 0) {
+            loc_list_free(&vprev.active); loc_list_free(&vactive); loc_list_free(&vdeleted);
+            return 1;
+        }
+        if (use_vault)
+            (void)stamp_save(disk, &vactive);
+        if (pruned == 0 && merged == 0)
+            printf("podium-library: preserved native iTunesDB (version >= 0x30)\n");
+        loc_list_free(&vprev.active); loc_list_free(&vactive); loc_list_free(&vdeleted);
         return 0;
     }
 
@@ -1596,12 +2608,19 @@ int main(int argc, char **argv)
      * rebuild; an existing one is still valid for the same library. */
     int views_missing = views && access(views, F_OK) != 0;
     if (!force && !views_missing && !strcmp(old, now) && access(manifest, R_OK) == 0) {
+        if (use_vault)
+            (void)stamp_save(disk, &vactive);
+        loc_list_free(&vprev.active); loc_list_free(&vactive); loc_list_free(&vdeleted);
         printf("podium-library: unchanged (%s)\n", now);
         return 0;
     }
 
     tracks = calloc(MAX_TRACKS, sizeof(*tracks));
-    if (!tracks) { perror("podium-library: memory"); return 1; }
+    if (!tracks) {
+        loc_list_free(&vprev.active); loc_list_free(&vactive); loc_list_free(&vdeleted);
+        perror("podium-library: memory");
+        return 1;
+    }
     for (i = first_root; i < argc; i++) {
         /* An Audiobooks folder lists its MP3s as audiobooks too. */
         const char *base = strrchr(argv[i], '/');
@@ -1609,7 +2628,13 @@ int main(int argc, char **argv)
         walk(argv[i], media, 0);
     }
     qsort(tracks, (size_t)n_tracks, sizeof(*tracks), by_path);
-    if (write_outputs(disk, manifest, name_guid)) return 1;
+    if (write_outputs(disk, manifest, name_guid)) {
+        loc_list_free(&vprev.active); loc_list_free(&vactive); loc_list_free(&vdeleted);
+        return 1;
+    }
+    if (use_vault)
+        (void)stamp_save(disk, &vactive);
+    loc_list_free(&vprev.active); loc_list_free(&vactive); loc_list_free(&vdeleted);
     if (views) {
         int made = write_views(views);
         if (made < 0) {
