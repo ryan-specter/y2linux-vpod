@@ -1,114 +1,83 @@
-/* Hallmark · v2.0.0 | theme: custom (Iridium anodized paper) | genre: modern-minimal | hero: stage | nav: edge-aligned | footer: compact-row | signature: real 240p/360p framebuffer display with live scaling toggle */
-/* critique: Neutral slate stock with one accent per experience keeps 240p and 360p hardware captures dominant; light and dark themes share one token set with zero literal colors in layout CSS. */
-/* waive 1: System SF Pro / Helvetica Neue stack matches real Apple Classic / iPod UI typography without third-party font requests. */
+/* Hallmark · v2.0.0 | theme: printed iPod guide (2007) | genre: editorial | hero: working click wheel | nav: contents strip | footer: colophon | signature: real captured frames turned by a click wheel */
+/* critique: warm white paper, near-black ink, one iPod blue selection accent; real screens supply the only other colour. Light is the default, dark is the second theme. */
+/* Hallmark · waive 47b · one wheel frame around a captured RepriseOS screen · the owner asks for a working click wheel on the home page */
+
+@font-face {
+  font-family: "Source Sans 3";
+  src: url("../assets/fonts/source-sans-3-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Source Sans 3";
+  src: url("../assets/fonts/source-sans-3-latin-ext.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
 
 :root {
-  --paper: #f5f6f8;
+  --paper: #fbfaf7;
+  --paper-warm: #f1efe8;
   --sheet: #ffffff;
-  --bezel: #161a20;
-  --bezel-edge: #2c333e;
-  --ink: #11151b;
-  --ink-muted: #4c5664;
-  --line: #d4dbe4;
-  --line-strong: #b6c1cf;
-  --surface-tint: #ebf0f5;
-  --accent: #1b6ce0;
+  --ink: #131416;
+  --ink-soft: #44474b;
+  --muted: #696c70;
+  --line: #dedbd4;
+  --line-strong: #b8b4ac;
+  --accent: #0085e3;
+  --accent-strong: #0069b7;
   --accent-ink: #ffffff;
-  --accent-soft: #e6f0fc;
-  --status-ok: #1b6c46;
-  --status-ok-bg: #e8f5ee;
-  --status-warn: #8a4b08;
-  --status-warn-bg: #fdf2e3;
-  --status-block: #9c2b23;
-  --status-block-bg: #fbeaea;
+  --accent-wash: #e8f3fc;
+  --device: #141619;
+  --device-edge: #30343a;
+  --wheel-face: #f6f6f4;
+  --wheel-ring: #dededa;
+  --wheel-edge: #a6a7a4;
+  --wheel-center: #fbfbf9;
+  --wheel-shadow: rgba(19, 20, 22, 0.2);
+  --wash: rgba(0, 133, 227, 0.08);
 
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
-  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
+  --font-sans: "Source Sans 3", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --container: 1120px;
-  --gutter: clamp(1rem, 3vw, 2rem);
+  --measure: 68ch;
+  --gutter: clamp(1.15rem, 4vw, 3rem);
   --space-1: 0.5rem;
   --space-2: 1rem;
   --space-3: 1.5rem;
-  --space-4: 2.5rem;
-  --space-5: 4rem;
-  --space-6: 5.5rem;
-  --col-gap: 2.5rem;
-
-  --radius-sm: 6px;
+  --space-4: 2.25rem;
+  --space-5: 3.5rem;
+  --space-6: 5rem;
+  --radius-sm: 4px;
   --radius-md: 10px;
-  --radius-lg: 14px;
-  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-[data-site="vpod"] {
-  --accent: #0e6f89;
-  --accent-soft: #e3f2f6;
-}
-
-[data-site="repriseos"] {
-  --accent: #2348b8;
-  --accent-soft: #e8edfa;
-}
-
-[data-site="classic"] {
-  --accent: #3a516a;
-  --accent-soft: #e9eef3;
-}
-
-[data-site="rockbox"] {
-  --accent: #a64d08;
-  --accent-soft: #faefe3;
-}
-
-[data-site="lxde"] {
-  --accent: #1d6d4d;
-  --accent-soft: #e6f3ed;
+  --radius-lg: 20px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 [data-theme="dark"] {
-  --paper: #0e1116;
-  --sheet: #151a22;
-  --bezel: #07090c;
-  --bezel-edge: #303846;
-  --ink: #e8edf4;
-  --ink-muted: #98a4b5;
-  --line: #27303c;
-  --line-strong: #394557;
-  --surface-tint: #1b222c;
-  --accent: #5ba0ff;
-  --accent-ink: #0b1220;
-  --accent-soft: #17273d;
-  --status-ok: #6cd39f;
-  --status-ok-bg: #13281e;
-  --status-warn: #f0b464;
-  --status-warn-bg: #2c2011;
-  --status-block: #f28e86;
-  --status-block-bg: #2e1716;
-}
-
-[data-theme="dark"][data-site="vpod"] {
-  --accent: #5ac4de;
-  --accent-soft: #122830;
-}
-
-[data-theme="dark"][data-site="repriseos"] {
-  --accent: #7da0ff;
-  --accent-soft: #16213d;
-}
-
-[data-theme="dark"][data-site="classic"] {
-  --accent: #9bb4cf;
-  --accent-soft: #1d2630;
-}
-
-[data-theme="dark"][data-site="rockbox"] {
-  --accent: #f0a45a;
-  --accent-soft: #2e2012;
-}
-
-[data-theme="dark"][data-site="lxde"] {
-  --accent: #68cfa4;
-  --accent-soft: #142a21;
+  --paper: #101214;
+  --paper-warm: #171a1e;
+  --sheet: #181b20;
+  --ink: #f5f3ee;
+  --ink-soft: #cbc8c1;
+  --muted: #9c9fa4;
+  --line: #2b2f35;
+  --line-strong: #454a52;
+  --accent: #59a9ff;
+  --accent-strong: #88c0ff;
+  --accent-ink: #071522;
+  --accent-wash: #152536;
+  --device: #050607;
+  --device-edge: #343941;
+  --wheel-face: #1d2126;
+  --wheel-ring: #2e3339;
+  --wheel-edge: #565c64;
+  --wheel-center: #242a31;
+  --wheel-shadow: rgba(0, 0, 0, 0.55);
+  --wash: rgba(89, 169, 255, 0.12);
 }

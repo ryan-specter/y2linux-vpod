@@ -105,6 +105,11 @@ our engineering, never part of our product's story.
   legal notice, not a citation. Never remove, shorten or reword it away, and
   add one whenever you bring in someone else's code.
 
+- **Exception: the website and its credits (owner, 2026-12-23).** `www/` names the
+  people and projects this work builds on, with links, and names Ryan Specter as the
+  developer of Iridium and vPod. The credits page says exactly what was used (code, data
+  or reading) and agrees with `licenses/THIRD-PARTY.md`. Nobody removes a credit there.
+
 ## 2. Documentation voice
 
 Write for a human maintainer who has never seen this workspace's reference

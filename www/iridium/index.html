@@ -1,180 +1,110 @@
 <!doctype html>
-<html lang="en" data-site="iridium">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Iridium: Y2Linux shell, Quick Menu, and Screen Lock</title>
-  <meta name="description" content="Iridium provides light and dark OSOS-styled menus, the Quick Menu overlay, finger-only scrollbar, native Screen Lock enforcement, and safe flashing on the Innioasis Y2.">
-  <link rel="stylesheet" href="../shared/tokens.css">
-  <link rel="stylesheet" href="../shared/base.css">
-  <link rel="stylesheet" href="../shared/site.css">
+  <title>Iridium: the Y2 Linux shell, menus, and Quick Menu</title>
+  <meta name="description" content="Iridium is the Linux system layer for the Innioasis Y2: selector, first-start card setup, shared library, Quick Menu, Extras, Screen Lock, and recovery.">
+  <link rel="stylesheet" href="../shared/tokens.css?v=3">
+  <link rel="stylesheet" href="../shared/base.css?v=3">
+  <link rel="stylesheet" href="../shared/site.css?v=3">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
 
   <header class="site-header">
     <div class="wrap nav-row">
-      <a class="wordmark" href="../index.html"><span class="wordmark-mark" aria-hidden="true"></span>Iridium &amp; vPod</a>
-      <nav aria-label="Primary">
-        <ul class="nav-links">
-          <li><a href="index.html" aria-current="page">Iridium</a></li>
+      <a class="wordmark" href="../index.html">Iridium <span>&amp; vPod</span></a>
+      <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false" aria-label="Switch to dark theme">Dark</button>
+    </div>
+    <div class="contents-bar">
+      <nav class="wrap site-nav" aria-label="Site contents">
+        <ul>
+          <li><a href="../iridium/index.html" aria-current="page">Iridium</a></li>
           <li><a href="../vpod/index.html">vPod</a></li>
           <li><a href="../repriseos/index.html">RepriseOS</a></li>
           <li><a href="../ipod-classic/index.html">iPod Classic</a></li>
           <li><a href="../rockbox/index.html">Rockbox</a></li>
           <li><a href="../lxde/index.html">LXDE</a></li>
-          <li><button class="theme-btn" type="button" data-theme-toggle aria-pressed="false">Dark theme</button></li>
+          <li><a href="../guide/index.html">Guide</a></li>
+          <li><a href="../sync/index.html">Sync</a></li>
+          <li><a href="../how-it-was-built/index.html">How it was built</a></li>
+          <li><a href="../progress/index.html">Progress</a></li>
+          <li><a href="../developers/index.html">Developers</a></li>
+          <li><a href="../credits/index.html">Credits</a></li>
         </ul>
       </nav>
     </div>
   </header>
 
   <main id="main">
-    <section class="hero">
-      <div class="wrap hero-grid">
-        <div class="hero-copy">
-          <h1 class="hero-title">The Y2 shell built like an iPod.</h1>
-          <p class="hero-lead">Manage cards, wireless audio, updates, and guests from the wheel.</p>
-          <div class="actions">
-            <a class="btn-primary" href="../vpod/index.html">Inspect vPod runtime</a>
-            <a class="btn-secondary" href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/PREVIEW.md">Owner&rsquo;s guide</a>
-          </div>
-        </div>
-        <div class="screen-stage">
-          <div class="bezel" id="iridium-screen" data-scale="360p">
-            <div class="bezel-inner">
-              <img src="../assets/iridium-dark-quickmenu.png" alt="Iridium dark Quick Menu overlay with radio, USB, Wi-Fi, Bluetooth, and Advanced options" width="480" height="360" fetchpriority="high">
-            </div>
-          </div>
-          <div class="bezel-bar">
-            <p class="caption" data-scale-caption>Quick Menu opened with Menu + Select over a running guest</p>
-            <div class="scale-toggle" data-scale-controls data-target="iridium-screen" role="group" aria-label="Display scaling">
-              <button type="button" data-scale-value="240p" aria-pressed="false">240p native</button>
-              <button type="button" data-scale-value="360p" aria-pressed="true">360p scaled</button>
-            </div>
-          </div>
-        </div>
+    <section class="page-head">
+      <div class="wrap">
+        <h1>Iridium</h1>
+        <p class="lead">Iridium is the Linux side of the player: the menus, card setup, shared library, Quick Menu, Extras, Screen Lock, and the services that keep the Y2 running while an iPod system has the screen.</p>
       </div>
     </section>
-
-    <section class="section section-alt">
+    <section class="section">
+      <div class="wrap">
       <div class="wrap split">
         <div class="split-copy">
-          <h2>Light and dark menus with real contrast</h2>
-          <p>Iridium uses real OSOS light and dark title bars, battery sprites, bolt and plug glyphs, and right-pane sky artwork (<code>9540ea79</code>, <code>294debfb</code>). Both modes are rendered and checked at 240p and 360p inside Docker <code>uitest</code>.</p>
-          <ul>
-            <li>Press <strong>Menu + Select</strong> inside any guest for the Quick Menu.</li>
-            <li>Press <strong>Prev + Next + Play/Pause</strong> to toggle 1:1 240p vs 360p live.</li>
-            <li>SSH ships off by default with no developer keys installed.</li>
-          </ul>
-        </div>
-        <figure class="split-media">
-          <div class="pair-grid">
-            <img class="shot" src="../assets/iridium-dark-bolt.png" alt="Dark home menu with corrected light charging bolt icon" width="480" height="360" loading="lazy">
-            <img class="shot" src="../assets/iridium-light-general.png" alt="Light General settings menu showing plug icon" width="480" height="360" loading="lazy">
+          <div class="prose">
+            <h2>The shell around the iPod experience</h2>
+            <p>Iridium starts after Y2Linux has brought up the screen, card, sound, and wireless services. It shows a selector with the installed experiences. You move with the wheel and choose with the center button. Only one experience runs at a time, and the selector comes back when that experience stops.</p>
+            <p>Iridium also owns the parts that should not change when you switch software. A single music library is shared between RepriseOS, stock Classic, and Rockbox. Card setup and repair live here. So do the battery guard, the remote access switches, and the menu that installs extra games and extensions.</p>
+            <p>The menus follow the iPod&rsquo;s visual language rather than a separate settings app. There are light and dark title bars, real battery sprites, a finger-only scroll bar, and measured page slides. A key chord switches between sharp 240p and the full 480x360 panel at any time.</p>
           </div>
-          <figcaption class="shot-caption">Dark charging bolt fix (<code>294debfb</code>) beside the light General menu.</figcaption>
-        </figure>
+        </div>
+        <div class="split-media">
+<figure class="figure"><img src="../assets/iridium-light-general.png" alt="Iridium light General settings menu with Name and drive options" width="480" height="360"><figcaption>Light General settings, rendered by the host UI test.</figcaption></figure>
+        </div>
+      </div>
       </div>
     </section>
-
+    <section class="section section-warm">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>What you can do from Iridium</h2>
+          <p>These features are part of Iridium itself. Some are verified in the host tests; the list marks what still needs a live check on the Y2.</p>
+        </div>
+        <div class="figure-grid">
+          <figure class="figure"><img src="../assets/iridium-dark-quickmenu.png" alt="Iridium dark Quick Menu over a running guest" width="480" height="360"><figcaption>Quick Menu opens with Menu and Select over a running guest.</figcaption></figure>
+          <figure class="figure"><img src="../assets/iridium-lock.png" alt="Iridium four-digit Screen Lock tumbler screen" width="480" height="360"><figcaption>The Screen Lock tumbler mirrors the native iPod Classic code.</figcaption></figure>
+        </div>
+      </div>
+    </section>
     <section class="section">
       <div class="wrap">
-        <div class="section-head">
-          <h2>Finger-only scrollbar and measured page slides</h2>
-          <p>The 6 px three-part OSOS scrollbar stays hidden at rest and appears while a finger touches the capacitive wheel. Pushes and pops follow a measured quadratic ease-out curve across 8 frames (<code>064c3280</code>).</p>
+        <div class="prose">
+          <h2>Card setup and first start</h2>
+          <p>Put a blank microSD card in the Y2 and Iridium walks through setup on the player. It asks for your name, an iPod name, and which computer you use. Choose <strong>Mac (HFS+)</strong> if you sync only with a Mac and run Classic or RepriseOS. Choose <strong>Windows or Linux (FAT32)</strong> for Windows, Linux, or Rockbox. Rockbox cannot read HFS+.</p>
+          <p>The card is split into two parts: ordinary Y2Linux storage and a whole iPod disk. The default gives eighty percent to the iPod drive, and the wheel can change that share later in steps of five percent. An existing vPod card keeps its music and settings. A card that is missing shows a notice and nothing is erased.</p>
+          <h2>Quick Menu and Extras</h2>
+          <p>Press <strong>Menu and Select</strong> together while an iPod system runs. The Quick Menu gives you FM Radio, USB, Wi-Fi, Bluetooth, Output, Wireless Audio, YouTube Music, Extras, Restart, Shut Down, Power Off, and Advanced settings.</p>
+          <p><strong>Extras</strong> browses Click-wheel Games, RepriseOS Games, Apps, and Extensions without leaving the guest. Each item opens a full info page with version, author, description, size, and requirements. Downloads show a progress page. If you stage something and leave Extras, Iridium offers one restart to apply it, and the installed state is cached on the card so it survives a fresh boot or a reset card.</p>
+          <h2>Screen Lock, remote access, and recovery</h2>
+          <p>Iridium reads the native four-digit Screen Lock stored by Classic and RepriseOS and keeps a protected copy in its own data folder. Removing or swapping the card does not bypass the code. With no code set, no prompt appears. A forgotten code is cleared only by reinstalling Iridium.</p>
+          <p>SSH ships off, with no developer keys installed. Turn on SSH over Wi-Fi or USB under Settings, Remote Access, or through Advanced, Development in the Quick Menu. The login page shows the address, user, and a generated password. To leave a guest, use Quick Menu, Shut Down iPod. To run setup again without erasing music, use Settings, Reset, Set up again.</p>
+          <div class="callout"><strong>Flashing safety:</strong> Iridium packages write only BOOTIMG, RECOVERY, ANDROID, and USRDATA. They never write the preloader, bootloader, partition tables, NVRAM, or calibration partitions. In SP Flash Tool, always pick Download Only.</div>
+          <h2>How it is verified</h2>
+          <p>The light and dark menus, scroll bar, page slide, Screen Lock UI, Quick Menu, and Extras flow pass the host UI tests. Mac Finder sync and RepriseOS settings rows were seen on the real Y2 on 22 December 2026. Live Y2 timing, the Screen Lock entry and release cycle, and Extras install and restart are still open. Read <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and Progress</a> and <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/assets/quick-menu-extras/README.md">the Extras host proof</a> for the full record.</p>
         </div>
-        <figure>
-          <img class="shot-wide" src="../assets/iridium-slide-strip.png" alt="Sequential frames 28 to 35 showing a 160 px split list sliding horizontally while the preview pane stays still" width="1376" height="240" loading="lazy">
-          <figcaption class="shot-caption">Measured push slide frames (<code>push-frames-28-35.png</code>). Host Docker timing: 0.55 to 1.51 ms/frame with upscale on, 0.14 to 0.19 ms/frame with upscale off. Y2 hardware timing is not measured yet.</figcaption>
-        </figure>
       </div>
     </section>
 
-    <section class="section section-alt">
-      <div class="wrap split split-reverse">
-        <div class="split-copy">
-          <h2>Native Screen Lock enforcement</h2>
-          <p>Iridium reads the native iPod Classic and RepriseOS 4-digit Screen Lock state (<code>_locked</code> / <code>_unlocked</code>, 32-byte XOR format) and mirrors it to <code>/data/iridium/screen-lock</code> (<code>0600</code>) so removing or swapping the card does not bypass the code (<code>28b16041</code>).</p>
-          <ul>
-            <li>Enforced before Iridium menus, reset, card erase, and non-OSOS autostart.</li>
-            <li>Disabled automatically when no code is set or no OSOS-like firmware is installed.</li>
-            <li>A forgotten code is cleared only by reinstalling Iridium.</li>
-          </ul>
-        </div>
-        <figure class="split-media">
-          <img class="shot" src="../assets/iridium-lock.png" alt="Iridium four-digit combination lock tumbler screen styled after iPod Classic" width="480" height="360" loading="lazy">
-          <figcaption class="shot-caption">Tumbler UI rendered in Docker <code>uitest</code> (<code>test-screen-lock: ok</code>).</figcaption>
-        </figure>
-      </div>
-    </section>
-
-    <section class="section">
-      <div class="wrap">
-        <div class="section-head">
-          <h2>Quick Menu &gt; Extras over the running guest</h2>
-          <p>Browse Click-wheel Games, RepriseOS Games, Apps, and Extensions from inside any running guest without leaving it (<code>f81c7a5a</code>, <code>1fc76498</code>). Each item opens an info screen with version, author, description, size, and requirements (<code>81de6c57</code>). Downloads show progress, staged items get one Restart offer, and installed state is cached on the card at start (<code>6386cef8</code>) so fresh boot or reset cards show the right badges.</p>
-        </div>
-        <div class="pair-grid">
-          <figure>
-            <img class="shot" src="../assets/iridium-extras-info.png" alt="Extras item info screen showing version, author, description, size, needs, and OK prompt" width="480" height="360" loading="lazy">
-            <figcaption class="shot-caption">Item info page (host render).</figcaption>
-          </figure>
-          <figure>
-            <img class="shot" src="../assets/extras-progress.png" alt="Extras working page following download progress while RepriseOS keeps running" width="480" height="360" loading="lazy">
-            <figcaption class="shot-caption">Download progress over the running guest.</figcaption>
-          </figure>
-          <figure>
-            <img class="shot" src="../assets/extras-staged.png" alt="Extras list after staging a game, showing the item marked Staged" width="480" height="360" loading="lazy">
-            <figcaption class="shot-caption">Staged item in the catalog.</figcaption>
-          </figure>
-          <figure>
-            <img class="shot" src="../assets/extras-restart-confirm.png" alt="Extras restart confirmation asking to restart the iPod to finish" width="480" height="360" loading="lazy">
-            <figcaption class="shot-caption">One restart offer after leaving Extras.</figcaption>
-          </figure>
-        </div>
-        <p class="shot-caption">Host-render proof with a deterministic stub catalog, not real Y2 hardware. Full frames and caveats: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/assets/quick-menu-extras/README.md">Quick Menu Extras proof</a>. Live Y2 install/update/restart verification is pending.</p>
-      </div>
-    </section>
-
-    <section class="section section-alt">
-      <div class="wrap">
-        <div class="section-head">
-          <h2>First start, card formats, and flashing safety</h2>
-          <p>Blank microSD cards launch the setup wizard to pick <strong>Mac (HFS+)</strong> or <strong>Windows or Linux (FAT32)</strong>. Existing vPod drives keep their music and settings without erasing.</p>
-        </div>
-        <div class="notice">
-          <strong>Flashing rule:</strong> Iridium packages write only <code>BOOTIMG</code>, <code>RECOVERY</code>, <code>ANDROID</code>, and <code>USRDATA</code>. They never touch the preloader, bootloader, partition tables, NVRAM, or calibration partitions. In SP Flash Tool, always pick <strong>Download Only</strong>.
-        </div>
-        <div class="spec-row">
-          <div class="spec-item">
-            <div class="spec-label">Y2 live status</div>
-            <p class="spec-value">Offline since 08:14Z</p>
-          </div>
-          <div class="spec-item">
-            <div class="spec-label">Latest conduit commit</div>
-            <p class="spec-value"><code>064c3280</code> (public <code>cd44b226</code>)</p>
-          </div>
-          <div class="spec-item">
-            <div class="spec-label">Paired Classic capture</div>
-            <p class="spec-value">Not tested on real hardware</p>
-          </div>
-        </div>
-      </div>
-    </section>
   </main>
 
   <footer class="site-footer">
     <div class="wrap footer-row">
-      <a href="../index.html">Back to Iridium &amp; vPod hub</a>
+      <p>Iridium and vPod are independent projects by Ryan Specter. They have no tie to Apple or Innioasis. There is no public release yet.</p>
       <ul class="footer-links">
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features &amp; Progress</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/assets/quick-menu-extras/README.md">Quick Menu Extras Proof</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-23-dark-menus/README.md">Dark Menus Report</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-23-scroll-and-slide/README.md">Scroll &amp; Slide Report</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod">Repository</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and progress</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/licenses/THIRD-PARTY.md">Licences</a></li>
+        <li><a href="../credits/index.html">Credits</a></li>
       </ul>
     </div>
   </footer>
-  <script src="../shared/site.js" defer></script>
+  <script src="../shared/site.js?v=3" defer></script>
 </body>
 </html>

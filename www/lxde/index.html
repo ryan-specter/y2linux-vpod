@@ -1,114 +1,98 @@
 <!doctype html>
-<html lang="en" data-site="lxde">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LXDE Desktop on Iridium</title>
-  <meta name="description" content="Openbox, PCManFM, LXTerminal, and Rhythmbox on the 480x360 Innioasis Y2 panel with click-wheel pointer, VNC, and Gemini Voice.">
-  <link rel="stylesheet" href="../shared/tokens.css">
-  <link rel="stylesheet" href="../shared/base.css">
-  <link rel="stylesheet" href="../shared/site.css">
+  <title>LXDE Desktop on the Innioasis Y2</title>
+  <meta name="description" content="LXDE Desktop runs from the microSD card on the Y2 panel with Openbox, PCManFM, LXTerminal, Rhythmbox, wheel control, VNC, and remote access.">
+  <link rel="stylesheet" href="../shared/tokens.css?v=3">
+  <link rel="stylesheet" href="../shared/base.css?v=3">
+  <link rel="stylesheet" href="../shared/site.css?v=3">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
 
   <header class="site-header">
     <div class="wrap nav-row">
-      <a class="wordmark" href="../index.html"><span class="wordmark-mark" aria-hidden="true"></span>Iridium &amp; vPod</a>
-      <nav aria-label="Primary">
-        <ul class="nav-links">
+      <a class="wordmark" href="../index.html">Iridium <span>&amp; vPod</span></a>
+      <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false" aria-label="Switch to dark theme">Dark</button>
+    </div>
+    <div class="contents-bar">
+      <nav class="wrap site-nav" aria-label="Site contents">
+        <ul>
           <li><a href="../iridium/index.html">Iridium</a></li>
           <li><a href="../vpod/index.html">vPod</a></li>
           <li><a href="../repriseos/index.html">RepriseOS</a></li>
           <li><a href="../ipod-classic/index.html">iPod Classic</a></li>
           <li><a href="../rockbox/index.html">Rockbox</a></li>
-          <li><a href="index.html" aria-current="page">LXDE</a></li>
-          <li><button class="theme-btn" type="button" data-theme-toggle aria-pressed="false">Dark theme</button></li>
+          <li><a href="../lxde/index.html" aria-current="page">LXDE</a></li>
+          <li><a href="../guide/index.html">Guide</a></li>
+          <li><a href="../sync/index.html">Sync</a></li>
+          <li><a href="../how-it-was-built/index.html">How it was built</a></li>
+          <li><a href="../progress/index.html">Progress</a></li>
+          <li><a href="../developers/index.html">Developers</a></li>
+          <li><a href="../credits/index.html">Credits</a></li>
         </ul>
       </nav>
     </div>
   </header>
 
   <main id="main">
-    <section class="hero">
-      <div class="wrap hero-grid">
-        <div class="hero-copy">
-          <h1 class="hero-title">Compact Linux desktop on the 480x360 panel.</h1>
-          <p class="hero-lead">Openbox, PCManFM, LXTerminal, and Rhythmbox driven by wheel or VNC.</p>
-          <div class="actions">
-            <a class="btn-primary" href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/DESKTOP.md">Desktop guide</a>
-            <a class="btn-secondary" href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/GEMINI-VOICE.md">Gemini Voice setup</a>
-          </div>
-        </div>
-        <div class="screen-stage">
-          <div class="bezel" id="lxde-screen" data-scale="360p">
-            <div class="bezel-inner">
-              <img src="../assets/vnc-light-360p.png" alt="Iridium Remote and VNC setup screen rendered at 480x360" width="480" height="360" fetchpriority="high">
-            </div>
-          </div>
-          <div class="bezel-bar">
-            <p class="caption" data-scale-caption>Iridium Remote / VNC panel rendered at 480x360</p>
-            <div class="scale-toggle" data-scale-controls data-target="lxde-screen" role="group" aria-label="Display scaling">
-              <button type="button" data-scale-value="240p" aria-pressed="false">240p native</button>
-              <button type="button" data-scale-value="360p" aria-pressed="true">360p scaled</button>
-            </div>
-          </div>
-        </div>
+    <section class="page-head">
+      <div class="wrap">
+        <h1>LXDE Desktop</h1>
+        <p class="lead">A small Linux desktop lives on the microSD card and uses the same 480x360 panel. It is there for file work, a terminal, music, remote control, and a browser when the card has space.</p>
       </div>
     </section>
-
-    <section class="section section-alt">
-      <div class="wrap split">
-        <div class="split-copy">
-          <h2>Built for small screens and remote control</h2>
-          <p>The desktop experience starts Openbox with PCManFM, LXTerminal, and Rhythmbox (configured to read the vPod music drive directly). Drive it locally with the click wheel pointer or remotely over VNC.</p>
-          <ul>
-            <li>Volume buttons adjust ALSA <code>Master</code> cleanly on the Linux desktop.</li>
-            <li><code>iridium-voice</code> and <code>iridium-ai</code> connect via <code>http://&lt;player-ip&gt;:7420/setup</code>.</li>
-            <li>SSH and VNC remain off until enabled in Settings.</li>
-          </ul>
-        </div>
-        <figure class="split-media">
-          <img class="shot" src="../assets/vnc-dark.png" alt="Iridium dark Remote and VNC panel" width="320" height="240" loading="lazy">
-          <figcaption class="shot-caption">Dark-mode Remote / VNC panel rendered in Docker <code>uitest</code>.</figcaption>
-        </figure>
-      </div>
-    </section>
-
     <section class="section">
       <div class="wrap">
-        <div class="section-head">
-          <h2>Verification status</h2>
-          <p>Overlay configs and VNC/Remote panels are built and rendered in Docker <code>uitest</code>. A full live Y2 desktop + VNC session capture on the current 2026-12-23 build has not been recorded yet while the Y2 is offline.</p>
+      <div class="wrap split">
+        <div class="split-copy">
+          <div class="prose">
+            <h2>A pocket desktop when you need one</h2>
+            <p>Desktop mode starts a Debian armhf root file system from <code>/media/sd/podium-linux/rootfs.img</code>. Openbox, PCManFM, LXTerminal, and Rhythmbox give you a working X session without touching the player&rsquo;s recovery base in internal storage.</p>
+            <p>The system checks the desktop image before every start. If the check fails, the selector offers Repair or Reset desktop, which restores the clean copy kept beside it. The display runs at 72 dpi so applications use the small screen well.</p>
+            <p>The click wheel becomes a mouse wheel: one turn is one scroll step, Center is a left click, and Menu is Escape. Bluetooth keyboards and mice pair through BlueZ and appear to X directly. A browser, a file manager, and remote VNC sessions become possible, limited by the card and memory.</p>
+          </div>
         </div>
-        <div class="spec-row">
-          <div class="spec-item">
-            <div class="spec-label">Environment</div>
-            <p class="spec-value">Openbox, PCManFM, LXTerminal, Rhythmbox</p>
-          </div>
-          <div class="spec-item">
-            <div class="spec-label">Voice &amp; AI</div>
-            <p class="spec-value"><code>iridium-voice</code> + companion web UI</p>
-          </div>
-          <div class="spec-item">
-            <div class="spec-label">Live Y2 capture</div>
-            <p class="spec-value">Pending (Y2 offline since 08:14Z)</p>
-          </div>
+        <div class="split-media">
+<figure class="figure"><img src="../assets/vnc-light-360p.png" alt="Iridium Remote and VNC setup screen at 480x360" width="480" height="252"><figcaption>Iridium Remote and VNC panel rendered at 480x360.</figcaption></figure>
+        </div>
+      </div>
+      </div>
+    </section>
+    <section class="section section-warm">
+      <div class="wrap">
+        <div class="prose">
+          <h2>Starting and using the desktop</h2>
+          <ol>
+            <li>Pick Desktop in the Iridium selector. The desktop image is mounted and started in its own namespace, while Iridium&rsquo;s services keep running underneath.</li>
+            <li>Move the pointer with the wheel and click with Center. Menu is Escape. Volume buttons adjust the Linux master volume.</li>
+            <li>Open PCManFM to browse the shared drive, LXTerminal for commands, or Rhythmbox for music. The music folders are visible from the desktop.</li>
+            <li>For remote use, turn on VNC or SSH in Iridium Settings, Remote Access, then connect from another computer. The address and password appear on the player.</li>
+            <li>Leave the desktop from its menu or press the Iridium return shortcut. The selector starts the next experience.</li>
+          </ol>
+          <div class="callout"><strong>Status:</strong> the desktop image, overlay setup, and Remote and VNC panels are built and rendered in the host rig. A full live desktop and VNC capture on the current Y2 build has not been recorded yet while the player is offline. See <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/DESKTOP.md">the desktop guide</a> and <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/GEMINI-VOICE.md">Gemini Voice notes</a>.</div>
+        </div>
+        <div class="figure-grid">
+          <figure class="figure"><img src="../assets/vnc-dark.png" alt="Iridium dark Remote and VNC panel" width="320" height="148"><figcaption>The same Remote and VNC panel in the dark theme.</figcaption></figure>
         </div>
       </div>
     </section>
+
   </main>
 
   <footer class="site-footer">
     <div class="wrap footer-row">
-      <a href="../index.html">Back to Iridium &amp; vPod hub</a>
+      <p>Iridium and vPod are independent projects by Ryan Specter. They have no tie to Apple or Innioasis. There is no public release yet.</p>
       <ul class="footer-links">
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features &amp; Progress</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/DESKTOP.md">Desktop Docs</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/GEMINI-VOICE.md">Gemini Voice Docs</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod">Repository</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and progress</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/licenses/THIRD-PARTY.md">Licences</a></li>
+        <li><a href="../credits/index.html">Credits</a></li>
       </ul>
     </div>
   </footer>
-  <script src="../shared/site.js" defer></script>
+  <script src="../shared/site.js?v=3" defer></script>
 </body>
 </html>

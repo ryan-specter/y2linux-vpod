@@ -1,5 +1,5 @@
-/* Hallmark · v2.0.0 | theme: custom (Iridium anodized paper) | genre: modern-minimal | role: base */
-/* critique: Reset keeps overflow-x clipped, images intrinsic, focus-visible instant, and motion strictly reduced when requested. */
+/* Hallmark · v2.0.0 | theme: printed iPod guide (2007) | genre: editorial | role: base */
+/* critique: warm paper base, crisp Source Sans 3, instant focus rings, and a hard stop to motion when the reader asks for less. */
 
 *,
 *::before,
@@ -20,7 +20,7 @@ html {
   background-color: var(--paper);
   color: var(--ink);
   font-family: var(--font-sans);
-  line-height: 1.55;
+  line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -29,6 +29,7 @@ body {
   min-height: 100vh;
   background-color: var(--paper);
   color: var(--ink);
+  font-size: 1.0625rem;
 }
 
 img {
@@ -38,12 +39,13 @@ img {
 }
 
 a {
-  color: var(--accent);
-  text-underline-offset: 0.2em;
+  color: var(--accent-strong);
+  text-underline-offset: 0.18em;
+  text-decoration-thickness: 1px;
 }
 
 a:hover {
-  text-decoration-thickness: 2px;
+  color: var(--ink);
 }
 
 button,
@@ -54,15 +56,21 @@ textarea {
   color: inherit;
 }
 
+button {
+  cursor: pointer;
+}
+
 button:disabled,
-button[aria-disabled="true"] {
-  opacity: 0.45;
+input:disabled,
+select:disabled,
+textarea:disabled {
+  opacity: 0.55;
   cursor: not-allowed;
 }
 
 :focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline-offset: 3px;
 }
 
 h1,
@@ -80,20 +88,53 @@ table {
 h1,
 h2,
 h3 {
-  font-family: var(--font-display);
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.1;
+  font-family: var(--font-sans);
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  line-height: 1.06;
   color: var(--ink);
   overflow-wrap: break-word;
   min-width: 0;
   text-wrap: balance;
 }
 
+p {
+  text-wrap: pretty;
+}
+
 code,
 pre {
   font-family: var(--font-mono);
   font-size: 0.875rem;
+}
+
+code {
+  background-color: var(--paper-warm);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 0.08em 0.32em;
+}
+
+pre {
+  overflow-x: auto;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  background-color: var(--paper-warm);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  line-height: 1.55;
+}
+
+pre code {
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: var(--space-5) 0;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -107,5 +148,6 @@ pre {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
   }
 }

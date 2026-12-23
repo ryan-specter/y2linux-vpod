@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Check the static Iridium and vPod website under www/.
+
+Verifies that local links and images exist, every image has alt text, width and
+height, every page carries the same menu, no page contains an em dash, and the
+ignored test-network password does not appear anywhere in the site.
+"""
+import html.parser
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WWW = os.path.join(ROOT, "www")
+IGNORED = os.path.join(ROOT, "test-network.credentials.md")
+MENU = ["iridium", "vpod", "repriseos", "ipod-classic", "rockbox", "lxde",
+        "guide", "sync", "how-it-was-built", "progress", "developers", "credits"]
+
+
+class Check(html.parser.HTMLParser):
+    def __init__(self, path):
+        super().__init__(convert_charrefs=True)
+        self.path = path
+        self.errors = []
+        self.nav = []
+        self.in_nav = False
+        self.images = []
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "nav" and a.get("aria-label") == "Site contents":
+            self.in_nav = True
+        if tag == "a" and self.in_nav and "href" in a:
+            self.nav.append(self._target(a["href"]))
+        if tag == "img":
+            self.images.append(a)
+        if tag in ("a", "link") and "href" in a:
+            self.links.append(a["href"])
+        if tag in ("script", "img") and "src" in a:
+            self.links.append(a["src"])
+
+    def handle_endtag(self, tag):
+        if tag == "nav":
+            self.in_nav = False
+
+    def _target(self, href):
+        return os.path.normpath(os.path.join(os.path.dirname(self.path), href))
+
+    def finish(self, raw):
+        for img in self.images:
+            for attr in ("alt", "width", "height", "src"):
+                if not img.get(attr, "").strip():
+                    self.errors.append(f"image missing {attr}: {img.get('src', '?')}")
+        for href in self.links:
+            if href.startswith(("#", "http://", "https://", "mailto:", "data:")):
+                continue
+            target = self._target(href.split("#")[0].split("?")[0])
+            if not os.path.exists(target):
+                self.errors.append(f"missing local target: {href}")
+        expected = [os.path.normpath(os.path.join(WWW, name, "index.html")) for name in MENU]
+        if self.nav != expected:
+            self.errors.append(f"menu mismatch: {len(self.nav)} links, expected {len(expected)}")
+        if "\u2014" in raw:
+            self.errors.append("em dash found")
+        if "\u2013" in raw:
+            self.errors.append("en dash found")
+
+
+def main():
+    if not os.path.isdir(WWW):
+        print("site-check: www/ is missing")
+        return 1
+    pages = []
+    for base, _, files in os.walk(WWW):
+        for name in sorted(files):
+            if name.endswith(".html"):
+                pages.append(os.path.join(base, name))
+    pages.sort()
+    password = ""
+    if os.path.exists(IGNORED):
+        for line in open(IGNORED, encoding="utf-8", errors="ignore"):
+            if line.lower().startswith("password:"):
+                password = line.split(":", 1)[1].strip()
+                break
+    errors = []
+    for path in pages:
+        raw = open(path, encoding="utf-8").read()
+        check = Check(path)
+        check.feed(raw)
+        check.finish(raw)
+        rel = os.path.relpath(path, ROOT)
+        if check.nav != [os.path.normpath(os.path.join(WWW, name, "index.html")) for name in MENU]:
+            pass
+        errors.extend(f"{rel}: {err}" for err in check.errors)
+        if password and password in raw:
+            errors.append(f"{rel}: test-network password found")
+    for base, _, files in os.walk(WWW):
+        for name in files:
+            if not name.endswith((".css", ".js", ".json", ".html", ".md")):
+                continue
+            path = os.path.join(base, name)
+            text = open(path, encoding="utf-8", errors="ignore").read()
+            if "\u2014" in text:
+                errors.append(f"{os.path.relpath(path, ROOT)}: em dash found")
+            if password and password in text:
+                errors.append(f"{os.path.relpath(path, ROOT)}: test-network password found")
+    if errors:
+        for err in errors:
+            print(f"FAIL {err}")
+        return 1
+    print(f"site-check: ok, {len(pages)} pages, {len(MENU)} menu links each")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
