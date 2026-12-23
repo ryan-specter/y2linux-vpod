@@ -59,7 +59,7 @@ FLAVOURS = [
         "credits": 'Rockbox is made by the Rockbox contributors at <a href="https://www.rockbox.org">rockbox.org</a>.',
         "status": "Preview package. Hardware rows are not all complete for this exact build. Rockbox expects a Windows (FAT32) format card. The project website lists what is verified.",
         "shots": [
-            ("rockbox-audio.png", "Rockbox audio settings"),
+            ("rockbox-audio.png", "Rockbox Now Playing"),
             ("rockbox-plugins.png", "Rockbox plugins"),
         ],
         "extra": '<p>Rockbox source and documentation: <a href="https://github.com/Rockbox/rockbox">Rockbox on GitHub</a>.</p>',
@@ -74,7 +74,7 @@ FLAVOURS = [
         "title": "PodBox on an Innioasis Y2",
         "h1": "Rockbox, with a different plan.",
         "lead": "PodBox is a Rockbox fork for iPod classic hardware. vPod lets it run on your Innioasis Y2.",
-        "body": "PodBox is made by Anthony Fletcher. This package carries the latest PodBox iPod 6G build, with vPod and Iridium underneath.",
+        "body": "PodBox is made by <a href=\"https://github.com/anthonyfletcher/podbox\">Anthony Fletcher</a>. This package carries the latest PodBox iPod 6G build, with vPod and Iridium underneath.",
         "inside": [
             "PodBox build 261219 for iPod classic 6G, run by vPod on the Y2.",
             "Iridium and vPod support underneath.",
@@ -95,7 +95,7 @@ FLAVOURS = [
         "title": "RockPod on an Innioasis Y2",
         "h1": "Another take on the classic.",
         "lead": "RockPod is a Rockbox fork for iPod classic hardware. vPod lets it run on your Innioasis Y2.",
-        "body": "RockPod is made by nuxcodes. This package carries the RockPod 5.5 build, with vPod and Iridium underneath.",
+        "body": "RockPod is made by <a href=\"https://github.com/nuxcodes/rockpod\">nuxcodes</a>. This package carries the RockPod 5.5 build, with vPod and Iridium underneath.",
         "inside": [
             "RockPod 5.5 for iPod classic 6G, run by vPod on the Y2.",
             "Iridium and vPod support underneath.",
@@ -235,6 +235,7 @@ def build_site(f, docs):
 <div><p class="kicker">iPod classic firmware on your Y2</p><h2>Get it in Innioasis&nbsp;Updater.</h2></div>
 <div>
 <p><strong>This is iPod classic firmware.</strong> %(name)s is made for iPod classic hardware. vPod lets it run on your Innioasis Y2, and Innioasis Updater installs it for you.</p>
+<p class="small">When the Updater entry opens:</p>
 <ol><li>Connect your Y2 to your computer and open <strong>Innioasis Updater</strong>.</li>
 <li>Choose <strong>%(name)s</strong> in the firmware list for Y2.</li>
 <li>Click <strong>Install</strong> and leave the cable alone until the player finishes.</li></ol>
