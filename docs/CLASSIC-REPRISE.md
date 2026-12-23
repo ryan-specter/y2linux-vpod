@@ -37,6 +37,9 @@ absent.
 - `/Reprise/Firmware/reprise.bin` — the body, opened read-only by extensions
   that need the stock artwork.
 
+The two-way host bridge (data hypercall `0x101`, request files and the shared
+volume) is described in `docs/IRIDIUM-REPRISE-BRIDGE.md`.
+
 The Iridium side cannot run guest code and the guest cannot open a socket, so
 the two sides talk through the guest's own volume. That is the whole update
 protocol: one request file, one tool.

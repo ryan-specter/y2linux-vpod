@@ -1,5 +1,9 @@
 # Settings inside the iPod systems
 
+For the wider host/guest contract (the shared volume, request files, game
+installs and how the Wi-Fi, Bluetooth and YouTube Music extensions were built),
+see `docs/IRIDIUM-REPRISE-BRIDGE.md`.
+
 Most Iridium packages are sealed vPod players (`docs/EXPERIENCES.md`,
 "Features"): no desktop, no Reborn, no SSH. On those players the only interface
 is the guest's own, so Bluetooth audio, Wi-Fi and network audio streaming have
