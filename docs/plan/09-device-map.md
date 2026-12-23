@@ -220,6 +220,7 @@ display) showing the host's date, not by a register dump.
 | Item | Address | Contract |
 |---|---|---|
 | Battery mux | PMU `0x10` -> channel 1 | `mv = raw*2000/1023 + 2250`; the cell curve follows the guest gauge table from 3500 mV at 0 % to 4011 mV at 100 %, on and off a cable |
+| Cable predicate | PMU `0x4b` MBCS1 bit 2 | the guest tests this bit (`0x082dbe0c`) before the status bar reads the charger pin; MBCS1 is `0x07` on external power and `0x00` on battery. ADAPTOK stays clear |
 | Charger present | GPIO group 11 PDAT bit 4 | low while the modeled battery is charging (`c`), high when full (`f`), external resting (`r`) or on battery |
 | Charger state | PMU `0x4c` MBCS2 | `0x23` USB fast charge, `0x2a` battery full, `0x00` playing, `0x2b` powered but resting; bits 5:4 carry the USB source |
 | Charger limit | PMU `0x4d` MBCS3 | `0xd0` charging (VBATSTAT|ILIM), `0xe0` full (VBATSTAT|VLIM), `0xc0` on battery or external resting |

@@ -39,7 +39,7 @@ FLAVOURS = [
             ("wheel/c-04.png", "Cover Flow on the iPod classic wheel"),
         ],
         "extra": '<p>Read about <a href="' + MAIN + 'repriseos/extensions/">the RepriseOS extensions on the Y2</a>, including the official catalog and the extensions made here.</p>',
-        "sha": "de2308cc88d550e66cf283f01d9433235c4450490c091b2b0f390522b6f43154",
+        "sha": "f82858d23387c55d3954322b23c5c6b6ab8d7ebd741373739cc7c454333a38b3",
     },
     {
         "repo": "rockbox-vpod",
@@ -63,7 +63,7 @@ FLAVOURS = [
             ("rockbox-plugins.png", "Rockbox plugins"),
         ],
         "extra": '<p>Rockbox source and documentation: <a href="https://github.com/Rockbox/rockbox">Rockbox on GitHub</a>.</p>',
-        "sha": "a831ffc84557e05b708fde8763b5665c944931f98e203b1780104a0f93d142cd",
+        "sha": "18fa0de29b16f00a7da83a4bb154312aa471ef8ec005950685591a76fab5fbd1",
     },
     {
         "repo": "podbox-vpod",
@@ -84,7 +84,7 @@ FLAVOURS = [
         "status": "Preview package built from the latest PodBox iPod 6G build. Hardware verification is incomplete.",
         "shots": [],
         "extra": '<p>PodBox source: <a href="https://github.com/anthonyfletcher/podbox">anthonyfletcher/podbox on GitHub</a>.</p>',
-        "sha": "6cfd55fb281278f6f56abff8dc299d1db64466f08900f9c0b5cc519c2d805837",
+        "sha": "98b8b1f5ba5c71bc9a668a0173824bbfdf8c0e1c44f0b08d6016866aa0b258db",
     },
     {
         "repo": "rockpod-vpod",
@@ -105,7 +105,7 @@ FLAVOURS = [
         "status": "Preview package built from RockPod 5.5. Hardware verification is incomplete.",
         "shots": [],
         "extra": '<p>RockPod source: <a href="https://github.com/nuxcodes/rockpod">nuxcodes/rockpod on GitHub</a>.</p>',
-        "sha": "0950f18f4f4268a9f700079d70b3d88995e6cc5296de17b8f98d1ea6d2b245f2",
+        "sha": "de05e6b956c48c41fb6eee6a508ecdc5c6e232c2e46b93f6bfae664bc1f19ddb",
     },
     {
         "repo": "ipod-classic-vpod",
@@ -130,7 +130,7 @@ FLAVOURS = [
             ("wheel/cf-open.png", "Cover Flow in iPod classic"),
         ],
         "extra": '',
-        "sha": "831a7135ec4218c73871129085e11eb7cccca6b083bafc2bd07b089fb11b13c5",
+        "sha": "e9a841884d2a9934d2190b43d6aa1205a2767ae9bf29f43ea6d6cdd94cb059b1",
     },
 ]
 
@@ -258,7 +258,7 @@ def build_site(f, docs):
 <div>
 <p>%(status)s</p>
 <p class="actions"><a class="btn" href="%(release_url)s">Open the %(version)s release</a> <a class="btn" href="%(issues)s">Report issues</a> <a class="btn" href="%(main)sget/#preview">All preview builds</a></p>
-<p class="small">File: <code>rom_y2.zip</code>. SHA-256: <code>%(sha)s</code>. Back up your music and card first. The flash writes the player and leaves the card as it is. On the first start, put the card in if it is out, then follow the questions. A new card is wiped and repartitioned for vPod so your iPod gets its own partition. Later, Settings, Reset, Set up again runs those questions and keeps the music.</p>
+<p class="small">File: <code>rom_y2.zip</code>. SHA-256: <code>%(sha)s</code>. Back up your music and card first. The flash writes the player and leaves the card as it is. On the first start, put the card in if it is out, then follow the questions. Select is Choose a Network. Menu is Don't connect. If it offers newer software, Menu is Use this version. A new card is wiped and repartitioned for vPod so your iPod gets its own partition. Later, Settings, Reset, Set up again runs those questions and keeps the music.</p>
 <p class="small">Discord: <a href="https://discord.gg/zHrT2zrcek">Innioasis / Timmkoo mod community</a>. <a href="%(get)s">Read the full Innioasis Updater steps on the main site</a>.</p>
 </div>
 </div></section>

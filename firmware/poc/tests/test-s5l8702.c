@@ -2732,7 +2732,7 @@ int main(void) {
     g_test_us += 300ull; s5l8702_tick(g_test_us);
     uint32_t mbcs1 = 0;
     s5l8702_mem_read(0x3c60000cu, 4, &mbcs1);
-    assert(mbcs1 == 0x03u);
+    assert(mbcs1 == 0x07u);
     /* The pin is released with the latch on that same read unless the hold
      * switch also holds it, which this test may have set: the release is
      * measured on the player, where the guest sees the cable change twice. */
@@ -3084,7 +3084,7 @@ int main(void) {
         assert(dock_presented() == 1);
         assert(pmu_adc(7u, 0) == 860u);
         assert((pmu_adc(7u, 1) >> 4) == 13u);
-        assert(pmu_i2c_read(0x4bu) == 0x03u);
+        assert(pmu_i2c_read(0x4bu) == 0x07u);
         assert(pmu_i2c_read(0x4cu) == 0x2au);
         assert(pmu_i2c_read(0x4du) == 0xe0u);
 
@@ -3119,7 +3119,7 @@ int main(void) {
         write_live_power_json("{\"battery\":{\"percent\":80,\"status\":\"Charging\","
                               "\"charging\":true,\"full_latched\":false}}");
         poll_live_power();
-        assert(pmu_i2c_read(0x4bu) == 0x03u);
+        assert(pmu_i2c_read(0x4bu) == 0x07u);
         assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) == 0u);                     /* charging pin low */
@@ -3136,7 +3136,7 @@ int main(void) {
         write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
                               "\"charging\":true,\"full_latched\":true}}");
         poll_live_power();
-        assert(pmu_i2c_read(0x4bu) == 0x03u);
+        assert(pmu_i2c_read(0x4bu) == 0x07u);
         assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0xe0u);
         {
             uint32_t eic = 0;
@@ -3174,7 +3174,7 @@ int main(void) {
         write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Not charging\","
                               "\"charging\":false,\"full_latched\":false}}");
         poll_live_power();
-        assert(pmu_i2c_read(0x4bu) == 0x03u);
+        assert(pmu_i2c_read(0x4bu) == 0x07u);
         assert(pmu_i2c_read(0x4cu) == 0x2bu && pmu_i2c_read(0x4du) == 0xc0u);
         assert((pmu_i2c_read(0x04u) & 0x02u) != 0u);     /* INT3.CHGHALT */
         assert((pmu_i2c_read(0x04u) & 0x02u) == 0u);     /* clear-on-read */
@@ -3208,7 +3208,7 @@ int main(void) {
         assert(pmu_batt_mv() >= 3964u && pmu_batt_mv() <= 4011u);
         /* A front-end frame can also report external resting ('r'). */
         send_battery_frame("%080r");
-        assert(pmu_i2c_read(0x4bu) == 0x03u);
+        assert(pmu_i2c_read(0x4bu) == 0x07u);
         assert(pmu_i2c_read(0x4cu) == 0x2bu && pmu_i2c_read(0x4du) == 0xc0u);
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) != 0u);
@@ -3261,7 +3261,7 @@ int main(void) {
         assert((pend & (1u << 3)) != 0u);
         assert((pmu_i2c_read(0x04u) & 0x10u) != 0u);   /* INT3.USBLIMON */
         assert((pmu_i2c_read(0x04u) & 0x10u) == 0u);  /* clear-on-read */
-        assert(pmu_i2c_read(0x4bu) == 0x03u);
+        assert(pmu_i2c_read(0x4bu) == 0x07u);
         assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
         s5l8702_mem_read(0x3cf00164u, 4, &chgpin);
         assert((chgpin & 0x10u) == 0u);       /* charging: charger pin low */

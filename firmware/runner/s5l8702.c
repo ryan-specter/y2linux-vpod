@@ -1338,10 +1338,11 @@ static void pmu_update_battery(void) {
     s5l.pmu[0x55] = (uint8_t)((adc >> 2) & 0xffu);
     s5l.pmu[0x56] = 0;
     s5l.pmu[0x57] = (uint8_t)(0x80u | (adc & 3u));
-    /* Report USB power only (USBPRES|USBOK) rather than wall-adapter ADAPTOK,
-     * which puts the retail power manager into a full-screen charging lock.
-     * MBCS1 is the stored copy; a wall adapter gets USBOK without USBPRES so
-     * the battery icon can charge while OOCSTAT keeps the USB stack off. */
+    /* MBCS1 is USBPRES|USBOK plus bit 2. The guest's cable predicate at
+     * 0x082dbe0c tests bit 2; with only 0x03 the status bar never reads the
+     * charger pin (0x08085b10 / 0x080498c0), so percent can track while the
+     * bolt never appears. ADAPTOK stays clear so the retail manager does not
+     * enter a full-screen charging lock. OOCSTAT still owns the USB session. */
     s5l.pmu[0x4b] = pmu_mbcs1_power();
     /* MBCS2/MBCS3 carry the charger state machine: charging is USB_FAST with
      * ILIM, full is BAT_FULL with VLIM, and battery power is PLAY. External
@@ -5372,8 +5373,9 @@ static int pmu_vbus(void) {
                            pin ? atoi(pin) != 0 : pmu_live_cable());
 }
 
-/* Charging power that is not a USB data session: a wall adapter. MBCS1 gets
- * USBOK only, but OOCSTAT and the USB-inserted pin stay off, because the guest
+/* Charging power that is not a USB data session: a wall adapter. MBCS1 still
+ * reports USBPRES|USBOK|bit2 so the guest cable predicate can see charge
+ * power; OOCSTAT and the USB-inserted pin stay off, because the guest
  * power driver starts its USB stack from OOCSTAT.EXTON2, not from MBCS1. */
 static int pmu_charge_power(void) {
     /* The PMU's external-power state follows the known host charge letter,
@@ -5390,9 +5392,10 @@ static int pmu_charge_power(void) {
 }
 
 static uint8_t pmu_mbcs1_power(void) {
-    /* USBPRES|USBOK on any external power. OOCSTAT and the USB-inserted pin
-     * stay off for a wall adapter, so this is the only place it is visible. */
-    return pmu_charge_power() ? 0x03u : 0x00u;
+    /* USBPRES|USBOK|bit2 on any external power. Bit 2 is the cable predicate
+     * the guest uses before it draws Charging; OOCSTAT still follows the USB
+     * session so a wall adapter can charge without starting the USB stack. */
+    return pmu_charge_power() ? 0x07u : 0x00u;
 }
 
 /* The cable's edges, latched into INT2.EXT2ON2R on a rise and EXT2ON2F on a
