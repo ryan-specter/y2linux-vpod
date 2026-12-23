@@ -119,9 +119,8 @@ pre {
   overflow-x: auto;
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--line);
-  border-left: 3px solid var(--accent);
   background-color: var(--paper-warm);
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  border-radius: var(--radius-sm);
   line-height: 1.55;
 }
 
