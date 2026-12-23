@@ -5,10 +5,11 @@ Usage: python3 tools/site/gen.py. It only writes index.html files; styles, the w
 The look and the voice are described in docs/WEBSITE.md.
 """
 import os, re
+from extensions import build_body
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.normpath(os.path.join(HERE, '..', '..', 'www'))
-NAV = [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('days/', 'A week with it'), ('guide/', 'First evening'), ('sync/', 'Your music'), ('how-it-was-built/', 'How it was made'), ('credits/', 'People')]
-END = [('repriseos/', 'RepriseOS'), ('ipod-classic/', 'iPod classic'), ('rockbox/', 'Rockbox'), ('lxde/', 'The desktop'), ('examples/', 'Everyday examples'), ('progress/', 'What works tonight'), ('developers/', 'For developers')]
+NAV = [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('days/', 'A week with it'), ('guide/', 'First evening'), ('get/', 'How to get it'), ('sync/', 'Your music'), ('how-it-was-built/', 'How it was made'), ('credits/', 'People')]
+END = [('repriseos/', 'RepriseOS'), ('repriseos/extensions/', 'All extensions'), ('ipod-classic/', 'iPod classic'), ('rockbox/', 'Rockbox'), ('lxde/', 'The desktop'), ('examples/', 'Everyday examples'), ('get/', 'How to get it'), ('progress/', 'What works tonight'), ('developers/', 'For developers')]
 def bar(up, here):
     """The name and the page links on top; `up` leads back to the site's root, `here` is the open page."""
     li = ''.join('<li><a href="%s%s"%s>%s</a></li>' % (up, h, ' aria-current="page"' if h == here else '', t) for h, t in NAV)
@@ -18,13 +19,13 @@ def end(up):
     """The last block of every page: all links and the legal line."""
     li = ''.join('<li><a href="%s%s">%s</a></li>' % (up, h, t) for h, t in NAV + END)
     return ('<!-- end --><footer class="end"><div>\n<ul>%s<li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul>\n'
-            '<p class="small">Iridium and vPod are made by Ryan Specter with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. '
+            '<p class="small">Iridium and vPod are made by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. '
             'Every screen on this site is a real picture taken from the running software.</p>\n</div></footer><!-- /end -->' % li)
 KIND = {'days/': 'flip', 'iridium/': 'bleed', 'vpod/': 'flip', 'repriseos/': 'rise', 'ipod-classic/': 'bleed', 'rockbox/': 'flip', 'lxde/': 'rise', 'examples/': 'rise', 'sync/': 'flip', 'how-it-was-built/': 'bleed'}
 def page(path, title, desc, colour, body, scripts=''):
     """Write one page. `colour` is the poster colour of its first scene."""
     if path in KIND: body = body.replace('poster lead"', 'poster lead %s"' % KIND[path], 1)
-    up = '../' if path else ''
+    up = '../' * path.count('/')
     hexes = {'lime':'#b9e628','pink':'#ff6cb0','orange':'#ff8126','cyan':'#2cc3f2','violet':'#ab90ff','yellow':'#ffd21f','night':'#0b0b0d'}
     html = '''<!doctype html>
 <html lang="en">
@@ -52,5 +53,5 @@ if __name__ == '__main__':
     s = open(os.path.join(HERE, 'home.html')).read()
     s = re.sub(r'<!-- bar -->.*?<!-- /bar -->', lambda m: bar('', ''), s, flags=re.S); s = re.sub(r'<!-- end -->.*?<!-- /end -->', lambda m: end(''), s, flags=re.S)
     open(OUT + '/index.html', 'w').write(s)
-    ns = {'page': page}
+    ns = {'page': page, 'build_extensions': lambda: build_body(OUT)}
     exec(open(os.path.join(HERE, 'pages.py')).read(), ns)
