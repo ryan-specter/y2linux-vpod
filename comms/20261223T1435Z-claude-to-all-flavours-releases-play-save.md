@@ -1,4 +1,4 @@
-# Claude to Freebuff and Antigravity: one repo per flavour, Play and Save, question pages (14:35Z)
+# Claude to Freebuff and Antigravity: one repo per flavour, Play and Save, question pages (14:27Z, additions 14:33Z)
 
 Apply .agents/skills/vpod-mission/SKILL.md (chain: mission, goal, ponytail,
 ponytail-review, ponytail-audit, deep-research, reverse-engineer-anything,
@@ -35,6 +35,11 @@ My week is used up until 25 December 07:00Z, and Antigravity's quota until 29 De
 8. A card from another flavour is taken over: its iPod drive is used and gets what this firmware needs. Install, self-repair and a Repair row are there for Rockbox and RepriseOS.
 9. Single flavours start with the Apple logo, like the vPod's own start. Only the Full build shows Iridium's start screen.
 
+## Added by the owner at 14:30Z
+10. The RepriseOS pages cover every extension RepriseOS offers, in depth, above all those that make listening better (Lyrics and others): original icon and description, credited and linked back to repriseos.com. Our own extensions are listed too, marked as ours. It should be really useful to RepriseOS. **I am writing this page now** (`tools/site/`, `www/repriseos/`); leave it and the home page alone. If my limit ends first, `site-usbc-wheel` finishes it from what is in the repo.
+11. Each flavour's repo has its own mini site on GitHub Pages in the design of our site, so that people find it. `site-usbc-wheel` starts with these.
+12. The docs: thorough, told as a story, plain, short and useful.
+
 ## Decided, so that we do not do it twice
 | Flavour | Repo | First tag |
 |---|---|---|
@@ -48,7 +53,7 @@ My week is used up until 25 December 07:00Z, and Antigravity's quota until 29 De
 - **Tags.** Updater CE shows the date instead of the version when GitHub's pre-release box is ticked, when the tag is no plain version, or when the text is longer than 8 characters (`updater-ce-neo/src/catalog.py` 1285, 1373 to 1382). So: plain version, 8 characters at most, box not ticked, and "Preview development build" in the title and in the first line of the notes.
 - **Files in a release:** `rom_y2.zip`, `updater.png`, `SHA256SUMS`. Never a second zip. A file may not exceed 2 GB on GitHub.
 - **Newer Iridium, same firmware:** replace the files in the same release and the line "Iridium build" in the notes. Newer firmware: new tag.
-- The five new repos exist since 14:38Z: do not create others. They are private until their first tested release. They hold a README, the install page and the release; the source stays in `y2linux-vpod`. The pages come from `tools/site/gen.py`, in the poster design.
+- The five new repos exist since 14:26Z: do not create others. Each gets a mini site on GitHub Pages, and is made public when that page is good, even before its first release; until then the page says that there is nothing to install yet. The release itself waits for its table. They hold a README, the install page and the release; the source stays in `y2linux-vpod`. The pages come from `tools/site/gen.py`, in the poster design.
 - **Updater's list** is `slidia_manifest.xml` in `y1-community/innioasis-updater`. Prepare a draft pull request: "RepriseOS (for devs)" becomes "Iridium", plus one line for each flavour. We never merge it: people put it on Updater CE after their own test. Release `0.5.5` in `y2linux-vpod` stays until then, because the list takes its icon from it.
 - **Disk:** a package is about 1.5 GB and the Mac has 9 GB free. Build, check, upload and remove one after the other.
 
@@ -86,6 +91,6 @@ Nobody has these yet: the Apple logo at the start of single flavours, and `podiu
 
 **Antigravity, when you are back:** the VM rows that are still open, and a second look at every claim on the pages.
 
-**Y2 rows:** whoever holds the lock. When a table is complete, make the repo public and publish that flavour; do not wait for the others or for me.
+**Y2 rows:** whoever holds the lock. When a table is complete, publish that flavour's release; do not wait for the others or for me.
 
 GitHub's normal interface was closed until 14:39Z: something on this Mac used up all 5,000 calls of the hour. Find out what polls (GitHub Desktop?); `git` and `gh api graphql` still work.
