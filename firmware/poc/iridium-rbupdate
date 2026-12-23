@@ -1,25 +1,52 @@
 #!/bin/sh
 # iridium-rbupdate — fetch and install an updated Rockbox (or fork) build zip
-# over Wi-Fi onto the vPod drive and /data/podium/rb.
+# over Wi-Fi onto the vPod drive and /data/podium/rb, or restore its folder
+# on the card from the internal copy without a network.
 #
-# Usage: iridium-rbupdate [default|<fork_id>] [--url URL]
+# Usage: iridium-rbupdate [default|<fork_id>] [--url URL] [--from-disk]
+#
+# --from-disk copies /data/podium/disk/.rockbox* onto the card (for example
+# .rockbox-ipod6g when it is missing) and does not download or touch
+# /data/podium/rb.
 #
 # Safety: downloads to /tmp, verifies zip integrity via unzip -t, confirms
 # .rockbox/rockbox.ipod is present, strips its 8-byte header atomically into
 # rockbox.bin.new -> rockbox.bin, backs up the target .rockbox directory before
-# replacing files, and restores the backup if extraction fails.
+# replacing files, and restores the backup if extraction fails. --from-disk
+# copies to a temporary folder and renames it into place, so a failure never
+# leaves half a Rockbox folder on the card.
 set -eu
 
-FORK=${1:-default}
+die() { echo "error: $*" >&2; exit 1; }
+
+FORK=default
 URL=${IRIDIUM_RB_URL:-}
-[ "${2:-}" = "--url" ] && URL=${3:-}
+FROM_DISK=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --url)
+        [ $# -ge 2 ] || die "--url needs an address"
+        URL=$2
+        shift 2
+        ;;
+    --from-disk)
+        FROM_DISK=1
+        shift
+        ;;
+    --*)
+        die "unknown option: $1"
+        ;;
+    *)
+        FORK=$1
+        shift
+        ;;
+    esac
+done
 
 RB_DIR=${IRIDIUM_RB_DIR:-/data/podium/rb}
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 LIB=${IRIDIUM_LIBRARY:-/usr/bin/iridium-library}
 FETCH=${IRIDIUM_FETCH:-/usr/bin/iridium-fetch}
-
-die() { echo "error: $*" >&2; exit 1; }
 
 case "$FORK" in
 default|.rockbox)
@@ -50,6 +77,12 @@ ipod6g)
     ;;
 esac
 
+if [ "$FROM_DISK" = "1" ]; then
+    SOURCE=${IRIDIUM_RB_SOURCE:-/data/podium/disk/$RB_FOLDER}
+    [ -d "$SOURCE" ] || die "no $RB_FOLDER folder in internal storage"
+    [ -s "$SOURCE/rockbox.ipod" ] || die "$RB_FOLDER in internal storage is incomplete"
+fi
+
 # The build's own name for the screen: the first line of its label.
 NAME=$(head -n 1 "$BIN_DIR/label" 2>/dev/null) || :
 NAME=${NAME:-Rockbox}
@@ -60,10 +93,12 @@ pidof runner-y2 >/dev/null 2>&1 && die "stop the running iPod/Rockbox guest befo
 ZIP="/tmp/rbupdate-$$.zip"
 STAGE="/tmp/rbstage-$$"
 MNT=${IRIDIUM_RB_MOUNT:-/tmp/rbmnt-$$}
+STAGE_TARGET=
 did_mount=0
 
 cleanup() {
     rm -rf "$ZIP" "$STAGE"
+    [ -n "$STAGE_TARGET" ] && rm -rf "$STAGE_TARGET"
     if [ "$did_mount" = "1" ]; then
         "$VPOD" umount "$MNT" >/dev/null 2>&1 || :
         rmdir "$MNT" 2>/dev/null || :
@@ -71,26 +106,30 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"$FETCH" "$ZIP" 0 "$NAME" "$URL" || die "$NAME didn't download. Check your Wi-Fi and try again."
-printf '@progress 72 Verifying Rockbox\n'
-unzip -tqq "$ZIP" >/dev/null 2>&1 || die "downloaded archive is corrupt"
+if [ "$FROM_DISK" = "1" ]; then
+    printf '@progress 10 Preparing Rockbox\n'
+else
+    "$FETCH" "$ZIP" 0 "$NAME" "$URL" || die "$NAME didn't download. Check your Wi-Fi and try again."
+    printf '@progress 72 Verifying Rockbox\n'
+    unzip -tqq "$ZIP" >/dev/null 2>&1 || die "downloaded archive is corrupt"
 
-printf '@progress 78 Unpacking Rockbox\n'
-mkdir -p "$STAGE"
-unzip -q "$ZIP" -d "$STAGE" || die "failed to unpack archive"
-[ -s "$STAGE/.rockbox/rockbox.ipod" ] || die "archive does not contain .rockbox/rockbox.ipod"
-# Classify a 6G build the same way as the stock build; both archives use
-# .rockbox/rockbox.ipod inside the zip.
-[ -d "$STAGE/.rockbox" ] || die "unexpected archive layout"
+    printf '@progress 78 Unpacking Rockbox\n'
+    mkdir -p "$STAGE"
+    unzip -q "$ZIP" -d "$STAGE" || die "failed to unpack archive"
+    [ -s "$STAGE/.rockbox/rockbox.ipod" ] || die "archive does not contain .rockbox/rockbox.ipod"
+    # Classify a 6G build the same way as the stock build; both archives use
+    # .rockbox/rockbox.ipod inside the zip.
+    [ -d "$STAGE/.rockbox" ] || die "unexpected archive layout"
 
-mkdir -p "$BIN_DIR"
-# Strip the 8-byte Rockbox checksum/model header before writing rockbox.bin.
-dd if="$STAGE/.rockbox/rockbox.ipod" of="$BIN_DIR/rockbox.bin.new" bs=1 skip=8 2>/dev/null ||
-    die "failed to extract bare rockbox.bin"
-chmod 0644 "$BIN_DIR/rockbox.bin.new"
-mv "$BIN_DIR/rockbox.bin.new" "$BIN_DIR/rockbox.bin"
+    mkdir -p "$BIN_DIR"
+    # Strip the 8-byte Rockbox checksum/model header before writing rockbox.bin.
+    dd if="$STAGE/.rockbox/rockbox.ipod" of="$BIN_DIR/rockbox.bin.new" bs=1 skip=8 2>/dev/null ||
+        die "failed to extract bare rockbox.bin"
+    chmod 0644 "$BIN_DIR/rockbox.bin.new"
+    mv "$BIN_DIR/rockbox.bin.new" "$BIN_DIR/rockbox.bin"
 
-printf '@progress 86 Installing Rockbox on the vPod drive\n'
+    printf '@progress 86 Installing Rockbox on the vPod drive\n'
+fi
 if [ -z "${IRIDIUM_RB_MOUNT:-}" ]; then
     mkdir -p "$MNT"
     "$VPOD" mount "$MNT" rw 0 0 || die "could not mount vPod drive"
@@ -98,8 +137,29 @@ if [ -z "${IRIDIUM_RB_MOUNT:-}" ]; then
 fi
 [ -d "$MNT" ] || die "mount directory $MNT missing"
 
-printf '@progress 90 Copying Rockbox files\n'
 TARGET="$MNT/$RB_FOLDER"
+if [ "$FROM_DISK" = "1" ]; then
+    [ -e "$TARGET" ] && die "$RB_FOLDER is already on the vPod drive"
+    printf '@progress 30 Copying Rockbox files\n'
+    STAGE_TARGET="$MNT/.rbcopy-$$"
+    rm -rf "$STAGE_TARGET"
+    if ! cp -a "$SOURCE" "$STAGE_TARGET"; then
+        rm -rf "$STAGE_TARGET"
+        die "failed to copy $RB_FOLDER from internal storage"
+    fi
+    printf '@progress 90 Finishing Rockbox\n'
+    if ! mv "$STAGE_TARGET" "$TARGET"; then
+        rm -rf "$STAGE_TARGET"
+        die "failed to put $RB_FOLDER on the vPod drive"
+    fi
+    STAGE_TARGET=
+    sync
+    printf '@progress 100 Rockbox ready\n'
+    printf 'ok\trestored %s\n' "$FORK"
+    exit 0
+fi
+
+printf '@progress 90 Copying Rockbox files\n'
 BAK="$MNT/${RB_FOLDER}.bak.$$"
 rm -rf "$BAK"
 [ -d "$TARGET" ] && mv "$TARGET" "$BAK"
@@ -112,4 +172,4 @@ else
 fi
 sync
 printf '@progress 100 Rockbox updated\n'
-echo "ok	updated $FORK"
+echo "ok\tupdated $FORK"

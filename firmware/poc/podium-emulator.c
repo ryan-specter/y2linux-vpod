@@ -5137,10 +5137,11 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
     }
 }
 
-/* Run iridium-install --apply after the guest stopped and show how far it is,
- * on the iPod's own "Synchronizing" page. Returns 1 when the installer exited
- * successfully; otherwise fills err with its last line. */
-static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
+/* Run a helper that prints @progress lines and show how far it is on a
+ * progress page. Returns 1 when the helper exited successfully; otherwise
+ * fills err with its last plain line. */
+static int run_progress_cmd(struct panel *panel, const char *title, const char *log_tag,
+                            const char *cmd, const char *default_err, char *err, size_t err_sz)
 {
     struct ir_progress g = { .pct = -1, .doing = "Getting Ready" };
     struct ir_canvas c = { ui_back, UI_W, UI_H };
@@ -5148,12 +5149,8 @@ static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
     size_t used = 0;
     uint64_t drawn = 0;
 
-    snprintf(err, err_sz, "The game didn't install. Try again.");
-    FILE *f = popen("IRIDIUM_INSTALL_GUEST_STOPPED=1 /usr/bin/iridium-install --apply 2>&1; "
-                    "rc=$?; if [ $rc -eq 0 ]; then "
-                    "IRIDIUM_LIBRARY_GUEST_STOPPED=1 /usr/bin/iridium-library sync 2>&1 || :; "
-                    "fi; exit $rc",
-                    "r");
+    snprintf(err, err_sz, "%s", default_err);
+    FILE *f = popen(cmd, "r");
     if (!f)
         return 0;
     for (;;) {
@@ -5161,7 +5158,7 @@ static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
         uint64_t now = now_ms();
         if (now - drawn >= 120) {
             drawn = now;
-            ir_progress_draw(&c, "iPod", &g, (long long)now);
+            ir_progress_draw(&c, title, &g, (long long)now);
             panel_present_ui(panel);
         }
         int pr = poll(&pfd, 1, 120);
@@ -5182,7 +5179,7 @@ static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
             used = 0;
             if (!line[0] || ir_progress_line(&g, line, (long long)now_ms()))
                 continue;
-            logline("games: %s", line);
+            logline("%s: %s", log_tag, line);
             const char *msg = line;
             if (!strncmp(msg, "error\t", 6))
                 msg += 6;
@@ -5193,6 +5190,38 @@ static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
     }
     int status = pclose(f);
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/* Run iridium-install --apply after the guest stopped and show how far it is,
+ * on the iPod's own "Synchronizing" page. Returns 1 when the installer exited
+ * successfully; otherwise fills err with its last line. */
+static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
+{
+    return run_progress_cmd(panel, "iPod", "games",
+                            "IRIDIUM_INSTALL_GUEST_STOPPED=1 /usr/bin/iridium-install --apply 2>&1; "
+                            "rc=$?; if [ $rc -eq 0 ]; then "
+                            "IRIDIUM_LIBRARY_GUEST_STOPPED=1 /usr/bin/iridium-library sync 2>&1 || :; "
+                            "fi; exit $rc",
+                            "The game didn't install. Try again.", err, err_sz);
+}
+
+/* A Rockbox build folder missing from the card is copied from the internal
+ * copy made at first install, so the build starts offline instead of showing
+ * a dead end. Returns 1 when iridium-rbupdate restored it. */
+static int restore_rockbox_folder(struct panel *panel, const char *root,
+                                  char *err, size_t err_sz)
+{
+    const char *id = root && !strncmp(root, ".rockbox-", 9) ? root + 9 : "";
+    char cmd[256];
+
+    snprintf(err, err_sz, "%s isn't on this card. Connect to Wi-Fi and update it, or install it again.",
+             g_os_name);
+    if (!id[0] || strlen(id) > 32 ||
+        strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") != strlen(id))
+        return 0;
+    snprintf(cmd, sizeof cmd, "/usr/bin/iridium-rbupdate %s --from-disk 2>&1", id);
+    return run_progress_cmd(panel, "Rockbox", "rockbox", cmd,
+                            "Rockbox folder didn't copy. Try again.", err, err_sz);
 }
 
 /* The guest is an RTOS: its audio buffer, USB bridge and firmware timers all
@@ -5360,6 +5389,7 @@ int main(int argc, char **argv)
     time_t battery_next = 0;
     long keep_awake_next = 0;
     int guest_running = 0;
+    int rockbox_folder_tried = 0;
     int boot_timeout = DEFAULT_BOOT_TIMEOUT;
     time_t guest_started = 0;
 
@@ -5571,6 +5601,7 @@ int main(int argc, char **argv)
                 message_had_card = here;
             }
             if (retry_requested) {
+                rockbox_folder_tried = 0;
                 guest_running = guest_start(&runtime, &panel, "Starting");
                 guest_started = time(NULL);
             }
@@ -5587,6 +5618,19 @@ int main(int argc, char **argv)
                     const char *root = getenv("ROCKBOX_ROOT");
                     logline("rockbox: %s is not on the vPod drive; not starting %s on the stock folder",
                             root ? root : ".rockbox-<id>", g_os_name);
+                    if (!rockbox_folder_tried && root && !strncmp(root, ".rockbox-", 9) && root[9]) {
+                        char err[256];
+                        rockbox_folder_tried = 1;
+                        if (restore_rockbox_folder(&panel, root, err, sizeof err)) {
+                            logline("rockbox: restored %s from internal storage; starting %s",
+                                    root, g_os_name);
+                            clear_runner_snapshots(runtime.tmp);
+                            guest_running = guest_start(&runtime, &panel, "Starting");
+                            guest_started = time(NULL);
+                            continue;
+                        }
+                        logline("rockbox: could not restore %s: %s", root, err);
+                    }
                     message_show(&panel, IR_SYM_ALERT, "%s isn't on this card\n\nPress Menu, then choose "
                                  "Settings > Software Update to install it.", g_os_name);
                 } else {
