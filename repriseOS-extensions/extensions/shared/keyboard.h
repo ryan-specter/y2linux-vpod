@@ -1,15 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-/* A click-wheel keyboard for a canvas screen: a grid of keys the wheel moves
- * through one key per step, Select types the highlighted key, and the field
- * above the grid shows what was typed.
+/* The iPod's Search tray for a canvas screen: a field and a strip of letters, the
+ * wheel moves a lens along the strip one key per step, Select types.
  *
  * The OS has no text-entry screen an extension can open, and a password must
  * not have to travel through a host-drawn screen, so an extension that needs
  * text (a Wi-Fi password, a search) puts one of these on a canvas:
  *
  *     static struct kb kb;
- *     draw:   kb_draw(&kb, "Network name", width, height);
+ *     draw:   kb_draw(&kb, width, height);
  *     input:  r = kb_input(&kb, input);  KB_DONE -> use kb.text, then kb_wipe
  *
  * Keys, in the order the wheel visits them: the page's characters, then the
@@ -60,6 +59,7 @@ struct kb {
     uint8_t secret; /* show '*' for every character but the newest */
     uint8_t reveal; /* 1 while the newest character may still show */
     uint16_t key;   /* the highlighted key */
+    uint16_t first; /* the first key on the strip; kb_draw moves it */
 };
 
 /* Empty field, lower-case page, first key highlighted. A secret field shows
@@ -99,9 +99,16 @@ void kb_display(const struct kb *k, char *out, uint32_t capacity);
 #ifndef KEYBOARD_HOST_TEST
 #include "rv_api.h"
 
-/* Draw the field (with `prompt` above it in the secondary colour, NULL for
- * none) and the key grid on the canvas being drawn. */
-void kb_draw(const struct kb *k, const char *prompt, int width, int height);
+/* The magnifier the Search page shows on its first row. */
+#define KB_TILE_SEARCH 0x0dad0728u
+
+/* The Search page's first row at the top of the canvas: a 55 x 55 picture of the
+ * firmware (0 for none), `title` in bold, `line` in grey below it, a hairline. */
+void kb_head(uint32_t tile, const char *title, const char *line, int width);
+
+/* Draw the tray over the bottom of the canvas being drawn: the field left, the keys
+ * right. A secret field is wider, because it has to be read back. */
+void kb_draw(struct kb *k, int width, int height);
 
 /* Apply one input. KB_IGNORED for Menu and anything else the system should
  * handle, KB_DONE for Done or Play/Pause, otherwise whether the canvas needs a

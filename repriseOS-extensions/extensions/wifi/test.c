@@ -154,6 +154,16 @@ int main(void)
         char buf[2], shown[KB_MAX + 1];
         uint32_t i;
 
+        /* A search: no key for capitals, on either page. */
+        kb_reset(&k, 0);
+        k.key = 25;
+        assert(kb_wheel(&k, 1) == KB_CHANGED && k.key == 27);
+        assert(kb_wheel(&k, -1) == KB_CHANGED && k.key == 25);
+        k.key = 27;
+        assert(kb_press(&k) == KB_CHANGED && k.page == KB_SYMBOLS);
+        k.key = (uint16_t)(kb_char_count(&k) + KB_SWITCH_A);
+        assert(kb_wheel(&k, 1) == KB_CHANGED && k.key == kb_char_count(&k) + KB_SPACE);
+
         kb_reset(&k, 1);
         assert(kb_char_count(&k) == 26 && kb_key_count(&k) == 31);
         assert(kb_wheel(&k, -3) == KB_UNCHANGED && k.key == 0);
@@ -168,13 +178,13 @@ int main(void)
         kb_display(&k, shown, sizeof shown);
         assert(strcmp(shown, "**") == 0);
 
-        /* Last key is Done; the first switch opens upper case and stays put. */
+        /* Last key is Done; a switch opens its page at the first key. */
         assert(kb_wheel(&k, 100) == KB_CHANGED && k.key == 30);
         assert(strcmp(kb_key_label(&k, 30, buf), "Done") == 0);
         assert(strcmp(kb_key_label(&k, 26, buf), "ABC") == 0);
         assert(strcmp(kb_key_label(&k, 27, buf), "123") == 0);
         k.key = 26;
-        assert(kb_press(&k) == KB_CHANGED && k.page == KB_UPPER && k.key == 26);
+        assert(kb_press(&k) == KB_CHANGED && k.page == KB_UPPER && k.key == 0);
         assert(strcmp(kb_key_label(&k, 26, buf), "abc") == 0);
         k.key = 0;
         kb_press(&k);
@@ -183,7 +193,7 @@ int main(void)
         /* Symbols: digits first, then every other printable character. */
         k.key = 27;
         kb_press(&k);
-        assert(k.page == KB_SYMBOLS && k.key == (uint16_t)(kb_char_count(&k) + 1));
+        assert(k.page == KB_SYMBOLS && k.key == 0);
         assert(kb_char_count(&k) == 42);
         assert(strcmp(kb_key_label(&k, 0, buf), "1") == 0);
         assert(strcmp(kb_key_label(&k, 43, buf), "ABC") == 0);
