@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en" data-site="vpod">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>vPod: Native ARMv7 iPod runtime</title>
+  <meta name="description" content="Firmware-neutral ARMv7 runtime executing iPod Classic, RepriseOS, and Rockbox guests on the Innioasis Y2 with USB passthrough and 240p/360p scaling.">
+  <link rel="stylesheet" href="../shared/tokens.css">
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="../shared/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap nav-row">
+      <a class="wordmark" href="../index.html"><span class="wordmark-mark" aria-hidden="true"></span>Iridium &amp; vPod</a>
+      <nav aria-label="Primary">
+        <ul class="nav-links">
+          <li><a href="../iridium/index.html">Iridium</a></li>
+          <li><a href="index.html" aria-current="page">vPod</a></li>
+          <li><a href="../repriseos/index.html">RepriseOS</a></li>
+          <li><a href="../ipod-classic/index.html">iPod Classic</a></li>
+          <li><a href="../rockbox/index.html">Rockbox</a></li>
+          <li><a href="../lxde/index.html">LXDE</a></li>
+          <li><button class="theme-btn" type="button" data-theme-toggle aria-pressed="false">Dark theme</button></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <h1 class="hero-title">Firmware-neutral ARMv7 execution.</h1>
+          <p class="hero-lead">Guest binaries run natively while Linux serves every peripheral.</p>
+          <div class="actions">
+            <a class="btn-primary" href="../repriseos/index.html">See RepriseOS on vPod</a>
+            <a class="btn-secondary" href="../../docs/HOW-IT-WORKS.md">How it works</a>
+          </div>
+        </div>
+        <div class="screen-stage">
+          <div class="bezel" id="vpod-screen" data-scale="360p">
+            <div class="bezel-inner">
+              <img src="../assets/y2-panel-after-sync.png" alt="Real Y2 framebuffer captures showing 7 synced songs playing after Mac Finder eject" width="1952" height="736" fetchpriority="high">
+            </div>
+          </div>
+          <div class="bezel-bar">
+            <p class="caption" data-scale-caption>Real Y2 panel frames after a 7-song Mac Finder sync (2026-12-22)</p>
+            <div class="scale-toggle" data-scale-controls data-target="vpod-screen" role="group" aria-label="Display scaling">
+              <button type="button" data-scale-value="240p" aria-pressed="false">240p native</button>
+              <button type="button" data-scale-value="360p" aria-pressed="true">360p scaled</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>How the runtime stays firmware-neutral</h2>
+          <p>vPod models S5L8702 hardware contracts rather than branching on firmware names. The same runner binary serves unmodified iPod Classic 2.0.5, RepriseOS 0.5.5, and Rockbox 6G 4.0.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Subsystem</th>
+                <th>Contract</th>
+                <th>Verification</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>CPU &amp; memory</td>
+                <td>ARMv7 native execution with template JIT on Y2; peripheral window reserved after ASLR check (<code>5c46c35a</code>).</td>
+                <td>20/20 clean startups in Colima (<code>segv=0</code>).</td>
+              </tr>
+              <tr>
+                <td>USB &amp; sync</td>
+                <td>Default passthrough lets the guest talk directly to Finder, iTunes, or Rhythmbox; Alternative mode exposes the same backing drive from Linux.</td>
+                <td>7-song Mac Finder sync verified on Y2 (2026-12-22).</td>
+              </tr>
+              <tr>
+                <td>Library vault</td>
+                <td>Dropped files move into <code>Music/Imported/</code> so <code>.iridium-originals/</code> protects them; <code>0x270</code> track records (<code>287e72b0</code>).</td>
+                <td><code>test-library*.sh</code> and <code>test-rename.sh</code> pass.</td>
+              </tr>
+              <tr>
+                <td>Display scaler</td>
+                <td>Shared 320x240 to 480x360 scaler with live <strong>Prev + Next + Play/Pause</strong> toggle for a crisp non-antialiased dot grid.</td>
+                <td><code>test-iridium-240p.sh</code> PASS (34 frames).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="wrap split">
+        <div class="split-copy">
+          <h2>Open runtime items</h2>
+          <p>A static ARMv7 audit on 2026-12-23 flagged a cache-coherency gap during native execution on Cortex-A7:</p>
+          <ul>
+            <li><code>firmware/runner/cpu.c:1505</code> NOPs guest DCache-clean CP15 ops.</li>
+            <li><code>firmware/runner/s5l8702.c:2144-2148</code> calls only <code>jit_flush()</code> on ICache invalidation, with zero <code>__builtin___clear_cache()</code> calls.</li>
+            <li><code>firmware/poc/tests/first-install-rig.sh</code> gained hardened loop-node handling and FAT32 MBR offset detection (<code>8362bcbf</code>); a full 6-case rerun waits on a zip carrying <code>fw-38.9.0.5</code>.</li>
+          </ul>
+        </div>
+        <figure class="split-media">
+          <img class="shot" src="../assets/y2-panel-wifi-bt.png" alt="Real Y2 panel showing RepriseOS Wi-Fi and Bluetooth rows" width="1464" height="368" loading="lazy">
+          <figcaption class="shot-caption">Real Y2 panel frame showing guest-owned hardware services surfaced in Settings.</figcaption>
+        </figure>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-row">
+      <a href="../index.html">Back to Iridium &amp; vPod hub</a>
+      <ul class="footer-links">
+        <li><a href="../../docs/FEATURES-AND-PROGRESS.md">Features &amp; Progress</a></li>
+        <li><a href="../../docs/STORAGE.md">Storage Layout</a></li>
+        <li><a href="../../docs/USB-SYNC.md">USB Sync</a></li>
+      </ul>
+    </div>
+  </footer>
+  <script src="../shared/site.js" defer></script>
+</body>
+</html>

@@ -8,7 +8,8 @@ experiences, chosen from the Iridium menu:
 > **Visual feature tour and current Y2/VM status:** See
 > [docs/FEATURES-AND-PROGRESS.md](docs/FEATURES-AND-PROGRESS.md) for
 > screenshots, architecture diagrams, controls, and what is verified on real
-> Y2 hardware versus the VM rigs.
+> Y2 hardware versus the VM rigs, or open the interactive mini-sites hub at
+> [www/index.html](www/index.html).
 
 > **Credits and licences.** The vPod runner (`firmware/runner/`) derives from
 > the native runner of retailos-y1 by **spirk0** and is GPL-2.0

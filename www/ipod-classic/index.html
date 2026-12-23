@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en" data-site="classic">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>iPod Classic 2.0.5 on Iridium and vPod</title>
+  <meta name="description" content="Unmodified stock Apple iPod Classic 2.0.5 running on vPod with native Screen Lock format compatibility, Mac Finder sync, and 1:1 240p display scaling.">
+  <link rel="stylesheet" href="../shared/tokens.css">
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="../shared/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap nav-row">
+      <a class="wordmark" href="../index.html"><span class="wordmark-mark" aria-hidden="true"></span>Iridium &amp; vPod</a>
+      <nav aria-label="Primary">
+        <ul class="nav-links">
+          <li><a href="../iridium/index.html">Iridium</a></li>
+          <li><a href="../vpod/index.html">vPod</a></li>
+          <li><a href="../repriseos/index.html">RepriseOS</a></li>
+          <li><a href="index.html" aria-current="page">iPod Classic</a></li>
+          <li><a href="../rockbox/index.html">Rockbox</a></li>
+          <li><a href="../lxde/index.html">LXDE</a></li>
+          <li><button class="theme-btn" type="button" data-theme-toggle aria-pressed="false">Dark theme</button></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <h1 class="hero-title">Stock iPod Classic 2.0.5, unmodified.</h1>
+          <p class="hero-lead">Apple&rsquo;s 2.0.5 firmware runs on vPod with native sync and scaling.</p>
+          <div class="actions">
+            <a class="btn-primary" href="../iridium/index.html">Compare with Iridium UI</a>
+            <a class="btn-secondary" href="../../docs/CLASSIC-6G-FIRMWARES.md">Firmware notes</a>
+          </div>
+        </div>
+        <div class="screen-stage">
+          <div class="bezel" id="classic-screen" data-scale="240p">
+            <div class="bezel-inner">
+              <img src="../assets/classic-language.png" alt="Unmodified iPod Classic 2.0.5 Language setup screen" width="640" height="480" fetchpriority="high">
+            </div>
+          </div>
+          <div class="bezel-bar">
+            <p class="caption" data-scale-caption>1:1 native 240p centered inside the 480x360 panel</p>
+            <div class="scale-toggle" data-scale-controls data-target="classic-screen" role="group" aria-label="Display scaling">
+              <button type="button" data-scale-value="240p" aria-pressed="true">240p native</button>
+              <button type="button" data-scale-value="360p" aria-pressed="false">360p scaled</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Native Screen Lock parity</h2>
+          <p>Iridium integrates directly with the native 4-digit combination lock stored by iPod Classic 2.0.5 and RepriseOS (32-byte XOR record in <code>_locked</code> and <code>_unlocked</code>, proven in <code>docs/evidence/2026-12-23-screen-lock-re/README.md</code>).</p>
+        </div>
+        <div class="pair-grid">
+          <figure>
+            <img class="shot" src="../assets/classic-lock.png" alt="Native iPod Classic Screen Lock tumbler screen" width="320" height="240" loading="lazy">
+            <figcaption class="shot-caption">Guest firmware native Screen Lock screen (Colima VM).</figcaption>
+          </figure>
+          <figure>
+            <img class="shot" src="../assets/iridium-lock.png" alt="Iridium tumbler Screen Lock screen styled to match iPod Classic" width="480" height="360" loading="lazy">
+            <figcaption class="shot-caption">Iridium tumbler UI matching the stock layout (<code>28b16041</code>).</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="wrap split">
+        <div class="split-copy">
+          <h2>Sync with Mac Finder, Windows, or Linux</h2>
+          <p>While Classic 2.0.5 runs, the Y2&rsquo;s USB port presents Apple&rsquo;s iPod Classic identity directly. Choose <strong>Mac (HFS+)</strong> if you sync solely with a Mac, or <strong>Windows or Linux (FAT32)</strong> for cross-platform syncing and Rockbox.</p>
+          <ul>
+            <li><strong>Default mode:</strong> guest communicates directly with the host computer.</li>
+            <li><strong>Alternative mode:</strong> Linux presents the same backing disk and serial number while the guest pauses.</li>
+            <li><strong>Paired real Classic check:</strong> not tested on real hardware yet.</li>
+          </ul>
+        </div>
+        <figure class="split-media">
+          <img class="shot" src="../assets/y2-panel-after-sync.png" alt="Real Y2 panel showing 7 synced songs playing after Mac Finder eject" width="1952" height="736" loading="lazy">
+          <figcaption class="shot-caption">Mac Finder Default-mode sync verified on real Y2 (2026-12-22, 7 songs).</figcaption>
+        </figure>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-row">
+      <a href="../index.html">Back to Iridium &amp; vPod hub</a>
+      <ul class="footer-links">
+        <li><a href="../../docs/FEATURES-AND-PROGRESS.md">Features &amp; Progress</a></li>
+        <li><a href="../../docs/evidence/2026-12-23-screen-lock-re/README.md">Screen Lock RE</a></li>
+        <li><a href="../../docs/USB-SYNC.md">USB Sync</a></li>
+      </ul>
+    </div>
+  </footer>
+  <script src="../shared/site.js" defer></script>
+</body>
+</html>

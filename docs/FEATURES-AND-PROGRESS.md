@@ -4,7 +4,7 @@ Updated: `2026-12-23T10:35Z`
 
 Iridium is a modular Linux distribution for the Innioasis Y2 (built on Y2Linux and crediting Reborn). **vPod** is its native ARMv7 runtime that executes iPod Classic software directly on the Y2's CPU while Linux serves the display, wheel, audio, storage, power, and USB port.
 
-This guide explains how the system works, how an owner uses it day to day, what screenshots and traces prove today on real Y2 hardware versus the ARM/Linux VM rigs, and what is still open.
+This guide explains how the system works, how an owner uses it day to day, what screenshots and traces prove today on real Y2 hardware versus the ARM/Linux VM rigs, and what is still open. For browsable HTML mini-sites covering Iridium, vPod, RepriseOS, iPod Classic 2.0.5, Rockbox 6G, and LXDE, open [www/index.html](../www/index.html).
 
 > **Safety reminder:** Never write the preloader, bootloader (`LK`), partition tables, NVRAM, or calibration partitions. In SP Flash Tool, always select **Download Only**. No Wi-Fi passwords or test-network credentials appear in tracked files; onboarding test credentials live only in the git-ignored files `test-network.credentials.md` and `local/wifi-testing.md`.
 
