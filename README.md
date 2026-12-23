@@ -16,7 +16,10 @@ experiences, chosen from the Iridium menu:
 > research, findings, and code of **qemu-ipod-classic** (David Montero Crespo,
 > GPL-2.0), **retailos-y1** (spirk0, GPL-2.0), **fliwheel** (xXJSONDeruloXx,
 > GPL-3.0), and **clicky** (daniel5151), with `firmware/runner/` derived from
-> the native runner of retailos-y1 (`licenses/GPL-2.0.txt`).
+> the native runner of retailos-y1 (`licenses/GPL-2.0.txt`). We also thank
+> **Chikuma** (manz) for clean-room documentation of the iPod classic’s
+> hardware and firmware, and **Hemant Kumar** for reverse engineering the
+> Mikey headphone remote and microphone chip and writing its Rockbox driver.
 > `repriseOS-extensions/` and the RepriseOS guest files are GPL-3.0 work by
 > lgreitis and the RepriseOS contributors. Every third-party file, its authors
 > and its licence are listed in `licenses/THIRD-PARTY.md`.
