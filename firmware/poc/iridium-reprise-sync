@@ -65,6 +65,18 @@ why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || { echo "error: ${why:-Your vPo
 R="$MNT/Reprise/Extensions"
 mkdir -p "$R" || { echo "error: the guest volume has no Reprise folder" >&2; exit 1; }
 
+# Lock Screen 1.2.0 belonged to the set until 2026-12-23. It is another author's
+# extension that covers the iPod's own Screen Lock, and leaving it crashed the iPod
+# software. A card that still holds the set's copy loses it once; the mark on the
+# card keeps one that the owner installs later from Get More...
+LOCK_SCREEN=b08c7340e6669d1044f4c098db6832132376196a7726f49a81c3aac64b8d5b26
+if [ ! -e "$R.removed/set-without-lock-screen" ] && mkdir -p "$R.removed"; then
+    if [ "$(sha256sum "$R/lock-screen.rvx" 2>/dev/null | cut -d' ' -f1)" != "$LOCK_SCREEN" ] ||
+        { mv -f "$R/lock-screen.rvx" "$R.removed/" && echo "removed: Lock Screen is no longer part of the set"; }; then
+        : > "$R.removed/set-without-lock-screen"
+    fi
+fi
+
 n=0
 need=0
 for f in "$SEED"/*.rvx; do
@@ -112,8 +124,50 @@ write_manager_list() {
     rm -f "$list" "$D/installed.txt.new"
 }
 
+# Quick Menu > Extras reads the cached installed-state file while RepriseOS
+# runs (iridium-install never mounts the guest volume while runner-y2 runs).
+# Refresh it from this mount so a fresh boot or a reset card shows what is
+# really installed, like installed.txt does for Get More....
+INSTALL=${IRIDIUM_INSTALL:-/usr/bin/iridium-install}
+STATE_DIR=${IRIDIUM_INSTALL_CACHE:-/run/iridium-install}
+STATE_FILE=${IRIDIUM_INSTALL_STATE:-${STATE_DIR}/installed-state.tsv}
+write_install_state() {
+    [ -x "$INSTALL" ] || return 0
+    mkdir -p "$STATE_DIR" 2>/dev/null || return 0
+    sf=$(mktemp /tmp/reprise-state.XXXXXX) || return 0
+    : > "$sf"
+    for f in "$R"/*.rvx; do
+        [ -e "$f" ] || continue
+        b=$(basename "$f")
+        [ "$b" = "$EXCLUDE" ] && continue
+        printf 'extension\t%s\t%s\n' "${b%.rvx}" "$(sha256sum "$f" | cut -d' ' -f1)" >> "$sf"
+    done
+    for d in "$MNT"/Reprise/Games/* "$MNT"/Reprise/Apps/* "$MNT"/iPod_Control/Games_RO/*; do
+        [ -d "$d" ] || continue
+        id=$(basename "$d")
+        case "$d" in
+            */Reprise/Apps/*) k=app ;;
+            */iPod_Control/Games_RO/*) k=clickwheel ;;
+            *)
+                k=game
+                if [ -f "${IRIDIUM_GAMES:-/usr/share/iridium/games}/catalog-clickwheel.tsv" ] &&
+                   awk -F '\t' -v id="$id" '$1 == "clickwheel" && $2 == id { ok=1 } END { exit !ok }' \
+                       "${IRIDIUM_GAMES:-/usr/share/iridium/games}/catalog-clickwheel.tsv"; then
+                    k=clickwheel
+                fi
+                ;;
+        esac
+        printf '%s\t%s\tinstalled\n' "$k" "$id" >> "$sf"
+    done
+    if ! cmp -s "$sf" "$STATE_FILE" 2>/dev/null; then
+        cp "$sf" "$STATE_FILE.new" 2>/dev/null && mv "$STATE_FILE.new" "$STATE_FILE" 2>/dev/null || :
+    fi
+    rm -f "$sf" "$STATE_FILE.new"
+}
+
 if [ "$need" -eq 0 ]; then
     write_manager_list
+    write_install_state
     printf '@progress 100 Extensions already up to date\n'
     echo "ok: $n seeded extensions match the volume"
     exit 0
@@ -149,6 +203,7 @@ mv "$R" "$MNT/Reprise/Extensions.old" || { echo "error: cannot move the old set"
 mv "$STAGE" "$R" || { echo "error: cannot switch to the new set" >&2; exit 1; }
 
 write_manager_list
+write_install_state
 if [ "$n" = 1 ]; then installed="1 extension installed"; else installed="$n extensions installed"; fi
 [ -d "$D" ] && printf '%s\n%s\n' "$installed" "Start the Classic guest" > "$D/result.txt"
 sync
