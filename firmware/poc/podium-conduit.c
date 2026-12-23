@@ -1408,6 +1408,22 @@ static const char *system_name(int i)
     return SYSTEMS[i].label;
 }
 
+/* The only system this player offers, or -1 when the owner has a choice. With
+ * one firmware on board there is nothing to choose: it starts at power-on and
+ * no setting mentions it. */
+static int only_system(void)
+{
+    int only = -1;
+    for (int i = 0; i < N_SYSTEMS; i++) {
+        if (!experience_allows(SYSTEMS[i].mode))
+            continue;
+        if (only >= 0)
+            return -1;
+        only = i;
+    }
+    return only;
+}
+
 /* The build id iridium-rbupdate knows Rockbox system i by, or NULL when i is
  * not a Rockbox build or has no published download. */
 static const char *rockbox_fork(int i)
@@ -1458,18 +1474,18 @@ static void menu_build(struct menu *m, int id)
                 continue;
             char restart[40];
             const char *label = SYSTEMS[i].label;
-            if (xp_single[0] && same_experience(SYSTEMS[i].mode, xp_single)) {
+            if (i == only_system()) {
                 snprintf(restart, sizeof(restart), "Start %s", system_name(i));
                 label = restart;
             }
             menu_add(m, label, SYSTEMS[i].detail, ROW_SYSTEM, i);
         }
-        /* The iPod is the product: everything else is one press away, in
-         * Settings. */
+        /* The iPod is the product: everything else is one press away. */
+        menu_add(m, "Extras", "Music, Games and More", ROW_OPEN, SCREEN_TOOLS);
         menu_add(m, "Settings", "Wi-Fi, Updates and More", ROW_OPEN, SCREEN_SETTINGS);
         menu_add(m, "Power Off Y2", "Turn Everything Off", ROW_TOOL, TOOL_POWER);
     } else if (id == SCREEN_TOOLS) {
-        m->title = "Apps & Extras";
+        m->title = "Extras";
         if (xp_youtube)
             menu_add(m, "YouTube Music", NULL, ROW_TOOL, TOOL_YOUTUBE);
         if (xp_wireless)
@@ -1570,7 +1586,6 @@ static void menu_build(struct menu *m, int id)
         menu_add(m, "Wi-Fi", "Networks", ROW_TOOL, TOOL_WIFI);
         menu_add(m, "Bluetooth", "Headphones and Speakers", ROW_TOOL, TOOL_BLUETOOTH);
         menu_add(m, "Software Update", "Get the Latest Version", ROW_OPEN, SCREEN_UPDATE);
-        menu_add(m, "Apps & Extras", "Music, Games and More", ROW_OPEN, SCREEN_TOOLS);
         menu_add(m, "vPod Drive", "microSD Card", ROW_OPEN, SCREEN_DRIVE);
         menu_add(m, "General", "Name, Time and More", ROW_OPEN, SCREEN_GENERAL);
         if (xp_remote)
@@ -1598,8 +1613,8 @@ static void menu_build(struct menu *m, int id)
         menu_add(m, "Time Zone", value, ROW_TOOL, TOOL_TIMEZONE);
         /* The vPod's own Clicker setting decides (iridium-click.h). */
         menu_add(m, "Click", "Set in your vPod", ROW_NOTE, 0);
-        /* A package with one iPod always starts it. */
-        if (!xp_single[0])
+        /* A player with one firmware always starts it. */
+        if (only_system() < 0)
             menu_add(m, "Start Last iPod", access(AUTOBOOT_FILE, F_OK) == 0 ? "On" : "Off",
                      ROW_TOOL, TOOL_AUTOSTART);
         menu_add(m, "Keep Screen On", keep_awake_on() ? "On" : "Off",
@@ -2463,9 +2478,7 @@ static int text_entry_ex(struct panel *p, struct inputs *in, const char *title, 
         out[0] = 0;
     size_t n = strlen(out);
     for (;;) {
-        const char *chars = IR_CHARSET_SETS[set];
-        int count = (int)strlen(chars);
-        int choices = ir_charset_choices(set);
+        int enter = ir_charset_enter_index(set), choices = enter + 1;
         char shown[80];
         size_t k;
         for (k = 0; k < n && k < sizeof(shown) - 1; k++)
@@ -2487,10 +2500,10 @@ static int text_entry_ex(struct panel *p, struct inputs *in, const char *title, 
         else if (key == KEY_PAGEDOWN)
             pos = (pos + 4) % choices;
         else if (key == KEY_ENTER) {
-            if (pos == count)
+            if (pos == enter)
                 return 1;
             if (n + 1 < len) {
-                out[n++] = chars[pos];
+                out[n++] = ir_charset_pick(set, pos);
                 out[n] = 0;
             }
         } else if (key == KEY_LEFT && n) {
@@ -3759,22 +3772,97 @@ static void reprise_extensions_page(struct panel *p, struct inputs *in, int game
     }
 }
 
-/* Apps & Software > Get Games: the host side of the guest's Extras > Games >
- * Get Games extension. The extension lists the catalog and writes the chosen
- * game to its data folder; this page runs the installer, which downloads the
- * zip, verifies its SHA-256 and installs it on the shared volume. */
-static void games_page(struct panel *p, struct inputs *in)
+/* Apps & Extras > Get Games: pick a game from the catalog, download it on
+ * the host, then write it onto the shared volume the guest reads. The guest's
+ * own Extras > Games > Get Games extension uses the same catalog and request
+ * path, so either screen can start the install. */
+static void games_catalog_page(struct panel *p, struct inputs *in, int kind)
 {
-    char out[1024] = "";
+    static struct menu m;
+    static char ids[MAX_ROWS][48];
+    const char *title = kind ? "RepriseOS Games" : "Click-wheel Games";
+    const char *kind_name = kind ? "reprise" : "clickwheel";
+    char cmd[160], line[512], out[1024] = "";
 
-    if (!confirm_page(p, in, IR_SYM_SYNC, "Get Games",
-                      "Install your game?\n\nIt's the one you chose in Extras > Games > Get Games.", "Install"))
+    snprintf(cmd, sizeof cmd, "/usr/bin/iridium-games --list %s", kind_name);
+    FILE *f = popen(cmd, "r");
+    if (!f) {
+        result_page(p, in, 0, title, "Games aren't available on this Y2.");
+        return;
+    }
+    memset(&m, 0, sizeof m);
+    m.title = title;
+    while (m.n < MAX_ROWS && fgets(line, sizeof line, f)) {
+        char *k = strtok(line, "\t\n");
+        char *id = strtok(NULL, "\t\n"), *name = strtok(NULL, "\t\n");
+        char *ver = strtok(NULL, "\t\n");
+        if (!k || !id || !name || !ver || strcmp(k, kind_name) != 0)
+            continue;
+        int safe = id[0] && strlen(id) < sizeof ids[0];
+        for (const char *c = id; safe && *c; c++)
+            safe = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') ||
+                   (*c >= '0' && *c <= '9') || *c == '.' || *c == '_' || *c == '-';
+        if (!safe)
+            continue;
+        snprintf(ids[m.n], sizeof ids[0], "%s", id);
+        menu_add(&m, name, ver, ROW_TOOL, m.n);
+    }
+    pclose(f);
+    if (!m.n) {
+        result_page(p, in, 0, title,
+                    "No games are in the list yet.\n\nConnect to Wi-Fi and try again.");
+        return;
+    }
+    int sel = 0, key;
+    for (;;) {
+        menu_render(p, &m, sel, -1, 0);
+        key = key_press(in, 1000);
+        if (key < 0 || key == KEY_BACK)
+            return;
+        if (key == KEY_UP || key == KEY_PAGEUP)
+            sel = menu_step(&m, sel, -1);
+        else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
+            sel = menu_step(&m, sel, 1);
+        else if (key == KEY_ENTER)
+            break;
+    }
+    char text[160];
+    snprintf(text, sizeof text, "Install %s?\n\nIt downloads to your iPod. Keep your Y2 on Wi-Fi.",
+             m.rows[sel].label);
+    if (!confirm_page(p, in, IR_SYM_SYNC, title, text, "Install"))
         return;
     if (!prompt_wifi_for_download(p, in, "download games"))
         return;
-    int rc = run_progress(p, "Get Games", "/usr/bin/iridium-games --process 2>&1", out, sizeof(out));
-    result_page(p, in, rc == 0, "Get Games", out[0] ? last_line(out)
-                                    : rc == 0 ? "Your game is installed." : "The game didn't install. Try again.");
+    snprintf(cmd, sizeof cmd, "/usr/bin/iridium-games --install %s %s 2>&1", kind_name, ids[sel]);
+    int rc = run_progress(p, title, cmd, out, sizeof out);
+    result_page(p, in, rc == 0, title, rc == 0 ? "Your game is installed\n\nStart RepriseOS to play it."
+                                                  : out[0] ? last_line(out) : "The game didn't install. Try again.");
+}
+
+static void games_page(struct panel *p, struct inputs *in)
+{
+    static struct menu m;
+    memset(&m, 0, sizeof m);
+    m.title = "Get Games";
+    menu_add(&m, "Click-wheel Games", NULL, ROW_TOOL, 0);
+    menu_add(&m, "RepriseOS Games", NULL, ROW_TOOL, 1);
+    int sel = 0, key;
+    for (;;) {
+        menu_render(p, &m, sel, -1, 0);
+        key = key_press(in, 1000);
+        if (key < 0 || key == KEY_BACK)
+            return;
+        if (key == KEY_UP || key == KEY_PAGEUP)
+            sel = menu_step(&m, sel, -1);
+        else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
+            sel = menu_step(&m, sel, 1);
+        else if (key == KEY_ENTER)
+            break;
+    }
+    if (m.rows[sel].arg == 0)
+        games_catalog_page(p, in, 0);
+    else
+        games_catalog_page(p, in, 1);
 }
 
 /* Tools > System self-repair: verifies modular overlay and repairs OTA drift. */
@@ -5967,7 +6055,7 @@ int main(void)
          * not auto-start was stored: it is the whole experience. Leaving the
          * guest still lands on the menu, where the only system row restarts
          * it and Tools/Settings/Help stay available. */
-        int single = xp_single[0] ? system_index(xp_single) : -1;
+        int single = xp_single[0] ? system_index(xp_single) : only_system();
         int onboarded = -1;
         if (first && panel.fd >= 0 && ui_open(&panel) == 0) {
             storage_result(&panel, &in);

@@ -87,7 +87,7 @@ If you already ejected the player or the computer missed the cable, choose **Con
 
 ### YouTube Music
 
-Open **YouTube Music** from the Quick Menu, Iridium's **Settings > Apps & Extras**, or RepriseOS's **Extras > YouTube Music**. Sign in once by going to `google.com/device` on your phone or computer and entering the code shown on the Y2. That sign-in is shared across Iridium and RepriseOS (and Rockbox once its plugins are included).
+Open **YouTube Music** from the Quick Menu, Iridium's **Extras**, or RepriseOS's **Extras > YouTube Music**. Sign in once by going to `google.com/device` on your phone or computer and entering the code shown on the Y2. That sign-in is shared across Iridium and RepriseOS (and Rockbox once its plugins are included).
 
 YouTube Music downloads songs onto your iPod drive rather than streaming. Songs downloaded while an iPod system is running appear in your library after you restart the iPod.
 
