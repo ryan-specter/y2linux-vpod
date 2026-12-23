@@ -2,6 +2,10 @@
 DOC = 'https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/'
 def img(src, w, h, alt, up='../assets/', cap='', cls='frame', lazy=True):
     return '<figure class="%s"><img src="%s%s" width="%d" height="%d"%s alt="%s">%s</figure>' % (cls, up, src, w, h, ' loading="lazy"' if lazy else ' fetchpriority="high"', alt, '<figcaption>%s</figcaption>' % cap if cap else '')
+def y2(src, w, h, alt):
+    """The silver player with one captured picture on its screen."""
+    return ('<div class="player"><img class="y2" src="../assets/y2.webp" srcset="../assets/y2-611.webp 611w, ../assets/y2.webp 1222w" sizes="(min-width: 56rem) 40rem, 84vw" width="1222" height="1979" fetchpriority="high" alt="">'
+            '<div class="screen"><img src="../assets/%s" width="%d" height="%d" alt="%s"></div></div>' % (src, w, h, alt))
 def lead(h1, big, pic, cls='left', side='right', go=''):
     return '<section class="poster lead"><div class="in"><div class="%s"><h1>%s</h1><p class="big">%s</p>%s</div><div class="%s">%s</div></div></section>' % (cls, h1, big, go, side, pic)
 def scene(colour, inner): return '<section class="poster" data-poster="%s"><div class="in">%s</div></section>' % (colour, inner)
@@ -14,7 +18,7 @@ def onward(colour, href, small, big): return '<a class="onward" data-poster="%s"
 
 page('days/', 'A week with it: what you would do with an iPod now', 'Seven ordinary days with the player in your pocket, and exactly which buttons to press on each of them.', 'pink',
 lead('A week with&nbsp;it.', 'Seven ordinary days. The phone stays in the&nbsp;bag.',
-     img('wheel/now-0.png', 320, 240, 'Now Playing: Sugar Plum Fairy from The Nutcracker', lazy=False)) +
+     y2('wheel/now-0.png', 320, 240, 'Now Playing: Sugar Plum Fairy from The Nutcracker')) +
 day('monday', 'yellow', 'Monday, the&nbsp;7:42.', 'One hand on the rail, the other in your pocket. You want that record with the planets on it, and you know roughly where it is, because records have covers and you have a thumb. Three stops later you notice nobody has asked you to rate anything.',
     ['Music', 'Cover Flow', 'turn', 'middle button'], img('wheel/c-03.png', 320, 240, 'Cover Flow with The Planets in front'), 'bleed') +
 day('tuesday', 'cyan', 'Tuesday, a song from a&nbsp;café.', 'It was playing when you paid, and you caught half a line. The café has Wi-Fi. You spell what you remember with the wheel, pick the one with the right cover, and carry on with your coffee while it arrives.',
@@ -41,18 +45,19 @@ day('sunday', 'yellow', 'Sunday, the good&nbsp;headphones.', 'Nobody needs you b
 <tr><th>have a song you don’t own yet</th><td>open Extras, then YouTube Music, and search.</td></tr>
 <tr><th>have a new game</th><td>open Extras, then Get More..., and choose one. It says how big it is and how long it will take.</td></tr>
 <tr><th>put your own music on it</th><td>plug it into <a href="../sync/">your computer</a>, which will think it’s an iPod.</td></tr>
-<tr><th>get to the radio, or restart a sulking iPod</th><td>press Menu and the middle button together, wherever you are.</td></tr>
+<tr><th>switch to another speaker, or restart a sulking iPod</th><td>press Menu and the middle button together, wherever you are.</td></tr>
 <tr><th>stop your pocket from skipping songs</th><td>press Power briefly. The wheel goes to sleep.</td></tr>
+<tr><th>record your voice, or listen to FM radio</th><td>not yet, sorry. <a href="../ipod-classic/#not-yet">We’re working on both</a>.</td></tr>
 </tbody></table></div>
 <p>A few of these days have only happened on our test bench so far. <a href="../progress/">What works tonight</a> says which ones.</p>
 </div></section>''' +
 onward('pink', 'guide/', 'Before Monday comes an evening.', 'Your first evening'))
 
-page('iridium/', 'Iridium: the first thing you see', 'Iridium wakes the player, asks who you want to be today, and looks after the card, the radio and the battery while the iPod sings.', 'violet',
+page('iridium/', 'Iridium: the first thing you see', 'Iridium wakes the player, asks who you want to be today, and looks after the card, the network and the battery while the iPod sings.', 'violet',
 lead('The first thing you&nbsp;see.', 'Iridium is the stage manager. It opens the doors, tunes the lights, keeps your music safe, and then has the good manners to disappear.',
-     img('iridium-dark-home.png', 480, 360, 'Iridium’s first menu: iPod, Rockbox, Linux, Extras, Settings, Power Off', lazy=False)) +
+     y2('iridium-dark-home.png', 480, 360, 'Iridium’s first menu: iPod, Rockbox, Linux, Extras, Settings, Power Off')) +
 scene('night', '<h2 class="left">Who do you want to be&nbsp;today?</h2><div class="right big"><p>Press the button and a short list appears. An iPod. A rebel. A tiny desktop computer. Turn the wheel, press the middle, and the player becomes that thing completely.</p><p>Only ever want the iPod? Then Iridium skips the question and walks you straight in.</p></div>') +
-scene('orange', '<div class="left"><h2>The menu behind the&nbsp;menu.</h2><p class="big">The iPod’s own software has never heard of Wi-Fi. So Iridium waits in the wings. Press Menu and the middle button together, in the middle of a song, and it steps forward: headphones, radio, a network, another speaker across the room.</p><p class="big">Press Menu and it’s gone. The song never stopped.</p></div><div class="right">' + img('iridium-dark-quickmenu.png', 480, 360, 'The Quick Menu lying over a running iPod: FM Radio, USB, Wi-Fi, Bluetooth, Output, Wireless Audio, YouTube Music, Extras') + '</div>') +
+scene('orange', '<div class="left"><h2>The menu behind the&nbsp;menu.</h2><p class="big">The iPod’s own software has never heard of Wi-Fi. So Iridium waits in the wings. Press Menu and the middle button together, in the middle of a song, and it steps forward: headphones, a network, another speaker across the room.</p><p class="big">Press Menu and it’s gone. The song never stopped.</p><p>The first line says FM Radio. That one is still being built and <a href="../ipod-classic/#not-yet">doesn’t play yet</a>.</p></div><div class="right">' + img('iridium-dark-quickmenu.png', 480, 360, 'The Quick Menu lying over a running iPod: FM Radio, USB, Wi-Fi, Bluetooth, Output, Wireless Audio, YouTube Music, Extras') + '</div>') +
 scene('lime', '<div class="left5">' + img('iridium-light-general.png', 480, 360, 'Iridium’s General settings in the iPod’s light style') + '</div><div class="right7"><h2>It borrowed the iPod’s handwriting.</h2><p class="big">Same letters, same blue bar, same slide from one page to the next. The scroll bar only shows itself while your thumb is on the wheel, because that is when you need it. If you can’t tell where the iPod ends and Iridium begins, we did it right.</p></div>') +
 scene('cyan', '<h2 class="left">It packs the&nbsp;bag.</h2><div class="right big"><p>The first time you put in a memory card, Iridium asks your name and which computer you own, and lays the card out for you. Your songs, playlists and settings live on that card. Move it to another Y2 and your iPod moves with it.</p><p>It also goes shopping. Extras is a shelf of games, little apps and additions for the iPod, with a proper page for each: what it is, who made it, how big it is.</p></div>' + strip([
   ('extras-item.png', 480, 360, 'An item’s page in Extras with its description, size and what it needs', 'Everything you want to know before you say yes.', ),
@@ -61,7 +66,7 @@ scene('cyan', '<h2 class="left">It packs the&nbsp;bag.</h2><div class="right big
 onward('yellow', 'vpod/', 'So how does an iPod run on something that isn’t one?', 'With a good lie.'))
 
 page('vpod/', 'vPod: the good lie', 'vPod convinces the iPod’s own software that it is at home. How that works, told without the jargon.', 'yellow',
-lead('The good&nbsp;lie.', 'The iPod’s software is loyal. It will only ever work for an iPod. So vPod became one.', img('wheel/now-0.png', 320, 240, 'Now Playing on the iPod software running on vPod', lazy=False)) +
+lead('The good&nbsp;lie.', 'The iPod’s software is loyal. It will only ever work for an iPod. So vPod became one.', y2('wheel/now-0.png', 320, 240, 'Now Playing on the iPod software running on vPod')) +
 scene('night', '<h2 class="left">They speak the same&nbsp;language.</h2><div class="right big"><p>Here is the lucky part. The chip inside the iPod classic and the chip inside the Y2 come from the same family. A sentence written for one makes sense to the other.</p><p>So nothing is translated. The iPod’s program runs on the Y2’s processor directly, at full speed, word for word as Apple wrote it.</p></div>') +
 scene('yellow', '<div class="left"><h2>Then it reaches for something.</h2><p class="big">A program doesn’t only think. It touches things: the screen, the wheel, the disk. And the moment the iPod’s software reaches out, its hand closes on nothing, because none of those parts are here.</p><p class="big">That is where vPod stands.</p></div><dl class="talk off"><div><dt>“Draw this picture.”</dt><dd>vPod carries it to the Y2’s own screen, dot by dot.</dd></div><div><dt>“Read song number 212.”</dt><dd>It fetches the right piece of your memory card and calls it a hard disk.</dd></div><div><dt>“Send this to the headphone chip.”</dt><dd>It hands the sound to Linux, which knows where your headphones are.</dd></div><div><dt>“Somebody plugged in a cable.”</dt><dd>It lets the iPod do the talking. The computer hears an iPod because it is one.</dd></div></dl>') +
 scene('pink', '<h2>Four storeys, one&nbsp;song.</h2><ul class="layers"><li data-poster="paper"><strong>The iPod</strong><span>Apple’s software, RepriseOS or Rockbox. It believes everything it is told.</span></li><li data-poster="yellow"><strong>vPod</strong><span>Plays every part of an iPod’s circuit board that isn’t the processor.</span></li><li data-poster="violet"><strong>Iridium and Linux</strong><span>Run the real screen, the real wheel, Wi-Fi, Bluetooth, the card and the battery.</span></li><li data-poster="night"><strong>The Y2</strong><span>Metal, glass and a wheel. The only thing here you can drop.</span></li></ul>') +
@@ -70,32 +75,33 @@ scene('lime', '<h2 class="off">It never takes&nbsp;sides.</h2><div class="off bi
 onward('cyan', 'sync/', 'It even fools your computer.', 'Plug it in.'))
 
 page('repriseos/', 'RepriseOS on the Y2: the iPod, continued', 'RepriseOS picks up where Apple stopped. On the Y2 it also gets Wi-Fi, Bluetooth, YouTube Music and a shelf of games.', 'pink',
-lead('The iPod, continued.', 'Apple put down the pen in 2014. A handful of people picked it up again and called the next chapter RepriseOS.', img('wheel/c-05.png', 320, 240, 'Cover Flow in RepriseOS', lazy=False)) +
-scene('paper', '<h2 class="left">Everything you remember, plus the things you asked&nbsp;for.</h2><div class="right big"><p>It is still the iPod. Cover Flow still flips, the clock still ticks. But there is a proper equalizer now, a queue you can add to, new looks, and a folder you can fill with music from any computer.</p><p>All of that is the work of the <a href="https://repriseos.com">RepriseOS</a> team. We only gave it a new place to live.</p></div>') +
+lead('The iPod, continued.', 'Apple put down the pen in 2014. A handful of people picked it up again and called the next chapter RepriseOS.', y2('wheel/c-05.png', 320, 240, 'Cover Flow in RepriseOS')) +
+scene('paper', '<h2 class="left">Everything you remember, plus the things you asked&nbsp;for.</h2><div class="right big"><p>It is still the iPod. Cover Flow still flips, the clock still ticks. But there is a proper equalizer now, a queue you can add to, new looks, and a folder you can fill with music from any computer.</p><p>All of that is the work of the <a href="https://repriseos.com">RepriseOS</a> team. We only gave it a new place to live.</p><p>Two things still wait for their turn, here and on the iPod classic: <a href="../ipod-classic/#not-yet">recording your voice, and FM radio</a>.</p></div>') +
 scene('night', '<h2 class="left5">Then we taught it to go&nbsp;online.</h2><p class="big right7">The Y2 has an antenna. No iPod classic ever did. So we wrote four additions that look as if they had always been there.</p>' + strip([
   ('wheel/more-0.png', 320, 240, 'Get More... in RepriseOS', '<strong>Get More...</strong> A shelf of games, apps and additions, right inside the iPod.'),
   ('ytm.png', 320, 240, 'YouTube Music in RepriseOS', '<strong>YouTube Music.</strong> Find a song with the wheel and keep it for the train.'),
   ('radio.png', 480, 360, 'Settings in RepriseOS on the player, with Bluetooth and Wi-Fi in the list', '<strong>Wi-Fi and Bluetooth.</strong> In Settings, between Appearance and Audiobooks, where you’d look for them.')])) +
-scene('yellow', '<div class="left5">' + img('wheel/games-0.png', 320, 240, 'The Games menu in RepriseOS') + '</div><div class="right7"><h2>Yes, the games.</h2><p class="big">Somewhere in a drawer you still have a high score. The old click wheel games run again, and next to them the new ones fans have written since: a 2048, a bouncing red ball, and, as the law requires, Doom.</p></div>') +
+scene('yellow', '<div class="left5">' + img('wheel/games-list.png', 320, 240, 'The Games list in RepriseOS') + '</div><div class="right7"><h2>Yes, the games.</h2><p class="big">Somewhere in a drawer you still have a high score. The old click wheel games run again, and next to them the new ones fans have written since: a 2048, a bouncing red ball, and, as the law requires, Doom.</p></div>') +
 scene('pink', '<h2 class="off">We don’t touch a&nbsp;thing.</h2><p class="big off">RepriseOS on the Y2 is RepriseOS, straight from its makers. Our additions are ordinary extensions, the kind anybody can write. When they release a new version, you get the new version.</p><p class="big off"><a href="../developers/">How to write one yourself</a></p>') +
 onward('lime', 'ipod-classic/', 'Prefer it the way it was?', 'Exactly as you left it.'))
 
 page('ipod-classic/', 'iPod classic on the Y2: exactly as you left it', 'Apple’s last iPod classic software, untouched, running on a new player.', 'lime',
-lead('Exactly as you left&nbsp;it.', 'Version 2.0.5. The last one Apple made. Not a comma has been changed.', img('wheel/music-0.png', 320, 240, 'The Music menu of the iPod classic software', lazy=False)) +
+lead('Exactly as you left&nbsp;it.', 'Version 2.0.5. The last one Apple made. Not a comma has been changed.', y2('wheel/music-0.png', 320, 240, 'The Music menu of the iPod classic software')) +
 scene('paper', '<div class="mid big"><p>You know this one. You know that a slow thumb goes one song at a time and a fast thumb goes through the alphabet. You know the screen where you typed your name with a wheel. You know that holding the middle button does something, though you’re not sure what.</p><p>There was a 160-gigabyte brick in your coat for years, and it never once asked you to update an app.</p></div>') +
 scene('violet', '<div class="left"><h2>Nothing new.<br>That’s the feature.</h2><p class="big">No additions, no accounts, no network. Playlists, Genius, Notes, a stopwatch, and a combination lock for your diary. If you want to know what the rest of this project is measured against, it is this.</p></div><div class="right">' + img('classic-lock.png', 320, 240, 'The combination lock screen of the iPod') + '</div>') +
-scene('night', '<h2 class="left">And when you miss the&nbsp;future?</h2><p class="big right">Press Menu and the middle button together. Iridium leans in from the side with Wi-Fi, Bluetooth and the radio, and Apple’s software never finds out.</p>') +
+scene('cyan" id="not-yet', '<h2 class="left">Two things it can’t do&nbsp;yet.</h2><div class="right big"><p><strong>Hear you.</strong> Voice Memos is in the menu and the Y2 has a microphone, but the two haven’t met. Recording doesn’t work yet.</p><p><strong>Play the radio.</strong> The Y2 has an FM radio. No iPod classic ever had one. Apple sold it separately: a little remote control on the headphone cable, with the radio inside. Plug it in, and the iPod grew a Radio page.</p><p>That is our way in, and it’s a long one. We want to find out exactly what Apple’s iPod Radio Remote and the iPod say to each other. Then the Y2 can answer in its place, and the iPod’s own Radio page will tune the Y2.</p></div>') +
+scene('night', '<h2 class="left">And when you miss the&nbsp;future?</h2><p class="big right">Press Menu and the middle button together. Iridium leans in from the side with Wi-Fi, Bluetooth and the speaker in the kitchen, and Apple’s software never finds out.</p>') +
 onward('orange', 'rockbox/', 'There’s always one who won’t do as told.', 'The rebel.'))
 
 page('rockbox/', 'Rockbox on the Y2: the rebel', 'Rockbox has replaced the software on music players since 2001. It runs on the Y2 because vPod treats it like any other iPod owner.', 'orange',
-lead('The rebel.', 'Rockbox has been throwing out the software on music players since 2001. It wasn’t going to skip this one.', img('rockbox-audio.png', 320, 240, 'A song playing in Rockbox', lazy=False)) +
+lead('The rebel.', 'Rockbox has been throwing out the software on music players since 2001. It wasn’t going to skip this one.', y2('rockbox-audio.png', 320, 240, 'A song playing in Rockbox')) +
 scene('night', '<h2 class="left">It plays what you&nbsp;have.</h2><div class="right big"><p>FLAC, Ogg, that one strange file from 2004. No library to build, no computer to ask. Drop a folder on the card and press play.</p><p>Then change the way it looks, the way it sounds, the way it scrolls. Rockbox has a setting for everything, and a setting for how you’d like to see the settings.</p></div>') +
 scene('orange', '<div class="left5">' + img('rockbox-plugins.png', 1024, 620, 'Six Rockbox screens in two themes with our add-ons for Wi-Fi, Bluetooth and YouTube Music') + '</div><div class="right7"><h2>It keeps its own&nbsp;style.</h2><p class="big">We added Wi-Fi, Bluetooth and YouTube Music here too. They wear whatever theme you picked, because telling Rockbox what to wear has never worked for anyone.</p></div>') +
-scene('yellow', '<h2 class="off">Two things to&nbsp;know.</h2><div class="off big"><p>Rockbox can’t read a card laid out for a Mac. Choose “Windows or Linux” when Iridium asks, and it reads everything. A Mac can still use that card.</p><p>And it shares the songs with the iPod. Same card, same folder, two very different opinions about how to play them.</p><p>Rockbox runs on our test bench with sound. Its first evening on the player itself is still ahead of us, and <a href="../progress/">we’ll say so when it has happened</a>.</p></div>') +
+scene('yellow', '<h2 class="off">Two things to&nbsp;know.</h2><div class="off big"><p>Rockbox can’t read a card laid out for a Mac. Choose “Windows or Linux” when Iridium asks, and it reads everything. A Mac can still use that card.</p><p>And it shares the songs with the iPod. Same card, same folder, two very different opinions about how to play them.</p><p>FM radio and voice recording <a href="../ipod-classic/#not-yet">don’t work yet</a>, not even for a rebel.</p><p>Rockbox runs on our test bench with sound. Its first evening on the player itself is still ahead of us, and <a href="../progress/">we’ll say so when it has happened</a>.</p></div>') +
 onward('cyan', 'lxde/', 'One more. You won’t believe this one.', 'A desktop in your pocket.'))
 
 page('lxde/', 'A Linux desktop on the Y2', 'Windows, icons and a mouse pointer on a music player. The wheel moves the mouse.', 'cyan',
-lead('A desktop in your&nbsp;pocket.', 'Windows. Icons. A mouse pointer. On a music player. We didn’t need to. We couldn’t not.', img('desktop.png', 480, 360, 'The desktop at the player’s own size: Music, iPod drive, Terminal, Web, Firefox, Y2 Settings', lazy=False)) +
+lead('A desktop in your&nbsp;pocket.', 'Windows. Icons. A mouse pointer. On a music player. We didn’t need to. We couldn’t not.', y2('desktop.png', 480, 360, 'The desktop at the player’s own size: Music, iPod drive, Terminal, Web, Firefox, Y2 Settings')) +
 scene('night', '<h2 class="left">The wheel is the&nbsp;mouse.</h2><div class="right big"><p>Turn it and the pointer glides. Press the middle and it clicks. Letters come up on a small keyboard when you need them.</p><p>It is slower than your laptop and far more likely to make somebody on the bus ask what that is.</p></div>') +
 scene('lime', '<h2 class="left">It can fill its own&nbsp;iPod.</h2><p class="big right">Inside is Rhythmbox, a music program that knows iPods. The iPod it finds is the one it is running on. Drag a song across, close the desktop, and there it is in the menu.</p>' + strip([
   ('desktop-terminal.png', 480, 360, 'A terminal window showing the December calendar', 'A real terminal, for real terminal people.'),
@@ -104,7 +110,7 @@ scene('violet', '<h2 class="off">Or borrow a bigger&nbsp;screen.</h2><p class="b
 onward('yellow', 'guide/', 'Enough looking. Time to hold one.', 'Your first evening with it.'))
 
 page('guide/', 'Your first evening with Iridium', 'From a bare player and an empty memory card to your own music in your ears: how the first evening goes.', 'yellow',
-lead('Your first evening with&nbsp;it.', 'A player, an empty memory card, a cable and about an hour. Put the kettle on.', img('classic-language.png', 640, 480, 'The iPod’s Welcome screen with a list of languages', lazy=False)) +
+lead('Your first evening with&nbsp;it.', 'A player, an empty memory card, a cable and about an hour. Put the kettle on.', y2('classic-language.png', 640, 480, 'The iPod’s Welcome screen with a list of languages')) +
 '''<article class="read">
 <div class="aside"><p><strong>We’re not open yet.</strong> There is no public download today. If a page somewhere offers you one, it isn’t ours. This is how the evening goes when the first package is ready.</p></div>
 <h2>It asks your name</h2>
@@ -123,7 +129,7 @@ lead('Your first evening with&nbsp;it.', 'A player, an empty memory card, a cabl
 <h2>You find the hidden door</h2>
 <p>With a song playing, press Menu and the middle button at the same time. That is the Quick Menu. Learn this one and you’ve learned the player.</p>
 </article>''' +
-scene('orange', '<div class="left"><h2>Behind the&nbsp;door.</h2><p class="big">Headphones without a cable. The radio. Another speaker in the house. A restart when the iPod sulks. It lies over whatever is running, and Menu closes it again.</p></div><div class="right">' + img('iridium-dark-quickmenu.png', 480, 360, 'The Quick Menu') + '</div>') +
+scene('orange', '<div class="left"><h2>Behind the&nbsp;door.</h2><p class="big">Headphones without a cable. Another speaker in the house. A restart when the iPod sulks. It lies over whatever is running, and Menu closes it again.</p><p>You’ll see FM Radio in the list. It doesn’t play yet, and Voice Memos can’t record yet. <a href="../ipod-classic/#not-yet">Here is why</a>.</p></div><div class="right">' + img('iridium-dark-quickmenu.png', 480, 360, 'The Quick Menu') + '</div>') +
 '''<article class="read">
 <h2>Later that evening</h2>
 <h3>Get more</h3>
@@ -149,7 +155,7 @@ scene('orange', '<div class="left"><h2>Behind the&nbsp;door.</h2><p class="big">
 onward('cyan', 'sync/', 'Silence is nice. Music is nicer.', 'Plug it in.'))
 
 page('sync/', 'Put your music on it: Finder, iTunes, Apple Devices, Rhythmbox', 'How to fill the player from a Mac, a Windows PC or Linux, and why your computer thinks it is an iPod.', 'cyan',
-lead('Plug it&nbsp;in.', 'Your computer says hello to an iPod. The iPod says hello back. Nobody mentions the elephant in the room.', img('y2-connected.png', 480, 360, 'The Y2’s own screen after a sync with a Mac on 22 December: OK to Disconnect', lazy=False)) +
+lead('Plug it&nbsp;in.', 'Your computer says hello to an iPod. The iPod says hello back. Nobody mentions the elephant in the room.', y2('y2-connected.png', 480, 360, 'The Y2’s own screen after a sync with a Mac on 22 December: OK to Disconnect')) +
 '''<section class="poster" data-poster="night"><div class="in"><h2>Which computer is on your&nbsp;desk?</h2>
 <ul class="hosts pick"><li><a href="#mac">A Mac</a></li><li><a href="#windows">Windows</a></li><li><a href="#linux">Linux</a></li></ul></div></section>
 <article class="read">
@@ -232,6 +238,8 @@ lead('What works tonight.', 'Three kinds of true. It worked on the player in our
 <tr><th>Leaving the lock screen</th><td>Crashed RepriseOS on 23 December</td><td>Doesn’t happen</td><td>We think we know why. The fix is being written</td></tr>
 <tr><th>Rockbox</th><td>Not on this version</td><td>Yes, with sound</td><td>Its first evening on the player</td></tr>
 <tr><th>The desktop</th><td>On an earlier version</td><td>Yes</td><td>Again on this one</td></tr>
+<tr><th>Voice recording</th><td>No</td><td>No</td><td>Connecting the Y2’s microphone to Voice Memos</td></tr>
+<tr><th>FM radio</th><td>No</td><td>Only pieces of it, in tests</td><td>Learning how Apple’s iPod Radio Remote talks to an iPod, so that the iPod’s own Radio page can tune the Y2</td></tr>
 <tr><th>Charging while it plays</th><td>Charges slowly</td><td>Can’t be tested there</td><td>A full hour, watched</td></tr>
 </tbody></table></div>
 <h2>Next on the list</h2>
@@ -252,6 +260,8 @@ lead('Take the back&nbsp;off.', 'The story ends here and the engineering begins.
 <li><strong>Devices.</strong> The register windows stay unmapped. A fault is decoded and answered by a model in <code>s5l8702.c</code>: interrupt controllers, timers, DMA, LCD, ATA, I2S, the PMU, the click wheel and the audio DSP’s mailbox.</li>
 <li><strong>Audio.</strong> The DSP program isn’t run. A posted frame is decoded natively (minimp3, FAAD) into the slot ring that the OS reads.</li>
 <li><strong>USB.</strong> In Default mode the guest’s own device stack drives the port through raw-gadget. In Alternative mode Linux presents the same disk and serial number.</li>
+<li><strong>FM radio (in progress, not supported yet).</strong> The long-term goal is to reverse engineer Apple’s iPod Radio Remote and present the Y2’s tuner to the firmware in its place. The remote is a serial accessory that speaks iAP and declares the RF Tuner lingo (0x07). Once it has identified itself, the firmware shows its own Radio menu. A model of it passes our unit tests; no song has come through it on the player. <a href="''' + DOC + '''FM-RADIO.md">What we know so far</a>.</li>
+<li><strong>Microphone (in progress, not supported yet).</strong> The Classic asks a headset chip on I2C (address 0x72) whether a microphone is there before Voice Memos will record. That chip and the capture path from the Y2’s own microphone are both unfinished.</li>
 <li><strong>Neutrality.</strong> The runner branches on hardware state and never on a firmware’s name. A fix counts when RepriseOS and Rockbox have both passed on the player.</li>
 </ul>
 <h2>RepriseOS talks to Linux</h2>
@@ -299,7 +309,7 @@ scene('night', '<h2 class="left5">The ones who kept the iPod&nbsp;alive.</h2><ul
 scene('orange', '<ul class="names left">'
  '<li><strong><a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a></strong>Luca (SchulzCode) and Jonas Sevcik. The Linux that starts when you press the button. Without it the Y2 is a closed box.</li>'
  '<li><strong>Y2Reborn</strong>From the same workshop: proof that the Y2 deserves better software.</li>'
- '<li><strong>Solar</strong>The y1-community, whose round OK button we use.</li></ul><h2 class="right">The ones who opened the&nbsp;player.</h2>') +
+ '<li><strong>Solar</strong>The y1-community. Its drawings of the player’s buttons are ours too: the round OK in our menus, and the four symbols on the wheel you see on this site.</li><li><strong>Innioasis</strong>They make the Y2. The picture of the silver player on these pages is theirs, cut out and with a new screen.</li></ul><h2 class="right">The ones who opened the&nbsp;player.</h2>') +
 scene('yellow', '<h2 class="left5">The ones who read the&nbsp;chip.</h2><ul class="names right7">'
  '<li><strong><a href="https://chikuma.ringum.net">Chikuma</a></strong>manz, who documented the iPod classic’s processor register by register, and wrote x17 and sosumi along the way.</li>'
  '<li><strong><a href="https://github.com/davidmonterocrespo24/qemu-ipod-classic">qemu-ipod-classic</a></strong>David Montero Crespo’s emulated classic. When ours wouldn’t wake up, we listened to how his did. GPL-2.0.</li>'

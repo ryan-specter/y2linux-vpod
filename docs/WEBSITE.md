@@ -30,6 +30,7 @@ real pictures, listed in `www/assets/wheel/walk.js`.
 | The links on top and at the end | `tools/site/gen.py` |
 | Colours, type, layout | `www/shared/poster.css` |
 | The wheel | `www/shared/wheel.js`, `www/assets/wheel/walk.js` |
+| The silver player | `tools/site/y2.py` makes `www/assets/y2.webp`; `y2()` in `tools/site/pages.py` puts a screen into it |
 
 Then run `python3 tools/site/gen.py` and `tools/site-check`, look at the pages at 1280 and 390
 pixels wide, and use the wheel once with the keyboard. `www/**/index.html` is written by the
@@ -40,6 +41,8 @@ generator; a change made there by hand is lost.
 - A feature is described as working only if `docs/evidence/` proves it. `/progress/` separates
   "on the player", "on the bench" and "still to come", and is changed when a result changes.
 - No download is offered until there is a public package.
+- The player on the pages is the silver Y2 itself, never a drawing. Its wheel carries the symbols printed on the real one.
+- FM radio and voice recording are not supported yet. Every page that comes near them says so and links to `ipod-classic/#not-yet`.
 - Pictures come from the running software. Those in `www/assets/wheel/` are RepriseOS 0.5.5 on the
   test bench, 320x240, on 23 December 2026, with a library of public-domain titles whose covers were
   drawn for this purpose. `y2-connected.png` and `radio.png` were read from the player's own panel.

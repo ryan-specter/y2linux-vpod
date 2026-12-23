@@ -186,6 +186,8 @@ Status below separates what has been seen on the physical **Y2** from what has b
 | Rockbox 6G audio & plugins | Failed to launch on Y2 on 2026-12-23 morning (missing `/.rockbox-ipod6g`) | Audio PCM rig + 3 plugins under 2 themes pass | `evidence/2026-12-22-rockbox-{audio,plugins}/` | Bundle plugins, restore `/.rockbox-ipod6g` on card, test audio + USB on Y2 |
 | BusyBox 1.38 signal-read hang | Hung `iridium-library` for 7h before `287e72b0` | Patched `ash.c` verified in `vpod-arm` (`y2linux` `f5a458b2`) | `comms/20261223T0932Z-...` | Next rootfs image build; `/bin/busybox` untouched on Y2 |
 | Audio through speaker / headphone jack | Digital playback confirmed; no mic recording on current build | PCM output verified for RepriseOS & Rockbox | `evidence/2026-12-22-reprise-audio-rig/`, `rockbox-audio/` | Low-volume microphone recording on real Y2 pending |
+| Voice recording with the Y2's microphone (Voice Memos) | **Not supported yet** | **Not supported yet** | `docs/CLASSIC-6G.md` section 4 | Finish the headset chip's model (I2C `0x72`) and the capture path from the Y2's microphone |
+| FM radio in the iPod software | **Not supported yet** | Accessory model answers the RF Tuner commands in unit tests only | `docs/FM-RADIO.md` | Long-term: reverse engineer Apple's iPod Radio Remote, so that the Y2's tuner answers in its place and the firmware's own Radio menu works |
 
 ---
 

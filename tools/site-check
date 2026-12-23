@@ -53,6 +53,8 @@ class Check(html.parser.HTMLParser):
     def finish(self, raw):
         for img in self.images:
             for attr in ("alt", "width", "height", "src"):
+                if attr == "alt" and img.get("class") == "y2" and "alt" in img:
+                    continue  # the player's body around a screen that has its own description
                 if not img.get(attr, "").strip():
                     self.errors.append(f"image missing {attr}: {img.get('src', '?')}")
         for href in self.links:
