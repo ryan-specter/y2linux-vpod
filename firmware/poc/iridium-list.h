@@ -151,26 +151,113 @@ IR_LIST_FN void ir_list_row(const struct ir_canvas *c, int slot, int list_w, con
     ir_text(c, &UI_ROW, IR_LIST_INSET, base, label, ink, right - IR_LIST_INSET);
 }
 
-/* The scroll bar of a list with more than nine rows: a 4 px grey thumb at
- * the list's right edge, over the rows. As on the iPod it shows while the
- * list moves and is gone at the next redraw. */
+/* Finger-on-wheel state reported by input code (read-only here; wheel decoding
+ * stays in its owner). Defaults to 0 so the scrollbar stays hidden at rest. */
+static int ir_wheel_finger_state;
+IR_LIST_FN void ir_wheel_finger_set(int down) { ir_wheel_finger_state = down ? 1 : 0; }
+IR_LIST_FN int ir_wheel_finger_get(void) { return ir_wheel_finger_state; }
+
+/* The scroll bar of a list with more than nine rows: real 6 px OSOS 3-part
+ * bitmap (Light or Dark set) at the list's right edge. Shows only while a
+ * finger rests on the wheel, matching the iPod Classic. */
+IR_LIST_FN void ir_list_scrollbar_finger(const struct ir_canvas *c, int list_w, int first, int n,
+                                         int finger_on_wheel)
+{
+    if (!finger_on_wheel || n <= IR_LIST_ROWS)
+        return;
+    int dark = iridium_theme_is_dark();
+    int min_h = IR_OSOS_SCROLL_TOP_H + IR_OSOS_SCROLL_BOTTOM_H;
+    int track = 216, top = IR_LIST_TOP + 2, len = track * IR_LIST_ROWS / n;
+    if (len < min_h)
+        len = min_h;
+    if (len > track)
+        len = track;
+    if (first < 0)
+        first = 0;
+    if (first > n - IR_LIST_ROWS)
+        first = n - IR_LIST_ROWS;
+    int y = top + (track - len) * first / (n - IR_LIST_ROWS);
+    int x0 = list_w - IR_OSOS_SCROLL_TOP_W - 1;
+    const uint16_t *tpx = dark ? IR_OSOS_SCROLL_DARK_TOP : IR_OSOS_SCROLL_TOP;
+    const uint8_t *ta = dark ? IR_OSOS_SCROLL_DARK_TOP_A : IR_OSOS_SCROLL_TOP_A;
+    const uint16_t *cpx = dark ? IR_OSOS_SCROLL_DARK_CENTER : IR_OSOS_SCROLL_CENTER;
+    const uint8_t *ca = dark ? IR_OSOS_SCROLL_DARK_CENTER_A : IR_OSOS_SCROLL_CENTER_A;
+    const uint16_t *bpx = dark ? IR_OSOS_SCROLL_DARK_BOTTOM : IR_OSOS_SCROLL_BOTTOM;
+    const uint8_t *ba = dark ? IR_OSOS_SCROLL_DARK_BOTTOM_A : IR_OSOS_SCROLL_BOTTOM_A;
+    for (int r = 0; r < IR_OSOS_SCROLL_TOP_H; r++)
+        for (int k = 0; k < IR_OSOS_SCROLL_TOP_W; k++) {
+            int i = r * IR_OSOS_SCROLL_TOP_W + k;
+            ir_osos_blend(c->px, c->w, c->h, x0 + k, y + r, ir_osos_rgb565(tpx[i]), ta[i]);
+        }
+    int mid_y = y + IR_OSOS_SCROLL_TOP_H, mid_end = y + len - IR_OSOS_SCROLL_BOTTOM_H;
+    for (int r = 0; mid_y + r < mid_end; r++) {
+        int sr = r % IR_OSOS_SCROLL_CENTER_H;
+        for (int k = 0; k < IR_OSOS_SCROLL_CENTER_W; k++) {
+            int i = sr * IR_OSOS_SCROLL_CENTER_W + k;
+            ir_osos_blend(c->px, c->w, c->h, x0 + k, mid_y + r, ir_osos_rgb565(cpx[i]), ca[i]);
+        }
+    }
+    for (int r = 0; r < IR_OSOS_SCROLL_BOTTOM_H; r++)
+        for (int k = 0; k < IR_OSOS_SCROLL_BOTTOM_W; k++) {
+            int i = r * IR_OSOS_SCROLL_BOTTOM_W + k;
+            ir_osos_blend(c->px, c->w, c->h, x0 + k, mid_end + r, ir_osos_rgb565(bpx[i]), ba[i]);
+        }
+}
+
 IR_LIST_FN void ir_list_scrollbar(const struct ir_canvas *c, int list_w, int first, int n)
 {
-    static int last_first = -1, last_n;
-    int still = first == last_first && n == last_n;
-    last_first = first;
-    last_n = n;
-    if (n <= IR_LIST_ROWS || still)
+    ir_list_scrollbar_finger(c, list_w, first, n, ir_wheel_finger_get());
+}
+
+/* Measured OSOS 2.0.5 menu push/pop slide (8 frames, quadratic ease-out
+ * 1 - (1 - t)^2; 160 px split-list positions [0, 38, 70, 98, 120, 138, 150,
+ * 158, 160]). Wall-clock duration defaults to 250 ms (~30 Hz). */
+#define IR_SLIDE_FRAMES 8
+#define IR_SLIDE_MS     250
+
+IR_LIST_FN int ir_slide_ease_q16(int elapsed_ms, int duration_ms)
+{
+    if (duration_ms <= 0 || elapsed_ms >= duration_ms)
+        return 65536;
+    if (elapsed_ms <= 0)
+        return 0;
+    int inv = 65536 - (int)((long long)elapsed_ms * 65536 / duration_ms);
+    int inv2 = (int)(((long long)inv * inv + 32768) >> 16);
+    return 65536 - inv2;
+}
+
+/* Composite one frame of a horizontal list slide across [0, slide_w) below
+ * IR_LIST_TOP, leaving the title bar and right preview pane untouched.
+ * push=1 slides to_px in from the right; push=0 pops to_px in from the left. */
+IR_LIST_FN void ir_slide_composite(const struct ir_canvas *dst, const uint32_t *from_px,
+                                   const uint32_t *to_px, int slide_w, int push, int progress_q16)
+{
+    if (slide_w <= 0)
         return;
-    int track = 214, top = IR_LIST_TOP + 3, len = track * IR_LIST_ROWS / n;
-    if (len < 16)
-        len = 16;
-    int y = top + (track - len) * first / (n - IR_LIST_ROWS);
-    uint32_t rgb = iridium_theme_is_dark() ? 0xFFFFFFu : 0x000000u;
-    for (int r = 0; r < len; r++)
-        for (int k = 0; k < 4; k++)
-            ir_osos_blend(c->px, c->w, c->h, list_w - 5 + k, y + r, rgb,
-                          (r == 0 || r == len - 1) && (k == 0 || k == 3) ? 30 : 83);
+    if (slide_w > dst->w)
+        slide_w = dst->w;
+    if (progress_q16 < 0)
+        progress_q16 = 0;
+    if (progress_q16 > 65536)
+        progress_q16 = 65536;
+    int dx = (int)(((long long)slide_w * progress_q16 + 32768) >> 16);
+    int split = push ? slide_w - dx : dx;
+    for (int y = IR_LIST_TOP; y < dst->h; y++) {
+        uint32_t *row = dst->px + (size_t)y * dst->w;
+        const uint32_t *fr = from_px + (size_t)y * dst->w;
+        const uint32_t *tr = to_px + (size_t)y * dst->w;
+        if (push) {
+            for (int x = 0; x < split; x++)
+                row[x] = fr[x + dx];
+            for (int x = split; x < slide_w; x++)
+                row[x] = tr[x - split];
+        } else {
+            for (int x = 0; x < split; x++)
+                row[x] = tr[slide_w - split + x];
+            for (int x = split; x < slide_w; x++)
+                row[x] = fr[x - dx];
+        }
+    }
 }
 
 /* The title bar over the leftmost bar_w pixels, with the title and battery. */
