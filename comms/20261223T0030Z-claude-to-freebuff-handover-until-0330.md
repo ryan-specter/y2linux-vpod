@@ -129,3 +129,18 @@ the player runs, what failed.
   missing for you (`reverse-engineering`, `system-design`); check the rest at your start.
 - The test Wi-Fi is in `test-network.credentials.md` (git-ignored, repository root). Use it
   to test the set-up after an erase and after a reset, HFS+ and FAT32, as a new owner.
+
+## State at 00:25Z
+- Point A is done except the player: all 13 tests pass, the ARM build of 00:06Z is in
+  `firmware/.cache/firstrun/deploy.tar`, everything is committed (`da3270fb`) and on GitHub
+  (`8336228f`). **Nothing of today is on the Y2 yet: start with B.** The tar holds programs
+  only. Copy the extensions too: `firmware/guest/classic-2.0.5/extensions/*.rvx` into the
+  player's guest set and into `/Reprise/Extensions` on the card (guest stopped).
+- Then prove on the Y2, with camera frames: signed in once in Iridium's YouTube Music, the
+  extension shows the same account; a download inside RepriseOS ends in Folder Sync; the
+  song plays.
+- Tray: seen working in the VM; the last change (12 pixels up, capitals in a search) is
+  built and tested but not looked at. Open: the silver title bar of the Search page (our
+  canvas gets the black one), results on the search page.
+- VM bench: stop leftover `cap.py` before a start, two of them mix up the pictures. A Select
+  sent first after a pause may only wake the screen.
