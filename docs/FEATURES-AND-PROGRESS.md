@@ -1,6 +1,6 @@
 # Iridium and vPod: Features, Usage, and Verification Status
 
-Updated: `2026-12-23T10:35Z`
+Updated: `2026-12-23T10:48Z`
 
 Iridium is a modular Linux distribution for the Innioasis Y2 (built on Y2Linux and crediting Reborn). **vPod** is its native ARMv7 runtime that executes iPod Classic software directly on the Y2's CPU while Linux serves the display, wheel, audio, storage, power, and USB port.
 
@@ -73,6 +73,7 @@ flowchart LR
 - **Computer sync (`Alternative`):** Pauses the guest while USB is connected and lets Linux present the same backing drive and serial number directly. Toggle under **Quick Menu > USB** or **Settings > vPod Drive > USB**.
 - **Folder Sync (`Music/Imported/`):** Files dropped into `Music/` are moved into `Music/Imported/` by `iridium-library` so the `.iridium-originals/` vault preserves them across syncs (`86c711e4`).
 - **YouTube Music:** Open from **Quick Menu**, Iridium **Extras**, or RepriseOS **Extras > YouTube Music**. Sign in once at `google.com/device` with the code on screen; downloads are saved onto the iPod drive for offline playback.
+- **Quick Menu > Extras:** While an iPod or RepriseOS guest is running, open **Quick Menu > Extras** to browse **Click-wheel Games**, **RepriseOS Games**, **Apps**, and **Extensions** from the same catalog as Iridium's Extras and RepriseOS's **Get More...**. Select an item for its version, author, description, Size, and Needs on the info screen, then confirm Install or Remove. Downloads show live progress. When you leave Extras with items staged, Iridium offers one **Restart**; the front end applies staged items and refreshes the library at restart. `iridium-reprise-sync` caches Installed/Update/Staged state on the card at start, so the list is right after a fresh boot or reset card.
 
 ### Native Screen Lock integration
 
@@ -92,11 +93,11 @@ flowchart LR
 
 ### 1. Real Y2 hardware and Mac Finder sync (2026-12-22)
 
-Captured on a real Y2 with a 128 GB Windows-format card paired with a MacBook Air on macOS 27 (`evidence/2026-12-22-y2-first-start/README.md`). The Finder picture includes the player through the Mac camera at the same moment; `panel-*` frames come from the player's framebuffer.
+Captured on a real Y2 with a 128 GB Windows-format card paired with a MacBook Air on macOS 27 (`evidence/2026-12-22-y2-first-start/README.md`). The frames below come from the player's framebuffer; the camera photograph of the desk stays local-only and is filtered from the public copy.
 
-| Finder sync in Default mode (7 songs copied) | After eject: library updated and playing |
+| Real Y2 panel frames after a 7-song Mac Finder sync | After eject: library updated and playing |
 |---|---|
-| ![Finder sync default mode with Y2 in camera](evidence/2026-12-22-y2-first-start/finder-sync-default-mode-2.png) | ![Y2 panel showing 7 Songs after sync](evidence/2026-12-22-y2-first-start/panel-after-sync.png) |
+| ![Real Y2 panel frames after a 7-song Mac Finder sync](assets/y2-panel-after-sync.png) | ![Y2 panel showing 7 Songs after sync](evidence/2026-12-22-y2-first-start/panel-after-sync.png) |
 
 | RepriseOS Settings rows on Y2 | Wi-Fi and Bluetooth rows on Y2 |
 |---|---|
@@ -108,21 +109,21 @@ Rendered in the Docker `uitest` harness (`test-iridium-240p.sh`, `test-scroll-sl
 
 | Dark home menu (`9540ea79`) | Dark Quick Menu (`9540ea79`) |
 |---|---|
-| ![Iridium dark home menu](evidence/2026-12-23-dark-menus/after-conduit-home.png) | ![Iridium dark Quick Menu](evidence/2026-12-23-dark-menus/after-quick-menu.png) |
+| ![Iridium dark home menu](assets/iridium-dark-home.png) | ![Iridium dark Quick Menu](assets/iridium-dark-quickmenu.png) |
 
 | Dark battery bolt contrast fix (`294debfb`) | Light General menu with plug icon (`294debfb`) |
 |---|---|
-| ![Dark home battery bolt fix](evidence/2026-12-23-iridium-screen-walk/dark-home-bolt-fix.png) | ![Light General menu plug icon](evidence/2026-12-23-iridium-screen-walk/light-general-plug.png) |
+| ![Dark home battery bolt fix](assets/iridium-dark-bolt.png) | ![Light General menu plug icon](assets/iridium-light-general.png) |
 
 Measured `quad-out` push slide (`N=8`, `IR_SLIDE_MS=250`, 160 px split list from `evidence/2026-12-23-scroll-and-slide/README.md`):
 
-![Measured page slide frames 28 to 35](evidence/2026-12-23-scroll-and-slide/push-frames-28-35.png)
+![Measured page slide frames 28 to 35](assets/iridium-slide-strip.png)
 
 ### 3. Native Screen Lock integration (2026-12-23)
 
 | Native iPod Classic / RepriseOS Screen Lock (Colima VM) | Iridium tumbler UI (`28b16041`, Docker `uitest`) |
 |---|---|
-| ![Native Screen Lock on guest](evidence/2026-12-23-screen-lock-re/screen-lock-locked.png) | ![Iridium Screen Lock tumbler screen](evidence/2026-12-23-screen-lock-ui/conduit-lock.png) |
+| ![Native Screen Lock on guest](assets/classic-lock.png) | ![Iridium Screen Lock tumbler screen](assets/iridium-lock.png) |
 
 ### 4. RepriseOS 0.5.5, Extras, YouTube Music, and audio (VM rigs)
 
@@ -132,11 +133,25 @@ Measured `quad-out` push slide (`N=8`, `IR_SLIDE_MS=250`, 160 px split list from
 
 | Now Playing with extensions active | Iridium Extras item info screen (`81de6c57`) |
 |---|---|
-| ![RepriseOS Now Playing with extensions](evidence/2026-12-22-repriseos-055-rig/13-now-playing-with-extensions.png) | ![Iridium Extras white info screen](evidence/2026-12-23-kbd-and-get-more/conduit-extras-info.png) |
+| ![RepriseOS Now Playing with extensions](evidence/2026-12-22-repriseos-055-rig/13-now-playing-with-extensions.png) | ![Iridium Extras white info screen](assets/iridium-extras-info.png) |
 
 | RepriseOS audio playback (digital PCM rig) |
 |---|
 | ![RepriseOS Now Playing 0m03s](evidence/2026-12-22-reprise-audio-rig/frames/afix-0125-now-playing-0m03s.png) |
+
+Quick Menu > Extras over the running guest (`f81c7a5a`, `1fc76498`; host render with a deterministic stub catalog, not Y2 hardware):
+
+| Extras categories | Click-wheel Games catalog |
+|---|---|
+| ![Extras categories](assets/quick-menu-extras/08-extras-categories.png) | ![Click-wheel Games list](assets/quick-menu-extras/09-clickwheel-games.png) |
+| **Item info screen** | **Download progress** |
+| ![Extras item info screen](assets/quick-menu-extras/10-item-info.png) | ![Extras download progress](assets/quick-menu-extras/15-download-progress.png) |
+| **Install complete** | **Staged item shown in the list** |
+| ![Extras install complete](assets/quick-menu-extras/21-install-complete.png) | ![Staged item in Extras list](assets/quick-menu-extras/22-staged-in-list.png) |
+| **Restart offer** | **Restarting** |
+| ![Restart offer](assets/quick-menu-extras/24-restart-confirm.png) | ![Restarting the iPod](assets/quick-menu-extras/25-restarting.png) |
+
+Full-size frames, the scripted key sequence, and the stub caveat are in [assets/quick-menu-extras/README.md](assets/quick-menu-extras/README.md). Real-Y2 Extras install/update/restart/launch is still pending.
 
 ### 5. Rockbox 6G and wireless plugins (VM rigs)
 
@@ -148,7 +163,7 @@ Measured `quad-out` push slide (`N=8`, `IR_SLIDE_MS=250`, 160 px split list from
 
 | Light Remote/VNC screen (480x360) | Dark Remote/VNC screen (`9540ea79`) |
 |---|---|
-| ![Light Remote VNC 480x360](evidence/2026-12-22-iridium-panel-240p/remote-vnc-light-480x360.png) | ![Dark Remote VNC screen](evidence/2026-12-23-dark-menus/after-panel-vnc.png) |
+| ![Light Remote VNC 480x360](evidence/2026-12-22-iridium-panel-240p/remote-vnc-light-480x360.png) | ![Dark Remote VNC screen](assets/vnc-dark.png) |
 
 ---
 
@@ -166,7 +181,7 @@ Status below separates what has been seen on the physical **Y2** from what has b
 | Native Screen Lock in Iridium | Not yet deployed to Y2 | RE proven on `osos.bin`; UI & enforcement tests pass | `28b16041`, `evidence/2026-12-23-screen-lock-{re,ui}/` | Deploy to Y2 and verify lock/unlock cycle on card |
 | Dark menus, scrollbar & page slides | Not yet deployed to Y2 | `test-conduit-scroll-slide`, `test-scroll-slide`, `test-iridium-240p` pass | `9540ea79`, `cb614b4f`, `294debfb`, `064c3280` | Host timing only (`upscale=1`: 0.55–1.51 ms/frame; `upscale=0`: 0.14–0.19 ms/frame); Y2 timing `not measured on Y2` |
 | Click-wheel games install & launch (Fault 2) | Install works (Spore Origins); launch failed on Y2 before fix | Spore & Bejeweled screenshots captured in VM | `evidence/2026-12-23-clickwheel-games/` | Claude owns Fault 2; live Y2 install + launch + video proof pending |
-| Quick Menu > Extras over RepriseOS | Not yet deployed to Y2 | `podium-radio.c` host harness passes (`f81c7a5a`, `1fc76498`) | `comms/20261223T1022Z-...` | Needs `run_game_installer()` hook in `podium-emulator.c` `restart_requested` (Claude) + live Y2 run |
+| Quick Menu > Extras over RepriseOS | Not yet deployed to Y2 | Host render flow passes with a deterministic stub (`f81c7a5a`, `1fc76498`); real 63-item catalog list/info checked; cached installed-state writes pass in Docker (`6386cef8`) | `assets/quick-menu-extras/`, `comms/20261223T1022Z-...` | Needs `run_game_installer()` hook in `podium-emulator.c` `restart_requested` (Claude) + live Y2 install/update/restart/launch run |
 | YouTube Music download, progress, ingest & playback (Fault 3) | Search/playlists/download UI works; ingest/title broken before fix | `0x270` `mhit` fix (`287e72b0`) + host tests pass | `287e72b0`, `evidence/2026-12-22-repriseos-055-rig/` | Title/artist cleanup, live ingest, and low-volume mic-recorded playback on Y2 pending (Claude) |
 | Rockbox 6G audio & plugins | Failed to launch on Y2 on 2026-12-23 morning (missing `/.rockbox-ipod6g`) | Audio PCM rig + 3 plugins under 2 themes pass | `evidence/2026-12-22-rockbox-{audio,plugins}/` | Bundle plugins, restore `/.rockbox-ipod6g` on card, test audio + USB on Y2 |
 | BusyBox 1.38 signal-read hang | Hung `iridium-library` for 7h before `287e72b0` | Patched `ash.c` verified in `vpod-arm` (`y2linux` `f5a458b2`) | `comms/20261223T0932Z-...` | Next rootfs image build; `/bin/busybox` untouched on Y2 |
@@ -207,4 +222,5 @@ Status below separates what has been seen on the physical **Y2** from what has b
 - `evidence/2026-12-23-scroll-and-slide/README.md` — Finger-only scrollbar, `quad-out` slide curve, and `podium-conduit.c` host timings.
 - `evidence/2026-12-23-iridium-screen-walk/README.md` — Light/Dark screen walk and battery bolt contrast fix.
 - `evidence/2026-12-23-kbd-and-get-more/conduit-extras-info.png` — White Extras Info screen (`81de6c57`).
+- `assets/quick-menu-extras/README.md` — Quick Menu > Extras host-render proof: categories, item info, install progress, staged state, restart offer, and cached installed-state notes.
 - `evidence/2026-12-23-clickwheel-games/` — Spore Origins and Bejeweled VM frames.
