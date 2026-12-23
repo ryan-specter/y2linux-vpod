@@ -12,12 +12,14 @@ experiences, chosen from the Iridium menu:
 > [www/index.html](www/index.html) (hosted at
 > [ryan-specter.github.io/y2linux-vpod](https://ryan-specter.github.io/y2linux-vpod/)).
 
-> **Credits and licences.** The vPod runner (`firmware/runner/`) derives from
-> the native runner of retailos-y1 by **spirk0** and is GPL-2.0
-> (`licenses/GPL-2.0.txt`). `repriseOS-extensions/` and the RepriseOS guest
-> files are GPL-3.0 work by lgreitis and the RepriseOS contributors. Every
-> third-party file, its authors and its licence are listed in
-> `licenses/THIRD-PARTY.md`.
+> **Credits and licences.** The vPod runner (`firmware/runner/`) builds on the
+> research, findings, and code of **qemu-ipod-classic** (David Montero Crespo,
+> GPL-2.0), **retailos-y1** (spirk0, GPL-2.0), **fliwheel** (xXJSONDeruloXx,
+> GPL-3.0), and **clicky** (daniel5151), with `firmware/runner/` derived from
+> the native runner of retailos-y1 (`licenses/GPL-2.0.txt`).
+> `repriseOS-extensions/` and the RepriseOS guest files are GPL-3.0 work by
+> lgreitis and the RepriseOS contributors. Every third-party file, its authors
+> and its licence are listed in `licenses/THIRD-PARTY.md`.
 
 - **iPod systems.** The iPod software (iPod Video 1.3), stock Rockbox and the
   Rockbox builds PodBox and RockPod, run natively by the vPod runtime: the

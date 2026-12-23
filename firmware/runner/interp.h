@@ -55,6 +55,32 @@ struct interp_env {
     int (*irq_ready)(void *ctx);
 };
 
+/* A guest that has written program code publishes it the ARM926 way: it cleans
+ * the data-cache lines by address, then invalidates the instruction cache.
+ * Guest code runs on the host's own core, which needs the same two steps, so
+ * these instructions are told apart from the cleans that only serve DMA. */
+
+/* MCR p15, 0, rX, c7, c10 or c14, 1: clean the data-cache line at rX. */
+static inline int arm_cleans_line(uint32_t insn) {
+    return (insn & 0x0fff0ffbu) == 0x0e070f3au;
+}
+
+/* MCR p15, 0, rX, c7, c5 or c7, 0: invalidate the instruction cache. */
+static inline int arm_invalidates_icache(uint32_t insn) {
+    return (insn & 0x0fff0ffdu) == 0x0e070f15u;
+}
+
+/* 1 when the instruction at pc cleans a line and an instruction-cache
+ * invalidation follows within 12 words: that line holds new code. */
+static inline int arm_publishes_code(int (*fetch)(void *, uint32_t, uint32_t *),
+                                     void *ctx, uint32_t pc, uint32_t insn) {
+    uint32_t w;
+    if (!fetch || !arm_cleans_line(insn)) return 0;
+    for (uint32_t i = 1; i <= 12u; i++)
+        if (fetch(ctx, pc + 4u * i, &w) && arm_invalidates_icache(w)) return 1;
+    return 0;
+}
+
 /* One batch of instructions for interp_run() */
 struct interp_run {
     uint32_t budget;      /* in: most instructions to execute */

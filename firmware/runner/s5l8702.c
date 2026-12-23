@@ -2088,6 +2088,100 @@ static void vic_write(int w, uint32_t off, uint32_t val) {
 
 /* ---------- CP15 (ARM926EJ-S) ---------- */
 
+/* Program code the guest has written since its last instruction-cache
+ * invalidation: address ranges in 32-byte lines. The host's instruction fetch
+ * does not see new code before its data-cache lines are cleaned and its
+ * instruction cache is invalidated at the address the code runs from. Without
+ * that, a new extension, hook or game can run stale words, which shows only on
+ * the player: a computer's translator reads guest code as data. */
+#define NEW_CODE_RANGES 16u
+static struct { uint32_t lo, hi; } s_new_code[NEW_CODE_RANGES];
+static unsigned s_new_codes;                    /* above NEW_CODE_RANGES: too many to list */
+
+/* Note the cleaned line at mva; neighbouring lines grow one range. */
+static void new_code_line(uint32_t mva) {
+    uint32_t lo = mva & ~31u, hi = lo + 32u;
+    unsigned n = s_new_codes;
+    if (n > NEW_CODE_RANGES) return;
+    if (n && lo >= s_new_code[n - 1u].lo && lo <= s_new_code[n - 1u].hi) {
+        if (hi > s_new_code[n - 1u].hi) s_new_code[n - 1u].hi = hi;
+        return;
+    }
+    if (n < NEW_CODE_RANGES) {
+        s_new_code[n].lo = lo;
+        s_new_code[n].hi = hi;
+    }
+    s_new_codes = n + 1u;
+}
+
+#ifdef __arm__
+/* One kernel call per 64 KB, so an address without memory ends only its own. */
+static void host_code_sync(uint32_t lo, uint32_t hi) {
+    while (lo < hi) {
+        uint32_t end = (lo | 0xffffu) + 1u;
+        if (end > hi || end == 0u) end = hi;
+        __builtin___clear_cache((char *)(uintptr_t)lo, (char *)(uintptr_t)end);
+        lo = end;
+    }
+}
+
+/* Synchronise the memory behind guest addresses lo..hi at every address the
+ * guest can run it from: the cached window and the live sections for DRAM,
+ * both windows for IRAM. lo..hi must be contiguous in memory. */
+static void guest_code_sync(uint32_t lo, uint32_t hi) {
+    const uint8_t *p = s5l8702_ram_ptr(lo, 4u);
+    uint32_t len = hi - lo, off;
+    if (!p) return;
+    if (p >= s5l.iram && p < s5l.iram + S5L_IRAM_SIZE) {
+        off = (uint32_t)(p - s5l.iram);
+        host_code_sync(off, off + len);
+        host_code_sync(S5L_IRAM_BASE + off, S5L_IRAM_BASE + off + len);
+        return;
+    }
+    off = (uint32_t)(p - s5l.dram);
+    host_code_sync(S5L_DRAM_BASE + off, S5L_DRAM_BASE + off + len);
+    for (int i = 0; i < s5l.n_alias; i++) {
+        uint32_t at = s5l.alias[i].pa - S5L_DRAM_BASE;
+        uint32_t from = off > at ? off - at : 0u;
+        uint32_t to = off + len - at < 0x100000u ? off + len - at : 0x100000u;
+        if (s5l.alias[i].native && at < off + len && from < 0x100000u)
+            host_code_sync(s5l.alias[i].va + from, s5l.alias[i].va + to);
+    }
+}
+#endif
+
+/* The guest invalidated its instruction cache. Hands the lines it cleaned to
+ * the host; a guest that cleaned its whole data cache named no line, so all of
+ * its memory is handed over. The first calls of each kind are logged with
+ * their cost, because the whole-memory case is the expensive one. */
+static void new_code_publish(void) {
+#ifdef __arm__
+    static unsigned lines_seen, all_seen;
+    struct timespec a, b;
+    int all = s_new_codes == 0u || s_new_codes > NEW_CODE_RANGES;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    if (all) {
+        guest_code_sync(S5L_DRAM_BASE, S5L_DRAM_BASE + s5l.dram_size);
+        guest_code_sync(S5L_IRAM_BASE, S5L_IRAM_BASE + S5L_IRAM_SIZE);
+    } else {
+        for (unsigned i = 0; i < s_new_codes; i++)
+            for (uint32_t lo = s_new_code[i].lo, end; lo < s_new_code[i].hi; lo = end) {
+                end = (lo | 0xfffffu) + 1u;     /* sections need not be neighbours in DRAM */
+                if (end > s_new_code[i].hi || end == 0u) end = s_new_code[i].hi;
+                guest_code_sync(lo, end);
+            }
+    }
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    unsigned *seen = all ? &all_seen : &lines_seen;
+    if (++*seen <= 6u || (*seen & (*seen - 1u)) == 0u)
+        fprintf(stderr, "s5l8702: new guest code %s 0x%08x-0x%08x, %u us (time %u)\n",
+                all ? "anywhere in" : "at", all ? S5L_DRAM_BASE : s_new_code[0].lo,
+                all ? S5L_DRAM_BASE + s5l.dram_size : s_new_code[s_new_codes - 1u].hi,
+                (unsigned)((b.tv_sec - a.tv_sec) * 1000000 + (b.tv_nsec - a.tv_nsec) / 1000), *seen);
+#endif
+    s_new_codes = 0;
+}
+
 int s5l8702_cp15_op(void *ctx, struct arm_cpu *c, uint32_t insn) {
     (void)ctx;
     unsigned coproc = (insn >> 8) & 15u;
@@ -2141,8 +2235,12 @@ int s5l8702_cp15_op(void *ctx, struct arm_cpu *c, uint32_t insn) {
             }
             return 1;
         }
-        /* ARM926EJ-S ICache / unified cache invalidation requires discarding stale translated blocks. */
+        if (!read && (arm_cleans_line(insn) || ((crm == 5u || crm == 7u) && op2 == 1u)))
+            new_code_line(c->r[rt]);
+        /* ARM926EJ-S ICache / unified cache invalidation: new code reaches the
+         * host's instruction fetch, and stale translated blocks are discarded. */
         if (!read && (crm == 5u || crm == 7u)) {
+            new_code_publish();
             jit_flush();
             return 1;
         }
