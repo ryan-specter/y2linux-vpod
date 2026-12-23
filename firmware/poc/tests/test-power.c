@@ -203,6 +203,19 @@ int main(void) {
     power_tick(0);
     expect_powered(0);
 
+    /* The kernel reports Discharging while it starts a charge on a
+     * charge-only cable: the cable is still present, so OOCS stays set and
+     * only the charging pin stays high (external resting, not unplugged). */
+    write_power_json("{\"battery\":{\"percent\":50,\"status\":\"Discharging\","
+                     "\"charging\":false,\"full_latched\":false}}");
+    power_resume();
+    power_tick(0);
+    expect_powered(0);
+    power_set(50, 'u');                    /* stale frame cannot drop the cable */
+    expect_powered(0);
+    power_set(50, 'c');
+    expect_powered(1);
+
     write_power_json("{\"battery\":{\"percent\":80,\"status\":\"Full\","
                      "\"charging\":false,\"full_latched\":false}}");
     power_resume();

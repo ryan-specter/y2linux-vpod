@@ -177,9 +177,11 @@ static void write_live_power_json(const char *body) {
         int fd = mkstemp(path);
         assert(fd >= 0);
         close(fd);
-        assert(setenv("PODIUM_POWER_JSON", path, 1) == 0);
         ready = 1;
     }
+    /* A later block may point the variable back at the hermetic test path;
+     * every call must reconnect the poll to this scratch gauge. */
+    assert(setenv("PODIUM_POWER_JSON", path, 1) == 0);
     FILE *f = fopen(path, "w");
     assert(f != NULL);
     assert(fputs(body, f) >= 0);
@@ -3211,6 +3213,86 @@ int main(void) {
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) != 0u);
         send_battery_frame("%100u");
+    }
+
+    /* 11g. Charging start while the cable stays in must reach a running guest.
+     * On a charge-only cable the kernel can report Discharging while it starts
+     * the charge; the PMU first sees external power resting ('r'), then
+     * charging ('c') up to a second later. The boot/plug edge must not lock
+     * the guest on the resting MBCS2, and the c transition must assert the
+     * shared PMU interrupt (INT3.USBLIMON) so the status bar redraws with the
+     * bolt. A replug with Charging already known must latch the edge with
+     * MBCS2=0x23 at once. */
+    {
+        uint32_t pend = 0, chgpin = 0;
+        const char *dis = "{\"battery\":{\"percent\":50,\"status\":\"Discharging\","
+                          "\"charging\":false,\"full_latched\":false}}";
+        const char *chg = "{\"battery\":{\"percent\":50,\"status\":\"Charging\","
+                          "\"charging\":true,\"full_latched\":false}}";
+
+        g_test_cable = 0;
+        write_live_power_json(dis);
+        poll_live_power();
+        (void)pmu_i2c_read(0x4bu);            /* consume any old INT2 latch */
+        (void)pmu_i2c_read(0x04u);            /* clear INT3 */
+        (void)pmu_i2c_read(0x85u);            /* clear the earlier hold latch (INT6) */
+        s5l8702_mem_read(0x39a000acu, 4, &pend);
+        assert((pend & (1u << 3)) == 0u);
+
+        /* Plug: present cable with kernel status Discharging is resting
+         * external power, never on-battery; the edge still reaches the guest. */
+        g_test_cable = 1;
+        write_live_power_json(dis);
+        poll_live_power();
+        s5l8702_mem_read(0x39a000acu, 4, &pend);
+        assert((pend & (1u << 3)) != 0u);
+        (void)pmu_i2c_read(0x4bu);            /* consumes INT2.EXT2ON2R */
+        assert(pmu_i2c_read(0x4cu) == 0x2bu && pmu_i2c_read(0x4du) == 0xc0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chgpin);
+        assert((chgpin & 0x10u) != 0u);       /* resting: charger pin high */
+        s5l8702_mem_read(0x39a000acu, 4, &pend);
+        assert((pend & (1u << 3)) == 0u);
+
+        /* Charging starts while the cable stays in: registers become charging
+         * and INT3.USBLIMON asserts the PMU pin for the running guest. */
+        write_live_power_json(chg);
+        poll_live_power();
+        s5l8702_mem_read(0x39a000acu, 4, &pend);
+        assert((pend & (1u << 3)) != 0u);
+        assert((pmu_i2c_read(0x04u) & 0x10u) != 0u);   /* INT3.USBLIMON */
+        assert((pmu_i2c_read(0x04u) & 0x10u) == 0u);  /* clear-on-read */
+        assert(pmu_i2c_read(0x4bu) == 0x03u);
+        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chgpin);
+        assert((chgpin & 0x10u) == 0u);       /* charging: charger pin low */
+        s5l8702_mem_read(0x39a000acu, 4, &pend);
+        assert((pend & (1u << 3)) == 0u);
+
+        /* Unplug and replug while the host already reports Charging: the
+         * rising edge itself carries MBCS2=0x23 and the low charger pin. */
+        g_test_cable = 0;
+        write_live_power_json(dis);
+        poll_live_power();
+        (void)pmu_i2c_read(0x4bu);
+        (void)pmu_i2c_read(0x04u);
+        write_live_power_json(chg);
+        g_test_cable = 1;
+        poll_live_power();
+        assert(pmu_i2c_read(0x03u) == 0x10u); /* INT2.EXT2ON2R */
+        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chgpin);
+        assert((chgpin & 0x10u) == 0u);
+
+        g_test_cable = 0;
+        write_live_power_json(dis);
+        poll_live_power();
+        (void)pmu_i2c_read(0x4bu);
+        (void)pmu_i2c_read(0x85u);
+        setenv("PODIUM_POWER_JSON", "/nonexistent-s5l8702-test-power", 1);
+        g_test_cable = 1;
+        send_battery_frame("%100u");
+        (void)pmu_i2c_read(0x4bu);
+        (void)pmu_i2c_read(0x04u);
     }
 
     test_hold_gating();
