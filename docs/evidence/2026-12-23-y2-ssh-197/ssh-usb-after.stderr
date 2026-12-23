@@ -1,0 +1,14 @@
+debug1: OpenSSH_10.5p1, LibreSSL 3.3.6
+debug1: Reading configuration data /Users/ryan/.ssh/config
+debug1: Reading configuration data /Users/ryan/.colima/ssh_config
+debug1: Reading configuration data /etc/ssh/ssh_config
+debug1: Reading configuration data /etc/ssh/ssh_config.d/100-macos.conf
+debug1: /etc/ssh/ssh_config.d/100-macos.conf line 1: Applying options for *
+debug1: Reading configuration data /etc/ssh/crypto.conf
+debug1: Authenticator provider $SSH_SK_PROVIDER did not resolve; disabling
+debug1: loaded pubkey from /Users/ryan/.ssh/y2_ed25519: ED25519 SHA256:MbaiGG4csUTQuh+ZESMLgElnVRzKRby2TnstY5gA390
+debug1: identity file /Users/ryan/.ssh/y2_ed25519 type 2
+debug1: no identity pubkey loaded from /Users/ryan/.ssh/y2_ed25519
+debug1: Connecting to 10.42.0.1 [10.42.0.1] port 22.
+debug1: connect to address 10.42.0.1 port 22: Operation timed out
+ssh: connect to host 10.42.0.1 port 22: Operation timed out
