@@ -1,29 +1,37 @@
 <!doctype html>
-<html lang="en" data-site="iridium">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Iridium and vPod: iPod Classic software on Innioasis Y2</title>
-  <meta name="description" content="One Y2Linux flash running RepriseOS, unmodified iPod Classic 2.0.5, Rockbox 6G, and LXDE on the Innioasis Y2 with honest Y2 and VM verification status.">
-  <link rel="stylesheet" href="shared/tokens.css">
-  <link rel="stylesheet" href="shared/base.css">
-  <link rel="stylesheet" href="shared/site.css">
+  <title>Iridium and vPod: iPod Classic software on the Innioasis Y2</title>
+  <meta name="description" content="Iridium is a Linux system for the Innioasis Y2 and vPod is the native runtime that runs iPod Classic software on it. Learn how it works, how to use it, and what is verified today.">
+  <link rel="stylesheet" href="shared/tokens.css?v=3">
+  <link rel="stylesheet" href="shared/base.css?v=3">
+  <link rel="stylesheet" href="shared/site.css?v=3">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
 
   <header class="site-header">
     <div class="wrap nav-row">
-      <a class="wordmark" href="index.html"><span class="wordmark-mark" aria-hidden="true"></span>Iridium &amp; vPod</a>
-      <nav aria-label="Primary">
-        <ul class="nav-links">
+      <a class="wordmark" href="index.html">Iridium <span>&amp; vPod</span></a>
+      <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false" aria-label="Switch to dark theme">Dark</button>
+    </div>
+    <div class="contents-bar">
+      <nav class="wrap site-nav" aria-label="Site contents">
+        <ul>
           <li><a href="iridium/index.html">Iridium</a></li>
           <li><a href="vpod/index.html">vPod</a></li>
           <li><a href="repriseos/index.html">RepriseOS</a></li>
           <li><a href="ipod-classic/index.html">iPod Classic</a></li>
           <li><a href="rockbox/index.html">Rockbox</a></li>
           <li><a href="lxde/index.html">LXDE</a></li>
-          <li><button class="theme-btn" type="button" data-theme-toggle aria-pressed="false">Dark theme</button></li>
+          <li><a href="guide/index.html">Guide</a></li>
+          <li><a href="sync/index.html">Sync</a></li>
+          <li><a href="how-it-was-built/index.html">How it was built</a></li>
+          <li><a href="progress/index.html">Progress</a></li>
+          <li><a href="developers/index.html">Developers</a></li>
+          <li><a href="credits/index.html">Credits</a></li>
         </ul>
       </nav>
     </div>
@@ -33,155 +41,186 @@
     <section class="hero">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <h1 class="hero-title">iPod software on the Innioasis Y2.</h1>
-          <p class="hero-lead">One Y2Linux flash runs RepriseOS, Classic 2.0.5, Rockbox, and LXDE.</p>
+          <h1 class="hero-title">The iPod Classic, running <em>natively</em> on the Y2.</h1>
+          <p class="hero-lead">Iridium is a complete Linux system for the Innioasis Y2 music player. vPod is the runtime inside it that runs iPod Classic software directly on the player&rsquo;s own processor, while Linux handles the screen, wheel, sound, card, and USB port.</p>
           <div class="actions">
-            <a class="btn-primary" href="#experiences">Explore experiences</a>
-            <a class="btn-secondary" href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Full docs &amp; proofs</a>
+            <a class="btn" href="guide/index.html">Read the owner&rsquo;s guide</a>
+            <a class="link-arrow" href="how-it-was-built/index.html">How it was built</a>
+          </div>
+          <div class="hero-browse">
+            <span>Setups</span>
+            <a href="repriseos/index.html">RepriseOS</a>
+            <a href="ipod-classic/index.html">iPod Classic</a>
+            <a href="rockbox/index.html">Rockbox</a>
+            <a href="lxde/index.html">LXDE</a>
           </div>
         </div>
-        <div class="screen-stage">
-          <div class="bezel" id="hub-screen" data-scale="360p">
-            <div class="bezel-inner">
-              <img src="assets/iridium-dark-home.png" alt="Iridium dark home menu showing RepriseOS, Rockbox, Desktop, Extras, and Settings" width="480" height="360" fetchpriority="high">
+        <div class="wheel-demo" data-wheel-demo>
+          <figure class="wheel-stage">
+            <div class="wheel-frame">
+              <div class="wheel-frame-media">
+                <img data-wheel-img src="assets/wheel/reprise-main.png" alt="RepriseOS main menu captured in the VM rig" width="640" height="480" fetchpriority="high">
+              </div>
             </div>
-          </div>
-          <div class="bezel-bar">
-            <p class="caption" data-scale-caption>Iridium selector rendered at 480x360</p>
-            <div class="scale-toggle" data-scale-controls data-target="hub-screen" role="group" aria-label="Display scaling">
-              <button type="button" data-scale-value="240p" aria-pressed="false">240p native</button>
-              <button type="button" data-scale-value="360p" aria-pressed="true">360p scaled</button>
+            <figcaption class="wheel-caption" data-wheel-caption>RepriseOS main menu (captured frame)</figcaption>
+          </figure>
+          <ul class="wheel-fallback" aria-label="Start reading">
+            <li><a href="iridium/index.html">Iridium</a></li>
+            <li><a href="vpod/index.html">vPod</a></li>
+            <li><a href="guide/index.html">Owner&rsquo;s guide</a></li>
+            <li><a href="sync/index.html">Syncing music</a></li>
+          </ul>
+          <div class="wheel-control">
+            <div class="ipod-wheel" data-wheel role="group" tabindex="0" aria-label="Click wheel demo. Drag, scroll, or use arrow keys to turn. Enter selects. Escape goes back.">
+              <span class="wheel-notch" data-wheel-notch aria-hidden="true"></span>
+              <button class="wheel-center" type="button" data-wheel-center>Select</button>
+            </div>
+            <div class="wheel-readout">
+              <p class="wheel-selected" data-wheel-selected>RepriseOS main menu</p>
+              <p class="wheel-hint">Drag or scroll the wheel, or use the arrow keys. Enter selects, Escape goes back.</p>
+              <button class="wheel-menu" type="button" data-wheel-menu>Menu</button>
+              <p class="sr-only" aria-live="polite" data-wheel-live></p>
             </div>
           </div>
         </div>
       </div>
     </section>
-
-    <section class="section section-alt" id="experiences">
+    <section class="section">
+      <div class="wrap">
+      <div class="wrap split">
+        <div class="split-copy">
+          <div class="prose">
+            <h2>Two parts of one player</h2>
+            <p>When the Y2 starts, the Linux system comes up first. It reads the microSD card, starts the wireless and audio services, and shows the Iridium selector. From there you choose one experience at a time: an iPod system, Rockbox, or the Linux desktop.</p>
+            <p><strong>Iridium</strong> is the part you see around those experiences. It sets up the card, keeps one music library, watches the battery, opens the Quick Menu over a running iPod, installs games and extensions, and brings back the selector when you finish.</p>
+            <p><strong>vPod</strong> is the layer that makes the iPod software itself run. It is not a whole-computer emulator. The iPod&rsquo;s ARM instructions run directly on the Y2&rsquo;s processor, and vPod answers only the hardware questions the iPod asks: screen, wheel, sound, disk, power, and USB.</p>
+            <p>One result is simple to describe: the same microSD music drive works in RepriseOS, stock iPod Classic, Rockbox, and Iridium. You choose the software; the music stays where it is.</p>
+          </div>
+        </div>
+        <div class="split-media">
+<figure class="figure"><div class="figure-frame"><img src="assets/iridium-dark-home.png" alt="Iridium selector showing iPod, Rockbox, Linux, Extras, Settings, and Power Off" width="480" height="360"></div><figcaption>The Iridium selector on the Y2 panel. It starts one experience at a time.</figcaption></figure>
+        </div>
+      </div>
+      </div>
+    </section>
+    <section class="section section-warm">
       <div class="wrap">
         <div class="section-head">
-          <h2>Mini-sites for every experience</h2>
-          <p>Each guest runs on the same vPod runtime and shared microSD music drive. Pick one to inspect real screenshots, usage details, and open gaps.</p>
+          <h2>Four setups, one music library</h2>
+          <p>Pick the software that fits the day. Switching stops one experience and starts the next, so the panel, wheel, sound, and USB port always have one clear owner.</p>
         </div>
-
-        <div class="site-list">
-          <a class="site-entry" href="iridium/index.html">
-            <div>
-              <h3 class="site-entry-name">Iridium</h3>
-              <p class="site-entry-desc">Light and dark menus, Quick Menu overlay, finger-only scrollbar, native Screen Lock, and HFS+ or FAT32 setup.</p>
+        <div class="chapter-list">
+          <a class="chapter" href="repriseos/index.html">
+            <span class="chapter-index" aria-hidden="true">01</span>
+            <div class="chapter-copy">
+              <h3>RepriseOS 0.5.5</h3>
+              <p>Apple&rsquo;s iPod Classic 2.0.5 with community patches and extensions added. Wi-Fi, Bluetooth, YouTube Music, Get More, homebrew games, and updates live here.</p>
             </div>
-            <img class="site-entry-thumb" src="assets/iridium-light-general.png" alt="Iridium light General settings menu" width="480" height="360" loading="lazy">
+            <div class="chapter-media">
+              <img src="assets/reprise-main.png" alt="RepriseOS 0.5.5 main menu captured in the VM rig" width="640" height="480" loading="lazy">
+            </div>
           </a>
-
-          <a class="site-entry" href="vpod/index.html">
-            <div>
-              <h3 class="site-entry-name">vPod</h3>
-              <p class="site-entry-desc">Firmware-neutral ARMv7 runner with template JIT, S5L8702 hardware emulation, USB passthrough, and 240p/360p scaling.</p>
+          <a class="chapter" href="ipod-classic/index.html">
+            <span class="chapter-index" aria-hidden="true">02</span>
+            <div class="chapter-copy">
+              <h3>iPod Classic 2.0.5</h3>
+              <p>The unmodified Apple firmware. Familiar menus and Screen Lock, with a Mac or Windows computer seeing a normal iPod over the cable.</p>
             </div>
-            <img class="site-entry-thumb" src="assets/y2-panel-after-sync.png" alt="Y2 panel after Mac Finder sync" width="1952" height="736" loading="lazy">
+            <div class="chapter-media">
+              <img src="assets/classic-lock.png" alt="Stock iPod Classic combination lock screen" width="320" height="240" loading="lazy">
+            </div>
           </a>
-
-          <a class="site-entry" href="repriseos/index.html">
-            <div>
-              <h3 class="site-entry-name">RepriseOS</h3>
-              <p class="site-entry-desc">RepriseOS 0.5.5 over Classic 2.0.5 with Wi-Fi, Bluetooth, YouTube Music extensions, and Quick Menu Extras.</p>
+          <a class="chapter" href="rockbox/index.html">
+            <span class="chapter-index" aria-hidden="true">03</span>
+            <div class="chapter-copy">
+              <h3>Rockbox 6G</h3>
+              <p>Rockbox 4.0 on a FAT32 card. It shares the music folder and adds its own themes, audio tools, and plugins, including Wi-Fi, Bluetooth, and YouTube Music menus.</p>
             </div>
-            <img class="site-entry-thumb" src="assets/reprise-main.png" alt="RepriseOS main menu" width="640" height="480" loading="lazy">
+            <div class="chapter-media">
+              <img src="assets/rockbox-audio.png" alt="Rockbox 6G Now Playing screen" width="320" height="240" loading="lazy">
+            </div>
           </a>
-
-          <a class="site-entry" href="ipod-classic/index.html">
-            <div>
-              <h3 class="site-entry-name">iPod Classic 2.0.5</h3>
-              <p class="site-entry-desc">Unmodified Apple 2.0.5 firmware with native Screen Lock format compatibility and computer sync.</p>
+          <a class="chapter" href="lxde/index.html">
+            <span class="chapter-index" aria-hidden="true">04</span>
+            <div class="chapter-copy">
+              <h3>LXDE Desktop</h3>
+              <p>A small Linux desktop on the same 480x360 panel. Openbox, a file manager, terminal, Rhythmbox, remote control, and a browser when the card has room.</p>
             </div>
-            <img class="site-entry-thumb" src="assets/classic-lock.png" alt="Stock iPod Classic Screen Lock screen" width="320" height="240" loading="lazy">
-          </a>
-
-          <a class="site-entry" href="rockbox/index.html">
-            <div>
-              <h3 class="site-entry-name">Rockbox 6G</h3>
-              <p class="site-entry-desc">Rockbox 4.0 on FAT32 with custom Wi-Fi, Bluetooth, and YouTube Music plugins across themes.</p>
+            <div class="chapter-media">
+              <img src="assets/vnc-light-360p.png" alt="Iridium Remote and VNC screen at 480x360" width="480" height="252" loading="lazy">
             </div>
-            <img class="site-entry-thumb" src="assets/rockbox-audio.png" alt="Rockbox 6G Now Playing screen" width="320" height="240" loading="lazy">
-          </a>
-
-          <a class="site-entry" href="lxde/index.html">
-            <div>
-              <h3 class="site-entry-name">LXDE Desktop</h3>
-              <p class="site-entry-desc">Openbox, PCManFM, LXTerminal, and Rhythmbox on the 480x360 panel with VNC and Gemini Voice.</p>
-            </div>
-            <img class="site-entry-thumb" src="assets/vnc-light-360p.png" alt="Iridium Remote and VNC screen" width="480" height="360" loading="lazy">
           </a>
         </div>
       </div>
     </section>
-
     <section class="section">
       <div class="wrap">
         <div class="section-head">
-          <h2>Honest verification snapshot</h2>
-          <p>Updated 2026-12-23. Live Y2 (192.168.1.90) has been unreachable since 08:14Z; paired real iPod Classic captures remain untested.</p>
+          <h2>What works today</h2>
+          <p>This table separates what has been seen on the real Y2 from what has only run in the Linux VM rig. The live Y2 has been offline since the morning of 23 December 2026, and no public release exists yet.</p>
         </div>
-
         <div class="table-wrap">
           <table>
             <thead>
-              <tr>
-                <th>Area</th>
-                <th>Real Y2</th>
-                <th>VM / host rig</th>
-                <th>Notes</th>
-              </tr>
+              <tr><th>Area</th><th>Seen on the Y2</th><th>Seen in the VM or host rig</th><th>Still open</th></tr>
             </thead>
             <tbody>
               <tr>
-                <td>RepriseOS boot &amp; Mac Finder sync</td>
-                <td><span class="tag tag-ok">Verified 2026-12-22</span></td>
-                <td><span class="tag tag-ok">Pass</span></td>
-                <td>7 songs synced, ejected, and played in Default mode; runner ASLR fix (<code>5c46c35a</code>) awaits deploy.</td>
+                <td><strong>RepriseOS 0.5.5 boot and Mac Finder sync</strong></td>
+                <td><span class="state state-ok">Verified 22 December 2026</span></td>
+                <td><span class="state state-ok">Pass</span></td>
+                <td>Full library sync, Alternative USB mode, and Windows sync on the Y2.</td>
               </tr>
               <tr>
-                <td>Dark menus, scrollbar &amp; Screen Lock UI</td>
-                <td><span class="tag tag-warn">Pending deploy</span></td>
-                <td><span class="tag tag-ok">Pass</span></td>
-                <td>Host slide timing measured; Y2 timing not yet measured.</td>
+                <td><strong>Iridium light and dark menus, scroll bar, Screen Lock UI</strong></td>
+                <td><span class="state state-warn">Waiting for deploy</span></td>
+                <td><span class="state state-ok">Pass</span></td>
+                <td>Live Y2 timing and the Screen Lock entry and release cycle on the card.</td>
               </tr>
               <tr>
-                <td>First-install card rig (HFS+ / FAT32)</td>
-                <td><span class="tag tag-warn">Partial</span></td>
-                <td><span class="tag tag-warn">Needs fresh zip</span></td>
-                <td>Loop node and MBR offset fixes landed (<code>8362bcbf</code>); 6-case rerun awaits a zip with <code>fw-38.9.0.5</code>.</td>
+                <td><strong>Fresh-card installs, games, and Extras</strong></td>
+                <td><span class="state state-warn">Partial</span></td>
+                <td><span class="state state-warn">In progress</span></td>
+                <td>Install and start games, apps, and extensions on a fresh FAT32 and HFS+ card. Apply staged Extras after restart.</td>
               </tr>
               <tr>
-                <td>Lock screen exit crash, games, YTM, language</td>
-                <td><span class="tag tag-block">Open on Y2</span></td>
-                <td><span class="tag tag-warn">In progress</span></td>
-                <td>Faults 1 to 4 split across Antigravity, Claude, and Freebuff; crash report blocked while Y2 is offline.</td>
+                <td><strong>YouTube Music download, progress, library ingest, playback</strong></td>
+                <td><span class="state state-open">Open on Y2</span></td>
+                <td><span class="state state-warn">Part verified</span></td>
+                <td>Correct artist tags, library ingest, and low-volume playback on the player.</td>
               </tr>
               <tr>
-                <td>Rockbox 6G &amp; wireless plugins</td>
-                <td><span class="tag tag-block">Needs card folder</span></td>
-                <td><span class="tag tag-ok">Pass</span></td>
-                <td>PCM audio and 3 plugins verified in emulator; bundling into first-flash zip remains open.</td>
+                <td><strong>Rockbox 6G audio and wireless plugins</strong></td>
+                <td><span class="state state-open">Needs card folder</span></td>
+                <td><span class="state state-ok">Pass</span></td>
+                <td>Restore <code>/.rockbox-ipod6g</code> on the card and test audio, USB, and plugins on the Y2.</td>
+              </tr>
+              <tr>
+                <td><strong>Lock screen exit crash, language prompt, Faults 1 to 4</strong></td>
+                <td><span class="state state-open">Open on Y2</span></td>
+                <td><span class="state state-warn">Under fix</span></td>
+                <td>Cache coherency fix, clean stop save, and live checks once the Y2 is back on the network.</td>
               </tr>
             </tbody>
           </table>
         </div>
+        <p class="wheel-caption">Full proofs and dates live in <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and Progress</a> and under <code>docs/evidence/</code>.</p>
       </div>
     </section>
+
   </main>
 
   <footer class="site-footer">
     <div class="wrap footer-row">
-      <span>Iridium &amp; vPod preview documentation (2026-12-23)</span>
+      <p>Iridium and vPod are independent projects by Ryan Specter. They have no tie to Apple or Innioasis. There is no public release yet.</p>
       <ul class="footer-links">
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features &amp; Progress</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/PREVIEW.md">Owner&rsquo;s Guide</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/IRIDIUM-FLASH.md">Flashing Safety</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/README.md">Repository README</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod">Repository</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and progress</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/licenses/THIRD-PARTY.md">Licences</a></li>
+        <li><a href="credits/index.html">Credits</a></li>
       </ul>
     </div>
   </footer>
-  <script src="shared/site.js" defer></script>
+  <script src="shared/site.js?v=3" defer></script>
 </body>
 </html>

@@ -1,109 +1,103 @@
 <!doctype html>
-<html lang="en" data-site="rockbox">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Rockbox 6G on Iridium and vPod</title>
-  <meta name="description" content="Rockbox 4.0 running on FAT32 with custom Wi-Fi, Bluetooth, and YouTube Music plugins verified across themes in the emulator.">
-  <link rel="stylesheet" href="../shared/tokens.css">
-  <link rel="stylesheet" href="../shared/base.css">
-  <link rel="stylesheet" href="../shared/site.css">
+  <title>Rockbox 6G on the Innioasis Y2</title>
+  <meta name="description" content="Rockbox 4.0 for the iPod Classic 6G runs on the Y2 through vPod, sharing the FAT32 music library and adding themes, audio tools, and wireless plugins.">
+  <link rel="stylesheet" href="../shared/tokens.css?v=3">
+  <link rel="stylesheet" href="../shared/base.css?v=3">
+  <link rel="stylesheet" href="../shared/site.css?v=3">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
 
   <header class="site-header">
     <div class="wrap nav-row">
-      <a class="wordmark" href="../index.html"><span class="wordmark-mark" aria-hidden="true"></span>Iridium &amp; vPod</a>
-      <nav aria-label="Primary">
-        <ul class="nav-links">
+      <a class="wordmark" href="../index.html">Iridium <span>&amp; vPod</span></a>
+      <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false" aria-label="Switch to dark theme">Dark</button>
+    </div>
+    <div class="contents-bar">
+      <nav class="wrap site-nav" aria-label="Site contents">
+        <ul>
           <li><a href="../iridium/index.html">Iridium</a></li>
           <li><a href="../vpod/index.html">vPod</a></li>
           <li><a href="../repriseos/index.html">RepriseOS</a></li>
           <li><a href="../ipod-classic/index.html">iPod Classic</a></li>
-          <li><a href="index.html" aria-current="page">Rockbox</a></li>
+          <li><a href="../rockbox/index.html" aria-current="page">Rockbox</a></li>
           <li><a href="../lxde/index.html">LXDE</a></li>
-          <li><button class="theme-btn" type="button" data-theme-toggle aria-pressed="false">Dark theme</button></li>
+          <li><a href="../guide/index.html">Guide</a></li>
+          <li><a href="../sync/index.html">Sync</a></li>
+          <li><a href="../how-it-was-built/index.html">How it was built</a></li>
+          <li><a href="../progress/index.html">Progress</a></li>
+          <li><a href="../developers/index.html">Developers</a></li>
+          <li><a href="../credits/index.html">Credits</a></li>
         </ul>
       </nav>
     </div>
   </header>
 
   <main id="main">
-    <section class="hero">
-      <div class="wrap hero-grid">
-        <div class="hero-copy">
-          <h1 class="hero-title">Rockbox 6G with wireless plugins.</h1>
-          <p class="hero-lead">Rockbox 4.0 shares the vPod drive with Wi-Fi, Bluetooth, and YouTube Music.</p>
-          <div class="actions">
-            <a class="btn-primary" href="#plugins">See wireless plugins</a>
-            <a class="btn-secondary" href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/ROCKBOX-DRIVERS.md">Driver notes</a>
-          </div>
-        </div>
-        <div class="screen-stage">
-          <div class="bezel" id="rockbox-screen" data-scale="360p">
-            <div class="bezel-inner">
-              <img src="../assets/rockbox-audio.png" alt="Rockbox 6G Now Playing screen captured in the digital audio rig" width="320" height="240" fetchpriority="high">
-            </div>
-          </div>
-          <div class="bezel-bar">
-            <p class="caption" data-scale-caption>Rockbox 6G Now Playing in the digital PCM audio rig</p>
-            <div class="scale-toggle" data-scale-controls data-target="rockbox-screen" role="group" aria-label="Display scaling">
-              <button type="button" data-scale-value="240p" aria-pressed="false">240p native</button>
-              <button type="button" data-scale-value="360p" aria-pressed="true">360p scaled</button>
-            </div>
-          </div>
-        </div>
+    <section class="page-head">
+      <div class="wrap">
+        <h1>Rockbox 6G</h1>
+        <p class="lead">Rockbox 4.0 for the iPod Classic 6G runs in the same vPod runtime on a FAT32 card. It shares the music library and adds its own themes, sound tools, and plugins.</p>
       </div>
     </section>
-
-    <section class="section section-alt" id="plugins">
+    <section class="section">
+      <div class="wrap">
+      <div class="wrap split">
+        <div class="split-copy">
+          <div class="prose">
+            <h2>A second music system on the same drive</h2>
+            <p>Rockbox does not try to look like an iPod. It has its own fast menus, equalizer, database, themes, and plugins. On the Y2 it runs on the Classic 6G hardware model, and it reads the same music drive as RepriseOS and stock Classic as long as the card is FAT32.</p>
+            <p>Rockbox cannot read HFS+. If you choose the Mac format, use RepriseOS or iPod Classic, or reformat the card as Windows or Linux (FAT32) before relying on Rockbox. Your music files stay in the normal folders that both sides can see.</p>
+          </div>
+        </div>
+        <div class="split-media">
+<figure class="figure"><div class="figure-frame"><img src="../assets/rockbox-audio.png" alt="Rockbox 6G Now Playing screen from the digital audio rig" width="320" height="240"></div><figcaption>Rockbox 6G Now Playing in the digital PCM audio rig.</figcaption></figure>
+        </div>
+      </div>
+      </div>
+    </section>
+    <section class="section section-warm">
       <div class="wrap">
         <div class="section-head">
           <h2>Wi-Fi, Bluetooth, and YouTube Music plugins</h2>
-          <p>Three plugins in <code>firmware/rockbox-plugins/</code> are built and verified inside the Rockbox 6G emulator under two themes (<code>cabbiev2</code> and <code>rockbox_failsafe</code>) with stubbed backends.</p>
+          <p>Three Rockbox plugins in <code>firmware/rockbox-plugins/</code> open guest menus that ask Iridium for Wi-Fi, Bluetooth, and YouTube Music. They are verified in the Rockbox 6G emulator under two themes with stubbed backends.</p>
         </div>
-        <figure>
-          <img class="shot-wide" src="../assets/rockbox-plugins.png" alt="Contact sheet showing Rockbox Wi-Fi, Bluetooth, and YouTube Music plugins under cabbiev2 and rockbox_failsafe themes" width="1024" height="620" loading="lazy">
-          <figcaption class="shot-caption">Plugin renders from <code>docs/evidence/2026-12-22-rockbox-plugins/contact-sheet.png</code>. Live Y2 backend integration and zip bundling remain open.</figcaption>
-        </figure>
+        <figure class="figure"><img src="../assets/rockbox-plugins.png" alt="Contact sheet of Rockbox Wi-Fi, Bluetooth, and YouTube Music plugins under two themes" width="1024" height="620"><figcaption>Rockbox plugins under the cabbiev2 and rockbox_failsafe themes.</figcaption></figure>
+      </div>
+    </section>
+    <section class="section">
+      <div class="wrap">
+        <div class="prose">
+          <h2>Using Rockbox</h2>
+          <ol>
+            <li>Use a FAT32 card. Choose Windows or Linux during Iridium card setup if you want Rockbox, RepriseOS, and Classic to share the music.</li>
+            <li>Pick Rockbox in the Iridium selector. Copy music into the normal folders from a computer, then update Rockbox&rsquo;s database from its own menu.</li>
+            <li>Hold the wheel or use Rockbox&rsquo;s shortcuts as usual. The Y2 wheel and buttons are passed through to the guest.</li>
+            <li>Plug in a USB cable while Rockbox runs. Rockbox can use its own USB storage mode, or you can switch to Iridium&rsquo;s alternative disk mode.</li>
+          </ol>
+          <h2>Current gap on the Y2</h2>
+          <p>Rockbox failed to start on the real Y2 on 23 December because the card was missing <code>/.rockbox-ipod6g</code>. The folder exists on the player&rsquo;s internal copy of the disk and needs to be restored to the card. Audio and the three plugins pass in the emulator. Live audio, USB cycling, plugin backends, and the one-hour charge test remain open on the player. See <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/ROCKBOX-DRIVERS.md">Rockbox drivers</a> and <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-22-rockbox-audio/README.md">the Rockbox audio report</a>.</p>
+        </div>
       </div>
     </section>
 
-    <section class="section">
-      <div class="wrap">
-        <div class="section-head">
-          <h2>Requirements and current gaps</h2>
-          <p>Rockbox cannot read HFS+. Choose <strong>Windows or Linux (FAT32)</strong> during first-start card setup to share music between Rockbox, RepriseOS, and Linux.</p>
-        </div>
-        <div class="spec-row">
-          <div class="spec-item">
-            <div class="spec-label">Card format</div>
-            <p class="spec-value">FAT32 required</p>
-          </div>
-          <div class="spec-item">
-            <div class="spec-label">Y2 launch blocker</div>
-            <p class="spec-value">Missing <code>/.rockbox-ipod6g</code> on card</p>
-          </div>
-          <div class="spec-item">
-            <div class="spec-label">Audio &amp; USB</div>
-            <p class="spec-value">PCM rig passes; Y2 mic check open</p>
-          </div>
-        </div>
-      </div>
-    </section>
   </main>
 
   <footer class="site-footer">
     <div class="wrap footer-row">
-      <a href="../index.html">Back to Iridium &amp; vPod hub</a>
+      <p>Iridium and vPod are independent projects by Ryan Specter. They have no tie to Apple or Innioasis. There is no public release yet.</p>
       <ul class="footer-links">
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features &amp; Progress</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-22-rockbox-audio/README.md">Audio Rig Report</a></li>
-        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/evidence/2026-12-22-rockbox-plugins/README.md">Plugins Report</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod">Repository</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and progress</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/licenses/THIRD-PARTY.md">Licences</a></li>
+        <li><a href="../credits/index.html">Credits</a></li>
       </ul>
     </div>
   </footer>
-  <script src="../shared/site.js" defer></script>
+  <script src="../shared/site.js?v=3" defer></script>
 </body>
 </html>

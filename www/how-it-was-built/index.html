@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>How Iridium and vPod were built</title>
+  <meta name="description" content="How Iridium runs iPod Classic software natively on the Innioasis Y2: layers, hardware models, screen, audio, disk, USB, extensions, failures, and a timeline.">
+  <link rel="stylesheet" href="../shared/tokens.css?v=3">
+  <link rel="stylesheet" href="../shared/base.css?v=3">
+  <link rel="stylesheet" href="../shared/site.css?v=3">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap nav-row">
+      <a class="wordmark" href="../index.html">Iridium <span>&amp; vPod</span></a>
+      <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false" aria-label="Switch to dark theme">Dark</button>
+    </div>
+    <div class="contents-bar">
+      <nav class="wrap site-nav" aria-label="Site contents">
+        <ul>
+          <li><a href="../iridium/index.html">Iridium</a></li>
+          <li><a href="../vpod/index.html">vPod</a></li>
+          <li><a href="../repriseos/index.html">RepriseOS</a></li>
+          <li><a href="../ipod-classic/index.html">iPod Classic</a></li>
+          <li><a href="../rockbox/index.html">Rockbox</a></li>
+          <li><a href="../lxde/index.html">LXDE</a></li>
+          <li><a href="../guide/index.html">Guide</a></li>
+          <li><a href="../sync/index.html">Sync</a></li>
+          <li><a href="../how-it-was-built/index.html" aria-current="page">How it was built</a></li>
+          <li><a href="../progress/index.html">Progress</a></li>
+          <li><a href="../developers/index.html">Developers</a></li>
+          <li><a href="../credits/index.html">Credits</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-head">
+      <div class="wrap">
+        <h1>How it was built</h1>
+        <p class="lead">Iridium is not an emulator and not a copy of another player. It is a Linux system for the Y2 with a native runtime that borrows the Y2&rsquo;s processor for iPod software. Here are the layers, the hard parts, and the failures that shaped them.</p>
+      </div>
+    </section>
+    <section class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>The layers</h2>
+          <p>The Y2 hardware is at the bottom. Y2Linux runs the board. Iridium and its services sit above Linux and own the card, library, radio, charging, and menus. vPod runs one guest experience at a time on top.</p>
+        </div>
+        <svg class="diagram" viewBox="0 0 780 270" role="img" aria-label="Layer diagram: Y2 hardware, Y2Linux services, Iridium and vPod, then RepriseOS, iPod Classic, Rockbox, or LXDE.">
+          <rect class="box" x="20" y="200" width="740" height="50" rx="6"></rect>
+          <text x="390" y="230" text-anchor="middle">Innioasis Y2 hardware: ARM processor, 480x360 panel, click wheel, microSD, audio, USB</text>
+          <rect class="box" x="20" y="140" width="740" height="48" rx="6"></rect>
+          <text x="390" y="169" text-anchor="middle">Y2Linux: kernel, drivers, wireless, sound, storage, power</text>
+          <rect class="box" x="20" y="78" width="740" height="50" rx="6"></rect>
+          <text x="390" y="108" text-anchor="middle">Iridium services and vPod runtime: selector, library, USB, Quick Menu, S5L8702 models</text>
+          <rect class="box" x="20" y="18" width="175" height="46" rx="6"></rect>
+          <text x="107" y="46" text-anchor="middle">RepriseOS</text>
+          <rect class="box" x="212" y="18" width="175" height="46" rx="6"></rect>
+          <text x="299" y="46" text-anchor="middle">iPod Classic 2.0.5</text>
+          <rect class="box" x="404" y="18" width="170" height="46" rx="6"></rect>
+          <text x="489" y="46" text-anchor="middle">Rockbox</text>
+          <rect class="box" x="590" y="18" width="170" height="46" rx="6"></rect>
+          <text x="675" y="46" text-anchor="middle">LXDE Desktop</text>
+          <path class="accent-line" d="M390 78 L390 70 M107 70 L675 70 M107 70 L107 64 M299 70 L299 64 M489 70 L489 64 M675 70 L675 64"></path>
+          <path class="accent-line" d="M390 128 L390 140"></path>
+          <path class="line" d="M390 188 L390 200"></path>
+        </svg>
+      </div>
+    </section>
+    <section class="section section-warm">
+      <div class="wrap">
+        <div class="prose">
+          <h2>Running iPod code on the Y2 processor</h2>
+          <p>The iPod Classic 6G uses an S5L8702. The Y2 uses a MediaTek MT6582 with ARM Cortex-A7 cores. Both run ARM instructions, so the iPod&rsquo;s code can run natively. The mismatch is everything around the processor: memory addresses, privileged instructions, timers, disk, screen, audio, wheel, and power.</p>
+          <p>vPod maps guest memory where the iPod expects it, catches the privileged instructions and register touches, and answers from small hardware models. It does not check firmware names. That is why stock Classic, RepriseOS, and Rockbox all run through the same runner.</p>
+          <h2>The screen, sound, disk, USB, and wheel</h2>
+          <p>The guest draws 320x240. A shared scaler places it on the 480x360 panel, either as a crisp centered 240p image or as a scaled 360p image. Frames go to the panel as soon as they are ready and never wait for the previous frame.</p>
+          <p>Sound is digital PCM through Linux audio. The guest&rsquo;s disk is a real virtual iPod disk built from the card, with its own partition table and firmware partition. USB is different: when the guest&rsquo;s own driver starts, the runtime hands the USB controller to the guest through a raw-gadget bridge, so Finder and iTunes see the guest&rsquo;s own identity and responses. If the guest does not start its driver, Linux disk mode takes over so the music is still reachable.</p>
+          <p>Linux reads the Y2 wheel and buttons and gives the guest the signals it expects. Inside RepriseOS, extensions reach Linux through three calls: one for data such as Wi-Fi and Bluetooth actions, one to open a Linux menu, and one for installs. Request files on the shared volume carry the slower jobs, like an update that must wait until the guest stops.</p>
+        </div>
+      </div>
+    </section>
+    <section class="section">
+      <div class="wrap">
+        <div class="prose">
+          <h2>What went wrong, and how it was found</h2>
+          <h3>The expensive trap</h3>
+          <p>At first, music played at roughly one seventh of real time. Every hardware trap cost about 155 microseconds because the stock kernel command line wrote a full register dump for each fault. Measuring the trap path found the logging. A small boot-time module turns it off, and the cost dropped to about 4.2 microseconds. Playback reached real time.</p>
+          <h3>Songs that played as noise</h3>
+          <p>One test drive had a file system at sector zero instead of a partition table. The iPod disk&rsquo;s firmware partition starts at a fixed sector, so the file system&rsquo;s own data overlapped the firmware region. Music started, then turned into noise with the tune faintly behind it. The fix was to require the proper iPod disk layout and refuse to map a disk whose sector zero is a file system.</p>
+          <h3>The HFS+ writer</h3>
+          <p>Writing a fresh HFS+ volume from Linux looked fine for a few folders, then failed after six to eleven directories. The kernel writer damaged the catalog. The safe path is now clear: the player prepares a clean HFS+ volume and leaves it for the Mac to initialize, or uses FAT32 for a drive that works everywhere.</p>
+          <h3>The language prompt on every boot</h3>
+          <p>RepriseOS asked for the language at every cold start. The preferences file was 2,960 bytes of zeros. Selecting a language changed RAM only; the player never wrote the file back. Seeding a known-good preferences file makes RepriseOS skip the question. A clean stop path that saves settings is still being finished.</p>
+          <h3>The lock screen crash and the cache gap</h3>
+          <p>Leaving the RepriseOS lock screen crashed on the Y2 but not in the interpreter VM. Looking at the native ARM code found a cache coherency gap: the guest writes executable memory, and the host instruction cache is not cleared. The fix is in progress in the runner. This is a hardware detail that an interpreter cannot show.</p>
+        </div>
+      </div>
+    </section>
+    <section class="section section-warm">
+      <div class="wrap">
+        <div class="prose">
+          <h2>A short timeline</h2>
+          <ol class="timeline">
+            <li><time>30 November 2026</time><strong>The direction is set</strong>Run the iPod software natively on the Y2 and replace hardware paths with Linux hooks, rather than emulating a whole iPod.</li>
+            <li><time>1 December 2026</time><strong>Runner work begins</strong>The native runner base is imported and reworked for the Classic hardware model and Linux services.</li>
+            <li><time>10 to 11 December 2026</time><strong>Classic boots in the runtime</strong>The boot path, memory mapping, display, and guest disk come together; the tracked guest set and update path are fixed in place.</li>
+            <li><time>15 December 2026</time><strong>RepriseOS 0.5.5 and extensions</strong>The RepriseOS guest, extension SDK, dual-device testing, and rendering work are brought into the same tree.</li>
+            <li><time>21 December 2026</time><strong>Guest USB mounts on the Mac</strong>The guest&rsquo;s own USB stack enumerates through the raw-gadget bridge, and macOS mounts the Y2.</li>
+            <li><time>22 December 2026</time><strong>First real Y2 sync</strong>A real Y2 boots RepriseOS, shows the Wi-Fi and Bluetooth rows, and syncs seven songs with Mac Finder in Default mode.</li>
+            <li><time>23 December 2026</time><strong>Menus, lock, Extras, and this site</strong>Light and dark menus, the finger-only scroll bar, native Screen Lock, Quick Menu Extras, the learned preferences seed, and the written guide and website are added while the Y2 is offline.</li>
+          </ol>
+          <p>Read the primary sources: <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/SYSTEM-MODEL.md">System model</a>, <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/RUNTIME-HAL.md">Runtime and HAL</a>, <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/PV-CLASSIC.md">PV Classic</a>, and <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/COMPATIBILITY-LAYER.md">Compatibility layer</a>.</p>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-row">
+      <p>Iridium and vPod are independent projects by Ryan Specter. They have no tie to Apple or Innioasis. There is no public release yet.</p>
+      <ul class="footer-links">
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod">Repository</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FEATURES-AND-PROGRESS.md">Features and progress</a></li>
+        <li><a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/licenses/THIRD-PARTY.md">Licences</a></li>
+        <li><a href="../credits/index.html">Credits</a></li>
+      </ul>
+    </div>
+  </footer>
+  <script src="../shared/site.js?v=3" defer></script>
+</body>
+</html>
