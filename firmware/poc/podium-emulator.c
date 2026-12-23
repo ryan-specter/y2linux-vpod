@@ -649,6 +649,7 @@ struct runtime {
     int visible_frames;      /* consecutive frames with content */
     time_t first_frame_at;   /* when the guest first presented anything */
     long long last_frame_ms; /* monotonic time of the last frame read */
+    int unanswered;          /* Menu and centre presses since the last frame */
     long long last_input_ms; /* monotonic time of the last key sent to the guest;
                               * the wedge guard compares it with last_frame_ms to
                               * find a guest whose UI stopped answering (0 = none) */
@@ -2381,8 +2382,12 @@ static void runner_key(struct runtime *runtime, char key)
         return;
     if (write(runtime->in_fd, &key, 1) != 1)
         logline("input: guest pipe write failed: %s", strerror(errno));
-    else if (!g_key_synthetic && wedge_key_expects_frame((unsigned char)key))
+    else if (!g_key_synthetic && wedge_key_expects_frame((unsigned char)key)) {
+        if (runtime->last_frame_ms >= runtime->last_input_ms)
+            runtime->unanswered = 0;
+        runtime->unanswered++;
         runtime->last_input_ms = now_ms();
+    }
 }
 
 /* When a person last pressed a key or turned the wheel (time(NULL) seconds,
@@ -5335,6 +5340,7 @@ static void runtime_fresh(struct runtime *runtime)
     runtime->first_frame_at = 0;
     runtime->last_frame_ms = 0;
     runtime->last_input_ms = 0;
+    runtime->unanswered = 0;
     runtime->blank_logged = 0;
 }
 
@@ -5759,7 +5765,7 @@ int main(int argc, char **argv)
                     wedge_hits++;
                 else
                     wedge_hits = 0;
-                /* A guest that took a key and then drew nothing is deaf even
+                /* A guest that took a row of keys and drew nothing is deaf even
                  * when its clock and its log look healthy (2026-12-14 20:07).
                  * It does not hold a whole core, so the busy rule above cannot
                  * see it. Three samples after WEDGE_INPUT_SILENT_S is about
@@ -5773,7 +5779,8 @@ int main(int argc, char **argv)
                 int working = usb_disk_ready || usb_bridge_active(wedge_now) ||
                     wedge_now - wedge_disk_moved < WEDGE_DISK_QUIET_S;
                 int deaf = awake && idle_ms >= WEDGE_IDLE_S * 1000 &&
-                    wedge_input_ignored(runtime.last_input_ms, runtime.last_frame_ms,
+                    wedge_input_ignored(runtime.unanswered,
+                                        runtime.last_input_ms, runtime.last_frame_ms,
                                         now_ms(), wedge_silent_s() * 1000, working);
                 if (deaf)
                     wedge_deaf_hits++;

@@ -30,13 +30,13 @@ int main(void)
     /* Only presses that ask for a redraw arm the deaf check; releases and
      * hold-switch state bytes must not, or an idle screen restarts 26 s later. */
     assert(wedge_key_expects_frame('M'));
-    assert(wedge_key_expects_frame('B'));
-    assert(wedge_key_expects_frame('F'));
-    assert(wedge_key_expects_frame('P'));
-    assert(wedge_key_expects_frame('C'));
+    assert(!wedge_key_expects_frame('B'));
+    assert(!wedge_key_expects_frame('F'));
+    assert(!wedge_key_expects_frame('P'));
+    assert(!wedge_key_expects_frame('C'));
     assert(wedge_key_expects_frame('\n'));
-    assert(wedge_key_expects_frame('q'));
-    assert(wedge_key_expects_frame('e'));
+    assert(!wedge_key_expects_frame('q'));
+    assert(!wedge_key_expects_frame('e'));
     assert(!wedge_key_expects_frame('m'));
     assert(!wedge_key_expects_frame('c'));
     assert(!wedge_key_expects_frame('p'));
@@ -46,13 +46,14 @@ int main(void)
     assert(!wedge_key_expects_frame('&'));
 
     /* A key with no frame after it. Times are monotonic milliseconds. */
-    assert(!wedge_input_ignored(0, 0, 30000, 20000, 0));        /* no key yet */
-    assert(!wedge_input_ignored(5000, 6000, 30000, 20000, 0));  /* drew after it */
-    assert(wedge_input_ignored(5000, 4000, 26000, 20000, 0));   /* 21 s of silence */
-    assert(!wedge_input_ignored(5000, 4000, 24000, 20000, 0));  /* 19 s, not yet */
-    assert(wedge_input_ignored(5000, 4000, 25000, 20000, 0));   /* exactly the bound */
-    assert(!wedge_input_ignored(9000, 4000, 26000, 20000, 0));  /* 17 s since the key */
-    assert(!wedge_input_ignored(5000, 4000, 30000, 20000, 1));  /* USB Connected ignores keys */
+    assert(!wedge_input_ignored(WEDGE_DEAF_PRESSES - 1, 5000, 4000, 26000, 20000, 0));  /* Menu in the main menu */
+    assert(!wedge_input_ignored(WEDGE_DEAF_PRESSES, 0, 0, 30000, 20000, 0));        /* no key yet */
+    assert(!wedge_input_ignored(WEDGE_DEAF_PRESSES, 5000, 6000, 30000, 20000, 0));  /* drew after it */
+    assert(wedge_input_ignored(WEDGE_DEAF_PRESSES, 5000, 4000, 26000, 20000, 0));   /* 21 s of silence */
+    assert(!wedge_input_ignored(WEDGE_DEAF_PRESSES, 5000, 4000, 24000, 20000, 0));  /* 19 s, not yet */
+    assert(wedge_input_ignored(WEDGE_DEAF_PRESSES, 5000, 4000, 25000, 20000, 0));   /* exactly the bound */
+    assert(!wedge_input_ignored(WEDGE_DEAF_PRESSES, 9000, 4000, 26000, 20000, 0));  /* 17 s since the key */
+    assert(!wedge_input_ignored(WEDGE_DEAF_PRESSES, 5000, 4000, 30000, 20000, 1));  /* USB Connected ignores keys */
 
     /* A guest that reads its disk is at work, whatever its screen does: the
      * newest count of the tail, reads and writes together. */
