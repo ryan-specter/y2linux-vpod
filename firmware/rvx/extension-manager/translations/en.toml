@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extras = "Get More..."
+open_get_more_question = "Shut down your iPod temporarily?"
+open_get_more_detail = "Opens Iridium Get More now while your iPod shuts down cleanly. Restart your iPod from Iridium's main menu when finished."
+open_get_more_ok = "Open Get More"
 info = "Information"
 clickwheel_games = "Click-wheel Games"
 reprise_games = "RepriseOS Games"
