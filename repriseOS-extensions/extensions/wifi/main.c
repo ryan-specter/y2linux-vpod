@@ -10,7 +10,16 @@
 #include "rv_menus.h"
 #include "rv_ui.h"
 #include "wifi_state.h"
+#include "working.h"
 #include <stddef.h>
+
+#define T(key) rv_text(self, RV_TEXT(key))
+
+int raise(int sig)
+{
+    (void)sig;
+    return 0;
+}
 
 static rv_extension_handle self;
 static struct wifi_model model;
@@ -19,6 +28,14 @@ static uint32_t join_idx;
 static struct kb wifi_kb;
 static char dlg_message[72];
 static char dlg_detail[64];
+static char job_ssid[64];
+static uint8_t pending_connect, pending_forget;
+
+static void show_result(const char *message, const char *detail)
+{
+    radio_copy(dlg_message, sizeof dlg_message, message);
+    radio_copy(dlg_detail, sizeof dlg_detail, detail ? detail : "");
+}
 
 static const char *pane_caption(const struct rv_context *ctx)
 {
@@ -26,12 +43,32 @@ static const char *pane_caption(const struct rv_context *ctx)
     return wifi_model_pane_caption(&model);
 }
 
+static void scan_done(int ok, char *text)
+{
+    working_close();
+    if (!ok) {
+        wifi_model_note(&model, text);
+        wifi_model_refresh(&model);
+        rv_ui_refresh(self, "wifi");
+        show_result(T(couldnt_scan), text);
+        rv_ui_push(self, "wifi-result", NULL);
+        return;
+    }
+    wifi_model_scan_reply(&model, text);
+    rv_ui_refresh(self, "wifi");
+}
+
+static void start_scan(void)
+{
+    working_start(self, "wifi-working", T(wifi), T(scanning), RADIO_OP_WIFI_SCAN, "",
+                  scan_done);
+}
+
 static void screen_opened(const struct rv_context *ctx)
 {
     (void)ctx;
     model.notice[0] = 0;
-    wifi_model_scan(&model);
-    rv_ui_refresh(self, "wifi");
+    start_scan();
 }
 
 static uint32_t list_count(const struct rv_context *ctx)
@@ -46,11 +83,11 @@ static const char *list_row(const struct rv_context *ctx, uint32_t index,
     (void)ctx;
     if (index == 0) {
         *detail = model.status_detail;
-        return "Wi-Fi";
+        return T(wifi);
     }
     if (index == 1) {
         *detail = model.powered ? "Refresh" : "Adapter Off";
-        return "Scan Networks";
+        return T(scan_networks);
     }
     index -= 2;
     if (index < model.net_count) {
@@ -70,9 +107,8 @@ static int list_select(const struct rv_context *ctx, uint32_t index)
         return 1;
     }
     if (index == 1) {
-        wifi_model_scan(&model);
-        rv_ui_refresh(self, NULL);
-        return 1;
+        start_scan();
+        return 0;
     }
     index -= 2;
     if (index >= model.net_count)
@@ -95,8 +131,7 @@ static int list_select(const struct rv_context *ctx, uint32_t index)
 static void ctx_scan(const struct rv_context *ctx)
 {
     (void)ctx;
-    wifi_model_scan(&model);
-    rv_ui_refresh(self, NULL);
+    start_scan();
 }
 
 static void ctx_toggle(const struct rv_context *ctx)
@@ -106,24 +141,105 @@ static void ctx_toggle(const struct rv_context *ctx)
     rv_ui_refresh(self, NULL);
 }
 
+static void join_done(int ok, char *text)
+{
+    char ssid[64];
+
+    radio_copy(ssid, sizeof ssid, job_ssid);
+    working_close();
+    if (!ok) {
+        wifi_model_note(&model, text);
+        wifi_model_refresh(&model);
+        rv_ui_refresh(self, "wifi");
+        show_result(T(couldnt_join), text);
+        rv_ui_push(self, "wifi-result", NULL);
+        return;
+    }
+    wifi_model_refresh(&model);
+    rv_ui_refresh(self, "wifi");
+    show_result(T(connected), ssid);
+    rv_ui_push(self, "wifi-result", NULL);
+}
+
+static void start_join(uint32_t idx, const char *password)
+{
+    char req[196];
+
+    if (idx >= model.net_count)
+        return;
+    radio_copy(job_ssid, sizeof job_ssid, model.nets[idx].ssid);
+    if (!wifi_model_join_request(&model, idx, password, req, sizeof req)) {
+        show_result(T(couldnt_join), model.notice);
+        rv_ui_push(self, "wifi-result", NULL);
+        return;
+    }
+    working_start(self, "wifi-working", T(wifi), T(joining), RADIO_OP_WIFI_JOIN, req,
+                  join_done);
+    {
+        volatile char *p = req;
+        uint32_t i;
+        for (i = 0; i < sizeof req; i++)
+            p[i] = 0;
+    }
+}
+
+static void forget_done(int ok, char *text)
+{
+    working_close();
+    if (!ok) {
+        wifi_model_note(&model, text);
+        wifi_model_refresh(&model);
+        rv_ui_refresh(self, "wifi");
+        show_result(T(couldnt_forget), text);
+        rv_ui_push(self, "wifi-result", NULL);
+        return;
+    }
+    wifi_model_refresh(&model);
+    rv_ui_refresh(self, "wifi");
+}
+
+static void start_forget(uint32_t idx)
+{
+    const char *id;
+
+    if (idx >= model.net_count)
+        return;
+    id = model.nets[idx].saved_id[0] ? model.nets[idx].saved_id : model.nets[idx].ssid;
+    working_start(self, "wifi-working", T(wifi), T(forgetting), RADIO_OP_WIFI_FORGET, id,
+                  forget_done);
+}
+
 static int saved_chosen(const struct rv_context *ctx, uint32_t button)
 {
     (void)ctx;
-    if (button == 0)
-        wifi_model_connect(&model, selected_idx, NULL);
-    else if (button == 1)
-        wifi_model_forget(&model, selected_idx);
-    rv_ui_refresh(self, NULL);
+    pending_connect = button == 0;
+    pending_forget = button == 1;
     return 1;
+}
+
+static void saved_closed(const struct rv_context *ctx)
+{
+    (void)ctx;
+    if (pending_connect)
+        start_join(selected_idx, NULL);
+    else if (pending_forget)
+        start_forget(selected_idx);
+    pending_connect = pending_forget = 0;
 }
 
 static int join_chosen(const struct rv_context *ctx, uint32_t button)
 {
     (void)ctx;
-    if (button == 0)
-        wifi_model_connect(&model, selected_idx, NULL);
-    rv_ui_refresh(self, NULL);
+    pending_connect = button == 0;
     return 1;
+}
+
+static void join_closed(const struct rv_context *ctx)
+{
+    (void)ctx;
+    if (pending_connect)
+        start_join(selected_idx, NULL);
+    pending_connect = pending_forget = 0;
 }
 
 static const char *dlg_message_text(const struct rv_context *ctx)
@@ -169,17 +285,12 @@ static int password_input(const struct rv_context *ctx, const struct rv_input *i
         radio_copy(password, sizeof password, wifi_kb.text);
         had = password[0] != 0;
         kb_wipe(&wifi_kb);
+        rv_ui_pop(self);
         if (had) {
-            wifi_model_connect(&model, join_idx, password);
-            radio_copy(dlg_message, sizeof dlg_message,
-                       model.notice[0] ? "Couldn't Join" : "Connected");
-            radio_copy(dlg_detail, sizeof dlg_detail,
-                       model.notice[0] ? model.notice
-                                       : (join_idx < model.net_count ?
-                                          model.nets[join_idx].ssid : ""));
+            start_join(join_idx, password);
         } else {
-            radio_copy(dlg_message, sizeof dlg_message, "Couldn't Join");
-            radio_copy(dlg_detail, sizeof dlg_detail, "Password needed");
+            show_result(T(couldnt_join), T(password_needed));
+            rv_ui_push(self, "wifi-result", NULL);
         }
         {
             volatile char *p = password;
@@ -187,9 +298,6 @@ static int password_input(const struct rv_context *ctx, const struct rv_input *i
             for (i = 0; i < sizeof password; i++)
                 p[i] = 0;
         }
-        rv_ui_pop(self);
-        if (had)
-            rv_ui_push(self, "wifi-result", NULL);
         return 1;
     }
     if (r == KB_CHANGED)
@@ -223,11 +331,12 @@ static const struct rv_screen screens[] = {
     RV_SCREEN_DIALOG("wifi-saved", RV_TEXT(wifi), 0, 0,
                      saved_buttons, saved_chosen, .dialog.initial = 0,
                      .dialog.message_text = dlg_message_text,
-                     .dialog.detail_text = dlg_detail_text),
+                     .dialog.detail_text = dlg_detail_text, .closed = saved_closed),
     RV_SCREEN_DIALOG("wifi-join", RV_TEXT(wifi), 0, 0,
                      join_buttons, join_chosen, .dialog.initial = 0,
                      .dialog.message_text = dlg_message_text,
-                     .dialog.detail_text = dlg_detail_text),
+                     .dialog.detail_text = dlg_detail_text, .closed = join_closed),
+    WORKING_PAGE("wifi-working", RV_TEXT(menu_cancels)),
     RV_SCREEN_CANVAS("wifi-password", RV_TEXT(wifi), password_draw, password_input,
                      .opened = password_opened, .closed = password_closed),
     RV_SCREEN_DIALOG("wifi-result", RV_TEXT(wifi), 0, 0,
