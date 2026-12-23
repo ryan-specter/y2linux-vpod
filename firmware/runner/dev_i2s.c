@@ -137,7 +137,7 @@ static void tee_out(const void *pcm, uint32_t len) {
 #define CLICK_FRAMES 110u               /* 2.5 ms at 44.1 kHz */
 #define CLICK_IDLE_NS 50000000u         /* no PCM for this long: the output is idle */
 #define CLICK_DEDUPE_NS 120000000u      /* one press can reach both the guest and the front end */
-#define CLICK_MIN_INTERVAL_NS 100000000u /* a retrigger storm is one tick, not a tone */
+#define CLICK_MIN_INTERVAL_NS 40000000u  /* a fast turn still ticks per row; a storm is not a tone */
 #define CLICK_SPEAKER_PEAK 8.0          /* -72 dBFS 2.5 ms piezo impulse */
 #define CLICK_HEADPHONE_GAIN 1.0        /* 8 at a tenth would round to silence */
 static int16_t g_click[CLICK_FRAMES];
@@ -230,34 +230,34 @@ static uint32_t click_gain_now(void) {
 /* Start one click. host is 1 when the front end generated it, 0 when the
  * guest pulsed its piezo. Some firmware reports a press through both paths:
  * the second report of that press is dropped, but a rapid turn (same source)
- * keeps every detent. */
-static void click_start(int host) {
-    if (g_dev_replay) return;
+ * keeps every detent. Returns 1 only when this call started a tick, so the
+ * front end's click event follows the same gate as the audio tick. */
+static int click_start(int host) {
+    if (g_dev_replay) return 0;
     if (g_click_on < 0) {
         const char *e = getenv("CLICKER");
         g_click_on = !(e && !atoi(e));
         if (g_click_on) click_build();
     }
-    if (!g_click_on) return;
+    if (!g_click_on) return 0;
     uint32_t gain = click_gain_now();
-    if (!gain) return;                  /* wrong output for this preference */
+    if (!gain) return 0;                 /* wrong output for this preference */
     if (g_out_fd == -2) out_open();
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
     if (g_last_click_host >= 0 && g_last_click_host != host &&
-        now - g_last_click_ns < CLICK_DEDUPE_NS) return;
-    /* A game can pulse the piezo faster than the tick can decay; restarting it
-     * on every pulse was heard as a tazer buzz. Throttle only the guest's
-     * piezo, not the front end's own wheel/button clicks: a fast menu spin
-     * still sounds like one click per detent. */
-    if (!host && g_last_click_ns && now - g_last_click_ns < CLICK_MIN_INTERVAL_NS) return;
+        now - g_last_click_ns < CLICK_DEDUPE_NS) return 0;
+    /* A game or a fast pad swipe can pulse faster than the tick can decay;
+     * restarting it on every pulse was heard as a tazer buzz. One row every
+     * 45 ms still ticks; a burst is one tick. */
+    if (g_last_click_ns && now - g_last_click_ns < CLICK_MIN_INTERVAL_NS) return 0;
     g_last_click_host = host;
     g_last_click_ns = now;
     g_click_gain = gain;
     if (g_last_music_ns && now - g_last_music_ns < CLICK_IDLE_NS) {
         g_click_pos = 0;                /* music plays: the next PCM carries it */
-        return;
+        return 1;
     }
     int16_t buf[CLICK_FRAMES * 2];      /* idle: the click alone, both channels */
     for (uint32_t i = 0; i < CLICK_FRAMES; i++) {
@@ -265,13 +265,14 @@ static void click_start(int host) {
         buf[2 * i] = buf[2 * i + 1] = (int16_t)v;
     }
     pcm_write(buf, sizeof buf);
+    return 1;
 }
 
 /* The firmware pulsed the piezo: start a click. */
-void i2s_click(void) { click_start(0); }
+int i2s_click(void) { return click_start(0); }
 
 /* The front end saw a key and no guest hook reported its piezo pulse. */
-void i2s_click_host(void) { click_start(1); }
+int i2s_click_host(void) { return click_start(1); }
 
 /* Add the rest of a pending click to stereo 16-bit PCM, with clipping. */
 static void click_mix(int16_t *pcm, uint32_t frames) {

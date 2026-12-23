@@ -17,7 +17,7 @@ echo "test-pc-watch: building the production machine for this host"
 ( cd firmware/runner && cc -O2 -std=gnu99 -D_FILE_OFFSET_BITS=64 -I. acc.c armemu.c cable.c cpu.c \
     dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c \
     dev_ide.c dev_soc.c dev_usb.c disk_extent.c dock.c dram_backing.c frameout.c hle.c \
-    hostprof.c image_patch.c interp.c jit.c machine.c main.c media.c privtrap.c pv.c rb_root.c \
+    hostprof.c image_patch.c interp.c jit.c jobs.c machine.c main.c media.c privtrap.c pv.c rb_root.c \
     s5l8702.c uartc.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c usb_role.c vcpu.c vdisk.c video.c -lpthread -lm -o "$tmp/runner" ) \
     >"$tmp/build.log" 2>&1 || { tail -5 "$tmp/build.log"; echo "FAIL: build"; exit 1; }
 

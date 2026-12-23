@@ -79,7 +79,7 @@ EOF
 # (as test-pc-watch builds them) without its entry point, so the test owns main().
 srcs="acc.c armemu.c cable.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c dev_dwc2.c
       dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c dev_usb.c disk_extent.c dock.c
-      dram_backing.c frameout.c hle.c hostprof.c image_patch.c interp.c jit.c machine.c media.c
+      dram_backing.c frameout.c hle.c hostprof.c image_patch.c interp.c jit.c jobs.c machine.c media.c
       privtrap.c pv.c rb_root.c s5l8702.c uartc.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c
       usb_role.c vcpu.c vdisk.c video.c"
 cc -O1 -std=gnu99 -D_FILE_OFFSET_BITS=64 -I. -o "$tmp/t" "$tmp/t.c" $srcs -lpthread -lm \

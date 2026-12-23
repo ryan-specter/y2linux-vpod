@@ -230,8 +230,8 @@ void i2s_set_volume(uint32_t left_cb, uint32_t right_cb);
 void i2s_set_route(char route);
 /* The firmware's clicker preference: Off, Speaker, Headphones or Both. */
 void i2s_set_clicker_route(uint32_t route);
-void i2s_click(void);                           /* the piezo ticked: a click in the audio output */
-void i2s_click_host(void);                      /* the front end saw a key: a click, unless the guest also reports it */
+int i2s_click(void);                            /* the piezo ticked: 1 when a tick started */
+int i2s_click_host(void);                       /* the front end saw a key: 1 unless off or the guest also reported it */
 void i2s_status(char *buf, int len);
 int  i2s_snapshot(FILE *f, int save);
 

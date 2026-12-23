@@ -1112,22 +1112,24 @@ static uint64_t host_ns(void) {
 /* The clicker ticked. The value is the length of the click in the
  * firmware's audio: 11.4 ms (502 samples at 44.1 kHz, measured). The click
  * is heard through the audio output (dev_i2s.c, i2s_click); the event stays
- * for a front end that also wants to vibrate. */
+ * for a front end that also wants to vibrate. It is sent only when a tick
+ * really started: Clicker Off and CLICKER=0 must be silent on the motor too. */
 #define CLICK_US 11380u
 
 void mach_click(void) {
     if (g_dev_replay) return;
-    i2s_click();
-    frameout_event(FRAMEOUT_EVENT_CLICK, CLICK_US);
+    if (i2s_click())
+        frameout_event(FRAMEOUT_EVENT_CLICK, CLICK_US);
 }
 
-/* The front end saw a key. Some firmware has no piezo model (the Classic
- * hook is not found yet), so the click is generated here as well; dev_i2s.c
- * drops the second report when the guest also pulses its piezo. */
+/* The front end saw a key or wheel row. The Classic firmware's piezo GPIO/PWM
+ * is not modelled, so its click is generated here from the preference the
+ * clicker-route hook reports; dev_i2s.c drops the second report when the guest
+ * also pulses its piezo. */
 void mach_click_host(void) {
     if (g_dev_replay) return;
-    i2s_click_host();
-    frameout_event(FRAMEOUT_EVENT_CLICK, CLICK_US);
+    if (i2s_click_host())
+        frameout_event(FRAMEOUT_EVENT_CLICK, CLICK_US);
 }
 
 /* The headphone volume of the codec: the app applies it to its audio track,
