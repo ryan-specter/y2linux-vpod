@@ -59,20 +59,35 @@ virtual keyboard (uinput):
 
 | Control | Action |
 |---|---|
-| Menu / Play | pointer up / down |
-| Left / Right | pointer left / right (the four buttons are a D-pad; holding speeds up) |
-| Wheel | scroll; a fast turn scrolls three steps |
-| Center | left click; hold Center and move with the D-pad to drag |
-| Center held | a menu by the pointer: Secondary click, Type here, Leave desktop |
+| Menu (ring, top) | pointer up |
+| Play/Pause (ring, bottom) | pointer down |
+| Previous/Left (ring, left) | pointer left |
+| Next/Right (ring, right) | pointer right |
+| Any of the four ring buttons | hold to speed up: 80 px/s at first, 480 px/s after 1.5 s |
+| Touch wheel | scroll; a fast turn scrolls three steps |
+| Center, press | left click |
+| Center held, then a ring button | drag: the left button stays down until Center is let go |
+| Center held still (0.6 s) | a menu by the pointer: Secondary click, Type here, Voice input, Leave desktop. The wheel chooses, Center takes, Menu closes |
 | Menu + Play held 2 s | leave the desktop |
 
-**Type here** shows the wheel keyboard by the pointer. Its tabs show the
-sets: abc, ABC, 123, symbols, and Enter, Tab, arrows; Play moves to the next
-set. The wheel picks from the strip (Enter is one turn back from the first
-character in every set), Center types it into the focused window, Left
-deletes, Right is a space, Menu closes the keyboard. The menu and keyboard
-are drawn by the pointer program itself over the X server's socket, in the
-Iridium menu's style.
+The ring around the wheel is a four-way pad for the pointer; the touch wheel
+itself scrolls and never moves the pointer.
+
+**Type here** (hold Center still, choose Type here in the menu, press Center)
+raises the keyboard dock over the bottom of the screen. It slides up from
+the bottom edge in eight frames. The dock is drawn natively at the screen's
+own 480x360 in the OSOS Search tray style of the Iridium menu: a glossy
+black bar, a white field with the text so far, a dark strip of keys and a
+blue highlight on the chosen key. The wheel moves the highlight, Center
+types the key into the focused window, Previous (Left) is Backspace, Next
+(Right) is a space, and Play changes the set: abc, ABC, 123, #+=, then a
+keys set (Enter, Tab, Esc, Del, Left, Right, Up, Down). Each character set
+ends with SPC, Delete and the Return glyph, as in the Iridium menu. Menu
+closes the keyboard.
+
+The desktop session and its input helper draw at 480x360 with the desktop's
+own fonts; they are not enlarged from the 240p canvas that the Iridium menus
+use.
 
 **Sound**: apps play through the Y2's own output (ALSA; Rhythmbox, for
 example, plays the iPod drive's music). The speaker plays, or the

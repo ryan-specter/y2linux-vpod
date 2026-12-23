@@ -281,6 +281,45 @@ hfs_write_mode() {
     echo rw
 }
 
+# The guest's HFS+ writes can leave the inconsistent bit set along with the
+# cleanly-unmounted bit. fsck.hfsplus -fy reports the volume OK and leaves the
+# mark, so Linux would keep the volume read-only and every extension sync
+# would fail. After fsck succeeds, clear only that stale mark in both volume
+# headers, and only when the volume is cleanly unmounted; a dirty, locked or
+# actually inconsistent volume is still refused by hfs_write_mode.
+hfs_clear_stale_inconsistent() {
+    _hci_dev=$1 _hci_base=$2 _hci_tmp=$RUN/hfs-stale.$$
+    dd if="$_hci_dev" bs=512 skip=$((_hci_base / 512 + 2)) count=1 of="$_hci_tmp" 2>/dev/null
+    _hci_attr=$(be32_at "$_hci_tmp" 4)
+    _hci_bs=$(be32_at "$_hci_tmp" 40)
+    _hci_blocks=$(be32_at "$_hci_tmp" 44)
+    rm -f "$_hci_tmp"
+    [ -n "$_hci_attr" ] && [ -n "$_hci_bs" ] && [ -n "$_hci_blocks" ] || return 1
+    [ $((_hci_attr & 0x0800)) != 0 ] || return 1
+    [ $((_hci_attr & 0x0100)) != 0 ] || return 1
+    [ $((_hci_attr & 0x8080)) = 0 ] || return 1
+    _hci_attr=$((_hci_attr & 0xfffff7ff))
+    be32_put "$_hci_dev" $((_hci_base + 1024 + 4)) "$_hci_attr" || return 1
+    _hci_size=$((_hci_bs * _hci_blocks))
+    if [ "$_hci_size" -gt 2048 ]; then
+        _hci_alt=$((_hci_base + _hci_size - 1024))
+        _hci_asig=$(dd if="$_hci_dev" bs=1 skip="$_hci_alt" count=2 2>/dev/null)
+        case "$_hci_asig" in
+        H+|HX)
+            dd if="$_hci_dev" bs=512 skip=$((_hci_alt / 512)) count=1 of="$_hci_tmp" 2>/dev/null
+            _hci_aattr=$(be32_at "$_hci_tmp" 4)
+            rm -f "$_hci_tmp"
+            if [ -n "$_hci_aattr" ]; then
+                _hci_aattr=$((_hci_aattr & 0xfffff7ff))
+                be32_put "$_hci_dev" $((_hci_alt + 4)) "$_hci_aattr" || return 1
+            fi
+            ;;
+        esac
+    fi
+    sync
+    return 0
+}
+
 # Ready the HFS+ volume at byte offset $1 for writing. Prints the mount option
 # it needs ("rw"), or why it stays read-only and returns 1.
 #
@@ -306,6 +345,9 @@ hfs_ready() {
     _hr_rc=$?
     losetup -d "$_hr_loop"
     log "HFS+ repair finished ($_hr_rc)"
+    if [ "$_hr_rc" = 0 ] && hfs_clear_stale_inconsistent "$DEV" "$1"; then
+        log "HFS+: cleared a stale inconsistent mark after fsck found the volume OK"
+    fi
     hfs_write_mode "$DEV" "$1"
 }
 

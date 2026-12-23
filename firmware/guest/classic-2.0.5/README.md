@@ -63,7 +63,9 @@ SDK 2.6 set no longer loads. `extensions/` holds:
   the extension installs it from Get More...;
 - **our own** `wifi`, `bluetooth`, `voice-memos`, `youtube-music`,
   `reprise-update` (Settings → Update RepriseOS, which asks the Iridium menu to
-  fetch a newer release; see `docs/CLASSIC-REPRISE.md`) and
+  fetch a newer release; see `docs/CLASSIC-REPRISE.md`), `power-off`
+  (Settings → Power Off: the guest shows Powering Off, then the host stops
+  the iPod, unmounts, and turns the Y2 off) and
   `extension-manager`, built from this project's sources (`firmware/rvx/`
   and `repriseOS-extensions/extensions/`) against the release's RVX SDK.
 

@@ -2,10 +2,11 @@
 # Host test for onboarding's Wi-Fi step: `podium-radio wifi-setup`.
 #
 # The contract (podium-radio.c wifi_setup_page): OK on onboarding's Wi-Fi
-# prompt lands on a list of networks with the radio already on, and the page
-# ends by itself, exit 0, as soon as a network connects, so setup moves to its
-# next step. Menu ends it with exit 1 ("set up later"). It never switches the
-# radio off. A player that is already connected passes straight through.
+# prompt lands on a list of networks with the radio already on, and a
+# connection shows Connected and waits for Select, then exits 0 so setup
+# moves to its next step. Menu ends it with exit 1 ("set up later"). It never
+# switches the radio off. A player that is already connected still shows
+# Connected and waits for Select.
 #
 # A stand-in for podium-radio-ctl keeps a tiny radio state in a file: OFF until
 # "wifi-power on", a two-network scan, and COMPLETED with an address after a
@@ -97,5 +98,27 @@ run "" joined 'COMPLETED\tHome\t192.168.1.9\n'
 grep -q '^wifi-power\|^wifi-scan' "$tmp/log-joined" &&
     fail "a connected player was switched or scanned"
 pass "an already connected player passes straight through"
+
+# Settings Wi-Fi join and Bluetooth Connected must wait and name Select.
+grep -q 'Connected\\n\\nPress Select to continue' "$poc/podium-radio.c" ||
+    fail "a Connected page does not tell the owner to press Select"
+grep -n 'message(IR_SYM_WIFI, "Wi-Fi", "Connected", 2000)' "$poc/podium-radio.c" &&
+    fail "Settings Wi-Fi join still auto-dismisses Connected"
+grep -n 'Music now plays through this device.", 2500' "$poc/podium-radio.c" &&
+    fail "Bluetooth Connected still auto-dismisses"
+
+# Waiting pages drain leftover keys. YouTube Music and Get More name Select.
+grep -q 'Leftover Select from the last page' "$poc/podium-radio.c" ||
+    fail "a waiting message does not drain leftover keys"
+grep -q 'You need it for YouTube Music. Choose a network to continue.\\n\\nPress Select to continue' "$poc/podium-radio.c" ||
+    fail "YouTube Music Connect to Wi-Fi does not tell the owner to press Select"
+grep -q 'You need it to download from Get More.\\n\\nPress Select to continue' "$poc/podium-radio.c" ||
+    fail "Get More Connect to Wi-Fi does not tell the owner to press Select"
+grep -n 'Choose a network to continue.", 3500' "$poc/podium-radio.c" &&
+    fail "YouTube Music Connect to Wi-Fi still auto-dismisses"
+grep -n 'download from Get More.", 3500' "$poc/podium-radio.c" &&
+    fail "Get More Connect to Wi-Fi still auto-dismisses"
+grep -q 'No networks found", 2500' "$poc/podium-radio.c" ||
+    fail "No networks found should stay a short toast"
 
 echo "test-wifi-setup: PASS"

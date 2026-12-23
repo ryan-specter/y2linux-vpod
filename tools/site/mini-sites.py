@@ -227,19 +227,20 @@ def build_site(f, docs):
 <h1>%(h1)s</h1>
 <p class="lead">%(lead)s</p>
 <p class="body">%(body)s</p>
-<p class="actions"><a class="btn" href="%(release_url)s">Preview release</a><a class="btn" href="#get-it">Get it in Innioasis Updater</a></p>
-<p class="small">Preview development build. Not a finished public release. Innioasis Updater entry: coming soon.</p>
+<p class="actions"><a class="btn" href="%(release_url)s">Preview release</a><a class="btn" href="%(issues)s">Report issues</a><a class="btn" href="%(main)sget/#preview">All preview builds</a><a class="btn" href="#get-it">Get it in Innioasis Updater</a></p>
+<p class="small">Preview development build. Not a finished public release. Innioasis Updater entry: coming soon. Discord: <a href="https://discord.gg/zHrT2zrcek">Innioasis / Timmkoo mod community</a>.</p>
 </div></section>
 
 <section class="updater" id="get-it"><div class="wrap two">
 <div><p class="kicker">iPod classic firmware on your Y2</p><h2>Get it in Innioasis&nbsp;Updater.</h2></div>
 <div>
 <p><strong>This is iPod classic firmware.</strong> %(name)s is made for iPod classic hardware. vPod lets it run on your Innioasis Y2, and Innioasis Updater installs it for you.</p>
-<p><strong>Your microSD card will be wiped.</strong> Installing %(name)s sets your card up for vPod. The first start wipes and repartitions the card so your iPod gets its own partition. Copy your music and files off the card first. A card that already holds a vPod is kept as it is.</p>
+<p><strong>Flash first. Then the card.</strong> Installing %(name)s writes the player and leaves the microSD card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned for vPod on that first start. Copy your music and files off the card first. A card that already holds a vPod is kept as it is. Select is Choose a Network. Menu is Don't connect.</p>
 <p class="small">When the Updater entry opens:</p>
 <ol><li>Connect your Y2 to your computer and open <strong>Innioasis Updater</strong>.</li>
 <li>Choose <strong>%(name)s</strong> in the firmware list for Y2.</li>
-<li>Click <strong>Install</strong> and leave the cable alone until the player finishes.</li></ol>
+<li>Click <strong>Install</strong> and leave the cable alone until the player finishes.</li>
+<li>Put the microSD card in if it is out, then follow the first-start questions.</li></ol>
 <p class="actions"><span class="soon">Coming Soon in Innioasis Updater</span> <a class="btn" href="%(get)s">Install steps</a></p>
 <p class="small">Innioasis Updater releases are coming soon. Preview development builds for testers are in the release below. They are not the public Updater release yet.</p>
 </div>
@@ -256,9 +257,9 @@ def build_site(f, docs):
 <div><p class="kicker">Preview development build</p><h2>For testers.</h2></div>
 <div>
 <p>%(status)s</p>
-<p><a class="btn" href="%(release_url)s">Open the %(version)s release</a></p>
-<p class="small">File: <code>rom_y2.zip</code>. SHA-256: <code>%(sha)s</code>. Back up your music and card first. Installing firmware erases the player, then wipes and repartitions the microSD card for vPod so your iPod gets its own partition.</p>
-<p class="small"><a href="%(get)s">Read the full Innioasis Updater steps on the main site</a>.</p>
+<p class="actions"><a class="btn" href="%(release_url)s">Open the %(version)s release</a> <a class="btn" href="%(issues)s">Report issues</a> <a class="btn" href="%(main)sget/#preview">All preview builds</a></p>
+<p class="small">File: <code>rom_y2.zip</code>. SHA-256: <code>%(sha)s</code>. Back up your music and card first. The flash writes the player and leaves the card as it is. On the first start, put the card in if it is out, then follow the questions. A new card is wiped and repartitioned for vPod so your iPod gets its own partition. Later, Settings, Reset, Set up again runs those questions and keeps the music.</p>
+<p class="small">Discord: <a href="https://discord.gg/zHrT2zrcek">Innioasis / Timmkoo mod community</a>. <a href="%(get)s">Read the full Innioasis Updater steps on the main site</a>.</p>
 </div>
 </div></section>
 </main>
@@ -275,6 +276,7 @@ def build_site(f, docs):
         "get": GET, "version": esc(f["version"]), "inside": inside, "extra": f["extra"],
         "shots": shot_html, "status": f["status"], "sha": f["sha"], "kofi": KO_FI,
         "agents": AGENTS, "credits": f["credits"], "repo_url": repo_url,
+        "issues": "https://github.com/ryan-specter/y2linux-vpod/issues/new",
     }
     (docs / "index.html").write_text(html, encoding="utf-8")
 
@@ -297,10 +299,11 @@ def build_site(f, docs):
 1. Connect your Y2 to your computer and open Innioasis Updater.
 2. Choose %(name)s in the firmware list for Y2.
 3. Click Install and leave the cable alone until the player finishes.
+4. Put the microSD card in if it is out, then follow the first-start questions. Select is Choose a Network. Menu is Don't connect. If it offers newer software, Menu is Use this version. A failed download offers Try Again.
 
 **Coming Soon in Innioasis Updater.** Innioasis Updater releases are coming soon. Preview development builds for testers are in the release above. They are not the public Updater release yet.
 
-**Your microSD card will be wiped.** Installing %(name)s sets up the card for vPod: the first start wipes and repartitions it so your iPod gets its own partition. Back up your music and files first.
+**Flash first. Then the card.** Installing %(name)s writes the player and leaves the card as it is. A new card is wiped and repartitioned for vPod on the first start. Back up your music and files first. To run the questions again later, open Iridium Settings, Reset, Set up again. That keeps the music.
 
 ## What is inside
 

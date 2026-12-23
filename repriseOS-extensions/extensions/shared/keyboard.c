@@ -39,6 +39,24 @@ void kb_reset(struct kb *k, int secret)
     k->page = KB_LOWER;
     k->secret = secret ? 1 : 0;
     k->key = 0;
+    k->first = 0;
+    k->appear = KB_ANIM_FRAMES;
+}
+
+void kb_appear(struct kb *k)
+{
+    k->appear = KB_ANIM_FRAMES;
+}
+
+int kb_animating(const struct kb *k)
+{
+    return k->appear != 0;
+}
+
+void kb_anim_advance(struct kb *k)
+{
+    if (k->appear)
+        k->appear--;
 }
 
 void kb_wipe(struct kb *k)
@@ -131,8 +149,14 @@ int kb_press(struct kb *k)
     uint32_t chars = kb_char_count(k);
     uint32_t special;
 
-    if (k->key < chars)
-        return kb_type(k, page_chars[k->page][k->key]);
+    if (k->key < chars) {
+        char c = page_chars[k->page][k->key];
+        int r = kb_type(k, c);
+        /* One capital, then back to abc, matching Iridium name entry. */
+        if (k->page == KB_UPPER && c >= 'A' && c <= 'Z')
+            k->page = KB_LOWER;
+        return r;
+    }
     special = k->key - chars;
     switch (special) {
     case KB_SPACE:
@@ -328,7 +352,20 @@ void kb_draw_tray(struct kb *k, int width, int height)
 {
     const rv_color white = rv_gfx_stock_text(0xffffffffu), black = rv_gfx_stock_text(0xff000000u);
     int field_w = k->secret ? FIELD_WIDE : FIELD_WIDTH;
-    int tray = (width - TRAY_WIDTH) >> 1, y = height - TRAY_UP;
+    int slide = 0;
+    int tray = (width - TRAY_WIDTH) >> 1, y;
+
+    /* The pop-up: the tray starts below the screen and rises to its place in
+     * KB_ANIM_FRAMES frames, eased out as the Search page's tray opens. */
+    if (k->appear) {
+        int t = KB_ANIM_FRAMES - (int)k->appear + 1;
+        int e;
+        if (t < 1) t = 1;
+        if (t > KB_ANIM_FRAMES) t = KB_ANIM_FRAMES;
+        e = 64 - (KB_ANIM_FRAMES - t) * (KB_ANIM_FRAMES - t); /* quad-out, x64 */
+        slide = (TRAY_UP * (64 - e) + 32) / 64;
+    }
+    y = height - TRAY_UP + slide;
     int strip = tray + FIELD_X + field_w + STRIP_GAP, end = tray + TRAY_WIDTH - STRIP_END;
     int line = rv_gfx_line_height(RV_FONT_TITLE), x, w;
     char shown[KB_MAX + 1], buf[4];

@@ -579,6 +579,10 @@ static int ctl_run(char *out, size_t size, const char *stdin_text, const char *a
     close(o[0]);
     if (pid < 0 || waitpid(pid, &status, 0) < 0)
         return -1;
+    /* A Select that arrived after the last poll would otherwise close the next
+     * waiting page. Cancel already drains above. */
+    if (cancellable && !test_dir)
+        inputs_drain();
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
@@ -604,7 +608,7 @@ static const char *ctl_error(char *out)
  * wait_ms; one that is there to be read is a question with only OK. */
 static void message(int symbol, const char *title, const char *text, int wait_ms)
 {
-    static const struct ui_hint ok[] = {{UG_OK, "OK"}};
+    static const struct ui_hint ok[] = {{UG_OK, "Select"}};
     struct ir_canvas c = canvas();
     if (wait_ms >= 4000)
         ir_dialog(&c, title, text, ok, 1, 0);
@@ -615,6 +619,9 @@ static void message(int symbol, const char *title, const char *text, int wait_ms
         key_wait(wait_ms);
         return;
     }
+    /* Leftover Select from the last page would close this wait at once. */
+    if (!test_dir)
+        inputs_drain();
     enum key k;
     do
         k = key_wait(test_dir ? wait_ms : -1);
@@ -790,7 +797,7 @@ static int add(struct item *items, int *n, int selectable, int tag, const char *
  * the character being chosen stays visible in the strip either way. */
 static int enter_text(const char *title, char *out, size_t size, int secret)
 {
-    int set = 0, pick = 0;
+    int set = ir_charset_start_set(title), pick = 0;
     size_t len = 0;
 
     out[0] = 0;
@@ -813,8 +820,10 @@ static int enter_text(const char *title, char *out, size_t size, int secret)
                 if (len)
                     out[--len] = 0;
             } else if (len + 1 < size) {
-                out[len++] = ir_charset_pick(set, pick);
+                char ch = ir_charset_pick(set, pick);
+                out[len++] = ch;
                 out[len] = 0;
+                set = ir_charset_after_char(set, ch);
             }
             break;
         case K_LEFT:
@@ -875,7 +884,9 @@ static void bt_device(const char *addr, const char *name, const char *flags)
             paired ? "Connecting\n\nKeep your headphones on and near your Y2. This can take a few seconds."
                    : "Connecting\n\nPut your headphones in pairing mode now.",
             NULL, "bt-connect", addr, NULL))
-        message(IR_SYM_DONE, "Bluetooth", "Connected\n\nMusic now plays through this device.", 2500);
+        message(IR_SYM_DONE, "Bluetooth",
+                "Connected\n\nMusic now plays through this device.\n\nPress Select to continue.",
+                4000);
     if (it[k].tag == 'd')
         act("Bluetooth", "Disconnecting", NULL, "bt-disconnect", addr, NULL);
     if (it[k].tag == 'f')
@@ -1034,7 +1045,8 @@ static void wifi_page(void)
             if (secure[k] && !enter_text(title, pass, sizeof(pass), 1))
                 continue;
             if (wifi_join(ssids[k], pass))
-                message(IR_SYM_WIFI, "Wi-Fi", "Connected", 2000);
+                message(IR_SYM_WIFI, "Wi-Fi",
+                        "Connected\n\nPress Select to continue.", 4000);
             memset(pass, 0, sizeof(pass));
         }
     }
@@ -1087,8 +1099,9 @@ static int wifi_setup_page(void)
     }
     for (;;) {
         if (wifi_setup_state(&joined, name, sizeof(name)) && joined) {
-            snprintf(text, sizeof(text), "Connected\n\n%s", name[0] ? name : "Your Y2 is on Wi-Fi.");
-            message(IR_SYM_WIFI, "Wi-Fi", text, 1500);
+            snprintf(text, sizeof(text), "Connected\n\n%s\n\nPress Select to continue.",
+                     name[0] ? name : "Your Y2 is on Wi-Fi.");
+            message(IR_SYM_WIFI, "Wi-Fi", text, 4000);
             return 0;
         }
         if (!found[0]) {
@@ -1136,8 +1149,8 @@ static int wifi_setup_page(void)
         int ok = wifi_join(ssids[k], pass);
         memset(pass, 0, sizeof(pass));
         if (ok) {
-            snprintf(text, sizeof(text), "Connected\n\n%s", ssids[k]);
-            message(IR_SYM_WIFI, "Wi-Fi", text, 1500);
+            snprintf(text, sizeof(text), "Connected\n\n%s\n\nPress Select to continue.", ssids[k]);
+            message(IR_SYM_WIFI, "Wi-Fi", text, 4000);
             return 0;
         }
     }
@@ -1483,7 +1496,7 @@ static void youtube_page(void)
     }
     /* Everything on that screen needs the internet. */
     if (!test_dir && !iridium_online()) {
-        message(IR_SYM_WIFI, "YouTube Music", "Connect to Wi-Fi\n\nYou need it for YouTube Music. Choose a network to continue.", 3500);
+        message(IR_SYM_WIFI, "YouTube Music", "Connect to Wi-Fi\n\nYou need it for YouTube Music. Choose a network to continue.\n\nPress Select to continue.", 4000);
         if (wifi_setup_page() != 0)
             return;
     }
@@ -1493,14 +1506,14 @@ static void youtube_page(void)
         _exit(127);
     }
     if (pid < 0) {
-        message(IR_SYM_ALERT, "YouTube Music", "YouTube Music didn't open. Try again.", 3500);
+        message(IR_SYM_ALERT, "YouTube Music", "YouTube Music didn't open. Try again.\n\nPress Select to continue.", 4000);
         return;
     }
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
         ;
     inputs_drain();
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        message(IR_SYM_ALERT, "YouTube Music", "YouTube Music closed. Try again.", 3500);
+        message(IR_SYM_ALERT, "YouTube Music", "YouTube Music closed. Try again.\n\nPress Select to continue.", 4000);
 }
 
 /* A setting verb prints on/off (or 1/0): true when on. */
@@ -1960,7 +1973,7 @@ static void extras_catalog_page(const char *kind, const char *title)
             add(it, &n, 1, n, detail, "%s", f[2]);
         }
         if (!n) {
-            message(IR_SYM_INFO, title, "Nothing to install\n\nConnect to Wi-Fi, then try again.", 3500);
+            message(IR_SYM_INFO, title, "Nothing to install\n\nConnect to Wi-Fi, then try again.\n\nPress Select to continue.", 4000);
             return;
         }
         if (sel >= n)
@@ -1987,7 +2000,7 @@ static void extras_catalog_page(const char *kind, const char *title)
         if (!confirm("Get More", text, remove ? "Remove" : "Install"))
             continue;
         if (!remove && !test_dir && !iridium_online()) {
-            message(IR_SYM_WIFI, "Get More", "Connect to Wi-Fi\n\nYou need it to download from Get More.", 3500);
+            message(IR_SYM_WIFI, "Get More", "Connect to Wi-Fi\n\nYou need it to download from Get More.\n\nPress Select to continue.", 4000);
             if (wifi_setup_page() != 0)
                 continue;
         }

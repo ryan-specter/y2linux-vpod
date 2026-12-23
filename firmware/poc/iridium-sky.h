@@ -243,6 +243,10 @@ IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const 
     const struct iridium_palette *pal = iridium_theme_current();
     const char *end = text + strlen(text), *stop = strchr(text, '\n');
     int w[IR_DIALOG_MAX], left_x[IR_DIALOG_MAX], wide = 0, pad = 32, y = 56;
+    int dark = iridium_theme_is_dark();
+    /* Dark questions use the keyboard overlay at its native 80 px. Squashing
+     * that 80 px tray into the 58 px silver bar made the chrome look short. */
+    int bar = dark ? c->h - IR_OSOS_OVERLAY_H : IR_DIALOG_BAR;
 
     if (!stop)
         stop = end;
@@ -254,7 +258,7 @@ IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const 
     while (*stop == '\n')
         stop++;
     int nb = ir_wrap(&UI_SMALL, stop, end, c->w - 44, body, 8), fits = 0, h = nh * 20 + 3;
-    while (fits < nb && fits < 8 && y + h <= IR_DIALOG_BAR - 5)
+    while (fits < nb && fits < 8 && y + h <= bar - 5)
         h += body[fits++][0] ? 16 : 7;
     if (fits < nb && fits > 0)
         ir_wrap_cut(body[fits - 1]);
@@ -268,9 +272,8 @@ IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const 
     for (int i = 0; i < fits; y += body[i++][0] ? 16 : 7)
         ir_text(c, &UI_SMALL, 22, y, body[i], pal->ink, c->w - 44);
 
-    int dark = iridium_theme_is_dark();
     if (dark) {
-        ir_osos_slice3(c->px, c->w, c->h, 12, IR_DIALOG_BAR, c->w - 24, 58,
+        ir_osos_slice3(c->px, c->w, c->h, 12, bar, c->w - 24, IR_OSOS_OVERLAY_H,
                        IR_OSOS_OVERLAY_CAP, IR_OSOS_OVERLAY_H,
                        IR_OSOS_OVERLAY_L, IR_OSOS_OVERLAY_L_A,
                        IR_OSOS_OVERLAY_M, IR_OSOS_OVERLAY_M_A,
@@ -286,15 +289,26 @@ IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const 
         IR_SKY_IMAGE(c, c->w - 12 - IR_SKY_DIALOG_R_W, IR_DIALOG_BAR, DIALOG_R);
     }
 
-    for (int i = 0; i < n; i++)
-        wide += w[i] = ir_text_width(&UI_TITLE, choice[i].label) + pad;
-    if (wide > c->w - 44) {         /* long names: closer together */
+    int glyphs = 1;
+    for (int i = 0; i < n; i++) {
+        int gw = 0;
+        if (choice[i].glyph >= 0 && choice[i].glyph < UG_COUNT)
+            gw = UI_BTN[choice[i].glyph].w + 6;
+        wide += w[i] = gw + ir_text_width(&UI_TITLE, choice[i].label) + pad;
+    }
+    if (wide > c->w - 44) {         /* long names: drop glyphs, then close up */
+        glyphs = 0;
+        wide = 0;
         for (int i = 0; i < n; i++)
-            w[i] -= 18;
-        wide -= 18 * n;
+            wide += w[i] = ir_text_width(&UI_TITLE, choice[i].label) + pad;
+        if (wide > c->w - 44) {
+            for (int i = 0; i < n; i++)
+                w[i] -= 18;
+            wide -= 18 * n;
+        }
     }
     int x0 = (c->w - wide) / 2, x = x0;
-    int opt_y = IR_DIALOG_BAR + (dark ? 16 : 13);
+    int opt_y = bar + (dark ? 28 : 13);
     for (int i = n - 1; i >= 0; i--) {
         left_x[i] = x;
         x += w[i];
@@ -322,8 +336,28 @@ IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const 
         ir_osos_option_themed(c->px, c->w, c->h, px, opt_y, pw, 1, dark);
     }
     x = x0;
-    for (int i = n - 1; i >= 0; x += w[i--])
-        ir_text_centred(c, &UI_TITLE, x + w[i] / 2, opt_y + (dark ? 17 : 19), choice[i].label, 0xFFFFFFu, w[i] - 4);
+    for (int i = n - 1; i >= 0; x += w[i--]) {
+        int gw = 0, gh = 0;
+        const uint8_t *gd = NULL;
+        if (glyphs && choice[i].glyph >= 0 && choice[i].glyph < UG_COUNT) {
+            gw = UI_BTN[choice[i].glyph].w;
+            gh = UI_BTN[choice[i].glyph].h;
+            gd = UI_BTN[choice[i].glyph].data;
+        }
+        int tw = ir_text_width(&UI_TITLE, choice[i].label);
+        int tx = x + (w[i] - (gw ? gw + 6 : 0) - tw) / 2;
+        if (gd) {
+            int gy = bar + (dark ? 30 : 17);
+            for (int yy = 0; yy < gh; yy++)
+                for (int xx = 0; xx < gw; xx++) {
+                    uint8_t a = gd[yy * gw + xx];
+                    if (a >= 8)
+                        ir_osos_blend(c->px, c->w, c->h, tx + xx, gy + yy, 0xFFFFFFu, a);
+                }
+            tx += gw + 6;
+        }
+        ir_text(c, &UI_TITLE, tx, opt_y + (dark ? 17 : 19), choice[i].label, 0xFFFFFFu, tw + 4);
+    }
 }
 
 IR_SKY_FN void ir_dialog(const struct ir_canvas *c, const char *title, const char *text,

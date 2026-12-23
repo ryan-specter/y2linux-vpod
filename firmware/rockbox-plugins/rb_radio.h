@@ -44,6 +44,7 @@ enum rb_radio_op {
     RB_OP_YTM_PLAYLIST   = 25,
     RB_OP_YTM_DOWNLOAD   = 26,
     RB_OP_YTM_SEARCH     = 27,
+    RB_OP_SYSTEM_POWEROFF = 39,
 };
 
 /* Return codes from rb_radio_call(), matching the host runner's values. */

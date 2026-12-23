@@ -43,6 +43,40 @@ TMP=
 
 progress() { printf '@progress %s %s\n' "$1" "$2"; }
 die() { echo "error: $*" >&2; exit 1; }
+
+# After a listing or download already failed: wifi when the radio is down,
+# internet when Wi-Fi is joined but GitHub does not answer, else up.
+# Host tests have no radio file, so they skip the wifi check.
+update_why() {
+    st=""
+    if [ -x /usr/bin/podium-radio-ctl ]; then
+        st=$(/usr/bin/podium-radio-ctl wifi-state 2>/dev/null || true)
+    elif command -v podium-radio-ctl >/dev/null 2>&1; then
+        st=$(podium-radio-ctl wifi-state 2>/dev/null || true)
+    fi
+    wifi=0
+    printf '%s' "$st" | grep -q COMPLETED && wifi=1
+    if [ -f /run/y2/network.json ] && grep -q Online /run/y2/network.json 2>/dev/null; then
+        wifi=1
+    fi
+    if [ -n "$st" ] || [ -f /run/y2/network.json ]; then
+        [ "$wifi" = 1 ] || { echo wifi; return; }
+    fi
+    if curl -fsS --connect-timeout 5 --max-time 8 -o /dev/null https://github.com/ >/dev/null 2>&1; then
+        echo up
+    else
+        echo internet
+    fi
+}
+
+# die_net PRODUCT FALLBACK: name Wi-Fi or the internet when that is the cause.
+die_net() {
+    case "$(update_why)" in
+        wifi) die "Wi-Fi is not connected. Connect to Wi-Fi, or use the $1 already on this Y2." ;;
+        internet) die "Wi-Fi is connected, but this Y2 cannot reach the internet. Use the $1 already on this Y2." ;;
+        *) die "$2" ;;
+    esac
+}
 cleanup() {
     [ -n "$MNT" ] && { "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1 || :; rmdir "$MNT" 2>/dev/null || :; }
     [ -n "$TMP" ] && rm -rf "$TMP"
@@ -177,7 +211,9 @@ url=""
 # hour per address, shared by a whole network). Try it first for the asset
 # list, then fall back to the public /releases/latest redirect, which has no
 # such quota and gives the tag directly.
+api_got=0
 if curl -fsSL --connect-timeout 10 --max-time 30 -o "$TMP/release.json" "$API" 2>/dev/null; then
+    api_got=1
     tag=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$TMP/release.json" | head -n1)
     url=$(grep -o '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*"' "$TMP/release.json" |
         grep "$ASSET" | sed 's/.*"\(https[^"]*\)".*/\1/' | head -n1)
@@ -187,12 +223,17 @@ if [ -z "$tag" ] || [ -z "$url" ]; then
         "https://github.com/RepriseOS/repriseos/releases/latest" 2>/dev/null)
     tag=${final##*/}
     case "$tag" in v[0-9]*) ;; *) tag=;; esac
-    [ -n "$tag" ] || die "could not reach the RepriseOS release server (check Wi-Fi)"
+    if [ -z "$tag" ]; then
+        if [ "$api_got" = 1 ]; then
+            die "The RepriseOS update listing is empty. Use the RepriseOS already on this Y2."
+        fi
+        die_net RepriseOS "The RepriseOS release server could not be reached. Use the RepriseOS already on this Y2."
+    fi
     url="https://github.com/RepriseOS/repriseos/releases/download/$tag/$ASSET"
 fi
 
 "$FETCH" "$TMP/bundle.zip" 0 "RepriseOS ${tag#v}" "$url" ||
-    die "RepriseOS didn't download. Check your Wi-Fi and try again."
+    die_net RepriseOS "The RepriseOS download failed. Try again, or use the RepriseOS already on this Y2."
 progress 70 "Verifying RepriseOS $tag"
 unzip -tqq "$TMP/bundle.zip" >/dev/null 2>&1 || die "the downloaded release is corrupt"
 mkdir -p "$TMP/release" "$TMP/extensions" || die "cannot stage the release"

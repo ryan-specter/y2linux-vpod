@@ -1,0 +1,108 @@
+=== date -u ===
+Wed Dec 23 18:07:50 UTC 2026
+=== ifconfig inet ===
+lo0: 	inet 127.0.0.1 netmask 0xff000000
+en0: 	inet 192.168.1.68 netmask 0xffffff00 broadcast 192.168.1.255
+en5: 	inet 169.254.91.113 netmask 0xffff0000 broadcast 169.254.255.255
+=== route default ===
+Routing tables
+
+Internet:
+Destination        Gateway            Flags               Netif Expire
+default            192.168.1.254      UGScg                 en0       
+127                127.0.0.1          UCS                   lo0       
+127.0.0.1          127.0.0.1          UH                    lo0       
+169.254            link#11            UCS                   en0      !
+169.254            link#20            UCSI                  en5      !
+169.254.91.113/32  link#20            UCS                   en5      !
+192.168.1          link#11            UCS                   en0      !
+192.168.1.68/32    link#11            UCS                   en0      !
+192.168.1.68       6:dd:c8:41:54:8a   UHLWI                 lo0       
+192.168.1.193      50:ba:2:58:d7:3a   UHLWI                 en0   1194
+192.168.1.197      fa:a7:89:f3:30:87  UHLWIi                en0   1197
+192.168.1.254/32   link#11            UCS                   en0      !
+192.168.1.254      b8:82:f2:46:2a:20  UHLWIir               en0   1194
+224.0.0/4          link#11            UmCS                  en0      !
+224.0.0/4          link#20            UmCSI                 en5      !
+224.0.0.251        1:0:5e:0:0:fb      UHmLWI                en0       
+=== ping .197 ===
+PING 192.168.1.197 (192.168.1.197): 56 data bytes
+64 bytes from 192.168.1.197: icmp_seq=0 ttl=64 time=6.165 ms
+64 bytes from 192.168.1.197: icmp_seq=1 ttl=64 time=5.080 ms
+
+--- 192.168.1.197 ping statistics ---
+2 packets transmitted, 2 packets received, 0.0% packet loss
+round-trip min/avg/max/stddev = 5.080/5.623/6.165/0.542 ms
+ping197_exit=0
+=== ping USB 10.42.0.1 ===
+PING 10.42.0.1 (10.42.0.1): 56 data bytes
+Request timeout for icmp_seq 0
+
+--- 10.42.0.1 ping statistics ---
+2 packets transmitted, 0 packets received, 100.0% packet loss
+pingusb_exit=2
+=== ping stale .90 ===
+PING 192.168.1.90 (192.168.1.90): 56 data bytes
+
+--- 192.168.1.90 ping statistics ---
+1 packets transmitted, 0 packets received, 100.0% packet loss
+ping90_exit=2
+=== ping stale .72 ===
+PING 192.168.1.72 (192.168.1.72): 56 data bytes
+
+--- 192.168.1.72 ping statistics ---
+1 packets transmitted, 0 packets received, 100.0% packet loss
+ping72_exit=2
+=== arp ===
+? (192.168.1.68) at 6:dd:c8:41:54:8a on en0 ifscope permanent [ethernet]
+? (192.168.1.72) at (incomplete) on en0 ifscope [ethernet]
+? (192.168.1.90) at (incomplete) on en0 ifscope [ethernet]
+? (192.168.1.193) at 50:ba:2:58:d7:3a on en0 ifscope [ethernet]
+? (192.168.1.197) at fa:a7:89:f3:30:87 on en0 ifscope [ethernet]
+? (192.168.1.254) at b8:82:f2:46:2a:20 on en0 ifscope [ethernet]
+? (224.0.0.251) at 1:0:5e:0:0:fb on en0 ifscope permanent [ethernet]
+=== y2 iface ===
+y2_iface_exit=1
+=== USB Y2 detail ===
+    |       "USB Product Name" = "Y2"
+    |       "locationID" = 17891328
+    |       "bDeviceSubClass" = 0
+    |       "bcdUSB" = 512
+    |       "kUSBSerialNumberString" = "Y2LINUX-DEV-01"
+    |       "USB Address" = 5
+    |       "IOCFPlugInTypes" = {"9dc7b780-9ec0-11d4-a54f-000a27052861"="IOUSBHostFamily.kext/Contents/PlugIns/IOUSBLib.bundle"}
+    |       "UsbPowerSinkAllocation" = 500
+    |       "bDeviceProtocol" = 0
+    |       "USBPortType" = 0
+    |       "IOServiceDEXTEntitlements" = (("com.apple.developer.driverkit.transport.usb"))
+    |       "kUSBCurrentConfiguration" = 1
+    |       "USB Vendor Name" = "Y2Linux"
+    |       "Device Speed" = 2
+    |       "idVendor" = 1317
+    |       "kUSBProductString" = "Y2"
+    |       "USB Serial Number" = "Y2LINUX-DEV-01"
+    |       "kUSBAddress" = 5
+    |       "kUSBVendorString" = "Y2Linux"
+    |     }
+    |     
+    +-o 4-Port USB 3.1 Hub@01200000  <class IOUSBHostDevice, id 0x100000d5e, registered, matched, active, busy 0 (17 ms), retain 32>
+        {
+          "bDeviceClass" = 9
+          "UsbLinkSpeed" = 5000000000
+          "bDeviceSubClass" = 0
+          "iSerialNumber" = 0
+          "IOServiceDEXTEntitlements" = (("com.apple.developer.driverkit.transport.usb"))
+          "iProduct" = 2
+          "USB Vendor Name" = "Generic"
+          "USBSpeed" = 4
+          "IOPowerManagement" = {"PowerOverrideOn"=Yes,"CapabilityFlags"=32768,"MaxPowerState"=2,"DevicePowerState"=2,"DriverPowerState"=0,"ChildrenPowerState"=2,"CurrentPowerState"=2}
+          "bNumConfigurations" = 1
+          "kUSBProductString" = "4-Port USB 3.1 Hub"
+          "kUSBVendorString" = "Generic"
+          "USB Product Name" = "4-Port USB 3.1 Hub"
+          "iManufacturer" = 1
+          "idVendor" = 3034
+          "Device Speed" = 3
+          "kUSBCurrentConfiguration" = 1
+ssh197_exit=255
+sshusb_exit=255

@@ -710,8 +710,26 @@ guest-stop)
     kill -TERM "$pid" 2>/dev/null || fail "could not stop the player"
     ok;;
 system-poweroff)
-    sync
-    /sbin/poweroff >/dev/null 2>&1 &
+    # Answer at once so a guest can keep its Powering Off screen. The helper
+    # stops the guest the way S90conduit stop does (emulator, then runner),
+    # unmounts host views of the card, syncs, then powers off. podium-usbd
+    # and umtprd stay up: killing them drops a computer's mounted disk.
+    (
+        sleep 1
+        for p in $(pidof podium-emulator 2>/dev/null); do kill -TERM "$p" 2>/dev/null || :; done
+        i=0
+        while pidof runner-y2 >/dev/null 2>&1 && [ "$i" -lt 60 ]; do
+            sleep 0.1
+            i=$((i + 1))
+        done
+        for p in $(pidof runner-y2 2>/dev/null); do kill -TERM "$p" 2>/dev/null || :; done
+        if [ -x /usr/bin/iridium-vpod ]; then
+            /usr/bin/iridium-vpod umount /mnt/ipod >/dev/null 2>&1 || :
+            /usr/bin/iridium-vpod umount /media/internal/music >/dev/null 2>&1 || :
+        fi
+        sync
+        /sbin/poweroff
+    ) >/dev/null 2>&1 &
     ok;;
 present-set)
     m=${2:-}; [ -n "$m" ] || fail usage

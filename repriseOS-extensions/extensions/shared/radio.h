@@ -56,6 +56,8 @@ enum radio_op {
     /* Switches Wi-Fi on and waits for a network it knows; an error when none
      * is in reach. Only as a job (job.h). */
     RADIO_OP_WIFI_ONLINE = 38,
+    /* Asks the host to stop the guest cleanly, unmount, and power the Y2 off. */
+    RADIO_OP_SYSTEM_POWEROFF = 39,
 };
 
 /* What a call returned: RADIO_ANSWERED and `reply` holds the lines, or one of

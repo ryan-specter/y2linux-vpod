@@ -63,6 +63,7 @@ FATLABEL=${IRIDIUM_FATLABEL:-/usr/bin/iridium-fatlabel}
 STATE=${IRIDIUM_SPLIT_STATE:-/data/podium/split}
 ONBOARDING=${IRIDIUM_ONBOARDING_FILE:-/data/podium/onboarding}
 KMOD=${IRIDIUM_KMOD:-/data/podium/kmod}
+HFS_DRIVER=${IRIDIUM_HFS_DRIVER:-/sys/module/hfsplus/version}
 MKFS=${IRIDIUM_MKFS_FAT:-/usr/bin/mkfs.fat}
 MKFS_HFS=${IRIDIUM_MKFS_HFS:-/usr/sbin/mkfs.hfsplus}
 MKEXFAT=${IRIDIUM_MKFS_EXFAT:-/usr/sbin/mkfs.exfat}
@@ -107,6 +108,21 @@ ensure_loop() {
         [ -e /dev/loop-control ] && return 0
     done
     [ -e /dev/loop-control ]
+}
+
+# The HFS+ modules load in S90conduit, after S02iridium-split runs this
+# stage. A Mac setup mounts the freshly formatted HFS+ volume here, so the
+# fixed driver must be loaded before the card is touched: without it the
+# mount fails after the format and leaves a bare volume. nls_utf8 must come
+# first: hfsplus resolves the UTF-8 name table while it loads.
+hfs_driver_loaded() {
+    [ "$(cat "$HFS_DRIVER" 2>/dev/null)" = iridium-1 ]
+}
+ensure_hfs() {
+    hfs_driver_loaded && return 0
+    [ -f "$KMOD/nls_utf8.ko" ] && insmod "$KMOD/nls_utf8.ko" 2>/dev/null || :
+    [ -f "$KMOD/hfsplus.ko" ] && insmod "$KMOD/hfsplus.ko" 2>/dev/null || :
+    hfs_driver_loaded
 }
 
 # The player name chosen on the onboarding page, saved before the restart by
@@ -362,7 +378,10 @@ stage)
     mac|windows|linux) ;;
     *) die "unknown computer format: $fmt (expected mac, windows or linux)" ;;
     esac
-    [ "$fmt" = mac ] && { [ -x "$MKFS_HFS" ] || die "mkfs.hfsplus is missing ($MKFS_HFS)"; }
+    [ "$fmt" = mac ] && {
+        [ -x "$MKFS_HFS" ] || die "mkfs.hfsplus is missing ($MKFS_HFS)"
+        ensure_hfs || die "the HFS+ driver could not be loaded; the card was not changed"
+    }
     not_mounted
     L_START=$ALIGN
     END=$(( ($(card_sectors) / ALIGN) * ALIGN ))
@@ -520,6 +539,12 @@ stage)
             for rb in /data/podium/disk/.rockbox*; do
                 [ -d "$rb" ] && cp -a "$rb" "$_mnt/" || :
             done
+            # The runner maps a fork by swapping it with /.rockbox.
+            if [ ! -d "$_mnt/.rockbox" ]; then
+                for rb in "$_mnt"/.rockbox-*; do
+                    [ -d "$rb" ] && mkdir "$_mnt/.rockbox" && break
+                done
+            fi
             sync
             # A volume left mounted makes the next setup fail to mount it; the
             # card is set up, but the caller must reboot before using it.

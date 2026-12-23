@@ -391,6 +391,14 @@ def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox",
                     put(stage, f"data/podium/disk/{folder}/rocks/apps/credits.rock", built, 0o644)
             except ValueError:
                 pass
+        power_off = HERE / "rockbox-plugins" / "build" / "power_off.rock"
+        if reference and power_off.is_file():
+            built = power_off.read_bytes()
+            try:
+                if rockbox_plugins.header_of(built) == rockbox_plugins.header_of(reference):
+                    put(stage, f"data/podium/disk/{folder}/rocks/apps/power_off.rock", built, 0o644)
+            except ValueError:
+                pass
         wrapped = wrapped_asset(reference)
         if wrapped:
             put(stage, f"data/podium/disk/{folder}/rocks/apps/wrapped.rock", wrapped, 0o644)

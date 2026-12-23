@@ -4599,8 +4599,13 @@ static int32_t radio_data(uint32_t block)
     case 25: args[1] = (char *)"playlist"; timeout = 20000; goto youtube;
     case 26: return yt_download_async(req, w[3], w[4]);
     case 27: args[1] = (char *)"search"; timeout = 20000; goto youtube;
+    case 39: args[1] = (char *)"system-poweroff"; timeout = 5000; break;
     default: return -1;
     }
+    /* Radio ops 1-18 and 39 keep podium-radio-ctl. A C label does not skip
+     * the code under it, so falling through youtube: would retarget every
+     * radio verb (including Power Off) to iridium-youtube-ctl. */
+    goto youtube_run;
 
 youtube:
     tool_env = "VPOD_YOUTUBE_CTL";
@@ -5277,6 +5282,10 @@ static int selftest(void)
                 got = radio_data(blk);
                 check("radio: BT_STATE runs bt-state",
                       got == 9 && memcmp(m.dram + 0x3400, "bt-state", 8) == 0);
+                ram_write(&m, blk, 4, 39);           /* SYSTEM_POWEROFF */
+                got = radio_data(blk);
+                check("radio: SYSTEM_POWEROFF runs system-poweroff",
+                      got >= 15 && memcmp(m.dram + 0x3400, "system-poweroff", 15) == 0);
                 ram_write(&m, blk, 4, 3);            /* BT_SCAN, request "7" */
                 ram_write(&m, blk + 4, 4, DRAM_BASE + 0x3500);
                 ram_write(&m, blk + 8, 4, 1);

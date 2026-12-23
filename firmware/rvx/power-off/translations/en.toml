@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-only
+power_off = "Power Off"
+turn_off = "Turn Off"
+confirm = "Turn off your Y2?"
+confirm_detail = "Music stops. Press Select to turn it off, or Menu to go back."
+powering_off = "Powering Off"
+powering_off_detail = "Leave your Y2 on until the screen goes dark."
+failed = "The Y2 did not turn off. Try again from Settings > Power Off."

@@ -100,7 +100,7 @@ start)
             say "Restart your Y2" "Your card is set up, but it needs a restart before you use it."
             ;;
         stage\ *)
-            say "Your card isn't set up" "To try again, choose Settings > iPod Drive > Set Up microSD Card."
+            say "Setup didn't finish" "The card was not prepared. Leave it in and try the set-up again."
             ;;
         *)
             # A step that failed after others were done: put them back. If

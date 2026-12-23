@@ -228,6 +228,7 @@ static char searched_query[KB_MAX + 1];
 static struct job live_search;
 static struct rv_timer *live_debounce;
 static struct rv_timer *live_poll;
+static struct rv_timer *kb_slide;
 static uint8_t live_busy;
 
 static int same_text(const char *a, const char *b)
@@ -305,6 +306,22 @@ static void live_schedule(void)
     live_debounce = rv_timer_start(self, 450, 0, live_debounce_tick, NULL);
 }
 
+/* The tray's pop-up: kb_draw_tray slides it up while the frames last. */
+static void kb_slide_tick(void *arg)
+{
+    (void)arg;
+    kb_anim_advance(&kb);
+    rv_ui_invalidate(self, NULL);
+    if (!kb_animating(&kb))
+        rv_timer_cancel(self, &kb_slide);
+}
+
+static void kb_slide_start(void)
+{
+    rv_timer_cancel(self, &kb_slide);
+    kb_slide = rv_timer_start(self, KB_ANIM_STEP, 1, kb_slide_tick, NULL);
+}
+
 static void search_opened(const struct rv_context *ctx)
 {
     (void)ctx;
@@ -314,11 +331,13 @@ static void search_opened(const struct rv_context *ctx)
     searched_query[0] = 0;
     tray_open = 1;
     result_sel = 0;
+    kb_slide_start();
 }
 
 static void search_closed(const struct rv_context *ctx)
 {
     (void)ctx;
+    rv_timer_cancel(self, &kb_slide);
     live_stop();
     kb_wipe(&kb);
 }
@@ -373,6 +392,7 @@ static int search_input(const struct rv_context *ctx, const struct rv_input *inp
         if (input->button == RV_BUTTON_MENU && input->kind == RV_INPUT_PRESS &&
             (kb.len > 0 || ytm.song_count > 0 || live_busy)) {
             tray_open = 0;
+            rv_timer_cancel(self, &kb_slide);
             result_sel = ytm.song_count ? 1u : 0u;
             rv_ui_invalidate(self, NULL);
             return 1;
@@ -412,6 +432,8 @@ static int search_input(const struct rv_context *ctx, const struct rv_input *inp
     if (input->button == RV_BUTTON_CENTER && input->kind == RV_INPUT_PRESS) {
         if (result_sel == 0) {
             tray_open = 1;
+            kb_appear(&kb);
+            kb_slide_start();
             rv_ui_invalidate(self, NULL);
         } else if (result_sel - 1u < ytm.song_count) {
             song_select(ctx, result_sel - 1u);

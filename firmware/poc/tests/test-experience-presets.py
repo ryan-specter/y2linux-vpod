@@ -370,6 +370,8 @@ def main() -> None:
                         raise SystemExit(f"{experience}: {fid} Classic marker is missing")
                     if not debugfs_exists(y2data, f"/podium/disk/.rockbox-{fid}/rockbox.ipod"):
                         raise SystemExit(f"{experience}: {fid} drive folder is missing")
+                    if not debugfs_exists(y2data, "/podium/disk/.rockbox"):
+                        raise SystemExit(f"{experience}: stock /.rockbox is missing; a fork cannot start")
                 for path in ("/podium/guest/osos.bin", "/podium/guest/firmware.bin",
                              "/podium/rb/rockbox.bin"):
                     if debugfs_exists(y2data, path):
