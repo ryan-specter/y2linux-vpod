@@ -94,6 +94,11 @@ done
 [ -e "$R/$EXCLUDE" ] && need=1
 install_body || exit 1
 
+# A game installed by an older version, or copied over from a computer, can carry
+# a manifest the iPod software cannot read: "This game cannot be launched." Mend
+# those on every start, because this is the one mount every RepriseOS start has.
+[ -x /usr/bin/iridium-install ] && /usr/bin/iridium-install --fix-games "$MNT" >/dev/null 2>&1
+
 # Extras > Extensions lists installed.txt from its own data folder. The guest
 # makes that folder only when the extension first saves something (rig
 # 2026-12-22: no extension-manager folder after the app was opened), and an
