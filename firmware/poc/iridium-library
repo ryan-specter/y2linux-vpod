@@ -102,35 +102,32 @@ drop_lock() {
     rmdir "$LOCK" 2>/dev/null || :
 }
 
-# Move supported files out of the import folder, distributing across F00..F49
-# so no single FAT32 folder gets thousands of entries. A failed move leaves
-# the source file untouched for the next pass.
+# Move supported files out of the import folder into Music/Imported/ so they
+# enter the hidden originals vault and survive repeated computer syncs. A
+# failed move leaves the source file untouched for the next pass.
 import_drop() {
     mount=$1
     imp="$mount/Import"
+    destdir="$mount/Music/Imported"
     mkdir -p "$imp" "$mount/Music" "$mount/iPod_Control/Music" 2>/dev/null || return 0
-    idx=0
     find "$imp" -type f 2>/dev/null | while IFS= read -r f; do
         base=${f##*/}
         case "$base" in
             ._*|.DS_Store) continue ;;   # Finder resource forks, not media
             *.mp3|*.MP3|*.m4a|*.M4A|*.m4b|*.M4B|*.wav|*.WAV) ;;
             # Videos take the same path: the builder lists an .mp4/.m4v/.mov
-            # under iPod_Control/Music as a movie for Videos > Movies.
+            # under Music/Imported as a movie for Videos > Movies.
             *.mp4|*.MP4|*.m4v|*.M4V|*.mov|*.MOV) ;;
             *) continue ;;
         esac
         [ -s "$f" ] || continue
-        bucket=$(printf 'F%02d' $((idx % 50)))
-        idx=$((idx + 1))
-        destdir="$mount/iPod_Control/Music/$bucket"
         mkdir -p "$destdir" 2>/dev/null || continue
         target="$destdir/$base"
         if [ -e "$target" ]; then
             target="$destdir/$(date +%s)-$base"
         fi
         if mv -f "$f" "$target" 2>/dev/null; then
-            log "imported $base -> $bucket"
+            log "imported $base -> Music/Imported"
         else
             log "could not import $base"
         fi
