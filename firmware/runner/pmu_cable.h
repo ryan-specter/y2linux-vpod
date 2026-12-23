@@ -27,11 +27,14 @@ static inline int pmu_cable_level(uint64_t now_us, uint64_t plug_us,
 /* The register encodings the guest reads, kept beside the level so the PMU
  * cable test pins the mapping and not only the level: OOCSTAT 0x12 carries
  * ONKEY|SYSOK|BATOK|TMPOK plus EXT2ON2 (bit 2) for the cable; MBCS1 0x4b
- * carries USBPRES|USBOK; INT2 0x03 bit 4 is EXT2ON2R and bit 5 is EXT2ON2F. */
+ * carries USBPRES|USBOK and bit 2, the bit the guest power task tests at
+ * 0x082dbe0c (`and #4, lsr #2`) before it will read the charger-status pin.
+ * ADAPTOK (bit 3) stays clear: that bit puts the retail manager into a
+ * full-screen charging lock. INT2 0x03 bit 4 is EXT2ON2R and bit 5 is EXT2ON2F. */
 static inline uint8_t pmu_oocstat(int cable) {
     return (uint8_t)(0xe1u | (cable ? 0x04u : 0u));
 }
-static inline uint8_t pmu_mbcs1(int cable) { return cable ? 0x03u : 0x00u; }
+static inline uint8_t pmu_mbcs1(int cable) { return cable ? 0x07u : 0x00u; }
 static inline uint8_t pmu_int2_edge(void) { return 0x10u; }  /* EXTON2 rising */
 static inline uint8_t pmu_int2_fall(void) { return 0x20u; }  /* EXTON2 falling */
 static inline uint8_t pmu_int2_any(void) { return 0x30u; }

@@ -1,0 +1,5 @@
+runner-host 37361386e65e90a3e75f6498730a4aa4
+reprise.bin b090a433efc88dca390c9d3e2d5aff10
+rockbox.bin edb9f2bf3394a9cf18b9caace646e800
+s5l8702.c 0161ad3a521b5c7e4fd798e9ae46b480
+pmu_cable.h 13175d1e78ec1fef3249616713f0fe0a

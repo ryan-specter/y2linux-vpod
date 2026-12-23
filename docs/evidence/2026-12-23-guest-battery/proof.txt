@@ -1,0 +1,35 @@
+Proof email for battery
+
+claim      Colima guests show 40 percent and charging together after MBCS1 0x07
+date       2026-12-23 (UTC)
+agent      grok-battery
+evidence   /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-23-guest-battery
+
+build
+  runner-host=37361386e65e90a3e75f6498730a4aa4
+  reprise.bin=b090a433efc88dca390c9d3e2d5aff10
+  rockbox.bin=edb9f2bf3394a9cf18b9caace646e800
+
+commands
+  sh firmware/poc/tests/test-s5l8702.sh
+  Colima runner-host with PODIUM_POWER_JSON 40 percent Charging
+
+observed
+  - Before fix: 40 percent fill, no bolt, pmu reset 4b=03
+  - After fix: RepriseOS menu 40 percent with bolt; charge-only Charging screen; unplug 40 percent no bolt; full plug; Rockbox bolt while charging
+
+not observed
+  - Y2 camera pair; player deploy; live power.json; USB sync cycle; osos/PodBox/RockPod
+
+attachments (the proof; open these)
+  frame-0033.png                                24871 B  sha256 842ad5c74bc16b06fdfaea72ffc11285c1c7ba7911ca05066e7683e1ff00d517
+  menu-40-charging.png                          28333 B  sha256 2791439e4375436ae8c0e231b84145ce2003f91016eb4dd70b72e3f34b67fd8e
+  batt-zoom.png                                  1015 B  sha256 b0f65150810237c598020e9f82edea6c95529b1b4d1cc7a10417ece0bcc72bba
+  frame-0008.png                                26082 B  sha256 b36e6d2bb6735501befbd65587ac127e1b729046f0e8ea8979a5eea96bab8d04
+  menu.png                                      27154 B  sha256 57f52e1792aed800c83636df68411ff66800db9a7d0a971f34b66165287b91f8
+  frame-0007.png                                27300 B  sha256 18ecc8316164241533145e4b84be5ba0d8b297074e36d33eda64a55d0679a882
+  frame-0005.png                                27300 B  sha256 18ecc8316164241533145e4b84be5ba0d8b297074e36d33eda64a55d0679a882
+  frame-0005.png                                20473 B  sha256 529dd8db4778a9fd74dbd2de555d654f51405c98db2ce3df9822714571993adb
+  frame-0005.png                                26433 B  sha256 d1c18d0f9d3866eb6811b5e6f371ea56ef295a8e3918efef8d579c2c725be7c5
+
+Next: Deploy this runner-y2 under the lock and film RepriseOS and Rockbox at the live Iridium percent

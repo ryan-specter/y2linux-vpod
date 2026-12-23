@@ -22,11 +22,11 @@ int main(void) {
     assert(pmu_cable_level(0, 0, 0, 0, 0, 0) == 0);
     assert(pmu_cable_level(0, 0, 0, 0, 0, 1) == 1);
     /* The registers the guest reads, from the same level: the cable bit in
-     * OOCSTAT, USBPRES|USBOK in MBCS1, EXT2ON2R in INT2. */
+     * OOCSTAT, USBPRES|USBOK|bit2 in MBCS1, EXT2ON2R in INT2. */
     assert(pmu_oocstat(0) == 0xe1);
     assert(pmu_oocstat(1) == 0xe5);
     assert(pmu_mbcs1(0) == 0x00);
-    assert(pmu_mbcs1(1) == 0x03);
+    assert(pmu_mbcs1(1) == 0x07);
     assert(pmu_int2_edge() == 0x10);
     assert(pmu_int2_fall() == 0x20);
     assert(pmu_int2_any() == 0x30);
@@ -36,11 +36,11 @@ int main(void) {
     uint8_t stored[256] = {0};
     assert(pmu_read_value(0x4b, 0, stored) == 0x00);
     stored[0x4b] = pmu_mbcs1(1);              /* what pmu_cable_edge stores */
-    assert(pmu_read_value(0x4b, 1, stored) == 0x03);
+    assert(pmu_read_value(0x4b, 1, stored) == 0x07);
     assert(pmu_read_value(0x12, 1, stored) == 0xe5);
     stored[0x55] = 0xaa;
     assert(pmu_read_value(0x55, 1, stored) == 0xaa);
-    assert(stored[0x4b] == 0x03);             /* unrelated read wrote nothing */
+    assert(stored[0x4b] == 0x07);             /* unrelated read wrote nothing */
     /* The latch action: EXT2ON2R on the rising edge and EXT2ON2F on the
      * falling edge, so an unplug wakes the guest's power task as well. */
     assert(pmu_latch_next(0x00, 0, 0) == 0x00);
