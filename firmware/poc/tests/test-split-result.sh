@@ -2,7 +2,8 @@
 # Proves the one-line result S02iridium-split leaves for the menu after a
 # failed stage. A volume that could not be unmounted must say "reboot": the
 # card was set up and running the setup again would reformat it. An ordinary
-# stage failure says the setup did not finish and a retry formats the card.
+# stage failure says the setup did not finish; it does not call the card
+# broken, and it does not treat "isn't set up" as a ready heading.
 #
 # Usage: sh firmware/poc/tests/test-split-result.sh
 set -eu
@@ -43,9 +44,30 @@ esac
 
 out=$(run_stage "the volume is too small")
 case "$out" in
-*"Settings > iPod Drive > Set Up microSD Card"*) ;;
-*) fail "an ordinary stage failure does not say what to do: $out" ;;
+*"Setup didn't finish"*"not prepared"*) ;;
+*) fail "an ordinary stage failure does not say the card was not prepared: $out" ;;
 esac
+case "$out" in
+*"isn't set up"*|*"isn't working"*|*"can't be used"*)
+    fail "an ordinary stage failure talks as if the card hardware failed: $out" ;;
+esac
+# First-run skip used to treat every "Your card is …" heading as ready, so
+# "Your card isn't set up" hid the failure while onboarding answers were pending.
+grep -q 'strncmp(text, "Your card is ready", 18)' "$poc/podium-conduit.c" ||
+    fail "storage_result does not match the ready heading exactly"
+grep -q 'strncmp(text, "Your card is ", 13)' "$poc/podium-conduit.c" &&
+    fail "storage_result still treats every 'Your card is' heading as ready"
+grep -q 'The card was not prepared' "$poc/podium-conduit.c" ||
+    fail "pending setup does not say the card was not prepared"
+grep -q 'Your Y2 may have lost power' "$poc/podium-conduit.c" &&
+    fail "pending setup still blames a power loss after the setup restart"
+grep -q 'return KEY_ENTER;' "$poc/podium-conduit.c" || true
+# n==1 alerts must not map Menu/Back to ENTER (that skipped the next question).
+awk '/asked.n == 1/,/if \(key == 0\)/' "$poc/podium-conduit.c" | grep -q 'KEY_BACK' ||
+    fail "page_wait n==1 does not treat Menu/Back as Back"
+awk '/asked.n == 1/,/if \(key == 0\)/' "$poc/podium-conduit.c" | grep -q 'return KEY_ENTER;' &&
+    awk '/asked.n == 1/,/if \(key == 0\)/' "$poc/podium-conduit.c" | grep -q 'KEY_BACK ||' &&
+    fail "page_wait n==1 still maps Menu/Back to ENTER"
 
 # Erase microSD card: the request "factory" reaches the tool as its verb, and
 # the result tells the owner what comes next (set-up) or what to retry.
