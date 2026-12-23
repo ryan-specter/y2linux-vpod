@@ -1,0 +1,295 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "id": "reprise-doom",
+      "name": "Doom",
+      "kind": "game",
+      "repo": "RepriseOS/homebrew",
+      "path": "games/doom",
+      "distribution": "package",
+      "tag_prefix": "doom/v",
+      "description": "Fight through both Freedoom campaigns or load your own Doom or Doom II IWAD.",
+      "controls": [
+        {
+          "input": "Menu",
+          "action": "Move forward and use doors or switches. Go back in menus."
+        },
+        {
+          "input": "Play/Pause",
+          "action": "Fire. Move down in menus."
+        },
+        {
+          "input": "Previous / Next",
+          "action": "Turn left or right. Adjust menu values."
+        },
+        {
+          "input": "Center",
+          "action": "Switch weapons or select a menu item."
+        },
+        {
+          "input": "Wheel",
+          "action": "Strafe left or right. Scroll through menus."
+        },
+        {
+          "input": "Toggle Hold, then unlock",
+          "action": "Open or close the Doom menu."
+        },
+        {
+          "input": "Hold Previous + Next for 1.5 seconds",
+          "action": "Exit to iPod."
+        }
+      ],
+      "version": "1.4",
+      "release": "https://github.com/RepriseOS/homebrew/releases/tag/doom/v1.4",
+      "package": {
+        "url": "https://github.com/RepriseOS/homebrew/releases/download/doom/v1.4/reprise-doom.zip",
+        "size": 21496316,
+        "sha256": "643eb7ed930e93fc35c864a036e44e71fd3c11e3182ca72c0c3e4b9b6044c882"
+      },
+      "source_url": "https://github.com/RepriseOS/homebrew/tree/doom%2Fv1.4/games/doom",
+      "screenshots": [
+        "https://raw.githubusercontent.com/RepriseOS/homebrew/doom%2Fv1.4/games/doom/screenshots/gameplay.png"
+      ]
+    },
+    {
+      "id": "gravity-defied",
+      "name": "Gravity Defied",
+      "kind": "game",
+      "repo": "RepriseOS/homebrew",
+      "path": "games/gravity-defied",
+      "distribution": "package",
+      "tag_prefix": "gravity-defied/v",
+      "description": "Ride a trials bike over steep hills and land on both wheels to reach the finish.",
+      "controls": [
+        {
+          "input": "Center",
+          "action": "Accelerate or select a menu item."
+        },
+        {
+          "input": "Play/Pause",
+          "action": "Brake."
+        },
+        {
+          "input": "Previous / Next",
+          "action": "Lean backward or forward."
+        },
+        {
+          "input": "Menu",
+          "action": "Pause or go back. From the main menu, return to the iPod."
+        },
+        {
+          "input": "Wheel",
+          "action": "Scroll through menus."
+        }
+      ],
+      "version": "0.8",
+      "release": "https://github.com/RepriseOS/homebrew/releases/tag/gravity-defied/v0.8",
+      "package": {
+        "url": "https://github.com/RepriseOS/homebrew/releases/download/gravity-defied/v0.8/gravity-defied.zip",
+        "size": 1452650,
+        "sha256": "1c3a55502066fd8ccb7b8335a92917a6944de6233b671d54073bac6bcb2ef8f3"
+      },
+      "source_url": "https://github.com/RepriseOS/homebrew/tree/gravity-defied%2Fv0.8/games/gravity-defied",
+      "screenshots": [
+        "https://raw.githubusercontent.com/RepriseOS/homebrew/gravity-defied%2Fv0.8/games/gravity-defied/screenshots/gameplay.png"
+      ]
+    },
+    {
+      "id": "bounce",
+      "name": "Bounce",
+      "kind": "game",
+      "repo": "RepriseOS/homebrew",
+      "path": "games/bounce",
+      "distribution": "package",
+      "tag_prefix": "bounce/v",
+      "description": "Roll a red ball through hoops and jump over spikes to reach the exit.",
+      "controls": [
+        {
+          "input": "Previous / Next",
+          "action": "Roll left or right."
+        },
+        {
+          "input": "Center",
+          "action": "Jump or select."
+        },
+        {
+          "input": "Menu",
+          "action": "Open the game menu or go back."
+        },
+        {
+          "input": "Wheel / Play/Pause",
+          "action": "Scroll through menus or move down."
+        },
+        {
+          "input": "Toggle Hold, then unlock",
+          "action": "Open the phone keypad, soft keys, and Exit to iPod."
+        }
+      ],
+      "version": "0.2",
+      "release": "https://github.com/RepriseOS/homebrew/releases/tag/bounce/v0.2",
+      "package": {
+        "url": "https://github.com/RepriseOS/homebrew/releases/download/bounce/v0.2/bounce.zip",
+        "size": 2409610,
+        "sha256": "2baf60764ce32e3297c9a38164598d7d4ffd47851ff994ed98f7fbcf49494bf6"
+      },
+      "source_url": "https://github.com/RepriseOS/homebrew/tree/bounce%2Fv0.2/games/bounce",
+      "screenshots": [
+        "https://raw.githubusercontent.com/RepriseOS/homebrew/bounce%2Fv0.2/games/bounce/screenshots/gameplay.png"
+      ]
+    },
+    {
+      "id": "2048",
+      "name": "2048",
+      "kind": "game",
+      "repo": "RepriseOS/homebrew",
+      "path": "games/2048",
+      "distribution": "package",
+      "tag_prefix": "2048/v",
+      "description": "Slide the tiles and join equal numbers until one tile reads 2048.",
+      "controls": [
+        {
+          "input": "Touch the top, right, bottom or left of the wheel",
+          "action": "Slide the tiles that way. Clicks do not slide."
+        },
+        {
+          "input": "Center",
+          "action": "Take back the last move. Select a menu item."
+        },
+        {
+          "input": "Wheel",
+          "action": "Scroll through menus."
+        },
+        {
+          "input": "Menu",
+          "action": "Pause. The menu resumes, starts a new game, shows the high scores and help, and quits with or without saving. From the main menu, saves and returns to the iPod."
+        }
+      ],
+      "version": "1.0",
+      "release": "https://github.com/RepriseOS/homebrew/releases/tag/2048/v1.0",
+      "package": {
+        "url": "https://github.com/RepriseOS/homebrew/releases/download/2048/v1.0/2048.zip",
+        "size": 36025,
+        "sha256": "5adf0e309655cbed222c3b09d3ef3d7577cc20e436b80c52519ae6d9bca78caf"
+      },
+      "source_url": "https://github.com/RepriseOS/homebrew/tree/2048%2Fv1.0/games/2048",
+      "screenshots": [
+        "https://raw.githubusercontent.com/RepriseOS/homebrew/2048%2Fv1.0/games/2048/screenshots/gameplay.png"
+      ]
+    },
+    {
+      "id": "spacerocks",
+      "name": "Spacerocks",
+      "kind": "game",
+      "repo": "RepriseOS/homebrew",
+      "path": "games/spacerocks",
+      "distribution": "package",
+      "tag_prefix": "spacerocks/v",
+      "description": "Turn the ship with the wheel, shoot the asteroids and dodge the UFO.",
+      "controls": [
+        {
+          "input": "Wheel",
+          "action": "Turn the ship. Scroll through menus."
+        },
+        {
+          "input": "Center",
+          "action": "Fire. Hold to keep firing. Select a menu item."
+        },
+        {
+          "input": "Next",
+          "action": "Thrust. Hold to keep thrusting."
+        },
+        {
+          "input": "Previous",
+          "action": "Hyperspace: the ship stops and reappears somewhere else."
+        },
+        {
+          "input": "Play/Pause",
+          "action": "Pause and resume. The Hold switch pauses too. Center resumes too."
+        },
+        {
+          "input": "Menu",
+          "action": "Open the menu: resume, new game, help, high scores, sounds on or off, quit."
+        }
+      ],
+      "version": "1.0",
+      "release": "https://github.com/RepriseOS/homebrew/releases/tag/spacerocks/v1.0",
+      "package": {
+        "url": "https://github.com/RepriseOS/homebrew/releases/download/spacerocks/v1.0/spacerocks.zip",
+        "size": 81752,
+        "sha256": "6b8ca585ab015ac356f561f5e58959d4f42989481acfa00d9de9bcbb3b0e8361"
+      },
+      "source_url": "https://github.com/RepriseOS/homebrew/tree/spacerocks%2Fv1.0/games/spacerocks",
+      "screenshots": [
+        "https://raw.githubusercontent.com/RepriseOS/homebrew/spacerocks%2Fv1.0/games/spacerocks/screenshots/gameplay.png"
+      ]
+    },
+    {
+      "id": "invadrox",
+      "name": "Invadrox",
+      "kind": "game",
+      "repo": "RepriseOS/homebrew",
+      "path": "games/invadrox",
+      "distribution": "package",
+      "tag_prefix": "invadrox/v",
+      "description": "Move the cannon and shoot the invaders before they land.",
+      "controls": [
+        {
+          "input": "Wheel",
+          "action": "Move the cannon. Scroll through menus."
+        },
+        {
+          "input": "Previous / Next",
+          "action": "Move the cannon while held."
+        },
+        {
+          "input": "Center",
+          "action": "Fire, one shot at a time. Select a menu item."
+        },
+        {
+          "input": "Touch the top of the wheel",
+          "action": "Fire, when Tap Menu to Fire is on in the menu."
+        },
+        {
+          "input": "Play/Pause",
+          "action": "Pause and resume. The Hold switch pauses too. Center resumes too."
+        },
+        {
+          "input": "Menu",
+          "action": "Open the menu: resume, new game, help, high scores, sounds and Tap Menu to Fire on or off, quit."
+        }
+      ],
+      "version": "1.0",
+      "release": "https://github.com/RepriseOS/homebrew/releases/tag/invadrox/v1.0",
+      "package": {
+        "url": "https://github.com/RepriseOS/homebrew/releases/download/invadrox/v1.0/invadrox.zip",
+        "size": 94047,
+        "sha256": "4ff02845ff7ed598516c3b0d8db65daca6f0db846177c89772d4e82f6e12c496"
+      },
+      "source_url": "https://github.com/RepriseOS/homebrew/tree/invadrox%2Fv1.0/games/invadrox",
+      "screenshots": [
+        "https://raw.githubusercontent.com/RepriseOS/homebrew/invadrox%2Fv1.0/games/invadrox/screenshots/gameplay.png"
+      ]
+    },
+    {
+      "id": "dice",
+      "name": "Dice",
+      "kind": "app",
+      "repo": "RepriseOS/homebrew",
+      "path": "apps/dice",
+      "distribution": "package",
+      "tag_prefix": "dice/v",
+      "version": "1.0",
+      "release": "https://github.com/RepriseOS/homebrew/releases/tag/dice/v1.0",
+      "package": {
+        "url": "https://github.com/RepriseOS/homebrew/releases/download/dice/v1.0/dice.zip",
+        "size": 44609,
+        "sha256": "f37aae07c311e88cc7fe840e199fb932209fd8c144600cb37cc298cbe2d7c5d5"
+      },
+      "source_url": "https://github.com/RepriseOS/homebrew/tree/dice%2Fv1.0/apps/dice",
+      "screenshots": [
+        "https://raw.githubusercontent.com/RepriseOS/homebrew/dice%2Fv1.0/apps/dice/screenshots/gameplay.png"
+      ]
+    }
+  ]
+}

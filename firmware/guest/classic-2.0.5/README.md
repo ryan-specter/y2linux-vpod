@@ -57,8 +57,10 @@ SDK 2.6 set no longer loads. `extensions/` holds:
 - the **release defaults** from the release's extension policy
   (album-artists, appearance, clicker-modes, equalizer, eu-volume-limit,
   file-info, homebrew, iap-auth-bypass), plus `dsp` (equalizer needs it),
-  `lock-screen`, `playback-queue` and `usb-debug`, each the catalog's stable
-  package (digests and tags in `REPRISE-VERSION`);
+  `folder-sync`, `playback-queue` and `usb-debug`, each the catalog's stable
+  package (digests and tags in `REPRISE-VERSION`). `lock-screen` is not in the
+  set: the iPod's own Extras > Screen Lock does that job, and an owner who wants
+  the extension installs it from Get More...;
 - **our own** `wifi`, `bluetooth`, `voice-memos`, `youtube-music`,
   `reprise-update` (Settings → Update RepriseOS, which asks the Iridium menu to
   fetch a newer release; see `docs/CLASSIC-REPRISE.md`) and

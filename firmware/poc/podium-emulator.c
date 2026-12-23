@@ -1456,7 +1456,7 @@ static struct {
 } radio;
 
 /* The Game Installer extension asks the front end to stop the guest, run
- * iridium-games --process, then start the guest again. */
+ * iridium-install --apply, then start the guest again. */
 static struct {
     int requested;
     int asked_wifi;     /* the Wi-Fi page was opened for this request */
@@ -5137,7 +5137,7 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
     }
 }
 
-/* Run iridium-games --process after the guest stopped and show how far it is,
+/* Run iridium-install --apply after the guest stopped and show how far it is,
  * on the iPod's own "Synchronizing" page. Returns 1 when the installer exited
  * successfully; otherwise fills err with its last line. */
 static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
@@ -5150,7 +5150,9 @@ static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
 
     snprintf(err, err_sz, "The game didn't install. Try again.");
     FILE *f = popen("IRIDIUM_INSTALL_GUEST_STOPPED=1 /usr/bin/iridium-install --apply 2>&1; "
-                    "rc=$?; if [ $rc -eq 0 ]; then /usr/bin/iridium-library sync 2>&1 || :; fi; exit $rc",
+                    "rc=$?; if [ $rc -eq 0 ]; then "
+                    "IRIDIUM_LIBRARY_GUEST_STOPPED=1 /usr/bin/iridium-library sync 2>&1 || :; "
+                    "fi; exit $rc",
                     "r");
     if (!f)
         return 0;
