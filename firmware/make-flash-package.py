@@ -102,7 +102,7 @@ EXPERIENCE_PRESETS = {
     "vpod-classic": {"single": "classic", "systems": "classic",
                      "no_desktop": True, "no_reborn": True, "no_packages": True},
 }
-ROCKBOX_ADDONS = ("wi-fi.rock", "bluetooth.rock", "youtube_music.rock", "credits.rock")
+ROCKBOX_ADDONS = ("wi-fi.rock", "bluetooth.rock", "youtube_music.rock", "credits.rock", "power_off.rock")
 # Classic Rockbox builds: folder /podium/rb/<id>, label lines and the published
 # release the player updates from. Every one carries the ip6g model tag.
 CLASSIC_ROCKBOX_FORKS = {
@@ -453,15 +453,14 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
             (tmp / f"rb-{fid}.classic").write_text("ip6g\n")
             put(tmp / f"rb-{fid}.classic", f"/podium/rb/{fid}/classic")
             root = stage / "data" / "podium" / "disk" / f".rockbox-{fid}"
-            if fid == CLASSIC_ROCKBOX_ID:
-                # The Y2's own menus, as plugins of this Rockbox: Plugins >
-                # Applications. A Rockbox without them has no Wi-Fi or Bluetooth.
-                (root / "rocks" / "apps").mkdir(parents=True, exist_ok=True)
-                for addon_name in ROCKBOX_ADDONS:
-                    addon = HERE / "rockbox-plugins" / "build" / addon_name
-                    if not addon.is_file():
-                        raise SystemExit(f"{addon} is missing; run make -C firmware/rockbox-plugins")
-                    shutil.copy2(addon, root / "rocks" / "apps" / addon_name)
+            # The Y2's own menus, as plugins of this Rockbox: Plugins >
+            # Applications. A Rockbox without them has no Wi-Fi or Bluetooth.
+            (root / "rocks" / "apps").mkdir(parents=True, exist_ok=True)
+            for addon_name in ROCKBOX_ADDONS:
+                addon = HERE / "rockbox-plugins" / "build" / addon_name
+                if not addon.is_file():
+                    raise SystemExit(f"{addon} is missing; run make -C firmware/rockbox-plugins")
+                shutil.copy2(addon, root / "rocks" / "apps" / addon_name)
             mkdir(f"/podium/disk/.rockbox-{fid}")
             count = 0
             for src in sorted(root.rglob("*")):
@@ -473,6 +472,11 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
                     put(src, dest)
                     count += 1
             done.append(f"{rb_name} ({count} files) at /podium/rb/{fid}")
+
+        # The runner swaps /.rockbox with /.rockbox-<id>. A fork-only disk
+        # with no stock folder cannot start that build (rb_root.c).
+        if rockbox_builds:
+            mkdir("/podium/disk/.rockbox")
 
         if cmds:
             debugfs(image, "\n".join(cmds) + "\n")

@@ -26,9 +26,10 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # Pull the byte readers and hfs_write_mode out of the script under test, so
 # the test runs the shipped code rather than a copy.
-awk '/^(le64_at|be32_at|be32_put|hfs_write_mode)\(\) \{/{p=1} p{print} p&&/^\}/{p=0}' \
+awk '/^(le64_at|be32_at|be32_put|hfs_write_mode|hfs_clear_stale_inconsistent)\(\) \{/{p=1} p{print} p&&/^\}/{p=0}' \
     "$poc/iridium-vpod" > "$tmp/lib.sh"
 grep -q '^hfs_write_mode()' "$tmp/lib.sh" || fail "hfs_write_mode not found in iridium-vpod"
+grep -q '^hfs_clear_stale_inconsistent()' "$tmp/lib.sh" || fail "hfs_clear_stale_inconsistent not found in iridium-vpod"
 RUN=$tmp
 . "$tmp/lib.sh"
 
@@ -98,6 +99,32 @@ expect dirty             "ro: the volume was not unmounted" 0x0 0x1 none 0 0
 expect inconsistent      "ro: the volume is marked" 0x900 0x1 none 0 0
 expect software-locked   "ro: the volume is locked" 0x8100 0x1 none 0 0
 expect hardware-locked   "ro: the volume is locked" 0x180 0x1 none 0 0
+
+# A guest can leave the inconsistent bit set along with the cleanly-unmounted
+# bit. fsck reports the volume OK but keeps that mark, so hfs_ready clears it
+# with hfs_clear_stale_inconsistent. It must refuse a dirty, locked or clean
+# header, and clear both volume headers when the volume is cleanly unmounted.
+check_stale() {
+    name=$1 want_rc=$2 want_attr=$3
+    shift 3
+    make "$tmp/$name.img" "$@"
+    DEV=$tmp/$name.img
+    if hfs_clear_stale_inconsistent "$DEV" "$base"; then got_rc=0; else got_rc=1; fi
+    [ "$got_rc" = "$want_rc" ] || fail "$name: stale-clear rc $got_rc, wanted $want_rc"
+    python3 -I - "$DEV" "$base" "$want_attr" <<'EOF' || fail "$name: stale-clear changed the attributes"
+import struct, sys
+path, base, want = sys.argv[1], int(sys.argv[2]), int(sys.argv[3], 0)
+img = open(path, "rb").read()
+for at in (base + 1024, base + 65536 - 1024):
+    attr = struct.unpack_from(">I", img, at + 4)[0]
+    assert attr == want, (hex(at), hex(attr), hex(want))
+EOF
+    echo "ok: $name stale-clear rc=$got_rc attr=$want_attr"
+}
+check_stale stale-inconsistent 0 0x100 0x900 0x1 none 0 0
+check_stale stale-dirty         1 0x800 0x800 0x1 none 0 0
+check_stale stale-locked        1 0x8900 0x8900 0x1 none 0 0
+check_stale stale-clean         1 0x100 0x100 0x1 none 0 0
 # do_mount releases the MTP share before it mounts the folder it was asked for.
 # A shell function shares its variables with its caller, so do_umount must not
 # set any do_mount uses: when it took over "dir" the card was mounted back at

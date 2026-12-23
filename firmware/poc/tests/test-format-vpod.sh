@@ -139,9 +139,19 @@ PY
     # carries an HFS+ volume (MBR type 0xAF) while Y2Linux stays 512-byte FAT32.
     mkfs_hfs=${IRIDIUM_MKFS_HFS:-"$root/firmware/.cache/hfsprogs-build/out-host/mkfs.hfsplus"}
     if [ -x "$mkfs_hfs" ]; then
+        # S02 runs before S90 loads the HFS+ modules. The stage must load them
+        # itself before it formats, or the mount fails after the card is wiped.
+        mkdir -p "$tmp/kmod"
+        : > "$tmp/kmod/nls_utf8.ko"
+        : > "$tmp/kmod/hfsplus.ko"
+        printf '#!/bin/sh\necho "$*" >> "$INSMOD_LOG"\ncase "$1" in *hfsplus.ko) echo iridium-1 > "$IRIDIUM_HFS_DRIVER" ;; esac\n' > "$tmp/insmod"
+        chmod +x "$tmp/insmod"
         mcard="$tmp/card-mac.img"
         truncate -s 900M "$mcard"
-        if ! IRIDIUM_SPLIT_CARD="$mcard" IRIDIUM_SPLIT_STATE="$tmp/state-mac" \
+        if ! PATH="$tmp:$PATH" \
+            IRIDIUM_SPLIT_CARD="$mcard" IRIDIUM_SPLIT_STATE="$tmp/state-mac" \
+            IRIDIUM_KMOD="$tmp/kmod" IRIDIUM_HFS_DRIVER="$tmp/hfs-loaded" \
+            INSMOD_LOG="$tmp/insmod.log" \
             IRIDIUM_MKFS_FAT="$mkfs" IRIDIUM_MKFS_HFS="$mkfs_hfs" \
             IRIDIUM_FATMOVE=/nonexistent IRIDIUM_SPLIT_MIN_SIDE=200000 \
             IRIDIUM_VPOD=/nonexistent IRIDIUM_PODIUM_USB=/nonexistent \
@@ -173,6 +183,27 @@ with open(sys.argv[1], "rb") as f:
     assert struct.unpack_from("<H", f.read(512), 11)[0] == 512, "Y2Linux volume changed sector size"
 PY
         echo "split stage mac (HFS+) check: ok"
+        [ "$(cat "$tmp/insmod.log" 2>/dev/null | tr '\n' ' ')" = "$tmp/kmod/nls_utf8.ko $tmp/kmod/hfsplus.ko " ] ||
+            fail "split stage mac did not load nls_utf8 then hfsplus: $(cat "$tmp/insmod.log" 2>/dev/null)"
+        [ "$(cat "$tmp/hfs-loaded" 2>/dev/null)" = iridium-1 ] ||
+            fail "split stage mac did not see the loaded HFS+ driver"
+        echo "split stage mac module load: ok"
+        # Without the fixed driver the stage must not wipe or partition the card.
+        mcard2="$tmp/card-mac-nodrv.img"
+        truncate -s 900M "$mcard2"
+        printf KEEP | dd of="$mcard2" bs=1 seek=0 conv=notrunc 2>/dev/null
+        if IRIDIUM_SPLIT_CARD="$mcard2" IRIDIUM_SPLIT_STATE="$tmp/state-mac-nodrv" \
+            IRIDIUM_KMOD="$tmp/no-kmod" IRIDIUM_HFS_DRIVER="$tmp/no-hfs" \
+            IRIDIUM_MKFS_FAT="$mkfs" IRIDIUM_MKFS_HFS="$mkfs_hfs" \
+            IRIDIUM_FATMOVE=/nonexistent IRIDIUM_SPLIT_MIN_SIDE=200000 \
+            IRIDIUM_VPOD=/nonexistent IRIDIUM_PODIUM_USB=/nonexistent \
+            IRIDIUM_PODIUM_LIBRARY=/nonexistent \
+            sh "$poc/iridium-split" stage 50 mac >"$tmp/stage-mac-nodrv.out" 2>&1; then
+            fail "split stage mac ran without the HFS+ driver"
+        fi
+        [ "$(dd if="$mcard2" bs=1 count=4 2>/dev/null)" = KEEP ] ||
+            fail "split stage mac changed the card without the HFS+ driver"
+        echo "split stage mac missing driver: card left untouched"
     else
         echo "note: no host mkfs.hfsplus; split stage mac check not run"
     fi
