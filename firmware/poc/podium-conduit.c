@@ -1134,7 +1134,7 @@ enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_USB, TOOL_YOUTUBE,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_CARD_RESET,
                TOOL_REPRISE_UPDATE,
                TOOL_REPRISE_EXTENSIONS, TOOL_REPRISE_GAMES, TOOL_REPRISE_APPS, TOOL_GAMES,
-               TOOL_THEME, TOOL_TIMEZONE, TOOL_SSH_TOGGLE,
+               TOOL_THEME, TOOL_SSH_TOGGLE,
                TOOL_SSH_USB, TOOL_WIFI_GUEST, TOOL_KEEP_AWAKE,
                TOOL_VNC, TOOL_VNC_MODE, TOOL_VNC_SHOW, TOOL_DESKTOP_PASSWORD,
                TOOL_RB_USB, TOOL_REPAIR, TOOL_ABOUT, TOOL_POWER, TOOL_IPSW, TOOL_STORAGE, TOOL_LIBRARY,
@@ -1610,8 +1610,9 @@ static void menu_build(struct menu *m, int id)
         }
         iridium_theme_label(value, sizeof(value));
         menu_add(m, "Appearance", value, ROW_TOOL, TOOL_THEME);
-        iridium_tz_label(value, sizeof(value));
-        menu_add(m, "Time Zone", value, ROW_TOOL, TOOL_TIMEZONE);
+        /* Y2 sets the clock and time zone over the network and iTunes sync;
+         * the vPod's own Time Zone setting is the one the owner chooses. */
+        menu_add(m, "Time Zone", "Set in vPod", ROW_NOTE, 0);
         /* The vPod's own Clicker setting decides (iridium-click.h). */
         menu_add(m, "Click", "Set in your vPod", ROW_NOTE, 0);
         /* A player with one firmware always starts it. */
@@ -5333,62 +5334,6 @@ static void toggle_theme_mode(void)
     iridium_theme_set(next);
 }
 
-/* Scrollable list of time zone presets; saving updates /data/iridium/timezone,
- * tz-lat (for solar sundown), /etc/TZ when writable, and live TZ state. */
-static void timezone_page(struct panel *p, struct inputs *in)
-{
-    char tz[96] = "", path[256];
-    snprintf(path, sizeof(path), "%s/timezone", iridium_theme_state_dir());
-    iridium_theme_read_line(path, tz, sizeof(tz));
-    if (!tz[0])
-        iridium_theme_read_line("/etc/TZ", tz, sizeof(tz));
-    if (!tz[0])
-        snprintf(tz, sizeof(tz), "%s", IRIDIUM_TZ_PRESETS[0].posix_tz);
-
-    int current = -1;
-    for (int i = 0; i < IRIDIUM_TZ_COUNT; i++) {
-        if (strcmp(tz, IRIDIUM_TZ_PRESETS[i].posix_tz) == 0) {
-            current = i;
-            break;
-        }
-    }
-    int sel = current >= 0 ? current : 0;
-    for (;;) {
-        struct ir_canvas c = ui_canvas();
-        int first = ui_list_first("Time Zone", sel, IRIDIUM_TZ_COUNT);
-        ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
-        ui_title_bar("Time Zone");
-        for (int i = first; i < IRIDIUM_TZ_COUNT && i < first + IR_LIST_ROWS; i++)
-            ir_list_row(&c, i - first, ui.w, IRIDIUM_TZ_PRESETS[i].label,
-                        i == current ? "Current" : "", i == sel ? IR_ROW_SELECTED : 0);
-        ir_list_scrollbar(&c, ui.w, first, IRIDIUM_TZ_COUNT);
-        ui_present(p);
-        int key = key_press(in, 1000);
-        if (key < 0 || key == KEY_BACK)
-            return;
-        if (key == KEY_UP || key == KEY_PAGEUP || key == KEY_LEFT)
-            sel = (sel - 1 + IRIDIUM_TZ_COUNT) % IRIDIUM_TZ_COUNT;
-        else if (key == KEY_DOWN || key == KEY_PAGEDOWN || key == KEY_RIGHT)
-            sel = (sel + 1) % IRIDIUM_TZ_COUNT;
-        else if (key == KEY_ENTER) {
-            const struct iridium_tz_preset *z = &IRIDIUM_TZ_PRESETS[sel];
-            char line[112];
-            mkdir(iridium_theme_state_dir(), 0755);
-            snprintf(line, sizeof(line), "%s\n", z->posix_tz);
-            snprintf(path, sizeof(path), "%s/timezone", iridium_theme_state_dir());
-            write_text_atomic(path, line);
-            write_text_atomic("/etc/TZ", line);
-            snprintf(line, sizeof(line), "%s\n", z->lat);
-            snprintf(path, sizeof(path), "%s/tz-lat", iridium_theme_state_dir());
-            write_text_atomic(path, line);
-            iridium_tz_apply();
-            iridium_theme_invalidate();
-            logline("conduit: time zone set to %s (%s)", z->label, z->posix_tz);
-            return;
-        }
-    }
-}
-
 /* Run the home screen until a system is chosen; returns its index in
  * SYSTEMS, or -1 when a stop was requested. allow_timeout: continue into
  * the remembered system by itself (only at power-on, never after returning
@@ -5646,8 +5591,6 @@ go_back:
                     label_page(p, in);
                 else if (r->arg == TOOL_THEME)
                     toggle_theme_mode();
-                else if (r->arg == TOOL_TIMEZONE)
-                    timezone_page(p, in);
                 else if (r->arg == TOOL_SSH_TOGGLE || r->arg == TOOL_SSH_USB)
                     ssh_switch_toggle(p, in, r->arg == TOOL_SSH_USB);
                 else if (r->arg == TOOL_WIFI_GUEST)
@@ -5727,7 +5670,7 @@ go_back:
                     page_wait(in);
                 }
                 if (r->arg == TOOL_NAME || r->arg == TOOL_LABEL ||
-                    r->arg == TOOL_THEME || r->arg == TOOL_TIMEZONE ||
+                    r->arg == TOOL_THEME ||
                     r->arg == TOOL_RB_USB)
                     profile_save_host();
                 menu_build(&m, screen);    /* values may have changed */
