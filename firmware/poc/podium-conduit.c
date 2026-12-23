@@ -47,6 +47,7 @@
 #include "iridium-charset.h"
 #include "iridium-click.h"
 #include "iridium-inputs.h"
+#include "iridium-wheel-pad.h"
 #include "iridium-volume.h"
 #include "iridium-theme.h"
 #include "iridium-osos.h"
@@ -1630,7 +1631,7 @@ static void menu_build(struct menu *m, int id)
         menu_add(m, "Appearance", value, ROW_TOOL, TOOL_THEME);
         /* Y2 sets the clock and time zone over the network and iTunes sync;
          * the vPod's own Time Zone setting is the one the owner chooses. */
-        menu_add(m, "Time Zone", "Set in vPod", ROW_NOTE, 0);
+        menu_add(m, "Time Zone", "Set in your vPod", ROW_NOTE, 0);
         /* The vPod's own Clicker setting decides (iridium-click.h). */
         menu_add(m, "Click", "Set in your vPod", ROW_NOTE, 0);
         /* A player with one firmware always starts it. */
@@ -1845,9 +1846,18 @@ static int row_pushes(const struct row *r)
                                                            r->arg == TOOL_ABOUT));
 }
 
-/* Draw menu m with row sel selected; countdown (s) when >= 0 shows the
- * auto-start strip over the last row, frac its remaining part (0-1000). */
-static void menu_render(struct panel *p, const struct menu *m, int sel, int countdown, int frac)
+/* Microseconds on the monotonic clock for slide frame timing. */
+static long long now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000LL;
+}
+
+static long long last_slide_frame_us;
+
+/* Draw menu m into ui.back without presenting it; shared by menu_render and menu_slide. */
+static void menu_draw(const struct menu *m, int sel, int countdown, int frac)
 {
     struct ir_canvas c = ui_canvas();
     int first = ui_list_first(m->title, sel, m->n);
@@ -1877,7 +1887,46 @@ static void menu_render(struct panel *p, const struct menu *m, int sel, int coun
                  m->rows[sel].label, countdown);
         ui_text(&UI_SMALL, UI_PAD, top + 16, line, UI_INK_SOFT, ui.w - 2 * UI_PAD);
     }
+}
+
+/* Draw menu m with row sel selected; countdown (s) when >= 0 shows the
+ * auto-start strip over the last row, frac its remaining part (0-1000). */
+static void menu_render(struct panel *p, const struct menu *m, int sel, int countdown, int frac)
+{
+    menu_draw(m, sel, countdown, frac);
     ui_present(p);
+}
+
+/* Animate a horizontal menu slide from from_px into menu to using the measured
+ * OSOS quadratic ease-out curve (iridium-list.h). Records per-frame timing. */
+static void menu_slide(struct panel *p, const uint32_t *from_px, const struct menu *to,
+                       int to_sel, int from_split, int push)
+{
+    static uint32_t to_px[IR_UI_W * IR_UI_H];
+    struct ir_canvas c = ui_canvas();
+    int slide_w = (from_split && to->split) ? IR_SPLIT_W : ui.w;
+    int no_delay = getenv("IRIDIUM_NO_SLIDE_DELAY") != NULL;
+
+    menu_draw(to, to_sel, -1, 0);
+    memcpy(to_px, ui.back, sizeof to_px);
+    long long t0 = now_us();
+    for (int step = 1; step <= IR_SLIDE_FRAMES; step++) {
+        int q = ir_slide_ease_q16(step, IR_SLIDE_FRAMES);
+        memcpy(ui.back, to_px, sizeof to_px);
+        ir_slide_composite(&c, from_px, to_px, slide_w, push, q);
+        ui_present(p);
+        if (p->fd >= 0 && !no_delay && step < IR_SLIDE_FRAMES) {
+            long long due = t0 + (long long)step * IR_SLIDE_MS * 1000LL / IR_SLIDE_FRAMES;
+            long long rem = due - now_us();
+            if (rem > 0)
+                usleep((useconds_t)rem);
+        }
+    }
+    long long dt = now_us() - t0;
+    last_slide_frame_us = dt / IR_SLIDE_FRAMES;
+    logline("conduit: slide %s %dpx %d frames in %lld us (%lld.%lld ms/frame)",
+            push ? "push" : "pop", slide_w, IR_SLIDE_FRAMES, dt,
+            last_slide_frame_us / 1000, (last_slide_frame_us % 1000) / 100);
 }
 
 /* The next selectable row from sel in direction dir (+1/-1); sel if none. */
@@ -1891,6 +1940,122 @@ static int menu_step(const struct menu *m, int sel, int dir)
     return sel;
 }
 
+/* ---- Capacitive wheel pad state for finger-only scrollbar ---- */
+static struct iwp_src conduit_wheel_pad = { -1 };
+static struct iwp_follow conduit_wheel_follow;
+static int conduit_wheel_pad_on;
+static int conduit_wheel_pad_live;
+static long long conduit_wheel_pad_last_ms;
+static long long conduit_wheel_activity_ms;
+static long long conduit_wheel_key_ms;
+
+static void conduit_wheel_bus_path(char *path, size_t len)
+{
+    const char *env = getenv("IRIDIUM_WHEEL_I2C");
+    if (env && *env) {
+        snprintf(path, len, "%s", env);
+        return;
+    }
+    DIR *d = opendir("/sys/bus/i2c/devices");
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (de->d_name[0] < '0' || de->d_name[0] > '9' || !strchr(de->d_name, '-'))
+                continue;
+            char f[256], name[64];
+            snprintf(f, sizeof f, "/sys/bus/i2c/devices/%s/name", de->d_name);
+            FILE *fp = fopen(f, "r");
+            if (!fp) continue;
+            if (fgets(name, sizeof name, fp) && !strncmp(name, "apt32f-wheel", 12)) {
+                fclose(fp);
+                snprintf(path, len, "/dev/i2c-%ld", strtol(de->d_name, NULL, 10));
+                closedir(d);
+                return;
+            }
+            fclose(fp);
+        }
+        closedir(d);
+    }
+    snprintf(path, len, "/dev/i2c-1");
+}
+
+static void conduit_wheel_start(void)
+{
+    const char *off = getenv("IRIDIUM_WHEEL_PADS");
+    char path[64];
+    if (conduit_wheel_pad_on)
+        return;
+    if (off && (!*off || !atoi(off)))
+        return;
+    conduit_wheel_bus_path(path, sizeof path);
+    conduit_wheel_pad_on = iwp_open(&conduit_wheel_pad, path);
+    if (!conduit_wheel_pad_on && !getenv("IRIDIUM_WHEEL_I2C"))
+        conduit_wheel_pad_on = iwp_open(&conduit_wheel_pad, "/dev/i2c-0");
+    conduit_wheel_pad_live = 0;
+    iwp_prepare(&conduit_wheel_follow);
+}
+
+static void conduit_wheel_stop(void)
+{
+    if (conduit_wheel_pad_on) {
+        iwp_close(&conduit_wheel_pad);
+        conduit_wheel_pad_on = 0;
+        conduit_wheel_pad_live = 0;
+    }
+    conduit_wheel_key_ms = 0;
+    ir_wheel_finger_set(0);
+}
+
+static void conduit_wheel_poll(void)
+{
+    static long long next_ms, mode_ms;
+    long long now = now_ms();
+    if (conduit_wheel_pad_on && now >= next_ms) {
+        int recent = now - conduit_wheel_activity_ms <= 3000;
+        next_ms = now + (conduit_wheel_pad_live ? 4 : recent ? 16 : 250);
+        int mask = iwp_mask(&conduit_wheel_pad);
+        if (mask < 0) {
+            conduit_wheel_pad_live = 0;
+            next_ms = now + 500;
+        } else if (mask > 0 || conduit_wheel_pad_live) {
+            struct iwp_events ev;
+            conduit_wheel_pad_live = 1;
+            if (mask > 0) {
+                conduit_wheel_pad_last_ms = now;
+                ir_wheel_finger_set(1);
+            } else {
+                if (now - mode_ms >= 1000) {
+                    mode_ms = now;
+                    iwp_test_mode(&conduit_wheel_pad);
+                }
+                if (now - conduit_wheel_pad_last_ms > 250)
+                    ir_wheel_finger_set(0);
+            }
+            if (iwp_read(&conduit_wheel_follow, iwp_position(mask), now, &ev)) {
+                int steps = ev.rows;
+                int key = steps > 0 ? KEY_DOWN : KEY_UP;
+                if (steps < 0) steps = -steps;
+                for (int s = 0; s < steps && key_q_count < 64; s++) {
+                    click();
+                    key_queue[(key_q_head + key_q_count) % 64] = key;
+                    key_q_count++;
+                }
+            }
+            return;
+        }
+    }
+    /* Non-I2C fallback (host, y2-testkeys, or sleeping pad controller): show
+     * the scrollbar briefly after wheel step keys and hide once idle. */
+    if (!conduit_wheel_pad_live) {
+        if (conduit_wheel_key_ms && now - conduit_wheel_key_ms < 600)
+            ir_wheel_finger_set(1);
+        else {
+            conduit_wheel_key_ms = 0;
+            ir_wheel_finger_set(0);
+        }
+    }
+}
+
 /* Run one of the Linux menus (the radio menu's page) on the panel and come
  * back. The menu draws and reads the keys itself. Returns the page's exit
  * status (podium-radio wifi-setup: 0 connected, 1 set up later), or -1 when
@@ -1898,6 +2063,7 @@ static int menu_step(const struct menu *m, int sel, int dir)
 static int run_radio_page(struct inputs *in, const char *page)
 {
     int status = -1;
+    conduit_wheel_stop();
     pid_t pid = fork();
     if (pid == 0) {
         execl("/usr/bin/podium-radio", "podium-radio", page, (char *)NULL);
@@ -1907,6 +2073,7 @@ static int run_radio_page(struct inputs *in, const char *page)
         while (waitpid(pid, &status, 0) < 0 && errno == EINTR && !stop_requested)
             ;
     inputs_drain(in);
+    conduit_wheel_start();
     /* Host-side Wi-Fi/Bluetooth pages run with the guest stopped, so this is
      * the safe point to save the radio keychain. The Quick Menu changes are
      * saved after the guest stops (same call below run_emulator). */
@@ -1985,13 +2152,19 @@ static void vol_chord_event(int code, int value)
 static int key_press(struct inputs *in, int timeout_ms)
 {
     struct pollfd fds[MAX_INPUTS];
+    int finger_before = ir_wheel_finger_get();
 
+    conduit_wheel_poll();
     if (key_q_count) {
         int key = key_queue[key_q_head];
         key_q_head = (key_q_head + 1) % 64;
         key_q_count--;
         return key;
     }
+    if (ir_wheel_finger_get() != finger_before)
+        return 0;
+    if ((conduit_wheel_pad_live || ir_wheel_finger_get()) && timeout_ms > 50)
+        timeout_ms = 50;
     for (int i = 0; i < in->count; i++) {
         fds[i].fd = in->fd[i];
         fds[i].events = POLLIN;
@@ -2003,6 +2176,7 @@ static int key_press(struct inputs *in, int timeout_ms)
         return -1;
     if (wake_next_mode)
         return -2;
+    conduit_wheel_poll();
     for (int i = 0; i < in->count; i++) {
         struct input_event ev[64];
         if (!(fds[i].revents & POLLIN))
@@ -2013,6 +2187,12 @@ static int key_press(struct inputs *in, int timeout_ms)
             int take = 0;
             if (e->type != EV_KEY || e->code >= KEY_MAX)
                 continue;
+            conduit_wheel_activity_ms = now_ms();
+            if (e->code == BTN_TOUCH) {
+                conduit_wheel_key_ms = 0;
+                ir_wheel_finger_set(e->value != 0);
+                continue;
+            }
             /* Prev+Next+Play/Pause toggles the shared upscale setting from any
              * Iridium screen, the same chord as inside a guest. */
             {
@@ -2039,8 +2219,13 @@ static int key_press(struct inputs *in, int timeout_ms)
             /* The click-wheel controller reports a press when its device is
              * opened, with no release before it: such a press is ignored.
              * Wheel detents repeat (value 2) as well as press. */
-            if (e->code == KEY_UP || e->code == KEY_DOWN || e->code == KEY_PAGEUP || e->code == KEY_PAGEDOWN)
+            if (e->code == KEY_UP || e->code == KEY_DOWN || e->code == KEY_PAGEUP || e->code == KEY_PAGEDOWN) {
+                if (conduit_wheel_pad_live && now_ms() - conduit_wheel_pad_last_ms < 250)
+                    continue;
+                conduit_wheel_key_ms = now_ms();
+                ir_wheel_finger_set(1);
                 take = 1;
+            }
             else if (e->value == 1 && (key_released_state[e->code / 8] & (1u << (e->code % 8))))
                 take = 1;
             else if (e->value == 1 && !strcmp(in->name[i], "y2-testkeys"))
@@ -5528,7 +5713,7 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
     long long started_ms = now_ms();
     int touched = 0;
 
-    wheel_pad_restore_normal();
+    conduit_wheel_start();
     key_press_reset();
 
     if (ui_open(p) < 0)
@@ -5623,11 +5808,17 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
         } else if (key == KEY_BACK) {
 go_back:
             if (screen != SCREEN_HOME) {
+                static uint32_t slide_from[IR_UI_W * IR_UI_H];
+                int from_screen = screen, from_split = m.split;
+                if (from_screen != SCREEN_HELP)
+                    memcpy(slide_from, ui.back, sizeof slide_from);
                 screen = depth ? back[depth - 1].screen : SCREEN_HOME;
                 menu_build(&m, screen);
                 sel = depth ? back[--depth].sel : menu_step(&m, -1, 1);
                 if (sel >= m.n)
                     sel = m.n - 1;
+                if (from_screen != SCREEN_HELP && screen != SCREEN_HELP)
+                    menu_slide(p, slide_from, &m, sel, from_split, 0);
             }
         } else if (key == KEY_ENTER) {
             struct row *r = &m.rows[sel];
@@ -5666,6 +5857,10 @@ go_back:
                 return r->arg;
             }
             if (r->kind == ROW_OPEN) {
+                static uint32_t slide_from[IR_UI_W * IR_UI_H];
+                int from_screen = screen, from_split = m.split;
+                if (from_screen != SCREEN_HELP)
+                    memcpy(slide_from, ui.back, sizeof slide_from);
                 if (depth < (int)(sizeof back / sizeof back[0])) {
                     back[depth].screen = screen;
                     back[depth++].sel = sel;
@@ -5676,6 +5871,8 @@ go_back:
                 } else {
                     menu_build(&m, screen);
                     sel = menu_step(&m, -1, 1);
+                    if (from_screen != SCREEN_HELP)
+                        menu_slide(p, slide_from, &m, sel, from_split, 1);
                 }
             } else if (r->kind == ROW_TWEAK) {
                 int at = sel;
@@ -6176,6 +6373,7 @@ int main(void)
                      : autostart >= 0 ? autostart
                      : selector(&panel, &in, first && onboarded != ONBOARDING_MENU, want_packages,
                                 unlink(EXTRAS_OPEN_FILE) == 0);
+        conduit_wheel_stop();
         want_packages = 0;
         if (choice == -2) {
             wake_next_mode = 0;
@@ -6341,6 +6539,7 @@ int main(void)
     }
 
 out:
+    conduit_wheel_stop();
     for (int i = 0; i < in.count; i++)
         close(in.fd[i]);
     panel_close(&panel);
