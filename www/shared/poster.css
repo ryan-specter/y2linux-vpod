@@ -195,6 +195,21 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 .read th, .read td { text-align: left; vertical-align: top; padding: .85rem .9rem .85rem 0; border-bottom: 2px solid var(--ring); }
 .read th { font-weight: 700; } .read thead th { border-bottom-color: var(--ink); }
 .scroll { overflow-x: auto; }
+.preview { margin-top: 1.4rem; }
+.preview table { width: 100%; border-collapse: collapse; font-size: 1.1rem; line-height: 1.4; }
+.preview th, .preview td { text-align: left; vertical-align: top; padding: .85rem .9rem .85rem 0; border-bottom: 2px solid currentColor; }
+.preview th { font-weight: 700; } .preview thead th { border-bottom-color: currentColor; }
+.preview .go { min-height: 2.6rem; padding: .45rem 1.1rem; font-size: 1.05rem; white-space: nowrap; }
+.preview th:first-child, .preview td:nth-child(3) { white-space: nowrap; }
+.in > .preview { grid-column: 1 / -1; }
+@media (max-width: 55.99rem) {
+  .preview table, .preview thead, .preview tbody, .preview tr, .preview th, .preview td { display: block; width: auto; }
+  .preview thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .preview tr { padding: .9rem 0 1.1rem; border-bottom: 2px solid currentColor; }
+  .preview th, .preview td { padding: .15rem 0; border-bottom: 0; white-space: normal; }
+  .preview td:nth-child(3) { margin-top: .35rem; }
+  .preview td:last-child { margin-top: .7rem; }
+}
 .read code { font: .9em var(--mono); background: var(--fog); padding: .1em .35em; border-radius: 4px; }
 .read pre { overflow-x: auto; padding: 1.2rem 1.4rem; background: var(--ink); color: var(--paper); border-radius: 12px; font: .98rem/1.5 var(--mono); } .read pre code { background: none; padding: 0; font: inherit; }
 @media (min-width: 62rem) { .read pre { margin-inline: -5rem; } }

@@ -227,8 +227,8 @@ def build_site(f, docs):
 <h1>%(h1)s</h1>
 <p class="lead">%(lead)s</p>
 <p class="body">%(body)s</p>
-<p class="actions"><a class="btn" href="%(release_url)s">Preview release</a><a class="btn" href="#get-it">Get it in Innioasis Updater</a></p>
-<p class="small">Preview development build. Not a finished public release. Innioasis Updater entry: coming soon.</p>
+<p class="actions"><a class="btn" href="%(release_url)s">Preview release</a><a class="btn" href="%(issues)s">Report issues</a><a class="btn" href="%(main)sget/#preview">All preview builds</a><a class="btn" href="#get-it">Get it in Innioasis Updater</a></p>
+<p class="small">Preview development build. Not a finished public release. Innioasis Updater entry: coming soon. Discord: <a href="https://discord.gg/zHrT2zrcek">Innioasis / Timmkoo mod community</a>.</p>
 </div></section>
 
 <section class="updater" id="get-it"><div class="wrap two">
@@ -256,9 +256,9 @@ def build_site(f, docs):
 <div><p class="kicker">Preview development build</p><h2>For testers.</h2></div>
 <div>
 <p>%(status)s</p>
-<p><a class="btn" href="%(release_url)s">Open the %(version)s release</a></p>
+<p class="actions"><a class="btn" href="%(release_url)s">Open the %(version)s release</a> <a class="btn" href="%(issues)s">Report issues</a> <a class="btn" href="%(main)sget/#preview">All preview builds</a></p>
 <p class="small">File: <code>rom_y2.zip</code>. SHA-256: <code>%(sha)s</code>. Back up your music and card first. Installing firmware erases the player, then wipes and repartitions the microSD card for vPod so your iPod gets its own partition.</p>
-<p class="small"><a href="%(get)s">Read the full Innioasis Updater steps on the main site</a>.</p>
+<p class="small">Discord: <a href="https://discord.gg/zHrT2zrcek">Innioasis / Timmkoo mod community</a>. <a href="%(get)s">Read the full Innioasis Updater steps on the main site</a>.</p>
 </div>
 </div></section>
 </main>
@@ -275,6 +275,7 @@ def build_site(f, docs):
         "get": GET, "version": esc(f["version"]), "inside": inside, "extra": f["extra"],
         "shots": shot_html, "status": f["status"], "sha": f["sha"], "kofi": KO_FI,
         "agents": AGENTS, "credits": f["credits"], "repo_url": repo_url,
+        "issues": "https://github.com/ryan-specter/y2linux-vpod/issues/new",
     }
     (docs / "index.html").write_text(html, encoding="utf-8")
 
