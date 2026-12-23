@@ -44,8 +44,8 @@
     "reprise-update": "5880753ce52dbcc9423fce99e3305bcd8e0e665077f48dea67ab100c7aec2a63",
     "usb-debug": "532be6cc5bd5652193d995975154cca3c4d2f07676256bb439bd3603b2ead28b",
     "voice-memos": "c58583bef596540aa463548bdb166ba6b98b7c27cf6518b75222d7763b9567b6",
-    "wifi": "1ae664b68cddd24f292d27d9741676078edba9cc90f1a971c940642dd58dac78",
-    "youtube-music": "1266e151d40416e2ac2bd0e80c91b84bc0667c915721535ab8e895315e8ebe5f"
+    "wifi": "162b33a131d83dcbee6227bd218f6bede4e7650d07d142d03eaf3ae3ad4bd845",
+    "youtube-music": "c1e46ecc4920cff4f9892a171e816612a4741f8af13181febed1211daa7d2f90"
   },
   "minimum_installer_version": "0.4.0",
   "tag": "v0.5.5",
