@@ -273,7 +273,8 @@ is read-only) and mirrors it to `/data/podium/profile/`:
   and `/etc/TZ`.
 - `guest/` holds the guest's settings from the vPod drive:
   `iPod_Control/Device/CFWPreferences` and `.bak`, `iPod_Control/Device/Prefs`,
-  `iPod_Control/iTunes/iTunesPrefs`, `iPod_Control/iTunes/vpod-name`,
+  `iPod_Control/Device/Preferences`, `iPod_Control/iTunes/iTunesPrefs`,
+  `iPod_Control/iTunes/vpod-name`,
   `Reprise/Data/Extensions`, and `.rockbox`/`.rockbox-*` `config.cfg`,
   `fixed.cfg` and `eqs`.
 

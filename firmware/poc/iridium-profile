@@ -8,7 +8,7 @@
 #   host/   name, clicker, start-up iPod, theme, timezone, tz-lat, volume, upscale,
 #           Rockbox USB fork, drive label cache, /etc/TZ
 #   guest/  the guest firmware's settings and prefs from the vPod drive:
-#           iPod_Control/Device/CFWPreferences(.bak), Prefs,
+#           iPod_Control/Device/CFWPreferences(.bak), Prefs, Preferences,
 #           iPod_Control/iTunes/iTunesPrefs and vpod-name,
 #           Reprise/Data/Extensions, and .rockbox* config.cfg/fixed.cfg/eqs
 # The encrypted Wi-Fi/Bluetooth secrets stay in iridium-keychain on the card.
@@ -41,7 +41,7 @@ FATLABEL=${IRIDIUM_FATLABEL_BIN:-/usr/bin/iridium-fatlabel}
 LOG=${IRIDIUM_PROFILE_LOG:-/data/podium/logs/profile.log}
 GUEST_DIR=${IRIDIUM_PROFILE_GUEST_DIR:-}
 HOST_NAMES="vpod-name vpod-clicker theme timezone tz-lat volume upscale rb-usb-fork vpod-label"
-GUEST_FILES="iPod_Control/Device/CFWPreferences iPod_Control/Device/CFWPreferences.bak iPod_Control/Device/Prefs iPod_Control/iTunes/iTunesPrefs iPod_Control/iTunes/vpod-name"
+GUEST_FILES="iPod_Control/Device/CFWPreferences iPod_Control/Device/CFWPreferences.bak iPod_Control/Device/Prefs iPod_Control/Device/Preferences iPod_Control/iTunes/iTunesPrefs iPod_Control/iTunes/vpod-name"
 CHANGED=""
 
 log() { echo "$(date '+%F %T') profile: $*" >> "$LOG" 2>/dev/null || :; }
