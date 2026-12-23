@@ -1,0 +1,5 @@
+ok: read-only HFS+ refuses mkdir
+ok: HFS+ journal off, rw write, unmount, fsck
+ok: journal re-enable is turned off again, fsck OK
+ok: FAT32 rw write still works
+test-hfs-rw-mount: PASS

@@ -511,6 +511,14 @@ mount_is_rw() {
     awk -v d="$1" '$2 == d { o = "," $4 "," } END { exit o !~ /,rw,/ }' /proc/mounts
 }
 
+# is_mounted DIR: whether DIR is a mount point. Reads /proc/mounts and does
+# not stat the inode. mkfs.hfsplus stamps the volume root atime as 2040-02-06,
+# which overflows 32-bit time_t, so mountpoint(1) fails with EOVERFLOW and a
+# successful HFS+ mount could not be unmounted (32-bit ARM, 2026-12-23).
+is_mounted() {
+    awk -v d="$1" '$2 == d { found = 1 } END { exit !found }' /proc/mounts
+}
+
 do_mount() {
     if vpod_lock; then
         mount_volume "$@"
@@ -525,12 +533,12 @@ mount_volume() {
     dir=$1 mode=${2:-ro} uid=${3:-0} gid=${4:-0}
     # Any other user takes the MTP share away first: two mounts of one FAT
     # volume must never both write.
-    [ "$dir" != "${SHARE:-/media/internal/music}" ] && mountpoint -q "${SHARE:-/media/internal/music}" 2>/dev/null &&
+    [ "$dir" != "${SHARE:-/media/internal/music}" ] && is_mounted "${SHARE:-/media/internal/music}" &&
         do_umount "${SHARE:-/media/internal/music}"
     [ -b "$DEV" ] || { refuse "There is no iPod drive. Set up your microSD card first."; return 1; }
     guest_running && { refuse "Your iPod is still running. Stop it, then try again."; return 1; }
     [ -f /run/podium-usb.disk ] && { refuse "Your computer is using the iPod. Eject it, then try again."; return 1; }
-    if mountpoint -q "$dir" 2>/dev/null; then
+    if is_mounted "$dir"; then
         case "$mode" in ro) return 0;; esac
         mount_is_rw "$dir" && return 0
         # Asked to write to a folder that has turned read-only: start over.
@@ -580,6 +588,8 @@ mount_volume() {
         if mount -t "$fs" -o "$opts,loop,offset=$off,sizelimit=$size" "$DEV" "$dir"; then
             loop=$(awk -v d="$dir" '$2 == d { print $1; exit }' /proc/mounts)
             [ -n "$loop" ] && echo "$loop" > "$(state_of "$dir")"
+            # Refresh the root stamp so 32-bit stat, ls and [ -w ] work.
+            [ "$mode" = rw ] && touch "$dir" 2>/dev/null || :
             log "mounted at $dir ($mode, $loop, hfs size $size)"
             return 0
         fi
@@ -645,7 +655,7 @@ umount_volume() {
     # No global sync here: it waits for every dirty page on the player, so a
     # library scan or a desktop image copy on the card held guest launches for
     # minutes. umount flushes this filesystem before it returns.
-    if mountpoint -q "$_um_dir" 2>/dev/null; then
+    if is_mounted "$_um_dir"; then
         umount "$_um_dir" 2>/dev/null || umount -l "$_um_dir"
     fi
     # A place that shares the volume of another only lets go of itself.
@@ -680,9 +690,9 @@ refresh_identity() {
     # The serial names the model, so a profile change must not leave the old
     # model's number in the file the runner hands to the firmware.
     "$PODIUM_USB" serial heal >/dev/null 2>&1 || :
-    if mountpoint -q "$SHARE" 2>/dev/null; then
+    if is_mounted "$SHARE"; then
         do_umount "$SHARE"
-        mountpoint -q "$SHARE" 2>/dev/null && {
+        is_mounted "$SHARE" && {
             log "the MTP share is still mounted; refusing the guest"
             return 2
         }
@@ -741,7 +751,7 @@ refresh_identity() {
     fi
     rm -rf "$tmp"
     do_umount "$dir"
-    if mountpoint -q "$dir" 2>/dev/null; then
+    if is_mounted "$dir"; then
         log "the volume is still mounted after the identity check"
         return 2
     fi
@@ -765,7 +775,7 @@ refresh_identity() {
     "$PODIUM_USB" write-sysinfo "$dir" "$_id_fmt" >/dev/null 2>&1
     rc=$?
     do_umount "$dir"
-    if mountpoint -q "$dir" 2>/dev/null; then
+    if is_mounted "$dir"; then
         log "the volume is still mounted after the refresh; refusing the guest"
         return 2
     fi
@@ -845,7 +855,7 @@ do_sync() {
 
     mnt=
     temp_mnt=0
-    if mountpoint -q "$SHARE" 2>/dev/null && [ -w "$SHARE" ]; then
+    if is_mounted "$SHARE" && [ -w "$SHARE" ]; then
         mnt=$SHARE
     elif ! busy && do_mount "$SHARE" rw 0 0; then
         # Leave $SHARE mounted as the active MTP share when free.
@@ -1123,15 +1133,15 @@ screenshots_cmd() {
 
 case "${1:-}" in
 share)
-    mountpoint -q "$SHARE" 2>/dev/null && exit 0
+    is_mounted "$SHARE" && exit 0
     busy && exit 1
     do_mount "$SHARE" any 0 0
     exit $?
     ;;
 bind)
     [ -n "${2:-}" ] || exit 2
-    mountpoint -q "$2" 2>/dev/null || { log "$2 is not mounted; not binding"; exit 1; }
-    mountpoint -q "$SHARE" 2>/dev/null && exit 0
+    is_mounted "$2" || { log "$2 is not mounted; not binding"; exit 1; }
+    is_mounted "$SHARE" && exit 0
     mkdir -p "$SHARE"
     # A bind mount has the same files, permissions and writeback as DIR: it
     # is not a second loop device, so the desktop and MTP cannot disagree
@@ -1144,7 +1154,7 @@ bind)
     exit 1
     ;;
 unshare)
-    mountpoint -q "$SHARE" 2>/dev/null || { rm -f "$(state_of "$SHARE")"; exit 0; }
+    is_mounted "$SHARE" || { rm -f "$(state_of "$SHARE")"; exit 0; }
     do_umount "$SHARE"
     exit $?
     ;;

@@ -1,0 +1,17 @@
+ok: plain-clean -> rw
+ok: plain-highbit -> rw
+ok: journal-needinit -> rw
+ok: journal-empty-le -> rw
+ok: journal-empty-be -> rw
+ok: journal-entries -> rw
+ok: journal-external -> rw
+ok: journal-garbage -> rw
+ok: dirty -> ro: the volume was not unmounted cleanly
+ok: inconsistent -> ro: the volume is marked inconsistent
+ok: software-locked -> ro: the volume is locked
+ok: hardware-locked -> ro: the volume is locked
+ok: stale-inconsistent stale-clear rc=0 attr=0x100
+ok: stale-dirty stale-clear rc=1 attr=0x800
+ok: stale-locked stale-clear rc=1 attr=0x8900
+ok: stale-clean stale-clear rc=1 attr=0x100
+test-hfs-write-mode: ok
