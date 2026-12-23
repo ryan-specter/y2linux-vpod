@@ -860,7 +860,6 @@ static long long now_ms(void)
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-
 /* Whether a system update waits for its first start to confirm it: the
  * update journal (/data/updates/state.json) says PendingHealth. The updater
  * confirms an update only when Reborn draws and reports itself healthy, and
@@ -4155,8 +4154,11 @@ static void rb_update_page(struct panel *p, struct inputs *in, int i)
     if (!confirm_page(p, in, IR_SYM_SYNC, title, text, "Install"))
         return;
     snprintf(text, sizeof text, "download %s", system_name(i));
-    if (!prompt_wifi_for_download(p, in, text))
+    if (!prompt_wifi_for_download(p, in, text)) {
+        snprintf(text, sizeof text, "Using the %s already on this Y2.", system_name(i));
+        result_page(p, in, 1, title, text);
         return;
+    }
     snprintf(cmd, sizeof cmd, "/usr/bin/iridium-rbupdate %s 2>&1", fork);
     int rc = run_progress(p, title, cmd, out, sizeof(out));
     snprintf(text, sizeof text, "%s is up to date.", system_name(i));
@@ -4216,7 +4218,21 @@ static void setup_reset_page(struct panel *p, struct inputs *in)
                       "All music and settings on this iPod are erased, then the latest software is "
                       "installed. You can't undo this.", "Erase"))
         return;
-    if (!prompt_wifi_for_download(p, in, "download the latest software"))
+    int fetch_latest = iridium_online();
+    if (!fetch_latest) {
+        static const struct ui_hint offline[] = {{UG_OK, "Choose a Network"}, {UG_BACK, "Use this version"}};
+        inputs_drain(in);
+        message_render_hints(p, IR_SYM_WIFI, title,
+                             "Connect to Wi-Fi\n\nYou need it to download the latest software. "
+                             "Or reinstall the version that came with your Y2.",
+                             offline, 2);
+        int key = page_wait(in);
+        if (key < 0)
+            return;
+        fetch_latest = key == KEY_ENTER && wifi_setup(p, in);
+        if (!fetch_latest && key == KEY_ENTER)
+            return;
+    } else if (!prompt_wifi_for_download(p, in, "download the latest software"))
         return;
     busy_render(p, title, "Erasing", "Keep your Y2 turned on.");
     if (run_capture(drive_is_mac() ? "/usr/bin/iridium-format-vpod --mac --yes 2>&1"
@@ -4227,24 +4243,32 @@ static void setup_reset_page(struct panel *p, struct inputs *in)
     ir_lock_clear_after_erase();
     profile_forget_guest();
     if (package_has_reprise() && reprise_update_available() &&
-        run_progress(p, title, reprise_online_update() ? reprise_update_cmd()
+        run_progress(p, title, fetch_latest && reprise_online_update() ? reprise_update_cmd()
                                                        : "/usr/bin/iridium-reprise-sync apply 2>&1",
                      out, sizeof(out)) != 0) {
-        snprintf(msg, sizeof msg, "RepriseOS didn't install\n\nYour iPod is erased. %s",
-                 out[0] ? last_line(out) : "Choose Update RepriseOS to try again.");
-        result_page(p, in, 0, title, msg);
-        return;
+        /* The drive is already erased: put the packaged RepriseOS back. */
+        if (!reprise_sync_tool() ||
+            run_progress(p, title, "/usr/bin/iridium-reprise-sync apply 2>&1", out, sizeof(out)) != 0) {
+            snprintf(msg, sizeof msg, "RepriseOS didn't install\n\nYour iPod is erased. %s",
+                     out[0] ? last_line(out) : "Choose Update RepriseOS to try again.");
+            result_page(p, in, 0, title, msg);
+            return;
+        }
     }
     for (int i = 0; i < N_SYSTEMS; i++) {
         const char *fork = experience_allows(SYSTEMS[i].mode) ? rockbox_fork(i) : NULL;
         if (!fork || access("/usr/bin/iridium-rbupdate", X_OK) != 0)
             continue;
-        snprintf(cmd, sizeof cmd, "/usr/bin/iridium-rbupdate %s 2>&1", fork);
+        snprintf(cmd, sizeof cmd, fetch_latest ? "/usr/bin/iridium-rbupdate %s 2>&1"
+                                               : "/usr/bin/iridium-rbupdate %s --from-disk 2>&1", fork);
         if (run_progress(p, title, cmd, out, sizeof(out)) != 0) {
-            snprintf(msg, sizeof msg, "%s didn't install\n\nYour iPod is erased. %s",
-                     system_name(i), out[0] ? last_line(out) : "Try the update again.");
-            result_page(p, in, 0, title, msg);
-            return;
+            snprintf(cmd, sizeof cmd, "/usr/bin/iridium-rbupdate %s --from-disk 2>&1", fork);
+            if (!fetch_latest || run_progress(p, title, cmd, out, sizeof(out)) != 0) {
+                snprintf(msg, sizeof msg, "%s didn't install\n\nYour iPod is erased. %s",
+                         system_name(i), out[0] ? last_line(out) : "Try the update again.");
+                result_page(p, in, 0, title, msg);
+                return;
+            }
         }
     }
     profile_save_guest();
@@ -4873,7 +4897,7 @@ static int space_page(struct panel *p, struct inputs *in, long total_mb, int *wa
         for (int i = 0; i < 2; i++) {
             int y = 144 + i * 26;
             snprintf(line, sizeof line, "%.1f GB", side[i].mb / 1024.0);
-            ir_text(&c, &UI_HEAD, 20, y, side[i].name, 0xFFFFFFu, 110);
+            ir_text(&c, &UI_SMALL, 20, y + 2, side[i].name, 0xFFFFFFu, 108);
             ir_text(&c, &UI_HEAD, 130, y, line, 0xFFFFFFu, 90);
             if (side[i].used >= 0) {
                 snprintf(line, sizeof line, "%.1f GB used", side[i].used / 1024.0);
@@ -4881,7 +4905,7 @@ static int space_page(struct panel *p, struct inputs *in, long total_mb, int *wa
             }
         }
         ir_text_centred(&c, &UI_SMALL, ui.w / 2, 208, "Turn the wheel to assign space for your iPod.", 0xF0F0F0u, ui.w - 24);
-        ir_text_centred(&c, &UI_SMALL, ui.w / 2, 224, "Press the centre button to continue.", 0xF0F0F0u,
+        ir_text_centred(&c, &UI_SMALL, ui.w / 2, 224, "Press Select to continue.", 0xF0F0F0u,
                         ui.w - 24);
         ui_present(p);
         int key = key_press(in, 1000);
@@ -5405,41 +5429,50 @@ static void onboarding_apply_name(const char *player, const char *host)
     profile_save_host();
 }
 
-/* Onboarding's Wi-Fi step, shown only while the player is offline. OK goes
- * straight to the network list with the radio already switched on, and a
- * connection moves setup on by itself (wifi_setup). Returns 1 when online. */
+/* Onboarding's Wi-Fi step, shown only while the player is offline. Select
+ * opens the network list with the radio already on. Menu / Don't connect
+ * keeps the firmware already on this Y2. Returns 1 when online. */
 static int onboarding_wifi(struct panel *p, struct inputs *in)
 {
-    static const struct ui_hint wifi_hints[] = {{UG_OK, "Choose a Network"}, {UG_BACK, "Skip"}};
+    static const struct ui_hint wifi_hints[] = {{UG_OK, "Choose a Network"}, {UG_BACK, "Don't connect"}};
     if (iridium_online())
         return 1;
     inputs_drain(in);
     message_render_hints(p, IR_SYM_WIFI, "Wi-Fi",
-                         "Connect to Wi-Fi\n\nYour Y2 uses it to download the latest software for your iPod.",
+                         "Connect to Wi-Fi\n\nYour Y2 can download a newer version of your iPod software. "
+                         "You can also keep the version already on this Y2.",
                          wifi_hints, 2);
     return page_wait(in) == KEY_ENTER ? wifi_setup(p, in) : 0;
 }
 
-/* Offer the latest version of the firmware this image starts, once Wi-Fi is
- * there. The version the package came with is already installed, so skipping
- * leaves a working iPod; the stock iPod firmware has no newer version. */
+/* Offer the latest version of the firmware this image starts. Select installs;
+ * Menu / Use this version keeps the package copy and never fetches. A failed
+ * download names the cause and offers Try Again or Use this version; Skip
+ * does not retry the network. The stock iPod firmware has no newer version. */
 static void onboarding_firmware(struct panel *p, struct inputs *in, const char *fw)
 {
     int i = fw ? system_index(fw) : -1;
     int reprise = i >= 0 && (!strcmp(fw, "reprise") || !strcmp(fw, "ipod"));
-    if (i < 0 || !iridium_online())
+    if (i < 0)
         return;
     const char *fork = rockbox_fork(i);
-    char cmd[160], title[48], text[160], out[512] = "";
+    char cmd[160], title[48], text[240], out[512] = "";
     if (reprise && reprise_online_update() && package_has_reprise())
         snprintf(cmd, sizeof cmd, "%s", reprise_update_cmd());
     else if (fork && access("/usr/bin/iridium-rbupdate", X_OK) == 0)
         snprintf(cmd, sizeof cmd, "/usr/bin/iridium-rbupdate %s 2>&1", fork);
     else
         return;
-    static const struct ui_hint hints[] = {{UG_OK, "Install"}, {UG_BACK, "Skip"}};
     snprintf(title, sizeof title, "Install %s", system_name(i));
-    snprintf(text, sizeof text, "Install the latest %s now?\n\nYou can also do this later from the menu.",
+    if (!iridium_online()) {
+        snprintf(text, sizeof text, "Using the %s already on this Y2.\n\nPress Select to continue.",
+                 system_name(i));
+        result_page(p, in, 1, title, text);
+        return;
+    }
+    static const struct ui_hint hints[] = {{UG_OK, "Install"}, {UG_BACK, "Use this version"}};
+    snprintf(text, sizeof text, "Install the latest %s now?\n\nThe version that came with your Y2 already works. "
+             "You can update later from the menu.",
              system_name(i));
     for (;;) {
         inputs_drain(in);
@@ -5448,9 +5481,27 @@ static void onboarding_firmware(struct panel *p, struct inputs *in, const char *
             return;
         if (run_progress(p, title, cmd, out, sizeof out) == 0) {
             profile_save_guest();
-            return;                     /* the next page says it is ready */
+            return;
         }
-        result_page(p, in, 0, title, out[0] ? last_line(out) : "The install didn't finish. You can try again from the menu.");
+        static const struct ui_hint retry_net[] = {{UG_OK, "Choose a Network"}, {UG_BACK, "Use this version"}};
+        static const struct ui_hint retry[] = {{UG_OK, "Try Again"}, {UG_BACK, "Use this version"}};
+        inputs_drain(in);
+        if (!iridium_online()) {
+            message_render_hints(p, IR_SYM_ALERT, title,
+                                 out[0] ? last_line(out) : "Wi-Fi is not connected. Connect to Wi-Fi, or use the version already on this Y2.",
+                                 retry_net, 2);
+            int key = page_wait(in);
+            if (key != KEY_ENTER)
+                return;
+            if (!wifi_setup(p, in))
+                continue;
+        } else {
+            message_render_hints(p, IR_SYM_ALERT, title,
+                                 out[0] ? last_line(out) : "The download failed. Try again, or use the version already on this Y2.",
+                                 retry, 2);
+            if (page_wait(in) != KEY_ENTER)
+                return;
+        }
     }
 }
 
@@ -6778,11 +6829,18 @@ static int usb_request_install(struct panel *p, int restore) {
         return -1;
     }
     if (run_progress(p, title, cmd, out, sizeof(out)) != 0) {
-        logline("conduit: USB %s install failed: %s", restore ? "restore" : "update",
-                out[0] ? last_line(out) : "unknown");
-        message_render(p, IR_SYM_ALERT, title, out[0] ? last_line(out) : "RepriseOS didn't install.");
-        sleep(3);
-        return -1;
+        /* Latest fetch failed: keep the player usable with the packaged set. */
+        if (cmd == reprise_update_cmd() && reprise_sync_tool() &&
+            run_progress(p, title, "/usr/bin/iridium-reprise-sync apply 2>&1", out, sizeof(out)) == 0) {
+            logline("conduit: USB %s used the packaged RepriseOS after the download failed",
+                    restore ? "restore" : "update");
+        } else {
+            logline("conduit: USB %s install failed: %s", restore ? "restore" : "update",
+                    out[0] ? last_line(out) : "unknown");
+            message_render(p, IR_SYM_ALERT, title, out[0] ? last_line(out) : "RepriseOS didn't install.");
+            sleep(3);
+            return -1;
+        }
     }
     logline("conduit: USB %s installed latest RepriseOS", restore ? "restore" : "update");
     if (!restore)

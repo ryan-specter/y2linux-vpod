@@ -94,4 +94,20 @@ for want in \
     'https://github.com/nuxcodes/rockpod/releases/latest/download/rockbox-ipod6g.zip'; do
     grep -Fq "$want" "$here/../iridium-rbupdate" || fail "missing update source $want"
 done
+
+# A failed download names a cause and does not replace the packaged build.
+printf 'PACKAGED\n' > "$tmp/rb/ipod6g/rockbox.bin"
+IRIDIUM_RB_DIR="$tmp/rb" IRIDIUM_RB_MOUNT="$tmp/mnt" IRIDIUM_FETCH=/bin/false \
+IRIDIUM_RB_URL="https://example.invalid/rockbox.zip" \
+sh "$here/../iridium-rbupdate" ipod6g > "$tmp/off" 2>&1 &&
+    fail "offline rbupdate succeeded"
+grep -q "Check your Wi-Fi" "$tmp/off" && fail "generic Wi-Fi download error: $(cat "$tmp/off")"
+grep -Eq "Wi-Fi is not connected|cannot reach the internet|download failed" "$tmp/off" ||
+    fail "offline rbupdate did not name the cause: $(cat "$tmp/off")"
+[ "$(cat "$tmp/rb/ipod6g/rockbox.bin")" = "PACKAGED" ] || fail "failed download replaced rockbox.bin"
+mkdir -p "$tmp/mnt3"
+IRIDIUM_RB_DIR="$tmp/rb" IRIDIUM_RB_MOUNT="$tmp/mnt3" \
+IRIDIUM_RB_SOURCE="$tmp/disk/.rockbox-ipod6g" IRIDIUM_FETCH=/bin/false \
+sh "$here/../iridium-rbupdate" ipod6g --from-disk > "$tmp/seed" 2>&1 ||
+    { cat "$tmp/seed"; fail "from-disk after a failed download"; }
 echo "rbupdate ipod6g tests passed"

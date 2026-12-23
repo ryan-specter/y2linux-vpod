@@ -22,6 +22,37 @@ set -eu
 
 die() { echo "error: $*" >&2; exit 1; }
 
+# Same diagnosis as iridium-reprise-update.sh: only after a download failed.
+update_why() {
+    st=""
+    if [ -x /usr/bin/podium-radio-ctl ]; then
+        st=$(/usr/bin/podium-radio-ctl wifi-state 2>/dev/null || true)
+    elif command -v podium-radio-ctl >/dev/null 2>&1; then
+        st=$(podium-radio-ctl wifi-state 2>/dev/null || true)
+    fi
+    wifi=0
+    printf '%s' "$st" | grep -q COMPLETED && wifi=1
+    if [ -f /run/y2/network.json ] && grep -q Online /run/y2/network.json 2>/dev/null; then
+        wifi=1
+    fi
+    if [ -n "$st" ] || [ -f /run/y2/network.json ]; then
+        [ "$wifi" = 1 ] || { echo wifi; return; }
+    fi
+    if curl -fsS --connect-timeout 5 --max-time 8 -o /dev/null https://github.com/ >/dev/null 2>&1; then
+        echo up
+    else
+        echo internet
+    fi
+}
+
+die_net() {
+    case "$(update_why)" in
+        wifi) die "Wi-Fi is not connected. Connect to Wi-Fi, or use the $1 already on this Y2." ;;
+        internet) die "Wi-Fi is connected, but this Y2 cannot reach the internet. Use the $1 already on this Y2." ;;
+        *) die "$2" ;;
+    esac
+}
+
 FORK=default
 URL=${IRIDIUM_RB_URL:-}
 FROM_DISK=0
@@ -137,7 +168,8 @@ trap cleanup EXIT
 if [ "$FROM_DISK" = "1" ]; then
     printf '@progress 10 Preparing Rockbox\n'
 else
-    "$FETCH" "$ZIP" 0 "$NAME" "$URL" || die "$NAME didn't download. Check your Wi-Fi and try again."
+    "$FETCH" "$ZIP" 0 "$NAME" "$URL" ||
+        die_net "$NAME" "The $NAME download failed. Try again, or use the $NAME already on this Y2."
     printf '@progress 72 Verifying Rockbox\n'
     unzip -tqq "$ZIP" >/dev/null 2>&1 || die "downloaded archive is corrupt"
 

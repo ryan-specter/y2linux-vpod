@@ -243,6 +243,10 @@ IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const 
     const struct iridium_palette *pal = iridium_theme_current();
     const char *end = text + strlen(text), *stop = strchr(text, '\n');
     int w[IR_DIALOG_MAX], left_x[IR_DIALOG_MAX], wide = 0, pad = 32, y = 56;
+    int dark = iridium_theme_is_dark();
+    /* Dark questions use the keyboard overlay at its native 80 px. Squashing
+     * that 80 px tray into the 58 px silver bar made the chrome look short. */
+    int bar = dark ? c->h - IR_OSOS_OVERLAY_H : IR_DIALOG_BAR;
 
     if (!stop)
         stop = end;
@@ -254,7 +258,7 @@ IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const 
     while (*stop == '\n')
         stop++;
     int nb = ir_wrap(&UI_SMALL, stop, end, c->w - 44, body, 8), fits = 0, h = nh * 20 + 3;
-    while (fits < nb && fits < 8 && y + h <= IR_DIALOG_BAR - 5)
+    while (fits < nb && fits < 8 && y + h <= bar - 5)
         h += body[fits++][0] ? 16 : 7;
     if (fits < nb && fits > 0)
         ir_wrap_cut(body[fits - 1]);
@@ -268,9 +272,8 @@ IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const 
     for (int i = 0; i < fits; y += body[i++][0] ? 16 : 7)
         ir_text(c, &UI_SMALL, 22, y, body[i], pal->ink, c->w - 44);
 
-    int dark = iridium_theme_is_dark();
     if (dark) {
-        ir_osos_slice3(c->px, c->w, c->h, 12, IR_DIALOG_BAR, c->w - 24, 58,
+        ir_osos_slice3(c->px, c->w, c->h, 12, bar, c->w - 24, IR_OSOS_OVERLAY_H,
                        IR_OSOS_OVERLAY_CAP, IR_OSOS_OVERLAY_H,
                        IR_OSOS_OVERLAY_L, IR_OSOS_OVERLAY_L_A,
                        IR_OSOS_OVERLAY_M, IR_OSOS_OVERLAY_M_A,
@@ -305,7 +308,7 @@ IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const 
         }
     }
     int x0 = (c->w - wide) / 2, x = x0;
-    int opt_y = IR_DIALOG_BAR + (dark ? 16 : 13);
+    int opt_y = bar + (dark ? 28 : 13);
     for (int i = n - 1; i >= 0; i--) {
         left_x[i] = x;
         x += w[i];
@@ -344,7 +347,7 @@ IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const 
         int tw = ir_text_width(&UI_TITLE, choice[i].label);
         int tx = x + (w[i] - (gw ? gw + 6 : 0) - tw) / 2;
         if (gd) {
-            int gy = IR_DIALOG_BAR + (dark ? 16 : 13) + (dark ? 2 : 4);
+            int gy = bar + (dark ? 30 : 17);
             for (int yy = 0; yy < gh; yy++)
                 for (int xx = 0; xx < gw; xx++) {
                     uint8_t a = gd[yy * gw + xx];

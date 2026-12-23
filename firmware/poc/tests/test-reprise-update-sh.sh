@@ -120,4 +120,43 @@ run --assemble > "$tmp/out" 2> "$tmp/err" || fail "--assemble: $(cat "$tmp/err")
 cmp -s "$tmp/guest/reprise.bin" "$guest_src/reprise.bin" || fail "--assemble body"
 grep -q "sync apply" "$tmp/sync-called" || fail "--assemble did not hand over to the sync tool"
 
+# Unreachable release server: --update names a cause, --seed still installs
+# the packaged set (onboarding Skip / Use this version).
+printf 'kept-body' > "$tmp/guest/reprise.bin"
+cat > "$tmp/bin/curl" <<'EOF'
+#!/bin/sh
+exit 22
+EOF
+chmod 755 "$tmp/bin/curl"
+if run --update > "$tmp/out" 2> "$tmp/err"; then fail "unreachable server accepted --update"; fi
+grep -q "could not reach the RepriseOS release server" "$tmp/err" &&
+    fail "generic release-server error is still shown: $(cat "$tmp/err")"
+grep -Eq "Wi-Fi is not connected|cannot reach the internet|release server could not be reached|update listing is empty|download failed" "$tmp/err" ||
+    fail "unreachable --update did not name the cause: $(cat "$tmp/err")"
+[ "$(cat "$tmp/guest/reprise.bin")" = "kept-body" ] || fail "body changed after a failed --update"
+rm -f "$tmp/sync-called"
+run --seed > "$tmp/out" 2> "$tmp/err" || fail "--seed after unreachable server: $(cat "$tmp/err")"
+grep -q "sync apply" "$tmp/sync-called" || fail "--seed did not install the packaged set"
+
+# A listing that answers with no tag is not a Wi-Fi error.
+cat > "$tmp/bin/curl" <<EOF
+#!/bin/sh
+out=""; url=""; eff=0
+while [ \$# -gt 0 ]; do
+    case "\$1" in
+        -o) out=\$2; shift ;;
+        -w) eff=1; shift ;;
+        --connect-timeout|--max-time) shift ;;
+        http*) url=\$1 ;;
+    esac
+    shift
+done
+case "\$url" in *api.github.com*) echo '{}' > "\$out"; exit 0 ;; esac
+if [ "\$eff" = 1 ]; then echo "https://github.com/RepriseOS/repriseos/releases/latest"; exit 0; fi
+exit 22
+EOF
+chmod 755 "$tmp/bin/curl"
+if run --update > "$tmp/out" 2> "$tmp/err"; then fail "empty listing accepted --update"; fi
+grep -q "update listing is empty" "$tmp/err" || fail "empty listing reason: $(cat "$tmp/err")"
+
 echo "test-reprise-update-sh: PASS"
