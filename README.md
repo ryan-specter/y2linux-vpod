@@ -5,6 +5,11 @@ Iridium is a modular Linux distribution for the Innioasis Y2, built on
 in **Settings > About this player**). One flash gives the player three
 experiences, chosen from the Iridium menu:
 
+> **Visual feature tour and current Y2/VM status:** See
+> [docs/FEATURES-AND-PROGRESS.md](docs/FEATURES-AND-PROGRESS.md) for
+> screenshots, architecture diagrams, controls, and what is verified on real
+> Y2 hardware versus the VM rigs.
+
 > **Credits and licences.** The vPod runner (`firmware/runner/`) derives from
 > the native runner of retailos-y1 by **spirk0** and is GPL-2.0
 > (`licenses/GPL-2.0.txt`). `repriseOS-extensions/` and the RepriseOS guest
