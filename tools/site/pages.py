@@ -5,8 +5,48 @@ def img(src, w, h, alt, up='../assets/', cap='', cls='frame', lazy=True):
 def lead(h1, big, pic, cls='left', side='right', go=''):
     return '<section class="poster lead"><div class="in"><div class="%s"><h1>%s</h1><p class="big">%s</p>%s</div><div class="%s">%s</div></div></section>' % (cls, h1, big, go, side, pic)
 def scene(colour, inner): return '<section class="poster" data-poster="%s"><div class="in">%s</div></section>' % (colour, inner)
+def day(name, colour, h2, story, path, pic='', kind='', side='right'):
+    """One day of the week: what happens, and the buttons that make it happen."""
+    steps = '<ol class="path" aria-label="What to press">%s</ol>' % ''.join('<li>%s</li>' % i for i in path)
+    return '<section class="poster %s" id="%s" data-poster="%s"><div class="in"><div class="left"><h2>%s</h2><p class="big">%s</p>%s</div>%s</div></section>' % (kind, name, colour, h2, story, steps, '<div class="%s">%s</div>' % (side, pic) if pic else '')
 def strip(items): return '<ul class="strip">%s</ul>' % ''.join('<li>%s</li>' % img(*i[:4], cap=i[4]) for i in items)
 def onward(colour, href, small, big): return '<a class="onward" data-poster="%s" href="../%s"><span>%s</span><strong>%s</strong></a>' % (colour, href, small, big)
+
+page('days/', 'A week with it: what you would do with an iPod now', 'Seven ordinary days with the player in your pocket, and exactly which buttons to press on each of them.', 'pink',
+lead('A week with&nbsp;it.', 'Seven ordinary days. The phone stays in the&nbsp;bag.',
+     img('wheel/now-0.png', 320, 240, 'Now Playing: Sugar Plum Fairy from The Nutcracker', lazy=False)) +
+day('monday', 'yellow', 'Monday, the&nbsp;7:42.', 'One hand on the rail, the other in your pocket. You want that record with the planets on it, and you know roughly where it is, because records have covers and you have a thumb. Three stops later you notice nobody has asked you to rate anything.',
+    ['Music', 'Cover Flow', 'turn', 'middle button'], img('wheel/c-03.png', 320, 240, 'Cover Flow with The Planets in front'), 'bleed') +
+day('tuesday', 'cyan', 'Tuesday, a song from a&nbsp;café.', 'It was playing when you paid, and you caught half a line. The café has Wi-Fi. You spell what you remember with the wheel, pick the one with the right cover, and carry on with your coffee while it arrives.',
+    ['Extras', 'YouTube Music', 'Search'], img('ytm.png', 320, 240, 'The YouTube Music page in RepriseOS'), 'flip') +
+day('wednesday', 'night', 'Wednesday, flour on both&nbsp;hands.', 'The player sits on the shelf and the speaker by the window does the singing. You chose it once, weeks ago. Everything you own, in any order, and not one message about a parcel in the middle of the&nbsp;onions.',
+    ['Settings', 'Bluetooth', 'your speaker', 'Shuffle Songs'], img('radio.png', 480, 360, 'Bluetooth and Wi-Fi in the iPod’s Settings')) +
+day('thursday', 'lime', 'Thursday, the back&nbsp;seat.', 'Somebody is seven, and it is an hour to grandma’s. You can hand this over without a second thought: there is no feed in it, no shop and nobody to talk to. There is a ball that has to bounce up a tower, and that turns out to be plenty.',
+    ['Extras', 'Games', 'Bounce'], img('wheel/games-list.png', 320, 240, 'The Games list in RepriseOS'), 'rise') +
+day('friday', 'orange', 'Friday, eleven hours by&nbsp;train.', 'You packed on Thursday night: the cable, two audiobooks, a pile of podcasts. The computer said it was done, the player said it was fine to pull the plug. From here on you need a window seat and no signal at all.',
+    ['Plug it in', 'drag it over', 'eject', 'go'], img('y2-connected.png', 480, 360, 'The player after a sync: OK to Disconnect'), 'flip') +
+day('saturday', 'violet', 'Saturday, a box in the&nbsp;attic.', 'Inside is a laptop with a cracked hinge, and on it a library that stops in 2009. You plug the player in. The old program sees an iPod, because it has only ever known iPods, and gives it everything, down to the playlist you made for somebody whose name you now say differently.',
+    ['Music', 'Playlists'], img('wheel/music-2.png', 320, 240, 'Playlists in the Music menu')) +
+day('sunday', 'yellow', 'Sunday, the good&nbsp;headphones.', 'Nobody needs you before noon. Today the player is a Rockbox: folders the way you sorted them, files as large as they like, an equalizer with more bands than you have opinions. On Monday it’s an iPod again.',
+    ['Rockbox', 'Files', 'that folder', 'play'], img('rockbox-audio.png', 480, 360, 'Rockbox playing a song'), 'rise') +
+'''<section class="poster" data-poster="paper"><div class="read">
+<h2>I want to</h2>
+<div class="scroll"><table><thead><tr><th>You’d like to</th><th>So you</th></tr></thead><tbody>
+<tr><th>hear everything, in any order</th><td>choose Shuffle Songs in the first menu.</td></tr>
+<tr><th>find a record by its cover</th><td>open Music, then Cover Flow, and turn.</td></tr>
+<tr><th>make it louder</th><td>turn the wheel while a song plays.</td></tr>
+<tr><th>jump to the good part</th><td>press the middle button while it plays, then turn.</td></tr>
+<tr><th>lose the cable</th><td>open Settings, then Bluetooth, and pick your headphones.</td></tr>
+<tr><th>get online</th><td>open Settings, then Wi-Fi. Play changes the letters, Previous rubs out, Next is done.</td></tr>
+<tr><th>have a song you don’t own yet</th><td>open Extras, then YouTube Music, and search.</td></tr>
+<tr><th>have a new game</th><td>open Extras, then Get More..., and choose one. It says how big it is and how long it will take.</td></tr>
+<tr><th>put your own music on it</th><td>plug it into <a href="../sync/">your computer</a>, which will think it’s an iPod.</td></tr>
+<tr><th>get to the radio, or restart a sulking iPod</th><td>press Menu and the middle button together, wherever you are.</td></tr>
+<tr><th>stop your pocket from skipping songs</th><td>press Power briefly. The wheel goes to sleep.</td></tr>
+</tbody></table></div>
+<p>A few of these days have only happened on our test bench so far. <a href="../progress/">What works tonight</a> says which ones.</p>
+</div></section>''' +
+onward('pink', 'guide/', 'Before Monday comes an evening.', 'Your first evening'))
 
 page('iridium/', 'Iridium: the first thing you see', 'Iridium wakes the player, asks who you want to be today, and looks after the card, the radio and the battery while the iPod sings.', 'violet',
 lead('The first thing you&nbsp;see.', 'Iridium is the stage manager. It opens the doors, tunes the lights, keeps your music safe, and then has the good manners to disappear.',
