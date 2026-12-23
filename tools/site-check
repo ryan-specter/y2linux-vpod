@@ -17,8 +17,8 @@ IGNORED = os.path.join(ROOT, "test-network.credentials.md")
 # A player's or computer's own address, or a home folder: neither belongs on the site.
 PRIVATE = re.compile(r"\b(?:192\.168|10\.\d+|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+|/Users/\w")
 MENU = ["iridium", "vpod", "repriseos", "ipod-classic", "rockbox", "lxde",
-        "days", "examples", "guide", "sync", "how-it-was-built", "progress", "developers",
-        "credits"]
+        "days", "examples", "guide", "get", "sync", "how-it-was-built", "progress", "developers",
+        "credits", "repriseos/extensions"]
 
 
 class Check(html.parser.HTMLParser):
@@ -99,6 +99,10 @@ def main():
         errors.extend(f"{rel}: {err}" for err in check.errors)
         if password and password in raw:
             errors.append(f"{rel}: test-network password found")
+        for m in re.finditer(r"Ryan Specter", raw):
+            before = raw[max(0, m.start() - 80):m.start()]
+            if not before.endswith('<a href="https://ko-fi.com/teamslide">'):
+                errors.append(f"{rel}: Ryan Specter mention is not linked to ko-fi.com/teamslide")
     for base, _, files in os.walk(WWW):
         for name in files:
             if not name.endswith((".css", ".js", ".json", ".html", ".md")):
