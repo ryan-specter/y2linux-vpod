@@ -184,7 +184,7 @@ onward('cyan', 'guide/', 'None of this is any use on an empty card.', 'Your firs
 page('guide/', 'Your first evening with Iridium', 'From a bare player and an empty memory card to your own music in your ears: how the first evening goes.', 'yellow',
 lead('Your first evening with&nbsp;it.', 'A player, an empty memory card, a cable and about an hour. Put the kettle on.', y2('classic-language.png', 640, 480, 'The iPod’s Welcome screen with a list of languages')) +
 '''<article class="read">
-<div class="aside"><p><strong>Preview development builds are ready for testers.</strong> They are not finished. You can get the <a href="https://github.com/ryan-specter/y2linux-vpod/releases">Iridium Full build</a>, or a single-firmware package for <a href="https://github.com/y1-community/repriseos-vpod">RepriseOS</a>, <a href="https://github.com/y1-community/rockbox-vpod">Rockbox</a> or <a href="https://github.com/y1-community/ipod-classic-vpod">iPod Classic</a>. Each repository says what has been tested and what has not. If a page somewhere offers you a finished release today, it isn’t ours. This is how the evening goes.</p></div>
+<div class="aside"><p><strong>We’re not open yet.</strong> Preview development builds are being tested now. There is no public download of them yet. When one opens, this page and its repository will say what has been tested and what has not. This is how the evening goes.</p></div>
 <h2>It asks your name</h2>
 <p>The Y2 wakes up and introduces itself. You tell it your name, then your iPod’s name, turning the wheel through the letters. Take your time over the second one. You’ll see it every day.</p>
 <h2>It asks about your computer</h2>
