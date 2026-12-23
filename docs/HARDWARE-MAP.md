@@ -172,7 +172,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 
 | Address | Name | Meaning | Grade | Evidence |
 | --- | --- | --- | --- | --- |
-| `0x20004034` | FireWire GUID | 64-bit serial source; the 16 hex digits a USB iSerial is built from | code | `0x20004034` in `AGENTS.md` |
+| `0x20004034` | FireWire GUID | 64-bit serial source; the 16 hex digits a USB iSerial is built from | code | `0x20004034` in `docs/handoff-archive-2026-12.md` |
 | `0x4001fe00` | boot handoff block | `IsyS` structure carrying board, serial, GUID and model to the OS | code | `0x4001fe00` in `firmware/runner/machine.c` |
 | `0x20000000` | NOR mirror | the flash readable at its boot address inside the guest | code | `NOR_MIRROR` in `firmware/runner/machine.c` |
 
@@ -252,7 +252,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 
 | Address | Name | Meaning | Grade | Evidence |
 | --- | --- | --- | --- | --- |
-| `/sys/class/udc/usbip-vudc.0` | virtual UDC | the interface USB/IP exports the gadget through | code | `usbip-vudc.0` in `AGENTS.md` |
+| `/sys/class/udc/usbip-vudc.0` | virtual UDC | the interface USB/IP exports the gadget through | code | `usbip-vudc.0` in `docs/handoff-archive-2026-12.md` |
 | `usbipd tcp 3240` | export daemon | the player's own usbipd; usb-matrix probes it on 3240 (no passing row in USB-MEASUREMENTS yet) | code | `usbipd not answering on` in `tools/usb-matrix` |
 | `/sys/devices/platform/vhci_hcd.0/attach` | attach switch | root-only sysfs write behind `usbip attach`, which usb-matrix runs on the player | code | `usbip attach -r` in `tools/usb-matrix` |
 | `/run/podium/uart-path` | dock UART host link | first line names a PTY, file or Unix socket that carries SER0's bytes; retried every 2 s; absent = the built-in FM remote answers | code | `f = fopen("/run/podium/uart-path", "re");` in `firmware/runner/dev_soc.c` |
