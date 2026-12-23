@@ -1,303 +1,148 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-/* YouTube Music model over hypercall 0x101. The host owns OAuth, search,
- * playlist discovery and downloading; this module only reads the same
- * tab-separated lines the Linux YouTube screen reads. */
-
 #include "ytm_state.h"
 #include "radio.h"
 #include <stddef.h>
 
-/* The host's answer, as one buffer instead of one per call: a reply is 8 KiB
- * for a track list, and the guest's extension stack is small. */
-static char reply[8192];
-
-static int str_eq(const char *a, const char *b)
+static int same(const char *a, const char *b)
 {
-    uint32_t i = 0;
+    while (*a && *a == *b)
+        a++, b++;
+    return *a == *b;
+}
 
-    while (a && b && a[i] && b[i]) {
-        if (a[i] != b[i])
-            return 0;
-        i++;
+/* Field `index` of `line`, cut at a whole character: a letter cut in half
+ * would show as a wrong one. */
+static int text_field(const char *line, uint32_t index, char *out, uint32_t capacity)
+{
+    int there = radio_field(line, index, out, capacity);
+    uint32_t end = radio_strlen(out), start = end;
+
+    while (start && ((uint8_t)out[start - 1] & 0xc0) == 0x80)
+        start--;
+    if (start) {
+        uint8_t lead = (uint8_t)out[start - 1];
+        uint32_t want = lead >= 0xf0 ? 3 : lead >= 0xe0 ? 2 : lead >= 0xc0 ? 1 : 0;
+        if (end - start < want)
+            out[start - 1] = 0;
     }
-    return a && b && a[i] == b[i];
+    return there && out[0];
 }
 
-static void clear_items(struct ytm_model *m)
+static uint32_t number(const char *text)
 {
-    m->count = 0;
+    uint32_t value = 0;
+
+    while (*text >= '0' && *text <= '9')
+        value = value * 10 + (uint32_t)(*text++ - '0');
+    return value;
 }
 
-static void set_notice(struct ytm_model *m, const char *text)
+void ytm_read_account(struct ytm *m, const char *reply)
 {
-    radio_copy(m->notice, sizeof m->notice, text ? text : "");
-}
+    char word[16], one[4];
 
-static void note_error(struct ytm_model *m, int result, const char *reply)
-{
-    const char *msg = radio_status_text(result);
-
-    if (radio_error_detail(reply, m->notice, sizeof m->notice))
-        return;
-    set_notice(m, msg ? msg : "YouTube Music failed");
-}
-
-static int reply_ok(const char *reply)
-{
-    return radio_is_ok(reply);
-}
-
-void ytm_init(struct ytm_model *m)
-{
-    uint32_t i;
-    uint8_t *p = (uint8_t *)m;
-
-    for (i = 0; i < sizeof *m; i++)
-        p[i] = 0;
-}
-
-void ytm_refresh_account(struct ytm_model *m)
-{
-    char f0[24], f1[8], f2[64];
-
-    int res = radio_call(RADIO_OP_YTM_STATE, NULL, reply, sizeof reply);
-
-    m->signed_in = 0;
     m->who[0] = 0;
-    if (res < 0) {
-        note_error(m, res, reply);
-        return;
-    }
-    const char *ln = radio_line(reply, 0);
-
-    if (radio_field(ln, 0, f0, sizeof f0) && str_eq(f0, "signed_in") &&
-        radio_field(ln, 1, f1, sizeof f1) && str_eq(f1, "1")) {
-        m->signed_in = 1;
-        radio_field(ln, 2, f2, sizeof f2);
-        radio_copy(m->who, sizeof m->who, f2[0] ? f2 : "YouTube Music");
-        set_notice(m, "");
-        return;
-    }
-    set_notice(m, "");
+    m->signed_in = radio_field(reply, 0, word, sizeof word) && same(word, "signed_in") &&
+                   radio_field(reply, 1, one, sizeof one) && same(one, "1");
+    if (m->signed_in)
+        text_field(reply, 2, m->who, sizeof m->who);
 }
 
-void ytm_auth_begin(struct ytm_model *m)
+int ytm_read_code(struct ytm *m, const char *reply)
 {
-    char f0[24], f1[24], f2[96];
+    char word[8], address[96], seconds[8];
+    const char *from = address;
 
-    m->code[0] = 0;
-    radio_copy(m->verify_url, sizeof m->verify_url, "google.com/device");
-    int res = radio_call(RADIO_OP_YTM_AUTH_BEGIN, NULL, reply, sizeof reply);
-
-    if (res < 0) {
-        note_error(m, res, reply);
-        return;
-    }
-    const char *ln = radio_line(reply, 0);
-
-    if (radio_field(ln, 0, f0, sizeof f0) && str_eq(f0, "code")) {
-        radio_field(ln, 1, f1, sizeof f1);
-        radio_field(ln, 2, f2, sizeof f2);
-        radio_copy(m->code, sizeof m->code, f1);
-        if (f2[0])
-            radio_copy(m->verify_url, sizeof m->verify_url, f2);
-        set_notice(m, "");
-        return;
-    }
-    if (!radio_error_detail(reply, m->notice, sizeof m->notice))
-        set_notice(m, "Could not start sign-in");
-}
-
-void ytm_auth_poll(struct ytm_model *m)
-{
-    char f0[24], f1[64], f2[32];
-
-    int res = radio_call(RADIO_OP_YTM_AUTH_POLL, NULL, reply, sizeof reply);
-
-    if (res < 0) {
-        note_error(m, res, reply);
-        return;
-    }
-    const char *ln = radio_line(reply, 0);
-
-    if (radio_field(ln, 0, f0, sizeof f0) && str_eq(f0, "pending")) {
-        set_notice(m, "Waiting for sign-in");
-        return;
-    }
-    if (radio_field(ln, 0, f0, sizeof f0) && str_eq(f0, "ok")) {
-        m->signed_in = 1;
-        radio_field(ln, 1, f1, sizeof f1);
-        radio_field(ln, 2, f2, sizeof f2);
-        radio_copy(m->who, sizeof m->who, f1[0] ? f1 : "Signed in");
-        set_notice(m, "");
-        return;
-    }
-    if (!radio_error_detail(reply, m->notice, sizeof m->notice))
-        set_notice(m, "Sign-in failed");
-}
-
-void ytm_logout(struct ytm_model *m)
-{
-    int res = radio_call(RADIO_OP_YTM_LOGOUT, NULL, reply, sizeof reply);
-
-    if (res < 0) {
-        note_error(m, res, reply);
-        return;
-    }
-    m->signed_in = 0;
-    m->who[0] = 0;
-    set_notice(m, reply_ok(reply) ? "" : "Sign-out failed");
-}
-
-static void read_tracks(struct ytm_model *m, const char *reply);
-
-static void read_tracks(struct ytm_model *m, const char *reply)
-{
-    uint32_t i, n = radio_line_count(reply);
-
-    clear_items(m);
-    for (i = 0; i < n && m->count < YTM_MAX_ITEMS; i++) {
-        const char *ln = radio_line(reply, i);
-        char id[48], title[160], artist[64], f[24];
-        struct ytm_item *it;
-
-        if (!radio_field(ln, 0, id, sizeof id) || !id[0] || str_eq(id, "ok"))
-            continue;
-        if (!radio_field(ln, 2, title, sizeof title) || !title[0])
-            continue;
-        it = &m->items[m->count++];
-        radio_copy(it->id, sizeof it->id, id);
-        radio_copy(it->title, sizeof it->title, title);
-        if (radio_field(ln, 3, artist, sizeof artist) && artist[0])
-            radio_copy(it->detail, sizeof it->detail, artist);
-        else if (radio_field(ln, 1, f, sizeof f))
-            radio_copy(it->detail, sizeof it->detail, f);
-    }
-}
-
-void ytm_search(struct ytm_model *m, const char *query)
-{
-    int res = radio_call(RADIO_OP_YTM_SEARCH, query, reply, sizeof reply);
-
-    if (res < 0) {
-        note_error(m, res, reply);
-        clear_items(m);
-        return;
-    }
-    if (radio_error_detail(reply, m->notice, sizeof m->notice)) {
-        clear_items(m);
-        return;
-    }
-    read_tracks(m, reply);
-    if (!m->count)
-        set_notice(m, "No results");
-    else
-        set_notice(m, "");
-}
-
-void ytm_load_liked(struct ytm_model *m)
-{
-    int res = radio_call(RADIO_OP_YTM_LIKED, NULL, reply, sizeof reply);
-
-    if (res < 0) {
-        note_error(m, res, reply);
-        clear_items(m);
-        return;
-    }
-    if (radio_error_detail(reply, m->notice, sizeof m->notice)) {
-        clear_items(m);
-        return;
-    }
-    read_tracks(m, reply);
-    if (!m->count)
-        set_notice(m, "Liked Music is empty");
-    else
-        set_notice(m, "");
-}
-
-void ytm_load_playlists(struct ytm_model *m)
-{
-    uint32_t i, n;
-
-    int res = radio_call(RADIO_OP_YTM_PLAYLISTS, NULL, reply, sizeof reply);
-
-    if (res < 0) {
-        note_error(m, res, reply);
-        clear_items(m);
-        return;
-    }
-    if (radio_error_detail(reply, m->notice, sizeof m->notice)) {
-        clear_items(m);
-        return;
-    }
-    clear_items(m);
-    n = radio_line_count(reply);
-    for (i = 0; i < n && m->count < YTM_MAX_ITEMS; i++) {
-        const char *ln = radio_line(reply, i);
-        char id[48], title[160], count[64];
-        struct ytm_item *it;
-
-        if (!radio_field(ln, 0, id, sizeof id) || !id[0] || str_eq(id, "ok"))
-            continue;
-        if (!radio_field(ln, 2, title, sizeof title) || !title[0])
-            continue;
-        it = &m->items[m->count++];
-        radio_copy(it->id, sizeof it->id, id);
-        radio_copy(it->title, sizeof it->title, title);
-        if (radio_field(ln, 1, count, sizeof count))
-            radio_copy(it->detail, sizeof it->detail, count);
-    }
-    if (!m->count)
-        set_notice(m, m->signed_in ? "No playlists" : "Sign in first");
-    else
-        set_notice(m, "");
-}
-
-void ytm_load_playlist(struct ytm_model *m, const char *id)
-{
-    int res = radio_call(RADIO_OP_YTM_PLAYLIST, id, reply, sizeof reply);
-
-    if (res < 0) {
-        note_error(m, res, reply);
-        clear_items(m);
-        return;
-    }
-    if (radio_error_detail(reply, m->notice, sizeof m->notice)) {
-        clear_items(m);
-        return;
-    }
-    read_tracks(m, reply);
-    if (!m->count)
-        set_notice(m, "Playlist is empty");
-    else
-        set_notice(m, "");
-}
-
-int ytm_download(struct ytm_model *m, const struct ytm_item *item)
-{
-    char req[280];
-
-    /* The host needs the title and artist for the file name and tags; an id
-     * alone would name every download after the video id. */
-    req[0] = 0;
-    radio_add(req, sizeof req, item->id);
-    radio_add(req, sizeof req, "\t");
-    radio_add(req, sizeof req, item->title);
-    radio_add(req, sizeof req, "\t");
-    radio_add(req, sizeof req, item->detail);
-    int res = radio_call(RADIO_OP_YTM_DOWNLOAD, req, reply, sizeof reply);
-
-    if (res < 0) {
-        note_error(m, res, reply);
+    if (!radio_field(reply, 0, word, sizeof word) || !same(word, "code") ||
+        !radio_field(reply, 1, m->code, sizeof m->code) || !m->code[0])
         return 0;
-    }
-    if (radio_error_detail(reply, m->notice, sizeof m->notice))
-        return 0;
-    if (!reply_ok(reply)) {
-        set_notice(m, "Download failed");
-        return 0;
-    }
-    set_notice(m, "Download queued");
+    if (!radio_field(reply, 2, address, sizeof address) || !address[0])
+        from = "google.com/device";
+    /* The part people type. */
+    for (const char *at = from; at[0] && at[1] && at[2]; at++)
+        if (at[0] == ':' && at[1] == '/' && at[2] == '/')
+            from = at + 3;
+    if (from[0] == 'w' && from[1] == 'w' && from[2] == 'w' && from[3] == '.')
+        from += 4;
+    radio_copy(m->address, sizeof m->address, from);
+    uint32_t wait = radio_field(reply, 3, seconds, sizeof seconds) ? number(seconds) : 0;
+    m->wait_ms = (wait < 5 ? 5 : wait) * 1000;
     return 1;
+}
+
+int ytm_read_poll(struct ytm *m, const char *reply)
+{
+    char word[12];
+
+    if (!radio_field(reply, 0, word, sizeof word))
+        return -1;
+    if (same(word, "pending"))
+        return 0;
+    if (same(word, "slow_down")) {
+        m->wait_ms += 5000;
+        return 0;
+    }
+    if (!same(word, "ok"))
+        return -1;
+    m->signed_in = 1;
+    text_field(reply, 1, m->who, sizeof m->who);
+    return 1;
+}
+
+void ytm_read_songs(struct ytm *m, const char *reply)
+{
+    const char *line;
+
+    m->song_count = 0;
+    for (uint32_t i = 0; m->song_count < YTM_MAX_SONGS && (line = radio_line(reply, i)); i++) {
+        struct ytm_song *song = &m->songs[m->song_count];
+
+        if (!radio_field(line, 0, song->id, sizeof song->id) || !song->id[0] ||
+            !text_field(line, 2, song->title, sizeof song->title))
+            continue;
+        text_field(line, 3, song->artist, sizeof song->artist);
+        m->song_count++;
+    }
+}
+
+void ytm_read_playlists(struct ytm *m, const char *reply)
+{
+    const char *line;
+
+    m->playlist_count = 0;
+    for (uint32_t i = 0; m->playlist_count < YTM_MAX_PLAYLISTS && (line = radio_line(reply, i));
+         i++) {
+        struct ytm_playlist *list = &m->playlists[m->playlist_count];
+
+        if (!radio_field(line, 0, list->id, sizeof list->id) || !list->id[0] ||
+            !text_field(line, 2, list->name, sizeof list->name))
+            continue;
+        text_field(line, 1, list->songs, sizeof list->songs);
+        m->playlist_count++;
+    }
+}
+
+void ytm_song_request(const struct ytm_song *song, char *out, uint32_t capacity)
+{
+    radio_copy(out, capacity, song->id);
+    radio_add(out, capacity, "\t");
+    radio_add(out, capacity, song->title);
+    radio_add(out, capacity, "\t");
+    radio_add(out, capacity, song->artist);
+}
+
+int ytm_read_file(const char *reply, char *name, uint32_t capacity, uint32_t *bytes)
+{
+    const char *line = NULL, *last;
+    char word[8], size[16];
+
+    for (uint32_t i = 0; (last = radio_line(reply, i)); i++)
+        line = last;
+    if (!line || !radio_field(line, 0, word, sizeof word) || !same(word, "ok") ||
+        !radio_field(line, 1, name, capacity) || !name[0] ||
+        !radio_field(line, 2, size, sizeof size))
+        return 0;
+    *bytes = number(size);
+    return *bytes != 0;
 }

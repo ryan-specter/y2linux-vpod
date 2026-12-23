@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+
+/* Host test: how the extension reads iridium-youtube-ctl's answers.
+ *   cc -Wall -Wextra -Werror -I../shared test.c -o /tmp/t && /tmp/t */
 #define RADIO_HOST_TEST 1
 #include "ytm_state.c"
 #include "../shared/radio.c"
@@ -6,108 +9,64 @@
 #include <stdio.h>
 #include <string.h>
 
-static struct {
-    uint32_t op;
-    char req[128];
-    const char *reply;
-} mock;
-
-struct test_block {
-    uint32_t op;
-    uintptr_t req;
-    uint32_t req_len;
-    uintptr_t reply;
-    uint32_t reply_size;
-    uint32_t ticket;
-};
-
 int radio_menu_trap(uint32_t page)
 {
     (void)page;
     return 0;
 }
 
-int radio_trap(uintptr_t addr)
+int radio_trap(uintptr_t block)
 {
-    struct test_block *b = (struct test_block *)addr;
-    size_t n;
-
-    mock.op = b->op;
-    if (b->req && b->req_len && b->req_len < sizeof mock.req) {
-        memcpy(mock.req, (const void *)(uintptr_t)b->req, b->req_len);
-        mock.req[b->req_len] = 0;
-    } else {
-        mock.req[0] = 0;
-    }
-    n = strlen(mock.reply);
-    if (n >= b->reply_size)
-        n = b->reply_size - 1;
-    memcpy((void *)(uintptr_t)b->reply, mock.reply, n);
-    ((char *)(uintptr_t)b->reply)[n] = 0;
-    return (int)n;
+    (void)block;
+    return 0;
 }
 
 int main(void)
 {
-    struct ytm_model m;
+    static struct ytm m;
+    char text[280], name[64];
+    uint32_t bytes = 0;
 
-    ytm_init(&m);
-    mock.reply = "signed_in\t1\tRyan\trh\n";
-    ytm_refresh_account(&m);
-    assert(m.signed_in == 1);
-    assert(strcmp(m.who, "Ryan") == 0);
+    ytm_read_account(&m, "signed_in\t1\tSam Carter\t@sam\n");
+    assert(m.signed_in && !strcmp(m.who, "Sam Carter"));
+    ytm_read_account(&m, "signed_in\t0\t\t\n");
+    assert(!m.signed_in && !m.who[0]);
 
-    mock.reply = "code\tABCD-EFGH\thttps://www.google.com/device\t5\t900\n";
-    ytm_auth_begin(&m);
-    assert(strcmp(m.code, "ABCD-EFGH") == 0);
-    assert(strcmp(m.verify_url, "https://www.google.com/device") == 0);
+    assert(ytm_read_code(&m, "code\tABCD-EFGH\thttps://www.google.com/device\t5\t900\n"));
+    assert(!strcmp(m.code, "ABCD-EFGH") && !strcmp(m.address, "google.com/device"));
+    assert(m.wait_ms == 5000);
+    assert(ytm_read_code(&m, "code\tAB\tyt.be/activate\t0\t900\n"));
+    assert(!strcmp(m.address, "yt.be/activate") && m.wait_ms == 5000);
+    assert(!ytm_read_code(&m, "error\tCouldn't reach YouTube.\n"));
+    assert(ytm_read_poll(&m, "pending\n") == 0 && m.wait_ms == 5000);
+    assert(ytm_read_poll(&m, "slow_down\n") == 0 && m.wait_ms == 10000);
+    assert(ytm_read_poll(&m, "error\tThe code ran out.\n") == -1);
+    assert(ytm_read_poll(&m, "ok\tSam Carter\t@sam\n") == 1 && m.signed_in);
 
-    mock.reply = "ok\tRyan\t@rh\n";
-    ytm_auth_poll(&m);
-    assert(m.signed_in == 1);
-    assert(strcmp(m.who, "Ryan") == 0);
+    ytm_read_songs(&m, "6MWinzypBfE\t5:06\tJ\xc3\xb3ga\tBj\xc3\xb6rk\tHomogenic\n"
+                       "abcdefghijk\t3:27\tCarefree\tKevin MacLeod\t\nok\n");
+    assert(m.song_count == 2 && !strcmp(m.songs[0].title, "J\xc3\xb3ga"));
+    assert(!strcmp(m.songs[1].artist, "Kevin MacLeod"));
+    ytm_song_request(&m.songs[1], text, sizeof text);
+    assert(!strcmp(text, "abcdefghijk\tCarefree\tKevin MacLeod"));
+    ytm_read_songs(&m, "ok\n");
+    assert(m.song_count == 0);
 
-    mock.reply = "vid0\t2:00\tSearch Hit\tArtist Zero\tAlbum\t\nok\n";
-    ytm_search(&m, "daft punk");
-    assert(mock.op == RADIO_OP_YTM_SEARCH);
-    assert(strcmp(mock.req, "daft punk") == 0);
-    assert(m.count == 1 && strcmp(m.items[0].id, "vid0") == 0);
+    /* A title that is too long ends with a whole letter. */
+    char long_line[300] = "abcdefghijk\t1:00\t";
+    for (int i = 0; i < 60; i++)
+        strcat(long_line, "\xc3\xb3");
+    strcat(long_line, "\tX\n");
+    ytm_read_songs(&m, long_line);
+    assert(m.song_count == 1 && strlen(m.songs[0].title) == 94);
 
-    mock.reply = "vid1\t3:12\tTrack One\tArtist One\tAlbum\t\nok\n";
-    ytm_load_liked(&m);
-    assert(mock.op == RADIO_OP_YTM_LIKED);
-    assert(m.count == 1);
-    assert(strcmp(m.items[0].id, "vid1") == 0);
-    assert(strcmp(m.items[0].title, "Track One") == 0);
-    assert(strcmp(m.items[0].detail, "Artist One") == 0);
+    ytm_read_playlists(&m, "PLroad\t49 videos\tRoad Trip\nLM\t\tLiked Music\nok\n");
+    assert(m.playlist_count == 2 && !strcmp(m.playlists[0].songs, "49 videos"));
+    assert(!strcmp(m.playlists[1].name, "Liked Music") && !m.playlists[1].songs[0]);
 
-    mock.reply = "PL1\t12\tMix\nLM\t0\tLiked Music\nok\n";
-    ytm_load_playlists(&m);
-    assert(m.count == 2);
-    assert(strcmp(m.items[0].id, "PL1") == 0);
-    assert(strcmp(m.items[1].title, "Liked Music") == 0);
-
-    mock.reply = "vid2\t4:01\tTrack Two\tArtist Two\tAlbum\t\nok\n";
-    ytm_load_playlist(&m, "PL1");
-    assert(mock.op == RADIO_OP_YTM_PLAYLIST);
-    assert(strcmp(mock.req, "PL1") == 0);
-    assert(m.count == 1);
-    assert(strcmp(m.items[0].id, "vid2") == 0);
-
-    mock.reply = "ok\tqueued\n";
-    assert(ytm_download(&m, &m.items[0]) == 1);
-    assert(mock.op == RADIO_OP_YTM_DOWNLOAD);
-    assert(strcmp(mock.req, "vid2\tTrack Two\tArtist Two") == 0);
-    assert(strcmp(m.notice, "Download queued") == 0);
-
-    mock.reply = "ok\n";
-    ytm_logout(&m);
-    assert(m.signed_in == 0);
-
-    mock.reply = "error\tSign in with YouTube code first.\n";
-    ytm_load_playlists(&m);
-    assert(strcmp(m.notice, "Sign in with YouTube code first.") == 0);
-
-    puts("youtube-music unit tests passed");
+    assert(ytm_read_file("ok\tBjork - Joga.m4a\t4979549\n", name, sizeof name, &bytes));
+    assert(!strcmp(name, "Bjork - Joga.m4a") && bytes == 4979549);
+    assert(!ytm_read_file("ok\n", name, sizeof name, &bytes));
+    puts("test_ytm_state: PASS");
     return 0;
 }

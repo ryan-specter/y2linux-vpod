@@ -1,48 +1,60 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+
+/* What the YouTube Music pages show, read from the tab-separated answers of
+ * iridium-youtube-ctl on the host. Iridium's own YouTube Music reads the same
+ * tool, so the account, the lists and the songs are the same in both. */
+
 #ifndef YTM_STATE_H
 #define YTM_STATE_H
 
 #include <stdint.h>
 
-#define YTM_MAX_ITEMS 40
+#define YTM_MAX_SONGS 50
+#define YTM_MAX_PLAYLISTS 40
 
-/* One playlist or track returned by the host YouTube Music service. */
-struct ytm_item {
+struct ytm_song {
+    char id[16];
+    char title[96];
+    char artist[64];
+};
+
+struct ytm_playlist {
     char id[48];
-    char title[160];
-    char detail[64];
+    char name[80];
+    char songs[16]; /* "49 videos", or "" when YouTube does not say */
 };
 
-/* What the Settings > YouTube Music screens show. */
-struct ytm_model {
-    int signed_in;
-    char who[64];
-    char notice[96];
-    char code[24];
-    char verify_url[96];
-    uint32_t count;
-    struct ytm_item items[YTM_MAX_ITEMS];
+struct ytm {
+    uint8_t signed_in;
+    char who[64];       /* the account's name */
+    char code[24];      /* what to type at `address` to sign in */
+    char address[64];
+    uint32_t wait_ms;   /* how long Google wants to be left alone between two looks */
+    uint32_t song_count, playlist_count;
+    struct ytm_song songs[YTM_MAX_SONGS];
+    struct ytm_playlist playlists[YTM_MAX_PLAYLISTS];
 };
 
-void ytm_init(struct ytm_model *m);
+/* The answer to RADIO_OP_YTM_STATE. */
+void ytm_read_account(struct ytm *m, const char *reply);
 
-/* Ask the host who is signed in. */
-void ytm_refresh_account(struct ytm_model *m);
+/* The answer to RADIO_OP_YTM_AUTH_BEGIN; 1 when it holds a code. */
+int ytm_read_code(struct ytm *m, const char *reply);
 
-/* Start the Google device sign-in and keep its code for the screen. */
-void ytm_auth_begin(struct ytm_model *m);
+/* The answer to RADIO_OP_YTM_AUTH_POLL: 1 signed in, 0 not yet, -1 it failed
+ * (radio_error_detail says why). */
+int ytm_read_poll(struct ytm *m, const char *reply);
 
-/* Poll once; a completed sign-in sets signed_in and who. */
-void ytm_auth_poll(struct ytm_model *m);
+/* The answers to a search or a playlist, and to the list of playlists. */
+void ytm_read_songs(struct ytm *m, const char *reply);
+void ytm_read_playlists(struct ytm *m, const char *reply);
 
-void ytm_logout(struct ytm_model *m);
+/* The request that downloads `song`. The host needs the names for the file and
+ * its tags; it knows the album and the cover from the list it gave. */
+void ytm_song_request(const struct ytm_song *song, char *out, uint32_t capacity);
 
-void ytm_search(struct ytm_model *m, const char *query);
-void ytm_load_liked(struct ytm_model *m);
-void ytm_load_playlists(struct ytm_model *m);
-void ytm_load_playlist(struct ytm_model *m, const char *id);
-
-/* Queue one track for download on the host. 1 when the host queued it. */
-int ytm_download(struct ytm_model *m, const struct ytm_item *item);
+/* A finished download's name and size, "ok<tab>NAME<tab>BYTES"; 1 when both
+ * are there. */
+int ytm_read_file(const char *reply, char *name, uint32_t capacity, uint32_t *bytes);
 
 #endif
