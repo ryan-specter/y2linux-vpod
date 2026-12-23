@@ -23,12 +23,13 @@
     <div class="right stage">
       <svg class="cable from-player" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M50 0 V100"/></svg>
       <div class="player hint" data-player data-frames="assets/wheel/">
+        <img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 56rem) 26.7rem, 84vw" width="1222" height="1979" fetchpriority="high" alt="A silver Innioasis Y2 seen from the front">
         <div class="screen"><img src="assets/wheel/main-0.png" width="320" height="240" alt="iPod main menu, Music selected" fetchpriority="high"></div>
         <div class="wheel" role="group" aria-label="Click wheel. Arrow keys turn it, the centre button opens, Menu goes back.">
-          <button class="m" data-k="m" type="button" aria-label="Menu, go back">MENU</button>
-          <button class="b" data-k="b" type="button" aria-label="Up one line"><svg viewBox="0 0 24 14" aria-hidden="true"><path d="M0 0h2.6v14H0zM13 0v14L3 7zM24 0v14L14 7z"/></svg></button>
-          <button class="f" data-k="f" type="button" aria-label="Down one line"><svg viewBox="0 0 24 14" aria-hidden="true"><path d="M21.4 0H24v14h-2.6zM11 0v14l10-7zM0 0v14l10-7z"/></svg></button>
-          <button class="p" data-k="p" type="button" aria-label="Play, open Now Playing"><svg viewBox="0 0 24 14" aria-hidden="true"><path d="M0 0v14l12-7zM15 0h3v14h-3zM21 0h3v14h-3z"/></svg></button>
+          <button class="m" data-k="m" type="button" aria-label="Menu, go back"></button>
+          <button class="b" data-k="b" type="button" aria-label="Up one line"></button>
+          <button class="f" data-k="f" type="button" aria-label="Down one line"></button>
+          <button class="p" data-k="p" type="button" aria-label="Play, open Now Playing"></button>
           <button class="ok" data-k="ok" type="button" aria-label="Open"></button>
           <span class="thumb" aria-hidden="true"></span>
         </div>
@@ -63,10 +64,10 @@
 </section>
 
 <nav class="wall" aria-label="Four ways to use the player">
-  <a href="repriseos/" data-poster="pink"><div><h3>RepriseOS</h3><p>The iPod, if somebody had kept going.</p></div><img class="shot" src="assets/wheel/c-04.png" width="320" height="240" loading="lazy" alt="Cover Flow in RepriseOS"></a>
-  <a href="ipod-classic/" data-poster="lime"><div><h3>iPod classic</h3><p>Exactly as you left it.</p></div><img class="shot" src="assets/wheel/now-0.png" width="320" height="240" loading="lazy" alt="Now Playing on the iPod"></a>
-  <a href="rockbox/" data-poster="yellow"><div><h3>Rockbox</h3><p>For people who take the back off things.</p></div><img class="shot" src="assets/rockbox-audio.png" width="320" height="240" loading="lazy" alt="A song playing in Rockbox"></a>
-  <a href="lxde/" data-poster="cyan"><div><h3>A desktop</h3><p>Yes, really. In your pocket.</p></div><img class="shot" src="assets/desktop.png" width="480" height="360" loading="lazy" alt="The Linux desktop on the player's screen"></a>
+  <a href="repriseos/" data-poster="pink"><div><h3>RepriseOS</h3><p>The iPod, if somebody had kept going.</p></div><div class="player"><img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 64rem) 29vw, 50vw" width="1222" height="1979" loading="lazy" alt=""><div class="screen"><img src="assets/wheel/c-04.png" width="320" height="240" loading="lazy" alt="Cover Flow in RepriseOS"></div></div></a>
+  <a href="ipod-classic/" data-poster="lime"><div><h3>iPod classic</h3><p>Exactly as you left it.</p></div><div class="player"><img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 64rem) 29vw, 50vw" width="1222" height="1979" loading="lazy" alt=""><div class="screen"><img src="assets/wheel/now-0.png" width="320" height="240" loading="lazy" alt="Now Playing on the iPod"></div></div></a>
+  <a href="rockbox/" data-poster="yellow"><div><h3>Rockbox</h3><p>For people who take the back off things.</p></div><div class="player"><img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 64rem) 29vw, 50vw" width="1222" height="1979" loading="lazy" alt=""><div class="screen"><img src="assets/rockbox-audio.png" width="320" height="240" loading="lazy" alt="A song playing in Rockbox"></div></div></a>
+  <a href="lxde/" data-poster="cyan"><div><h3>A desktop</h3><p>Yes, really. In your pocket.</p></div><div class="player"><img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 64rem) 29vw, 50vw" width="1222" height="1979" loading="lazy" alt=""><div class="screen"><img src="assets/desktop.png" width="480" height="360" loading="lazy" alt="The Linux desktop on the player's screen"></div></div></a>
 </nav>
 
 <section class="poster" data-poster="yellow">
@@ -132,6 +133,7 @@
     <div class="off big">
       <p>On 22 December the Y2 on our desk joined a Mac, took its music, let go of the cable and played. A day later, on the test bench, Bejeweled started from a memory card that had never seen a game.</p>
       <p>Some chapters are still being written: songs downloaded on the player itself, a long night on the charger, the first package for everybody to try. We write down what works on the evening it works.</p>
+      <p>Recording your voice and listening to FM radio don’t work yet either. <a href="ipod-classic/#not-yet">What we have in mind for them</a> is quite something.</p>
       <p><a href="progress/">What works tonight</a></p>
     </div>
   </div>

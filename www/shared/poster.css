@@ -1,12 +1,12 @@
 /* Hallmark v2.0.0 | theme: custom (iPod posters) | genre: playful | hero: poster with a working player | nav: edge-aligned | footer: mast | signature: the click wheel that turns through real captured screens, and its white cable that runs down the page */
-/* critique: one loud flat colour per scene, black type, white player; depth comes from size and from the cable, never from shadows, cards or gradients. */
+/* critique: one loud flat colour per scene, black type, the player as it is; depth comes from size and from the cable, never from shadows, cards or gradients. */
 /* waive 7b: white here is the player and its cable, as on the old posters; a tint would turn them grey. 26b: no control on these pages can be disabled. */
 /* waive R-29: the colours are a set of posters, one per page or scene; a scene never mixes two. */
 @font-face { font-family: "Source Sans 3"; src: url("../assets/fonts/source-sans-3-latin.woff2") format("woff2"); font-weight: 200 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 @font-face { font-family: "Source Sans 3"; src: url("../assets/fonts/source-sans-3-latin-ext.woff2") format("woff2"); font-weight: 200 900; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
 
 :root {
-  --ink: #0b0b0d; --paper: #ffffff; --ring: #e6e9ed; --label: #575c64; --fog: #f2f3f5; --mist: #c9cdd3;
+  --ink: #0b0b0d; --paper: #ffffff; --ring: #e6e9ed; --label: #575c64; --fog: #f2f3f5; --mist: #c9cdd3; --press: rgb(11 11 13 / .1);
   --lime: #b9e628; --pink: #ff6cb0; --orange: #ff8126; --cyan: #2cc3f2; --violet: #ab90ff; --yellow: #ffd21f;
   --poster: var(--lime); --on: var(--ink); --cable: var(--paper);
   --face: "Source Sans 3", "Myriad Pro", "Helvetica Neue", Arial, sans-serif;
@@ -100,20 +100,23 @@ h2 + .big, h1 + .big { margin-top: clamp(1.4rem, 2.6vw, 2.6rem); }
 .plug svg { display: block; width: 100%; height: auto; fill: var(--paper); } .plug .tip { fill: var(--ring); } .plug .hole { fill: var(--label); }
 .hosts { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: .1em .55em; font-size: var(--t3); font-weight: 700; line-height: 1; letter-spacing: -.035em; }
 .hosts a { text-decoration-thickness: .05em; }
-@media (min-width: 56rem) { .hero .left { grid-column: 1 / span 8; } .hero .right { grid-column: 9 / -1; } }
+@media (min-width: 56rem) { .hero .left { grid-area: 1 / 1 / auto / span 8; } .hero .right { grid-area: 1 / 8 / auto / -1; justify-self: end; } }
 @media (max-width: 55.99rem) { .hero { min-height: 0; } }
 
-/* The player: white, flat, and it works */
-.player { --w: clamp(16.5rem, min(82vw, 52svh), 25rem); position: relative; width: var(--w); aspect-ratio: 618 / 1035; background: var(--paper); border-radius: calc(var(--w) * .075); container-type: inline-size; user-select: none; -webkit-user-select: none; }
-.screen { position: absolute; inset: 4.6% 7.4% auto; aspect-ratio: 4 / 3; overflow: clip; border: 1.5cqw solid var(--ink); border-radius: 2.6cqw; background: var(--ink); }
-.screen img { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
-.wheel { position: absolute; left: 50%; bottom: 6.4%; width: 67%; aspect-ratio: 1; transform: translateX(-50%); border-radius: 50%; background: var(--ring); color: var(--label); touch-action: none; cursor: grab; }
+/* The player: a picture of the silver Y2. Its screen is live, and on the first page its wheel turns.
+   Where the screen and the wheel sit comes from tools/site/y2.py. */
+.player { --w: 26.7rem; position: relative; width: var(--w); max-width: 100%; aspect-ratio: 1222 / 1979; margin-inline: auto; container-type: inline-size; user-select: none; -webkit-user-select: none; }
+.hero .player { --w: min(84vw, 52svh, 26.7rem); }
+.player .y2 { display: block; width: 100%; height: 100%; }
+.screen { position: absolute; left: 12.6%; top: 7.64%; width: 74.96%; aspect-ratio: 4 / 3; overflow: clip; border-radius: .9cqw; background: var(--ink); }
+.screen img { position: absolute; inset: 0; width: 100%; height: 100%; }
+@media (min-width: 56rem) and (min-height: 51rem) { .screen img { image-rendering: pixelated; } } /* here a pixel of the iPod is a whole pixel */
+.wheel { position: absolute; left: 19.95%; top: 53.35%; width: 59.77%; aspect-ratio: 1; border-radius: 50%; touch-action: none; cursor: grab; }
 .wheel:active { cursor: grabbing; }
-.wheel button { position: absolute; display: grid; place-items: center; width: 31%; height: 31%; font-size: 4.1cqw; font-weight: 700; letter-spacing: .02em; border-radius: 50%; }
+.wheel button { position: absolute; width: 31%; height: 31%; border-radius: 50%; transition: background-color 120ms; }
 .wheel .m { left: 34.5%; top: 1%; } .wheel .p { left: 34.5%; bottom: 1%; } .wheel .b { left: 1%; top: 34.5%; } .wheel .f { right: 1%; top: 34.5%; }
-.wheel .ok { inset: 31.5%; width: auto; height: auto; background: var(--paper); transition: background-color 120ms; }
-.wheel .ok:active { background: var(--fog); }
-.wheel svg { width: 52%; fill: currentColor; }
+.wheel .ok { inset: 31.8%; width: auto; height: auto; }
+.wheel button:active { background: var(--press); }
 .thumb { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity 180ms; }
 .thumb::before { content: ""; position: absolute; left: 50%; top: 2.5%; width: 25%; aspect-ratio: 1; border-radius: 50%; background: var(--ink); opacity: .13; transform: translateX(-50%); }
 .touched .thumb { opacity: 1; }
@@ -139,11 +142,11 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 .wall a { display: flex; flex-direction: column; justify-content: space-between; gap: 2.5rem; min-height: clamp(32rem, 88svh, 46rem); padding: clamp(1.5rem, 2.4vw, 2.8rem); background: var(--poster); color: var(--ink); text-decoration: none; overflow: clip; }
 .wall h3 { font-size: clamp(2.4rem, 3.9vw, 4.6rem); line-height: .9; letter-spacing: -.04em; }
 .wall p { margin-top: 1.1rem; font-size: var(--t0); line-height: 1.35; }
-.wall .shot { width: 118%; max-width: none; transition: transform 380ms var(--out); }
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) { .wall a:hover .shot { transform: translate(-6%, -5%); } }
+.wall .player { --w: 116%; max-width: none; margin: 0 -8% -11rem; transition: transform 380ms var(--out); }
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) { .wall a:hover .player { transform: translateY(-5%); } }
 .wall a:focus-visible { outline-offset: -8px; }
 @media (max-width: 64rem) { .wall { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wall a { min-height: 34rem; } }
-@media (max-width: 40rem) { .wall { grid-template-columns: minmax(0, 1fr); } .wall a { min-height: 0; } .wall .shot { width: 100%; } }
+@media (max-width: 40rem) { .wall { grid-template-columns: minmax(0, 1fr); } .wall a { min-height: 0; } .wall .player { --w: min(100%, 24rem); margin: 0 auto -11rem; } }
 
 /* What the iPod asks and what vPod answers */
 .talk { display: grid; gap: clamp(1.8rem, 3.4vw, 3.4rem); }
@@ -161,6 +164,9 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
   .poster.rise { padding-bottom: 0; } .poster.rise .in { row-gap: clamp(2rem, 4vw, 4rem); }
   .poster.rise .left, .poster.rise .right { grid-column: 1 / -1; } .poster.rise .right { width: min(100%, 58rem); justify-self: end; margin-bottom: -14rem; }
   .poster.rise .big { max-width: 26em; }
+  .poster:is(.bleed, .flip, .rise) .right:has(.player) { width: auto; margin-left: 0; }
+  .poster.bleed .player { --w: min(36rem, 44vw); max-width: none; margin: 0 0 calc(-12rem - var(--pad)) -3rem; } .poster.rise .player { --w: min(40rem, 62vw); margin: 0 0 -12rem; }
+  .poster.rise .right:has(.player) { justify-self: end; }
 }
 .read { max-width: var(--wide); margin-inline: auto; padding: clamp(3.5rem, 7vw, 7rem) var(--gutter); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 42rem) minmax(0, 1fr); }
 .read > * { grid-column: 2; }

@@ -24,6 +24,8 @@
 <li><strong>Devices.</strong> The register windows stay unmapped. A fault is decoded and answered by a model in <code>s5l8702.c</code>: interrupt controllers, timers, DMA, LCD, ATA, I2S, the PMU, the click wheel and the audio DSP’s mailbox.</li>
 <li><strong>Audio.</strong> The DSP program isn’t run. A posted frame is decoded natively (minimp3, FAAD) into the slot ring that the OS reads.</li>
 <li><strong>USB.</strong> In Default mode the guest’s own device stack drives the port through raw-gadget. In Alternative mode Linux presents the same disk and serial number.</li>
+<li><strong>FM radio (in progress, not supported yet).</strong> The long-term goal is to reverse engineer Apple’s iPod Radio Remote and present the Y2’s tuner to the firmware in its place. The remote is a serial accessory that speaks iAP and declares the RF Tuner lingo (0x07). Once it has identified itself, the firmware shows its own Radio menu. A model of it passes our unit tests; no song has come through it on the player. <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/FM-RADIO.md">What we know so far</a>.</li>
+<li><strong>Microphone (in progress, not supported yet).</strong> The Classic asks a headset chip on I2C (address 0x72) whether a microphone is there before Voice Memos will record. That chip and the capture path from the Y2’s own microphone are both unfinished.</li>
 <li><strong>Neutrality.</strong> The runner branches on hardware state and never on a firmware’s name. A fix counts when RepriseOS and Rockbox have both passed on the player.</li>
 </ul>
 <h2>RepriseOS talks to Linux</h2>

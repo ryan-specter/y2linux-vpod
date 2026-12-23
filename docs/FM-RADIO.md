@@ -1,5 +1,10 @@
 # The FM radio remote in the guest's Radio menu
 
+> **Work in progress, not supported yet (23 December 2026).** FM radio does not play in the iPod
+> software on the Y2. What follows is the model we have, tested on a computer only, and the way we
+> want to go: find out exactly what Apple's iPod Radio Remote and an iPod classic say to each other,
+> then let the Y2's own tuner answer in the remote's place.
+
 The iPod Video's 30-pin connector carries a serial port, and the iPod Radio
 Remote is an accessory that speaks the accessory protocol (iAP) over it. When
 it declares the **RF Tuner lingo (0x07)** during identification, the firmware
