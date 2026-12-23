@@ -286,12 +286,23 @@ IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const 
         IR_SKY_IMAGE(c, c->w - 12 - IR_SKY_DIALOG_R_W, IR_DIALOG_BAR, DIALOG_R);
     }
 
-    for (int i = 0; i < n; i++)
-        wide += w[i] = ir_text_width(&UI_TITLE, choice[i].label) + pad;
-    if (wide > c->w - 44) {         /* long names: closer together */
+    int glyphs = 1;
+    for (int i = 0; i < n; i++) {
+        int gw = 0;
+        if (choice[i].glyph >= 0 && choice[i].glyph < UG_COUNT)
+            gw = UI_BTN[choice[i].glyph].w + 6;
+        wide += w[i] = gw + ir_text_width(&UI_TITLE, choice[i].label) + pad;
+    }
+    if (wide > c->w - 44) {         /* long names: drop glyphs, then close up */
+        glyphs = 0;
+        wide = 0;
         for (int i = 0; i < n; i++)
-            w[i] -= 18;
-        wide -= 18 * n;
+            wide += w[i] = ir_text_width(&UI_TITLE, choice[i].label) + pad;
+        if (wide > c->w - 44) {
+            for (int i = 0; i < n; i++)
+                w[i] -= 18;
+            wide -= 18 * n;
+        }
     }
     int x0 = (c->w - wide) / 2, x = x0;
     int opt_y = IR_DIALOG_BAR + (dark ? 16 : 13);
@@ -322,8 +333,28 @@ IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const 
         ir_osos_option_themed(c->px, c->w, c->h, px, opt_y, pw, 1, dark);
     }
     x = x0;
-    for (int i = n - 1; i >= 0; x += w[i--])
-        ir_text_centred(c, &UI_TITLE, x + w[i] / 2, opt_y + (dark ? 17 : 19), choice[i].label, 0xFFFFFFu, w[i] - 4);
+    for (int i = n - 1; i >= 0; x += w[i--]) {
+        int gw = 0, gh = 0;
+        const uint8_t *gd = NULL;
+        if (glyphs && choice[i].glyph >= 0 && choice[i].glyph < UG_COUNT) {
+            gw = UI_BTN[choice[i].glyph].w;
+            gh = UI_BTN[choice[i].glyph].h;
+            gd = UI_BTN[choice[i].glyph].data;
+        }
+        int tw = ir_text_width(&UI_TITLE, choice[i].label);
+        int tx = x + (w[i] - (gw ? gw + 6 : 0) - tw) / 2;
+        if (gd) {
+            int gy = IR_DIALOG_BAR + (dark ? 16 : 13) + (dark ? 2 : 4);
+            for (int yy = 0; yy < gh; yy++)
+                for (int xx = 0; xx < gw; xx++) {
+                    uint8_t a = gd[yy * gw + xx];
+                    if (a >= 8)
+                        ir_osos_blend(c->px, c->w, c->h, tx + xx, gy + yy, 0xFFFFFFu, a);
+                }
+            tx += gw + 6;
+        }
+        ir_text(c, &UI_TITLE, tx, opt_y + (dark ? 17 : 19), choice[i].label, 0xFFFFFFu, tw + 4);
+    }
 }
 
 IR_SKY_FN void ir_dialog(const struct ir_canvas *c, const char *title, const char *text,

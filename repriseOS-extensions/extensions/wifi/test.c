@@ -185,8 +185,10 @@ int main(void)
         assert(kb_input(&k, &ev) == KB_UNCHANGED);
         kb_press(&k);
         assert(strcmp(k.text, "acA") == 0);
+        assert(k.page == KB_LOWER); /* a capital returns the strip to abc */
 
         ev = (struct rv_input){.kind = RV_INPUT_PRESS, .button = RV_BUTTON_PLAY};
+        assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_UPPER && k.key == 0);
         assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_DIGITS && k.key == 0);
         assert(kb_char_count(&k) == 10 && strcmp(kb_key_label(&k, 0, buf), "0") == 0);
         assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_SYMBOLS && k.key == 0);

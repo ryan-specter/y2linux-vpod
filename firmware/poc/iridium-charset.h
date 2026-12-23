@@ -78,4 +78,27 @@ static inline char ir_charset_pick(int set, int pick)
     return IR_CHARSET_SETS[set][pick];
 }
 
+/* Name and label fields open on ABC, like the iPod's own name entry. */
+static inline int ir_charset_title_is_name(const char *title)
+{
+    if (!title)
+        return 0;
+    return strstr(title, "name") || strstr(title, "Name") ||
+           strstr(title, "label") || strstr(title, "Label");
+}
+
+static inline int ir_charset_start_set(const char *title)
+{
+    return ir_charset_title_is_name(title) ? 1 : 0;
+}
+
+/* After a capital letter the strip returns to abc, so the next letter is
+ * lowercase unless the owner asks for ABC again. Other sets stay put. */
+static inline int ir_charset_after_char(int set, char ch)
+{
+    if (set == 1 && ch >= 'A' && ch <= 'Z')
+        return 0;
+    return set;
+}
+
 #endif

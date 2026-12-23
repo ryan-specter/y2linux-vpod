@@ -688,37 +688,6 @@ static int choose(const char *title, const struct item *items, int n, int *selec
     }
 }
 
-/* Clickwheel text picker (abc / ABC / 123 / symbols). Returns 1 when submitted. */
-static int enter_text(const char *title, char *out, size_t size)
-{
-    int set = 0, pick = 0;
-    size_t len = strlen(out);
-
-    for (;;) {
-        int enter = ir_charset_enter_index(set), choices = enter + 1;
-        struct ir_canvas c = { panel.back, panel.width, panel.height };
-        ir_entry_screen(&c, title, "Search", "Find a song on YouTube Music", out, set, pick, 1);
-        panel_present();
-        switch (key_wait(-1)) {
-        case K_UP: pick = (pick + choices - 1) % choices; break;
-        case K_DOWN: pick = (pick + 1) % choices; break;
-        case K_SELECT:
-            if (pick == enter) return 1;
-            if (pick == ir_charset_delete_index(set)) {
-                if (len) { out[--len] = 0; }
-            } else if (len + 1 < size) { out[len++] = ir_charset_pick(set, pick); out[len] = 0; }
-            break;
-        case K_LEFT:
-            if (len) out[--len] = 0;
-            break;
-        case K_PLAY: set = (set + 1) % IR_CHARSET_COUNT; pick = 0; break;
-        case K_RIGHT: return 1;
-        case K_BACK: return 0;
-        default: break;
-        }
-    }
-}
-
 struct track_row {
     char id[48];
     char dur[16];
@@ -980,8 +949,8 @@ static void search_page(void)
             size_t len = strlen(query);
             int changed = 0;
             switch (k) {
-            case K_UP: if (pick > 0) pick--; break;
-            case K_DOWN: if (pick + 1 < choices) pick++; break;
+            case K_UP: pick = (pick + choices - 1) % choices; break;
+            case K_DOWN: pick = (pick + 1) % choices; break;
             case K_SELECT:
                 if (pick == del) {
                     if (len) { query[--len] = 0; changed = 1; }
@@ -1001,8 +970,10 @@ static void search_page(void)
                     tray_open = 0;
                     sel = nt > 0 ? 1 : 0;
                 } else if (len + 1 < sizeof query) {
-                    query[len++] = ir_charset_pick(set, pick);
+                    char ch = ir_charset_pick(set, pick);
+                    query[len++] = ch;
                     query[len] = 0;
+                    set = ir_charset_after_char(set, ch);
                     changed = 1;
                 }
                 break;

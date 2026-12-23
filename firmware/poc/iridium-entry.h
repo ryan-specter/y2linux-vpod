@@ -45,9 +45,10 @@ IR_LIST_FN void ir_entry_draw_delete(const struct ir_canvas *c, int cx, int cy, 
         ir_osos_put(c->px, c->w, c->h, x + 9, y + dy, col);
 }
 
-/* Draw just the floating glossy black keyboard tray at the bottom of the
- * screen so callers (such as YouTube Music live search) can show live results
- * above it without overlapping hint text. */
+/* Draw just the floating glossy keyboard tray at the bottom of the screen so
+ * callers (such as YouTube Music live search) can show live results above it
+ * without overlapping hint text. The OSOS overlay is already the dark Search
+ * tray; ir_dialog uses that same overlay when the dark appearance is on. */
 IR_LIST_FN void ir_entry_tray(const struct ir_canvas *c, const char *typed, int set, int pick, int wide_field)
 {
     static int first, last_set = -1;

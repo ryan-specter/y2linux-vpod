@@ -150,18 +150,19 @@ static int check_setup_copy(void)
     return words <= 30;
 }
 
-/* Every character set has a Space key: two wheel-up stops from the first
- * character wrap to Space, and Select types it. */
+/* Every character set has Space, then Delete, then Enter. From the first
+ * letter, three wheel-up stops wrap to Space, and Select types it.
+ * Name fields open on ABC, so the first set is already uppercase. */
 static int check_space_entry(struct panel *p, struct inputs *in)
 {
-    static const int keys[] = { KEY_UP, KEY_UP, KEY_ENTER, KEY_RIGHT };
+    static const int keys[] = { KEY_UP, KEY_UP, KEY_UP, KEY_ENTER, KEY_RIGHT };
     for (int set = 0; set < IR_CHARSET_COUNT; set++) {
         char out[8] = "";
         key_q_head = 0;
         key_q_count = 0;
-        if (set) {
+        /* Name entry starts on ABC, so Play once reaches 123, twice symbols, thrice abc. */
+        for (int i = 0; i < set; i++)
             key_queue[key_q_count++] = KEY_PLAYPAUSE;
-        }
         for (unsigned k = 0; k < sizeof keys / sizeof keys[0]; k++)
             key_queue[key_q_count++] = keys[k];
         if (text_entry_ex(p, in, "Your name", NULL, out, sizeof out, 0, "") != 1 ||
@@ -169,6 +170,20 @@ static int check_space_entry(struct panel *p, struct inputs *in)
             return 0;
     }
     return 1;
+}
+
+/* Name entry opens on ABC: Play is not needed, Select types a capital, then
+ * the strip returns to abc. */
+static int check_name_caps(struct panel *p, struct inputs *in)
+{
+    char out[8] = "";
+    key_q_head = 0;
+    key_q_count = 0;
+    key_queue[key_q_count++] = KEY_ENTER; /* first key of ABC is A */
+    key_queue[key_q_count++] = KEY_ENTER; /* first key of abc is a */
+    key_queue[key_q_count++] = KEY_RIGHT;
+    return text_entry_ex(p, in, "Your name", NULL, out, sizeof out, 0, "") == 1 &&
+           strcmp(out, "Aa") == 0;
 }
 
 /* The next keys a page reads, so a page that waits for input can be drawn. */
@@ -235,6 +250,10 @@ int main(int argc, char **argv)
         fprintf(stderr, "FAIL: the keyboard cannot type a space on every character set\n");
         return 1;
     }
+    if (!check_name_caps(&p, &in)) {
+        fprintf(stderr, "FAIL: name entry does not start on ABC and return to abc\n");
+        return 1;
+    }
     system_add("iPod", "Classic", "ipod");
     system_add("Rockbox", "Player", "rockbox");
     system_add("Linux", "Desktop", "linux");
@@ -275,8 +294,8 @@ int main(int argc, char **argv)
     press(KEY_BACK, 0);
     confirm_page(&p, &in, IR_SYM_CARD, "Set Up microSD Card",
                  "Set up this card?\n\n"
-                 "Everything on it is erased. Your Y2 restarts to prepare it, then you "
-                 "finish setting up your iPod.", "Erase and Restart");
+                 "Everything on it is erased. Your Y2 restarts now to prepare the card. "
+                 "Don't take the card out.", "Erase and Restart");
     dump(&p, dir, "conduit-erase");
     char typed[64] = "";
     press(KEY_BACK, KEY_BACK);
@@ -301,6 +320,20 @@ int main(int argc, char **argv)
     dump(&p, dir, "conduit-extras-info");
     if (!check_message_fits()) {
         fprintf(stderr, "FAIL: a long message runs into the title bar or the buttons\n");
+        return 1;
+    }
+    /* A one-choice alert: Menu/Back must not count as Select, or the question
+     * under a finished alert is answered by the dismiss key. */
+    message_render(&p, IR_SYM_DONE, "iPod", "You're all set");
+    press(KEY_BACK, 0);
+    if (page_wait(&in) != KEY_BACK) {
+        fprintf(stderr, "FAIL: Menu/Back on a one-choice alert did not return Back\n");
+        return 1;
+    }
+    message_render(&p, IR_SYM_DONE, "iPod", "You're all set");
+    press(KEY_ENTER, 0);
+    if (page_wait(&in) != KEY_ENTER) {
+        fprintf(stderr, "FAIL: Select on a one-choice alert did not return Enter\n");
         return 1;
     }
     /* A download as the tools report it: 1 MB a second, 6.4 of 21.5 MB in. */

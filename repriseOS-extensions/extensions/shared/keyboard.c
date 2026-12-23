@@ -131,8 +131,14 @@ int kb_press(struct kb *k)
     uint32_t chars = kb_char_count(k);
     uint32_t special;
 
-    if (k->key < chars)
-        return kb_type(k, page_chars[k->page][k->key]);
+    if (k->key < chars) {
+        char c = page_chars[k->page][k->key];
+        int r = kb_type(k, c);
+        /* One capital, then back to abc, matching Iridium name entry. */
+        if (k->page == KB_UPPER && c >= 'A' && c <= 'Z')
+            k->page = KB_LOWER;
+        return r;
+    }
     special = k->key - chars;
     switch (special) {
     case KB_SPACE:
