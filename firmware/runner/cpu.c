@@ -1498,11 +1498,13 @@ static int fast_guest_fix(struct arm_cpu *c) {
 
     /* Harmless CP15 c7 MCR (DCache clean/invalidate, drain write buffer).
      * Not WFI (crm 0, op2 4) and not ICache invalidation (crm 5 or 7), which
-     * must stay with the handler so WFI sleeps and code changes flush JIT. */
+     * must stay with the handler so WFI sleeps and code changes flush JIT, and
+     * not the clean of new program code, whose address the handler collects. */
     if ((insn & 0x0f100010u) == 0x0e000010u && ((insn >> 8) & 15u) == 15u &&
         ((insn >> 20) & 1u) == 0 && ((insn >> 16) & 15u) == 7u) {
         unsigned op2 = (insn >> 5) & 7u, crm = insn & 15u;
-        if (!(crm == 0u && op2 == 4u) && crm != 5u && crm != 7u) {
+        if (!(crm == 0u && op2 == 4u) && crm != 5u && crm != 7u &&
+            !arm_publishes_code(env_fetch, NULL, pc, insn)) {
             uint32_t nop = (insn & 0xf0000000u) | 0x01a00000u;   /* mov r0, r0 */
             mach_mem_write(pc, 4, nop);
             __builtin___clear_cache((char *)(uintptr_t)pc, (char *)(uintptr_t)(pc + 4));

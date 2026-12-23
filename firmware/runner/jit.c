@@ -1200,8 +1200,10 @@ static int t_cp15(struct tr *t, uint32_t insn, uint32_t pc) {
         return 0;
     }
 
-    /* Harmless CP15 c7 DCache clean/invalidate & drain write buffer (not WFI, not ICache inv) */
-    if (!read && crn == 7u && !(crm == 0u && op2 == 4u) && crm != 5u && crm != 7u) {
+    /* Harmless CP15 c7 DCache clean/invalidate & drain write buffer (not WFI, not
+     * ICache inv, not a line of new program code) */
+    if (!read && crn == 7u && !(crm == 0u && op2 == 4u) && crm != 5u && crm != 7u &&
+        !arm_publishes_code(g_env->fetch, g_env->ctx, pc, insn)) {
         struct fixups skip = { { 0 }, 0 };
         if (cond != 0xe) { emit_flags_in(t); emit_fwd(t, &skip, cond ^ 1); }
         emit_set_slow(t);

@@ -15,6 +15,7 @@
 #include "dev.h"
 #include "dock.h"
 #include "frameout.h"
+#include "interp.h"
 #include "machine.h"
 #include "privtrap.h"
 #include "s5l8702.h"
@@ -559,7 +560,29 @@ static void test_radio_jobs(void)
     puts("radio jobs: PASS");
 }
 
+/* Words of a guest routine by address, for arm_publishes_code. */
+static int routine_fetch(void *ctx, uint32_t pc, uint32_t *word) {
+    if (pc / 4u >= 8u) return 0;
+    *word = ((const uint32_t *)ctx)[pc / 4u];
+    return 1;
+}
+
+/* RepriseOS's routine for new program code (0x08a1b6f8): its line clean must
+ * keep trapping, because the handler needs the address. The same loop without
+ * the instruction-cache invalidation serves DMA and may become a no-op. */
+static void test_new_code_is_recognised(void) {
+    uint32_t w[8] = { 0xee070f3au, 0xe2800020u, 0xe1500001u, 0x3afffffbu,
+                      0xe3a00000u, 0xee070f9au, 0xee070f15u, 0xe12fff1eu };
+    assert(arm_publishes_code(routine_fetch, w, 0u, w[0]));
+    assert(!arm_publishes_code(routine_fetch, w, 20u, w[5]));    /* the drain */
+    w[0] = 0xee070f3eu;                                          /* clean and invalidate */
+    assert(arm_publishes_code(routine_fetch, w, 0u, w[0]));
+    w[6] = 0xe1a00000u;
+    assert(!arm_publishes_code(routine_fetch, w, 0u, w[0]));
+}
+
 int main(void) {
+    test_new_code_is_recognised();
     /* Only the live-power test below gives the runner a readable host gauge. */
     setenv("PODIUM_POWER_JSON", "/nonexistent-s5l8702-test-power", 1);
     /* 1. privtrap MSR immediate + APSR pass-through */
