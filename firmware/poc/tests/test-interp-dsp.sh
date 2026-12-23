@@ -1,13 +1,15 @@
 #!/bin/sh
 # test-interp-dsp: the host interpreter executes the ARMv5TE saturating add
-# and subtract (QADD, QSUB, QDADD, QDSUB) the way an ARM926EJ-S does.
+# and subtract (QADD, QSUB, QDADD, QDSUB) and the signed halfword multiplies
+# (SMULxy, SMULWy, SMLAxy, SMLAWy, SMLALxy) the way an ARM926EJ-S does.
 #
 # Each case puts one instruction in front of interp_run() through the fetch
 # callback (no direct RAM), runs a budget of one, and checks the destination,
 # the sticky Q flag (CPSR bit 27: set on saturation, never cleared by these
 # instructions) and the next pc. A click-wheel game executes QADD r8, r12, r0
 # at 0x18049384; before the interpreter knew these forms, the run stopped
-# there. Needs a Linux host (the runner's build target); runs on any CPU.
+# there. SMULWB was once run as SMLAWB with r0, and SMULTB as a W form: every
+# blended pixel of Spore Origins had the wrong colour. Needs a Linux host (the runner's build target); runs on any CPU.
 set -eu
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$ROOT/firmware/runner"
@@ -21,6 +23,7 @@ cat > "$tmp/t.c" <<'EOF'
 #include <string.h>
 
 static uint32_t g_word;                          /* the one instruction under test */
+static uint32_t g_r1 = 1000;                     /* the third operand of the accumulates */
 static int fetch(void *ctx, uint32_t pc, uint32_t *w) { (void)ctx; (void)pc; *w = g_word; return 1; }
 
 /* Run one instruction with r12 = m, r0 = n and the Q flag as given; check
@@ -40,6 +43,7 @@ static int one(const char *name, uint32_t insn, int32_t m, int32_t n,
     c.r[15] = 0x08000000u;
     c.r[12] = (uint32_t)m;
     c.r[0] = (uint32_t)n;
+    c.r[1] = g_r1;
     env.fetch = fetch;
     run.budget = 1;
     g_word = insn;
@@ -70,7 +74,27 @@ int main(void) {
     /* QDSUB r8, r12, r0: r8 = r12 - sat(2 * r0) */
     ok &= one("qdsub", 0xe160805cu, 10, 2, 0, 6, 0);
     ok &= one("qdsub sat", 0xe160805cu, -2, 0x40000000, 0, (int32_t)0x80000000, 1);
-    puts(ok ? "test-interp-dsp: PASS - QADD/QSUB/QDADD/QDSUB, saturation and Q"
+    /* halves: r12 = -2 : 3, r0 = 5 : -7 (top : bottom) */
+    const int32_t m = (int32_t)0xfffe0003, n = 0x0005fff9;
+    ok &= one("smulbb", 0xe168008cu, m, n, 0, 3 * -7, 0);
+    ok &= one("smultb", 0xe16800acu, m, n, 0, -2 * -7, 0);
+    ok &= one("smulbt", 0xe16800ccu, m, n, 0, 3 * 5, 0);
+    ok &= one("smultt", 0xe16800ecu, m, n, 0, -2 * 5, 0);
+    ok &= one("smlabb", 0xe108108cu, m, n, 0, 1000 + 3 * -7, 0);
+    ok &= one("smlatb", 0xe10810acu, m, n, 0, 1000 + -2 * -7, 0);
+    ok &= one("smlabt", 0xe10810ccu, m, n, 1, 1000 + 3 * 5, 1);
+    ok &= one("smlatt", 0xe10810ecu, m, n, 0, 1000 + -2 * 5, 0);
+    /* W: (r12 * half of r0) >> 16; r12 = 0x00f80000 is a red channel in Spore's blend */
+    ok &= one("smulwb", 0xe12800acu, 0x00f80000, 0x7fff0100, 0, 0xf800, 0);
+    ok &= one("smulwt", 0xe12800ecu, 0x00f80000, 0x0100ffff, 0, 0xf800, 0);
+    ok &= one("smulwb negative", 0xe12800acu, -65536, 7, 0, -7, 0);
+    ok &= one("smlawb", 0xe128108cu, 0x00f80000, 0x7fff0100, 0, 0xf800 + 1000, 0);
+    ok &= one("smlawt", 0xe12810ccu, 0x00f80000, 0x0100ffff, 0, 0xf800 + 1000, 0);
+    ok &= one("smlalbb", 0xe148108cu, 3, 7, 0, 0, 0);     /* r8:r1 = 1000 + 21, the high half stays 0 */
+    g_r1 = 0x7fffffff;
+    ok &= one("smlabb overflow", 0xe108108cu, 1, 1, 0, (int32_t)0x80000000, 1);
+    ok &= one("smlawb overflow", 0xe128108cu, 65536, 1, 0, (int32_t)0x80000000, 1);
+    puts(ok ? "test-interp-dsp: PASS - saturating adds, halfword multiplies and Q"
             : "test-interp-dsp: FAIL");
     return ok ? 0 : 1;
 }

@@ -5,6 +5,7 @@
  * click-wheel keyboard so the password never leaves RepriseOS. */
 
 #include "keyboard.h"
+#include "online.h"
 #include "radio.h"
 #include "rv_api.h"
 #include "rv_menus.h"
@@ -30,6 +31,7 @@ static char dlg_message[72];
 static char dlg_detail[64];
 static char job_ssid[64];
 static uint8_t pending_connect, pending_forget;
+static void (*go_on)(void); /* what another extension waits for a network with */
 
 static void show_result(const char *message, const char *detail)
 {
@@ -43,6 +45,20 @@ static const char *pane_caption(const struct rv_context *ctx)
     return wifi_model_pane_caption(&model);
 }
 
+/* A network is joined: leave the list, and let the extension that sent the
+ * owner here go on. */
+static int hand_back(void)
+{
+    void (*then)(void) = go_on;
+
+    if (!then || !online())
+        return 0;
+    go_on = NULL;
+    rv_ui_pop(self);
+    then();
+    return 1;
+}
+
 static void scan_done(int ok, char *text)
 {
     working_close();
@@ -54,6 +70,8 @@ static void scan_done(int ok, char *text)
         rv_ui_push(self, "wifi-result", NULL);
         return;
     }
+    if (hand_back()) /* one it knows came into reach meanwhile */
+        return;
     wifi_model_scan_reply(&model, text);
     rv_ui_refresh(self, "wifi");
 }
@@ -64,12 +82,72 @@ static void start_scan(void)
                   scan_done);
 }
 
+static void power_done(int ok, char *text)
+{
+    if (ok) {
+        start_scan(); /* on the same page */
+        return;
+    }
+    working_close();
+    wifi_model_refresh(&model);
+    rv_ui_refresh(self, "wifi");
+    show_result(T(couldnt_turn_on), text);
+    rv_ui_push(self, "wifi-result", NULL);
+}
+
+/* Off is done at once. On takes the radio seconds, so the iPod runs on, and the
+ * networks follow. */
+static void toggle_power(void)
+{
+    if (model.powered) {
+        wifi_model_toggle_power(&model);
+        rv_ui_refresh(self, NULL);
+    } else {
+        working_start(self, "wifi-working", T(wifi), T(turning_on), RADIO_OP_WIFI_POWER, "on",
+                      power_done);
+    }
+}
+
+/* Opened from Settings, or by connect() with its own `arg`. */
 static void screen_opened(const struct rv_context *ctx)
 {
-    (void)ctx;
+    if (!ctx->arg)
+        go_on = NULL;
     model.notice[0] = 0;
-    start_scan();
+    wifi_model_refresh(&model);
+    if (go_on && !model.powered)
+        toggle_power(); /* the owner asked for a network */
+    else
+        start_scan();
 }
+
+/* ---- For the other extensions (online.h) ---------------------------------- */
+
+static void known_done(int ok, char *text)
+{
+    void (*then)(void) = go_on;
+
+    (void)text;
+    working_close();
+    if (ok) {
+        go_on = NULL;
+        then();
+    } else {
+        rv_ui_push(self, "wifi", &go_on);
+    }
+}
+
+static void connect(void (*then)(void), int choose)
+{
+    go_on = then;
+    if (choose)
+        rv_ui_push(self, "wifi", &go_on);
+    else
+        working_start(self, "wifi-working", T(wifi), T(connecting), RADIO_OP_WIFI_ONLINE, "",
+                      known_done);
+}
+
+static const struct wifi_service service = {connect};
 
 static uint32_t list_count(const struct rv_context *ctx)
 {
@@ -102,9 +180,8 @@ static int list_select(const struct rv_context *ctx, uint32_t index)
 {
     (void)ctx;
     if (index == 0) {
-        wifi_model_toggle_power(&model);
-        rv_ui_refresh(self, NULL);
-        return 1;
+        toggle_power();
+        return 0;
     }
     if (index == 1) {
         start_scan();
@@ -137,8 +214,7 @@ static void ctx_scan(const struct rv_context *ctx)
 static void ctx_toggle(const struct rv_context *ctx)
 {
     (void)ctx;
-    wifi_model_toggle_power(&model);
-    rv_ui_refresh(self, NULL);
+    toggle_power();
 }
 
 static void join_done(int ok, char *text)
@@ -155,6 +231,8 @@ static void join_done(int ok, char *text)
         rv_ui_push(self, "wifi-result", NULL);
         return;
     }
+    if (hand_back())
+        return;
     wifi_model_refresh(&model);
     rv_ui_refresh(self, "wifi");
     show_result(T(connected), ssid);
@@ -357,6 +435,7 @@ static const struct rv_descriptor extension = {
     .size = sizeof extension,
     RV_SCREENS(screens),
     RV_ENTRIES(entries),
+    .service = &service,
 };
 
 const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)

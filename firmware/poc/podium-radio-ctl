@@ -24,6 +24,7 @@
 #   route [PCM]              print or set the ALSA PCM the vPod plays to
 #   wifi-state               state<TAB>ssid<TAB>ip
 #   wifi-power on|off
+#   wifi-online              switches Wi-Fi on and waits for a network it knows
 #   wifi-scan                BSSID<TAB>SIGNAL<TAB>SECURE(0|1)<TAB>SSID, strongest
 #                            entry per network name, strongest first
 #   wifi-saved               ID<TAB>SSID<TAB>FLAGS
@@ -111,6 +112,14 @@ fi
 
 ok() { echo ok; exit 0; }
 fail() { printf 'error\t%s\n' "$*"; exit 1; }
+has_address() { $WPA status 2>/dev/null | grep -q '^ip_address='; }
+# Up to 8 s for the supplicant after the radio was switched on.
+wpa_ready() {
+    for _ in $(seq 1 16); do
+        $WPA status >/dev/null 2>&1 && return
+        sleep 0.5
+    done
+}
 
 # The USB connection and accessory state the runtime reads. They are plain
 # files so every process sees the same choice without a daemon in the middle.
@@ -546,7 +555,23 @@ wifi-state)
     printf '%s\t%s\t%s\n' "${state:-OFF}" "$ssid" "$ip";;
 wifi-power)
     case "${2:-}" in on|off) y2-radio wifi "$2" >/dev/null 2>&1 || fail "the radio did not switch";; *) fail usage;; esac
+    # The supplicant answers a moment after the radio is on; a scan before that fails.
+    if [ "$2" = on ]; then wpa_ready; fi
     ok;;
+wifi-online)
+    # For something that needs the internet while the player is offline: Wi-Fi on,
+    # then time for a network it knows. The menu that asked shows the list of
+    # networks when this fails.
+    has_address && ok
+    $WPA status >/dev/null 2>&1 || y2-radio wifi on >/dev/null 2>&1 || fail "Wi-Fi did not turn on"
+    wpa_ready
+    [ "$($WPA list_networks 2>/dev/null | tail -n +2 | wc -l)" -gt 0 ] || fail "no known network"
+    $WPA reconnect >/dev/null 2>&1
+    for _ in $(seq 1 12); do
+        has_address && ok
+        sleep 1
+    done
+    fail "no known network in reach";;
 wifi-scan)
     $WPA scan >/dev/null 2>&1 || fail "Wi-Fi is off"
     sleep 4

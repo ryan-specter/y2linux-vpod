@@ -124,45 +124,13 @@ write_manager_list() {
     rm -f "$list" "$D/installed.txt.new"
 }
 
-# Quick Menu > Extras reads the cached installed-state file while RepriseOS
-# runs (iridium-install never mounts the guest volume while runner-y2 runs).
-# Refresh it from this mount so a fresh boot or a reset card shows what is
-# really installed, like installed.txt does for Get More....
+# While RepriseOS runs nobody else may mount its volume, so Quick Menu > Extras
+# and Get More... read what is installed from a file. Write it from this mount: a
+# fresh boot or a reset card then shows what is really there.
 INSTALL=${IRIDIUM_INSTALL:-/usr/bin/iridium-install}
-STATE_DIR=${IRIDIUM_INSTALL_CACHE:-/run/iridium-install}
-STATE_FILE=${IRIDIUM_INSTALL_STATE:-${STATE_DIR}/installed-state.tsv}
 write_install_state() {
-    [ -x "$INSTALL" ] || return 0
-    mkdir -p "$STATE_DIR" 2>/dev/null || return 0
-    sf=$(mktemp /tmp/reprise-state.XXXXXX) || return 0
-    : > "$sf"
-    for f in "$R"/*.rvx; do
-        [ -e "$f" ] || continue
-        b=$(basename "$f")
-        [ "$b" = "$EXCLUDE" ] && continue
-        printf 'extension\t%s\t%s\n' "${b%.rvx}" "$(sha256sum "$f" | cut -d' ' -f1)" >> "$sf"
-    done
-    for d in "$MNT"/Reprise/Games/* "$MNT"/Reprise/Apps/* "$MNT"/iPod_Control/Games_RO/*; do
-        [ -d "$d" ] || continue
-        id=$(basename "$d")
-        case "$d" in
-            */Reprise/Apps/*) k=app ;;
-            */iPod_Control/Games_RO/*) k=clickwheel ;;
-            *)
-                k=game
-                if [ -f "${IRIDIUM_GAMES:-/usr/share/iridium/games}/catalog-clickwheel.tsv" ] &&
-                   awk -F '\t' -v id="$id" '$1 == "clickwheel" && $2 == id { ok=1 } END { exit !ok }' \
-                       "${IRIDIUM_GAMES:-/usr/share/iridium/games}/catalog-clickwheel.tsv"; then
-                    k=clickwheel
-                fi
-                ;;
-        esac
-        printf '%s\t%s\tinstalled\n' "$k" "$id" >> "$sf"
-    done
-    if ! cmp -s "$sf" "$STATE_FILE" 2>/dev/null; then
-        cp "$sf" "$STATE_FILE.new" 2>/dev/null && mv "$STATE_FILE.new" "$STATE_FILE" 2>/dev/null || :
-    fi
-    rm -f "$sf" "$STATE_FILE.new"
+    [ ! -x "$INSTALL" ] || "$INSTALL" --note-installed "$MNT" >/dev/null 2>&1
+    return 0
 }
 
 if [ "$need" -eq 0 ]; then

@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Write the player's list of click-wheel games from the packages in
+games/clickwheel-games.
+
+Usage: tools/games-catalog [--check]
+
+Offered are the games with a program for the iPod classic (platform 3). Title,
+publisher and release date come from the iTunes record inside each package, so
+the player shows what the iTunes Store showed. --check only compares and fails
+when the list in the tree is not the one these packages give.
+"""
+import hashlib
+import plistlib
+import struct
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PACKAGES = ROOT / "games" / "clickwheel-games"
+CATALOG = ROOT / "firmware" / "poc" / "games" / "catalog-clickwheel.tsv"
+HEADER = "# kind\tid\tname\tversion\tfile\tsha256\tsize\tpublisher\treleased"
+
+
+def atoms(data, start, end):
+    """The (type, body start, body end) of each MP4 atom in data[start:end]."""
+    while start + 8 <= end:
+        size, kind = struct.unpack(">I4s", data[start:start + 8])
+        if size < 8 or start + size > end:
+            return
+        yield kind, start + 8, start + size
+        start += size
+
+
+def itunes_record(data):
+    """The text fields of an iTunesMetaData file: meta > ilst > KEY > data."""
+    fields = {}
+    for kind, a, b in atoms(data, 0, len(data)):
+        if kind != b"meta":
+            continue
+        for kind, a, b in atoms(data, a + 4, b):    # 4: the atom's version and flags
+            if kind != b"ilst":
+                continue
+            for key, a2, b2 in atoms(data, a, b):
+                for kind2, a3, b3 in atoms(data, a2, b2):
+                    # A data atom starts with its type (1 is UTF-8) and its language.
+                    if kind2 == b"data" and data[a3 + 1:a3 + 4] == b"\0\0\1":
+                        fields[key] = data[a3 + 8:b3].decode("utf-8", "replace")
+    return fields
+
+
+def rows():
+    """One catalog line per game that the iPod classic can run, by title."""
+    out = []
+    for path in PACKAGES.glob("*.zip"):
+        if "] copy" in path.name:
+            continue    # the same game again
+        with zipfile.ZipFile(path) as z:
+            if "Manifest.plist" not in z.namelist():
+                continue
+            manifest = plistlib.loads(z.read("Manifest.plist"))
+            record = itunes_record(z.read("iTunesMetaData"))
+        if 3 not in [p.get("PlatformID") for p in manifest["Platforms"]]:
+            continue
+        data = path.read_bytes()
+        out.append("\t".join((
+            "clickwheel", manifest["GUID"], record[b"\xa9nam"], manifest["Version"], path.name,
+            hashlib.sha256(data).hexdigest(), str(len(data)),
+            record.get(b"aART", record.get(b"\xa9ART", "")), record.get(b"\xa9day", "")[:10])))
+    return sorted(out, key=lambda line: line.split("\t")[2].casefold())
+
+
+def main():
+    text = "\n".join([HEADER, *rows()]) + "\n"
+    if "--check" in sys.argv[1:]:
+        if CATALOG.read_text() != text:
+            sys.exit(f"{CATALOG.relative_to(ROOT)} is out of date: run tools/games-catalog")
+        return
+    CATALOG.write_text(text)
+    print(f"{text.count(chr(10)) - 1} games")
+
+
+if __name__ == "__main__":
+    main()

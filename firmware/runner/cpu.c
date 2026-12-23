@@ -586,7 +586,7 @@ static int env_fetch(void *ctx, uint32_t pc, uint32_t *word) {
  *          Returns 0. The menu is a Linux program the front end starts.
  *   0x102  install the games the Game Installer extension requested; r1 is
  *          unused. Returns 0. The front end stops the guest, runs
- *          iridium-games --process, then starts the guest again. */
+ *          iridium-install --apply, then starts the guest again. */
 #define PV_CALL_RADIO_MENU 0x100u
 #define PV_CALL_RADIO_DATA 0x101u
 #define PV_CALL_GAME_INSTALL 0x102u

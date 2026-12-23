@@ -869,6 +869,8 @@ do_sync() {
         "$GAMES_TOOL" --root "$mnt" --layout auto refresh >> "$LOG" 2>&1 || \
             log "game refresh failed; encrypted games stay installed"
     fi
+    # Games in Reprise/Games whose manifest the iPod software cannot read do not start.
+    [ -x /usr/bin/iridium-install ] && /usr/bin/iridium-install --fix-games "$mnt" >> "$LOG" 2>&1
 
     ok=1
     if [ -x /usr/bin/podium-library ]; then

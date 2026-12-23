@@ -476,7 +476,9 @@ static struct jv *jfind_key(struct jv *v, const char *want, int depth)
 /* 1 once any server has answered: an empty list is then really empty, and not
  * a player without a connection. */
 static int online;
-#define OFFLINE "Couldn't reach YouTube. Check your Wi-Fi and try again."
+/* After the sentence, "offline" as a field of its own: the menu that asked then
+ * leads to Wi-Fi instead of only saying it. */
+#define OFFLINE "Couldn't reach YouTube. Check your Wi-Fi and try again.\toffline"
 
 static int http_call(const char *url, const char *post_body, const char *const *headers,
                      int max_time_s, struct sbuf *out)

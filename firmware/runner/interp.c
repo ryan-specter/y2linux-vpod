@@ -578,6 +578,13 @@ static void branch_exchange(struct arm_cpu *c, uint32_t target) {
     else { c->cpsr &= ~ARM_CPSR_T; c->r[15] = target & ~3u; }
 }
 
+/* a + b as the DSP accumulates do it: the sum wraps, and Q records the overflow */
+static uint32_t add_sticky(struct arm_cpu *c, uint32_t a, uint32_t b) {
+    uint32_t sum = a + b;
+    if ((~(a ^ b) & (a ^ sum)) >> 31) c->cpsr |= ARM_CPSR_Q;
+    return sum;
+}
+
 /* BX, BLX, CLZ, MRS/MSR, DSP extensions */
 static int exec_misc(struct ictx *x, struct vcpu *v, uint32_t insn) {
     struct arm_cpu *c = x->c;
@@ -595,7 +602,7 @@ static int exec_misc(struct ictx *x, struct vcpu *v, uint32_t insn) {
      * the firmware's integer paths use it (first hit at 0x08056060); leaving
      * it unimplemented stops a run that is otherwise healthy. Rd = pc is
      * unpredictable in the architecture, so it stays a stop. */
-    if ((insn & 0x0ff000b0u) == 0x01600080u) {
+    if ((insn & 0x0ff00090u) == 0x01600080u) {
         unsigned rd = (insn >> 16) & 0xf, rs = (insn >> 8) & 0xf, rm = insn & 0xf;
         uint32_t a = c->r[rm], b = c->r[rs];
         int32_t x = (insn & 0x20) ? (int32_t)(int16_t)(a >> 16) : (int32_t)(int16_t)a;
@@ -612,7 +619,9 @@ static int exec_misc(struct ictx *x, struct vcpu *v, uint32_t insn) {
      * of it: a run that stops on SMLAW<T> is a healthy boot stopped by one
      * missing instruction, not by the device. Bits 6 and 5 pick the halfword
      * of the second and first operand; the "W" forms multiply the full 32-bit
-     * first operand by one halfword and keep bits 31:16 of the product. */
+     * first operand by one halfword and keep bits 47:16 of the product, and
+     * there bit 5 tells SMULW (1, no third operand) from SMLAW (0). An
+     * accumulate that overflows wraps and sets the sticky Q flag. */
     if ((insn & 0x0ff00090u) == 0x01000080u) {              /* SMLAxy */
         unsigned rd = (insn >> 16) & 0xf, rn = (insn >> 12) & 0xf;
         unsigned rs = (insn >> 8) & 0xf, rm = insn & 0xf;
@@ -621,7 +630,7 @@ static int exec_misc(struct ictx *x, struct vcpu *v, uint32_t insn) {
         int32_t y = (insn & 0x40) ? (int32_t)(int16_t)(b >> 16) : (int32_t)(int16_t)b;
 
         if (rd == 15) return INTERP_STOP;
-        c->r[rd] = (uint32_t)(x * y + (int32_t)c->r[rn]);
+        c->r[rd] = add_sticky(c, (uint32_t)(x * y), c->r[rn]);
         c->r[15] = pc + 4;
         return INTERP_OK;
     }
@@ -641,9 +650,7 @@ static int exec_misc(struct ictx *x, struct vcpu *v, uint32_t insn) {
         c->r[15] = pc + 4;
         return INTERP_OK;
     }
-    if ((insn & 0x0ff00090u) == 0x01200080u ||          /* SMLAWy */
-        (insn & 0x0ff000b0u) == 0x016000a0u) {          /* SMULWy */
-        int accumulate = (insn & 0x00400000u) == 0;
+    if ((insn & 0x0ff00090u) == 0x01200080u) {              /* SMLAWy, SMULWy */
         unsigned rd = (insn >> 16) & 0xf, rn = (insn >> 12) & 0xf;
         unsigned rs = (insn >> 8) & 0xf, rm = insn & 0xf;
         int32_t b = (int32_t)c->r[rs];
@@ -651,8 +658,8 @@ static int exec_misc(struct ictx *x, struct vcpu *v, uint32_t insn) {
         int64_t p = (int64_t)(int32_t)c->r[rm] * (int64_t)y;
 
         if (rd == 15) return INTERP_STOP;
-        c->r[rd] = (uint32_t)((int32_t)(p >> 16) +
-                              (accumulate ? (int32_t)c->r[rn] : 0));
+        c->r[rd] = (insn & 0x20) ? (uint32_t)(p >> 16)
+                                 : add_sticky(c, (uint32_t)(p >> 16), c->r[rn]);
         c->r[15] = pc + 4;
         return INTERP_OK;
     }

@@ -27,6 +27,11 @@ void working_start(rv_extension_handle self, const char *screen, const char *tit
                    const char *doing, int op, const char *request,
                    void (*done)(int ok, char *text));
 
+/* What to do when the answer is that there is no internet: it leads the owner to
+ * Wi-Fi and calls `again`, which does the same work once more. online_init()
+ * sets it; without it, done() gets the sentence like any other. */
+extern void (*working_offline)(void (*again)(void));
+
 /* The page for work the extension does itself: its line, and how much of
  * `total` is done (0: no bar). Menu does nothing until working_close(). */
 void working_show(const char *doing, uint32_t at, uint32_t total);

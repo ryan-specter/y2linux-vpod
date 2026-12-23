@@ -5,7 +5,7 @@
  *
  *   reprise-assemble RECIPE DATA OSOS OUT
  *   reprise-assemble --files MANIFEST COMPONENT
- *   reprise-assemble --catalog CATALOG
+ *   reprise-assemble --catalog CATALOG     (extensions, or homebrew games and apps)
  *
  * A RepriseOS release does not ship the OS body: it ships a recipe (JSON,
  * format reprise-osos-recipe-v2) and a data blob. The recipe names Apple's
@@ -393,6 +393,74 @@ static const char *plain(int obj, const char *key, const char *allowed, char *ou
 #define LOWER "abcdefghijklmnopqrstuvwxyz0123456789-"
 #define UPPER "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
+/* Print the string member `key` of `obj` for people to read: JSON escapes
+ * resolved, line breaks and tabs as spaces, nothing when it is no string. */
+static void print_text(int obj, const char *key)
+{
+    int i = jget(obj, key);
+    if (i < 0 || jn[i].type != J_STR)
+        return;
+    for (const char *c = jn[i].s, *e = c + jn[i].n; c < e; ) {
+        unsigned long u = (unsigned char)*c++;
+        int coded = 0;
+        if (u == '\\' && c < e) {
+            u = (unsigned char)*c++;
+            if (u == 'u' && e - c >= 4) {
+                char hex[5] = { c[0], c[1], c[2], c[3], 0 };
+                u = strtoul(hex, NULL, 16);
+                coded = 1;
+                c += 4;
+            } else if (u != '"' && u != '\\' && u != '/') {
+                u = ' ';
+            }
+        }
+        if (u >= 0xd800 && u < 0xe000)
+            continue;                   /* half of an emoji: the iPod's font has none */
+        if (!coded || u < 0x80)
+            putchar(u < 0x20 ? ' ' : (int)u);
+        else if (u < 0x800)
+            printf("%c%c", (int)(0xc0 | u >> 6), (int)(0x80 | (u & 63)));
+        else
+            printf("%c%c%c", (int)(0xe0 | u >> 12), (int)(0x80 | (u >> 6 & 63)), (int)(0x80 | (u & 63)));
+    }
+}
+
+/* --catalog on the homebrew catalog (games and apps, schema 1): kind, id, name,
+ * version, SHA-256, size, address, author, description and the controls, tabs
+ * between them, one line for every entry that has a package. */
+static int print_homebrew(int list)
+{
+    for (int e = jn[list].type == J_ARR ? jn[list].child : -1; e >= 0; e = jn[e].next) {
+        char kind[8], id[64], name[64], ver[32], sha[72], url[256], repo[96];
+        int pkg = jn[e].type == J_OBJ ? jget(e, "package") : -1;
+        if (pkg < 0 || jn[pkg].type != J_OBJ ||
+            (strcmp(plain(e, "kind", LOWER, kind, sizeof kind), "game") != 0 && strcmp(kind, "app") != 0) ||
+            !plain(e, "id", LOWER UPPER "_", id, sizeof id)[0] ||
+            !plain(e, "version", LOWER ".", ver, sizeof ver)[0] ||
+            strlen(plain(pkg, "sha256", "0123456789abcdef", sha, sizeof sha)) != 64 ||
+            strncmp(plain(pkg, "url", LOWER UPPER ":/._", url, sizeof url), "https://", 8) != 0 || strstr(url, ".."))
+            continue;
+        if (!plain(e, "name", LOWER UPPER " &+/().,:!'", name, sizeof name)[0])
+            memcpy(name, id, sizeof name);
+        plain(e, "repo", LOWER UPPER "/._", repo, sizeof repo);
+        repo[strcspn(repo, "/")] = 0;   /* "RepriseOS/homebrew": the author is the owner of the repository */
+        printf("%s\t%s\t%s\t%s\t%s\t%llu\t%s\t%s\t", kind, id, name, ver, sha, jnum(pkg, "size"), url, repo);
+        print_text(e, "description");
+        putchar('\t');
+        int how = jget(e, "controls");
+        for (int q = how >= 0 && jn[how].type == J_ARR ? jn[how].child : -1, n = 0; q >= 0; q = jn[q].next) {
+            if (jn[q].type != J_OBJ)
+                continue;
+            printf("%s", n++ ? " " : "");
+            print_text(q, "input");
+            printf(": ");
+            print_text(q, "action");
+        }
+        putchar('\n');
+    }
+    return 0;
+}
+
 /* --catalog: one line per extension of the RepriseOS catalog with its newest
  * stable release for the 2.0.5 OS: id, name, version, SHA-256, size, address
  * and the ids it requires, separated by tabs. The catalog lists releases
@@ -403,6 +471,8 @@ static int print_catalog(const char *path)
     jescapes = 1;
     int top = parse_object(path, "the extension catalog");
     int list = jget(top, "extensions");
+    if (list < 0 && jget(top, "entries") >= 0)
+        return print_homebrew(jget(top, "entries"));
     if (list < 0 || jn[list].type != J_ARR)
         die("no extension list in", path);
     for (int e = jn[list].child; e >= 0; e = jn[e].next) {

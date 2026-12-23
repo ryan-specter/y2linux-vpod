@@ -17,6 +17,11 @@ static uint32_t at, total;      /* the bar for the extension's own work */
 static uintptr_t page, last_page;
 /* A list of songs fills this. Static: an extension's stack is small. */
 static char reply[8192];
+/* The work as it was asked for, to ask again once there is internet. Kept only
+ * then: a request can hold a Wi-Fi password. */
+static int asked_op;
+static char asked[256];
+void (*working_offline)(void (*again)(void));
 
 static void end_job(void)
 {
@@ -24,11 +29,21 @@ static void end_job(void)
     job_stop(&job);
 }
 
+static void again(void)
+{
+    working_start(owner, where, title, doing, asked_op, asked, finished);
+}
+
 /* The job has ended, or never started: `reply` says how. */
 static void finish(void)
 {
     int failed = radio_error_detail(reply, line, sizeof line);
 
+    if (failed && working_offline && radio_is_offline(reply)) {
+        working_close();
+        working_offline(again);
+        return;
+    }
     if (failed)
         radio_copy(reply, sizeof reply, line);
     finished(!failed, reply);
@@ -52,6 +67,10 @@ void working_start(rv_extension_handle self, const char *screen, const char *pag
     owner = self;
     where = screen;
     end_job();
+    if (working_offline && request != asked) {
+        asked_op = op;
+        radio_copy(asked, sizeof asked, request ? request : "");
+    }
     radio_copy(title, sizeof title, page_title);
     doing = text;
     finished = done;
