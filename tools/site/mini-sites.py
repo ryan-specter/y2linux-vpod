@@ -235,6 +235,7 @@ def build_site(f, docs):
 <div><p class="kicker">iPod classic firmware on your Y2</p><h2>Get it in Innioasis&nbsp;Updater.</h2></div>
 <div>
 <p><strong>This is iPod classic firmware.</strong> %(name)s is made for iPod classic hardware. vPod lets it run on your Innioasis Y2, and Innioasis Updater installs it for you.</p>
+<p><strong>Your microSD card will be wiped.</strong> Installing %(name)s sets your card up for vPod. The first start wipes and repartitions the card so your iPod gets its own partition. Copy your music and files off the card first. A card that already holds a vPod is kept as it is.</p>
 <p class="small">When the Updater entry opens:</p>
 <ol><li>Connect your Y2 to your computer and open <strong>Innioasis Updater</strong>.</li>
 <li>Choose <strong>%(name)s</strong> in the firmware list for Y2.</li>
@@ -256,7 +257,7 @@ def build_site(f, docs):
 <div>
 <p>%(status)s</p>
 <p><a class="btn" href="%(release_url)s">Open the %(version)s release</a></p>
-<p class="small">File: <code>rom_y2.zip</code>. SHA-256: <code>%(sha)s</code>. Back up your music and card first. Installing firmware erases the player.</p>
+<p class="small">File: <code>rom_y2.zip</code>. SHA-256: <code>%(sha)s</code>. Back up your music and card first. Installing firmware erases the player, then wipes and repartitions the microSD card for vPod so your iPod gets its own partition.</p>
 <p class="small"><a href="%(get)s">Read the full Innioasis Updater steps on the main site</a>.</p>
 </div>
 </div></section>
@@ -298,6 +299,8 @@ def build_site(f, docs):
 3. Click Install and leave the cable alone until the player finishes.
 
 **Coming Soon in Innioasis Updater.** Innioasis Updater releases are coming soon. Preview development builds for testers are in the release above. They are not the public Updater release yet.
+
+**Your microSD card will be wiped.** Installing %(name)s sets up the card for vPod: the first start wipes and repartitions it so your iPod gets its own partition. Back up your music and files first.
 
 ## What is inside
 
