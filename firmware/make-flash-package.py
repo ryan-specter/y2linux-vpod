@@ -163,17 +163,19 @@ def sha256(p: Path) -> str:
 def package_files(release: Path, output: Path) -> list[Path]:
     """Return the exact files that make up the release package.
 
-    The input release defines the payload and documentation set; the two
-    generated files are added explicitly.  Scanning ``output`` would also pick
-    up a debug script, ``__pycache__`` or a read-back file and checksum it,
-    leaving a ZIP whose checksum list names files it does not contain.
+    The input release defines the payload and documentation set; the
+    generated guides are added explicitly.  Scanning ``output`` would also
+    pick up a debug script, ``__pycache__`` or a read-back file and checksum
+    it, leaving a ZIP whose checksum list names files it does not contain.
+    Updater metadata and icons stay out of the package.
     """
     names = {p.relative_to(release) for p in release.rglob("*")
              if p.is_file() and output not in p.parents
              and "__pycache__" not in p.parts
-             and p.suffix != ".pyc" and p.name not in {".DS_Store", "SHA256SUMS"}}
-    names.update({Path("install.md"), Path("VPOD-FLASH.md"), Path("flash-mtkclient.py"),
-                  Path("fw_package.ini"), Path("updater.png")})
+             and p.suffix != ".pyc"
+             and p.name not in {".DS_Store", "SHA256SUMS", "fw_package.ini",
+                                "updater.png", "updater.jpg"}}
+    names.update({Path("install.md"), Path("VPOD-FLASH.md"), Path("flash-mtkclient.py")})
     return [output / name for name in sorted(names, key=lambda p: p.as_posix())]
 
 
@@ -820,8 +822,7 @@ Download, then connect the switched-off Y2.
 ## Innioasis Updater CE
 
 Drag the zip beside this folder into Innioasis Updater CE's Install Software
-screen. The package carries `fw_package.ini` and `updater.png`, so Updater
-shows its name, version and icon and checks the scatter and image files.
+screen. The package carries the scatter and image files Updater needs.
 
 ## mtkclient
 
@@ -1713,18 +1714,6 @@ def main() -> int:
     # instructions in the same folder.
     (out / "install.md").write_text(guide)
     (out / "VPOD-FLASH.md").write_text(guide)
-
-    fw_description = args.fw_description or (
-        f"{fw_name} for the Innioasis Y2 ({iversion}). First install writes BOOTIMG, "
-        "RECOVERY, ANDROID and USRDATA; the microSD card is left alone.")
-    if args.updater_icon:
-        fw_icon = args.updater_icon
-    elif single == "reprise" or "reprise" in fw_name.lower() or "reprise" in name.lower():
-        fw_icon = UPDATE_ICON_REPRISEOS
-    else:
-        fw_icon = UPDATE_ICON_IRIDIUM
-    write_fw_package(out, name=fw_name, version=iversion, description=fw_description,
-                     icon=fw_icon.resolve(), package_type=args.fw_type)
 
     files = package_files(release, out)
     (out / "SHA256SUMS").write_text("".join(f"{sha256(p)}  {p.relative_to(out).as_posix()}\n" for p in files))

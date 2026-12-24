@@ -55,7 +55,7 @@ FLAVOURS = [
             ("wheel/c-04.png", "Cover Flow on the iPod classic wheel"),
         ],
         "extra": '<p>Read about <a href="' + MAIN + 'repriseos/extensions/">the RepriseOS extensions on the Y2</a>, including the official catalog and the extensions made here.</p>',
-        "sha": "a25a8d433b59f338cf21ed640399b0b90ab1e4d0adf5b27267d510db2a8c07fb",
+        "sha": "7749c1b523eee4fda7f6f5193037e403a1a32dcae90b8a317df9f87adeb621ad",
     },
     {
         "repo": "rockbox-vpod",
@@ -81,7 +81,7 @@ FLAVOURS = [
             ("rockbox-plugins.png", "Rockbox plugins"),
         ],
         "extra": '<p>Rockbox source and documentation: <a href="https://github.com/Rockbox/rockbox">Rockbox on GitHub</a>.</p>',
-        "sha": "a576a1a6f5df7b1c59da64430f611fb777a4396a030ffdb07150ee165ff80cf9",
+        "sha": "cb85c848d6ac2034df4b4a620ab6031e9b221ecb6248f526e85f94ae33ee690b",
     },
     {
         "repo": "podbox-vpod",
@@ -103,7 +103,7 @@ FLAVOURS = [
         "status": "Preview package built from the latest PodBox iPod 6G build. Hardware verification is incomplete.",
         "shots": [],
         "extra": '<p>PodBox source: <a href="https://github.com/anthonyfletcher/podbox">anthonyfletcher/podbox on GitHub</a>.</p>',
-        "sha": "741c29a671223b22add61d28d979dd8884cfa06e3e55511f51208e6f0307b0d4",
+        "sha": "b6ad80c917469e5878878da9c1514d7e573dd31b5af11c032d615442943f50f6",
     },
     {
         "repo": "rockpod-vpod",
@@ -125,7 +125,7 @@ FLAVOURS = [
         "status": "Preview package built from RockPod 5.5. Hardware verification is incomplete.",
         "shots": [],
         "extra": '<p>RockPod source: <a href="https://github.com/nuxcodes/rockpod">nuxcodes/rockpod on GitHub</a>.</p>',
-        "sha": "bacdda47f60bafcd2430c36c404b65cd030d97cbb18e69b63985cd0de9fe2a02",
+        "sha": "de5cf9f4a8dc9ea53f0b9d9251bd24758cc50e49e1eb738db8f777657b810bc6",
     },
     {
         "repo": "ipod-classic-vpod",
@@ -151,7 +151,7 @@ FLAVOURS = [
             ("wheel/cf-open.png", "Cover Flow in iPod classic"),
         ],
         "extra": '',
-        "sha": "4b24924f313745d5d1fd5a7a6bf93d3fa3b2e7036aa8d344c82a5c0700612e0d",
+        "sha": "1155f7834fced2235df3e5772e0d34e8e628b6bee50afb013ab15918d8c39c65",
     },
 ]
 
@@ -231,7 +231,10 @@ def quick_menu_html(f):
             'Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen, '
             'on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. The Quick Menu opens over what '
             'you are doing. Turn the wheel to Bluetooth, Wi-Fi or Audio Output, press Select/OK to open it, then press Menu/Back '
-            'to close the menu and go back. Your music keeps playing.</p></div>\n'
+            'to close the menu and go back. Your music keeps playing.</p>'
+            '<p><strong>Power and Hold.</strong> The Y2 has no separate Hold switch. A short press of Power turns Hold on or off on a lit screen. '
+            'While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. '
+            'On a dark screen, Power only wakes the screen; if Hold was on, press Power again to unlock. Hold Power for about 10 seconds to restart the Y2.</p></div>\n'
             '</div></section>\n\n')
 
 
@@ -243,7 +246,8 @@ def quick_menu_md(f):
         if repo == "podbox-vpod":
             extra = " PodBox 26.12.19 has no Rockbox plugin loader, so it cannot show Rockbox plugins or `.rock` add-ons at all."
         lines += ["**Bluetooth and Wi-Fi add-ons are a work in progress.** On Rockbox and its forks, the Bluetooth and Wi-Fi add-ons are preview versions. They can change, and not every build carries every part yet." + extra, ""]
-    lines += ["**Bluetooth, Wi-Fi and Audio Output settings are always close.** Hold **Menu/Back** and **Select/OK** together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. The Quick Menu opens over what you are doing. Turn the wheel to Bluetooth, Wi-Fi or Audio Output, press Select/OK to open it, then press Menu/Back to close the menu and go back. Your music keeps playing.", ""]
+    lines += ["**Bluetooth, Wi-Fi and Audio Output settings are always close.** Hold **Menu/Back** and **Select/OK** together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. The Quick Menu opens over what you are doing. Turn the wheel to Bluetooth, Wi-Fi or Audio Output, press Select/OK to open it, then press Menu/Back to close the menu and go back. Your music keeps playing.", "",
+              "**Power and Hold.** The Y2 has no separate Hold switch. A short press of **Power** turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press Power again to unlock. Hold Power for about 10 seconds to restart the Y2.", ""]
     return "\n".join(lines)
 
 

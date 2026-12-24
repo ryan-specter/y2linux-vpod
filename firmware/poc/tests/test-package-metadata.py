@@ -45,13 +45,17 @@ with tempfile.TemporaryDirectory() as tmp:
     release.mkdir()
     (release / "BOOTIMG.img").write_bytes(b"image")
     (release / "recovery.md").write_text("upstream")
+    (release / "fw_package.ini").write_text("old")
+    (release / "updater.png").write_bytes(b"old")
+    (release / "updater.jpg").write_bytes(b"old")
     (out / "BOOTIMG.img").write_bytes(b"image")
     files = module.package_files(release, out)
     assert all(p.is_file() for p in files), [p for p in files if not p.is_file()]
     names = {p.relative_to(out).as_posix() for p in files}
-    for name in ("fw_package.ini", "updater.png", "install.md", "VPOD-FLASH.md",
-                 "flash-mtkclient.py", "recovery.md", "BOOTIMG.img"):
+    for name in ("install.md", "VPOD-FLASH.md", "flash-mtkclient.py", "recovery.md", "BOOTIMG.img"):
         assert name in names, name
+    for name in ("fw_package.ini", "updater.png", "updater.jpg"):
+        assert name not in names, name
 
     stage = tmp / "stage"
     module.stage_experience(
