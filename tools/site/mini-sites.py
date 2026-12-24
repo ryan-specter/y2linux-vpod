@@ -65,16 +65,17 @@ FLAVOURS = [
         "colour": "orange",
         "title": "Rockbox on the Innioasis Y2 with the vPod iPod Classic emulator",
         "h1": "Your iPod, your rules.",
-        "lead": "Rockbox 4.0 is iPod classic firmware. vPod, the iPod Classic emulator, runs it on the Innioasis Y2 on top of Iridium, the Linux distribution forked from Y2Linux.",
-        "desc": "Rockbox is open iPod classic firmware. vPod, the iPod Classic emulator, runs it on the Y2 atop Iridium, the Linux distribution forked from Y2Linux.",
-        "body": "Rockbox gives you folders, FLAC and Ogg, plugins and themes. This is the Rockbox 6G build made for iPod classic hardware, carried to your Y2 by vPod and Iridium.",
+        "lead": "Rockbox 4.0 is iPod classic firmware and the most feature-complete and stable Rockbox port for the Innioasis Y2, because it runs the stable iPod Classic Rockbox firmware itself. vPod, the iPod Classic emulator, runs it on the Y2 on top of Iridium, the Linux distribution forked from Y2Linux.",
+        "desc": "Rockbox is open iPod classic firmware and the most feature-complete and stable Rockbox port for the Innioasis Y2, running the stable iPod Classic Rockbox firmware. vPod runs it on the Y2 atop Iridium.",
+        "body": "Rockbox gives you folders, FLAC and Ogg, plugins and themes. This package carries the stable Rockbox 4.0 build for iPod Classic 6G, the most feature-complete and stable Rockbox port for the Y2, with vPod and Iridium underneath.",
         "inside": [
             "Rockbox 4.0 for iPod classic 6G, run by vPod on the Y2.",
+            "The most feature-complete and stable Rockbox port for the Y2, built on the stable iPod Classic Rockbox firmware.",
             "Iridium and vPod support underneath.",
             "Rockbox plugins and themes, with the limits listed in the release notes.",
         ],
         "credits": 'Rockbox is made by the Rockbox contributors at <a href="https://www.rockbox.org">rockbox.org</a>.',
-        "status": "Preview package. Hardware rows are not all complete for this exact build. Rockbox expects a Windows (FAT32) format card. The project website lists what is verified.",
+        "status": "Preview package built from the stable Rockbox 4.0 iPod Classic 6G firmware. Hardware rows are not all complete for this exact build. Rockbox expects a Windows (FAT32) format card. The project website lists what is verified.",
         "shots": [
             ("rockbox-audio.png", "Rockbox Now Playing"),
             ("rockbox-plugins.png", "Rockbox plugins"),
@@ -257,6 +258,7 @@ def build_site(f, docs):
 <h1>%(h1)s</h1>
 <p class="lead">%(lead)s</p>
 <p class="body">%(body)s</p>
+<p class="small"><strong>Choose your firmware.</strong> This is one of the iPod Classic firmwares available to install on an Innioasis Y2. The project is for running the iPod Classic firmware you choose, and this page covers the %(name)s choice.</p>
 <p class="small"><strong>What is vPod?</strong> vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2. <strong>What is Iridium?</strong> Iridium is the Linux distribution forked from <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a> that runs it on the Innioasis Y2. <a href="%(main)show-it-was-built/">Read the technical story for developers</a>.</p>
 <p class="actions"><a class="btn" href="%(release_url)s">Preview release</a><a class="btn" href="%(issues)s">Report issues</a><a class="btn" href="%(main)sget/#preview">All preview builds</a><a class="btn" href="#get-it">Get it in Innioasis Updater</a></p>
 <p class="small">Preview development build. Not a finished public release. Innioasis Updater entry: coming soon. Discord: <a href="https://discord.gg/zHrT2zrcek">Innioasis / Timmkoo mod community</a>.</p>
