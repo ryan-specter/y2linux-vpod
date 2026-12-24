@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Turn print-button names in site copy into the solar button glyphs.
+
+The glyph artwork comes from y1-community/solar (www/assets/btn_*.png). CSS
+masks let each glyph take the colour of the text around it. Use glyph_css() in
+a stylesheet and glyphify() on finished HTML.
+"""
+import re
+
+BUTTONS = {
+    'back': ('btn_back.png', 127 / 48, 'Menu/Back'),
+    'ok': ('btn_ok.png', 1, 'Select/OK'),
+    'play': ('btn_play_pause.png', 133 / 48, 'Play/Pause'),
+    'prev': ('btn_prev.png', 92 / 48, 'Previous'),
+    'next': ('btn_next.png', 92 / 48, 'Next'),
+    'wheel': ('btn_wheel.png', 1, 'Click Wheel'),
+}
+
+
+def glyph(name):
+    """One inline glyph that takes the colour of its surrounding text."""
+    _, _, label = BUTTONS[name]
+    return ('<span class="ug ug-%s" role="img" aria-label="%s" title="%s"></span>'
+            % (name, label, label))
+
+
+def glyph_css(prefix):
+    """CSS for the glyphs. `prefix` is relative to the stylesheet, e.g. '../assets/'."""
+    out = ['.ug{display:inline-block;height:1em;vertical-align:-.16em;margin:0 .06em;'
+           'background-color:currentColor;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;'
+           '-webkit-mask-position:center;mask-position:center;-webkit-mask-size:contain;'
+           'mask-size:contain}']
+    for name, (file, ratio, _) in BUTTONS.items():
+        url = prefix + file
+        out.append('.ug-%s{width:%.3fem;-webkit-mask-image:url("%s");mask-image:url("%s")}'
+                   % (name, ratio, url, url))
+    return '\n'.join(out) + '\n'
+
+
+# Phrases that contain a button word but are screen names or commands, not buttons.
+KEEP = [
+    'Main Menu', 'Quick Menu', 'Music Menu', 'Chapter Menu', 'Sound Menu',
+    'Menu Covers', 'Up Next', 'Play Next', 'Play Last', 'Play Count', 'Play all',
+    'Next on the list', 'Next Track', 'Select Album', 'Select All',
+    'Button drawings', 'button drawings', 'wheel symbols', 'wheel symbol',
+]
+SKIP_TAGS = {'pre', 'code', 'script', 'style', 'svg', 'textarea', 'title', 'summary'}
+
+
+def _text(segment):
+    held = {}
+    for i, phrase in enumerate(KEEP):
+        if phrase in segment:
+            key = '\x00%d\x00' % i
+            held[key] = phrase
+            segment = segment.replace(phrase, key)
+    tokens = {}
+    def g(name):
+        key = '\x01%d\x01' % len(tokens)
+        tokens[key] = glyph(name)
+        return key
+    # Long forms first. Inserted markup stays behind a token, so its aria labels are not replaced.
+    segment = re.sub(r'Menu/Back', lambda m: g('back'), segment)
+    segment = re.sub(r'(?:Select|Center)/OK', lambda m: g('ok'), segment)
+    segment = re.sub(r'Play/Pause', lambda m: g('play'), segment)
+    segment = re.sub(r'\bClick [Ww]heel\b', lambda m: g('wheel'), segment)
+    segment = re.sub(r'\bclick wheel\b', lambda m: g('wheel'), segment)
+    segment = re.sub(r'\b([Tt]he) wheel\b', lambda m: m.group(1) + ' ' + g('wheel'), segment)
+    segment = re.sub(r'\bSelect\b', lambda m: g('ok'), segment)
+    segment = re.sub(r'\bCenter\b', lambda m: g('ok'), segment)
+    segment = re.sub(r'\bPrevious\b', lambda m: g('prev'), segment)
+    segment = re.sub(r'\bNext\b', lambda m: g('next'), segment)
+    segment = re.sub(r'\bPlay\b', lambda m: g('play'), segment)
+    segment = re.sub(r'\bMenu\b', lambda m: g('back'), segment)
+    for key, phrase in held.items():
+        segment = segment.replace(key, phrase)
+    for key, markup in tokens.items():
+        segment = segment.replace(key, markup)
+    return segment
+
+
+def glyphify(html_text):
+    """Replace button names in visible HTML text. Tags, attributes and code stay as they are."""
+    parts = re.split(r'(<[^>]*>)', html_text)
+    skip = []
+    out = []
+    for part in parts:
+        if part.startswith('<') and part.endswith('>'):
+            m = re.match(r'<\s*(/?)\s*([A-Za-z0-9]+)', part)
+            if m:
+                closing, tag = m.group(1), m.group(2).lower()
+                if tag in SKIP_TAGS:
+                    if closing:
+                        if skip and skip[-1] == tag:
+                            skip.pop()
+                    elif not part.rstrip().endswith('/>'):
+                        skip.append(tag)
+            out.append(part)
+        else:
+            out.append(part if skip else _text(part))
+    return ''.join(out)

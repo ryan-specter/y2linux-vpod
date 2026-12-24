@@ -1,0 +1,97 @@
+#!/bin/sh
+# Set a Bluetooth audio device's level to the level the player wants.
+#
+# usage: podium-btvol ADDRESS PERCENT   (PERCENT 0-100)
+#        podium-btvol --open ADDRESS
+#
+# On an A2DP route the guest's PCM goes through BlueALSA, and BlueALSA's
+# per-PCM volume is where this player's loudness lives. Two modes exist:
+#
+#   native  the value is forwarded to the headset as AVRCP SetAbsoluteVolume,
+#           so the level depends on the headset obeying AVRCP - a headset that
+#           ignores it (or was left at a low level by an earlier player) stays
+#           quiet no matter what we ask for;
+#   soft    BlueALSA applies the value to the samples itself, so the level is
+#           heard on any headset and the device's own buttons are left alone.
+#
+# This player uses the software mode, because the headset's own control is
+# neither reliable nor ours to move during playback. `--open` is the one
+# exception, run once when a stream starts: while the PCM is still in native
+# mode it opens the headset to full (AVRCP 127), undoing any low level an
+# earlier session left behind, and only then switches the PCM to software
+# volume. Without that step a headset already driven to, say, 40% would stay
+# quiet with the samples scaled down on top of it.
+#
+# The level is absolute, so setting it twice is the same as setting it once.
+# The PCM object exists only while a stream is open, and its path names the
+# adapter, the device address and the A2DP source PCM:
+#   /org/bluealsa/hci0/dev_4C_FE_2E_5D_0A_40/a2dpsrc/sink
+# so it is found by walking BlueALSA's object tree rather than assumed.
+#
+# Exit status: 0 level set, 1 bad argument, 2 the device has no A2DP stream,
+# 3 BlueALSA refused the change.
+set -eu
+
+mode=level
+case "${1:-}" in
+    --open)
+        mode=open
+        mac=${2:-}
+        ;;
+    *)
+        mac=${1:-}
+        pct=${2:-}
+        ;;
+esac
+case "$mac" in
+    [0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]) ;;
+    *) echo "podium-btvol: not a device address" >&2; exit 1 ;;
+esac
+
+# AVRCP's absolute volume scale is 0-127 over the device's full range; each
+# byte of the PCM's per-channel value carries the level in its low 7 bits.
+hex='0x7f'
+if [ "$mode" = level ]; then
+    case "$pct" in
+        ''|*[!0-9]*) echo "podium-btvol: not a percentage" >&2; exit 1 ;;
+    esac
+    [ "$pct" -le 100 ] || { echo "podium-btvol: percentage above 100" >&2; exit 1; }
+    hex=$(printf '0x%02x' "$((pct * 127 / 100))")
+fi
+
+# BlueALSA names the device node after the address with colons as underscores.
+want=$(printf '%s' "$mac" | tr 'a-f:' 'A-F_')
+
+path=$(gdbus introspect -r --system --dest org.bluealsa \
+        --object-path /org/bluealsa 2>/dev/null |
+       grep -o "/org/bluealsa/hci[0-9]*/dev_${want}/a2dpsrc/sink" | head -n 1) || true
+if [ -z "$path" ]; then
+    echo "podium-btvol: $mac has no A2DP stream" >&2
+    exit 2
+fi
+
+# prop PROPERTY VALUE: write one PCM property. An older BlueALSA may not offer
+# SoftVolume; the caller treats that as "software volume unavailable" and the
+# level still reaches the headset as AVRCP, so this must not abort.
+prop() {
+    gdbus call --system --dest org.bluealsa --object-path "$path" \
+        --method org.freedesktop.DBus.Properties.Set \
+        org.bluealsa.PCM1 "$1" "$2" >/dev/null 2>&1
+}
+
+if [ "$mode" = open ]; then
+    prop SoftVolume false || true          # still forwarding: AVRCP moves the headset
+    if ! prop Volume "<[byte 0x7f, byte 0x7f]>"; then
+        echo "podium-btvol: BlueALSA refused full volume on $path" >&2
+        exit 3
+    fi
+    prop SoftVolume true || true           # from here the samples carry the level
+    exit 0
+fi
+
+prop SoftVolume true || true
+if ! prop Volume "<[byte $hex, byte $hex]>"; then
+    echo "podium-btvol: BlueALSA refused volume $pct on $path" >&2
+    exit 3
+fi
+exit 0

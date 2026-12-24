@@ -1,0 +1,237 @@
+#!/bin/sh
+# iridium-reprise-extensions: install, remove and list the Classic guest's
+# RepriseOS extensions and homebrew games on the volume it boots from.
+#
+# The guest cannot reach the network or the rest of the volume: an extension
+# writes only its own data folder. This tool is the other half of the handoff.
+# It mounts the vPod volume (the same volume the guest reads `/Reprise` from),
+# copies the bundled set or the games in, and writes the list and the answer
+# back into the manager's data folder for the Extras > Extensions app.
+#
+# Usage:
+#   iridium-reprise-extensions              show the installed set
+#   iridium-reprise-extensions --status     same, and refresh the app's list
+#   iridium-reprise-extensions --install    install or update the bundled set
+#   iridium-reprise-extensions --games      install the homebrew games
+#   iridium-reprise-extensions --process    honour the app's request, else install
+#   iridium-reprise-extensions --requests   honour the app's request, else nothing
+#   iridium-reprise-extensions --remove ID  move one extension out of the set
+#   iridium-reprise-extensions --remove-game NAME  move one game out of the set
+#
+# The Classic guest must be stopped: two writers on one FAT volume corrupt it.
+# The bundled files live in /usr/share/iridium/rvx and /usr/share/iridium/games.
+set -u
+
+VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+BUNDLE=${IRIDIUM_RVX_BUNDLE:-/usr/share/iridium/rvx}
+GAMES=${IRIDIUM_GAMES:-/usr/share/iridium/games}
+# Battery and charge status come from the guest firmware on modeled hardware;
+# this display extension is never installed or carried forward.
+EXCLUDE=battery-percentage.rvx
+MNT=
+
+say() { printf '%s\n' "$*"; }
+fail() { say "error: $*" >&2; exit 1; }
+
+cleanup() {
+    [ -n "$MNT" ] || return 0
+    "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1
+    rmdir "$MNT" 2>/dev/null
+}
+trap cleanup EXIT INT TERM
+
+[ -x "$VPOD" ] || fail "iridium-vpod is missing"
+if pidof runner-y2 >/dev/null 2>&1 || pidof podium-emulator >/dev/null 2>&1; then
+    fail "Close your iPod first."
+fi
+MNT=$(mktemp -d /tmp/reprise-ext.XXXXXX) || fail "no temp folder"
+why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || fail "${why:-Your iPod is busy. Try again.}"
+R="$MNT/Reprise"
+DATA="$R/Data/Extensions/extension-manager"
+mkdir -p "$DATA" || fail "the guest volume has no Reprise folder"
+
+# The RepriseOS core loads no extension unless the body it runs is also at
+# /Reprise/Firmware/reprise.bin, where a RepriseOS install leaves it on an
+# iPod (measured 2026-12-22: with the file, Settings lists CFW Info and the
+# extension rows; without it, none). The runner boots the body from /data, so
+# the volume gets the same bytes. Copied and compared before it replaces the
+# old copy, so a short write never leaves a truncated body on the volume.
+# shortcut: the core accepts only the release file with its 2048-byte header
+# (measured on 0.5.1 and 0.5.5); a bare body is copied but ignored, so a
+# build that stages a bare body must stage the headed release file instead.
+BODY=${IRIDIUM_REPRISE_BODY:-/data/podium/guest/classic/reprise.bin}
+install_body() {
+    fw="$MNT/Reprise/Firmware/reprise.bin"
+    [ -f "$BODY" ] || return 0
+    cmp -s "$BODY" "$fw" && return 0
+    if mkdir -p "$MNT/Reprise/Firmware" && cp "$BODY" "$fw.new" && cmp -s "$BODY" "$fw.new" &&
+        mv "$fw.new" "$fw"; then
+        echo "installed: the RepriseOS body at /Reprise/Firmware/reprise.bin"
+        return 0
+    fi
+    rm -f "$fw.new"
+    echo "error: cannot copy the RepriseOS body to the vPod volume (is it full?)" >&2
+    return 1
+}
+
+count_ext() {
+    n=0
+    for f in "$R"/Extensions/*.rvx; do
+        [ -e "$f" ] && n=$((n + 1))
+    done
+    echo "$n"
+}
+
+count_games() {
+    n=0
+    for g in "$R"/Games/*; do
+        [ -d "$g" ] && n=$((n + 1))
+    done
+    echo "$n"
+}
+
+# "1 game", "2 games": a count with its noun, for the answer the guest shows.
+counted() {
+    if [ "$1" = 1 ]; then echo "1 $2"; else echo "$1 $3"; fi
+}
+
+# The catalog title of a click-wheel game folder (its numeric id), or nothing
+# for a folder the catalog does not list, such as homebrew named by itself.
+game_title() {
+    awk -F '\t' -v id="$1" '$1 == "clickwheel" && $2 == id { print $3; exit }' \
+        "$GAMES/catalog-clickwheel.tsv" 2>/dev/null
+}
+
+# A game's list line: the title follows a tab, so Extras > Extensions can
+# show "PAC-MAN" instead of "14020" and still ask to remove folder 14020.
+game_line() {
+    title=$(game_title "$1")
+    if [ -n "$title" ]; then printf 'game:%s\t%s\n' "$1" "$title"; else printf 'game:%s\n' "$1"; fi
+}
+
+write_list() {
+    : > "$DATA/installed.txt"
+    for f in "$R"/Extensions/*.rvx; do
+        [ -e "$f" ] && printf 'ext:%s\n' "$(basename "$f")" >> "$DATA/installed.txt"
+    done
+    for g in "$R"/Games/*; do
+        [ -d "$g" ] && game_line "$(basename "$g")" >> "$DATA/installed.txt"
+    done
+}
+
+write_result() {
+    printf '%s\n%s\n' "$1" "$2" > "$DATA/result.txt"
+}
+
+status() {
+    write_list
+    summary="$(counted "$(count_ext)" extension extensions), $(counted "$(count_games)" game games)"
+    write_result "$summary" "Extras"
+    say "ok: $summary"
+}
+
+install_set() {
+    [ -d "$BUNDLE" ] || fail "no bundled extensions in $BUNDLE"
+    stage="$R/Extensions.new"
+    rm -rf "$stage"
+    mkdir -p "$stage" || fail "Your iPod is full."
+    n=0
+    for f in "$BUNDLE"/*.rvx; do
+        [ -e "$f" ] || continue
+        base=$(basename "$f")
+        [ "$base" = "$EXCLUDE" ] && continue
+        cp "$f" "$stage/" || fail "cannot copy $base"
+        cmp -s "$f" "$stage/$base" || fail "$base did not copy"
+        n=$((n + 1))
+    done
+    [ "$n" -gt 0 ] || fail "the bundle holds no .rvx"
+    # Extensions the bundle does not ship stay installed: they may belong to
+    # the device or to another module, and an update must not delete them.
+    for f in "$R"/Extensions/*.rvx; do
+        [ -e "$f" ] || continue
+        base=$(basename "$f")
+        [ "$base" = "$EXCLUDE" ] && continue
+        [ -e "$stage/$base" ] || cp "$f" "$stage/$base" || fail "cannot keep $base"
+    done
+    rm -rf "$R/Extensions.old"
+    if [ -d "$R/Extensions" ]; then
+        mv "$R/Extensions" "$R/Extensions.old" || fail "cannot move the old set"
+    fi
+    mv "$stage" "$R/Extensions" || fail "cannot switch to the new set"
+    install_body || fail "the extensions need the RepriseOS body on the volume"
+    status >/dev/null
+    write_result "$(counted "$n" extension extensions) installed" "Start your iPod"
+    say "ok: $(counted "$n" extension extensions) installed"
+}
+
+install_games() {
+    [ -d "$GAMES" ] || fail "no bundled games in $GAMES"
+    mkdir -p "$R/Games"
+    n=0
+    for z in "$GAMES"/*.zip; do
+        [ -e "$z" ] || continue
+        unzip -oq "$z" -d "$MNT" || fail "cannot unpack $(basename "$z")"
+        n=$((n + 1))
+    done
+    [ "$n" -gt 0 ] || fail "the games folder holds no .zip"
+    status >/dev/null
+    write_result "$(counted "$n" "game package" "game packages") installed" "Start your iPod"
+    say "ok: $(counted "$n" "game package" "game packages") installed"
+}
+
+remove_ext() {
+    id=$1
+    case "$id" in ""|*/*|*..*) fail "bad extension id: $id" ;; esac
+    file="$R/Extensions/$id.rvx"
+    [ -f "$file" ] || fail "not installed: $id"
+    mkdir -p "$R/Extensions.removed"
+    mv "$file" "$R/Extensions.removed/$id.rvx" || fail "cannot remove $id"
+    status >/dev/null
+    write_result "$id removed" "Start your iPod"
+    say "ok: $id removed"
+}
+
+remove_game() {
+    name=$1
+    case "$name" in ""|*/*|*..*) fail "bad game name: $name" ;; esac
+    dir="$R/Games/$name"
+    [ -d "$dir" ] || fail "not installed: $name"
+    mkdir -p "$R/Games.removed"
+    mv "$dir" "$R/Games.removed/$name" || fail "cannot remove $name"
+    status >/dev/null
+    shown=$(game_title "$name")
+    write_result "${shown:-$name} removed" "Start your iPod"
+    say "ok: ${shown:-$name} removed"
+}
+
+process_request() {
+    req="$DATA/request"
+    if [ -f "$req" ]; then
+        while IFS= read -r line; do
+            case "$line" in
+                install) install_set ;;
+                games) install_games ;;
+                remove\ *) remove_ext "${line#remove }" ;;
+                remove-game\ *) remove_game "${line#remove-game }" ;;
+                "") ;;
+                *) say "skip: $line" ;;
+            esac
+        done < "$req"
+        rm -f "$req"
+    else
+        install_set
+    fi
+}
+
+case "${1:---status}" in
+    --status|"") status ;;
+    --install) install_set ;;
+    --games) install_games ;;
+    --process) process_request ;;
+    # Only what the owner asked for in the guest; nothing asked, nothing done.
+    --requests) if [ -f "$DATA/request" ]; then process_request; else say "ok: nothing to do"; fi ;;
+    --remove) [ $# -ge 2 ] || fail "give an extension id"; remove_ext "$2" ;;
+    --remove-game) [ $# -ge 2 ] || fail "give a game folder name"; remove_game "$2" ;;
+    -h|--help) sed -n '2,26p' "$0" | sed 's/^# \?//' ;;
+    *) fail "unknown option: $1" ;;
+esac

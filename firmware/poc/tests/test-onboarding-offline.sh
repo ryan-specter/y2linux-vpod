@@ -15,7 +15,7 @@ grep -q 'Choose a Network' "$c" || fail "onboarding Wi-Fi does not name Choose a
 grep -q 'keep the version already on this Y2' "$c" || fail "onboarding Wi-Fi copy hides the packaged version"
 grep -q 'UG_BACK, "Use this version"' "$c" || fail "onboarding firmware does not offer Use this version"
 grep -q 'Using the %s already on this Y2' "$c" || fail "offline onboarding does not say it is using the packaged firmware"
-grep -q 'Press Select to continue' "$c" || fail "offline onboarding does not name Select"
+grep -q 'Press {OK} to continue' "$c" || fail "offline onboarding does not draw the OK button glyph"
 grep -q 'UG_OK, "Try Again"' "$c" || fail "a failed onboarding download does not offer Try Again"
 grep -q 'could not reach the RepriseOS release server' "$u" &&
     fail "update script still dies with the generic release-server line"

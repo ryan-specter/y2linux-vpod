@@ -129,7 +129,7 @@ static int play_once(const char *path, int out, const char *meta, int first,
     AVRational tb = fmt->streams[stream]->time_base;
     if (start_ms > 0) {
         int64_t target = (int64_t)start_ms * 1000;
-        if (avformat_seek_file(fmt, -1, INT64_MIN, target, target, 0) < 0)
+        if (avformat_seek_file(fmt, -1, INT64_MIN, target, target, AVSEEK_FLAG_BACKWARD) < 0)
             fprintf(stderr, "podium-video: seek to %d ms failed; playing from start\n", start_ms);
         else
             avcodec_flush_buffers(codec);
@@ -165,10 +165,17 @@ static int play_once(const char *path, int out, const char *meta, int first,
                 int stride[4] = { PANEL_W * 2 };
                 sws_scale(sws, (const uint8_t *const *)frame->data, frame->linesize,
                           0, codec->height, dst, stride);
+                uint32_t pts_ms = 0;
+                if (frame->best_effort_timestamp != AV_NOPTS_VALUE)
+                    pts_ms = (uint32_t)av_rescale_q(frame->best_effort_timestamp, tb,
+                                                   (AVRational){1, 1000});
+                else
+                    pts_ms = (uint32_t)(seq * (unsigned)(frame_us / 1000));
                 put32(hdr, FRAME_MAGIC);
                 put16(hdr + 4, PANEL_W);
                 put16(hdr + 6, PANEL_H);
                 put32(hdr + 8, ++seq);
+                put32(hdr + 12, pts_ms);
                 if (write_all(out, hdr, sizeof hdr) < 0 ||
                     write_all(out, rgb, sizeof rgb) < 0)
                     { ret = -1; av_frame_unref(frame); goto out; }

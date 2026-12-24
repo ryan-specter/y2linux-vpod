@@ -353,7 +353,7 @@ static void search_draw(const struct rv_context *ctx, int width, int height)
     if (tray_open) {
         const char *status = live_busy ? T(searching)
                            : !kb.text[0] ? T(search_prompt)
-                           : ytm.song_count ? "Menu: browse results"
+                           : ytm.song_count ? "{BACK}: browse results"
                            : T(no_songs);
         kb_head(KB_TILE_SEARCH, kb.text[0] ? kb.text : T(youtube_music), status, width);
         int y = 55;

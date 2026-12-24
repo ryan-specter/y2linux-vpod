@@ -1,0 +1,62 @@
+#!/bin/sh
+# freebuff: honest ARMv7 CLI helper inside the Iridium desktop shell.
+#
+# Upstream freebuff distributes precompiled native binaries for 64-bit CPUs
+# (x64 and arm64) and does not ship 32-bit armv7 binaries. On the 32-bit
+# MT6582 Y2, this wrapper either forwards to a configured 64-bit SSH host
+# (IRIDIUM_FREEBUFF_HOST) or guides the user directly to the native ARMv7
+# alternatives prewired on Iridium: Google's Node.js gemini CLI (if installed)
+# and the lightweight iridium-ai Gemini terminal assistant.
+set -u
+
+if [ -n "${IRIDIUM_FREEBUFF_HOST:-}" ]; then
+    exec ssh -t "$IRIDIUM_FREEBUFF_HOST" freebuff "$@"
+fi
+
+if [ "${1:-}" = "--gemini" ]; then
+    shift
+    if command -v gemini >/dev/null 2>&1; then
+        exec gemini "$@"
+    fi
+fi
+
+cat <<'MSG'
+freebuff (ARMv7 notice):
+  Upstream npm package 'freebuff' ships 64-bit native binaries only (x64/arm64)
+  and does not run natively on this 32-bit ARMv7 (MT6582) CPU.
+
+Native AI coding & terminal helpers on your Innioasis Y2:
+  1. iridium-ai    — Lightweight Gemini CLI + voice assistant (<2 MB RAM, ready now)
+  2. gemini        — Google Gemini CLI on Node.js (runs with Google account login)
+  3. Remote host   — Set IRIDIUM_FREEBUFF_HOST=user@host to proxy over SSH
+MSG
+
+if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+    exit 0
+fi
+
+if command -v gemini >/dev/null 2>&1; then
+    echo ""
+    echo "Node.js gemini CLI is installed at: $(command -v gemini)"
+    if [ -t 0 ]; then
+        printf "Launch [g]emini CLI, [i]ridium-ai, or [q]uit? [g/i/Q]: "
+        read -r ch || exit 0
+        case "$ch" in
+            g|G) exec gemini "$@" ;;
+            i|I) exec /usr/bin/iridium-ai ;;
+        esac
+    fi
+    exit 0
+fi
+
+if [ -t 0 ] && [ -x /usr/bin/iridium-ai ]; then
+    echo ""
+    echo "Tip: install Google's Node.js Gemini CLI onto the SD card apps volume with:"
+    echo "  iridium-desktop install-gemini-cli   (run as root on host)"
+    printf "Launch iridium-ai instead? [y/N]: "
+    read -r ch || exit 0
+    case "$ch" in
+        y|Y) exec /usr/bin/iridium-ai ;;
+    esac
+fi
+exit 1

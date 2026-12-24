@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Web
+Comment=Browse the web (NetSurf, light enough for this player)
+Exec=netsurf
+Icon=netsurf
+Terminal=false

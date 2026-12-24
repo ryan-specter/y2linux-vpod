@@ -1,0 +1,33 @@
+Proof email for observe
+
+claim      Mac camera shows the Y2 on Login; Colima guest keys moved Music to Playlists and Menu; player SSH still down
+date       2026-12-23 (UTC)
+agent      grok-t16u
+evidence   /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-23-owner-observe
+
+build
+  runner-host=4111528f
+  reprise.bin=b090a433
+  runner-y2=f28dcd72
+
+commands
+  tools/cam-shot docs/evidence/2026-12-23-owner-observe/cam-after-vm-keys.png
+  Colima runner-host stdin Select/e/e/Select/M/q
+  tools/test-all --only owner-observe --build never --device off
+
+observed
+  - Camera: player Login screen, Classic not in frame
+  - VM frames: Genius Mixes, Playlists, Menu back to Music
+  - test-owner-observe PASS; mic room sample peak -30.6 dBFS
+
+not observed
+  - Y2 SSH, keys.fifo, speaker, Classic paired run, Iridium menus on the player
+
+attachments (the proof; open these)
+  cam-after-vm-keys.png                       1149864 B  sha256 d82a0846f629d705289557e02cc5504fe664994f33e8824f62dab24b3abdd2b5
+  frame-0018.png                                28284 B  sha256 3bf6c3959ab42362a3a937a378ad6736fc75155bb3022fc39826736197141114
+  frame-0045.png                                27665 B  sha256 d7b69c37a9a4aea4ecd4d2a88385371d236c4aae84d2b19540e75b9174b75e36
+  frame-0054.png                                27091 B  sha256 dd946b63561c2ec954bd28754bcd8bbdcdf283d87732835329101b3b53372b55
+  mic-owner-observe.wav                        192078 B  sha256 671ef2abc76b672e16f9846b629a07e01cc8ad8f9bea47b3e1d25de7d8ebe125
+
+Next: When 192.168.1.90 answers, film Login, run e2e-guest --no-restart, pair Classic, do not flash

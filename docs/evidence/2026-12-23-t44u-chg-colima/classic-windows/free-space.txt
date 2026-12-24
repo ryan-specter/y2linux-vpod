@@ -1,0 +1,9 @@
+Windows card after iPod Classic first-install boot (Colima, 2026-12-23).
+
+s02: Y2Linux 816 MB, vPod 3276 MB
+fs: vfat 16777216
+FAT free_mb 3258.1 size_mb 3258.8 bavail 104259
+classic-view.size 3514101760
+osos-2.0.5.body md5 9e550058, 10 patches, 0 B cfw (retail, not Reprise).
+27 frames, 389 colours. Language then iPod menu with Voice Memos, Photos.
+pmu reset 4b=00 (VPOD_USB_VBUS=0).

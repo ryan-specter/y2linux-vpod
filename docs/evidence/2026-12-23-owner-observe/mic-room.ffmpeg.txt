@@ -1,0 +1,60 @@
+[aist#0:0/pcm_s16le @ 0x7810c18180] Guessed Channel Layout: mono
+Input #0, wav, from 'docs/evidence/2026-12-23-owner-observe/mic-room.wav':
+  Metadata:
+    encoder         : Lavf63.16.100
+  Duration: 00:00:04.00, bitrate: 768 kb/s
+  Stream #0:0: Audio: pcm_s16le ([1][0][0][0] / 0x0001), 48000 Hz, mono, s16, 768 kb/s
+Stream mapping:
+  Stream #0:0 -> #0:0 (pcm_s16le (native) -> pcm_s16le (native))
+Press [q] to stop, [?] for help
+Output #0, null, to 'pipe:':
+  Metadata:
+    encoder         : Lavf63.16.100
+  Stream #0:0: Audio: pcm_s16le, 48000 Hz, mono, s16, 768 kb/s
+    Metadata:
+      encoder         : Lavc63.24.100 pcm_s16le
+[Parsed_astats_0 @ 0x7810c2cc00] Channel: 1
+[Parsed_astats_0 @ 0x7810c2cc00] DC offset: -0.000003
+[Parsed_astats_0 @ 0x7810c2cc00] Min level: -29.000000
+[Parsed_astats_0 @ 0x7810c2cc00] Max level: 32.000000
+[Parsed_astats_0 @ 0x7810c2cc00] Min difference: 0.000000
+[Parsed_astats_0 @ 0x7810c2cc00] Max difference: 10.000000
+[Parsed_astats_0 @ 0x7810c2cc00] Mean difference: 2.324867
+[Parsed_astats_0 @ 0x7810c2cc00] RMS difference: 2.919996
+[Parsed_astats_0 @ 0x7810c2cc00] Peak level dB: -60.205734
+[Parsed_astats_0 @ 0x7810c2cc00] RMS level dB: -70.036387
+[Parsed_astats_0 @ 0x7810c2cc00] RMS peak dB: -71.400067
+[Parsed_astats_0 @ 0x7810c2cc00] RMS through dB: -72.211542
+[Parsed_astats_0 @ 0x7810c2cc00] Crest factor: 3.101220
+[Parsed_astats_0 @ 0x7810c2cc00] Flat factor: 0.000000
+[Parsed_astats_0 @ 0x7810c2cc00] Peak count: 2
+[Parsed_astats_0 @ 0x7810c2cc00] Abs Peak count: 1
+[Parsed_astats_0 @ 0x7810c2cc00] Noise floor dB: -60.205734
+[Parsed_astats_0 @ 0x7810c2cc00] Noise floor count: 1185
+[Parsed_astats_0 @ 0x7810c2cc00] Entropy: 0.196229
+[Parsed_astats_0 @ 0x7810c2cc00] Bit depth: 6/16/16/16
+[Parsed_astats_0 @ 0x7810c2cc00] Dynamic range: 36.123599
+[Parsed_astats_0 @ 0x7810c2cc00] Zero crossings: 295
+[Parsed_astats_0 @ 0x7810c2cc00] Zero crossings rate: 0.082310
+[Parsed_astats_0 @ 0x7810c2cc00] Overall
+[Parsed_astats_0 @ 0x7810c2cc00] DC offset: -0.000003
+[Parsed_astats_0 @ 0x7810c2cc00] Min level: -29.000000
+[Parsed_astats_0 @ 0x7810c2cc00] Max level: 32.000000
+[Parsed_astats_0 @ 0x7810c2cc00] Min difference: 0.000000
+[Parsed_astats_0 @ 0x7810c2cc00] Max difference: 10.000000
+[Parsed_astats_0 @ 0x7810c2cc00] Mean difference: 2.324867
+[Parsed_astats_0 @ 0x7810c2cc00] RMS difference: 2.919996
+[Parsed_astats_0 @ 0x7810c2cc00] Peak level dB: -60.205734
+[Parsed_astats_0 @ 0x7810c2cc00] RMS level dB: -70.036387
+[Parsed_astats_0 @ 0x7810c2cc00] RMS peak dB: -71.400067
+[Parsed_astats_0 @ 0x7810c2cc00] RMS through dB: -72.211542
+[Parsed_astats_0 @ 0x7810c2cc00] Flat factor: 0.000000
+[Parsed_astats_0 @ 0x7810c2cc00] Peak count: 2.000000
+[Parsed_astats_0 @ 0x7810c2cc00] Abs Peak count: 1.000000
+[Parsed_astats_0 @ 0x7810c2cc00] Noise floor dB: -60.205734
+[Parsed_astats_0 @ 0x7810c2cc00] Noise floor count: 1185.000000
+[Parsed_astats_0 @ 0x7810c2cc00] Entropy: 0.196229
+[Parsed_astats_0 @ 0x7810c2cc00] Bit depth: 6/16/16/16
+[Parsed_astats_0 @ 0x7810c2cc00] Number of samples: 3584
+[out#0/null @ 0x7810c2c240] video:0KiB audio:375KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown
+size=N/A time=00:00:04.00 bitrate=N/A speed= 544x elapsed=0:00:00.00    

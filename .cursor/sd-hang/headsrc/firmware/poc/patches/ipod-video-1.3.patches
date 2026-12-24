@@ -1,0 +1,12 @@
+# Image patches for the iPod Video 5.5G retailOS (osos image of the
+# 1.3 release, 7,561,216 bytes). Applied by the guest runtime at load
+# (IMAGE_PATCHES); each ORIGINAL is verified first, all-or-nothing.
+#
+# ADDRESS  ORIGINAL  REPLACEMENT  # why
+
+# Hold switch release debounce. The hold switch is GPIO switch class 6 on
+# pin 13 (port A bit 5); its constructor passes a release-debounce timeout of
+# 100 RTOS ticks (1 s) as `mov r3, #100`. On the Y2 the switch is driven by
+# the Power key, which has no contact bounce, so one tick is enough and the
+# device becomes usable as soon as it is unlocked.
+001893bc  e3a03064  e3a03001   # mov r3, #100 -> mov r3, #1

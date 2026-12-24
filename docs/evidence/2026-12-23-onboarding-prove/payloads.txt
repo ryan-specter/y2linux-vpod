@@ -1,0 +1,114 @@
+==== Iridium-1.0.0-beta.9.3.71-r1-first-flash.zip
+==== PodBox-1.0.0-beta.9.3.71-r1-first-flash.zip
+==== RepriseOS-1.0.0-beta.9.3.71-r1-first-flash.zip
+==== RockPod-1.0.0-beta.9.3.71-r1-first-flash.zip
+==== Rockbox-6G-1.0.0-beta.9.3.71-r1-first-flash.zip
+==== iPod-Classic-1.0.0-beta.9.3.71-r1-first-flash.zip
+WROTE /tmp/onboard-prove/payloads.json
+--- Iridium-1.0.0-beta.9.3.71-r1-first-flash.zip
+# Written by the package builder. Edit on the player; read at boot.
+systems=reprise,rockbox,classic
+desktop=no
+reborn=no
+remote=yes
+packages=no
+youtube=yes
+wireless=yes
+md5 {'conduit': 'a18650aeba7c959fde0f6a8944948719', 'conduit_n': 1341232, 'radio': '4025d41dfe28163a59308b67f6ccb116', 'radio_n': 1120904, 'emulator': '82a61449674b0558b574027fdf499733', 'emulator_n': 461636, 'runner': None, 'runner_n': 0, 'split': 'db75931b7d2f2c14cda405941cbcb9d0', 'split_n': 28977, 'reprise_update': '642c49229848e1f5d4ac6189bead5e69', 'reprise_update_n': 15526, 'rbupdate': '5c043d529135c106785537a0474e3455', 'rbupdate_n': 6812}
+dbg_hang False dont_connect False use_this False
+data {'/podium/guest/classic/reprise.bin': True, '/podium/guest/classic/osos-2.0.5.body': True, '/podium/guest/classic/extensions': True, '/podium/rb/ipod6g/rockbox.bin': True, '/podium/rb/podbox/rockbox.bin': True, '/podium/rb/rockpod/rockbox.bin': True, '/podium/disk/.rockbox': True, '/podium/disk/.rockbox-ipod6g': True, '/podium/disk/.rockbox-podbox': True, '/podium/disk/.rockbox-rockpod': True, '/podium/classic-view/real/classic.extents': False, '/podium/classic-view/real/classic.extents.w': False, '/podium/classic-view/real/classic-view.size': False}
+ext 20 power-off.rvx True wifi.rvx True
+plugins {'ipod6g_power_off': True, 'ipod6g_wifi': True, 'podbox_power_off': True, 'podbox_wifi': True, 'rockpod_power_off': True, 'rockpod_wifi': True}
+view_size 
+extents:
+ 
+--- PodBox-1.0.0-beta.9.3.71-r1-first-flash.zip
+# Written by the package builder. Edit on the player; read at boot.
+single=rockbox:podbox
+systems=rockbox:podbox
+desktop=no
+reborn=no
+remote=yes
+packages=no
+youtube=yes
+wireless=yes
+md5 {'conduit': 'a18650aeba7c959fde0f6a8944948719', 'conduit_n': 1341232, 'radio': '4025d41dfe28163a59308b67f6ccb116', 'radio_n': 1120904, 'emulator': '82a61449674b0558b574027fdf499733', 'emulator_n': 461636, 'runner': None, 'runner_n': 0, 'split': 'db75931b7d2f2c14cda405941cbcb9d0', 'split_n': 28977, 'reprise_update': '642c49229848e1f5d4ac6189bead5e69', 'reprise_update_n': 15526, 'rbupdate': '5c043d529135c106785537a0474e3455', 'rbupdate_n': 6812}
+dbg_hang False dont_connect False use_this False
+data {'/podium/guest/classic/reprise.bin': False, '/podium/guest/classic/osos-2.0.5.body': False, '/podium/guest/classic/extensions': False, '/podium/rb/ipod6g/rockbox.bin': False, '/podium/rb/podbox/rockbox.bin': True, '/podium/rb/rockpod/rockbox.bin': False, '/podium/disk/.rockbox': True, '/podium/disk/.rockbox-ipod6g': False, '/podium/disk/.rockbox-podbox': True, '/podium/disk/.rockbox-rockpod': False, '/podium/classic-view/real/classic.extents': False, '/podium/classic-view/real/classic.extents.w': False, '/podium/classic-view/real/classic-view.size': False}
+ext 0 power-off.rvx False wifi.rvx False
+plugins {'ipod6g_power_off': False, 'ipod6g_wifi': False, 'podbox_power_off': True, 'podbox_wifi': True, 'rockpod_power_off': False, 'rockpod_wifi': False}
+view_size 
+extents:
+ 
+--- RepriseOS-1.0.0-beta.9.3.71-r1-first-flash.zip
+# Written by the package builder. Edit on the player; read at boot.
+single=reprise
+systems=reprise
+desktop=no
+reborn=no
+remote=yes
+packages=no
+youtube=yes
+wireless=yes
+md5 {'conduit': 'a18650aeba7c959fde0f6a8944948719', 'conduit_n': 1341232, 'radio': '4025d41dfe28163a59308b67f6ccb116', 'radio_n': 1120904, 'emulator': '82a61449674b0558b574027fdf499733', 'emulator_n': 461636, 'runner': None, 'runner_n': 0, 'split': 'db75931b7d2f2c14cda405941cbcb9d0', 'split_n': 28977, 'reprise_update': '642c49229848e1f5d4ac6189bead5e69', 'reprise_update_n': 15526, 'rbupdate': '5c043d529135c106785537a0474e3455', 'rbupdate_n': 6812}
+dbg_hang False dont_connect False use_this False
+data {'/podium/guest/classic/reprise.bin': True, '/podium/guest/classic/osos-2.0.5.body': True, '/podium/guest/classic/extensions': True, '/podium/rb/ipod6g/rockbox.bin': False, '/podium/rb/podbox/rockbox.bin': False, '/podium/rb/rockpod/rockbox.bin': False, '/podium/disk/.rockbox': False, '/podium/disk/.rockbox-ipod6g': False, '/podium/disk/.rockbox-podbox': False, '/podium/disk/.rockbox-rockpod': False, '/podium/classic-view/real/classic.extents': False, '/podium/classic-view/real/classic.extents.w': False, '/podium/classic-view/real/classic-view.size': False}
+ext 20 power-off.rvx True wifi.rvx True
+plugins {'ipod6g_power_off': False, 'ipod6g_wifi': False, 'podbox_power_off': False, 'podbox_wifi': False, 'rockpod_power_off': False, 'rockpod_wifi': False}
+view_size 
+extents:
+ 
+--- RockPod-1.0.0-beta.9.3.71-r1-first-flash.zip
+# Written by the package builder. Edit on the player; read at boot.
+single=rockbox:rockpod
+systems=rockbox:rockpod
+desktop=no
+reborn=no
+remote=yes
+packages=no
+youtube=yes
+wireless=yes
+md5 {'conduit': 'a18650aeba7c959fde0f6a8944948719', 'conduit_n': 1341232, 'radio': '4025d41dfe28163a59308b67f6ccb116', 'radio_n': 1120904, 'emulator': '82a61449674b0558b574027fdf499733', 'emulator_n': 461636, 'runner': None, 'runner_n': 0, 'split': 'db75931b7d2f2c14cda405941cbcb9d0', 'split_n': 28977, 'reprise_update': '642c49229848e1f5d4ac6189bead5e69', 'reprise_update_n': 15526, 'rbupdate': '5c043d529135c106785537a0474e3455', 'rbupdate_n': 6812}
+dbg_hang False dont_connect False use_this False
+data {'/podium/guest/classic/reprise.bin': False, '/podium/guest/classic/osos-2.0.5.body': False, '/podium/guest/classic/extensions': False, '/podium/rb/ipod6g/rockbox.bin': False, '/podium/rb/podbox/rockbox.bin': False, '/podium/rb/rockpod/rockbox.bin': True, '/podium/disk/.rockbox': True, '/podium/disk/.rockbox-ipod6g': False, '/podium/disk/.rockbox-podbox': False, '/podium/disk/.rockbox-rockpod': True, '/podium/classic-view/real/classic.extents': False, '/podium/classic-view/real/classic.extents.w': False, '/podium/classic-view/real/classic-view.size': False}
+ext 0 power-off.rvx False wifi.rvx False
+plugins {'ipod6g_power_off': False, 'ipod6g_wifi': False, 'podbox_power_off': False, 'podbox_wifi': False, 'rockpod_power_off': True, 'rockpod_wifi': True}
+view_size 
+extents:
+ 
+--- Rockbox-6G-1.0.0-beta.9.3.71-r1-first-flash.zip
+# Written by the package builder. Edit on the player; read at boot.
+single=rockbox:ipod6g
+systems=rockbox:ipod6g
+desktop=no
+reborn=no
+remote=yes
+packages=no
+youtube=yes
+wireless=yes
+md5 {'conduit': 'a18650aeba7c959fde0f6a8944948719', 'conduit_n': 1341232, 'radio': '4025d41dfe28163a59308b67f6ccb116', 'radio_n': 1120904, 'emulator': '82a61449674b0558b574027fdf499733', 'emulator_n': 461636, 'runner': None, 'runner_n': 0, 'split': 'db75931b7d2f2c14cda405941cbcb9d0', 'split_n': 28977, 'reprise_update': '642c49229848e1f5d4ac6189bead5e69', 'reprise_update_n': 15526, 'rbupdate': '5c043d529135c106785537a0474e3455', 'rbupdate_n': 6812}
+dbg_hang False dont_connect False use_this False
+data {'/podium/guest/classic/reprise.bin': False, '/podium/guest/classic/osos-2.0.5.body': False, '/podium/guest/classic/extensions': False, '/podium/rb/ipod6g/rockbox.bin': True, '/podium/rb/podbox/rockbox.bin': False, '/podium/rb/rockpod/rockbox.bin': False, '/podium/disk/.rockbox': True, '/podium/disk/.rockbox-ipod6g': True, '/podium/disk/.rockbox-podbox': False, '/podium/disk/.rockbox-rockpod': False, '/podium/classic-view/real/classic.extents': False, '/podium/classic-view/real/classic.extents.w': False, '/podium/classic-view/real/classic-view.size': False}
+ext 0 power-off.rvx False wifi.rvx False
+plugins {'ipod6g_power_off': True, 'ipod6g_wifi': True, 'podbox_power_off': False, 'podbox_wifi': False, 'rockpod_power_off': False, 'rockpod_wifi': False}
+view_size 
+extents:
+ 
+--- iPod-Classic-1.0.0-beta.9.3.71-r1-first-flash.zip
+# Written by the package builder. Edit on the player; read at boot.
+single=classic
+systems=classic
+desktop=no
+reborn=no
+remote=yes
+packages=no
+youtube=yes
+wireless=yes
+md5 {'conduit': 'a18650aeba7c959fde0f6a8944948719', 'conduit_n': 1341232, 'radio': '4025d41dfe28163a59308b67f6ccb116', 'radio_n': 1120904, 'emulator': '82a61449674b0558b574027fdf499733', 'emulator_n': 461636, 'runner': None, 'runner_n': 0, 'split': 'db75931b7d2f2c14cda405941cbcb9d0', 'split_n': 28977, 'reprise_update': '642c49229848e1f5d4ac6189bead5e69', 'reprise_update_n': 15526, 'rbupdate': '5c043d529135c106785537a0474e3455', 'rbupdate_n': 6812}
+dbg_hang False dont_connect False use_this False
+data {'/podium/guest/classic/reprise.bin': False, '/podium/guest/classic/osos-2.0.5.body': True, '/podium/guest/classic/extensions': False, '/podium/rb/ipod6g/rockbox.bin': False, '/podium/rb/podbox/rockbox.bin': False, '/podium/rb/rockpod/rockbox.bin': False, '/podium/disk/.rockbox': False, '/podium/disk/.rockbox-ipod6g': False, '/podium/disk/.rockbox-podbox': False, '/podium/disk/.rockbox-rockpod': False, '/podium/classic-view/real/classic.extents': False, '/podium/classic-view/real/classic.extents.w': False, '/podium/classic-view/real/classic-view.size': False}
+ext 0 power-off.rvx False wifi.rvx False
+plugins {'ipod6g_power_off': False, 'ipod6g_wifi': False, 'podbox_power_off': False, 'podbox_wifi': False, 'rockpod_power_off': False, 'rockpod_wifi': False}
+view_size 
+extents:
+ 

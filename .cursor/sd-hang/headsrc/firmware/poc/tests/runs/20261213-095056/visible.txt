@@ -1,0 +1,6 @@
+music0 1 4.0
+before 1 4.1
+after 1 4.6
+songs 1 4.1
+nowplaying 1 4.5
+volume 1 2.4

@@ -1,0 +1,53 @@
+#!/bin/sh
+# iridium-tray — compact status line provider for tint2 executors on Y2 (480px wide).
+# Usage: iridium-tray volume|audio|bt|wifi|usb
+set -u
+
+CTL=/usr/bin/iridium-ctl
+[ -x "$CTL" ] || { printf '%s\n' "--"; exit 0; }
+
+case "${1:-}" in
+volume)
+    out=$("$CTL" volume get 2>/dev/null) || { printf 'Vol\n'; exit 0; }
+    pct=$(printf '%s' "$out" | cut -f1)
+    mute=$(printf '%s' "$out" | cut -f2)
+    [ "$mute" = "1" ] && printf 'Mute\n' || printf 'V:%s%%\n' "${pct:-65}"
+    ;;
+audio)
+    out=$("$CTL" audio route 2>/dev/null) || out=default
+    case "$out" in
+        bluealsa*) printf 'BT-Au\n' ;;
+        speaker*)  printf 'Spk\n' ;;
+        headphones*) printf 'HP\n' ;;
+        *)         printf 'Auto\n' ;;
+    esac
+    ;;
+bt)
+    out=$("$CTL" bt state 2>/dev/null) || out=off
+    case "$out" in
+        on* )
+            dev=$(printf '%s' "$out" | cut -f2)
+            [ -n "$dev" ] && [ "$dev" != "-" ] && printf 'BT*\n' || printf 'BT\n'
+            ;;
+        *) printf 'BT-\n' ;;
+    esac
+    ;;
+wifi)
+    out=$("$CTL" wifi state 2>/dev/null) || out=OFF
+    st=$(printf '%s' "$out" | cut -f1)
+    if [ "$st" = "COMPLETED" ]; then
+        ssid=$(printf '%s' "$out" | cut -f2 | cut -c1-6)
+        printf 'W:%s\n' "${ssid:-On}"
+    elif [ "$st" = "OFF" ] || [ -z "$st" ]; then
+        printf 'W:-\n'
+    else
+        printf 'WiFi\n'
+    fi
+    ;;
+usb)
+    printf 'Y2\n'
+    ;;
+*)
+    exit 2
+    ;;
+esac

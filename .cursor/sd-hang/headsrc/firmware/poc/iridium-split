@@ -1,0 +1,611 @@
+#!/bin/sh
+# iridium-split: share the microSD card between Y2Linux and the vPod drive.
+#
+# The card has two partitions: Y2Linux's FAT32 volume (music for Reborn, the
+# desktop's apps volume, files shared over MTP) and the vPod drive, a whole
+# iPod disk (its partition table, the firmware partition, and the FAT32
+# volume iTunes and Rockbox use, 16 MB in). The boundary between them moves
+# without erasing either: iridium-fatmove shrinks or grows Y2Linux's volume
+# at its end and the vPod volume at its front, keeping every file where it is.
+#
+#   iridium-split status            the card, each side's size and use (MB)
+#   iridium-split plan PERCENT      what giving the vPod drive PERCENT of the
+#                                   card means, and whether the files fit
+#   iridium-split apply PERCENT     do it (both sides unmounted, nothing
+#                                   using them); about a minute, longer when
+#                                   many files must move
+#   iridium-split undo              put the card back as it was before the
+#                                   last apply (after a failure)
+#   iridium-split factory           erase the whole card as a new card comes:
+#                                   one exFAT partition, 4 MiB aligned. Every
+#                                   file on both sides is lost; Iridium then
+#                                   offers the card's set-up as for a new card
+#
+# Order (vPod grows): 1. Y2Linux's volume ends earlier; 2. the iPod disk's
+# first 16 MB (partition table, firmware) is copied to the new boundary;
+# 3. the vPod volume starts earlier; 4. the card's partition table. (vPod
+# shrinks: 3, 2, 1, 4.) Before each step its undo data goes to $STATE, and
+# the journal there says which steps are done.
+#
+# Environment (for tests): IRIDIUM_SPLIT_CARD (the card's disk, or an image),
+# IRIDIUM_FATMOVE, IRIDIUM_SPLIT_STATE, IRIDIUM_MKFS_FAT, IRIDIUM_VOLUME_MANIFEST.
+set -u
+
+CARD=${IRIDIUM_SPLIT_CARD:-auto}
+if [ "$CARD" = auto ]; then
+    # Find the removable SD card by its MMC type. Never guess /dev/mmcblk1:
+    # if the SD is absent, that node belongs to internal storage on some boots.
+    # Short waits for read-only queries keep the menu responsive when no card
+    # is inserted; setup actions may wait a little longer for enumeration.
+    _sd_wait=${IRIDIUM_SPLIT_WAIT:-}
+    if [ -z "$_sd_wait" ]; then
+        case "${1:-}" in
+        stage|factory) _sd_wait=10 ;;
+        *) _sd_wait=3 ;;
+        esac
+    fi
+    while :; do
+        for _sd_d in /sys/block/mmcblk*; do
+            [ -r "$_sd_d/device/type" ] || continue
+            [ "$(cat "$_sd_d/device/type" 2>/dev/null)" = "SD" ] || continue
+            CARD="/dev/${_sd_d##*/}"
+            break
+        done
+        [ -n "${CARD#auto}" ] && break
+        [ "$_sd_wait" -le 0 ] 2>/dev/null && break
+        _sd_wait=$((_sd_wait - 1))
+        sleep 0.1
+    done
+    [ "$CARD" = auto ] && CARD=
+fi
+FATMOVE=${IRIDIUM_FATMOVE:-/usr/bin/iridium-fatmove}
+FATLABEL=${IRIDIUM_FATLABEL:-/usr/bin/iridium-fatlabel}
+STATE=${IRIDIUM_SPLIT_STATE:-/data/podium/split}
+ONBOARDING=${IRIDIUM_ONBOARDING_FILE:-/data/podium/onboarding}
+KMOD=${IRIDIUM_KMOD:-/data/podium/kmod}
+MKFS=${IRIDIUM_MKFS_FAT:-/usr/bin/mkfs.fat}
+MKFS_HFS=${IRIDIUM_MKFS_HFS:-/usr/sbin/mkfs.hfsplus}
+MKEXFAT=${IRIDIUM_MKFS_EXFAT:-/usr/sbin/mkfs.exfat}
+VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+# The two tools the volume's first files come from; the overrides let the
+# stage be exercised on a scratch image with a fake volume.
+USB=${IRIDIUM_PODIUM_USB:-/usr/bin/podium-usb}
+PLIB=${IRIDIUM_PODIUM_LIBRARY:-/usr/bin/podium-library}
+MANIFEST=${IRIDIUM_VOLUME_MANIFEST:-/data/podium/vpod-volume.manifest}
+ALIGN=8192              # 4 MiB: the card's erase blocks stay aligned
+HEAD=32768              # the iPod disk's FAT32 volume starts 16 MB in
+# The guest's USB mass-storage LUN presents 4096-byte logical blocks; a
+# 512-byte FAT filesystem is rejected by macOS (alignment error). The vPod
+# volume therefore uses 4096-byte FAT sectors; Y2Linux stays 512.
+VPOD_FAT_BYTES=4096
+MIN_SIDE=${IRIDIUM_SPLIT_MIN_SIDE:-1048576}  # 512 MB default (sectors)
+
+die() { echo "iridium-split: $*" >&2; exit 1; }
+say() { echo "$*"; { echo "iridium-split: $*" > /dev/kmsg; } 2>/dev/null; return 0; }
+
+# Wait until a partition that was just made can be read. The kernel takes the
+# old entries away and makes new ones, so an entry that is there may still be
+# one that is going, and a slow card takes a while.
+part_ready() {
+    _pr=0
+    while [ "$_pr" -lt 100 ]; do
+        [ -b "$1" ] && dd if="$1" of=/dev/null bs=512 count=1 2>/dev/null && return 0
+        sleep 0.1
+        _pr=$((_pr + 1))
+    done
+    return 1
+}
+
+# The loop driver is not loaded at S02. HFS+ is formatted in place through a
+# loop device at the volume offset; without this, an HFS+ set-up used to copy
+# a whole 118 GB scratch file over the card and could run for hours.
+ensure_loop() {
+    [ -e /dev/loop-control ] && return 0
+    for _km in "$KMOD/loop.ko" /lib/modules/*/kernel/drivers/block/loop.ko; do
+        [ -f "$_km" ] || continue
+        insmod "$_km" max_loop=8 2>/dev/null || :
+        [ -e /dev/loop-control ] && return 0
+    done
+    [ -e /dev/loop-control ]
+}
+
+# The player name chosen on the onboarding page, saved before the restart by
+# podium-conduit. It names the new volume; no name means the old default.
+pending_player() {
+    [ -r "$ONBOARDING" ] || return 0
+    sed -n 's/^player=//p' "$ONBOARDING" | head -n 1
+}
+
+volume_label() {
+    _vp=$(pending_player 2>/dev/null || :)
+    [ -n "$_vp" ] || { echo IPOD; return 0; }
+    if [ "$1" = mac ]; then
+        _vp=$(printf '%s' "$_vp" | sed 's#[/:]# #g' | cut -c1-27 | sed 's/^ *//; s/ *$//')
+        [ -n "$_vp" ] || _vp=IPOD
+        printf '%s\n' "$_vp"
+    else
+        _vl=
+        if [ -x "$FATLABEL" ]; then
+            _vl=$("$FATLABEL" derive "$_vp" 2>/dev/null) || _vl=
+            [ "${#_vl}" -le 11 ] || _vl=
+        fi
+        [ -n "$_vl" ] || _vl=IPOD
+        printf '%s\n' "$_vl"
+    fi
+}
+
+# The card's size in sectors. A test image is sized from its inode: BusyBox
+# wc reads the whole stream even with -c, which takes minutes on a sparse card.
+card_sectors() {
+    if [ -b "$CARD" ]; then
+        cat "/sys/block/$(basename "$CARD")/size"
+    else
+        _cs_bytes=$(stat -c %s "$CARD" 2>/dev/null || wc -c < "$CARD")
+        echo $(( _cs_bytes / 512 ))
+    fi
+}
+
+# "START SIZE TYPE" of partition N from the card's table.
+part() {
+    sfdisk -d "$CARD" 2>/dev/null | sed -n "s/^[^:]*$1 *: *start= *\([0-9]*\), *size= *\([0-9]*\), *type= *\([0-9a-fA-F]*\).*/\1 \2 \3/p" | head -n 1
+}
+
+# The current layout: L_START L_SIZE B (the boundary: vPod start) END.
+layout() {
+    set -- $(part 1)
+    [ $# = 3 ] || die "the card has no first partition"
+    L_START=$1 L_SIZE=$2
+    set -- $(part 2)
+    [ $# = 3 ] || die "the card has no vPod partition"
+    B=$1 END=$(($1 + $2))
+    [ "$B" = $((L_START + L_SIZE)) ] || die "the partitions are not side by side"
+}
+
+# Used megabytes of the FAT32 volume at sector $1 (from its FAT).
+used_mb() {
+    out=$("$FATMOVE" "$CARD" "$1" "$1" "$2" --dry-run 2>/dev/null) || { echo "?"; return; }
+    used=$(echo "$out" | sed -n 's/^used \([0-9]*\) clusters.*/\1/p')
+    kb=$(echo "$out" | sed -n 's/.* clusters of \([0-9]*\) KB.*/\1/p')
+    echo $(( used * kb / 1024 ))
+}
+
+# The boundary for a vPod share of PERCENT (aligned, both sides at least
+# MIN_SIDE).
+boundary() {
+    pct=$1
+    case $pct in ''|*[!0-9]*) die "PERCENT must be a number";; esac
+    [ "$pct" -ge 5 ] && [ "$pct" -le 95 ] || die "PERCENT must be 5-95"
+    # awk: sectors times percent can pass 2^31
+    nb=$(awk -v e="$END" -v s="$L_START" -v p="$pct" -v a=$ALIGN \
+        'BEGIN { n = e - (e - s) * p / 100; printf "%d", int(n / a) * a }')
+    [ $((nb - L_START)) -ge $MIN_SIDE ] || nb=$(( (L_START + MIN_SIDE + ALIGN - 1) / ALIGN * ALIGN ))
+    [ $((END - nb)) -ge $MIN_SIDE ] || nb=$(( (END - MIN_SIDE) / ALIGN * ALIGN ))
+    echo "$nb"
+}
+
+# Write a 32-bit little-endian number at byte offset $2 of file $1.
+put32() {
+    v=$3
+    printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $((v & 255)) $((v >> 8 & 255)) $((v >> 16 & 255)) $((v >> 24 & 255)))" |
+        dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
+
+# Megabytes a planned move copies, from a dry run's output file.
+moved_mb() {
+    n=$(sed -n 's/.*; \([0-9]*\) move$/\1/p' "$1")
+    kb=$(sed -n 's/.* clusters of \([0-9]*\) KB.*/\1/p' "$1")
+    echo $(( ${n:-0} * ${kb:-0} / 1024 ))
+}
+
+# Check (dry runs) that both volumes can take the new boundary NB.
+check() {
+    nb=$1
+    "$FATMOVE" "$CARD" "$L_START" "$L_START" $((nb - L_START)) --dry-run > "$STATE/plan-linux" 2>&1 ||
+        die "Y2Linux's side: $(tail -n 1 "$STATE/plan-linux" | sed 's/^iridium-fatmove: //')"
+    "$FATMOVE" "$CARD" $((B + HEAD)) $((nb + HEAD)) $((END - nb - HEAD)) --dry-run > "$STATE/plan-vpod" 2>&1 ||
+        die "the vPod side: $(tail -n 1 "$STATE/plan-vpod" | sed 's/^iridium-fatmove: //')"
+}
+
+# Mark step $1 done in the journal.
+done_step() { echo "$1" >> "$STATE/journal"; sync; }
+
+# Step: Y2Linux's volume ends at NB.
+step_linux() {
+    say "Y2Linux's side: $((L_SIZE / 2048)) MB -> $(( ($1 - L_START) / 2048 )) MB"
+    "$FATMOVE" "$CARD" "$L_START" "$L_START" $(($1 - L_START)) --hidden "$L_START" \
+        --backup "$STATE/linux.undo" > "$STATE/linux.log" 2>&1 || die "Y2Linux's side: $(tail -n 1 "$STATE/linux.log")"
+    done_step linux
+}
+
+# Step: the iPod disk's head (partition table, firmware) moves to NB, its
+# second partition sized to the new volume.
+step_head() {
+    nb=$1
+    say "the iPod disk's partition table and firmware -> sector $nb"
+    dd if="$CARD" of="$STATE/head-to.bin" bs=512 skip="$nb" count=$HEAD 2>/dev/null &&
+        dd if="$CARD" of="$STATE/head.bin" bs=512 skip="$B" count=$HEAD 2>/dev/null ||
+        die "reading the iPod disk's head failed"
+    cp "$STATE/head.bin" "$STATE/head.new" &&
+        put32 "$STATE/head.new" $((446 + 16 + 12)) $((END - nb - HEAD)) &&
+        dd if="$STATE/head.new" of="$CARD" bs=512 seek="$nb" conv=notrunc,fsync 2>/dev/null ||
+        die "writing the iPod disk's head failed"
+    rm -f "$STATE/head.new"
+    done_step head
+}
+
+# Step: the vPod volume starts at NB + HEAD.
+step_vpod() {
+    nb=$1
+    say "the vPod side: $(( (END - B) / 2048 )) MB -> $(( (END - nb) / 2048 )) MB"
+    # Hidden sectors count in the volume's own logical sectors (512 or 4096).
+    bps=$(od -An -tu2 -j $(( (B + HEAD) * 512 + 11 )) -N 2 "$CARD" 2>/dev/null | tr -d ' \n')
+    case "${bps:-}" in 512|4096) ;; *) die "the vPod volume has an unexpected sector size (${bps:-unknown})" ;; esac
+    hidden=$(( HEAD * 512 / bps ))
+    "$FATMOVE" "$CARD" $((B + HEAD)) $((nb + HEAD)) $((END - nb - HEAD)) --hidden "$hidden" \
+        --backup "$STATE/vpod.undo" > "$STATE/vpod.log" 2>&1 || die "the vPod side: $(tail -n 1 "$STATE/vpod.log")"
+    done_step vpod
+}
+
+# Step: the card's partition table.
+step_table() {
+    nb=$1
+    sfdisk -d "$CARD" > "$STATE/table.old" || die "reading the partition table failed"
+    awk -v ls="$L_START" -v nb="$nb" -v end="$END" '
+        /start=/ && n == 0 { sub(/size= *[0-9]+/, "size=" (nb - ls)); n++; print; next }
+        /start=/ && n == 1 { sub(/start= *[0-9]+/, "start=" nb); sub(/size= *[0-9]+/, "size=" (end - nb)); n++; print; next }
+        { print }' "$STATE/table.old" > "$STATE/table.new"
+    sfdisk --no-reread -q "$CARD" < "$STATE/table.new" > "$STATE/table.log" 2>&1 ||
+        die "writing the partition table failed: $(tail -n 1 "$STATE/table.log")"
+    done_step table
+    [ -b "$CARD" ] && { blockdev --rereadpt "$CARD" 2>/dev/null || partx -u "$CARD" 2>/dev/null; }
+    sync
+}
+
+# Refuse while either side is mounted.
+not_mounted() {
+    [ -b "$CARD" ] || return 0
+    if grep -q "^${CARD}p[12] " /proc/mounts; then
+        die "the card is in use (mounted)"
+    fi
+    for l in /sys/block/loop*/loop/backing_file; do
+        [ -f "$l" ] && grep -q "^${CARD}p2$" "$l" && die "the vPod drive is in use (a loop device)"
+    done
+    return 0
+}
+
+# Stop unless $CARD is the removable card (or a test image): the player's
+# internal storage is an MMC device and carries the system itself.
+refuse_internal() {
+    [ -n "$CARD" ] || die "no microSD card inserted"
+    [ -e "$CARD" ] || die "no microSD card inserted"
+    _c_base=${CARD#/dev/}
+    _c_base=${_c_base%%p[0-9]*}
+    if [ -b "$CARD" ]; then
+        if [ "${IRIDIUM_SPLIT_ALLOW_LOOP:-0}" = 1 ]; then
+            case "$CARD" in /dev/loop[0-9]*) return 0 ;; esac
+        fi
+        [ -r "/sys/block/$_c_base/device/type" ] ||
+            die "refusing to partition $CARD: it is not the removable microSD card"
+        [ "$(cat "/sys/block/$_c_base/device/type" 2>/dev/null)" = "SD" ] ||
+            die "refusing to partition internal storage $CARD"
+    else
+        case "$CARD" in /dev/mmcblk0*) die "refusing to partition internal storage $CARD";; esac
+    fi
+}
+
+case "${1:-}" in
+factory)
+    # Settings > vPod Drive > Erase microSD card: the start of a full reset.
+    # Afterwards card-info says "single", so Iridium offers this card's
+    # set-up again (space for the vPod, then naming and Wi-Fi).
+    refuse_internal
+    [ -x "$MKEXFAT" ] || die "mkfs.exfat is missing ($MKEXFAT)"
+    not_mounted
+    END=$(( ($(card_sectors) / ALIGN) * ALIGN ))
+    [ "$END" -gt $((ALIGN * 2)) ] || die "card is too small"
+    size=$((END - ALIGN))
+    printf 'label: dos\nstart=%d, size=%d, type=7\n' "$ALIGN" "$size" |
+        sfdisk -q "$CARD" || die "partitioning failed"
+    if [ -b "$CARD" ]; then
+        blockdev --rereadpt "$CARD" 2>/dev/null || partx -u "$CARD" 2>/dev/null || :
+        part_ready "${CARD}p1" || die "the card's new partition did not appear"
+        "$MKEXFAT" "${CARD}p1" >/dev/null 2>&1 || die "mkfs.exfat failed"
+    else
+        # A test image: format a sparse file the partition's size and copy it
+        # in at the 4 MiB boundary (ALIGN sectors are exactly one 4 MiB block).
+        tmpx="/tmp/iridium-exfat.$$.tmp"
+        rm -f "$tmpx"
+        truncate -s $((size * 512)) "$tmpx" || die "truncate failed"
+        "$MKEXFAT" "$tmpx" >/dev/null 2>&1 || { rm -f "$tmpx"; die "mkfs.exfat failed"; }
+        # No conv=sparse: the player's BusyBox dd rejects it. Writing the
+        # whole sparse image is quick and keeps this branch portable.
+        dd if="$tmpx" of="$CARD" bs=4194304 seek=1 conv=notrunc 2>/dev/null ||
+            { rm -f "$tmpx"; die "write failed"; }
+        rm -f "$tmpx"
+    fi
+    # The undo record describes a split that no longer exists.
+    rm -rf "$STATE"
+    rm -f /data/podium/vpod-host 2>/dev/null || :
+    sync
+    say "erased the card: one exFAT partition of $((size / 2048)) MB"
+    ;;
+    device)
+    echo "$CARD"
+    ;;
+    card-info)
+
+    [ -e "$CARD" ] || { echo "missing"; exit 0; }
+    secs=$(card_sectors 2>/dev/null || echo 0)
+    mb=$((secs / 2048))
+    p1=$(part 1)
+    p2=$(part 2)
+    if [ -n "$p1" ] && [ -n "$p2" ]; then
+        set -- $p1; l_s=$1 l_sz=$2
+        set -- $p2; b=$1 p2_t=$3
+        if [ "$p2_t" = "da" ] && [ "$b" = "$((l_s + l_sz))" ]; then
+            echo "split $mb"
+            exit 0
+        fi
+    fi
+    if [ -n "$p1" ]; then
+        echo "single $mb"
+    else
+        echo "unpartitioned $mb"
+    fi
+    ;;
+stage)
+    refuse_internal
+    [ -x "$MKFS" ] || die "mkfs.fat is missing ($MKFS)"
+    pct=${2:-80}
+    fmt=${3:-windows}
+    case "$fmt" in
+    mac|windows|linux) ;;
+    *) die "unknown computer format: $fmt (expected mac, windows or linux)" ;;
+    esac
+    [ "$fmt" = mac ] && { [ -x "$MKFS_HFS" ] || die "mkfs.hfsplus is missing ($MKFS_HFS)"; }
+    not_mounted
+    L_START=$ALIGN
+    END=$(( ($(card_sectors) / ALIGN) * ALIGN ))
+    [ "$END" -gt $((L_START + MIN_SIDE * 2)) ] || die "card is too small to split"
+    nb=$(boundary "$pct") || exit 1
+    l_sz=$((nb - L_START))
+    v_sz=$((END - nb))
+    [ "$v_sz" -ge $((HEAD + 65536)) ] || die "vPod side too small"
+
+    say "staging card: Y2Linux $((l_sz / 2048)) MB, vPod $((v_sz / 2048)) MB"
+    printf 'label: dos\nstart=%d, size=%d, type=c\nstart=%d, size=%d, type=da\n' \
+        "$L_START" "$l_sz" "$nb" "$v_sz" | sfdisk -q "$CARD" || die "partitioning failed"
+    [ -b "$CARD" ] && { blockdev --rereadpt "$CARD" 2>/dev/null || partx -u "$CARD" 2>/dev/null || :; }
+
+    # 1. Format Partition 1 (Y2LINUX FAT32 for Linux apps & documents).
+    # On the card this is direct; test images format a scratch copy and write
+    # only the filesystem structures into the image.
+    if [ -b "$CARD" ]; then
+        part_ready "${CARD}p1" || die "the Y2Linux partition ${CARD}p1 did not appear"
+        "$MKFS" -F 32 -n Y2LINUX "${CARD}p1" >/dev/null || die "mkfs.fat ${CARD}p1 failed"
+        put32 "${CARD}p1" 28 "$L_START"
+        put32 "${CARD}p1" $((6 * 512 + 28)) "$L_START"
+    else
+        tmp1="${CARD%/*}/.fmt1.$$.tmp"
+        [ "$tmp1" = "/.fmt1.$$.tmp" ] && tmp1="/tmp/iridium-fmt1.$$.tmp"
+        rm -f "$tmp1"
+        truncate -s $((l_sz * 512)) "$tmp1" || die "truncate p1 failed"
+        "$MKFS" -F 32 -n Y2LINUX "$tmp1" >/dev/null || { rm -f "$tmp1"; die "mkfs.fat p1 failed"; }
+        put32 "$tmp1" 28 "$L_START"
+        put32 "$tmp1" $((6 * 512 + 28)) "$L_START"
+        bpb_val() { od -An -tu"$2" -j "$1" -N "$2" "$tmp1" | tr -d ' \n'; }
+        m1=$(( $(bpb_val 14 2) + $(bpb_val 16 1) * $(bpb_val 36 4) + $(bpb_val 13 1) ))
+        dd if="$tmp1" of="$CARD" bs=512 count="$m1" seek="$L_START" conv=notrunc,fsync 2>/dev/null || { rm -f "$tmp1"; die "write p1 failed"; }
+        rm -f "$tmp1"
+    fi
+    LABEL=$(volume_label "$fmt")
+
+    # 2. Initialize Partition 2 (vPod MBR + optional firmware + IPOD volume).
+    # The format the owner chose on the setup page: Mac -> HFS+ (partition
+    # type 0xAF), Windows/Linux -> FAT32 (type 0x0B).
+    vp_vol=$((v_sz - HEAD))
+    vp_hdr="/tmp/iridium-vphdr.$$.tmp"
+    vp_fat="/tmp/iridium-vpfat.$$.tmp"
+    rm -f "$vp_hdr" "$vp_fat"
+    truncate -s $((v_sz * 512)) "$vp_hdr" || die "truncate p2 mbr failed"
+    p2_type=b
+    [ "$fmt" = mac ] && p2_type=af
+    printf 'label: dos\nstart=63, size=%d, type=0\nstart=%d, size=%d, type=%s\n' \
+        $((HEAD - 63)) "$HEAD" "$vp_vol" "$p2_type" | sfdisk -q "$vp_hdr" || { rm -f "$vp_hdr"; die "sfdisk p2 failed"; }
+    if [ -s /data/podium/guest/firmware.bin ]; then
+        dd if=/data/podium/guest/firmware.bin of="$vp_hdr" bs=512 seek=63 conv=notrunc 2>/dev/null || :
+    fi
+    dd if="$vp_hdr" of="$CARD" bs=512 count="$HEAD" seek="$nb" conv=notrunc,fsync 2>/dev/null || { rm -f "$vp_hdr"; die "write p2 mbr failed"; }
+    rm -f "$vp_hdr"
+    if [ -b "$CARD" ]; then
+        part_ready "${CARD}p2" || die "the vPod partition ${CARD}p2 did not appear"
+    fi
+
+    if [ "$fmt" = mac ]; then
+        # Make the HFS+ volume in place on a loop device at its offset (only
+        # metadata is written). On a block card every failure stops here; a
+        # whole-volume copy on the card is never a fallback. A test image has
+        # no loop device, so it gets the scratch copy and sparse write.
+        if [ -b "$CARD" ]; then
+            [ "$(id -u)" = 0 ] || die "HFS+ setup needs root to format the card"
+            ensure_loop || die "loop module is unavailable; cannot format HFS+ in place"
+            hloop=$(losetup -f) || die "no free loop device"
+            trap 'losetup -d "$hloop" 2>/dev/null || :' EXIT
+            losetup -o $((HEAD * 512)) "$hloop" "${CARD}p2" || die "losetup failed"
+            "$MKFS_HFS" -v "$LABEL" "$hloop" >/dev/null || die "mkfs.hfsplus failed"
+            losetup -d "$hloop" || die "could not release the loop device"
+            trap - EXIT
+            sync
+        else
+            vp_hfs="/tmp/iridium-vphfs.$$.tmp"
+            rm -f "$vp_hfs"
+            truncate -s $((vp_vol * 512)) "$vp_hfs" || die "truncate p2 hfs failed"
+            "$MKFS_HFS" -v "$LABEL" "$vp_hfs" >/dev/null || { rm -f "$vp_hfs"; die "mkfs.hfsplus failed"; }
+            # BusyBox dd has no conv=sparse; the plain copy is the fallback.
+            { dd if="$vp_hfs" of="$CARD" bs=1M seek=$(((nb + HEAD) / 2048)) conv=sparse,notrunc,fsync 2>/dev/null ||
+              dd if="$vp_hfs" of="$CARD" bs=1M seek=$(((nb + HEAD) / 2048)) conv=notrunc,fsync 2>/dev/null; } ||
+                { rm -f "$vp_hfs"; die "write p2 hfs failed"; }
+            rm -f "$vp_hfs"
+        fi
+    else
+        truncate -s $((vp_vol * 512)) "$vp_fat" || die "truncate p2 fat failed"
+        "$MKFS" -F 32 -S "$VPOD_FAT_BYTES" -h $((HEAD * 512 / VPOD_FAT_BYTES)) -n "$LABEL" "$vp_fat" >/dev/null || { rm -f "$vp_fat"; die "mkfs.fat p2 failed"; }
+        # The iPod Classic OS accepts the volume only with "FAT" at boot-sector
+        # offset 0x34 (FAT32 reserved; ignored by computers): see podium-drive's
+        # mark_volume. Written into the boot sector and its backup (sector 6,
+        # one VPOD_FAT_BYTES sector each).
+        printf FAT | dd of="$vp_fat" bs=1 seek=52 conv=notrunc 2>/dev/null
+        printf FAT | dd of="$vp_fat" bs=1 seek=$((6 * VPOD_FAT_BYTES + 52)) conv=notrunc 2>/dev/null
+        bpb2() { od -An -tu"$2" -j "$1" -N "$2" "$vp_fat" | tr -d ' \n'; }
+        m2=$(( $(bpb2 14 2) + $(bpb2 16 1) * $(bpb2 36 4) + $(bpb2 13 1) ))
+        dd if="$vp_fat" of="$CARD" bs=512 count=$((m2 * VPOD_FAT_BYTES / 512)) seek=$((nb + HEAD)) conv=notrunc,fsync 2>/dev/null || { rm -f "$vp_fat"; die "write p2 fat failed"; }
+        rm -f "$vp_fat"
+    fi
+    if [ -d /data/podium ] && [ -w /data/podium ]; then
+        printf '%s\n' "$fmt" > /data/podium/vpod-host 2>/dev/null || :
+    fi
+
+    # The kernel can publish the new partition node a moment after the table
+    # is written; a stage that formatted the card must not then claim the
+    # tool is missing. Bound the wait, and name the partition if it never
+    # appears.
+    waited=0
+    while [ -b "$CARD" ] && [ ! -b "${CARD}p2" ] && [ "$waited" -lt 20 ]; do
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+    init_failed=0
+    umount_failed=0
+    stage_why=
+    # Both formats get iPod_Control, SysInfo and an empty iTunesDB here, so a
+    # computer sees an iPod rather than a blank disk.
+    if [ -b "${CARD}p2" ] && [ -x "$VPOD" ]; then
+        _mnt=/tmp/iridium-stage-mnt.$$
+        mkdir -p "$_mnt"
+        if IRIDIUM_VPOD_DEV="${CARD}p2" "$VPOD" mount "$_mnt" rw 0 0; then
+            # mkfs.hfsplus sets root atime to 2040-02-06, which overflows 32-bit stat().
+            touch "$_mnt" 2>/dev/null || :
+            mkdir -p "$_mnt/iPod_Control/Device" "$_mnt/iPod_Control/Music" "$_mnt/iPod_Control/iTunes" "$_mnt/Music" "$_mnt/Import"
+            if [ -x "$USB" ]; then
+                "$USB" write-sysinfo "$_mnt" >/dev/null 2>&1 || {
+                    say "the volume's SysInfo could not be written"
+                    stage_why="SysInfo could not be written"
+                    init_failed=1
+                }
+            else
+                say "$USB is missing; the volume has no SysInfo"
+                stage_why="$USB is missing"
+                init_failed=1
+            fi
+            # The empty database is what a sync host reads to decide the volume
+            # is an iPod. libgpod/Rhythmbox and Apple's hosts treat folders and
+            # SysInfo without iTunesDB as an empty disk and offer to initialize
+            # it, so the setup writes the same (empty) database the library
+            # service does, rather than leaving that to the next boot.
+            # --force: the builder's signature file can still name an empty
+            # library from before this format, and a fresh volume must have
+            # its database even then.
+            if [ -x "$PLIB" ]; then
+                "$PLIB" --force "$_mnt" "$MANIFEST" \
+                    "$_mnt/Music" "$_mnt/iPod_Control/Music" >/dev/null 2>&1 || {
+                    say "the initial iTunesDB could not be written"
+                    stage_why="the initial iTunesDB could not be written"
+                    init_failed=1
+                }
+            else
+                say "$PLIB is missing; the volume has no iTunesDB"
+                stage_why="$PLIB is missing"
+                init_failed=1
+            fi
+            for rb in /data/podium/disk/.rockbox*; do
+                [ -d "$rb" ] && cp -a "$rb" "$_mnt/" || :
+            done
+            sync
+            # A volume left mounted makes the next setup fail to mount it; the
+            # card is set up, but the caller must reboot before using it.
+            "$VPOD" umount "$_mnt" >/dev/null 2>&1 || {
+                say "the new volume could not be unmounted; reboot before the next setup"
+                umount_failed=1
+            }
+        else
+            say "the new volume could not be mounted; hosts would ask to initialize it"
+            stage_why="the new volume could not be mounted"
+            init_failed=1
+        fi
+        rmdir "$_mnt" 2>/dev/null || :
+    elif [ -b "$CARD" ]; then
+        if [ -x "$VPOD" ]; then
+            say "the vPod partition did not appear; reinsert the card or rerun the setup"
+            stage_why="the vPod partition did not appear"
+        else
+            say "$VPOD is missing; the new volume has no iPod files"
+            stage_why="$VPOD is missing"
+        fi
+        init_failed=1
+    fi
+    [ "$umount_failed" -eq 0 ] ||
+        die "the new volume could not be unmounted; reboot before using the card"
+    [ "$init_failed" -eq 0 ] ||
+        die "the card is formatted but not an initialized iPod: ${stage_why:-unknown reason}"
+    sync
+    say "done: Y2Linux $((l_sz / 2048)) MB, vPod $((v_sz / 2048)) MB"
+    ;;
+status)
+    layout
+    echo "card $(( $(card_sectors) / 2048 ))"
+    echo "linux $((L_SIZE / 2048)) $(used_mb "$L_START" "$L_SIZE")"
+    echo "vpod $(( (END - B) / 2048 )) $(used_mb $((B + HEAD)) $((END - B - HEAD)))"
+    echo "vpod_percent $(( (END - B) * 100 / (END - L_START) ))"
+    ;;
+plan)
+    layout
+    mkdir -p "$STATE"
+    nb=$(boundary "${2:-}") || exit 1
+    check "$nb"
+    echo "linux $(( (nb - L_START) / 2048 ))"
+    echo "vpod $(( (END - nb) / 2048 ))"
+    echo "move_mb $(( $(moved_mb "$STATE/plan-linux") + $(moved_mb "$STATE/plan-vpod") ))"
+    ;;
+apply)
+    layout
+    not_mounted
+    nb=$(boundary "${2:-}") || exit 1
+    [ "$nb" != "$B" ] || { echo "nothing to change"; exit 0; }
+    rm -rf "$STATE" && mkdir -p "$STATE" || die "no room for $STATE"
+    check "$nb"
+    sfdisk -d "$CARD" > "$STATE/table.orig"
+    echo "$B $nb $END $L_START $L_SIZE" > "$STATE/plan"
+    if [ "$nb" -lt "$B" ]; then
+        step_linux "$nb"; step_head "$nb"; step_vpod "$nb"
+    else
+        step_vpod "$nb"; step_head "$nb"; step_linux "$nb"
+    fi
+    step_table "$nb"
+    say "done: Y2Linux $(( (nb - L_START) / 2048 )) MB, vPod $(( (END - nb) / 2048 )) MB"
+    ;;
+undo)
+    [ -f "$STATE/plan" ] || die "nothing to undo"
+    read -r B nb END L_START L_SIZE < "$STATE/plan"
+    not_mounted
+    # steps in reverse order of the journal
+    for s in $(sed '1!G;h;$!d' "$STATE/journal" 2>/dev/null); do
+        case $s in
+        table) sfdisk --no-reread -q "$CARD" < "$STATE/table.orig" || die "restoring the table failed" ;;
+        vpod) "$FATMOVE" --undo "$STATE/vpod.undo" "$CARD" > /dev/null || die "restoring the vPod side failed" ;;
+        linux) "$FATMOVE" --undo "$STATE/linux.undo" "$CARD" > /dev/null || die "restoring Y2Linux's side failed" ;;
+        head) dd if="$STATE/head-to.bin" of="$CARD" bs=512 seek="$nb" conv=notrunc,fsync 2>/dev/null &&
+                  dd if="$STATE/head.bin" of="$CARD" bs=512 seek="$B" conv=notrunc,fsync 2>/dev/null ||
+                  die "restoring the iPod disk's head failed" ;;
+        esac
+        say "undone: $s"
+    done
+    [ -b "$CARD" ] && { blockdev --rereadpt "$CARD" 2>/dev/null || partx -u "$CARD" 2>/dev/null; }
+    rm -f "$STATE/journal" "$STATE/plan"
+    sync
+    echo "the card is as it was"
+    ;;
+*)
+    sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

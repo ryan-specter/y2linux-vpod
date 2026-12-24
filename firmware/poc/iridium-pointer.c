@@ -68,6 +68,7 @@
 #include "iridium-click.h"
 #include "iridium-volume.h"
 #include "podium-ui-font.h"
+#include "podium-button-glyphs.h"
 
 #define MAX_INPUTS      16
 #define LEAVE_MS        2000    /* Menu + Play held: leave the desktop */
@@ -522,6 +523,26 @@ static void text(const struct ui_font *f, int x, int y, const char *s, uint32_t 
     }
 }
 
+/* Width and draw for one solar button glyph in UI_SMALL hints, baseline-aligned. */
+static int btn_w(int which, int h)
+{
+    const struct ui_btn_glyph *g = &UI_BTN[which];
+    return (g->w * h + g->h / 2) / g->h;
+}
+
+static void btn_draw(int which, int x, int baseline, int h, uint32_t ink)
+{
+    const struct ui_btn_glyph *g = &UI_BTN[which];
+    int w = btn_w(which, h), top = baseline - 11;
+    for (int dy = 0; dy < h; dy++)
+        for (int dx = 0; dx < w; dx++) {
+            unsigned a = g->data[(dy * g->h / h) * g->w + dx * g->w / w];
+            int px = x + dx, py = top + dy;
+            if (a && px >= 0 && py >= 0 && px < g_w && py < g_h)
+                g_px[py * g_w + px] = mix(g_px[py * g_w + px], ink, a);
+        }
+}
+
 /* Show the picture at a place near the pointer (below-right when there is
  * room, else above or to the left), on screen. */
 static void show_near_pointer(void)
@@ -719,10 +740,25 @@ static void osk_render(int set, int pos, const char *typed, int *first)
     fill(0, 0, g_w, 2, 0x363A42u);
     fill(0, 2, g_w, 1, 0x0B0C0Eu);
 
-    text(&UI_SMALL, 14, 21, "Center: type   Left: delete   Right: space", soft);
-    snprintf(hint, sizeof hint, "Play: next set (%s > %s)   Menu: close",
-             SET_NAME[set], SET_NAME[(set + 1) % N_SETS]);
-    text(&UI_SMALL, 14, 39, hint, soft);
+    {
+        const int gh = 12;
+        const char *s;
+        x = 14;
+        btn_draw(UG_OK, x, 21, gh, soft); x += btn_w(UG_OK, gh) + 2;
+        s = ": type   "; text(&UI_SMALL, x, 21, s, soft); x += text_w(&UI_SMALL, s);
+        btn_draw(UG_PREV, x, 21, gh, soft); x += btn_w(UG_PREV, gh) + 2;
+        s = ": delete   "; text(&UI_SMALL, x, 21, s, soft); x += text_w(&UI_SMALL, s);
+        btn_draw(UG_NEXT, x, 21, gh, soft); x += btn_w(UG_NEXT, gh) + 2;
+        text(&UI_SMALL, x, 21, ": space", soft);
+
+        x = 14;
+        btn_draw(UG_PLAY, x, 39, gh, soft); x += btn_w(UG_PLAY, gh) + 2;
+        snprintf(hint, sizeof hint, ": next set (%s > %s)   ",
+                 SET_NAME[set], SET_NAME[(set + 1) % N_SETS]);
+        text(&UI_SMALL, x, 39, hint, soft); x += text_w(&UI_SMALL, hint);
+        btn_draw(UG_BACK, x, 39, gh, soft); x += btn_w(UG_BACK, gh) + 2;
+        text(&UI_SMALL, x, 39, ": close", soft);
+    }
 
     /* the tray: drop shadow, glossy body, rim light */
     osk_rrect(OSK_TRAY_X, y + 4, OSK_TRAY_W, OSK_TRAY_H, 13, 0x000000u, 0x000000u, 120);

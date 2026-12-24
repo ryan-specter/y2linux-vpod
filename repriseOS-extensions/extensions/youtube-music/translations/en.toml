@@ -9,7 +9,7 @@ update_library = "Update Library"
 menu_cancels = "Press Menu to cancel."
 ok = "OK"
 
-search_prompt = "Type a song or artist, then press Next"
+search_prompt = "Type a song or artist, then press {NEXT}"
 searching = "Searching"
 no_songs = "No songs found. Check the spelling, or try fewer words."
 loading_playlists = "Loading Your Playlists"

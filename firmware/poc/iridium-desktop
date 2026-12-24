@@ -122,11 +122,11 @@ unbind_desktop_ro() {
 # (Firefox: firefox-esr). Missing volume: nothing happens.
 APPS_IMG=${IRIDIUM_APPS_IMG:-/media/sd/.iridium/apps.img}
 
-# A request to switch to another Iridium experience from inside the desktop
-# (the menu and the panel write /run/iridium/next-mode through
-# iridium-switch). The session ends and the mode is handed to the conduit,
-# which starts it after the desktop is gone. This is how the desktop's own
-# applications menu starts Reborn or the iPod session.
+# A request to change desktop state (the package manager writes
+# /run/iridium/next-mode through iridium-switch). The session ends and the
+# mode is handed to the conduit, which starts it after the desktop is gone.
+# iPod firmware switching is not part of Iridium Full: only desktop states
+# are passed on.
 hand_next_mode() {
     if [ -f "$RUN/panel-action" ]; then
         act=$(cat "$RUN/panel-action" 2>/dev/null)
@@ -141,6 +141,13 @@ hand_next_mode() {
     mode=$(cat "$RUN/next-mode" 2>/dev/null)
     rm -f "$RUN/next-mode"
     [ -n "$mode" ] || return 0
+    case "$mode" in
+    desktop|desktop-vnc|packages) ;;
+    *)
+        log "ignoring unsupported desktop switch request: $mode"
+        return 0
+        ;;
+    esac
     printf '%s' "$mode" > /data/podium/next-mode
     log "switching to $mode after the desktop"
 }

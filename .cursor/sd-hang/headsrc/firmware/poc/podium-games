@@ -1,0 +1,777 @@
+#!/bin/sh
+# podium-games - install, list, verify, fetch, patch and restore click-wheel
+# game bundles on a vPod.
+#
+# The iPod finds a game by scanning a directory for Manifest.plist; there is no
+# iTunesDB row for games. A store download is one .ipg file, a zip archive; on
+# the player the same bundle is a directory whose root holds Manifest.plist.
+# This tool installs a zip or an unpacked folder in that layout and verifies
+# what is already on the volume.
+#
+#   video    iPod_Control/Games       iPod Video 5G / 5.5G
+#   classic  iPod_Control/Games_RO    Classic 6G / 7G, nano 3G / 4G / 5G
+#
+# The bundle is copied byte for byte. An encrypted game keeps its .sinf and its
+# encrypted executable until `patch` replaces it with a digest-checked payload
+# from the catalog. The original tree is kept in a ledger below the volume, so
+# `restore` can put the encrypted game back.
+#
+# Usage:
+#   podium-games [--root DIR] [--layout auto|video|classic] list
+#   podium-games [--root DIR] [--layout ...] [--force] install BUNDLE...
+#   podium-games [--root DIR] [--layout ...] verify
+#   podium-games [--root DIR] [--layout ...] remove NAME|GUID...
+#   podium-games [--root DIR] [--layout ...] [--catalog DIR] [--ledger DIR] patch
+#   podium-games [--root DIR] [--layout ...] [--ledger DIR] restore
+#   podium-games [--root DIR] [--layout ...] [--catalog DIR] fetch
+#   podium-games [--root DIR] [--layout ...] [--catalog DIR] [--ledger DIR] refresh
+#   podium-games [--root DIR] [--layout ...] status
+#
+# BUNDLE is an .ipg zip, an unpacked folder whose root holds Manifest.plist,
+# or a directory of .ipg files (all of them are installed, in name order).
+# --root defaults to PODIUM_GAMES_ROOT, /media/iPod or the folder disk.
+# --layout auto follows the gadget identity file (video/classic/real) and the
+# directories already on the volume. --force replaces an installed game with
+# the same GUID. --catalog defaults to /data/podium/games/clickwheel, then the
+# repository catalog beside this tool; --ledger defaults below the volume.
+# `fetch` downloads only the catalog rows for the encrypted games installed.
+#
+# Exit status: 0 success, 1 operation or verification failure, 2 usage error.
+set -eu
+
+PROG=podium-games
+ROOT=
+LAYOUT=auto
+FORCE=0
+CMD=
+# The gadget identity is the captured Classic on a real-profile player; the
+# tests point this at a scratch file instead of the player's /data.
+IDENTITY_FILE=${PODIUM_IDENTITY_FILE:-/data/podium/usb-identity}
+CATALOG=
+LEDGER=
+CATALOG_BASE=${PODIUM_GAME_BASE:-https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main/games/clickwheel}
+
+# usage: print the command summary and exit 2, because no work was done.
+usage() {
+    cat <<'EOF'
+Usage:
+  podium-games [--root DIR] [--layout auto|video|classic] list
+  podium-games [--root DIR] [--layout ...] [--force] install BUNDLE...
+  podium-games [--root DIR] [--layout ...] verify
+  podium-games [--root DIR] [--layout ...] remove NAME|GUID...
+  podium-games [--root DIR] [--layout ...] [--catalog DIR] [--ledger DIR] patch
+  podium-games [--root DIR] [--layout ...] [--ledger DIR] restore
+  podium-games [--root DIR] [--layout ...] [--catalog DIR] fetch
+  podium-games [--root DIR] [--layout ...] [--catalog DIR] [--ledger DIR] refresh
+  podium-games [--root DIR] [--layout ...] status
+
+BUNDLE is an .ipg zip or an unpacked folder whose root holds Manifest.plist.
+video:   iPod_Control/Games       (iPod Video 5G / 5.5G)
+classic: iPod_Control/Games_RO    (Classic 6G / 7G, nano 3G / 4G / 5G)
+EOF
+    exit 2
+}
+
+# die: report one line on stderr and exit 1.
+die() {
+    echo "$PROG: $*" >&2
+    exit 1
+}
+
+# manifest_name FILE: print the game's display title from its Manifest.plist.
+# Store bundles use either `name` or `Name` (the preserved archives use the
+# latter), and a few early bundles carry CFBundleDisplayName instead. Prints
+# nothing when none of them is present, so callers can fall back to the
+# bundle's directory name without rejecting a valid game.
+manifest_name() {
+    for key in name Name CFBundleDisplayName; do
+        value=$(xml_value "$1" "$key")
+        if [ -n "$value" ]; then
+            printf '%s\n' "$value"
+            return 0
+        fi
+    done
+    return 0
+}
+
+# xml_value FILE KEY: print the first <string> after <key>KEY</key> in an
+# Apple XML property list, with the predefined entities decoded. Prints
+# nothing when the key is absent. It reads the whole file first so a key and
+# its value may share a line or be on separate lines.
+xml_value() {
+    awk -v key="$2" '
+        { buf = buf $0 "\n" }
+        END {
+            tag = "<key>" key "</key>"
+            p = index(buf, tag)
+            if (!p) exit
+            rest = substr(buf, p + length(tag))
+            s = index(rest, "<string>")
+            if (!s) exit
+            rest = substr(rest, s + 8)
+            e = index(rest, "</string>")
+            if (!e) exit
+            print substr(rest, 1, e - 1)
+        }
+    ' "$1" | sed -e 's/&amp;/\&/g' -e 's/&lt;/</g' -e 's/&gt;/>/g' \
+                -e 's/&quot;/"/g' -e "s/&apos;/'/g"
+}
+
+# drm_true FILE: succeed when Manifest.plist marks the executable protected.
+# The key is either on one line with <true/> or followed by it.
+drm_true() {
+    awk '
+        /<key>DRM<\/key>/ {
+            if ($0 ~ /<true\/>/) ok = 1
+            else if ($0 ~ /<false\/>/) ok = 0
+            else want = 1
+            next
+        }
+        want && /<true\/>/  { ok = 1; want = 0 }
+        want && /<false\/>/ { ok = 0; want = 0 }
+        END { exit ok ? 0 : 1 }
+    ' "$1"
+}
+
+# is_encrypted DIR: succeed when the bundle carries a FairPlay signature or
+# marks its executable protected. Both mean the guest must decrypt to run it.
+is_encrypted() {
+    if find "$1" -type f -name '*.sinf' 2>/dev/null | grep -q .; then
+        return 0
+    fi
+    drm_true "$1/Manifest.plist"
+}
+
+# sha256 FILE: print the file digest with the tool the host or player has.
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{ print $1 }'
+    else
+        shasum -a 256 "$1" | awk '{ print $1 }'
+    fi
+}
+
+# default_catalog: use the fetched cache, then the catalog in this checkout.
+default_catalog() {
+    if [ -n "$CATALOG" ]; then
+        [ -f "$CATALOG/catalog.tsv" ] || die "$CATALOG has no catalog.tsv"
+        return
+    fi
+    for d in /data/podium/games/clickwheel "$(dirname "$0")/../../games/clickwheel"; do
+        if [ -f "$d/catalog.tsv" ]; then CATALOG=$d; return; fi
+    done
+    die "no game catalog; run fetch or pass --catalog DIR"
+}
+
+# optional_catalog: set CATALOG when a cache or checkout exists. `status` uses
+# this so a plain game can be reported without a catalog; a missing catalog
+# means `no-payload`, not a usage failure.
+optional_catalog() {
+    [ -n "$CATALOG" ] && return 0
+    for d in /data/podium/games/clickwheel "$(dirname "$0")/../../games/clickwheel"; do
+        if [ -d "$d" ] && [ -f "$d/catalog.tsv" ]; then CATALOG=$d; return 0; fi
+    done
+    return 0
+}
+
+# default_ledger: keep the encrypted originals outside the game folders.
+default_ledger() {
+    [ -n "$LEDGER" ] || LEDGER=$ROOT/.podium-games/ledger
+}
+
+# catalog_sha GUID PATH: the digest a catalog row promises, or nothing.
+catalog_sha() {
+    awk -F '\t' -v g="$1" -v p="$2" '$1 == g && $4 == p { print $5; exit }' \
+        "$CATALOG/catalog.tsv"
+}
+
+# drm_false FILE: set the manifest's DRM value to false, keeping its shape.
+drm_false() {
+    awk '
+        {
+            if (want) {
+                if ($0 ~ /<true\/>/) { sub(/<true\/>/, "<false/>"); want = 0 }
+                else if ($0 ~ /<false\/>/) want = 0
+            }
+            if ($0 ~ /<key>DRM<\/key>/ && $0 !~ /<true\/>/ && $0 !~ /<false\/>/) want = 1
+            if ($0 ~ /<key>DRM<\/key>/ && $0 ~ /<true\/>/) sub(/<true\/>/, "<false/>")
+            print
+        }
+    ' "$1" > "$1.tmp.$$" && mv "$1.tmp.$$" "$1" || die "cannot update $1"
+}
+
+# legacy_ledger_meta DIR: give an older ledger entry its original.tsv when it
+# predates that file. Its backed-up Manifest.plist still carries the GUID and
+# ExecutablePath, so the two fields can be recovered without guessing. Never
+# overwrite an existing original.tsv.
+legacy_ledger_meta() {
+    b=$1
+    [ -f "$b/original.tsv" ] && return 0
+    [ -f "$b/Manifest.plist" ] || return 0
+    guid=$(xml_value "$b/Manifest.plist" GUID)
+    exe=$(xml_value "$b/Manifest.plist" ExecutablePath)
+    [ -n "$guid" ] && [ -n "$exe" ] || return 0
+    check_guid "$guid"
+    check_exec_path "$exe"
+    tmp=$b/.original.tsv.tmp.$$
+    printf '%s\t%s\t%s\n' "$guid" "$(manifest_name "$b/Manifest.plist")" "$exe" \
+        > "$tmp" || die "cannot finish the ledger entry $b"
+    mv "$tmp" "$b/original.tsv" || die "cannot finish the ledger entry $b"
+}
+
+# backup_game DIR GUID EXE: keep the encrypted executable, signature and
+# manifest exactly once. A second patch of the same game must not overwrite the
+# original with an already patched file.
+backup_game() {
+    game=$1
+    id=$(safe_id "$2")
+    exe=$3
+    b=$LEDGER/$id
+    # An older ledger entry (the one left on the card by the previous patch)
+    # may hold the originals without original.tsv. Never overwrite it; give it
+    # the metadata file its manifest already proves.
+    if [ -d "$b" ]; then
+        legacy_ledger_meta "$b"
+        return 0
+    fi
+    tmp=$LEDGER/.$id.tmp.$$
+    rm -rf "$tmp"
+    mkdir -p "$tmp/$(dirname "$exe")" "$tmp/Executables" "$LEDGER"
+    cp -p "$game/Manifest.plist" "$tmp/Manifest.plist" || die "cannot back up the manifest"
+    if [ -f "$game/Manifest.plist.p7b" ]; then
+        cp -p "$game/Manifest.plist.p7b" "$tmp/Manifest.plist.p7b" || die "cannot back up Manifest.plist.p7b"
+    fi
+    # A bundle can ship more than one executable (Spore has three). Keep the
+    # whole Executables tree (contents, not a directory inside itself) so
+    # restore puts every original and signature back.
+    if [ -d "$game/Executables" ]; then
+        cp -Rp "$game/Executables/." "$tmp/Executables/" || die "cannot back up Executables"
+    fi
+    cp -p "$game/$exe" "$tmp/$exe" || die "cannot back up $exe"
+    for s in "$game/$exe.sinf" "$game/${exe%.bin}.sinf"; do
+        [ -f "$s" ] && cp -p "$s" "$tmp/$(basename "$s")"
+    done
+    printf '%s\t%s\t%s\n' "$2" "$(manifest_name "$game/Manifest.plist")" "$exe" \
+        > "$tmp/original.tsv"
+    mv "$tmp" "$b" || die "cannot finish the ledger entry $b"
+}
+
+# patch_game DIR: replace one encrypted executable when the catalog has a
+# verified payload for its GUID and path. A game with no row is left alone.
+patch_game() {
+    game=$1
+    m=$game/Manifest.plist
+    guid=$(xml_value "$m" GUID)
+    exe=$(xml_value "$m" ExecutablePath)
+    [ -n "$guid" ] && [ -n "$exe" ] || return 0
+    check_guid "$guid"
+    check_exec_path "$exe"
+    is_encrypted "$game" || return 0
+    # Patch every executable the bundle ships that has a verified catalog row,
+    # not only the manifest's primary one. Spore's alternate executables had
+    # kept their .sinf and stayed encrypted after a one-file patch.
+    patched=0
+    missing=0
+    for path in $( { printf '%s\n' "$exe"; for f in "$game"/Executables/*.bin; do [ -f "$f" ] && printf 'Executables/%s\n' "$(basename "$f")"; done; } | sort -u ); do
+        [ -n "$path" ] || continue
+        check_exec_path "$path"
+        want=$(catalog_sha "$guid" "$path")
+        [ -n "$want" ] || continue
+        payload=$CATALOG/$guid/$path
+        # Offline-first: a cached catalog can name a payload that is not on
+        # this player yet. Skip it and let `fetch` fill the cache; a missing
+        # payload must not stop the other games in the same refresh.
+        [ -f "$payload" ] || { printf 'skip %s: payload %s is missing; run fetch\n' "$guid" "$path"; missing=1; continue; }
+        got=$(sha256 "$payload")
+        [ "$got" = "$want" ] || die "$payload digest $got does not match the catalog"
+        backup_game "$game" "$guid" "$exe"
+        tmp=$game/$path.tmp.$$
+        cp "$payload" "$tmp" || die "cannot stage $path"
+        chmod 755 "$tmp"
+        mv "$tmp" "$game/$path" || die "cannot replace $path"
+        rm -f "$game/$path.sinf" "$game/${path%.bin}.sinf"
+        patched=$((patched + 1))
+        printf 'patched %s (%s)\n' "$guid" "$path"
+    done
+    [ "$patched" -gt 0 ] || { printf 'skip %s: no catalog payload\n' "$guid"; return 0; }
+    # Never mark a multi-executable bundle unencrypted when one of its
+    # catalog rows had no payload: the remaining encrypted executable would
+    # then run without FairPlay and fail instead of being retried later.
+    if [ "$missing" != 0 ]; then
+        printf 'skip %s: incomplete catalog payload; manifest stays DRM true\n' "$guid"
+        return 0
+    fi
+    drm_false "$m"
+}
+
+# find_game GUID: print the installed game directory with that manifest GUID.
+find_game() {
+    dir=$(games_dir)
+    [ -d "$dir" ] || return 0
+    for m in "$dir"/*/Manifest.plist; do
+        [ -f "$m" ] || continue
+        if [ "$(xml_value "$m" GUID)" = "$1" ]; then
+            printf '%s\n' "${m%/Manifest.plist}"
+            return 0
+        fi
+    done
+}
+
+# restore_one LEDGERDIR: put the backed-up manifest, executable and signature
+# back. The catalog payload is removed from the game by this overwrite.
+restore_one() {
+    b=$1
+    legacy_ledger_meta "$b"
+    [ -f "$b/original.tsv" ] || return 0
+    guid=$(cut -f1 "$b/original.tsv")
+    exe=$(cut -f3 "$b/original.tsv")
+    check_guid "$guid"
+    check_exec_path "$exe"
+    game=$(find_game "$guid")
+    [ -n "$game" ] || { printf 'skip %s: game is not installed\n' "$guid"; return 0; }
+    mkdir -p "$game/$(dirname "$exe")"
+    cp -p "$b/Manifest.plist" "$game/Manifest.plist" || die "cannot restore the manifest"
+    if [ -f "$b/Manifest.plist.p7b" ]; then
+        cp -p "$b/Manifest.plist.p7b" "$game/Manifest.plist.p7b" \
+            || die "cannot restore Manifest.plist.p7b"
+    fi
+    if [ -d "$b/Executables/Executables" ]; then
+        # An older ledger copied the tree into an already-created Executables
+        # directory, leaving Executables/Executables/*. Restore those files
+        # directly into the game's Executables directory.
+        mkdir -p "$game/Executables"
+        cp -Rp "$b/Executables/Executables/." "$game/Executables/" \
+            || die "cannot restore Executables"
+    elif [ -d "$b/Executables" ]; then
+        mkdir -p "$game/Executables"
+        cp -Rp "$b/Executables/." "$game/Executables/" || die "cannot restore Executables"
+    fi
+    # Restore a primary executable stored outside Executables/. When the
+    # whole tree was backed up, prefer its copy: an old ledger entry can also
+    # carry a truncated duplicate at Executables/<name> from the previous copy.
+    case "$exe" in
+        Executables/*) ;;
+        *) [ -f "$b/$exe" ] && cp -p "$b/$exe" "$game/$exe" \
+               || die "cannot restore $exe" ;;
+    esac
+    if [ ! -f "$game/$exe" ]; then
+        [ -f "$b/$exe" ] || die "the ledger entry $b has no $exe"
+        cp -p "$b/$exe" "$game/$exe" || die "cannot restore $exe"
+    fi
+    for s in "$b"/*.sinf; do
+        [ -f "$s" ] || continue
+        cp -p "$s" "$game/$(dirname "$exe")/$(basename "$s")" \
+            || die "cannot restore $(basename "$s")"
+    done
+    printf 'restored %s\n' "$guid"
+}
+
+# fetch_row URL DEST: download one file to a temporary name, then rename it.
+fetch_row() {
+    url=$1
+    dest=$2
+    mkdir -p "$(dirname "$dest")"
+    tmp=$dest.part.$$
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 8 --max-time 60 --retry 1 "$url" -o "$tmp" ||
+            { rm -f "$tmp"; die "cannot download $url"; }
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -T 8 -t 2 -O "$tmp" "$url" || { rm -f "$tmp"; die "cannot download $url"; }
+    else
+        die "fetch needs curl or wget"
+    fi
+    mv "$tmp" "$dest"
+}
+
+# fetch_catalog: refresh catalog.tsv and only the payloads of installed
+# encrypted games. It never downloads the whole 70 MiB library to the player.
+fetch_catalog() {
+    [ -n "$CATALOG" ] || CATALOG=/data/podium/games/clickwheel
+    mkdir -p "$CATALOG"
+    fetch_row "$CATALOG_BASE/catalog.tsv" "$CATALOG/catalog.tsv"
+    dir=$(games_dir)
+    [ -d "$dir" ] || return 0
+    for m in "$dir"/*/Manifest.plist; do
+        [ -f "$m" ] || continue
+        game=${m%/Manifest.plist}
+        is_encrypted "$game" || continue
+        guid=$(xml_value "$m" GUID)
+        exe=$(xml_value "$m" ExecutablePath)
+        [ -n "$guid" ] && [ -n "$exe" ] || continue
+        check_guid "$guid"
+        check_exec_path "$exe"
+        # A multi-executable bundle (Spore has three) needs every catalog
+        # payload patch_game will look for, not only the manifest primary.
+        for path in $( { printf '%s\n' "$exe"; for f in "$game"/Executables/*.bin; do [ -f "$f" ] && printf 'Executables/%s\n' "$(basename "$f")"; done; } | sort -u ); do
+            [ -n "$path" ] || continue
+            check_exec_path "$path"
+            want=$(catalog_sha "$guid" "$path")
+            [ -n "$want" ] || continue
+            dest=$CATALOG/$guid/$path
+            fetch_row "$CATALOG_BASE/$guid/$path" "$dest"
+            got=$(sha256 "$dest")
+            if [ "$got" != "$want" ]; then
+                rm -f "$dest"
+                die "$guid payload digest $got does not match the catalog"
+            fi
+            printf 'fetched %s\n' "$guid"
+        done
+    done
+}
+
+# status_game DIR: show whether a game is still encrypted and has a payload.
+status_game() {
+    m=$1/Manifest.plist
+    guid=$(xml_value "$m" GUID)
+    exe=$(xml_value "$m" ExecutablePath)
+    name=$(manifest_name "$m")
+    [ -n "$name" ] || name=$(basename "$1")
+    if is_encrypted "$1"; then
+        if [ -n "$guid" ] && [ -n "$exe" ] && [ -n "$CATALOG" ] && \
+           [ -f "$CATALOG/catalog.tsv" ] && \
+           [ -n "$(catalog_sha "$guid" "$exe" 2>/dev/null)" ]; then
+            printf '%s\tencrypted\tready\n' "$name"
+        else
+            printf '%s\tencrypted\tno-payload\n' "$name"
+        fi
+    else
+        printf '%s\tplain\t-\n' "$name"
+    fi
+}
+
+# check_guid TEXT: die unless the GUID is one non-empty path component. A
+# catalog or ledger path is built from it, so a slash or `..` must never pass.
+check_guid() {
+    case "$1" in
+        ''|.|..|*/*|*\\*) die "unsafe GUID $1" ;;
+    esac
+}
+
+# check_exec_path PATH: die unless PATH is relative and stays in the bundle.
+# This is the same rule install uses, applied to every command that writes.
+check_exec_path() {
+    case "$1" in
+        ''|/*|*\\*|../*|*/../*|*/..|.) die "unsafe ExecutablePath $1" ;;
+    esac
+}
+
+# safe_id TEXT: turn a GUID or a game name into one FAT-safe directory name.
+# Keeps letters, digits, dot, underscore and dash; everything else becomes _.
+safe_id() {
+    id=$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-96)
+    case "$id" in
+        ''|.|..) id=game ;;
+    esac
+    printf '%s\n' "$id"
+}
+
+# games_dir: print the directory the selected layout scans. An empty layout
+# means auto could not decide: a fresh volume and no gadget identity is not
+# enough evidence to guess, and a wrong guess hides every installed game.
+games_dir() {
+    case "$LAYOUT" in
+        video)   printf '%s\n' "$ROOT/iPod_Control/Games" ;;
+        classic) printf '%s\n' "$ROOT/iPod_Control/Games_RO" ;;
+        '')      die "cannot tell the model; pass --layout video or --layout classic" ;;
+        *) die "unknown layout $LAYOUT" ;;
+    esac
+}
+
+# choose_layout: resolve auto from the volume, then from the gadget identity.
+# An existing directory decides first, because it is evidence of the firmware
+# that wrote the volume.
+choose_layout() {
+    [ "$LAYOUT" = auto ] || return 0
+    if [ -d "$ROOT/iPod_Control/Games_RO" ] && [ ! -d "$ROOT/iPod_Control/Games" ]; then
+        LAYOUT=classic
+        return 0
+    fi
+    if [ -d "$ROOT/iPod_Control/Games" ] && [ ! -d "$ROOT/iPod_Control/Games_RO" ]; then
+        LAYOUT=video
+        return 0
+    fi
+    ident=$(cat "$IDENTITY_FILE" 2>/dev/null || true)
+    case "$ident" in
+        video*|photo*) LAYOUT=video ;;
+        classic*|nano*|real) LAYOUT=classic ;;
+        *) LAYOUT='' ;;
+    esac
+}
+
+# default_root: find a mounted vPod volume when --root was not given.
+default_root() {
+    if [ -n "${PODIUM_GAMES_ROOT:-}" ]; then
+        ROOT=$PODIUM_GAMES_ROOT
+    elif [ -d /media/iPod/iPod_Control ]; then
+        ROOT=/media/iPod
+    elif [ -d /data/podium/disk/iPod_Control ]; then
+        ROOT=/data/podium/disk
+    else
+        die "no vPod volume found; mount one or pass --root DIR"
+    fi
+}
+
+# unpack BUNDLE STAGING: put the bundle's tree at STAGING/bundle. A zip is
+# listed before extraction and any absolute or parent-relative member is
+# refused, so a crafted .ipg cannot write outside the volume. STAGING lives on
+# the target volume, so a large game does not have to fit in RAM-backed /tmp.
+unpack() {
+    src=$1
+    tmp=$2
+    mkdir -p "$tmp"
+    if [ -d "$src" ]; then
+        cp -R "$src" "$tmp/bundle" || die "cannot read $src"
+        return 0
+    fi
+    [ -f "$src" ] || die "$src is not a file or directory"
+    # -lq prints one member per line after a two-line header on both the full
+    # and the BusyBox unzip; -Z1 exists only in the full one. A member line
+    # starts with its size and has a name in the fourth column.
+    unzip -lq "$src" > "$tmp/listing" 2>/dev/null || die "$src is not a zip archive"
+    awk '$1 ~ /^[0-9]+$/ && NF >= 4 {
+            $1 = $2 = $3 = ""
+            sub(/^ +/, "")
+            print
+         }' "$tmp/listing" > "$tmp/members"
+    if grep -Eq '(^/|(^|/)\.\.(/|$))' "$tmp/members"; then
+        die "$src contains an absolute or parent-relative path"
+    fi
+    mkdir "$tmp/bundle"
+    unzip -q "$src" -d "$tmp/bundle" || die "cannot extract $src"
+}
+
+# recover_backup DIR ID DEST: finish a replacement that a crash interrupted
+# between moving the old tree aside and renaming the new one. If DEST is
+# missing, the backup is put back; otherwise stale backups are removed. Only
+# the install of the same ID touches these names.
+recover_backup() {
+    dir=$1
+    id=$2
+    dest=$3
+    restored=0
+    for old in "$dir/.$id.old."*; do
+        [ -d "$old" ] || continue
+        if [ ! -e "$dest" ] && [ "$restored" = 0 ]; then
+            mv "$old" "$dest" || die "cannot restore $dest from $old"
+            restored=1
+        else
+            rm -rf "$old"
+        fi
+    done
+}
+
+# install_arg ARG: install a bundle, or every .ipg/.zip in a directory. A
+# directory that holds Manifest.plist is one unpacked bundle; any other
+# directory is a library folder. This is how a preserved set is installed in
+# one pass without a shell loop guessing which entry is which.
+install_arg() {
+    arg=$1
+    if [ -d "$arg" ] && [ ! -f "$arg/Manifest.plist" ]; then
+        found=0
+        for f in "$arg"/*.ipg "$arg"/*.zip; do
+            [ -f "$f" ] || continue
+            install_one "$f"
+            found=1
+        done
+        [ "$found" = 1 ] || die "$arg holds no .ipg bundles"
+    else
+        install_one "$arg"
+    fi
+}
+
+# install_one BUNDLE: validate and install one bundle. The new tree is staged
+# on the volume and renamed into place. An existing game is moved aside first
+# and restored if the final rename fails; a crash between those two renames
+# leaves a .ID.old.PID tree that the next install of the same game recovers.
+install_one() {
+    src=$1
+    dir=$(games_dir)
+    mkdir -p "$dir" || die "cannot create $dir"
+    tmp=$dir/.podium-games.$$
+    rm -rf "$tmp"
+    trap 'rm -rf "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    unpack "$src" "$tmp"
+    manifest=$tmp/bundle/Manifest.plist
+    [ -f "$manifest" ] || die "$src has no Manifest.plist at its root"
+
+    name=$(manifest_name "$manifest")
+    [ -n "$name" ] || name=$(basename "$src" .ipg)
+    guid=$(xml_value "$manifest" GUID)
+    [ -z "$guid" ] || check_guid "$guid"
+    id=$(safe_id "${guid:-$name}")
+    exe=$(xml_value "$manifest" ExecutablePath)
+    [ -n "$exe" ] || die "$name has no ExecutablePath"
+    check_exec_path "$exe"
+    [ -f "$tmp/bundle/$exe" ] || die "$name is missing its executable $exe"
+    enc=no
+    if is_encrypted "$tmp/bundle"; then enc=yes; fi
+
+    dest=$dir/$id
+    recover_backup "$dir" "$id" "$dest"
+    old=
+    if [ -e "$dest" ]; then
+        [ "$FORCE" = 1 ] || die "$name is already installed as $id (use --force)"
+        old=$dir/.$id.old.$$
+        rm -rf "$old"
+        mv "$dest" "$old" || die "cannot move the installed $name aside"
+    fi
+    if ! mv "$tmp/bundle" "$dest"; then
+        if [ -n "$old" ] && ! mv "$old" "$dest"; then
+            die "cannot finish installing $name; the previous tree is at $old"
+        fi
+        die "cannot finish installing $name"
+    fi
+    [ -n "$old" ] && rm -rf "$old"
+    rm -rf "$tmp"
+    trap - EXIT INT TERM
+    printf 'installed %s as %s (%s)\n' "$name" "$id" \
+        "$([ "$enc" = yes ] && echo encrypted || echo unencrypted)"
+}
+
+# each_manifest: call HANDLER with each installed game directory that holds a
+# Manifest.plist. Directories without one are not games and are skipped.
+each_manifest() {
+    handler=$1
+    dir=$(games_dir)
+    [ -d "$dir" ] || return 0
+    for m in "$dir"/*/Manifest.plist; do
+        [ -f "$m" ] || continue
+        "$handler" "${m%/Manifest.plist}"
+    done
+}
+
+# print_game DIR: one tab-separated list row.
+print_game() {
+    name=$(manifest_name "$1/Manifest.plist")
+    [ -n "$name" ] || name=$(basename "$1")
+    enc=no
+    if is_encrypted "$1"; then enc=yes; fi
+    printf '%s\t%s\t%s\t%s\n' "$name" "$(basename "$1")" "$enc" "$1"
+}
+
+# check_game DIR: verify one installed game and set FAILED on a defect.
+check_game() {
+    m=$1/Manifest.plist
+    name=$(manifest_name "$m")
+    # A preserved bundle may carry no title in its manifest. Its GUID, an
+    # executable and a safe path are what make it installable and runnable;
+    # the directory name is enough to report it, so a missing title is not a
+    # verification failure.
+    [ -n "$name" ] || name=$(basename "$1")
+    guid=$(xml_value "$m" GUID)
+    if [ -n "$guid" ]; then
+        case "$guid" in
+            ''|.|..|*/*|*\\*)
+                echo "bad  $name: unsafe GUID $guid"; FAILED=1; return ;;
+        esac
+    fi
+    exe=$(xml_value "$m" ExecutablePath)
+    [ -n "$exe" ] || { echo "bad  $name: Manifest.plist has no ExecutablePath"; FAILED=1; return; }
+    case "$exe" in
+        /*|*\\*|../*|*/../*|*/..|.)
+            echo "bad  $name: unsafe ExecutablePath $exe"; FAILED=1; return ;;
+    esac
+    [ -f "$1/$exe" ] || { echo "bad  $name: executable $exe is missing"; FAILED=1; return; }
+    enc=no
+    if is_encrypted "$1"; then enc=yes; fi
+    printf 'ok   %s [%s] %s\n' "$name" "$(basename "$1")" \
+        "$([ "$enc" = yes ] && echo encrypted || echo unencrypted)"
+}
+
+# remove_one NAME: remove the installed game whose GUID, name or directory
+# matches NAME. Refuses an empty name so it can never remove the games root.
+remove_one() {
+    want=$1
+    [ -n "$want" ] || die "remove needs a game name or GUID"
+    dir=$(games_dir)
+    found=0
+    for m in "$dir"/*/Manifest.plist; do
+        [ -f "$m" ] || continue
+        d=${m%/Manifest.plist}
+        name=$(manifest_name "$m")
+        guid=$(xml_value "$m" GUID)
+        if [ "$want" = "$(basename "$d")" ] || [ "$want" = "$guid" ] || \
+           { [ -n "$name" ] && [ "$want" = "$name" ]; }; then
+            rm -rf "$d" || die "cannot remove $d"
+            echo "removed $d"
+            found=1
+        fi
+    done
+    [ "$found" = 1 ] || die "no installed game matches $want"
+}
+
+# main: parse the options, then run exactly one command.
+main() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --root)    [ $# -ge 2 ] || usage; ROOT=$2; shift 2 ;;
+            --layout)  [ $# -ge 2 ] || usage; LAYOUT=$2; shift 2 ;;
+            --catalog) [ $# -ge 2 ] || usage; CATALOG=$2; shift 2 ;;
+            --ledger)  [ $# -ge 2 ] || usage; LEDGER=$2; shift 2 ;;
+            --force)   FORCE=1; shift ;;
+            -h|--help) usage ;;
+            -*)        usage ;;
+            *)         CMD=$1; shift; break ;;
+        esac
+    done
+    [ -n "$CMD" ] || usage
+    [ -n "$ROOT" ] || default_root
+    [ -d "$ROOT" ] || die "$ROOT is not a directory"
+    case "$LAYOUT" in
+        auto|video|classic) ;;
+        *) die "--layout must be auto, video or classic" ;;
+    esac
+    choose_layout
+
+    case "$CMD" in
+        list)
+            each_manifest print_game
+            ;;
+        verify)
+            FAILED=0
+            each_manifest check_game
+            [ "$FAILED" = 0 ] || exit 1
+            ;;
+        install)
+            [ $# -gt 0 ] || usage
+            for bundle in "$@"; do install_arg "$bundle"; done
+            ;;
+        remove)
+            [ $# -gt 0 ] || usage
+            for name in "$@"; do remove_one "$name"; done
+            ;;
+        patch)
+            default_catalog
+            default_ledger
+            each_manifest patch_game
+            ;;
+        restore)
+            default_ledger
+            [ -d "$LEDGER" ] || die "no game ledger at $LEDGER"
+            for b in "$LEDGER"/*; do [ -d "$b" ] && restore_one "$b"; done
+            ;;
+        fetch)
+            fetch_catalog
+            ;;
+        refresh)
+            # One pass for a sync: download the catalog rows for the installed
+            # encrypted games, then replace each executable after its digest.
+            # A failed download must not lose a cable-only sync: the cached
+            # catalog and payloads still patch what they already cover.
+            [ -n "$CATALOG" ] || CATALOG=/data/podium/games/clickwheel
+            default_ledger
+            ( fetch_catalog ) || printf 'refresh: no network; using the cached catalog\n' >&2
+            each_manifest patch_game
+            ;;
+        status)
+            optional_catalog
+            each_manifest status_game
+            ;;
+        *)
+            usage
+            ;;
+    esac
+}
+
+main "$@"

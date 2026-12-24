@@ -1,0 +1,15 @@
+.
+./Add-to-iPod
+./Audiobooks
+./Import
+./Music
+./Photos
+./Videos
+./iPod_Control
+./iPod_Control/Device
+./iPod_Control/Device/SysInfo
+./iPod_Control/Device/SysInfoExtended
+./iPod_Control/Music
+./iPod_Control/iTunes
+./iPod_Control/iTunes/iTunesDB
+./iPod_Control/iTunes/vpod-name

@@ -1,0 +1,5 @@
+Input #0, wav, from 'docs/evidence/2026-12-23-owner-observe/mic-room.wav':
+  Metadata:
+    encoder         : Lavf63.16.100
+  Duration: 00:00:04.00, bitrate: 768 kb/s
+  Stream #0:0: Audio: pcm_s16le ([1][0][0][0] / 0x0001), 48000 Hz, 1 channels, s16, 768 kb/s

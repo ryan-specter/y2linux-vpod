@@ -1,0 +1,474 @@
+#!/bin/sh
+# Start the temporary podium conduit instead of the music-player GUI.
+#
+# Y2Linux finishes its platform services before this script runs. The conduit
+# is deliberately last for the same reason: the panel, input, USB network and
+# SSH already work when it takes over, so a failure in the conduit leaves a
+# reachable system. The stock interface and its early splash are stopped first; both hold
+# DRM master, and the conduit cannot draw while either one is alive.
+ensure_data_headroom() {
+    rm -f /data/podium/run/guest-dram.bin /data/podium/run/*/guest-dram.bin /data/podium/test/*.img 2>/dev/null
+    free_kb=$(df -Pk /data 2>/dev/null | awk 'NR==2 { print $4 }')
+    case "$free_kb" in ''|*[!0-9]*) return 0;; esac
+    [ "$free_kb" -lt 65536 ] || return 0
+    rm -f /data/podium/run/*.bin /data/podium/run/*/*.bin \
+          /data/iridium/desktop/var/cache/apk/* /data/iridium/desktop/tmp/* \
+          /usr/bin/*.old /usr/bin/*.bak 2>/dev/null
+    for logf in /data/podium/logs/*.log; do
+        [ -f "$logf" ] || continue
+        sz=$(wc -c < "$logf" 2>/dev/null || echo 0)
+        if [ "$sz" -gt 262144 ]; then
+            tail -c 65536 "$logf" > "$logf.tmp" 2>/dev/null && mv -f "$logf.tmp" "$logf"
+        fi
+    done
+}
+
+FLAGS_TOOL=${PODIUM_FLAGS_TOOL:-/usr/bin/podium-flags}
+
+# Run podium-flags even when a restore left it readable but not executable.
+# The script is POSIX shell, so /bin/sh is a safe fallback; chmod keeps other
+# callers (podium-ssh, the Settings page) working after this boot as well.
+flags_run() {
+    [ -f "$FLAGS_TOOL" ] || return 1
+    [ -x "$FLAGS_TOOL" ] || chmod 755 "$FLAGS_TOOL" 2>/dev/null || :
+    /bin/sh "$FLAGS_TOOL" "$@"
+}
+
+case "$1" in
+start)
+    mountpoint -q /data || exit 1
+    ensure_data_headroom
+    # Recover schema marker or zero-byte maintenance marker left by an ENOSPC boot.
+    if [ ! -s /data/.y2data-schema ] && { [ -d /data/podium ] || [ -d /data/system ]; }; then
+        echo 1 > /data/.y2data-schema 2>/dev/null || :
+    fi
+    if [ -e /data/system/platform/maintenance-pending ] && [ ! -s /data/system/platform/maintenance-pending ]; then
+        rm -f /data/system/platform/maintenance-pending 2>/dev/null || :
+    fi
+    [ ! -e /data/system/platform/maintenance-pending ] || exit 1
+    [ "$(cat /data/.y2data-schema 2>/dev/null)" = 1 ] || exit 1
+
+    mkdir -p /data/podium/logs
+    chmod 700 /data/podium /data/podium/logs || exit 1
+    # The boot command line sets user_debug=31, which makes every guest trap
+    # about 40 times slower. Apply the trap fix again here, after /data and
+    # kallsyms are ready, so a boot script that missed it cannot slow the guest.
+    [ -x /etc/init.d/S85user-debug ] &&
+        /etc/init.d/S85user-debug start >> /data/podium/logs/user-debug.log 2>&1 || :
+
+    # A flashed or updated system image carries the vPod's files in
+    # /usr/share/podium/seed (make-flash-package.py), because /data is not
+    # written by every flash and never by an update. They are installed once
+    # per image (STAMP names the build that is there), like a package
+    # manager's configuration files: SUMS lists each file's checksum, and the
+    # previous image's list (.seed-sums) tells a default the owner left alone
+    # (replaced by the new one) from one they changed (an iPod software they
+    # installed) or removed (the ssh_no flag, to keep SSH on), which stays as
+    # it is. Flags are first-boot defaults only. Without a previous list (a
+    # first boot, or a player from before the lists), a file is replaced unless
+    # the owner kept a .prev beside it (their own iPod software).
+    SEED=/usr/share/podium/seed
+    if [ -f "$SEED/STAMP" ] && ! cmp -s "$SEED/STAMP" /data/podium/.seed-stamp; then
+        if [ -f "$SEED/SUMS" ]; then
+            first=; [ -f /data/podium/.seed-stamp ] || first=1
+            old=/data/podium/.seed-sums; [ -f "$old" ] || old=/dev/null
+            kept=0
+            while read -r sum rel; do
+                dst=/data/podium/$rel
+                was=$(awk -v r="$rel" '$2 == r { print $1; exit }' "$old")
+                case $rel in
+                flags/*) [ -n "$first" ] || continue ;;
+                esac
+                if [ -e "$dst" ]; then
+                    if [ -n "$was" ]; then
+                        [ "$(sha256sum "$dst" | cut -d' ' -f1)" = "$was" ] || { kept=$((kept + 1)); continue; }
+                    elif [ -e "$dst.prev" ]; then
+                        kept=$((kept + 1)); continue
+                    fi
+                elif [ -n "$was" ]; then
+                    kept=$((kept + 1)); continue           # the owner removed it
+                fi
+                mkdir -p "$(dirname "$dst")" && cp -a "$SEED/podium/$rel" "$dst.seed" && mv "$dst.seed" "$dst"
+            done < "$SEED/SUMS"
+            cp "$SEED/SUMS" /data/podium/.seed-sums
+            cp "$SEED/STAMP" /data/podium/.seed-stamp
+            echo "podium: installed the vPod files of $(cat "$SEED/STAMP") (kept $kept of the owner's)" > /dev/kmsg
+        elif cp -a "$SEED/podium/." /data/podium/; then
+            cp "$SEED/STAMP" /data/podium/.seed-stamp
+            echo "podium: installed the vPod files of $(cat "$SEED/STAMP")" > /dev/kmsg
+        fi
+    fi
+
+    # Clear any stale device lock left by an abrupt power loss before this boot.
+    if [ ! -f /run/podium-boot-cleaned ]; then
+        : > /run/podium-boot-cleaned
+        rm -f /data/podium/LOCK
+    fi
+
+    # Modular overlay guard: snapshot Iridium files on first boot or whenever a
+    # preserve-data flash / rootfs upgrade installs a new seed stamp; otherwise
+    # check and restore Iridium additions if an upstream Y2Linux/Reborn update
+    # replaced rootfs components while keeping /data.
+    REPAIR=/data/iridium/repair.sh
+    [ -x /usr/bin/iridium-repair ] && [ ! -x "$REPAIR" ] && REPAIR=/usr/bin/iridium-repair
+    # A deployed front end, conduit or boot script newer than the overlay
+    # manifest is a deliberate update, not an upstream overwrite. Accept it
+    # before the check; otherwise the repair restores the older snapshot on
+    # this boot. The log line makes the accepted boot observable.
+    if [ -x /usr/bin/iridium-repair ] && [ -f /data/iridium/overlay/MANIFEST ] && \
+       { [ /usr/bin/podium-emulator -nt /data/iridium/overlay/MANIFEST ] || \
+         [ /usr/bin/podium-conduit -nt /data/iridium/overlay/MANIFEST ] || \
+         [ /etc/init.d/S90conduit -nt /data/iridium/overlay/MANIFEST ]; }; then
+        echo "podium: accepting the deployed podium binaries and boot script" > /dev/kmsg
+        { echo "== $(date -u +%FT%TZ) accepting deployed binaries"; /usr/bin/iridium-repair snapshot; } \
+            >> /data/podium/logs/repair.log 2>&1 || :
+    fi
+    # A missing overlay .stamp is a legacy snapshot, not proof that a new
+    # image arrived. Snapshotting then would copy a stale /usr/bin over the
+    # fixed overlay at every boot; repair the existing overlay instead. Only a
+    # real stamp change (a new seed image) starts a new snapshot.
+    if [ -x /usr/bin/iridium-repair ] && { [ ! -f /data/iridium/overlay/MANIFEST ] || \
+        { [ -f /usr/share/podium/seed/STAMP ] && [ -f /data/iridium/overlay/.stamp ] && \
+          [ "$(cat /usr/share/podium/seed/STAMP 2>/dev/null)" != "$(cat /data/iridium/overlay/.stamp 2>/dev/null)" ]; }; }; then
+        /usr/bin/iridium-repair snapshot >/dev/null 2>&1 || :
+    elif [ -x "$REPAIR" ] && [ -f /data/iridium/overlay/MANIFEST ]; then
+        "$REPAIR" check --quiet || "$REPAIR" repair >/dev/null 2>&1 || :
+    fi
+
+    # The MTP responder creates the shared USB gadget asynchronously. S20 can
+    # run before its ECM interface exists, which leaves usb0 down and makes
+    # the host's ARP requests time out. This script runs after every platform
+    # service, so retry the shared-network setup here as a bounded fallback.
+    # The conduit does not depend on the network; a failure must not block it.
+    # Owner key: this Y2Linux starts its SSH server only when root has an
+    # authorized key, and /root/.ssh is a link to /data/ssh/authorized_keys.d.
+    # A system image flashed over an older data partition has none there, so
+    # SSH never starts. The owner build carries the owner's public key; add it
+    # when it is missing, and never replace a key the owner already has. This
+    # makes the key work after a preserve-data flash too, not only on a first
+    # install with a fresh data partition.
+    OWNER_KEY=/usr/share/podium/owner_key.pub
+    KEYS=/data/ssh/authorized_keys.d
+    if [ -s "$OWNER_KEY" ]; then
+        mkdir -p "$KEYS" && chmod 700 /data/ssh "$KEYS" &&
+            touch "$KEYS/authorized_keys" && chmod 600 "$KEYS/authorized_keys" &&
+            { grep -qxF -f "$OWNER_KEY" "$KEYS/authorized_keys" 2>/dev/null ||
+              cat "$OWNER_KEY" >> "$KEYS/authorized_keys"; } &&
+            chown -R 0:0 /data/ssh &&
+            echo "podium: installed the owner's SSH key" > /dev/kmsg
+    fi
+
+    # --ssh-on is an owner build. A preserve-data flash keeps the previous
+    # image's manual ssh_no flag, which would otherwise leave the listeners
+    # off despite the key above. The marker is only in an image built with
+    # --ssh-on; public images keep the owner's flag untouched.
+    if [ -f /usr/share/podium/ssh_on ]; then
+        rm -f /data/podium/flags/manual/ssh_no
+        flags_run apply >/dev/null 2>&1 || :
+    fi
+
+    # A package without an owner key still needs a way in: make a random SSH
+    # password on first boot and show it in Podium > Tools > SSH access. With
+    # an existing credential, reapply it after a rootfs update replaced
+    # /etc/shadow. An owner key alone leaves the stock key-only policy.
+    if [ -x /usr/bin/podium-ssh ]; then
+        /usr/bin/podium-ssh ensure >> /data/podium/logs/ssh.log 2>&1 || \
+            echo "podium: SSH credentials were not prepared" > /dev/kmsg
+    fi
+
+    # Keep the USB controller out of runtime suspend. When it suspends, a
+    # cable plugged in after boot enumerates and MTP works, but the network
+    # function's data endpoint never runs (the host sees only transmit
+    # timeouts). The release applies this only to one kernel build; the
+    # flashed kernel needs it as well.
+    for udc in /sys/class/udc/*; do
+        echo on > "$udc/device/power/control" 2>/dev/null || :
+    done
+
+    # The board's cpu-thermal zone ships with a 110 C passive trip and no
+    # cooling device bound, which is too late for a guest that can keep one
+    # core busy for a whole playback session. Lower the trip (harmless when a
+    # kernel binds no cooling device) and start the userspace guard that caps
+    # the ceiling and steps it down with temperature. The guard is idempotent,
+    # so a restarted conduit does not start a second copy.
+    for z in /sys/class/thermal/thermal_zone*; do
+        [ "$(cat "$z/type" 2>/dev/null)" = cpu-thermal ] || continue
+        echo 80000 > "$z/trip_point_0_temp" 2>/dev/null || :
+    done
+    if [ -x /usr/bin/podium-thermal ]; then
+        /usr/bin/podium-thermal </dev/null >>/data/podium/logs/thermal.log 2>&1 &
+    fi
+    if [ -x /usr/bin/podium-charge ]; then
+        /usr/bin/podium-charge </dev/null >>/data/podium/logs/charge.log 2>&1 &
+    fi
+    if [ -x /usr/bin/podium-radio-ctl ]; then
+        /usr/bin/podium-radio-ctl bt-route-watch </dev/null >>/data/podium/logs/audio-route.log 2>&1 &
+    fi
+
+    n=0
+    while [ "$n" -lt 10 ]; do
+        ip link show usb0 >/dev/null 2>&1 && break
+        n=$((n+1))
+        sleep 1
+    done
+    if ip link show usb0 >/dev/null 2>&1; then
+        ip link set usb0 up
+        ip address replace 10.42.0.1/24 dev usb0 2>/dev/null || \
+            ip address add 10.42.0.1/24 dev usb0 2>/dev/null || :
+        # Dropbear binds its listening address at startup, so restart it after
+        # the address exists; otherwise it can remain unbound after the race.
+        # The watcher applies the file flags (ssh_no/ssh_usb_no) and chooses
+        # the listeners: the platform's key-only supervisor, or the Podium
+        # password listeners when podium-ssh enabled them.
+        if ! flags_run apply >/dev/null 2>&1; then
+            /etc/init.d/S50dropbear restart >/dev/null 2>&1 || :
+        fi
+        {
+            echo "late usb setup uptime $(cat /proc/uptime)"
+            ip -br link show usb0
+            ip -br addr show usb0
+            cat /sys/class/udc/*/state 2>/dev/null
+        } > /data/podium/logs/usb-late.txt 2>&1
+        # Mirror the result to the removable card: it stays readable over MTP
+        # even when the USB network itself is the thing that failed.
+        cp /data/podium/logs/usb-late.txt /media/sd/usb-late.txt 2>/dev/null || :
+        echo 'Y2NET: S90conduit configured usb0 10.42.0.1/24' > /dev/kmsg
+    else
+        echo 'Y2NET: S90conduit found no usb0' > /dev/kmsg
+    fi
+
+    # An update package on the microSD card (podium-update) is installed
+    # before the selector starts. It may replace this script, so the
+    # selector is then started by the new copy.
+    # Wait up to 15 s when an SD card is present so /media/sd finishes mounting
+    # before checking for /media/sd/vpod-update.tar.
+    sd_dev=/dev/mmcblk1
+    for _sd_d in /sys/block/mmcblk*; do
+        [ -r "$_sd_d/device/type" ] || continue
+        [ "$(cat "$_sd_d/device/type" 2>/dev/null)" = "SD" ] || continue
+        sd_dev="/dev/${_sd_d##*/}"
+        break
+    done
+    n=0
+    while [ -b "$sd_dev" ] && ! mountpoint -q /media/sd && [ "$n" -lt 15 ]; do
+        n=$((n+1))
+        sleep 1
+    done
+    # Put a README.txt on the visible Y2Linux partition once /media/sd is
+    # mounted. It explains the hidden vPod partition and is never overwritten
+    # when the owner edits it.
+    if [ -x /usr/bin/iridium-sd-readme ]; then
+        /usr/bin/iridium-sd-readme >/dev/null 2>&1 || :
+    fi
+    if [ -f /media/sd/vpod-update.tar ] && [ -z "${PODIUM_UPDATED:-}" ]; then
+        /usr/bin/podium-update && PODIUM_UPDATED=1 exec /etc/init.d/S90conduit start
+    fi
+
+    # Radio firmware. Wi-Fi, Bluetooth and FM need files from the owner's
+    # stock firmware; the stock GUI used to hand them to Y2Linux's installer.
+    # A vPod package built with --radio-firmware carries them (checked) in
+    # /data/podium/radiofw; install them once per set, with that installer,
+    # then restart the connectivity service, which brings the radios up
+    # only when their firmware is there. The kernel reads the firmware from
+    # /data/firmware/mt6582 (/lib/firmware/mediatek/mt6582 links there): if
+    # the installer refuses the folder, the files go there directly.
+    RADIO=/data/podium/radiofw
+    if [ -f "$RADIO/SHA256SUMS" ] && ! cmp -s "$RADIO/SHA256SUMS" "$RADIO/.installed" &&
+       (cd "$RADIO" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then
+        log=/data/podium/logs/radiofw.txt
+        /usr/sbin/y2-platform firmware install "$RADIO" > "$log" 2>&1
+        if grep -q '"state": *"\(Ready\|Installed\)"' "$log" || /usr/sbin/y2-platform firmware status | grep -q '"state": *"Ready"'; then
+            echo "podium: radio firmware installed by y2-platform" > /dev/kmsg
+        else
+            mkdir -p /data/firmware/mt6582/mt6627
+            # Copy the complete reviewed set, not only Wi-Fi: the modem,
+            # Bluetooth defaults and FM patches are separate consumers and
+            # must survive even when y2-platform's installer is unavailable.
+            for f in WIFI_RAM_CODE_MT6582 WMT_SOC.cfg modem_1_2g_n.img \
+                     WIFI.defaults BT.defaults \
+                     mt6572_82_patch_e1_0_hdr.bin mt6572_82_patch_e1_1_hdr.bin; do
+                cp "$RADIO/$f" "/data/firmware/mt6582/$f"
+            done
+            chmod -R a+rX /data/firmware
+            echo "podium: radio firmware copied to /data/firmware/mt6582 (installer said: $(tail -n1 "$log"))" > /dev/kmsg
+        fi
+        # Ensure FM patch/coeff blobs are present in mt6627/ even when y2-platform
+        # reports Ready so stock FM tuner firmware is complete out of the box.
+        mkdir -p /data/firmware/mt6582/mt6627
+        for f in mt6627_fm_v1_patch.bin mt6627_fm_v1_coeff.bin; do
+            [ -f "$RADIO/$f" ] && cp "$RADIO/$f" "/data/firmware/mt6582/mt6627/$f"
+        done
+        chmod -R a+rX /data/firmware
+        cp "$RADIO/SHA256SUMS" "$RADIO/.installed"
+        cp "$log" /media/sd/vpod-radiofw.txt 2>/dev/null || :
+        ( /etc/init.d/S41y2-connectivity restart > /dev/null 2>&1 & )
+    elif [ -f "$RADIO/mt6627_fm_v1_patch.bin" ] && [ ! -f /data/firmware/mt6582/mt6627/mt6627_fm_v1_patch.bin ]; then
+        # Idempotent repair for players where y2-platform installed Wi-Fi/BT earlier
+        # without copying the mt6627 FM blobs.
+        mkdir -p /data/firmware/mt6582/mt6627
+        for f in mt6627_fm_v1_patch.bin mt6627_fm_v1_coeff.bin; do
+            [ -f "$RADIO/$f" ] && cp "$RADIO/$f" "/data/firmware/mt6582/mt6627/$f"
+        done
+        chmod -R a+rX /data/firmware
+    fi
+
+    start-stop-daemon -K -p /run/reborn/supervisor.pid 2>/dev/null || :
+    start-stop-daemon -K -x /usr/libexec/reborn-supervise 2>/dev/null || :
+    if [ -s /run/reborn-splash/pid ]; then
+        kill "$(cat /run/reborn-splash/pid 2>/dev/null)" 2>/dev/null || :
+        for _ in 1 2 3 4 5; do
+            [ -e /run/reborn-splash/pid ] || break
+            sleep 0.1
+        done
+    fi
+    start-stop-daemon -K -x /sbin/reborn-splash 2>/dev/null || :
+    start-stop-daemon -K -x /usr/libexec/reborn-splash 2>/dev/null || :
+    start-stop-daemon -K -x /usr/bin/iridium-splash 2>/dev/null || :
+    # Wait briefly for upstream reborn-splash to complete drmDropMaster() and
+    # exit so /dev/fb0 scanout resumes cleanly without rainbow static.
+    _sw=0
+    while pidof reborn-splash >/dev/null 2>&1 && [ "$_sw" -lt 10 ]; do
+        _sw=$((_sw + 1))
+        sleep 0.2
+    done
+    echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null || :
+
+    # The vPod drive's path for the front end (the card's vPod partition or
+    # the drive file); absent without a drive.
+    podium-drive path > /run/podium-drive 2>/dev/null || rm -f /run/podium-drive
+
+    # A Mac-formatted APM disk needs the Apple_MDFW firmware partition before
+    # retailOS can start; Disk Utility creates only the map and the HFS+
+    # volume. Preparing the map is idempotent and does not touch the HFS+
+    # bytes, so it is safe on every boot. A non-APM drive is left alone.
+    if [ -x /usr/bin/podium-drive ]; then
+        /usr/bin/podium-drive prepare-apm >>/data/podium/logs/vpod-mount.log 2>&1 || :
+    fi
+
+    # Crash recovery: if power was lost while /.rockbox was swapped for USB,
+    # restore canonical FAT32 directory pointers before mounting or booting.
+    if [ -f /data/podium/rb-usb-swap.state ] && [ -x /usr/bin/iridium-rbroot ]; then
+        _rb_dev=$(cat /run/podium-drive 2>/dev/null || :)
+        [ -n "$_rb_dev" ] && /usr/bin/iridium-rbroot restore "$_rb_dev" >/dev/null 2>&1 || :
+    fi
+
+    # Each Rockbox build's own folder, at the path Linux tools expect
+    # (/data/podium/rb/<id>/.rockbox). The links are a view of the drive, so
+    # they are made after the drive's path is known and cost nothing; a build
+    # whose folder is missing is reported, not linked to nothing.
+    [ -x /usr/bin/podium-rbview ] && /usr/bin/podium-rbview up >/dev/null 2>&1 || :
+
+    # HFS+ is not built into the release kernel. The modules make a volume
+    # the owner formatted on a Mac readable by Linux, Reborn, the desktop and
+    # MTP; without them the drive is still valid for the iPod software.
+    # nls_utf8 must come first: hfsplus resolves the UTF-8 name table while
+    # reading the volume header, and a missing table rejects every mount.
+    [ -f /data/podium/kmod/nls_utf8.ko ] && insmod /data/podium/kmod/nls_utf8.ko 2>/dev/null || :
+    [ -f /data/podium/kmod/hfsplus.ko ] && insmod /data/podium/kmod/hfsplus.ko 2>/dev/null || :
+    [ -f /data/podium/kmod/raw_gadget.ko ] && insmod /data/podium/kmod/raw_gadget.ko 2>/dev/null || :
+
+    # The selector has no writer on the vPod drive, so expose its data
+    # volume at the MTP responder's data path now. If the responder was
+    # already started it may keep its old storage view until the next USB
+    # connection; a desktop or guest start takes this share away through
+    # iridium-vpod's normal ownership rules.
+    if [ -x /usr/bin/iridium-vpod ] && ! pidof podium-emulator >/dev/null 2>&1; then
+        /usr/bin/iridium-vpod share >/dev/null 2>&1 || :
+        # Build the shared index and mark the real drive usable for both
+        # guest families before the next launch. A first scan of a large card
+        # must not hold the panel, so the work runs detached; a guest that
+        # starts meanwhile keeps the folder disk, which is safe.
+        if [ ! -f /data/podium/drive-in-use ]; then
+            setsid /usr/bin/iridium-vpod sync </dev/null \
+                >>/data/podium/logs/vpod-mount.log 2>&1 &
+        fi
+    fi
+
+    # Keep iTunesDB in step with the vPod volume. The watcher handles files
+    # dropped into Import/ and repairs a zero-byte database left by an
+    # interrupted sync; it deliberately does nothing while a guest runtime
+    # owns the disk. One copy only.
+    if [ -x /usr/bin/iridium-library ]; then
+        /usr/bin/iridium-library stop >/dev/null 2>&1 || :
+        setsid /usr/bin/iridium-library watch </dev/null \
+            >>/data/podium/logs/library.log 2>&1 &
+    fi
+
+    # The Bluetooth notes' text for the iPod's Notes reader (podium-radio-ctl).
+
+    # USB disk mode by itself (iTunes sync, Rockbox drag and drop). It is not
+    # stopped with the conduit: it is what stops and restarts the conduit.
+    if [ -x /usr/bin/podium-usbd ]; then
+        # podium-usbd keeps one copy itself (its pid file).
+        /usr/bin/podium-usbd > /dev/null 2>&1 &
+    fi
+    # File flags (ssh_no, ssh_usb_no, future debug switches) are applied by
+    # the watcher; S51 starts it at boot, and this covers an older data
+    # partition whose init set has no S51 yet. The watcher keeps one copy.
+    if [ -f "$FLAGS_TOOL" ]; then
+        [ -x "$FLAGS_TOOL" ] || chmod 755 "$FLAGS_TOOL" 2>/dev/null || :
+        setsid /bin/sh "$FLAGS_TOOL" watch </dev/null >/dev/null 2>&1 &
+    fi
+    if [ -x /usr/bin/podium-powerlink ]; then
+        setsid /usr/bin/podium-powerlink </dev/null >/dev/null 2>&1 &
+    fi
+    # On-demand VNC listener (:5900 -> 127.0.0.1:5901). Accepts connections at
+    # ~0% CPU and wakes the desktop automatically when someone connects.
+    if [ -x /usr/bin/iridium-vncd ] && ! pidof iridium-vncd >/dev/null; then
+        mkdir -p /run/iridium
+        setsid /usr/bin/iridium-vncd </dev/null >/dev/null 2>&1 &
+    fi
+    # One conduit only: a second start while one runs would add another
+    # copy, and the copies fight over the screen, the keys and the guest.
+    if pidof podium-conduit >/dev/null; then
+        echo "podium-conduit already running"
+        exit 0
+    fi
+    # The microphone accessory is on by default (the seed file) so Voice
+    # Memos is always available to the guest. Pick the capture device for
+    # the saved source preference and start its Bluetooth watcher if needed.
+    [ -x /usr/bin/podium-radio-ctl ] &&
+        /usr/bin/podium-radio-ctl mic-refresh >/dev/null 2>&1 || :
+    start-stop-daemon -S -b -m -p /run/podium-conduit.pid \
+        -x /usr/bin/podium-conduit || exit 1
+    ;;
+stop)
+    # The front end and its guest first. A conduit killed by a supervisor or
+    # a timeout can leave podium-emulator alive, still holding the panel and
+    # the vPod drive; the next start would then draw the selector under a
+    # running guest, which is the Iridium menu flashing over the firmware.
+    # Both programs are on the safe-stop list. The emulator halts its runner
+    # cleanly (settings flush), so wait for it before the last resort.
+    for p in $(pidof podium-emulator); do kill "$p"; done
+    i=0
+    while pidof runner-y2 >/dev/null 2>&1 && [ "$i" -lt 60 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    for p in $(pidof runner-y2); do kill "$p"; done
+    # Every conduit copy, not just the one in the pid file (see start).
+    start-stop-daemon -K -p /run/podium-conduit.pid 2>/dev/null || :
+    for p in $(pidof podium-conduit); do kill "$p"; done
+    # restart sleeps only one second before start. A conduit that has just
+    # been signalled may still be stopping its guest and runner; pidof in
+    # start then sees it, prints "already running", and leaves the player with
+    # no selector. Wait for it here, and drop the pid file so it cannot be
+    # mistaken for a live process later.
+    i=0
+    while pidof podium-conduit >/dev/null 2>&1 && [ "$i" -lt 50 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    rm -f /run/podium-conduit.pid
+    for p in $(pidof iridium-vncd); do kill "$p"; done
+    [ -x /usr/bin/iridium-library ] && /usr/bin/iridium-library stop >/dev/null 2>&1 || :
+    ;;
+restart)
+    "$0" stop
+    sleep 1
+    "$0" start
+    ;;
+*)
+    exit 2
+    ;;
+esac

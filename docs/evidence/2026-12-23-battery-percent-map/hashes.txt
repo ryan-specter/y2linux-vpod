@@ -1,0 +1,13 @@
+date-u 2026-12-23T21:30:05Z
+reprise.bin b090a433efc88dca390c9d3e2d5aff10
+osos.bin 9e5500585846c6aaef8418fa134eb30d
+rockbox.bin edb9f2bf3394a9cf18b9caace646e800
+read10-direct-055.patch e993b9278402026191d93cecf024024d
+s5l8702.c 0161ad3a521b5c7e4fd798e9ae46b480
+tree runner-y2 md5 ba50ddb84e73997fb5732d453fe75229
+tree runner-y2 sha256 c2d2fa48f9feda6773b2476b30e4e8da5f9e6b8c5a4fa66b54b922adf4c64d06
+zip runner-y2 md5 ba50ddb84e73997fb5732d453fe75229
+zip runner-y2 sha256 c2d2fa48f9feda6773b2476b30e4e8da5f9e6b8c5a4fa66b54b922adf4c64d06
+colima runner-host 2d25e3332e93766085e8387ec2595575
+cmp zip vs tree: IDENTICAL
+curve needle offset 1051752

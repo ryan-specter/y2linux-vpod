@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=iPod drive
+Comment=The vPod drive the iPod systems use
+Exec=pcmanfm /media/iPod
+Icon=multimedia-player
+Terminal=false

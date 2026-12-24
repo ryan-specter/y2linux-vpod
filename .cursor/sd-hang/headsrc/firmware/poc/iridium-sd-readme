@@ -1,0 +1,53 @@
+#!/bin/sh
+# Put README.txt at the root of the visible Y2Linux partition on the microSD.
+# S90conduit runs this after /media/sd is mounted. An existing non-empty
+# README.txt is kept (the owner may edit it); an empty or missing one is
+# replaced. IRIDIUM_SD_DIR overrides /media/sd for tests.
+SD=${IRIDIUM_SD_DIR:-/media/sd}
+if [ -z "${IRIDIUM_SD_DIR:-}" ]; then
+    mountpoint -q "$SD" 2>/dev/null || exit 0
+fi
+[ -d "$SD" ] || exit 0
+[ -s "$SD/README.txt" ] && exit 0
+tmp="$SD/.README.txt.tmp.$$"
+if ! cat > "$tmp" <<'EOF'
+Iridium vPod microSD card
+=========================
+
+This card has two separate partitions.
+
+1. Y2Linux (this FAT32 partition)
+   Visible to Windows, macOS and Linux. It holds Y2Linux data, desktop apps
+   and files you add, such as update packages.
+
+2. vPod drive (hidden on Windows)
+   Up to 90 GB reserved for the iPod drive: music, photos and settings.
+   Windows Explorer shows only the Y2Linux partition. Windows Disk
+   Management or another partition tool may show the vPod drive as an
+   unknown partition. This is normal: it is not a Linux filesystem.
+
+Important:
+- Do not format, resize or delete the hidden vPod partition.
+- Do not format or repartition the whole card on a PC or Mac.
+- If a computer asks to format or repair a partition, cancel.
+
+Changing the drive label:
+- On the player: Settings > General > Drive Name.
+- On a Mac or PC: rename the iPod drive without formatting it.
+The player supports FAT32 and HFS+ labels, so the other computer does not
+report the drive as corrupted after a label change.
+
+This file is in the Y2Linux partition. It is not in the vPod drive.
+EOF
+then
+    rm -f "$tmp" 2>/dev/null || :
+    exit 0
+fi
+if [ -e "$SD/README.txt" ]; then
+    # Keep an existing file's permissions. It was empty, so replace it.
+    cat "$tmp" > "$SD/README.txt" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || :; exit 0; }
+    rm -f "$tmp" 2>/dev/null || :
+else
+    mv -f "$tmp" "$SD/README.txt" 2>/dev/null || rm -f "$tmp" 2>/dev/null || :
+fi
+exit 0

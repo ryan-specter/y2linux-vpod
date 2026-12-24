@@ -133,7 +133,9 @@ int kb_input(struct kb *k, const struct rv_input *input);
 #define KB_TILE_SEARCH 0x0dad0728u
 
 /* The Search page's first row at the top of the canvas: a 55 x 55 picture of the
- * firmware (0 for none), `title` in bold, `line` in grey below it, a hairline. */
+ * firmware (0 for none), `title` in bold, `line` in grey below it, a hairline.
+ * `line` may hold the button tokens {BACK}, {OK}, {WHEEL}, {PREV}, {NEXT} and
+ * {PLAY}; they draw as solar glyphs in the same grey. */
 void kb_head(uint32_t tile, const char *title, const char *line, int width);
 
 /* Draw the tray over the bottom of the canvas being drawn: the field left, the keys

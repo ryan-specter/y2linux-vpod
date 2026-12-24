@@ -1,0 +1,4 @@
+# Iridium desktop: what the session starts (Openbox runs this at log-in).
+xsetroot -cursor_name left_ptr &
+tint2 -c /etc/xdg/tint2/iridium.tint2rc &
+pcmanfm --desktop --profile Iridium &

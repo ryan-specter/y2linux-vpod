@@ -1,0 +1,11 @@
+date Wed Dec 23 18:04:59 UTC 2026
+MD5 (tools/cam-shot) = 06612c6ceb52dc70da1632cf02bd7efc
+MD5 (tools/capture-camera.sh) = 4755b994cbc467c9bcd547b71b44d957
+MD5 (tools/test-all) = fc858b7b33205e8030ac5dfcf9a3eb5d
+MD5 (firmware/poc/tests/test-owner-observe.sh) = b0728137762b4db874b35de161b8e378
+MD5 (firmware/poc/tests/capture-camera.sh) = 94b770614e4a10c145e4a382587ebe56
+MD5 (firmware/poc/tests/first-install-rig.sh) = 0ff5513c31a64f6281e482b70879734a
+MD5 (tools/e2e-guest.sh) = 85a98a903e340594ec916f58d64f38eb
+runner-y2 f28dcd72ae44efdd64af525966dbeb12
+runner-host colima 4111528f7fff1a63f838c127b8fe05f5
+reprise.bin b090a433efc88dca390c9d3e2d5aff10

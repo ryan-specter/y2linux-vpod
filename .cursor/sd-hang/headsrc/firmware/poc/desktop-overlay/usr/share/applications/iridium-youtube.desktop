@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=YouTube Music
+Comment=Search YouTube Music, access playlists, and download tracks to your library
+Exec=/usr/bin/iridium-youtube-desktop
+Icon=multimedia-player
+Terminal=false
+Categories=AudioVideo;Audio;Music;

@@ -1,0 +1,9 @@
+# Written by the package builder. Edit on the player; read at boot.
+single=reprise
+systems=reprise
+desktop=no
+reborn=no
+remote=yes
+packages=no
+youtube=yes
+wireless=yes

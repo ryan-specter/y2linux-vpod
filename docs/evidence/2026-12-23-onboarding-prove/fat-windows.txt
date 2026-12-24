@@ -1,0 +1,20 @@
+Colima first-install-rig, RepriseOS 18:41 zip, windows case, 4 GiB stand-in card.
+
+split: Y2Linux 816 MB, vPod 3276 MB
+card: 8388608 sectors, p2 start 1679360 size 6709248 (3.2G)
+classic-view.size: 3514101760
+view.log: data 6676480 sectors from sector 32768; 3514101760 bytes
+runner extents: sectors 187000..6863479 from p2+32768
+
+FAT32 at p2 offset 32768*512:
+  oem mkfs.fat  label RYAN'S Y2
+  bytes/sector 4096  sectors/cluster 8
+  total sectors 834498  volume 3418103808 bytes (3259.8 MB)
+  FSInfo free clusters 103876  free 3403808768 bytes (3246.1 MB)
+  Linux df: 3.2G size, 13M used, 3.2G avail
+  FAT mark at 0x34 present, boot sig 0xAA55
+  Reprise/Extensions: 20 rvx
+  Reprise/Firmware/reprise.bin present
+
+No classic.extents.w on the prepared view.
+About screen not in this measurement.

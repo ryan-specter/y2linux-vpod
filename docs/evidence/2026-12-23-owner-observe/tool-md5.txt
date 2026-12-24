@@ -1,0 +1,11 @@
+06612c6ceb52dc70da1632cf02bd7efc tools/cam-shot
+94b770614e4a10c145e4a382587ebe56 firmware/poc/tests/capture-camera.sh
+85a98a903e340594ec916f58d64f38eb tools/e2e-guest.sh
+319d709fb205f9c1db5eef5a98982ece tools/e2e-media
+a412f34fb654c23682a80e7b71cff0ef tools/e2e-use
+1038c50dfe2aefe2f117045c93b59404 tools/dual-ui-bench
+3c3eaa7facc6aff8adc035041c8f976d tools/audio-mic-check
+353d2895347356f5c062d42f644ba624 tools/test-all
+0ff5513c31a64f6281e482b70879734a firmware/poc/tests/first-install-rig.sh
+0d3d15dd2c8fd2d458ef88065cc90db8 tools/test-classic-ui
+1df6fda8d0b63bcfbb9356838c9cd7eb tools/panel-shot

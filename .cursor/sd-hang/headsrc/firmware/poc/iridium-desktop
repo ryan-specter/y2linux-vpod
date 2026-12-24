@@ -1,0 +1,652 @@
+#!/bin/sh
+# iridium-desktop: the Iridium desktop (an LXDE-style X session) on the Y2.
+#
+# The desktop is its own small Alpine Linux (armv7, musl) in
+# /data/iridium/desktop, run in a chroot so it never touches Y2Linux's own
+# files: Xorg on the panel's framebuffer, Openbox (and its session runner), PCManFM's
+# desktop, LXTerminal, tint2 as the panel, Rhythmbox (with libgpod, so it
+# syncs the vPod drive as an iPod) and x11vnc for remote use.
+#
+# Only one Iridium experience runs at a time: the menu stops the iPod guest
+# (or Reborn) before it calls "run", and nothing of the desktop is left
+# running after "run" returns. The vPod drive (partition 2 inside
+# /dev/mmcblk1p2, the same volume the iPod software uses) is mounted in the
+# desktop at /media/iPod while the session runs and is unmounted (flushed)
+# before the menu comes back.
+#
+# Usage:
+#   iridium-desktop run USER      start the session as USER and wait for it
+#                                 to end (log out, the Iridium desktop icon,
+#                                 or Menu held 2 s); then tidy up
+#   iridium-desktop stop          end a running session from elsewhere
+#   iridium-desktop reset-panel   force the DSI panel's blank/unblank cycle
+#   iridium-desktop status        print what runs
+#   iridium-desktop users         desktop accounts (uid >= 1000), one a line
+#   iridium-desktop check USER    read a password on stdin; exit 0 if right
+#   iridium-desktop passwd USER   read a new password on stdin and set it
+#   iridium-desktop vnc-password  print the VNC password (made when absent)
+#   iridium-desktop install-firefox  put Firefox ESR on the apps volume (SD
+#                                 card); needs Wi-Fi
+#
+# Files: /data/iridium/desktop (the root), /data/iridium/vnc.pass (0600),
+# /data/iridium/vnc-off (VNC disabled when present), log /data/podium/logs/desktop.log.
+set -u
+umask 022
+
+ROOT=${IRIDIUM_DESKTOP_ROOT:-/data/iridium/desktop}
+# The first-flash image cannot fit the whole desktop in the 800 MB data
+# image.  Y2ROOT carries these large, rarely changed paths; the session bind
+# mounts them into ROOT so the desktop sees one tree.  They stay writable so
+# apk can update them.
+DESKTOP_RO=${IRIDIUM_DESKTOP_RO:-/opt/iridium/desktop-ro}
+STATE=${IRIDIUM_STATE:-/data/iridium}
+LOG=${IRIDIUM_DESKTOP_LOG:-/data/podium/logs/desktop.log}
+POINTER=${IRIDIUM_POINTER:-/usr/bin/iridium-pointer}
+KMOD=${IRIDIUM_KMOD:-/data/podium/kmod}
+RUN=/run/iridium
+DISPLAY_NUM=0
+
+# One line to the log with the time.
+log() { echo "$(date '+%F %T') desktop: $*" >> "$LOG"; }
+
+# Run a command inside the desktop root.
+in_root() { chroot "$ROOT" "$@"; }
+
+# Mount what the desktop needs from the host: kernel filesystems, the
+# microSD card, shared memory and a private /tmp.
+bind_host() {
+    mkdir -p "$RUN" "$ROOT/media/sd" "$ROOT/media/iPod" "$ROOT/usr/share" "$ROOT/dev" "$ROOT/proc" "$ROOT/sys"
+    mountpoint -q "$ROOT/proc" || mount -t proc proc "$ROOT/proc"
+    mountpoint -q "$ROOT/sys" || mount --rbind /sys "$ROOT/sys"
+    mountpoint -q "$ROOT/dev" || mount --rbind /dev "$ROOT/dev"
+    mkdir -p "$ROOT/dev/shm"
+    mountpoint -q "$ROOT/dev/shm" || mount -t tmpfs -o mode=1777,size=64m shm "$ROOT/dev/shm"
+    mountpoint -q "$ROOT/tmp" || mount -t tmpfs -o mode=1777,size=96m tmp "$ROOT/tmp"
+    mountpoint -q "$ROOT/run" || mount -t tmpfs -o mode=755,size=8m run "$ROOT/run"
+    # Share /run/iridium across the chroot so iridium-switch and iridium-ctl
+    # reach host state and /run/iridium/ctl.sock cleanly.
+    mkdir -p "$RUN" "$ROOT/run/iridium"
+    chmod 755 "$RUN" "$ROOT/run/iridium"
+    mountpoint -q "$ROOT/run/iridium" || mount --bind "$RUN" "$ROOT/run/iridium"
+    # The desktop's own system bus: the player's bus does not know the
+    # desktop's accounts and closes their connections, so the session
+    # manager gets a bus of its own inside the desktop's root.
+    mkdir -p "$ROOT/run/dbus" && chmod 755 "$ROOT/run/dbus"
+    in_root dbus-uuidgen --ensure 2>/dev/null
+    [ -S "$ROOT/run/dbus/system_bus_socket" ] || in_root dbus-daemon --system --fork 2>>"$LOG"
+    if mountpoint -q /media/sd && ! mountpoint -q "$ROOT/media/sd"; then
+        mount --bind /media/sd "$ROOT/media/sd"
+    fi
+    cp /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null
+    mount_apps
+}
+
+# Put the system-image part of the desktop over its data-image mount points.
+# The sources are root-owned files on Y2ROOT; the bind mounts are writable so
+# apk can still update /usr/share and libLLVM.  The targets are created here
+# for an image built before the split, and the whole function is a no-op for a
+# desktop that is still entirely in /data.
+bind_desktop_ro() {
+    [ -d "$DESKTOP_RO" ] || return 0
+    if [ "$ROOT" != /run/iridium/desktop-root ] && [ -d "$DESKTOP_RO/usr/share" ]; then
+        mkdir -p "$ROOT/usr/share"
+        mountpoint -q "$ROOT/usr/share" || \
+            mount --bind "$DESKTOP_RO/usr/share" "$ROOT/usr/share" || \
+            log "the shared desktop tree did not mount"
+    fi
+    llvm=$DESKTOP_RO/usr/lib/libLLVM.so.22.1
+    if [ -f "$llvm" ]; then
+        mkdir -p "$ROOT/usr/lib"
+        grep -qsF " $ROOT/usr/lib/libLLVM.so.22.1 " /proc/mounts || {
+            [ -e "$ROOT/usr/lib/libLLVM.so.22.1" ] || : > "$ROOT/usr/lib/libLLVM.so.22.1"
+            mount --bind "$llvm" "$ROOT/usr/lib/libLLVM.so.22.1" || \
+                log "the shared libLLVM did not mount"
+        }
+    fi
+}
+
+# Release the system-image bind mounts.  A file mount has to be found in
+# /proc/mounts because busybox mountpoint only checks directories.
+unbind_desktop_ro() {
+    for m in usr/share usr/lib/libLLVM.so.22.1; do
+        if grep -qsF " $ROOT/$m " /proc/mounts; then
+            umount "$ROOT/$m" 2>/dev/null || umount -l "$ROOT/$m" 2>/dev/null || :
+        fi
+    done
+}
+
+# The apps volume: an ext4 file on the SD card's Y2Linux partition
+# (/media/sd/.iridium/apps.img) for programs too big for the internal
+# storage. It is mounted at /opt/apps in the desktop, and each line
+# "DIR" of /opt/apps/.binds puts /opt/apps/DIR over the desktop's /usr/lib/DIR
+# (Firefox: firefox-esr). Missing volume: nothing happens.
+APPS_IMG=${IRIDIUM_APPS_IMG:-/media/sd/.iridium/apps.img}
+
+# A request to switch to another Iridium experience from inside the desktop
+# (the menu and the panel write /run/iridium/next-mode through
+# iridium-switch). The session ends and the mode is handed to the conduit,
+# which starts it after the desktop is gone. This is how the desktop's own
+# applications menu starts Reborn or the iPod session.
+hand_next_mode() {
+    if [ -f "$RUN/panel-action" ]; then
+        act=$(cat "$RUN/panel-action" 2>/dev/null)
+        rm -f "$RUN/panel-action"
+        if [ "$act" = "mirror" ]; then
+            printf '%s' "desktop" > /data/podium/next-mode
+            log "switching back to local 480x360 desktop panel"
+            return 0
+        fi
+    fi
+    [ -f "$RUN/next-mode" ] || return 0
+    mode=$(cat "$RUN/next-mode" 2>/dev/null)
+    rm -f "$RUN/next-mode"
+    [ -n "$mode" ] || return 0
+    printf '%s' "$mode" > /data/podium/next-mode
+    log "switching to $mode after the desktop"
+}
+mount_apps() {
+    [ -f "$APPS_IMG" ] || return 0
+    mkdir -p "$ROOT/opt/apps"
+    if ! mountpoint -q "$ROOT/opt/apps"; then
+        [ -e /dev/loop-control ] || insmod "$KMOD/loop.ko" max_loop=8 2>/dev/null
+        loop=$(losetup -f) && losetup "$loop" "$APPS_IMG" &&
+            mount -t ext4 -o rw,noatime "$loop" "$ROOT/opt/apps" || { log "the apps volume did not mount"; return 0; }
+        echo "$loop" > "$RUN/apps.loop"
+    fi
+    # Firefox runs from the apps volume, and the desktop user's profile and
+    # disk cache are symlinked there (home/iridium/.config/mozilla and
+    # home/iridium/.cache/mozilla). A home tree carried into a fresh image has
+    # those links but not their target, and Firefox cannot create a profile
+    # when the target directory is missing, so make it whenever the volume is
+    # mounted.
+    mkdir -p "$ROOT/opt/apps/iridium-mozilla/cache" 2>/dev/null || :
+    [ -f "$ROOT/opt/apps/.binds" ] || return 0
+    while read -r dir; do
+        [ -n "$dir" ] && [ -d "$ROOT/opt/apps/$dir" ] || continue
+        mkdir -p "$ROOT/usr/lib/$dir"
+        mountpoint -q "$ROOT/usr/lib/$dir" || mount --bind "$ROOT/opt/apps/$dir" "$ROOT/usr/lib/$dir"
+    done < "$ROOT/opt/apps/.binds"
+}
+
+# Release the apps volume.
+umount_apps() {
+    if [ -f "$ROOT/opt/apps/.binds" ]; then
+        while read -r dir; do
+            [ -n "$dir" ] && mountpoint -q "$ROOT/usr/lib/$dir" && { umount "$ROOT/usr/lib/$dir" 2>/dev/null || umount -l "$ROOT/usr/lib/$dir"; }
+        done < "$ROOT/opt/apps/.binds"
+    fi
+    mountpoint -q "$ROOT/opt/apps" && { umount "$ROOT/opt/apps" 2>/dev/null || umount -l "$ROOT/opt/apps"; }
+    [ -f "$RUN/apps.loop" ] && losetup -d "$(cat "$RUN/apps.loop")" 2>/dev/null
+    rm -f "$RUN/apps.loop"
+}
+
+# Install Firefox ESR onto the apps volume (made on the SD card when it is
+# missing, 1.5 GB), from the internet through the desktop's package
+# manager. Needs Wi-Fi.
+install_firefox() {
+    bind_host
+    if [ ! -f "$APPS_IMG" ]; then
+        mkdir -p "$(dirname "$APPS_IMG")"
+        dd if=/dev/zero of="$APPS_IMG" bs=1M count=1536 2>/dev/null || { echo "No room on the SD card."; return 1; }
+        in_root apk add -q e2fsprogs >/dev/null 2>&1
+        in_root mkfs.ext4 -q -F -L IRIDIUM-APPS -m 0 "/media/sd/.iridium/apps.img" || { echo "Could not make the apps volume."; return 1; }
+    fi
+    mount_apps
+    grep -qx firefox-esr "$ROOT/opt/apps/.binds" 2>/dev/null || echo firefox-esr >> "$ROOT/opt/apps/.binds"
+    mkdir -p "$ROOT/opt/apps/firefox-esr"
+    mount_apps
+    if in_root apk add firefox-esr >> "$LOG" 2>&1; then
+        touch "$STATE/firefox-installed"
+        echo "Firefox is installed. Open it from the desktop."
+        rc=0
+    else
+        echo "Firefox could not be installed. Is Wi-Fi on?"
+        rc=1
+    fi
+    # outside a session, leave nothing mounted
+    pidof Xorg Xvfb >/dev/null || unbind_host
+    return "$rc"
+}
+
+# Mount the vPod drive read-write at /media/iPod for USER (uid/gid from the
+# desktop's own passwd), so Rhythmbox and the file manager see an iPod.
+mount_vpod() {
+    user=$1
+    uid=$(in_root id -u "$user" 2>/dev/null || echo 1000)
+    gid=$(in_root id -g "$user" 2>/dev/null || echo 100)
+    if /usr/bin/iridium-vpod mount "$ROOT/media/iPod" any "$uid" "$gid"; then
+        # A user-mountable fstab line gives the mount a volume in GIO, and
+        # music managers (Rhythmbox's iPod support, through libgpod) only
+        # adopt mounts that have one.
+        loop=$(awk -v d="$ROOT/media/iPod" '$2 == d { print $1 }' /proc/mounts)
+        echo "$loop /media/iPod vfat rw,noauto,user 0 0" > "$ROOT/etc/fstab"
+        # The MTP responder serves /media/internal/music as its data storage.
+        # Binding the already-mounted volume there gives MTP and the desktop
+        # one filesystem (and one writer lock) instead of a second mount.
+        if ! /usr/bin/iridium-vpod bind "$ROOT/media/iPod"; then
+            log "the MTP view of the vPod drive is not mounted (see vpod-mount.log)"
+        fi
+        log "vPod drive at /media/iPod ($loop)"
+    else
+        log "the vPod drive is not shown (see vpod-mount.log)"
+    fi
+}
+
+# Flush and release the vPod drive and its MTP bind.
+umount_vpod() {
+    /usr/bin/iridium-vpod unshare >/dev/null 2>&1
+    /usr/bin/iridium-vpod umount "$ROOT/media/iPod"
+    : > "$ROOT/etc/fstab"
+}
+
+# neofetch is not in the desktop's Alpine v3.24 repositories (it is in
+# edge/testing). The desktop image normally carries it already; this fallback
+# keeps an older desktop tar from silently losing the command. It is a
+# best-effort install: a player without network still starts the desktop, and
+# the user can install it later with the now-working apk wrapper.
+NEOFETCH_REPOSITORY=https://dl-cdn.alpinelinux.org/alpine/edge/testing
+
+# The desktop root lives on /data, which is mounted nosuid. The session's
+# /dev/shm is a separate tmpfs without that flag, so place a root-owned copy
+# of sudo there for the narrow apk rule. The copy is created atomically: a
+# user could otherwise leave a symlink at the destination and make root write
+# through it. It is removed with the session.
+install_apk_sudo() {
+    # A fresh desktop root may not carry the helper package. Install it once
+    # from the root side; the timeout keeps a desktop start from hanging when
+    # the network is not up yet. The wrapper reports the missing helper if
+    # this bootstrap cannot finish.
+    if [ ! -x "$ROOT/usr/bin/sudo" ]; then
+        log "sudo is missing; installing it for the apk wrapper"
+        timeout 20 chroot "$ROOT" /sbin/apk add --no-cache sudo >> "$LOG" 2>&1 || return 0
+    fi
+    [ -x "$ROOT/usr/bin/sudo" ] || return 0
+    [ -d "$ROOT/dev/shm" ] || return 0
+    tmp=$(mktemp "$ROOT/dev/shm/.iridium-sudo.XXXXXX") || return 0
+    if cp -f "$ROOT/usr/bin/sudo" "$tmp" && chown 0:0 "$tmp" && chmod 4755 "$tmp"; then
+        mv -f "$tmp" "$ROOT/dev/shm/iridium-sudo"
+    else
+        rm -f "$tmp"
+    fi
+}
+
+# The requested neofetch lives only in edge/testing. Install it once at
+# desktop start when a source image predates it; a network failure is logged
+# and does not stop the session. The package files and its apk database
+# records are also in the current desktop image, so this is normally a no-op.
+install_desktop_packages() {
+    [ -x "$ROOT/usr/bin/neofetch" ] && return 0
+    log "neofetch is missing; installing it from edge/testing"
+    timeout 30 chroot "$ROOT" /sbin/apk add --no-cache \
+        --repository="$NEOFETCH_REPOSITORY" neofetch >> "$LOG" 2>&1 || \
+        log "neofetch could not be installed; apk is still usable"
+}
+
+# Undo bind_host (lazily for anything still busy).
+unbind_host() {
+    rm -f "$ROOT/dev/shm/iridium-sudo"
+    unbind_desktop_ro
+    umount_apps
+    for m in media/sd run/iridium run tmp dev/shm dev sys proc; do
+        mountpoint -q "$ROOT/$m" && { umount "$ROOT/$m" 2>/dev/null || umount -l "$ROOT/$m"; }
+    done
+}
+
+# Remove unneeded Brasero disc-burner packages and retired Gemini helpers
+# from an existing desktop root while leaving Rhythmbox libraries intact.
+prune_unwanted_desktop_apps() {
+    rm -rf "$ROOT/usr/bin/brasero" "$ROOT/usr/lib/brasero3" \
+           "$ROOT/usr/share/brasero" "$ROOT/usr/lib/rhythmbox/plugins/cd-recorder" \
+           "$ROOT/usr/share/applications/iridium-gemini.desktop" \
+           "$ROOT/etc/skel/Desktop/gemini.desktop" \
+           "$ROOT/home/iridium/Desktop/gemini.desktop" \
+           "$ROOT/usr/bin/iridium-ai" "$ROOT/usr/local/bin/freebuff" \
+           "$ROOT/usr/bin/gemini" "$ROOT/opt/apps/npm-global/bin/gemini" 2>/dev/null || :
+    rm -f "$ROOT"/usr/lib/libbrasero-*.so* \
+          "$ROOT"/usr/lib/girepository-1.0/Brasero* 2>/dev/null || :
+}
+
+# The X server's configuration for this session: the panel, and the mouse
+# and keyboard devices made by iridium-pointer (their nodes change between
+# starts).
+write_xorg_conf() {
+    node=$1 knode=$2
+    mkdir -p "$ROOT/etc/X11/xorg.conf.d"
+    cat > "$ROOT/etc/X11/xorg.conf.d/10-iridium.conf" <<EOF
+# Written by iridium-desktop at every start; edits are replaced.
+Section "ServerFlags"
+    Option "AutoAddDevices" "false"
+    Option "AutoEnableDevices" "false"
+    Option "DontVTSwitch" "true"
+    Option "BlankTime" "0"
+    Option "StandbyTime" "0"
+    Option "SuspendTime" "0"
+    Option "OffTime" "0"
+EndSection
+Section "Device"
+    Identifier "panel"
+    Driver "fbdev"
+    Option "fbdev" "/dev/fb0"
+    Option "ShadowFB" "true"
+EndSection
+Section "Screen"
+    Identifier "screen"
+    Device "panel"
+    DefaultDepth 24
+EndSection
+Section "InputDevice"
+    Identifier "wheel"
+    Driver "evdev"
+    Option "Device" "$node"
+    Option "CorePointer" "true"
+EndSection
+Section "InputDevice"
+    Identifier "keys"
+    Driver "evdev"
+    Option "Device" "$knode"
+    Option "CoreKeyboard" "true"
+    Option "XkbLayout" "us"
+EndSection
+Section "ServerLayout"
+    Identifier "iridium"
+    Screen "screen"
+    InputDevice "wheel" "CorePointer"
+    InputDevice "keys" "CoreKeyboard"
+EndSection
+EOF
+}
+
+# The VNC password, made (8 letters and digits) the first time.
+vnc_password() {
+    if [ ! -s "$STATE/vnc.pass" ]; then
+        (umask 077; tr -dc 'A-HJ-NP-Za-km-z2-9' < /dev/urandom | head -c 8 > "$STATE/vnc.pass")
+    fi
+    cat "$STATE/vnc.pass"
+}
+
+# Force the display controller through a real blank/unblank.  Xorg's
+# fbdev driver can leave the DSI panel parked with no valid scanout after it
+# exits, which shows as coloured static even though fb0 still has the menu;
+# a plain echo 0 is a no-op when the panel is already unblanked.  A timestamp
+# debounces the reset because stop and run_session's own cleanup can both end
+# the same session.  Returns 0 once the cycle is ordered.
+reset_panel() {
+    stamp=$RUN/panel-reset-stamp
+    now=$(date +%s)
+    last=""
+    [ -s "$stamp" ] && last=$(cat "$stamp" 2>/dev/null)
+    case "$last" in
+    ''|*[!0-9]*) last=0 ;;
+    esac
+    # Ten seconds covers stop's own one-second teardown plus run_session's
+    # cleanup that follows it; a person cannot start and end a desktop
+    # session inside that window.
+    if [ $((now - last)) -lt 10 ]; then
+        return 0
+    fi
+    printf '%s\n' "$now" > "$stamp" 2>/dev/null || :
+    echo 4 > /sys/class/graphics/fb0/blank 2>/dev/null || :
+    sleep 1
+    echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null || :
+}
+
+# Stop every desktop process (inside the root), panel, and pointer.
+kill_session() {
+    [ -f "$RUN/ctld.pid" ] && kill "$(cat "$RUN/ctld.pid")" 2>/dev/null && rm -f "$RUN/ctld.pid"
+    [ -f "$RUN/panel.pid" ] && kill "$(cat "$RUN/panel.pid")" 2>/dev/null && rm -f "$RUN/panel.pid"
+    for name in x11vnc openbox tint2 pcmanfm lxterminal rhythmbox dbus-daemon Xvfb Xorg; do
+        for p in $(pidof "$name"); do
+            # Only processes whose root is the desktop's root.
+            [ "$(readlink /proc/$p/root 2>/dev/null)" = "$ROOT" ] && kill "$p" 2>/dev/null
+        done
+    done
+    [ -f "$RUN/pointer.pid" ] && kill "$(cat "$RUN/pointer.pid")" 2>/dev/null
+    sleep 1
+    for p in $(pidof Xorg Xvfb); do
+        [ "$(readlink /proc/$p/root 2>/dev/null)" = "$ROOT" ] && kill -9 "$p" 2>/dev/null
+    done
+    rm -f "$RUN/pointer.pid" "$RUN/session.pid" "$RUN/panel.pid" "$RUN/ctld.pid" "$RUN/desktop-root"
+    reset_panel
+}
+
+# Light the panel for the desktop (the menu restores its own level).
+backlight_on() {
+    for b in /sys/class/backlight/*/brightness; do
+        [ -w "$b" ] && cat "${b%brightness}max_brightness" > "$b" 2>/dev/null
+    done
+}
+
+run_session() {
+    user=$1
+    [ "$(id -u)" = 0 ] || { echo "iridium-desktop: run as root" >&2; return 1; }
+    [ -x "$ROOT/usr/bin/Xorg" ] || { log "the desktop is not installed at $ROOT"; return 1; }
+    in_root id "$user" >/dev/null 2>&1 || { log "no desktop user $user"; return 1; }
+    if pidof runner-y2 >/dev/null; then log "an iPod system is running; not starting"; return 1; fi
+    mkdir -p "$RUN" "$(dirname "$LOG")"
+    # A new session must be allowed its own reset.  Without this, a crash in
+    # the first ten seconds after the previous session's reset would be
+    # suppressed by that session's debounce and leave the panel parked.
+    rm -f "$RUN/panel-reset-stamp"
+    if [ -z "${IRIDIUM_DESKTOP_ROOT:-}" ] && [ -x /usr/bin/iridium-desktop-storage ]; then
+        ROOT=$(/usr/bin/iridium-desktop-storage mount 2>/dev/null || echo "$ROOT")
+    fi
+    # Keep the root the session actually uses so a separate "stop" finds the
+    # same chroot (the storage helper may return a mount other than the
+    # default path).
+    printf '%s\n' "$ROOT" > "$RUN/desktop-root" 2>/dev/null || :
+    log "starting for $user (root=$ROOT)"
+    [ -e /dev/uinput ] || insmod "$KMOD/uinput.ko" 2>/dev/null
+    bind_host
+    bind_desktop_ro
+    prune_unwanted_desktop_apps
+    install_apk_sudo
+    install_desktop_packages
+    if [ -x /usr/bin/iridium-ctld ] && ! pidof iridium-ctld >/dev/null; then
+        /usr/bin/iridium-ctld >>"$LOG" 2>&1 &
+        echo $! > "$RUN/ctld.pid"
+    fi
+    # Sound: the device nodes are root's only; for the session they belong
+    # to the desktop's audio group (restored when it ends).
+    agid=$(awk -F: '$1 == "audio" { print $3 }' "$ROOT/etc/group")
+    [ -n "$agid" ] && chgrp "$agid" /dev/snd/* 2>/dev/null && chmod 660 /dev/snd/* 2>/dev/null
+    mount_vpod "$user"
+    backlight_on
+
+    # Which screen the session draws on. "mirror" (the default) runs Xorg on
+    # the Y2's 480x360 panel with iridium-pointer driving the mouse/keyboard.
+    # "remote" runs Xvfb + x11vnc so clients pick their own resolution, while
+    # iridium-panel takes uncontested control of hardware keys so the user can
+    # always switch back to the local screen or exit to the Iridium menu.
+    vnc_mode=$(cat "$STATE/vnc-mode" 2>/dev/null)
+    [ -n "$vnc_mode" ] || vnc_mode=mirror
+    if [ -f "$RUN/vnc-ondemand" ]; then
+        vnc_mode=remote
+        rm -f "$RUN/vnc-ondemand"
+    fi
+    # A sealed build (remote=no in the experience contract, set by the
+    # builder) never serves VNC, whatever the Settings files say.
+    vnc_sealed=0
+    grep -qx 'remote=no' /data/podium/experience 2>/dev/null && vnc_sealed=1
+    { [ -e "$STATE/vnc-off" ] || [ "$vnc_sealed" = 1 ]; } && vnc_mode=mirror
+    vnc_size=$(cat "$STATE/vnc-size" 2>/dev/null)
+    [ -n "$vnc_size" ] || vnc_size=1024x768
+
+    rm -f "$RUN/panel-action" "$RUN/next-mode"
+    pointer=""
+    panel=""
+
+    if [ "$vnc_mode" = mirror ]; then
+        # The pointer first: Xorg needs its uinput event nodes in xorg.conf.
+        fifo=$RUN/pointer.node
+        rm -f "$fifo"
+        "$POINTER" > "$fifo" 2>>"$LOG" &
+        pointer=$!
+        echo "$pointer" > "$RUN/pointer.pid"
+        node="" knode=""
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            node=$(sed -n 1p "$fifo" 2>/dev/null)
+            knode=$(sed -n 2p "$fifo" 2>/dev/null)
+            [ -n "$node" ] && [ -n "$knode" ] && break
+            sleep 0.2
+        done
+        [ -n "$node" ] || { log "the wheel pointer did not start"; kill_session; umount_vpod; unbind_host; return 1; }
+        write_xorg_conf "$node" "$knode"
+        in_root /usr/bin/Xorg ":$DISPLAY_NUM" -nolisten tcp -novtswitch -sharevts -keeptty \
+            -logfile /tmp/Xorg.log >/dev/null 2>&1 &
+    else
+        # Xvfb has RandR 1.2, so x11vnc -xrandr follows client resize requests.
+        # Do NOT start iridium-pointer here so iridium-panel owns hardware keys.
+        in_root /usr/bin/Xvfb ":$DISPLAY_NUM" -screen 0 "${vnc_size}x24" -nolisten tcp \
+            +extension RANDR >/dev/null 2>&1 &
+    fi
+    for i in $(seq 1 50); do
+        [ -S "$ROOT/tmp/.X11-unix/X$DISPLAY_NUM" ] && break
+        sleep 0.2
+    done
+    [ -S "$ROOT/tmp/.X11-unix/X$DISPLAY_NUM" ] || { log "the X server did not start"; kill_session; umount_vpod; unbind_host; return 1; }
+    log "session on ${vnc_mode} ${vnc_size}"
+
+    if [ ! -e "$STATE/vnc-off" ] && [ "$vnc_sealed" = 0 ]; then
+        pw=$(vnc_password)
+        in_root sh -c "mkdir -p /root/.vnc && x11vnc -storepasswd '$pw' /root/.vnc/passwd >/dev/null 2>&1"
+        xrandr=""; [ "$vnc_mode" = mirror ] || xrandr=-xrandr
+        vnc_bind=""
+        [ -x /usr/bin/iridium-vncd ] && vnc_bind="-localhost -rfbport 5901"
+        in_root x11vnc -display ":$DISPLAY_NUM" -rfbauth /root/.vnc/passwd -forever -shared \
+            -noxdamage -noshm -no6 -quiet -bg $xrandr $vnc_bind -o /tmp/x11vnc.log >/dev/null 2>&1
+        # -noshm: this kernel has no System V shared memory; -no6: no IPv6.
+        # -xrandr: follow a client's desktop-size request (Xvfb only).
+        if pidof x11vnc >/dev/null; then
+            [ -n "$vnc_bind" ] && log "VNC on 127.0.0.1:5901 (proxied on port 5900)" || log "VNC on port 5900"
+        else
+            log "VNC did not start (see /tmp/x11vnc.log in the desktop)"
+        fi
+    fi
+
+    # Interactive Remote VNC control screen on the hardware panel (unblanks cleanly
+    # and allows switching back to mirror mode or returning to Iridium menu).
+    if [ "$vnc_mode" != mirror ] && [ -x /usr/bin/iridium-panel ]; then
+        /usr/bin/iridium-panel watch >>"$LOG" 2>&1 &
+        panel=$!
+        echo "$panel" > "$RUN/panel.pid"
+    fi
+
+    # The session; it ends when the user logs out or chooses Iridium.
+    in_root su - "$user" -c "export DISPLAY=:$DISPLAY_NUM XDG_RUNTIME_DIR=/tmp/xdg-$user \
+        ENV=/etc/profile.d/iridium-node.sh NODE_OPTIONS='--max-old-space-size=384' \
+        PATH=\"/opt/apps/npm-global/bin:/usr/local/bin:\$PATH\"; \
+        mkdir -p -m 700 /tmp/xdg-$user; export XDG_CURRENT_DESKTOP=LXDE DESKTOP_SESSION=Iridium; \
+        exec dbus-launch --exit-with-session openbox-session" \
+        >>"$LOG" 2>&1 &
+    session=$!
+    echo "$session" > "$RUN/session.pid"
+
+    # Wait for session exit, pointer exit (mirror), panel exit (remote), or a
+    # switch request from the desktop or Remote VNC hardware panel.
+    while kill -0 "$session" 2>/dev/null; do
+        [ -n "$pointer" ] && ! kill -0 "$pointer" 2>/dev/null && break
+        [ -n "$panel" ] && ! kill -0 "$panel" 2>/dev/null && break
+        [ -f "$RUN/next-mode" ] && break
+        [ -f "$RUN/panel-action" ] && break
+        sleep 0.5
+    done
+    log "session ended; tidying up"
+    hand_next_mode
+    kill_session
+    chgrp 0 /dev/snd/* 2>/dev/null; chmod 600 /dev/snd/* 2>/dev/null
+    umount_vpod
+    unbind_host
+    [ -z "${IRIDIUM_DESKTOP_ROOT:-}" ] && [ -x /usr/bin/iridium-desktop-storage ] && \
+        /usr/bin/iridium-desktop-storage umount >/dev/null 2>&1 || :
+    log "stopped"
+    return 0
+}
+
+case "${1:-}" in
+run)
+    run_session "${2:-iridium}"
+    ;;
+reset-panel)
+    reset_panel
+    ;;
+stop)
+    # A separate process may not have the session's storage mount in its
+    # environment; use the root run_session recorded before killing anything.
+    if [ -s "$RUN/desktop-root" ]; then
+        ROOT=$(cat "$RUN/desktop-root" 2>/dev/null || echo "$ROOT")
+    fi
+    # Kill the session and Xorg here; the reset is debounced because the
+    # still-running run_session will also run kill_session while tidying up.
+    kill_session
+    ;;
+status)
+    if [ -f "$RUN/session.pid" ] && kill -0 "$(cat "$RUN/session.pid")" 2>/dev/null; then
+        echo "desktop=running"
+    else
+        echo "desktop=stopped"
+    fi
+    [ -x "$ROOT/usr/bin/Xorg" ] && echo "installed=yes" || echo "installed=no"
+    [ -e "$STATE/vnc-off" ] && echo "vnc=off" || echo "vnc=on"
+    ;;
+users)
+    awk -F: '$3 >= 1000 && $3 < 60000 && $7 !~ /nologin|false/ { print $1 }' "$ROOT/etc/passwd"
+    ;;
+check)
+    # The password on stdin against the active desktop root's shadow file.
+    IFS= read -r pw || pw=""
+    if [ -z "${IRIDIUM_DESKTOP_ROOT:-}" ] && [ -x /usr/bin/iridium-desktop-storage ]; then
+        ROOT=$(/usr/bin/iridium-desktop-storage mount 2>/dev/null || echo "$ROOT")
+    fi
+    hash=$(awk -F: -v u="${2:-}" '$1 == u { print $2 }' "$ROOT/etc/shadow")
+    if [ -z "$hash" ]; then
+        [ -z "${IRIDIUM_DESKTOP_ROOT:-}" ] && [ -x /usr/bin/iridium-desktop-storage ] && \
+            /usr/bin/iridium-desktop-storage umount >/dev/null 2>&1 || :
+        exit 1
+    fi
+    case "$hash" in
+    '!'*|'*'*)
+        [ -z "${IRIDIUM_DESKTOP_ROOT:-}" ] && [ -x /usr/bin/iridium-desktop-storage ] && \
+            /usr/bin/iridium-desktop-storage umount >/dev/null 2>&1 || :
+        exit 1
+        ;;
+    esac
+    salt=${hash%\$*}
+    # mkpasswd from the desktop root computes the same crypt(3) hash.
+    got=$(printf '%s' "$pw" | in_root mkpasswd -m "$(echo "$salt" | cut -d\$ -f2 | sed 's/^6$/sha512/;s/^5$/sha256/;s/^y$/yescrypt/')" \
+        -S "$(echo "$salt" | cut -d\$ -f3-)" -P 0 2>/dev/null)
+    rc=1; [ "$got" = "$hash" ] && rc=0
+    [ -z "${IRIDIUM_DESKTOP_ROOT:-}" ] && [ -x /usr/bin/iridium-desktop-storage ] && \
+        /usr/bin/iridium-desktop-storage umount >/dev/null 2>&1 || :
+    exit "$rc"
+    ;;
+passwd)
+    IFS= read -r pw || exit 1
+    [ -n "$pw" ] || exit 1
+    if [ -z "${IRIDIUM_DESKTOP_ROOT:-}" ] && [ -x /usr/bin/iridium-desktop-storage ]; then
+        ROOT=$(/usr/bin/iridium-desktop-storage mount 2>/dev/null || echo "$ROOT")
+    fi
+    printf '%s:%s\n' "${2:-}" "$pw" | in_root chpasswd -c SHA512
+    rc=$?
+    [ -z "${IRIDIUM_DESKTOP_ROOT:-}" ] && [ -x /usr/bin/iridium-desktop-storage ] && \
+        /usr/bin/iridium-desktop-storage umount >/dev/null 2>&1 || :
+    exit "$rc"
+    ;;
+install-firefox)
+    if [ -z "${IRIDIUM_DESKTOP_ROOT:-}" ] && [ -x /usr/bin/iridium-desktop-storage ]; then
+        ROOT=$(/usr/bin/iridium-desktop-storage mount 2>/dev/null || echo "$ROOT")
+    fi
+    install_firefox
+    rc=$?
+    [ -z "${IRIDIUM_DESKTOP_ROOT:-}" ] && [ -x /usr/bin/iridium-desktop-storage ] && \
+        /usr/bin/iridium-desktop-storage umount >/dev/null 2>&1 || :
+    exit "$rc"
+    ;;
+vnc-password)
+    mkdir -p "$STATE"
+    vnc_password; echo
+    ;;
+*)
+    sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

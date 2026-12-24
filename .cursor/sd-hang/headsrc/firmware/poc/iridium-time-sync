@@ -1,0 +1,32 @@
+#!/bin/sh
+# iridium-time-sync: network time resync after an iTunes sync sets the clock.
+#
+# The runner starts this in the background when it captures the WRITE BUFFER
+# calendar. A fresh BusyBox ntpd steps at once from its first reply, while a
+# daemon that was already running can keep an old clock for minutes. Stop the
+# daemon and start it again when the network is Online so network time is
+# checked now. When offline, stop it so the platform starts a fresh daemon at
+# the next Online transition. The guest RTC reads the host clock on every read,
+# so the guest follows the corrected host time automatically.
+set -u
+S43=${IRIDIUM_TIME_S43:-/etc/init.d/S43y2-time}
+NET=${IRIDIUM_NETWORK_JSON:-/run/y2/network.json}
+LOG=${IRIDIUM_TIME_LOG:-/data/podium/logs/time-sync.log}
+
+log() {
+    log_dir=${LOG%/*}
+    [ "$log_dir" = "$LOG" ] || mkdir -p "$log_dir" 2>/dev/null || :
+    echo "$(date '+%F %T') time-sync: $*" >> "$LOG" 2>/dev/null || :
+}
+
+[ -x "$S43" ] || exit 0
+
+if grep -Eq '"state": ?"Online"' "$NET" 2>/dev/null; then
+    "$S43" stop >/dev/null 2>&1 || :
+    "$S43" start >/dev/null 2>&1 || :
+    log "iTunes clock set; restarted ntpd for an immediate network sync"
+else
+    "$S43" stop >/dev/null 2>&1 || :
+    log "iTunes clock set while offline; stopped ntpd so a fresh one starts when Online"
+fi
+exit 0

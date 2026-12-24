@@ -1,0 +1,41 @@
+total 360320
+drwxr-xr-x  5 root root       4096 Dec 23 17:55 .
+drwxrwxr-x  5 ryan ryan       4096 Dec 23 17:54 ..
+-rw-r--r--  1 root root  838860800 Dec 23 17:50 Y2DATA.img
+-rw-r--r--  1 root root  536870912 Dec 23 17:50 Y2ROOT.img
+-rw-r--r--  1 root root 4294967296 Dec 23 17:52 card-mac.img
+-rw-r--r--  1 root root 4294967296 Dec 23 17:58 card-windows.img
+drwxr-xr-x 19 root root       4096 Sep  4 18:31 lower
+drwxr-xr-x  8 root root       4096 Dec 23 17:55 mac
+-rw-r--r--  1 root root       7716 Dec 23 17:50 player.sh
+drwxr-xr-x  8 root root       4096 Dec 23 17:58 windows
+capture.log
+card
+card-info
+files
+frames
+frames.fifo
+frames.json
+fs
+hfs
+name
+Y2DATA.img
+Y2ROOT.img
+card-mac.img
+lower
+mac
+player.sh
+2.4M	/tmp/vpod-rig/inspect
+809M	/tmp/vpod-rig/reprise-mac
+627M	/tmp/vpod-rig/reprise-t9u
+2.7M	/tmp/vpod-rig/runner-host
+frame-0021.ppm
+frame-0022.ppm
+frame-0023.ppm
+frame-0024.ppm
+frame-0025.ppm
+frame-0026.ppm
+frame-0027.ppm
+frame-0028.ppm
+frame-0029.ppm
+frame-0030.ppm

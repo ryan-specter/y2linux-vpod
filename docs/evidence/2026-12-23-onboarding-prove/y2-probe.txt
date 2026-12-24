@@ -1,0 +1,15 @@
+date 2026-12-23T19:48Z
+Mac en0 192.168.1.68
+ARP 192.168.1.197 at fa:a7:89:f3:30:87
+ping 192.168.1.197: 100% loss
+TCP 22 192.168.1.197: timeout
+SSH BatchMode root@192.168.1.197: timeout
+SSH password auth: not reached (TCP 22 timeout)
+LAN ping sweep alive: .68 .161 .187 .193 .196 .232 .250 .254
+.197 did not answer ICMP
+USB 10.42.0.1 ping 100% loss
+Mac has no en5; USB details on player: Internal
+Camera: Development, SSH over Wi-Fi On, USB SSH On
+Classic: not in camera frame, not tested on real hardware
+LOCK: not taken (player unreachable)
+Not flashed. Guest not started over SSH.

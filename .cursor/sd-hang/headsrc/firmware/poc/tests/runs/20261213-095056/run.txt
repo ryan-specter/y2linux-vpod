@@ -1,0 +1,75 @@
+camera: 3302 frames over 110.000000s = 30.02 fps; first frame /Users/ryan/Documents/GitHub/vpod-linux/firmware/.cache/poc/wheel-direction/20261213-095056/camera/cam-000000.jpg at 1797155458
+camera frames: 3302; device presented frames: 480
+clock: device-to-Mac offset 0.0s measured from one device date and one Mac date taken back to back (Mac 1797155568, device 1797155568)
+camera timeline: 3302 frames, measured 30.02 fps, first frame 0 at 1797155458, last 3301 at 1797155568.0
+visual detection: mean absolute luma change over the middle of the screen at threshold 4.0, and over the whole frame at threshold 0.6 for the volume bar; first frame above it after the device event
+alignment: camera first frame 1797155458 vs device first event 1797155501 on the Mac clock (-43.00s)
+response music0: device 1797155501, Mac 1797155501, first changed camera frame 1302 at 1797155501.4, response +0.37s (luma change 4.0)
+response before: device 1797155502, Mac 1797155502, first changed camera frame 1331 at 1797155502.3, response +0.34s (luma change 4.1)
+response after: device 1797155506, Mac 1797155506, first changed camera frame 1445 at 1797155506.1, response +0.13s (luma change 4.6)
+response songs: device 1797155510, Mac 1797155510, first changed camera frame 1602 at 1797155511.4, response +1.36s (luma change 4.1)
+response nowplaying: device 1797155514, Mac 1797155514, first changed camera frame 1700 at 1797155514.6, response +0.63s (luma change 4.5)
+response volume: device 1797155517, Mac 1797155517, first changed camera frame 1771 at 1797155517.0, response -0.01s (luma change 2.4)
+wheel: touch wire 28 raw 22
+wheel: touch wire 28 raw 22
+wheel: touch wire 28 raw 22
+wheel: touch wire 28 raw 22
+wheel: touch wire 28 raw 22
+wheel: touch wire 92 raw 73
+wheel: touch wire 92 raw 73
+wheel: touch wire 92 raw 73
+wheel: touch wire 92 raw 73
+wheel: touch wire 92 raw 73
+wheel: touch wire 0 raw 0
+wheel: touch wire 0 raw 0
+wheel: touch wire 0 raw 0
+wheel: touch wire 0 raw 0
+wheel: touch wire 0 raw 0
+wheel: touch wire 60 raw 48
+wheel: touch wire 60 raw 48
+wheel: touch wire 60 raw 48
+wheel: touch wire 60 raw 48
+wheel: touch wire 60 raw 48
+wheel: touch wire 0 raw 0
+wheel: touch wire 8 raw 6
+wheel: touch wire 16 raw 12
+wheel: touch wire 24 raw 19
+wheel: touch wire 32 raw 25
+wheel: touch wire 40 raw 32
+wheel: touch wire 48 raw 38
+wheel: touch wire 56 raw 44
+wheel: touch wire 0 raw 0
+wheel: touch wire 8 raw 6
+wheel: touch wire 16 raw 12
+wheel: touch wire 24 raw 19
+wheel: touch wire 32 raw 25
+wheel: touch wire 40 raw 32
+wheel: touch wire 48 raw 38
+wheel: touch wire 56 raw 44
+wheel: touch wire 56 raw 44
+wheel: touch wire 56 raw 44
+wheel: touch wire 56 raw 44
+wheel: touch wire 56 raw 44
+wheel: touch wire 56 raw 44
+wheel: touch wire 56 raw 44
+wheel: touch wire 56 raw 44
+wheel: touch wire 56 raw 44
+wheel: touch wire 56 raw 44
+wheel: touch wire 40 raw 32
+wheel: touch wire 32 raw 25
+wheel: touch wire 24 raw 19
+wheel: touch wire 16 raw 12
+wheel: touch wire 8 raw 6
+wheel: touch wire 0 raw 0
+wheel: touch wire 0 raw 0
+wheel: touch wire 0 raw 0
+wheel: touch wire 0 raw 0
+wheel: touch wire 0 raw 0
+wheel: touch wire 0 raw 0
+wheel: touch wire 0 raw 0
+wheel: touch wire 0 raw 0
+wheel: touch wire 0 raw 0
+menu row before=1 blue=4829, after=6 blue=3840
+volume: audio: guest volume 325 cB -> audio: guest volume 148 cB -> audio: guest volume 602 cB (clockwise louder, anticlockwise back; the guest's readings are attenuation)
+wheel direction: PASS
+frames: /Users/ryan/Documents/GitHub/vpod-linux/firmware/.cache/poc/wheel-direction/20261213-095056 (times.txt has the capture timestamps)

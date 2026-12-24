@@ -1,0 +1,26 @@
+hfsplus: keep B-tree pages out of high memory
+
+hfs_bnode_move() shifts records inside one node. It maps the source and the
+destination page with two kmap_local_page() calls and memmove()s between the
+two addresses. For a high-memory page the calls return two different addresses
+of the same page, so memmove() cannot see that the ranges overlap and may copy
+in the wrong direction, smearing keys and offsets over each other. The catalog
+is then unreadable ("Invalid key length", "Invalid record count").
+
+A page in low memory has one address however often it is mapped. Allocate the
+B-tree inodes' pages there.
+
+Only 32-bit kernels with CONFIG_HIGHMEM are affected, and only when the page
+cache hands out a high-memory page, so the damage looks random.
+
+--- a/fs/hfsplus/btree.c
++++ b/fs/hfsplus/btree.c
+@@ -151,6 +151,8 @@
+ 	if (IS_ERR(inode))
+ 		goto free_tree;
+ 	tree->inode = inode;
++	/* hfs_bnode_move() needs one address per page: see its two mappings */
++	inode_nohighmem(inode);
+ 
+ 	if (!HFSPLUS_I(tree->inode)->first_blocks) {
+ 		pr_err("invalid btree extent records (0 size)\n");

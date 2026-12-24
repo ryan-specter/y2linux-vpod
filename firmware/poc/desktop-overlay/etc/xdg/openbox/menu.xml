@@ -2,8 +2,6 @@
 <!-- Iridium desktop: curated Openbox menu on right-click (Play). -->
 <openbox_menu xmlns="http://openbox.org/3.4/menu">
   <menu id="root-menu" label="Iridium">
-    <item label="iPod software"><action name="Execute"><command>iridium-switch ipod</command></action></item>
-    <item label="Reborn"><action name="Execute"><command>iridium-switch linux</command></action></item>
     <item label="Package manager"><action name="Execute"><command>iridium-switch packages</command></action></item>
     <separator />
     <item label="All applications"><action name="Execute"><command>iridium-appmenu</command></action></item>
