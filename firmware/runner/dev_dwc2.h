@@ -107,6 +107,7 @@ enum dwc2_guest_event {
     DWC2_EV_OUT_ARM,  /* DOEPCTLn.EPENA written: a receive buffer is offered */
     DWC2_EV_STALL,    /* EPCTL.STALL changed; arg bit 1 = IN, bit 0 = stalled */
     DWC2_EV_ACK,      /* the guest cleared core interrupts (GINTSTS write) */
+    DWC2_EV_EP0_ACK,  /* the guest cleared endpoint 0's transfer-complete */
 };
 /* Install the bridge's handler (NULL removes it). It runs inside the guest's
  * register write, after the write took effect. For DWC2_EV_IN_ARM a return of

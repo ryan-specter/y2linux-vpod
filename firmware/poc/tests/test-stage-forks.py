@@ -105,6 +105,20 @@ def main() -> None:
         if (stage / "data/podium/rb/rockpod/label").read_text() != "rockpod\nROCKBOX BUILD\n":
             fail("rockpod's default label is wrong")
 
+            # The build's synthetic plugin ABI matches no native add-on, so
+            # every visible add-on must be a generated hypercall plugin with
+            # the synthetic build's own header.
+            for name in ("iridium.rock", "wireless.rock", "bluetooth.rock",
+                         "wi-fi.rock", "wifi-setup.rock", "audio_output.rock",
+                         "youtube_music.rock"):
+                data = (folder / "rocks/apps" / name).read_bytes()
+                words = struct.unpack("<7I", data[:28])
+                if words[0] != 0x526F634B or words[1] != 0x01020304 or words[2] != 0x40000000:
+                    fail(f"{ident}: {name} does not carry the build's plugin header")
+                if not (words[3] == words[2] + 56 and words[4] == words[2] + 32 and
+                        words[5] == words[2] + 28 and words[6] == 0x100):
+                    fail(f"{ident}: {name} has a malformed hypercall plugin header")
+
         # Staging forks must not create or overwrite the stock folder: the
         # stock build's files come from its own zip.
         if (disk / ".rockbox").exists():

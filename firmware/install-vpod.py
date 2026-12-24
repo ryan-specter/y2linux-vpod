@@ -155,6 +155,7 @@ BUILT = [
     (POC / "iridium-tweaks", "usr/bin/iridium-tweaks", 0o755),
     (POC / "iridium-rbroot", "usr/bin/iridium-rbroot", 0o755),
     (POC / "iridium-rbupdate", "usr/bin/iridium-rbupdate", 0o755),
+    (POC / "iridium-rockbox-addons", "usr/bin/iridium-rockbox-addons", 0o755),
     (POC / "iridium-fetch", "usr/bin/iridium-fetch", 0o755),
     # One installer for games, apps and extensions (Extras in RepriseOS and
     # Iridium's own menus both call it).
@@ -358,6 +359,55 @@ def wrapped_asset(reference: bytes | None) -> bytes | None:
     return None
 
 
+# Our native Rockbox 4.0 (ipod6g ABI) add-ons. A build with the same plugin
+# header gets the native plugin; other ABIs get the tiny hypercall plugin
+# that opens the same host page (Bluetooth, Wi-Fi, Audio Output, YouTube
+# Music). Credits and Power Off have no fallback page.
+ROCKBOX_NATIVE_ADDONS = ("wi-fi.rock", "bluetooth.rock", "youtube_music.rock",
+                         "credits.rock", "power_off.rock")
+ROCKBOX_GENERATED_FALLBACK = {"bluetooth.rock": 1, "wi-fi.rock": 2,
+                              "youtube_music.rock": 5}
+
+
+def stage_rockbox_addons(stage: Path, folder: str, reference: bytes | None) -> None:
+    """Put our bespoke Rockbox add-ons in one build's rocks/apps folder.
+
+    Native add-ons load only when the build's plugin header matches the
+    Rockbox 4.0 ABI they were built for. Other builds/forks get generated
+    hypercall plugins carrying their own plugin header for the same host
+    pages, plus the common Iridium, Wireless, Wi-Fi setup and Audio Output
+    entries. ``reference`` is any plugin from the build (its header is the
+    build's ABI)."""
+    if not reference:
+        return
+    try:
+        ref = rockbox_plugins.header_of(reference)
+    except ValueError:
+        return
+    installed: set[str] = set()
+    for name in ROCKBOX_NATIVE_ADDONS:
+        src = HERE / "rockbox-plugins" / "build" / name
+        if src.is_file():
+            built = src.read_bytes()
+            try:
+                if rockbox_plugins.header_of(built) == ref:
+                    put(stage, f"data/podium/disk/{folder}/rocks/apps/{name}", built, 0o644)
+                    installed.add(name)
+                    continue
+            except ValueError:
+                pass
+        page = ROCKBOX_GENERATED_FALLBACK.get(name)
+        if page is not None:
+            put(stage, f"data/podium/disk/{folder}/rocks/apps/{name}",
+                rockbox_plugins.build(reference, page), 0o644)
+            installed.add(name)
+    for name, page in rockbox_plugins.PLUGINS.items():
+        if name in installed:
+            continue
+        put(stage, f"data/podium/disk/{folder}/rocks/apps/{name}",
+            rockbox_plugins.build(reference, page), 0o644)
+
+
 def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox",
                  model: bytes = ROCKBOX_MODEL) -> bytes:
     """Unpack the Rockbox zip's .rockbox folder into the staged vPod drive as
@@ -383,34 +433,15 @@ def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox",
             target = stage / "data/podium/disk" / folder / info.filename[len(".rockbox/"):]
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(z.read(info))
-        # Plugins that open the Linux radio menus (Plugins > Applications),
-        # with the header of a plugin of this same build.
-        # A build without plugins (some forks have none) gets none of
-        # these; its owner reaches the Quick Menu with Menu + Select.
+        # Plugins that open the Linux radio menus and add-on pages
+        # (Plugins > Applications), with the header of a plugin of this same
+        # build. Native add-ons are copied only when the build's plugin ABI
+        # matches; other forks get generated hypercall plugins for the same
+        # host pages. A build without plugins gets none of these; its owner
+        # reaches the Quick Menu with Menu + Select.
         reference = next((z.read(i) for i in z.infolist()
                           if i.filename.startswith(".rockbox/rocks/apps/") and i.filename.endswith(".rock")), None)
-        for name, page in (rockbox_plugins.PLUGINS.items() if reference else ()):
-            put(stage, f"data/podium/disk/{folder}/rocks/apps/{name}",
-                rockbox_plugins.build(reference, page), 0o644)
-        # Our Credits plugin, only when this build has the same plugin header
-        # (API version, target and load address) as the Rockbox 4.0 one it was
-        # built against. Forks with another plugin ABI keep their own plugins.
-        credits = HERE / "rockbox-plugins" / "build" / "credits.rock"
-        if reference and credits.is_file():
-            built = credits.read_bytes()
-            try:
-                if rockbox_plugins.header_of(built) == rockbox_plugins.header_of(reference):
-                    put(stage, f"data/podium/disk/{folder}/rocks/apps/credits.rock", built, 0o644)
-            except ValueError:
-                pass
-        power_off = HERE / "rockbox-plugins" / "build" / "power_off.rock"
-        if reference and power_off.is_file():
-            built = power_off.read_bytes()
-            try:
-                if rockbox_plugins.header_of(built) == rockbox_plugins.header_of(reference):
-                    put(stage, f"data/podium/disk/{folder}/rocks/apps/power_off.rock", built, 0o644)
-            except ValueError:
-                pass
+        stage_rockbox_addons(stage, folder, reference)
         wrapped = wrapped_asset(reference)
         if wrapped:
             put(stage, f"data/podium/disk/{folder}/rocks/apps/wrapped.rock", wrapped, 0o644)

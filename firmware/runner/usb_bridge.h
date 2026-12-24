@@ -42,6 +42,14 @@ void usb_bridge_guest_run(int run);                 /* USBCMD.RUN changed */
 void usb_bridge_ctrl_in(const uint8_t *data, uint32_t len);  /* control IN data stage */
 void usb_bridge_ctrl_ack(void);                     /* control request without IN data: done */
 void usb_bridge_ctrl_stall(void);                   /* control request refused */
+/* Same answers tagged with the token the setup carried. A late answer for an
+ * older request is dropped instead of satisfying the host's new request. */
+void usb_bridge_ctrl_in_tok(unsigned token, const uint8_t *data, uint32_t len);
+void usb_bridge_ctrl_ack_tok(unsigned token);
+void usb_bridge_ctrl_stall_tok(unsigned token);
+/* The host gave up on the request the guest still holds: let the next setup
+ * go instead of waiting forever for a guest that ignores the request. */
+void usb_bridge_ctrl_abandon(void);
 /* Bulk/int IN: takes data. chunks[] holds the byte length of each guest
  * transfer descriptor, so the bridge can end one host transfer at a TD
  * boundary instead of concatenating a data TD and its CSW TD. */
@@ -109,9 +117,15 @@ struct usb_bridge_controller {
     void (*connect)(int on);
     void (*disconnect)(void);
     void (*reset)(void);
-    void (*setup)(const uint8_t setup[8], const uint8_t *data, uint32_t len, int local);
+    /* token identifies this control request in the answers from the core. */
+    void (*setup)(const uint8_t setup[8], const uint8_t *data, uint32_t len, int local,
+                  unsigned token);
     void (*ep_done)(int ep, int in, const uint8_t *data, uint32_t len);
     int  (*connected)(void);
+    /* Runs on the guest thread outside the guest's register writes. */
+    void (*service)(void);
+    int  (*pending)(void);
+    void (*abandon)(void);
 };
 void usb_bridge_set_controller(const struct usb_bridge_controller *c);
 
@@ -122,7 +136,8 @@ void usb_bridge_dwc2_install(void);
 void arc_reset_state(void);
 void arc_connect(int on);
 void arc_reset(void);
-void arc_setup(const uint8_t setup[8], const uint8_t *data, uint32_t len, int local);
+void arc_setup(const uint8_t setup[8], const uint8_t *data, uint32_t len, int local,
+               unsigned token);
 void arc_ep_done(int ep, int in, const uint8_t *data, uint32_t len);
 int arc_connected(void);
 int arc_access(uint32_t addr, int is_write, uint32_t *value, int size);

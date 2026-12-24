@@ -1,4 +1,4 @@
-"""Rockbox plugins that open the vPod's Linux menus (Bluetooth, Wi-Fi).
+"""Rockbox plugins that open the vPod's Linux menus (Bluetooth, Wi-Fi, Audio Output, YouTube Music).
 
 Each plugin is one hypercall and a return: it asks the vPod runtime to open
 the radio menu (pv call 0x100, see the runtime's cpu.c), and Rockbox goes back
@@ -28,7 +28,19 @@ PV_CALL_RADIO_MENU = 0x100
 SEMIHOST_TRAP = 0xE7F600F5
 
 # The menus a plugin can open: file name in rocks/apps -> menu page.
-PLUGINS = {"wireless.rock": 0, "bluetooth.rock": 1, "wi-fi.rock": 2}
+# Page numbers match firmware/runner/cpu.c (PV_CALL_RADIO_MENU) and
+# firmware/poc/podium-emulator.c (radio pages[]):
+#   0 Quick Menu, 1 Bluetooth, 2 Wi-Fi, 3 Wi-Fi setup, 4 Audio Output,
+#   5 YouTube Music.
+PLUGINS = {
+    "iridium.rock": 0,
+    "wireless.rock": 0,
+    "bluetooth.rock": 1,
+    "wi-fi.rock": 2,
+    "wifi-setup.rock": 3,
+    "audio_output.rock": 4,
+    "youtube_music.rock": 5,
+}
 
 
 def header_of(reference: bytes) -> tuple:
@@ -42,7 +54,8 @@ def header_of(reference: bytes) -> tuple:
 
 def build(reference: bytes, page: int) -> bytes:
     """A plugin that opens the radio menu at page (0 top, 1 Bluetooth,
-    2 Wi-Fi), with the header fields of the reference plugin."""
+    2 Wi-Fi, 3 Wi-Fi setup, 4 Audio Output, 5 YouTube Music), with the
+    header fields of the reference plugin."""
     magic, target_api, load, api_size = header_of(reference)
     code = [
         0xE92D4010,                         # push {r4, lr}

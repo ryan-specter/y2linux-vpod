@@ -537,6 +537,8 @@ static int mem_write(uint32_t off, uint32_t val, int size)
             return 1;                          /* read-only FIFO space register */
         if (which == EP_INT) {
             d.iep[ep][EPI_INT] &= ~val;        /* write one to clear */
+            if (ep == 0 && (val & EPINT_XFERCOMP))
+                bridge_ev(DWC2_EV_EP0_ACK, 0, 0);
         } else if (which == EP_CTL) {
             uint32_t was = d.iep[ep][EPI_CTL];
             /* Preserve hardware-owned DPID/NAKSTS unless strobed; write-only
@@ -616,6 +618,8 @@ static int mem_write(uint32_t off, uint32_t val, int size)
             if (val & EPINT_XFERCOMP)
                 tr_clr[ep]++;
             d.oep[ep][EPI_INT] &= ~val;
+            if (ep == 0 && (val & EPINT_XFERCOMP))
+                bridge_ev(DWC2_EV_EP0_ACK, 0, 0);
         } else if (which == EP_CTL) {
             uint32_t was = d.oep[ep][EPI_CTL];
             uint32_t next = (val & ~(EPCTL_STROBES | EPCTL_DPID | EPCTL_NAKSTS)) |
@@ -873,13 +877,24 @@ static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
     {
         uint32_t xfer = tsiz & 0x7ffffu;
 
-        xfer = xfer > len ? xfer - len : 0;
-        /* A transfer with no bytes left has no packets left either: the count and
-         * the size are one status word, and a driver that reads them together
-         * (measured: 0x080fd35c reads DOEPTSIZ2 and masks XFERSIZE) sees a stale
-         * packet count as work still to come. */
-        if (!xfer && psts != PKTSTS_SETUP)
+        if (psts == PKTSTS_OUT_DONE) {
+            /* A zero-length status packet ends the control transfer: its size
+             * and packet counts are spent even if the driver left the setup
+             * arming's size in place (Rockbox only clears NAK on the status
+             * arm). Leaving 64 behind makes the driver think the host sent a
+             * full packet and report a bogus error completion. */
+            xfer = 0;
             pkts = 0;
+            sups = 0;
+        } else {
+            xfer = xfer > len ? xfer - len : 0;
+            /* A transfer with no bytes left has no packets left either: the count and
+             * the size are one status word, and a driver that reads them together
+             * (measured: 0x080fd35c reads DOEPTSIZ2 and masks XFERSIZE) sees a stale
+             * packet count as work still to come. */
+            if (!xfer && psts != PKTSTS_SETUP)
+                pkts = 0;
+        }
         d.oep[ep][EPI_TSIZ] = (sups << 29) | (pkts << 19) | xfer;
     }
     d.oep[ep][EPI_INT] |= (psts == PKTSTS_SETUP) ? EPINT_SETUP : EPINT_XFERCOMP;
@@ -1367,7 +1382,11 @@ void dwc2_bridge_vbus(int on)
 
 int dwc2_bridge_setup_ready(void)
 {
-    return dma_enabled() && d.oep[0][EPI_DMA] != 0 &&
+    /* A setup is only meaningful after the guest's USB stack has brought the
+     * core out of soft disconnect (RUN) and armed endpoint 0. Delivering one
+     * during a reset or before the stack is up loses it, or worse, leaves the
+     * stack answering a request whose endpoint state has since been reset. */
+    return dma_enabled() && dwc2_device_attached() &&
            !(d.core[R_GINTSTS / 4] & d.core[R_GINTMSK / 4] &
              (GINT_USBRST | GINT_ENUMDNE));
 }

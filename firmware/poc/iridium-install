@@ -816,10 +816,41 @@ restore_linux() {
     return 0
 }
 
+# Refresh our bespoke add-ons in every profile on the mounted vPod drive and
+# the internal disk copy. iridium-rockbox-addons copies native plugins to
+# matching ABI builds and generates hypercall plugins for other forks.
+refresh_rockbox_addons() { # [MOUNT]
+    local helper rbdisk=${IRIDIUM_RB_DISK:-/data/podium/disk}
+    helper=${IRIDIUM_ROCKBOX_ADDONS:-/usr/bin/iridium-rockbox-addons}
+    [ -x "$helper" ] || return 0
+    if [ -n "${1:-}" ] && [ -d "$1" ]; then
+        "$helper" --all "$1" >/dev/null 2>&1 || :
+    fi
+    if [ -n "${1:-}" ] && [ "$rbdisk" != "$1" ] && [ -d "$rbdisk" ]; then
+        "$helper" --all "$rbdisk" >/dev/null 2>&1 || :
+    fi
+    return 0
+}
+
 # One Rockbox add-on: install it in every Rockbox profile on the vPod drive,
 # including every .rockbox-<fork> folder, and in the internal disk copy.
+# Our native catalog add-ons go through iridium-rockbox-addons so a fork with
+# a different plugin ABI gets a compatible hypercall plugin instead of a file
+# its loader rejects. Other add-ons use the direct copy path below.
 apply_rockbox_addon() { # PKG ID FNAME NAME
-    local pkg=$1 id=$2 fname=$3 name=$4 rb dst placed=0
+    local pkg=$1 id=$2 fname=$3 name=$4 rb dst placed=0 helper=${IRIDIUM_ROCKBOX_ADDONS:-/usr/bin/iridium-rockbox-addons}
+    case "$fname" in
+        bluetooth.rock|wi-fi.rock|youtube_music.rock|credits.rock|power_off.rock)
+            if [ -x "$helper" ]; then
+                mkdir -p "$DATA/rockbox-native" 2>/dev/null || :
+                cp "$pkg" "$DATA/rockbox-native/$fname.new.$$" 2>/dev/null &&
+                    mv -f "$DATA/rockbox-native/$fname.new.$$" "$DATA/rockbox-native/$fname" 2>/dev/null ||
+                    rm -f "$DATA/rockbox-native/$fname.new.$$" 2>/dev/null
+                refresh_rockbox_addons "$MNT"
+                return 0
+            fi
+            ;;
+    esac
     for rb in "$MNT"/.rockbox "$MNT"/.rockbox-*; do
         [ -d "$rb" ] || continue
         mkdir -p "$rb/rocks/apps" || fail "Your iPod is full."
@@ -1061,6 +1092,9 @@ do_apply() {
                 rm -f "$fw.new"
         fi
     fi
+    # Keep our bespoke Rockbox add-ons in every profile, including builds
+    # copied or updated since the image was flashed.
+    refresh_rockbox_addons "$MNT"
     # Refresh state and the old Extras list while the volume is mounted.
     "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1
     rmdir "$MNT" 2>/dev/null; MNT=

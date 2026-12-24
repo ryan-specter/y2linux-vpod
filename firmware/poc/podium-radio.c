@@ -1593,8 +1593,9 @@ static void present_page(void)
                 "%s", modes[i].label);
         add(it, &n, 1, 100, mic_on ? "On" : "Off",
             "Microphone accessory");
-        add(it, &n, 1, 101, fm_on ? "On" : fm_ok ? "Off" : "No tuner",
-            "FM radio accessory");
+        if (ipod)
+            add(it, &n, 1, 101, fm_on ? "On" : fm_ok ? "Off" : "No tuner",
+                "FM radio accessory");
 
         k = choose("USB connection", it, n, &sel);
         if (k < 0 || it[k].tag == 103)
@@ -2326,16 +2327,18 @@ static void top_page(void)
         acc[0] = 0;
         ctl(acc, sizeof(acc), NULL, "acc-state", NULL, NULL);
         fm_on = !strncmp(ctl_field(acc, "fm", "off"), "on", 2);
-        /* The iPod software's own Radio menu is the radio once the virtual
-         * remote is attached: a second entry here would be a competing radio
-         * that plays the same tuner, from a menu the owner did not ask for.
-         * The row exists only while there is no Radio to open, and when the
-         * remote is on it says where the radio went instead of acting. The
-         * wireless page keeps the switch that withdraws the remote. */
-        if (fm_on)
-            add(it, &n, 1, 0, "Open it there", "Radio");
-        else
-            add(it, &n, 1, 'f', "Off", "FM Radio");
+        /* Rockbox has no FM radio path, so the row is not offered there.
+         * The iPod software can always toggle the virtual radio remote from
+         * this row: while it is attached the owner can withdraw it here. */
+        {
+            char guest[64];
+            ctl(guest, sizeof(guest), NULL, "present", NULL, NULL);
+            char *gf = guest;
+            for (char *p = guest; *p; p++)
+                if (*p == '\t') { *p = 0; gf = p + 1; break; }
+            if (strncmp(gf, "rockbox", 7) != 0)
+                add(it, &n, 1, 'f', fm_on ? "On" : "Off", "FM Radio");
+        }
         /* One press is the sync workflow: a page of choices in front of a
          * cable is what made the old menu feel like a control panel. The
          * other roles and the disk exports live behind "USB settings", which
@@ -2486,6 +2489,8 @@ int main(int argc, char **argv)
         usb_page();
     else if (argc > 1 && !strcmp(argv[1], "present"))
         present_page();
+    else if (argc > 1 && (!strcmp(argv[1], "output") || !strcmp(argv[1], "audio")))
+        output_page();
     else if (argc > 1 && !strcmp(argv[1], "youtube"))
         youtube_page();
     else

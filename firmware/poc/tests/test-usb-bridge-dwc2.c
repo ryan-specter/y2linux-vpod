@@ -57,6 +57,8 @@ static int irq_level = -1, irq_calls;
 
 void usb_bridge_set_controller(const struct usb_bridge_controller *c) { ops = c; }
 void usb_bridge_guest_run(int run) { run_calls++; run_last = run; }
+static unsigned last_token;
+static unsigned want_token;
 void usb_bridge_ctrl_in(const uint8_t *data, uint32_t len)
 {
     ctrl_in_n++;
@@ -65,6 +67,24 @@ void usb_bridge_ctrl_in(const uint8_t *data, uint32_t len)
 }
 void usb_bridge_ctrl_ack(void) { ctrl_ack_n++; }
 void usb_bridge_ctrl_stall(void) { ctrl_stall_n++; }
+void usb_bridge_ctrl_in_tok(unsigned token, const uint8_t *data, uint32_t len)
+{
+    last_token = token;
+    assert(token == want_token);
+    usb_bridge_ctrl_in(data, len);
+}
+void usb_bridge_ctrl_ack_tok(unsigned token)
+{
+    last_token = token;
+    assert(token == want_token);
+    usb_bridge_ctrl_ack();
+}
+void usb_bridge_ctrl_stall_tok(unsigned token)
+{
+    last_token = token;
+    assert(token == want_token);
+    usb_bridge_ctrl_stall();
+}
 void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len, const uint32_t *chunks, int n)
 {
     assert(n == 1 && chunks[0] == len);
@@ -162,12 +182,15 @@ static void send_in(unsigned ep, uint32_t at, const void *bytes, uint32_t len)
     wr(DIEPCTL(ep), EPENA | (ep ? 64u : 0u));
 }
 
+static unsigned next_token;
 static void setup(uint8_t type, uint8_t req, uint16_t val, uint16_t len, int local)
 {
     uint8_t s[8] = { type, req, (uint8_t)val, (uint8_t)(val >> 8), 0, 0,
                      (uint8_t)len, (uint8_t)(len >> 8) };
 
-    ops->setup(s, NULL, 0, local);
+    want_token = ++next_token;
+    ops->setup(s, NULL, 0, local, want_token);
+    ops->service();
 }
 
 int main(void)
@@ -224,6 +247,7 @@ int main(void)
     assert(irq_level == 0);
     assert(dwc2_setups_delivered() == delivered);
     arm_ep0_out();
+    ops->service();
     assert(dwc2_setups_delivered() == delivered + 1);
     assert(mem[SETUP_AT] == 0x00 && mem[SETUP_AT + 1] == 5);
     assert(irq_level == 1);

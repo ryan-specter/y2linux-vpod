@@ -49,15 +49,17 @@ static struct {
     int reattach;          /* a bridge reconnect: give the guest a bus reset */
     int reset_pending;     /* a bus reset the guest has not re-armed endpoint 0 after */
     /* SETUPs the computer (or the bridge) sent that the guest has not had yet. */
-    struct { uint8_t s[8]; uint8_t *data; uint32_t len; int local; } q[SETUP_Q];
+    struct { uint8_t s[8]; uint8_t *data; uint32_t len; int local; unsigned token; } q[SETUP_Q];
     int qn;
     /* The control request the guest is answering now. */
     struct {
         int live;          /* a SETUP was delivered */
         int local;         /* the bridge's own request: do not forward the answer */
         int answered;      /* data, status or stall came back */
+        unsigned token;    /* host request token for this SETUP */
         int in;            /* device-to-host data stage */
         int status;        /* an IN request answered: the status packet is owed */
+        int status_wait;   /* the status packet went out; wait for the guest to re-arm EP0 */
         uint16_t wlen;     /* the computer's wLength */
         uint8_t *data;     /* an OUT data stage not yet delivered */
         uint32_t len;
@@ -89,6 +91,8 @@ static void ctl_forget(void)
     b.c.data = NULL;
     b.c.len = 0;
     b.c.live = b.c.local = b.c.answered = b.c.in = b.c.status = 0;
+    b.c.token = 0;
+    b.c.status_wait = 0;
     b.c.wlen = 0;
     b.c.got = 0;
 }
@@ -119,24 +123,29 @@ static void forget_all(void)
     }
 }
 
-/* Give the guest the next held SETUP once it can take one. The bridge's own
- * request (SET_ADDRESS after a reset, CLEAR_FEATURE after a stall) is answered
- * before the computer's next one goes in, because the computer's request was
- * sent on the assumption that the address or the halt had already changed. A
- * request of the computer's that the guest never answered is superseded: the
- * bridge sends a new one only after it gave up on the old one, as a host does. */
+/* Give the guest the next held SETUP once it can take one. Only one control
+ * transfer may be live in the guest at a time: a SETUP whose guest answer has
+ * not arrived is never overwritten (the host worker abandons it through
+ * op_abandon()). The host worker itself never calls this: usb_bridge_poll()
+ * runs it through op_service() on the guest's thread, outside the guest's
+ * register writes, so the guest cannot re-enter a control completion. */
 static void pump(void)
 {
+    /* The status packet of the last read is sent on its own when the guest
+     * arms endpoint 0 for it (ep0_out). The next SETUP waits until the guest
+     * has handled that completion and armed endpoint 0 again, like a host
+     * that waits for the status handshake instead of sending the next setup
+     * in the same instant. */
+    if (b.c.status || b.c.status_wait)
+        return;
+    if (b.c.live && !b.c.answered)
+        return;                 /* the guest is still answering it */
     while (b.qn && !b.reset_pending && dwc2_bridge_setup_ready()) {
-        if (b.c.live && b.c.local && !b.c.answered)
-            return;
-        /* The status packet of the last read goes before the next SETUP, as it
-         * does on the wire; the core refuses it if endpoint 0 is not armed. */
-        if (b.c.status)
-            dwc2_host_send_status();
-        ctl_forget();
+        if (b.c.live)
+            ctl_forget();       /* the host moved on to a new request */
         b.c.live = 1;
         b.c.local = b.q[0].local;
+        b.c.token = b.q[0].token;
         b.c.in = (b.q[0].s[0] & 0x80) != 0;
         b.c.wlen = (uint16_t)(b.q[0].s[6] | (b.q[0].s[7] << 8));
         b.c.data = b.q[0].data;
@@ -149,6 +158,7 @@ static void pump(void)
             b.qn--;
             dwc2_host_send_setup(s);
         }
+        break;                  /* one request at a time */
     }
 }
 
@@ -202,7 +212,7 @@ static int ep0_in(void)
     if (!b.c.in) {
         b.c.answered = 1;
         if (!b.c.local)
-            usb_bridge_ctrl_ack();
+            usb_bridge_ctrl_ack_tok(b.c.token);
     } else {
         uint32_t take = (uint32_t)n;
 
@@ -217,11 +227,11 @@ static int ep0_in(void)
             b.c.answered = 1;
             b.c.status = 1;
             if (!b.c.local)
-                usb_bridge_ctrl_in(b.c.buf, b.c.got < b.c.wlen ? b.c.got : b.c.wlen);
+                usb_bridge_ctrl_in_tok(b.c.token, b.c.buf,
+                                       b.c.got < b.c.wlen ? b.c.got : b.c.wlen);
         }
     }
     free(p);
-    pump();
     return 1;
 }
 
@@ -238,9 +248,13 @@ static void ep0_out(void)
         b.c.data = NULL;
     } else if (b.c.status) {
         b.c.status = 0;
+        b.c.status_wait = 1;
         dwc2_host_send_status();
+        return;                  /* wait for the guest to re-arm EP0 */
     }
-    pump();
+    if (b.c.status_wait) {
+        b.c.status_wait = 0;
+    }
 }
 
 /* The computer's high-speed bulk packet size (usb_bridge.c rewrites the
@@ -398,8 +412,7 @@ static int guest_event(int ev, unsigned ep, uint32_t arg)
                 free(b.c.data);
                 b.c.data = NULL;
                 if (!b.c.local)
-                    usb_bridge_ctrl_stall();
-                pump();
+                    usb_bridge_ctrl_stall_tok(b.c.token);
             }
             return 0;
         }
@@ -410,6 +423,11 @@ static int guest_event(int ev, unsigned ep, uint32_t arg)
             b.in_short[ep] = 0;
         }
         usb_bridge_ep_stall((int)ep, (arg >> 1) & 1, arg & 1);
+        return 0;
+    case DWC2_EV_EP0_ACK:
+        /* The guest has handled the status completion; the next SETUP may go
+         * in once it arms endpoint 0 again (or when the next request arrives). */
+        b.c.status_wait = 0;
         return 0;
     case DWC2_EV_ACK:
     default:
@@ -423,17 +441,15 @@ static void op_connect(int on)
 {
     b.attached = on;
     dwc2_bridge_vbus(on);
-    /* A fresh bridge connect is not a first boot: the guest's USB task has
-     * already run and may be waiting for the bus reset it expects from a
-     * host. Without one it never raises its pull-up again, so the computer
-     * sees a device that never sets USBCMD.RUN. Give it the reset once. */
-    if (on && b.reattach) {
+    /* Every new computer session starts with a bus reset. Rockbox's driver
+     * arms endpoint 0 from that reset (USBRST/ENUMDNE); a Mac sends its first
+     * GET_DESCRIPTOR without another reset, so a guest that raised RUN before
+     * the bridge opened would otherwise never arm endpoint 0. Give the guest
+     * one reset here, once per connect; a real host reset that follows is
+     * harmless and handled the same way. */
+    if (on) {
         b.reattach = 0;
-        /* Only a guest that has dropped its pull-up needs the reset. One
-         * still on the bus (a bridge restart during a mounted session) must
-         * not be reset, or the volume drops under the host. */
-        if (!b.run)
-            dwc2_host_bus_reset();
+        dwc2_host_bus_reset();
     }
 }
 
@@ -457,7 +473,8 @@ static void op_reset(void)
     dwc2_host_bus_reset();
 }
 
-static void op_setup(const uint8_t setup[8], const uint8_t *data, uint32_t len, int local)
+static void op_setup(const uint8_t setup[8], const uint8_t *data, uint32_t len, int local,
+                     unsigned token)
 {
     if (b.qn == SETUP_Q) {
         usb_bridge_log("classic: %d SETUPs waiting for the guest; dropping the oldest", SETUP_Q);
@@ -473,13 +490,13 @@ static void op_setup(const uint8_t setup[8], const uint8_t *data, uint32_t len, 
         b.q[b.qn].len = len;
     }
     b.q[b.qn].local = local;
+    b.q[b.qn].token = token;
     b.qn++;
     /* A guest that keeps endpoint 0 armed across the reset never re-arms it;
      * by the time the computer's next request arrives, an acknowledged reset
      * is over for it too. */
     if (b.reset_pending && b.qn > 1 && dwc2_bridge_setup_ready())
         b.reset_pending = 0;
-    pump();
 }
 
 static void op_ep_done(int ep, int in, const uint8_t *data, uint32_t len)
@@ -523,8 +540,18 @@ static void op_ep_done(int ep, int in, const uint8_t *data, uint32_t len)
 
 static int op_connected(void) { return b.attached; }
 
+/* Runs from usb_bridge_poll() on the guest's thread, outside the guest's own
+ * register writes: deliver the next queued SETUP when the guest is ready. */
+static void op_service(void) { pump(); }
+
+/* The host gave up waiting for this request: drop it so a late answer cannot
+ * be taken for the next one, and let the next queued SETUP through. */
+static int op_pending(void) { return b.qn > 0; }
+static void op_abandon(void) { ctl_forget(); }
+
 static const struct usb_bridge_controller g_dwc2 = {
     op_connect, op_disconnect, op_reset, op_setup, op_ep_done, op_connected,
+    op_service, op_pending, op_abandon,
 };
 
 /* Put the Classic's core behind the bridge. Called once by the machine, before

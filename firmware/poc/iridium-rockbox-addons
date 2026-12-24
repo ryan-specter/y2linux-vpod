@@ -1,0 +1,151 @@
+#!/bin/sh
+# iridium-rockbox-addons: stage our bespoke Rockbox add-ons in every Rockbox
+# profile (/.rockbox and /.rockbox-<fork> on the vPod drive, and the internal
+# copy under /data/podium/disk).
+#
+# Native plugins in $OWN_SHIPPED/rockbox (or an override in
+# /data/iridium/rockbox-native) target the Rockbox 4.0 ipod6g ABI. A profile
+# with that ABI gets the native plugins. Other forks get a tiny hypercall
+# plugin carrying the profile's own plugin header: it opens the same host
+# page over the runtime's PV_CALL_RADIO_MENU hypercall (0x100), so every
+# build shows Iridium, Wireless, Bluetooth, Wi-Fi, Audio Output and YouTube
+# Music under Plugins > Applications.
+#
+# Usage:
+#   iridium-rockbox-addons --all ROOT       every ROOT/.rockbox* profile
+#   iridium-rockbox-addons PROFILE...       named profile folders
+set -u
+
+DATA=${IRIDIUM_DATA:-/data/iridium}
+OWN_SHIPPED=${IRIDIUM_OWN_SHIPPED:-/data/podium/own-extensions}
+NATIVE_OVERRIDE=${IRIDIUM_ROCKBOX_NATIVE:-$DATA/rockbox-native}
+TAB=$(printf '\t')
+
+native_src() {
+    if [ -f "$NATIVE_OVERRIDE/$1" ]; then
+        printf '%s\n' "$NATIVE_OVERRIDE/$1"
+        return 0
+    fi
+    if [ -f "$OWN_SHIPPED/rockbox/$1" ]; then
+        printf '%s\n' "$OWN_SHIPPED/rockbox/$1"
+        return 0
+    fi
+    return 1
+}
+
+same_abi() { # native reference
+    [ "$(od -An -tx1 -N12 "$1" 2>/dev/null | tr -d ' \n')" = \
+      "$(od -An -tx1 -N12 "$2" 2>/dev/null | tr -d ' \n')" ] &&
+    [ "$(od -An -tx1 -j24 -N4 "$1" 2>/dev/null | tr -d ' \n')" = \
+      "$(od -An -tx1 -j24 -N4 "$2" 2>/dev/null | tr -d ' \n')" ]
+}
+
+le32() {
+    v=$1
+    b0=$((v % 256)); v=$((v / 256))
+    b1=$((v % 256)); v=$((v / 256))
+    b2=$((v % 256)); v=$((v / 256))
+    b3=$((v % 256))
+    printf "\\$(printf '%03o' "$b0")\\$(printf '%03o' "$b1")\\$(printf '%03o' "$b2")\\$(printf '%03o' "$b3")"
+}
+
+# Generate a one-hypercall Rockbox plugin with the reference's own header.
+gen_plugin() { # reference page out
+    ref=$1 page=$2 out=$3
+    # Header words from od: magic, target_api, load, end, entry, api_ptr, api_size.
+    set -- $(od -An -tx4 -N28 "$ref" 2>/dev/null)
+    [ $# -ge 7 ] || return 1
+    load=$((0x$3))
+    [ "$load" -gt 0 ] 2>/dev/null || return 1
+    tmp="$out.new.$$"
+    rm -f "$tmp"
+    # magic + target_api + load (12 bytes from the build's own plugin)
+    dd if="$ref" of="$tmp" bs=1 count=12 2>/dev/null || { rm -f "$tmp"; return 1; }
+    # end = load + 56, entry = load + 32, api pointer slot = load + 28
+    le32 $((load + 56)) >> "$tmp"
+    le32 $((load + 32)) >> "$tmp"
+    le32 $((load + 28)) >> "$tmp"
+    # API size (bytes 24..27 of the reference header)
+    dd if="$ref" bs=1 skip=24 count=4 2>/dev/null >> "$tmp"
+    # API pointer slot is zero; the loader stores the API table address there.
+    dd if=/dev/zero bs=1 count=4 2>/dev/null >> "$tmp"
+    # ARM code: push {r4, lr}; mov r0,#0x100; mov r1,#page; UDF 0xe7f600f5;
+    # mov r0,#0; pop {r4, pc}.
+    p=$(printf '%03o' "$page")
+    printf "\\020\\100\\055\\351\\001\\014\\240\\343\\$p\\020\\240\\343\\365\\000\\366\\347\\000\\000\\240\\343\\020\\200\\275\\350" >> "$tmp"
+    if [ "$(wc -c < "$tmp" | tr -d ' ')" != 56 ]; then
+        rm -f "$tmp"
+        return 1
+    fi
+    mkdir -p "${out%/*}" 2>/dev/null || :
+    mv -f "$tmp" "$out" || { rm -f "$tmp"; return 1; }
+    chmod 0644 "$out" 2>/dev/null || :
+}
+
+install_file() { # src dst
+    mkdir -p "${2%/*}" 2>/dev/null || return 1
+    cp "$1" "$2.new.$$" 2>/dev/null &&
+        mv -f "$2.new.$$" "$2" 2>/dev/null && chmod 0644 "$2" 2>/dev/null
+    rc=$?
+    [ "$rc" -eq 0 ] || rm -f "$2.new.$$" 2>/dev/null
+    return "$rc"
+}
+
+stage_profile() {
+    profile=$1
+    [ -d "$profile" ] || return 0
+    apps="$profile/rocks/apps"
+    mkdir -p "$apps" 2>/dev/null || return 0
+    ref=$(find "$profile/rocks" -type f -name '*.rock' 2>/dev/null |
+          LC_ALL=C sort | head -n 1)
+    # A build with no plugin at all gives nothing to copy a plugin header from.
+    [ -n "$ref" ] || return 0
+
+    for name in bluetooth.rock credits.rock power_off.rock wi-fi.rock youtube_music.rock; do
+        src=$(native_src "$name" 2>/dev/null) || src=
+        dst="$apps/$name"
+        if [ -n "$src" ] && same_abi "$src" "$ref"; then
+            install_file "$src" "$dst" || :
+            continue
+        fi
+        case "$name" in
+            bluetooth.rock) page=1;;
+            wi-fi.rock) page=2;;
+            youtube_music.rock) page=5;;
+            *) continue;;    # Credits and Power Off have no host page fallback
+        esac
+        gen_plugin "$ref" "$page" "$dst" || :
+    done
+
+    # The common visible entries that every build carries.
+    gen_plugin "$ref" 0 "$apps/iridium.rock" || :
+    gen_plugin "$ref" 0 "$apps/wireless.rock" || :
+    gen_plugin "$ref" 3 "$apps/wifi-setup.rock" || :
+    gen_plugin "$ref" 4 "$apps/audio_output.rock" || :
+    return 0
+}
+
+[ $# -gt 0 ] || {
+    echo "usage: iridium-rockbox-addons [--all ROOT]... PROFILE..." >&2
+    exit 2
+}
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --all)
+            [ $# -ge 2 ] || exit 2
+            root=$2
+            shift 2
+            [ -d "$root" ] || continue
+            for p in "$root"/.rockbox "$root"/.rockbox-*; do
+                [ -d "$p" ] || continue
+                stage_profile "$p"
+            done
+            ;;
+        --*) exit 2;;
+        *)
+            stage_profile "$1"
+            shift
+            ;;
+    esac
+done
+exit 0

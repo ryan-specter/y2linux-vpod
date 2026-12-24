@@ -220,6 +220,7 @@ static void bridge_disk_state(int on)
 enum { EV_CONNECT, EV_RESET, EV_SETUP, EV_EP_DONE, EV_DISCONNECT };
 struct event {
     int type, ep, in, local;
+    unsigned token;            /* host control request this setup belongs to */
     uint8_t setup[8];
     uint8_t *data;
     uint32_t len;
@@ -291,7 +292,11 @@ int usb_bridge_wake_fd(void) {
 /* One unlocked load: the pointer is written under g_lock by the bridge's
  * threads and only ever drained by the guest thread, so a stale zero means
  * the event is seen on the next check, never lost. */
-int usb_bridge_pending(void) { return __atomic_load_n(&g_head, __ATOMIC_ACQUIRE) != NULL; }
+static int ctl_pending(void);
+static volatile int g_abandon_pending;
+int usb_bridge_pending(void) {
+    return __atomic_load_n(&g_head, __ATOMIC_ACQUIRE) != NULL || ctl_pending();
+}
 
 /* Queue an event for the guest thread and wake it if its core is asleep.
  * Before the wake, each event waited for the runner's 5 ms housekeeping, and
@@ -325,9 +330,14 @@ static void spawn(pthread_t *t, void *(*fn)(void *), void *arg) {
  * unless the machine installed another before its guest ran. */
 static const struct usb_bridge_controller g_arc = {
     arc_connect, arc_disconnect, arc_reset, arc_setup, arc_ep_done, arc_connected,
+    NULL, NULL, NULL,
 };
 static const struct usb_bridge_controller *g_ctl = &g_arc;
 void usb_bridge_set_controller(const struct usb_bridge_controller *c) { g_ctl = c ? c : &g_arc; }
+static int ctl_pending(void) {
+    return __atomic_load_n(&g_abandon_pending, __ATOMIC_ACQUIRE) ||
+           (g_ctl->pending ? g_ctl->pending() : 0);
+}
 
 static int g_fd = -1, g_running;
 static int g_bus;                   /* RUN issued: pull-up is on the bus */
@@ -415,6 +425,12 @@ static int battery_discharging(void) {
  * guest then leaves its "OK to Disconnect" screen even if the supplies lie. */
 static long long bridge_now_ms(void);
 static long long g_cable_out_until;
+/* Cable sense is debounced: during a port role handoff the charger detects
+ * its own pull-up for a moment and can report Discharging before it settles.
+ * One such sample must not end the guest's USB session; 1.5 s is longer than
+ * the transient and shorter than a person noticing an unplug. */
+static long long g_cable_out_at;
+#define CABLE_OUT_DEBOUNCE_MS 1500
 
 int usb_bridge_cable(void) {
     const char *sim = getenv("PODIUM_USB_CABLE");
@@ -503,7 +519,8 @@ static uint32_t g_ans_len;
  * bridge has already answered the host itself must not be taken as the
  * answer to the next request: that made a late GET_MAX_LUN response look
  * like the reply to the following descriptor read. */
-static unsigned g_req_serial, g_ans_serial;
+static unsigned g_req_serial, g_ans_serial, g_wait_token;
+static int g_ans_was_guest, g_last_answer_guest;
 
 /* Cached guest configuration descriptors (keyed by bConfigurationValue). */
 struct cached_cfg {
@@ -934,23 +951,36 @@ static const struct cached_cfg *find_cached_cfg(uint8_t val) {
     return NULL;
 }
 
-static void answer(int kind, const uint8_t *data, uint32_t len) {
+static void answer_tok(unsigned token, int kind, const uint8_t *data, uint32_t len) {
     pthread_mutex_lock(&g_ans_lock);
+    /* A late answer from an older request must not satisfy the new one. */
+    if (token && token != g_wait_token) {
+        pthread_mutex_unlock(&g_ans_lock);
+        return;
+    }
     g_ans = kind;
-    g_ans_serial = g_req_serial;
+    g_ans_serial = g_wait_token;
+    g_ans_was_guest = 1;
     g_ans_len = len > MAX_EP0 ? MAX_EP0 : len;
     if (data && g_ans_len) memcpy(g_ans_data, data, g_ans_len);
     pthread_cond_signal(&g_ans_cond);
     pthread_mutex_unlock(&g_ans_lock);
 }
 
+static void answer(int kind, const uint8_t *data, uint32_t len) {
+    answer_tok(0, kind, data, len);
+}
+
 /* Start a control request: discard any answer the guest still owes the
  * previous one.  Every request that reaches the guest calls this first. */
-static void begin_request(void) {
+static unsigned begin_request(void) {
     pthread_mutex_lock(&g_ans_lock);
     g_req_serial++;
+    g_wait_token = g_req_serial;
     g_ans = ANS_NONE;
+    g_ans_was_guest = 0;
     pthread_mutex_unlock(&g_ans_lock);
+    return g_wait_token;
 }
 
 static int wait_answer_ms(int ms) {
@@ -960,18 +990,25 @@ static int wait_answer_ms(int ms) {
     t.tv_nsec += (long)(ms % 1000) * 1000000L;
     if (t.tv_nsec >= 1000000000L) { t.tv_sec++; t.tv_nsec -= 1000000000L; }
     pthread_mutex_lock(&g_ans_lock);
-    unsigned serial = g_req_serial;
+    unsigned serial = g_wait_token;
+    g_last_answer_guest = 0;
     while (g_ans == ANS_NONE || g_ans_serial != serial)
         if (pthread_cond_timedwait(&g_ans_cond, &g_ans_lock, &t) == ETIMEDOUT) {
             g_ans = ANS_STALL;
             g_ans_serial = serial;
+            g_ans_was_guest = 0;
             break;
         }
     int a = g_ans;
+    g_last_answer_guest = g_ans_was_guest;
     g_ans = ANS_NONE;
     pthread_mutex_unlock(&g_ans_lock);
     return a;
 }
+
+/* True when the last wait_answer_ms() got a real answer from the guest rather
+ * than its own timeout. */
+static int last_answer_guest(void) { return g_last_answer_guest; }
 
 
 /* Raw gadget endpoint I/O with explicit transfer flags (e.g. ZLP on short EP0 IN). */
@@ -1384,11 +1421,11 @@ static void *ctrl_main(void *arg) {
             break;
         case USB_RAW_EVENT_CONTROL: {
             struct usb_ctrlrequest *r = (struct usb_ctrlrequest *)ev.data;
-            begin_request();
+            unsigned tok = begin_request();
             usb_bridge_log("request %02x %02x %04x %04x %u", r->bRequestType, r->bRequest, r->wValue, r->wIndex, r->wLength);
             int in = (r->bRequestType & USB_DIR_IN) != 0;
             uint16_t wlen = r->wLength;
-            struct event s = { .type = EV_SETUP };
+            struct event s = { .type = EV_SETUP, .token = tok };
             memcpy(s.setup, r, 8);
             int set_config = (r->bRequestType & USB_TYPE_MASK) == USB_TYPE_STANDARD &&
                              r->bRequest == USB_REQ_SET_CONFIGURATION && r->wValue;
@@ -1408,15 +1445,25 @@ static void *ctrl_main(void *arg) {
             }
 
             /* HID class housekeeping the bridge can answer itself. A host
-             * sends SET_IDLE before it reads any report; a keypad guest's
-             * stack often does not implement it. An idle rate only asks for
-             * repeats of an unchanged report, and the guest decides when to
-             * send one anyway (one report per key event), so acknowledging it
-             * here changes nothing the host can observe — while forwarding it
-             * to a guest that ignores it cost the whole control window. */
+             * sends SET_IDLE, SET_PROTOCOL and an LED SET_REPORT before it
+             * reads any report; a guest's stack often does not implement all
+             * of them (Rockbox's HID driver has no SET_PROTOCOL, and its USB
+             * thread can be busy with the disk). Forwarding one cost the whole
+             * control window, and the late refusal arrived while the next
+             * request was being answered. The idle rate only asks for repeats
+             * of an unchanged report and the LEDs are host housekeeping, so
+             * answering here changes nothing the host can observe. */
             if (r->bRequestType == (USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_INTERFACE) &&
-                r->bRequest == 0x0a /* SET_IDLE */ && wlen == 0) {
+                (r->bRequest == 0x0a /* SET_IDLE */ ||
+                 r->bRequest == 0x0b /* SET_PROTOCOL */) && wlen == 0) {
                 ep_io(USB_RAW_IOCTL_EP0_READ, 0, NULL, 0);
+                break;
+            }
+            if (r->bRequestType == (USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_INTERFACE) &&
+                r->bRequest == 0x09 /* SET_REPORT */ && wlen > 0 && wlen <= 64) {
+                uint8_t report[64];
+                (void)ep_io(USB_RAW_IOCTL_EP0_READ, 0, report, wlen);
+                ep_io(USB_RAW_IOCTL_EP0_WRITE, 0, NULL, 0);
                 break;
             }
             /* Bulk-Only Mass Storage GET_MAX_LUN (class 0xfe, one byte).
@@ -1436,6 +1483,8 @@ static void *ctrl_main(void *arg) {
                  * if the guest does not, so macOS proceeds to SCSI. */
                 post(s);
                 int a = wait_answer_ms(CLASS_ANSWER_MS);
+                if (!last_answer_guest())
+                    usb_bridge_ctrl_abandon();
                 uint8_t lun = (a == ANS_IN && g_ans_len) ? g_ans_data[0] : 0;
                 usb_bridge_log("  bridge: GET_MAX_LUN -> %u%s", lun,
                                a == ANS_IN ? "" : " (guest did not answer)");
@@ -1454,6 +1503,8 @@ static void *ctrl_main(void *arg) {
                 r->bRequest == 0xff /* BOT reset */ && wlen == 0) {
                 post(s);
                 (void)wait_answer_ms(CLASS_ANSWER_MS);
+                if (!last_answer_guest())
+                    usb_bridge_ctrl_abandon();
                 ep_unblock(1);
                 usb_bridge_log("  bridge: bulk-only reset acknowledged");
                 ep_io(USB_RAW_IOCTL_EP0_READ, 0, NULL, 0);
@@ -1493,6 +1544,8 @@ static void *ctrl_main(void *arg) {
                 s.len = rc > 0 ? (uint32_t)rc : 0;
                 post(s);
                 int d = wait_answer_ms(answer_ms);
+                if (!last_answer_guest())
+                    usb_bridge_ctrl_abandon();
                 /* Reading the OUT data stage does not finish the transfer: the
                  * status stage is a separate zero-length IN packet. Leaving it
                  * out left the computer's control transfer open until its
@@ -1522,7 +1575,9 @@ static void *ctrl_main(void *arg) {
                 bridge_now_ms() - t0 < 1000) {
                 usb_bridge_log("  retry stalled descriptor %04x %u", r->wValue, wlen);
                 usleep(25000);
-                begin_request();
+                if (!last_answer_guest())
+                    usb_bridge_ctrl_abandon();
+                s.token = begin_request();
                 post(s);
                 a = wait_answer_ms(answer_ms);
             }
@@ -1533,6 +1588,8 @@ static void *ctrl_main(void *arg) {
                 usb_bridge_log("  class request %02x not answered; acknowledged", r->bRequest);
                 a = ANS_ACK;
             }
+            if (!last_answer_guest())
+                usb_bridge_ctrl_abandon();
             usb_bridge_log("  guest: %s %u", a == ANS_IN ? "data" : a == ANS_ACK ? "ack" : "stall/timeout", g_ans_len);
             if (a == ANS_STALL) {
                 ioctl(g_fd, USB_RAW_IOCTL_EP0_STALL, 0);
@@ -1949,6 +2006,12 @@ void usb_bridge_poll(void) {
     static long long last;
     long long now = bridge_now_ms();
 
+    /* A host timeout releases the guest's old control request on this (the
+     * guest's own) thread, never from the host's control thread. */
+    if (__atomic_exchange_n(&g_abandon_pending, 0, __ATOMIC_ACQ_REL) &&
+        g_ctl->abandon)
+        g_ctl->abandon();
+
     /* This runner's first poll, cable or not: a disk state file here was
      * left by a runner that did not stop cleanly, and no session of this
      * one has started, so the guest's disk is not ready. */
@@ -1968,11 +2031,18 @@ void usb_bridge_poll(void) {
          * the computer to reset or for the session to end on a stale supply
          * left both on screen for as long as the guest kept RUN. */
         if (g_fd >= 0 && !usb_bridge_cable()) {
-            usb_bridge_log("the cable is out; disconnecting the guest's USB");
-            g_cable_out_until = now + 5000;
-            g_ctl->disconnect();
-            bridge_stop();
-            return;
+            if (!g_cable_out_at)
+                g_cable_out_at = now;
+            if (now - g_cable_out_at >= CABLE_OUT_DEBOUNCE_MS) {
+                usb_bridge_log("the cable is out; disconnecting the guest's USB");
+                g_cable_out_until = now + 5000;
+                g_cable_out_at = 0;
+                g_ctl->disconnect();
+                bridge_stop();
+                return;
+            }
+        } else {
+            g_cable_out_at = 0;
         }
         if (g_fd >= 0 && !usb_bridge_host_attached()) {
             usb_bridge_log("the USB source is charge-only or unknown; disconnecting the guest's USB");
@@ -2054,7 +2124,7 @@ void usb_bridge_poll(void) {
          * session (bridge_stop, below). */
         case EV_SETUP:
             usb_bridge_log("to guest: setup %02x %02x%s", e->setup[0], e->setup[1], !e->local ? "" : e->setup[1] == USB_REQ_SET_ADDRESS ? " (own SET_ADDRESS)" : " (own, for the computer's halt clear)");
-            g_ctl->setup(e->setup, e->data, e->len, e->local);
+            g_ctl->setup(e->setup, e->data, e->len, e->local, e->token);
             break;
         case EV_EP_DONE:
             /* A Bulk-Only command block is exactly 31 bytes and starts
@@ -2227,6 +2297,8 @@ void usb_bridge_poll(void) {
         free(e->data);
         free(e);
     }
+    if (g_ctl->service)
+        g_ctl->service();
 }
 
 /* Drive the controller's D+ pull-up the way the guest's RUN bit does on real
@@ -2283,6 +2355,14 @@ void usb_bridge_cbw_in_phase(uint32_t *len, uint32_t *seq) {
 void usb_bridge_ctrl_in(const uint8_t *data, uint32_t len) { answer(ANS_IN, data, len); }
 void usb_bridge_ctrl_ack(void) { answer(ANS_ACK, NULL, 0); }
 void usb_bridge_ctrl_stall(void) { answer(ANS_STALL, NULL, 0); }
+void usb_bridge_ctrl_in_tok(unsigned token, const uint8_t *data, uint32_t len) {
+    answer_tok(token, ANS_IN, data, len);
+}
+void usb_bridge_ctrl_ack_tok(unsigned token) { answer_tok(token, ANS_ACK, NULL, 0); }
+void usb_bridge_ctrl_stall_tok(unsigned token) { answer_tok(token, ANS_STALL, NULL, 0); }
+void usb_bridge_ctrl_abandon(void) {
+    __atomic_store_n(&g_abandon_pending, 1, __ATOMIC_RELEASE);
+}
 
 /* Per-command latency of the guest's disk, in milliseconds, for finding
  * where a slow mount spends its time. Three stretches are timed for each
