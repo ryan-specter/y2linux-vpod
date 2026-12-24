@@ -200,9 +200,11 @@ static enum rb_plugin_status confirm_and_download(const struct ytm_item *item)
     if (yn != RB_YESNO_YES)
         return RB_PLUGIN_OK;
 
-    rb->splashf(0, "Queuing download...");
+    rb->splashf(0, "Y2 is starting the download...");
     if (ytm_download(&g_ytm, item))
-        rb->splashf(YTM_SPLASH_TICKS, "Download queued: %s", item->title);
+        rb->splashf(YTM_SPLASH_TICKS + RB_HZ,
+                    "Y2 is downloading:\n%s\nIt will appear in your library.",
+                    item->title);
     else
         rb->splash(YTM_SPLASH_TICKS,
                    g_ytm.notice[0] ? g_ytm.notice : "Download failed");

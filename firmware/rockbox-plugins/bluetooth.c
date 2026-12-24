@@ -38,6 +38,36 @@ static void splash_error(const char *fallback)
     rb->splashf(RB_HZ * 2, "%s", msg);
 }
 
+/* Draw a host job's progress through Rockbox's own splash, keep the guest
+ * responsive, and allow Menu/Back to cancel. Returns 1 to keep waiting. */
+struct ui_progress {
+    const char *fallback;
+};
+
+static int ui_job_progress(int percent, const char *text, void *ctx)
+{
+    const struct ui_progress *p = (const struct ui_progress *)ctx;
+    const char *msg = (text && text[0]) ? text : p->fallback;
+    int action;
+
+    if (percent < 0)
+        percent = 0;
+    if (rb->splash_progress)
+        rb->splash_progress(percent, 100, "%s", msg);
+    else
+        rb->splashf(0, "%s", msg);
+    if (rb->get_action) {
+        action = rb->get_action(RB_CONTEXT_STD, RB_TIMEOUT_NOBLOCK);
+        if (action == RB_ACTION_STD_CANCEL)
+            return 0;
+    }
+    if (rb->sleep)
+        rb->sleep(RB_HZ / 5);
+    else if (rb->yield)
+        rb->yield();
+    return 1;
+}
+
 /* Rockbox list callback supplying the display text for each row.
  * Never invokes hypercalls; reads only cached state in `data` (`&model`). */
 static const char *list_get_name(int selected_item, void *data,
@@ -125,8 +155,11 @@ static void do_toggle_power(void)
 /* Run an 8-second Bluetooth scan, merge discovered devices, and report count. */
 static void do_scan(void)
 {
-    rb->splashf(0, "Scanning (8s)...");
-    if (!bt_model_scan(&model)) {
+    struct ui_progress progress;
+
+    progress.fallback = "Y2 is scanning for Bluetooth devices...";
+    rb->splashf(0, "%s", progress.fallback);
+    if (!bt_model_scan_job(&model, ui_job_progress, &progress)) {
         splash_error("Scan failed");
         return;
     }
@@ -261,24 +294,18 @@ static enum rb_plugin_status do_device_menu(uint32_t idx)
         } else if (choice == 1) {
             return do_forget_device(idx, active_name);
         }
-    } else if (is_paired) {
-        if (choice == 0) {
-            rb->splashf(0, "Connecting...");
-            if (!bt_model_connect(&model, idx))
-                splash_error("Connection failed");
-            else
-                rb->splashf(RB_HZ * 2, "Connected to %s", active_name);
-        } else if (choice == 1) {
-            return do_forget_device(idx, active_name);
-        }
-    } else {
-        if (choice == 0) {
-            rb->splashf(0, "Connecting...");
-            if (!bt_model_connect(&model, idx))
-                splash_error("Connection failed");
-            else
-                rb->splashf(RB_HZ * 2, "Connected to %s", active_name);
-        }
+    } else if ((is_paired && choice == 0) ||
+               (!is_paired && choice == 0)) {
+        struct ui_progress progress;
+
+        progress.fallback = "Y2 is connecting...";
+        rb->splashf(0, "%s", progress.fallback);
+        if (!bt_model_connect_job(&model, idx, ui_job_progress, &progress))
+            splash_error("Connection failed");
+        else
+            rb->splashf(RB_HZ * 2, "Connected to %s", active_name);
+    } else if (is_paired && choice == 1) {
+        return do_forget_device(idx, active_name);
     }
     return RB_PLUGIN_OK;
 }

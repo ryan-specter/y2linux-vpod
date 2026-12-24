@@ -111,6 +111,36 @@ static void sync_list_view(struct rb_gui_synclist *list,
     rb->gui_synclist_draw(list);
 }
 
+/* Draw a host job's progress through Rockbox's own splash, keep the guest
+ * responsive, and allow Menu/Back to cancel. Returns 1 to keep waiting. */
+struct ui_progress {
+    const char *fallback;
+};
+
+static int ui_job_progress(int percent, const char *text, void *ctx)
+{
+    const struct ui_progress *p = (const struct ui_progress *)ctx;
+    const char *msg = (text && text[0]) ? text : p->fallback;
+    int action;
+
+    if (percent < 0)
+        percent = 0;
+    if (rb->splash_progress)
+        rb->splash_progress(percent, 100, "%s", msg);
+    else
+        rb->splashf(0, "%s", msg);
+    if (rb->get_action) {
+        action = rb->get_action(RB_CONTEXT_STD, RB_TIMEOUT_NOBLOCK);
+        if (action == RB_ACTION_STD_CANCEL)
+            return 0;
+    }
+    if (rb->sleep)
+        rb->sleep(RB_HZ / 5);
+    else if (rb->yield)
+        rb->yield();
+    return 1;
+}
+
 /* Toggle host Wi-Fi power with immediate progress splash and result notice. */
 static void do_power_toggle(void)
 {
@@ -127,12 +157,15 @@ static void do_power_toggle(void)
     }
 }
 
-/* Run a blocking access-point scan with an immediate progress splash.
- * Displays an error notice on failure or "No networks found" when empty. */
+/* Run an access-point scan as a host job, drawing progress in Rockbox's
+ * splash. Displays an error notice on failure or "No networks found". */
 static void do_scan_action(void)
 {
-    rb->splashf(0, "Scanning...");
-    if (!wifi_model_scan(&g_model)) {
+    struct ui_progress progress;
+
+    progress.fallback = "Y2 is scanning for Wi-Fi networks...";
+    rb->splashf(0, "%s", progress.fallback);
+    if (!wifi_model_scan_job(&g_model, ui_job_progress, &progress)) {
         rb->splashf(RB_HZ * 2, "%s",
                     g_model.notice[0] ? g_model.notice : "Scan failed");
     } else if (g_model.net_count == 0u) {
@@ -145,8 +178,13 @@ static void do_scan_action(void)
 static void do_connect_network(uint32_t net_idx, const char *ssid,
                                const char *password)
 {
-    rb->splashf(0, "Connecting to %s...", ssid);
-    if (wifi_model_connect(&g_model, net_idx, password)) {
+    struct ui_progress progress;
+    char start[96];
+
+    rb->snprintf(start, sizeof start, "Y2 is connecting to %s...", ssid);
+    progress.fallback = start;
+    rb->splashf(0, "%s", start);
+    if (wifi_model_connect_job(&g_model, net_idx, password, ui_job_progress, &progress)) {
         rb->splashf(RB_HZ * 2, "Connected to %s", ssid);
     } else {
         rb->splashf(RB_HZ * 2, "%s",
@@ -224,8 +262,15 @@ static enum rb_plugin_status handle_secured_network(uint32_t net_idx,
         return RB_PLUGIN_OK;
     }
 
-    rb->splashf(0, "Connecting to %s...", ssid);
-    ok = wifi_model_connect(&g_model, net_idx, g_pass);
+    {
+        struct ui_progress progress;
+        char start[96];
+
+        rb->snprintf(start, sizeof start, "Y2 is connecting to %s...", ssid);
+        progress.fallback = start;
+        rb->splashf(0, "%s", start);
+        ok = wifi_model_connect_job(&g_model, net_idx, g_pass, ui_job_progress, &progress);
+    }
     /* Wipe the passphrase before waiting on the 2-second result splash. */
     rb_mem_zero(g_pass, (uint32_t)sizeof g_pass);
 

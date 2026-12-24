@@ -26,7 +26,7 @@
 <nav aria-label="Pages"><details><summary>Menu</summary><ul><li><a href="../../iridium/">Iridium</a></li><li><a href="../../vpod/">vPod</a></li><li><a href="../../days/">A week with it</a></li><li><a href="../../guide/">First evening</a></li><li><a href="../../get/">How to get it</a></li><li><a href="../../sync/">Your music</a></li><li><a href="../../how-it-was-built/">How it was made</a></li><li><a href="../../credits/">People</a></li></ul></details></nav></header><!-- /bar -->
 <main id="main">
 <section class="poster lead"><div class="in"><div class="left"><h1>Your first evening with&nbsp;Rockbox.</h1><p class="big">Same player, same card questions, then a different way of listening. This is the stable iPod Classic Rockbox build, the most feature-complete and stable Rockbox port for the Y2. Folders, files, and the wheel.</p></div><div class="right"><div class="player"><img class="y2" src="../../assets/y2.webp" srcset="../../assets/y2-611.webp 611w, ../../assets/y2.webp 1222w" sizes="(min-width: 56rem) 40rem, 84vw" width="1222" height="1979" fetchpriority="high" alt=""><div class="screen"><img src="../../assets/rockbox-audio.png" width="320" height="240" alt="A song playing in Rockbox"></div></div></div></div></section><article class="read">
-<div class="aside"><p><strong>Have your music and files off the microSD card first.</strong> Flash Rockbox first. The flash leaves the card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned as FAT32 for vPod on that first start, which Rockbox reads.</p></div>
+<div class="aside"><p><strong>Have your music and files off the microSD card first.</strong> Flash Rockbox first. The flash leaves the card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned as FAT32 for vPod on that first start, which Rockbox reads.</p><p><strong>Remember two buttons.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time to open the Quick Menu for Bluetooth, Wi-Fi and Audio Output settings. It works on every firmware.</p></div>
 <h2>Flash, then put the card in</h2>
 <p>Install the package, wait until the player starts, then put the microSD card in if it is not already there. With no card, the player asks for one.</p>
 <h2>It asks your name</h2>
@@ -36,15 +36,23 @@
 <h2>Wi-Fi can wait</h2>
 <p>Select is <strong>Choose a Network</strong>. Menu is <strong>Don't connect</strong>. If you join, pick the network and type the password with the wheel. Play cycles small letters, capitals, numbers and symbols. Previous deletes. Next finishes. If the player is online it may offer newer Rockbox. Select is <strong>Install</strong>. Menu is <strong>Use this version</strong>. If a download fails, Select is <strong>Try Again</strong>. Menu is still <strong>Use this version</strong>.</p>
 <h2>Rockbox opens</h2>
-<p>The apple is gone. You get Rockbox’s own menu. Open Files, walk to a folder, press the middle button, and a song starts. There is no iTunes library to wait for.</p>
-<h2>Put music on it</h2>
-<p>Plug the player into your computer. Copy folders onto the iPod drive the way you copy them onto a disk. Eject. Unplug. Open Files again and they are there. <a href="../../sync/">The music page</a> still covers Finder and iTunes if you later switch to the iPod software.</p>
-<h2>Wi-Fi, Bluetooth, YouTube Music</h2>
-<p>Open Plugins, then Applications. Wi-Fi, Bluetooth and YouTube Music live there, in whatever theme you chose. They do the same jobs as on the iPod side.</p>
+<p>The apple is gone. You get Rockbox’s own menu. Open Files, walk to a folder, press Select/OK, and a song starts. There is no iTunes library to wait for.</p>
+<h2>Put music on it, with no iTunes</h2>
+<p><strong>Rockbox treats the Y2 like a USB drive.</strong> Plug the player into your computer with the cable. It appears in Finder on a Mac, File Explorer on Windows, or your file manager on Linux, the same way a USB stick or any other MP3 player does. There is no library to import and no iTunes to install.</p>
+<p>Open the drive and copy your music folders onto it. Sort them the way you like: by artist, by album, or in one big folder. When the copy finishes, eject the drive on your computer and unplug the cable. In Rockbox, open Files, walk to your folder and press Select/OK to play a song.</p>
+<p><a href="../../sync/">The music page</a> covers Finder, iTunes and Apple Devices if you later switch to the iPod software.</p>
+<h2>Make it yours with a theme</h2>
+<p>Rockbox themes for iPod classic are at <a href="https://themes.rockbox.org/index.php?target=ipod6g">themes.rockbox.org</a>. Pick one and download its zip file.</p>
+<p><strong>How to install a theme.</strong> Unzip the theme. Inside is a folder called <code>.rockbox</code>. Copy everything inside that folder into the <code>.rockbox</code> folder on the player drive. If the computer asks about files with the same name, replace them. Eject the drive. On the player, open Settings, then Theme Settings, and pick your new theme.</p>
+<p><strong>On a Mac:</strong> Finder hides folders that start with a dot. Press <strong>Command + Shift + .</strong> (the full stop key) in Finder to show hidden files and folders. Press the same keys again to hide them.</p>
+<p><strong>On Linux:</strong> The <code>.rockbox</code> folder is hidden. Turn on hidden files in your file manager first: choose <strong>Show Hidden Files</strong> from the View menu, or press <strong>Ctrl + H</strong> in most file managers.</p>
+<h2>Bluetooth, Wi-Fi and Audio Output are in the Quick Menu</h2>
+<p><strong>Bluetooth and Wi-Fi add-ons are a work in progress.</strong> The Rockbox add-ons for Wi-Fi, Bluetooth and YouTube Music are preview versions. They may change, and not every Rockbox build carries every part yet. When they are present, open Plugins, then Applications. They wear whatever theme you chose.</p>
+<p><strong>The Quick Menu always works.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. Bluetooth, Wi-Fi and Audio Output settings are always in that menu. Turn the wheel to one, press Select/OK to open it, then press Menu/Back to close the menu and go back to your music.</p>
 <h2>If you miss the iPod</h2>
 <p>A single Rockbox package stays in Rockbox. Iridium Full can start the iPod software from its own menu. Either way, Menu still goes back, and a long press of Power still restarts a silent player.</p>
 <h2>When something sticks</h2>
-<p>Hold Power to restart. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
+<p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
 </article><a class="onward" data-poster="cyan" href="../../sync/"><span>Files on a disk. Songs in your ears.</span><strong>Copy a folder over.</strong></a>
 </main>
 <!-- end --><footer class="end"><div>

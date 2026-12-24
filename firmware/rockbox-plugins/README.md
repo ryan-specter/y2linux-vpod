@@ -13,6 +13,7 @@ This directory builds standalone Rockbox 4.0 plugins for the iPod Classic (`ipod
 
 - **Zero custom drawing.** These plugins render exclusively through Rockbox's own themed UI API (`gui_synclist_*`, `do_menu`, `kbd_input`, `splash` / `splashf`, `gui_syncyesno_run`), with no custom LCD calls, colours, fonts, or bitmaps, so they match whatever theme the owner selects.
 - **Shared Linux backend.** Every action invokes the runner's `0x101` data hypercall (`UDF 0xe7f600f5`, `docs/GUEST-MENUS.md`), which executes `podium-radio-ctl` or `iridium-youtube-ctl` on the host and returns tab-separated text.
+- **Job progress without a freeze.** Bluetooth scans and connects and Wi-Fi scans and joins start host jobs (`0x101` ops 29 and 30). The plugin polls them while updating Rockbox's own `splash_progress` page, so the guest stays responsive and Menu/Back cancels the job. Older bridges without job ops fall back to the synchronous call. YouTube Music downloads show a clear "Y2 is downloading" splash for the queued track.
 - **Exact Rockbox 4.0 ABI.** Headers target `ipod6g` (`TARGET_ID = 71`, `PLUGIN_API_VERSION = 273`, load address `0x0bdfc000`, `sizeof(struct plugin_api) = 0x66c`), verified at compile time with `_Static_assert` in `rb_api.h`. Building standalone here matches the shipped Rockbox 4.0 `ipod6g` archive without needing the full firmware build tree.
 
 ## Build, test, and verify
@@ -37,4 +38,4 @@ Copy the built binaries (`build/wi-fi.rock`, `build/bluetooth.rock`, `build/yout
 
 - On `iPod Video` (`PP502x`), the runner currently answers hypercall `0x101` with `-1` (`No radio control`); each plugin handles that cleanly without crashing.
 - If the host `podium-radio-ctl` script does not yet implement `audio-routes` / `audio-route`, `bluetooth.rock` shows `"No audio routes"` when **Audio Output** is selected.
-- Large reply buffers live in `.bss` (not on the plugin stack), and code avoids integer `/` and `%` so the binaries link freestanding with zero libgcc helpers.
+- Large reply buffers live in `.bss` (not on the plugin stack), and code avoids integer `/` and `%` so the binaries link freestanding with zero libgcc helpers. Host job numbers are formatted without division for the same reason.

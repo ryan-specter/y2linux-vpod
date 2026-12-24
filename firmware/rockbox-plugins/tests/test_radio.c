@@ -82,6 +82,44 @@ int main(void)
     rc = rb_radio_call(RB_OP_FEATURES, NULL, buf, 1);
     check(rc == RB_RADIO_FAILED, "capacity < 2 refused");
 
+    /* Host jobs: start, progress, final reply, cancel and old-bridge fallback */
+    {
+        struct rb_radio_job job;
+
+        next_reply = "ok\t12\n";
+        next_ret = RB_RADIO_ANSWERED;
+        rc = rb_radio_job_start(&job, RB_OP_BT_SCAN, "8", buf, sizeof buf);
+        check(rc == 1 && job.id == 12, "job start returns id");
+        check(last_op == RB_OP_JOB_START, "job start op");
+        check(strcmp(last_req, "3\t8") == 0, "job start request");
+
+        next_reply = "run\t42\t1024\t2048\t512\t2\tScanning for devices\n";
+        rc = rb_radio_job_look(&job, buf, sizeof buf);
+        check(rc == 1, "job look reports running");
+        check(last_op == RB_OP_JOB_LOOK && strcmp(last_req, "12") == 0, "job look request");
+        check(job.percent == 42 && job.done == 1024 && job.total == 2048 &&
+              job.speed == 512 && job.left == 2, "job progress parsed");
+        check(strcmp(job.text, "Scanning for devices") == 0, "job text parsed");
+
+        next_reply = "AA:BB:CC:DD:EE:01\tP\taudio\tHeadphones\nok\n";
+        rc = rb_radio_job_look(&job, buf, sizeof buf);
+        check(rc == 0 && strstr(buf, "Headphones") != NULL, "job look returns final lines");
+
+        rb_radio_job_stop(&job);
+        check(job.id == 0, "job stop clears id");
+        check(last_op == RB_OP_JOB_STOP && strcmp(last_req, "12") == 0, "job stop request");
+
+        next_reply = "";
+        next_ret = RB_RADIO_NO_CONTROL;
+        rc = rb_radio_job_start(&job, RB_OP_BT_SCAN, "8", buf, sizeof buf);
+        check(rc == -1, "old bridge signals sync fallback");
+
+        next_reply = "error\tYour Y2 is still busy.\n";
+        next_ret = RB_RADIO_ANSWERED;
+        rc = rb_radio_job_start(&job, RB_OP_BT_SCAN, "8", buf, sizeof buf);
+        check(rc == 0 && strstr(buf, "still busy") != NULL, "job refusal keeps error");
+    }
+
     /* Status strings */
     check(strcmp(rb_radio_status_text(RB_RADIO_NO_CONTROL), "No radio control") == 0, "no control text");
     check(strcmp(rb_radio_status_text(RB_RADIO_TIMED_OUT), "Radio control timed out") == 0, "timeout text");

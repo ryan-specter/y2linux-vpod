@@ -267,25 +267,77 @@ static int refresh_state(struct bt_model *m, int clear_notice)
     return 1;
 }
 
-/* Execute a single-shot host Bluetooth action, capture any error detail, and
- * refresh the cached model state without erasing an action error notice. */
-static int run_action(struct bt_model *m, enum rb_radio_op op, const char *req)
+/* Apply the reply of a single-shot host Bluetooth action, capture any error
+ * detail, and refresh the cached model state without erasing an action error
+ * notice. */
+static int apply_action_result(struct bt_model *m, const char *reply, int res)
 {
-    int res;
     int ok = 1;
 
     m->notice[0] = 0;
-    res = rb_radio_call(op, req, io_reply, sizeof io_reply);
-    if (res != RB_RADIO_ANSWERED || rb_radio_error_detail(io_reply, NULL, 0)) {
-        record_notice(m, res, io_reply);
+    if (res != RB_RADIO_ANSWERED || rb_radio_error_detail(reply, NULL, 0)) {
+        record_notice(m, res, reply);
         ok = 0;
-    } else if (!rb_radio_is_ok(io_reply) && io_reply[0]) {
+    } else if (!rb_radio_is_ok(reply) && reply[0]) {
         rb_str_copy(m->notice, sizeof m->notice, "Action failed");
         ok = 0;
     }
     if (!refresh_state(m, 0))
         ok = 0;
     return ok;
+}
+
+/* Execute a single-shot host Bluetooth action synchronously. */
+static int run_action(struct bt_model *m, enum rb_radio_op op, const char *req)
+{
+    int res;
+
+    m->notice[0] = 0;
+    res = rb_radio_call(op, req, io_reply, sizeof io_reply);
+    return apply_action_result(m, io_reply, res);
+}
+
+/* Poll a host job until it ends, calling `progress` for each snapshot. Returns
+ * 1 when finished (reply holds the tool's own lines) and 0 when cancelled or
+ * the bridge failed (reply holds an error line). */
+static int wait_job(struct rb_radio_job *job, char *reply, uint32_t capacity,
+                    bt_model_progress_fn progress, void *ctx)
+{
+    for (;;) {
+        int r = rb_radio_job_look(job, reply, capacity);
+
+        if (r == 0)
+            return 1;
+        if (r < 0) {
+            rb_radio_job_stop(job);
+            rb_str_copy(reply, capacity, "error\tRadio control failed\n");
+            return 0;
+        }
+        if (progress && !progress(job->percent, job->text, ctx)) {
+            rb_radio_job_stop(job);
+            rb_str_copy(reply, capacity, "error\tStopped.\n");
+            return 0;
+        }
+    }
+}
+
+/* Finish a discovery scan from its host reply. */
+static int scan_result(struct bt_model *m, const char *reply, int res)
+{
+    m->notice[0] = 0;
+    if (res != RB_RADIO_ANSWERED || rb_radio_error_detail(reply, NULL, 0)) {
+        record_notice(m, res, reply);
+        refresh_state(m, 0);
+        return 0;
+    }
+    if (!refresh_state(m, 0))
+        return 0;
+    /* Merge any ADDR\tNAME\tPAIRED\tRSSI rows returned directly by bt-scan
+     * on top of the bt-list results just loaded by refresh_state(). */
+    parse_dev_list(m, reply, 0);
+    if (m->connected_name[0])
+        rb_str_copy(m->power_detail, sizeof m->power_detail, m->connected_name);
+    return 1;
 }
 
 void bt_model_init(struct bt_model *m)
@@ -305,19 +357,20 @@ int bt_model_scan(struct bt_model *m)
 
     m->notice[0] = 0;
     res = rb_radio_call(RB_OP_BT_SCAN, "8", scan_reply, sizeof scan_reply);
-    if (res != RB_RADIO_ANSWERED || rb_radio_error_detail(scan_reply, NULL, 0)) {
-        record_notice(m, res, scan_reply);
-        refresh_state(m, 0);
-        return 0;
-    }
-    if (!refresh_state(m, 0))
-        return 0;
-    /* Merge any ADDR\tNAME\tPAIRED\tRSSI rows returned directly by bt-scan
-     * on top of the bt-list results just loaded by refresh_state(). */
-    parse_dev_list(m, scan_reply, 0);
-    if (m->connected_name[0])
-        rb_str_copy(m->power_detail, sizeof m->power_detail, m->connected_name);
-    return 1;
+    return scan_result(m, scan_reply, res);
+}
+
+int bt_model_scan_job(struct bt_model *m, bt_model_progress_fn progress, void *ctx)
+{
+    struct rb_radio_job job;
+    int started;
+
+    started = rb_radio_job_start(&job, RB_OP_BT_SCAN, "8", scan_reply, sizeof scan_reply);
+    if (started < 0)
+        return bt_model_scan(m);
+    if (started)
+        wait_job(&job, scan_reply, sizeof scan_reply, progress, ctx);
+    return scan_result(m, scan_reply, RB_RADIO_ANSWERED);
 }
 
 int bt_model_toggle_power(struct bt_model *m)
@@ -335,6 +388,24 @@ int bt_model_connect(struct bt_model *m, uint32_t idx)
     /* Host bt-connect handles pairing if unpaired, trusting, connecting and
      * routing A2DP audio in one bounded call. */
     return run_action(m, RB_OP_BT_CONNECT, addr);
+}
+
+int bt_model_connect_job(struct bt_model *m, uint32_t idx,
+                         bt_model_progress_fn progress, void *ctx)
+{
+    struct rb_radio_job job;
+    char addr[20];
+    int started;
+
+    if (idx >= m->dev_count)
+        return 0;
+    rb_str_copy(addr, sizeof addr, m->devs[idx].addr);
+    started = rb_radio_job_start(&job, RB_OP_BT_CONNECT, addr, io_reply, sizeof io_reply);
+    if (started < 0)
+        return bt_model_connect(m, idx);
+    if (started)
+        wait_job(&job, io_reply, sizeof io_reply, progress, ctx);
+    return apply_action_result(m, io_reply, RB_RADIO_ANSWERED);
 }
 
 int bt_model_disconnect(struct bt_model *m, uint32_t idx)

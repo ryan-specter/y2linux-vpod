@@ -58,12 +58,20 @@ void wifi_model_init(struct wifi_model *m);
  * Returns 1 if the state query succeeded, 0 on transport or host error. */
 int wifi_model_refresh(struct wifi_model *m);
 
+/* Progress callback for a host job. Return 1 to keep waiting, 0 to cancel. */
+typedef int (*wifi_model_progress_fn)(int percent, const char *text, void *ctx);
+
 /* Refresh Wi-Fi state and saved networks, then run an access-point scan
  * (RB_OP_WIFI_SCAN) and merge visible networks sorted Connected -> Saved ->
  * Strongest -> Other.
  * Returns 1 if both state and scan succeeded, 0 otherwise (with `m->notice`
  * explaining the failure while keeping known adapter state intact). */
 int wifi_model_scan(struct wifi_model *m);
+
+/* Same as wifi_model_scan(), but runs the scan as a host job (op 29) so the
+ * guest stays responsive while `progress` updates the plugin's splash. Falls
+ * back to the synchronous call when the host has no job support. */
+int wifi_model_scan_job(struct wifi_model *m, wifi_model_progress_fn progress, void *ctx);
 
 /* Toggle Wi-Fi adapter power via RB_OP_WIFI_POWER ("off" when currently
  * powered, "on" otherwise) and refresh adapter state on success.
@@ -86,6 +94,12 @@ int wifi_model_validate_password(const char *password, char *err, uint32_t err_c
  * request buffer after the hypercall, and refreshes state on success.
  * Returns 1 on success, 0 on refusal or host error (with `m->notice` set). */
 int wifi_model_connect(struct wifi_model *m, uint32_t idx, const char *password);
+
+/* Same as wifi_model_connect(), but runs the join as a host job (op 29) so the
+ * guest stays responsive while `progress` updates the plugin's splash. Falls
+ * back to the synchronous call when the host has no job support. */
+int wifi_model_connect_job(struct wifi_model *m, uint32_t idx, const char *password,
+                           wifi_model_progress_fn progress, void *ctx);
 
 /* Remove the saved host profile for `m->nets[idx]` via RB_OP_WIFI_FORGET
  * (sending `saved_id` when present, else `ssid`) and refresh on success.

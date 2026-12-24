@@ -25,6 +25,8 @@ Iridium and vPod are for running your choice of iPod Classic firmware on the Inn
 
 All six flavours and their download links are also listed in the [How to get it](https://ryan-specter.github.io/y2linux-vpod/get/) page.
 
+**Quick Menu on every firmware.** Hold **Menu/Back** and **Select/OK** together at any time, on any screen, to open the Quick Menu. It has Bluetooth, Wi-Fi and Audio Output settings. The Bluetooth and Wi-Fi Rockbox add-ons are a work in progress; the Quick Menu still works on Rockbox, PodBox and RockPod. Rockbox copies music as files over USB like any MP3 player, without iTunes. Themes from [themes.rockbox.org](https://themes.rockbox.org/index.php?target=ipod6g) install by copying the theme's `.rockbox` contents into the player's `.rockbox` folder.
+
 > **Credits and licences.** The vPod runner (`firmware/runner/`) builds on the
 > research, findings, and code of **qemu-ipod-classic** (David Montero Crespo,
 > GPL-2.0), **retailos-y1** (spirk0, GPL-2.0), **fliwheel** (xXJSONDeruloXx,
@@ -61,8 +63,7 @@ Only one experience runs at a time, so each one has the whole player.
 | Settings | Brightness, Click, start the last system at power-on, SSH on/off and login, Gemini AI, remote desktop (VNC), desktop password, About |
 | Help | buttons, rescue, what each system is |
 
-Menu and Select pressed together inside an iPod system open the Iridium Quick
-Menu over it (Wi-Fi, Bluetooth, USB, audio and Advanced). In **Desktop** and
+Hold **Menu/Back** and **Select/OK** together inside any iPod system to open the Iridium Quick Menu over it. This works at any time on every firmware: iPod classic, RepriseOS, Rockbox, PodBox and RockPod. It has Bluetooth, Wi-Fi, Audio Output, USB and Advanced. Press **Menu/Back** to close it. The Bluetooth and Wi-Fi Rockbox add-ons are a work in progress. In **Desktop** and
 the Iridium menu, Volume+/Volume-
 adjust ALSA `Master` volume cleanly; inside **iPod / Rockbox (vPod)** mode,
 Volume+/Volume- act as click-wheel steps so Now Playing volume and menus work

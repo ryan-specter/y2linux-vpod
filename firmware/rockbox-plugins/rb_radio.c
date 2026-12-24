@@ -135,6 +135,151 @@ int rb_radio_call(enum rb_radio_op op, const char *request,
     return result < 0 ? result : RB_RADIO_ANSWERED;
 }
 
+/* True when `text` starts with the literal `head`. */
+static int text_starts(const char *text, const char *head)
+{
+    while (head && *head) {
+        if (!text || *text++ != *head++)
+            return 0;
+    }
+    return 1;
+}
+
+/* Parse an optionally signed decimal integer; returns 0 when malformed. */
+static int parse_int(const char *text)
+{
+    int neg = 0, value = 0, digits = 0;
+
+    if (!text)
+        return 0;
+    if (*text == '-') {
+        neg = 1;
+        text++;
+    } else if (*text == '+') {
+        text++;
+    }
+    while (*text >= '0' && *text <= '9') {
+        if (digits < 8)
+            value = value * 10 + (*text - '0');
+        digits++;
+        text++;
+    }
+    if (!digits || *text)
+        return 0;
+    return neg ? -value : value;
+}
+
+/* Append an unsigned decimal number to `out` without division, so the
+ * freestanding ARM plugin links with no libgcc helpers. */
+static void add_number(char *out, uint32_t capacity, uint32_t value)
+{
+    static const uint32_t places[] = {
+        1000000000u, 100000000u, 10000000u, 1000000u, 100000u,
+        10000u, 1000u, 100u, 10u, 1u
+    };
+    char digits[12];
+    uint32_t i, n = 0;
+    int started = 0;
+
+    for (i = 0; i < sizeof places / sizeof places[0]; i++) {
+        uint32_t d = 0;
+
+        while (value >= places[i]) {
+            value -= places[i];
+            d++;
+        }
+        if (d || started || places[i] == 1u) {
+            digits[n++] = (char)('0' + d);
+            started = 1;
+        }
+    }
+    digits[n] = 0;
+    rb_str_add(out, capacity, digits);
+}
+
+int rb_radio_job_start(struct rb_radio_job *job, enum rb_radio_op op,
+                       const char *request, char *reply, uint32_t capacity)
+{
+    char start[512];
+    char idbuf[16];
+    int res, id;
+
+    if (!job || !reply || capacity < 2u)
+        return 0;
+    rb_mem_zero(job, (uint32_t)sizeof *job);
+    job->percent = -1;
+    job->left = -1;
+    reply[0] = 0;
+
+    start[0] = 0;
+    add_number(start, (uint32_t)sizeof start, (uint32_t)op);
+    rb_str_add(start, (uint32_t)sizeof start, "\t");
+    rb_str_add(start, (uint32_t)sizeof start, request);
+    res = rb_radio_call(RB_OP_JOB_START, start, reply, capacity);
+    rb_mem_zero(start, (uint32_t)sizeof start);
+
+    if (res == RB_RADIO_ANSWERED && text_starts(reply, "ok\t") &&
+        rb_radio_field(rb_radio_line(reply, 0), 1u, idbuf, (uint32_t)sizeof idbuf)) {
+        id = parse_int(idbuf);
+        if (id > 0) {
+            job->id = id;
+            return 1;
+        }
+    }
+    /* An older bridge or an unscripted mock answers no job line: use the
+     * synchronous operation instead. A real refusal carries an error line. */
+    if (!text_starts(reply, "error\t"))
+        return -1;
+    return 0;
+}
+
+int rb_radio_job_look(struct rb_radio_job *job, char *reply, uint32_t capacity)
+{
+    char idbuf[16];
+    const char *line;
+    char field[16];
+    int res;
+
+    if (!job || !job->id || !reply || capacity < 2u)
+        return 0;
+    idbuf[0] = 0;
+    add_number(idbuf, (uint32_t)sizeof idbuf, (uint32_t)job->id);
+    res = rb_radio_call(RB_OP_JOB_LOOK, idbuf, reply, capacity);
+    if (res != RB_RADIO_ANSWERED)
+        return -1;
+    if (!text_starts(reply, "run\t"))
+        return 0;
+
+    line = rb_radio_line(reply, 0);
+    if (rb_radio_field(line, 1u, field, (uint32_t)sizeof field))
+        job->percent = parse_int(field);
+    if (rb_radio_field(line, 2u, field, (uint32_t)sizeof field))
+        job->done = (uint32_t)parse_int(field);
+    if (rb_radio_field(line, 3u, field, (uint32_t)sizeof field))
+        job->total = (uint32_t)parse_int(field);
+    if (rb_radio_field(line, 4u, field, (uint32_t)sizeof field))
+        job->speed = (uint32_t)parse_int(field);
+    if (rb_radio_field(line, 5u, field, (uint32_t)sizeof field))
+        job->left = parse_int(field);
+    if (!rb_radio_field(line, 6u, job->text, (uint32_t)sizeof job->text))
+        job->text[0] = 0;
+    if (job->percent > 100)
+        job->percent = 100;
+    return 1;
+}
+
+void rb_radio_job_stop(struct rb_radio_job *job)
+{
+    char idbuf[16], reply[32];
+
+    if (!job || !job->id)
+        return;
+    idbuf[0] = 0;
+    add_number(idbuf, (uint32_t)sizeof idbuf, (uint32_t)job->id);
+    rb_radio_call(RB_OP_JOB_STOP, idbuf, reply, (uint32_t)sizeof reply);
+    job->id = 0;
+}
+
 const char *rb_radio_status_text(int status)
 {
     switch (status) {

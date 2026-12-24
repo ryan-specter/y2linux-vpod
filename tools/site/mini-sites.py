@@ -212,6 +212,41 @@ def esc(text):
     return html.escape(text, quote=True)
 
 
+ROCKBOX_FLAVOURS = ("rockbox-vpod", "podbox-vpod", "rockpod-vpod")
+
+
+def quick_menu_html(f):
+    repo = f["repo"]
+    wip = ""
+    if repo in ROCKBOX_FLAVOURS:
+        extra = ""
+        if repo == "podbox-vpod":
+            extra = " PodBox 26.12.19 has no Rockbox plugin loader, so it cannot show Rockbox plugins or <code>.rock</code> add-ons at all."
+        wip = ('<p><strong>Bluetooth and Wi-Fi add-ons are a work in progress.</strong> '
+               'On Rockbox and its forks, the Bluetooth and Wi-Fi add-ons are preview versions. '
+               'They can change, and not every build carries every part yet.' + extra + '</p>')
+    return ('<section id="quick-menu"><div class="wrap two">\n'
+            '<div><p class="kicker">Every firmware</p><h2>The Quick&nbsp;Menu.</h2></div>\n'
+            '<div>' + wip + '<p><strong>Bluetooth, Wi-Fi and Audio Output settings are always close.</strong> '
+            'Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen, '
+            'on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. The Quick Menu opens over what '
+            'you are doing. Turn the wheel to Bluetooth, Wi-Fi or Audio Output, press Select/OK to open it, then press Menu/Back '
+            'to close the menu and go back. Your music keeps playing.</p></div>\n'
+            '</div></section>\n\n')
+
+
+def quick_menu_md(f):
+    repo = f["repo"]
+    lines = ["## The Quick Menu on every firmware", ""]
+    if repo in ROCKBOX_FLAVOURS:
+        extra = ""
+        if repo == "podbox-vpod":
+            extra = " PodBox 26.12.19 has no Rockbox plugin loader, so it cannot show Rockbox plugins or `.rock` add-ons at all."
+        lines += ["**Bluetooth and Wi-Fi add-ons are a work in progress.** On Rockbox and its forks, the Bluetooth and Wi-Fi add-ons are preview versions. They can change, and not every build carries every part yet." + extra, ""]
+    lines += ["**Bluetooth, Wi-Fi and Audio Output settings are always close.** Hold **Menu/Back** and **Select/OK** together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. The Quick Menu opens over what you are doing. Turn the wheel to Bluetooth, Wi-Fi or Audio Output, press Select/OK to open it, then press Menu/Back to close the menu and go back. Your music keeps playing.", ""]
+    return "\n".join(lines)
+
+
 def build_site(f, docs):
     repo_url = "https://github.com/y1-community/" + f["repo"]
     release_url = repo_url + "/releases/tag/" + f["tag"]
@@ -264,7 +299,7 @@ def build_site(f, docs):
 <p class="small">Preview development build. Not a finished public release. Innioasis Updater entry: coming soon. Discord: <a href="https://discord.gg/zHrT2zrcek">Innioasis / Timmkoo mod community</a>.</p>
 </div></section>
 
-<section class="updater" id="get-it"><div class="wrap two">
+%(quick_menu)s<section class="updater" id="get-it"><div class="wrap two">
 <div><p class="kicker">iPod classic firmware on your Y2</p><h2>Get it in Innioasis&nbsp;Updater.</h2></div>
 <div>
 <p><strong>This is iPod classic firmware.</strong> %(name)s is made for iPod classic hardware. vPod is the iPod Classic emulator that runs it on your Innioasis Y2, on top of Iridium, the Linux distribution forked from Y2Linux. Innioasis Updater installs it for you.</p>
@@ -310,6 +345,7 @@ def build_site(f, docs):
         "get": GET, "version": esc(f["version"]), "inside": inside, "extra": f["extra"],
         "shots": shot_html, "status": f["status"], "sha": f["sha"], "kofi": KO_FI,
         "agents": AGENTS, "credits": f["credits"], "repo_url": repo_url,
+        "quick_menu": quick_menu_html(f), "quick_md": quick_menu_md(f),
         "issues": "https://github.com/ryan-specter/y2linux-vpod/issues/new",
         "site_url": site_url,
     }
@@ -357,7 +393,7 @@ The builder reads every firmware payload from the tree or the fetched inputs: th
 - Firmware-specific behaviour belongs in that firmware project, or in an ordinary extension/addon using the documented Linux bridge (`docs/IRIDIUM-REPRISE-BRIDGE.md` for RepriseOS, the Rockbox plugin API for Rockbox forks). The host does not patch a firmware's core.
 - Keep all bundled extensions and addons at the same latest revision in every flavour. A fix for one firmware must be checked against the others before release.
 - Official RepriseOS extensions come from the same catalog the RepriseOS Installer desktop app reads (`https://raw.githubusercontent.com/RepriseOS/extensions/catalog/catalog-v2.json`). Homebrew apps and games come from the same homebrew catalog the desktop app reads (`https://raw.githubusercontent.com/RepriseOS/homebrew/catalog/catalog-v1.json`). Our own extensions are packaged in `repriseOS-extensions/packages/` in this tree (primary) and the `y1-community/y2linux-vpod` mirror; they are not in either official catalog.
-- An extension release may carry a Linux payload (a rootfs tar.gz) for programs, scripts and dependencies. It self-stages with the extension, restores after a rootfs update and backs up replaced files. Rockbox add-ons are staged into each `.rockbox` profile that has a plugin loader (native plugins when the build's plugin ABI matches Rockbox 4.0, otherwise generated hypercall plugins). PodBox 26.12.19 has no plugin loader, so its host menu is reachable with Menu + Select only.
+- An extension release may carry a Linux payload (a rootfs tar.gz) for programs, scripts and dependencies. It self-stages with the extension, restores after a rootfs update and backs up replaced files. Rockbox add-ons are staged into each `.rockbox` profile that has a plugin loader (native plugins when the build's plugin ABI matches Rockbox 4.0, otherwise generated hypercall plugins). PodBox 26.12.19 has no plugin loader, so its host menu is reachable with Menu/Back + Select/OK only. The Bluetooth and Wi-Fi add-ons are a work in progress; Bluetooth, Wi-Fi and Audio Output settings are always in the Quick Menu on every firmware.
 - Get More > Update Extensions (RepriseOS), Iridium Get More and the Quick Menu update every installed extension, Linux payload and Rockbox add-on. The backend is `iridium-install --update-all` (bridge op 40 and runner op 40).
 - Click-wheel game zips download from `games/clickwheel-games` in [ryan-specter/y2linux-vpod](https://github.com/ryan-specter/y2linux-vpod), with [y1-community/y2linux-vpod](https://github.com/y1-community/y2linux-vpod) as the fallback.
 - Report issues and open pull requests in the main project; a flavour repo only carries its release asset, site and this README. Full extension, payload, Rockbox add-on and release docs are in `docs/EXTENSIONS.md`, `docs/EXPERIENCES.md` and `docs/PREVIEW.md` in the main tree, and on the [developer page](https://ryan-specter.github.io/y2linux-vpod/developers/).
@@ -393,6 +429,7 @@ The builder reads every firmware payload from the tree or the fetched inputs: th
 
 **Flash first. Then the card.** Installing %(name)s writes the player and leaves the card as it is. A new card is wiped and repartitioned for vPod on the first start. Back up your music and files first. To run the questions again later, open Iridium Settings, Reset, Set up again. That keeps the music.
 
+%(quick_md)s
 ## What is inside
 
 %(inside_md)s
@@ -412,7 +449,7 @@ Built by [Ryan Specter](%(kofi)s) with agentic development tools %(agents)s.
         "inside_md": "\n".join("- " + x for x in f["inside"]),
         "build_md": build_md,
         "status": f["status"], "kofi": KO_FI, "agents": AGENTS,
-        "credits_md": f["credits"],
+        "credits_md": f["credits"], "quick_md": quick_menu_md(f),
     }
     (docs.parent / "README.md").write_text(readme, encoding="utf-8")
 

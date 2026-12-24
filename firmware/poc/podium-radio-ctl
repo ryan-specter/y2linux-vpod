@@ -438,9 +438,20 @@ bt-power)
     ok;;
 bt-scan)
     secs=${2:-8}
+    case "$secs" in ''|*[!0-9]*|0) secs=8;; esac
+    printf '@progress 5 Scanning for Bluetooth devices\n'
     # "scan on" stops when bluetoothctl exits, so it runs for the whole window.
-    timeout "$((secs + 2))" bluetoothctl --timeout "$secs" scan on >/dev/null 2>&1 ||
-        timeout "$secs" bluetoothctl scan on >/dev/null 2>&1
+    ( timeout "$((secs + 2))" bluetoothctl --timeout "$secs" scan on >/dev/null 2>&1 ||
+      timeout "$secs" bluetoothctl scan on >/dev/null 2>&1 ) &
+    scan_pid=$!
+    i=1
+    while kill -0 "$scan_pid" 2>/dev/null && [ "$i" -lt "$secs" ]; do
+        printf '@progress %d Scanning for Bluetooth devices\n' "$((10 + i * 80 / secs))"
+        sleep 1
+        i=$((i + 1))
+    done
+    wait "$scan_pid" 2>/dev/null || :
+    printf '@progress 100 Scan complete\n'
     ok;;
 bt-list)
     btctl devices | while read -r _ addr name; do
@@ -459,6 +470,7 @@ bt-list)
     done;;
 bt-connect)
     addr=${2:-}; [ -n "$addr" ] || fail usage
+    printf '@progress 10 Preparing Bluetooth\n'
     btctl power on >/dev/null
     # BlueZ pairs without bonding (no key is kept, so the pairing is gone
     # after a restart) while the adapter is not pairable: make it pairable.
@@ -479,6 +491,7 @@ bt-connect)
         info=
     fi
     if [ "$(info_field "$info" Paired)" != yes ]; then
+        printf '@progress 30 Pairing Bluetooth device\n'
         bt_pair_agent "$addr" || {
             # The device may need a moment after discovery; one bounded retry.
             sleep 1
@@ -486,14 +499,16 @@ bt-connect)
                 fail "pairing failed: put the headphones in pairing mode and try again"
         }
     fi
+    printf '@progress 60 Connecting Bluetooth audio\n'
     btctl trust "$addr" >/dev/null
     # Some headsets auto-connect A2DP immediately after pairing/trusting;
     # avoid kicking a fresh link with a redundant connect call.
     info=$(btctl info "$addr")
     connected=
     [ "$(info_field "$info" Connected)" = yes ] && connected=1
-    for _ in 1 2; do
+    for n in 1 2; do
         [ -n "$connected" ] && break
+        printf '@progress %d Connecting Bluetooth audio\n' "$((60 + n * 10))"
         btctl connect "$addr" | grep -q -iE 'connection successful|already connected' && { connected=1; break; }
         # Some controllers connect the audio link but report the attempt as
         # failed. Ask BlueZ for the state before retrying or giving up.
@@ -509,6 +524,7 @@ bt-connect)
     state_write "$BT_ROUTE_STATE" "$addr	$PODIUM_CONFIG_DIR" 2>/dev/null || :
     /usr/bin/iridium-keychain save >/dev/null 2>&1 || :
     mic_refresh_if_on
+    printf '@progress 100 Connected\n'
     ok;;
 bt-disconnect)
     addr=${2:-}; [ -n "$addr" ] || fail usage
@@ -647,8 +663,13 @@ wifi-online)
     done
     fail "no known network in reach";;
 wifi-scan)
+    printf '@progress 10 Scanning for Wi-Fi networks\n'
     $WPA scan >/dev/null 2>&1 || fail "Wi-Fi is off"
-    sleep 4
+    for i in 1 2 3 4; do
+        printf '@progress %d Scanning for Wi-Fi networks\n' "$((10 + i * 20))"
+        sleep 1
+    done
+    printf '@progress 95 Reading scan results\n'
     # scan_results: bssid / frequency / signal level / flags / ssid
     $WPA scan_results 2>/dev/null | tail -n +2 |
         awk -F'\t' '$5 != "" {
@@ -660,6 +681,7 @@ wifi-saved)
 wifi-join)
     ssid=${2:-}; [ -n "$ssid" ] || fail usage
     psk=; IFS= read -r psk || :
+    printf '@progress 10 Joining Wi-Fi network\n'
     id=$($WPA add_network 2>/dev/null | tail -n1)
     case "$id" in ''|*[!0-9]*) fail "Wi-Fi is off";; esac
     # The name goes in hex, so quotes and other characters in it stay exact.
@@ -678,11 +700,16 @@ wifi-join)
     $WPA select_network "$id" >/dev/null
     $WPA save_config >/dev/null 2>&1 || :
     /usr/bin/iridium-keychain save >/dev/null 2>&1 || :
-    for _ in $(seq 1 20); do
+    printf '@progress 20 Waiting for the network\n'
+    for n in $(seq 1 20); do
         st=$($WPA status 2>/dev/null)
         case "$st" in *wpa_state=COMPLETED*)
-            case "$st" in *ip_address=*) ok;; esac;;
+            case "$st" in *ip_address=*)
+                printf '@progress 100 Connected\n'
+                ok;;
+            esac;;
         esac
+        printf '@progress %d Connecting to the network\n' "$((20 + n * 4))"
         sleep 1
     done
     case "$($WPA status 2>/dev/null)" in
