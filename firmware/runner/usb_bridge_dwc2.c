@@ -193,6 +193,25 @@ static void feed(int ep)
     }
 }
 
+/* Send the zero-length status stage of a control read. The guest arms endpoint
+ * 0 OUT for the next SETUP when it handles the SETUP packet, and RepriseOS,
+ * OSOS and Rockbox leave that arming active through the data stage. Send the
+ * status at the end of the data stage, as the core does on the host's OUT
+ * token. RepriseOS does not re-arm endpoint 0 OUT after a multi-packet read
+ * before it expects the status (measured: 149-byte GET_DESCRIPTOR then
+ * SET_CONFIGURATION). If the guest has disarmed the endpoint, keep the status
+ * pending until ep0_out() sees its next arming. */
+static int ep0_status(void)
+{
+    if (!b.c.status)
+        return 0;
+    if (!dwc2_host_send_status())
+        return 0;
+    b.c.status = 0;
+    b.c.status_wait = 1;
+    return 1;
+}
+
 /* The guest armed endpoint 0 IN: a data packet of a read, or the zero-length
  * status of a request without a data stage. The core sends a control packet
  * without waiting, so the guest's transfer completes at once and the bridge
@@ -229,6 +248,7 @@ static int ep0_in(void)
             if (!b.c.local)
                 usb_bridge_ctrl_in_tok(b.c.token, b.c.buf,
                                        b.c.got < b.c.wlen ? b.c.got : b.c.wlen);
+            (void)ep0_status();
         }
     }
     free(p);
@@ -246,11 +266,8 @@ static void ep0_out(void)
         dwc2_bridge_out_put(0, b.c.data, b.c.len, 1, &done);
         free(b.c.data);
         b.c.data = NULL;
-    } else if (b.c.status) {
-        b.c.status = 0;
-        b.c.status_wait = 1;
-        dwc2_host_send_status();
-        return;                  /* wait for the guest to re-arm EP0 */
+    } else if (ep0_status()) {
+        return;                  /* wait for the guest to handle the status */
     }
     if (b.c.status_wait) {
         b.c.status_wait = 0;

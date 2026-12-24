@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -61,9 +62,10 @@ static int g_no_plane;              /* Classic frames dropped: no active plane *
 static int (*g_sink)(const uint8_t *, int, int); /* Classic plane sink, if any */
 static void (*g_host_hook)(int);    /* Classic composer ownership hook */
 #define CLASSIC_START_WINDOW_MS 500   /* a movie read just before the plane rises */
-#define CLASSIC_PLANE_LOST_MS   120   /* bridge one transition frame, not a menu */
+#define CLASSIC_PLANE_LOST_MS   1200  /* bridge seek/reconfiguration, not a menu */
 static uint64_t g_dsp_jobs;         /* guest audio jobs seen on the last tick */
 static long long g_dsp_job_at;      /* when that count last advanced (0: not yet) */
+static long long g_restart_at;      /* last movie restart from a guest re-read */
 static int g_audio_rate;            /* the movie's audio rate, from the meta file */
 
 static long long now_ms(void) {
@@ -126,8 +128,8 @@ static void read_meta(void) {
     }
 }
 
-/* Start the decoder on the file the media named. */
-static int decode_start(void) {
+/* Start the decoder on the file the media named, at start_ms into the film. */
+static int decode_start_at(int start_ms) {
     if (make_fifo() < 0) {
         fprintf(stderr, "video: no writable tmp for the video fifo\n");
         return -1;
@@ -150,15 +152,18 @@ static int decode_start(void) {
     g_paused_total = 0;
     g_dsp_jobs = 0;
     g_dsp_job_at = 0;
-    g_started = now_ms();
+    g_started = now_ms() - start_ms;
 
     g_pid = fork();
     if (g_pid == 0) {
         /* The helper gets only stdio: no runner descriptor outlives it. */
+        prctl(PR_SET_PDEATHSIG, SIGKILL);   /* no stopped orphan after a runner restart */
         cloexec_from(3);
         const char *helper = getenv("PODIUM_VIDEO");
         if (!helper || !*helper) helper = "/data/podium/bin/podium-video";
-        execl(helper, "podium-video", g_file, g_fifo, g_meta, (char *)NULL);
+        char arg[32];
+        snprintf(arg, sizeof arg, "%d", start_ms > 0 ? start_ms : 0);
+        execl(helper, "podium-video", g_file, g_fifo, g_meta, arg, (char *)NULL);
         fprintf(stderr, "video: cannot run %s: %s\n", helper, strerror(errno));
         _exit(127);
     }
@@ -170,9 +175,11 @@ static int decode_start(void) {
     }
     g_active = 1;
     if (g_host_hook) g_host_hook(1);
-    fprintf(stderr, "video: decoding %s (pid %d)\n", g_file, (int)g_pid);
+    fprintf(stderr, "video: decoding %s from %d ms (pid %d)\n", g_file, start_ms, (int)g_pid);
     return 0;
 }
+
+static int decode_start(void) { return decode_start_at(0); }
 
 /* The select only arms the wait; decode_start runs when the media names a
  * file (or the wait ends and the fallback is used). */
@@ -220,6 +227,19 @@ void video_stop(void) {
     if (g_host_hook) g_host_hook(0);
 }
 
+/* Restart the same file while keeping the panel's host ownership across the
+ * swap: the guest drops/clears its YUV plane on a seek or a reopen, and
+ * showing that raw buffer in the gap is the green flash. */
+static int video_restart_at(int ms) {
+    if (!g_file[0]) return -1;
+    char file[sizeof g_file];
+    snprintf(file, sizeof file, "%s", g_file);
+    video_stop();
+    snprintf(g_file, sizeof g_file, "%s", file);
+    g_restart_at = now_ms();
+    return decode_start_at(ms);
+}
+
 void video_pause(int on) {
     if (g_pid <= 0) return;
     if (on && !g_paused) {
@@ -234,6 +254,22 @@ void video_pause(int on) {
 }
 
 int video_paused(void) { return g_paused; }
+
+int video_seek(int ms) {
+    if (!g_active && g_pid <= 0) return -1;
+    if (!g_file[0]) return -1;
+    if (ms < 0) ms = 0;
+    if (g_duration > 0 && ms > g_duration) ms = g_duration;
+    int paused = g_paused;
+    char file[sizeof g_file];
+    snprintf(file, sizeof file, "%s", g_file);
+    video_stop();
+    snprintf(g_file, sizeof g_file, "%s", file);
+    if (decode_start_at(ms) < 0) return -1;
+    if (paused) video_pause(1);
+    fprintf(stderr, "video: seek to %d ms%s\n", ms, paused ? " (paused)" : "");
+    return 0;
+}
 int video_active(void) { return g_active; }
 int video_audio_rate(void) { return g_active ? g_audio_rate : 0; }
 void video_set_sink(int (*sink)(const uint8_t *, int, int)) { g_sink = sink; }
@@ -269,21 +305,28 @@ static int take_frame(void) {
         if (g_in_len < need) return 0;
         memcpy(g_frame, g_in + FRAME_HDR, (size_t)w * h * 2);
         int sink = g_sink ? g_sink(g_frame, (int)w, (int)h) : 0;
-        if (sink == 2) {
-            /* The guest repointed the video plane while the decoder owned
-             * it: this is a menu backdrop/home art now, not the movie. Stop
-             * before another frame can reach the guest's buffer. */
-            g_in_len = 0;
-            fprintf(stderr, "video: Classic plane changed; stopping the decoder\n");
-            video_stop();
-            return (int)g_frames;
+        if (sink < 0) {
+            /* -1: no active movie plane yet; -2: the guest points the video
+             * plane at a different layout (leaving the picture for a menu
+             * backdrop or art). Drop frames and let video_classic_tick decide:
+             * a brief plane transition during seek must not stop the decoder,
+             * while a menu keeps the plane away long enough for it to stop. */
+            if (sink == -2 && !g_no_plane) {
+                g_no_plane = 1;
+                fprintf(stderr, "video: Classic plane layout changed; holding frames\n");
+            } else if (!g_no_plane) {
+                g_no_plane = 1;
+                fprintf(stderr, "video: Classic plane is not active; dropping frames\n");
+            }
+            g_seq++;
+            g_frames++;
+            memmove(g_in, g_in + need, g_in_len - need);
+            g_in_len -= need;
+            continue;
         }
+        g_no_plane = 0;
         if (sink == 0)
             frameout_send(g_frame, w, h, w * 2, 2);
-        else if (sink < 0 && !g_no_plane) {
-            g_no_plane = 1;
-            fprintf(stderr, "video: Classic plane is not active; dropping frames\n");
-        }
         g_seq++;
         g_frames++;
         if (g_frames == 1 || g_frames % 15 == 0)
@@ -318,7 +361,18 @@ void video_classic_tick(int plane_active, int plane_valid, uint64_t dsp_jobs) {
         if (serial > 0) {
             g_classic_read_at = now;
             g_classic_read_serial = serial;
-            if (g_active) g_classic_started_serial = serial;
+            if (g_active) {
+                g_classic_started_serial = serial;
+                /* The movie player reopens the file at the start or after a
+                 * seek/restart. Its old decode position is gone; restart the
+                 * host decoder in the same tick so the plane never falls
+                 * back to the guest's cleared YUV buffer (green/blank). */
+                if (plane_active && now - g_restart_at >= 250) {
+                    int ms = 0;
+                    fprintf(stderr, "video: guest reopened the movie; restarting at %d ms\n", ms);
+                    video_restart_at(ms);
+                }
+            }
         } else {
             g_classic_read_at = 0;
             g_classic_read_serial = 0;
@@ -362,10 +416,10 @@ void video_classic_tick(int plane_active, int plane_valid, uint64_t dsp_jobs) {
             g_dsp_jobs = dsp_jobs;
             g_dsp_job_at = now;
         }
-        if (now - g_started >= 1500 && now - g_dsp_job_at >= 300) {
+        if (now - g_started >= 1500 && now - g_dsp_job_at >= 700) {
             if (!plane_valid) video_stop();
             else video_pause(1);
-        } else if (now - g_dsp_job_at < 300) {
+        } else if (now - g_dsp_job_at < 700) {
             video_pause(0);
         }
     }

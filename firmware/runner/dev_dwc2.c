@@ -288,14 +288,15 @@ static void dma_fill_in(unsigned ep);
 static uint32_t gintsts_value(void);
 static uint32_t xfer_mask(unsigned ep);
 
-/* Queue a packet for the device, as the host's bus traffic would arrive. */
-static void pkt_push(uint8_t ep, uint8_t pid, uint8_t psts, const uint8_t *data,
-                     unsigned len)
+/* Queue a packet for the device, as the host's bus traffic would arrive.
+ * Returns 1 when the packet was delivered (into guest memory or the FIFO). */
+static int pkt_push(uint8_t ep, uint8_t pid, uint8_t psts, const uint8_t *data,
+                    unsigned len)
 {
     struct pkt *p;
     if (dma_take_out(ep, psts, data, len)) {
         irq_sync();
-        return;                          /* the core wrote it into guest memory */
+        return 1;                        /* the core wrote it into guest memory */
     }
     /* A packet the endpoint cannot take is answered with a NAK, not parked in
      * the receive FIFO, when the driver uses the core's internal DMA: such a
@@ -303,9 +304,9 @@ static void pkt_push(uint8_t ep, uint8_t pid, uint8_t psts, const uint8_t *data,
      * the stack spins clearing a bit that its own queue re-raises (measured as
      * repeated `wr 0x014 <- 0x10` with no GRXSTSP read). */
     if (dma_enabled() && psts != PKTSTS_SETUP)
-        return;
+        return 0;
     if ((d.rx_tail + 1) % 16 == d.rx_head)
-        return;
+        return 0;
     p = &d.rxq[d.rx_tail];
     p->ep = ep;
     p->pid = pid;
@@ -322,6 +323,7 @@ static void pkt_push(uint8_t ep, uint8_t pid, uint8_t psts, const uint8_t *data,
         d.oep[ep & 0x7fu][EPI_INT] |= EPINT_XFERCOMP;
         d.oep[ep & 0x7fu][0] &= ~EPCTL_EPENA;
     }
+    return 1;
 }
 
 /* Read up to four bytes of the packet in flight out of a FIFO window. */
@@ -1030,10 +1032,12 @@ void dwc2_host_send_setup(const uint8_t setup[8])
     pkt_push(0, 0, PKTSTS_SETUP, setup, 8);
 }
 
-/* Complete the status stage of a control read: the host's zero-length OUT. */
-void dwc2_host_send_status(void)
+/* Complete the status stage of a control read: the host's zero-length OUT.
+ * Returns 0 when endpoint 0 OUT is not armed, so the caller can hold it for the
+ * guest's next arming. */
+int dwc2_host_send_status(void)
 {
-    pkt_push(0, 1, PKTSTS_OUT_DONE, NULL, 0);
+    return pkt_push(0, 1, PKTSTS_OUT_DONE, NULL, 0);
 }
 
 /* Queue an OUT data packet (host -> device) on an endpoint. */

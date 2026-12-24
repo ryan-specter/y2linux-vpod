@@ -22,6 +22,7 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/mathematics.h>
 #include <libswscale/swscale.h>
 #include <signal.h>
 #include <stdio.h>
@@ -79,10 +80,10 @@ static void write_meta(const char *path, long long duration_ms, int audio_rate) 
     close(fd);
 }
 
-/* Decode the file once, from start to EOF. Returns 0, or -1 when the file
+/* Decode the file from start_ms to EOF. Returns 0, or -1 when the file
  * cannot be opened or has no video stream. */
 static int play_once(const char *path, int out, const char *meta, int first,
-                     long long *duration_ms, int *audio_rate) {
+                     long long *duration_ms, int *audio_rate, int start_ms) {
     AVFormatContext *fmt = NULL;
     AVCodecContext *codec = NULL;
     struct SwsContext *sws = NULL;
@@ -125,6 +126,14 @@ static int play_once(const char *path, int out, const char *meta, int first,
         }
     }
     if (first && meta) write_meta(meta, *duration_ms, *audio_rate);
+    AVRational tb = fmt->streams[stream]->time_base;
+    if (start_ms > 0) {
+        int64_t target = (int64_t)start_ms * 1000;
+        if (avformat_seek_file(fmt, -1, INT64_MIN, target, target, 0) < 0)
+            fprintf(stderr, "podium-video: seek to %d ms failed; playing from start\n", start_ms);
+        else
+            avcodec_flush_buffers(codec);
+    }
     /* Pace each frame at the file's own frame rate, so the host picture runs
      * on the same clock as the guest's HUD and audio. */
     AVRational fr = av_guess_frame_rate(fmt, fmt->streams[stream], NULL);
@@ -132,8 +141,9 @@ static int play_once(const char *path, int out, const char *meta, int first,
     if (fr.num > 0 && fr.den > 0 && fr.num <= 240 * fr.den)
         frame_us = (1000000LL * fr.den + fr.num / 2) / fr.num;
     if (frame_us < 1000) frame_us = 1000;
-    fprintf(stderr, "podium-video: %s: %s %dx%d, duration %lld ms, %.2f fps, audio %d Hz\n", path,
-            dec->name, codec->width, codec->height, *duration_ms, 1000000.0 / (double)frame_us, *audio_rate);
+    fprintf(stderr, "podium-video: %s: %s %dx%d, duration %lld ms, %.2f fps, audio %d Hz, start %d ms\n", path,
+            dec->name, codec->width, codec->height, *duration_ms, 1000000.0 / (double)frame_us,
+            *audio_rate, start_ms);
 
     uint32_t seq = 0;
     long long next = now_us();
@@ -145,6 +155,11 @@ static int play_once(const char *path, int out, const char *meta, int first,
         if (pkt->stream_index == stream) {
             if (avcodec_send_packet(codec, pkt) < 0) { av_packet_unref(pkt); continue; }
             while (!g_stop && avcodec_receive_frame(codec, frame) == 0) {
+                if (start_ms > 0 && frame->best_effort_timestamp != AV_NOPTS_VALUE) {
+                    long long fms = av_rescale_q(frame->best_effort_timestamp, tb,
+                                                 (AVRational){1, 1000});
+                    if (fms < (long long)start_ms - 2) { av_frame_unref(frame); continue; }
+                }
                 uint8_t hdr[FRAME_HDR] = {0};
                 uint8_t *dst[4] = { rgb };
                 int stride[4] = { PANEL_W * 2 };
@@ -181,10 +196,12 @@ out:
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: podium-video <movie> <frame-fifo> [meta-file]\n");
+        fprintf(stderr, "usage: podium-video <movie> <frame-fifo> [meta-file] [start-ms]\n");
         return 2;
     }
     const char *path = argv[1], *fifo = argv[2], *meta = argc > 3 ? argv[3] : NULL;
+    int start_ms = argc > 4 ? atoi(argv[4]) : 0;
+    if (start_ms < 0) start_ms = 0;
     struct sigaction sa = {0};
     sa.sa_handler = on_term;
     sigaction(SIGTERM, &sa, NULL);
@@ -198,7 +215,7 @@ int main(int argc, char **argv) {
     }
     long long duration = 0;
     int audio_rate = 0;
-    if (play_once(path, out, meta, 1, &duration, &audio_rate) < 0) {
+    if (play_once(path, out, meta, 1, &duration, &audio_rate, start_ms) < 0) {
         fprintf(stderr, "podium-video: %s did not decode\n", path);
         close(out);
         return 1;

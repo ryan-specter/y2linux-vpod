@@ -28,6 +28,7 @@ int video_active(void) { return 0; }
 unsigned video_frames(void) { return 0; }
 int video_duration_ms(void) { return 0; }
 int video_elapsed_ms(void) { return 0; }
+int video_seek(int ms) { (void)ms; return -1; }
 const char *video_state(void) { return "idle"; }
 void video_poll(void) {}
 void frameout_send(const uint8_t *p, uint32_t w, uint32_t h, uint32_t s, uint32_t b)

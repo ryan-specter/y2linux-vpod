@@ -2704,7 +2704,7 @@ static void disp_composite_ui_layer(uint16_t *composed, int k,
  * the chroma layout when U and V are not adjacent. The format code then picks
  * 4:2:0/4:2:2/4:4:4 until a trace of the case-5 format argument settles it. */
 struct disp_video {
-    int valid, fmt, sx, sy, sw, sh, dw, dh, dx, dy, cw, ch;
+    int valid, fmt, sx, sy, sw, sh, rw, rh, dw, dh, dx, dy, cw, ch;
     int y_stride, uv_stride, sub;
     uint32_t y, u, v;
 };
@@ -2778,8 +2778,15 @@ static int disp_video_source(struct disp_video *v) {
         if (sx0 >= 0 && sy0 >= 0 && w > 0 && h > 0 && w <= 4096 && h <= 4096) {
             if (sx0 + w > ys) w = ys - sx0;
             if (w <= 0) return 0;
-            v->sw = w; v->sh = h;
+            /* The buffer the decoder fills is the whole luma plane, not the
+             * display window. A movie (320x240, 4:3 SAR) asks DISP to show
+             * source x=40..280 scaled to 320 wide; the host frame still goes
+             * into the full 320-wide plane, and only the blit crops. */
+            v->sw = ys;
+            v->sh = sy0 + h;
+            if (v->sh < v->dh) v->sh = v->dh;
             v->sx = sx0; v->sy = sy0;
+            v->rw = w; v->rh = h;
             v->sub = 420;
             v->y_stride = ys; v->uv_stride = uvs;
             return 1;
@@ -2791,7 +2798,7 @@ static int disp_video_source(struct disp_video *v) {
             h = (int)(((uint64_t)(uint32_t)v->dh * (uint32_t)vsc + 2048u) >> 12);
             if (w > ys) w = ys;
             if (w > 0 && h > 0 && w <= 4096 && h <= 4096) {
-                v->sw = w; v->sh = h;
+                v->sw = w; v->sh = h; v->rw = w; v->rh = h;
                 v->sub = 420;
                 v->y_stride = ys; v->uv_stride = uvs;
                 return 1;
@@ -2830,7 +2837,7 @@ static int disp_video_source(struct disp_video *v) {
     int w = uvs * 2;                /* 4:2:0 chroma stride is half the width */
     if (w > ys) w = ys;             /* a padded luma stride may exceed width */
     if (w <= 0 || w > 4096) return 0;
-    v->sw = w; v->sh = h;
+    v->sw = w; v->sh = h; v->rw = w; v->rh = h;
     v->sub = 420;
     v->y_stride = ys; v->uv_stride = uvs;
     return 1;
@@ -2907,8 +2914,8 @@ static int disp_video_find_mode(struct disp_video *v, int ignore_stage) {
         v->cw = (clipw > 0 && clipw < lw) ? clipw : lw;
         v->ch = (cliph > 0 && cliph < lh) ? cliph : lh;
         if (!disp_video_source(v)) {
-            v->sw = lw > stride ? stride : lw;
-            v->sh = lh;
+            v->sw = v->rw = lw > stride ? stride : lw;
+            v->sh = v->rh = lh;
             v->sub = (fmt == 9u) ? 422 : (fmt == 10u) ? 444 : 420;
             v->uv_stride = (v->sub == 444) ? v->sw : (v->sw + 1) / 2;
         }
@@ -2928,7 +2935,7 @@ static int disp_video_find_mode(struct disp_video *v, int ignore_stage) {
     v->dx = ox; v->dy = oy;
     v->cw = dw; v->ch = dh;
     if (!disp_video_source(v)) {
-        v->sw = dw; v->sh = dh;
+        v->sw = v->rw = dw; v->sh = v->rh = dh;
         v->sub = 420;
         v->y_stride = dw;
         v->uv_stride = (dw + 1) / 2;
@@ -2947,6 +2954,15 @@ static int disp_video_same(const struct disp_video *a, const struct disp_video *
     return a->fmt == b->fmt && a->sw == b->sw && a->sh == b->sh &&
            a->y_stride == b->y_stride && a->uv_stride == b->uv_stride &&
            a->sub == b->sub && a->y == b->y && a->u == b->u && a->v == b->v;
+}
+
+/* The same movie layout on new buffers. The movie player reallocates or
+ * double-buffers its planar YUV buffer when it restarts or seeks; that keeps
+ * the picture valid and only moves where host frames must be written. */
+static int disp_video_same_layout(const struct disp_video *a, const struct disp_video *b) {
+    return a->fmt == b->fmt && a->sw == b->sw && a->sh == b->sh &&
+           a->y_stride == b->y_stride && a->uv_stride == b->uv_stride &&
+           a->sub == b->sub;
 }
 
 static int disp_video_visible_find(struct disp_video *v) {
@@ -2979,7 +2995,9 @@ int s5l8702_video_frame_valid(void) {
 static void disp_video_blit(uint16_t *composed, const struct disp_video *v,
                             enum disp_blend_mode bmode, uint32_t galpha) {
     if (!v->valid || v->dw <= 0 || v->dh <= 0) return;
-    int y_end = v->sy + v->sh;
+    int rw = v->rw > 0 ? v->rw : v->sw;
+    int rh = v->rh > 0 ? v->rh : v->sh;
+    int y_end = v->sy + rh;
     int uh = (v->sub == 420) ? (y_end + 1) / 2 : y_end;
     int uvsz = v->uv_stride * uh;
     const uint8_t *yp = s5l8702_ram_ptr(v->y, (uint32_t)(v->y_stride * y_end));
@@ -3004,16 +3022,16 @@ static void disp_video_blit(uint16_t *composed, const struct disp_video *v,
     int span = rx1 - rx0;
     int div_u = (v->sub == 444) ? 1 : 2;
     for (int i = 0; i < span; i++) {
-        int sx = v->sx + (int)(((long long)(rx0 + i - v->dx) * v->sw) / v->dw);
+        int sx = v->sx + (int)(((long long)(rx0 + i - v->dx) * rw) / v->dw);
         sx_tab[i] = sx;
         ux_tab[i] = sx / div_u;
     }
 
-    int can_neon_1to1 = (v->sx == 0 && v->sw == v->dw && v->sub == 420 && eff_a >= 255 && ((rx0 - v->dx) & 1) == 0);
+    int can_neon_1to1 = (v->sx == 0 && rw == v->dw && v->sub == 420 && eff_a >= 255 && ((rx0 - v->dx) & 1) == 0);
     (void)can_neon_1to1;
 
     for (int dy = ry0; dy < ry1; dy++) {
-        int sy = v->sy + (int)(((long long)(dy - v->dy) * v->sh) / v->dh);
+        int sy = v->sy + (int)(((long long)(dy - v->dy) * rh) / v->dh);
         int uy = sy / (v->sub == 420 ? 2 : 1);
         const uint8_t *yrow = yp + sy * v->y_stride;
         const uint8_t *urow = up + uy * v->uv_stride;
@@ -3092,10 +3110,16 @@ int s5l8702_video_write_rgb565(const uint8_t *rgb, int width, int height) {
     if (!rgb || width <= 0 || height <= 0 || !disp_video_find(&v)) return -1;
     /* Once the decoder owns a plane, a changed plane signature is the guest
      * leaving the movie screen (menu backdrop, Ken Burns art). Never paint
-     * movie frames into that buffer; tell the caller to stop the decoder. */
+     * movie frames into that buffer; tell the caller to stop the decoder.
+     * A new buffer allocation with the same movie layout is a seek/restart:
+     * follow it instead of rejecting every frame (which left the panel on the
+     * guest's uninitialised YUV buffer, green or black). */
     if (disp_video_host_active && disp_video_host_valid &&
-        !disp_video_same(&v, &disp_video_host_sig))
-        return -2;
+        !disp_video_same(&v, &disp_video_host_sig)) {
+        if (!disp_video_same_layout(&v, &disp_video_host_sig))
+            return -2;
+        disp_video_host_sig = v;
+    }
     int uh = (v.sub == 420) ? (v.sh + 1) / 2 : v.sh;
     uint8_t *yp = s5l8702_ram_ptr(v.y, (uint32_t)(v.y_stride * v.sh));
     uint8_t *up = s5l8702_ram_ptr(v.u, (uint32_t)(v.uv_stride * uh));

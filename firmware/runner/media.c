@@ -16,11 +16,17 @@
 #define _GNU_SOURCE
 #include "media.h"
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/mount.h>
+#include <sys/wait.h>
+#endif
 #include <unistd.h>
 
 #define NAME_LEN  256
@@ -69,6 +75,80 @@ static const char *const g_volumes[] = {
     "/mnt/ipod",                /* a manual read-only mount for a test */
     "/data/podium/disk",        /* the guest disk's own mount */
 };
+
+#ifdef __linux__
+/* Trim a trailing newline in place. */
+static void chomp(char *s) {
+    size_t n = strlen(s);
+    while (n && (s[n - 1] == '\n' || s[n - 1] == '\r'))
+        s[--n] = 0;
+}
+
+/* Read one short line from a file. Returns 0 on success, -1 on failure. */
+static int read_line_file(const char *path, char *out, size_t n) {
+    FILE *f = fopen(path, "re");
+    if (!f) return -1;
+    int ok = fgets(out, (int)n, f) != NULL;
+    fclose(f);
+    if (!ok) return -1;
+    chomp(out);
+    return out[0] ? 0 : -1;
+}
+
+/* The Classic volume at /mnt/ipod is a read-only loop mount made before the
+ * guest starts. When a computer syncs files through the guest's USB bridge,
+ * the runner writes the data partition directly, while that loop mount keeps
+ * its own cached FAT and directory data: after a sync it answers EIO or shows
+ * stale files, and the movie helper cannot open the film the guest just
+ * chose (the guest's video plane then shows green with no decoder frames).
+ * Refresh that mount from the same loop backing file and offset before media
+ * paths are resolved, so every movie open sees the disk as it is now. */
+static void refresh_media_mount(void) {
+    if (getenv("PODIUM_MEDIA")) return;        /* a test or config owns the root */
+    FILE *f = fopen("/proc/mounts", "re");
+    if (!f) return;
+    char line[1024], dev[256] = "", mp[256] = "", fstype[32] = "";
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "%255s %255s %31s", dev, mp, fstype) == 3 &&
+            !strcmp(mp, "/mnt/ipod")) break;
+        dev[0] = mp[0] = fstype[0] = 0;
+    }
+    fclose(f);
+    if (!dev[0] || strncmp(dev, "/dev/loop", 9) != 0) return;
+    const char *loop = dev + 5;               /* "loopN" */
+    char path[320], backing[256] = "", offset[32] = "";
+    snprintf(path, sizeof path, "/sys/block/%s/loop/backing_file", loop);
+    if (read_line_file(path, backing, sizeof backing) != 0) return;
+    snprintf(path, sizeof path, "/sys/block/%s/loop/offset", loop);
+    if (read_line_file(path, offset, sizeof offset) != 0) return;
+    if (backing[0] != '/' || access(backing, R_OK) != 0) return;
+    if (umount2("/mnt/ipod", MNT_DETACH) != 0 && errno != EINVAL) {
+        fprintf(stderr, "media: cannot refresh /mnt/ipod: %s\n", strerror(errno));
+        return;
+    }
+    char opts[96];
+    snprintf(opts, sizeof opts, "ro,loop,offset=%s", offset);
+    pid_t pid = fork();
+    if (pid == 0) {
+        execl("/bin/mount", "mount", "-t", fstype, "-o", opts, backing,
+              "/mnt/ipod", (char *)NULL);
+        execl("/usr/bin/mount", "mount", "-t", fstype, "-o", opts, backing,
+              "/mnt/ipod", (char *)NULL);
+        _exit(127);
+    }
+    if (pid < 0) return;
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        fprintf(stderr, "media: could not refresh /mnt/ipod (%s, offset %s)\n",
+                backing, offset);
+    else
+        fprintf(stderr, "media: refreshed /mnt/ipod (%s, offset %s)\n", backing, offset);
+}
+#else
+static void refresh_media_mount(void) {}
+#endif
 
 /* The host path of a volume path through the player's mounts (or PODIUM_MEDIA,
  * a volume root a test or a config overrides). */
@@ -411,6 +491,7 @@ static int first_movie(char *out, size_t out_len) {
 }
 
 int media_file(char *out, size_t out_len) {
+    refresh_media_mount();
     if (m.opened[0] && m.opened_serial > m.select_serial) {
         host_path(out, out_len, m.opened);
         return 0;
@@ -426,6 +507,7 @@ int media_file(char *out, size_t out_len) {
 }
 
 int media_current(char *out, size_t out_len) {
+    refresh_media_mount();
     if (!m.opened[0]) return -1;
     host_path(out, out_len, m.opened);
     return 0;

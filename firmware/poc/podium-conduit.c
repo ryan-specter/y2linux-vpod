@@ -5045,7 +5045,7 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb, 
             if (!name[0])
                 snprintf(name, sizeof name, "My");
             if (!suggestion[0])
-                snprintf(suggestion, sizeof suggestion, "%s's iPod", name);
+                snprintf(suggestion, sizeof suggestion, "%s's Y2", name);
             redraw_name = 0;
         }
         int back = 0;

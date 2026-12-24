@@ -28,6 +28,7 @@ int video_active(void) { return 0; }
 unsigned video_frames(void) { return 0; }
 int video_duration_ms(void) { return 0; }
 int video_elapsed_ms(void) { return 0; }
+int video_seek(int ms) { (void)ms; return -1; }
 const char *video_state(void) { return "idle"; }
 void video_poll(void) {}
 static uint8_t last_frame[320 * 240 * 4];

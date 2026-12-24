@@ -31,6 +31,10 @@ void video_stop(void);
 void video_pause(int on);
 int video_paused(void);
 
+/* Jump the playing film to an absolute position in milliseconds. Restarts
+ * the host decoder at the target and preserves pause state. 0 on success. */
+int video_seek(int ms);
+
 /* 1 while the decoder owns the panel; the guest's own presents are then
  * not shown, as the chip's video overlay would cover them. */
 int video_active(void);

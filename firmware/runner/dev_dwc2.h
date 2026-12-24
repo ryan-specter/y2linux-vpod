@@ -91,7 +91,7 @@ uint32_t dwc2_device_out_dma(uint8_t ep);
 /* Host traffic for a guest-driven device: the packet is queued and the guest's
  * own steps (its interrupt handler, its driver) complete the transfer. */
 void     dwc2_host_send_setup(const uint8_t setup[8]);
-void     dwc2_host_send_status(void);
+int      dwc2_host_send_status(void);
 void     dwc2_host_send_out(uint8_t ep, const uint8_t *buf, uint32_t len);
 unsigned dwc2_host_in_pending(uint8_t ep);
 unsigned dwc2_host_in_take(uint8_t ep, uint8_t *buf, uint32_t cap, uint32_t *got);

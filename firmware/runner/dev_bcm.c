@@ -277,6 +277,30 @@ static uint32_t vc_handle_gencmd(const char *cmd, char *reply, uint32_t reply_ma
         else video_pause(!video_paused());
     } else if (vc_gencmd_word(cmd, "mp_stop")) {
         video_stop();
+    } else if (vc_gencmd_word(cmd, "mp_seek")) {
+        /* The retail player's scrubber sends an absolute position in ms. */
+        const char *a = cmd + strlen("mp_seek");
+        char *end;
+        long ms = strtol(a, &end, 10);
+        if (end != a) video_seek((int)ms);
+    } else if (vc_gencmd_word(cmd, "mp_ff")) {
+        /* Fast-forward: no-arg command moves 10 s ahead; a numeric argument
+         * is a step in ms when the guest supplies one. */
+        const char *a = cmd + strlen("mp_ff");
+        char *end;
+        long ms = strtol(a, &end, 10);
+        if (end == a || ms <= 0) ms = 10000;
+        int cur = video_elapsed_ms();
+        if (video_duration_ms() > 0 && cur + ms > video_duration_ms())
+            ms = video_duration_ms() - cur;
+        video_seek(cur + (int)ms);
+    } else if (vc_gencmd_word(cmd, "mp_rewind")) {
+        const char *a = cmd + strlen("mp_rewind");
+        char *end;
+        long ms = strtol(a, &end, 10);
+        if (end == a || ms <= 0) ms = 10000;
+        int cur = video_elapsed_ms();
+        video_seek(cur - (int)ms);
     } else if (vc_gencmd_word(cmd, "mp_get_status")) {
         /* The guest's own file read may have landed since the select; the
          * first status the mplayer sees then already reads "playing". */
