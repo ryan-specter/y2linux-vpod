@@ -9,14 +9,16 @@
 #   iridium-install --unstage KIND ID
 #   iridium-install --apply              guest stopped: install/remove staged items
 #   iridium-install --remove KIND ID     stage a removal
+#   iridium-install --update-all         stage updates for installed extensions and our Rockbox add-ons
+#   iridium-install --restore-linux      restore Linux extension payloads after a rootfs update
 #   iridium-install --fix-games MOUNT    make the games on a mounted vPod startable
 #   iridium-install --note-installed MOUNT   remember what is on a mounted vPod
 #
-# KIND is clickwheel, game, app or extension. State is installed, update,
-# staged or -. Every failure is one plain sentence in an error<TAB>sentence
-# line on stdout. Only --apply mounts the vPod volume for writing; listing or
-# staging while RepriseOS runs uses the last installed-state file and never
-# writes the guest's volume.
+# KIND is clickwheel, game, app, extension or rockbox (Rockbox add-ons). State
+# is installed, update, staged or -. Every failure is one plain sentence in an
+# error<TAB>sentence line on stdout. Only --apply mounts the vPod volume for
+# writing; listing or staging while RepriseOS runs uses the last installed-state
+# file and never writes the guest's volume.
 set -u
 
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
@@ -28,12 +30,38 @@ ASSEMBLE=${IRIDIUM_REPRISE_ASSEMBLE:-/usr/bin/reprise-assemble}
 SEED=${IRIDIUM_REPRISE_SEED:-/data/podium/guest/classic/extensions}
 BODY=${IRIDIUM_REPRISE_BODY:-/data/podium/guest/classic/reprise.bin}
 # The RepriseOS Installer desktop app reads these same two addresses for its
-# extension and homebrew catalogs. Only our own extensions are not in them.
+# extension and homebrew catalogs. Our own extensions come from our repository
+# and are merged over that catalog, so our ids take precedence.
 BASE=${IRIDIUM_EXTENSION_CATALOG:-https://raw.githubusercontent.com/RepriseOS/extensions/catalog}
 HOMEBREW=${IRIDIUM_HOMEBREW_CATALOG:-https://raw.githubusercontent.com/RepriseOS/homebrew/catalog/catalog-v1.json}
-# Click-wheel game zips come from our repository, with the community mirror as
-# the fallback when the main repository cannot serve one.
+# Click-wheel game zips and our own extension packages come from our
+# repository, with the community mirror as the fallback when the main
+# repository cannot serve one.
 REPO_RAW=${IRIDIUM_GAMES_REPO:-https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main}
+OWN_PACKAGES=${IRIDIUM_OWN_PACKAGES:-https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main/repriseOS-extensions/packages}
+OWN_MIRROR_PACKAGES=
+if [ -z "${IRIDIUM_OWN_PACKAGES:-}${IRIDIUM_OWN_CATALOG:-}" ]; then
+    OWN_MIRROR_PACKAGES=https://raw.githubusercontent.com/y1-community/y2linux-vpod/main/repriseOS-extensions/packages
+fi
+OWN_CATALOG=${IRIDIUM_OWN_CATALOG:-$OWN_PACKAGES/catalog-v1.json}
+OWN_MIRROR_CATALOG=
+[ -z "$OWN_MIRROR_PACKAGES" ] || OWN_MIRROR_CATALOG=$OWN_MIRROR_PACKAGES/catalog-v1.json
+# The copy that came with the image (encapsulated in every first-install zip).
+OWN_SHIPPED=${IRIDIUM_OWN_SHIPPED:-/data/podium/own-extensions}
+# The last live catalog stays in /data so a reboot without Wi-Fi keeps the
+# newest known version and does not offer an older packaged copy as an update.
+OWN_CACHE=${IRIDIUM_OWN_CACHE:-/data/iridium/own-catalog.json}
+ROCKBOX_CATALOG=${IRIDIUM_ROCKBOX_CATALOG:-$OWN_PACKAGES/rockbox/catalog-v1.tsv}
+ROCKBOX_MIRROR_CATALOG=
+[ -z "$OWN_MIRROR_PACKAGES" ] || ROCKBOX_MIRROR_CATALOG=$OWN_MIRROR_PACKAGES/rockbox/catalog-v1.tsv
+ROCKBOX_CACHE=${IRIDIUM_ROCKBOX_CACHE:-/data/iridium/rockbox-catalog.tsv}
+# Linux payloads live under /data/iridium/extensions/<id>/root and are copied
+# into the rootfs (restored by S90conduit after a rootfs update).
+DATA=${IRIDIUM_DATA:-/data/iridium}
+LINUX_DIR=${IRIDIUM_LINUX_DIR:-$DATA/extensions}
+ROOTFS=${IRIDIUM_ROOT:-}
+# The internal copy of the Rockbox folders (iridium-rbupdate --from-disk).
+RB_DISK=${IRIDIUM_RB_DISK:-/data/podium/disk}
 STAGE=${IRIDIUM_STAGED:-/data/iridium/staged}
 STATE_DIR=${IRIDIUM_INSTALL_CACHE:-/run/iridium-install}
 STATE_FILE=${IRIDIUM_INSTALL_STATE:-${STATE_DIR}/installed-state.tsv}
@@ -129,7 +157,7 @@ safe_id() {
 }
 
 kind_ok() {
-    case "$1" in clickwheel|game|app|extension) return 0 ;; esac
+    case "$1" in clickwheel|game|app|extension|rockbox) return 0 ;; esac
     return 1
 }
 
@@ -221,15 +249,16 @@ refresh_state() {
 # to read. Without a network that is the last copy, else SHIPPED, the one that
 # came with this firmware ("-" when there is none).
 catalog_file() { # URL CACHE SHIPPED WHAT
-    local age tmp
-    mkdir -p "$STATE_DIR" "$TMP" 2>/dev/null || :
+    local age tmp urls
+    urls=$1
+    mkdir -p "$STATE_DIR" "$TMP" "$(dirname "$2")" 2>/dev/null || :
     if [ -s "$2" ]; then
         age=$(( $(date +%s 2>/dev/null || echo 0) - $(date -r "$2" +%s 2>/dev/null || echo 0) ))
         [ "$age" -ge 0 ] && [ "$age" -lt 300 ] && { echo "$2"; return 0; }
     fi
     tmp="$TMP/catalog.json"
-    if [ -x "$FETCH" ] && "$FETCH" "$tmp" 0 "$4" "$1" >/dev/null 2>&1 && [ -s "$tmp" ]; then
-        mv "$tmp" "$2" 2>/dev/null || :
+    if [ -x "$FETCH" ] && "$FETCH" "$tmp" 0 "$4" $urls >/dev/null 2>&1 && [ -s "$tmp" ]; then
+        mv "$tmp" "$2" 2>/dev/null || cp "$tmp" "$2" 2>/dev/null || :
     fi
     rm -f "$tmp"
     for tmp in "$2" "$3"; do
@@ -239,16 +268,57 @@ catalog_file() { # URL CACHE SHIPPED WHAT
 }
 
 catalog_json() { catalog_file "$BASE/catalog-v2.json" "$CACHE" - "extension list"; }
+own_catalog_json() {
+    local shipped=-
+    [ -s "$OWN_SHIPPED/catalog-v1.json" ] && shipped=$OWN_SHIPPED/catalog-v1.json
+    catalog_file "$OWN_CATALOG $OWN_MIRROR_CATALOG" "$OWN_CACHE" "$shipped" "own extension list"
+}
 
+# Normalized extension rows, in the same format as rows_for:
+# kind|id|name|version|bytes|sha256|url|file|needs|linux_url|linux_sha|linux_size|source
 ext_catalog_tsv() {
     local f json
-    # id name version sha256 size url needs
     f="$TMP/extensions.tsv"
     [ -s "$f" ] && return 0
     : > "$f"
-    json=$(catalog_json) || return 0
+    : > "$TMP/own.tsv"
+    : > "$TMP/official.tsv"
     [ -x "$ASSEMBLE" ] || return 0
-    "$ASSEMBLE" --catalog "$json" > "$f" 2>/dev/null || return 0
+    if json=$(own_catalog_json); then
+        "$ASSEMBLE" --own-catalog "$json" > "$TMP/own.tsv" 2>/dev/null || : > "$TMP/own.tsv"
+    fi
+    if json=$(catalog_json); then
+        "$ASSEMBLE" --catalog "$json" > "$TMP/official.tsv" 2>/dev/null || : > "$TMP/official.tsv"
+    fi
+    awk -F '\t' -v OFS='|' -v ownfile="$TMP/own.tsv" '
+        FILENAME == ownfile {
+            if ($1 != "") {
+                own[$1] = 1
+                print "extension", $1, $2, $3, $5, $4, $6, "", $7, $8, $9, ($10 == "0" ? "" : $10), "own"
+            }
+            next
+        }
+        $1 != "" && !($1 in own) {
+            print "extension", $1, $2, $3, $5, $4, $6, "", $7, "", "", "", "official"
+        }
+    ' "$TMP/own.tsv" "$TMP/official.tsv" > "$f"
+}
+
+# Our Rockbox add-ons: one TSV line per add-on, fetched from our repo with the
+# mirror and the image copy as fallbacks. Normalized rows:
+# rockbox|id|name|version|bytes|sha256|file|""||""|""|""|own
+rockbox_tsv() {
+    local f json
+    f="$TMP/rockbox.tsv"
+    [ -s "$f" ] && return 0
+    : > "$f"
+    json=$(catalog_file "$ROCKBOX_CATALOG $ROCKBOX_MIRROR_CATALOG" "$ROCKBOX_CACHE" \
+        "$OWN_SHIPPED/rockbox/catalog-v1.tsv" "Rockbox add-on list") || return 0
+    [ -s "$json" ] || return 0
+    awk -F '\t' -v OFS='|' '$1 != "" && $2 != "" && $6 != "" && $3 != "" &&
+        $1 !~ /[\/\\]|\.\./ && $1 !~ /[[:space:]]/ && $6 ~ /^[A-Za-z0-9_.-]+$/ && $6 !~ /\.\./ {
+        print "rockbox", $1, $2, $3, $5, $4, $6, "", "", "", "", "", "own"
+    }' "$json" > "$f"
 }
 
 # RepriseOS's own list of homebrew games and apps (reprise-assemble --catalog):
@@ -287,31 +357,33 @@ rows_for() { # KIND [ID]
         clickwheel)
             [ -f "$GAMES/catalog-clickwheel.tsv" ] || return 0
             # catalog: kind id name version file sha256 size publisher released
-            awk -F '	' -v id="$only" '$1 == "clickwheel" && $2 != "" && (id == "" || $2 == id) {
-                print "clickwheel|" $2 "|" $3 "|" $4 "|" $7 "|" $6 "||" $5 "|"
+            awk -F '\t' -v id="$only" '$1 == "clickwheel" && $2 != "" && (id == "" || $2 == id) {
+                print "clickwheel|" $2 "|" $3 "|" $4 "|" $7 "|" $6 "||" $5 "|||||clickwheel"
             }' "$GAMES/catalog-clickwheel.tsv"
             ;;
         game|app)
             homebrew_tsv
-            awk -F '	' -v kind="$kind" -v id="$only" '$1 == kind && (id == "" || $2 == id) {
-                print kind "|" $2 "|" $3 "|" $4 "|" $6 "|" $5 "|" $7 "||"
+            awk -F '\t' -v kind="$kind" -v id="$only" '$1 == kind && (id == "" || $2 == id) {
+                print kind "|" $2 "|" $3 "|" $4 "|" $6 "|" $5 "|" $7 "||" "||||homebrew"
             }' "$TMP/homebrew.tsv"
             ;;
         extension)
             ext_catalog_tsv
-            awk -F '	' -v ex="$EXCLUDE" -v id="$only" '$1 != "" && $1 != ex && (id == "" || $1 == id) {
-                print "extension|" $1 "|" $2 "|" $3 "|" $5 "|" $4 "|" $6 "||" $7
-            }' "$TMP/extensions.tsv"
+            awk -F '|' -v ex="$EXCLUDE" -v id="$only" '$1 == "extension" && $2 != "" && $2 != ex && (id == "" || $2 == id)' "$TMP/extensions.tsv"
             # The rest of the set that came with this firmware: our own, and all of it offline.
             for f in "$SEED"/${only:-*}.rvx; do
                 [ -f "$f" ] || continue
                 id=$(basename "$f" .rvx)
                 [ "$id" = "$EXCLUDE" ] && continue
-                awk -F '	' -v id="$id" '$1 == id { found = 1 } END { exit !found }' "$TMP/extensions.tsv" && continue
+                awk -F '|' -v id="$id" '$2 == id { found = 1 } END { exit !found }' "$TMP/extensions.tsv" && continue
                 rvx_texts "$f" "$id" | awk -v id="$id" -v rest="$(size_of "$f")|$(sha256 "$f")||$f|" '
                     { t[NR] = $0 }
-                    END { print "extension|" id "|" (t[1] == "" ? id : t[1]) "|" (t[3] == "" ? "-" : t[3]) "|" rest }'
+                    END { print "extension|" id "|" (t[1] == "" ? id : t[1]) "|" (t[3] == "" ? "-" : t[3]) "|" rest "||||seed" }'
             done
+            ;;
+        rockbox)
+            rockbox_tsv
+            awk -F '|' -v id="$only" '$1 == "rockbox" && (id == "" || $2 == id)' "$TMP/rockbox.tsv"
             ;;
     esac
 }
@@ -400,6 +472,11 @@ do_info() {
             if json=$(row_get "$row" 8) && [ -n "$json" ]; then
                 desc=$(rvx_texts "$json" "$id" | sed -n 2p)
                 author=$(rvx_texts "$json" "$id" | sed -n 4p)
+            elif [ "$(row_get "$row" 13)" = own ]; then
+                if json=$(own_catalog_json); then
+                    author=$(ext_json_meta "$json" "$id" author)
+                    desc=$(ext_json_meta "$json" "$id" description)
+                fi
             elif json=$(catalog_json); then
                 author=$(ext_json_meta "$json" "$id" author)
                 desc=$(ext_json_meta "$json" "$id" description)
@@ -425,7 +502,9 @@ download_item() { # url out size name urls...
 
 stage_one() { # kind id
     local kind id d meta row name ver bytes sha url file needs oldifs dep pkg part f now
+    local linux_url linux_sha linux_size source got gotl lpart lfile own_base shipped_linux need m meta_file
     kind=$1 id=$2
+    safe_id "$id" || fail "Bad id: $id."
     d="$STAGE/$kind"
     meta="$d/$id.meta"
     row=$(rows_for "$kind" "$id" | head -n 1)
@@ -433,6 +512,10 @@ stage_one() { # kind id
     name=$(row_get "$row" 3); ver=$(row_get "$row" 4)
     bytes=$(row_get "$row" 5); sha=$(row_get "$row" 6)
     url=$(row_get "$row" 7); file=$(row_get "$row" 8); needs=$(row_get "$row" 9)
+    linux_url=$(row_get "$row" 10); linux_sha=$(row_get "$row" 11); linux_size=$(row_get "$row" 12)
+    source=$(row_get "$row" 13)
+    meta_file=
+    [ "$kind" != rockbox ] || meta_file=$url
     case " $staging_seen " in *" $id "*) return 0 ;; esac
     staging_seen="$staging_seen $id"
     now=$ver
@@ -440,7 +523,13 @@ stage_one() { # kind id
     # Already installed at this exact version: nothing to fetch or restart for.
     # The note can still be about the card that was in before, so look again.
     [ "$(state_of "$kind" "$id" "$now")" != installed ] || refresh_state
-    if [ "$(state_of "$kind" "$id" "$now")" = installed ]; then
+    need=0
+    [ "$(state_of "$kind" "$id" "$now")" = installed ] || need=1
+    if [ "$kind" = extension ] && [ -n "$linux_sha" ]; then
+        # The package can stay the same while its Linux payload changes.
+        [ "$(cat "$LINUX_DIR/$id/linux.sha" 2>/dev/null || :)" = "$linux_sha" ] || need=1
+    fi
+    if [ "$need" = 0 ]; then
         progress 100 "$name is already installed"
         return 0
     fi
@@ -454,8 +543,10 @@ stage_one() { # kind id
         IFS=$oldifs
     fi
     if [ -f "$meta" ] && [ -f "$d/$id.pkg" ] && [ "$(sha256 "$d/$id.pkg")" = "$sha" ]; then
-        say "$name is already staged"
-        return 0
+        if [ -z "$linux_url" ] || { [ -f "$d/$id.linux" ] && [ "$(meta_field linux_sha256 "$meta")" = "$linux_sha" ] && [ "$(sha256 "$d/$id.linux")" = "$linux_sha" ]; }; then
+            say "$name is already staged"
+            return 0
+        fi
     fi
     mkdir -p "$d" || fail "Your Y2 is out of space."
     pkg="$d/$id.pkg"
@@ -485,11 +576,35 @@ stage_one() { # kind id
             [ "$pointer" = 0 ] || fail "Download failed: $name (Git LFS pointer, not the package)."
             no_download "$name"
         }
-    elif [ -n "$file" ]; then
+    elif [ -n "$file" ] && [ "$kind" != rockbox ]; then
         # An extension that came with this firmware.
         cp "$file" "$part" || fail "Your Y2 is out of space."
+    elif [ "$source" = own ]; then
+        # Our own packages and Rockbox add-ons: our repository, the community
+        # mirror, then the copy packed into this image. Rockbox files live in
+        # the rockbox/ folder of the packages directory.
+        own_base=$OWN_PACKAGES
+        [ "$kind" = rockbox ] && own_base=$OWN_PACKAGES/rockbox
+        set -- "$own_base/$url"
+        [ -z "$OWN_MIRROR_PACKAGES" ] || {
+            m=$OWN_MIRROR_PACKAGES
+            [ "$kind" = rockbox ] && m=$OWN_MIRROR_PACKAGES/rockbox
+            set -- "$@" "$m/$url"
+        }
+        got=0
+        for item_url in "$@"; do
+            rm -f "$part"
+            download_item "$part" "$bytes" "$name" "$item_url" || continue
+            [ -s "$part" ] && { got=1; break; }
+        done
+        shipped_linux=$OWN_SHIPPED
+        [ "$kind" = rockbox ] && shipped_linux=$OWN_SHIPPED/rockbox
+        if [ "$got" != 1 ] && [ -f "$shipped_linux/$url" ] && [ "$(sha256 "$shipped_linux/$url")" = "$sha" ]; then
+            cp "$shipped_linux/$url" "$part" && got=1
+        fi
+        [ "$got" = 1 ] || no_download "$name"
     else
-        # The extension catalog's addresses start at its own folder.
+        # The official RepriseOS extension catalog's addresses start at its own folder.
         [ "$kind" = extension ] && url=$BASE/$url
         download_item "$part" "$bytes" "$name" "$url" || no_download "$name"
     fi
@@ -499,9 +614,41 @@ stage_one() { # kind id
         fail "$name was damaged on the way. Try again."
     fi
     mv "$part" "$pkg" || fail "Your Y2 is out of space."
+    lfile=
+    if [ "$kind" = extension ] && [ -n "$linux_url" ]; then
+        progress 70 "Staging $name parts"
+        lpart="$d/$id.linux.part"
+        lfile="$d/$id.linux"
+        rm -f "$lpart" "$lfile"
+        own_base=$OWN_PACKAGES
+        [ "$source" = own ] || own_base=$BASE
+        set -- "$own_base/$linux_url"
+        if [ "$source" = own ] && [ -n "$OWN_MIRROR_PACKAGES" ]; then
+            set -- "$@" "$OWN_MIRROR_PACKAGES/$linux_url"
+        fi
+        gotl=0
+        for item_url in "$@"; do
+            rm -f "$lpart"
+            download_item "$lpart" "$linux_size" "$name parts" "$item_url" || continue
+            [ -s "$lpart" ] && { gotl=1; break; }
+        done
+        if [ "$gotl" != 1 ] && [ "$source" = own ] && [ -f "$OWN_SHIPPED/$linux_url" ] &&
+           [ "$(sha256 "$OWN_SHIPPED/$linux_url")" = "$linux_sha" ]; then
+            cp "$OWN_SHIPPED/$linux_url" "$lpart" && gotl=1
+        fi
+        if [ "$gotl" != 1 ]; then
+            rm -f "$pkg" "$meta" "$lpart" "$lfile"
+            no_download "$name parts"
+        fi
+        if [ "$(sha256 "$lpart")" != "$linux_sha" ]; then
+            rm -f "$pkg" "$meta" "$lpart" "$lfile"
+            fail "$name parts were damaged on the way. Try again."
+        fi
+        mv "$lpart" "$lfile" || fail "Your Y2 is out of space."
+    fi
     # Meta last: a stage is complete only when its meta exists.
-    printf 'kind=%s\nid=%s\nname=%s\nversion=%s\nsha256=%s\nbytes=%s\n' \
-        "$kind" "$id" "$name" "$ver" "$sha" "$bytes" > "$meta.new" &&
+    printf 'kind=%s\nid=%s\nname=%s\nversion=%s\nsha256=%s\nbytes=%s\nsource=%s\nlinux_sha256=%s\nlinux_bytes=%s\nfile=%s\n' \
+        "$kind" "$id" "$name" "$ver" "$sha" "$bytes" "$source" "$linux_sha" "$linux_size" "$meta_file" > "$meta.new" &&
     mv "$meta.new" "$meta" || fail "Your Y2 is out of space."
     progress 100 "Staged $name"
 }
@@ -527,8 +674,199 @@ do_unstage() {
     safe_id "$id" || fail "Bad id: $id."
     meta="$STAGE/$kind/$id.meta"
     [ -f "$meta" ] || fail "Not staged: $id."
-    rm -f "$STAGE/$kind/$id.pkg" "$meta" "$STAGE/$kind/$id.pkg.part"
+    rm -f "$STAGE/$kind/$id.pkg" "$meta" "$STAGE/$kind/$id.pkg.part" "$STAGE/$kind/$id.linux"
     say "ok	Removed staged $id"
+}
+
+# ---- Linux extension payloads ---------------------------------------------
+
+# Put the files of a Linux payload in the rootfs and remember the copy under
+# /data/iridium/extensions/<id>/root. The previous rootfs file is kept in
+# backup/ so removing the extension restores it.
+apply_linux() { # ID ARCHIVE NAME
+    local id archive name new old backup rel src dst sum
+    id=$1 archive=$2 name=${3:-$1}
+    safe_id "$id" || fail "Bad extension id: $id."
+    [ -f "$archive" ] || fail "$name parts are missing."
+    new="$LINUX_DIR/$id/root.new.$$"
+    old="$LINUX_DIR/$id/root"
+    backup="$LINUX_DIR/$id/backup"
+    rm -rf "$new"
+    mkdir -p "$new" "$backup" || fail "Your Y2 is out of space."
+    tar -tzf "$archive" > "$TMP/linux.list" 2>/dev/null || {
+        rm -rf "$new"
+        fail "$name parts can't be unpacked."
+    }
+    if [ ! -s "$TMP/linux.list" ] || grep -Eq '(^/|(^|/)\.\.(/|$))' "$TMP/linux.list"; then
+        rm -rf "$new"
+        fail "$name parts are not safe to unpack."
+    fi
+    if ! tar -xzf "$archive" -C "$new" 2>/dev/null; then
+        rm -rf "$new"
+        fail "$name parts can't be unpacked."
+    fi
+    if find "$new" \! -type f \! -type d | grep -q .; then
+        rm -rf "$new"
+        fail "$name parts contain an unsupported entry."
+    fi
+    (cd "$new" && find . -type f | sed 's#^\./##' | sort) > "$TMP/linux.new.list"
+    if [ ! -s "$TMP/linux.new.list" ]; then
+        rm -rf "$new"
+        fail "$name parts are empty."
+    fi
+    while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        case "$rel" in
+            *..*|/*) rm -rf "$new"; fail "$name parts are not safe to unpack." ;;
+        esac
+        dst="$ROOTFS/$rel"
+        if [ -f "$dst" ]; then
+            if [ -f "$old/$rel" ] && cmp -s "$old/$rel" "$dst"; then
+                :                       # our previous payload file
+            elif [ ! -f "$backup/$rel" ]; then
+                mkdir -p "$backup/$(dirname "$rel")" || { rm -rf "$new"; fail "Your Y2 is out of space."; }
+                cp -p "$dst" "$backup/$rel" 2>/dev/null || cp "$dst" "$backup/$rel" ||
+                    { rm -rf "$new"; fail "Cannot save the old $rel."; }
+            fi
+        fi
+        mkdir -p "$(dirname "$dst")" || { rm -rf "$new"; fail "Your Y2 is out of space."; }
+        src="$new/$rel"
+        rm -f "$dst.new.$$"
+        if ! cp -p "$src" "$dst.new.$$" 2>/dev/null; then
+            cp "$src" "$dst.new.$$" || { rm -rf "$new"; fail "Cannot install $name parts."; }
+            chmod 755 "$dst.new.$$" 2>/dev/null || :
+        fi
+        cmp -s "$src" "$dst.new.$$" && mv -f "$dst.new.$$" "$dst" ||
+            { rm -f "$dst.new.$$"; rm -rf "$new"; fail "Cannot install $name parts."; }
+    done < "$TMP/linux.new.list"
+    # Files that an earlier payload installed and this one no longer ships.
+    if [ -f "$LINUX_DIR/$id/files.list" ]; then
+        while IFS= read -r rel; do
+            [ -n "$rel" ] || continue
+            grep -qxF "$rel" "$TMP/linux.new.list" && continue
+            dst="$ROOTFS/$rel"
+            if [ -f "$backup/$rel" ]; then
+                [ -f "$dst" ] && [ -f "$old/$rel" ] && cmp -s "$old/$rel" "$dst" &&
+                    cp -p "$backup/$rel" "$dst" 2>/dev/null || :
+            elif [ -f "$dst" ] && [ -f "$old/$rel" ] && cmp -s "$old/$rel" "$dst"; then
+                rm -f "$dst"
+            fi
+        done < "$LINUX_DIR/$id/files.list"
+    fi
+    rm -rf "$old"
+    mv "$new" "$old" || fail "Your Y2 is out of space."
+    cp "$TMP/linux.new.list" "$LINUX_DIR/$id/files.list.new" &&
+        mv -f "$LINUX_DIR/$id/files.list.new" "$LINUX_DIR/$id/files.list" ||
+        fail "Your Y2 is out of space."
+    sum=$(sha256 "$archive")
+    [ -n "$sum" ] && printf '%s\n' "$sum" > "$LINUX_DIR/$id/linux.sha" || :
+}
+
+# Undo a Linux payload: restore the rootfs files saved in backup/, or remove
+# files that still match the payload. Used by --remove and extension removal.
+remove_linux() { # ID
+    local id root backup rel dst
+    id=$1
+    safe_id "$id" || return 0
+    root="$LINUX_DIR/$id/root"
+    backup="$LINUX_DIR/$id/backup"
+    [ -d "$LINUX_DIR/$id" ] || return 0
+    if [ -f "$LINUX_DIR/$id/files.list" ]; then
+        while IFS= read -r rel; do
+            [ -n "$rel" ] || continue
+            case "$rel" in *..*|/*) continue ;; esac
+            dst="$ROOTFS/$rel"
+            if [ -f "$backup/$rel" ]; then
+                mkdir -p "$(dirname "$dst")" || continue
+                cp -p "$backup/$rel" "$dst.new.$$" 2>/dev/null &&
+                    mv -f "$dst.new.$$" "$dst" 2>/dev/null || rm -f "$dst.new.$$"
+            elif [ -f "$dst" ] && [ -f "$root/$rel" ] && cmp -s "$root/$rel" "$dst"; then
+                rm -f "$dst"
+            fi
+        done < "$LINUX_DIR/$id/files.list"
+    fi
+    rm -rf "$LINUX_DIR/$id"
+}
+
+# S90conduit calls this at boot: an upstream rootfs update can replace our
+# files, so copy every active payload back into the rootfs when it differs.
+restore_linux() {
+    local id root rel src dst
+    local restored=0
+    [ -d "$LINUX_DIR" ] || return 0
+    for root in "$LINUX_DIR"/*/root; do
+        [ -d "$root" ] || continue
+        id=${root%/root}; id=${id##*/}
+        safe_id "$id" || continue
+        [ -f "$LINUX_DIR/$id/files.list" ] || continue
+        while IFS= read -r rel; do
+            [ -n "$rel" ] || continue
+            case "$rel" in *..*|/*) continue ;; esac
+            src="$root/$rel"
+            [ -f "$src" ] || continue
+            dst="$ROOTFS/$rel"
+            cmp -s "$src" "$dst" 2>/dev/null && continue
+            mkdir -p "$(dirname "$dst")" || continue
+            cp -p "$src" "$dst.new.$$" 2>/dev/null &&
+                mv -f "$dst.new.$$" "$dst" 2>/dev/null && restored=$((restored + 1)) ||
+                rm -f "$dst.new.$$"
+        done < "$LINUX_DIR/$id/files.list"
+    done
+    [ "$restored" -eq 0 ] || say "restored $restored extension file(s)"
+    return 0
+}
+
+# One Rockbox add-on: install it in every Rockbox profile on the vPod drive,
+# including every .rockbox-<fork> folder, and in the internal disk copy.
+apply_rockbox_addon() { # PKG ID FNAME NAME
+    local pkg=$1 id=$2 fname=$3 name=$4 rb dst placed=0
+    for rb in "$MNT"/.rockbox "$MNT"/.rockbox-*; do
+        [ -d "$rb" ] || continue
+        mkdir -p "$rb/rocks/apps" || fail "Your iPod is full."
+        dst="$rb/rocks/apps/$fname"
+        cp "$pkg" "$dst.new.$$" && cmp -s "$pkg" "$dst.new.$$" && mv -f "$dst.new.$$" "$dst" ||
+            { rm -f "$dst.new.$$"; fail "Cannot install $name."; }
+        placed=$((placed + 1))
+    done
+    if [ "$placed" -eq 0 ]; then
+        mkdir -p "$MNT/.rockbox/rocks/apps" || fail "Your iPod is full."
+        dst="$MNT/.rockbox/rocks/apps/$fname"
+        cp "$pkg" "$dst.new.$$" && cmp -s "$pkg" "$dst.new.$$" && mv -f "$dst.new.$$" "$dst" ||
+            { rm -f "$dst.new.$$"; fail "Cannot install $name."; }
+    fi
+    for rb in "$RB_DISK"/.rockbox "$RB_DISK"/.rockbox-*; do
+        [ -d "$rb" ] || continue
+        mkdir -p "$rb/rocks/apps" 2>/dev/null || continue
+        cp "$pkg" "$rb/rocks/apps/$fname.new.$$" 2>/dev/null &&
+            mv -f "$rb/rocks/apps/$fname.new.$$" "$rb/rocks/apps/$fname" 2>/dev/null ||
+            rm -f "$rb/rocks/apps/$fname.new.$$" 2>/dev/null || :
+    done
+}
+
+# Update every installed RepriseOS/vPod extension and all our Rockbox add-ons.
+# Staging only: the caller runs --apply when the guest is stopped.
+do_update_all() {
+    local kind id name ver bytes sha url file needs linux_url linux_sha linux_size source st
+    mkdir -p "$TMP" || fail "Your Y2 is out of space."
+    staging_seen=
+    refresh_state
+    rows_for extension > "$TMP/update-extensions" || :
+    while IFS='|' read -r kind id name ver bytes sha url file needs linux_url linux_sha linux_size source; do
+        [ "$kind" = extension ] && [ -n "$id" ] && [ "$id" != "$EXCLUDE" ] || continue
+        st=$(state_get extension "$id")
+        [ -n "$st" ] || continue
+        stage_one extension "$id"
+    done < "$TMP/update-extensions"
+    rows_for rockbox > "$TMP/update-rockbox" || :
+    while IFS='|' read -r kind id name ver bytes sha url file needs linux_url linux_sha linux_size source; do
+        [ "$kind" = rockbox ] && [ -n "$id" ] || continue
+        stage_one rockbox "$id"
+    done < "$TMP/update-rockbox"
+    if [ -n "$(find "$STAGE/extension" "$STAGE/rockbox" -name '*.meta' 2>/dev/null | head -n 1)" ]; then
+        say "ok\tUpdates are ready"
+    else
+        say "ok\tEverything is up to date"
+    fi
 }
 
 do_remove() {
@@ -537,6 +875,7 @@ do_remove() {
     kind_ok "$kind" || fail "Unknown kind: $kind."
     safe_id "$id" || fail "Bad id: $id."
     case "$kind:$id" in
+        rockbox:*) fail "Rockbox add-ons update in place and can't be removed." ;;
         extension:extension-manager|extension:folder-sync)
             fail "Get More... needs this extension. It can't be removed." ;;
     esac
@@ -620,7 +959,7 @@ apply_clickwheel() { # pkg id name
 }
 
 do_apply() {
-    local n m k id rel src d meta pkg name dst fw
+    local n m k id rel src d meta pkg name dst fw linux_sha fname
     need_volume_rw
     mkdir -p "$TMP"
     # Install state is rewritten from the volume after applying; first apply
@@ -637,6 +976,7 @@ do_apply() {
                 mkdir -p "$MNT/$(dirname "$rel")" || fail "Your iPod is full."
                 drop "$rel" 2>/dev/null
                 mv "$src" "$MNT/$rel" || fail "Cannot remove $id."
+                [ "$k" = extension ] && remove_linux "$id"
                 say "removed $id"
             else
                 say "already removed $id"
@@ -667,6 +1007,17 @@ do_apply() {
                         mkdir -p "$SEED" 2>/dev/null || :
                         cp "$pkg" "$SEED/$id.rvx.new" && mv "$SEED/$id.rvx.new" "$SEED/$id.rvx" 2>/dev/null || :
                     fi
+                    linux_sha=$(meta_field linux_sha256 "$meta")
+                    if [ -n "$linux_sha" ] && [ -f "$d/$id.linux" ]; then
+                        [ "$(sha256 "$d/$id.linux")" = "$linux_sha" ] || {
+                            rm -f "$d/$id.linux" "$pkg" "$meta"
+                            fail "Staged $name parts are damaged. Install it again."
+                        }
+                        apply_linux "$id" "$d/$id.linux" "$name"
+                    elif [ -d "$LINUX_DIR/$id" ]; then
+                        remove_linux "$id"
+                    fi
+                    rm -f "$d/$id.linux"
                     ;;
                 clickwheel)
                     apply_clickwheel "$pkg" "$id" "$name"
@@ -683,6 +1034,25 @@ do_apply() {
             n=$((n + 1))
         done
     done
+    if [ -d "$STAGE/rockbox" ]; then
+        for meta in "$STAGE/rockbox"/*.meta; do
+            [ -f "$meta" ] || continue
+            id=$(basename "$meta" .meta)
+            pkg="$STAGE/rockbox/$id.pkg"
+            name=$(meta_field name "$meta"); name=${name:-$id}
+            fname=$(meta_field file "$meta")
+            [ -n "$fname" ] || fname="$id.rock"
+            case "$id$fname" in
+                *..*|*/*|*\*) rm -f "$meta"; fail "Bad Rockbox add-on: $id." ;;
+            esac
+            [ -f "$pkg" ] || { rm -f "$meta"; fail "Staged $name is missing its file."; }
+            progress 90 "Installing $name"
+            apply_rockbox_addon "$pkg" "$id" "$fname" "$name"
+            rm -f "$pkg" "$meta"
+            say "installed $name"
+            n=$((n + 1))
+        done
+    fi
     if [ -f "$BODY" ]; then
         fw="$MNT/Reprise/Firmware/reprise.bin"
         if ! cmp -s "$BODY" "$fw" 2>/dev/null; then
@@ -730,7 +1100,7 @@ write_installed_list() {
 
 # ---- entry ----------------------------------------------------------------
 
-[ $# -ge 1 ] || { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+[ $# -ge 1 ] || { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 TMP=$(mktemp -d /run/iridium-install.XXXXXX 2>/dev/null || mktemp -d /tmp/iridium-install.XXXXXX) ||
     fail "Your Y2 is out of space."
 case "$1" in
@@ -761,6 +1131,12 @@ case "$1" in
     --apply)
         [ $# -eq 1 ] || fail "--apply takes no arguments."
         do_apply ;;
+    --update-all)
+        [ $# -eq 1 ] || fail "--update-all takes no arguments."
+        do_update_all ;;
+    --restore-linux)
+        [ $# -eq 1 ] || fail "--restore-linux takes no arguments."
+        restore_linux ;;
     --fix-games)
         [ $# -eq 2 ] && [ -d "$2" ] || fail "Give the mounted vPod."
         do_fix_games "$2" ;;
@@ -768,7 +1144,7 @@ case "$1" in
         [ $# -eq 2 ] && [ -d "$2" ] || fail "Give the mounted vPod."
         note_installed "$2" ;;
     -h|--help)
-        sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
+        sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' ;;
     *)
         fail "Unknown option: $1" ;;
 esac

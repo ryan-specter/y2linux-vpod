@@ -77,7 +77,13 @@ SDK 2.6 set no longer loads. `extensions/` holds:
 On the player, `iridium-install` and `iridium-extension-catalog` read the same
 RepriseOS catalog URLs as the desktop app. Click-wheel game zips come from
 `games/clickwheel-games` in `ryan-specter/y2linux-vpod`, with
-`y1-community/y2linux-vpod` as the fallback.
+`y1-community/y2linux-vpod` as the fallback. Our own packages are in
+`repriseOS-extensions/packages/` in the same repositories and are merged over
+the official catalog; every first-install image also embeds them at
+`/data/podium/own-extensions/`. Those packages can carry a Linux payload (a
+tar.gz of rootfs files, for example YouTube Music's helpers) and our Rockbox
+add-ons for every `.rockbox*` fork. **Get More > Update Extensions** updates
+all installed extensions and Rockbox add-ons. See `docs/EXTENSIONS.md`.
 
 The other catalog extensions are not seeded: they have not been run on the
 vPod, and on 2026-12-14 an older `surround` crashed the guest at start.

@@ -8505,6 +8505,7 @@ static int radio_cmd(uint32_t op, char *req, struct radio_cmd *c) {
         { 26, 1, "download", 30000 },      { 27, 1, "search", 20000 },
         { 34, 2, "--list", 10000 },        { 35, 2, "--info", 10000 },
         { 36, 2, "--stage", 300000 },       { 37, 2, "--remove", 10000 },
+        { 40, 2, "--update-all", 300000 },
         { 38, 0, "wifi-online", 15000 },
         { 39, 0, "system-poweroff", 5000 },
     };

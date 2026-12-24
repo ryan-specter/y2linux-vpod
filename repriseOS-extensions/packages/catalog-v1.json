@@ -1,0 +1,210 @@
+{
+  "schema_version": 2,
+  "name": "vPod and Iridium RepriseOS extensions",
+  "repository": "https://github.com/ryan-specter/y2linux-vpod",
+  "extensions": [
+    {
+      "id": "bluetooth",
+      "name": "Bluetooth",
+      "description": "Pair, connect and switch Bluetooth audio headphones and speakers from Settings.",
+      "author": "RepriseOS contributors",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.1.0",
+          "api": "2.12",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "bluetooth.rvx",
+            "sha256": "8dc35366ea65f049813f824c18258c099f193f22346e0c0143a527849a68ccb6",
+            "size": 10572
+          }
+        }
+      ]
+    },
+    {
+      "id": "credits",
+      "name": "Credits",
+      "description": "Show the donors, the open source projects we donate to and the projects Iridium and vPod are built with.",
+      "author": "Ryan Specter",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.1.0",
+          "api": "2.4",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "credits.rvx",
+            "sha256": "03928a5b1a38521820af18468a032400964ebdc982397e52fa0009dc83db591c",
+            "size": 3024
+          }
+        }
+      ]
+    },
+    {
+      "id": "ext-diag",
+      "name": "ExtDiag",
+      "description": "Shows why each installed extension did or did not start.",
+      "author": "Iridium",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.1.0",
+          "api": "2.5",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "ext-diag.rvx",
+            "sha256": "2adf3cc26ecc8e1fa11c253239ce017a830d644bc765bdd7f81abec6464ceb86",
+            "size": 1720
+          }
+        }
+      ]
+    },
+    {
+      "id": "extension-manager",
+      "name": "Get More...",
+      "description": "Games, apps and extensions in one place: information, install, update and remove.",
+      "author": "Iridium",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.5.0",
+          "api": "2.12",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "extension-manager.rvx",
+            "sha256": "c1efdd40ef6a80287a7fa4670945afcfa7399cd7dfc0f2b229d703ea3933486c",
+            "size": 15048
+          }
+        }
+      ]
+    },
+    {
+      "id": "power-off",
+      "name": "Power Off",
+      "description": "Turns the Y2 off from Settings. The iPod shows Powering Off while the host unmounts and powers down.",
+      "author": "Iridium",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.1.0",
+          "api": "2.12",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "power-off.rvx",
+            "sha256": "2c27ac0f4ccff63698c5c03bb728fae54164fd23014e36022bee1941867847ac",
+            "size": 2128
+          }
+        }
+      ]
+    },
+    {
+      "id": "reprise-update",
+      "name": "Update RepriseOS",
+      "description": "Asks the Iridium menu to install the latest RepriseOS from Wi-Fi.",
+      "author": "Iridium",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.2.0",
+          "api": "2.12",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "reprise-update.rvx",
+            "sha256": "5880753ce52dbcc9423fce99e3305bcd8e0e665077f48dea67ab100c7aec2a63",
+            "size": 1024
+          }
+        }
+      ]
+    },
+    {
+      "id": "voice-memos",
+      "name": "Voice Memos",
+      "description": "Shows the stock Voice Memos screen and its recording rows.",
+      "author": "Iridium",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.1.0",
+          "api": "2.12",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "voice-memos.rvx",
+            "sha256": "c58583bef596540aa463548bdb166ba6b98b7c27cf6518b75222d7763b9567b6",
+            "size": 696
+          }
+        }
+      ]
+    },
+    {
+      "id": "wifi",
+      "name": "Wi-Fi",
+      "description": "View Wi-Fi connection status, scan access points and manage saved networks from Settings.",
+      "author": "RepriseOS contributors",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.1.0",
+          "api": "2.12",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "wifi.rvx",
+            "sha256": "162b33a131d83dcbee6227bd218f6bede4e7650d07d142d03eaf3ae3ad4bd845",
+            "size": 15740
+          }
+        }
+      ]
+    },
+    {
+      "id": "youtube-music",
+      "name": "YouTube Music",
+      "description": "Search YouTube Music and download songs to this iPod.",
+      "author": "vPod contributors",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.3.0",
+          "api": "2.12",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "youtube-music.rvx",
+            "sha256": "c1e46ecc4920cff4f9892a171e816612a4741f8af13181febed1211daa7d2f90",
+            "size": 17656
+          },
+          "linux": {
+            "url": "linux/youtube-music.tar.gz",
+            "sha256": "565af676e5b2d1053782446f079ae86c550c2310d5e6e2db42b5254b7f9c980a",
+            "size": 297569
+          }
+        }
+      ]
+    }
+  ]
+}

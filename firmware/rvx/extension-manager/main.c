@@ -63,7 +63,7 @@ static const uint8_t btn_ok_data[BTN_OK_SIZE * BTN_OK_SIZE] = {
 enum { KINDS = 4 };
 enum { KIND_CLICKWHEEL, KIND_GAME, KIND_APP, KIND_EXTENSION };
 enum { ST_NONE, ST_INSTALLED, ST_UPDATE, ST_STAGED };
-enum { CATEGORIES = 4 };
+enum { CATEGORIES = 5 };
 
 static const char *const kind_names[KINDS] = { "clickwheel", "game", "app", "extension" };
 
@@ -103,6 +103,7 @@ static const rv_text_id remove_buttons[] = { RV_TEXT_STOCK(cancel), RV_TEXT(remo
 static const rv_text_id open_get_more_buttons[] = { RV_TEXT_STOCK(cancel), RV_TEXT(open_get_more_ok) };
 
 static void say(const char *title, const char *text);
+static void update_extensions(void);
 
 static int open_get_more_chosen(const struct rv_context *ctx, uint32_t button)
 {
@@ -337,16 +338,19 @@ static const char *category_row(const struct rv_context *ctx, uint32_t index, co
     case KIND_CLICKWHEEL: return T(clickwheel_games);
     case KIND_GAME: return T(reprise_games);
     case KIND_APP: return T(apps);
-    default: return T(extensions);
+    case KIND_EXTENSION: return T(extensions);
+    default: return T(update_extensions);
     }
 }
 
 static int category_select(const struct rv_context *ctx, uint32_t index)
 {
     (void)ctx;
-    if (index < CATEGORIES) {
+    if (index < (uint32_t)KINDS) {
         list_kind = (int)index;
         rv_ui_push(self, "extras-list", NULL);
+    } else if (index == (uint32_t)KINDS) {
+        update_extensions();
     }
     return 0;
 }
@@ -550,6 +554,25 @@ static int remove_chosen(const struct rv_context *ctx, uint32_t button)
         return 1;
     start_remove();
     return 0;
+}
+
+static void update_done(int ok, char *text)
+{
+    working_close();
+    if (!ok) {
+        say(T(update_extensions), text);
+        return;
+    }
+    radio_copy(info.name, sizeof info.name, T(update_extensions));
+    restart_after();
+}
+
+/* Get the newest versions of every installed RepriseOS/vPod extension and
+ * our Rockbox add-ons, then restart into the applying page. */
+static void update_extensions(void)
+{
+    working_start(self, "extras-working", T(update_extensions), T(updating_extensions),
+                  JOB_OP_UPDATE, NULL, update_done);
 }
 
 static void do_action(void)

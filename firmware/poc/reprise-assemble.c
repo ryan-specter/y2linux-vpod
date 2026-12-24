@@ -466,7 +466,7 @@ static int print_homebrew(int list)
  * and the ids it requires, separated by tabs. The catalog lists releases
  * newest first and holds none that no published RepriseOS can run. An entry
  * with anything unexpected in it is left out. */
-static int print_catalog(const char *path)
+static int print_catalog(const char *path, int with_linux)
 {
     jescapes = 1;
     int top = parse_object(path, "the extension catalog");
@@ -499,6 +499,20 @@ static int print_catalog(const char *path)
                 if (jn[q].type == J_STR && jn[q].n && jn[q].n < sizeof req &&
                     strspn(jn[q].s, LOWER) >= jn[q].n)
                     printf("%s%.*s", comma++ ? "," : "", (int)jn[q].n, jn[q].s);
+            if (with_linux) {
+                /* Our own catalog can name a Linux payload (root tar.gz) beside
+                 * the RepriseOS package: linux_url, linux_sha256, linux_size. */
+                char lurl[256] = "", lsha[72] = "";
+                unsigned long long lsize = 0;
+                int lin = jget(r, "linux");
+                if (lin >= 0 && jn[lin].type == J_OBJ &&
+                    strlen(plain(lin, "sha256", "0123456789abcdef", lsha, sizeof lsha)) == 64 &&
+                    plain(lin, "url", LOWER UPPER "/._", lurl, sizeof lurl)[0] && !strstr(lurl, ".."))
+                    lsize = jnum(lin, "size");
+                else
+                    lurl[0] = lsha[0] = 0;
+                printf("\t%s\t%s\t%llu", lurl, lsha, lsize);
+            }
             printf("\n");
             break;
         }
@@ -511,11 +525,14 @@ int main(int argc, char **argv)
     if (argc == 4 && strcmp(argv[1], "--files") == 0)
         return print_component(argv[2], argv[3]);
     if (argc == 3 && strcmp(argv[1], "--catalog") == 0)
-        return print_catalog(argv[2]);
+        return print_catalog(argv[2], 0);
+    if (argc == 3 && strcmp(argv[1], "--own-catalog") == 0)
+        return print_catalog(argv[2], 1);
     if (argc != 5) {
         fprintf(stderr, "usage: reprise-assemble RECIPE DATA OSOS OUT\n"
                         "       reprise-assemble --files MANIFEST COMPONENT\n"
-                        "       reprise-assemble --catalog CATALOG\n");
+                        "       reprise-assemble --catalog CATALOG\n"
+                        "       reprise-assemble --own-catalog CATALOG\n");
         return 2;
     }
     size_t dlen, olen;

@@ -1183,6 +1183,7 @@ enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_USB, TOOL_YOUTUBE,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_CARD_RESET,
                TOOL_REPRISE_UPDATE,
                TOOL_REPRISE_EXTENSIONS, TOOL_REPRISE_GAMES, TOOL_REPRISE_APPS, TOOL_GAMES,
+               TOOL_UPDATE_EXTENSIONS,
                TOOL_THEME, TOOL_SSH_TOGGLE,
                TOOL_SSH_USB, TOOL_WIFI_GUEST, TOOL_KEEP_AWAKE,
                TOOL_VNC, TOOL_VNC_MODE, TOOL_VNC_SHOW, TOOL_DESKTOP_PASSWORD,
@@ -1562,6 +1563,7 @@ static void menu_build(struct menu *m, int id)
                 menu_add(m, "RepriseOS Games", NULL, ROW_TOOL, TOOL_REPRISE_GAMES);
                 menu_add(m, "RepriseOS Apps", NULL, ROW_TOOL, TOOL_REPRISE_APPS);
                 menu_add(m, "RepriseOS Extensions", NULL, ROW_TOOL, TOOL_REPRISE_EXTENSIONS);
+                menu_add(m, "Update Extensions", NULL, ROW_TOOL, TOOL_UPDATE_EXTENSIONS);
             }
         }
         if (xp_desktop && xp_packages && access(DESKTOP_TOOL, X_OK) == 0)
@@ -1685,7 +1687,7 @@ static void menu_build(struct menu *m, int id)
     } else if (id == SCREEN_DEVELOPER) {
         m->title = "Developer";
         if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/bin/mkfs.fat", X_OK) == 0)
-            menu_add(m, "Erase as FAT32", "Default, all computers", ROW_TOOL, TOOL_FORMAT_WIN);
+            menu_add(m, "Erase", "FAT32, works with all computers", ROW_TOOL, TOOL_FORMAT_WIN);
         if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/sbin/mkfs.hfsplus", X_OK) == 0)
             menu_add(m, "Erase as HFS+", "Experimental, Mac only", ROW_TOOL, TOOL_FORMAT_MAC);
         menu_add(m, "Onboarding and resets make FAT32", NULL, ROW_NOTE, 0);
@@ -4189,16 +4191,16 @@ static void wait_bg_emulator(struct panel *p);
 
 static void format_page(struct panel *p, struct inputs *in, int mac)
 {
-    const char *title = mac ? "Erase as HFS+" : "Erase as FAT32";
+    const char *title = mac ? "Erase as HFS+" : "Erase";
     char out[512] = "";
     if (screen_lock_require(p, in, 0, title) != 1)
         return;
     if (!confirm_page(p, in, IR_SYM_ALERT, title,
                       mac ? "Erase this iPod as HFS+?\n\n"
                             "Experimental Mac-only format. All its music and settings are erased. You can't undo this."
-                          : "Erase this iPod as FAT32?\n\n"
+                          : "Erase this iPod?\n\n"
                             "All its music and settings are erased. You can't undo this. "
-                            "This format works with Windows, Linux and Mac.", "Erase"))
+                            "It uses FAT32, which works with Windows, Linux and Mac.", "Erase"))
         return;
     wait_bg_emulator(p);
     busy_render(p, title, "Erasing", "Keep your Y2 turned on.");
@@ -4642,6 +4644,35 @@ static void extras_catalog_page(struct panel *p, struct inputs *in, const char *
         if (rc == 0)
             profile_save_guest();
     }
+}
+
+/* Get More > Update Extensions: fetch the latest official RepriseOS
+ * extensions, our own extensions and Rockbox add-ons, then put them in place. */
+static void update_extensions_page(struct panel *p, struct inputs *in)
+{
+    char out[1024] = "";
+    const char *title = "Update Extensions";
+    static const struct ui_hint hints[] = {{UG_OK, "Update"}, {UG_BACK, "Cancel"}};
+    inputs_drain(in);
+    message_render_hints(p, IR_SYM_SYNC, title,
+                         "Update Extensions?\n\nGets the latest RepriseOS, Iridium, vPod "
+                         "and Rockbox extensions and add-ons.",
+                         hints, 2);
+    if (page_wait(in) != KEY_ENTER)
+        return;
+    if (!prompt_wifi_for_download(p, in, "update extensions"))
+        return;
+    wait_bg_emulator(p);
+    int rc = run_progress(p, title,
+                          "IRIDIUM_INSTALL_GUEST_STOPPED=1 /usr/bin/iridium-install --update-all 2>&1 && "
+                          "IRIDIUM_INSTALL_GUEST_STOPPED=1 /usr/bin/iridium-install --apply 2>&1",
+                          out, sizeof out);
+    logline("conduit: update extensions rc %d: %s", rc, out[0] ? last_line(out) : "");
+    result_page(p, in, rc == 0, title,
+                rc == 0 ? "Extensions and Rockbox add-ons are up to date."
+                        : (out[0] ? last_line(out) : "That didn't finish. Try again."));
+    if (rc == 0)
+        profile_save_guest();
 }
 
 /* Tools > System self-repair: verifies modular overlay and repairs OTA drift. */
@@ -5556,7 +5587,7 @@ static void onboarding_firmware(struct panel *p, struct inputs *in, const char *
 static void onboarding_finish(struct panel *p, struct inputs *in, const char *player,
                               const char *host, const char *fw)
 {
-    static const struct ui_hint ok_cont[] = {{UG_OK, "Open Iridium"}};
+    static const struct ui_hint ok_cont[] = {{UG_OK, "Start"}};
     inputs_drain(in);
     onboarding_wifi(p, in);
     const char *target = fw && fw[0] ? fw : onboarding_target_firmware();
@@ -5576,8 +5607,9 @@ static void onboarding_finish(struct panel *p, struct inputs *in, const char *pl
             autoboot_toggle();
         onboarding_next = idx;
     } else {
-        char text[320];
-        snprintf(text, sizeof text, "Your iPod is ready\n\n%s is set up.", name);
+        const char *text = "Your iPod is ready\n\nClick start to begin, then connect to your computer "
+                           "to add music, videos, photos, games (or whatever you like)";
+        (void)name;
         inputs_drain(in);
         message_render_hints(p, IR_SYM_DONE, "iPod", text, ok_cont, 1);
         if (page_wait(in) == KEY_ENTER)
@@ -6532,6 +6564,8 @@ go_back:
                     reprise_update_page(p, in);
                 else if (r->arg == TOOL_SETUP_RESET)
                     setup_reset_page(p, in);
+                else if (r->arg == TOOL_UPDATE_EXTENSIONS)
+                    update_extensions_page(p, in);
                 else if (r->arg == TOOL_REPRISE_EXTENSIONS)
                     extras_catalog_page(p, in, "extension", "RepriseOS Extensions");
                 else if (r->arg == TOOL_REPRISE_APPS)

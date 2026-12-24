@@ -20,8 +20,8 @@ SITE = "https://ryan-specter.github.io/y2linux-vpod/"
 # A player's or computer's own address, or a home folder: neither belongs on the site.
 PRIVATE = re.compile(r"\b(?:192\.168|10\.\d+|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+|/Users/\w")
 MENU = ["iridium", "vpod", "repriseos", "ipod-classic", "rockbox", "lxde",
-        "days", "examples", "guide", "get", "sync", "how-it-was-built", "progress", "developers",
-        "credits", "repriseos/extensions"]
+        "classy", "cost", "days", "examples", "guide", "get", "sync", "how-it-was-built",
+        "progress", "developers", "credits", "repriseos/extensions"]
 
 
 class Check(html.parser.HTMLParser):
