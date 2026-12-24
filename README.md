@@ -14,12 +14,12 @@ experiences, chosen from the Iridium menu:
 
 ## iPod Classic firmware releases for the Innioasis Y2
 
-Iridium and vPod are for running your choice of iPod Classic firmware on the Innioasis Y2. These are the preview releases for each firmware flavour. Each release carries the same `rom_y2.zip` package for Innioasis Updater. Forks come first, RepriseOS and Rockbox are recommended for most people, and Iridium Full is at the bottom for developers and tinkerers.
+Iridium and vPod are for running your choice of iPod Classic firmware on the Innioasis Y2. These are the preview releases for each firmware flavour. Each release carries the same `rom_y2.zip` package for Innioasis Updater. RepriseOS and Rockbox are recommended for most people and come first. PodBox and RockPod are forks, iPod classic is the stock Apple firmware, and Iridium Full is at the bottom for developers and tinkerers.
 
-- [PodBox (fork) 26.12.19](https://github.com/y1-community/podbox-vpod/releases/tag/26.12.19)
-- [RockPod (fork) 5.5](https://github.com/y1-community/rockpod-vpod/releases/tag/5.5)
 - [RepriseOS (recommended) 0.5.5](https://github.com/y1-community/repriseos-vpod/releases/tag/0.5.5)
 - [Rockbox (recommended) 4.0](https://github.com/y1-community/rockbox-vpod/releases/tag/4.0) - the stable iPod Classic Rockbox firmware and the most feature-complete and stable Rockbox port for the Y2
+- [PodBox (fork) 26.12.19](https://github.com/y1-community/podbox-vpod/releases/tag/26.12.19)
+- [RockPod (fork) 5.5](https://github.com/y1-community/rockpod-vpod/releases/tag/5.5)
 - [iPod classic 2.0.5](https://github.com/y1-community/ipod-classic-vpod/releases/tag/2.0.5)
 - [Iridium Full (developers and tinkerers) 0.9.0](https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0)
 
