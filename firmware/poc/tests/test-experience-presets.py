@@ -406,13 +406,10 @@ def main() -> None:
                     raise SystemExit(f"{experience}: auth-on Wi-Fi guest switch was staged")
                 if debugfs_exists(y2root, "/usr/share/podium/owner_key.pub"):
                     raise SystemExit(f"{experience}: owner key was staged")
-                # Updater metadata names the firmware and carries an icon.
-                ini = (pkg / "fw_package.ini").read_text()
-                expected_name = {"vpod-reprise": "RepriseOS", "vpod-rockbox": "Rockbox 6G",
-                                 "vpod-podbox": "PodBox", "vpod-rockpod": "RockPod",
-                                 "vpod-classic": "iPod Classic", "iridium": "Iridium"}[experience]
-                if f"name = {expected_name}" not in ini or not (pkg / "updater.png").is_file():
-                    raise SystemExit(f"{experience}: metadata/icon is missing ({ini!r})")
+                # The packages carry no Updater metadata or icons.
+                for name in ("fw_package.ini", "updater.png", "updater.jpg"):
+                    if (pkg / name).exists():
+                        raise SystemExit(f"{experience}: unexpected {name} in package")
                 print(f"PASS {experience}: {pkg.name}")
                 shutil.rmtree(out_root)
 

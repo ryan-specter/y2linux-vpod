@@ -98,7 +98,7 @@ scene('night', '<h2 class="off">The two buttons to&nbsp;remember.</h2><div class
 <tr><th>put your own music on it</th><td>plug it into <a href="../sync/">your computer</a>, which will think it’s an iPod.</td></tr>
 <tr><th>change Bluetooth, Wi-Fi or Audio Output, on any firmware</th><td>hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together, wherever you are. Choose the setting in the Quick Menu.</td></tr>
 <tr><th>switch to another speaker, or restart a sulking iPod</th><td>hold Menu/Back and Select/OK together, then choose Output or Restart iPod.</td></tr>
-<tr><th>stop your pocket from skipping songs</th><td>press Power briefly. The wheel goes to sleep.</td></tr>
+<tr><th>stop your pocket from skipping songs</th><td>press Power briefly. Hold turns on, so the wheel, buttons and Quick Menu do nothing while the music keeps playing. Press Power again to unlock.</td></tr>
 <tr><th>record your voice, or listen to FM radio</th><td>not yet, sorry. <a href="../ipod-classic/#not-yet">We’re working on both</a>.</td></tr>
 </tbody></table></div>
 <p>A few of these days have only happened on our test bench so far. <a href="../progress/">What works tonight</a> says which ones.</p>
@@ -190,13 +190,14 @@ lead('Small things, done&nbsp;well.', 'Not a tour of features. A pile of ordinar
 <tr><th>A song you only heard once</th><td><a href="#find">Extras, then YouTube Music</a></td></tr>
 <tr><th>A card that lived in a Mac</th><td><a href="#card">Set it up again as FAT32</a></td></tr>
 <tr><th>You want a different set of rules</th><td><a href="#rockbox">Rockbox, PodBox or RockPod</a></td></tr>
+<tr><th>Nothing happens when you turn the wheel</th><td><a href="#hold">Hold may be on. Press Power once to unlock</a></td></tr>
 <tr><th>It has stopped answering</th><td><a href="#stuck">Restart it, or wake the USB</a></td></tr>
 <tr><th>You would like to begin again</th><td><a href="#again">Keep the music, or erase the card</a></td></tr>
 </tbody></table></div>
 <p>Some of these have only happened on our test bench so far. <a href="../progress/">What works tonight</a> says which, plainly.</p>
 </div></section>''' +
-day('train', 'yellow', 'The 7:42, one hand on the&nbsp;rail.', 'You don’t want to choose. You want the player to choose. Turn to Shuffle Songs in the first menu, press Select/OK, and put it in your coat. Press Power once and the wheel goes to sleep, so the bag strap can’t skip a song.',
-    ['Music', 'Shuffle Songs', 'Select/OK', 'Power once'], img('wheel/now-0.png', 320, 240, 'Now Playing: Sugar Plum Fairy from The Nutcracker'), 'bleed') +
+day('train', 'yellow', 'The 7:42, one hand on the&nbsp;rail.', 'You don’t want to choose. You want the player to choose. Turn to Shuffle Songs in the first menu, press Select/OK, and put it in your coat. Press Power once to turn Hold on, so the bag strap can’t skip a song. Press Power again to unlock it.',
+    ['Music', 'Shuffle Songs', 'Select/OK', 'Power: Hold on'], img('wheel/now-0.png', 320, 240, 'Now Playing: Sugar Plum Fairy from The Nutcracker'), 'bleed') +
 day('kitchen', 'cyan', 'Something on, both hands in the&nbsp;flour.', 'The speaker in the kitchen has been paired since the week you bought it. Hold Menu/Back and Select/OK together, choose Output, pick the speaker and let the screen fade. Menu/Back closes the door behind you.',
     ['Menu/Back + Select/OK', 'Output', 'your speaker', 'Menu/Back'], img('radio.png', 480, 360, 'Bluetooth and Wi-Fi in the iPod’s Settings'), 'flip') +
 day('guest', 'violet', 'Somebody picks it up and asks what it&nbsp;is.', 'No account, no feed and no shop to explain. Hand it over on Now Playing and let them turn the wheel. If they want to see more, hold Menu/Back and Select/OK together. That opens the Quick Menu, the hidden door. It works at any time, on any firmware, with USB, Wi-Fi, Bluetooth, Output and Extras inside. FM Radio is listed there too, but it doesn’t play yet.',
@@ -225,14 +226,20 @@ day('computer', 'lime', 'The album you ripped at the&nbsp;weekend.', 'Plug in th
 <ol class="steps">
 <li><strong>Restart the iPod.</strong> Hold Menu/Back and Select/OK together, choose Restart iPod, and let it come back. Your music isn’t touched.</li>
 <li><strong>Wake the computer connection.</strong> If the computer doesn’t see the player, open the Quick Menu with Menu/Back and Select/OK together, choose USB, then Connect now. Try another cable too; many cables only carry power and keep quiet about the rest.</li>
-<li><strong>Still nothing?</strong> Hold Power until the screen goes dark, then hold it again to start. Nothing on the card is changed.</li>
+<li><strong>Still nothing?</strong> Hold Power for about 10 seconds to restart the Y2. Then press Power again to start it. Nothing on the card is changed.</li>
 </ol>
+<h2 id="hold">Hold and the power&nbsp;button</h2>
+<p>The Y2 does not have a separate Hold switch. A short press of <strong>Power</strong> does that job. On a lit screen, one short press turns Hold on or off. While Hold is on, the wheel, the buttons and the Quick Menu are ignored. The music keeps playing. Press Power again to unlock the controls.</p>
+<p>On a dark screen, a short press of Power only wakes the screen. It does not change Hold. If Hold was on, press Power once to wake the screen and again to unlock the controls. The screen still goes dark by itself after the player’s normal idle timeout, so Power is not a sleep button.</p>
+<p>Hold Power for about 10 seconds to restart the Y2 if it stops answering. Then press Power again to start it.</p>
 <h2 id="again">Begin again, with or without the&nbsp;music</h2>
 <p>Open Iridium’s Settings, then Reset. <strong>Set up again</strong> runs the questions from the first evening, including Wi-Fi with <strong>Choose a Network</strong> or <strong>Don't connect</strong>, and keeps the card, your music and your saved Wi-Fi. <strong>Erase microSD Card</strong> starts with a clean card, asks you to confirm, and means it. The name you chose lives on the card, so a new card starts by asking for it.</p>
 <h2>A few more, quickly</h2>
 <div class="scroll"><table><thead><tr><th>When you want to</th><th>Do this</th></tr></thead><tbody>
 <tr><th>change Bluetooth, Wi-Fi or Audio Output on any firmware</th><td>Hold Menu/Back and Select/OK together. Pick Bluetooth, Wi-Fi or Audio Output, then press Select/OK. Menu/Back closes the menu.</td></tr>
-<tr><th>stop your pocket skipping songs</th><td>Press Power briefly while a song plays. The wheel sleeps.</td></tr>
+<tr><th>stop your pocket skipping songs</th><td>Press Power briefly to turn Hold on. The wheel, buttons and Quick Menu stop responding, but the music keeps playing. Press Power again to unlock.</td></tr>
+<tr><th>unlock the controls or wake a dark screen</th><td>Press Power once to wake a dark screen. If Hold was on, press Power again to unlock the controls.</td></tr>
+<tr><th>restart a player that will not answer</th><td>Hold Power for about 10 seconds. Press Power again to start it.</td></tr>
 <tr><th>make it louder</th><td>Turn the wheel while a song plays.</td></tr>
 <tr><th>jump to the good part</th><td>Press Select/OK while it plays, then turn the wheel.</td></tr>
 <tr><th>move your music to another Y2</th><td>Move the card. Your songs, playlists, settings and name go with it.</td></tr>
@@ -279,9 +286,15 @@ scene('orange', '<div class="left"><h2>Behind the&nbsp;door.</h2><p class="big">
 <tr><th>Select/OK</th><td>Open it, or say yes.</td></tr>
 <tr><th>Menu</th><td>One step back.</td></tr>
 <tr><th>Hold Menu/Back and Select/OK together</th><td>The Quick Menu opens, over anything and on every firmware. It has Bluetooth, Wi-Fi, Audio Output, USB and Restart iPod.</td></tr>
-<tr><th>Power, briefly</th><td>Hold. The wheel goes to sleep so your pocket can’t skip songs.</td></tr>
+<tr><th>Power, briefly on a lit screen</th><td>Turns Hold on or off. Hold on ignores the wheel, buttons and Quick Menu, so your pocket can’t skip songs. The music keeps playing. Press Power again to unlock.</td></tr>
+<tr><th>Power, briefly on a dark screen</th><td>Wakes the screen only. It does not change Hold. If Hold was on, press Power again to unlock the controls.</td></tr>
+<tr><th>Power, held for about 10 seconds</th><td>Restarts the Y2 if it stops answering. Press Power again to start it.</td></tr>
 <tr><th>Previous, Next and Play together</th><td>Switches the picture between small and sharp, and large.</td></tr>
 </tbody></table></div>
+<h2 id="hold">Hold and the power button</h2>
+<p>The Y2 does not have a separate Hold switch. A short press of <strong>Power</strong> does that job. On a lit screen, one short press turns Hold on or off. While Hold is on, the wheel, the buttons and the Quick Menu are ignored. The music keeps playing. Press Power again to unlock the controls.</p>
+<p>On a dark screen, a short press of Power only wakes the screen. It does not change Hold. If Hold was on, press Power once to wake the screen and again to unlock the controls. The screen still goes dark by itself after the player’s normal idle timeout, so Power is not a sleep button.</p>
+<p>Hold Power for about 10 seconds to restart the Y2 if it stops answering. Then press Power again to start it.</p>
 <h2>When something goes wrong</h2>
 <p><strong>The iPod stopped answering.</strong> Hold Menu/Back and Select/OK together, then choose Restart iPod. Your music isn’t touched.</p>
 <p><strong>The computer doesn’t see it.</strong> Open the Quick Menu with Menu/Back and Select/OK together, choose USB, then Connect now. Then try another cable. Many cables only carry power and keep quiet about it.</p>
@@ -319,8 +332,10 @@ lead('Your first evening with&nbsp;Rockbox.', 'Same player, same card questions,
 <p><strong>The Quick Menu always works.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. Bluetooth, Wi-Fi and Audio Output settings are always in that menu. Turn the wheel to one, press Select/OK to open it, then press Menu/Back to close the menu and go back to your music.</p>
 <h2>If you miss the iPod</h2>
 <p>A single Rockbox package stays in Rockbox. Iridium Full can start the iPod software from its own menu. Either way, Menu still goes back, and a long press of Power still restarts a silent player.</p>
+<h2>Hold and the power button</h2>
+<p>The Y2 has no separate Hold switch. A short press of <strong>Power</strong> turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press it again to unlock. Hold Power for about 10 seconds to restart the Y2.</p>
 <h2>When something sticks</h2>
-<p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
+<p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then press Power again to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
 </article>''' +
 onward('cyan', '../../sync/', 'Files on a disk. Songs in your ears.', 'Copy a folder over.'))
 
@@ -337,8 +352,10 @@ lead('Your first evening with&nbsp;PodBox.', 'PodBox is a Rockbox fork. The firs
 <h2>The Y2 extras and the Quick Menu</h2>
 <p><strong>Bluetooth and Wi-Fi add-ons are a work in progress.</strong> On Rockbox builds that can load them, they are preview versions and may change. PodBox 26.12.19 has no Rockbox plugin loader, so it cannot load Rockbox plugins or our .rock add-ons at all.</p>
 <p><strong>The Quick Menu is always there.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. It opens over PodBox with Bluetooth, Wi-Fi and Audio Output settings inside. Turn the wheel to one, press Select/OK to open it, then press Menu/Back to close the menu and go back to your music.</p>
+<h2>Hold and the power button</h2>
+<p>The Y2 has no separate Hold switch. A short press of <strong>Power</strong> turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press it again to unlock. Hold Power for about 10 seconds to restart the Y2.</p>
 <h2>When something sticks</h2>
-<p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
+<p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then press Power again to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
 </article>''' +
 onward('orange', '../rockbox/', 'PodBox is one Rockbox. The stock one is another.', 'Rockbox’s first evening'))
 
@@ -355,8 +372,10 @@ lead('Your first evening with&nbsp;RockPod.', 'RockPod is a Rockbox fork. Set th
 <h2>The Y2 extras and the Quick Menu</h2>
 <p><strong>Bluetooth and Wi-Fi add-ons are a work in progress.</strong> The Rockbox add-ons for Wi-Fi, Bluetooth and YouTube Music are preview versions. They may change, and not every build carries every part yet. When they are present, look under Plugins, then Applications.</p>
 <p><strong>The Quick Menu always works.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. Bluetooth, Wi-Fi and Audio Output settings are in that menu. Turn the wheel to one, press Select/OK to open it, then press Menu/Back to close the menu and go back to your music.</p>
+<h2>Hold and the power button</h2>
+<p>The Y2 has no separate Hold switch. A short press of <strong>Power</strong> turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press it again to unlock. Hold Power for about 10 seconds to restart the Y2.</p>
 <h2>When something sticks</h2>
-<p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps the music, and <strong>Erase microSD Card</strong> starts clean when you ask it to.</p>
+<p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then press Power again to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps the music, and <strong>Erase microSD Card</strong> starts clean when you ask it to.</p>
 </article>''' +
 onward('orange', '../rockbox/', 'RockPod is one Rockbox. The stock one is another.', 'Rockbox’s first evening'))
 
@@ -624,7 +643,7 @@ scene('pink', '<h2 class="off" id="why-iridium">Why is Iridium Full&nbsp;last?</
 <p>Every preview package is built honestly: the release notes say what was built, what was tested and what was not. Read <a href="../progress/">What works tonight</a> for the current hardware table, and do not treat a preview package as a finished release.</p>
 <div class="aside"><p><strong>Before any install:</strong> copy your music and anything else you care about off the Y2 and off the microSD card. The flash writes the player and leaves the card as it is. Put the card in after that, then follow the first-start questions. A new card is wiped and repartitioned for vPod so your iPod gets its own partition. Keep the player on charge. Do not unplug it while Updater is writing. The first boot can take longer than usual.</p></div>
 <h2>If something goes wrong</h2>
-<p>If the player does not answer, hold Power for a long press to restart it. If Updater cannot see it, try another USB cable or port and keep the player plugged in while Updater looks. The <a href="../guide/">First evening</a> page and <a href="../examples/">Everyday examples</a> have the rest of the small answers.</p>
+<p>If the player does not answer, hold Power for about 10 seconds to restart the Y2, then press Power again to start it. If Updater cannot see it, try another USB cable or port and keep the player plugged in while Updater looks. The <a href="../guide/">First evening</a> page and <a href="../examples/">Everyday examples</a> have the rest of the small answers.</p>
 <p>Questions, bugs and kind words belong in a <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">new issue</a> on ryan-specter/y2linux-vpod. Bring the firmware name and version when you write.</p>
 </div></section>''' +
 scene('yellow', '<h2 class="off">That is the whole&nbsp;path.</h2><div class="off big"><p>Choose the firmware you want in Innioasis Updater, click Install, and let it finish. Then put the microSD card in if it is out, and follow the questions on the player. Releases are coming soon. Until then, try a preview build, report issues, and decide which firmware fits your pocket.</p><p class="updater-actions"><a class="go" href="#preview">Try a preview build</a> <a class="go" href="https://discord.gg/zHrT2zrcek">Discord</a> <a class="go" href="../guide/">Your first evening</a></p></div>'))

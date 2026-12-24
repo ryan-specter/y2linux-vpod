@@ -3,18 +3,15 @@
 # releases. Notes must say which Colima and Y2 rows actually ran.
 #
 # Usage: tools/publish-flavour-roms.sh
-# Needs: gh, the zips in firmware/out/first-install-t58u, updater.png
-# from the current 0.5.5 Iridium Full release (or a local copy).
+# Needs: gh and the zips in firmware/out/first-install-t58u.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 out="$root/firmware/out/first-install-t58u"
-icon=${UPDATER_PNG:-"$root/updater.png"}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 die() { echo "publish-flavour-roms: $*" >&2; exit 1; }
 [ -d "$out" ] || die "missing $out"
-[ -f "$icon" ] || die "missing updater.png at $icon (download the 0.5.5 asset)"
 
 publish() {          # REPO TAG ZIP
     repo=$1 tag=$2 zip=$3
@@ -22,11 +19,12 @@ publish() {          # REPO TAG ZIP
     dir="$work/$tag-$repo"
     mkdir -p "$dir"
     cp "$zip" "$dir/rom_y2.zip"
-    cp "$icon" "$dir/updater.png"
-    ( cd "$dir" && shasum -a 256 rom_y2.zip updater.png > SHA256SUMS )
+    ( cd "$dir" && shasum -a 256 rom_y2.zip > SHA256SUMS )
     echo "upload $repo $tag"
-    gh release upload "$tag" "$dir/rom_y2.zip" "$dir/updater.png" "$dir/SHA256SUMS" \
+    gh release upload "$tag" "$dir/rom_y2.zip" "$dir/SHA256SUMS" \
         --clobber -R "$repo"
+    gh release delete-asset "$tag" updater.png -y -R "$repo" >/dev/null 2>&1 || :
+    gh release delete-asset "$tag" updater.jpg -y -R "$repo" >/dev/null 2>&1 || :
 }
 
 publish y1-community/repriseos-vpod 0.5.5 "$out/RepriseOS-1.0.0-beta.9.3.71-r1-first-flash.zip"

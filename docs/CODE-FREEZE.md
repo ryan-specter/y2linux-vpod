@@ -14,7 +14,7 @@ Open a pull request against `main` on `ryan-specter/y2linux-vpod`. Say which fir
 
 ## What is in the frozen preview
 
-The six first-install zips for Iridium Full, RepriseOS, Rockbox 6G, PodBox, RockPod and iPod classic were rebuilt from this tree and uploaded as `rom_y2.zip` to their preview releases. They include the Rockbox add-on staging, host menu pages, FM gating and guest USB control fixes. The main site and the five firmware mini-sites list the same firmware versions and package hashes.
+The six first-install zips for Iridium Full, RepriseOS, Rockbox 6G, PodBox, RockPod and iPod classic were rebuilt from this tree and uploaded as `rom_y2.zip` to their preview releases. They include the Rockbox add-on staging, non-blocking Rockbox Bluetooth and Wi-Fi progress, the clearer YouTube Music download notice, host radio progress, host menu pages, FM gating and guest USB control fixes. The packages carry no `fw_package.ini` or Updater icon files. The main site and the five firmware mini-sites list the same firmware versions and package hashes.
 
 ## What is still open
 

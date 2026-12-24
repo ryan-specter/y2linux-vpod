@@ -27,6 +27,8 @@ All six flavours and their download links are also listed in the [How to get it]
 
 **Quick Menu on every firmware.** Hold **Menu/Back** and **Select/OK** together at any time, on any screen, to open the Quick Menu. It has Bluetooth, Wi-Fi and Audio Output settings. The Bluetooth and Wi-Fi Rockbox add-ons are a work in progress; the Quick Menu still works on Rockbox, PodBox and RockPod. Rockbox copies music as files over USB like any MP3 player, without iTunes. Themes from [themes.rockbox.org](https://themes.rockbox.org/index.php?target=ipod6g) install by copying the theme's `.rockbox` contents into the player's `.rockbox` folder.
 
+**Power and Hold.** The Y2 has no separate Hold switch. A short press of **Power** turns Hold on or off on a lit screen. Hold on ignores the wheel, buttons and Quick Menu, but music keeps playing; press Power again to unlock. On a dark screen, Power only wakes the screen, so if Hold was on, press Power again to unlock. Hold Power for about 10 seconds to restart the Y2.
+
 > **Credits and licences.** The vPod runner (`firmware/runner/`) builds on the
 > research, findings, and code of **qemu-ipod-classic** (David Montero Crespo,
 > GPL-2.0), **retailos-y1** (spirk0, GPL-2.0), **fliwheel** (xXJSONDeruloXx,

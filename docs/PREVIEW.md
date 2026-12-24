@@ -35,7 +35,7 @@ Pick whichever flashing tool you prefer:
 
 ### Innioasis Updater CE (Windows, Mac, Linux)
 
-This is the simplest option. Open Innioasis Updater CE, open **Install Software**, and drag the `.zip` file into the window. Updater reads the package's name and icon and checks the scatter and image files before writing.
+This is the simplest option. Open Innioasis Updater CE, open **Install Software**, and drag the `.zip` file into the window. Updater checks the scatter and image files before writing.
 
 ### SP Flash Tool (Windows, Linux)
 
@@ -77,7 +77,7 @@ Your music, playlists, iPod name, theme, time zone, iPod preferences, RepriseOS 
 
 ## Controls and the Quick Menu
 
-The wheel scrolls, **Select/OK** selects, **Menu/Back** goes back, and **Power** toggles Hold (when Hold is on, the wheel and button chords are ignored).
+The wheel scrolls, **Select/OK** selects, and **Menu/Back** goes back. The Y2 does not have a separate Hold switch: a short press of **Power** does the same job as the iPod's Hold switch. On a lit screen, one short press turns Hold on or off. While Hold is on, the wheel, buttons and Quick Menu are ignored, while music keeps playing. Press **Power** again to unlock. On a dark screen, **Power** only wakes the screen and does not change Hold; if Hold was on, press **Power** once to wake the screen and again to unlock. The screen still turns off after the player's own idle timeout. Hold **Power** for about 10 seconds to restart the Y2 if it stops answering, then press **Power** again to start it.
 
 Hold **Menu/Back** and **Select/OK** together at any time, on any screen, on any firmware (iPod classic, RepriseOS, Rockbox, PodBox or RockPod) to open the **Quick Menu**: FM Radio, USB, Wi-Fi, Bluetooth, Audio Output, Wireless Audio (AirPlay, DLNA, and Cast), YouTube Music, **Extras**, **Restart iPod**, **Shut Down iPod**, **Power Off Y2**, and **Advanced** (Upscaling, Image enhancement, and Development). Bluetooth, Wi-Fi and Audio Output settings are always in that menu. The Rockbox Bluetooth and Wi-Fi add-ons are a work in progress; the Quick Menu still works there.
 
