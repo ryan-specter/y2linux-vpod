@@ -200,7 +200,7 @@ Where each lives:
 | Wi-Fi | `repriseOS-extensions/extensions/wifi/` | state/scan/join/power/saved/forget and Wi-Fi menu (`7`, `8`, `9`, `16`, `17`, `18`, `28`) |
 | Bluetooth | `repriseOS-extensions/extensions/bluetooth/` | state/list/scan/pair/connect/disconnect/forget/power (`2`–`6`, `13`–`15`); `podium-radio-ctl` switches the audio route to a connected device and reverts to the device output on disconnect |
 | YouTube Music | `repriseOS-extensions/extensions/youtube-music/` | account/auth/playlists/search/download (`19`–`27`), shared account and library with Iridium's YouTube Music screens |
-| Extras (games, apps, extensions) | `firmware/rvx/extension-manager/` | operations 34–37 and 33; lists, information, install/update/remove, restart; replaces the old request-file Extras and game installer |
+| Extras (games, apps, extensions) | `firmware/rvx/extension-manager/` | operations 34–37, 33 and 40; lists, information, install/update/remove, update all installed extensions and Rockbox add-ons, restart; replaces the old request-file Extras and game installer |
 | RepriseOS updater | `firmware/rvx/reprise-update/` | request file plus Settings > Update row |
 
 To add a new Y2-specific extension:
@@ -247,7 +247,7 @@ offline testing.
 
 ## 8. Jobs, Extras and the one installer
 
-Operations 29 to 37 turn the data call into non-blocking work and one install
+Operations 29 to 40 turn the data call into non-blocking work and one install
 path. The full wire table is in `comms/20261222T2256Z-claude-to-freebuff-job-calls-and-files.md`;
 the parts an extension author uses are:
 
@@ -274,19 +274,46 @@ the parts an extension author uses are:
       iridium-install --apply           guest stopped: install the staged items
                                         and removals, one line per item
       iridium-install --remove KIND ID  stage a removal
+      iridium-install --update-all      stage updates for installed extensions
+                                        and all our Rockbox add-ons
+      iridium-install --restore-linux   restore Linux extension payloads after
+                                        a rootfs update (called by S90conduit)
 
-`KIND` is `clickwheel`, `game`, `app` or `extension`; `state` is `installed`,
-`update`, `staged` or `-`. While RepriseOS runs, `--list` and `--info` never
-mount the vPod volume: they read the catalog and the last installed-state file
-under `/run/iridium-install`. Only `--apply` mounts it read-write, and it
-refuses while the guest is running.
+`KIND` is `clickwheel`, `game`, `app`, `extension` or `rockbox`; `state` is
+`installed`, `update`, `staged` or `-`. While RepriseOS runs, `--list` and
+`--info` never mount the vPod volume: they read the catalog and the last
+installed-state file under `/run/iridium-install`. Only `--apply` mounts it
+read-write, and it refuses while the guest is running.
+
+**40 update** (`OP<tab>` with no request) maps to `iridium-install --update-all`.
+The extension manager's fifth category row, **Update Extensions**, starts it as
+a job. The runner table in `firmware/runner/s5l8702.c` maps op 40 to
+`--update-all`; when the job finishes the extension page restarts the guest,
+which applies the staged changes through the op 33/102 path. Iridium Get More
+and Quick Menu Get More expose the same operation from Linux and run
+`--update-all` followed by `--apply`.
+
+Official RepriseOS extensions and homebrew apps and games come from the same
+catalogs the RepriseOS Installer desktop application reads. Our own packages
+come from `repriseOS-extensions/packages/catalog-v1.json` in
+`ryan-specter/y2linux-vpod` (with the `y1-community/y2linux-vpod` mirror and
+the image copy at `/data/podium/own-extensions/` as fallbacks) and are merged
+over the official catalog, so our ids win. An own extension release can also
+carry a `linux` tar.gz of rootfs files. Those files stage with the extension,
+copy into the rootfs on apply with backups under
+`/data/iridium/extensions/<id>/backup/`, restore after a rootfs update through
+`S90conduit`, and restore the old files on removal. Rockbox add-ons are copied
+into every `.rockbox` and `.rockbox-*` profile on the vPod drive and the
+internal disk copy. The full schema and developer workflow are in
+[EXTENSIONS.md](EXTENSIONS.md).
 
 The **Extras** extension (`firmware/rvx/extension-manager`, id
 `extension-manager`, shown as Extras under Extras after Games) is the guest
 side of this path. It lists click-wheel games, RepriseOS games, apps and
-extensions, shows an information page with icon, name, version, author, text,
-size and needs, starts an install or update on the host progress page, asks to
-confirm a removal, and calls restart. It uses `shared/job.c` and
+extensions, adds **Update Extensions** as the fifth category row, shows an
+information page with icon, name, version, author, text, size and needs,
+starts an install or update on the host progress page, asks to confirm a
+removal, and calls restart. It uses `shared/job.c` and
 `shared/working.c`; nothing in it sends the owner to Iridium. The old
 `game-installer` and request-file Extras are replaced by it. The old
 `iridium-games` and `iridium-reprise-extensions` scripts stay only as

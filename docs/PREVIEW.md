@@ -12,14 +12,18 @@ This is a preview release. Read the **Not tested yet** section at the bottom bef
 
 ## What to download
 
-Download one of the four preview first-install zips:
+Download one of the six preview first-install zips:
 
-| File | What it starts |
-| --- | --- |
-| `Iridium-*-first-flash.zip` | The Iridium selector: pick RepriseOS, Rockbox 6G, or stock iPod Classic 2.0.5 (plus the Linux desktop, if included in that build) |
-| `RepriseOS-*-first-flash.zip` | Boots straight into RepriseOS 0.5.5, with Apple's 2.0.5 base kept inside for on-device updates |
-| `Rockbox-6G-*-first-flash.zip` | Boots straight into Rockbox 4.0 for the iPod Classic 6G |
-| `iPod-Classic-*-first-flash.zip` | Boots straight into unmodified iPod Classic 2.0.5 |
+| File | What it starts | Repository and preview tag |
+| --- | --- | --- |
+| `Iridium-*-first-flash.zip` | The Iridium selector: pick RepriseOS, Rockbox 6G, PodBox, RockPod, or stock iPod Classic 2.0.5 | `ryan-specter/y2linux-vpod`, `0.9.0` |
+| `RepriseOS-*-first-flash.zip` | Boots straight into RepriseOS 0.5.5, with Apple's 2.0.5 base kept inside for on-device updates | `y1-community/repriseos-vpod`, `0.5.5` |
+| `Rockbox-6G-*-first-flash.zip` | Boots straight into Rockbox 4.0 for the iPod Classic 6G | `y1-community/rockbox-vpod`, `4.0` |
+| `PodBox-*-first-flash.zip` | Boots straight into PodBox 26.12.19 | `y1-community/podbox-vpod`, `26.12.19` |
+| `RockPod-*-first-flash.zip` | Boots straight into RockPod 5.5 | `y1-community/rockpod-vpod`, `5.5` |
+| `iPod-Classic-*-first-flash.zip` | Boots straight into unmodified iPod Classic 2.0.5 | `y1-community/ipod-classic-vpod`, `2.0.5` |
+
+Each release also carries the same zip as `rom_y2.zip` for Innioasis Updater. Every flavour carries the same host tools, runner, extensions, own extension catalog, Linux payloads, Rockbox add-ons and HFS+ fixes; only the curated firmware differs.
 
 Every zip includes a `SHA256SUMS` file. After unzipping, you can verify the download before flashing: run `shasum -a 256 -c SHA256SUMS` on a Mac, `sha256sum -c SHA256SUMS` on Linux, or check files with `Get-FileHash` in PowerShell on Windows.
 
@@ -62,10 +66,12 @@ What you see on first boot depends on the card in the slot:
 - A blank or brand-new card triggers the card setup flow. Iridium asks for your name, suggests an iPod name you can edit, and lets you choose how much of the card to give to your iPod (10% to 90%, default 80%). Confirm **Erase and Restart** and leave the card inserted while the Y2 restarts, formats the drive as FAT32, and installs the iPod folders and RepriseOS extensions. When setup finishes, the Y2 starts the prepared guest directly; there is no separate computer-connection step.
 - After the card is ready, Wi-Fi is optional. Select is **Choose a Network**. Menu is **Don't connect**. You can keep the firmware already on this Y2.
 - If the player is online, it may offer a newer copy of the iPod software. Select is **Install**. Menu is **Use this version**. If a download fails, Select is **Try Again** and Menu is still **Use this version**.
-- Onboarding always formats the card as FAT32, which works with Windows, Linux, macOS and all five firmware options. HFS+ is an experimental option for Mac-only iPod Classic or RepriseOS use: open **Settings > Developer** and choose **Erase as HFS+**. It erases all music and settings on the iPod drive.
+- Onboarding always formats the card as FAT32, which works with Windows, Linux, macOS and all six firmware options. HFS+ is an experimental option for Mac-only iPod Classic or RepriseOS use: open **Settings > Developer** and choose **Erase as HFS+**. It erases all music and settings on the iPod drive. The default Developer erase row is simply **Erase**.
 - A card that already has a vPod drive is left alone. Iridium detects the existing drive and keeps your music and settings without erasing the card.
 - With no card inserted, Iridium shows a notice asking for one and stays in its own menu until you put a card in.
 - To run the first-start questions again later, open **Settings > Reset > Set up again**. That keeps the card, the music and the saved Wi-Fi. **Erase microSD Card** is the full wipe.
+
+- Normal setup finishes by booting the prepared guest, so USB passthrough can sync straight away. If setup cannot start the guest yet, the fallback ready page reads: "Your iPod is ready. Click start to begin, then connect to your computer to add music, videos, photos, games (or whatever you like)". Alternative USB mode is the only path that asks you to connect to a computer for sync outside setup.
 
 Your music, playlists, iPod name, theme, time zone, iPod preferences, RepriseOS extension settings, and Rockbox config and EQ files travel on the microSD card. If you re-flash your Y2 or swap cards, Iridium picks up that card's profile without asking to erase it. Saved Wi-Fi networks and Bluetooth pairings also travel on the card in an encrypted keychain tied to your Y2; on the same Y2 they come back automatically, while moving a card to a different Y2 requires re-entering Wi-Fi and pairing Bluetooth again.
 
@@ -98,7 +104,9 @@ YouTube Music downloads songs onto your iPod drive rather than streaming. Songs 
 
 ### Extras
 
-Open **Quick Menu > Extras** while an iPod system is running to browse **Click-wheel Games**, **RepriseOS Games**, **Apps**, and **Extensions** from the same catalog as Iridium's Extras and RepriseOS's **Get More...**. RepriseOS extensions and homebrew apps and games come from the RepriseOS catalogs that the RepriseOS Installer desktop app reads. Click-wheel game zips come from `ryan-specter/y2linux-vpod`, with `y1-community/y2linux-vpod` as the fallback. Select an item to read its version, author, description, size, and requirements on the info screen, then confirm **Install** or **Remove**. Downloads show progress, and when you leave Extras with something staged the Quick Menu offers one **Restart** to apply it. Installed state is cached on the card at start, so a fresh boot or reset card shows the right Installed or Update badges. Inside RepriseOS, **Get More...** opens the same catalog without leaving the guest.
+Open **Quick Menu > Extras** while an iPod system is running to browse **Click-wheel Games**, **RepriseOS Games**, **Apps**, and **Extensions** from the same catalog as Iridium's Get More and RepriseOS's **Get More...**. RepriseOS extensions and homebrew apps and games come from the RepriseOS catalogs that the RepriseOS Installer desktop app reads. Click-wheel game zips come from `ryan-specter/y2linux-vpod`, with `y1-community/y2linux-vpod` as the fallback. Our own extensions (Wi-Fi, Bluetooth, YouTube Music, Credits, Power Off, Get More..., Update RepriseOS, ExtDiag, Voice Memos) are packaged in `repriseOS-extensions/packages/` in `ryan-specter/y2linux-vpod`, mirrored to `y1-community/y2linux-vpod`, and embedded in every first-install zip under `/data/podium/own-extensions/` so they work offline. An extension can also carry a Linux payload (a tar of rootfs programs, scripts or dependencies); YouTube Music carries its helper programs this way, and they are restored after a rootfs update. Rockbox add-ons are installed into every `.rockbox` and `.rockbox-*` profile on the card and in the internal disk copy. Select an item to read its version, author, description, size, and requirements on the info screen, then confirm **Install**, **Update** or **Remove**. Downloads show progress, and when you leave Extras with something staged the Quick Menu offers one **Restart** to apply it. Installed state is cached on the card at start, so a fresh boot or reset card shows the right Installed or Update badges.
+
+Use **Get More > Update Extensions** in Iridium or Quick Menu > Get More, or **Get More... > Update Extensions** in RepriseOS, to fetch the newest versions of every installed RepriseOS/Iridium/vPod extension and all our Rockbox add-ons. Full developer details are in [EXTENSIONS.md](EXTENSIONS.md).
 
 ### Rockbox
 
@@ -113,7 +121,7 @@ To turn it on, open **Settings > Remote Access** (or **Quick Menu > Advanced > D
 ## Getting back
 
 - To leave the iPod and return to Iridium, press **Menu + Select** together and choose **Shut Down iPod** (or **Restart iPod** to reboot just the iPod).
-- The drive is FAT32 by default. To erase it again, open **Settings > Developer** and choose **Erase as FAT32**. **Erase as HFS+** is the experimental Mac-format option. Both erase all music and settings on the iPod drive and cannot be undone.
+- The drive is FAT32 by default. To erase it again, open **Settings > Developer** and choose **Erase** (FAT32). **Erase as HFS+** is the experimental Mac-format option. Both erase all music and settings on the iPod drive and cannot be undone.
 - To run setup again or wipe the card, open **Settings > Reset** and choose **Set up again** (keeps your music) or **Erase microSD Card** (erases everything on the card).
 - To return to stock Innioasis Y2 firmware, flash the stock package with Innioasis Updater CE, SP Flash Tool (**Download Only**), or `mtkclient`. Because this install never writes the preloader, bootloader, or NVRAM, the stock recovery path stays intact.
 
@@ -121,11 +129,11 @@ To turn it on, open **Settings > Remote Access** (or **Quick Menu > Advanced > D
 
 Parts of this preview have only been verified in a Linux emulator rig or on earlier builds, not yet on a real Y2 with the 2026-12-22 preview package:
 
-- First-start card setup on a real Y2. FAT32 setup, booting the prepared guest after setup, reusing an existing FAT32 card after a data wipe, Developer-menu Erase as FAT32 and Erase as HFS+, and no-card handling passed in the Linux chroot and emulator rig on 2026-12-23, but physical card timing and the Y2's 32-bit HFS+ kernel driver have not been tested together on a real player yet.
+- First-start card setup on a real Y2. FAT32 setup, booting the prepared guest after setup, reusing an existing FAT32 card after a data wipe, Developer-menu Erase and Erase as HFS+, and no-card handling passed in the Linux chroot and emulator rig on 2026-12-23, but physical card timing and the Y2's 32-bit HFS+ kernel driver have not been tested together on a real player yet.
 - Full Mac Finder/Apple Music and Windows iTunes/Apple Devices sync on the 2026-12-22 build. A real Y2 running today's build booted RepriseOS and appeared to a Mac as an iPod, and an earlier build (2026-12-18) completed a live Mac sync, but a full sync, eject, replug, **Connect now**, **Alternative** USB mode, and Windows syncing have not been run on a real Y2 on this build (today's passthrough/eject/replug tests ran in the Linux USB rig only).
 - Physical microSD card swaps between two Y2 players and hot-swapping cards on a real Y2.
 - Flashing and booting the rebuilt `Iridium`, `Rockbox-6G`, and `iPod-Classic` first-install zips on a real Y2.
 - Live audio through the Y2's speaker and headphone jack (measured with a microphone), plus end-to-end Wi-Fi, Bluetooth, Wireless Audio, FM radio, on-device software updates, and YouTube Music downloads on a real Y2 running this build. RepriseOS 0.5.5 and Rockbox 6G audio were verified on the rig's digital PCM output only.
-- Rockbox Wi-Fi, Bluetooth, and YouTube Music plugins (`firmware/rockbox-plugins/`). All three are built and verified in the Rockbox 6G emulator under two themes (`cabbiev2` and `rockbox_failsafe`) using stubbed backends (`docs/evidence/2026-12-22-rockbox-plugins/`), but they are not yet bundled into a preview zip or run on a real Y2 against the live Wi-Fi, Bluetooth, and YouTube Music services.
+- Rockbox Wi-Fi, Bluetooth, and YouTube Music plugins (`firmware/rockbox-plugins/`). All three are built, packaged in `repriseOS-extensions/packages/rockbox/` with Credits and Power Off, and bundled into every preview zip, but they have not yet been run on a real Y2 against the live Wi-Fi, Bluetooth, and YouTube Music services.
 - Quick Menu > Extras install/update/restart and RepriseOS **Get More...** on a real Y2. The host render path and cached installed-state writer pass checks (`f81c7a5a`, `1fc76498`, `6386cef8`), but the emulator's restart-apply hook and live Y2 install, restart, and launch have not been confirmed on the player yet. See [assets/quick-menu-extras/README.md](assets/quick-menu-extras/README.md).
 - Paired camera and microphone comparisons beside a real iPod Classic. Two quirks seen in the emulator rig also have not been checked on a real Y2 yet: a finished song in RepriseOS returned to the Songs list instead of advancing to the next track, and RepriseOS confirmation dialogs moved their highlight with **Next** rather than the wheel.

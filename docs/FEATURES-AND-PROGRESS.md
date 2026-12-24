@@ -207,6 +207,16 @@ Status below separates what has been seen on the physical **Y2** from what has b
 | Voice recording with the Y2's microphone (Voice Memos) | **Not supported yet** | **Not supported yet** | `docs/CLASSIC-6G.md` section 4 | Finish the headset chip's model (I2C `0x72`) and the capture path from the Y2's microphone |
 | FM radio in the iPod software | **Not supported yet** | Accessory model answers the RF Tuner commands in unit tests only | `docs/FM-RADIO.md` | Long-term: reverse engineer Apple's iPod Radio Remote, so that the Y2's tuner answers in its place and the firmware's own Radio menu works |
 
+### Own extension repository and Update Extensions
+
+- **Our packages:** `repriseOS-extensions/packages/` is the complete download root: `catalog-v1.json` (RepriseOS schema version 2, firmware `660eb6ff`), nine `.rvx` extensions, `linux/youtube-music.tar.gz` and `rockbox/catalog-v1.tsv` plus five `.rock` add-ons. The first-install image embeds the folder at `/data/podium/own-extensions/`.
+- **Sources:** official RepriseOS extensions and homebrew apps/games come from the same catalogs the RepriseOS Installer desktop app reads. Our own catalog is merged over the official one, so our ids win. Click-wheel games and our packages download from `ryan-specter/y2linux-vpod`, with `y1-community/y2linux-vpod` as the fallback.
+- **Update Extensions:** available in RepriseOS Get More..., Iridium Get More and the Quick Menu. The backend is `iridium-install --update-all` (bridge op 40 and runner job op 40) followed by `--apply` when the guest is stopped. It updates every installed extension, carries `requires` dependencies, refreshes Linux payloads and installs all Rockbox add-ons into every `.rockbox` and `.rockbox-*` profile.
+- **Linux payloads:** tar.gz root files stage with the extension, apply into the rootfs with backups, restore after a rootfs update from `S90conduit` (`--restore-linux`), and restore the old files on removal. The YouTube Music helpers are the first payload. The long-term plan is Alpine Package Keeper distribution; it is not required today.
+- **Erase wording:** default erase is **Erase** in Settings > Developer (FAT32, all computers). HFS+ remains experimental as **Erase as HFS+**.
+- **Ready fallback:** normal onboarding boots the prepared guest; the fallback ready page says "Click start to begin, then connect to your computer to add music, videos, photos, games (or whatever you like)".
+- **Status:** Linux tests pass (`test-own-extensions.sh`, `test-iridium-install.sh`, `test-extension-catalog.sh`, `test-get-more-menu.sh`, `test-onboarding-offline.sh`, `tools/classic-inputs`). The 2026-12-24 preview zips were rebuilt; on-device behaviour has not been checked on a Y2.
+
 ---
 
 ## Developer and Verification Guide

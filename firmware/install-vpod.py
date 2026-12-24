@@ -62,6 +62,11 @@ sys.path.insert(0, str(POC))
 import rockbox_plugins  # noqa: E402  (the radio menu plugins for Rockbox)
 import radio_firmware  # noqa: E402  (the owner's radio firmware, checked)
 CACHE = HERE / ".cache"
+# Our own RepriseOS extensions, Linux payloads and Rockbox add-ons, packed in
+# the repository. Every first-install image carries this copy under
+# /data/podium/own-extensions so the device works offline and can still fetch
+# newer ones from the repository.
+OWN_PACKAGES = HERE.parent / "repriseOS-extensions" / "packages"
 
 # Kernel modules this installer stages, by build output name -> player path.
 # This is the one authoritative list. build-modules.sh builds these ten and
@@ -216,6 +221,13 @@ OPTIONAL = [
 def staged_files() -> list[tuple[Path, str, int]]:
     """Every file to stage: BUILT, plus each OPTIONAL entry that exists."""
     files = BUILT + [entry for entry in OPTIONAL if entry[0].exists()]
+    if OWN_PACKAGES.is_dir():
+        for src in sorted(OWN_PACKAGES.rglob("*")):
+            if not src.is_file():
+                continue
+            rel = src.relative_to(OWN_PACKAGES).as_posix()
+            mode = 0o755 if src.suffix == ".rock" else 0o644
+            files.append((src, f"data/podium/own-extensions/{rel}", mode))
     ident = HERE / "guest" / "classic-2.0.5" / "identity"
     for name, rel in (("real-identity.env", "data/podium/real-identity"),
                       ("SysInfo", "data/podium/real/SysInfo"),

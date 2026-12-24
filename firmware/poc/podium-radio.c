@@ -1700,7 +1700,9 @@ static int extras_install(char *out, size_t size, const char *title,
         dup2(fds[1], STDERR_FILENO);
         close(fds[0]);
         close(fds[1]);
-        if (id)
+        if (!kind)
+            execl(tool, tool, verb, (char *)NULL);
+        else if (id)
             execl(tool, tool, verb, kind, id, (char *)NULL);
         else
             execl(tool, tool, verb, kind, (char *)NULL);
@@ -1993,11 +1995,13 @@ static void extras_catalog_page(const char *kind, const char *title)
             continue;
         }
         int remove = !strcmp(state, "installed");
+        int update = !strcmp(state, "update");
         char text[200];
-        snprintf(text, sizeof text, "%s %s?\n\n%s", remove ? "Remove" : "Install", label,
+        snprintf(text, sizeof text, "%s %s?\n\n%s",
+                 remove ? "Remove" : update ? "Update" : "Install", label,
                  remove ? "It is removed after a restart."
                         : "It downloads now and installs after a restart.");
-        if (!confirm("Get More", text, remove ? "Remove" : "Install"))
+        if (!confirm("Get More", text, remove ? "Remove" : update ? "Update" : "Install"))
             continue;
         if (!remove && !test_dir && !iridium_online()) {
             message(IR_SYM_WIFI, "Get More", "Connect to Wi-Fi\n\nYou need it to download from Get More.\n\nPress Select to continue.", 4000);
@@ -2020,7 +2024,7 @@ static void extras_catalog_page(const char *kind, const char *title)
 /* True when any kind has an item waiting in /data/iridium/staged. */
 static int extras_any_staged(void)
 {
-    static const char *const kinds[] = { "clickwheel", "game", "app", "extension" };
+    static const char *const kinds[] = { "clickwheel", "game", "app", "extension", "rockbox" };
 
     for (unsigned i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
         char out[4096] = "";
@@ -2040,6 +2044,28 @@ static int extras_any_staged(void)
         }
     }
     return 0;
+}
+
+/* Quick Menu > Get More > Update Extensions: stage the latest installed
+ * extensions, our own extensions and all Rockbox add-ons. Restarting the iPod
+ * applies them (or Iridium Get More applies them directly). */
+static void extras_update_all(void)
+{
+    char out[1024] = "";
+    if (!test_dir && !iridium_online()) {
+        message(IR_SYM_WIFI, "Get More", "Connect to Wi-Fi\n\nYou need it to get updates.\n\nPress Select to continue.", 4000);
+        if (wifi_setup_page() != 0)
+            return;
+    }
+    if (extras_install(out, sizeof out, "Get More", "--update-all", NULL, NULL) == 0) {
+        if (extras_any_staged())
+            message(IR_SYM_DONE, "Get More", "Updates are downloaded.\n\nRestart your iPod to finish.", 5000);
+        else
+            message(IR_SYM_DONE, "Get More", "Everything is up to date.", 5000);
+    } else {
+        const char *why = ctl_error(out);
+        message(IR_SYM_ALERT, "Get More", why ? why : "That didn't finish. Try again.", 5000);
+    }
 }
 
 /* Quick Menu > Get More: confirm temporarily shutting down the iPod, then
@@ -2069,6 +2095,7 @@ static void extras_page(void)
         add(it, &n, 1, 'g', NULL, "RepriseOS Games");
         add(it, &n, 1, 'a', NULL, "Apps");
         add(it, &n, 1, 'e', NULL, "Extensions");
+        add(it, &n, 1, 'u', NULL, "Update Extensions");
         int k = choose_pane("Get More", it, n, &sel, IR_ICON_EXTENSIONS);
         if (k < 0)
             break;
@@ -2080,6 +2107,8 @@ static void extras_page(void)
             extras_catalog_page("app", "Apps");
         else if (it[k].tag == 'e')
             extras_catalog_page("extension", "Extensions");
+        else if (it[k].tag == 'u')
+            extras_update_all();
     }
     if (extras_any_staged() &&
         confirm("Get More", "Restart your iPod to finish?\n\nThe music stops for a moment.", "Restart") &&

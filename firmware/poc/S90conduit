@@ -135,6 +135,12 @@ start)
         "$REPAIR" check --quiet || "$REPAIR" repair >/dev/null 2>&1 || :
     fi
 
+    # Linux payloads carried by RepriseOS extensions (programs, scripts and
+    # helpers such as YouTube Music's) are kept under /data/iridium/extensions.
+    # Put them back if a rootfs update replaced them; this is idempotent.
+    [ -x /usr/bin/iridium-install ] &&
+        /usr/bin/iridium-install --restore-linux >>/data/podium/logs/extension-parts.log 2>&1 || :
+
     # The MTP responder creates the shared USB gadget asynchronously. S20 can
     # run before its ECM interface exists, which leaves usb0 down and makes
     # the host's ARP requests time out. This script runs after every platform

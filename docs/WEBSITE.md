@@ -57,3 +57,11 @@ is lost.
   as the developer.
 - `/credits/` says who made what we stand on and agrees with `licenses/THIRD-PARTY.md`. Nobody
   removes a credit.
+
+
+## Comparison pages
+
+- `/classy/` compares Classy, the GPLv3 Android launcher and firmware fork that recreates the iPod Classic look, with Iridium and vPod running real Apple, RepriseOS and Rockbox firmware. It keeps the narrative fair to both designs and explains that Classy does not run iPod firmware or the RepriseOS extension catalog.
+- `/cost/` compares the cost of an iPod Classic restomod (donor player, iFlash adapter, microSD card, battery, case, Bluetooth mod, pre-modded units and mail-in services) with an Innioasis Y2 plus free Iridium and vPod software. It has USD prices and hardcoded local prices for the US, UK, Germany, Canada, Australia and India, and calls out that the Y2 has integrated Bluetooth and Wi-Fi while no integrated Wi-Fi mod for the iPod Classic was found.
+- `/developers/` and `/repriseos/extensions/` document our own package folder `repriseOS-extensions/packages/`, the own catalog merged over the official RepriseOS catalog, Linux payloads inside extensions, Rockbox add-ons for every `.rockbox*` fork, Update Extensions (bridge op 40 and `iridium-install --update-all`) and the six preview repositories.
+- Prices on `/cost/` are illustrative hardcoded examples gathered on 23 December 2026. Update them in `tools/site/pages.py`; do not add em or en dashes to generated pages.

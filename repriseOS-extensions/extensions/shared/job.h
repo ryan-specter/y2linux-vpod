@@ -23,6 +23,7 @@ enum job_op {
     JOB_OP_INFO = 35,    /* KIND <tab> ID */
     JOB_OP_INSTALL = 36, /* KIND <tab> ID, only as a job */
     JOB_OP_REMOVE = 37,  /* KIND <tab> ID */
+    JOB_OP_UPDATE = 40,  /* update installed extensions and Rockbox add-ons */
 };
 
 struct job {

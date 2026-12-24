@@ -204,6 +204,19 @@ extension catalog. So:
   repository. An extension the owner removed stays removed. A release up to
   0.5.3 still brings its own set, which is installed from the release.
 
+Our own packages are published in `repriseOS-extensions/packages/` in this
+repository (`ryan-specter/y2linux-vpod`, mirrored to
+`y1-community/y2linux-vpod`) and are merged over the RepriseOS catalog, so an
+own id wins. Every first-install image also embeds them at
+`/data/podium/own-extensions/`. An own extension release may carry a Linux
+payload (rootfs tar.gz) for programs, scripts or dependencies; YouTube Music
+carries its helpers this way, and `S90conduit` restores them after a rootfs
+update. Rockbox add-ons are installed into every `.rockbox` and `.rockbox-*`
+profile. RepriseOS **Get More... > Update Extensions**, Iridium Get More and
+Quick Menu Get More run the same `iridium-install --update-all` backend (bridge
+op 40). See [EXTENSIONS.md](EXTENSIONS.md) for the schema, payload workflow,
+tests and release steps.
+
 This is stated plainly rather than hidden: a row that claims to replace the
 whole firmware while only reinstalling extensions would be a lie on the panel.
 

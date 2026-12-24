@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""pack-own-extensions: build repriseOS-extensions/packages.
+
+This is the repository folder the device reads for our own RepriseOS
+extensions, our Linux extension payloads, and the Rockbox add-ons that work
+with every Rockbox fork.
+
+The catalog uses the RepriseOS extension catalog schema (schema_version 2) and
+one release per extension for firmware_id 660eb6ff (RepriseOS 2.0.5). The
+optional "linux" object names a tar.gz of root files (usr/bin/..., etc.) that
+iridium-install applies on the device and restores after a rootfs update.
+
+Run from anywhere after the RVX builds and the ARM host tools exist:
+
+    tools/pack-own-extensions
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import io
+import json
+import re
+import shutil
+import sys
+import tarfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PACKAGES = ROOT / "repriseOS-extensions" / "packages"
+POC = ROOT / "firmware" / "poc"
+GUEST_EXT = ROOT / "firmware" / "guest" / "classic-2.0.5" / "extensions"
+REPOSITORY = "https://github.com/ryan-specter/y2linux-vpod"
+FIRMWARE_ID = "660eb6ff"
+
+# Our RepriseOS extensions. A new own extension is added here (or packaged by
+# putting its .rvx in this list) and then appears in the device catalogs.
+OWN = [
+    ("bluetooth", GUEST_EXT / "bluetooth.rvx"),
+    ("credits", GUEST_EXT / "credits.rvx"),
+    ("ext-diag", ROOT / "firmware" / "rvx" / "ext-diag" / "build" / "ext-diag.rvx"),
+    ("extension-manager", GUEST_EXT / "extension-manager.rvx"),
+    ("power-off", GUEST_EXT / "power-off.rvx"),
+    ("reprise-update", GUEST_EXT / "reprise-update.rvx"),
+    ("voice-memos", GUEST_EXT / "voice-memos.rvx"),
+    ("wifi", GUEST_EXT / "wifi.rvx"),
+    ("youtube-music", GUEST_EXT / "youtube-music.rvx"),
+]
+
+# Linux payloads: files rooted at / inside the device rootfs. The YouTube
+# Music extension carries the latest ARM helpers it calls through the bridge.
+LINUX_PAYLOADS = {
+    "youtube-music": [
+        ("usr/bin/iridium-youtube-ctl", POC / "iridium-youtube-ctl"),
+        ("usr/bin/podium-youtube", POC / "podium-youtube"),
+        ("usr/bin/podium-ytauth", POC / "podium-ytauth"),
+    ],
+}
+
+ROCKBOX_ADDONS = [
+    ("credits", "Credits", "credits.rock"),
+    ("bluetooth", "Bluetooth", "bluetooth.rock"),
+    ("power_off", "Power Off", "power_off.rock"),
+    ("wi-fi", "Wi-Fi", "wi-fi.rock"),
+    ("youtube_music", "YouTube Music", "youtube_music.rock"),
+]
+ROCKBOX_VERSION = "1.0.0"
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def rvx_texts(path: Path, ident: str) -> list[str]:
+    raw = path.read_bytes()[:4096].replace(b"\0", b"\n")
+    lines = raw.split(b"\n")
+    key = ident.encode()
+    try:
+        pos = lines.index(key)
+    except ValueError as exc:
+        raise SystemExit(f"{path}: no manifest id {ident}") from exc
+    out = []
+    for line in lines[pos + 1 : pos + 5]:
+        out.append(line.decode("utf-8", "replace").strip())
+    if len(out) != 4 or not all(out):
+        raise SystemExit(f"{path}: manifest texts are incomplete")
+    return out
+
+
+def read_api(ident: str) -> str:
+    candidates = [
+        ROOT / "repriseOS-extensions" / "extensions" / ident / "manifest.toml",
+        ROOT / "firmware" / "rvx" / ident / "manifest.toml",
+    ]
+    for path in candidates:
+        if path.is_file():
+            m = re.search(r'^api\s*=\s*"([^"]+)"', path.read_text(encoding="utf-8"), re.M)
+            if m:
+                return m.group(1)
+    return "2.12"
+
+
+def write_linux_tarball(dest: Path, entries: list[tuple[str, Path]]) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    raw = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tar:
+            for name, src in sorted(entries):
+                if not src.is_file():
+                    raise SystemExit(f"Linux payload source is missing: {src}")
+                data = src.read_bytes()
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mtime = 0
+                info.mode = 0o755
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                tar.addfile(info, io.BytesIO(data))
+    dest.write_bytes(raw.getvalue())
+
+
+def build() -> None:
+    PACKAGES.mkdir(parents=True, exist_ok=True)
+    (PACKAGES / "linux").mkdir(exist_ok=True)
+    rockbox = PACKAGES / "rockbox"
+    rockbox.mkdir(exist_ok=True)
+
+    # Remove old generated packages so the folder is exactly one release set.
+    wanted_rvx = {ident for ident, _ in OWN}
+    for old in PACKAGES.glob("*.rvx"):
+        if old.stem not in wanted_rvx:
+            old.unlink()
+    for old in (PACKAGES / "linux").glob("*.tar.gz"):
+        if old.stem.removesuffix(".tar") not in LINUX_PAYLOADS:
+            old.unlink()
+    for old in rockbox.glob("*.rock"):
+        old.unlink()
+
+    extensions = []
+    for ident, src in sorted(OWN):
+        if not src.is_file():
+            raise SystemExit(f"own extension package is missing: {src} (build it first)")
+        dst = PACKAGES / f"{ident}.rvx"
+        shutil.copy2(src, dst)
+        name, description, version, author = rvx_texts(dst, ident)
+        release = {
+            "version": version,
+            "api": read_api(ident),
+            "firmware_id": FIRMWARE_ID,
+            "requires": [],
+            "prerelease": False,
+            "changelog": "Current vPod and Iridium build.",
+            "package": {
+                "url": f"{ident}.rvx",
+                "sha256": sha256(dst),
+                "size": dst.stat().st_size,
+            },
+        }
+        if ident in LINUX_PAYLOADS:
+            linux_name = f"linux/{ident}.tar.gz"
+            linux_path = PACKAGES / linux_name
+            write_linux_tarball(linux_path, LINUX_PAYLOADS[ident])
+            release["linux"] = {
+                "url": linux_name,
+                "sha256": sha256(linux_path),
+                "size": linux_path.stat().st_size,
+            }
+        extensions.append(
+            {
+                "id": ident,
+                "name": name,
+                "description": description,
+                "author": author,
+                "repository": REPOSITORY,
+                "releases": [release],
+            }
+        )
+
+    catalog = {
+        "schema_version": 2,
+        "name": "vPod and Iridium RepriseOS extensions",
+        "repository": REPOSITORY,
+        "extensions": extensions,
+    }
+    (PACKAGES / "catalog-v1.json").write_text(
+        json.dumps(catalog, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+    lines = []
+    for ident, name, filename in sorted(ROCKBOX_ADDONS):
+        src = ROOT / "firmware" / "rockbox-plugins" / "build" / filename
+        if not src.is_file():
+            raise SystemExit(f"Rockbox add-on is missing: {src} (build rockbox-plugins first)")
+        dst = rockbox / filename
+        shutil.copy2(src, dst)
+        lines.append(
+            f"{ident}\t{name}\t{ROCKBOX_VERSION}\t{sha256(dst)}\t{dst.stat().st_size}\t{filename}\n"
+        )
+    (rockbox / "catalog-v1.tsv").write_text("".join(lines), encoding="utf-8")
+
+    print(f"packed {len(extensions)} extensions and {len(ROCKBOX_ADDONS)} Rockbox add-ons in {PACKAGES}")
+
+
+if __name__ == "__main__":
+    try:
+        build()
+    except OSError as exc:
+        print(f"pack-own-extensions: {exc}", file=sys.stderr)
+        raise SystemExit(1)
