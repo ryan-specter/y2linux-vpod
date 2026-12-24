@@ -2956,6 +2956,15 @@ static int disp_video_same(const struct disp_video *a, const struct disp_video *
            a->sub == b->sub && a->y == b->y && a->u == b->u && a->v == b->v;
 }
 
+/* The same movie layout on new buffers. The movie player reallocates or
+ * double-buffers its planar YUV buffer when it restarts or seeks; that keeps
+ * the picture valid and only moves where host frames must be written. */
+static int disp_video_same_layout(const struct disp_video *a, const struct disp_video *b) {
+    return a->fmt == b->fmt && a->sw == b->sw && a->sh == b->sh &&
+           a->y_stride == b->y_stride && a->uv_stride == b->uv_stride &&
+           a->sub == b->sub;
+}
+
 static int disp_video_visible_find(struct disp_video *v) {
     if (!disp_video_find(v)) return 0;
     if (disp_video_host_active &&
@@ -3101,10 +3110,16 @@ int s5l8702_video_write_rgb565(const uint8_t *rgb, int width, int height) {
     if (!rgb || width <= 0 || height <= 0 || !disp_video_find(&v)) return -1;
     /* Once the decoder owns a plane, a changed plane signature is the guest
      * leaving the movie screen (menu backdrop, Ken Burns art). Never paint
-     * movie frames into that buffer; tell the caller to stop the decoder. */
+     * movie frames into that buffer; tell the caller to stop the decoder.
+     * A new buffer allocation with the same movie layout is a seek/restart:
+     * follow it instead of rejecting every frame (which left the panel on the
+     * guest's uninitialised YUV buffer, green or black). */
     if (disp_video_host_active && disp_video_host_valid &&
-        !disp_video_same(&v, &disp_video_host_sig))
-        return -2;
+        !disp_video_same(&v, &disp_video_host_sig)) {
+        if (!disp_video_same_layout(&v, &disp_video_host_sig))
+            return -2;
+        disp_video_host_sig = v;
+    }
     int uh = (v.sub == 420) ? (v.sh + 1) / 2 : v.sh;
     uint8_t *yp = s5l8702_ram_ptr(v.y, (uint32_t)(v.y_stride * v.sh));
     uint8_t *up = s5l8702_ram_ptr(v.u, (uint32_t)(v.uv_stride * uh));
