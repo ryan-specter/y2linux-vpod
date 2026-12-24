@@ -3,6 +3,10 @@
 Test on the real Y2 at `192.168.1.126`, RepriseOS guest, with the rebuilt runner
 built at 17:05 UTC and the helper `/data/podium/bin/podium-video` (14,820 bytes).
 
+USB passthrough is confirmed working on the Y2 by the owner on 24 December. With
+disk use disabled again in the menus, the iPod is no longer blocked by the
+Connecting/Synchronizing screen on the Y2.
+
 ## How the player was driven
 
 The host Mac auto-mounted the Y2's USB disk at boot and held the guest on its
