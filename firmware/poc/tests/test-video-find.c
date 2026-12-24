@@ -481,7 +481,7 @@ int main(void)
         /* Leaving drops the plane: stop after the short grace, not a second. */
         video_classic_tick(0, 1, 0);
         assert(video_active());
-        g_plane_lost_at -= 1000;
+        g_plane_lost_at -= CLASSIC_PLANE_LOST_MS + 100;
         video_classic_tick(0, 1, 0);
         assert(!video_active());
 

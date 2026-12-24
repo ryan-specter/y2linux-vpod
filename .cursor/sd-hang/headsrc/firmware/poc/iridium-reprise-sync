@@ -1,0 +1,184 @@
+#!/bin/sh
+# iridium-reprise-sync: keep the Classic guest volume's /Reprise/Extensions
+# equal to the extension set seeded with the installed guest body.
+#
+# The body and its extension set are one release. A body replaced without its
+# extensions (0.5.5 on 2026-12-14 kept the older set) left mismatched UI
+# extensions in the guest; the UI task then deadlocked (Cover Flow, or a
+# selection after playing to the end of the queue). The existing updater
+# iridium-reprise-update is python3 and this image has no python3, so the
+# host-side sync is a shell tool.
+#
+# Usage: iridium-reprise-sync ensure   sync only when the volume differs
+#        iridium-reprise-sync apply    always install the seeded set
+# The Classic runner must be stopped: one writer per FAT volume. Extensions
+# the seed does not ship stay installed, as in iridium-reprise-extensions,
+# except battery-percentage: battery and charge status must come from the
+# guest firmware on modeled hardware, never from a RepriseOS extension.
+set -u
+MODE=${1:-ensure}
+VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+SEED=${IRIDIUM_REPRISE_SEED:-/data/podium/guest/classic/extensions}
+EXCLUDE=battery-percentage.rvx
+MNT=
+
+# The RepriseOS core loads no extension unless the body it runs is also at
+# /Reprise/Firmware/reprise.bin, where a RepriseOS install leaves it on an
+# iPod (measured 2026-12-22: with the file, Settings lists CFW Info and the
+# extension rows; without it, none). The runner boots the body from /data, so
+# the volume gets the same bytes. Copied and compared before it replaces the
+# old copy, so a short write never leaves a truncated body on the volume.
+# shortcut: the core accepts only the release file with its 2048-byte header
+# (measured on 0.5.1 and 0.5.5); a bare body is copied but ignored, so a
+# build that stages a bare body must stage the headed release file instead.
+BODY=${IRIDIUM_REPRISE_BODY:-/data/podium/guest/classic/reprise.bin}
+install_body() {
+    fw="$MNT/Reprise/Firmware/reprise.bin"
+    [ -f "$BODY" ] || return 0
+    cmp -s "$BODY" "$fw" && return 0
+    if mkdir -p "$MNT/Reprise/Firmware" && cp "$BODY" "$fw.new" && cmp -s "$BODY" "$fw.new" &&
+        mv "$fw.new" "$fw"; then
+        echo "installed: the RepriseOS body at /Reprise/Firmware/reprise.bin"
+        return 0
+    fi
+    rm -f "$fw.new"
+    echo "error: cannot copy the RepriseOS body to the vPod volume (is it full?)" >&2
+    return 1
+}
+
+cleanup() {
+    [ -n "$MNT" ] || return 0
+    "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1
+    rmdir "$MNT" 2>/dev/null
+}
+trap cleanup EXIT INT TERM
+
+[ -x "$VPOD" ] || { echo "error: iridium-vpod is missing" >&2; exit 1; }
+[ -d "$SEED" ] || { echo "error: no seeded extensions in $SEED" >&2; exit 1; }
+if pidof runner-y2 >/dev/null 2>&1 || pidof podium-emulator >/dev/null 2>&1; then
+    echo "skip: the Classic guest is running"
+    exit 0
+fi
+printf '@progress 0 Checking RepriseOS extensions\n'
+MNT=$(mktemp -d /tmp/reprise-sync.XXXXXX) || exit 1
+why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || { echo "error: ${why:-Your iPod is busy. Try again.}" >&2; exit 1; }
+R="$MNT/Reprise/Extensions"
+mkdir -p "$R" || { echo "error: the guest volume has no Reprise folder" >&2; exit 1; }
+
+# Lock Screen 1.2.0 belonged to the set until 2026-12-23. It is another author's
+# extension that covers the iPod's own Screen Lock, and leaving it crashed the iPod
+# software. A card that still holds the set's copy loses it once; the mark on the
+# card keeps one that the owner installs later from Get More...
+LOCK_SCREEN=b08c7340e6669d1044f4c098db6832132376196a7726f49a81c3aac64b8d5b26
+if [ ! -e "$R.removed/set-without-lock-screen" ] && mkdir -p "$R.removed"; then
+    if [ "$(sha256sum "$R/lock-screen.rvx" 2>/dev/null | cut -d' ' -f1)" != "$LOCK_SCREEN" ] ||
+        { mv -f "$R/lock-screen.rvx" "$R.removed/" && echo "removed: Lock Screen is no longer part of the set"; }; then
+        : > "$R.removed/set-without-lock-screen"
+    fi
+fi
+
+n=0
+need=0
+for f in "$SEED"/*.rvx; do
+    [ -e "$f" ] || continue
+    b=$(basename "$f")
+    [ "$b" = "$EXCLUDE" ] && continue
+    n=$((n + 1))
+    # Removed by the owner in Extras > Extensions: it stays removed.
+    [ -e "$R.removed/$b" ] && continue
+    if [ "$MODE" = "apply" ] || [ ! -f "$R/$b" ] || ! cmp -s "$f" "$R/$b"; then
+        need=1
+    fi
+done
+[ "$n" -gt 0 ] || { echo "error: the seed has no .rvx files" >&2; exit 1; }
+[ -e "$R/$EXCLUDE" ] && need=1
+install_body || exit 1
+
+# A game installed by an older version, or copied over from a computer, can carry
+# a manifest the iPod software cannot read: "This game cannot be launched." Mend
+# those on every start, because this is the one mount every RepriseOS start has.
+[ -x /usr/bin/iridium-install ] && /usr/bin/iridium-install --fix-games "$MNT" >/dev/null 2>&1
+
+# Extras > Extensions lists installed.txt from its own data folder. The guest
+# makes that folder only when the extension first saves something (rig
+# 2026-12-22: no extension-manager folder after the app was opened), and an
+# up-to-date set returns below before the list, so a fresh install showed
+# "None yet" with every extension loaded. Made here when the app is
+# installed, refreshed on every run, and rewritten only when it changed.
+D="$MNT/Reprise/Data/Extensions/extension-manager"
+write_manager_list() {
+    [ -e "$R/extension-manager.rvx" ] || return 0
+    # Built off the card, so an unchanged list costs the volume no write.
+    list=$(mktemp /tmp/reprise-list.XXXXXX) || return 0
+    for f in "$R"/*.rvx; do
+        [ -e "$f" ] && printf 'ext:%s\n' "$(basename "$f")" >> "$list"
+    done
+    for g in "$MNT/Reprise/Games"/*; do
+        [ -d "$g" ] || continue
+        # A click-wheel game's folder is its numeric id; the catalog's title
+        # follows a tab so Extras > Extensions shows "PAC-MAN", not "14020".
+        id=$(basename "$g")
+        title=$(awk -F '\t' -v id="$id" '$1 == "clickwheel" && $2 == id { print $3; exit }' \
+            "${IRIDIUM_GAMES:-/usr/share/iridium/games}/catalog-clickwheel.tsv" 2>/dev/null)
+        if [ -n "$title" ]; then printf 'game:%s\t%s\n' "$id" "$title"; else printf 'game:%s\n' "$id"; fi >> "$list"
+    done
+    if ! cmp -s "$list" "$D/installed.txt" && mkdir -p "$D" &&
+        cp "$list" "$D/installed.txt.new"; then
+        mv "$D/installed.txt.new" "$D/installed.txt"
+    fi
+    rm -f "$list" "$D/installed.txt.new"
+}
+
+# While RepriseOS runs nobody else may mount its volume, so Quick Menu > Extras
+# and Get More... read what is installed from a file. Write it from this mount: a
+# fresh boot or a reset card then shows what is really there.
+INSTALL=${IRIDIUM_INSTALL:-/usr/bin/iridium-install}
+write_install_state() {
+    [ ! -x "$INSTALL" ] || "$INSTALL" --note-installed "$MNT" >/dev/null 2>&1
+    return 0
+}
+
+if [ "$need" -eq 0 ]; then
+    write_manager_list
+    write_install_state
+    printf '@progress 100 Extensions already up to date\n'
+    echo "ok: $n seeded extensions match the volume"
+    exit 0
+fi
+
+printf '@progress 35 Copying RepriseOS extensions\n'
+STAGE="$R.new"
+rm -rf "$STAGE"
+mkdir -p "$STAGE" || { echo "error: cannot write to the guest volume" >&2; exit 1; }
+i=0
+for f in "$SEED"/*.rvx; do
+    [ -e "$f" ] || continue
+    b=$(basename "$f")
+    [ "$b" = "$EXCLUDE" ] && continue
+    i=$((i + 1))
+    [ -e "$R.removed/$b" ] && continue
+    printf '@progress %s Copying RepriseOS extensions\n' "$((35 + i * 35 / n))"
+    cp "$f" "$STAGE/" || { echo "error: cannot copy $b" >&2; exit 1; }
+    cmp -s "$f" "$STAGE/$b" || { echo "error: $b did not copy" >&2; exit 1; }
+done
+# Extensions the seed does not ship stay installed: they may belong to the
+# device or to Iridium; the release set must not delete them. The excluded
+# battery display extension is removed instead of carried forward.
+for f in "$R"/*.rvx; do
+    [ -e "$f" ] || continue
+    b=$(basename "$f")
+    [ "$b" = "$EXCLUDE" ] && continue
+    [ -e "$STAGE/$b" ] || cp "$f" "$STAGE/$b" || { echo "error: cannot keep $b" >&2; exit 1; }
+done
+printf '@progress 75 Switching to the new extension set\n'
+rm -rf "$MNT/Reprise/Extensions.old"
+mv "$R" "$MNT/Reprise/Extensions.old" || { echo "error: cannot move the old set" >&2; exit 1; }
+mv "$STAGE" "$R" || { echo "error: cannot switch to the new set" >&2; exit 1; }
+
+write_manager_list
+write_install_state
+if [ "$n" = 1 ]; then installed="1 extension installed"; else installed="$n extensions installed"; fi
+[ -d "$D" ] && printf '%s\n%s\n' "$installed" "Start the Classic guest" > "$D/result.txt"
+sync
+printf '@progress 100 RepriseOS extensions installed\n'
+echo "updated: $n seeded extensions installed"

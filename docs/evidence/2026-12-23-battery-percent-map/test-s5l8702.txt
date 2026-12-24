@@ -1,0 +1,71 @@
+s5l8702: pmu trace off (PMU_TRACE) build unknown
+pmu reset: 4b=00 12=e1 03=00
+s5l8702: mmap DRAM @ 0x08000000 (+0x4000000) failed: Operation not permitted
+s5l8702: host fixed mappings unavailable; using backing store
+s5l8702: mmap IRAM0_HI @ 0x00002000 (+0x3e000) failed: Invalid argument
+s5l8702: host build cannot map IRAM at 0x2000 (Invalid argument); the interpreter uses the backing store
+s5l8702: page 0 not mappable (Invalid argument); page 0 runs interpreted (64 MB DRAM)
+s5l8702: fault state DFAR 0x3f000000 DFSR 0x00000005 (read)
+s5l8702: unmapped read 0x3f000000 (page 0x3f000000) val=0x00000000 pc 0x00000000
+s5l8702: refused 3f000000; MRC(DFSR) ee150f00 -> handled=1 r0=00000005
+s5l8702: MRC(DFAR) ee160f00 -> handled=1 r0=3f000000 (fault address 3f000000)
+s5l8702: fault state DFAR 0x3f000000 DFSR 0x00000805 (write)
+s5l8702: data abort reports DFAR 3f000000, DFSR 0x5 (read) and 0x805 (write)
+s5l8702: guard site=e5911028 slot=0898baec -> pass
+s5l8702: guard site=e5911028 slot=ea000002 -> the slot holds a branch encoding, not a pointer
+s5l8702: guard site=e5911028 slot=eb000002 -> the slot holds a branch encoding, not a pointer
+s5l8702: guard site=e1a0000d slot=0898baec -> the site word is not ldr r1,[r1,#40]
+s5l8702: guard site=e5911028 slot=00000028 -> the slot is not a DRAM address in the guest's range
+s5l8702: guest section 0x18000000 -> DRAM 0x0bf00000 (through the bus)
+s5l8702: software reset requested (watchdog cleared, 0x3c500050 <= 0xAA5) pc=00000000 lr=00000000 sp=00000000
+s5l8702: wheel IRQ pending=1 line=23
+s5l8702: scroll step 1 pos=8 touch=1
+s5l8702: scroll step 2 pos=16 touch=1
+s5l8702: lift pkt=8010001a pos=16 touch=0
+s5l8702: nudge base=16 end=16 touch=0
+s5l8702: 3 slow keys, settle 4: OS counts 24 in 12 events, largest 2 counts (volume step 4 levels)
+s5l8702: 3 slow keys, settle 0: OS counts 20 in 10 events, largest 2 counts (volume step 4 levels)
+s5l8702: 4 keys at once: OS counts 32 in 9 events, largest 8
+s5l8702: Select then detent in one touch: OS counts 8 in 4 events
+s5l8702: after command status=00000001
+pmu edge in: 4b=07 12=e5 03=10
+s5l8702: OOCSTAT 0xe5
+s5l8702: aes engine: a key held in the silicon was selected (0x1 0x0); output left untouched
+video test: wrote /tmp/classic-video-plane.ppm
+pmu edge out: 4b=00 12=e1 03=30
+pmu edge in: 4b=07 12=e5 03=30
+pmu edge out: 4b=00 12=e5 03=20
+pmu edge in: 4b=07 12=e5 03=30
+pmu edge out: 4b=00 12=e1 03=30
+pmu edge in: 4b=07 12=e5 03=30
+pmu edge out: 4b=00 12=e5 03=30
+dsp: a 0-byte job is not an MPEG or AAC frame (00 00); no output
+dsp: AAC priming -> silent slot
+pmu edge in: 4b=07 12=e1 03=30
+pmu edge out: 4b=00 12=e5 03=20
+power: host battery 80 %, charging
+pmu edge in: 4b=07 12=e5 03=30
+power: host battery 99 %, full
+power: host battery 99 %, charging
+power: host battery 100 %, charging
+power: host battery 99 %, external, not charging
+power: host battery 77 %, on battery
+pmu edge out: 4b=00 12=e1 03=20
+pmu edge in: 4b=07 12=e5 03=10
+pmu edge out: 4b=00 12=e5 03=20
+power: host battery 50 %, on battery
+power: host battery 50 %, external, not charging
+pmu edge in: 4b=07 12=e5 03=10
+power: host battery 50 %, charging
+power: host battery 50 %, on battery
+pmu edge out: 4b=00 12=e5 03=20
+power: host battery 50 %, charging
+pmu edge in: 4b=07 12=e5 03=10
+power: host battery 50 %, on battery
+pmu edge out: 4b=00 12=e5 03=20
+cable pins: usb-inserted 1 charger-status 1
+battery mV: 0%=3501 2%=3567 3%=3602 81%=3927 0%+cable=3501; id 40%=15 81%=15; charger-id 0
+battery map: 0..100 buckets ok; 40% adc batt=772 chg=772
+dsp: one mono MPEG frame -> slot 0, 1152 samples, 2230 non-zero; AAC priming -> silent slot 1; AAC -> slot 2, 128 non-zero; MP3 -> slot 3
+radio jobs: PASS
+s5l8702 unit tests: PASS

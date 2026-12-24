@@ -30,7 +30,7 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; overflow-x: clip; }
-html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+html { font-size: 80%; -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
 body { font: 400 var(--t0)/1.5 var(--face); color: var(--ink); background: var(--paper); -webkit-font-smoothing: antialiased; }
 h1, h2, h3, p, figure, ul, ol, dl, dd { margin: 0; }
 h1, h2, h3 { font-weight: 700; text-wrap: balance; overflow-wrap: break-word; min-width: 0; }
@@ -291,3 +291,46 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 .updater-actions { display: flex; flex-wrap: wrap; gap: .8rem; align-items: center; margin-top: 1.5rem; }
 .go.soon { background: transparent; color: var(--on); border: 2px solid currentColor; padding: calc(.82rem - 2px) calc(1.7rem - 2px); cursor: default; }
 @media (hover: hover) and (pointer: fine) { .go.soon:hover { transform: none; } }
+
+/* Solar button glyphs, added 24 December 2026 */
+.ug{display:inline-block;height:1em;vertical-align:-.16em;margin:0 .06em;background-color:currentColor;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-position:center;mask-position:center;-webkit-mask-size:contain;mask-size:contain}
+.ug-back{width:2.646em;-webkit-mask-image:url("../assets/btn_back.png");mask-image:url("../assets/btn_back.png")}
+.ug-ok{width:1.000em;-webkit-mask-image:url("../assets/btn_ok.png");mask-image:url("../assets/btn_ok.png")}
+.ug-play{width:2.771em;-webkit-mask-image:url("../assets/btn_play_pause.png");mask-image:url("../assets/btn_play_pause.png")}
+.ug-prev{width:1.917em;-webkit-mask-image:url("../assets/btn_prev.png");mask-image:url("../assets/btn_prev.png")}
+.ug-next{width:1.917em;-webkit-mask-image:url("../assets/btn_next.png");mask-image:url("../assets/btn_next.png")}
+.ug-wheel{width:1.000em;-webkit-mask-image:url("../assets/btn_wheel.png");mask-image:url("../assets/btn_wheel.png")}
+
+
+/* Dark mode: invert the plain white reading surfaces and cards; poster scenes keep their colours. */
+@media (prefers-color-scheme: dark) {
+  :root { color-scheme: dark; }
+  body { background: #0e1014; color: #f2f4f7; }
+  [data-poster="paper"] {
+    --poster: #14171c;
+    --on: #f2f4f7;
+    --ring: #2f343d;
+    --fog: #22262d;
+    --cable: #2f343d;
+    --cable-mid: #3a404a;
+    --cable-edge: #5d6470;
+  }
+  .read { color: #f2f4f7; }
+  .read th, .read td { border-bottom-color: #2f343d; }
+  .read thead th { border-bottom-color: #f2f4f7; }
+  .read code { background: #22262d; color: #f2f4f7; }
+  .read pre { background: #050608; color: #f2f4f7; }
+  .read pre code { background: none; color: inherit; }
+  .read .go { background: #f2f4f7; color: #14171c; }
+  .read .go.soon { background: transparent; color: #f2f4f7; border-color: #f2f4f7; }
+  .read ol.steps > li::before { background: var(--paper); color: var(--ink); }
+  .read .credits { border-color: #f2f4f7; }
+  .ext:not(.ourown):not(.lyrics) { background: #14171c; color: #f2f4f7; border-color: #f2f4f7; }
+  .ext.feature:not(.ourown):not(.lyrics) { background: #1d2127; }
+  .ext:not(.ourown):not(.lyrics) .extmeta { color: #aab1bc; }
+  .ext:not(.ourown):not(.lyrics) .extdetail { color: #c7ccd5; }
+  .ext:not(.ourown):not(.lyrics) .extstatus { background: #f2f4f7; color: #14171c; }
+  .ext:not(.ourown):not(.lyrics) .exticon { background: rgb(255 255 255 / .08); }
+  .ext:not(.ourown):not(.lyrics) .extshot { border-color: #f2f4f7; background: #000; }
+  .ext:not(.ourown):not(.lyrics) .extnote { background: rgb(255 255 255 / .1); }
+}

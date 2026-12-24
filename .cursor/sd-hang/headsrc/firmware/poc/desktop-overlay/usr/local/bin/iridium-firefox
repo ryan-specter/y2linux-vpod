@@ -1,0 +1,15 @@
+#!/bin/sh
+# iridium-firefox: start Firefox, which lives on the SD card's apps volume
+# (installed with Iridium > Tools > Install Firefox), or say how to get it.
+if [ -x /usr/lib/firefox-esr/firefox-esr ]; then
+    exec firefox-esr "$@"
+fi
+exec lxterminal --title=Firefox -e sh -c '
+echo "Firefox is not installed yet."
+echo
+echo "Leave the desktop and choose Tools > Install Firefox in the"
+echo "Iridium menu (it needs Wi-Fi and about 300 MB on the SD card)."
+echo "NetSurf, the Web icon, works now."
+echo
+echo "Press Enter to close."
+read x'

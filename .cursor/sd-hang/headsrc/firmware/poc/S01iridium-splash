@@ -1,0 +1,26 @@
+#!/bin/sh
+# Paint the Iridium splash into the panel before anything else in userspace.
+#
+# Every Y2 keeps scanning out its last frame across a reboot: the panel is not
+# power-cycled with the SoC, so a player that paints nothing until its front end
+# starts shows the previous session's screen (a guest's UI, a menu) for the whole
+# kernel boot. This script runs first in rcS and paints the static Iridium
+# frame into the kernel framebuffer, which costs one write and needs no display
+# service, no DRM master and no daemon. The front end replaces it when it draws.
+#
+# A player without a framebuffer (a kernel without fbdev, a headless build) is
+# left exactly as it was: the script exits 0 either way, so it can never hold up
+# the rest of init.
+#
+# The timestamp it leaves in /run is uptime seconds at the moment of the paint,
+# not wall-clock time: a player that has just booted may not have a clock yet,
+# and the question this answers is "how long did the stale frame stay on screen".
+
+[ -x /usr/bin/iridium-splash ] || exit 0
+[ -c /dev/fb0 ] || exit 0
+
+if /usr/bin/iridium-splash --fb-once >/dev/null 2>&1; then
+    read -r up _ < /proc/uptime 2>/dev/null && [ -n "$up" ] &&
+        printf '%s\n' "$up" > /run/iridium-splash.painted 2>/dev/null
+fi
+exit 0

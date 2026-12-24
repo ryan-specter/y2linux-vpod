@@ -66,7 +66,19 @@ static void (*g_host_hook)(int);    /* Classic composer ownership hook */
 static uint64_t g_dsp_jobs;         /* guest audio jobs seen on the last tick */
 static long long g_dsp_job_at;      /* when that count last advanced (0: not yet) */
 static long long g_restart_at;      /* last movie restart from a guest re-read */
-static int g_audio_rate;            /* the movie's audio rate, from the meta file */
+static int g_audio_rate;            /* the movie's audio rate, from the MP4 or meta file */
+static long long g_rate_until;      /* keep the movie rate while the guest opens it */
+static int g_audio_pts_valid;       /* an AAC frame matched the MP4 sample table */
+static int g_audio_pts_ms;          /* PTS of the newest matched AAC frame */
+static int g_last_audio_pts;        /* previous matched PTS, to detect a seek */
+static long long g_audio_pts_at;    /* host time that newest AAC frame arrived */
+static int g_sync_target_ms = -1;   /* seek target the guest's audio asked for */
+static int g_start_hint_ms;         /* where to start a decoder begun late */
+static int g_host_pts_ms = -1;      /* PTS of the last frame put on the plane */
+static int g_started_pts_ms;       /* PTS the current helper was started at */
+static int g_hold_frame;            /* a frame in g_in is waiting for the audio clock */
+static long long g_av_lag_ms = 180; /* decoder-to-speaker lag compensated in sync */
+static unsigned g_aac_jobs, g_aac_matched;
 
 static long long now_ms(void) {
     struct timespec ts;
@@ -78,6 +90,393 @@ static uint32_t rd32(const uint8_t *p) {
     return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 static uint32_t rd16(const uint8_t *p) { return p[0] | (p[1] << 8); }
+
+/* ---------- MP4 audio sample index ----------
+ *
+ * The Classic guest decodes the movie's AAC track itself and sends each
+ * access unit to its DSP. Matching that access unit against the MP4 sample
+ * table gives the exact presentation time the guest is decoding, so the host
+ * picture can follow the guest's own clock and seek target instead of running
+ * on a private wall clock. The table holds the FNV-1a hash, byte size and PTS
+ * of every audio sample; it is built once from the moov box when the guest
+ * opens a movie, before the first AAC job reaches the DSP. */
+struct mp4_sample { uint64_t hash; uint32_t size, pts_ms; };
+static struct mp4_sample *g_idx;
+static int g_idx_n;
+static char g_idx_path[1024];
+static int g_idx_valid;
+static int g_idx_rate, g_idx_duration;
+static int g_meta_from_file;         /* g_audio_rate/g_duration came from the MP4 */
+
+static uint64_t mp4_hash(const uint8_t *p, size_t n) {
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < n; i++) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static uint32_t be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+static uint64_t be64(const uint8_t *p) { return ((uint64_t)be32(p) << 32) | be32(p + 4); }
+
+/* Next child box in [pos,end); returns 0 at the end or on a malformed box. */
+static int mp4_next(FILE *f, uint64_t *pos, uint64_t end, char type[4],
+                    uint64_t *pay, uint64_t *pend) {
+    if (*pos + 8 > end) return 0;
+    uint8_t h[16];
+    if (fseeko(f, (off_t)*pos, SEEK_SET) != 0 || fread(h, 1, 8, f) != 8) return 0;
+    uint64_t sz = be32(h), hdr = 8;
+    if (sz == 1) {
+        if (fread(h + 8, 1, 8, f) != 8) return 0;
+        sz = be64(h + 8);
+        hdr = 16;
+    } else if (sz == 0) {
+        sz = end - *pos;
+    }
+    if (sz < hdr || *pos + sz > end) return 0;
+    memcpy(type, h + 4, 4);
+    *pay = *pos + hdr;
+    *pend = *pos + sz;
+    *pos = *pend;
+    return 1;
+}
+
+static int mp4_child(FILE *f, uint64_t start, uint64_t end, const char *want,
+                     uint64_t *pay, uint64_t *pend) {
+    uint64_t pos = start;
+    char t[4];
+    while (mp4_next(f, &pos, end, t, pay, pend))
+        if (!memcmp(t, want, 4)) return 1;
+    return 0;
+}
+
+static uint8_t *mp4_read_box(FILE *f, uint64_t pay, uint64_t pend, size_t *out_len) {
+    uint64_t n64 = pend > pay ? pend - pay : 0;
+    if (n64 == 0 || n64 > (64u << 20)) return NULL;
+    size_t n = (size_t)n64;
+    uint8_t *b = malloc(n);
+    if (!b) return NULL;
+    if (fseeko(f, (off_t)pay, SEEK_SET) != 0 || fread(b, 1, n, f) != n) {
+        free(b);
+        return NULL;
+    }
+    *out_len = n;
+    return b;
+}
+
+static int mp4_cmp_sample(const void *a, const void *b) {
+    const struct mp4_sample *x = a, *y = b;
+    if (x->hash < y->hash) return -1;
+    if (x->hash > y->hash) return 1;
+    if (x->size < y->size) return -1;
+    if (x->size > y->size) return 1;
+    if (x->pts_ms < y->pts_ms) return -1;
+    if (x->pts_ms > y->pts_ms) return 1;
+    return 0;
+}
+
+/* Parse one trak. Returns 1 and installs the index when it is the audio track. */
+static int mp4_parse_trak(FILE *f, uint64_t tstart, uint64_t tend,
+                          int *rate_out, int *duration_out) {
+    uint64_t mdia_p, mdia_e;
+    if (!mp4_child(f, tstart, tend, "mdia", &mdia_p, &mdia_e)) return 0;
+    uint64_t mdhd_p = 0, mdhd_e = 0, hdlr_p = 0, hdlr_e = 0, minf_p = 0, minf_e = 0;
+    uint64_t pos = mdia_p, pay, pe;
+    char t[4];
+    while (mp4_next(f, &pos, mdia_e, t, &pay, &pe)) {
+        if (!memcmp(t, "mdhd", 4)) { mdhd_p = pay; mdhd_e = pe; }
+        else if (!memcmp(t, "hdlr", 4)) { hdlr_p = pay; hdlr_e = pe; }
+        else if (!memcmp(t, "minf", 4)) { minf_p = pay; minf_e = pe; }
+    }
+    if (!mdhd_p || !hdlr_p || !minf_p) return 0;
+    size_t n = 0;
+    uint8_t *b = mp4_read_box(f, mdhd_p, mdhd_e, &n);
+    if (!b || n < 20) { free(b); return 0; }
+    int ver = b[0];
+    uint32_t timescale = ver == 1 ? (n >= 28 ? be32(b + 20) : 0) : be32(b + 12);
+    uint64_t duration = ver == 1 ? (n >= 32 ? be64(b + 24) : 0) : (n >= 20 ? be32(b + 16) : 0);
+    free(b);
+    b = mp4_read_box(f, hdlr_p, hdlr_e, &n);
+    if (!b || n < 12 || memcmp(b + 8, "soun", 4)) { free(b); return 0; }
+    free(b);
+    if (timescale < 8000 || timescale > 96000) return 0;
+
+    /* AAC tracks usually begin with priming samples excluded by the edit
+     * list (media_time > 0). Subtract that so matched PTS is the movie clock
+     * the guest's player and the picture share, not the raw media tick. */
+    int64_t edit_start = 0;
+    uint64_t edts_p, edts_e, elst_p, elst_e;
+    if (mp4_child(f, tstart, tend, "edts", &edts_p, &edts_e) &&
+        mp4_child(f, edts_p, edts_e, "elst", &elst_p, &elst_e)) {
+        size_t en = 0;
+        uint8_t *eb = mp4_read_box(f, elst_p, elst_e, &en);
+        if (eb && en >= 16 && be32(eb + 4) > 0) {
+            if (eb[0] == 1 && en >= 24) {
+                int64_t mt = (int64_t)be64(eb + 16);
+                if (mt >= 0) edit_start = mt;
+            } else if (eb[0] == 0) {
+                int32_t mt = (int32_t)be32(eb + 12);
+                if (mt >= 0) edit_start = mt;
+            }
+        }
+        free(eb);
+    }
+
+    uint64_t stbl_p, stbl_e;
+    if (!mp4_child(f, minf_p, minf_e, "stbl", &stbl_p, &stbl_e)) return 0;
+    uint8_t *stts = NULL, *stsc = NULL, *stsz = NULL, *stco = NULL;
+    size_t stts_n = 0, stsc_n = 0, stsz_n = 0, stco_n = 0;
+    int co64 = 0, is_mp4a = 0;
+    pos = stbl_p;
+    while (mp4_next(f, &pos, stbl_e, t, &pay, &pe)) {
+        if (!memcmp(t, "stsd", 4)) {
+            size_t sn = 0; uint8_t *sb = mp4_read_box(f, pay, pe, &sn);
+            if (sb && sn >= 16) is_mp4a = !memcmp(sb + 12, "mp4a", 4) ||
+                                              !memcmp(sb + 12, "enca", 4);
+            free(sb);
+        }
+        else if (!memcmp(t, "stts", 4)) { free(stts); stts = mp4_read_box(f, pay, pe, &stts_n); }
+        else if (!memcmp(t, "stsc", 4)) { free(stsc); stsc = mp4_read_box(f, pay, pe, &stsc_n); }
+        else if (!memcmp(t, "stsz", 4)) { free(stsz); stsz = mp4_read_box(f, pay, pe, &stsz_n); }
+        else if (!memcmp(t, "stco", 4)) {
+            free(stco); stco = mp4_read_box(f, pay, pe, &stco_n); co64 = 0;
+        } else if (!memcmp(t, "co64", 4)) {
+            free(stco); stco = mp4_read_box(f, pay, pe, &stco_n); co64 = 1;
+        }
+    }
+    int ok = 0;
+    if (!is_mp4a || !stts || !stsc || !stsz || !stco ||
+        stts_n < 8 || stsc_n < 8 || stsz_n < 12 || stco_n < 8) goto out;
+    uint32_t stts_cnt = be32(stts + 4), stsc_cnt = be32(stsc + 4);
+    uint32_t fixed = be32(stsz + 4), count = be32(stsz + 8);
+    if (!stts_cnt || stts_n < 8 + (size_t)stts_cnt * 8) goto out;
+    if (!stsc_cnt || stsc_n < 8 + (size_t)stsc_cnt * 12) goto out;
+    if (!count || count > 400000 ||
+        (!fixed && stsz_n < 12 + (size_t)count * 4)) goto out;
+    uint32_t chunks = be32(stco + 4);
+    if (!chunks || (co64 ? stco_n < 8 + (size_t)chunks * 8 : stco_n < 8 + (size_t)chunks * 4))
+        goto out;
+
+    struct mp4_sample *s = calloc(count, sizeof *s);
+    if (!s) goto out;
+    uint64_t tick = 0;
+    uint32_t si = 0;
+    for (uint32_t e = 0; e < stts_cnt && si < count; e++) {
+        uint32_t cnt = be32(stts + 8 + (size_t)e * 8);
+        uint32_t delta = be32(stts + 8 + (size_t)e * 8 + 4);
+        for (uint32_t k = 0; k < cnt && si < count; k++, si++) {
+            int64_t tt = (int64_t)tick - edit_start;
+            if (tt < 0) tt = 0;
+            s[si].pts_ms = (uint32_t)(tt * 1000 / timescale);
+            tick += delta;
+        }
+    }
+    for (; si < count; si++) {
+        int64_t tt = (int64_t)tick - edit_start;
+        if (tt < 0) tt = 0;
+        s[si].pts_ms = (uint32_t)(tt * 1000 / timescale);
+    }
+
+    uint8_t *tmp = NULL;
+    size_t tmp_cap = 0;
+    uint32_t entry = 0, sidx = 0, hashed = 0;
+    int bad = 0;
+    /* Hash every audio sample: consecutive silent or identical AAC access
+     * units share a hash, and the nearest-PTS hint cannot tell them apart when
+     * samples are skipped. Every frame gives the lookup an exact clock. */
+    for (uint32_t c = 1; c <= chunks && sidx < count && !bad; c++) {
+        while (entry + 1 < stsc_cnt && be32(stsc + 8 + (size_t)(entry + 1) * 12) <= c)
+            entry++;
+        uint32_t spc = be32(stsc + 8 + (size_t)entry * 12 + 4);
+        uint64_t off = co64 ? be64(stco + 8 + (size_t)(c - 1) * 8)
+                            : be32(stco + 8 + (size_t)(c - 1) * 4);
+        for (uint32_t k = 0; k < spc && sidx < count; k++, sidx++) {
+            uint32_t sz = fixed ? fixed : be32(stsz + 12 + (size_t)sidx * 4);
+            if (sz == 0 || sz > (4u << 20)) { off += sz; continue; }
+            if (sz > tmp_cap) {
+                uint8_t *nb = realloc(tmp, sz);
+                if (!nb) { bad = 1; break; }
+                tmp = nb; tmp_cap = sz;
+            }
+            if (fseeko(f, (off_t)off, SEEK_SET) == 0 && fread(tmp, 1, sz, f) == sz) {
+                s[sidx].hash = mp4_hash(tmp, sz);
+                s[sidx].size = sz;
+                hashed++;
+            }
+            off += sz;
+        }
+    }
+    free(tmp);
+    if (bad || sidx == 0 || !hashed) { free(s); goto out; }
+    qsort(s, count, sizeof *s, mp4_cmp_sample);
+    free(g_idx);
+    g_idx = s;
+    g_idx_n = (int)count;
+    *rate_out = (int)timescale;
+    if (!*duration_out && duration > 0)
+        *duration_out = (int)(duration * 1000u / timescale);
+    ok = 1;
+out:
+    free(stts); free(stsc); free(stsz); free(stco);
+    return ok;
+}
+
+/* Build the index for path. Cached when the same file is reopened for a seek. */
+static int mp4_prepare(const char *path) {
+    if (!path || !*path) return 0;
+    if (g_idx_valid && !strcmp(g_idx_path, path)) {
+        /* Reopening the same movie (replay after leaving): restore the movie
+         * metadata as well as the cached sample table. */
+        g_meta_from_file = 1;
+        if (g_idx_rate && g_active) {
+            g_audio_rate = g_idx_rate;
+            g_rate_until = now_ms() + 5000;
+        }
+        if (g_idx_duration) g_duration = g_idx_duration;
+        return 1;
+    }
+    /* A different file invalidates the old sample table before parsing. */
+    if (g_idx_valid || strcmp(g_idx_path, path)) {
+        free(g_idx); g_idx = NULL; g_idx_n = 0;
+            g_idx_path[0] = 0;
+    g_idx_valid = 0;
+    g_meta_from_file = 0;
+    g_idx_rate = g_idx_duration = 0;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    if (fseeko(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+    uint64_t size = (uint64_t)ftello(f);
+    uint64_t pos = 0, moov_p = 0, moov_e = 0;
+    char t[4];
+    uint64_t pay, pe;
+    while (mp4_next(f, &pos, size, t, &pay, &pe)) {
+        if (!memcmp(t, "moov", 4)) { moov_p = pay; moov_e = pe; break; }
+    }
+    if (!moov_p) { fclose(f); return 0; }
+    int rate = 0, duration = 0;
+    uint64_t mvhd_p, mvhd_e;
+    if (mp4_child(f, moov_p, moov_e, "mvhd", &mvhd_p, &mvhd_e)) {
+        size_t n = 0;
+        uint8_t *b = mp4_read_box(f, mvhd_p, mvhd_e, &n);
+        if (b && n >= 20) {
+            int ver = b[0];
+            uint32_t ts = ver == 1 ? (n >= 28 ? be32(b + 20) : 0) : be32(b + 12);
+            uint64_t dur = ver == 1 ? (n >= 32 ? be64(b + 24) : 0) : (n >= 20 ? be32(b + 16) : 0);
+            if (ts >= 1 && dur > 0) duration = (int)(dur * 1000u / ts);
+        }
+        free(b);
+    }
+    int got = 0;
+    pos = moov_p;
+    while (!got && mp4_next(f, &pos, moov_e, t, &pay, &pe)) {
+        if (!memcmp(t, "trak", 4))
+            got = mp4_parse_trak(f, pay, pe, &rate, &duration);
+    }
+    fclose(f);
+    if (!got || !g_idx || g_idx_n <= 0) {
+        free(g_idx); g_idx = NULL; g_idx_n = 0;
+        return 0;
+    }
+    snprintf(g_idx_path, sizeof g_idx_path, "%s", path);
+    g_idx_valid = 1;
+    g_meta_from_file = 1;
+    g_idx_rate = rate;
+    g_idx_duration = duration;
+    if (duration > 0) g_duration = duration;
+    /* Do not touch the live I2S rate yet: a library scan may be opening a
+     * movie file while music plays. The VPU trigger or classic_start enables
+     * the movie rate once the guest is actually in its player. */
+    if (g_audio_rate && g_active) g_rate_until = now_ms() + 5000;
+    const char *lag = getenv("VPOD_AV_LAG_MS");
+    if (lag && *lag) {
+        long v = strtol(lag, NULL, 10);
+        if (v >= 0 && v <= 2000) g_av_lag_ms = v;
+    }
+    fprintf(stderr, "video: mp4 audio index: %d samples (%d hashed), %d Hz, duration %d ms, av lag %lld ms\n",
+            g_idx_n, g_idx_n, g_idx_rate, g_duration, g_av_lag_ms);
+    return 1;
+}
+
+/* hint selects between identical repeated frames (silence) by the expected
+ * next presentation time; pass -1 when there is no prior position. */
+static int mp4_lookup(const uint8_t *data, uint32_t len, int hint, int *pts) {
+    if (!g_idx_valid || !g_idx || g_idx_n <= 0 || !len) return 0;
+    uint64_t h = mp4_hash(data, len);
+    int lo = 0, hi = g_idx_n - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        const struct mp4_sample *s = &g_idx[mid];
+        if (h < s->hash) hi = mid - 1;
+        else if (h > s->hash) lo = mid + 1;
+        else {
+            int a = mid, b = mid;
+            while (a > 0 && g_idx[a - 1].hash == h) a--;
+            while (b + 1 < g_idx_n && g_idx[b + 1].hash == h) b++;
+            int found = 0, best = 0, best_dist = 0;
+            for (int i = a; i <= b; i++) {
+                if (g_idx[i].size != len) continue;
+                int p = (int)g_idx[i].pts_ms;
+                int d = hint < 0 ? 0 : (p > hint ? p - hint : hint - p);
+                if (!found || d < best_dist) { found = 1; best = p; best_dist = d; }
+            }
+            if (found) { *pts = best; return 1; }
+            return 0;
+        }
+    }
+    return 0;
+}
+
+void video_note_vpu(void) {
+    if (!g_idx_valid || !g_idx_rate) return;
+    g_audio_rate = g_idx_rate;
+    g_rate_until = now_ms() + 5000;
+}
+
+void video_note_aac(const uint8_t *data, uint32_t len) {
+    g_aac_jobs++;
+    int pts;
+    int hint = g_audio_pts_valid ? g_last_audio_pts + 22 : -1;
+    if (!mp4_lookup(data, len, hint, &pts)) {
+        if (g_aac_jobs == 200 && !g_aac_matched)
+            fprintf(stderr, "video: warning: no AAC frame matched the mp4 index (last len %u)\n", len);
+        return;
+    }
+    if (!g_aac_matched)
+        fprintf(stderr, "video: audio clock matched first frame at %d ms\n", pts);
+    g_aac_matched++;
+    long long now = now_ms();
+    int first = !g_audio_pts_valid;
+    int jump = 0;
+    if (!first) {
+        long long elapsed = now - g_audio_pts_at;
+        if (pts < g_last_audio_pts - 50 || pts > g_last_audio_pts + 320)
+            jump = 1;
+        else if (elapsed >= 0 && elapsed < 300) {
+            long long drift = (long long)(pts - g_last_audio_pts) - elapsed;
+            if (drift > 180 || drift < -180) jump = 1;
+        }
+    }
+    if (jump) {
+        fprintf(stderr, "video: guest audio jump %d -> %d ms\n", g_last_audio_pts, pts);
+        if (g_active) g_sync_target_ms = pts;
+        else g_start_hint_ms = pts > g_av_lag_ms ? pts - (int)g_av_lag_ms : 0;
+    } else if (!g_active) {
+        g_start_hint_ms = pts > g_av_lag_ms ? pts - (int)g_av_lag_ms : 0;
+    } else if (first && pts > 500) {
+        /* The player started mid-film or the helper began well after the
+         * guest's first AAC job: move the picture to the guest's clock. */
+        fprintf(stderr, "video: first guest audio frame at %d ms; aligning picture\n", pts);
+        g_sync_target_ms = pts;
+    }
+    g_last_audio_pts = pts;
+    g_audio_pts_ms = pts;
+    g_audio_pts_at = now;
+    g_audio_pts_valid = 1;
+}
 
 /* The runtime's tmp may sit on a read-only mount (the conduit points it at
  * /media/sd/.vpod/run/ipod): a fifo needs a writable directory, so fall back
@@ -124,12 +523,16 @@ static void read_meta(void) {
     const char *q = strstr(buf, "audio_rate=");
     if (q) {
         int r = atoi(q + 11);
-        if (r >= 8000 && r <= 96000) g_audio_rate = r;
+        if (r >= 8000 && r <= 96000) {
+            g_audio_rate = r;
+            g_rate_until = now_ms() + 5000;
+        }
     }
 }
 
 /* Start the decoder on the file the media named, at start_ms into the film. */
 static int decode_start_at(int start_ms) {
+    g_started_pts_ms = start_ms > 0 ? start_ms : 0;
     if (make_fifo() < 0) {
         fprintf(stderr, "video: no writable tmp for the video fifo\n");
         return -1;
@@ -146,8 +549,14 @@ static int decode_start_at(int start_ms) {
     }
     g_in_len = 0;
     g_frames = g_seq = 0;
-    g_duration = 0;
-    g_audio_rate = 0;
+    g_hold_frame = 0;
+    g_host_pts_ms = -1;
+    if (!g_meta_from_file) {
+        g_duration = 0;
+        g_audio_rate = 0;
+    } else if (g_audio_rate) {
+        g_rate_until = now_ms() + 5000;
+    }
     g_eof = g_paused = 0;
     g_paused_total = 0;
     g_dsp_jobs = 0;
@@ -203,8 +612,9 @@ int video_play(void) {
     return decode_start();
 }
 
-void video_stop(void) {
-    g_pending = 0;
+/* Stop the helper but keep the movie's audio rate and guest clock: a seek or
+ * a restart swaps the decoder inside the same film. */
+static void stop_decoder(void) {
     if (g_pid > 0) {
         kill(g_pid, SIGCONT);
         kill(g_pid, SIGTERM);
@@ -222,9 +632,22 @@ void video_stop(void) {
     if (g_fifo[0]) unlink(g_fifo);
     if (g_meta[0]) unlink(g_meta);
     g_active = g_paused = g_eof = 0;
-    g_audio_rate = 0;
     g_in_len = 0;
+    g_hold_frame = 0;
+    g_host_pts_ms = -1;
     if (g_host_hook) g_host_hook(0);
+}
+
+void video_stop(void) {
+    g_pending = 0;
+    stop_decoder();
+    g_audio_rate = 0;
+    g_rate_until = 0;
+    g_audio_pts_valid = 0;
+    g_audio_pts_ms = 0;
+    g_last_audio_pts = 0;
+    g_sync_target_ms = -1;
+    g_start_hint_ms = 0;
 }
 
 /* Restart the same file while keeping the panel's host ownership across the
@@ -232,11 +655,9 @@ void video_stop(void) {
  * showing that raw buffer in the gap is the green flash. */
 static int video_restart_at(int ms) {
     if (!g_file[0]) return -1;
-    char file[sizeof g_file];
-    snprintf(file, sizeof file, "%s", g_file);
-    video_stop();
-    snprintf(g_file, sizeof g_file, "%s", file);
+    stop_decoder();
     g_restart_at = now_ms();
+    g_sync_target_ms = -1;
     return decode_start_at(ms);
 }
 
@@ -261,17 +682,18 @@ int video_seek(int ms) {
     if (ms < 0) ms = 0;
     if (g_duration > 0 && ms > g_duration) ms = g_duration;
     int paused = g_paused;
-    char file[sizeof g_file];
-    snprintf(file, sizeof file, "%s", g_file);
-    video_stop();
-    snprintf(g_file, sizeof g_file, "%s", file);
+    stop_decoder();
     if (decode_start_at(ms) < 0) return -1;
     if (paused) video_pause(1);
     fprintf(stderr, "video: seek to %d ms%s\n", ms, paused ? " (paused)" : "");
     return 0;
 }
 int video_active(void) { return g_active; }
-int video_audio_rate(void) { return g_active ? g_audio_rate : 0; }
+int video_audio_rate(void) {
+    if (!g_audio_rate) return 0;
+    if (g_active || (g_rate_until && now_ms() < g_rate_until)) return g_audio_rate;
+    return 0;
+}
 void video_set_sink(int (*sink)(const uint8_t *, int, int)) { g_sink = sink; }
 void video_set_host_hook(void (*hook)(int)) { g_host_hook = hook; }
 unsigned video_frames(void) { return (unsigned)g_frames; }
@@ -303,6 +725,29 @@ static int take_frame(void) {
         if (w == 0 || h == 0 || w > MAX_W || h > MAX_H) { g_in_len = 0; return 0; }
         size_t need = FRAME_HDR + (size_t)w * h * 2;
         if (g_in_len < need) return 0;
+        int pts = (int)rd32(g_in + 12);
+        /* Follow the guest's own AAC clock when an index is available. A
+         * frame that is ahead waits in g_in; a frame far behind is dropped. */
+        if (g_active && g_audio_pts_valid) {
+            long long adv = now_ms() - g_audio_pts_at;
+            if (adv < 0) adv = 0;
+            if (adv > 120) adv = 120;
+            long long audible = (long long)g_audio_pts_ms - g_av_lag_ms + adv;
+            if (audible < 0) audible = 0;
+            if (pts > audible + 120) {
+                g_hold_frame = 1;
+                return (int)g_frames;
+            }
+            g_hold_frame = 0;
+            if (!g_paused && pts < audible - 400) {
+                g_seq++; g_frames++;
+                memmove(g_in, g_in + need, g_in_len - need);
+                g_in_len -= need;
+                continue;
+            }
+        } else {
+            g_hold_frame = 0;
+        }
         memcpy(g_frame, g_in + FRAME_HDR, (size_t)w * h * 2);
         int sink = g_sink ? g_sink(g_frame, (int)w, (int)h) : 0;
         if (sink < 0) {
@@ -327,11 +772,12 @@ static int take_frame(void) {
         g_no_plane = 0;
         if (sink == 0)
             frameout_send(g_frame, w, h, w * 2, 2);
+        g_host_pts_ms = pts;
         g_seq++;
         g_frames++;
         if (g_frames == 1 || g_frames % 15 == 0)
-            fprintf(stderr, "video: frame %u on the panel (%ux%u, seq %u)\n",
-                    (unsigned)g_frames, w, h, g_seq);
+            fprintf(stderr, "video: frame %u on the panel (%ux%u, seq %u, pts %d ms)\n",
+                    (unsigned)g_frames, w, h, g_seq, pts);
         memmove(g_in, g_in + need, g_in_len - need);
         g_in_len -= need;
     }
@@ -342,10 +788,22 @@ static int take_frame(void) {
  * boot art, menu pane backdrops and the movie player alike, so the read is
  * what names a film. */
 static void classic_start(void) {
-    video_stop();
+    stop_decoder();
     if (media_current(g_file, sizeof g_file) < 0)
         return;
-    decode_start();
+    if (mp4_prepare(g_file)) {
+        if (g_idx_rate) g_audio_rate = g_idx_rate;
+        g_rate_until = now_ms() + 5000;
+    }
+    int start = g_start_hint_ms;
+    if (g_audio_pts_valid) {
+        start = g_audio_pts_ms > g_av_lag_ms ? g_audio_pts_ms - (int)g_av_lag_ms : 0;
+    }
+    g_start_hint_ms = 0;
+    g_sync_target_ms = -1;
+    if (start > 0)
+        fprintf(stderr, "video: starting picture at %d ms to match guest audio\n", start);
+    decode_start_at(start);
 }
 
 void video_classic_tick(int plane_active, int plane_valid, uint64_t dsp_jobs) {
@@ -361,21 +819,63 @@ void video_classic_tick(int plane_active, int plane_valid, uint64_t dsp_jobs) {
         if (serial > 0) {
             g_classic_read_at = now;
             g_classic_read_serial = serial;
+            char path[sizeof g_file];
+            if (media_current(path, sizeof path) == 0) {
+                int changed = strcmp(path, g_file) != 0;
+                if (changed) {
+                    if (g_active) {
+                        fprintf(stderr, "video: guest opened another movie: %s\n", path);
+                        stop_decoder();
+                    }
+                    g_audio_pts_valid = 0;
+                    g_audio_pts_ms = 0;
+                    g_last_audio_pts = 0;
+                    g_sync_target_ms = -1;
+                    g_start_hint_ms = 0;
+                    g_plane_lost_at = 0;
+                }
+                if (changed || !g_idx_valid) {
+                    snprintf(g_file, sizeof g_file, "%s", path);
+                    mp4_prepare(path);
+                }
+            }
             if (g_active) {
                 g_classic_started_serial = serial;
-                /* The movie player reopens the file at the start or after a
-                 * seek/restart. Its old decode position is gone; restart the
-                 * host decoder in the same tick so the plane never falls
-                 * back to the guest's cleared YUV buffer (green/blank). */
-                if (plane_active && now - g_restart_at >= 250) {
+                /* The movie player re-reads the file header on the way into a
+                 * seek or replay. With an audio index the guest's AAC clock
+                 * carries the new position, so do not reset the picture to 0.
+                 * Without an index (or for a video-only file) keep the old
+                 * restart in the same tick, so the plane never shows the
+                 * guest's cleared YUV buffer (green/blank). */
+                if (!g_idx_valid && plane_active && now - g_restart_at >= 250) {
                     int ms = 0;
                     fprintf(stderr, "video: guest reopened the movie; restarting at %d ms\n", ms);
                     video_restart_at(ms);
+                } else if (g_idx_valid) {
+                    fprintf(stderr, "video: guest re-read movie; keeping picture on audio clock\n");
                 }
             }
         } else {
             g_classic_read_at = 0;
             g_classic_read_serial = 0;
+        }
+    }
+
+    /* The guest audio decoder matched a new AAC timestamp (seek or replay).
+     * Move the host decoder there before the next frame is displayed. */
+    if (g_sync_target_ms >= 0) {
+        int target = g_sync_target_ms;
+        g_sync_target_ms = -1;
+        if (g_active && g_pid > 0 && plane_active) {
+            int start = target > g_av_lag_ms ? target - (int)g_av_lag_ms : 0;
+            int have = g_host_pts_ms >= 0 ? g_host_pts_ms : g_started_pts_ms;
+            if (abs(start - have) > 200) {
+                fprintf(stderr, "video: sync picture to guest audio %d ms (from %d ms; decoder at %d ms)\n",
+                        target, start, have);
+                video_restart_at(start);
+            }
+        } else if (!g_active) {
+            g_start_hint_ms = target > g_av_lag_ms ? target - (int)g_av_lag_ms : 0;
         }
     }
 
@@ -438,12 +938,16 @@ void video_poll(void) {
             }
         }
     }
-    if (g_active && g_pid > 0 && !g_duration) read_meta();
+    if (g_active && g_pid > 0 && (!g_duration || !g_audio_rate)) read_meta();
     if (g_fd >= 0) {
         for (;;) {
+            if (g_in_len >= FRAME_HDR) {
+                take_frame();
+                if (g_hold_frame) break;
+            }
             ssize_t n = read(g_fd, g_in + g_in_len,
                              (size_t)MAX_W * MAX_H * 2 + FRAME_HDR - g_in_len);
-            if (n > 0) { g_in_len += (size_t)n; take_frame(); continue; }
+            if (n > 0) { g_in_len += (size_t)n; continue; }
             if (n < 0 && errno == EINTR) continue;
             break;
         }
@@ -458,6 +962,14 @@ void video_poll(void) {
                 g_eof = 1;
                 if (g_host_hook) g_host_hook(0);
                 fprintf(stderr, "video: decoder ended after %u frames\n", (unsigned)g_frames);
+                /* The guest's audio clock stays at the end of the old film;
+                 * clear it so a replay or the next movie starts from its own
+                 * first AAC frame instead of the old duration. */
+                g_audio_pts_valid = 0;
+                g_audio_pts_ms = 0;
+                g_last_audio_pts = 0;
+                g_sync_target_ms = -1;
+                g_start_hint_ms = 0;
             }
         }
     }

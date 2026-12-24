@@ -1,0 +1,570 @@
+#!/usr/bin/env python3
+"""Install the latest RepriseOS release's extensions into the Classic guest.
+
+RepriseOS updates in two parts. The OS body (`reprise.bin`) is assembled per
+device, so only the vendor installer or a supplied body can replace it here;
+the core RVX extensions and the release marker come from the published release
+bundle, which this tool downloads, verifies blob by blob and installs into the
+guest disk at `/Reprise/Extensions`.
+
+Where the set goes is the disk the front end boots. A player on the real
+library view (`/data/podium/classic-view/real/`, the vPod partition served to
+the guest as its own disk) keeps `/Reprise/Extensions` on the vPod data volume
+itself, which Linux opens with `iridium-vpod mount` while no guest runs; an
+older player boots `classic-disk.img` and gets the set inside that image.
+
+The guest side asks for an update through its own volume: the bundled
+`reprise-update.rvx` row writes
+`/Reprise/Data/Extensions/reprise-update/request`; this tool reads it on the
+next start (or when the menu row runs it), installs, and removes it.
+
+    iridium-reprise-update            install the seeded set; fetch if asked
+    iridium-reprise-update --status   installed and latest version
+    iridium-reprise-update --update   download, verify and install
+    iridium-reprise-update --body F   replace the guest body from file F
+    iridium-reprise-update --seed     only copy the seed set into the disk
+    iridium-reprise-update --rollback put the previous release back
+    iridium-reprise-update --seed --image IMG   install into a disk image file
+
+`--image` writes through mtools, so a disk image can be updated on a build host
+with no root and no loop mount.
+
+Not done here: assembling a body from the release (needs Apple's plaintext
+inputs and a device identity) and running an update while a guest is live.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+DISK = Path(os.environ.get("IRIDIUM_CLASSIC_DISK", "/media/sd/.vpod/classic-disk.img"))
+# The front end boots the real library view when its extent map is readable
+# (podium-emulator's classic_view_ready), so the same file decides here which
+# volume holds the guest's extensions.
+VIEW = Path(os.environ.get("IRIDIUM_CLASSIC_VIEW",
+                           "/data/podium/classic-view/real/classic.extents"))
+VPOD = os.environ.get("IRIDIUM_VPOD", "/usr/bin/iridium-vpod")
+# IRIDIUM_CLASSIC_GUEST lets a build host or a test drive the same code with a
+# copy of the guest folder outside /data.
+GUEST = Path(os.environ.get("IRIDIUM_CLASSIC_GUEST", "/data/podium/guest/classic"))
+SEED = GUEST / "extensions"
+BODY = GUEST / "reprise.bin"
+VERSION = GUEST / "REPRISE-VERSION"
+API = os.environ.get("IRIDIUM_REPRISE_API",
+                     "https://api.github.com/repos/RepriseOS/repriseos/releases/latest")
+ASSET = "repriseos-classic.zip"
+SUMS = "SHA256SUMS"
+# Battery and charge status come from the guest firmware on modeled hardware;
+# this display extension is never installed or carried forward.
+EXCLUDED_IDS = {"battery-percentage"}
+EXCLUDED_FILES = {f"{ext_id}.rvx" for ext_id in EXCLUDED_IDS}
+
+
+def die(message: str) -> None:
+    """Print one line and exit 1; the menu shows that line."""
+    print(f"error\t{message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def sha256(data: bytes) -> str:
+    """Hex SHA-256 of a byte string."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def fetch(url: str, timeout: int = 180) -> bytes:
+    """GET a release URL. Only the release hosts, and the API host an operator
+    named through IRIDIUM_REPRISE_API, may be used: the bundle is only as
+    trustworthy as where it came from."""
+    import urllib.request
+    host = url.split("/")[2]
+    allowed = {"github.com", "objects.githubusercontent.com",
+               "release-assets.githubusercontent.com", API.split("/")[2]}
+    if host not in allowed:
+        die(f"refusing to download from {host}")
+    req = urllib.request.Request(url, headers={"User-Agent": "iridium-reprise-update"})
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        return response.read()
+
+
+def latest_tag() -> str:
+    """The latest published release tag, e.g. v0.5.3.
+
+    Raises OSError when the release host cannot be reached, so the caller can
+    say so in one line and fall back to the set this image ships.
+    """
+    return json.loads(fetch(API, 30))["tag_name"]
+
+
+def local_release() -> dict:
+    """The release record this install is seeded with, as a dict (or {})."""
+    try:
+        return json.loads(VERSION.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def fat_offset(image: Path) -> int:
+    """Byte offset of the image's FAT data volume.
+
+    The partition table entries hold a start in the disk's own block size, and
+    the Classic's block layer counts 4096-byte blocks: the built image puts the
+    data volume at block 23436, which is LBA 187488 only when the unit is 4096.
+    A stock disk counts 512-byte sectors. Both units are tried and the one whose
+    first sector carries a FAT boot record wins, so mtools (which always wants a
+    byte offset) is right on either disk.
+
+    A Mac-formatted disk starts with "ER" (an Apple Partition Map) and is not
+    handled here: it has no FAT volume for RepriseOS to read.
+    """
+    with image.open("rb") as handle:
+        mbr = handle.read(512)
+    if mbr[0:2] == b"ER":
+        die(f"{image} is Mac-formatted (APM); RepriseOS needs a FAT32 volume")
+    if mbr[510:512] != b"\x55\xaa":
+        die(f"{image}: no partition table at sector 0")
+    size = image.stat().st_size
+    for i in range(4):
+        entry = mbr[446 + 16 * i: 462 + 16 * i]
+        if entry[4] not in (0x0B, 0x0C):
+            continue
+        start = struct.unpack_from("<I", entry, 8)[0]
+        if not start:
+            continue
+        for unit in (4096, 512):
+            offset = start * unit
+            if offset + 512 > size:
+                continue
+            with image.open("rb") as handle:
+                handle.seek(offset)
+                boot = handle.read(512)
+            if boot[510:512] != b"\x55\xaa":
+                continue
+            if b"FAT" in boot[54:62] or b"FAT" in boot[82:90]:
+                return offset
+    die(f"{image}: no FAT volume found in any partition entry")
+
+
+def mtools(*args: str, want: bool = True) -> bytes:
+    """Run one mtools command against an image and return its stdout.
+
+    mtools addresses a filesystem inside a file as `image@@offset`, so the
+    guest's FAT volume is reachable without a mount and without root. `want`
+    False means a non-zero exit is expected (a folder that is already there).
+    """
+    result = subprocess.run(list(args), capture_output=True)
+    if want and result.returncode != 0:
+        die(f"{args[0]} failed: " + (result.stderr.decode(errors="replace").strip()
+                                     or f"exit {result.returncode}"))
+    return result.stdout
+
+
+def image_entries(image: Path, folder: str) -> list[str]:
+    """The file names in one image folder, from `mdir -b` (one path a line)."""
+    base = f"{image}@@{fat_offset(image)}"
+    listing = mtools("mdir", "-b", "-i", base, f"::{folder}", want=False)
+    return [line.rsplit("/", 1)[-1] for line in listing.decode(errors="replace").splitlines()
+            if line.startswith("::") and not line.rstrip().endswith("/")]
+
+
+def image_hash(image: Path, folder: str, name: str) -> str:
+    """SHA-256 of one file read back out of the image."""
+    base = f"{image}@@{fat_offset(image)}"
+    return sha256(mtools("mtype", "-i", base, f"::{folder}/{name}"))
+
+
+def image_clear(image: Path, folder: str) -> None:
+    """Remove every file of one image folder, leaving the folder."""
+    base = f"{image}@@{fat_offset(image)}"
+    for name in image_entries(image, folder):
+        mtools("mdel", "-i", base, f"::{folder}/{name}")
+
+
+def image_copy_in(image: Path, folder: str, source: Path) -> None:
+    """Copy one host file into an image folder, replacing an older copy."""
+    base = f"{image}@@{fat_offset(image)}"
+    mtools("mmd", "-i", base, f"::{folder}", want=False)
+    mtools("mcopy", "-o", "-i", base, str(source), f"::{folder}/")
+
+
+def image_copy_within(image: Path, source: str, target: str, name: str) -> None:
+    """Copy one file between two folders of the same image.
+
+    mtools cannot address the same drive twice in one mcopy, so the bytes go
+    through the host first; the hash check after each copy is what matters.
+    """
+    base = f"{image}@@{fat_offset(image)}"
+    body = mtools("mtype", "-i", base, f"::{source}/{name}")
+    staging = Path(tempfile.mkdtemp(prefix="reprise-move-"))
+    try:
+        (staging / name).write_bytes(body)
+        image_copy_in(image, target, staging / name)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def image_install(image: Path, rvx_dir: Path, tag: str | None) -> int:
+    """Install a .rvx set into a disk image with mtools, atomically per file.
+
+    The installed set is first copied to /Reprise/Extensions.old inside the
+    image, so the previous release survives on the disk itself and `--rollback`
+    needs nothing from the host. Then the live folder is emptied, the new files
+    are copied in and every one is read back and hashed. A file that does not
+    match removes the new set and puts the previous one back.
+    """
+    files = sorted(p for p in rvx_dir.glob("*.rvx")
+                   if p.name not in EXCLUDED_FILES)
+    if not files:
+        die(f"{rvx_dir} holds no .rvx")
+    failed = "::/Reprise/Extensions.failed"
+    base = f"{image}@@{fat_offset(image)}"
+
+    # The rollback point: what is installed now, kept inside the image.
+    mtools("mmd", "-i", base, "::/Reprise", want=False)
+    for folder in ("/Reprise/Extensions.old", "/Reprise/Extensions.failed"):
+        mtools("mmd", "-i", base, f"::{folder}", want=False)
+        image_clear(image, folder)
+    for name in image_entries(image, "/Reprise/Extensions"):
+        image_copy_within(image, "/Reprise/Extensions", "/Reprise/Extensions.old", name)
+    if "reprise-version" in image_entries(image, "/Reprise"):
+        image_copy_within(image, "/Reprise", "/Reprise/Extensions.old", "reprise-version")
+
+    mtools("mmd", "-i", base, "::/Reprise/Extensions", want=False)
+    try:
+        image_clear(image, "/Reprise/Extensions")
+        for rvx in files:
+            image_copy_in(image, "/Reprise/Extensions", rvx)
+            got = image_hash(image, "/Reprise/Extensions", rvx.name)
+            if got != sha256(rvx.read_bytes()):
+                raise OSError(f"{rvx.name} read back as {got}")
+        # Extensions the release does not ship stay in place, read out of the
+        # rollback folder that was just taken from them.
+        shipped = {rvx.name for rvx in files}
+        for name in image_entries(image, "/Reprise/Extensions.old"):
+            if name in shipped or name in EXCLUDED_FILES or name == "reprise-version":
+                continue
+            image_copy_within(image, "/Reprise/Extensions.old", "/Reprise/Extensions", name)
+            if image_hash(image, "/Reprise/Extensions", name) != \
+                    image_hash(image, "/Reprise/Extensions.old", name):
+                raise OSError(f"{name} did not carry forward")
+        if tag:
+            marker = Path(tempfile.mkdtemp(prefix="reprise-tag-")) / "reprise-version"
+            marker.write_text(tag + "\n")
+            image_copy_in(image, "/Reprise", marker)
+            marker.unlink()
+    except OSError as exc:
+        image_clear(image, "/Reprise/Extensions")
+        for name in image_entries(image, "/Reprise/Extensions.old"):
+            image_copy_within(image, "/Reprise/Extensions.old", "/Reprise/Extensions", name)
+        die(f"nothing installed: {exc}")
+    return len(files)
+
+
+def image_rollback(image: Path) -> int:
+    """Put /Reprise/Extensions.old back as the live set, verified by hash."""
+    old = image_entries(image, "/Reprise/Extensions.old")
+    if not old:
+        die("no previous release in this image to roll back to")
+    base = f"{image}@@{fat_offset(image)}"
+    image_clear(image, "/Reprise/Extensions.failed")
+    for name in image_entries(image, "/Reprise/Extensions"):
+        image_copy_within(image, "/Reprise/Extensions", "/Reprise/Extensions.failed", name)
+    image_clear(image, "/Reprise/Extensions")
+    for name in old:
+        if name in EXCLUDED_FILES:
+            continue
+        image_copy_within(image, "/Reprise/Extensions.old", "/Reprise/Extensions", name)
+    image_clear(image, "/Reprise/Extensions.failed")
+    base = f"{image}@@{fat_offset(image)}"
+    if "reprise-version" in image_entries(image, "/Reprise/Extensions"):
+        image_copy_within(image, "/Reprise/Extensions", "/Reprise", "reprise-version")
+        # The tag describes the set; it does not belong in the folder the guest
+        # scans for extensions.
+        mtools("mdel", "-i", base, "::/Reprise/Extensions/reprise-version", want=False)
+    else:
+        mtools("mdel", "-i", base, "::/Reprise/reprise-version", want=False)
+    return len([name for name in image_entries(image, "/Reprise/Extensions")
+                if name.endswith(".rvx") and name not in EXCLUDED_FILES])
+
+
+def mounted(image: Path):
+    """Context manager: mount the image's FAT volume read-write."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def cm():
+        directory = tempfile.mkdtemp(prefix="reprise-")
+        try:
+            result = subprocess.run(
+                ["mount", "-o", f"loop,rw,offset={fat_offset(image)}", str(image), directory],
+                capture_output=True, text=True)
+            if result.returncode != 0:
+                die("could not mount the guest disk: " + (result.stderr.strip() or "mount refused"))
+            yield Path(directory)
+            subprocess.run(["sync"])
+        finally:
+            subprocess.run(["umount", directory], capture_output=True)
+            shutil.rmtree(directory, ignore_errors=True)
+    return cm()
+
+
+def vpod_mounted():
+    """Context manager: the vPod data volume, read-write, through iridium-vpod.
+
+    iridium-vpod refuses while a guest runs or the drive is on USB, so this
+    cannot become a second writer next to the guest or a computer; its
+    `umount` flushes before it releases the volume.
+    """
+    import contextlib
+
+    @contextlib.contextmanager
+    def cm():
+        directory = tempfile.mkdtemp(prefix="reprise-vpod-")
+        try:
+            result = subprocess.run([VPOD, "mount", directory, "rw"],
+                                    capture_output=True, text=True)
+            if result.returncode != 0:
+                why = (result.stderr.strip() or result.stdout.strip()
+                       or "iridium-vpod refused").splitlines()[-1]
+                die("could not open the vPod volume: " + why)
+            yield Path(directory)
+        finally:
+            subprocess.run([VPOD, "umount", directory], capture_output=True)
+            shutil.rmtree(directory, ignore_errors=True)
+    return cm()
+
+
+def guest_volume():
+    """The volume the guest reads its extensions from, mounted read-write."""
+    if VIEW.is_file():
+        return vpod_mounted()
+    if DISK.is_file():
+        return mounted(DISK)
+    die(f"no guest disk: neither the library view ({VIEW}) nor {DISK}")
+
+
+def request_pending(volume: Path) -> bool:
+    """True when the guest asked for an update since the last one."""
+    return (volume / "Reprise/Data/Extensions/reprise-update/request").is_file()
+
+
+def install(volume: Path, rvx_dir: Path, tag: str | None) -> int:
+    """Install the .rvx set atomically and keep the previous one to go back to.
+
+    Nothing is replaced in place: the new set is copied to `Extensions.new`
+    and every copy is hashed against its source, the live `Extensions` is
+    renamed to `Extensions.old`, and only then does `Extensions.new` take its
+    place. A copy or a digest that does not match removes the staging folder
+    and leaves the installed set exactly as it was, so a half-written update
+    cannot reach the guest. `Extensions.old` is the rollback point and stays
+    until the next update overwrites it; `--rollback` swaps it back.
+    """
+    root = volume / "Reprise"
+    target, stage, old = root / "Extensions", root / "Extensions.new", root / "Extensions.old"
+    shutil.rmtree(stage, ignore_errors=True)
+    shutil.rmtree(old, ignore_errors=True)
+    stage.mkdir(parents=True)
+    count = 0
+    try:
+        for rvx in sorted(rvx_dir.glob("*.rvx")):
+            if rvx.name in EXCLUDED_FILES:
+                continue
+            copy = stage / rvx.name
+            shutil.copyfile(rvx, copy)
+            want, got = sha256(rvx.read_bytes()), sha256(copy.read_bytes())
+            if want != got:
+                raise OSError(f"{rvx.name} did not survive the copy ({got})")
+            count += 1
+        if count == 0:
+            raise OSError(f"{rvx_dir} holds no .rvx")
+        if target.is_dir():
+            # An extension the release does not ship belongs to the device or to
+            # another module; an update must not delete it.
+            for extra in sorted(target.glob("*.rvx")):
+                if extra.name in EXCLUDED_FILES:
+                    continue
+                if not (stage / extra.name).exists():
+                    shutil.copyfile(extra, stage / extra.name)
+            target.rename(old)
+        stage.rename(target)
+    except OSError as exc:
+        shutil.rmtree(stage, ignore_errors=True)
+        if old.is_dir() and not target.is_dir():
+            old.rename(target)
+        die(f"nothing installed: {exc}")
+    if tag:
+        marker = root / "reprise-version"
+        marker.write_text(tag + "\n")
+    return count
+
+
+def rollback(volume: Path) -> int:
+    """Put the previous .rvx set back and return how many files it holds."""
+    root = volume / "Reprise"
+    target, old = root / "Extensions", root / "Extensions.old"
+    if not old.is_dir():
+        die("no previous release to roll back to")
+    spare = root / "Extensions.failed"
+    shutil.rmtree(spare, ignore_errors=True)
+    if target.is_dir():
+        target.rename(spare)
+    old.rename(target)
+    shutil.rmtree(spare, ignore_errors=True)
+    for name in EXCLUDED_FILES:
+        (target / name).unlink(missing_ok=True)
+    # The tag describes the set, so rolling the set back rolls the tag back too.
+    marker = root / "reprise-version"
+    if (target / "reprise-version").is_file():
+        shutil.copyfile(target / "reprise-version", marker)
+    else:
+        marker.unlink(missing_ok=True)
+    return len(list(target.glob("*.rvx")))
+
+
+def install_bundle(zip_bytes: bytes, out: Path, tag: str) -> int:
+    """Verify a release bundle and write its core extensions.
+
+    Each `<sha256>.blob` must hash to its own name; the manifest maps each
+    extension id to that digest. Nothing is written until all of them verify.
+    """
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        names = set(archive.namelist())
+        wanted = manifest.get("components", {}).get("extensions", {}).get("files", {})
+        data = {}
+        for key, digest in wanted.items():
+            name = f"{digest}.blob"
+            if name not in names:
+                die(f"release is missing {key}")
+            blob = archive.read(name)
+            if sha256(blob) != digest:
+                die(f"{name} is corrupt")
+            data[key.replace("_", "-")] = blob
+    data = {ext_id: blob for ext_id, blob in data.items()
+            if ext_id not in EXCLUDED_IDS}
+    out.mkdir(parents=True, exist_ok=True)
+    for name in EXCLUDED_FILES:
+        (out / name).unlink(missing_ok=True)
+    for ext_id, blob in data.items():
+        (out / f"{ext_id}.rvx").write_bytes(blob)
+    VERSION.write_text(json.dumps({
+        "tag": tag, "version": manifest.get("version", ""),
+        "bundle_sha256": sha256(zip_bytes),
+        "extensions": {k: sha256(v) for k, v in data.items()},
+    }, indent=2, sort_keys=True) + "\n")
+    return len(data)
+
+
+def update_from_release(image: Path | None = None) -> int:
+    """Download the latest bundle, verify it, install it and clear the request.
+
+    With `image` the write goes into that disk image through mtools; without it
+    the player's mounted volume is used.
+    """
+    record = json.loads(fetch(API, 30))
+    tag = record["tag_name"]
+    urls = {a["name"]: a["browser_download_url"] for a in record.get("assets", [])}
+    if ASSET not in urls:
+        die(f"{tag} has no {ASSET}")
+    bundle = fetch(urls[ASSET])
+    state = GUEST / "release"
+    count = install_bundle(bundle, state, tag)
+    if image is not None:
+        if not image.is_file():
+            die(f"{image} is missing: extensions were fetched but not installed")
+        count = image_install(image, state, tag)
+        print(f"ok\trepriseOS {tag}: {count} extensions installed into {image}")
+        return 0
+    if not (VIEW.is_file() or DISK.is_file()):
+        die(f"no guest disk ({VIEW}, {DISK}): extensions were fetched but not installed")
+    with guest_volume() as volume:
+        install(volume, state, tag)
+        (volume / "Reprise/Data/Extensions/reprise-update/request").unlink(missing_ok=True)
+    print(f"ok\trepriseOS {tag}: {count} extensions installed")
+    return 0
+
+
+def main() -> int:
+    """See the module docstring for the modes."""
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--status", action="store_true")
+    parser.add_argument("--update", action="store_true")
+    parser.add_argument("--body", type=Path, metavar="FILE")
+    parser.add_argument("--seed", action="store_true")
+    parser.add_argument("--rollback", action="store_true")
+    parser.add_argument("--image", type=Path, metavar="IMG",
+                        help="write into a disk image with mtools (no root)")
+    args = parser.parse_args()
+
+    if subprocess.run(["pidof", "runner-y2"], capture_output=True).returncode == 0:
+        die("stop the Classic guest before updating")
+
+    if args.body:
+        if not args.body.is_file():
+            die(f"{args.body} is missing")
+        BODY.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(args.body, BODY.with_suffix(".bin.new"))
+        os.replace(BODY.with_suffix(".bin.new"), BODY)
+        print("ok\tguest body replaced")
+        return 0
+
+    if args.status:
+        record = local_release()
+        print(f"installed\t{record.get('tag', 'none')}\t{VERSION}")
+        try:
+            print(f"latest\t\t{latest_tag()}")
+        except (OSError, ValueError) as exc:
+            # No network is a state to report, not a crash: the panel shows
+            # this line, and the set in the image stays usable.
+            print(f"offline\t\t{type(exc).__name__}: {exc}")
+            print(f"fallback\t{SEED}\t{record.get('tag', 'none')}")
+        return 0
+
+    if args.rollback:
+        if args.image is not None:
+            count = image_rollback(args.image)
+        else:
+            with guest_volume() as volume:
+                count = rollback(volume)
+        print(f"ok\trolled back to {count} extensions")
+        return 0
+
+    if args.image:
+        if args.update:
+            return update_from_release(image=args.image)
+        if not SEED.is_dir():
+            die(f"no seeded extensions in {SEED}")
+        count = image_install(args.image, SEED, None)
+        print(f"ok\t{count} seeded extensions installed into {args.image}")
+        return 0
+
+    if args.update:
+        return update_from_release()
+
+    if not SEED.is_dir():
+        die(f"no seeded extensions in {SEED}")
+    asked = False
+    with guest_volume() as volume:
+        # The guest's request is what the row in RepriseOS writes; honour it
+        # unless --seed says this run is only the packaged set.
+        if not args.seed and request_pending(volume):
+            asked = True
+        else:
+            count = install(volume, SEED, None)
+    if asked:
+        return update_from_release()
+    print(f"ok\t{count} seeded extensions installed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

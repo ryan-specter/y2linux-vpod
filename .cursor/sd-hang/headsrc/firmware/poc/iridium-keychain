@@ -1,0 +1,210 @@
+#!/bin/sh
+# iridium-keychain: carry Wi-Fi passwords and Bluetooth pairings on the microSD.
+#
+# The vPod is a profile on a card. Its Wi-Fi networks and Bluetooth pairings
+# live in the host's /data/network and /var/lib/bluetooth, so a card swap
+# would otherwise leave the new profile using the old card's radios. This
+# tool saves those folders into an encrypted tar on the card and restores them
+# when the card is inserted.
+#
+# The tar is encrypted with AES-256-CBC (PBKDF2) using the Y2's own FireWire
+# GUID as the passphrase. This keeps the card's secrets out of plain sight on
+# another computer; it is not protection against someone who also has the Y2.
+#
+# Usage: iridium-keychain save      write the current host settings to the card
+#        iridium-keychain restore   apply the card's settings to the host
+#        iridium-keychain status    print where the keychain is and its size
+#        iridium-keychain present   exit 0 when a keychain exists on the card
+#
+# Storage: /media/sd/.vpod/keychain.enc when that partition is writable;
+# otherwise .vpod-keychain.enc on the vPod drive itself (the same microSD).
+set -u
+MODE=${1:-status}
+KEY=${IRIDIUM_KEYCHAIN_KEY:-/data/podium/firewire-guid}
+PRIMARY=/media/sd/.vpod/keychain.enc
+ALT_NAME=.vpod-keychain.enc
+VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+LOG=/data/podium/logs/keychain.log
+
+log() { echo "$(date '+%F %T') keychain: $*" >> "$LOG" 2>/dev/null || :; }
+fail() { echo "error: $*" >&2; exit 1; }
+
+[ -r "$KEY" ] || fail "the Y2 key file $KEY is missing"
+command -v openssl >/dev/null 2>&1 || fail "openssl is missing"
+command -v tar >/dev/null 2>&1 || fail "tar is missing"
+command -v gzip >/dev/null 2>&1 || fail "gzip is missing"
+
+# Locate the keychain: primary path first, then the vPod drive root.
+find_keychain() {
+    if [ -s "$PRIMARY" ]; then printf '%s\n' "$PRIMARY"; return 0; fi
+    MNT=$(mktemp -d /tmp/keychain-mnt.XXXXXX 2>/dev/null) || return 1
+    if "$VPOD" mount "$MNT" ro >/dev/null 2>&1; then
+        if [ -s "$MNT/$ALT_NAME" ]; then
+            printf '%s\n' "$MNT/$ALT_NAME"
+            return 0
+        fi
+        "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1 || :
+    fi
+    rmdir "$MNT" 2>/dev/null || :
+    return 1
+}
+
+case "$MODE" in
+save)
+    TMP=$(mktemp /tmp/keychain.XXXXXX) || fail "cannot create a temporary file"
+    # A guest profile can exist before any radio setting exists; then there is
+    # nothing to encrypt yet and the caller should not see a failure.
+    TARF=$(mktemp /tmp/keychain-tar.XXXXXX) || { rm -f "$TMP"; fail "cannot create a temporary file"; }
+    LIST=""
+    for p in data/network var/lib/bluetooth data/bluetooth; do
+        [ -e "/$p" ] && LIST="$LIST $p"
+    done
+    [ -n "$LIST" ] || { rm -f "$TMP" "$TARF"; fail "no Wi-Fi or Bluetooth settings to save"; }
+    # BusyBox tar has no -z; make an uncompressed tar first so a tar error is
+    # not hidden by the compression/encryption pipeline, then gzip and encrypt.
+    # shellcheck disable=SC2086
+    tar -cf "$TARF" -C / $LIST 2>/dev/null ||
+        { rm -f "$TMP" "$TARF"; fail "could not archive the radio settings"; }
+    gzip -c "$TARF" |
+        openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$KEY" -out "$TMP" ||
+        { rm -f "$TMP" "$TARF"; fail "could not encrypt the keychain"; }
+    rm -f "$TARF"
+    # Prefer the card's writable Y2Linux data volume; if it is mounted read-only
+    # (the split card mounts it ro while a guest runs) use the vPod drive.
+    DEST=""
+    if [ -d /media/sd/.vpod ] && [ -w /media/sd/.vpod ]; then
+        DEST="$PRIMARY"
+        cp "$TMP" "$DEST.new" 2>/dev/null && mv -f "$DEST.new" "$DEST" 2>/dev/null || DEST=""
+    fi
+    if [ -z "$DEST" ]; then
+        MNT=$(mktemp -d /tmp/keychain-mnt.XXXXXX) || { rm -f "$TMP"; fail "no mount point"; }
+        if "$VPOD" mount "$MNT" rw >/dev/null 2>&1; then
+            cp "$TMP" "$MNT/$ALT_NAME" && sync && DEST="$MNT/$ALT_NAME"
+            "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1 || :
+        fi
+        rmdir "$MNT" 2>/dev/null || :
+    fi
+    rm -f "$TMP"
+    [ -n "$DEST" ] || fail "the microSD card is busy (stop the iPod, then try again)"
+    log "saved $LIST"
+    echo "saved keychain"
+    ;;
+restore)
+    KC=$(find_keychain) || { log "no keychain on card"; echo "no keychain"; exit 0; }
+    # find_keychain may return a path inside a temporary mount; remember that
+    # mount so it can be released after extraction.
+    MNT=""
+    case "$KC" in
+    /tmp/keychain-mnt.*) MNT=${KC%/"$ALT_NAME"} ;;
+    esac
+    TMP=$(mktemp -d /tmp/keychain.XXXXXX) || fail "cannot create a temporary folder"
+    TARF=$(mktemp /tmp/keychain-restore.XXXXXX) || { rm -rf "$TMP"; fail "cannot create a temporary file"; }
+    if openssl enc -d -aes-256-cbc -pbkdf2 -pass file:"$KEY" -in "$KC" 2>/dev/null |
+        gzip -dc > "$TARF" 2>/dev/null && tar -tf "$TARF" > "$TMP/list" 2>/dev/null &&
+        tar -tvf "$TARF" > "$TMP/types" 2>/dev/null; then
+        # A keychain comes from a card, so it is untrusted input: only the
+        # three radio folders are allowed, no parent traversal, and no
+        # symlinks or device nodes that could write outside them.
+        bad=0
+        while IFS= read -r m; do
+            case "$m" in
+            data/network|data/network/*|var/lib/bluetooth|var/lib/bluetooth/*|data/bluetooth|data/bluetooth/*) ;;
+            *) bad=1; break ;;
+            esac
+            case "$m" in *..*) bad=1; break ;; esac
+        done < "$TMP/list"
+        while IFS= read -r line; do
+            case "$line" in
+            d*|-*) ;;
+            *) bad=1; break ;;
+            esac
+        done < "$TMP/types"
+        if [ "$bad" = 0 ] && tar -xf "$TARF" -C "$TMP" 2>/dev/null; then
+            # Copy each folder into place, keeping the host's parents. The
+            # card's settings are the profile the owner inserted.
+            for p in data/network var/lib/bluetooth data/bluetooth; do
+                [ -d "$TMP/$p" ] || continue
+                mkdir -p "/${p%/*}" 2>/dev/null || :
+                rm -rf "/$p" 2>/dev/null || :
+                cp -a "$TMP/$p" "/$p" 2>/dev/null || :
+            done
+            sync
+            # Ask the running radio services to pick up the new configuration.
+            command -v wpa_cli >/dev/null 2>&1 && wpa_cli -i wlan0 reconfigure >/dev/null 2>&1 || :
+            # On the Y2 the platform supervisor restarts bluetoothd as soon as
+            # it exits and rewrites its pidfile, so S40bluetoothd's restart
+            # stop loop never finishes. Kill the daemon and let the supervisor
+            # respawn it; if nothing does, start it with the init script.
+            bt_old=$(pidof bluetoothd 2>/dev/null)
+            bt_old=${bt_old%% *}
+            if [ -n "$bt_old" ]; then
+                kill -TERM "$bt_old" 2>/dev/null || :
+                i=0
+                while [ "$i" -lt 30 ]; do
+                    bt_now=$(pidof bluetoothd 2>/dev/null)
+                    bt_now=${bt_now%% *}
+                    if [ -z "$bt_now" ] || [ "$bt_now" != "$bt_old" ]; then break; fi
+                    sleep 0.1
+                    i=$((i + 1))
+                done
+            fi
+            if ! pidof bluetoothd >/dev/null 2>&1 && [ -x /etc/init.d/S40bluetoothd ]; then
+                /etc/init.d/S40bluetoothd start >/dev/null 2>&1 || :
+            fi
+            log "restored from $KC"
+            rc=0
+        else
+            log "refused an unsafe keychain at $KC"
+            rc=1
+        fi
+    else
+        log "could not decrypt $KC"
+        rc=1
+    fi
+    rm -f "$TARF"
+    rm -rf "$TMP"
+    if [ -n "$MNT" ]; then
+        "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1 || :
+        rmdir "$MNT" 2>/dev/null || :
+    fi
+    if [ "$rc" -eq 0 ]; then
+        echo "restored keychain"
+    else
+        fail "could not restore the keychain"
+    fi
+    ;;
+present)
+    # Exit 0 when a keychain exists on the inserted card, primary or vPod
+    # fallback. Used by iridium-profile to decide whether a card carries a
+    # profile and by the conduit's onboarding check.
+    if [ -s "$PRIMARY" ]; then exit 0; fi
+    KC=$(find_keychain 2>/dev/null) || exit 1
+    case "$KC" in
+    /tmp/keychain-mnt.*)
+        M=${KC%/$ALT_NAME}
+        "$VPOD" umount "$M" >/dev/null 2>&1 || umount "$M" >/dev/null 2>&1 || :
+        rmdir "$M" 2>/dev/null || :
+        ;;
+    esac
+    exit 0
+    ;;
+status)
+    if [ -s "$PRIMARY" ]; then
+        echo "primary $PRIMARY $(wc -c < "$PRIMARY") bytes"
+    else
+        echo "primary missing"
+    fi
+    KC=$(find_keychain 2>/dev/null) && echo "found $KC" || echo "not on card"
+    case "$KC" in
+    /tmp/keychain-mnt.*)
+        M=${KC%/$ALT_NAME}
+        "$VPOD" umount "$M" >/dev/null 2>&1 || umount "$M" >/dev/null 2>&1 || :
+        rmdir "$M" 2>/dev/null || :
+        ;;
+    esac
+    ;;
+*)
+    sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

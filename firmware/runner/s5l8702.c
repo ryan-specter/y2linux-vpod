@@ -34,6 +34,7 @@
 #include "hle.h"
 #include "image_patch.h"
 #include "media.h"
+#include "video.h"
 #include "jit.h"
 #include "machine.h"
 #include "privtrap.h"
@@ -1930,6 +1931,14 @@ int s5l8702_backlight_level(void) {
 int s5l8702_audio_active(void) {
     return cpu_guest_time_us() < s5l.audio_active_until_us;
 }
+
+/* Weak default so host tests that link this file without video.c still
+ * resolve the movie audio clock hook; video.c supplies the strong symbol. */
+__attribute__((weak)) void video_note_aac(const uint8_t *data, uint32_t len)
+{
+    (void)data; (void)len;
+}
+__attribute__((weak)) void video_note_vpu(void) { }
 
 /* Count of jobs the guest has posted to the audio DSP; the movie player
  * stops posting while its Play/Pause key has paused the film. */
@@ -7831,6 +7840,10 @@ static unsigned dsp_job(uint32_t posted) {
      * element (3 bits, 0 = a single channel); an MPEG header ends with it. */
     int song = n && dsp.in[0] >> 5 ? 2 : 1;
     if (!want) {
+        /* The movie service matches the guest's AAC access unit to the file's
+         * sample table, so the host picture follows the guest's own clock and
+         * seeks. A weak stub below keeps the host AAC seam test linkable. */
+        if (n) video_note_aac(dsp.in, n);
         int aac = aac_decode(dsp.in, n, (int16_t *)dsp.pcm, DSP_STRIDE / 2u, &song);
         if (aac < 0) {
             /* The first frame of an AAC stream primes FAAD and decodes to no
@@ -8111,6 +8124,7 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
                 if (bs) fprintf(stderr, "vpu bs %02x %02x %02x %02x %02x %02x %02x %02x (len %u)\n",
                                bs[0], bs[1], bs[2], bs[3], bs[4], bs[5], bs[6], bs[7], w[6]);
             }
+            video_note_vpu();
             s5l.vpu[0xf0 / 4u] = 0u;
             s5l.vpu[0xf4 / 4u] = 0u;
             if (s5l.edgeic[1] & (1u << IRQ_VPU)) s5l.vic_raw[1] |= 1u << IRQ_VPU;

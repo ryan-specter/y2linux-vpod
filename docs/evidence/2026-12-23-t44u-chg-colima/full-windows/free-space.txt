@@ -1,0 +1,8 @@
+Windows card after Iridium Full first-install boot (Colima, 2026-12-23).
+
+s02: Y2Linux 816 MB, vPod 3276 MB
+fs: vfat 16777216
+FAT free_mb 3108.8 size_mb 3258.8 bavail 99483
+reprise.bin md5 b090a433, 99064 B cfw, 10 patches
+20 Reprise extensions; .rockbox plus ipod6g/podbox/rockpod forks and youtube_music
+31 frames, 389 colours. Language then iPod menu with Voice Memos, Photos.

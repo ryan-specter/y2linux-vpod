@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""The single-firmware presets stage exactly their own iPod Classic firmware.
+
+Builds each release preset (iridium, vpod-reprise, vpod-rockbox, vpod-podbox,
+vpod-rockpod and vpod-classic) against a small synthetic release, with the
+inputs CI passes to every preset (including --classic-rockbox, --classic-podbox,
+--classic-rockpod and Video inputs). Checks the experience contract read back
+from Y2ROOT.img and the firmware files written to Y2DATA.img: the full build
+carries RepriseOS, Rockbox 6G, PodBox, RockPod and stock iPod Classic; each
+vpod-* spin carries exactly its one firmware and stages no other system, no
+desktop and no package keeper.
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+FIRMWARE = ROOT / "firmware"
+sys.path.insert(0, str(FIRMWARE))
+spec = importlib.util.spec_from_file_location("make_flash_package", FIRMWARE / "make-flash-package.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+# make-flash-package puts Homebrew's e2fsprogs sbin on PATH on macOS.
+for tool in ("debugfs", "e2fsck", "mke2fs"):
+    if shutil.which(tool) is None:
+        print(f"skip: {tool} is not installed")
+        raise SystemExit(0)
+
+
+def sh(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, check=True, capture_output=True, text=True, **kwargs)
+
+
+def debugfs_cat(image: Path, path: str) -> str:
+    return sh(["debugfs", "-R", f'cat "{path}"', str(image)]).stdout
+
+
+def debugfs_exists(image: Path, path: str) -> bool:
+    out = sh(["debugfs", "-R", f'stat "{path}"', str(image)]).stdout
+    return "Inode:" in out
+
+
+def make_boot_image(path: Path) -> None:
+    """A tiny Android/MTK boot image with the slow user_debug token in an FDT."""
+    page = 2048
+    fdt = bytearray(0x80)
+    fdt[0:4] = b"\xd0\x0d\xfe\xed"
+    struct.pack_into(">I", fdt, 4, len(fdt))
+    token = b"console=ttyS0 user_debug=31 root=/dev/mmcblk0p2"
+    fdt[0x10:0x10 + len(token)] = token
+    kernel = b"\x88\x16\x88\x58" + b"\x00" * 0xfc + bytes(fdt)
+    ramdisk = b"R" * 512
+    header = bytearray(page)
+    header[0:8] = b"ANDROID!"
+    struct.pack_into("<8I", header, 8, len(kernel), 0x10008000, len(ramdisk),
+                     0x11000000, 0, 0x10F00000, 0x10000100, page)
+    digest = hashlib.sha1()
+    for part in (kernel, ramdisk, b""):
+        digest.update(part)
+        digest.update(struct.pack("<I", len(part)))
+    header[0x240:0x240 + 20] = digest.digest()
+    align = lambda n: (n + page - 1) // page * page
+    path.write_bytes(bytes(header) + kernel.ljust(align(len(kernel)), b"\0")
+                     + ramdisk.ljust(align(len(ramdisk)), b"\0"))
+
+
+def make_stub_release(root: Path) -> tuple[Path, Path, Path]:
+    """A tiny release with valid ext4 roots and synthetic boot images."""
+    release = root / "Y2Linux-1.0.0-test-first-install"
+    release.mkdir()
+    make_boot_image(release / "BOOTIMG.img")
+    make_boot_image(release / "RECOVERY.img")
+    rootdir = root / "rootdir"
+    (rootdir / "etc" / "y2linux").mkdir(parents=True)
+    (rootdir / "etc" / "y2linux" / "versions.json").write_text(
+        json.dumps({"release_version": "1.0.0-test", "update_sequence": 200}) + "\n")
+    (rootdir / "etc" / "y2linux" / "update-trust.json").write_text(json.dumps({"keys": []}) + "\n")
+    (rootdir / "etc" / "y2linux" / "update-compat.json").write_text(
+        json.dumps({"schema": 1, "sequence": 200}) + "\n")
+    y2root = release / "Y2ROOT.img"
+    sh(["mke2fs", "-q", "-t", "ext4", "-F", "-L", "Y2ROOT", "-d", str(rootdir), str(y2root), "64M"])
+    y2data = release / "Y2DATA.img"
+    sh(["mke2fs", "-q", "-t", "ext4", "-F", "-L", "Y2DATA", str(y2data), "64M"])
+    rows = []
+    for i, (part, name, addr) in enumerate((
+            ("BOOTIMG", "BOOTIMG.img", "0x10000000"),
+            ("RECOVERY", "RECOVERY.img", "0x20000000"),
+            ("ANDROID", "Y2ROOT.img", "0x30000000"),
+            ("USRDATA", "Y2DATA.img", "0x40000000"))):
+        rows.append(f"- partition_index: SYS{i}\n"
+                    f"  partition_name: {part}\n"
+                    f"  file_name: {name}\n"
+                    f"  is_download: true\n"
+                    f"  linear_start_addr: {addr}\n"
+                    f"  partition_size: 0x8000000\n")
+    scatter = "\n".join(rows)
+    (release / "MT6582_Android_scatter.txt").write_text(scatter)
+    (release / "MT6582_preserve_data_scatter.txt").write_text(scatter)
+    install = importlib.util.spec_from_file_location("iv", FIRMWARE / "install-vpod.py")
+    iv = importlib.util.module_from_spec(install)
+    install.loader.exec_module(iv)
+    kmod = next((p for p, _, _ in iv.BUILT if p.suffix == ".ko" and p.is_file()), None)
+    if kmod is None:
+        print("skip: built kernel modules are not present")
+        raise SystemExit(0)
+    match = re.search(rb"vermagic=([^\x00 ]+)", kmod.read_bytes())
+    if not match:
+        raise SystemExit(f"{kmod}: no vermagic")
+    kernel_version = match.group(1).decode()
+    payloads = []
+    for part, name in (("BOOTIMG", "BOOTIMG.img"), ("ANDROID", "Y2ROOT.img"), ("USRDATA", "Y2DATA.img")):
+        data = (release / name).read_bytes()
+        record = {"file": name, "size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        payloads.append({"target_partition": part, "raw": record, "spft": dict(record)})
+    recovery = (release / "RECOVERY.img").read_bytes()
+    (release / "manifest.json").write_text(json.dumps({
+        "release_version": "1.0.0-test",
+        "kernel_version": kernel_version,
+        "payloads": payloads,
+        "recovery_image": {"file": "RECOVERY.img", "target_partition": "RECOVERY",
+                           "size_bytes": len(recovery),
+                           "sha256": hashlib.sha256(recovery).hexdigest()},
+    }, indent=2) + "\n")
+    (release / "recovery.md").write_text("upstream recovery\n")
+    return release, y2root, y2data
+
+
+def make_rockbox_zip(path: Path, payload: bytes = b"stub-rockbox") -> None:
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(".rockbox/rockbox.ipod", b"\1\2\3\4ip6g" + payload)
+        z.writestr(".rockbox/readme.txt", b"stub")
+
+
+def main() -> None:
+    # The stub release skips the real boot-image repack/verification (which
+    # needs the platform's real images); everything else is the real builder.
+    import iridium_channel
+    original_patch_boot = iridium_channel.patch_boot
+    original_verify = module.boot_image_check.verify
+    original_load = module.load_installer
+    iridium_channel.patch_boot = lambda *a, **k: None
+    module.boot_image_check.verify = lambda *a, **k: None
+
+    try:
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            release, y2root_stub, y2data_stub = make_stub_release(tmp)
+            rockbox = tmp / "rockbox-ipod6g-4.0.zip"
+            make_rockbox_zip(rockbox)
+            podbox = tmp / "podbox-rockbox-ipod6g.zip"
+            make_rockbox_zip(podbox, b"stub-podbox")
+            rockpod = tmp / "rockpod-rockbox-ipod6g.zip"
+            make_rockbox_zip(rockpod, b"stub-rockpod")
+            ipod_fw = tmp / "Firmware-38.9.0.5"
+            ipod_fw.write_bytes(b"\0" * 0x100 + b"]ih[" + b"\0" * (1024 - 0x104))
+            radio = tmp / "radio"
+            radio.mkdir()
+            (radio / "dummy").write_bytes(b"x")
+
+            # The reviewed radio set is replaced with a tiny verified file so
+            # the test needs no owner-supplied radio binaries.
+            def load_installer():
+                inst = original_load()
+                def stage_radio(stage, source):
+                    folder = stage / "data/podium/radiofw"
+                    folder.mkdir(parents=True, exist_ok=True)
+                    data = b"stub-radio"
+                    (folder / "stub-radio.bin").write_bytes(data)
+                    (folder / "SHA256SUMS").write_text(
+                        f"{hashlib.sha256(data).hexdigest()}  stub-radio.bin\n")
+                inst.stage_radio_firmware = stage_radio
+                return inst
+            module.load_installer = load_installer
+
+            cases = {
+                "iridium": {
+                    "name": "Iridium-1.0.0-test-r14-first-flash",
+                    "contract": {
+                        "systems": "reprise,rockbox,classic",
+                        "desktop": "no", "reborn": "no", "remote": "yes",
+                        "packages": "no", "youtube": "yes", "wireless": "yes",
+                    },
+                    "has": ["/podium/guest/classic/reprise.bin",
+                            "/podium/guest/classic/osos-2.0.5.body",
+                            "/podium/guest/classic/release/classic-manifest.json",
+                            "/podium/guest/classic/repriseos-release.pem",
+                            "/podium/guest/classic/extensions",
+                            "/podium/guest/classic/REPRISE-VERSION",
+                            "/podium/rb/ipod6g/rockbox.bin",
+                            "/podium/rb/podbox/rockbox.bin",
+                            "/podium/rb/podbox/label",
+                            "/podium/rb/podbox/url",
+                            "/podium/rb/podbox/classic",
+                            "/podium/disk/.rockbox-podbox/rockbox.ipod",
+                            "/podium/rb/rockpod/rockbox.bin",
+                            "/podium/rb/rockpod/url",
+                            "/podium/rb/rockpod/classic",
+                            "/podium/disk/.rockbox-rockpod/rockbox.ipod"],
+                    "not": [],
+                },
+                "vpod-reprise": {
+                    "name": "RepriseOS-1.0.0-test-r14-first-flash",
+                    "contract": {
+                        "single": "reprise", "systems": "reprise",
+                        "desktop": "no", "reborn": "no", "remote": "yes",
+                        "packages": "no", "youtube": "yes", "wireless": "yes",
+                    },
+                    # Apple's 2.0.5 OS is the base RepriseOS is assembled from
+                    # on the player; it is staged but offers no boot row.
+                    "has": ["/podium/guest/classic/reprise.bin",
+                            "/podium/guest/classic/osos-2.0.5.body",
+                            "/podium/guest/classic/release/classic-manifest.json",
+                            "/podium/guest/classic/repriseos-release.pem",
+                            "/podium/guest/classic/REPRISE-VERSION",
+                            "/podium/guest/classic/extensions"],
+                    "not": ["/podium/rb/ipod6g/rockbox.bin",
+                            "/podium/disk/.rockbox-ipod6g",
+                            "/podium/rb/podbox/rockbox.bin",
+                            "/podium/rb/rockpod/rockbox.bin"],
+                },
+                "vpod-rockbox": {
+                    "name": "Rockbox-6G-1.0.0-test-r14-first-flash",
+                    "contract": {
+                        "single": "rockbox:ipod6g", "systems": "rockbox:ipod6g",
+                        "desktop": "no", "reborn": "no", "remote": "yes",
+                        "packages": "no", "youtube": "yes", "wireless": "yes",
+                    },
+                    "has": ["/podium/rb/ipod6g/rockbox.bin",
+                            "/podium/disk/.rockbox-ipod6g/rockbox.ipod"],
+                    "not": ["/podium/guest/classic/reprise.bin",
+                            "/podium/guest/classic/osos-2.0.5.body",
+                            "/podium/guest/classic/release",
+                            "/podium/guest/classic/REPRISE-VERSION",
+                            "/podium/guest/classic/image-patches",
+                            "/podium/guest/classic/extensions",
+                            "/podium/rb/podbox/rockbox.bin",
+                            "/podium/rb/rockpod/rockbox.bin"],
+                },
+                "vpod-podbox": {
+                    "name": "PodBox-1.0.0-test-r14-first-flash",
+                    "contract": {
+                        "single": "rockbox:podbox", "systems": "rockbox:podbox",
+                        "desktop": "no", "reborn": "no", "remote": "yes",
+                        "packages": "no", "youtube": "yes", "wireless": "yes",
+                    },
+                    "has": ["/podium/rb/podbox/rockbox.bin",
+                            "/podium/rb/podbox/label",
+                            "/podium/rb/podbox/url",
+                            "/podium/rb/podbox/classic",
+                            "/podium/disk/.rockbox-podbox/rockbox.ipod"],
+                    "not": ["/podium/rb/ipod6g/rockbox.bin",
+                            "/podium/rb/rockpod/rockbox.bin",
+                            "/podium/disk/.rockbox-ipod6g",
+                            "/podium/disk/.rockbox-rockpod",
+                            "/podium/guest/classic/reprise.bin",
+                            "/podium/guest/classic/osos-2.0.5.body",
+                            "/podium/guest/classic/release",
+                            "/podium/guest/classic/REPRISE-VERSION",
+                            "/podium/guest/classic/extensions"],
+                },
+                "vpod-rockpod": {
+                    "name": "RockPod-1.0.0-test-r14-first-flash",
+                    "contract": {
+                        "single": "rockbox:rockpod", "systems": "rockbox:rockpod",
+                        "desktop": "no", "reborn": "no", "remote": "yes",
+                        "packages": "no", "youtube": "yes", "wireless": "yes",
+                    },
+                    "has": ["/podium/rb/rockpod/rockbox.bin",
+                            "/podium/rb/rockpod/label",
+                            "/podium/rb/rockpod/url",
+                            "/podium/rb/rockpod/classic",
+                            "/podium/disk/.rockbox-rockpod/rockbox.ipod"],
+                    "not": ["/podium/rb/ipod6g/rockbox.bin",
+                            "/podium/rb/podbox/rockbox.bin",
+                            "/podium/disk/.rockbox-ipod6g",
+                            "/podium/disk/.rockbox-podbox",
+                            "/podium/guest/classic/reprise.bin",
+                            "/podium/guest/classic/osos-2.0.5.body",
+                            "/podium/guest/classic/release",
+                            "/podium/guest/classic/REPRISE-VERSION",
+                            "/podium/guest/classic/extensions"],
+                },
+                "vpod-classic": {
+                    "name": "iPod-Classic-1.0.0-test-r14-first-flash",
+                    "contract": {
+                        "single": "classic", "systems": "classic",
+                        "desktop": "no", "reborn": "no", "remote": "yes",
+                        "packages": "no", "youtube": "yes", "wireless": "yes",
+                    },
+                    "has": ["/podium/guest/classic/osos-2.0.5.body",
+                            "/podium/guest/classic/release/classic-manifest.json",
+                            "/podium/guest/classic/image-patches"],
+                    "not": ["/podium/guest/classic/reprise.bin",
+                            "/podium/rb/ipod6g/rockbox.bin",
+                            "/podium/rb/podbox/rockbox.bin",
+                            "/podium/rb/rockpod/rockbox.bin",
+                            "/podium/guest/classic/REPRISE-VERSION",
+                            "/podium/guest/classic/extensions"],
+                },
+            }
+            # Every preset ignores Video inputs and --classic-rockbox when it
+            # is not its firmware; the spins also ignore --desktop-root.
+            for experience, case in cases.items():
+                out_root = tmp / ("out-" + experience)
+                out_root.mkdir()
+                argv = [str(FIRMWARE / "make-flash-package.py"), "--release", str(release),
+                        "--experience", experience, "--radio-firmware", str(radio),
+                        "--classic-rockbox", str(rockbox),
+                        "--classic-podbox", str(podbox),
+                        "--classic-rockpod", str(rockpod), "--no-owner-key",
+                        "--iridium-revision", "14", "--out", str(out_root), "--no-zip",
+                        "--classic-fw", str(ipod_fw),
+                        "--ipsw", str(tmp / "missing-video.ipsw"),
+                        "--rockbox", str(tmp / "missing-video-rockbox.zip")]
+                if experience != "iridium":
+                    # Spins ignore the desktop root; iridium gets neither a root
+                    # nor --no-desktop, proving the default is desktop=no.
+                    argv += ["--desktop-root", str(tmp / "not-a-desktop.tar")]
+                old_argv = sys.argv
+                try:
+                    sys.argv = argv
+                    rc = module.main()
+                finally:
+                    sys.argv = old_argv
+                if rc != 0:
+                    raise SystemExit(f"{experience}: builder returned {rc}")
+                pkg = out_root / case["name"]
+                if not pkg.is_dir():
+                    raise SystemExit(f"{experience}: package {case['name']} not found")
+                y2root = pkg / "Y2ROOT.img"
+                y2data = pkg / "Y2DATA.img"
+                contract = debugfs_cat(y2root, "/usr/share/podium/seed/podium/experience")
+                lines = dict(line.split("=", 1) for line in contract.splitlines()
+                             if "=" in line and not line.startswith("#"))
+                for key, value in case["contract"].items():
+                    if lines.get(key) != value:
+                        raise SystemExit(
+                            f"{experience}: contract {key}={lines.get(key)!r}, expected {value!r}")
+                if experience == "iridium" and "single" in lines:
+                    raise SystemExit("iridium: unexpected single line")
+                # A spin's one system is the only firmware in Y2DATA.img.
+                for path in case["has"]:
+                    if not debugfs_exists(y2data, path):
+                        raise SystemExit(f"{experience}: missing {path} in Y2DATA.img")
+                for path in case["not"]:
+                    if debugfs_exists(y2data, path):
+                        raise SystemExit(f"{experience}: unexpected {path} in Y2DATA.img")
+                # Every staged Classic Rockbox build carries its own label, its
+                # published update URL and the Classic-machine marker.
+                for fid, (rb_name, rb_detail, rb_url) in module.CLASSIC_ROCKBOX_FORKS.items():
+                    if not debugfs_exists(y2data, f"/podium/rb/{fid}/rockbox.bin"):
+                        continue
+                    if debugfs_cat(y2data, f"/podium/rb/{fid}/label") != f"{rb_name}\n{rb_detail}\n":
+                        raise SystemExit(f"{experience}: {fid} label is wrong")
+                    if debugfs_cat(y2data, f"/podium/rb/{fid}/url").strip() != rb_url:
+                        raise SystemExit(f"{experience}: {fid} update URL is wrong")
+                    if not debugfs_exists(y2data, f"/podium/rb/{fid}/classic"):
+                        raise SystemExit(f"{experience}: {fid} Classic marker is missing")
+                    if not debugfs_exists(y2data, f"/podium/disk/.rockbox-{fid}/rockbox.ipod"):
+                        raise SystemExit(f"{experience}: {fid} drive folder is missing")
+                for path in ("/podium/guest/osos.bin", "/podium/guest/firmware.bin",
+                             "/podium/rb/rockbox.bin"):
+                    if debugfs_exists(y2data, path):
+                        raise SystemExit(f"{experience}: Video firmware {path} was staged")
+                # RepriseOS and the iPod Classic cannot start without their
+                # firmware partition; Rockbox has no use for its 96 MB.
+                staged = debugfs_exists(y2root, "/usr/share/podium/fw-38.9.0.5")
+                if staged != (experience not in ("vpod-rockbox", "vpod-podbox", "vpod-rockpod")):
+                    raise SystemExit(f"{experience}: iPod firmware partition staged={staged}")
+                # The credits cache and donated-to list ship in the root image.
+                for path in ("/usr/share/podium/licenses/donors.csv",
+                             "/usr/share/podium/licenses/donated-projects.txt"):
+                    if not debugfs_exists(y2root, path):
+                        raise SystemExit(f"{experience}: missing {path} in Y2ROOT.img")
+                # A staged stock Rockbox build also gets the Credits plugin.
+                if debugfs_exists(y2data, "/podium/rb/ipod6g/rockbox.bin"):
+                    credits_rock = "/podium/disk/.rockbox-ipod6g/rocks/apps/credits.rock"
+                    if not debugfs_exists(y2data, credits_rock):
+                        raise SystemExit(f"{experience}: missing {credits_rock} in Y2DATA.img")
+                # The seed in Y2ROOT.img carries the contract, not firmware images.
+                for path in ("/usr/share/podium/seed/podium/guest/classic/reprise.bin",
+                             "/usr/share/podium/seed/podium/guest/classic/osos-2.0.5.body",
+                             "/usr/share/podium/seed/podium/guest/osos.bin",
+                             "/usr/share/podium/seed/podium/rb/ipod6g/rockbox.bin"):
+                    if debugfs_exists(y2root, path):
+                        raise SystemExit(f"{experience}: firmware {path} leaked into Y2ROOT.img")
+                # SSH is off (ssh_no), no owner key, and no guest Wi-Fi switch.
+                seed = "/usr/share/podium/seed/podium"
+                if not debugfs_exists(y2root, f"{seed}/flags/manual/ssh_no"):
+                    raise SystemExit(f"{experience}: ssh_no flag is missing")
+                if debugfs_exists(y2root, f"{seed}/flags/manual/wifi_ssh_guest"):
+                    raise SystemExit(f"{experience}: auth-on Wi-Fi guest switch was staged")
+                if debugfs_exists(y2root, "/usr/share/podium/owner_key.pub"):
+                    raise SystemExit(f"{experience}: owner key was staged")
+                # Updater metadata names the firmware and carries an icon.
+                ini = (pkg / "fw_package.ini").read_text()
+                expected_name = {"vpod-reprise": "RepriseOS", "vpod-rockbox": "Rockbox 6G",
+                                 "vpod-podbox": "PodBox", "vpod-rockpod": "RockPod",
+                                 "vpod-classic": "iPod Classic", "iridium": "Iridium"}[experience]
+                if f"name = {expected_name}" not in ini or not (pkg / "updater.png").is_file():
+                    raise SystemExit(f"{experience}: metadata/icon is missing ({ini!r})")
+                print(f"PASS {experience}: {pkg.name}")
+                shutil.rmtree(out_root)
+
+            # Without that partition an iPod package is refused before it is
+            # built, whether the file is missing or is something else.
+            other = tmp / "not-a-partition"
+            other.write_bytes(b"\0" * 1024)
+            for bad in (tmp / "missing", other):
+                sys.argv = [str(FIRMWARE / "make-flash-package.py"), "--release", str(release),
+                            "--experience", "vpod-reprise", "--radio-firmware", str(radio),
+                            "--no-owner-key", "--out", str(tmp / "refused"), "--no-zip",
+                            "--classic-fw", str(bad)]
+                try:
+                    module.main()
+                except SystemExit as e:
+                    if e.code != 2 or (tmp / "refused").exists():
+                        raise
+                else:
+                    raise SystemExit(f"a package was built with {bad.name}")
+                finally:
+                    sys.argv = old_argv
+            print("PASS refused without the iPod firmware partition")
+    finally:
+        iridium_channel.patch_boot = original_patch_boot
+        module.boot_image_check.verify = original_verify
+        module.load_installer = original_load
+
+    print("test-experience-presets: ok")
+
+
+if __name__ == "__main__":
+    main()

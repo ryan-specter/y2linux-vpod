@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Y2 Settings
+Comment=Y2 Audio, Bluetooth, Wi-Fi, Brightness and USB controls
+Exec=/usr/bin/iridium-y2-settings
+Icon=preferences-system
+Terminal=false

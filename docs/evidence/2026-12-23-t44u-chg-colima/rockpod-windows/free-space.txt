@@ -1,0 +1,6 @@
+Windows card after RockPod first-install boot (Colima, 2026-12-23).
+
+s02: Y2Linux 816 MB, vPod 3276 MB
+FAT free_mb 3209.7 size_mb 3258.8 bavail 102711
+.rockbox and .rockbox-rockpod; power_off and youtube_music plugins
+400 frames, 599 colours.

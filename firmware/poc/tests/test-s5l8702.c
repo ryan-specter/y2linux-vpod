@@ -2625,7 +2625,11 @@ int main(void) {
         s5l8702_frame_poll(g_test_us);
         video_px("host frame from another plane signature was reused",
                  g_last_fb[60 * 320 + 10], 0xfc00u);
+        /* A changed layout (stride) is the signal that the guest left the
+         * movie plane; a same-layout buffer move is a seek and is followed. */
+        s5l8702_mem_write(0x38900088u, 4, 128u);
         assert(s5l8702_video_write_rgb565(red, 16, 16) == -2);
+        s5l8702_mem_write(0x38900088u, 4, 64u);
         assert(y2[0] == 128u && u2[0] == 128u && v2[0] == 128u);
         assert(s5l8702_video_frame_valid() == 0);
         g_test_us += 20000ull;

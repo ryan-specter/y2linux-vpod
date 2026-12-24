@@ -1,0 +1,8 @@
+Windows card after Rockbox 6G first-install boot (Colima, 2026-12-23).
+
+s02: Y2Linux 816 MB, vPod 3276 MB
+fs: vfat 16777216
+FAT free_mb 3231.5 size_mb 3258.8 bavail 103409
+rockbox-view.size 3435134976
+.rockbox and .rockbox-ipod6g present; plugins bluetooth, power_off, wi-fi, youtube_music
+93 frames, 643 colours. Splash Ver. 4.0, main menu, Settings Save .cfg File.

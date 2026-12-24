@@ -5,6 +5,7 @@
 
 #include "keyboard.h"
 #include "rv_api.h"
+#include "button-glyphs.h"
 #include <stddef.h>
 
 /* libgcc keeps its 32-bit divide helper in the same object as the 64-bit
@@ -337,6 +338,144 @@ static int key_width(const struct kb *k, uint32_t key)
     return rv_gfx_measure(RV_FONT_TITLE, strip_label(k, key, buf)) + 2 * KEY_PAD;
 }
 
+/* One button name in written text: {BACK}, {OK}, {WHEEL}, {PREV}, {NEXT},
+ * {PLAY}. Words stay text; only the printed button is drawn as its glyph. */
+struct button_token { const char *text; int glyph; };
+static const struct button_token button_tokens[] = {
+    { "{BACK}", RV_GLYPH_BACK }, { "{OK}", RV_GLYPH_OK }, { "{WHEEL}", RV_GLYPH_WHEEL },
+    { "{PREV}", RV_GLYPH_PREV }, { "{NEXT}", RV_GLYPH_NEXT }, { "{PLAY}", RV_GLYPH_PLAY },
+};
+
+static int button_token_at(const char *s, int *glyph)
+{
+    for (unsigned i = 0; i < sizeof button_tokens / sizeof button_tokens[0]; i++) {
+        const char *t = button_tokens[i].text;
+        int n = 0;
+        while (t[n] && s[n] == t[n])
+            n++;
+        if (!t[n]) {
+            *glyph = button_tokens[i].glyph;
+            return n;
+        }
+    }
+    return 0;
+}
+
+static int glyph_height(int line_h)
+{
+    int h = line_h > 4 ? line_h - 2 : 12;
+    if (h < 10)
+        h = 10;
+    if (h > 16)
+        h = 16;
+    return h;
+}
+
+static int button_glyph_width(int glyph, int h)
+{
+    const struct rv_btn_glyph *g = &RV_BTN[glyph];
+    return (g->w * h + g->h / 2) / g->h;
+}
+
+/* Draw one solar glyph in `ink`, batching runs of equal alpha per row. */
+static void draw_button_glyph(int glyph, int x, int y, int h, rv_color ink)
+{
+    const struct rv_btn_glyph *g = &RV_BTN[glyph];
+    int w = button_glyph_width(glyph, h);
+    rv_color rgb = ink & 0x00ffffffu;
+
+    for (int row = 0; row < h; row++) {
+        const uint8_t *src = g->data + (row * g->h / h) * g->w;
+        int col = 0;
+        while (col < w) {
+            uint8_t a = src[col * g->w / w];
+            int start = col++;
+            while (col < w && src[col * g->w / w] == a)
+                col++;
+            if (a >= 8) {
+                struct rv_rect r = { (int16_t)(x + start), (int16_t)(y + row),
+                                     (int16_t)(col - start), 1 };
+                rv_gfx_fill(&r, rgb | ((rv_color)a << 24));
+            }
+        }
+    }
+}
+
+static int rich_width(uint8_t font, const char *s)
+{
+    char run[192];
+    int w = 0, n = 0, lh = rv_gfx_line_height(font), gh;
+
+    if (lh <= 0)
+        lh = 14;
+    gh = glyph_height(lh);
+    while (*s) {
+        int glyph, take = button_token_at(s, &glyph);
+        if (take) {
+            if (n) {
+                run[n] = 0;
+                w += rv_gfx_measure(font, run);
+                n = 0;
+            }
+            w += button_glyph_width(glyph, gh) + 1;
+            s += take;
+        } else {
+            if (n < (int)sizeof run - 1)
+                run[n++] = *s;
+            s++;
+        }
+    }
+    if (n) {
+        run[n] = 0;
+        w += rv_gfx_measure(font, run);
+    }
+    return w;
+}
+
+static int rich_draw(int x, int y, uint8_t font, rv_color color, const char *s)
+{
+    char run[192];
+    int n = 0, lh = rv_gfx_line_height(font), gh, gy;
+
+    if (lh <= 0)
+        lh = 14;
+    gh = glyph_height(lh);
+    gy = y + (lh - gh) / 2;
+
+    while (*s) {
+        int glyph, take = button_token_at(s, &glyph);
+        if (take) {
+            if (n) {
+                run[n] = 0;
+                rv_gfx_text(x, y, font, color, run);
+                x += rv_gfx_measure(font, run);
+                n = 0;
+            }
+            draw_button_glyph(glyph, x, gy, gh, color);
+            x += button_glyph_width(glyph, gh) + 1;
+            s += take;
+        } else {
+            if (n < (int)sizeof run - 1)
+                run[n++] = *s;
+            s++;
+        }
+    }
+    if (n) {
+        run[n] = 0;
+        rv_gfx_text(x, y, font, color, run);
+        x += rv_gfx_measure(font, run);
+    }
+    return x;
+}
+
+static void rich_centred(int width, int y, uint8_t font, rv_color color, const char *s)
+{
+    int x = (width - rich_width(font, s)) / 2;
+    if (x < 0)
+        x = 0;
+    rich_draw(x, y, font, color, s);
+}
+
 void kb_head(uint32_t tile, const char *title, const char *line, int width)
 {
     int x = tile ? 65 : 12;
@@ -344,7 +483,7 @@ void kb_head(uint32_t tile, const char *title, const char *line, int width)
     if (tile)
         rv_gfx_bmap(0, 0, picture(tile));
     rv_gfx_text(x, 9, RV_FONT_TITLE, rv_gfx_color(RV_COLOR_TEXT), title);
-    rv_gfx_text(x, 28, RV_FONT_TEXT, rv_gfx_color(RV_COLOR_DIM), line);
+    rich_draw(x, 28, RV_FONT_TEXT, rv_gfx_color(RV_COLOR_DIM), line);
     block(0, 54, width, 1, rv_gfx_color(RV_COLOR_SEPARATOR));
 }
 
@@ -414,12 +553,18 @@ void kb_draw_tray(struct kb *k, int width, int height)
 void kb_draw(struct kb *k, int width, int height)
 {
     const char *next_name = page_names[(k->page + 1) % KB_PAGE_COUNT];
-    struct rv_rect hint_rect = {.x = 12, .y = 74, .width = (int16_t)(width - 24), .height = 18};
-    char set_hint[32];
+    const rv_color dim = rv_gfx_color(RV_COLOR_DIM);
+    int lh = rv_gfx_line_height(RV_FONT_TEXT), y;
+    char set_hint[48];
 
+    if (lh <= 0)
+        lh = 14;
+    y = 74 + (18 - lh) / 2;
+    if (y < 74)
+        y = 74;
     set_hint[0] = 0;
     {
-        static const char prefix[] = "Play/Pause: ";
+        static const char prefix[] = "{PLAY}: ";
         uint32_t p = 0, q = 0;
         while (prefix[p])
             set_hint[p] = prefix[p], p++;
@@ -427,10 +572,11 @@ void kb_draw(struct kb *k, int width, int height)
             set_hint[p++] = next_name[q++];
         set_hint[p] = 0;
     }
-    rv_gfx_text_in(&hint_rect, RV_FONT_TEXT, rv_gfx_color(RV_COLOR_DIM), set_hint, RV_ALIGN_CENTER);
-    hint_rect.y = 94;
-    rv_gfx_text_in(&hint_rect, RV_FONT_TEXT, rv_gfx_color(RV_COLOR_DIM),
-                   "Previous: delete    Next: done", RV_ALIGN_CENTER);
+    rich_centred(width, y, RV_FONT_TEXT, dim, set_hint);
+    y = 94 + (18 - lh) / 2;
+    if (y < 94)
+        y = 94;
+    rich_centred(width, y, RV_FONT_TEXT, dim, "{PREV}: delete    {NEXT}: done");
     kb_draw_tray(k, width, height);
 }
 

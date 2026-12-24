@@ -1,20 +1,19 @@
 #!/bin/sh
-# iridium-switch MODE — leave the desktop for another Iridium experience
-# (ipod, rockbox, linux for Reborn, desktop, or packages for the APK screen).
+# iridium-switch MODE — leave the desktop for another Iridium desktop state
+# (desktop or packages for the APK screen).
 #
-# Only one experience runs at a time: the desktop owns the panel, the sound
-# device and the vPod drive. Switching therefore ends the session and hands
-# the mode to the conduit, which starts it once the desktop has let go. The
-# desktop's applications menu, its panel launchers and its icons all call
-# this; nothing of the running session is modified.
+# Iridium Full is the desktop image: it does not switch to iPod firmware.
+# Only the desktop's own states are accepted. The desktop's applications menu,
+# its panel launchers and its icons call this; nothing of the running session
+# is modified.
 #
 # The request travels through /run/iridium, the tmpfs the desktop shares with
 # its host, so it works without any host binary inside the root.
 set -u
 mode=${1:-}
 case "$mode" in
-ipod|rockbox|linux|desktop|packages) ;;
-*) echo "usage: iridium-switch ipod|rockbox|linux|desktop|packages" >&2; exit 2 ;;
+desktop|packages) ;;
+*) echo "usage: iridium-switch desktop|packages" >&2; exit 2 ;;
 esac
 mkdir -p /run/iridium
 printf '%s' "$mode" > /run/iridium/next-mode

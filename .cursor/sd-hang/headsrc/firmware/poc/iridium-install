@@ -1,0 +1,747 @@
+#!/bin/sh
+# iridium-install: one installer for click-wheel games, RepriseOS games, apps
+# and extensions, used by Iridium and by the Extras extension in RepriseOS.
+#
+# Usage:
+#   iridium-install --list KIND          lines: kind id name version bytes state
+#   iridium-install --info KIND ID       lines: key<TAB>value
+#   iridium-install --stage KIND ID      download + check into /data/iridium/staged
+#   iridium-install --unstage KIND ID
+#   iridium-install --apply              guest stopped: install/remove staged items
+#   iridium-install --remove KIND ID     stage a removal
+#   iridium-install --fix-games MOUNT    make the games on a mounted vPod startable
+#   iridium-install --note-installed MOUNT   remember what is on a mounted vPod
+#
+# KIND is clickwheel, game, app or extension. State is installed, update,
+# staged or -. Every failure is one plain sentence in an error<TAB>sentence
+# line on stdout. Only --apply mounts the vPod volume for writing; listing or
+# staging while RepriseOS runs uses the last installed-state file and never
+# writes the guest's volume.
+set -u
+
+VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+GAMES=${IRIDIUM_GAMES:-/usr/share/iridium/games}
+FETCH=${IRIDIUM_FETCH:-/usr/bin/iridium-fetch}
+RADIO=${IRIDIUM_RADIO_CTL:-/usr/bin/podium-radio-ctl}
+NETWORK=${IRIDIUM_NETWORK_STATE:-/run/y2/network.json}
+ASSEMBLE=${IRIDIUM_REPRISE_ASSEMBLE:-/usr/bin/reprise-assemble}
+SEED=${IRIDIUM_REPRISE_SEED:-/data/podium/guest/classic/extensions}
+BODY=${IRIDIUM_REPRISE_BODY:-/data/podium/guest/classic/reprise.bin}
+BASE=${IRIDIUM_EXTENSION_CATALOG:-https://raw.githubusercontent.com/RepriseOS/extensions/catalog}
+HOMEBREW=${IRIDIUM_HOMEBREW_CATALOG:-https://raw.githubusercontent.com/RepriseOS/homebrew/catalog/catalog-v1.json}
+REPO_RAW=${IRIDIUM_GAMES_REPO:-https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main}
+STAGE=${IRIDIUM_STAGED:-/data/iridium/staged}
+STATE_DIR=${IRIDIUM_INSTALL_CACHE:-/run/iridium-install}
+STATE_FILE=${IRIDIUM_INSTALL_STATE:-${STATE_DIR}/installed-state.tsv}
+CACHE=${IRIDIUM_INSTALL_CATALOG_CACHE:-${STATE_DIR}/catalog-v2.json}
+EXCLUDE=battery-percentage
+TAB=$(printf '\t')
+MNT=
+TMP=
+# Packages are unpacked in this folder on the card, where a big game has room, and
+# moved to their place when they are complete.
+WORK=Reprise/Installing
+
+# The public repo keeps game zips in Git LFS; media.githubusercontent.com
+# serves the file itself. A local/mirror repository uses its URL as both.
+if [ -n "${IRIDIUM_GAMES_MEDIA:-}" ]; then
+    REPO_MEDIA=$IRIDIUM_GAMES_MEDIA
+else
+    case "$REPO_RAW" in
+        https://raw.githubusercontent.com/*)
+            REPO_MEDIA="https://media.githubusercontent.com/media/${REPO_RAW#https://raw.githubusercontent.com/}"
+            ;;
+        *) REPO_MEDIA=$REPO_RAW ;;
+    esac
+fi
+MIRROR_RAW=
+MIRROR_MEDIA=
+if [ -z "${IRIDIUM_GAMES_REPO:-}${IRIDIUM_GAMES_MEDIA:-}" ]; then
+    MIRROR_RAW=https://raw.githubusercontent.com/y1-community/y2linux-vpod/main
+    MIRROR_MEDIA=https://media.githubusercontent.com/media/y1-community/y2linux-vpod/main
+fi
+
+say() { printf '%s\n' "$*"; }
+fail() { printf 'error\t%s\n' "$*"; exit 1; }
+progress() { printf '@progress %s %s\n' "$1" "$2"; }
+# NAME didn't download. Without a network the line ends with "offline" as a field
+# of its own: the menu that asked then leads to Wi-Fi instead of only saying it.
+no_download() {
+    if grep -q '"state"[^,]*Online' "$NETWORK" 2>/dev/null ||
+       "$RADIO" wifi-state 2>/dev/null | grep -q '^COMPLETED'; then
+        fail "$1 didn't download. Check your Wi-Fi and try again."
+    fi
+    fail "$1 didn't download. Connect to Wi-Fi, then try again.	offline"
+}
+
+# Delete a file or folder of the mounted vPod: only below its Reprise folder, and
+# never with an empty mount point, which would name the player's own files.
+drop() { # PATH as item_path gives it
+    case "$1" in
+        *..*) return 1 ;;
+        Reprise/?*) rm -rf "${MNT:?}/$1" ;;
+    esac
+}
+
+cleanup() {
+    if [ -n "$TMP" ] && [ -d "$TMP" ]; then
+        case "$TMP" in /tmp/iridium-install.*|/run/iridium-install.*) rm -rf "${TMP:?}" ;; esac
+    fi
+    if [ -n "$MNT" ]; then
+        [ ! -d "$MNT/$WORK" ] || drop "$WORK" 2>/dev/null
+        "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1
+        rmdir "$MNT" 2>/dev/null
+        MNT=
+    fi
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+guest_running() {
+    [ "${IRIDIUM_INSTALL_GUEST_STOPPED:-0}" = 1 ] && return 1
+    [ "${IRIDIUM_GAMES_GUEST_STOPPED:-0}" = 1 ] && return 1
+    pidof runner-y2 >/dev/null 2>&1 || pidof podium-emulator >/dev/null 2>&1
+}
+
+need_volume_rw() {
+    [ -x "$VPOD" ] || fail "iridium-vpod is missing."
+    guest_running && fail "Close RepriseOS first."
+    MNT=$(mktemp -d /tmp/iridium-install.XXXXXX) || fail "Your Y2 is out of space."
+    why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || fail "${why:-Your iPod is busy. Try again.}"
+    sync_stamp=${IRIDIUM_VPOD_SYNC_STAMP:-/data/podium/vpod-sync.stamp}
+    # touch, not the special builtin :, which aborts the shell if the folder is absent
+    touch "$sync_stamp" 2>/dev/null || :
+}
+
+sha256() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+size_of() { wc -c < "$1" 2>/dev/null | tr -dc '0-9'; }
+urlencode() { printf '%s' "$1" | sed 's/ /%20/g; s/\[/%5B/g; s/\]/%5D/g; s/#/%23/g; s/&/%26/g; s/+/%2B/g'; }
+
+safe_id() {
+    case "$1" in
+        ''|*/*|*\\*|*..*|*"$TAB"*|*' '*) return 1 ;;
+    esac
+    return 0
+}
+
+kind_ok() {
+    case "$1" in clickwheel|game|app|extension) return 0 ;; esac
+    return 1
+}
+
+# Where an item lives on the volume: relative under the vPod root.
+item_path() {
+    case "$1" in
+        clickwheel) printf 'Reprise/Games/%s' "${2%%-copy*}" ;;
+        game)       printf 'Reprise/Games/%s' "$2" ;;
+        app)        printf 'Reprise/Apps/%s' "$2" ;;
+        extension)  printf 'Reprise/Extensions/%s.rvx' "$2" ;;
+    esac
+}
+removed_path() {
+    case "$1" in
+        clickwheel|game) printf 'Reprise/Games.removed/%s' "${2%%-copy*}" ;;
+        app)             printf 'Reprise/Apps.removed/%s' "$2" ;;
+        extension)       printf 'Reprise/Extensions.removed/%s.rvx' "$2" ;;
+    esac
+}
+
+# The name, description, version and author inside an extension file, one per
+# line: its manifest keeps them behind the id, each ended by a zero byte.
+rvx_texts() { # FILE ID
+    head -c 4096 "$1" | LC_ALL=C tr '\0' '\n' | LC_ALL=C sed -n "/^$2\$/{n;p;n;p;n;p;n;p;q;}"
+}
+
+# ---- installed state cache (used while RepriseOS runs) -------------------
+
+state_get() {
+    [ -f "$STATE_FILE" ] || return 0
+    awk -F '	' -v k="$1" -v id="$2" '$1 == k && $2 == id { print $3; exit }' "$STATE_FILE"
+}
+
+# Write down what is on a mounted vPod. The lists read it while RepriseOS runs,
+# when nobody else may touch the card.
+note_installed() { # MOUNT
+    local out f b d id k have
+    mkdir -p "$TMP" "$STATE_DIR" 2>/dev/null
+    out="$TMP/state.new"
+    : > "$out"
+    for f in "$1"/Reprise/Extensions/*.rvx; do
+        [ -f "$f" ] || continue
+        b=$(basename "$f")
+        [ "$b" = "$EXCLUDE.rvx" ] && continue
+        printf 'extension\t%s\t%s\n' "${b%.rvx}" "$(sha256 "$f")" >> "$out"
+    done
+    for d in "$1"/Reprise/Games/* "$1"/Reprise/Apps/* "$1"/iPod_Control/Games_RO/*; do
+        [ -d "$d" ] || continue
+        id=$(basename "$d")
+        case "$d" in
+            */Reprise/Apps/*) k=app ;;
+            */iPod_Control/Games_RO/*) k=clickwheel ;;
+            *)
+                k=game
+                # Click-wheel games stand in the same folder; the catalog knows them.
+                if [ -f "$GAMES/catalog-clickwheel.tsv" ] &&
+                   awk -F '	' -v id="$id" '$1 == "clickwheel" && $2 == id { ok=1 } END { exit !ok }' \
+                       "$GAMES/catalog-clickwheel.tsv"; then
+                    k=clickwheel
+                fi
+                ;;
+        esac
+        # A homebrew package names its version, which tells an update from what is there.
+        have=installed
+        [ "$k" = clickwheel ] || have=$(cat "$d/Manifest.plist" 2>/dev/null | tr -d '\n' |
+            sed -n 's/.*<key>Version<\/key>[^<]*<string>\([^<]*\)<.*/\1/p')
+        printf '%s\t%s\t%s\n' "$k" "$id" "${have:-installed}" >> "$out"
+    done
+    cp "$out" "$STATE_FILE.new" 2>/dev/null && mv "$STATE_FILE.new" "$STATE_FILE"
+}
+
+# Read the real volume when RepriseOS is stopped, and keep its state file.
+refresh_state() {
+    guest_running && return 0
+    [ -x "$VPOD" ] || return 0
+    MNT=$(mktemp -d /tmp/iridium-install.XXXXXX) || return 0
+    if "$VPOD" mount "$MNT" any >/dev/null 2>&1; then
+        note_installed "$MNT"
+        "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1
+    else
+        rm -f "$STATE_FILE"             # nobody knows what is on this card
+    fi
+    rmdir "$MNT" 2>/dev/null; MNT=
+}
+
+# ---- catalogs -------------------------------------------------------------
+
+# Fetch URL to CACHE unless that copy is under 5 minutes old, and print the file
+# to read. Without a network that is the last copy, else SHIPPED, the one that
+# came with this firmware ("-" when there is none).
+catalog_file() { # URL CACHE SHIPPED WHAT
+    local age tmp
+    mkdir -p "$STATE_DIR" "$TMP" 2>/dev/null || :
+    if [ -s "$2" ]; then
+        age=$(( $(date +%s 2>/dev/null || echo 0) - $(date -r "$2" +%s 2>/dev/null || echo 0) ))
+        [ "$age" -ge 0 ] && [ "$age" -lt 300 ] && { echo "$2"; return 0; }
+    fi
+    tmp="$TMP/catalog.json"
+    if [ -x "$FETCH" ] && "$FETCH" "$tmp" 0 "$4" "$1" >/dev/null 2>&1 && [ -s "$tmp" ]; then
+        mv "$tmp" "$2" 2>/dev/null || :
+    fi
+    rm -f "$tmp"
+    for tmp in "$2" "$3"; do
+        [ -s "$tmp" ] && { echo "$tmp"; return 0; }
+    done
+    return 1
+}
+
+catalog_json() { catalog_file "$BASE/catalog-v2.json" "$CACHE" - "extension list"; }
+
+ext_catalog_tsv() {
+    local f json
+    # id name version sha256 size url needs
+    f="$TMP/extensions.tsv"
+    [ -s "$f" ] && return 0
+    : > "$f"
+    json=$(catalog_json) || return 0
+    [ -x "$ASSEMBLE" ] || return 0
+    "$ASSEMBLE" --catalog "$json" > "$f" 2>/dev/null || return 0
+}
+
+# RepriseOS's own list of homebrew games and apps (reprise-assemble --catalog):
+# kind id name version sha256 size url author description controls
+homebrew_tsv() {
+    local json
+    [ -s "$TMP/homebrew.tsv" ] && return 0
+    : > "$TMP/homebrew.tsv"
+    json=$(catalog_file "$HOMEBREW" "$STATE_DIR/homebrew.json" "$GAMES/homebrew.json" "games and apps") || return 0
+    [ -x "$ASSEMBLE" ] && "$ASSEMBLE" --catalog "$json" > "$TMP/homebrew.tsv" 2>/dev/null
+    return 0
+}
+
+ext_json_meta() { # json id key
+    [ -n "$1" ] && [ -f "$1" ] || return 0
+    awk -v id="$2" -v key="$3" '
+        BEGIN { cur = 0 }
+        /^      "id":/ {
+            line = $0; sub(/^      "id":[ ]*"/, "", line); sub(/".*$/, "", line)
+            cur = (line == id); next
+        }
+        cur && $0 ~ ("^      \"" key "\":") {
+            line = $0; sub(/^      "[^"]*":[ ]*"/, "", line); sub(/"[ ]*,?[ ]*$/, "", line)
+            gsub(/\\"/, "\"", line); gsub(/\\\//, "/", line)
+            print line; exit
+        }
+    ' "$1"
+}
+
+# Normalized catalog rows of a kind, or only the one with this id:
+# kind|id|name|version|bytes|sha256|url|file|needs
+rows_for() { # KIND [ID]
+    local kind only f id
+    kind=$1 only=${2:-}
+    case "$kind" in
+        clickwheel)
+            [ -f "$GAMES/catalog-clickwheel.tsv" ] || return 0
+            # catalog: kind id name version file sha256 size publisher released
+            awk -F '	' -v id="$only" '$1 == "clickwheel" && $2 != "" && (id == "" || $2 == id) {
+                print "clickwheel|" $2 "|" $3 "|" $4 "|" $7 "|" $6 "||" $5 "|"
+            }' "$GAMES/catalog-clickwheel.tsv"
+            ;;
+        game|app)
+            homebrew_tsv
+            awk -F '	' -v kind="$kind" -v id="$only" '$1 == kind && (id == "" || $2 == id) {
+                print kind "|" $2 "|" $3 "|" $4 "|" $6 "|" $5 "|" $7 "||"
+            }' "$TMP/homebrew.tsv"
+            ;;
+        extension)
+            ext_catalog_tsv
+            awk -F '	' -v ex="$EXCLUDE" -v id="$only" '$1 != "" && $1 != ex && (id == "" || $1 == id) {
+                print "extension|" $1 "|" $2 "|" $3 "|" $5 "|" $4 "|" $6 "||" $7
+            }' "$TMP/extensions.tsv"
+            # The rest of the set that came with this firmware: our own, and all of it offline.
+            for f in "$SEED"/${only:-*}.rvx; do
+                [ -f "$f" ] || continue
+                id=$(basename "$f" .rvx)
+                [ "$id" = "$EXCLUDE" ] && continue
+                awk -F '	' -v id="$id" '$1 == id { found = 1 } END { exit !found }' "$TMP/extensions.tsv" && continue
+                rvx_texts "$f" "$id" | awk -v id="$id" -v rest="$(size_of "$f")|$(sha256 "$f")||$f|" '
+                    { t[NR] = $0 }
+                    END { print "extension|" id "|" (t[1] == "" ? id : t[1]) "|" (t[3] == "" ? "-" : t[3]) "|" rest }'
+            done
+            ;;
+    esac
+}
+
+row_get() { # row field-number (1 start)
+    printf '%s\n' "$1" | cut -d'|' -f"$2"
+}
+
+state_of() { # kind id sha-or-version
+    local k id sha have
+    k=$1 id=$2 sha=$3
+    if [ -f "$STAGE/$k/$id.meta" ]; then echo staged; return; fi
+    have=$(state_get "$k" "$id")
+    [ -n "$have" ] || { echo -; return; }
+    # An extension is known by its digest, a homebrew package by its version.
+    if [ "$have" = "$sha" ] || [ "$have" = installed ]; then echo installed; else echo update; fi
+}
+
+# ---- commands -------------------------------------------------------------
+
+do_list() {
+    local kind
+    kind=$1
+    kind_ok "$kind" || fail "Unknown kind: $kind."
+    mkdir -p "$TMP"
+    refresh_state
+    rows_for "$kind" > "$TMP/rows"
+    ls "$STAGE/$kind" 2>/dev/null | sed -n 's/\.meta$//p' > "$TMP/waiting"
+    # The same answer as state_of for every row, without a process for each.
+    awk -F '|' -v kind="$kind" -v state="$STATE_FILE" -v waiting="$TMP/waiting" '
+        BEGIN {
+            OFS = "	"
+            while ((getline line < waiting) > 0) staged[line] = 1
+            while ((getline line < state) > 0) {
+                split(line, f, "	")
+                if (f[1] == kind) have[f[2]] = f[3]
+            }
+        }
+        $2 != "" {
+            now = kind == "extension" ? $6 : $4
+            st = "-"
+            if ($2 in staged) st = "staged"
+            else if ($2 in have) st = have[$2] == now || have[$2] == "installed" ? "installed" : "update"
+            print $1, $2, $3, $4, $5, st
+        }' "$TMP/rows"
+}
+
+# The date 2008-08-25 as people write it.
+long_date() {
+    awk -v d="$1" 'BEGIN {
+        split("January February March April May June July August September October November December", m, " ")
+        n = split(d, p, "-")
+        if (n == 3) print p[3] + 0, m[p[2] + 0], p[1]; else print p[1]
+    }'
+}
+
+do_info() {
+    local kind id row name ver bytes sha needs author desc icon json have
+    kind=$1 id=$2
+    kind_ok "$kind" || fail "Unknown kind: $kind."
+    safe_id "$id" || fail "Bad id: $id."
+    mkdir -p "$TMP"
+    refresh_state
+    row=$(rows_for "$kind" "$id" | head -n 1)
+    [ -n "$row" ] || fail "Not in the catalog: $kind $id."
+    name=$(row_get "$row" 3); ver=$(row_get "$row" 4)
+    bytes=$(row_get "$row" 5); sha=$(row_get "$row" 6)
+    needs= author= desc= icon=$kind have=$ver
+    case "$kind" in
+        clickwheel)
+            # The game's own iTunes record: who published it, and when.
+            icon=game
+            author=$(awk -F '	' -v id="$id" '$2 == id { print $8; exit }' "$GAMES/catalog-clickwheel.tsv")
+            desc=$(awk -F '	' -v id="$id" '$2 == id { print $9; exit }' "$GAMES/catalog-clickwheel.tsv")
+            desc="A click-wheel game from the iTunes Store${desc:+, released $(long_date "$desc")}. You play it with the wheel and the buttons."
+            ;;
+        game|app)
+            author=$(awk -F '	' -v k="$kind" -v id="$id" '$1 == k && $2 == id { print $8; exit }' "$TMP/homebrew.tsv")
+            desc=$(awk -F '	' -v k="$kind" -v id="$id" '$1 == k && $2 == id { print $9 ($9 != "" && $10 != "" ? " " : "") $10; exit }' "$TMP/homebrew.tsv")
+            ;;
+        extension)
+            have=$sha
+            for json in $(row_get "$row" 9 | tr ',' ' '); do
+                needs="$needs${needs:+, }$(rows_for extension "$json" | head -n 1 | cut -d'|' -f3)"
+            done
+            if json=$(row_get "$row" 8) && [ -n "$json" ]; then
+                desc=$(rvx_texts "$json" "$id" | sed -n 2p)
+                author=$(rvx_texts "$json" "$id" | sed -n 4p)
+            elif json=$(catalog_json); then
+                author=$(ext_json_meta "$json" "$id" author)
+                desc=$(ext_json_meta "$json" "$id" description)
+            fi
+            ;;
+    esac
+    printf 'name\t%s\n' "$name"
+    printf 'version\t%s\n' "${ver:--}"
+    printf 'author\t%s\n' "$author"
+    printf 'description\t%s\n' "$desc"
+    printf 'size\t%s\n' "$bytes"
+    printf 'needs\t%s\n' "${needs:-None}"
+    printf 'icon\t%s\n' "$icon"
+    printf 'state\t%s\n' "$(state_of "$kind" "$id" "$have")"
+}
+
+download_item() { # url out size name urls...
+    local out size name
+    out=$1 size=$2 name=$3; shift 3
+    [ -x "$FETCH" ] || fail "Downloads are not available."
+    "$FETCH" "$out" "$size" "$name" "$@" || return 1
+}
+
+stage_one() { # kind id
+    local kind id d meta row name ver bytes sha url file needs oldifs dep pkg part f now
+    kind=$1 id=$2
+    d="$STAGE/$kind"
+    meta="$d/$id.meta"
+    row=$(rows_for "$kind" "$id" | head -n 1)
+    [ -n "$row" ] || fail "Not in the catalog: $kind $id."
+    name=$(row_get "$row" 3); ver=$(row_get "$row" 4)
+    bytes=$(row_get "$row" 5); sha=$(row_get "$row" 6)
+    url=$(row_get "$row" 7); file=$(row_get "$row" 8); needs=$(row_get "$row" 9)
+    case " $staging_seen " in *" $id "*) return 0 ;; esac
+    staging_seen="$staging_seen $id"
+    now=$ver
+    [ "$kind" = extension ] && now=$sha
+    # Already installed at this exact version: nothing to fetch or restart for.
+    # The note can still be about the card that was in before, so look again.
+    [ "$(state_of "$kind" "$id" "$now")" != installed ] || refresh_state
+    if [ "$(state_of "$kind" "$id" "$now")" = installed ]; then
+        progress 100 "$name is already installed"
+        return 0
+    fi
+    if [ "$kind" = extension ] && [ -n "$needs" ]; then
+        oldifs=$IFS; IFS=,
+        for dep in $needs; do
+            IFS=$oldifs
+            stage_one extension "$dep"
+            IFS=,
+        done
+        IFS=$oldifs
+    fi
+    if [ -f "$meta" ] && [ -f "$d/$id.pkg" ] && [ "$(sha256 "$d/$id.pkg")" = "$sha" ]; then
+        say "$name is already staged"
+        return 0
+    fi
+    mkdir -p "$d" || fail "Your Y2 is out of space."
+    pkg="$d/$id.pkg"
+    part="$pkg.part"
+    rm -f "$part"
+    progress 0 "Preparing $name"
+    if [ "$kind" = clickwheel ]; then
+        f=games/clickwheel-games/$(urlencode "$file")
+        set -- "$REPO_MEDIA/$f" "$REPO_RAW/$f"
+        [ -z "$MIRROR_MEDIA" ] || set -- "$@" "$MIRROR_MEDIA/$f" "$MIRROR_RAW/$f"
+        download_item "$part" "$bytes" "$name" "$@" || no_download "$name"
+        if head -c 64 "$part" 2>/dev/null | grep -q '^version https://git-lfs.github.com/spec/v1'; then
+            rm -f "$part"
+            fail "Download failed: $name (Git LFS pointer, not the package)."
+        fi
+    elif [ -n "$file" ]; then
+        # An extension that came with this firmware.
+        cp "$file" "$part" || fail "Your Y2 is out of space."
+    else
+        # The extension catalog's addresses start at its own folder.
+        [ "$kind" = extension ] && url=$BASE/$url
+        download_item "$part" "$bytes" "$name" "$url" || no_download "$name"
+    fi
+    progress 66 "Checking $name"
+    if [ "$(sha256 "$part")" != "$sha" ]; then
+        rm -f "$part"
+        fail "$name was damaged on the way. Try again."
+    fi
+    mv "$part" "$pkg" || fail "Your Y2 is out of space."
+    # Meta last: a stage is complete only when its meta exists.
+    printf 'kind=%s\nid=%s\nname=%s\nversion=%s\nsha256=%s\nbytes=%s\n' \
+        "$kind" "$id" "$name" "$ver" "$sha" "$bytes" > "$meta.new" &&
+    mv "$meta.new" "$meta" || fail "Your Y2 is out of space."
+    progress 100 "Staged $name"
+}
+
+do_stage() {
+    local kind id
+    kind=$1 id=$2
+    kind_ok "$kind" || fail "Unknown kind: $kind."
+    safe_id "$id" || fail "Bad id: $id."
+    [ "$kind$id" = "extension$EXCLUDE" ] && fail "That extension is not used on this iPod."
+    mkdir -p "$TMP"
+    staging_seen=
+    stage_one "$kind" "$id"
+    say "ok	Staged $id"
+}
+
+meta_field() { awk -F '=' -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$2" 2>/dev/null; }
+
+do_unstage() {
+    local kind id meta
+    kind=$1 id=$2
+    kind_ok "$kind" || fail "Unknown kind: $kind."
+    safe_id "$id" || fail "Bad id: $id."
+    meta="$STAGE/$kind/$id.meta"
+    [ -f "$meta" ] || fail "Not staged: $id."
+    rm -f "$STAGE/$kind/$id.pkg" "$meta" "$STAGE/$kind/$id.pkg.part"
+    say "ok	Removed staged $id"
+}
+
+do_remove() {
+    local kind id
+    kind=$1 id=$2
+    kind_ok "$kind" || fail "Unknown kind: $kind."
+    safe_id "$id" || fail "Bad id: $id."
+    case "$kind:$id" in
+        extension:extension-manager|extension:folder-sync)
+            fail "Get More... needs this extension. It can't be removed." ;;
+    esac
+    mkdir -p "$STAGE/remove" || fail "Your Y2 is out of space."
+    printf 'kind=%s\nid=%s\n' "$kind" "$id" > "$STAGE/remove/$kind.$id"
+    say "ok	Removal staged for $id"
+}
+
+# The iPod Classic's manifest reader knows only the keys below. A key it does not
+# know makes it lose the next value, so the game "cannot be launched": Spore
+# Origins and 24 others carry Digest2, GameMode, PreviewArtwork or Supersede.
+# Leave those out, and set DRM and Verify to false: the catalog's programs are
+# plain. shortcut: an unknown key that holds a list or a dictionary stays in;
+# none of the 66 games has one.
+plain_manifest() { # FILE
+    awk '
+        BEGIN {
+            RS = "<key>"
+            n = split("BuildID BuildIdentifier DRM DRMLevel Digest ExecutablePath Files GUID HeapSize LaunchingArtwork LocalizedNames Name Path PlatformID PlatformVersion Platforms Size UserDataPath Verify Version", k, " ")
+            for (i = 1; i <= n; i++) known[k[i]] = 1
+        }
+        NR == 1 { printf "%s", $0; next }
+        {
+            name = $0; sub(/<.*/, "", name)
+            if (name == "DRM" || name == "Verify") sub(/<true/, "<false")
+            if (!languages && !(name in known) &&
+                (sub(/^[^<]*<\/key>[ \t\r\n]*<[a-z]+[ \t]*\/>/, "") ||
+                 sub(/^[^<]*<\/key>[ \t\r\n]*<[a-z]+>[^<]*<\/[a-z]+>/, ""))) {
+                printf "%s", $0
+                next
+            }
+            if (name == "LocalizedNames") languages = $0 !~ /<\/dict>|<dict[ \t]*\/>/
+            else if ($0 ~ /<\/dict>/) languages = 0
+            printf "<key>%s", $0
+        }
+    ' "$1" > "$1.new" && [ -s "$1.new" ] || { rm -f "$1.new"; return 1; }
+    if cmp -s "$1" "$1.new"; then rm -f "$1.new"; else mv "$1.new" "$1"; fi
+}
+
+# Games already on a mounted vPod: installed before plain_manifest existed, or
+# copied there from a computer.
+do_fix_games() { # MOUNT
+    local mf
+    for mf in "$1"/Reprise/Games/*/Manifest.plist; do
+        [ -f "$mf" ] || continue
+        plain_manifest "$mf" || say "left as it is: $mf"
+    done
+}
+
+# Unpack PKG into the work folder on the card. When that fails with room left, the
+# package itself is bad: drop it, so that the next try fetches it again.
+unpack() { # pkg name
+    drop "$WORK"
+    mkdir -p "$MNT/$WORK" || fail "Your iPod is full."
+    unzip -oq "$1" -d "$MNT/$WORK" 2>/dev/null && return 0
+    [ "$(df -kP "$MNT" | awk 'END { print $(NF - 2) + 0 }')" -lt 8192 ] && fail "Your iPod is full."
+    rm -f "$1" "${1%.pkg}.meta"
+    fail "$2 can't be unpacked. Install it again."
+}
+
+# Put the unpacked folder SRC where the item lives, over an older version of it.
+put_in_place() { # src kind id name
+    local rel
+    rel=$(item_path "$2" "$3")
+    mkdir -p "$MNT/${rel%/*}" && drop "$rel" && mv "$1" "$MNT/$rel" || fail "Cannot install $4."
+    drop "$(removed_path "$2" "$3")" 2>/dev/null
+    drop "$WORK"
+}
+
+apply_clickwheel() { # pkg id name
+    local mf
+    unpack "$1" "$3"
+    mf="$MNT/$WORK/Manifest.plist"
+    [ -f "$mf" ] || fail "$3 has no Manifest.plist."
+    plain_manifest "$mf" || fail "Cannot update Manifest.plist."
+    tr -d ' \t\r\n' < "$mf" | grep -q '<key>PlatformID</key><integer>3</integer>' ||
+        fail "$3 has no iPod classic (platform 3) executable."
+    find "$MNT/$WORK" -type f \( -name '*.sinf' -o -name '._*' \) -exec rm -f {} +
+    rm -f "$MNT/$WORK/Manifest.plist.p7b" "$MNT/$WORK/.DS_Store"
+    put_in_place "$MNT/$WORK" clickwheel "$2" "$3"
+}
+
+do_apply() {
+    local n m k id rel src d meta pkg name dst fw
+    need_volume_rw
+    mkdir -p "$TMP"
+    # Install state is rewritten from the volume after applying; first apply
+    # removals, then staged packages.
+    n=0
+    if [ -d "$STAGE/remove" ]; then
+        for m in "$STAGE/remove"/*; do
+            [ -f "$m" ] || continue
+            k=$(basename "$m" | cut -d. -f1)
+            id=${m##*/$k.}
+            rel=$(removed_path "$k" "$id")
+            src="$MNT/$(item_path "$k" "$id")"
+            if [ -e "$src" ]; then
+                mkdir -p "$MNT/$(dirname "$rel")" || fail "Your iPod is full."
+                drop "$rel" 2>/dev/null
+                mv "$src" "$MNT/$rel" || fail "Cannot remove $id."
+                say "removed $id"
+            else
+                say "already removed $id"
+            fi
+            rm -f "$m"
+            n=$((n + 1))
+        done
+    fi
+    for d in "$STAGE/extension" "$STAGE/game" "$STAGE/clickwheel" "$STAGE/app"; do
+        [ -d "$d" ] || continue
+        k=$(basename "$d")
+        for meta in "$d"/*.meta; do
+            [ -f "$meta" ] || continue
+            id=$(basename "$meta" .meta)
+            pkg="$d/$id.pkg"
+            name=$(meta_field name "$meta"); name=${name:-$id}
+            [ -f "$pkg" ] || { rm -f "$meta"; fail "Staged $name is missing its file."; }
+            progress 90 "Installing $name"
+            case "$k" in
+                extension)
+                    [ "$id" = "$EXCLUDE" ] && { rm -f "$pkg" "$meta"; continue; }
+                    mkdir -p "$MNT/Reprise/Extensions" || fail "Your iPod is full."
+                    dst="$MNT/Reprise/Extensions/$id.rvx"
+                    cp "$pkg" "$dst.new" && cmp -s "$pkg" "$dst.new" && mv "$dst.new" "$dst" ||
+                        { rm -f "$dst.new"; fail "Cannot install $name."; }
+                    rm -f "$MNT/Reprise/Extensions.removed/$id.rvx" 2>/dev/null || :
+                    if [ -f "$SEED/$id.rvx" ]; then
+                        mkdir -p "$SEED" 2>/dev/null || :
+                        cp "$pkg" "$SEED/$id.rvx.new" && mv "$SEED/$id.rvx.new" "$SEED/$id.rvx" 2>/dev/null || :
+                    fi
+                    ;;
+                clickwheel)
+                    apply_clickwheel "$pkg" "$id" "$name"
+                    ;;
+                game|app)
+                    unpack "$pkg" "$name"
+                    src="$MNT/$WORK/$(item_path "$k" "$id")"
+                    [ -d "$src" ] || fail "$name has no $(item_path "$k" "$id")."
+                    put_in_place "$src" "$k" "$id" "$name"
+                    ;;
+            esac
+            rm -f "$pkg" "$meta"
+            say "installed $name"
+            n=$((n + 1))
+        done
+    done
+    if [ -f "$BODY" ]; then
+        fw="$MNT/Reprise/Firmware/reprise.bin"
+        if ! cmp -s "$BODY" "$fw" 2>/dev/null; then
+            mkdir -p "$MNT/Reprise/Firmware" 2>/dev/null || :
+            cp "$BODY" "$fw.new" && cmp -s "$BODY" "$fw.new" && mv "$fw.new" "$fw" 2>/dev/null || \
+                rm -f "$fw.new"
+        fi
+    fi
+    # Refresh state and the old Extras list while the volume is mounted.
+    "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1
+    rmdir "$MNT" 2>/dev/null; MNT=
+    refresh_state
+    write_installed_list
+    if [ "$n" -eq 0 ]; then say "ok	Nothing staged"; else progress 100 "Done"; fi
+}
+
+# Keep the old Extras extension's installed.txt current too, so a package built
+# before the new Extras app still lists what is on the volume.
+write_installed_list() {
+    local D list f g id title
+    guest_running && return 0
+    [ -x "$VPOD" ] || return 0
+    MNT=$(mktemp -d /tmp/iridium-install.XXXXXX) || return 0
+    "$VPOD" mount "$MNT" rw >/dev/null 2>&1 || { rmdir "$MNT" 2>/dev/null; MNT=; return 0; }
+    D="$MNT/Reprise/Data/Extensions/extension-manager"
+    if mkdir -p "$D" 2>/dev/null; then
+        list="$TMP/installed.txt"
+        : > "$list"
+        for f in "$MNT"/Reprise/Extensions/*.rvx; do
+            [ -f "$f" ] || continue
+            printf 'ext:%s\n' "$(basename "$f")" >> "$list"
+        done
+        for g in "$MNT"/Reprise/Games/*; do
+            [ -d "$g" ] || continue
+            id=$(basename "$g")
+            title=$(awk -F '	' -v id="$id" '$1 == "clickwheel" && $2 == id { print $3; exit }' \
+                "$GAMES/catalog-clickwheel.tsv" 2>/dev/null)
+            if [ -n "$title" ]; then printf 'game:%s\t%s\n' "$id" "$title" >> "$list"; else printf 'game:%s\n' "$id" >> "$list"; fi
+        done
+        cp "$list" "$D/installed.txt.new" 2>/dev/null && mv "$D/installed.txt.new" "$D/installed.txt" 2>/dev/null || :
+    fi
+    "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1
+    rmdir "$MNT" 2>/dev/null; MNT=
+}
+
+# ---- entry ----------------------------------------------------------------
+
+[ $# -ge 1 ] || { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+TMP=$(mktemp -d /run/iridium-install.XXXXXX 2>/dev/null || mktemp -d /tmp/iridium-install.XXXXXX) ||
+    fail "Your Y2 is out of space."
+case "$1" in
+    --list)
+        [ $# -eq 2 ] || fail "Give a kind: clickwheel, game, app or extension."
+        do_list "$2" ;;
+    --info)
+        [ $# -eq 3 ] || fail "Give a kind and an id."
+        do_info "$2" "$3" ;;
+    --stage)
+        [ $# -eq 3 ] || fail "Give a kind and an id."
+        do_stage "$2" "$3" ;;
+    --unstage)
+        [ $# -eq 3 ] || fail "Give a kind and an id."
+        do_unstage "$2" "$3" ;;
+    --remove)
+        [ $# -eq 3 ] || fail "Give a kind and an id."
+        do_remove "$2" "$3" ;;
+    --apply)
+        [ $# -eq 1 ] || fail "--apply takes no arguments."
+        do_apply ;;
+    --fix-games)
+        [ $# -eq 2 ] && [ -d "$2" ] || fail "Give the mounted vPod."
+        do_fix_games "$2" ;;
+    --note-installed)
+        [ $# -eq 2 ] && [ -d "$2" ] || fail "Give the mounted vPod."
+        note_installed "$2" ;;
+    -h|--help)
+        sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *)
+        fail "Unknown option: $1" ;;
+esac

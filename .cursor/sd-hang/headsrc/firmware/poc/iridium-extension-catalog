@@ -1,0 +1,172 @@
+#!/bin/sh
+# iridium-extension-catalog: RepriseOS extensions from RepriseOS itself.
+#
+# RepriseOS publishes its extensions one by one in a catalog (catalog-v2.json
+# on the catalog branch of RepriseOS/extensions), the same list the RepriseOS
+# installer and website read. This tool installs from it on the player, so an
+# extension is never served from our own repository.
+#
+# Usage: iridium-extension-catalog list FILE every extension, with its state, into FILE
+#        iridium-extension-catalog get ID    install or update one, and what it needs
+#        iridium-extension-catalog update    update the ones already installed
+#
+# FILE holds "id<TAB>name<TAB>version<TAB>state", state being Installed,
+# Update or empty. Every package is checked against the catalog's SHA-256 and
+# downloaded before the vPod volume is touched. An extension we ship in the
+# image is updated there too (SEED), or the next start would put the older one
+# back. Our own extensions are not in the catalog and are left alone.
+set -u
+VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+FETCH=${IRIDIUM_FETCH:-/usr/bin/iridium-fetch}
+ASSEMBLE=${IRIDIUM_REPRISE_ASSEMBLE:-/usr/bin/reprise-assemble}
+MANAGER=${IRIDIUM_REPRISE_EXTENSIONS:-/usr/bin/iridium-reprise-extensions}
+SEED=${IRIDIUM_REPRISE_SEED:-/data/podium/guest/classic/extensions}
+BASE=${IRIDIUM_EXTENSION_CATALOG:-https://raw.githubusercontent.com/RepriseOS/extensions/catalog}
+# Battery and charge status come from the guest firmware on modeled hardware.
+EXCLUDE=battery-percentage
+TAB=$(printf '\t')
+MNT=
+TMP=
+
+fail() { echo "error: $*" >&2; exit 1; }
+release() {
+    [ -n "$MNT" ] || return 0
+    "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1
+    rmdir "$MNT" 2>/dev/null
+    MNT=
+}
+# The work folder is always our own mktemp one; nothing else is removed whole.
+finish() {
+    release
+    case "$TMP" in /tmp/ext-catalog-dl.*) rm -rf "${TMP:?}" ;; esac
+}
+trap finish EXIT
+trap 'exit 1' INT TERM
+
+mount_vpod() {
+    MNT=$(mktemp -d /tmp/ext-catalog.XXXXXX) || fail "Your Y2 is out of space."
+    why=$("$VPOD" mount "$MNT" "$1" 2>&1 >/dev/null) || { rmdir "$MNT"; MNT=; fail "${why:-Your iPod is busy. Try again.}"; }
+}
+
+# sha FILE: its SHA-256, or nothing.
+sha() { sha256sum "$1" 2>/dev/null | cut -c1-64; }
+
+# row ID: the catalog line of ID (id name version sha256 size url requires).
+row() { awk -F '\t' -v id="$1" '$1 == id { print; exit }' "$TMP/catalog.tsv"; }
+
+load_catalog() {
+    TMP=$(mktemp -d /tmp/ext-catalog-dl.XXXXXX) || fail "Your Y2 is out of space."
+    "$FETCH" "$TMP/catalog.json" 0 "the extension list" "$BASE/catalog-v2.json" ||
+        fail "Couldn't reach RepriseOS. Check your Wi-Fi and try again."
+    "$ASSEMBLE" --catalog "$TMP/catalog.json" > "$TMP/catalog.tsv" 2>"$TMP/err" && [ -s "$TMP/catalog.tsv" ] ||
+        fail "The extension list couldn't be read. Try again later."
+}
+
+# state ID SHA: Installed, Update or nothing. Needs the volume mounted.
+state() {
+    f="$MNT/Reprise/Extensions/$1.rvx"
+    [ -f "$f" ] || return 0
+    if [ "$(sha "$f")" = "$2" ]; then echo Installed; else echo Update; fi
+}
+
+list() {
+    load_catalog
+    mount_vpod any
+    mkdir -p "$(dirname "$1")"
+    while IFS="$TAB" read -r id name version digest _; do
+        [ "$id" = "$EXCLUDE" ] && continue
+        printf '%s\t%s\t%s\t%s\n' "$id" "$name" "$version" "$(state "$id" "$digest")"
+    done < "$TMP/catalog.tsv" > "$1.new" && mv "$1.new" "$1" || fail "Your Y2 is out of space."
+}
+
+# want ID: add ID, and what it requires, to the list of downloads.
+want() {
+    case " $todo " in *" $1 "*) return 0 ;; esac
+    [ -n "$(row "$1")" ] || return 0
+    todo="$todo $1"
+    for need in $(row "$1" | cut -f7 | tr ',' ' '); do want "$need"; done
+}
+
+# put FILE FOLDER: copy FILE into FOLDER through a .new copy that is compared
+# before it takes the old one's place.
+put() {
+    b=$(basename "$1")
+    if cp "$1" "$2/$b.new" && cmp -s "$1" "$2/$b.new" && mv "$2/$b.new" "$2/$b"; then
+        return 0
+    fi
+    rm -f "${2:?}/${b:?}.new"
+    return 1
+}
+
+# install_wanted: download and check everything in todo that the volume does
+# not already have, then put it on the volume in one short write.
+install_wanted() {
+    mkdir -p "$TMP/new"
+    n=0
+    for id in $todo; do
+        [ "$id" = "$EXCLUDE" ] && continue
+        name=$(row "$id" | cut -f2)
+        digest=$(row "$id" | cut -f4)
+        grep -qx "$id $digest" "$TMP/have" && continue
+        "$FETCH" "$TMP/new/$id.rvx" "$(row "$id" | cut -f5)" "$name" "$BASE/$(row "$id" | cut -f6)" ||
+            fail "$name didn't download. Check your Wi-Fi and try again."
+        [ "$(sha "$TMP/new/$id.rvx")" = "$digest" ] || fail "$name was damaged on the way. Try again."
+        n=$((n + 1))
+    done
+    [ "$n" -gt 0 ] || return 0
+    printf '@progress 90 Installing\n'
+    mount_vpod rw
+    mkdir -p "$MNT/Reprise/Extensions" || fail "Your iPod is full."
+    for f in "$TMP/new"/*.rvx; do
+        put "$f" "$MNT/Reprise/Extensions" || fail "Your iPod is full."
+        # Asked for again: forget that it was once removed.
+        rm -f "${MNT:?}/Reprise/Extensions.removed/$(basename "$f")"
+        [ ! -f "$SEED/$(basename "$f")" ] || put "$f" "$SEED" || :
+    done
+    sync
+    release
+    "$MANAGER" --status >/dev/null 2>&1 || :     # the list Extras > Extensions shows
+}
+
+# note_have: which packages the volume holds already ("id sha256" lines).
+note_have() {
+    mount_vpod any
+    : > "$TMP/have"
+    for f in "$MNT/Reprise/Extensions"/*.rvx; do
+        [ -e "$f" ] && printf '%s %s\n' "$(basename "$f" .rvx)" "$(sha "$f")" >> "$TMP/have"
+    done
+    release
+}
+
+if pidof runner-y2 >/dev/null 2>&1 || pidof podium-emulator >/dev/null 2>&1; then
+    fail "Close your iPod first."
+fi
+todo=
+case "${1:-}" in
+list)
+    [ $# -eq 2 ] || fail "usage: iridium-extension-catalog list FILE"
+    list "$2"
+    ;;
+get)
+    [ $# -eq 2 ] || fail "usage: iridium-extension-catalog get ID"
+    load_catalog
+    [ -n "$(row "$2")" ] || fail "RepriseOS doesn't have that extension."
+    note_have
+    want "$2"
+    install_wanted
+    echo "ok: $(row "$2" | cut -f2) is installed."
+    ;;
+update)
+    load_catalog
+    note_have
+    while read -r id digest; do
+        [ "$(row "$id" | cut -f4)" = "$digest" ] || want "$id"
+    done < "$TMP/have"
+    install_wanted
+    echo "ok: Your extensions are up to date."
+    ;;
+*)
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+    [ $# -eq 0 ]
+    ;;
+esac

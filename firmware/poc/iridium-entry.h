@@ -15,6 +15,8 @@
 #ifndef IRIDIUM_ENTRY_H
 #define IRIDIUM_ENTRY_H
 
+#include "podium-button-glyphs.h"
+
 #define IR_ENTRY_KEYS   11              /* letters on the strip at once */
 #define IR_ENTRY_KEY_W  16
 
@@ -30,6 +32,26 @@ IR_LIST_FN const char *ir_text_tail(const struct ui_font *f, const char *s, int 
     while (*s && ir_text_width(f, s) > max)
         s++;
     return s;
+}
+
+/* Width and draw for one solar button glyph in UI_SMALL hints, baseline-aligned. */
+IR_LIST_FN int ir_entry_btn_w(int which, int h)
+{
+    const struct ui_btn_glyph *g = &UI_BTN[which];
+    return (g->w * h + g->h / 2) / g->h;
+}
+
+IR_LIST_FN void ir_entry_btn_draw(const struct ir_canvas *c, int which, int x, int baseline,
+                                  int h, uint32_t rgb)
+{
+    const struct ui_btn_glyph *g = &UI_BTN[which];
+    int w = ir_entry_btn_w(which, h), top = baseline - 11;
+    for (int dy = 0; dy < h; dy++)
+        for (int dx = 0; dx < w; dx++) {
+            uint8_t a = g->data[(dy * g->h / h) * g->w + dx * g->w / w];
+            if (a >= 8)
+                ir_osos_blend(c->px, c->w, c->h, x + dx, top + dy, rgb, a);
+        }
 }
 
 /* 12x12 left-arrow Delete glyph matching RepriseOS keyboard.c. */
@@ -125,12 +147,31 @@ IR_LIST_FN void ir_entry_screen(const struct ir_canvas *c, const char *title, co
     for (int k = 0; k < c->w; k++)
         ir_osos_put(c->px, c->w, c->h, k, IR_LIST_TOP + IR_OSOS_SEARCH_H, pal->row_div);
 
-    /* what the buttons do: the guest needs no words here, but it has no sets */
-    char keys[64];
-    snprintf(keys, sizeof(keys), "Play/Pause: %s", IR_CHARSET_NAMES[(set + 1) % IR_CHARSET_COUNT]);
-    ir_text_centred(c, &UI_SMALL, c->w / 2, 118, keys, pal->ink_soft, c->w - 24);
-    ir_text_centred(c, &UI_SMALL, c->w / 2, 136, "Previous: delete    Next: done", pal->ink_soft,
-                    c->w - 24);
+    /* what the buttons do: solar glyphs in the hint ink, sized to UI_SMALL */
+    {
+        const int gh = 12, gap = 14;
+        const uint32_t ink = pal->ink_soft;
+        char name[32];
+        snprintf(name, sizeof(name), ": %s", IR_CHARSET_NAMES[(set + 1) % IR_CHARSET_COUNT]);
+        int pw = ir_entry_btn_w(UG_PLAY, gh), total = pw + 2 + ir_text_width(&UI_SMALL, name);
+        int x = (c->w - total) / 2;
+        if (x < 12) x = 12;
+        ir_entry_btn_draw(c, UG_PLAY, x, 118, gh, ink);
+        x += pw + 2;
+        ir_text(c, &UI_SMALL, x, 118, name, ink, c->w - x - 12);
+
+        const char *del = ": delete", *done = ": done";
+        int vw = ir_entry_btn_w(UG_PREV, gh), nw = ir_entry_btn_w(UG_NEXT, gh);
+        total = vw + 2 + ir_text_width(&UI_SMALL, del) + gap + nw + 2 + ir_text_width(&UI_SMALL, done);
+        x = (c->w - total) / 2;
+        if (x < 12) x = 12;
+        ir_entry_btn_draw(c, UG_PREV, x, 136, gh, ink);
+        x += vw + 2;
+        x = ir_text(c, &UI_SMALL, x, 136, del, ink, c->w - x - 12) + gap;
+        ir_entry_btn_draw(c, UG_NEXT, x, 136, gh, ink);
+        x += nw + 2;
+        ir_text(c, &UI_SMALL, x, 136, done, ink, c->w - x - 12);
+    }
 
     ir_entry_tray(c, typed, set, pick, 0);
 }

@@ -1,0 +1,5 @@
+# Classic 6G 4 KiB-block view of /dev/mmcblk1p2 (made by podium-drive classic-view, HFS+).
+# guest_sector count store store_sector [w]; the data volume is served whole.
+0 32 /data/podium/classic-view/real/classic-view.img 0 w
+32 186984 /data/podium/fw-38.9.0.5 0 w
+187016 6676480 /dev/mmcblk1p2 32768 w

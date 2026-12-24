@@ -1,0 +1,4 @@
+#!/bin/sh
+# Leave the Iridium desktop: ending Openbox ends the X session; the launcher
+# outside then tidies up and the Iridium menu comes back.
+exec openbox --exit

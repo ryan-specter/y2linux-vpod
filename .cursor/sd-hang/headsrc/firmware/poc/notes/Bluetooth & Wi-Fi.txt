@@ -1,0 +1,7 @@
+Bluetooth & Wi-Fi
+
+The Bluetooth and Wi-Fi menu opens over this note.
+
+Choose Bluetooth, put your headphones in pairing mode, and pick them from the list. Music then plays through them.
+
+Press Menu to come back here.

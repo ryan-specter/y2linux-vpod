@@ -1,0 +1,107 @@
+IMG1 0x800, body load 0xAF98, VA base 0x08000000, file_off=VA-0x08000000+0xB798
+thresholds reprise (675, 721, 732, 750, 761, 769, 776, 784, 792, 801, 825, 847, 865, 877, 901)
+thresholds osos    (675, 721, 732, 750, 761, 769, 776, 784, 792, 801, 825, 847, 865, 877, 901)
+threshold ptr 0x082b3038 0x89d34da
+empty on-cable literal 0x082b2f20 3400 mV
+adc divisor 0x082dbfa8 1023
+cable full word 0x08193ce4 0x13a04016
+body 0x19EC80 reprise 0x1a000009
+body 0x19EC80 osos    0x1a000009
+
+== gauge 0x082b2f9c file 0x2be734 ==
+  082b2f9c: push {r4, r5, r6, lr}
+  082b2fa0: mov r6, r1
+  082b2fa4: mov r5, r0
+  082b2fa8: mov r4, #0
+  082b2fac: bl #0x82b3030
+  082b2fb0: b #0x82b2fc0
+  082b2fb4: add r4, r4, #1
+  082b2fb8: cmp r4, #0xf
+  082b2fbc: bge #0x82b2fd0
+  082b2fc0: add r1, r0, r4, lsl #1
+  082b2fc4: ldrh r1, [r1]
+  082b2fc8: cmp r1, r5
+  082b2fcc: bls #0x82b2fb4
+  082b2fd0: mov r0, #0
+  082b2fd4: str r4, [r6]
+  082b2fd8: pop {r4, r5, r6, pc}
+
+== adc-to-mv 0x082dbf80 file 0x2e7718 ==
+  082dbf80: mov r1, #0x7d0
+  082dbf84: mul r0, r1, r0
+  082dbf88: push {r4, lr}
+  082dbf8c: ldr r1, [pc, #0x14]
+  082dbf90: bl #0x802c03c
+  082dbf94: add r0, r0, #0x800
+  082dbf98: add r0, r0, #0xca
+  082dbf9c: lsl r0, r0, #0x10
+  082dbfa0: lsr r0, r0, #0x10
+  082dbfa4: pop {r4, pc}
+
+== empty-gate 0x082b2ee0 file 0x2be678 ==
+  082b2ee0: push {r3, r4, r5, lr}
+  082b2ee4: bl #0x82b2fe0
+  082b2ee8: cmp r0, #1
+  082b2eec: ldreq r4, [pc, #0x2c]
+  082b2ef0: movne r4, #0xe10
+  082b2ef4: mov r0, sp
+  082b2ef8: bl #0x82b33c0
+  082b2efc: cmp r0, #0
+  082b2f00: bne #0x82b2f18
+  082b2f04: ldr r0, [sp]
+  082b2f08: bl #0x82dbf80
+  082b2f0c: cmp r0, r4
+  082b2f10: movge r0, #1
+  082b2f14: bge #0x82b2f1c
+  082b2f18: mov r0, #0
+  082b2f1c: pop {r3, r4, r5, pc}
+
+== ui-percent 0x08046624 file 0x51dbc ==
+  08046624: ldr r0, [pc, #0x44]
+  08046628: push {r3, r4, r5, lr}
+  0804662c: ldr r0, [r0]
+  08046630: ldr r4, [pc, #0x34]
+  08046634: cmp r0, #0
+  08046638: movne r0, #0x100
+  0804663c: bne #0x8046668
+  08046640: mov r0, sp
+  08046644: bl #0x82b339c
+  08046648: cmp r0, #0
+  0804664c: bne #0x8046664
+  08046650: ldr r0, [sp]
+  08046654: mov r1, #0xf
+  08046658: lsl r0, r0, #8
+  0804665c: bl #0x802c03c
+  08046660: mov r4, r0
+
+== fill-px 0x081dc06c file 0x1e7804 ==
+  081dc06c: bl #0x8046624
+  081dc070: cmp r0, #0x100
+  081dc074: mov r4, r0
+  081dc078: ldrhi r0, [r5, #0xc]
+  081dc07c: bhi #0x81dc060
+  081dc080: mov r0, #0x16
+  081dc084: mul r0, r4, r0
+  081dc088: cmp r6, #0
+  081dc08c: lsr r4, r0, #8
+  081dc090: moveq r0, #0
+  081dc094: streq r0, [r5, #0xc]
+  081dc098: ldr r0, [r5, #8]
+
+== cable-fill 0x08193cbc file 0x19f454 ==
+  08193cbc: push {r4, r5, r6, lr}
+  08193cc0: ldr r0, [r0, #0x38]
+  08193cc4: ldr r1, [pc, #0x50]
+  08193cc8: mov r4, #0x1e
+  08193ccc: bl #0x826c594
+  08193cd0: movs r5, r0
+  08193cd4: beq #0x8193d14
+  08193cd8: mov r0, r5
+  08193cdc: bl #0x810ac8c
+  08193ce0: cmp r0, #0
+  08193ce4: movne r4, #0x16
+  08193ce8: bne #0x8193d14
+  08193cec: mov r0, r5
+  08193cf0: bl #0x810a000
+  08193cf4: cmp r0, #0
+  08193cf8: movne r4, #0x1d

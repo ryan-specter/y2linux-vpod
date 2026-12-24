@@ -1,0 +1,15 @@
+Native 320x240 host renders, docs/evidence/2026-12-23-onboarding-prove/
+
+native-erase-light.png: dialog chrome textured y=188..226, span 39 px
+native-erase-dark.png: dialog chrome textured y=191..214, span 24 px
+native-entry-light.png: keyboard tray textured y=171..217, span 47 px
+
+Code:
+  iridium-sky.h IR_DIALOG_BAR 175, light DIALOG art height 58
+  dark ir_dialog slices IR_OSOS_OVERLAY (src height 80) into height 58
+  iridium-entry.h keyboard tray at c->h - 80, height 80
+
+Space page still says "Press the centre button to continue."
+Space page truncates "Desktop & files" to "Desktop &".
+
+Classic pair: not tested on real hardware.

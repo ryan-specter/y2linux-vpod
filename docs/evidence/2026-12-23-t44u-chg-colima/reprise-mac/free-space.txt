@@ -1,0 +1,9 @@
+Mac card after RepriseOS first-install boot (Colima, 2026-12-23).
+
+s02: Y2Linux 816 MB, vPod 3276 MB
+fs: hfsplus 16777216
+HFS+ mounted at p2+16777216 = 876609536
+df: 3.2G size, 27M used, 3.2G avail
+free_mb 3233.2 size_mb 3260.0 bavail 827704
+classic-view.size 3514109952
+20 extensions. 30 frames, 490 colours. Language then iPod menu with Voice Memos.

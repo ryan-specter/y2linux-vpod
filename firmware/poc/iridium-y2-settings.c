@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "iridium-x11.h"
+#include "podium-button-glyphs.h"
 
 #define WIN_W 440
 #define WIN_H 308
@@ -74,6 +75,25 @@ static struct {
     struct act_box acts[MAX_ACTS];
     int n_acts;
 } st;
+
+/* Width and draw for one solar button glyph in UI_SMALL hints, baseline-aligned. */
+static int ix_glyph_w(int which, int h)
+{
+    const struct ui_btn_glyph *g = &UI_BTN[which];
+    return (g->w * h + g->h / 2) / g->h;
+}
+
+static void ix_glyph_draw(struct ix_app *a, int which, int x, int baseline, int h, uint32_t rgb)
+{
+    const struct ui_btn_glyph *g = &UI_BTN[which];
+    int w = ix_glyph_w(which, h), top = baseline - 11;
+    for (int dy = 0; dy < h; dy++)
+        for (int dx = 0; dx < w; dx++) {
+            unsigned alpha = g->data[(dy * g->h / h) * g->w + dx * g->w / w];
+            if (alpha >= 8)
+                ix_blend(a, x + dx, top + dy, rgb, alpha);
+        }
+}
 
 /* Run /usr/bin/iridium-ctl synchronously with up to 5 args; captures stdout. */
 static int run_ctl(char *out, size_t sz, const char *a, const char *b,
@@ -409,7 +429,15 @@ static void render_ui(struct ix_app *a)
         ix_btn(a, ut, st.upscale ? "Turn Off" : "Turn On", 0, st.upscale);
         add_act(ut.x, ut.y, ut.w, ut.h, ACT_UPSCALE, 0);
         ix_text(a, &UI_SMALL, 24, cy + 64, "Native 320x240 is sharp and uses less CPU.", IX_DIM, a->w - 48);
-        ix_text(a, &UI_SMALL, 24, cy + 82, "Shortcut: Prev + Next + Play/Pause", IX_DIM, a->w - 48);
+        {
+            int sx = 24, sy = cy + 82, gh = 12;
+            sx = ix_text(a, &UI_SMALL, sx, sy, "Shortcut: ", IX_DIM, a->w - 48);
+            ix_glyph_draw(a, UG_PREV, sx, sy, gh, IX_DIM); sx += ix_glyph_w(UG_PREV, gh) + 1;
+            sx = ix_text(a, &UI_SMALL, sx, sy, " + ", IX_DIM, a->w - sx - 24);
+            ix_glyph_draw(a, UG_NEXT, sx, sy, gh, IX_DIM); sx += ix_glyph_w(UG_NEXT, gh) + 1;
+            sx = ix_text(a, &UI_SMALL, sx, sy, " + ", IX_DIM, a->w - sx - 24);
+            ix_glyph_draw(a, UG_PLAY, sx, sy, gh, IX_DIM);
+        }
 
         cy += 108;
         ix_box(a, 12, cy, a->w - 24, 108, IX_CARD, IX_BORDER);

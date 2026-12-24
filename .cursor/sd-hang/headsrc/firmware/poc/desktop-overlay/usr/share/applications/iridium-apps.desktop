@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Applications
+Comment=Every application on this desktop
+Exec=iridium-appmenu
+Icon=applications-other
+Terminal=false
+NoDisplay=true

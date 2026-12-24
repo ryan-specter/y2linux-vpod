@@ -1,0 +1,12 @@
+== test-onboarding-offline ==
+test-onboarding-offline: PASS
+== test-reprise-update-sh ==
+test-reprise-update-sh: PASS
+== test-rbupdate-ipod6g ==
+rbupdate ipod6g tests passed
+== test-drive-path (mac may stop early) ==
+/var/folders/pj/24vtzhxn3nvc3qqwqsj8lsv80000gn/T/tmp.YgnmGnrCLU/podium-drive: line 318: 32768
+0: syntax error in expression (error token is "0")
+FAIL: path did not report the drive file
+== test-format-vpod ==
+skip: mkfs.fat is not installed

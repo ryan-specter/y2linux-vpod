@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """The single-firmware presets stage exactly their own iPod Classic firmware.
 
-Builds each release preset (iridium, vpod-reprise, vpod-rockbox, vpod-podbox,
+Builds each release preset (vpod-reprise, vpod-rockbox, vpod-podbox,
 vpod-rockpod and vpod-classic) against a small synthetic release, with the
 inputs CI passes to every preset (including --classic-rockbox, --classic-podbox,
 --classic-rockpod and Video inputs). Checks the experience contract read back
-from Y2ROOT.img and the firmware files written to Y2DATA.img: the full build
-carries RepriseOS, Rockbox 6G, PodBox, RockPod and stock iPod Classic; each
-vpod-* spin carries exactly its one firmware and stages no other system, no
-desktop and no package keeper.
+from Y2ROOT.img and the firmware files written to Y2DATA.img: each vpod-* spin
+carries exactly its one firmware and stages no other system, no desktop and no
+package keeper. Iridium Full is the desktop image: its preset is desktop-only
+and it refuses a build with no desktop root.
 """
 from __future__ import annotations
 
@@ -184,32 +184,23 @@ def main() -> None:
                 return inst
             module.load_installer = load_installer
 
+            if module.EXPERIENCE_PRESETS.get("iridium") != {"systems": "desktop", "no_reborn": True}:
+                raise SystemExit("iridium: preset is not the desktop-only Iridium Full image")
+            old_argv = sys.argv
+            try:
+                sys.argv = [str(FIRMWARE / "make-flash-package.py"), "--release", str(release),
+                            "--experience", "iridium", "--radio-firmware", str(radio),
+                            "--no-owner-key", "--out", str(tmp / "iridium-no-desktop")]
+                module.main()
+            except SystemExit as e:
+                if e.code != 2 or (tmp / "iridium-no-desktop").exists():
+                    raise
+            else:
+                raise SystemExit("iridium: a desktop image without --desktop-root was accepted")
+            finally:
+                sys.argv = old_argv
+            print("PASS iridium: desktop-only preset; refuses a build without --desktop-root")
             cases = {
-                "iridium": {
-                    "name": "Iridium-1.0.0-test-r14-first-flash",
-                    "contract": {
-                        "systems": "reprise,rockbox,classic",
-                        "desktop": "no", "reborn": "no", "remote": "yes",
-                        "packages": "no", "youtube": "yes", "wireless": "yes",
-                    },
-                    "has": ["/podium/guest/classic/reprise.bin",
-                            "/podium/guest/classic/osos-2.0.5.body",
-                            "/podium/guest/classic/release/classic-manifest.json",
-                            "/podium/guest/classic/repriseos-release.pem",
-                            "/podium/guest/classic/extensions",
-                            "/podium/guest/classic/REPRISE-VERSION",
-                            "/podium/rb/ipod6g/rockbox.bin",
-                            "/podium/rb/podbox/rockbox.bin",
-                            "/podium/rb/podbox/label",
-                            "/podium/rb/podbox/url",
-                            "/podium/rb/podbox/classic",
-                            "/podium/disk/.rockbox-podbox/rockbox.ipod",
-                            "/podium/rb/rockpod/rockbox.bin",
-                            "/podium/rb/rockpod/url",
-                            "/podium/rb/rockpod/classic",
-                            "/podium/disk/.rockbox-rockpod/rockbox.ipod"],
-                    "not": [],
-                },
                 "vpod-reprise": {
                     "name": "RepriseOS-1.0.0-test-r14-first-flash",
                     "contract": {
@@ -310,7 +301,7 @@ def main() -> None:
                             "/podium/guest/classic/extensions"],
                 },
             }
-            # Every preset ignores Video inputs and --classic-rockbox when it
+            # Every spin ignores Video inputs and --classic-rockbox when it
             # is not its firmware; the spins also ignore --desktop-root.
             for experience, case in cases.items():
                 out_root = tmp / ("out-" + experience)
@@ -324,10 +315,8 @@ def main() -> None:
                         "--classic-fw", str(ipod_fw),
                         "--ipsw", str(tmp / "missing-video.ipsw"),
                         "--rockbox", str(tmp / "missing-video-rockbox.zip")]
-                if experience != "iridium":
-                    # Spins ignore the desktop root; iridium gets neither a root
-                    # nor --no-desktop, proving the default is desktop=no.
-                    argv += ["--desktop-root", str(tmp / "not-a-desktop.tar")]
+                # Spins ignore the desktop root; their contracts say desktop=no.
+                argv += ["--desktop-root", str(tmp / "not-a-desktop.tar")]
                 old_argv = sys.argv
                 try:
                     sys.argv = argv
@@ -348,8 +337,6 @@ def main() -> None:
                     if lines.get(key) != value:
                         raise SystemExit(
                             f"{experience}: contract {key}={lines.get(key)!r}, expected {value!r}")
-                if experience == "iridium" and "single" in lines:
-                    raise SystemExit("iridium: unexpected single line")
                 # A spin's one system is the only firmware in Y2DATA.img.
                 for path in case["has"]:
                     if not debugfs_exists(y2data, path):

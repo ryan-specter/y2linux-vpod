@@ -1,0 +1,126 @@
+#!/bin/sh
+# S02iridium-split: change the microSD card's split between Y2Linux and the
+# vPod drive at start, before the card is mounted (S02y2-media runs after
+# this script; nothing else uses the card yet).
+#
+# Settings > Storage writes the vPod share (percent) to REQUEST and restarts
+# the player. The request is removed before the work starts, so a failure
+# never repeats at every start; iridium-split keeps undo data in
+# /data/podium/split. RESULT is what the Iridium menu shows next: a heading
+# and, after an empty line, what to do; the tool's own reasons go to LOG.
+# The test overrides let the result messages be proved with a fake tool; the
+# live service uses these paths.
+REQUEST=${IRIDIUM_SPLIT_REQUEST:-/data/podium/split-request}
+RESULT=${IRIDIUM_SPLIT_RESULT:-/data/podium/split-result}
+LOG=${IRIDIUM_SPLIT_LOG:-/data/podium/logs/split.log}
+SPLIT=${IRIDIUM_SPLIT_TOOL:-/usr/bin/iridium-split}
+PHASE=${IRIDIUM_SPLIT_PHASE:-/run/reborn-splash/phase}
+
+# say HEADING [WHAT TO DO]: the message the owner reads after this start.
+say() {
+    printf '%s\n' "$1" > "$RESULT"
+    [ -z "${2:-}" ] || printf '\n%s\n' "$2" >> "$RESULT"
+}
+
+# phase TOKEN: what the start-up screen says meanwhile (iridium-splash.c).
+phase() {
+    [ ! -d "${PHASE%/*}" ] || printf '%s\n' "$1" > "$PHASE"
+}
+
+ensure_data_headroom() {
+    mountpoint -q /data || return 0
+    rm -f /data/podium/run/guest-dram.bin /data/podium/run/*/guest-dram.bin /data/podium/test/*.img 2>/dev/null
+    free_kb=$(df -Pk /data 2>/dev/null | awk 'NR==2 { print $4 }')
+    case "$free_kb" in ''|*[!0-9]*) return 0;; esac
+    [ "$free_kb" -lt 65536 ] || return 0
+    rm -f /data/podium/run/*.bin /data/podium/run/*/*.bin \
+          /data/iridium/desktop/var/cache/apk/* /data/iridium/desktop/tmp/* \
+          /usr/bin/*.old /usr/bin/*.bak 2>/dev/null
+    for logf in /data/podium/logs/*.log; do
+        [ -f "$logf" ] || continue
+        sz=$(wc -c < "$logf" 2>/dev/null || echo 0)
+        if [ "$sz" -gt 262144 ]; then
+            tail -c 65536 "$logf" > "$logf.tmp" 2>/dev/null && mv -f "$logf.tmp" "$logf"
+        fi
+    done
+}
+
+case "$1" in
+start)
+    ensure_data_headroom
+    [ -f "$REQUEST" ] || exit 0
+    pct=$(cat "$REQUEST")
+    rm -f "$REQUEST"
+    sync
+    mkdir -p "$(dirname "$LOG")"
+    # the card's partitions must not be mounted (a card mounted by fstab is
+    # released first). Ask the tool which device it found instead of assuming
+    # /dev/mmcblk1; without a card there is nothing to unmount.
+    card=$("$SPLIT" device 2>/dev/null || :)
+    if [ -n "$card" ]; then
+        for p in "${card}p1" "${card}p2"; do
+            grep -q "^$p " /proc/mounts 2>/dev/null && umount "$p" 2>>"$LOG"
+        done
+    fi
+    echo "$(date '+%F %T') split: request '$pct'" >> "$LOG"
+    case "$pct" in
+    stage\ *) phase card_setup;;
+    factory) phase card_erase;;
+    *) phase card_space;;
+    esac
+    # The tool's status, not a pipe's: a setup that formatted the card but
+    # failed to write its iPod files must not be reported as ready.
+    if out=$(case "$pct" in
+                 (stage\ *|factory|undo) "$SPLIT" $pct 2>&1 ;;
+                 (*) "$SPLIT" apply "$pct" 2>&1 ;;
+             esac); then
+        printf '%s\n' "$out" | tee -a "$LOG"
+        # Erase microSD card (vPod Drive) ends here; Iridium offers the
+        # erased card's set-up next, as for a new card.
+        case "$pct" in
+        factory) say "Your card is erased" "Set it up to use it with your iPod again.";;
+        stage\ *) say "Your card is ready";;
+        undo) say "Nothing was changed" "Your card is as it was before.";;
+        *) say "Your card is ready" "Your files are still on it.";;
+        esac
+    else
+        printf '%s\n' "$out" | tee -a "$LOG"
+        why=$(printf '%s\n' "$out" | tail -n 1)
+        case "$pct:$why" in
+        *"no microSD card inserted"*)
+            say "No microSD card" "Put your card back in and try again."
+            ;;
+        factory:*)
+            say "Your card wasn't erased" "To try again, choose Settings > iPod Drive > Erase microSD Card."
+            ;;
+        # A set-up formats before it mounts, and there is no undo for the
+        # format. A volume that will not unmount needs a restart, not another
+        # format: repeating the set-up would erase a card that is set up.
+        stage\ *:*"could not be unmounted"*)
+            say "Restart your Y2" "Your card is set up, but it needs a restart before you use it."
+            ;;
+        stage\ *)
+            say "Your card isn't set up" "To try again, choose Settings > iPod Drive > Set Up microSD Card."
+            ;;
+        *)
+            # A step that failed after others were done: put them back. If
+            # that fails too, the next start tries it again.
+            if [ ! -s /data/podium/split/journal ] || "$SPLIT" undo >> "$LOG" 2>&1; then
+                say "Nothing was changed" "Your card is as it was. Try again."
+            else
+                echo undo > "$REQUEST"
+                say "The change didn't finish" "Restart your Y2 to put your card back as it was. Leave the card in until then."
+            fi
+            ;;
+        esac
+    fi
+    phase start
+    sync
+    ;;
+stop|restart)
+    ;;
+*)
+    exit 2
+    ;;
+esac
+exit 0

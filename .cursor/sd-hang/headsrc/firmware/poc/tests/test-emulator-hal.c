@@ -1,0 +1,1260 @@
+/*
+ * Host test for the real podium-emulator.c hold, backlight and input paths.
+ *
+ * The emulator source is included with main renamed, so handle_event(),
+ * wheel_pad_poll(), hal_event(), hal_poll(), hal_power_pressed() and the HAL
+ * state are the production code, not a copy. The test redirects the backlight,
+ * guest-power, brightness and click files to temp files, fakes CLOCK_MONOTONIC,
+ * and drives synthetic evdev events and a fake I2C wheel controller through
+ * the real functions.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+
+#define main podium_emulator_main
+#include "../podium-emulator.c"
+#undef main
+
+/* ---- redirected files and fake monotonic time ---- */
+
+static const char *T_BACKLIGHT = "/tmp/podium-test-backlight";
+static const char *T_GUEST_POWER = "/tmp/podium-test-guest-power";
+static const char *T_GUEST_HOLD = "/tmp/podium-test-guest-hold";
+static const char *T_BRIGHTNESS = "/tmp/podium-test-brightness";
+static const char *T_CLICK = "/tmp/podium-test-click";
+static const char *T_GPU_FLAG = "/tmp/podium-test-gpu-flag";
+static const char *T_RAM_FLAG = "/tmp/podium-test-ram-flag";
+static const char *T_DRIVE_BOOT = "/tmp/podium-test-drive-boot";
+static const char *T_CARD = "/tmp/podium-test-card";
+
+static long long g_fake_ms = 1000000;
+
+extern int __real_open(const char *path, int flags, ...);
+extern FILE *__real_fopen(const char *path, const char *mode);
+extern int __real_clock_gettime(clockid_t clk, struct timespec *ts);
+
+int __wrap_open(const char *path, int flags, ...)
+{
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    if (strcmp(path, "/sys/class/backlight/y2-backlight/brightness") == 0)
+        path = T_BACKLIGHT;
+    else if (strcmp(path, "/run/podium/guest-power") == 0)
+        path = T_GUEST_POWER;
+    else if (strcmp(path, "/run/podium/guest-hold") == 0)
+        path = T_GUEST_HOLD;
+    else if (strcmp(path, "/data/iridium/brightness") == 0)
+        path = T_BRIGHTNESS;
+    else if (strcmp(path, "/data/iridium/click") == 0)
+        path = T_CLICK;
+    else if (strcmp(path, "/data/iridium/gpu-presenter") == 0)
+        path = T_GPU_FLAG;
+    else if (strcmp(path, "/data/iridium/extra-ram") == 0)
+        path = T_RAM_FLAG;
+    else if (strcmp(path, "/data/podium/drive-boot") == 0)
+        path = T_DRIVE_BOOT;
+    return __real_open(path, flags, mode);
+}
+
+FILE *__wrap_fopen(const char *path, const char *mode)
+{
+    if (strcmp(path, "/data/podium/logs/emulator.log") == 0)
+        return __real_fopen("/dev/null", mode);
+    return __real_fopen(path, mode);
+}
+
+int __wrap_clock_gettime(clockid_t clk, struct timespec *ts)
+{
+    if (clk == CLOCK_MONOTONIC) {
+        ts->tv_sec = (time_t)(g_fake_ms / 1000);
+        ts->tv_nsec = (long)((g_fake_ms % 1000) * 1000000);
+        return 0;
+    }
+    return __real_clock_gettime(clk, ts);
+}
+
+/* ---- test state ---- */
+
+static int g_in[2] = { -1, -1 };
+static struct runtime g_rt;
+static int g_wheel_sv[2] = { -1, -1 };
+static volatile int g_wheel_mask;
+static pthread_t g_wheel_thread;
+
+static void advance_ms(long long ms) { g_fake_ms += ms; }
+
+static void write_bytes(const char *path, const unsigned char *buf, size_t len)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0 || write(fd, buf, len) != (ssize_t)len) {
+        printf("FAIL: write %s\n", path);
+        exit(2);
+    }
+    if (fd >= 0)
+        close(fd);
+}
+
+static void write_text_file(const char *path, const char *text)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        printf("FAIL: open %s: %s\n", path, strerror(errno));
+        exit(2);
+    }
+    size_t len = strlen(text);
+    if (write(fd, text, len) != (ssize_t)len) {
+        printf("FAIL: write %s: %s\n", path, strerror(errno));
+        exit(2);
+    }
+    close(fd);
+}
+
+static int read_int_file(const char *path)
+{
+    char buf[32] = {0};
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0)
+        return -1;
+    return atoi(buf);
+}
+
+static void set_backlight(int level)
+{
+    char buf[16];
+    snprintf(buf, sizeof buf, "%d\n", level);
+    write_text_file(T_BACKLIGHT, buf);
+    backlight_write((unsigned)level);
+}
+
+static void expect_backlight(int level, const char *what)
+{
+    int got = read_int_file(T_BACKLIGHT);
+    if (got != level) {
+        printf("FAIL: %s: backlight %d, expected %d\n", what, got, level);
+        exit(1);
+    }
+}
+
+static void set_guest_power(const char *state)
+{
+    write_text_file(T_GUEST_POWER, state);
+}
+
+static int guest_power_has(const char *needle)
+{
+    char buf[128] = {0};
+    int fd = open(T_GUEST_POWER, O_RDONLY);
+    if (fd < 0)
+        return 0;
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    return n > 0 && strstr(buf, needle) != NULL;
+}
+
+static size_t drain_guest(char *out, size_t max)
+{
+    size_t used = 0;
+    for (;;) {
+        ssize_t n = read(g_in[0], out + used, max - 1 - used);
+        if (n > 0) {
+            used += (size_t)n;
+            if (used >= max - 1)
+                break;
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            break;
+        break;
+    }
+    out[used] = 0;
+    return used;
+}
+
+static void expect_guest(const char *expected, size_t len, const char *what)
+{
+    char buf[256];
+    size_t n = drain_guest(buf, sizeof buf);
+    if (n != len || (len && memcmp(buf, expected, len) != 0)) {
+        printf("FAIL: %s: guest got %zu bytes [", what, n);
+        for (size_t i = 0; i < n; i++)
+            printf("%02x ", (unsigned char)buf[i]);
+        printf("], expected %zu bytes [", len);
+        for (size_t i = 0; i < len; i++)
+            printf("%02x ", (unsigned char)expected[i]);
+        printf("]\n");
+        exit(1);
+    }
+}
+
+static void expect_guest_empty(const char *what)
+{
+    expect_guest("", 0, what);
+}
+
+static void expect_guest_has(char c, const char *what)
+{
+    char buf[256];
+    size_t n = drain_guest(buf, sizeof buf);
+    if (!memchr(buf, c, n)) {
+        printf("FAIL: %s: guest got %zu bytes without '%c'\n", what, n, c);
+        exit(1);
+    }
+}
+
+static void send_key(int code, int value)
+{
+    struct input_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = EV_KEY;
+    ev.code = (unsigned short)code;
+    ev.value = value;
+    handle_event(&g_rt, &ev);
+}
+
+static void *wheel_controller_thread(void *arg)
+{
+    (void)arg;
+    unsigned char buf[64];
+    size_t len = 0;
+    for (;;) {
+        ssize_t n = read(g_wheel_sv[1], buf + len, sizeof buf - len);
+        if (n <= 0)
+            break;
+        len += (size_t)n;
+        size_t i = 0;
+        while (i < len) {
+            if (buf[i] == 0) {
+                unsigned char frame[9] = { 0xaa, 0x55, 0, 0, 0, 0, 0, 0, 0 };
+                int mask = g_wheel_mask;
+                frame[7] = (unsigned char)(mask & 0xff);
+                frame[8] = (unsigned char)((mask >> 8) & 0xff);
+                if (write(g_wheel_sv[1], frame, sizeof frame) != (ssize_t)sizeof frame)
+                    return NULL;
+                i += 1;
+            } else if (buf[i] == 5) {
+                if (i + 1 >= len)
+                    break;       /* wait for the mode byte */
+                i += 2;          /* test-mode write: no response */
+            } else {
+                i += 1;
+            }
+        }
+        if (i > 0) {
+            memmove(buf, buf + i, len - i);
+            len -= i;
+        }
+    }
+    return NULL;
+}
+
+static void pad_enable(void)
+{
+    wheel_pad_on = 1;
+    wheel_pad.fd = g_wheel_sv[0];
+    wheel_pad_live = 1;
+    wheel_pad_live_ms = g_fake_ms;
+    g_wheel_mask = 0;
+    advance_ms(100);
+    wheel_pad_poll(&g_rt);
+    {
+        char tmp[256];
+        drain_guest(tmp, sizeof tmp);
+    }
+    iwp_prepare(&wheel_follow);
+    wheel_pad_live = 1;
+    wheel_pad_live_ms = g_fake_ms;
+}
+
+static void pad_touch(int mask)
+{
+    g_wheel_mask = mask;
+    advance_ms(10);
+    wheel_pad_poll(&g_rt);
+}
+
+static void pad_lift(void)
+{
+    g_wheel_mask = 0;
+    advance_ms(100);
+    wheel_pad_poll(&g_rt);
+}
+
+static void reset_state(void)
+{
+    char tmp[256];
+    unlink(T_GUEST_HOLD);
+    memset(&hal, 0, sizeof hal);
+    hal.guest_level = 0;
+    hal.last_level = 32;
+    hal.route_dirty = 0;
+    hal.volume_dirty = 0;
+    radio.pid = 0;
+    radio.requested = 0;
+    memset(&radio.chord, 0, sizeof radio.chord);
+    game.requested = 0;
+    wheel_pad_on = 0;
+    wheel_pad_live = 0;
+    wheel_pad_live_ms = 0;
+    wheel_touch = 0;
+    wheel_pad_last_ms = 0;
+    swallow_wake_release = 0;
+    swallow_wake_code = 0;
+    g_last_input_s = 0;
+    g_key_synthetic = 0;
+    g_rt.started = 1;
+    g_rt.frame_seen = 1;
+    g_rt.visible_seen = 1;
+    g_rt.first_frame_at = time(NULL) - 10;
+    hal_route_sent = hal_route_now();
+    iwp_prepare(&wheel_follow);
+    set_guest_power("active\n");
+    set_backlight(0);
+    drain_guest(tmp, sizeof tmp);
+}
+
+/* ---- tests ---- */
+
+static void test_power_only_toggles_hold(void)
+{
+    reset_state();
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    set_backlight(20);
+
+    send_key(KEY_POWER, 1);
+    expect_guest("L", 1, "power locks and sends only L");
+    if (read_int_file(T_GUEST_HOLD) != 1) {
+        printf("FAIL: power lock did not publish guest-hold 1\n");
+        exit(1);
+    }
+    if (!hal.held || hal.dark || hal.wake_until_ms != 0) {
+        printf("FAIL: power lock changed panel state: held=%d dark=%d wake=%lld\n",
+               hal.held, hal.dark, hal.wake_until_ms);
+        exit(1);
+    }
+    expect_backlight(20, "power lock leaves backlight unchanged");
+    send_key(KEY_POWER, 0);
+    expect_guest_empty("power release sends nothing");
+
+    advance_ms(400);
+    send_key(KEY_POWER, 1);
+    expect_guest("U", 1, "power unlocks and sends only U");
+    if (read_int_file(T_GUEST_HOLD) != 0) {
+        printf("FAIL: power unlock did not publish guest-hold 0\n");
+        exit(1);
+    }
+    if (hal.held || hal.dark || hal.wake_until_ms != 0) {
+        printf("FAIL: power unlock changed panel state: held=%d dark=%d wake=%lld\n",
+               hal.held, hal.dark, hal.wake_until_ms);
+        exit(1);
+    }
+    expect_backlight(20, "power unlock leaves backlight unchanged");
+
+    /* Dark + locked: Power only wakes the panel and keeps hold on. The next
+     * press, now lit, unlocks and sends U. */
+    reset_state();
+    hal.held = 1;
+    hal.dark = 1;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    hal.guest_timeout_ms = 3000;
+    set_backlight(0);
+    advance_ms(400);
+    long long t0 = g_fake_ms;
+    send_key(KEY_POWER, 1);
+    expect_guest_empty("dark locked power wakes without guest input");
+    if (!hal.held || hal.dark || hal.wake_until_ms != t0 + 3000) {
+        printf("FAIL: dark locked power wake held=%d dark=%d wake=%lld expected %lld\n",
+               hal.held, hal.dark, hal.wake_until_ms, t0 + 3000);
+        exit(1);
+    }
+    expect_backlight(0, "dark locked power applies light on poll");
+    hal_poll(&g_rt);
+    expect_backlight(20, "dark locked power lights last brightness");
+    send_key(KEY_POWER, 0);
+    expect_guest_empty("power wake release sends nothing");
+
+    advance_ms(400);
+    send_key(KEY_POWER, 1);
+    expect_guest("U", 1, "next lit power unlocks and sends U");
+    if (hal.held || read_int_file(T_GUEST_HOLD) != 0) {
+        printf("FAIL: lit power after wake did not unlock\n");
+        exit(1);
+    }
+    send_key(KEY_POWER, 0);
+    expect_guest_empty("power unlock release sends nothing");
+
+    /* Dark + unlocked: Power wakes the panel, keeps hold off and sends the
+     * non-destructive touch wake 'T' to the guest. */
+    reset_state();
+    hal.held = 0;
+    hal.dark = 1;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    hal.guest_timeout_ms = 3000;
+    set_backlight(0);
+    advance_ms(400);
+    t0 = g_fake_ms;
+    send_key(KEY_POWER, 1);
+    expect_guest("T", 1, "dark unlocked power wakes guest touch without toggling hold");
+    if (hal.held || hal.dark || hal.wake_until_ms != t0 + 3000) {
+        printf("FAIL: dark unlocked power held=%d dark=%d wake=%lld\n",
+               hal.held, hal.dark, hal.wake_until_ms);
+        exit(1);
+    }
+    expect_backlight(0, "dark unlocked power applies light on poll");
+    hal_poll(&g_rt);
+    expect_backlight(20, "dark unlocked power lights last brightness");
+    send_key(KEY_POWER, 0);
+    expect_guest_empty("dark unlocked power release sends nothing");
+    printf("PASS: power hold and wake policy\n");
+}
+
+static void test_locked_dark_button_wake(void)
+{
+    reset_state();
+    hal.held = 1;
+    hal.dark = 1;
+    hal.guest_level = 0;
+    hal.last_level = 17;
+    hal.guest_lit = 1;
+    hal.guest_timeout_ms = 3000;
+    set_backlight(0);
+    long long t0 = g_fake_ms;
+
+    send_key(KEY_ENTER, 1);
+    expect_guest_empty("locked wake press is swallowed");
+    if (hal.dark || hal.wake_until_ms != t0 + 3000) {
+        printf("FAIL: locked wake state dark=%d wake=%lld expected %lld\n",
+               hal.dark, hal.wake_until_ms, t0 + 3000);
+        exit(1);
+    }
+    /* The wake is applied on the first hal_poll, with no settle delay. */
+    hal_poll(&g_rt);
+    expect_backlight(17, "locked wake uses last nonzero brightness");
+    expect_guest_empty("locked wake poll sends nothing");
+
+    send_key(KEY_ENTER, 2);
+    expect_guest_empty("locked wake repeat is swallowed");
+    send_key(KEY_ENTER, 0);
+    expect_guest_empty("locked wake release is swallowed");
+
+    advance_ms(2999);
+    hal_poll(&g_rt);
+    expect_backlight(17, "locked wake stays lit before timeout");
+    if (hal.dark) {
+        printf("FAIL: locked wake darkened early\n");
+        exit(1);
+    }
+
+    advance_ms(1);
+    hal_poll(&g_rt);
+    expect_backlight(0, "locked wake darkens on guest timeout");
+    if (!hal.dark) {
+        printf("FAIL: locked wake did not darken at timeout\n");
+        exit(1);
+    }
+
+    /* A later press views the screensaver again. */
+    advance_ms(1000);
+    long long t1 = g_fake_ms;
+    send_key(KEY_ENTER, 1);
+    expect_guest_empty("second locked wake press is swallowed");
+    hal_poll(&g_rt);
+    expect_backlight(17, "second locked wake lights again");
+    if (hal.dark || hal.wake_until_ms != t1 + 3000) {
+        printf("FAIL: second locked wake state dark=%d wake=%lld expected %lld\n",
+               hal.dark, hal.wake_until_ms, t1 + 3000);
+        exit(1);
+    }
+    send_key(KEY_ENTER, 0);
+    expect_guest_empty("second locked wake release is swallowed");
+
+    /* No learned timeout: 5 s fallback. */
+    reset_state();
+    hal.held = 1;
+    hal.dark = 1;
+    hal.last_level = 9;
+    hal.guest_lit = 1;
+    hal.guest_timeout_ms = 0;
+    set_backlight(0);
+    long long t2 = g_fake_ms;
+    send_key(KEY_BACK, 1);
+    expect_guest_empty("fallback wake press is swallowed");
+    hal_poll(&g_rt);
+    expect_backlight(9, "fallback wake uses last brightness");
+    if (hal.wake_until_ms != t2 + 5000) {
+        printf("FAIL: fallback wake %lld expected %lld\n",
+               hal.wake_until_ms, t2 + 5000);
+        exit(1);
+    }
+    send_key(KEY_BACK, 0);
+    expect_guest_empty("fallback wake release is swallowed");
+    advance_ms(4999);
+    hal_poll(&g_rt);
+    expect_backlight(9, "fallback wake stays lit before 5 s");
+    advance_ms(1);
+    hal_poll(&g_rt);
+    expect_backlight(0, "fallback wake darkens at 5 s");
+    printf("PASS: locked dark button wake\n");
+}
+
+static void test_locked_dark_wheel_wakes_and_swallows(void)
+{
+    /* A locked guest ignores the wheel, but the host still wakes the panel
+     * so the owner can view the lock screen; no input reaches the guest. */
+    reset_state();
+    hal.held = 1;
+    hal.dark = 1;
+    hal.last_level = 17;
+    hal.guest_lit = 1;
+    hal.guest_timeout_ms = 3000;
+    set_backlight(0);
+    long long t0 = g_fake_ms;
+
+    send_key(KEY_DOWN, 1);
+    expect_guest_empty("locked dark step wheel is swallowed");
+    if (!hal.held || hal.dark || hal.wake_until_ms != t0 + 3000) {
+        printf("FAIL: locked dark step wheel wake held=%d dark=%d wake=%lld\n",
+               hal.held, hal.dark, hal.wake_until_ms);
+        exit(1);
+    }
+    hal_poll(&g_rt);
+    expect_backlight(17, "locked dark step wheel lights last level");
+    send_key(KEY_DOWN, 0);
+    expect_guest_empty("locked dark step wheel release is swallowed");
+
+    /* Pad touch wakes too and is swallowed while hold stays on. */
+    reset_state();
+    hal.held = 1;
+    hal.dark = 1;
+    hal.last_level = 17;
+    hal.guest_lit = 1;
+    hal.guest_timeout_ms = 3000;
+    set_backlight(0);
+    pad_enable();
+    t0 = g_fake_ms + 10;   /* pad_touch advances 10 ms before polling */
+    pad_touch(1 << 4);
+    expect_guest_empty("locked dark pad touch is swallowed");
+    if (!hal.held || hal.dark || hal.wake_until_ms != t0 + 3000) {
+        printf("FAIL: locked dark pad touch wake held=%d dark=%d wake=%lld\n",
+               hal.held, hal.dark, hal.wake_until_ms);
+        exit(1);
+    }
+    hal_poll(&g_rt);
+    expect_backlight(17, "locked dark pad touch lights last level");
+    pad_lift();
+    expect_guest_empty("locked dark pad lift is swallowed");
+    printf("PASS: locked dark wheel wakes and stays swallowed\n");
+}
+
+static void test_wheel_one_packet_per_change(void)
+{
+    /* One physical pad change produces exactly one @ packet; a large jump
+     * must not queue catch-up packets on later polls. */
+    reset_state();
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    set_backlight(20);
+    pad_enable();
+
+    for (int i = 0; i < 2; i++) {
+        int mask = i == 0 ? (1 << 4) : (1 << 6);
+        g_wheel_mask = mask;
+        advance_ms(10);
+        wheel_pad_poll(&g_rt);
+        char buf[32];
+        size_t n = drain_guest(buf, sizeof buf);
+        size_t want = i == 0 ? 4 : 3;   /* touch-down also sends & once */
+        if (n != want || buf[0] != (i == 0 ? '&' : '@') ||
+            buf[want - 3] != '@') {
+            printf("FAIL: wheel move %d sent %zu bytes [%.*s], expected one @ packet\n",
+                   i, n, (int)n, buf);
+            exit(1);
+        }
+        advance_ms(4);
+        wheel_pad_poll(&g_rt);
+        expect_guest_empty("wheel move does not catch up on next poll");
+    }
+    pad_lift();
+    expect_guest("&", 1, "pad lift sends one release");
+    printf("PASS: wheel one packet per pad change\n");
+}
+
+static void test_unlocked_wake_and_delivery(void)
+{
+    reset_state();
+    hal.held = 0;
+    hal.dark = 1;
+    hal.last_level = 17;
+    hal.guest_lit = 1;
+    hal.guest_timeout_ms = 3000;
+    set_backlight(0);
+
+    send_key(KEY_ENTER, 1);
+    expect_guest("\n", 1, "unlocked dark button reaches guest immediately");
+    if (hal.dark || hal.wake_until_ms == 0) {
+        printf("FAIL: unlocked dark button did not mark wake\n");
+        exit(1);
+    }
+    hal_poll(&g_rt);
+    expect_backlight(17, "unlocked dark button wakes panel on first poll");
+    send_key(KEY_ENTER, 0);
+    expect_guest("\0", 1, "unlocked button release reaches guest");
+
+    /* Step-key wheel while unlocked and dark. */
+    reset_state();
+    hal.held = 0;
+    hal.dark = 1;
+    hal.last_level = 17;
+    hal.guest_lit = 1;
+    hal.guest_timeout_ms = 3000;
+    set_backlight(0);
+    send_key(KEY_DOWN, 1);
+    expect_guest("e", 1, "unlocked dark step wheel reaches guest immediately");
+    if (hal.dark || hal.wake_until_ms == 0) {
+        printf("FAIL: unlocked dark step wheel did not mark wake\n");
+        exit(1);
+    }
+    hal_poll(&g_rt);
+    expect_backlight(17, "unlocked dark step wheel wakes panel");
+    send_key(KEY_DOWN, 0);
+    expect_guest_empty("step wheel release sends nothing");
+
+    /* Pad wheel while unlocked and dark. */
+    reset_state();
+    hal.held = 0;
+    hal.dark = 1;
+    hal.last_level = 17;
+    hal.guest_lit = 1;
+    hal.guest_timeout_ms = 3000;
+    set_backlight(0);
+    pad_enable();
+    pad_touch(1 << 4);
+    expect_guest_has('@', "unlocked dark pad touch reaches guest immediately");
+    if (hal.dark || hal.wake_until_ms == 0) {
+        printf("FAIL: unlocked dark pad touch did not mark wake\n");
+        exit(1);
+    }
+    hal_poll(&g_rt);
+    expect_backlight(17, "unlocked dark pad touch wakes panel");
+    pad_lift();
+    expect_guest_has('&', "unlocked pad lift reaches guest");
+    printf("PASS: unlocked wake and delivery\n");
+}
+
+static void test_hold_blocks_lit_input(void)
+{
+    /* held=1, dark=0: all guest input is swallowed; the panel is untouched. */
+    reset_state();
+    hal.held = 1;
+    hal.dark = 0;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    set_backlight(20);
+
+    send_key(KEY_ENTER, 1);
+    expect_guest_empty("held lit button is swallowed");
+    send_key(KEY_ENTER, 2);
+    expect_guest_empty("held lit button repeat is swallowed");
+    send_key(KEY_ENTER, 0);
+    expect_guest_empty("held lit button release is swallowed");
+    send_key(KEY_BACK, 1);
+    expect_guest_empty("held lit menu is swallowed");
+    send_key(KEY_BACK, 0);
+    expect_guest_empty("held lit menu release is swallowed");
+    send_key(KEY_VOLUMEUP, 1);
+    expect_guest_empty("held lit volume is swallowed");
+    send_key(KEY_VOLUMEUP, 0);
+    expect_guest_empty("held lit volume release is swallowed");
+    send_key(KEY_DOWN, 1);
+    expect_guest_empty("held lit step wheel is swallowed");
+    send_key(KEY_DOWN, 0);
+    expect_guest_empty("held lit step wheel release is swallowed");
+    expect_backlight(20, "held lit input leaves backlight unchanged");
+    if (hal.dark || hal.wake_until_ms != 0 || hal.wake_pending) {
+        printf("FAIL: held lit input changed panel state\n");
+        exit(1);
+    }
+
+    pad_enable();
+    pad_touch(1 << 4);
+    expect_guest_empty("held lit pad touch is swallowed");
+    pad_lift();
+    expect_guest_empty("held lit pad lift is swallowed");
+    expect_backlight(20, "held lit pad touch leaves backlight unchanged");
+
+    /* held=0, dark=0: input flows through untouched. */
+    reset_state();
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    set_backlight(20);
+    send_key(KEY_ENTER, 1);
+    expect_guest("\n", 1, "unlocked lit button reaches guest");
+    send_key(KEY_ENTER, 0);
+    expect_guest("\0", 1, "unlocked lit button release reaches guest");
+    send_key(KEY_UP, 1);
+    expect_guest("q", 1, "unlocked lit step wheel reaches guest");
+    send_key(KEY_UP, 0);
+    expect_guest_empty("unlocked lit step wheel release sends nothing");
+    expect_backlight(20, "unlocked lit input leaves backlight unchanged");
+    printf("PASS: hold blocks lit input\n");
+}
+
+static void test_guest_hold_sync(void)
+{
+    /* The runner's exported hold blocks input here too, lit or dark. */
+    reset_state();
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    set_backlight(20);
+    write_text_file(T_GUEST_HOLD, "1\n");
+    hal_poll(&g_rt);
+    if (!hal.held || hal.dark || hal.wake_until_ms != 0 || hal.wake_pending) {
+        printf("FAIL: guest hold sync state held=%d dark=%d wake=%lld pending=%d\n",
+               hal.held, hal.dark, hal.wake_until_ms, hal.wake_pending);
+        exit(1);
+    }
+    expect_backlight(20, "guest hold on leaves lit panel unchanged");
+    send_key(KEY_ENTER, 1);
+    expect_guest_empty("guest hold on blocks input");
+    send_key(KEY_ENTER, 0);
+    expect_guest_empty("guest hold on blocks release");
+
+    /* Releasing hold in the runner wakes a dark panel and input resumes. */
+    reset_state();
+    hal.held = 1;
+    hal.dark = 1;
+    hal.last_level = 17;
+    hal.guest_lit = 1;
+    hal.guest_timeout_ms = 3000;
+    set_backlight(0);
+    write_text_file(T_GUEST_HOLD, "0\n");
+    hal_poll(&g_rt);
+    expect_backlight(17, "guest hold off wakes dark panel");
+    if (hal.held || hal.dark || hal.wake_until_ms != g_fake_ms + 3000) {
+        printf("FAIL: guest hold off state held=%d dark=%d wake=%lld expected %lld\n",
+               hal.held, hal.dark, hal.wake_until_ms, g_fake_ms + 3000);
+        exit(1);
+    }
+    send_key(KEY_ENTER, 1);
+    expect_guest("\n", 1, "input resumes after guest hold off");
+    send_key(KEY_ENTER, 0);
+    expect_guest("\0", 1, "release resumes after guest hold off");
+    printf("PASS: guest hold sync\n");
+}
+
+static void test_stale_guest_power_and_immediate_level(void)
+{
+    reset_state();
+    hal.held = 0;
+    hal.dark = 1;
+    hal.last_level = 17;
+    hal.guest_lit = 1;
+    hal.guest_timeout_ms = 3000;
+    set_backlight(0);
+    set_guest_power("screen-off-playing\n");
+
+    long long t0 = g_fake_ms;
+    send_key(KEY_ENTER, 1);
+    expect_guest("\n", 1, "unlocked dark button reaches guest");
+    hal_poll(&g_rt);
+    expect_backlight(17, "host wake lights panel despite stale guest-power");
+    if (hal.dark) {
+        printf("FAIL: stale guest-power darkened host wake\n");
+        exit(1);
+    }
+    send_key(KEY_ENTER, 0);
+    expect_guest("\0", 1, "unlocked button release reaches guest");
+
+    /* Guest rising level applies immediately, with no settle delay. */
+    advance_ms(100);
+    hal_event(FRAMEOUT_EVENT_BACKLIGHT, 23);
+    expect_backlight(23, "rising guest level applies immediately");
+    if (hal.dark || hal.wake_until_ms != 0 || hal.guest_level != 23 ||
+        hal.last_level != 23 || hal.guest_lit_at_ms != t0 + 100) {
+        printf("FAIL: rising level state dark=%d wake=%lld level=%u last=%u lit_at=%lld\n",
+               hal.dark, hal.wake_until_ms, hal.guest_level, hal.last_level,
+               hal.guest_lit_at_ms);
+        exit(1);
+    }
+
+    /* Stale guest-power cannot darken the just-lit panel inside the grace. */
+    advance_ms(100);
+    hal_poll(&g_rt);
+    expect_backlight(23, "stale guest-power does not darken just-lit panel");
+    if (hal.dark) {
+        printf("FAIL: stale guest-power darkened just-lit panel\n");
+        exit(1);
+    }
+
+    /* After the grace, the stale state is still honoured. */
+    advance_ms(GUEST_POWER_GRACE_MS);
+    hal_poll(&g_rt);
+    expect_backlight(0, "stale guest-power darkens after grace");
+    if (!hal.dark) {
+        printf("FAIL: guest-power fallback did not darken after grace\n");
+        exit(1);
+    }
+
+    /* Guest 0 during a host wake window is remembered, not obeyed at once. */
+    reset_state();
+    hal.held = 0;
+    hal.dark = 1;
+    hal.last_level = 17;
+    hal.guest_lit = 1;
+    hal.guest_timeout_ms = 3000;
+    set_backlight(0);
+    send_key(KEY_ENTER, 1);
+    expect_guest("\n", 1, "wake button reaches guest");
+    hal_poll(&g_rt);
+    expect_backlight(17, "wake lights panel");
+    hal_event(FRAMEOUT_EVENT_BACKLIGHT, 0);
+    if (hal.dark || hal.guest_level != 0) {
+        printf("FAIL: guest 0 during wake window was not remembered\n");
+        exit(1);
+    }
+    expect_backlight(17, "guest 0 during wake window leaves panel lit");
+    advance_ms(3000);
+    hal_poll(&g_rt);
+    expect_backlight(0, "remembered guest 0 applies at wake expiry");
+    if (!hal.dark) {
+        printf("FAIL: remembered guest 0 did not darken at expiry\n");
+        exit(1);
+    }
+    printf("PASS: stale guest-power and immediate level\n");
+}
+
+static void test_startup_hold_and_quick_menu(void)
+{
+    /* The previous guest left "screen off" in the shared guest-power file.
+     * Starting a new guest must keep its boot screen lit: the stale state is
+     * applied only after this guest has lit the panel and the grace passed. */
+    reset_state();
+    set_guest_power("screen-off-playing\n");
+    hal_hold_reset();
+    if (hal.dark || hal.held || hal.guest_lit_at_ms != 0) {
+        printf("FAIL: guest start state dark=%d held=%d lit_at=%lld\n",
+               hal.dark, hal.held, hal.guest_lit_at_ms);
+        exit(1);
+    }
+    if (!guest_power_has("booting")) {
+        printf("FAIL: guest start did not replace stale guest-power\n");
+        exit(1);
+    }
+    expect_backlight(32, "guest start lights the boot screen");
+    /* Even if an export claiming screen-off arrives before the new guest
+     * lights the panel, the boot screen stays lit. */
+    set_guest_power("screen-off-playing\n");
+    advance_ms(500);
+    hal_poll(&g_rt);
+    expect_backlight(32, "stale guest-power does not darken the boot screen");
+    if (hal.dark) {
+        printf("FAIL: stale guest-power darkened the boot screen\n");
+        exit(1);
+    }
+    /* Once the guest has lit and gone quiet, the runner's screen-off state
+     * still applies after the grace. */
+    advance_ms(100);
+    hal_event(FRAMEOUT_EVENT_BACKLIGHT, 20);
+    if (hal.dark || hal.guest_lit_at_ms == 0) {
+        printf("FAIL: guest light was not recorded dark=%d lit_at=%lld\n",
+               hal.dark, hal.guest_lit_at_ms);
+        exit(1);
+    }
+    advance_ms(GUEST_POWER_GRACE_MS);
+    hal_poll(&g_rt);
+    expect_backlight(0, "guest-power screen-off applies after the guest lit");
+    if (!hal.dark) {
+        printf("FAIL: guest-power screen-off did not apply after grace\n");
+        exit(1);
+    }
+
+    /* Power during startup must not turn hold on: the guest is still booting
+     * and has presented no frame. An unlock still works. */
+    reset_state();
+    set_guest_power("active\n");
+    set_backlight(20);
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_lit = 1;
+    hal.guest_level = 20;
+    g_rt.started = 1;
+    g_rt.frame_seen = 0;
+    g_rt.visible_seen = 0;
+    advance_ms(400);
+    send_key(KEY_POWER, 1);
+    send_key(KEY_POWER, 0);
+    expect_guest_empty("Power during startup is ignored");
+    if (hal.held || read_int_file(T_GUEST_HOLD) == 1) {
+        printf("FAIL: Power during startup locked the guest\n");
+        exit(1);
+    }
+    expect_backlight(20, "Power during startup leaves backlight unchanged");
+
+    /* A hidden black frame sets frame_seen but not visible_seen; Power must
+     * still be ignored until the guest has shown something. */
+    g_rt.started = 1;
+    g_rt.frame_seen = 1;
+    g_rt.visible_seen = 0;
+    advance_ms(400);
+    send_key(KEY_POWER, 1);
+    send_key(KEY_POWER, 0);
+    expect_guest_empty("Power after a hidden black frame is ignored");
+    if (hal.held) {
+        printf("FAIL: Power after a hidden black frame locked the screen\n");
+        exit(1);
+    }
+
+    /* With no started guest (status/error screen), Power must not turn hold
+     * on either: the host must not lock the owner out of that screen. */
+    g_rt.started = 0;
+    g_rt.frame_seen = 0;
+    g_rt.visible_seen = 0;
+    advance_ms(400);
+    send_key(KEY_POWER, 1);
+    send_key(KEY_POWER, 0);
+    expect_guest_empty("Power with no running guest is ignored");
+    if (hal.held) {
+        printf("FAIL: Power with no running guest locked the screen\n");
+        exit(1);
+    }
+
+    /* A guest that stopped after drawing leaves visible_seen set. With no
+     * runner it does not own the panel: Power must not lock, and a Menu hold
+     * must not leave the screen (the Quick Menu's Shut down iPod does). */
+    reset_state();
+    set_guest_power("active\n");
+    set_backlight(20);
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_lit = 1;
+    g_rt.started = 0;
+    g_rt.frame_seen = 1;
+    g_rt.visible_seen = 1;
+    advance_ms(400);
+    send_key(KEY_POWER, 1);
+    send_key(KEY_POWER, 0);
+    expect_guest_empty("Power with a stopped guest is ignored");
+    if (hal.held || read_int_file(T_GUEST_HOLD) == 1) {
+        printf("FAIL: Power with a stopped guest locked the screen\n");
+        exit(1);
+    }
+    {
+        int saved_in_fd = g_rt.in_fd;
+        g_rt.in_fd = -1;            /* the runner pipe is closed on a stop screen */
+        send_key(KEY_BACK, 1);
+        expect_guest_empty("Menu with no runner sends nothing");
+        advance_ms(60000);
+        send_key(KEY_ENTER, 1);
+        send_key(KEY_ENTER, 0);
+        send_key(KEY_BACK, 0);
+        expect_guest_empty("Menu chord with no runner sends nothing");
+        if (radio.requested != 1) {
+            printf("FAIL: Menu+Select on a stopped screen did not open the Quick Menu\n");
+            exit(1);
+        }
+        radio.requested = 0;
+        g_rt.in_fd = saved_in_fd;
+    }
+
+    /* After the first visible guest frame, Power toggles hold again. */
+    g_rt.started = 1;
+    g_rt.frame_seen = 1;
+    g_rt.visible_seen = 1;
+    advance_ms(400);
+    send_key(KEY_POWER, 1);
+    expect_guest("L", 1, "Power locks after the first visible guest frame");
+    if (!hal.held || read_int_file(T_GUEST_HOLD) != 1) {
+        printf("FAIL: Power after first visible frame did not lock\n");
+        exit(1);
+    }
+    send_key(KEY_POWER, 0);
+    expect_guest_empty("Power release sends nothing");
+    advance_ms(400);
+    send_key(KEY_POWER, 1);
+    expect_guest("U", 1, "Power unlocks after the first visible guest frame");
+    if (hal.held || read_int_file(T_GUEST_HOLD) != 0) {
+        printf("FAIL: Power after first visible frame did not unlock\n");
+        exit(1);
+    }
+    send_key(KEY_POWER, 0);
+
+    /* Menu holds during boot belong to the guest: no host leave. */
+    reset_state();
+    set_guest_power("active\n");
+    set_backlight(20);
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_lit = 1;
+    g_rt.started = 1;
+    g_rt.frame_seen = 0;
+    g_rt.visible_seen = 0;
+    send_key(KEY_BACK, 1);
+    expect_guest("M", 1, "Menu press reaches the guest during boot");
+    advance_ms(5000);
+    send_key(KEY_BACK, 0);
+    expect_guest("m", 1, "Menu release reaches the guest during boot");
+    if (radio.requested || stop_requested || hal.held) {
+        printf("FAIL: boot Menu hold started a host action\n");
+        exit(1);
+    }
+
+    /* Menu + Select opens the Quick Menu once and releases the keys the guest
+     * saw; later releases are swallowed so the guest is not left with a stuck
+     * key. Left + Right alone stays guest navigation. */
+    reset_state();
+    set_guest_power("active\n");
+    g_rt.visible_seen = 1;
+    send_key(KEY_BACK, 1);
+    expect_guest("M", 1, "Menu reaches a running guest");
+    send_key(KEY_ENTER, 1);
+    expect_guest("m\0bfp", 5, "Menu+Select opens the Quick Menu and releases the chord");
+    if (radio.requested != 1) {
+        printf("FAIL: Menu+Select did not request the Quick Menu\n");
+        exit(1);
+    }
+    radio.requested = 0;
+    send_key(KEY_ENTER, 0);
+    send_key(KEY_BACK, 0);
+    expect_guest_empty("chord releases after Menu+Select send nothing");
+    reset_state();
+    set_guest_power("active\n");
+    g_rt.visible_seen = 1;
+    send_key(KEY_LEFT, 1);
+    expect_guest("B", 1, "Left reaches a running guest");
+    send_key(KEY_RIGHT, 1);
+    expect_guest("F", 1, "Right reaches a running guest");
+    if (radio.requested != 0) {
+        printf("FAIL: Left+Right alone opened the Quick Menu\n");
+        exit(1);
+    }
+    send_key(KEY_LEFT, 0);
+    send_key(KEY_RIGHT, 0);
+    expect_guest("bf", 2, "Left/Right releases reach a running guest");
+    printf("PASS: startup hold and Quick Menu\n");
+}
+
+static void test_guest_timeout_and_redarken(void)
+{
+    reset_state();
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    hal.guest_lit_at_ms = g_fake_ms;
+    hal.guest_timeout_ms = 0;
+    set_backlight(20);
+
+    advance_ms(4000);
+    hal_event(FRAMEOUT_EVENT_BACKLIGHT, 0);
+    if (hal.guest_timeout_ms != 4000 || !hal.dark || hal.guest_level != 0) {
+        printf("FAIL: timeout learning timeout=%lld dark=%d level=%u\n",
+               hal.guest_timeout_ms, hal.dark, hal.guest_level);
+        exit(1);
+    }
+    expect_backlight(0, "guest timeout turns backlight off");
+
+    /* Hold on: a host wake uses the learned timeout and darkens again. */
+    hal.held = 1;
+    hal.dark = 1;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    set_backlight(0);
+    long long t0 = g_fake_ms;
+    send_key(KEY_ENTER, 1);
+    expect_guest_empty("locked wake press is swallowed");
+    hal_poll(&g_rt);
+    expect_backlight(20, "locked wake uses learned brightness");
+    if (hal.wake_until_ms != t0 + 4000) {
+        printf("FAIL: locked wake timeout %lld expected %lld\n",
+               hal.wake_until_ms, t0 + 4000);
+        exit(1);
+    }
+    send_key(KEY_ENTER, 0);
+    expect_guest_empty("locked wake release is swallowed");
+    advance_ms(3999);
+    hal_poll(&g_rt);
+    expect_backlight(20, "locked wake stays lit before learned timeout");
+    advance_ms(1);
+    hal_poll(&g_rt);
+    expect_backlight(0, "locked wake darkens on learned timeout");
+    if (!hal.dark) {
+        printf("FAIL: locked wake did not darken on learned timeout\n");
+        exit(1);
+    }
+
+    /* A later press views the locked screensaver again. */
+    advance_ms(500);
+    send_key(KEY_ENTER, 1);
+    expect_guest_empty("later locked wake press is swallowed");
+    hal_poll(&g_rt);
+    expect_backlight(20, "later locked wake lights again");
+    send_key(KEY_ENTER, 0);
+    expect_guest_empty("later locked wake release is swallowed");
+
+    /* Guest 0 while hold is on darkens the panel and does not overwrite the
+     * learned timeout. */
+    reset_state();
+    hal.held = 1;
+    hal.dark = 0;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    hal.guest_lit_at_ms = g_fake_ms;
+    hal.guest_timeout_ms = 4000;
+    set_backlight(20);
+    advance_ms(5000);
+    hal_event(FRAMEOUT_EVENT_BACKLIGHT, 0);
+    if (!hal.dark || hal.guest_timeout_ms != 4000) {
+        printf("FAIL: held guest 0 dark=%d timeout=%lld\n",
+               hal.dark, hal.guest_timeout_ms);
+        exit(1);
+    }
+    expect_backlight(0, "held guest 0 turns backlight off");
+    printf("PASS: guest timeout and re-darken\n");
+}
+
+static void test_persistent_performance_flags(void)
+{
+    unlink(T_GPU_FLAG);
+    unlink(T_RAM_FLAG);
+    if (flag_enabled(T_GPU_FLAG, 0) || !flag_enabled(T_RAM_FLAG, 1)) {
+        printf("FAIL: performance defaults wrong (GPU off, RAM on)\n");
+        exit(1);
+    }
+    write_text_file(T_GPU_FLAG, "1\n");
+    write_text_file(T_RAM_FLAG, "off\n");
+    if (!flag_enabled(T_GPU_FLAG, 0) || flag_enabled(T_RAM_FLAG, 1)) {
+        printf("FAIL: GPU/RAM flag parse wrong\n");
+        exit(1);
+    }
+    write_text_file(T_GPU_FLAG, "0\n");
+    write_text_file(T_RAM_FLAG, "on\n");
+    if (flag_enabled(T_GPU_FLAG, 0) || !flag_enabled(T_RAM_FLAG, 1)) {
+        printf("FAIL: GPU/RAM flag off/on parse wrong\n");
+        exit(1);
+    }
+    printf("PASS: persistent GPU and RAM flags\n");
+}
+
+static void test_card_boot_sector_fingerprint(void)
+{
+    unsigned char sec[512];
+    memset(sec, 0x5a, sizeof sec);
+    sec[510] = 0x55;
+    sec[511] = 0xaa;
+    unlink(T_CARD);
+    unlink(T_DRIVE_BOOT);
+    if (drive_boot_matches(T_CARD)) {
+        printf("FAIL: missing fingerprint matched\n");
+        exit(1);
+    }
+    write_bytes(T_CARD, sec, sizeof sec);
+    write_bytes(T_DRIVE_BOOT, sec, sizeof sec);
+    if (!drive_boot_matches(T_CARD)) {
+        printf("FAIL: identical boot sector did not match\n");
+        exit(1);
+    }
+    sec[3] ^= 0xff;
+    write_bytes(T_CARD, sec, sizeof sec);
+    if (drive_boot_matches(T_CARD)) {
+        printf("FAIL: changed boot sector still matched\n");
+        exit(1);
+    }
+    printf("PASS: card boot-sector fingerprint\n");
+}
+
+int main(void)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    unsetenv("PODIUM_KEEP_AWAKE");
+    write_text_file(T_BRIGHTNESS, "32\n");
+    write_text_file(T_CLICK, "off\n");
+    write_text_file(T_GUEST_POWER, "active\n");
+    write_text_file(T_BACKLIGHT, "0\n");
+
+    if (pipe(g_in) < 0) {
+        printf("FAIL: pipe: %s\n", strerror(errno));
+        return 2;
+    }
+    int fl = fcntl(g_in[0], F_GETFL, 0);
+    if (fl >= 0)
+        fcntl(g_in[0], F_SETFL, fl | O_NONBLOCK);
+    memset(&g_rt, 0, sizeof g_rt);
+    g_rt.in_fd = g_in[1];
+    g_rt.first_frame_at = time(NULL) - 10;
+    g_rt.started = 0;
+
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, g_wheel_sv) < 0) {
+        printf("FAIL: socketpair: %s\n", strerror(errno));
+        return 2;
+    }
+    if (pthread_create(&g_wheel_thread, NULL, wheel_controller_thread, NULL) != 0) {
+        printf("FAIL: pthread_create\n");
+        return 2;
+    }
+
+    /* Keep the emulator's per-event log lines out of the test output. */
+    int devnull = open("/dev/null", O_WRONLY);
+    if (devnull >= 0) {
+        dup2(devnull, STDERR_FILENO);
+        close(devnull);
+    }
+
+    if (keep_awake_forced()) {
+        printf("FAIL: keep-awake override is active\n");
+        return 1;
+    }
+
+    test_card_boot_sector_fingerprint();
+    test_persistent_performance_flags();
+    test_power_only_toggles_hold();
+    test_locked_dark_button_wake();
+    test_locked_dark_wheel_wakes_and_swallows();
+    test_wheel_one_packet_per_change();
+    test_unlocked_wake_and_delivery();
+    test_hold_blocks_lit_input();
+    test_guest_hold_sync();
+    test_stale_guest_power_and_immediate_level();
+    test_startup_hold_and_quick_menu();
+    test_guest_timeout_and_redarken();
+
+    printf("test-emulator-hal: all tests passed\n");
+    return 0;
+}

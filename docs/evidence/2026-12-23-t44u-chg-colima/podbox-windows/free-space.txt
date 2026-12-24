@@ -1,0 +1,6 @@
+Windows card after PodBox first-install boot (Colima, 2026-12-23).
+
+s02: Y2Linux 816 MB, vPod 3276 MB
+FAT free_mb 3195.8 size_mb 3258.8 bavail 102264
+.rockbox and .rockbox-podbox; plugins power_off, wi-fi, youtube_music
+106 frames, 34 colours (Rockbox floor 16).

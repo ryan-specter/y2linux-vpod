@@ -1,0 +1,133 @@
+#!/bin/sh
+# iridium-ai: terminal client for the Iridium Gemini Voice & AI daemon (:7420).
+# Runs inside the Alpine desktop chroot with zero dependencies beyond BusyBox
+# ash, awk, sed, and wget. Allows account setup, status inspection, local voice
+# trigger, and natural-language command formulation with explicit [r]un / [t]ype.
+set -u
+API="http://127.0.0.1:7420"
+
+# Escape a plain string for embedding inside a JSON double-quoted value.
+json_escape() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g' | tr '\n' ' '
+}
+
+# Extract a top-level JSON string field from a single-line JSON response.
+json_str() {
+    field=$1
+    sed -n "s/.*\"${field}\":\"\([^\"]*\)\".*/\1/p" | sed 's/\\"/"/g; s/\\\\/\\/g'
+}
+
+# Extract a top-level JSON boolean field ("true" or "false").
+json_bool() {
+    field=$1
+    sed -n "s/.*\"${field}\":\([a-z]*\).*/\1/p"
+}
+
+check_daemon() {
+    if ! wget -q -T 2 -O /dev/null "$API/api/status" 2>/dev/null; then
+        echo "iridium-ai: Gemini daemon is not reachable on $API."
+        echo "Make sure the Iridium desktop session is running (or /data/iridium/gemini-off is absent)."
+        return 1
+    fi
+    return 0
+}
+
+show_status() {
+    check_daemon || return 1
+    st=$(wget -q -T 3 -O - "$API/api/status")
+    echo "Iridium Gemini status:"
+    printf '%s\n' "$st"
+    ip=$(ip -4 -o addr show 2>/dev/null | awk '$2 != "lo" {sub("/.*", "", $4); print $4; exit}')
+    [ -n "$ip" ] && echo "Companion Web UI: http://$ip:7420/setup"
+    echo "Local Web UI:     http://127.0.0.1:7420/setup"
+}
+
+do_setup() {
+    check_daemon || return 1
+    ip=$(ip -4 -o addr show 2>/dev/null | awk '$2 != "lo" {sub("/.*", "", $4); print $4; exit}')
+    echo "=== Connect Your Google Account for Gemini ==="
+    echo "Easiest way from a phone/PC on the same Wi-Fi:"
+    echo "  Open http://${ip:-127.0.0.1}:7420/setup"
+    echo "Or paste a Google AI Studio key from https://aistudio.google.com/apikey"
+    echo "Leave blank to keep existing credentials."
+    printf "API Key (AIza...): "
+    read -r key || return 0
+    [ -n "$key" ] || return 0
+    ek=$(json_escape "$key")
+    resp=$(wget -q -T 15 -O - --header="Content-Type: application/json" \
+        --post-data="{\"auth_mode\":\"api_key\",\"api_key\":\"$ek\"}" \
+        "$API/api/config" 2>&1 || true)
+    if [ "$(printf '%s' "$resp" | json_bool ok)" = "true" ]; then
+        echo "Connected and verified with Google Gemini API."
+    else
+        echo "Verification failed: $resp"
+        return 1
+    fi
+}
+
+do_ask() {
+    check_daemon || return 1
+    prompt=$*
+    [ -n "$prompt" ] || { echo "Usage: iridium-ai ask <request>"; return 2; }
+    ep=$(json_escape "$prompt")
+    resp=$(wget -q -T 30 -O - --header="Content-Type: application/json" \
+        --post-data="{\"prompt\":\"$ep\",\"inject\":false,\"terminal\":true}" \
+        "$API/api/ask" 2>&1 || true)
+    if [ "$(printf '%s' "$resp" | json_bool ok)" != "true" ]; then
+        err=$(printf '%s' "$resp" | json_str error)
+        echo "Gemini error: ${err:-$resp}"
+        return 1
+    fi
+    act=$(printf '%s' "$resp" | json_str action)
+    txt=$(printf '%s' "$resp" | json_str text)
+    exp=$(printf '%s' "$resp" | json_str explanation)
+    echo ""
+    echo "Strategy: $act"
+    [ -n "$exp" ] && echo "Reason:   $exp"
+    echo "Output:   $txt"
+    if [ "$act" = "answer" ] || [ -z "$txt" ]; then
+        return 0
+    fi
+    if [ -t 0 ]; then
+        printf "[r]un here, [t]ype into focused window, or [c]ancel? [r/t/C]: "
+        read -r ans || return 0
+        case "$ans" in
+            r|R) sh -c "$txt" ;;
+            t|T)
+                et=$(json_escape "$txt")
+                wget -q -T 3 -O /dev/null --header="Content-Type: application/json" \
+                    --post-data="{\"text\":\"$et\",\"enter\":false}" "$API/api/type"
+                echo "Staged into focused window."
+                ;;
+            *) echo "Cancelled." ;;
+        esac
+    fi
+}
+
+case "${1:-}" in
+    status) show_status ;;
+    setup)  do_setup ;;
+    voice)  check_daemon && wget -q -T 3 -O - --post-data='' "$API/api/mic-toggle" && echo ;;
+    ask)    shift; do_ask "$@" ;;
+    "" )
+        show_status || exit 1
+        echo ""
+        echo "Commands: setup | status | voice | quit | or type any request (e.g. 'install htop')"
+        while :; do
+            printf "gemini> "
+            read -r line || break
+            case "$line" in
+                "") continue ;;
+                quit|exit|q) break ;;
+                setup) do_setup ;;
+                status) show_status ;;
+                voice) wget -q -T 3 -O - --post-data='' "$API/api/mic-toggle" >/dev/null ;;
+                *) do_ask "$line" ;;
+            esac
+        done
+        ;;
+    *)
+        echo "Usage: iridium-ai [status|setup|voice|ask <prompt>]" >&2
+        exit 2
+        ;;
+esac

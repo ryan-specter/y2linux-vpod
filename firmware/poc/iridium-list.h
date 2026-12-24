@@ -21,6 +21,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include "podium-button-glyphs.h"
 
 #define IR_LIST_TOP     20              /* below the title bar */
 #define IR_LIST_ROWS    9               /* rows on one screen */
@@ -41,13 +42,69 @@ enum ir_row_flags {
 
 #define IR_LIST_FN static __attribute__((unused))
 
-/* The width of text in font f, in px. Characters outside ASCII are skipped. */
+/* Inline hardware button tokens: {OK}, {BACK}, {WHEEL}, {PREV}, {NEXT},
+ * {PLAY}. They draw the solar button glyph in the text's own colour, sized to
+ * the font's height, so every Iridium menu can name a button without words. */
+IR_LIST_FN int ir_text_token(const char **pp)
+{
+    static const struct { const char *tag; int glyph; } tokens[] = {
+        {"{OK}", UG_OK}, {"{BACK}", UG_BACK}, {"{WHEEL}", UG_WHEEL},
+        {"{PREV}", UG_PREV}, {"{NEXT}", UG_NEXT}, {"{PLAY}", UG_PLAY},
+    };
+    const char *s = *pp;
+    if (s[0] != '{')
+        return -1;
+    for (unsigned i = 0; i < sizeof(tokens) / sizeof(tokens[0]); i++) {
+        size_t n = strlen(tokens[i].tag);
+        if (!strncmp(s, tokens[i].tag, n)) {
+            *pp = s + n;
+            return tokens[i].glyph;
+        }
+    }
+    return -1;
+}
+
+IR_LIST_FN int ir_glyph_w(int which, const struct ui_font *f)
+{
+    const struct ui_btn_glyph *g = &UI_BTN[which];
+    int h = f->height > 1 ? f->height - 1 : f->height;
+    int w = (g->w * h + g->h / 2) / g->h;
+    return w + 1;
+}
+
+IR_LIST_FN void ir_glyph_draw(const struct ir_canvas *c, int which, int x, int y,
+                              const struct ui_font *f, uint32_t rgb)
+{
+    const struct ui_btn_glyph *g = &UI_BTN[which];
+    int h = f->height > 1 ? f->height - 1 : f->height;
+    int w = (g->w * h + g->h / 2) / g->h;
+    int top = y - f->ascent + 1;
+    for (int dy = 0; dy < h; dy++)
+        for (int dx = 0; dx < w; dx++) {
+            int sx = dx * g->w / w, sy = dy * g->h / h;
+            unsigned a = g->data[sy * g->w + sx];
+            if (a)
+                ir_osos_blend(c->px, c->w, c->h, x + dx, top + dy, rgb, a);
+        }
+}
+
+/* The width of text in font f, in px. Characters outside ASCII are skipped;
+ * a button token takes its scaled glyph width. */
 IR_LIST_FN int ir_text_width(const struct ui_font *f, const char *s)
 {
     int w = 0;
-    for (; *s; s++)
+    while (*s) {
+        const char *q = s;
+        int tok = ir_text_token(&q);
+        if (tok >= 0) {
+            w += ir_glyph_w(tok, f);
+            s = q;
+            continue;
+        }
         if ((unsigned char)*s >= 32 && (unsigned char)*s <= 126)
             w += f->glyphs[(unsigned char)*s - 32].advance;
+        s++;
+    }
     return w;
 }
 
@@ -58,8 +115,19 @@ IR_LIST_FN int ir_text(const struct ir_canvas *c, const struct ui_font *f, int x
 {
     int whole = ir_text_width(f, s) <= max_w;
     int end = whole ? x + max_w : x + max_w - ir_text_width(f, "...");
-    for (; *s; s++) {
-        unsigned ch = (unsigned char)*s;
+    while (*s) {
+        const char *q = s;
+        int tok = ir_text_token(&q);
+        if (tok >= 0) {
+            int adv = ir_glyph_w(tok, f);
+            if (x + adv > end)
+                break;
+            ir_glyph_draw(c, tok, x, y, f, rgb);
+            x += adv;
+            s = q;
+            continue;
+        }
+        unsigned ch = (unsigned char)*s++;
         if (ch < 32 || ch > 126)
             continue;
         const struct ui_glyph *g = &f->glyphs[ch - 32];

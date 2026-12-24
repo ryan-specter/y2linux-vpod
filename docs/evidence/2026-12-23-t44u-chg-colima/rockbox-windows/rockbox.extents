@@ -1,0 +1,4 @@
+# Rockbox 4 KiB-block view of /dev/mmcblk1p2 (made by podium-drive rockbox-view).
+# guest_sector count store store_sector [w]; every sector after block 0 comes from the drive.
+0 8 /data/podium/rockbox-view/rockbox-view.img 0 w
+8 6709240 /dev/mmcblk1p2 8 w

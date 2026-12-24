@@ -1,0 +1,16 @@
+hfsplus: name the build that carries the B-tree fix
+
+Loaded, the module shows this in /sys/module/hfsplus/version. iridium-vpod
+writes a Mac-formatted vPod only with that build: an older module left on the
+player by a flash that kept its data would damage the catalog.
+
+--- a/fs/hfsplus/super.c
++++ b/fs/hfsplus/super.c
+@@ -659,6 +659,7 @@
+ MODULE_AUTHOR("Brad Boyer");
+ MODULE_DESCRIPTION("Extended Macintosh Filesystem");
+ MODULE_LICENSE("GPL");
++MODULE_VERSION("iridium-1");
+ 
+ static struct kmem_cache *hfsplus_inode_cachep;
+ 

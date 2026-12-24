@@ -1,0 +1,1290 @@
+#!/bin/sh
+# podium-drive: the vPod's hard drive, kept on the microSD card.
+#
+# A real iPod has one disk: a partition table, a firmware partition and a
+# FAT32 volume that iTunes syncs to (music, videos, podcasts, games) and that
+# Rockbox reads and writes. The vPod keeps the same disk as one file in a
+# reserved place on the card, DRIVE below, or as the card's own second
+# partition when the card was laid out that way (make-vpod-drive.py). The iPod
+# software and Rockbox run on it directly (the runtime writes through to it),
+# and in USB disk mode the computer gets the very same bytes, so iTunes or a
+# file manager sees an iPod drive, not the card.
+#
+# Layout (512-byte sectors, as the runtime's disk model expects):
+#   sector 0      partition table: 1 = firmware (type 0) at 63,
+#                 2 = FAT32 (type 0x0b) from 32768 to the end
+#   63 ...        the firmware partition (/data/podium/guest/firmware.bin)
+#   32768 ...     the FAT32 volume "IPOD": iPod_Control/{iTunes,Music,Device},
+#                 and Rockbox's .rockbox folder
+#
+# Usage:
+#   podium-drive create [SIZE_MB]  make the drive (default: half of the card's
+#                                  free space, at most 4095 MB on a FAT32 card
+#                                  whose files cannot be larger, at most
+#                                  65536 MB otherwise); refuses if one exists
+#   podium-drive check             repair the FAT volume after an unclean stop
+#   podium-drive mark [DRIVE]      write the iPod OS's volume mark (below) into
+#                                  the FAT32 boot sector and its backup; an
+#                                  existing drive made before the mark needs it
+#                                  once, a new one gets it from format
+#   podium-drive mount DIR [ro|rw] | umount DIR
+#                                  look inside from Linux (nothing else may use
+#                                  the drive meanwhile); vfat and hfsplus are
+#                                  detected at the volume's real base offset
+#   podium-drive fs                print "vfat|hfsplus BASE_BYTES" for the
+#                                  drive's data volume
+#   podium-drive path              print the drive's path if it exists: the
+#                                  card's vPod partition when it carries a
+#                                  vfat or hfsplus volume, else the drive file.
+#                                  A card laid out for a drive but never
+#                                  formatted has none. The card partition and
+#                                  a drive file both normally hold a whole
+#                                  iPod disk, so the volume can begin at 0 or
+#                                  at PART_LBA * 512.
+#   podium-drive prepare-apm [DRIVE [FIRMWARE]]
+#                                  make a Mac Apple Partition Map disk bootable
+#                                  by retailOS: add the Apple_MDFW firmware
+#                                  entry at sector 63 and write firmware.bin.
+#                                  The HFS+ volume's offset and bytes are not
+#                                  changed. Idempotent; exits 1 for a non-APM
+#                                  drive. DRIVE defaults to path and FIRMWARE
+#                                  to /data/podium/guest/firmware.bin.
+#   podium-drive host-format-repair [DRIVE [FIRMWARE]]
+#                                  finish a Mac media-volume erase: verify the
+#                                  HFS+ data volume, restore the firmware bytes,
+#                                  and keep the firmware entry at sector 63.
+#                                  Refuses a layout that puts HFS+ where the
+#                                  firmware must live; never moves a volume.
+#   podium-drive classic-view [FIRMWARE [OUT]]
+#                                  rebuild the Classic 6G 4 KiB-block view from
+#                                  the current drive's MBR and FAT32 volume, so
+#                                  a card inserted after install shows its own
+#                                  library. Writes classic-view.img,
+#                                  classic.extents and classic-view.size to OUT
+#                                  (default /data/podium/classic-view/real).
+#   podium-drive rockbox-view [OUT]
+#                                  write the 4 KiB-block view a Rockbox guest
+#                                  boots on a Classic, so its USB disk is one
+#                                  a computer can read: block 0 is a partition
+#                                  table counting 4 KiB blocks with the
+#                                  drive's FAT32 entry, and every other sector
+#                                  is the drive's own. Writes rockbox-view.img,
+#                                  rockbox.extents and rockbox-view.size to OUT
+#                                  (default /data/podium/rockbox-view).
+#   podium-drive firmware-map [OUT]
+#                                  write the runtime's extent map [OUT, default
+#                                  /run/podium/disk-extents]: sector 63 to the
+#                                  end of firmware.bin is read from the
+#                                  internal MMC, every other sector from the
+#                                  drive. The guest sees one disk with the
+#                                  same partition table and data volume; only
+#                                  the device the firmware bytes are fetched
+#                                  from changes. Fails, leaving an empty map,
+#                                  when the firmware is missing or does not
+#                                  fit before the data volume.
+set -u
+
+CARD=${PODIUM_CARD:-/media/sd}
+DRIVE=${PODIUM_DRIVE_IMG:-$CARD/.vpod/iPod.img}
+SCRATCH=${PODIUM_DRIVE_SCRATCH:-/data/podium/drive-scratch}   # optional test drive
+PARTITION=${PODIUM_PARTITION:-auto}            # the card's vPod partition
+FIRMWARE=${PODIUM_FIRMWARE:-/data/podium/guest/firmware.bin}
+CLASSIC_FIRMWARE=${PODIUM_CLASSIC_FIRMWARE:-/data/podium/fw-38.9.0.5}
+# The copy every image carries (make-flash-package.py), see classic_firmware.
+CLASSIC_FIRMWARE_IMAGE=${PODIUM_CLASSIC_FIRMWARE_IMAGE:-/usr/share/podium/fw-38.9.0.5}
+CLASSIC_VIEW=${PODIUM_CLASSIC_VIEW_DIR:-/data/podium/classic-view/real}
+ROCKBOX_VIEW=${PODIUM_ROCKBOX_VIEW_DIR:-/data/podium/rockbox-view}
+ROCKBOX_SRC=/data/podium/disk/.rockbox
+MKFS=${IRIDIUM_MKFS_FAT:-/usr/bin/mkfs.fat}
+FW_LBA=63
+PART_LBA=32768           # 16 MB: room for the firmware partition, aligned
+VPOD_FAT_BYTES=4096     # matches the guest's 4096-byte USB mass-storage LUN
+
+detect_sd_disk() {
+    for _sd_d in /sys/block/mmcblk*; do
+        [ -r "$_sd_d/device/type" ] || continue
+        [ "$(cat "$_sd_d/device/type" 2>/dev/null)" = "SD" ] || continue
+        echo "/dev/${_sd_d##*/}"
+        return 0
+    done
+    return 1
+}
+if [ "$PARTITION" = auto ]; then
+    _sd_disk=$(detect_sd_disk 2>/dev/null || echo /dev/mmcblk1)
+    PARTITION="${_sd_disk}p2"
+fi
+
+# The iPod Classic OS probes its data volume's first sector like a disk: it
+# needs 0xAA55 and either a partition table at 0x1BE (the OS's own format
+# writes one) or the bytes "FAT" at offset 0x34. mkfs.fat writes neither, and
+# the Classic OS then never mounts the volume: no music, no settings, no
+# RepriseOS extensions, 0 KB free (measured 2026-12-12). Offset 0x34 is in the
+# 12 bytes FAT32 reserves after the FSInfo/backup fields; Linux, macOS and
+# Windows ignore it, and the iPod Video and Rockbox drivers do not read it.
+# mark_volume FILE|DEVICE SECTOR writes the mark into the boot sector at
+# SECTOR (512-byte units) and its backup six logical sectors later
+# (BPB_BkBootSec), where a logical sector is the BPB's 512 or 4096 bytes; it
+# changes nothing else and leaves a FAT32 volume that already carries the
+# mark unchanged.
+mark_volume() {
+    _mv_base=$(($2 * 512))
+    _mv_bps=$(dd if="$1" bs=1 skip=$((_mv_base + 11)) count=2 2>/dev/null |
+        od -An -tu2 | tr -d ' \n')
+    case "$_mv_bps" in 512|4096) ;; *) _mv_bps=512 ;; esac
+    printf FAT | dd of="$1" bs=1 seek=$((_mv_base + 52)) conv=notrunc 2>/dev/null &&
+        printf FAT | dd of="$1" bs=1 seek=$((_mv_base + 6 * _mv_bps + 52)) conv=notrunc 2>/dev/null
+}
+
+die() { echo "podium-drive: $*" >&2; exit 1; }
+
+# The card carries a vPod partition when its table marks the second partition
+# type 0xda (the layout make-vpod-drive.py writes).
+card_partition() {
+    [ -b "$PARTITION" ] || return 1
+    _cp_disk=${PARTITION%p[0-9]*}
+    sfdisk -d "$_cp_disk" 2>/dev/null | grep -q "^$PARTITION .*type=da"
+}
+
+# Non-zero when a FAT boot sector begins at byte offset $2 of $1. The type
+# of a partition only says what the card's table promises; a card whose
+# install was interrupted can have the partition and no file system in it.
+# Reporting such a partition as the drive would hand blank sectors to the
+# front end, to USB disk mode and to iridium-rbroot, which swaps directory
+# entries by offset. The signature (0x55AA) and the file-system name in the
+# BPB are what make the sectors a volume.
+has_fat_at() {
+    [ -b "$1" ] || [ -f "$1" ] || return 1
+    _hf_skip=$(( $2 / 512 ))
+    _hf_sig=$(dd if="$1" bs=512 skip="$_hf_skip" count=1 2>/dev/null | od -An -tx1 -j 510 -N 2 | tr -d ' \n')
+    [ "$_hf_sig" = "55aa" ] || return 1
+    dd if="$1" bs=512 skip="$_hf_skip" count=1 2>/dev/null | tr -d '\000' | grep -q FAT
+}
+
+# Backwards-compatible name for callers that pass the FAT boot sector's byte
+# offset as the second argument.
+has_fat() { has_fat_at "$1" "$2"; }
+
+# Non-zero when an HFS+ volume header (H+ or HX) begins at $2 + 1024. A Mac
+# format leaves the volume header there whether the volume is a bare
+# partition or the data partition of a whole iPod disk.
+has_hfs_at() {
+    [ -b "$1" ] || [ -f "$1" ] || return 1
+    _hh_skip=$(( $2 / 512 + 2 ))
+    _hh_sig=$(dd if="$1" bs=512 skip="$_hh_skip" count=1 2>/dev/null | od -An -tx1 -j 0 -N 2 | tr -d ' \n')
+    case "$_hh_sig" in
+        482b|4858) return 0 ;;
+    esac
+    return 1
+}
+
+# Read a little-endian or big-endian integer from a file at a byte offset.
+# od is the only binary parser available in the player's BusyBox, so each
+# helper reads the bytes and lets awk assemble them. Disk offsets stay well
+# below 2^53, the exact-integer range of awk's double.
+le16_at() { od -An -tu1 -j "$2" -N 2 "$1" 2>/dev/null | awk '{print $1 + $2 * 256}'; }
+le32_at() {
+    od -An -tu1 -j "$2" -N 4 "$1" 2>/dev/null |
+        awk '{print $1 + $2 * 256 + $3 * 65536 + $4 * 16777216}'
+}
+# Write VALUE as a 4-byte little-endian integer at byte OFFSET of FILE.
+le32_write() {
+    _lw_v=$3
+    _lw_s=$(printf '\\%03o\\%03o\\%03o\\%03o' \
+        $((_lw_v & 255)) $(((_lw_v >> 8) & 255)) \
+        $(((_lw_v >> 16) & 255)) $(((_lw_v >> 24) & 255)))
+    printf "$_lw_s" | dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
+le64_at() {
+    od -An -tu1 -j "$2" -N 8 "$1" 2>/dev/null |
+        awk '{print $1 + $2*256 + $3*65536 + $4*16777216 + $5*4294967296 + $6*1099511627776 + $7*281474976710656 + $8*72057594037927936}'
+}
+be16_at() { od -An -tu1 -j "$2" -N 2 "$1" 2>/dev/null | awk '{print $1 * 256 + $2}'; }
+be32_at() {
+    od -An -tu1 -j "$2" -N 4 "$1" 2>/dev/null |
+        awk '{print $1*16777216 + $2*65536 + $3*256 + $4}'
+}
+
+# Bytes covered by the HFS+ volume whose primary header is at $2 + 1024.
+# The volume header's block size and block count are big-endian at offsets
+# 40 and 44. An Apple Partition Map can leave a few sectors after the HFS+
+# volume; Linux's HFS+ driver looks for the alternate volume header at the
+# end of the loop device, so a loop over the whole partition without this
+# limit fails with "invalid secondary volume header". The size is returned
+# to callers that mount or check the volume.
+hfs_volume_bytes() {
+    _hv_dev=$1 _hv_base=$2
+    _hv_sec=$(( _hv_base / 512 + 2 ))   # the volume header sits 1 KiB into the volume
+    _hv_hdr=$(dd if="$_hv_dev" bs=512 skip="$_hv_sec" count=1 2>/dev/null |
+        od -An -tx1 -j 40 -N 8 | tr -d ' \n')
+    [ "${#_hv_hdr}" = 16 ] || return 1
+    case "$_hv_hdr" in *[!0-9a-f]*) return 1 ;; esac
+    _hv_bs=$(printf '%s' "$_hv_hdr" | cut -c1-8)
+    _hv_blocks=$(printf '%s' "$_hv_hdr" | cut -c9-16)
+    _hv_size=$((0x$_hv_bs * 0x$_hv_blocks))
+    [ "$_hv_size" -gt 0 ] || return 1
+    if [ -b "$_hv_dev" ]; then
+        _hv_end=$(blockdev --getsize64 "$_hv_dev" 2>/dev/null || :)
+    else
+        _hv_end=$(file_bytes "$_hv_dev" 2>/dev/null || :)
+    fi
+    if [ -n "$_hv_end" ] && [ "$_hv_size" -gt "$_hv_end" ]; then
+        _hv_size=$_hv_end
+    fi
+    echo "$_hv_size"
+}
+
+# The byte offset of the data volume inside a whole iPod disk. A Mac may
+# leave the disk in an Apple Partition Map, a GPT, or an MBR whose data
+# partition is HFS+ (0xAF); Windows leaves an MBR with FAT32 (0x0B/0x0C).
+# The signature at each candidate start decides the file system, not only
+# the partition type: a host reformat in place (Disk Utility, Windows Disk
+# Management, GParted) can leave a stale type byte, and that must not hide
+# the new volume. HFS+ is preferred over FAT32 so a firmware or free
+# partition is never mistaken for the music volume. Returns 1 when no data
+# partition is found.
+partition_base() {
+    _pb_dev=$1
+    [ -b "$_pb_dev" ] || [ -f "$_pb_dev" ] || return 1
+    _pb_tmp=$(mktemp) || return 1
+    trap 'rm -f "$_pb_tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    dd if="$_pb_dev" of="$_pb_tmp" bs=512 count=1 2>/dev/null || { rm -f "$_pb_tmp"; return 1; }
+    _pb_sig=$(od -An -tx1 -j 510 -N 2 "$_pb_tmp" 2>/dev/null | tr -d ' \n')
+    _pb_hfs=
+    _pb_fat=
+    _pb_other=
+    # A GPT has a protective MBR entry (0xEE); follow the header instead of
+    # treating the protective entry as the data. The header is at LBA 1 and
+    # its entries normally start at LBA 2.
+    if [ "$_pb_sig" = 55aa ] && [ "$(od -An -tu1 -j 450 -N 1 "$_pb_tmp" 2>/dev/null | tr -d ' ')" = 238 ]; then
+        _pb_gpt=$(mktemp) || { rm -f "$_pb_tmp"; return 1; }
+        dd if="$_pb_dev" of="$_pb_gpt" bs=512 skip=1 count=1 2>/dev/null || { rm -f "$_pb_tmp" "$_pb_gpt"; return 1; }
+        if [ "$(dd if="$_pb_gpt" bs=1 count=8 2>/dev/null)" = "EFI PART" ]; then
+            _pb_lba=$(le64_at "$_pb_gpt" 72)
+            _pb_num=$(le32_at "$_pb_gpt" 80)
+            _pb_sz=$(le32_at "$_pb_gpt" 84)
+            _pb_i=0
+            while [ "$_pb_i" -lt "$_pb_num" ] && [ "$_pb_i" -lt 128 ]; do
+                _pb_e=$(mktemp) || break
+                dd if="$_pb_dev" of="$_pb_e" bs=1 skip=$((_pb_lba * 512 + _pb_i * _pb_sz)) count=128 2>/dev/null || :
+                _pb_type=$(od -An -tx1 -j 0 -N 16 "$_pb_e" 2>/dev/null | tr -d ' \n')
+                _pb_start=$(le64_at "$_pb_e" 32)
+                case "$_pb_type" in
+                005346480000aa11aa1100306543ecac) _pb_hfs="$_pb_hfs $((_pb_start * 512))" ;;
+                ebd0a0a2b9e5443387c068b6b72699c7) _pb_fat="$_pb_fat $((_pb_start * 512))" ;;
+                00000000000000000000000000000000) ;;
+                *) [ "$_pb_start" -gt 0 ] && _pb_other="$_pb_other $((_pb_start * 512))" ;;
+                esac
+                rm -f "$_pb_e"
+                _pb_i=$((_pb_i + 1))
+            done
+        fi
+        rm -f "$_pb_gpt"
+    fi
+    # Apple Partition Map: block 0 starts with ER, block 1 with PM. The map
+    # itself is entry 1; Apple_HFS/Apple_HFSX is the Mac data volume.
+    if [ "$(dd if="$_pb_tmp" bs=1 count=2 2>/dev/null)" = ER ]; then
+        _pb_bs=$(be16_at "$_pb_tmp" 2)
+        [ -n "$_pb_bs" ] && [ "$_pb_bs" -gt 0 ] || _pb_bs=512
+        _pb_map=$(mktemp) || { rm -f "$_pb_tmp"; return 1; }
+        dd if="$_pb_dev" of="$_pb_map" bs=1 skip=$_pb_bs count=$_pb_bs 2>/dev/null || :
+        if [ "$(dd if="$_pb_map" bs=1 count=2 2>/dev/null)" = PM ]; then
+            _pb_num=$(be32_at "$_pb_map" 4)
+            _pb_i=1
+            while [ "$_pb_i" -le "$_pb_num" ] && [ "$_pb_i" -lt 64 ]; do
+                _pb_e=$(mktemp) || break
+                dd if="$_pb_dev" of="$_pb_e" bs=1 skip=$((_pb_i * _pb_bs)) count=$_pb_bs 2>/dev/null || :
+                _pb_type=$(dd if="$_pb_e" bs=1 skip=48 count=32 2>/dev/null | tr -d '\000\n\r')
+                _pb_start=$(be32_at "$_pb_e" 8)
+                case "$_pb_type" in
+                Apple_HFS|Apple_HFSX) _pb_hfs="$_pb_hfs $((_pb_start * _pb_bs))" ;;
+                Apple_partition_map|Apple_MDFW|Apple_Free|'') ;;
+                *) [ "$_pb_start" -gt 0 ] && _pb_other="$_pb_other $((_pb_start * _pb_bs))" ;;
+                esac
+                rm -f "$_pb_e"
+                _pb_i=$((_pb_i + 1))
+            done
+        fi
+        rm -f "$_pb_map"
+    fi
+    # Master Boot Record: four 16-byte entries. Select HFS+, else FAT32.
+    if [ "$_pb_sig" = 55aa ]; then
+        _pb_i=0
+        while [ "$_pb_i" -lt 4 ]; do
+            _pb_type=$(od -An -tu1 -j $((446 + _pb_i * 16 + 4)) -N 1 "$_pb_tmp" 2>/dev/null | tr -d ' ')
+            _pb_start=$(le32_at "$_pb_tmp" $((446 + _pb_i * 16 + 8)))
+            case "$_pb_type" in
+            175) _pb_hfs="$_pb_hfs $((_pb_start * 512))" ;;
+            11|12|6|14) _pb_fat="$_pb_fat $((_pb_start * 512))" ;;
+            0|238|'') ;;
+            *) [ "$_pb_start" -gt 0 ] && _pb_other="$_pb_other $((_pb_start * 512))" ;;
+            esac
+            _pb_i=$((_pb_i + 1))
+        done
+    fi
+    rm -f "$_pb_tmp"
+    trap - EXIT HUP INT TERM
+    for _pb_off in $_pb_hfs $_pb_fat $_pb_other; do
+        if has_hfs_at "$_pb_dev" "$_pb_off"; then
+            echo "$_pb_off"
+            return 0
+        fi
+    done
+    for _pb_off in $_pb_fat $_pb_hfs $_pb_other; do
+        if has_fat_at "$_pb_dev" "$_pb_off"; then
+            echo "$_pb_off"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# The byte offset of the volume inside the drive: 0 for a bare FAT/HFS+
+# block volume, otherwise the partition found by partition_base(). A drive
+# file is always a whole iPod disk, so a boot sector at offset 0 there is not
+# accepted: that would hand a truncated image to the front end and disk mode.
+volume_base() {
+    [ -b "$1" ] || [ -f "$1" ] || return 1
+    if [ -b "$1" ] && { has_fat_at "$1" 0 || has_hfs_at "$1" 0; }; then
+        echo 0
+        return 0
+    fi
+    partition_base "$1"
+}
+
+# The file-system name at BYTE_OFFSET in FILE: vfat or hfsplus. Callers use
+# the same mount table as Linux, so a Mac-formatted drive is mounted with the
+# hfsplus driver instead of being reported as no drive.
+volume_type() {
+    if has_fat_at "$1" "$2"; then
+        echo vfat
+    elif has_hfs_at "$1" "$2"; then
+        echo hfsplus
+    else
+        return 1
+    fi
+}
+
+# Print "BASE SIZE SECTOR" for the drive's data volume, the volume the guest's
+# own USB asks a computer to mount (in Default mode inside a one-entry
+# partition table, see classic_view). The Linux disk export uses it so
+# Alternative mode gives the host the same FAT32 or HFS+ volume, not the whole
+# disk with its firmware partition. Alternative mode stops the guest, so a
+# host write to this volume's block 0 there restarts nothing.
+# The logical sector size is 4096 bytes, matching the guest's USB LUN.
+export_spec() {
+    _es_dev=${1:-$(drive_path)} || die "no drive"
+    [ -b "$_es_dev" ] || [ -f "$_es_dev" ] || die "no drive at $_es_dev"
+    _es_base=$(volume_base "$_es_dev") || die "no data volume in $_es_dev"
+    _es_total=$(size_bytes "$_es_dev")
+    if has_hfs_at "$_es_dev" "$_es_base"; then
+        _es_size=$(hfs_volume_bytes "$_es_dev" "$_es_base") || die "could not read the HFS+ volume size"
+    else
+        _es_tmp=$(mktemp) || die "no temporary file"
+        dd if="$_es_dev" of="$_es_tmp" bs=512 skip=$((_es_base / 512)) count=1 2>/dev/null ||
+            { rm -f "$_es_tmp"; die "cannot read the volume boot sector"; }
+        _es_bps=$(le16_at "$_es_tmp" 11)
+        _es_total32=$(le32_at "$_es_tmp" 32)
+        _es_total16=$(le16_at "$_es_tmp" 19)
+        rm -f "$_es_tmp"
+        [ "${_es_total32:-0}" -gt 0 ] || _es_total32=${_es_total16:-0}
+        case "$_es_bps" in 512|4096) ;; *) die "unexpected FAT sector size ${_es_bps:-unknown}";; esac
+        _es_size=$((_es_total32 * _es_bps))
+        [ "$_es_size" -gt 0 ] || die "the FAT volume has no size"
+    fi
+    [ $((_es_base % 4096)) -eq 0 ] || die "the volume base is not 4 KiB aligned"
+    _es_size=$(( (_es_size / 4096) * 4096 ))
+    [ "$_es_size" -gt 0 ] || die "the volume is empty"
+    [ $((_es_base + _es_size)) -le "$_es_total" ] || die "the volume runs past the drive"
+    echo "$_es_base $_es_size 4096"
+}
+
+# The drive's path: the card's vPod partition when the card is laid out that
+# way and the partition carries a volume, else the drive file inside the
+# card's FAT. Prints the path and fails when there is no drive.
+drive_path() {
+    # A test drive named in $SCRATCH replaces the library drive, so a host
+    # can erase, repartition and reformat a whole vPod (as iTunes, Disk
+    # Utility or Explorer do to a real iPod) without touching the library.
+    # It is used even while blank, as a real iPod's disk is still a disk.
+    if [ -s "$SCRATCH" ]; then
+        # A test drive that is gone (it may live in RAM) falls back to the
+        # library drive instead of leaving the guest with no disk.
+        _dp=$(cat "$SCRATCH")
+        if [ -f "$_dp" ] || [ -b "$_dp" ]; then
+            echo "$_dp"
+            return 0
+        fi
+    fi
+    if card_partition && volume_base "$PARTITION" >/dev/null; then
+        echo "$PARTITION"
+    elif [ -f "$DRIVE" ] && volume_base "$DRIVE" >/dev/null; then
+        echo "$DRIVE"
+    else
+        return 1
+    fi
+}
+
+# Bytes in a file, without reading its contents. BusyBox wc reads a whole
+# stream even with -c (96 MB at every Classic start), and the player's
+# BusyBox has no stat, so the size comes from ls.
+file_bytes() {
+    stat -c %s "$1" 2>/dev/null || ls -lnL "$1" 2>/dev/null | awk '{ print $5; exit }'
+}
+
+# Print the path of the iPod Classic firmware partition (its fonts and
+# resources; the OS cannot start without them). It is the player's own copy in
+# /data, made from the system image's when it is missing or incomplete: an
+# erased data partition, or an install that kept older data, must not leave
+# an iPod that cannot find its drive (every first install did, 2026-12-22).
+# Without room in /data the image's copy is served as it is.
+classic_firmware() {
+    if [ ! -f "$CLASSIC_FIRMWARE_IMAGE" ]; then
+        [ -f "$CLASSIC_FIRMWARE" ] && echo "$CLASSIC_FIRMWARE"
+        return
+    fi
+    _cf_size=$(file_bytes "$CLASSIC_FIRMWARE_IMAGE")
+    if [ -f "$CLASSIC_FIRMWARE" ] && [ "$(file_bytes "$CLASSIC_FIRMWARE")" = "$_cf_size" ]; then
+        echo "$CLASSIC_FIRMWARE"
+        return 0
+    fi
+    if cp "$CLASSIC_FIRMWARE_IMAGE" "$CLASSIC_FIRMWARE.new" 2>/dev/null &&
+       [ "$(file_bytes "$CLASSIC_FIRMWARE.new")" = "$_cf_size" ]; then
+        sync                    # on the flash before it gets its name
+        mv -f "$CLASSIC_FIRMWARE.new" "$CLASSIC_FIRMWARE" && { echo "$CLASSIC_FIRMWARE"; return 0; }
+    fi
+    rm -f "${CLASSIC_FIRMWARE:?}.new"
+    echo "$CLASSIC_FIRMWARE_IMAGE"
+}
+
+# Bytes in a drive path. A partition is read through blockdev: wc would read
+# the whole device to count it.
+size_bytes() {
+    if [ -b "$1" ]; then blockdev --getsize64 "$1"; else file_bytes "$1"; fi
+}
+
+# Attach $1 from byte offset $2 to a free loop device and print it (BusyBox
+# losetup: -f alone names the next free device, it has no --show).
+loop_attach() {
+    dev=$(losetup -f) || return 1
+    losetup -o "$2" "$dev" "$1" || return 1
+    echo "$dev"
+}
+
+# The loop device of the volume inside the drive (made on demand). A card
+# partition may hold a whole iPod disk, so the offset comes from volume_base
+# rather than from the drive file's fixed layout.
+volume_loop() {
+    _vl_drive=$(drive_path) || return 1
+    _vl_base=$(volume_base "$_vl_drive") || return 1
+    loop_attach "$_vl_drive" "$_vl_base"
+}
+
+# Write a big-endian 32-bit value at byte offset $2 of file $1. APM entries
+# are big-endian. The player's BusyBox has no hex writer, so the four bytes
+# are emitted as octal escapes and handed to dd; the file is never rewritten,
+# only these four bytes are replaced.
+be32_put() {
+    _bp_v=$3
+    printf "\\$(printf '%03o' $(( (_bp_v >> 24) & 255 )))\\$(printf '%03o' $(( (_bp_v >> 16) & 255 )))\\$(printf '%03o' $(( (_bp_v >> 8) & 255 )))\\$(printf '%03o' $(( _bp_v & 255 )))" |
+        dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
+
+# Put the 32-byte, NUL-padded APM name/type field $3 at byte offset $2 of
+# the zeroed entry $1. APM reads these as C strings, so a stale suffix after
+# a shorter name would corrupt the type; every entry starts zeroed.
+apm_string() {
+    printf '%s' "$3" | dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
+
+# Build a zeroed APM entry and fill its common header. $1 is the file, $2 the
+# map-block count, $3 the first sector, $4 the sector count, $5 the name and
+# $6 the type. The data area covers the whole partition: pmLgDataStart
+# (offset 80) is the data's first block RELATIVE to the partition, so it is
+# 0, and pmDataCnt (offset 84) is the partition's length. Disk Utility and
+# pdisk write exactly this; an absolute start there makes parted (and every
+# tool built on it) refuse the whole map with "The data region doesn't start
+# at the start of the partition".
+apm_entry() {
+    _ae_f=$1 _ae_n=$2 _ae_start=$3 _ae_count=$4
+    : > "$_ae_f"
+    dd if=/dev/zero of="$_ae_f" bs=512 count=1 2>/dev/null
+    printf 'PM' | dd of="$_ae_f" bs=1 seek=0 conv=notrunc 2>/dev/null
+    be32_put "$_ae_f" 4 "$_ae_n"
+    be32_put "$_ae_f" 8 "$_ae_start"
+    be32_put "$_ae_f" 12 "$_ae_count"
+    apm_string "$_ae_f" 16 "$5"
+    apm_string "$_ae_f" 48 "$6"
+    be32_put "$_ae_f" 80 0
+    be32_put "$_ae_f" 84 "$_ae_count"
+}
+
+# Correct the data-area fields of the map entries this tool owns (the
+# partition map itself and Apple_MDFW) on a drive prepared earlier: an older
+# prepare-apm wrote the firmware entry's pmLgDataStart as its absolute start
+# (63) instead of 0, and a hand-made map left the map entry's pmDataCnt at 63
+# over a 62-block partition. Either makes parted - and every partition tool
+# built on it - refuse the iPod's map, where a Mac-formatted iPod's map reads
+# everywhere. Entries the Mac wrote (Apple_HFS, Apple_Free) are not touched.
+# Inputs: $1 the drive, $2 the number of map entries, $3 a scratch folder.
+# Side effects: backs up the map sectors (PODIUM_APM_BACKUP, default
+# /data/podium/logs/apm-before-repair.bin) and rewrites only the sectors that
+# change; prints one line per corrected entry. Does nothing on a correct map.
+apm_repair_data() {
+    _ar_dev=$1 _ar_num=$2 _ar_tmp=$3
+    _ar_i=1
+    _ar_saved=0
+    while [ "$_ar_i" -le "$_ar_num" ]; do
+        dd if="$_ar_dev" of="$_ar_tmp/r" bs=512 skip="$_ar_i" count=1 2>/dev/null ||
+            die "cannot read APM entry $_ar_i"
+        _ar_type=$(dd if="$_ar_tmp/r" bs=1 skip=48 count=32 2>/dev/null | tr -d '\000\n\r')
+        case "$_ar_type" in
+        Apple_partition_map|Apple_MDFW) ;;
+        *) _ar_i=$((_ar_i + 1)); continue ;;
+        esac
+        _ar_count=$(be32_at "$_ar_tmp/r" 12)
+        _ar_lg=$(be32_at "$_ar_tmp/r" 80)
+        _ar_data=$(be32_at "$_ar_tmp/r" 84)
+        if [ "$_ar_lg" -ne 0 ] || [ "$_ar_data" -ne "$_ar_count" ]; then
+            if [ "$_ar_saved" -eq 0 ]; then
+                _ar_backup=${PODIUM_APM_BACKUP:-/data/podium/logs/apm-before-repair.bin}
+                mkdir -p "${_ar_backup%/*}" 2>/dev/null
+                dd if="$_ar_dev" of="$_ar_backup" bs=512 count=$((_ar_num + 1)) 2>/dev/null ||
+                    die "cannot back up the APM map to $_ar_backup"
+                _ar_saved=1
+            fi
+            be32_put "$_ar_tmp/r" 80 0
+            be32_put "$_ar_tmp/r" 84 "$_ar_count"
+            dd if="$_ar_tmp/r" of="$_ar_dev" bs=512 seek="$_ar_i" count=1 conv=notrunc,fsync 2>/dev/null ||
+                die "rewriting APM entry $_ar_i failed"
+            echo "podium-drive: APM entry $_ar_i ($_ar_type): data area $_ar_lg+$_ar_data -> 0+$_ar_count"
+        fi
+        _ar_i=$((_ar_i + 1))
+    done
+    [ "$_ar_saved" -eq 0 ] || sync
+}
+
+# Make a Mac Apple Partition Map disk bootable by retailOS. The retail
+# software looks for the firmware partition at sector 63 and the data volume
+# at the third partition, so a plain Disk Utility APM (map + HFS+) resets in
+# its disk driver before drawing a frame. This inserts the missing Apple_MDFW
+# entry between the map and the existing HFS+ entry, writes the installed
+# firmware.bin into it, and leaves the HFS+ partition's start, length and
+# bytes untouched. It refuses any map it cannot describe exactly (>4
+# entries or a non-APM signature), so a foreign layout is never rewritten.
+#
+# $1 DRIVE and $2 FIRMWARE are optional for tests; production uses the drive
+# reported by path and /data/podium/guest/firmware.bin.
+apm_prepare() {
+    _ap_dev=${1:-$(drive_path)} || die "no drive"
+    _ap_fw=${2:-$FIRMWARE}
+    [ -b "$_ap_dev" ] || [ -f "$_ap_dev" ] || die "no drive at $_ap_dev"
+    _ap_tmp=$(mktemp -d) || die "no temporary directory"
+    trap 'rm -rf "$_ap_tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    dd if="$_ap_dev" of="$_ap_tmp/block0" bs=512 count=1 2>/dev/null ||
+        die "cannot read the partition table"
+    [ "$(dd if="$_ap_tmp/block0" bs=1 count=2 2>/dev/null)" = ER ] ||
+        die "not an Apple Partition Map drive"
+    _ap_bs=$(be16_at "$_ap_tmp/block0" 2)
+    [ "${_ap_bs:-0}" -eq 512 ] || die "unsupported APM block size ${_ap_bs:-0}"
+    dd if="$_ap_dev" of="$_ap_tmp/entry1" bs=512 skip=1 count=1 2>/dev/null ||
+        die "cannot read the partition map"
+    [ "$(dd if="$_ap_tmp/entry1" bs=1 count=2 2>/dev/null)" = PM ] ||
+        die "no Apple Partition Map entry"
+    _ap_num=$(be32_at "$_ap_tmp/entry1" 4)
+    [ "${_ap_num:-0}" -ge 2 ] && [ "${_ap_num:-0}" -le 4 ] ||
+        die "unsupported APM entry count ${_ap_num:-0}"
+    _ap_hfs=
+    _ap_hfs_i=0
+    _ap_fw_i=0
+    _ap_i=1
+    while [ "$_ap_i" -le "$_ap_num" ]; do
+        dd if="$_ap_dev" of="$_ap_tmp/e" bs=512 skip="$_ap_i" count=1 2>/dev/null ||
+            die "cannot read APM entry $_ap_i"
+        _ap_type=$(dd if="$_ap_tmp/e" bs=1 skip=48 count=32 2>/dev/null | tr -d '\000\n\r')
+        _ap_start=$(be32_at "$_ap_tmp/e" 8)
+        _ap_count=$(be32_at "$_ap_tmp/e" 12)
+        case "$_ap_type" in
+        Apple_HFS|Apple_HFSX)
+            [ -z "$_ap_hfs" ] || die "more than one HFS+ partition"
+            _ap_hfs=$_ap_start
+            _ap_hfs_i=$_ap_i
+            _ap_hfs_count=$_ap_count
+            cp "$_ap_tmp/e" "$_ap_tmp/hfs"
+            ;;
+        Apple_MDFW)
+            _ap_fw_i=$_ap_i
+            _ap_fw_count=$(be32_at "$_ap_tmp/e" 12)
+            ;;
+        Apple_partition_map|Apple_Free) ;;
+        *) die "unsupported APM partition type $_ap_type" ;;
+        esac
+        _ap_i=$((_ap_i + 1))
+    done
+    [ -n "$_ap_hfs" ] && [ "$_ap_hfs_i" -ge 2 ] || die "no HFS+ data partition"
+    _ap_base=$((_ap_hfs * 512))
+    has_hfs_at "$_ap_dev" "$_ap_base" || die "the HFS+ partition has no volume header"
+    if [ "$_ap_fw_i" -ne 0 ]; then
+        # A disk prepared by an earlier boot or by hand already has the
+        # firmware entry. Do not rewrite a valid map; booting must be
+        # idempotent and safe.
+        _ap_fw_start=$(dd if="$_ap_dev" bs=512 skip="$_ap_fw_i" count=1 2>/dev/null |
+            od -An -tu1 -j 8 -N 4 | awk '{print $1*16777216 + $2*65536 + $3*256 + $4}')
+        [ "${_ap_fw_start:-0}" -eq "$FW_LBA" ] ||
+            die "the firmware partition is at sector ${_ap_fw_start:-0}, not $FW_LBA"
+        [ "${_ap_fw_count:-0}" -gt 0 ] || die "the firmware partition has no blocks"
+        [ $((_ap_fw_start + _ap_fw_count)) -le "$_ap_hfs" ] ||
+            die "the firmware partition overlaps the HFS+ volume at sector $_ap_hfs"
+        # Check the image fits before apm_repair_data touches the map. A boot
+        # repair must not leave a half-corrected map when the image is larger
+        # than the partition it is about to restore.
+        if [ -s "$_ap_fw" ]; then
+            _ap_fw_bytes=$(file_bytes "$_ap_fw")
+            _ap_fw_sectors=$(( (_ap_fw_bytes + 511) / 512 ))
+            [ "$_ap_fw_count" -ge "$_ap_fw_sectors" ] ||
+                die "the firmware partition has $_ap_fw_count sectors; the image needs $_ap_fw_sectors"
+        fi
+        apm_repair_data "$_ap_dev" "$_ap_num" "$_ap_tmp"
+        echo "podium-drive: APM already has the firmware partition at sector $FW_LBA"
+        return 0
+    fi
+    [ -s "$_ap_fw" ] || die "no firmware image at $_ap_fw"
+    _ap_fw_bytes=$(file_bytes "$_ap_fw")
+    _ap_fw_sectors=$(( (_ap_fw_bytes + 511) / 512 ))
+    _ap_gap=$(( _ap_hfs - FW_LBA ))
+    [ "$_ap_gap" -ge "$_ap_fw_sectors" ] ||
+        die "the HFS+ partition at sector $_ap_hfs leaves no room for the firmware"
+    # Keep the firmware region at the size a real iPod uses (32 MiB) when the
+    # gap permits it. A smaller disk gets the whole gap; the image only needs
+    # its own sectors, and the rest of the partition stays zero.
+    _ap_fw_count=65536
+    [ "$_ap_fw_count" -gt "$_ap_gap" ] && _ap_fw_count=$_ap_gap
+    _ap_total=$(( $(size_bytes "$_ap_dev") / 512 ))
+    _ap_hfs_end=$(( _ap_hfs + _ap_hfs_count ))
+    [ "$_ap_hfs_end" -le "$_ap_total" ] ||
+        die "the HFS+ partition runs past the end of the disk"
+    _ap_free=$(( _ap_total - _ap_hfs_end ))
+    _ap_map_count=3
+    [ "$_ap_free" -gt 0 ] && _ap_map_count=4
+    # Save the map sectors before changing them. The HFS+ volume is not in
+    # this range, so a failed prepare can be recovered by restoring the file.
+    _ap_backup=${PODIUM_APM_BACKUP:-/data/podium/logs/apm-before.bin}
+    mkdir -p "${_ap_backup%/*}" 2>/dev/null || die "cannot create the APM backup folder"
+    dd if="$_ap_dev" of="$_ap_backup" bs=512 count="$_ap_map_count" 2>/dev/null ||
+        die "cannot back up the APM map to $_ap_backup"
+    # Entry 1 is the map itself. Ending it at sector 62 leaves sector 63 free
+    # for the firmware, as a real iPod partition map does.
+    apm_entry "$_ap_tmp/new1" "$_ap_map_count" 1 62 Apple Apple_partition_map
+    apm_entry "$_ap_tmp/new2" "$_ap_map_count" "$FW_LBA" "$_ap_fw_count" firmware Apple_MDFW
+    cp "$_ap_tmp/hfs" "$_ap_tmp/new3"
+    be32_put "$_ap_tmp/new3" 4 "$_ap_map_count"
+    if [ "$_ap_map_count" -eq 4 ]; then
+        apm_entry "$_ap_tmp/new4" 4 "$_ap_hfs_end" "$_ap_free" '' Apple_Free
+    fi
+    dd if="$_ap_tmp/new1" of="$_ap_dev" bs=512 seek=1 count=1 conv=notrunc,fsync 2>/dev/null ||
+        die "writing the partition map failed"
+    dd if="$_ap_tmp/new2" of="$_ap_dev" bs=512 seek=2 count=1 conv=notrunc,fsync 2>/dev/null ||
+        die "writing the firmware entry failed"
+    dd if="$_ap_tmp/new3" of="$_ap_dev" bs=512 seek=3 count=1 conv=notrunc,fsync 2>/dev/null ||
+        die "writing the HFS+ entry failed"
+    if [ "$_ap_map_count" -eq 4 ]; then
+        dd if="$_ap_tmp/new4" of="$_ap_dev" bs=512 seek=4 count=1 conv=notrunc,fsync 2>/dev/null ||
+            die "writing the trailing free entry failed"
+    fi
+    dd if="$_ap_fw" of="$_ap_dev" bs=512 seek="$FW_LBA" count="$_ap_fw_sectors" conv=notrunc 2>/dev/null ||
+        die "writing the firmware image failed"
+    sync
+    echo "podium-drive: added Apple_MDFW at sector $FW_LBA ($_ap_fw_count sectors); HFS+ stays at sector $_ap_hfs"
+}
+
+# Complete a host-driven Mac format. Disk Utility's Erase on the IPOD volume
+# replaces the HFS+ bytes and leaves the partition map in place; this restores
+# the firmware bytes (and the Apple_MDFW entry when the map lost it) without
+# touching the new HFS+ volume. It deliberately does not move a volume: a
+# whole-disk erase that puts HFS+ at sector 64 leaves no room for the firmware
+# and is refused rather than overlapping the two.
+host_format_repair() {
+    _hfr_dev=${1:-$(drive_path)} || die "no drive"
+    _hfr_fw=${2:-$FIRMWARE}
+    _hfr_fs=$(volume_type "$_hfr_dev" "$(volume_base "$_hfr_dev")") ||
+        die "the host did not leave a recognised media volume"
+    [ "$_hfr_fs" = hfsplus ] ||
+        die "host format left $_hfr_fs, not HFS+; firmware repair needs the Mac map"
+    _hfr_base=$(volume_base "$_hfr_dev") || die "no HFS+ volume"
+    [ -s "$_hfr_fw" ] || die "no firmware image at $_hfr_fw"
+    _hfr_secs=$(( ($(file_bytes "$_hfr_fw") + 511) / 512 ))
+    _hfr_base_secs=$(( _hfr_base / 512 ))
+    # A whole-disk erase puts HFS+ at sector 64. Even a one-sector firmware
+    # image must not make that layout look safe: keep a free sector between
+    # the firmware and the volume so the host's map cannot place media there.
+    [ $((FW_LBA + _hfr_secs)) -lt "$_hfr_base_secs" ] ||
+        die "the HFS+ volume starts at sector $_hfr_base_secs; the firmware needs sectors $FW_LBA-$((FW_LBA + _hfr_secs)) before it"
+    # The card's own vPod disk is an MBR (firmware entry type 0 at sector 63,
+    # the data volume at 16 MiB). The host only ever sees the data volume, so
+    # that entry and the firmware bytes are untouched; only an Apple Partition
+    # Map (a Mac-created whole disk) needs the firmware entry added.
+    if [ "$(dd if="$_hfr_dev" bs=1 count=2 2>/dev/null)" != ER ]; then
+        _hfr_type=$(od -An -tu1 -j $((446 + 4)) -N 1 "$_hfr_dev" 2>/dev/null | tr -d ' ')
+        _hfr_start=$(le32_at "$_hfr_dev" $((446 + 8)))
+        [ "$_hfr_type" = 0 ] && [ "$_hfr_start" = "$FW_LBA" ] ||
+            die "the host left a non-Apple map with no firmware entry at sector $FW_LBA"
+        echo "podium-drive: host format accepted; MBR firmware entry and bytes untouched"
+        return 0
+    fi
+    apm_prepare "$_hfr_dev" "$_hfr_fw" || die "the host left an APM with no firmware room"
+    [ "${_ap_fw_count:-0}" -ge "$_hfr_secs" ] ||
+        die "the firmware partition has ${_ap_fw_count:-0} sectors; the image needs $_hfr_secs"
+    dd if="$_hfr_fw" of="$_hfr_dev" bs=512 seek="$FW_LBA" count="$_hfr_secs" conv=notrunc,fsync 2>/dev/null ||
+        die "restoring the firmware bytes failed"
+    sync
+    echo "podium-drive: host format accepted; firmware restored at sector $FW_LBA"
+}
+
+# Install the three view files from $_cv_tmp into $_cv_out (shared by both
+# view builders).
+# A classic.extents.w left beside the view (a package staged one, or an older
+# session wrote one) is preferred by the front end over classic.extents, so it
+# would keep serving the old card's or the old layout's offsets under the MBR
+# just built: the guest then finds no volume and shows 0 KB. The map written
+# here is writable already, so the stale one is removed.
+classic_view_install() {
+    mkdir -p "$_cv_out" || die "cannot create $_cv_out"
+    mv -f "$_cv_tmp/classic-view.img" "$_cv_out/classic-view.img" &&
+    mv -f "$_cv_tmp/classic.extents" "$_cv_out/classic.extents" &&
+    mv -f "$_cv_tmp/classic-view.size" "$_cv_out/classic-view.size" &&
+    rm -f "$_cv_out/classic.extents.w" ||
+        die "cannot install the Classic view"
+    sync
+}
+
+# The Classic view of a Mac-formatted vPod: HFS+ at the start of the drive's
+# data partition, as Iridium's Erase for Mac leaves it and as the Mac's Disk
+# Utility leaves it after erasing the IPOD volume through the guest's USB
+# disk (that disk is the data partition alone). The 2.0.5 OS reads block 0
+# and takes 0xAA55 at +0x1FE as an MBR or "ER" as an Apple Partition Map
+# (0x082B3AF0); its map reader (0x080BDA74) reads one entry per disk block
+# from block 1 and keeps APPLE_MDFW as the firmware and APPLE_HFS as the data
+# volume, which is how a Mac-formatted iPod ships. So this view is block 0
+# "ER" with 4096-byte blocks, the map in blocks 1-3, the firmware from block
+# 4 and the volume after it, served sector for sector from the card; nothing
+# on the card is rewritten. A whole-device erase (a GUID or APM map inside
+# the data partition) is refused, not guessed at. Reads classic_view's _cv_*
+# values and writes the same three files.
+classic_view_hfs() {
+    _cv_vbytes=$(hfs_volume_bytes "$_cv_drv" $((_cv_start * 512))) ||
+        die "could not read the HFS+ volume size"
+    [ $((_cv_vbytes % 4096)) -eq 0 ] ||
+        die "the HFS+ volume ($_cv_vbytes bytes) is not whole 4 KiB blocks"
+    [ "$_cv_vbytes" -le $((_cv_count * 512)) ] ||
+        die "the HFS+ volume ($_cv_vbytes bytes) does not fit its $_cv_count-sector entry"
+    _cv_vblocks=$((_cv_vbytes / 4096))
+    _cv_fw_block=4                      # blocks 0 (ER) and 1-3 (the map)
+    _cv_data_block=$((_cv_fw_block + _cv_fw_blocks))
+    _cv_img="$_cv_tmp/classic-view.img"
+    dd if=/dev/zero of="$_cv_img" bs=4096 count="$_cv_fw_block" 2>/dev/null ||
+        die "cannot make the view map"
+    # Driver Descriptor Map: "ER", block size 4096 (big-endian), block count.
+    printf 'ER\020\000' | dd of="$_cv_img" bs=1 seek=0 conv=notrunc 2>/dev/null &&
+    be32_put "$_cv_img" 4 $((_cv_data_block + _cv_vblocks)) || die "map write failed"
+    _cv_i=1
+    for _cv_e in "1 3 Apple Apple_partition_map" \
+                 "$_cv_fw_block $_cv_fw_blocks firmware Apple_MDFW" \
+                 "$_cv_data_block $_cv_vblocks disk Apple_HFS"; do
+        set -- $_cv_e
+        apm_entry "$_cv_tmp/entry" 3 "$1" "$2" "$3" "$4" &&
+        dd if="$_cv_tmp/entry" of="$_cv_img" bs=4096 seek="$_cv_i" conv=notrunc 2>/dev/null ||
+            die "map write failed"
+        _cv_i=$((_cv_i + 1))
+    done
+    _cv_view_bytes=$(( _cv_data_block * 4096 + _cv_vbytes ))
+    {
+        printf '# Classic 6G 4 KiB-block view of %s (made by podium-drive classic-view, HFS+).\n' "$_cv_drv"
+        printf '# guest_sector count store store_sector [w]; the data volume is served whole.\n'
+        printf '0 %d %s/classic-view.img 0 w\n' $((_cv_fw_block * 8)) "$_cv_out"
+        printf '%d %d %s 0 %s\n' $((_cv_fw_block * 8)) $((_cv_fw_bytes / 512)) "$_cv_fw" "$_cv_fw_w"
+        printf '%d %d %s %d w\n' $((_cv_data_block * 8)) $((_cv_vbytes / 512)) "$_cv_drv" "$_cv_start"
+    } > "$_cv_tmp/classic.extents" || die "cannot write the view extents"
+    printf '%d\n' "$_cv_view_bytes" > "$_cv_tmp/classic-view.size" ||
+        die "cannot write the view size"
+    classic_view_install
+    echo "podium-drive: Classic view (HFS+) for $_cv_drv: firmware $_cv_fw_blocks blocks at block $_cv_fw_block; volume $_cv_vblocks blocks from sector $_cv_start at block $_cv_data_block; $_cv_view_bytes bytes"
+}
+
+# Rebuild the Classic 6G 4 KiB-block view (see tools/classic-real-view) from
+# the drive the card holds now. The guest's view is its own disk: a 4 KiB MBR,
+# the firmware image, a second MBR, and the real FAT32 data partition sector
+# for sector (or, for an HFS+ volume, the Mac layout from classic_view_hfs).
+#
+# The second MBR is the start of the disk the guest's own USB presents to a
+# computer. The 2.0.5 OS presents the blocks from the end of the firmware
+# partition to the end of the disk (READ CAPACITY grew by one block when the
+# firmware entry ended one block earlier, rig 2026-12-21), and a real Classic
+# has a partition table there: a Mac lists it as FDisk_partition_scheme with
+# the FAT32 volume as s1 (docs/evidence/2026-12-15-usb-mount). With the volume
+# placed straight after the firmware, the presented disk was the bare volume,
+# so its block 0 was the FAT boot sector, which hosts write in ordinary use.
+# Every rig session whose host wrote that block, even unchanged, ended in the
+# OS's own software reset (0x0835E934) once the cable left, and no session
+# without such a write did (seven sessions, 2026-12-20/21). With this block in
+# place, a host write to the volume's boot sector or to the table itself,
+# unchanged, ended in no restart (five sessions). The guest finds its volume
+# either way: entry 1 of the first MBR and entry 0 of this one name the same
+# block.
+# A view made for another card names the wrong partition size or offset, so
+# the guest shows no music; rebuilding it before every Classic start keeps
+# the view tied to the card that is actually inserted.
+classic_view() {
+    _cv_out=${2:-$CLASSIC_VIEW}
+    _cv_drv=$(drive_path) || die "no drive"
+    [ -f "$_cv_drv" ] || [ -b "$_cv_drv" ] || die "no drive at $_cv_drv"
+    _cv_fw=${1:-$(classic_firmware)}
+    # Status 3 tells the front end that the card is fine and the player's own
+    # software is what is incomplete.
+    [ -f "$_cv_fw" ] || {
+        echo "podium-drive: no Classic firmware at ${_cv_fw:-$CLASSIC_FIRMWARE}" >&2
+        exit 3
+    }
+    # A write the iPod makes there goes to the player's copy, never to the
+    # image's (the runner keeps such a write in memory instead).
+    _cv_fw_w=w
+    [ "$_cv_fw" != "$CLASSIC_FIRMWARE_IMAGE" ] || _cv_fw_w=
+    _cv_tmp=$(mktemp -d) || die "no temporary directory"
+    trap 'rm -rf "$_cv_tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    dd if="$_cv_drv" of="$_cv_tmp/mbr" bs=512 count=1 2>/dev/null ||
+        die "cannot read the partition table of $_cv_drv"
+    [ "$(wc -c < "$_cv_tmp/mbr")" -eq 512 ] || die "short read of $_cv_drv partition table"
+    [ "$(od -An -tx1 -j 510 -N 2 "$_cv_tmp/mbr" | tr -d ' \n')" = 55aa ] ||
+        die "partition sector 0 has no 0xAA55 signature"
+    _cv_found=0
+    _cv_start=
+    _cv_count=
+    _cv_i=0
+    while [ "$_cv_i" -lt 4 ]; do
+        _cv_off=$((446 + _cv_i * 16))
+        _cv_type=$(od -An -tu1 -j $((_cv_off + 4)) -N 1 "$_cv_tmp/mbr" | tr -d ' ')
+        case "$_cv_type" in
+        11|12|175)  # FAT32 (CHS/LBA), or 0xAF as Iridium's Erase for Mac writes
+            _cv_found=$((_cv_found + 1))
+            _cv_start=$(le32_at "$_cv_tmp/mbr" $((_cv_off + 8)))
+            _cv_count=$(le32_at "$_cv_tmp/mbr" $((_cv_off + 12)));;
+        esac
+        _cv_i=$((_cv_i + 1))
+    done
+    [ "$_cv_found" -eq 1 ] ||
+        die "expected one data entry in the drive MBR, found $_cv_found"
+    [ -n "$_cv_start" ] && [ -n "$_cv_count" ] || die "bad data entry"
+    [ "$_cv_count" -gt 0 ] && [ $((_cv_count % 8)) -eq 0 ] ||
+        die "the data partition ($_cv_count sectors) is not whole 4 KiB blocks"
+    _cv_fw_bytes=$(file_bytes "$_cv_fw")
+    [ "$_cv_fw_bytes" -gt 0 ] && [ $((_cv_fw_bytes % 512)) -eq 0 ] ||
+        die "$_cv_fw is not a firmware image"
+    [ "$(od -An -tx1 -j 256 -N 4 "$_cv_fw" | tr -d ' \n')" = 5d69685b ] ||
+        die "$_cv_fw is not a firmware image (no ]ih[ at 0x100)"
+    _cv_fw_blocks=$(( (_cv_fw_bytes + 4095) / 4096 ))
+    if has_hfs_at "$_cv_drv" $((_cv_start * 512)); then
+        classic_view_hfs
+        return
+    fi
+    dd if="$_cv_drv" of="$_cv_tmp/boot" bs=512 skip="$_cv_start" count=1 2>/dev/null ||
+        die "cannot read the data boot sector"
+    [ "$(wc -c < "$_cv_tmp/boot")" -eq 512 ] || die "short read of the data boot sector"
+    [ "$(od -An -tx1 -j 510 -N 2 "$_cv_tmp/boot" | tr -d ' \n')" = 55aa ] &&
+    [ "$(od -An -tx1 -j 82 -N 5 "$_cv_tmp/boot" | tr -d ' \n')" = 4641543332 ] ||
+        die "the data entry does not start with a FAT32 boot sector"
+    _cv_bps=$(le16_at "$_cv_tmp/boot" 11)
+    _cv_total=$(le32_at "$_cv_tmp/boot" 32)
+    case "$_cv_bps" in 512|4096) ;; *) die "the volume has $_cv_bps-byte sectors; expected 512 or 4096";; esac
+    [ "$(od -An -tx1 -j 52 -N 3 "$_cv_tmp/boot" | tr -d ' \n')" = 464154 ] ||
+        die "the volume's boot sector has no \"FAT\" at 0x34; run podium-drive mark first"
+    [ "$_cv_total" -gt 0 ] && [ $((_cv_total * _cv_bps)) -le $((_cv_count * 512)) ] ||
+        die "the volume's $_cv_total sectors of $_cv_bps bytes do not fit its $_cv_count-sector entry"
+    _cv_usb_block=$((1 + _cv_fw_blocks))   # block 0 of the disk the guest presents over USB
+    _cv_data_block=$((_cv_usb_block + 1))
+    _cv_img="$_cv_tmp/classic-view.img"
+    dd if=/dev/zero of="$_cv_img" bs=4096 count=2 2>/dev/null || die "cannot make the view MBR"
+    # Two entries: Apple firmware (type 0) at block 1, FAT32 data after the
+    # presented disk's own table.
+    printf '\000\376\377\377\000\376\377\377' |
+        dd of="$_cv_img" bs=1 seek=446 conv=notrunc 2>/dev/null || die "MBR write failed"
+    le32_write "$_cv_img" 454 1 || die "MBR write failed"
+    le32_write "$_cv_img" 458 "$_cv_fw_blocks" || die "MBR write failed"
+    printf '\000\376\377\377\013\376\377\377' |
+        dd of="$_cv_img" bs=1 seek=462 conv=notrunc 2>/dev/null || die "MBR write failed"
+    le32_write "$_cv_img" 470 "$_cv_data_block" || die "MBR write failed"
+    le32_write "$_cv_img" 474 $((_cv_count / 8)) || die "MBR write failed"
+    printf '\125\252' | dd of="$_cv_img" bs=1 seek=510 conv=notrunc 2>/dev/null ||
+        die "MBR write failed"
+    # Image block 1, served at view block _cv_usb_block: one FAT32 entry that
+    # starts at the presented disk's block 1, as a computer sees a real Classic.
+    printf '\000\376\377\377\013\376\377\377' |
+        dd of="$_cv_img" bs=1 seek=$((4096 + 446)) conv=notrunc 2>/dev/null || die "MBR write failed"
+    le32_write "$_cv_img" $((4096 + 454)) 1 || die "MBR write failed"
+    le32_write "$_cv_img" $((4096 + 458)) $((_cv_count / 8)) || die "MBR write failed"
+    printf '\125\252' | dd of="$_cv_img" bs=1 seek=$((4096 + 510)) conv=notrunc 2>/dev/null ||
+        die "MBR write failed"
+    _cv_view_bytes=$(( (_cv_data_block * 8 + _cv_count) * 512 ))
+    {
+        printf '# Classic 6G 4 KiB-block view of %s (made by podium-drive classic-view).\n' "$_cv_drv"
+        printf '# guest_sector count store store_sector [w]; the data partition is served whole.\n'
+        printf '0 8 %s/classic-view.img 0 w\n' "$_cv_out"
+        printf '8 %d %s 0 %s\n' $((_cv_fw_bytes / 512)) "$_cv_fw" "$_cv_fw_w"
+        printf '%d 8 %s/classic-view.img 8 w\n' $((_cv_usb_block * 8)) "$_cv_out"
+        printf '%d %d %s %d w\n' $((_cv_data_block * 8)) "$_cv_count" "$_cv_drv" "$_cv_start"
+    } > "$_cv_tmp/classic.extents" || die "cannot write the view extents"
+    printf '%d\n' "$_cv_view_bytes" > "$_cv_tmp/classic-view.size" ||
+        die "cannot write the view size"
+    classic_view_install
+    echo "podium-drive: Classic view for $_cv_drv: firmware $_cv_fw_blocks blocks at block 1; data $_cv_count sectors from sector $_cv_start at block $_cv_data_block; $_cv_view_bytes bytes"
+}
+
+# The disk a Rockbox guest boots on a Classic. Rockbox's USB storage presents
+# the whole disk in 4096-byte blocks (READ CAPACITY counts 4 KiB blocks), and
+# a computer reads a partition table in the device's own block unit. The vPod
+# drive's table counts 512-byte sectors, so a computer put the data partition
+# at eight times its offset and could not mount it (rig, 2026-12-21). A real
+# Classic's table counts 4 KiB blocks, and Rockbox's own mount and the
+# runtime's folder lookup take a start in either unit. So this view is the
+# drive with block 0 replaced by a 4 KiB-unit table: one FAT32 entry, in the
+# slot a real Classic keeps its data partition, at the drive's own offset.
+# Every other sector is the drive's, one for one, so nothing on the card
+# moves or is rewritten; a host write to block 0 lands in the view's image,
+# which is rebuilt at every start. Needs no firmware image. A drive whose
+# volume is not FAT32 behind a table, or not on 4 KiB boundaries, is refused
+# and the caller keeps the drive as it is.
+rockbox_view() {
+    _rv_out=${1:-$ROCKBOX_VIEW}
+    _rv_drv=$(drive_path) || die "no drive"
+    [ -f "$_rv_drv" ] || [ -b "$_rv_drv" ] || die "no drive at $_rv_drv"
+    _rv_tmp=$(mktemp -d) || die "no temporary directory"
+    trap 'rm -rf "$_rv_tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    dd if="$_rv_drv" of="$_rv_tmp/mbr" bs=512 count=1 2>/dev/null ||
+        die "cannot read the partition table of $_rv_drv"
+    [ "$(wc -c < "$_rv_tmp/mbr")" -eq 512 ] &&
+    [ "$(od -An -tx1 -j 510 -N 2 "$_rv_tmp/mbr" | tr -d ' \n')" = 55aa ] ||
+        die "$_rv_drv has no partition table"
+    _rv_start=
+    _rv_i=0
+    while [ "$_rv_i" -lt 4 ]; do
+        _rv_off=$((446 + _rv_i * 16))
+        case "$(od -An -tu1 -j $((_rv_off + 4)) -N 1 "$_rv_tmp/mbr" | tr -d ' ')" in
+        11|12)
+            [ -z "$_rv_start" ] || die "the drive has more than one FAT32 entry"
+            _rv_start=$(le32_at "$_rv_tmp/mbr" $((_rv_off + 8)))
+            _rv_count=$(le32_at "$_rv_tmp/mbr" $((_rv_off + 12)));;
+        esac
+        _rv_i=$((_rv_i + 1))
+    done
+    [ -n "$_rv_start" ] || die "the drive has no FAT32 entry (Rockbox reads FAT32 only)"
+    [ "$_rv_start" -gt 0 ] && [ $((_rv_start % 8)) -eq 0 ] && [ "$_rv_count" -gt 0 ] &&
+    [ $((_rv_count % 8)) -eq 0 ] ||
+        die "the FAT32 entry ($_rv_start + $_rv_count sectors) is not on 4 KiB blocks"
+    has_fat_at "$_rv_drv" $((_rv_start * 512)) ||
+        die "the FAT32 entry does not start with a FAT boot sector"
+    _rv_bytes=$(size_bytes "$_rv_drv") || die "cannot size $_rv_drv"
+    _rv_sectors=$(( _rv_bytes / 4096 * 8 ))
+    [ $((_rv_start + _rv_count)) -le "$_rv_sectors" ] ||
+        die "the FAT32 entry runs past the end of $_rv_drv"
+    _rv_img="$_rv_tmp/rockbox-view.img"
+    dd if=/dev/zero of="$_rv_img" bs=4096 count=1 2>/dev/null || die "cannot make the view table"
+    # Entry 1 (entry 0 is a real Classic's firmware slot, left empty here).
+    printf '\000\376\377\377\013\376\377\377' |
+        dd of="$_rv_img" bs=1 seek=462 conv=notrunc 2>/dev/null &&
+    le32_write "$_rv_img" 470 $((_rv_start / 8)) &&
+    le32_write "$_rv_img" 474 $((_rv_count / 8)) &&
+    printf '\125\252' | dd of="$_rv_img" bs=1 seek=510 conv=notrunc 2>/dev/null ||
+        die "view table write failed"
+    {
+        printf '# Rockbox 4 KiB-block view of %s (made by podium-drive rockbox-view).\n' "$_rv_drv"
+        printf '# guest_sector count store store_sector [w]; every sector after block 0 comes from the drive.\n'
+        printf '0 8 %s/rockbox-view.img 0 w\n' "$_rv_out"
+        printf '8 %d %s 8 w\n' $((_rv_sectors - 8)) "$_rv_drv"
+    } > "$_rv_tmp/rockbox.extents" || die "cannot write the view extents"
+    printf '%d\n' $((_rv_sectors * 512)) > "$_rv_tmp/rockbox-view.size" ||
+        die "cannot write the view size"
+    mkdir -p "$_rv_out" || die "cannot create $_rv_out"
+    mv -f "$_rv_img" "$_rv_out/rockbox-view.img" &&
+    mv -f "$_rv_tmp/rockbox.extents" "$_rv_out/rockbox.extents" &&
+    mv -f "$_rv_tmp/rockbox-view.size" "$_rv_out/rockbox-view.size" ||
+        die "cannot install the Rockbox view"
+    sync
+    echo "podium-drive: Rockbox view for $_rv_drv: FAT32 at block $((_rv_start / 8)), $((_rv_count / 8)) blocks; $((_rv_sectors * 512)) bytes"
+}
+
+case "${1:-}" in
+create)
+    "$0" path > /dev/null && die "the vPod has a drive already: $("$0" path)"
+    mountpoint -q "$CARD" || die "no microSD card at $CARD"
+    # A card laid out by make-vpod-drive.py already has the drive's place: its
+    # second partition. Formatting that in place is what makes the card's
+    # layout real, and it costs nothing from the card's free space, unlike a
+    # second copy as a file.
+    if card_partition; then
+        echo "podium-drive: formatting the card's vPod partition $PARTITION"
+        "$0" format "$PARTITION" || die "formatting $PARTITION failed"
+        echo "podium-drive: done; the vPod starts on it from now on"
+        exit 0
+    fi
+    [ -e "$DRIVE" ] && die "$DRIVE exists already"
+    free_mb=$(df -m "$CARD" | awk 'NR==2 {print $4}')
+    fstype=$(awk -v m="$CARD" '$2 == m {print $3}' /proc/mounts)
+    size=${2:-$((free_mb / 2))}
+    case "$fstype" in vfat|msdos) [ "$size" -gt 4095 ] && size=4095;; *) [ "$size" -gt 65536 ] && size=65536;; esac
+    # FAT32 needs at least 65525 clusters; with 4 KB clusters that is 256 MB.
+    [ "$size" -ge 300 ] || die "too little space on the card (${size} MB for the drive)"
+    [ "$size" -lt "$free_mb" ] || die "the card has only $free_mb MB free"
+    mkdir -p "${DRIVE%/*}"
+    echo "podium-drive: making a $size MB drive at $DRIVE ($fstype card)"
+    # The drive is built under another name and renamed when complete: a
+    # drive that exists is always whole (podium-usbd and the front end start
+    # using it as soon as it is there).
+    part=$DRIVE.part
+    rm -f "$part"
+    # Space is reserved now, so the drive cannot run out under the iPod later.
+    fallocate -l "${size}M" "$part" 2>/dev/null || truncate -s "${size}M" "$part" || die "cannot make $part"
+    "$0" format "$part" || die "formatting failed"
+    mv "$part" "$DRIVE" || die "cannot rename $part"
+    echo "podium-drive: done; the vPod starts on it from now on"
+    ;;
+format)
+    # Partition FILE (a drive file) or DEVICE (the card's vPod partition) and
+    # make its FAT32 volume. This kernel has no loop devices, so the volume
+    # cannot be formatted in place: mkdosfs makes it in a sparse scratch file
+    # of the same size (it writes only the boot sectors, the FATs and the
+    # root folder), and that metadata region is copied into the drive at the
+    # volume's offset. Folders (iPod_Control, .rockbox) are made by the
+    # computer in USB disk mode, or by the guest.
+    f=${2:-}; { [ -f "$f" ] || [ -b "$f" ]; } || die "usage: podium-drive format FILE|DEVICE"
+    if [ -b "$f" ]; then
+        # The card's vPod partition is a whole volume, not a disk image: the
+        # runtime's firmware is /data/podium/guest/firmware.bin, so there is no
+        # nested partition table and no reserved firmware area. Writing the
+        # drive-file layout here put the FAT at 16 MB, where drive_path (and
+        # the guest, disk mode and iridium-rbroot) look for it at sector 0, so
+        # the partition never counted as a drive and every daemon start
+        # re-formatted it. mkfs a block device directly; it needs no loop.
+        [ -x "$MKFS" ] || die "mkfs.fat is missing ($MKFS)"
+        "$MKFS" -F 32 -S "$VPOD_FAT_BYTES" -n IPOD "$f" >/dev/null || die "mkfs.fat failed on $f"
+        mark_volume "$f" 0 || die "marking the volume failed on $f"
+        echo "podium-drive: $f formatted as a FAT32 volume"
+        exit 0
+    fi
+    [ -s "$FIRMWARE" ] || die "no firmware partition at $FIRMWARE"
+    fw_sectors=$(( ($(file_bytes "$FIRMWARE") + 511) / 512 ))
+    [ $((FW_LBA + fw_sectors)) -le $PART_LBA ] || die "the firmware does not fit before sector $PART_LBA"
+    total=$(( $(size_bytes "$f") / 512 ))
+    vol=$((total - PART_LBA))
+    printf 'label: dos\nstart=%d, size=%d, type=0\nstart=%d, size=%d, type=b\n' \
+        $FW_LBA $((PART_LBA - FW_LBA)) $PART_LBA $vol | sfdisk -q "$f" || die "partitioning failed"
+    dd if="$FIRMWARE" of="$f" bs=512 seek=$FW_LBA conv=notrunc 2>/dev/null || die "writing the firmware failed"
+    # The scratch volume lives beside the drive's file, on the card, where a
+    # volume's worth of FATs fits; never in /dev (a device path's folder) and
+    # not in /data, whose 700-odd MB cannot hold a large drive's FATs.
+    scratch=$CARD/.vpod/.fat.tmp
+    mkdir -p "${scratch%/*}" || die "no room beside the drive"
+    rm -f "$scratch"
+    truncate -s $((vol * 512)) "$scratch" || die "no room for the scratch volume"
+    [ -x "$MKFS" ] || { rm -f "$scratch"; die "mkfs.fat is missing ($MKFS)"; }
+    "$MKFS" -F 32 -S "$VPOD_FAT_BYTES" -h $((PART_LBA * 512 / VPOD_FAT_BYTES)) -n IPOD "$scratch" >/dev/null ||
+        { rm -f "$scratch"; die "mkfs.fat failed"; }
+    mark_volume "$scratch" 0 || { rm -f "$scratch"; die "marking the volume failed"; }
+    # The metadata: reserved sectors + the FATs + the root folder's cluster,
+    # from the boot sector (BPB offsets 13, 14, 16 and 36). FAT sectors are
+    # VPOD_FAT_BYTES bytes, so the copy is in 512-byte blocks.
+    bpb() { od -An -tu"$2" -j "$1" -N "$2" "$scratch" | tr -d ' '; }
+    spc=$(bpb 13 1); rsv=$(bpb 14 2); nfat=$(bpb 16 1); fatsz=$(bpb 36 4)
+    meta=$((rsv + nfat * fatsz + spc))
+    dd if="$scratch" of="$f" bs=512 count=$((meta * VPOD_FAT_BYTES / 512)) seek=$PART_LBA conv=notrunc 2>/dev/null || { rm -f "$scratch"; die "copying the volume failed"; }
+    rm -f "$scratch"
+    echo "podium-drive: $f formatted ($meta metadata sectors)"
+    ;;
+mark)
+    # Mark an existing drive's FAT32 volume for the iPod Classic OS (see
+    # mark_volume). The volume is found where `fs` finds it; the two boot
+    # sectors are saved beside the drive's state first, so the change can be
+    # undone with dd. Refuses anything that is not a FAT32 boot sector.
+    d=${2:-$(drive_path)} || die "no drive"
+    base=$(volume_base "$d") || die "no volume in $d"
+    [ "$(volume_type "$d" "$base")" = vfat ] || die "the volume in $d is not FAT32"
+    sec=$((base / 512))
+    [ "$(dd if="$d" bs=1 skip=$((sec * 512 + 82)) count=5 2>/dev/null)" = FAT32 ] ||
+        die "no FAT32 boot sector at sector $sec of $d"
+    if [ "$(dd if="$d" bs=1 skip=$((sec * 512 + 52)) count=3 2>/dev/null)" = FAT ]; then
+        echo "podium-drive: $d is already marked"; exit 0
+    fi
+    save=/data/podium/bootsectors-before-mark.bin
+    bps=$(dd if="$d" bs=1 skip=$((sec * 512 + 11)) count=2 2>/dev/null |
+        od -An -tu2 | tr -d ' \n')
+    case "$bps" in 512|4096) ;; *) bps=512 ;; esac
+    dd if="$d" of="$save" bs=512 skip=$sec count=$((7 * bps / 512)) 2>/dev/null || die "cannot save the boot sectors"
+    mark_volume "$d" "$sec" || die "marking failed"
+    sync
+    echo "podium-drive: marked $d at sector $sec (previous sectors in $save)"
+    ;;
+check)
+    # The drive is a partition of the card when the card was laid out that way
+    # (make-vpod-drive.py), and a file inside the card's FAT otherwise. A
+    # partition is checked directly; a file needs a loop device, which this
+    # kernel does not have. A missing drive is a failure either way, but the
+    # check never reports a problem for a drive it simply cannot examine.
+    drive=$(drive_path) || die "no drive"
+    base=$(volume_base "$drive") || die "no volume in $drive"
+    fs=$(volume_type "$drive" "$base") || die "unknown file system in $drive"
+    # A repair changes the file system under whoever has it open for writing.
+    for _ck in "$drive" $(losetup -a 2>/dev/null | grep -F "$drive" | cut -d: -f1); do
+        if awk -v v="$_ck" '$1 == v && ("," $4 ",") ~ /,rw,/ { f = 1 } END { exit !f }' /proc/mounts; then
+            echo "podium-drive: $drive is in use; not checked"
+            exit 0
+        fi
+    done
+    if [ "$fs" = hfsplus ]; then
+        # Silence here once left every unejected pull dirty: macOS then spent a
+        # minute repairing on each attach and Linux mounted the volume read-only.
+        command -v fsck.hfsplus > /dev/null || { echo "podium-drive: no fsck.hfsplus; HFS+ clean flag not checked"; exit 2; }
+        _hfs_loop=$(loop_attach "$drive" "$base") || die "no loop device"
+        if fsck.hfsplus -q "$_hfs_loop" > /dev/null 2>&1; then
+            rc=0                                # unmounted cleanly: only the flag was read
+        elif [ $(( $(od -An -tu1 -j1030 -N1 "$_hfs_loop") & 32 )) -ne 0 ]; then
+            # Journaled (0x2000): this fsck does not replay a journal; the host does, in seconds.
+            echo "podium-drive: journaled HFS+ left dirty; leaving it to the host"; rc=0
+        else
+            # A host pulled it without ejecting: repair now, as macOS would on its next attach.
+            echo "podium-drive: HFS+ not cleanly unmounted; repairing"
+            fsck.hfsplus -fy "$_hfs_loop" > /dev/null 2>&1
+            rc=$?
+            echo "podium-drive: HFS+ repair finished (rc=$rc)"
+        fi
+        losetup -d "$_hfs_loop"
+        exit $((rc > 1 ? rc : 0))
+    fi
+    if [ -b "$drive" ] && [ "$base" = 0 ]; then
+        command -v fsck.vfat > /dev/null || { echo "podium-drive: no fsck.vfat; check skipped"; exit 0; }
+        fsck.vfat -a "$drive" > /dev/null 2>&1
+        rc=$?
+        exit $((rc > 1 ? rc : 0))
+    fi
+    [ -e /dev/loop0 ] || { echo "podium-drive: no loop devices; check skipped"; exit 0; }
+    loop=$(volume_loop) || die "no loop device"
+    fsck.vfat -a "$loop" > /dev/null 2>&1
+    rc=$?
+    losetup -d "$loop"
+    exit $((rc > 1 ? rc : 0))
+    ;;
+mount)
+    [ -n "${2:-}" ] || die "usage: podium-drive mount DIR [ro|rw]"
+    _m_drive=$(drive_path) || die "no drive"
+    _m_base=$(volume_base "$_m_drive") || die "no volume in $_m_drive"
+    _m_fs=$(volume_type "$_m_drive" "$_m_base") || die "unknown file system in $_m_drive"
+    _m_mode=${3:-rw}
+    # The kernel refuses writes to journaled HFS+ and mounts the volume
+    # read-only after a warning. Make that state explicit instead of asking
+    # for a write that cannot happen; the guest or the Mac is the writer on a
+    # Mac-formatted iPod.
+    if [ "$_m_fs" = hfsplus ] && [ "$_m_mode" = rw ]; then
+        echo "podium-drive: HFS+ is mounted read-only from Linux" >&2
+        _m_mode=ro
+    fi
+    _m_opts="$_m_mode,noatime"
+    # vfat maps every file to one owner; hfsplus keeps the Mac's ownership
+    # and rejects uid=/gid=, so the options must differ.
+    [ "$_m_fs" = vfat ] && _m_opts="$_m_opts,uid=0,gid=0,fmask=0022,dmask=0022,utf8,shortname=mixed"
+    if [ "$_m_fs" = hfsplus ]; then
+        _m_size=$(hfs_volume_bytes "$_m_drive" "$_m_base") || die "could not read the HFS+ volume size"
+        mount -t hfsplus -o "$_m_opts,loop,offset=$_m_base,sizelimit=$_m_size" "$_m_drive" "$2" || die "mount failed"
+        exit 0
+    fi
+    if [ "$_m_base" = 0 ] && [ -b "$_m_drive" ]; then
+        mount -t "$_m_fs" -o "$_m_opts" "$_m_drive" "$2" || die "mount failed"
+    else
+        _m_loop=$(loop_attach "$_m_drive" "$_m_base") || die "no loop device"
+        mount -t "$_m_fs" -o "$_m_opts" "$_m_loop" "$2" || {
+            losetup -d "$_m_loop"
+            die "mount failed"
+        }
+    fi
+    ;;
+fs)
+    _f_drive=$(drive_path) || die "no drive"
+    _f_base=$(volume_base "$_f_drive") || die "no volume in $_f_drive"
+    printf '%s %s\n' "$(volume_type "$_f_drive" "$_f_base")" "$_f_base"
+    ;;
+umount)
+    [ -n "${2:-}" ] || die "usage: podium-drive umount DIR"
+    loop=$(awk -v d="$2" '$2 == d {print $1}' /proc/mounts)
+    umount "$2" && [ -n "$loop" ] && losetup -d "$loop"
+    ;;
+path)
+    drive_path || die "no drive"
+    ;;
+export-spec)
+    export_spec "${2:-}"
+    ;;
+prepare-apm)
+    apm_prepare "${2:-}" "${3:-}"
+    ;;
+host-format-repair)
+    host_format_repair "${2:-}" "${3:-}"
+    ;;
+firmware-map)
+    # The firmware partition is small, fixed and read at every boot; the card
+    # is large and removable. Serving those sectors from the internal MMC is
+    # invisible to the guest - its partition table still names sector 63 and
+    # the bytes still answer - and it keeps the card for the library. The map
+    # is written empty on every failure, because a stale map from an earlier
+    # firmware would point the runtime at a file that has since changed.
+    _fm_drive=$(drive_path) || die "no drive"
+    _fm_out=${2:-/run/podium/disk-extents}
+    mkdir -p "$(dirname "$_fm_out")" 2>/dev/null || true
+    : > "$_fm_out" || die "cannot write $_fm_out"
+    [ -f "$FIRMWARE" ] || die "no firmware at $FIRMWARE"
+    # Only a disk with a partition table has a firmware partition at sector 63
+    # to stand in for. The card's vPod partition can be a whole FAT32 or HFS+
+    # volume with no table inside it (Erase for Windows/Mac make that shape),
+    # and its own metadata - boot sector, FAT, root directory, HFS+ allocation
+    # file - lives in those same sectors. Serving them from the firmware file
+    # replaced the guest's file system with firmware bytes: directories, file
+    # chains and then the music inside them read back as noise (owner report,
+    # 2026-12-06: songs became hiss with the music faintly behind it). A drive
+    # without a table keeps its bytes and reads the firmware from the MMC.
+    # A partition table and a file system's boot sector both end in 0x55AA, so
+    # the signature alone cannot tell them apart; a FAT volume's own BPB (or an
+    # HFS+ volume header one kilobyte in) says the drive is the file system.
+    _fm_byte() {        # byte at OFFSET as two hex digits
+        dd if="$_fm_drive" bs=1 skip="$1" count="${2:-1}" 2>/dev/null |
+            od -An -tx1 | tr -d ' \n'
+    }
+    _fm_bare=0
+    [ "$(_fm_byte 82 5)" = 4641543332 ] && _fm_bare=1     # "FAT32"
+    [ "$(_fm_byte 54 3)" = 464154 ] && _fm_bare=1         # "FAT" (12/16)
+    [ "$(_fm_byte 1024 2)" = 482b ] && _fm_bare=1         # "H+" volume header
+    if [ "$_fm_bare" = 1 ] ||
+       [ "$(_fm_byte 510 2)" != 55aa ]; then
+        echo "podium-drive: the drive is one file system with no partition table;" \
+             "its sectors are its own" >&2
+        echo "$_fm_out"
+        exit 0
+    fi
+    set -- $(file_bytes "$FIRMWARE") || die "cannot size $FIRMWARE"
+    _fm_sectors=$(( ($1 + 511) / 512 ))
+    [ "$_fm_sectors" -gt $((PART_LBA - FW_LBA)) ] && \
+        die "the firmware does not fit before the data volume"
+    {
+        echo "# The vPod disk's firmware partition comes from the internal MMC."
+        echo "# <start sector> <sectors> <store> <offset sector in the store>"
+        echo "$FW_LBA $_fm_sectors $FIRMWARE 0"
+    } >> "$_fm_out" || die "cannot write $_fm_out"
+    echo "$_fm_out"
+    ;;
+classic-view)
+    classic_view "${2:-}" "${3:-}"
+    ;;
+rockbox-view)
+    rockbox_view "${2:-}"
+    ;;
+*)
+    sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

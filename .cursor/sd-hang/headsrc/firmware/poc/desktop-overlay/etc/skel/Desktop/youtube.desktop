@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=YouTube Music
+Comment=Download songs and playlists into the iPod music library
+Exec=/usr/bin/iridium-youtube-desktop
+Icon=multimedia-player
+Terminal=false

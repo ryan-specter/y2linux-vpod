@@ -1,0 +1,185 @@
+#!/bin/sh
+# podium-rbview: each Rockbox build's own folder, where Linux tools expect it.
+#
+# The guest's disk holds one folder per Rockbox build: /.rockbox for the stock
+# build and /.rockbox-<id> for every other one (install-vpod.py stages them,
+# the runtime shows a build its own folder as /.rockbox). The runtime's swap
+# is per disk read, inside the guest's own process; on the Linux side a build
+# is just a sibling folder with a name no Rockbox build or tool knows. A tool
+# that reads or edits a build's themes, plugins, config or fonts (the library
+# importer, a tweak package, a file manager) would otherwise have to know both
+# that naming and where the drive lives, and would be wrong for every build but
+# one.
+#
+# This gives every build one path with the shape Rockbox itself expects:
+#
+#   /data/podium/rb/<id>/rockbox.bin     the build's firmware (put there by
+#                                        the installer)
+#   /data/podium/rb/<id>/.rockbox   ->   the drive's /.rockbox-<id>
+#
+# so the software layers we run (Rockbox's own tools, our plugins and tweak
+# store, a desktop file manager) see a complete installation per build and
+# edit the very bytes that build boots with. The stock build gets the same
+# view at /data/podium/rb/stock, pointing at the drive's /.rockbox.
+#
+# The links are only a view: the guest's disk is not touched, no file is
+# copied, and removing the links changes nothing for any build. The folder a
+# link points at is never created here; a build whose folder is missing is
+# reported (its link removed) so tools do not read an empty installation.
+#
+# Usage:
+#   podium-rbview up [ID...]      make the views (default: every build)
+#   podium-rbview down [ID...]    remove them (default: every build)
+#   podium-rbview status          print each build's view and say what is
+#                                 missing (exit 1 when a folder is missing)
+#
+# Environment (for tests and for a drive that is not in the usual place):
+#   PODIUM_DISK   the drive's folder (default: podium-drive path if that is a
+#                 folder, else /data/podium/disk)
+#   PODIUM_RB     the builds' folder (default: /data/podium/rb)
+set -u
+
+RB=${PODIUM_RB:-/data/podium/rb}
+DEFAULT_DISK=/data/podium/disk
+
+die() { echo "podium-rbview: $*" >&2; exit 1; }
+
+# The drive's folder: a drive file or partition is an image, not a folder, and
+# this view is for the folder the runtime swaps in. When podium-drive reports
+# a block device or an image the guest reads that image, so there is nothing
+# here to point at until the drive is a folder.
+disk_root() {
+    if [ -n "${PODIUM_DISK:-}" ]; then
+        [ -d "$PODIUM_DISK" ] || die "no drive folder at $PODIUM_DISK"
+        echo "$PODIUM_DISK"
+        return
+    fi
+    p=$(/usr/bin/podium-drive path 2>/dev/null || :)
+    if [ -n "$p" ] && [ -d "$p" ]; then
+        echo "$p"
+    elif [ -d "$DEFAULT_DISK" ]; then
+        echo "$DEFAULT_DISK"
+    else
+        die "no drive folder (no $DEFAULT_DISK and podium-drive reports no folder)"
+    fi
+}
+
+# A build id names a folder and a link target, so it is held to the same
+# alphabet the installer accepts.
+valid_id() {
+    case "$1" in ''|*[!a-z0-9-]*) return 1;; esac
+    return 0
+}
+
+# Point NAME at TARGET, replacing only a link this tool could have made.
+# A real directory or file is someone's data and is left alone: that is a
+# warning, not a failure, because no build's folder is missing and the tool
+# has nothing else it may do there.
+link_to() {
+    name=$1 target=$2
+    if [ -L "$name" ]; then
+        [ "$(readlink "$name")" = "$target" ] || ln -sfn "$target" "$name"
+    elif [ -e "$name" ]; then
+        echo "podium-rbview: $name is not a link; left alone" >&2
+    else
+        ln -s "$target" "$name"
+    fi
+}
+
+# Remove a link at NAME only when it points into the drive ($DISK), so a link
+# someone else made, or a real folder, survives.
+unlink_view() {
+    name=$1
+    [ -L "$name" ] || return 0
+    case "$(readlink "$name")" in
+        "$DISK"/*) rm -f "$name";;
+    esac
+}
+
+# The builds to act on: the ids with a label file (the installer writes one
+# per fork) plus "stock" for the stock build.
+builds() {
+    if [ "$#" -gt 0 ]; then
+        for id in "$@"; do valid_id "$id" || die "bad build id '$id'"; echo "$id"; done
+        return
+    fi
+    [ -f "$RB/rockbox.bin" ] && echo stock
+    for d in "$RB"/*/; do
+        [ -f "$d/label" ] || continue
+        id=$(basename "$d")
+        valid_id "$id" || continue
+        echo "$id"
+    done
+}
+
+# The drive folder a build's view must point at, or empty when there is none.
+source_of() {
+    if [ "$1" = stock ]; then
+        [ -d "$DISK/.rockbox" ] && echo "$DISK/.rockbox"
+    else
+        [ -d "$DISK/.rockbox-$1" ] && echo "$DISK/.rockbox-$1"
+    fi
+}
+
+cmd=${1:-status}; [ "$#" -gt 0 ] && shift
+DISK=$(disk_root)
+
+case "$cmd" in
+up)
+    missing=0
+    for id in $(builds "$@"); do
+        dir=$RB/$id
+        [ "$id" = stock ] && dir=$RB/stock
+        mkdir -p "$dir" || { echo "podium-rbview: cannot make $dir" >&2; missing=1; continue; }
+        src=$(source_of "$id")
+        if [ -z "$src" ]; then
+            unlink_view "$dir/.rockbox"
+            echo "podium-rbview: $id has no folder on the drive" >&2
+            missing=1
+            continue
+        fi
+        link_to "$dir/.rockbox" "$src"
+        # The stock build's firmware sits at the builds' root; the view is a
+        # build folder like the others, so it gets the same link.
+        if [ "$id" = stock ] && [ ! -e "$dir/rockbox.bin" ]; then
+            ln -s ../rockbox.bin "$dir/rockbox.bin"
+        fi
+    done
+    exit $missing
+    ;;
+down)
+    for id in $(builds "$@"); do
+        dir=$RB/$id
+        [ "$id" = stock ] && dir=$RB/stock
+        unlink_view "$dir/.rockbox"
+        if [ "$id" = stock ] && [ -L "$dir/rockbox.bin" ]; then rm -f "$dir/rockbox.bin"; fi
+    done
+    ;;
+status)
+    missing=0
+    any=0
+    for id in $(builds "$@"); do
+        any=1
+        dir=$RB/$id
+        view=$dir/.rockbox
+        src=$(source_of "$id")
+        if [ -z "$src" ]; then
+            echo "$id: no folder on the drive ($DISK)"
+            missing=1
+        elif [ -L "$view" ] && [ "$(readlink "$view")" = "$src" ] && [ -d "$view" ]; then
+            echo "$id: .rockbox -> $src (ok)"
+        elif [ -e "$view" ]; then
+            echo "$id: .rockbox is a real folder (left alone)"
+        else
+            echo "$id: .rockbox not linked (run podium-rbview up)"
+            missing=1
+        fi
+    done
+    [ "$any" = 1 ] || { echo "podium-rbview: no builds under $RB"; exit 1; }
+    exit $missing
+    ;;
+*)
+    sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

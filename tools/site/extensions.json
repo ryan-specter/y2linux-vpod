@@ -1,0 +1,358 @@
+[
+ {
+  "id": "album-artists",
+  "name": "Album Artists",
+  "by": "RepriseOS contributors",
+  "text": "Browse the library by Album Artist, falling back to Artist, from Music or the Main Menu.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Choose Album Artists in Music to browse the library by Album Artist, with the Artist as the fallback. Settings > Music Menu and Settings > Main Menu show or hide the row.",
+  "alt": "The Album Artists list with Skrillex selected."
+ },
+ {
+  "id": "appearance",
+  "name": "Appearance",
+  "by": "RepriseOS contributors",
+  "text": "Dark Mode, Accent and themes that recolour the screens and replace the artwork.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Settings > Appearance, after Brightness, holds Theme, Accent, Dark Mode (Auto, On or Off), Menu Covers and Now Playing Cover. Classic's dark look is derived from the stock artwork on the iPod; other themes are .rvt files in /Reprise/Themes, built with the compiler in the extensions repository. The first load imports the core's former Dark Mode switch.",
+  "alt": "Settings > Appearance with the Theme, Accent, Dark Mode, Menu Covers and Now Playing Cover rows."
+ },
+ {
+  "id": "balance",
+  "name": "Balance",
+  "by": "RepriseOS contributors",
+  "text": "Shift the sound towards the left or right ear in decibel steps, or play one ear only.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Adjust the stereo balance from Settings > Balance. Turn the wheel to move the sound left or right, or hold Select to return to center.",
+  "alt": "Balance set one decibel to the right with the stereo image above it."
+ },
+ {
+  "id": "bass-enhancement",
+  "name": "Bass Enhancement",
+  "by": "RepriseOS contributors",
+  "text": "Fuller bass and clearer mids from five fixed filters, scaled by a strength from 25 to 100 %, with the level held under full scale.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Open Settings > Bass Enhancement to fill out the bass and clear the mids with five fixed filters at a strength from 25 to 100 %. The plot shows the response.",
+  "alt": "The Bass Enhancement editor at 75 %, with the response plot above Strength and Precut."
+ },
+ {
+  "id": "battery-percentage",
+  "name": "Battery Percentage",
+  "by": "RepriseOS contributors",
+  "text": "Show the battery percentage in the status bar with an optional icon and % symbol.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Shows the battery percentage in the status bar. Hide the battery icon, the % symbol or both in Settings. The text follows Light Mode, Dark Mode and custom themes.",
+  "alt": "Battery Display selected in the Appearance menu, with 20% beside the charging icon."
+ },
+ {
+  "id": "channels",
+  "name": "Channels",
+  "by": "RepriseOS contributors",
+  "text": "Narrow or widen the stereo image, or play mono, one channel in both ears, karaoke or swapped channels.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Open Settings > Channels to narrow or widen the stereo image, or play Mono, one channel in both ears, Karaoke or swapped channels.",
+  "alt": "The Channels editor with the stereo image plot above Mode and Width."
+ },
+ {
+  "id": "chapter-marks",
+  "name": "Chapter Marks",
+  "by": "RepriseOS contributors",
+  "text": "Leave the chapter marks off the Now Playing bar when there are too many to tell apart.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Hides the chapter marks on the Now Playing progress bar once a track has so many that they blur into a band, about 55 or more. Tracks with fewer chapters keep the stock marks.",
+  "alt": "Now Playing of an episode with 80 chapters as Apple draws it: the progress bar is a dense comb of chapter marks."
+ },
+ {
+  "id": "chapter-menu",
+  "name": "Chapter Menu",
+  "by": "RepriseOS contributors",
+  "text": "Browse the chapters of a podcast or iTunes U episode, or of the playing track, from its context menu and jump to one.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Hold Select on a podcast or iTunes U episode, or in Now Playing, and choose Chapters to see the chapter titles and start times. Choosing one plays from there.",
+  "alt": "The context menu of a podcast episode with Chapters highlighted, between Add to On-The-Go and File Info."
+ },
+ {
+  "id": "clicker-modes",
+  "name": "Clicker Modes",
+  "by": "RepriseOS contributors",
+  "text": "Choose where the click wheel sound plays: the iPod's speaker, headphones, both or off.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Open Settings > Clicker and press Select to cycle Off, Speaker, Headphones and Both.",
+  "alt": "Settings > Clicker set to Headphones, with the Headphones description in the preview pane."
+ },
+ {
+  "id": "compressor",
+  "name": "Compressor",
+  "by": "RepriseOS contributors",
+  "text": "Turn loud passages down so quiet ones can be heard without touching the volume.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Open Settings > Compressor to turn loud passages down so quiet ones stay audible. Threshold, Ratio, Knee, Makeup, Attack and Release sit under the transfer curve.",
+  "alt": "The Compressor editor switched on, with the transfer curve above State, Threshold, Ratio, Knee, Makeup, Attack and Release."
+ },
+ {
+  "id": "cover-grid",
+  "name": "Cover Grid",
+  "by": "RepriseOS contributors",
+  "text": "Browse albums as a grid of covers next to Cover Flow, in Music and on the main menu.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Browse albums as a grid of covers from a Cover Grid row in Music after Cover Flow, and on the main menu once that row is switched on in Settings > Main Menu. Turn the wheel to move across the covers, press Select to open the album's songs.",
+  "alt": "The Cover Grid: four columns of album covers, the top-left cover lifted with a blue edge and a shadow, its album and artist in the bar at the bottom."
+ },
+ {
+  "id": "crossfeed",
+  "name": "Crossfeed",
+  "by": "RepriseOS contributors",
+  "text": "Blends a little of each channel into the other so hard-panned stereo is easier on headphones. A simple mode or a custom filter.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Open Settings > Crossfeed to blend the stereo channels for headphone listening. Choose Simple for a preset or Custom to adjust the filter and see its frequency response.",
+  "alt": "Crossfeed in Simple mode with the response graph for each ear."
+ },
+ {
+  "id": "equalizer",
+  "name": "Equalizer",
+  "by": "RepriseOS contributors",
+  "text": "Stop the EQ presets from distorting, and add a Custom preset with five bands you shape yourself.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Choose Custom at the end of Settings > EQ, then open Settings > Edit EQ to shape its five bands. Every preset runs through the extension's own filter chain, which keeps loud passages from distorting.",
+  "alt": "The Custom EQ editor, opened from Settings > Edit EQ: the response curve above the five bands and their parameters."
+ },
+ {
+  "id": "eu-volume-limit",
+  "name": "EU Volume Limit",
+  "by": "RepriseOS contributors",
+  "text": "Turns off the EU volume cap: 15% more volume with the limit switch off, no high-volume warning and no automatic lowering of the volume.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "On an EU iPod, turn the EU Volume Limit switch in Settings > Volume Limit off for the full volume range, no high-volume warning and no automatic lowering. Other iPods are unchanged."
+ },
+ {
+  "id": "extension-info",
+  "name": "Extension Info",
+  "by": "RepriseOS contributors",
+  "text": "List the installed extensions with their state and memory, the reason when one fails to start, and how the iPod's memory is used.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Open Settings > Extensions to see every installed extension by category with its state and memory. An extension's page shows its version, description, the libraries it uses, the reason when it fails to start, its file and its memory. Files the core refused at boot are listed under Other with the reason. Usage shows how the iPod's memory is split between the library, the playback cache, the core and the extensions.",
+  "alt": "Settings > Extensions with Usage and the Effects, Media, System and Libraries rows, each counting the extensions running."
+ },
+ {
+  "id": "fast-seek",
+  "name": "Fast Seek",
+  "by": "RepriseOS contributors",
+  "text": "Seeking in long AAC and Apple Lossless files (audiobooks, podcasts) jumps straight to the target instead of stepping through every frame on the way.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Seek, pick a chapter or resume in a long AAC or Apple Lossless file (M4A, M4B). Playback continues at the target right away instead of after a long pause. Nothing is added to the menus."
+ },
+ {
+  "id": "fatigue-reduction",
+  "name": "Fatigue Reduction",
+  "by": "RepriseOS contributors",
+  "text": "Take the edge off the upper mids and treble with four fixed filters, in three strengths, for long listening.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Open Settings > Fatigue Reduction to take the edge off the upper mids and treble in three strengths for long listening. The plot shows the response.",
+  "alt": "The Fatigue Reduction editor at Moderate, with the response plot above Strength."
+ },
+ {
+  "id": "file-info",
+  "name": "File Info",
+  "by": "RepriseOS contributors",
+  "text": "Show a song, episode, audiobook or video's tags and file properties from its context menu.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Hold Select on a song, podcast or iTunes U episode, audiobook, movie, TV episode or video playlist entry, or in Now Playing, then choose File Info to see its tags and file properties.",
+  "alt": "A song's context menu with File Info above Play Next and Play Last."
+ },
+ {
+  "id": "flac",
+  "name": "FLAC",
+  "by": "RepriseOS contributors",
+  "text": "Play FLAC files: lossless, mono and stereo, up to 32-bit at 96 kHz, with seeking.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Plays FLAC files from the Music library, mono and stereo, up to 32 bits at 96 kHz, with seeking. Files above 16 bits or 48 kHz are converted down to what the iPod plays, and files above 96 kHz are skipped. Needs the Codec library."
+ },
+ {
+  "id": "folder-sync",
+  "name": "Folder Sync",
+  "by": "RepriseOS contributors",
+  "text": "Import music, TV episodes and playlists.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Open your iPod in Finder or File Explorer. If you don’t see a Music folder next to Reprise, create one there. Copy songs or whole folders into Music. M3U/M3U8 playlists can go inside Music or Playlists, including subfolders. Create Playlists and TV Shows next to Music if needed. Eject or choose Settings > Folder Sync. Check Reprise/FolderSync.log for skipped files. Supports FAT32 and HFS+. For extra formats, update Codec and enable the matching extensions. Back up your library before testing.",
+  "alt": "Folder Sync shows a progress bar with 2,904 of 6,000 songs parsed."
+ },
+ {
+  "id": "hires-wav",
+  "name": "Hi-Res WAV/AIFF",
+  "by": "RepriseOS contributors",
+  "text": "Play WAV and AIFF files up to 32-bit and 96 kHz, floats included, mono and stereo.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Plays the WAV files Apple's player skips, AIFF files and AIFF-C files of the plain and float kinds: 24 and 32 bits, floats and 88.2 or 96 kHz, mono and stereo. They are converted down to the 16 bits at 48 kHz the iPod plays. Needs the Codec library."
+ },
+ {
+  "id": "homebrew",
+  "name": "Homebrew",
+  "by": "RepriseOS contributors",
+  "text": "Apps and games from /Reprise/Apps and /Reprise/Games under Extras, started without an Apple signature.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "In disk mode, copy a package folder to /Reprise/Games/<id>/ or /Reprise/Apps/<id>/. Games appear in Extras > Games beside the stock ones; Apps gets its own row under Extras. Manifests in those two folders skip Apple's signature check; games under iPod_Control keep it.",
+  "alt": "Extras with the Apps row selected and its picture in the pane."
+ },
+ {
+  "id": "iap-auth-bypass",
+  "name": "iAP Auth Bypass",
+  "by": "RepriseOS contributors",
+  "text": "Let accessories use authentication-gated iAP commands without an Apple authentication chip.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Enable the extension and connect an accessory without an Apple authentication chip; its authentication-gated iAP commands then work. Nothing is added to the menus."
+ },
+ {
+  "id": "languages",
+  "name": "Languages",
+  "by": "RepriseOS contributors",
+  "text": "Adds languages Apple lacks to Settings > Language.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Adds rows to Settings > Language for languages Apple lacks, and for regional variants of Apple's languages. Apple's menus, the core and every extension show the chosen language where they have its texts. A text without a translation shows in the base language, then in English."
+ },
+ {
+  "id": "library-sorting",
+  "name": "Library Sorting",
+  "by": "RepriseOS contributors",
+  "text": "Sort albums, songs, audiobooks, movies and music videos by name, artist, year or date added.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Open Settings > Sorting to choose the order of Cover Flow, the Albums list, an artist's albums, Songs, Audiobooks, Movies and Music Videos: by name, artist, album, year, newest first or last added. Playing from a list follows its order, and the jump labels and the quick scroll overlay follow it too.",
+  "alt": "Settings > Sorting lists Cover Flow, Albums, Artist's Albums, Songs, Audiobooks, Movies and Music Videos with their orders; the pane says Albums A to Z by Artist."
+ },
+ {
+  "id": "lock-screen",
+  "name": "Lock Screen",
+  "by": "DrRetroMod",
+  "text": "Show a clock in the style and colour you choose, the date and the playing song while the Hold switch is on.",
+  "repo": "DrRetroMod/lock-screen",
+  "more": "Switch Hold on and the iPod shows a clock, the date and the song that plays, with its cover and a progress bar; switch it off and you are back where you were. Settings > Appearance > Lock Screen picks the clock style (Segment, Thin, Dots or Analog), its colour (Match Theme follows your Appearance theme or accent, or choose Neutral, a preset or mix your own), the background (Plain, Tint, Gradient or Black), what shows, and what unlocking does: light the screen, and while music plays keep the lock screen up until the wheel turns.",
+  "alt": "Lock Screen clock styles, colours and background combinations."
+ },
+ {
+  "id": "long-audio-fix",
+  "name": "Long Audio Fix",
+  "by": "RepriseOS contributors",
+  "text": "AAC and Apple Lossless files longer than 13.5 hours (12.4 hours at 48 kHz) play to the end instead of stopping partway.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Play an AAC or Apple Lossless file (M4A, M4B) longer than 13.5 hours. It plays to the end instead of stopping at 13:31:35. Nothing is added to the menus."
+ },
+ {
+  "id": "music-recap",
+  "name": "Music Recap",
+  "by": "RepriseOS contributors",
+  "text": "Explore your music and listening stats every December.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "In December, open Music Recap at the bottom of the main menu. Turn the Click Wheel to explore your favourite songs, artists and decades. Opening the recap stops playback and each slide can play a song from your library. The year comes from your iPod’s clock. Play and skip counts come from iTunesDB and can span several years.",
+  "alt": "Music Recap opens with 2026 between two stars, the current song at the top and the first slide selected on the left."
+ },
+ {
+  "id": "night-shift",
+  "name": "Night Shift",
+  "by": "RepriseOS contributors",
+  "text": "Warm the display manually or follow sunset and sunrise in the iPod's time zone.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Night Shift in Settings opens a choice of Auto, On and Off; while the Appearance extension runs the row sits in its menu after Dark Mode. Auto follows sunset and sunrise in the iPod’s time zone.",
+  "alt": "Night Shift On. The Appearance screen has a warm amber tint."
+ },
+ {
+  "id": "opus",
+  "name": "Opus",
+  "by": "RepriseOS contributors",
+  "text": "Play Ogg Opus files, mono and stereo, with seeking.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Plays Ogg Opus files named .opus, .ogg or .oga from the Music library, mono and stereo, with seeking. Needs the Codec library."
+ },
+ {
+  "id": "playback-log",
+  "name": "Playback Log",
+  "by": "RepriseOS contributors",
+  "text": "Write a scrobbler log and detailed listening reports of what you play.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Turn on Settings > Playback Log to record plays and skips in .scrobbler.log at the disk root. Format, File Type, Columns and Column Order in the same screen set up a detailed listening report as TSV or CSV with the columns you choose.",
+  "alt": "The Playback Log settings: Enabled is On, Format is Both and File Type is CSV, above Columns, Column Order, Podcasts and Audiobooks."
+ },
+ {
+  "id": "playback-queue",
+  "name": "Playback Queue",
+  "by": "RepriseOS contributors",
+  "text": "Queue songs, albums, artists or podcast episodes with Play Next or Play Last. View and edit queued items at any time.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Hold Select on a song, album, artist or podcast episode and choose Play Next or Play Last. Choose Up Next in Music, or from the Now Playing context menu, to reorder, remove or clear the upcoming items.",
+  "alt": "Up Next listing the upcoming songs with their artists."
+ },
+ {
+  "id": "progress-indicator",
+  "name": "Progress Indicator",
+  "by": "RepriseOS contributors",
+  "text": "Show half-filled status circles for partially played podcasts and iTunes U items.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Podcast and iTunes U lists show a half-filled circle next to an item you have started but not finished; unplayed items keep the full dot and finished ones none. The circle follows the saved position, or the live one while the item plays.",
+  "alt": "A podcast's episode list: a full dot before the unplayed episode, a half-filled circle before the partly played one and none before the finished one."
+ },
+ {
+  "id": "scripts",
+  "name": "Scripts",
+  "by": "RepriseOS contributors",
+  "text": "Shows Hebrew in menus, song lists, Cover Flow, Now Playing and File Info.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Shows Hebrew in Apple's menus, song lists, Cover Flow, Now Playing and File Info. Mixed Hebrew and Latin text reads in the right order. With Languages installed, Settings > Language offers Hebrew."
+ },
+ {
+  "id": "skip",
+  "name": "Skip",
+  "by": "Matteo Sandrin",
+  "text": "Turn Next and Previous buttons into skip-ahead and skip-back buttons for podcasts and audiobooks.",
+  "repo": "matteosandrin/ipod-skip",
+  "more": ""
+ },
+ {
+  "id": "sleep-timer",
+  "name": "Sleep Timer",
+  "by": "RepriseOS contributors",
+  "text": "Set Apple's sleep timer from the Now Playing context menu and see the minutes left in Now Playing.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Hold Select in Now Playing and choose Sleep Timer to set Apple's sleep timer without leaving the song. While it runs, Now Playing shows the minutes left before the shuffle icon.",
+  "alt": "The Now Playing context menu of an audiobook with Sleep Timer highlighted, above File Info and Cancel."
+ },
+ {
+  "id": "sound-menu",
+  "name": "Sound Menu",
+  "by": "RepriseOS contributors",
+  "text": "A Sound menu in Settings with Apple's Volume Limit, EQ and Sound Check and the audio extensions' rows.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Adds Settings > Sound with Apple's Volume Limit, EQ and Sound Check rows and the audio extensions' rows after them. Without the extension every row is back in Settings.",
+  "alt": "Settings > Sound with Volume Limit, Balance, EQ, Sound Check and the audio extensions' rows."
+ },
+ {
+  "id": "surround",
+  "name": "Surround",
+  "by": "RepriseOS contributors",
+  "text": "A wider stage for headphones: the right channel arrives a few milliseconds late outside a band you keep in place, with the image recentred.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Open Settings > Surround to widen the stage for headphones: the right channel arrives a few milliseconds late outside a band that stays in place. State, Delay and Mix sit under the plot, with Emphasis, Low, High and Side only below them.",
+  "alt": "The Surround editor switched on, with the plot above State, Delay, Mix and the shape values."
+ },
+ {
+  "id": "usb-debug",
+  "name": "USB Debug",
+  "by": "RepriseOS contributors",
+  "text": "Developer tool. Lets a computer inspect and control the iPod over USB while music plays. Turn on Debugging in its Settings menu.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "A developer tool. Connect the iPod and run `reprise debug` from the RepriseOS host tools to read memory, take screenshots, press buttons and profile. Turn on Debugging in Settings > USB Debug first. While it is on, the iPod stays out of disk mode until you also turn on Disk Mode there."
+ },
+ {
+  "id": "vorbis",
+  "name": "Vorbis",
+  "by": "RepriseOS contributors",
+  "text": "Play Ogg Vorbis files, mono and stereo, with seeking.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Plays Ogg Vorbis files named .ogg or .oga from the Music library, mono and stereo, up to 48 kHz, with seeking. Needs the Codec library."
+ },
+ {
+  "id": "wavpack",
+  "name": "WavPack",
+  "by": "RepriseOS contributors",
+  "text": "Play WavPack files up to 96 kHz: lossless, hybrid and float, mono and stereo, with seeking. Fast and normal mode above 48 kHz, very high mode up to 16 bits.",
+  "repo": "RepriseOS/repriseos-extensions",
+  "more": "Plays WavPack files from the Music library, lossless, hybrid and float, mono and stereo, with seeking. Fast and normal mode files play up to 96 kHz, high mode files up to 48 kHz, and very high mode files up to 16 bits and 48 kHz. Files above 16 bits or 48 kHz are converted down to what the iPod plays. Needs the Codec library."
+ }
+]

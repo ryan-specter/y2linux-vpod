@@ -1103,13 +1103,66 @@ static void ui_blend(int x, int y, uint32_t rgb, unsigned alpha)
     *px = ui_mix(*px, rgb, alpha);
 }
 
-/* The width of text in font f, px. */
+/* Inline hardware button tokens: {OK}, {BACK}, {WHEEL}, {PREV}, {NEXT},
+ * {PLAY}. They draw the solar glyph in the text's colour, sized to the font
+ * height, so the Help page names buttons without words. */
+static int ui_button_token(const char **pp)
+{
+    static const struct { const char *tag; int glyph; } tokens[] = {
+        {"{OK}", UG_OK}, {"{BACK}", UG_BACK}, {"{WHEEL}", UG_WHEEL},
+        {"{PREV}", UG_PREV}, {"{NEXT}", UG_NEXT}, {"{PLAY}", UG_PLAY},
+    };
+    const char *s = *pp;
+    if (s[0] != '{')
+        return -1;
+    for (unsigned i = 0; i < sizeof(tokens) / sizeof(tokens[0]); i++) {
+        size_t n = strlen(tokens[i].tag);
+        if (!strncmp(s, tokens[i].tag, n)) {
+            *pp = s + n;
+            return tokens[i].glyph;
+        }
+    }
+    return -1;
+}
+
+static int ui_button_w(int glyph, const struct ui_font *f)
+{
+    const struct ui_btn_glyph *g = &UI_BTN[glyph];
+    int h = f->height > 1 ? f->height - 1 : f->height;
+    return (g->w * h + g->h / 2) / g->h + 1;
+}
+
+static void ui_button_draw(int glyph, int x, int y, const struct ui_font *f, uint32_t rgb)
+{
+    const struct ui_btn_glyph *g = &UI_BTN[glyph];
+    int h = f->height > 1 ? f->height - 1 : f->height;
+    int w = (g->w * h + g->h / 2) / g->h;
+    int top = y - f->ascent + 1;
+    for (int dy = 0; dy < h; dy++)
+        for (int dx = 0; dx < w; dx++) {
+            int sx = dx * g->w / w, sy = dy * g->h / h;
+            unsigned a = g->data[sy * g->w + sx];
+            if (a)
+                ui_blend(x + dx, top + dy, rgb, a);
+        }
+}
+
+/* The width of text in font f, px. A button token takes its scaled glyph. */
 static int ui_text_width(const struct ui_font *f, const char *text)
 {
     int w = 0;
-    for (const unsigned char *c = (const unsigned char *)text; *c; c++)
-        if (*c >= 32 && *c <= 126)
-            w += f->glyphs[*c - 32].advance;
+    while (*text) {
+        const char *q = text;
+        int tok = ui_button_token(&q);
+        if (tok >= 0) {
+            w += ui_button_w(tok, f);
+            text = q;
+            continue;
+        }
+        unsigned char c = (unsigned char)*text++;
+        if (c >= 32 && c <= 126)
+            w += f->glyphs[c - 32].advance;
+    }
     return w;
 }
 
@@ -1119,10 +1172,25 @@ static int ui_text(const struct ui_font *f, int x, int y, const char *text, uint
 {
     int end = x + max_w;
     int cut = ui_text_width(f, text) > max_w ? end - ui_text_width(f, "...") : end;
-    for (const unsigned char *c = (const unsigned char *)text; *c; c++) {
-        if (*c < 32 || *c > 126)
+    while (*text) {
+        const char *q = text;
+        int tok = ui_button_token(&q);
+        if (tok >= 0) {
+            int adv = ui_button_w(tok, f);
+            if (x + adv > cut) {
+                if (cut < end)
+                    return ui_text(f, x, y, "...", rgb, end - x);
+                break;
+            }
+            ui_button_draw(tok, x, y, f, rgb);
+            x += adv;
+            text = q;
             continue;
-        const struct ui_glyph *g = &f->glyphs[*c - 32];
+        }
+        unsigned char c = (unsigned char)*text++;
+        if (c < 32 || c > 126)
+            continue;
+        const struct ui_glyph *g = &f->glyphs[c - 32];
         if (x + g->advance > cut) {
             if (cut < end)                  /* the rest does not fit: an ellipsis */
                 return ui_text(f, x, y, "...", rgb, end - x);
@@ -1730,37 +1798,37 @@ enum help_need {
 struct help_line { const char *text; unsigned need; };
 static const struct help_line HELP[] = {
     { "#Buttons", HELP_ALWAYS },
-    { "Wheel: move. Center: open or start.", HELP_ALWAYS },
-    { "Menu: back. Power: hold switch.", HELP_ALWAYS },
+    { "{WHEEL}: move. {OK}: open or start.", HELP_ALWAYS },
+    { "{BACK}: back. Power: hold switch.", HELP_ALWAYS },
     { "#Back to this screen", HELP_ALWAYS },
-    { "In a system, press Menu and Select for", HELP_ALWAYS },
+    { "In a system, press {BACK} and {OK} for", HELP_ALWAYS },
     { "the Quick Menu. Then choose Advanced >", HELP_ALWAYS },
     { "Shut down iPod.", HELP_ALWAYS },
     { "Y2 Linux is the Y2's own music player.", HELP_REBORN },
-    { "Desktop: Leave desktop, or hold Menu", HELP_DESKTOP },
-    { "and Play together for 2 s.", HELP_DESKTOP },
+    { "Desktop: Leave desktop, or hold {BACK}", HELP_DESKTOP },
+    { "and {PLAY} together for 2 s.", HELP_DESKTOP },
     { "#Desktop", HELP_DESKTOP },
-    { "Ring buttons move the pointer: Menu", HELP_DESKTOP },
-    { "up, Play down, Previous left, Next", HELP_DESKTOP },
+    { "Ring buttons move the pointer: {BACK}", HELP_DESKTOP },
+    { "up, {PLAY} down, {PREV} left, {NEXT}", HELP_DESKTOP },
     { "right; hold one to speed up.", HELP_DESKTOP },
     { "Touch wheel scrolls; a fast turn is 3", HELP_DESKTOP },
-    { "steps. Center clicks.", HELP_DESKTOP },
-    { "Hold Center and move with the ring", HELP_DESKTOP },
+    { "steps. {OK} clicks.", HELP_DESKTOP },
+    { "Hold {OK} and move with the ring", HELP_DESKTOP },
     { "buttons to drag.", HELP_DESKTOP },
-    { "Hold Center still: menu with Secondary", HELP_DESKTOP },
+    { "Hold {OK} still: menu with Secondary", HELP_DESKTOP },
     { "click, Type here, Voice input, Leave", HELP_DESKTOP },
-    { "desktop. Wheel picks, Center takes.", HELP_DESKTOP },
+    { "desktop. {WHEEL} picks, {OK} takes.", HELP_DESKTOP },
     { "Choose Type here for the keyboard:", HELP_DESKTOP },
-    { "wheel moves, Center types, Previous", HELP_DESKTOP },
-    { "deletes, Next is a space, Play changes", HELP_DESKTOP },
-    { "the set, Menu closes it.", HELP_DESKTOP },
+    { "{WHEEL} moves, {OK} types, {PREV}", HELP_DESKTOP },
+    { "deletes, {NEXT} is a space, {PLAY} changes", HELP_DESKTOP },
+    { "the set, {BACK} closes it.", HELP_DESKTOP },
     { "#Settings", HELP_ALWAYS },
     { "Name, time zone and other settings.", HELP_ALWAYS },
     { "SSH over Wi-Fi and USB turn on and", HELP_REMOTE },
     { "off here or in the Quick Menu.", HELP_REMOTE },
     { "VNC is under Settings when installed.", HELP_DESKTOP | HELP_REMOTE },
     { "#Quick Menu", HELP_ALWAYS },
-    { "Press Menu and Select together inside a", HELP_ALWAYS },
+    { "Press {BACK} and {OK} together inside a", HELP_ALWAYS },
     { "system for Wi-Fi, Bluetooth, USB & Sync.", HELP_ALWAYS },
     { "#Packages", HELP_PACKAGES },
     { "Browse, search or remove Alpine", HELP_PACKAGES },
@@ -1770,7 +1838,7 @@ static const struct help_line HELP[] = {
     { "Plug in USB: the iPod drive appears as", HELP_ALWAYS },
     { "an iPod. Eject it on the computer first.", HELP_ALWAYS },
     { "#Rescue", HELP_ALWAYS },
-    { "Hold Menu while this screen appears to", HELP_ALWAYS },
+    { "Hold {BACK} while this screen appears to", HELP_ALWAYS },
     { "stop auto-start. Hold Power 10 s to", HELP_ALWAYS },
     { "restart the player.", HELP_ALWAYS },
     { "#Rockbox builds", HELP_ROCKBOX },
@@ -4980,7 +5048,7 @@ static int space_page(struct panel *p, struct inputs *in, long total_mb, int *wa
             }
         }
         ir_text_centred(&c, &UI_SMALL, ui.w / 2, 208, "Turn the wheel to assign space for your iPod.", 0xF0F0F0u, ui.w - 24);
-        ir_text_centred(&c, &UI_SMALL, ui.w / 2, 224, "Press Select to continue.", 0xF0F0F0u,
+        ir_text_centred(&c, &UI_SMALL, ui.w / 2, 224, "Press {OK} to continue.", 0xF0F0F0u,
                         ui.w - 24);
         ui_present(p);
         int key = key_press(in, 1000);
@@ -5537,7 +5605,7 @@ static void onboarding_firmware(struct panel *p, struct inputs *in, const char *
         return;
     snprintf(title, sizeof title, "Install %s", system_name(i));
     if (!iridium_online()) {
-        snprintf(text, sizeof text, "Using the %s already on this Y2.\n\nPress Select to continue.",
+        snprintf(text, sizeof text, "Using the %s already on this Y2.\n\nPress {OK} to continue.",
                  system_name(i));
         result_page(p, in, 1, title, text);
         return;

@@ -1,0 +1,27 @@
+Payload follow-up, Colima/Mac 2026-12-23.
+
+seed flags/manual/ssh_no is present, size 0, on Classic zip Y2ROOT.img
+  debugfs ls: 2012 100644 ssh_no
+
+Packaged conduit 6455caf7 strings:
+  Get More
+  Choose a Network
+  Use this version
+  Don't connect
+  Choose Type here for the keyboard:
+  dbg_hang: absent
+
+Packaged patch md5 e993b927, 10 words, grep 19ec80 count 0
+
+Body word: file offset 0x19EC80 is container header territory (0x11a00006).
+Loaded body 0x19EC80 is file 0x19F480 = 0x1a000009 on reprise.bin and osos-2.0.5.body.
+
+Packaged ARM runner-y2 md5 ba50ddb8:
+  30047e30 cmp #'c' / 30047e34 cmp #'f' / 30047e40 cmp #'r'
+  30047e54 mov r3, #7
+  30047e58 strb r3, [r6, #2118]   @ 0x846
+  30047e18 ldrb [r6, #2046]        @ 0x7fe = pmu+0x03 INT2, so 0x846 = pmu+0x4b MBCS1
+
+Host Colima runner-host md5 453c0fbcc174f77431b9c7d286e5a7f3 (current tree, aarch64).
+Host source: pmu_mbcs1_power returns 0x07 when pmu_charge_power().
+first-install-rig sets VPOD_USB_VBUS=0, so these boots log pmu reset 4b=00.

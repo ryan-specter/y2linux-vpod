@@ -1,0 +1,108 @@
+/*
+ * iridium-entry.h - text entry with the wheel, as the iPod's own Search does it.
+ *
+ * The guest floats a glossy black bar over the bottom of the screen with the
+ * text so far in a white field, a strip of letters and a blue key on the
+ * chosen one. This draws the same bar from the same bitmaps for every Iridium
+ * screen that asks for text (Wi-Fi passwords, names, searches), with
+ * Iridium's extra character sets. The row above it repeats the text in full,
+ * because the field holds only a few letters.
+ *
+ * Include iridium-list.h and iridium-charset.h first. The caller owns the
+ * keys: the wheel moves pick, Select adds, Previous deletes, Play/Pause
+ * changes the set, Next finishes and Menu goes back.
+ */
+#ifndef IRIDIUM_ENTRY_H
+#define IRIDIUM_ENTRY_H
+
+#define IR_ENTRY_KEYS   11              /* letters on the strip at once */
+#define IR_ENTRY_KEY_W  16
+
+/* Draw one of the bar's 3-slices at its own height. */
+#define IR_ENTRY_SLICE(cv, left, top, width, ART) \
+    ir_osos_slice3((cv)->px, (cv)->w, (cv)->h, left, top, width, IR_OSOS_##ART##_H, IR_OSOS_##ART##_CAP, \
+                   IR_OSOS_##ART##_H, IR_OSOS_##ART##_L, IR_OSOS_##ART##_L_A, IR_OSOS_##ART##_M, \
+                   IR_OSOS_##ART##_M_A, IR_OSOS_##ART##_R, IR_OSOS_##ART##_R_A)
+
+/* The end of s that fits in max px, so the newest letter stays in view. */
+IR_LIST_FN const char *ir_text_tail(const struct ui_font *f, const char *s, int max)
+{
+    while (*s && ir_text_width(f, s) > max)
+        s++;
+    return s;
+}
+
+/* Draw the whole screen. label names what is asked for, hint explains it
+ * while nothing is typed (may be NULL), typed is the text so far as it should
+ * be read (stars for a password), set and pick choose the character. search
+ * shows the magnifying glass of the guest's Search row. */
+IR_LIST_FN void ir_entry_screen(const struct ir_canvas *c, const char *title, const char *label,
+                                const char *hint, const char *typed, int set, int pick, int search)
+{
+    static int first, last_set = -1;    /* the strip's first letter, and for which set */
+    const struct iridium_palette *pal = iridium_theme_current();
+    const char *chars = IR_CHARSET_SETS[set];
+    int space = ir_charset_space_index(set);
+    int enter = ir_charset_enter_index(set), choices = enter + 1;
+    int x = search ? 66 : 12, room = c->w - x - 12;
+
+    for (int i = 0; i < c->w * c->h; i++)
+        c->px[i] = pal->ground;
+    ir_title_bar(c, c->w, title);
+
+    /* the row: what is asked for, and the text in full */
+    if (search) {
+        const uint16_t *icon = iridium_theme_is_dark() ? IR_OSOS_SEARCH_DARK : IR_OSOS_SEARCH;
+        for (int i = 0; i < IR_OSOS_SEARCH_W * IR_OSOS_SEARCH_H; i++)
+            ir_osos_put(c->px, c->w, c->h, i % IR_OSOS_SEARCH_W, IR_LIST_TOP + i / IR_OSOS_SEARCH_W,
+                        ir_osos_rgb565(icon[i]));
+    }
+    ir_text(c, &UI_ROW, x, 43, label, pal->ink, room);
+    if (typed[0])
+        ir_text(c, &UI_SMALL, x, 61, ir_text_tail(&UI_SMALL, typed, room), pal->ink_soft, room);
+    else if (hint)
+        ir_text(c, &UI_SMALL, x, 61, hint, pal->ink_soft, room);
+    for (int k = 0; k < c->w; k++)
+        ir_osos_put(c->px, c->w, c->h, k, IR_LIST_TOP + IR_OSOS_SEARCH_H, pal->row_div);
+
+    /* what the buttons do: the guest needs no words here, but it has no sets */
+    char keys[64];
+    snprintf(keys, sizeof(keys), "Play/Pause: %s", IR_CHARSET_NAMES[(set + 1) % IR_CHARSET_COUNT]);
+    ir_text_centred(c, &UI_SMALL, c->w / 2, 118, keys, pal->ink_soft, c->w - 24);
+    ir_text_centred(c, &UI_SMALL, c->w / 2, 136, "Previous: delete    Next: done", pal->ink_soft,
+                    c->w - 24);
+
+    /* the bar */
+    IR_ENTRY_SLICE(c, 22, c->h - IR_OSOS_OVERLAY_H, 276, OVERLAY);
+    IR_ENTRY_SLICE(c, 30, 182, 66, FIELD);
+    const char *tail = ir_text_tail(&UI_SMALL, typed, 50);
+    int caret = ir_text(c, &UI_SMALL, 37, 199, tail, 0x000000u, 52);
+    for (int r = 0; r < 15; r++)
+        ir_osos_put(c->px, c->w, c->h, caret + 1, 187 + r, 0x2A7FD6u);
+    IR_ENTRY_SLICE(c, 104, 182, IR_ENTRY_KEYS * IR_ENTRY_KEY_W + 8, STRIP);
+
+    if (set != last_set)
+        first = 0;
+    last_set = set;
+    if (first > pick)
+        first = pick;
+    if (first < pick - IR_ENTRY_KEYS + 1)
+        first = pick - IR_ENTRY_KEYS + 1;
+    for (int i = first; i < choices && i < first + IR_ENTRY_KEYS; i++) {
+        int kx = 108 + (i - first) * IR_ENTRY_KEY_W, cx = kx + IR_ENTRY_KEY_W / 2;
+        if (i == pick)
+            IR_ENTRY_SLICE(c, kx, 184, IR_ENTRY_KEY_W, KEY);
+        if (i == enter) {               /* the last choice is Return */
+            for (int k = 0; k < IR_ENTER_GLYPH_W * IR_ENTER_GLYPH_H; k++)
+                ir_osos_blend(c->px, c->w, c->h, cx - IR_ENTER_GLYPH_W / 2 + k % IR_ENTER_GLYPH_W,
+                              187 + k / IR_ENTER_GLYPH_W, 0xFFFFFFu, IR_ENTER_GLYPH[k]);
+        } else if (i == space) {
+            ir_text_centred(c, &UI_TITLE, cx, 199, "SPC", 0xFFFFFFu, IR_ENTRY_KEY_W + 4);
+        } else {
+            char key[2] = { chars[i], 0 };
+            ir_text_centred(c, &UI_HEAD, cx, 201, key, 0xFFFFFFu, IR_ENTRY_KEY_W + 4);
+        }
+    }
+}
+
+#endif

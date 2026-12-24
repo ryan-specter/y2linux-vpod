@@ -1,0 +1,10 @@
+Windows card after RepriseOS first-install boot (Colima, 2026-12-23).
+
+s02: Y2Linux 816 MB, vPod 3276 MB
+p2 start 859832320, iPod FAT32 at p2+16777216 = 876609536
+volume label RYAN'S Y2
+FAT free_clus 103876, cluster 32768, free_mb 3246.1, vol_mb 3259.8
+df: 3.2G size, 13M used, 3.2G avail
+classic-view.size 3514101760
+guest frames: Language, then iPod menu with Voice Memos, Photos. 32 frames, 490 colours.
+runner: reprise.bin, 10 patches, pmu reset 4b=00 (VPOD_USB_VBUS=0)

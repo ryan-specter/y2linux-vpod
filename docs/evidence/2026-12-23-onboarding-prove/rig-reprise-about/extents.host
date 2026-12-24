@@ -1,0 +1,6 @@
+# Classic 6G 4 KiB-block view of /dev/loop1p2 (made by podium-drive classic-view).
+# guest_sector count store store_sector [w]; the data partition is served whole.
+0 8 /tmp/onboard-rig-reprise/windows/out/classic-view.img 0 w
+8 186984 /tmp/onboard-rig-reprise/windows/out/fw 0 w
+186992 8 /tmp/onboard-rig-reprise/windows/out/classic-view.img 8 w
+187000 6676480 /dev/loop1p2 32768 w

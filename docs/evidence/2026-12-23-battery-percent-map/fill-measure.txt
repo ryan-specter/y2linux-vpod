@@ -1,0 +1,10 @@
+see per-case frames; measurements taken from last Colima PPM:
+reprise-10 red 1 px at x=130
+reprise-50 green x 130-139 (10 px)
+reprise-90 green x 130-147 (18 px)
+reprise-40c green x 130-151 (22 px, full cell)
+rockbox-10 light cols y1-5 [0,0,0,0,0]
+rockbox-50 light cols y1-5 [5,5,5,5,5]
+rockbox-90 light cols y1-5 [8,8,8,8,8]
+rockbox-10c light cols y1-5 [0,0,0,0,0] plus bolt
+rockbox-90c light cols y1-5 [2,2,2,2,2] plus bolt

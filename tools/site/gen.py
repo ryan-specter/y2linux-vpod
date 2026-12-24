@@ -6,12 +6,13 @@ The look and the voice are described in docs/WEBSITE.md.
 """
 import html, os, re
 from extensions import build_body
+from glyphs import glyphify
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.normpath(os.path.join(HERE, '..', '..', 'www'))
 SITE = 'https://ryan-specter.github.io/y2linux-vpod/'
 SHARE_IMAGE = SITE + 'assets/iridium-dark-home.png'
-NAV = [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('days/', 'A week with it'), ('guide/', 'First evening'), ('get/', 'How to get it'), ('sync/', 'Your music'), ('how-it-was-built/', 'How it was made'), ('credits/', 'People')]
-END = [('repriseos/', 'RepriseOS'), ('repriseos/extensions/', 'All extensions'), ('ipod-classic/', 'iPod classic'), ('rockbox/', 'Rockbox'), ('classy/', 'Classy compared'), ('cost/', 'iPod restomod cost'), ('lxde/', 'The desktop'), ('examples/', 'Everyday examples'), ('get/', 'How to get it'), ('progress/', 'What works tonight'), ('developers/', 'For developers')]
+NAV = [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('days/', 'A week with it'), ('guide/', 'Getting started'), ('get/', 'How to get it'), ('sync/', 'Your music'), ('how-it-was-built/', 'How it was made'), ('credits/', 'People')]
+END = [('repriseos/', 'RepriseOS'), ('repriseos/extensions/', 'All extensions'), ('ipod-classic/', 'iPod classic'), ('rockbox/', 'Rockbox'), ('classy/', 'Classy compared'), ('cost/', 'iPod restomod cost'), ('lxde/', 'Iridium Full desktop'), ('examples/', 'Everyday examples'), ('get/', 'How to get it'), ('progress/', 'What works tonight'), ('developers/', 'For developers')]
 def bar(up, here):
     """The name and the page links on top; `up` leads back to the site's root, `here` is the open page."""
     li = ''.join('<li><a href="%s%s"%s>%s</a></li>' % (up, h, ' aria-current="page"' if h == here else '', t) for h, t in NAV)
@@ -65,11 +66,11 @@ def page(path, title, desc, colour, body, scripts=''):
 </html>
 ''' % (t, d_attr, url, t, d_attr, url, SHARE_IMAGE, t, d_attr, SHARE_IMAGE, hexes[colour], up, up, colour, bar(up, path), body.strip(), end(up), scripts)
     d = os.path.join(OUT, path); os.makedirs(d, exist_ok=True)
-    open(os.path.join(d, 'index.html'), 'w').write(html_out)
+    open(os.path.join(d, 'index.html'), 'w').write(glyphify(html_out))
 if __name__ == '__main__':
     s = open(os.path.join(HERE, 'home.html')).read()
     s = re.sub(r'<!-- bar -->.*?<!-- /bar -->', lambda m: bar('', ''), s, flags=re.S); s = re.sub(r'<!-- end -->.*?<!-- /end -->', lambda m: end(''), s, flags=re.S)
-    open(OUT + '/index.html', 'w').write(s)
+    open(OUT + '/index.html', 'w').write(glyphify(s))
     ns = {'page': page, 'build_extensions': lambda: build_body(OUT)}
     exec(open(os.path.join(HERE, 'pages.py')).read(), ns)
     pages = []
