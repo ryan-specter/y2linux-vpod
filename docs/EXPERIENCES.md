@@ -1,11 +1,11 @@
 # Targeted experiences
 
-One flash can carry the Iridium Full desktop image, or one iPod Classic
-firmware experience and nothing else. The package builder decides which:
+One flash can carry the full Iridium selector (Iridium Full), or it can
+carry one experience and nothing else. The package builder decides which:
 
 | Experience | Boots into | The Iridium menu is for |
 | --- | --- | --- |
-| `iridium` | the Iridium desktop | the desktop and every Iridium tool; no iPod firmware switching |
+| `iridium` | the selector: RepriseOS, Rockbox 6G, PodBox, RockPod and iPod Classic 2.0.5 (plus Desktop when staged) | choosing a Classic system and every tool |
 | `vpod-reprise` | RepriseOS, straight away | radio, networking, USB, SSH, Restart RepriseOS |
 | `vpod-rockbox` | Rockbox 6G, straight away | the same, and Restart Rockbox 6G |
 | `vpod-podbox` | PodBox, straight away | the same, and Restart PodBox |
@@ -15,11 +15,14 @@ firmware experience and nothing else. The package builder decides which:
 | `rockbox` | Rockbox (or one named build), straight away | the same, and Restart Rockbox |
 | `desktop` | the Linux desktop, straight away | the same, and Restart Desktop |
 
-The `iridium` build is the Iridium Full desktop image: it carries the desktop
-and its tools, with no iPod Classic firmware and no firmware switching. CI's
-shared `--classic-*` inputs, Video inputs and `--seed-dir` are ignored for it,
-and `--desktop-root` is required. The `vpod-*` release spins carry one
-firmware each and stage no desktop, no Firefox and no package keeper, so the
+The `iridium` build is the full Iridium Full selector: it carries the iPod
+Classic firmware set (RepriseOS, Rockbox 6G, PodBox, RockPod and stock iPod
+Classic 2.0.5) and stages the Linux desktop when `--desktop-root` is given.
+CI's shared `--classic-*` inputs are honoured for it; Video OS and Video
+Rockbox inputs and `--seed-dir` are ignored. The site copy still de-emphasises
+Iridium Full and steers daily users to the single-firmware packages. The
+`vpod-*` release spins carry one firmware each and stage no desktop, no Firefox
+and no package keeper, so the
 whole player is left to the target firmware; SSH ships off, logs in with a
 username and password, and every build has the Wi-Fi SSH and USB SSH switches
 in Settings and in the Quick Menu. The Rockbox spins are `vpod-rockbox`
@@ -43,9 +46,14 @@ The desktop front end offers `iridium`, `ipod`, `rockbox` and `desktop`; the
 (as the CI first-install workflow does).
 
 ```sh
-# Iridium Full (the release image): the Iridium desktop only
+# Iridium Full (the release image): the full selector, Classic firmwares only
 python3 firmware/make-flash-package.py --experience iridium \
     --release firmware/.cache/rel/Y2Linux-1.0.0-beta.9.3.53-first-install \
+    --classic-reprise firmware/.cache/reprise-0.5.5.bin \
+    --classic-osos firmware/.cache/classic/qemu/osos-2.0.5.body \
+    --classic-rockbox firmware/.cache/rockbox/ipod6g/rockbox-ipod6g-4.0.zip \
+    --classic-podbox firmware/.cache/ci-inputs/podbox-rockbox-ipod6g.zip \
+    --classic-rockpod firmware/.cache/ci-inputs/rockpod-rockbox-ipod6g.zip \
     --desktop-root firmware/.cache/iridium/desktop-root.tar \
     --out firmware/out/iridium
 
@@ -126,8 +134,7 @@ plugins, and the retailOS Settings rows described in `docs/GUEST-MENUS.md`).
 There is deliberately no flag that keeps the USB network beside disk mode: an
 iPod presentation never carries one, so a package cannot ask for it.
 
-The presets only fill defaults, except Iridium Full: `--experience iridium`
-always stages the desktop only. `--experience ipod` plus `--systems ipod,desktop`
+The presets only fill defaults. `--experience ipod` plus `--systems ipod,desktop`
 and no `--no-desktop` is a valid build: it starts the iPod software and leaves
 the desktop reachable from the menu. `ipod` and `reprise` are one experience in
 that list, so a package that names either allows the Classic row. Anything the flags do not say keeps the

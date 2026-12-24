@@ -71,16 +71,16 @@ def stage_wifi_guest(ssh_on: bool, explicit: bool) -> bool:
     return bool(explicit or ssh_on)
 
 
-# What a package is for. "iridium" is the Iridium Full desktop image: the
-# Iridium desktop and its tools, with no iPod firmware switching. Everyday
-# iPod use belongs to the single-firmware spins below.
+# What a package is for. "iridium" is the full selector: the Iridium menu,
+# RepriseOS, Rockbox 6G, PodBox, RockPod, stock iPod Classic 2.0.5 and the
+# Linux desktop when staged. Everyday iPod use also has single-firmware spins.
 # The vpod-* presets are single-firmware release spins: one Classic firmware
 # only, no desktop, no Reborn, no package keeper and SSH off by default (the
 # SSH switch and login view stay in Settings). A preset only fills defaults:
 # explicit flags below still decide, except that the Classic-only full build
 # and the single-firmware spins ignore inputs for systems they do not carry.
 EXPERIENCE_PRESETS = {
-    "iridium": {"systems": "desktop", "no_reborn": True},
+    "iridium": {"systems": "reprise,rockbox,classic,desktop", "no_reborn": True},
     # The iPod experience is the Classic 6G/7G guest: one row, the reprise
     # image, and no Video OS or Video Rockbox builds staged beside it.
     "ipod": {"single": "reprise", "systems": "reprise", "no_desktop": True, "no_reborn": True,
@@ -1144,32 +1144,11 @@ def main() -> int:
     default_mode = args.default_mode or preset.get("default_mode", "")
     if single and not systems:
         systems = single
-    # The Iridium Full build is the desktop image: it carries no Classic
-    # firmware and no guest switching, so CI's shared --classic-* inputs are
-    # ignored. The single-firmware spins keep exactly one Classic firmware and
-    # ignore Video inputs, other firmware inputs and --desktop-root.
-    if args.experience == "iridium":
-        single = ""
-        systems = "desktop"
-        default_mode = ""
-        args.ipsw = None
-        args.rockbox = None
-        args.rockbox_build = []
-        args.osos = None
-        args.firmware = None
-        args.classic_reprise = None
-        args.classic_osos = None
-        args.classic_rockbox = None
-        args.classic_podbox = None
-        args.classic_rockpod = None
-        args.classic_rvx = None
-        args.classic_version = None
-        args.classic_view = None
-        args.classic_fw = None
-        if args.seed_dir:
-            ap.error("--experience iridium stages the Iridium desktop only: "
-                     "use --desktop-root, not --seed-dir or --classic-* inputs")
-    classic_only = args.experience in FIRMWARE_PRESET_SLUGS
+    # The full build and the single-firmware spins carry the Classic firmware
+    # set only. Ignore Video inputs and, for a spin, every input for another
+    # firmware (CI passes the shared Rockbox zip to every preset). A spin also
+    # ignores --desktop-root: it never stages a Linux desktop.
+    classic_only = args.experience == "iridium" or args.experience in FIRMWARE_PRESET_SLUGS
     if classic_only:
         args.ipsw = None
         args.rockbox = None
@@ -1213,8 +1192,6 @@ def main() -> int:
     # --no-desktop overrides a root; the vpod-* spins clear desktop_root above.
     desktop_root = None if args.no_desktop else args.desktop_root
     desktop = desktop_root is not None
-    if args.experience == "iridium" and not desktop:
-        ap.error("--experience iridium needs --desktop-root: Iridium Full is the desktop image")
     if not desktop and systems:
         systems = ",".join(m.strip() for m in systems.split(",") if m.strip() != "desktop")
     reborn = not (args.no_reborn or preset.get("no_reborn", False))
@@ -1678,9 +1655,7 @@ def main() -> int:
                        + f" {default_label}. Later starts use the last guest the owner ran "
                          "(Start last system at power-on is on).")
     elif selector_items:
-        first_start = ("The first start opens the Iridium desktop."
-                       if args.experience == "iridium" else
-                       ("The boot splash gives way to" if args.splash else "The first start gives way to")
+        first_start = (("The boot splash gives way to" if args.splash else "The first start gives way to")
                        + f" the selector ({' / '.join(selector_items)}).")
     else:
         first_start = "The first start opens the Iridium menu."
@@ -1721,10 +1696,7 @@ def main() -> int:
                       "Turn on **While iPod Runs** to keep it available over Wi-Fi in your iPod.")
     if owner_key_staged:
         ssh_paragraph += " This build also accepts the owner's key."
-    if args.experience == "iridium":
-        experience_sentence = ("boots into the Iridium desktop. The Iridium menu keeps its "
-                               "tools, radio, networking, USB and SSH, and offers Restart Desktop")
-    elif single:
+    if single:
         experience_sentence = (f"boots straight into {fw_name}. Press Menu and Select "
                                f"together for the Quick Menu; Advanced > Shut down iPod "
                                f"reaches the Iridium menu, which offers Restart "
