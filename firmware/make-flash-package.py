@@ -1357,6 +1357,16 @@ def main() -> int:
         has_rockbox = (stage / "data/podium/rb/rockbox.bin").is_file()
         yt_dlp_staged = (stage / "data/podium/bin/yt-dlp").is_file()
         podium_video_staged = (stage / "data/podium/bin/podium-video").is_file()
+        # Every Classic guest plays its movies through the host helper. A
+        # package built without it leaves the movie plane as uninitialised
+        # memory (green garbage) and gives movie audio no rate. Refuse to
+        # publish such an image instead of silently skipping the helper.
+        classic_guest = bool(args.classic_reprise or args.classic_osos or classic_builds or
+                             args.classic_view or has_video_guest or has_rockbox)
+        if classic_guest and not podium_video_staged:
+            raise SystemExit(
+                "the video decoder helper is missing: put podium-video at "
+                "firmware/.cache/video/podium-video before building a package with a guest")
         if args.splash:
             write_splash(stage, args.splash)
         if not args.no_experience:
