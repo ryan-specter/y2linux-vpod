@@ -437,8 +437,8 @@ def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox",
         # (Plugins > Applications), with the header of a plugin of this same
         # build. Native add-ons are copied only when the build's plugin ABI
         # matches; other forks get generated hypercall plugins for the same
-        # host pages. A build without plugins gets none of these; its owner
-        # reaches the Quick Menu with Menu + Select.
+        # host pages. Builds without a plugin loader (PodBox 26.12.19) get
+        # none of these; their owner reaches the Quick Menu with Menu + Select.
         reference = next((z.read(i) for i in z.infolist()
                           if i.filename.startswith(".rockbox/rocks/apps/") and i.filename.endswith(".rock")), None)
         stage_rockbox_addons(stage, folder, reference)

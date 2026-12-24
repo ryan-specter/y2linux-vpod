@@ -177,10 +177,10 @@ credits<TAB>Credits<TAB>1.0.0<TAB><sha256><TAB>1234<TAB>credits.rock
 
 `--stage rockbox <id>` downloads the file from `rockbox/<filename>` in our packages folder (with mirror and image fallbacks). `--apply` calls `apply_rockbox_addon` for each staged add-on:
 
-- It copies the plugin to `rocks/apps/<filename>` in every existing `.rockbox` and `.rockbox-*` directory on the mounted vPod drive.
-- If there is no profile yet, it creates `.rockbox/rocks/apps/`.
-- It repeats the copy for every `.rockbox*` directory in the internal disk copy at `/data/podium/disk/`.
-- It never writes into a specific fork only, so stock Rockbox, PodBox, RockPod and any future fork get the same add-on.
+- It stages the plugin through the ABI-aware helper for every `.rockbox` and `.rockbox-*` profile on the mounted vPod drive and in the internal disk copy at `/data/podium/disk/`.
+- Where the build's plugin header matches Rockbox 4.0, it installs the native add-on.
+- Where the build has a plugin loader but a different ABI, it generates a tiny hypercall plugin carrying that build's own header for the same host page.
+- A fork without a plugin loader, including PodBox 26.12.19, cannot load `.rock` plugins; its host Quick Menu remains available with Menu + Select.
 
 Rockbox add-ons update in place and are not removed by `--remove`; the next `--update-all` stages them again. Path-like or `..` ids and filenames are rejected when the catalog is read and again before copying.
 
