@@ -1,0 +1,2 @@
+first-install-rig: package kind=rockbox
+PASS: windows: vfat 16777216, an iPod to a computer, Rockbox ipod6g with 3 plugins
