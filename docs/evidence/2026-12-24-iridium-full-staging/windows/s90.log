@@ -1,0 +1,7 @@
+/etc/init.d/S90conduit: line 191: can't create /sys/class/udc/*/device/power/control: nonexistent directory
+no process in pidfile '/run/reborn/supervisor.pid' found; none killed
+no /usr/libexec/reborn-supervise found; none killed
+no /sbin/reborn-splash found; none killed
+no /usr/libexec/reborn-splash found; none killed
+no /usr/bin/iridium-splash found; none killed
+/etc/init.d/S90conduit: line 340: can't create /sys/class/graphics/fb0/blank: Read-only file system
