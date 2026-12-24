@@ -12,16 +12,16 @@ This is a preview release. Read the **Not tested yet** section at the bottom bef
 
 ## What to download
 
-Download one of the six preview first-install zips:
+These are the iPod Classic firmwares available to install on an Innioasis Y2. The project is for running the firmware you choose. Download one of the six preview first-install zips:
 
 | File | What it starts | Repository and preview tag |
 | --- | --- | --- |
-| `Iridium-*-first-flash.zip` | The Iridium selector: pick RepriseOS, Rockbox 6G, PodBox, RockPod, or stock iPod Classic 2.0.5 | `ryan-specter/y2linux-vpod`, `0.9.0` |
-| `RepriseOS-*-first-flash.zip` | Boots straight into RepriseOS 0.5.5, with Apple's 2.0.5 base kept inside for on-device updates | `y1-community/repriseos-vpod`, `0.5.5` |
-| `Rockbox-6G-*-first-flash.zip` | Boots straight into Rockbox 4.0 for the iPod Classic 6G | `y1-community/rockbox-vpod`, `4.0` |
-| `PodBox-*-first-flash.zip` | Boots straight into PodBox 26.12.19 | `y1-community/podbox-vpod`, `26.12.19` |
-| `RockPod-*-first-flash.zip` | Boots straight into RockPod 5.5 | `y1-community/rockpod-vpod`, `5.5` |
+| `PodBox-*-first-flash.zip` | Fork at the top: boots straight into PodBox 26.12.19 | `y1-community/podbox-vpod`, `26.12.19` |
+| `RockPod-*-first-flash.zip` | Fork: boots straight into RockPod 5.5 | `y1-community/rockpod-vpod`, `5.5` |
+| `RepriseOS-*-first-flash.zip` | Recommended: boots straight into RepriseOS 0.5.5, with Apple's 2.0.5 base kept inside for on-device updates | `y1-community/repriseos-vpod`, `0.5.5` |
+| `Rockbox-6G-*-first-flash.zip` | Recommended: boots straight into Rockbox 4.0 for the iPod Classic 6G, the most feature-complete and stable Rockbox port for the Y2 | `y1-community/rockbox-vpod`, `4.0` |
 | `iPod-Classic-*-first-flash.zip` | Boots straight into unmodified iPod Classic 2.0.5 | `y1-community/ipod-classic-vpod`, `2.0.5` |
+| `Iridium-*-first-flash.zip` | For developers and tinkerers: the Iridium selector with every firmware option and the Linux desktop | `ryan-specter/y2linux-vpod`, `0.9.0` |
 
 Each release also carries the same zip as `rom_y2.zip` for Innioasis Updater. Every flavour carries the same host tools, runner, extensions, own extension catalog, Linux payloads, Rockbox add-ons and HFS+ fixes; only the curated firmware differs.
 
