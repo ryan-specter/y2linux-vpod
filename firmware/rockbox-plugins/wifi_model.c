@@ -456,28 +456,76 @@ int wifi_model_refresh(struct wifi_model *m)
     return 1;
 }
 
+/* Poll a host job until it ends, calling `progress` for each snapshot. Returns
+ * 1 when finished (reply holds the tool's own lines) and 0 when cancelled or
+ * the bridge failed (reply holds an error line). */
+static int wait_job(struct rb_radio_job *job, char *reply, uint32_t capacity,
+                    wifi_model_progress_fn progress, void *ctx)
+{
+    for (;;) {
+        int r = rb_radio_job_look(job, reply, capacity);
+
+        if (r == 0)
+            return 1;
+        if (r < 0) {
+            rb_radio_job_stop(job);
+            rb_str_copy(reply, capacity, "error\tRadio control failed\n");
+            return 0;
+        }
+        if (progress && !progress(job->percent, job->text, ctx)) {
+            rb_radio_job_stop(job);
+            rb_str_copy(reply, capacity, "error\tStopped.\n");
+            return 0;
+        }
+    }
+}
+
+/* Parse a completed scan reply, merge networks, and sort. */
+static int scan_result(struct wifi_model *m, const char *reply, int res)
+{
+    int ok = 1;
+
+    if (res != RB_RADIO_ANSWERED ||
+        rb_radio_error_detail(reply, m->notice, (uint32_t)sizeof m->notice)) {
+        /* Preserve known adapter status even when scan fails (e.g. Wi-Fi off). */
+        record_failure(m, res, reply);
+        ok = 0;
+    } else {
+        parse_scan_nets(m, reply);
+    }
+
+    sort_nets(m);
+    update_status_detail(m);
+    return ok;
+}
+
 int wifi_model_scan(struct wifi_model *m)
 {
     int res;
-    int ok = 1;
 
     if (!query_state_and_saved(m))
         return 0;
 
     res = rb_radio_call(RB_OP_WIFI_SCAN, NULL, g_scan_reply,
                         (uint32_t)sizeof g_scan_reply);
-    if (res != RB_RADIO_ANSWERED ||
-        rb_radio_error_detail(g_scan_reply, m->notice, (uint32_t)sizeof m->notice)) {
-        /* Preserve known adapter status even when scan fails (e.g. Wi-Fi off). */
-        record_failure(m, res, g_scan_reply);
-        ok = 0;
-    } else {
-        parse_scan_nets(m, g_scan_reply);
-    }
+    return scan_result(m, g_scan_reply, res);
+}
 
-    sort_nets(m);
-    update_status_detail(m);
-    return ok;
+int wifi_model_scan_job(struct wifi_model *m, wifi_model_progress_fn progress, void *ctx)
+{
+    struct rb_radio_job job;
+    int started;
+
+    if (!query_state_and_saved(m))
+        return 0;
+
+    started = rb_radio_job_start(&job, RB_OP_WIFI_SCAN, NULL, g_scan_reply,
+                                 (uint32_t)sizeof g_scan_reply);
+    if (started < 0)
+        return wifi_model_scan(m);
+    if (started)
+        wait_job(&job, g_scan_reply, (uint32_t)sizeof g_scan_reply, progress, ctx);
+    return scan_result(m, g_scan_reply, RB_RADIO_ANSWERED);
 }
 
 int wifi_model_toggle_power(struct wifi_model *m)
@@ -522,10 +570,9 @@ int wifi_model_validate_password(const char *password, char *err, uint32_t err_c
     return 1;
 }
 
-int wifi_model_connect(struct wifi_model *m, uint32_t idx, const char *password)
+/* Validate and build the join request in g_join_req. Returns 1 when ready. */
+static int join_request(struct wifi_model *m, uint32_t idx, const char *password)
 {
-    int ok;
-
     if (idx >= m->net_count)
         return 0;
     if (wifi_model_needs_password(m, idx)) {
@@ -539,21 +586,63 @@ int wifi_model_connect(struct wifi_model *m, uint32_t idx, const char *password)
     rb_str_add(g_join_req, (uint32_t)sizeof g_join_req, "\t");
     if (password && password[0])
         rb_str_add(g_join_req, (uint32_t)sizeof g_join_req, password);
+    return 1;
+}
 
-    ok = run_host_action(m, RB_OP_WIFI_JOIN, g_join_req);
-    /* Always wipe the join request buffer immediately so passphrases do not
-     * remain in plugin memory after the hypercall returns. */
-    rb_mem_zero(g_join_req, (uint32_t)sizeof g_join_req);
-
-    if (!ok) {
+/* Apply a join reply: record any failure, refresh state on success, and mark
+ * adapter errors when the host has no radio control. */
+static int connect_result(struct wifi_model *m, const char *reply, int res)
+{
+    m->notice[0] = 0;
+    m->last_radio_rc = RB_RADIO_ANSWERED;
+    if (res != RB_RADIO_ANSWERED ||
+        rb_radio_error_detail(reply, m->notice, (uint32_t)sizeof m->notice)) {
+        record_failure(m, res, reply);
         if (m->last_radio_rc == RB_RADIO_NO_CONTROL) {
             m->status_err = 1;
             update_status_detail(m);
         }
         return 0;
     }
+    if (!rb_radio_is_ok(reply) && reply[0]) {
+        rb_str_copy(m->notice, (uint32_t)sizeof m->notice, "Action failed");
+        return 0;
+    }
     wifi_model_refresh(m);
     return 1;
+}
+
+int wifi_model_connect(struct wifi_model *m, uint32_t idx, const char *password)
+{
+    int res;
+
+    if (!join_request(m, idx, password))
+        return 0;
+    res = rb_radio_call(RB_OP_WIFI_JOIN, g_join_req, g_action_reply,
+                        (uint32_t)sizeof g_action_reply);
+    /* Always wipe the join request buffer immediately so passphrases do not
+     * remain in plugin memory after the hypercall returns. */
+    rb_mem_zero(g_join_req, (uint32_t)sizeof g_join_req);
+    return connect_result(m, g_action_reply, res);
+}
+
+int wifi_model_connect_job(struct wifi_model *m, uint32_t idx, const char *password,
+                           wifi_model_progress_fn progress, void *ctx)
+{
+    struct rb_radio_job job;
+    int started;
+
+    if (!join_request(m, idx, password))
+        return 0;
+    started = rb_radio_job_start(&job, RB_OP_WIFI_JOIN, g_join_req,
+                                 g_action_reply, (uint32_t)sizeof g_action_reply);
+    /* Wipe the passphrase before any polling starts. */
+    rb_mem_zero(g_join_req, (uint32_t)sizeof g_join_req);
+    if (started < 0)
+        return wifi_model_connect(m, idx, password);
+    if (started)
+        wait_job(&job, g_action_reply, (uint32_t)sizeof g_action_reply, progress, ctx);
+    return connect_result(m, g_action_reply, RB_RADIO_ANSWERED);
 }
 
 int wifi_model_forget(struct wifi_model *m, uint32_t idx)

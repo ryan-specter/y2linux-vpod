@@ -77,9 +77,9 @@ Your music, playlists, iPod name, theme, time zone, iPod preferences, RepriseOS 
 
 ## Controls and the Quick Menu
 
-The wheel scrolls, the center button selects, **Menu** goes back, and **Power** toggles Hold (when Hold is on, the wheel and button chords are ignored).
+The wheel scrolls, **Select/OK** selects, **Menu/Back** goes back, and **Power** toggles Hold (when Hold is on, the wheel and button chords are ignored).
 
-Press **Menu + Select** together while an iPod system is running to open the **Quick Menu**: FM Radio, USB, Wi-Fi, Bluetooth, Output, Wireless Audio (AirPlay, DLNA, and Cast), YouTube Music, **Extras**, **Restart iPod**, **Shut Down iPod**, **Power Off Y2**, and **Advanced** (Upscaling, Image enhancement, and Development).
+Hold **Menu/Back** and **Select/OK** together at any time, on any screen, on any firmware (iPod classic, RepriseOS, Rockbox, PodBox or RockPod) to open the **Quick Menu**: FM Radio, USB, Wi-Fi, Bluetooth, Audio Output, Wireless Audio (AirPlay, DLNA, and Cast), YouTube Music, **Extras**, **Restart iPod**, **Shut Down iPod**, **Power Off Y2**, and **Advanced** (Upscaling, Image enhancement, and Development). Bluetooth, Wi-Fi and Audio Output settings are always in that menu. The Rockbox Bluetooth and Wi-Fi add-ons are a work in progress; the Quick Menu still works there.
 
 Press **Prev + Next + Play/Pause** at any time to switch between crisp 1:1 native 240p (centered) and full-screen 360p scaling.
 
@@ -120,7 +120,7 @@ To turn it on, open **Settings > Remote Access** (or **Quick Menu > Advanced > D
 
 ## Getting back
 
-- To leave the iPod and return to Iridium, press **Menu + Select** together and choose **Shut Down iPod** (or **Restart iPod** to reboot just the iPod).
+- To leave the iPod and return to Iridium, hold **Menu/Back** and **Select/OK** together and choose **Shut Down iPod** (or **Restart iPod** to reboot just the iPod).
 - The drive is FAT32 by default. To erase it again, open **Settings > Developer** and choose **Erase** (FAT32). **Erase as HFS+** is the experimental Mac-format option. Both erase all music and settings on the iPod drive and cannot be undone.
 - To run setup again or wipe the card, open **Settings > Reset** and choose **Set up again** (keeps your music) or **Erase microSD Card** (erases everything on the card).
 - To return to stock Innioasis Y2 firmware, flash the stock package with Innioasis Updater CE, SP Flash Tool (**Download Only**), or `mtkclient`. Because this install never writes the preloader, bootloader, or NVRAM, the stock recovery path stays intact.

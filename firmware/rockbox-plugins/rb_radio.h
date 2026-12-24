@@ -6,9 +6,9 @@
  * firmware/runner/s5l8702.c (s5l8702_radio_data), returning tab-separated
  * replies from podium-radio-ctl and iridium-youtube-ctl on the Linux host.
  *
- * Calls are synchronous and can take up to the host tool's deadline (10 s for
- * scans, 20-35 s for Wi-Fi/BT connect or YouTube lists), so plugins invoke
- * them on screen open or item selection, never inside list_get_name callbacks. */
+ * Slow operations can run as host jobs (ops 29 to 31) so the guest keeps
+ * running and the plugin can draw its own progress splash. Short state
+ * queries use the synchronous form, never inside list_get_name callbacks. */
 
 #ifndef RB_RADIO_H
 #define RB_RADIO_H
@@ -44,7 +44,21 @@ enum rb_radio_op {
     RB_OP_YTM_PLAYLIST   = 25,
     RB_OP_YTM_DOWNLOAD   = 26,
     RB_OP_YTM_SEARCH     = 27,
+    RB_OP_JOB_START      = 29,
+    RB_OP_JOB_LOOK       = 30,
+    RB_OP_JOB_STOP       = 31,
     RB_OP_SYSTEM_POWEROFF = 39,
+};
+
+/* A host job started with rb_radio_job_start(). */
+struct rb_radio_job {
+    int id;
+    int percent;      /* -1 when the tool has not reported one */
+    uint32_t done;
+    uint32_t total;
+    uint32_t speed;
+    int left;
+    char text[96];
 };
 
 /* Return codes from rb_radio_call(), matching the host runner's values. */
@@ -60,6 +74,19 @@ enum rb_radio_status {
  * Returns RB_RADIO_ANSWERED (0) or a negative enum rb_radio_status code. */
 int rb_radio_call(enum rb_radio_op op, const char *request,
                   char *reply, uint32_t capacity);
+
+/* Start `op` as a host job. Returns 1 when it runs (job->id set), 0 when the
+ * host refused (reply has its error line), or -1 when the bridge has no job
+ * support (caller should use the synchronous operation instead). */
+int rb_radio_job_start(struct rb_radio_job *job, enum rb_radio_op op,
+                       const char *request, char *reply, uint32_t capacity);
+
+/* Poll a job. Returns 1 while it runs (updating `job`), 0 when it has ended
+ * (reply holds the tool's own lines), or -1 on transport failure. */
+int rb_radio_job_look(struct rb_radio_job *job, char *reply, uint32_t capacity);
+
+/* Cancel a running job and forget its number. */
+void rb_radio_job_stop(struct rb_radio_job *job);
 
 /* Human-readable error text for negative rb_radio_status values, or NULL. */
 const char *rb_radio_status_text(int status);

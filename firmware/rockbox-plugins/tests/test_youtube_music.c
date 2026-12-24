@@ -920,11 +920,13 @@ static void test_ui_full_signed_in_flows(void)
 
     /* Verify splashes */
     check_cond(has_splash("Loading playlists..."), "loading playlists splash");
-    check_cond(has_splash("Download queued: Starlight"), "download queued splash");
+    check_cond(has_splash("Y2 is downloading:\nStarlight\nIt will appear in your library."),
+               "download feedback splash");
     check_cond(has_splash("Your Y2 is out of space."), "download error detail splash");
     check_cond(has_splash("Loading Liked Music..."), "loading liked splash");
     check_cond(has_splash("Searching..."), "searching splash");
-    check_cond(has_splash("Download queued: Around the World"), "search download splash");
+    check_cond(has_splash("Y2 is downloading:\nAround the World\nIt will appear in your library."),
+               "search download feedback splash");
     check_cond(has_splash("Signed out"), "signed out splash");
 
     /* Verify account do_menu items before and after refresh */

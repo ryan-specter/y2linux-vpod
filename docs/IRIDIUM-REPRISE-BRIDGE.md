@@ -325,7 +325,10 @@ disconnect and forget: the extension starts operation 8, 9, 3 or 5 with 29,
 polls 30 on the Progress page (Menu cancels with 31), parses the finished
 reply with its existing state model, and shows a result dialog on failure.
 The synchronous forms in `wifi_state.c` and `bt_state.c` stay for host tests
-and fast status refreshes.
+and fast status refreshes. The native Rockbox Bluetooth and Wi-Fi plugins use
+the same job calls for scan and connect/join, drawing `splash_progress` with
+the host's `@progress` percent and text while the guest stays responsive;
+`podium-radio-ctl` prints those progress lines for scan and join/connect.
 
 To add a new installable kind, add it to `iridium-install`'s `row_for`,
 `rows_for`, `stage_one` and `do_apply`, add its host KIND to the operation

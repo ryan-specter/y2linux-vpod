@@ -57,10 +57,18 @@ void bt_model_init(struct bt_model *m);
  * m->status_err set). */
 int bt_model_refresh(struct bt_model *m);
 
+/* Progress callback for a host job. Return 1 to keep waiting, 0 to cancel. */
+typedef int (*bt_model_progress_fn)(int percent, const char *text, void *ctx);
+
 /* Run an 8-second discovery scan (RB_OP_BT_SCAN "8"), refresh controller and
  * known devices, and merge any scan rows into m->devs (deduplicated & sorted).
  * Returns 1 on success, 0 on failure (with m->notice set). */
 int bt_model_scan(struct bt_model *m);
+
+/* Same as bt_model_scan(), but runs the scan as a host job (op 29) so the
+ * guest stays responsive while `progress` updates the plugin's splash. Falls
+ * back to the synchronous call when the host has no job support. */
+int bt_model_scan_job(struct bt_model *m, bt_model_progress_fn progress, void *ctx);
 
 /* Toggle adapter power (RB_OP_BT_POWER "on"/"off") and refresh state.
  * Returns 1 on success, 0 on failure (with m->notice set). */
@@ -69,6 +77,12 @@ int bt_model_toggle_power(struct bt_model *m);
 /* Pair if needed and connect device `idx` via RB_OP_BT_CONNECT, then refresh.
  * No-op returning 0 if `idx` is out of range; stores failure text in m->notice. */
 int bt_model_connect(struct bt_model *m, uint32_t idx);
+
+/* Same as bt_model_connect(), but runs the connect as a host job (op 29) so
+ * the guest stays responsive while `progress` updates the plugin's splash.
+ * Falls back to the synchronous call when the host has no job support. */
+int bt_model_connect_job(struct bt_model *m, uint32_t idx,
+                         bt_model_progress_fn progress, void *ctx);
 
 /* Disconnect device `idx` via RB_OP_BT_DISCONNECT, then refresh.
  * No-op returning 0 if `idx` is out of range; stores failure text in m->notice. */

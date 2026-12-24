@@ -47,6 +47,11 @@ is lost.
 - The site says plainly that vPod is an iPod Classic emulator and that Iridium is the Linux distribution
   forked from Y2Linux that it runs on. Keep those two definitions near the top of the home page and in
   the footer and mini-site copy so searches for an iPod Classic emulator find the project.
+- Every firmware page, first-evening guide and story that explains the Quick Menu names the buttons as
+  **Menu/Back + Select/OK**, says it works at any time on every firmware, and says Bluetooth, Wi-Fi and
+  Audio Output settings are in it. Rockbox, PodBox and RockPod pages and mini-sites also say that the
+  Bluetooth and Wi-Fi Rockbox add-ons are a work in progress. The Rockbox first evening covers USB file
+  copying without iTunes, themes from themes.rockbox.org and hidden folders on Mac and Linux.
 - No download is offered until there is a public package.
 - The player on the pages is the silver Y2 itself, never a drawing. Its wheel carries the symbols printed on the real one.
 - FM radio and voice recording are not supported yet. Every page that comes near them says so and links to `ipod-classic/#not-yet`.

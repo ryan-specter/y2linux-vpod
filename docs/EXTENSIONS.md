@@ -180,7 +180,8 @@ credits<TAB>Credits<TAB>1.0.0<TAB><sha256><TAB>1234<TAB>credits.rock
 - It stages the plugin through the ABI-aware helper for every `.rockbox` and `.rockbox-*` profile on the mounted vPod drive and in the internal disk copy at `/data/podium/disk/`.
 - Where the build's plugin header matches Rockbox 4.0, it installs the native add-on.
 - Where the build has a plugin loader but a different ABI, it generates a tiny hypercall plugin carrying that build's own header for the same host page.
-- A fork without a plugin loader, including PodBox 26.12.19, cannot load `.rock` plugins; its host Quick Menu remains available with Menu + Select.
+- A fork without a plugin loader, including PodBox 26.12.19, cannot load `.rock` plugins; its host Quick Menu remains available with Menu/Back + Select/OK.
+- The Bluetooth and Wi-Fi add-ons are a work in progress. Bluetooth, Wi-Fi and Audio Output settings are always available at any time on any firmware from the host Quick Menu with Menu/Back + Select/OK.
 
 Rockbox add-ons update in place and are not removed by `--remove`; the next `--update-all` stages them again. Path-like or `..` ids and filenames are rejected when the catalog is read and again before copying.
 

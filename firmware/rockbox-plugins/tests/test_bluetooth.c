@@ -749,12 +749,13 @@ static void test_plugin_ui_flows(void)
           "forget confirmation lines match");
 
     /* Verify progress & result splashes. */
-    check(ui_has_splash(0, "Scanning (8s)..."), "scan progress splash");
+    check(ui_has_splash(0, "Y2 is scanning for Bluetooth devices..."),
+          "scan progress splash");
     check(ui_has_splash(RB_HZ * 2, "Found 5 devices"), "scan result splash");
     check(ui_has_splash(RB_HZ * 2, "Audio: Sony WH-1000XM5"), "audio route result splash");
     check(ui_has_splash(RB_HZ * 2, "Disconnected"), "disconnect result splash");
     check(ui_has_splash(RB_HZ * 2, "Forgot Keyboard"), "forget result splash");
-    check(ui_has_splash(0, "Connecting..."), "connect progress splash");
+    check(ui_has_splash(0, "Y2 is connecting..."), "connect progress splash");
     check(ui_has_splash(RB_HZ * 2, "Connected to JBL Flip"), "connect result splash");
 
     /* Verify exact hypercalls dispatched. */

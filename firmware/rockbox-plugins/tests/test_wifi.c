@@ -811,11 +811,12 @@ static void test_plugin_e2e_full_flow(void)
     check(kbd_was_zeroed == 1, "passphrase buffer zeroed before every kbd_input");
 
     /* Verify rendered splashes across the entire session */
-    check(splash_seen(0, "Scanning..."), "e2e splash Scanning...");
+    check(splash_seen(0, "Y2 is scanning for Wi-Fi networks..."),
+          "e2e splash scanning");
     check(splash_seen(RB_HZ * 2, "Passwords are 8 to 63 characters"),
           "e2e splash short password error");
-    check(splash_seen(0, "Connecting to Neighbor5G..."),
-          "e2e splash Connecting to Neighbor5G...");
+    check(splash_seen(0, "Y2 is connecting to Neighbor5G..."),
+          "e2e splash connecting");
     check(splash_seen(RB_HZ * 2, "Connected to Neighbor5G"),
           "e2e splash Connected to Neighbor5G");
     check(splash_seen(RB_HZ * 2, "Connected to FreeWiFi"),
