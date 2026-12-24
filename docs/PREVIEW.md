@@ -125,10 +125,16 @@ To turn it on, open **Settings > Remote Access** (or **Quick Menu > Advanced > D
 - To run setup again or wipe the card, open **Settings > Reset** and choose **Set up again** (keeps your music) or **Erase microSD Card** (erases everything on the card).
 - To return to stock Innioasis Y2 firmware, flash the stock package with Innioasis Updater CE, SP Flash Tool (**Download Only**), or `mtkclient`. Because this install never writes the preloader, bootloader, or NVRAM, the stock recovery path stays intact.
 
+## Video playback
+
+RepriseOS plays H.264 movies with sound. Playback, pause and resume, replay and scrubber-OSD seeking are confirmed on the Y2 with the 24 December package: press Select/OK while a film plays to open the scrubber, turn the wheel to move the playhead, and press Select/OK to jump. Holding Next or Previous to seek still leaves a green picture after release, and is a follow-up fix. Rockbox 4.0 plays MPEG-1 (320x240) video with sound; hold Previous to rewind and Next to fast-forward, then let go to carry on. That passed on the Colima test bench only, and Y2 playback is not yet measured.
+
 ## Not tested yet
 
-Parts of this preview have only been verified in a Linux emulator rig or on earlier builds, not yet on a real Y2 with the 2026-12-22 preview package:
+Parts of this preview have only been verified in a Linux emulator rig or on earlier builds, not yet on a real Y2 with the current preview package:
 
+- Rockbox video on the Y2. Stock Rockbox 4.0 MPEG-1 playback and held Previous/Next seek passed on the Colima rig only; software decoding is slow on the rig.
+- Held Previous/Next seek on RepriseOS. Scrubber-OSD seeking works on the Y2; holding Next/Previous still leaves a green picture after release.
 - First-start card setup on a real Y2. FAT32 setup, booting the prepared guest after setup, reusing an existing FAT32 card after a data wipe, Developer-menu Erase and Erase as HFS+, and no-card handling passed in the Linux chroot and emulator rig on 2026-12-23, but physical card timing and the Y2's 32-bit HFS+ kernel driver have not been tested together on a real player yet.
 - Full Mac Finder/Apple Music and Windows iTunes/Apple Devices sync on the 2026-12-22 build. A real Y2 running today's build booted RepriseOS and appeared to a Mac as an iPod, and an earlier build (2026-12-18) completed a live Mac sync, but a full sync, eject, replug, **Connect now**, **Alternative** USB mode, and Windows syncing have not been run on a real Y2 on this build (today's passthrough/eject/replug tests ran in the Linux USB rig only).
 - Physical microSD card swaps between two Y2 players and hot-swapping cards on a real Y2.
