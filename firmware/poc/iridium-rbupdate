@@ -165,6 +165,21 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Re-stage our bespoke add-ons (Wi-Fi, Bluetooth, YouTube Music, Audio
+# Output, ...) after a build folder is copied or replaced. The helper picks
+# native plugins for the Rockbox 4.0 ABI and generated hypercall plugins for
+# forks with another plugin ABI, and refreshes the internal disk copy too.
+stage_addons() {
+    helper=${IRIDIUM_ROCKBOX_ADDONS:-/usr/bin/iridium-rockbox-addons}
+    [ -x "$helper" ] || return 0
+    "$helper" --all "$MNT" >/dev/null 2>&1 || :
+    rbdisk=${IRIDIUM_RB_DISK:-/data/podium/disk}
+    if [ "$rbdisk" != "$MNT" ] && [ -d "$rbdisk" ]; then
+        "$helper" --all "$rbdisk" >/dev/null 2>&1 || :
+    fi
+    return 0
+}
+
 if [ "$FROM_DISK" = "1" ]; then
     printf '@progress 10 Preparing Rockbox\n'
 else
@@ -198,8 +213,50 @@ fi
 [ -d "$MNT" ] || die "mount directory $MNT missing"
 
 TARGET="$MNT/$RB_FOLDER"
+
+# rb_root.c exchanges the root's .rockbox entry with .rockbox-<id> while a
+# fork runs, and refuses to start when either folder is absent. The card may
+# hold only the fork folder (for example after a flash whose first install
+# copied .rockbox-ipod6g); keep a complete stock folder beside it as well.
+# The stock folder is only created when missing or incomplete, so a build's
+# own settings there are not replaced on every update.
+ensure_stock() {
+    [ "$FORK" = "default" ] && return 0
+    [ -s "$MNT/.rockbox/rockbox.ipod" ] && return 0
+    src=${1:-$TARGET}
+    [ -s "$src/rockbox.ipod" ] || return 0
+    STAGE_STOCK="$MNT/.rbstock-$$"
+    rm -rf "$STAGE_STOCK"
+    if ! cp -a "$src" "$STAGE_STOCK"; then
+        rm -rf "$STAGE_STOCK"
+        return 1
+    fi
+    rm -rf "$MNT/.rockbox"
+    if ! mv "$STAGE_STOCK" "$MNT/.rockbox"; then
+        rm -rf "$STAGE_STOCK"
+        return 1
+    fi
+    return 0
+}
+
 if [ "$FROM_DISK" = "1" ]; then
-    [ -e "$TARGET" ] && die "$RB_FOLDER is already on the vPod drive"
+    if [ -e "$TARGET" ]; then
+        # A complete fork folder with no stock folder is the reported first-run
+        # state: repair the missing stock folder instead of refusing. When both
+        # are present the existing folder is protected as before.
+        if [ "$FORK" != "default" ] && [ -s "$TARGET/rockbox.ipod" ] &&
+           [ ! -s "$MNT/.rockbox/rockbox.ipod" ]; then
+            if ! ensure_stock "$TARGET"; then
+                die "failed to put .rockbox on the vPod drive"
+            fi
+            stage_addons
+            sync
+            printf '@progress 100 Rockbox ready\n'
+            printf 'ok\trestored %s\n' "$FORK"
+            exit 0
+        fi
+        die "$RB_FOLDER is already on the vPod drive"
+    fi
     printf '@progress 30 Copying Rockbox files\n'
     STAGE_TARGET="$MNT/.rbcopy-$$"
     rm -rf "$STAGE_TARGET"
@@ -213,6 +270,10 @@ if [ "$FROM_DISK" = "1" ]; then
         die "failed to put $RB_FOLDER on the vPod drive"
     fi
     STAGE_TARGET=
+    if ! ensure_stock "$TARGET"; then
+        die "failed to put .rockbox on the vPod drive"
+    fi
+    stage_addons
     sync
     printf '@progress 100 Rockbox ready\n'
     printf 'ok\trestored %s\n' "$FORK"
@@ -230,6 +291,10 @@ else
     [ -d "$BAK" ] && mv "$BAK" "$TARGET"
     die "failed to copy updated $RB_FOLDER onto vPod drive"
 fi
+if ! ensure_stock "$TARGET"; then
+    die "failed to put .rockbox on the vPod drive"
+fi
+stage_addons
 sync
 printf '@progress 100 Rockbox updated\n'
 echo "ok\tupdated $FORK"

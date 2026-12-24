@@ -88,6 +88,9 @@ void usb_bridge_guest_run(int run) { (void)run; }
 void usb_bridge_ctrl_in(const uint8_t *data, uint32_t len) { (void)data; (void)len; }
 void usb_bridge_ctrl_ack(void) {}
 void usb_bridge_ctrl_stall(void) {}
+void usb_bridge_ctrl_in_tok(unsigned token, const uint8_t *data, uint32_t len) { (void)token; usb_bridge_ctrl_in(data, len); }
+void usb_bridge_ctrl_ack_tok(unsigned token) { (void)token; usb_bridge_ctrl_ack(); }
+void usb_bridge_ctrl_stall_tok(unsigned token) { (void)token; usb_bridge_ctrl_stall(); }
 int usb_bridge_vbus(void) { return 1; }
 void usb_bridge_log(const char *fmt, ...) { (void)fmt; }
 
@@ -603,7 +606,7 @@ static void run_csw_after_reset(void) {
     assert(!(rd32(td + 4) & 0x80u));                     /* TD completed */
 
     const uint8_t set_config[8] = { 0x00, 0x09, 1, 0, 0, 0, 0, 0 };
-    arc_setup(set_config, NULL, 0, 0);
+    arc_setup(set_config, NULL, 0, 0, 0);
     set_td(td, 1u, 13);
     wr32(qh + 8, td);
     assert(arc_access(0xc50001b0u, 1, &val, 4) == 1);

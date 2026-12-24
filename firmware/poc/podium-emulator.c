@@ -1436,7 +1436,7 @@ static int start_setup(const char *why)
 #define FRAMEOUT_EVENT_CLICK 1       /* the guest pulsed its piezo */
 #define FRAMEOUT_EVENT_VOLUME 2      /* value: left | right << 16, attenuation in cB */
 #define FRAMEOUT_EVENT_BACKLIGHT 3   /* value: 0 = dark, 1-32 = brightness */
-#define FRAMEOUT_EVENT_RADIO 4       /* value: the radio menu page (0 top, 1 Bluetooth, 2 Wi-Fi) */
+#define FRAMEOUT_EVENT_RADIO 4       /* value: the radio menu page (0 top, 1 Bluetooth, 2 Wi-Fi, 3 Wi-Fi setup, 4 Audio Output, 5 YouTube Music) */
 #define FRAMEOUT_EVENT_AUDIO_RATE 5  /* value: I2S sample rate in Hz */
 #define FRAMEOUT_EVENT_GAME 6        /* value: 0; the guest asked Iridium to install the requested games */
 
@@ -2000,7 +2000,7 @@ static void hal_event(uint16_t kind, uint32_t value)
                 }
             } else {
                 warned = 0;
-                radio.requested = (int)(value > 2 ? 0 : value) + 1;
+                radio.requested = (int)(value > 5 ? 0 : value) + 1;
             }
         }
     } else if (kind == FRAMEOUT_EVENT_BACKLIGHT) {
@@ -5080,7 +5080,7 @@ static int capture_frame(const struct panel *panel, const char *path)
  * screen and the audio route when it closes. */
 static void radio_poll(struct runtime *runtime, struct panel *panel, struct surface *surface)
 {
-    static const char *const pages[] = { "", "bluetooth", "wifi", "wifi-setup" };
+    static const char *const pages[] = { "", "bluetooth", "wifi", "wifi-setup", "output", "youtube" };
 
     if (radio.pid > 0) {
         if (waitpid(radio.pid, NULL, WNOHANG) != radio.pid)

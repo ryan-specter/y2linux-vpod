@@ -569,8 +569,10 @@ void arc_reset(void) {
     update_irq();
 }
 
-void arc_setup(const uint8_t setup[8], const uint8_t *data, uint32_t len, int local) {
+void arc_setup(const uint8_t setup[8], const uint8_t *data, uint32_t len, int local,
+               unsigned token) {
     uint32_t qh = qh_addr(0);
+    (void)token;
     REG(R_PORTSC1) &= ~PORTSC_RESET;
     arc.ctrl_local = local;
     arc.ctrl_in = (setup[0] & 0x80) != 0;

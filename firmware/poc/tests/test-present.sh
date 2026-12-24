@@ -103,7 +103,15 @@ run_ctl rockbox acc-mic on > /dev/null || fail "acc-mic on failed"
 mkdir -p "$tmp/fm"
 printf '1\n' > "$tmp/fm/power"
 printf '91700\n' > "$tmp/fm/frequency"
-run_ctl rockbox acc-fm on > /dev/null || fail "acc-fm on failed"
+# Rockbox has no FM radio path: attaching it must be refused, while turning
+# an already-attached remote off stays allowed.
+if run_ctl rockbox acc-fm on > "$tmp/rb-fm.txt" 2>&1; then
+    fail "Rockbox was allowed the FM radio accessory"
+fi
+grep -q "^error	.*FM" "$tmp/rb-fm.txt" || fail "the Rockbox FM refusal is unclear"
+run_ctl rockbox acc-fm off > /dev/null || fail "Rockbox could not clear an old FM choice"
+# The iPod software can attach and withdraw the radio remote.
+run_ctl ipod acc-fm on > /dev/null || fail "acc-fm on failed for the iPod software"
 [ "$(cat "$tmp/fm/power")" = 1 ] || fail "the menu powered the tuner itself"
 [ "$(cat "$tmp/fm/frequency")" = 91700 ] || fail "the menu tuned the tuner itself"
 [ "$(cat "$tmp/acc/fm-device")" = alsa:plughw:0,2 ] || fail "the tuner capture was not recorded"
@@ -111,20 +119,20 @@ run_ctl rockbox acc-fm on > /dev/null || fail "acc-fm on failed"
 # The guest's Radio Remote writes the station it tunes. Toggling the menu
 # switch must preserve that frequency line and never touch the tuner itself.
 printf 'on\n101700\n' > "$tmp/acc/fm"
-run_ctl rockbox acc-state > "$tmp/acc.txt" || fail "acc-state failed"
+run_ctl ipod acc-state > "$tmp/acc.txt" || fail "acc-state failed"
 grep -qx "mic	on" "$tmp/acc.txt" || fail "acc-state misses the microphone"
 grep -qx "fm	on" "$tmp/acc.txt" || fail "acc-state misses the FM radio"
 grep -qx "freq	101700" "$tmp/acc.txt" || fail "acc-state misses the frequency"
 grep -qx "mic_available	1" "$tmp/acc.txt" || fail "acc-state misses the microphone device"
 grep -qx "fm_available	1" "$tmp/acc.txt" || fail "acc-state misses the FM device"
-run_ctl rockbox acc-fm off > /dev/null || fail "acc-fm off failed"
+run_ctl ipod acc-fm off > /dev/null || fail "acc-fm off failed"
 [ "$(cat "$tmp/fm/power")" = 1 ] || fail "the menu powered the tuner off itself"
 [ "$(sed -n 1p "$tmp/acc/fm")" = off ] || fail "the FM switch was not cleared"
 [ "$(sed -n 2p "$tmp/acc/fm")" = 101700 ] || fail "switching the radio dropped the station"
-run_ctl rockbox acc-fm on > /dev/null || fail "acc-fm on again failed"
+run_ctl ipod acc-fm on > /dev/null || fail "acc-fm on again failed"
 [ "$(cat "$tmp/fm/frequency")" = 91700 ] || fail "the menu retuned on attach"
 [ "$(sed -n 2p "$tmp/acc/fm")" = 101700 ] || fail "reattaching dropped the station"
-run_ctl rockbox acc-fm on 12 > /dev/null 2>&1 && fail "acc-fm still accepted a frequency"
+run_ctl ipod acc-fm on 12 > /dev/null 2>&1 && fail "acc-fm still accepted a frequency"
 run_ctl rockbox mic-source bogus >/dev/null 2>&1 && fail "mic-source accepted an unknown source"
 pass "ctl state and capability gating"
 
@@ -248,18 +256,23 @@ menu "dsdsb" "$tmp/log13" "$tmp/ui13" ipod
 grep -qx "usb-prefer linux" "$tmp/log13" || fail "the Mode row never switched to Alternative"
 pass "menu switches the USB mode in one press"
 
-# With the radio remote attached the top page must not offer a radio of its
-# own: the firmware's Radio menu is the radio then. Row 0 says so and does
-# nothing (no acc-fm verb), and the rest of the page keeps its place, so the
-# connection page is still reachable.
-mkdir -p "$tmp/ui6" "$tmp/ui7"
+# The top-page FM Radio row toggles the radio remote both ways for the iPod
+# software (including withdrawing it while attached), and is not offered at
+# all for Rockbox.
+mkdir -p "$tmp/ui6" "$tmp/ui7" "$tmp/ui6r" "$tmp/ui7r"
 : > "$tmp/log6"
 menu "sb" "$tmp/log6" "$tmp/ui6" ipod on
-grep -q "^acc-fm" "$tmp/log6" && fail "the page still offers a radio while the remote is attached"
+grep -qx "acc-fm off" "$tmp/log6" || fail "the attached radio remote could not be turned off from the top page"
+: > "$tmp/log6b"
+menu "sb" "$tmp/log6b" "$tmp/ui6" ipod off
+grep -qx "acc-fm on" "$tmp/log6b" || fail "the top page did not turn the radio remote on"
+: > "$tmp/log6r"
+menu "sb" "$tmp/log6r" "$tmp/ui6r" rockbox on
+grep -q "^acc-fm" "$tmp/log6r" && fail "Rockbox was still offered the FM radio row"
 : > "$tmp/log7"
 menu "dddddddddddssdssddsb" "$tmp/log7" "$tmp/ui7" ipod on
 grep -qx "present" "$tmp/log7" || fail "the connection page moved when the radio row changed"
-pass "menu hands the radio to the firmware once the remote is attached"
+pass "FM radio toggles off for the iPod software and is hidden for Rockbox"
 
 # Restart iPod and Shut Down iPod are on the top page. Both ask first, then send
 # their verb. Shutting down also closes the menu so the selector can own the

@@ -102,6 +102,7 @@ BT_PREF=${PODIUM_BT_PREF:-/data/bluetooth/preferred-audio}
 BT_ROUTE_STATE=${PODIUM_BT_ROUTE_STATE:-/run/podium/bt-route-state}
 BT_ENABLED_FILE=${PODIUM_BT_ENABLED_FILE:-/data/bluetooth/enabled}
 WPA="wpa_cli -i wlan0"
+TAB=$(printf '\t')
 # bt-route-watch follows the active guest's mode every pass; every other
 # command resolves its fork once here.
 if [ "${1:-}" = bt-route-watch ] && [ -z "${PODIUM_CONFIG_DIR:-}" ]; then
@@ -547,6 +548,79 @@ bt-route-watch)
 route)
     if [ $# -ge 2 ]; then route_set "$2"; ok; fi
     cat "$ROUTE" 2>/dev/null || echo default;;
+features)
+    # Capability lines for the guest plugin menus (docs/GUEST-MENUS.md).
+    printf 'remote\tyes\n'
+    if [ -x /usr/bin/podium-wireless ]; then printf 'wireless\tyes\n'; else printf 'wireless\tno\n'; fi
+    if command -v iridium-youtube-ctl >/dev/null 2>&1; then printf 'youtube\tyes\n'; else printf 'youtube\tno\n'; fi;;
+audio-routes)
+    # The same outputs the Linux Audio Output menu offers, as
+    # <id>\t<label>\t<active 0|1> lines for the Rockbox plugin.
+    cur=$(cat "$ROUTE" 2>/dev/null | tr -d '\r\n' || :); [ -n "$cur" ] || cur=default
+    sending=0; send_name=
+    if [ -s "$PODIUM_WIRELESS_DIR/state" ]; then
+        if IFS="$TAB" read -r st proto send_name < "$PODIUM_WIRELESS_DIR/state"; then
+            [ "$st" = sending ] && sending=1
+        fi
+    fi
+    if [ "$sending" = 0 ] && { [ "$cur" = default ] || [ -z "$cur" ]; }; then defact=1; else defact=0; fi
+    printf 'default\tAutomatic\t%s\n' "$defact"
+    if [ "$sending" = 0 ] && [ "$cur" = speaker ]; then sact=1; else sact=0; fi
+    printf 'speaker\tSpeaker\t%s\n' "$sact"
+    if [ "$sending" = 0 ] && [ "$cur" = headphones ]; then hact=1; else hact=0; fi
+    printf 'headphones\tWired headphones\t%s\n' "$hact"
+    if command -v bluetoothctl >/dev/null 2>&1; then
+        btctl devices 2>/dev/null | while read -r _ addr name; do
+            case "$addr" in ??:??:??:??:??:??) ;; *) continue;; esac
+            info=$(btctl info "$addr")
+            kind=other
+            case "$info" in *0000110b-0000-1000-8000-00805f9b34fb*|*"Audio Sink"*) kind=audio;; esac
+            case "$(info_field "$info" Icon)" in audio-*) kind=audio;; esac
+            [ "$kind" = audio ] || continue
+            flags=
+            [ "$(info_field "$info" Paired)" = yes ] && flags="${flags}P"
+            [ "$(info_field "$info" Connected)" = yes ] && flags="${flags}C"
+            [ -n "$flags" ] || continue
+            alias=$(info_field "$info" Alias)
+            if [ "$sending" = 0 ] && printf '%s' "$cur" | grep -q "$addr"; then act=1; else act=0; fi
+            printf 'bluealsa:DEV=%s,PROFILE=a2dp\t%s\t%s\n' "$addr" "${alias:-${name:-$addr}}" "$act"
+        done
+    fi
+    if [ -s "$PODIUM_WIRELESS_DIR/devices.tsv" ]; then
+        while IFS="$TAB" read -r id proto name _rest; do
+            [ -n "$id" ] && [ -n "$name" ] || continue
+            if [ "$sending" = 1 ] && [ "$send_name" = "$name" ]; then act=1; else act=0; fi
+            printf 'wireless:%s\t%s\t%s\n' "$id" "$name" "$act"
+        done < "$PODIUM_WIRELESS_DIR/devices.tsv"
+    fi;;
+audio-route)
+    id=${2:-}; [ -n "$id" ] || fail usage
+    case "$id" in
+        default|"") route_set ""; ok;;
+        speaker|headphones)
+            /usr/bin/podium-wireless --stop >/dev/null 2>&1 || :
+            route_set "$id"; ok;;
+        bluealsa:*)
+            /usr/bin/podium-wireless --stop >/dev/null 2>&1 || :
+            route_set "$id"; ok;;
+        wireless:*)
+            wid=${id#wireless:}; [ -n "$wid" ] || fail "unknown audio output"
+            [ -x /usr/bin/podium-wireless ] || fail "the wireless sender is not installed"
+            /usr/bin/podium-wireless --stop >/dev/null 2>&1 || :
+            mkdir -p "$PODIUM_WIRELESS_DIR"
+            setsid /usr/bin/podium-wireless --send "$wid" \
+                >"$PODIUM_WIRELESS_DIR/start.log" 2>&1 </dev/null &
+            for _ in $(seq 1 40); do
+                state=$(cat "$PODIUM_WIRELESS_DIR/state" 2>/dev/null)
+                case "$state" in
+                sending*) ok;;
+                error*) fail "$(printf '%s' "$state" | cut -f2-)";;
+                esac
+                sleep 0.25
+            done
+            fail "the receiver did not start";;
+        *) fail "unknown audio output";;
+    esac;;
 wifi-state)
     st=$($WPA status 2>/dev/null)
     state=$(printf '%s\n' "$st" | sed -n 's/^wpa_state=//p')
@@ -793,6 +867,10 @@ mic-watch)
 acc-fm)
     case "${2:-}" in on|off) ;; *) fail usage;; esac
     [ -z "${3:-}" ] || fail "the guest controls FM tuning; acc-fm only attaches the radio remote"
+    case "$(guest_now)" in
+        rockbox|rockbox:*)
+            [ "$2" = off ] || fail "Rockbox has no FM radio accessory; only the iPod software can attach it" ;;
+    esac
     if [ "$2" = on ] && ! fm_available; then
         fail "no FM source: install the MT6627 firmware or name one with PODIUM_FM_CAPTURE or $ACC_DIR/fm.pcm"
     fi

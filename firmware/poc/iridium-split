@@ -545,6 +545,11 @@ stage)
                     [ -d "$rb" ] && mkdir "$_mnt/.rockbox" && break
                 done
             fi
+            # Every staged profile gets our add-ons: native where the plugin
+            # ABI matches, generated hypercall plugins for other forks.
+            if [ -x /usr/bin/iridium-rockbox-addons ]; then
+                /usr/bin/iridium-rockbox-addons --all "$_mnt" >/dev/null 2>&1 || :
+            fi
             sync
             # A volume left mounted makes the next setup fail to mount it; the
             # card is set up, but the caller must reboot before using it.
