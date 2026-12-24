@@ -289,6 +289,39 @@ int main(void)
     wr(DIEPINT(0), 0xffu);
     printf("read: two packets, one 100-byte answer\n");
 
+    /* RepriseOS/OSOS leave endpoint 0 OUT armed from the SETUP handler and do
+     * not re-arm it after a multi-packet read before the status arrives. The
+     * 149-byte configuration descriptor is followed by the host's local power
+     * request and SET_CONFIGURATION. The status must go into the existing arm,
+     * and the next SETUP must follow once the guest has cleared it
+     * (measured on the Y2: SET_CONFIGURATION waited for the 5 s host timeout). */
+    {
+        static uint8_t longcfg[149];
+        unsigned before;
+
+        for (i = 0; i < (int)sizeof longcfg; i++)
+            longcfg[i] = (uint8_t)(i * 3 + 1);
+        setup(0x80, 6, 0x0200, 149, 0);
+        wr(DOEPINT(0), 0xffu);
+        arm_ep0_out();                   /* the setup handler's existing arm */
+        wr(DOEPINT(0), 0xffu);
+        send_in(0, 0x2000, longcfg, 64);
+        send_in(0, 0x2100, longcfg + 64, 64);
+        send_in(0, 0x2200, longcfg + 128, 21);
+        assert(ctrl_in_n == 3 && ctrl_in_len == 149 &&
+               !memcmp(ctrl_in_data, longcfg, sizeof longcfg));
+        assert(rd(DOEPINT(0)) & XFERCOMP); /* status into the existing arm */
+        wr(DOEPINT(0), 0xffu);           /* guest handles the status */
+        wr(DIEPINT(0), 0xffu);
+        before = dwc2_setups_delivered();
+        setup(0x00, 5, 2, 0, 1);         /* bridge's next request */
+        assert(dwc2_setups_delivered() == before + 1);
+        assert(mem[SETUP_AT] == 0x00 && mem[SETUP_AT + 1] == 5);
+        send_in(0, 0x2000, NULL, 0);     /* guest acknowledges it */
+        wr(DIEPINT(0), 0xffu);
+    }
+    printf("read: status sent into existing EP0 arm; next SETUP delivered\n");
+
     /* SET_CONFIGURATION: no data stage, the guest's status is the answer. */
     setup(0x00, 9, 1, 0, 0);
     wr(DOEPINT(0), 0xffu);

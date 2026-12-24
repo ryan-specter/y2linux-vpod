@@ -126,8 +126,8 @@ static void read_meta(void) {
     }
 }
 
-/* Start the decoder on the file the media named. */
-static int decode_start(void) {
+/* Start the decoder on the file the media named, at start_ms into the film. */
+static int decode_start_at(int start_ms) {
     if (make_fifo() < 0) {
         fprintf(stderr, "video: no writable tmp for the video fifo\n");
         return -1;
@@ -150,7 +150,7 @@ static int decode_start(void) {
     g_paused_total = 0;
     g_dsp_jobs = 0;
     g_dsp_job_at = 0;
-    g_started = now_ms();
+    g_started = now_ms() - start_ms;
 
     g_pid = fork();
     if (g_pid == 0) {
@@ -158,7 +158,9 @@ static int decode_start(void) {
         cloexec_from(3);
         const char *helper = getenv("PODIUM_VIDEO");
         if (!helper || !*helper) helper = "/data/podium/bin/podium-video";
-        execl(helper, "podium-video", g_file, g_fifo, g_meta, (char *)NULL);
+        char arg[32];
+        snprintf(arg, sizeof arg, "%d", start_ms > 0 ? start_ms : 0);
+        execl(helper, "podium-video", g_file, g_fifo, g_meta, arg, (char *)NULL);
         fprintf(stderr, "video: cannot run %s: %s\n", helper, strerror(errno));
         _exit(127);
     }
@@ -170,9 +172,11 @@ static int decode_start(void) {
     }
     g_active = 1;
     if (g_host_hook) g_host_hook(1);
-    fprintf(stderr, "video: decoding %s (pid %d)\n", g_file, (int)g_pid);
+    fprintf(stderr, "video: decoding %s from %d ms (pid %d)\n", g_file, start_ms, (int)g_pid);
     return 0;
 }
+
+static int decode_start(void) { return decode_start_at(0); }
 
 /* The select only arms the wait; decode_start runs when the media names a
  * file (or the wait ends and the fallback is used). */
@@ -234,6 +238,22 @@ void video_pause(int on) {
 }
 
 int video_paused(void) { return g_paused; }
+
+int video_seek(int ms) {
+    if (!g_active && g_pid <= 0) return -1;
+    if (!g_file[0]) return -1;
+    if (ms < 0) ms = 0;
+    if (g_duration > 0 && ms > g_duration) ms = g_duration;
+    int paused = g_paused;
+    char file[sizeof g_file];
+    snprintf(file, sizeof file, "%s", g_file);
+    video_stop();
+    snprintf(g_file, sizeof g_file, "%s", file);
+    if (decode_start_at(ms) < 0) return -1;
+    if (paused) video_pause(1);
+    fprintf(stderr, "video: seek to %d ms%s\n", ms, paused ? " (paused)" : "");
+    return 0;
+}
 int video_active(void) { return g_active; }
 int video_audio_rate(void) { return g_active ? g_audio_rate : 0; }
 void video_set_sink(int (*sink)(const uint8_t *, int, int)) { g_sink = sink; }

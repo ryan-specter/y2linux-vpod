@@ -2664,6 +2664,93 @@ int main(void) {
         s5l8702_video_set_decoder_active(0);
     }
 
+    /* 9d. Movie plane with a cropped, horizontally scaled source window:
+     * RepriseOS programs +0x030/+0x034 to source x=40..280 for a 320-wide
+     * 4:3-SAR frame so the 240-wide window fills the 320-wide screen. The
+     * decoder must still be given the full 320x240 buffer; only the blit
+     * crops. Separate allocations make the Y/U/V gaps useless, so this also
+     * guards the preview-pane geometry fix. */
+    {
+        uint8_t *my = s5l8702_ram_ptr(0x08800000u, 320u * 240u);
+        uint8_t *mu = s5l8702_ram_ptr(0x08820000u, 160u * 120u);
+        uint8_t *mv = s5l8702_ram_ptr(0x08835000u, 160u * 120u);
+        assert(my && mu && mv);
+        memset(my, 0, 320u * 240u);
+        memset(mu, 128, 160u * 120u);
+        memset(mv, 128, 160u * 120u);
+
+        s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u); /* orange BG */
+        s5l8702_mem_write(0x3890002cu, 4, 0x00a00140u); /* ys=320 uvs=160 */
+        s5l8702_mem_write(0x38900030u, 4, (40u << 16) | 0u);
+        s5l8702_mem_write(0x38900034u, 4, (280u << 16) | 240u);
+        s5l8702_mem_write(0x38900038u, 4, 0x08800000u);
+        s5l8702_mem_write(0x3890003cu, 4, 0x08820000u);
+        s5l8702_mem_write(0x38900040u, 4, 0x08835000u);
+        s5l8702_mem_write(0x38900044u, 4, 0u);
+        s5l8702_mem_write(0x3890004cu, 4, 0x0c001000u); /* hsc=0.75, vsc=1 */
+        s5l8702_mem_write(0x38900050u, 4, 0u);
+        s5l8702_mem_write(0x38900054u, 4, (320u << 16) | 240u);
+        s5l8702_mem_write(0x38900088u, 4, 320u);
+        s5l8702_mem_write(0x3890008cu, 4, 8u << 8);
+        s5l8702_mem_write(0x38900090u, 4, 0u);
+        s5l8702_mem_write(0x38900094u, 4, (320u << 16) | 240u);
+        s5l8702_mem_write(0x3890009cu, 4, 0u);
+        s5l8702_mem_write(0x389000d4u, 4, 1u);
+        s5l8702_mem_write(0x389000d8u, 4, 0u);
+        s5l8702_mem_write(0x389000e0u, 4, 0u);
+        s5l8702_mem_write(0x389000e8u, 4, 0u);
+        s5l8702_mem_write(0x38900008u, 4, 1u << 4);
+
+        struct s5l_video_plane vp;
+        assert(s5l8702_video_plane(&vp) == 1);
+        assert(vp.width == 320 && vp.height == 240);
+        assert(vp.y == my && vp.u == mu && vp.v == mv);
+
+        /* Left/right margins black, center red: the blit must crop the
+         * margins away and stretch the center over the full 320x240. */
+        uint8_t frame[320 * 240 * 2];
+        for (int yy = 0; yy < 240; yy++)
+            for (int xx = 0; xx < 320; xx++) {
+                int i = (yy * 320 + xx) * 2;
+                if (xx >= 40 && xx < 280) { frame[i] = 0x00u; frame[i + 1] = 0xf8u; }
+                else { frame[i] = 0x00u; frame[i + 1] = 0x00u; }
+            }
+        assert(s5l8702_video_write_rgb565(frame, 320, 240) == 1);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        for (int yy = 0; yy < 240; yy += 30)
+            for (int xx = 0; xx < 320; xx += 20) {
+                uint16_t p = g_last_fb[yy * 320 + xx];
+                if (p == 0xfc00u || p == 0x0000u) {
+                    fprintf(stderr,
+                            "MOVIE-CROP FAIL: (%d,%d) got 0x%04x (stretched crop missing)\n",
+                            xx, yy, p);
+                    exit(1);
+                }
+            }
+
+        /* The preview pane asks for the whole 0..320 x 0..240 window. */
+        s5l8702_mem_write(0x38900030u, 4, 0u);
+        s5l8702_mem_write(0x38900034u, 4, (320u << 16) | 240u);
+        assert(s5l8702_video_plane(&vp) == 1);
+        assert(vp.width == 320 && vp.height == 240);
+
+        s5l8702_mem_write(0x38900008u, 4, 0u);
+        s5l8702_mem_write(0x38900024u, 4, 0u);
+        s5l8702_mem_write(0x3890002cu, 4, 0u);
+        s5l8702_mem_write(0x38900030u, 4, 0u);
+        s5l8702_mem_write(0x38900034u, 4, 0u);
+        s5l8702_mem_write(0x38900038u, 4, 0u);
+        s5l8702_mem_write(0x3890003cu, 4, 0u);
+        s5l8702_mem_write(0x38900040u, 4, 0u);
+        s5l8702_mem_write(0x3890004cu, 4, 0u);
+        s5l8702_mem_write(0x38900054u, 4, 0u);
+        s5l8702_mem_write(0x38900088u, 4, 0u);
+        s5l8702_mem_write(0x3890008cu, 4, 0u);
+        s5l8702_mem_write(0x38900094u, 4, 0u);
+        s5l8702_video_set_decoder_active(0);
+    }
+
     /* 10. In-RAM read-only ATA overlay keeps writes coherent without modifying g_disk */
     uint8_t ro_w[4096], ro_r[4096], orig_zero[4096];
     memcpy(orig_zero, g_disk, sizeof orig_zero);

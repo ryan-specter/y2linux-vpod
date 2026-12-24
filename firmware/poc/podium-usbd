@@ -898,6 +898,7 @@ guest_session() {
     waited=0; answered=0; kept=0
     left=0
     ejected=0
+    out_ticks=0
     # The guest owns the port until it exits or the owner hands it to Linux
     # on purpose (`want_guest_bridge` goes false then). The bridge's own
     # request disappearing is NOT the end of the session: on a real dock that
@@ -913,6 +914,7 @@ guest_session() {
         if [ -e "$CONNECT_NOW" ]; then
             rm -f "$CONNECT_NOW"
             ejected=0
+            out_ticks=0
             if usb_host_attached; then
                 rm -f "$BRIDGE"
                 left=1
@@ -935,7 +937,25 @@ guest_session() {
                 fi
             fi
             left=1
-            usb_host_attached || ejected=0
+            if [ "$ejected" = 0 ]; then
+                usb_host_attached || ejected=0
+                out_ticks=0
+            else
+                # An ejected disk waits for a real cable-out before it can be
+                # offered again. A single transient (battery status under the
+                # video load, a usb_type re-detect) must not clear that wait:
+                # require 2 s (10 polls) without port power.
+                if vbus; then
+                    out_ticks=0
+                else
+                    out_ticks=$((out_ticks + 1))
+                    if [ "$out_ticks" -ge 10 ]; then
+                        ejected=0
+                        out_ticks=0
+                        log "the cable is out; waiting for a computer to plug in again"
+                    fi
+                fi
+            fi
             # Re-request inside the session, where the port is already claimed
             # and the platform's gadget is already unbound, so the runtime's
             # bridge can take the controller back the moment a data host
@@ -945,14 +965,15 @@ guest_session() {
             # the computer still classifies as a data host after an eject,
             # and offering the port again immediately woke the guest's UI
             # without a host asking for the disk.
-            if [ "$ejected" = 0 ] && usb_host_attached && [ ! -e "$BRIDGE" ]; then
+            if [ "$ejected" = 0 ] && vbus && usb_host_attached && [ ! -e "$BRIDGE" ]; then
                 : > "$BRIDGE"
                 log "a computer is back; offering it the guest's USB"
             fi
             # Logged once per request, not once a second: a bridge that
             # cannot take the controller keeps the request file, so the next
-            # iteration sees it and stays quiet.
-            sleep 1
+            # iteration sees it and stays quiet. Poll at 200 ms so a cable
+            # replug is offered to the bridge without waiting up to a second.
+            sleep 0.2
             continue
         fi
         [ "$left" = 0 ] || log "the computer is back on the guest's USB"
@@ -971,11 +992,11 @@ guest_session() {
             fi
             exit 0
         fi
-        sleep 1
+        sleep 0.2
         waited=$((waited + 1))
         [ "$(guest_presents)" -gt 0 ] && session_seen_frames=1
         if [ "$answered" = 0 ] && bridge_up; then answered=1; fi
-        if [ "$answered" = 0 ] && [ "$waited" -ge 45 ]; then
+        if [ "$answered" = 0 ] && [ "$waited" -ge 225 ]; then
             if guest_has_drawn; then
                 # Its screen is live, so the guest is healthy and the fault is
                 # in its USB stack (or the bridge). Keep the session and log

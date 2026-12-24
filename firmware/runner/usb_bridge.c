@@ -2017,12 +2017,12 @@ void usb_bridge_poll(void) {
      * one has started, so the guest's disk is not ready. */
     if (g_disk_on < 0) bridge_disk_state(0);
 
-    /* Four times a second: a cable plugged in during a session is noticed
-     * and presented to the guest in at most 250 ms, not up to a second later
+    /* Ten times a second: a cable plugged in during a session is noticed
+     * and presented to the guest in at most 100 ms, not up to a second later
      * (the retail firmware's USB task is only started by the OTG session
      * interrupt this bridge raises on the attach). The poll itself only
      * checks a couple of files, so the extra calls cost nothing measurable. */
-            if (now - last >= 250) {
+            if (now - last >= 100) {
         last = now;
         int want = access(BRIDGE_REQUEST, F_OK) == 0;
         /* The cable is the one event the guest must see at once: its USB
