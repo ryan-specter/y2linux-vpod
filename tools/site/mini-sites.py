@@ -55,7 +55,7 @@ FLAVOURS = [
             ("wheel/c-04.png", "Cover Flow on the iPod classic wheel"),
         ],
         "extra": '<p>Read about <a href="' + MAIN + 'repriseos/extensions/">the RepriseOS extensions on the Y2</a>, including the official catalog and the extensions made here.</p>',
-        "sha": "1519d4e5fb1435aa3a523bf88a7a6f9e603bcaa90822b6e8f4d949eb7551a3b3",
+        "sha": "c8f12ed3e357cbe0a875a5aeb65eed5ddf75683c8f49d9b1652f59a924186fe6",
     },
     {
         "repo": "rockbox-vpod",
@@ -80,7 +80,7 @@ FLAVOURS = [
             ("rockbox-plugins.png", "Rockbox plugins"),
         ],
         "extra": '<p>Rockbox source and documentation: <a href="https://github.com/Rockbox/rockbox">Rockbox on GitHub</a>.</p>',
-        "sha": "b8dfbc321097a248395c617e1e3ecb3b671414341f0a238416948edd99f500f5",
+        "sha": "52440beefa2610fedca36c51b9c2727717ee3ea8687829300c71f224cb2b2729",
     },
     {
         "repo": "podbox-vpod",
@@ -102,7 +102,7 @@ FLAVOURS = [
         "status": "Preview package built from the latest PodBox iPod 6G build. Hardware verification is incomplete.",
         "shots": [],
         "extra": '<p>PodBox source: <a href="https://github.com/anthonyfletcher/podbox">anthonyfletcher/podbox on GitHub</a>.</p>',
-        "sha": "be7b5fb950aad38ea9ce071bc2240dfaafd0df711f245f0e37596b611df53df2",
+        "sha": "8c222ae374e627f0bea36ffa0bff29ead518fbbd76e785664dcf28d46f3c042e",
     },
     {
         "repo": "rockpod-vpod",
@@ -124,7 +124,7 @@ FLAVOURS = [
         "status": "Preview package built from RockPod 5.5. Hardware verification is incomplete.",
         "shots": [],
         "extra": '<p>RockPod source: <a href="https://github.com/nuxcodes/rockpod">nuxcodes/rockpod on GitHub</a>.</p>',
-        "sha": "f5a043629d750527cddddb8095e914d12003e3b5aee5c04f8c5745e1b165df0e",
+        "sha": "6ac25f73d2d86d5cf285f331c12f54d01f0bf5a0dabdcb64b690c486bd22af61",
     },
     {
         "repo": "ipod-classic-vpod",
@@ -150,7 +150,7 @@ FLAVOURS = [
             ("wheel/cf-open.png", "Cover Flow in iPod classic"),
         ],
         "extra": '',
-        "sha": "d649b3c8c269fbba29c8e3579fab11f32b659ae3ce27996020c29d97ba5bea94",
+        "sha": "7d877bdb934bbf944eaa96c1c20b1d9c11b75ce9c70cd6bdd79b2cdc859781ad",
     },
 ]
 
