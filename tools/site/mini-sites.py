@@ -42,15 +42,20 @@ FLAVOURS = [
         "h1": "The iPod, kept going.",
         "lead": "RepriseOS is iPod classic firmware. vPod, the iPod Classic emulator, runs it on the Innioasis Y2 on top of Iridium, the Linux distribution forked from Y2Linux.",
         "desc": "RepriseOS is iPod classic firmware. vPod, the iPod Classic emulator, runs it on the Y2 atop Iridium, the Linux distribution forked from Y2Linux.",
-        "body": "RepriseOS builds on the iPod classic software with extra menu tools and extensions. This build carries the vPod extensions made for the Y2, including Wi-Fi, Bluetooth, YouTube Music, Credits and Get More, on the osos 2.0.5 base.",
+        "body": "RepriseOS builds on the iPod classic software with extra menu tools and extensions. This build carries the vPod extensions made for the Y2, including Wi-Fi, Bluetooth, YouTube Music, Credits and Get More, on the osos 2.0.5 base. It also carries the 24 December video playback and seeking fixes.",
         "inside": [
             "RepriseOS 0.5.5 for iPod classic hardware, run by vPod on the Y2.",
             "The vPod extensions: Wi-Fi, Bluetooth, YouTube Music, Credits and Get More.",
             "The osos 2.0.5 base firmware.",
+            "Fixed H.264 video playback and scrubber seeking, confirmed on the Y2.",
         ],
+        "video_html": '<section id="video"><div class="wrap two"><div><p class="kicker">Video</p><h2>Films play.</h2></div><div><p><strong>Video playback is fixed in the 24 December preview build.</strong> H.264 movies play with sound, pause and resume, and replay from the start. While a film plays, press Select/OK to open the scrubber: turn the wheel to move the playhead, then press Select/OK to jump there. This was checked on the Y2 with the rebuilt package.</p><p>Holding Next or Previous on a film still leaves a green picture after you let go. That fix is still to come. <a href="https://ryan-specter.github.io/y2linux-vpod/progress/">What works tonight</a> lists it.</p></div></div></section>\n\n',
+        "video_md": "## Video\n\n**Video playback is fixed in the 24 December preview build.** H.264 movies play with sound, pause and resume, and replay from the start. While a film plays, press Select/OK to open the scrubber: turn the wheel to move the playhead, then press Select/OK to jump there. This was checked on the Y2 with the rebuilt package. Holding Next or Previous on a film still leaves a green picture after you let go; that fix is still to come. See [What works tonight](https://ryan-specter.github.io/y2linux-vpod/progress/).\n\n",
         "credits": 'RepriseOS is made by its maintainers at <a href="https://repriseos.com">repriseos.com</a> and is not an official RepriseOS release.',
         "status": "Preview package. Not every real-world row has been re-tested on this exact build. The project website and the release notes say what is verified and what is not.",
         "shots": [
+            ("video-reprise-play.png", "An Earth frame playing in the Movies player on the Y2"),
+            ("video-reprise-scrub.png", "The scrubber over a film, showing 0:00 / -0:30"),
             ("reprise/equalizer.png", "Equalizer settings in RepriseOS"),
             ("ytm.png", "YouTube Music through vPod on the Y2"),
             ("wheel/c-04.png", "Cover Flow on the iPod classic wheel"),
@@ -68,16 +73,21 @@ FLAVOURS = [
         "h1": "Your iPod, your rules.",
         "lead": "Rockbox 4.0 is iPod classic firmware and the most feature-complete and stable Rockbox port for the Innioasis Y2, because it runs the stable iPod Classic Rockbox firmware itself. vPod, the iPod Classic emulator, runs it on the Y2 on top of Iridium, the Linux distribution forked from Y2Linux.",
         "desc": "Rockbox is open iPod classic firmware and the most feature-complete and stable Rockbox port for the Innioasis Y2, running the stable iPod Classic Rockbox firmware. vPod runs it on the Y2 atop Iridium.",
-        "body": "Rockbox gives you folders, FLAC and Ogg, plugins and themes. This package carries the stable Rockbox 4.0 build for iPod Classic 6G, the most feature-complete and stable Rockbox port for the Y2, with vPod and Iridium underneath.",
+        "body": "Rockbox gives you folders, FLAC and Ogg, plugins and themes. This package carries the stable Rockbox 4.0 build for iPod Classic 6G, the most feature-complete and stable Rockbox port for the Y2, with vPod and Iridium underneath. Rockbox’s MPEG player plays MPEG-1 video with sound and hold-to-seek.",
         "inside": [
             "Rockbox 4.0 for iPod classic 6G, run by vPod on the Y2.",
             "The most feature-complete and stable Rockbox port for the Y2, built on the stable iPod Classic Rockbox firmware.",
             "Iridium and vPod support underneath.",
             "Rockbox plugins and themes, with the limits listed in the release notes.",
+            "MPEG-1 video playback and held Previous/Next seeking, verified on the test bench.",
         ],
+        "video_html": '<section id="video"><div class="wrap two"><div><p class="kicker">Video</p><h2>Films play too.</h2></div><div><p><strong>Rockbox 4.0 plays MPEG-1 video with picture and sound.</strong> Hold Previous to rewind and Next to fast-forward, then let go to carry on. The player’s own on-screen display shows the time and volume.</p><p>This passed on our test bench with Rockbox 4.0. It has not been measured on the Y2 yet, and software decoding is slow on the bench. <a href="https://ryan-specter.github.io/y2linux-vpod/progress/">What works tonight</a> says when that changes.</p></div></div></section>\n\n',
+        "video_md": "## Video\n\n**Rockbox 4.0 plays MPEG-1 video with picture and sound.** Hold Previous to rewind and Next to fast-forward, then let go to carry on. The player’s own on-screen display shows the time and volume. This passed on our test bench with Rockbox 4.0; it has not been measured on the Y2 yet, and software decoding is slow on the bench. See [What works tonight](https://ryan-specter.github.io/y2linux-vpod/progress/).\n\n",
         "credits": 'Rockbox is made by the Rockbox contributors at <a href="https://www.rockbox.org">rockbox.org</a>.',
         "status": "Preview package built from the stable Rockbox 4.0 iPod Classic 6G firmware. Hardware rows are not all complete for this exact build. Rockbox expects a Windows (FAT32) format card. The project website lists what is verified.",
         "shots": [
+            ("video-rockbox-play.png", "A decoded Earth frame in Rockbox’s MPEG player"),
+            ("video-rockbox-seek.png", "Eight frames across rewind, release and fast-forward in Rockbox"),
             ("rockbox-audio.png", "Rockbox Now Playing"),
             ("rockbox-plugins.png", "Rockbox plugins"),
         ],
@@ -276,6 +286,8 @@ def build_site(f, docs):
         shot_html = '<section id="shots"><div class="wrap"><p class="kicker">On the screen</p><h2>What it looks like.</h2><div class="shots%s">%s</div></div></section>' % (
             " two-shots" if len(shots) == 2 else "", "".join(figs))
     inside = "".join("<li>%s</li>" % esc(x) for x in f["inside"])
+    video_html = f.get("video_html", "")
+    video_md = f.get("video_md", "")
     site_url = "https://y1-community.github.io/" + f["repo"] + "/"
     name_esc = esc(f["name"])
     in_updater = f["repo"] in ("repriseos-vpod", "rockbox-vpod")
@@ -310,7 +322,7 @@ def build_site(f, docs):
                     '2. Choose ' + f["name"] + ' in the firmware list for Y2.\n'
                     '3. Click Install and leave the cable alone until the player finishes.\n'
                     '4. Put the microSD card in if it is out, then follow the first-start questions. Select is Choose a Network. Menu is Don\'t connect. If it offers newer software, Menu is Use this version. A failed download offers Try Again.\n\n'
-                    '**RepriseOS and ' + f["name"] + ' preview releases are available for the Y2 in Innioasis Updater CE now.** '
+                    '**RepriseOS and Rockbox preview releases are available for the Y2 in Innioasis Updater CE now.** '
                     'Preview builds for PodBox, RockPod, iPod classic and Iridium Full are on GitHub; more firmwares will land in Updater CE in the future.')
     else:
         updater_small = ('Preview development build. Not a finished public release. This preview is on GitHub. '
@@ -366,7 +378,7 @@ def build_site(f, docs):
 <p class="small">%(updater_small)s</p>
 </div></section>
 
-%(quick_menu)s<section class="updater" id="get-it"><div class="wrap two">
+%(quick_menu)s%(video_html)s<section class="updater" id="get-it"><div class="wrap two">
 <div><p class="kicker">iPod classic firmware on your Y2</p><h2>%(updater_heading)s</h2></div>
 <div>
 <p><strong>This is iPod classic firmware.</strong> %(name)s is made for iPod classic hardware. vPod is the iPod Classic emulator that runs it on your Innioasis Y2, on top of Iridium, the Linux distribution forked from Y2Linux. Innioasis Updater installs it for you.</p>
@@ -408,7 +420,7 @@ def build_site(f, docs):
         "get": GET, "version": esc(f["version"]), "inside": inside, "extra": f["extra"],
         "shots": shot_html, "status": f["status"], "sha": f["sha"], "kofi": KO_FI,
         "agents": AGENTS, "credits": f["credits"], "repo_url": repo_url,
-        "quick_menu": quick_menu_html(f), "quick_md": quick_menu_md(f),
+        "quick_menu": quick_menu_html(f), "quick_md": quick_menu_md(f), "video_html": video_html, "video_md": video_md,
         "issues": "https://github.com/ryan-specter/y2linux-vpod/issues/new",
         "site_url": site_url,
         "updater_small": updater_small, "updater_heading": updater_heading,
@@ -490,8 +502,7 @@ The builder reads every firmware payload from the tree or the fetched inputs: th
 
 **Flash first. Then the card.** Installing %(name)s writes the player and leaves the card as it is. A new card is wiped and repartitioned for vPod on the first start. Back up your music and files first. To run the questions again later, open Iridium Settings, Reset, Set up again. That keeps the music.
 
-%(quick_md)s
-## What is inside
+%(quick_md)s%(video_md)s## What is inside
 
 %(inside_md)s
 
@@ -510,7 +521,7 @@ Built by [Ryan Specter](%(kofi)s) with agentic development tools %(agents)s.
         "inside_md": "\n".join("- " + x for x in f["inside"]),
         "build_md": build_md,
         "status": f["status"], "kofi": KO_FI, "agents": AGENTS,
-        "credits_md": f["credits"], "quick_md": quick_menu_md(f),
+        "credits_md": f["credits"], "quick_md": quick_menu_md(f), "video_md": video_md,
         "updater_md_small": md_small, "updater_md_heading": md_heading,
         "updater_md_steps": md_steps,
     }
