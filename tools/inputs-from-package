@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""inputs-from-package: take what a fresh clone cannot make from a published package.
+
+A flashable package needs files that are not in git: the vPod's ARM programs,
+the kernel modules, the video helper and the reviewed radio firmware. Building
+them takes an ARM compiler, a kernel tree and the player's own libraries, and
+two of them have no public source to fetch. Every published package carries all
+of them, so whoever only wants to package an iPod firmware can take them from
+there, and gets the same programs that were tested in that release.
+
+Usage: tools/inputs-from-package PACKAGE [--force]
+  PACKAGE   a published rom_y2.zip, or the folder it unpacks to
+  --force   also replace the ones already there, for a newer package. A file
+            that git tracks is never replaced.
+
+Reads Y2ROOT.img in PACKAGE with debugfs (e2fsprogs) and writes, only where a
+file is missing:
+  - every entry of BUILT and OPTIONAL in firmware/install-vpod.py;
+  - firmware/.cache/radiofw/, the default of make-flash-package.py;
+  - firmware/.cache/ci-inputs/radiofw.tar.gz, so that
+    tools/fetch-first-install-inputs finds the radio firmware without a download.
+The radio firmware must match firmware/radiofw.SHA256SUMS. The other files are
+as good as the package they come from: take it from a release you trust and
+check it against that release's SHA256SUMS first.
+
+After a change to a C file, tools/build-poc.sh builds the programs again and
+replaces the ones taken here. Nothing on a player is touched.
+
+Exit status: 0 everything is there, 1 something is still missing, 2 wrong use.
+"""
+import argparse
+import hashlib
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CACHE = ROOT / "firmware" / ".cache"
+SEED = "/usr/share/podium/seed/podium/"      # where a package keeps its files for /data/podium
+# Homebrew installs e2fsprogs outside PATH on macOS.
+for _extra in ("/opt/homebrew/opt/e2fsprogs/sbin", "/usr/local/opt/e2fsprogs/sbin"):
+    if os.path.isdir(_extra):
+        os.environ["PATH"] = _extra + os.pathsep + os.environ.get("PATH", "")
+
+
+def die(text: str, status: int = 2) -> None:
+    """Say what is wrong and stop."""
+    print(f"inputs-from-package: {text}", file=sys.stderr)
+    raise SystemExit(status)
+
+
+def wanted() -> list:
+    """(source, destination, mode, required) of every file a package installs."""
+    spec = importlib.util.spec_from_file_location("install_vpod", ROOT / "firmware" / "install-vpod.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return [(*e, True) for e in module.BUILT] + [(*e, False) for e in module.OPTIONAL]
+
+
+def tracked() -> set:
+    """Every file git tracks, so that --force leaves the sources alone."""
+    r = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, text=True)
+    if r.returncode != 0:
+        die("--force needs a git checkout: it must know which files are sources")
+    return {ROOT / name for name in r.stdout.split("\0") if name}
+
+
+def dump(image: Path, inside: str, target: Path, mode: int) -> bool:
+    """Copy one file out of the ext4 image. False when the image has none.
+    debugfs reports a missing file only in words, so the result is judged by
+    the file it left behind."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(target.name + ".part")
+    subprocess.run(["debugfs", "-R", f'dump "{inside}" "{part}"', str(image)],
+                   capture_output=True, check=False)
+    if not part.is_file() or part.stat().st_size == 0:
+        part.unlink(missing_ok=True)
+        return False
+    part.chmod(mode)
+    part.replace(target)
+    return True
+
+
+def radio(image: Path, force: bool) -> int:
+    """Fill the two radio firmware caches. Returns how many files were checked."""
+    rows = [line.split() for line in (ROOT / "firmware" / "radiofw.SHA256SUMS").read_text().splitlines() if line]
+    folder = CACHE / "radiofw"
+    if force or not (folder / "SHA256SUMS").is_file():
+        with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+            for digest, name in rows:
+                got = Path(tmp) / name
+                if not dump(image, f"{SEED}radiofw/{name}", got, 0o644):
+                    die(f"the package has no radio firmware file {name}", 1)
+                if hashlib.sha256(got.read_bytes()).hexdigest() != digest:
+                    die(f"{name} does not match firmware/radiofw.SHA256SUMS", 1)
+            folder.mkdir(parents=True, exist_ok=True)
+            for _, name in rows:
+                shutil.copyfile(Path(tmp) / name, folder / name)
+        shutil.copyfile(ROOT / "firmware" / "radiofw.SHA256SUMS", folder / "SHA256SUMS")
+    archive = CACHE / "ci-inputs" / "radiofw.tar.gz"
+    if force or not archive.is_file():
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(archive, "w:gz") as tar:
+            for _, name in rows:
+                tar.add(folder / name, arcname=name)
+    return len(rows)
+
+
+def main() -> int:
+    """Read the package's system image and fill every gap; see the module text."""
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("package", type=Path, help="a published rom_y2.zip, or its unpacked folder")
+    ap.add_argument("--force", action="store_true", help="replace files that are already there")
+    args = ap.parse_args()
+    if shutil.which("debugfs") is None:
+        die("debugfs is missing: install e2fsprogs")
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+        if args.package.is_dir():
+            image = args.package / "Y2ROOT.img"
+        else:
+            if not zipfile.is_zipfile(args.package):
+                die(f"{args.package} is not a zip or a folder")
+            with zipfile.ZipFile(args.package) as z:
+                names = [n for n in z.namelist() if n.rsplit("/", 1)[-1] == "Y2ROOT.img"]
+                if len(names) != 1:
+                    die(f"{args.package} has no single Y2ROOT.img: not a Y2 package of this project")
+                image = Path(tmp) / "Y2ROOT.img"
+                with z.open(names[0]) as src, image.open("wb") as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
+        if not image.is_file():
+            die(f"no {image}")
+        sources = tracked() if args.force else set()
+        taken = kept = 0
+        lacking = {True: [], False: []}        # by required
+        for src, dest, mode, required in wanted():
+            if src.exists() and (not args.force or src in sources):
+                kept += 1
+                continue
+            inside = SEED + dest[len("data/podium/"):] if dest.startswith("data/podium/") else "/" + dest
+            if dump(image, inside, src, mode):
+                taken += 1
+            else:
+                lacking[required].append(str(src.relative_to(ROOT)))
+        checked = radio(image, args.force)
+    print(f"{taken} files taken from {args.package.name}, {kept} were already there")
+    print(f"radio firmware: {checked} files match firmware/radiofw.SHA256SUMS")
+    if lacking[False]:
+        print("not in this package, and not required: " + ", ".join(lacking[False]))
+    if lacking[True]:
+        print("STILL MISSING: " + ", ".join(lacking[True]) + "\n"
+              "Take a newer package, or build them: docs/DEVELOPERS.md, \"Build everything yourself\".")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
