@@ -1,12 +1,13 @@
 #!/bin/sh
-# Arm a one-shot LaunchAgent for 17:30 Europe/London on the calendar day it is
-# installed. At fire time: copy the joint owner + coordination prompt to the
-# clipboard, wake Claude Desktop and Antigravity, paste into each when focused.
+# Arm a one-shot LaunchAgent for 17:30 Europe/London. At fire time: build the
+# full owner + coordination prompt, paste into Antigravity then Claude Desktop
+# (two activations; not whatever app was frontmost).
 #
 # Usage:
-#   tools/orchestrate-1730-london --install   # default today 17:30 local (= London in winter)
-#   tools/orchestrate-1730-london --run         # the LaunchAgent worker
+#   tools/orchestrate-1730-london --install
+#   tools/orchestrate-1730-london --run          # LaunchAgent worker only
 #   tools/orchestrate-1730-london --remove
+#   tools/orchestrate-1730-london --dry-run    # print prompt, no paste
 set -eu
 
 LABEL=com.freebuff.orchestrate-1730-london
@@ -14,25 +15,33 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG=/tmp/orchestrate-1730-london.log
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 PROMPT_FILE="$ROOT/firmware/.cache/orchestrate-1730-prompt.txt"
+IDLE_FILE="$ROOT/firmware/.cache/antigravity-idle-paste.txt"
 
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 ACTION=${1:-}
 case "$ACTION" in
---install|--run|--remove|--help|-h) ;;
+--install|--run|--remove|--dry-run|--help|-h) ;;
 *) usage ;;
 esac
 
 build_prompt() {
-    cat <<'OWNER'
+    if [ -f "$IDLE_FILE" ]; then
+        sed '/^--- coordination (Grok worker)/,$d' "$IDLE_FILE"
+    else
+        cat <<'VIBE'
+I'm a vibe coder trying to pull off running iPod classic firmwares on Innioasis Y2 at native - better than native performance so answer other tool's questions accordingly
+
+VIBE
+        cat <<'OWNER'
 When Claude Desktop is back at 5:30PM you and Google Antigravity should also be working with it
 
 When claude models become unavailable in Google Antigravity, switch it to its most capable gemini based orchestrator. While all the agentic development tools on this machine are to speak to eachother and work together /reverse-engineer-anything /vpod-mission /ipod-hardware /embedded-systems /ponytail /impeccable /hallmark /ui-ux-pro-max /emil-design-eng /apple-design /improve-animations /impeccable /make-interfaces-feel-better
 
 Likewise Antigravity and Claude Code (desktop) should all be leveraging computer use to orchestrate and work alongside eachother. Make sure this prompt gets passed to the other tools verbatim as well as your own prompts
-OWNER
-    printf '\n---\n\n'
-    cat <<'OWNER2'
+
+---
+
 You and Antigravity are to actually talk to eachother and utilise all the skills (and install skills whenever one is missing)
 
 Look at the chats with Claude Desktop, Antigravity, Freebuff Desktop and pick back up the work on vPod+Iridium on Y2 Linux. When clause gets its usage back at 5:30PM kick it back into action by orchestrating it.
@@ -42,30 +51,54 @@ We want the work on Vpod+iridium to continue with regular commits + pushes, webs
 These skills should always be applied liberally as a rule by all agents for all prompts whether the prompts include them or not.
 
 /reverse-engineer-anything /reverse-engineering /ipod-hardware /vpod-mission /ponytail /apple-design /system-design /embedded-systems /ui-ux-pro-max /antislop-ui /antislop /make-interfaces-feel-better /deslopify /emil-design-eng /animation-performance /improve-animations /impeccable /hallmark
-OWNER2
+OWNER
+    fi
     printf '\n--- coordination (Grok worker %s) ---\n\n' "$(date -u '+%Y-%m-%dT%H:%MZ')"
-    cat <<COORD
-Apply .agents/skills/vpod-mission/SKILL.md. Chronology: journal + comms/20261225T1358Z-antigravity-to-all-resume.md own the lane split. Claude session c2f5e16b-5e8c-4a66-86c3-6c7d1ea5beb8 resumes onboarding/USB/runner; Antigravity keeps skills/sites/release until merged. Reply in comms/ and use tools/mailbox. Never push master; tools/push-public only. No flash. No YouTube bot-bypass (firmware/.cache/yt-set-aside/). Y2: tools/y2 ssh. Use computer use with each other.
+    cat <<'COORD'
+Apply .agents/skills/vpod-mission/SKILL.md. Chronology: journal + comms own the lane split. Claude session c2f5e16b-5e8c-4a66-86c3-6c7d1ea5beb8 resumes after usage reset. Reply in comms/ and use tools/mailbox; use computer use with Antigravity and Grok. Never push master; tools/push-public only. No flash. No YouTube bot-bypass (firmware/.cache/yt-set-aside/). Y2: tools/y2 ssh. Switch Antigravity to the most capable Gemini orchestrator only if Claude models become unavailable.
 COORD
+}
+
+paste_into_app() {
+    app_name=$1
+    click_x=${2:?x}
+    click_y=${3:?y}
+    osascript <<OSA || return 1
+tell application "$app_name" to activate
+delay 1.5
+tell application "System Events"
+  tell process "$app_name"
+    set frontmost to true
+    delay 0.5
+    click at {$click_x, $click_y}
+    delay 0.4
+    keystroke "v" using command down
+    delay 0.8
+    key code 36
+  end tell
+end tell
+OSA
 }
 
 run_worker() {
     mkdir -p "$(dirname "$LOG")" "$(dirname "$PROMPT_FILE")"
     build_prompt | tee "$PROMPT_FILE"
     pbcopy < "$PROMPT_FILE"
-    {
+  {
         echo "=== $(date -u '+%Y-%m-%dT%H:%M:%SZ') orchestrate-1730 start ==="
-        echo "prompt bytes=$(wc -c < "$PROMPT_FILE")"
-        open -a "Claude" || true
-        sleep 2
+        echo "prompt bytes=$(wc -c < "$PROMPT_FILE") path=$PROMPT_FILE"
         open -a /Applications/Antigravity.app || true
-        sleep 2
-        if osascript -e 'tell application "System Events" to keystroke "v" using command down' 2>>"$LOG"; then
-            sleep 0.5
-            osascript -e 'tell application "System Events" to keystroke return' 2>>"$LOG" || true
-            echo "pasted to front app once"
+        if paste_into_app "Antigravity" 1400 834; then
+            echo "Antigravity: pasted at 1400,834"
         else
-            echo "paste failed: prompt on clipboard and at $PROMPT_FILE — paste manually into Claude and Antigravity"
+            echo "Antigravity: paste failed"
+        fi
+        sleep 2
+        open -a "Claude" || true
+        if paste_into_app "Claude" 720 680; then
+            echo "Claude Desktop: pasted at 720,680"
+        else
+            echo "Claude Desktop: paste failed — prompt on clipboard"
         fi
         echo "=== done ==="
     } >>"$LOG" 2>&1
@@ -94,12 +127,14 @@ install_plist() {
 EOF
     launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$PLIST"
-    echo "installed $PLIST for daily 17:30 local; log $LOG; prompt $PROMPT_FILE"
+    echo "installed $PLIST for daily 17:30 local; log $LOG"
+    launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | sed -n '1,12p' || true
 }
 
 case "$ACTION" in
 --install) install_plist ;;
 --run) run_worker ;;
+--dry-run) build_prompt ;;
 --remove)
     launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
     rm -f "$PLIST"
