@@ -696,6 +696,14 @@ enter_guest() {
 	cable_switch_hint
 	_strays=$(raw_gadget_strays | tr '\n' ';')
 	[ -z "$_strays" ] || log "these keep a USB gadget bound until they exit, so the bridge cannot start: ${_strays%;}"
+	# A running guest owns the port until it exits: rebinding Linux's gadget
+	# here left the firmware on its USB-connected screen while the Mac saw
+	# Y2Linux (0525:a4aa) instead of the guest's MSC (2026-12-25).
+	if guest_running; then
+		rm -f "$BRIDGE"
+		log "the guest's USB bridge did not start within 180 s; the guest keeps the port (no Linux rebind)"
+		return 1
+	fi
 	log "the bridge did not start; Linux takes the controller back"
 	leave_guest
 	return 1

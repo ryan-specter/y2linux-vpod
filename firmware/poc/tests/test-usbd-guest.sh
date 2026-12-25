@@ -73,6 +73,16 @@ cable_switch_hint
 cable_switch_hint
 [ ! -s "$tmp/log" ] || fail "a missing cable switch was reported as the cause"
 
+# ---- enter_guest timeout must not rebind Linux's gadget ----
+grep -q 'the guest keeps the port (no Linux rebind)' "$src" ||
+    fail "enter_guest must log keeping the port on a bridge timeout"
+awk '/^enter_guest\(\) \{/,/^}$/' "$src" > "$tmp/enter.sh"
+[ -s "$tmp/enter.sh" ] || fail "enter_guest was not extracted from podium-usbd"
+grep -q 'if guest_running; then' "$tmp/enter.sh" ||
+    fail "enter_guest must branch on guest_running at bridge timeout"
+awk '/if guest_running; then/,/^[[:space:]]*fi$/ { if (/leave_guest/) exit 1 }' "$tmp/enter.sh" ||
+    fail "leave_guest must not run when guest_running on bridge timeout"
+
 # A guest waiting on a cable edge (the bridge logged no RUN after the cable)
 # gets one 3 s pull of the switch per bridge session, and the switch comes
 # back as it was; before that line, and a second time, nothing is pulled.

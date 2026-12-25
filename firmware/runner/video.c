@@ -635,12 +635,12 @@ static void stop_decoder(void) {
     g_in_len = 0;
     g_hold_frame = 0;
     g_host_pts_ms = -1;
-    if (g_host_hook) g_host_hook(0);
 }
 
 void video_stop(void) {
     g_pending = 0;
     stop_decoder();
+    if (g_host_hook) g_host_hook(0);
     g_audio_rate = 0;
     g_rate_until = 0;
     g_audio_pts_valid = 0;
@@ -826,6 +826,7 @@ void video_classic_tick(int plane_active, int plane_valid, uint64_t dsp_jobs) {
                     if (g_active) {
                         fprintf(stderr, "video: guest opened another movie: %s\n", path);
                         stop_decoder();
+                        if (g_host_hook) g_host_hook(0);
                     }
                     g_audio_pts_valid = 0;
                     g_audio_pts_ms = 0;
@@ -865,8 +866,8 @@ void video_classic_tick(int plane_active, int plane_valid, uint64_t dsp_jobs) {
      * Move the host decoder there before the next frame is displayed. */
     if (g_sync_target_ms >= 0) {
         int target = g_sync_target_ms;
-        g_sync_target_ms = -1;
         if (g_active && g_pid > 0 && plane_active) {
+            g_sync_target_ms = -1;
             int start = target > g_av_lag_ms ? target - (int)g_av_lag_ms : 0;
             int have = g_host_pts_ms >= 0 ? g_host_pts_ms : g_started_pts_ms;
             if (abs(start - have) > 200) {
@@ -875,8 +876,10 @@ void video_classic_tick(int plane_active, int plane_valid, uint64_t dsp_jobs) {
                 video_restart_at(start);
             }
         } else if (!g_active) {
+            g_sync_target_ms = -1;
             g_start_hint_ms = target > g_av_lag_ms ? target - (int)g_av_lag_ms : 0;
         }
+        /* else: decoder restarting or plane between buffers; keep target */
     }
 
     if (!g_active && plane_active && g_classic_read_at &&
