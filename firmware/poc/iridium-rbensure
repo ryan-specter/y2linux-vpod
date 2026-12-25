@@ -76,6 +76,28 @@ cleanup() {
     rmdir "$MNT" || exit 1
 }
 
+# A copy that stopped after rockbox.ipod still boots, on the wrong default
+# theme and icons. The card tree has a hole when a top-level entry of the
+# internal build is missing, or a staged directory with files is empty.
+partial() {
+    for path in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        [ -e "$path" ] || continue
+        dest=$2/${path##*/}
+        [ -e "$dest" ] || return 0
+        if [ -d "$path" ] && [ -d "$dest" ] && [ ! -L "$dest" ]; then
+            src_any=0 tgt_any=0
+            for sub in "$path"/* "$path"/.[!.]* "$path"/..?*; do
+                if [ -e "$sub" ]; then src_any=1; break; fi
+            done
+            for sub in "$dest"/* "$dest"/.[!.]* "$dest"/..?*; do
+                if [ -e "$sub" ]; then tgt_any=1; break; fi
+            done
+            [ "$src_any" = 0 ] || [ "$tgt_any" = 1 ] || return 0
+        fi
+    done
+    return 1
+}
+
 # Check again after changing mounts. A missing stock tree can use the
 # selected fork's bundled copy, as in rbupdate's ensure_stock.
 needed() {
@@ -83,12 +105,19 @@ needed() {
     [ ! -L "$target" ] && [ ! -L "$target/rockbox.ipod" ] || return 1
     [ ! -e "$target" ] || [ -d "$target" ] || return 1
     [ ! -e "$target/rockbox.ipod" ] || [ -f "$target/rockbox.ipod" ] || return 1
-    [ ! -s "$target/rockbox.ipod" ] || return 1
     source=$DISK/$1
     [ -s "$source/rockbox.ipod" ] || source=$DISK/$boot
+    if [ -s "$target/rockbox.ipod" ]; then
+        # A non-empty boot file alone does not prove the folder is whole.
+        [ ! -L "$source" ] && [ ! -L "$source/rockbox.ipod" ] &&
+            [ -f "$source/rockbox.ipod" ] && [ -s "$source/rockbox.ipod" ] || return 1
+        partial "$source" "$target" && return 0
+        return 1
+    fi
     [ ! -L "$source" ] && [ ! -L "$source/rockbox.ipod" ] &&
         [ -f "$source/rockbox.ipod" ] && [ -s "$source/rockbox.ipod" ] ||
         { log "no internal copy for $1"; return 1; }
+    return 0
 }
 
 # Fill holes in a partial tree without replacing settings, themes or media.
