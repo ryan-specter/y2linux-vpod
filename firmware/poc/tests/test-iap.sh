@@ -45,11 +45,12 @@ if [ ! -s "$tmp/uart-path" ]; then
     exit 1
 fi
 
-python3 - "$(cat "$tmp/port")" "$(cat "$tmp/uart-path")" <<'PY'
-import os, socket, sys, time
+python3 - "$(cat "$tmp/port")" "$(cat "$tmp/uart-path")" "$pid" <<'PY'
+import os, socket, sys, time, tty
 
 port = int(sys.argv[1])
 slave = sys.argv[2]
+daemon_pid = int(sys.argv[3])
 
 def frame(mode, cmd, params=b""):
     body = bytes([mode, cmd]) + params
@@ -61,6 +62,9 @@ a = frame(0x00, 0x01, b"\x01\x02\x03")
 b = frame(0x04, 0x02)
 
 uart = os.open(slave, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+# On BSD/macOS the PTY slave resets to canonical mode on open, swallowing
+# 0x04 (EOT); configure raw mode on the slave like any serial peer must.
+tty.setraw(uart)
 s = socket.create_connection(("127.0.0.1", port), timeout=5)
 
 def read_n(fd, n, deadline=5.0):
@@ -91,7 +95,31 @@ s.sendall(b)
 got = read_n(uart, len(b))
 assert got == b, "accessory->guest changed: %r != %r" % (got, b)
 
-# Both were complete frames, so neither side counted a bad one.
+# Guest closes its slave PTY: Linux must not spin on POLLHUP, and a later
+# reopen must still relay cleanly in both directions.
+os.close(uart)
+stat_path = f"/proc/{daemon_pid}/stat"
+if os.path.exists(stat_path):
+    def cpu_ticks():
+        parts = open(stat_path).read().split()
+        return int(parts[13]) + int(parts[14])
+    t0 = cpu_ticks()
+    time.sleep(0.4)
+    dt = cpu_ticks() - t0
+    assert dt < 10, "podium-iap spun on POLLHUP after guest close: %d ticks/0.4s" % dt
+else:
+    time.sleep(0.2)
+
+uart = os.open(slave, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+tty.setraw(uart)
+os.write(uart, a)
+got = read_n(s, len(a))
+assert got == a, "post-reopen guest->accessory changed: %r != %r" % (got, a)
+s.sendall(b)
+got = read_n(uart, len(b))
+assert got == b, "post-reopen accessory->guest changed: %r != %r" % (got, b)
+
+# Wait briefly for the bridge to finish counting the last frames.
 time.sleep(0.2)
 PY
 
@@ -106,7 +134,23 @@ if [ ! -s "$tmp/stats" ]; then
 fi
 cat "$tmp/stats"
 
-grep -qx 'guest 1 0' "$tmp/stats" || { echo "test-iap: the guest's frame was not counted"; exit 1; }
-grep -qx 'accessory 1 0' "$tmp/stats" || { echo "test-iap: the accessory's frame was not counted"; exit 1; }
+grep -qx 'guest 2 0' "$tmp/stats" || { echo "test-iap: the guest's frames were not counted"; exit 1; }
+grep -qx 'accessory 2 0' "$tmp/stats" || { echo "test-iap: the accessory's frames were not counted"; exit 1; }
+[ ! -e "$tmp/uart-path" ] || { echo "test-iap: uart-path left behind after exit"; exit 1; }
+
+# --device mode must also remove uart-path on clean exit.
+"$tmp/podium-iap" --device /dev/null --path "$tmp/uart-dev-path" \
+    --ready "$tmp/dev-ready" 2>"$tmp/dev-log" &
+pid=$!
+i=0
+while [ ! -s "$tmp/uart-dev-path" ] && [ "$i" -lt 50 ]; do
+    i=$((i + 1))
+    sleep 0.05
+done
+[ -s "$tmp/uart-dev-path" ] || { echo "test-iap: --device did not publish uart-dev-path"; exit 1; }
+kill "$pid" 2>/dev/null || :
+wait "$pid" 2>/dev/null || :
+pid=
+[ ! -e "$tmp/uart-dev-path" ] || { echo "test-iap: --device left uart-dev-path behind after exit"; exit 1; }
 
 echo "test-iap: ok"

@@ -210,12 +210,19 @@ static void write_all(int fd, const uint8_t *buf, size_t len) {
     }
 }
 
+static long long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
 /* Relay the guest's UART to the accessory side until a signal stops the
  * bridge. ready_path receives the bound port when one was asked for (port 0). */
 static void relay(int uart, int acc_dev, int listen_fd, int port, const char *ready_path) {
     struct framer guest = { .name = "guest" }, acc = { .name = "accessory" };
     uint8_t buf[4096];
     int client = -1;
+    long long uart_retry_at = 0, acc_retry_at = 0;
 
     if (ready_path && ready_path[0]) {
         FILE *f = fopen(ready_path, "we");
@@ -223,17 +230,29 @@ static void relay(int uart, int acc_dev, int listen_fd, int port, const char *re
     }
     while (!g_stop) {
         struct pollfd pfd[3];
-        int n = 0, uart_i = 0, acc_i = -1, lsn_i = -1;
+        int n = 0, uart_i = -1, acc_i = -1, lsn_i = -1;
+        long long now = now_ms();
+        int timeout = 500;
 
-        pfd[n].fd = uart; pfd[n].events = POLLIN; uart_i = n++;
+        if (uart_retry_at > now) {
+            int rem = (int)(uart_retry_at - now);
+            if (rem < timeout) timeout = rem;
+        } else {
+            pfd[n].fd = uart; pfd[n].events = POLLIN; uart_i = n++;
+        }
         if (acc_dev >= 0) {
-            pfd[n].fd = acc_dev; pfd[n].events = POLLIN; acc_i = n++;
+            if (acc_retry_at > now) {
+                int rem = (int)(acc_retry_at - now);
+                if (rem < timeout) timeout = rem;
+            } else {
+                pfd[n].fd = acc_dev; pfd[n].events = POLLIN; acc_i = n++;
+            }
         } else if (client >= 0) {
             pfd[n].fd = client; pfd[n].events = POLLIN; acc_i = n++;
         } else {
             pfd[n].fd = listen_fd; pfd[n].events = POLLIN; lsn_i = n++;
         }
-        if (poll(pfd, (nfds_t)n, 500) <= 0) continue;
+        if (poll(pfd, (nfds_t)n, timeout) <= 0) continue;
 
         if (lsn_i >= 0 && (pfd[lsn_i].revents & POLLIN)) {
             client = accept(listen_fd, NULL, NULL);
@@ -243,30 +262,46 @@ static void relay(int uart, int acc_dev, int listen_fd, int port, const char *re
             }
             continue;
         }
-        if (pfd[uart_i].revents & POLLIN) {
-            ssize_t got = read(uart, buf, sizeof buf);
-            if (got > 0) {
-                framer_feed(&guest, buf, (size_t)got);
-                if (acc_dev >= 0) write_all(acc_dev, buf, (size_t)got);
-                else if (client >= 0) write_all(client, buf, (size_t)got);
+        if (uart_i >= 0) {
+            if (pfd[uart_i].revents & POLLIN) {
+                ssize_t got = read(uart, buf, sizeof buf);
+                if (got > 0) {
+                    framer_feed(&guest, buf, (size_t)got);
+                    if (acc_dev >= 0) write_all(acc_dev, buf, (size_t)got);
+                    else if (client >= 0) write_all(client, buf, (size_t)got);
+                } else if (got == 0 || (errno != EAGAIN && errno != EINTR)) {
+                    /* Linux reports EIO when no slave holds the PTY open; back off
+                     * instead of spinning at 100 % until the guest reopens it. */
+                    uart_retry_at = now_ms() + 50;
+                }
+            } else if (pfd[uart_i].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+                uart_retry_at = now_ms() + 50;
             }
         }
-        if (acc_i >= 0 && (pfd[acc_i].revents & POLLIN)) {
-            ssize_t got = read(acc_dev >= 0 ? acc_dev : client, buf, sizeof buf);
-            if (got > 0) {
-                framer_feed(&acc, buf, (size_t)got);
-                write_all(uart, buf, (size_t)got);
-            } else if (got == 0 || (errno != EAGAIN && errno != EINTR)) {
+        if (acc_i >= 0) {
+            if (pfd[acc_i].revents & POLLIN) {
+                ssize_t got = read(acc_dev >= 0 ? acc_dev : client, buf, sizeof buf);
+                if (got > 0) {
+                    framer_feed(&acc, buf, (size_t)got);
+                    write_all(uart, buf, (size_t)got);
+                } else if (got == 0 || (errno != EAGAIN && errno != EINTR)) {
+                    if (acc_dev < 0) {
+                        logf_("iap: the accessory bridge disconnected");
+                        close(client);
+                        client = -1;
+                    } else {
+                        /* A character device at EOF (or unplugged) stays readable
+                         * forever: back off so this loop does not spin at 100 %. */
+                        acc_retry_at = now_ms() + 200;
+                    }
+                }
+            } else if (pfd[acc_i].revents & (POLLHUP | POLLERR | POLLNVAL)) {
                 if (acc_dev < 0) {
                     logf_("iap: the accessory bridge disconnected");
                     close(client);
                     client = -1;
                 } else {
-                    /* A character device at EOF (or unplugged) stays readable
-                     * forever: without a pause this loop would spin at 100 % of
-                     * a core until the bridge is stopped. */
-                    struct timespec ts = { 0, 200 * 1000 * 1000 };
-                    nanosleep(&ts, NULL);
+                    acc_retry_at = now_ms() + 200;
                 }
             }
         }
@@ -378,7 +413,8 @@ int main(int argc, char **argv) {
     if (uart < 0) { logf_("podium-iap: cannot create the UART link: %s", strerror(errno)); return 1; }
     if (!path) path = UART_PATH;
     mkdir("/run/podium", 0755);
-    if (publish_path(path, slave) != 0)
+    int published = (publish_path(path, slave) == 0);
+    if (!published)
         logf_("podium-iap: cannot publish %s: %s", path, strerror(errno));
     else
         logf_("iap: the guest's UART is %s", slave);
@@ -387,7 +423,8 @@ int main(int argc, char **argv) {
         acc_dev = open(device, O_RDWR | O_NOCTTY | O_NONBLOCK);
         if (acc_dev < 0) {
             logf_("podium-iap: cannot open the accessory device %s: %s", device, strerror(errno));
-            unlink(path);
+            if (published) unlink(path);
+            close(uart);
             return 1;
         }
         logf_("iap: the accessory side is %s", device);
@@ -395,13 +432,14 @@ int main(int argc, char **argv) {
         listen_fd = listen_on(port, &bound);
         if (listen_fd < 0) {
             logf_("podium-iap: cannot listen on 127.0.0.1:%d: %s", port, strerror(errno));
-            unlink(path);
+            if (published) unlink(path);
+            close(uart);
             return 1;
         }
         logf_("iap: an adapted cable can connect to 127.0.0.1:%d", bound);
     }
     relay(uart, acc_dev, listen_fd, bound, ready_path);
-    if (!device) unlink(path);
+    if (published) unlink(path);
     if (listen_fd >= 0) close(listen_fd);
     if (acc_dev >= 0) close(acc_dev);
     close(uart);

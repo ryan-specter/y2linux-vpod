@@ -15,6 +15,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/input.h>
 #include <poll.h>
 #include <signal.h>
@@ -23,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -41,7 +43,6 @@
 #define DEFAULT_USB_CTL     "/usr/bin/podium-usb"
 #define DEFAULT_BACKLIGHT   "/sys/class/backlight"
 #define DEFAULT_STATE_DIR   "/data/iridium"
-#define DEFAULT_RB_ACTIVE   "/data/iridium/rb-usb-fork"
 #define DEFAULT_MUTE_FILE   "/data/iridium/muted"
 #define USERS_GID           100
 
@@ -127,6 +128,19 @@ static int is_ident_arg(const char *s)
     return 1;
 }
 
+/* Parse a base-10 signed integer strictly (no whitespace, trailing junk, or overflow). */
+static int parse_int(const char *s, int *out)
+{
+    if (!s || !s[0] || isspace((unsigned char)s[0])) return 0;
+    errno = 0;
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (errno == ERANGE || end == s || *end != '\0' || v < INT_MIN || v > INT_MAX)
+        return 0;
+    *out = (int)v;
+    return 1;
+}
+
 /* Validate Bluetooth MAC address XX:XX:XX:XX:XX:XX. */
 static int is_bt_addr(const char *s)
 {
@@ -179,6 +193,11 @@ static int run_tool(const char *stdin_text, char *out_buf, size_t out_sz, const 
         return -1;
     }
     pid_t pid = fork();
+    if (pid < 0) {
+        close(o[0]); close(o[1]);
+        close(in[0]); close(in[1]);
+        return -1;
+    }
     if (pid == 0) {
         dup2(in[0], STDIN_FILENO);
         dup2(o[1], STDOUT_FILENO);
@@ -342,11 +361,9 @@ static void handle_status(int cfd)
     read_first_line(rb_path, rb_fork, sizeof(rb_fork));
     snprintf(vnc_path, sizeof(vnc_path), "%s/vnc-mode", g_state);
     read_first_line(vnc_path, vnc_mode, sizeof(vnc_mode));
-    char upscale[16] = "1", upscale_path[512];
+    char upscale_path[512];
     snprintf(upscale_path, sizeof(upscale_path), "%s/upscale", g_state);
-    read_first_line(upscale_path, upscale, sizeof(upscale));
-    int upscale_on = !(upscale[0] == '0' ||
-                       (upscale[0] == 'o' && upscale[1] == 'f'));
+    int upscale_on = flag_file_on(upscale_path, 1);
     /* Extra Classic RAM defaults on; the GPU presenter defaults off because
      * the CPU scaler was faster on the Y2 (2026-12-20 live measurement). */
     char flag_path[512];
@@ -396,11 +413,15 @@ static void handle_volume(int cfd, int ntok, char **tok)
         dprintf_err(cfd, "%d\t%d\n", pct, muted);
         return;
     }
-    if (!strcmp(sub, "set") && ntok > 2)
-        pct = iridium_vol_clamp(atoi(tok[2]));
-    else if (sub[0] == '+' || sub[0] == '-')
-        pct = iridium_vol_clamp(pct + atoi(sub));
-    else {
+    int val = 0;
+    if (!strcmp(sub, "set") && ntok > 2 && parse_int(tok[2], &val))
+        pct = iridium_vol_clamp(val);
+    else if ((sub[0] == '+' || sub[0] == '-') && parse_int(sub, &val)) {
+        long long next = (long long)pct + val;
+        if (next < INT_MIN) next = INT_MIN;
+        if (next > INT_MAX) next = INT_MAX;
+        pct = iridium_vol_clamp((int)next);
+    } else {
         dprintf_err(cfd, "error\tinvalid volume command\n");
         return;
     }
@@ -421,35 +442,44 @@ static void handle_brightness(int cfd, int ntok, char **tok)
         dprintf_err(cfd, "%d\t%d\n", cur, maxv);
         return;
     }
-    int next = cur;
-    if (!strcmp(sub, "set") && ntok > 2) next = atoi(tok[2]);
-    else if (sub[0] == '+' || sub[0] == '-') next = cur + atoi(sub);
+    int val = 0;
+    long long next = cur;
+    if (!strcmp(sub, "set") && ntok > 2 && parse_int(tok[2], &val)) next = val;
+    else if ((sub[0] == '+' || sub[0] == '-') && parse_int(sub, &val)) next = (long long)cur + val;
     else { dprintf_err(cfd, "error\tinvalid brightness command\n"); return; }
 
     int minv = maxv >= 10 ? 5 : 1;
     if (next < minv) next = minv;
     if (next > maxv) next = maxv;
-    char val[32];
-    snprintf(val, sizeof(val), "%d\n", next);
-    if (write_text_file(bpath, val) != 0) {
+    char valbuf[32];
+    snprintf(valbuf, sizeof(valbuf), "%d\n", (int)next);
+    if (write_text_file(bpath, valbuf) != 0) {
         dprintf_err(cfd, "error\tbacklight write failed\n");
         return;
     }
-    dprintf_err(cfd, "%d\t%d\n", next, maxv);
+    dprintf_err(cfd, "%d\t%d\n", (int)next, maxv);
 }
 
-static void forward_tool(int cfd, const char *stdin_text, const char *const argv[])
+static int forward_tool(int cfd, const char *stdin_text, const char *const argv[])
 {
     char *out = malloc(65536);
-    if (!out) { dprintf_err(cfd, "error\toom\n"); return; }
+    if (!out) { dprintf_err(cfd, "error\toom\n"); return -1; }
     int rc = run_tool(stdin_text, out, 65536, argv);
-    if (out[0])
+    int has_err_prefix = !strncmp(out, "error\t", 6);
+    int is_err = (rc != 0) || has_err_prefix;
+    if (out[0]) {
+        /* Helpers like iridium-rbroot and podium-usb write plain stderr text
+         * on non-zero exit; prefix error\t so iridium-ctl reports failure. */
+        if (rc != 0 && !has_err_prefix)
+            write_all_fd(cfd, "error\t", 6);
         write_all_fd(cfd, out, strlen(out));
-    else if (rc != 0)
+    } else if (rc != 0) {
         dprintf_err(cfd, "error\thelper exited with status %d\n", rc);
-    else
+    } else {
         dprintf_err(cfd, "ok\n");
+    }
     free(out);
+    return is_err ? -1 : 0;
 }
 
 static void dispatch_request(int cfd, char *line)
@@ -604,11 +634,17 @@ static void dispatch_request(int cfd, char *line)
             const char *av[] = { g_rbroot, s, dev, NULL };
             forward_tool(cfd, NULL, av);
         } else if (!strcmp(s, "select") && ntok >= 3 && is_ident_arg(tok[2])) {
-            char fl[128];
-            snprintf(fl, sizeof(fl), "%s\n", tok[2]);
-            write_text_file(DEFAULT_RB_ACTIVE, fl);
             const char *av[] = { g_rbroot, "select", dev, tok[2], NULL };
-            forward_tool(cfd, NULL, av);
+            if (forward_tool(cfd, NULL, av) == 0) {
+                /* Match iridium-rbroot normalization (.rockbox-X -> X, .rockbox -> default). */
+                const char *norm = !strncasecmp(tok[2], ".rockbox-", 9) ? tok[2] + 9 : tok[2];
+                if (!norm[0] || !strcasecmp(norm, "default") || !strcasecmp(norm, ".rockbox"))
+                    norm = "default";
+                char rpath[512], fl[128];
+                snprintf(rpath, sizeof(rpath), "%s/rb-usb-fork", g_state);
+                snprintf(fl, sizeof(fl), "%s\n", norm);
+                write_text_file(rpath, fl);
+            }
         } else {
             dprintf_err(cfd, "error\tdisallowed usb subcommand\n");
         }
