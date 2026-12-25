@@ -117,6 +117,8 @@ If your idea does not fit, extend these two tools and send that as the pull requ
 
 ## 7. Test
 
+On a Mac or Linux with `curl`, `unzip` and `python3`:
+
 ```sh
 sh firmware/poc/tests/test-own-extensions.sh
 sh firmware/poc/tests/test-iridium-install.sh

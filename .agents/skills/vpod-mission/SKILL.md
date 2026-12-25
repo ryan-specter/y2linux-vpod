@@ -14,9 +14,8 @@ USB/iTunes sync that a Mac and a Linux host both accept without argument.
 Every task inside it is worked through the skill chain. None of them is optional
 and none is a one-off: the chain is applied to each prompt an agent receives,
 each prompt an agent sends to another agent, and each handoff between
-developers. The six named skills are `reverse-engineer-anything`, `ponytail`,
-`ponytail-review`, `ponytail-audit`, `embedded-systems` and `impeccable`; this
-protocol (`vpod-mission`) and `ipod-hardware` are always active alongside them.
+developers. `AGENTS.md` holds the rules of the project; this file holds the way of
+working. Neither repeats the other.
 
 ## The chain, in order
 
@@ -38,64 +37,17 @@ Work top to bottom. When two skills disagree, the higher one wins.
 `ponytail` has levels (`lite`, `full`, `ultra`); this repository runs `full`
 unless a task says otherwise, because the Y2 is a live device with a real owner.
 
-## Firmware neutrality (non-negotiable)
+## The rules this protocol leans on
 
-The layer models the device, not a preferred firmware. Branch on hardware and
-protocol state — endpoint halts, CSW tags, OTGSC bits, descriptor bytes, timing
-windows — not on a firmware name or `mode` string, except where the front end
-chooses which guest image to boot. A workaround must repair the contract the
-firmware relies on (a stall handshake, a packet boundary, a timing window), so
-every firmware relying on that contract benefits; name the contract and cite
-the trace. Firmware-specific identity and capability (Apple's checkpoint record,
-Rockbox's INQUIRY strings, HID versus iAP) belongs to that firmware's own
-presentation and must describe what it declares, never disguise one firmware as
-another to satisfy a host. A fix proven for only one guest is not done: add a
-synthetic-host or second-firmware case that exercises the same path.
-
-Work that improves one firmware in the runner is finished only when every other
-firmware on the same path has been run again and compared with its last good
-result (Classic: RepriseOS or osos 2.0.5 and Rockbox; Video: retail and
-Rockbox; both when the runner's shared code changed). USB in Passthrough
-(Default) mode is the standing case: each firmware enumerates, mounts, takes a
-write, ejects and comes back after a replug without the guest restarting. A
-regression in another firmware blocks the change until it is fixed or
-reverted; the journal and handoff log name each firmware's result or why it
-could not run.
-
-## Upstream every firmware improvement (hard rule)
-
-Any improvement, bug fix or performance enhancement found while running,
-porting or testing a firmware is checked for whether it benefits the running of
-any firmware. If it does, turn it into a usable PR to
-`ryan-specter/y2linux-vpod` (`AGENTS.md` rule 2c). The PR is firmware-agnostic
-(branches on hardware or protocol state, never a firmware name or `mode`),
-repairs the contract every firmware on that path relies on, and carries a
-regression result for every other firmware on the same path. A fix that
-accommodates a new or untested guest firmware must never break a feature that
-already works in another firmware; a regression blocks the PR until fixed or
-reverted. Firmware-specific behaviour stays in that firmware's own project,
-extension (`.rvx`) or Rockbox add-on (`.rock`), never in the shared runner or
-host tools. One problem per PR, with evidence from the firmware that exposed it
-and a second firmware on the same path, the smallest change, the checks run and
-what was not checked; use `.github/PULL_REQUEST_TEMPLATE.md`. For firmware
-porting, the Iridium Full SSH lab, extensions and releases, load the matching
-developer skill: `y2-ipod-firmware`, `y2-iridium-lab`,
-`y2-firmware-extensions`, `y2-firmware-release` (index in
-`docs/DEVELOPERS.md`).
-
-## Product aims (hard rule)
-
-`AGENTS.md` section 2b is the test every design choice passes: one
-firmware-agnostic runner; Accurate and Enhanced modes, Enhanced by default for
-a new setup wherever the firmware, its extensions and its patch set allow it;
-flashable packages with the owner's firmware preinstalled for SP Flash Tool,
-MTKclient and Innioasis Updater; firmware management on the player through
-Iridium, with osos 2.0.5 always present so RepriseOS can be installed there;
-the guest owning the Y2's USB port unless the cable is charge-only; GUI
-performance measured on the Y2, never inferred from the Mac.
-`reverse-engineer-anything` and `embedded-systems` apply to every task whether
-or not a prompt names them, after weighing how the related projects and
-firmwares work inside.
+- **Every firmware counts** (`AGENTS.md` 2a and 2c). The runner models the device, never
+  one firmware. A fix repairs the behaviour that a firmware relies on, is run on every
+  firmware that shares the path (USB: `tools/usb-guest-check`, all five), and goes back
+  as a pull request.
+- **Look and listen before you claim** (`AGENTS.md` 0b): camera and microphone first,
+  then a screen capture; the work of others is checked too; real use is tested also
+  outside the task. One exact sentence, typed by the person, switches it off.
+- **Product aims** (`AGENTS.md` 2b) are the test for every design choice.
+- **Paired GUI tests and proof emails** (`AGENTS.md` 0 and 0a).
 
 ## The preamble: every prompt, both directions
 
@@ -137,6 +89,9 @@ all of these skills, and names them so that the next agent does the same:
   the way an owner would, fix what is wrong, use it again. A feature works when it has
   been used like that, in RepriseOS and in Iridium's menus, on a Mac-format and a
   Windows-format card.
+- Porting a firmware, testing over SSH on Iridium Full, writing an extension or making a
+  release: also read `y2-ipod-firmware`, `y2-iridium-lab`, `y2-firmware-extensions` or
+  `y2-firmware-release` (index: `docs/DEVELOPERS.md`).
 
 ## The machines are correspondents
 
@@ -173,44 +128,6 @@ A note that could not be delivered stays in `comms/` with the reason printed;
 an unreachable machine is reported in `comms/`, not silently skipped. Never put a
 credential in a note.
 
-## Proof emails (every agent, every milestone)
-
-**Every GUI test is a paired test on the real iPod Classic (hard rule).**
-Every prompt and every agent must test, automate and observe any vPod GUI
-behaviour on the real iPod Classic at the same time. Capture both units in one
-Mac camera frame or video (`tools/cam-shot`, `tools/capture-camera.sh`,
-`tools/dual-ui-bench`), and compare the Classic frames with the vPod frames.
-A vPod-only GUI check is not evidence of parity. If the Classic is not on USB
-debug or cannot be automated, film both together, record what it showed, and
-label that side `not tested on real hardware`. Never report a vPod GUI fix as
-verified without the simultaneous Classic observation.
-
-**Pair terminal and sensor evidence 1:1.** Every terminal observation of the
-player (an SSH result, a log line, a counter, a framebuffer capture) is paired
-with one camera frame of the same moment, showing the device as the owner sees
-it; every audio claim is paired with one microphone recording. A panel or
-framebuffer capture is not a camera frame. If the sensor cannot capture, the
-claim says `terminal only: <reason>`. Use `tools/cam-shot out.png`. When both
-units are in the camera frame, the frame satisfies the paired-Classic rule.
-
-A milestone the owner can see or hear is not delivered until the proof reaches
-him. Send it with `tools/proof-mail` to `itsryanspecter@gmail.com`, subject
-`[vPod] <area>: <claim> (<date>)`, with the proof **attached**: a panel frame,
-a camera video, a microphone recording, or the host's own output. A path in a
-README is not an attachment.
-
-- **Time:** Iridium's `date -u` next to this Mac's `date -u`, then the guest's
-  own clock in one frame.
-- **Clickwheel games:** a video of play through the wheel, not a menu frame.
-- **Music:** the Now Playing frame plus a mic recording at low volume.
-- **FM radio:** the guest's Radio screen plus a mic recording of the station,
-  and the frequency change.
-
-The body states the build hashes, the commands, what was observed, what was
-**not** observed, and one `Next:` line. Never claim an email the tool did not
-print `sent:` for; when it prints `not sent:`, name the `.eml` it wrote and the
-missing credential. `docs/PROOF-EMAILS.md` carries the commands.
-
 ## Done
 
 A task is done when all of these hold, and the reply says which ones were not
@@ -236,22 +153,11 @@ down. Silence about a gap is the only real failure.
 
 ## Where the skills live
 
-The repository carries this protocol, `ipod-hardware`, the ponytail set, the
-six named skills, and the four firmware-developer skills under `.agents/skills/`
-(mirrored in `.claude/skills/` for Claude Code). The developer skills are
-`y2-ipod-firmware` (bring an iPod Classic firmware to the Y2), `y2-iridium-lab`
-(Iridium Full SSH testing and shared fixes), `y2-firmware-extensions`
-(RepriseOS/RevisionOS extensions, Rockbox add-ons and the Linux half) and
-`y2-firmware-release` (single-flavour `rom_y2.zip` release and optional
-Innioasis Updater listing); `docs/DEVELOPERS.md` indexes them. Antigravity reads workspace `.agents/skills/` and `.agents/rules/`
-directly; Freebuff reads `AGENTS.md` and `.agents/skills/`; Claude Code reads
-`CLAUDE.md` (`@AGENTS.md`) and `.claude/skills/`. The same skills are also
-linked from `~/.agents/skills/`, `~/.claude/skills/` and
-`~/.gemini/config/skills/` so a new session in any of the three tools inherits
-them. An agent that finds a skill missing reports the gap and continues with
-the protocol's rules rather than silently dropping the step. `find-skills` is
-the tool for installing another one; the owner has authorised installing what a
-task needs.
+In `.agents/skills/`. `.claude/skills/` links there, and `~/.agents/skills/`,
+`~/.claude/skills/` and `~/.gemini/config/skills/` mirror them, so that a new session of
+any tool finds them. Freebuff reads `AGENTS.md` and `.agents/skills/`; Claude Code reads
+`CLAUDE.md` (`@AGENTS.md`) and `.claude/skills/`; Antigravity reads `.agents/skills/` and
+`.agents/rules/`.
 
 ## Installing skills as the work goes (hard rule)
 
