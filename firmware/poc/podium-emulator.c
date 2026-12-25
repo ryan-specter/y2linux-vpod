@@ -5229,6 +5229,28 @@ static int restore_rockbox_folder(struct panel *panel, const char *root,
                             "Rockbox folder didn't copy. Try again.", err, err_sz);
 }
 
+/* The runner exited with RUNNER_EXIT_FORK_ROOT before its first frame: the
+ * build's own /.rockbox-<id> folder is not on the drive. One restore from
+ * the internal copy is allowed per start. Returns 1 when the folder is now
+ * on the drive, so the caller can start the guest again. */
+static int rockbox_folder_restore(struct panel *panel, const char *root,
+                                  int *tried)
+{
+    char err[256];
+
+    if (*tried || !root || strncmp(root, ".rockbox-", 9) != 0 || !root[9])
+        return 0;
+    *tried = 1;
+    backlight_write(32);
+    if (restore_rockbox_folder(panel, root, err, sizeof err)) {
+        logline("rockbox: restored %s from internal storage; starting %s",
+                root, g_os_name);
+        return 1;
+    }
+    logline("rockbox: could not restore %s: %s", root, err);
+    return 0;
+}
+
 /* The guest is an RTOS: its audio buffer, USB bridge and firmware timers all
  * run on guest deadlines, and every other job on the handheld (an SSH
  * session, a test suite, a Bluetooth encode, a library scan) competes for the
@@ -5668,20 +5690,15 @@ int main(int argc, char **argv)
                     const char *root = getenv("ROCKBOX_ROOT");
                     logline("rockbox: %s is not on the vPod drive; not starting %s on the stock folder",
                             root ? root : ".rockbox-<id>", g_os_name);
-                    if (!rockbox_folder_tried && root && !strncmp(root, ".rockbox-", 9) && root[9]) {
-                        char err[256];
-                        rockbox_folder_tried = 1;
-                        if (restore_rockbox_folder(&panel, root, err, sizeof err)) {
-                            logline("rockbox: restored %s from internal storage; starting %s",
-                                    root, g_os_name);
-                            clear_runner_snapshots(runtime.tmp);
-                            guest_running = guest_start(&runtime, &panel, "Starting");
-                            guest_started = time(NULL);
-                            continue;
-                        }
-                        logline("rockbox: could not restore %s: %s", root, err);
+                    if (rockbox_folder_restore(&panel, root, &rockbox_folder_tried)) {
+                        clear_runner_snapshots(runtime.tmp);
+                        last_percent = -1;
+                        last_state = 0;
+                        guest_running = guest_start(&runtime, &panel, "Starting");
+                        guest_started = time(NULL);
+                        continue;
                     }
-                    message_show(&panel, IR_SYM_ALERT, "%s isn't on this card\n\nPress Menu, then choose "
+                    message_show(&panel, IR_SYM_ALERT, "%s isn't on this card\n\nPress {BACK}, then choose "
                                  "Settings > Software Update to install it.", g_os_name);
                 } else {
                     logline("runner: exited (%d) before its first frame", code);
@@ -6094,6 +6111,27 @@ int main(int argc, char **argv)
             if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
                 logline("runner: guest powered off cleanly; returning to selector");
                 stop_requested = 1;
+                continue;
+            }
+            /* The runner can exit before the loop's early check runs, so the
+             * fork-root exit is handled here too; otherwise it fell through to
+             * the generic error and never restored the build's folder. */
+            if (!runtime.frame_seen && WIFEXITED(status) &&
+                WEXITSTATUS(status) == 78) {
+                const char *root = getenv("ROCKBOX_ROOT");
+                logline("rockbox: %s is not on the vPod drive; not starting %s on the stock folder",
+                        root ? root : ".rockbox-<id>", g_os_name);
+                if (rockbox_folder_restore(&panel, root, &rockbox_folder_tried)) {
+                    clear_runner_snapshots(runtime.tmp);
+                    last_percent = -1;
+                    last_state = 0;
+                    guest_running = guest_start(&runtime, &panel, "Starting");
+                    guest_started = time(NULL);
+                    continue;
+                }
+                backlight_write(32);
+                message_show(&panel, IR_SYM_ALERT, "%s isn't on this card\n\nPress {BACK}, then choose "
+                             "Settings > Software Update to install it.", g_os_name);
                 continue;
             }
             logline("runner: exited (status 0x%x); returning to selector", status);
