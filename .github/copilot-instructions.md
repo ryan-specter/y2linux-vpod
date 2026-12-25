@@ -105,6 +105,19 @@ another agent starts with the preamble in that skill.
   them. Treat guest and runner as realtime priority, optimise aggressively,
   keep the HAL firmware-neutral, and test Rockbox audio, video, plugins, games,
   rendering and expanded memory on the player with capture and Mac recordings.
+- **Upstream every firmware improvement (hard rule):** any improvement, bug
+  fix or performance enhancement found while running, porting or testing a
+  firmware is checked for whether it benefits the running of any firmware; if
+  it does, turn it into a usable PR to `ryan-specter/y2linux-vpod` (`AGENTS.md`
+  rule 2c). The PR is firmware-agnostic (hardware or protocol state, never a
+  firmware name or `mode`), keeps firmware-specific work in that firmware's
+  project, extension or Rockbox add-on, and must not regress another firmware
+  that already works. Test every firmware on the same path; a regression blocks
+  the PR until fixed or reverted. One problem per PR with evidence, the
+  smallest change, checks and what was not checked;
+  use `.github/PULL_REQUEST_TEMPLATE.md`. See `docs/DEVELOPERS.md` and the
+  skills `y2-ipod-firmware`, `y2-iridium-lab`, `y2-firmware-extensions`,
+  `y2-firmware-release`.
 - **Product aims (every design choice):** one firmware-agnostic runner;
   Accurate and Enhanced modes, Enhanced the default for a new setup where the
   firmware, its extensions and its patch set allow it; flashable packages with

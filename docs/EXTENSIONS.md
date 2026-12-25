@@ -289,3 +289,20 @@ Each flavour has a GitHub repository with its own release notes and build instru
 Each release publishes `rom_y2.zip` for Innioasis Updater CE and the documentation sites are published from `docs/` in those repositories. The repository READMEs contain the dependencies, the exact `make-flash-package.py` command for that firmware and the upstream policy.
 
 Improvements belong upstream in `ryan-specter/y2linux-vpod`, not in a flavour repository. A firmware-specific adaptation belongs in that firmware's own project or in an ordinary extension/addon written against the documented bridge, with the same best practices used by the existing extensions. Flavour repositories carry only their release asset, site and README; they do not fork the runner or host tools.
+
+What counts as an improvement, how it is kept firmware-agnostic, and the regression checks
+that block a PR are in `AGENTS.md` rule 2c and `docs/DEVELOPERS.md`. Every extension,
+add-on and downloader follows the catalog, `iridium-install` staging, SHA-256 and
+`Update Extensions` pipeline above; do not add a second downloader or updater. The
+`y2-firmware-extensions` skill is the agent checklist.
+
+## Development paths and publishing
+
+`docs/DEVELOPERS.md` describes the three ways to make custom firmware for the
+Innioasis Y2: an Android base firmware, a Linux base (fork Y2Linux or Iridium), or an
+iPod Classic firmware in Iridium + vPod. It also indexes the developer skills
+(`y2-ipod-firmware`, `y2-iridium-lab`, `y2-firmware-extensions`,
+`y2-firmware-release`). Publishing a single-firmware `rom_y2.zip` and requesting the
+optional, recommended Innioasis Updater listing follows the process documented at
+<https://innioasis.app/developers.html>; keep this repository's developer docs and
+that page aligned.
