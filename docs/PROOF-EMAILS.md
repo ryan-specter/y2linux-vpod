@@ -1,9 +1,7 @@
 # Proof emails
 
 Every agent sends proof to the owner, with the proof attached. This file is the
-command sheet and the gate list. The rule itself is in `AGENTS.md`,
-`docs/AUTONOMY.md`, `.agents/skills/vpod-mission/SKILL.md` and
-`docs/plan/08-agent-protocol.md`.
+command sheet and the gate list. The rule itself is in `AGENTS.md`, section 0a.
 
 ## Why a sender of our own
 
@@ -33,11 +31,11 @@ password and never writes it into the evidence folder.
 ```sh
 tools/proof-mail --area fm \
   --claim "the guest's Radio menu opens and plays 98.5 MHz" \
-  --evidence docs/evidence/2026-12-15-fm-radio \
-  --attach docs/evidence/2026-12-15-fm-radio/radio.png \
-  --attach docs/evidence/2026-12-15-fm-radio/station.m4a \
+  --evidence docs/evidence/DATE-fm-radio \
+  --attach docs/evidence/DATE-fm-radio/radio.png \
+  --attach docs/evidence/DATE-fm-radio/station.m4a \
   --build runner-y2=06ac841d \
-  --command "tools/y2-lab shot /tmp/radio.png" \
+  --command "tools/panel-shot radio.png --host root@Y2_ADDRESS" \
   --observed "Radio row present; 98.5 MHz audible" \
   --not-observed "RDS text" \
   --next "email the FM gate to the owner"

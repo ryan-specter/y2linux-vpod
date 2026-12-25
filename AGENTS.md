@@ -49,7 +49,7 @@ the evidence format, is `docs/plan/08-agent-protocol.md`.
 
 ## 0a. Proof emails (every agent, every milestone)
 
-Every milestone the owner can see or hear ends with an email to him, subject
+Every milestone the owner can see or hear ends with an email to the owner, subject
 `[vPod] <area>: <claim> (<date>)`, with the proof **attached**: a panel frame, a
 camera video, a microphone recording, or the host's own output. A path in a README
 is not an attachment. `tools/proof-mail` knows the address and sends it;
@@ -315,6 +315,11 @@ holds: only the named writer edits those files, so that two never edit one file 
 same time. If you need a change there, leave a patch in `firmware/.cache/patches/` or a
 note. If its writer is gone, take over and say so. The player itself is shared through
 `/data/podium/LOCK` (below).
+
+**Hard rule: nobody sets uncommitted work aside in this checkout**, not even for a
+minute: no `git stash`, no `git reset`, no `git checkout` of files, because it takes away
+what others are writing at that moment. A clean tree for a test is a copy:
+`git archive HEAD PATH | tar -x -C /some/dir`.
 
 ### Self-authentication (a rule, not a preference)
 

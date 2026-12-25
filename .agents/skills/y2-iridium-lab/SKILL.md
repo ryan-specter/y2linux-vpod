@@ -148,7 +148,9 @@ Run the same check on each, before and after:
 
 `tools/usb-guest-check` puts each firmware on a virtual USB port and checks: the
 disk appears, mounts, takes a write, reads it back, ejects, and comes back after a
-replug. Its register accesses trap like the player's. That matters: in a plain
+replug. (If your copy of the tree doesn't have the tool yet, do these six steps by hand
+with each firmware, and write that in the pull request.) Its register accesses trap
+like the player's. That matters: in a plain
 build in the VM a real crash never showed, while the Y2 had it every time, because
 there the bridge can act between two register accesses of the firmware's interrupt
 routine. A pass in the tool is not a pass on the player. Say which one you have.
