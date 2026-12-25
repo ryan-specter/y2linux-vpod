@@ -1,0 +1,155 @@
+#!/bin/sh
+# Restore missing FAT boot files before the runner takes the drive. Unlike
+# rbupdate, never replace an owner's tree or refresh unrelated add-ons.
+# An unavailable seed doesn't prevent boot. After a fork-root exit, --retry
+# asks whether anything was actually repaired before restarting the guest.
+set -eu
+
+DATA=${IRIDIUM_RB_DATA:-/data/podium}
+RUN=${IRIDIUM_RB_RUN:-/run}
+MOUNTS=${IRIDIUM_RB_MOUNTS:-/proc/mounts}
+LOG=${IRIDIUM_RBENSURE_LOG:-$DATA/logs/rbensure.log}
+VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+DISK=${IRIDIUM_RB_DISK:-$DATA/disk}
+boot=${ROCKBOX_ROOT:-.rockbox}
+skip=0
+[ -z "${IRIDIUM_RB_MOUNT:-}" ] || exit 2
+case "${1:-}" in
+    --retry) skip=1 ;;
+    default) boot=.rockbox ;;
+    '') ;;
+    *) boot=.rockbox-$1 ;;
+esac
+case "$boot" in
+    .rockbox) set -- .rockbox ;;
+    .rockbox-?*)
+        id=${boot#.rockbox-}
+        case "$id" in *[!a-z0-9-]*) exit 2 ;; esac
+        [ "${#id}" -le 32 ] || exit 2
+        set -- "$boot" .rockbox ;;
+    *) exit 2 ;;
+esac
+
+# Log recovery only; no log write on a normal boot.
+log() {
+    printf 'iridium-rbensure: %s\n' "$*" >>"$LOG" 2>/dev/null || :
+}
+
+# The normal mount command may bind another writer's mount. Don't borrow
+# one, or operate on the swapped layout of an interrupted USB export.
+idle() {
+    # Only pidof's "not found" result permits a mount.
+    rc=0
+    pidof runner-y2 >/dev/null 2>&1 || rc=$?
+    [ "$rc" = 1 ] || return 1
+    [ ! -e "$RUN/podium-usb.disk" ] && [ ! -e "$DATA/rb-usb-swap.state" ] &&
+        [ ! -e "$RUN/iridium/vpod-sync.lock" ] || return 1
+    for state in "$RUN"/iridium/vpod*.loop; do
+        [ ! -e "$state" ] || [ "$state" = "$own" ] || return 1
+    done
+}
+
+# Verify the kernel's mount, not just a successful command or a writable
+# /tmp directory. Only the FAT view belongs on the card; HFS uses a manifest.
+mounted() {
+    loop=$(cat "$own") || return 1
+    awk -v d="$MNT" -v dev="$loop" -v mode="$1" '
+        $1 == dev { users++ }
+        $2 == d || index($2, d "/") == 1 { mounts++ }
+        $2 == d && $1 == dev && $1 ~ /^\/dev\/loop[0-9]+$/ && $3 == "vfat" &&
+            index("," $4 ",", "," mode ",") { ok=1 }
+        END { exit !(ok && users == 1 && mounts == 1) }' "$MOUNTS"
+}
+
+# iridium-vpod umount can return success after a failed kernel unmount.
+release() {
+    "$VPOD" umount "$MNT" || return 1
+    awk -v d="$MNT" '$2 == d { exit 1 }' "$MOUNTS" || return 1
+    active=0
+}
+
+# Clean up only our own scratch paths, on failure or interruption too.
+# shellcheck disable=SC2329 # Called by the EXIT trap.
+cleanup() {
+    [ -z "$stage" ] || rm -rf "$stage"
+    if [ "$active" = 1 ] || [ -e "$own" ]; then release || exit 1; fi
+    rmdir "$MNT" || exit 1
+}
+
+# Check again after changing mounts. A missing stock tree can use the
+# selected fork's bundled copy, as in rbupdate's ensure_stock.
+needed() {
+    target=$MNT/$1
+    [ ! -L "$target" ] && [ ! -L "$target/rockbox.ipod" ] || return 1
+    [ ! -e "$target" ] || [ -d "$target" ] || return 1
+    [ ! -e "$target/rockbox.ipod" ] || [ -f "$target/rockbox.ipod" ] || return 1
+    [ ! -s "$target/rockbox.ipod" ] || return 1
+    source=$DISK/$1
+    [ -s "$source/rockbox.ipod" ] || source=$DISK/$boot
+    [ ! -L "$source" ] && [ ! -L "$source/rockbox.ipod" ] &&
+        [ -f "$source/rockbox.ipod" ] && [ -s "$source/rockbox.ipod" ] ||
+        { log "no internal copy for $1"; return 1; }
+}
+
+# Fill holes in a partial tree without replacing settings, themes or media.
+# Move whole missing subdirectories; descend only into existing directories.
+merge() {
+    for path in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        [ -e "$path" ] || continue
+        dest=$2/${path##*/}
+        [ ! -L "$dest" ] || return 1
+        if [ ! -e "$dest" ]; then
+            mv "$path" "$dest" || return 1
+        elif [ -d "$path" ] && [ -d "$dest" ]; then
+            merge "$path" "$dest" || return 1
+        fi
+    done
+}
+
+# Hold iridium-vpod's own lock across both mounts, including the gap.
+mkdir -p "$RUN/iridium"
+exec 8>"$RUN/iridium/vpod-mount.lock"
+flock -n 8 || exit 1
+export VPOD_LOCKED=1
+MNT=$(mktemp -d /tmp/rbensure.XXXXXX)
+own=$RUN/iridium/vpod$(printf %s "$MNT" | tr / _).loop
+stage=
+active=0
+trap 'cleanup' EXIT
+trap 'exit 1' HUP INT TERM
+idle || exit 1
+"$VPOD" mount "$MNT" ro 0 0 || exit "$skip"
+active=1
+mounted ro || exit 1
+repair=0
+for folder do
+    if needed "$folder"; then repair=1; break; fi
+done
+[ "$repair" = 1 ] || exit "$skip"
+
+release || exit 1
+idle || exit 1
+"$VPOD" mount "$MNT" rw 0 0 || exit "$skip"
+active=1
+for folder do
+    idle && mounted rw || exit 1
+    needed "$folder" || continue
+    # Block-device mtimes don't invalidate snapshots. Publish the boot file
+    # last so a failed copy is still repairable on the next start.
+    touch "$DATA/vpod-sync.stamp"
+    stage=$(mktemp -d "$MNT/.rbcopy.XXXXXX")
+    cp -R "$source" "$stage/tree"
+    [ -s "$stage/tree/rockbox.ipod" ] && idle && mounted rw || exit 1
+    if [ -d "$target" ]; then
+        mv "$stage/tree/rockbox.ipod" "$stage/image"
+        merge "$stage/tree" "$target"
+        mv -f "$stage/image" "$target/rockbox.ipod"
+    else
+        mv "$stage/tree" "$target"
+    fi
+    rm -rf "$stage"
+    stage=
+    log "restored $folder"
+    skip=0
+done
+exit "$skip"

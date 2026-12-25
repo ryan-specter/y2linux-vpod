@@ -158,6 +158,7 @@ BUILT = [
     (POC / "iridium-tweaks", "usr/bin/iridium-tweaks", 0o755),
     (POC / "iridium-rbroot", "usr/bin/iridium-rbroot", 0o755),
     (POC / "iridium-rbupdate", "usr/bin/iridium-rbupdate", 0o755),
+    (POC / "iridium-rbensure", "usr/bin/iridium-rbensure", 0o755),
     (POC / "iridium-rockbox-addons", "usr/bin/iridium-rockbox-addons", 0o755),
     (POC / "iridium-fetch", "usr/bin/iridium-fetch", 0o755),
     # One installer for games, apps and extensions (Extras in RepriseOS and
