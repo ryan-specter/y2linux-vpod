@@ -1,0 +1,681 @@
+#!/bin/sh
+# iridium-flavour: switch Iridium's experience flavour on the fly (developer tool).
+#
+# The conduit reads /data/podium/experience once at start (see
+# firmware/make-flash-package.py stage_experience and podium-conduit.c
+# experience_load). This script writes the same key=value contract for any
+# package preset, so one Iridium Full install can act like any other flavour
+# without flashing and without touching the vPod drive, card or profile.
+#
+# Usage:
+#   iridium-flavour list
+#   iridium-flavour show
+#   iridium-flavour set <preset> [--rockbox-build <id>]
+#   iridium-flavour onboard [--fresh]
+#   iridium-flavour skip-onboarding
+#   iridium-flavour restart [--force]
+#
+# Presets match EXPERIENCE_PRESETS in make-flash-package.py: iridium, ipod,
+# rockbox, desktop, vpod-reprise, vpod-rockbox, vpod-podbox, vpod-rockpod,
+# vpod-classic. "set rockbox --rockbox-build podbox" targets rockbox:podbox
+# in the Rockbox slot; "stock" (or no flag) targets plain Rockbox 6G.
+#
+# Onboarding state: a pending card setup is /data/podium/onboarding. "onboard"
+# writes /data/podium/onboarding-force; the menu program reads and removes it
+# at its next start and then asks the set-up questions once.
+# skip-onboarding removes it, records the current card CID as announced when
+# a cached player name exists, and never touches the card or its setup.
+#
+# Going from a one-firmware flavour to iridium also switches "Start Last iPod"
+# off, so the player opens on the launcher and not in the old firmware.
+#
+# A running guest is left alone by list/show/set/onboard/skip-onboarding.
+# "restart" uses S90conduit's own stop/start (the documented safe stop: it
+# stops podium-emulator and runner-y2 cleanly), launched detached. It refuses
+# while /data/podium/LOCK exists unless the caller holds the lock and passes
+# --force.
+#
+# Environment: IRIDIUM_ROOT (alternative filesystem root for tests),
+# IRIDIUM_INIT (conduit init script), IRIDIUM_SYS_BLOCK and IRIDIUM_CID
+# (card CID for tests or a card reader that hides /sys).
+set -u
+
+ROOT=${IRIDIUM_ROOT:-}
+ROOT=${ROOT%/}
+PODIUM=${IRIDIUM_PODIUM_DIR:-$ROOT/data/podium}
+STATE=${IRIDIUM_STATE_DIR:-$ROOT/data/iridium}
+SYS_BLOCK=${IRIDIUM_SYS_BLOCK:-$ROOT/sys/block}
+INIT=${IRIDIUM_INIT:-$ROOT/etc/init.d/S90conduit}
+EXPERIENCE=$PODIUM/experience
+FORCE_FILE=$PODIUM/onboarding-force
+PENDING_FILE=$PODIUM/onboarding
+ANNOUNCED_FILE=$PODIUM/card-announced
+AUTOBOOT_FILE=$PODIUM/autoboot
+MODE_FILE=$PODIUM/mode
+LOCK_FILE=$PODIUM/LOCK
+NAME_FILE=$STATE/vpod-name
+NAME_CID_FILE=$STATE/vpod-name-cid
+CR=$(printf '\r')
+PRESETS="iridium ipod rockbox desktop vpod-reprise vpod-rockbox vpod-podbox vpod-rockpod vpod-classic"
+TMPFILE=
+
+# Remove the temporary file of an interrupted write.
+cleanup() {
+    if [ -n "$TMPFILE" ]; then
+        rm -f "$TMPFILE" 2>/dev/null || :
+    fi
+}
+trap cleanup 0
+
+# Wrong use: say so and leave with status 2.
+die() {
+    echo "iridium-flavour: $*" >&2
+    exit 2
+}
+
+# Something on the player went wrong: say so and leave with status 1.
+fail() {
+    echo "iridium-flavour: $*" >&2
+    exit 1
+}
+
+# The help text.
+usage() {
+    cat <<'EOF'
+Usage: iridium-flavour <command> [options]
+
+Switch Iridium's experience flavour on the fly. The contract is read by the
+conduit at start; the vPod drive, card, profile and music are untouched.
+
+  list                         Show the presets and mark the current one
+  show                         Show the current contract and onboarding state
+  set PRESET                   Write /data/podium/experience for PRESET:
+                               iridium ipod rockbox desktop vpod-reprise
+                               vpod-rockbox vpod-podbox vpod-rockpod vpod-classic
+  set rockbox --rockbox-build ID
+                               Rockbox slot build: stock (default) or a fork id
+                               such as ipod6g, podbox, rockpod
+  onboard [--fresh]            Ask for onboarding at the next conduit start;
+                               --fresh also forgets the cached player name and
+                               the one-time card announcement
+  skip-onboarding              Cancel that request and mark a known card seen
+  restart [--force]            Restart the conduit detached (S90conduit restart);
+                               --force is needed while /data/podium/LOCK exists
+
+The Developer > Flavour menu row calls set and restarts. Over SSH, run
+'iridium-flavour set PRESET' then 'iridium-flavour restart'.
+EOF
+}
+
+# Fill P_* with the contract for preset $1, with optional Rockbox build id $2
+# (empty or "stock" for plain Rockbox). Mirrors stage_experience() and
+# EXPERIENCE_PRESETS in make-flash-package.py.
+preset_contract() {
+    P_SINGLE=
+    P_SYSTEMS=
+    P_DESKTOP=yes
+    P_REBORN=yes
+    P_REMOTE=yes
+    P_PACKAGES=yes
+    P_YOUTUBE=yes
+    P_WIRELESS=yes
+    P_RB=${2:-}
+    case "$1" in
+    iridium)
+        P_SYSTEMS="reprise,rockbox,classic,desktop"
+        P_REBORN=no
+        ;;
+    ipod|vpod-reprise)
+        P_SINGLE=reprise
+        P_SYSTEMS=reprise
+        P_DESKTOP=no
+        P_REBORN=no
+        P_PACKAGES=no
+        ;;
+    rockbox)
+        case "$P_RB" in
+        ''|stock) P_SINGLE=rockbox ;;
+        *) P_SINGLE="rockbox:$P_RB" ;;
+        esac
+        P_SYSTEMS=$P_SINGLE
+        P_DESKTOP=no
+        P_REBORN=no
+        P_PACKAGES=no
+        ;;
+    desktop)
+        P_SINGLE=desktop
+        P_SYSTEMS=desktop
+        P_REBORN=no
+        ;;
+    vpod-rockbox)
+        P_SINGLE=rockbox:ipod6g
+        P_SYSTEMS=rockbox:ipod6g
+        P_DESKTOP=no
+        P_REBORN=no
+        P_PACKAGES=no
+        ;;
+    vpod-podbox)
+        P_SINGLE=rockbox:podbox
+        P_SYSTEMS=rockbox:podbox
+        P_DESKTOP=no
+        P_REBORN=no
+        P_PACKAGES=no
+        ;;
+    vpod-rockpod)
+        P_SINGLE=rockbox:rockpod
+        P_SYSTEMS=rockbox:rockpod
+        P_DESKTOP=no
+        P_REBORN=no
+        P_PACKAGES=no
+        ;;
+    vpod-classic)
+        P_SINGLE=classic
+        P_SYSTEMS=classic
+        P_DESKTOP=no
+        P_REBORN=no
+        P_PACKAGES=no
+        ;;
+    *)
+        return 1
+        ;;
+    esac
+    return 0
+}
+
+# 0 when $1 is one of PRESETS.
+preset_valid() {
+    case " $PRESETS " in
+    *" $1 "*) return 0 ;;
+    esac
+    return 1
+}
+
+# Read the current experience file into C_*. Missing keys keep the conduit's
+# full-Iridium defaults. Returns 1 when there is no file.
+read_current() {
+    C_PRESENT=0
+    C_SINGLE=
+    C_SYSTEMS=
+    C_LABEL=
+    C_SPLASH=
+    C_PRESET=
+    C_RB_HINT=
+    C_DESKTOP=yes
+    C_REBORN=yes
+    C_REMOTE=yes
+    C_PACKAGES=yes
+    C_YOUTUBE=yes
+    C_WIRELESS=yes
+    [ -f "$EXPERIENCE" ] || return 1
+    C_PRESENT=1
+    while IFS='=' read -r ck cv || [ -n "$ck" ]; do
+        cv=${cv%"$CR"}
+        case "$ck" in
+        single) C_SINGLE=$cv ;;
+        systems) C_SYSTEMS=$cv ;;
+        label) C_LABEL=$cv ;;
+        splash) C_SPLASH=$cv ;;
+        desktop) C_DESKTOP=$cv ;;
+        reborn) C_REBORN=$cv ;;
+        remote) C_REMOTE=$cv ;;
+        packages) C_PACKAGES=$cv ;;
+        youtube) C_YOUTUBE=$cv ;;
+        wireless) C_WIRELESS=$cv ;;
+        '# iridium-flavour: preset') C_PRESET=$cv ;;
+        '# iridium-flavour: rockbox-build') C_RB_HINT=$cv ;;
+        esac
+    done < "$EXPERIENCE"
+    # The conduit treats any value other than "no" as on; normalise the same
+    # way so a hand-edited or malformed line still compares cleanly.
+    case "$C_DESKTOP" in no) ;; *) C_DESKTOP=yes ;; esac
+    case "$C_REBORN" in no) ;; *) C_REBORN=yes ;; esac
+    case "$C_REMOTE" in no) ;; *) C_REMOTE=yes ;; esac
+    case "$C_PACKAGES" in no) ;; *) C_PACKAGES=yes ;; esac
+    case "$C_YOUTUBE" in no) ;; *) C_YOUTUBE=yes ;; esac
+    case "$C_WIRELESS" in no) ;; *) C_WIRELESS=yes ;; esac
+    return 0
+}
+
+# 0 when P_* (set by preset_contract) equals the current file.
+contract_matches() {
+    [ "$P_SINGLE" = "$C_SINGLE" ] &&
+        [ "$P_SYSTEMS" = "$C_SYSTEMS" ] &&
+        [ "$P_DESKTOP" = "$C_DESKTOP" ] &&
+        [ "$P_REBORN" = "$C_REBORN" ] &&
+        [ "$P_REMOTE" = "$C_REMOTE" ] &&
+        [ "$P_PACKAGES" = "$C_PACKAGES" ] &&
+        [ "$P_YOUTUBE" = "$C_YOUTUBE" ] &&
+        [ "$P_WIRELESS" = "$C_WIRELESS" ]
+}
+
+# 0 when the preset hint in the file is a valid preset whose contract still
+# matches the file (a hand-edited contract makes the hint stale).
+hint_ok() {
+    if [ -z "$C_PRESET" ] || ! preset_valid "$C_PRESET"; then
+        return 1
+    fi
+    preset_contract "$C_PRESET" "$C_RB_HINT"
+    contract_matches
+}
+
+# Atomic write: stdin becomes $1 with mode $2 through a temporary file.
+write_atomic() {
+    wa_path=$1
+    wa_mode=$2
+    wa_dir=${wa_path%/*}
+    if [ -n "$wa_dir" ] && [ "$wa_dir" != "$wa_path" ]; then
+        mkdir -p "$wa_dir" 2>/dev/null || return 1
+    fi
+    TMPFILE=$wa_path.new.$$
+    if ! cat > "$TMPFILE" 2>/dev/null; then
+        cleanup
+        TMPFILE=
+        return 1
+    fi
+    chmod "$wa_mode" "$TMPFILE" 2>/dev/null || :
+    if ! mv -f "$TMPFILE" "$wa_path" 2>/dev/null; then
+        cleanup
+        TMPFILE=
+        return 1
+    fi
+    TMPFILE=
+    return 0
+}
+
+# Print the first line of file $1 without a carriage return; nothing when the
+# file is missing or empty.
+first_line() {
+    [ -s "$1" ] || return 0
+    IFS= read -r fl < "$1" || :
+    fl=${fl%"$CR"}
+    printf '%s\n' "$fl"
+}
+
+# Print the inserted microSD card's CID; 1 when there is none to read.
+card_cid() {
+    if [ -n "${IRIDIUM_CID:-}" ]; then
+        printf '%s\n' "$IRIDIUM_CID"
+        return 0
+    fi
+    for cc_file in "$SYS_BLOCK"/mmcblk*/device/cid; do
+        [ -r "$cc_file" ] || continue
+        IFS= read -r cc_cid < "$cc_file" || :
+        cc_cid=${cc_cid%"$CR"}
+        if [ -n "$cc_cid" ]; then
+            printf '%s\n' "$cc_cid"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# 0 while an iPod or Rockbox guest is on the screen.
+guest_running() {
+    command -v pidof >/dev/null 2>&1 && pidof podium-emulator >/dev/null 2>&1
+}
+
+# list: every preset with its contract, "*" at the current one.
+cmd_list() {
+    read_current || :
+    cl_hint=0
+    if [ "$C_PRESENT" = 1 ] && hint_ok; then
+        cl_hint=1
+    fi
+    for cl_p in $PRESETS; do
+        cl_mark=" "
+        if [ "$C_PRESENT" = 1 ]; then
+            if [ "$cl_hint" = 1 ]; then
+                if [ "$C_PRESET" = "$cl_p" ]; then
+                    cl_mark="*"
+                fi
+            else
+                preset_contract "$cl_p" ""
+                if contract_matches; then
+                    cl_mark="*"
+                fi
+            fi
+        fi
+        cl_rb=
+        if [ "$cl_p" = rockbox ] && [ "$cl_hint" = 1 ] && [ "$C_PRESET" = rockbox ]; then
+            cl_rb=$C_RB_HINT
+        fi
+        preset_contract "$cl_p" "$cl_rb"
+        if [ "$cl_p" = iridium ]; then
+            printf '%s %-13s selector  systems=%s  desktop=%s packages=%s\n' \
+                "$cl_mark" "$cl_p" "$P_SYSTEMS" "$P_DESKTOP" "$P_PACKAGES"
+        else
+            printf '%s %-13s single=%s  systems=%s  desktop=%s packages=%s\n' \
+                "$cl_mark" "$cl_p" "$P_SINGLE" "$P_SYSTEMS" "$P_DESKTOP" "$P_PACKAGES"
+        fi
+    done
+}
+
+# Fill DF_PRIMARY and DF_ALIAS from the current contract (hint first, then
+# every preset with the same contract; Rockbox forks also match the rockbox
+# preset with --rockbox-build).
+determine_flavour() {
+    DF_PRIMARY=
+    DF_ALIAS=
+    if [ "$C_PRESENT" != 1 ]; then
+        DF_PRIMARY="none (no experience file; legacy full Iridium)"
+        return 0
+    fi
+    if hint_ok; then
+        if [ "$C_PRESET" = rockbox ] && [ -n "$C_RB_HINT" ]; then
+            DF_PRIMARY="rockbox --rockbox-build $C_RB_HINT"
+        else
+            DF_PRIMARY=$C_PRESET
+        fi
+    fi
+    if [ -z "$DF_PRIMARY" ]; then
+        for df_p in $PRESETS; do
+            preset_contract "$df_p" ""
+            if contract_matches; then
+                DF_PRIMARY=$df_p
+                break
+            fi
+        done
+    fi
+    if [ -z "$DF_PRIMARY" ]; then
+        case "$C_SINGLE" in
+        rockbox:*)
+            df_id=${C_SINGLE#rockbox:}
+            preset_contract rockbox "$df_id"
+            if contract_matches; then
+                DF_PRIMARY="rockbox --rockbox-build $df_id"
+            fi
+            ;;
+        esac
+    fi
+    if [ -z "$DF_PRIMARY" ]; then
+        DF_PRIMARY=custom
+    fi
+    for df_p in $PRESETS; do
+        preset_contract "$df_p" ""
+        if contract_matches && [ "$df_p" != "$DF_PRIMARY" ]; then
+            DF_ALIAS="${DF_ALIAS:+$DF_ALIAS, }$df_p"
+        fi
+    done
+    case "$C_SINGLE" in
+    rockbox:*)
+        df_id=${C_SINGLE#rockbox:}
+        preset_contract rockbox "$df_id"
+        if contract_matches && [ "rockbox --rockbox-build $df_id" != "$DF_PRIMARY" ]; then
+            DF_ALIAS="${DF_ALIAS:+$DF_ALIAS, }rockbox --rockbox-build $df_id"
+        fi
+        ;;
+    esac
+    return 0
+}
+
+# show: the current contract, the onboarding markers and the Rockbox slot.
+# Reads only.
+cmd_show() {
+    read_current || :
+    determine_flavour
+    echo "flavour: $DF_PRIMARY"
+    if [ -n "$DF_ALIAS" ]; then
+        echo "also: $DF_ALIAS"
+    fi
+    if [ "$C_PRESENT" = 1 ]; then
+        echo "experience: $EXPERIENCE"
+        echo "  single=${C_SINGLE:-(selector)}"
+        echo "  systems=${C_SYSTEMS:-(all installed)}"
+        echo "  desktop=$C_DESKTOP"
+        echo "  reborn=$C_REBORN"
+        echo "  remote=$C_REMOTE"
+        echo "  packages=$C_PACKAGES"
+        echo "  youtube=$C_YOUTUBE"
+        echo "  wireless=$C_WIRELESS"
+        if [ -n "$C_LABEL" ]; then
+            echo "  label=$C_LABEL"
+        fi
+        if [ -n "$C_SPLASH" ]; then
+            echo "  splash=$C_SPLASH"
+        fi
+    else
+        echo "experience: $EXPERIENCE (missing)"
+    fi
+    if [ -f "$FORCE_FILE" ]; then
+        echo "onboarding: requested (next conduit start)"
+    else
+        echo "onboarding: none"
+    fi
+    if [ -f "$PENDING_FILE" ]; then
+        echo "  pending card setup: yes"
+    else
+        echo "  pending card setup: no"
+    fi
+    sh_name=$(first_line "$NAME_FILE")
+    echo "  player name: ${sh_name:-none}"
+    sh_ann=$(first_line "$ANNOUNCED_FILE")
+    sh_cid=$(card_cid 2>/dev/null || :)
+    if [ -z "$sh_ann" ]; then
+        echo "  card announced: no"
+    elif [ -z "$sh_cid" ]; then
+        echo "  card announced: yes ($sh_ann)"
+    elif [ "$sh_ann" = "$sh_cid" ]; then
+        echo "  card announced: yes (this card)"
+    else
+        echo "  card announced: yes (different card)"
+    fi
+    if [ -f "$AUTOBOOT_FILE" ]; then
+        echo "  autostart: on"
+    else
+        echo "  autostart: off"
+    fi
+    sh_mode=$(first_line "$MODE_FILE")
+    echo "  remembered mode: ${sh_mode:-none}"
+    case "$C_SINGLE" in
+    rockbox:*) echo "rockbox slot: $C_SINGLE" ;;
+    rockbox) echo "rockbox slot: rockbox (stock)" ;;
+    *)
+        if [ "$C_PRESENT" = 1 ] && [ -z "$C_SINGLE" ]; then
+            echo "rockbox slot: selector (choose in the menu)"
+        fi
+        ;;
+    esac
+    if guest_running; then
+        echo "guest: running"
+    else
+        echo "guest: not running"
+    fi
+}
+
+# set: write the contract of one preset. A staged splash line is kept.
+cmd_set() {
+    cs_preset=
+    cs_rb=
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --rockbox-build)
+            [ $# -ge 2 ] || die "set: --rockbox-build needs an id"
+            cs_rb=$2
+            shift 2
+            ;;
+        --rockbox-build=*)
+            cs_rb=${1#*=}
+            shift
+            ;;
+        -*)
+            die "set: unknown option: $1"
+            ;;
+        *)
+            if [ -n "$cs_preset" ]; then
+                die "set: only one preset can be given"
+            fi
+            cs_preset=$1
+            shift
+            ;;
+        esac
+    done
+    if [ -z "$cs_preset" ]; then
+        die "set: a preset is required (see iridium-flavour list)"
+    fi
+    if ! preset_valid "$cs_preset"; then
+        die "set: unknown preset '$cs_preset' (see iridium-flavour list)"
+    fi
+    if [ -n "$cs_rb" ]; then
+        if [ "$cs_preset" != rockbox ]; then
+            die "set: --rockbox-build is only for the rockbox preset"
+        fi
+        case "$cs_rb" in
+        stock) cs_rb= ;;
+        *[!abcdefghijklmnopqrstuvwxyz0123456789-]*)
+            die "set: invalid Rockbox build id '$cs_rb'"
+            ;;
+        esac
+    fi
+    read_current || :
+    cs_splash=$C_SPLASH
+    preset_contract "$cs_preset" "$cs_rb"
+    if ! {
+        printf '# Written by iridium-flavour (same format as the package builder). Read at boot.\n'
+        printf '# iridium-flavour: preset=%s\n' "$cs_preset"
+        if [ "$cs_preset" = rockbox ] && [ -n "$cs_rb" ]; then
+            printf '# iridium-flavour: rockbox-build=%s\n' "$cs_rb"
+        fi
+        if [ -n "$P_SINGLE" ]; then
+            printf 'single=%s\n' "$P_SINGLE"
+        fi
+        if [ -n "$P_SYSTEMS" ]; then
+            printf 'systems=%s\n' "$P_SYSTEMS"
+        fi
+        printf 'desktop=%s\n' "$P_DESKTOP"
+        printf 'reborn=%s\n' "$P_REBORN"
+        printf 'remote=%s\n' "$P_REMOTE"
+        printf 'packages=%s\n' "$P_PACKAGES"
+        printf 'youtube=%s\n' "$P_YOUTUBE"
+        printf 'wireless=%s\n' "$P_WIRELESS"
+        if [ -n "$cs_splash" ]; then
+            printf 'splash=%s\n' "$cs_splash"
+        fi
+    } | write_atomic "$EXPERIENCE" 644; then
+        fail "cannot write $EXPERIENCE"
+    fi
+    if [ -n "$C_SINGLE" ] && [ -z "$P_SINGLE" ]; then
+        rm -f "$AUTOBOOT_FILE"
+    fi
+    echo "iridium-flavour: set $cs_preset${cs_rb:+ --rockbox-build $cs_rb} -> $EXPERIENCE"
+    echo "  single=${P_SINGLE:-(selector)} systems=${P_SYSTEMS:-(all installed)} desktop=$P_DESKTOP packages=$P_PACKAGES reborn=$P_REBORN"
+    if guest_running; then
+        echo "  a guest is running; the change applies at the next conduit start (iridium-flavour restart)"
+    else
+        echo "  applies at the next conduit start (iridium-flavour restart)"
+    fi
+}
+
+# onboard: ask for the set-up questions at the next start.
+cmd_onboard() {
+    on_fresh=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --fresh) on_fresh=1; shift ;;
+        *) die "onboard: unknown option: $1" ;;
+        esac
+    done
+    if ! printf 'requested=%s\nfresh=%s\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf unknown)" "$on_fresh" |
+        write_atomic "$FORCE_FILE" 644; then
+        fail "cannot write $FORCE_FILE"
+    fi
+    if [ "$on_fresh" = 1 ]; then
+        rm -f "$ANNOUNCED_FILE" "$NAME_FILE" "$NAME_CID_FILE" 2>/dev/null || :
+    fi
+    echo "iridium-flavour: onboarding requested for the next conduit start"
+    if [ "$on_fresh" = 1 ]; then
+        echo "  fresh: cleared the cached player name and card announcement"
+    fi
+    if [ -f "$PENDING_FILE" ]; then
+        echo "  note: a card setup is pending and will be resumed"
+    fi
+    if guest_running; then
+        echo "  a guest is running; restart stops it cleanly through S90conduit"
+    fi
+    echo "  run: iridium-flavour restart"
+}
+
+# skip-onboarding: take that request back and mark this card as known.
+cmd_skip() {
+    rm -f "$FORCE_FILE" 2>/dev/null || :
+    sk_note=
+    if [ -s "$NAME_FILE" ]; then
+        sk_cid=$(card_cid 2>/dev/null || :)
+        if [ -n "$sk_cid" ]; then
+            if ! printf '%s\n' "$sk_cid" | write_atomic "$ANNOUNCED_FILE" 644; then
+                fail "cannot write $ANNOUNCED_FILE"
+            fi
+            sk_note="card marked as seen"
+        fi
+    fi
+    echo "iridium-flavour: onboarding request cleared"
+    if [ -f "$PENDING_FILE" ]; then
+        echo "  note: card setup is still pending; the card must be set up before a guest can start"
+    fi
+    if [ ! -s "$NAME_FILE" ]; then
+        echo "  note: no cached player name; the conduit will still ask to name the iPod"
+    fi
+    if [ -n "$sk_note" ]; then
+        echo "  $sk_note"
+    fi
+    return 0
+}
+
+# restart: let S90conduit restart the menu program, detached from this shell.
+cmd_restart() {
+    rs_force=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --force) rs_force=1; shift ;;
+        *) die "restart: unknown option: $1" ;;
+        esac
+    done
+    if [ -f "$LOCK_FILE" ] && [ "$rs_force" != 1 ]; then
+        rs_holder=$(first_line "$LOCK_FILE" 2>/dev/null || :)
+        fail "device lock is held (${rs_holder:-unknown}); if you hold /data/podium/LOCK yourself, pass --force"
+    fi
+    if [ ! -x "$INIT" ]; then
+        fail "conduit init script not found or not executable: $INIT"
+    fi
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$INIT" restart </dev/null >/dev/null 2>&1 &
+    else
+        nohup "$INIT" restart </dev/null >/dev/null 2>&1 &
+    fi
+    echo "iridium-flavour: requested a conduit restart ($INIT restart)"
+    return 0
+}
+
+cmd=${1:-}
+if [ $# -gt 0 ]; then
+    shift
+fi
+case "$cmd" in
+list)
+    if [ $# -gt 0 ]; then
+        die "list takes no options"
+    fi
+    cmd_list
+    ;;
+show)
+    if [ $# -gt 0 ]; then
+        die "show takes no options"
+    fi
+    cmd_show
+    ;;
+set) cmd_set "$@" ;;
+onboard) cmd_onboard "$@" ;;
+skip-onboarding)
+    if [ $# -gt 0 ]; then
+        die "skip-onboarding takes no options"
+    fi
+    cmd_skip
+    ;;
+restart) cmd_restart "$@" ;;
+help|-h|--help) usage ;;
+'')
+    usage >&2
+    exit 2
+    ;;
+*) die "unknown command '$cmd' (try: iridium-flavour help)" ;;
+esac

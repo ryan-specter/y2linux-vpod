@@ -95,6 +95,13 @@ install_file() { # src dst
 stage_profile() {
     profile=$1
     [ -d "$profile" ] || return 0
+    # RockPod ships Themify_2 but no config/default-config, so a fresh
+    # folder boots stock Rockbox. Select that bundled theme for a new
+    # folder and keep any config the user or the build already has.
+    if [ ! -e "$profile/config.cfg" ] && [ ! -e "$profile/default-config.cfg" ] &&
+       [ -s "$profile/themes/Themify_2.cfg" ]; then
+        cp "$profile/themes/Themify_2.cfg" "$profile/config.cfg" 2>/dev/null || :
+    fi
     apps="$profile/rocks/apps"
     mkdir -p "$apps" 2>/dev/null || return 0
     ref=$(find "$profile/rocks" -type f -name '*.rock' 2>/dev/null |

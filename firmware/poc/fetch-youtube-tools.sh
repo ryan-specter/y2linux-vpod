@@ -1,12 +1,13 @@
 #!/bin/sh
 # fetch-youtube-tools: put the ARM yt-dlp the player runs into the build cache.
 #
-# Downloads yt-dlp's own ARMv7 release (a single-file program, no Python on
-# the player) from its GitHub releases, checks it against the SHA-256 digest the
-# same API publishes, and installs it at
-# firmware/.cache/media-tools/yt-dlp. install-vpod.py and
-# make-flash-package.py stage that file as /data/podium/bin/yt-dlp when it
-# exists, inside the seed that S90conduit installs on first boot.
+# Downloads yt-dlp's own ARMv7 release (no Python on the player) from its GitHub
+# releases, checks it against the SHA-256 digest the same API publishes, and
+# installs it at firmware/.cache/media-tools/yt-dlp with the PyInstaller
+# _internal folder (when the release has one) at yt-dlp_internal beside it.
+# install-vpod.py and make-flash-package.py stage both as /data/podium/bin/yt-dlp
+# and /data/podium/bin/_internal, inside the seed that S90conduit installs on
+# first boot.
 #
 # ffmpeg is not fetched: there is no upstream static ARMv7 build whose digest
 # this script can check. Put one in /data/bin/ffmpeg yourself if you want
@@ -77,6 +78,14 @@ bin=$(find "$tmp/out" -maxdepth 1 -type f -name 'yt-dlp*' | head -1)
 [ -n "$bin" ] || die "the archive holds no program"
 cp "$bin" "$dest.new" && chmod 755 "$dest.new" && mv "$dest.new" "$dest" ||
     die "cannot install $dest"
+# The 2026.12 ARM release is a PyInstaller onedir program: it needs _internal
+# next to the executable. Keep the pair together in the cache.
+internal="${dest}_internal"
+if [ -d "$tmp/out/_internal" ]; then
+    rm -rf "$internal.new" && cp -R "$tmp/out/_internal" "$internal.new" &&
+        rm -rf "$internal" && mv "$internal.new" "$internal" ||
+        die "cannot install $internal"
+fi
 
 version=$(python3 - "$tmp/release.json" <<'PY'
 import json, sys

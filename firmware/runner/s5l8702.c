@@ -350,6 +350,7 @@ static struct {
     uint64_t layer_hash;         /* visible UI layer pixels at the last compose */
     int      layer_hash_valid;   /* 0 when the video layer or a deferred frame needs a compose */
     uint64_t disp_write_us;      /* guest timestamp of the most recent DISP write */
+    uint64_t panel_sync_us;      /* guest time of the panel's next frame-sync edge */
 
     /* PL080 DMAC0/1 (8 channels each) + I2S0 (0x3CA00000) */
     struct pl080_ch dmac[2][8];
@@ -6536,9 +6537,33 @@ static void spi_write(int port, uint32_t off, uint32_t val) {
  * any playback buffer a driver keeps queued. */
 #define AUDIO_TC_HOLD_US 20000ull
 
+/* The panel's frame-sync output, one edge per refresh, on GPIO pin 55: external
+ * interrupt word 6 - (55 >> 5) = 5, bit (55 & 7) + (3 - ((55 >> 3) & 3)) * 8 = 15,
+ * which reaches VIC0 line 1. A display driver sends the picture to the panel
+ * from this interrupt, and a film player retires the picture on screen and
+ * shows the next one from it: without the edge a film stops at its first
+ * picture. The period is a 60 Hz refresh; the panel's own rate was not measured. */
+#define PANEL_SYNC_STAT  (0x0b4u / 4u)
+#define PANEL_SYNC_EN    (0x0d4u / 4u)
+#define PANEL_SYNC_BIT   (1u << 15)
+#define PANEL_SYNC_US    16667u
+
+/* Latch the edge that is due. Edges a late tick missed are dropped, as the
+ * latch holds one, and a guest that has not armed the pin gets none. */
+static void panel_sync_tick(uint64_t now_us) {
+    if (!(s5l.eic[PANEL_SYNC_EN] & PANEL_SYNC_BIT) || now_us < s5l.panel_sync_us)
+        return;
+    s5l.panel_sync_us += PANEL_SYNC_US;
+    if (s5l.panel_sync_us <= now_us)
+        s5l.panel_sync_us = now_us + PANEL_SYNC_US;
+    s5l.eic[PANEL_SYNC_STAT] |= PANEL_SYNC_BIT;
+    eic_update_levels();
+}
+
 void s5l8702_tick(uint64_t now_us) {
     s5l.last_tick_us = now_us;
     i2c_deliver(now_us);
+    panel_sync_tick(now_us);
     for (int ch = 0; ch < 8; ch++) {
         if (s5l.tim[ch].cmd & 1u)
             timer_sync_ch(ch, now_us);
@@ -6638,6 +6663,9 @@ uint64_t s5l8702_next_deadline_us(void) {
     }
     if (s5l.i2c_armed && (!earliest || s5l.i2c_due_us < earliest))
         earliest = s5l.i2c_due_us;
+    if ((s5l.eic[PANEL_SYNC_EN] & PANEL_SYNC_BIT) &&
+        (!earliest || s5l.panel_sync_us < earliest))
+        earliest = s5l.panel_sync_us;
     for (int w = 0; w < 2; w++)
         for (int ch = 0; ch < 8; ch++)
             if (s5l.audio_dma_armed[w][ch] && (!earliest || s5l.audio_dma_due_us[w][ch] < earliest))
