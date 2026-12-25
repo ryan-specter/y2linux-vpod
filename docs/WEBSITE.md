@@ -30,6 +30,7 @@ real pictures, listed in `www/assets/wheel/walk.js`.
 | Words or pictures of the first page | `tools/site/home.html` |
 | Words or pictures of any other page | `tools/site/pages.py` |
 | The links on top and at the end | `tools/site/gen.py` |
+| What works, what doesn't, known problems | one row in `tools/site/progress.tsv` |
 | Colours, type, layout | `www/shared/poster.css` |
 | The wheel | `www/shared/wheel.js`, `www/assets/wheel/walk.js` |
 | The silver player | `tools/site/y2.py` makes `www/assets/y2.webp`; `y2()` in `tools/site/pages.py` puts a screen into it |
@@ -42,8 +43,9 @@ is lost.
 
 ## What may be said and shown
 
-- A feature is described as working only if `docs/evidence/` proves it. `/progress/` separates
-  "on the player", "on the bench" and "still to come", and is changed when a result changes.
+- A feature is described as working only if `docs/evidence/` proves it. `/progress/` says so for every feature,
+  and it is the only page that does: other pages link to `/progress/` or `/progress/#limits` (the known problems)
+  and don't repeat states, dates or limits.
 - The site says plainly that vPod is an iPod Classic emulator and that Iridium is the Linux distribution
   forked from Y2Linux that it runs on. Keep those two definitions near the top of the home page and in
   the footer and mini-site copy so searches for an iPod Classic emulator find the project.
@@ -63,6 +65,23 @@ is lost.
 - `/credits/` says who made what we stand on and agrees with `licenses/THIRD-PARTY.md`. Nobody
   removes a credit.
 
+
+## The progress tracker
+
+`/progress/` is made from `tools/site/progress.tsv`: one row per feature, eight columns, explained at the top of
+the file. Whoever tests something changes the row, not the page:
+
+1. Write a note next to the picture, recording or log in `docs/evidence/YYYY-MM-DD-topic/`, name the picture in it, and
+   commit it. GitHub gets the notes, not new pictures, so the page links to the note.
+2. Change the row: state, date, how it was seen, the note, and what is missing, in words for somebody who only owns the player.
+3. Run `python3 tools/site/progress.py`, then `python3 tools/site/gen.py`, and commit both.
+
+There are four states. *Works on the Y2* needs a camera, a microphone or the computer at the other end, on that day; look
+at the picture yourself. *Works in part* also covers what only a copy of the player's own screen shows. *Known problem*
+rows become the list at `#limits`. *Not checked on the Y2 yet* covers everything that has only run on the bench or
+isn't built. `To map: ...` in the last column puts a feature under "Still to be mapped out". The check refuses a row
+without proof, with a missing or uncommitted note, or with a claim its proof doesn't carry.
+`python3 tools/site/progress.py --test` tries it with bad rows.
 
 ## Comparison pages
 
