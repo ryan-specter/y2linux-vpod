@@ -3700,8 +3700,12 @@ static int desktop_login(struct panel *p, struct inputs *in, char *user, size_t 
         }
     }
     snprintf(title, sizeof(title), "Password for %.31s", users[pick]);
-    const char *hint = access(IRIDIUM_STATE "/desktop-password-set", F_OK) == 0 ? NULL
-                     : "First time: the password is iridium. Change it in Settings.";
+    /* The desktop image keeps a changed password across a /data reset, and
+     * changing it inside the desktop never writes the old marker. */
+    char chk[128];
+    snprintf(chk, sizeof(chk), DESKTOP_TOOL " check %.31s", users[pick]);
+    const char *hint = run_with_input(chk, "iridium") == 0
+                     ? "First time: the password is iridium. Change it in Settings." : NULL;
     for (;;) {
         int got = text_entry(p, in, title, hint, pw, sizeof(pw), 1);
         if (got <= 0)
@@ -3716,7 +3720,7 @@ static int desktop_login(struct panel *p, struct inputs *in, char *user, size_t 
             return 1;
         }
         logline("conduit: desktop login for %s refused", users[pick]);
-        message_render(p, IR_SYM_ALERT, "Desktop", "That password is not right. Try again, or press Menu to go back.");
+        message_render(p, IR_SYM_ALERT, "Desktop", "That password is not right. Try again, or press {BACK} to go back.");
         if (page_wait(in) < 0)
             return -1;
     }
@@ -6116,7 +6120,7 @@ static void firefox_page(struct panel *p, struct inputs *in)
         return;                 /* only a build with the desktop's packages runs this */
     char out[1024];
     if (!confirm_page(p, in, IR_SYM_SYNC, "Install Firefox",
-                      "Firefox needs about 300 MB on the microSD card. You can open it from the desktop.",
+                      "Firefox needs 1.5 GB free on the microSD card. You can open it from the desktop.",
                       "Install"))
         return;
     if (!prompt_wifi_for_download(p, in, "download Firefox"))

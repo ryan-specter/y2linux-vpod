@@ -22,6 +22,15 @@
 #   iridium-desktop-storage active-root    print the root path without mounting
 #   iridium-desktop-storage free-mb        print writable storage free space in MiB
 #   iridium-desktop-storage status         human-readable summary
+#   iridium-desktop-storage card-write     make the card writable now (and for
+#                                          later starts); prints rw
+#   iridium-desktop-storage card-renew     extend the card's write window
+#   iridium-desktop-storage card-release   end our card write window
+#
+# y2-platform mounts a healthy microSD read-only ("protected") and writes go
+# through a named, timed write window. The desktop keeps its root image on the
+# card, so it sets the platform's owner switch for read-write mounts on later
+# starts and holds a window while it writes on the current one.
 set -u
 umask 022
 
@@ -37,6 +46,10 @@ LOG=${IRIDIUM_DESKTOP_LOG:-/data/podium/logs/desktop.log}
 APK_DB_CACHE="$STATE_DIR/apk-installed.db"
 FREE_CACHE="$STATE_DIR/desktop-sd-free-mb"
 LOOP_FILE="$RUN_DIR/desktop.loop"
+PLATFORM=${IRIDIUM_Y2_PLATFORM:-/usr/sbin/y2-platform}
+SD_PLATFORM_DIR=${IRIDIUM_SD_PLATFORM_DIR:-/data/system/platform}
+SD_SWITCH=$SD_PLATFORM_DIR/sd-always-writable
+CARD_WINDOW=0
 
 # Leave at least 1 GiB on the card for Music, Videos, Photos and the vPod.
 SD_RESERVE_MB=${IRIDIUM_SD_RESERVE_MB:-1024}
@@ -59,6 +72,53 @@ sd_available() {
 
 mounted() {
     mountpoint -q "$ROOT" 2>/dev/null
+}
+
+# 0 when the card is mounted read-write now.
+sd_writable() {
+    if [ "${IRIDIUM_SD_ALLOW_DIR:-0}" = 1 ] && [ -z "${IRIDIUM_MOUNTS_FILE:-}" ]; then
+        [ -w "$SD_DIR" ]
+    else
+        awk -v d="$SD_DIR" '$2 == d && $4 ~ /^rw(,|$)/ { f = 1 } END { exit !f }' \
+            "${IRIDIUM_MOUNTS_FILE:-/proc/mounts}" 2>/dev/null
+    fi
+}
+
+# Open (or extend) the platform's write window for the current mount.
+card_window() { # [SECONDS]
+    secs=${1:-600}
+    [ -x "$PLATFORM" ] || return 1
+    "$PLATFORM" media write --holder reborn --seconds "$secs" >/dev/null 2>&1 || true
+    sd_writable
+}
+
+# Make the card writable: for good (the platform's owner switch, used at the
+# next start) and at once (a write window). 1 when it stays read-only.
+card_writable() {
+    sd_available || return 1
+    # The owner switch makes every later start mount the card read-write.
+    [ -d "$SD_PLATFORM_DIR" ] && : > "$SD_SWITCH" 2>/dev/null || :
+    # Ask for our own window even when another writer (USB) has the card
+    # writable now: its window can close before our image is finished.
+    if [ -x "$PLATFORM" ] && { [ "${IRIDIUM_SD_ALLOW_DIR:-0}" != 1 ] || [ -n "${IRIDIUM_MOUNTS_FILE:-}" ]; }; then
+        card_window 600 || return 1
+        CARD_WINDOW=1
+        return 0
+    fi
+    sd_writable
+}
+
+# Extend the window this process opened; nothing when it opened none.
+card_renew() {
+    [ "$CARD_WINDOW" = 1 ] || return 0
+    card_window 600 || :
+}
+
+# Close our window. The owner switch stays.
+card_release() {
+    [ -x "$PLATFORM" ] || return 0
+    "$PLATFORM" media write --holder reborn --release >/dev/null 2>&1 || :
+    CARD_WINDOW=0
 }
 
 target_img_mb() {
@@ -93,6 +153,7 @@ ensure_modules() {
 ensure_image() {
     [ -f "$IMG" ] && return 0
     sd_available || return 1
+    card_writable || return 1
     sz=$(target_img_mb) || return 1
     [ "$sz" -ge 256 ] || return 1
     mkdir -p "$(dirname "$IMG")" || return 1
@@ -100,11 +161,21 @@ ensure_image() {
     cnt=$(( (sz + 3) / 4 ))
     tmp="$IMG.new"
     rm -f "$tmp"
-    dd if=/dev/zero of="$tmp" bs=4M count="$cnt" >/dev/null 2>&1 || { rm -f "$tmp"; return 1; }
-    mkfs=""
-    for m in /sbin/mkfs.ext4 /usr/sbin/mkfs.ext4 /usr/bin/mkfs.ext4; do
-        [ -x "$m" ] && { mkfs=$m; break; }
+    : > "$tmp" || { rm -f "$tmp"; return 1; }
+    written=0
+    while [ "$written" -lt "$cnt" ]; do
+        n=$((cnt - written))
+        [ "$n" -gt 32 ] && n=32
+        dd if=/dev/zero bs=4M count="$n" 2>/dev/null >> "$tmp" || { rm -f "$tmp"; return 1; }
+        written=$((written + n))
+        card_renew
     done
+    mkfs=${IRIDIUM_MKFS_EXT4:-}
+    if [ -z "$mkfs" ]; then
+        for m in /sbin/mkfs.ext4 /usr/sbin/mkfs.ext4 /usr/bin/mkfs.ext4; do
+            [ -x "$m" ] && { mkfs=$m; break; }
+        done
+    fi
     [ -n "$mkfs" ] || { rm -f "$tmp"; return 1; }
     "$mkfs" -q -F -L IRIDIUM-DESKTOP -m 0 "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; return 1; }
     mv -f "$tmp" "$IMG" || { rm -f "$tmp"; return 1; }
@@ -130,7 +201,16 @@ do_mount() {
         echo "$ROOT"
         return 0
     fi
-    if ! sd_available || ! ensure_modules || ! ensure_image; then
+    if ! sd_available || ! ensure_modules; then
+        echo "$ROOT"
+        return 0
+    fi
+    if ! card_writable; then
+        log "the SD card is read-only; using the internal desktop"
+        echo "$ROOT"
+        return 0
+    fi
+    if ! ensure_image; then
         echo "$ROOT"
         return 0
     fi
@@ -193,6 +273,7 @@ do_umount() {
         losetup -d "$(cat "$LOOP_FILE")" 2>/dev/null || :
         rm -f "$LOOP_FILE"
     fi
+    card_release
     return 0
 }
 
@@ -219,6 +300,9 @@ sync-db)      sync_db ;;
 umount)       do_umount ;;
 active-root)  do_active_root ;;
 free-mb)      do_free_mb ;;
+card-write)   card_writable && echo rw ;;
+card-renew)   card_window 600 && echo rw ;;
+card-release) card_release ;;
 status)
     echo "root=$ROOT"
     echo "mounted=$(mounted && echo yes || echo no)"
