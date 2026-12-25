@@ -34,8 +34,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -172,24 +174,49 @@ static char *read_file_all(const char *path, size_t max_bytes, size_t *out_len)
     return buf;
 }
 
-/* Atomically write buf to path with mode (e.g. 0600 for tokens). */
-static int write_file_atomic(const char *path, const void *buf, size_t len, mode_t mode)
+/* Atomically write the n parts, one after the other, to path with mode (e.g.
+ * 0600 for tokens). */
+static int write_parts_atomic(const char *path, const struct iovec *part, size_t n, mode_t mode)
 {
     char tmp[1200];
     snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid());
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
     if (fd < 0) return -1;
-    const uint8_t *p = buf;
-    size_t done = 0;
-    while (done < len) {
-        ssize_t w = write(fd, p + done, len - done);
-        if (w < 0 && errno == EINTR) continue;
-        if (w <= 0) { close(fd); unlink(tmp); return -1; }
-        done += (size_t)w;
+    for (size_t i = 0; i < n; i++) {
+        const uint8_t *p = part[i].iov_base;
+        size_t done = 0;
+        while (done < part[i].iov_len) {
+            ssize_t w = write(fd, p + done, part[i].iov_len - done);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) { close(fd); unlink(tmp); return -1; }
+            done += (size_t)w;
+        }
     }
     if (fchmod(fd, mode) != 0 || close(fd) != 0) { unlink(tmp); return -1; }
     if (rename(tmp, path) != 0) { unlink(tmp); return -1; }
     return 0;
+}
+
+/* The same for one buffer. */
+static int write_file_atomic(const char *path, const void *buf, size_t len, mode_t mode)
+{
+    struct iovec one = { (void *)buf, len };
+    return write_parts_atomic(path, &one, 1, mode);
+}
+
+/* Map a whole file for reading, or return NULL. A download lies in /tmp, which
+ * is memory already: reading it in would take that memory twice. */
+static const uint8_t *map_file(const char *path, size_t *len)
+{
+    struct stat st;
+    void *at = MAP_FAILED;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0) {
+        *len = (size_t)st.st_size;
+        at = mmap(NULL, *len, PROT_READ, MAP_SHARED, fd, 0);
+    }
+    if (fd >= 0) close(fd);
+    return at == MAP_FAILED ? NULL : at;
 }
 
 
@@ -480,6 +507,49 @@ static int online;
  * leads to Wi-Fi instead of only saying it. */
 #define OFFLINE "Couldn't reach YouTube. Check your Wi-Fi and try again.\toffline"
 
+/* Why a song could not be had. One sentence for everything sends the owner
+ * looking for the fault in the wrong place. Those up to WHY_SONG are answers to
+ * the same question asked in several ways, in the order of how much they tell:
+ * the highest one is shown. */
+enum why {
+    GOT_IT,
+    WHY_OFFLINE,        /* no answer at all */
+    WHY_BUSY,           /* YouTube wants to be left alone for a while */
+    WHY_CHANGED,        /* an answer that this version cannot read */
+    WHY_CHECK,          /* YouTube wants proof that a person is asking */
+    WHY_SIGN_IN,        /* the same, and nobody is signed in: that is the proof it names */
+    WHY_AGE,
+    WHY_COUNTRY,
+    WHY_SONG,           /* gone, private, or never there */
+    WHY_STOPPED,        /* YouTube ended the download before its end */
+    WHY_LONG,           /* more than MAX_MEDIA_BYTES */
+    WHY_DAMAGED,
+    WHY_SPACE,
+};
+
+/* Print the reason for the owner and return the exit status. The pages show the
+ * first sentence as a heading and the rest under it, 159 bytes at most. */
+static int say_why(enum why why)
+{
+    static const char *const text[] = {
+        [GOT_IT] = "",
+        [WHY_OFFLINE] = OFFLINE,
+        [WHY_BUSY] = "YouTube is busy. Try again in a few minutes.",
+        [WHY_CHANGED] = "YouTube answered in a way this version doesn't know. Look for an update to Iridium.",
+        [WHY_CHECK] = "YouTube refused the download. It wants proof that you're not a bot. Other songs may be refused too.",
+        [WHY_SIGN_IN] = "YouTube refused the download. It asks you to sign in to show you're not a bot.",
+        [WHY_AGE] = "YouTube limits this song by age. Choose another one.",
+        [WHY_COUNTRY] = "This song isn't available in your country. Choose another one.",
+        [WHY_SONG] = "This song isn't available on YouTube. Choose another one.",
+        [WHY_STOPPED] = "YouTube stopped the download partway. Nothing was added to your iPod.",
+        [WHY_LONG] = "This song is too long for your iPod. Choose a shorter one.",
+        [WHY_DAMAGED] = "The song was damaged on the way. Try again.",
+        [WHY_SPACE] = "Your Y2 is out of space. Delete something, then try again.",
+    };
+    printf("error\t%s\n", text[why]);
+    return 1;
+}
+
 static int http_call(const char *url, const char *post_body, const char *const *headers,
                      int max_time_s, struct sbuf *out)
 {
@@ -612,10 +682,11 @@ static int http_download_file(const char *url, const char *ua, const char *out_p
     return 0;
 }
 
-/* Download a media stream via bounded 1 MiB query-ranged GET requests
- * (&range=START-END) with Accept-Encoding: identity. Newly issued CDN links can
- * return transient 403 immediately after resolve, so each slice retries with
- * short exponential backoff before failing cleanly for a fresh re-resolve. */
+/* How long a download waits for a connection that dropped. The pages end one
+ * that has been silent for 60 s and 90 s. */
+#ifndef LOST_MS         /* a test waits less */
+#define LOST_MS 45000
+#endif
 static const char *song_name = "Song";      /* what a download line calls it */
 
 /* The files of a download that is not finished. A download is stopped with
@@ -636,20 +707,36 @@ static void say_download(long long got, long long total)
     printf("@download %lld %lld %s\n", got, total > 0 ? total : 0LL, song_name);
     fflush(stdout);
 }
-static int http_download_stream(const char *url, const char *ua, const char *out_path,
-                                long long expected_len)
+
+/* Milliseconds since some moment; only the difference of two means anything. */
+static long long now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* Download a media stream via bounded 1 MiB query-ranged GET requests
+ * (&range=START-END) with Accept-Encoding: identity. Newly issued CDN links can
+ * return transient 403 immediately after resolve, so each slice retries with
+ * short exponential backoff before failing cleanly for a fresh re-resolve. A
+ * connection that drops is waited for (LOST_MS), and the download goes on with
+ * the slice it was at. Returns GOT_IT, or why out_path was not made. */
+static enum why http_download_stream(const char *url, const char *ua, const char *out_path,
+                                     long long expected_len)
 {
     const long long CHUNK = 1048576LL;
     const int backoff_ms[4] = { 0, 300, 600, 1200 };
+    if (expected_len > (long long)MAX_MEDIA_BYTES) return WHY_LONG;
     FILE *out = fopen(out_path, "wb");
-    if (!out) return -1;
+    if (!out) return WHY_SPACE;
 
     /* Newly minted stream URLs can briefly answer 403 in the first ~300 ms. */
     usleep(300000);
 
     size_t ulen = strlen(url);
     char *rurl = malloc(ulen + 64);
-    if (!rurl) { fclose(out); unlink(out_path); return -1; }
+    if (!rurl) { fclose(out); unlink(out_path); return WHY_SPACE; }
     const char *sep = strchr(url, '?') ? "&" : "?";
 
     long long off = 0;
@@ -666,9 +753,9 @@ static int http_download_stream(const char *url, const char *ua, const char *out
         long long want = end - off + 1;
         snprintf(rurl, ulen + 64, "%s%srange=%lld-%lld", url, sep, off, end);
 
-        int ok = 0;
-        for (int tries = 0; tries < 4 && !ok; tries++) {
-            if (backoff_ms[tries] > 0) usleep((useconds_t)backoff_ms[tries] * 1000u);
+        enum why why = WHY_OFFLINE;
+        long long lost = 0;             /* when the connection went, or 0 */
+        for (int refused = 0; why != GOT_IT;) {
             unlink(tmp_chunk);
             pid_t pid = fork();
             if (pid < 0) break;
@@ -682,6 +769,7 @@ static int http_download_stream(const char *url, const char *ua, const char *out
                 }
                 execlp("curl", "curl", "-sS", "-f", "-L",
                        "--connect-timeout", "10", "--max-time", "60",
+                       "--speed-limit", "1", "--speed-time", "15",
                        "-A", ua ? ua : UA_VISION,
                        "-H", "Accept-Encoding: identity",
                        "-o", tmp_chunk, rurl, (char *)NULL);
@@ -696,14 +784,32 @@ static int http_download_stream(const char *url, const char *ua, const char *out
                 if (tick % 5 == 0 && stat(tmp_chunk, &part) == 0)
                     say_download(off + (long long)part.st_size, expected_len);
             }
-            if (WIFEXITED(st) && WEXITSTATUS(st) == 0) ok = 1;
+            int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+            if (code == 0) {
+                why = GOT_IT;
+            } else if (code == 23) {    /* curl could not write */
+                why = WHY_SPACE;
+                break;
+            } else if (code == 22) {    /* an HTTP error: YouTube said no */
+                why = WHY_STOPPED;
+                if (++refused == 4) break;
+                usleep((useconds_t)backoff_ms[refused] * 1000u);
+            } else {
+                why = WHY_OFFLINE;
+                if (!lost) lost = now_ms();
+                else if (now_ms() - lost >= LOST_MS) break;
+                printf("@progress %d Waiting for the Connection\n",
+                       expected_len > 0 ? (int)(off * 100 / expected_len) : 0);
+                fflush(stdout);
+                sleep(1);
+            }
         }
-        if (!ok) {
+        if (why != GOT_IT) {
             free(rurl);
             unlink(tmp_chunk);
             fclose(out);
             unlink(out_path);
-            return -1;
+            return why;
         }
         size_t got = 0;
         char *buf = read_file_all(tmp_chunk, (size_t)CHUNK + 4096u, &got);
@@ -712,14 +818,14 @@ static int http_download_stream(const char *url, const char *ua, const char *out
             free(rurl);
             fclose(out);
             unlink(out_path);
-            return -1;
+            return WHY_STOPPED;
         }
         if (got > 0 && fwrite(buf, 1, got, out) != got) {
             free(buf);
             free(rurl);
             fclose(out);
             unlink(out_path);
-            return -1;
+            return WHY_SPACE;
         }
         free(buf);
         off += (long long)got;
@@ -728,17 +834,21 @@ static int http_download_stream(const char *url, const char *ua, const char *out
             free(rurl);
             fclose(out);
             unlink(out_path);
-            return -1;
+            return WHY_LONG;
         }
         if ((long long)got < want)
             break;
     }
     free(rurl);
-    if (fclose(out) != 0 || off <= 0) {
+    if (fclose(out) != 0) {
         unlink(out_path);
-        return -1;
+        return WHY_SPACE;
     }
-    return 0;
+    if (off <= 0 || off < expected_len) {       /* half a song is not a song */
+        unlink(out_path);
+        return WHY_STOPPED;
+    }
+    return GOT_IT;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1760,23 +1870,24 @@ static void shift_chunk_offsets(uint8_t *d, long start, long end, int64_t delta)
 
 /* Convert a fragmented (moov + moof/mdat*) or progressive MP4 audio stream in
  * raw[0..raw_len] into a clean progressive iTunes M4A at out_path with
- * embedded title/artist/album/genre/year and JPEG cover art. */
-static int mp4_build_tagged_m4a(const uint8_t *raw, size_t raw_len, const char *out_path,
-                                const char *title, const char *artist, const char *album,
-                                const char *genre, const char *year,
-                                const uint8_t *img, size_t img_len)
+ * embedded title/artist/album/genre/year and JPEG cover art. The sound is
+ * written straight from raw. Returns GOT_IT, WHY_DAMAGED or WHY_SPACE. */
+static enum why mp4_build_tagged_m4a(const uint8_t *raw, size_t raw_len, const char *out_path,
+                                     const char *title, const char *artist, const char *album,
+                                     const char *genre, const char *year,
+                                     const uint8_t *img, size_t img_len)
 {
     long len = (long)raw_len;
     long moov_sz = 0, moov_hdr = 0;
     long moov_off = find_box(raw, 0, len, "moov", &moov_sz, &moov_hdr);
-    if (moov_off < 0) return -1;
+    if (moov_off < 0) return WHY_DAMAGED;
 
     long mdat_sz = 0, mdat_hdr = 0;
     long moof_test = find_box(raw, 0, len, "moof", NULL, NULL);
     if (moof_test < 0) {
         /* Already progressive MP4: rebuild moov with our udta and shift stco if needed. */
         long mdat_off = find_box(raw, 0, len, "mdat", &mdat_sz, &mdat_hdr);
-        if (mdat_off < 0) return -1;
+        if (mdat_off < 0) return WHY_DAMAGED;
         long old_ud_sz = 0;
         long old_ud = find_box(raw, moov_off + moov_hdr, moov_off + moov_sz, "udta", &old_ud_sz, NULL);
 
@@ -1796,14 +1907,14 @@ static int mp4_build_tagged_m4a(const uint8_t *raw, size_t raw_len, const char *
         if (moov_off < mdat_off && delta != 0)
             shift_chunk_offsets(new_moov.p, 8, (long)new_moov.n, delta);
 
-        struct mp4_buf out = { 0 };
-        mb_put(&out, raw, (size_t)moov_off);
-        mb_put(&out, new_moov.p, new_moov.n);
-        mb_put(&out, raw + moov_off + moov_sz, raw_len - (size_t)(moov_off + moov_sz));
+        struct iovec whole[3] = {
+            { (void *)raw, (size_t)moov_off },
+            { new_moov.p, new_moov.n },
+            { (void *)(raw + moov_off + moov_sz), raw_len - (size_t)(moov_off + moov_sz) },
+        };
+        int rc = write_parts_atomic(out_path, whole, 3, 0644);
         free(new_moov.p);
-        int rc = write_file_atomic(out_path, out.p, out.n, 0644);
-        free(out.p);
-        return rc;
+        return rc == 0 ? GOT_IT : WHY_SPACE;
     }
 
     /* Fragmented MP4 (fMP4): extract stsd/timescale, gather all moof/mdat samples,
@@ -1821,7 +1932,7 @@ static int mp4_build_tagged_m4a(const uint8_t *raw, size_t raw_len, const char *
 
     long trak_sz = 0, trak_hdr = 0;
     long trak_off = find_box(raw, moov_off + moov_hdr, moov_off + moov_sz, "trak", &trak_sz, &trak_hdr);
-    if (trak_off < 0) return -1;
+    if (trak_off < 0) return WHY_DAMAGED;
     long mdia_sz = 0, mdia_hdr = 0;
     long mdia_off = find_box(raw, trak_off + trak_hdr, trak_off + trak_sz, "mdia", &mdia_sz, &mdia_hdr);
     long mdhd_sz = 0, mdhd_hdr = 0;
@@ -1838,14 +1949,17 @@ static int mp4_build_tagged_m4a(const uint8_t *raw, size_t raw_len, const char *
     long stbl_off = minf_off >= 0 ? find_box(raw, minf_off + minf_hdr, minf_off + minf_sz, "stbl", &stbl_sz, &stbl_hdr) : -1;
     long stsd_sz = 0, stsd_hdr = 0;
     long stsd_off = stbl_off >= 0 ? find_box(raw, stbl_off + stbl_hdr, stbl_off + stbl_sz, "stsd", &stsd_sz, &stsd_hdr) : -1;
-    if (stsd_off < 0) return -1;
+    if (stsd_off < 0) return WHY_DAMAGED;
 
     struct sample_info { uint32_t sz, dur; };
     struct sample_info *samps = NULL;
     size_t n_samp = 0, cap_samp = 0;
     uint32_t *chunk_sizes = NULL;
     size_t n_chunks = 0, cap_chunks = 0;
-    struct mp4_buf mdat_data = { 0 };
+    /* The new file: ftyp, moov and the head of mdat, then the sound of each fragment. */
+    struct iovec *part = calloc(64, sizeof(*part));
+    size_t n_part = 3, cap_part = 64, sound = 0;
+    if (!part) exit(1);
     uint64_t total_dur = 0;
 
     long off = 0;
@@ -1914,15 +2028,23 @@ static int mp4_build_tagged_m4a(const uint8_t *raw, size_t raw_len, const char *
                     }
                     tc += (long)tsz;
                 }
-                if (f_mdat_sz > f_mdat_hdr && next_off + f_mdat_sz <= len)
-                    mb_put(&mdat_data, raw + next_off + f_mdat_hdr, (size_t)(f_mdat_sz - f_mdat_hdr));
+                if (f_mdat_sz > f_mdat_hdr && next_off + f_mdat_sz <= len) {
+                    if (n_part == cap_part) {
+                        cap_part *= 2;
+                        part = realloc(part, cap_part * sizeof(*part));
+                        if (!part) exit(1);
+                    }
+                    part[n_part].iov_base = (void *)(raw + next_off + f_mdat_hdr);
+                    part[n_part].iov_len = (size_t)(f_mdat_sz - f_mdat_hdr);
+                    sound += part[n_part++].iov_len;
+                }
             }
         }
         off += (long)sz;
     }
-    if (n_samp == 0 || mdat_data.n == 0) {
-        free(samps); free(chunk_sizes); free(mdat_data.p);
-        return -1;
+    if (n_samp == 0 || sound == 0) {
+        free(samps); free(chunk_sizes); free(part);
+        return WHY_DAMAGED;
     }
 
     /* Emit progressive ftyp + moov + mdat. */
@@ -2065,19 +2187,17 @@ static int mp4_build_tagged_m4a(const uint8_t *raw, size_t raw_len, const char *
             pos += samps[si].sz;
     }
 
-    struct mp4_buf out = { 0 };
-    mb_put(&out, ftyp.p, ftyp.n);
-    mb_put(&out, moov.p, moov.n);
-    mb_be32(&out, (uint32_t)(8 + mdat_data.n));
-    mb_put(&out, "mdat", 4);
-    mb_put(&out, mdat_data.p, mdat_data.n);
+    struct mp4_buf head = { 0 };
+    mb_be32(&head, (uint32_t)(8 + sound));
+    mb_put(&head, "mdat", 4);
+    part[0] = (struct iovec){ ftyp.p, ftyp.n };
+    part[1] = (struct iovec){ moov.p, moov.n };
+    part[2] = (struct iovec){ head.p, head.n };
+    int rc = write_parts_atomic(out_path, part, n_part, 0644);
 
-    free(ftyp.p); free(moov.p); free(mdat_data.p);
+    free(ftyp.p); free(moov.p); free(head.p); free(part);
     free(samps); free(chunk_sizes);
-
-    int rc = write_file_atomic(out_path, out.p, out.n, 0644);
-    free(out.p);
-    return rc;
+    return rc == 0 ? GOT_IT : WHY_SPACE;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2241,9 +2361,31 @@ static void safe_filename(const char *artist, const char *title, const char *vid
     strcat(dst, ".m4a");
 }
 
-static int resolve_audio_stream(const char *vid, char *url_out, size_t url_sz,
-                                char *ua_out, size_t ua_sz, long long *len_out)
+/* What YouTube says about a song: GOT_IT when it may be played, else why not.
+ * status is the HTTP status, 0 for no answer. The reasons are English because
+ * the request asks for that (hl). */
+static enum why player_verdict(const struct jv *doc, int status)
 {
+    const struct jv *ps = jkey(doc, "playabilityStatus");
+    const char *st = jstr(jkey(ps, "status")), *reason = jstr(jkey(ps, "reason"));
+
+    if (!status) return WHY_OFFLINE;
+    if (status == 429 || status >= 500) return WHY_BUSY;
+    if (status != 200 || !st[0] || strstr(reason, "this app")) return WHY_CHANGED;
+    if (!strcmp(st, "OK")) return GOT_IT;
+    if (strstr(reason, "not a bot")) return WHY_CHECK;
+    if (strstr(reason, "your age") || !strncmp(st, "AGE_", 4)) return WHY_AGE;
+    if (strstr(reason, "country")) return WHY_COUNTRY;
+    return WHY_SONG;
+}
+
+/* Find the address of song vid's sound, the browser name to fetch it with and
+ * its length in bytes. Returns GOT_IT, or why there is none. What YouTube
+ * answered goes to stderr for the log, without the song. */
+static enum why resolve_audio_stream(const char *vid, char *url_out, size_t url_sz,
+                                     char *ua_out, size_t ua_sz, long long *len_out)
+{
+    enum why why = WHY_OFFLINE;
     struct auth_state a;
     int has_auth = ensure_tv_bearer(&a);
 
@@ -2268,9 +2410,16 @@ static int resolve_audio_stream(const char *vid, char *url_out, size_t url_sz,
                                         ctxs[c].id, ctxs[c].ua, ctxs[c].extra,
                                         ctxs[c].use_auth ? a.access_token : NULL,
                                         "player", fields.p, &st);
-        if (!doc || st != 200) { jv_free(doc); continue; }
-        const char *pstat = jstr(jkey(jkey(doc, "playabilityStatus"), "status"));
-        if (strcmp(pstat, "OK") != 0) { jv_free(doc); continue; }
+        enum why verdict = player_verdict(doc, st);
+        if (verdict != GOT_IT) {
+            const struct jv *ps = jkey(doc, "playabilityStatus");
+            fprintf(stderr, "iridium-youtube-ctl: %s: HTTP %d %s %s\n", ctxs[c].name, st,
+                    jstr(jkey(ps, "status")), jstr(jkey(ps, "reason")));
+            if (verdict > why) why = verdict;
+            jv_free(doc);
+            if (verdict == WHY_OFFLINE) break;  /* asking on would only take longer */
+            continue;
+        }
 
         struct jv *sd = jkey(doc, "streamingData");
         const char *lists[2] = { "adaptiveFormats", "formats" };
@@ -2306,12 +2455,14 @@ static int resolve_audio_stream(const char *vid, char *url_out, size_t url_sz,
             if (len_out) *len_out = best_len;
             jv_free(doc);
             free(fields.p);
-            return 0;
+            return GOT_IT;
         }
+        fprintf(stderr, "iridium-youtube-ctl: %s: playable, but no address for the sound\n", ctxs[c].name);
+        if (WHY_CHANGED > why) why = WHY_CHANGED;
         jv_free(doc);
     }
     free(fields.p);
-    return -1;
+    return why == WHY_CHECK && !a.refresh_token[0] ? WHY_SIGN_IN : why;
 }
 
 static int cmd_download(const char *vid, const char *in_title, const char *in_artist,
@@ -2329,15 +2480,15 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
     song_name = title;
     char stream_url[8192], stream_ua[320];
     long long content_len = -1;
-    if (resolve_audio_stream(vid, stream_url, sizeof(stream_url), stream_ua, sizeof(stream_ua), &content_len) != 0) {
-        printf("error\t%s\n", online ? "This song can't be downloaded. Choose another one." : OFFLINE);
-        return 1;
-    }
+    enum why why = resolve_audio_stream(vid, stream_url, sizeof(stream_url),
+                                        stream_ua, sizeof(stream_ua), &content_len);
+    if (why != GOT_IT)
+        return say_why(why);
 
     stop_other_players();
-    char import_dir[512], why[200];
-    if (find_import_dir(import_dir, sizeof(import_dir), why, sizeof(why)) != 0) {
-        printf("error\t%s\n", why);
+    char import_dir[512], no_drive[200];
+    if (find_import_dir(import_dir, sizeof(import_dir), no_drive, sizeof(no_drive)) != 0) {
+        printf("error\t%s\n", no_drive);
         return 1;
     }
 
@@ -2345,15 +2496,15 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
     snprintf(unfinished[1], sizeof(unfinished[1]), "/tmp/yt-aud-%ld.m4a", (long)getpid());
     snprintf(unfinished[2], sizeof(unfinished[2]), "/tmp/yt-img-%ld.jpg", (long)getpid());
     signal(SIGTERM, stopped);
-    if (http_download_stream(stream_url, stream_ua, tmp_audio, content_len) != 0) {
-        /* Re-resolve once in case the stream URL rotated or rejected the first slice. */
-        if (resolve_audio_stream(vid, stream_url, sizeof(stream_url),
-                                 stream_ua, sizeof(stream_ua), &content_len) != 0 ||
-            http_download_stream(stream_url, stream_ua, tmp_audio, content_len) != 0) {
-            printf("error\tThe song didn't download. Check your Wi-Fi and try again.\n");
-            return 1;
-        }
+    why = http_download_stream(stream_url, stream_ua, tmp_audio, content_len);
+    if (why == WHY_STOPPED) {           /* an address runs out: ask for a new one, once */
+        why = resolve_audio_stream(vid, stream_url, sizeof(stream_url),
+                                   stream_ua, sizeof(stream_ua), &content_len);
+        if (why == GOT_IT)
+            why = http_download_stream(stream_url, stream_ua, tmp_audio, content_len);
     }
+    if (why != GOT_IT)
+        return say_why(why);
 
     printf("@progress 100 Getting the Cover\n");
     fflush(stdout);
@@ -2367,14 +2518,13 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
         have_img = 1;
 
     size_t raw_len = 0, img_len = 0;
-    uint8_t *raw = (uint8_t *)read_file_all(tmp_audio, MAX_MEDIA_BYTES, &raw_len);
+    const uint8_t *raw = map_file(tmp_audio, &raw_len);
     uint8_t *img = have_img ? (uint8_t *)read_file_all(tmp_img, 8u * 1024u * 1024u, &img_len) : NULL;
     unlink(tmp_audio);
     unlink(tmp_img);
     if (!raw) {
         free(img);
-        printf("error\tThe song was damaged on the way. Try again.\n");
-        return 1;
+        return say_why(WHY_DAMAGED);
     }
 
     printf("@progress 100 Adding to Your iPod\n");
@@ -2383,13 +2533,11 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
     safe_filename(artist, title, vid, fname, sizeof(fname));
     snprintf(dest, sizeof(dest), "%s/%s", import_dir, fname);
 
-    int mrc = mp4_build_tagged_m4a(raw, raw_len, dest, title, artist, album, genre, year, img, img_len);
-    free(raw);
+    why = mp4_build_tagged_m4a(raw, raw_len, dest, title, artist, album, genre, year, img, img_len);
+    munmap((void *)raw, raw_len);
     free(img);
-    if (mrc != 0) {
-        printf("error\tYour Y2 is out of space.\n");
-        return 1;
-    }
+    if (why != GOT_IT)
+        return say_why(why);
 
     if (!getenv("IRIDIUM_YT_OUTDIR") && access(LIBRARY_TOOL, X_OK) == 0) {
         int s = system(LIBRARY_TOOL " sync >/dev/null 2>&1 || true");

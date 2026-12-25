@@ -529,14 +529,20 @@ static const char *ctl_error(char *out)
 
 /* A full-screen message in the iPod's style: text is a heading and, after an
  * empty line, what else there is to say. A short one goes away by itself after
- * wait_ms; one that is there to be read is a question with only OK. */
+ * wait_ms; one that is there to be read is a question with only OK. Its heading
+ * is the first sentence when no line ends it. */
 static void message(int symbol, const char *title, const char *text, int wait_ms)
 {
     static const struct ui_hint ok[] = {{UG_OK, "OK"}};
     struct ir_canvas c = { panel.back, panel.width, panel.height };
-    if (wait_ms >= 4000)
-        ir_dialog(&c, title, text, ok, 1, 0);
-    else
+    if (wait_ms >= 4000) {
+        char both[256];
+        snprintf(both, sizeof both, "%s", text);
+        char *stop = strchr(both, '\n') ? NULL : strstr(both, ". ");
+        if (stop)
+            stop[1] = '\n';
+        ir_dialog(&c, title, both, ok, 1, 0);
+    } else
         ir_sky_message(&c, title, symbol, text);
     panel_present();
     key_wait(wait_ms);
