@@ -1,8 +1,12 @@
 # First-install packages: one flashable package per firmware option.
 #
-# Each matrix entry is one `make-flash-package.py --experience` preset; each
-# per-firmware preset boots straight into its own iPod Classic firmware and
-# stages no other system. Every job builds the vPod's armhf binaries from this
+# Each matrix entry is one `make-flash-package.py --experience` preset. Every
+# package carries the same complete Classic firmware base (RepriseOS, osos
+# 2.0.5, Rockbox 6G, PodBox, RockPod, the stock .rockbox placeholder, the RVX
+# extensions, the Classic firmware partition and, when DESKTOP_ROOT is
+# published, the desktop); the preset only chooses the default boot target and
+# the menu rows/features in the /data/podium/experience contract. Every job
+# builds the vPod's armhf binaries from this
 # commit (tools/build-poc.sh, in its Debian cross container, against the
 # release's own libraries from tools/make-sysroot), fetches and
 # verifies the inputs that are not in git (tools/fetch-first-install-inputs),

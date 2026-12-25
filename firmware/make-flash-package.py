@@ -71,26 +71,24 @@ def stage_wifi_guest(ssh_on: bool, explicit: bool) -> bool:
     return bool(explicit or ssh_on)
 
 
-# What a package is for. "iridium" is the full selector: the Iridium menu,
-# RepriseOS, Rockbox 6G, PodBox, RockPod, stock iPod Classic 2.0.5 and the
-# Linux desktop when staged. Everyday iPod use also has single-firmware spins.
-# The vpod-* presets are single-firmware release spins: one Classic firmware
-# only, no desktop, no Reborn, no package keeper and SSH off by default (the
-# SSH switch and login view stay in Settings). A preset only fills defaults:
-# explicit flags below still decide, except that the Classic-only full build
-# and the single-firmware spins ignore inputs for systems they do not carry.
+# What an experience *defaults* to. Every package carries the same complete
+# Classic firmware base (RepriseOS, Apple's 2.0.5 OS, the Classic firmware
+# partition, Rockbox 6G, PodBox, RockPod with their drive folders, the stock
+# /.rockbox placeholder, the extension set and the desktop when its root tar is
+# given). A preset only chooses the default boot target and which rows the
+# Iridium menu shows; it never removes payloads from the image, so any package
+# can switch flavour or re-onboard offline.
 EXPERIENCE_PRESETS = {
     "iridium": {"systems": "reprise,rockbox,classic,desktop", "no_reborn": True},
-    # The iPod experience is the Classic 6G/7G guest: one row, the reprise
-    # image, and no Video OS or Video Rockbox builds staged beside it.
+    # The iPod experience boots straight into the reprise Classic 6G/7G guest.
     "ipod": {"single": "reprise", "systems": "reprise", "no_desktop": True, "no_reborn": True,
              "no_packages": True},
     "rockbox": {"single": "rockbox", "systems": "rockbox", "no_desktop": True, "no_reborn": True,
                 "no_packages": True},
     "desktop": {"single": "desktop", "systems": "desktop", "no_reborn": True},
     # First-install packages, one firmware each. They boot straight into the
-    # target Classic firmware; no other system is staged and the Iridium menu
-    # has no desktop, Firefox or package rows, to keep resources for it.
+    # target Classic firmware and hide the desktop, Firefox and package rows
+    # from the menu; the other firmwares stay staged for a later switch.
     "vpod-reprise": {"single": "reprise", "systems": "reprise",
                      "no_desktop": True, "no_reborn": True, "no_packages": True},
     "vpod-rockbox": {"single": "rockbox:ipod6g", "systems": "rockbox:ipod6g",
@@ -300,6 +298,16 @@ CLASSIC_PATCH = HERE / "patches" / "classic" / "read10-direct-055.patch"
 # kept, must not lose it. podium-drive gives the iPod its own copy in /data.
 CLASSIC_FW_PATH = "usr/share/podium/fw-38.9.0.5"
 CLASSIC_FW_CACHE = HERE / ".cache" / "classic" / "qemu" / "Firmware-38.9.0.5"
+
+# The shared Classic Rockbox builds: every experience carries all three so a
+# player can change its Rockbox slot without a reflash. tools/fetch-first-install-inputs
+# keeps them in the cache; an explicit --classic-* flag overrides the path.
+CI_INPUTS = HERE / ".cache" / "ci-inputs"
+CLASSIC_ROCKBOX_INPUTS = {
+    "ipod6g": CI_INPUTS / "rockbox-ipod6g-4.0.zip",
+    "podbox": CI_INPUTS / "podbox-rockbox-ipod6g.zip",
+    "rockpod": CI_INPUTS / "rockpod-rockbox-ipod6g.zip",
+}
 
 
 def classic_firmware_error(path: Path | None) -> str | None:
@@ -1113,14 +1121,20 @@ def main() -> int:
                          "RepriseOS or the iPod Classic (default: the file "
                          "tools/fetch-classic-firmware keeps)")
     ap.add_argument("--classic-rockbox", type=Path, metavar="ZIP",
+                    default=CLASSIC_ROCKBOX_INPUTS["ipod6g"],
                     help="the Rockbox 4.0 build for the iPod Classic 6G: staged as "
-                         "/data/podium/rb/ipod6g and the drive's /.rockbox-ipod6g")
+                         "/data/podium/rb/ipod6g and the drive's /.rockbox-ipod6g "
+                         "(default: the fetched cache copy)")
     ap.add_argument("--classic-podbox", type=Path, metavar="ZIP",
+                    default=CLASSIC_ROCKBOX_INPUTS["podbox"],
                     help="PodBox's Rockbox build for the iPod Classic 6G: staged as "
-                         "/data/podium/rb/podbox and the drive's /.rockbox-podbox")
+                         "/data/podium/rb/podbox and the drive's /.rockbox-podbox "
+                         "(default: the fetched cache copy)")
     ap.add_argument("--classic-rockpod", type=Path, metavar="ZIP",
+                    default=CLASSIC_ROCKBOX_INPUTS["rockpod"],
                     help="RockPod's Rockbox build for the iPod Classic 6G: staged as "
-                         "/data/podium/rb/rockpod and the drive's /.rockbox-rockpod")
+                         "/data/podium/rb/rockpod and the drive's /.rockbox-rockpod "
+                         "(default: the fetched cache copy)")
     ap.add_argument("--package-name", metavar="NAME",
                     help="folder and zip name (default: derived from the release); useful for a "
                          "firmware package that is not called Iridium")
@@ -1145,9 +1159,10 @@ def main() -> int:
     if single and not systems:
         systems = single
     # The full build and the single-firmware spins carry the Classic firmware
-    # set only. Ignore Video inputs and, for a spin, every input for another
-    # firmware (CI passes the shared Rockbox zip to every preset). A spin also
-    # ignores --desktop-root: it never stages a Linux desktop.
+    # set only. Ignore Video inputs (CI passes the shared Rockbox zip to every
+    # preset). The base itself is never filtered by experience: every preset
+    # stages every Classic firmware, fork and extension so a player can switch
+    # flavour or re-onboard offline.
     classic_only = args.experience == "iridium" or args.experience in FIRMWARE_PRESET_SLUGS
     if classic_only:
         args.ipsw = None
@@ -1158,40 +1173,19 @@ def main() -> int:
         if args.seed_dir:
             ap.error(f"--experience {args.experience} stages Classic firmwares only: "
                      "use --classic-* inputs, not --seed-dir")
-    if args.experience == "vpod-reprise":
-        # Apple's 2.0.5 OS stays: it is the input RepriseOS's recipe is applied
-        # to, so the player can install or update RepriseOS by itself. It adds
-        # no boot row, because the selector keeps only `systems` modes.
-        args.classic_rockbox = args.classic_podbox = args.classic_rockpod = None
-        args.desktop_root = None
-    elif args.experience in ("vpod-rockbox", "vpod-podbox", "vpod-rockpod"):
-        # A single Rockbox fork: no RepriseOS, Classic or other fork staged.
-        args.classic_reprise = None
-        args.classic_osos = None
-        args.classic_rvx = None
-        args.classic_version = None
-        args.classic_view = None
-        args.classic_fw = None
-        keep = {"vpod-rockbox": "classic_rockbox", "vpod-podbox": "classic_podbox",
-                "vpod-rockpod": "classic_rockpod"}[args.experience]
-        for attr in ("classic_rockbox", "classic_podbox", "classic_rockpod"):
-            if attr != keep:
-                setattr(args, attr, None)
-        args.desktop_root = None
-    elif args.experience == "vpod-classic":
-        args.classic_reprise = None
-        args.classic_rockbox = args.classic_podbox = args.classic_rockpod = None
-        args.classic_rvx = None
-        args.classic_version = None
-        args.desktop_root = None
     if args.no_classic_osos:
         args.classic_osos = None
-    # The desktop exists in a build only when its root tar is staged. With no
-    # --desktop-root the contract says desktop=no/packages=no, so the menus
-    # never offer Firefox, VNC or package rows for a tree the image lacks.
-    # --no-desktop overrides a root; the vpod-* spins clear desktop_root above.
+    # The desktop files are staged whenever a root is given, for every
+    # experience. The contract's desktop key only says whether this experience
+    # exposes the Desktop row, VNC settings and package keeper; presets with
+    # no_desktop hide them even when the files are present, unless the caller
+    # explicitly asks for desktop in --systems.
     desktop_root = None if args.no_desktop else args.desktop_root
     desktop = desktop_root is not None
+    if preset.get("no_desktop", False) and desktop:
+        wanted = {m.strip().split(":", 1)[0] for m in (args.systems or "").split(",")}
+        if "desktop" not in wanted:
+            desktop = False
     if not desktop and systems:
         systems = ",".join(m.strip() for m in systems.split(",") if m.strip() != "desktop")
     reborn = not (args.no_reborn or preset.get("no_reborn", False))
@@ -1218,29 +1212,32 @@ def main() -> int:
     unpacked = bool(args.osos or args.firmware)
     if unpacked != bool(args.osos and args.firmware):
         ap.error("--osos and --firmware go together")
-    has_classic_reprise = bool(args.classic_reprise and args.classic_reprise.is_file())
-    has_classic_osos = bool(args.classic_osos and args.classic_osos.is_file())
+    # Every package carries the same complete Classic base. A missing piece is
+    # refused instead of shipping a package that cannot switch experience.
+    base_problems = []
+    if not (args.classic_reprise and args.classic_reprise.is_file()):
+        base_problems.append(f"RepriseOS body: {args.classic_reprise} "
+                             "(pass --classic-reprise FILE)")
+    if args.classic_osos is not None and not args.classic_osos.is_file():
+        base_problems.append(f"Classic 2.0.5 OS image: {args.classic_osos} "
+                             "(pass --classic-osos FILE)")
+    for fid, zpath, flag in (("ipod6g", args.classic_rockbox, "--classic-rockbox"),
+                             ("podbox", args.classic_podbox, "--classic-podbox"),
+                             ("rockpod", args.classic_rockpod, "--classic-rockpod")):
+        if not (zpath and zpath.is_file()):
+            base_problems.append(
+                f"{CLASSIC_ROCKBOX_FORKS[fid][0]} build: {zpath} "
+                f"(pass {flag} ZIP, or run tools/fetch-first-install-inputs)")
+    if base_problems:
+        ap.error("the shared firmware base is incomplete: " + "; ".join(base_problems))
     classic_builds = []
     for fid, zpath in (("ipod6g", args.classic_rockbox), ("podbox", args.classic_podbox),
                        ("rockpod", args.classic_rockpod)):
-        if zpath and zpath.is_file():
-            rb_name, rb_detail, rb_url = CLASSIC_ROCKBOX_FORKS[fid]
-            classic_builds.append((fid, zpath.resolve(), rb_name, rb_detail, rb_url))
-    has_classic_rockbox = bool(classic_builds)
-    has_classic = has_classic_reprise or has_classic_osos or has_classic_rockbox
-    if not args.seed_dir and not args.ipsw and not unpacked and not args.rockbox and not has_classic and not desktop:
-        ap.error("pass --seed-dir, or an iPod image (--ipsw, or --osos with --firmware), "
-                 "or --rockbox, a Classic firmware (--classic-reprise, --classic-osos or "
-                 "--classic-rockbox), or --desktop-root")
-    if not args.seed_dir and not args.ipsw and not unpacked and single in ("ipod", "reprise") and not has_classic_reprise:
-        ap.error("an ipod-only experience needs --ipsw or --osos/--firmware "
-                 "(or a --seed-dir that carries guest/classic/reprise.bin, or --classic-reprise)")
-    if has_classic_reprise or has_classic_osos:
-        problem = classic_firmware_error(args.classic_fw)
-        if problem:
-            ap.error(problem)
-    else:
-        args.classic_fw = None   # Rockbox starts without it (podium-drive rockbox-view)
+        rb_name, rb_detail, rb_url = CLASSIC_ROCKBOX_FORKS[fid]
+        classic_builds.append((fid, zpath.resolve(), rb_name, rb_detail, rb_url))
+    problem = classic_firmware_error(args.classic_fw)
+    if problem:
+        ap.error(problem)
     fw_name = firmware_name(args.fw_name, args.label, single, args.experience)
 
     release = args.release.resolve()
@@ -1517,8 +1514,8 @@ def main() -> int:
     classic_version = args.classic_version if args.classic_version and args.classic_version.is_file() else None
     classic_view = args.classic_view.resolve() if args.classic_view else None
     # One owner for the tracked extension set: the disk tool's DEFAULT_RVX.
-    if args.classic_rvx is None and (args.experience not in FIRMWARE_PRESET_SLUGS or
-                                     args.experience == "vpod-reprise"):
+    # It seeds every package, whatever the experience, as part of the base.
+    if args.classic_rvx is None:
         spec = importlib.util.spec_from_file_location(
             "make_firmware_disk", HERE.parent / "tools" / "make-firmware-disk.py")
         mkdisk = importlib.util.module_from_spec(spec)

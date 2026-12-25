@@ -386,7 +386,10 @@ def stage_rockbox_addons(stage: Path, folder: str, reference: bytes | None) -> N
         return
     installed: set[str] = set()
     for name in ROCKBOX_NATIVE_ADDONS:
-        src = HERE / "rockbox-plugins" / "build" / name
+        # The packed copies in the repository, not rockbox-plugins/build: that
+        # folder is a local compile output, so a clean checkout has none and
+        # its packages lost Credits and Power Off.
+        src = OWN_PACKAGES / "rockbox" / name
         if src.is_file():
             built = src.read_bytes()
             try:
