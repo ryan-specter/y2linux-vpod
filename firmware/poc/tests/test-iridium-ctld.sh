@@ -67,6 +67,14 @@ if [ "$1" = select ] && [ "$3" = bad-fork ]; then
     echo "error	missing fork"
     exit 1
 fi
+if [ "$1" = select ] && [ "$3" = plain-fail ]; then
+    echo "iridium-rbroot: missing .rockbox or .rockbox-plain-fail on disk" >&2
+    exit 1
+fi
+if [ "$1" = select ] && [ "$3" = soft-err ]; then
+    echo "error	soft failure"
+    exit 0
+fi
 echo "ok	selected $3"
 SH
 chmod +x "$tmp/bin/radio" "$tmp/bin/usb" "$tmp/bin/drive" "$tmp/bin/rbroot"
@@ -144,6 +152,7 @@ expect_eq "$(ctl volume -10)" "40	0" "volume -10"
 expect_eq "$(ctl volume toggle)" "40	1" "volume toggle mute"
 expect_fail "volume set abc" volume set abc
 expect_fail "volume set 42x" volume set 42x
+expect_fail "volume set leading space" volume set " 42"
 expect_fail "volume +abc" volume +abc
 expect_fail "volume set overflow" volume set 999999999999999999999
 expect_eq "$(ctl volume get)" "40	1" "volume unchanged after bad commands"
@@ -158,14 +167,21 @@ expect_fail "brightness set abc" brightness set abc
 expect_fail "brightness +abc" brightness +abc
 expect_eq "$(ctl brightness get)" "255	255" "brightness unchanged after bad commands"
 
-# usb select respects --state and only persists on success
+# usb select respects --state, propagates plain-stderr and soft error\t failures,
+# only persists on success, and normalizes .rockbox- / .rockbox names
 had_default_rb=0
 [ -e /data/iridium/rb-usb-fork ] && had_default_rb=1
 expect_fail "usb select failure" usb select bad-fork
+expect_fail "usb select plain stderr failure" usb select plain-fail
+expect_fail "usb select soft error\\t exit 0" usb select soft-err
 [ ! -e "$tmp/state/rb-usb-fork" ] || fail "failed usb select wrote state/rb-usb-fork"
 expect_eq "$(ctl usb select good-fork)" "ok	selected good-fork" "usb select good-fork"
 expect_eq "$(cat "$tmp/state/rb-usb-fork")" "good-fork" "state/rb-usb-fork content"
 expect_eq "$(status_field usb_rb)" "good-fork" "status usb_rb updated"
+expect_eq "$(ctl usb select .rockbox-rockpod)" "ok	selected .rockbox-rockpod" "usb select .rockbox-rockpod"
+expect_eq "$(cat "$tmp/state/rb-usb-fork")" "rockpod" "normalized .rockbox-rockpod"
+expect_eq "$(ctl usb select .rockbox)" "ok	selected .rockbox" "usb select .rockbox"
+expect_eq "$(cat "$tmp/state/rb-usb-fork")" "default" "normalized .rockbox"
 if [ "$had_default_rb" -eq 0 ] && [ -e /data/iridium/rb-usb-fork ]; then
     rm -f /data/iridium/rb-usb-fork
     fail "usb select leaked into hardcoded /data/iridium/rb-usb-fork"

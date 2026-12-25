@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -127,10 +128,10 @@ static int is_ident_arg(const char *s)
     return 1;
 }
 
-/* Parse a base-10 signed integer strictly (no trailing junk, no overflow). */
+/* Parse a base-10 signed integer strictly (no whitespace, trailing junk, or overflow). */
 static int parse_int(const char *s, int *out)
 {
-    if (!s || !s[0]) return 0;
+    if (!s || !s[0] || isspace((unsigned char)s[0])) return 0;
     errno = 0;
     char *end = NULL;
     long v = strtol(s, &end, 10);
@@ -464,14 +465,21 @@ static int forward_tool(int cfd, const char *stdin_text, const char *const argv[
     char *out = malloc(65536);
     if (!out) { dprintf_err(cfd, "error\toom\n"); return -1; }
     int rc = run_tool(stdin_text, out, 65536, argv);
-    if (out[0])
+    int has_err_prefix = !strncmp(out, "error\t", 6);
+    int is_err = (rc != 0) || has_err_prefix;
+    if (out[0]) {
+        /* Helpers like iridium-rbroot and podium-usb write plain stderr text
+         * on non-zero exit; prefix error\t so iridium-ctl reports failure. */
+        if (rc != 0 && !has_err_prefix)
+            write_all_fd(cfd, "error\t", 6);
         write_all_fd(cfd, out, strlen(out));
-    else if (rc != 0)
+    } else if (rc != 0) {
         dprintf_err(cfd, "error\thelper exited with status %d\n", rc);
-    else
+    } else {
         dprintf_err(cfd, "ok\n");
+    }
     free(out);
-    return rc;
+    return is_err ? -1 : 0;
 }
 
 static void dispatch_request(int cfd, char *line)
@@ -628,9 +636,13 @@ static void dispatch_request(int cfd, char *line)
         } else if (!strcmp(s, "select") && ntok >= 3 && is_ident_arg(tok[2])) {
             const char *av[] = { g_rbroot, "select", dev, tok[2], NULL };
             if (forward_tool(cfd, NULL, av) == 0) {
+                /* Match iridium-rbroot normalization (.rockbox-X -> X, .rockbox -> default). */
+                const char *norm = !strncasecmp(tok[2], ".rockbox-", 9) ? tok[2] + 9 : tok[2];
+                if (!norm[0] || !strcasecmp(norm, "default") || !strcasecmp(norm, ".rockbox"))
+                    norm = "default";
                 char rpath[512], fl[128];
                 snprintf(rpath, sizeof(rpath), "%s/rb-usb-fork", g_state);
-                snprintf(fl, sizeof(fl), "%s\n", tok[2]);
+                snprintf(fl, sizeof(fl), "%s\n", norm);
                 write_text_file(rpath, fl);
             }
         } else {

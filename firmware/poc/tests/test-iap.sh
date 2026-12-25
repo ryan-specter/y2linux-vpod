@@ -45,11 +45,12 @@ if [ ! -s "$tmp/uart-path" ]; then
     exit 1
 fi
 
-python3 - "$(cat "$tmp/port")" "$(cat "$tmp/uart-path")" <<'PY'
+python3 - "$(cat "$tmp/port")" "$(cat "$tmp/uart-path")" "$pid" <<'PY'
 import os, socket, sys, time, tty
 
 port = int(sys.argv[1])
 slave = sys.argv[2]
+daemon_pid = int(sys.argv[3])
 
 def frame(mode, cmd, params=b""):
     body = bytes([mode, cmd]) + params
@@ -94,7 +95,31 @@ s.sendall(b)
 got = read_n(uart, len(b))
 assert got == b, "accessory->guest changed: %r != %r" % (got, b)
 
-# Both were complete frames, so neither side counted a bad one.
+# Guest closes its slave PTY: Linux must not spin on POLLHUP, and a later
+# reopen must still relay cleanly in both directions.
+os.close(uart)
+stat_path = f"/proc/{daemon_pid}/stat"
+if os.path.exists(stat_path):
+    def cpu_ticks():
+        parts = open(stat_path).read().split()
+        return int(parts[13]) + int(parts[14])
+    t0 = cpu_ticks()
+    time.sleep(0.4)
+    dt = cpu_ticks() - t0
+    assert dt < 10, "podium-iap spun on POLLHUP after guest close: %d ticks/0.4s" % dt
+else:
+    time.sleep(0.2)
+
+uart = os.open(slave, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+tty.setraw(uart)
+os.write(uart, a)
+got = read_n(s, len(a))
+assert got == a, "post-reopen guest->accessory changed: %r != %r" % (got, a)
+s.sendall(b)
+got = read_n(uart, len(b))
+assert got == b, "post-reopen accessory->guest changed: %r != %r" % (got, b)
+
+# Wait briefly for the bridge to finish counting the last frames.
 time.sleep(0.2)
 PY
 
@@ -109,8 +134,8 @@ if [ ! -s "$tmp/stats" ]; then
 fi
 cat "$tmp/stats"
 
-grep -qx 'guest 1 0' "$tmp/stats" || { echo "test-iap: the guest's frame was not counted"; exit 1; }
-grep -qx 'accessory 1 0' "$tmp/stats" || { echo "test-iap: the accessory's frame was not counted"; exit 1; }
+grep -qx 'guest 2 0' "$tmp/stats" || { echo "test-iap: the guest's frames were not counted"; exit 1; }
+grep -qx 'accessory 2 0' "$tmp/stats" || { echo "test-iap: the accessory's frames were not counted"; exit 1; }
 [ ! -e "$tmp/uart-path" ] || { echo "test-iap: uart-path left behind after exit"; exit 1; }
 
 # --device mode must also remove uart-path on clean exit.
