@@ -205,8 +205,7 @@ extension catalog. So:
   0.5.3 still brings its own set, which is installed from the release.
 
 Our own packages are published in `repriseOS-extensions/packages/` in this
-repository (`ryan-specter/y2linux-vpod`, mirrored to
-`y1-community/y2linux-vpod`) and are merged over the RepriseOS catalog, so an
+repository (`ryan-specter/y2linux-vpod`) and are merged over the RepriseOS catalog, so an
 own id wins. Every first-install image also embeds them at
 `/data/podium/own-extensions/`. An own extension release may carry a Linux
 payload (rootfs tar.gz) for programs, scripts or dependencies; YouTube Music
