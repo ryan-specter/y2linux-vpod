@@ -16,11 +16,12 @@
 # Pass: tools/frame-capture reads at least one 320x240 frame from the
 # production frameout pipe at >= 64 colours. No frame is a failure.
 # CLASSIC_UI_KEEP=DIR copies the captured frame and its JSON there.
+# CLASSIC_UI_BODY=FILE starts another firmware built on the 2.0.5 body instead.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cache="$root/firmware/.cache/classic/qemu"
-body="$root/firmware/guest/classic-2.0.5/reprise.bin"
+body=${CLASSIC_UI_BODY:-"$root/firmware/guest/classic-2.0.5/reprise.bin"}
 firmware="$cache/Firmware-38.9.0.5"
 cc=${CC:-cc}
 tmp=$(mktemp -d)
