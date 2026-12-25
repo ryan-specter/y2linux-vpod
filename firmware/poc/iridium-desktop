@@ -455,10 +455,14 @@ kill_session() {
     reset_panel
 }
 
-# Light the panel for the desktop (the menu restores its own level).
+# Light the panel for the desktop at the brightness inherited from the guest
+# (the Iridium menus and the desktop keep that level).
 backlight_on() {
+    lvl=$(cat /data/iridium/backlight-level 2>/dev/null)
+    case "$lvl" in ''|*[!0-9]*) lvl=32 ;; esac
+    if [ "$lvl" -lt 1 ] || [ "$lvl" -gt 32 ]; then lvl=32; fi
     for b in /sys/class/backlight/*/brightness; do
-        [ -w "$b" ] && cat "${b%brightness}max_brightness" > "$b" 2>/dev/null
+        [ -w "$b" ] && printf '%s\n' "$lvl" > "$b" 2>/dev/null
     done
 }
 

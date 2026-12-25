@@ -48,6 +48,7 @@
 #include "iridium-sky.h"
 #include "iridium-net.h"
 #include "iridium-entry.h"
+#include "iridium-power.h"
 
 #define PANEL_PATH "/dev/fb0"
 #define CTL "/usr/bin/podium-radio-ctl"
@@ -146,15 +147,27 @@ static int panel_open(void)
 /* Copy the off-screen picture to the panel and ask fbdev to show it. */
 static struct surface radio_scale_surface;
 static uint32_t radio_scale_out[480 * 360];
+static uint32_t radio_lock_saved[IR_UI_W * IR_UI_H];
 
 /* Present the 320x240 Iridium screen through the guest's own scaler,
- * sharpening, contrast and upscale setting. */
+ * sharpening, contrast and upscale setting. When Hold is on, the inherited
+ * padlock is drawn over the page and the saved page is restored afterwards. */
 static void panel_present(void)
 {
     struct fb_var_screeninfo var;
     int up = ir_upscale_setting(), enhance = ir_enhance_setting();
     struct ir_scale_out o = { radio_scale_out, 480, 360, 480 * 4 };
 
+    int locked = 0;
+    if (!test_dir) {
+        ir_pwr_host_tick();
+        locked = ir_pwr_locked();
+        if (locked) {
+            memcpy(radio_lock_saved, panel.back, sizeof radio_lock_saved);
+            struct ir_canvas lock_canvas = { panel.back, panel.width, panel.height };
+            ir_sky_padlock(&lock_canvas);
+        }
+    }
     ir_present_240p(&o, panel.back, &radio_scale_surface, up, enhance);
     if (test_dir) {
         static int seq;
@@ -171,6 +184,8 @@ static void panel_present(void)
             fputc((int)(v & 0xff), f);
         }
         fclose(f);
+        if (locked)
+            memcpy(panel.back, radio_lock_saved, sizeof radio_lock_saved);
         return;
     }
     int cw = panel.out_w < 480 ? panel.out_w : 480;
@@ -182,6 +197,8 @@ static void panel_present(void)
         var.activate = FB_ACTIVATE_NOW;
         ioctl(panel.fd, FBIOPAN_DISPLAY, &var);
     }
+    if (locked)
+        memcpy(panel.back, radio_lock_saved, sizeof radio_lock_saved);
 }
 
 /* Fill a rectangle of the off-screen picture, clipped to the panel. */
@@ -376,6 +393,31 @@ static enum key translate(const struct input_event *ev)
     return key;
 }
 
+/* Hold/Power and idle light for the radio and YouTube menus. Returns 1 when
+ * the event is a real key for the page, 0 when the host consumed it: Power,
+ * any key while locked, and the press that lights a dark page. */
+static int radio_power_filter(const struct input_event *e)
+{
+    if (test_dir || e->type != EV_KEY)
+        return 1;
+    if (e->value == 0)
+        return !ir_pwr_locked();
+    if (e->value == 2) {
+        if (ir_pwr_locked())
+            return 0;
+        return !ir_pwr_host_activity();
+    }
+    if (e->code == KEY_POWER) {
+        ir_pwr_host_power_press();
+        return 0;
+    }
+    if (ir_pwr_locked()) {
+        ir_pwr_host_activity();
+        return 0;
+    }
+    return !ir_pwr_host_activity();
+}
+
 /* Wait up to timeout_ms (-1: no limit) for the next menu key. */
 static enum key key_wait(int timeout_ms)
 {
@@ -402,12 +444,15 @@ static enum key key_wait(int timeout_ms)
     if (!menu_opened_ms)
         menu_opened_ms = now_ms();
     for (;;) {
+        ir_pwr_host_tick();
         int wait = -1;
         if (end) {
             wait = (int)(end - now_ms());
             if (wait <= 0)
                 return K_TIMEOUT;
         }
+        if (wait < 0 || wait > 250)
+            wait = 250;
         for (int i = 0; i < input_count; i++) {
             fds[i].fd = input_fd[i];
             fds[i].events = POLLIN;
@@ -421,8 +466,11 @@ static enum key key_wait(int timeout_ms)
                 continue;
             n = read(input_fd[i], ev, sizeof(ev));
             for (ssize_t k = 0; k + (ssize_t)sizeof(*ev) <= n; k += (ssize_t)sizeof(*ev)) {
-                radio_vol_event(&ev[k / (ssize_t)sizeof(*ev)]);
-                enum key key = translate(&ev[k / (ssize_t)sizeof(*ev)]);
+                const struct input_event *re = &ev[k / (ssize_t)sizeof(*ev)];
+                if (!radio_power_filter(re))
+                    continue;
+                radio_vol_event(re);
+                enum key key = translate(re);
                 if (key != K_NONE && now_ms() - menu_opened_ms >= SETTLE_MS)
                     return key;
             }
@@ -516,7 +564,9 @@ static int ctl_run(char *out, size_t size, const char *stdin_text, const char *a
                 nfds++;
             }
         }
-        int pr = poll(fds, nfds, (int)left);
+        ir_pwr_host_tick();
+        int wait = left > 250 ? 250 : (int)left;
+        int pr = poll(fds, nfds, wait);
         if (pr < 0 && errno == EINTR)
             continue;
         if (pr == 0) {
@@ -524,6 +574,8 @@ static int ctl_run(char *out, size_t size, const char *stdin_text, const char *a
                 cancelled = 1;
                 break;
             }
+            if (left > 250)
+                continue;               /* idle tick; the helper is still running */
             timed_out = 1;          /* timeout: kill, never block */
             break;
         }
@@ -538,8 +590,11 @@ static int ctl_run(char *out, size_t size, const char *stdin_text, const char *a
                 continue;
             kn = read(fds[i].fd, ev, sizeof(ev));
             for (ssize_t k = 0; k + (ssize_t)sizeof(*ev) <= kn; k += (ssize_t)sizeof(*ev)) {
-                radio_vol_event(&ev[k / (ssize_t)sizeof(*ev)]);
-                enum key key = translate(&ev[k / (ssize_t)sizeof(*ev)]);
+                const struct input_event *re = &ev[k / (ssize_t)sizeof(*ev)];
+                if (!radio_power_filter(re))
+                    continue;
+                radio_vol_event(re);
+                enum key key = translate(re);
                 if (key == K_BACK && now_ms() - menu_opened_ms >= SETTLE_MS) {
                     cancelled = 1;
                     break;
@@ -1506,14 +1561,16 @@ static void youtube_page(void)
         _exit(127);
     }
     if (pid < 0) {
-        message(IR_SYM_ALERT, "YouTube Music", "YouTube Music didn't open. Try again.\n\nPress Select to continue.", 4000);
+        message(IR_SYM_ALERT, "YouTube Music", "YouTube Music didn't open. Try again.\n\nPress {OK} to continue.", 4000);
         return;
     }
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
         ;
     inputs_drain();
+    if (!test_dir)
+        ir_pwr_host_enter();
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        message(IR_SYM_ALERT, "YouTube Music", "YouTube Music closed. Try again.\n\nPress Select to continue.", 4000);
+        message(IR_SYM_ALERT, "YouTube Music", "YouTube Music closed. Try again.\n\nPress {OK} to continue.", 4000);
 }
 
 /* A setting verb prints on/off (or 1/0): true when on. */
@@ -1721,6 +1778,8 @@ static int extras_install(char *out, size_t size, const char *title,
             if (t - drawn >= 120) {         /* the arrows turn eight times a second */
                 drawn = t;
                 ir_progress_draw(&c, title, &g, t);
+                if (!test_dir)
+                    ir_pwr_host_activity();     /* no key is read here: keep the page lit */
                 panel_present();
             }
         }
@@ -2477,6 +2536,8 @@ int main(int argc, char **argv)
         return 0;
     }
     inputs_open();
+    if (!test_dir)
+        ir_pwr_host_enter();
     if (argc > 1 && !strcmp(argv[1], "bluetooth"))
         bluetooth_page();
     else if (argc > 1 && !strcmp(argv[1], "wifi-setup"))

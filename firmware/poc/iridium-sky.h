@@ -550,4 +550,29 @@ IR_SKY_FN void ir_sky_lock(const struct ir_canvas *c, const char *title,
         ir_text_centred(c, &UI_SMALL, c->w / 2, 231, sub, 0xD8D8D8u, c->w - 16);
 }
 
+/* The Hold padlock over a host screen. The picture is dimmed to half and the
+ * iPod's own lock artwork is drawn centred at about a third of the screen
+ * height. Callers save the canvas first when it must stay unchanged. */
+IR_SKY_FN void ir_sky_padlock(const struct ir_canvas *c)
+{
+    for (int i = 0; i < c->w * c->h; i++)
+        c->px[i] = (c->px[i] >> 1) & 0x7f7f7f7fu;
+    int h = c->h / 3;
+    if (h < 40) h = 40;
+    if (h > IR_SKY_LOCK_PAD_H) h = IR_SKY_LOCK_PAD_H;
+    int w = h * IR_SKY_LOCK_PAD_W / IR_SKY_LOCK_PAD_H;
+    int x0 = (c->w - w) / 2, y0 = (c->h - h) / 2;
+    for (int dy = 0; dy < h; dy++) {
+        for (int dx = 0; dx < w; dx++) {
+            int sx = dx * IR_SKY_LOCK_PAD_W / w;
+            int sy = dy * IR_SKY_LOCK_PAD_H / h;
+            int si = sy * IR_SKY_LOCK_PAD_W + sx;
+            unsigned a = IR_SKY_LOCK_PAD_A[si];
+            if (a)
+                ir_osos_blend(c->px, c->w, c->h, x0 + dx, y0 + dy,
+                              ir_osos_rgb565(IR_SKY_LOCK_PAD[si]), a);
+        }
+    }
+}
+
 #endif

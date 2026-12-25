@@ -55,6 +55,7 @@
 #include "iridium-entry.h"
 #include "iridium-sky.h"
 #include "iridium-lock.h"
+#include "iridium-power.h"
 #include "iridium-net.h"
 #include "iridium-scaler.h"
 #include "iridium-overlay.h"
@@ -440,17 +441,14 @@ static int panel_open(struct panel *p)
         if (write(bfd, "0\n", 2) < 0) { /* best effort */ }
         close(bfd);
     }
-    /* Restore panel backlight if a exiting guest/DRM handoff left it at 0. */
+    /* Restore panel backlight if an exiting guest/DRM handoff left it at 0.
+     * The level is the guest brightness stored for the host screens. */
     int blfd = open(BACKLIGHT_PATH, O_RDWR | O_CLOEXEC);
     if (blfd >= 0) {
         char bbuf[16] = {0};
         ssize_t bn = read(blfd, bbuf, sizeof(bbuf) - 1);
-        if (bn <= 0 || atoi(bbuf) <= 0) {
-            char lvl[16];
-            int ln = snprintf(lvl, sizeof(lvl), "32\n");
-            lseek(blfd, 0, SEEK_SET);
-            if (write(blfd, lvl, (size_t)ln) < 0) { /* best effort */ }
-        }
+        if (bn <= 0 || atoi(bbuf) <= 0)
+            ir_pwr_backlight_write(ir_pwr_host_level());
         close(blfd);
     }
     var.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
@@ -1040,13 +1038,23 @@ static int ui_open(const struct panel *p)
     return ui.back ? 0 : -1;
 }
 
-/* Copy the picture to the panel (32 or 16 bits per pixel). */
+/* Copy the picture to the panel (32 or 16 bits per pixel). When Hold is on,
+ * the padlock is drawn over the page; the saved canvas is restored after
+ * presenting so the page itself stays intact. */
 static unsigned ui_frames;              /* pages shown so far */
+static uint32_t ui_lock_saved[IR_UI_W * IR_UI_H];
 static void ui_present(const struct panel *p)
 {
     if (!ui.back)
         return;
     ui_frames++;
+    ir_pwr_host_tick();
+    int locked = ir_pwr_locked();
+    if (locked) {
+        memcpy(ui_lock_saved, ui.back, sizeof ui_lock_saved);
+        struct ir_canvas lock_canvas = { ui.back, ui.w, ui.h };
+        ir_sky_padlock(&lock_canvas);
+    }
     int upscale = ir_upscale_setting();
     int enhance = ir_enhance_setting();
     if (p->bpp == 32 && p->mem) {
@@ -1073,6 +1081,8 @@ static void ui_present(const struct panel *p)
         var.activate = FB_ACTIVATE_NOW;
         ioctl(p->fd, FBIOPAN_DISPLAY, &var);
     }
+    if (locked)
+        memcpy(ui.back, ui_lock_saved, sizeof ui_lock_saved);
 }
 
 /* Fill a rectangle, clipped. */
@@ -1951,6 +1961,7 @@ static void busy_render(struct panel *p, const char *title, const char *doing, c
 {
     struct ir_canvas c = ui_canvas();
     ir_sky_working(&c, title, doing, detail, -1, (int)(now_ms() / 120));
+    ir_pwr_host_activity();         /* nobody presses a key while it works: keep it lit */
     ui_present(p);
 }
 
@@ -2216,6 +2227,7 @@ static int run_radio_page(struct inputs *in, const char *page)
             ;
     inputs_drain(in);
     conduit_wheel_start();
+    ir_pwr_host_enter();
     /* Host-side Wi-Fi/Bluetooth pages run with the guest stopped, so this is
      * the safe point to save the radio keychain. The Quick Menu changes are
      * saved after the guest stops (same call below run_emulator). */
@@ -2296,15 +2308,22 @@ static int key_press(struct inputs *in, int timeout_ms)
     struct pollfd fds[MAX_INPUTS];
     int finger_before = ir_wheel_finger_get();
 
+    ir_pwr_host_tick();
     conduit_wheel_poll();
     if (key_q_count) {
         int key = key_queue[key_q_head];
         key_q_head = (key_q_head + 1) % 64;
         key_q_count--;
-        return key;
+        if (ir_pwr_locked()) {
+            ir_pwr_host_activity();
+            return 0;
+        }
+        return ir_pwr_host_activity() ? 0 : key;    /* a dark page only lights up */
     }
-    if (ir_wheel_finger_get() != finger_before)
+    if (ir_wheel_finger_get() != finger_before) {
+        ir_pwr_host_activity();
         return 0;
+    }
     if ((conduit_wheel_pad_live || ir_wheel_finger_get()) && timeout_ms > 50)
         timeout_ms = 50;
     for (int i = 0; i < in->count; i++) {
@@ -2314,6 +2333,7 @@ static int key_press(struct inputs *in, int timeout_ms)
     }
     if (poll(fds, (nfds_t)in->count, timeout_ms) < 0 && stop_requested)
         return -1;
+    ir_pwr_host_tick();
     if (stop_requested)
         return -1;
     if (wake_next_mode)
@@ -2379,6 +2399,23 @@ static int key_press(struct inputs *in, int timeout_ms)
                 take = 1;
             if (!take)
                 continue;
+            /* Power is Hold in every Iridium screen, and a locked screen
+             * swallows every other key. Both wake a dark panel first. */
+            if (e->code == KEY_POWER) {
+                if (e->value == 1) {
+                    ir_pwr_host_power_press();
+                    return 0;
+                }
+                continue;
+            }
+            if (ir_pwr_locked()) {
+                ir_pwr_host_activity();
+                if (e->value == 1)
+                    return 0;
+                continue;
+            }
+            if (ir_pwr_host_activity())
+                return 0;                       /* a dark page only lights up */
             if (e->code == KEY_VOLUMEUP || e->code == KEY_VOLUMEDOWN) {
                 if (e->value == 1 || e->value == 2)
                     iridium_vol_step(e->code == KEY_VOLUMEUP ? 1 : -1, headphones_plugged(in));
@@ -2398,6 +2435,7 @@ static int key_press(struct inputs *in, int timeout_ms)
         key_q_count--;
         return key;
     }
+    ir_pwr_host_tick();
     return 0;
 }
 
@@ -2466,17 +2504,11 @@ static void flag_set(const char *path, int on)
         close(fd);
 }
 
-/* Light the panel for the menu at the guest's full level. */
+/* Enter a host menu: light the panel at the guest's stored brightness and
+ * start the inherited idle timer. */
 static void backlight_menu(void)
 {
-    char text[8];
-    int fd = open(BACKLIGHT_PATH, O_WRONLY | O_CLOEXEC);
-    if (fd < 0)
-        return;
-    int n = snprintf(text, sizeof(text), "32\n");
-    if (write(fd, text, (size_t)n) != n)
-        logline("conduit: backlight write failed: %s", strerror(errno));
-    close(fd);
+    ir_pwr_host_enter();
 }
 
 /* Wait for a key that leaves a page (anything but the wheel); -1 on stop. On a
@@ -2739,6 +2771,7 @@ static int run_progress(struct panel *p, const char *title, const char *cmd, cha
         if (now_ms() - drawn >= 120) {          /* the arrows turn eight times a second */
             drawn = now_ms();
             ir_progress_draw(&c, title, &g, drawn);
+            ir_pwr_host_activity();             /* as in busy_render() */
             ui_present(p);
         }
         int pr = poll(&pfd, 1, 120);
@@ -6400,6 +6433,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
     if (ui_open(p) < 0)
         return remembered >= 0 ? remembered : 0;
     backlight_menu();
+    /* A locked host menu does not count down or auto-start a guest. */
+    int host_locked = ir_pwr_locked();
     if (screen_lock_require(p, in, 1, "Screen Lock") != 1)
         return -1;
     if (!open_packages && !open_extras) {
@@ -6430,14 +6465,20 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
 
     inputs_drain(in);
     for (;;) {
+        if (ir_pwr_locked() != host_locked) {
+            host_locked = ir_pwr_locked();
+            counting = 0;
+        }
+        if (host_locked)
+            counting = 0;
         long long left = deadline - now_ms();
         if (counting && left <= 0)
             return m.rows[sel].arg;
         /* With auto-start on, a key that reports stuck (no press was ever
          * seen) must not stop the boot; once the user touches anything,
-         * the screen waits for them. */
+         * the screen waits for them. A locked screen never auto-starts. */
         if (!counting && !touched && allow_timeout && remembered >= 0 &&
-            guest_ready_for_mode(SYSTEMS[remembered].mode) &&
+            !host_locked && guest_ready_for_mode(SYSTEMS[remembered].mode) &&
             now_ms() - started_ms >= SELECT_FAILSAFE_MS)
             return remembered;
         if (screen == SCREEN_HELP)
@@ -7209,6 +7250,7 @@ int main(void)
         inputs_open(&in);
         key_press_reset();
         if (bg_emulator_pid == 0) {
+            ir_pwr_host_enter();
             /* The guest owned the vPod drive while it ran: save its changed
              * settings back to the internal profile and the inserted card, and
              * save the Quick Menu's Wi-Fi/Bluetooth changes now. */

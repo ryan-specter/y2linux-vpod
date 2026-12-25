@@ -58,6 +58,9 @@
 #include "iridium-scaler.h"
 #include "podium-ui-font.h"
 #include "podium-button-glyphs.h"
+#include "iridium-list.h"
+#include "iridium-sky.h"
+#include "iridium-power.h"
 
 #define PANEL_PATH        "/dev/fb0"
 #define BLANK_PATH        "/sys/class/graphics/fb0/blank"
@@ -188,14 +191,24 @@ static void panel_close(struct panel *p)
 
 static struct surface panel_scale_surface;
 static uint32_t panel_scale_out[480 * 360];
+static uint32_t panel_lock_saved[IR_UI_W * IR_UI_H];
 
 /* Present the 320x240 Iridium picture through the guest's own scaler,
- * sharpening, contrast and upscale toggle (iridium-scaler.h). */
+ * sharpening, contrast and upscale toggle (iridium-scaler.h). Hold draws
+ * the inherited padlock over the picture; the saved page is restored after. */
 static void panel_present(struct panel *p)
 {
     struct ir_scale_out o = { panel_scale_out, 480, 360, 480 * 4 };
+    int locked = ir_pwr_locked();
+    if (locked) {
+        memcpy(panel_lock_saved, p->back, sizeof panel_lock_saved);
+        struct ir_canvas lock_canvas = { p->back, IR_UI_W, IR_UI_H };
+        ir_sky_padlock(&lock_canvas);
+    }
     ir_present_240p(&o, p->back, &panel_scale_surface,
                     ir_upscale_setting(), ir_enhance_setting());
+    if (locked)
+        memcpy(p->back, panel_lock_saved, sizeof panel_lock_saved);
     if (!p->px)
         return;
     int cw = p->w < 480 ? p->w : 480;
@@ -251,12 +264,68 @@ static void ui_blend(struct panel *p, int x, int y, uint32_t rgb, unsigned alpha
     *px = ui_mix(*px, rgb, alpha);
 }
 
+/* The hardware button a "{BACK}"-style token at *pp names (a UG_ glyph), with
+ * *pp moved past it, or -1 with *pp unchanged. The tokens are those of the
+ * Iridium menus. */
+static int ui_button_token(const char **pp)
+{
+    static const struct { const char *tag; int glyph; } tokens[] = {
+        {"{OK}", UG_OK}, {"{BACK}", UG_BACK}, {"{WHEEL}", UG_WHEEL},
+        {"{PREV}", UG_PREV}, {"{NEXT}", UG_NEXT}, {"{PLAY}", UG_PLAY},
+    };
+    const char *s = *pp;
+    if (s[0] != '{')
+        return -1;
+    for (unsigned i = 0; i < sizeof(tokens) / sizeof(tokens[0]); i++) {
+        size_t n = strlen(tokens[i].tag);
+        if (!strncmp(s, tokens[i].tag, n)) {
+            *pp = s + n;
+            return tokens[i].glyph;
+        }
+    }
+    return -1;
+}
+
+/* How wide a button glyph is in a line of font f, with its one-pixel gap. */
+static int ui_button_w(int glyph, const struct ui_font *f)
+{
+    const struct ui_btn_glyph *g = &UI_BTN[glyph];
+    int h = f->height > 1 ? f->height - 1 : f->height;
+    return (g->w * h + g->h / 2) / g->h + 1;
+}
+
+/* Draw a button glyph at x on the baseline y, as tall as a letter of f. */
+static void ui_button_draw(struct panel *p, int glyph, int x, int y,
+                           const struct ui_font *f, uint32_t rgb)
+{
+    const struct ui_btn_glyph *g = &UI_BTN[glyph];
+    int h = f->height > 1 ? f->height - 1 : f->height;
+    int w = (g->w * h + g->h / 2) / g->h;
+    int top = y - f->ascent + 1;
+    for (int dy = 0; dy < h; dy++)
+        for (int dx = 0; dx < w; dx++) {
+            int sx = dx * g->w / w, sy = dy * g->h / h;
+            unsigned a = g->data[sy * g->w + sx];
+            if (a)
+                ui_blend(p, x + dx, top + dy, rgb, a);
+        }
+}
+
 static int ui_text_width(const struct ui_font *f, const char *s)
 {
     int w = 0;
-    for (const unsigned char *c = (const unsigned char *)s; *c; c++)
-        if (*c >= 32 && *c <= 126)
-            w += f->glyphs[*c - 32].advance;
+    while (*s) {
+        const char *q = s;
+        int tok = ui_button_token(&q);
+        if (tok >= 0) {
+            w += ui_button_w(tok, f);
+            s = q;
+            continue;
+        }
+        unsigned char c = (unsigned char)*s++;
+        if (c >= 32 && c <= 126)
+            w += f->glyphs[c - 32].advance;
+    }
     return w;
 }
 
@@ -273,9 +342,24 @@ static int ui_text(struct panel *p, const struct ui_font *f, int x, int y,
             return x;               /* no room for text or an ellipsis */
         cut = end - ell;
     }
-    for (const unsigned char *c = (const unsigned char *)s; *c; c++) {
-        if (*c < 32 || *c > 126) continue;
-        const struct ui_glyph *g = &f->glyphs[*c - 32];
+    while (*s) {
+        const char *q = s;
+        int tok = ui_button_token(&q);
+        if (tok >= 0) {
+            int adv = ui_button_w(tok, f);
+            if (x + adv > cut) {
+                if (cut < end)
+                    return ui_text(p, f, x, y, "...", rgb, end - x);
+                break;
+            }
+            ui_button_draw(p, tok, x, y, f, rgb);
+            x += adv;
+            s = q;
+            continue;
+        }
+        unsigned char c = (unsigned char)*s++;
+        if (c < 32 || c > 126) continue;
+        const struct ui_glyph *g = &f->glyphs[c - 32];
         if (x + g->advance > cut) {
             if (cut < end)
                 return ui_text(p, f, x, y, "...", rgb, end - x);
@@ -291,8 +375,6 @@ static int ui_text(struct panel *p, const struct ui_font *f, int x, int y,
 }
 
 /* Hardware button glyph hints (shared with the selector's footer strip). */
-struct ui_hint { int glyph; const char *label; };
-
 static int ui_hint_width(const struct ui_hint *h, int n, int gap)
 {
     int w = 0;
@@ -545,7 +627,7 @@ static void render_msg_frame(struct panel *p, const char *line)
     int w1 = ui_text_width(&UI_ROW, line);
     int x1 = w1 < max ? (IR_UI_W - w1) / 2 : MARGIN;
     ui_text(p, &UI_ROW, x1, cy - 12, line, C_TEXT, max);
-    const char *sub = "Press Menu to return to Iridium";
+    const char *sub = "Press {BACK} to return to Iridium";
     int w2 = ui_text_width(&UI_SMALL, sub);
     int x2 = w2 < max ? (IR_UI_W - w2) / 2 : MARGIN;
     ui_text(p, &UI_SMALL, x2, cy + 24, sub, C_DIM, max);
@@ -634,20 +716,31 @@ static int watch_mode(void)
 
     int sel = 0;
     int blanked = 0;
+    int lock_prev = -1;
     int dirty = 1;
     int vol_pct = -1;
     long long now = now_ms();
-    long long awake_until = now + AWAKE_TIMEOUT_MS;
     long long vol_until = 0;
     long long last_refresh = 0;
     long long last_scan = now;
 
     set_blank(0);
+    ir_pwr_host_enter();
     struct vnc_info vi;
     collect_vnc_info(&vi, 0);
 
     while (!g_quit) {
         now = now_ms();
+        ir_pwr_host_tick();
+        if (ir_pwr_host_dark() != blanked) {
+            blanked = ir_pwr_host_dark();
+            set_blank(blanked ? 4 : 0);
+            if (!blanked) dirty = 1;
+        }
+        if (ir_pwr_locked() != lock_prev) {
+            lock_prev = ir_pwr_locked();
+            if (!blanked) dirty = 1;
+        }
         if (now - last_scan >= 1000) {
             int before = n_fds;
             scan_panel_inputs(fds, names, inos, released, &n_fds);
@@ -661,10 +754,6 @@ static int watch_mode(void)
             if (vi.connected != prev_conn || last_refresh == 0)
                 dirty = 1;
             last_refresh = now;
-        }
-        if (!blanked && now >= awake_until) {
-            blanked = 1;
-            set_blank(4);
         }
         if (!blanked && dirty) {
             render_watch_frame(p, &vi, sel, vol_pct, vol_until, now);
@@ -710,30 +799,52 @@ static int watch_mode(void)
                     if (!take) continue;
 
                     now = now_ms();
+                    if (e->code == KEY_POWER) {
+                        if (e->value == 1) {
+                            ir_pwr_host_power_press();
+                            if (!ir_pwr_host_dark() && blanked) {
+                                blanked = 0;
+                                set_blank(0);
+                            }
+                            dirty = 1;
+                        }
+                        continue;
+                    }
+                    if (ir_pwr_locked()) {
+                        if (e->value == 1) {
+                            ir_pwr_host_activity();
+                            dirty = 1;
+                        }
+                        continue;
+                    }
                     if (e->code != KEY_POWER)
                         click();
 
                     /* Hardware volume buttons adjust ALSA even while asleep. */
                     if (vol) {
+                        ir_pwr_host_activity();
                         vol_pct = iridium_vol_step(e->code == KEY_VOLUMEUP ? 1 : -1, g_headphones);
                         vol_until = now + VOL_HUD_MS;
-                        if (!blanked) dirty = 1;
-                        awake_until = now + AWAKE_TIMEOUT_MS;
+                        if (blanked) {
+                            blanked = 0;
+                            set_blank(0);
+                        }
+                        dirty = 1;
                         continue;
                     }
 
                     /* First press while dark only wakes the panel; never triggers an action. */
                     if (blanked) {
+                        ir_pwr_host_activity();
                         blanked = 0;
                         set_blank(0);
                         collect_vnc_info(&vi, 0);
                         last_refresh = now;
-                        awake_until = now + AWAKE_TIMEOUT_MS;
                         dirty = 1;
                         continue;
                     }
 
-                    awake_until = now + AWAKE_TIMEOUT_MS;
+                    ir_pwr_host_activity();
                     if (e->code == KEY_UP || e->code == KEY_PAGEUP || e->code == KEY_LEFT) {
                         sel = (sel + N_PANEL_ROWS - 1) % N_PANEL_ROWS;
                         dirty = 1;
@@ -777,6 +888,7 @@ static int watch_mode(void)
         ioctl(fds[i], EVIOCGRAB, 0);
         close(fds[i]);
     }
+    ir_pwr_host_enter();
     set_blank(0);                           /* never leave panel blanked when handing back */
     panel_close(p);
     free(p);

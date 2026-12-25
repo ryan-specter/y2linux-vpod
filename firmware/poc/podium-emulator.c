@@ -65,6 +65,7 @@
 #include "iridium-sky.h"
 #include "iridium-net.h"
 #include "iridium-brightness.h"
+#include "iridium-power.h"
 #include "iridium-click.h"
 #include "iridium-inputs.h"
 #include "iridium-wheel-pad.h"
@@ -1498,6 +1499,9 @@ static struct {
  * as well so the guest does not see a key-up without a key-down. */
 static int swallow_wake_release;
 static unsigned swallow_wake_code;
+/* Last Power press, for ignoring light-off events that follow a lock or wake
+ * press too closely to be the guest's own backlight timeout. */
+static long long hal_last_power_ms = -1000000;
 
 /* The ALSA PCM the sink plays to now (audio_route_apply keeps it current).
  * A BlueALSA route plays through a separate PCM, so the guest's volume has to
@@ -1809,6 +1813,13 @@ static void hal_poll(struct runtime *runtime)
 {
     amixer_pump();
     hal_send_route(runtime);
+    /* A guest brightness change that stayed put is the owner's choice: store
+     * it so the Iridium menus and the desktop inherit the guest's level. */
+    if (hal.bl_cand && hal.guest_lit && hal.guest_lit_at_ms &&
+        now_ms() - hal.bl_cand_ms >= BL_SETTLE_MS) {
+        ir_pwr_save_level(hal.bl_cand);
+        hal.bl_cand = 0;
+    }
     int guest_held = guest_hold_read();
     if (guest_held >= 0 && guest_held != hal.held) {
         hal.held = guest_held;
@@ -1857,6 +1868,14 @@ static void hal_poll(struct runtime *runtime)
     if (!hal.dark && !hal.wake_until_ms && !keep_awake_forced() &&
         guest_screen_off() && hal.guest_lit_at_ms &&
         now_ms() - hal.guest_lit_at_ms >= GUEST_POWER_GRACE_MS) {
+        if (!hal.held && now_ms() - hal_last_power_ms >= 1000) {
+            long long dur = now_ms() - hal.guest_lit_at_ms;
+            if (dur >= 2000 && dur <= 30000) {
+                hal.guest_timeout_ms = dur;
+                ir_pwr_save_timeout_ms(dur);
+            }
+        }
+        hal.bl_cand = 0;
         hal.dark = 1;
         backlight_write(0);
         logline("screen: guest display off");
@@ -2047,11 +2066,16 @@ static void hal_event(uint16_t kind, uint32_t value)
          * not held back behind a settle delay. */
         if (level == 0 || hal.dark) {
             if (level == 0 && !hal.held && !was_dark &&
-                hal.guest_level > 0 && hal.guest_lit_at_ms) {
+                hal.guest_level > 0 && hal.guest_lit_at_ms &&
+                now_ms() - hal_last_power_ms >= 1000) {
                 long long dur = now_ms() - hal.guest_lit_at_ms;
-                if (dur >= 2000 && dur <= 30000)
+                if (dur >= 2000 && dur <= 30000) {
                     hal.guest_timeout_ms = dur;
+                    ir_pwr_save_timeout_ms(dur);
+                }
             }
+            if (level == 0)
+                hal.bl_cand = 0;
             hal.guest_level = level;
             if (!hal.dark) {
                 backlight_write(0);
@@ -2065,6 +2089,8 @@ static void hal_event(uint16_t kind, uint32_t value)
             hal.guest_lit_at_ms = now_ms();
         hal.last_level = level;
         hal.guest_level = level;
+        hal.bl_cand = level;
+        hal.bl_cand_ms = now_ms();
         backlight_write(level);
     }
 }
@@ -2137,14 +2163,17 @@ static char hal_power_pressed(void)
 /* A new guest is starting: the switch starts off on both sides. */
 static char hal_hold_reset(void)
 {
+    int saved_timeout = ir_pwr_stored_timeout_ms();
+    unsigned saved_level = ir_pwr_host_level();
     hal.held = 0;
     guest_hold_write(0);
     iridium_overlay_chord_reset(&radio.chord);
     hal.dark = 0;
     hal.guest_lit = 0;
     hal.guest_lit_at_ms = 0;
-    hal.guest_timeout_ms = 0;
-    hal.last_level = 32;
+    hal.guest_timeout_ms = saved_timeout > 0 ? saved_timeout : 0;
+    hal.last_level = saved_level;
+    hal.bl_cand = 0;
     hal.wake_pending = 0;
     hal.wake_until_ms = 0;
     guest_power_reset();             /* the previous guest's screen-off is stale */
@@ -2725,6 +2754,7 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
      * as the guest has drawn a visible frame. */
     if (event->code == KEY_POWER) {
         if (event->value == 1) {
+            hal_last_power_ms = now_ms();
             if (hal.dark) {
                 /* Dark screen: Power only wakes. A locked guest stays locked
                  * and gets no input; the next press (now lit) unlocks it. An
@@ -4300,6 +4330,7 @@ static int release_drive_share(void)
 /* Reset the brightness-session state when a guest starts or restarts. */
 static void hal_guest_session_start(void)
 {
+    int saved_timeout = ir_pwr_stored_timeout_ms();
     hal.bl_session = 0;
     hal.bl_user_set = 0;
     hal.bl_base = 0;
@@ -4307,8 +4338,8 @@ static void hal_guest_session_start(void)
     hal.guest_lit = 0;
     hal.guest_level = 0;
     hal.guest_lit_at_ms = 0;
-    hal.guest_timeout_ms = 0;
-    hal.last_level = 32;
+    hal.guest_timeout_ms = saved_timeout > 0 ? saved_timeout : 0;
+    hal.last_level = ir_pwr_host_level();
     hal.wake_pending = 0;
     hal.held = 0;
     swallow_wake_release = 0;

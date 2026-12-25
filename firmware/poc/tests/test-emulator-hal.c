@@ -38,6 +38,8 @@ static const char *T_GPU_FLAG = "/tmp/podium-test-gpu-flag";
 static const char *T_RAM_FLAG = "/tmp/podium-test-ram-flag";
 static const char *T_DRIVE_BOOT = "/tmp/podium-test-drive-boot";
 static const char *T_CARD = "/tmp/podium-test-card";
+static const char *T_TIMEOUT = "/tmp/podium-test-backlight-timeout";
+static const char *T_LEVEL = "/tmp/podium-test-backlight-level";
 
 static long long g_fake_ms = 1000000;
 
@@ -62,6 +64,10 @@ int __wrap_open(const char *path, int flags, ...)
         path = T_GUEST_HOLD;
     else if (strcmp(path, "/data/iridium/brightness") == 0)
         path = T_BRIGHTNESS;
+    else if (strcmp(path, "/data/iridium/backlight-timeout") == 0)
+        path = T_TIMEOUT;
+    else if (strcmp(path, "/data/iridium/backlight-level") == 0)
+        path = T_LEVEL;
     else if (strcmp(path, "/data/iridium/click") == 0)
         path = T_CLICK;
     else if (strcmp(path, "/data/iridium/gpu-presenter") == 0)
@@ -320,6 +326,7 @@ static void reset_state(void)
     wheel_pad_last_ms = 0;
     swallow_wake_release = 0;
     swallow_wake_code = 0;
+    hal_last_power_ms = -1000000;
     g_last_input_s = 0;
     g_key_synthetic = 0;
     g_rt.started = 1;
@@ -1150,6 +1157,120 @@ static void test_guest_timeout_and_redarken(void)
     printf("PASS: guest timeout and re-darken\n");
 }
 
+static void test_host_power_inheritance(void)
+{
+    /* A guest timeout and its brightness are stored, then next guest start and
+     * the host menus use them. */
+    unlink(T_TIMEOUT);
+    unlink(T_LEVEL);
+    reset_state();
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 14;
+    hal.last_level = 14;
+    hal.guest_lit = 1;
+    hal.guest_lit_at_ms = g_fake_ms;
+    hal.guest_timeout_ms = 0;
+    set_backlight(14);
+    advance_ms(5000);
+    hal_event(FRAMEOUT_EVENT_BACKLIGHT, 0);
+    if (hal.guest_timeout_ms != 5000 || read_int_file(T_TIMEOUT) != 5) {
+        printf("FAIL: guest timeout was not stored (%lld, file %d)\n",
+               hal.guest_timeout_ms, read_int_file(T_TIMEOUT));
+        exit(1);
+    }
+
+    /* A bright change that stays put is stored once it settles. */
+    reset_state();
+    set_backlight(0);
+    hal_event(FRAMEOUT_EVENT_BACKLIGHT, 19);
+    advance_ms(800);
+    hal_poll(&g_rt);
+    if (read_int_file(T_LEVEL) != 19) {
+        printf("FAIL: guest brightness was not stored (%d)\n", read_int_file(T_LEVEL));
+        exit(1);
+    }
+
+    /* A new guest start loads both inherited values. */
+    hal_hold_reset();
+    if (hal.guest_timeout_ms != 5000 || hal.last_level != 19) {
+        printf("FAIL: new guest did not inherit timeout/level (%lld, %u)\n",
+               hal.guest_timeout_ms, hal.last_level);
+        exit(1);
+    }
+
+    /* A light-off within one second of a Power press is not a timeout. */
+    reset_state();
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    hal.guest_lit_at_ms = g_fake_ms;
+    hal.guest_timeout_ms = 0;
+    set_backlight(20);
+    hal_last_power_ms = g_fake_ms - 500;
+    advance_ms(500);
+    hal_event(FRAMEOUT_EVENT_BACKLIGHT, 0);
+    if (hal.guest_timeout_ms != 0) {
+        printf("FAIL: light-off right after Power was learned as timeout\n");
+        exit(1);
+    }
+
+    /* The host screens inherit the stored timeout and brightness, time the
+     * light out, toggle Hold, and show a dark locked screen again on wake. */
+    write_text_file(T_TIMEOUT, "5\n");
+    write_text_file(T_LEVEL, "19\n");
+    unlink(T_GUEST_HOLD);
+    ir_pwr_host_state.inited = 0;
+    ir_pwr_host_state.dark = 0;
+    ir_pwr_host_state.last_power_ms = -1000000;
+    ir_pwr_host_enter();
+    expect_backlight(19, "host menu uses inherited brightness");
+    advance_ms(4999);
+    ir_pwr_host_tick();
+    expect_backlight(19, "host light stays on before inherited timeout");
+    advance_ms(1);
+    ir_pwr_host_tick();
+    expect_backlight(0, "host light turns off at inherited timeout");
+    if (!ir_pwr_host_dark() || ir_pwr_locked()) {
+        printf("FAIL: host timeout state dark=%d locked=%d\n",
+               ir_pwr_host_dark(), ir_pwr_locked());
+        exit(1);
+    }
+    if (ir_pwr_host_power_press() != 0) {
+        printf("FAIL: Power on a dark host screen toggled Hold\n");
+        exit(1);
+    }
+    expect_backlight(19, "Power wakes a dark host screen at inherited level");
+    advance_ms(400);
+    if (ir_pwr_host_power_press() != 1 || !ir_pwr_locked()) {
+        printf("FAIL: Power on a lit host screen did not lock\n");
+        exit(1);
+    }
+    advance_ms(4999);
+    ir_pwr_host_tick();
+    expect_backlight(19, "locked host screen stays lit until timeout");
+    advance_ms(1);
+    ir_pwr_host_tick();
+    expect_backlight(0, "locked host screen times out too");
+    ir_pwr_host_activity();
+    expect_backlight(19, "key wake lights the locked host screen");
+    if (!ir_pwr_locked()) {
+        printf("FAIL: waking a locked host screen unlocked it\n");
+        exit(1);
+    }
+    advance_ms(400);
+    if (ir_pwr_host_power_press() != 0 || ir_pwr_locked()) {
+        printf("FAIL: Power did not unlock the host screen\n");
+        exit(1);
+    }
+    printf("PASS: host power, timeout and brightness inheritance\n");
+    unlink(T_TIMEOUT);
+    unlink(T_LEVEL);
+    unlink(T_GUEST_HOLD);
+}
+
 static void test_persistent_performance_flags(void)
 {
     unlink(T_GPU_FLAG);
@@ -1208,6 +1329,9 @@ int main(void)
     write_text_file(T_CLICK, "off\n");
     write_text_file(T_GUEST_POWER, "active\n");
     write_text_file(T_BACKLIGHT, "0\n");
+    unlink(T_TIMEOUT);
+    unlink(T_LEVEL);
+    unlink(T_GUEST_HOLD);
 
     if (pipe(g_in) < 0) {
         printf("FAIL: pipe: %s\n", strerror(errno));
@@ -1254,6 +1378,7 @@ int main(void)
     test_stale_guest_power_and_immediate_level();
     test_startup_hold_and_quick_menu();
     test_guest_timeout_and_redarken();
+    test_host_power_inheritance();
 
     printf("test-emulator-hal: all tests passed\n");
     return 0;
