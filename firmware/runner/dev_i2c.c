@@ -379,6 +379,9 @@ static int host_battery(int *percent, char *state) {
          * charger inhibited) is external resting, never on-battery. */
         if (*state == 'u')
             *state = 'r';
+        /* Full pack on a cable: Not charging is Charged, not resting. */
+        if (*percent >= 100 && *state == 'r')
+            *state = 'f';
         /* full_latched and status are the platform's truth; the guest derives
          * Charging, Charged or on battery from the PMU and pins. */
         return 0;
@@ -392,6 +395,8 @@ static int host_battery(int *percent, char *state) {
         else if (!strncmp(buf, "Full", 4)) *state = 'f';
         else if (!strncmp(buf, "Not charging", 12)) *state = 'r';
     }
+    if (usb_bridge_cable() && *percent >= 100 && *state == 'r')
+        *state = 'f';
     return 0;
 }
 

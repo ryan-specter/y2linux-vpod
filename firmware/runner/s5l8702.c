@@ -1282,6 +1282,11 @@ static int s5l_host_battery(int *percent, char *state) {
              * guest that only hears 'u' would not show the plug until later. */
             if (cable && st == 'u')
                 st = 'r';
+            /* A full pack on a cable reports Not charging once charge current
+             * stops. That is Charged (BAT_FULL), not HALT resting: the real
+             * iPod shows the fully-charged icon while it stays plugged in. */
+            if (cable && pct >= 100 && st == 'r')
+                st = 'f';
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
             *percent = pct;
@@ -1302,6 +1307,8 @@ static int s5l_host_battery(int *percent, char *state) {
                 else if (!strncmp(buf, "Full", 4)) *state = 'f';
                 else if (!strncmp(buf, "Not charging", 12)) *state = 'r';
             }
+            if (cable && *percent >= 100 && *state == 'r')
+                *state = 'f';
             return 0;
         }
     }
@@ -2997,6 +3004,16 @@ int s5l8702_video_frame_valid(void) {
     struct disp_video v;
     if (!disp_video_find(&v)) return 0;
     return disp_video_host_valid && disp_video_same(&v, &disp_video_host_sig);
+}
+
+/* 1 when the guest still programs the movie plane layout the host last wrote,
+ * even if the Y/U/V addresses moved (seek / double-buffer). A layout change is
+ * the guest leaving the movie for art or a menu. */
+int s5l8702_video_layout_held(void) {
+    if (!disp_video_host_active || !disp_video_host_valid) return 0;
+    struct disp_video v;
+    if (!disp_video_find(&v)) return 0;
+    return disp_video_same_layout(&v, &disp_video_host_sig);
 }
 
 /* BT.601 limited-range YUV to RGB565, the SD video matrix the firmware's
@@ -7846,6 +7863,50 @@ static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
 }
 #endif
 
+/* PCM WAVE in a DSP job: 8- or 16-bit, mono or stereo. Returns stereo frames
+ * written to pcm as interleaved L/R, 0 if the container is not playable PCM. */
+static int wav_pcm_frames(const uint8_t *in, uint32_t n, int16_t *pcm,
+                          unsigned max, int *song) {
+    uint32_t off = 12, data_off = 0, data_len = 0;
+    unsigned ch = 0, bits = 0, fmt = 0;
+    if (n < 44u) return 0;
+    while (off + 8u <= n) {
+        uint32_t sz = (uint32_t)in[off + 4] | ((uint32_t)in[off + 5] << 8) |
+                      ((uint32_t)in[off + 6] << 16) | ((uint32_t)in[off + 7] << 24);
+        if (off + 8u + sz > n) break;
+        if (!memcmp(in + off, "fmt ", 4) && sz >= 16u) {
+            fmt = (unsigned)in[off + 8] | ((unsigned)in[off + 9] << 8);
+            ch = (unsigned)in[off + 10] | ((unsigned)in[off + 11] << 8);
+            bits = (unsigned)in[off + 22] | ((unsigned)in[off + 23] << 8);
+        } else if (!memcmp(in + off, "data", 4)) {
+            data_off = off + 8u;
+            data_len = sz;
+            break;
+        }
+        off += 8u + sz + (sz & 1u);
+    }
+    if (fmt != 1u || (ch != 1u && ch != 2u) || (bits != 8u && bits != 16u) || !data_len)
+        return 0;
+    unsigned bpf = ch * (bits / 8u);
+    unsigned frames = data_len / bpf;
+    if (frames > max) frames = max;
+    for (unsigned i = 0; i < frames; i++) {
+        const uint8_t *s = in + data_off + i * bpf;
+        int16_t l, r;
+        if (bits == 16u) {
+            l = (int16_t)((unsigned)s[0] | ((unsigned)s[1] << 8));
+            r = ch == 2u ? (int16_t)((unsigned)s[2] | ((unsigned)s[3] << 8)) : l;
+        } else {
+            l = (int16_t)(((int)s[0] - 128) << 8);
+            r = ch == 2u ? (int16_t)(((int)s[1] - 128) << 8) : l;
+        }
+        pcm[2u * i] = l;
+        pcm[2u * i + 1u] = r;
+    }
+    *song = ch == 1u ? 1 : 2;
+    return (int)frames;
+}
+
 /* Run one job posted to the mailbox: gather its frame from the SDRAM
  * descriptor list (bit 0 of each link marks SDRAM, 0x080CD0F0), decode it and
  * fill the next slot. Returns the stereo frames written, 0 for none. */
@@ -7868,6 +7929,19 @@ static unsigned dsp_job(uint32_t posted) {
      * element (3 bits, 0 = a single channel); an MPEG header ends with it. */
     int song = n && dsp.in[0] >> 5 ? 2 : 1;
     if (!want) {
+        /* Click-wheel SFX are PCM WAVE. Decoding those bytes as AAC is the
+         * hiss/click path; play the WAVE samples into the DSP slot instead. */
+        if (n >= 12u && !memcmp(dsp.in, "RIFF", 4) && !memcmp(dsp.in + 8, "WAVE", 4)) {
+            int wav = wav_pcm_frames(dsp.in, n, (int16_t *)dsp.pcm, DSP_STRIDE / 2u, &song);
+            if (wav <= 0) {
+                if (!dsp.warned++)
+                    fprintf(stderr, "dsp: WAVE job %u bytes had no PCM frames\n", n);
+                return 0;
+            }
+            got = (unsigned)wav;
+            ch = 2;
+            goto dsp_slot;
+        }
         /* The movie service matches the guest's AAC access unit to the file's
          * sample table, so the host picture follows the guest's own clock and
          * seeks. A weak stub below keeps the host AAC seam test linkable. */
@@ -7905,6 +7979,7 @@ static unsigned dsp_job(uint32_t posted) {
         }
         got = (unsigned)frames;
     }
+dsp_slot:
     if (got > DSP_STRIDE / 2u) got = DSP_STRIDE / 2u;
     uint8_t *out = s5l8702_ram_ptr(DSP_PCM + dsp.wr * DSP_STRIDE * 2u, DSP_STRIDE * 2u);
     if (!out) return 0;

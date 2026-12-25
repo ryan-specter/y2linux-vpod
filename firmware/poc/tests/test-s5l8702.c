@@ -2597,6 +2597,17 @@ int main(void) {
         }
         assert(s5l8702_video_write_rgb565(red, 16, 16) == 1);
         assert(s5l8702_video_frame_valid() == 1);
+        assert(s5l8702_video_layout_held() == 1);
+        /* Seek reallocates the movie buffers; layout stays, host frame is stale. */
+        s5l8702_mem_write(0x38900038u, 4, 0x08730000u);
+        s5l8702_mem_write(0x3890003cu, 4, 0x08730400u);
+        s5l8702_mem_write(0x38900040u, 4, 0x08730440u);
+        assert(s5l8702_video_frame_valid() == 0);
+        assert(s5l8702_video_layout_held() == 1);
+        s5l8702_mem_write(0x38900038u, 4, 0x08720000u);
+        s5l8702_mem_write(0x3890003cu, 4, 0x08720400u);
+        s5l8702_mem_write(0x38900040u, 4, 0x08720440u);
+        assert(s5l8702_video_write_rgb565(red, 16, 16) == 1);
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
         video_px("host frame did not show after it was written",
@@ -3084,6 +3095,34 @@ int main(void) {
         memcpy(desc, dw, sizeof dw);
         s5l8702_mem_write(D + 0x100u, 4, DESC | 1u);
         memcpy(&h, s5l8702_ram_ptr(0x22038020u, 2u), 2u); assert(h == 64u);
+        /* PCM WAVE (click-wheel SFX) must not go through the AAC decoder. */
+        {
+            uint8_t wav[48];
+            memset(wav, 0, sizeof wav);
+            memcpy(wav, "RIFF", 4);
+            wav[4] = 40;
+            memcpy(wav + 8, "WAVEfmt ", 8);
+            wav[16] = 16;
+            wav[20] = 1;            /* PCM */
+            wav[22] = 1;            /* mono */
+            wav[24] = 0x22; wav[25] = 0x56; /* 22050 Hz */
+            wav[32] = 2;            /* block align */
+            wav[34] = 16;           /* bits */
+            memcpy(wav + 36, "data", 4);
+            wav[40] = 4;
+            wav[44] = 0x00; wav[45] = 0x40; /* 16384 */
+            wav[46] = 0x00; wav[47] = 0xc0; /* -16384 */
+            memcpy(src, wav, sizeof wav);
+            dw[1] = ((uint32_t)sizeof wav << 16) | 0x0f80u;
+            memcpy(desc, dw, sizeof dw);
+            s5l8702_mem_write(D + 0x100u, 4, DESC | 1u);
+            memcpy(&h, s5l8702_ram_ptr(0x22038022u, 2u), 2u);
+            assert(h == 1u);
+            memcpy(&h, s5l8702_ram_ptr(0x22038024u, 2u), 2u);
+            assert(h == 2u);
+            const uint8_t *wp = s5l8702_ram_ptr(0x22038100u + 6u * 2304u * 2u, 8u);
+            assert(wp[0] == 0x00 && wp[1] == 0x40);
+        }
         s5l8702_mem_write(D + 0xc48u, 4, 4u);
         s5l8702_mem_write(0x38e00014u, 4, 0xffffffffu);
         printf("dsp: one mono MPEG frame -> slot 0, 1152 samples, %u non-zero; AAC priming -> silent slot 1; AAC -> slot 2, %u non-zero; MP3 -> slot 3\n",
@@ -3324,6 +3363,19 @@ int main(void) {
         assert((pmu_i2c_read(0x04u) & 0x02u) == 0u);     /* clear-on-read */
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) != 0u);                     /* resting: pin high */
+
+        /* 100 % Not charging on a cable is Charged (BAT_FULL), not HALT:
+         * the pack is full, charge current has stopped, and the guest
+         * status bar must show the fully-charged icon while plugged in. */
+        (void)pmu_i2c_read(0x04u);
+        write_live_power_json("{\"battery\":{\"percent\":100,\"status\":\"Not charging\","
+                              "\"charging\":false,\"full_latched\":false}}");
+        poll_live_power();
+        assert(pmu_i2c_read(0x4bu) == 0x07u);
+        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0xe0u);
+        assert((pmu_i2c_read(0x04u) & 0x01u) != 0u);     /* INT3.BATFULL */
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
 
         /* The cable leaves while the saved JSON still says Charging: the
          * guest unplugs, and the battery level keeps following the host. */

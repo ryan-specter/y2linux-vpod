@@ -116,6 +116,9 @@ void s5l8702_video_set_decoder_active(int active);
  * the plane at a different buffer or layout without a host frame yet. */
 int s5l8702_video_frame_valid(void);
 
+/* 1 when the current plane still has the movie layout the host decoder owns. */
+int s5l8702_video_layout_held(void);
+
 /* Return alternate executable host address for guest VA 0..0x2000 when page 0
  * could not be mmap'd, else 0. */
 uint32_t s5l8702_exec_alias(uint32_t pc);

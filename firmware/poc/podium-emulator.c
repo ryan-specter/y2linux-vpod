@@ -3135,6 +3135,10 @@ static int platform_battery(int *percent, char *state)
             (strstr(battery, "\"full_latched\":true") ||
              strstr(battery, "\"status\":\"Full\"") || *percent >= 95))
             *state = 'f';
+        /* A full pack that has stopped taking charge still reports Not
+         * charging; the guest Charged icon needs state 'f' / BAT_FULL. */
+        if (cable == 1 && *percent >= 100 && *state == 'r')
+            *state = 'f';
     }
     return 0;
 }
@@ -3256,6 +3260,8 @@ static void battery_poll(struct runtime *runtime, int *last_percent,
                     state = 'r';
             }
         }
+        if (platform_cable_state() == 1 && percent >= 100 && state == 'r')
+            state = 'f';
         break;
     }
     closedir(dir);

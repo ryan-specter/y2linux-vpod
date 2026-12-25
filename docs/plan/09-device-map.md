@@ -240,7 +240,10 @@ The guest firmware derives the battery icon, charging state and full state from
 the ADC, MBCS2/3 and the charger-status pin; the host passes the platform gauge
 through unchanged and does not force 100 % or full at 99 %. Full comes from
 `full_latched`/`Full` (or a 100 % sysfs capacity with no status) or a `%NNNf`
-fallback frame; external resting (`Not charging`) reports state `r`, MBCS2 HALT
+fallback frame. A cable with a 100 % pack that reports `Not charging` is also
+full (`f`, MBCS2 `0x2a`): charge current has stopped and a real iPod shows
+the fully-charged icon while it stays plugged in. External resting (`Not
+charging` below 100 %) reports state `r`, MBCS2 HALT
 (`0x2b`) and a high charger-status pin, and the guest decides what to show. No
 RepriseOS extension supplies battery or charge status. The 2026-12-14 capture of
 an 80 % pack next to a "Connect to Power" AOD is the regression this row exists
