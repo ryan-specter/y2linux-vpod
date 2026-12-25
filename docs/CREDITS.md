@@ -20,7 +20,7 @@ author, or support them on their own page.
 
 | Project | What it gave us |
 | --- | --- |
-| [Y2Linux](https://github.com/SchulzCode/Y2Linux), by SchulzCode and Jonas Sevcik | The Linux platform for the Y2 that Iridium is built on |
+| [Y2Linux](https://github.com/SchulzCode/Y2Linux), by SchulzCode and Jonas Sevcik | The Linux platform for the Y2 that Iridium is built on, and the home of [Reborn](https://github.com/SchulzCode/Y2Reborn), a music player for the Y2 |
 | [retailos-y1](https://github.com/spirk0/retailos-y1), by spirk0 | Showed first that the iPod's software can run natively on such a player; parts of the runner grew out of it |
 | [Chikuma](https://chikuma.ringum.net), by manz | A clean-room study of the iPod Classic's hardware and boot chain |
 | [Hemant Kumar](https://terminalbytes.com/reverse-engineering-ipod-classic-mikey-chip) | How the headphone remote and microphone chip works |
