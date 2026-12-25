@@ -1245,50 +1245,40 @@ static const char *s5l_json_battery_field(const char *json, const char *key) {
     return b ? b + strlen(pattern) : NULL;
 }
 
+static int pmu_live_cable(void);     /* the cable, sampled every PMU_CABLE_POLL_US */
+
 static int s5l_host_battery(int *percent, char *state) {
     static char json[4096];
     char buf[64];
     const char *v, *path = getenv("PODIUM_POWER_JSON");
     int test_path = path && *path;
-    int cable = usb_bridge_cable();
+    /* The same sample OOCSTAT answers from. With a fresher one the edge ran
+     * ahead of the level by up to PMU_CABLE_POLL_US: a guest that reads
+     * OOCSTAT on the edge saw the old level, took a replug for "still out"
+     * and never started its USB again. */
+    int cable = pmu_live_cable();
 
     if (!test_path) path = "/run/y2/power.json";
     if (s5l_small_read(path, json, sizeof json) > 0) {
         v = s5l_json_battery_field(json, "percent");
         if (v && *v >= '0' && *v <= '9') {
             int pct = atoi(v);
-            char st = 'u';
-            if (!cable) {
-                st = 'u';
-            } else if ((v = s5l_json_battery_field(json, "full_latched")) &&
-                       !strncmp(v, "true", 4)) {
-                st = 'f';
-            } else if ((v = s5l_json_battery_field(json, "status"))) {
-                if (!strncmp(v, "\"Charging\"", 10)) st = 'c';
-                else if (!strncmp(v, "\"Full\"", 6)) st = 'f';
-                /* A cable in with the charger resting ("Not charging") is
-                 * external power without charge current: state 'r' keeps the
-                 * charger-status pin high and MBCS2 in HALT, so the guest
-                 * decides Charged/resting from the real signals. */
-                else if (!strncmp(v, "\"Not charging\"", 14)) st = 'r';
-            }
-            if (cable && st == 'u' &&
-                (v = s5l_json_battery_field(json, "charging")) &&
-                !strncmp(v, "true", 4))
-                st = 'c';
-            /* The kernel reports Discharging while it is still starting the
-             * charge (and if the charger is inhibited). The cable is present,
-             * so this is external power resting, not an on-battery reading; a
-             * guest that only hears 'u' would not show the plug until later. */
-            if (cable && st == 'u')
-                st = 'r';
-            /* A full pack on a cable reports Not charging once charge current
-             * stops. That is Charged (BAT_FULL), not HALT resting: the real
-             * iPod shows the fully-charged icon while it stays plugged in. */
-            if (cable && pct >= 100 && st == 'r')
-                st = 'f';
+            char st;
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
+            /* Classic charge UI 0x080498b8 returns Charged (3) when
+             * 0x082b3094 reads GPIO pin 92 high, and Charging (1) when it
+             * is low. Pin 92 follows batt_state 'c'. Charged is 100 % on a
+             * cable; below that a charge source stays 'c' so the guest
+             * draws the bolt, not the plug. shortcut: kernel Not charging
+             * below 100 % still reports charging, until the gauge itself
+             * holds Full until 100 %. */
+            if (!cable)
+                st = 'u';
+            else if (pct >= 100)
+                st = 'f';
+            else
+                st = 'c';
             *percent = pct;
             *state = st;
             return 0;
@@ -1300,15 +1290,7 @@ static int s5l_host_battery(int *percent, char *state) {
         int pct = atoi(buf);
         if (pct >= 0 && pct <= 100) {
             *percent = pct;
-            *state = !cable ? 'u' : (pct >= 100 ? 'f' : 'r');
-            if (cable && s5l_small_read("/sys/class/power_supply/BAT0/status",
-                                        buf, sizeof buf) > 0) {
-                if (!strncmp(buf, "Charging", 8)) *state = 'c';
-                else if (!strncmp(buf, "Full", 4)) *state = 'f';
-                else if (!strncmp(buf, "Not charging", 12)) *state = 'r';
-            }
-            if (cable && *percent >= 100 && *state == 'r')
-                *state = 'f';
+            *state = !cable ? 'u' : (pct >= 100 ? 'f' : 'c');
             return 0;
         }
     }
@@ -1324,8 +1306,15 @@ static int s5l_host_power_sync(void) {
     int pct;
     char st;
 
-    if (s5l_host_battery(&pct, &st) != 0)
-        return 0;
+    if (s5l_host_battery(&pct, &st) != 0) {
+        /* No gauge: the level stays as it is, but a cable that came back is
+         * external power again. Without this edge the guest's USB driver
+         * never learns of the replug and keeps its ejected disk. */
+        if (s5l.batt_state != 'u' || !pmu_live_cable())
+            return 0;
+        pct = s5l.batt_pct;
+        st = pct >= 100 ? 'f' : 'c';
+    }
     if (pct == s5l.batt_pct && st == s5l.batt_state)
         return 0;
     s5l.batt_pct = pct;
@@ -5571,7 +5560,10 @@ void s5l8702_pmu_tick(void) {
     jack_tick();
     static unsigned power_poll_ticks = 49;   /* ~1 s at 100 housekeeping ticks/s */
 
-    if (++power_poll_ticks >= 50u) {
+    /* A moved cable does not wait for the next gauge reading: a quick pull and
+     * replug between two readings would be no edge at all for the guest. */
+    if (++power_poll_ticks >= 50u ||
+        pmu_live_cable() != (s5l.batt_state != 'u')) {
         power_poll_ticks = 0;
         s5l_host_power_poll();
     }
