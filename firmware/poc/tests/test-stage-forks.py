@@ -30,10 +30,24 @@ def load_installer():
     return mod
 
 
+def ipod_file(payload: bytes, model: bytes = MODEL) -> bytes:
+    """rockbox.ipod: the checksum (body plus the model's number), the tag, the body."""
+    number = {b"ipvd": 5, b"ip6g": 71}[model]
+    return struct.pack(">I", sum(payload) + number) + model + payload
+
+
+def info_file(version: bytes, ipod: bytes) -> bytes:
+    """rockbox-info.txt as a build writes it, as far as the checks read it."""
+    return b"Target: test\nVersion: %s\nBinary: rockbox.ipod\nBinary size: %d\n" % (version, len(ipod))
+
+
 def make_zip(path: Path, payload: bytes, model: bytes = MODEL, extra=None) -> dict[str, bytes]:
-    """Write a Rockbox-style zip and return {relative path: bytes}."""
+    """Write a Rockbox-style zip and return {relative path: bytes}. The
+    payload doubles as the build's version text."""
+    ipod = ipod_file(payload, model)
     files = {
-        "rockbox.ipod": b"\1\2\3\4" + model + payload,
+        "rockbox.ipod": ipod,
+        "rockbox-info.txt": info_file(payload, ipod),
         "codecs/a.codec": b"codec-a",
         "codecs/deep/b.codec": b"codec-b",
         # A plugin header ("RocK" magic) the shim copies its API fields from.
@@ -146,6 +160,37 @@ def main() -> None:
             fail("a build for another iPod model was accepted")
         if (tmp / "wrong-stage").exists() and any((tmp / "wrong-stage").rglob("*")):
             fail("a refused build left files behind")
+
+        # Files of two builds in one zip are refused, whichever file is the
+        # odd one: such a folder starts and then skips every song. A damaged
+        # firmware and a zip that does not name its build are refused too.
+        own, release = ipod_file(b"..BUILD-261222.."), ipod_file(b"..BUILD-260801..")
+        good = info_file(b"BUILD-261222", own)
+        for what, ipod, info in (
+                ("the firmware of another build", release, good),
+                ("a firmware of another size", ipod_file(b"..BUILD-261222....."), good),
+                ("a damaged firmware", own[:-1] + b"!", good),
+                ("no version", own, b"Target: test\n"),
+                ("no rockbox-info.txt", own, None)):
+            mixed = tmp / "mixed.zip"
+            with zipfile.ZipFile(mixed, "w") as z:
+                z.writestr(".rockbox/rockbox.ipod", ipod)
+                z.writestr(".rockbox/codecs/a.codec", b"codec")
+                if info is not None:
+                    z.writestr(".rockbox/rockbox-info.txt", info)
+            try:
+                installer.from_rockbox(mixed, tmp / "mixed-stage")
+            except SystemExit:
+                pass
+            else:
+                fail(f"a zip with {what} was accepted")
+            if (tmp / "mixed-stage").exists():
+                fail(f"a zip with {what} left files behind")
+        with zipfile.ZipFile(tmp / "whole.zip", "w") as z:
+            z.writestr(".rockbox/rockbox.ipod", own)
+            z.writestr(".rockbox/rockbox-info.txt", good)
+        if installer.from_rockbox(tmp / "whole.zip", tmp / "whole-stage") != own[HEADER:]:
+            fail("a whole build was not staged")
 
     print("test-stage-forks: ok")
 
