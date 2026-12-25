@@ -96,7 +96,7 @@ mkdir -p "$root/firmware/.cache/poc"
         dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c dev_usb.c \
         disk_extent.c dock.c dram_backing.c frameout.c hle.c hostprof.c \
         image_patch.c interp.c jit.c jobs.c machine.c main.c media.c privtrap.c \
-        pv.c rb_root.c s5l8702.c uartc.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c usb_role.c vcpu.c vdisk.c video.c \
+        pv.c rb_root.c s5l8702.c uartc.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c usb_role.c vcpu.c vdisk.c video.c vpu.c \
         "$root"/firmware/runner/faad/*.o \
         -lpthread -lm -Wl,-Ttext-segment=0x30000000 -Wl,-z,noseparate-code \
         -o "$root/firmware/.cache/poc/runner-y2") || die "the runner failed to build"
@@ -116,6 +116,12 @@ build "$root/firmware/poc/iridium-pointer.c" "$root/firmware/poc/iridium-pointer
 build "$root/firmware/poc/iridium-voice.c" "$root/firmware/poc/iridium-voice" -lm -lpthread
 build "$root/firmware/poc/iridium-rbroot.c" "$root/firmware/poc/iridium-rbroot"
 build "$root/firmware/poc/iridium-splash.c" "$root/firmware/poc/iridium-splash" -lm
+echo "build-poc: $root/firmware/poc/iridium-splash-full"
+"$CC" $ARCH -std=gnu99 $WARN -static -I"$root/firmware/runner" -DIR_BOOT_APPLE=0 \
+    -o "$root/firmware/poc/iridium-splash-full" "$root/firmware/poc/iridium-splash.c" -lm ||
+    die "iridium-splash-full failed to build"
+"$STRIP" "$root/firmware/poc/iridium-splash-full"
+build "$root/firmware/poc/iridium-offline-charge.c" "$root/firmware/poc/iridium-offline-charge" -lm
 build "$root/firmware/poc/iridium-testkeys.c" "$root/firmware/poc/iridium-testkeys"
 build "$root/firmware/poc/iridium-ipsw.c" "$root/firmware/poc/iridium-ipsw"
 build "$root/firmware/poc/iridium-fatmove.c" "$root/firmware/poc/iridium-fatmove"

@@ -7126,7 +7126,8 @@ static int run_emulator(struct panel *p, const char *label)
          * that starts straight into its iPod never leaves the Apple logo. */
         char status[64];
         snprintf(status, sizeof(status), "Starting %s", label);
-        ir_boot_screen(ui.back, status);
+        /* A Classic guest start always shows the Apple logo. */
+        ir_boot_screen_brand(ui.back, status, 1);
         ui_present(p);
     }
 
@@ -7346,7 +7347,8 @@ int main(void)
     /* The card's settings and the extension check take a few seconds: they
      * pass under the iPod's own start-up screen. */
     if (panel.fd >= 0 && ui_open(&panel) == 0) {
-        ir_boot_screen(ui.back, "Starting Iridium");
+        /* Full keeps the Iridium wordmark; a one-firmware package shows Apple. */
+        ir_boot_screen_brand(ui.back, "Starting Iridium", xp_single[0] != '\0');
         ui_present(&panel);
     }
 

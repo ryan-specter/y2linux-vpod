@@ -229,7 +229,7 @@ def patch_boot(path: Path, seq: int, limit: int, splash: bytes | None = None) ->
         name_end = pos + 110 + f[11]
         name = cpio[pos + 110:name_end - 1].decode()
         data_at = (name_end + 3) & ~3
-        if name in (TRUST, COMPAT, "sbin/reborn-splash"):
+        if name in (TRUST, COMPAT, "sbin/reborn-splash", "sbin/y2-offline-charge"):
             names[name] = cpio[data_at:data_at + f[6]]
         pos = (data_at + f[6] + 3) & ~3
         if name == "TRAILER!!!":
@@ -246,6 +246,9 @@ def patch_boot(path: Path, seq: int, limit: int, splash: bytes | None = None) ->
             import patch_reborn_splash
             splash = patch_reborn_splash.patch_bytes(names["sbin/reborn-splash"])
         replacements["sbin/reborn-splash"] = splash
+    charger = HERE / "poc" / "iridium-offline-charge"
+    if "sbin/y2-offline-charge" in names and charger.is_file():
+        replacements["sbin/y2-offline-charge"] = charger.read_bytes()
     new = _cpio_replace(cpio, replacements)
     out = pack(kernel, gzip.compress(new, 9, mtime=0), recovery)
     if len(out) > limit:

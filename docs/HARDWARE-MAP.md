@@ -259,6 +259,8 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `usbipd tcp 3240` | export daemon | the player's own usbipd; usb-matrix probes it on 3240 (no passing row in USB-MEASUREMENTS yet) | code | `usbipd not answering on` in `tools/usb-matrix` |
 | `/sys/devices/platform/vhci_hcd.0/attach` | attach switch | root-only sysfs write behind `usbip attach`, which usb-matrix runs on the player | code | `usbip attach -r` in `tools/usb-matrix` |
 | `/run/podium/uart-path` | dock UART host link | first line names a PTY, file or Unix socket that carries SER0's bytes; retried every 2 s; absent = the built-in FM remote answers | code | `f = fopen("/run/podium/uart-path", "re");` in `firmware/runner/dev_soc.c` |
+| `0x4400000` | Y2 LOGO partition | native EMMC_USER start of the 0x300000-byte picture store LK reads before the kernel; packages write logo.bin here | code | `LOGO_START = 0x4400000` in `firmware/make-flash-package.py` |
+| `/sbin/y2-offline-charge` | offline charging display | initramfs PID1 runs this before switch_root; Iridium replaces it with the Classic Charging screen | code | `Classic Charging / Charged / Connect to Power` in `firmware/poc/iridium-offline-charge.c` |
 
 ## Adding to this map
 

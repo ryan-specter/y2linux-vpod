@@ -41,6 +41,7 @@ INITRAMFS_CHANGED = {
     "etc/y2linux/update-trust.json",
     "etc/y2linux/update-compat.json",
     "sbin/reborn-splash",
+    "sbin/y2-offline-charge",
 }
 
 
@@ -300,10 +301,19 @@ def _compare(source: BootImage, built: BootImage, label: str) -> list[str]:
             custom = Path(__file__).resolve().parent / "poc" / "iridium-splash"
             if custom.is_file():
                 allowed.append(custom.read_bytes())
+            full = Path(__file__).resolve().parent / "poc" / "iridium-splash-full"
+            if full.is_file():
+                allowed.append(full.read_bytes())
             if splash.data not in allowed:
                 errors.append(f"{label}: sbin/reborn-splash is not the pipeline's patched source")
         except Exception as exc:
             errors.append(f"{label}: cannot check the splash transform: {exc}")
+    charger = out.get("sbin/y2-offline-charge")
+    built_charger = Path(__file__).resolve().parent / "poc" / "iridium-offline-charge"
+    if charger is None:
+        errors.append(f"{label}: sbin/y2-offline-charge is missing")
+    elif built_charger.is_file() and charger.data != built_charger.read_bytes():
+        errors.append(f"{label}: sbin/y2-offline-charge is not the Classic charging program")
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import iridium_channel
