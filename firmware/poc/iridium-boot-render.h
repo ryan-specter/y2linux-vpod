@@ -95,20 +95,44 @@ static __attribute__((unused)) void ir_boot_logo(uint32_t *dst, int width, int h
     }
 }
 
+/* Iridium Full paints the word "Iridium" where the Apple logo sits. Child
+ * packages and a Full guest start keep the Apple logo. Compile with
+ * IR_BOOT_APPLE=0 for the Full splash binary; callers that know the
+ * experience at runtime use ir_boot_screen_brand. */
+#ifndef IR_BOOT_APPLE
+#define IR_BOOT_APPLE 1
+#endif
+
+static __attribute__((unused)) void ir_boot_wordmark(uint32_t *px, int ly0)
+{
+    struct ir_canvas c = { px, IR_BOOT_SRC_W, IR_BOOT_SRC_H };
+    ir_text_centred(&c, &UI_HEAD, IR_BOOT_SRC_W / 2, ly0 + 40, "Iridium", 0xFFFFFFu,
+                    IR_BOOT_SRC_W - 24);
+}
+
+/* apple: 1 Apple logo, 0 Iridium wordmark. status may be NULL. */
+static __attribute__((unused)) void ir_boot_screen_brand(uint32_t *px, const char *status, int apple)
+{
+    struct ir_canvas c = { px, IR_BOOT_SRC_W, IR_BOOT_SRC_H };
+    int caption = status && status[0];
+    int ly0 = caption ? 100 - IR_BOOT_LOGO_H / 2 : IR_BOOT_LOGO_Y;
+    ir_boot_sky(px, IR_BOOT_SRC_W, IR_BOOT_SRC_H, IR_BOOT_SRC_W);
+    if (apple)
+        ir_boot_logo(px, IR_BOOT_SRC_W, IR_BOOT_SRC_H, IR_BOOT_SRC_W, IR_BOOT_LOGO_X, ly0);
+    else
+        ir_boot_wordmark(px, ly0);
+    if (caption)
+        ir_text_centred(&c, &UI_HEAD, IR_BOOT_SRC_W / 2, IR_STATUS_BASE, status, 0xFFFFFFu,
+                        IR_BOOT_SRC_W - 24);
+}
+
 /* The boot screen: the logo on the sky and, in white under it, a status line
  * ("Starting Iridium"). The line sits where the iPod puts "Connected", in the
  * same face and size, and the logo where it puts that screen's icon. status
  * may be NULL for the logo alone, centred. */
 static __attribute__((unused)) void ir_boot_screen(uint32_t *px, const char *status)
 {
-    struct ir_canvas c = { px, IR_BOOT_SRC_W, IR_BOOT_SRC_H };
-    int caption = status && status[0];
-    ir_boot_sky(px, IR_BOOT_SRC_W, IR_BOOT_SRC_H, IR_BOOT_SRC_W);
-    ir_boot_logo(px, IR_BOOT_SRC_W, IR_BOOT_SRC_H, IR_BOOT_SRC_W, IR_BOOT_LOGO_X,
-                 caption ? 100 - IR_BOOT_LOGO_H / 2 : IR_BOOT_LOGO_Y);
-    if (caption)
-        ir_text_centred(&c, &UI_HEAD, IR_BOOT_SRC_W / 2, IR_STATUS_BASE, status, 0xFFFFFFu,
-                        IR_BOOT_SRC_W - 24);
+    ir_boot_screen_brand(px, status, IR_BOOT_APPLE);
 }
 
 #endif

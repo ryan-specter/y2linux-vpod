@@ -506,6 +506,7 @@ int main(void)
          * while the audio jobs stop means the guest left the player: stop. */
         video_classic_tick(1, 0, 0);
         g_started -= 2000;
+        g_started_wall -= 2000;
         g_dsp_job_at -= 1000;
         video_classic_tick(1, 0, 0);
         assert(!video_active());
@@ -516,6 +517,7 @@ int main(void)
         video_classic_tick(1, 1, 7);
         assert(video_active() && !video_paused());
         g_started -= 2000;
+        g_started_wall -= 2000;
         g_dsp_job_at -= 1000;
         video_classic_tick(1, 1, 7);
         assert(video_active() && video_paused());
@@ -565,8 +567,11 @@ int main(void)
         assert(video_active());
         assert(hook_on == 1);
         hook_cleared = 0;
-        assert(video_seek(1500) == 0);
+        assert(video_seek(5000) == 0);
         assert(hook_cleared == 0 && hook_on == 1);
+        /* Seek backdates the film clock; the 1.5 s grace must still be wall time. */
+        video_classic_tick(1, 0, 0);
+        assert(video_active());
         video_stop();
         assert(hook_cleared == 1 && hook_on == 0);
         g_sync_target_ms = 5000;

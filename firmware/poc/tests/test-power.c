@@ -125,6 +125,13 @@ static void pmu_write(uint32_t reg, uint32_t value) {
     i2c_access(I2C_CTRL, 1, &ctrl, 1);
 }
 
+/* The cell reading a guest gets: ADCC2 starts a conversion on the battery
+ * channel (mux 2), ADCS1 and ADCS2 hold its ten bits. */
+static unsigned battery_adc(void) {
+    pmu_write(0x2f, 0x05);
+    return pmu_reg(0x30) << 2 | (pmu_reg(0x31) & 3u);
+}
+
 static void expect_powered(int charging) {
     assert((gpio_read(GPIO_B_INPUT) & 0x01) == (charging ? 0u : 1u));  /* B0: 0 = charging */
     assert((gpio_read(GPIO_L_INPUT) & 0x20) == 0u);                  /* L5: USB power */
@@ -166,8 +173,8 @@ int main(void) {
     expect_powered(0);
 
     /* The runtime's host-battery detector must follow the platform gauge:
-     * charging, full_latched, 100 % while still saying Charging, Full, and
-     * a stale Charging JSON ignored once the cable is out. */
+     * charging below 100 %, Charged only at 100 %, and a stale Charging
+     * JSON ignored once the cable is out. */
     write_power_json("{\"battery\":{\"percent\":80,\"status\":\"Charging\","
                      "\"charging\":true,\"full_latched\":false}}");
     cable(1);
@@ -179,10 +186,9 @@ int main(void) {
                      "\"charging\":true,\"full_latched\":true}}");
     power_resume();
     power_tick(0);
-    expect_powered(0);
+    expect_powered(1);
 
-    /* 99 % and 100 % while the platform still says Charging stay charging
-     * until full_latched or Full says otherwise. */
+    /* Below 100 % stays charging even if the JSON already says Full. */
     write_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
                      "\"charging\":true,\"full_latched\":false}}");
     power_resume();
@@ -193,11 +199,17 @@ int main(void) {
                      "\"charging\":true,\"full_latched\":false}}");
     power_resume();
     power_tick(0);
+    expect_powered(0);
+
+    /* Below 100 %, Not charging on a cable is still the charging bolt. */
+    write_power_json("{\"battery\":{\"percent\":99,\"status\":\"Not charging\","
+                     "\"charging\":false,\"full_latched\":false}}");
+    power_resume();
+    power_tick(0);
     expect_powered(1);
 
-    /* External power with the charger resting is not charging: the charging
-     * pin stays high while USB power remains present. */
-    write_power_json("{\"battery\":{\"percent\":99,\"status\":\"Not charging\","
+    /* 100 % Not charging on a cable is Charged, not a mid-charge rest. */
+    write_power_json("{\"battery\":{\"percent\":100,\"status\":\"Not charging\","
                      "\"charging\":false,\"full_latched\":false}}");
     power_resume();
     power_tick(0);
@@ -205,13 +217,13 @@ int main(void) {
 
     /* The kernel reports Discharging while it starts a charge on a
      * charge-only cable: the cable is still present, so OOCS stays set and
-     * only the charging pin stays high (external resting, not unplugged). */
+     * the charging pin goes low. */
     write_power_json("{\"battery\":{\"percent\":50,\"status\":\"Discharging\","
                      "\"charging\":false,\"full_latched\":false}}");
     power_resume();
     power_tick(0);
-    expect_powered(0);
-    power_set(50, 'u');                    /* stale frame cannot drop the cable */
+    expect_powered(1);
+    power_set(50, 'u');                    /* stale 'u' cannot drop the cable; it rests as 'r' */
     expect_powered(0);
     power_set(50, 'c');
     expect_powered(1);
@@ -220,7 +232,7 @@ int main(void) {
                      "\"charging\":false,\"full_latched\":false}}");
     power_resume();
     power_tick(0);
-    expect_powered(0);
+    expect_powered(1);
 
     write_power_json("{\"battery\":{\"percent\":80,\"status\":\"Charging\","
                      "\"charging\":true,\"full_latched\":false}}");
@@ -228,7 +240,23 @@ int main(void) {
     power_resume();
     power_tick(0);
     expect_unplugged();
+
+    /* On battery the guest sees the level going down: the battery channel
+     * reads lower at 30 % than at 80 %, without a cable ever moving. */
+    {
+        unsigned at80 = battery_adc();
+        write_power_json("{\"battery\":{\"percent\":30,\"status\":\"Discharging\","
+                         "\"charging\":false,\"full_latched\":false}}");
+        power_tick(10000000);
+        expect_unplugged();
+        assert(battery_adc() < at80);
+    }
+
+    /* No gauge at all: the cable's return still reaches the guest. */
     unlink(getenv("PODIUM_POWER_JSON"));
+    cable(1);
+    power_tick(20000000);
+    expect_powered(1);
     cable(1);
     power_set(70, 'c');
     power_resume();

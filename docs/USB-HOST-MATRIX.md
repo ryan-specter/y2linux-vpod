@@ -23,7 +23,7 @@ The question is narrow and important: can a host replace the data volume without
 ```sh
 tools/usb-host-matrix linux-format /tmp/win.img --firmware firmware/.cache/poc/firmware.bin --json
 tools/usb-host-matrix mac-remote --firmware firmware/.cache/poc/firmware.bin \
-+    --ssh ryan@192.168.1.173 --key /home/deck/.ssh/mac_ed25519 --json
++    --ssh ryan@MAC_ADDRESS --key /home/deck/.ssh/mac_ed25519 --json
 tools/usb-host-matrix windows-pending
 ```
 

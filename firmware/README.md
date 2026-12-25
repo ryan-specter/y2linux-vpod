@@ -15,24 +15,12 @@ firmware/
                           (not committed)
 ```
 
-## Build the Iridium image
+## Build a package
 
-Fetch the inputs once, then build. The radio folder must be the nine reviewed
-files with their `SHA256SUMS`; the builder refuses a package whose radio set is
-missing or altered.
-
-```sh
-TMPDIR="$PWD/firmware/.tmp" python3 firmware/make-flash-package.py \
-  --release firmware/.cache/rel/Y2Linux-1.0.0-beta.9.3.53-first-install \
-  --ipsw firmware/.cache/ipod/iPod_25.1.3.ipsw \
-  --rockbox firmware/.cache/rockbox/rockbox-ipodvideo-4.0.zip \
-  --rockbox-build "podbox=firmware/.cache/rockbox/podbox-ipodvideo-5g.zip=PodBox|Album art and colours from the playing track" \
-  --rockbox-build "rockpod=firmware/.cache/rockbox/rockpod-ipodvideo-5g.zip=RockPod|A modern Rockbox build with its own themes" \
-  --radio-firmware firmware/.cache/radiofw \
-  --desktop-root firmware/.cache/iridium/desktop-root.tar \
-  --no-owner-key --iridium-revision 4 \
-  --out firmware/out/iridium-9353-guide
-```
+The steps from a fresh clone, with the inputs and what to do when one is missing, are in
+[y2-ipod-firmware](../.agents/skills/y2-ipod-firmware/SKILL.md); the options are in
+[docs/EXPERIENCES.md](../docs/EXPERIENCES.md), and every input with its origin is in
+[INPUTS.md](INPUTS.md).
 
 `firmware/poc/fetch-youtube-tools.sh` downloads the ARM `yt-dlp` and checks it
 against GitHub's published digest. When it is present in
@@ -40,26 +28,21 @@ against GitHub's published digest. When it is present in
 `/data/podium/bin/yt-dlp`. Without that file the image still builds, but
 `podium-youtube` reports that `yt-dlp` is not installed.
 
-## Current package
+## What is in a package
 
-`firmware/out/iridium-9353-guide/Iridium-1.0.0-beta.9.3.53-r4-first-flash.zip`
+| File | What it is |
+| --- | --- |
+| BOOTIMG.img | the Linux kernel and its rescue start |
+| RECOVERY.img | what an update and a way back use |
+| Y2ROOT.img | the system: Iridium, the firmwares, the radio firmware, the desktop if chosen |
+| Y2DATA.img | the player's own data, without anybody's SSH key |
+| MT6582_Android_scatter.txt | first installation: these four |
+| MT6582_preserve_data_scatter.txt | later updates: kernel and system only |
+| flash-mtkclient.py | installs from Linux |
+| install.md, VPOD-FLASH.md | the guide for the first installation |
+| manifest.json, SHA256SUMS | what was built, and the checksum of every file |
 
-| File | Size | Purpose |
-| --- | --- | --- |
-| BOOTIMG.img | 7.3 MiB | Linux 6.18 kernel + rescue initramfs |
-| RECOVERY.img | 7.3 MiB | Update/rollback image |
-| Y2ROOT.img | 512 MiB | Root filesystem, seed, radio firmware and desktop |
-| Y2DATA.img | 800 MiB | Data, desktop state, no owner key |
-| MT6582_Android_scatter.txt | — | First install: the four rows above |
-| MT6582_preserve_data_scatter.txt | — | Later updates: kernel + root only |
-| flash-mtkclient.py | — | Linux flashing wrapper |
-| install.md, VPOD-FLASH.md | — | First-install guide (same content) |
-| manifest.json, SHA256SUMS | — | Receipt and integrity list |
-
-Archive SHA-256:
-`67feea7daf49567011887dce510f97db801041601df8f1f2ea0de32b3d1d997b`.
-The archive is 343,343,118 bytes. `Y2ROOT.img` has 4,347 free 4 KiB blocks
-(about 17 MiB) and `Y2DATA.img` has 133,624 (about 522 MiB).
+The published packages are listed in the [README](../README.md).
 
 ## Flash
 

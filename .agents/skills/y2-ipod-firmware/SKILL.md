@@ -1,215 +1,154 @@
 ---
 name: y2-ipod-firmware
-description: Use when a developer wants to run an iPod Classic firmware on the Innioasis Y2 through Iridium and vPod. Covers building a flavour-specific Y2 package and rom_y2.zip, testing the firmware on a Y2 over SSH when one is available, building and validating blind when it is not, and turning fixes into firmware-agnostic PRs for ryan-specter/y2linux-vpod.
+description: Use when a developer wants to run an iPod Classic firmware on the Innioasis Y2 through Iridium and vPod. Takes a firmware image to a flashable single-firmware package (rom_y2.zip), tested on a Y2 when one is available, or built and checked blind when it is not.
 metadata:
-  version: "1"
+  version: "2"
 ---
 
-# Bring an iPod Classic firmware to the Y2
+# From an iPod Classic firmware to a Y2 package
 
-The goal is a flashable Y2 package that boots the developer's iPod Classic
-firmware on top of the shared Iridium and vPod base, with the right label and
-splash, and with every fix offered back upstream instead of kept in a private
-fork.
+The result is `rom_y2.zip`: flash it, and the Y2 starts straight into your
+firmware. Every step below also works by hand, without an agent.
 
-Read `AGENTS.md` first, especially rules 2a (firmware neutrality), 2c (upstream
-every firmware improvement) and 4 (device safety). Read `docs/DEVELOPERS.md` for
-the three Y2 development paths and the relationship to Innioasis Updater.
+Read `AGENTS.md` 2a (firmware neutrality), 2c (give fixes back) and 4 (device
+safety) once before you start.
 
-## Before you start
+**First question to the developer: do you have an Innioasis Y2 to test on?**
 
-Ask the developer one question before promising a result: **do they have an
-Innioasis Y2 available for testing?** If yes, use the hardware steps below. If
-no, use the blind steps and say plainly that the package is built but not
-verified on a Y2.
+- **Yes:** do steps 1 and 2, then `y2-iridium-lab`. It runs your firmware on
+  Iridium Full in minutes, without a package. Come back for step 3 when it works.
+- **No:** do steps 1 to 4. Call the result "built, not tested on a Y2" everywhere.
 
-What the developer needs:
+## 1. Will it run?
 
-- The iPod Classic firmware files they are allowed to redistribute or use:
-  a Rockbox `ipod6g` zip, or a decrypted Classic 2.0.5 body and OS image, or
-  their own firmware project's build output. Encrypted Apple images are not
-  supported and must not be decrypted or redistributed by this project.
-- A clone of `https://github.com/ryan-specter/y2linux-vpod`.
-- Python 3.11 or later, `git`, `curl`, `unzip`, GNU `make`, `e2fsprogs`
-  (`debugfs`, `e2fsck`, `mke2fs`), and an ARM hard-float cross toolchain
-  (`arm-linux-gnueabihf-gcc`), or Docker/Colima for `tools/build-poc.sh`.
-  Pillow is needed only when a splash image is used.
-- A microSD card for hardware testing, formatted as FAT32 for Rockbox or set up
-  by Iridium's first-start onboarding.
+vPod models one machine for this: the iPod Classic (6th and 7th generation,
+S5L8702). The image is checked in `s5l8702_load_image()`,
+`firmware/runner/s5l8702.c`.
 
-## Build inputs
+| Your firmware | What is accepted | Check |
+| --- | --- | --- |
+| Rockbox or a fork | the `ipod6g` target, as the usual zip | `unzip -p build.zip .rockbox/rockbox.ipod \| head -c 8 \| xxd` ends in `ip6g` |
+| Built on Apple's 2.0.5 (RepriseOS, Revision OS and others) | the decrypted 2.0.5 body, plain or behind a 2048-byte header; own code behind it, up to 1 MB | `xxd -l 4 -p body.bin` (or `xxd -s 2048 -l 4 -p`) prints `582200ea` |
+| Encrypted Apple files, other iPods (`ipvd`, nano) | not accepted here | |
 
-In the repository root:
+Only package what you may distribute. This project decrypts nothing.
+
+## 2. Get the tree and its inputs
+
+You need Python 3.11, `git`, `curl`, `unzip` and e2fsprogs (Mac:
+`brew install e2fsprogs`), 5 GB of free disk, and no compiler.
 
 ```sh
-tools/build-poc.sh                         # ARM programs, runtime and helpers
-tools/fetch-first-install-inputs baseline-324
-tools/fetch-classic-firmware               # iPod Classic 2.0.5 firmware partition
-tools/latest-inputs check                  # verify pinned shared inputs
+git clone https://github.com/ryan-specter/y2linux-vpod && cd y2linux-vpod
+curl -LO https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/rom_y2.zip
+tools/inputs-from-package rom_y2.zip     # programs, kernel modules, radio firmware
+tools/fetch-first-install-inputs         # Y2Linux, the Rockbox builds, Apple's 2.0.5 partition
 ```
 
-`tools/fetch-first-install-inputs` prints the unpacked Y2Linux release folder
-and the Rockbox, PodBox and RockPod zips. Use a newer Y2Linux tag when one is
-available. Never put an owner key in a public package.
+The first tool prints `44 files taken ...` and `radio firmware: 9 files match`.
+The second ends with lines such as `RELEASE_DIR=...`; keep that path.
 
-## Choose the build path
+- It stops at `could not read ... latest release`: GitHub's hourly limit for your
+  address is used up. Wait an hour, or fetch that one zip yourself, for example
+  `curl -L -o firmware/.cache/ci-inputs/podbox-rockbox-ipod6g.zip https://github.com/anthonyfletcher/podbox/releases/latest/download/rockbox-ipod6g.zip`.
+  RockPod is the same with `nuxcodes/rockpod` and `rockpod-rockbox-ipod6g.zip`.
+- The programs come from that release. If you change a C file, build them
+  yourself: `docs/DEVELOPERS.md`, "Build everything yourself".
 
-### A. Rockbox or a Rockbox fork
+## 3. Build the package
 
-For a first port, test the fork with the stock Rockbox slot:
+Every package carries the same complete base. The *experience contract* inside it
+decides what starts and what the menus show, so your flavour is a few flags.
+
+### A Rockbox build
 
 ```sh
-python3 firmware/make-flash-package.py \
-  --experience vpod-rockbox \
-  --release "$RELEASE_DIR" \
-  --radio-firmware "$RADIOFW_DIR" \
-  --classic-rockbox /path/to/myfork-ipod6g.zip \
-  --label "MyFork" --fw-name "MyFork" \
-  --splash artwork/splash.png \
-  --no-owner-key --out firmware/out/my-fork
+python3 firmware/make-flash-package.py --release "$RELEASE_DIR" \
+  --experience vpod-rockbox --no-desktop --no-owner-key \
+  --rockbox-build "myfork=/path/build.zip=MyFork|One short line|https://github.com/you/myfork/releases/latest/download/rockbox-ipod6g.zip" \
+  --single rockbox:myfork --label MyFork --package-name MyFork-1.0 \
+  --out firmware/out/myfork
 ```
 
-The firmware must be an `ipod6g` Rockbox build (Classic 6G/7G target). For a
-dedicated flavour with its own folder, update URL and launcher entry, add it to
-`firmware/make-flash-package.py`:
+`myfork` is the id: small letters, digits and `-`. The address is where the
+player looks for updates; leave it out and the player offers none.
 
-- `CLASSIC_ROCKBOX_FORKS` (id, label, detail, update URL);
-- `CLASSIC_ROCKBOX_INPUTS` and `tools/fetch-first-install-inputs` (pinned zip);
-- `EXPERIENCE_PRESETS` and `FIRMWARE_PRESET_SLUGS` as `vpod-<id>`;
-- `firmware/latest-inputs.json` (version, SHA-256, upstream and backup);
-- `.github/workflows/first-install.yml` (add the preset to the build matrix);
-- the tests named under "Checks" below.
+Your tree must know this first:
+`python3 firmware/make-flash-package.py --help | grep "iPod Classic build with"`
+prints one line. If it prints nothing, `--rockbox-build` is ignored without a
+word. Then use the Rockbox 6G place instead: `--classic-rockbox /path/build.zip
+--label MyFork`, without `--rockbox-build` and `--single`. The catch: the player
+treats it as Rockbox 6G, and its update row installs the official build over it.
 
-Every Rockbox profile keeps its own `.rockbox*` folder. The shared base also
-carries the Rockbox add-ons and the one-slot Rockbox onboarding contract in
-Iridium Full. Do not add a firmware-specific runner branch for the fork.
-
-### B. RepriseOS, RevisionOS or another Classic 2.0.5 body
-
-A Classic-family firmware has a bootable body and, for RepriseOS-derived
-builds, an extension directory. Supply the files directly rather than editing
-the tracked defaults:
+### A firmware built on Apple's 2.0.5
 
 ```sh
-python3 firmware/make-flash-package.py \
-  --experience vpod-reprise \
-  --release "$RELEASE_DIR" \
-  --radio-firmware "$RADIOFW_DIR" \
-  --classic-reprise /path/to/my-body.bin \
-  --classic-osos firmware/guest/classic-2.0.5/osos.bin \
-  --classic-rvx /path/to/extensions \
-  --classic-fw firmware/.cache/classic/qemu/Firmware-38.9.0.5 \
-  --label "MyFirmware" --fw-name "MyFirmware" \
-  --splash artwork/splash.png \
-  --no-owner-key --out firmware/out/my-firmware
+python3 firmware/make-flash-package.py --release "$RELEASE_DIR" \
+  --experience vpod-reprise --no-desktop --no-owner-key \
+  --classic-reprise /path/body.bin --classic-rvx /path/extensions \
+  --label MyFirmware --package-name MyFirmware-1.0 --out firmware/out/myfirmware
 ```
 
-- `--classic-reprise` is the CFW body that boots in the Classic guest mode.
-- `--classic-osos` is Apple's decrypted 2.0.5 OS image, normally the tracked
-  `firmware/guest/classic-2.0.5/osos.bin`. A pure retail 2.0.5 package uses the
-  `vpod-classic` preset instead.
-- `--classic-rvx` is the `.rvx` extension set; omit it or point at the tracked
-  set when the firmware does not load RepriseOS extensions.
-- `--classic-version` sets the release marker when the firmware uses one.
-- `--classic-fw` is required; the builder refuses a package that leaves out the
-  Classic firmware partition.
+It takes RepriseOS's place in the package. **Know this before you publish:**
+"Update RepriseOS" and the set-up question "Install the latest?" still install
+the official RepriseOS over it. No flag switches that off yet (see "What the tree
+cannot do yet"). Tell your users, or wait for that change.
 
-For a long-term flavour, pin the newest upstream file in
-`firmware/latest-inputs.json`, prefer its original upstream source with a
-verified SHA-256, keep the tracked copy or `build-inputs` release asset as the
-backup, and add a preset and tests if it gets its own menu name.
+### Both
 
-### C. A different Classic firmware project
+- `--splash picture.png` replaces the start picture (4:3, 320x240 to 480x360,
+  needs Pillow). `--label` is at most 23 characters.
+- A good run ends with `checks clean`, `boot images: BOOTIMG and RECOVERY
+  verified at the byte level` and the zip's name and size.
+- `not built yet: ...` lists what step 2 did not fetch. `the output exists`:
+  delete the old folder or change the name.
 
-If the project produces a decrypted OS/firmware pair that the runtime can boot,
-stage the pair as the Classic guest body and OS (or use the project's own
-builder integration) and test which mode boots on a Y2. Do not force a
-firmware-specific workaround into `firmware/runner/`: if the firmware needs a
-new hardware or protocol contract, fix the shared layer and prove the existing
-firmwares still work (rule 2a and 2c).
-
-## Testing on a real Y2
-
-Use `y2-iridium-lab` to install Iridium Full, connect over SSH and drive tests.
-For a single-firmware package:
-
-1. Confirm the developer wants to flash. Flashing is destructive; use SP Flash
-   Tool in **Download Only** or Innioasis Updater CE. Write only BOOTIMG,
-   RECOVERY, ANDROID and USRDATA. Never write PRELOADER, UBOOT/LK, partition
-   tables, NVRAM or calibration partitions. Never use Format All + Download or
-   Firmware Upgrade.
-2. Put in the microSD card, follow the first-start questions, and confirm the
-   package boots straight into the target firmware with its label and splash.
-3. Drive the wheel and buttons through the real input path. Check the menu,
-   album art, a real song, and that the firmware's own settings persist.
-4. If the firmware is Rockbox, check that its `.rockbox*` folder holds its own
-   settings and the add-ons, and that the theme is the fork's theme. If it is
-   RepriseOS/RevisionOS, check that its extensions load and its Settings rows
-   open. The Quick Menu (hold **Menu/Back + Select/OK**) must still open.
-5. If the guest uses USB, test a real host: enumerate, mount, write a file,
-   read it back, eject and replug. Do not change the USB path without also
-   testing RepriseOS or 2.0.5 and Rockbox.
-6. Save proof under `docs/evidence/<UTC date>-<topic>/README.md`: build hashes,
-   commands, raw results, camera frames or microphone recording, and what was
-   not checked. A firmware GUI claim is paired with a real iPod Classic when
-   one is attached; if not, label that side `not tested on real hardware`.
-   Audio claims need a quiet microphone recording (`tools/audio-mic-check`).
-
-## Building blind (no Y2 available)
-
-The package can still be built and checked on the host. Do not call it
-verified. Run:
+## 4. Check it without a player
 
 ```sh
-python3 firmware/poc/tests/test-experience-presets.py
-python3 firmware/poc/tests/test-stage-forks.py
-tools/test-all --device off
-tools/latest-inputs check
+cd firmware/out/myfork/MyFork-1.0
+shasum -a 256 -c SHA256SUMS                                             # every line OK
+debugfs -R 'cat /usr/share/podium/seed/podium/experience' Y2ROOT.img    # single=, systems=, label=
+debugfs -R 'cat /podium/rb/myfork/label' Y2DATA.img                     # a Rockbox build: your two lines
+debugfs -R 'ls /usr/share/podium' Y2ROOT.img | grep -c owner_key        # 0
 ```
 
-Then inspect the finished package before publishing:
+`single=` and `systems=` must both name your firmware. On a Mac, `debugfs` is in
+`$(brew --prefix e2fsprogs)/sbin`.
 
-```sh
-cd firmware/out/<package>
-sha256sum -c SHA256SUMS
-debugfs -R 'cat /usr/share/podium/seed/podium/experience' Y2ROOT.img
-debugfs -R 'ls -l /podium/rb' Y2DATA.img
-debugfs -R 'ls -l /usr/share/podium' Y2ROOT.img | grep owner_key   # must be empty
-```
+An Apple-based body can also be started on your computer, without a Y2:
+`CLASSIC_UI_BODY=/path/body.bin tools/test-classic-ui` (a C compiler,
+`mkfs.fat` and mtools). It passes when the firmware draws a real screen. It says
+nothing about sound, the wheel, speed or USB.
 
-Confirm the experience contract has the expected `single`, `systems`, `label`,
-`desktop=no`, `reborn=no`, `packages=no` and `splash=splash.fb` (when used), and
-that the package carries the complete shared firmware base. The builder checks
-`radiofw/SHA256SUMS`, boot images, ext4 images and the package `SHA256SUMS`;
-use `tools/site/gen.py` only if you also edited the website.
+`firmware/poc/tests/first-install-rig.sh PACKAGE.zip RUNNER WORK` plays the first
+start of a package on Linux as root, cards and power cuts included.
 
-In the release notes and README write **built, not verified on a Y2**, list the
-host checks that passed, and name the first hardware checks the user should run:
-first boot, label and splash, wheel input, music, theme/add-ons, and USB if
-relevant. Give the exact flash steps and the safety warning above.
+## 5. Test the package on a Y2
 
-## Turn fixes into upstream PRs
+Flashing erases the player's data. Do it only when its owner has said yes to this
+one flash. Write **BOOTIMG, RECOVERY, ANDROID and USRDATA only**. Use Innioasis
+Updater CE (drag in the zip), or SP Flash Tool with **Download Only**. Never
+"Format All" or "Firmware Upgrade"; `VPOD-FLASH.md` in the package has the steps.
 
-If the firmware exposes a bug in the shared runner, HAL, Linux tools or USB
-path, fix it in the shared repository under the rule in `AGENTS.md` 2c:
+Then use it as an owner would, with the camera and microphone watching
+(`AGENTS.md` 0b): first start with a blank card and with a used one, your start
+picture and name, the wheel, a song that you hear, a setting that is still there
+after a restart, the Quick Menu (Menu and Select together), USB with a computer.
+Keep the proof in `docs/evidence/<date>-<topic>/`.
 
-- branch on hardware or protocol state, not on the firmware name or mode;
-- keep firmware-specific behaviour in that firmware's extension, add-on or own
-  project;
-- test the other firmware on the same path before opening the pull request;
-- fill in `.github/PULL_REQUEST_TEMPLATE.md` with the trace or frame, the
-  smallest change, each firmware's result and anything not run.
+## What the tree cannot do yet
 
-Do not keep a patched runner or host tool in the flavour repository. The
-release steps are in `y2-firmware-release`.
+| Missing | Where it has to change |
+| --- | --- |
+| An own flavour in the automatic release build | the preset list in `.github/workflows/first-install.yml`, and `EXPERIENCE_PRESETS` and `FIRMWARE_PRESET_SLUGS` in `firmware/make-flash-package.py` |
+| Keeping RepriseOS's updater away from another Apple-based firmware | `reprise_online_update()`, `menu_add_updates()` and `onboarding_firmware()` in `firmware/poc/podium-conduit.c`; the name in `mode_read()`, `firmware/poc/podium-emulator.c`; one more key in the contract |
+| The Linux desktop from a fresh clone | four programs in `firmware/poc/desktop-overlay/usr/bin/` are not in git; use `--no-desktop` |
 
-## Done
+## Done when
 
-- The package builds, its own checks pass, and the right `single` mode, label
-  and splash are in the experience contract.
-- On a Y2 (when available) the firmware boots, takes real input, plays real
-  music, and the shared Quick Menu and onboarding work; evidence is saved.
-- Without a Y2, the package is labelled built but not verified and has clear
-  hardware test steps.
-- Every shared fix is a usable, firmware-agnostic PR with regression results;
-  no firmware-specific workaround hides in the runner or Linux tools.
+- The package builds and step 4 shows your firmware's name in the contract.
+- It was used on a Y2 and the proof is saved, or it says "built, not tested on a
+  Y2" and lists what to try first.
+- Every fix in shared code went back as a pull request (`AGENTS.md` 2c).
+- Next: `y2-firmware-release`.

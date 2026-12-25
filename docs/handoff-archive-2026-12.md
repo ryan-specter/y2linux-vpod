@@ -32,7 +32,7 @@ with every prompt. Newest first; later entries in `AGENTS.md` win over anything 
 
 - 2026-12-14 20:33Z (dead panel restored; **the port still does not enumerate**) Buffy on the Mac (lock `buffy restore-ui` taken and released; mode `reprise`, guest left running at the main menu). Found the 20:07Z "complete lock-up" state: `podium-conduit` and `podium-emulator` both gone, backlight 2/32, panel holding a stale frame, both UDCs `not attached`, `/run/podium-usb.owner` still `owner=guest`. Restarted the conduit detached and raised the backlight; the Classic guest booted to its main menu (`presents 147-148`, `gt=34018` then `46039 ms`, `wfi=1`, `hold=0`, `ata=940/1`), captured a panel frame and a Mac camera frame of the same moment (`docs/evidence/2026-12-14-restore/`, README has the commands). **USB measured again, not fixed:** `usbd.log` says `computer connected: the guest's own USB (ipod)` and `the guest's USB bridge holds the controller`, the guest logged `pmu edge in: 4b=03 12=e1 03=10`, but its own counters stayed `usb=0/0` and the Mac's `ioreg` lists only the desk iPod (`000A2700137F2820`). Nothing from the Y2 enumerated, so no volume, no sync, no RVUD over the port. **Next measurement:** boot the guest with the computer already detected and read whether `usb=` moves; the PMU edge arrives, the guest's OTG/USB start does not. The guest `debug_serial` flag was already set by another session (`VPOD-DEBUG-0001`, 20:27Z) and the runner logs `usb: debug identity VPOD-DEBUG-0001`, so a vPod can hold a serial of its own. **Not verified:** any sync, Rockbox 6G USB storage/HID, USB Debug over the port, and Settings > Extensions on the guest (one `down` byte moved 2-3 rows, so the page was not reached).
 
-- 2026-12-14 16:45Z (proof-email rule; **repo only, nothing deployed**) Buffy on the Mac. `tools/proof-mail` sends a milestone email to itsryanspecter@gmail.com with the evidence attached: it refuses no attachment, a missing/empty file, no evidence folder, no `Next:` line or more than 15 MiB, writes `proof.eml` + `proof.txt` into the evidence folder, and prints `sent:` or `not sent:`. The rule is in `AGENTS.md`, `.agents/skills/vpod-mission/SKILL.md` and `docs/plan/08-agent-protocol.md`; `docs/PROOF-EMAILS.md` has the exact commands. `tools/audio-mic-check` now records with ffmpeg avfoundation and judges with astats/aspectralstats (no `arecord`, no `numpy`). Checks: `test-proof-mail` 8 PASS and `test-audio-mic-check` 3 PASS in both trees. **Not sent:** no Gmail app password on the Mac, so E0 is `docs/evidence/2026-12-14-proof-mail-rule/proof.eml` (`not sent: no credential`). **Measured:** Linux `date -u` 16:37:31Z against the Mac's 16:37:30Z, with no NTP daemon; the guest's Clocks face reads about 10:38 at that moment, so the guest time is still not carried over.
+- 2026-12-14 16:45Z (proof-email rule; **repo only, nothing deployed**) Buffy on the Mac. `tools/proof-mail` sends a milestone email to the owner with the evidence attached: it refuses no attachment, a missing/empty file, no evidence folder, no `Next:` line or more than 15 MiB, writes `proof.eml` + `proof.txt` into the evidence folder, and prints `sent:` or `not sent:`. The rule is in `AGENTS.md`, `.agents/skills/vpod-mission/SKILL.md` and `docs/plan/08-agent-protocol.md`; `docs/PROOF-EMAILS.md` has the exact commands. `tools/audio-mic-check` now records with ffmpeg avfoundation and judges with astats/aspectralstats (no `arecord`, no `numpy`). Checks: `test-proof-mail` 8 PASS and `test-audio-mic-check` 3 PASS in both trees. **Not sent:** no Gmail app password on the Mac, so E0 is `docs/evidence/2026-12-14-proof-mail-rule/proof.eml` (`not sent: no credential`). **Measured:** Linux `date -u` 16:37:31Z against the Mac's 16:37:30Z, with no NTP daemon; the guest's Clocks face reads about 10:38 at that moment, so the guest time is still not carried over.
 
 - 2026-12-12 20:45Z (Classic game window mapped; **encrypted games run, Spore not re-shot**) Claude on the Mac. `s5l8702_ram_ptr()` now follows the guest's own first-level table for DRAM-backed sections: the 2.0.5 OS maps virtual `0x18000000` onto `0x0BF00000` (descriptor `0x0BF00C1E` at TTB+0x600) and checks a decrypted game's `eapp` header there (`0x080E91F8`); reading zeroes was "This version of the game is no longer supported." A TLB invalidate re-reads each alias. Also in the commit: `usb_bridge.c` control thread stops after a fetch when the bridge is stopping. Map row `cpu-classic-game-section-0x18000000`; `test-s5l8702` PASS in Linux with a new section case. **Live:** this code is in every runner since `24330403` (mine, 19:57), `283de7a4` and `5c391ca2` (another session, 20:24:19, kept `runner-y2.prev-video`). Asphalt 4 and Tetris, both encrypted and signed, run on it (evidence 14-17, 21). Games_RO holds the six original bundles (Spore restored from the ledger at 20:22:45). Decrypted payloads are refused by the OS's own signature check (evidence 08, 09); no loader bypass is built. **Not done:** Spore screenshot (the conduit was restarted six times in 15 min by another session under lock `claude-mac spore-signature-restore 1797106957`, which is left on the player because the owner turned Wi-Fi off at ~20:41; stale 30 min after its epoch).
 
@@ -94,14 +94,14 @@ with every prompt. Newest first; later entries in `AGENTS.md` win over anything 
   - *Device:* the bridge took the port each time ("cable in, waiting for the guest's driver"), and neither guest raised its pull-up. RepriseOS: `usb=2/0` for 300 s on the Language screen; a Select press parked it at `0x08364530`. Rockbox 6G: wheel interrupt storm, VIC0 line 23 raw high, `ata=0/0`.
   - **Next, read from the retail disassembly (`0x08364318` query, `0x083644dc` send):** `+0x14` is write-one-to-clear status (the query writes 1 before and after); `+0x0C` bit 3 is BUSY (the send loops while it is set, and with IRQs masked its timeout never fires). The model's "a write of 1 to +0x14 starts a scan" makes Rockbox's acknowledgement re-raise the interrupt, and "bit 3 set after a command" parks retail. Fix both in `s5l8702.c` (`+0x14`=1 acknowledges only; bit 3 clears when the transmit completes; the answer arrives as an RX packet), correct map row `mmio-0x3C200000-click-wheel-controller`, then re-run both guests with the Mac attached. Charging status on screen is still open.
 
-- 2026-12-11 (Classic live cable; **trace proven both ways, screen not**) Claude on the Mac (Wi-Fi SSH 192.168.1.248; lock `claude-mac classic-cable-live` taken 15:19Z and released): **deployed** `/data/podium/guest/runner-y2` md5 `f8b288d8c6fcce9a6d9e7d2bad5ae1ea` (previous `fae360a0…` kept as `runner-y2.prev-fae3`) and `/usr/bin/podium-emulator` md5 `699ec2c0863629ccfb2b873e147fd929` (previous `2bf64f52…` kept as `podium-emulator.prev-2bf6`; the tree's front end plus a guard).
+- 2026-12-11 (Classic live cable; **trace proven both ways, screen not**) Claude on the Mac (Wi-Fi SSH Y2_ADDRESS; lock `claude-mac classic-cable-live` taken 15:19Z and released): **deployed** `/data/podium/guest/runner-y2` md5 `f8b288d8c6fcce9a6d9e7d2bad5ae1ea` (previous `fae360a0…` kept as `runner-y2.prev-fae3`) and `/usr/bin/podium-emulator` md5 `699ec2c0863629ccfb2b873e147fd929` (previous `2bf64f52…` kept as `podium-emulator.prev-2bf6`; the tree's front end plus a guard).
   - *Cable cause:* `pmu_vbus()` took `VPOD_USB_VBUS`, default 1, so the Classic cable never changed; it now follows `usb_bridge_cable()` (the Video switch: sysfs or `/run/podium/usb-cable-sim`), cached 250 ms. Device, twice: out gives `pmu edge out: 4b=00 12=e1` and fresh guest reads `4b -> 00`, `12 -> e1`; in gives `pmu edge in: 4b=03 12=e5 03=10`, the guest services the interrupt (`03 -> 10`) and reads `12 -> e5`, `4b -> 03`.
   - **Not working:** nothing on screen changes. Panel shots across in/out/in are pixel-identical (`docs/evidence/classic-cable-live-20261211/`), the battery icon has no charging mark even when booted charging, `presents` stayed 29 and a Select key did not leave the Language screen. GPIO 12.3/11.4 now follow the cable too (map rows added); what the UI reads for its charging mark is open.
   - *The OS PANIC photo (14:34Z run):* the old front end required `classic-disk.img` read-write and, when it was not, booted the Classic guest on the Video drive (extents file written 14:33:59), which has no `]ih[`. The deployed front end boots a read-only disk on an in-RAM overlay and refuses to start a Classic guest when the disk cannot be read. Its first boot here reached the language menu with no panic line.
   - *Left as found:* guest stopped, no conduit running (none was), mode `reprise`. The Mac's IPOD volume was ejected with `diskutil eject` before the run, so the player left disk mode.
 
 - 2026-12-11 (Classic built on the Video model; **measured, nothing deployed**)
-  Buffy (Wi-Fi SSH **192.168.1.248** answered again at `13:21:55Z`; lock
+  Buffy (Wi-Fi SSH **Y2_ADDRESS** answered again at `13:21:55Z`; lock
   `buffy classic-power` taken and **released**, guest stopped, `/data/podium/mode`
   put back to the `rockbox:ipod6g` it was found in): **the Classic guest is
   already built the way the owner asks for - one machine, one spine, one branch
@@ -143,12 +143,12 @@ with every prompt. Newest first; later entries in `AGENTS.md` win over anything 
   and the restart is the prime suspect, not Wi-Fi.** The last command that
   completed on the player was `/etc/init.d/S90conduit restart` with mode
   `reprise` and the keep-awake flag on; every probe after it failed:
-  `13:15:57Z`, `13:16:18Z`, `13:16:32Z` - `ping -c2 -W2 192.168.1.248` gave
+  `13:15:57Z`, `13:16:18Z`, `13:16:32Z` - `ping -c2 -W2 Y2_ADDRESS` gave
   `2 packets transmitted, 0 received, 100% packet loss` each time, and a TCP/22
-  connect to `192.168.1.248:22` failed on each (`13:15:57Z`, `13:16:18Z`,
+  connect to `Y2_ADDRESS:22` failed on each (`13:15:57Z`, `13:16:18Z`,
   `13:16:32Z`). USB was checked once, `13:16:53Z`:
   `10.42.0.1` answers neither ICMP nor TCP/22. The neighbour table still holds
-  `192.168.1.248 dev wlan0 lladdr be:ae:77:11:20:f8 STALE`, which is the old
+  `Y2_ADDRESS dev wlan0 lladdr HARDWARE_ADDRESS STALE`, which is the old
   lease, not a live host.
   - **State of the card as last read (before the drop), so the next attempt
     starts from a known position:** `/usr/bin/podium-emulator` md5
@@ -184,7 +184,7 @@ with every prompt. Newest first; later entries in `AGENTS.md` win over anything 
     re-run.
 
 - 2026-12-11 (keep screen on USB; **deployed, panel check outstanding**) Buffy
-  (Wi-Fi SSH **192.168.1.248**, which answered long enough to install and then
+  (Wi-Fi SSH **Y2_ADDRESS**, which answered long enough to install and then
   went away: it took the deploy and the conduit restart, and after that the
   address answers neither ICMP nor TCP/22 across ten minutes of polling; USB
   `10.42.0.1` never answered. Lock `buffy keep-awake` is left on the card and is
@@ -243,7 +243,7 @@ returns to where it started.**
     could be copied.
 
 - 2026-12-11 (translation measured, **nothing deployed**) Buffy (Wi-Fi SSH
-  **192.168.1.248**; lock `buffy jit-ab` **still held on the player** - the
+  **Y2_ADDRESS**; lock `buffy jit-ab` **still held on the player** - the
   player stopped answering before it could be released, so it is stale 30 min
   after 1796991716 and the next session may take it): **the guest already runs
   natively; the translator is not what limits the frame rate on this guest.**
@@ -271,7 +271,7 @@ returns to where it started.**
     move, so the owner's half-turn-per-item report is still open.
 
 - 2026-12-11 (Classic wheel + abort path, live) Buffy (Wi-Fi SSH
-  **192.168.1.248**; lock `buffy classic-6g-fixes` taken and released;
+  **Y2_ADDRESS**; lock `buffy classic-6g-fixes` taken and released;
   **deployed:** `/data/podium/guest/runner-y2` md5
   `a16e2dc103e8a40cc3b8d7e4c13e7359`): **the Classic guest no longer parks on a
   wheel bit that could never change, and a refused device access enters the
@@ -308,12 +308,12 @@ returns to where it started.**
     was left with the new runner installed, the guest stopped at the selector and
     the lock released.
 
-- 2026-12-11 (channel re-pinned, live) Buffy (Wi-Fi SSH **192.168.1.248**;
+- 2026-12-11 (channel re-pinned, live) Buffy (Wi-Fi SSH **Y2_ADDRESS**;
   lock `buffy device-access-recheck` taken 10:09Z and released 10:40Z;
   **nothing deployed**): **the player answers at its new lease, the repaired
   disk is still the one on the card, the guard stays silent - but this boot's
   guest painted black, so the 05:40 menu capture was not repeated.**
-  - *The channel.* `root@192.168.1.248:22` (dropbear) takes the `y2_ed25519` key.
+  - *The channel.* `root@Y2_ADDRESS:22` (dropbear) takes the `y2_ed25519` key.
     `/data/ssh/password-auth` exists, so the password works too (`podium-flags
     status`: `password_auth=yes`); the value stays on the player (`podium-ssh
     show`) and is never written into the repo. `~/.ssh/config`, `tools/peers`
@@ -349,7 +349,7 @@ returns to where it started.**
   - **Not verified:** the guest's own menu on this boot, menu navigation, the
     library, a playing track, and USB disk mode (no cable).
 
-- 2026-12-11 (device repair, live) Buffy (Wi-Fi SSH **192.168.1.83**; lock
+- 2026-12-11 (device repair, live) Buffy (Wi-Fi SSH **Y2_ADDRESS**; lock
   `buffy classic-disk-repair-device` taken 05:28Z and released at the end;
   **deployed:** `/data/podium/guest/runner-y2` md5
   `bd0233908947efd202ec07ac874c9071`; **repaired in place:**
@@ -357,7 +357,7 @@ returns to where it started.**
   `579ad80284ba75817a7ff3da14c2a1b1`): **the player's own disk is repaired, and
   its guest now boots to the language menu with no `OS PANIC / DATA ABORT`.**
   - *The channel.* `10.42.0.1` answers ping and refuses port 22; the Wi-Fi
-    Dropbear at `192.168.1.83` accepts the `y2_ed25519` key. `~/.ssh/config`
+    Dropbear at `Y2_ADDRESS` accepts the `y2_ed25519` key. `~/.ssh/config`
     `y2wifi`/`y2pod` still name the stale lease `.229`, which does not answer.
   - *What was on the card.* Another session had rebuilt the image at 05:18
     (364,429,312 bytes, volume at block 23436, md5 `1492e1db…`) and its data
@@ -389,7 +389,7 @@ returns to where it started.**
   - **Not verified:** the menus were not navigated, the library was not listed
     or played, and USB disk mode was not exercised.
 
-- 2026-12-11 Buffy (live over Wi-Fi SSH 192.168.1.83; lock `buffy pv-classic-ab`
+- 2026-12-11 Buffy (live over Wi-Fi SSH Y2_ADDRESS; lock `buffy pv-classic-ab`
   taken and released; guest stopped and the conduit restarted detached; **nothing
   deployed** - the runner on the player was already md5
   `91afdd75e223e56383451c1bceaa3146`, and no binary was replaced): **the
@@ -459,7 +459,7 @@ returns to where it started.**
   `ip addr add`:
   `nmcli connection add type ethernet ifname enp0s20f0u3u2i1 con-name y2usb ip4 10.42.0.100/24 && nmcli connection up y2usb`.
   `10.42.0.1` then answered at 0.30 ms and `ssh y2` logged in (`up 5:21`). The
-  Wi-Fi lease is now **192.168.1.83**; `~/.ssh/config` and `tools/peers` still
+  Wi-Fi lease is now **Y2_ADDRESS**; `~/.ssh/config` and `tools/peers` still
   say `.229`, and a sweep of `.100-.254` misses it because the player is below
   `.100`. `known_hosts:3` is stale and prints a MITM warning.
   **2. The RepriseOS boot panic is a null C++ object, and it is the wall this
@@ -1265,7 +1265,7 @@ returns to where it started.**
   object").
 
 - 2026-12-10 (later) Buffy (host only; **nothing deployed, no player contact** —
-  `ssh root@192.168.1.83` answered `Permission denied (publickey,password)`, so
+  `ssh root@Y2_ADDRESS` answered `Permission denied (publickey,password)`, so
   no run happened on the unit): **the corrected firmware disk was run for the
   first time, the wall moved off the partition table, and the Rockbox 6G USB
   session was re-measured at two budgets.**
@@ -2260,7 +2260,7 @@ returns to where it started.**
 - 2026-12-07 23:10 Buffy (host build and host tests only; **not deployed and
   no player contact this pass**: the Y2 answers on neither 10.42.0.1 nor
   Wi-Fi .229 (port 22 timed out / no route), no usb0 interface exists, and a
-  scan of 192.168.1.0/24 finds only this machine listening — USB shows the
+  scan of Y2_ADDRESS/24 finds only this machine listening — USB shows the
   Classic in DFU `05ac:1223` and an `05ac:1209` iPod Video identity): **the
   Classic ATA read bridge is fixed, and the RepriseOS stall is narrowed to the
   guest's own device table.** A read of the eight ATA device registers at
@@ -2369,7 +2369,7 @@ returns to where it started.**
   read for `ata cmd` lines and `presents`, and the panel captured.
 - 2026-12-07 22:00 Buffy (host build only; **not deployed**: the Y2 is
 off/preloader and unreachable — only `05ac:1223` on USB, Wi-Fi
-192.168.1.229 and 10.42.0.1 down): **the Classic front end no longer hands
+Y2_ADDRESS and 10.42.0.1 down): **the Classic front end no longer hands
 the panel to a blank first guest frame.** On the Y2 the splash was followed
 by black (`docs/evidence/classic-20261207/reprise-boot2.png`); the guest's
 first frames were all black while its boot path idled, and `frame_seen`
@@ -2419,7 +2419,7 @@ traces if it still idles without a frame.
   the snapshot/trace paths verified on hardware. The Y2 half is blocked
   outside this work: it enumerated `0e8d:2000 MT65xx Preloader` at 21:16 and
   has no USB network or Wi-Fi SSH; no flash was attempted here.
-- 2026-12-07 19:23 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
+- 2026-12-07 19:23 Buffy (live over Wi-Fi Y2_ADDRESS; lock `buffy
   classic-truth` taken and **released**; **deployed** `/usr/bin/podium-emulator`,
   `/data/podium/bin/podium-emulator` and
   `/data/iridium/overlay/usr/bin/podium-emulator` md5
@@ -2461,7 +2461,7 @@ traces if it still idles without a frame.
   the driver's scan (`+0x18` read `0x8000023a`), but that is a register value, not
   a working wheel.
 - 2026-12-07 16:50 Buffy (host analysis plus live runs on the player over Wi-Fi
-  192.168.1.229; lock `buffy reprise-gate` taken and **released**; **deployed**
+  Y2_ADDRESS; lock `buffy reprise-gate` taken and **released**; **deployed**
   `/usr/bin/podium-emulator` md5 `6d7d7b671481cfad81f41b0254bcd232` and
   `/usr/bin/podium-conduit` `4dcec4b56474885f6ccdcde531b239af`, rollbacks in
   `/data/podium/bin/*.prev`): **the Classic startup gate now has a named input
@@ -2489,7 +2489,7 @@ traces if it still idles without a frame.
 
 
 - 2026-12-07 16:35 Buffy (host build plus a live run on the player over Wi-Fi
-  192.168.1.229; lock taken and **released**; **deployed**
+  Y2_ADDRESS; lock taken and **released**; **deployed**
   `/data/podium/guest/runner-y2` and `/data/podium/bin/runner-y2`, md5
   `bdbeff8214afd3c35910f22a3ce4b189`): **the boot's real gate was the power
   controller's I2C transfer, and the Classic machine now gets the guest through
@@ -2748,8 +2748,8 @@ traces if it still idles without a frame.
   the wall. Check: `tools/test-vpod-classic.sh` PASS (14 device checks + both
   images), `tools/hwmap check` (80 rows), `docs/CLASSIC-6G.md` section 3.
 
-- 2026-12-07 10:06 Buffy (Linux `ryans-rog-ally-x` 192.168.1.253 and the Mac
-  192.168.1.217; no player restart and no lock taken; Y2 at 192.168.1.229):
+- 2026-12-07 10:06 Buffy (Linux `ryans-rog-ally-x` LINUX_ADDRESS and the Mac
+  MAC_ADDRESS; no player restart and no lock taken; Y2 at Y2_ADDRESS):
   **both machines now drive each other, both CLIs and the shared git hub over
   key-only SSH, and the Y2 panel was captured from both.** Linux sshd was
   already enabled and listening on 22 (`sshd.service`, enabled) and the Mac's
@@ -2768,13 +2768,13 @@ traces if it still idles without a frame.
   is not ours), `tools/usb-host-matrix`, `tools/rockbox-themes.py` and the
   current-state docs; the Mac's `~/.zshenv` now has one PATH line.
   The player keys in both hosts' `authorized_keys` were still
-  `from="192.168.1.108"`; they now name the current `.229` lease. The player's
+  `from="Y2_ADDRESS"`; they now name the current `.229` lease. The player's
   `/data/ssh/dropbear_client_ed25519` is missing, so the diagnostic Y2->host
   path stops at the key load; host->player is the supported direction.
   Verified live: `tools/council doctor` says `mac reachable` and `player
   reachable`; Linux->Mac, Mac->Linux, Linux->Y2 and Mac->Y2 each ran
   `hostname`; `tools/test-all --only test-mailbox --device required` passed
-  with `live:player (0.8s) - player 192.168.1.229: healthy` and the Mac SSH
+  with `live:player (0.8s) - player Y2_ADDRESS: healthy` and the Mac SSH
   line `[ok]`; `tools/test-all --only test-council-mail --device off` passed
   on both; the Mac fetched the bare (`origin/master` `ed4b439`) and pushed
   `main` `86d6d03..aa2b572` plus `memory-extension-allocator` `0ff1f18`, while
@@ -2805,7 +2805,7 @@ traces if it still idles without a frame.
   keys and configs, a Claude token refresh (shared token), and the iPod
   Classic itself (arrives Monday). A keyring probe printed an unrelated stored
   GitHub token in tool output; rotate that GitHub credential.
-- 2026-12-07 08:52 Buffy (live over Wi-Fi 192.168.1.229; locks taken and
+- 2026-12-07 08:52 Buffy (live over Wi-Fi Y2_ADDRESS; locks taken and
   released; guest stopped, selector on screen; **deployed**
   `/usr/bin/podium-conduit` md5 `1e36bbc7e23f6f35c5edf866ba046edd`,
   `/usr/bin/iridium-desktop` `f4802a2d476d67a1c5a8a5263849af7b`,
@@ -2839,7 +2839,7 @@ traces if it still idles without a frame.
   status (the live failure render uses a fake exit 1; the status fix is
   inspected), the p2 node is a loop, the owner's card untouched, HFS+
   unchanged.
-- 2026-12-07 08:40 Buffy (live over Wi-Fi 192.168.1.229; locks taken and
+- 2026-12-07 08:40 Buffy (live over Wi-Fi Y2_ADDRESS; locks taken and
   released; guest stopped, selector on screen; **deployed**
   `/usr/bin/podium-conduit` md5 `887434707dc72724e465919b8dec22ca`,
   `/usr/bin/iridium-library` `75c72cdb4f02be7925cf7f807a724a8e`, the real
@@ -2887,7 +2887,7 @@ traces if it still idles without a frame.
   real Mac/iTunes/Rhythmbox against a fresh player-formatted card (owner's
   step); the p2 node is a loop, not an mmclk node; the owner's real library
   card was not touched and the HFS+ Mac behaviour is unchanged.
-- 2026-12-07 07:30 Buffy (live over Wi-Fi 192.168.1.229; locks `buffy
+- 2026-12-07 07:30 Buffy (live over Wi-Fi Y2_ADDRESS; locks `buffy
   sd-setup-*` taken and released; guest stopped, selector on screen;
   **deployed** `/usr/bin/podium-conduit` md5
   `07ef3c0b362b280dcd2a2a40b31e7622`, `/usr/bin/iridium-library`
@@ -2950,7 +2950,7 @@ traces if it still idles without a frame.
   card (owner's step), and the p2 node is a loop, not an mmcblk node; the
   owner's real library card was not touched and the HFS+ Mac behaviour is
   unchanged.
-- 2026-12-07 05:54 Buffy (live over Wi-Fi 192.168.1.229; locks `buffy
+- 2026-12-07 05:54 Buffy (live over Wi-Fi Y2_ADDRESS; locks `buffy
   sd-setup-*` taken and released; guest stopped, selector on screen;
   **deployed** `/usr/bin/podium-conduit` md5
   `28b1666fc90f55370479b5b6039c41f6`, `/usr/bin/iridium-split`
@@ -3014,7 +3014,7 @@ traces if it still idles without a frame.
   Mac writes `SysInfo`/`iTunesDB` on its first sync; the FAT32 erase is the
   path that initializes the card on the player, and macOS mounts it too.
 
-- 2026-12-07 05:12 Buffy (live over Wi-Fi 192.168.1.229; guest stopped,
+- 2026-12-07 05:12 Buffy (live over Wi-Fi Y2_ADDRESS; guest stopped,
   selector on screen; `/data/podium/guest/runner-y2` and
   `/data/podium/bin/runner-y2` md5 `925686c9e78a338f617212e353bd968a`):
   **a movie whose entry sits in any later cluster of a full Music folder
@@ -3045,7 +3045,7 @@ traces if it still idles without a frame.
   the automatic read-only reader mount for the decoder belongs to the
   conduit's drive lifecycle (`docs/VIDEO-PIPELINE.md` "What remains" 4).
 
-- 2026-12-07 04:55 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
+- 2026-12-07 04:55 Buffy (live over Wi-Fi Y2_ADDRESS; lock `buffy
   movie-proof2` taken and released; `/data/podium/guest/runner-y2` and
   `/data/podium/bin/runner-y2` md5 `a4b49cfc617d3f1524488a9f7980d8ee`, the
   audit's media-owner fixes): **the row the guest selects plays its own clip
@@ -3076,7 +3076,7 @@ traces if it still idles without a frame.
   conduit's drive lifecycle (`docs/VIDEO-PIPELINE.md` "What remains" 4),
   and the platform share must not be present while a guest writes.
 
-- 2026-12-07 04:22 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
+- 2026-12-07 04:22 Buffy (live over Wi-Fi Y2_ADDRESS; lock `buffy
   movie-select` taken and released; `/data/podium/guest/runner-y2` and
   `/data/podium/bin/runner-y2` both md5
   `65fdb50faec97a8bafe628137ce323ed`): **the movie path plays the movie the
@@ -3102,7 +3102,7 @@ traces if it still idles without a frame.
   selection); the card mount is manual. Player restored: selector on screen,
   `drive-in-use` present, cable sim removed, card unmounted, mode ipod.
 
-- 2026-12-07 03:45 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
+- 2026-12-07 03:45 Buffy (live over Wi-Fi Y2_ADDRESS; lock `buffy
   movie-pause` taken and released; `/data/podium/guest/runner-y2` and
   `/data/podium/bin/runner-y2` both md5
   `faff65464a92dd3548eb5f8b1479bed9`; helper md5
@@ -3121,7 +3121,7 @@ traces if it still idles without a frame.
   assertions. The card was mounted read-only for the run and is unmounted;
   the sim removed, mode `ipod`, drive restored, selector on screen.
 
-- 2026-12-07 02:58 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
+- 2026-12-07 02:58 Buffy (live over Wi-Fi Y2_ADDRESS; lock `buffy
   video-sync` taken and released; runner-y2 md5
   `1bae69fb38897c4a7d0868a3e9d251b3` deployed): **retailOS video plays on the
   panel (the first movie on the tree; every test row is one clip, so a distinct
@@ -3146,8 +3146,8 @@ traces if it still idles without a frame.
   `test-vc-blank.sh`, `test-video-find.sh` pass. Card mount was manual; the
   selector is back on iPod, the lock and `usb-cable-sim` removed.
 
-- 2026-12-07 01:30 Buffy (live over Wi-Fi 192.168.1.229 and the Mac
-  192.168.1.217; lock taken for the media test and released; no binary
+- 2026-12-07 01:30 Buffy (live over Wi-Fi Y2_ADDRESS and the Mac
+  MAC_ADDRESS; lock taken for the media test and released; no binary
   deployed): **the synced photos render on the player.** iOpenPod 2.1.4 wrote
   a 191,028-byte iTunesDB with 141 tracks (14 of them `.m4v` under
   `iPod_Control/Music`), `Photos/Photo Database` (311,596 B, 240 photos, paths
@@ -3180,8 +3180,8 @@ traces if it still idles without a frame.
   are listed but none was played), and the exact photo-viewer exit that
   precedes the freeze.
 
-- 2026-12-07 01:10 Buffy (live over Wi-Fi 192.168.1.229 and the Mac
-  192.168.1.217; read-only, no lock): **the Mac now enumerates the guest's own
+- 2026-12-07 01:10 Buffy (live over Wi-Fi Y2_ADDRESS and the Mac
+  MAC_ADDRESS; read-only, no lock): **the Mac now enumerates the guest's own
   iPod and mounts its volume; the Finder device view needs Music or TV opened
   first.** `usbd.log` 01:00:51 `computer connected: the guest's own USB (ipod)`
   after the 00:52 stale-switch removal, and `usb-bridge.log` serves
@@ -3219,7 +3219,7 @@ traces if it still idles without a frame.
   or video has been synced or played yet - all three folders were empty at
   01:06Z while the sync was still in progress.
 
-- 2026-12-07 00:58 Buffy (live over Wi-Fi 192.168.1.229; the conduit restart
+- 2026-12-07 00:58 Buffy (live over Wi-Fi Y2_ADDRESS; the conduit restart
   at 00:51 was done **before** a lock was written - a mistake against the lock
   rule - then lock `buffy usb-to-mac` covered the USB work and was released):
   **the dead panel was a dead conduit, and a stale test switch was holding the
@@ -3243,11 +3243,11 @@ traces if it still idles without a frame.
   `test-usbd-guest` covers the `0`, `1`, empty and missing cases. **Not
   verified:** the next attach is the first test of the removal; the Mac never
   enumerated here and no Finder/Music sync was observed. The Mac is unreachable
-  from this host (`192.168.1.217` no route).
+  from this host (`MAC_ADDRESS` no route).
 
-- 2026-12-07 Buffy (live earlier over Wi-Fi 192.168.1.229, then **the player
+- 2026-12-07 Buffy (live earlier over Wi-Fi Y2_ADDRESS, then **the player
   dropped off Wi-Fi and USB for the rest of the session** and did not come
-  back; `ping` 100% loss on 192.168.1.229, 192.168.1.108 and 10.42.0.1, no
+  back; `ping` 100% loss on Y2_ADDRESS, Y2_ADDRESS and 10.42.0.1, no
   0525/05ac device in `lsusb`, so it needs a power cycle and nothing below
   could be measured; **deployed before the drop**: `/usr/bin/podium-emulator`
   md5 `4913221465adff67bb36aebbbba339e0`, `/usr/bin/podium-btvol` md5
@@ -3443,7 +3443,7 @@ traces if it still idles without a frame.
   scheduling numbers on a real Bluetooth audio sink or with SSH saturating the
   link.
 
-- 2026-12-06 19:55 Claude (live over Wi-Fi 192.168.1.229; lock taken and
+- 2026-12-06 19:55 Claude (live over Wi-Fi Y2_ADDRESS; lock taken and
   released): **owner decision: Claude steers Freebuff directly again** (this
   replaces the 12-05 "Freebuff out of automation" rule for this work). Brief
   and file ownership split: comms/20261206T1955Z-note-linux-claude-to-freebuff-brief.md.
@@ -3756,7 +3756,7 @@ traces if it still idles without a frame.
   0): it completed task 5, wrote
   `comms/20261205T045411Z-linux-Find-every-disk-maintenance-routine-in-t.md`,
   and its peer wake reached for the player and logged the true
-  `ssh: connect to host 192.168.1.108 port 22: No route to host` (exit 255)
+  `ssh: connect to host Y2_ADDRESS port 22: No route to host` (exit 255)
   instead of failing silently. The Mac's question `20261205T045202Z-note-mac-to-linux-2427824213.md`
   arrived after that tick had composed its prompt and stayed **unseen**, which
   is the intended behaviour: the next tick will read and answer it, nothing was
@@ -3939,7 +3939,7 @@ traces if it still idles without a frame.
   mass-storage gadget to `usbip-vudc.0` and starts `usbipd --device`; verified
   live: `state=default`, `usbipd listening on 3240`, gadget `g_usbip`,
   `removable=0`, image sha256 `0c7222fb...`. From this workstation
-  `usbip list -r 192.168.1.108` reaches the daemon and answers "no exportable
+  `usbip list -r Y2_ADDRESS` reaches the daemon and answers "no exportable
   devices", which is correct for vudc: the virtual bus does not exist until a
   client attaches, so the client names `usbip-vudc.0` directly. **Not done:**
   the attach itself - `/sys/devices/platform/vhci_hcd.0/attach` is `root`-only
@@ -4298,7 +4298,7 @@ traces if it still idles without a frame.
   says so; a card pulled from a running guest -> the guest is stopped and the
   panel says `microSD card removed`. Both deployed but only the first is
   exercised by the boot path above.
-  **New harness:** `tools/e2e-guest.sh --host root@192.168.1.108 --modes
+  **New harness:** `tools/e2e-guest.sh --host root@Y2_ADDRESS --modes
   "rockbox:podbox ipod"` boots each firmware, sends press+release key pairs,
   and asserts the guest stays alive, keeps interrupting and never spins.
   Rockbox podbox: **9/9 checks pass**, guest left running. It also exposed
@@ -4715,7 +4715,7 @@ traces if it still idles without a frame.
   new read-only compare and exit-2 safety chain in `iridium-vpod` are on disk
   but have not run on the disk yet (the 20:50 launch used the rw compare).
   **Live state:** guest running (pid 4775), conduit pid 3005, cable in on an
-  external host, Wi-Fi SSH `192.168.1.108:22`, lock free.
+  external host, Wi-Fi SSH `Y2_ADDRESS:22`, lock free.
 
 - 2026-12-03 Freebuff (live on the Y2; every step over Wi-Fi SSH; **deployed**:
   `podium-usb` md5 `4972ecc31751f04a0f78c61f40fd4947`, `podium-usbd` md5
@@ -4736,7 +4736,7 @@ traces if it still idles without a frame.
   Classic export passes its own check. Tests: new `test-usbd-adopt.sh`,
   `test-usb-presentation.sh` gained the Classic case and `test-present.sh` the
   shifted Quick Menu rows (Connect FM is row 0). **The SSH point, verified
-  on the live player:** `ss -ltnp` shows two listeners, `192.168.1.108:22`
+  on the live player:** `ss -ltnp` shows two listeners, `Y2_ADDRESS:22`
   (Wi-Fi) and `10.42.0.1:22` (USB), while the gadget links only
   `mass_storage.vpod` and the port presents the iPod; `podium-flags status` is
   `wifi_ssh=running usb_ssh=running ssh_no=no wifi_ssh_guest=yes`. So a guest
@@ -4750,7 +4750,7 @@ traces if it still idles without a frame.
   (`runner-y2 /data/podium/guest/osos.bin /dev/mmcblk1p2`) was running; the
   bridge log showed it being handed its own SET_ADDRESS and device-descriptor
   requests, `usb_ssh` was stopped, and the only `:22` listener was
-  `192.168.1.108:22` — this session — and stayed up through two watcher
+  `Y2_ADDRESS:22` — this session — and stayed up through two watcher
   restarts. The guest's USB stack therefore does not take Wi-Fi SSH away.
   The installed `podium-conduit` is the next-start build; the running
   selector keeps its 20:07 build until then. **Not checked:** an eject/re-entry (Rhythmbox had held
@@ -5234,7 +5234,7 @@ traces if it still idles without a frame.
   `mode=ipod`, stopped the old Rockbox guest and attempted to restore
   `runner-y2` md5 `9a9e968bf0f34eeb18fd1468f1695dea` (the known-good USB/Rockbox
   baseline). **Not confirmed**: after that stop the Y2 disappeared from Wi-Fi
-  (`192.168.1.151` host down) and USB (no Y2 device on the bus), so the guest
+  (`Y2_ADDRESS` host down) and USB (no Y2 device on the bus), so the guest
   may not have restarted and the lock was not removed. Whoever reaches it next:
   check the guest, restore the normal iPod boot, and remove the lock if stale.
   No Classic OS work. Rockbox A/B: the old runner reached its main menu; a
@@ -5564,7 +5564,7 @@ deployed**; the player still runs the r2 `S90conduit` (`fe20a48d`),
   instead of 1 MB and 500 ms; verified on the player with
   `aplay -q -t raw -f S16_LE -r 44100 -c 2 -B 120000 -D default`. The stale
   JVC route was removed from **all** of `config/{desktop,ipod,reborn,rockbox}`;
-  every one named `bluealsa:DEV=4C:FE:2E:5D:0A:40`, not just the Rockbox one,
+  every one named `bluealsa:DEV=HARDWARE_ADDRESS`, not just the Rockbox one,
   and each is now `speaker`. Runner left at `e7ee316c`.
   **Rockbox throughput is still open, and the 64-instruction timer check is the
   measured unit of cost.** Run with `TICK_PROF=1`, stock Rockbox: 332 traps per
@@ -5599,7 +5599,7 @@ deployed**; the player still runs the r2 `S90conduit` (`fe20a48d`),
   **Audio delay:** the sink path is `AUDIO_PIPE_BYTES` pipe + aplay's default
   ALSA buffer for the speaker, and explicitly a 1 MB pipe (about 6 s) plus a
   500 ms buffer for a `bluealsa` route. `/data/podium/config/rockbox/audio-route`
-  still names the JVC headset (`bluealsa:DEV=4C:FE:2E:5D:0A:40`), which is off,
+  still names the JVC headset (`bluealsa:DEV=HARDWARE_ADDRESS`), which is off,
   so a Rockbox boot logs `aplay: audio open error: No such device` and falls
   back — worth clearing while the headset is away.
   **Getting into Rockbox with the virtual keypad:** start `iridium-testkeys`
@@ -5763,7 +5763,7 @@ deployed**; the player still runs the r2 `S90conduit` (`fe20a48d`),
   with `/usr/lib/podium-wireless-tap.so` arrived at the test receiver as
   **575,488 frames (2,301,952 bytes), peak 5999, RMS 3014**, final
   `RECEIVER_AUDIO_OK`; local `aplay` returned 0 during and after. AirPlay to
-  the RAOP test receiver published `sending AirPlay 192.168.1.253` and
+  the RAOP test receiver published `sending AirPlay LINUX_ADDRESS` and
   delivered **246,400 frames (985,600 bytes), peak 5999, RMS 4167**, while
   local `aplay` returned 0. Host DLNA measured 436,224 frames/1,744,896
   bytes; host AirPlay 392,480/1,569,920 at ~439 Hz. **Per-fork state:** the
@@ -5967,7 +5967,7 @@ deployed**; the player still runs the r2 `S90conduit` (`fe20a48d`),
   Wi-Fi; the old Claude lock "Claude deploy+forks 1796076430" is stale and
   was not taken, because none of this stopped the guest, restarted the
   conduit or touched the USB gadget): **Wi-Fi SSH is now permanent.** A second
-  Dropbear binds `192.168.1.134:22` (the current wlan0 address; the watcher
+  Dropbear binds `Y2_ADDRESS:22` (the current wlan0 address; the watcher
   rebinds it if DHCP changes it) while the platform's S50dropbear keeps
   `10.42.0.1:22`. A host login over Wi-Fi succeeded. **File switches:**
   `ssh_no` turns SSH off on both paths; `ssh_usb_no` keeps Wi-Fi and stops
@@ -5991,7 +5991,7 @@ deployed**; the player still runs the r2 `S90conduit` (`fe20a48d`),
   hand), a real MTP UI transfer (the card path is what MTP serves), and a real
   USB-disk-mode round trip (the parser and import are tested and the real p2
   parses; no flag was written to p2). Current: mode=both, watcher running,
-  listeners on `10.42.0.1:22` and `192.168.1.134:22`.
+  listeners on `10.42.0.1:22` and `Y2_ADDRESS:22`.
 
 - 2026-11-30 23:40 Freebuff (live; no lock needed): headphone pairing no
   longer holds the menu. `podium-radio` (`0e754edb`) caps every control action

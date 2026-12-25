@@ -10,8 +10,8 @@ The short version: our packaged extension repository lives in `repriseOS-extensi
 | --- | --- | --- |
 | Official RepriseOS extensions | `https://raw.githubusercontent.com/RepriseOS/extensions/catalog/catalog-v2.json` | The catalog branch and file the RepriseOS Installer desktop app reads. Packages are downloaded by the relative URL in each release and checked by SHA-256. |
 | Official homebrew games and apps | `https://raw.githubusercontent.com/RepriseOS/homebrew/catalog/catalog-v1.json` | The same catalog file the desktop installer reads. |
-| Click-wheel games | `games/clickwheel-games/` in `ryan-specter/y2linux-vpod` | Download zips with our repository first; the `y1-community/y2linux-vpod` mirror is the fallback. The zip catalog is `firmware/poc/games/catalog-clickwheel.tsv`. |
-| Our own extensions | `https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main/repriseOS-extensions/packages/catalog-v1.json` | Packaged in this repository under `repriseOS-extensions/packages/`. Our ids take precedence over the official catalog. The `y1-community` repository is the mirror when it exists. |
+| Click-wheel games | `games/clickwheel-games/` in `ryan-specter/y2linux-vpod` | Downloaded from our repository. The tools also try its older address, `y1-community/y2linux-vpod`, which leads to the same repository: a second way in, not a second copy. The zip catalog is `firmware/poc/games/catalog-clickwheel.tsv`. |
+| Our own extensions | `https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main/repriseOS-extensions/packages/catalog-v1.json` | Packaged in this repository under `repriseOS-extensions/packages/`. Our ids take precedence over the official catalog. |
 | Our Linux payloads | Relative `linux.url` inside an own extension release | A tar.gz of rootfs files (`usr/bin/...`, etc.) that `iridium-install` installs beside the `.rvx`. |
 | Our Rockbox add-ons | `repriseOS-extensions/packages/rockbox/catalog-v1.tsv` and `*.rock` | Installed into every `.rockbox` and `.rockbox-*` directory, so any Rockbox fork receives them. |
 | The copy inside the image | `/data/podium/own-extensions/` | Packed into every first-install zip so a new card works without Wi-Fi. |
@@ -129,7 +129,7 @@ LINUX_PAYLOADS = {
 
 3. Bump the extension version in its RVX manifest and add it to `OWN` if it is new.
 4. Run `python3 tools/pack-own-extensions`. It creates the tar.gz, writes its SHA-256 and size into `catalog-v1.json`, and copies the `.rvx` packages next to it.
-5. Publish the updated `repriseOS-extensions/packages/` folder to `ryan-specter/y2linux-vpod` (and the `y1-community` mirror). On a device, the next Get More refresh shows Update; **Update Extensions** stages the new package and Linux archive and the next apply or restart installs them.
+5. Publish the updated `repriseOS-extensions/packages/` folder to `ryan-specter/y2linux-vpod` (a pull request, like any other change). On a device, the next Get More refresh shows Update; **Update Extensions** stages the new package and Linux archive and the next apply or restart installs them.
 
 You can test the self-staging and restore path without a Y2: `sh firmware/poc/tests/test-own-extensions.sh` covers own-copy precedence, Linux stage/apply/restore/remove, path-traversal rejection, update-all, Rockbox forks and the offline image copy.
 
@@ -175,7 +175,7 @@ id<TAB>name<TAB>version<TAB>sha256<TAB>size<TAB>filename
 credits<TAB>Credits<TAB>1.0.0<TAB><sha256><TAB>1234<TAB>credits.rock
 ```
 
-`--stage rockbox <id>` downloads the file from `rockbox/<filename>` in our packages folder (with mirror and image fallbacks). `--apply` calls `apply_rockbox_addon` for each staged add-on:
+`--stage rockbox <id>` downloads the file from `rockbox/<filename>` in our packages folder (or takes the copy in the image when there is no network). `--apply` calls `apply_rockbox_addon` for each staged add-on:
 
 - It stages the plugin through the ABI-aware helper for every `.rockbox` and `.rockbox-*` profile on the mounted vPod drive and in the internal disk copy at `/data/podium/disk/`.
 - Where the build's plugin header matches Rockbox 4.0, it installs the native add-on.
@@ -264,12 +264,15 @@ The on-device behaviour of the current preview zips was not checked on the Y2 at
 
 ## Adding a new own extension
 
+How an extension asks Linux for something, with every call and answer, is in
+[IRIDIUM-REPRISE-BRIDGE.md](IRIDIUM-REPRISE-BRIDGE.md).
+
 1. Start from an existing extension under `firmware/rvx/` or `repriseOS-extensions/extensions/`; keep the shared helpers (`job.c`, `working.c`, `online.c`, `radio.c`) in `repriseOS-extensions/extensions/shared/`.
-2. Give `manifest.toml` a unique lowercase `id`, a `version`, `api = "2.12"`, `firmware_id = "660eb6ff"` through the SDK, and a valid `repository` URL. The SDK rejects unknown keys and requires `repository` in this version.
+2. Give `manifest.toml` a unique lowercase `id`, a `version`, a valid `repository` URL, `firmware_id = "660eb6ff"`, and as `api` the lowest version that has what you call (ours say 2.4 to 2.12; RepriseOS 0.5.5 offers 2.21). The SDK rejects unknown keys and requires `repository` in this version.
 3. Build it with `tools/build-rvx --sdk <sdk> <source-dir>`.
 4. Add `("<id>", path-to-rvx)` to `OWN` in `tools/pack-own-extensions`; add `LINUX_PAYLOADS` when it carries Linux files.
 5. Run `python3 tools/pack-own-extensions`. The new `.rvx` appears in `packages/`, the catalog entry appears, and the next first-install zip embeds it under `/data/podium/own-extensions/`.
-6. Publish the packages folder in `ryan-specter/y2linux-vpod` and, if available, mirror to `y1-community/y2linux-vpod`. Existing devices see the new version on their next catalog refresh; Update Extensions or installing from Get More stages it.
+6. Publish the packages folder in `ryan-specter/y2linux-vpod`. Existing devices see the new version on their next catalog refresh; Update Extensions or installing from Get More stages it.
 
 Do not rename existing ids unless you also handle removals on devices: updates match by id, and an old install that disappears from the catalog is simply left in place.
 

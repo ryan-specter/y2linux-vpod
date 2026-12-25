@@ -158,6 +158,7 @@ BUILT = [
     (POC / "iridium-tweaks", "usr/bin/iridium-tweaks", 0o755),
     (POC / "iridium-rbroot", "usr/bin/iridium-rbroot", 0o755),
     (POC / "iridium-rbupdate", "usr/bin/iridium-rbupdate", 0o755),
+    (POC / "iridium-rbensure", "usr/bin/iridium-rbensure", 0o755),
     (POC / "iridium-rockbox-addons", "usr/bin/iridium-rockbox-addons", 0o755),
     (POC / "iridium-fetch", "usr/bin/iridium-fetch", 0o755),
     # One installer for games, apps and extensions (Extras in RepriseOS and
@@ -304,6 +305,8 @@ def stage_from_seed(stage: Path, seed_dir: Path) -> None:
 OSOS_HEADER = {0x800: "5.5G (2048-byte sectors)", 0x200: "5G (512-byte sectors)"}
 ROCKBOX_HEADER = 8          # rockbox.ipod: 4-byte checksum + 4-byte model tag
 ROCKBOX_MODEL = b"ipvd"     # the iPod Video's model tag
+# What each model adds to the checksum over its body, per model tag.
+ROCKBOX_MODEL_NUMBER = {b"ipvd": 5, b"ip6g": 71}
 # Test plugins for the vPod drive, one per Rockbox plugin API version
 # (firmware/.cache/wrapped/wrapped-*.rock). Rockbox Wrapped is installed into
 # a build's folder so a host can try installing an iPod Rockbox plugin over USB
@@ -423,6 +426,32 @@ def stage_rockbox_addons(stage: Path, folder: str, reference: bytes | None) -> N
             rockbox_plugins.build(reference, page), 0o644)
 
 
+def check_one_build(path: Path, z: zipfile.ZipFile, ipod: bytes) -> None:
+    """Stop when a Rockbox zip holds files of more than one build.
+
+    A codec only works with the firmware it was built with. Rockbox compares
+    interface numbers, and two builds can share those, so a mixed folder
+    starts, shows its menus and then skips every song without a message.
+    rockbox-info.txt is written with the build: it names the version, which
+    the firmware also carries, and the size of rockbox.ipod. The header holds
+    the sum of the body's bytes plus the model's number. iridium-rbensure
+    makes the same check on the player, without the sum.
+    """
+    body = ipod[ROCKBOX_HEADER:]
+    want = (sum(body) + ROCKBOX_MODEL_NUMBER[ipod[4:8]]) & 0xFFFFFFFF
+    if int.from_bytes(ipod[:4], "big") != want:
+        raise SystemExit(f"{path}: rockbox.ipod is damaged (its checksum is wrong)")
+    if ".rockbox/rockbox-info.txt" not in z.namelist():
+        raise SystemExit(f"{path}: no rockbox-info.txt, so nothing says which build its codecs belong to")
+    info = z.read(".rockbox/rockbox-info.txt").decode("ascii", "replace")
+    version = re.search(r"^Version: *(\S+)", info, re.M)
+    size = re.search(r"^Binary size: *(\d+)", info, re.M)
+    if (not version or version[1].encode() not in body
+            or not size or int(size[1]) != len(ipod)):
+        raise SystemExit(f"{path}: rockbox.ipod is not from the build in rockbox-info.txt "
+                         f"({version[1] if version else 'no version'}); its codecs would skip every song")
+
+
 def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox",
                  model: bytes = ROCKBOX_MODEL) -> bytes:
     """Unpack the Rockbox zip's .rockbox folder into the staged vPod drive as
@@ -442,6 +471,7 @@ def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox",
         ipod = z.read(".rockbox/rockbox.ipod")
         if ipod[4:8] != model:
             raise SystemExit(f"{path}: Rockbox build for {ipod[4:8]!r}, not {model!r}")
+        check_one_build(path, z, ipod)
         for info in z.infolist():
             if not info.filename.startswith(".rockbox/") or info.is_dir():
                 continue

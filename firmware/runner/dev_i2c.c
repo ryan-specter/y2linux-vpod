@@ -342,56 +342,24 @@ static int host_battery(int *percent, char *state) {
     char buf[64];
     const char *v;
 
-    /* The live switch decides first: a cable that is out is no charger,
-     * whatever the saved state still says, and the guest keeps the level
-     * it already shows. This is the unplug the guest notices without any
-     * readable platform state (power.json can be stale or gone). */
-    if (!usb_bridge_cable()) {
-        *percent = pmu.percent;
-        *state = 'u';
-        /* The level must follow the battery while the cable is out, not the
-         * last level the guest happened to see: read the kernel's gauge
-         * before falling back to the level already applied. */
-        if (read_small(HOST_BATTERY_DIR "/capacity", buf, sizeof buf) > 0) {
-            int c = atoi(buf);
-            if (c >= 0 && c <= 100) *percent = c;
-        }
-        return 0;
-    }
+    /* The level comes from the platform's gauge with the cable in or out: a
+     * running battery has to be seen going down. Without the gauge, the
+     * kernel's own level or the cell voltage; without those the guest keeps
+     * the level it already shows. */
+    *percent = pmu.percent;
     if (read_small(host_power_json_path(), json, sizeof json) > 0 &&
-        (v = json_battery_field(json, "percent")) && *v >= '0' && *v <= '9') {
+        (v = json_battery_field(json, "percent")) && *v >= '0' && *v <= '9')
         *percent = atoi(v);
-        *state = 'u';
-        /* full_latched is the platform's own "Charged" truth; it can arrive
-         * before the status text flips from Charging to Full. */
-        if ((v = json_battery_field(json, "full_latched")) && !strncmp(v, "true", 4))
-            *state = 'f';
-        else if ((v = json_battery_field(json, "status"))) {
-            if (!strncmp(v, "\"Charging\"", 10)) *state = 'c';
-            else if (!strncmp(v, "\"Full\"", 6)) *state = 'f';
-            /* Plugged in with the charger resting is still external power,
-             * not the on-battery gauge. */
-            else if (!strncmp(v, "\"Not charging\"", 14)) *state = 'r';
-        }
-        if (*state == 'u' && (v = json_battery_field(json, "charging")) && !strncmp(v, "true", 4))
-            *state = 'c';
-        /* Cable present with Discharging (kernel charge start not finished or
-         * charger inhibited) is external resting, never on-battery. */
-        if (*state == 'u')
-            *state = 'r';
-        /* full_latched and status are the platform's truth; the guest derives
-         * Charging, Charged or on battery from the PMU and pins. */
-        return 0;
-    }
-    if (read_small(HOST_BATTERY_DIR "/voltage_now", buf, sizeof buf) <= 0 || atoi(buf) <= 0)
-        return -1;
-    *percent = (int)cell_percent((unsigned)(atoi(buf) / 1000));
-    *state = usb_bridge_cable() ? 'r' : 'u';
-    if (read_small(HOST_BATTERY_DIR "/status", buf, sizeof buf) > 0) {
-        if (!strncmp(buf, "Charging", 8)) *state = 'c';
-        else if (!strncmp(buf, "Full", 4)) *state = 'f';
-        else if (!strncmp(buf, "Not charging", 12)) *state = 'r';
-    }
+    else if (read_small(HOST_BATTERY_DIR "/capacity", buf, sizeof buf) > 0)
+        *percent = atoi(buf);
+    else if (read_small(HOST_BATTERY_DIR "/voltage_now", buf, sizeof buf) > 0 && atoi(buf) > 0)
+        *percent = (int)cell_percent((unsigned)(atoi(buf) / 1000));
+    if (*percent < 0) *percent = 0;
+    if (*percent > 100) *percent = 100;
+    /* The live switch alone decides about the charger, never the saved state
+     * (it can be stale or gone): a cable that comes back is always an edge the
+     * guest can see. Charged only at 100 %, below that charging. */
+    *state = !usb_bridge_cable() ? 'u' : *percent >= 100 ? 'f' : 'c';
     return 0;
 }
 

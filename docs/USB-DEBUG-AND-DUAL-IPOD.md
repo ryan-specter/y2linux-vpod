@@ -193,7 +193,7 @@ never runs, the firmware is waiting on something the model owes it.
 
 | Tool | What it does | Example |
 |---|---|---|
-| `tools/panel-shot` | reads `/dev/fb0` over SSH and writes a PNG; the only way to see a guest that does not answer | `tools/panel-shot out.png --host root@192.168.1.248` |
+| `tools/panel-shot` | reads `/dev/fb0` over SSH and writes a PNG; the only way to see a guest that does not answer | `tools/panel-shot out.png --host root@Y2_ADDRESS` |
 | `/data/podium/run/keys.fifo` | bytes for the front end's key path: `M` `B` `P` `F` `C` `m` `b` `p` `f` `c` `q` `e` `L` `U` (case = press/release; `q`/`e` turn the wheel; `L`/`U` hold on/off) | `printf "eeee" > /data/podium/run/keys.fifo` |
 | `/usr/bin/iridium-testkeys` | the same keys through uinput, the path a finger takes; must start before the front end | `setsid /usr/bin/iridium-testkeys /run/iridium/keys` |
 | `tools/classic-probe rvud` | the debug endpoint: `info`, `read`, `write`, `input`, `screen`, `extensions`, `disk-mode`, `devices` | `… rvud screen --bus-address 1:4` |

@@ -45,7 +45,7 @@ static int g_pending_serial;
 static long long g_pending_at;
 static char g_file[1024];           /* the host file the media named */
 static char g_fifo[512], g_meta[512];
-static long long g_started, g_paused_at, g_paused_total;
+static long long g_started, g_started_wall, g_paused_at, g_paused_total;
 static int g_duration;
 static uint64_t g_frames;
 static unsigned g_seq;
@@ -79,6 +79,10 @@ static int g_started_pts_ms;       /* PTS the current helper was started at */
 static int g_hold_frame;            /* a frame in g_in is waiting for the audio clock */
 static long long g_av_lag_ms = 180; /* decoder-to-speaker lag compensated in sync */
 static unsigned g_aac_jobs, g_aac_matched;
+
+/* Host tests link video.c without the S5L composer; the real symbol is in
+ * s5l8702.c when the Classic machine is present. */
+__attribute__((weak)) int s5l8702_video_layout_held(void) { return 0; }
 
 static long long now_ms(void) {
     struct timespec ts;
@@ -561,7 +565,8 @@ static int decode_start_at(int start_ms) {
     g_paused_total = 0;
     g_dsp_jobs = 0;
     g_dsp_job_at = 0;
-    g_started = now_ms() - start_ms;
+    g_started_wall = now_ms();
+    g_started = g_started_wall - start_ms;
 
     g_pid = fork();
     if (g_pid == 0) {
@@ -889,6 +894,15 @@ void video_classic_tick(int plane_active, int plane_valid, uint64_t dsp_jobs) {
         classic_start();
     }
 
+    /* A seek can stop the decoder (plane realloc, DSP jobs pause) without a
+     * new movie read. Fresh AAC or a pending seek target restarts the picture
+     * at the guest clock so audio does not run on over a blank plane. */
+    if (!g_active && !g_eof && plane_active && g_file[0] && g_idx_valid &&
+        (g_sync_target_ms >= 0 ||
+         (g_audio_pts_valid && now - g_audio_pts_at < 500))) {
+        classic_start();
+    }
+
     if (g_active) {
         if (plane_active) {
             g_plane_lost_at = 0;
@@ -919,9 +933,12 @@ void video_classic_tick(int plane_active, int plane_valid, uint64_t dsp_jobs) {
             g_dsp_jobs = dsp_jobs;
             g_dsp_job_at = now;
         }
-        if (now - g_started >= 1500 && now - g_dsp_job_at >= 700) {
-            if (!plane_valid) video_stop();
-            else video_pause(1);
+        /* Grace is wall time since this helper started, not film PTS: a seek
+         * backdates g_started by start_ms, which would skip the 1.5 s window
+         * and stop the decoder on the first tick while the plane is reallocating. */
+        if (now - g_started_wall >= 1500 && now - g_dsp_job_at >= 700) {
+            if (!plane_valid && !s5l8702_video_layout_held()) video_stop();
+            else if (plane_valid) video_pause(1);
         } else if (now - g_dsp_job_at < 700) {
             video_pause(0);
         }

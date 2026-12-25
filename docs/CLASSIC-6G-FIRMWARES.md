@@ -78,22 +78,19 @@ It needs no resource volume: its fonts ship in `/.rockbox`. So a disk that
 panics retail and Reprise boots Rockbox 6G fine — which makes Rockbox the
 control when a disk is suspect.
 
-## The forks in this tree are **not** Classic builds
+## PodBox and RockPod
 
-`firmware/.cache/rockbox/forks/podbox` and `.../rockpod` both hold
-`rockbox-ipodvideo-5g.zip`, and each zip installs `.rockbox/rockbox.ipod` — the
-iPod Video install format. **PodBox and RockPod as held here target the PP5022
-(Video/5G), not the S5L8702.** They are evidence about the Video machine and say
-nothing about Classic hardware. A Classic-targeted fork would ship a
-`rockbox.bin` for `ipod6g`, as the stock 6G build does.
+Both publish a build for the `ipod6g`, and those are the ones a package carries
+(`firmware/latest-inputs.json` has the versions and the SHA-256 of each). A build for the
+Classic installs `.rockbox/rockbox.ipod` with the model mark `ip6g`. A file named
+`rockbox-ipodvideo-*.zip` is for the iPod Video: it says nothing about Classic hardware.
 
-RockPod itself does target the Classic: its source builds `ipod6g` by
-default. A build made from it on 2026-12-22 booted on the Classic machine and
+RockPod's source builds `ipod6g` by default. A build made from it on 2026-12-22 booted on the Classic machine and
 passed USB storage and HID through the bridge on the USB rig
 (`docs/evidence/2026-12-22-rockpod-classic-usb/`). It presents two USB
 configurations (storage + HID, and USB Audio), and its INQUIRY carries the
-drive's own identity (`APPLE HD`) rather than `Apple`. No Classic PodBox build
-has been found.
+drive's own identity (`APPLE HD`) rather than `Apple`. PodBox 26.12.19 has no
+plugin loader, so `.rock` plugins cannot run in it.
 
 ## The Mikey chip, and why it is a firmware fact
 

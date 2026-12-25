@@ -6,7 +6,7 @@ journal it says so.
 
 ## State of the test player
 
-- Y2 reachable at `192.168.1.248` (Wi-Fi SSH). USB-C port has **no host**
+- Y2 reachable at `Y2_ADDRESS` (Wi-Fi SSH). USB-C port has **no host**
   (`/sys/class/udc/musb-hdrc.4.auto` = `not attached`), so the Mac cannot see a
   vPod USB device yet.
 - Guest: RepriseOS 2.0.5 on the Classic disk image. 37 RVX in

@@ -27,9 +27,9 @@ The password is never printed and never written to the evidence folder.
 
 Usage:
   tools/proof-mail --area fm --claim "the Radio menu plays 98.5 MHz" \
-      --evidence docs/evidence/2026-12-15-fm-radio \
+      --evidence docs/evidence/DATE-fm-radio \
       --attach radio.png --attach station.m4a \
-      --build runner-y2=06ac841d --command "tools/y2-lab shot /tmp/p.png" \
+      --build runner-y2=06ac841d --command "tools/panel-shot radio.png" \
       --observed "Radio row present" --not-observed "RDS text" \
       --next "email the FM gate to the owner"
 

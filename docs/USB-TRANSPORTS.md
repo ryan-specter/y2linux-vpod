@@ -5,10 +5,9 @@ The vPod's iPod reaches a computer in one of three ways: the **cable**, **USB/IP
 gives the command for each pair, the latency the path adds, how that latency is
 measured, and what has actually been measured.
 
-Machines: **player** (Y2, Wi-Fi `192.168.1.108`, USB network `10.42.0.1`),
-**linux** (this workstation, `192.168.1.253`), **mac** (`192.168.1.217` since
-2026-12-06; it was `192.168.1.173` on 2026-12-05, and `tools/peers` holds the
-current address).
+Machines: **player** (Y2, Wi-Fi `Y2_ADDRESS`, USB network `10.42.0.1`),
+**linux** (this workstation, `LINUX_ADDRESS`), **mac** (`MAC_ADDRESS`). `tools/peers`
+is the table of machines.
 Background and setup live in `docs/USB-IP-LINK.md` (runbook) and
 `docs/USB-MATRIX.md` (generated reachability table); recorded throughput
 passes are in `docs/USB-MEASUREMENTS.tsv`.
@@ -44,16 +43,16 @@ stands, ⏸ runnable but not run (reason given).
 |---|---|---|---|---|
 | player → linux | cable | plug in; `lsusb -d 05ac:` shows `05ac:1209` | SCSI round trip ~5 ms through the guest bridge (was ~14 ms before the eventfd wake) | 📄 2026-12-04 23:22 handoff log; ⏸ 2026-12-06: cable not on this PC (`lsusb` has no `05ac` device) |
 | player → mac | cable | plug in; `/usr/sbin/system_profiler SPUSBDataType`, `diskutil list` | bridge, Mac session 2026-12-06 00:08–00:13Z: 1.7–4.0 ms command → first data, 0.5–2.0 ms data phase | ✅ read from the player's bridge log (Mac's own test, not mine); no Mac-side figure |
-| player → linux | USB/IP, player exports | player: `firmware/poc/usbip/usbip-export.sh`; linux: `sudo usbip attach -r 192.168.1.108 -d usbip-vudc.0` | none: never attaches | ⛔ this usbip build has no vUDC serving code (`bind` answers "device with the specified bus ID does not exist") |
-| linux → player | USB/IP | linux: `usbip bind -b 11-1; usbipd -D`; player: `usbip attach -r 192.168.1.253 -b 11-1` | attach 1100 ms; 2.72 MB/s bulk read (dummy_hcd gadget, 8 MiB) | 📄 `docs/USB-MEASUREMENTS.tsv` (2026-12-05 04:0x) |
+| player → linux | USB/IP, player exports | player: `firmware/poc/usbip/usbip-export.sh`; linux: `sudo usbip attach -r Y2_ADDRESS -d usbip-vudc.0` | none: never attaches | ⛔ this usbip build has no vUDC serving code (`bind` answers "device with the specified bus ID does not exist") |
+| linux → player | USB/IP | linux: `usbip bind -b 11-1; usbipd -D`; player: `usbip attach -r LINUX_ADDRESS -b 11-1` | attach 1100 ms; 2.72 MB/s bulk read (dummy_hcd gadget, 8 MiB) | 📄 `docs/USB-MEASUREMENTS.tsv` (2026-12-05 04:0x) |
 | linux → linux | USB/IP over loopback (control plane) | `usbipd -t 3240` as the desktop user; `tools/usbip-rtt 127.0.0.1` | connect 0.05 ms; devlist **10.80 ms** median (2026-12-06 07:04Z; earlier 11.05 / 11.09 / 13.32 ms; daemon cost, not network) | ✅ below |
-| linux → linux via mac | USB/IP over SSH tunnel (mac hop) | `ssh -i ~/.ssh/mac_ed25519 -N -L 13240:192.168.1.253:3240 ryan@192.168.1.217`; `tools/usbip-rtt 127.0.0.1 13240` | devlist **31.32 ms** median, 118.77 ms p95 (2026-12-06 07:05Z): **+20.5 ms** over direct per connection; **4.65 ms** per message once the channel is open | ✅ below (three runs agree) |
+| linux → linux via mac | USB/IP over SSH tunnel (mac hop) | `ssh -i ~/.ssh/mac_ed25519 -N -L 13240:LINUX_ADDRESS:3240 ryan@MAC_ADDRESS`; `tools/usbip-rtt 127.0.0.1 13240` | devlist **31.32 ms** median, 118.77 ms p95 (2026-12-06 07:05Z): **+20.5 ms** over direct per connection; **4.65 ms** per message once the channel is open | ✅ below (three runs agree) |
 | linux → linux | USB/IP over SSH to itself (crypto cost alone) | `ssh -o UserKnownHostsFile=firmware/.cache/self_known_hosts -N -L 13241:127.0.0.1:3240 deck@127.0.0.1` | — | ⏸ host key now verified (scan = `/etc/ssh/ssh_host_ed25519_key.pub`, `SHA256:UhBW…obbQ`), but `deck` has no key authorized for itself (`Permission denied (publickey,password)`); adding one changes the owner's login config, so it was not added |
-| linux → player | USB/IP over SSH tunnel | `ssh -i ~/.ssh/y2_ed25519 -N -R 3240:127.0.0.1:3240 root@192.168.1.108`; player: `usbip attach -r 127.0.0.1 -b 11-1` | **2.32 ms** median per message through an open channel (07:05Z; p95 38.38, max 102.35; 01:0xZ run 2.10 / 11.51) | ⛔ as configured: both player dropbear instances run with `-j -k` ("Disable local / remote port forwarding"), and the forward is refused with `administratively prohibited`. The tunnel must start on linux anyway: the player's dropbear client cannot reach a current OpenSSH (`docs/REMOTE-LAB.md`). Enabling it is a player config change for the owner to decide |
+| linux → player | USB/IP over SSH tunnel | `ssh -i ~/.ssh/y2_ed25519 -N -R 3240:127.0.0.1:3240 root@Y2_ADDRESS`; player: `usbip attach -r 127.0.0.1 -b 11-1` | **2.32 ms** median per message through an open channel (07:05Z; p95 38.38, max 102.35; 01:0xZ run 2.10 / 11.51) | ⛔ as configured: both player dropbear instances run with `-j -k` ("Disable local / remote port forwarding"), and the forward is refused with `administratively prohibited`. The tunnel must start on linux anyway: the player's dropbear client cannot reach a current OpenSSH (`docs/REMOTE-LAB.md`). Enabling it is a player config change for the owner to decide |
 | player or linux → mac | USB/IP (any) | — | — | ⛔ macOS has no USB/IP client (`vhci`); the Mac can only relay TCP, as in the mac-hop row |
 | mac → linux | USB/IP | — | — | ⛔ macOS has no USB/IP server either |
 
-## Measured 2026-12-05 (on linux, Mac then at 192.168.1.173)
+## Measured 2026-12-05 (on linux)
 
 Device: the workstation's `dummy_hcd` mass-storage gadget, busid `11-1`
 (`1d6b:0104`), already bound to `usbip-host`. `usbipd` was started as the
@@ -65,7 +64,7 @@ $ tools/usbip-rtt 127.0.0.1 3240 50
 connect ms  min/median/p95  0.03 / 0.05 / 0.08
 devlist ms  min/median/p95  9.88 / 11.05 / 12.24
 
-$ tools/usbip-rtt 192.168.1.253 3240 50        # own LAN address: same stack
+$ tools/usbip-rtt LINUX_ADDRESS 3240 50        # own LAN address: same stack
 devlist ms  min/median/p95  10.03 / 11.04 / 11.72
 
 # tunnel: linux -> ssh -> mac -> TCP back to linux:3240
@@ -75,7 +74,7 @@ devlist ms  min/median/p95  28.20 / 31.47 / 117.26
 ```
 
 The same tunnel gave 31.48 / 121.57 on a first 50-sample run. Context for
-the tail: `ping 192.168.1.173` (20 packets) was 3.7 / 24.9 / 207 ms
+the tail: `ping MAC_ADDRESS` (20 packets) was 3.7 / 24.9 / 207 ms
 min/avg/max, and opening one SSH session to the Mac took 205 ms.
 
 A 2026-12-05 13:14Z rerun with 20 samples, after the code and Mac host had
@@ -102,24 +101,24 @@ Reading it:
 
 Same device (`dummy_hcd` gadget, busid `11-1`) and the same unprivileged
 `usbipd -t 3240`, stopped afterwards. The player was reachable over Wi-Fi this
-time (`192.168.1.108`), but not over USB networking (`10.42.0.1`: 100 % loss),
+time (`Y2_ADDRESS`), but not over USB networking (`10.42.0.1`: 100 % loss),
 and its cable was not on this PC.
 
 ```text
 $ tools/usbip-rtt 127.0.0.1 3240 100
 connect ms  min/median/p95  0.03 / 0.05 / 0.07
 devlist ms  min/median/p95  9.85 / 11.09 / 12.11
-$ tools/usbip-rtt 192.168.1.253 3240 100
+$ tools/usbip-rtt LINUX_ADDRESS 3240 100
 devlist ms  min/median/p95  9.75 / 11.20 / 12.11
 
-# mac hop: ssh -N -L 13240:192.168.1.253:3240 ryan@192.168.1.217
+# mac hop: ssh -N -L 13240:LINUX_ADDRESS:3240 ryan@MAC_ADDRESS
 $ tools/usbip-rtt 127.0.0.1 13240 200
 connect ms  min/median/p95  0.04 / 0.06 / 0.09
 devlist ms  min/median/p95  28.58 / 31.56 / 120.58
 
-# player hop: ssh -N -L 13242:192.168.1.253:3240 root@192.168.1.108
+# player hop: ssh -N -L 13242:LINUX_ADDRESS:3240 root@Y2_ADDRESS
 channel 2: open failed: administratively prohibited:
-# player: /proc/1689/cmdline = dropbear -F -E -R -j -k -p 192.168.1.108:22 ...
+# player: /proc/1689/cmdline = dropbear -F -E -R -j -k -p Y2_ADDRESS:22 ...
 # dropbear -h: "-j Disable local port/stream forwarding"
 #              "-k Disable remote port/stream forwarding"
 
@@ -169,7 +168,7 @@ no `05ac` device), and `10.42.0.1` answered 0 of 3 pings. Raw output is in
 $ tools/usbip-rtt 127.0.0.1 3240 100
 connect ms  min/median/p95  0.03 / 0.05 / 0.08
 devlist ms  min/median/p95  9.66 / 10.80 / 11.78
-$ tools/usbip-rtt 192.168.1.253 3240 100
+$ tools/usbip-rtt LINUX_ADDRESS 3240 100
 devlist ms  min/median/p95  9.72 / 10.96 / 11.92
 $ tools/usbip-rtt 127.0.0.1 13240 200        # mac hop, ssh -N -L as above
 connect ms  min/median/p95  0.04 / 0.06 / 0.10
@@ -177,9 +176,9 @@ devlist ms  min/median/p95  27.95 / 31.32 / 118.77
 
 $ tools/ssh-echo-rtt 200 --                  # local cat, no ssh
 echo ms  min/median/p95/max  0.00 / 0.01 / 0.01 / 0.01  (n=200)
-$ tools/ssh-echo-rtt 200 -- -i ~/.ssh/mac_ed25519 -o IdentitiesOnly=yes ryan@192.168.1.217
+$ tools/ssh-echo-rtt 200 -- -i ~/.ssh/mac_ed25519 -o IdentitiesOnly=yes ryan@MAC_ADDRESS
 echo ms  min/median/p95/max  3.53 / 4.65 / 6.04 / 98.74  (n=200)
-$ tools/ssh-echo-rtt 200 -- -i ~/.ssh/y2_ed25519 -o IdentitiesOnly=yes root@192.168.1.108
+$ tools/ssh-echo-rtt 200 -- -i ~/.ssh/y2_ed25519 -o IdentitiesOnly=yes root@Y2_ADDRESS
 echo ms  min/median/p95/max  1.88 / 2.32 / 38.38 / 102.35  (n=200)
 
 # 50 pings at 0.2 s
@@ -191,7 +190,7 @@ mac     328 280 186 187 249 183 246 200 196 282
 player  374 267 283 327 340 209 336 270 220 335
 
 # player: both dropbear listeners still have -j -k (forwarding off)
-/usr/sbin/dropbear -F -E -R -j -k -p 192.168.1.108:22 -K 10 -I 600 ...
+/usr/sbin/dropbear -F -E -R -j -k -p Y2_ADDRESS:22 -K 10 -I 600 ...
 ```
 
 How the medians held across the three passes:
@@ -213,7 +212,7 @@ the day of a long sync.
 
 **The Mac's sshd reaches the LAN while the Mac's agent cannot.** The mac-hop
 tunnel worked at 07:05Z: the Mac's `sshd` opened the TCP connection back to
-`192.168.1.253:3240`. At 06:17Z the Mac's own agent reported `No route to
+`LINUX_ADDRESS:3240`. At 06:17Z the Mac's own agent reported `No route to
 host` for every LAN address from its process. That fits a per-process block
 (macOS Local Network privacy applies to apps, not to system daemons such as
 `sshd`) better than a routing fault. It does not prove it. The practical

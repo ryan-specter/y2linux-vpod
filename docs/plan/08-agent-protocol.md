@@ -158,7 +158,7 @@ Rules:
 
 Evidence kept in the folder is not the owner's proof until it reaches him.
 Every milestone he can see or hear ends with an email to
-`itsryanspecter@gmail.com`, subject `[vPod] <area>: <claim> (<date>)`, and the
+the owner (`tools/proof-mail` knows the address), subject `[vPod] <area>: <claim> (<date>)`, and the
 proof **attached**: a panel frame, a camera video, a microphone recording or
 the host's own output. Send it with `tools/proof-mail`; the tool refuses a
 message with no attachment, no evidence folder, no `Next:` line or more than

@@ -773,6 +773,7 @@ static int fb_once(void)
     ctx.width = var.xres;
     ctx.height = var.yres;
     ctx.crtc_set = 1;               /* the kernel already scans this buffer */
+    ctx.status = "Starting Iridium";
     render_frame(&ctx);
     msync(map, len, MS_SYNC);
     munmap(map, len);

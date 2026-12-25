@@ -84,7 +84,7 @@ def preview_notes():
     """Explanation, the preview table, Discord status and freeze link."""
     return ('<p><strong>Choose your iPod Classic firmware.</strong> These are the iPod Classic firmwares available to install on an Innioasis Y2. The project runs the firmware you choose: the one you remember, the community builds that keep it moving, or a Rockbox fork with a different plan. Forks sit at the top; RepriseOS and Rockbox are the recommended picks for most people. Iridium Full waits at the bottom for power users, tinkerers and developers who want the Linux desktop. Every firmware is its own install.</p>'
             '%s'
-            '<p><strong>Video playback.</strong> The 24 December RepriseOS preview fixes movie playback and scrubber seeking, confirmed on the Y2. Rockbox 4.0 plays MPEG-1 video with sound and hold-to-seek, confirmed on the test bench; Y2 playback is not yet measured. <a href="../progress/">What works tonight</a> has the details.</p>'
+            '<p><strong>This is a preview.</strong> Most of it works. Some things still go wrong, and <a href="../progress/#limits">Known problems today</a> is a short list of them. Read it before you install.</p>'
             '<p><strong>The Quick Menu works on every firmware.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen. Bluetooth, Wi-Fi and Audio Output settings are inside. On Rockbox, PodBox and RockPod, the Wi-Fi and Bluetooth add-ons are a work in progress; the Quick Menu still works there.</p>'
             '<p id="discord">%s Report a bug by <a href="%s">opening a new issue</a>.</p>'
             '<p>From 24 December 2026 the preview tree is frozen so people can open pull requests against a known tip. '
@@ -125,7 +125,7 @@ scene('night', '<h2 class="off">The two buttons to&nbsp;remember.</h2><div class
 <tr><th>stop your pocket from skipping songs</th><td>press Power briefly. Hold turns on, so the wheel, buttons and Quick Menu do nothing while the music keeps playing. Press Power again to unlock.</td></tr>
 <tr><th>record your voice, or listen to FM radio</th><td>not yet, sorry. <a href="../ipod-classic/#not-yet">We’re working on both</a>.</td></tr>
 </tbody></table></div>
-<p>A few of these days have only happened on our test bench so far. <a href="../progress/">What works tonight</a> says which ones.</p>
+<p>A few of these days have only happened on our test bench so far. <a href="../progress/">What works so far</a> says which ones.</p>
 </div></section>''' +
 onward('pink', 'guide/', 'Before Monday, a quick start.', 'Getting started'))
 
@@ -158,9 +158,9 @@ scene('night', '<h2 class="left5">Then we taught it to go&nbsp;online.</h2><p cl
   ('wheel/more-0.png', 320, 240, 'Get More in RepriseOS', '<strong>Get More.</strong> A shelf of games, apps and additions, right inside the iPod.'),
   ('ytm.png', 320, 240, 'YouTube Music in RepriseOS', '<strong>YouTube Music.</strong> Find a song with the wheel and keep it for the train.'),
   ('radio.png', 480, 360, 'Settings in RepriseOS on the player, with Bluetooth and Wi-Fi in the list', '<strong>Wi-Fi and Bluetooth.</strong> In Settings, between Appearance and Audiobooks, where you’d look for them.')])) +
-scene('paper', '<h2 class="left">Films play, and you can jump through&nbsp;them.</h2><div class="right big"><p><strong>Video playback is fixed in the 24 December preview build.</strong> H.264 movies play with sound, pause and resume, and replay from the start. While a film plays, press Select/OK to open the scrubber: turn the wheel to move the playhead, then press Select/OK to jump there. This was checked on the Y2 with the rebuilt package.</p><p>Holding Next or Previous on a film still leaves a green picture after you let go. That fix is still to come. <a href="../progress/">What works tonight</a> lists it.</p></div>' + strip([
-  ('video-reprise-play.png', 480, 360, 'An Earth frame playing in the Movies player on the Y2', '<strong>Playback.</strong> Real decoded frames, with sound from the guest.'),
-  ('video-reprise-scrub.png', 480, 360, 'The scrubber over a film, showing 0:00 / -0:30', '<strong>Scrubbing.</strong> Select/OK opens the scrubber; the wheel moves the playhead; Select/OK jumps.')])) +
+scene('paper', '<h2 class="left">Films are on their&nbsp;way.</h2><div class="right big"><p>Short clips have played on the Y2, with pause and with the scrubber. Longer films can freeze, turn green or stay black when you jump. That part is being rewritten.</p><p><a href="../progress/#limits">Known problems today</a> says when it’s done.</p></div>' + strip([
+  ('video-reprise-play.png', 480, 360, 'A picture of the Earth in the Movies player', '<strong>A test clip on the Y2,</strong> 24 December.'),
+  ('video-reprise-scrub.png', 480, 360, 'The scrubber over a film, showing 0:00 / -0:30', '<strong>The scrubber.</strong> Press Select/OK, turn the wheel, press Select/OK again.')])) +
 scene('yellow', '<h2 class="left">Yes, the games.</h2><p class="big right">Somewhere in a drawer you still have a high score. The old click-wheel games run again, and next to them the new ones fans have written since: a 2048, and arcade favourites like PAC-MAN. Here is what they look like on the wheel.</p>' + strip([
   ('game-bejeweled.png', 320, 240, 'Bejeweled on the iPod: a full board, one red gem selected', 'Bejeweled.'),
   ('game-pacman.png', 320, 240, 'PAC-MAN played with the click wheel: 70 points on stage 1', 'PAC-MAN.'),
@@ -188,9 +188,9 @@ page('rockbox/', 'Rockbox on the Y2 with vPod, the iPod Classic emulator', 'Rock
 lead('The rebel.', 'Rockbox has been throwing out the software on music players since 2001. It wasn’t going to skip this one. This is the most feature-complete and stable Rockbox port for the Y2, because it runs the stable iPod Classic Rockbox firmware itself.', y2('rockbox-audio.png', 320, 240, 'A song playing in Rockbox')) +
 scene('night', '<h2 class="left">It plays what you&nbsp;have.</h2><div class="right big"><p>FLAC, Ogg, that one strange file from 2004. No library to build, no computer to ask. Drop a folder on the card and press play.</p><p>Then change the way it looks, the way it sounds, the way it scrolls. Rockbox has a setting for everything, and a setting for how you’d like to see the settings.</p></div>') +
 scene('orange', '<div class="left5">' + img('rockbox-plugins.png', 1024, 620, 'Six Rockbox screens in two themes with our add-ons for Wi-Fi, Bluetooth and YouTube Music') + '</div><div class="right7"><h2>It keeps its own&nbsp;style.</h2><p class="big">We added Wi-Fi, Bluetooth and YouTube Music here too. They wear whatever theme you picked, because telling Rockbox what to wear has never worked for anyone.</p><p class="big"><strong>The Bluetooth and Wi-Fi add-ons are a work in progress.</strong> They are preview versions. They can change, and not every Rockbox build carries every part yet.</p><p class="big"><strong>The Quick Menu always works.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any firmware, and Bluetooth, Wi-Fi and Audio Output settings are there.</p></div>') +
-scene('paper', '<h2 class="left">Films play here&nbsp;too.</h2><div class="right big"><p>Rockbox’s MPEG player plays MPEG-1 (320 by 240) video with picture and sound. Hold Previous to rewind and Next to fast-forward, then let go to carry on. The player’s own on-screen display shows the time and volume.</p><p><strong>Test bench so far.</strong> This passed on our test bench with Rockbox 4.0. It has not been measured on the Y2 yet, and software decoding is slow on the bench. <a href="../progress/">What works tonight</a> says when that changes.</p></div>' + strip([
-  ('video-rockbox-play.png', 320, 240, 'A decoded Earth frame in Rockbox’s MPEG player, with time and volume', '<strong>Playback.</strong> Picture and sound from Rockbox’s own MPEG player.'),
-  ('video-rockbox-seek.png', 1280, 480, 'Eight frames across rewind, release and fast-forward in Rockbox', '<strong>Seeking.</strong> Hold Previous or Next to rewind or fast-forward; let go to carry on.')])) +
+scene('paper', '<h2 class="left">It has a film player&nbsp;too.</h2><div class="right big"><p>Rockbox plays MPEG-1 films of 320 by 240. Hold Previous or Next to move through them, then let go.</p><p>So far that has only run on our test bench, with sound and a little slowly. <a href="../progress/">What works so far</a> says when somebody has watched one on a Y2.</p></div>' + strip([
+  ('video-rockbox-play.png', 320, 240, 'A picture of the Earth in Rockbox’s film player, with time and volume', '<strong>On the test bench.</strong> Rockbox’s own film player.'),
+  ('video-rockbox-seek.png', 1280, 480, 'Eight pictures while moving back and forth through a film in Rockbox', '<strong>Moving through it.</strong> Hold Previous or Next, then let go.')])) +
 scene('yellow', '<h2 class="off">A few things to&nbsp;know.</h2><div class="off big"><p>Rockbox can’t read a card laid out for a Mac. Card setup always makes a Windows-format (FAT32) card, which works with Macs too.</p><p>And it shares the songs with the iPod. Same card, same folder, two very different opinions about how to play them.</p><p>FM radio and voice recording <a href="../ipod-classic/#not-yet">don’t work yet</a>, not even for a rebel.</p><p><strong>Bluetooth and Wi-Fi add-ons are a work in progress.</strong> For Bluetooth, Wi-Fi and Audio Output settings at any time, hold Menu/Back and Select/OK together to open the Quick Menu. It works on every firmware, including Rockbox, PodBox and RockPod.</p><p>Rockbox runs on our test bench with sound. Its first real run on the player itself is still ahead of us, and <a href="../progress/">we’ll say so when it has happened</a>.</p><p>After Rockbox is on the player, read <a href="../guide/rockbox/">Getting started with Rockbox</a>.</p></div>') +
 updater_lander('Rockbox', 'cyan', 'https://github.com/y1-community/rockbox-vpod', '4.0') +
 onward('cyan', 'lxde/', 'One more. You won’t believe this one.', 'A desktop in your pocket.'))
@@ -225,7 +225,7 @@ lead('Small things, done&nbsp;well.', 'Not a tour of features. A pile of ordinar
 <tr><th>It has stopped answering</th><td><a href="#stuck">Restart it, or wake the USB</a></td></tr>
 <tr><th>You would like to begin again</th><td><a href="#again">Keep the music, or erase the card</a></td></tr>
 </tbody></table></div>
-<p>Some of these have only happened on our test bench so far. <a href="../progress/">What works tonight</a> says which, plainly.</p>
+<p>Some of these have only happened on our test bench so far. <a href="../progress/">What works so far</a> says which, plainly.</p>
 </div></section>''' +
 day('train', 'yellow', 'The 7:42, one hand on the&nbsp;rail.', 'You don’t want to choose. You want the player to choose. Turn to Shuffle Songs in the first menu, press Select/OK, and put it in your coat. Press Power once to turn Hold on, so the bag strap can’t skip a song. Press Power again to unlock it.',
     ['Music', 'Shuffle Songs', 'Select/OK', 'Power: Hold on'], img('wheel/now-0.png', 320, 240, 'Now Playing: Sugar Plum Fairy from The Nutcracker'), 'bleed') +
@@ -245,14 +245,14 @@ day('computer', 'lime', 'The album you ripped at the&nbsp;weekend.', 'Plug in th
 <p>Almost everything that makes it a music player. Songs, playlists, Cover Flow, Shuffle Songs, Bluetooth and Rockbox all come from the card in your hand. Wi-Fi is only for the extra shelves and for fetching new music: additions from Extras, a song from YouTube Music. On a long ride through no bars, the player does not even ask.</p>
 <h2 id="find">A song you only heard&nbsp;once</h2>
 <p>Open Extras, then YouTube Music. The first time, it gives you a short code to type into the page it names on your phone or computer. Then search for what you remember, choose the one with the right cover, and watch the download bar. On the test bench it joins the rest of your library, so Shuffle Songs finds it later. That last step is still being finished on the player.</p>
-<p>The last step has been checked furthest on our test bench. <a href="../progress/">What works tonight</a> says where it has reached on the player.</p>
+<p>The last step has been checked furthest on our test bench. <a href="../progress/">What works so far</a> says where it has reached on the player.</p>
 <p>Rockbox, PodBox and RockPod have <a href="../guide/rockbox/">their own getting started guide</a>, because they play folders rather than an iTunes library.</p>
 <h2 id="card">The card that came out of a&nbsp;Mac</h2>
 <p>Card setup, resets and erases make a Windows-format (FAT32) card. It is at home almost everywhere, including Macs, and it is the only kind Rockbox can read. A Mac card (HFS+) is an experimental option for developers only, under Iridium’s Settings, Developer.</p>
 <p>Already set up as a Mac card? Open Settings, Reset, Set up again to make it FAT32. That erases the iPod’s part of the card, so you fill it again afterwards. Everything else on the card stays where it is.</p>
 <h2 id="rockbox">Rockbox, PodBox and RockPod</h2>
 <p>Apple’s iPod software follows the iPod’s rules, and RepriseOS builds on the same habits. Rockbox follows yours: folders as deep as you like, FLAC and Ogg, an equalizer with more bands than most people have opinions. PodBox and RockPod are two Rockbox forks made for the iPod classic by <a href="https://github.com/anthonyfletcher/podbox">Anthony Fletcher</a> and <a href="https://github.com/nuxcodes/rockpod">nuxcodes</a>.</p>
-<p>Each firmware has its own first-install package: iPod classic, RepriseOS, Rockbox, PodBox and RockPod. A package boots straight into the firmware it carries. Choose the one you want to listen with. Rockbox has played with sound on our test bench; its first real run on the player itself is still ahead of us, and <a href="../progress/">What works tonight</a> says when that changes.</p>
+<p>Each firmware has its own first-install package: iPod classic, RepriseOS, Rockbox, PodBox and RockPod. A package boots straight into the firmware it carries. Choose the one you want to listen with. Rockbox has played with sound on our test bench; its first real run on the player itself is still ahead of us, and <a href="../progress/">What works so far</a> says when that changes.</p>
 <h2 id="stuck">When it stops&nbsp;answering</h2>
 <ol class="steps">
 <li><strong>Restart the iPod.</strong> Hold Menu/Back and Select/OK together, choose Restart iPod, and let it come back. Your music isn’t touched.</li>
@@ -524,36 +524,29 @@ tools/site-check               links, images, credits and copy checks for this s
 scene('lime', '<h2 class="left">Made by one person and a&nbsp;crowd.</h2><p class="big right"><a href="https://ko-fi.com/teamslide">Ryan Specter</a> makes Iridium and vPod with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. A real player on the desk keeps everybody honest. The knowledge underneath belongs to people who’ve studied iPods for twenty years. <a href="../credits/">Meet them.</a></p>') +
 onward('pink', 'credits/', 'None of this started with us.', 'Nobody builds this alone.'))
 
-page('progress/', 'What works tonight', 'An honest list: what has worked on the player itself, what works on the test bench, and what is still being written.', 'lime',
-lead('What works tonight.', 'Three kinds of true. It worked on the player in our hands. It works on the test bench. Or not yet.', img('wheel/main-6.png', 320, 240, 'The iPod’s Settings row with its free space', lazy=False)) +
-'''<article class="read">
-<p>The bench is a computer that behaves like the Y2 and runs the very same software, so we can crash it as often as we like. It’s good at finding mistakes and bad at proving there are none. Only the player can do that, which is why the first column is the one that counts.</p>
-<p>Last written on 24 December 2026. Where a check happened on the player later that day, the table says so.</p>
-<div class="scroll wide"><table><thead><tr><th>What</th><th>On the player</th><th>On the bench</th><th>Still to come</th></tr></thead><tbody>
-<tr><th>RepriseOS starts, menus, wheel</th><td>Yes</td><td>Yes</td><td>Side by side with a real iPod classic</td></tr>
-<tr><th>Songs from Finder on a Mac</th><td>Yes, 22 December: synced, ejected, played</td><td>Yes</td><td>Windows, Linux, and a Mac card on the player</td></tr>
-<tr><th>USB passthrough</th><td>Yes, 24 December: confirmed working. With disk use disabled again in the menus, the iPod is not blocked by the Connecting/Synchronizing screen</td><td>Yes</td><td>Windows and Linux on the player</td></tr>
-<tr><th>Songs you hear</th><td>Played, but not yet recorded with a microphone</td><td>Yes. Mono songs crashed until 23 December, now they play</td><td>Speaker, headphones and Bluetooth, measured</td></tr>
-<tr><th>Video (RepriseOS)</th><td>24 December: playback, pause/resume, replay and scrubber-OSD seeking work on the Y2 with the rebuilt runner. Three audio-clock sync bugs were fixed</td><td>Host decoder and audio-clock tests pass</td><td>Fix held Previous/Next recovery on the player (green plane); check the other movies</td></tr>
-<tr><th>Video (Rockbox)</th><td>Not yet tested on the Y2</td><td>24 December: stock Rockbox 4.0 MPEG-1 playback and held Previous/Next seek pass on the Colima rig (software decode is slow on the rig)</td><td>Measure playback on the Y2</td></tr>
-<tr><th>First set-up of an empty card</th><td>Once, Windows card</td><td>Both kinds of card</td><td>Again with the new package, start to finish</td></tr>
-<tr><th>Click wheel games</th><td>Yes, 23 December: Pirates of the Caribbean starts. The full set was not retested</td><td>Yes: Bejeweled, PAC-MAN, Tetris, Vortex and others start and play</td><td>A full play-through on the player</td></tr>
-<tr><th>Get More</th><td>Yes, 23 December: Get More works</td><td>Installs games, apps and additions, also on a card with none</td><td>A download followed from start to song on the player</td></tr>
-<tr><th>YouTube Music</th><td>Searches and downloads. The songs didn’t show up in the library</td><td>Yes, all the way to playing</td><td>The fix on the player</td></tr>
-<tr><th>Wi-Fi and Bluetooth menus</th><td>Yes</td><td>Yes</td><td>A headset for a whole day</td></tr>
-<tr><th>Your language stays chosen</th><td>Yes, 23 December: no language question on two starts</td><td>Yes</td><td>A gentler way to switch off</td></tr>
-<tr><th>Combination lock in Iridium</th><td>Not yet</td><td>Yes</td><td>Setting it and opening it on the player</td></tr>
-<tr><th>Leaving the lock screen</th><td>Crashed RepriseOS on 23 December</td><td>Doesn’t happen</td><td>We think we know why. The fix is being written</td></tr>
-<tr><th>Rockbox</th><td>Not on this version</td><td>Yes, with sound</td><td>Its first real run on the player</td></tr>
-<tr><th>The desktop</th><td>On an earlier version</td><td>Yes</td><td>Again on this one</td></tr>
-<tr><th>Voice recording</th><td>No</td><td>No</td><td>Connecting the Y2’s microphone to Voice Memos</td></tr>
-<tr><th>FM radio</th><td>No</td><td>Only pieces of it, in tests</td><td>Learning how Apple’s iPod Radio Remote talks to an iPod, so that the iPod’s own Radio page can tune the Y2</td></tr>
-<tr><th>Charging while it plays</th><td>Charges slowly</td><td>Can’t be tested there</td><td>A full hour, watched</td></tr>
-</tbody></table></div>
-<h2>Next on the list</h2>
-<ol class="steps"><li>Put everything that works on the bench onto the player and live with it for a day.</li><li>Teach the iPod to fall asleep properly, so it always remembers.</li><li>Make the first package for everybody, and set it up like somebody who has never seen it before. Then do that again.</li></ol>
-<p>Developers will find the tests, pictures and measurements behind every line in <a href="''' + DOC + '''FEATURES-AND-PROGRESS.md">Features and progress</a>.</p>
-<p>The requested work against what was achieved, and where the Preview Release MVP stands, is in the <a href="''' + DOC + '''MVP-RETROSPECTIVE.md">MVP retrospective</a>.</p>
+ROWS = progress.load()
+page('progress/', 'What works so far on the Innioasis Y2', 'The progress tracker of Iridium and vPod: what works on the Innioasis Y2, what works in part, what goes wrong today, and what nobody has checked on a player yet.', 'lime',
+lead('What works so&nbsp;far.', 'One line for every feature, with the day we saw it on a real Y2 and the proof. A test on a computer never counts.', img('wheel/main-6.png', 320, 240, 'The iPod’s Settings row with its free space', lazy=False)) +
+'''<article class="read progress">
+<h2>This is a&nbsp;preview.</h2>
+<p>You can use it, and it gets better every week. Some things still go wrong. This page says which, so that nothing takes you by surprise. The newest proof is from ''' + progress.day(max(r['date'] for r in ROWS)) + '''.</p>
+''' + progress.meaning() + '''
+<p>The test bench is a computer that behaves like the Y2 and runs the same software. We can crash it as often as we like. It finds mistakes. It can’t prove that there are none.</p>
+<h2 id="limits">Known problems today</h2>
+<p>Good to know before you install. What we solve leaves this list.</p>
+''' + progress.limits(ROWS) + '''
+<p>Did something else go wrong? Tell us. Write which firmware and version you have, what you pressed and what happened. A photo of the screen helps.</p>
+<p><a class="go" href="''' + DISCORD_HREF + '''">Talk to us on Discord</a> <a class="go" href="''' + NEW_ISSUE + '''">Open an issue</a></p>
+<h2 id="features">Every feature</h2>
+''' + progress.switch(ROWS) + progress.tables(ROWS) + '''
+<h2 id="to-map">Still to be mapped&nbsp;out</h2>
+<p>The iPod does these jobs with chips of its own. Before a Y2 can stand in for one of them, somebody has to work out how the iPod talks to it. What we know so far is in the <a href="''' + DOC + '''HARDWARE-MAP.md">hardware map</a>.</p>
+''' + progress.unmapped(ROWS) + '''
+<h2 id="change-a-line">Change a&nbsp;line</h2>
+<p>You tried something on your Y2 and it went better, or worse? This page is made from one file, <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/tools/site/progress.tsv">progress.tsv</a>, with one row per feature. Change the row, add your proof and build the page again. A row without proof is refused.</p>
+<pre><code>python3 tools/site/progress.py
+python3 tools/site/gen.py</code></pre>
+<p>The tests and measurements are in <a href="''' + DOC + '''FEATURES-AND-PROGRESS.md">Features and progress</a>. What was asked for, and how far it got, is in the <a href="''' + DOC + '''MVP-RETROSPECTIVE.md">retrospective</a>.</p>
 </article>''' +
 onward('pink', 'credits/', 'It took more than four weeks, really.', 'Nobody builds this alone.'))
 
@@ -563,6 +556,7 @@ lead('Take the back&nbsp;off.', 'vPod is an iPod Classic emulator. Iridium is th
 <h2>The short version</h2>
 <p>vPod runs iPod firmware for the S5L8702 (iPod classic) natively on the MT6582 of the Innioasis Y2. Guest code executes in place on a Cortex-A7. The runner supplies the MMU view, the privileged state and the devices. Iridium is the Linux side: selector, storage, radio, power, packages.</p>
 <p>The longer engineering story, including the first bring-up, the trap cost and the guest firmware differences, is in <a href="../how-it-was-built/">How it was made</a>.</p>
+<p>What has been seen on a player, and what hasn’t, is in <a href="../progress/">What works so far</a>. It is made from <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/tools/site/progress.tsv">one file with one row per feature</a>. Found something out? Change the row and add your proof.</p>
 <h2 id="paths">Three ways to build for the Y2</h2>
 <p>You can make custom firmware for the Innioasis Y2 from three starting points. This page covers the third; the Innioasis Updater developer guide covers the first and links the same publishing process.</p>
 <ol>
@@ -576,8 +570,8 @@ lead('Take the back&nbsp;off.', 'vPod is an iPod Classic emulator. Iridium is th
 <li><strong>Privileged instructions.</strong> MRS, MSR, CP15 and exception returns are replaced by trap words when a page is first executed. Each lands in the runner’s signal handler and costs about 4.2 µs.</li>
 <li><strong>Devices.</strong> The register windows stay unmapped. A fault is decoded and answered by a model in <code>s5l8702.c</code>: interrupt controllers, timers, DMA, LCD, ATA, I2S, the PMU, the click wheel and the audio DSP’s mailbox.</li>
 <li><strong>Audio.</strong> The DSP program isn’t run. A posted frame is decoded natively (minimp3, FAAD) into the slot ring that the OS reads.</li>
-<li><strong>Video.</strong> For RepriseOS, the host helper <code>podium-video</code> decodes H.264; the runner follows the guest’s own AAC clock by matching each decoded audio access unit against the movie’s sample table, then skips or restarts the picture on seeks. The 24 December Y2 run confirmed playback, pause/resume, replay and scrubber-OSD seeking (wheel moves the playhead, Center commits; log shows a 5,068 ms restart and the remaining 749 frames), and fixed three audio-clock sync bugs. Holding Next/Previous recovery remains a follow-up. For Rockbox, the stock MPEG player plays MPEG-1; playback and held Previous/Next seeking passed on the Colima rig with no Rockbox code change, and Y2 playback is not yet measured. <a href="''' + DOC + '''evidence/2026-12-24-video-swarm/repriseos-y2/README.md">RepriseOS Y2 evidence</a> and <a href="''' + DOC + '''evidence/2026-12-24-video-swarm/rockbox-video/README.md">Rockbox rig evidence</a>.</li>
-<li><strong>USB.</strong> In Default mode the guest’s own device stack drives the port through raw-gadget. In Alternative mode Linux presents the same disk and serial number. USB passthrough is confirmed working on the Y2 on 24 December; with disk use disabled again in the menus, the iPod is no longer blocked by the Connecting/Synchronizing screen.</li>
+<li><strong>Films.</strong> The helper <code>podium-video</code> decodes H.264 on the Linux side, and the runner keeps the picture in step with the iPod’s own sound. A 30-second clip played on the Y2 that way on 24 December. A longer one went green while jumping and once stayed black. The iPod’s own film chip is being mapped, so that the firmware can draw its films itself. Rockbox’s MPEG-1 player is plain ARM code and has only run on the test bench. <a href="''' + DOC + '''evidence/2026-12-24-video-swarm/repriseos-y2/README.md">Notes from the Y2</a> and <a href="''' + DOC + '''evidence/2026-12-24-video-swarm/rockbox-video/README.md">from the bench</a>.</li>
+<li><strong>USB.</strong> In Default mode the guest’s own device stack drives the port through raw-gadget. In Alternative mode Linux presents the same disk and serial number.</li>
 <li><strong>FM radio (in progress, not supported yet).</strong> The long-term goal is to reverse engineer Apple’s iPod Radio Remote and present the Y2’s tuner to the firmware in its place. The remote is a serial accessory that speaks iAP and declares the RF Tuner lingo (0x07). Once it has identified itself, the firmware shows its own Radio menu. A model of it passes our unit tests; no song has come through it on the player. <a href="''' + DOC + '''FM-RADIO.md">What we know so far</a>.</li>
 <li><strong>Microphone (in progress, not supported yet).</strong> The Classic asks a headset chip on I2C (address 0x72) whether a microphone is there before Voice Memos will record. That chip and the capture path from the Y2’s own microphone are both unfinished.</li>
 <li><strong>Neutrality.</strong> The runner branches on hardware state and never on a firmware’s name. A fix counts when RepriseOS and Rockbox have both passed on the player.</li>
@@ -710,7 +704,7 @@ scene('pink', '<h2 class="off" id="why-iridium">Why is Iridium Full&nbsp;last?</
 <h2 id="preview">Preview development builds</h2>
 <p>These are the iPod Classic firmwares available to install on an Innioasis Y2, listed as preview development builds for testers. <strong>RepriseOS and Rockbox preview releases are available in Innioasis Updater CE now.</strong> Preview builds for PodBox, RockPod, iPod classic and Iridium Full are on GitHub; more firmwares will land in Updater CE in the future. Each firmware has its own repository and release notes. Report issues by opening a new issue on <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">ryan-specter/y2linux-vpod</a>.</p>
 ''' + preview_notes() + '''
-<p>Every preview package is built honestly: the release notes say what was built, what was tested and what was not. Read <a href="../progress/">What works tonight</a> for the current hardware table, and do not treat a preview package as a finished release.</p>
+<p>Every preview package is built honestly: the release notes say what was built, what was tested and what was not. Read <a href="../progress/">What works so far</a> for the current hardware table, and do not treat a preview package as a finished release.</p>
 <div class="aside"><p><strong>Before any install:</strong> copy your music and anything else you care about off the Y2 and off the microSD card. The flash writes the player and leaves the card as it is. Put the card in after that, then follow the first-start questions. A new card is wiped and repartitioned for vPod so your iPod gets its own partition. Keep the player on charge. Do not unplug it while Updater is writing. The first boot can take longer than usual.</p></div>
 <h2>If something goes wrong</h2>
 <p>If the player does not answer, hold Power for about 10 seconds to restart the Y2, then press Power again to start it. If Updater cannot see it, try another USB cable or port and keep the player plugged in while Updater looks. The <a href="../guide/">Getting started</a> page and <a href="../examples/">Everyday examples</a> have the rest of the small answers.</p>

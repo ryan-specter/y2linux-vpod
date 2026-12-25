@@ -1245,45 +1245,40 @@ static const char *s5l_json_battery_field(const char *json, const char *key) {
     return b ? b + strlen(pattern) : NULL;
 }
 
+static int pmu_live_cable(void);     /* the cable, sampled every PMU_CABLE_POLL_US */
+
 static int s5l_host_battery(int *percent, char *state) {
     static char json[4096];
     char buf[64];
     const char *v, *path = getenv("PODIUM_POWER_JSON");
     int test_path = path && *path;
-    int cable = usb_bridge_cable();
+    /* The same sample OOCSTAT answers from. With a fresher one the edge ran
+     * ahead of the level by up to PMU_CABLE_POLL_US: a guest that reads
+     * OOCSTAT on the edge saw the old level, took a replug for "still out"
+     * and never started its USB again. */
+    int cable = pmu_live_cable();
 
     if (!test_path) path = "/run/y2/power.json";
     if (s5l_small_read(path, json, sizeof json) > 0) {
         v = s5l_json_battery_field(json, "percent");
         if (v && *v >= '0' && *v <= '9') {
             int pct = atoi(v);
-            char st = 'u';
-            if (!cable) {
-                st = 'u';
-            } else if ((v = s5l_json_battery_field(json, "full_latched")) &&
-                       !strncmp(v, "true", 4)) {
-                st = 'f';
-            } else if ((v = s5l_json_battery_field(json, "status"))) {
-                if (!strncmp(v, "\"Charging\"", 10)) st = 'c';
-                else if (!strncmp(v, "\"Full\"", 6)) st = 'f';
-                /* A cable in with the charger resting ("Not charging") is
-                 * external power without charge current: state 'r' keeps the
-                 * charger-status pin high and MBCS2 in HALT, so the guest
-                 * decides Charged/resting from the real signals. */
-                else if (!strncmp(v, "\"Not charging\"", 14)) st = 'r';
-            }
-            if (cable && st == 'u' &&
-                (v = s5l_json_battery_field(json, "charging")) &&
-                !strncmp(v, "true", 4))
-                st = 'c';
-            /* The kernel reports Discharging while it is still starting the
-             * charge (and if the charger is inhibited). The cable is present,
-             * so this is external power resting, not an on-battery reading; a
-             * guest that only hears 'u' would not show the plug until later. */
-            if (cable && st == 'u')
-                st = 'r';
+            char st;
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
+            /* Classic charge UI 0x080498b8 returns Charged (3) when
+             * 0x082b3094 reads GPIO pin 92 high, and Charging (1) when it
+             * is low. Pin 92 follows batt_state 'c'. Charged is 100 % on a
+             * cable; below that a charge source stays 'c' so the guest
+             * draws the bolt, not the plug. shortcut: kernel Not charging
+             * below 100 % still reports charging, until the gauge itself
+             * holds Full until 100 %. */
+            if (!cable)
+                st = 'u';
+            else if (pct >= 100)
+                st = 'f';
+            else
+                st = 'c';
             *percent = pct;
             *state = st;
             return 0;
@@ -1295,13 +1290,7 @@ static int s5l_host_battery(int *percent, char *state) {
         int pct = atoi(buf);
         if (pct >= 0 && pct <= 100) {
             *percent = pct;
-            *state = !cable ? 'u' : (pct >= 100 ? 'f' : 'r');
-            if (cable && s5l_small_read("/sys/class/power_supply/BAT0/status",
-                                        buf, sizeof buf) > 0) {
-                if (!strncmp(buf, "Charging", 8)) *state = 'c';
-                else if (!strncmp(buf, "Full", 4)) *state = 'f';
-                else if (!strncmp(buf, "Not charging", 12)) *state = 'r';
-            }
+            *state = !cable ? 'u' : (pct >= 100 ? 'f' : 'c');
             return 0;
         }
     }
@@ -1317,8 +1306,15 @@ static int s5l_host_power_sync(void) {
     int pct;
     char st;
 
-    if (s5l_host_battery(&pct, &st) != 0)
-        return 0;
+    if (s5l_host_battery(&pct, &st) != 0) {
+        /* No gauge: the level stays as it is, but a cable that came back is
+         * external power again. Without this edge the guest's USB driver
+         * never learns of the replug and keeps its ejected disk. */
+        if (s5l.batt_state != 'u' || !pmu_live_cable())
+            return 0;
+        pct = s5l.batt_pct;
+        st = pct >= 100 ? 'f' : 'c';
+    }
     if (pct == s5l.batt_pct && st == s5l.batt_state)
         return 0;
     s5l.batt_pct = pct;
@@ -2997,6 +2993,16 @@ int s5l8702_video_frame_valid(void) {
     struct disp_video v;
     if (!disp_video_find(&v)) return 0;
     return disp_video_host_valid && disp_video_same(&v, &disp_video_host_sig);
+}
+
+/* 1 when the guest still programs the movie plane layout the host last wrote,
+ * even if the Y/U/V addresses moved (seek / double-buffer). A layout change is
+ * the guest leaving the movie for art or a menu. */
+int s5l8702_video_layout_held(void) {
+    if (!disp_video_host_active || !disp_video_host_valid) return 0;
+    struct disp_video v;
+    if (!disp_video_find(&v)) return 0;
+    return disp_video_same_layout(&v, &disp_video_host_sig);
 }
 
 /* BT.601 limited-range YUV to RGB565, the SD video matrix the firmware's
@@ -5554,7 +5560,10 @@ void s5l8702_pmu_tick(void) {
     jack_tick();
     static unsigned power_poll_ticks = 49;   /* ~1 s at 100 housekeeping ticks/s */
 
-    if (++power_poll_ticks >= 50u) {
+    /* A moved cable does not wait for the next gauge reading: a quick pull and
+     * replug between two readings would be no edge at all for the guest. */
+    if (++power_poll_ticks >= 50u ||
+        pmu_live_cable() != (s5l.batt_state != 'u')) {
         power_poll_ticks = 0;
         s5l_host_power_poll();
     }
@@ -7846,6 +7855,50 @@ static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
 }
 #endif
 
+/* PCM WAVE in a DSP job: 8- or 16-bit, mono or stereo. Returns stereo frames
+ * written to pcm as interleaved L/R, 0 if the container is not playable PCM. */
+static int wav_pcm_frames(const uint8_t *in, uint32_t n, int16_t *pcm,
+                          unsigned max, int *song) {
+    uint32_t off = 12, data_off = 0, data_len = 0;
+    unsigned ch = 0, bits = 0, fmt = 0;
+    if (n < 44u) return 0;
+    while (off + 8u <= n) {
+        uint32_t sz = (uint32_t)in[off + 4] | ((uint32_t)in[off + 5] << 8) |
+                      ((uint32_t)in[off + 6] << 16) | ((uint32_t)in[off + 7] << 24);
+        if (off + 8u + sz > n) break;
+        if (!memcmp(in + off, "fmt ", 4) && sz >= 16u) {
+            fmt = (unsigned)in[off + 8] | ((unsigned)in[off + 9] << 8);
+            ch = (unsigned)in[off + 10] | ((unsigned)in[off + 11] << 8);
+            bits = (unsigned)in[off + 22] | ((unsigned)in[off + 23] << 8);
+        } else if (!memcmp(in + off, "data", 4)) {
+            data_off = off + 8u;
+            data_len = sz;
+            break;
+        }
+        off += 8u + sz + (sz & 1u);
+    }
+    if (fmt != 1u || (ch != 1u && ch != 2u) || (bits != 8u && bits != 16u) || !data_len)
+        return 0;
+    unsigned bpf = ch * (bits / 8u);
+    unsigned frames = data_len / bpf;
+    if (frames > max) frames = max;
+    for (unsigned i = 0; i < frames; i++) {
+        const uint8_t *s = in + data_off + i * bpf;
+        int16_t l, r;
+        if (bits == 16u) {
+            l = (int16_t)((unsigned)s[0] | ((unsigned)s[1] << 8));
+            r = ch == 2u ? (int16_t)((unsigned)s[2] | ((unsigned)s[3] << 8)) : l;
+        } else {
+            l = (int16_t)(((int)s[0] - 128) << 8);
+            r = ch == 2u ? (int16_t)(((int)s[1] - 128) << 8) : l;
+        }
+        pcm[2u * i] = l;
+        pcm[2u * i + 1u] = r;
+    }
+    *song = ch == 1u ? 1 : 2;
+    return (int)frames;
+}
+
 /* Run one job posted to the mailbox: gather its frame from the SDRAM
  * descriptor list (bit 0 of each link marks SDRAM, 0x080CD0F0), decode it and
  * fill the next slot. Returns the stereo frames written, 0 for none. */
@@ -7868,6 +7921,19 @@ static unsigned dsp_job(uint32_t posted) {
      * element (3 bits, 0 = a single channel); an MPEG header ends with it. */
     int song = n && dsp.in[0] >> 5 ? 2 : 1;
     if (!want) {
+        /* Click-wheel SFX are PCM WAVE. Decoding those bytes as AAC is the
+         * hiss/click path; play the WAVE samples into the DSP slot instead. */
+        if (n >= 12u && !memcmp(dsp.in, "RIFF", 4) && !memcmp(dsp.in + 8, "WAVE", 4)) {
+            int wav = wav_pcm_frames(dsp.in, n, (int16_t *)dsp.pcm, DSP_STRIDE / 2u, &song);
+            if (wav <= 0) {
+                if (!dsp.warned++)
+                    fprintf(stderr, "dsp: WAVE job %u bytes had no PCM frames\n", n);
+                return 0;
+            }
+            got = (unsigned)wav;
+            ch = 2;
+            goto dsp_slot;
+        }
         /* The movie service matches the guest's AAC access unit to the file's
          * sample table, so the host picture follows the guest's own clock and
          * seeks. A weak stub below keeps the host AAC seam test linkable. */
@@ -7905,6 +7971,7 @@ static unsigned dsp_job(uint32_t posted) {
         }
         got = (unsigned)frames;
     }
+dsp_slot:
     if (got > DSP_STRIDE / 2u) got = DSP_STRIDE / 2u;
     uint8_t *out = s5l8702_ram_ptr(DSP_PCM + dsp.wr * DSP_STRIDE * 2u, DSP_STRIDE * 2u);
     if (!out) return 0;

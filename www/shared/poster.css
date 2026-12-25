@@ -201,7 +201,25 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
   .read .scroll.spec tr { padding: .9rem 0 1.1rem; border-bottom: 2px solid var(--ring); }
   .read .scroll.spec th, .read .scroll.spec td { padding: .15rem 0; border-bottom: 0; }
   .read .scroll.spec tbody th { font-size: 1.18rem; }
+  .progress .works td:last-child::before { content: "Still to do: "; font-weight: 700; }
 }
+/* What works so far: a disc for every state (full, half, crossed, empty) and a switch that hides the other rows without a script. */
+.state { display: inline-flex; align-items: baseline; gap: .5em; font-weight: 700; } .state::before { content: ""; flex: none; width: .82em; height: .82em; border: .15em solid currentColor; border-radius: 50%; transform: translateY(.08em); }
+.state.works::before { background: currentColor; } .state.part::before { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
+.state.problem::before { background: linear-gradient(45deg, transparent 40%, currentColor 40% 60%, transparent 60%), linear-gradient(-45deg, transparent 40%, currentColor 40% 60%, transparent 60%); }
+.states dd { margin: .15rem 0 0; font-size: clamp(1.15rem, 1.08rem + .3vw, 1.32rem); line-height: 1.5; } .states dt { font-size: clamp(1.15rem, 1.08rem + .3vw, 1.32rem); } .states > div + div { margin-top: 1rem; }
+.read .limits { list-style: none; padding: 0; } .limits small { font-size: .85em; color: var(--label); }
+.sift { border: 0; margin: 1.6rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: .6rem; } .sift legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.sift input { position: absolute; opacity: 0; } .sift label { cursor: pointer; }
+.sift span { display: block; padding: .6rem 1.1rem .65rem; border: 2px solid currentColor; border-radius: 2rem; font-size: 1.08rem; font-weight: 600; line-height: 1.25; }
+.sift input:checked + span { background: var(--ink); color: var(--paper); border-color: var(--ink); } .sift input:focus-visible + span { outline: 4px solid currentColor; outline-offset: 4px; }
+.sift .works input:focus-visible + span, .sift input:checked:focus-visible + span { outline-color: var(--label); }
+.progress > .area { grid-column: 1 / -1; } .progress .area h2 { margin-top: 1.6em; font-size: clamp(1.7rem, 1.35rem + 1.5vw, 2.6rem); }
+.progress table { table-layout: fixed; } .progress th:first-child { width: 27%; } .progress th:nth-child(2) { width: 20%; } .progress th:nth-child(3) { width: 19%; }
+.progress th small { display: block; margin-top: .1rem; font-size: 1rem; font-weight: 400; color: var(--label); }
+@supports not selector(:has(a)) { .sift { display: none; } }
+.progress:has(input[value="works"]:checked) tbody tr:not(.works), .progress:has(input[value="part"]:checked) tbody tr:not(.part), .progress:has(input[value="problem"]:checked) tbody tr:not(.problem), .progress:has(input[value="open"]:checked) tbody tr:not(.open),
+.progress:has(input[value="works"]:checked) .area:not(:has(tr.works)), .progress:has(input[value="part"]:checked) .area:not(:has(tr.part)), .progress:has(input[value="problem"]:checked) .area:not(:has(tr.problem)), .progress:has(input[value="open"]:checked) .area:not(:has(tr.open)) { display: none; }
 .preview { margin-top: 1.4rem; }
 .preview table { width: 100%; border-collapse: collapse; font-size: 1.1rem; line-height: 1.4; }
 .preview th, .preview td { text-align: left; vertical-align: top; padding: .85rem .9rem .85rem 0; border-bottom: 2px solid currentColor; }
@@ -319,6 +337,7 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
   .read { color: #f2f4f7; }
   .read th, .read td { border-bottom-color: #2f343d; }
   .read thead th { border-bottom-color: #f2f4f7; }
+  .read .scroll.spec tr { border-bottom-color: #2f343d; }
   .read code { background: #22262d; color: #f2f4f7; }
   .read pre { background: #050608; color: #f2f4f7; }
   .read pre code { background: none; color: inherit; }
@@ -326,6 +345,7 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
   .read .go.soon { background: transparent; color: #f2f4f7; border-color: #f2f4f7; }
   .read ol.steps > li::before { background: var(--paper); color: var(--ink); }
   .read .credits { border-color: #f2f4f7; }
+  .limits small, .progress th small { color: #aab1bc; } .sift input:checked + span { background: #f2f4f7; color: #14171c; border-color: #f2f4f7; }
   .ext:not(.ourown):not(.lyrics) { background: #14171c; color: #f2f4f7; border-color: #f2f4f7; }
   .ext.feature:not(.ourown):not(.lyrics) { background: #1d2127; }
   .ext:not(.ourown):not(.lyrics) .extmeta { color: #aab1bc; }

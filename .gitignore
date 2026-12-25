@@ -29,6 +29,9 @@ firmware/poc/podium-flagdisk
 firmware/poc/podium-gpu-probe
 firmware/poc/iridium-pointer
 firmware/poc/iridium-splash
+firmware/poc/iridium-splash-full
+firmware/poc/iridium-offline-charge
+firmware/poc/logo.bin
 firmware/poc/iridium-panel
 firmware/poc/iridium-voice
 firmware/poc/iridium-testkeys

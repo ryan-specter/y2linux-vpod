@@ -31,11 +31,9 @@ After that `10.42.0.1` answered at **0.30 ms** and `ssh y2` logged in (the
 player reported `up 5:21`). `sudo` on this workstation **requires a password**,
 so `ip addr add` is not available to an unattended session — use `nmcli`.
 
-**Over Wi-Fi.** The player's lease is now **192.168.1.83**. Both
-`~/.ssh/config` (`Host y2wifi`) and `tools/peers` (`peer_host player`) still
-say `192.168.1.229`, which is stale and is why Wi-Fi attempts failed. A ping
-sweep of `192.168.1.100-254` finds nothing — **the player is below .100**, so
-sweep from `.2`. Wi-Fi SSH stays up while a guest holds the USB port; USB SSH
+**Over Wi-Fi.** The router gave the player a new address. `~/.ssh/config`
+(`Host y2wifi`) and `tools/peers` (`peer_host player`) still had the old one, which
+is why Wi-Fi attempts failed. Wi-Fi SSH stays up while a guest holds the USB port; USB SSH
 does not, so prefer Wi-Fi for anything that starts a guest.
 
 **Key:** `~/.ssh/y2_ed25519` (the `y2` alias). `~/.ssh/y2linux_ed25519` is
@@ -47,7 +45,7 @@ refused by the player. The host key changed at some point, so
 `experience: systems=reprise,rockbox / desktop=no / reborn=no`,
 `guest=stopped`, `ssh_on=no`, `card=/media/sd`, `/data` 612 MB free.
 A sibling session then took the device and ran
-`tools/e2e-guest.sh --host root@192.168.1.83 --modes reprise --soak 20`.
+`tools/e2e-guest.sh --host root@Y2_ADDRESS --modes reprise --soak 20`.
 
 **Deployed runner at that moment:** `/data/podium/guest/runner-y2`, md5
 `91afdd75e223e56383451c1bceaa3146`, 811,168 B — **byte-identical** to this
@@ -342,7 +340,7 @@ documentation files were committed as `dc0f961` and pushed to both `lab` and
   state, not a network fault. It was up earlier the same session (`ssh y2`
   logged in, `up 5:21`); a guest was started on the device between the two
   attempts by a concurrent `tools/e2e-guest.sh … --modes reprise --soak 20`.
-- Wi-Fi is down too: nothing answers on `192.168.1.2-.99` or `.100-.254`.
+- Wi-Fi is down too: no address of the home network answers as the player.
 - There is **no `/dev/ttyACM*`**, so the composite gadget's ACM function is not
   giving a console on this host.
 - **Port 5900 is open** (the Iridium remote listener; `experience` carries
@@ -390,9 +388,9 @@ Worth knowing before the next attempt, because it removes the slowest step:
 3. If it still panics, disassemble body offset `0x1863DC` (§2) and follow R3
    `08730290` / R4 `08E63A00`.
 4. **The PV-Classic A/B** (§3), patched vs unpatched, with `TICK_PROF=1`.
-   Take the lock first; prefer Wi-Fi SSH at `192.168.1.83`.
+   Take the lock first; prefer Wi-Fi SSH at `Y2_ADDRESS`.
 5. The DRAM-size experiment (§4).
-6. Fix the stale `192.168.1.229` in `~/.ssh/config` and `tools/peers`, or stop
+6. Fix the stale address in `~/.ssh/config` and `tools/peers`, or stop
    hardcoding the lease.
 
 ## 8. A standing scope note

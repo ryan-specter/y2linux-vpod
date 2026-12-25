@@ -189,6 +189,7 @@ static void write_live_power_json(const char *body) {
 }
 
 static void poll_live_power(void) {
+    wheel_wait_us(260000u);              /* past the cable sample the gauge shares */
     for (int i = 0; i < 50; i++) s5l8702_pmu_tick();
 }
 
@@ -2597,6 +2598,17 @@ int main(void) {
         }
         assert(s5l8702_video_write_rgb565(red, 16, 16) == 1);
         assert(s5l8702_video_frame_valid() == 1);
+        assert(s5l8702_video_layout_held() == 1);
+        /* Seek reallocates the movie buffers; layout stays, host frame is stale. */
+        s5l8702_mem_write(0x38900038u, 4, 0x08730000u);
+        s5l8702_mem_write(0x3890003cu, 4, 0x08730400u);
+        s5l8702_mem_write(0x38900040u, 4, 0x08730440u);
+        assert(s5l8702_video_frame_valid() == 0);
+        assert(s5l8702_video_layout_held() == 1);
+        s5l8702_mem_write(0x38900038u, 4, 0x08720000u);
+        s5l8702_mem_write(0x3890003cu, 4, 0x08720400u);
+        s5l8702_mem_write(0x38900040u, 4, 0x08720440u);
+        assert(s5l8702_video_write_rgb565(red, 16, 16) == 1);
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
         video_px("host frame did not show after it was written",
@@ -2849,7 +2861,10 @@ int main(void) {
         uint32_t ins = 0, chg = 0;
         s5l8702_mem_read(0x3cf00184u, 4, &ins);
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
-        assert((ins & 0x08u) && (chg & 0x10u));        /* inserted, resting: not charging */
+        /* A cable that comes back is external power, also when no gauge can be
+         * read and the front end's letter still says 'u': below 100 % the
+         * guest sees charging, and the PMU edge tells it about the replug. */
+        assert((ins & 0x08u) && !(chg & 0x10u));
         const char *charging = "%080c";
         for (int i = 0; charging[i]; i++) s5l8702_wheel_key(charging[i]);
         g_test_cable = 0;
@@ -2869,7 +2884,7 @@ int main(void) {
         wheel_wait_us(260000u); s5l8702_pmu_tick();
         s5l8702_mem_read(0x3cf00184u, 4, &ins);
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
-        assert((ins & 0x08u) && (chg & 0x10u));        /* USB host, battery resting */
+        assert((ins & 0x08u) && !(chg & 0x10u));       /* USB host again: charging */
         printf("cable pins: usb-inserted %u charger-status %u\n", (ins >> 3) & 1u, (chg >> 4) & 1u);
     }
 
@@ -3084,6 +3099,34 @@ int main(void) {
         memcpy(desc, dw, sizeof dw);
         s5l8702_mem_write(D + 0x100u, 4, DESC | 1u);
         memcpy(&h, s5l8702_ram_ptr(0x22038020u, 2u), 2u); assert(h == 64u);
+        /* PCM WAVE (click-wheel SFX) must not go through the AAC decoder. */
+        {
+            uint8_t wav[48];
+            memset(wav, 0, sizeof wav);
+            memcpy(wav, "RIFF", 4);
+            wav[4] = 40;
+            memcpy(wav + 8, "WAVEfmt ", 8);
+            wav[16] = 16;
+            wav[20] = 1;            /* PCM */
+            wav[22] = 1;            /* mono */
+            wav[24] = 0x22; wav[25] = 0x56; /* 22050 Hz */
+            wav[32] = 2;            /* block align */
+            wav[34] = 16;           /* bits */
+            memcpy(wav + 36, "data", 4);
+            wav[40] = 4;
+            wav[44] = 0x00; wav[45] = 0x40; /* 16384 */
+            wav[46] = 0x00; wav[47] = 0xc0; /* -16384 */
+            memcpy(src, wav, sizeof wav);
+            dw[1] = ((uint32_t)sizeof wav << 16) | 0x0f80u;
+            memcpy(desc, dw, sizeof dw);
+            s5l8702_mem_write(D + 0x100u, 4, DESC | 1u);
+            memcpy(&h, s5l8702_ram_ptr(0x22038022u, 2u), 2u);
+            assert(h == 1u);
+            memcpy(&h, s5l8702_ram_ptr(0x22038024u, 2u), 2u);
+            assert(h == 2u);
+            const uint8_t *wp = s5l8702_ram_ptr(0x22038100u + 6u * 2304u * 2u, 8u);
+            assert(wp[0] == 0x00 && wp[1] == 0x40);
+        }
         s5l8702_mem_write(D + 0xc48u, 4, 4u);
         s5l8702_mem_write(0x38e00014u, 4, 0xffffffffu);
         printf("dsp: one mono MPEG frame -> slot 0, 1152 samples, %u non-zero; AAC priming -> silent slot 1; AAC -> slot 2, %u non-zero; MP3 -> slot 3\n",
@@ -3251,10 +3294,36 @@ int main(void) {
     }
 
     /* 11f. The live host gauge drives a RepriseOS/RetailOS guest even without
-     * the front end: charging, Charged (full_latched), and an unplug that beats
-     * a stale Charging JSON; a stale front-end frame cannot overwrite the live
-     * host reading. A charging pack at 99 % or 100 % stays charging until the
-     * platform latches full. */
+     * the front end: charging below 100 %, Charged only at 100 % on a cable,
+     * and an unplug that beats a stale Charging JSON; a stale front-end frame
+     * cannot overwrite the live host reading. */
+    /* The cable's edge and its level agree. The guest is interrupted, reads
+     * INT2 and then asks OOCSTAT whether a cable is there. The switch moves
+     * here right after a fresh sample, the worst moment: when the edge came
+     * from a newer sample than the level, a replug read as "still out". */
+    write_live_power_json("{\"battery\":{\"percent\":80,\"status\":\"Charging\","
+                          "\"charging\":true,\"full_latched\":false}}");
+    for (int in = 0; in <= 1; in++) {
+        uint32_t pend = 0;
+        g_test_cable = !in;
+        wheel_wait_us(260000u);
+        for (int i = 0; i < 60; i++) s5l8702_pmu_tick();
+        /* The pin is shared: read every latch, then take a fresh sample. */
+        (void)pmu_i2c_read(0x03u);
+        (void)pmu_i2c_read(0x04u);
+        (void)pmu_i2c_read(0x85u);
+        (void)pmu_i2c_read(0x12u);
+        g_test_cable = in;
+        for (int i = 0; i < 400 && !(pend & 8u); i++) {
+            wheel_wait_us(1000u);
+            s5l8702_pmu_tick();
+            s5l8702_mem_read(0x39a000acu, 4, &pend);
+        }
+        assert(pend & 8u);
+        assert(pmu_i2c_read(0x03u) & (in ? 0x10u : 0x20u));
+        assert(!!(pmu_i2c_read(0x12u) & 0x04u) == in);
+    }
+
     {
         uint32_t chg = 0;
 
@@ -3273,24 +3342,15 @@ int main(void) {
         assert((chg & 0x10u) == 0u);
         assert(pmu_batt_mv() == mv80);
 
-        /* full_latched at 99 %: Charged, not Charging. Reaching full latches
-         * INT3.BATFULL, which the guest reads clear-on-read and sees on the
-         * shared PMU interrupt pin. */
-        (void)pmu_i2c_read(0x04u);                       /* clear any earlier event */
+        /* full_latched at 99 % stays Charging: Charged is 100 % only.
+         * Classic 0x080498b8 maps pin 92 low to Charging (1). */
         write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
                               "\"charging\":true,\"full_latched\":true}}");
         poll_live_power();
         assert(pmu_i2c_read(0x4bu) == 0x07u);
-        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0xe0u);
-        {
-            uint32_t eic = 0;
-            s5l8702_mem_read(0x39a000acu, 4, &eic);
-            assert((eic & (1u << 3)) != 0u);             /* PMU INT pin asserted */
-        }
-        assert((pmu_i2c_read(0x04u) & 0x01u) != 0u);     /* INT3.BATFULL */
-        assert((pmu_i2c_read(0x04u) & 0x01u) == 0u);     /* clear-on-read */
+        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
-        assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
+        assert((chg & 0x10u) == 0u);                     /* still charging */
 
         /* 99 % while the platform still says Charging stays Charging: no
          * whole-percent promotion to full and no 100 % cell voltage. */
@@ -3302,28 +3362,46 @@ int main(void) {
         assert((chg & 0x10u) == 0u);                     /* still charging */
         assert(pmu_batt_mv() >= 3964u && pmu_batt_mv() <= 4011u);
 
-        /* 100 % while the platform still says Charging also stays Charging. */
+        /* 100 % on a cable is Charged even while the JSON still says
+         * Charging: pin 92 high, MBCS2 BAT_FULL, INT3.BATFULL. */
+        (void)pmu_i2c_read(0x04u);
         write_live_power_json("{\"battery\":{\"percent\":100,\"status\":\"Charging\","
                               "\"charging\":true,\"full_latched\":false}}");
         poll_live_power();
-        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
+        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0xe0u);
+        {
+            uint32_t eic = 0;
+            s5l8702_mem_read(0x39a000acu, 4, &eic);
+            assert((eic & (1u << 3)) != 0u);             /* PMU INT pin asserted */
+        }
+        assert((pmu_i2c_read(0x04u) & 0x01u) != 0u);     /* INT3.BATFULL */
+        assert((pmu_i2c_read(0x04u) & 0x01u) == 0u);     /* clear-on-read */
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
-        assert((chg & 0x10u) == 0u);
+        assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
         assert(pmu_batt_mv() == 4011u);
 
-        /* External power with the charger resting is not charging: the pin
-         * stays high and MBCS2 reports HALT with the USB source. Charging
-         * stopping latches INT3.CHGHALT for the guest's power task. */
-        (void)pmu_i2c_read(0x04u);
+        /* Below 100 %, Not charging on a cable stays Charging: the guest
+         * draws the bolt, not the Charged plug. */
         write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Not charging\","
                               "\"charging\":false,\"full_latched\":false}}");
         poll_live_power();
         assert(pmu_i2c_read(0x4bu) == 0x07u);
-        assert(pmu_i2c_read(0x4cu) == 0x2bu && pmu_i2c_read(0x4du) == 0xc0u);
-        assert((pmu_i2c_read(0x04u) & 0x02u) != 0u);     /* INT3.CHGHALT */
-        assert((pmu_i2c_read(0x04u) & 0x02u) == 0u);     /* clear-on-read */
+        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
-        assert((chg & 0x10u) != 0u);                     /* resting: pin high */
+        assert((chg & 0x10u) == 0u);                     /* bolt: pin low */
+
+        /* 100 % Not charging on a cable is Charged (BAT_FULL), not HALT:
+         * the pack is full, charge current has stopped, and the guest
+         * status bar must show the fully-charged icon while plugged in. */
+        (void)pmu_i2c_read(0x04u);
+        write_live_power_json("{\"battery\":{\"percent\":100,\"status\":\"Not charging\","
+                              "\"charging\":false,\"full_latched\":false}}");
+        poll_live_power();
+        assert(pmu_i2c_read(0x4bu) == 0x07u);
+        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0xe0u);
+        assert((pmu_i2c_read(0x04u) & 0x01u) != 0u);     /* INT3.BATFULL */
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
 
         /* The cable leaves while the saved JSON still says Charging: the
          * guest unplugs, and the battery level keeps following the host. */
@@ -3383,34 +3461,28 @@ int main(void) {
         s5l8702_mem_read(0x39a000acu, 4, &pend);
         assert((pend & (1u << 3)) == 0u);
 
-        /* Plug: present cable with kernel status Discharging is resting
-         * external power, never on-battery; the edge still reaches the guest. */
+        /* Plug: present cable below 100 % is charging, even while the kernel
+         * still says Discharging; the edge still reaches the guest. */
         g_test_cable = 1;
         write_live_power_json(dis);
         poll_live_power();
         s5l8702_mem_read(0x39a000acu, 4, &pend);
         assert((pend & (1u << 3)) != 0u);
         (void)pmu_i2c_read(0x4bu);            /* consumes INT2.EXT2ON2R */
-        assert(pmu_i2c_read(0x4cu) == 0x2bu && pmu_i2c_read(0x4du) == 0xc0u);
-        s5l8702_mem_read(0x3cf00164u, 4, &chgpin);
-        assert((chgpin & 0x10u) != 0u);       /* resting: charger pin high */
-        s5l8702_mem_read(0x39a000acu, 4, &pend);
-        assert((pend & (1u << 3)) == 0u);
-
-        /* Charging starts while the cable stays in: registers become charging
-         * and INT3.USBLIMON asserts the PMU pin for the running guest. */
-        write_live_power_json(chg);
-        poll_live_power();
-        s5l8702_mem_read(0x39a000acu, 4, &pend);
-        assert((pend & (1u << 3)) != 0u);
-        assert((pmu_i2c_read(0x04u) & 0x10u) != 0u);   /* INT3.USBLIMON */
-        assert((pmu_i2c_read(0x04u) & 0x10u) == 0u);  /* clear-on-read */
-        assert(pmu_i2c_read(0x4bu) == 0x07u);
         assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
         s5l8702_mem_read(0x3cf00164u, 4, &chgpin);
         assert((chgpin & 0x10u) == 0u);       /* charging: charger pin low */
         s5l8702_mem_read(0x39a000acu, 4, &pend);
         assert((pend & (1u << 3)) == 0u);
+
+        /* Kernel Charging while the cable stays in keeps the charging
+         * registers; the guest already saw the bolt on the plug edge. */
+        write_live_power_json(chg);
+        poll_live_power();
+        assert(pmu_i2c_read(0x4bu) == 0x07u);
+        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chgpin);
+        assert((chgpin & 0x10u) == 0u);       /* charging: charger pin low */
 
         /* Unplug and replug while the host already reports Charging: the
          * rising edge itself carries MBCS2=0x23 and the low charger pin. */

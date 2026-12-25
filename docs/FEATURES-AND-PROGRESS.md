@@ -41,7 +41,7 @@ flowchart LR
     D --> F["Iridium Selector or direct Guest boot"]
     E --> F
     F --> G["Guest owns USB port (Default passthrough or Alternative disk mode)"]
-    F --> H["Menu + Select -> Quick Menu (Radio, Wi-Fi, BT, Output, Extras, YouTube Music, Restart/Shut Down, Advanced)"]
+    F --> H["Menu + Select -> Quick Menu (Radio, Wi-Fi, BT, Output, Get More, YouTube Music, Restart/Shut Down, Advanced)"]
 ```
 
 ---
@@ -72,8 +72,8 @@ flowchart LR
 - **Computer sync (`Default` / passthrough):** Plug the Y2 into a Mac (Finder/Apple Music), Windows PC (iTunes/Apple Devices), or Linux (Rhythmbox). The guest talks to the host directly as an iPod Classic. Eject on the computer before unplugging. The "connect to a computer" step is shown only in Alternative USB mode, never during onboarding, reset or setup.
 - **Computer sync (`Alternative`):** Pauses the guest while USB is connected and lets Linux present the same backing drive and serial number directly. Toggle under **Quick Menu > USB** or **Settings > vPod Drive > USB**.
 - **Folder Sync (`Music/Imported/`):** Files dropped into `Music/` are moved into `Music/Imported/` by `iridium-library` so the `.iridium-originals/` vault preserves them across syncs (`86c711e4`).
-- **YouTube Music:** Open from **Quick Menu**, Iridium **Extras**, or RepriseOS **Extras > YouTube Music**. Sign in once at `google.com/device` with the code on screen; downloads are saved onto the iPod drive for offline playback.
-- **Quick Menu > Extras:** While an iPod or RepriseOS guest is running, open **Quick Menu > Extras** to browse **Click-wheel Games**, **RepriseOS Games**, **Apps**, and **Extensions** from the same catalog as Iridium's Extras and RepriseOS's **Get More...**. Select an item for its version, author, description, Size, and Needs on the info screen, then confirm Install or Remove. Downloads show live progress. When you leave Extras with items staged, Iridium offers one **Restart**; the front end applies staged items and refreshes the library at restart. `iridium-reprise-sync` caches Installed/Update/Staged state on the card at start, so the list is right after a fresh boot or reset card.
+- **YouTube Music:** Open from **Quick Menu**, Iridium **Get More**, or RepriseOS **Extras > YouTube Music**. Sign in once at `google.com/device` with the code on screen; downloads are saved onto the iPod drive for offline playback.
+- **Quick Menu > Get More:** While an iPod or RepriseOS guest is running, open **Quick Menu > Get More** to browse **Click-wheel Games**, **RepriseOS Games**, **Apps**, and **Extensions** from the same catalog as Iridium's Get More and RepriseOS's **Get More...**. Select an item for its version, author, description, Size, and Needs on the info screen, then confirm Install or Remove. Downloads show live progress. When you leave Extras with items staged, Iridium offers one **Restart**; the front end applies staged items and refreshes the library at restart. `iridium-reprise-sync` caches Installed/Update/Staged state on the card at start, so the list is right after a fresh boot or reset card.
 
 ### Native Screen Lock integration
 
@@ -187,7 +187,7 @@ Full-size frames, the scripted key sequence, and the stub caveat are in [assets/
 
 ## Real-World Feature Matrix
 
-Status below separates what has been seen on the physical **Y2** from what has been verified in **ARM/Linux VM rigs or host unit tests**. Live Y2 (`root@192.168.1.90`) has been unreachable since `08:14Z` on `2026-12-23`, and paired real iPod Classic captures remain `not tested on real hardware`.
+Status below separates what has been seen on the physical **Y2** from what has been verified in **ARM/Linux VM rigs or host unit tests**. Live Y2 (`root@Y2_ADDRESS`) has been unreachable since `08:14Z` on `2026-12-23`, and paired real iPod Classic captures remain `not tested on real hardware`.
 
 | Feature | Real Y2 Hardware | ARM/Linux VM & Host Rig | Evidence / Commits | Open Gaps |
 |---|---|---|---|---|

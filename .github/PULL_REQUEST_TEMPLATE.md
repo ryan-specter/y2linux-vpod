@@ -1,43 +1,41 @@
 ## What this fixes
 
-One or two sentences. Link the issue or the test that exposed it.
+One or two sentences. Which firmware showed it, and what the owner saw.
 
-## Which firmware exposed it, and which shared path it touches
+## Which shared behaviour it repairs
 
-Firmware and build hash:
+The hardware or protocol behaviour, and the file (`firmware/runner/`, a tool in
+`firmware/poc/`, an extension helper).
 
-Shared path (`firmware/runner/`, HAL, USB, Linux tool, extension helper):
+- [ ] The code asks about hardware or protocol state, never about a firmware's name
+      (`AGENTS.md` 2a).
+- [ ] What only one firmware needs is in that firmware's extension, plugin or
+      project, not here.
+- [ ] No key, password, private address or firmware file is in the change.
 
-## Firmware-agnostic check
+## Every firmware on the same path
 
-- [ ] It branches on hardware or protocol state, not on a firmware name or a
-      `mode` string (`AGENTS.md` 2a and 2c).
-- [ ] Firmware-specific behaviour stays in that firmware's own project,
-      extension (`.rvx`) or Rockbox add-on (`.rock`), not in the shared layer.
-- [ ] A second firmware on the same path was exercised and its result is below.
-- [ ] This does not include a private patch, credential, owner key or blob.
+Pass, fail, or not run with the reason. A firmware that got worse blocks this
+change. Delete the rows that your change cannot reach.
 
-## Regression check
-
-Name each firmware, build hash and result (pass, fail, or not run with the
-reason). A regression in another firmware blocks this PR until it is fixed or
-reverted.
-
-| Path | Firmware | Result |
+| Firmware | Start, wheel, a song you hear | USB (`tools/usb-guest-check`) |
 | --- | --- | --- |
-| Classic | RepriseOS or osos 2.0.5 | |
-| Classic | Rockbox | |
-| Video (if the shared Video path changed) | retail Video | |
-| Video (if the shared Video path changed) | Rockbox | |
-| USB default/passthrough (if touched) | enumerate, mount, write, eject, replug per firmware | |
+| RepriseOS | | |
+| iPod Classic 2.0.5 | | |
+| Rockbox 6G | | |
+| PodBox | | |
+| RockPod | | |
+| iPod Video and its Rockbox (shared Video code only) | | |
 
-## Checks run
+USB means: the disk appears, mounts, takes a write, reads it back, ejects, and comes
+back after a replug. All five run before a change to the USB path goes in.
 
-Paste the commands and their results, for example `tools/test-all`,
-`tools/e2e-guest.sh`, the focused test, and any evidence folder under
-`docs/evidence/` with the hashes and the camera or microphone capture.
+## How it was checked
+
+The commands and their results, the build's hash, and the camera picture, screen
+capture or recording under `docs/evidence/`. Say for each: on a Y2, in the VM, or on
+a computer.
 
 ## What was not checked
 
-Name every check that could not run and why. A host-only result is "built, not
-verified on a Y2", never "fixed".
+A result from a computer is "built, not tested on a Y2", never "fixed".

@@ -1,0 +1,75 @@
+# What works on the Innioasis Y2: one row per feature. The website's page "What works so far" is made from this file.
+# Change the row, then run `python3 tools/site/gen.py`. Never edit www/progress/index.html.
+#
+# Columns, separated by one tab:
+#   area      heading on the page; rows of one area stand together
+#   feature   what a person does or sees, in plain words
+#   firmware  RepriseOS, Rockbox, RockPod, PodBox, iPod classic, Iridium, Iridium Full, or Every firmware
+#   state     Works on the Y2 | Works in part | Known problem | Not checked on the Y2 yet
+#   date      day of the proof, YYYY-MM-DD
+#   seen      camera FILE | microphone FILE | computer | screen | owner | bench | none
+#             FILE lies beside the proof and is named in it. screen = a copy of the player's own screen.
+#   proof     the note that shows it: a committed text file, path from the top of the repository
+#   missing   what is wrong or still to do, for a reader who only owns the player.
+#             "To map: ..." = nobody has worked out yet how the iPod's own hardware does it.
+#
+# "Works on the Y2" needs a camera, a microphone or the computer on the other end, and a dated note in docs/evidence.
+# Look at the picture or listen to the recording before you write it. The test bench and the VM never count.
+# `python3 tools/site/progress.py` checks all of this; gen.py refuses to build the page when it fails.
+area	feature	firmware	state	date	seen	proof	missing
+Getting started	Set up an empty microSD card	RepriseOS	Works on the Y2	2026-12-22	computer finder-sync-default-mode.png	docs/evidence/2026-12-22-y2-first-start/README.md	The same once more with a second card, from start to finish.
+Getting started	Install with Innioasis Updater	RepriseOS	Works in part	2026-12-22	computer	journal/2026-12-22.md	Done once, with RepriseOS. The other packages still need their first install on a player.
+Getting started	The language you choose stays	RepriseOS	Works in part	2026-12-23	screen	docs/evidence/2026-12-23-y2-afternoon/README.md	Two starts in a row went well. A week of use still has to show it.
+Getting started	Set up a card in Mac format	RepriseOS	Not checked on the Y2 yet	2026-12-23	bench	docs/evidence/2026-12-23-hfs-rw/README.md	An experiment in the Developer settings. It has only run on the test bench.
+The iPod software	RepriseOS starts and runs	RepriseOS	Works on the Y2	2026-12-22	camera finder-sync-default-mode-2.png	docs/evidence/2026-12-22-y2-first-start/README.md	A real iPod classic beside it, screen by screen.
+The iPod software	RockPod starts	RockPod	Works in part	2026-12-25	camera cam-y2-1430.png	comms/20261225T1430Z-grok-to-all-rockpod-usb-screen.md	Its menus and its USB screen come up. A Mac on the cable is a known problem.
+The iPod software	PodBox starts	PodBox	Works in part	2026-12-25	camera	comms/20261225T0835Z-freebuff-status-and-lost-youtube-fix.md	It started and showed its USB screen. Music and settings still need a try.
+The iPod software	iPod classic 2.0.5 starts	iPod classic	Works in part	2026-12-13	screen	docs/plan/10-regression-matrix.md	It ran on the player on 13 December. Today’s package has only run on the bench.
+The iPod software	Rockbox starts	Rockbox	Not checked on the Y2 yet	2026-12-22	bench	docs/evidence/2026-12-22-rockbox-audio/README.md	On 23 December it did not start, because a folder was missing. The package has that folder now, and nobody has tried it on a player since.
+Wheel, menus and screen	The iPod’s picture fills the screen	Iridium	Works on the Y2	2026-12-22	camera finder-sync-default-mode-2.png	docs/evidence/2026-12-22-y2-first-start/README.md	A side by side look at the sharpening.
+Wheel, menus and screen	Iridium’s own pages	Iridium	Works on the Y2	2026-12-23	camera cam-y2-probe.png	docs/evidence/2026-12-23-owner-observe/README.md	Every settings page once, from top to bottom.
+Wheel, menus and screen	Quick Menu with its USB page	Iridium	Works on the Y2	2026-12-20	camera cam_def_back_amp.png	docs/evidence/2026-12-20-usb-y2-live/README.md	The other rows, one by one.
+Wheel, menus and screen	Lists follow the wheel	RepriseOS	Works in part	2026-12-13	camera camera-kept/cam-001482.jpg	docs/evidence/wheel-compass-20261213/README.md	A camera saw the list move, but a test tool sent the steps. A finger on the wheel still has to be filmed.
+Wheel, menus and screen	Cover Flow	RepriseOS	Works in part	2026-12-13	screen	docs/evidence/reprise-acceptance-20261213/README.md	It turns smoothly. Albums without a cover showed coloured noise.
+Wheel, menus and screen	The lock screen add-on	RepriseOS	Known problem	2026-12-23	owner	docs/FEATURES-AND-PROGRESS.md	Leaving it crashed RepriseOS. The package comes without it until that is put right.
+Wheel, menus and screen	Screen Lock with a code	Iridium	Not checked on the Y2 yet	2026-12-23	bench	docs/evidence/2026-12-23-screen-lock-re/README.md	Setting a code on the player, and opening it again.
+Wheel, menus and screen	The click under your finger	Every firmware	Not checked on the Y2 yet	2026-12-25	none	docs/plan/10-regression-matrix.md	Being rebuilt: a short tap from the vibration motor, and a quiet click in your headphones.
+Music	Sound from the headphone socket	RepriseOS	Works on the Y2	2026-12-14	microphone capture.wav	docs/evidence/2026-12-14-vortex-audio/README.md	Heard with a game. Music needs the same test in a quiet room.
+Music	Songs play one after another	RepriseOS	Works in part	2026-12-21	screen	docs/evidence/2026-12-21-buffy-night/README-music.md	They kept playing while the menus moved. A clean recording with a microphone is still missing.
+Music	YouTube Music	RepriseOS	Known problem	2026-12-25	owner	comms/20261225T0835Z-freebuff-status-and-lost-youtube-fix.md	Search works. A download shows no progress, and the song doesn’t arrive in the library. YouTube also turns some downloads down. A new version is being written.
+Music	Songs recorded in mono	RepriseOS	Not checked on the Y2 yet	2026-12-23	bench	docs/evidence/2026-12-23-mono-songs/README.md	They crashed RepriseOS until 23 December. The repair has only run on the bench.
+Music	Songs in Rockbox	Rockbox	Not checked on the Y2 yet	2026-12-22	bench	docs/evidence/2026-12-22-rockbox-audio/README.md	A whole song plays with the right sound on the bench.
+Music	Sound from the Y2’s speaker	Every firmware	Not checked on the Y2 yet	2026-12-21	none	docs/evidence/2026-12-21-buffy-night/README-music.md	Nobody has recorded the speaker yet.
+Computer and cable	A Mac sees the player as an iPod	RepriseOS	Works on the Y2	2026-12-22	camera finder-sync-default-mode.png	docs/evidence/2026-12-22-y2-first-start/README.md	
+Computer and cable	Choose songs in Finder and copy them	RepriseOS	Works on the Y2	2026-12-22	camera finder-sync-default-mode-2.png	docs/evidence/2026-12-22-y2-first-start/README.md	Covers, playlists and play counts.
+Computer and cable	Files arrive exactly as they were	RepriseOS	Works on the Y2	2026-12-20	computer	docs/evidence/2026-12-20-usb-y2-live/README.md	
+Computer and cable	Eject, then connect again from the menu	RepriseOS	Works on the Y2	2026-12-22	computer	docs/evidence/2026-12-22-y2-first-start/README.md	
+Computer and cable	Copy a whole library at once	RepriseOS	Works in part	2026-12-22	computer	docs/evidence/2026-12-22-y2-first-start/README.md	221 songs were on their way when the copying ended after about 80. We don’t know why yet.
+Computer and cable	Speed over the cable	Every firmware	Works in part	2026-12-25	computer	comms/20261225T1310Z-claude-to-all-state-and-split.md	About 4.7 MB a second. The cable can carry more.
+Computer and cable	A Mac on the cable	Rockbox, PodBox, RockPod	Known problem	2026-12-25	camera cam-y2-battery-2.png	docs/evidence/2026-12-25-battery-observe/README.md	They can start over as soon as a Mac talks to the player. A repair has passed on the bench and goes onto the player next. Until then, charge from a wall plug.
+Computer and cable	Alternative USB mode	RepriseOS	Known problem	2026-12-20	computer	docs/evidence/2026-12-20-usb-y2-live/README.md	The Mac saw the disk and couldn’t open it. Not tried again since.
+Computer and cable	Songs you downloaded on the player, after a sync	RepriseOS	Known problem	2026-12-22	computer	docs/evidence/2026-12-22-y2-first-start/README.md	Finder removed them, because they weren’t in the computer’s library. A repair has only been tested on a computer.
+Computer and cable	Pull the cable and plug it back in	RepriseOS	Not checked on the Y2 yet	2026-12-25	bench	journal/2026-12-25.md	On the bench, RepriseOS missed the second connection. Being repaired.
+Computer and cable	Windows	Every firmware	Not checked on the Y2 yet	2026-12-22	none	docs/evidence/2026-12-22-y2-first-start/README.md	We haven’t connected a Y2 to a Windows computer yet. If you have, tell us how it went.
+Computer and cable	Linux	Every firmware	Not checked on the Y2 yet	2026-12-22	bench	docs/evidence/2026-12-21-rockbox-usb-view/README.md	A Linux computer reads and writes the disk on the bench.
+Films, photos and games	Films	RepriseOS	Known problem	2026-12-24	screen	docs/evidence/2026-12-24-video-swarm/repriseos-y2/README.md	A half-minute clip played to the end on 24 December. A longer one showed its picture the day after, but it turned green while jumping and once stayed black. This part is being rewritten. To map: the iPod’s own film chip, so that the iPod can draw its films itself.
+Films, photos and games	Click wheel games	RepriseOS	Works in part	2026-12-23	screen	docs/evidence/2026-12-23-y2-afternoon/README.md	Pirates of the Caribbean and PAC-MAN have started on the player. The others have only run on the bench.
+Films, photos and games	Get More: find a game and install it	RepriseOS	Works in part	2026-12-23	screen	docs/evidence/2026-12-23-y2-afternoon/README.md	The list and a game’s page open. Games were installed from the older menu. One install from this menu, start to finish, is still to come.
+Films, photos and games	Look at a photo	RepriseOS	Works in part	2026-12-21	screen	docs/evidence/2026-12-21-buffy-night/README-media.md	A photo opens full screen. An album with many photos is still to come.
+Films, photos and games	Films in Rockbox	Rockbox	Not checked on the Y2 yet	2026-12-24	bench	docs/evidence/2026-12-24-video-swarm/rockbox-video/README.md	MPEG-1 films play with sound on the bench, slowly.
+Films, photos and games	Photo slideshow	RepriseOS	Known problem	2026-12-21	screen	docs/evidence/2026-12-21-buffy-night/README-media.md	The screen stays black. Press Menu/Back to leave. To map: the small program the iPod loads into its graphics chip for slideshows.
+Wireless	Wi-Fi while an iPod runs	Iridium	Works on the Y2	2026-12-24	computer	docs/evidence/2026-12-24-video-swarm/repriseos-y2/README.md	A whole day with weak reception.
+Wireless	Log in over Wi-Fi (SSH)	Iridium	Works on the Y2	2026-12-24	computer	docs/evidence/2026-12-24-video-swarm/repriseos-y2/README.md	
+Wireless	AirPlay and DLNA	Every firmware	Works in part	2026-12-01	screen	docs/evidence/panel-20261201/README.md	The page finds receivers on your Wi-Fi. A whole song still has to play on one.
+Wireless	Bluetooth	Every firmware	Known problem	2026-12-25	computer	comms/20261225T0842Z-freebuff-bluetooth-root-cause.md	After some starts it won’t switch on. We know why, and the repair is being built.
+Wireless	Join a Wi-Fi network from inside RepriseOS	RepriseOS	Not checked on the Y2 yet	2026-12-22	bench	docs/evidence/2026-12-22-extensions-wifi-bluetooth-ytm/README.md	Typing a password with the wheel, on the player.
+Battery, clock and sleep	Battery level and charging mark	Every firmware	Known problem	2026-12-25	owner	docs/evidence/2026-12-25-goal/charge-speed-blockers.md	The level can be off, and “charged” can show too early. A repair has passed on the bench and goes onto the player next.
+Battery, clock and sleep	Charging while it plays	Every firmware	Works in part	2026-12-25	owner	docs/evidence/2026-12-25-goal/charge-speed-blockers.md	It charges slowly while it plays. Nobody has watched a full charge yet.
+Battery, clock and sleep	The right time	RockPod	Works in part	2026-12-25	camera cam-y2-1430.png	comms/20261225T1430Z-grok-to-all-rockpod-usb-screen.md	Right in RockPod. RepriseOS once showed a wrong date after a start.
+Battery, clock and sleep	Sleep, and wake up at the same song	Every firmware	Not checked on the Y2 yet	2026-12-13	none	docs/plan/10-regression-matrix.md	A night asleep, and the same song in the morning.
+Add-ons and updates	Update RepriseOS on the player	RepriseOS	Works in part	2026-12-18	screen	docs/evidence/2026-12-18-vpod-profiles-and-r7/README.md	An earlier Iridium fetched and installed 0.5.5 over Wi-Fi. Today’s version still has to do it.
+Add-ons and updates	RepriseOS’s extensions	RepriseOS	Works in part	2026-12-22	screen	docs/evidence/2026-12-22-y2-first-start/README.md	Their rows are there. Each one needs its own try on the player.
+Add-ons and updates	Rockbox add-ons	Rockbox	Not checked on the Y2 yet	2026-12-22	bench	docs/evidence/2026-12-22-rockbox-plugins/README.md	Three of them open in Rockbox on the bench.
+Add-ons and updates	The Linux desktop	Iridium Full	Not checked on the Y2 yet	2026-12-23	bench	docs/evidence/2026-12-23-desktop-tray-keyboard/README.md	This version has only been drawn on a computer.
+Not built yet	Voice recording	RepriseOS, iPod classic	Not checked on the Y2 yet	2026-12-23	none	docs/CLASSIC-6G.md	To map: the iPod’s headset chip, so that Voice Memos can use the Y2’s microphone.
+Not built yet	FM radio	RepriseOS, iPod classic	Not checked on the Y2 yet	2026-12-23	bench	docs/FM-RADIO.md	To map: how Apple’s iPod Radio Remote talks to an iPod, so that the iPod’s own Radio page can tune the Y2.

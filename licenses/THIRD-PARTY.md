@@ -45,8 +45,9 @@ and stays with the file.
 | `.agents/skills/humanizer/` | Humanizer, Copyright (c) 2025 Siqi Chen; `github.com/blader/humanizer`, path `skills/humanizer`, commit `a7d8ee075f06e624024beac0d4485b179a5e16ab`; `LICENSE` copied into the folder | MIT |
 | `.agents/skills/i-have-adhd/` | i-have-adhd, Copyright (c) 2026 Ayoub Ghriss; `github.com/ayghri/i-have-adhd`, path `skills/i-have-adhd`, commit `658a9d0ff51e087300d864d8fa3569426337f997`; `LICENSE` copied into the folder | MIT |
 
-`.agents/skills/vpod-mission/` and `.agents/skills/ipod-hardware/` are this
-project's own work; each carries a copy of `licenses/GPL-2.0.txt`.
+`.agents/skills/vpod-mission/`, `.agents/skills/ipod-hardware/` and the four
+developer guides `.agents/skills/y2-*/` are this project's own work; each carries a
+copy of `licenses/GPL-2.0.txt`.
 Third-party skills installed only in the user-level mirrors and not in this
 repository: `~/.agents/skills/find-skills` from `github.com/vercel-labs/skills`
 (MIT) and the six REA companion skills (`rea-analysis-optimization`,

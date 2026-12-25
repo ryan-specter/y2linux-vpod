@@ -49,6 +49,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (release / "updater.png").write_bytes(b"old")
     (release / "updater.jpg").write_bytes(b"old")
     (out / "BOOTIMG.img").write_bytes(b"image")
+    (out / "logo.bin").write_bytes(b"logo")
     files = module.package_files(release, out)
     assert all(p.is_file() for p in files), [p for p in files if not p.is_file()]
     names = {p.relative_to(out).as_posix() for p in files}

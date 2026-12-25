@@ -127,12 +127,16 @@ for _extra in ("/opt/homebrew/opt/e2fsprogs/sbin", "/usr/local/opt/e2fsprogs/sbi
         os.environ["PATH"] = _extra + os.pathsep + os.environ.get("PATH", "")
 
 # The partitions this package may write, and nothing else. A release whose
-# scatter file downloads any other partition is refused.
+# scatter file downloads any other partition is refused. LOGO is added by
+# the package itself: the Y2Linux release leaves that row undownloaded.
 ALLOWED = {"BOOTIMG", "RECOVERY", "ANDROID", "USRDATA"}
 
 # Release files the package must contain.
 IMAGES = {"BOOTIMG": "BOOTIMG.img", "RECOVERY": "RECOVERY.img",
           "ANDROID": "Y2ROOT.img", "USRDATA": "Y2DATA.img"}
+LOGO_IMAGE = "logo.bin"
+LOGO_START = 0x4400000
+LOGO_SIZE = 0x300000
 
 # On this board the DA's "legacy" addresses (the scatter file's
 # linear_start_addr) lie 8912896 bytes above the native EMMC_USER addresses
@@ -173,7 +177,8 @@ def package_files(release: Path, output: Path) -> list[Path]:
              and p.suffix != ".pyc"
              and p.name not in {".DS_Store", "SHA256SUMS", "fw_package.ini",
                                 "updater.png", "updater.jpg"}}
-    names.update({Path("install.md"), Path("VPOD-FLASH.md"), Path("flash-mtkclient.py")})
+    names.update({Path("install.md"), Path("VPOD-FLASH.md"), Path("flash-mtkclient.py"),
+                  Path(LOGO_IMAGE)})
     return [output / name for name in sorted(names, key=lambda p: p.as_posix())]
 
 
@@ -233,7 +238,60 @@ def check_release(release: Path) -> dict[str, int]:
     for f in IMAGES.values():
         if not (release / f).is_file():
             raise SystemExit(f"{release}: {f} missing")
+    starts["LOGO"] = LOGO_START
     return starts
+
+
+def scatter_all_rows(path: Path) -> list[dict]:
+    """Every scatter row, including those the release does not download."""
+    rows, cur = [], {}
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line.startswith("- partition_index"):
+            if cur:
+                rows.append(cur)
+            cur = {}
+        elif ":" in line:
+            k, v = line.split(":", 1)
+            cur[k.strip()] = v.strip()
+    if cur:
+        rows.append(cur)
+    return [r for r in rows if "partition_name" in r]
+
+
+def enable_logo_scatter(path: Path) -> None:
+    """Point the LOGO row at logo.bin and mark it for download."""
+    lines = path.read_text().splitlines(True)
+    out, in_logo = [], False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("- partition_index"):
+            in_logo = False
+        if stripped == "partition_name: LOGO":
+            in_logo = True
+        if in_logo and stripped.startswith("file_name:"):
+            line = line[: line.index("file_name:")] + "file_name: logo.bin\n"
+        if in_logo and stripped.startswith("is_download:"):
+            line = line[: line.index("is_download:")] + "is_download: true\n"
+        out.append(line)
+    path.write_text("".join(out))
+    rows = {r["partition_name"]: r for r in scatter_all_rows(path)}
+    logo = rows.get("LOGO")
+    if not logo or logo.get("is_download") != "true" or logo.get("file_name") != LOGO_IMAGE:
+        raise SystemExit(f"{path.name}: LOGO row was not enabled")
+    if int(logo["physical_start_addr"], 16) != LOGO_START:
+        raise SystemExit(f"{path.name}: LOGO starts at {logo['physical_start_addr']}")
+    if int(logo["partition_size"], 16) != LOGO_SIZE:
+        raise SystemExit(f"{path.name}: LOGO size {logo['partition_size']}")
+
+
+def write_logo_image(out: Path) -> None:
+    """Build logo.bin beside the other package images."""
+    script = HERE / "poc" / "make-iridium-logo.py"
+    dest = out / LOGO_IMAGE
+    subprocess.run([sys.executable, str(script), "--out", str(dest)], check=True)
+    if dest.stat().st_size != LOGO_SIZE:
+        raise SystemExit(f"logo.bin is {dest.stat().st_size} bytes, expected {LOGO_SIZE}")
 
 
 def debugfs(image: Path, script: str) -> None:
@@ -662,8 +720,8 @@ MTKCLIENT = r'''#!/usr/bin/env python3
     python3 flash-mtkclient.py /path/to/mtkclient [--keep-data] [--check-only] [--force]
 
 Run it, then connect the switched-off Y2 by USB. It writes BOOTIMG,
-RECOVERY, ANDROID (Y2ROOT.img) and, unless --keep-data, USRDATA (Y2DATA.img)
-at their native EMMC_USER offsets, and nothing else.
+RECOVERY, ANDROID (Y2ROOT.img), LOGO (logo.bin) and, unless --keep-data,
+USRDATA (Y2DATA.img) at their native EMMC_USER offsets, and nothing else.
 
 Before anything is written, every target is read and must hold what that
 partition holds: an Android boot image, or an ext4 file system with the same
@@ -747,6 +805,9 @@ def main() -> int:
         if kind == "boot":
             ok = head[:8] == b"ANDROID!"
             what = "an Android boot image"
+        elif kind == "logo":
+            ok = head[:4] == b"\x88\x16\x88X"
+            what = "a LOGO container"
         else:
             want = label(file.read_bytes()[:CHECK])
             ok = label(head) == want
@@ -804,9 +865,9 @@ This folder is the {fw_name} first-install image built on Y2Linux {version}{rebo
 with credits in Settings -> About this player. It {experience}. It contains
 {contents}. {owner_key_sentence}{classic_sentence}
 
-What is written: BOOTIMG, RECOVERY, ANDROID (Y2ROOT.img) and USRDATA
-(Y2DATA.img). Preloader, LK, the partition tables, NVRAM, calibration,
-PROTECT and SECCFG are never written.
+What is written: BOOTIMG, RECOVERY, ANDROID (Y2ROOT.img), USRDATA
+(Y2DATA.img) and LOGO (logo.bin). Preloader, LK, the partition tables, NVRAM,
+calibration, PROTECT and SECCFG are never written.
 
 ## Before you flash
 
@@ -820,8 +881,8 @@ Download tab, **Download Only** (never Format All, Firmware Upgrade or Write
 Memory). Load one of:
 
 * `MT6582_Android_scatter.txt`: the first install; writes BOOTIMG, RECOVERY,
-  ANDROID and a fresh USRDATA (erases /data).
-* `MT6582_preserve_data_scatter.txt`: later updates; BOOTIMG and ANDROID only,
+  ANDROID, LOGO and a fresh USRDATA (erases /data).
+* `MT6582_preserve_data_scatter.txt`: later updates; BOOTIMG, ANDROID and LOGO,
   keeping /data (settings, library and installed radio firmware).
 
 Exactly those rows must be ticked; every other row must be unticked. Click
@@ -1299,6 +1360,9 @@ def main() -> int:
 
     shutil.copytree(release, out)
     sanitize_recovery_doc(out)
+    write_logo_image(out)
+    for scatter_name in ("MT6582_Android_scatter.txt", "MT6582_preserve_data_scatter.txt"):
+        enable_logo_scatter(out / scatter_name)
     # The Y2 kernel's command line ships user_debug=31, which makes every
     # guest trap (the runtime's normal entry path) print a full kernel report
     # and costs about 155 us instead of 4 us. New images must carry
@@ -1457,8 +1521,23 @@ def main() -> int:
         # A package with one iPod in it looks like that iPod from the first
         # frame: the Apple logo and a status line. The full Iridium build
         # keeps its own wordmark first.
-        splash = (HERE / "poc/iridium-splash").read_bytes() if single else None
+        # Child packages show the Apple logo. Full shows the Iridium wordmark
+        # on the same sky, until a Classic guest starts.
+        splash_bin = HERE / "poc" / ("iridium-splash" if single else "iridium-splash-full")
+        if not splash_bin.is_file():
+            raise SystemExit(f"not built yet: {splash_bin}")
+        splash = splash_bin.read_bytes()
         n = inject(out / "Y2ROOT.img", stage, stamp, splash)
+        subprocess.run(["debugfs", "-w", "-R", 'rm "/usr/bin/iridium-splash"',
+                        str(out / "Y2ROOT.img")], capture_output=True)
+        debugfs(out / "Y2ROOT.img",
+                f'write "{splash_bin}" "/usr/bin/iridium-splash"\n'
+                'sif "/usr/bin/iridium-splash" mode 0100755\n'
+                'sif "/usr/bin/iridium-splash" uid 0\n'
+                'sif "/usr/bin/iridium-splash" gid 0\n')
+        charger = HERE / "poc/iridium-offline-charge"
+        if not charger.is_file():
+            raise SystemExit(f"not built yet: {charger}")
 
     # Iridium's update channel, trust list and sequence, in the system image
     # and in the boot and recovery images' initramfs (iridium_channel.py).
@@ -1558,8 +1637,8 @@ def main() -> int:
     (out / "manifest.json").write_text(json.dumps(m, indent=2) + "\n")
 
     rows = []
-    for part, f in IMAGES.items():
-        kind = "boot" if part in ("BOOTIMG", "RECOVERY") else "ext4"
+    for part, f in list(IMAGES.items()) + [("LOGO", LOGO_IMAGE)]:
+        kind = "boot" if part in ("BOOTIMG", "RECOVERY") else "logo" if part == "LOGO" else "ext4"
         size = (out / f).stat().st_size
         rows.append(f"{part} {f} {hex(starts[part])} {hex(size)} {kind}")
     (out / "flash-mtkclient.py").write_text(MTKCLIENT.replace("%ROWS%", "\n".join(rows)))

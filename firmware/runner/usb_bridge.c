@@ -281,6 +281,7 @@ static uint32_t g_wb_have;
 static uint8_t g_wb_buf[12];
 
 
+static int g_fd = -1, g_running;
 static int g_wake_fd = -1;              /* eventfd: an event is queued for the guest */
 
 /* The eventfd a sleeping guest core waits on; created on first use. */
@@ -305,10 +306,16 @@ int usb_bridge_pending(void) {
  * volume slowly. */
 static void post(struct event e) {
     struct event *n = malloc(sizeof *n);
-    if (!n) return;
+    if (!n) { free(e.data); return; }
     *n = e;
     n->next = NULL;
     pthread_mutex_lock(&g_lock);
+    if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
+        pthread_mutex_unlock(&g_lock);
+        free(e.data);
+        free(n);
+        return;
+    }
     if (g_tail) g_tail->next = n; else __atomic_store_n(&g_head, n, __ATOMIC_RELEASE);
     g_tail = n;
     pthread_mutex_unlock(&g_lock);
@@ -339,7 +346,6 @@ static int ctl_pending(void) {
            (g_ctl->pending ? g_ctl->pending() : 0);
 }
 
-static int g_fd = -1, g_running;
 static int g_bus;                   /* RUN issued: pull-up is on the bus */
 static int g_guest_run;             /* guest USBCMD.RUN */
 static long long g_run_off_at;      /* monotonic ms USBCMD.RUN cleared while on bus */
@@ -605,18 +611,26 @@ static void ep_unblock(int in_only) {
     wake_handler_install();
     for (int k = 0; k < MAX_EPS; k++) {
         struct ep_thread *t = &g_eps[k];
+        if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE))
+            return;
         if (!t->used || (in_only && !t->in)) continue;
+        int active;
         pthread_mutex_lock(&t->lock);
         if (t->in && t->job) {           /* queued for the old enumeration */
             free(t->data); free(t->chunks);
             t->data = NULL; t->chunks = NULL; t->nchunks = 0; t->job = 0;
         }
+        /* Check sending alongside in_io: a worker that dequeued its IN job
+         * but has not yet entered ep_io() still owns a pre-reset transfer. */
+        active = t->in_io || (t->in && t->sending);
+        if (active)
+            __atomic_store_n(&t->flush, 1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&t->lock);
-        if (!t->in_io) continue;
-        t->flush = 1;
+        if (!active) continue;
         /* Signal until the worker is out: one sent just before it entered
          * the ioctl would otherwise be lost. 100 ms at most. */
-        for (int i = 0; i < 20 && t->in_io; i++) {
+        for (int i = 0; i < 20 && t->in_io &&
+                        __atomic_load_n(&g_running, __ATOMIC_ACQUIRE); i++) {
             pthread_kill(t->thread, EP_WAKE_SIG);
             usleep(5000);
         }
@@ -992,13 +1006,18 @@ static int wait_answer_ms(int ms) {
     pthread_mutex_lock(&g_ans_lock);
     unsigned serial = g_wait_token;
     g_last_answer_guest = 0;
-    while (g_ans == ANS_NONE || g_ans_serial != serial)
+    while (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE) &&
+           (g_ans == ANS_NONE || g_ans_serial != serial))
         if (pthread_cond_timedwait(&g_ans_cond, &g_ans_lock, &t) == ETIMEDOUT) {
             g_ans = ANS_STALL;
             g_ans_serial = serial;
             g_ans_was_guest = 0;
             break;
         }
+    if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
+        g_ans = ANS_STALL;
+        g_ans_was_guest = 0;
+    }
     int a = g_ans;
     g_last_answer_guest = g_ans_was_guest;
     g_ans = ANS_NONE;
@@ -1065,6 +1084,14 @@ static void *ep_main(void *arg) {
              * the CSW then waits until the host asks for the status phase. */
             uint32_t sent = 0, pos = 0;
             int rc = 0;
+            if (__atomic_load_n(&t->flush, __ATOMIC_ACQUIRE) ||
+                !__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&t->flush, 0, __ATOMIC_RELEASE);
+                t->sending = 0;
+                free(data);
+                free(chunks);
+                continue;
+            }
             if (len == 0)
                 rc = ep_io(USB_RAW_IOCTL_EP_WRITE, handle, data, 0);
             for (int c = 0; len && c < (nchunks ? nchunks : 1); c++) {
@@ -1090,28 +1117,32 @@ static void *ep_main(void *arg) {
                 if (rc <= 0 || off < seg) break;
             }
             t->sending = 0;
-            if (t->flush && sent < len) {
+            int flushed = __atomic_exchange_n(&t->flush, 0, __ATOMIC_ACQ_REL);
+            if (flushed && sent < len) {
                 /* A bus reset ended it: the computer no longer wants it. */
-                t->flush = 0;
                 usb_bridge_log("endpoint 0x%02x (0x%02x): transfer from before the reset dropped",
                                t->ep | 0x80, t->host_addr);
                 free(data);
                 free(chunks);
                 continue;
             }
-            t->flush = 0;
             if (len && sent == 0) {
-                usb_bridge_log("endpoint 0x%02x (0x%02x): %s; transfer kept",
-                               t->ep | 0x80, t->host_addr, strerror(errno));
                 pthread_mutex_lock(&t->lock);
-                if (!t->job) {
+                int stale = !__atomic_load_n(&g_running, __ATOMIC_ACQUIRE) ||
+                            t->handle != handle;
+                if (!stale && !t->job) {
+                    usb_bridge_log("endpoint 0x%02x (0x%02x): %s; transfer kept",
+                                   t->ep | 0x80, t->host_addr, strerror(errno));
                     t->job = 1;
                     t->len = len;
                     t->data = data;
                     t->chunks = chunks;
                     t->nchunks = nchunks;
-                    if (t->handle == handle) t->handle = -1;
+                    t->handle = -1;
                 } else {
+                    if (stale)
+                        usb_bridge_log("endpoint 0x%02x (0x%02x): stale transfer dropped after reset",
+                                       t->ep | 0x80, t->host_addr);
                     free(data);
                     free(chunks);
                 }
@@ -1146,7 +1177,12 @@ static void *ep_main(void *arg) {
                 got += (uint32_t)rc;
                 if ((uint32_t)rc < maxp) break;
             }
-            t->flush = 0;
+            int out_flushed = __atomic_exchange_n(&t->flush, 0, __ATOMIC_ACQ_REL);
+            if (out_flushed || !__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
+                free(buf);
+                free(chunks);
+                continue;
+            }
             if (buf && got == 0) {
                 usb_bridge_log("endpoint 0x%02x (0x%02x): %s; transfer kept",
                                t->ep, t->host_addr, strerror(errno));
@@ -1393,6 +1429,7 @@ static void *ctrl_main(void *arg) {
             break;
         case USB_RAW_EVENT_RESET: {
             static const uint8_t set_address[8] = { 0x00, USB_REQ_SET_ADDRESS, 1, 0, 0, 0, 0, 0 };
+            if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) break;
             usb_bridge_log("bridge: bus reset");
             /* Keep the endpoints enabled across the reset.  The controller's
              * endpoint table survives a host bus reset, and configure() reuses
@@ -1409,6 +1446,7 @@ static void *ctrl_main(void *arg) {
                 pthread_mutex_unlock(&t->lock);
             }
             ep_unblock(0);
+            if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) break;
             post((struct event){ .type = EV_RESET });
             struct event s = { .type = EV_SETUP, .local = 1 };
             memcpy(s.setup, set_address, 8);
@@ -1483,6 +1521,7 @@ static void *ctrl_main(void *arg) {
                  * if the guest does not, so macOS proceeds to SCSI. */
                 post(s);
                 int a = wait_answer_ms(CLASS_ANSWER_MS);
+                if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) break;
                 if (!last_answer_guest())
                     usb_bridge_ctrl_abandon();
                 uint8_t lun = (a == ANS_IN && g_ans_len) ? g_ans_data[0] : 0;
@@ -1503,10 +1542,12 @@ static void *ctrl_main(void *arg) {
                 r->bRequest == 0xff /* BOT reset */ && wlen == 0) {
                 post(s);
                 (void)wait_answer_ms(CLASS_ANSWER_MS);
+                if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) break;
                 if (!last_answer_guest())
                     usb_bridge_ctrl_abandon();
                 ep_unblock(1);
                 usb_bridge_log("  bridge: bulk-only reset acknowledged");
+                if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) break;
                 ep_io(USB_RAW_IOCTL_EP0_READ, 0, NULL, 0);
                 break;
             }
@@ -1544,6 +1585,7 @@ static void *ctrl_main(void *arg) {
                 s.len = rc > 0 ? (uint32_t)rc : 0;
                 post(s);
                 int d = wait_answer_ms(answer_ms);
+                if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) break;
                 if (!last_answer_guest())
                     usb_bridge_ctrl_abandon();
                 /* Reading the OUT data stage does not finish the transfer: the
@@ -1564,6 +1606,7 @@ static void *ctrl_main(void *arg) {
             post(s);
             int t0 = (int)bridge_now_ms();
             int a = wait_answer_ms(answer_ms);
+            if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) break;
             /* A guest stall on a standard descriptor read is a timing race, not
              * a refusal: a host reads a 2-byte header then the full descriptor,
              * and the guest stack can refuse the immediate second SETUP. Try once
@@ -1881,7 +1924,14 @@ static int bridge_join(pthread_t th, const char *name, const struct timespec *de
 static int g_soft_off;                  /* the bridge detached on the guest's RUN 0 */
 
 static void bridge_stop(void) {
-    g_running = 0;
+    /* Stop under g_ans_lock and g_lock so neither wait_answer_ms() nor post()
+     * can miss the shutdown edge. */
+    pthread_mutex_lock(&g_ans_lock);
+    __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
+    pthread_cond_broadcast(&g_ans_cond);
+    pthread_mutex_unlock(&g_ans_lock);
+    pthread_mutex_lock(&g_lock);
+    pthread_mutex_unlock(&g_lock);
     g_run_off_at = 0;
     g_opened_ms = 0;
     g_run_warned = 0;
@@ -1957,6 +2007,13 @@ static void bridge_stop(void) {
     g_eject_cbw_at = g_eject_csw_at = 0;
     g_apple_data_left = 0;
     g_apple_csw_pending = 0;
+    g_cbw_op = -1;
+    g_cbw_tag = 0;
+    g_cbw_in_len = 0;
+    g_evpd_page = -1;
+    g_wb_pending = 0;
+    g_wb_have = 0;
+    memset(g_host_lifts_halt, 0, sizeof g_host_lifts_halt);
     g_soft_off = 0;                     /* the next RUN binds the gadget and attaches anew */
     g_start_retry_at = 0;
     g_start_delay = 0;

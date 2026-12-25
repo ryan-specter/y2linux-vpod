@@ -142,8 +142,13 @@ def make_stub_release(root: Path) -> tuple[Path, Path, Path]:
 
 
 def make_rockbox_zip(path: Path, payload: bytes = b"stub-rockbox") -> None:
+    """A Classic build of one piece: checksum and info file fit the firmware,
+    whose text is its version."""
+    ipod = (sum(payload) + 71).to_bytes(4, "big") + b"ip6g" + payload
     with zipfile.ZipFile(path, "w") as z:
-        z.writestr(".rockbox/rockbox.ipod", b"\1\2\3\4ip6g" + payload)
+        z.writestr(".rockbox/rockbox.ipod", ipod)
+        z.writestr(".rockbox/rockbox-info.txt",
+                   f"Version: {payload.decode()}\nBinary size: {len(ipod)}\n")
         z.writestr(".rockbox/readme.txt", b"stub")
         # A plugin from the stock build gives the add-on stager a reference
         # header, so a matching credits.rock is staged (as on a real Rockbox).

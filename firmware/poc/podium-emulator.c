@@ -3135,6 +3135,10 @@ static int platform_battery(int *percent, char *state)
             (strstr(battery, "\"full_latched\":true") ||
              strstr(battery, "\"status\":\"Full\"") || *percent >= 95))
             *state = 'f';
+        /* A full pack that has stopped taking charge still reports Not
+         * charging; the guest Charged icon needs state 'f' / BAT_FULL. */
+        if (cable == 1 && *percent >= 100 && *state == 'r')
+            *state = 'f';
     }
     return 0;
 }
@@ -3256,6 +3260,8 @@ static void battery_poll(struct runtime *runtime, int *last_percent,
                     state = 'r';
             }
         }
+        if (platform_cable_state() == 1 && percent >= 100 && state == 'r')
+            state = 'f';
         break;
     }
     closedir(dir);
@@ -4458,6 +4464,9 @@ static int runner_start(struct runtime *runtime)
 
     /* Before anything else: no guest may start on a drive an interrupted USB
      * export left pointing at another build's folder. */
+    if (g_mode == MODE_ROCKBOX && !getenv("PODIUM_DISK_IMAGE") && !getenv("PODIUM_DISK") &&
+        access("/run/podium-usb.disk", F_OK) == 0)
+        return start_refuse(IR_SYM_CARD, "Your card is in use\n\nEject it on your computer. Then try again.");
     restore_usb_export_swap();
     if (prepare_drive_before_guest() != 0)
         return -1;
@@ -4501,7 +4510,13 @@ static int runner_start(struct runtime *runtime)
         g_guest_drive[0] = 0;
     }
 
-    if (release_drive_share() != 0)
+    /* mode_read set ROCKBOX_ROOT for this build. Inherit it as data, after
+     * sync and unshare, before the runner opens the card. Mac volumes use
+     * the internal folder manifest instead. Never race a failed unmount. */
+    if (release_drive_share() != 0 ||
+        (g_mode == MODE_ROCKBOX && g_guest_drive[0] && !drive_hfs && !getenv("PODIUM_DISK") &&
+         access("/usr/bin/iridium-rbensure", X_OK) == 0 &&
+         system("/usr/bin/iridium-rbensure") != 0))
         return start_refuse(IR_SYM_CARD, "Your card is in use\n\nIf it's open on a computer, eject it "
                             "there. Then try again.");
     /* A Classic guest boots only its own 4 KiB-block disk. Given the Video
@@ -5245,25 +5260,6 @@ static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
                             "The game didn't install. Try again.", err, err_sz);
 }
 
-/* A Rockbox build folder missing from the card is copied from the internal
- * copy made at first install, so the build starts offline instead of showing
- * a dead end. Returns 1 when iridium-rbupdate restored it. */
-static int restore_rockbox_folder(struct panel *panel, const char *root,
-                                  char *err, size_t err_sz)
-{
-    const char *id = root && !strncmp(root, ".rockbox-", 9) ? root + 9 : "";
-    char cmd[256];
-
-    snprintf(err, err_sz, "%s isn't on this card. Connect to Wi-Fi and update it, or install it again.",
-             g_os_name);
-    if (!id[0] || strlen(id) > 32 ||
-        strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") != strlen(id))
-        return 0;
-    snprintf(cmd, sizeof cmd, "/usr/bin/iridium-rbupdate %s --from-disk 2>&1", id);
-    return run_progress_cmd(panel, "Rockbox", "rockbox", cmd,
-                            "Rockbox folder didn't copy. Try again.", err, err_sz);
-}
-
 /* The runner exited with RUNNER_EXIT_FORK_ROOT before its first frame: the
  * build's own /.rockbox-<id> folder is not on the drive. One restore from
  * the internal copy is allowed per start. Returns 1 when the folder is now
@@ -5273,11 +5269,15 @@ static int rockbox_folder_restore(struct panel *panel, const char *root,
 {
     char err[256];
 
-    if (*tried || !root || strncmp(root, ".rockbox-", 9) != 0 || !root[9])
+    if (*tried || g_mode != MODE_ROCKBOX || !g_guest_drive[0] ||
+        getenv("PODIUM_DISK_IMAGE") || getenv("PODIUM_DISK") || access(VPOD_DRIVE_MAC, F_OK) == 0)
         return 0;
+    if (!root)
+        root = ".rockbox";
     *tried = 1;
     backlight_write(32);
-    if (restore_rockbox_folder(panel, root, err, sizeof err)) {
+    if (run_progress_cmd(panel, "Rockbox", "rockbox", "/usr/bin/iridium-rbensure --retry 2>&1",
+                         "Rockbox folder didn't copy. Try again.", err, sizeof err)) {
         logline("rockbox: restored %s from internal storage; starting %s",
                 root, g_os_name);
         return 1;

@@ -15,13 +15,13 @@ machine's own registers, IRQs and bus addresses stay in the map.
 
 | Channel | Address | When it answers |
 | --- | --- | --- |
-| Wi-Fi SSH (dropbear) | `192.168.1.248:22`, key `~/.ssh/y2_ed25519` | whenever `wlan0` is up; independent of the USB port |
+| Wi-Fi SSH (dropbear) | `Y2_ADDRESS:22`, key `~/.ssh/y2_ed25519` | whenever `wlan0` is up; independent of the USB port |
 | USB SSH | `10.42.0.1:22` | only while the port is Linux's own (no guest and no disk export) |
 
 Read the live state before you rely on either:
 
 ```sh
-ssh root@192.168.1.248 'podium-flags status'
+ssh root@Y2_ADDRESS 'podium-flags status'
 ```
 
 The fields that matter: `mode` (`wifi`/`usb`), `guest=` (`running`/`stopped`),
