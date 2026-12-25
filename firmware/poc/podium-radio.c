@@ -690,7 +690,7 @@ static void busy_message(const char *title, const char *text, int cancel)
     char both[256];
     struct ir_canvas c = canvas();
     snprintf(both, sizeof both, "%s%s", text,
-             !cancel ? "" : strchr(text, '\n') ? "\nPress Menu to cancel." : "\n\nPress Menu to cancel.");
+             !cancel ? "" : strchr(text, '\n') ? "\nPress {BACK} to cancel." : "\n\nPress {BACK} to cancel.");
     ir_sky_message(&c, title, IR_SYM_SYNC, both);
     panel_present();
 }
@@ -940,7 +940,7 @@ static void bt_device(const char *addr, const char *name, const char *flags)
                    : "Connecting\n\nPut your headphones in pairing mode now.",
             NULL, "bt-connect", addr, NULL))
         message(IR_SYM_DONE, "Bluetooth",
-                "Connected\n\nMusic now plays through this device.\n\nPress Select to continue.",
+                "Connected\n\nMusic now plays through this device.\n\nPress {OK} to continue.",
                 4000);
     if (it[k].tag == 'd')
         act("Bluetooth", "Disconnecting", NULL, "bt-disconnect", addr, NULL);
@@ -1101,7 +1101,7 @@ static void wifi_page(void)
                 continue;
             if (wifi_join(ssids[k], pass))
                 message(IR_SYM_WIFI, "Wi-Fi",
-                        "Connected\n\nPress Select to continue.", 4000);
+                        "Connected\n\nPress {OK} to continue.", 4000);
             memset(pass, 0, sizeof(pass));
         }
     }
@@ -1154,7 +1154,7 @@ static int wifi_setup_page(void)
     }
     for (;;) {
         if (wifi_setup_state(&joined, name, sizeof(name)) && joined) {
-            snprintf(text, sizeof(text), "Connected\n\n%s\n\nPress Select to continue.",
+            snprintf(text, sizeof(text), "Connected\n\n%s\n\nPress {OK} to continue.",
                      name[0] ? name : "Your Y2 is on Wi-Fi.");
             message(IR_SYM_WIFI, "Wi-Fi", text, 4000);
             return 0;
@@ -1204,7 +1204,7 @@ static int wifi_setup_page(void)
         int ok = wifi_join(ssids[k], pass);
         memset(pass, 0, sizeof(pass));
         if (ok) {
-            snprintf(text, sizeof(text), "Connected\n\n%s\n\nPress Select to continue.", ssids[k]);
+            snprintf(text, sizeof(text), "Connected\n\n%s\n\nPress {OK} to continue.", ssids[k]);
             message(IR_SYM_WIFI, "Wi-Fi", text, 4000);
             return 0;
         }
@@ -1551,7 +1551,7 @@ static void youtube_page(void)
     }
     /* Everything on that screen needs the internet. */
     if (!test_dir && !iridium_online()) {
-        message(IR_SYM_WIFI, "YouTube Music", "Connect to Wi-Fi\n\nYou need it for YouTube Music. Choose a network to continue.\n\nPress Select to continue.", 4000);
+        message(IR_SYM_WIFI, "YouTube Music", "Connect to Wi-Fi\n\nYou need it for YouTube Music. Choose a network to continue.\n\nPress {OK} to continue.", 4000);
         if (wifi_setup_page() != 0)
             return;
     }
@@ -2035,7 +2035,7 @@ static void extras_catalog_page(const char *kind, const char *title)
             add(it, &n, 1, n, detail, "%s", f[2]);
         }
         if (!n) {
-            message(IR_SYM_INFO, title, "Nothing to install\n\nConnect to Wi-Fi, then try again.\n\nPress Select to continue.", 4000);
+            message(IR_SYM_INFO, title, "Nothing to install\n\nConnect to Wi-Fi, then try again.\n\nPress {OK} to continue.", 4000);
             return;
         }
         if (sel >= n)
@@ -2064,7 +2064,7 @@ static void extras_catalog_page(const char *kind, const char *title)
         if (!confirm("Get More", text, remove ? "Remove" : update ? "Update" : "Install"))
             continue;
         if (!remove && !test_dir && !iridium_online()) {
-            message(IR_SYM_WIFI, "Get More", "Connect to Wi-Fi\n\nYou need it to download from Get More.\n\nPress Select to continue.", 4000);
+            message(IR_SYM_WIFI, "Get More", "Connect to Wi-Fi\n\nYou need it to download from Get More.\n\nPress {OK} to continue.", 4000);
             if (wifi_setup_page() != 0)
                 continue;
         }
@@ -2113,7 +2113,7 @@ static void extras_update_all(void)
 {
     char out[1024] = "";
     if (!test_dir && !iridium_online()) {
-        message(IR_SYM_WIFI, "Get More", "Connect to Wi-Fi\n\nYou need it to get updates.\n\nPress Select to continue.", 4000);
+        message(IR_SYM_WIFI, "Get More", "Connect to Wi-Fi\n\nYou need it to get updates.\n\nPress {OK} to continue.", 4000);
         if (wifi_setup_page() != 0)
             return;
     }
