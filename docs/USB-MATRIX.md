@@ -26,7 +26,7 @@ No class-08 device was seen at all on the hosts that answered.
 
 | Device host | Client host | Transport | State | Evidence |
 | --- | --- | --- | --- | --- |
-| player | linux | direct usbip (daemon handshake) | **reachable** | the daemon answered over the network but exports nothing yet: usbip: info: no exportable devices found on 192.168.1.108 |
+| player | linux | direct usbip (daemon handshake) | **reachable** | the daemon answered over the network but exports nothing yet: usbip: info: no exportable devices found on Y2_ADDRESS |
 | player | linux | direct usbip (vudc attach) | **pending** | root is available through the docker group and the attach was attempted with it; the daemon exports no vUDC (raw error in the privilege table), so there is nothing to attach yet |
 | player | linux | usbip over ssh tunnel | **reachable** | the ssh exec-channel tunnel carried the protocol and the daemon exported nothing: usbip: info: no exportable devices found on 127.0.0.1 |
 | player | linux | usbip over ssh relay (mac hop) | **reachable** | the daemon answered through the Mac hop with nothing exported: usbip: info: no exportable devices found on 127.0.0.1 |
@@ -46,7 +46,7 @@ No class-08 device was seen at all on the hosts that answered.
       # /etc/sudoers.d/usbip  (installed once by root)
       deck ALL=(root) NOPASSWD: /usr/bin/usbip, /usr/bin/usbipd
 
-  after which `sudo -n usbip attach -r 192.168.1.108 -d usbip-vudc.0` runs from a timer with no prompt. Nothing in this repository can install that file itself; it is a privileged, one-time action.
+  after which `sudo -n usbip attach -r Y2_ADDRESS -d usbip-vudc.0` runs from a timer with no prompt. Nothing in this repository can install that file itself; it is a privileged, one-time action.
 - **Mac as client.** macOS ships no USB/IP; either a Linux VM on the Mac, or a userspace vhci client. Neither exists here.
 - **iPod rows.** No iPod is attached to any of the three hosts. Plug one into the Linux box, `usbipd bind -b <busid>`, and the Linux-is-server rows become runnable.
 
@@ -65,7 +65,7 @@ was written only after a pass moved a device; a blocked row keeps its raw error.
 
 - player -> linux (virtual-vudc (player's gadget)), usbip-vudc.0 (mass storage, 8 MiB export): usbip bind -b usbip-vudc.0 -> "usbip: error: device with the specified bus ID does not exist"; usbipd -D --device listening on 3240; client attach -> "usbip: error: Attach Request for usbip-vudc.0 failed - Device not found"; usbip list -l --device lists no gadget
 - linux -> player (direct usbip (physical device)), Logitech, Inc. : Logi Bolt Receiver (046d:c548): usbip bind -b 7-1.4 on the Linux box, usbipd -D; player attached it and its bus showed /sys/bus/usb/devices/1-1/ after 1090 ms; device unbound afterwards
-- linux -> player (virtual-gadget (dummy_hcd + f_mass_storage)), Iridium mass storage (1d6b:0104) as busid 11-1: usbip bind -b 11-1 on the Linux box, usbipd -D; player: usbip attach -r 192.168.1.253 -b 11-1; /data/podium/bin/usb-bulk-client <node> 8; attach_rc=0 ms=1100 capacity: 16384 blocks x 512 bytes bytes=8388608 seconds=2.942 MBps=2.72 usbip: info: Port 0 is now detached!
+- linux -> player (virtual-gadget (dummy_hcd + f_mass_storage)), Iridium mass storage (1d6b:0104) as busid 11-1: usbip bind -b 11-1 on the Linux box, usbipd -D; player: usbip attach -r LINUX_ADDRESS -b 11-1; /data/podium/bin/usb-bulk-client <node> 8; attach_rc=0 ms=1100 capacity: 16384 blocks x 512 bytes bytes=8388608 seconds=2.942 MBps=2.72 usbip: info: Port 0 is now detached!
 
 </details>
 
@@ -78,8 +78,10 @@ No physical bulk device has been measured yet.
 
 | Path | Result |
 | --- | --- |
-| root ssh y2_ed25519 | refused: root@192.168.1.253: Permission denied (publickey,password). |
-| root ssh mac_ed25519 | refused: root@192.168.1.253: Permission denied (publickey,password). |
+| root ssh y2_ed25519 | refused: root@LINUX_ADDRESS: Permission denied (publickey,password).
+ |
+| root ssh mac_ed25519 | refused: root@LINUX_ADDRESS: Permission denied (publickey,password).
+ |
 | docker daemon | reachable, server 29.10.0, account in group docker |
 | sudo -n | not runnable by this agent: the tool host rejects any command containing a privilege wrapper (observed: 'Use request_elevation; direct privilege wrappers are refused') |
 | player root | root via key /home/deck/.ssh/y2_ed25519 |

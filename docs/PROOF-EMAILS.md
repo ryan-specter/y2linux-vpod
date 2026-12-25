@@ -16,11 +16,11 @@ did not go out is still a file the owner can open.
 ## One-time setup (the owner)
 
 Gmail needs 2-Step Verification on. Create an app password, then store it
-without echoing it:
+without echoing it. ADDRESS is the one in `OWNER`, near the top of `tools/proof-mail`:
 
 ```sh
 read -s -p 'Gmail app password: ' P &&
-  security add-generic-password -a itsryanspecter@gmail.com -s vpod-proof-mail -w "$P" &&
+  security add-generic-password -a ADDRESS -s vpod-proof-mail -w "$P" &&
   unset P
 ```
 

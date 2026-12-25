@@ -2211,7 +2211,7 @@ VPOD_SP=0x22020000 /tmp/vc/final qemu/osos-2.0.5.body --flat --bootinfo \
 
 The Video baseline above is a **recorded** run on the player; it cannot be
 repeated here (that runner is translated ARM code and this machine is x86-64,
-and the player is not reachable from it: `ssh root@192.168.1.83` answered
+and the player is not reachable from it: `ssh root@Y2_ADDRESS` answered
 `Permission denied (publickey,password)` tonight). So this pass measured the
 Classic side on the host harness and compares it with those recorded figures
 rather than pretending to a same-run comparison.

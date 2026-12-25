@@ -536,7 +536,7 @@ views the locked screensaver again. The gesture test
 the Quick Menu, Left + Right + Play/Pause toggles upscaling in any key order,
 Left + Right alone stays guest navigation, hold refuses both chords, and a
 chord begun under the lock cannot complete after unlock.
-Device: not verified on this build. The Y2 at 192.168.1.78 did not answer
+Device: not verified on this build. The Y2 at Y2_ADDRESS did not answer
 ping or SSH on 2026-12-18, so this build was not deployed or tested on the
 player. A host run of the real Classic guest (a host build from the current
 dirty runner tree; the shipped ARM runner is the live-tested `c5ef5a88...`;

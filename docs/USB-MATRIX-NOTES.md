@@ -7,7 +7,7 @@ output.
 ## Privilege, settled
 
 - Root SSH to the Linux box is refused for every key this account holds:
-  `root@192.168.1.253: Permission denied (publickey,password).`
+  `root@LINUX_ADDRESS: Permission denied (publickey,password).`
 - This agent's tool host refuses to execute any command that carries an
   elevation wrapper, so the passwordless-elevation route cannot even be tested
   from here. The refusal is policy, not a prompt:
@@ -21,7 +21,7 @@ output.
 
 The privileged client reaches the daemon and is told exactly what is wrong:
 
-    usbip attach -r 192.168.1.108 -d usbip-vudc.0
+    usbip attach -r Y2_ADDRESS -d usbip-vudc.0
     usbip: error: Attach Request for usbip-vudc.0 failed - Device not found
 
 The player side explains it:

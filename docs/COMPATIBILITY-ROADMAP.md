@@ -50,7 +50,7 @@ small disk built to the same broken shape and asserts the repair is exact,
 idempotent and leaves the volume's bytes alone.
 
 **Now measured on the player (same day, later).** The player is reached over
-Wi-Fi SSH at **192.168.1.83**; the USB address `10.42.0.1` answered ping but
+Wi-Fi SSH at **Y2_ADDRESS**; the USB address `10.42.0.1` answered ping but
 refused port 22, and `~/.ssh/config` still named the stale Wi-Fi lease `.229`.
 With the address that works, the repair ran on the player's own image and the
 guest boots to the language menu:

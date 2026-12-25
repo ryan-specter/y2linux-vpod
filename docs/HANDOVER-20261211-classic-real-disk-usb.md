@@ -28,7 +28,7 @@ Lanczos2). Do not start it in this workstream.
   (`/media/sd/.vpod/classic-disk.img`). This session stopped all device work at
   that point. Everything below about pids and the running guest describes the
   player **before** that restart.
-- **Login:** `ssh y2pod` (Wi-Fi `192.168.1.248`, key `~/.ssh/y2_ed25519`,
+- **Login:** `ssh y2pod` (Wi-Fi `Y2_ADDRESS`, key `~/.ssh/y2_ed25519`,
   user root). No password is needed; do not use the expect/askpass helpers.
 - **Guest running:** `podium-emulator` pid 2246 and runner pid 2314, started
   19:18 with `PODIUM_DISK_IMAGE=/data/podium/classic-view/classic-view.img`,

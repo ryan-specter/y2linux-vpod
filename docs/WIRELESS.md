@@ -157,7 +157,7 @@ For AirPlay, use the receiver address directly (the page's **Add by
 address** does the same through `podium-radio-ctl`):
 
 ```sh
-/usr/bin/podium-radio-ctl wireless-start airplay:192.168.1.253:5000
+/usr/bin/podium-radio-ctl wireless-start airplay:LINUX_ADDRESS:5000
 LD_PRELOAD=/usr/lib/podium-wireless-tap.so \
     /usr/bin/aplay -q -D default /tmp/wireless-tone.wav
 /usr/bin/podium-radio-ctl wireless-stop
@@ -184,7 +184,7 @@ default ALSA sink with the tap; the receiver measured **575,488 frames
 `aplay` returned 0 during and after sending.
 
 Live Y2 AirPlay to the RAOP receiver: the sender published `sending AirPlay
-192.168.1.253` and the receiver measured **246,400 frames (985,600 bytes),
+LINUX_ADDRESS` and the receiver measured **246,400 frames (985,600 bytes),
 peak 5999, RMS 4167, ~439 Hz** while local `aplay` returned 0. The previous
 Living Room TV test reported `CurrentTransportState=PLAYING`, `Status=OK` and
 `Speed=1`.
@@ -234,7 +234,7 @@ presses plus Select moved from XBOX to the Cast row and the page showed
 `idle`, the tap listener was closed and Reborn was still playing (position
 101,773 ms). The Cast receiver ended with `stream closed: frames=742,400
 bytes=2,969,600 peak=30094 rms=9908.6 freq~2004.5 Hz` and
-`RECEIVER_CAST_AUDIO_OK`. The receiver was on `192.168.1.253:8009`.
+`RECEIVER_CAST_AUDIO_OK`. The receiver was on `LINUX_ADDRESS:8009`.
 
 The only shipped pass/fail automated suite is the host DRAM-backing test:
 `bash firmware/.cache/poc/test/run-dram-backing-tests.sh` exited 0 with

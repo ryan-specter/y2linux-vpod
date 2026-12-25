@@ -187,7 +187,7 @@ Full-size frames, the scripted key sequence, and the stub caveat are in [assets/
 
 ## Real-World Feature Matrix
 
-Status below separates what has been seen on the physical **Y2** from what has been verified in **ARM/Linux VM rigs or host unit tests**. Live Y2 (`root@192.168.1.90`) has been unreachable since `08:14Z` on `2026-12-23`, and paired real iPod Classic captures remain `not tested on real hardware`.
+Status below separates what has been seen on the physical **Y2** from what has been verified in **ARM/Linux VM rigs or host unit tests**. Live Y2 (`root@Y2_ADDRESS`) has been unreachable since `08:14Z` on `2026-12-23`, and paired real iPod Classic captures remain `not tested on real hardware`.
 
 | Feature | Real Y2 Hardware | ARM/Linux VM & Host Rig | Evidence / Commits | Open Gaps |
 |---|---|---|---|---|

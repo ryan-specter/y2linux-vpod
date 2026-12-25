@@ -12,7 +12,7 @@ This is a runbook, not a claim that the link is up. State on 2026-12-11 22:45:
 | Player kernel | 6.18.56-y2linux-1.0.0-beta.9.3.53. USB/IP is disabled in its shipped config and the OTA removed the 9.3.42 modules, so the player had no USB/IP after the upgrade |
 | Player modules | rebuilt 2026-12-11 from the 9.3.53 release config with `USBIP_CORE`, `USBIP_VUDC`, `USBIP_HOST` and now `USBIP_VHCI_HCD` (the client side); `build-modules.sh` copies `vhci-hcd.ko` too |
 | Player userspace | static `usbip` and `usbipd` from `firmware/.cache/usbip-build/out`, now shipped by `install-vpod.py` with `/etc/init.d/S91usbip` |
-| Mac (`192.168.1.174`) | `usbipd-mac` installed with Homebrew (`beriberikix/usbipd-mac` tap); daemon listens on TCP 3240 in userspace IOKit mode. It can share only devices macOS has not bound a driver to |
+| Mac (`MAC_ADDRESS`) | `usbipd-mac` installed with Homebrew (`beriberikix/usbipd-mac` tap); daemon listens on TCP 3240 in userspace IOKit mode. It can share only devices macOS has not bound a driver to |
 | Real iPod on the Mac | **cannot be shared**: macOS owns it (`IOUSBMassStorageInterfaceNub`). `usbipd bind` refuses it, and unmount/eject does not release it; releasing needs an Apple DriverKit entitlement. A device in DFU or vendor-specific mode is shareable |
 
 Historical state on 2026-12-05 05:00 (the player is offline at the time of writing; see the last row):
@@ -22,9 +22,9 @@ Historical state on 2026-12-05 05:00 (the player is offline at the time of writi
 | Physical port on this computer | **working**: `05ac:1209`, iSerial `000A2709203608FA`, `96.5G` disk with `[mac]` APM, iProduct `iPod` |
 | This host's kernel modules | **loaded on demand in a container**: the `usbip` client image (`vpod-usbip-client:1`) has the tools and runs privileged, so nothing needs root on the desktop itself |
 | This host's `usbip` tool | **installed** at `/usr/bin/usbip` and `/usr/bin/usbipd`, and also inside the client image; the matrix never installs per tick |
-| Mac `ryans-air` (`192.168.1.217`) | SSH answers; macOS has no native USB/IP client, so it can only relay TCP |
+| Mac `ryans-air` (`MAC_ADDRESS`) | SSH answers; macOS has no native USB/IP client, so it can only relay TCP |
 | Player exporting its own emulated USB | **dead end in this userspace**: `usbip-core`, `usbip-host`, `usbip-vudc` and `vhci-hcd` are all built for 9.3.42 and loaded, but this usbip 2.0 build has no vUDC serving code (`usbip list -l --device` lists nothing; `usbip bind -b usbip-vudc.0` answers "device with the specified bus ID does not exist"). The working bulk path is a `dummy_hcd` gadget exported from Linux and attached by the player: `tools/usb-matrix --gadget` |
-| Player today | **reachable on Wi-Fi at `192.168.1.229`** (`ssh y2wifi`, 2026-12-07). The USB/IP userspace daemon is still missing on the player; the working bulk path remains the `dummy_hcd` gadget exported from Linux |
+| Player today | **reachable on Wi-Fi at `Y2_ADDRESS`** (`ssh y2wifi`, 2026-12-07). The USB/IP userspace daemon is still missing on the player; the working bulk path remains the `dummy_hcd` gadget exported from Linux |
 
 ### Staged 2026-12-05
 
@@ -96,7 +96,7 @@ sudo usbip bind -b 7-1.1
 
 ```sh
 sudo modprobe vhci_hcd
-sudo usbip attach -r 192.168.1.253 -b 7-1.1   # this host's LAN address
+sudo usbip attach -r LINUX_ADDRESS -b 7-1.1   # this host's LAN address
 usbip port                                    # the imported device and its port
 lsusb -d 05ac: ; lsblk -o NAME,SIZE,LABEL,MODEL
 ```
@@ -134,7 +134,7 @@ loading it and binding the bridge to the virtual controller instead of
 never expose port 3240 to the internet, and prefer an SSH tunnel:
 
 ```sh
-ssh -N -L 3240:127.0.0.1:3240 user@192.168.1.253
+ssh -N -L 3240:127.0.0.1:3240 user@LINUX_ADDRESS
 ```
 
 Then attach to `127.0.0.1`. Unbinding the device while a filesystem is mounted

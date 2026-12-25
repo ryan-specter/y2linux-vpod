@@ -37,6 +37,6 @@ IRIDIUM_THEME=light podium-radio
 
 ## Not verified on real hardware
 
-- Live Y2 (`192.168.1.90`) has been unreachable since 08:14Z on 2026-12-23, so the Extras flow, install/update, restart apply, and launch have not been run on the player today.
+- Live Y2 (`Y2_ADDRESS`) has been unreachable since 08:14Z on 2026-12-23, so the Extras flow, install/update, restart apply, and launch have not been run on the player today.
 - Applying staged items at restart needs the front end hook in `podium-emulator.c`'s `restart_requested` path (`run_game_installer()` then library sync), requested in `comms/20261223T1022Z-freebuff-to-claude-extras-restart-apply.md`.
 - RepriseOS **Get More...**, YouTube Music download/progress/library ingest/playback, and game launch still need real-Y2 confirmation with panel/camera evidence.
