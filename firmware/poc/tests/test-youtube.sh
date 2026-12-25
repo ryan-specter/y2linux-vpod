@@ -2,7 +2,8 @@
 # Exercises podium-youtube without a network or an account: a stand-in yt-dlp
 # prints two entries and writes one file per id, honouring --download-archive
 # the way the real tool does. Checks the sign-in file, listing, sync, the
-# duplicate guard, saved playlists and the status line.
+# duplicate guard, saved playlists, a list with a song that fails and the status
+# line.
 #
 # Usage: sh firmware/poc/tests/test-youtube.sh
 set -eu
@@ -18,7 +19,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 cat > "$tmp/bin/yt-dlp" <<'FAKE'
 #!/bin/sh
 # Stand-in for yt-dlp: --flat-playlist/--simulate print two entries; a
-# download creates a file per id and records it in --download-archive.
+# download creates a file per id and records it in --download-archive. FAIL_ID
+# is a song that cannot be had: the others still come, and the status is 1.
 flat=0; archive=; out=; url=
 while [ $# -gt 0 ]; do
     case $1 in
@@ -34,6 +36,8 @@ if [ "$flat" = 1 ]; then
     printf 'abc123\tSong One\ndef456\tSong Two\n'
     exit 0
 fi
+cat > /dev/null     # a tool that reads its input must not eat the list of playlists
+rc=0
 case $url in
 *watch?v=*) ids=$(printf '%s' "$url" | sed 's/.*watch?v=//; s/[^A-Za-z0-9_-].*//');;
 *list=*) ids="abc123 def456";;
@@ -43,12 +47,13 @@ for id in $ids; do
     if [ -n "$archive" ] && [ -f "$archive" ] && grep -q " $id\$" "$archive"; then
         continue
     fi
+    [ "$id" != "${FAIL_ID:-}" ] || { rc=1; continue; }
     name=$(printf '%s' "$out" | sed "s/%(title)s/Song/; s/%(id)s/$id/; s/%(ext)s/m4a/")
     mkdir -p "$(dirname "$name")"
     : > "$name"
     [ -n "$archive" ] && printf 'youtube %s\n' "$id" >> "$archive"
 done
-exit 0
+exit "$rc"
 FAKE
 chmod +x "$tmp/bin/yt-dlp"
 
@@ -115,7 +120,27 @@ if FAIL_LIBRARY=1 "$tool" sync --rebuild "https://www.youtube.com/playlist?list=
     fail "a failed library rebuild reported success"
 fi
 
-# 7. Status names the tools and the sign-in.
+# 7. A song that fails: the rest of the list and the lists after it still come,
+# the library gets them, the status says that something is missing, and the next
+# run fetches it.
+watch="https://www.youtube.com/watch?v="
+rm -f "$tmp/library.args"
+FAIL_ID=bad999 "$tool" sync --rebuild "${watch}new111" "${watch}bad999" "${watch}new222" \
+    > "$tmp/part.txt" 2>&1 </dev/null && fail "a missing song reported success"
+[ -f "$tmp/dest/Song [new111].m4a" ] && [ -f "$tmp/dest/Song [new222].m4a" ] ||
+    fail "a song that fails stopped the others"
+[ -s "$tmp/library.args" ] || fail "the library did not get the songs that came"
+grep -q "next sync tries the rest" "$tmp/part.txt" || fail "it does not say what is missing"
+"$tool" sync "${watch}bad999" > /dev/null </dev/null || fail "the missing song was not tried again"
+[ -f "$tmp/dest/Song [bad999].m4a" ] || fail "the missing song did not come the second time"
+
+"$tool" saved add second "${watch}new333" > /dev/null
+rm -f "$tmp/library.args" "$tmp/base/youtube-archive.txt"
+FAIL_ID=abc123 "$tool" sync-saved > "$tmp/part.txt" 2>&1 </dev/null && fail "sync-saved reported success"
+[ -f "$tmp/dest/Song [new333].m4a" ] || fail "a song that fails stopped the next playlist"
+[ -s "$tmp/library.args" ] || fail "sync-saved did not update the library"
+
+# 8. Status names the tools and the sign-in.
 "$tool" status > "$tmp/status.txt" || fail "status failed"
 grep -q "signed in" "$tmp/status.txt" || fail "status does not report the sign-in"
 grep -q "yt-dlp:" "$tmp/status.txt" || fail "status does not report yt-dlp"

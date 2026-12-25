@@ -437,7 +437,8 @@ list_cmd() {
 
 # Fetch one URL's entries into $DEST. Inputs: url, entry limit (empty for all),
 # dry-run (1 lists only). yt-dlp's archive file skips tracks already fetched,
-# so running it again costs one listing and no download.
+# so running it again costs one listing and no download. A song that fails does
+# not stop the others: the status is 1 then, and what came is kept.
 sync_one() {
     url=$1; limit=$2; dry=$3
     extra=
@@ -447,21 +448,24 @@ sync_one() {
             --print '%(id)s	%(title)s' $extra "$url" || return 1
         return 0
     fi
-    before=$(count_lines "$ARCHIVE")
+    before=$(count_lines "$ARCHIVE"); missing=0
     mkdir -p "$DEST" || die "cannot create $DEST"
     if [ -n "$FFMPEG" ]; then
         "$YTDLP" $COOKIE_ARGS $extra --no-warnings --newline --no-progress \
             --download-archive "$ARCHIVE" --sleep-requests 1 --retries 3 \
             --extract-audio --audio-format m4a --audio-quality 0 \
             --embed-thumbnail --add-metadata \
-            -o "$DEST/%(title)s [%(id)s].%(ext)s" "$url" || return 1
+            -o "$DEST/%(title)s [%(id)s].%(ext)s" "$url" </dev/null || missing=1
     else
         "$YTDLP" $COOKIE_ARGS $extra --no-warnings --newline --no-progress \
             --download-archive "$ARCHIVE" --sleep-requests 1 --retries 3 \
             -f "bestaudio[ext=m4a]/bestaudio" \
-            -o "$DEST/%(title)s [%(id)s].%(ext)s" "$url" || return 1
+            -o "$DEST/%(title)s [%(id)s].%(ext)s" "$url" </dev/null || missing=1
     fi
     say "$(( $(count_lines "$ARCHIVE") - before )) new tracks from $url"
+    # What did not come is not in the archive, so a later sync asks for it again.
+    [ "$missing" = 0 ] || warn "not everything came from $url; the next sync tries the rest"
+    return "$missing"
 }
 
 # Update the iPod database, the manifest and the tag tree from the library.
@@ -508,13 +512,14 @@ sync_cmd() {
     done
     [ $# -gt 0 ] || die "usage: podium-youtube sync [--limit N] [--dry-run] [--rebuild] URL..."
     require_ytdlp
+    failed=0
     for url in "$@"; do
-        sync_one "$url" "$limit" "$dry" || return 1
+        sync_one "$url" "$limit" "$dry" || failed=1
     done
     if [ "$rebuild" = 1 ] && [ "$dry" = 0 ]; then
         rebuild_library || return 1
     fi
-    return 0
+    return "$failed"
 }
 
 # Add, list or remove a remembered playlist (name<TAB>url).
@@ -548,20 +553,22 @@ saved_cmd() {
 
 # Fetch one saved playlist by name, or every saved playlist.
 sync_saved() {
+    failed=0
     find_tools
     [ -s "$SAVED" ] || die "no saved playlists"
     if [ $# -ge 1 ]; then
         url=$(awk -F'\t' -v n="$1" '$1 == n { print $2; exit }' "$SAVED")
         [ -n "$url" ] || die "no saved playlist: $1"
-        sync_one "$url" "" 0 || return 1
+        sync_one "$url" "" 0 || failed=1
     else
         while IFS='	' read -r name url; do
             [ -n "${url:-}" ] || continue
             say "== $name"
-            sync_one "$url" "" 0 || return 1
+            sync_one "$url" "" 0 || failed=1
         done < "$SAVED"
     fi
-    rebuild_library
+    rebuild_library || return 1
+    return "$failed"
 }
 
 # Search YouTube for a query and download the top track into the library.
@@ -589,14 +596,15 @@ download_playlist_cmd() {
     [ -x "$YTAUTH" ] || die "podium-ytauth is not installed"
     require_ytdlp
     ids=$("$YTAUTH" items "$pl_id") || die "could not list playlist items ($pl_id)"
+    failed=0
     for vid in $ids; do
         [ -n "$vid" ] || continue
-        sync_one "https://www.youtube.com/watch?v=$vid" "" 0 || warn "failed track $vid"
+        sync_one "https://www.youtube.com/watch?v=$vid" "" 0 || failed=1
     done
     if [ "$rebuild" = 1 ]; then
         rebuild_library || return 1
     fi
-    return 0
+    return "$failed"
 }
 
 main() {
