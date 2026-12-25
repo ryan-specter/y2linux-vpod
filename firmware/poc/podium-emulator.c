@@ -3129,7 +3129,11 @@ static int platform_battery(int *percent, char *state)
             *state = 'u';
         else if (cable == 1 && *state == 'u')
             *state = 'r';
-        if (cable == 1 && ir_osos_charged())
+        /* Kernel finish can touch /run/podium/charged before the gauge reads
+         * Full; do not force Charged over an active Charging JSON sample. */
+        if (cable == 1 && *state != 'c' && ir_osos_charged() &&
+            (strstr(battery, "\"full_latched\":true") ||
+             strstr(battery, "\"status\":\"Full\"") || *percent >= 95))
             *state = 'f';
     }
     return 0;
