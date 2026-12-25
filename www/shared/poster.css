@@ -299,7 +299,8 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 .ug-play{width:2.771em;-webkit-mask-image:url("../assets/btn_play_pause.png");mask-image:url("../assets/btn_play_pause.png")}
 .ug-prev{width:1.917em;-webkit-mask-image:url("../assets/btn_prev.png");mask-image:url("../assets/btn_prev.png")}
 .ug-next{width:1.917em;-webkit-mask-image:url("../assets/btn_next.png");mask-image:url("../assets/btn_next.png")}
-.ug-wheel{width:1.000em;-webkit-mask-image:url("../assets/btn_wheel.png");mask-image:url("../assets/btn_wheel.png")}
+.ug-cw{width:1.000em;-webkit-mask-image:url("../assets/btn_turn_cw.svg");mask-image:url("../assets/btn_turn_cw.svg")}
+.ug-ccw{width:1.000em;-webkit-mask-image:url("../assets/btn_turn_ccw.svg");mask-image:url("../assets/btn_turn_ccw.svg")}
 
 
 /* Dark mode: invert the plain white reading surfaces and cards; poster scenes keep their colours. */

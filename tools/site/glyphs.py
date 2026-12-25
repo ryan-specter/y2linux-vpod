@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Turn print-button names in site copy into the solar button glyphs.
 
-The glyph artwork comes from y1-community/solar (www/assets/btn_*.png). CSS
+The glyph artwork comes from y1-community/solar (www/assets/btn_*.png); the two
+round arrows for a turn of the wheel were drawn to match (btn_turn_*.svg). CSS
 masks let each glyph take the colour of the text around it. Use glyph_css() in
-a stylesheet and glyphify() on finished HTML.
+a stylesheet and glyphify() on finished HTML. The wheel itself stays a word.
 """
 import re
 
@@ -13,13 +14,17 @@ BUTTONS = {
     'play': ('btn_play_pause.png', 133 / 48, 'Play/Pause'),
     'prev': ('btn_prev.png', 92 / 48, 'Previous'),
     'next': ('btn_next.png', 92 / 48, 'Next'),
-    'wheel': ('btn_wheel.png', 1, 'Click Wheel'),
+    # No label: a turn is a gesture nobody printed on the player, so its words stay beside the arrow.
+    'cw': ('btn_turn_cw.svg', 1, ''),
+    'ccw': ('btn_turn_ccw.svg', 1, ''),
 }
 
 
 def glyph(name):
     """One inline glyph that takes the colour of its surrounding text."""
     _, _, label = BUTTONS[name]
+    if not label:
+        return '<span class="ug ug-%s" aria-hidden="true"></span>&nbsp;' % name
     return ('<span class="ug ug-%s" role="img" aria-label="%s" title="%s"></span>'
             % (name, label, label))
 
@@ -42,7 +47,7 @@ KEEP = [
     'Main Menu', 'Quick Menu', 'Music Menu', 'Chapter Menu', 'Sound Menu',
     'Menu Covers', 'Up Next', 'Play Next', 'Play Last', 'Play Count', 'Play all',
     'Next on the list', 'Next Track', 'Select Album', 'Select All',
-    'Button drawings', 'button drawings', 'wheel symbols', 'wheel symbol',
+    'Button drawings', 'button drawings',
 ]
 SKIP_TAGS = {'pre', 'code', 'script', 'style', 'svg', 'textarea', 'title', 'summary'}
 
@@ -63,14 +68,14 @@ def _text(segment):
     segment = re.sub(r'Menu/Back', lambda m: g('back'), segment)
     segment = re.sub(r'(?:Select|Center)/OK', lambda m: g('ok'), segment)
     segment = re.sub(r'Play/Pause', lambda m: g('play'), segment)
-    segment = re.sub(r'\bClick [Ww]heel\b', lambda m: g('wheel'), segment)
-    segment = re.sub(r'\bclick wheel\b', lambda m: g('wheel'), segment)
-    segment = re.sub(r'\b([Tt]he) wheel\b', lambda m: m.group(1) + ' ' + g('wheel'), segment)
+    segment = re.sub(r'\b[Tt]urn(?: the wheel)? (counter-)?clockwise\b',
+                     lambda m: g('ccw' if m.group(1) else 'cw') + m.group(0), segment)
     segment = re.sub(r'\bSelect\b', lambda m: g('ok'), segment)
     segment = re.sub(r'\bCenter\b', lambda m: g('ok'), segment)
     segment = re.sub(r'\bPrevious\b', lambda m: g('prev'), segment)
     segment = re.sub(r'\bNext\b', lambda m: g('next'), segment)
-    segment = re.sub(r'\bPlay\b', lambda m: g('play'), segment)
+    # "Play the radio" and "Play FLAC files" are the verb, not the button.
+    segment = re.sub(r'\bPlay\b(?! (?:the|an?|[A-Z]\w*)\b)', lambda m: g('play'), segment)
     segment = re.sub(r'\bMenu\b', lambda m: g('back'), segment)
     for key, phrase in held.items():
         segment = segment.replace(key, phrase)
