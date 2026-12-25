@@ -186,6 +186,38 @@ is made. A change that serves one aim by breaking another is not done.
   firmware (the guest OS and its extensions, Rockbox, the Y2 platform daemons,
   the host's sync agents) before a design is chosen.
 
+## 2c. Upstream every firmware improvement (hard rule)
+
+Any improvement, bug fix or performance enhancement found while running,
+porting or testing a firmware is checked for whether it benefits the running of
+any firmware. If it does, turn it into a usable PR to
+`ryan-specter/y2linux-vpod`.
+
+- **Firmware-agnostic by construction.** The shared runner, HAL and Linux tools
+  branch on hardware or protocol state, never on a firmware name or a `mode`
+  string (rule 2a). A fix that makes a particular firmware work is written as
+  the contract or hardware behaviour it repairs, and must also work for the
+  firmwares that already rely on that path.
+- **No regression.** A fix that accommodates a new or untested guest firmware
+  must never break a feature already working in another firmware. Run the
+  regression row for every firmware on the same path (Classic: RepriseOS or
+  osos 2.0.5 and Rockbox; Video: the retail firmware and Rockbox; USB in
+  Default/Passthrough mode: enumerate, mount, write, eject and replug on each).
+  A regression blocks the PR until it is fixed or reverted; name each
+  firmware's result and why any check could not run.
+- **Firmware-specific work stays in that firmware's layer.** A change that only
+  one firmware needs belongs in its own project, in an ordinary RepriseOS or
+  RevisionOS extension (`.rvx`), or in a Rockbox add-on (`.rock`) written
+  against the documented bridge. Do not fork the runner or host tools in a
+  flavour repository, and do not patch the shared layer for one firmware's
+  private hooks.
+- **A usable PR.** One problem in one sentence; evidence (trace, log, frame) from
+  the firmware that exposed it and from a second firmware on the same path; the
+  smallest firmware-agnostic change; the checks run and their results; and what
+  was not checked. Use `.github/PULL_REQUEST_TEMPLATE.md`. Follow
+  `docs/DEVELOPERS.md` and the developer skills `y2-ipod-firmware`,
+  `y2-iridium-lab`, `y2-firmware-extensions` and `y2-firmware-release`.
+
 ## 3. Commenting standard (new code)
 
 We are writing this codebase to be read and overseen by humans.
@@ -229,6 +261,23 @@ We are writing this codebase to be read and overseen by humans.
 - A release package never carries an owner's SSH key or development settings
   (build with `--no-owner-key`; there is no flag that keeps the USB network).
 - Large binaries live outside git (`firmware/.cache/`, `firmware/out/`).
+- **Track the latest firmware inputs in the repo (rule, 2026-12-25).**
+  `firmware/latest-inputs.json` pins the latest known-good files for
+  installing RepriseOS, PodBox, RockPod and Rockbox, and the unencrypted iPod
+  Classic 2.0.5 OS image (version, SHA-256, upstream source and our backup).
+  Always prefer the original project's upstream source when fetching or
+  updating; when it cannot be reached, fall back to our backup (the tracked
+  copy under `firmware/guest/classic-2.0.5/` or the matching asset on the
+  `ryan-specter/y2linux-vpod` `build-inputs` release), and verify the SHA-256
+  before use. When a newer upstream release has been verified and packaged
+  (including a newer PodBox/RockPod build fetched by
+  `tools/fetch-first-install-inputs`), update the manifest and keep those
+  backup assets in sync; `tools/latest-inputs check` verifies the local copies
+  and `tools/latest-inputs fetch [NAME]` fetches upstream first, then backup.
+  Every flashable package carries these payloads in its shared base
+  (`docs/EXPERIENCES.md`), so on-device onboarding and updates still finish
+  offline from the package's own store or the repo backup when an upstream
+  download fails; tell the user calmly when an update could not be fetched.
 
 ## 6. Build and verification
 - Reproducible entry points only: `firmware/build-package.py`, `tools/y2`,

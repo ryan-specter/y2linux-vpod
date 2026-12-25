@@ -69,6 +69,7 @@
 #include "iridium-volume.h"
 #include "podium-ui-font.h"
 #include "podium-button-glyphs.h"
+#include "iridium-power.h"
 
 #define MAX_INPUTS      16
 #define LEAVE_MS        2000    /* Menu + Play held: leave the desktop */
@@ -589,6 +590,37 @@ static void draw_vol_hud(int pct)
     show_top_centre();
 }
 
+/* A compact padlock drawn at (x, y), 28 x 34 pixels. */
+static void draw_lock_icon(int x, int y, uint32_t ink)
+{
+    for (int yy = 0; yy <= 13; yy++) {
+        for (int xx = 6; xx <= 30; xx++) {
+            int dx = xx - 18, dy = yy - 13;
+            int d2 = dx * dx + dy * dy;
+            if (d2 <= 121 && d2 >= 64)
+                fill(x + xx, y + yy, 1, 1, ink);
+        }
+    }
+    fill(x + 6, y + 8, 3, 10, ink);
+    fill(x + 27, y + 8, 3, 10, ink);
+    fill(x + 4, y + 15, 28, 20, ink);
+    fill(x + 15, y + 21, 5, 8, C_GROUND);
+}
+
+/* Persistent top-centre banner while the desktop is locked. */
+static void draw_lock_hud(void)
+{
+    if (x_connect() < 0) return;
+    g_w = 300; g_h = 64;
+    fill(0, 0, g_w, g_h, C_RULE);
+    fill(1, 1, g_w - 2, g_h - 2, C_GROUND);
+    vgrad(1, 1, 5, g_h - 2, C_SEL_TOP, C_SEL_BOT);
+    draw_lock_icon(14, 14, C_INK);
+    text(&UI_SMALL, 52, 28, "Input locked", C_INK);
+    text(&UI_SMALL, 52, 48, "Press Power to unlock", C_SOFT);
+    show_top_centre();
+}
+
 /* Draw a two-line top-center voice/assistant notification HUD banner. */
 static void draw_text_hud(const char *title, const char *sub)
 {
@@ -876,6 +908,7 @@ static struct {
     char typed[96];                 /* typed since the keyboard opened */
     long long leave_since;          /* Menu + Play down since */
     long long hud_until;            /* monotonic ms when transient HUD auto-hides */
+    int lock_shown;                 /* the Hold padlock window is up */
 } s;
 
 /* Move the pointer while D-pad keys are held: 80 px/s at first, rising to
@@ -981,6 +1014,8 @@ static void inject_fifo_bytes(int kfd, const uint8_t *buf, ssize_t len)
 /* Parse a HUD control line ("HIDE" or "SHOW title|subtitle") from HUD_FIFO. */
 static void handle_hud_line(const char *line)
 {
+    if (ir_pwr_locked())
+        return;
     if (!strncmp(line, "HIDE", 4)) {
         if (s.mode == POINT && s.hud_until) { x_hide(); s.hud_until = 0; }
         return;
@@ -1127,6 +1162,7 @@ int main(int argc, char **argv)
     fclose(stdout);
 
     memset(&s, 0, sizeof s);
+    ir_pwr_host_enter();
     mkdir(RUN_DIR, 0755);
     chmod(RUN_DIR, 0755);
     mkfifo(TYPE_FIFO, 0660); chmod(TYPE_FIFO, 0660);
@@ -1143,6 +1179,7 @@ int main(int argc, char **argv)
         int type_idx = nf++; p[type_idx].fd = type_fd; p[type_idx].events = POLLIN; p[type_idx].revents = 0;
         int hud_idx  = nf++; p[hud_idx].fd  = hud_fd;  p[hud_idx].events  = POLLIN; p[hud_idx].revents  = 0;
         if (poll(p, (nfds_t)nf, TICK_MS) < 0 && errno != EINTR) break;
+        ir_pwr_host_tick();
         if (jack >= 0 && (p[jack_idx].revents & POLLIN)) { /* a plug went in or out */
             struct input_event je[16];
             ssize_t got = read(jack, je, sizeof je);
@@ -1174,7 +1211,49 @@ int main(int argc, char **argv)
             for (ssize_t k = 0; k + (ssize_t)sizeof *ev <= got; k += (ssize_t)sizeof *ev) {
                 const struct input_event *e = &ev[k / (ssize_t)sizeof *ev];
                 if (e->type != EV_KEY) continue;
-                if (e->value == 1 && e->code != KEY_POWER) click();   /* the wheel's click */
+                /* Hold swallows every key except the Power press that unlocks
+                 * it; any key on a dark locked screen wakes it. */
+                if (ir_pwr_locked()) {
+                    if (e->value == 1) {
+                        if (e->code == KEY_POWER) {
+                            ir_pwr_host_power_press();
+                            if (!ir_pwr_locked()) {
+                                s.lock_shown = 0;
+                                x_hide();
+                                s.hud_until = 0;
+                            }
+                        } else {
+                            ir_pwr_host_activity();
+                        }
+                    }
+                    continue;
+                }
+                if (e->code == KEY_POWER) {
+                    if (e->value == 1) {
+                        ir_pwr_host_power_press();
+                        if (ir_pwr_locked()) {
+                            if (s.dragging) {
+                                emit(mfd, EV_KEY, BTN_LEFT, 0);
+                                syn(mfd);
+                            }
+                            s.mode = POINT;
+                            s.up = s.down = s.left = s.right = 0;
+                            s.center_at = 0; s.dragging = 0; s.menu_shown = 0;
+                            s.leave_since = 0; s.hud_until = 0;
+                            x_hide();
+                            if (x_connect() == 0) {
+                                draw_lock_hud();
+                                s.lock_shown = 1;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                /* The press that lights a dark desktop does nothing else; a
+                 * release still goes through, so no direction stays held. */
+                if (ir_pwr_host_activity() && e->value != 0)
+                    continue;
+                if (e->value == 1) click();   /* the wheel's click */
                 /* Hardware volume buttons control device Master volume across all
                  * desktop modes and show a transient HUD when in pointer mode. */
                 if (e->code == KEY_VOLUMEUP || e->code == KEY_VOLUMEDOWN) {
@@ -1190,6 +1269,19 @@ int main(int argc, char **argv)
                 if (s.mode == POINT) key_point(mfd, e);
                 else key_popup(mfd, kfd, e);
             }
+        }
+        if (ir_pwr_locked()) {
+            if (!s.lock_shown || !X.shown) {
+                if (x_connect() == 0) {
+                    draw_lock_hud();
+                    s.lock_shown = 1;
+                }
+            }
+            continue;
+        }
+        if (s.lock_shown) {
+            s.lock_shown = 0;
+            x_hide();
         }
         if (s.mode == POINT) {
             if (s.hud_until && now_ms() >= s.hud_until) { x_hide(); s.hud_until = 0; }

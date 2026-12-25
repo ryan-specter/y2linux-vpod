@@ -1386,6 +1386,18 @@ void dwc2_bridge_vbus(int on)
 
 int dwc2_bridge_setup_ready(void)
 {
+    /* On a cable the next SETUP comes after the last status stage, so a driver
+     * meets the two as separate events. Hold it while the guest still has a
+     * completion of endpoint 0 to take: re-arming the endpoint does not take
+     * it. Rockbox's driver arms the status stage in the same interrupt pass
+     * that then reads DOEPINT0; a SETUP found there next to XFERCOMP is taken
+     * first, the completion then belongs to no stage, and the driver panics. A
+     * completion the guest has masked is one it does not wait for. */
+    if (((d.iep[0][EPI_INT] & d.core[R_DIEPMSK / 4] & EPINT_XFERCOMP) &&
+         (d.core[R_DAINTMSK / 4] & 1u)) ||
+        ((d.oep[0][EPI_INT] & d.core[R_DOEPMSK / 4] & EPINT_XFERCOMP) &&
+         (d.core[R_DAINTMSK / 4] & (1u << 16))))
+        return 0;
     /* A setup is only meaningful after the guest's USB stack has brought the
      * core out of soft disconnect (RUN) and armed endpoint 0. Delivering one
      * during a reset or before the stack is up loses it, or worse, leaves the

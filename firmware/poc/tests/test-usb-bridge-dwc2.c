@@ -289,6 +289,67 @@ int main(void)
     wr(DIEPINT(0), 0xffu);
     printf("read: two packets, one 100-byte answer\n");
 
+    /* A driver that serves IN before OUT in one interrupt pass (Rockbox's): it
+     * takes the data stage's completion and arms the status stage by clearing
+     * NAK on an endpoint that is still enabled, and only then reads endpoint 0
+     * OUT. A computer already has its answer by then and sends its next request
+     * at once. The runner hands requests over between the guest's register
+     * accesses, so that request must wait: seen together with the status
+     * packet's completion, the driver takes the request first and then finds a
+     * completion that belongs to no stage, and stops with a panic. */
+    {
+        const uint32_t cnak = 1u << 26, snak = 1u << 27, one_setup = 1u << 29 | 1u << 19 | 64u;
+        const int reads = ctrl_in_n, acks = ctrl_ack_n;    /* the checks below count from here */
+
+        delivered = dwc2_setups_delivered();
+        wr(DOEPDMA(0), EP0_SETUP_BUF);
+        wr(DOEPTSIZ(0), one_setup);
+        wr(DOEPCTL(0), rd(DOEPCTL(0)) | EPENA | snak);
+        setup(0x80, 6, 0x0100, 18, 0);
+        assert(rd(DOEPINT(0)) == 8u);           /* SETUP */
+        wr(DOEPINT(0), 8u);
+        wr(DOEPDMA(0), EP0_SETUP_BUF);          /* armed again for the next one */
+        wr(DOEPTSIZ(0), one_setup);
+        wr(DOEPCTL(0), rd(DOEPCTL(0)) | EPENA | snak);
+        send_in(0, 0x2000, dev_desc, sizeof dev_desc);
+        setup(0x80, 6, 0x0303, 2, 0);           /* the computer's next question */
+        assert(rd(DIEPINT(0)) == XFERCOMP);     /* the interrupt pass: IN first ... */
+        ops->service();
+        wr(DIEPINT(0), XFERCOMP);
+        ops->service();
+        wr(DOEPCTL(0), rd(DOEPCTL(0)) | cnak);  /* ... arms the status stage ... */
+        ops->service();
+        assert(rd(DOEPINT(0)) == XFERCOMP);     /* ... and sees the status alone */
+        assert(dwc2_setups_delivered() == delivered + 1);
+        wr(DOEPINT(0), XFERCOMP);
+        ops->service();
+        assert(dwc2_setups_delivered() == delivered + 2);
+        assert(rd(DOEPINT(0)) == 8u && mem[SETUP_AT + 2] == 3 && mem[SETUP_AT + 6] == 2);
+        wr(DOEPINT(0), 8u);
+        send_in(0, 0x2000, "\x34\x03", 2);
+        wr(DIEPINT(0), XFERCOMP);
+        wr(DOEPINT(0), XFERCOMP);
+
+        /* The same for a request without data: its status goes IN, and the next
+         * request waits until the driver has taken that completion. */
+        setup(0x00, 9, 1, 0, 0);
+        wr(DOEPINT(0), 8u);
+        send_in(0, 0x2000, NULL, 0);
+        delivered = dwc2_setups_delivered();
+        setup(0x80, 6, 0x0303, 2, 0);
+        assert(rd(DIEPINT(0)) == XFERCOMP && dwc2_setups_delivered() == delivered);
+        wr(DIEPINT(0), XFERCOMP);
+        ops->service();
+        assert(rd(DOEPINT(0)) == 8u && dwc2_setups_delivered() == delivered + 1);
+        wr(DOEPINT(0), 8u);
+        send_in(0, 0x2000, "\x34\x03", 2);
+        wr(DIEPINT(0), XFERCOMP);
+        wr(DOEPINT(0), XFERCOMP);
+        ctrl_in_n = reads;
+        ctrl_ack_n = acks;
+        printf("next request: held until the guest has taken the last completion\n");
+    }
+
     /* RepriseOS/OSOS leave endpoint 0 OUT armed from the SETUP handler and do
      * not re-arm it after a multi-packet read before the status arrives. The
      * 149-byte configuration descriptor is followed by the host's local power

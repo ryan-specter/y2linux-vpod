@@ -240,11 +240,11 @@ ensure_stock() {
 }
 
 if [ "$FROM_DISK" = "1" ]; then
-    if [ -e "$TARGET" ]; then
+    if [ -e "$TARGET" ] && [ -s "$TARGET/rockbox.ipod" ]; then
         # A complete fork folder with no stock folder is the reported first-run
         # state: repair the missing stock folder instead of refusing. When both
         # are present the existing folder is protected as before.
-        if [ "$FORK" != "default" ] && [ -s "$TARGET/rockbox.ipod" ] &&
+        if [ "$FORK" != "default" ] &&
            [ ! -s "$MNT/.rockbox/rockbox.ipod" ]; then
             if ! ensure_stock "$TARGET"; then
                 die "failed to put .rockbox on the vPod drive"
@@ -257,6 +257,9 @@ if [ "$FROM_DISK" = "1" ]; then
         fi
         die "$RB_FOLDER is already on the vPod drive"
     fi
+    # A folder without rockbox.ipod is left over from a damaged or half-copied
+    # card: replace it with the complete internal copy. Keep the old folder
+    # until the new one is in place.
     printf '@progress 30 Copying Rockbox files\n'
     STAGE_TARGET="$MNT/.rbcopy-$$"
     rm -rf "$STAGE_TARGET"
@@ -265,11 +268,18 @@ if [ "$FROM_DISK" = "1" ]; then
         die "failed to copy $RB_FOLDER from internal storage"
     fi
     printf '@progress 90 Finishing Rockbox\n'
+    BAK="$MNT/${RB_FOLDER}.bak.$$"
+    rm -rf "$BAK"
+    if [ -e "$TARGET" ]; then
+        mv "$TARGET" "$BAK" || { rm -rf "$STAGE_TARGET"; die "failed to replace $RB_FOLDER on the vPod drive"; }
+    fi
     if ! mv "$STAGE_TARGET" "$TARGET"; then
         rm -rf "$STAGE_TARGET"
+        [ -e "$BAK" ] && mv "$BAK" "$TARGET"
         die "failed to put $RB_FOLDER on the vPod drive"
     fi
     STAGE_TARGET=
+    rm -rf "$BAK"
     if ! ensure_stock "$TARGET"; then
         die "failed to put .rockbox on the vPod drive"
     fi

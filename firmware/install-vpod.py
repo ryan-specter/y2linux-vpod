@@ -143,6 +143,9 @@ BUILT = [
     (POC / "iridium-screenshot", "usr/bin/iridium-screenshot", 0o755),
     (POC / "iridium-keychain", "usr/bin/iridium-keychain", 0o755),
     (POC / "iridium-profile", "usr/bin/iridium-profile", 0o755),
+    # Developer-only on-the-fly flavour switch (also the hidden Developer >
+    # Flavour row); it rewrites the experience contract and onboarding markers.
+    (POC / "iridium-flavour", "usr/bin/iridium-flavour", 0o755),
     # Known-good iPod_Control/Device/Preferences; iridium-profile seeds it when
     # the file is missing, empty or all zeros (RepriseOS then asks for the
     # language at every start).
@@ -235,6 +238,15 @@ def staged_files() -> list[tuple[Path, str, int]]:
                       ("SysInfoExtended", "data/podium/real/SysInfoExtended")):
         if (ident / name).is_file():
             files.append((ident / name, rel, 0o644))
+    # Since 2026.12 yt-dlp's ARM release is a PyInstaller onedir bundle: the
+    # executable needs its _internal folder beside it, or it fails to start.
+    ytdlp_internal = CACHE / "media-tools" / "yt-dlp_internal"
+    if ytdlp_internal.is_dir():
+        for src in sorted(ytdlp_internal.rglob("*")):
+            if src.is_file():
+                mode = 0o755 if src.stat().st_mode & 0o111 else 0o644
+                rel = "data/podium/bin/_internal/" + src.relative_to(ytdlp_internal).as_posix()
+                files.append((src, rel, mode))
     return files
 
 
@@ -386,7 +398,10 @@ def stage_rockbox_addons(stage: Path, folder: str, reference: bytes | None) -> N
         return
     installed: set[str] = set()
     for name in ROCKBOX_NATIVE_ADDONS:
-        src = HERE / "rockbox-plugins" / "build" / name
+        # The packed copies in the repository, not rockbox-plugins/build: that
+        # folder is a local compile output, so a clean checkout has none and
+        # its packages lost Credits and Power Off.
+        src = OWN_PACKAGES / "rockbox" / name
         if src.is_file():
             built = src.read_bytes()
             try:
@@ -442,6 +457,15 @@ def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox",
         reference = next((z.read(i) for i in z.infolist()
                           if i.filename.startswith(".rockbox/rocks/apps/") and i.filename.endswith(".rock")), None)
         stage_rockbox_addons(stage, folder, reference)
+        # RockPod ships Themify_2 but no config/default-config, so a fresh
+        # folder boots stock Rockbox. Select that bundled theme when the build
+        # has no config of its own; a build with config or default-config is
+        # left alone.
+        disk = stage / "data/podium/disk" / folder
+        theme = disk / "themes/Themify_2.cfg"
+        if (theme.is_file() and not (disk / "config.cfg").exists()
+                and not (disk / "default-config.cfg").exists()):
+            put(stage, f"data/podium/disk/{folder}/config.cfg", theme.read_bytes(), 0o644)
         wrapped = wrapped_asset(reference)
         if wrapped:
             put(stage, f"data/podium/disk/{folder}/rocks/apps/wrapped.rock", wrapped, 0o644)

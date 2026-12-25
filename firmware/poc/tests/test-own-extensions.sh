@@ -102,6 +102,12 @@ mkdir -p "$tmp/bin" "$tmp/net/own/linux" "$tmp/net/own/rockbox" "$tmp/net/offici
     "$tmp/disk/.rockbox/rocks/apps" "$tmp/disk/.rockbox-rockpod/rocks/apps" \
     "$tmp/seed-own/linux" "$tmp/seed-own/rockbox" "$tmp/body" "$tmp/data"
 printf '%s\n' '{"schema":1,"entries":[]}' > "$tmp/games/homebrew.json"
+# A new RockPod profile without a config gets its bundled theme selected;
+# an existing config is left alone.
+mkdir -p "$tmp/vol/.rockbox-rockpod/themes" "$tmp/disk/.rockbox-rockpod/themes"
+printf 'theme-settings\n' > "$tmp/vol/.rockbox-rockpod/themes/Themify_2.cfg"
+printf 'theme-settings\n' > "$tmp/disk/.rockbox-rockpod/themes/Themify_2.cfg"
+printf 'existing\n' > "$tmp/disk/.rockbox-rockpod/config.cfg"
 cat > "$tmp/bin/iridium-vpod" <<STUB
 #!/bin/sh
 case "\$1" in
@@ -150,6 +156,7 @@ run() {
     IRIDIUM_ROCKBOX_CACHE="$tmp/cache/rockbox-catalog.tsv" \
     IRIDIUM_DATA="$tmp/data" IRIDIUM_ROOT="$tmp/rootfs" IRIDIUM_RB_DISK="$tmp/disk" \
     IRIDIUM_LINUX_DIR="$tmp/data/extensions" \
+    IRIDIUM_ROCKBOX_ADDONS="$poc/iridium-rockbox-addons" \
         sh "$poc/iridium-install" "$@"
 }
 
@@ -169,6 +176,10 @@ run --stage extension yplugin > "$tmp/out" || { cat "$tmp/out"; fail "stage own 
 run --apply > "$tmp/out" || { cat "$tmp/out"; fail "apply own packages"; }
 cmp -s "$tmp/vol/Reprise/Extensions/dsp.rvx" "$tmp/net/own/dsp.rvx" || fail "own dsp package was not the one installed"
 cmp -s "$tmp/rootfs/usr/bin/yplugin" "$tmp/net/own/yplugin.rvx" || fail "Linux payload was not applied"
+cmp -s "$tmp/vol/.rockbox-rockpod/config.cfg" "$tmp/vol/.rockbox-rockpod/themes/Themify_2.cfg" ||
+    fail "RockPod bundled theme was not selected as config"
+[ "$(cat "$tmp/disk/.rockbox-rockpod/config.cfg")" = existing ] ||
+    fail "existing RockPod config was overwritten"
 echo "PASS: own extension and its Linux payload stage and apply"
 
 # A rootfs update writes fresh files; --restore-linux puts the payload back.

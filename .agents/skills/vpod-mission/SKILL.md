@@ -62,6 +62,27 @@ regression in another firmware blocks the change until it is fixed or
 reverted; the journal and handoff log name each firmware's result or why it
 could not run.
 
+## Upstream every firmware improvement (hard rule)
+
+Any improvement, bug fix or performance enhancement found while running,
+porting or testing a firmware is checked for whether it benefits the running of
+any firmware. If it does, turn it into a usable PR to
+`ryan-specter/y2linux-vpod` (`AGENTS.md` rule 2c). The PR is firmware-agnostic
+(branches on hardware or protocol state, never a firmware name or `mode`),
+repairs the contract every firmware on that path relies on, and carries a
+regression result for every other firmware on the same path. A fix that
+accommodates a new or untested guest firmware must never break a feature that
+already works in another firmware; a regression blocks the PR until fixed or
+reverted. Firmware-specific behaviour stays in that firmware's own project,
+extension (`.rvx`) or Rockbox add-on (`.rock`), never in the shared runner or
+host tools. One problem per PR, with evidence from the firmware that exposed it
+and a second firmware on the same path, the smallest change, the checks run and
+what was not checked; use `.github/PULL_REQUEST_TEMPLATE.md`. For firmware
+porting, the Iridium Full SSH lab, extensions and releases, load the matching
+developer skill: `y2-ipod-firmware`, `y2-iridium-lab`,
+`y2-firmware-extensions`, `y2-firmware-release` (index in
+`docs/DEVELOPERS.md`).
+
 ## Product aims (hard rule)
 
 `AGENTS.md` section 2b is the test every design choice passes: one
@@ -215,9 +236,14 @@ down. Silence about a gap is the only real failure.
 
 ## Where the skills live
 
-The repository carries this protocol, `ipod-hardware`, the ponytail set and
-the six named skills under `.agents/skills/` (mirrored in `.claude/skills/` for
-Claude Code). Antigravity reads workspace `.agents/skills/` and `.agents/rules/`
+The repository carries this protocol, `ipod-hardware`, the ponytail set, the
+six named skills, and the four firmware-developer skills under `.agents/skills/`
+(mirrored in `.claude/skills/` for Claude Code). The developer skills are
+`y2-ipod-firmware` (bring an iPod Classic firmware to the Y2), `y2-iridium-lab`
+(Iridium Full SSH testing and shared fixes), `y2-firmware-extensions`
+(RepriseOS/RevisionOS extensions, Rockbox add-ons and the Linux half) and
+`y2-firmware-release` (single-flavour `rom_y2.zip` release and optional
+Innioasis Updater listing); `docs/DEVELOPERS.md` indexes them. Antigravity reads workspace `.agents/skills/` and `.agents/rules/`
 directly; Freebuff reads `AGENTS.md` and `.agents/skills/`; Claude Code reads
 `CLAUDE.md` (`@AGENTS.md`) and `.claude/skills/`. The same skills are also
 linked from `~/.agents/skills/`, `~/.claude/skills/` and

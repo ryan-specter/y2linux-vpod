@@ -59,8 +59,9 @@ The host side is `env_semihost()` in `firmware/runner/cpu.c`, which calls
 | `+20` | ticket (reserved; the current host answers synchronously) |
 
 The host reads the block, runs the matching tool with `argv` only (no shell),
-writes a NUL-terminated reply into the guest buffer and returns the reply
-length or an error code. It is synchronous today: a slow join or scan blocks
+writes a NUL-terminated reply into the guest buffer and returns `0` when the
+reply was written (a negative code on failure). The reply length is not returned
+in `r0`; read it from the buffer. It is synchronous today: a slow join or scan blocks
 the extension only for that call, so call it when a screen opens or a row is
 chosen, never from a draw function.
 

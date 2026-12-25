@@ -100,7 +100,7 @@ grep -q '^wifi-power\|^wifi-scan' "$tmp/log-joined" &&
 pass "an already connected player passes straight through"
 
 # Settings Wi-Fi join and Bluetooth Connected must wait and name Select.
-grep -q 'Connected\\n\\nPress Select to continue' "$poc/podium-radio.c" ||
+grep -q 'Connected\\n\\nPress {OK} to continue' "$poc/podium-radio.c" ||
     fail "a Connected page does not tell the owner to press Select"
 grep -n 'message(IR_SYM_WIFI, "Wi-Fi", "Connected", 2000)' "$poc/podium-radio.c" &&
     fail "Settings Wi-Fi join still auto-dismisses Connected"
@@ -110,9 +110,9 @@ grep -n 'Music now plays through this device.", 2500' "$poc/podium-radio.c" &&
 # Waiting pages drain leftover keys. YouTube Music and Get More name Select.
 grep -q 'Leftover Select from the last page' "$poc/podium-radio.c" ||
     fail "a waiting message does not drain leftover keys"
-grep -q 'You need it for YouTube Music. Choose a network to continue.\\n\\nPress Select to continue' "$poc/podium-radio.c" ||
+grep -q 'You need it for YouTube Music. Choose a network to continue.\\n\\nPress {OK} to continue' "$poc/podium-radio.c" ||
     fail "YouTube Music Connect to Wi-Fi does not tell the owner to press Select"
-grep -q 'You need it to download from Get More.\\n\\nPress Select to continue' "$poc/podium-radio.c" ||
+grep -q 'You need it to download from Get More.\\n\\nPress {OK} to continue' "$poc/podium-radio.c" ||
     fail "Get More Connect to Wi-Fi does not tell the owner to press Select"
 grep -n 'Choose a network to continue.", 3500' "$poc/podium-radio.c" &&
     fail "YouTube Music Connect to Wi-Fi still auto-dismisses"

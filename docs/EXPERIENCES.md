@@ -1,7 +1,8 @@
 # Targeted experiences
 
-One flash can carry the full Iridium selector (Iridium Full), or it can
-carry one experience and nothing else. The package builder decides which:
+Every flash carries the same complete firmware base. The package builder
+chooses which experience the player defaults to, and a preset only sets the
+default boot target and the menu rows the player exposes:
 
 | Experience | Boots into | The Iridium menu is for |
 | --- | --- | --- |
@@ -15,26 +16,37 @@ carry one experience and nothing else. The package builder decides which:
 | `rockbox` | Rockbox (or one named build), straight away | the same, and Restart Rockbox |
 | `desktop` | the Linux desktop, straight away | the same, and Restart Desktop |
 
-The `iridium` build is the full Iridium Full selector: it carries the iPod
-Classic firmware set (RepriseOS, Rockbox 6G, PodBox, RockPod and stock iPod
-Classic 2.0.5) and stages the Linux desktop when `--desktop-root` is given.
-CI's shared `--classic-*` inputs are honoured for it; Video OS and Video
-Rockbox inputs and `--seed-dir` are ignored. The site copy still de-emphasises
-Iridium Full and steers daily users to the single-firmware packages. The
-`vpod-*` release spins carry one firmware each and stage no desktop, no Firefox
-and no package keeper, so the
-whole player is left to the target firmware; SSH ships off, logs in with a
-username and password, and every build has the Wi-Fi SSH and USB SSH switches
-in Settings and in the Quick Menu. The Rockbox spins are `vpod-rockbox`
-(Rockbox 6G), `vpod-podbox` (PodBox) and `vpod-rockpod` (RockPod); each stages
-its build at `/data/podium/rb/<id>` with the drive folder `/.rockbox-<id>`,
-a `label`, a `url` with its published update source and a `classic` marker.
+Every preset stages the same complete Classic base, whatever its experience:
+RepriseOS, Apple's unencrypted 2.0.5 OS image, the iPod Classic 2.0.5 firmware
+partition, Rockbox 6G, PodBox and RockPod (each at `/data/podium/rb/<id>` with
+its `label`, `url`, `classic` marker and drive folder `/.rockbox-<id>`), the
+stock `/.rockbox` placeholder, the RVX extension set and release metadata, and
+the desktop when `--desktop-root` is given (unless `--no-desktop` is passed).
+The `/data/podium/experience` contract only chooses the default boot target and
+which rows and features the Iridium menu exposes; a preset never removes a
+payload. A player can therefore be re-onboarded or switched to another
+experience offline from the package it already has. The builder refuses a
+package missing any part of the base; the three Classic Rockbox zips default to
+the copies `tools/fetch-first-install-inputs` keeps under
+`firmware/.cache/ci-inputs/`.
+
+CI's shared `--classic-*` inputs are honoured for every preset; the Classic-only
+presets (`iridium` and the `vpod-*` spins) ignore Video OS and Video Rockbox
+inputs and `--seed-dir`. The site copy still de-emphasises Iridium Full and
+steers daily users to the single-firmware packages. The `vpod-*` release spins
+boot straight into one firmware and hide the desktop, Firefox and package
+keeper from the menu, so the player is left to the target firmware; SSH ships
+off, logs in with a username and password, and every build has the Wi-Fi SSH
+and USB SSH switches in Settings and in the Quick Menu. The Rockbox spins are
+`vpod-rockbox` (Rockbox 6G), `vpod-podbox` (PodBox) and `vpod-rockpod`
+(RockPod).
 
 The point of the narrower ones is a firmware package that behaves like a
 dedicated device: someone porting an iPod firmware gets a Y2 image that starts
 their firmware, shows their splash, and keeps the Iridium menu only for the
 parts a real iPod never had — Wi-Fi, Bluetooth, FM radio, USB control, SSH and
-the player's own tools. No desktop, no Reborn, no picker.
+the player's own tools. No desktop, no Reborn, no picker in the menu; the other
+firmwares stay in the image for a later switch.
 
 ## Building one
 

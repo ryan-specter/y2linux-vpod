@@ -84,3 +84,15 @@ another agent starts with the preamble in that skill.
   the Mac. Apply `reverse-engineer-anything` and `embedded-systems` on every
   task, named or not, and weigh how the related projects and firmwares work
   inside (`AGENTS.md` section 2b).
+- **Upstream every firmware improvement (`AGENTS.md` section 2c, hard rule):** any
+  improvement, bug fix or performance enhancement found while running, porting
+  or testing a firmware is checked for whether it benefits the running of any
+  firmware; if it does, turn it into a usable PR to
+  `ryan-specter/y2linux-vpod`. The PR is firmware-agnostic (hardware or protocol
+  state, never a firmware name or `mode`), keeps firmware-specific work in that
+  firmware's project, extension or Rockbox add-on, and must not regress another
+  firmware that already works. Test every firmware on the same path; a
+  regression blocks the PR until fixed or reverted. One problem per PR with
+  evidence, the smallest change, checks and what was not checked; use
+  `.github/PULL_REQUEST_TEMPLATE.md`. Developer skills and the three Y2 paths
+  are in `docs/DEVELOPERS.md`.

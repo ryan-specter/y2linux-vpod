@@ -48,6 +48,7 @@
 #include "iridium-net.h"
 #include "iridium-sky.h"
 #include "iridium-entry.h"
+#include "iridium-power.h"
 
 #define PANEL_PATH      "/dev/fb0"
 #define CTL             "/usr/bin/iridium-youtube-ctl"
@@ -135,15 +136,26 @@ static int panel_open(void)
 /* Copy off-screen buffer to /dev/fb0 or emit sequential NNN.ppm in test mode. */
 static struct surface youtube_scale_surface;
 static uint32_t youtube_scale_out[480 * 360];
+static uint32_t youtube_lock_saved[IR_UI_W * IR_UI_H];
 
 /* Present the 320x240 Iridium screen through the guest's own scaler,
- * sharpening, contrast and upscale setting. */
+ * sharpening, contrast and upscale setting. Hold draws the padlock over it. */
 static void panel_present(void)
 {
     struct fb_var_screeninfo var;
     int up = ir_upscale_setting(), enhance = ir_enhance_setting();
     struct ir_scale_out o = { youtube_scale_out, 480, 360, 480 * 4 };
 
+    int locked = 0;
+    if (!test_dir) {
+        ir_pwr_host_tick();
+        locked = ir_pwr_locked();
+        if (locked) {
+            memcpy(youtube_lock_saved, panel.back, sizeof youtube_lock_saved);
+            struct ir_canvas lock_canvas = { panel.back, panel.width, panel.height };
+            ir_sky_padlock(&lock_canvas);
+        }
+    }
     ir_present_240p(&o, panel.back, &youtube_scale_surface, up, enhance);
     if (test_dir) {
         static int seq;
@@ -160,6 +172,8 @@ static void panel_present(void)
             fputc((int)(v & 0xff), f);
         }
         fclose(f);
+        if (locked)
+            memcpy(panel.back, youtube_lock_saved, sizeof youtube_lock_saved);
         return;
     }
     int cw = panel.out_w < 480 ? panel.out_w : 480;
@@ -171,6 +185,8 @@ static void panel_present(void)
         var.activate = FB_ACTIVATE_NOW;
         ioctl(panel.fd, FBIOPAN_DISPLAY, &var);
     }
+    if (locked)
+        memcpy(panel.back, youtube_lock_saved, sizeof youtube_lock_saved);
 }
 
 /* Fill rectangle clipped to framebuffer bounds. */
@@ -319,6 +335,32 @@ static enum key translate(const struct input_event *ev)
     return key;
 }
 
+/* Hold/Power and idle light for the YouTube menu. Returns 1 when the event
+ * is a real key for the page, 0 when the host consumed it. */
+static int youtube_power_filter(const struct input_event *e)
+{
+    if (test_dir || e->type != EV_KEY)
+        return 1;
+    if (e->value == 0)
+        return !ir_pwr_locked();
+    if (e->value == 2) {
+        if (ir_pwr_locked())
+            return 0;
+        ir_pwr_host_activity();
+        return 1;
+    }
+    if (e->code == KEY_POWER) {
+        ir_pwr_host_power_press();
+        return 0;
+    }
+    if (ir_pwr_locked()) {
+        ir_pwr_host_activity();
+        return 0;
+    }
+    ir_pwr_host_activity();
+    return 1;
+}
+
 /* Wait up to timeout_ms (-1: infinite) for the next menu key or timeout. */
 static enum key key_wait(int timeout_ms)
 {
@@ -348,12 +390,15 @@ static enum key key_wait(int timeout_ms)
     if (!menu_opened_ms)
         menu_opened_ms = now_ms();
     for (;;) {
+        ir_pwr_host_tick();
         int wait = -1;
         if (end) {
             wait = (int)(end - now_ms());
             if (wait <= 0)
                 return K_TIMEOUT;
         }
+        if (wait < 0 || wait > 250)
+            wait = 250;
         for (int i = 0; i < input_count; i++) {
             fds[i].fd = input_fd[i];
             fds[i].events = POLLIN;
@@ -367,7 +412,10 @@ static enum key key_wait(int timeout_ms)
                 continue;
             n = read(input_fd[i], ev, sizeof(ev));
             for (ssize_t k = 0; k + (ssize_t)sizeof(*ev) <= n; k += (ssize_t)sizeof(*ev)) {
-                enum key key = translate(&ev[k / (ssize_t)sizeof(*ev)]);
+                const struct input_event *re = &ev[k / (ssize_t)sizeof(*ev)];
+                if (!youtube_power_filter(re))
+                    continue;
+                enum key key = translate(re);
                 if (key != K_NONE && now_ms() - menu_opened_ms >= SETTLE_MS)
                     return key;
             }
@@ -451,7 +499,10 @@ static int ctl_exec(const char *tool_path, char *out, size_t size, int cancellab
             if (left > 120)
                 left = 120;
         }
-        int pr = poll(fds, nfds, (int)left);
+        if (!test_dir)
+            ir_pwr_host_tick();
+        int wait = left > 250 ? 250 : (int)left;
+        int pr = poll(fds, nfds, wait);
         if (pr < 0 && errno == EINTR) continue;
         if (pr == 0) {
             if (test_cancel_ms >= 0 && elapsed_ms(&start) >= test_cancel_ms) cancelled = 1;
@@ -466,7 +517,10 @@ static int ctl_exec(const char *tool_path, char *out, size_t size, int cancellab
             if (!(fds[i].revents & POLLIN)) continue;
             kn = read(fds[i].fd, ev, sizeof(ev));
             for (ssize_t k = 0; k + (ssize_t)sizeof(*ev) <= kn; k += (ssize_t)sizeof(*ev)) {
-                enum key key = translate(&ev[k / (ssize_t)sizeof(*ev)]);
+                const struct input_event *re = &ev[k / (ssize_t)sizeof(*ev)];
+                if (!youtube_power_filter(re))
+                    continue;
+                enum key key = translate(re);
                 if (key == K_BACK && now_ms() - menu_opened_ms >= SETTLE_MS) {
                     cancelled = 1;
                     break;
@@ -529,14 +583,20 @@ static const char *ctl_error(char *out)
 
 /* A full-screen message in the iPod's style: text is a heading and, after an
  * empty line, what else there is to say. A short one goes away by itself after
- * wait_ms; one that is there to be read is a question with only OK. */
+ * wait_ms; one that is there to be read is a question with only OK. Its heading
+ * is the first sentence when no line ends it. */
 static void message(int symbol, const char *title, const char *text, int wait_ms)
 {
     static const struct ui_hint ok[] = {{UG_OK, "OK"}};
     struct ir_canvas c = { panel.back, panel.width, panel.height };
-    if (wait_ms >= 4000)
-        ir_dialog(&c, title, text, ok, 1, 0);
-    else
+    if (wait_ms >= 4000) {
+        char both[256];
+        snprintf(both, sizeof both, "%s", text);
+        char *stop = strchr(both, '\n') ? NULL : strstr(both, ". ");
+        if (stop)
+            stop[1] = '\n';
+        ir_dialog(&c, title, both, ok, 1, 0);
+    } else
         ir_sky_message(&c, title, symbol, text);
     panel_present();
     key_wait(wait_ms);
@@ -548,8 +608,8 @@ static void busy_message(const char *title, const char *text)
 {
     char both[256];
     struct ir_canvas c = { panel.back, panel.width, panel.height };
-    snprintf(both, sizeof both, "%s%s", text, strchr(text, '\n') ? "\nPress Menu to cancel."
-                                                                 : "\n\nPress Menu to cancel.");
+    snprintf(both, sizeof both, "%s%s", text, strchr(text, '\n') ? "\nPress {BACK} to cancel."
+                                                                 : "\n\nPress {BACK} to cancel.");
     ir_sky_message(&c, title, IR_SYM_SYNC, both);
     panel_present();
 }
@@ -1229,6 +1289,8 @@ int main(void)
         return 1;
     }
     inputs_open();
+    if (!test_dir)
+        ir_pwr_host_enter();
     home_page();
     return 0;
 }

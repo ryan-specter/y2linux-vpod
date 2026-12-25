@@ -55,6 +55,7 @@
 #include "iridium-entry.h"
 #include "iridium-sky.h"
 #include "iridium-lock.h"
+#include "iridium-power.h"
 #include "iridium-net.h"
 #include "iridium-scaler.h"
 #include "iridium-overlay.h"
@@ -192,6 +193,9 @@ static pid_t bg_emulator_pid;
 /* Setup in progress: the answers and the player chosen before the restart
  * that stages the card. Removed only when onboarding finishes. */
 #define ONBOARDING_FILE "/data/podium/onboarding"
+/* Present: iridium-flavour onboard asks this start to run onboarding again
+ * (asks every question, keeps the card). Consumed once, before onboarding. */
+#define ONBOARDING_FORCE_FILE "/data/podium/onboarding-force"
 
 /* RepriseOS extension install. The online updater is a python3 script and
  * this image ships no python3 (measured 2026-12-15); iridium-reprise-update.sh
@@ -440,17 +444,14 @@ static int panel_open(struct panel *p)
         if (write(bfd, "0\n", 2) < 0) { /* best effort */ }
         close(bfd);
     }
-    /* Restore panel backlight if a exiting guest/DRM handoff left it at 0. */
+    /* Restore panel backlight if an exiting guest/DRM handoff left it at 0.
+     * The level is the guest brightness stored for the host screens. */
     int blfd = open(BACKLIGHT_PATH, O_RDWR | O_CLOEXEC);
     if (blfd >= 0) {
         char bbuf[16] = {0};
         ssize_t bn = read(blfd, bbuf, sizeof(bbuf) - 1);
-        if (bn <= 0 || atoi(bbuf) <= 0) {
-            char lvl[16];
-            int ln = snprintf(lvl, sizeof(lvl), "32\n");
-            lseek(blfd, 0, SEEK_SET);
-            if (write(blfd, lvl, (size_t)ln) < 0) { /* best effort */ }
-        }
+        if (bn <= 0 || atoi(bbuf) <= 0)
+            ir_pwr_backlight_write(ir_pwr_host_level());
         close(blfd);
     }
     var.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
@@ -876,7 +877,10 @@ static int update_pending(void)
     return n > 0 && strstr(text, "\"PendingHealth\"") != NULL;
 }
 
-/* Index of the system whose mode is name, or -1. */
+static int rockbox_slot(void);
+
+/* Index of the system whose mode is name, or -1. "rockbox" without an id is
+ * the build in the Rockbox slot when no build is called just that. */
 static int system_index(const char *name)
 {
     for (int i = 0; i < N_SYSTEMS; i++)
@@ -890,7 +894,7 @@ static int system_index(const char *name)
         if (n && strncmp(name, SYSTEMS[i].mode, n) == 0 && name[n] == ':')
             return i;
     }
-    return -1;
+    return strcmp(name, "rockbox") ? -1 : rockbox_slot();
 }
 
 /* Index of the remembered system, or -1 when none is stored. */
@@ -1040,13 +1044,23 @@ static int ui_open(const struct panel *p)
     return ui.back ? 0 : -1;
 }
 
-/* Copy the picture to the panel (32 or 16 bits per pixel). */
+/* Copy the picture to the panel (32 or 16 bits per pixel). When Hold is on,
+ * the padlock is drawn over the page; the saved canvas is restored after
+ * presenting so the page itself stays intact. */
 static unsigned ui_frames;              /* pages shown so far */
+static uint32_t ui_lock_saved[IR_UI_W * IR_UI_H];
 static void ui_present(const struct panel *p)
 {
     if (!ui.back)
         return;
     ui_frames++;
+    ir_pwr_host_tick();
+    int locked = ir_pwr_locked();
+    if (locked) {
+        memcpy(ui_lock_saved, ui.back, sizeof ui_lock_saved);
+        struct ir_canvas lock_canvas = { ui.back, ui.w, ui.h };
+        ir_sky_padlock(&lock_canvas);
+    }
     int upscale = ir_upscale_setting();
     int enhance = ir_enhance_setting();
     if (p->bpp == 32 && p->mem) {
@@ -1073,6 +1087,8 @@ static void ui_present(const struct panel *p)
         var.activate = FB_ACTIVATE_NOW;
         ioctl(p->fd, FBIOPAN_DISPLAY, &var);
     }
+    if (locked)
+        memcpy(ui.back, ui_lock_saved, sizeof ui_lock_saved);
 }
 
 /* Fill a rectangle, clipped. */
@@ -1259,6 +1275,7 @@ enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_USB, TOOL_YOUTUBE,
                TOOL_FIREFOX, TOOL_PKG_BROWSE, TOOL_PKG_SEARCH, TOOL_PKG_INSTALLED,
                TOOL_PKG_UPDATE, TOOL_PKG_UPGRADE, TOOL_TWEAKS_INSTALL, TOOL_TWEAKS_APPLY,
                TOOL_SETUP_RESET, TOOL_NAME, TOOL_LABEL, TOOL_RAM, TOOL_RESET, TOOL_IRIDIUM_UPDATE,
+               TOOL_FLAVOUR, TOOL_ROCKBOX_SLOT,
                TOOL_RB_UPDATE = 1000 };    /* + the index in SYSTEMS of the build to update */
 
 struct row {
@@ -1528,14 +1545,14 @@ static const char *system_name(int i)
     return SYSTEMS[i].label;
 }
 
-/* The only system this player offers, or -1 when the owner has a choice. With
- * one firmware on board there is nothing to choose: it starts at power-on and
- * no setting mentions it. */
+/* The only system this player's menu offers, or -1 when the owner has a
+ * choice. With one there is nothing to choose: it starts at power-on and no
+ * setting mentions it. Several Rockbox builds count as the one in the slot. */
 static int only_system(void)
 {
-    int only = -1;
+    int only = -1, slot = rockbox_slot();
     for (int i = 0; i < N_SYSTEMS; i++) {
-        if (!experience_allows(SYSTEMS[i].mode))
+        if (!experience_allows(SYSTEMS[i].mode) || (mode_is_rockbox(SYSTEMS[i].mode) && i != slot))
             continue;
         if (only >= 0)
             return -1;
@@ -1564,6 +1581,79 @@ static const char *rockbox_fork(int i)
            access(url, R_OK) == 0 ? id : NULL;
 }
 
+/* The Rockbox slot. A player can carry several Rockbox builds, but its menu
+ * shows one: the build whose id is in ROCKBOX_SLOT_FILE ("podbox"; "stock" is
+ * the build without an id). Set-up asks for it, Settings > Rockbox Build
+ * changes it. Each build keeps its files in a folder of its own on the drive
+ * (/.rockbox-<id>), so a change touches no music, playlist or photo. */
+#define ROCKBOX_SLOT_FILE "/data/podium/rb-build"
+
+/* 1 when this player opens on the full menu instead of one firmware. */
+static int full_selector(void)
+{
+    return !xp_single[0];
+}
+
+/* The system that starts by itself at power-on, or -1 for the menu. The
+ * flavour "rockbox" names no build: the owner's choice in the slot starts. */
+static int single_system(void)
+{
+    if (!xp_single[0])
+        return only_system();
+    return strcmp(xp_single, "rockbox") ? system_index(xp_single) : rockbox_slot();
+}
+
+/* The id of the Rockbox build system i starts, or NULL when i is no Rockbox. */
+static const char *rockbox_id(int i)
+{
+    const char *mode = SYSTEMS[i].mode;
+    return !mode_is_rockbox(mode) ? NULL : mode[7] ? mode + 8 : "stock";
+}
+
+/* The build the owner chose for the slot, or -1 while none is chosen (or the
+ * chosen one is no longer installed). */
+static int rockbox_slot_chosen(void)
+{
+    char id[40] = "";
+    FILE *f = fopen(ROCKBOX_SLOT_FILE, "re");
+    if (!f)
+        return -1;
+    if (!fgets(id, sizeof id, f))
+        id[0] = 0;
+    fclose(f);
+    id[strcspn(id, "\r\n \t")] = 0;
+    for (int i = 0; i < N_SYSTEMS; i++) {
+        const char *have = rockbox_id(i);
+        if (have && !strcmp(have, id))
+            return i;
+    }
+    return -1;
+}
+
+/* Number of Rockbox builds this flavour lets the owner choose from. */
+static int rockbox_choices(void)
+{
+    int n = 0;
+    for (int i = 0; i < N_SYSTEMS; i++)
+        n += rockbox_id(i) != NULL;
+    return n;
+}
+
+/* The build in the slot: the chosen one, else the one that ran last, else the
+ * first (systems_scan() lists Rockbox 6G first). -1 without any Rockbox. */
+static int rockbox_slot(void)
+{
+    int i = rockbox_slot_chosen();
+    if (i < 0)
+        i = mode_remembered();
+    if (i >= 0 && rockbox_id(i))
+        return i;
+    for (i = 0; i < N_SYSTEMS; i++)
+        if (rockbox_id(i))
+            return i;
+    return -1;
+}
+
 /* One update row for each firmware this package carries, by its own name:
  * a RepriseOS package never mentions Rockbox, and a PodBox one says PodBox. */
 static void menu_add_updates(struct menu *m)
@@ -1588,20 +1678,23 @@ static void menu_build(struct menu *m, int id)
     m->split = id == SCREEN_HOME || id == SCREEN_SETTINGS;
     if (id == SCREEN_HOME) {
         m->title = vpod_name_cache[0] ? vpod_name_cache : "Iridium";
+        int slot = rockbox_slot();
+        int ask = rockbox_choices() > 1 && rockbox_slot_chosen() < 0;
         for (int i = 0; i < N_SYSTEMS; i++) {
-            /* A targeted package carries only the systems it staged. The
-             * contract's systems list is authoritative here as well as at
-             * power-on, so a retailOS-only image never offers another
-             * firmware, Reborn or the desktop. */
-            if (!experience_allows(SYSTEMS[i].mode))
+            /* The contract's systems list decides what this flavour offers,
+             * and of several Rockbox builds only the one in the slot shows. */
+            if (!experience_allows(SYSTEMS[i].mode) || (rockbox_id(i) && i != slot))
                 continue;
             char restart[40];
-            const char *label = SYSTEMS[i].label;
-            if (i == only_system()) {
+            const char *label = SYSTEMS[i].label, *detail = SYSTEMS[i].detail;
+            if (i == slot && ask) {
+                label = "Rockbox";
+                detail = "Choose a Build";
+            } else if (i == only_system()) {
                 snprintf(restart, sizeof(restart), "Start %s", system_name(i));
                 label = restart;
             }
-            menu_add(m, label, SYSTEMS[i].detail, ROW_SYSTEM, i);
+            menu_add(m, label, detail, ROW_SYSTEM, i);
         }
         /* The iPod is the product: everything else is one press away. */
         menu_add(m, "Get More", "Music, Games and More", ROW_OPEN, SCREEN_TOOLS);
@@ -1710,6 +1803,8 @@ static void menu_build(struct menu *m, int id)
         menu_add(m, "Bluetooth", "Headphones and Speakers", ROW_TOOL, TOOL_BLUETOOTH);
         menu_add(m, "Software Update", "Get the Latest Version", ROW_OPEN, SCREEN_UPDATE);
         menu_add(m, "iPod Drive", "microSD Card", ROW_OPEN, SCREEN_DRIVE);
+        if (rockbox_choices() > 1)
+            menu_add(m, "Rockbox Build", SYSTEMS[rockbox_slot()].label, ROW_TOOL, TOOL_ROCKBOX_SLOT);
         menu_add(m, "General", "Name, Time and More", ROW_OPEN, SCREEN_GENERAL);
         if (access("/usr/bin/iridium-format-vpod", X_OK) == 0)
             menu_add(m, "Developer", "Advanced and Experimental", ROW_OPEN, SCREEN_DEVELOPER);
@@ -1759,6 +1854,8 @@ static void menu_build(struct menu *m, int id)
         if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/sbin/mkfs.hfsplus", X_OK) == 0)
             menu_add(m, "Erase as HFS+", "Experimental, Mac only", ROW_TOOL, TOOL_FORMAT_MAC);
         menu_add(m, "Onboarding and resets make FAT32", NULL, ROW_NOTE, 0);
+        if (access("/usr/bin/iridium-flavour", X_OK) == 0)
+            menu_add(m, "Flavour", "Developer Only", ROW_TOOL, TOOL_FLAVOUR);
     } else if (id == SCREEN_REMOTE) {
         m->title = "Remote Access";
         {
@@ -1951,6 +2048,7 @@ static void busy_render(struct panel *p, const char *title, const char *doing, c
 {
     struct ir_canvas c = ui_canvas();
     ir_sky_working(&c, title, doing, detail, -1, (int)(now_ms() / 120));
+    ir_pwr_host_activity();         /* nobody presses a key while it works: keep it lit */
     ui_present(p);
 }
 
@@ -2216,6 +2314,7 @@ static int run_radio_page(struct inputs *in, const char *page)
             ;
     inputs_drain(in);
     conduit_wheel_start();
+    ir_pwr_host_enter();
     /* Host-side Wi-Fi/Bluetooth pages run with the guest stopped, so this is
      * the safe point to save the radio keychain. The Quick Menu changes are
      * saved after the guest stops (same call below run_emulator). */
@@ -2296,15 +2395,22 @@ static int key_press(struct inputs *in, int timeout_ms)
     struct pollfd fds[MAX_INPUTS];
     int finger_before = ir_wheel_finger_get();
 
+    ir_pwr_host_tick();
     conduit_wheel_poll();
     if (key_q_count) {
         int key = key_queue[key_q_head];
         key_q_head = (key_q_head + 1) % 64;
         key_q_count--;
-        return key;
+        if (ir_pwr_locked()) {
+            ir_pwr_host_activity();
+            return 0;
+        }
+        return ir_pwr_host_activity() ? 0 : key;    /* a dark page only lights up */
     }
-    if (ir_wheel_finger_get() != finger_before)
+    if (ir_wheel_finger_get() != finger_before) {
+        ir_pwr_host_activity();
         return 0;
+    }
     if ((conduit_wheel_pad_live || ir_wheel_finger_get()) && timeout_ms > 50)
         timeout_ms = 50;
     for (int i = 0; i < in->count; i++) {
@@ -2314,6 +2420,7 @@ static int key_press(struct inputs *in, int timeout_ms)
     }
     if (poll(fds, (nfds_t)in->count, timeout_ms) < 0 && stop_requested)
         return -1;
+    ir_pwr_host_tick();
     if (stop_requested)
         return -1;
     if (wake_next_mode)
@@ -2379,6 +2486,23 @@ static int key_press(struct inputs *in, int timeout_ms)
                 take = 1;
             if (!take)
                 continue;
+            /* Power is Hold in every Iridium screen, and a locked screen
+             * swallows every other key. Both wake a dark panel first. */
+            if (e->code == KEY_POWER) {
+                if (e->value == 1) {
+                    ir_pwr_host_power_press();
+                    return 0;
+                }
+                continue;
+            }
+            if (ir_pwr_locked()) {
+                ir_pwr_host_activity();
+                if (e->value == 1)
+                    return 0;
+                continue;
+            }
+            if (ir_pwr_host_activity())
+                return 0;                       /* a dark page only lights up */
             if (e->code == KEY_VOLUMEUP || e->code == KEY_VOLUMEDOWN) {
                 if (e->value == 1 || e->value == 2)
                     iridium_vol_step(e->code == KEY_VOLUMEUP ? 1 : -1, headphones_plugged(in));
@@ -2398,6 +2522,7 @@ static int key_press(struct inputs *in, int timeout_ms)
         key_q_count--;
         return key;
     }
+    ir_pwr_host_tick();
     return 0;
 }
 
@@ -2466,17 +2591,11 @@ static void flag_set(const char *path, int on)
         close(fd);
 }
 
-/* Light the panel for the menu at the guest's full level. */
+/* Enter a host menu: light the panel at the guest's stored brightness and
+ * start the inherited idle timer. */
 static void backlight_menu(void)
 {
-    char text[8];
-    int fd = open(BACKLIGHT_PATH, O_WRONLY | O_CLOEXEC);
-    if (fd < 0)
-        return;
-    int n = snprintf(text, sizeof(text), "32\n");
-    if (write(fd, text, (size_t)n) != n)
-        logline("conduit: backlight write failed: %s", strerror(errno));
-    close(fd);
+    ir_pwr_host_enter();
 }
 
 /* Wait for a key that leaves a page (anything but the wheel); -1 on stop. On a
@@ -2739,6 +2858,7 @@ static int run_progress(struct panel *p, const char *title, const char *cmd, cha
         if (now_ms() - drawn >= 120) {          /* the arrows turn eight times a second */
             drawn = now_ms();
             ir_progress_draw(&c, title, &g, drawn);
+            ir_pwr_host_activity();             /* as in busy_render() */
             ui_present(p);
         }
         int pr = poll(&pfd, 1, 120);
@@ -3700,8 +3820,12 @@ static int desktop_login(struct panel *p, struct inputs *in, char *user, size_t 
         }
     }
     snprintf(title, sizeof(title), "Password for %.31s", users[pick]);
-    const char *hint = access(IRIDIUM_STATE "/desktop-password-set", F_OK) == 0 ? NULL
-                     : "First time: the password is iridium. Change it in Settings.";
+    /* The desktop image keeps a changed password across a /data reset, and
+     * changing it inside the desktop never writes the old marker. */
+    char chk[128];
+    snprintf(chk, sizeof(chk), DESKTOP_TOOL " check %.31s", users[pick]);
+    const char *hint = run_with_input(chk, "iridium") == 0
+                     ? "First time: the password is iridium. Change it in Settings." : NULL;
     for (;;) {
         int got = text_entry(p, in, title, hint, pw, sizeof(pw), 1);
         if (got <= 0)
@@ -3716,7 +3840,7 @@ static int desktop_login(struct panel *p, struct inputs *in, char *user, size_t 
             return 1;
         }
         logline("conduit: desktop login for %s refused", users[pick]);
-        message_render(p, IR_SYM_ALERT, "Desktop", "That password is not right. Try again, or press Menu to go back.");
+        message_render(p, IR_SYM_ALERT, "Desktop", "That password is not right. Try again, or press {BACK} to go back.");
         if (page_wait(in) < 0)
             return -1;
     }
@@ -4603,7 +4727,9 @@ static int extras_info_page(struct panel *p, struct inputs *in, const char *kind
     }
 }
 
-static void extras_catalog_page(struct panel *p, struct inputs *in, const char *kind, const char *title)
+/* Returns the system index to start now (RepriseOS / iPod Classic from the
+ * completion toolbar), or -1 when the owner went back to the list. */
+static int extras_catalog_page(struct panel *p, struct inputs *in, const char *kind, const char *title)
 {
     static struct menu m;
     static char ids[MAX_ROWS][48];
@@ -4611,7 +4737,7 @@ static void extras_catalog_page(struct panel *p, struct inputs *in, const char *
     int sel = 0;
 
     if (!strcmp(kind, "extension") && !prompt_wifi_for_download(p, in, "browse extensions"))
-        return;
+        return -1;
     for (;;) {
         memset(&m, 0, sizeof m);
         m.title = title;
@@ -4621,7 +4747,7 @@ static void extras_catalog_page(struct panel *p, struct inputs *in, const char *
     FILE *f = popen(cmd, "r");
         if (!f) {
             result_page(p, in, 0, title, "Get More isn't available on this Y2.");
-            return;
+            return -1;
         }
         out[0] = 0;
         while (m.n < MAX_ROWS && fgets(line, sizeof line, f)) {
@@ -4652,7 +4778,7 @@ static void extras_catalog_page(struct panel *p, struct inputs *in, const char *
         if (!m.n) {
             result_page(p, in, 0, title, out[0] ? last_line(out) :
                         "Nothing to install\n\nConnect to Wi-Fi, then try again.");
-            return;
+            return -1;
         }
         if (sel >= m.n)
             sel = 0;
@@ -4661,7 +4787,7 @@ static void extras_catalog_page(struct panel *p, struct inputs *in, const char *
             menu_render(p, &m, sel, -1, 0);
             key = key_press(in, 1000);
             if (key < 0 || key == KEY_BACK)
-                return;
+                return -1;
             if (key == KEY_UP || key == KEY_PAGEUP)
                 sel = menu_step(&m, sel, -1);
             else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
@@ -4702,15 +4828,37 @@ static void extras_catalog_page(struct panel *p, struct inputs *in, const char *
                      "IRIDIUM_INSTALL_GUEST_STOPPED=1 /usr/bin/iridium-install --apply 2>&1",
                      kind, ids[r->arg]);
         int rc = run_progress(p, title, cmd, out, sizeof out);
+        if (rc != 0) {
+            result_page(p, in, 0, title, out[0] ? last_line(out) : "That didn't finish. Try again.");
+            continue;
+        }
+        profile_save_guest();
         char done[240];
-        if (rc == 0)
-            snprintf(done, sizeof done, "%s%s\n\n%s", label, remove ? " removed" : " installed",
-                     !strcmp(kind, "extension") ? "Start RepriseOS to use it." :
-                     !strcmp(kind, "app") ? "Start RepriseOS to open it." : "Start RepriseOS to play it.");
-        result_page(p, in, rc == 0, title,
-                    rc == 0 ? done : out[0] ? last_line(out) : "That didn't finish. Try again.");
-        if (rc == 0)
-            profile_save_guest();
+        snprintf(done, sizeof done, "%s%s\n\n%s", label, remove ? " removed" : " installed",
+                 !strcmp(kind, "extension") ? "Start RepriseOS to use it." :
+                 !strcmp(kind, "app") ? "Start RepriseOS to open it." : "Start RepriseOS to play it.");
+        /* Completion toolbar, in the same dialog as the OS screens: RepriseOS
+         * starts the guest now, Back returns to the list for another item. */
+        int start = -1;
+        if (system_index("reprise") >= 0 && experience_allows("reprise") &&
+            package_has_reprise())
+            start = system_index("reprise");
+        else if (!strcmp(kind, "clickwheel") && system_index("classic") >= 0 &&
+                 experience_allows("classic"))
+            start = system_index("classic");
+        if (start < 0) {
+            result_page(p, in, 1, title, done);
+            continue;
+        }
+        struct ui_hint hints[2] = {
+            { UG_OK, !strcmp(SYSTEMS[start].mode, "reprise") ? "RepriseOS" : "iPod Classic" },
+            { UG_BACK, "Back" },
+        };
+        inputs_drain(in);
+        conduit_wheel_start();
+        message_render_hints(p, IR_SYM_DONE, title, done, hints, 2);
+        if (page_wait(in) == KEY_ENTER)
+            return start;
     }
 }
 
@@ -4893,6 +5041,79 @@ static void conduit_reboot(struct panel *p, const char *detail)
     go_down(p, "Restarting Your Y2", detail, "/sbin/reboot");
 }
 
+/* Developer > Flavour: switch the experience contract on the fly with
+ * iridium-flavour (same presets as make-flash-package.py) and restart into
+ * it. Card, vPod drive, music and profile are untouched. */
+static void flavour_page(struct panel *p, struct inputs *in)
+{
+    char out[1600] = "";
+    if (run_capture("/usr/bin/iridium-flavour list 2>/dev/null", out, sizeof out) != 0) {
+        message_render(p, IR_SYM_ALERT, "Flavour", "The flavour tool is not installed.");
+        page_wait(in);
+        return;
+    }
+    struct menu m;
+    memset(&m, 0, sizeof m);
+    m.title = "Flavour";
+    for (char *line = out; line && *line; ) {
+        char *nl = strchr(line, '\n');
+        if (nl)
+            *nl++ = 0;
+        int current = line[0] == '*';
+        char *name = line + current;
+        while (*name == ' ')
+            name++;
+        char *end = name;
+        while (*end && *end != ' ')
+            end++;
+        if (end > name) {
+            char saved = *end;
+            *end = 0;
+            menu_add(&m, name, current ? "Current" : NULL, ROW_TOOL, 0);
+            *end = saved;
+        }
+        line = nl;
+    }
+    if (!m.n) {
+        message_render(p, IR_SYM_ALERT, "Flavour", "No flavours are available.");
+        page_wait(in);
+        return;
+    }
+    int sel = 0;
+    for (int i = 0; i < m.n; i++)
+        if (!strcmp(m.rows[i].value, "Current"))
+            sel = i;
+    for (;;) {
+        menu_render(p, &m, sel, -1, 0);
+        int key = key_press(in, 1000);
+        if (key < 0 || key == KEY_BACK)
+            return;
+        if (key == KEY_UP || key == KEY_PAGEUP)
+            sel = menu_step(&m, sel, -1);
+        else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
+            sel = menu_step(&m, sel, 1);
+        else if (key == KEY_ENTER)
+            break;
+    }
+    char cmd[160], res[512] = "", text[320];
+    snprintf(cmd, sizeof cmd, "/usr/bin/iridium-flavour set '%s' 2>&1", m.rows[sel].label);
+    if (run_capture(cmd, res, sizeof res) != 0) {
+        snprintf(text, sizeof text, "That didn't work.\n\n%s",
+                 res[0] ? last_line(res) : "Try again.");
+        message_render(p, IR_SYM_ALERT, "Flavour", text);
+        page_wait(in);
+        return;
+    }
+    static const struct ui_hint go[] = {{UG_OK, "Restart"}, {UG_BACK, "Not Now"}};
+    snprintf(text, sizeof text, "Flavour set to %s.\n\nRestart your Y2 to use it. "
+             "The vPod drive, card and music are untouched.", m.rows[sel].label);
+    message_render_hints(p, IR_SYM_INFO, "Flavour", text, go, 2);
+    if (page_wait(in) == KEY_ENTER)
+        conduit_reboot(p, "Then it starts the new flavour.");
+    else
+        logline("conduit: flavour %s saved; restart later", m.rows[sel].label);
+}
+
 /* Home > Power Off Y2. */
 static void power_off_page(struct panel *p, struct inputs *in)
 {
@@ -4960,7 +5181,7 @@ static const char *onboarding_target_firmware(void)
 {
     static char fw[48];
     fw[0] = 0;
-    int idx = xp_single[0] && experience_allows(xp_single) ? system_index(xp_single) : -1;
+    int idx = single_system();
     if (idx < 0)
         idx = mode_remembered();
     if (idx < 0)
@@ -5645,20 +5866,39 @@ static void onboarding_firmware(struct panel *p, struct inputs *in, const char *
     }
 }
 
-/* The last onboarding steps: Wi-Fi, the firmware's own setup, then start the
- * prepared guest straight away. Setup ends inside the ready firmware, so the
+static int rockbox_build_page(struct panel *p, struct inputs *in);
+
+/* The last onboarding steps: Wi-Fi, which Rockbox (when there are several),
+ * the firmware's own setup, then start the prepared guest straight away. Setup ends inside the ready firmware, so the
  * owner can sync through USB passthrough instead of being sent to a computer.
  * The pending file is removed before the readiness check, because
  * guest_ready_for_mode() refuses a guest while setup is pending; all of
  * setup's work is done by then. A card that cannot run a guest yet gets the
  * short ready page and opens the Iridium menu. */
 static void onboarding_finish(struct panel *p, struct inputs *in, const char *player,
-                              const char *host, const char *fw)
+                              const char *host)
 {
     static const struct ui_hint ok_cont[] = {{UG_OK, "Start"}};
     inputs_drain(in);
     onboarding_wifi(p, in);
-    const char *target = fw && fw[0] ? fw : onboarding_target_firmware();
+    /* Which Rockbox? Asked once, and again by "Set up again". Back leaves it
+     * to the menu's Rockbox row. */
+    if (rockbox_choices() > 1 && (onboarding_force || rockbox_slot_chosen() < 0))
+        rockbox_build_page(p, in);
+    if (full_selector()) {
+        /* Iridium Full lands on its menu: the owner picks the system there
+         * instead of being sent into one. */
+        unlink(ONBOARDING_FILE);
+        rename(SPLIT_RESULT, SPLIT_RESULT ".seen");
+        sync();
+        profile_save_host();
+        onboarding_force = 0;
+        onboarding_next = ONBOARDING_MENU;
+        logline("conduit: onboarding complete name=%s host=%s fw=selector next=menu",
+                vpod_name_cache, host ? host : "");
+        return;
+    }
+    const char *target = onboarding_target_firmware();
     onboarding_firmware(p, in, target);
     unlink(ONBOARDING_FILE);
     rename(SPLIT_RESULT, SPLIT_RESULT ".seen");
@@ -5671,8 +5911,6 @@ static void onboarding_finish(struct panel *p, struct inputs *in, const char *pl
     int can_start = idx >= 0 && guest_ready_for_mode(SYSTEMS[idx].mode);
     if (can_start) {
         mode_store(idx);
-        if (access(AUTOBOOT_FILE, F_OK) != 0)
-            autoboot_toggle();
         onboarding_next = idx;
     } else {
         const char *text = "Your iPod is ready\n\nClick start to begin, then connect to your computer "
@@ -5698,18 +5936,17 @@ static int onboarding_take(void)
 
 static void onboarding_complete_pending(struct panel *p, struct inputs *in)
 {
-    char user[128] = "", player[160] = "", host[16] = "windows", fw[48] = "";
+    char user[128] = "", player[160] = "", host[16] = "windows";
     pending_read("user", user, sizeof user);
     pending_read("player", player, sizeof player);
     pending_read("host", host, sizeof host);
-    pending_read("firmware", fw, sizeof fw);
     if (!host[0] || package_wants_fat32())
         snprintf(host, sizeof host, "windows");
     if (!player[0])
         snprintf(player, sizeof player, "%s's Y2", user[0] ? user : "My");
-    logline("conduit: finishing card setup name=%s host=%s fw=%s", player, host, fw[0] ? fw : "(default)");
+    logline("conduit: finishing card setup name=%s host=%s", player, host);
     onboarding_apply_name(player, host);
-    onboarding_finish(p, in, player, host, fw);
+    onboarding_finish(p, in, player, host);
 }
 
 /* Split card without a stored name (prepared on another player or earlier
@@ -5772,10 +6009,8 @@ static void onboarding_ask_name_and_finish(struct panel *p, struct inputs *in)
         snprintf(host, sizeof host, "windows");     /* Rockbox needs FAT32 */
     else if (!host[0])
         snprintf(host, sizeof host, "%s", drive_is_mac() ? "mac" : "windows");
-    char fw[48];
-    snprintf(fw, sizeof fw, "%s", onboarding_target_firmware());
     onboarding_apply_name(suggestion, host);
-    onboarding_finish(p, in, suggestion, host, fw);
+    onboarding_finish(p, in, suggestion, host);
 }
 
 /* Onboarding before any guest can auto-start. A pending setup resumes after
@@ -5985,9 +6220,9 @@ static void onboarding_run(struct panel *p, struct inputs *in)
     int idx = system_index(onboarding_target_firmware());
     card_setup_announced = 1;
     card_mark_announced();
-    logline("conduit: set-up card found (\"%s\", profile %d); starting without questions",
-            vpod_name_cache, profile);
-    if (idx >= 0 && guest_ready_for_mode(SYSTEMS[idx].mode))
+    logline("conduit: set-up card found (\"%s\", profile %d); %s", vpod_name_cache, profile,
+            full_selector() ? "showing the selector without questions" : "starting without questions");
+    if (!full_selector() && idx >= 0 && guest_ready_for_mode(SYSTEMS[idx].mode))
         onboarding_next = idx;
 }
 
@@ -6116,7 +6351,7 @@ static void firefox_page(struct panel *p, struct inputs *in)
         return;                 /* only a build with the desktop's packages runs this */
     char out[1024];
     if (!confirm_page(p, in, IR_SYM_SYNC, "Install Firefox",
-                      "Firefox needs about 300 MB on the microSD card. You can open it from the desktop.",
+                      "Firefox needs 1.5 GB free on the microSD card. You can open it from the desktop.",
                       "Install"))
         return;
     if (!prompt_wifi_for_download(p, in, "download Firefox"))
@@ -6307,6 +6542,46 @@ static int write_text_atomic(const char *path, const char *text)
     return 0;
 }
 
+/* Let the owner choose the Rockbox build for the slot and save it. Returns
+ * the chosen system, or -1 after Back, which changes nothing. The build's
+ * files are checked when it starts (iridium-rbupdate --check), not here. */
+static int rockbox_build_page(struct panel *p, struct inputs *in)
+{
+    static struct menu m;
+    int sel = 0, current = rockbox_slot_chosen(), slot = rockbox_slot();
+    memset(&m, 0, sizeof m);
+    m.title = "Rockbox Build";
+    for (int i = 0; i < N_SYSTEMS; i++) {
+        if (!rockbox_id(i))
+            continue;
+        if (i == slot)
+            sel = m.n;
+        menu_add(&m, SYSTEMS[i].label, i == current ? "Current" : SYSTEMS[i].detail, ROW_TOOL, i);
+    }
+    menu_add(&m, "Music, playlists and photos stay", NULL, ROW_NOTE, 0);
+    for (;;) {
+        menu_render(p, &m, sel, -1, 0);
+        int key = key_press(in, 1000);
+        if (key < 0 || key == KEY_BACK)
+            return -1;
+        if (key == KEY_UP || key == KEY_PAGEUP)
+            sel = menu_step(&m, sel, -1);
+        else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
+            sel = menu_step(&m, sel, 1);
+        else if (key == KEY_ENTER)
+            break;
+    }
+    int pick = m.rows[sel].arg;
+    char text[40];
+    snprintf(text, sizeof text, "%s\n", rockbox_id(pick));
+    if (write_text_atomic(ROCKBOX_SLOT_FILE, text) != 0) {
+        result_page(p, in, 0, "Rockbox Build", "That didn't work. Try again.");
+        return -1;
+    }
+    logline("conduit: Rockbox build set to %s", rockbox_id(pick));
+    return pick;
+}
+
 /* Cycle Appearance mode: Auto (Dark/Light by sundown) -> Dark -> Light -> Auto. */
 static void toggle_theme_mode(void)
 {
@@ -6396,6 +6671,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
     if (ui_open(p) < 0)
         return remembered >= 0 ? remembered : 0;
     backlight_menu();
+    /* A locked host menu does not count down or auto-start a guest. */
+    int host_locked = ir_pwr_locked();
     if (screen_lock_require(p, in, 1, "Screen Lock") != 1)
         return -1;
     if (!open_packages && !open_extras) {
@@ -6426,14 +6703,20 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
 
     inputs_drain(in);
     for (;;) {
+        if (ir_pwr_locked() != host_locked) {
+            host_locked = ir_pwr_locked();
+            counting = 0;
+        }
+        if (host_locked)
+            counting = 0;
         long long left = deadline - now_ms();
         if (counting && left <= 0)
             return m.rows[sel].arg;
         /* With auto-start on, a key that reports stuck (no press was ever
          * seen) must not stop the boot; once the user touches anything,
-         * the screen waits for them. */
+         * the screen waits for them. A locked screen never auto-starts. */
         if (!counting && !touched && allow_timeout && remembered >= 0 &&
-            guest_ready_for_mode(SYSTEMS[remembered].mode) &&
+            !host_locked && guest_ready_for_mode(SYSTEMS[remembered].mode) &&
             now_ms() - started_ms >= SELECT_FAILSAFE_MS)
             return remembered;
         if (screen == SCREEN_HELP)
@@ -6511,7 +6794,12 @@ go_back:
                 continue;
             }
             if (r->kind == ROW_SYSTEM) {
-                if (mode_is_rockbox(SYSTEMS[r->arg].mode) && drive_is_mac()) {
+                int sys = r->arg;
+                /* Set-up was left without choosing a Rockbox build: ask now. */
+                if (rockbox_id(sys) && rockbox_choices() > 1 && rockbox_slot_chosen() < 0 &&
+                    (sys = rockbox_build_page(p, in)) < 0)
+                    continue;
+                if (mode_is_rockbox(SYSTEMS[sys].mode) && drive_is_mac()) {
                     rockbox_fat32_setup(p, in);
                     if (wake_next_mode)
                         return -2;
@@ -6522,7 +6810,7 @@ go_back:
                         return ob;
                     continue;
                 }
-                if (!guest_ready_for_mode(SYSTEMS[r->arg].mode)) {
+                if (!guest_ready_for_mode(SYSTEMS[sys].mode)) {
                     card_make_ready(p, in);
                     if (wake_next_mode)
                         return -2;
@@ -6531,18 +6819,18 @@ go_back:
                     int ob = onboarding_take();
                     if (ob >= 0)
                         return ob;
-                    if (!guest_ready_for_mode(SYSTEMS[r->arg].mode))
+                    if (!guest_ready_for_mode(SYSTEMS[sys].mode))
                         continue;
                 }
                 /* The desktop asks who is using it before it starts. */
-                if (!strcmp(SYSTEMS[r->arg].mode, "desktop")) {
+                if (!strcmp(SYSTEMS[sys].mode, "desktop")) {
                     int ok = desktop_login(p, in, desktop_user, sizeof(desktop_user));
                     if (ok < 0)
                         return -1;
                     if (!ok)
                         continue;
                 }
-                return r->arg;
+                return sys;
             }
             if (r->kind == ROW_OPEN) {
                 static uint32_t slide_from[IR_UI_W * IR_UI_H];
@@ -6634,14 +6922,26 @@ go_back:
                     setup_reset_page(p, in);
                 else if (r->arg == TOOL_UPDATE_EXTENSIONS)
                     update_extensions_page(p, in);
-                else if (r->arg == TOOL_REPRISE_EXTENSIONS)
-                    extras_catalog_page(p, in, "extension", "RepriseOS Extensions");
-                else if (r->arg == TOOL_REPRISE_APPS)
-                    extras_catalog_page(p, in, "app", "RepriseOS Apps");
-                else if (r->arg == TOOL_REPRISE_GAMES)
-                    extras_catalog_page(p, in, "game", "RepriseOS Games");
-                else if (r->arg == TOOL_GAMES)
-                    extras_catalog_page(p, in, "clickwheel", "Click-wheel Games");
+                else if (r->arg == TOOL_REPRISE_EXTENSIONS) {
+                    int st = extras_catalog_page(p, in, "extension", "RepriseOS Extensions");
+                    if (st >= 0)
+                        return st;
+                }
+                else if (r->arg == TOOL_REPRISE_APPS) {
+                    int st = extras_catalog_page(p, in, "app", "RepriseOS Apps");
+                    if (st >= 0)
+                        return st;
+                }
+                else if (r->arg == TOOL_REPRISE_GAMES) {
+                    int st = extras_catalog_page(p, in, "game", "RepriseOS Games");
+                    if (st >= 0)
+                        return st;
+                }
+                else if (r->arg == TOOL_GAMES) {
+                    int st = extras_catalog_page(p, in, "clickwheel", "Click-wheel Games");
+                    if (st >= 0)
+                        return st;
+                }
                 else if (r->arg == TOOL_REPAIR)
                     repair_page(p, in);
                 else if (r->arg == TOOL_IRIDIUM_UPDATE)
@@ -6655,6 +6955,10 @@ go_back:
                     if (start >= 0)
                         return start;          /* setup ended with Start */
                 }
+                else if (r->arg == TOOL_FLAVOUR)
+                    flavour_page(p, in);
+                else if (r->arg == TOOL_ROCKBOX_SLOT)
+                    (void)rockbox_build_page(p, in);
                 else if (r->arg == TOOL_FIREFOX)
                     firefox_page(p, in);
                 else if (r->arg == TOOL_STORAGE)
@@ -7070,6 +7374,8 @@ int main(void)
          * press, would otherwise pick a different system on every boot. */
         systems_scan();                     /* builds installed since the last time appear */
         int remembered = mode_remembered();
+        if (remembered >= 0 && rockbox_id(remembered))
+            remembered = rockbox_slot();    /* the build may have been changed since */
         /* Only at power-on: after leaving a guest the user wants the
          * selector, not the same guest again. */
         /* RESUME_FILE (one start only): the guest stopped for USB disk mode
@@ -7080,11 +7386,14 @@ int main(void)
          * not auto-start was stored: it is the whole experience. Leaving the
          * guest still lands on the menu, where the only system row restarts
          * it and Tools/Settings/Help stay available. */
-        int single = xp_single[0] ? system_index(xp_single) : only_system();
+        int single = single_system();
         int onboarded = -1;
         if (first && panel.fd >= 0 && ui_open(&panel) == 0) {
             storage_result(&panel, &in);
+            if (unlink(ONBOARDING_FORCE_FILE) == 0)
+                onboarding_force = 1;
             onboarding_run(&panel, &in);
+            onboarding_force = 0;           /* one request, one time: backing out is an answer */
             onboarded = onboarding_take();
         }
         int confirm = first && update_pending() ? system_index("linux") : -1;
@@ -7205,6 +7514,7 @@ int main(void)
         inputs_open(&in);
         key_press_reset();
         if (bg_emulator_pid == 0) {
+            ir_pwr_host_enter();
             /* The guest owned the vPod drive while it ran: save its changed
              * settings back to the internal profile and the inserted card, and
              * save the Quick Menu's Wi-Fi/Bluetooth changes now. */

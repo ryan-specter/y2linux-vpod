@@ -71,17 +71,32 @@ network stays off in a release; both are development-only switches.
 - The runtime and its seed filesystem: `podium-conduit`, `podium-emulator`,
   `runner-y2`, `podium-usb`, `podium-usbd`, `podium-drive`, `podium-library`,
   `podium-radio`, the init scripts and the guest images.
-- The iPod software, Rockbox and the reviewed radio firmware, so Wi-Fi,
-  Bluetooth and FM are set up in one flash; the player never needs a
-  `system.img` copied to it afterwards.
+- The shared firmware base in every package, whatever `--experience` preset is
+  used: RepriseOS, Apple's unencrypted 2.0.5 OS image, the iPod Classic 2.0.5
+  firmware partition, Rockbox 6G, PodBox and RockPod (image, drive folder,
+  `label`, `url` and `classic` marker), the stock `.rockbox` placeholder, the
+  RVX extensions, the tracked release metadata, and the desktop when
+  `--desktop-root` is passed. The experience contract only decides what boots
+  by default and which menu rows are shown, so any package can switch flavour
+  or re-onboard offline.
+- The reviewed radio firmware, so Wi-Fi, Bluetooth and FM are set up in one
+  flash; the player never needs a `system.img` copied to it afterwards.
 - `SHA256SUMS` over every file and `manifest.json` describing the images.
 
-## What is not in this builder yet
+## Shared base inputs
 
-The desktop session, the pocket launcher, Reborn and the Rockbox forks are
-separate experiences with their own trees; this builder packages the iPod
-software, Rockbox and the Linux system. Adding one means adding its files to
-the seed and an entry to the selector, not changing the flash set.
+The Classic Rockbox zips default to the copies under
+`firmware/.cache/ci-inputs/` (`rockbox-ipod6g-4.0.zip`,
+`podbox-rockbox-ipod6g.zip`, `rockpod-rockbox-ipod6g.zip`), which
+`tools/fetch-first-install-inputs` fetches and verifies; RepriseOS and the
+unencrypted 2.0.5 OS are tracked in `firmware/guest/classic-2.0.5/`, and the
+iPod Classic firmware partition comes from `tools/fetch-classic-firmware`.
+The builder refuses a package when any of these is missing. `--desktop-root`
+adds the desktop files to every preset (the preset's contract still hides the
+desktop rows for flavours that do not offer it); `--no-desktop` is the explicit
+development override. `firmware/latest-inputs.json` records the pinned
+versions, digests and upstream/backup sources; `tools/latest-inputs check`
+verifies the local copies against it.
 
 ## Building the runtime
 

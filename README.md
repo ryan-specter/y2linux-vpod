@@ -96,16 +96,14 @@ the desktop see the iPod drive's music through Linux.
 ## SSH, MacBook / Finder USB Bridge Debugging, and Testing
 
 SSH is off in a fresh install and logs in with a username and password (no
-key needed; Settings > SSH login shows them). Settings > Wi-Fi SSH and USB SSH
-turn each one on or off, and the Quick Menu's Advanced > Development page has
-the same two rows while an iPod system runs. Deleting the file `ssh_no` from the
-SD card over MTP (or from the iPod drive in disk mode) also turns both on.
-Wi-Fi SSH works while an iPod system has the USB port — including when the
-vPod's own USB stack presents the iPod to the computer (retailOS or a Rockbox
-fork): the Wi-Fi listener is separate, so only USB SSH goes away. With SSH
-enabled it is held down during a guest only when the guest switch is off
-(Settings > Wi-Fi SSH in guest; an image built with `--ssh-on` carries it,
-and `ssh_on` overrides the gate).
+key needed; **Settings > Remote Access > Show Login** shows the address and
+password). **SSH over Wi-Fi** and **SSH over USB** turn each interface on or
+off independently. **While iPod Runs** keeps Wi-Fi SSH up when a guest owns
+the USB port. Deleting the file `ssh_no` from the SD card over MTP (or from the
+iPod drive in disk mode) also turns both on. The Wi-Fi listener is separate
+from USB, so only USB SSH goes away while a guest runs unless **While iPod
+Runs** is on. Images built with `--ssh-on` keep SSH on by default; `ssh_on`
+overrides the gate.
 
 To debug iTunes/Finder USB syncing on a connected MacBook Air M1 over Wi-Fi SSH
 without disturbing the USB port:
@@ -161,11 +159,36 @@ flashed player does not need a `system.img` copy. It also bundles the verified
 ARM `yt-dlp` at `/data/podium/bin/yt-dlp`, so YouTube downloads work without a
 separate install (`ffmpeg` remains optional for conversion and cover art).
 
+## Develop your own firmware
+
+There are three ways to make custom firmware for the Innioasis Y2: start from an
+Android base firmware, fork [Y2Linux](https://github.com/SchulzCode/Y2Linux) as a
+Linux base (or fork Iridium if you want its selector, desktop and vPod), or take
+your iPod Classic firmware (RepriseOS, RevisionOS, Rockbox, a Rockbox fork or an
+iPod Classic 2.0.5 build) and run it in Iridium + vPod.
+
+For the iPod Classic route, clone this repository and load the developer skill for
+the task in `.agents/skills/` (`y2-ipod-firmware`, `y2-iridium-lab`,
+`y2-firmware-extensions`, `y2-firmware-release`; mirrored in `.claude/skills/` for
+Claude Code). The skills cover building a flavour-specific package for a Y2,
+testing it on your player over SSH from Iridium Full or building it blind, writing
+RepriseOS/RevisionOS extensions and Rockbox add-ons with their Linux half, and
+releasing `rom_y2.zip` on your own repository. Start with
+[docs/DEVELOPERS.md](docs/DEVELOPERS.md).
+
+Every improvement, bug fix or performance enhancement found while testing a firmware
+is checked for whether it benefits any firmware, and if it does it goes upstream as a
+firmware-agnostic PR to `ryan-specter/y2linux-vpod` (`AGENTS.md` rule 2c). A fix for a
+new or untested firmware must never regress a firmware where the feature already
+works. Publishing and the optional, recommended listing in Innioasis Updater follow
+the developer process at <https://innioasis.app/developers.html>.
+
 ## Read next
 
 | | |
 | --- | --- |
 | [AGENTS.md](AGENTS.md) | Binding rules for everyone working here, the device lock, the handoff log |
+| [docs/DEVELOPERS.md](docs/DEVELOPERS.md) | Three Y2 development paths, the upstream PR rule, AI agent skills, extensions, packaging and Innioasis Updater listing |
 | [docs/plan/](docs/plan/README.md) | The plan of record: mental model, gated plan, firmware and sync surveys, validation lab, agent protocol |
 | [PRODUCT.md](PRODUCT.md), [DESIGN.md](DESIGN.md) | Who Iridium is for, and how its screens look |
 | [docs/USB-ACCESS.md](docs/USB-ACCESS.md) | One owner of the USB port, a guest's exclusive access, and what each presentation needs on the wire |

@@ -19,3 +19,7 @@ all of these skills, and names them so that the next agent does the same:
 - Drive that use with automated input (Y2 key fifo / `tools/e2e-guest.sh`, or Colima
   guest stdin) and capture `tools/cam-shot` plus a microphone sample. A host test
   without those captures is unfinished.
+- When the work is firmware porting, Iridium Full SSH testing, extensions or a
+  release, also load the matching developer skill: `y2-ipod-firmware`,
+  `y2-iridium-lab`, `y2-firmware-extensions` or `y2-firmware-release` (index in
+  `docs/DEVELOPERS.md`).

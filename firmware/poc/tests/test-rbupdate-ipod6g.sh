@@ -67,6 +67,22 @@ sh "$here/../iridium-rbupdate" ipod6g --from-disk > "$tmp/out3" 2>&1 &&
 grep -q "already on the vPod drive" "$tmp/out3" ||
     { cat "$tmp/out3"; fail "no already-present error"; }
 
+# A folder without rockbox.ipod is what a half-finished copy leaves. It is
+# replaced by the complete internal copy; music and other files stay, and no
+# backup or staging folder is left behind.
+mkdir -p "$tmp/mnt5/.rockbox-ipod6g/rocks" "$tmp/mnt5/Music"
+printf 'half\n' > "$tmp/mnt5/.rockbox-ipod6g/rocks/half.rock"
+printf 'song\n' > "$tmp/mnt5/Music/song.mp3"
+IRIDIUM_RB_DIR="$tmp/rb" IRIDIUM_RB_MOUNT="$tmp/mnt5" \
+IRIDIUM_RB_SOURCE="$tmp/disk/.rockbox-ipod6g" IRIDIUM_FETCH=/bin/false \
+sh "$here/../iridium-rbupdate" ipod6g --from-disk > "$tmp/out5" 2>&1 ||
+    { cat "$tmp/out5"; fail "--from-disk did not replace a half-copied folder"; }
+[ -s "$tmp/mnt5/.rockbox-ipod6g/rockbox.ipod" ] || fail "the half-copied folder has no rockbox.ipod"
+[ ! -e "$tmp/mnt5/.rockbox-ipod6g/rocks/half.rock" ] || fail "the half-copied files stayed"
+[ "$(cat "$tmp/mnt5/Music/song.mp3")" = song ] || fail "replacing the folder touched the music"
+[ -z "$(find "$tmp/mnt5" -maxdepth 1 \( -name '*.bak.*' -o -name '.rbcopy-*' \) -print)" ] ||
+    fail "replacing the folder left a backup or staging folder"
+
 # PodBox and RockPod: each fork updates into its own folder and drive folder,
 # prints download progress with its name, and can use the URL staged by the
 # package when no --url/IRIDIUM_RB_URL is given.

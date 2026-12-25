@@ -121,6 +121,7 @@ unbind_desktop_ro() {
 # "DIR" of /opt/apps/.binds puts /opt/apps/DIR over the desktop's /usr/lib/DIR
 # (Firefox: firefox-esr). Missing volume: nothing happens.
 APPS_IMG=${IRIDIUM_APPS_IMG:-/media/sd/.iridium/apps.img}
+DESKTOP_STORAGE=${IRIDIUM_DESKTOP_STORAGE:-/usr/bin/iridium-desktop-storage}
 
 # A request to change desktop state (the package manager writes
 # /run/iridium/next-mode through iridium-switch). The session ends and the
@@ -187,16 +188,54 @@ umount_apps() {
     rm -f "$RUN/apps.loop"
 }
 
+# The storage helper owns the card's write window (y2-platform mounts a
+# healthy card read-only until something writes through a window).
+desktop_storage() {
+    [ -x "$DESKTOP_STORAGE" ] && "$DESKTOP_STORAGE" "$@" >/dev/null 2>&1
+}
+
 # Install Firefox ESR onto the apps volume (made on the SD card when it is
 # missing, 1.5 GB), from the internet through the desktop's package
 # manager. Needs Wi-Fi.
 install_firefox() {
+    desktop_storage card-write || :
     bind_host
     if [ ! -f "$APPS_IMG" ]; then
-        mkdir -p "$(dirname "$APPS_IMG")"
-        dd if=/dev/zero of="$APPS_IMG" bs=1M count=1536 2>/dev/null || { echo "No room on the SD card."; return 1; }
+        tmp="$APPS_IMG.new"
+        rm -f "$tmp"
+        if ! mkdir -p "$(dirname "$APPS_IMG")" || ! : > "$tmp"; then
+            rm -f "$tmp"
+            echo "The SD card is read-only. Restart your Y2 and try again."
+            return 1
+        fi
+        avail=$(df -Pm "$(dirname "$APPS_IMG")" 2>/dev/null | awk 'NR == 2 { print $4 + 0 }')
+        if [ "${avail:-0}" -lt 1536 ]; then
+            rm -f "$tmp"
+            echo "There is not enough room on the SD card. Free some space and try again."
+            return 1
+        fi
+        # Grow the image in 128 MiB steps and renew the card's write window
+        # between them, so a slow card cannot let it expire mid-write.
+        left=384
+        while [ "$left" -gt 0 ]; do
+            n=$left
+            [ "$n" -gt 32 ] && n=32
+            dd if=/dev/zero bs=4M count="$n" 2>/dev/null >> "$tmp" || {
+                rm -f "$tmp"
+                echo "Could not make the apps volume on the SD card."
+                return 1
+            }
+            left=$((left - n))
+            desktop_storage card-renew || :
+        done
         in_root apk add -q e2fsprogs >/dev/null 2>&1
-        in_root mkfs.ext4 -q -F -L IRIDIUM-APPS -m 0 "/media/sd/.iridium/apps.img" || { echo "Could not make the apps volume."; return 1; }
+        mkpath=$tmp
+        case "$mkpath" in "$ROOT"/*) mkpath=${mkpath#"$ROOT"} ;; esac
+        if ! in_root mkfs.ext4 -q -F -L IRIDIUM-APPS -m 0 "$mkpath" || ! mv -f "$tmp" "$APPS_IMG"; then
+            rm -f "$tmp"
+            echo "Could not make the apps volume."
+            return 1
+        fi
     fi
     mount_apps
     grep -qx firefox-esr "$ROOT/opt/apps/.binds" 2>/dev/null || echo firefox-esr >> "$ROOT/opt/apps/.binds"
@@ -416,10 +455,14 @@ kill_session() {
     reset_panel
 }
 
-# Light the panel for the desktop (the menu restores its own level).
+# Light the panel for the desktop at the brightness inherited from the guest
+# (the Iridium menus and the desktop keep that level).
 backlight_on() {
+    lvl=$(cat /data/iridium/backlight-level 2>/dev/null)
+    case "$lvl" in ''|*[!0-9]*) lvl=32 ;; esac
+    if [ "$lvl" -lt 1 ] || [ "$lvl" -gt 32 ]; then lvl=32; fi
     for b in /sys/class/backlight/*/brightness; do
-        [ -w "$b" ] && cat "${b%brightness}max_brightness" > "$b" 2>/dev/null
+        [ -w "$b" ] && printf '%s\n' "$lvl" > "$b" 2>/dev/null
     done
 }
 

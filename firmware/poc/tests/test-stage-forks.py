@@ -30,7 +30,7 @@ def load_installer():
     return mod
 
 
-def make_zip(path: Path, payload: bytes, model: bytes = MODEL) -> dict[str, bytes]:
+def make_zip(path: Path, payload: bytes, model: bytes = MODEL, extra=None) -> dict[str, bytes]:
     """Write a Rockbox-style zip and return {relative path: bytes}."""
     files = {
         "rockbox.ipod": b"\1\2\3\4" + model + payload,
@@ -42,6 +42,7 @@ def make_zip(path: Path, payload: bytes, model: bytes = MODEL) -> dict[str, byte
         "wps/theme.cfg": payload + b".cfg",
         "fonts/f.fnt": b"font",
     }
+    files.update(extra or {})
     with zipfile.ZipFile(path, "w") as z:
         for rel, data in files.items():
             z.writestr(".rockbox/" + rel, data)
@@ -72,7 +73,9 @@ def main() -> None:
         tmp = Path(tmp)
         zip1, zip2 = tmp / "podbox.zip", tmp / "rockpod.zip"
         files1 = make_zip(zip1, b"PODBOX")
-        files2 = make_zip(zip2, b"ROCKPOD")
+        files2 = make_zip(zip2, b"ROCKPOD", extra={
+            "themes/Themify_2.cfg": b"wps: /.rockbox/wps/Themify_2.wps\n",
+        })
 
         stage = tmp / "stage"
         installer.stage_rockbox_builds(stage, [f"podbox={zip1}=PodBox|A FORK", f"rockpod={zip2}"])
@@ -83,9 +86,17 @@ def main() -> None:
             folder = disk / f".rockbox-{ident}"
             if not folder.is_dir():
                 fail(f"{ident}: no .rockbox-{ident} folder was staged")
-            got, want = read_tree(folder), set(files) | shims(installer, files)
+            got = read_tree(folder)
+            want = set(files) | shims(installer, files)
+            # RockPod's zip has no config of its own: its bundled theme is
+            # selected as the new folder's config.
+            if ident == "rockpod":
+                want.add("config.cfg")
             if got != want:
                 fail(f"{ident}: staged {sorted(got)} want {sorted(want)}")
+            if ident == "rockpod":
+                if (folder / "config.cfg").read_bytes() != files["themes/Themify_2.cfg"]:
+                    fail("rockpod: bundled theme was not selected as config")
             if (folder / "rockbox.ipod").read_bytes()[HEADER:] != files["rockbox.ipod"][HEADER:]:
                 fail(f"{ident}: the folder's rockbox.ipod is not the build's")
 
