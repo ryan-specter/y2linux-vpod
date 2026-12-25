@@ -401,7 +401,7 @@ int main(int argc, char **argv) {
         logf_("iap: an adapted cable can connect to 127.0.0.1:%d", bound);
     }
     relay(uart, acc_dev, listen_fd, bound, ready_path);
-    if (!device) unlink(path);
+    unlink(path);
     if (listen_fd >= 0) close(listen_fd);
     if (acc_dev >= 0) close(acc_dev);
     close(uart);
