@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "updated": "2026-12-25",
+  "note": "Latest known-good firmware inputs for Iridium/vPod, with the shared base every package carries (see docs/EXPERIENCES.md). Prefer the original upstream source first; the backup copy (the tracked file or the build-inputs release asset) is the redundant repo source when upstream cannot be reached. Update this file when a newer upstream release has been verified and packaged, and run tools/latest-inputs check.",
+  "inputs": {
+    "reprise": {
+      "name": "RepriseOS",
+      "version": "0.5.5",
+      "sha256": "1a172158e6f0109c6bcec3f38c3121960438ec23a27e5f33d9d117b19540249b",
+      "file": "firmware/guest/classic-2.0.5/reprise.bin",
+      "upstream": "https://github.com/RepriseOS/repriseos/releases/latest",
+      "fetch_with": "tools/fetch-reprise",
+      "backup": "firmware/guest/classic-2.0.5/reprise.bin"
+    },
+    "osos-2.0.5": {
+      "name": "iPod Classic 2.0.5 OS (unencrypted)",
+      "version": "2.0.5",
+      "sha256": "660eb6ff5f498bb1a75e85f1f9921bf0c753525a8bca9b4fa47ed260e5ad0f1e",
+      "file": "firmware/guest/classic-2.0.5/osos.bin",
+      "upstream": "",
+      "backup": "firmware/guest/classic-2.0.5/osos.bin"
+    },
+    "rockbox-6g": {
+      "name": "Rockbox 6G",
+      "version": "4.0",
+      "sha256": "974304b7d7fa9cd916ee15eaccb7e55707dc68c77aeb75286c4c1f62935c37ac",
+      "file": "firmware/.cache/ci-inputs/rockbox-ipod6g-4.0.zip",
+      "download": "https://download.rockbox.org/release/4.0/rockbox-ipod6g-4.0.zip",
+      "upstream": "https://www.rockbox.org/",
+      "backup": "https://github.com/ryan-specter/y2linux-vpod/releases/download/build-inputs/rockbox-ipod6g-4.0.zip"
+    },
+    "podbox": {
+      "name": "PodBox",
+      "version": "26.12.19",
+      "sha256": "8105af72214d819fbc0cae7c93f1eb2b1fd3910883118504ac9dd1cbf39ef4e9",
+      "file": "firmware/.cache/ci-inputs/podbox-rockbox-ipod6g.zip",
+      "download": "https://github.com/anthonyfletcher/podbox/releases/latest/download/rockbox-ipod6g.zip",
+      "upstream": "https://github.com/anthonyfletcher/podbox/releases/latest",
+      "backup": "https://github.com/ryan-specter/y2linux-vpod/releases/download/build-inputs/podbox-rockbox-ipod6g.zip"
+    },
+    "rockpod": {
+      "name": "RockPod",
+      "version": "5.5",
+      "sha256": "877529d938547746b1a3ab4d47a118988fafa925a576ebd841cf72606eb07b60",
+      "file": "firmware/.cache/ci-inputs/rockpod-rockbox-ipod6g.zip",
+      "download": "https://github.com/nuxcodes/rockpod/releases/latest/download/rockbox-ipod6g.zip",
+      "upstream": "https://github.com/nuxcodes/rockpod/releases/latest",
+      "backup": "https://github.com/ryan-specter/y2linux-vpod/releases/download/build-inputs/rockpod-rockbox-ipod6g.zip"
+    }
+  }
+}
