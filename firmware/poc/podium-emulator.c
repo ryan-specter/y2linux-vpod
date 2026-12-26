@@ -4181,6 +4181,7 @@ static int classic_view_map_writable(const char *path)
  * the largest extent in the view map; its store LBA is in 512-byte sectors.
  * A missing mount is not fatal: audio still works from the internal view. */
 #define CLASSIC_MEDIA_MOUNT "/mnt/ipod"
+static void classic_media_prewarm(const char *root);
 static int classic_media_mounted(void)
 {
     FILE *f = fopen("/proc/mounts", "re");
@@ -4271,10 +4272,124 @@ static void classic_media_mount(const char *ext)
         if (WIFEXITED(status) && WEXITSTATUS(status) == 0 && classic_media_mounted()) {
             logline("classic: mounted %s at %s read-only (%s, offset %s)",
                     best, CLASSIC_MEDIA_MOUNT, fstypes[i], offset);
+            classic_media_prewarm(CLASSIC_MEDIA_MOUNT);
             return;
         }
     }
     logline("classic: could not mount %s at %s", best, CLASSIC_MEDIA_MOUNT);
+}
+
+/* Read-only page-cache prewarm of files the guest later reads through ATA.
+ *
+ * The guest never opens Linux paths: CE-ATA pread()s the card. A read of the
+ * same volume through /mnt/ipod still fills that card's page cache (Y2,
+ * 2026-12-25: fincore of /dev/mmcblk1p2 rose after reading a file on
+ * /mnt/ipod; a cold 10.8 MiB song took 0.28 s and 0.02 s when warm). This
+ * walk runs after the read-only mount and before the runner starts. It does
+ * not write the card, does not copy files into a ramdisk, and does not
+ * change guest DRAM. Music files stay on demand: warming the whole library
+ * would delay start. Files larger than 64 MiB are skipped (a 105 MiB
+ * iTunesControl of zeroes on the owner card). The total is capped so leftover
+ * RAM stays available for the guest. */
+#define MEDIA_PREWARM_CAP      (96u * 1024u * 1024u)
+#define MEDIA_PREWARM_FILE_MAX (64u * 1024u * 1024u)
+#define MEDIA_PREWARM_HEADROOM (128u * 1024u * 1024u)
+
+static unsigned long media_prewarm_budget(void)
+{
+    FILE *f = fopen("/proc/meminfo", "re");
+    char line[128];
+    unsigned long avail_kb = 0;
+
+    if (!f)
+        return MEDIA_PREWARM_CAP;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "MemAvailable: %lu kB", &avail_kb) == 1)
+            break;
+    }
+    fclose(f);
+    if (avail_kb == 0)
+        return MEDIA_PREWARM_CAP;
+    if (avail_kb * 1024ul < MEDIA_PREWARM_HEADROOM)
+        return 0;
+    if (avail_kb * 1024ul / 4ul < MEDIA_PREWARM_CAP)
+        return (unsigned long)(avail_kb * 1024ul / 4ul);
+    return MEDIA_PREWARM_CAP;
+}
+
+static size_t media_prewarm_file(const char *path, size_t budget)
+{
+    struct stat st;
+    int fd;
+    char buf[65536];
+    size_t got = 0;
+
+    if (budget == 0 || lstat(path, &st) != 0 || !S_ISREG(st.st_mode))
+        return 0;
+    if (st.st_size <= 0 || (unsigned long long)st.st_size > MEDIA_PREWARM_FILE_MAX)
+        return 0;
+    if ((unsigned long long)st.st_size > budget)
+        return 0;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    while (got < (size_t)st.st_size) {
+        ssize_t n = read(fd, buf, sizeof buf);
+        if (n <= 0)
+            break;
+        got += (size_t)n;
+    }
+    close(fd);
+    return got;
+}
+
+static size_t media_prewarm_tree(const char *dir, size_t budget)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    size_t used = 0;
+
+    if (!d)
+        return 0;
+    while (used < budget && (e = readdir(d)) != NULL) {
+        char path[512];
+        struct stat st;
+        size_t n;
+
+        if (e->d_name[0] == '.' &&
+            (e->d_name[1] == 0 || (e->d_name[1] == '.' && e->d_name[2] == 0)))
+            continue;
+        if (snprintf(path, sizeof path, "%s/%s", dir, e->d_name) >= (int)sizeof path)
+            continue;
+        if (lstat(path, &st) != 0)
+            continue;
+        if (S_ISDIR(st.st_mode))
+            n = media_prewarm_tree(path, budget - used);
+        else
+            n = media_prewarm_file(path, budget - used);
+        used += n;
+    }
+    closedir(d);
+    return used;
+}
+
+static void classic_media_prewarm(const char *root)
+{
+    unsigned long budget = media_prewarm_budget();
+    size_t used = 0;
+    char path[512];
+
+    if (!root || !root[0] || budget == 0)
+        return;
+    snprintf(path, sizeof path, "%s/.rockbox", root);
+    used += media_prewarm_tree(path, (size_t)budget - used);
+    snprintf(path, sizeof path, "%s/iPod_Control/Artwork", root);
+    used += media_prewarm_tree(path, (size_t)budget - used);
+    snprintf(path, sizeof path, "%s/iPod_Control/iTunes", root);
+    used += media_prewarm_tree(path, (size_t)budget - used);
+    if (used)
+        logline("classic: prewarmed %zu KiB of %s into the card page cache",
+                used / 1024u, root);
 }
 
 /* Point the runner at the Classic library view, in the guest child before it
@@ -4351,6 +4466,11 @@ static const char *rockbox_view(void)
     setenv("PODIUM_DISK_VIEW", "1", 1);
     setenv("PODIUM_DISK_BYTES", size, 1);
     setenv("DISK_EXTENTS", ROCKBOX_VIEW_EXTENTS, 1);
+    /* The Rockbox extent map's largest store starts at card sector 8, which is
+     * not the FAT volume. The Classic map records the volume at sector 32768,
+     * which is the offset classic_media_mount needs. */
+    if (access(CLASSIC_VIEW_EXTENTS, R_OK) == 0)
+        classic_media_mount(CLASSIC_VIEW_EXTENTS);
     return ROCKBOX_VIEW_IMAGE;
 }
 

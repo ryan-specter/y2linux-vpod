@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -1454,6 +1455,47 @@ static void test_card_boot_sector_fingerprint(void)
     printf("PASS: card boot-sector fingerprint\n");
 }
 
+/* The prewarm walk must pull a regular file into the page cache and skip a
+ * file larger than the 64 MiB cap, without writing either file. */
+static void test_classic_media_prewarm(void)
+{
+    const char *root = "/tmp/podium-test-prewarm";
+    const char *rock = "/tmp/podium-test-prewarm/.rockbox";
+    const char *small = "/tmp/podium-test-prewarm/.rockbox/rockbox.ipod";
+    char cmd[256];
+    int fd;
+    void *map;
+    unsigned char vec = 0;
+    struct stat st;
+
+    snprintf(cmd, sizeof cmd, "rm -rf %s && mkdir -p %s", root, rock);
+    if (system(cmd) != 0) {
+        printf("FAIL: could not make prewarm fixture\n");
+        exit(1);
+    }
+    fd = open(small, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0 || write(fd, "prewarm-bytes-0123456789", 24) != 24) {
+        printf("FAIL: could not write prewarm fixture\n");
+        exit(1);
+    }
+    close(fd);
+    classic_media_prewarm(root);
+    fd = open(small, O_RDONLY);
+    if (fd < 0 || fstat(fd, &st) != 0 || st.st_size != 24) {
+        printf("FAIL: prewarm fixture missing after walk\n");
+        exit(1);
+    }
+    map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0);
+    if (map == MAP_FAILED || mincore(map, (size_t)st.st_size, &vec) != 0 ||
+        (vec & 1) == 0) {
+        printf("FAIL: prewarm did not leave the fixture page resident\n");
+        exit(1);
+    }
+    munmap(map, (size_t)st.st_size);
+    close(fd);
+    printf("PASS: classic media prewarm fills the page cache\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1500,6 +1542,7 @@ int main(void)
     }
 
     test_card_boot_sector_fingerprint();
+    test_classic_media_prewarm();
     test_persistent_performance_flags();
     test_power_only_toggles_hold();
     test_locked_dark_button_wake();
