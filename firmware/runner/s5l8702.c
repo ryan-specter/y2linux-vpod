@@ -19,6 +19,7 @@
 #endif
 
 #include "pmu_cable.h"
+#include "vpu.h"
 #include "s5l8702.h"
 #include "video_yuv.h"
 #include "dev.h"
@@ -1936,6 +1937,80 @@ __attribute__((weak)) void video_note_aac(const uint8_t *data, uint32_t len)
     (void)data; (void)len;
 }
 __attribute__((weak)) void video_note_vpu(void) { }
+/* Tests that link this file without vpu.c get a block that is always busy. */
+__attribute__((weak)) int vpu_submit(const struct vpu_job *job) { (void)job; return -1; }
+__attribute__((weak)) int vpu_finished(int *bad) { (void)bad; return 0; }
+__attribute__((weak)) void vpu_abort(void) { }
+
+/* VPOD_VPU=1: the video block decodes, so a film runs in the guest's own
+ * player, with its clock, pause, seeking and on-screen controls. Otherwise a
+ * trigger only reports a finished picture, and video.c plays the film on the
+ * host into the guest's video plane. */
+int s5l8702_vpu_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("VPOD_VPU"); on = e && *e == '1'; }
+    return on;
+}
+
+static int vpu_busy;                    /* a picture is with the decoder's thread */
+
+/* The picture whose three plane addresses stand at r. .y is NULL when any
+ * of them is not RAM. */
+static struct vpu_planes vpu_planes_at(const uint32_t *r, const struct vpu_job *j) {
+    uint32_t lines = (uint32_t)j->mb_h * 8u;
+    struct vpu_planes p = {
+        s5l8702_ram_ptr(r[0] & 0x0fffffffu, (uint32_t)j->y_stride * lines * 2u),
+        s5l8702_ram_ptr(r[1] & 0x0fffffffu, (uint32_t)j->c_stride * lines),
+        s5l8702_ram_ptr(r[2] & 0x0fffffffu, (uint32_t)j->c_stride * lines),
+    };
+    if (!p.cb || !p.cr) p.y = NULL;
+    return p;
+}
+
+/* Hand the picture the driver has described in the block's registers to the
+ * decoder. ctrl is the trigger word (slice count in bits 16..26). Returns 0
+ * when it is being decoded, -1 when the description makes no sense. */
+static int vpu_start(uint32_t ctrl) {
+    const uint32_t *r = s5l.vpu;
+    struct vpu_job j = {
+        .mb_w = (int)(r[0xe0u / 4u] & 0xffu), .mb_h = (int)(r[0xe0u / 4u] >> 8 & 0xffu),
+        .y_stride = (int)(r[0xe4u / 4u] & 0xffffu), .c_stride = (int)(r[0xe4u / 4u] >> 16),
+        .n_slices = (int)(ctrl >> 16 & 0x7ffu),
+    };
+    const uint8_t *desc;
+
+    if (!j.mb_w || !j.mb_h || j.y_stride < j.mb_w * 16 || j.c_stride < j.mb_w * 8 ||
+        j.n_slices < 1 || j.n_slices > VPU_MAX_SLICES)
+        return -1;
+    j.out[0] = vpu_planes_at(r + 0xccu / 4u, &j);
+    if (r[0x12cu / 4u] == 1u) j.out[1] = vpu_planes_at(r + 0x120u / 4u, &j);
+    desc = s5l8702_ram_ptr(r[0xdcu / 4u] & 0x0fffffffu, (uint32_t)j.n_slices * 32u);
+    if (!j.out[0].y || !desc) return -1;
+    /* Entries past the list hold old addresses: any picture will do there. */
+    for (int i = 0; i < VPU_MAX_REFS; i++) {
+        j.ref[i] = vpu_planes_at(r + 3 * i, &j);
+        if (!j.ref[i].y) j.ref[i] = i ? j.ref[0] : j.out[0];
+    }
+    for (int i = 0; i < j.n_slices; i++) {
+        uint32_t w[8];
+        memcpy(w, desc + 32 * i, sizeof w);
+        if (w[6] <= w[4] / 8u) return -1;
+        j.slice[i] = (struct vpu_slice){
+            .data = s5l8702_ram_ptr((w[5] & 0x0fffffffu) + w[4] / 8u, w[6] - w[4] / 8u),
+            .len = w[6] - w[4] / 8u, .bit = w[4] & 7u, .w0 = w[0], .w1 = w[1],
+        };
+        if (!j.slice[i].data) return -1;
+    }
+    return vpu_submit(&j);
+}
+
+/* The block has finished its picture: status (bit 0: decoded) and interrupt 35. */
+static void vpu_raise(uint32_t status) {
+    s5l.vpu[0xf0u / 4u] = status;
+    s5l.vpu[0xf4u / 4u] = 0u;
+    if (s5l.edgeic[1] & (1u << IRQ_VPU)) s5l.vic_raw[1] |= 1u << IRQ_VPU;
+    vic_update_levels();
+}
 
 /* Count of jobs the guest has posted to the audio DSP; the movie player
  * stops posting while its Play/Pause key has paused the film. */
@@ -5738,13 +5813,17 @@ static uint32_t codec_rate(uint8_t v) {
     }
 }
 
+/* Non-zero while a host movie owns the I2S clock. The guest movie player
+ * leaves CLKCTL2 at the music rate, and a later codec or CLKDIV write must
+ * not pull the DAC off the film's AAC rate: that re-inits the decoder at
+ * the wrong Hz and the picture clock walks away from the audio. */
+static unsigned g_movie_hz;
+
 /* The movie player sends its AAC frames to the DSP without changing CLKCTL2,
  * so while a host movie runs, pace the I2S/DMA and decode at the film's own
  * audio rate; back to the codec's rate when the movie stops. */
 void s5l8702_set_movie_audio_rate(unsigned rate) {
-    static unsigned applied;
-    if (rate == applied) return;
-    applied = rate;
+    g_movie_hz = rate;
     uint32_t fs = rate;
     if (!fs) fs = codec_rate(s5l.codec[0x05u]);
     if (fs < 8000u || fs > 96000u) fs = 44100u;
@@ -5775,12 +5854,15 @@ static void codec_write(uint8_t reg, uint8_t val) {
     if (r == 0x05u) {                     /* CLKCTL2: the codec's sample rate */
         uint32_t rate = codec_rate(val);
         if (rate) {
-            if (rate != s5l.i2s_bytes_per_sec / 4u)
-                fprintf(stderr, "codec: rate %u -> %u Hz (CLKCTL2 0x%02x)\n",
-                        s5l.i2s_bytes_per_sec / 4u, rate, val);
             s5l.codec_rate_set = 1;
-            s5l.i2s_bytes_per_sec = rate * 4u;
-            frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, rate);
+            /* Movie playback keeps the film rate; remember CLKCTL2 for when it stops. */
+            if (!g_movie_hz) {
+                if (rate != s5l.i2s_bytes_per_sec / 4u)
+                    fprintf(stderr, "codec: rate %u -> %u Hz (CLKCTL2 0x%02x)\n",
+                            s5l.i2s_bytes_per_sec / 4u, rate, val);
+                s5l.i2s_bytes_per_sec = rate * 4u;
+                frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, rate);
+            }
         }
     }
     if (!volume_from_hook && (r == CS42L55_PLAYCTL || r == 0x12u || r == 0x13u ||
@@ -6573,6 +6655,14 @@ void s5l8702_tick(uint64_t now_us) {
     s5l.last_tick_us = now_us;
     i2c_deliver(now_us);
     panel_sync_tick(now_us);
+    if (vpu_busy) {
+        int bad;
+        if (vpu_finished(&bad)) {
+            vpu_busy = 0;
+            if (bad) fprintf(stderr, "vpu: %d macroblocks not decoded\n", bad);
+            vpu_raise(1u);
+        }
+    }
     for (int ch = 0; ch < 8; ch++) {
         if (s5l.tim[ch].cmd & 1u)
             timer_sync_ch(ch, now_us);
@@ -6672,6 +6762,8 @@ uint64_t s5l8702_next_deadline_us(void) {
     }
     if (s5l.i2c_armed && (!earliest || s5l.i2c_due_us < earliest))
         earliest = s5l.i2c_due_us;
+    if (vpu_busy && (!earliest || now + 1000u < earliest))
+        earliest = now + 1000u;         /* ask the decoder's thread again */
     if ((s5l.eic[PANEL_SYNC_EN] & PANEL_SYNC_BIT) &&
         (!earliest || s5l.panel_sync_us < earliest))
         earliest = s5l.panel_sync_us;
@@ -8190,8 +8282,8 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
                 }
             if (fs >= 8000u && fs <= 96000u && fs != s5l.i2s_bytes_per_sec / 4u) {
                 fprintf(stderr, "i2s: CLKDIV 0x%08x gives %u Hz%s\n", val, fs,
-                        s5l.codec_rate_set ? " (CLKCTL2 owns the rate; ignored)" : "");
-                if (!s5l.codec_rate_set) {
+                        (s5l.codec_rate_set || g_movie_hz) ? " (CLKCTL2 owns the rate; ignored)" : "");
+                if (!s5l.codec_rate_set && !g_movie_hz) {
                     s5l.i2s_bytes_per_sec = fs * 4u;
                     frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, fs);
                 }
@@ -8269,9 +8361,11 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
             }
             video_note_vpu();
             s5l.vpu[0xf0 / 4u] = 0u;
-            s5l.vpu[0xf4 / 4u] = 0u;
-            if (s5l.edgeic[1] & (1u << IRQ_VPU)) s5l.vic_raw[1] |= 1u << IRQ_VPU;
-            vic_update_levels();
+            if (s5l8702_vpu_on() && vpu_start(val) == 0) vpu_busy = 1;
+            else vpu_raise(0u);
+        } else if (o == 0xecu && (val & 1u) && vpu_busy) {
+            vpu_abort();                /* the driver gave up on the picture */
+            vpu_busy = 0;
         }
         return 0;
     }
@@ -8588,62 +8682,6 @@ static int yt_id_ok(const char *id) {
     return n > 0 && n <= 64;
 }
 
-/* Start one download and return at once. A download takes longer than a
- * guest menu can wait; the library ingest that follows is the host's job. */
-static int yt_download_async(const char *req, uint32_t reply_ptr, uint32_t reply_cap) {
-    const char *tool = getenv("VPOD_YOUTUBE_CTL");
-    const char *ok = "ok\tqueued\n";
-    const char *bad = "error\tInvalid video id\n";
-    const char *err = "error\tno radio control\n";
-    const char *msg;
-    char buf[280], *id = buf, *title = (char *)"", *artist = (char *)"", *tab;
-    int fd;
-    pid_t pid;
-
-    if (!tool || !*tool) tool = "/usr/bin/iridium-youtube-ctl";
-    snprintf(buf, sizeof buf, "%s", req);
-    if ((tab = strchr(buf, '\t')) != NULL) {
-        *tab++ = 0;
-        title = tab;
-        if ((tab = strchr(title, '\t')) != NULL) {
-            *tab++ = 0;
-            artist = tab;
-        }
-    }
-    if (!yt_id_ok(id)) msg = bad;
-    else if (access(tool, X_OK) != 0) msg = err;
-    else {
-        pid = fork();
-        if (pid < 0) msg = "error\tCould not start download\n";
-        else if (pid == 0) {
-            char *const args[] = { "iridium-youtube-ctl", "download", id,
-                                   title[0] ? title : NULL,
-                                   artist[0] ? artist : NULL, NULL };
-            pid_t worker = fork();
-            if (worker != 0) _exit(0);       /* the runner reaps this first child */
-            setsid();
-            cloexec_from(3);   /* see host_time_sync_request */
-            fd = open("/dev/null", O_RDWR);
-            if (fd >= 0) {
-                dup2(fd, 0); dup2(fd, 1); dup2(fd, 2);
-                if (fd > 2) close(fd);
-            }
-            execv(tool, args);
-            _exit(127);
-        } else {
-            int st;
-            while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-            msg = ok;
-        }
-    }
-    size_t n = strlen(msg);
-    if (n >= reply_cap) n = reply_cap - 1u;
-    for (size_t i = 0; i < n; i++)
-        s5l8702_mem_write(reply_ptr + (uint32_t)i, 1, (uint8_t)msg[i]);
-    s5l8702_mem_write(reply_ptr + (uint32_t)n, 1, 0);
-    return 0;
-}
-
 /* Put text in the guest's reply buffer, cut after the last whole line that fits. */
 static void guest_reply(uint32_t ptr, uint32_t cap, const char *text) {
     size_t n = strlen(text);
@@ -8670,7 +8708,7 @@ struct radio_cmd {
  * tabs into the arguments. Returns 0, or -2 for an operation without one. */
 static int radio_cmd(uint32_t op, char *req, struct radio_cmd *c) {
     static const struct { uint8_t op, tool; const char *verb; int timeout_ms; } table[] = {
-        /* tool 0: radio and sound, 1: YouTube Music, 2: games, apps, extensions */
+        /* tool 0: radio and sound, 1: YouTube Music, 2: games, apps, extensions, 3: the music library */
         { 1, 0, "features", 3000 },        { 2, 0, "bt-state", 3000 },
         { 3, 0, "bt-scan", 10000 },        { 4, 0, "bt-pair", 15000 },
         { 5, 0, "bt-connect", 35000 },     { 6, 0, "bt-forget", 3000 },
@@ -8788,8 +8826,6 @@ int32_t s5l8702_radio_data(uint32_t block_addr) {
         /* Synchronous text ask not applicable natively without modal; empty string. */
         s5l8702_mem_write(reply_ptr, 1, 0);
         return 0;
-    case 26:
-        return yt_download_async(req, reply_ptr, reply_cap);
     case 28:
         /* Open Iridium's own Wi-Fi page over the guest. */
         if (!g_dev_replay) frameout_event(FRAMEOUT_EVENT_RADIO, 2);

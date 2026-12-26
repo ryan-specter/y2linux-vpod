@@ -83,6 +83,7 @@ static unsigned g_aac_jobs, g_aac_matched;
 /* Host tests link video.c without the S5L composer; the real symbol is in
  * s5l8702.c when the Classic machine is present. */
 __attribute__((weak)) int s5l8702_video_layout_held(void) { return 0; }
+__attribute__((weak)) int s5l8702_vpu_on(void) { return 0; }
 
 static long long now_ms(void) {
     struct timespec ts;
@@ -882,6 +883,8 @@ void video_classic_tick(int plane_active, int plane_valid, uint64_t dsp_jobs) {
             g_classic_read_serial = 0;
         }
     }
+
+    if (s5l8702_vpu_on()) return;       /* the guest decodes and shows its film itself */
 
     /* The guest audio decoder matched a new AAC timestamp (seek or replay).
      * Move the host decoder there before the next frame is displayed. */

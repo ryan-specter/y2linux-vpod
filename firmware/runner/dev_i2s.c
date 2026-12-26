@@ -92,7 +92,7 @@ static void out_open(void) {
  * sample by sample against the source track. Off by default. The file starts
  * at the first chunk that is not silence: a guest streams silence while it
  * sits in its menus, and that would fill the file before a song starts. */
-#define AUDIO_TEE_MAX (8u << 20)
+#define AUDIO_TEE_MAX (32u << 20)
 static void tee_out(const void *pcm, uint32_t len) {
     static int fd = -2;
     static uint32_t written;

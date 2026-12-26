@@ -83,6 +83,7 @@ void s5l8702_update_direct(uint8_t *direct, int page0_mapped);
 
 /* Return host pointer inside DRAM or IRAM for guest addr..addr+len, else NULL. */
 uint8_t *s5l8702_ram_ptr(uint32_t addr, uint32_t len);
+int s5l8702_vpu_on(void);       /* 1: the guest's own player decodes films (VPOD_VPU=1) */
 
 /* The planar-YUV video plane the guest display controller has programmed.
  * A host decoder writes its Y/U/V frame into these guest buffers and the next
