@@ -366,8 +366,8 @@ static int glyph_height(int line_h)
     int h = line_h > 4 ? line_h - 2 : 12;
     if (h < 10)
         h = 10;
-    if (h > 16)
-        h = 16;
+    if (h > 14)
+        h = 14;
     return h;
 }
 
