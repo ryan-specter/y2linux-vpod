@@ -49,6 +49,7 @@ LOCK="$RUN/library.lock"
 TOOL=${PODIUM_LIBRARY_BIN:-/usr/bin/podium-library}
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 QUEUE=${IRIDIUM_YT_STATE_DIR:-/data/iridium}/ytmusic
+KEEP_FILE=${IRIDIUM_YT_KEEP_FILE:-$QUEUE/keep-originals}
 PAGE_QUEUE=$QUEUE/song.page     # what Iridium's own YouTube Music page fetches
 YT=${VPOD_YOUTUBE_CTL:-/usr/bin/iridium-youtube-ctl}
 USB_DISK=${PODIUM_STATE_FILE:-/run/podium-usb.disk}
@@ -403,10 +404,15 @@ sync_one() {
     db_before=$(file_mtime "$db")
     force=
     [ -s "$db" ] || force=--force
+    # An owner who turned off the extra copy keeps none in .iridium-originals.
+    no_originals=
+    if [ -f "$KEEP_FILE" ] && [ "$(head -c 1 "$KEEP_FILE" 2>/dev/null)" = 0 ]; then
+        no_originals=--no-yt-originals
+    fi
     # The builder needs at least one root; pass the three shared music
     # folders explicitly. A missing folder is skipped by the builder's walk,
     # so the service works on a volume that has only one of them.
-    if run_tool $force --in-place --views "$VIEWS" --state "$STATE" \
+    if run_tool $force $no_originals --in-place --views "$VIEWS" --state "$STATE" \
         "$mount" "$MANIFEST" \
         "$mount/Music" "$mount/Audiobooks" "$mount/iPod_Control/Music"; then
         # A native library can legitimately be left unchanged. Require both

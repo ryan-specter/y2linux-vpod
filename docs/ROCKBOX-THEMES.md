@@ -1,5 +1,11 @@
 # Rockbox themes: catalogue, previews, offline set and Get Themes
 
+**Shelved 26 December 2026.** Get Themes (`themes.rock`), `/usr/bin/iridium-themes`,
+the theme catalogue, previews and the offline set are no longer packaged or
+listed in Get More / the own add-on catalog, and `iridium-rockbox-addons`
+removes `themes.rock` from profiles. The source and this document stay for a
+later revision; users can still copy themes from themes.rockbox.org by hand.
+
 The iPod Classic (ipod6g) has 753 Rockbox themes on themes.rockbox.org.
 This repository keeps the theme list, a picture for each theme and a
 12-theme offline set. One Linux tool, `/usr/bin/iridium-themes`, does the

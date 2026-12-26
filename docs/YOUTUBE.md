@@ -36,6 +36,7 @@ caption shows the signed-in account, or **Not signed in**.
 | **Search** | Finds songs by name as you type. |
 | **Playlists** | Your account's playlists, with **Liked Music** first, and every song in the chosen list. |
 | **Update Library** | Adds songs that are on the card to the iPod's Music library now. It asks first if music is playing, because the player stops for a moment. |
+| **Keep Extra Copies** | **On** (default) keeps a second copy of every download in the hidden folder `.iridium-originals/Music/YTMusic`, so the library can put a song back after a computer sync removes it from the iPod. **Off** keeps one copy only, at `Music/YTMusic`, and deletes the hidden copies. |
 | **Sign Out** | Signs out. Downloaded songs stay on the iPod. |
 
 ### Search and download one song
@@ -103,6 +104,13 @@ progress page (**Songs you downloaded on the player, after a sync**).
 
 - The downloaded files stay on the card in **Music/YTMusic**. They are not
   deleted; the database entry is what goes.
+- With **Keep Extra Copies** on (the default), a hidden second copy also stays in
+  `.iridium-originals/Music/YTMusic`. That copy is what lets the player put a
+  song back into the library automatically after a sync. Turn the row off to
+  keep one copy only: the player then removes the hidden copies and does not
+  make new ones, so the songs on the card are the only copies (and a sync that
+  deletes them deletes them for good). Turning the row back on keeps the hidden
+  copies again from the next library update.
 - In RepriseOS, open **YouTube Music** and choose **Update Library** to ask the
   player to add the songs on the card to Music again.
 - In Rockbox, run **Database > Update Now** and open the files from **Files >
@@ -114,6 +122,7 @@ progress page (**Songs you downloaded on the player, after a sync**).
 
 ```
 song download                 /Music/YTMusic/<Artist> - <Title>.m4a
+hidden copy (Keep Extra Copies) .iridium-originals/Music/YTMusic/<same name>
 playlist file                 /Playlists/<name>.m3u8
 iPod database and covers      iPod_Control/, /.rockbox (Rockbox sees both)
 ```
@@ -139,7 +148,10 @@ iPod database and covers      iPod_Control/, /.rockbox (Rockbox sees both)
   25 December 2026). The progress page has the rows.
 - Liked Music can stop before the end of a long list, and a big playlist can
   arrive with a few songs missing.
-- **Update Library** can lose album covers.
+- **Update Library** can lose album covers (owner report, 26 December 2026).
+  Two code fixes are tested on a computer only: links are kept when an update
+  ends early, and a song replaced in the same second as the library gets its
+  new cover. Neither is verified on the player yet.
 - Audio only. Video for the Videos menu is not handled.
 - A song that the service refuses cannot be downloaded; pick another version
   from the results.

@@ -1,7 +1,7 @@
 # Known issues reported by the owner, 26 December 2026
 
 Owner report, given in the chat on 2026-12-26 while the Y2 was in their hands.
-No fixes for these have been tried or verified on the player yet.
+Except where a note says otherwise, no fix has been verified on the player yet.
 
 ## Video playback in RepriseOS is poor
 
@@ -18,4 +18,9 @@ player has passed since the report, so treat the glitch as still present.
 ## YouTube Music library load wipes album artwork
 
 When YouTube Music loads the media library again, the album artwork can
-disappear. No fix has been tried yet; treat it as not fixed.
+disappear. Two code fixes are in the tree and pass the host test
+(`firmware/poc/tests/test-library-covers.sh`): commit `3189b345` keeps the
+picture links of a library update that ends early, and a 26 December change
+compares file times in nanoseconds so a song replaced in the same second as
+`iTunesDB` gets its new cover instead of the old one. Neither is verified on
+the Y2 yet; treat the owner's cover loss as still open.

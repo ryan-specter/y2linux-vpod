@@ -834,12 +834,27 @@ static uint32_t waited;
 static uint8_t want_playlists; /* what to go on with once signed in */
 
 /* The account belongs to the player: a sign-in made in Iridium counts here. */
+static uint8_t keep_originals = 1; /* the hidden second copy of each download */
+
 static void read_account(void)
 {
     char reply[256];
 
     radio_call(RADIO_OP_YTM_STATE, NULL, reply, sizeof reply);
     ytm_read_account(&ytm, reply);
+}
+
+static void read_preferences(void)
+{
+    char reply[64];
+    const char *line;
+
+    if (radio_call(RADIO_OP_YTM_STATE, "keep", reply, sizeof reply) != RADIO_ANSWERED)
+        return;
+    line = radio_line(reply, 0);
+    if (line && line[0] == 'k' && line[1] == 'e' && line[2] == 'e' && line[3] == 'p' &&
+        line[4] == '\t')
+        keep_originals = line[5] != '0';
 }
 
 static void ask(void *arg)
@@ -950,16 +965,17 @@ static int sign_out_chosen(const struct rv_context *ctx, uint32_t button)
 /* ---- The menu ------------------------------------------------------------- */
 
 /* The rows of Iridium's YouTube Music, in its order. */
-enum { SIGN_IN, SEARCH, PLAYLISTS, SIGN_OUT, UPDATE_LIBRARY };
-static const uint8_t rows[2][4] = {
-    {SIGN_IN, SEARCH, PLAYLISTS, UPDATE_LIBRARY},
-    {SEARCH, PLAYLISTS, SIGN_OUT, UPDATE_LIBRARY},
+enum { SIGN_IN, SEARCH, PLAYLISTS, SIGN_OUT, UPDATE_LIBRARY, KEEP_ORIGINALS };
+static const uint8_t rows[2][5] = {
+    {SIGN_IN, SEARCH, PLAYLISTS, UPDATE_LIBRARY, KEEP_ORIGINALS},
+    {SEARCH, PLAYLISTS, SIGN_OUT, UPDATE_LIBRARY, KEEP_ORIGINALS},
 };
 
 static void main_opened(const struct rv_context *ctx)
 {
     (void)ctx;
     read_account();
+    read_preferences();
     rv_ui_refresh(self, NULL);
 }
 
@@ -974,6 +990,7 @@ static const char *main_row(const struct rv_context *ctx, uint32_t index, const 
     case SEARCH: return ipod_text(IPOD_SEARCH);
     case PLAYLISTS: return T(playlists);
     case SIGN_OUT: *detail = ytm.who; return T(sign_out);
+    case KEEP_ORIGINALS: *detail = keep_originals ? T(switch_on) : T(switch_off); return T(keep_originals);
     default: return T(update_library);
     }
 }
@@ -991,6 +1008,17 @@ static int main_select(const struct rv_context *ctx, uint32_t index)
             sign_in(1);
         break;
     case SIGN_OUT: rv_ui_push(self, "ytm-sign-out", NULL); break;
+    case KEEP_ORIGINALS: {
+        char reply[64];
+        const char *line;
+
+        radio_call(RADIO_OP_YTM_STATE, keep_originals ? "keep\t0" : "keep\t1", reply, sizeof reply);
+        line = radio_line(reply, 0);
+        if (line && line[0] == 'o' && line[1] == 'k' && line[2] == '\t')
+            keep_originals = line[3] != '0';
+        rv_ui_refresh(self, NULL);
+        break;
+    }
     default: ask_to_update(NULL);
     }
     return 0;

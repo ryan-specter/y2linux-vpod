@@ -1,7 +1,7 @@
 id = "youtube-music"
 name = "YouTube Music"
 description = "Search YouTube Music and download songs and playlists to this iPod."
-version = "0.5.0"
+version = "0.5.1"
 author = "vPod contributors"
 license = "GPL-3.0-only"
 repository = "https://github.com/ryan-specter/y2linux-vpod"

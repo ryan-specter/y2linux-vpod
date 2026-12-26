@@ -242,6 +242,33 @@ static const char *state_dir(void)
     return (e && e[0]) ? e : STATE_DIR_DEFAULT;
 }
 
+/* Keep a second copy in .iridium-originals/Music/YTMusic so the library can
+ * restore a download after a computer sync removes it. On by default; an
+ * owner can turn it off so no extra copy is kept. */
+static void keep_file(char *out, size_t n)
+{
+    snprintf(out, n, "%s/ytmusic/keep-originals", state_dir());
+}
+
+static int keep_originals(void)
+{
+    char path[600];
+    keep_file(path, sizeof path);
+    char *raw = read_file_all(path, 32, NULL);
+    int keep = !raw || raw[0] != '0';
+    free(raw);
+    return keep;
+}
+
+static int set_keep_originals(int on)
+{
+    char path[600], dir[600];
+    snprintf(dir, sizeof dir, "%s/ytmusic", state_dir());
+    mkdir_p(dir);
+    keep_file(path, sizeof path);
+    return write_file_atomic(path, on ? "1\n" : "0\n", 2, 0644);
+}
+
 /* ------------------------------------------------------------------ */
 /* Minimal recursive-descent JSON DOM parser                           */
 /* ------------------------------------------------------------------ */
@@ -2658,7 +2685,25 @@ int main(int argc, char **argv)
         return 2;
     }
     const char *cmd = argv[1];
-    if (!strcmp(cmd, "auth-state")) return cmd_auth_state();
+    if (!strcmp(cmd, "auth-state")) {
+        if (argc > 2 && !strcmp(argv[2], "keep")) {
+            if (argc > 3) {
+                if (strcmp(argv[3], "0") && strcmp(argv[3], "1")) {
+                    puts("error\tExpected 0 or 1.");
+                    return 1;
+                }
+                if (set_keep_originals(!strcmp(argv[3], "1")) != 0) {
+                    puts("error\tCould not save the setting.");
+                    return 1;
+                }
+                printf("ok\t%d\n", keep_originals());
+                return 0;
+            }
+            printf("keep\t%d\n", keep_originals());
+            return 0;
+        }
+        return cmd_auth_state();
+    }
     if (!strcmp(cmd, "auth-begin")) return cmd_auth_begin();
     if (!strcmp(cmd, "auth-poll")) return cmd_auth_poll();
     if (!strcmp(cmd, "auth-logout")) return cmd_auth_logout();

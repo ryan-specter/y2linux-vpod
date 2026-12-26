@@ -99,6 +99,7 @@ static int n_tracks;
 static int unfinished;            /* something waits for the next run: do not mark this one as done */
 static volatile sig_atomic_t hurry;  /* SIGTERM: an iPod system wants the drive, finish what is begun */
 static const char *beside;        /* --beside: the folder for what a running iPod writes to the drive itself */
+static int keep_yt_originals = 1; /* 0 after --no-yt-originals: no hidden copy of Music/YTMusic */
 static char made[8][64];          /* and its files so far, in the order the iPod has to write them */
 static int n_made;
 
@@ -2363,6 +2364,8 @@ static void vault_scan_work(const char *disk, size_t dlen, const char *dir, int 
         if (strncasecmp(rel, "iPod_Control/", 13) == 0) continue;
         if (!loc_list_has(seen, rel))
             (void)loc_list_add(seen, rel);
+        /* An owner who opted out keeps the song only once, where it is indexed. */
+        if (!keep_yt_originals && !strncmp(rel, "Music/YTMusic/", 14)) continue;
         char orig[1200];
         if (snprintf(orig, sizeof orig, "%s/" VAULT_DIR "/%s", disk, rel) >= (int)sizeof orig)
             continue;
@@ -2412,6 +2415,10 @@ static void vault_scan_orig(const char *disk, const char *vault_root, const char
         if (!S_ISREG(st.st_mode) || st.st_size <= 0 || !supported(e->d_name)) continue;
         if (strncmp(orig, vault_root, vlen) != 0 || orig[vlen] != '/') continue;
         const char *rel = orig + vlen + 1;
+        if (!keep_yt_originals && !strncmp(rel, "Music/YTMusic/", 14)) {
+            if (unlink(orig) == 0) prune_empty_parents(orig, vault_root);
+            continue;
+        }
         if (loc_list_has(seen, rel)) continue;
         char work[1200];
         if (snprintf(work, sizeof work, "%s/%s", disk, rel) >= (int)sizeof work) continue;
@@ -2680,6 +2687,7 @@ static uint64_t library_files(const char *disk, int native, int first_root, int 
     char p[1100];
     sig_hash = 1469598103934665603ull;
     sig_mix("covers and playlists", 20);              /* what this version writes: a new one looks again */
+    sig_mix("yt originals", (uint64_t)keep_yt_originals);
     for (int i = first_root; i < argc; i++)
         if (!native || !strstr(argv[i], "/iPod_Control")) sig_walk(argv[i], 0);
     snprintf(p, sizeof(p), "%s/Playlists", disk);
@@ -2840,6 +2848,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--views") && i + 1 < argc) views = argv[++i];
         else if (!strcmp(argv[i], "--ingest") && i + 1 < argc) drop = argv[++i];
         else if (!strcmp(argv[i], "--beside") && i + 1 < argc) beside = argv[++i];
+        else if (!strcmp(argv[i], "--no-yt-originals")) keep_yt_originals = 0;
         /* Accepted by the service's callers. The scan is in place by design,
          * and the manifest's .sig file is the only state needed. */
         else if (!strcmp(argv[i], "--in-place")) continue;

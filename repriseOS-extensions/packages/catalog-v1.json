@@ -231,7 +231,7 @@
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "0.5.0",
+          "version": "0.5.1",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -239,13 +239,13 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "youtube-music.rvx",
-            "sha256": "348a8f265d1fa6cc3199c8e65d690fc7a49a3bd412435c18b73f7c6d88d631ac",
-            "size": 33856
+            "sha256": "ab922ef304277eeddb1dc117f586bfd0ba0295b62d6f1f1f617ee0dded9436b2",
+            "size": 34188
           },
           "linux": {
             "url": "linux/youtube-music.tar.gz",
-            "sha256": "08e10ab9abe6ed83be0effbb9251fd7070e7413665d484413e3e43490c5c0201",
-            "size": 320331
+            "sha256": "282674ba2c13dc31819d586c236eea7c280095b14907e4a52cb2d659aa458419",
+            "size": 320910
           }
         }
       ]

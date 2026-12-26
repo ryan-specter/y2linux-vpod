@@ -160,7 +160,6 @@ BUILT = [
     (POC / "iridium-rbupdate", "usr/bin/iridium-rbupdate", 0o755),
     (POC / "iridium-rbensure", "usr/bin/iridium-rbensure", 0o755),
     (POC / "iridium-rockbox-addons", "usr/bin/iridium-rockbox-addons", 0o755),
-    (POC / "iridium-themes", "usr/bin/iridium-themes", 0o755),
     (POC / "iridium-colourway", "usr/bin/iridium-colourway", 0o755),
     (POC / "iridium-fetch", "usr/bin/iridium-fetch", 0o755),
     # One installer for games, apps and extensions (Extras in RepriseOS and
@@ -379,37 +378,14 @@ def wrapped_asset(reference: bytes | None) -> bytes | None:
 # Our native Rockbox 4.0 (ipod6g ABI) add-ons. A build with the same plugin
 # header gets the native plugin; other ABIs get the tiny hypercall plugin
 # that opens the same host page (Bluetooth, Wi-Fi, Audio Output, YouTube
-# Music). Get Themes, Credits and Power Off have no fallback page.
+# Music). Credits and Power Off have no fallback page.
+# Get Themes (themes.rock and the theme catalogue) is shelved on 26 Dec 2026:
+# it is not packaged, not listed and not staged on the player.
 ROCKBOX_NATIVE_ADDONS = ("wi-fi.rock", "bluetooth.rock", "youtube_music.rock",
-                         "themes.rock", "credits.rock", "power_off.rock", "report_bug.rock",
+                         "credits.rock", "power_off.rock", "report_bug.rock",
                          "better_keyboard.rock")
 ROCKBOX_GENERATED_FALLBACK = {"bluetooth.rock": 1, "wi-fi.rock": 2,
                               "youtube_music.rock": 5, "report_bug.rock": 6}
-
-
-# Theme catalogue, previews and the 12-theme offline set for the Get Themes
-# add-on and /usr/bin/iridium-themes (firmware/rockbox-themes, built by
-# tools/fetch-rockbox-themes). Staged once for every package, not per build.
-THEMES_SRC = Path(__file__).resolve().parent / "rockbox-themes"
-
-
-def stage_rockbox_themes(stage: Path) -> None:
-    """Copy the Rockbox theme data to /usr/share/iridium/rockbox-themes."""
-    catalog = THEMES_SRC / "catalog.tsv"
-    if not catalog.is_file():
-        return
-    dest = "usr/share/iridium/rockbox-themes"
-    put(stage, f"{dest}/catalog.tsv", catalog.read_bytes(), 0o644)
-    offline = THEMES_SRC / "offline.txt"
-    if offline.is_file():
-        put(stage, f"{dest}/offline.txt", offline.read_bytes(), 0o644)
-    for src, sub in ((THEMES_SRC / "offline", "offline"),
-                     (THEMES_SRC / "previews", "previews")):
-        if not src.is_dir():
-            continue
-        for path in sorted(src.iterdir()):
-            if path.is_file() and path.suffix in (".zip", ".gz"):
-                put(stage, f"{dest}/{sub}/{path.name}", path.read_bytes(), 0o644)
 
 
 # Y2 colourway icons built by tools/y2-colourways from transparent front
@@ -694,7 +670,6 @@ def main() -> int:
             put(stage, "data/podium/guest/identity", f"{detect_ipsw_identity(firmware)}\n".encode(), 0o644)
             put(stage, "data/podium/rb/rockbox.bin", from_rockbox(args.rockbox, stage), 0o644)
         stage_rockbox_builds(stage, args.rockbox_build)
-        stage_rockbox_themes(stage)
         stage_y2_colourways(stage)
         for src, rel, mode in staged_files():
             put(stage, rel, src.read_bytes(), mode)
