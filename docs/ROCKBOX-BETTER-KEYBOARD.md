@@ -56,9 +56,13 @@ is pressed and leaves `text` unchanged.
   switching them to `bk_input()` needs their host unit tests to drive the tray
   actions, and is not done.
 - The core keyboard (`apps/recorder/keyboard.c`, used by rename, new playlist
-  and database search) still opens Rockbox's original grid. A core patch that
-  shows this tray first and lets `More` lead to the grid is needed for that and
-  has not been written or built yet.
+  and database search) still opens Rockbox's original grid until the core patch
+  is applied. The patches are in `firmware/rockbox-patches/`:
+  `better-keyboard.patch` (rockbox) and `better-keyboard-rockpod.patch`
+  (rockpod). `git apply --check` passes on both trees and the tray code passed
+  a stubbed host harness, but neither tree was compiled (no `arm-none-eabi`
+  compiler here), no `rockbox.ipod` was built with it, and the patch is not in
+  any package. See `firmware/rockbox-patches/README.md`.
 
 ## Checks
 

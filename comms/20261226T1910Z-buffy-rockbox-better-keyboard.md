@@ -44,8 +44,13 @@ Commit `598156c2` adds the Rockbox Better Keyboard add-on.
   native keyboard result (`mock_kbd_input`) and would need to drive tray
   actions instead; that is the next step for those screens.
 - Core keyboard (rename, new playlist, database search) still uses Rockbox's
-  grid: the core patch (`kbd_input` shows the tray first, More leads to the
-  grid) is not written yet; no `rockbox.ipod` was built (no arm-none-eabi
-  toolchain on the Mac).
+  grid unless a core patch is applied: `firmware/rockbox-patches/
+  better-keyboard.patch` and `better-keyboard-rockpod.patch` add the tray in
+  front of `kbd_input()` and open the old grid from More. `git apply --check`
+  passes on /Users/ryan/Documents/GitHub/rockbox and rockpod; the tray code
+  passed a stubbed host harness, but neither tree was compiled (no
+  arm-none-eabi toolchain on the Mac or in the VM), no `rockbox.ipod` was
+  built, and the patches are not in any package. Backdrop/status bar/skin
+  selector styles are not drawn by the tray (plain theme fg/bg + FONT_UI).
 - I did not touch the Y2 (Buffy/other session holds the lock for FM staging)
   and did not push or build a ROM zip.
