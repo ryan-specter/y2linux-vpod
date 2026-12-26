@@ -4391,8 +4391,22 @@ static int release_drive_share(void)
  * audio sink (or discarded when there is none). The runtime's stderr goes to
  * its own log so its status lines stay inspectable. */
 /* Reset the brightness-session state when a guest starts or restarts. */
+static void guest_clicker_active_clear(void)
+{
+    unlink(CLICK_GUEST_ACTIVE);
+}
+
+static void guest_clicker_active_set(void)
+{
+    mkdir("/run/podium", 0755);
+    int fd = open(CLICK_GUEST_ACTIVE, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd >= 0)
+        close(fd);
+}
+
 static void hal_guest_session_start(void)
 {
+    guest_clicker_active_set();
     int saved_timeout = ir_pwr_stored_timeout_ms();
     hal.bl_session = 0;
     hal.bl_user_set = 0;
@@ -4954,6 +4968,7 @@ static int runner_exit_early(struct runtime *runtime)
     if (runtime->fifo_fd >= 0) { close(runtime->fifo_fd); runtime->fifo_fd = -1; }
     if (runtime->in_fd >= 0) { close(runtime->in_fd); runtime->in_fd = -1; }
     runtime->pid = -1;
+    guest_clicker_active_clear();
     runner_ended(runtime);
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
@@ -6214,6 +6229,7 @@ int main(int argc, char **argv)
 
         int status = 0;
         if (runtime.started && waitpid(runtime.pid, &status, WNOHANG) == runtime.pid) {
+            guest_clicker_active_clear();
             runner_ended(&runtime);
             guest_running = 0;
             if (runtime.in_fd >= 0) {

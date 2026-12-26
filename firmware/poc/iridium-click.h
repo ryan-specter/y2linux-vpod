@@ -33,6 +33,8 @@
 #include <unistd.h>
 
 #define CLICK_SETTING   "/data/iridium/vpod-clicker"
+/* Set while the vPod guest runs; Iridium menus must not rumble over it. */
+#define CLICK_GUEST_ACTIVE "/run/podium/guest-clicker-active"
 #define CLICK_DEVICE    "regulator-haptic"
 #define CLICK_PULSE_MS  5        /* a tick, not a buzz */
 #define CLICK_GAP_MS    20       /* a fast turn sends steps closer than this: merge them */
@@ -130,6 +132,8 @@ static __attribute__((unused)) void click_pulse(void)
 /* One click of an Iridium screen, if the vPod's clicker is on. */
 static __attribute__((unused)) void click(void)
 {
+    if (access(CLICK_GUEST_ACTIVE, F_OK) == 0)
+        return;
     click_setting();
     if (click_state.on)
         click_pulse();
