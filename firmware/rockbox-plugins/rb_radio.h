@@ -49,6 +49,10 @@ enum rb_radio_op {
     RB_OP_JOB_STOP       = 31,
     RB_OP_JOB_READ       = 32,
     RB_OP_SYSTEM_POWEROFF = 39,
+    RB_OP_THEMES_LIST    = 42,
+    RB_OP_THEMES_INFO    = 43,
+    RB_OP_THEMES_PREVIEW = 44,
+    RB_OP_THEMES_GET     = 45,
 };
 
 /* A host job started with rb_radio_job_start(). */

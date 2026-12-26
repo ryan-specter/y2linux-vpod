@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Build native Rockbox 4.0 (ipod6g) plugins for Wi-Fi, Bluetooth and
-# YouTube Music, and run host unit tests.
+# Build native Rockbox 4.0 (ipod6g) plugins for Wi-Fi, Bluetooth,
+# YouTube Music and Get Themes, and run host unit tests.
 #
 # Targets:
 #   make            Build build/wi-fi.rock, build/bluetooth.rock,
-#                   build/youtube_music.rock (requires an ARM cross-compiler;
+#                   build/youtube_music.rock, build/themes.rock (needs an ARM compiler;
 #                   override ARM_CC / ARM_OBJCOPY if not arm-linux-gnueabihf-*)
 #   make test       Compile and run host unit tests (uses native HOST_CC)
 #   make verify     Check built .rock headers match Rockbox 4.0 ipod6g ABI
@@ -31,8 +31,8 @@ HOST_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -DRB_HOST_TEST -I.
 
 COMMON_ARM  := rb_crt0.c rb_radio.c
 
-ROCKS       := $(OUT)/wi-fi.rock $(OUT)/bluetooth.rock $(OUT)/youtube_music.rock $(OUT)/credits.rock $(OUT)/power_off.rock $(OUT)/report_bug.rock
-TESTS       := $(OUT)/test_radio $(OUT)/test_wifi $(OUT)/test_bluetooth $(OUT)/test_youtube_music $(OUT)/test_power_off $(OUT)/test_report_bug
+ROCKS       := $(OUT)/wi-fi.rock $(OUT)/bluetooth.rock $(OUT)/youtube_music.rock $(OUT)/themes.rock $(OUT)/credits.rock $(OUT)/power_off.rock $(OUT)/report_bug.rock
+TESTS       := $(OUT)/test_radio $(OUT)/test_wifi $(OUT)/test_bluetooth $(OUT)/test_youtube_music $(OUT)/test_themes $(OUT)/test_power_off $(OUT)/test_report_bug
 
 .PHONY: all rocks test verify clean
 
@@ -51,6 +51,9 @@ $(OUT)/bluetooth.elf: $(COMMON_ARM) bt_model.c bluetooth.c rb_api.h rb_radio.h b
 
 $(OUT)/youtube_music.elf: $(COMMON_ARM) ytm_model.c youtube_music.c rb_api.h rb_radio.h ytm_model.h rb_plugin.lds | $(OUT)
 	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) ytm_model.c youtube_music.c -o $@
+
+$(OUT)/themes.elf: $(COMMON_ARM) themes_model.c themes.c rb_api.h rb_radio.h themes_model.h rb_plugin.lds | $(OUT)
+	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) themes_model.c themes.c -o $@
 
 $(OUT)/credits.elf: $(COMMON_ARM) credits.c credits_data.h rb_api.h rb_radio.h rb_plugin.lds | $(OUT)
 	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) credits.c -o $@
@@ -75,6 +78,9 @@ $(OUT)/test_bluetooth: tests/test_bluetooth.c bt_model.c bluetooth.c rb_radio.c 
 
 $(OUT)/test_youtube_music: tests/test_youtube_music.c ytm_model.c youtube_music.c rb_radio.c rb_api.h rb_radio.h ytm_model.h | $(OUT)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_youtube_music.c ytm_model.c youtube_music.c rb_radio.c -o $@
+
+$(OUT)/test_themes: tests/test_themes.c themes_model.c themes.c rb_radio.c rb_api.h rb_radio.h themes_model.h | $(OUT)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_themes.c themes_model.c themes.c rb_radio.c -o $@
 
 $(OUT)/test_power_off: tests/test_power_off.c rb_radio.c rb_radio.h | $(OUT)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_power_off.c rb_radio.c -o $@
