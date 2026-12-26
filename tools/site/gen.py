@@ -12,20 +12,26 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.normpath(os.path.join(HERE, '..', '..', 'www'))
 SITE = 'https://ryan-specter.github.io/y2linux-vpod/'
 SHARE_IMAGE = SITE + 'assets/iridium-dark-home.png'
-NAV = [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('days/', 'A week with it'), ('guide/', 'Getting started'), ('get/', 'How to get it'), ('sync/', 'Your music'), ('how-it-was-built/', 'How it was made'), ('credits/', 'People')]
-END = [('repriseos/', 'RepriseOS'), ('repriseos/extensions/', 'All extensions'), ('ipod-classic/', 'iPod classic'), ('rockbox/', 'Rockbox'), ('classy/', 'Classy compared'), ('cost/', 'iPod restomod cost'), ('lxde/', 'Iridium Full desktop'), ('controls/', 'Every button'), ('finding-your-way/', 'Every menu'), ('everyday/', 'Everyday tasks'), ('examples/', 'Everyday examples'), ('get/', 'How to get it'), ('progress/', 'What works so far'), ('developers/', 'For developers')]
+NAV = [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('guide/', 'Getting started'), ('everyday/', 'Everyday tasks'), ('sync/', 'Your music'), ('developers/', 'For developers')]
+# The footer groups every page once: firmware, guides, then the project.
+END_GROUPS = [
+    ('Firmwares and players', [('repriseos/', 'RepriseOS'), ('repriseos/extensions/', 'All extensions'), ('ipod-classic/', 'iPod classic'), ('rockbox/', 'Rockbox'), ('lxde/', 'Iridium Full desktop'), ('classy/', 'Classy compared'), ('cost/', 'Restomod cost')]),
+    ('Guides', [('guide/', 'Getting started'), ('guide/rockbox/', 'Rockbox first steps'), ('games/', 'Games'), ('everyday/', 'Everyday tasks'), ('controls/', 'Every button'), ('finding-your-way/', 'Every menu'), ('sync/', 'Your music')]),
+    ('The project', [('days/', 'A week with it'), ('examples/', 'Everyday examples'), ('how-it-was-built/', 'How it was made'), ('progress/', 'What works so far'), ('get/', 'How to get it'), ('developers/', 'For developers'), ('credits/', 'People')]),
+]
 def bar(up, here):
     """The name and the page links on top; `up` leads back to the site's root, `here` is the open page."""
     li = ''.join('<li><a href="%s%s"%s>%s</a></li>' % (up, h, ' aria-current="page"' if h == here else '', t) for h, t in NAV)
     return ('<!-- bar --><a class="skip" href="#main">Skip to the story</a>\n<header class="bar"><a class="name" href="%s">Iridium &amp; vPod</a>\n'
             '<nav aria-label="Pages"><details><summary>Menu</summary><ul>%s</ul></details></nav></header><!-- /bar -->' % (up or './', li))
 def end(up):
-    """The last block of every page: all links and the legal line."""
-    li = ''.join('<li><a href="%s%s">%s</a></li>' % (up, h, t) for h, t in NAV + END)
-    return ('<!-- end --><footer class="end"><div>\n<ul>%s<li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul>\n'
+    """The last block of every page: every page once, in three groups, and the legal line."""
+    cols = ''.join('<div><h2>%s</h2><ul>%s</ul></div>' % (name, ''.join('<li><a href="%s%s">%s</a></li>' % (up, h, t) for h, t in items)) for name, items in END_GROUPS)
+    li = '<li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li>'
+    return ('<!-- end --><footer class="end"><div>\n<div class="cols">%s<ul class="links">%s</ul></div>\n'
             '<p class="small"><strong>vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2.</strong> Iridium is the Linux distribution, forked from <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a>, that runs it on the Innioasis Y2.</p>\n'
             '<p class="small">Iridium and vPod are made by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. '
-            'Every screen on this site is a real picture taken from the running software.</p>\n</div></footer><!-- /end -->' % li)
+            'Every screen on this site is a real picture taken from the running software.</p>\n</div></footer><!-- /end -->' % (cols, li))
 KIND = {'days/': 'flip', 'iridium/': 'bleed', 'vpod/': 'flip', 'repriseos/': 'rise', 'ipod-classic/': 'bleed', 'rockbox/': 'flip', 'lxde/': 'rise', 'examples/': 'rise', 'sync/': 'flip', 'how-it-was-built/': 'bleed'}
 def page(path, title, desc, colour, body, scripts=''):
     """Write one page. `colour` is the poster colour of its first scene."""

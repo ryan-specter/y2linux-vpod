@@ -266,6 +266,11 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 .end { background: var(--ink); color: var(--paper); padding: clamp(3rem, 6vw, 6rem) var(--gutter) 2.5rem; }
 .end > div { max-width: var(--wide); margin-inline: auto; display: grid; gap: 2.5rem; }
 .end ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: .2rem 1.8rem; font-size: 1.12rem; font-weight: 600; } .end li a { display: inline-block; padding: .55rem 0; text-decoration: none; } .end li a:hover { text-decoration: underline; }
+.end .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 1.8rem 2.5rem; }
+.end .cols h2 { font-size: .84rem; letter-spacing: .09em; text-transform: uppercase; color: var(--mist); margin: 0 0 .35rem; font-weight: 600; }
+.end .cols ul { display: grid; gap: 0; font-size: 1.05rem; }
+.end .cols li a { padding: .3rem 0; }
+.end .links { border-top: 1px solid color-mix(in srgb, var(--paper) 18%, transparent); padding-top: .8rem; }
 .end .small { font-size: 1.05rem; line-height: 1.45; max-width: 46em; color: var(--mist); }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { transition-duration: 1ms !important; animation: none !important; } }
 
