@@ -15,15 +15,11 @@
 # Rockbox's view of the same volume all read that one file.
 #
 # Usage:
-#   podium-youtube login               sign in with a Google code (TV device flow)
-#   podium-youtube logout              forget the code sign-in
-#   podium-youtube playlists           the account's playlists (id and title)
-#   podium-youtube sync-account [NAME] download every account playlist, or one
 #   podium-youtube cookies FILE        sign in with a Netscape cookies.txt
 #   podium-youtube login               sign in with a code at google.com/device
 #   podium-youtube logout              sign out of OAuth playlists access
 #   podium-youtube playlists           list account playlists (ID<TAB>count<TAB>title)
-#   podium-youtube download-playlist ID [--rebuild]  download a playlist by ID
+#   podium-youtube download-playlist [--rebuild] ID  download a playlist by ID
 #   podium-youtube status              tools, sign-in, archive, destination
 #   podium-youtube list URL...         the entries of a playlist or channel
 #   podium-youtube sync [options] URL...
@@ -85,8 +81,9 @@ warn() {
     printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG" 2>/dev/null || :
 }
 
-# Report a fatal problem and exit 1.
+# Report a fatal problem and exit 1; bad usage prints on stderr and exits 2.
 die() { warn "$*"; exit 1; }
+usage_err() { warn "$*"; exit 2; }
 
 # Number of lines in a file, 0 when it does not exist.
 count_lines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
@@ -121,7 +118,7 @@ require_ytdlp() {
 # then copy it with mode 0600. Inputs: the file to read.
 install_cookies() {
     f=${1:-}
-    [ -n "$f" ] || die "usage: podium-youtube cookies FILE"
+    [ -n "$f" ] || usage_err "usage: podium-youtube cookies FILE"
     [ -f "$f" ] || die "no such file: $f"
     awk -F'\t' 'NF >= 6 && $1 ~ /youtube\.com$/ { found = 1 } END { exit !found }' "$f" ||
         die "$f is not a Netscape cookies.txt with youtube.com entries"
@@ -426,7 +423,7 @@ sync_account_cmd() {
 
 # Print the id and title of every entry of each URL. Reads only.
 list_cmd() {
-    [ $# -gt 0 ] || die "usage: podium-youtube list URL..."
+    [ $# -gt 0 ] || usage_err "usage: podium-youtube list URL..."
     require_ytdlp
     for url in "$@"; do
         printf '== %s\n' "$url"
@@ -501,16 +498,16 @@ sync_cmd() {
     limit=; dry=0; rebuild=0
     while [ $# -gt 0 ]; do
         case $1 in
-        --limit) [ $# -ge 2 ] || die "--limit needs a number"; limit=$2; shift 2 ;;
+        --limit) [ $# -ge 2 ] || usage_err "--limit needs a number"; limit=$2; shift 2 ;;
         --limit=*) limit=${1#--limit=}; shift ;;
         --dry-run) dry=1; shift ;;
         --rebuild) rebuild=1; shift ;;
         --) shift; break ;;
-        -*) die "unknown option: $1" ;;
+        -*) usage_err "unknown option: $1" ;;
         *) break ;;
         esac
     done
-    [ $# -gt 0 ] || die "usage: podium-youtube sync [--limit N] [--dry-run] [--rebuild] URL..."
+    [ $# -gt 0 ] || usage_err "usage: podium-youtube sync [--limit N] [--dry-run] [--rebuild] URL..."
     require_ytdlp
     failed=0
     for url in "$@"; do
@@ -535,18 +532,18 @@ saved_cmd() {
         fi
         ;;
     add)
-        [ $# -ge 3 ] || die "usage: podium-youtube saved add NAME URL"
+        [ $# -ge 3 ] || usage_err "usage: podium-youtube saved add NAME URL"
         printf '%s\t%s\n' "$2" "$3" >> "$SAVED" || die "cannot write $SAVED"
         say "saved $2: $3"
         ;;
     remove)
-        [ $# -ge 2 ] || die "usage: podium-youtube saved remove NAME"
+        [ $# -ge 2 ] || usage_err "usage: podium-youtube saved remove NAME"
         awk -F'\t' -v n="$2" '$1 != n' "$SAVED" > "$SAVED.tmp" || die "cannot write $SAVED"
         mv "$SAVED.tmp" "$SAVED" || die "cannot write $SAVED"
         say "removed $2"
         ;;
     *)
-        die "usage: podium-youtube saved add|list|remove"
+        usage_err "usage: podium-youtube saved add|list|remove"
         ;;
     esac
 }
@@ -578,7 +575,7 @@ search_cmd() {
         rebuild=1
         shift
     fi
-    [ $# -gt 0 ] || die "usage: podium-youtube search [--rebuild] QUERY..."
+    [ $# -gt 0 ] || usage_err "usage: podium-youtube search [--rebuild] QUERY..."
     if [ "$rebuild" = 1 ]; then
         sync_cmd --limit 1 --rebuild "ytsearch1:$*"
     else
@@ -588,11 +585,18 @@ search_cmd() {
 
 # Download all items from an authorized YouTube playlist ID into $DEST.
 download_playlist_cmd() {
-    pl_id=${1:-}
-    [ -n "$pl_id" ] || die "usage: podium-youtube download-playlist ID [--rebuild]"
-    shift
     rebuild=0
-    [ "${1:-}" = "--rebuild" ] && rebuild=1
+    if [ "${1:-}" = "--rebuild" ]; then
+        rebuild=1
+        shift
+    fi
+    pl_id=${1:-}
+    [ -n "$pl_id" ] && [ "$pl_id" != "--rebuild" ] || usage_err "usage: podium-youtube download-playlist [--rebuild] ID"
+    shift
+    if [ $# -gt 0 ]; then
+        [ "$1" = "--rebuild" ] && [ $# -eq 1 ] || usage_err "usage: podium-youtube download-playlist [--rebuild] ID"
+        rebuild=1
+    fi
     [ -x "$YTAUTH" ] || die "podium-ytauth is not installed"
     require_ytdlp
     ids=$("$YTAUTH" items "$pl_id") || die "could not list playlist items ($pl_id)"
@@ -638,7 +642,7 @@ main() {
     saved) shift; saved_cmd "$@" ;;
     sync-saved) shift; sync_saved "$@" ;;
     *)
-        sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,/^set -u$/{/^set -u$/d;s/^# \{0,1\}//;p;}' "$0"
         exit 2
         ;;
     esac

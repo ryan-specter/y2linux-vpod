@@ -11,7 +11,7 @@ poc=$(CDPATH= cd -- "$here/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
-"${CC:-cc}" -std=gnu99 -O2 -w -o "$tmp/ctl" "$poc/iridium-youtube-ctl.c" -lm || fail "does not build"
+"${CC:-cc}" -std=gnu99 -O2 -Wall -Wextra -o "$tmp/ctl" "$poc/iridium-youtube-ctl.c" -lm || fail "does not build"
 mkdir -p "$tmp/bin" "$tmp/state"
 
 # tile KIND ID TITLE LINE OVERLAY
@@ -44,12 +44,69 @@ for p in range(9):
     if p < 8: body["continuations"] = [{"nextContinuationData": {"continuation": "LONG%d" % (p + 1)}}]
     json.dump(body, open("%s/%d" % (sys.argv[1], p), "w"), separators=(",", ":"))
 PY
+cat > "$tmp/tv.html" <<'HTML'
+<html><script id="base-js" src="/s/tv-base.js"></script></html>
+HTML
+printf 'var x={clientId:"tv-cid-1",clientSecret:"tv-sec-1"};' > "$tmp/tv-base.js"
+printf '{"device_code":"dev-1","user_code":"WXYZ-1234","verification_url":"https://www.google.com/device","interval":5,"expires_in":1800}' > "$tmp/devcode.json"
+printf '{"error":"authorization_pending"}' > "$tmp/poll_pending.json"
+printf '{"error":"slow_down"}' > "$tmp/poll_slow.json"
+printf '{"error":"expired_token"}' > "$tmp/poll_expired.json"
+printf '{"error":"access_denied"}' > "$tmp/poll_denied.json"
+printf '{"access_token":"tok-new","refresh_token":"ref-new","expires_in":3600}' > "$tmp/poll_ok.json"
+printf '{"items":[{"accountItem":{"accountName":{"simpleText":"Test User"},"channelHandle":{"simpleText":"@testuser"}}}]}' > "$tmp/accounts.json"
+cat > "$tmp/search_music.json" <<'JSON'
+{"contents":{"items":[{"musicResponsiveListItemRenderer":{
+  "playlistItemData":{"videoId":"mvid1"},
+  "flexColumns":[
+    {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Music Title"}]}}},
+    {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[
+      {"text":"Artist - Topic","navigationEndpoint":{"browseEndpoint":{"browseId":"UC123"}}},
+      {"text":" • "},
+      {"text":"Album Name","navigationEndpoint":{"browseEndpoint":{"browseId":"MPRE123"}}},
+      {"text":" • "},
+      {"text":"3:42"}
+    ]}}}
+  ],
+  "thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"//lh3.googleusercontent.com/art=w120-h120"}]}}}
+}}]}}
+JSON
+cat > "$tmp/search_web.json" <<'JSON'
+{"contents":{"items":[{"videoRenderer":{
+  "videoId":"wvid1",
+  "title":{"simpleText":"Web Fallback"},
+  "ownerText":{"runs":[{"text":"Web Artist"}]},
+  "lengthText":{"simpleText":"4:05"},
+  "thumbnail":{"thumbnails":[{"url":"https://i.ytimg.com/vi/wvid1/hqdefault.jpg"}]}
+}}]}}
+JSON
+
 cat > "$tmp/bin/curl" <<FAKE
 #!/bin/sh
 for url in "\$@"; do :; done
 body=\$(cat)
 case "\$url:\$body" in
 *visitor_id*) printf '{}';;
+*www.youtube.com/tv*) cat "$tmp/tv.html";;
+*/s/tv-base.js*) cat "$tmp/tv-base.js";;
+*oauth2/device/code*) cat "$tmp/devcode.json";;
+*oauth2/token*)
+    step=\$(cat "$tmp/poll_mode" 2>/dev/null || echo pending)
+    case "\$step" in
+    pending) printf '\n400';;
+    esac >/dev/null
+    case "\$step" in
+    pending) cat "$tmp/poll_pending.json"; printf '\n400'; exit ;;
+    slow) cat "$tmp/poll_slow.json"; printf '\n400'; exit ;;
+    expired) cat "$tmp/poll_expired.json"; printf '\n400'; exit ;;
+    denied) cat "$tmp/poll_denied.json"; printf '\n400'; exit ;;
+    ok) cat "$tmp/poll_ok.json" ;;
+    esac ;;
+*oauth2/revoke*) echo "\$url" >> "$tmp/revoked"; printf '{}';;
+*accounts_list*) cat "$tmp/accounts.json";;
+*music.youtube.com/youtubei/v1/search*)
+    if [ -e "$tmp/empty_music" ]; then printf '{}'; else cat "$tmp/search_music.json"; fi ;;
+*www.youtube.com/youtubei/v1/search*) cat "$tmp/search_web.json";;
 *continuation*SECOND*) cat "$tmp/second.json";;
 *FEplaylist_aggregation*) cat "$tmp/mine.json"; echo "\$*" > "$tmp/asked";;
 *VLPLroad*) cat "$tmp/first.json";;
@@ -106,4 +163,67 @@ grep -q "^error" "$tmp/cut" || fail "a missing page gave no reason: $(tail -n 1 
 [ "$(grep -c '^s' "$tmp/cut")" = 45 ] || fail "$(grep -c '^s' "$tmp/cut") songs came before the missing page"
 rm "$tmp/busy"
 [ "$(ctl playlist PLlong 45 | head -n 1 | cut -f1)" = s045 ] || fail "it does not go on after a missing page"
+
+# Search: music result + brief truncation + youtube-rows.tsv persistence in fresh dir + web fallback + empty query.
+rm -rf "$tmp/fresh_state"
+PATH="$tmp/bin:$PATH" IRIDIUM_YT_STATE_DIR="$tmp/fresh_state" "$tmp/ctl" search "hello" > "$tmp/sfull" || fail "search failed"
+[ "$(cat "$tmp/sfull")" = "mvid1	3:42	Music Title	Artist	Album Name	https://lh3.googleusercontent.com/art=w120-h120
+ok" ] || fail "music search row mismatch: $(cat "$tmp/sfull")"
+[ -s "$tmp/fresh_state/youtube-rows.tsv" ] || fail "youtube-rows.tsv was not created in fresh state dir"
+PATH="$tmp/bin:$PATH" IRIDIUM_YT_STATE_DIR="$tmp/fresh_state" "$tmp/ctl" search "hello" brief > "$tmp/sbrief" || fail "search brief failed"
+[ "$(cat "$tmp/sbrief")" = "mvid1	3:42	Music Title	Artist	Album Name
+ok" ] || fail "brief search row mismatch: $(cat "$tmp/sbrief")"
+: > "$tmp/empty_music"
+ctl search "hello" > "$tmp/sweb" || fail "search web fallback failed"
+[ "$(cat "$tmp/sweb")" = "wvid1	4:05	Web Fallback	Web Artist		https://i.ytimg.com/vi/wvid1/hqdefault.jpg
+ok" ] || fail "web fallback row mismatch: $(cat "$tmp/sweb")"
+rm -f "$tmp/empty_music"
+if ctl search "" > "$tmp/sempty" 2>&1; then fail "empty search succeeded"; fi
+grep -q "^error	Type what you want to find\.$" "$tmp/sempty" || fail "empty search message: $(cat "$tmp/sempty")"
+if ctl search "   " > "$tmp/sempty2" 2>&1; then fail "whitespace search succeeded"; fi
+if ctl search "$(printf '\n')" > "$tmp/sempty3" 2>&1; then fail "newline search succeeded"; fi
+grep -q "^error	Type what you want to find\.$" "$tmp/sempty3" || fail "newline search message: $(cat "$tmp/sempty3")"
+if ctl search "$(printf '\001')" > "$tmp/sempty4" 2>&1; then fail "control-char search succeeded"; fi
+grep -q "^error	Type what you want to find\.$" "$tmp/sempty4" || fail "control-char search message: $(cat "$tmp/sempty4")"
+if ctl search "$(printf '  \n  ')" > "$tmp/sempty5" 2>&1; then fail "mixed whitespace/newline search succeeded"; fi
+
+# Auth flow: auth-state, auth-begin, auth-poll (pending/slow/expired/denied/ok), 0600, auth-logout.
+rm -rf "$tmp/state"/*
+[ "$(ctl auth-state)" = "signed_in	0		" ] || fail "initial auth-state wrong"
+[ "$(ctl auth-begin)" = "code	WXYZ-1234	https://www.google.com/device	5	1800" ] || fail "auth-begin wrong"
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+[ "$(mode "$tmp/state/youtube-pending.json")" = 600 ] || fail "youtube-pending.json is not 0600"
+echo pending > "$tmp/poll_mode"
+[ "$(ctl auth-poll)" = "pending" ] || fail "auth-poll pending wrong"
+echo slow > "$tmp/poll_mode"
+[ "$(ctl auth-poll)" = "slow_down" ] || fail "auth-poll slow_down wrong"
+echo expired > "$tmp/poll_mode"
+if ctl auth-poll > "$tmp/perr" 2>&1; then fail "expired auth-poll succeeded"; fi
+grep -q "code ran out" "$tmp/perr" || fail "expired auth-poll message wrong: $(cat "$tmp/perr")"
+[ ! -e "$tmp/state/youtube-pending.json" ] || fail "expired auth-poll kept pending file"
+ctl auth-begin > /dev/null
+echo denied > "$tmp/poll_mode"
+if ctl auth-poll > "$tmp/perr" 2>&1; then fail "denied auth-poll succeeded"; fi
+grep -q "didn't allow" "$tmp/perr" || fail "denied auth-poll message wrong: $(cat "$tmp/perr")"
+ctl auth-begin > /dev/null
+echo ok > "$tmp/poll_mode"
+[ "$(ctl auth-poll)" = "ok	Test User	@testuser" ] || fail "auth-poll ok wrong"
+[ "$(mode "$tmp/state/youtube-auth.json")" = 600 ] || fail "youtube-auth.json is not 0600"
+[ ! -e "$tmp/state/youtube-pending.json" ] || fail "ok auth-poll kept pending file"
+[ "$(ctl auth-state)" = "signed_in	1	Test User	@testuser" ] || fail "signed-in auth-state wrong"
+[ "$(ctl auth-logout)" = "ok" ] || fail "auth-logout wrong"
+[ ! -e "$tmp/state/youtube-auth.json" ] || fail "auth-logout kept auth file"
+[ -s "$tmp/revoked" ] || fail "auth-logout did not revoke token"
+[ "$(ctl auth-state)" = "signed_in	0		" ] || fail "logged-out auth-state wrong"
+
+# Queue: writes 0600 ytmusic/song.*/request with cleaned 3 lines.
+[ "$(ctl queue vid123 "Track	Title" "Artist
+Name")" = "ok	queued" ] || fail "queue failed"
+req=$(echo "$tmp/state/ytmusic"/song.*/request)
+[ -f "$req" ] || fail "queue request file missing"
+[ "$(mode "$req")" = 600 ] || fail "queue request file is not 0600"
+[ "$(cat "$req")" = "vid123
+Track Title
+Artist Name" ] || fail "queue request content wrong: $(cat "$req")"
+
 echo "test-youtube-lists: ok"

@@ -34,16 +34,22 @@ PYZIP
     fi
 }
 
-mkdir -p "$tmp/bin" "$tmp/net/assets" "$tmp/net/games/clickwheel-games" "$tmp/net/homebrew" "$tmp/games" "$tmp/seed" \
-    "$tmp/stage" "$tmp/cache" "$tmp/vol/Reprise/Games" "$tmp/vol/Reprise/Apps" \
-    "$tmp/vol/Reprise/Extensions" "$tmp/build" "$tmp/build/cw" "$tmp/pack" "$tmp/pack/app/Reprise/Apps/calc" \
-    "$tmp/pack/Reprise/Games/demo"
+mkdir -p "$tmp/bin" "$tmp/net/assets" "$tmp/net/games/clickwheel-games" "$tmp/net/homebrew" \
+    "$tmp/net/own/rockbox" "$tmp/games" "$tmp/seed" "$tmp/own-shipped/rockbox" \
+    "$tmp/stage" "$tmp/cache" "$tmp/data" "$tmp/rb-disk/.rockbox/rocks/apps" \
+    "$tmp/vol/Reprise/Games" "$tmp/vol/Reprise/Apps" "$tmp/vol/Reprise/Extensions" \
+    "$tmp/vol/.rockbox/rocks/apps" "$tmp/build" "$tmp/build/cw" "$tmp/pack" \
+    "$tmp/pack/app/Reprise/Apps/calc" "$tmp/pack/Reprise/Games/demo"
 cc -std=gnu99 -O2 -Wall -Wextra -Werror -o "$tmp/bin/reprise-assemble" "$poc/reprise-assemble.c"
 
 # Packages: two RVX, a click-wheel game with a Classic (platform 3) manifest,
 # a RepriseOS game and an app.
 echo "dsp payload" > "$tmp/net/assets/dsp.rvx"
 echo "equalizer payload" > "$tmp/net/assets/equalizer.rvx"
+printf 'addon-payload' > "$tmp/net/own/rockbox/myaddon.rock"
+printf 'myaddon\tMy Add-on\t1.0.0\t%s\t%s\tmyaddon.rock\n' \
+    "$(sum "$tmp/net/own/rockbox/myaddon.rock")" "$(sz "$tmp/net/own/rockbox/myaddon.rock")" \
+    > "$tmp/net/own/rockbox/catalog-v1.tsv"
 # One of our own: its texts stand behind the id, as in a built extension.
 printf 'RVX1\001\002\0wifi\0Wi-Fi\0Join a network from Settings.\0000.1.0\0Iridium\0\377code' > "$tmp/seed/wifi.rvx"
 cat > "$tmp/build/cw/Manifest.plist" <<'PL'
@@ -181,6 +187,12 @@ run() {
     IRIDIUM_REPRISE_BODY="$tmp/body.bin" IRIDIUM_STAGED="$tmp/stage" \
     IRIDIUM_INSTALL_CACHE="$tmp/cache" IRIDIUM_INSTALL_STATE="$tmp/cache/installed-state.tsv" \
     IRIDIUM_GAMES_REPO="file://$tmp/net" IRIDIUM_EXTENSION_CATALOG="file://$tmp/net" \
+    IRIDIUM_OWN_PACKAGES="file://$tmp/net/own" IRIDIUM_OWN_CATALOG="file://$tmp/net/own/catalog-v1.json" \
+    IRIDIUM_OWN_SHIPPED="$tmp/own-shipped" IRIDIUM_OWN_CACHE="$tmp/cache/own-catalog.json" \
+    IRIDIUM_ROCKBOX_CATALOG="file://$tmp/net/own/rockbox/catalog-v1.tsv" \
+    IRIDIUM_ROCKBOX_CACHE="$tmp/cache/rockbox-catalog.tsv" \
+    IRIDIUM_DATA="$tmp/data" IRIDIUM_RB_DISK="$tmp/rb-disk" \
+    IRIDIUM_ROCKBOX_ADDONS="$tmp/missing-addons" \
         sh "$poc/iridium-install" "$@"
 }
 
@@ -212,7 +224,6 @@ grep -qx "version	0.2.0" "$tmp/out" || { cat "$tmp/out"; fail "info version"; }
 grep -qx "author	RepriseOS contributors" "$tmp/out" || { cat "$tmp/out"; fail "info author"; }
 grep -qx "description	Sound effects for your iPod." "$tmp/out" || { cat "$tmp/out"; fail "info description"; }
 grep -qx "needs	None" "$tmp/out" || { cat "$tmp/out"; fail "info needs"; }
-run --info extension equalizer | grep -qx "needs	DSP" || fail "info dependency"
 # Ours, from the file; a click-wheel game, from its iTunes record; homebrew, with
 # the controls a new owner needs.
 info() { # KIND ID LINE...
@@ -220,6 +231,7 @@ info() { # KIND ID LINE...
     what="$1 $2"; shift 2
     for line in "$@"; do grep -qxF "$line" "$tmp/out" || { cat "$tmp/out"; fail "info $what: no line '$line'"; }; done
 }
+info extension equalizer "needs	DSP"
 info extension wifi "name	Wi-Fi" "version	0.1.0" "author	Iridium" "description	Join a network from Settings."
 info clickwheel cw "name	Click Game" "author	Example Games Ltd." "icon	game" \
     "description	A click-wheel game from the iTunes Store, released 25 August 2008. You play it with the wheel and the buttons."
@@ -233,7 +245,8 @@ echo "PASS: info"
 run --stage extension equalizer > "$tmp/out" || { cat "$tmp/out"; fail "stage extension failed"; }
 grep -q '^@download [0-9]* [1-9][0-9]* Equalizer$' "$tmp/out" || { cat "$tmp/out"; fail "no progress bytes"; }
 [ -f "$tmp/stage/extension/dsp.meta" ] && [ -f "$tmp/stage/extension/equalizer.meta" ] || fail "requirements were not staged"
-run --list extension | grep -q '^extension	equalizer	Equalizer	0.2.1	.*	staged$' || fail "staged state not shown"
+run --list extension > "$tmp/out" || { cat "$tmp/out"; fail "list extension after stage"; }
+grep -q '^extension	equalizer	Equalizer	0.2.1	.*	staged$' "$tmp/out" || fail "staged state not shown"
 run --unstage extension equalizer > /dev/null
 [ ! -f "$tmp/stage/extension/equalizer.meta" ] && [ -f "$tmp/stage/extension/dsp.meta" ] || fail "unstage removed the wrong item"
 echo "PASS: stage and unstage"
@@ -287,14 +300,17 @@ plain_check "$tmp/vol/Reprise/Games/cw/Manifest.plist"
 echo "PASS: game manifests the iPod can read"
 [ -f "$tmp/vol/Reprise/Firmware/reprise.bin" ] || fail "body not copied"
 grep -q '^game:demo' "$tmp/vol/Reprise/Data/Extensions/extension-manager/installed.txt" || fail "old installed list not written"
-run --list extension | grep -q '^extension	dsp	DSP	0.2.0	.*	installed$' || fail "installed state missing"
-run --list clickwheel | grep -q '^clickwheel	cw	Click Game	1.0	.*	installed$' || fail "clickwheel state missing"
+run --list extension > "$tmp/out" || { cat "$tmp/out"; fail "list extension after apply"; }
+grep -q '^extension	dsp	DSP	0.2.0	.*	installed$' "$tmp/out" || fail "installed state missing"
+run --list clickwheel > "$tmp/out" || { cat "$tmp/out"; fail "list clickwheel after apply"; }
+grep -q '^clickwheel	cw	Click Game	1.0	.*	installed$' "$tmp/out" || fail "clickwheel state missing"
 echo "PASS: apply"
 
 # Listing while RepriseOS runs reads the state file and does not mount.
 : > "$tmp/mounts"
 : > "$tmp/running"
-run --list extension | grep -q '^extension	dsp	DSP	0.2.0	.*	installed$' || fail "running list lost state"
+run --list extension > "$tmp/out" || { cat "$tmp/out"; fail "running list failed"; }
+grep -q '^extension	dsp	DSP	0.2.0	.*	installed$' "$tmp/out" || fail "running list lost state"
 [ ! -s "$tmp/mounts" ] || fail "listing while running mounted the volume"
 rm "$tmp/running"
 echo "PASS: list while running"
@@ -313,7 +329,8 @@ run --apply > "$tmp/out" || { cat "$tmp/out"; fail "remove apply failed"; }
 grep -q '^removed demo$' "$tmp/out" || { cat "$tmp/out"; fail "no removed line"; }
 [ ! -e "$tmp/vol/Reprise/Games/demo" ] || fail "removed game still present"
 [ -d "$tmp/vol/Reprise/Games.removed/demo" ] || fail "removed game not kept aside"
-run --list game | grep -q '^game	demo	Demo Game	1.0	.*	-$' || fail "state not cleared after remove"
+run --list game > "$tmp/out" || { cat "$tmp/out"; fail "list game after remove"; }
+grep -q '^game	demo	Demo Game	1.0	.*	-$' "$tmp/out" || fail "state not cleared after remove"
 echo "PASS: remove"
 
 # Updates compare the installed hash: stage a new build, see Update, apply.
@@ -329,7 +346,8 @@ for e in j['extensions']:
 with open(path,'w') as f: json.dump(j,f,indent=2)
 PY
 rm -f "$tmp/cache/catalog-v2.json"
-run --list extension | grep -q '^extension	dsp	DSP	0.2.0	.*	update$' || { run --list extension; fail "update state missing"; }
+run --list extension > "$tmp/out" || { cat "$tmp/out"; fail "list extension for update"; }
+grep -q '^extension	dsp	DSP	0.2.0	.*	update$' "$tmp/out" || { cat "$tmp/out"; fail "update state missing"; }
 run --stage extension dsp > /dev/null
 run --apply > /dev/null
 grep -q '^dsp new$' "$tmp/vol/Reprise/Extensions/dsp.rvx" || fail "dsp not updated"
@@ -337,24 +355,28 @@ echo "PASS: update"
 
 # A homebrew game is updated by its version, and the new folder replaces the old one.
 run --stage game demo > /dev/null && run --apply > /dev/null || fail "demo did not come back"
-run --list game | grep -q '^game	demo	Demo Game	1.0	.*	installed$' || fail "homebrew installed state missing"
+run --list game > "$tmp/out" || { cat "$tmp/out"; fail "list game after reinstall"; }
+grep -q '^game	demo	Demo Game	1.0	.*	installed$' "$tmp/out" || fail "homebrew installed state missing"
 rm "$tmp/pack/Reprise/Games/demo/run"
 echo demo2 > "$tmp/pack/Reprise/Games/demo/run2"
 echo '<plist><dict><key>Version</key><string>1.1</string></dict></plist>' > "$tmp/pack/Reprise/Games/demo/Manifest.plist"
 rm "$tmp/net/homebrew/demo.zip"
 make_zip "$tmp/pack" "$tmp/net/homebrew/demo.zip" Reprise/Games
 homebrew 1.1 > "$tmp/net/homebrew.json"
-run --list game | grep -q '^game	demo	Demo Game	1.1	.*	update$' || { run --list game; fail "homebrew update not offered"; }
+run --list game > "$tmp/out" || { cat "$tmp/out"; fail "list game for update"; }
+grep -q '^game	demo	Demo Game	1.1	.*	update$' "$tmp/out" || { cat "$tmp/out"; fail "homebrew update not offered"; }
 run --stage game demo > /dev/null && run --apply > /dev/null || fail "homebrew update failed"
 [ -f "$tmp/vol/Reprise/Games/demo/run2" ] && [ ! -e "$tmp/vol/Reprise/Games/demo/run" ] || fail "the old version's files stayed"
-run --list game | grep -q '^game	demo	Demo Game	1.1	.*	installed$' || fail "homebrew update not noted"
+run --list game > "$tmp/out" || { cat "$tmp/out"; fail "list game after update"; }
+grep -q '^game	demo	Demo Game	1.1	.*	installed$' "$tmp/out" || fail "homebrew update not noted"
 echo "PASS: homebrew update by version"
 
 # While RepriseOS runs the lists read what the last mount noted.
 rm "$tmp/cache/installed-state.tsv"
 run --note-installed "$tmp/vol" || fail "note-installed failed"
 : > "$tmp/running"
-run --list game | grep -q '^game	demo	Demo Game	1.1	.*	installed$' || fail "note-installed was not used"
+run --list game > "$tmp/out" || { cat "$tmp/out"; fail "note-installed list failed"; }
+grep -q '^game	demo	Demo Game	1.1	.*	installed$' "$tmp/out" || fail "note-installed was not used"
 rm "$tmp/running"
 echo "PASS: what is installed is noted from a mount"
 
@@ -368,7 +390,8 @@ run --stage clickwheel cw > /dev/null || fail "stage of the bad package"
 if run --apply > "$tmp/out" 2>/dev/null; then fail "a bad package was installed"; fi
 grep -q "^error	Click Game can't be unpacked. Install it again.$" "$tmp/out" || { cat "$tmp/out"; fail "no sentence for a bad package"; }
 [ ! -e "$tmp/stage/clickwheel/cw.meta" ] && [ ! -e "$tmp/vol/Reprise/Installing" ] || fail "the bad package stayed"
-run --apply | grep -q '^ok	Nothing staged$' || fail "a bad package blocks the next apply"
+run --apply > "$tmp/out" || { cat "$tmp/out"; fail "empty apply failed"; }
+grep -q '^ok	Nothing staged$' "$tmp/out" || fail "a bad package blocks the next apply"
 echo "PASS: bad package dropped"
 
 # A new owner's card: set up a minute ago, nothing installed, not even the folders.
@@ -404,7 +427,8 @@ for f in Games/cw/Game.sinfin Games/demo/run2 Apps/calc/run Extensions/equalizer
     [ -f "$tmp/vol/Reprise/$f" ] || fail "a new card has no Reprise/$f"
 done
 plain_check "$tmp/vol/Reprise/Games/cw/Manifest.plist"
-run --list clickwheel | grep -q '	installed$' || fail "a new card does not show its first game"
+run --list clickwheel > "$tmp/out" || { cat "$tmp/out"; fail "list clickwheel on new card"; }
+grep -q '	installed$' "$tmp/out" || fail "a new card does not show its first game"
 echo "PASS: first installs on a new card"
 
 # Another empty card, and nobody has listed it: the note still speaks of the last one.
@@ -412,5 +436,30 @@ rm -r "$tmp/vol/Reprise/Games/cw"
 run --stage clickwheel cw > /dev/null && [ -f "$tmp/stage/clickwheel/cw.pkg" ] ||
     fail "the note about the last card stopped an install"
 echo "PASS: a card nobody has looked at yet"
+
+# Rockbox kind: --list usage error, list/info/stage/apply, and backslash fname rejection.
+if run --list > "$tmp/out" 2>&1; then fail "--list without kind succeeded"; fi
+grep -q 'rockbox' "$tmp/out" || { cat "$tmp/out"; fail "--list usage error omits rockbox"; }
+run --list rockbox > "$tmp/out" || { cat "$tmp/out"; fail "list rockbox failed"; }
+grep -q '^rockbox	myaddon	My Add-on	1.0.0	' "$tmp/out" || { cat "$tmp/out"; fail "rockbox list row"; }
+info rockbox myaddon "name	My Add-on" "version	1.0.0" "state	-"
+run --stage rockbox myaddon > "$tmp/out" || { cat "$tmp/out"; fail "stage rockbox failed"; }
+[ -f "$tmp/stage/rockbox/myaddon.meta" ] && [ -f "$tmp/stage/rockbox/myaddon.pkg" ] || fail "rockbox stage files missing"
+run --list rockbox > "$tmp/out" || { cat "$tmp/out"; fail "list rockbox staged failed"; }
+grep -q '^rockbox	myaddon	My Add-on	1.0.0	.*	staged$' "$tmp/out" || fail "rockbox staged state missing"
+mkdir -p "$tmp/vol/.rockbox/rocks/apps"
+run --apply > "$tmp/out" || { cat "$tmp/out"; fail "apply rockbox failed"; }
+cmp -s "$tmp/net/own/rockbox/myaddon.rock" "$tmp/vol/.rockbox/rocks/apps/myaddon.rock" || fail "rockbox add-on not installed on vol"
+cmp -s "$tmp/net/own/rockbox/myaddon.rock" "$tmp/rb-disk/.rockbox/rocks/apps/myaddon.rock" || fail "rockbox add-on not installed on rb-disk"
+
+# Reject a backslash fname in stage/rockbox during --apply.
+mkdir -p "$tmp/stage/rockbox"
+printf 'kind=rockbox\nid=bad\nname=Bad\nfile=foo\\bar.rock\n' > "$tmp/stage/rockbox/bad.meta"
+printf 'x' > "$tmp/stage/rockbox/bad.pkg"
+if run --apply > "$tmp/out" 2>&1; then fail "backslash rockbox fname was accepted"; fi
+grep -q 'Bad Rockbox add-on: bad' "$tmp/out" || { cat "$tmp/out"; fail "no error for backslash rockbox fname"; }
+[ ! -e "$tmp/stage/rockbox/bad.meta" ] || fail "bad rockbox meta was not removed"
+rm -f "$tmp/stage/rockbox/bad.pkg"
+echo "PASS: rockbox listing, staging, and backslash fname rejection"
 
 echo "test-iridium-install: ok"

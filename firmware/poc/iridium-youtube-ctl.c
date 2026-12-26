@@ -1241,9 +1241,12 @@ static int cmd_auth_poll(void)
     const char *acc = jstr(jkey(tj, "access_token"));
     const char *ref = jstr(jkey(tj, "refresh_token"));
     if (err[0] || st != 200 || !acc[0] || !ref[0]) {
-        printf("error\t%s\n", !strcmp(err, "access_denied")
-               ? "You didn't allow the sign-in. Try again if you want to use your playlists."
-               : "The sign-in didn't work. Try again.");
+        const char *msg = !strcmp(err, "access_denied")
+            ? "You didn't allow the sign-in. Try again if you want to use your playlists."
+            : !strcmp(err, "expired_token")
+            ? "The code ran out. Try again to get a new one."
+            : "The sign-in didn't work. Try again.";
+        printf("error\t%s\n", msg);
         jv_free(tj); jv_free(pj);
         unlink(pp);
         return 1;
@@ -1521,12 +1524,16 @@ static int say_rows(const struct yt_row *rows, int n, int brief)
         snprintf(line, sizeof(line), "%s\t%s\t%s\t%s\t%s", rows[i].id,
                  rows[i].dur[0] ? rows[i].dur : "--:--", rows[i].title,
                  rows[i].artist[0] ? rows[i].artist : "YouTube", rows[i].album);
-        printf(brief ? "%s\n" : "%s\t%s\n", line, rows[i].thumb);
+        if (brief) puts(line);
+        else printf("%s\t%s\n", line, rows[i].thumb);
         sb_str(&b, line); sb_str(&b, "\t"); sb_str(&b, rows[i].thumb); sb_str(&b, "\n");
     }
     printf("ok\n");
-    auth_path(p, sizeof(p), "youtube-rows.tsv");
-    if (n) write_file_atomic(p, b.p, b.n, 0644);
+    if (n) {
+        mkdir_p(state_dir());
+        auth_path(p, sizeof(p), "youtube-rows.tsv");
+        write_file_atomic(p, b.p, b.n, 0644);
+    }
     free(b.p);
     return 0;
 }
@@ -1551,6 +1558,7 @@ static void recall_row(const char *vid, char *album, size_t asz, char *thumb, si
 
 static int cmd_search(const char *query, int brief)
 {
+    while (query && *query && (unsigned char)*query <= ' ') query++;
     if (!query || !query[0]) { printf("error\tType what you want to find.\n"); return 1; }
     struct yt_row rows[25];
     int n = 0;
@@ -1714,7 +1722,9 @@ static int list_place(const char *bid, struct place *at, int save)
     auth_path(p, sizeof(p), "youtube-more.tsv");
     if (save) {
         int n = snprintf(line, sizeof(line), "%s\t%d\t%d\t%s\n", bid, at->given, at->skip, at->from);
-        return n < (int)sizeof(line) && write_file_atomic(p, line, (size_t)n, 0600) == 0;
+        if (n >= (int)sizeof(line)) return 0;
+        mkdir_p(state_dir());
+        return write_file_atomic(p, line, (size_t)n, 0600) == 0;
     }
     char *all = read_file_all(p, sizeof(line), NULL), *next = all;
     for (int i = 0; next && i < 4; i++) f[i] = strsep(&next, "\t\n");
@@ -2640,7 +2650,7 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <auth-state|auth-begin|auth-poll|auth-logout|search|playlists|playlist|download> ...\n", argv[0]);
+        fprintf(stderr, "usage: %s <auth-state|auth-begin|auth-poll|auth-logout|search|playlists|playlist|download|queue> ...\n", argv[0]);
         return 2;
     }
     const char *cmd = argv[1];

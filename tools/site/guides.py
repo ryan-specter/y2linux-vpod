@@ -53,14 +53,14 @@ FRONT = '''<svg class="front" viewBox="0 0 1190 1010" role="img" aria-labelledby
 <g class="ways"><text x="744" y="546">down</text><text x="384" y="548" class="l">up</text></g>
 </svg>'''
 
-BOTH = key('Menu/Back') + ' and ' + key('Select/OK')
+BOTH = key('Menu/Back') + ' + ' + key('Select/OK')
 page('controls/', 'Every button on the Y2: RepriseOS, iPod classic and Rockbox', 'What the wheel and the buttons of the Innioasis Y2 do in RepriseOS, the iPod classic software and Rockbox: every press, long press and pair of buttons.', 'yellow',
 lead('Every button.', 'A wheel and five buttons on the front. Volume and Power on the right side. This page says what each one does in RepriseOS, the iPod classic software and Rockbox.', FRONT, 'left5', 'right7') +
 '''<article class="read">
 <h2>The same everywhere</h2>
-<p>These work with every firmware, on every screen.</p>''' +
+<p>These work at any time, with every firmware, on every screen.</p>''' +
 table(('You do this', 'This happens'), (
-  ('Press ' + BOTH + ' together', 'The Quick Menu opens. USB, Wi-Fi, Bluetooth, where the sound comes out and switching off are in there.'),
+  ('Press ' + BOTH + ' together', 'The Quick Menu opens at any time, on every firmware. Bluetooth, Wi-Fi and Audio Output settings are in it, along with USB and switching off.'),
   ('Press <kbd>Power</kbd> once', 'Hold goes on. The wheel and all other buttons do nothing now, and the music plays on. Press it once more and Hold is off. If the screen was dark, the first press only lights it.'),
   ('Long press on <kbd>Power</kbd>, 10 seconds', 'The player restarts.'),
   ('Press both <kbd>Volume</kbd> buttons together', 'Takes a picture of the screen. It waits in the Photos folder on the player’s disk after you have shut the iPod software down.'),
@@ -158,7 +158,7 @@ lead('Find your&nbsp;way.', 'The player has two menus. One belongs to your firmw
 <h2 id="map">Three places</h2>
 <ol class="places wide">''' +
 place('os-main.png', 'The main menu of RepriseOS with Music, Videos, Photos and Podcasts', 'Your firmware', 'RepriseOS, iPod classic or Rockbox. The player starts here. Your music is here.') +
-'<li class="hop"><p>Press ' + key('Menu/Back') + ' and ' + key('Select/OK') + ' together</p><p class="back">' + key('Menu/Back') + '</p></li>' +
+'<li class="hop"><p>Press ' + BOTH + ' together</p><p class="back">' + key('Menu/Back') + '</p></li>' +
 place('qm-menu.png', 'The Quick Menu with FM Radio, USB, Wi-Fi, Bluetooth, Output and Wireless Audio', 'Quick Menu', 'It opens over your firmware, on every screen. The music plays on. Wi-Fi, Bluetooth and USB are here.') +
 '<li class="hop"><p>Choose Shut Down iPod</p></li>' +
 place('ir-home.png', 'Iridium’s menu with Start RepriseOS, Get More, Settings and Power Off Y2', 'Iridium', 'The menu behind your firmware. Updates, the microSD card and the player’s name are here.') +
@@ -182,7 +182,7 @@ scene('cyan', '<div class="left5"><h2 id="ipod">RepriseOS and iPod&nbsp;classic.
   ('Photos', 'All Photos, your albums, Settings'),
   ('Podcasts', 'One row for each podcast'),
   ('Extras', 'Clocks, Calendars, Contacts, Alarms, Games, <mark>Apps</mark>, <mark>Get More...</mark>, <mark>YouTube Music</mark>, Notes, Screen Lock, Stopwatch'),
-  ('Voice Memos', 'Your recordings'),
+  ('Voice Memos', 'Voice recording is not supported yet. <a href="../ipod-classic/#not-yet">Why, and what is planned</a>.'),
   ('Settings', 'About, <mark>Folder Sync</mark>, Shuffle, Repeat, Main Menu, Music Menu, Volume Limit, Backlight, Brightness, <mark>Wi-Fi</mark>, <mark>Appearance</mark>, <mark>Bluetooth</mark>, Audiobooks, EQ, Sound Check, Clicker, Date &amp; Time, Sort By, Language, Legal, <mark>CFW Info</mark>, <mark>Power Off</mark>, <mark>Update RepriseOS</mark>, <mark>USB Debug</mark>, Reset Settings'),
   ('Shuffle Songs', 'Plays everything, mixed'),
   ('Now Playing', 'Only while something plays: back to that song'),
@@ -192,18 +192,18 @@ scene('orange', '<div class="left5"><h2 id="rockbox">Rockbox.</h2><p class="big"
   ('Database', 'The same songs by Artist, Album, Genre, Year and more. Rockbox builds this list the first time you open it.'),
   ('Resume Playback', 'Goes on where you stopped. While a song plays, this row is called Now Playing.'),
   ('Settings', 'Sound Settings, Playback Settings, General Settings, Theme Settings, Recording Settings, Time &amp; Date, Manage Settings'),
-  ('Recording', 'Rockbox’s recorder. Not tried on the Y2 yet.'),
+  ('Recording', 'Voice recording is not supported yet. <a href="../ipod-classic/#not-yet">Why, and what is planned</a>.'),
   ('Playlists', 'Your own lists'),
-  ('Plugins', 'Games, Applications, Demos. Our three additions <mark>bluetooth</mark>, <mark>wi-fi</mark> and <mark>youtube_music</mark> are in Applications.'),
+  ('Plugins', 'Games, Applications, Demos. Our additions <mark>bluetooth</mark>, <mark>wi-fi</mark> and <mark>youtube_music</mark> are in Applications. The Bluetooth and Wi-Fi add-ons are a work in progress; the Quick Menu (' + BOTH + ') always works at any time on every firmware.'),
   ('System', 'Rockbox Info, Credits, Running Time, Legal Notices'),
   ('Shortcuts', 'Rows you put there yourself, from the context menu'),
 )) + '</div>') +
-scene('violet', '<div class="left5"><h2 id="quick-menu">Quick Menu.</h2><p class="big">Press ' + key('Menu/Back') + ' and ' + key('Select/OK') + ' together. It is the same on every firmware.</p>' + img('guide/qm-menu.png', 480, 360, 'The Quick Menu with FM Radio, USB, Wi-Fi, Bluetooth, Output and Wireless Audio', cap='The Quick Menu.') + '</div><div class="right7">' + tree((
-  ('FM Radio', 'Switches the radio on for the iPod software. Rockbox has no such row.'),
+scene('violet', '<div class="left5"><h2 id="quick-menu">Quick Menu.</h2><p class="big">Press ' + BOTH + ' together. It works at any time, on every firmware, and holds Bluetooth, Wi-Fi and Audio Output settings.</p>' + img('guide/qm-menu.png', 480, 360, 'The Quick Menu with FM Radio, USB, Wi-Fi, Bluetooth, Output and Wireless Audio', cap='The Quick Menu.') + '</div><div class="right7">' + tree((
+  ('FM Radio', 'FM radio is not supported yet. <a href="../ipod-classic/#not-yet">Why, and what is planned</a>. Rockbox has no such row.'),
   ('USB', 'Connect now, and the mode for the cable'),
   ('Wi-Fi', 'Find a network and join it'),
   ('Bluetooth', 'Find headphones or a speaker'),
-  ('Output', 'Where the sound comes out: speaker, cable, Bluetooth'),
+  ('Output', 'Audio Output settings: speaker, cable or Bluetooth'),
   ('Wireless Audio', 'Speakers in your Wi-Fi'),
   ('YouTube Music', 'Search for songs and keep them on the player'),
   ('Get More', 'Games, apps and extensions'),
@@ -238,7 +238,7 @@ table(('You look for', 'RepriseOS and iPod classic', 'Rockbox'), (
   ('A clock or an alarm', 'Extras / Clocks, Extras / Alarms', 'Plugins / Applications / clock or alarmclock'),
   ('Games', 'Extras / Games', 'Plugins / Games'),
   ('YouTube Music', 'RepriseOS: Extras / YouTube Music. iPod classic: Quick Menu / YouTube Music', 'Plugins / Applications / youtube_music'),
-  ('Wi-Fi and Bluetooth', 'Quick Menu'),
+  ('Wi-Fi and Bluetooth', 'Quick Menu (' + BOTH + ', at any time on every firmware)'),
   ('Updates', 'Iridium’s menu: Settings / Software Update'),
   ('Switching off', 'Quick Menu / Power Off Y2'),
 )) + '</article>' +
@@ -266,7 +266,7 @@ def until_works(feature, note):
 
 
 NO_MAC = until_works('A Mac on the cable', '<strong>Not with a Mac today, please.</strong> Rockbox can start over as soon as a Mac talks to the player. A repair is being tested. We have not tried Windows and Linux on the player yet.')
-OPEN_QUICK = 'Press ' + key('Menu/Back') + ' and ' + key('Select/OK') + ' together. The Quick Menu opens. '
+OPEN_QUICK = 'Press ' + BOTH + ' together. The Quick Menu opens at any time, on every firmware. '
 
 # GAP, for the main session (agreed on 26 December 2026): YouTube Music in RepriseOS, and in the Quick Menu for iPod classic.
 # Both pages are being rebuilt. Put their steps and pictures into YTM_IPOD, for example
@@ -361,7 +361,7 @@ walk(('qm-wifi-row.png', 'The Quick Menu, Wi-Fi chosen', OPEN_QUICK + 'Choose <s
      ('qm-wf-password.png', 'An empty password line and the letters a to k', 'Turn to a letter, press Select/OK. ' + key('Play/Pause') + ' switches to capitals, numbers and signs. ' + key('Previous') + ' deletes. ' + key('Next') + ' means done.'),
      ('qm-wf-connected.png', 'The page says Connected', 'You are in. The player remembers this network.'), three=True) +
 '''<h3>Rockbox has its own page too</h3>
-<p>It looks like the rest of Rockbox and does the same.</p>''' +
+<p>It looks like the rest of Rockbox and does the same. <strong>The Wi-Fi and Bluetooth Rockbox add-ons are a work in progress</strong> and are not in every build yet. The Quick Menu (''' + BOTH + ''') always works at any time on every firmware and has Bluetooth, Wi-Fi and Audio Output settings.</p>''' +
 walk(('rb-wifi-start.png', 'The Wi-Fi page in Rockbox, Scan Networks chosen', 'Open <strong>Plugins</strong>, <strong>Applications</strong>, <strong>wi-fi</strong>. Choose <strong>Scan Networks</strong>.'),
      ('rb-wifi-networks.png', 'Three networks with their strength, My Network chosen', 'Choose yours. Lock means that it has a password.'),
      ('rb-wifi-keyboard.png', 'Rockbox’s letters', 'Type the password. ' + key('Play/Pause') + ' means done. <a href="../controls/#letters">How the letters work.</a>'),
@@ -402,7 +402,8 @@ walk(('qm-bluetooth-row.png', 'The Quick Menu, Bluetooth chosen', OPEN_QUICK + '
      ('qm-bt-found.png', 'Kitchen Speaker and My Headphones in the list, My Headphones chosen', 'Choose yours.'),
      ('qm-bt-connect.png', 'One line: Connect and play here', 'Choose <strong>Connect and play here</strong>.'),
      ('qm-bt-connected.png', 'The page says Connected. Music now plays through this device', 'Done. Your music plays there now.'), three=True) +
-'''<h3>Rockbox has its own page too</h3>''' +
+'''<h3>Rockbox has its own page too</h3>
+<p><strong>The Bluetooth and Wi-Fi Rockbox add-ons are a work in progress</strong> and are not in every build yet. The Quick Menu (''' + BOTH + ''') always works at any time on every firmware and has Bluetooth, Wi-Fi and Audio Output settings.</p>''' +
 walk(('rb-bt-row.png', 'Applications in Rockbox, bluetooth chosen', 'Open <strong>Plugins</strong>, <strong>Applications</strong>, <strong>bluetooth</strong>.'),
      ('rb-bt-list.png', 'The Bluetooth page in Rockbox, Scan for Devices chosen', 'Choose <strong>Scan for Devices</strong>.'),
      ('rb-bt-pair.png', 'Two lines for My Headphones: Pair and Connect, Cancel', 'Choose your headphones, then <strong>Pair &amp; Connect</strong>.'),

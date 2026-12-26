@@ -1074,7 +1074,7 @@ do_apply() {
             fname=$(meta_field file "$meta")
             [ -n "$fname" ] || fname="$id.rock"
             case "$id$fname" in
-                *..*|*/*|*\*) rm -f "$meta"; fail "Bad Rockbox add-on: $id." ;;
+                *..*|*/*|*\\*) rm -f "$meta"; fail "Bad Rockbox add-on: $id." ;;
             esac
             [ -f "$pkg" ] || { rm -f "$meta"; fail "Staged $name is missing its file."; }
             progress 90 "Installing $name"
@@ -1139,7 +1139,7 @@ TMP=$(mktemp -d /run/iridium-install.XXXXXX 2>/dev/null || mktemp -d /tmp/iridiu
     fail "Your Y2 is out of space."
 case "$1" in
     --list)
-        [ $# -eq 2 ] || fail "Give a kind: clickwheel, game, app or extension."
+        [ $# -eq 2 ] || fail "Give a kind: clickwheel, game, app, extension or rockbox."
         if [ "$2" = "__open_iridium_get_more__" ]; then
             _eo=${IRIDIUM_EXTRAS_OPEN_FILE:-/run/podium/extras-open}
             _eh=${IRIDIUM_EXTRAS_HANDOFF_FILE:-/run/podium/extras-handoff}

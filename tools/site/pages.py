@@ -126,6 +126,7 @@ scene('night', '<h2 class="off">The two buttons to&nbsp;remember.</h2><div class
 <tr><th>record your voice, or listen to FM radio</th><td>not yet, sorry. <a href="../ipod-classic/#not-yet">We’re working on both</a>.</td></tr>
 </tbody></table></div>
 <p>A few of these days have only happened on our test bench so far. <a href="../progress/">What works so far</a> says which ones.</p>
+<p>Want a cheat sheet for the buttons and menus? See <a href="../controls/">every button</a>, <a href="../finding-your-way/">finding your way around</a> and <a href="../everyday/">everyday tasks step by step</a>.</p>
 </div></section>''' +
 onward('pink', 'guide/', 'Before Monday, a quick start.', 'Getting started'))
 
@@ -277,7 +278,7 @@ day('computer', 'lime', 'The album you ripped at the&nbsp;weekend.', 'Plug in th
 <tr><th>choose the firmware you want to live with</th><td>Install RepriseOS, Rockbox, PodBox, RockPod, iPod classic or Iridium Full as its own package. RepriseOS and Rockbox are the recommended daily picks.</td></tr>
 <tr><th>record your voice or listen to FM radio</th><td>Not yet. <a href="../ipod-classic/#not-yet">Here is why, and what we have in mind</a>.</td></tr>
 </tbody></table></div>
-<p>Want the story rather than the recipe? <a href="../days/">A week with it</a> has seven ordinary days; <a href="../guide/">Getting started</a> starts from an empty card.</p>
+<p>Want the story rather than the recipe? <a href="../days/">A week with it</a> has seven ordinary days, and <a href="../guide/">Getting started</a> starts from an empty card. For the full button table, menu map or picture walkthrough, see <a href="../controls/">every button</a>, <a href="../finding-your-way/">finding your way around</a> and <a href="../everyday/">everyday tasks</a>.</p>
 </article>''' +
 onward('cyan', 'guide/', 'None of this is any use on an empty card.', 'Getting started'))
 
@@ -319,6 +320,7 @@ scene('orange', '<div class="left"><h2>Behind the&nbsp;door.</h2><p class="big">
 <h3>A lock</h3>
 <p>Extras, then Screen Lock, and choose four numbers. Iridium asks for the same four, so nobody walks around the lock by leaving the iPod. If you forget them, the only way back is to install the player again. We mean that kindly.</p>
 <h2>Which button does what</h2>
+<p>Here is the short list. For every press, long press and screen, see <a href="../controls/">every button</a>, <a href="../finding-your-way/">finding your way around</a> and <a href="../everyday/">everyday tasks step by step</a>.</p>
 <div class="scroll"><table><thead><tr><th>You do this</th><th>And this happens</th></tr></thead><tbody>
 <tr><th>Turn the wheel</th><td>Up and down the list. Faster thumb, bigger steps.</td></tr>
 <tr><th>Select/OK</th><td>Open it, or say yes.</td></tr>
@@ -374,6 +376,7 @@ lead('Getting started with&nbsp;Rockbox.', 'Same player, same card questions, th
 <p>The Y2 has no separate Hold switch. A short press of <strong>Power</strong> turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press it again to unlock. Hold Power for about 10 seconds to restart the Y2.</p>
 <h2>When something sticks</h2>
 <p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then press Power again to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
+<p>For every Rockbox button, menu and step-by-step guide, see <a href="../../controls/#rockbox">Rockbox controls</a>, <a href="../../finding-your-way/#rockbox">Rockbox menus</a> and <a href="../../everyday/">everyday tasks with pictures</a>.</p>
 </article>''' +
 scene('yellow', '<h2 class="left">Once it is&nbsp;running.</h2>' + strip([
   ('rockbox-audio.png', 320, 240, 'A song playing in Rockbox after setup', 'After the questions, Rockbox opens on its own menu. Open Files, pick a folder and press Select/OK.'),
@@ -398,6 +401,7 @@ lead('Getting started with&nbsp;PodBox.', 'PodBox is a Rockbox fork. The first h
 <p>The Y2 has no separate Hold switch. A short press of <strong>Power</strong> turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press it again to unlock. Hold Power for about 10 seconds to restart the Y2.</p>
 <h2>When something sticks</h2>
 <p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then press Power again to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
+<p>PodBox shares its Rockbox button layout and menus: see <a href="../../controls/#rockbox">Rockbox controls</a>, <a href="../../finding-your-way/#rockbox">Rockbox menus</a> and <a href="../../everyday/">everyday tasks with pictures</a>.</p>
 </article>''' +
 onward('orange', '../rockbox/', 'PodBox is one Rockbox. The stock one is another.', 'Getting started with Rockbox'))
 
@@ -418,6 +422,7 @@ lead('Getting started with&nbsp;RockPod.', 'RockPod is a Rockbox fork. Set the c
 <p>The Y2 has no separate Hold switch. A short press of <strong>Power</strong> turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press it again to unlock. Hold Power for about 10 seconds to restart the Y2.</p>
 <h2>When something sticks</h2>
 <p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then press Power again to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps the music, and <strong>Erase microSD Card</strong> starts clean when you ask it to.</p>
+<p>RockPod shares its Rockbox button layout and menus: see <a href="../../controls/#rockbox">Rockbox controls</a>, <a href="../../finding-your-way/#rockbox">Rockbox menus</a> and <a href="../../everyday/">everyday tasks with pictures</a>.</p>
 </article>''' +
 onward('orange', '../rockbox/', 'RockPod is one Rockbox. The stock one is another.', 'Getting started with Rockbox'))
 
