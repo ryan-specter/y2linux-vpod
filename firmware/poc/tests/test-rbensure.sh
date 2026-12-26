@@ -87,10 +87,11 @@ rw='ro umount rw umount '
 check 0 "$ro" default
 check 1 "$ro" --retry
 for folder in .rockbox .rockbox-ipod6g .rockbox-podbox .rockbox-rockpod .rockbox-custom-1; do
-    mkdir -p "$disk/$folder/rocks"
+    mkdir -p "$disk/$folder/rocks" "$disk/$folder/themes"
     echo "$folder" >"$disk/$folder/rockbox.ipod"
     echo seed >"$disk/$folder/config.cfg"
     echo plugin >"$disk/$folder/rocks/addon.rock"
+    echo theme >"$disk/$folder/themes/cabbiev2.cfg"
 done
 
 check 0 "$rw"
@@ -116,6 +117,12 @@ check 0 "$rw" --retry
 [ "$(cat "$fork/config.cfg")" = custom ] && [ "$(cat "$fork/rocks/user.rock")" = user ] &&
     [ -s "$fork/rocks/addon.rock" ] && [ -s "$fork/rockbox.ipod" ] || fail "partial fork repair"
 [ "$(cat "$card/.rockbox/config.cfg")" = owner ] || fail "stock settings changed"
+# A copy cut off after rockbox.ipod still has a boot file but no theme files.
+rm -f "$fork/themes/cabbiev2.cfg"
+check 0 "$rw"
+[ "$(cat "$fork/themes/cabbiev2.cfg")" = theme ] || fail "partial theme folder not repaired"
+[ "$(cat "$fork/config.cfg")" = custom ] || fail "theme repair replaced settings"
+check 0 "$ro"
 rm -rf "$card/.rockbox"
 mkdir "$card/.rockbox"
 check 0 "$rw"
