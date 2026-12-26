@@ -57,6 +57,7 @@ cat >"$tmp/bin/cp" <<'SH'
 #!/bin/sh
 grep -q ' vfat rw,' "$tmp/mounts" || exit 2
 [ "${fault:-}" != copy ] || exit 1
+echo "$* " >>"$tmp/copies"
 exec /bin/cp "$@"
 SH
 cat >"$tmp/bin/pidof" <<'SH'
@@ -123,6 +124,22 @@ check 0 "$rw"
 [ "$(cat "$fork/themes/cabbiev2.cfg")" = theme ] || fail "partial theme folder not repaired"
 [ "$(cat "$fork/config.cfg")" = custom ] || fail "theme repair replaced settings"
 check 0 "$ro"
+# Only the missing piece is copied, and the start page hears about it. The boot file that
+# is there stays, also when the owner put another version on the card.
+echo newer >"$fork/rockbox.ipod"
+rm -r "$fork/themes"
+: >"$tmp/copies"
+check 0 "$rw" >"$tmp/said"
+[ "$(wc -l <"$tmp/copies")" -eq 1 ] && grep -q '/themes ' "$tmp/copies" || fail "copied more than the missing folder"
+[ "$(cat "$fork/rockbox.ipod")" = newer ] || fail "the boot file on the card was replaced"
+grep -q '^@progress [0-9]* Copying Rockbox files$' "$tmp/said" || fail "the start page hears nothing"
+# Without an internal copy of its own, the plain folder is not measured against another fork.
+mv "$disk/.rockbox" "$tmp/stock"
+echo extra >"$disk/$ROCKBOX_ROOT/only-in-this-fork"
+echo extra >"$fork/only-in-this-fork"
+check 0 "$ro"
+[ ! -e "$card/.rockbox/only-in-this-fork" ] || fail "another fork's files went into the plain folder"
+mv "$tmp/stock" "$disk/.rockbox"
 rm -rf "$card/.rockbox"
 mkdir "$card/.rockbox"
 check 0 "$rw"
