@@ -54,7 +54,7 @@ class Check(html.parser.HTMLParser):
             self.ids.add(a["id"])
         if tag in ("h1", "h2", "h3"):
             self.h_depth += 1
-        if self.h_depth > 0 and tag == "span" and "ug-" in a.get("class", ""):
+        if self.h_depth > 0 and tag == "span" and "ug" in a.get("class", "").split():
             self.heading_glyphs.append(a.get("class"))
         if tag == "div":
             is_in = "in" in a.get("class", "").split()
@@ -106,13 +106,15 @@ class Check(html.parser.HTMLParser):
                     continue  # the player's body around a screen that has its own description
                 if not img.get(attr, "").strip():
                     self.errors.append(f"image missing {attr}: {img.get('src', '?')}")
-            src = img.get("src", "")
+            src = img.get("src", "").split("#")[0].split("?")[0]
             if src.lower().endswith(".png") and img.get("width") and img.get("height"):
-                tp = self._target(src.split("#")[0].split("?")[0])
+                tp = self._target(src)
                 if os.path.isfile(tp):
                     with open(tp, "rb") as f:
                         hdr = f.read(24)
-                    if hdr[:8] == b"\x89PNG\r\n\x1a\n":
+                    if len(hdr) < 24 or hdr[:8] != b"\x89PNG\r\n\x1a\n":
+                        self.errors.append(f"invalid or truncated PNG: {src}")
+                    else:
                         w, h = struct.unpack(">II", hdr[16:24])
                         if str(w) != img["width"] or str(h) != img["height"]:
                             self.errors.append(f"PNG size mismatch {src}: attr={img['width']}x{img['height']}, actual={w}x{h}")
