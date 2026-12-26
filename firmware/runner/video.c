@@ -575,9 +575,12 @@ static int decode_start_at(int start_ms) {
         cloexec_from(3);
         const char *helper = getenv("PODIUM_VIDEO");
         if (!helper || !*helper) helper = "/data/podium/bin/podium-video";
-        char arg[32];
+        char arg[32], origin[32];
         snprintf(arg, sizeof arg, "%d", start_ms > 0 ? start_ms : 0);
-        execl(helper, "podium-video", g_file, g_fifo, g_meta, arg, (char *)NULL);
+        /* CLOCK_MONOTONIC origin of this start/seek: the helper catch-up
+         * deadline is anchored here, not at the helper's later loop entry. */
+        snprintf(origin, sizeof origin, "%lld", (long long)g_started_wall);
+        execl(helper, "podium-video", g_file, g_fifo, g_meta, arg, origin, (char *)NULL);
         fprintf(stderr, "video: cannot run %s: %s\n", helper, strerror(errno));
         _exit(127);
     }
@@ -740,11 +743,24 @@ static int take_frame(void) {
             long long audible = (long long)g_audio_pts_ms - g_av_lag_ms + adv;
             if (audible < 0) audible = 0;
             if (pts > audible + 120) {
+                static long long hold_log_at;
                 g_hold_frame = 1;
+                /* shortcut: remove after the freeze cause is known */
+                if (now_ms() - hold_log_at >= 1000) {
+                    hold_log_at = now_ms();
+                    fprintf(stderr, "video: hold pts %d audible %lld audio %d host %d\n",
+                            pts, audible, g_audio_pts_ms, g_host_pts_ms);
+                }
                 return (int)g_frames;
             }
             g_hold_frame = 0;
             if (!g_paused && pts < audible - 400) {
+                static long long drop_log_at;
+                if (now_ms() - drop_log_at >= 1000) {
+                    drop_log_at = now_ms();
+                    fprintf(stderr, "video: drop pts %d audible %lld audio %d host %d\n",
+                            pts, audible, g_audio_pts_ms, g_host_pts_ms);
+                }
                 g_seq++; g_frames++;
                 memmove(g_in, g_in + need, g_in_len - need);
                 g_in_len -= need;
@@ -938,7 +954,7 @@ void video_classic_tick(int plane_active, int plane_valid, uint64_t dsp_jobs) {
          * and stop the decoder on the first tick while the plane is reallocating. */
         if (now - g_started_wall >= 1500 && now - g_dsp_job_at >= 700) {
             if (!plane_valid && !s5l8702_video_layout_held()) video_stop();
-            else if (plane_valid) video_pause(1);
+            else video_pause(1);
         } else if (now - g_dsp_job_at < 700) {
             video_pause(0);
         }
