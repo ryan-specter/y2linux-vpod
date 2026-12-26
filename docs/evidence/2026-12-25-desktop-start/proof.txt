@@ -1,0 +1,25 @@
+Proof email for desktop
+
+claim      desktop mode starts on the Y2 after the 19:23 X timeout
+date       2026-12-25 (UTC)
+agent      ryan@MacBookAir.lan
+evidence   /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-25-desktop-start
+
+build
+  iridium-desktop=54ab0c90
+  podium-conduit=c6b6b7b1
+
+commands
+  tools/y2 ssh '/usr/bin/iridium-desktop status'; tools/cam-shot docs/evidence/2026-12-25-desktop-start/cam-y2-1941-desktop.png
+
+observed
+  - player 19:41:32Z desktop=running; desktop.log 19:40:55 session on mirror; camera shows Music Leave desktop Package manager iPod drive Web YouTube Music Terminal Firefox Y2 Settings
+
+not observed
+  - Classic pair; the 19:23 Xorg log (tmpfs unmounted on failure); a recurrence of the X timeout
+
+attachments (the proof; open these)
+  cam-y2-1941-desktop.png                     1208176 B  sha256 91a2445abb7f5dedd1fc09a8c13b61b1aa832c3f2474e4e4dd99b5787610dd9b
+  terminal-1941.txt                              1698 B  sha256 a197625e0578c754445dd96c2f412d824042b301e8b8b10a4bb1e618fc9664e4
+
+Next: if desktop fails again, copy /data/iridium/desktop/tmp/Xorg.log before the session tmpfs is unmounted

@@ -1,0 +1,42 @@
+Fri Dec 25 19:41:32 UTC 2026
+desktop=running
+installed=yes
+vnc=on
+=== hashes ===
+54ab0c907be3efe3c8790f3ecf85a2a8  /usr/bin/iridium-desktop
+c6b6b7b110d194715fd47f7f713cf8b5  /usr/bin/podium-conduit
+c066822ec6399281a0c01d4ecf7e1ce2  /usr/bin/iridium-desktop-storage
+=== log ===
+2026-12-25 14:31:13 desktop: the X server did not start
+2026-12-25 19:23:36 desktop: the X server did not start
+2026-12-25 19:28:34 desktop: session on mirror 1024x768
+2026-12-25 19:30:23 desktop: session on mirror 1024x768
+2026-12-25 19:31:09 desktop: session on mirror 1024x768
+2026-12-25 19:34:46 desktop: session on mirror 1024x768
+2026-12-25 19:37:27 desktop: session on mirror 1024x768
+2026-12-25 19:39:07 desktop: session on mirror 1024x768
+2026-12-25 19:39:28 desktop: session on mirror 1024x768
+XIO:  fatal IO error 2 (No such file or directory) on X server ":0"
+2026-12-25 19:39:57 desktop: session on remote 1024x768
+2026-12-25 19:40:24 desktop: session ended; tidying up
+2026-12-25 19:40:27 desktop: stopped
+2026-12-25 19:40:53 desktop: starting for iridium (root=/data/iridium/desktop)
+2026-12-25 19:40:54 desktop: vPod drive at /media/iPod (/dev/loop1)
+2026-12-25 19:40:55 desktop: session on mirror 1024x768
+2026-12-25 19:40:56 desktop: VNC on 127.0.0.1:5901 (proxied on port 5900)
+=== conduit ===
+input /dev/input/event8: y2-testkeys
+conduit: 9 input device(s)
+conduit: next desktop (asked for by the desktop)
+conduit: selected desktop
+conduit: handing the panel to the desktop for iridium
+=== lock ===
+grok-desktop desktop-xorg-diag 1798226911
+=== autologin ===
+ls: /data/iridium/autologin: No such file or directory
+=== backlight saved ===
+3
+=== guest ===
+guest-stopped
+=== procs ===
+30546 30658 30484

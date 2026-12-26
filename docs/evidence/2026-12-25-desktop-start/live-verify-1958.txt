@@ -1,0 +1,282 @@
+=== DESKTOP LOG FILTERED (19:53+) ===
+2026-12-25 19:49:15 desktop: session ended; tidying up
+2026-12-25 19:49:18 desktop: stopped
+2026-12-25 19:53:37 desktop-storage: creating 3072M ext4 image at /media/sd/.iridium/desktop-storage.img
+2026-12-25 19:56:05 desktop-storage: copying the desktop into /media/sd/.iridium/desktop-storage.img
+2026-12-25 19:56:18 desktop-storage: mounted /media/sd/.iridium/desktop-storage.img at /data/iridium/desktop
+2026-12-25 19:56:18 desktop: starting for iridium (root=/data/iridium/desktop)
+2026-12-25 19:56:20 desktop: vPod drive at /media/iPod (/dev/loop1)
+2026-12-25 19:56:21 desktop: session on mirror 1024x768
+2026-12-25 19:56:22 desktop: VNC on 127.0.0.1:5901 (proxied on port 5900)
+/usr/libexec/openbox-autostart: line 34: /usr/libexec/openbox-xdg-autostart: not found
+tint2: Using glib slice allocator (default). Run tint2 with environment variable G_SLICE=always-malloc in case of strange behavior or crashes
+tint2: xShm: Disabled
+tint2: xRandr: Found crtc's: 1
+[1;34mtint2: xRandr: Linking output default with crtc 0, resolution 480x360, DPI 96[0m
+tint2: No XSETTINGS manager, tint2 uses config option 'launcher_icon_theme'.
+tint2: Loading config file: /etc/xdg/tint2/iridium.tint2rc
+tint2: real transparency off.... depth: 24
+tint2: panel items: LTSEEEEEEC
+tint2: Systray composited rendering on
+tint2: nb monitors 1, nb monitors used 1, nb desktops 4
+[1;34mtint2: panel 1 uses scale 1 [0m
+[1;32mtint2: Loading icon theme cache...[0m
+[1;33mIcon path not found in cache: theme = Papirus, icon = applications-other, size = 22[0m
+[1;32mtint2: Loading icon theme 'Papirus': 'Papirus'
+ 'hicolor'
+[0m
+[1;33mtint2: Icon not found in default theme: applications-other[0m
+[1;31mtint2: Loading additional icon themes (this means your icon theme is incomplete)...[0m
+[1;31mtint2: Could not find icon 'applications-other', using default.[0m
+[1;33mIcon path not found in cache: theme = Papirus, icon = application-x-executable, size = 22[0m
+
+** (pcmanfm:15159): WARNING **: 19:56:26.135: The directory '~/Templates' doesn't exist, ignoring it
+[1;33mtint2: Icon not found in default theme: application-x-executable[0m
+[1;31mtint2: Could not find icon 'application-x-executable', using default.[0m
+Creating executor '/usr/bin/iridium-tray volume' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray audio' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray bt' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray wifi' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray usb' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray lock' with monitor -1 for panel on monitor 0
+tint2: Kernel uevent interface initialized...
+tint2: systray window 18874374
+[1;32mtint2: systray started[0m
+tint2: pixmap background detection failed
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+[1;31mtint2: BadPixmap (invalid Pixmap parameter)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+WARNING: Glycin running without sandbox. Bubblewrap (bwrap) doesn't work in the environment.
+[1;31mtint2: BadPixmap (invalid Pixmap parameter)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+[1;31mtint2: BadPixmap (invalid Pixmap parameter)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+2026-12-25 19:56:58 desktop: session ended; tidying up
+2026-12-25 19:57:00 desktop: stopped
+2026-12-25 19:57:03 desktop-storage: mounted /media/sd/.iridium/desktop-storage.img at /data/iridium/desktop
+2026-12-25 19:57:03 desktop: starting for iridium (root=/data/iridium/desktop)
+2026-12-25 19:57:04 desktop: vPod drive at /media/iPod (/dev/loop2)
+2026-12-25 19:57:05 desktop: session on mirror 1024x768
+2026-12-25 19:57:06 desktop: VNC on 127.0.0.1:5901 (proxied on port 5900)
+/usr/libexec/openbox-autostart: line 34: /usr/libexec/openbox-xdg-autostart: not found
+tint2: Using glib slice allocator (default). Run tint2 with environment variable G_SLICE=always-malloc in case of strange behavior or crashes
+tint2: xShm: Disabled
+tint2: xRandr: Found crtc's: 1
+[1;34mtint2: xRandr: Linking output default with crtc 0, resolution 480x360, DPI 96[0m
+tint2: No XSETTINGS manager, tint2 uses config option 'launcher_icon_theme'.
+tint2: Loading config file: /etc/xdg/tint2/iridium.tint2rc
+tint2: real transparency off.... depth: 24
+tint2: panel items: LTSEEEEEEC
+tint2: Systray composited rendering on
+tint2: nb monitors 1, nb monitors used 1, nb desktops 4
+[1;34mtint2: panel 1 uses scale 1 [0m
+[1;32mtint2: Loading icon theme cache...[0m
+[1;33mIcon path not found in cache: theme = Papirus, icon = applications-other, size = 22[0m
+[1;32mtint2: Loading icon theme 'Papirus': 'Papirus'
+ 'hicolor'
+[0m
+[1;33mtint2: Icon not found in default theme: applications-other[0m
+[1;31mtint2: Loading additional icon themes (this means your icon theme is incomplete)...[0m
+[1;31mtint2: Could not find icon 'applications-other', using default.[0m
+[1;33mIcon path not found in cache: theme = Papirus, icon = application-x-executable, size = 22[0m
+
+** (pcmanfm:19630): WARNING **: 19:57:07.207: The directory '~/Templates' doesn't exist, ignoring it
+[1;33mtint2: Icon not found in default theme: application-x-executable[0m
+[1;31mtint2: Could not find icon 'application-x-executable', using default.[0m
+Creating executor '/usr/bin/iridium-tray volume' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray audio' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray bt' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray wifi' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray usb' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray lock' with monitor -1 for panel on monitor 0
+tint2: Kernel uevent interface initialized...
+tint2: systray window 18874374
+[1;32mtint2: systray started[0m
+tint2: pixmap background detection failed
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+[1;31mtint2: BadPixmap (invalid Pixmap parameter)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+WARNING: Glycin running without sandbox. Bubblewrap (bwrap) doesn't work in the environment.
+[1;31mtint2: BadPixmap (invalid Pixmap parameter)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+[1;31mtint2: BadPixmap (invalid Pixmap parameter)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+2026-12-25 19:57:09 desktop: session ended; tidying up
+2026-12-25 19:57:11 desktop: stopped
+2026-12-25 19:57:15 desktop-storage: mounted /media/sd/.iridium/desktop-storage.img at /data/iridium/desktop
+2026-12-25 19:57:15 desktop: starting for iridium (root=/data/iridium/desktop)
+2026-12-25 19:57:17 desktop: vPod drive at /media/iPod (/dev/loop2)
+2026-12-25 19:57:18 desktop: session on mirror 1024x768
+2026-12-25 19:57:21 desktop: VNC on 127.0.0.1:5901 (proxied on port 5900)
+/usr/libexec/openbox-autostart: line 34: /usr/libexec/openbox-xdg-autostart: not found
+tint2: Using glib slice allocator (default). Run tint2 with environment variable G_SLICE=always-malloc in case of strange behavior or crashes
+tint2: xShm: Disabled
+tint2: xRandr: Found crtc's: 1
+[1;34mtint2: xRandr: Linking output default with crtc 0, resolution 480x360, DPI 96[0m
+tint2: No XSETTINGS manager, tint2 uses config option 'launcher_icon_theme'.
+tint2: Loading config file: /etc/xdg/tint2/iridium.tint2rc
+tint2: real transparency off.... depth: 24
+tint2: panel items: LTSEEEEEEC
+tint2: Systray composited rendering on
+tint2: nb monitors 1, nb monitors used 1, nb desktops 4
+[1;34mtint2: panel 1 uses scale 1 [0m
+[1;32mtint2: Loading icon theme cache...[0m
+[1;33mIcon path not found in cache: theme = Papirus, icon = applications-other, size = 22[0m
+[1;32mtint2: Loading icon theme 'Papirus': 'Papirus'
+ 'hicolor'
+[0m
+[1;33mtint2: Icon not found in default theme: applications-other[0m
+[1;31mtint2: Loading additional icon themes (this means your icon theme is incomplete)...[0m
+[1;31mtint2: Could not find icon 'applications-other', using default.[0m
+[1;33mIcon path not found in cache: theme = Papirus, icon = application-x-executable, size = 22[0m
+[1;33mtint2: Icon not found in default theme: application-x-executable[0m
+[1;31mtint2: Could not find icon 'application-x-executable', using default.[0m
+Creating executor '/usr/bin/iridium-tray volume' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray audio' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray bt' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray wifi' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray usb' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray lock' with monitor -1 for panel on monitor 0
+tint2: Kernel uevent interface initialized...
+
+** (pcmanfm:21902): WARNING **: 19:57:22.630: The directory '~/Templates' doesn't exist, ignoring it
+tint2: systray window 18874374
+[1;32mtint2: systray started[0m
+tint2: pixmap background detection failed
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+[1;31mtint2: BadPixmap (invalid Pixmap parameter)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+[1;31mtint2: BadPixmap (invalid Pixmap parameter)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+WARNING: Glycin running without sandbox. Bubblewrap (bwrap) doesn't work in the environment.
+[1;31mtint2: BadPixmap (invalid Pixmap parameter)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+[1;31mtint2: BadPixmap (invalid Pixmap parameter)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+2026-12-25 19:57:35 desktop: session ended; tidying up
+2026-12-25 19:57:38 desktop: stopped
+2026-12-25 19:57:41 desktop-storage: mounted /media/sd/.iridium/desktop-storage.img at /data/iridium/desktop
+2026-12-25 19:57:41 desktop: starting for iridium (root=/data/iridium/desktop)
+2026-12-25 19:57:42 desktop: vPod drive at /media/iPod (/dev/loop1)
+2026-12-25 19:57:43 desktop: session on mirror 1024x768
+2026-12-25 19:57:44 desktop: VNC on 127.0.0.1:5901 (proxied on port 5900)
+/usr/libexec/openbox-autostart: line 34: /usr/libexec/openbox-xdg-autostart: not found
+tint2: Using glib slice allocator (default). Run tint2 with environment variable G_SLICE=always-malloc in case of strange behavior or crashes
+tint2: xShm: Disabled
+tint2: xRandr: Found crtc's: 1
+[1;34mtint2: xRandr: Linking output default with crtc 0, resolution 480x360, DPI 96[0m
+tint2: No XSETTINGS manager, tint2 uses config option 'launcher_icon_theme'.
+tint2: Loading config file: /etc/xdg/tint2/iridium.tint2rc
+tint2: real transparency off.... depth: 24
+tint2: panel items: LTSEEEEEEC
+tint2: Systray composited rendering on
+tint2: nb monitors 1, nb monitors used 1, nb desktops 4
+[1;34mtint2: panel 1 uses scale 1 [0m
+[1;32mtint2: Loading icon theme cache...[0m
+[1;33mIcon path not found in cache: theme = Papirus, icon = applications-other, size = 22[0m
+[1;32mtint2: Loading icon theme 'Papirus': 'Papirus'
+ 'hicolor'
+[0m
+[1;33mtint2: Icon not found in default theme: applications-other[0m
+[1;31mtint2: Loading additional icon themes (this means your icon theme is incomplete)...[0m
+[1;31mtint2: Could not find icon 'applications-other', using default.[0m
+[1;33mIcon path not found in cache: theme = Papirus, icon = application-x-executable, size = 22[0m
+
+** (pcmanfm:24932): WARNING **: 19:57:45.335: The directory '~/Templates' doesn't exist, ignoring it
+[1;33mtint2: Icon not found in default theme: application-x-executable[0m
+[1;31mtint2: Could not find icon 'application-x-executable', using default.[0m
+Creating executor '/usr/bin/iridium-tray volume' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray audio' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray bt' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray wifi' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray usb' with monitor -1 for panel on monitor 0
+Creating executor '/usr/bin/iridium-tray lock' with monitor -1 for panel on monitor 0
+tint2: Kernel uevent interface initialized...
+tint2: systray window 18874374
+[1;32mtint2: systray started[0m
+tint2: pixmap background detection failed
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+[1;31mtint2: BadPixmap (invalid Pixmap parameter)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+WARNING: Glycin running without sandbox. Bubblewrap (bwrap) doesn't work in the environment.
+[1;31mtint2: BadPixmap (invalid Pixmap parameter)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+[1;31mtint2: BadPixmap (invalid Pixmap parameter)[0m
+[1;31mtint2: BadValue (integer parameter out of range for operation)[0m
+2026-12-25 19:57:46 desktop: session ended; tidying up
+2026-12-25 19:57:49 desktop: stopped
+=== ERROR GREP (19:53+) ===
+ZERO_ERRORS
+=== CONDUIT LOG (1060+) ===
+input /dev/input/event7: y2-testkeys
+input /dev/input/event8: y2-testkeys
+conduit: 9 input device(s)
+conduit: next desktop (asked for by the desktop)
+conduit: selected desktop
+conduit: handing the panel to the desktop for iridium
+conduit: desktop returned (status 0x0)
+input /dev/input/event0: Y2 navigation buttons
+input /dev/input/event1: mtk-pmic-keys
+input /dev/input/event2: regulator-haptic
+input /dev/input/event3: APT32F click-wheel
+input /dev/input/event4: mt6582-keypad
+input /dev/input/event5: Y2Audio Headphone
+input /dev/input/event6: y2-testkeys
+input /dev/input/event7: y2-testkeys
+input /dev/input/event8: y2-testkeys
+conduit: 9 input device(s)
+conduit: next desktop (asked for by the desktop)
+conduit: selected desktop
+conduit: handing the panel to the desktop for iridium
+conduit: desktop returned (status 0x0)
+input /dev/input/event0: Y2 navigation buttons
+input /dev/input/event1: mtk-pmic-keys
+input /dev/input/event2: regulator-haptic
+input /dev/input/event3: APT32F click-wheel
+input /dev/input/event4: mt6582-keypad
+input /dev/input/event5: Y2Audio Headphone
+input /dev/input/event6: y2-testkeys
+input /dev/input/event7: y2-testkeys
+input /dev/input/event8: y2-testkeys
+conduit: 9 input device(s)
+conduit: next desktop (asked for by the desktop)
+conduit: selected desktop
+conduit: handing the panel to the desktop for iridium
+conduit: desktop returned (status 0x0)
+input /dev/input/event0: Y2 navigation buttons
+input /dev/input/event1: mtk-pmic-keys
+input /dev/input/event2: regulator-haptic
+input /dev/input/event3: APT32F click-wheel
+input /dev/input/event4: mt6582-keypad
+input /dev/input/event5: Y2Audio Headphone
+input /dev/input/event6: y2-testkeys
+input /dev/input/event7: y2-testkeys
+input /dev/input/event8: y2-testkeys
+conduit: 9 input device(s)
+conduit: starting desktop for incoming VNC connection
+conduit: selected desktop
+conduit: handing the panel to the desktop for iridium
+conduit: desktop returned (status 0x0)
+input /dev/input/event0: Y2 navigation buttons
+input /dev/input/event1: mtk-pmic-keys
+input /dev/input/event2: regulator-haptic
+input /dev/input/event3: APT32F click-wheel
+input /dev/input/event4: mt6582-keypad
+input /dev/input/event5: Y2Audio Headphone
+input /dev/input/event6: y2-testkeys
+input /dev/input/event7: y2-testkeys
+input /dev/input/event8: y2-testkeys
+conduit: 9 input device(s)
+=== FALLBACK HOME OWNER ===
+drwxr-xr-x    4 root     root          4096 Dec  1 01:34 /data/iridium/desktop/home/iridium
+=== FINAL MD5S ===
+dd3e60976e03ae160884827179c9bb37  /usr/bin/iridium-desktop
+8b9d52a4e7a922636354d8092e111327  /usr/bin/iridium-desktop-storage
+d21353d4e73c2fd54b8236ceafbbb1cb  /usr/bin/iridium-pointer
+=== RELEASE LOCK ===
+teamwork-m2 desktop-fix 1798228363
+LOCK_RELEASED
