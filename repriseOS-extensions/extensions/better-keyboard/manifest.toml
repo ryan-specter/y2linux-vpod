@@ -1,7 +1,7 @@
 id = "better-keyboard"
 name = "Better Keyboard"
 description = "Capitals, numbers and signs for the keyboard in Search and in other extensions. Turn the wheel to choose a character and press Center to type it. Play/Pause changes between letters and numbers with signs. Next types a space. Previous deletes; hold it to delete everything. Menu puts the keyboard away."
-version = "1.0.0"
+version = "1.0.1"
 author = "Ryan Specter"
 license = "GPL-3.0-only"
 repository = "https://github.com/ryan-specter/y2linux-vpod"

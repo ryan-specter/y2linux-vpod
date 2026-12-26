@@ -155,31 +155,36 @@ static void blit_frame(void)
             rectangle(x, y, 1, 1, chg_out[y * 480 + x] & 0xffffffu);
 }
 
-static void draw(const char *status, bool held, bool boot_ready, uint64_t now)
+static uint64_t chg_anim_start;
+
+/* Returns the next frame delay in ms: OSOS steps through the five native
+ * charging frames at its measured 571 ms cadence (3 partial, full, empty). */
+static unsigned draw(const char *status, bool held, bool boot_ready, uint64_t now)
 {
-    bool charging = !strcmp(status, "Charging\n");
-    bool full = !strcmp(status, "Full\n");
+    bool full = !strcmp(status, "Full\n") || !strcmp(status, "Charged\n");
     const char *title;
-    int fill, charged = 0, critical = 0;
+    int stage = IR_CHG_STATE_0, charged = 0, critical = 0;
+    unsigned delay = 1000;
     (void)held;
     if (!boot_ready) {
         title = "Connect to Power";
-        fill = 0;
         critical = 1;
     } else if (full) {
         title = "Charged";
-        fill = IR_CHG_BAT_W;
+        stage = IR_CHG_STATE_FULL;
         charged = 1;
     } else {
         title = "Charging";
-        /* Sweep the green fill; this is activity, not a percentage. */
-        fill = IR_CHG_GREEN_CAP_L_W + 8 + (int)((now / 400) % (IR_CHG_BODY - 8));
-        (void)charging;
+        if (!chg_anim_start) chg_anim_start = now;
+        stage = (int)(((now - chg_anim_start) / IR_CHG_FRAME_MS) % IR_CHG_STATE_COUNT);
+        delay = IR_CHG_FRAME_MS - (unsigned)((now - chg_anim_start) % IR_CHG_FRAME_MS);
+        if (delay < 10) delay += IR_CHG_FRAME_MS;
     }
-    ir_charge_screen(chg_src, title, fill, charged, critical);
+    ir_charge_screen(chg_src, title, stage, charged, critical);
     struct ir_scale_out out = { chg_out, 480, 360, 480 * (int)sizeof(uint32_t) };
     ir_present_240p(&out, chg_src, &chg_surface, ir_upscale_setting(), ir_enhance_setting());
     blit_frame();
+    return delay;
 }
 static void screen(bool on)
 {
@@ -321,13 +326,18 @@ int main(void)
         bool held = power.pressed && now - power.down >= HOLD_MS;
         if (pixels && (now < power.show_until || power.pressed)) {
             if (!lit || now >= next_frame) {
-                draw(status, held, good_voltage >= 3, now);
-                next_frame = now + 500;
+                unsigned delay = draw(status, held, good_voltage >= 3, now);
+                next_frame = now + delay;
             }
             screen(true);
         } else screen(false);
         struct pollfd pfd = { .fd = input, .events = POLLIN };
-        int ready = poll(&pfd, input < 0 ? 0 : 1, lit ? 100 : 250);
+        int wait_ms = lit ? 100 : 250;
+        if (lit && pixels && now < power.show_until && next_frame > now) {
+            uint64_t until = next_frame - now;
+            if (until < (uint64_t)wait_ms) wait_ms = until > 0 ? (int)until : 1;
+        }
+        int ready = poll(&pfd, input < 0 ? 0 : 1, wait_ms);
         if (ready < 0 && errno != EINTR) return 2;
         if (ready > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
             close(input); input = -1; power.pressed = false;

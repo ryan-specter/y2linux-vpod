@@ -9,7 +9,7 @@ This directory builds standalone Rockbox 4.0 plugins for the iPod Classic (`ipod
 | `youtube_music.rock` | Sign in with device code (shared with Iridium and RepriseOS via `/data/iridium/youtube-auth.json`), browse Liked Music and playlists, search, and queue downloads |
 | `power_off.rock` | Asks, shows Powering Off, then asks the host to stop the guest, unmount, and turn the Y2 off |
 | `report_bug.rock` | Report a Bug: QR code for the issue tracker and a second page for Discord with the short address and `Rockbox <version>`; Center or the wheel turns the page, Menu leaves |
-| `better_keyboard.rock` | Better Keyboard: a themed keyboard tray with the RepriseOS sets (abc, ABC, 123), lowercase `space`, `delete`, `Done` and a `More` key that opens Rockbox's own full keyboard. `bk_input()` in `better_keyboard.h` takes the same arguments as `kbd_input()` |
+| `better_keyboard.rock` | Better Keyboard: a themed keyboard tray with the RepriseOS sets (abc, ABC, 123), lowercase `space`, `delete`, `Done` and a `More` key that opens Rockbox's own full keyboard. `bk_input()` in `better_keyboard.h` takes the same arguments as `kbd_input()`; `wi-fi.rock` and `youtube_music.rock` call it for passphrases and searches |
 
 ## Design contract
 

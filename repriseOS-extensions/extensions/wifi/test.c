@@ -149,8 +149,8 @@ int main(void)
     assert(strcmp(m.notice, "Radio control timed out") == 0);
     assert(strcmp(wifi_model_pane_caption(&m), "Unavailable") == 0);
 
-    /* The keyboard: four character sets matching Iridium (abc, ABC, 123, #+=),
-     * SPC/Delete/Done specials, wheel clamps at both ends, and secret fields
+    /* The keyboard: the Better Keyboard sets (abc, ABC, 123), lowercase
+     * space/delete/Done specials, wheel clamps at both ends, and secret fields
      * show only the newest character. */
     {
         struct kb k;
@@ -172,13 +172,13 @@ int main(void)
         kb_display(&k, shown, sizeof shown);
         assert(strcmp(shown, "**") == 0);
 
-        /* Last three keys are SPC, Delete, Done. */
+        /* Last three keys are space, delete, Done. */
         assert(kb_wheel(&k, 100) == KB_CHANGED && k.key == 28);
-        assert(strcmp(kb_key_label(&k, 26, buf), "SPC") == 0);
-        assert(strcmp(kb_key_label(&k, 27, buf), "Delete") == 0);
+        assert(strcmp(kb_key_label(&k, 26, buf), "space") == 0);
+        assert(strcmp(kb_key_label(&k, 27, buf), "delete") == 0);
         assert(strcmp(kb_key_label(&k, 28, buf), "Done") == 0);
 
-        /* Play/Pause cycles abc -> ABC -> 123 -> #+= -> abc and consumes all
+        /* Play/Pause cycles abc -> ABC -> 123 -> abc and consumes all
          * press/long-press/release events so media playback never sees them. */
         ev = (struct rv_input){.kind = RV_INPUT_PRESS, .button = RV_BUTTON_PLAY};
         assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_UPPER && k.key == 0);
@@ -193,11 +193,12 @@ int main(void)
         ev = (struct rv_input){.kind = RV_INPUT_PRESS, .button = RV_BUTTON_PLAY};
         assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_UPPER && k.key == 0);
         assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_DIGITS && k.key == 0);
-        assert(kb_char_count(&k) == 10 && strcmp(kb_key_label(&k, 0, buf), "0") == 0);
-        assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_SYMBOLS && k.key == 0);
-        assert(kb_char_count(&k) == 32 && strcmp(kb_key_label(&k, 0, buf), "!") == 0);
+        assert(kb_char_count(&k) == 42 && strcmp(kb_key_label(&k, 0, buf), "1") == 0);
+        assert(strcmp(kb_key_label(&k, 9, buf), "0") == 0);
+        assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_LOWER && k.key == 0);
+        assert(kb_char_count(&k) == 26 && strcmp(kb_key_label(&k, 0, buf), "a") == 0);
 
-        /* On-screen SPC and Delete keys; field stops at 63 characters. */
+        /* On-screen space and delete keys; field stops at 63 characters. */
         k.key = (uint16_t)(kb_char_count(&k) + KB_SPACE);
         assert(kb_press(&k) == KB_CHANGED && strcmp(k.text, "acA ") == 0);
         k.key = (uint16_t)(kb_char_count(&k) + KB_DELETE);
@@ -240,14 +241,15 @@ int main(void)
         ev = (struct rv_input){.kind = RV_INPUT_RELEASE, .button = RV_BUTTON_MENU};
         assert(kb_input(&k, &ev) == KB_IGNORED);
 
-        /* Wrap back to abc; search keeps all 4 sets too. */
+        /* Wrap back to abc. */
+        assert(k.page == KB_LOWER);
         ev = (struct rv_input){.kind = RV_INPUT_PRESS, .button = RV_BUTTON_PLAY};
-        assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_LOWER);
-        kb_reset(&k, 0);
         assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_UPPER);
         assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_DIGITS);
-        assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_SYMBOLS);
         assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_LOWER);
+        kb_reset(&k, 0);
+        assert(k.page == KB_LOWER);
+        assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_UPPER);
 
         for (i = 0; i < 80; i++)
             kb_type(&k, 'x');
@@ -270,20 +272,24 @@ int main(void)
 
         kb_reset(&k, KB_FIND);
         assert(k.appear == 0); /* it comes with its page */
-        assert(kb_key_count(&k) == 37 && strcmp(kb_key_label(&k, 0, buf), "A") == 0);
-        assert(strcmp(kb_key_label(&k, 26, buf), "SPC") == 0);
+        assert(k.page == KB_UPPER);
+        assert(kb_key_count(&k) == 27 && strcmp(kb_key_label(&k, 0, buf), "A") == 0);
+        assert(strcmp(kb_key_label(&k, 26, buf), "space") == 0);
         kb_press(&k);
         assert(strcmp(k.text, "a") == 0); /* small letters */
         assert(kb_input(&k, &ev) == KB_CHANGED && strcmp(k.text, "a ") == 0);
-        assert(kb_wheel(&k, 100) == KB_CHANGED && k.key == 36);
+        assert(kb_wheel(&k, 100) == KB_CHANGED && k.key == 26);
         kb_press(&k);
-        assert(strcmp(k.text, "a 9") == 0);
+        assert(strcmp(k.text, "a  ") == 0); /* the last search key is space */
         ev.button = RV_BUTTON_PREVIOUS;
         assert(kb_input(&k, &ev) == KB_CHANGED && strcmp(k.text, "a ") == 0);
         ev.button = RV_BUTTON_PLAY;
-        assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_SYMBOLS && k.key == 0);
-        assert(kb_key_count(&k) == 32); /* no Delete or Done: there are buttons for it */
-        assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_LOWER);
+        assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_DIGITS && k.key == 0);
+        assert(kb_key_count(&k) == 43); /* signs + space; no delete or Done keys */
+        assert(strcmp(kb_key_label(&k, 0, buf), "1") == 0);
+        kb_press(&k);
+        assert(strcmp(k.text, "a 1") == 0);
+        assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_UPPER);
         ev.button = RV_BUTTON_MENU;
         assert(kb_input(&k, &ev) == KB_IGNORED); /* the page puts the tray away */
     }

@@ -4,6 +4,7 @@
  * and, outside a host test, its drawing and input on a canvas screen. */
 
 #include "keyboard.h"
+#include "sets.h"
 #include "rv_api.h"
 #include "button-glyphs.h"
 #include "ipod_page.h"
@@ -14,21 +15,6 @@
  * zero; the weak stub lets the freestanding link resolve without a libc. */
 __attribute__((weak)) void raise(int sig) { (void)sig; }
 
-/* Each page's characters, in the order the wheel visits them: the same four
- * sets as Iridium's text entry (iridium-charset.h). Together they are every
- * printable ASCII character but the space, which has its own key. */
-static const char *const page_chars[KB_PAGE_COUNT] = {
-    "abcdefghijklmnopqrstuvwxyz",
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-    "0123456789",
-    "!@#$%^&*()-_=+.,:;?/'\"[]{}<>|\\`~",
-};
-
-/* A search page's letters and digits: one strip, so that nothing has to be looked for. */
-static const char find_chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789";
-
-static const char *const page_names[KB_PAGE_COUNT] = {"abc", "ABC", "123", "#+="};
-
 static uint32_t text_len(const char *s)
 {
     uint32_t n = 0;
@@ -38,17 +24,29 @@ static uint32_t text_len(const char *s)
     return n;
 }
 
+/* The sets come from better-keyboard/sets.c, the same table as the RepriseOS
+ * Better Keyboard extension, Rockbox's plugin and Iridium's entry tray. */
+static enum keyboard_kind kind_of(const struct kb *k)
+{
+    return k->kind == KB_FIND ? KEYBOARD_SEARCH : KEYBOARD_TEXT;
+}
+
+static uint32_t set_of(const struct kb *k)
+{
+    if (k->kind == KB_FIND)
+        return k->page == KB_UPPER ? 0 : 1; /* ABC, then 123 */
+    return k->page < KB_PAGE_COUNT ? k->page : 0;
+}
+
 static const char *chars_of(const struct kb *k)
 {
-    if (k->kind == KB_FIND && k->page == KB_LOWER)
-        return find_chars;
-    return page_chars[k->page < KB_PAGE_COUNT ? k->page : KB_LOWER];
+    return set_characters(kind_of(k), set_of(k));
 }
 
 void kb_reset(struct kb *k, enum kb_kind kind)
 {
     kb_wipe(k);
-    k->page = KB_LOWER;
+    k->page = kind == KB_FIND ? KB_UPPER : KB_LOWER;
     k->kind = (uint8_t)kind;
     k->key = 0;
     k->scroll = 0;
@@ -77,7 +75,9 @@ uint32_t kb_char_count(const struct kb *k)
 
 uint32_t kb_key_count(const struct kb *k)
 {
-    return kb_char_count(k) + (k->kind == KB_FIND ? 0 : KB_SPECIAL_COUNT);
+    /* Search has only the space key after its characters (Previous deletes,
+     * Next/Accept finishes); text entry has space, delete and Done. */
+    return kb_char_count(k) + (k->kind == KB_FIND ? 1 : KB_SPECIAL_COUNT);
 }
 
 const char *kb_key_label(const struct kb *k, uint32_t key, char buf[2])
@@ -87,12 +87,12 @@ const char *kb_key_label(const struct kb *k, uint32_t key, char buf[2])
     if (key < chars) {
         buf[0] = chars_of(k)[key];
         buf[1] = 0;
-        return buf[0] == ' ' ? "SPC" : buf;
+        return buf;
     }
-    switch (key - chars) {
-    case KB_SPACE: return "SPC";
-    case KB_DELETE: return "Delete";
-    case KB_ENTER: return "Done";
+    switch (set_key(kind_of(k), set_of(k), key)) {
+    case KEY_SPACE: return "space";
+    case KEY_DELETE: return "delete";
+    case KEY_DONE: return "Done";
     default: return "";
     }
 }
@@ -144,7 +144,6 @@ int kb_clear(struct kb *k)
 int kb_press(struct kb *k)
 {
     uint32_t chars = kb_char_count(k);
-    uint32_t special;
 
     if (k->key < chars) {
         char c = chars_of(k)[k->key];
@@ -158,13 +157,12 @@ int kb_press(struct kb *k)
             k->page = KB_LOWER;
         return r;
     }
-    special = k->key - chars;
-    switch (special) {
-    case KB_SPACE:
+    switch (set_key(kind_of(k), set_of(k), k->key)) {
+    case KEY_SPACE:
         return kb_type(k, ' ');
-    case KB_DELETE:
+    case KEY_DELETE:
         return kb_delete(k);
-    case KB_ENTER:
+    case KEY_DONE:
         k->reveal = 0;
         return KB_DONE;
     default:
@@ -175,7 +173,7 @@ int kb_press(struct kb *k)
 int kb_next_page(struct kb *k)
 {
     if (k->kind == KB_FIND)
-        k->page = k->page == KB_LOWER ? KB_SYMBOLS : KB_LOWER;
+        k->page = k->page == KB_UPPER ? KB_DIGITS : KB_UPPER;
     else
         k->page = (uint8_t)((k->page + 1) % KB_PAGE_COUNT);
     k->key = 0;
@@ -304,9 +302,8 @@ static void block(int x, int y, int width, int height, rv_color color)
     rv_gfx_fill(&r, color);
 }
 
-/* The keys after the characters are a space key labelled SPC (as Iridium's),
- * then signs drawn here because the firmware's keyboard has none: a delete
- * arrow and a return arrow. `x` is the key's left. */
+/* The keys after the characters are a lowercase "space" label, a delete
+ * arrow and a return arrow, as Iridium's tray draws them. `x` is the key's left. */
 static void draw_sign(int which, int x, int y, rv_color c)
 {
     int i;
@@ -321,14 +318,15 @@ static void draw_sign(int which, int x, int y, rv_color c)
         block(x + 9, y + 10, 1, 7, c);
 }
 
-/* The label as the strip shows it: the page's own case (abc, ABC), or SPC. */
-static const char *strip_label(const struct kb *k, uint32_t key, char out[4])
+/* The label as the strip shows it: the page's own case (abc, ABC), or the
+ * full lowercase word (space, delete, Done), as Iridium's tray draws it. */
+static const char *strip_label(const struct kb *k, uint32_t key, char out[8])
 {
     char one[2];
     const char *label = kb_key_label(k, key, one);
     int i;
 
-    for (i = 0; i < 3 && label[i]; i++)
+    for (i = 0; i < 7 && label[i]; i++)
         out[i] = label[i];
     out[i] = 0;
     return out;
@@ -336,7 +334,7 @@ static const char *strip_label(const struct kb *k, uint32_t key, char out[4])
 
 static int key_width(const struct kb *k, uint32_t key)
 {
-    char buf[4];
+    char buf[8];
 
     if (k->kind != KB_FIND && key >= kb_char_count(k) + KB_DELETE)
         return KEY_DRAWN;
@@ -406,37 +404,6 @@ static void draw_button_glyph(int glyph, int x, int y, int h, rv_color ink)
     }
 }
 
-static int rich_width(uint8_t font, const char *s)
-{
-    char run[192];
-    int w = 0, n = 0, lh = rv_gfx_line_height(font), gh;
-
-    if (lh <= 0)
-        lh = 14;
-    gh = glyph_height(lh);
-    while (*s) {
-        int glyph, take = button_token_at(s, &glyph);
-        if (take) {
-            if (n) {
-                run[n] = 0;
-                w += rv_gfx_measure(font, run);
-                n = 0;
-            }
-            w += button_glyph_width(glyph, gh) + 1;
-            s += take;
-        } else {
-            if (n < (int)sizeof run - 1)
-                run[n++] = *s;
-            s++;
-        }
-    }
-    if (n) {
-        run[n] = 0;
-        w += rv_gfx_measure(font, run);
-    }
-    return w;
-}
-
 static int rich_draw(int x, int y, uint8_t font, rv_color color, const char *s)
 {
     char run[192];
@@ -471,14 +438,6 @@ static int rich_draw(int x, int y, uint8_t font, rv_color color, const char *s)
         x += rv_gfx_measure(font, run);
     }
     return x;
-}
-
-static void rich_centred(int width, int y, uint8_t font, rv_color color, const char *s)
-{
-    int x = (width - rich_width(font, s)) / 2;
-    if (x < 0)
-        x = 0;
-    rich_draw(x, y, font, color, s);
 }
 
 void kb_head(const char *title, const char *line, int width)
@@ -529,7 +488,7 @@ void kb_appear(struct kb *k)
 void kb_show(struct kb *k, rv_extension_handle self)
 {
     kb_hide(k);
-    page_letters(page_chars[KB_SYMBOLS]);
+    page_letters(set_characters(KEYBOARD_TEXT, 2));
     page_letters(NULL);
     k->owner = self;
     k->dark = 0;
@@ -566,7 +525,7 @@ void kb_draw_tray(struct kb *k, int width, int height)
     y = height - TRAY_UP + slide;
     int strip = tray + FIELD_X + field_w + STRIP_GAP, end = tray + TRAY_WIDTH - STRIP_END;
     int text_y = y + TRAY_INSET + ((TRAY_ROW - page_line_height(PAGE_KEY)) >> 1) + 1, x, w, cut = 0;
-    char shown[KB_MAX + 1], buf[4];
+    char shown[KB_MAX + 1], buf[8];
     const char *visible = shown;
     uint32_t key, count = kb_key_count(k);
 
@@ -621,16 +580,26 @@ void kb_draw_tray(struct kb *k, int width, int height)
 
 void kb_draw(struct kb *k, int width, int height)
 {
-    const char *next_name = page_names[(k->page + 1) % KB_PAGE_COUNT];
+    enum keyboard_kind kind = kind_of(k);
+    uint32_t next_set;
+    const char *next_name;
     const rv_color dim = rv_gfx_color(RV_COLOR_DIM);
-    int lh = rv_gfx_line_height(RV_FONT_TEXT), y;
+    int lh = rv_gfx_line_height(RV_FONT_TEXT), y, y2;
     char set_hint[48];
 
+    if (kind == KEYBOARD_SEARCH)
+        next_set = set_of(k) == 0 ? 1 : 0;
+    else
+        next_set = (set_of(k) + 1) % KB_PAGE_COUNT;
+    next_name = set_name(kind, next_set);
     if (lh <= 0)
         lh = 14;
     y = 74 + (18 - lh) / 2;
     if (y < 74)
         y = 74;
+    y2 = 94 + (18 - lh) / 2;
+    if (y2 < 94)
+        y2 = 94;
     set_hint[0] = 0;
     {
         static const char prefix[] = "{PLAY}: ";
@@ -641,11 +610,17 @@ void kb_draw(struct kb *k, int width, int height)
             set_hint[p++] = next_name[q++];
         set_hint[p] = 0;
     }
-    rich_centred(width, y, RV_FONT_TEXT, dim, set_hint);
-    y = 94 + (18 - lh) / 2;
-    if (y < 94)
-        y = 94;
-    rich_centred(width, y, RV_FONT_TEXT, dim, "{PREV}: delete    {NEXT}: done");
+    /* The same hints and words as Iridium's entry screen and the RepriseOS
+     * Better Keyboard extension: space, delete, Done, and Play changes set. */
+    rich_draw(60, y, RV_FONT_TEXT, dim, set_hint);
+    if (kind == KEYBOARD_SEARCH) {
+        rich_draw(60, y2, RV_FONT_TEXT, dim, "{PREV}: delete");
+        rich_draw(172, y2, RV_FONT_TEXT, dim, "{NEXT}: space");
+    } else {
+        rich_draw(172, y, RV_FONT_TEXT, dim, "Hold {OK}: Done");
+        rich_draw(60, y2, RV_FONT_TEXT, dim, "{PREV}: delete");
+        rich_draw(172, y2, RV_FONT_TEXT, dim, "{NEXT}: space");
+    }
     kb_draw_tray(k, width, height);
 }
 

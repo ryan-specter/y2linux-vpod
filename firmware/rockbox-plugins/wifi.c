@@ -2,13 +2,14 @@
 
 /* Native Rockbox 4.0 (ipod6g) Wi-Fi settings plugin.
  *
- * Uses strictly Rockbox's themed UI primitives (gui_synclist, do_menu,
- * kbd_input, gui_syncyesno_run, splashf) so the plugin inherits the owner's
- * active Rockbox theme with zero custom LCD drawing. All host radio
- * operations run through wifi_model.h (hypercall 0x101). */
+ * Uses Rockbox's themed UI primitives (gui_synclist, do_menu,
+ * gui_syncyesno_run, splashf) and the theme-decorated Better Keyboard tray
+ * for passphrases, so the plugin inherits the owner's active Rockbox theme.
+ * All host radio operations run through wifi_model.h (hypercall 0x101). */
 
 #include "rb_api.h"
 #include "rb_radio.h"
+#include "better_keyboard.h"
 #include "wifi_model.h"
 #include <stddef.h>
 
@@ -23,7 +24,7 @@ enum wifi_row {
 static struct wifi_model g_model;
 static struct rb_gui_synclist g_list;
 /* Oversized beyond WIFI_PASS_MAX (63) so over-length input is caught and
- * reported instead of silently truncated by kbd_input(). */
+ * reported instead of silently truncated by the keyboard. */
 static char g_pass[80];
 
 /* Return total rows in the main list: Status, Scan Networks, and every
@@ -243,8 +244,8 @@ static enum rb_plugin_status handle_saved_network(uint32_t net_idx,
     return RB_PLUGIN_OK;
 }
 
-/* Prompt for a WPA passphrase via Rockbox's on-screen keyboard, validate its
- * length (8..63 bytes), connect, and wipe the passphrase buffer immediately. */
+/* Prompt for a WPA passphrase via Better Keyboard, validate its length
+ * (8..63 bytes), connect, and wipe the passphrase buffer immediately. */
 static enum rb_plugin_status handle_secured_network(uint32_t net_idx,
                                                     const char *ssid)
 {
@@ -252,7 +253,7 @@ static enum rb_plugin_status handle_secured_network(uint32_t net_idx,
     int ok;
 
     rb_mem_zero(g_pass, (uint32_t)sizeof g_pass);
-    if (rb->kbd_input(g_pass, (int)sizeof g_pass, NULL) != 0) {
+    if (bk_input(g_pass, (int)sizeof g_pass, NULL) != 0) {
         rb_mem_zero(g_pass, (uint32_t)sizeof g_pass);
         return RB_PLUGIN_OK;
     }

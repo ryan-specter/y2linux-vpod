@@ -14,7 +14,7 @@ static const uint32_t after_text[] = {KEY_SPACE, KEY_DELETE, KEY_DONE};
 
 #define COUNT(array) (sizeof(array) / sizeof((array)[0]))
 
-static const char *characters(enum keyboard_kind kind, uint32_t set)
+const char *set_characters(enum keyboard_kind kind, uint32_t set)
 {
     if (set + 1 == set_count(kind))
         return set_signs;
@@ -37,20 +37,20 @@ uint32_t set_count(enum keyboard_kind kind)
 
 const char *set_name(enum keyboard_kind kind, uint32_t set)
 {
-    const char *all = characters(kind, set);
+    const char *all = set_characters(kind, set);
 
     return all == set_signs ? "123" : all == small ? "abc" : "ABC";
 }
 
 uint32_t set_keys(enum keyboard_kind kind, uint32_t set)
 {
-    return length(characters(kind, set)) +
+    return length(set_characters(kind, set)) +
            (kind == KEYBOARD_TEXT ? COUNT(after_text) : COUNT(after_search));
 }
 
 uint32_t set_key(enum keyboard_kind kind, uint32_t set, uint32_t key)
 {
-    const char *all = characters(kind, set);
+    const char *all = set_characters(kind, set);
     uint32_t n = length(all);
     char c;
 

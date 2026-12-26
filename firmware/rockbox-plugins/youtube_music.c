@@ -2,9 +2,10 @@
 
 /* Native Rockbox 4.0 (ipod6g) YouTube Music plugin.
  *
- * Renders exclusively through Rockbox's themed UI primitives
- * (gui_synclist_*, do_menu, kbd_input, splash/splashf, gui_syncyesno_run)
- * with zero custom drawing so every screen adopts the owner's active theme.
+ * Renders through Rockbox's themed UI primitives
+ * (gui_synclist_*, do_menu, splash/splashf, gui_syncyesno_run) and the
+ * theme-decorated Better Keyboard tray for searches, so every screen adopts
+ * the owner's active theme.
  *
  * All network access, OAuth state (/data/iridium/youtube-auth.json) and
  * downloads execute on the Linux host over hypercall 0x101 operations 19..27
@@ -14,6 +15,7 @@
 #include "rb_api.h"
 #include "rb_radio.h"
 #include "ytm_model.h"
+#include "better_keyboard.h"
 
 /* Splash duration for user-readable notices and confirmations (2 seconds). */
 #define YTM_SPLASH_TICKS (RB_HZ * 2)
@@ -489,14 +491,14 @@ static enum rb_plugin_status run_liked_flow(void)
     return run_tracks_screen("Liked Music");
 }
 
-/* Open Rockbox's native on-screen keyboard, run RB_OP_YTM_SEARCH on the
- * entered query, and open the Track List screen titled with the query. */
+/* Open Better Keyboard, run RB_OP_YTM_SEARCH on the entered query, and open
+ * the Track List screen titled with the query. */
 static enum rb_plugin_status run_search_flow(void)
 {
     char query[128];
 
     query[0] = 0;
-    if (rb->kbd_input(query, (int)sizeof query, NULL) < 0)
+    if (bk_input(query, (int)sizeof query, NULL) < 0)
         return RB_PLUGIN_OK;
     if (is_blank(query))
         return RB_PLUGIN_OK;

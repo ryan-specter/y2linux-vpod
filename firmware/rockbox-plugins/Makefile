@@ -51,14 +51,20 @@ rocks: $(ROCKS)
 $(OUT):
 	mkdir -p $(OUT)
 
-$(OUT)/wi-fi.elf: $(COMMON_ARM) wifi_model.c wifi.c rb_api.h rb_radio.h wifi_model.h rb_plugin.lds | $(OUT)
-	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) wifi_model.c wifi.c -o $@
+$(OUT)/better_keyboard_lib.o: better_keyboard.c better_keyboard.h $(KEYBOARD_SRCS) \
+		$(KEYBOARD_DIR)/sets.h $(KEYBOARD_SHARED)/better_keyboard.h rb_api.h | $(OUT)
+	$(ARM_CC) $(ARM_CFLAGS) -DRB_BETTER_KEYBOARD_LIBRARY -c better_keyboard.c -o $@
+
+$(OUT)/wi-fi.elf: $(COMMON_ARM) wifi_model.c wifi.c $(OUT)/better_keyboard_lib.o $(KEYBOARD_SRCS) \
+		rb_api.h rb_radio.h wifi_model.h rb_plugin.lds | $(OUT)
+	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) wifi_model.c wifi.c $(OUT)/better_keyboard_lib.o $(KEYBOARD_SRCS) -o $@
 
 $(OUT)/bluetooth.elf: $(COMMON_ARM) bt_model.c bluetooth.c rb_api.h rb_radio.h bt_model.h rb_plugin.lds | $(OUT)
 	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) bt_model.c bluetooth.c -o $@
 
-$(OUT)/youtube_music.elf: $(COMMON_ARM) ytm_model.c youtube_music.c rb_api.h rb_radio.h ytm_model.h rb_plugin.lds | $(OUT)
-	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) ytm_model.c youtube_music.c -o $@
+$(OUT)/youtube_music.elf: $(COMMON_ARM) ytm_model.c youtube_music.c $(OUT)/better_keyboard_lib.o $(KEYBOARD_SRCS) \
+		rb_api.h rb_radio.h ytm_model.h rb_plugin.lds | $(OUT)
+	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) ytm_model.c youtube_music.c $(OUT)/better_keyboard_lib.o $(KEYBOARD_SRCS) -o $@
 
 $(OUT)/themes.elf: $(COMMON_ARM) themes_model.c themes.c rb_api.h rb_radio.h themes_model.h rb_plugin.lds | $(OUT)
 	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) themes_model.c themes.c -o $@

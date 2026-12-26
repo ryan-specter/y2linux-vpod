@@ -27,7 +27,7 @@
  * of the Iridium menu: a glossy black bar, a white field with the text so
  * far, a dark strip of keys and a blue lens on the chosen key. The wheel
  * moves the lens, Center types the key into the focused window, Left is
- * Backspace, Right a space and Play switches the set (abc, ABC, 123, #+=,
+ * Backspace, Right a space and Play switches the set (abc, ABC, 123,
  * and a keys set: Enter, Tab, Esc, Del, Left, Right, Up, Down). Menu closes
  * the keyboard. The dock slides up from the bottom edge when it opens.
  *
@@ -672,17 +672,17 @@ static void draw_menu(int sel)
 #define OSK_KEY_H    33
 #define OSK_KEY_W    24
 
-/* The fifth set: keys rather than characters. */
+/* The keys set, after the three character sets of Better Keyboard. */
 static const struct { const char *label; int key; } KEYS[] = {
     { "Enter", KEY_ENTER }, { "Tab", KEY_TAB }, { "Esc", KEY_ESC }, { "Del", KEY_BACKSPACE },
     { "Left", KEY_LEFT }, { "Right", KEY_RIGHT }, { "Up", KEY_UP }, { "Down", KEY_DOWN },
 };
 #define N_KEYS (int)(sizeof KEYS / sizeof KEYS[0])
 #define N_SETS (IR_CHARSET_COUNT + 1)
-static const char *const SET_NAME[N_SETS] = { "abc", "ABC", "123", "#+=", "keys" };
+static const char *const SET_NAME[N_SETS] = { "abc", "ABC", "123", "keys" };
 
-/* How many choices set has: characters, Space, Delete and the Enter glyph
- * (iridium-charset.h), or the keys of the fifth set. */
+/* How many choices set has: characters, space, delete and the Enter glyph
+ * (iridium-charset.h), or the keys of the extra keys set. */
 static int osk_set_size(int set)
 {
     return set == IR_CHARSET_COUNT ? N_KEYS : ir_charset_choices(set);
@@ -696,8 +696,8 @@ static int osk_key_w(int set, int idx)
         return w < OSK_KEY_W ? OSK_KEY_W : w;
     }
     if (idx < (int)strlen(IR_CHARSET_SETS[set])) return OSK_KEY_W;
-    if (idx == ir_charset_space_index(set)) return text_w(&UI_SMALL, "SPC") + 16;
-    if (idx == ir_charset_delete_index(set)) return text_w(&UI_SMALL, "Delete") + 16;
+    if (idx == ir_charset_space_index(set)) return text_w(&UI_SMALL, "space") + 16;
+    if (idx == ir_charset_delete_index(set)) return text_w(&UI_SMALL, "delete") + 16;
     return OSK_KEY_W;
 }
 
@@ -841,7 +841,7 @@ static void osk_render(int set, int pos, const char *typed, int *first)
                 char one[2] = { IR_CHARSET_SETS[set][i], 0 };
                 text(&UI_HEAD, x + (w - text_w(&UI_HEAD, one)) / 2, ky + 25, one, white);
             } else if (i == ir_charset_space_index(set)) {
-                const char *l = "SPC";
+                const char *l = "space";
                 text(&UI_SMALL, x + (w - text_w(&UI_SMALL, l)) / 2, ky + 22, l, white);
             } else if (i == ir_charset_delete_index(set)) {
                 osk_draw_delete(x + w / 2, ky, white);

@@ -11,7 +11,7 @@
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "1.0.0",
+          "version": "1.0.1",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -19,7 +19,7 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "better-keyboard.rvx",
-            "sha256": "4ccb8d0da3e73957dcbce61ea9d8169ed91e4cd30b5a12aca40890d3b75cb302",
+            "sha256": "ff5ed2448fe0042218eb92f97059f1d872396e36b7df3004a0d6d32036ade35d",
             "size": 3964
           }
         }
@@ -209,7 +209,7 @@
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "0.1.0",
+          "version": "0.1.1",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -217,8 +217,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "wifi.rvx",
-            "sha256": "50f03218507437a7c5ed11514fde897fdc69d823775ab5efdd8f8f216712bd2f",
-            "size": 21448
+            "sha256": "9e7d549d249c61f4c8a3a064c46d1353870d7f95de37b7ec7b318986e30060dd",
+            "size": 21636
           }
         }
       ]
@@ -231,7 +231,7 @@
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "0.5.1",
+          "version": "0.5.2",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -239,8 +239,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "youtube-music.rvx",
-            "sha256": "ab922ef304277eeddb1dc117f586bfd0ba0295b62d6f1f1f617ee0dded9436b2",
-            "size": 34188
+            "sha256": "02b8f44e82c9f61695cc4fe5c37fb4c6e9053151674b1c40ce48ec3d0f7fdd83",
+            "size": 34380
           },
           "linux": {
             "url": "linux/youtube-music.tar.gz",
