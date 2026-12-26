@@ -65,6 +65,7 @@ ROCKBOX_ADDONS = [
     ("bluetooth", "Bluetooth", "bluetooth.rock"),
     ("power_off", "Power Off", "power_off.rock"),
     ("report_bug", "Report a Bug", "report_bug.rock"),
+    ("themes", "Get Themes", "themes.rock"),
     ("wi-fi", "Wi-Fi", "wi-fi.rock"),
     ("youtube_music", "YouTube Music", "youtube_music.rock"),
 ]
