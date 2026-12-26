@@ -161,6 +161,7 @@ BUILT = [
     (POC / "iridium-rbensure", "usr/bin/iridium-rbensure", 0o755),
     (POC / "iridium-rockbox-addons", "usr/bin/iridium-rockbox-addons", 0o755),
     (POC / "iridium-themes", "usr/bin/iridium-themes", 0o755),
+    (POC / "iridium-colourway", "usr/bin/iridium-colourway", 0o755),
     (POC / "iridium-fetch", "usr/bin/iridium-fetch", 0o755),
     # One installer for games, apps and extensions (Extras in RepriseOS and
     # Iridium's own menus both call it).
@@ -408,6 +409,37 @@ def stage_rockbox_themes(stage: Path) -> None:
         for path in sorted(src.iterdir()):
             if path.is_file() and path.suffix in (".zip", ".gz"):
                 put(stage, f"{dest}/{sub}/{path.name}", path.read_bytes(), 0o644)
+
+
+# Y2 colourway icons built by tools/y2-colourways from transparent front
+# renders (firmware/y2-colourways). The picker and volume icons read
+# /usr/share/iridium/y2-colourways/<name>/Y2.ico and Y2.icns.
+Y2_COLOURS_SRC = Path(__file__).resolve().parent / "y2-colourways"
+
+
+def stage_y2_colourways(stage: Path) -> None:
+    """Copy generated Y2 colourway icons to /usr/share/iridium/y2-colourways."""
+    catalog = Y2_COLOURS_SRC / "catalog.tsv"
+    if not catalog.is_file():
+        return
+    dest = "usr/share/iridium/y2-colourways"
+    put(stage, f"{dest}/catalog.tsv", catalog.read_bytes(), 0o644)
+    for line in catalog.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        cols = line.split("\t")
+        if len(cols) < 5:
+            continue
+        name, _, _, ico, icns = cols[:5]
+        ico_path = Y2_COLOURS_SRC / ico
+        icns_path = Y2_COLOURS_SRC / icns
+        picker = Y2_COLOURS_SRC / f"{name}.bin"
+        if ico_path.is_file():
+            put(stage, f"{dest}/{name}/Y2.ico", ico_path.read_bytes(), 0o644)
+        if icns_path.is_file():
+            put(stage, f"{dest}/{name}/Y2.icns", icns_path.read_bytes(), 0o644)
+        if picker.is_file():
+            put(stage, f"{dest}/{name}/picker.bin", picker.read_bytes(), 0o644)
 
 
 def stage_rockbox_addons(stage: Path, folder: str, reference: bytes | None) -> None:
@@ -662,6 +694,7 @@ def main() -> int:
             put(stage, "data/podium/rb/rockbox.bin", from_rockbox(args.rockbox, stage), 0o644)
         stage_rockbox_builds(stage, args.rockbox_build)
         stage_rockbox_themes(stage)
+        stage_y2_colourways(stage)
         for src, rel, mode in staged_files():
             put(stage, rel, src.read_bytes(), mode)
         stage_owner_key(stage, args.key)

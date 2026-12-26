@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""y2-colourways: turn Y2 front renders into computer volume icons.
+
+Reads transparent front-facing PNG renders from firmware/y2-colourways/
+(one <name>.png per Innioasis Y2 colourway) and writes, for each:
+
+  <name>.ico     Windows icon: 16, 32, 48 (32-bit BMP), 64, 128, 256 (PNG)
+  <name>.icns    macOS icon: icp4..ic14 PNG chunks (16 to 1024)
+  <name>.bin     160x160 RGB565 little-endian picker picture
+
+and catalog.tsv (name, label, png, ico, icns, accent). Optional labels.tsv
+and accents.tsv in the same folder map a name to its display label and
+accent colour; without them the label is the name in title case and the
+accent is #000000.
+
+No Pillow or other package is needed: only zlib and struct. PNG input
+must be 8-bit RGB or RGBA, non-interlaced, with an alpha channel for
+RGBA (RGB is treated as opaque). Usage:
+
+    tools/y2-colourways [FOLDER]
+"""
+
+from __future__ import annotations
+
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DIR = ROOT / "firmware" / "y2-colourways"
+
+ICO_SIZES = (16, 32, 48, 64, 128, 256)
+ICO_PNG_FROM = 64
+ICNS_CHUNKS = (
+    ("icp4", 16), ("icp5", 32), ("icp6", 64),
+    ("ic07", 128), ("ic08", 256), ("ic09", 512), ("ic10", 1024),
+    ("ic11", 32), ("ic12", 64), ("ic13", 256), ("ic14", 512),
+)
+PICKER_SIZE = 160
+
+
+def png_chunks(data: bytes):
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG file")
+    pos = 8
+    while pos + 8 <= len(data):
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + length]
+        if pos + 12 + length > len(data):
+            raise ValueError("truncated PNG chunk")
+        yield kind, body
+        pos += 12 + length
+        if kind == b"IEND":
+            break
+
+
+def decode_png(path: Path):
+    """Return (width, height, rgba_rows)."""
+    data = path.read_bytes()
+    ihdr = None
+    idat = bytearray()
+    for kind, body in png_chunks(data):
+        if kind == b"IHDR":
+            ihdr = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            idat.extend(body)
+        elif kind == b"IEND":
+            break
+    if not ihdr:
+        raise ValueError("PNG has no IHDR")
+    width, height, depth, color, comp, filt, interlace = ihdr
+    if depth != 8 or color not in (2, 6) or comp != 0 or filt != 0:
+        raise ValueError("need 8-bit RGB or RGBA, non-interlaced PNG")
+    if interlace != 0:
+        raise ValueError("interlaced PNG is not supported; export a non-interlaced PNG")
+    channels = 4 if color == 6 else 3
+    raw = zlib.decompress(bytes(idat))
+    stride = width * channels
+    if len(raw) < (stride + 1) * height:
+        raise ValueError("PNG pixel data is short")
+    prev = bytearray(stride)
+    rows = []
+    pos = 0
+    for _ in range(height):
+        ftype = raw[pos]
+        pos += 1
+        line = bytearray(raw[pos:pos + stride])
+        pos += stride
+        if ftype == 1:  # Sub
+            for i in range(channels, stride):
+                line[i] = (line[i] + line[i - channels]) & 255
+        elif ftype == 2:  # Up
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 255
+        elif ftype == 3:  # Average
+            for i in range(stride):
+                left = line[i - channels] if i >= channels else 0
+                line[i] = (line[i] + ((left + prev[i]) >> 1)) & 255
+        elif ftype == 4:  # Paeth
+            for i in range(stride):
+                a = line[i - channels] if i >= channels else 0
+                b = prev[i]
+                c = prev[i - channels] if i >= channels else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                line[i] = (line[i] + pr) & 255
+        elif ftype != 0:
+            raise ValueError(f"bad PNG filter {ftype}")
+        if channels == 4:
+            rows.append(bytes(line))
+        else:
+            out = bytearray(width * 4)
+            for x in range(width):
+                out[x * 4:x * 4 + 3] = line[x * 3:x * 3 + 3]
+                out[x * 4 + 3] = 255
+            rows.append(bytes(out))
+        prev = line
+    return width, height, rows
+
+
+def resample(rows, width, height, size):
+    """Nearest-neighbour square resize, centre-cropped from the middle."""
+    side = min(width, height)
+    x0 = (width - side) // 2
+    y0 = (height - side) // 2
+    out = []
+    for dy in range(size):
+        sy = y0 + dy * side // size
+        src = rows[sy]
+        line = bytearray(size * 4)
+        for dx in range(size):
+            sx = x0 + dx * side // size
+            line[dx * 4:dx * 4 + 4] = src[sx * 4:sx * 4 + 4]
+        out.append(bytes(line))
+    return out
+
+
+def make_png(size, rows) -> bytes:
+    raw = bytearray()
+    for row in rows:
+        raw.append(0)
+        raw.extend(row)
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return (struct.pack(">I", len(body)) + kind + body +
+                struct.pack(">I", zlib.crc32(kind + body) & 0xffffffff))
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) +
+            chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
+
+
+def make_dib(size, rows) -> bytes:
+    header = struct.pack(
+        "<IiiHHIIiiII", 40, size, size * 2, 1, 32, 0, size * size * 4, 0, 0, 0, 0)
+    xor = bytearray()
+    for y in range(size - 1, -1, -1):
+        row = rows[y]
+        for x in range(size):
+            r, g, b, a = row[x * 4:x * 4 + 4]
+            xor.extend((b, g, r, a))
+    and_stride = ((size + 31) // 32) * 4
+    mask = bytes(and_stride * size)
+    return header + bytes(xor) + mask
+
+
+def make_ico(images) -> bytes:
+    entries = []
+    blobs = []
+    offset = 6 + 16 * len(ICO_SIZES)
+    for size in ICO_SIZES:
+        if size >= ICO_PNG_FROM:
+            blob = make_png(size, images[size])
+        else:
+            blob = make_dib(size, images[size])
+        w = 0 if size == 256 else size
+        entries.append(struct.pack("<BBBBHHII", w, w, 0, 0, 1, 32, len(blob), offset))
+        blobs.append(blob)
+        offset += len(blob)
+    return struct.pack("<HHH", 0, 1, len(ICO_SIZES)) + b"".join(entries) + b"".join(blobs)
+
+
+def make_icns(images) -> bytes:
+    chunks = []
+    for kind, size in ICNS_CHUNKS:
+        blob = make_png(size, images[size])
+        chunks.append(kind.encode("ascii") + struct.pack(">I", len(blob) + 8) + blob)
+    body = b"".join(chunks)
+    return b"icns" + struct.pack(">I", len(body) + 8) + body
+
+
+def make_picker(rows) -> bytes:
+    """160x160 RGB565, little-endian, row major."""
+    small = resample(rows, len(rows[0]) // 4, len(rows), PICKER_SIZE)
+    out = bytearray()
+    for row in small:
+        for x in range(PICKER_SIZE):
+            r, g, b, a = row[x * 4:x * 4 + 4]
+            if a < 128:  # checker-free: transparent becomes black
+                r = g = b = 0
+            v = ((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3)
+            out.extend(struct.pack("<H", v))
+    return bytes(out)
+
+
+def read_map(folder: Path, filename: str) -> dict[str, str]:
+    path = folder / filename
+    result = {}
+    if not path.is_file():
+        return result
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) >= 2:
+            result[parts[0].strip()] = parts[1].strip()
+    return result
+
+
+def build(folder: Path) -> int:
+    names = sorted(p.stem for p in folder.glob("*.png") if p.is_file())
+    if not names:
+        print(f"y2-colourways: no PNG files in {folder}", file=sys.stderr)
+        return 1
+    labels = read_map(folder, "labels.tsv")
+    accents = read_map(folder, "accents.tsv")
+    rows = []
+    for name in names:
+        png = folder / f"{name}.png"
+        width, height, pixels = decode_png(png)
+        if width < 512 or height < 512 or width != height:
+            print(f"y2-colourways: {png.name} should be a square of at least 512x512",
+                  file=sys.stderr)
+            return 1
+        sizes = {}
+        for size in sorted(set(ICO_SIZES) | {s for _, s in ICNS_CHUNKS} | {PICKER_SIZE}):
+            sizes[size] = resample(pixels, width, height, size)
+        ico = make_ico(sizes)
+        icns = make_icns(sizes)
+        picker = make_picker(pixels)
+        (folder / f"{name}.ico").write_bytes(ico)
+        (folder / f"{name}.icns").write_bytes(icns)
+        (folder / f"{name}.bin").write_bytes(picker)
+        label = labels.get(name, name.replace("-", " ").title())
+        accent = accents.get(name, "#000000")
+        if not (accent.startswith("#") and len(accent) == 7):
+            print(f"y2-colourways: accent for {name} is not #rrggbb", file=sys.stderr)
+            return 1
+        rows.append((name, label, f"{name}.png", f"{name}.ico", f"{name}.icns", accent))
+    lines = ["# name\tlabel\tpng\tico\ticns\taccent\n"]
+    for row in rows:
+        lines.append("\t".join(row) + "\n")
+    (folder / "catalog.tsv").write_text("".join(lines), encoding="utf-8")
+    print(f"y2-colourways: {len(rows)} colourway(s) in {folder}")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    folder = Path(argv[1]) if len(argv) > 1 else DEFAULT_DIR
+    if not folder.is_dir():
+        print(f"y2-colourways: folder not found: {folder}", file=sys.stderr)
+        return 1
+    try:
+        return build(folder)
+    except (OSError, ValueError, zlib.error) as exc:
+        print(f"y2-colourways: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

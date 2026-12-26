@@ -1,8 +1,10 @@
 # Y2 colourways: pick your Y2 colour and show it as the volume icon
 
-**Status:** Plan (plus a converter tool, `tools/y2-colourways`, once the
-renders are in the repository) — the Iridium menu page and the Windows/
-macOS volume icons are not implemented or tried on a computer yet.  
+**Status:** Converter and drive helper built and tested on the host
+(`tools/y2-colourways`, `firmware/poc/iridium-colourway`,
+`firmware/poc/tests/test-y2-colourways.sh` PASS). No colourway renders
+are in the repository yet; the Iridium menu page and the Windows/macOS
+volume icons have not been tried on a device or computer.  
 **Date:** 2026-12-26.  
 **Request:** Owner, 26 December 2026: add an interface in the Iridium
 Menu using front-facing renders of the Innioasis Y2 in every colourway,
@@ -139,7 +141,10 @@ The picker draws on the Iridium desktop screen (320x240, RGB565):
 The menu row and screen drawing live in `iridium-desktop` /
 `podium-conduit` (Claude's working area). This plan defines the data and
 command contract; the implementation is a separate change that should not
-be mixed with other edits in those files.
+be mixed with other edits in those files. `tools/y2-colourways` and
+`iridium-colourway` are already committed and their host test passes;
+`install-vpod.py` ships the helper and stages any icons present in
+`firmware/y2-colourways/` (it does nothing while the folder is absent).
 
 ## 5. Files and sizes
 
