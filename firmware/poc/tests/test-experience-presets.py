@@ -109,6 +109,13 @@ def make_stub_release(root: Path) -> tuple[Path, Path, Path]:
                     f"  is_download: true\n"
                     f"  linear_start_addr: {addr}\n"
                     f"  partition_size: 0x8000000\n")
+    rows.append("- partition_index: SYS4\n"
+                "  partition_name: LOGO\n"
+                "  file_name: NONE\n"
+                "  is_download: false\n"
+                "  linear_start_addr: 0x4400000\n"
+                "  physical_start_addr: 0x4400000\n"
+                "  partition_size: 0x300000\n")
     scatter = "\n".join(rows)
     (release / "MT6582_Android_scatter.txt").write_text(scatter)
     (release / "MT6582_preserve_data_scatter.txt").write_text(scatter)
