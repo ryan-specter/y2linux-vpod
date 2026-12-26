@@ -50,6 +50,11 @@
 #                            one line each: the HLE accessories the layer presents
 #   acc-mic on|off           present (or withdraw) the microphone accessory
 #   acc-fm on|off            present (or withdraw) the FM radio remote; the guest tunes
+#   fm-state                 available, jack, mode, tuner power, kHz, signal, stereo
+#   fm-jack                  1 when a plug is in the 3.5mm jack (the FM antenna)
+#   fm-mode [native|iridium] print or choose the FM mode: native = the guest's
+#                            own Radio screen through the virtual remote; iridium
+#                            = Iridium's own FM player
 #   mic-source [internal|bluetooth]  print or choose the microphone preference
 #   mic-refresh              re-pick the microphone capture device for the
 #                            preference, with fallback to the other source
@@ -132,6 +137,10 @@ ENHANCE_FILE=${PODIUM_ENHANCE_FILE:-/data/iridium/enhance}
 # remote's SetTunerCtrl/SetTunerFreq writes these, so the guest tunes the same
 # tuner whose capture ALSA feeds into its radio app.
 FM_SYSFS=${PODIUM_FM_SYSFS:-/sys/devices/platform/18070000.connectivity/fm}
+FM_FREQ_FILE=${PODIUM_FM_FREQ_FILE:-/data/podium/fm-frequency}
+FM_STATIONS_FILE=${PODIUM_FM_STATIONS_FILE:-/data/podium/fm-stations}
+FM_MODE_FILE=${PODIUM_FM_MODE_FILE:-/data/podium/fm-mode}
+FM_REQUEST_FILE=${PODIUM_FM_REQUEST:-/run/podium/fm-request}
 
 # The foreground guest as the capability table names it. The mode file is the
 # same one the front end and the config directories use, so an accessory the
@@ -339,6 +348,59 @@ fm_available() {
     [ -s "$ACC_DIR/fm.pcm" ] && return 0
     [ -e "$FM_SYSFS/power" ] && return 0
     arecord -l 2>/dev/null | grep -q 'FM Capture'
+}
+
+# 1 when a plug is in the 3.5mm jack. The jack is also the FM antenna.
+# podium-emulator publishes the Y2Audio Headphone switch in
+# /run/podium/headphones; PODIUM_DOCK_JACK overrides it for tests.
+fm_jack() {
+    v=${PODIUM_DOCK_JACK:-}
+    if [ -n "$v" ]; then [ "$v" = 0 ] && return 1 || return 0; fi
+    f=${PODIUM_JACK_FILE:-/run/podium/headphones}
+    if [ -r "$f" ]; then
+        v=$(tr -d ' \r\n' < "$f" 2>/dev/null) || :
+        [ "$v" = 1 ] && return 0
+        [ "$v" = 0 ] && return 1
+    fi
+    if [ -r /sys/class/switch/h2w/state ]; then
+        v=$(tr -d ' \r\n' < /sys/class/switch/h2w/state 2>/dev/null) || :
+        case "$v" in ''|*[!0-9xXa-fA-F]*) ;; *) [ $((v & 2)) -ne 0 ] && return 0 || return 1;; esac
+    fi
+    return 1
+}
+
+# native: the emulated iPod Radio Remote; iridium: the Iridium FM player.
+# The default follows the guest: Rockbox and forks get the Iridium player,
+# the iPod software gets its own Radio screen.
+fm_mode_now() {
+    v=$(state_read "$FM_MODE_FILE" '')
+    case "$v" in native|iridium) printf '%s\n' "$v"; return;; esac
+    case "$(guest_now)" in rockbox|rockbox:*) printf 'iridium\n';; *) printf 'native\n';; esac
+}
+
+fm_state_print() {
+    printf 'available\t%s\n' "$(fm_available && echo 1 || echo 0)"
+    printf 'jack\t%s\n' "$(fm_jack && echo 1 || echo 0)"
+    printf 'mode\t%s\n' "$(fm_mode_now)"
+    if fm_available; then
+        p=$(cat "$FM_SYSFS/power" 2>/dev/null | tr -d ' \r\n') || :
+        printf 'powered\t%s\n' "${p:-0}"
+        k=$(cat "$FM_SYSFS/frequency" 2>/dev/null | tr -d ' \r\n') || :
+        printf 'khz\t%s\n' "${k:-0}"
+        if [ "${p:-0}" = 1 ]; then
+            s=$(cat "$FM_SYSFS/signal" 2>/dev/null) || :
+            case "$s" in
+            rssi_dbm=*)
+                dbm=${s#rssi_dbm=}; dbm=${dbm%% *}
+                st=${s##*stereo=}
+                printf 'signal\t%s\n' "$dbm"
+                printf 'stereo\t%s\n' "$st";;
+            esac
+        fi
+    fi
+    c=$(capture_device fm 2>/dev/null) || c=
+    c=${c#alsa:}
+    printf 'capture\t%s\n' "${c:-plughw:0,2}"
 }
 
 # The ALSA capture the kernel exposes, as acc.c's arecord needs it. "card 0:
@@ -891,6 +953,87 @@ mic-watch)
     done
     rm -f "$MIC_WATCH_PID" 2>/dev/null || :
     exit 0;;
+fm-state)
+    fm_state_print;;
+fm-jack)
+    fm_jack && echo 1 || echo 0;;
+fm-mode)
+    if [ $# -ge 2 ]; then
+        case "$2" in native|iridium) ;; *) fail usage;; esac
+        state_write "$FM_MODE_FILE" "$2" || fail "could not save the FM radio mode"
+        ok
+    fi
+    fm_mode_now;;
+fm-power)
+    case "${2:-}" in on|off) ;; *) fail usage;; esac
+    fm_available || fail "no FM tuner: the MT6627 device or FM Capture PCM is missing"
+    if [ "$2" = on ]; then
+        [ -w "$FM_SYSFS/power" ] || fail "the FM tuner is not writable"
+        if ! printf '1\n' > "$FM_SYSFS/power" 2>/dev/null; then
+            err=$(cat "$FM_SYSFS/state" 2>/dev/null) || :
+            fail "FM tuner did not power on${err:+ ($err)}"
+        fi
+        p=$(cat "$FM_SYSFS/power" 2>/dev/null | tr -d ' \r\n') || :
+        [ "$p" = 1 ] || fail "FM tuner did not power on"
+        khz=$(state_read "$FM_FREQ_FILE" '')
+        case "$khz" in ''|*[!0-9]*) khz=;; esac
+        [ -n "$khz" ] && printf '%s\n' "$khz" > "$FM_SYSFS/frequency" 2>/dev/null || :
+    else
+        printf '0\n' > "$FM_SYSFS/power" 2>/dev/null || :
+    fi
+    ok;;
+fm-tune)
+    khz=${2:-}
+    case "$khz" in ''|*[!0-9]*) fail usage;; esac
+    [ "$khz" -ge 87500 ] && [ "$khz" -le 108000 ] || fail "frequency out of the FM band"
+    [ $((khz % 50)) -eq 0 ] || fail "frequency must be a multiple of 50 kHz"
+    p=$(cat "$FM_SYSFS/power" 2>/dev/null | tr -d ' \r\n') || :
+    if [ "${p:-0}" = 1 ]; then
+        printf '%s\n' "$khz" > "$FM_SYSFS/frequency" 2>/dev/null || fail "could not tune to $khz kHz"
+    else
+        [ -e "$FM_SYSFS/frequency" ] && printf '%s\n' "$khz" > "$FM_SYSFS/frequency" 2>/dev/null || :
+    fi
+    state_write "$FM_FREQ_FILE" "$khz" || :
+    printf 'khz\t%s\n' "$khz"
+    ok;;
+fm-seek)
+    dir=${2:-}
+    case "$dir" in up|down) ;; *) fail usage;; esac
+    p=$(cat "$FM_SYSFS/power" 2>/dev/null | tr -d ' \r\n') || :
+    [ "${p:-0}" = 1 ] || fail "the tuner is off"
+    printf '%s\n' "$dir" > "$FM_SYSFS/seek" 2>/dev/null || fail "seek found no station"
+    khz=$(cat "$FM_SYSFS/frequency" 2>/dev/null | tr -d ' \r\n') || :
+    [ -n "$khz" ] && state_write "$FM_FREQ_FILE" "$khz" || :
+    printf 'khz\t%s\n' "${khz:-0}"
+    ok;;
+fm-scan)
+    step=${2:-100}
+    case "$step" in 50|100) ;; *) fail usage;; esac
+    p=$(cat "$FM_SYSFS/power" 2>/dev/null | tr -d ' \r\n') || :
+    [ "${p:-0}" = 1 ] || fail "the tuner is off"
+    printf '%s\n' "$step" > "$FM_SYSFS/scan" 2>/dev/null || fail "the band scan failed"
+    scan=$(cat "$FM_SYSFS/scan" 2>/dev/null) || scan=
+    tmp="${FM_STATIONS_FILE}.new.$$"
+    mkdir -p "${FM_STATIONS_FILE%/*}" 2>/dev/null || :
+    if : > "$tmp" 2>/dev/null; then
+        printf '%s\n' "$scan" | while read -r k d; do
+            [ -n "$k" ] && printf '%s\t%s\n' "$k" "$d"
+        done > "$tmp"
+        mv -f "$tmp" "$FM_STATIONS_FILE" 2>/dev/null || rm -f "$tmp"
+    else
+        printf '%s\n' "$scan" | while read -r k d; do
+            [ -n "$k" ] && printf '%s\t%s\n' "$k" "$d"
+        done
+    fi
+    if [ -r "$FM_STATIONS_FILE" ]; then cat "$FM_STATIONS_FILE"; fi
+    ok;;
+fm-stations)
+    [ -r "$FM_STATIONS_FILE" ] && cat "$FM_STATIONS_FILE"
+    :;;
+fm-open)
+    mkdir -p "${FM_REQUEST_FILE%/*}" 2>/dev/null || :
+    : > "$FM_REQUEST_FILE" 2>/dev/null || fail "could not ask the player to start FM radio"
+    ok;;
 acc-fm)
     case "${2:-}" in on|off) ;; *) fail usage;; esac
     [ -z "${3:-}" ] || fail "the guest controls FM tuning; acc-fm only attaches the radio remote"
