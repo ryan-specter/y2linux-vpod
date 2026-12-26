@@ -110,7 +110,7 @@ stage_profile() {
     # A build with no plugin at all gives nothing to copy a plugin header from.
     [ -n "$ref" ] || return 0
 
-    for name in better_keyboard.rock bluetooth.rock credits.rock power_off.rock report_bug.rock themes.rock wi-fi.rock youtube_music.rock; do
+    for name in better_keyboard.rock bluetooth.rock credits.rock power_off.rock report_bug.rock wi-fi.rock youtube_music.rock; do
         src=$(native_src "$name" 2>/dev/null) || src=
         dst="$apps/$name"
         if [ -n "$src" ] && same_abi "$src" "$ref"; then
@@ -122,12 +122,14 @@ stage_profile() {
             wi-fi.rock) page=2;;
             youtube_music.rock) page=5;;
             report_bug.rock) page=6;;
-            *) continue;;    # Get Themes, Credits and Power Off have no fallback page
+            *) continue;;    # Credits and Power Off have no fallback page
         esac
         gen_plugin "$ref" "$page" "$dst" || :
     done
 
     gen_plugin "$ref" 4 "$apps/audio_output.rock" || :
+    # Get Themes is shelved: take our add-on out of a profile that got it earlier.
+    rm -f "$apps/themes.rock" 2>/dev/null || :
     # Openers of an earlier Iridium for its menu, the wireless page and the Wi-Fi set-up.
     # The add-ons above took their place; an owner's own file of that name stays.
     for name in iridium wireless wifi-setup; do
