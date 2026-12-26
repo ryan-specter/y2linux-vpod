@@ -5281,7 +5281,7 @@ static int space_page(struct panel *p, struct inputs *in, long total_mb, long mi
         for (int i = 0; i < 2; i++) {
             int y = 144 + i * 26;
             snprintf(line, sizeof line, "%.1f GB", side[i].mb / 1024.0);
-            ir_text(&c, &UI_SMALL, 20, y + 2, side[i].name, 0xFFFFFFu, 108);
+            ir_text(&c, &UI_SMALL, 20, y, side[i].name, 0xFFFFFFu, 108);
             ir_text(&c, &UI_HEAD, 130, y, line, 0xFFFFFFu, 90);
             if (side[i].used >= 0) {
                 snprintf(line, sizeof line, "%.1f GB used", side[i].used / 1024.0);
