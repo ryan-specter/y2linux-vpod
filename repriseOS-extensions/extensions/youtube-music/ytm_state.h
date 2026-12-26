@@ -20,6 +20,7 @@ struct ytm_song {
     char title[96];
     char artist[64];
     int seconds; /* -1 when YouTube does not say */
+    uint8_t here; /* on the iPod, since the list it is in was opened */
 };
 
 struct ytm_playlist {
@@ -56,6 +57,9 @@ int ytm_read_song(struct ytm_song *song, const char *line);
 /* The answers to a search or a playlist, and to the list of playlists. */
 void ytm_read_songs(struct ytm *m, const char *reply);
 void ytm_read_playlists(struct ytm *m, const char *reply);
+
+/* The song `id` is on the iPod now: tick it where it is listed. */
+void ytm_song_here(struct ytm *m, const char *id);
 
 /* How many songs "1,204 songs" says; 0 when it says nothing. */
 uint32_t ytm_count(const char *songs);

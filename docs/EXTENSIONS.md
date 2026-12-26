@@ -268,8 +268,9 @@ How an extension asks Linux for something, with every call and answer, is in
 [IRIDIUM-REPRISE-BRIDGE.md](IRIDIUM-REPRISE-BRIDGE.md).
 
 1. Start from an existing extension under `firmware/rvx/` or `repriseOS-extensions/extensions/`; keep the shared helpers (`job.c`, `working.c`, `online.c`, `radio.c`) in `repriseOS-extensions/extensions/shared/`.
+   For the look of the iPod's own pages there are three more: `ipod_page.c` (the silver title bar, the two bold types, one step of the wheel for one row, and letters for names that come from outside), `tall_list.c` (rows with a picture, a title and a line, as in Music > Search) and `keyboard.c` (the letter tray). Their measures are the iPod's, to the pixel: `docs/evidence/2026-12-26-search-page/`.
 2. Give `manifest.toml` a unique lowercase `id`, a `version`, a valid `repository` URL, `firmware_id = "660eb6ff"`, and as `api` the lowest version that has what you call (ours say 2.4 to 2.12; RepriseOS 0.5.5 offers 2.21). The SDK rejects unknown keys and requires `repository` in this version.
-3. Build it with `tools/build-rvx --sdk <sdk> <source-dir>`.
+3. Build it with `tools/build-rvx --sdk <sdk> <source-dir>`, and with a compiler whose helper library is ARMv5 (Debian: `gcc-arm-linux-gnueabi`). The iPod's processor ends at a division helper made for ARMv7; `build-rvx` refuses such a build.
 4. Add `("<id>", path-to-rvx)` to `OWN` in `tools/pack-own-extensions`; add `LINUX_PAYLOADS` when it carries Linux files.
 5. Run `python3 tools/pack-own-extensions`. The new `.rvx` appears in `packages/`, the catalog entry appears, and the next first-install zip embeds it under `/data/podium/own-extensions/`.
 6. Publish the packages folder in `ryan-specter/y2linux-vpod`. Existing devices see the new version on their next catalog refresh; Update Extensions or installing from Get More stages it.

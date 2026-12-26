@@ -130,6 +130,7 @@ int ytm_read_song(struct ytm_song *song, const char *line)
     text_field(line, 3, song->artist, sizeof song->artist);
     radio_field(line, 1, length, sizeof length);
     song->seconds = seconds_of(length);
+    song->here = 0;
     return 1;
 }
 
@@ -181,4 +182,11 @@ int ytm_read_file(const char *reply, char *name, uint32_t capacity, uint32_t *by
         return 0;
     *bytes = number(size);
     return *bytes != 0;
+}
+
+void ytm_song_here(struct ytm *m, const char *id)
+{
+    for (uint32_t i = 0; i < m->song_count; i++)
+        if (same(m->songs[i].id, id))
+            m->songs[i].here = 1;
 }

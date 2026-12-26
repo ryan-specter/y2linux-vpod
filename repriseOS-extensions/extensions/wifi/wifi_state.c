@@ -24,23 +24,12 @@ static int looks_like_mac(const char *s)
     return s && s[0] && s[1] && s[2] == ':' && s[3] && s[4] && s[5] == ':';
 }
 
+/* What the row of a network says at its right end. The strength needs no number:
+ * the tool sends the strongest network first. */
 static void net_update_detail(struct wifi_net *n)
 {
-    if (n->connected) {
-        radio_copy(n->detail, sizeof n->detail, "Connected");
-        return;
-    }
-    n->detail[0] = 0;
-    if (n->secure)
-        radio_copy(n->detail, sizeof n->detail, "Lock");
-    else
-        radio_copy(n->detail, sizeof n->detail, "Open");
-    if (n->signal[0]) {
-        radio_add(n->detail, sizeof n->detail, " ");
-        radio_add(n->detail, sizeof n->detail, n->signal);
-    } else if (n->saved) {
-        radio_copy(n->detail, sizeof n->detail, "Saved");
-    }
+    radio_copy(n->detail, sizeof n->detail,
+               n->connected ? "Connected" : n->saved ? "Saved" : n->secure ? "Password" : "Open");
 }
 
 static struct wifi_net *find_or_add_net(struct wifi_model *m, const char *ssid)

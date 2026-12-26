@@ -121,6 +121,16 @@ int main(void)
     playlist_add("#EXTM3U\n/a.mp3", "x", &song, "b.m4a", next, sizeof next);
     assert(!strncmp(next, "#EXTM3U\n/a.mp3\n#EXTINF:", 23));
 
+    /* A song that was downloaded is ticked in the list it came from, until that list is
+     * read again. */
+    ytm_read_songs(&m, "aaaaaaaaaaa\t3:20\tOne\tA\tB\nbbbbbbbbbbb\t3:20\tTwo\tA\tB\nok\n");
+    assert(m.song_count == 2 && !m.songs[0].here && !m.songs[1].here);
+    ytm_song_here(&m, "bbbbbbbbbbb");
+    ytm_song_here(&m, "ccccccccccc");
+    assert(!m.songs[0].here && m.songs[1].here);
+    ytm_read_songs(&m, "bbbbbbbbbbb\t3:20\tTwo\tA\tB\nok\n");
+    assert(m.song_count == 1 && !m.songs[0].here);
+
     puts("test_ytm_state: PASS");
     return 0;
 }

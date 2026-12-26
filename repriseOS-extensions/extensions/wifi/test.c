@@ -78,6 +78,9 @@ int radio_trap(uintptr_t addr)
     return (int)n;
 }
 
+/* The iPod's side of ipod_page.h: a click of the wheel is what the test says. */
+int page_steps(const struct rv_input *input) { return input->delta; }
+
 int main(void)
 {
     struct wifi_model m;
@@ -85,24 +88,24 @@ int main(void)
     wifi_model_init(&m);
     assert(strcmp(wifi_model_pane_caption(&m), "Wi-Fi Networks") == 0);
 
-    mock.state_reply = "COMPLETED\tNo. 46\t192.168.1.229\n";
-    mock.saved_reply = "0\tNo. 46\t[CURRENT]\n";
+    mock.state_reply = "COMPLETED\tHome\t192.0.2.7\n";
+    mock.saved_reply = "0\tHome\t[CURRENT]\n";
     mock.scan_reply =
-        "aa:bb:cc:dd:ee:01\t-48\t1\tNo. 46\n"
+        "aa:bb:cc:dd:ee:01\t-48\t1\tHome\n"
         "aa:bb:cc:dd:ee:02\t-65\t0\tCafeGuest\n"
         "aa:bb:cc:dd:ee:03\t-72\t1\tLockedNet\n";
     mock.act_reply = "ok\n";
 
     wifi_model_scan(&m);
     assert(m.powered == 1);
-    assert(strcmp(m.status_detail, "No. 46 (192.168.1.229)") == 0);
-    assert(strcmp(wifi_model_pane_caption(&m), "No. 46") == 0);
+    assert(strcmp(m.status_detail, "Home (192.0.2.7)") == 0);
+    assert(strcmp(wifi_model_pane_caption(&m), "Home") == 0);
     assert(m.net_count == 3);
-    assert(strcmp(m.nets[0].ssid, "No. 46") == 0);
+    assert(strcmp(m.nets[0].ssid, "Home") == 0);
     assert(m.nets[0].connected == 1);
     assert(strcmp(m.nets[0].detail, "Connected") == 0);
-    assert(strcmp(m.nets[1].detail, "Open -65") == 0);
-    assert(strcmp(m.nets[2].detail, "Lock -72") == 0);
+    assert(strcmp(m.nets[1].detail, "Open") == 0);
+    assert(strcmp(m.nets[2].detail, "Password") == 0);
 
     /* A secured network nobody saved needs the password from the caller. */
     assert(wifi_model_needs_password(&m, 2));
@@ -257,6 +260,32 @@ int main(void)
         assert(kb_clear(&k) == KB_UNCHANGED && kb_delete(&k) == KB_UNCHANGED);
         /* Only printable ASCII is typed. */
         assert(kb_type(&k, '\n') == KB_UNCHANGED && k.len == 0);
+    }
+
+    /* A search: the iPod's own tray. */
+    {
+        struct kb k;
+        struct rv_input ev = {.kind = RV_INPUT_PRESS, .button = RV_BUTTON_NEXT};
+        char buf[4];
+
+        kb_reset(&k, KB_FIND);
+        assert(k.appear == 0); /* it comes with its page */
+        assert(kb_key_count(&k) == 37 && strcmp(kb_key_label(&k, 0, buf), "A") == 0);
+        assert(strcmp(kb_key_label(&k, 26, buf), "SPC") == 0);
+        kb_press(&k);
+        assert(strcmp(k.text, "a") == 0); /* small letters */
+        assert(kb_input(&k, &ev) == KB_CHANGED && strcmp(k.text, "a ") == 0);
+        assert(kb_wheel(&k, 100) == KB_CHANGED && k.key == 36);
+        kb_press(&k);
+        assert(strcmp(k.text, "a 9") == 0);
+        ev.button = RV_BUTTON_PREVIOUS;
+        assert(kb_input(&k, &ev) == KB_CHANGED && strcmp(k.text, "a ") == 0);
+        ev.button = RV_BUTTON_PLAY;
+        assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_SYMBOLS && k.key == 0);
+        assert(kb_key_count(&k) == 32); /* no Delete or Done: there are buttons for it */
+        assert(kb_input(&k, &ev) == KB_CHANGED && k.page == KB_LOWER);
+        ev.button = RV_BUTTON_MENU;
+        assert(kb_input(&k, &ev) == KB_IGNORED); /* the page puts the tray away */
     }
 
     puts("wifi unit tests passed");
