@@ -1,0 +1,10 @@
+2026-12-25 14:31:13 desktop: the X server did not start
+2026-12-25 19:23:24 desktop: starting for iridium (root=/data/iridium/desktop)
+2026-12-25 19:23:25 desktop: vPod drive at /media/iPod (/dev/loop1)
+2026-12-25 19:23:36 desktop: the X server did not start
+2026-12-25 19:40:53 desktop: starting for iridium (root=/data/iridium/desktop)
+2026-12-25 19:40:54 desktop: vPod drive at /media/iPod (/dev/loop1)
+2026-12-25 19:40:55 desktop: session on mirror 1024x768
+2026-12-25 19:40:56 desktop: VNC on 127.0.0.1:5901 (proxied on port 5900)
+Openbox-Message: 19:40:56.164: Unable to make directory '/home/iridium/.cache/openbox': Permission denied
+** (pcmanfm:30943): WARNING **: 19:40:59.510: The directory '~/Templates' doesn't exist, ignoring it

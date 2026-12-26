@@ -65,19 +65,20 @@ static __attribute__((unused)) void ir_boot_sky(uint32_t *dst, int width, int he
     }
 }
 
-/* Blend the iPod's Apple logo (64x72) over dst with its top left at (lx0, ly0). */
-static __attribute__((unused)) void ir_boot_logo(uint32_t *dst, int width, int height, int stride,
-                                                 int lx0, int ly0)
+/* Blend an RGBA-run bitmap (rw x rh) over dst with its top-left at (lx0, ly0). */
+static __attribute__((unused)) void ir_boot_blit_rle(uint32_t *dst, int width, int height, int stride,
+                                                     const unsigned char *rle, unsigned rle_len,
+                                                     int rw, int rh, int lx0, int ly0)
 {
-    const unsigned char *p = ir_boot_logo_rle;
+    const unsigned char *p = rle, *end = rle + rle_len;
     int pos = 0;
-    const int total = IR_BOOT_LOGO_W * IR_BOOT_LOGO_H;
-    while (pos < total && p + 5 <= ir_boot_logo_rle + sizeof ir_boot_logo_rle) {
+    const int total = rw * rh;
+    while (pos < total && p + 5 <= end) {
         unsigned count = p[0], r = p[1], g = p[2], b = p[3], a = p[4];
         p += 5;
         while (count-- && pos < total) {
             if (a) {
-                int lx = pos % IR_BOOT_LOGO_W, ly = pos / IR_BOOT_LOGO_W;
+                int lx = pos % rw, ly = pos / rw;
                 int x = lx0 + lx, y = ly0 + ly;
                 if (x >= 0 && x < IR_BOOT_SRC_W && x < width && y >= 0 && y < IR_BOOT_SRC_H && y < height) {
                     uint32_t bg = dst[(size_t)y * stride + x];
@@ -95,6 +96,14 @@ static __attribute__((unused)) void ir_boot_logo(uint32_t *dst, int width, int h
     }
 }
 
+/* Blend the iPod's Apple logo (64x72) over dst with its top left at (lx0, ly0). */
+static __attribute__((unused)) void ir_boot_logo(uint32_t *dst, int width, int height, int stride,
+                                                 int lx0, int ly0)
+{
+    ir_boot_blit_rle(dst, width, height, stride, ir_boot_logo_rle, sizeof ir_boot_logo_rle,
+                     IR_BOOT_LOGO_W, IR_BOOT_LOGO_H, lx0, ly0);
+}
+
 /* Iridium Full paints the word "Iridium" where the Apple logo sits. Child
  * packages and a Full guest start keep the Apple logo. Compile with
  * IR_BOOT_APPLE=0 for the Full splash binary; callers that know the
@@ -105,9 +114,11 @@ static __attribute__((unused)) void ir_boot_logo(uint32_t *dst, int width, int h
 
 static __attribute__((unused)) void ir_boot_wordmark(uint32_t *px, int ly0)
 {
-    struct ir_canvas c = { px, IR_BOOT_SRC_W, IR_BOOT_SRC_H };
-    ir_text_centred(&c, &UI_HEAD, IR_BOOT_SRC_W / 2, ly0 + 40, "Iridium", 0xFFFFFFu,
-                    IR_BOOT_SRC_W - 24);
+    int wx = (IR_BOOT_SRC_W - IR_BOOT_WORDMARK_W) / 2;
+    int wy = ly0 + (IR_BOOT_LOGO_H - IR_BOOT_WORDMARK_H) / 2;
+    ir_boot_blit_rle(px, IR_BOOT_SRC_W, IR_BOOT_SRC_H, IR_BOOT_SRC_W,
+                     ir_boot_wordmark_rle, sizeof ir_boot_wordmark_rle,
+                     IR_BOOT_WORDMARK_W, IR_BOOT_WORDMARK_H, wx, wy);
 }
 
 /* apple: 1 Apple logo, 0 Iridium wordmark. status may be NULL. */

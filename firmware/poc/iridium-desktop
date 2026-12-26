@@ -43,7 +43,10 @@ STATE=${IRIDIUM_STATE:-/data/iridium}
 LOG=${IRIDIUM_DESKTOP_LOG:-/data/podium/logs/desktop.log}
 POINTER=${IRIDIUM_POINTER:-/usr/bin/iridium-pointer}
 KMOD=${IRIDIUM_KMOD:-/data/podium/kmod}
-RUN=/run/iridium
+RUN=${IRIDIUM_DESKTOP_RUN:-/run/iridium}
+VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+PODIUM_DIR=${IRIDIUM_PODIUM_DIR:-/data/podium}
+MOUNTS_FILE=${IRIDIUM_MOUNTS_FILE:-/proc/mounts}
 DISPLAY_NUM=0
 
 # One line to the log with the time.
@@ -97,7 +100,7 @@ bind_desktop_ro() {
     llvm=$DESKTOP_RO/usr/lib/libLLVM.so.22.1
     if [ -f "$llvm" ]; then
         mkdir -p "$ROOT/usr/lib"
-        grep -qsF " $ROOT/usr/lib/libLLVM.so.22.1 " /proc/mounts || {
+        grep -qsF " $ROOT/usr/lib/libLLVM.so.22.1 " "$MOUNTS_FILE" || {
             [ -e "$ROOT/usr/lib/libLLVM.so.22.1" ] || : > "$ROOT/usr/lib/libLLVM.so.22.1"
             mount --bind "$llvm" "$ROOT/usr/lib/libLLVM.so.22.1" || \
                 log "the shared libLLVM did not mount"
@@ -109,7 +112,7 @@ bind_desktop_ro() {
 # /proc/mounts because busybox mountpoint only checks directories.
 unbind_desktop_ro() {
     for m in usr/share usr/lib/libLLVM.so.22.1; do
-        if grep -qsF " $ROOT/$m " /proc/mounts; then
+        if grep -qsF " $ROOT/$m " "$MOUNTS_FILE"; then
             umount "$ROOT/$m" 2>/dev/null || umount -l "$ROOT/$m" 2>/dev/null || :
         fi
     done
@@ -133,7 +136,7 @@ hand_next_mode() {
         act=$(cat "$RUN/panel-action" 2>/dev/null)
         rm -f "$RUN/panel-action"
         if [ "$act" = "mirror" ]; then
-            printf '%s' "desktop" > /data/podium/next-mode
+            printf '%s' "desktop" > "$PODIUM_DIR/next-mode"
             log "switching back to local 480x360 desktop panel"
             return 0
         fi
@@ -149,7 +152,7 @@ hand_next_mode() {
         return 0
         ;;
     esac
-    printf '%s' "$mode" > /data/podium/next-mode
+    printf '%s' "$mode" > "$PODIUM_DIR/next-mode"
     log "switching to $mode after the desktop"
 }
 mount_apps() {
@@ -199,6 +202,7 @@ desktop_storage() {
 # manager. Needs Wi-Fi.
 install_firefox() {
     desktop_storage card-write || :
+    bind_desktop_ro
     bind_host
     if [ ! -f "$APPS_IMG" ]; then
         tmp="$APPS_IMG.new"
@@ -260,16 +264,16 @@ mount_vpod() {
     user=$1
     uid=$(in_root id -u "$user" 2>/dev/null || echo 1000)
     gid=$(in_root id -g "$user" 2>/dev/null || echo 100)
-    if /usr/bin/iridium-vpod mount "$ROOT/media/iPod" any "$uid" "$gid"; then
+    if "$VPOD" mount "$ROOT/media/iPod" any "$uid" "$gid"; then
         # A user-mountable fstab line gives the mount a volume in GIO, and
         # music managers (Rhythmbox's iPod support, through libgpod) only
         # adopt mounts that have one.
-        loop=$(awk -v d="$ROOT/media/iPod" '$2 == d { print $1 }' /proc/mounts)
+        loop=$(awk -v d="$ROOT/media/iPod" '$2 == d { print $1 }' "$MOUNTS_FILE")
         echo "$loop /media/iPod vfat rw,noauto,user 0 0" > "$ROOT/etc/fstab"
         # The MTP responder serves /media/internal/music as its data storage.
         # Binding the already-mounted volume there gives MTP and the desktop
         # one filesystem (and one writer lock) instead of a second mount.
-        if ! /usr/bin/iridium-vpod bind "$ROOT/media/iPod"; then
+        if ! "$VPOD" bind "$ROOT/media/iPod"; then
             log "the MTP view of the vPod drive is not mounted (see vpod-mount.log)"
         fi
         log "vPod drive at /media/iPod ($loop)"
@@ -280,8 +284,8 @@ mount_vpod() {
 
 # Flush and release the vPod drive and its MTP bind.
 umount_vpod() {
-    /usr/bin/iridium-vpod unshare >/dev/null 2>&1
-    /usr/bin/iridium-vpod umount "$ROOT/media/iPod"
+    "$VPOD" unshare >/dev/null 2>&1
+    "$VPOD" umount "$ROOT/media/iPod"
     : > "$ROOT/etc/fstab"
 }
 
@@ -405,7 +409,7 @@ EOF
 # The VNC password, made (8 letters and digits) the first time.
 vnc_password() {
     if [ ! -s "$STATE/vnc.pass" ]; then
-        (umask 077; tr -dc 'A-HJ-NP-Za-km-z2-9' < /dev/urandom | head -c 8 > "$STATE/vnc.pass")
+        (umask 077; LC_ALL=C tr -dc 'A-HJ-NP-Za-km-z2-9' < /dev/urandom | head -c 8 > "$STATE/vnc.pass")
     fi
     cat "$STATE/vnc.pass"
 }
@@ -431,9 +435,11 @@ reset_panel() {
         return 0
     fi
     printf '%s\n' "$now" > "$stamp" 2>/dev/null || :
-    echo 4 > /sys/class/graphics/fb0/blank 2>/dev/null || :
-    sleep 1
-    echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null || :
+    if [ -w /sys/class/graphics/fb0/blank ]; then
+        echo 4 > /sys/class/graphics/fb0/blank 2>/dev/null || :
+        sleep 1
+        echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null || :
+    fi
 }
 
 # Stop every desktop process (inside the root), panel, and pointer.
@@ -447,12 +453,43 @@ kill_session() {
         done
     done
     [ -f "$RUN/pointer.pid" ] && kill "$(cat "$RUN/pointer.pid")" 2>/dev/null
+    [ -f "$RUN/xorg.pid" ] && kill "$(cat "$RUN/xorg.pid")" 2>/dev/null
     sleep 1
     for p in $(pidof Xorg Xvfb); do
         [ "$(readlink /proc/$p/root 2>/dev/null)" = "$ROOT" ] && kill -9 "$p" 2>/dev/null
     done
-    rm -f "$RUN/pointer.pid" "$RUN/session.pid" "$RUN/panel.pid" "$RUN/ctld.pid" "$RUN/desktop-root"
+    rm -f "$RUN/pointer.pid" "$RUN/xorg.pid" "$RUN/session.pid" "$RUN/panel.pid" "$RUN/ctld.pid" "$RUN/desktop-root"
     reset_panel
+}
+
+# Ensure the desktop user's home and XDG/D-Bus/cache directories belong to
+# that user so su - $user (Openbox, Fontconfig, Rofi, D-Bus) can write them.
+ensure_user_home() {
+    user=$1
+    pwline=$(awk -F: -v u="$user" '$1 == u { print $3 ":" $4 ":" $6; exit }' "$ROOT/etc/passwd" 2>/dev/null || :)
+    uid=${pwline%%:*}
+    rest=${pwline#*:}
+    gid=${rest%%:*}
+    uhome=${rest#*:}
+    [ -n "$uid" ] || uid=$(in_root id -u "$user" 2>/dev/null || echo 1000)
+    [ -n "$gid" ] || gid=$(in_root id -g "$user" 2>/dev/null || echo 1000)
+    [ -n "$uhome" ] || uhome="/home/$user"
+    home_path="$ROOT$uhome"
+    mkdir -p "$home_path" "$home_path/.cache" "$home_path/.dbus" \
+        "$home_path/.config" "$home_path/.local" 2>/dev/null || return 0
+    chown -R "$uid:$gid" "$home_path" 2>/dev/null || :
+}
+
+# Stop session processes, restore audio device permissions, flush and unmount
+# vPod storage, release host binds, and release the desktop storage image.
+cleanup_session() {
+    kill_session
+    chgrp 0 /dev/snd/* 2>/dev/null || :
+    chmod 600 /dev/snd/* 2>/dev/null || :
+    umount_vpod
+    unbind_host
+    [ -z "${IRIDIUM_DESKTOP_ROOT:-}" ] && [ -x "$DESKTOP_STORAGE" ] && \
+        "$DESKTOP_STORAGE" umount >/dev/null 2>&1 || :
 }
 
 # Light the panel for the desktop at the brightness inherited from the guest
@@ -477,8 +514,8 @@ run_session() {
     # the first ten seconds after the previous session's reset would be
     # suppressed by that session's debounce and leave the panel parked.
     rm -f "$RUN/panel-reset-stamp"
-    if [ -z "${IRIDIUM_DESKTOP_ROOT:-}" ] && [ -x /usr/bin/iridium-desktop-storage ]; then
-        ROOT=$(/usr/bin/iridium-desktop-storage mount 2>/dev/null || echo "$ROOT")
+    if [ -z "${IRIDIUM_DESKTOP_ROOT:-}" ] && [ -x "$DESKTOP_STORAGE" ]; then
+        ROOT=$("$DESKTOP_STORAGE" mount 2>/dev/null || echo "$ROOT")
     fi
     # Keep the root the session actually uses so a separate "stop" finds the
     # same chroot (the storage helper may return a mount other than the
@@ -486,9 +523,12 @@ run_session() {
     printf '%s\n' "$ROOT" > "$RUN/desktop-root" 2>/dev/null || :
     log "starting for $user (root=$ROOT)"
     [ -e /dev/uinput ] || insmod "$KMOD/uinput.ko" 2>/dev/null
-    bind_host
+    # Mount the shared /usr/share tree before bind_host so dbus-daemon finds
+    # /usr/share/dbus-1/system.conf inside $ROOT.
     bind_desktop_ro
+    bind_host
     prune_unwanted_desktop_apps
+    ensure_user_home "$user"
     install_apk_sudo
     install_desktop_packages
     if [ -x /usr/bin/iridium-ctld ] && ! pidof iridium-ctld >/dev/null; then
@@ -516,7 +556,7 @@ run_session() {
     # A sealed build (remote=no in the experience contract, set by the
     # builder) never serves VNC, whatever the Settings files say.
     vnc_sealed=0
-    grep -qx 'remote=no' /data/podium/experience 2>/dev/null && vnc_sealed=1
+    grep -qx 'remote=no' "$PODIUM_DIR/experience" 2>/dev/null && vnc_sealed=1
     { [ -e "$STATE/vnc-off" ] || [ "$vnc_sealed" = 1 ]; } && vnc_mode=mirror
     vnc_size=$(cat "$STATE/vnc-size" 2>/dev/null)
     [ -n "$vnc_size" ] || vnc_size=1024x768
@@ -524,6 +564,11 @@ run_session() {
     rm -f "$RUN/panel-action" "$RUN/next-mode"
     pointer=""
     panel=""
+    xorg_pid=""
+
+    # Clean stale X locks/sockets before starting the display server.
+    rm -f "$ROOT/tmp"/.X*-lock "$ROOT/tmp/.X11-unix/X$DISPLAY_NUM" \
+        "$ROOT/tmp/Xorg.log" "$ROOT/tmp/Xorg.err" "$ROOT/tmp/Xvfb.log" 2>/dev/null || :
 
     if [ "$vnc_mode" = mirror ]; then
         # The pointer first: Xorg needs its uinput event nodes in xorg.conf.
@@ -539,21 +584,53 @@ run_session() {
             [ -n "$node" ] && [ -n "$knode" ] && break
             sleep 0.2
         done
-        [ -n "$node" ] || { log "the wheel pointer did not start"; kill_session; umount_vpod; unbind_host; return 1; }
+        [ -n "$node" ] || { log "the wheel pointer did not start"; cleanup_session; return 1; }
         write_xorg_conf "$node" "$knode"
         in_root /usr/bin/Xorg ":$DISPLAY_NUM" -nolisten tcp -novtswitch -sharevts -keeptty \
-            -logfile /tmp/Xorg.log >/dev/null 2>&1 &
+            -logfile /tmp/Xorg.log >"$ROOT/tmp/Xorg.err" 2>&1 &
+        xorg_pid=$!
     else
         # Xvfb has RandR 1.2, so x11vnc -xrandr follows client resize requests.
         # Do NOT start iridium-pointer here so iridium-panel owns hardware keys.
         in_root /usr/bin/Xvfb ":$DISPLAY_NUM" -screen 0 "${vnc_size}x24" -nolisten tcp \
-            +extension RANDR >/dev/null 2>&1 &
+            +extension RANDR >"$ROOT/tmp/Xvfb.log" 2>&1 &
+        xorg_pid=$!
     fi
-    for i in $(seq 1 50); do
+    echo "$xorg_pid" > "$RUN/xorg.pid"
+    # Wait up to 20s for the X socket while aborting immediately if Xorg exits.
+    x_early=0
+    i=0
+    while [ "$i" -lt 100 ]; do
         [ -S "$ROOT/tmp/.X11-unix/X$DISPLAY_NUM" ] && break
+        if ! kill -0 "$xorg_pid" 2>/dev/null; then
+            x_early=1
+            break
+        fi
+        i=$((i + 1))
         sleep 0.2
     done
-    [ -S "$ROOT/tmp/.X11-unix/X$DISPLAY_NUM" ] || { log "the X server did not start"; kill_session; umount_vpod; unbind_host; return 1; }
+    if [ ! -S "$ROOT/tmp/.X11-unix/X$DISPLAY_NUM" ]; then
+        if [ "$x_early" = 1 ]; then
+            log "the X server exited early (pid $xorg_pid)"
+        else
+            log "the X server did not start"
+        fi
+        # Save X logs before unbind_host unmounts the session tmpfs.
+        if [ -s "$ROOT/tmp/Xorg.log" ]; then
+            log "Xorg.log tail:"
+            tail -n 60 "$ROOT/tmp/Xorg.log" >> "$LOG" 2>/dev/null || :
+        fi
+        if [ -s "$ROOT/tmp/Xorg.err" ]; then
+            log "Xorg stderr tail:"
+            tail -n 30 "$ROOT/tmp/Xorg.err" >> "$LOG" 2>/dev/null || :
+        fi
+        if [ -s "$ROOT/tmp/Xvfb.log" ]; then
+            log "Xvfb log tail:"
+            tail -n 30 "$ROOT/tmp/Xvfb.log" >> "$LOG" 2>/dev/null || :
+        fi
+        cleanup_session
+        return 1
+    fi
     log "session on ${vnc_mode} ${vnc_size}"
 
     if [ ! -e "$STATE/vnc-off" ] && [ "$vnc_sealed" = 0 ]; then
@@ -602,12 +679,7 @@ run_session() {
     done
     log "session ended; tidying up"
     hand_next_mode
-    kill_session
-    chgrp 0 /dev/snd/* 2>/dev/null; chmod 600 /dev/snd/* 2>/dev/null
-    umount_vpod
-    unbind_host
-    [ -z "${IRIDIUM_DESKTOP_ROOT:-}" ] && [ -x /usr/bin/iridium-desktop-storage ] && \
-        /usr/bin/iridium-desktop-storage umount >/dev/null 2>&1 || :
+    cleanup_session
     log "stopped"
     return 0
 }
