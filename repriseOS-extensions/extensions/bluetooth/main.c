@@ -280,8 +280,10 @@ static const struct rv_screen screens[] = {
     WORKING_PAGE("bt-working", RV_TEXT(menu_cancels)),
 };
 
+/* After About, the first stock Settings row, so Bluetooth and Wi-Fi sit at
+ * the top of Settings and the stock rows keep their order. */
 static const struct rv_menu_entry entries[] = {
-    RV_MENU_ENTRY(RV_MENU_SETTINGS, RV_SETTINGS_BRIGHTNESS,
+    RV_MENU_ENTRY(RV_MENU_SETTINGS, RV_SETTINGS_ABOUT,
                   RV_ROW_PUSH(RV_TEXT(bluetooth), "bluetooth"),
                   .pane = RV_PANE(.caption_text = pane_caption,
                                   .bitmap = RV_BITMAP("settings-bluetooth"))),

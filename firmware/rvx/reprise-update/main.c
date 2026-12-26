@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-/* Settings > Update RepriseOS: one row that asks Iridium to install the latest
- * release. The guest cannot reach the network, and Linux cannot run RepriseOS
+/* Extras > Update RepriseOS: one row that asks Iridium to install the latest
+ * release. It lives in Extras beside Get More... so Settings keeps the stock
+ * layout. The guest cannot reach the network, and Linux cannot run RepriseOS
  * code, so the two sides talk through the guest's own volume: this writes a
  * request file into the extension's data folder, and the Iridium updater
  * (`iridium-reprise-update`) reads it, downloads, verifies and installs, then
@@ -33,10 +34,10 @@ static void request(const struct rv_context *ctx)
     rv_ui_push(ctx->self, "asked", 0);
 }
 
-/* After Legal, which is the last stock Settings row, so the entry stays in the
- * same place on every RepriseOS version. */
+/* In Extras after Games, where Get More... and the Apps list also sit, so
+ * Settings keeps the stock layout plus Bluetooth and Wi-Fi at the top. */
 static const struct rv_menu_entry entries[] = {
-    RV_MENU_ENTRY(RV_MENU_SETTINGS, RV_SETTINGS_LEGAL, RV_ROW_ACTION(RV_TEXT(update_repriseos), request),
+    RV_MENU_ENTRY(RV_MENU_EXTRAS, RV_EXTRAS_GAMES, RV_ROW_ACTION(RV_TEXT(update_repriseos), request),
                   .pane = RV_PANE(.caption = RV_TEXT(install_latest))),
 };
 
