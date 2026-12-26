@@ -1201,6 +1201,28 @@ static void presenter_quiesce(void)
     pthread_mutex_unlock(&g_pres.lock);
 }
 
+/* The newest picture the iPod drew while its light was off. An iPod's screen can
+ * be read without its light, so the lock screen's clock is drawn just then, and
+ * it has to be there when the light comes back. */
+static struct {
+    uint16_t *rgb;
+    struct panel *panel;
+    struct surface *surface;
+    int waits;
+} dark_frame;
+
+/* Put the picture drawn in the dark on the panel. backlight_write() calls this
+ * before it switches the light on. */
+static void dark_frame_show(void)
+{
+    if (!dark_frame.waits)
+        return;
+    dark_frame.waits = 0;
+    presenter_quiesce();
+    expand_565_to_xrgb(dark_frame.surface->source, dark_frame.rgb, SOURCE_WIDTH * SOURCE_HEIGHT);
+    panel_present_guest(dark_frame.panel, dark_frame.surface, dark_frame.rgb);
+}
+
 static void presenter_stop(void)
 {
     if (!g_pres.active)
@@ -1293,6 +1315,7 @@ static int splash_backdrop(void)
  * Catmull-Rom/0.3 sharpening and contrast as guest frames. */
 static void panel_present_ui(struct panel *panel)
 {
+    dark_frame.waits = 0;               /* this page has the screen now */
     ir_prepare_surface(&ui_surface);
     panel_present_surface(panel, &ui_surface);
 }
@@ -1583,10 +1606,13 @@ static long long hal_wake_ms(void)
 }
 
 /* Write a backlight level (0 = off, 1-32) to the panel. The guest owns the
- * brightness: the host mirrors its level directly, with no host scaling. */
+ * brightness: the host mirrors its level directly, with no host scaling. What the
+ * guest drew in the dark is put up first, so no older picture is ever lit. */
 static void backlight_write(unsigned level)
 {
     static unsigned shown = ~0u;
+    if (level > 0)
+        dark_frame_show();
     int fd = open(BACKLIGHT_PATH, O_WRONLY | O_CLOEXEC);
     if (level > 32) level = 32;
     if (fd >= 0) {
@@ -3454,13 +3480,21 @@ static int fifo_message(struct panel *panel, struct surface *surface,
             return 1;
         }
     }
-    if (hal_panel_dark()) {     /* the backlight is off: skip the scaling work */
-        g_frames_dropped++; g_drop_why = "dark";
+    /* Accepted for the panel: the branches below either present it now or
+     * hand it on, so the boot screen is done. */
+    runtime->visible_seen = 1;
+    if (hal_panel_dark()) {     /* keep the newest one, but scale none */
+        uint16_t *older = dark_frame.rgb;
+        if (dark_frame.waits) {
+            g_frames_dropped++; g_drop_why = "dark";
+        }
+        dark_frame.rgb = rgb;
+        dark_frame.panel = panel;
+        dark_frame.surface = surface;
+        dark_frame.waits = 1;
+        rgb = older;            /* a missing buffer is made for the next picture */
         return 1;
     }
-    /* Accepted for the panel: the branches below either present it now or
-     * hand it to the presenter/radio, so the boot screen is done. */
-    runtime->visible_seen = 1;
     if (radio.pid > 0) {        /* the menu owns the panel; keep latest source for restore on close */
         g_frames_dropped++; g_drop_why = "radio";
         expand_565_to_xrgb(surface->source, rgb, SOURCE_WIDTH * SOURCE_HEIGHT);
