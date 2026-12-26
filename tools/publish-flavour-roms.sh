@@ -1,7 +1,8 @@
 #!/bin/sh
 # Upload the six first-install zips as rom_y2.zip on the existing preview
 # releases, optionally update release notes, and dispatch existing mirrors.
-# Notes must say which Colima and Y2 rows actually ran.
+# Notes must say which Colima and Y2 rows actually ran. A zip that has no line
+# in docs/evidence/flashed-roms.txt (flashed to a Y2 and started) is refused.
 #
 # Usage: tools/publish-flavour-roms.sh [options] [DIR]
 set -eu
@@ -147,13 +148,18 @@ resolve_zip() {
 }
 
 matched=0
+flashed=${FLASHED_ROMS:-$root/docs/evidence/flashed-roms.txt}
 preflight() {        # REPO TAG SLUG MIRROR
     repo=$1 tag=$2 slug=$3 mirror=$4
     matches_only "$repo" "$tag" "$slug" || return 0
     matched=$((matched + 1))
     zip=$(resolve_zip "$slug")
+    sha=$(shasum -a 256 "$zip" | awk '{print $1}')
+    # A zip writes the boot logo and the whole system: it goes out only after
+    # it was flashed to a real Y2 and started there. One line per zip.
+    [ "$dry_run" = 1 ] || grep -q "^$sha " "$flashed" 2>/dev/null ||
+        die "$slug has not been flashed to a Y2 yet: no line '$sha  WHAT WAS SEEN' in $flashed"
     if [ "$dry_run" = 1 ]; then
-        sha=$(shasum -a 256 "$zip" | awk '{print $1}')
         echo "[dry-run] $repo $tag <- $zip (rom_y2.zip sha256=$sha)"
         echo "[dry-run] gh release upload $tag ... rom_y2.zip SHA256SUMS --clobber -R $repo"
         echo "[dry-run] gh release delete-asset $tag updater.png -y -R $repo"

@@ -1,0 +1,1 @@
+# One line per first-install zip that was flashed to a real Y2 and started there: sha256, two spaces, what was seen and when.
