@@ -381,7 +381,8 @@ def wrapped_asset(reference: bytes | None) -> bytes | None:
 # that opens the same host page (Bluetooth, Wi-Fi, Audio Output, YouTube
 # Music). Get Themes, Credits and Power Off have no fallback page.
 ROCKBOX_NATIVE_ADDONS = ("wi-fi.rock", "bluetooth.rock", "youtube_music.rock",
-                         "themes.rock", "credits.rock", "power_off.rock", "report_bug.rock")
+                         "themes.rock", "credits.rock", "power_off.rock", "report_bug.rock",
+                         "better_keyboard.rock")
 ROCKBOX_GENERATED_FALLBACK = {"bluetooth.rock": 1, "wi-fi.rock": 2,
                               "youtube_music.rock": 5, "report_bug.rock": 6}
 

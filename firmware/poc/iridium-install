@@ -840,7 +840,7 @@ refresh_rockbox_addons() { # [MOUNT]
 apply_rockbox_addon() { # PKG ID FNAME NAME
     local pkg=$1 id=$2 fname=$3 name=$4 rb dst placed=0 helper=${IRIDIUM_ROCKBOX_ADDONS:-/usr/bin/iridium-rockbox-addons}
     case "$fname" in
-        bluetooth.rock|wi-fi.rock|youtube_music.rock|credits.rock|power_off.rock|report_bug.rock|themes.rock)
+        bluetooth.rock|wi-fi.rock|youtube_music.rock|credits.rock|power_off.rock|report_bug.rock|themes.rock|better_keyboard.rock)
             if [ -x "$helper" ]; then
                 mkdir -p "$DATA/rockbox-native" 2>/dev/null || :
                 cp "$pkg" "$DATA/rockbox-native/$fname.new.$$" 2>/dev/null &&
