@@ -2,16 +2,14 @@
 youtube_music = "YouTube Music"
 not_signed_in = "Not signed in"
 sign_in = "Sign In"
-search = "Search"
 playlists = "Playlists"
 sign_out = "Sign Out"
 update_library = "Update Library"
 menu_cancels = "Press Menu to cancel."
 ok = "OK"
 
-search_prompt = "Type a song or artist, then press {NEXT}"
 searching = "Searching"
-no_songs = "No songs found. Check the spelling, or try fewer words."
+empty_playlist = "This playlist has no songs."
 loading_playlists = "Loading Your Playlists"
 loading_songs = "Loading Songs"
 

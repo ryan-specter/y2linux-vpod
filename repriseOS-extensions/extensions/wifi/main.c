@@ -4,6 +4,7 @@
  * networks, and forgets saved ones. Secured networks use the guest's
  * click-wheel keyboard so the password never leaves RepriseOS. */
 
+#include "ipod_page.h"
 #include "keyboard.h"
 #include "online.h"
 #include "radio.h"
@@ -27,7 +28,6 @@ static struct wifi_model model;
 static uint32_t selected_idx;
 static uint32_t join_idx;
 static struct kb wifi_kb;
-static struct rv_timer *kb_slide;
 static char dlg_message[72];
 static char dlg_detail[64];
 static char job_ssid[64];
@@ -194,7 +194,7 @@ static int list_select(const struct rv_context *ctx, uint32_t index)
     selected_idx = index;
     if (wifi_model_needs_password(&model, index)) {
         join_idx = index;
-        rv_ui_push(self, "wifi-password", NULL);
+        page_push(self, "wifi-password");
         return 1;
     }
     radio_copy(dlg_message, sizeof dlg_message, model.nets[index].ssid);
@@ -333,40 +333,24 @@ static const char *dlg_detail_text(const struct rv_context *ctx)
     return dlg_detail;
 }
 
-/* The tray's pop-up: kb_draw slides it up while the frames last. */
-static void kb_slide_tick(void *arg)
-{
-    (void)arg;
-    kb_anim_advance(&wifi_kb);
-    rv_ui_invalidate(self, NULL);
-    if (!kb_animating(&wifi_kb))
-        rv_timer_cancel(self, &kb_slide);
-}
-
-static void kb_slide_start(void)
-{
-    rv_timer_cancel(self, &kb_slide);
-    kb_slide = rv_timer_start(self, KB_ANIM_STEP, 1, kb_slide_tick, NULL);
-}
-
 static void password_opened(const struct rv_context *ctx)
 {
     (void)ctx;
-    kb_reset(&wifi_kb, 1);
-    kb_slide_start();
+    kb_reset(&wifi_kb, KB_SECRET);
+    kb_show(&wifi_kb, self);
 }
 
 static void password_closed(const struct rv_context *ctx)
 {
     (void)ctx;
-    rv_timer_cancel(self, &kb_slide);
+    kb_hide(&wifi_kb);
     kb_wipe(&wifi_kb);
 }
 
 static void password_draw(const struct rv_context *ctx, int width, int height)
 {
     (void)ctx;
-    kb_head(0, join_idx < model.net_count ? model.nets[join_idx].ssid : "", T(password_prompt),
+    kb_head(join_idx < model.net_count ? model.nets[join_idx].ssid : "", T(password_prompt),
             width);
     kb_draw(&wifi_kb, width, height);
 }
@@ -461,6 +445,6 @@ const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
     self = handle;
     wifi_model_init(&model);
-    kb_reset(&wifi_kb, 1);
+    kb_reset(&wifi_kb, KB_SECRET);
     return &extension;
 }

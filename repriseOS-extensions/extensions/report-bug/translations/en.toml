@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-only
+report_bug = "Report a Bug"
+issues_address = "github.com/ryan-specter/y2linux-vpod/issues"
+discord_address = "discord.gg/zHrT2zrcek"
+firmware_name = "RepriseOS 0.5.5"
+firmware_os = "iPod Classic 2.0.5"
+pane_caption = "QR codes for the issue tracker and Discord"

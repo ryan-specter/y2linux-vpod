@@ -30,6 +30,7 @@ repriseOS-extensions/packages/
   ext-diag.rvx
   extension-manager.rvx           Get More... (0.5.0 adds Update Extensions)
   power-off.rvx
+  report-bug.rvx
   reprise-update.rvx
   voice-memos.rvx
   wifi.rvx
@@ -39,6 +40,7 @@ repriseOS-extensions/packages/
   rockbox/bluetooth.rock
   rockbox/credits.rock
   rockbox/power_off.rock
+  rockbox/report_bug.rock
   rockbox/wi-fi.rock
   rockbox/youtube_music.rock
   README.md
@@ -144,6 +146,7 @@ The seeded own extensions are:
 | `youtube-music` | YouTube Music | Search and download music to the iPod; carries its Linux payload. |
 | `credits` | Credits | Donors, donated projects and the projects Iridium and vPod are built with. |
 | `power-off` | Power Off | Settings row that asks the host to stop the iPod, unmount and power off the Y2. |
+| `report-bug` | Report a Bug | Settings row with a QR code for the issue tracker and a second page for Discord, with the firmware's name and version; nothing is sent and it also works on a real iPod Classic. |
 | `reprise-update` | Update RepriseOS | Asks Iridium to install the latest RepriseOS from Wi-Fi. |
 | `extension-manager` | Get More... | Games, apps and extensions in one place; version 0.5.0 adds Update Extensions. |
 | `ext-diag` | ExtDiag | Shows why an installed extension did or did not start. |
@@ -181,6 +184,7 @@ credits<TAB>Credits<TAB>1.0.0<TAB><sha256><TAB>1234<TAB>credits.rock
 - Where the build's plugin header matches Rockbox 4.0, it installs the native add-on.
 - Where the build has a plugin loader but a different ABI, it generates a tiny hypercall plugin carrying that build's own header for the same host page.
 - A fork without a plugin loader, including PodBox 26.12.19, cannot load `.rock` plugins; its host Quick Menu remains available with Menu/Back + Select/OK.
+- `report_bug.rock` draws its QR code with the LCD calls in the theme's foreground and background and its current font; the pages need no Linux call. On a fork with a plugin loader but a different ABI, `iridium-rockbox-addons` generates an opener for host page 6.
 - The Bluetooth and Wi-Fi add-ons are a work in progress. Bluetooth, Wi-Fi and Audio Output settings are always available at any time on any firmware from the host Quick Menu with Menu/Back + Select/OK.
 
 Rockbox add-ons update in place and are not removed by `--remove`; the next `--update-all` stages them again. Path-like or `..` ids and filenames are rejected when the catalog is read and again before copying.
@@ -268,8 +272,9 @@ How an extension asks Linux for something, with every call and answer, is in
 [IRIDIUM-REPRISE-BRIDGE.md](IRIDIUM-REPRISE-BRIDGE.md).
 
 1. Start from an existing extension under `firmware/rvx/` or `repriseOS-extensions/extensions/`; keep the shared helpers (`job.c`, `working.c`, `online.c`, `radio.c`) in `repriseOS-extensions/extensions/shared/`.
+   For the look of the iPod's own pages there are three more: `ipod_page.c` (the silver title bar, the two bold types, one step of the wheel for one row, and letters for names that come from outside), `tall_list.c` (rows with a picture, a title and a line, as in Music > Search) and `keyboard.c` (the letter tray). Their measures are the iPod's, to the pixel: `docs/evidence/2026-12-26-search-page/`.
 2. Give `manifest.toml` a unique lowercase `id`, a `version`, a valid `repository` URL, `firmware_id = "660eb6ff"`, and as `api` the lowest version that has what you call (ours say 2.4 to 2.12; RepriseOS 0.5.5 offers 2.21). The SDK rejects unknown keys and requires `repository` in this version.
-3. Build it with `tools/build-rvx --sdk <sdk> <source-dir>`.
+3. Build it with `tools/build-rvx --sdk <sdk> <source-dir>`, and with a compiler whose helper library is ARMv5 (Debian: `gcc-arm-linux-gnueabi`). The iPod's processor ends at a division helper made for ARMv7; `build-rvx` refuses such a build.
 4. Add `("<id>", path-to-rvx)` to `OWN` in `tools/pack-own-extensions`; add `LINUX_PAYLOADS` when it carries Linux files.
 5. Run `python3 tools/pack-own-extensions`. The new `.rvx` appears in `packages/`, the catalog entry appears, and the next first-install zip embeds it under `/data/podium/own-extensions/`.
 6. Publish the packages folder in `ryan-specter/y2linux-vpod`. Existing devices see the new version on their next catalog refresh; Update Extensions or installing from Get More stages it.

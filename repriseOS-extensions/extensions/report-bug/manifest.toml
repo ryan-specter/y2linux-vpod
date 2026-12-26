@@ -1,0 +1,14 @@
+id = "report-bug"
+name = "Report a Bug"
+description = "Show a QR code for the issue tracker and one for the Discord server, with the firmware's name and version to copy. Nothing is sent from the iPod."
+version = "0.1.0"
+author = "Ryan Specter"
+license = "GPL-3.0-only"
+repository = "https://github.com/ryan-specter/y2linux-vpod"
+api = "2.12"
+stability = "beta"
+category = "system"
+
+[[module]]
+name = "main"
+trigger = "always"

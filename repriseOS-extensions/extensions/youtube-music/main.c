@@ -8,6 +8,7 @@
  * when the person leaves YouTube Music.
  * docs/IRIDIUM-REPRISE-BRIDGE.md explains the way between the two. */
 
+#include "ipod_page.h"
 #include "keyboard.h"
 #include "library.h"
 #include "online.h"
@@ -18,6 +19,7 @@
 #include "rv_media.h"
 #include "rv_menus.h"
 #include "rv_ui.h"
+#include "tall_list.h"
 #include "working.h"
 #include "ytm_state.h"
 
@@ -34,8 +36,22 @@ enum {
 static rv_extension_handle self;
 static struct ytm ytm;
 static struct kb kb;
-static char heading[96]; /* the title of the list of songs */
-static const struct ytm_playlist *from; /* the playlist these are of; NULL after a search */
+static const struct ytm_playlist *from; /* the playlist these are of */
+static struct tall_list songs, found;   /* the rows of a playlist, and of a search */
+
+/* The texts of the iPod's own Search page, in the language it is set to. */
+enum {
+    IPOD_SEARCH = 0x0dad0dd1,      /* "Search", the title */
+    IPOD_NEW_SEARCH = 0x0dad0dd2,  /* "Search", the first row */
+    IPOD_RESULTS_FOR = 0x0dad0dd4, /* "Results for: %s" */
+    IPOD_NO_RESULTS = 0x0dad0dd5,  /* "No Search Results" */
+    IPOD_RESULTS = 0x0dad0dd6,     /* "Search Results: %d" */
+};
+
+static const char *ipod_text(uint32_t id)
+{
+    return ResourceService_GetString(UI_GetResourceService(), id);
+}
 
 static int same_text(const char *a, const char *b)
 {
@@ -115,6 +131,7 @@ static void main_closed(const struct rv_context *ctx)
 
 /* ---- A song to the drive --------------------------------------------------- */
 
+static char song_id[16];    /* the song under way */
 static char song_file[128]; /* its name in the folder SONGS */
 static uint32_t song_bytes, copied, drive_wait;
 static uint8_t *piece;
@@ -127,6 +144,8 @@ static void walk_goes_on(const char *why, int over);
  * would fare no better. */
 static void song_done(const char *why, int over)
 {
+    if (!why)
+        ytm_song_here(&ytm, song_id);
     if (walk) {
         walk_goes_on(why, over);
         return;
@@ -154,7 +173,7 @@ static void copy(void *arg)
     }
     if (song_bytes && !copied) {
         rv_format(path, sizeof path, "%s%s", SONGS, song_file);
-        written = library_begin(path);
+        read = written = library_begin(path); /* full is a drive that refuses a write */
     }
     while (read && written && copied < song_bytes && Clock_GetMicroseconds() - start < TURN_US) {
         uint32_t bytes = song_bytes - copied < LIBRARY_PIECE ? song_bytes - copied : LIBRARY_PIECE;
@@ -199,6 +218,7 @@ static void download(const char *page, const char *title, const struct ytm_song 
 {
     char request[200];
 
+    rv_copy_utf8(song_id, sizeof song_id, song->id);
     ytm_song_request(song, request, sizeof request);
     working_start(self, page, title, T(getting_ready), RADIO_OP_YTM_DOWNLOAD, request, song_came);
 }
@@ -295,6 +315,7 @@ static void walk_on(void *arg)
         walk->seen++;
         if (walk_has_song()) {
             walk->here++;
+            ytm_song_here(&ytm, walk->song.id);
             continue;
         }
         rv_timer_cancel(self, &walk->timer);
@@ -419,21 +440,7 @@ static void walk_closed(const struct rv_context *ctx)
 
 /* ---- Lists ---------------------------------------------------------------- */
 
-/* The songs of a playlist come after a row that fetches them all. */
-static uint32_t song_count(const struct rv_context *ctx) { (void)ctx; return ytm.song_count + !!from; }
 static uint32_t playlist_count(const struct rv_context *ctx) { (void)ctx; return ytm.playlist_count; }
-static const char *songs_title(const struct rv_context *ctx) { (void)ctx; return heading; }
-
-static const char *song_row(const struct rv_context *ctx, uint32_t index, const char **detail)
-{
-    (void)ctx;
-    if (from && !index--) {
-        *detail = from->songs;
-        return T(download_playlist);
-    }
-    *detail = ytm.songs[index].artist;
-    return ytm.songs[index].title;
-}
 
 static const char *playlist_row(const struct rv_context *ctx, uint32_t index, const char **detail)
 {
@@ -442,25 +449,74 @@ static const char *playlist_row(const struct rv_context *ctx, uint32_t index, co
     return ytm.playlists[index].name;
 }
 
-static int song_select(const struct rv_context *ctx, uint32_t index)
+static void song_row(uint32_t index, struct tall_row *row)
+{
+    const struct ytm_song *song = &ytm.songs[index];
+
+    *row = (struct tall_row){TALL_SONG, song->title, song->artist, song->here};
+}
+
+static void song_select(uint32_t index)
+{
+    if (index < ytm.song_count)
+        download("ytm-working", ytm.songs[index].title, &ytm.songs[index]);
+}
+
+/* A playlist's songs, after a row that fetches them all. */
+static void songs_row(uint32_t index, struct tall_row *row)
+{
+    if (index)
+        song_row(index - 1, row);
+    else
+        *row = (struct tall_row){TALL_PLAYLIST, T(download_playlist), from->songs, 0};
+}
+
+static const char *songs_title(const struct rv_context *ctx) { (void)ctx; return from->name; }
+static void songs_opened(const struct rv_context *ctx) { (void)ctx; tall_open(&songs, self); }
+static void songs_closed(const struct rv_context *ctx) { (void)ctx; tall_close(&songs); }
+
+static void songs_draw(const struct rv_context *ctx, int width, int height)
 {
     (void)ctx;
-    if (from && !index--)
+    tall_draw(&songs, 1 + ytm.song_count, songs_row, width, height);
+}
+
+static int songs_input(const struct rv_context *ctx, const struct rv_input *input)
+{
+    (void)ctx;
+    if (tall_wheel(&songs, 1 + ytm.song_count, input))
+        return 1;
+    if (input->kind != RV_INPUT_PRESS || input->button != RV_BUTTON_CENTER)
+        return 0;
+    if (songs.row)
+        song_select(songs.row - 1);
+    else
         walk_load();
-    else if (index < ytm.song_count)
-        download("ytm-working", ytm.songs[index].title, &ytm.songs[index]);
-    return 0;
+    return 1;
+}
+
+/* Takes the songs of an answer, and has the letters of their names made. */
+static void songs_read(const char *text)
+{
+    uint32_t i;
+
+    ytm_read_songs(&ytm, text);
+    for (i = 0; i < ytm.song_count; i++) {
+        page_letters(ytm.songs[i].title);
+        page_letters(ytm.songs[i].artist);
+    }
+    page_letters(NULL);
 }
 
 static void songs_came(int ok, char *text)
 {
     working_close();
     if (ok)
-        ytm_read_songs(&ytm, text);
+        songs_read(text);
     if (ok && ytm.song_count)
-        rv_ui_push(self, "ytm-songs", NULL);
+        page_push(self, "ytm-songs");
     else
-        say(working_title(NULL), ok ? T(no_songs) : text);
+        say(working_title(NULL), ok ? T(empty_playlist) : text);
 }
 
 static int playlist_select(const struct rv_context *ctx, uint32_t index)
@@ -468,8 +524,7 @@ static int playlist_select(const struct rv_context *ctx, uint32_t index)
     (void)ctx;
     if (index < ytm.playlist_count) {
         from = &ytm.playlists[index];
-        rv_copy_utf8(heading, sizeof heading, from->name);
-        working_start(self, "ytm-working", heading, T(loading_songs), RADIO_OP_YTM_PLAYLIST,
+        working_start(self, "ytm-working", from->name, T(loading_songs), RADIO_OP_YTM_PLAYLIST,
                       from->id, songs_came);
     }
     return 0;
@@ -480,6 +535,9 @@ static void playlists_came(int ok, char *text)
     working_close();
     if (ok) {
         ytm_read_playlists(&ytm, text);
+        for (uint32_t i = 0; i < ytm.playlist_count; i++)
+            page_letters(ytm.playlists[i].name);
+        page_letters(NULL);
         rv_ui_push(self, "ytm-playlists", NULL);
     } else {
         say(working_title(NULL), text);
@@ -492,223 +550,168 @@ static void load_playlists(void)
                   "", playlists_came);
 }
 
-/* ---- Search (iPod-Classic-style live results + dismissible tray) --------- */
+/* ---- Search, as the iPod's own --------------------------------------------- */
 
-static uint8_t tray_open;
-static uint32_t result_sel;
-static char searched_query[KB_MAX + 1];
-static struct job live_search;
-static struct rv_timer *live_debounce;
-static struct rv_timer *live_poll;
-static struct rv_timer *kb_slide;
-static uint8_t live_busy;
+/* The results come while the letters are typed. The letter tray lies over them until
+ * Menu puts it away; choosing the first row brings it back. */
+enum { TYPED_MS = 450, LOOK_MS = 200 };
 
-static void live_stop(void)
+static struct job search;
+static struct rv_timer *search_timer; /* the pause after a letter, then the looks at the job */
+static uint8_t search_busy;
+static char query[KB_MAX + 1];        /* what the songs on the page were found for */
+static char problem[200];             /* why the last search failed, or "" */
+
+static void search_stop(void)
 {
-    rv_timer_cancel(self, &live_debounce);
-    rv_timer_cancel(self, &live_poll);
-    job_stop(&live_search);
-    live_busy = 0;
+    rv_timer_cancel(self, &search_timer);
+    job_stop(&search);
+    search_busy = 0;
 }
 
-static void live_poll_tick(void *arg)
+/* The search is over: `reply` has the songs, or says what went wrong. */
+static void search_over(const char *reply)
+{
+    search_stop();
+    ytm.song_count = 0;
+    problem[0] = 0;
+    if (!radio_error_detail(reply, problem, sizeof problem))
+        songs_read(reply);
+    rv_copy_utf8(query, sizeof query, kb.text);
+    tall_choose(&found, 0);
+    page_retitle(); /* it counts them */
+}
+
+static void search_look(void *arg)
 {
     static char reply[8192];
 
     (void)arg;
-    if (!live_search.id[0]) {
-        rv_timer_cancel(self, &live_poll);
-        live_busy = 0;
-        return;
-    }
-    if (job_look(&live_search, reply, sizeof reply))
-        return;
-    live_search.id[0] = 0;
-    live_busy = 0;
-    rv_timer_cancel(self, &live_poll);
-    if (!radio_error_detail(reply, NULL, 0))
-        ytm_read_songs(&ytm, reply);
+    if (!job_look(&search, reply, sizeof reply))
+        search_over(reply);
+}
+
+static void search_start(void *arg)
+{
+    char reply[256];
+
+    (void)arg;
+    rv_timer_cancel(self, &search_timer);
+    if (job_start(&search, RADIO_OP_YTM_SEARCH, kb.text, reply, sizeof reply))
+        search_timer = rv_timer_start(self, LOOK_MS, 1, search_look, NULL);
     else
-        ytm.song_count = 0;
-    rv_ui_invalidate(self, NULL);
+        search_over(reply);
 }
 
-static void live_debounce_tick(void *arg)
+/* Another letter, or one less. */
+static void search_typed(void)
 {
-    static char reply[256];
-
-    (void)arg;
-    rv_timer_cancel(self, &live_debounce);
-    if (!kb.text[0]) {
-        ytm.song_count = 0;
-        searched_query[0] = 0;
-        live_busy = 0;
-        rv_ui_invalidate(self, NULL);
-        return;
-    }
-    rv_copy_utf8(searched_query, sizeof searched_query, kb.text);
-    if (job_start(&live_search, RADIO_OP_YTM_SEARCH, kb.text, reply, sizeof reply)) {
-        live_busy = 1;
-        rv_timer_cancel(self, &live_poll);
-        live_poll = rv_timer_start(self, 200, 1, live_poll_tick, NULL);
+    search_stop();
+    if (kb.len) {
+        search_busy = 1;
+        search_timer = rv_timer_start(self, TYPED_MS, 0, search_start, NULL);
     } else {
-        live_busy = 0;
+        search_over("");
     }
-    rv_ui_invalidate(self, NULL);
 }
 
-static void live_schedule(void)
+static void tray(int open)
 {
-    rv_timer_cancel(self, &live_debounce);
-    rv_timer_cancel(self, &live_poll);
-    job_stop(&live_search);
-    if (!kb.text[0]) {
-        ytm.song_count = 0;
-        searched_query[0] = 0;
-        live_busy = 0;
-        return;
-    }
-    live_busy = 1;
-    live_debounce = rv_timer_start(self, 450, 0, live_debounce_tick, NULL);
-}
-
-/* The tray's pop-up: kb_draw_tray slides it up while the frames last. */
-static void kb_slide_tick(void *arg)
-{
-    (void)arg;
-    kb_anim_advance(&kb);
-    rv_ui_invalidate(self, NULL);
-    if (!kb_animating(&kb))
-        rv_timer_cancel(self, &kb_slide);
-}
-
-static void kb_slide_start(void)
-{
-    rv_timer_cancel(self, &kb_slide);
-    kb_slide = rv_timer_start(self, KB_ANIM_STEP, 1, kb_slide_tick, NULL);
+    found.covered = (uint8_t)open;
+    if (open)
+        kb_show(&kb, self);
+    else
+        kb_hide(&kb);
+    tall_choose(&found, 0);
 }
 
 static void search_opened(const struct rv_context *ctx)
 {
     (void)ctx;
-    live_stop();
-    kb_reset(&kb, 0);
-    from = NULL;
+    kb_reset(&kb, KB_FIND);
     ytm.song_count = 0;
-    searched_query[0] = 0;
-    tray_open = 1;
-    result_sel = 0;
-    kb_slide_start();
+    problem[0] = 0;
+    tall_open(&found, self);
+    tray(1);
 }
 
 static void search_closed(const struct rv_context *ctx)
 {
     (void)ctx;
-    rv_timer_cancel(self, &kb_slide);
-    live_stop();
-    kb_wipe(&kb);
+    search_stop();
+    tray(0);
+    tall_close(&found);
 }
 
-static void open_search(void) { rv_ui_push(self, "ytm-search", NULL); }
+static void open_search(void) { page_push(self, "ytm-search"); }
+
+static const char *search_title(const struct rv_context *ctx)
+{
+    static char title[64];
+
+    (void)ctx;
+    if (!ytm.song_count)
+        return ipod_text(IPOD_SEARCH);
+    rv_format(title, sizeof title, ipod_text(IPOD_RESULTS), (int)ytm.song_count);
+    return title;
+}
+
+static void search_row(uint32_t index, struct tall_row *row)
+{
+    static char line[KB_MAX + 64];
+
+    if (index) {
+        song_row(index - 1, row);
+        return;
+    }
+    row->picture = TALL_SEARCH;
+    row->title = ipod_text(IPOD_NEW_SEARCH);
+    row->line = line;
+    if (search_busy)
+        rv_copy_utf8(line, sizeof line, T(searching));
+    else if (ytm.song_count)
+        rv_format(line, sizeof line, ipod_text(IPOD_RESULTS_FOR), query);
+    else
+        rv_copy_utf8(line, sizeof line, ipod_text(IPOD_NO_RESULTS));
+}
 
 static void search_draw(const struct rv_context *ctx, int width, int height)
 {
-    struct rv_rect all = { 0, 0, (int16_t)width, (int16_t)height };
-
     (void)ctx;
-    rv_gfx_fill(&all, rv_gfx_color(RV_COLOR_BACKGROUND));
-    if (tray_open) {
-        const char *status = live_busy ? T(searching)
-                           : !kb.text[0] ? T(search_prompt)
-                           : ytm.song_count ? "{BACK}: browse results"
-                           : T(no_songs);
-        kb_head(KB_TILE_SEARCH, kb.text[0] ? kb.text : T(youtube_music), status, width);
-        int y = 55;
-        int limit = height - 80;
-        for (uint32_t i = 0; i < ytm.song_count && y + RV_GFX_ROW_HEIGHT <= limit + 8; i++) {
-            rv_gfx_row(y, width, ytm.songs[i].title, ytm.songs[i].artist, 0);
-            y += RV_GFX_ROW_HEIGHT;
-        }
+    tall_draw(&found, 1 + ytm.song_count, search_row, width, height);
+    if (problem[0] && !search_busy)
+        rv_gfx_paragraph(65, 64, width - 75, RV_FONT_TEXT, rv_gfx_color(RV_COLOR_DIM), problem, 4);
+    if (found.covered)
         kb_draw_tray(&kb, width, height);
-    } else {
-        uint32_t total = 1u + ytm.song_count;
-        uint32_t visible = (uint32_t)(height / RV_GFX_ROW_HEIGHT);
-        uint32_t first = 0;
-        char head[112];
-
-        if (result_sel >= total) result_sel = total - 1u;
-        if (result_sel >= visible) first = result_sel - visible + 1u;
-        rv_format(head, sizeof head, "%s: %s", T(search), kb.text[0] ? kb.text : "...");
-        for (uint32_t i = first; i < total && i < first + visible; i++) {
-            int y = (int)(i - first) * RV_GFX_ROW_HEIGHT;
-            int sel = i == result_sel;
-            if (i == 0)
-                rv_gfx_row(y, width, head, "Edit", sel);
-            else
-                rv_gfx_row(y, width, ytm.songs[i - 1u].title, ytm.songs[i - 1u].artist, sel);
-        }
-    }
 }
 
-/* Menu dismisses the keyboard tray into results browsing while the tray is
- * open and a query or results exist; a second Menu exits Search. */
 static int search_input(const struct rv_context *ctx, const struct rv_input *input)
 {
     (void)ctx;
-    if (tray_open) {
-        if (input->button == RV_BUTTON_MENU && input->kind == RV_INPUT_PRESS &&
-            (kb.len > 0 || ytm.song_count > 0 || live_busy)) {
-            tray_open = 0;
-            rv_timer_cancel(self, &kb_slide);
-            result_sel = ytm.song_count ? 1u : 0u;
-            rv_ui_invalidate(self, NULL);
+    if (found.covered) {
+        int length = kb.len;
+
+        if (input->kind == RV_INPUT_PRESS && input->button == RV_BUTTON_MENU && kb.len) {
+            tray(0);
             return 1;
         }
-        int prev_len = kb.len;
         int result = kb_input(&kb, input);
-        if (result == KB_DONE && kb.text[0]) {
-            live_stop();
-            rv_copy_utf8(heading, sizeof heading, kb.text);
-            if (!same_text(kb.text, searched_query) || !ytm.song_count) {
-                working_start(self, "ytm-working", T(search), T(searching),
-                              RADIO_OP_YTM_SEARCH, kb.text, songs_came);
-            } else {
-                tray_open = 0;
-                result_sel = ytm.song_count ? 1u : 0u;
-                rv_ui_invalidate(self, NULL);
-            }
-        } else if (result == KB_CHANGED) {
-            if (kb.len != prev_len)
-                live_schedule();
-            rv_ui_invalidate(self, NULL);
-        }
+        if (kb.len != length)
+            search_typed();
+        if (result == KB_CHANGED)
+            rv_ui_invalidate(self, kb.len != length ? NULL : kb_strip());
         return result != KB_IGNORED;
     }
-
-    if (input->kind == RV_INPUT_WHEEL) {
-        int32_t next = (int32_t)result_sel + input->delta;
-        int32_t last = (int32_t)ytm.song_count;
-        if (next < 0) next = 0;
-        if (next > last) next = last;
-        if ((uint32_t)next != result_sel) {
-            result_sel = (uint32_t)next;
-            rv_ui_invalidate(self, NULL);
-        }
+    if (tall_wheel(&found, 1 + ytm.song_count, input))
         return 1;
+    if (input->kind != RV_INPUT_PRESS || input->button != RV_BUTTON_CENTER)
+        return 0;
+    if (found.row) {
+        song_select(found.row - 1);
+    } else {
+        kb_appear(&kb);
+        tray(1);
     }
-    if (input->button == RV_BUTTON_CENTER && input->kind == RV_INPUT_PRESS) {
-        if (result_sel == 0) {
-            tray_open = 1;
-            kb_appear(&kb);
-            kb_slide_start();
-            rv_ui_invalidate(self, NULL);
-        } else if (result_sel - 1u < ytm.song_count) {
-            song_select(ctx, result_sel - 1u);
-        }
-        return 1;
-    }
-    if (input->button == RV_BUTTON_MENU)
-        return 0; /* pop back to YouTube Music menu */
     return 1;
 }
 
@@ -857,7 +860,7 @@ static const char *main_row(const struct rv_context *ctx, uint32_t index, const 
     *detail = NULL;
     switch (rows[ytm.signed_in][index]) {
     case SIGN_IN: return T(sign_in);
-    case SEARCH: return T(search);
+    case SEARCH: return ipod_text(IPOD_SEARCH);
     case PLAYLISTS: return T(playlists);
     case SIGN_OUT: *detail = ytm.who; return T(sign_out);
     default: return T(update_library);
@@ -905,12 +908,12 @@ static const struct rv_screen screens[] = {
                            .dynamic.select = main_select, .dynamic.detail = RV_DETAIL_BESIDE,
                            .layout = RV_LAYOUT_FULL, .opened = main_opened,
                            .closed = main_closed),
-    RV_SCREEN_CANVAS("ytm-search", RV_TEXT(search), search_draw, search_input,
+    RV_SCREEN_CANVAS("ytm-search", 0, search_draw, search_input, .title_text = search_title,
                      .opened = search_opened, .closed = search_closed),
     RV_SCREEN_DYNAMIC_LIST("ytm-playlists", RV_TEXT(playlists), playlist_count, playlist_row,
                            .dynamic.select = playlist_select, .dynamic.detail = RV_DETAIL_BESIDE),
-    RV_SCREEN_DYNAMIC_LIST("ytm-songs", 0, song_count, song_row, .title_text = songs_title,
-                           .dynamic.select = song_select, .dynamic.detail = RV_DETAIL_BELOW),
+    RV_SCREEN_CANVAS("ytm-songs", 0, songs_draw, songs_input, .title_text = songs_title,
+                     .opened = songs_opened, .closed = songs_closed),
     RV_SCREEN_CANVAS("ytm-sign-in", RV_TEXT(sign_in), sign_in_draw, sign_in_input,
                      .canvas.background = RV_BACKGROUND_ABOUT, .opened = sign_in_opened,
                      .closed = sign_in_closed),

@@ -8,10 +8,11 @@ This directory builds standalone Rockbox 4.0 plugins for the iPod Classic (`ipod
 | `bluetooth.rock` | Toggle Bluetooth, scan devices, pair/connect/disconnect/forget devices, switch audio output |
 | `youtube_music.rock` | Sign in with device code (shared with Iridium and RepriseOS via `/data/iridium/youtube-auth.json`), browse Liked Music and playlists, search, and queue downloads |
 | `power_off.rock` | Asks, shows Powering Off, then asks the host to stop the guest, unmount, and turn the Y2 off |
+| `report_bug.rock` | Report a Bug: QR code for the issue tracker and a second page for Discord with the short address and `Rockbox <version>`; Center or the wheel turns the page, Menu leaves |
 
 ## Design contract
 
-- **Zero custom drawing.** These plugins render exclusively through Rockbox's own themed UI API (`gui_synclist_*`, `do_menu`, `kbd_input`, `splash` / `splashf`, `gui_syncyesno_run`), with no custom LCD calls, colours, fonts, or bitmaps, so they match whatever theme the owner selects.
+- **Zero custom drawing.** These plugins render through Rockbox's own themed UI API (`gui_synclist_*`, `do_menu`, `kbd_input`, `splash` / `splashf`, `gui_syncyesno_run`), with no custom LCD calls, colours, fonts, or bitmaps, so they match whatever theme the owner selects. The exception is `report_bug.rock`, which draws its QR modules with `lcd_fillrect` in the theme's foreground on its background and uses its current font.
 - **Shared Linux backend.** Every action invokes the runner's `0x101` data hypercall (`UDF 0xe7f600f5`, `docs/GUEST-MENUS.md`), which executes `podium-radio-ctl` or `iridium-youtube-ctl` on the host and returns tab-separated text.
 - **Job progress without a freeze.** Bluetooth scans and connects and Wi-Fi scans and joins start host jobs (`0x101` ops 29 and 30). The plugin polls them while updating Rockbox's own `splash_progress` page, so the guest stays responsive and Menu/Back cancels the job. Older bridges without job ops fall back to the synchronous call. YouTube Music downloads show a clear "Y2 is downloading" splash for the queued track.
 - **Exact Rockbox 4.0 ABI.** Headers target `ipod6g` (`TARGET_ID = 71`, `PLUGIN_API_VERSION = 273`, load address `0x0bdfc000`, `sizeof(struct plugin_api) = 0x66c`), verified at compile time with `_Static_assert` in `rb_api.h`. Building standalone here matches the shipped Rockbox 4.0 `ipod6g` archive without needing the full firmware build tree.
@@ -32,7 +33,7 @@ cd firmware/rockbox-plugins
 make rocks verify
 ```
 
-Copy the built binaries (`build/wi-fi.rock`, `build/bluetooth.rock`, `build/youtube_music.rock`) into `/.rockbox/rocks/apps/` on the player's vPod drive (or `/.rockbox-ipod6g/rocks/apps/` for the Classic Rockbox profile).
+Copy the built binaries (`build/wi-fi.rock`, `build/bluetooth.rock`, `build/youtube_music.rock`, `build/report_bug.rock`) into `/.rockbox/rocks/apps/` on the player's vPod drive (or `/.rockbox-ipod6g/rocks/apps/` for the Classic Rockbox profile).
 
 ## Notes
 

@@ -3,6 +3,11 @@
 /* The iPod's Search tray for a canvas screen: a field and a strip of letters, the
  * wheel moves a lens along the strip one key per step, Select types.
  *
+ * A search page (KB_FIND) gets the tray exactly as the iPod's own Search has it:
+ * capitals on the strip, small letters in the field, Next types a space, Previous
+ * deletes, Menu puts the tray away. The space and the digits follow the letters
+ * there, and Play/Pause changes to signs and back.
+ *
  * The OS has no text-entry screen an extension can open, and a password must
  * not have to travel through a host-drawn screen, so an extension that needs
  * text (a Wi-Fi password, a search) puts one of these on a canvas:
@@ -11,7 +16,7 @@
  *     draw:   kb_draw(&kb, width, height);
  *     input:  r = kb_input(&kb, input);  KB_DONE -> use kb.text, then kb_wipe
  *
- * The same buttons as Iridium's text entry: the wheel moves the lens, Select
+ * Elsewhere, the buttons of Iridium's text entry: the wheel moves the lens, Select
  * types the highlighted key, Play/Pause switches the character set (abc, ABC,
  * 123, #+=), Previous deletes (a long Previous clears the field), Next
  * confirms, and Menu goes back to the system, which closes the screen (the
@@ -39,6 +44,13 @@
 #define KB_ANIM_FRAMES 8
 #define KB_ANIM_STEP 30 /* milliseconds between frames */
 
+/* What the text is for. */
+enum kb_kind {
+    KB_PLAIN,  /* anything, such as a name */
+    KB_SECRET, /* a password: '*' for every character but the newest */
+    KB_FIND,   /* what a search page looks for */
+};
+
 /* The four pages of characters, as Iridium's iridium-charset.h. */
 enum kb_page { KB_LOWER, KB_UPPER, KB_DIGITS, KB_SYMBOLS, KB_PAGE_COUNT };
 
@@ -62,20 +74,23 @@ enum kb_result {
 struct kb {
     char text[KB_MAX + 1];
     uint8_t len;
-    uint8_t page;   /* enum kb_page */
-    uint8_t secret;        /* show '*' for every character but the newest */
+    uint8_t page;   /* enum kb_page; a search has its letters and digits on KB_LOWER */
+    uint8_t kind;          /* enum kb_kind */
     uint8_t reveal;        /* 1 while the newest character may still show */
     uint8_t confirm_armed; /* 1 after Next or Enter press, fires KB_DONE on release */
     uint16_t key;          /* the highlighted key */
-    uint16_t first;        /* the first key on the strip; kb_draw moves it */
+    int16_t scroll;        /* how far the strip has moved left; drawing sets it */
     uint8_t appear;        /* frames of the pop-up still to show */
+    uint8_t dark;          /* the cursor blinks: 1 while it is not to be seen */
+    void *owner;           /* the extension, from kb_show to kb_hide */
+    struct rv_timer *blink, *strip, *rise;
 };
 
 struct rv_input;
 
-/* Empty field, lower-case page, first key highlighted. A secret field shows
- * its characters as '*', the last one typed excepted until the next action. */
-void kb_reset(struct kb *k, int secret);
+/* Empty field, first page, first key highlighted. The tray pops up, but that of a
+ * search page comes with its page, as the iPod's does. */
+void kb_reset(struct kb *k, enum kb_kind kind);
 
 /* Overwrite the typed text, for after the caller has used it: a password
  * should not stay in memory longer than the join that needed it. */
@@ -111,14 +126,6 @@ int kb_clear(struct kb *k);
  * of a secret field. Always NUL-terminated within `capacity`. */
 void kb_display(const struct kb *k, char *out, uint32_t capacity);
 
-/* Start the pop-up from the bottom edge again (kb_reset does this too). */
-void kb_appear(struct kb *k);
-
-/* 1 while the pop-up still has frames to show. The caller keeps a repeating
- * timer of KB_ANIM_STEP ms that calls kb_anim_advance and redraws. */
-int kb_animating(const struct kb *k);
-void kb_anim_advance(struct kb *k);
-
 /* Apply one input: wheel, center press, Previous (delete, long clears), Next
  * (confirm) and Play/Pause (switch set) are consumed. KB_IGNORED for Menu and
  * anything else the system should handle, KB_DONE for Done or Next, otherwise
@@ -129,14 +136,20 @@ int kb_input(struct kb *k, const struct rv_input *input);
 #ifndef KEYBOARD_HOST_TEST
 #include "rv_api.h"
 
-/* The magnifier the Search page shows on its first row. */
-#define KB_TILE_SEARCH 0x0dad0728u
+/* What is asked for, at the top of the canvas: `title` in bold, `line` in grey below
+ * it, a hairline. `line` may hold the button tokens {BACK}, {OK}, {WHEEL}, {PREV},
+ * {NEXT} and {PLAY}; they draw as solar glyphs in the same grey. */
+void kb_head(const char *title, const char *line, int width);
 
-/* The Search page's first row at the top of the canvas: a 55 x 55 picture of the
- * firmware (0 for none), `title` in bold, `line` in grey below it, a hairline.
- * `line` may hold the button tokens {BACK}, {OK}, {WHEEL}, {PREV}, {NEXT} and
- * {PLAY}; they draw as solar glyphs in the same grey. */
-void kb_head(uint32_t tile, const char *title, const char *line, int width);
+/* The tray is on the screen from kb_show to kb_hide: it pops up, when kb_reset said so
+ * or after kb_appear, and its cursor blinks. */
+void kb_appear(struct kb *k);
+void kb_show(struct kb *k, rv_extension_handle self);
+void kb_hide(struct kb *k);
+
+/* The strip of letters, where it was drawn last: rv_ui_invalidate needs no more than
+ * this when the lens has moved. */
+const struct rv_rect *kb_strip(void);
 
 /* Draw the tray over the bottom of the canvas being drawn: the field left, the keys
  * right. A secret field is wider, because it has to be read back. */

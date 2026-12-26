@@ -231,4 +231,11 @@ cover "Nobody Known" "Something Quite Different" "https://i.ytimg.com/vi/vid1234
 grep -q "Album\|Smash" "$tmp"/out/*.m4a && fail "a song the shop does not know got an album"
 rm "$tmp/shop"
 
+# A name in letters that the file name has no room for: the song's id stands in for them,
+# and the name does not begin with what stood between them.
+rm -f "$tmp"/out/*; cover "Кино" "Группа крови" ""
+[ "$(ls "$tmp/out")" = "[vid12345678].m4a" ] || fail "a Russian song's file is called: $(ls "$tmp/out")"
+rm -f "$tmp"/out/*; cover "YOASOBI" "夜に駆ける" ""
+[ "$(ls "$tmp/out")" = "YOASOBI [vid12345678].m4a" ] || fail "a Japanese song's file is called: $(ls "$tmp/out")"
+
 echo "test-youtube-reasons: ok"
