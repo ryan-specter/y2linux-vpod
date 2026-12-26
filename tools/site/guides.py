@@ -134,4 +134,107 @@ table(('Screen', 'Buttons'), (
 <p>Then Hold is on. Press <strong>Power</strong> once on a lit screen and try again. There is no separate Hold switch on the Y2.</p>
 <p>If that does not help, keep Power pressed for 10 seconds. The player restarts, and your music stays where it is.</p>
 </article>''' +
-onward('lime', 'examples/', 'Now you know the buttons.', 'Try one small&nbsp;thing.'))
+onward('lime', 'finding-your-way/', 'Now you know the buttons.', 'Find your way&nbsp;around.'))
+
+
+def tree(rows):
+    """A menu as a tree: every row of its first screen, and beside it the rows behind it."""
+    return '<ul class="tree">%s</ul>' % ''.join('<li><strong>%s</strong>%s</li>' % (name, '<span>%s</span>' % inside if inside else '') for name, inside in rows)
+
+
+def place(f, alt, name, text):
+    """One of the three places in the overview: its real first screen, its name, what it is for."""
+    return '<li>%s<h3>%s</h3><p>%s</p></li>' % (img('guide/' + f, 320 if f.startswith(('os-', 'rb-', 'ios-')) else 480, 240 if f.startswith(('os-', 'rb-', 'ios-')) else 360, alt), name, text)
+
+
+page('finding-your-way/', 'Finding your way: the menus of RepriseOS, iPod classic, Rockbox and Iridium', 'A map of every menu on the Innioasis Y2: RepriseOS, the iPod classic software, Rockbox, the Quick Menu and Iridium, and how to get back.', 'lime',
+lead('Find your&nbsp;way.', 'The player has two menus. One belongs to your firmware, and your music is in it. The other one is Iridium’s, with updates, the card and more to install. The Quick Menu stands between them.', y2('wheel/main-0.png', 320, 240, 'The main menu of RepriseOS')) +
+'''<article class="read">
+<h2 id="map">Three places</h2>
+<ol class="places wide">''' +
+place('os-main.png', 'The main menu of RepriseOS with Music, Videos, Photos and Podcasts', 'Your firmware', 'RepriseOS, iPod classic or Rockbox. The player starts here. Your music is here.') +
+'<li class="hop"><p>Press ' + key('Menu/Back') + ' and ' + key('Select/OK') + ' together</p><p class="back">' + key('Menu/Back') + '</p></li>' +
+place('qm-menu.png', 'The Quick Menu with FM Radio, USB, Wi-Fi, Bluetooth, Output and Wireless Audio', 'Quick Menu', 'It opens over your firmware, on every screen. The music plays on. Wi-Fi, Bluetooth and USB are here.') +
+'<li class="hop"><p>Choose Shut Down iPod</p></li>' +
+place('ir-home.png', 'Iridium’s menu with Start RepriseOS, Get More, Settings and Power Off Y2', 'Iridium', 'The menu behind your firmware. Updates, the microSD card and the player’s name are here.') +
+'''<li class="home-run"><p>Choose the first row. It is called Start RepriseOS, Start iPod Classic or Start Rockbox&nbsp;6G.</p></li>
+</ol>
+<h2 id="back">Back to Iridium</h2>
+<p>You are in your firmware and want to update it, or set up the card.</p>
+<ol class="steps">
+<li>Press ''' + BOTH + ''' together. The Quick Menu opens.</li>
+<li>Turn the wheel clockwise to <strong>Shut Down iPod</strong>. Press Select/OK.</li>
+<li>The player asks once more. Press Select/OK again. Iridium’s menu opens.</li>
+</ol>''' +
+shots(('qm-shutdown.png', 'The Quick Menu with Shut Down iPod chosen', 'Shut Down iPod in the Quick Menu.'),
+      ('qm-shutdown-ask.png', 'The question: Shut down your iPod? Iridium’s menu opens. Cancel or Shut Down', 'Select/OK shuts it down. Menu/Back leaves everything as it is.')) +
+'''
+<p>To go on listening, choose the first row in Iridium’s menu. If you switch the player off and on again, it goes straight to your firmware by itself.</p>
+</article>''' +
+scene('cyan', '<div class="left5"><h2 id="ipod">RepriseOS and iPod&nbsp;classic.</h2><p class="big">Both have the same main menu. The rows on black are only in RepriseOS.</p>' + img('guide/os-extras.png', 320, 240, 'Extras in RepriseOS with Clocks, Calendars, Contacts, Alarms, Games, Apps, Get More and YouTube Music', cap='Extras in RepriseOS.') + '</div><div class="right7">' + tree((
+  ('Music', 'Cover Flow, Genius Mixes, Playlists, Artists, <mark>Album Artists</mark>, Albums, Compilations, Songs, Genres, Composers, Audiobooks, <mark>Up Next</mark>, Search'),
+  ('Videos', 'Movies, Rentals, TV Shows, Music Videos, Video Playlists, Settings'),
+  ('Photos', 'All Photos, your albums, Settings'),
+  ('Podcasts', 'One row for each podcast'),
+  ('Extras', 'Clocks, Calendars, Contacts, Alarms, Games, <mark>Apps</mark>, <mark>Get More...</mark>, <mark>YouTube Music</mark>, Notes, Screen Lock, Stopwatch'),
+  ('Voice Memos', 'Your recordings'),
+  ('Settings', 'About, <mark>Folder Sync</mark>, Shuffle, Repeat, Main Menu, Music Menu, Volume Limit, Backlight, Brightness, <mark>Wi-Fi</mark>, <mark>Appearance</mark>, <mark>Bluetooth</mark>, Audiobooks, EQ, Sound Check, Clicker, Date &amp; Time, Sort By, Language, Legal, <mark>CFW Info</mark>, <mark>Power Off</mark>, <mark>Update RepriseOS</mark>, <mark>USB Debug</mark>, Reset Settings'),
+  ('Shuffle Songs', 'Plays everything, mixed'),
+  ('Now Playing', 'Only while something plays: back to that song'),
+)) + '<p class="big">Main Menu and Music Menu in Settings are lists of these rows. Switch off what you never use, and the menu gets shorter.</p></div>') +
+scene('orange', '<div class="left5"><h2 id="rockbox">Rockbox.</h2><p class="big">Rockbox shows your folders as they are on the card. ' + key('Previous') + ' is the way back.</p>' + img('guide/rb-main.png', 320, 240, 'The main menu of Rockbox with Files, Database, Resume Playback, Settings, Recording, Playlists, Plugins, System and Shortcuts', cap='The main menu of Rockbox.') + '</div><div class="right7">' + tree((
+  ('Files', 'Your folders and songs, one below the other'),
+  ('Database', 'The same songs by Artist, Album, Genre, Year and more. Rockbox builds this list the first time you open it.'),
+  ('Resume Playback', 'Goes on where you stopped. While a song plays, this row is called Now Playing.'),
+  ('Settings', 'Sound Settings, Playback Settings, General Settings, Theme Settings, Recording Settings, Time &amp; Date, Manage Settings'),
+  ('Recording', 'Rockbox’s recorder. Not tried on the Y2 yet.'),
+  ('Playlists', 'Your own lists'),
+  ('Plugins', 'Games, Applications, Demos. Our three additions <mark>bluetooth</mark>, <mark>wi-fi</mark> and <mark>youtube_music</mark> are in Applications.'),
+  ('System', 'Rockbox Info, Credits, Running Time, Legal Notices'),
+  ('Shortcuts', 'Rows you put there yourself, from the context menu'),
+)) + '</div>') +
+scene('violet', '<div class="left5"><h2 id="quick-menu">Quick Menu.</h2><p class="big">Press ' + key('Menu/Back') + ' and ' + key('Select/OK') + ' together. It is the same on every firmware.</p>' + img('guide/qm-menu.png', 480, 360, 'The Quick Menu with FM Radio, USB, Wi-Fi, Bluetooth, Output and Wireless Audio', cap='The Quick Menu.') + '</div><div class="right7">' + tree((
+  ('FM Radio', 'Switches the radio on for the iPod software. Rockbox has no such row.'),
+  ('USB', 'Connect now, and the mode for the cable'),
+  ('Wi-Fi', 'Find a network and join it'),
+  ('Bluetooth', 'Find headphones or a speaker'),
+  ('Output', 'Where the sound comes out: speaker, cable, Bluetooth'),
+  ('Wireless Audio', 'Speakers in your Wi-Fi'),
+  ('YouTube Music', 'Search for songs and keep them on the player'),
+  ('Get More', 'Games, apps and extensions'),
+  ('Restart iPod', 'Starts your firmware again. The music stops.'),
+  ('Shut Down iPod', 'To Iridium’s menu'),
+  ('Power Off Y2', 'Switches the whole player off'),
+  ('Advanced', 'Picture settings, and tools for developers'),
+)) + '</div>') +
+scene('pink', '<div class="left5"><h2 id="iridium">Iridium.</h2><p class="big">You see this menu when no firmware is running.</p>' + img('guide/ir-home.png', 480, 360, 'Iridium’s menu with Start RepriseOS, Get More, Settings and Power Off Y2', cap='Iridium’s menu.') + '</div><div class="right7">' + tree((
+  ('Start RepriseOS', 'Or Start Rockbox&nbsp;6G, or Start iPod Classic: whichever you installed'),
+  ('Get More', 'YouTube Music, AirPlay and DLNA, Tweaks. With RepriseOS and iPod classic also Click-wheel Games. With RepriseOS also its Games, Apps and Extensions.'),
+  ('Settings', '<b>Wi-Fi</b> and <b>Bluetooth</b>'),
+  ('Settings / Software Update', 'New versions of your firmware and of Iridium'),
+  ('Settings / iPod Drive', 'Set Up microSD Card, USB, Rebuild Music Library, Erase microSD Card'),
+  ('Settings / General', 'Name, Drive Name, Appearance, Keep Screen On, Extra Memory'),
+  ('Settings / Help', 'The buttons, explained on the player itself'),
+  ('Settings / Reset', 'Set the player up again. It asks first, and it can keep your music.'),
+  ('Power Off Y2', 'Switches the whole player off'),
+)) + '</div>') +
+'''<article class="read">
+<h2 id="where">Where is it?</h2>
+<p>A stroke means: open the first row, then the second one inside it.</p>''' +
+table(('You look for', 'RepriseOS and iPod classic', 'Rockbox'), (
+  ('Songs by an artist', 'Music / Artists', 'Database / Artist'),
+  ('One song by its name', 'Music / Search', 'Database / Search'),
+  ('Your own folders', 'Not there. The iPod sorts by artist and album.', 'Files'),
+  ('Playlists', 'Music / Playlists', 'Playlists'),
+  ('Everything, mixed', 'Shuffle Songs', 'Database / Shuffle Songs'),
+  ('Bass and treble', 'Settings / EQ', 'Settings / Sound Settings'),
+  ('How long the screen stays lit', 'Settings / Backlight', 'Settings / General Settings / Display / LCD Settings'),
+  ('Another look', 'RepriseOS: Settings / Appearance', 'Settings / Theme Settings'),
+  ('A clock or an alarm', 'Extras / Clocks, Extras / Alarms', 'Plugins / Applications / clock or alarmclock'),
+  ('Games', 'Extras / Games', 'Plugins / Games'),
+  ('YouTube Music', 'RepriseOS: Extras / YouTube Music. iPod classic: Quick Menu / YouTube Music', 'Plugins / Applications / youtube_music'),
+  ('Wi-Fi and Bluetooth', 'Quick Menu'),
+  ('Updates', 'Iridium’s menu: Settings / Software Update'),
+  ('Switching off', 'Quick Menu / Power Off Y2'),
+)) + '</article>' +
+onward('cyan', 'examples/', 'You know where things are.', 'Now use&nbsp;them.'))

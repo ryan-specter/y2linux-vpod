@@ -13,7 +13,7 @@ OUT = os.path.normpath(os.path.join(HERE, '..', '..', 'www'))
 SITE = 'https://ryan-specter.github.io/y2linux-vpod/'
 SHARE_IMAGE = SITE + 'assets/iridium-dark-home.png'
 NAV = [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('days/', 'A week with it'), ('guide/', 'Getting started'), ('get/', 'How to get it'), ('sync/', 'Your music'), ('how-it-was-built/', 'How it was made'), ('credits/', 'People')]
-END = [('repriseos/', 'RepriseOS'), ('repriseos/extensions/', 'All extensions'), ('ipod-classic/', 'iPod classic'), ('rockbox/', 'Rockbox'), ('classy/', 'Classy compared'), ('cost/', 'iPod restomod cost'), ('lxde/', 'Iridium Full desktop'), ('controls/', 'Every button'), ('examples/', 'Everyday examples'), ('get/', 'How to get it'), ('progress/', 'What works so far'), ('developers/', 'For developers')]
+END = [('repriseos/', 'RepriseOS'), ('repriseos/extensions/', 'All extensions'), ('ipod-classic/', 'iPod classic'), ('rockbox/', 'Rockbox'), ('classy/', 'Classy compared'), ('cost/', 'iPod restomod cost'), ('lxde/', 'Iridium Full desktop'), ('controls/', 'Every button'), ('finding-your-way/', 'Every menu'), ('examples/', 'Everyday examples'), ('get/', 'How to get it'), ('progress/', 'What works so far'), ('developers/', 'For developers')]
 def bar(up, here):
     """The name and the page links on top; `up` leads back to the site's root, `here` is the open page."""
     li = ''.join('<li><a href="%s%s"%s>%s</a></li>' % (up, h, ' aria-current="page"' if h == here else '', t) for h, t in NAV)

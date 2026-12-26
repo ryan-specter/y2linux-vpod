@@ -336,6 +336,27 @@ kbd { font: inherit; } .key { white-space: nowrap; } .key .ug { margin-right: .1
 .read .shots figure { margin: 0; align-content: start; } .shots img { border-width: clamp(7px, .8vw, 11px); image-rendering: auto; }
 @media (min-width: 62rem) { .read .shots { margin-inline: -5rem; } }
 @media (min-resolution: 1.5dppx) { .shots img { image-rendering: pixelated; } }
+/* The menu maps on /finding-your-way/: three places with arrows between them, and a tree for every menu. */
+.places { list-style: none; display: grid; gap: 1.4rem; } .read ol.places { padding: 0; } .read .places li + li { margin: 0; }
+.places figure { margin: 0; } .read .places figure { margin: 0; } .read .places h3 { margin-top: .7em; } .read .places p { margin-top: .4em; }
+.hop, .home-run { display: grid; gap: 1.2rem; align-content: start; font-weight: 700; } .read .places .hop p { margin: 0; font-size: 1.08rem; line-height: 1.35; padding-left: 2.4rem; min-height: 5rem; position: relative; }
+.hop p::before, .home-run p::before { content: ""; position: absolute; background: currentColor; left: .4rem; top: 0; width: 18px; height: 100%; clip-path: polygon(38% 0, 62% 0, 62% calc(100% - 15px), 100% calc(100% - 15px), 50% 100%, 0 calc(100% - 15px), 38% calc(100% - 15px)); }
+.hop .back::before, .home-run p::before { transform: scaleY(-1); } .home-run p { position: relative; padding-left: 2.4rem; min-height: 5rem; }
+@media (min-width: 62rem) {
+  .places { grid-template-columns: minmax(0, 1fr) 9.5rem minmax(0, 1fr) 9.5rem minmax(0, 1fr); gap: 1.6rem 1.2rem; }
+  .read .places .hop { padding-top: 3.2rem; } .read .places .hop p { padding: 1.7rem 0 0; min-height: 0; }
+  .hop p::before { left: 0; top: 0; width: 100%; height: 18px; clip-path: polygon(0 38%, calc(100% - 15px) 38%, calc(100% - 15px) 0, 100% 50%, calc(100% - 15px) 100%, calc(100% - 15px) 62%, 0 62%); }
+  .hop .back::before { transform: scaleX(-1); }
+  .home-run { grid-column: 1 / -1; } .read .places .home-run p { padding: 1.9rem 0 0; min-height: 0; margin: 0; text-align: center; }
+  .home-run p::before { left: 12%; width: 76%; height: 18px; clip-path: polygon(0 38%, calc(100% - 15px) 38%, calc(100% - 15px) 0, 100% 50%, calc(100% - 15px) 100%, calc(100% - 15px) 62%, 0 62%); transform: scaleX(-1); }
+}
+.tree { list-style: none; padding: 0; margin: 0; } .tree + .big { margin-top: 1.8rem; }
+.tree li { position: relative; padding: 0 0 1.25rem 2.4rem; }
+.tree li::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; border-left: 5px solid var(--on); } .tree li:last-child::before { bottom: auto; height: .95rem; }
+.tree li::after { content: ""; position: absolute; left: 0; top: .82rem; width: 1.7rem; border-top: 5px solid var(--on); }
+.tree strong { display: block; font-size: var(--t1); line-height: 1.25; letter-spacing: -.012em; } .tree span { display: block; font-size: var(--t0); line-height: 1.45; max-width: 36em; } .tree .ug, .tree .key { display: inline-block; }
+.poster:has(.tree) > .in { align-items: start; } .poster .big + .frame { margin-top: 2rem; }
+mark { white-space: nowrap; background: var(--on); color: var(--poster); padding: .02em .32em .06em; border-radius: .25em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 /* Dark mode: invert the plain white reading surfaces and cards; poster scenes keep their colours. */
 @media (prefers-color-scheme: dark) {
   :root { color-scheme: dark; }
