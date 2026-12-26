@@ -105,15 +105,12 @@ void rb_mem_zero(void *dst, uint32_t n)
         p[i] = 0;
 }
 
-int rb_radio_call(enum rb_radio_op op, const char *request,
-                  char *reply, uint32_t capacity)
+/* The call itself. Returns what the host returned. */
+static int trap(enum rb_radio_op op, const char *request,
+                void *reply, uint32_t capacity)
 {
     struct rb_radio_block block;
-    int result;
 
-    if (!reply || capacity < 2u)
-        return RB_RADIO_FAILED;
-    reply[0] = 0;
     block.op = (uint32_t)op;
 #ifdef RB_HOST_TEST
     block.request = (uintptr_t)request;
@@ -127,10 +124,21 @@ int rb_radio_call(enum rb_radio_op op, const char *request,
     block.ticket = 0;
 
 #ifdef RB_HOST_TEST
-    result = rb_radio_trap((uintptr_t)&block);
+    return rb_radio_trap((uintptr_t)&block);
 #else
-    result = rb_radio_trap((uint32_t)(uintptr_t)&block);
+    return rb_radio_trap((uint32_t)(uintptr_t)&block);
 #endif
+}
+
+int rb_radio_call(enum rb_radio_op op, const char *request,
+                  char *reply, uint32_t capacity)
+{
+    int result;
+
+    if (!reply || capacity < 2u)
+        return RB_RADIO_FAILED;
+    reply[0] = 0;
+    result = trap(op, request, reply, capacity);
     reply[capacity - 1u] = 0;
     return result < 0 ? result : RB_RADIO_ANSWERED;
 }
@@ -266,6 +274,30 @@ int rb_radio_job_look(struct rb_radio_job *job, char *reply, uint32_t capacity)
     if (job->percent > 100)
         job->percent = 100;
     return 1;
+}
+
+int rb_radio_job_read(const struct rb_radio_job *job, uint32_t offset,
+                      void *out, uint32_t bytes)
+{
+    char where[32] = "";
+
+    add_number(where, (uint32_t)sizeof where, (uint32_t)job->id);
+    rb_str_add(where, (uint32_t)sizeof where, "\t");
+    add_number(where, (uint32_t)sizeof where, offset);
+    return trap(RB_OP_JOB_READ, where, out, bytes) == (int)bytes;
+}
+
+int rb_radio_job_file(const char *reply, char *name, uint32_t capacity,
+                      uint32_t *bytes)
+{
+    char size[16];
+
+    if (!text_starts(reply, "ok\t") ||
+        !rb_radio_field(rb_radio_line(reply, 0), 1u, name, capacity) ||
+        !rb_radio_field(rb_radio_line(reply, 0), 2u, size, (uint32_t)sizeof size))
+        return 0;
+    *bytes = (uint32_t)parse_int(size);
+    return name[0] && *bytes;
 }
 
 void rb_radio_job_stop(struct rb_radio_job *job)

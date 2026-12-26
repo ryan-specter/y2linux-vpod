@@ -345,11 +345,14 @@ int ytm_search(struct ytm_model *m, const char *query)
     return 1;
 }
 
-int ytm_download(struct ytm_model *m, const struct ytm_item *item)
+int ytm_download(struct ytm_model *m, const struct ytm_item *item,
+                 struct ytm_song *song,
+                 int (*progress)(const struct rb_radio_job *job, void *ctx),
+                 void *ctx)
 {
-    int res;
+    int state;
 
-    if (!m)
+    if (!m || !song)
         return 0;
     if (!item || !item->id[0]) {
         set_notice(m, "Invalid track");
@@ -364,19 +367,31 @@ int ytm_download(struct ytm_model *m, const struct ytm_item *item)
     rb_str_add(download_req, (uint32_t)sizeof download_req, "\t");
     rb_str_add(download_req, (uint32_t)sizeof download_req, item->detail);
 
-    res = rb_radio_call(RB_OP_YTM_DOWNLOAD, download_req, reply, (uint32_t)sizeof reply);
-    if (res < 0) {
-        note_error(m, res, reply);
+    state = rb_radio_job_start(&song->job, RB_OP_YTM_DOWNLOAD, download_req,
+                               reply, (uint32_t)sizeof reply);
+    if (state < 0) {
+        set_notice(m, "Update Iridium on your Y2, then try again.");
         return 0;
     }
-    if (rb_radio_error_detail(reply, m->notice, sizeof m->notice))
-        return 0;
-    if (!rb_radio_is_ok(reply)) {
+    while (state > 0) {
+        state = rb_radio_job_look(&song->job, reply, (uint32_t)sizeof reply);
+        if (state > 0 && !progress(&song->job, ctx)) {
+            rb_radio_job_stop(&song->job);
+            set_notice(m, "");
+            return 0;
+        }
+    }
+    if (state < 0) {
+        note_error(m, RB_RADIO_FAILED, reply);
+    } else if (rb_radio_job_file(reply, song->name, (uint32_t)sizeof song->name,
+                                 &song->bytes)) {
+        set_notice(m, "");
+        return 1;
+    } else if (!rb_radio_error_detail(reply, m->notice, sizeof m->notice)) {
         set_notice(m, "Download failed");
-        return 0;
     }
-    set_notice(m, "Download queued");
-    return 1;
+    rb_radio_job_stop(&song->job);
+    return 0;
 }
 
 void ytm_format_track(const struct ytm_item *item, char *out, uint32_t capacity)

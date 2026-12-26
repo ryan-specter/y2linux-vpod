@@ -129,6 +129,13 @@ int rb_radio_trap(uintptr_t block_addr)
         }
     }
 
+    if (b->op == RB_OP_JOB_READ) {      /* bytes of the fetched song, not text */
+        unsigned long at = strtoul(strchr(src, '\t') + 1, NULL, 10);
+
+        for (uint32_t i = 0; i < b->reply_size; i++)
+            dst[i] = (char)((at + i) * 7u);
+        return (int)b->reply_size;
+    }
     if (g_radio_use_script) {
         if (g_radio_script_pos >= g_radio_script_len) {
             fprintf(stderr, "FAIL: unexpected extra radio op %u\n", b->op);
@@ -265,6 +272,56 @@ static void mock_splash(int ticks, const char *str)
         snprintf(g_splashes[g_splash_len], sizeof g_splashes[0], "%s", str ? str : "");
         g_splash_len++;
     }
+}
+
+static void mock_splash_progress(int current, int total, const char *fmt, ...)
+{
+    va_list ap;
+    char text[128];
+
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    if (g_splash_len < MAX_EVENTS) {
+        g_splash_ticks[g_splash_len] = 0;
+        snprintf(g_splashes[g_splash_len], sizeof g_splashes[0], "%d/%d %s",
+                 current, total, text);
+        g_splash_len++;
+    }
+}
+
+/* The drive: one open file, kept whole so its bytes can be checked. */
+static char g_file_path[256], g_removed[256];
+static uint8_t g_file[100000];
+static size_t g_file_len;
+static size_t g_drive_room;
+
+static int mock_creat(const char *path, unsigned mode)
+{
+    (void)mode;
+    snprintf(g_file_path, sizeof g_file_path, "%s", path);
+    g_file_len = 0;
+    return 3;
+}
+
+static long mock_write(int fd, const void *buf, size_t bytes)
+{
+    size_t part = g_file_len + bytes > g_drive_room ? g_drive_room - g_file_len : bytes;
+
+    check_cond(fd == 3 && g_file_len + part <= sizeof g_file, "write to the open file");
+    memcpy(g_file + g_file_len, buf, part);
+    g_file_len += part;
+    return (long)part;
+}
+
+static int mock_close(int fd) { return fd == 3 ? 0 : -1; }
+static int mock_mkdir(const char *path) { (void)path; return 0; }
+static void mock_reload_directory(void) { }
+
+static int mock_remove(const char *path)
+{
+    snprintf(g_removed, sizeof g_removed, "%s", path);
+    return 0;
 }
 
 static void mock_splashf(int ticks, const char *fmt, ...)
@@ -494,6 +551,13 @@ static int mock_snprintf(char *buf, size_t size, const char *fmt, ...)
 static struct rb_plugin_api mock_rb = {
     .splash                         = mock_splash,
     .splashf                        = mock_splashf,
+    .splash_progress                = mock_splash_progress,
+    .creat                          = mock_creat,
+    .write                          = mock_write,
+    .close                          = mock_close,
+    .remove                         = mock_remove,
+    .mkdir                          = mock_mkdir,
+    .reload_directory               = mock_reload_directory,
     .gui_synclist_init              = mock_synclist_init,
     .gui_synclist_set_nb_items      = mock_synclist_set_nb_items,
     .gui_synclist_set_icon_callback = mock_synclist_set_icon_cb,
@@ -716,11 +780,27 @@ static void test_model_lists_and_large_reply(void)
     check_str(m.items[YTM_MAX_ITEMS - 1u].id, "v63", "last retained track is index 63");
 }
 
+static int keep_going(const struct rb_radio_job *job, void *ctx)
+{
+    check_cond(job->percent == 30 && job->left == 7, "progress numbers");
+    ++*(int *)ctx;
+    return 1;
+}
+
+static int stop_now(const struct rb_radio_job *job, void *ctx)
+{
+    (void)job;
+    (void)ctx;
+    return 0;
+}
+
 /* Test search and download wire formats and error reporting. */
 static void test_model_search_and_download(void)
 {
     static struct ytm_model m;
+    static struct ytm_song song;
     struct ytm_item item;
+    int looks = 0;
 
     ytm_init(&m);
 
@@ -737,24 +817,47 @@ static void test_model_search_and_download(void)
     check_cond(m.count == 1, "1 search result");
     check_str(m.items[0].title, "Around the World", "search title");
 
-    /* Download sends id\ttitle\tartist */
+    /* A download is a job: started with id\ttitle\tartist, looked at until it
+     * ends, and answered with the file's name and size. */
     item = m.items[0];
-    radio_reset_single("ok\tqueued\n", 0);
-    check_cond(ytm_download(&m, &item) == 1, "download queued ok");
-    check_cond(g_radio_calls[0].op == RB_OP_YTM_DOWNLOAD, "download op");
-    check_str(g_radio_calls[0].req, "abc123\tAround the World\tDaft Punk",
-              "download wire format id\\ttitle\\tartist");
-    check_str(m.notice, "Download queued", "download notice");
+    radio_script_begin();
+    radio_script_push(RB_OP_JOB_START, 0, "ok\t4\n");
+    radio_script_push(RB_OP_JOB_LOOK, 0, "run\t30\t300\t1000\t100\t7\tDownloading\n");
+    radio_script_push(RB_OP_JOB_LOOK, 0, "ok\tDaft Punk - Around the World.m4a\t70000\n");
+    looks = 0;
+    check_cond(ytm_download(&m, &item, &song, keep_going, &looks) == 1, "download done");
+    check_str(g_radio_calls[0].req, "26\tabc123\tAround the World\tDaft Punk",
+              "download wire format 26\\tid\\ttitle\\tartist");
+    check_cond(looks == 1, "progress shown while it runs");
+    check_str(song.name, "Daft Punk - Around the World.m4a", "file name");
+    check_cond(song.bytes == 70000, "file size");
+    check_str(m.notice, "", "no notice on success");
 
-    /* Download host error returned with status 0 (async runner path) */
-    radio_reset_single("error\tInvalid video id\n", 0);
-    check_cond(ytm_download(&m, &item) == 0, "download host error returns 0");
-    check_str(m.notice, "Invalid video id", "download host error detail");
+    /* The host's own reason, at the start and at the end. */
+    radio_script_begin();
+    radio_script_push(RB_OP_JOB_START, 0, "error\tToo much at once.\n");
+    check_cond(ytm_download(&m, &item, &song, keep_going, &looks) == 1 - 1, "refused start");
+    check_str(m.notice, "Too much at once.", "refused start detail");
+    radio_script_begin();
+    radio_script_push(RB_OP_JOB_START, 0, "ok\t5\n");
+    radio_script_push(RB_OP_JOB_LOOK, 0, "error\tThis song can't be downloaded.\n");
+    radio_script_push(RB_OP_JOB_STOP, 0, "ok\n");
+    check_cond(ytm_download(&m, &item, &song, keep_going, &looks) == 0, "failed download");
+    check_str(m.notice, "This song can't be downloaded.", "failed download detail");
 
-    /* Download transport timeout */
-    radio_reset_single("", RB_RADIO_TIMED_OUT);
-    check_cond(ytm_download(&m, &item) == 0, "download timeout returns 0");
-    check_str(m.notice, "Radio control timed out", "download timeout detail");
+    /* An Iridium from before jobs answers with nothing. */
+    radio_script_begin();
+    radio_script_push(RB_OP_JOB_START, RB_RADIO_FAILED, "");
+    check_cond(ytm_download(&m, &item, &song, keep_going, &looks) == 0, "old Iridium");
+    check_str(m.notice, "Update Iridium on your Y2, then try again.", "old Iridium detail");
+
+    /* Menu ends the job and says nothing. */
+    radio_script_begin();
+    radio_script_push(RB_OP_JOB_START, 0, "ok\t6\n");
+    radio_script_push(RB_OP_JOB_LOOK, 0, "run\t-1\t0\t0\t0\t-1\t\n");
+    radio_script_push(RB_OP_JOB_STOP, 0, "ok\n");
+    check_cond(ytm_download(&m, &item, &song, stop_now, NULL) == 0, "stopped");
+    check_str(m.notice, "", "stopped without a notice");
 }
 
 /* -------------------------------------------------------------------------
@@ -841,18 +944,23 @@ static void test_ui_full_signed_in_flows(void)
     radio_script_push(RB_OP_YTM_PLAYLIST, 0,
                       "vid1\t3:59\tStarlight\tMuse\tBH&R\turl\n"
                       "vid2\t2:10\tSolo Instrumental\t\t\turl\nok\n");
-    /* 3: download Starlight -> ok */
-    radio_script_push(RB_OP_YTM_DOWNLOAD, 0, "ok\tqueued\n");
-    /* 4: download Solo Instrumental -> host error */
-    radio_script_push(RB_OP_YTM_DOWNLOAD, 0, "error\tYour Y2 is out of space.\n");
+    /* 3-6: download Starlight -> 70000 bytes, read in three parts, job ended */
+    radio_script_push(RB_OP_JOB_START, 0, "ok\t1\n");
+    radio_script_push(RB_OP_JOB_LOOK, 0, "run\t40\t400\t1000\t100\t6\tDownloading\n");
+    radio_script_push(RB_OP_JOB_LOOK, 0, "ok\tMuse - Starlight.m4a\t70000\n");
+    radio_script_push(RB_OP_JOB_STOP, 0, "ok\n");
+    /* 7: download Solo Instrumental -> host error */
+    radio_script_push(RB_OP_JOB_START, 0, "error\tYour Y2 is out of space.\n");
     /* 5: load Liked Music */
     radio_script_push(RB_OP_YTM_LIKED, 0,
                       "vid9\t4:10\tTime\tPink Floyd\tDSOTM\turl\nok\n");
     /* 6: search Daft Punk */
     radio_script_push(RB_OP_YTM_SEARCH, 0,
                       "vid7\t7:09\tAround the World\tDaft Punk\tHomework\turl\nok\n");
-    /* 7: download search result */
-    radio_script_push(RB_OP_YTM_DOWNLOAD, 0, "ok\tqueued\n");
+    /* download the search result: the drive is full after 40000 bytes */
+    radio_script_push(RB_OP_JOB_START, 0, "ok\t2\n");
+    radio_script_push(RB_OP_JOB_LOOK, 0, "ok\tDaft Punk - Around the World.m4a\t90000\n");
+    radio_script_push(RB_OP_JOB_STOP, 0, "ok\n");
     /* 8: account menu refresh */
     radio_script_push(RB_OP_YTM_STATE, 0, "signed_in\t1\tRyan S\t@ryan\n");
     /* 9: logout */
@@ -870,6 +978,7 @@ static void test_ui_full_signed_in_flows(void)
     push_yesno_result(RB_YESNO_NO);
     push_action(RB_ACTION_STD_OK);
     push_yesno_result(RB_YESNO_YES);
+    push_action(RB_ACTION_NONE);        /* while it downloads */
     push_action(RB_ACTION_STD_NEXT);
     push_action(RB_ACTION_STD_OK);
     push_yesno_result(RB_YESNO_YES);
@@ -904,29 +1013,36 @@ static void test_ui_full_signed_in_flows(void)
     push_yesno_result(RB_YESNO_YES);
     push_action(RB_ACTION_STD_CANCEL);
 
+    g_drive_room = 75000;               /* enough for the first song only */
     st = plugin_start(NULL);
     check_cond(st == RB_PLUGIN_OK, "full signed-in flow returns OK");
-    check_cond(g_radio_script_pos == g_radio_script_len, "all 10 radio ops ran");
+    check_cond(g_radio_script_pos == g_radio_script_len, "all radio ops ran");
 
     /* Verify download requests and yes/no prompts */
-    check_str(g_radio_calls[3].req, "vid1\tStarlight\tMuse", "playlist track download req");
-    check_str(g_radio_calls[4].req, "vid2\tSolo Instrumental\t", "no-artist download req");
-    check_str(g_radio_calls[6].req, "Daft Punk", "search query req");
-    check_str(g_radio_calls[7].req, "vid7\tAround the World\tDaft Punk", "search track download req");
+    check_str(g_radio_calls[3].req, "26\tvid1\tStarlight\tMuse", "playlist track download req");
+    check_str(g_radio_calls[6].req, "1\t0", "first part of the song");
+    check_str(g_radio_calls[8].req, "1\t65536", "last part of the song");
+    check_str(g_radio_calls[9].req, "1", "the job is ended");
+    check_str(g_radio_calls[10].req, "26\tvid2\tSolo Instrumental\t", "no-artist download req");
+    check_str(g_radio_calls[12].req, "Daft Punk", "search query req");
+    check_str(g_radio_calls[13].req, "26\tvid7\tAround the World\tDaft Punk",
+              "search track download req");
 
     check_str(g_yesno_log[0].line0, "Download Starlight?", "download prompt line 0");
-    check_str(g_yesno_log[0].line1, "The song will be added to your library.", "download prompt line 1");
+    check_str(g_yesno_log[0].line1, "It goes to Music/YTMusic.", "download prompt line 1");
     check_str(g_yesno_log[4].line0, "Sign out of YouTube Music?", "sign out prompt");
 
     /* Verify splashes */
     check_cond(has_splash("Loading playlists..."), "loading playlists splash");
-    check_cond(has_splash("Y2 is downloading:\nStarlight\nIt will appear in your library."),
-               "download feedback splash");
+    check_cond(has_splash("40/100 Downloading: 6 s left"), "download progress");
+    check_cond(has_splash("0/68 Adding to your iPod"), "saving progress");
+    check_cond(has_splash("Starlight is in Music/YTMusic."), "download feedback splash");
     check_cond(has_splash("Your Y2 is out of space."), "download error detail splash");
     check_cond(has_splash("Loading Liked Music..."), "loading liked splash");
     check_cond(has_splash("Searching..."), "searching splash");
-    check_cond(has_splash("Y2 is downloading:\nAround the World\nIt will appear in your library."),
-               "search download feedback splash");
+    check_cond(has_splash("There is not enough space for this song."), "drive full splash");
+    check_str(g_removed, "/Music/YTMusic/Daft Punk - Around the World.m4a",
+              "a song that is not whole is removed");
     check_cond(has_splash("Signed out"), "signed out splash");
 
     /* Verify account do_menu items before and after refresh */

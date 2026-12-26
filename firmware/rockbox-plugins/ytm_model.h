@@ -4,15 +4,17 @@
  *
  * Wraps hypercall 0x101 operations 19..27 (account state, OAuth device code
  * sign-in, logout, liked music, playlists, playlist tracks, search and
- * download queueing). All network I/O, OAuth token storage
- * (/data/iridium/youtube-auth.json) and background downloading run on the
- * Linux host; this module parses the tab-separated replies into bounded
+ * downloads as a host job). All network I/O, OAuth token storage
+ * (/data/iridium/youtube-auth.json) and downloading run on the Linux host;
+ * this module parses the tab-separated replies into bounded
  * freestanding structs with no libc or heap dependencies. */
 
 #ifndef YTM_MODEL_H
 #define YTM_MODEL_H
 
 #include <stdint.h>
+
+#include "rb_radio.h"
 
 /* Maximum tracks or playlists retained from a single host reply.
  * Sized to hold full 50-track playlist replies with headroom. */
@@ -89,10 +91,22 @@ int ytm_load_playlist(struct ytm_model *m, const char *id);
  * `m->items[0..m->count-1]`. Returns 1 on valid response, 0 on error. */
 int ytm_search(struct ytm_model *m, const char *query);
 
-/* Queue `item` for asynchronous host download via RB_OP_YTM_DOWNLOAD using
- * wire request `id\ttitle\tartist`. Returns 1 when the host accepted it, 0 on
- * error with `m->notice` set to the host detail or transport error. */
-int ytm_download(struct ytm_model *m, const struct ytm_item *item);
+/* A song the host has fetched, to be read with rb_radio_job_read(). The caller
+ * ends the job with rb_radio_job_stop(). */
+struct ytm_song {
+    struct rb_radio_job job;
+    char name[160];
+    uint32_t bytes;
+};
+
+/* Fetch `item` on the host as a job of RB_OP_YTM_DOWNLOAD (wire request
+ * `id\ttitle\tartist`) and call `progress` until it ends; its 0 stops the
+ * download. Returns 1 with `song` filled in, or 0 with the reason in
+ * `m->notice`, which is empty when `progress` stopped it. */
+int ytm_download(struct ytm_model *m, const struct ytm_item *item,
+                 struct ytm_song *song,
+                 int (*progress)(const struct rb_radio_job *job, void *ctx),
+                 void *ctx);
 
 /* Format a track item as "<title> - <artist>" when artist (`detail`) is
  * non-empty, or "<title>" otherwise. Always NUL-terminates `out` when

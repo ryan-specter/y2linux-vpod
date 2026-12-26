@@ -7,8 +7,9 @@
  * with zero custom drawing so every screen adopts the owner's active theme.
  *
  * All network access, OAuth state (/data/iridium/youtube-auth.json) and
- * background downloads execute on the Linux host over hypercall 0x101
- * operations 19..27 via ytm_model.c. */
+ * downloads execute on the Linux host over hypercall 0x101 operations 19..27
+ * via ytm_model.c. Rockbox has the drive while it runs, so the plugin itself
+ * writes what the host has fetched. */
 
 #include "rb_api.h"
 #include "rb_radio.h"
@@ -178,19 +179,73 @@ static enum rb_themable_icons track_get_icon(int selected_item, void *data)
     return RB_ICON_AUDIO;
 }
 
-/* Ask the owner to confirm queueing `item` for download, then call
- * RB_OP_YTM_DOWNLOAD and splash the outcome. Returns RB_PLUGIN_USB_CONNECTED
- * if USB attaches during the prompt, otherwise RB_PLUGIN_OK. */
+/* Where downloaded songs go, in every firmware. */
+#define SONG_FOLDER "/Music/YTMusic"
+
+static struct ytm_song g_song;
+static uint8_t g_slice[32768];
+
+/* Show how far the host is, for a fifth of a second. Menu stops it, and so
+ * does a computer on the USB port: that status goes to `ctx`. */
+static int show_download(const struct rb_radio_job *job, void *ctx)
+{
+    enum rb_plugin_status *status = ctx;
+    int percent = job->percent > 0 ? job->percent : 0, action;
+
+    if (job->left > 0)
+        rb->splash_progress(percent, 100, "Downloading: %d s left", job->left);
+    else
+        rb->splash_progress(percent, 100, "%s",
+                            job->text[0] ? job->text : "Getting ready");
+    action = rb->get_action(RB_CONTEXT_STD, RB_HZ / 5);
+    *status = rb_check_sys_event(action);
+    return *status == RB_PLUGIN_OK && action != RB_ACTION_STD_CANCEL;
+}
+
+/* Write the fetched song to the drive. One that is not whole is removed. */
+static int save_song(const struct ytm_song *song)
+{
+    char path[sizeof SONG_FOLDER + sizeof song->name];
+    uint32_t at = 0, part;
+    int fd, ok;
+
+    rb->mkdir("/Music"); /* an error when it is there already */
+    rb->mkdir(SONG_FOLDER);
+    rb->snprintf(path, sizeof path, SONG_FOLDER "/%s", song->name);
+    rb->remove(path); /* a shorter song would keep the older one's end */
+    fd = rb->creat(path, 0666);
+    if (fd < 0)
+        return 0;
+    for (; at < song->bytes; at += part) {
+        rb->splash_progress((int)(at >> 10), (int)(song->bytes >> 10),
+                            "Adding to your iPod");
+        part = song->bytes - at < sizeof g_slice ? song->bytes - at
+                                                 : (uint32_t)sizeof g_slice;
+        if (!rb_radio_job_read(&song->job, at, g_slice, part) ||
+            rb->write(fd, g_slice, part) != (long)part)
+            break;
+    }
+    ok = rb->close(fd) == 0 && at == song->bytes;
+    if (!ok)
+        rb->remove(path);
+    rb->reload_directory();
+    return ok;
+}
+
+/* Ask the owner to confirm, fetch `item` with its progress on screen, and put
+ * it on the drive. Returns RB_PLUGIN_USB_CONNECTED if USB attaches meanwhile,
+ * otherwise RB_PLUGIN_OK. */
 static enum rb_plugin_status confirm_and_download(const struct ytm_item *item)
 {
     char line0[YTM_TITLE_LEN + 24u];
     const char *lines[2];
     struct rb_text_message msg;
     enum rb_yesno_res yn;
+    enum rb_plugin_status status = RB_PLUGIN_OK;
 
     rb->snprintf(line0, sizeof line0, "Download %s?", item->title);
     lines[0] = line0;
-    lines[1] = "The song will be added to your library.";
+    lines[1] = "It goes to Music/YTMusic.";
     msg.message_lines = lines;
     msg.nb_lines = 2;
 
@@ -200,19 +255,23 @@ static enum rb_plugin_status confirm_and_download(const struct ytm_item *item)
     if (yn != RB_YESNO_YES)
         return RB_PLUGIN_OK;
 
-    rb->splashf(0, "Y2 is starting the download...");
-    if (ytm_download(&g_ytm, item))
-        rb->splashf(YTM_SPLASH_TICKS + RB_HZ,
-                    "Y2 is downloading:\n%s\nIt will appear in your library.",
-                    item->title);
-    else
-        rb->splash(YTM_SPLASH_TICKS,
-                   g_ytm.notice[0] ? g_ytm.notice : "Download failed");
-    return RB_PLUGIN_OK;
+    if (ytm_download(&g_ytm, item, &g_song, show_download, &status)) {
+        int saved = save_song(&g_song);
+
+        rb_radio_job_stop(&g_song.job);
+        if (saved)
+            rb->splashf(YTM_SPLASH_TICKS + RB_HZ, "%s is in Music/YTMusic.",
+                        item->title);
+        else
+            rb->splash(YTM_SPLASH_TICKS, "There is not enough space for this song.");
+    } else if (g_ytm.notice[0]) {
+        rb->splash(YTM_SPLASH_TICKS + RB_HZ, g_ytm.notice);
+    }
+    return status;
 }
 
 /* Run the themed Track List screen over `g_ytm.items[0..g_ytm.count-1]`.
- * Selecting a track prompts to queue it for download; Cancel returns to the
+ * Selecting a track prompts to download it; Cancel returns to the
  * previous screen. Propagates USB and poweroff system events immediately. */
 static enum rb_plugin_status run_tracks_screen(const char *title)
 {

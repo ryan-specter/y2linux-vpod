@@ -6,7 +6,7 @@
  * firmware/runner/s5l8702.c (s5l8702_radio_data), returning tab-separated
  * replies from podium-radio-ctl and iridium-youtube-ctl on the Linux host.
  *
- * Slow operations can run as host jobs (ops 29 to 31) so the guest keeps
+ * Slow operations can run as host jobs (ops 29 to 32) so the guest keeps
  * running and the plugin can draw its own progress splash. Short state
  * queries use the synchronous form, never inside list_get_name callbacks. */
 
@@ -47,6 +47,7 @@ enum rb_radio_op {
     RB_OP_JOB_START      = 29,
     RB_OP_JOB_LOOK       = 30,
     RB_OP_JOB_STOP       = 31,
+    RB_OP_JOB_READ       = 32,
     RB_OP_SYSTEM_POWEROFF = 39,
 };
 
@@ -85,7 +86,16 @@ int rb_radio_job_start(struct rb_radio_job *job, enum rb_radio_op op,
  * (reply holds the tool's own lines), or -1 on transport failure. */
 int rb_radio_job_look(struct rb_radio_job *job, char *reply, uint32_t capacity);
 
-/* Cancel a running job and forget its number. */
+/* Read from the file a finished job made. `bytes` must not reach past its
+ * end. Returns 1 when all of them are in `out`. */
+int rb_radio_job_read(const struct rb_radio_job *job, uint32_t offset,
+                      void *out, uint32_t bytes);
+
+/* A finished job's `ok\tNAME\tBYTES` line. Returns 0 when it made no file. */
+int rb_radio_job_file(const char *reply, char *name, uint32_t capacity,
+                      uint32_t *bytes);
+
+/* Cancel a running job, or drop what a finished one made, and forget it. */
 void rb_radio_job_stop(struct rb_radio_job *job);
 
 /* Human-readable error text for negative rb_radio_status values, or NULL. */

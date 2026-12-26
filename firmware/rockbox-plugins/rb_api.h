@@ -208,7 +208,17 @@ struct rb_plugin_api {
     int  (*get_action)(int context, int timeout);                           /* 0x154 */
     uint8_t _pad_158[0x16c - 0x158];
     void (*button_clear_queue)(void);                                       /* 0x16c */
-    uint8_t _pad_170[0x26c - 0x170];
+    uint8_t _pad_170[0x188 - 0x170];
+    int  (*creat)(const char *path, unsigned mode);                         /* 0x188 */
+    int  (*close)(int fd);                                                  /* 0x18c */
+    uint8_t _pad_190[0x198 - 0x190];
+    long (*write)(int fd, const void *buf, size_t bytes);                   /* 0x198 */
+    int  (*remove)(const char *path);                                       /* 0x19c */
+    uint8_t _pad_1a0[0x1cc - 0x1a0];
+    void (*reload_directory)(void);                                         /* 0x1cc */
+    uint8_t _pad_1d0[0x1f8 - 0x1d0];
+    int  (*mkdir)(const char *path);                                        /* 0x1f8 */
+    uint8_t _pad_1fc[0x26c - 0x1fc];
     unsigned (*sleep)(unsigned ticks);                                      /* 0x26c */
     void (*yield)(void);                                                    /* 0x270 */
     uint8_t _pad_274[0x278 - 0x274];
@@ -259,6 +269,12 @@ _Static_assert(offsetof(struct rb_plugin_api, gui_syncyesno_run) == 0x140, "yesn
 _Static_assert(offsetof(struct rb_plugin_api, yesno_pop) == 0x14c, "yesno_pop");
 _Static_assert(offsetof(struct rb_plugin_api, get_action) == 0x154, "get_action");
 _Static_assert(offsetof(struct rb_plugin_api, button_clear_queue) == 0x16c, "btn_clear");
+_Static_assert(offsetof(struct rb_plugin_api, creat) == 0x188, "creat");
+_Static_assert(offsetof(struct rb_plugin_api, close) == 0x18c, "close");
+_Static_assert(offsetof(struct rb_plugin_api, write) == 0x198, "write");
+_Static_assert(offsetof(struct rb_plugin_api, remove) == 0x19c, "remove");
+_Static_assert(offsetof(struct rb_plugin_api, reload_directory) == 0x1cc, "reload_directory");
+_Static_assert(offsetof(struct rb_plugin_api, mkdir) == 0x1f8, "mkdir");
 _Static_assert(offsetof(struct rb_plugin_api, sleep) == 0x26c, "sleep");
 _Static_assert(offsetof(struct rb_plugin_api, yield) == 0x270, "yield");
 _Static_assert(offsetof(struct rb_plugin_api, default_event_handler) == 0x278, "default_ev");
@@ -297,6 +313,12 @@ struct rb_plugin_api {
     bool (*yesno_pop)(const char *text);
     int  (*get_action)(int context, int timeout);
     void (*button_clear_queue)(void);
+    int  (*creat)(const char *path, unsigned mode);
+    int  (*close)(int fd);
+    long (*write)(int fd, const void *buf, size_t bytes);
+    int  (*remove)(const char *path);
+    void (*reload_directory)(void);
+    int  (*mkdir)(const char *path);
     unsigned (*sleep)(unsigned ticks);
     void (*yield)(void);
     long (*default_event_handler)(long event);
