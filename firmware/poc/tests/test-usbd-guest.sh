@@ -269,28 +269,30 @@ grep -q "the guest's USB refused the computer's disk commands" "$tmp/log" ||
 grep -q "re-announcing" "$tmp/log" && fail "the refusal re-announced the guest's USB"
 
 # ---- host eject waits for a replug ----
-# The guest clears USBCMD.RUN on a host eject; the computer still classifies
-# as a data host. The daemon must not offer the port again until the cable
-# has come out and a data host returns.
+# A host reclassification with power, then nine unpowered polls and recovery,
+# must not undo an eject. Only ten consecutive unpowered polls count.
 : > "$tmp/log"; : > "$BRIDGE"; : > "$tmp/eject_error"; enters=0
 frames 100
 since_enter() { echo "guest cleared USBCMD.RUN (eject); stopping bridge"; }
 recent_enter() { echo "guest cleared USBCMD.RUN (eject); stopping bridge"; }
 hp=0
-usb_host_attached() { [ "$hp" -lt 3 ] || [ "$hp" -ge 6 ]; }
+vbus() { [ "$hp" -lt 7 ] || [ "$hp" = 16 ] || [ "$hp" -ge 27 ]; }
+usb_host_attached() { vbus && { [ "$hp" -lt 3 ] || [ "$hp" -ge 6 ]; }; }
 guest_running() {
     hp=$((hp + 1))
     [ "$hp" = 2 ] && rm -f "$BRIDGE"
-    if [ "$hp" -ge 3 ] && [ "$hp" -lt 6 ] && [ -e "$BRIDGE" ]; then
+    if [ "$hp" -ge 3 ] && [ "$hp" -le 27 ] && [ -e "$BRIDGE" ]; then
         echo "request before replug at hp=$hp" >> "$tmp/eject_error"
     fi
-    [ "$hp" -lt 12 ]
+    [ "$hp" -lt 29 ]
 }
 count=0
 guest_session ipod || fail "the session returned nonzero across an eject"
+vbus() { return 0; }
 [ ! -s "$tmp/eject_error" ] || fail "the bridge was offered before a replug: $(cat "$tmp/eject_error")"
 [ -e "$BRIDGE" ] || fail "the bridge was not offered after the replug"
 grep -q "computer ejected the disk" "$tmp/log" || fail "the host eject was not reported"
+[ "$(grep -c 'the cable is out' "$tmp/log")" = 1 ] || fail "expected one confirmed cable-out"
 
 # ---- Connect now ----
 # Quick Menu > USB > Connect now writes $CONNECT_NOW. After an eject the
@@ -440,6 +442,64 @@ rm -f "$CONNECT_NOW"
 grep -q 'connect_now_action' "$src" || fail "the main loop does not call the Connect now helper"
 grep -q 'connect_now_plug=1' "$src" || fail "Connect now does not mark a new plug-in for Alternative mode"
 
-echo "test-usbd-guest: ok"
+# Exercise the actual claim, 180 s wait, session and release against a fake
+# controller. A late RUN arrives after the old 45 s no-frame deadline too.
+sed -n -e '/^enter_guest() {/,/^}/p' -e '/^leave_guest() {/,/^}/p' "$src" |
+    sed 's|/dev/raw-gadget|"$tmp/raw-gadget"|g; s|/run/podium-usb\.|"$tmp"/podium-usb.|g' > "$tmp/claim.sh"
+# shellcheck disable=SC1090
+. "$tmp/claim.sh"
+GADGET=$tmp
+: > "$tmp/raw-gadget"
+rm -f "$BRIDGE"
+port_check() { :; }
+port_claim() { :; }
+port_release() { echo "release $1" >> "$tmp/actions"; }
+port_do() { echo "$1" >> "$tmp/actions"; }
+mark_session() { :; }
+start_iap() { echo "start $ticks" >> "$tmp/actions"; }
+stop_iap() { :; }
+rerun_stuck_guest() { :; }
+raw_gadget_strays() { :; }
+guest_presents() { echo 0; }
+still_linux_disk() { fail "Linux disk fallback during bridge startup"; }
+enter() { fail "disk export during bridge startup"; }
+# Tick zero means the guest exits four seconds into the initial wait.
+guest_running() {
+    if [ "$stop_tick" = 0 ]; then [ "$seconds" -lt 4 ]
+    else [ "$ticks" -lt "$stop_tick" ]; fi
+}
+bridge_up() { [ "$ticks" -ge 226 ]; }
+sleep() {
+    case "$1" in
+        1) seconds=$((seconds + 1)) ;;
+        0.2) ticks=$((ticks + 1)) ;;
+        0.5) guest_running && fail "Linux rebound while the guest was live"; return 0 ;;
+        *) fail "unexpected wait: $1" ;;
+    esac
+    read -r bound < "$GADGET/UDC"
+    [ -e "$BRIDGE" ] && [ -z "$bound" ] || fail "lost the pending guest request"
+    [ "$ticks" -le "$stop_tick" ] || fail "session did not notice the guest stopping"
+}
+for stop_tick in 227 3 0; do
+    seconds=0; ticks=0
+    : > "$tmp/log"; : > "$tmp/actions"
+    echo controller > "$GADGET/UDC"
+    if [ "$stop_tick" != 0 ]; then
+        guest_session ipod || fail "timeout abandoned the pending request"
+        [ "$seconds" = 180 ] && [ "$ticks" = "$stop_tick" ] || fail "late RUN was not monitored"
+        grep -q "guest keeps the port (no Linux rebind)" "$tmp/log" || fail "timeout not reported"
+    else
+        guest_session ipod && fail "a stopped guest entered the session"
+        [ "$seconds" = 4 ] || fail "waited for a stopped guest"
+    fi
+    if [ "$stop_tick" = 227 ]; then
+        [ "$(grep '^start ' "$tmp/actions")" = 'start 226' ] || fail "late RUN was not accepted once"
+    else
+        grep -q '^start ' "$tmp/actions" && fail "started iAP without RUN"
+    fi
+    [ ! -e "$BRIDGE" ] && [ "$(cat "$GADGET/UDC")" = controller ] || fail "guest stop stranded the port"
+    [ "$(grep -v '^start ' "$tmp/actions")" = "$(printf 'linux-pause\nlinux-resume\nrelease guest')" ] ||
+        fail "wrong ownership transitions: $(cat "$tmp/actions")"
+done
 
-# ---- bridge start wait ----
+echo "test-usbd-guest: ok"

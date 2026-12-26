@@ -1245,8 +1245,15 @@ detach() {
     stop_msc
     umount "$FFS_MNT" 2>/dev/null || :
     rmdir "$FFS_FUNC" 2>/dev/null || :
-    [ -d "$FUNC" ] && echo "" > "$FUNC/lun.0/file" 2>/dev/null
-    rmdir "$FUNC" 2>/dev/null || :
+    if [ -d "$FUNC" ]; then
+        # Clearing the LUN is the handoff. A leftover lun.0 on a fixture tree
+        # must not skip unsolo, or the port stays empty after disk off.
+        if [ -e "$FUNC/lun.0/file" ]; then
+            echo "" > "$FUNC/lun.0/file" || return 1
+        fi
+        rmdir "$FUNC/lun.0" 2>/dev/null || :
+        rmdir "$FUNC" 2>/dev/null || :
+    fi
     own_identity
     unsolo
     restore_sd_mount
@@ -1261,6 +1268,29 @@ port_check() { [ -x "$PORT_BIN" ] || return 0; "$PORT_BIN" check "$1" >/dev/null
 port_why() { [ -x "$PORT_BIN" ] && "$PORT_BIN" check "$1" 2>&1 | sed 's/^refused: //'; }
 port_claim() { [ -x "$PORT_BIN" ] || return 0; "$PORT_BIN" claim "$1" "$2" "${3:-}" >/dev/null; }
 port_release() { [ -x "$PORT_BIN" ] && "$PORT_BIN" release "$1" >/dev/null 2>&1; }
+
+# Reserve the drive before any LUN opens. The reservation survives a crash
+# until a successful detach; neither a slow guest stop nor EBUSY is a handoff.
+reserve_disk() {
+    if ! PODIUM_STATE_FILE="$STATE" iridium-vpod export "$image"; then
+        port_release linux
+        die "the iPod drive is still in use"
+    fi
+    sync
+    if [ -x /usr/bin/iridium-rbroot ]; then
+        /usr/bin/iridium-rbroot apply "$image" >/dev/null 2>&1 || :
+    fi
+}
+
+# Keep the reservation until the computer and any temporary fork swap are gone.
+release_disk() {
+    rebind detach || die "the disk could not be detached"
+    if [ -n "$img" ] && [ -x /usr/bin/iridium-rbroot ]; then
+        /usr/bin/iridium-rbroot restore "$img" >/dev/null 2>&1 ||
+            die "the Rockbox folder could not be restored"
+    fi
+    rm -f "$STATE" "$DISK_MODE" || die "the disk is still reserved"
+}
 
 # A USB sound card for a computer: the kernel's UAC1 gadget function (built
 # out of tree for this kernel, so it may be absent). The guest is not on the
@@ -1312,35 +1342,29 @@ case "${1:-} ${2:-}" in
     fi
     [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
     [ -f "$CHARGE_MARK" ] && die "the port is charge-only; choose Computer or Charger off first"
+    [ ! -e "$STATE" ] || die "the drive is already on USB"
     port_check linux || die "$(port_why linux)"
     port_claim linux "$1" || die "could not take the USB port"
     /etc/init.d/S90conduit stop >/dev/null 2>&1    # the iPod system lets go of the disk
-    iridium-vpod unshare >/dev/null 2>&1            # and so does MTP's folder
-    sync
     # The volume's own record must name the same model as the bus and the
     # Checkpoint, or a sync host reads two devices. Written here, while the
     # drive is unmounted, from the same identity presentation() uses.
     if [ "$mode" = ipod ] && [ -x /usr/bin/iridium-vpod ]; then
         /usr/bin/iridium-vpod refresh-identity >/dev/null 2>&1 || :
     fi
-    # Present the owner's selected Rockbox fork at /.rockbox while on USB.
-    if [ -x /usr/bin/iridium-rbroot ]; then
-        /usr/bin/iridium-rbroot apply "$image" >/dev/null 2>&1 || :
-    fi
+    reserve_disk
     if ! rebind attach_for "$image" "$mode"; then
         # A refused image must not leave the port with no functions, the
         # selector stopped and the claim held: put Linux's own device back and
         # let the system have its disk again before reporting the failure.
         echo "podium-usb: could not add the disk; putting Linux's USB back" >&2
-        rebind detach 2>/dev/null || :
+        img=$image
+        release_disk
         port_release linux
         /etc/init.d/S90conduit start >/dev/null 2>&1
         die "could not add the disk"
     fi
-    # The mode first: check() must never see a disk with no recorded system and
-    # skip the identity assertion.
     echo "$mode" > "$DISK_MODE"
-    echo "$image" > "$STATE"
     echo "podium-usb: $image is on USB as $mode's disk"
     ;;
 "disk off")
@@ -1357,12 +1381,7 @@ case "${1:-} ${2:-}" in
         esac
         rm -f /run/podium-usb.screen.pid
     fi
-    rebind detach
-    rm -f "$STATE" "$DISK_MODE"
-    # Restore canonical /.rockbox folder pointers after USB mass storage ends.
-    if [ -n "$img" ] && [ -x /usr/bin/iridium-rbroot ]; then
-        /usr/bin/iridium-rbroot restore "$img" >/dev/null 2>&1 || :
-    fi
+    release_disk
     # Ingest any media dropped on the card / Add-to-iPod while on USB before restarting guest.
     if [ -x /usr/bin/iridium-vpod ] && [ -d /media/sd/Add-to-iPod ] &&
        [ -n "$(ls -A /media/sd/Add-to-iPod 2>/dev/null)" ]; then
@@ -1427,22 +1446,11 @@ case "${1:-} ${2:-}" in
     echo "podium-usb: the USB sound card is gone"
     ;;
 "guest-disk on")
-    # Export the vPod drive to the computer while the guest keeps running.
-    # The guest's own USB stack is not used: Rockbox crashes when the host
-    # enumerates it (journal 2026-12-12, FATAL eadaead8). Read-only by default
-    # so the guest and the host never write the same FAT volume.
-    image=${3:-$(podium-drive path 2>/dev/null || echo "$DEFAULT_IMAGE")}
-    [ -f "$image" ] || [ -b "$image" ] || die "no disk image at $image"
-    [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
-    port_check linux || die "$(port_why linux)"
-    port_claim linux guest-disk || die "could not take the USB port"
-    rebind attach "$image" || die "could not add the disk"
-    echo "$image" > "$STATE"
-    echo "podium-usb: $image is on USB (guest-disk, ro=${PODIUM_USB_RO:-0})"
+    die "a running guest owns its USB port; use guest mode or stop it for disk mode"
     ;;
 "guest-disk off")
-    rebind detach
-    rm -f "$STATE"
+    img=$(cat "$STATE" 2>/dev/null || :)
+    release_disk
     port_release linux
     echo "podium-usb: the guest disk is off USB"
     ;;
@@ -1459,19 +1467,20 @@ case "${1:-} ${2:-}" in
     port_check linux || die "$(port_why linux)"
     port_claim linux "$1" || die "could not take the USB port"
     DROOT=$(/usr/bin/iridium-desktop-storage active-root 2>/dev/null || echo /data/iridium/desktop)
-    iridium-vpod unshare >/dev/null 2>&1 || :
-    iridium-vpod umount "$DROOT/media/iPod" >/dev/null 2>&1 || :
+    if ! iridium-vpod unshare || ! iridium-vpod umount "$DROOT/media/iPod"; then
+        port_release linux
+        die "close files on your iPod before sharing it"
+    fi
+    reserve_disk
     : > "$DROOT/etc/fstab" 2>/dev/null || :
-    sync
-    if [ -x /usr/bin/iridium-rbroot ]; then
-        /usr/bin/iridium-rbroot apply "$image" >/dev/null 2>&1 || :
+    action=attach
+    [ "$1" != desktop-ipod ] || action=attach_ipod
+    if ! rebind "$action" "$image"; then
+        img=$image
+        release_disk
+        port_release linux
+        die "could not add the disk"
     fi
-    if [ "$1" = "desktop-ipod" ]; then
-        rebind attach_ipod "$image" || die "could not add the iPod disk"
-    else
-        rebind attach "$image" || die "could not add the disk"
-    fi
-    echo "$image" > "$STATE"
     echo "podium-usb: $image is on USB ($1)"
     ;;
 "storage off"*)
@@ -1499,11 +1508,7 @@ case "${1:-} ${2:-}" in
     ;;
 "desktop-off"*)
     img=$(cat "$STATE" 2>/dev/null || podium-drive path 2>/dev/null || :)
-    rebind detach
-    rm -f "$STATE"
-    if [ -n "$img" ] && [ -x /usr/bin/iridium-rbroot ]; then
-        /usr/bin/iridium-rbroot restore "$img" >/dev/null 2>&1 || :
-    fi
+    release_disk
     if [ -x /usr/bin/iridium-vpod ] && [ -d /media/sd/Add-to-iPod ] &&
        [ -n "$(ls -A /media/sd/Add-to-iPod 2>/dev/null)" ]; then
         /usr/bin/iridium-vpod sync >/dev/null 2>&1 || :

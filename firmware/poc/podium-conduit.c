@@ -219,6 +219,8 @@ static int reprise_update_available(void) { return reprise_online_update() || re
 #define RESUME_FILE "/run/podium-resume"
 #define USB_RESTORE_REQ "/run/podium/usb-restore-request"
 #define USB_UPDATE_REQ "/run/podium/usb-update-request"
+#define USB_CABLE_ASK "/run/podium/usb-cable-ask"
+#define USB_CABLE_ANSWER "/run/podium/usb-cable-answer"
 #define SELECT_FAILSAFE_MS 15000   /* start anyway this long after the selector appeared */
 #define SELECT_SETTLE_MS   600     /* ignore keys this long: devices report a press on open */
 #define MAX_INPUTS 32
@@ -2704,6 +2706,37 @@ static int confirm_page(struct panel *p, struct inputs *in, int symbol, const ch
     conduit_wheel_start();
     message_render_hints(p, symbol, title, text, hints, 2);
     return page_wait(in) == KEY_ENTER;
+}
+
+/* Idle cable: Charge or Sync. Menu/Back is Charge. The wheel moves between
+ * the two choices and Select/OK confirms the lit one. Writes the answer
+ * podium-usbd is waiting for. Does not take the USB port itself. */
+static void usb_cable_ask(struct panel *p, struct inputs *in)
+{
+    const struct ui_hint hints[] = {{UG_BACK, "Charge"}, {UG_OK, "Sync"}};
+    int key;
+    const char *ans = "charge";
+
+    if (access(USB_CABLE_ASK, F_OK) != 0 || access(USB_CABLE_ANSWER, F_OK) == 0)
+        return;
+    inputs_drain(in);
+    conduit_wheel_start();
+    message_render_hints(p, IR_SYM_SYNC, "USB",
+                         "Charge only, or sync this iPod with the computer?",
+                         hints, 2);
+    asked.sel = 0;                  /* Charge is lit first: a stray Select does not export the disk */
+    asked_draw();
+    key = page_wait(in);
+    if (key == KEY_ENTER)
+        ans = "sync";
+    {
+        FILE *f = fopen(USB_CABLE_ANSWER, "we");
+        if (f) {
+            fprintf(f, "%s\n", ans);
+            fclose(f);
+        }
+    }
+    logline("conduit: USB cable answered %s", ans);
 }
 
 /* Tell the owner how something ended and wait for a key. */
@@ -6725,6 +6758,11 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
             menu_render(p, &m, sel, counting ? (int)((left + 999) / 1000) : -1,
                         counting ? (int)(left * 1000 / SELECT_TIMEOUT_MS) : 0);
 
+        if (access(USB_CABLE_ASK, F_OK) == 0 && access(USB_CABLE_ANSWER, F_OK) != 0) {
+            counting = 0;
+            usb_cable_ask(p, in);
+            continue;
+        }
         int key = key_press(in, counting ? 50 : 1000);
         if (key == -2 || wake_next_mode)
             return -2;

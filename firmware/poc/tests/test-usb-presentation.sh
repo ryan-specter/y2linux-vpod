@@ -52,6 +52,14 @@ runner-y2) [ -f "$PODIUM_TEST_GUEST" ] && { echo 4242; exit 0; }; exit 1;;
 esac
 EOF
 chmod +x "$tmp/bin/pidof"
+# Run the real reservation and busy checks with an empty loop inventory.
+# Keep locks and logs outside /run, and never probe a player drive.
+mkdir -p "$tmp/run"
+sed -e "s|^RUN=/run/iridium|RUN=$tmp/run|" -e "s|^LOG=.*|LOG=$tmp/vpod.log|" \
+    "$here/../iridium-vpod" > "$tmp/bin/iridium-vpod"
+printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/losetup"
+chmod +x "$tmp/bin/iridium-vpod" "$tmp/bin/losetup"
+export IRIDIUM_VPOD_DEV="$image" IRIDIUM_VPOD_SHARE="$tmp/share"
 PATH=$tmp/bin:$PATH
 
 export PODIUM_GADGET_DIR=$gadget \
@@ -94,10 +102,21 @@ reported=$("$tool" mode)
 [ "$reported" = "guest" ] || fail "a guest on the port was not reported as guest"
 rm -f "$tmp/guest"
 
+# A failed stop, an installer mount or a legacy guest-disk request must
+# leave the platform gadget, drive and reservation untouched.
+touch "$PODIUM_TEST_GUEST"
+if "$tool" disk on "$image" rockbox >/dev/null 2>&1; then fail "exported a running guest"; fi
+if "$tool" guest-disk on "$image" >/dev/null 2>&1; then fail "guest acquired a second responder"; fi
+rm "$PODIUM_TEST_GUEST"
+touch "$tmp/run/vpod_install.loop"
+if "$tool" disk on "$image" ipod >/dev/null 2>&1; then fail "exported an installer's drive"; fi
+rm "$tmp/run/vpod_install.loop"
+[ ! -e "$PODIUM_STATE_FILE" ] && [ "$(funcs)" = "ecm.usb0 ffs.mtp " ] || fail "busy export changed the gadget"
+
 # A Rockbox build's disk: Rockbox's own mass-storage presentation, with the
 # network and MTP gone even though the gadget had both.
 rm -rf "$gadget/functions/mass_storage.vpod"
-"$tool" disk on "$image" rockbox > "$tmp/rockbox.txt" 2>&1 || fail "disk on rockbox failed"
+"$tool" disk on "$image" rockbox > "$tmp/rockbox.txt" 2>&1 || { cat "$tmp/rockbox.txt"; fail "disk on rockbox failed"; }
 [ "$(funcs)" = "mass_storage.vpod " ] || fail "the Rockbox port carries $(funcs)"
 [ "$(cat "$gadget/idVendor")" = "0x05ac" ] || fail "Rockbox did not get Apple's vendor id"
 [ "$(cat "$gadget/idProduct")" = "0x1209" ] || fail "Rockbox did not get its own product id"

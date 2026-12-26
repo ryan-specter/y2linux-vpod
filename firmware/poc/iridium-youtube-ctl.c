@@ -19,6 +19,7 @@
  *   playlists                               -> lines of PID\tCOUNT\tTITLE
  *   playlist PLAYLIST_ID [brief]            -> lines of VID\tDUR\tTITLE\tARTIST\tALBUM\tTHUMB
  *   download VID TITLE ARTIST ALBUM THUMB   -> ok\tDEST_PATH
+ *   queue VID TITLE ARTIST                  -> ok\tqueued (library watcher owns it)
  *
  * With "brief" a line ends after ALBUM: a guest's answer is 8 KB at most, and
  * cover addresses are most of it. A download without ALBUM or THUMB takes them
@@ -44,7 +45,6 @@
 
 #define STATE_DIR_DEFAULT "/data/iridium"
 #define LIBRARY_TOOL "/usr/bin/iridium-library"
-#define VPOD_TOOL "/usr/bin/iridium-vpod"
 #define MAX_HTTP_BYTES (24u * 1024u * 1024u)
 #define MAX_MEDIA_BYTES (96u * 1024u * 1024u)
 
@@ -192,7 +192,8 @@ static int write_parts_atomic(const char *path, const struct iovec *part, size_t
             done += (size_t)w;
         }
     }
-    if (fchmod(fd, mode) != 0 || close(fd) != 0) { unlink(tmp); return -1; }
+    int failed = fchmod(fd, mode) != 0 || fsync(fd) != 0;
+    if (close(fd) != 0 || failed) { unlink(tmp); return -1; }
     if (rename(tmp, path) != 0) { unlink(tmp); return -1; }
     return 0;
 }
@@ -2255,64 +2256,34 @@ static void enrich_itunes_metadata(const char *artist, const char *title,
     jv_free(root);
 }
 
-/* Stop active guest/Reborn (so vPod drive can mount RW) unless disabled. A
- * download for the running iPod names its own folder and needs no drive. */
-static void stop_other_players(void)
+/* Host deliveries survive runner exit. Job-owned folders instead belong to
+ * the guest until it finishes reading or cancels the job. */
+static int new_delivery(char *dir, size_t size)
 {
-    const char *keep = getenv("IRIDIUM_YT_KEEP_SESSION");
-    if ((keep && keep[0] == '1') || getenv("IRIDIUM_YT_OUTDIR")) return;
-    int rc = system("for p in podium-emulator runner-y2 podium-reborn; do "
-                    "for pid in $(pidof $p 2>/dev/null); do kill \"$pid\" 2>/dev/null; done; done");
-    (void)rc;
-    /* The guest flushes its disk before it exits, which takes a while on a
-     * large card, and the drive stays closed to Linux until it has. */
-    for (int i = 0; i < 50 && system("pidof runner-y2 podium-emulator >/dev/null 2>&1") == 0; i++)
-        usleep(200000);
+    char root[512];
+    if (snprintf(root, sizeof root, "%s/ytmusic", state_dir()) >= (int)sizeof root ||
+        snprintf(dir, size, "%s/song.XXXXXX", root) >= (int)size) return -1;
+    mkdir_p(root);
+    return mkdtemp(dir) ? 0 : -1;
 }
 
-/* Find the vPod's Music/YTMusic folder, mounting the drive when needed, and
- * put its path in dst. RepriseOS Folder Sync scans /Music without
- * modification, and Rockbox's database walks the same folder. A drive that
- * has no iPod folders yet is a new vPod, not a missing one. Returns 0, or -1
- * with the reason for the owner in why. */
-static int find_import_dir(char *dst, size_t sz, char *why, size_t why_sz)
+/* Publish a complete three-line request without waiting for the network.
+ * The library watcher passes each line as data, never as shell code. */
+static int cmd_queue(const char *vid, const char *title, const char *artist)
 {
-    snprintf(why, why_sz, "Your iPod could not be opened. Restart, then try again.");
-    const char *over = getenv("IRIDIUM_YT_OUTDIR");
-    if (over && over[0]) {
-        mkdir_p(over);
-        snprintf(dst, sz, "%s", over);
-        return 0;
+    char dir[512], path[544], t[160], a[128], req[384];
+    clean_tsv(title ? title : "", t, sizeof t);
+    clean_tsv(artist ? artist : "", a, sizeof a);
+    int n = snprintf(req, sizeof req, "%s\n%s\n%s\n", vid, t, a);
+    if (n <= 0 || n >= (int)sizeof req || new_delivery(dir, sizeof dir) != 0)
+        return say_why(WHY_SPACE);
+    snprintf(path, sizeof path, "%s/request", dir);
+    if (write_file_atomic(path, req, (size_t)n, 0600) != 0) {
+        rmdir(dir);
+        return say_why(WHY_SPACE);
     }
-    if (access(VPOD_TOOL, X_OK) == 0) {
-        FILE *tool = popen(VPOD_TOOL " share 2>&1", "r");
-        if (tool) {
-            char line[160] = "";
-            if (fgets(line, sizeof(line), tool)) {
-                line[strcspn(line, "\r\n")] = 0;
-                if (line[0])
-                    snprintf(why, why_sz, "%s", line);
-            }
-            pclose(tool);
-        }
-    }
-    static const char *const candidates[] = {
-        "/media/internal/music", "/data/iridium/desktop/media/iPod", "/data/music/iPod", NULL
-    };
-    for (int i = 0; candidates[i]; i++) {
-        struct stat here, parent;
-        char up[512];
-        snprintf(up, sizeof(up), "%s/..", candidates[i]);
-        /* a mounted volume is on another device than the folder above it */
-        if (stat(candidates[i], &here) != 0 || stat(up, &parent) != 0 || here.st_dev == parent.st_dev)
-            continue;
-        snprintf(dst, sz, "%s/Music/YTMusic", candidates[i]);
-        mkdir_p(dst);
-        if (access(dst, W_OK) == 0)
-            return 0;
-        snprintf(why, why_sz, "Your iPod is read-only. Connect it to your Mac once, then try again.");
-    }
-    return -1;
+    puts("ok\tqueued");
+    return 0;
 }
 
 /* The letter that stands for a character in a file name, or 0 for none. */
@@ -2468,7 +2439,6 @@ static enum why resolve_audio_stream(const char *vid, char *url_out, size_t url_
 static int cmd_download(const char *vid, const char *in_title, const char *in_artist,
                         const char *in_album, const char *in_thumb)
 {
-    if (!vid || !vid[0]) { printf("error\tMissing video id.\n"); return 1; }
     char title[160], artist[128], album[128], genre[64] = "", year[16] = "", thumb[384], art_url[384] = "";
     clean_tsv(in_title && in_title[0] ? in_title : vid, title, sizeof(title));
     clean_tsv(in_artist ? in_artist : "", artist, sizeof(artist));
@@ -2484,13 +2454,6 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
                                         stream_ua, sizeof(stream_ua), &content_len);
     if (why != GOT_IT)
         return say_why(why);
-
-    stop_other_players();
-    char import_dir[512], no_drive[200];
-    if (find_import_dir(import_dir, sizeof(import_dir), no_drive, sizeof(no_drive)) != 0) {
-        printf("error\t%s\n", no_drive);
-        return 1;
-    }
 
     const char *tmp_audio = unfinished[1], *tmp_img = unfinished[2];
     snprintf(unfinished[1], sizeof(unfinished[1]), "/tmp/yt-aud-%ld.m4a", (long)getpid());
@@ -2529,19 +2492,40 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
 
     printf("@progress 100 Adding to Your iPod\n");
     fflush(stdout);
-    char fname[160], dest[900];
+    char fname[160], dest[900], dir[512];
+    const char *out = getenv("IRIDIUM_YT_OUTDIR");
+    if (out && *out) {
+        mkdir_p(out);
+    } else {
+        out = NULL;
+        if (new_delivery(dir, sizeof dir) != 0) why = WHY_SPACE;
+    }
     safe_filename(artist, title, vid, fname, sizeof(fname));
-    snprintf(dest, sizeof(dest), "%s/%s", import_dir, fname);
-
-    why = mp4_build_tagged_m4a(raw, raw_len, dest, title, artist, album, genre, year, img, img_len);
+    if (why == GOT_IT) {
+        if (snprintf(dest, sizeof dest, "%s/%s", out ? out : dir, fname) >= (int)sizeof dest)
+            why = WHY_SPACE;
+        else
+            why = mp4_build_tagged_m4a(raw, raw_len, dest, title, artist, album, genre, year, img, img_len);
+        if (!out && why != GOT_IT) rmdir(dir);
+    }
     munmap((void *)raw, raw_len);
     free(img);
     if (why != GOT_IT)
         return say_why(why);
 
-    if (!getenv("IRIDIUM_YT_OUTDIR") && access(LIBRARY_TOOL, X_OK) == 0) {
-        int s = system(LIBRARY_TOOL " sync >/dev/null 2>&1 || true");
-        (void)s;
+    if (!out) {
+        char mount[512] = "";
+        FILE *lib = popen(LIBRARY_TOOL " deliver", "r");
+        if (lib) {
+            if (!fgets(mount, sizeof mount, lib)) mount[0] = 0;
+            if (pclose(lib) != 0) mount[0] = 0;
+        }
+        mount[strcspn(mount, "\r\n")] = 0;
+        if (!mount[0] || access(dest, F_OK) == 0 || errno != ENOENT) {
+            puts("error\tSong saved on your Y2. It will be added when your iPod library is writable.");
+            return 1;
+        }
+        snprintf(dest, sizeof dest, "%s/Music/YTMusic/%s", mount, fname);
     }
     printf("ok\t%s\n", dest);
     return 0;
@@ -2562,6 +2546,15 @@ int main(int argc, char **argv)
     if (!strcmp(cmd, "search")) return cmd_search(argc > 2 ? argv[2] : "", argc > 3 && !strcmp(argv[3], "brief"));
     if (!strcmp(cmd, "playlists")) return cmd_playlists();
     if (!strcmp(cmd, "playlist")) return cmd_playlist(argc > 2 ? argv[2] : "", argc > 3 && !strcmp(argv[3], "brief"));
+    if (!strcmp(cmd, "download") || !strcmp(cmd, "queue")) {
+        if (argc < 3 || !*argv[2] || strlen(argv[2]) > 64 ||
+            strspn(argv[2], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(argv[2])) {
+            puts("error\tInvalid video id.");
+            return 1;
+        }
+        if (!strcmp(cmd, "queue"))
+            return cmd_queue(argv[2], argc > 3 ? argv[3] : NULL, argc > 4 ? argv[4] : NULL);
+    }
     if (!strcmp(cmd, "download"))
         return cmd_download(argc > 2 ? argv[2] : "", argc > 3 ? argv[3] : "",
                             argc > 4 ? argv[4] : "", argc > 5 ? argv[5] : "",

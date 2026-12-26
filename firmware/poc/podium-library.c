@@ -79,6 +79,7 @@ struct track {
     uint32_t size, ms, kbps, rate, number, year, media;
     const char *type_code;        /* 4-character file type, e.g. "MP3 " */
     const char *type_text;        /* the type name the iPod shows */
+    int cover;                    /* the file carries a picture */
 };
 
 static struct track *tracks;
@@ -183,6 +184,7 @@ static uint32_t mp3_id3(FILE *f, struct track *t)
         else if (!strcmp(id, "TCON") || !strcmp(id, "TCO")) id3_text(t->genre, b, fs);
         else if (!strcmp(id, "TRCK") || !strcmp(id, "TRK")) { id3_text(tmp, b, fs); t->number = (uint32_t)atoi(tmp); }
         else if (!strcmp(id, "TYER") || !strcmp(id, "TDRC") || !strcmp(id, "TYE")) { id3_text(tmp, b, fs); t->year = (uint32_t)atoi(tmp); }
+        else if (!strcmp(id, "APIC") || !strcmp(id, "PIC")) t->cover = 1;
         i += hdr + fs;
     }
     free(buf);
@@ -320,6 +322,7 @@ static int mp4_read(FILE *f, struct track *t)
         if ((it = mp4_find(f, il, ie, "\xa9gen", &len))) mp4_text(f, it, len, t->genre);
         if ((it = mp4_find(f, il, ie, "\xa9" "day", &len))) { char y[TEXT_MAX] = { 0 }; mp4_text(f, it, len, y); t->year = (uint32_t)atoi(y); }
         if ((it = mp4_find(f, il, ie, "trkn", &len))) t->number = mp4_number(f, it, len, 2);
+        t->cover = mp4_find(f, il, ie, "covr", &len) != 0;
     }
     if (t->ms) t->kbps = (uint32_t)((uint64_t)t->size * 8 / t->ms);
     return 0;
@@ -2564,6 +2567,21 @@ static int prune_native_db(const char *disk, const char *guid_hex, const struct 
 /* Entry point: see the file comment for arguments and options. */
 int main(int argc, char **argv)
 {
+    /* A successful scan can preserve a native DB unchanged or vault a track
+     * until space returns. Only acknowledge deliveries actually indexed. */
+    if (argc == 4 && !strcmp(argv[1], "--contains")) {
+        size_t n = 0, end;
+        uint32_t count, tid;
+        uint64_t dbid;
+        struct loc_list paths = { 0 };
+        uint8_t *db = itunesdb_load(argv[2], &n);
+        int found = db && itunesdb_valid(db, n) &&
+            scan_mhlt(db, n, &paths, &count, &tid, &dbid, &end) == 1 &&
+            loc_list_has(&paths, argv[3]);
+        loc_list_free(&paths);
+        free(db);
+        return !found;
+    }
     int force = 0, i = 1;
     const char *views = NULL, *drop = NULL, *state = NULL, *name_disk = NULL, *name_set = NULL,
                *name_guid = NULL, *repair_disk = NULL;
