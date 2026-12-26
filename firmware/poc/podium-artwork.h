@@ -378,6 +378,14 @@ static int by_path_of(const void *a, const void *b)
     return strcmp((*(struct track *const *)a)->path, (*(struct track *const *)b)->path);
 }
 
+/* File time in nanoseconds, so a song replaced in the same second as the library counts
+ * as newer. (A replacement in the same second must not keep the old cover.) */
+#if defined(__APPLE__)
+#define ART_MTIME_NS(st) ((long long)(st).st_mtimespec.tv_sec * 1000000000LL + (st).st_mtimespec.tv_nsec)
+#else
+#define ART_MTIME_NS(st) ((long long)(st).st_mtim.tv_sec * 1000000000LL + (st).st_mtim.tv_nsec)
+#endif
+
 /* The pictures that the library on the card names now. A library of ours is written from
  * scratch, so a run that ends early (the iPod wants its drive, or the time is up) would
  * leave the songs behind that point without the cover they had. Returns one picture number
@@ -412,7 +420,7 @@ static uint32_t *artwork_links_now(const char *disk, const struct artwork *a)
             snprintf(key.path, sizeof key.path, "%s%s", disk, loc);
             for (char *c = key.path + strlen(disk); *c; c++) if (*c == ':') *c = '/';
             struct track **song = bsearch(&want, byname, (size_t)n_tracks, sizeof *byname, by_path_of);
-            if (song && stat((*song)->path, &st) == 0 && st.st_mtime <= lib.st_mtime) now[*song - tracks] = id;
+            if (song && stat((*song)->path, &st) == 0 && ART_MTIME_NS(st) < ART_MTIME_NS(lib)) now[*song - tracks] = id;
         }
     }
     free(db);

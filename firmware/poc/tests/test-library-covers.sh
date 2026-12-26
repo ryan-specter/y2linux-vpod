@@ -58,8 +58,8 @@ def mp3(path, title, cover):
     size = bytes([n >> 21 & 127, n >> 14 & 127, n >> 7 & 127, n & 127])
     open(path, "wb").write(b"ID3\x03\0\0" + size + tag + (b"\xff\xfb\x90\x64" + b"\0" * 413) * 40)
 
-def run(disk, tool="podium-library"):
-    out = subprocess.run([os.path.join(tmp, tool), "--in-place", "--guid", GUID, disk, disk + ".manifest",
+def run(disk, tool="podium-library", extra=()):
+    out = subprocess.run([os.path.join(tmp, tool), "--in-place", "--guid", GUID, *extra, disk, disk + ".manifest",
                           disk + "/Music", disk + "/iPod_Control/Music"], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
     return out.stdout + out.stderr
@@ -401,6 +401,27 @@ for cut in range(2 * len(steps) + 1):
     shows(disk, now[YT + "1 cut.m4a"], (0, 200, 200))
     follows(disk, songs)
 print("power lost while the iPod puts its new library in place: nothing is lost")
+
+# 9. --no-yt-originals: one copy only. The downloaded song stays where the
+# library plays it, the hidden copy is deleted, and a new song gets no copy.
+disk = fresh("no-originals")
+vault = disk + "/.iridium-originals/Music/YTMusic"
+run(disk)
+assert os.path.isfile(vault + "/red.m4a") and os.path.isfile(vault + "/green.mp3")
+run(disk, extra=("--no-yt-originals",))
+assert not os.path.isdir(vault) or not os.listdir(vault), os.listdir(vault) if os.path.isdir(vault) else ""
+assert os.path.isfile(disk + "/Music/YTMusic/red.m4a") and os.path.isfile(disk + "/Music/YTMusic/green.mp3")
+songs, _ = library(disk)
+assert YT + "red.m4a" in songs and YT + "green.mp3" in songs
+m4a(disk + "/Music/YTMusic/only.m4a", "Only", RED)
+run(disk, extra=("--no-yt-originals",))
+songs, _ = library(disk)
+assert YT + "only.m4a" in songs
+assert not os.path.exists(vault + "/only.m4a")
+# Turning the copy back on keeps one again.
+run(disk)
+assert os.path.isfile(vault + "/only.m4a") and os.path.isfile(vault + "/red.m4a")
+print("no extra YouTube Music copies when opted out, and back on again")
 PY
 cat > "$tmp/red.b64" <<'B64'
 /9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4p

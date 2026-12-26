@@ -51,7 +51,7 @@
     "usb-debug": "532be6cc5bd5652193d995975154cca3c4d2f07676256bb439bd3603b2ead28b",
     "voice-memos": "c58583bef596540aa463548bdb166ba6b98b7c27cf6518b75222d7763b9567b6",
     "wifi": "50f03218507437a7c5ed11514fde897fdc69d823775ab5efdd8f8f216712bd2f",
-    "youtube-music": "348a8f265d1fa6cc3199c8e65d690fc7a49a3bd412435c18b73f7c6d88d631ac"
+    "youtube-music": "ab922ef304277eeddb1dc117f586bfd0ba0295b62d6f1f1f617ee0dded9436b2"
   },
   "minimum_installer_version": "0.4.0",
   "tag": "v0.5.5",
