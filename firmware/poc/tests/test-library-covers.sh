@@ -305,7 +305,7 @@ print("play counts and stars follow their songs")
 def files(disk):
     return {os.path.relpath(os.path.join(d, f), disk): (os.stat(os.path.join(d, f)).st_mtime_ns, open(os.path.join(d, f), "rb").read())
             for d, _, fs in os.walk(disk) for f in fs}
-def beside(disk):
+def bundle(disk):
     out = disk + ".beside"
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
@@ -321,10 +321,15 @@ def beside(disk):
     b = open(out + "/library", "rb").read()
     parts = [line.split("\t") for line in b[:4096].rstrip(b"\0").decode().splitlines()]
     assert sum(int(n) for _, _, n in parts) == len(b) - 4096
-    for path, at, n in parts:                               # what the page on the iPod does
-        os.makedirs(os.path.dirname(disk + path), exist_ok=True)
-        open(disk + path, "wb").write(b[int(at):int(at) + int(n)])
-    return [os.path.basename(path) for path, _, _ in parts]
+    return [(path, b[int(at):int(at) + int(n)]) for path, at, n in parts]
+def put(disk, path, data):
+    os.makedirs(os.path.dirname(disk + path), exist_ok=True)
+    open(disk + path, "wb").write(data)
+def beside(disk):
+    parts = bundle(disk)
+    for path, data in parts:                                # what the page on the iPod does
+        put(disk, path, data)
+    return [os.path.basename(path) for path, _ in parts]
 for disk in (theirs, fresh("beside")):
     os.path.exists(counts_path(disk)) and os.remove(counts_path(disk))
     if disk == theirs:
@@ -337,7 +342,7 @@ for disk in (theirs, fresh("beside")):
     with open(disk + "/Playlists/On The Road.m3u8", "w") as f:
         f.write("#EXTM3U\n#PLAYLIST:On The Road\n/Music/YTMusic/0 while it runs.m4a\n/Music/YTMusic/red.m4a\n")
     names = beside(disk)
-    assert names == ["F%d_%d.ithmb" % (f, new) for f in (1055, 1060, 1061)] + ["ArtworkDB"] + ["Play Counts"] * bool(songs) + ["iTunesDB"], names
+    assert names == ["F%d_%d.ithmb" % (f, new) for f in (1055, 1060, 1061)] + ["ArtworkDB", "iTunesDB"] + ["Play Counts"] * bool(songs), names
     assert all(files(disk)[f][1] == b for f, b in held.items()), "a picture file that is in use changed"
     def right():
         now, pls = library(disk)
@@ -353,6 +358,35 @@ for disk in (theirs, fresh("beside")):
     assert order(disk) == was and os.path.exists(disk + "/.iridium-originals/Music/YTMusic/0 while it runs.m4a")
     right()
 print("beside a running iPod: the drive is left alone, and its own writes make the same library")
+
+# 8. The iPod loses its power anywhere on the way: in the middle of a file, and between any
+# two steps. The next plain run has the song, its cover, and every play count.
+songs = count(theirs)
+m4a(theirs + "/Music/YTMusic/1 cut.m4a", "Cut", png(20, 20, (0, 200, 200)))
+parts = bundle(theirs)
+bases = [path for path, _ in parts if not path.endswith(".ithmb")]
+assert [os.path.basename(b) for b in bases] == ["ArtworkDB", "iTunesDB", "Play Counts"], bases
+steps = [(put, path + ".new" * (path in bases), data) for path, data in parts]
+for path in bases:
+    steps += [(lambda disk, path, _: os.remove(disk + path), path, None),
+              (lambda disk, path, _: os.rename(disk + path + ".new", disk + path), path, None)]
+for cut in range(2 * len(steps) + 1):
+    disk = os.path.join(tmp, "cut")
+    shutil.rmtree(disk, ignore_errors=True)
+    shutil.copytree(theirs, disk)
+    for step, path, data in steps[:cut // 2]:
+        step(disk, path, data)
+    if cut % 2:                                             # half a file
+        if cut // 2 >= len(parts):
+            continue
+        put(disk, steps[cut // 2][1], steps[cut // 2][2][:len(steps[cut // 2][2]) // 2])
+    run(disk)
+    left = [f for f in files(disk) if f.endswith(".new")]
+    assert not left, (cut, left)
+    now, _ = library(disk)
+    shows(disk, now[YT + "1 cut.m4a"], (0, 200, 200))
+    follows(disk, songs)
+print("power lost while the iPod puts its new library in place: nothing is lost")
 PY
 cat > "$tmp/red.b64" <<'B64'
 /9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4p

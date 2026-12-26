@@ -14,6 +14,8 @@
 #ifndef PODIUM_PLAYCOUNTS_H
 #define PODIUM_PLAYCOUNTS_H
 
+#define PLAY_COUNTS "iPod_Control/iTunes/Play Counts"
+
 struct place { const char *song; uint32_t at; };    /* a location in the library and its place there */
 
 static int by_song(const void *a, const void *b)
@@ -47,7 +49,7 @@ static void playcounts_follow(const char *disk, const uint8_t *db, size_t n)
     uint64_t dbid;
     size_t old_n = 0, have = 0, end;
 
-    snprintf(path, sizeof path, "%s/iPod_Control/iTunes/Play Counts", disk);
+    snprintf(path, sizeof path, "%s/" PLAY_COUNTS, disk);
     uint8_t *f = itunesdb_load(path, &have), *out = NULL;
     if (!f) return;                                 /* nothing counted since the last sync */
     snprintf(path, sizeof path, "%s/iPod_Control/iTunes/iTunesDB", disk);
@@ -67,7 +69,7 @@ static void playcounts_follow(const char *disk, const uint8_t *db, size_t n)
             if (at) memcpy(out + head + i * size, f + head + at->at * size, size);
         }
         if ((songs != was.n || memcmp(out, f, head + size * songs)) &&
-            replace_file(written(path, sizeof path, disk, "iPod_Control/iTunes/Play Counts"), out, head + size * songs) != 0)
+            replace_file(written(path, sizeof path, disk, PLAY_COUNTS), out, head + size * songs) != 0)
             perror("podium-library: Play Counts");
     }
     free(out); free(places); free(old); free(f);

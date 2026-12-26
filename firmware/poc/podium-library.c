@@ -2750,6 +2750,13 @@ static int pack(void)
     FILE *out, *in;
 
     if (!n_made) { printf("ok\n"); return 0; }
+    /* The iPod puts them in place in this order, and finish_beside() counts on it:
+     * what the iPod counted goes after the library it belongs to. */
+    for (int i = 0; i < n_made - 1; i++)
+        if (!strcmp(made[i], PLAY_COUNTS)) {
+            memmove(made[i], made[i + 1], (size_t)(n_made - 1 - i) * sizeof made[0]);
+            strcpy(made[n_made - 1], PLAY_COUNTS);
+        }
     snprintf(path, sizeof path, "%s/library", beside);
     int ok = (out = fopen(path, "wb")) && fwrite(head, 1, sizeof head, out) == sizeof head;
     for (int i = 0; ok && i < n_made; i++) {
@@ -2768,6 +2775,40 @@ static int pack(void)
     if (!ok) { perror("podium-library: the new library"); return 1; }
     printf("ok\t%s\n", path);
     return 0;
+}
+
+/* 1 when the database at `path` is all there: its head tells how long it is. */
+static int whole_db(const char *path)
+{
+    uint8_t head[12];
+    struct stat st;
+    FILE *f = fopen(path, "rb");
+    int whole = f && fread(head, 1, sizeof head, f) == sizeof head && fstat(fileno(f), &st) == 0 &&
+                rd32(head + 8) == st.st_size;
+    if (f) fclose(f);
+    return whole;
+}
+
+/* An iPod puts the files of --beside in place itself: it writes each one as NAME.new,
+ * and when all are whole it takes them in turn, removes the old file and gives the new
+ * one its name. If it lost its power on the way, finish what it began. A computer may
+ * have written a library of its own since, so only a missing file is replaced. */
+static void finish_beside(const char *disk)
+{
+    static const char *const names[] = {
+        "iPod_Control/Artwork/ArtworkDB", "iPod_Control/iTunes/iTunesDB", PLAY_COUNTS
+    };
+    char to[1200], from[1210];
+    int go_on = 0;
+
+    for (int i = 0; i < 3; i++) {
+        snprintf(to, sizeof to, "%s/%s", disk, names[i]);
+        snprintf(from, sizeof from, "%s.new", to);
+        /* The play counts go with their library: it is moved now, or it was before. */
+        if (i < 2) go_on = access(from, F_OK) != 0 || (access(to, F_OK) != 0 && whole_db(from));
+        if (go_on) rename(from, to);        /* nothing happens when there is none */
+        else unlink(from);
+    }
 }
 
 /* Entry point: see the file comment for arguments and options. */
@@ -2853,6 +2894,8 @@ int main(int argc, char **argv)
     const char *disk = argv[i], *manifest = argv[i + 1];
     int first_root = i + 2;
     char sigpath[1100], old[32] = { 0 }, now[32];
+
+    if (!beside) finish_beside(disk);
 
     /* Drops join the library before anything is read, so this run already
      * lists them. */
