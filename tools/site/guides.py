@@ -264,7 +264,14 @@ OPEN_QUICK = 'Press ' + BOTH + ' together. The Quick Menu opens at any time, on 
 # Both pages are being rebuilt. Put their steps and pictures into YTM_IPOD, for example
 #   YTM_IPOD = walk(('os-yt-search.png', 'what is on the screen', 'what to do'), ...) + '<p>...</p>'
 # with the pictures in www/assets/guide/. While it is empty, the page only says where YouTube Music stands in the menus.
-YTM_IPOD = ''
+YTM_IPOD = (walk(
+    ('os-extras.png', 'Extras in RepriseOS with YouTube Music chosen', 'Open <strong>Extras</strong>, then <strong>YouTube Music</strong>.'),
+    ('os-yt-search.png', 'Search in RepriseOS with an empty field and the letters below', 'Choose <strong>Search</strong>.'),
+    ('os-yt-typing.png', 'The letter a in the field, with results behind the letters', 'Turn the wheel to a letter and press Select/OK. ' + key('Play/Pause') + ' opens the signs, ' + key('Next') + ' types a space and ' + key('Previous') + ' deletes. <a href="../controls/#letters">How the letters work.</a>'),
+    ('os-yt-results.png', 'Search results for a: Rising Tone chosen, with Refused Song and Déjà Vu (Live) below', 'Turn to the song you want.'),
+    ('os-yt-loading.png', 'Rising Tone on the loading page, 394 KB/s and 6 seconds left', 'Press Select/OK. The player shows how much has arrived.')) +
+'''<p>The first time, YouTube Music gives you a short code to type into the page it names on your phone or computer. Then search for what you remember and pick a song.</p>''' +
+warn('YouTube Music', '<strong>Downloads are still being repaired.</strong> The song may not arrive in your library yet.'))
 
 # Which folder of a theme goes where. Drawn, because the folders are on the computer and not on the player.
 FOLDERS = '''<svg class="folders" viewBox="0 0 640 440" role="img" aria-labelledby="folders-name">
