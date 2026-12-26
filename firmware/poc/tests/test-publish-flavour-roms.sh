@@ -86,6 +86,7 @@ chmod 755 "$stub_bin/gh"
 PATH="$stub_bin:$PATH"
 export PATH
 
+export FLASHED_ROMS="$tmp/flashed-roms.txt"       # zips that ran on a Y2
 make_fixture_zip() {
     z_path=$1
     z_payload=$2
@@ -93,6 +94,7 @@ make_fixture_zip() {
     mkdir -p "$z_src"
     printf '%s\n' "$z_payload" > "$z_src/marker.txt"
     (cd "$z_src" && zip -q "$z_path" marker.txt)
+    echo "$(shasum -a 256 "$z_path" | awk '{print $1}')  test" >> "$FLASHED_ROMS"
 }
 
 populate_out_dir() {
@@ -258,6 +260,14 @@ sh "$real_tool" --dir "$custom" --notes-dir "$notes" --mirrors --dry-run > "$tmp
     fail "--dry-run failed"
 }
 [ ! -s "$STUB_GH_LOG" ] || fail "--dry-run invoked gh"
+
+# --- 6b. a zip nobody has flashed to a Y2 is refused before any gh call -----
+: > "$STUB_GH_LOG"
+if FLASHED_ROMS=/dev/null sh "$real_tool" --dir "$custom" --no-mirrors > "$tmp/out" 2>&1; then
+    fail "an unflashed zip was published"
+fi
+grep -q "has not been flashed to a Y2 yet" "$tmp/out" || fail "no reason for the refusal"
+[ ! -s "$STUB_GH_LOG" ] || fail "an unflashed zip invoked gh"
 
 # --- 7. Error cases: missing dir, missing zip, ambiguous multi-match zip ----
 reset_stub
