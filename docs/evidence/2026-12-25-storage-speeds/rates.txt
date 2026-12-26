@@ -1,0 +1,73 @@
+Y2 storage grades, 2026-12-25 19:27-19:36Z, tools/y2 ssh, guest stopped.
+LOCK grok-desktop desktop-xorg-diag 1798226911 held from 19:32Z; no writes.
+
+mmcblk0 internal MMC FNX2MB HS200 8-bit 200 MHz 7601664 KiB
+mmcblk1 MicroSD SD SDR50 4-bit 100 MHz 122138624 KiB
+MemTotal 948120 kB MemAvailable 883408 kB at 19:27:09Z
+
+hdparm -tT mmcblk0: cache 1246910 kB/s then 1228575 kB/s; disk 153337 then 142620 kB/s
+hdparm -tT mmcblk1: cache 1238014 kB/s then 1213096 kB/s; disk 46389 then 46416 kB/s
+
+uptime-stamped dd, 19:29:21Z:
+ram_zero_null_1m_256 256 MiB 0.23 s
+ram_zero_null_1m_256b 256 MiB 0.23 s
+mmc_seq_cached_64m 64 MiB 0.09 s
+mmc_seq_cached_64m_b 64 MiB 0.08 s
+mmc_seq_direct_64m 64 MiB 0.62 s
+mmc_4kseq_direct_16m 16 MiB 0.98 s
+sd_seq_cached_64m 64 MiB 0.09 s
+sd_seq_cached_64m_b 64 MiB 0.08 s
+sd_seq_direct_64m 64 MiB 1.53 s
+sd_4kseq_direct_16m 16 MiB 1.75 s
+fw_file_cached 91.3 MiB 0.15 s
+fw_file_direct 91.3 MiB 0.86 s
+
+4k dd spawn loop 80 ops, 19:30:32Z:
+/dev/zero 0.40 s
+mmcblk0p7 O_DIRECT random 0.42 s
+mmcblk1p2 O_DIRECT random 0.51 s
+spawn-bound; not device IOPS
+
+camera cam-y2-1929.png and cam-y2-1930.png missed the player
+
+Follow-up 19:42-19:44Z LOCK grok-storage-speeds 4k-iops-writes 1798227788
+guest stopped, desktop running, cam-y2-1943.png shows Iridium desktop
+bench md5 577cdf3d7aac33b8561313df1a5dd371 then deleted
+
+memcpy 16MiB x32: 0.474360 s 1079.35 MiB/s
+memcpy 16MiB x64: 1.032276 s 991.98 MiB/s
+rand4k tmpfs cached 2000: 103070.5 IOPS
+rand4k mmcblk0p7 cached: 3262.6 IOPS
+rand4k mmcblk0p7 direct: 3455.7 IOPS
+rand4k mmcblk1p2 cached: 1709.7 IOPS
+rand4k mmcblk1p2 direct: 1562.5 IOPS
+write tmp 16MiB fsync: 348.97 then 460.00 MiB/s
+write /data 16MiB fsync: 17.45 then 29.45 MiB/s
+write SD music mount 16MiB fsync: 23.55 then 19.47 MiB/s
+scratch and bench deleted; LOCK released 19:44:51Z
+
+Follow-up 20:13-20:22Z LOCK teamwork-m1 storage-bench (live Y2, tools/y2 ssh)
+cam-y2-m1-bench.png & cam-y2-m1-done.png aimed at Mac keyboard (player not in frame)
+
+Guest-on (RepriseOS PID 31152 running, VPOD_CLASSIC_RAM_MB=96):
+MemAvailable 641888 kB, runner VmRSS 240312 kB, RssAnon 139928 kB
+rand4kw tmpfs sync=1 (1000 ops): 119961.4 IOPS 468.60 MiB/s avg=8.3us p50=6.7 p95=12.1 max=86.7us
+rand4kw /data (mmcblk0p7 ext4) sync=1 (200 ops): 887.9 IOPS 3.47 MiB/s avg=1126.2us p50=885.7 p95=1652.8 max=9963.0us
+tierwb /data (200 ops, 64 slots): sync=589.7 IOPS (0.339164s) vs wb_total=0.017548s flushed=61 speedup=19.3x
+
+Guest-stopped (MemAvailable 874404 kB):
+rand4kw tmpfs direct=0 sync=0 (2000 ops): 131015.1 IOPS 511.78 MiB/s avg=7.6us p50=6.1 p95=11.1 max=82.3us
+rand4kw tmpfs direct=0 sync=1 (2000 ops): 65725.8 IOPS 256.74 MiB/s avg=15.2us p50=6.6 p95=12.2 max=13569.6us
+tierwb tmpfs (1024 ops, 64 slots): sync=171836.2 IOPS (0.005959s) vs wb_total=0.003137s speedup=1.9x
+
+rand4kw /data (mmcblk0p7 ext4) direct=0 sync=0 (1000 ops): 4057.2 IOPS 15.85 MiB/s avg=246.5us p50=8.0 p95=8.7 max=82.2us (tail fdatasync)
+rand4kw /data (mmcblk0p7 ext4) direct=0 sync=1 (400 ops): 1000.4 IOPS 3.91 MiB/s avg=999.6us p50=895.5 p95=1544.8 max=5723.9us
+rand4kw /data (mmcblk0p7 ext4) direct=1 sync=1 (400 ops): 1026.5 IOPS 4.01 MiB/s avg=974.2us p50=895.5 p95=1188.4 max=8010.3us
+tierwb /data (400 ops, 64 slots): sync=643.5 IOPS (0.621604s) vs wb_ingest=0.001388s wb_total=0.015481s flushed=64 speedup=40.2x
+
+rand4kw /media/internal/music (loop1 -> mmcblk1p2+16777216 vfat rw) direct=0 sync=0 (1000 ops): 1123.9 IOPS 4.39 MiB/s avg=889.8us p50=11.5 p95=12.2 max=107.9us
+rand4kw /media/internal/music direct=0 sync=1 (200 ops): 657.4 IOPS 2.57 MiB/s avg=1521.3us p50=1441.8 p95=1774.9 max=3682.3us
+rand4kw /media/internal/music direct=1 sync=1 (200 ops): 648.4 IOPS 2.53 MiB/s avg=1542.4us p50=1432.2 p95=1826.9 max=4815.2us
+tierwb /media/internal/music (200 ops, 64 slots): sync=495.0 IOPS (0.404036s) vs wb_ingest=0.001294s wb_total=0.018077s flushed=61 speedup=22.4x
+
+RepriseOS restored cleanly (emu=8083, runner=8584, presented=1); scratch & /tmp/y2-storage-bench deleted; LOCK released.

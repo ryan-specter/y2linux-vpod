@@ -1,0 +1,306 @@
+diff --git a/firmware/poc/podium-emulator.c b/firmware/poc/podium-emulator.c
+--- a/firmware/poc/podium-emulator.c
++++ b/firmware/poc/podium-emulator.c
+@@ -4320,13 +4320,24 @@
+     return used;
+ }
+ 
++static int classic_accurate_mode(void)
++{
++    const char *env = getenv("PODIUM_ACCURATE");
++    if (env && *env)
++        return strcmp(env, "1") == 0;
++    if (access("/data/iridium/accurate", F_OK) == 0 &&
++        flag_enabled("/data/iridium/accurate", 0))
++        return 1;
++    return !flag_enabled(EXTRA_RAM_FLAG, 1);
++}
++
+ static void classic_media_prewarm(const char *root)
+ {
+     unsigned long budget = media_prewarm_budget();
+     size_t used = 0;
+     char path[512];
+ 
+-    if (!root || !root[0] || budget == 0)
++    if (!root || !root[0] || budget == 0 || classic_accurate_mode())
+         return;
+     snprintf(path, sizeof path, "%s/.rockbox", root);
+     used += media_prewarm_tree(path, (size_t)budget - used);
+@@ -4970,9 +4981,16 @@
+          * fallback for a runner build that cannot use the JIT here. */
+         if (getenv("PODIUM_INTERP"))
+             setenv("NOJIT", "1", 1);
+-        if (g_classic && !getenv("VPOD_CLASSIC_RAM_MB") &&
+-            flag_enabled(EXTRA_RAM_FLAG, 1))
+-            setenv("VPOD_CLASSIC_RAM_MB", "96", 1);
++        if (classic_accurate_mode()) {
++            setenv("PODIUM_ACCURATE", "1", 1);
++            setenv("PODIUM_DISK_WRITEBACK", "0", 1);
++        } else {
++            unsetenv("PODIUM_ACCURATE");
++            setenv("PODIUM_DISK_WRITEBACK", "1", 1);
++            if (g_classic && !getenv("VPOD_CLASSIC_RAM_MB") &&
++                flag_enabled(EXTRA_RAM_FLAG, 1))
++                setenv("VPOD_CLASSIC_RAM_MB", "96", 1);
++        }
+ 
+         if (image)
+             execl(runner, "runner-y2", osos, image, (char *)NULL);
+diff --git a/firmware/runner/machine.c b/firmware/runner/machine.c
+--- a/firmware/runner/machine.c
++++ b/firmware/runner/machine.c
+@@ -1044,6 +1044,9 @@
+     sa.sa_flags = SA_ONSTACK | SA_RESTART;              /* it can come while guest code runs natively */
+     sigemptyset(&sa.sa_mask);
+     sigaction(SIGTERM, &sa, NULL);
++    sigaction(SIGINT, &sa, NULL);
++    sigaction(SIGHUP, &sa, NULL);
++    atexit(mach_disk_sync);
+     sa.sa_handler = on_shutdown;
+     sigaction(SIGUSR2, &sa, NULL);
+     memset(&cpu, 0, sizeof cpu);
+@@ -1084,7 +1087,7 @@
+     if (s5l8702_enabled()) s5l8702_disk_flush();
+     disk_extent_sync();
+     if (g_r && g_r->disk_fd >= 0)
+-        fdatasync(g_r->disk_fd);
++        fsync(g_r->disk_fd);
+ }
+ 
+ void runner_destroy(struct runner *r) {
+diff --git a/firmware/runner/s5l8702.c b/firmware/runner/s5l8702.c
+--- a/firmware/runner/s5l8702.c
++++ b/firmware/runner/s5l8702.c
+@@ -1377,8 +1377,15 @@
+  * whose backing store is read-only stays in RAM and is logged once. The
+  * 128 MiB cap holds the whole ~96 MB firmware image in the Y2's 1 GB RAM.
+  * DISK_RO_OVERLAY keeps the read-only test overlay: cached, never mirrored. */
++#include "disk_extent.h"
++
++__attribute__((weak)) int mach_disk_fd(void) { return -1; }
++__attribute__((weak)) void disk_extent_sync(void) { }
++
+ #define RO_OV_BUCKETS 8192u
++#ifndef RO_OV_MAX_SECTORS
+ #define RO_OV_MAX_SECTORS 262144u
++#endif
+ 
+ struct ro_ov_ent {
+     uint64_t lba;
+@@ -1420,8 +1427,8 @@
+     ro_ov_dirty_tail = e;
+ }
+ 
+-/* Mirror one dirty sector. A store that refuses a write is retried twice,
+- * then kept in RAM with one log line so a read-only map cannot spin. */
++/* Mirror one dirty sector. A transient write failure keeps e->dirty = 1 so
++ * subsequent flush steps and s5l8702_disk_flush() retry rather than dropping data. */
+ static int ro_ov_flush_one(struct ro_ov_ent *e) {
+     if (!e->dirty) return 0;
+     if (mach_disk_write(e->lba, 1, e->sec) == 0) {
+@@ -1429,21 +1436,26 @@
+         e->tries = 0;
+         return 0;
+     }
+-    if (++e->tries < 3) return -1;
+-    e->dirty = 0;
+-    e->tries = 0;
+-    if (ro_ov_unbacked++ < 8)
+-        fprintf(stderr, "s5l8702: sector %llu has no writable backing store; kept in RAM\n",
+-                (unsigned long long)e->lba);
+-    else if (ro_ov_unbacked == 9)
+-        fprintf(stderr, "s5l8702: more sectors have no writable backing store; further lines suppressed\n");
+-    return 0;
++    if (e->tries < 255u) e->tries++;
++    if (e->tries == 3u) {
++        if (ro_ov_unbacked++ < 8)
++            fprintf(stderr, "s5l8702: sector %llu write failed; kept dirty in RAM for retry\n",
++                    (unsigned long long)e->lba);
++        else if (ro_ov_unbacked == 9)
++            fprintf(stderr, "s5l8702: more sectors failed writeback; further lines suppressed\n");
++    }
++    return -1;
+ }
+ 
+ static void ro_ov_flush_all(void) {
+-    while (ro_ov_dirty_head) {
+-        struct ro_ov_ent *e = ro_ov_dirty_head;
+-        ro_ov_dirty_unlink(e);
++    /* Snapshot the current dirty list so failed entries are tried once per pass
++     * without spinning infinitely or clearing dirty state. */
++    struct ro_ov_ent *q = ro_ov_dirty_head;
++    ro_ov_dirty_head = ro_ov_dirty_tail = NULL;
++    while (q) {
++        struct ro_ov_ent *e = q;
++        q = e->dnext;
++        e->dprev = e->dnext = NULL;
+         if (ro_ov_flush_one(e) != 0)
+             ro_ov_dirty_link(e);
+     }
+@@ -1456,11 +1468,15 @@
+     struct timespec ts;
+     clock_gettime(CLOCK_MONOTONIC, &ts);
+     uint64_t start = (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
++    struct ro_ov_ent *stop_at = NULL;
+     for (unsigned done = 0; ro_ov_dirty_head && done < 256; done++) {
+         struct ro_ov_ent *e = ro_ov_dirty_head;
++        if (e == stop_at) break;
+         ro_ov_dirty_unlink(e);
+-        if (ro_ov_flush_one(e) != 0)
++        if (ro_ov_flush_one(e) != 0) {
+             ro_ov_dirty_link(e);
++            if (!stop_at) stop_at = e;
++        }
+         clock_gettime(CLOCK_MONOTONIC, &ts);
+         uint64_t now = (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+         if (now - start >= 2000ULL) break;
+@@ -1481,29 +1497,65 @@
+     ro_ov_count = 0;
+ }
+ 
+-static void ro_ov_reset(void) {
+-    ro_ov_flush_all();
+-    ro_ov_clear();
+-    ro_ov_unbacked = 0;
++static void ro_ov_evict_clean(void) {
++    for (uint32_t b = 0; b < RO_OV_BUCKETS; b++) {
++        struct ro_ov_ent **pp = &ro_ov_bucket[b];
++        while (*pp) {
++            struct ro_ov_ent *e = *pp;
++            if (!e->dirty) {
++                *pp = e->hnext;
++                free(e);
++                ro_ov_count--;
++            } else {
++                pp = &e->hnext;
++            }
++        }
++    }
+ }
+ 
+-/* Flush every dirty sector now (guest sleep, reboot, power off, shutdown). */
++/* Flush every dirty sector now and sync backing extents + disk fd to media
++ * (guest sleep, reboot, power off, shutdown, signal exit, USB handoff). */
+ void s5l8702_disk_flush(void) {
+     ro_ov_flush_all();
++    disk_extent_sync();
++    int dfd = mach_disk_fd();
++    if (dfd >= 0) fsync(dfd);
+ }
+ 
++static void ro_ov_reset(void) {
++    s5l8702_disk_flush();
++    ro_ov_clear();
++    ro_ov_unbacked = 0;
++}
++
+ static void ro_ov_put(uint64_t lba, uint32_t n, const uint8_t *buf, int dirty) {
+     if (ro_ov_count + n > RO_OV_MAX_SECTORS) {
+         ro_ov_flush_all();
+-        ro_ov_clear();
+-        fprintf(stderr, "s5l8702: in-RAM ATA cache reached %u sectors; flushed and cleared\n",
+-                RO_OV_MAX_SECTORS);
++        ro_ov_evict_clean();
++        if (ro_ov_count + n > RO_OV_MAX_SECTORS) {
++            static int full_warned;
++            if (!full_warned) {
++                full_warned = 1;
++                fprintf(stderr, "s5l8702: in-RAM ATA cache holds %u unflushed dirty sectors; refusing dirty eviction\n",
++                        ro_ov_count);
++            }
++        } else {
++            fprintf(stderr, "s5l8702: in-RAM ATA cache reached %u sectors; flushed and evicted clean entries\n",
++                    RO_OV_MAX_SECTORS);
++        }
+     }
+     for (uint32_t i = 0; i < n; i++) {
+         struct ro_ov_ent *e = ro_ov_find(lba + i);
+         if (!e) {
++            if (ro_ov_count >= RO_OV_MAX_SECTORS) {
++                /* Never silently drop unflushed dirty entries to make room:
++                 * write through dirty sectors directly, skip clean caching. */
++                if (dirty) (void)mach_disk_write(lba + i, 1, buf + (size_t)i * 512u);
++                continue;
++            }
+             e = malloc(sizeof *e);
+             if (!e) {
++                if (dirty) (void)mach_disk_write(lba + i, 1, buf + (size_t)i * 512u);
+                 fprintf(stderr, "s5l8702: in-RAM ATA cache out of memory\n");
+                 return;
+             }
+@@ -6238,6 +6290,18 @@
+     rb_root_read(lba, n, buf);
+ }
+ 
++static int s5l_accurate_mode(void) {
++    const char *acc = getenv("PODIUM_ACCURATE");
++    return acc && strcmp(acc, "1") == 0;
++}
++
++static int s5l_writeback_enabled(void) {
++    if (!getenv("PODIUM_DISK_VIEW") || s5l_accurate_mode())
++        return 0;
++    const char *wb = getenv("PODIUM_DISK_WRITEBACK");
++    return !wb || strcmp(wb, "0") != 0;
++}
++
+ /* Write n 512-byte ATA sectors to lba after undoing any ROCKBOX_ROOT exchange. */
+ static void s5l_ata_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
+     uint8_t *copy = NULL;
+@@ -6246,11 +6310,12 @@
+     const uint8_t *out = rb_root_write(lba, n, buf, &copy);
+     if (getenv("DISK_RO_OVERLAY"))
+         ro_ov_put(lba, n, out, 0);
+-    else if (getenv("PODIUM_DISK_VIEW"))
++    else if (s5l_writeback_enabled())
+         ro_ov_put(lba, n, out, 1);     /* write-back: mirrored by the flush */
+     else {
+-        mach_disk_write(lba, n, out);
+-        ro_ov_put(lba, n, out, 0);
++        int rc = mach_disk_write(lba, n, out);
++        if (!s5l_accurate_mode() || (rc != 0 && getenv("PODIUM_DISK_VIEW")))
++            ro_ov_put(lba, n, out, 0);
+     }
+     free(copy);
+ }
+@@ -6549,6 +6614,10 @@
+         case 0x30: case 0x34: case 0x39: case 0xC5:
+         case 0xCA: case 0x35:
+             s5l.ata_read = 0; s5l.ata_outpos = 0; s5l.ata_drq = 1;
++            break;
++        case 0xE7: case 0xEA:            /* FLUSH CACHE / FLUSH CACHE EXT */
++            s5l8702_disk_flush();
++            s5l.ata_drq = 0;
+             break;
+         default:
+             if (cmd == 0xE5u) s5l.ata_reg[0x5c / 4] = 0xffu;
+diff --git a/firmware/runner/usb_bridge.c b/firmware/runner/usb_bridge.c
+--- a/firmware/runner/usb_bridge.c
++++ b/firmware/runner/usb_bridge.c
+@@ -23,6 +23,8 @@
+ #include "dev.h"
+ #include "s5l8702.h"
+ #include "raw_gadget.h"
++
++__attribute__((weak, noinline)) void mach_disk_sync(void) { }
+ #include <dirent.h>
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -2025,6 +2027,7 @@
+     g_start_delay = 0;
+     g_run_retry_at = 0;
+     g_run_delay = 0;
++    mach_disk_sync();
+     cable(0);
+     unlink(BRIDGE_REQUEST);
+     bridge_disk_state(0);
+@@ -2394,7 +2397,7 @@
+ 
+ void usb_bridge_guest_run(int run) {
+     if (run != g_guest_run && g_fd >= 0) {
+-        if (!run && g_bus && !g_soft_off) { soft_connect(0); g_soft_off = 1; }
++        if (!run && g_bus && !g_soft_off) { mach_disk_sync(); soft_connect(0); g_soft_off = 1; }
+         else if (run && g_soft_off) { soft_connect(1); g_soft_off = 0; }
+     }
+     if (run != g_guest_run) {

@@ -1,0 +1,67 @@
+Fri Dec 25 19:36:19 UTC 2026
+grok-desktop desktop-xorg-diag 1798226911
+card=/media/sd
+remote=allowed
+ssh_on=no
+ssh_no=no
+ssh_usb_no=no
+ssh_wifi_no=no
+guest=stopped
+wifi_ssh_guest=yes
+keep_awake_usb=no
+wifi_ip=192.168.1.214
+password_auth=yes
+wifi_ssh=running
+usb_ssh=running
+usb_listener=password
+watcher=running
+mode=both
+MemTotal:         948120 kB
+MemFree:          477768 kB
+MemAvailable:     828116 kB
+Buffers:          144228 kB
+Cached:           211700 kB
+major minor  #blocks  name
+
+ 179        0    7601664 mmcblk0
+ 179        1          1 mmcblk0p1
+ 179        2      10240 mmcblk0p2
+ 179        3      10240 mmcblk0p3
+ 179        4       6144 mmcblk0p4
+ 179        5     839680 mmcblk0p5
+ 179        6     129024 mmcblk0p6
+ 179        7     819200 mmcblk0p7
+ 259        0    5730304 mmcblk0p8
+ 179        8  122138624 mmcblk1
+ 179        9   12210176 mmcblk1p1
+ 179       10  109924352 mmcblk1p2
+   7        0  109907968 loop0
+   7        1  109907968 loop1
+clock:		200000000 Hz
+actual clock:	199999771 Hz
+vdd:		21 (3.3 ~ 3.4 V)
+bus mode:	2 (push-pull)
+chip select:	0 (don't care)
+power mode:	2 (on)
+bus width:	3 (8 bits)
+timing spec:	9 (mmc HS200)
+signal voltage:	1 (1.80 V)
+driver type:	0 (driver type B)
+---
+clock:		100000000 Hz
+actual clock:	99999885 Hz
+vdd:		21 (3.3 ~ 3.4 V)
+bus mode:	2 (push-pull)
+chip select:	0 (don't care)
+power mode:	2 (on)
+bus width:	2 (4 bits)
+timing spec:	5 (sd uhs SDR50)
+signal voltage:	1 (1.80 V)
+driver type:	0 (driver type B)
+---EXTENTS---
+# Classic 6G 4 KiB-block view of /dev/mmcblk1p2 (made by podium-drive classic-view).
+# guest_sector count store store_sector [w]; the data partition is served whole.
+0 8 /data/podium/classic-view/real/classic-view.img 0 w
+8 186984 /data/podium/fw-38.9.0.5 0 w
+186992 8 /data/podium/classic-view/real/classic-view.img 8 w
+187000 219815936 /dev/mmcblk1p2 32768 w
