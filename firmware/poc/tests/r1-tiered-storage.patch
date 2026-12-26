@@ -1,8 +1,9 @@
 diff --git a/firmware/poc/podium-emulator.c b/firmware/poc/podium-emulator.c
 --- a/firmware/poc/podium-emulator.c
 +++ b/firmware/poc/podium-emulator.c
-@@ -4320,13 +4320,24 @@
-     return used;
+@@ -4139,7 +4139,18 @@
+     fclose(f);
+     return writable;
  }
  
 +static int classic_accurate_mode(void)
@@ -16,18 +17,11 @@ diff --git a/firmware/poc/podium-emulator.c b/firmware/poc/podium-emulator.c
 +    return !flag_enabled(EXTRA_RAM_FLAG, 1);
 +}
 +
- static void classic_media_prewarm(const char *root)
- {
-     unsigned long budget = media_prewarm_budget();
-     size_t used = 0;
-     char path[512];
- 
--    if (!root || !root[0] || budget == 0)
-+    if (!root || !root[0] || budget == 0 || classic_accurate_mode())
-         return;
-     snprintf(path, sizeof path, "%s/.rockbox", root);
-     used += media_prewarm_tree(path, (size_t)budget - used);
-@@ -4970,9 +4981,16 @@
+ /* Mount the Classic data volume read-only at /mnt/ipod so the guest runtime's
+  * movie helper can open the files the firmware reads. The data partition is
+  * the largest extent in the view map; its store LBA is in 512-byte sectors.
+-@@ -4970,9 +4981,16 @@
++@@ -4837,9 +4848,16 @@
           * fallback for a runner build that cannot use the JIT here. */
          if (getenv("PODIUM_INTERP"))
              setenv("NOJIT", "1", 1);
