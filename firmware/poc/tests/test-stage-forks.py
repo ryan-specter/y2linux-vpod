@@ -69,7 +69,7 @@ def shims(installer, files: dict[str, bytes]) -> set[str]:
     """The plugin shims from_rockbox adds when the build has a plugin to copy."""
     if "rocks/apps/tool.rock" not in files:
         return set()
-    return {"rocks/apps/" + name for name in installer.rockbox_plugins.PLUGINS}
+    return {"rocks/apps/" + name for name in {*installer.rockbox_plugins.PLUGINS, *installer.ROCKBOX_GENERATED_FALLBACK}}
 
 
 def read_tree(root: Path) -> set[str]:
@@ -133,9 +133,8 @@ def main() -> None:
             # The build's synthetic plugin ABI matches no native add-on, so
             # every visible add-on must be a generated hypercall plugin with
             # the synthetic build's own header.
-            for name in ("iridium.rock", "wireless.rock", "bluetooth.rock",
-                         "wi-fi.rock", "wifi-setup.rock", "audio_output.rock",
-                         "youtube_music.rock"):
+            for name in ("bluetooth.rock", "wi-fi.rock", "audio_output.rock",
+                         "youtube_music.rock", "report_bug.rock"):
                 data = (folder / "rocks/apps" / name).read_bytes()
                 words = struct.unpack("<7I", data[:28])
                 if words[0] != 0x526F634B or words[1] != 0x01020304 or words[2] != 0x40000000:

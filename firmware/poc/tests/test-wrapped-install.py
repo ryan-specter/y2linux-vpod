@@ -78,9 +78,11 @@ if stock_zip.is_file():
             fail("the stock build has plugins, so Wrapped must be installed")
         if installed.read_bytes() != wrapped_4:
             fail("the installed Wrapped is not the asset for this build's API")
-        for name in ("iridium.rock", "wireless.rock", "wifi-setup.rock",
-                     "audio_output.rock", "bluetooth.rock", "wi-fi.rock",
-                     "youtube_music.rock"):
+        for name in ("iridium.rock", "wireless.rock", "wifi-setup.rock"):
+            if (apps / name).exists():
+                fail(f"the old opener {name} is still installed")
+        for name in ("audio_output.rock", "bluetooth.rock", "wi-fi.rock",
+                     "youtube_music.rock", "report_bug.rock"):
             if not (apps / name).is_file():
                 fail(f"the Rockbox add-on {name} is missing")
 else:
@@ -93,9 +95,11 @@ if rockpod_zip.is_file():
         apps = stage / "data/podium/disk/.rockbox-rockpod/rocks/apps"
         if (apps / "wrapped.rock").exists():
             fail("a build with no matching wrapped asset must not get a foreign plugin")
-        for name in ("iridium.rock", "wireless.rock", "wifi-setup.rock",
-                     "audio_output.rock", "bluetooth.rock", "wi-fi.rock",
-                     "youtube_music.rock"):
+        for name in ("iridium.rock", "wireless.rock", "wifi-setup.rock"):
+            if (apps / name).exists():
+                fail(f"the old opener {name} is still installed")
+        for name in ("audio_output.rock", "bluetooth.rock", "wi-fi.rock",
+                     "youtube_music.rock", "report_bug.rock"):
             if not (apps / name).is_file():
                 fail(f"a fork with plugins must get the {name} add-on")
         if (apps / "bluetooth.rock").stat().st_size != 56:

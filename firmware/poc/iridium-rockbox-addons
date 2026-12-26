@@ -8,9 +8,10 @@
 # with that ABI gets the native plugins. Other forks get a tiny hypercall
 # plugin carrying the profile's own plugin header: it opens the same host
 # page over the runtime's PV_CALL_RADIO_MENU hypercall (0x100), so builds
-# with a plugin loader show Iridium, Wireless, Bluetooth, Wi-Fi, Audio
-# Output and YouTube Music under Plugins > Applications. A build with no
-# plugin loader (PodBox 26.12.19) has no profile to stage.
+# with a plugin loader show Bluetooth, Wi-Fi, YouTube Music, Audio Output and
+# Report a Bug under Plugins > Applications. The openers that an earlier
+# Iridium added (Iridium, Wireless, Wi-Fi Setup) are taken away. A build with
+# no plugin loader (PodBox 26.12.19) has no profile to stage.
 #
 # Usage:
 #   iridium-rockbox-addons --all ROOT       every ROOT/.rockbox* profile
@@ -126,11 +127,13 @@ stage_profile() {
         gen_plugin "$ref" "$page" "$dst" || :
     done
 
-    # The common visible entries that every build carries.
-    gen_plugin "$ref" 0 "$apps/iridium.rock" || :
-    gen_plugin "$ref" 0 "$apps/wireless.rock" || :
-    gen_plugin "$ref" 3 "$apps/wifi-setup.rock" || :
     gen_plugin "$ref" 4 "$apps/audio_output.rock" || :
+    # Openers of an earlier Iridium for its menu, the wireless page and the Wi-Fi set-up.
+    # The add-ons above took their place; an owner's own file of that name stays.
+    for name in iridium wireless wifi-setup; do
+        old=$apps/$name.rock
+        [ ! -f "$old" ] || [ "$(wc -c < "$old" | tr -d ' ')" != 56 ] || rm -f "$old"
+    done
     return 0
 }
 

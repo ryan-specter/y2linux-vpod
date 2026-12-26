@@ -118,6 +118,19 @@ needed() {
     [ ! -s "$target/rockbox.ipod" ] || partial "$source" "$target"
 }
 
+# The openers for the wireless pages that an earlier Iridium put into every Rockbox folder,
+# 56 bytes each. The add-ons for Bluetooth, Wi-Fi and YouTube Music took their place.
+old_openers() {
+    for name in iridium wireless wifi-setup; do
+        old=$1/rocks/apps/$name.rock
+        [ -f "$old" ] && [ ! -L "$old" ] && [ "$(wc -c <"$old")" -eq 56 ] && echo "$old"
+    done
+    return 0
+}
+clear_openers() {
+    old_openers "$1" | while IFS= read -r old; do rm -f "$old"; done
+}
+
 # Copy what is missing from the internal tree $1 into $2, and nothing else: settings,
 # themes and media stay as they are. Each piece goes through the scratch folder, so a copy
 # that stops leaves no half file behind. The boot file is left to the caller. After each
@@ -156,7 +169,8 @@ active=1
 mounted ro || exit 1
 repair=0
 for folder do
-    if needed "$folder"; then repair=1; break; fi
+    clear_openers "$DISK/$folder"
+    if [ -n "$(old_openers "$MNT/$folder")" ] || needed "$folder"; then repair=1; fi
 done
 [ "$repair" = 1 ] || exit "$skip"
 
@@ -166,9 +180,13 @@ idle || exit 1
 active=1
 for folder do
     idle && mounted rw || exit 1
+    # Block-device mtimes don't invalidate snapshots.
+    if [ -n "$(old_openers "$MNT/$folder")" ]; then
+        touch "$DATA/vpod-sync.stamp"
+        clear_openers "$MNT/$folder"
+    fi
     needed "$folder" || continue
-    # Block-device mtimes don't invalidate snapshots. Publish the boot file
-    # last so a failed copy is still repairable on the next start.
+    # Publish the boot file last so a failed copy is still repairable on the next start.
     touch "$DATA/vpod-sync.stamp"
     stage=$(mktemp -d "$MNT/.rbcopy.XXXXXX")
     files=$(find "$source" -type f | wc -l) copied=0

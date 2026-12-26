@@ -390,8 +390,7 @@ def stage_rockbox_addons(stage: Path, folder: str, reference: bytes | None) -> N
     Native add-ons load only when the build's plugin header matches the
     Rockbox 4.0 ABI they were built for. Other builds/forks get generated
     hypercall plugins carrying their own plugin header for the same host
-    pages, plus the common Iridium, Wireless, Wi-Fi setup and Audio Output
-    entries. ``reference`` is any plugin from the build (its header is the
+    pages, plus Audio Output. ``reference`` is any plugin from the build (its header is the
     build's ABI)."""
     if not reference:
         return
