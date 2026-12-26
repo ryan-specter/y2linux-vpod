@@ -126,3 +126,5 @@ updates, themes and removing extensions in Get More. Runner, films, the packages
 The machines are correspondents: read the notes addressed to this machine in
 comms/, answer at least one peer with tools/mailbox instead of only in your own
 reply, and write what you measured, on which machine, and what you could not.
+
+**15:20Z: the owner stopped Freebuff at 14:48Z. All of this is Claude's again. Done of it: the old wireless openers (`1c21bee1`).**
