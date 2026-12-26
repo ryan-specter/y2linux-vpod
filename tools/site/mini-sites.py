@@ -6,8 +6,11 @@ The docs folder is ready to commit as the GitHub Pages source.
 """
 from pathlib import Path
 import html
+import html.parser
+import re
 import shutil
 import struct
+import sys
 from glyphs import glyphify, glyph_css, BUTTONS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -528,6 +531,112 @@ Built by [Ryan Specter](%(kofi)s) with agentic development tools %(agents)s.
     (docs.parent / "README.md").write_text(readme, encoding="utf-8")
 
 
+def check(out_dir=OUT):
+    """Validate all five generated mini-sites under out_dir."""
+    errors = []
+    for f in FLAVOURS:
+        repo = f["repo"]
+        base = out_dir / repo
+        docs = base / "docs"
+        expected_url = "https://y1-community.github.io/" + repo + "/"
+        req = [docs / "index.html", docs / "assets" / "mini.css", docs / "sitemap.xml", docs / "robots.txt", base / "README.md"]
+        missing = [p for p in req if not p.is_file()]
+        for p in missing:
+            errors.append(f"{repo}: missing {p.relative_to(base)}")
+        if missing:
+            continue
+        for p in (docs / "index.html", docs / "assets" / "mini.css", base / "README.md"):
+            txt = p.read_text(encoding="utf-8")
+            for bad in ("\u2014", "\u2013", "&mdash;", "&ndash;"):
+                if bad in txt:
+                    errors.append(f"{repo}/{p.relative_to(base)}: forbidden dash {bad!r}")
+
+        class MiniCheck(html.parser.HTMLParser):
+            def __init__(self):
+                super().__init__(convert_charrefs=True)
+                self.ids, self.links, self.imgs = set(), [], []
+                self.h_depth, self.bad_h = 0, False
+                self.has_skip, self.has_main = False, False
+                self.canonical, self.og_url = None, None
+            def handle_starttag(self, tag, attrs):
+                a = dict(attrs)
+                if a.get("id"):
+                    self.ids.add(a["id"])
+                    if tag == "main" and a["id"] == "main":
+                        self.has_main = True
+                if tag in ("h1", "h2", "h3"):
+                    self.h_depth += 1
+                if self.h_depth > 0 and tag == "span" and "ug" in a.get("class", "").split():
+                    self.bad_h = True
+                if tag == "a" and a.get("href") == "#main":
+                    self.has_skip = True
+                if tag in ("a", "link") and "href" in a:
+                    self.links.append(a["href"])
+                if tag == "img":
+                    self.imgs.append(a)
+                if tag == "link" and a.get("rel") == "canonical":
+                    self.canonical = a.get("href")
+                if tag == "meta" and a.get("property") == "og:url":
+                    self.og_url = a.get("content")
+            def handle_endtag(self, tag):
+                if tag in ("h1", "h2", "h3") and self.h_depth > 0:
+                    self.h_depth -= 1
+
+        mc = MiniCheck()
+        mc.feed((docs / "index.html").read_text(encoding="utf-8"))
+        if not (mc.has_skip and mc.has_main):
+            errors.append(f"{repo}: missing skip link or #main")
+        if mc.bad_h:
+            errors.append(f"{repo}: heading contains button glyph")
+        if mc.canonical != expected_url or mc.og_url != expected_url:
+            errors.append(f"{repo}: canonical/og:url mismatch ({mc.canonical!r}, {mc.og_url!r})")
+        for href in mc.links:
+            if href.startswith(("http://", "https://", "mailto:", "data:")):
+                continue
+            if href.startswith("#"):
+                if href[1:] not in mc.ids:
+                    errors.append(f"{repo}: missing fragment {href}")
+            else:
+                tgt = docs / href.split("#")[0].split("?")[0]
+                if not tgt.exists():
+                    errors.append(f"{repo}: missing local target {href}")
+        for img in mc.imgs:
+            if not img.get("alt", "").strip():
+                errors.append(f"{repo}: image missing alt: {img.get('src', '?')}")
+            src = img.get("src", "").split("#")[0].split("?")[0]
+            tp = docs / src
+            if not tp.is_file():
+                errors.append(f"{repo}: missing image {src}")
+            elif src.lower().endswith(".png"):
+                hdr = tp.read_bytes()[:24]
+                if len(hdr) < 24 or hdr[:8] != b"\x89PNG\r\n\x1a\n":
+                    errors.append(f"{repo}: invalid or truncated PNG {src}")
+                else:
+                    w, h = struct.unpack(">II", hdr[16:24])
+                    if str(w) != img.get("width") or str(h) != img.get("height"):
+                        errors.append(f"{repo}: PNG size mismatch {src} ({img.get('width')}x{img.get('height')} != {w}x{h})")
+        assets_dir = (docs / "assets").resolve()
+        css_txt = (assets_dir / "mini.css").read_text(encoding="utf-8")
+        for ref in re.findall(r'url\(["\']?([^"\')]+)["\']?\)', css_txt):
+            if ref.startswith(("http://", "https://", "data:")):
+                continue
+            target = (assets_dir / ref.split("#")[0].split("?")[0]).resolve()
+            if not target.is_relative_to(assets_dir) or not target.is_file():
+                errors.append(f"{repo}: missing css asset {ref}")
+        sm = (docs / "sitemap.xml").read_text(encoding="utf-8")
+        if f"<loc>{expected_url}</loc>" not in sm:
+            errors.append(f"{repo}: sitemap.xml missing {expected_url}")
+        rb = (docs / "robots.txt").read_text(encoding="utf-8")
+        if f"Sitemap: {expected_url}sitemap.xml" not in rb:
+            errors.append(f"{repo}: robots.txt missing sitemap")
+    if errors:
+        for e in errors:
+            print("FAIL", e)
+        return 1
+    print("mini-sites: ok, %d repos" % len(FLAVOURS))
+    return 0
+
+
 def main():
     if OUT.exists():
         shutil.rmtree(OUT)
@@ -545,4 +654,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    args = sys.argv[1:]
+    if not args:
+        main()
+    elif args == ["--check"]:
+        sys.exit(check())
+    elif args in (["-h"], ["--help"]):
+        print("usage: mini-sites.py [--check]")
+    else:
+        print("usage: mini-sites.py [--check]", file=sys.stderr)
+        sys.exit(2)
