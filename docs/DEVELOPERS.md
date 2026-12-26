@@ -73,6 +73,29 @@ it with the line in [VIDEO-PIPELINE.md](VIDEO-PIPELINE.md).
 
 On a Mac, `tools/build-poc.sh` works through Docker or Colima.
 
+## Card space and the Extras system
+
+The microSD card is split into a Linux/Iridium side and a vPod side. The
+Linux side keeps a minimum free amount for Iridium itself: **2 GB on
+cards up to 32 GB, 4 GB on cards over 32 GB and up to 128 GB, and 8 GB
+on cards of 128 GB and over**. The smallest card Iridium sets up is an
+**8 GB** microSD card (about 7000 MiB usable). The reserve is never more
+than half of the card.
+
+If you write an extension, a game, an app or a Rockbox plugin that adds
+Linux-side programs, binaries or data, check free space before you copy
+and leave the reserve free. Do not fill the Linux side or treat the
+reserve as available room. Rockbox add-ons and theme downloads belong on
+the vPod side.
+
+- [CARD-SPACE.md](CARD-SPACE.md): the full rule and what it means for
+  extension and plugin authors.
+- [plan/21-iridium-extras.md](plan/21-iridium-extras.md): the modular
+  Iridium Extras design, Alpine `apk` integration, menu/GUI add-ons and
+  feature flags for builds and flavours.
+- [ROCKBOX-THEMES.md](ROCKBOX-THEMES.md): a small vPod-side downloader
+  that respects these rules.
+
 ## Read more
 
 - [AI-CONTRIBUTORS.md](AI-CONTRIBUTORS.md): how an AI tool tries a fix with the
