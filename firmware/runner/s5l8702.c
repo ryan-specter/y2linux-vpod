@@ -7664,6 +7664,7 @@ static void dsp_job_trace(uint32_t posted) {
  * MPEG audio frame each. The program itself is not run: an MPEG audio frame is
  * decoded natively here and its stereo 16-bit samples go into the next slot.
  * Any other stream gets no slot, so the OS moves on as it does today. */
+#define DSP_PARAM    0x2203ff00u  /* what the OS tells the program about the song; AAC: +6 its rate (0x0809b0a0) */
 #define DSP_STATUS   0x2203ff28u
 #define DSP_RING     0x22038000u
 #define DSP_PCM      0x22038100u
@@ -7722,12 +7723,43 @@ static unsigned mpeg_frame_samples(const uint8_t *h, uint32_t len) {
     return (h[1] & 0x08u) ? 1152u : 576u;            /* MPEG-1, or MPEG-2/2.5 */
 }
 
+/* Channels of an AAC song, from the first audio element of a frame: 3 bits say its
+ * kind (0 = one channel). An encoder may put filler (6) or its own data (4) before it. */
+static int aac_channels(const uint8_t *in, uint32_t n) {
+    uint32_t bit = 0, end = n * 8u;
+    while (bit + 24u <= end) {
+        uint32_t o = bit >> 3, v = (uint32_t)in[o] << 24 | (uint32_t)in[o + 1u] << 16 | (uint32_t)in[o + 2u] << 8 |
+                     (o + 3u < n ? in[o + 3u] : 0u);
+        v <<= bit & 7u;
+        uint32_t kind = v >> 29;
+        if (kind == 6u) {                        /* 4 bits of length in bytes, 15 = 8 bits more */
+            uint32_t len = v >> 25 & 15u;
+            bit += 7u;
+            if (len == 15u) { len += (v >> 17 & 255u) - 1u; bit += 8u; }
+            bit += len * 8u;
+        } else if (kind == 4u) {                 /* a 4-bit tag, "byte aligned", 8 bits of length, 255 = 8 more */
+            uint32_t aligned = v >> 24 & 1u, len = v >> 16 & 255u;
+            bit += 16u;
+            if (len == 255u && bit + 8u <= end) { len += (v >> 8) & 255u; bit += 8u; }
+            if (aligned) bit = (bit + 7u) & ~7u;
+            bit += len * 8u;
+        } else
+            return kind ? 2 : 1;
+    }
+    return 2;
+}
+
 /* AAC-LC is the other codec the Classic sends to its DSP. FAAD2 is linked from
  * firmware/runner/faad (ARM, no runtime decoder library). The guest sends raw
- * access units; the decoder is configured from the I2S rate and stereo.
+ * access units; the decoder gets the song's rate from the program's own block.
  * The unit test takes the seam below on any host, ARM included, because it
  * links without the FAAD objects. */
-#if defined(__arm__) && !defined(S5L8702_TEST_AAC)
+#if (defined(__arm__) || defined(VPOD_HOST_FAAD)) && !defined(S5L8702_TEST_AAC)
+#ifdef VPOD_HOST_FAAD
+#include <neaacdec.h>
+typedef NeAACDecHandle aac_handle;
+typedef NeAACDecFrameInfo aac_info;
+#else
 typedef void *aac_handle;
 typedef struct {
     unsigned long bytesconsumed, samples;
@@ -7738,64 +7770,71 @@ typedef struct {
     unsigned char channel_position[8];
     unsigned char ps;
 } aac_info;
-extern aac_handle NeAACDecOpen(void);
+typedef struct {
+    unsigned char object_type;
+    unsigned long rate;
+    unsigned char format, down_matrix, old_adts, dontUpSampleImplicitSBR;
+} aac_config;
+extern aac_handle NeAACDecOpen(void);                    /* one decoder, made new by every call */
+extern aac_config *NeAACDecGetCurrentConfiguration(aac_handle);
 extern char NeAACDecInit2(aac_handle, unsigned char *, unsigned long, unsigned long *, unsigned char *);
 extern void *NeAACDecDecode(aac_handle, aac_info *, unsigned char *, unsigned long);
-static aac_handle g_aac;
-static unsigned g_aac_rate;
-static int g_aac_ready, g_aac_logged;
+#endif
+static aac_handle g_aac;                                 /* the decoder of this song, NULL before its first frame */
+static unsigned g_aac_rate;                              /* the rate it was opened for, as AAC numbers them */
+static int g_aac_logged;
 
-static unsigned aac_asc(unsigned rate, unsigned char *asc) {
-    int idx;
-    switch (rate) {
-    case 96000: idx = 0; break;
-    case 88200: idx = 1; break;
-    case 64000: idx = 2; break;
-    case 48000: idx = 3; break;
-    case 44100: idx = 4; break;
-    case 32000: idx = 5; break;
-    case 24000: idx = 6; break;
-    case 22050: idx = 7; break;
-    case 16000: idx = 8; break;
-    case 12000: idx = 9; break;
-    case 11025: idx = 10; break;
-    case 8000:  idx = 11; break;
-    default:    idx = 4; break;
-    }
-    unsigned v = (2u << 11) | ((unsigned)idx << 7) | (2u << 3);
-    asc[0] = (unsigned char)(v >> 8);
-    asc[1] = (unsigned char)v;
-    return 2u;
+/* Every song gets a new decoder. NeAACDecInit2 alone keeps what the last stream left
+ * behind: a game's 22.05 kHz music turned every song after it into noise. */
+static void aac_reset(void) {
+#ifdef VPOD_HOST_FAAD
+    if (g_aac) NeAACDecClose(g_aac);
+#endif
+    g_aac = NULL;
+    g_aac_logged = 0;
 }
 
-static void aac_reset(void) {
-    g_aac_ready = 0;
-    g_aac_logged = 0;
-    g_aac_rate = 0;
+/* The song's rate as AAC numbers them (0 = 96 kHz .. 11 = 8 kHz, 4 = 44.1 kHz). The OS
+ * writes it for the program. The I2S rate is no substitute: the OS mixes a game's
+ * 22.05 kHz music into 44.1 kHz. */
+static unsigned aac_rate(void) {
+    unsigned idx = dsp_get16(DSP_PARAM + 6u);
+    return idx <= 11u ? idx : 4u;
+}
+
+/* Open a decoder for raw stereo AAC-LC at the song's rate. */
+static int aac_open(void) {
+    unsigned char asc[2], ch = 0;
+    unsigned long sr = 0;
+    g_aac_rate = aac_rate();
+    unsigned v = 2u << 11 | g_aac_rate << 7 | 2u << 3;
+    asc[0] = (unsigned char)(v >> 8);
+    asc[1] = (unsigned char)v;
+    if (!(g_aac = NeAACDecOpen())) return 0;
+    /* A frame is 1024 samples, as the DSP makes it: up to 24 kHz FAAD would double them. */
+#ifdef VPOD_HOST_FAAD
+    NeAACDecConfigurationPtr cfg = NeAACDecGetCurrentConfiguration(g_aac);
+    cfg->outputFormat = FAAD_FMT_16BIT;
+    cfg->downMatrix = 1;
+    cfg->dontUpSampleImplicitSBR = 1;
+    NeAACDecSetConfiguration(g_aac, cfg);
+#else
+    NeAACDecGetCurrentConfiguration(g_aac)->dontUpSampleImplicitSBR = 1;
+#endif
+    if (NeAACDecInit2(g_aac, asc, 2u, &sr, &ch) == 0) return 1;
+    aac_reset();
+    return 0;
 }
 
 /* Returns the stereo frames written, 0 for a job that is not AAC, or -1 for a
- * valid AAC frame with no output yet (the first frame of a stream). *channels
- * becomes the channel count of the song, not of what is written. */
-static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
-                      unsigned max, int *channels) {
-    unsigned rate = s5l.i2s_bytes_per_sec / 4u;
+ * valid AAC frame with no output yet (the first frame of a stream). */
+static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm, unsigned max) {
     if (!n) return 0;
-    if (rate < 8000u || rate > 96000u) rate = 44100u;
-    if (!g_aac) g_aac = NeAACDecOpen();
-    if (!g_aac) return 0;
-    if (!g_aac_ready || g_aac_rate != rate) {
-        unsigned char asc[2];
-        unsigned long sr = 0;
-        unsigned char ch = 0;
-        aac_asc(rate, asc);
-        if (NeAACDecInit2(g_aac, asc, 2u, &sr, &ch) != 0) {
-            if (!dsp.primed++) fprintf(stderr, "dsp: AAC init2 failed at %u Hz, %u bytes (%02x %02x)\n",
-                                       rate, n, n ? in[0] : 0u, n > 1u ? in[1] : 0u);
-            return 0;
-        }
-        g_aac_rate = rate;
-        g_aac_ready = 1;
+    if (g_aac && g_aac_rate != aac_rate()) aac_reset();
+    if (!g_aac && !aac_open()) {
+        if (!dsp.primed++) fprintf(stderr, "dsp: no AAC decoder for rate %u, %u bytes (%02x %02x)\n",
+                                   aac_rate(), n, in[0], n > 1u ? in[1] : 0u);
+        return 0;
     }
     union { aac_info i; unsigned char pad[512]; } info;
     memset(&info, 0, sizeof info);
@@ -7805,6 +7844,17 @@ static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
     unsigned frames = (unsigned)(info.i.samples / (unsigned)ch);
     if (frames > max) frames = max;
     if (!frames) return -1;
+#ifdef VPOD_HOST_FAAD
+    /* Host FAAD2 already wrote interleaved 16-bit samples. */
+    {
+        const int16_t *s = (const int16_t *)out;
+        unsigned nch = ch > 1 ? 2u : 1u;
+        for (unsigned i = 0; i < frames; i++) {
+            pcm[2u * i] = s[nch * i];
+            pcm[2u * i + 1u] = nch > 1 ? s[nch * i + 1u] : s[nch * i];
+        }
+    }
+#else
     /* Rockbox's libfaad is fixed-point: the decoded PCM is 29-bit s15.14
      * int32_t in per-channel buffers whose pointers sit at time_out[0..1]
      * (NeAACDecStruct + 0x24 / + 0x28), not the int16_t block the generic
@@ -7821,12 +7871,12 @@ static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
         pcm[2u * i] = (int16_t)l;
         pcm[2u * i + 1u] = (int16_t)r;
     }
+#endif
     if (!g_aac_logged) {
         g_aac_logged = 1;
         fprintf(stderr, "dsp: AAC frame -> %u frames, %d channel(s), %lu Hz\n",
                 frames, ch, info.i.samplerate);
     }
-    *channels = ch > 1 ? 2 : 1;
     return (int)frames;
 }
 #elif defined(S5L8702_TEST_AAC)
@@ -7834,9 +7884,8 @@ static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
  * the ARM object build above. */
 static int aac_first = 1;
 static void aac_reset(void) { aac_first = 1; }
-static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
-                      unsigned max, int *channels) {
-    (void)in; (void)channels;                          /* as the frame's first bits say */
+static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm, unsigned max) {
+    (void)in;
     if (!n) return 0;
     if (aac_first) { aac_first = 0; return -1; }
     unsigned frames = max < 64u ? max : 64u;
@@ -7848,9 +7897,8 @@ static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
 }
 #else
 static void aac_reset(void) { }
-static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
-                      unsigned max, int *channels) {
-    (void)in; (void)n; (void)pcm; (void)max; (void)channels;
+static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm, unsigned max) {
+    (void)in; (void)n; (void)pcm; (void)max;
     return 0;
 }
 #endif
@@ -7917,12 +7965,12 @@ static unsigned dsp_job(uint32_t posted) {
     unsigned want = mpeg_frame_samples(dsp.in, n);
     unsigned got;
     int ch = 2;                                  /* channels laid out in dsp.pcm */
-    /* Channels of the song. An AAC frame opens with the kind of its first
-     * element (3 bits, 0 = a single channel); an MPEG header ends with it. */
-    int song = n && dsp.in[0] >> 5 ? 2 : 1;
+    int song = aac_channels(dsp.in, n);          /* channels of the song; an MPEG header says its own below */
     if (!want) {
-        /* Click-wheel SFX are PCM WAVE. Decoding those bytes as AAC is the
-         * hiss/click path; play the WAVE samples into the DSP slot instead. */
+        /* A mailbox job that is a RIFF/WAVE file is PCM, not AAC. Game SFX
+         * files are 1-512 KiB and the OS reads them as 0x7d4-byte chunks
+         * (osos 0x08274e3c); this branch only helps if a job carries the
+         * header. Unverified on the player. */
         if (n >= 12u && !memcmp(dsp.in, "RIFF", 4) && !memcmp(dsp.in + 8, "WAVE", 4)) {
             int wav = wav_pcm_frames(dsp.in, n, (int16_t *)dsp.pcm, DSP_STRIDE / 2u, &song);
             if (wav <= 0) {
@@ -7938,7 +7986,7 @@ static unsigned dsp_job(uint32_t posted) {
          * sample table, so the host picture follows the guest's own clock and
          * seeks. A weak stub below keeps the host AAC seam test linkable. */
         if (n) video_note_aac(dsp.in, n);
-        int aac = aac_decode(dsp.in, n, (int16_t *)dsp.pcm, DSP_STRIDE / 2u, &song);
+        int aac = aac_decode(dsp.in, n, (int16_t *)dsp.pcm, DSP_STRIDE / 2u);
         if (aac < 0) {
             /* The first frame of an AAC stream primes FAAD and decodes to no
              * samples. Give the OS its slot so the track does not end, and
