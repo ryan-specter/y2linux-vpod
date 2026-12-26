@@ -19,8 +19,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "better-keyboard.rvx",
-            "sha256": "6930aee7032645f739c5d94ed200b43f21f2400be69906ae06b1cff859af997a",
-            "size": 3912
+            "sha256": "4ccb8d0da3e73957dcbce61ea9d8169ed91e4cd30b5a12aca40890d3b75cb302",
+            "size": 3964
           }
         }
       ]
