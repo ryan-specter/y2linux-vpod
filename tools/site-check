@@ -25,7 +25,8 @@ SITE = "https://ryan-specter.github.io/y2linux-vpod/"
 PRIVATE = re.compile(r"\b(?:192\.168|10\.\d+|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+|/Users/\w")
 MENU = ["iridium", "vpod", "repriseos", "ipod-classic", "rockbox", "lxde",
         "classy", "cost", "days", "examples", "guide", "get", "sync", "how-it-was-built",
-        "progress", "developers", "credits", "repriseos/extensions"]
+        "progress", "developers", "credits", "repriseos/extensions",
+        "controls", "finding-your-way", "everyday"]
 
 
 class Check(html.parser.HTMLParser):
@@ -47,6 +48,8 @@ class Check(html.parser.HTMLParser):
         self.heading_glyphs = []
         self.div_in_stack = []
         self.nested_in = False
+        self.has_skip = False
+        self.has_main = False
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
@@ -61,13 +64,17 @@ class Check(html.parser.HTMLParser):
             if is_in and any(self.div_in_stack):
                 self.nested_in = True
             self.div_in_stack.append(is_in)
+        if tag == "main" and a.get("id") == "main":
+            self.has_main = True
+        if tag == "a" and a.get("href") == "#main" and "skip" in a.get("class", "").split():
+            self.has_skip = True
         if tag == "footer" and a.get("class") == "end":
             self.in_nav = True
         if tag == "a" and self.in_nav and not a.get("href", "http").startswith("http"):
             self.nav.append(self._target(a["href"]))
         if tag == "img":
             self.images.append(a)
-        if tag in ("a", "link") and "href" in a:
+        if tag in ("a", "link", "image") and "href" in a:
             self.links.append(a["href"])
         if tag in ("script", "img") and "src" in a:
             self.links.append(a["src"])
@@ -118,6 +125,8 @@ class Check(html.parser.HTMLParser):
                         w, h = struct.unpack(">II", hdr[16:24])
                         if str(w) != img["width"] or str(h) != img["height"]:
                             self.errors.append(f"PNG size mismatch {src}: attr={img['width']}x{img['height']}, actual={w}x{h}")
+        if not (self.has_skip and self.has_main):
+            self.errors.append("missing skip link or #main")
         if self.heading_glyphs:
             self.errors.append("heading contains button glyph")
         if self.nested_in:
@@ -148,10 +157,10 @@ class Check(html.parser.HTMLParser):
                 json.loads(block)
             except ValueError as exc:
                 self.errors.append("invalid JSON-LD: %s" % exc)
-        if "\u2014" in raw:
-            self.errors.append("em dash found")
-        if "\u2013" in raw:
-            self.errors.append("en dash found")
+        for bad, label in (("\u2014", "em dash"), ("\u2013", "en dash"),
+                           ("&mdash;", "em dash entity"), ("&ndash;", "en dash entity")):
+            if bad in raw:
+                self.errors.append(f"{label} found")
 
 
 def main():
@@ -210,8 +219,10 @@ def main():
                 continue
             path = os.path.join(base, name)
             text = open(path, encoding="utf-8", errors="ignore").read()
-            if "\u2014" in text:
-                errors.append(f"{os.path.relpath(path, ROOT)}: em dash found")
+            for bad, label in (("\u2014", "em dash"), ("\u2013", "en dash"),
+                               ("&mdash;", "em dash entity"), ("&ndash;", "en dash entity")):
+                if bad in text:
+                    errors.append(f"{os.path.relpath(path, ROOT)}: {label} found")
             if password and password in text:
                 errors.append(f"{os.path.relpath(path, ROOT)}: test-network password found")
             if PRIVATE.search(text):
