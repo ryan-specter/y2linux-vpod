@@ -142,7 +142,9 @@ static void rectangle(unsigned x, unsigned y, unsigned width, unsigned height, u
         }
 }
 #include "iridium-charge-render.h"
+#include "iridium-scaler.h"
 
+static struct surface chg_surface;
 static uint32_t chg_src[IR_CHG_SRC_W * IR_CHG_SRC_H];
 static uint32_t chg_out[480 * 360];
 
@@ -175,7 +177,8 @@ static void draw(const char *status, bool held, bool boot_ready, uint64_t now)
         (void)charging;
     }
     ir_charge_screen(chg_src, title, fill, charged, critical);
-    ir_charge_scale_480(chg_src, chg_out);
+    struct ir_scale_out out = { chg_out, 480, 360, 480 * (int)sizeof(uint32_t) };
+    ir_present_240p(&out, chg_src, &chg_surface, ir_upscale_setting(), ir_enhance_setting());
     blit_frame();
 }
 static void screen(bool on)

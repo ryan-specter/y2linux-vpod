@@ -18,7 +18,8 @@
 #define IR_CHG_BODY 96                  /* tiled middle, 12 x 8 px */
 #define IR_CHG_BAT_W (IR_CHG_EMPTY_CAP_L_W + IR_CHG_BODY + IR_CHG_EMPTY_CAP_R_W)
 #define IR_CHG_BAT_X ((IR_CHG_SRC_W - IR_CHG_BAT_W) / 2)
-#define IR_CHG_BAT_Y 72
+#define IR_CHG_BAT_Y 64
+#define IR_CHG_CYL_MID 59               /* vertical center of rows 22..96 inside 142 px battery sprite */
 
 static inline void ir_chg_blend(uint32_t *dst, int x, int y, unsigned r, unsigned g, unsigned b, unsigned a)
 {
@@ -48,8 +49,12 @@ static inline void ir_chg_blit(uint32_t *dst, int x0, int y0, int w, int h,
             if (mask) {
                 unsigned cover = r > g ? r : g;
                 if (b > cover) cover = b;
-                if (cover)
+                if (cover) {
+                    /* OSOS MASK4 glyphs top out at nibble 9 (153/255); scale to crisp ~75% peak coverage. */
+                    cover = (cover * 192u + 76u) / 153u;
+                    if (cover > 255u) cover = 255u;
                     ir_chg_blend(dst, x, y, (ink >> 16) & 255, (ink >> 8) & 255, ink & 255, cover);
+                }
             } else {
                 ir_chg_blend(dst, x, y, r, g, b, a);
             }
@@ -118,35 +123,14 @@ static inline void ir_charge_screen(uint32_t *px, const char *title, int fill, i
 
     if (charged)
         ir_chg_blit(px, x + (IR_CHG_BAT_W - IR_CHG_PLUG_W) / 2,
-                    y + (IR_CHG_EMPTY_CAP_L_H - IR_CHG_PLUG_H) / 2,
+                    y + IR_CHG_CYL_MID - IR_CHG_PLUG_H / 2,
                     IR_CHG_PLUG_W, IR_CHG_PLUG_H,
-                    ir_chg_plug_rle, sizeof ir_chg_plug_rle, 1, 0x2a2a2au);
+                    ir_chg_plug_rle, sizeof ir_chg_plug_rle, 1, 0x000000u);
     else
         ir_chg_blit(px, x + (IR_CHG_BAT_W - IR_CHG_BOLT_W) / 2,
-                    y + (IR_CHG_EMPTY_CAP_L_H - IR_CHG_BOLT_H) / 2,
+                    y + IR_CHG_CYL_MID - IR_CHG_BOLT_H / 2,
                     IR_CHG_BOLT_W, IR_CHG_BOLT_H,
-                    ir_chg_bolt_rle, sizeof ir_chg_bolt_rle, 1, 0x2a2a2au);
-
-    /* Floor reflection, fading over 28 px, as on the Classic charging frame. */
-    int base = y + IR_CHG_EMPTY_CAP_L_H;
-    for (int row = 0; row < 28 && base + row < IR_CHG_SRC_H; row++) {
-        int src = y + IR_CHG_EMPTY_CAP_L_H - 1 - row;
-        unsigned a = (unsigned)(90 - row * 3);
-        for (int col = 0; col < IR_CHG_BAT_W; col++) {
-            uint32_t p = px[src * IR_CHG_SRC_W + x + col];
-            ir_chg_blend(px, x + col, base + row, (p >> 16) & 255, (p >> 8) & 255, p & 255, a);
-        }
-    }
-}
-
-/* Nearest 3/2 scale of a 320x240 XRGB frame into a 480x360 destination. */
-static inline void ir_charge_scale_480(const uint32_t *src, uint32_t *dst)
-{
-    for (int y = 0; y < 360; y++) {
-        int sy = y * 240 / 360;
-        for (int x = 0; x < 480; x++)
-            dst[y * 480 + x] = src[sy * 320 + x * 320 / 480];
-    }
+                    ir_chg_bolt_rle, sizeof ir_chg_bolt_rle, 1, 0x000000u);
 }
 
 #endif

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import struct
 import sys
 import zlib
@@ -34,6 +35,9 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 LOGO_SIZE = 0x300000
 W, H = 480, 360
+SW, SH = 320, 240
+BAR_H = 30
+CYL_MID = 59
 MAGIC = 0x58881688
 
 sys.path.insert(0, str(ROOT / "repriseOS-extensions/themes"))
@@ -95,48 +99,212 @@ def rgb565(r, g, b) -> int:
     return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
 
 
+_BAYER4 = (
+    0, 8, 2, 10,
+    12, 4, 14, 6,
+    3, 11, 1, 9,
+    15, 7, 13, 5,
+)
+
+
 def frame_from_rgb(rgb: bytes) -> bytes:
-    """480x360 RGB888 to RGB565 little-endian."""
+    """480x360 RGB888 to RGB565 little-endian with unbiased 4x4 Bayer dithering."""
     out = bytearray(W * H * 2)
-    for i in range(W * H):
-        v = rgb565(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2])
-        struct.pack_into("<H", out, i * 2, v)
+    bayer = _BAYER4
+    for y in range(H):
+        row_b = (y & 3) << 2
+        row_off = y * W
+        for x in range(W):
+            d = bayer[row_b | (x & 3)]
+            idx = row_off + x
+            p = idx * 3
+            r = min(255, rgb[p] + (d >> 1))
+            g = min(255, rgb[p + 1] + (d >> 2))
+            b = min(255, rgb[p + 2] + (d >> 1))
+            v = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+            out[idx * 2] = v & 0xff
+            out[idx * 2 + 1] = v >> 8
     return bytes(out)
 
 
-def load_font():
-    sys.path.insert(0, str(HERE))
-    import patch_reborn_splash as splash
+def load_boot_assets():
+    """Parse native 480x360 wordmark RLE and font tables from iridium-boot-art.h."""
+    txt = (HERE / "iridium-boot-art.h").read_text()
 
-    return splash._load_ui_title_font()
+    def define_int(name: str) -> int:
+        m = re.search(rf"#define\s+{name}\s+(\d+)", txt)
+        if not m:
+            raise SystemExit(f"missing {name} in iridium-boot-art.h")
+        return int(m.group(1))
+
+    def byte_array(name: str) -> bytes:
+        m = re.search(rf"static const unsigned char {name}\[\d+\]\s*=\s*\{{(.*?)\}};", txt, re.S)
+        if not m:
+            raise SystemExit(f"missing {name} in iridium-boot-art.h")
+        return bytes(int(x, 0) for x in re.findall(r"0x[0-9a-fA-F]+|\d+", m.group(1)))
+
+    def glyph_table(name: str):
+        m = re.search(rf"static const struct ir_logo_glyph {name}_glyphs\[\d+\]\s*=\s*\{{(.*?)\}};", txt, re.S)
+        if not m:
+            raise SystemExit(f"missing {name}_glyphs in iridium-boot-art.h")
+        glyphs = []
+        for g in re.findall(r"\{([^}]+)\}", m.group(1)):
+            glyphs.append(tuple(int(x) for x in g.split(",")))
+        return byte_array(f"{name}_data"), glyphs
+
+    wm_w = define_int("IR_BOOT_WORDMARK_480_W")
+    wm_h = define_int("IR_BOOT_WORDMARK_480_H")
+    wm_rle = byte_array("ir_boot_wordmark_480_rle")
+    title_font = glyph_table("IR_LOGO_TITLE_480")
+    sub_font = glyph_table("IR_LOGO_SUB_480")
+    return (wm_w, wm_h, wm_rle), title_font, sub_font
 
 
-def draw_text(rgb: bytearray, text: str, cx: int, cy: int, scale: int, color):
-    data, glyphs = load_font()
-    sys.path.insert(0, str(HERE))
-    import patch_reborn_splash as splash
+def load_osos_title_bar() -> list[tuple[int, int, int]]:
+    """Build 30 rows of RGB from IR_OSOS_TITLE (20 rows) with a crisp 1 px bottom rule."""
+    txt = (HERE / "iridium-osos-art.h").read_text()
+    m = re.search(r"IR_OSOS_TITLE\[6400\]\s*=\s*\{(.*?)\};", txt, re.S)
+    if not m:
+        raise SystemExit("missing IR_OSOS_TITLE in iridium-osos-art.h")
+    vals = [int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]+", m.group(1))]
+    rows20 = []
+    for y in range(20):
+        v = vals[y * SW]
+        r = (v >> 11) & 31
+        g = (v >> 5) & 63
+        b = v & 31
+        rows20.append(((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)))
+    bar = []
+    for y in range(BAR_H - 1):
+        sy = y * 18.0 / (BAR_H - 2)
+        y0 = int(sy)
+        y1 = min(18, y0 + 1)
+        fy = sy - y0
+        c0, c1 = rows20[y0], rows20[y1]
+        bar.append(tuple(int(round(c0[c] * (1.0 - fy) + c1[c] * fy)) for c in range(3)))
+    bar.append(rows20[19])
+    return bar
 
-    tw, th, buf = splash._render_text_alpha(text, data, glyphs)
-    x0 = cx - (tw * scale) // 2
-    y0 = cy - (th * scale) // 2
-    for y in range(th):
-        for x in range(tw):
-            a = buf[y][x]
-            if not a:
+
+def draw_text_480(rgb: bytearray, font, text: str, cx: int, baseline_y: int, color: tuple[int, int, int]) -> None:
+    data, glyphs = font
+    adv_total = sum(glyphs[max(0, min(len(glyphs) - 1, ord(ch) - 32))][5] for ch in text)
+    pen_x = cx - adv_total // 2
+    for ch in text:
+        idx = ord(ch) - 32
+        if idx < 0 or idx >= len(glyphs):
+            idx = ord("?") - 32
+        off, gw, gh, left, top, adv = glyphs[idx]
+        gx0 = pen_x + left
+        gy0 = baseline_y + top
+        for r in range(gh):
+            py = gy0 + r
+            if not (0 <= py < H):
                 continue
-            for sy in range(scale):
-                for sx in range(scale):
-                    px, py = x0 + x * scale + sx, y0 + y * scale + sy
-                    if 0 <= px < W and 0 <= py < H:
-                        i = (py * W + px) * 3
-                        for c in range(3):
-                            rgb[i + c] = (rgb[i + c] * (255 - a) + color[c] * a) // 255
+            row_off = off + r * gw
+            for c in range(gw):
+                px = gx0 + c
+                if not (0 <= px < W):
+                    continue
+                a = data[row_off + c]
+                if not a:
+                    continue
+                i = (py * W + px) * 3
+                ia = 255 - a
+                rgb[i] = (rgb[i] * ia + color[0] * a + 127) // 255
+                rgb[i + 1] = (rgb[i + 1] * ia + color[1] * a + 127) // 255
+                rgb[i + 2] = (rgb[i + 2] * ia + color[2] * a + 127) // 255
+        pen_x += adv
 
 
-def wordmark_frame(navy: tuple[int, int, int]) -> bytes:
-    rgb = bytearray(bytes(navy) * (W * H))
-    draw_text(rgb, "Iridium", W // 2, H // 2 - 18, 3, (255, 255, 255))
-    draw_text(rgb, "Powered by Y2Linux", W // 2, H // 2 + 36, 1, (180, 190, 210))
+def blit_rle_480(rgb: bytearray, rle: bytes, rw: int, rh: int, x0: int, y0: int) -> None:
+    pos = 0
+    total = rw * rh
+    for off in range(0, len(rle), 5):
+        if pos >= total:
+            break
+        cnt, r, g, b, a = rle[off : off + 5]
+        if a == 0:
+            pos += cnt
+            continue
+        ia = 255 - a
+        for _ in range(cnt):
+            if pos >= total:
+                break
+            dx = x0 + pos % rw
+            dy = y0 + pos // rw
+            if 0 <= dx < W and 0 <= dy < H:
+                i = (dy * W + dx) * 3
+                rgb[i] = (rgb[i] * ia + r * a + 127) // 255
+                rgb[i + 1] = (rgb[i + 1] * ia + g * a + 127) // 255
+                rgb[i + 2] = (rgb[i + 2] * ia + b * a + 127) // 255
+            pos += 1
+
+
+def load_sky_320() -> bytes:
+    sky_path = HERE / "assets/classic-boot/background-320x240.png"
+    w, h, rgba = bitmaps.read_png(sky_path.read_bytes())
+    if (w, h) != (SW, SH):
+        raise SystemExit(f"unexpected sky size {w}x{h}")
+    rgb = bytearray(SW * SH * 3)
+    for i in range(SW * SH):
+        rgb[i * 3 : i * 3 + 3] = rgba[i * 4 : i * 4 + 3]
+    return bytes(rgb)
+
+
+def _bilinear_taps(dst_n: int, src_n: int):
+    taps = []
+    for i in range(dst_n):
+        u = (i + 0.5) * src_n / dst_n - 0.5
+        if u < 0.0:
+            u = 0.0
+        elif u > src_n - 1:
+            u = float(src_n - 1)
+        i0 = min(src_n - 2, int(u))
+        f = max(0, min(256, int(round((u - i0) * 256.0))))
+        taps.append((i0, i0 + 1, f, 256 - f))
+    return taps
+
+
+_XTAPS = _bilinear_taps(W, SW)
+_YTAPS = _bilinear_taps(H, SH)
+
+
+def scale_bilinear(src: bytes, y_start: int = 0, y_end: int = H,
+                   x_start: int = 0, x_end: int = W, base: bytes | None = None) -> bytearray:
+    """Smooth 320x240 -> 480x360 bilinear RGB scaler (precomputed Q8 taps)."""
+    inter = bytearray(SH * W * 3)
+    sy0 = max(0, y_start * SH // H - 1)
+    sy1 = min(SH, y_end * SH // H + 2)
+    xtaps = _XTAPS[x_start:x_end]
+    for y in range(sy0, sy1):
+        srow = y * SW * 3
+        drow = y * W * 3
+        for ox, (i0, i1, f, g) in enumerate(xtaps):
+            p0 = srow + i0 * 3
+            p1 = srow + i1 * 3
+            d = drow + (x_start + ox) * 3
+            inter[d] = (src[p0] * g + src[p1] * f + 128) >> 8
+            inter[d + 1] = (src[p0 + 1] * g + src[p1 + 1] * f + 128) >> 8
+            inter[d + 2] = (src[p0 + 2] * g + src[p1 + 2] * f + 128) >> 8
+    out = bytearray(base) if base is not None else bytearray(W * H * 3)
+    row_bytes = (x_end - x_start) * 3
+    x_off = x_start * 3
+    for y in range(y_start, y_end):
+        j0, j1, f, g = _YTAPS[y]
+        r0 = j0 * W * 3 + x_off
+        r1 = j1 * W * 3 + x_off
+        drow = y * W * 3 + x_off
+        for i in range(row_bytes):
+            out[drow + i] = (inter[r0 + i] * g + inter[r1 + i] * f + 128) >> 8
+    return out
+
+
+def wordmark_frame(sky480: bytes, wm480, sub_font) -> bytes:
+    wm_w, wm_h, wm_rle = wm480
+    rgb = bytearray(sky480)
+    blit_rle_480(rgb, wm_rle, wm_w, wm_h, (W - wm_w) // 2, 150 - wm_h // 2)
+    draw_text_480(rgb, sub_font, "Powered by Y2Linux", W // 2, 280, (242, 245, 248))
     return frame_from_rgb(bytes(rgb))
 
 
@@ -150,13 +318,15 @@ def decode_named(cat, fw, name):
     raise KeyError(name)
 
 
-def blit(dst, dw, dh, src, sw, sh, x0, y0, mask=False, ink=(42, 42, 42)):
+def blit(dst, dw, dh, src, sw, sh, x0, y0, mask=False, ink=(0, 0, 0)):
     for y in range(sh):
         for x in range(sw):
             i = (y * sw + x) * 4
             r, g, b, a = src[i : i + 4]
             if mask:
                 a = max(r, g, b)
+                if a:
+                    a = min(255, (a * 192 + 76) // 153)
                 r, g, b = ink
             if a == 0:
                 continue
@@ -164,86 +334,63 @@ def blit(dst, dw, dh, src, sw, sh, x0, y0, mask=False, ink=(42, 42, 42)):
             if not (0 <= dx < dw and 0 <= dy < dh):
                 continue
             j = (dy * dw + dx) * 3
-            for c, fv in enumerate((r, g, b)):
-                dst[j + c] = (dst[j + c] * (255 - a) + fv * a) // 255
+            ia = 255 - a
+            dst[j] = (dst[j] * ia + r * a + 127) // 255
+            dst[j + 1] = (dst[j + 1] * ia + g * a + 127) // 255
+            dst[j + 2] = (dst[j + 2] * ia + b * a + 127) // 255
 
 
-def scale_nn(src, sw, sh, dw, dh) -> bytes:
-    out = bytearray(dw * dh * 3)
-    for y in range(dh):
-        sy = y * sh // dh
-        for x in range(dw):
-            sx = x * sw // dw
-            out[(y * dw + x) * 3 : (y * dw + x) * 3 + 3] = src[(sy * sw + sx) * 3 : (sy * sw + sx) * 3 + 3]
-    return bytes(out)
-
-
-def charge_frame_320(parts, title: str, fill: int, charged: bool, critical: bool) -> bytes:
-    sky_path = HERE / "assets/classic-boot/background-320x240.png"
-    # background PNG is RGB; read with rvt if possible, else raw zlib PNG.
-    w, h, rgba = bitmaps.read_png(sky_path.read_bytes())
-    rgb = bytearray(w * h * 3)
-    for i in range(w * h):
-        rgb[i * 3 : i * 3 + 3] = rgba[i * 4 : i * 4 + 3]
-    # title bar: dark strip
-    for y in range(20):
-        for x in range(320):
-            i = (y * 320 + x) * 3
-            rgb[i : i + 3] = bytes((236, 236, 236))
-    # title text at 240p scale 1
-    # reuse wordmark drawer on a 320 canvas by temporarily... keep simple ASCII via font
-    data, glyphs = load_font()
-    import patch_reborn_splash as splash
-
-    tw, th, buf = splash._render_text_alpha(title, data, glyphs)
-    x0 = 160 - tw // 2
-    y0 = 3
-    for y in range(th):
-        for x in range(tw):
-            a = buf[y][x]
-            if not a:
-                continue
-            px, py = x0 + x, y0 + y
-            if 0 <= px < 320 and 0 <= py < 20:
-                i = (py * 320 + px) * 3
-                for c in range(3):
-                    rgb[i + c] = (rgb[i + c] * (255 - a)) // 255
-
+def charge_frame_480(sky320: bytes, sky480: bytes, bar_rows, title_font, parts, title: str,
+                     fill: int, charged: bool, critical: bool) -> bytes:
+    rgb320 = bytearray(sky320)
     if critical:
         cw, ch, cr = parts["critical"]
-        blit(rgb, 320, 240, cr, cw, ch, (320 - cw) // 2, 48)
-        return bytes(rgb)
-
-    bat_w = parts["empty_cap_l"][0] + 96 + parts["empty_cap_r"][0]
-    x = (320 - bat_w) // 2
-    y = 72
-    ew, eh, er = parts["empty_cap_l"]
-    blit(rgb, 320, 240, er, ew, eh, x, y)
-    mw, mh, mr = parts["empty_mid"]
-    for dx in range(0, 96, mw):
-        blit(rgb, 320, 240, mr, mw, mh, x + ew + dx, y)
-    rw, rh, rr = parts["empty_cap_r"]
-    blit(rgb, 320, 240, rr, rw, rh, x + ew + 96, y)
-    if fill > 0:
-        gw, gh, gr = parts["green_cap_l"]
-        blit(rgb, 320, 240, gr, gw, gh, x, y)
-        inner = min(96, max(0, fill - gw))
-        gmw, gmh, gmr = parts["green_mid"]
-        for dx in range(0, inner, gmw):
-            blit(rgb, 320, 240, gmr, gmw, gmh, x + gw + dx, y)
-        if fill >= bat_w:
-            cw, ch, cr = parts["green_cap_r"]
-            blit(rgb, 320, 240, cr, cw, ch, x + gw + 96, y)
-        else:
-            cw, ch, cr = parts["green_mid_cap"]
-            blit(rgb, 320, 240, cr, cw, ch, x + gw + inner, y)
-    if charged:
-        pw, ph, pr = parts["plug"]
-        blit(rgb, 320, 240, pr, pw, ph, x + (bat_w - pw) // 2, y + (eh - ph) // 2, mask=True)
+        bx0 = (SW - cw) // 2
+        by0 = 48
+        blit(rgb320, SW, SH, cr, cw, ch, bx0, by0)
+        bw, bh = cw, ch
     else:
-        bw, bh, br = parts["bolt"]
-        blit(rgb, 320, 240, br, bw, bh, x + (bat_w - bw) // 2, y + (eh - bh) // 2, mask=True)
-    return bytes(rgb)
+        bat_w = parts["empty_cap_l"][0] + 96 + parts["empty_cap_r"][0]
+        x = (SW - bat_w) // 2
+        y = 64
+        bx0, by0, bw, bh = x, y, bat_w, parts["empty_cap_l"][1]
+        ew, eh, er = parts["empty_cap_l"]
+        blit(rgb320, SW, SH, er, ew, eh, x, y)
+        mw, mh, mr = parts["empty_mid"]
+        for dx in range(0, 96, mw):
+            blit(rgb320, SW, SH, mr, mw, mh, x + ew + dx, y)
+        rw, rh, rr = parts["empty_cap_r"]
+        blit(rgb320, SW, SH, rr, rw, rh, x + ew + 96, y)
+        if fill > 0:
+            gw, gh, gr = parts["green_cap_l"]
+            blit(rgb320, SW, SH, gr, gw, gh, x, y)
+            inner = min(96, max(0, fill - gw))
+            gmw, gmh, gmr = parts["green_mid"]
+            for dx in range(0, inner, gmw):
+                blit(rgb320, SW, SH, gmr, gmw, gmh, x + gw + dx, y)
+            if fill >= bat_w:
+                cw, ch, cr = parts["green_cap_r"]
+                blit(rgb320, SW, SH, cr, cw, ch, x + gw + 96, y)
+            else:
+                cw, ch, cr = parts["green_mid_cap"]
+                blit(rgb320, SW, SH, cr, cw, ch, x + gw + inner, y)
+        if charged:
+            pw, ph, pr = parts["plug"]
+            blit(rgb320, SW, SH, pr, pw, ph, x + (bat_w - pw) // 2, y + CYL_MID - ph // 2, mask=True)
+        else:
+            bw_b, bh_b, br = parts["bolt"]
+            blit(rgb320, SW, SH, br, bw_b, bh_b, x + (bat_w - bw_b) // 2, y + CYL_MID - bh_b // 2, mask=True)
+
+    dx0 = max(0, bx0 * W // SW - 2)
+    dx1 = min(W, (bx0 + bw) * W // SW + 3)
+    dy0 = max(BAR_H, by0 * H // SH - 2)
+    dy1 = min(H, (by0 + bh) * H // SH + 3)
+    rgb480 = scale_bilinear(bytes(rgb320), y_start=dy0, y_end=dy1, x_start=dx0, x_end=dx1, base=sky480)
+    for y, col in enumerate(bar_rows):
+        row = bytes(col) * W
+        rgb480[y * W * 3 : (y + 1) * W * 3] = row
+    draw_text_480(rgb480, title_font, title, W // 2, 21, (0, 0, 0))
+    return bytes(rgb480)
 
 
 def main() -> int:
@@ -257,12 +404,12 @@ def main() -> int:
     if len(pics) != 39 or len(pics[0]) != W * H * 2:
         raise SystemExit(f"unexpected logo layout: {len(pics)} pics, slot0 {len(pics[0])}")
 
-    # Navy from the stock wordmark's corner.
-    navy565 = struct.unpack_from("<H", pics[0], 0)[0]
-    navy = (((navy565 >> 11) & 31) * 255 // 31,
-            ((navy565 >> 5) & 63) * 255 // 63,
-            (navy565 & 31) * 255 // 31)
-    mark = wordmark_frame(navy)
+    sky320 = load_sky_320()
+    sky480 = bytes(scale_bilinear(sky320))
+    wm480, title_font, sub_font = load_boot_assets()
+    bar_rows = load_osos_title_bar()
+
+    mark = wordmark_frame(sky480, wm480, sub_font)
     pics[0] = mark
     pics[38] = mark
 
@@ -283,32 +430,31 @@ def main() -> int:
     parts = {k: decode_named(cat, fw, n) for k, n in names.items()}
 
     bat_w = parts["empty_cap_l"][0] + 96 + parts["empty_cap_r"][0]
-    frames = {
-        1: charge_frame_320(parts, "Connect to Power", 0, False, True),
-        2: charge_frame_320(parts, "Charging", parts["green_cap_l"][0] + 8, False, False),
-        3: charge_frame_320(parts, "Connect to Power", 0, False, True),
-        35: charge_frame_320(parts, "Charging", parts["green_cap_l"][0] + 16, False, False),
-        37: charge_frame_320(parts, "Charged", bat_w, True, False),
+    crit480 = charge_frame_480(sky320, sky480, bar_rows, title_font, parts, "Connect to Power", 0, False, True)
+    frames_rgb = {
+        1: crit480,
+        2: charge_frame_480(sky320, sky480, bar_rows, title_font, parts, "Charging", parts["green_cap_l"][0] + 8, False, False),
+        3: crit480,
+        35: charge_frame_480(sky320, sky480, bar_rows, title_font, parts, "Charging", parts["green_cap_l"][0] + 16, False, False),
+        37: charge_frame_480(sky320, sky480, bar_rows, title_font, parts, "Charged", bat_w, True, False),
     }
     for i, slot in enumerate(range(25, 35)):
         fill = parts["green_cap_l"][0] + 8 + i * 8
-        frames[slot] = charge_frame_320(parts, "Charging", fill, False, False)
+        frames_rgb[slot] = charge_frame_480(sky320, sky480, bar_rows, title_font, parts, "Charging", fill, False, False)
 
-    for slot, rgb320 in frames.items():
-        pics[slot] = frame_from_rgb(scale_nn(rgb320, 320, 240, W, H))
+    for slot, rgb480 in frames_rgb.items():
+        pics[slot] = frame_from_rgb(rgb480)
         if args.preview:
             args.preview.mkdir(parents=True, exist_ok=True)
             rgba = bytearray(W * H * 4)
-            scaled = scale_nn(rgb320, 320, 240, W, H)
             for i in range(W * H):
-                rgba[i * 4 : i * 4 + 3] = scaled[i * 3 : i * 3 + 3]
+                rgba[i * 4 : i * 4 + 3] = rgb480[i * 3 : i * 3 + 3]
                 rgba[i * 4 + 3] = 255
             (args.preview / f"slot-{slot:02d}.png").write_bytes(bitmaps.write_png(W, H, bytes(rgba)))
 
     if args.preview:
         args.preview.mkdir(parents=True, exist_ok=True)
         rgba = bytearray(W * H * 4)
-        # decode wordmark back to RGB for preview
         for i in range(W * H):
             v = struct.unpack_from("<H", mark, i * 2)[0]
             rgba[i * 4] = ((v >> 11) & 31) * 255 // 31
@@ -319,7 +465,6 @@ def main() -> int:
 
     out = pack(pics)
     args.out.write_bytes(out)
-    # Round-trip: every slot decompresses to the picture we packed.
     again = parse(out)
     if again != pics:
         raise SystemExit("logo.bin did not round-trip")
