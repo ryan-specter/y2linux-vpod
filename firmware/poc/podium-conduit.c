@@ -4703,17 +4703,12 @@ static void extras_info_render(const struct ir_canvas *c, const char *title,
     const char *act = !strcmp(state, "installed") ? "Remove" :
                       !strcmp(state, "update") ? "Update" :
                       !strcmp(state, "staged") ? "Restart to Finish" : "Install";
-    const struct ui_btn_glyph *g = &UI_BTN[UG_OK];
+    int baseline = row + (row_h - UI_ROW.height) / 2 + UI_ROW.ascent;
+    int gw = ir_glyph_w(UG_OK, &UI_ROW);
     int aw = ir_text_width(&UI_ROW, act);
-    int ax = (c->w - (g->w + 6 + aw)) / 2;
-    int gy = row + (row_h - g->h) / 2 + 1;
-    for (int yy = 0; yy < g->h; yy++)
-        for (int xx = 0; xx < g->w; xx++) {
-            uint8_t a = g->data[yy * g->w + xx];
-            if (a >= 8)
-                ir_osos_blend(c->px, c->w, c->h, ax + xx, gy + yy, pal->ink, a);
-        }
-    ir_text(c, &UI_ROW, ax + g->w + 6, row + 17, act, pal->ink, aw + 4);
+    int ax = (c->w - (gw + aw)) / 2;
+    ir_glyph_draw(c, UG_OK, ax, baseline, &UI_ROW, pal->ink);
+    ir_text(c, &UI_ROW, ax + gw, baseline, act, pal->ink, aw + 4);
 }
 
 static int extras_info_page(struct panel *p, struct inputs *in, const char *kind,

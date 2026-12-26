@@ -137,6 +137,18 @@ static int check_message_fits(void)
            !memcmp(plain + 320 * IR_DIALOG_BAR, full + 320 * IR_DIALOG_BAR, 320 * (240 - IR_DIALOG_BAR) * 4);
 }
 
+/* Dialog toolbar: chip and scaled glyphs share one baseline with even inset. */
+static int check_dialog_toolbar_insets(void)
+{
+    int tray_h = IR_SKY_DIALOG_M_H, opt_y = IR_DIALOG_BAR + (tray_h - IR_DIALOG_CHIP_H) / 2;
+    int baseline = opt_y + (IR_DIALOG_CHIP_H - UI_TITLE.height) / 2 + UI_TITLE.ascent;
+    int gh = UI_TITLE.height > 1 ? UI_TITLE.height - 1 : UI_TITLE.height;
+    int glyph_top = baseline - UI_TITLE.ascent + 1, glyph_bot = glyph_top + gh;
+    int top = glyph_top - opt_y, bot = opt_y + IR_DIALOG_CHIP_H - glyph_bot;
+
+    return top >= 2 && bot >= 2 && top - bot >= -1 && top - bot <= 1;
+}
+
 /* First-use copy: a few short sentences, not a screen full. */
 static int check_setup_copy(void)
 {
@@ -320,6 +332,10 @@ int main(int argc, char **argv)
     dump(&p, dir, "conduit-extras-info");
     if (!check_message_fits()) {
         fprintf(stderr, "FAIL: a long message runs into the title bar or the buttons\n");
+        return 1;
+    }
+    if (!check_dialog_toolbar_insets()) {
+        fprintf(stderr, "FAIL: dialog toolbar chip/glyph vertical inset\n");
         return 1;
     }
     /* A one-choice alert: Menu/Back must not count as Select, or the question

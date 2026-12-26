@@ -88,11 +88,10 @@ static __attribute__((unused)) int ir_osos_charged(void)
     return access(path && *path ? path : "/run/podium/charged", F_OK) == 0;
 }
 
-/* Battery percent (-1 when unknown) and mark from the platform power service,
- * matching osos status-bar semantics: bolt while the pack is charging, plug
- * when Full or resting on external power. podium-charge's /run/podium/charged
- * only selects the plug once the UI percent is at least 95; kernel finish
- * alone must not replace the bolt below that. */
+/* Battery percent (-1 when unknown) and mark from the platform power service.
+ * The plug is Charged and appears only at 100 % on a charge source. Under
+ * 100 % a cable, Charging, Not charging, Full or the charged file is the
+ * bolt: kernel finish and full_latched can arrive before the gauge reads 100. */
 static __attribute__((unused)) void ir_osos_battery_state(int *pct, int *mark)
 {
     char text[4096];
@@ -110,17 +109,16 @@ static __attribute__((unused)) void ir_osos_battery_state(int *pct, int *mark)
     if (!p)
         return;
     *pct = atoi(p + strlen("\"percent\":"));
-    if (strstr(b, "\"full_latched\":true") || strstr(b, "\"status\":\"Full\"")) {
+    int source = ir_osos_charged() ||
+                 strstr(b, "\"full_latched\":true") ||
+                 strstr(b, "\"status\":\"Full\"") ||
+                 strstr(b, "\"charging\":true") ||
+                 strstr(b, "\"status\":\"Charging\"") ||
+                 strstr(b, "\"status\":\"Not charging\"");
+    if (*pct >= 100 && source)
         *mark = IR_BATT_PLUG;
-        return;
-    }
-    if (strstr(b, "\"charging\":true") || strstr(b, "\"status\":\"Charging\"")) {
+    else if (*pct < 100 && source)
         *mark = IR_BATT_BOLT;
-        return;
-    }
-    if ((ir_osos_charged() && *pct >= 95) ||
-        strstr(b, "\"status\":\"Not charging\""))
-        *mark = IR_BATT_PLUG;
 }
 
 /* Draw one 26x13 gauge layer at (x0, y0). */
@@ -144,8 +142,7 @@ static __attribute__((unused)) void ir_osos_battery_layer(uint32_t *px, int w, i
 static __attribute__((unused)) void ir_osos_battery(uint32_t *px, int w, int bar_h, int right,
                                                     int dark, int pct, int mark)
 {
-    int lvl = mark == IR_BATT_PLUG && pct >= 95 ? IR_OSOS_BATT_LEVELS_N - 1
-            : pct < 0 ? 18 : pct * (IR_OSOS_BATT_LEVELS_N - 1) / 100;
+    int lvl = pct < 0 ? 18 : pct * (IR_OSOS_BATT_LEVELS_N - 1) / 100;
     if (lvl >= IR_OSOS_BATT_LEVELS_N)
         lvl = IR_OSOS_BATT_LEVELS_N - 1;
     int x0 = right - IR_OSOS_BATT_W, y0 = (bar_h - IR_OSOS_BATT_H) / 2;

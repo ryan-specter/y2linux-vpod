@@ -1,5 +1,5 @@
 #!/bin/sh
-# ir_osos_battery_state: bolt while Charging, plug for Full/full_latched/rest.
+# ir_osos_battery_state: bolt under 100% on a charge source, plug only at 100%.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 poc=$(cd "$here/.." && pwd)
@@ -56,17 +56,21 @@ int main(int argc, char **argv)
     charged_path = argv[2];
 
     expect("rest-50", "{\"battery\":{\"percent\":50,\"status\":\"Not charging\","
-           "\"charging\":false,\"full_latched\":false}}", 50, IR_BATT_PLUG, 1);
+           "\"charging\":false,\"full_latched\":false}}", 50, IR_BATT_BOLT, 1);
     expect("charging-40-charged", "{\"battery\":{\"percent\":40,\"status\":\"Charging\","
            "\"charging\":true,\"full_latched\":false}}", 40, IR_BATT_BOLT, 1);
     expect("full-latched", "{\"battery\":{\"percent\":99,\"status\":\"Charging\","
-           "\"charging\":true,\"full_latched\":true}}", 99, IR_BATT_PLUG, 0);
+           "\"charging\":true,\"full_latched\":true}}", 99, IR_BATT_BOLT, 0);
     expect("full-status", "{\"battery\":{\"percent\":100,\"status\":\"Full\","
            "\"charging\":false,\"full_latched\":true}}", 100, IR_BATT_PLUG, 0);
     expect("finish-96", "{\"battery\":{\"percent\":96,\"status\":\"Not charging\","
-           "\"charging\":false,\"full_latched\":false}}", 96, IR_BATT_PLUG, 1);
+           "\"charging\":false,\"full_latched\":false}}", 96, IR_BATT_BOLT, 1);
     expect("finish-80", "{\"battery\":{\"percent\":80,\"status\":\"Not charging\","
-           "\"charging\":false,\"full_latched\":false}}", 80, IR_BATT_PLUG, 0);
+           "\"charging\":false,\"full_latched\":false}}", 80, IR_BATT_BOLT, 0);
+    expect("full-not-charging", "{\"battery\":{\"percent\":100,\"status\":\"Not charging\","
+           "\"charging\":false,\"full_latched\":false}}", 100, IR_BATT_PLUG, 0);
+    expect("unplugged-80", "{\"battery\":{\"percent\":80,\"status\":\"Discharging\","
+           "\"charging\":false,\"full_latched\":false}}", 80, IR_BATT_NONE, 0);
     return 0;
 }
 EOF

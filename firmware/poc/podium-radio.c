@@ -1926,17 +1926,12 @@ static void extras_info_render(const struct ir_canvas *c, const char *title,
     const char *act = !strcmp(state, "installed") ? "Remove" :
                       !strcmp(state, "update") ? "Update" :
                       !strcmp(state, "staged") ? "Restart to Finish" : "Install";
-    const struct ui_btn_glyph *gl = &UI_BTN[UG_OK];
+    int baseline = row + (row_h - UI_ROW.height) / 2 + UI_ROW.ascent;
+    int gw = ir_glyph_w(UG_OK, &UI_ROW);
     int aw = ir_text_width(&UI_ROW, act);
-    int ax = (c->w - (gl->w + 6 + aw)) / 2;
-    int gy = row + (row_h - gl->h) / 2 + 1;
-    for (int yy = 0; yy < gl->h; yy++)
-        for (int xx = 0; xx < gl->w; xx++) {
-            uint8_t a = gl->data[yy * gl->w + xx];
-            if (a >= 8)
-                ir_osos_blend(c->px, c->w, c->h, ax + xx, gy + yy, pal->ink, a);
-        }
-    ir_text(c, &UI_ROW, ax + gl->w + 6, row + 17, act, pal->ink, aw + 4);
+    int ax = (c->w - (gw + aw)) / 2;
+    ir_glyph_draw(c, UG_OK, ax, baseline, &UI_ROW, pal->ink);
+    ir_text(c, &UI_ROW, ax + gw, baseline, act, pal->ink, aw + 4);
 }
 
 /* Show iridium-install --info as the info screen. Returns 1 on Center/OK,
