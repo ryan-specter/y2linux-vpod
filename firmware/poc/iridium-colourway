@@ -1,0 +1,155 @@
+#!/bin/sh
+# iridium-colourway: remember the owner's Y2 colourway and put its icon on
+# the vPod drive for Windows and macOS.
+#
+# Commands answer like the other Iridium tools: tab-separated lines and a
+# last line "ok" (or "ok<TAB>..."); a failure is "error<TAB>text".
+#
+#   list             NAME LABEL SELECTED(0|1), then ok
+#   get              selected NAME, then ok
+#   set NAME         save the selected colour under /data/iridium
+#   apply [ROOT]     write Y2.ico, autorun.inf and .VolumeIcon.icns to ROOT
+#   clear [ROOT]     remove the files apply wrote (only if they are ours)
+#
+# The icons come from /usr/share/iridium/y2-colourways/<name>/ (built by
+# tools/y2-colourways). ROOT is the mounted vPod drive root; it can also
+# come from IRIDIUM_VPOD_ROOT. Files are written atomically and an owner
+# file with the same name is never replaced. Environment overrides for
+# tests: IRIDIUM_Y2_COLOUR_DIR (state), IRIDIUM_Y2_ICONS (icon folder),
+# IRIDIUM_VPOD_ROOT (drive root).
+set -u
+
+STATE_DIR=${IRIDIUM_Y2_COLOUR_DIR:-/data/iridium/y2-colour}
+ICONS=${IRIDIUM_Y2_ICONS:-/usr/share/iridium/y2-colourways}
+STATE="$STATE_DIR/colour"
+CATALOG="$ICONS/catalog.tsv"
+TAB=$(printf '\t')
+
+die() { printf 'error\t%s\n' "$*"; exit 1; }
+
+known_name() { # NAME
+    [ -f "$CATALOG" ] && awk -F "$TAB" -v n="$1" 'NR > 1 && $1 == n { found = 1 } END { exit !found }' "$CATALOG"
+}
+
+label_of() { # NAME
+    awk -F "$TAB" -v n="$1" 'NR > 1 && $1 == n { print $2; exit }' "$CATALOG"
+}
+
+selected() {
+    [ -f "$STATE" ] && sed -n '1p' "$STATE" | tr -d ' \r\n'
+}
+
+# 1 when FILE is one of our shipped icons of this kind (ico or icns).
+is_our_icon() { # FILE KIND
+    for io_file in "$ICONS"/*/*."$2"; do
+        [ -f "$io_file" ] || continue
+        cmp -s "$1" "$io_file" && return 0
+    done
+    return 1
+}
+
+# Put SRC at DST only when DST is absent or one of our icons; print kept when
+# the owner has a different file there. Returns 0 either way unless copy fails.
+place_icon() { # SRC DST KIND
+    src=$1 dst=$2 kind=$3
+    if [ -e "$dst" ]; then
+        if cmp -s "$src" "$dst"; then
+            return 0
+        fi
+        if is_our_icon "$dst" "$kind"; then
+            cp "$src" "$dst.new.$$" 2>/dev/null && mv -f "$dst.new.$$" "$dst" 2>/dev/null || {
+                rm -f "$dst.new.$$" 2>/dev/null
+                die "Cannot update $dst."
+            }
+            return 0
+        fi
+        printf 'kept\t%s\n' "${dst##*/}"
+        return 0
+    fi
+    cp "$src" "$dst.new.$$" 2>/dev/null && mv -f "$dst.new.$$" "$dst" 2>/dev/null || {
+        rm -f "$dst.new.$$" 2>/dev/null
+        die "Cannot write $dst."
+    }
+    return 0
+}
+
+our_autorun() {
+    [ -f "$1" ] && [ "$(cat "$1" 2>/dev/null)" = "$(printf '[autorun]\nicon=Y2.ico\nlabel=Y2')" ]
+}
+
+cmd_list() {
+    [ -f "$CATALOG" ] || die "No Y2 colourways on this player."
+    sel=$(selected)
+    awk -F "$TAB" -v sel="$sel" 'NR > 1 && $1 != "" {
+        printf "%s\t%s\t%s\n", $1, $2, ($1 == sel ? "1" : "0")
+    }' "$CATALOG"
+    printf 'ok\n'
+}
+
+cmd_get() {
+    sel=$(selected)
+    [ -n "$sel" ] || die "No Y2 colour chosen."
+    printf '%s\nok\n' "$sel"
+}
+
+cmd_set() {
+    name=${1:-}
+    [ -n "$name" ] || die "Give a colourway name."
+    known_name "$name" || die "There is no colourway called $name."
+    mkdir -p "$STATE_DIR" 2>/dev/null || die "Cannot save the colour."
+    printf '%s\n' "$name" > "$STATE.new.$$" 2>/dev/null &&
+        mv -f "$STATE.new.$$" "$STATE" 2>/dev/null || {
+            rm -f "$STATE.new.$$" 2>/dev/null
+            die "Cannot save the colour."
+        }
+    printf 'ok\t%s\n' "$name"
+}
+
+cmd_apply() {
+    root=${1:-${IRIDIUM_VPOD_ROOT:-}}
+    [ -n "$root" ] || die "Give the iPod drive folder."
+    [ -d "$root" ] || die "That iPod drive folder does not exist."
+    sel=$(selected)
+    [ -n "$sel" ] || die "No Y2 colour chosen."
+    known_name "$sel" || die "The saved colour is not in the list."
+    ico="$ICONS/$sel/Y2.ico"
+    icns="$ICONS/$sel/Y2.icns"
+    [ -f "$ico" ] && [ -f "$icns" ] || die "The icon files for $sel are missing."
+    place_icon "$ico" "$root/Y2.ico" ico
+    place_icon "$icns" "$root/.VolumeIcon.icns" icns
+    auto="$root/autorun.inf"
+    if [ -e "$auto" ] && ! our_autorun "$auto"; then
+        printf 'kept\tautorun.inf\n'
+    else
+        printf '[autorun]\nicon=Y2.ico\nlabel=Y2\n' > "$auto.new.$$" 2>/dev/null &&
+            mv -f "$auto.new.$$" "$auto" 2>/dev/null || {
+                rm -f "$auto.new.$$" 2>/dev/null
+                die "Cannot write autorun.inf."
+            }
+    fi
+    printf 'ok\t%s\n' "$sel"
+}
+
+cmd_clear() {
+    root=${1:-${IRIDIUM_VPOD_ROOT:-}}
+    [ -n "$root" ] || die "Give the iPod drive folder."
+    [ -d "$root" ] || die "That iPod drive folder does not exist."
+    for pair in "Y2.ico:ico" ".VolumeIcon.icns:icns"; do
+        f=${pair%%:*} kind=${pair##*:}
+        [ -f "$root/$f" ] || continue
+        is_our_icon "$root/$f" "$kind" && rm -f "$root/$f" 2>/dev/null || :
+    done
+    our_autorun "$root/autorun.inf" && rm -f "$root/autorun.inf" 2>/dev/null || :
+    printf 'ok\n'
+}
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+case "$cmd" in
+    list) cmd_list ;;
+    get) cmd_get ;;
+    set) cmd_set "${1:-}" ;;
+    apply) cmd_apply "${1:-}" ;;
+    clear) cmd_clear "${1:-}" ;;
+    *) die "usage: iridium-colourway list|get|set|apply|clear" ;;
+esac

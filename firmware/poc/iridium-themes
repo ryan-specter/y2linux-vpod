@@ -1,0 +1,358 @@
+#!/bin/sh
+# iridium-themes: Rockbox themes for the iPod Classic (ipod6g). One tool for
+# every front end (the Get Themes Rockbox add-on, Iridium menus, tests).
+#
+# Commands answer like the other Iridium tools: tab-separated lines, the last
+# line is "ok" (or "ok<TAB>..."), and a failure is "error<TAB>text":
+#
+#   list [OFFSET]     up to 50 themes: ID NAME AUTHOR SIZE INSTALLED
+#   info ID           name, author, licence, version, size, installed,
+#                     description, then ok
+#   preview ID FILE   write the 320x240 1-bit preview to FILE; as a job
+#                     (IRIDIUM_THEMES_OUT set) to $IRIDIUM_THEMES_OUT/ID.1bpp
+#   get ID DIR        download the theme (theme site first, then our offline
+#                     copy) and unpack it under DIR/.rockbox/ (only wps,
+#                     themes, fonts, icons, backdrops); as a job
+#                     (IRIDIUM_THEMES_OUT set) write one container file
+#                     $IRIDIUM_THEMES_OUT/ID.theme for the Rockbox add-on
+#   install ID ROOT   install into every .rockbox* profile under ROOT (or
+#                     ROOT/.rockbox when it has none) while no firmware runs;
+#                     never replaces a different file; writes the installed
+#                     marker "themes/.iridium-theme-ID"
+#
+# The catalogue and previews ship in $IRIDIUM_THEMES_DIR (default
+# /usr/share/iridium/rockbox-themes): catalog.tsv, previews/ID.1bpp.gz and
+# offline/ID.zip for the themes in offline.txt. tools/fetch-rockbox-themes
+# (on a computer) builds them. Environment overrides for tests:
+# IRIDIUM_THEMES_DIR, IRIDIUM_THEMES_STATE, IRIDIUM_THEMES_PROFILES,
+# IRIDIUM_THEMES_OUT, IRIDIUM_THEMES_SITE (base URL), IRIDIUM_THEMES_NO_NET=1.
+set -u
+
+DATA=${IRIDIUM_THEMES_DIR:-/usr/share/iridium/rockbox-themes}
+STATE=${IRIDIUM_THEMES_STATE:-/data/iridium/themes}
+SITE=${IRIDIUM_THEMES_SITE:-https://themes.rockbox.org/}
+OUT=${IRIDIUM_THEMES_OUT:-}
+TAB=$(printf '\t')
+CATALOG="$DATA/catalog.tsv"
+WORK=""
+cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
+trap cleanup EXIT INT TERM
+
+die() { printf 'error\t%s\n' "$*"; exit 1; }
+
+need_work() {
+    [ -n "$WORK" ] && return 0
+    WORK="${TMPDIR:-/tmp}/iridium-themes.$$"
+    mkdir -p "$WORK" || die "No room to unpack a theme."
+}
+
+# One catalogue row by ID (fields: id name author bytes licence version image
+# archive sha256 description). Prints nothing when the ID is not known.
+row_of() {
+    awk -F "$TAB" -v id="$1" 'NR > 1 && $1 == id { print; exit }' "$CATALOG" 2>/dev/null
+}
+
+field() { # ROW N
+    printf '%s\n' "$1" | awk -F "$TAB" -v n="$2" '{ print $n }'
+}
+
+name_of() {
+    r=$(row_of "$1")
+    [ -n "$r" ] || return 0
+    field "$r" 2
+}
+
+is_installed() {
+    id=$1
+    for p in ${IRIDIUM_THEMES_PROFILES:-} \
+             /data/podium/disk/.rockbox /data/podium/disk/.rockbox-* \
+             /media/*/.rockbox /media/*/.rockbox-* \
+             /mnt/*/.rockbox /mnt/*/.rockbox-*; do
+        [ -f "$p/themes/.iridium-theme-$id" ] && return 0
+    done
+    [ -f "$STATE/installed" ] && grep -qx "$id" "$STATE/installed" 2>/dev/null && return 0
+    return 1
+}
+
+mark_installed() { # ID
+    [ -d "$STATE" ] || mkdir -p "$STATE" 2>/dev/null || return 0
+    grep -qx "$1" "$STATE/installed" 2>/dev/null && return 0
+    printf '%s\n' "$1" >> "$STATE/installed" 2>/dev/null || :
+}
+
+sha_of() { # FILE
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" 2>/dev/null | awk '{ print $1 }'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" 2>/dev/null | awk '{ print $1 }'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 "$1" 2>/dev/null | awk '{ print $NF }'
+    fi
+}
+
+site_url() { # /download.php?... or full URL
+    case "$1" in
+        *://*) printf '%s\n' "$1" ;;
+        /*) printf '%s%s\n' "${SITE%/}" "$1" ;;
+        *) printf '%s/%s\n' "${SITE%/}" "$1" ;;
+    esac
+}
+
+download() { # URL FILE
+    [ -z "${IRIDIUM_THEMES_NO_NET:-}" ] || return 1
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 10 -m 90 -o "$2" "$1" >/dev/null 2>&1 && return 0
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -T 90 -O "$2" "$1" >/dev/null 2>&1 && return 0
+    fi
+    rm -f "$2" 2>/dev/null
+    return 1
+}
+
+# Put the theme zip at $1 for ID: theme site first, then our offline copy.
+# The catalogue's SHA-256 must match when it has one.
+fetch_zip() { # ID DEST
+    fz_id=$1; fz_dest=$2
+    need_work
+    fz_r=$(row_of "$fz_id")
+    [ -n "$fz_r" ] || die "There is no theme $fz_id."
+    fz_url=$(field "$fz_r" 8)
+    fz_want=$(field "$fz_r" 9)
+    fz_last=""
+    if [ -n "$fz_url" ] && download "$(site_url "$fz_url")" "$WORK/dl.zip"; then
+        fz_last=$(sha_of "$WORK/dl.zip")
+        if [ -z "$fz_want" ] || [ "$fz_want" = "-" ] || [ "$fz_last" = "$fz_want" ]; then
+            mv -f "$WORK/dl.zip" "$fz_dest" && return 0
+        fi
+        echo "@progress 15 The theme site sent a different file; trying the offline copy." >&2
+        rm -f "$WORK/dl.zip"
+    fi
+    if [ -f "$DATA/offline/$fz_id.zip" ]; then
+        if [ -z "$fz_want" ] || [ "$fz_want" = "-" ] || [ "$(sha_of "$DATA/offline/$fz_id.zip")" = "$fz_want" ]; then
+            cp "$DATA/offline/$fz_id.zip" "$fz_dest" && return 0
+        fi
+        die "The offline copy of this theme is damaged."
+    fi
+    [ -n "${IRIDIUM_THEMES_NO_NET:-}" ] && die "No internet. This theme is not in the offline set."
+    die "Cannot download this theme. Check Wi-Fi and try again."
+}
+
+# List a zip's members and refuse anything outside .rockbox/{wps,themes,fonts,
+# icons,backdrops}, an absolute or parent path, a backslash or a FAT32-bad
+# character. Then unpack into $2 and refuse symlinks.
+unpack_zip() { # ZIP DEST
+    uz_zip=$1; uz_dest=$2
+    need_work
+    unzip -lq "$uz_zip" > "$WORK/listing" 2>/dev/null || die "This theme file is damaged."
+    awk '$1 ~ /^[0-9]+$/ && NF >= 4 { $1 = $2 = $3 = ""; sub(/^ +/, ""); print }' \
+        "$WORK/listing" > "$WORK/members"
+    [ -s "$WORK/members" ] || die "This theme file is empty."
+    uz_cfgs=0
+    while IFS= read -r uz_m; do
+        case "$uz_m" in
+            */) continue ;;
+            .rockbox/*) ;;
+            *) die "This theme has a file outside .rockbox: $uz_m" ;;
+        esac
+        case "$uz_m" in *'\'*|*'..'*) die "This theme has an unsafe path: $uz_m" ;; esac
+        uz_rest=${uz_m#.rockbox/}
+        uz_first=${uz_rest%%/*}
+        [ "$uz_first" != "$uz_rest" ] || die "This theme has an unsafe path: $uz_m"
+        case "$uz_first" in
+            wps|themes|fonts|icons|backdrops) ;;
+            *) die "This theme has a file outside its theme folders: $uz_m" ;;
+        esac
+        case "$uz_rest" in
+            themes/*.cfg) uz_cfgs=$((uz_cfgs + 1)) ;;
+        esac
+    done < "$WORK/members"
+    [ "$uz_cfgs" -gt 0 ] || die "This zip has no .rockbox/themes/*.cfg theme file."
+    rm -rf "$WORK/x"
+    mkdir -p "$WORK/x" || die "No room to unpack a theme."
+    unzip -q "$uz_zip" -d "$WORK/x" >/dev/null 2>&1 || die "Cannot unpack this theme."
+    [ -z "$(find "$WORK/x" -type l 2>/dev/null)" ] || die "This theme has a symbolic link."
+    mkdir -p "$uz_dest/.rockbox" || die "No room to unpack a theme."
+    for uz_d in wps themes fonts icons backdrops; do
+        [ -d "$WORK/x/.rockbox/$uz_d" ] || continue
+        mkdir -p "$uz_dest/.rockbox/$uz_d" || die "No room to unpack a theme."
+        cp -R "$WORK/x/.rockbox/$uz_d/." "$uz_dest/.rockbox/$uz_d/" 2>/dev/null ||
+            die "Cannot unpack this theme."
+    done
+    return 0
+}
+
+cmd_list() {
+    off=${1:-0}
+    case "$off" in ''|*[!0-9]*) die "Bad list position." ;; esac
+    [ -f "$CATALOG" ] || die "No theme catalogue on this player."
+    need_work
+    awk -F "$TAB" -v off="$off" -v max=50 \
+        'NR > 1 { if (n >= off && n < off + max) print; n++ } END { print "TOTAL" "\t" n }' \
+        "$CATALOG" > "$WORK/rows"
+    total=0
+    while IFS="$TAB" read -r id name author bytes rest; do
+        case "$id" in
+            TOTAL) total=$name ;;
+            ''|id) ;;
+            *)
+                inst=0
+                is_installed "$id" && inst=1
+                printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$name" "$author" "$bytes" "$inst"
+                ;;
+        esac
+    done < "$WORK/rows"
+    printf 'ok\t%s\n' "${total:-0}"
+}
+
+cmd_info() {
+    id=${1:-}
+    [ -n "$id" ] || die "Missing theme number."
+    r=$(row_of "$id")
+    [ -n "$r" ] || die "There is no theme $id."
+    inst=0
+    is_installed "$id" && inst=1
+    printf 'name\t%s\n' "$(field "$r" 2)"
+    printf 'author\t%s\n' "$(field "$r" 3)"
+    printf 'licence\t%s\n' "$(field "$r" 5)"
+    printf 'version\t%s\n' "$(field "$r" 6)"
+    printf 'size\t%s\n' "$(field "$r" 4)"
+    printf 'installed\t%s\n' "$inst"
+    printf 'description\t%s\n' "$(field "$r" 10)"
+    printf 'ok\n'
+}
+
+cmd_preview() {
+    id=${1:-}
+    out=${2:-}
+    [ -n "$id" ] || die "Missing theme number."
+    r=$(row_of "$id")
+    [ -n "$r" ] || die "There is no theme $id."
+    [ -n "$out" ] || out="$OUT/$id.1bpp"
+    src="$DATA/previews/$id.1bpp.gz"
+    [ -f "$src" ] || die "There is no picture for this theme."
+    need_work
+    if command -v gzip >/dev/null 2>&1; then
+        gzip -dc "$src" > "$WORK/p.bin" 2>/dev/null || die "Cannot read the theme picture."
+    else
+        die "No gzip on this player."
+    fi
+    bytes=$(wc -c < "$WORK/p.bin" | tr -d ' ')
+    [ "$bytes" = 9600 ] || die "The theme picture is damaged."
+    mkdir -p "${out%/*}" 2>/dev/null || :
+    cp "$WORK/p.bin" "$out.new.$$" 2>/dev/null && mv -f "$out.new.$$" "$out" ||
+        { rm -f "$out.new.$$"; die "Cannot save the theme picture."; }
+    printf 'ok\t%s\t%s\n' "$out" "$bytes"
+}
+
+# Write the container the add-on reads with job_read:
+#   IRTHEME1\n
+#   F\tSIZE\tRELPATH\n   (one per file, RELPATH below .rockbox)
+#   D\n
+#   raw data in the same order
+make_container() { # UNPACKED_DIR DEST
+    src=$1; dest=$2
+    { printf 'IRTHEME1\n'; } > "$dest" || die "No room for the theme."
+    ( cd "$src/.rockbox" && find wps themes fonts icons backdrops -type f 2>/dev/null ) \
+        | LC_ALL=C sort > "$WORK/files"
+    while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        size=$(wc -c < "$src/.rockbox/$rel" | tr -d ' ')
+        printf 'F\t%s\t%s\n' "$size" "$rel" >> "$dest" || die "No room for the theme."
+    done < "$WORK/files"
+    printf 'D\n' >> "$dest" || die "No room for the theme."
+    while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        cat "$src/.rockbox/$rel" >> "$dest" || die "No room for the theme."
+    done < "$WORK/files"
+}
+
+cmd_get() {
+    id=${1:-}
+    dest=${2:-}
+    [ -n "$id" ] || die "Missing theme number."
+    need_work
+    r=$(row_of "$id")
+    [ -n "$r" ] || die "There is no theme $id."
+    printf '@progress 10 Downloading %s\n' "$(field "$r" 2)"
+    fetch_zip "$id" "$WORK/a.zip"
+    printf '@progress 45 Unpacking\n'
+    rm -rf "$WORK/u"
+    unpack_zip "$WORK/a.zip" "$WORK/u"
+    if [ -n "$OUT" ]; then
+        printf '@progress 80 Packing\n'
+        make_container "$WORK/u" "$OUT/$id.theme"
+        printf 'ok\t%s\n' "$OUT/$id.theme"
+        return 0
+    fi
+    [ -n "$dest" ] || die "Missing folder for the theme."
+    mkdir -p "$dest/.rockbox" || die "Cannot write to that folder."
+    for d in wps themes fonts icons backdrops; do
+        [ -d "$WORK/u/.rockbox/$d" ] || continue
+        mkdir -p "$dest/.rockbox/$d" || die "Cannot write to that folder."
+        cp -R "$WORK/u/.rockbox/$d/." "$dest/.rockbox/$d/" || die "Cannot write to that folder."
+    done
+    printf 'ok\t%s\n' "$dest/.rockbox"
+}
+
+cmd_install() {
+    id=${1:-}
+    root=${2:-}
+    [ -n "$id" ] || die "Missing theme number."
+    [ -n "$root" ] || die "Missing the card folder."
+    [ -d "$root" ] || die "That card folder does not exist."
+    need_work
+    printf '@progress 10 Downloading %s\n' "$(name_of "$id")"
+    fetch_zip "$id" "$WORK/a.zip"
+    printf '@progress 45 Unpacking\n'
+    rm -rf "$WORK/u"
+    unpack_zip "$WORK/a.zip" "$WORK/u"
+    ( cd "$WORK/u/.rockbox" && find wps themes fonts icons backdrops -type f 2>/dev/null ) \
+        | LC_ALL=C sort > "$WORK/files"
+    installed=0; kept=0; same=0; profiles=0
+    set -- "$root" "$root"/.rockbox "$root"/.rockbox-*
+    shift
+    for p in "$@"; do
+        [ -d "$p" ] || continue
+        profiles=$((profiles + 1))
+        while IFS= read -r rel; do
+            [ -n "$rel" ] || continue
+            src="$WORK/u/.rockbox/$rel"
+            dst="$p/$rel"
+            if [ -e "$dst" ]; then
+                if cmp -s "$src" "$dst"; then
+                    same=$((same + 1))
+                else
+                    kept=$((kept + 1))
+                    printf 'kept\t%s\n' "${p##*/}/$rel"
+                fi
+                continue
+            fi
+            mkdir -p "${dst%/*}" || die "Cannot write to the card."
+            cp "$src" "$dst.new.$$" && mv -f "$dst.new.$$" "$dst" ||
+                { rm -f "$dst.new.$$"; die "Cannot write to the card."; }
+            installed=$((installed + 1))
+        done < "$WORK/files"
+    done
+    if [ "$profiles" -eq 0 ]; then
+        die "No Rockbox folder found (expected ROOT/.rockbox or ROOT/.rockbox-*)."
+    fi
+    for p in "$@"; do
+        [ -d "$p" ] || continue
+        mkdir -p "$p/themes" 2>/dev/null || :
+        printf '%s\t%s\n' "$id" "$(name_of "$id")" > "$p/themes/.iridium-theme-$id" 2>/dev/null || :
+    done
+    mark_installed "$id"
+    printf 'installed\t%s\nkept\t%s\nsame\t%s\nok\n' "$installed" "$kept" "$same"
+}
+
+case "${1:-}" in
+    list)    shift; cmd_list "$@" ;;
+    info)    shift; cmd_info "$@" ;;
+    preview) shift; cmd_preview "$@" ;;
+    get)     shift; cmd_get "$@" ;;
+    install) shift; cmd_install "$@" ;;
+    *)
+        printf 'error\tusage: iridium-themes list|info|preview|get|install ...\n'
+        exit 2
+        ;;
+esac

@@ -8708,7 +8708,8 @@ struct radio_cmd {
  * tabs into the arguments. Returns 0, or -2 for an operation without one. */
 static int radio_cmd(uint32_t op, char *req, struct radio_cmd *c) {
     static const struct { uint8_t op, tool; const char *verb; int timeout_ms; } table[] = {
-        /* tool 0: radio and sound, 1: YouTube Music, 2: games, apps, extensions, 3: the music library */
+        /* tool 0: radio and sound, 1: YouTube Music, 2: games, apps, extensions, 3: the music library,
+         * 4: Rockbox themes */
         { 1, 0, "features", 3000 },        { 2, 0, "bt-state", 3000 },
         { 3, 0, "bt-scan", 10000 },        { 4, 0, "bt-pair", 15000 },
         { 5, 0, "bt-connect", 35000 },     { 6, 0, "bt-forget", 3000 },
@@ -8727,13 +8728,16 @@ static int radio_cmd(uint32_t op, char *req, struct radio_cmd *c) {
         { 40, 2, "--update-all", 300000 },
         { 38, 0, "wifi-online", 15000 },
         { 39, 0, "system-poweroff", 5000 }, { 41, 3, "beside", 60000 },
+        { 42, 4, "list", 10000 },          { 43, 4, "info", 10000 },
+        { 44, 4, "preview", 60000 },       { 45, 4, "get", 120000 },
     };
     static const char *const envs[] = {
-        "VPOD_RADIO_CTL", "VPOD_YOUTUBE_CTL", "VPOD_INSTALL_CTL", "VPOD_LIBRARY_CTL"
+        "VPOD_RADIO_CTL", "VPOD_YOUTUBE_CTL", "VPOD_INSTALL_CTL", "VPOD_LIBRARY_CTL",
+        "VPOD_THEMES_CTL"
     };
     static const char *const tools[] = {
         "/usr/bin/podium-radio-ctl", "/usr/bin/iridium-youtube-ctl", "/usr/bin/iridium-install",
-        "/usr/bin/iridium-library"
+        "/usr/bin/iridium-library", "/usr/bin/iridium-themes"
     };
     size_t i = 0;
     int n = 2;
@@ -8752,6 +8756,7 @@ static int radio_cmd(uint32_t op, char *req, struct radio_cmd *c) {
     }
     if (op == 26) c->folder_env = "IRIDIUM_YT_OUTDIR";
     if (op == 41) c->folder_env = "IRIDIUM_LIBRARY_OUT";
+    if (op == 44 || op == 45) c->folder_env = "IRIDIUM_THEMES_OUT";
     while (req && *req && n < 5) {
         char *tab = strchr(req, '\t');
         if (tab) *tab++ = 0;
@@ -8838,7 +8843,7 @@ int32_t s5l8702_radio_data(uint32_t block_addr) {
         if (!g_dev_replay) frameout_event(FRAMEOUT_EVENT_GAME, 1);
         guest_reply(reply_ptr, reply_cap, "ok\n");
         return 0;
-    case 36: case 38: case 41:
+    case 36: case 38: case 41: case 44: case 45:
         return -2;              /* longer than a menu may stand still: only as a job */
     }
     if (radio_cmd(op, req, &c) != 0) return -2;

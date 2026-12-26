@@ -1,0 +1,18 @@
+== 2026-12-26T18:54:51Z ==
+LOCK=freebuff fm-hw-probe 1798310643
+MODE=reprise
+cat: can't open '/sys/class/switch/h2w/state': No such file or directory
+jack_state=
+fm_power=1
+fm_freq=102400
+fm_signal=rssi_dbm=-33 stereo=1
+fm_state=powered=1 lost=0 khz=102400 chip=6627 rom=0 patch=0000 progress=100 error=0
+headphone_file=missing
+amixer_hp=numid=13,iface=MIXER,name='Headphone Switch' ; type=BOOLEAN,access=rw------,values=1 : values=on
+h2w_ls=
+acc_fm=on 98500
+ps=3453 3947 3946
+sh: line 0: python3: not found
+fm_power_after=0
+lock_was=freebuff fm-hw-probe 1798310643
+lock_removed=1

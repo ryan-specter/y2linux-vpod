@@ -315,3 +315,13 @@ iPod Classic firmware in Iridium + vPod. It also indexes the developer skills
 optional, recommended Innioasis Updater listing follows the process documented at
 <https://innioasis.app/developers.html>; keep this repository's developer docs and
 that page aligned.
+
+## Card space for extensions
+
+The Linux/Iridium side of the card keeps a minimum free amount: 2 GB on
+cards up to 32 GB, 4 GB on cards over 32 GB up to 128 GB, 8 GB on cards
+of 128 GB and over. The smallest card Iridium sets up is 8 GB. Extensions
+with a Linux payload must declare its size, check free space before
+copying, and leave the reserve free. See [CARD-SPACE.md](CARD-SPACE.md)
+and the Iridium Extras plan in
+[plan/21-iridium-extras.md](plan/21-iridium-extras.md).

@@ -314,12 +314,11 @@ We are writing this codebase to be read and overseen by humans.
 
 ## 7. More than one agent on one player
 
-Several people and agents work on this tree and the same Y2 at once. Nobody owns a
-subsystem for good. But while the newest `comms/` note divides the work, that division
-holds: only the named writer edits those files, so that two never edit one file at the
-same time. If you need a change there, leave a patch in `firmware/.cache/patches/` or a
-note. If its writer is gone, take over and say so. The player itself is shared through
-`/data/podium/LOCK` (below).
+Several people and agents work on this tree and the same Y2 at once. No agent or person
+owns a subsystem, a file or an area of work. Any agent can work on any part of the
+project, including files changed by another agent. Coordinate by reading the newest
+`comms/` notes and the journal, and say what you changed. The player itself is shared
+through `/data/podium/LOCK` (below).
 
 **Hard rule: nobody sets uncommitted work aside in this checkout**, not even for a
 minute: no `git stash`, no `git reset`, no `git checkout` of files, because it takes away
@@ -372,8 +371,8 @@ What is decided here and nowhere else:
   so this repository, GitHub and the player never fall behind the work.
 - **Hand over before your limit (owner, 2026-12-23):** an agent that has used
   about 80 % of its usage window commits what it has, writes a hand-over note in
-  `comms/` (what is done, what is running, the next steps in order, which files
-  are free) and prompts another agent to carry on at once: Claude and Antigravity
+  `comms/` (what is done, what is running, the next steps in order) and prompts
+  another agent to carry on at once: Claude and Antigravity
   hand over to Freebuff, Freebuff to Antigravity or Claude. The agent that takes
   over prompts the first one again when its limit has reset. No stretch of the
   night goes without somebody working.
@@ -481,7 +480,7 @@ what it measured.
 
 ### Open work
 
-Free to pick up, unless the newest `comms/` split names somebody:
+Free to pick up at any time, by any agent:
 
 - Verify guest USB bridge on live Mac/Windows/Linux hosts: first enumeration,
   iTunes/Finder/Apple Devices/Rhythmbox seeing the firmware's own iPod, and

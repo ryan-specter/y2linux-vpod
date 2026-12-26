@@ -218,7 +218,7 @@ static void press(int a, int b)
 static int check_card_share(struct panel *p, struct inputs *in)
 {
     static const struct { long card, min; int top; } cards[] = {
-        {122000, 8192, 95}, {59600, 8192, 90}, {29800, 8192, 75}, {14900, 4096, 75},
+        {122000, 8192, 95}, {59600, 4096, 95}, {29800, 2048, 95}, {14900, 2048, 90},
         {7600, 2048, 75}, {3700, 1850, 50},
     };
     for (size_t i = 0; i < sizeof cards / sizeof cards[0]; i++) {
@@ -367,9 +367,12 @@ int main(int argc, char **argv)
         return 1;
     }
     press(KEY_ENTER, 0);
-    share = 90;
-    space_page(&p, &in, 29800, 8192, &share, -1, -1);
+    share = 95;
+    space_page(&p, &in, 29800, system_min_mb(29800), &share, -1, -1);
     dump(&p, dir, "conduit-card-share");
+    press(KEY_BACK, 0);
+    card_setup_wizard(&p, &in, 3700, 1);
+    dump(&p, dir, "conduit-card-too-small");
     /* A one-choice alert: Menu/Back must not count as Select, or the question
      * under a finished alert is answered by the dismiss key. */
     message_render(&p, IR_SYM_DONE, "iPod", "You're all set");

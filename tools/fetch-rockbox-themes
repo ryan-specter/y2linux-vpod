@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""Fetch the Rockbox theme catalogue for iPod Classic (ipod6g) and build the
+offline set.
+
+Rockbox Utility reads the same catalogue: the build-info file
+(https://download.rockbox.org/build-info) names
+
+    themes_info_url=https://themes.rockbox.org/rbutilqt.php?target=%TARGET%&release=%RELEASE%&revision=%REVISION%&rbutilver=%RBUTILVER%
+
+and the answer is a QSettings-style INI file, one [section] per theme with
+name, size, image, archive, author, version and about.  This tool writes a
+tab-separated catalogue the player can read with awk, optional 320x240 1-bit
+previews the Rockbox add-on can draw (bit 1 = foreground, rows MSB first,
+40 bytes a row, 9600 bytes a theme, gzip), and the archives for the themes
+that ship offline.
+
+    tools/fetch-rockbox-themes                  fetch the catalogue + previews
+    tools/fetch-rockbox-themes --offline ID...  also fetch/verify those zips
+    tools/fetch-rockbox-themes --no-previews    metadata only (fast)
+
+The archive SHA-256 is written into the catalogue as soon as an archive is
+fetched; a theme without one shows "-".
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import html
+import io
+import re
+import struct
+import sys
+import urllib.parse
+import urllib.request
+import zipfile
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_OUT = ROOT / "firmware" / "rockbox-themes"
+DEFAULT_TARGET = "ipod6g"
+BASE_URL = "https://themes.rockbox.org/"
+INFO_URL = "https://themes.rockbox.org/rbutilqt.php?target={target}"
+PREVIEW_HEADER = (
+    "id\tname\tauthor\tbytes\tlicence\tversion\timage\tarchive\tsha256\tdescription\n"
+)
+# A theme member must stay under .rockbox/ and in a folder Rockbox reads.
+ALLOWED_DIRS = {"wps", "themes", "fonts", "icons", "backdrops"}
+FAT_BAD = set('<>:"|?*') | {chr(c) for c in range(32)}
+UA = "y2linux-vpod-fetch-themes/1.0"
+
+
+def get(url: str, timeout: int = 30) -> bytes:
+    # Theme picture paths can hold spaces ("wps-dump 240924-220048.png").
+    url = urllib.parse.quote(url, safe=":/?&=%#+,;@()~!$'*-._")
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def qsettings_escape(s: str) -> str:
+    """Turn a QSettings quoted value into a plain string."""
+    s = s.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        s = s[1:-1]
+    s = s.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
+    s = s.replace('\\"', '"').replace("\\\\", "\\")
+    return html.unescape(s)
+
+
+def parse_ini(text: str) -> list[dict[str, str]]:
+    """Parse themes.rockbox.org's rbutilqt.php answer into theme dicts."""
+    themes: list[dict[str, str]] = []
+    cur: dict[str, str] | None = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(";") or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            cur = {"slug": line[1:-1]}
+            themes.append(cur)
+            continue
+        if cur is None or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        cur[key.strip()] = qsettings_escape(value)
+    return [t for t in themes if t["slug"] not in ("error", "status") and t.get("name")]
+
+
+def clean_field(s: str) -> str:
+    """One line, no tabs: the device tool reads these fields with awk/cut."""
+    s = s.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    return re.sub(r"[ ]{2,}", " ", s).strip()
+
+
+def licence_of(about: str) -> str:
+    """The licence the description says, or '-' when it says none."""
+    m = re.search(
+        r"(licen[cs]ed?\s*(?:under|:)?\s*(?:the\s*)?"
+        r"(?:CC[ -]?BY[ -]?(?:SA|NC|ND)?[ -]?(?:\d(?:\.\d)?)?|"
+        r"SIL[ /]?OFL[^.,;)]*?|OFL(?:\s*\d(?:\.\d)?)?|"
+        r"GPL[^.,;)]*?|LGPL[^.,;)]*?|MIT|BSD[^.,;)]*?|Public Domain|"
+        r"Creative Commons[^.;)]*))",
+        about,
+        re.I,
+    )
+    if m:
+        return clean_field(m.group(1))[:60]
+    m = re.search(r"CC[ -]BY[ -](?:SA|NC|ND)[^.,;)]*", about)
+    if m:
+        return clean_field(m.group(0))[:60]
+    if re.search(r"\bpublic domain\b", about, re.I):
+        return "Public Domain"
+    return "-"
+
+
+def theme_id(t: dict[str, str]) -> str:
+    m = re.search(r"themeid=(\d+)", t.get("archive", ""))
+    if m:
+        return m.group(1)
+    return t["slug"]
+
+
+def entry_from_ini(t: dict[str, str]) -> dict[str, str]:
+    archive = t.get("archive", "")
+    if archive.startswith("/"):
+        archive_url = BASE_URL.rstrip("/") + archive
+    elif archive.startswith("http"):
+        archive_url = archive
+    else:
+        archive_url = BASE_URL.rstrip("/") + "/" + archive
+    image = t.get("image", "")
+    if image.startswith("http"):
+        image_url = image
+    else:
+        image_url = BASE_URL.rstrip("/") + "/" + image.lstrip("/")
+    about = clean_field(t.get("about", ""))
+    return {
+        "id": theme_id(t),
+        "slug": t["slug"],
+        "name": clean_field(t.get("name", "")),
+        "author": clean_field(t.get("author", "")),
+        "bytes": clean_field(t.get("size", "0")),
+        "licence": licence_of(about),
+        "version": clean_field(t.get("version", "")),
+        "image": image_url,
+        "archive": archive_url,
+        "sha256": "-",
+        "description": about,
+    }
+
+
+def safe_member(name: str) -> str | None:
+    """Member path under .rockbox/(wps|themes|fonts|icons|backdrops), or None."""
+    if not name or name.endswith("/") or "\\" in name or name.startswith("/"):
+        return None
+    parts = name.split("/")
+    if len(parts) < 3 or parts[0] != ".rockbox" or parts[1] not in ALLOWED_DIRS:
+        return None
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+    if any(ch in FAT_BAD for p in parts for ch in p):
+        return None
+    return "/".join(parts)
+
+
+def archive_info(data: bytes) -> tuple[int, int]:
+    """Check a theme zip: return (files under .rockbox, theme .cfg count).
+    Refuse a zip with unsafe members or with no .rockbox/themes/*.cfg."""
+    files = 0
+    cfgs = 0
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        bad = zf.testzip()
+        if bad:
+            raise ValueError(f"corrupt member {bad}")
+        for info in zf.infolist():
+            if info.filename.endswith("/"):
+                continue
+            member = safe_member(info.filename)
+            if member is None:
+                raise ValueError(f"unsafe member {info.filename!r}")
+            files += 1
+            if member.startswith(".rockbox/themes/") and member.endswith(".cfg"):
+                cfgs += 1
+    if not cfgs:
+        raise ValueError("no .rockbox/themes/*.cfg")
+    return files, cfgs
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+# ---------------- preview: PNG -> 320x240 1-bit packed (MSB first) ----------------
+
+def _paeth(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    return b if pb <= pc else c
+
+
+def png_to_gray(data: bytes) -> tuple[int, int, list[int]]:
+    """Decode a non-interlaced 8-bit PNG (grey, RGB, RGBA, palette) to
+    (width, height, grey[0..255]) without any image library."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG")
+    pos = 8
+    width = height = depth = ctype = interlace = 0
+    idat = bytearray()
+    palette = b""
+    while pos + 8 <= len(data):
+        ln, typ = struct.unpack(">I4s", data[pos:pos + 8])
+        chunk = data[pos + 8:pos + 8 + ln]
+        pos += 12 + ln
+        if typ == b"IHDR":
+            width, height, depth, ctype, _c, _f, interlace = struct.unpack(">IIBBBBB", chunk)
+        elif typ == b"PLTE":
+            palette = chunk
+        elif typ == b"IDAT":
+            idat += chunk
+        elif typ == b"IEND":
+            break
+    if interlace != 0 or ctype not in (0, 2, 3, 4, 6):
+        raise ValueError(f"unsupported PNG (depth {depth}, type {ctype}, interlace {interlace})")
+    if ctype == 3:
+        if depth not in (1, 2, 4, 8):
+            raise ValueError(f"unsupported PNG palette depth {depth}")
+    elif depth != 8:
+        raise ValueError(f"unsupported PNG (depth {depth}, type {ctype}, interlace {interlace})")
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
+    raw = zlib.decompress(bytes(idat))
+    # Bytes per pixel for the PNG filters: at least 1 for packed pixels.
+    bpp = max(1, channels * depth // 8)
+    stride = (width * channels * depth + 7) // 8
+    rows: list[bytes] = []
+    prev = bytearray(stride)
+    at = 0
+    for _y in range(height):
+        f = raw[at]
+        at += 1
+        cur = bytearray(raw[at:at + stride])
+        at += stride
+        if f == 1:
+            for i in range(bpp, stride):
+                cur[i] = (cur[i] + cur[i - bpp]) & 255
+        elif f == 2:
+            for i in range(stride):
+                cur[i] = (cur[i] + prev[i]) & 255
+        elif f == 3:
+            for i in range(stride):
+                left = cur[i - bpp] if i >= bpp else 0
+                cur[i] = (cur[i] + ((left + prev[i]) >> 1)) & 255
+        elif f == 4:
+            for i in range(stride):
+                left = cur[i - bpp] if i >= bpp else 0
+                up = prev[i]
+                ul = prev[i - bpp] if i >= bpp else 0
+                cur[i] = (cur[i] + _paeth(left, up, ul)) & 255
+        elif f != 0:
+            raise ValueError(f"bad PNG filter {f}")
+        rows.append(bytes(cur))
+        prev = cur
+    grey: list[int] = []
+    if ctype == 3:
+        mask = (1 << depth) - 1
+        per_byte = 8 // depth
+        for row in rows:
+            for x in range(width):
+                shift = 8 - depth * ((x % per_byte) + 1)
+                idx = (row[x // per_byte] >> shift) & mask
+                i = idx * 3
+                r, g, b = (palette[i], palette[i + 1], palette[i + 2]) if i + 2 < len(palette) else (0, 0, 0)
+                grey.append((r * 299 + g * 587 + b * 114) // 1000)
+    else:
+        for row in rows:
+            if ctype == 0 or ctype == 4:
+                for x in range(width):
+                    grey.append(row[x * channels])
+            else:
+                for x in range(width):
+                    i = x * channels
+                    r, g, b = row[i], row[i + 1], row[i + 2]
+                    grey.append((r * 299 + g * 587 + b * 114) // 1000)
+    return width, height, grey
+
+
+def preview_1bpp(data: bytes) -> bytes:
+    """320x240 1-bit preview from a PNG; 1 = foreground (light pixels)."""
+    w, h, grey = png_to_gray(data)
+    if w <= 0 or h <= 0:
+        raise ValueError("empty image")
+    out = bytearray(320 * 240 // 8)
+    # Floyd-Steinberg dithering into 1 bit. A pixel is foreground when its
+    # grey value is light; dark themes keep light text bright.
+    buf = [[0.0] * 320 for _ in range(240)]
+    for y in range(240):
+        sy = min(h - 1, y * h // 240)
+        for x in range(320):
+            sx = min(w - 1, x * w // 320)
+            buf[y][x] = float(grey[sy * w + sx])
+    for y in range(240):
+        for x in range(320):
+            old = buf[y][x]
+            new = 255.0 if old >= 128.0 else 0.0
+            err = old - new
+            if new >= 128.0:
+                out[(y * 320 + x) // 8] |= 0x80 >> ((x % 8))
+            if x + 1 < 320:
+                buf[y][x + 1] += err * 7 / 16
+            if y + 1 < 240:
+                if x > 0:
+                    buf[y + 1][x - 1] += err * 3 / 16
+                buf[y + 1][x] += err * 5 / 16
+                if x + 1 < 320:
+                    buf[y + 1][x + 1] += err * 1 / 16
+    return bytes(out)
+
+
+def write_preview(out: Path, ident: str, image_url: str, base_override: str | None) -> bool:
+    url = image_url
+    if base_override and url.startswith(BASE_URL):
+        url = base_override.rstrip("/") + "/" + url[len(BASE_URL):].lstrip("/")
+    try:
+        data = get(url, timeout=20)
+        packed = preview_1bpp(data)
+    except Exception as exc:  # a missing preview never stops the catalogue
+        print(f"  preview {ident}: {exc}", file=sys.stderr)
+        return False
+    d = out / "previews"
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / f"{ident}.1bpp.gz", "wb") as fh:
+        fh.write(gzip.compress(packed, compresslevel=9, mtime=0))
+    return True
+
+
+def read_catalog(path: Path) -> list[dict[str, str]]:
+    if not path.is_file():
+        return []
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if not lines:
+        return []
+    cols = lines[0].split("\t")
+    out = []
+    for line in lines[1:]:
+        vals = line.split("\t")
+        if len(vals) < len(cols):
+            vals += [""] * (len(cols) - len(vals))
+        out.append(dict(zip(cols, vals)))
+    return out
+
+
+def write_catalog(path: Path, entries: list[dict[str, str]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cols = PREVIEW_HEADER.strip().split("\t")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(PREVIEW_HEADER)
+        for e in entries:
+            fh.write("\t".join(clean_field(e.get(c, "")).replace("\t", " ") for c in cols) + "\n")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--target", default=DEFAULT_TARGET)
+    ap.add_argument("--url", default="", help="catalogue URL (default: Rockbox for --target)")
+    ap.add_argument("--base-url", default="", help="override https://themes.rockbox.org/ (tests)")
+    ap.add_argument("--no-previews", action="store_true")
+    ap.add_argument("--refresh-previews", action="store_true")
+    ap.add_argument("--offline", nargs="+", default=[], metavar="ID",
+                    help="fetch and keep these theme archives for offline use")
+    ap.add_argument("--list-offline", action="store_true",
+                    help="print the catalogue size and offline set and exit")
+    a = ap.parse_args()
+
+    out: Path = a.out
+    out.mkdir(parents=True, exist_ok=True)
+    old = {e["id"]: e for e in read_catalog(out / "catalog.tsv")}
+
+    if a.list_offline:
+        entries = read_catalog(out / "catalog.tsv")
+        off = out / "offline.txt"
+        ids = off.read_text().split() if off.is_file() else []
+        print(f"{len(entries)} themes, {len(ids)} offline")
+        for i in ids:
+            z = out / "offline" / f"{i}.zip"
+            print(f"  {i} {z.stat().st_size if z.is_file() else 'missing'}")
+        return 0
+
+    url = a.url or INFO_URL.format(target=a.target)
+    print(f"catalogue: {url}")
+    raw = get(url, timeout=45).decode("utf-8", "replace")
+    parsed = [entry_from_ini(t) for t in parse_ini(raw)]
+    seen = set()
+    entries = []
+    for e in parsed:
+        if e["id"] in seen:
+            continue
+        seen.add(e["id"])
+        prev = old.get(e["id"])
+        if prev:
+            e["sha256"] = prev.get("sha256", "-") or "-"
+        entries.append(e)
+    print(f"{len(entries)} themes")
+
+    offline_ids = [i for i in a.offline]
+    off_path = out / "offline.txt"
+    if not offline_ids and off_path.is_file() and not a.offline:
+        offline_ids = off_path.read_text().split()
+    by_id = {e["id"]: e for e in entries}
+    for ident in offline_ids:
+        e = by_id.get(ident)
+        if not e:
+            print(f"offline: no theme {ident}", file=sys.stderr)
+            return 1
+        zpath = out / "offline" / f"{ident}.zip"
+        data = None
+        if zpath.is_file():
+            data = zpath.read_bytes()
+        else:
+            url2 = e["archive"]
+            if a.base_url and url2.startswith(BASE_URL):
+                url2 = a.base_url.rstrip("/") + "/" + url2[len(BASE_URL):].lstrip("/")
+            data = get(url2, timeout=60)
+        try:
+            files, cfgs = archive_info(data)
+        except Exception as exc:
+            print(f"offline {ident}: {exc}", file=sys.stderr)
+            return 1
+        zpath.parent.mkdir(parents=True, exist_ok=True)
+        zpath.write_bytes(data)
+        e["sha256"] = sha256(data)
+        print(f"offline {ident}: {e['name']} {len(data)} B, {files} files, {cfgs} theme(s)")
+    if offline_ids:
+        off_path.write_text("\n".join(offline_ids) + "\n")
+
+    if not a.no_previews:
+        pdir = out / "previews"
+        pdir.mkdir(parents=True, exist_ok=True)
+        done = 0
+        for e in entries:
+            target_file = pdir / f"{e['id']}.1bpp.gz"
+            if target_file.is_file() and not a.refresh_previews:
+                done += 1
+                continue
+            if write_preview(out, e["id"], e["image"], a.base_url or None):
+                done += 1
+        print(f"previews: {done}/{len(entries)}")
+
+    write_catalog(out / "catalog.tsv", entries)
+    print(f"wrote {out / 'catalog.tsv'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

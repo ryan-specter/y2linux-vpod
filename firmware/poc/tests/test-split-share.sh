@@ -1,7 +1,7 @@
 #!/bin/sh
-# How iridium-split divides a card: the Linux side keeps 8 GB, 4 GB on a 16 GB card, 2 GB up
-# to 8 GB, never more than half of a smaller card, and never more than it has on a card that
-# is split already. Runs the tool's own functions on numbers; no card and no image.
+# How iridium-split divides a card: the Linux side keeps 2 GB on cards up to 32 GB, 4 GB
+# above that, 8 GB from 128 GB on, never more than half, and never more than it has on a card
+# that is split already. Runs the tool's own functions on numbers; no card and no image.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 die() { echo "FAIL: $*" >&2; exit 1; }
@@ -17,16 +17,17 @@ expect() {
     [ $((got - $3)) -ge -8 ] && [ $((got - $3)) -le 8 ] || die "$1 MB card, iPod $2 %: Linux $got MB, expected $3"
     [ $((nb % ALIGN)) = 0 ] || die "$1 MB card: the boundary is not aligned"
 }
-expect 122000 90 12200        # 128 GB: the choice stands
+expect 244000 95 12200        # 256 GB: the choice stands
+expect 122000 90 12200        # 128 GB
 expect 122000 95 8192
-expect  59600 90 8192         # 64 GB
-expect  59600 80 11920
-expect  29800 90 8192         # 32 GB
-expect  29800 50 14900
-expect  14900 90 4096         # 16 GB
+expect  59600 90 5960         # 64 GB
+expect  59600 95 4096
+expect  29800 90 2980         # 32 GB
+expect  29800 95 2048
+expect  14900 90 2048         # 16 GB
 expect   7600 90 2048         # 8 GB
-expect   3700 90 1850         # 4 GB: half
-L_SIZE=$((6000 * 2048))       # split earlier, with 6000 MB for Linux
-expect  59600 95 6000
+expect   3700 90 1850         # smaller than the set-up takes: half
+L_SIZE=$((3000 * 2048))       # split earlier, with 3000 MB for Linux
+expect  59600 95 3000
 expect  59600 50 29800
 echo "test-split-share: PASS"

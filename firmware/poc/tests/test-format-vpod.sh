@@ -8,6 +8,7 @@
 #
 # Usage: sh firmware/poc/tests/test-format-vpod.sh
 set -eu
+export IRIDIUM_SPLIT_MIN_CARD_MB=0    # the images here are small
 
 here=$(cd "$(dirname "$0")" && pwd)
 poc="$here/.."

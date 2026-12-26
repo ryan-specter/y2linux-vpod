@@ -5234,12 +5234,16 @@ static int has_guest_system(void)
     return 0;
 }
 
+/* The smallest card that is set up: one sold as 8 GB (the smallest hold about 7000 MiB). */
+#define MIN_CARD_MB 7000
+
 /* What the player's own Linux system keeps of a card of total_mb at least, for the programs
- * and services that it installs: 8 GB, 4 GB on a 16 GB card, 2 GB up to 8 GB, and never more
- * than half of a smaller card. iridium-split's linux_min() holds to the same numbers. */
+ * and services that it installs: 2 GB on cards up to 32 GB, 4 GB above that, 8 GB on cards
+ * sold as 128 GB or more, and never more than half. iridium-split's linux_min() holds to the
+ * same numbers. */
 static long system_min_mb(long total_mb)
 {
-    long min = total_mb > 16384 ? 8192 : total_mb > 8192 ? 4096 : 2048;
+    long min = total_mb > 100000 ? 8192 : total_mb > 32768 ? 4096 : 2048;
     return min * 2 > total_mb ? total_mb / 2 : min;
 }
 
@@ -5281,7 +5285,7 @@ static int space_page(struct panel *p, struct inputs *in, long total_mb, long mi
         for (int i = 0; i < 2; i++) {
             int y = 144 + i * 26;
             snprintf(line, sizeof line, "%.1f GB", side[i].mb / 1024.0);
-            ir_text(&c, &UI_SMALL, 20, y + 2, side[i].name, 0xFFFFFFu, 108);
+            ir_text(&c, &UI_SMALL, 20, y, side[i].name, 0xFFFFFFu, 108);
             ir_text(&c, &UI_HEAD, 130, y, line, 0xFFFFFFu, 90);
             if (side[i].used >= 0) {
                 snprintf(line, sizeof line, "%.1f GB used", side[i].used / 1024.0);
@@ -5321,6 +5325,14 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb, 
     };
     char name[128] = "", suggestion[160] = "", host[16] = "windows";
     int want = only_system() >= 0 ? 90 : 80;
+    if (card_mb < MIN_CARD_MB) {
+        logline("conduit: a card of %ld MB is too small", card_mb);
+        message_render(p, IR_SYM_CARD, "microSD Card",
+                       "This card is too small\n\nUse a microSD card with 8 GB or more. "
+                       "With 64 GB or more there is plenty of room for music.");
+        page_wait(in);
+        return;
+    }
     if (pending_exists()) {
         pending_read("user", name, sizeof name);
         pending_read("player", suggestion, sizeof suggestion);
