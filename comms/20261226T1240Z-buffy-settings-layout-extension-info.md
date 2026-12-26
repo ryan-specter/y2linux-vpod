@@ -42,3 +42,31 @@ lock switch, AI contributors guide, known issues), every-flavour `rom_y2.zip`
 staging parity, update-finished dialog, Better Keyboard for Rockbox, themes
 bundle, artwork wipe on library load, RepriseOS installer in Iridium, removal of
 redundant Rockbox add-ons, Liked Music pagination, Part 2 Linux keyboard.
+
+## Later the same hour: website, docs, known issues
+
+- New page `www/games/` (games install journey with Get More, both game
+  sources, remove, known sound problem), linked from every footer.
+- `tools/site/guides.py` everyday guide: whole-playlist download steps, Liked
+  Music note, Update Library, what happens after a computer sync; Rockbox
+  playlist steps and Database update.
+- `docs/YOUTUBE.md` rewritten for the RepriseOS extension (Extras >
+  YouTube Music, keyboard keys, Playlists, Update Library) and the Rockbox
+  add-on; answers the "songs after a computer sync" question.
+- `tools/site/progress.tsv`: known-problem copy now says plainly that video
+  playback is poor, game audio glitches, and a YouTube Music library load can
+  wipe album covers (new row, owner report in
+  `docs/evidence/2026-12-26-known-issues/README.md`); includes a pending
+  desktop row from another agent.
+- `docs/AI-CONTRIBUTORS.md` (new) and link from the developers page and
+  `docs/DEVELOPERS.md`: how an AI tool reproduces a bug, tries a fix, proves
+  it and sends a pull request upstream (including the port rule).
+- Header reduced to six links; footer groups every page once in three columns.
+- `python3 tools/site/gen.py` and `python3 tools/site/progress.py` pass.
+
+Not done yet: deploy to the Y2 (owner holds it; no restart without a line),
+new `rom_y2.zip` builds (publish gate needs a line in
+`docs/evidence/flashed-roms.txt` after the owner flashes Iridium Full), the
+update-finished dialog, Better Keyboard for Rockbox, themes bundle, artwork
+wipe fix, RepriseOS installer in Iridium, redundant Rockbox add-ons, Liked
+Music pagination and Part 2 Linux keyboard.
