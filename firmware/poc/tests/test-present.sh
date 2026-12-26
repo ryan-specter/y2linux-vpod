@@ -182,6 +182,32 @@ printf '%s\n' "$*" >> "$PODIUM_TEST_LOG"
 case "$1" in
 present)   printf 'computer\t%s\n' "${PODIUM_TEST_GUEST:-rockbox}" ;;
 acc-state) printf 'mic\toff\nfm\t%s\nfreq\t98500\nmic_source\t%s\n' "${PODIUM_TEST_FM:-off}" "${PODIUM_TEST_MIC_SOURCE:-internal}" ;;
+fm-state)
+    mode=${PODIUM_TEST_FM_MODE:-}
+    if [ -z "$mode" ]; then
+        case "${PODIUM_TEST_GUEST:-rockbox}" in rockbox*) mode=iridium;; *) mode=native;; esac
+    fi
+    jack=${PODIUM_TEST_JACK:-}
+    if [ -z "$jack" ]; then
+        case "${PODIUM_TEST_GUEST:-rockbox}" in rockbox*) jack=0;; *) jack=1;; esac
+    fi
+    printf 'available\t1\njack\t%s\nmode\t%s\npowered\t%s\nkhz\t96500\nsignal\t-48\nstereo\t0\ncapture\tplughw:0,2\n' "$jack" "$mode" "${PODIUM_TEST_POWERED:-0}" ;;
+fm-jack)
+    jack=${PODIUM_TEST_JACK:-}
+    if [ -z "$jack" ]; then
+        case "${PODIUM_TEST_GUEST:-rockbox}" in rockbox*) jack=0;; *) jack=1;; esac
+    fi
+    printf '%s\n' "$jack" ;;
+fm-mode)
+    mode=${PODIUM_TEST_FM_MODE:-}
+    if [ -z "$mode" ]; then
+        case "${PODIUM_TEST_GUEST:-rockbox}" in rockbox*) mode=iridium;; *) mode=native;; esac
+    fi
+    printf '%s\n' "$mode" ;;
+fm-stations|fm-scan) printf '95100\t-30\n102400\t-31\n' ;;
+fm-tune)   printf 'khz\t%s\nok\n' "${2:-0}" ;;
+fm-seek)   printf 'khz\t102400\nok\n' ;;
+fm-power|fm-open) echo ok ;;
 route)     printf 'speaker\n' ;;
 upscale|enhance)
     f="$PODIUM_TEST_LOG.$1"
@@ -192,9 +218,11 @@ esac
 EOF
 chmod 755 "$tmp/ctl"
 
-menu() {             # menu KEYS LOGFILE UIDIR GUEST [FM]
+menu() {             # menu KEYS LOGFILE UIDIR GUEST [FM] [JACK] [FMMODE]
     PODIUM_RADIO_TEST="$3" PODIUM_RADIO_CTL="$tmp/ctl" PODIUM_TEST_LOG="$2" \
-    PODIUM_TEST_GUEST="$4" PODIUM_TEST_FM="${5:-off}" PODIUM_RADIO_KEYS="$1" \
+    PODIUM_TEST_GUEST="$4" PODIUM_TEST_FM="${5:-off}" \
+    PODIUM_TEST_JACK="${6:-}" PODIUM_TEST_FM_MODE="${7:-}" \
+    PODIUM_RADIO_KEYS="$1" \
         "$tmp/podium-radio" ||
         fail "podium-radio exited non-zero for keys $1"
 }
@@ -273,6 +301,48 @@ grep -q "^acc-fm" "$tmp/log6r" && fail "Rockbox was still offered the FM radio r
 menu "dddddddddddssdssddsb" "$tmp/log7" "$tmp/ui7" ipod on
 grep -qx "present" "$tmp/log7" || fail "the connection page moved when the radio row changed"
 pass "FM radio toggles off for the iPod software and is hidden for Rockbox"
+
+# With headphones in, Rockbox gets the FM Radio row in Iridium mode: it hands
+# the front end the request for the Iridium FM player, which asks the one
+# question (--fm-confirm), stops the guest and starts --fm.
+mkdir -p "$tmp/ui6i"
+: > "$tmp/log6i"
+menu "s" "$tmp/log6i" "$tmp/ui6i" rockbox off 1
+
+grep -qx "fm-open" "$tmp/log6i" || fail "the FM radio row did not ask for the FM player"
+grep -q "^acc-fm" "$tmp/log6i" && fail "Iridium FM mode attached the radio remote"
+pass "FM radio in Iridium mode asks the front end for the FM player"
+
+# No plug in the 3.5 mm jack means no antenna: the row is not offered at all.
+mkdir -p "$tmp/ui6h"
+: > "$tmp/log6h"
+menu "ss" "$tmp/log6h" "$tmp/ui6h" ipod off 0
+grep -qx "usb-connect-now" "$tmp/log6h" || fail "without headphones the first row was not USB"
+grep -q "^acc-fm" "$tmp/log6h" && fail "the FM radio row was offered without headphones"
+pass "FM radio is hidden when no headphones are plugged in"
+
+# The question itself: Start Radio exits 0, Menu exits 1.
+mkdir -p "$tmp/ui6c"
+PODIUM_RADIO_TEST="$tmp/ui6c" PODIUM_RADIO_KEYS=s "$tmp/podium-radio" --fm-confirm ||
+    fail "--fm-confirm did not accept Start Radio"
+if PODIUM_RADIO_TEST="$tmp/ui6c" PODIUM_RADIO_KEYS=b "$tmp/podium-radio" --fm-confirm; then
+    fail "--fm-confirm accepted Menu as yes"
+fi
+pass "the FM radio question takes yes and no"
+
+# The Iridium FM player: tune, then stop through the question. The stand-in
+# ctl answers the tuner verbs, so the whole flow runs without sound hardware.
+mkdir -p "$tmp/ui6p"
+: > "$tmp/log6p"
+PODIUM_RADIO_TEST="$tmp/ui6p" PODIUM_RADIO_CTL="$tmp/ctl" PODIUM_TEST_LOG="$tmp/log6p" \
+PODIUM_TEST_GUEST=rockbox PODIUM_TEST_JACK=1 PODIUM_RADIO_KEYS="rbs" \
+    "$tmp/podium-radio" --fm || fail "--fm exited non-zero"
+grep -qx "fm-power on" "$tmp/log6p" || fail "the FM player did not power the tuner on"
+grep -qx "fm-tune 96600" "$tmp/log6p" || fail "right did not tune up 100 kHz"
+grep -qx "fm-power off" "$tmp/log6p" || fail "the FM player did not power the tuner off"
+set -- "$tmp/ui6p"/*.ppm
+[ -s "$1" ] || fail "the FM player drew nothing"
+pass "the FM player tunes and stops"
 
 # Restart iPod and Shut Down iPod are on the top page. Both ask first, then send
 # their verb. Shutting down also closes the menu so the selector can own the

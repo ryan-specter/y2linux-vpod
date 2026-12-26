@@ -234,3 +234,39 @@ machine to link, so only its syntax is checked on the host), and any run
 against a real retail firmware in `PODIUM_GUEST=retail` with the Y2's FM
 hardware, so the Radio menu appearing, the sound on a player and the
 authentication refusal are unverified.
+
+## Iridium FM player (tested on the Y2, 26 December 2026)
+
+When the emulated Apple Radio Remote does not drive the guest (Rockbox and its
+forks, or when FM mode is set to `iridium`), the Quick Menu **FM Radio** row
+opens Iridium's own FM player instead:
+
+- The row appears only while a plug is in the 3.5 mm jack (the cable is the
+  antenna). With no plug there is no row and no emulated accessory.
+- The front end (`podium-emulator.c`) handles `/run/podium/fm-request`:
+  asks once with `podium-radio --fm-confirm` ("Start FM radio? Media playback
+  on your iPod stops while the radio plays."), stops the guest, runs
+  `podium-radio --fm`, and starts the guest again when the player exits.
+- `--fm` keeps the screen lit, powers and tunes the tuner through
+  `podium-radio-ctl`, captures `plughw:0,2` with `arecord` and plays it with
+  `aplay`. Keys: Up/Down seek, Left/Right tune 100 kHz, Select opens the
+  Stations list, Play opens **Music plays on**, Menu asks "Stop FM radio?".
+- Output pins are set by raw control name (`amixer cset name="Headphone
+  Switch" on`) after the players stop, with a retry while the card answers
+  EBUSY. The Y2 driver (`y2-cs43131.c`, `y2_output_put`) refuses
+  `Speaker Switch on` while the headphone plug is in, so a `speaker` route
+  falls back to the wired headphones and the page shows **Playing on: Wired
+  headphones**. Bluetooth routes play to their BlueALSA PCM.
+- The player matches the active Iridium Light/Dark theme and accent.
+
+Checked on the Y2 on 26 December 2026 (evidence
+`docs/evidence/2026-12-26-fm-radio/iridium-fm/`): the confirm dialog, FM page
+at 106.4 MHz with signal bars, Stations list and station choice, Right/Left
+tune, Up/Down seek, exit confirmation, "fm: radio finished; guest restarted"
+in the emulator log, screen staying lit on the FM page, and microphone
+recordings beside the Y2: mean -26.7 dB while playing vs -41.3 dB after
+stopping.
+
+Not working yet: the native emulated Apple Radio Remote itself (the guest reads
+our UART frames but sends no TX/ACK), and internal-speaker output while the
+antenna plug is in (refused by the kernel driver above).

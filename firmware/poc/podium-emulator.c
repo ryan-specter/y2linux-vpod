@@ -2371,12 +2371,26 @@ static int hal_panel_dark(void)
     return hal.dark;
 }
 
+/* Publish the headphone jack for the FM tools and menus: the 3.5 mm plug is
+ * also the FM antenna, so the radio is offered only while it is in. */
+#define HEADPHONES_FILE "/run/podium/headphones"
+static void headphones_publish(void)
+{
+    mkdir("/run/podium", 0755);
+    FILE *f = fopen(HEADPHONES_FILE, "w");
+    if (!f)
+        return;
+    fprintf(f, "%d\n", hal.headphones ? 1 : 0);
+    fclose(f);
+}
+
 /* Record the headphone jack state; the change is applied by hal_poll(). */
 static void hal_set_headphones(int inserted)
 {
     if (inserted != hal.headphones) {
         hal.headphones = inserted;
         hal.route_dirty = 1;
+        headphones_publish();
     }
 }
 
@@ -5387,6 +5401,46 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
     }
 }
 
+/* ---- FM radio handoff ----
+ *
+ * The Quick Menu's FM Radio row (iridium mode) and guest plugins ask for the
+ * Iridium FM player by creating /run/podium/fm-request. The front end asks
+ * first (--fm-confirm), then stops the guest so the tuner's capture can use
+ * the audio card alone, runs podium-radio --fm until it exits, and starts
+ * the guest again. With no guest running the player just runs. */
+#define FM_REQUEST_FILE "/run/podium/fm-request"
+
+static int fm_confirm_dialog(void)
+{
+    pid_t pid = fork();
+    int st = 0;
+
+    if (pid == 0) {
+        execl(RADIO_TOOL, "podium-radio", "--fm-confirm", (char *)NULL);
+        _exit(127);
+    }
+    if (pid < 0)
+        return 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+        ;
+    return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+static void fm_player_run(void)
+{
+    pid_t pid = fork();
+    int st = 0;
+
+    if (pid == 0) {
+        execl(RADIO_TOOL, "podium-radio", "--fm", (char *)NULL);
+        _exit(127);
+    }
+    if (pid < 0)
+        return;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+        ;
+}
+
 /* A helper that is done sooner than this and says nothing needs no page. */
 #define PROGRESS_PAGE_MS 700
 
@@ -5864,6 +5918,7 @@ int main(int argc, char **argv)
     presenter_start(&panel, surface);
 
     inputs_open(&inputs);
+    headphones_publish();
     wheel_pad_start();
     /* A radio menu left by an earlier front end would still read the keys. */
     if (system("pkill -x podium-radio >/dev/null 2>&1") < 0)
@@ -6265,6 +6320,64 @@ int main(int argc, char **argv)
         test_keys_poll(&runtime);
         wheel_pad_poll(&runtime);
         radio_poll(&runtime, &panel, surface);
+        /* FM Radio: the Quick Menu (or a guest plugin) asks for the Iridium
+         * player. Ask, stop the guest, play, and start the guest again. */
+        if (access(FM_REQUEST_FILE, F_OK) == 0 && radio.pid <= 0 && !radio.requested) {
+            struct input_event flush[32];
+            unlink(FM_REQUEST_FILE);
+            if (!iridium_overlay_allowed(hal.held) || access(RADIO_TOOL, X_OK) != 0) {
+                logline("fm: request ignored (hold is on or podium-radio is missing)");
+            } else {
+                int was_running = runtime.started && guest_running;
+                backlight_write(32);
+                if (wheel_pad_on) {
+                    iwp_close(&wheel_pad);
+                    wheel_pad_on = 0;
+                }
+                presenter_quiesce();
+                logline("fm: radio requested; asking");
+                if (fm_confirm_dialog()) {
+                    if (was_running) {
+                        logline("fm: stopping the guest for the radio");
+                        runner_stop(&runtime);
+                        guest_running = 0;
+                    }
+                    fm_player_run();
+                    /* Keys pressed in the player must not reach the restarted guest. */
+                    for (int i = 0; i < inputs.count; i++)
+                        while (read(inputs.fd[i], flush, sizeof flush) > 0)
+                            ;
+                    if (was_running && !stop_requested) {
+                        clear_runner_snapshots(runtime.tmp);
+                        last_percent = -1;
+                        last_state = 0;
+                        guest_running = guest_start(&runtime, &panel, "Restarting");
+                        guest_started = time(NULL);
+                        logline("fm: radio finished; guest restarted");
+                    } else if (!was_running) {
+                        hal.wake_until_ms = now_ms() + hal_wake_ms();
+                        backlight_write(hal_wake_level());
+                        audio_route_apply(&runtime, 1);
+                    }
+                    wheel_pad_start();
+                } else {
+                    logline("fm: start cancelled");
+                    for (int i = 0; i < inputs.count; i++)
+                        while (read(inputs.fd[i], flush, sizeof flush) > 0)
+                            ;
+                    hal.wake_until_ms = now_ms() + hal_wake_ms();
+                    backlight_write(hal_wake_level());
+                    if (runtime.frame_seen || !last_screen.valid)
+                        panel_present_surface(&panel, surface);
+                    else if (last_screen.symbol < 0)
+                        splash_render(&panel, last_screen.text);
+                    else
+                        message_render(&panel, last_screen.symbol, last_screen.text);
+                    audio_route_apply(&runtime, 1);
+                    wheel_pad_start();
+                }
+            }
+        }
         /* A game comes over Wi-Fi: offline, the network list opens over the
          * running iPod first, and the request ends if none is chosen. */
         int game_ready = game.requested && radio.pid <= 0 && !radio.requested;

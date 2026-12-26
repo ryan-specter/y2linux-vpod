@@ -146,6 +146,18 @@ static int panel_open(void)
     return panel.back ? 0 : -1;
 }
 
+/* 1 while a page that must stay lit (the FM player and its questions) owns
+ * the screen: the idle timer is reset on every pass instead of darkening it. */
+static int host_keep_awake;
+
+static void host_tick(void)
+{
+    if (host_keep_awake)
+        ir_pwr_host_activity();
+    else
+        ir_pwr_host_tick();
+}
+
 /* Copy the off-screen picture to the panel and ask fbdev to show it. */
 static struct surface radio_scale_surface;
 static uint32_t radio_scale_out[480 * 360];
@@ -162,7 +174,7 @@ static void panel_present(void)
 
     int locked = 0;
     if (!test_dir) {
-        ir_pwr_host_tick();
+        host_tick();
         locked = ir_pwr_locked();
         if (locked) {
             memcpy(radio_lock_saved, panel.back, sizeof radio_lock_saved);
@@ -446,7 +458,7 @@ static enum key key_wait(int timeout_ms)
     if (!menu_opened_ms)
         menu_opened_ms = now_ms();
     for (;;) {
-        ir_pwr_host_tick();
+        host_tick();
         int wait = -1;
         if (end) {
             wait = (int)(end - now_ms());
@@ -566,7 +578,7 @@ static int ctl_run(char *out, size_t size, const char *stdin_text, const char *a
                 nfds++;
             }
         }
-        ir_pwr_host_tick();
+        host_tick();
         int wait = left > 250 ? 250 : (int)left;
         int pr = poll(fds, nfds, wait);
         if (pr < 0 && errno == EINTR)
@@ -753,7 +765,7 @@ static const char *pane_hint_for(int tag)
     case 'a': return "Speaker or Headphones";
     case 'x': return "Display and Development";
     case 's': return "AirPlay and DLNA";
-    case 'f': return "Plug In the Remote";
+    case 'f': return "Listen to FM Radio";
     default: return NULL;
     }
 }
@@ -1697,6 +1709,597 @@ static int confirm(const char *title, const char *text, const char *yes)
     }
 }
 
+/* ---- FM Radio ----
+ *
+ * The Y2's MT6627 tuner is driven through the kernel's fm sysfs by
+ * podium-radio-ctl (fm-state, fm-power, fm-tune, fm-seek, fm-scan, fm-mode,
+ * fm-open). The capture PCM ("Y2 FM Capture", card 0 device 2) feeds aplay on
+ * the output "Music plays on" chose. The 3.5 mm plug is also the FM antenna,
+ * so the radio is offered only while a plug is in.
+ *
+ * Two modes:
+ *   native   the emulated Apple Radio Remote: the iPod software's own Radio
+ *            screen drives the same tuner (acc-fm attaches the accessory)
+ *   iridium  this player: --fm-confirm asks, and --fm plays (the front end
+ *            stops the guest, waits for it, then starts the guest again)
+ */
+struct fm_state {
+    int available, jack, powered, khz, stereo, dbm;
+    char mode[16];
+    char capture[64];
+};
+
+/* Read what the tuner and the jack say now. */
+static void fm_read(struct fm_state *s)
+{
+    char out[512];
+    const char *p;
+
+    memset(s, 0, sizeof *s);
+    snprintf(s->mode, sizeof s->mode, "native");
+    snprintf(s->capture, sizeof s->capture, "plughw:0,2");
+    ctl(out, sizeof out, NULL, "fm-state", NULL, NULL);
+    s->available = atoi(ctl_field(out, "available", "0")) != 0;
+    s->jack = atoi(ctl_field(out, "jack", "0")) != 0;
+    s->powered = atoi(ctl_field(out, "powered", "0")) != 0;
+    s->khz = atoi(ctl_field(out, "khz", "0"));
+    s->dbm = atoi(ctl_field(out, "signal", "0"));
+    s->stereo = atoi(ctl_field(out, "stereo", "0")) != 0;
+    p = ctl_field(out, "mode", "native");
+    if (!strncmp(p, "iridium", 7))
+        snprintf(s->mode, sizeof s->mode, "iridium");
+    p = ctl_field(out, "capture", "plughw:0,2");
+    if (*p)
+        snprintf(s->capture, sizeof s->capture, "%.*s", (int)strcspn(p, "\r\n"), p);
+}
+
+/* The question before FM radio takes the screen and stops the guest's
+ * playback. Returns 1 when the owner agrees. */
+static int fm_confirm(void)
+{
+    int yes;
+
+    host_keep_awake = 1;
+    yes = confirm("FM Radio",
+                  "Start FM radio?\n\nMedia playback on your iPod stops while the radio plays. "
+                  "It starts again when you stop.",
+                  "Start Radio");
+    return yes;
+}
+
+static void fm_format_khz(int khz, char *out, size_t size)
+{
+    int mhz, rem;
+
+    if (khz < 87500 || khz > 108000) {
+        snprintf(out, size, "--.-");
+        return;
+    }
+    mhz = khz / 1000;
+    rem = khz % 1000;
+    if (rem % 100 == 0)
+        snprintf(out, size, "%d.%d", mhz, rem / 100);
+    else
+        snprintf(out, size, "%d.%02d", mhz, rem / 10);
+}
+
+/* Draw s in font f scaled by an integer factor around baseline y. */
+static int text_big(const struct ui_font *f, int x, int y, const char *s, uint32_t rgb, int scale)
+{
+    for (const char *c = s; *c; c++) {
+        int ch = (unsigned char)*c;
+        const struct ui_glyph *g;
+        const uint8_t *cov;
+        if (ch < 32 || ch > 126)
+            ch = '?';
+        g = &f->glyphs[ch - 32];
+        cov = f->data + g->offset;
+        for (int r = 0; r < g->h; r++)
+            for (int k = 0; k < g->w; k++) {
+                unsigned a = cov[r * g->w + k];
+                if (!a)
+                    continue;
+                for (int dy = 0; dy < scale; dy++)
+                    for (int dx = 0; dx < scale; dx++)
+                        blend(x + (g->left + k) * scale + dx, y + (g->top + r) * scale + dy, rgb, a);
+            }
+        x += g->advance * scale;
+    }
+    return x;
+}
+
+/* The Y2's own output: the route file, or the jack when it says automatic.
+ * Bluetooth routes name their BlueALSA PCM; every local route plays on
+ * "default" with the matching pin switch set. */
+static void fm_route(char *dev, size_t dev_size, int *force, char *label, size_t label_size,
+                     int jack)
+{
+    char route[256];
+
+    ctl(route, sizeof route, NULL, "route", NULL, NULL);
+    route[strcspn(route, "\r\n")] = 0;
+    *force = 0;
+    if (!strncmp(route, "bluealsa", 8)) {
+        snprintf(dev, dev_size, "%.*s", (int)(dev_size ? dev_size - 1 : 0), route);
+        snprintf(label, label_size, "Bluetooth");
+        return;
+    }
+    if (!strcmp(route, "speaker"))
+        *force = 1;
+    else if (!strcmp(route, "headphones"))
+        *force = 2;
+    if (!*force)
+        *force = jack ? 2 : 1;
+    snprintf(dev, dev_size, "default");
+    snprintf(label, label_size, "%s", *force == 2 ? "Wired headphones" : "Speaker");
+}
+
+#define FM_AMIXER "/usr/bin/amixer"
+#define FM_ARECORD "/usr/bin/arecord"
+#define FM_APLAY "/usr/bin/aplay"
+
+/* Set one card 0 mixer control, waiting for amixer to finish. */
+static void fm_amixer(const char *a, const char *b, const char *c)
+{
+    pid_t pid = fork();
+    int st;
+
+    if (pid != 0) {
+        if (pid > 0)
+            while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+                ;
+        return;
+    }
+    if (c)
+        execl(FM_AMIXER, "amixer", "-q", "-c", "0", "sset", a, b, c, (char *)NULL);
+    else
+        execl(FM_AMIXER, "amixer", "-q", "-c", "0", "sset", a, b, (char *)NULL);
+    _exit(127);
+}
+
+/* Set one card 0 mixer control by its raw name (cset). The two pin switches
+ * are BOOLEAN controls named "Speaker Switch" and "Headphone Switch"; amixer
+ * sset cannot find them on the Y2 card, and changing one fails with EBUSY
+ * while a stream is open, so fm_audio_start stops the players first. */
+static int fm_amixer_cset(const char *name, const char *value)
+{
+    pid_t pid = fork();
+    int st;
+    char sel[64];
+
+    snprintf(sel, sizeof sel, "name=%s", name);
+    if (pid != 0) {
+        if (pid < 0)
+            return -1;
+        while (waitpid(pid, &st, 0) < 0)
+            if (errno != EINTR)
+                return -1;
+        return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : -1;
+    }
+    execl(FM_AMIXER, "amixer", "-q", "-c", "0", "cset", sel, value, (char *)NULL);
+    _exit(127);
+}
+
+/* The output pin fm_mixer last enabled: 1 speaker, 2 headphones. */
+static int fm_pin;
+
+/* Set the pin switches the front end uses (podium-emulator hal_poll). The
+ * card changes one output pin at a time and refuses a change while a stream
+ * still holds the PCM (the guest's sink can take a moment to close after the
+ * guest stops), so retry briefly. Returns the pin actually enabled.
+ *
+ * The Y2 driver (y2-cs43131.c y2_output_put) refuses "Speaker Switch on"
+ * with EBUSY while the headphone plug is in, and the plug is the FM antenna,
+ * so the local output stays on the wired headphones when Speaker was asked
+ * for. Bluetooth routes do not use these pins. */
+static int fm_mixer(int force)
+{
+    if (force == 2) {
+        for (int i = 0; i < 10; i++) {
+            fm_amixer_cset("Speaker Switch", "off");
+            if (fm_amixer_cset("Headphone Switch", "on") == 0)
+                break;
+            usleep(100000);
+        }
+        fm_pin = 2;
+    } else {
+        int ok = 0;
+
+        for (int i = 0; i < 10; i++) {
+            fm_amixer_cset("Headphone Switch", "off");
+            if (fm_amixer_cset("Speaker Switch", "on") == 0) {
+                ok = 1;
+                break;
+            }
+            usleep(100000);
+        }
+        if (!ok) {
+            /* Plug in (the antenna): fall back to the wired headphones. */
+            fm_amixer_cset("Speaker Switch", "off");
+            fm_amixer_cset("Headphone Switch", "on");
+            fm_pin = 2;
+        } else {
+            fm_pin = 1;
+        }
+    }
+    fm_amixer("HP Output Level", "High", NULL);
+    fm_amixer("Master", "0dB", NULL);
+    return fm_pin;
+}
+
+struct fm_audio {
+    pid_t cap, play;
+    char dev[160];
+    int force;
+};
+
+static void fm_audio_stop(struct fm_audio *a)
+{
+    if (a->cap > 0)
+        kill(a->cap, SIGTERM);
+    if (a->play > 0)
+        kill(a->play, SIGTERM);
+    for (int i = 0; i < 10 && (a->cap > 0 || a->play > 0); i++) {
+        if (a->cap > 0 && waitpid(a->cap, NULL, WNOHANG) == a->cap)
+            a->cap = 0;
+        if (a->play > 0 && waitpid(a->play, NULL, WNOHANG) == a->play)
+            a->play = 0;
+        if (a->cap > 0 || a->play > 0)
+            usleep(30000);
+    }
+    if (a->cap > 0) {
+        kill(a->cap, SIGKILL);
+        waitpid(a->cap, NULL, 0);
+        a->cap = 0;
+    }
+    if (a->play > 0) {
+        kill(a->play, SIGKILL);
+        waitpid(a->play, NULL, 0);
+        a->play = 0;
+    }
+}
+
+/* Capture the tuner and play it on outdev. Returns 0 when both children run. */
+static int fm_audio_start(struct fm_audio *a, const char *capdev, const char *outdev,
+                          int force, int mixer)
+{
+    int pfd[2];
+
+    fm_audio_stop(a);
+    if (mixer)
+        fm_mixer(force);
+    if (pipe(pfd) < 0)
+        return -1;
+    a->cap = fork();
+    if (a->cap == 0) {
+        signal(SIGPIPE, SIG_DFL);
+        dup2(pfd[1], STDOUT_FILENO);
+        close(pfd[0]);
+        close(pfd[1]);
+        execl(FM_ARECORD, "arecord", "-q", "-t", "raw", "-f", "S16_LE", "-r", "48000",
+              "-c", "2", "-D", capdev, (char *)NULL);
+        _exit(127);
+    }
+    a->play = fork();
+    if (a->play == 0) {
+        signal(SIGPIPE, SIG_DFL);
+        dup2(pfd[0], STDIN_FILENO);
+        close(pfd[0]);
+        close(pfd[1]);
+        execl(FM_APLAY, "aplay", "-q", "-t", "raw", "-f", "S16_LE", "-r", "48000",
+              "-c", "2", "-D", outdev, (char *)NULL);
+        _exit(127);
+    }
+    close(pfd[0]);
+    close(pfd[1]);
+    if (a->cap <= 0 || a->play <= 0) {
+        fm_audio_stop(a);
+        return -1;
+    }
+    snprintf(a->dev, sizeof a->dev, "%s", outdev);
+    a->force = force;
+    return 0;
+}
+
+/* 1 while both the capture and the playback child still run. */
+static int fm_audio_alive(struct fm_audio *a)
+{
+    if (a->cap > 0 && waitpid(a->cap, NULL, WNOHANG) == a->cap)
+        a->cap = 0;
+    if (a->play > 0 && waitpid(a->play, NULL, WNOHANG) == a->play)
+        a->play = 0;
+    return a->cap > 0 && a->play > 0;
+}
+
+/* The station list from fm-scan/fm-stations: lines of "khz<TAB>dbm". */
+static int fm_pick_strongest(const char *list)
+{
+    char buf[4096];
+    int best = 0, best_dbm = -1000;
+
+    snprintf(buf, sizeof buf, "%s", list);
+    for (char *line = strtok(buf, "\n"); line; line = strtok(NULL, "\n")) {
+        char *f[2] = { "", "" };
+        int k, dbm;
+        if (fields(line, f, 2) < 1)
+            continue;
+        k = atoi(f[0]);
+        dbm = f[1][0] ? atoi(f[1]) : -100;
+        if (k >= 87500 && k <= 108000 && (best == 0 || dbm > best_dbm)) {
+            best = k;
+            best_dbm = dbm;
+        }
+    }
+    return best;
+}
+
+/* Scan the band and pick the strongest station; returns 1 on success. */
+static int fm_scan_band(int *strongest)
+{
+    char out[4096];
+    int rc = ctl_run(out, sizeof out, NULL, "fm-scan", "100", NULL, 0);
+
+    if (strongest)
+        *strongest = fm_pick_strongest(out);
+    return rc == 0 ? 1 : 0;
+}
+
+/* Tune the tuner and remember the frequency. Returns 1 on success. */
+static int fm_tune_khz(int khz, int *now_khz)
+{
+    char out[128], buf[16];
+
+    snprintf(buf, sizeof buf, "%d", khz);
+    if (ctl(out, sizeof out, NULL, "fm-tune", buf, NULL) != 0) {
+        message(IR_SYM_ALERT, "FM Radio",
+                ctl_error(out) ? ctl_error(out) : "Could not tune to that station.", 2500);
+        return 0;
+    }
+    if (now_khz) {
+        int k = atoi(ctl_field(out, "khz", buf));
+        *now_khz = (k >= 87500 && k <= 108000) ? k : khz;
+    }
+    return 1;
+}
+
+/* The station list page: pick a scanned station or scan the whole band. */
+static int fm_stations_page(int *khz)
+{
+    int sel = 0;
+
+    for (;;) {
+        char list[4096];
+        static char vals[MAX_ITEMS][16];
+        struct item it[MAX_ITEMS];
+        int n = 0;
+
+        list[0] = 0;
+        ctl(list, sizeof list, NULL, "fm-stations", NULL, NULL);
+        for (char *line = strtok(list, "\n"); line; line = strtok(NULL, "\n")) {
+            char *f[2] = { "", "" };
+            char name[24], note[32];
+            int k, i;
+            if (fields(line, f, 2) < 1)
+                continue;
+            k = atoi(f[0]);
+            if (k < 87500 || k > 108000)
+                continue;
+            fm_format_khz(k, name, sizeof name);
+            if (f[1][0])
+                snprintf(note, sizeof note, "%s dBm", f[1]);
+            else
+                note[0] = 0;
+            i = add(it, &n, 1, 'T', note, "%s MHz", name);
+            if (i < 0)
+                break;
+            snprintf(vals[i], sizeof vals[i], "%d", k);
+        }
+        add(it, &n, 1, 'S', NULL, "Scan for stations");
+
+        int k = choose("Stations", it, n, &sel);
+        if (k < 0)
+            return 0;
+        if (it[k].tag == 'S') {
+            busy_message("FM Radio", "Scanning Stations", 0);
+            if (!fm_scan_band(NULL))
+                message(IR_SYM_ALERT, "FM Radio", "The scan failed. Try again.", 2500);
+            sel = 0;
+            continue;
+        }
+        if (it[k].tag == 'T') {
+            if (fm_tune_khz(atoi(vals[k]), khz))
+                return 1;
+        }
+    }
+}
+
+/* Draw the FM Radio page in the active Light/Dark theme. */
+static void fm_draw(const struct fm_state *s, const char *out_label)
+{
+    struct ir_canvas c = canvas();
+    char freq[24], line[64];
+    int mid = panel.width / 2;
+
+    fill(0, 0, panel.width, panel.height, C_BACK);
+    ir_title_bar(&c, panel.width, "FM Radio");
+
+    fm_format_khz(s->khz, freq, sizeof freq);
+    int fw = text_width(&UI_HEAD, freq) * 2;
+    int mw = text_width(&UI_SMALL, "MHz");
+    int fx = mid - (fw + 6 + mw) / 2;
+    text_big(&UI_HEAD, fx, 86, freq, C_TEXT, 2);
+    text_f(&UI_SMALL, fx + fw + 6, 86, "MHz", C_DIM, mw + 4);
+
+    /* The band bar: 87.5 to 108.0 MHz. */
+    int x0 = 26, x1 = panel.width - 26, by = 108;
+    fill(x0, by, x1 - x0, 2, C_BAR_RULE);
+    for (int mhz = 88; mhz <= 108; mhz += 2) {
+        int tx = x0 + ((mhz * 1000 - 87500) * (x1 - x0)) / (108000 - 87500);
+        fill(tx, by - 3, 1, 8, C_BAR_RULE);
+    }
+    if (s->khz >= 87500 && s->khz <= 108000) {
+        int pos = x0 + ((s->khz - 87500) * (x1 - x0)) / (108000 - 87500);
+        fill(x0, by, pos - x0, 2, C_ACCENT);
+        fill(pos - 2, by - 6, 5, 14, C_ACCENT);
+    }
+
+    /* Stereo or mono, and how strong the signal is. */
+    text_f(&UI_SMALL, 26, 144, s->powered ? (s->stereo ? "Stereo" : "Mono") : "Tuner off",
+           s->stereo ? C_ACCENT : C_DIM, 80);
+    if (s->powered) {
+        snprintf(line, sizeof line, "%d dBm", s->dbm);
+        int lw = text_width(&UI_SMALL, line);
+        text_f(&UI_SMALL, panel.width - 26 - lw, 144, line, C_DIM, lw + 4);
+        int bars = s->dbm >= -45 ? 5 : s->dbm >= -55 ? 4 : s->dbm >= -65 ? 3 :
+                   s->dbm >= -75 ? 2 : s->dbm >= -85 ? 1 : 0;
+        int bx = panel.width - 26 - lw - 10 - 5 * 9;
+        for (int i = 0; i < 5; i++) {
+            int bh = 4 + i * 2;
+            fill(bx + i * 9, 145 - bh, 6, bh, i < bars ? C_ACCENT : C_BAR_RULE);
+        }
+    }
+
+    snprintf(line, sizeof line, "Playing on: %s", out_label[0] ? out_label : "Speaker");
+    text_f(&UI_ROW, mid - text_width(&UI_ROW, line) / 2, 172, line, C_TEXT, panel.width - 32);
+
+    static const char *const hints[] = {
+        "Turn: Seek    Select: Stations",
+        "Left/Right: Tune    Play: Output",
+        "Menu: Stop Radio",
+    };
+    for (int i = 0; i < 3; i++)
+        text_f(&UI_SMALL, mid - text_width(&UI_SMALL, hints[i]) / 2, 200 + i * 14,
+               hints[i], C_DIM, panel.width - 16);
+}
+
+/* The Iridium FM player (--fm). Powers the tuner, captures it, plays it on the
+ * chosen output, and returns after the owner confirms stopping it. */
+static void fm_player(void)
+{
+    struct fm_state s;
+    struct fm_audio a;
+    const char *secs_env = getenv("PODIUM_FM_SECONDS");
+    const char *start_env = getenv("PODIUM_FM_START_KHZ");
+    long long end_ms = secs_env && atoi(secs_env) > 0
+        ? now_ms() + (long long)atoi(secs_env) * 1000 : 0;
+    int khz, last_khz = -1, last_draw = 0;
+    char out_label[32] = "";
+    int mixer = !test_dir;
+
+    host_keep_awake = 1;
+    memset(&s, 0, sizeof s);
+    memset(&a, 0, sizeof a);
+    fm_read(&s);
+    if (!s.available) {
+        message(IR_SYM_ALERT, "FM Radio", "No FM tuner was found on this player.", 6000);
+        return;
+    }
+    if (!s.jack) {
+        message(IR_SYM_ALERT, "FM Radio",
+                "Plug in headphones\n\nThe headphone cable is also the FM antenna.", 6000);
+        return;
+    }
+    if (!act("FM Radio", "Starting Radio", NULL, "fm-power", "on", NULL))
+        return;
+    /* The tuner needs a moment after power=1 before it accepts a frequency. */
+    if (!test_dir)
+        usleep(800000);
+    fm_read(&s);
+    khz = s.khz;
+    if (start_env && atoi(start_env) >= 87500 && atoi(start_env) <= 108000)
+        khz = atoi(start_env);
+    {
+        char stations[4096];
+        stations[0] = 0;
+        ctl(stations, sizeof stations, NULL, "fm-stations", NULL, NULL);
+        if (!strpbrk(stations, "0123456789")) {
+            int strongest = 0;
+            busy_message("FM Radio", "Scanning Stations", 0);
+            if (fm_scan_band(&strongest) && !start_env)
+                khz = strongest;
+        } else if (khz < 87500 || khz > 108000) {
+            khz = fm_pick_strongest(stations);
+        }
+    }
+    if (khz < 87500 || khz > 108000)
+        khz = 95100;
+    if (start_env || khz != s.khz)
+        fm_tune_khz(khz, &khz);
+    fm_read(&s);
+
+    for (;;) {
+        char dev[160];
+        int force;
+
+        fm_read(&s);
+        if (!s.jack) {
+            message(IR_SYM_ALERT, "FM Radio",
+                    "Headphones were unplugged\n\nPlug them in to hear the radio. "
+                    "The cable is the antenna.", 5000);
+            break;
+        }
+        if (!s.powered) {                /* the tuner powered down: bring it back once */
+            char tmp[128];
+            ctl(tmp, sizeof tmp, NULL, "fm-power", "on", NULL);
+            fm_read(&s);
+        }
+        fm_route(dev, sizeof dev, &force, out_label, sizeof out_label, s.jack);
+        if (!test_dir &&
+            (!fm_audio_alive(&a) || strcmp(a.dev, dev) || a.force != force))
+            fm_audio_start(&a, s.capture, dev, force, mixer);
+        if (force == 1 && fm_pin == 2)
+            snprintf(out_label, sizeof out_label, "Wired headphones");
+
+        if (s.khz != last_khz || now_ms() - last_draw >= 900) {
+            fm_draw(&s, out_label);
+            panel_present();
+            last_khz = s.khz;
+            last_draw = now_ms();
+        }
+        if (end_ms && now_ms() >= end_ms)
+            break;
+        enum key k = key_wait(test_dir ? -1 : 250);
+        if (k == K_NONE || k == K_TIMEOUT)
+            continue;
+        last_draw = 0;
+        if (k == K_UP || k == K_DOWN) {
+            char out[256];
+            if (ctl(out, sizeof out, NULL, "fm-seek", k == K_UP ? "up" : "down", NULL) == 0) {
+                int nk = atoi(ctl_field(out, "khz", "0"));
+                if (nk >= 87500 && nk <= 108000)
+                    khz = nk;
+                fm_read(&s);
+            } else {
+                message(IR_SYM_ALERT, "FM Radio",
+                        ctl_error(out) ? ctl_error(out) : "No station was found.", 2500);
+            }
+        } else if (k == K_LEFT || k == K_RIGHT) {
+            int nk = khz + (k == K_RIGHT ? 100 : -100);
+            if (nk < 87500) nk = 87500;
+            if (nk > 108000) nk = 108000;
+            if (fm_tune_khz(nk, &khz))
+                fm_read(&s);
+        } else if (k == K_SELECT) {
+            if (fm_stations_page(&khz))
+                fm_read(&s);
+        } else if (k == K_PLAY) {
+            output_page();
+            last_draw = 0;
+        } else if (k == K_BACK) {
+            if (!confirm("FM Radio", "Stop FM radio?\n\nPlayback returns to your iPod.",
+                         "Stop Radio"))
+                continue;
+            break;
+        }
+    }
+    if (!test_dir)
+        fm_audio_stop(&a);
+    {
+        char tmp[128];
+        ctl(tmp, sizeof tmp, NULL, "fm-power", "off", NULL);
+    }
+}
+
 /* ---- Extras (Quick Menu): games, apps and extensions through
  * iridium-install, the one backend the guest's Get More... and Iridium's
  * Extras use. RepriseOS keeps running while an item downloads: --list, --info
@@ -2348,25 +2951,36 @@ static void top_page(void)
     int sel = 0;
     for (;;) {
         char route[256], acc[256];
+        char fm_mode[16] = "native";
+        int fm_on, fm_jack = 0, fm_ok = 0;
         struct item it[12];
         int n = 0;
-        int fm_on;
 
         output_now(route, sizeof(route));
         acc[0] = 0;
         ctl(acc, sizeof(acc), NULL, "acc-state", NULL, NULL);
         fm_on = !strncmp(ctl_field(acc, "fm", "off"), "on", 2);
-        /* Rockbox has no FM radio path, so the row is not offered there.
-         * The iPod software can always toggle the virtual radio remote from
-         * this row: while it is attached the owner can withdraw it here. */
+        /* FM Radio shows only while a plug is in the 3.5 mm jack: the cable
+         * is the antenna. The mode decides what the row does: native joins
+         * the emulated Apple Radio Remote the iPod software drives; iridium
+         * (the default for Rockbox and forks) asks first, then hands the
+         * front end a request for the Iridium FM player (--fm). */
         {
-            char guest[64];
-            ctl(guest, sizeof(guest), NULL, "present", NULL, NULL);
-            char *gf = guest;
-            for (char *p = guest; *p; p++)
-                if (*p == '\t') { *p = 0; gf = p + 1; break; }
-            if (strncmp(gf, "rockbox", 7) != 0)
-                add(it, &n, 1, 'f', fm_on ? "On" : "Off", "FM Radio");
+            char fs[256];
+            const char *m;
+
+            fs[0] = 0;
+            ctl(fs, sizeof(fs), NULL, "fm-state", NULL, NULL);
+            fm_jack = atoi(ctl_field(fs, "jack", "0")) != 0;
+            fm_ok = atoi(ctl_field(fs, "available", "0")) != 0;
+            m = ctl_field(fs, "mode", "native");
+            snprintf(fm_mode, sizeof(fm_mode), "%s", !strncmp(m, "iridium", 7) ? "iridium" : "native");
+        }
+        if (fm_jack) {
+            int ir = !strcmp(fm_mode, "iridium");
+            const char *note = !ir ? (fm_on ? "On" : fm_ok ? "Off" : "No tuner")
+                                   : (fm_ok ? NULL : "No tuner");
+            add(it, &n, 1, 'f', note, "FM Radio");
         }
         /* One press is the sync workflow: a page of choices in front of a
          * cable is what made the old menu feel like a control panel. The
@@ -2395,11 +3009,19 @@ static void top_page(void)
         if (k < 0 || it[k].tag == 'q')
             return;
         if (it[k].tag == 'f') {
-            /* One row for the whole radio-remote experience: the virtual iAP
-             * accessory is what makes the retail firmware show its native FM
-             * menu, so the action is more than an audio source. */
-            if (act("FM Radio", fm_on ? "Disconnecting" : "Connecting",
-                    NULL, "acc-fm", fm_on ? "off" : "on", NULL))
+            if (!strcmp(fm_mode, "iridium")) {
+                if (!fm_ok) {
+                    message(IR_SYM_ALERT, "FM Radio", "No FM tuner was found on this player.", 5000);
+                } else if (act("FM Radio", "Starting Radio", NULL, "fm-open", NULL, NULL)) {
+                    /* The front end asks once (--fm-confirm), stops the guest
+                     * and starts --fm; the Quick Menu closes for it. */
+                    menu_leave = 1;
+                    return;
+                }
+            } else if (act("FM Radio", fm_on ? "Disconnecting" : "Connecting",
+                           NULL, "acc-fm", fm_on ? "off" : "on", NULL))
+                /* The virtual iAP accessory makes the retail firmware show its
+                 * own Radio screen, so this row attaches more than audio. */
                 message(IR_SYM_DONE, "FM Radio",
                         fm_on ? "FM Radio is off"
                               : "FM Radio is on\n\nOpen Radio in your iPod's menu.",
@@ -2508,7 +3130,12 @@ int main(int argc, char **argv)
     inputs_open();
     if (!test_dir)
         ir_pwr_host_enter();
-    if (argc > 1 && !strcmp(argv[1], "bluetooth"))
+    if (argc > 1 && !strcmp(argv[1], "--fm-confirm"))
+        return fm_confirm() ? 0 : 1;
+    else if (argc > 1 && !strcmp(argv[1], "--fm")) {
+        fm_player();
+        return 0;
+    } else if (argc > 1 && !strcmp(argv[1], "bluetooth"))
         bluetooth_page();
     else if (argc > 1 && !strcmp(argv[1], "wifi-setup"))
         return wifi_setup_page();
