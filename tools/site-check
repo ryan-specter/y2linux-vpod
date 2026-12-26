@@ -11,9 +11,13 @@ import html.parser
 import json
 import os
 import re
+import struct
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools", "site"))
+import glyphs
+import progress
 WWW = os.path.join(ROOT, "www")
 IGNORED = os.path.join(ROOT, "test-network.credentials.md")
 SITE = "https://ryan-specter.github.io/y2linux-vpod/"
@@ -38,9 +42,25 @@ class Check(html.parser.HTMLParser):
         self.ld = []
         self.in_ld = False
         self.ld_text = ""
+        self.ids = set()
+        self.h_depth = 0
+        self.heading_glyphs = []
+        self.div_in_stack = []
+        self.nested_in = False
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
+        if a.get("id"):
+            self.ids.add(a["id"])
+        if tag in ("h1", "h2", "h3"):
+            self.h_depth += 1
+        if self.h_depth > 0 and tag == "span" and "ug-" in a.get("class", ""):
+            self.heading_glyphs.append(a.get("class"))
+        if tag == "div":
+            is_in = "in" in a.get("class", "").split()
+            if is_in and any(self.div_in_stack):
+                self.nested_in = True
+            self.div_in_stack.append(is_in)
         if tag == "footer" and a.get("class") == "end":
             self.in_nav = True
         if tag == "a" and self.in_nav and not a.get("href", "http").startswith("http"):
@@ -66,6 +86,10 @@ class Check(html.parser.HTMLParser):
             self.ld_text += data
 
     def handle_endtag(self, tag):
+        if tag in ("h1", "h2", "h3") and self.h_depth > 0:
+            self.h_depth -= 1
+        if tag == "div" and self.div_in_stack:
+            self.div_in_stack.pop()
         if tag == "footer":
             self.in_nav = False
         if tag == "script" and self.in_ld:
@@ -82,6 +106,20 @@ class Check(html.parser.HTMLParser):
                     continue  # the player's body around a screen that has its own description
                 if not img.get(attr, "").strip():
                     self.errors.append(f"image missing {attr}: {img.get('src', '?')}")
+            src = img.get("src", "")
+            if src.lower().endswith(".png") and img.get("width") and img.get("height"):
+                tp = self._target(src.split("#")[0].split("?")[0])
+                if os.path.isfile(tp):
+                    with open(tp, "rb") as f:
+                        hdr = f.read(24)
+                    if hdr[:8] == b"\x89PNG\r\n\x1a\n":
+                        w, h = struct.unpack(">II", hdr[16:24])
+                        if str(w) != img["width"] or str(h) != img["height"]:
+                            self.errors.append(f"PNG size mismatch {src}: attr={img['width']}x{img['height']}, actual={w}x{h}")
+        if self.heading_glyphs:
+            self.errors.append("heading contains button glyph")
+        if self.nested_in:
+            self.errors.append("nested div.in found")
         for href in self.links:
             if href.startswith(("#", "http://", "https://", "mailto:", "data:")):
                 continue
@@ -131,11 +169,18 @@ def main():
                 password = line.split(":", 1)[1].strip()
                 break
     errors = []
+    try:
+        glyphs.test()
+    except AssertionError as exc:
+        errors.append(f"glyphs.test failed: {exc}")
+    errors.extend(progress.faults(progress.read()))
+    checks = {}
     for path in pages:
         raw = open(path, encoding="utf-8").read()
         check = Check(path)
         check.feed(raw)
         check.finish(raw)
+        checks[os.path.normpath(path)] = check
         rel = os.path.relpath(path, ROOT)
         errors.extend(f"{rel}: {err}" for err in check.errors)
         if password and password in raw:
@@ -144,6 +189,19 @@ def main():
             before = raw[max(0, m.start() - 80):m.start()]
             if not before.endswith('<a href="https://ko-fi.com/teamslide">'):
                 errors.append(f"{rel}: Ryan Specter mention is not linked to ko-fi.com/teamslide")
+    for norm_path, check in checks.items():
+        rel = os.path.relpath(norm_path, ROOT)
+        for href in check.links:
+            if href.startswith(("http://", "https://", "mailto:", "data:")) or "#" not in href:
+                continue
+            base_part, frag = href.split("#", 1)
+            if not frag:
+                continue
+            target = norm_path if not base_part else check._target(base_part.split("?")[0])
+            if os.path.isdir(target):
+                target = os.path.join(target, "index.html")
+            if target in checks and frag not in checks[target].ids:
+                errors.append(f"{rel}: missing fragment target {href}")
     for base, _, files in os.walk(WWW):
         for name in files:
             if not name.endswith((".css", ".js", ".json", ".html", ".md")):
