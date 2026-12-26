@@ -93,7 +93,7 @@ FLAVOURS = [
             ("video-rockbox-play.png", "A decoded Earth frame in Rockbox’s MPEG player"),
             ("video-rockbox-seek.png", "Eight frames across rewind, release and fast-forward in Rockbox"),
             ("rockbox-audio.png", "Rockbox Now Playing"),
-            ("rockbox-plugins.png", "Rockbox plugins"),
+            ("rockbox-plugins.png", "Our Bluetooth, Wi-Fi and YouTube Music pages in two themes"),
         ],
         "extra": '<p>Rockbox source and documentation: <a href="https://github.com/Rockbox/rockbox">Rockbox on GitHub</a>.</p>',
         "sha": "a90ecaf66735f16215b6d3b056ca2c2e574867b85655c651bf995121bc24c2c6",
@@ -306,7 +306,7 @@ def build_site(f, docs):
     if in_updater:
         updater_small = ('Preview development build. Not a finished public release. '
                          + name_esc + ' preview release is available for the Innioasis Y2 in Innioasis Updater CE. '
-                         'Discord: <a href="https://discord.gg/zHrT2rcek">Innioasis / Timmkoo mod community</a>.')
+                         'Discord: <a href="https://discord.gg/zHrT2zrcek">Innioasis / Timmkoo mod community</a>.')
         updater_heading = "Get it in Innioasis&nbsp;Updater."
         updater_steps = ('<p class="small">In Innioasis Updater CE:</p>\n<ol>'
                          '<li>Connect your Y2 to your computer and open <strong>Innioasis Updater CE</strong>.</li>\n'
@@ -328,7 +328,7 @@ def build_site(f, docs):
     else:
         updater_small = ('Preview development build. Not a finished public release. This preview is on GitHub. '
                          'RepriseOS and Rockbox preview releases are available for the Innioasis Y2 in Innioasis Updater CE now; more firmwares will land in Updater CE later. '
-                         'Discord: <a href="https://discord.gg/zHrT2rcek">Innioasis / Timmkoo mod community</a>.')
+                         'Discord: <a href="https://discord.gg/zHrT2zrcek">Innioasis / Timmkoo mod community</a>.')
         updater_heading = "Get this&nbsp;preview."
         updater_steps = ('<p><strong>This preview is on GitHub.</strong> ' + name_esc + ' is not in Innioasis Updater CE yet. '
                          'RepriseOS and Rockbox preview releases are available for the Y2 in Innioasis Updater CE now. '
