@@ -131,6 +131,32 @@ int main(void)
     ytm_read_songs(&m, "bbbbbbbbbbb\t3:20\tTwo\tA\tB\nok\n");
     assert(m.song_count == 1 && !m.songs[0].here);
 
+    /* A long list comes in parts. It ends with an empty one, with one that begins as the
+     * list does, and where the room ends. */
+    static struct ytm_song block[YTM_MAX_SONGS];
+    static char part[YTM_MAX_SONGS * 40];
+    int n = 0;
+    for (int from = 0; from < 150; from += YTM_MAX_SONGS) {
+        part[0] = 0;
+        for (int i = 0; i < YTM_MAX_SONGS; i++, n++)
+            sprintf(part + strlen(part), "song%07d\t3:20\tSong %d\tA\tB\n", n, n);
+        strcat(part, "ok\n");
+        if (!from) {
+            ytm_read_songs(&m, part);
+            assert(ytm_read_more(&m, part) == 0 && m.song_count == 50); /* no room yet */
+            m.more[0] = block;
+            assert(ytm_read_more(&m, part) == 0 && m.song_count == 50); /* the first part again */
+            assert(ytm_read_more(&m, "ok\n") == 0);
+        } else {
+            assert(ytm_read_more(&m, part) == (from == 50 ? 50u : 0u));
+        }
+    }
+    assert(m.song_count == 100 && !strcmp(ytm_song_at(&m, 99)->title, "Song 99"));
+    assert(!ytm_song_at(&m, 100) && !ytm_song_at(&m, 5000));
+    ytm_song_here(&m, "song0000077");
+    assert(ytm_song_at(&m, 77)->here && !ytm_song_at(&m, 78)->here);
+    m.more[0] = NULL;
+
     puts("test_ytm_state: PASS");
     return 0;
 }

@@ -143,6 +143,32 @@ void ytm_read_songs(struct ytm *m, const char *reply)
         m->song_count += (uint32_t)ytm_read_song(&m->songs[m->song_count], line);
 }
 
+struct ytm_song *ytm_song_at(struct ytm *m, uint32_t index)
+{
+    struct ytm_song *block;
+
+    if (index < YTM_MAX_SONGS)
+        return &m->songs[index];
+    index -= YTM_MAX_SONGS;
+    block = index < YTM_MORE_BLOCKS * YTM_MAX_SONGS ? m->more[index / YTM_MAX_SONGS] : NULL;
+    return block ? &block[index % YTM_MAX_SONGS] : NULL;
+}
+
+uint32_t ytm_read_more(struct ytm *m, const char *reply)
+{
+    uint32_t before = m->song_count;
+    const char *line;
+    struct ytm_song *song;
+
+    for (uint32_t i = 0; (line = radio_line(reply, i)) && (song = ytm_song_at(m, m->song_count)); i++)
+        m->song_count += (uint32_t)ytm_read_song(song, line);
+    if (m->song_count - before > 1 && before > 1 &&
+        same(ytm_song_at(m, before)->id, m->songs[0].id) &&
+        same(ytm_song_at(m, before + 1)->id, m->songs[1].id))
+        m->song_count = before;
+    return m->song_count - before;
+}
+
 void ytm_read_playlists(struct ytm *m, const char *reply)
 {
     const char *line;
@@ -186,7 +212,10 @@ int ytm_read_file(const char *reply, char *name, uint32_t capacity, uint32_t *by
 
 void ytm_song_here(struct ytm *m, const char *id)
 {
-    for (uint32_t i = 0; i < m->song_count; i++)
-        if (same(m->songs[i].id, id))
-            m->songs[i].here = 1;
+    for (uint32_t i = 0; i < m->song_count; i++) {
+        struct ytm_song *song = ytm_song_at(m, i);
+
+        if (same(song->id, id))
+            song->here = 1;
+    }
 }

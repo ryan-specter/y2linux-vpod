@@ -10,6 +10,7 @@
 
 #include "ipod_page.h"
 #include "keyboard.h"
+#include "app.h"
 #include "library.h"
 #include "online.h"
 #include "osos-2.0.5.h"
@@ -451,61 +452,168 @@ static const char *playlist_row(const struct rv_context *ctx, uint32_t index, co
 
 static void song_row(uint32_t index, struct tall_row *row)
 {
-    const struct ytm_song *song = &ytm.songs[index];
+    const struct ytm_song *song = ytm_song_at(&ytm, index);
 
     *row = (struct tall_row){TALL_SONG, song->title, song->artist, song->here};
 }
 
 static void song_select(uint32_t index)
 {
-    if (index < ytm.song_count)
-        download("ytm-working", ytm.songs[index].title, &ytm.songs[index]);
+    const struct ytm_song *song = index < ytm.song_count ? ytm_song_at(&ytm, index) : NULL;
+
+    if (song)
+        download("ytm-working", song->title, song);
 }
 
-/* A playlist's songs, after a row that fetches them all. */
+/* Has the letters of the names made, from song `i` on. */
+static void songs_letters(uint32_t i)
+{
+    for (; i < ytm.song_count; i++) {
+        page_letters(ytm_song_at(&ytm, i)->title);
+        page_letters(ytm_song_at(&ytm, i)->artist);
+    }
+    page_letters(NULL);
+}
+
+/* A playlist's songs, after a row that fetches them all. YouTube gives a long list in
+ * parts; the next one is asked for when the end comes near. Until it is here, a last
+ * row says that there is more. */
+enum { LOOK_AHEAD = 12, MORE_LOOK_MS = 300 };
+
+static struct job more;
+static struct rv_timer *more_timer;
+static uint8_t more_left;      /* this was not yet all */
+static char more_problem[120]; /* why the next part did not come, or "" */
+static char answer[8192];      /* the text of a part, or of a search */
+
+static void more_stop(void)
+{
+    rv_timer_cancel(self, &more_timer);
+    job_stop(&more);
+}
+
+/* Room for one more part; 0 when the list is as long as can be. */
+static int more_room(void)
+{
+    for (uint32_t i = 0; i < YTM_MORE_BLOCKS; i++) {
+        if (ytm.more[i])
+            continue;
+        if (ytm_song_at(&ytm, ytm.song_count + YTM_MAX_SONGS - 1))
+            return 1;
+        ytm.more[i] = rv_alloc(self, YTM_MAX_SONGS * sizeof *ytm.more[i]);
+        if (!ytm.more[i])
+            break;
+    }
+    return ytm_song_at(&ytm, ytm.song_count) != NULL;
+}
+
+/* The next part is here, or word why it is not. */
+static void more_came(const char *text)
+{
+    uint32_t before = ytm.song_count;
+
+    more_stop();
+    if (!radio_error_detail(text, more_problem, sizeof more_problem)) {
+        more_left = ytm_read_more(&ytm, text) != 0;
+        songs_letters(before);
+    }
+    rv_ui_invalidate(self, NULL);
+}
+
+static void more_look(void *arg)
+{
+    (void)arg;
+    if (!job_look(&more, answer, sizeof answer))
+        more_came(answer);
+}
+
+/* Ask for the next part when the chosen row is near the end. */
+static void more_songs(void)
+{
+    char request[64];
+
+    if (!more_left || more_problem[0] || more_timer || songs.row + LOOK_AHEAD < ytm.song_count)
+        return;
+    if (!more_room()) {
+        more_left = 0;
+        return;
+    }
+    rv_format(request, sizeof request, "%s\t%lu", from->id, (unsigned long)ytm.song_count);
+    if (job_start(&more, RADIO_OP_YTM_PLAYLIST, request, answer, sizeof answer))
+        more_timer = rv_timer_start(self, MORE_LOOK_MS, 1, more_look, NULL);
+    else
+        more_came(answer);
+}
+
+static uint32_t songs_rows(void) { return 1 + ytm.song_count + more_left; }
+
 static void songs_row(uint32_t index, struct tall_row *row)
 {
-    if (index)
+    if (!index)
+        *row = (struct tall_row){TALL_PLAYLIST, T(download_playlist), from->songs, 0};
+    else if (index <= ytm.song_count)
         song_row(index - 1, row);
     else
-        *row = (struct tall_row){TALL_PLAYLIST, T(download_playlist), from->songs, 0};
+        *row = (struct tall_row){TALL_SONG, T(loading_songs), more_problem, 0};
 }
 
 static const char *songs_title(const struct rv_context *ctx) { (void)ctx; return from->name; }
-static void songs_opened(const struct rv_context *ctx) { (void)ctx; tall_open(&songs, self); }
-static void songs_closed(const struct rv_context *ctx) { (void)ctx; tall_close(&songs); }
+
+static void songs_opened(const struct rv_context *ctx)
+{
+    (void)ctx;
+    tall_open(&songs, self);
+    more_songs();
+}
+
+static void songs_closed(const struct rv_context *ctx)
+{
+    (void)ctx;
+    more_stop();
+    ytm.song_count = 0;
+    for (uint32_t i = 0; i < YTM_MORE_BLOCKS; i++) {
+        if (ytm.more[i])
+            rv_free(self, ytm.more[i]);
+        ytm.more[i] = NULL;
+    }
+    tall_close(&songs);
+}
 
 static void songs_draw(const struct rv_context *ctx, int width, int height)
 {
     (void)ctx;
-    tall_draw(&songs, 1 + ytm.song_count, songs_row, width, height);
+    tall_draw(&songs, songs_rows(), songs_row, width, height);
 }
 
 static int songs_input(const struct rv_context *ctx, const struct rv_input *input)
 {
     (void)ctx;
-    if (tall_wheel(&songs, 1 + ytm.song_count, input))
+    if (tall_wheel(&songs, songs_rows(), input)) {
+        more_songs();
         return 1;
+    }
     if (input->kind != RV_INPUT_PRESS || input->button != RV_BUTTON_CENTER)
         return 0;
-    if (songs.row)
+    if (songs.row > ytm.song_count) { /* the last row: try once more */
+        more_problem[0] = 0;
+        more_songs();
+        rv_ui_invalidate(self, NULL);
+    } else if (songs.row) {
         song_select(songs.row - 1);
-    else
+    } else {
+        more_stop(); /* Iridium remembers one place in a list */
         walk_load();
+    }
     return 1;
 }
 
-/* Takes the songs of an answer, and has the letters of their names made. */
+/* Takes the songs of a search, or the first part of a list. */
 static void songs_read(const char *text)
 {
-    uint32_t i;
-
     ytm_read_songs(&ytm, text);
-    for (i = 0; i < ytm.song_count; i++) {
-        page_letters(ytm.songs[i].title);
-        page_letters(ytm.songs[i].artist);
-    }
-    page_letters(NULL);
+    more_left = 0;
+    more_problem[0] = 0;
+    songs_letters(0);
 }
 
 static void songs_came(int ok, char *text)
@@ -513,10 +621,15 @@ static void songs_came(int ok, char *text)
     working_close();
     if (ok)
         songs_read(text);
-    if (ok && ytm.song_count)
+    if (ok && ytm.song_count) {
+        /* YouTube says for most lists how long they are, but not for the liked songs. */
+        uint32_t all = ytm_count(from->songs);
+
+        more_left = !all || ytm.song_count < all;
         page_push(self, "ytm-songs");
-    else
+    } else {
         say(working_title(NULL), ok ? T(empty_playlist) : text);
+    }
 }
 
 static int playlist_select(const struct rv_context *ctx, uint32_t index)
@@ -584,11 +697,9 @@ static void search_over(const char *reply)
 
 static void search_look(void *arg)
 {
-    static char reply[8192];
-
     (void)arg;
-    if (!job_look(&search, reply, sizeof reply))
-        search_over(reply);
+    if (!job_look(&search, answer, sizeof answer))
+        search_over(answer);
 }
 
 static void search_start(void *arg)
@@ -932,16 +1043,25 @@ static const struct rv_screen screens[] = {
     ONLINE_PAGES,
 };
 
+/* The row in Extras, for an iPod without the Apps list. */
 static const struct rv_menu_entry entries[] = {
-    /* Apps is Apple's own Games screen, which takes no row of an extension, so
-     * this goes under it in Extras. */
     RV_MENU_ENTRY(RV_MENU_EXTRAS, RV_EXTRAS_GAMES,
                   RV_ROW_PUSH(RV_TEXT(youtube_music), "youtube-music"),
                   .pane = RV_PANE(.caption_text = account_caption)),
 };
 
-static const struct rv_descriptor extension = {
-    .size = sizeof extension,
+static const struct rv_hook hooks[] = {
+    RV_HOOK_FILTER(RV_RAW_SITE(0), app_on_list_event),
+};
+
+static const struct rv_descriptor in_apps = {
+    .size = sizeof in_apps,
+    RV_SCREENS(screens),
+    RV_HOOKS(hooks),
+};
+
+static const struct rv_descriptor in_extras = {
+    .size = sizeof in_extras,
     RV_SCREENS(screens),
     RV_ENTRIES(entries),
 };
@@ -950,5 +1070,8 @@ const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
     self = handle;
     online_init(self);
-    return &extension;
+    if (!app_list_there())
+        return &in_extras;
+    app_start(self);
+    return &in_apps;
 }
