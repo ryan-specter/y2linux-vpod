@@ -7,6 +7,7 @@ The docs folder is ready to commit as the GitHub Pages source.
 from pathlib import Path
 import html
 import shutil
+import struct
 from glyphs import glyphify, glyph_css, BUTTONS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,15 +43,15 @@ FLAVOURS = [
         "h1": "The iPod, kept going.",
         "lead": "RepriseOS is iPod classic firmware. vPod, the iPod Classic emulator, runs it on the Innioasis Y2 on top of Iridium, the Linux distribution forked from Y2Linux.",
         "desc": "RepriseOS is iPod classic firmware. vPod, the iPod Classic emulator, runs it on the Y2 atop Iridium, the Linux distribution forked from Y2Linux.",
-        "body": "RepriseOS builds on the iPod classic software with extra menu tools and extensions. This build carries the vPod extensions made for the Y2, including Wi-Fi, Bluetooth, YouTube Music, Credits and Get More, on the osos 2.0.5 base. It also carries the 24 December video playback and seeking fixes.",
+        "body": "RepriseOS builds on the iPod classic software with extra menu tools and extensions. This build carries the vPod extensions made for the Y2, including Wi-Fi, Bluetooth, YouTube Music, Credits and Get More, on the osos 2.0.5 base.",
         "inside": [
             "RepriseOS 0.5.5 for iPod classic hardware, run by vPod on the Y2.",
             "The vPod extensions: Wi-Fi, Bluetooth, YouTube Music, Credits and Get More.",
             "The osos 2.0.5 base firmware.",
-            "Fixed H.264 video playback and scrubber seeking, confirmed on the Y2.",
+            "H.264 video playback with pause and the scrubber.",
         ],
-        "video_html": '<section id="video"><div class="wrap two"><div><p class="kicker">Video</p><h2>Films play.</h2></div><div><p><strong>Video playback is fixed in the 24 December preview build.</strong> H.264 movies play with sound, pause and resume, and replay from the start. While a film plays, press Select/OK to open the scrubber: turn the wheel to move the playhead, then press Select/OK to jump there. This was checked on the Y2 with the rebuilt package.</p><p>Holding Next or Previous on a film still leaves a green picture after you let go. That fix is still to come. <a href="https://ryan-specter.github.io/y2linux-vpod/progress/">What works tonight</a> lists it.</p></div></div></section>\n\n',
-        "video_md": "## Video\n\n**Video playback is fixed in the 24 December preview build.** H.264 movies play with sound, pause and resume, and replay from the start. While a film plays, press Select/OK to open the scrubber: turn the wheel to move the playhead, then press Select/OK to jump there. This was checked on the Y2 with the rebuilt package. Holding Next or Previous on a film still leaves a green picture after you let go; that fix is still to come. See [What works tonight](https://ryan-specter.github.io/y2linux-vpod/progress/).\n\n",
+        "video_html": '<section id="video"><div class="wrap two"><div><p class="kicker">Video</p><h2>Films are on their way.</h2></div><div><p>Short H.264 clips have played on the Y2, with pause and with the scrubber: press Select/OK to open the scrubber, turn the wheel to move the playhead, then press Select/OK to jump. Longer films and seeking can still freeze, turn green or stay black, and that part is being rewritten.</p><p><a href="https://ryan-specter.github.io/y2linux-vpod/progress/#limits">What works so far</a> says what works and what does not.</p></div></div></section>\n\n',
+        "video_md": "## Video\n\nShort H.264 clips have played on the Y2, with pause and with the scrubber: press Select/OK to open the scrubber, turn the wheel to move the playhead, then press Select/OK to jump. Longer films and seeking can still freeze, turn green or stay black, and that part is being rewritten. See [What works so far](https://ryan-specter.github.io/y2linux-vpod/progress/#limits).\n\n",
         "credits": 'RepriseOS is made by its maintainers at <a href="https://repriseos.com">repriseos.com</a> and is not an official RepriseOS release.',
         "status": "Preview package. Not every real-world row has been re-tested on this exact build. The project website and the release notes say what is verified and what is not.",
         "shots": [
@@ -81,8 +82,8 @@ FLAVOURS = [
             "Rockbox plugins and themes, with the limits listed in the release notes.",
             "MPEG-1 video playback and held Previous/Next seeking, verified on the test bench.",
         ],
-        "video_html": '<section id="video"><div class="wrap two"><div><p class="kicker">Video</p><h2>Films play too.</h2></div><div><p><strong>Rockbox 4.0 plays MPEG-1 video with picture and sound.</strong> Hold Previous to rewind and Next to fast-forward, then let go to carry on. The player’s own on-screen display shows the time and volume.</p><p>This passed on our test bench with Rockbox 4.0. It has not been measured on the Y2 yet, and software decoding is slow on the bench. <a href="https://ryan-specter.github.io/y2linux-vpod/progress/">What works tonight</a> says when that changes.</p></div></div></section>\n\n',
-        "video_md": "## Video\n\n**Rockbox 4.0 plays MPEG-1 video with picture and sound.** Hold Previous to rewind and Next to fast-forward, then let go to carry on. The player’s own on-screen display shows the time and volume. This passed on our test bench with Rockbox 4.0; it has not been measured on the Y2 yet, and software decoding is slow on the bench. See [What works tonight](https://ryan-specter.github.io/y2linux-vpod/progress/).\n\n",
+        "video_html": '<section id="video"><div class="wrap two"><div><p class="kicker">Video</p><h2>Films play too.</h2></div><div><p><strong>Rockbox 4.0 plays MPEG-1 video with picture and sound.</strong> Hold Previous to rewind and Next to fast-forward, then let go to carry on. The player’s own on-screen display shows the time and volume.</p><p>This passed on our test bench with Rockbox 4.0. It has not been measured on the Y2 yet, and software decoding is slow on the bench. <a href="https://ryan-specter.github.io/y2linux-vpod/progress/#limits">What works so far</a> says when that changes.</p></div></div></section>\n\n',
+        "video_md": "## Video\n\n**Rockbox 4.0 plays MPEG-1 video with picture and sound.** Hold Previous to rewind and Next to fast-forward, then let go to carry on. The player’s own on-screen display shows the time and volume. This passed on our test bench with Rockbox 4.0; it has not been measured on the Y2 yet, and software decoding is slow on the bench. See [What works so far](https://ryan-specter.github.io/y2linux-vpod/progress/#limits).\n\n",
         "credits": 'Rockbox is made by the Rockbox contributors at <a href="https://www.rockbox.org">rockbox.org</a>.',
         "status": "Preview package built from the stable Rockbox 4.0 iPod Classic 6G firmware. Hardware rows are not all complete for this exact build. Rockbox expects a Windows (FAT32) format card. The project website lists what is verified.",
         "shots": [
@@ -172,6 +173,9 @@ CSS = r'''@font-face{font-family:"Source Sans 3";src:url(../assets/fonts/source-
 html{font-size:80%;scroll-behavior:smooth}
 body{margin:0;background:var(--paper);color:var(--ink);font:400 1.125rem/1.45 var(--font);-webkit-font-smoothing:antialiased}
 a{color:inherit;text-underline-offset:.16em;text-decoration-thickness:.08em}
+:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+.skip{position:absolute;left:1rem;top:-5rem;z-index:9;background:var(--ink);color:var(--paper);padding:.6rem 1rem;border-radius:999px;font-weight:700;text-decoration:none}
+.skip:focus{top:1rem}
 .wrap{width:min(100% - 38px,864px);margin:0 auto}
 .top{background:var(--ink);color:var(--paper);font-weight:700;font-size:.8rem;letter-spacing:.1em;text-transform:uppercase;padding:11px 0}
 .top .wrap{display:flex;flex-wrap:wrap;gap:10px 24px;justify-content:space-between;align-items:center}
@@ -184,9 +188,8 @@ h1{font-size:clamp(3rem,8.4vw,6.8rem);line-height:.88;letter-spacing:-.055em;fon
 .lead{font-size:clamp(1.3rem,2.6vw,2rem);line-height:1.16;max-width:40ch;margin:0 0 22px;font-weight:400}
 .hero p.body{max-width:62ch;font-size:1.08rem;margin:0 0 21px}
 .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 13px}
-.btn,.soon{display:inline-block;border:2px solid currentColor;border-radius:999px;padding:.72rem 1.3rem;font-weight:700;line-height:1.1;text-decoration:none}
+.btn{display:inline-block;border:2px solid currentColor;border-radius:999px;padding:.72rem 1.3rem;font-weight:700;line-height:1.1;text-decoration:none}
 .btn:hover{background:var(--ink);color:var(--paper)}
-.soon{cursor:default}
 section{padding:48px 0;border-bottom:3px solid var(--ink)}
 h2{font-size:clamp(2rem,4.6vw,3.5rem);line-height:.95;letter-spacing:-.04em;font-weight:700;margin:0 0 18px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:22px 45px}
@@ -200,7 +203,6 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.82em;ove
 .updater .kicker{color:var(--c,var(--yellow))}
 .updater .btn:hover{background:var(--paper);color:var(--ink)}
 .updater a{color:var(--paper)}
-.updater .soon{border-color:var(--paper)}
 .updater ol{padding-left:1.35em;margin:0 0 1.3em}
 .updater li{margin-bottom:.5em}
 .shots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:21px}
@@ -208,19 +210,15 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.82em;ove
 .shots img{width:100%;height:auto;display:block;border:2px solid var(--ink);border-radius:11px;background:#000}
 .shots figcaption{font-size:.84rem;margin-top:8px}
 .shots.two-shots{grid-template-columns:repeat(2,minmax(0,1fr));max-width:608px}
-.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-top:19px}
-.card{border:2px solid var(--ink);border-radius:13px;padding:16px;background:var(--paper)}
-.card h3{font-size:1.25rem;line-height:1.05;letter-spacing:-.02em;margin:0 0 8px}
 footer{background:var(--ink);color:var(--paper);padding:30px 0 38px;font-size:.94rem}
 footer p{max-width:78ch}
 footer a{color:var(--paper)}
-@media(max-width:608px){body{font-size:1.08rem}.two,.cards{grid-template-columns:1fr}.shots,.shots.two-shots{grid-template-columns:1fr}.hero{padding:32px 0 37px}section{padding:34px 0}}
+@media(max-width:608px){body{font-size:1.08rem}.two{grid-template-columns:1fr}.shots,.shots.two-shots{grid-template-columns:1fr}.hero{padding:32px 0 37px}section{padding:34px 0}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 @media(prefers-color-scheme:dark){
 :root{color-scheme:dark}
 body{background:#0f1115;color:#f2f4f7}
 section,ul.clean li{border-color:#f2f4f7}
-.card{background:#171a20;border-color:#f2f4f7}
 .shots img{border-color:#f2f4f7}
 .hero{color:var(--ink)}
 }
@@ -253,7 +251,8 @@ def quick_menu_html(f):
             'to close the menu and go back. Your music keeps playing.</p>'
             '<p><strong>Power and Hold.</strong> The Y2 has no separate Hold switch. A short press of Power turns Hold on or off on a lit screen. '
             'While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. '
-            'On a dark screen, Power only wakes the screen; if Hold was on, press Power again to unlock. Hold Power for about 10 seconds to restart the Y2.</p></div>\n'
+            'On a dark screen, Power only wakes the screen; if Hold was on, press Power again to unlock. Hold Power for about 10 seconds to restart the Y2.</p>'
+            '<p>FM radio and voice recording are not supported yet. <a href="' + MAIN + 'ipod-classic/#not-yet">Read why, and what is planned</a>.</p></div>\n'
             '</div></section>\n\n')
 
 
@@ -266,7 +265,8 @@ def quick_menu_md(f):
             extra = " PodBox 26.12.19 has no Rockbox plugin loader, so it cannot show Rockbox plugins or `.rock` add-ons at all."
         lines += ["**Bluetooth and Wi-Fi add-ons are a work in progress.** On Rockbox and its forks, the Bluetooth and Wi-Fi add-ons are preview versions. They can change, and not every build carries every part yet." + extra, ""]
     lines += ["**Bluetooth, Wi-Fi and Audio Output settings are always close.** Hold **Menu/Back** and **Select/OK** together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. The Quick Menu opens over what you are doing. Turn the wheel to Bluetooth, Wi-Fi or Audio Output, press Select/OK to open it, then press Menu/Back to close the menu and go back. Your music keeps playing.", "",
-              "**Power and Hold.** The Y2 has no separate Hold switch. A short press of **Power** turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press Power again to unlock. Hold Power for about 10 seconds to restart the Y2.", ""]
+              "**Power and Hold.** The Y2 has no separate Hold switch. A short press of **Power** turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press Power again to unlock. Hold Power for about 10 seconds to restart the Y2.", "",
+              "FM radio and voice recording are not supported yet. See [what is not built yet](" + MAIN + "ipod-classic/#not-yet).", ""]
     return "\n".join(lines)
 
 
@@ -278,11 +278,15 @@ def build_site(f, docs):
     if shots:
         figs = []
         for rel, alt in shots:
+            src_path = WWW / "assets" / rel
             dest = docs / "assets" / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(WWW / "assets" / rel, dest)
-            figs.append('<figure><img src="assets/%s" alt="%s" width="640" height="480" loading="lazy"><figcaption>%s</figcaption></figure>'
-                        % (rel, alt, alt))
+            shutil.copy2(src_path, dest)
+            hdr = src_path.read_bytes()[:24]
+            assert hdr[:8] == b"\x89PNG\r\n\x1a\n", f"expected PNG: {src_path}"
+            w, h = struct.unpack(">II", hdr[16:24])
+            figs.append('<figure><img src="assets/%s" alt="%s" width="%d" height="%d" loading="lazy"><figcaption>%s</figcaption></figure>'
+                        % (rel, alt, w, h, alt))
         shot_html = '<section id="shots"><div class="wrap"><p class="kicker">On the screen</p><h2>What it looks like.</h2><div class="shots%s">%s</div></div></section>' % (
             " two-shots" if len(shots) == 2 else "", "".join(figs))
     inside = "".join("<li>%s</li>" % esc(x) for x in f["inside"])
@@ -316,12 +320,6 @@ def build_site(f, docs):
                     '2. Choose ' + f["name"] + ' in the firmware list for Y2.\n'
                     '3. Click Install and leave the cable alone until the player finishes.\n'
                     '4. Put the microSD card in if it is out, then follow the first-start questions. Select is Choose a Network. Menu is Don\'t connect. If it offers newer software, Menu is Use this version. A failed download offers Try Again.\n\n'
-                    '**More firmwares are on the way to Innioasis Updater CE.** Preview builds for ' + other_links.replace('<a href="', '').replace('</a>', '').replace('">', ' (') + ' are on GitHub.')
-        # Make Markdown links readable for README.
-        md_steps = ('1. Connect your Y2 to your computer and open Innioasis Updater CE.\n'
-                    '2. Choose ' + f["name"] + ' in the firmware list for Y2.\n'
-                    '3. Click Install and leave the cable alone until the player finishes.\n'
-                    '4. Put the microSD card in if it is out, then follow the first-start questions. Select is Choose a Network. Menu is Don\'t connect. If it offers newer software, Menu is Use this version. A failed download offers Try Again.\n\n'
                     '**RepriseOS and Rockbox preview releases are available for the Y2 in Innioasis Updater CE now.** '
                     'Preview builds for PodBox, RockPod, iPod classic and Iridium Full are on GitHub; more firmwares will land in Updater CE in the future.')
     else:
@@ -343,6 +341,7 @@ def build_site(f, docs):
                     'RepriseOS and Rockbox preview releases are available for the Y2 in Innioasis Updater CE now. '
                     'Download this preview from its release: ' + release_url + '\n\n'
                     'More firmwares will land in Innioasis Updater CE in the future. Preview builds for PodBox, RockPod, iPod classic and Iridium Full are on GitHub (see the main site).')
+    updater_intro = " Innioasis Updater CE installs it for you." if in_updater else ""
     html = '''<!doctype html>
 <html lang="en">
 <head>
@@ -362,11 +361,12 @@ def build_site(f, docs):
 <link rel="stylesheet" href="assets/mini.css">
 </head>
 <body style="--c:var(--%(colour)s)">
+<a class="skip" href="#main">Skip to the story</a>
 <header class="top"><div class="wrap">
 <a href="%(main)s">Iridium and vPod</a>
-<nav><a href="#get-it">Get it in Updater</a><a href="#preview">Preview build</a><a href="%(main)sget/">All firmware</a></nav>
+<nav><a href="#get-it">%(get_it_label)s</a><a href="#preview">Preview build</a><a href="%(main)sget/">All firmware</a></nav>
 </div></header>
-<main>
+<main id="main">
 <section class="hero"><div class="wrap">
 <p class="kicker">%(name)s / iPod classic firmware for the Innioasis Y2</p>
 <h1>%(h1)s</h1>
@@ -381,7 +381,7 @@ def build_site(f, docs):
 %(quick_menu)s%(video_html)s<section class="updater" id="get-it"><div class="wrap two">
 <div><p class="kicker">iPod classic firmware on your Y2</p><h2>%(updater_heading)s</h2></div>
 <div>
-<p><strong>This is iPod classic firmware.</strong> %(name)s is made for iPod classic hardware. vPod is the iPod Classic emulator that runs it on your Innioasis Y2, on top of Iridium, the Linux distribution forked from Y2Linux. Innioasis Updater installs it for you.</p>
+<p><strong>This is iPod classic firmware.</strong> %(name)s is made for iPod classic hardware. vPod is the iPod Classic emulator that runs it on your Innioasis Y2, on top of Iridium, the Linux distribution forked from Y2Linux.%(updater_intro)s</p>
 <p><strong>Flash first. Then the card.</strong> Installing %(name)s writes the player and leaves the microSD card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned for vPod on that first start. Copy your music and files off the card first. A card that already holds a vPod is kept as it is. Select is Choose a Network. Menu is Don't connect.</p>
 %(updater_steps)s
 %(updater_actions)s
@@ -425,7 +425,7 @@ def build_site(f, docs):
         "site_url": site_url,
         "updater_small": updater_small, "updater_heading": updater_heading,
         "updater_steps": updater_steps, "updater_actions": updater_actions,
-        "updater_note": updater_note, "get_it_label": get_it_label,
+        "updater_note": updater_note, "get_it_label": get_it_label, "updater_intro": updater_intro,
     }
     (docs / "index.html").write_text(glyphify(html), encoding="utf-8")
     (docs / "sitemap.xml").write_text(
