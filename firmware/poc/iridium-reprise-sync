@@ -61,7 +61,20 @@ if pidof runner-y2 >/dev/null 2>&1 || pidof podium-emulator >/dev/null 2>&1; the
 fi
 printf '@progress 0 Checking RepriseOS extensions\n'
 MNT=$(mktemp -d /tmp/reprise-sync.XXXXXX) || exit 1
-why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || { echo "error: ${why:-Your iPod is busy. Try again.}" >&2; exit 1; }
+# A guest that has just stopped can still hold the volume for a few seconds.
+# At conduit start there is no user to press Try again, so wait for it here.
+tries=0
+while :; do
+    why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) && break
+    case "$why" in
+        *busy*|*using*|*"Try again"*)
+            tries=$((tries + 1))
+            if [ "$tries" -lt 20 ]; then sleep 1; continue; fi
+            ;;
+    esac
+    echo "error: ${why:-Your iPod is busy. Try again.}" >&2
+    exit 1
+done
 R="$MNT/Reprise/Extensions"
 mkdir -p "$R" || { echo "error: the guest volume has no Reprise folder" >&2; exit 1; }
 
