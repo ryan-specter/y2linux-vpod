@@ -106,3 +106,31 @@ def glyphify(html_text):
         else:
             out.append(part if skip else _text(part))
     return ''.join(out)
+
+
+def test():
+    """Verify KEEP phrases (with space or &nbsp;), SKIP_TAGS, and real button glyphs."""
+    for phrase in (
+        'Quick Menu', 'Quick&nbsp;Menu', 'Main&nbsp;Menu',
+        'Play or Save', 'Play and Save', 'Play starts', 'Play and skip counts',
+        'Play the radio',
+    ):
+        got = glyphify('<p>%s</p>' % phrase)
+        assert 'ug-' not in got, 'unexpected glyph in %r: %s' % (phrase, got)
+    for raw in ('<code>Menu</code>', '<pre>Play</pre>'):
+        assert glyphify(raw) == raw, 'SKIP_TAGS modified %r' % raw
+    for text, expected in (
+        ('Hold Menu/Back and Select/OK', ('ug-back', 'ug-ok')),
+        ('Play changes the letters', ('ug-play',)),
+        ('Previous rubs out', ('ug-prev',)),
+        ('Next is done', ('ug-next',)),
+        ('Turn the wheel clockwise', ('ug-cw',)),
+    ):
+        got = glyphify('<p>%s</p>' % text)
+        for cls in expected:
+            assert cls in got, 'missing %s for %r: %s' % (cls, text, got)
+
+
+if __name__ == '__main__':
+    test()
+    print('glyphs --test: ok')
