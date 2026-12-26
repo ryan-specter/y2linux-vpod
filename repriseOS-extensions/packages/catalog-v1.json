@@ -4,6 +4,28 @@
   "repository": "https://github.com/ryan-specter/y2linux-vpod",
   "extensions": [
     {
+      "id": "better-keyboard",
+      "name": "Better Keyboard",
+      "description": "Capitals, numbers and signs for the keyboard in Search and in other extensions. Turn the wheel to choose a character and press Center to type it. Play/Pause changes between letters and numbers with signs. Next types a space. Previous deletes; hold it to delete everything. Menu puts the keyboard away.",
+      "author": "Ryan Specter",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "1.0.0",
+          "api": "2.12",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "better-keyboard.rvx",
+            "sha256": "6930aee7032645f739c5d94ed200b43f21f2400be69906ae06b1cff859af997a",
+            "size": 3912
+          }
+        }
+      ]
+    },
+    {
       "id": "bluetooth",
       "name": "Bluetooth",
       "description": "Pair, connect and switch Bluetooth audio headphones and speakers from Settings.",
@@ -19,8 +41,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "bluetooth.rvx",
-            "sha256": "869430a7a65ffaf4853a48d41730a2b4f90e7fabefba48caf114bdfd7518092e",
-            "size": 10612
+            "sha256": "0cd1843aeb24905b63c56dbc8567193d9a5d2221302219d8ae16a3d806b8655d",
+            "size": 10528
           }
         }
       ]
@@ -85,8 +107,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "extension-manager.rvx",
-            "sha256": "c1efdd40ef6a80287a7fa4670945afcfa7399cd7dfc0f2b229d703ea3933486c",
-            "size": 15048
+            "sha256": "34ec998122f874e168cc9b11eff175709659c307f3c61ee356ffe1ea000e675a",
+            "size": 14884
           }
         }
       ]
@@ -151,8 +173,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "reprise-update.rvx",
-            "sha256": "5880753ce52dbcc9423fce99e3305bcd8e0e665077f48dea67ab100c7aec2a63",
-            "size": 1024
+            "sha256": "6d2f8ccf6a654fe9fb52fd3aeaf838e4b75be8c379503c1a6b07aecea220311a",
+            "size": 1060
           }
         }
       ]
@@ -195,8 +217,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "wifi.rvx",
-            "sha256": "4ec8e585b3aeba93a04725f49346dc3e0175413240043d6470e9b0cac67a92fc",
-            "size": 20080
+            "sha256": "50f03218507437a7c5ed11514fde897fdc69d823775ab5efdd8f8f216712bd2f",
+            "size": 21448
           }
         }
       ]
@@ -204,12 +226,12 @@
     {
       "id": "youtube-music",
       "name": "YouTube Music",
-      "description": "Search YouTube Music and download songs to this iPod.",
+      "description": "Search YouTube Music and download songs and playlists to this iPod.",
       "author": "vPod contributors",
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "0.3.0",
+          "version": "0.5.0",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -217,13 +239,13 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "youtube-music.rvx",
-            "sha256": "34d6603c8ce9eb41f72ad63a9137bc09da8e2c0bbadef2b649c348351025e034",
-            "size": 21696
+            "sha256": "d609935afad7c8a3fbcaa5842b3f5569741c7596634e00661180069918683ac7",
+            "size": 32572
           },
           "linux": {
             "url": "linux/youtube-music.tar.gz",
-            "sha256": "565af676e5b2d1053782446f079ae86c550c2310d5e6e2db42b5254b7f9c980a",
-            "size": 297569
+            "sha256": "08e10ab9abe6ed83be0effbb9251fd7070e7413665d484413e3e43490c5c0201",
+            "size": 320331
           }
         }
       ]
