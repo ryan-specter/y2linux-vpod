@@ -71,7 +71,7 @@ rm -rf "$tmp/$id/build" "$tmp/$id/$id.rvx"
 # -mfloat-abi=soft: the ARM926EJ-S has no VFP, and a hard-float default makes
 # Thumb-1 code uncompilable. A soft-float toolchain ignores the flag.
 make -C "$tmp/$id" all SDK="$tmp/sdk" CROSS_COMPILE="$tmp/tc/$crossname" PYTHON=python3 \
-    EXTRA_CFLAGS="-mfloat-abi=soft -I$tmp/shared"
+    EXTRA_CFLAGS="-mfloat-abi=soft -no-pie -I$tmp/shared"
 
 # The iPod's ARM926EJ-S is ARMv5TE. A compiler for newer processors brings its own
 # division helpers, in Thumb-2, and the first division then ends the iPod. The Y2
