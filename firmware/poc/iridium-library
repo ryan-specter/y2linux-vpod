@@ -102,12 +102,15 @@ copy_song() {
     original=$mount/.iridium-originals/Music/YTMusic/$name
     [ ! -L "$mount/Music" ] && [ ! -L "$mount/Music/YTMusic" ] &&
         [ ! -L "$target" ] && [ ! -L "$song" ] || return 1
-    [ ! -e "$original" ] || cmp -s "$song" "$original" || return 1
-    if [ -e "$target" ]; then cmp -s "$song" "$target"; return; fi
+    cmp -s "$song" "$target" && return 0
     touch "$SYNC_STAMP" && mkdir -p "${target%/*}" || return 1
     part=$(mktemp "${target%/*}/.yt.XXXXXX") || return 1
-    if cp "$song" "$part" && cmp -s "$song" "$part" && mv -n "$part" "$target" &&
-       [ ! -e "$part" ]; then return 0; fi
+    # The same song again takes the place of the old file, which may be the
+    # damaged one it was fetched for, and of its hidden original.
+    if cp "$song" "$part" && cmp -s "$song" "$part" && mv -f "$part" "$target"; then
+        rm -f "$original"
+        return 0
+    fi
     rm -f "$part"
     return 1
 }

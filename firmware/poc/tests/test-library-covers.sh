@@ -235,6 +235,34 @@ run(disk)
 assert not missing(), missing()
 assert "unchanged" in run(disk)
 print("a pass that is asked to leave: whole, and finished by the next one")
+
+# 5. A song fetched again takes the place of the first one, which was damaged:
+# the file, the hidden original, the record and the cover. The service hands it
+# over from the player's own storage.
+def service(disk):
+    env = dict(os.environ, IRIDIUM_SHARE=disk, IRIDIUM_VPOD="/nonexistent", PODIUM_LIBRARY_BIN=os.path.join(tmp, "podium-library"),
+               IRIDIUM_YT_STATE_DIR=disk + ".yt", IRIDIUM_VIEWS=disk + ".views", IRIDIUM_MANIFEST=disk + ".manifest",
+               IRIDIUM_LIBRARY_STATE=disk + ".state", IRIDIUM_BACKUP=disk + ".backup", IRIDIUM_RUN=disk + ".run",
+               IRIDIUM_LIBRARY_LOG=disk + ".log", IRIDIUM_SYNC_STAMP=disk + ".stamp")
+    out = subprocess.run(["sh", os.path.join(os.path.dirname(sys.argv[2]), "iridium-library"), "sync"], env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr + open(disk + ".log").read()
+for disk in (theirs, fresh("again")):
+    run(disk)
+    song = disk + "/Music/YTMusic/red.m4a"
+    old = library(disk)[0][YT + "red.m4a"]
+    waiting = disk + ".yt/ytmusic/song.1"
+    os.makedirs(waiting)
+    m4a(waiting + "/red.m4a", "Red, the whole song", png(30, 30, (10, 20, 200)))
+    whole = open(waiting + "/red.m4a", "rb").read()
+    service(disk)
+    assert open(song, "rb").read() == whole == open(disk + "/.iridium-originals/Music/YTMusic/red.m4a", "rb").read()
+    assert not os.path.exists(waiting), "the delivery is still waiting"
+    songs, pls = library(disk)
+    new = songs[YT + "red.m4a"]
+    assert u32(new["raw"], 0x24) == len(whole) != u32(old["raw"], 0x24), "the record still has the old size"
+    assert disk != theirs or new["raw"][0x70:0x78] == old["raw"][0x70:0x78], "it is another song now"
+    shows(disk, new, (10, 20, 200))
+print("a song fetched again replaces the damaged one")
 PY
 cat > "$tmp/red.b64" <<'B64'
 /9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4p

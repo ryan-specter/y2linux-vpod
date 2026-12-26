@@ -1899,6 +1899,40 @@ static int track_is_player_local(const struct track *t, const char *disk, size_t
     return 1;
 }
 
+/* A song that was fetched again has another size than its record tells: renew
+ * what the record says about the file and let it ask for its cover again. Its
+ * play count, rating and playlists stay. Only the tracks of the last walk are
+ * looked at, the player's own. Returns how many records changed. */
+static int renew_records(const char *disk, uint8_t *db, size_t n)
+{
+    static struct track key;
+    char loc[1024];
+    size_t sd;
+    uint32_t head, len;
+    int renewed = 0;
+    if (!find_mhsd(db, n, 1, &sd, &head, &len)) return 0;
+    size_t end = sd + len, o = sd + head;
+    uint32_t count = rd32(db + o + 8);
+    for (o += rd32(db + o + 4); count-- && o + 0x40 <= end; o += rd32(db + o + 8)) {
+        uint8_t *t = db + o;
+        uint32_t th = rd32(t + 4), tl = rd32(t + 8);
+        if (tl < th || tl > end - o || th < 0x40) break;
+        if (!rd32(t + 0x24) || !mhit_text(t, tl, 2, loc, sizeof loc)) continue;
+        snprintf(key.path, sizeof key.path, "%s%s", disk, loc);
+        for (char *c = key.path + strlen(disk); *c; c++) if (*c == ':') *c = '/';
+        const struct track *song = bsearch(&key, tracks, (size_t)n_tracks, sizeof *tracks, by_path);
+        if (!song || song->size == rd32(t + 0x24)) continue;
+        wr32(t + 0x24, song->size);
+        wr32(t + 0x28, song->ms);
+        wr32(t + 0x38, song->kbps);
+        wr32(t + 0x3c, song->rate << 16);
+        if (th >= 0x130) wr32(t + 0x12c, song->size);
+        if (th >= 0x164 && song->cover) { t[0xa4] = 2; wr32(t + 0x160, 0); }
+        renewed++;
+    }
+    return renewed;
+}
+
 /* Merge player-downloaded tracks (outside iPod_Control/) into a valid native
  * iTunesDB and re-sign with hash58. Returns 1 if tracks were merged, 0 if the
  * DB was left untouched, -1 on fatal write/memory error. */
@@ -2031,9 +2065,10 @@ static int merge_native_db(const char *disk, const char *guid_hex,
     int r3 = n_add ? merge_master_playlist(&db, &db_n, 3, new_ids, n_add, mac) : 0;
     free(add_idx);
     free(new_ids);
+    int renewed = r2 < 0 || r3 < 0 ? 0 : renew_records(disk, db, db_n);
     int covers = r2 < 0 || r3 < 0 ? 0 : artwork_apply(disk, db, db_n, 0);
     int lists = r2 < 0 || r3 < 0 ? 0 : playlists_apply(disk, &db, &db_n);
-    if (!n_add && !covers && !lists) {                /* nothing changed: leave the file alone */
+    if (!n_add && !renewed && !covers && !lists) {                /* nothing changed: leave the file alone */
         free(db);
         free(tracks);
         tracks = NULL;
@@ -2300,6 +2335,11 @@ static void vault_scan_work(const char *disk, size_t dlen, const char *dir, int 
             if (materialize_from_vault(disk, rel, orig, p, (uint64_t)st.st_size) == 1)
                 (void)loc_list_add(active, rel);
         } else {
+            /* Another size: it was fetched again on the player, perhaps because
+             * the first one was damaged. That file is the original now. */
+            if (st.st_size != ost.st_size &&
+                (avail_bytes(disk) < (uint64_t)st.st_size + VAULT_SPACE_MARGIN || copy_file(p, orig) != 0))
+                unfinished = 1;
             if (!loc_list_has(active, rel))
                 (void)loc_list_add(active, rel);
         }
