@@ -45,7 +45,7 @@ def glyph_css(prefix):
 # Phrases that contain a button word but are screen names or commands, not buttons.
 KEEP = [
     'Main Menu', 'Quick Menu', 'Context Menu', 'Music Menu', 'Chapter Menu', 'Sound Menu',
-    'Menu Covers', 'Up Next', 'Play Next', 'Play Last', 'Play Count', 'Play all',
+    'Menu Covers', 'Up Next', 'Play Next', 'Play Last', 'Play Count', 'Play all', 'Play from beginning',
     'Play or Save', 'Play and Save', 'Play starts', 'Play and skip counts',
     'Next on the list', 'Next Track', 'Select Album', 'Select All',
     'Button drawings', 'button drawings',

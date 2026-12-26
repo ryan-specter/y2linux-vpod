@@ -35,6 +35,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <math.h>
@@ -1201,6 +1202,28 @@ static void presenter_quiesce(void)
     pthread_mutex_unlock(&g_pres.lock);
 }
 
+/* The newest picture the iPod drew while its light was off. An iPod's screen can
+ * be read without its light, so the lock screen's clock is drawn just then, and
+ * it has to be there when the light comes back. */
+static struct {
+    uint16_t *rgb;
+    struct panel *panel;
+    struct surface *surface;
+    int waits;
+} dark_frame;
+
+/* Put the picture drawn in the dark on the panel. backlight_write() calls this
+ * before it switches the light on. */
+static void dark_frame_show(void)
+{
+    if (!dark_frame.waits)
+        return;
+    dark_frame.waits = 0;
+    presenter_quiesce();
+    expand_565_to_xrgb(dark_frame.surface->source, dark_frame.rgb, SOURCE_WIDTH * SOURCE_HEIGHT);
+    panel_present_guest(dark_frame.panel, dark_frame.surface, dark_frame.rgb);
+}
+
 static void presenter_stop(void)
 {
     if (!g_pres.active)
@@ -1293,6 +1316,7 @@ static int splash_backdrop(void)
  * Catmull-Rom/0.3 sharpening and contrast as guest frames. */
 static void panel_present_ui(struct panel *panel)
 {
+    dark_frame.waits = 0;               /* this page has the screen now */
     ir_prepare_surface(&ui_surface);
     panel_present_surface(panel, &ui_surface);
 }
@@ -1583,10 +1607,13 @@ static long long hal_wake_ms(void)
 }
 
 /* Write a backlight level (0 = off, 1-32) to the panel. The guest owns the
- * brightness: the host mirrors its level directly, with no host scaling. */
+ * brightness: the host mirrors its level directly, with no host scaling. What the
+ * guest drew in the dark is put up first, so no older picture is ever lit. */
 static void backlight_write(unsigned level)
 {
     static unsigned shown = ~0u;
+    if (level > 0)
+        dark_frame_show();
     int fd = open(BACKLIGHT_PATH, O_WRONLY | O_CLOEXEC);
     if (level > 32) level = 32;
     if (fd >= 0) {
@@ -3454,13 +3481,21 @@ static int fifo_message(struct panel *panel, struct surface *surface,
             return 1;
         }
     }
-    if (hal_panel_dark()) {     /* the backlight is off: skip the scaling work */
-        g_frames_dropped++; g_drop_why = "dark";
+    /* Accepted for the panel: the branches below either present it now or
+     * hand it on, so the boot screen is done. */
+    runtime->visible_seen = 1;
+    if (hal_panel_dark()) {     /* keep the newest one, but scale none */
+        uint16_t *older = dark_frame.rgb;
+        if (dark_frame.waits) {
+            g_frames_dropped++; g_drop_why = "dark";
+        }
+        dark_frame.rgb = rgb;
+        dark_frame.panel = panel;
+        dark_frame.surface = surface;
+        dark_frame.waits = 1;
+        rgb = older;            /* a missing buffer is made for the next picture */
         return 1;
     }
-    /* Accepted for the panel: the branches below either present it now or
-     * hand it to the presenter/radio, so the boot screen is done. */
-    runtime->visible_seen = 1;
     if (radio.pid > 0) {        /* the menu owns the panel; keep latest source for restore on close */
         g_frames_dropped++; g_drop_why = "radio";
         expand_565_to_xrgb(surface->source, rgb, SOURCE_WIDTH * SOURCE_HEIGHT);
@@ -4146,6 +4181,7 @@ static int classic_view_map_writable(const char *path)
  * the largest extent in the view map; its store LBA is in 512-byte sectors.
  * A missing mount is not fatal: audio still works from the internal view. */
 #define CLASSIC_MEDIA_MOUNT "/mnt/ipod"
+static void classic_media_prewarm(const char *root);
 static int classic_media_mounted(void)
 {
     FILE *f = fopen("/proc/mounts", "re");
@@ -4236,10 +4272,124 @@ static void classic_media_mount(const char *ext)
         if (WIFEXITED(status) && WEXITSTATUS(status) == 0 && classic_media_mounted()) {
             logline("classic: mounted %s at %s read-only (%s, offset %s)",
                     best, CLASSIC_MEDIA_MOUNT, fstypes[i], offset);
+            classic_media_prewarm(CLASSIC_MEDIA_MOUNT);
             return;
         }
     }
     logline("classic: could not mount %s at %s", best, CLASSIC_MEDIA_MOUNT);
+}
+
+/* Read-only page-cache prewarm of files the guest later reads through ATA.
+ *
+ * The guest never opens Linux paths: CE-ATA pread()s the card. A read of the
+ * same volume through /mnt/ipod still fills that card's page cache (Y2,
+ * 2026-12-25: fincore of /dev/mmcblk1p2 rose after reading a file on
+ * /mnt/ipod; a cold 10.8 MiB song took 0.28 s and 0.02 s when warm). This
+ * walk runs after the read-only mount and before the runner starts. It does
+ * not write the card, does not copy files into a ramdisk, and does not
+ * change guest DRAM. Music files stay on demand: warming the whole library
+ * would delay start. Files larger than 64 MiB are skipped (a 105 MiB
+ * iTunesControl of zeroes on the owner card). The total is capped so leftover
+ * RAM stays available for the guest. */
+#define MEDIA_PREWARM_CAP      (96u * 1024u * 1024u)
+#define MEDIA_PREWARM_FILE_MAX (64u * 1024u * 1024u)
+#define MEDIA_PREWARM_HEADROOM (128u * 1024u * 1024u)
+
+static unsigned long media_prewarm_budget(void)
+{
+    FILE *f = fopen("/proc/meminfo", "re");
+    char line[128];
+    unsigned long avail_kb = 0;
+
+    if (!f)
+        return MEDIA_PREWARM_CAP;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "MemAvailable: %lu kB", &avail_kb) == 1)
+            break;
+    }
+    fclose(f);
+    if (avail_kb == 0)
+        return MEDIA_PREWARM_CAP;
+    if (avail_kb * 1024ul < MEDIA_PREWARM_HEADROOM)
+        return 0;
+    if (avail_kb * 1024ul / 4ul < MEDIA_PREWARM_CAP)
+        return (unsigned long)(avail_kb * 1024ul / 4ul);
+    return MEDIA_PREWARM_CAP;
+}
+
+static size_t media_prewarm_file(const char *path, size_t budget)
+{
+    struct stat st;
+    int fd;
+    char buf[65536];
+    size_t got = 0;
+
+    if (budget == 0 || lstat(path, &st) != 0 || !S_ISREG(st.st_mode))
+        return 0;
+    if (st.st_size <= 0 || (unsigned long long)st.st_size > MEDIA_PREWARM_FILE_MAX)
+        return 0;
+    if ((unsigned long long)st.st_size > budget)
+        return 0;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    while (got < (size_t)st.st_size) {
+        ssize_t n = read(fd, buf, sizeof buf);
+        if (n <= 0)
+            break;
+        got += (size_t)n;
+    }
+    close(fd);
+    return got;
+}
+
+static size_t media_prewarm_tree(const char *dir, size_t budget)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    size_t used = 0;
+
+    if (!d)
+        return 0;
+    while (used < budget && (e = readdir(d)) != NULL) {
+        char path[512];
+        struct stat st;
+        size_t n;
+
+        if (e->d_name[0] == '.' &&
+            (e->d_name[1] == 0 || (e->d_name[1] == '.' && e->d_name[2] == 0)))
+            continue;
+        if (snprintf(path, sizeof path, "%s/%s", dir, e->d_name) >= (int)sizeof path)
+            continue;
+        if (lstat(path, &st) != 0)
+            continue;
+        if (S_ISDIR(st.st_mode))
+            n = media_prewarm_tree(path, budget - used);
+        else
+            n = media_prewarm_file(path, budget - used);
+        used += n;
+    }
+    closedir(d);
+    return used;
+}
+
+static void classic_media_prewarm(const char *root)
+{
+    unsigned long budget = media_prewarm_budget();
+    size_t used = 0;
+    char path[512];
+
+    if (!root || !root[0] || budget == 0)
+        return;
+    snprintf(path, sizeof path, "%s/.rockbox", root);
+    used += media_prewarm_tree(path, (size_t)budget - used);
+    snprintf(path, sizeof path, "%s/iPod_Control/Artwork", root);
+    used += media_prewarm_tree(path, (size_t)budget - used);
+    snprintf(path, sizeof path, "%s/iPod_Control/iTunes", root);
+    used += media_prewarm_tree(path, (size_t)budget - used);
+    if (used)
+        logline("classic: prewarmed %zu KiB of %s into the card page cache",
+                used / 1024u, root);
 }
 
 /* Point the runner at the Classic library view, in the guest child before it
@@ -4316,6 +4466,11 @@ static const char *rockbox_view(void)
     setenv("PODIUM_DISK_VIEW", "1", 1);
     setenv("PODIUM_DISK_BYTES", size, 1);
     setenv("DISK_EXTENTS", ROCKBOX_VIEW_EXTENTS, 1);
+    /* The Rockbox extent map's largest store starts at card sector 8, which is
+     * not the FAT volume. The Classic map records the volume at sector 32768,
+     * which is the offset classic_media_mount needs. */
+    if (access(CLASSIC_VIEW_EXTENTS, R_OK) == 0)
+        classic_media_mount(CLASSIC_VIEW_EXTENTS);
     return ROCKBOX_VIEW_IMAGE;
 }
 
@@ -4356,8 +4511,22 @@ static int release_drive_share(void)
  * audio sink (or discarded when there is none). The runtime's stderr goes to
  * its own log so its status lines stay inspectable. */
 /* Reset the brightness-session state when a guest starts or restarts. */
+static void guest_clicker_active_clear(void)
+{
+    unlink(CLICK_GUEST_ACTIVE);
+}
+
+static void guest_clicker_active_set(void)
+{
+    mkdir("/run/podium", 0755);
+    int fd = open(CLICK_GUEST_ACTIVE, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd >= 0)
+        close(fd);
+}
+
 static void hal_guest_session_start(void)
 {
+    guest_clicker_active_set();
     int saved_timeout = ir_pwr_stored_timeout_ms();
     hal.bl_session = 0;
     hal.bl_user_set = 0;
@@ -4474,8 +4643,12 @@ static int prepare_drive_before_guest(void)
     return 0;
 }
 
-static int runner_start(struct runtime *runtime)
+static int run_progress_cmd(struct panel *panel, const char *title, const char *log_tag,
+                            const char *cmd, const char *default_err, char *err, size_t err_sz);
+
+static int runner_start(struct runtime *runtime, struct panel *panel)
 {
+    char err[160];
     int pipefd[2];
     int audio_fd;
     pid_t pid;
@@ -4535,7 +4708,7 @@ static int runner_start(struct runtime *runtime)
     if (release_drive_share() != 0 ||
         (g_mode == MODE_ROCKBOX && g_guest_drive[0] && !drive_hfs && !getenv("PODIUM_DISK") &&
          access("/usr/bin/iridium-rbensure", X_OK) == 0 &&
-         system("/usr/bin/iridium-rbensure") != 0))
+         !run_progress_cmd(panel, "Rockbox", "rockbox", "/usr/bin/iridium-rbensure 2>&1", "", err, sizeof err)))
         return start_refuse(IR_SYM_CARD, "Your card is in use\n\nIf it's open on a computer, eject it "
                             "there. Then try again.");
     /* A Classic guest boots only its own 4 KiB-block disk. Given the Video
@@ -4915,6 +5088,7 @@ static int runner_exit_early(struct runtime *runtime)
     if (runtime->fifo_fd >= 0) { close(runtime->fifo_fd); runtime->fifo_fd = -1; }
     if (runtime->in_fd >= 0) { close(runtime->in_fd); runtime->in_fd = -1; }
     runtime->pid = -1;
+    guest_clicker_active_clear();
     runner_ended(runtime);
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
@@ -5213,9 +5387,13 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
     }
 }
 
+/* A helper that is done sooner than this and says nothing needs no page. */
+#define PROGRESS_PAGE_MS 700
+
 /* Run a helper that prints @progress lines and show how far it is on a
- * progress page. Returns 1 when the helper exited successfully; otherwise
- * fills err with its last plain line. */
+ * progress page; the iPod's start screen comes back after it. Returns 1 when
+ * the helper exited successfully; otherwise fills err with its last plain
+ * line. */
 static int run_progress_cmd(struct panel *panel, const char *title, const char *log_tag,
                             const char *cmd, const char *default_err, char *err, size_t err_sz)
 {
@@ -5223,7 +5401,7 @@ static int run_progress_cmd(struct panel *panel, const char *title, const char *
     struct ir_canvas c = { ui_back, UI_W, UI_H };
     char line[256], chunk[256];
     size_t used = 0;
-    uint64_t drawn = 0;
+    uint64_t drawn = 0, began = now_ms();
 
     snprintf(err, err_sz, "%s", default_err);
     FILE *f = popen(cmd, "r");
@@ -5232,7 +5410,7 @@ static int run_progress_cmd(struct panel *panel, const char *title, const char *
     for (;;) {
         struct pollfd pfd = { .fd = fileno(f), .events = POLLIN };
         uint64_t now = now_ms();
-        if (now - drawn >= 120) {
+        if (now - drawn >= 120 && (g.pct >= 0 || now - began >= PROGRESS_PAGE_MS)) {
             drawn = now;
             ir_progress_draw(&c, title, &g, (long long)now);
             panel_present_ui(panel);
@@ -5265,6 +5443,8 @@ static int run_progress_cmd(struct panel *panel, const char *title, const char *
         }
     }
     int status = pclose(f);
+    if (drawn && last_screen.valid && last_screen.symbol < 0)
+        splash_render(panel, last_screen.text);
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
@@ -5279,6 +5459,29 @@ static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
                             "IRIDIUM_LIBRARY_GUEST_STOPPED=1 /usr/bin/iridium-library sync 2>&1 || :; "
                             "fi; exit $rc",
                             "The game didn't install. Try again.", err, err_sz);
+}
+
+/* Songs from Iridium's YouTube Music page wait on the internal storage while an
+ * iPod runs, because the card is the iPod's then. Put them on the card and into
+ * the library before one starts again; "update" is there when the owner asked for
+ * that. What can't be added stays for the next start. */
+#define YT_QUEUE "/data/iridium/ytmusic"
+static void library_catch_up(struct panel *panel)
+{
+    char err[160];
+    glob_t songs = { 0 };
+    int waiting = glob(YT_QUEUE "/song.*/" "*.m4a", 0, NULL, &songs) == 0;
+
+    globfree(&songs);
+    if (access(YT_QUEUE "/update", F_OK) == 0)
+        waiting = 1;
+    if (!waiting || getenv("PODIUM_DISK_IMAGE") || access("/usr/bin/iridium-library", X_OK) != 0)
+        return;
+    unlink(YT_QUEUE "/update");
+    if (!run_progress_cmd(panel, "YouTube Music", "library",
+                          "IRIDIUM_LIBRARY_GUEST_STOPPED=1 /usr/bin/iridium-library add 2>&1",
+                          "songs are still waiting", err, sizeof err))
+        logline("library: %s", err);
 }
 
 /* The runner exited with RUNNER_EXIT_FORK_ROOT before its first frame: the
@@ -5434,12 +5637,15 @@ static int guest_start(struct runtime *runtime, struct panel *panel, const char 
     runtime_fresh(runtime);
     snprintf(heading, sizeof heading, "%s %s", doing, g_os_name);
     splash_render(panel, heading);
+    hal.dark = 0;                       /* an iPod that restarts itself turns its light off first */
+    backlight_write(32);
+    library_catch_up(panel);
     start_problem.text[0] = 0;
     retry_requested = 0;
     if (access(runner, X_OK) != 0)
         start_refuse(IR_SYM_ALERT, "%s can't start\n\nPart of its software is missing from your Y2. "
                      "Install it again with Innioasis Updater.", g_os_name);
-    else if (runner_start(runtime) == 0)
+    else if (runner_start(runtime, panel) == 0)
         return 1;
     if (stop_requested)
         return 0;                       /* start_setup(): Iridium has it now */
@@ -6143,6 +6349,7 @@ int main(int argc, char **argv)
 
         int status = 0;
         if (runtime.started && waitpid(runtime.pid, &status, WNOHANG) == runtime.pid) {
+            guest_clicker_active_clear();
             runner_ended(&runtime);
             guest_running = 0;
             if (runtime.in_fd >= 0) {
@@ -6201,21 +6408,13 @@ int main(int argc, char **argv)
              * up; its buttons start again or return to the selector, and a real
              * wedge is handled by the clock and input guards above. */
             if (!no_runner && runtime.frame_seen) {
-                /* The guest owns the panel, including its own lock and idle
-                 * screens. An unexpected exit must not replace that with the
-                 * Iridium selector: keep the last frame and restart the guest
-                 * in place. Reset the previous guest's frame and wedge state so
-                 * the new one is judged on its own frames. A clean power-off
-                 * and the Quick Menu's Shut down iPod still return to the
-                 * selector. */
-                logline("runner: guest exited; keeping the panel and restarting in place");
-                runtime_fresh(&runtime);
-                if (runner_start(&runtime) == 0) {
-                    guest_running = 1;
-                    guest_started = time(NULL);
-                    continue;
-                }
-                stop_requested = 1;
+                /* An unexpected end must not lead to the Iridium selector: the
+                 * iPod starts again behind its own start screen. A clean
+                 * power-off and the Quick Menu's Shut down iPod do lead there. */
+                logline("runner: guest exited; starting it again");
+                guest_running = guest_start(&runtime, &panel, "Restarting");
+                guest_started = time(NULL);
+                continue;
             }
         }
         if (!runtime.started && no_runner)

@@ -1112,7 +1112,6 @@ static pthread_cond_t w_cond = PTHREAD_COND_INITIALIZER;
 static struct vpu_job w_job;
 static enum { W_IDLE, W_BUSY, W_DONE } w_state;     /* under w_lock; read alone by vpu_finished() */
 static int w_bad, w_started;
-static void (*w_wake)(void);
 
 /* Decode each submitted picture, then wake the core that waits for it. */
 static void *w_main(void *arg) {
@@ -1126,7 +1125,6 @@ static void *w_main(void *arg) {
         w_bad = bad;
         __atomic_store_n(&w_state, W_DONE, __ATOMIC_RELEASE);
         pthread_cond_broadcast(&w_cond);
-        if (w_wake) w_wake();
     }
     return NULL;
 }
@@ -1171,5 +1169,3 @@ void vpu_abort(void) {
     g_abort = 0;
     pthread_mutex_unlock(&w_lock);
 }
-
-void vpu_set_wake(void (*wake)(void)) { w_wake = wake; }

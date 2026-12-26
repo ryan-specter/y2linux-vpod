@@ -79,7 +79,7 @@ HEAD=32768              # the iPod disk's FAT32 volume starts 16 MB in
 # 512-byte FAT filesystem is rejected by macOS (alignment error). The vPod
 # volume therefore uses 4096-byte FAT sectors; Y2Linux stays 512.
 VPOD_FAT_BYTES=4096
-MIN_SIDE=${IRIDIUM_SPLIT_MIN_SIDE:-1048576}  # 512 MB default (sectors)
+MIN_SIDE=${IRIDIUM_SPLIT_MIN_SIDE:-1048576}  # the vPod side's minimum, 512 MB (sectors)
 
 die() { echo "iridium-split: $*" >&2; exit 1; }
 say() { echo "$*"; { echo "iridium-split: $*" > /dev/kmsg; } 2>/dev/null; return 0; }
@@ -185,8 +185,24 @@ used_mb() {
     echo $(( used * kb / 1024 ))
 }
 
-# The boundary for a vPod share of PERCENT (aligned, both sides at least
-# MIN_SIDE).
+# What the Linux side keeps at least, in sectors, for the programs and services that it
+# installs: 8 GB, 4 GB on a 16 GB card, 2 GB up to 8 GB, and never more than half of a
+# smaller card. A card that is split already and gave it less keeps that as its limit.
+# The page that asks for the size (podium-conduit, system_min_mb) has the same numbers.
+linux_min() {
+    [ -z "${IRIDIUM_SPLIT_MIN_SIDE:-}" ] || { echo "$MIN_SIDE"; return; }
+    mb=$(((END - L_START) / 2048))
+    m=2048
+    [ "$mb" -le 8192 ] || m=4096
+    [ "$mb" -le 16384 ] || m=8192
+    [ $((m * 2)) -le "$mb" ] || m=$((mb / 2))
+    m=$((m * 2048))
+    [ -z "${L_SIZE:-}" ] || [ "$L_SIZE" -ge "$m" ] || m=$L_SIZE
+    echo "$m"
+}
+
+# The boundary for a vPod share of PERCENT, aligned: the Linux side keeps linux_min, the
+# vPod side MIN_SIDE.
 boundary() {
     pct=$1
     case $pct in ''|*[!0-9]*) die "PERCENT must be a number";; esac
@@ -194,7 +210,8 @@ boundary() {
     # awk: sectors times percent can pass 2^31
     nb=$(awk -v e="$END" -v s="$L_START" -v p="$pct" -v a=$ALIGN \
         'BEGIN { n = e - (e - s) * p / 100; printf "%d", int(n / a) * a }')
-    [ $((nb - L_START)) -ge $MIN_SIDE ] || nb=$(( (L_START + MIN_SIDE + ALIGN - 1) / ALIGN * ALIGN ))
+    keep=$(linux_min)
+    [ $((nb - L_START)) -ge "$keep" ] || nb=$(( (L_START + keep + ALIGN - 1) / ALIGN * ALIGN ))
     [ $((END - nb)) -ge $MIN_SIDE ] || nb=$(( (END - MIN_SIDE) / ALIGN * ALIGN ))
     echo "$nb"
 }

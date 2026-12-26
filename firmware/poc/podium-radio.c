@@ -98,7 +98,9 @@ static long long menu_opened_ms;        /* used to skip keys held at menu open *
 static const char *test_dir, *test_keys;
 
 /* The keys of the menus, from the Y2's evdev codes. */
-enum key { K_NONE, K_UP, K_DOWN, K_SELECT, K_BACK, K_LEFT, K_RIGHT, K_PLAY, K_TIMEOUT };
+/* Named by what they do here; the values are evdev's, for iridium-entry.h. */
+enum key { K_NONE, K_UP = KEY_UP, K_DOWN = KEY_DOWN, K_SELECT = KEY_ENTER, K_BACK = KEY_BACK, K_LEFT = KEY_LEFT,
+           K_RIGHT = KEY_RIGHT, K_PLAY = KEY_PLAYPAUSE, K_TIMEOUT = KEY_MAX + 1 };
 
 /* Milliseconds on the monotonic clock. */
 static long long now_ms(void)
@@ -381,8 +383,8 @@ static enum key translate(const struct input_event *ev)
     case KEY_DOWN: case KEY_PAGEDOWN: key = K_DOWN; break;
     case KEY_ENTER: key = ev->value == 1 ? K_SELECT : K_NONE; break;
     case KEY_BACK: key = ev->value == 1 ? K_BACK : K_NONE; break;
-    case KEY_LEFT: key = K_LEFT; break;
-    case KEY_RIGHT: case KEY_NEXTSONG: key = K_RIGHT; break;
+    case KEY_LEFT: key = ev->value == 1 ? K_LEFT : K_NONE; break;
+    case KEY_RIGHT: case KEY_NEXTSONG: key = ev->value == 1 ? K_RIGHT : K_NONE; break;
     case KEY_PLAYPAUSE: key = ev->value == 1 ? K_PLAY : K_NONE; break;
     default: key = K_NONE; break;
     }
@@ -844,52 +846,25 @@ static int add(struct item *items, int *n, int selectable, int tag, const char *
     return (*n)++;
 }
 
-/* Enter text with the wheel, as in the Iridium menu's password field: the
- * wheel picks a character from the strip, Select adds it, Left deletes the
- * last one, Play switches the set (abc, ABC, 123, symbols), Right finishes
- * and Menu cancels. Returns 1 with the text in out, 0 when cancelled.
- * secret: show the field as dots, because a Wi-Fi key is read over a shoulder;
- * the character being chosen stays visible in the strip either way. */
+/* Enter text with the wheel (iridium-entry.h has the buttons). Returns 1 with the
+ * text in out, 0 when cancelled. secret: show stars instead of the text. */
 static int enter_text(const char *title, char *out, size_t size, int secret)
 {
-    int set = ir_charset_start_set(title), pick = 0;
-    size_t len = 0;
+    struct ir_entry e;
 
     out[0] = 0;
+    ir_entry_open(&e, out, size, ir_charset_start_set(title));
     for (;;) {
-        int enter = ir_charset_enter_index(set), choices = enter + 1;
-        char stars[256];
-        size_t m = len < sizeof(stars) - 1 ? len : sizeof(stars) - 1;
-        memset(stars, '*', m);
-        stars[m] = 0;
         struct ir_canvas c = canvas();
-        ir_entry_screen(&c, title, title, NULL, secret ? stars : out, set, pick, 0);
+        long long now = now_ms();
+        ir_entry_screen(&c, title, NULL, &e, secret, 0, now);
         panel_present();
-        switch (key_wait(-1)) {
-        case K_UP: pick = (pick + choices - 1) % choices; break;
-        case K_DOWN: pick = (pick + 1) % choices; break;
-        case K_SELECT:
-            if (pick == enter)
-                return 1;
-            if (pick == ir_charset_delete_index(set)) {
-                if (len)
-                    out[--len] = 0;
-            } else if (len + 1 < size) {
-                char ch = ir_charset_pick(set, pick);
-                out[len++] = ch;
-                out[len] = 0;
-                set = ir_charset_after_char(set, ch);
-            }
-            break;
-        case K_LEFT:
-            if (len)
-                out[--len] = 0;
-            break;
-        case K_PLAY: set = (set + 1) % IR_CHARSET_COUNT; pick = 0; break;
-        case K_RIGHT: return 1;
-        case K_BACK: return 0;
-        default: break;
-        }
+        enum key k = key_wait(test_dir ? -1 : IR_ENTRY_WAIT(now));
+        if (k == K_BACK)
+            return 0;
+        if (k == K_TIMEOUT ? ir_entry_held(&e, input_fd, input_count, now_ms())
+                           : ir_entry_key(&e, (int)k, now_ms()))
+            return 1;
     }
 }
 
@@ -1926,17 +1901,12 @@ static void extras_info_render(const struct ir_canvas *c, const char *title,
     const char *act = !strcmp(state, "installed") ? "Remove" :
                       !strcmp(state, "update") ? "Update" :
                       !strcmp(state, "staged") ? "Restart to Finish" : "Install";
-    const struct ui_btn_glyph *gl = &UI_BTN[UG_OK];
+    int baseline = row + (row_h - UI_ROW.height) / 2 + UI_ROW.ascent;
+    int gw = ir_glyph_w(UG_OK, &UI_ROW);
     int aw = ir_text_width(&UI_ROW, act);
-    int ax = (c->w - (gl->w + 6 + aw)) / 2;
-    int gy = row + (row_h - gl->h) / 2 + 1;
-    for (int yy = 0; yy < gl->h; yy++)
-        for (int xx = 0; xx < gl->w; xx++) {
-            uint8_t a = gl->data[yy * gl->w + xx];
-            if (a >= 8)
-                ir_osos_blend(c->px, c->w, c->h, ax + xx, gy + yy, pal->ink, a);
-        }
-    ir_text(c, &UI_ROW, ax + gl->w + 6, row + 17, act, pal->ink, aw + 4);
+    int ax = (c->w - (gw + aw)) / 2;
+    ir_glyph_draw(c, UG_OK, ax, baseline, &UI_ROW, pal->ink);
+    ir_text(c, &UI_ROW, ax + gw, baseline, act, pal->ink, aw + 4);
 }
 
 /* Show iridium-install --info as the info screen. Returns 1 on Center/OK,

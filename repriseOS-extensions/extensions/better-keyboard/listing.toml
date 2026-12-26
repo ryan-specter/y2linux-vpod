@@ -1,0 +1,5 @@
+details = "Gives the iPod's own keyboard in Search and other pages capitals, digits and signs: Play/Pause changes set, Next types a space, Previous deletes."
+
+[[screenshots]]
+file = "screenshots/signs.png"
+alt = "Music > Search with digits and signs on the keyboard."

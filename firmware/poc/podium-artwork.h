@@ -153,7 +153,9 @@ static void cover_565(const uint8_t *rgb, const struct cover_size *s, uint8_t *o
 /* ---- ArtworkDB ------------------------------------------------------- */
 
 #define PICTURE_FILE_MAX 256000000u     /* then the next file: F1060_2.ithmb, ... */
+#ifndef COVER_SECONDS                    /* the test sets it */
 #define COVER_SECONDS 120               /* one run spends no longer on covers; the next one goes on */
+#endif
 
 struct artwork {
     uint8_t *db;                        /* the file as it was found */
@@ -362,6 +364,62 @@ static int artwork_save(struct artwork *a, const char *disk)
     return replace_file(written(path, sizeof path, disk, "iPod_Control/Artwork/ArtworkDB"), a->db, a->n) == 0;
 }
 
+/* 1 when the ArtworkDB that was read lists picture id. */
+static int artwork_has(const struct artwork *a, uint32_t id)
+{
+    for (size_t p = a->list + rd32(a->db + a->list + 4); p < a->end; p += rd32(a->db + p + 8))
+        if (rd32(a->db + p + 16) == id) return 1;
+    return 0;
+}
+
+/* Order of pointers into tracks[] by path. */
+static int by_path_of(const void *a, const void *b)
+{
+    return strcmp((*(struct track *const *)a)->path, (*(struct track *const *)b)->path);
+}
+
+/* The pictures that the library on the card names now. A library of ours is written from
+ * scratch, so a run that ends early (the iPod wants its drive, or the time is up) would
+ * leave the songs behind that point without the cover they had. Returns one picture number
+ * per song of tracks[], 0 for none, or for a song whose file is newer than that library. */
+static uint32_t *artwork_links_now(const char *disk, const struct artwork *a)
+{
+    static struct track key;
+    struct track *want = &key, **byname = malloc(((size_t)n_tracks + 1) * sizeof *byname);
+    char path[1200], loc[1024];
+    uint32_t *now = calloc((size_t)n_tracks + 1, sizeof *now), head, len;
+    uint8_t *db = NULL;
+    size_t n = 0, sd;
+    struct stat lib, st;
+
+    snprintf(path, sizeof path, "%s/iPod_Control/iTunes/iTunesDB", disk);
+    FILE *f = now && byname ? fopen(path, "rb") : NULL;
+    if (!f) { free(byname); return now; }
+    /* tracks[] may stand in the library's own order, so it is searched through pointers. */
+    for (int i = 0; i < n_tracks; i++) byname[i] = &tracks[i];
+    qsort(byname, (size_t)n_tracks, sizeof *byname, by_path_of);
+    if (fstat(fileno(f), &lib) == 0 && lib.st_size > 0 && (db = malloc((size_t)lib.st_size)))
+        n = fread(db, 1, (size_t)lib.st_size, f);
+    fclose(f);
+    if (n && find_mhsd(db, n, 1, &sd, &head, &len) && len <= n - sd && head + 12u <= len) {
+        size_t end = sd + len, o = sd + head;
+        uint32_t count = rd32(db + o + 8);
+        for (o += rd32(db + o + 4); count-- && o + 0x14 <= end; o += rd32(db + o + 8)) {
+            uint32_t th = rd32(db + o + 4), tl = rd32(db + o + 8), id;
+            if (tl < th || tl > end - o || th < 0x164) break;
+            if (db[o + 0xa4] != 1 || !(id = rd32(db + o + 0x160)) || !artwork_has(a, id) ||
+                !mhit_text(db + o, tl, 2, loc, sizeof loc)) continue;
+            snprintf(key.path, sizeof key.path, "%s%s", disk, loc);
+            for (char *c = key.path + strlen(disk); *c; c++) if (*c == ':') *c = '/';
+            struct track **song = bsearch(&want, byname, (size_t)n_tracks, sizeof *byname, by_path_of);
+            if (song && stat((*song)->path, &st) == 0 && st.st_mtime <= lib.st_mtime) now[*song - tracks] = id;
+        }
+    }
+    free(db);
+    free(byname);
+    return now;
+}
+
 /* Give every song of ours without a picture the cover from its file, in the
  * library `db` before it is signed. `ours`: this tool wrote the whole library
  * and tracks[] is in its order; otherwise tracks[] holds only the songs that
@@ -374,6 +432,7 @@ static int artwork_apply(const char *disk, uint8_t *db, size_t n, int ours)
     struct artwork a = { 0 };
     struct link { size_t at; uint32_t id; } *links;
     uint32_t head, len, n_links = 0, wanted = 0, looked = 0;
+    int unfinished_covers = 0;          /* no more covers are read; links that are known still count */
     size_t sd;
     time_t started = time(NULL);
     FILE *f;
@@ -400,6 +459,8 @@ static int artwork_apply(const char *disk, uint8_t *db, size_t n, int ours)
         return 0;
     }
 
+    uint32_t *now = ours ? artwork_links_now(disk, &a) : NULL, first_new = a.next_id;
+
     /* A running iPod has the picture files open: what is new goes into new ones. */
     for (int i = 0; beside && i < N_COVER_SIZES; i++) if (a.used[i]) { a.number[i]++; a.used[i] = 0; }
 
@@ -418,11 +479,17 @@ static int artwork_apply(const char *disk, uint8_t *db, size_t n, int ours)
             song = bsearch(&key, tracks, (size_t)n_tracks, sizeof *tracks, by_path);
         }
         if (!song || !song->cover) continue;
-        if (hurry || time(NULL) - started > COVER_SECONDS) { unfinished = 1; break; }
+        if (now && now[song - tracks]) {
+            links[n_links++] = (struct link){ o, now[song - tracks] };
+            looked++;
+            continue;
+        }
+        if (unfinished_covers) continue;
+        if (hurry || time(NULL) - started > COVER_SECONDS) { unfinished = unfinished_covers = 1; continue; }
         uint8_t *cover = cover_of(song->path, &bytes);
         int64_t id = cover ? artwork_put(&a, disk, rd64(t + 0x70), cover, bytes) : 0;
         free(cover);
-        if (id < 0) { perror("podium-library: album artwork"); break; }
+        if (id < 0) { perror("podium-library: album artwork"); unfinished_covers = 1; continue; }
         if (id) links[n_links++] = (struct link){ o, (uint32_t)id };
         printf("@progress %u Adding album artwork\n", ++looked * 100u / wanted);
         fflush(stdout);
@@ -430,17 +497,18 @@ static int artwork_apply(const char *disk, uint8_t *db, size_t n, int ours)
 
     if (a.added && !artwork_save(&a, disk)) {
         perror("podium-library: ArtworkDB");
-        n_links = 0;                                /* no song points at a picture that is not listed */
+        a.next_id = first_new;                      /* no song points at a picture that is not listed */
     }
     for (uint32_t i = 0; i < n_links; i++) {
         uint8_t *t = db + links[i].at;
+        if (links[i].id >= a.next_id) continue;
         wr32(t + 0x7c, 0xffff0000u);
         t[0xa4] = 1;
         wr32(t + 0x160, links[i].id);
     }
     for (int i = 0; i < N_COVER_SIZES; i++) if (a.file[i]) fclose(a.file[i]);
     if (n_links) printf("podium-library: album artwork for %u song(s), %u new picture(s)\n", n_links, a.added);
-    free(links); free(a.db); free(a.pic); free(a.fresh.p);
+    free(links); free(now); free(a.db); free(a.pic); free(a.fresh.p);
     return (int)n_links;
 }
 

@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Name</key>
+	<string>YouTube Music</string>
+	<key>BuildIdentifier</key>
+	<string>youtube-music</string>
+	<key>GUID</key>
+	<string>youtube-music</string>
+	<key>Version</key>
+	<string>1.0</string>
+	<key>Author</key>
+	<string>vPod contributors</string>
+	<key>License</key>
+	<string>GPL-3.0-only</string>
+	<key>Repository</key>
+	<string>https://github.com/ryan-specter/y2linux-vpod</string>
+	<key>HeapSize</key>
+	<integer>1024</integer>
+	<key>UserDataPath</key>
+	<string>youtube-music</string>
+	<key>Files</key>
+	<array>
+		<dict>
+			<key>Path</key>
+			<string>icon.raw.lcd5</string>
+			<key>Size</key>
+			<integer>6176</integer>
+			<key>DRM</key>
+			<false/>
+			<key>Verify</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Path</key>
+			<string>youtube-music.eapp</string>
+			<key>Size</key>
+			<integer>44</integer>
+			<key>DRM</key>
+			<false/>
+			<key>Verify</key>
+			<false/>
+		</dict>
+	</array>
+	<key>Platforms</key>
+	<array>
+		<dict>
+			<key>PlatformID</key>
+			<integer>2</integer>
+			<key>PlatformVersion</key>
+			<integer>1</integer>
+			<key>BuildID</key>
+			<integer>1</integer>
+			<key>ExecutablePath</key>
+			<string>youtube-music.eapp</string>
+			<key>LaunchingArtwork</key>
+			<string>icon.raw.lcd5</string>
+		</dict>
+		<dict>
+			<key>PlatformID</key>
+			<integer>3</integer>
+			<key>PlatformVersion</key>
+			<integer>1</integer>
+			<key>BuildID</key>
+			<integer>1</integer>
+			<key>ExecutablePath</key>
+			<string>youtube-music.eapp</string>
+			<key>LaunchingArtwork</key>
+			<string>icon.raw.lcd5</string>
+		</dict>
+	</array>
+</dict>
+</plist>

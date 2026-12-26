@@ -11,7 +11,9 @@
  *   - an arrow on the selected row only, and only when it opens a screen and
  *     shows no value;
  *   - with a preview, the list takes the left half and the pane the right
- *     half over the full height, so the title bar covers the list only.
+ *     half over the full height, so the title bar covers the list only;
+ *   - what its Search finds stands in four tall rows, each with a picture, a
+ *     title and a line under it (ir_tall_draw).
  *
  * Everything draws into a caller's XRGB8888 buffer of w x h pixels. Include
  * podium-ui-font.h, iridium-osos.h and iridium-theme.h first.
@@ -88,7 +90,40 @@ IR_LIST_FN void ir_glyph_draw(const struct ir_canvas *c, int which, int x, int y
         }
 }
 
-/* The width of text in font f, in px. Characters outside ASCII are skipped;
+/* What stands at the end of a text that was cut short. */
+#define IR_MORE "\xe2\x80\xa6"
+
+/* The picture of the UTF-8 letter at *s, which moves on to the next one. NULL
+ * for what the face does not hold and for control characters: they take no
+ * room, as on the guest. */
+IR_LIST_FN const struct ui_glyph *ir_letter(const struct ui_font *f, const char **s)
+{
+    const unsigned char *p = (const unsigned char *)*s;
+    unsigned code = *p++, more = code >= 0xF0 ? 3 : code >= 0xE0 ? 2 : code >= 0xC0 ? 1 : 0;
+    int low = 0, high = UI_LETTER_COUNT - 1;
+
+    if (more)
+        code &= 0x3Fu >> more;
+    else if (code >= 0x80)
+        code = 0;                       /* the middle of a letter that was cut */
+    while (more-- && (*p & 0xC0) == 0x80)
+        code = code << 6 | (*p++ & 0x3Fu);
+    *s = (const char *)p;
+    if (code >= 32 && code <= 126)
+        return &f->glyphs[code - 32];
+    while (low <= high) {
+        int at = (low + high) / 2;
+        if (UI_LETTERS[at] == code)
+            return &f->glyphs[95 + at];
+        if (UI_LETTERS[at] < code)
+            low = at + 1;
+        else
+            high = at - 1;
+    }
+    return NULL;
+}
+
+/* The width of text in font f, in px. Letters the face lacks take no room;
  * a button token takes its scaled glyph width. */
 IR_LIST_FN int ir_text_width(const struct ui_font *f, const char *s)
 {
@@ -101,20 +136,21 @@ IR_LIST_FN int ir_text_width(const struct ui_font *f, const char *s)
             s = q;
             continue;
         }
-        if ((unsigned char)*s >= 32 && (unsigned char)*s <= 126)
-            w += f->glyphs[(unsigned char)*s - 32].advance;
-        s++;
+        const struct ui_glyph *g = ir_letter(f, &s);
+        if (g)
+            w += g->advance;
     }
     return w;
 }
 
 /* Draw text with its baseline at y, from x. Text wider than max_w ends in
- * "...". Returns the x after the last letter. */
+ * IR_MORE, right after its last letter. Returns the x after that. */
 IR_LIST_FN int ir_text(const struct ir_canvas *c, const struct ui_font *f, int x, int y,
                        const char *s, uint32_t rgb, int max_w)
 {
     int whole = ir_text_width(f, s) <= max_w;
-    int end = whole ? x + max_w : x + max_w - ir_text_width(f, "...");
+    int end = whole ? x + max_w : x + max_w - ir_text_width(f, IR_MORE);
+    int inked = x;                      /* the end of the last letter with ink */
     while (*s) {
         const char *q = s;
         int tok = ir_text_token(&q);
@@ -123,14 +159,13 @@ IR_LIST_FN int ir_text(const struct ir_canvas *c, const struct ui_font *f, int x
             if (x + adv > end)
                 break;
             ir_glyph_draw(c, tok, x, y, f, rgb);
-            x += adv;
+            inked = x += adv;
             s = q;
             continue;
         }
-        unsigned ch = (unsigned char)*s++;
-        if (ch < 32 || ch > 126)
+        const struct ui_glyph *g = ir_letter(f, &s);
+        if (!g)
             continue;
-        const struct ui_glyph *g = &f->glyphs[ch - 32];
         if (x + g->advance > end)
             break;
         for (int r = 0; r < g->h; r++)
@@ -138,9 +173,11 @@ IR_LIST_FN int ir_text(const struct ir_canvas *c, const struct ui_font *f, int x
                 ir_osos_blend(c->px, c->w, c->h, x + g->left + k, y + g->top + r, rgb,
                               f->data[g->offset + (unsigned)(r * g->w + k)]);
         x += g->advance;
+        if (g->w)
+            inked = x;
     }
-    if (!whole && max_w > ir_text_width(f, "..."))
-        return ir_text(c, f, x, y, "...", rgb, ir_text_width(f, "..."));
+    if (!whole && max_w > ir_text_width(f, IR_MORE))
+        return ir_text(c, f, inked, y, IR_MORE, rgb, ir_text_width(f, IR_MORE));
     return x;
 }
 
@@ -174,10 +211,9 @@ IR_LIST_FN void ir_list_follow(int *first, int sel, int n)
         *first = 0;
 }
 
-/* The blue bar of the selected row, list_w wide. */
-IR_LIST_FN void ir_list_bar(const struct ir_canvas *c, int slot, int list_w)
+/* The blue bar of a selected row. */
+IR_LIST_FN void ir_bar(const struct ir_canvas *c, int x0, int y, int w, int h)
 {
-    int y = ir_row_y(slot), h = ir_row_h(slot);
     for (int r = 0; r < h; r++) {
         uint32_t rgb;
         if (r == 0) {
@@ -189,9 +225,15 @@ IR_LIST_FN void ir_list_bar(const struct ir_canvas *c, int slot, int list_w)
             rgb = (uint32_t)(8 - 8 * t / n) << 16 | (uint32_t)(0xA5 - (0xA5 - 0x65) * t / n) << 8 |
                   (uint32_t)(0xE6 - (0xE6 - 0xD5) * t / n);
         }
-        for (int x = 0; x < list_w; x++)
+        for (int x = x0; x < x0 + w; x++)
             ir_osos_put(c->px, c->w, c->h, x, y + r, rgb);
     }
+}
+
+/* The one of the row in slot, list_w wide. */
+IR_LIST_FN void ir_list_bar(const struct ir_canvas *c, int slot, int list_w)
+{
+    ir_bar(c, 0, ir_row_y(slot), list_w, ir_row_h(slot));
 }
 
 /* Draw one row in slot. value may be NULL or empty. */
@@ -339,6 +381,97 @@ IR_LIST_FN void ir_title_bar(const struct ir_canvas *c, int bar_w, const char *t
     ir_text(c, &UI_TITLE, 6, 14, title, dark ? 0xE8E8E8u : 0x000000u, bar_w - 6 - 38);
     ir_osos_battery_state(&pct, &mark);
     ir_osos_battery(c->px, c->w, IR_LIST_TOP, bar_w - 5, dark, pct, mark);
+}
+
+/* ---- The tall rows of the guest's search results ----
+ *
+ * Every measure is one of its own Search page (osos 2.0.5): rows of 55 px, the
+ * picture 55 px wide, the text from x 65. The chosen row is blue from the
+ * picture on, with the arrow; a title too long for it slides past, 2 px every
+ * 27 ms, waits 0.6 s at its start, and its next round follows 25 px behind. */
+#define IR_TALL_ROWS    4
+#define IR_TALL_TEXT    65              /* the text's x */
+#define IR_SLIDE_TICK   27              /* ms for each move of a sliding title */
+
+enum ir_tile { IR_TILE_SEARCH, IR_TILE_SONG, IR_TILE_PLAYLIST };
+
+struct ir_tall_row {
+    enum ir_tile tile;
+    const char *title, *line;           /* line may be NULL */
+    int done;                           /* a tick at the end instead of the arrow */
+};
+
+/* Which row is chosen (-1: none), which one is on top, and since when (ms). */
+struct ir_tall { int row, first; long long since; };
+
+/* Choose a row and bring it into view, moving the list as little as possible. */
+IR_LIST_FN void ir_tall_choose(struct ir_tall *l, int row, long long now)
+{
+    l->row = row;
+    l->since = now;
+    if (l->first > row)
+        l->first = row < 0 ? 0 : row;
+    if (l->first < row - IR_TALL_ROWS + 1)
+        l->first = row - IR_TALL_ROWS + 1;
+}
+
+/* The room for a row's text: less when an arrow or a tick follows it. */
+IR_LIST_FN int ir_tall_room(const struct ir_canvas *c, int sign)
+{
+    return c->w - (sign ? 28 : 5) - IR_TALL_TEXT;
+}
+
+/* 1 while the chosen row's title slides, so the page has to be drawn again
+ * every IR_SLIDE_TICK. */
+IR_LIST_FN int ir_tall_slides(const struct ir_canvas *c, const char *title)
+{
+    return ir_text_width(&UI_ROW, title) > ir_tall_room(c, 1);
+}
+
+/* Draw one row in slot 0 to 3. chosen_ms: how long it has been the chosen one,
+ * or -1. */
+IR_LIST_FN void ir_tall_draw(const struct ir_canvas *c, int slot, const struct ir_tall_row *r,
+                             long long chosen_ms)
+{
+    static const uint16_t *const tiles[][2] = {
+        [IR_TILE_SEARCH] = {IR_OSOS_SEARCH, IR_OSOS_SEARCH_DARK},
+        [IR_TILE_SONG] = {IR_OSOS_SONG, IR_OSOS_SONG_DARK},
+        [IR_TILE_PLAYLIST] = {IR_OSOS_PLAYLIST, IR_OSOS_PLAYLIST_DARK},
+    };
+    const struct iridium_palette *pal = iridium_theme_current();
+    const uint16_t *tile = tiles[r->tile][iridium_theme_is_dark() ? 1 : 0];
+    int y = IR_LIST_TOP + slot * IR_OSOS_TILE, on = chosen_ms >= 0;
+    int room = ir_tall_room(c, on || r->done), end = IR_TALL_TEXT + room;
+    int wide = ir_text_width(&UI_ROW, r->title), rest = 600, gap = 25;
+    uint32_t ink = on ? 0xFFFFFFu : pal->ink;
+
+    if (on)
+        ir_bar(c, IR_OSOS_TILE, y, c->w - IR_OSOS_TILE, IR_OSOS_TILE);
+    else
+        for (int x = IR_OSOS_TILE; x < c->w; x++)
+            ir_osos_put(c->px, c->w, c->h, x, y + IR_OSOS_TILE - 1, pal->row_div);
+    if (on && wide > room) {
+        /* What sticks out at the end goes under more of the bar, and at the
+         * start under the picture. */
+        long long t = chosen_ms % (rest + (wide + gap + 1) / 2 * IR_SLIDE_TICK);
+        int x = IR_TALL_TEXT - (t < rest ? 0 : (int)((t - rest) / IR_SLIDE_TICK) * 2);
+        ir_text(c, &UI_ROW, x, y + 23, r->title, ink, wide);
+        ir_text(c, &UI_ROW, x + wide + gap, y + 23, r->title, ink, wide);
+        ir_bar(c, end, y, c->w - end, IR_OSOS_TILE);
+    } else {
+        ir_text(c, &UI_ROW, IR_TALL_TEXT, y + 23, r->title, ink, room);
+    }
+    if (r->line)
+        ir_text(c, &UI_SMALL, IR_TALL_TEXT, y + 40, r->line, on ? ink : pal->ink_soft, room);
+    if (r->done)
+        for (int i = 0; i < IR_OSOS_TICK_W * IR_OSOS_TICK_H; i++)
+            ir_osos_blend(c->px, c->w, c->h, c->w - 20 + i % IR_OSOS_TICK_W,
+                          y + 21 + i / IR_OSOS_TICK_W, ink, IR_OSOS_TICK_A[i]);
+    else if (on)
+        ir_osos_chevron(c->px, c->w, c->h, c->w - 15, y + 21, 0xFFFFFFu);
+    for (int i = 0; i < IR_OSOS_TILE * IR_OSOS_TILE; i++)
+        ir_osos_put(c->px, c->w, c->h, i % IR_OSOS_TILE, y + i / IR_OSOS_TILE,
+                    ir_osos_rgb565(tile[i]));
 }
 
 /* The preview pane on the right half: the sky, an icon tile (or

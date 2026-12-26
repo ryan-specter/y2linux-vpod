@@ -1,24 +1,21 @@
-/* Shared on-screen character sets and Return glyph for Iridium text entry.
- *
- * All Iridium text inputs (conduit, radio, YouTube Music) use these four
- * sets, like OSOS song search (abc, ABC, 123, symbols). Every set adds a
- * Space key and one final Return/Enter glyph after the characters, so the
- * wheel can always type a space and select Enter on screen; the Next-track
- * button also confirms and is named "Enter" in hints. */
+/* The character sets of Iridium's keyboard: the ones of the Better Keyboard
+ * extension for RepriseOS, so that every keyboard on the player is the same
+ * (repriseOS-extensions/extensions/better-keyboard/sets.c; test-charset-shift.c
+ * compares the two). Three keys follow the characters of a set: space, delete
+ * and Done. */
 #ifndef IRIDIUM_CHARSET_H
 #define IRIDIUM_CHARSET_H
 
 #include <stdint.h>
 #include <string.h>
 
-#define IR_CHARSET_COUNT 4
+#define IR_CHARSET_COUNT 3
 static const char *const IR_CHARSET_SETS[IR_CHARSET_COUNT] = {
     "abcdefghijklmnopqrstuvwxyz",
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-    "0123456789",
-    "!@#$%^&*()-_=+.,:;?/'\"[]{}<>|\\`~",
+    "1234567890-/:;()$&@\".,?!'[]{}#%^*+=_\\|~<>`",
 };
-static const char *const IR_CHARSET_NAMES[IR_CHARSET_COUNT] = { "abc", "ABC", "123", "#+=" };
+static const char *const IR_CHARSET_NAMES[IR_CHARSET_COUNT] = { "abc", "ABC", "123" };
 
 /* 16x16 monochrome Return/Enter glyph (stem down, bend left, arrowhead). */
 #define IR_ENTER_GLYPH_W 16

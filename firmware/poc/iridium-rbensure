@@ -98,39 +98,56 @@ partial() {
     return 1
 }
 
-# Check again after changing mounts. A missing stock tree can use the
-# selected fork's bundled copy, as in rbupdate's ensure_stock.
+# Check again after changing mounts. A folder with a boot file is compared with its own
+# internal copy only: another fork has other files, so it says nothing about holes. A
+# missing stock tree can use the selected fork's bundled copy, as in rbupdate's
+# ensure_stock.
 needed() {
     target=$MNT/$1
     [ ! -L "$target" ] && [ ! -L "$target/rockbox.ipod" ] || return 1
     [ ! -e "$target" ] || [ -d "$target" ] || return 1
     [ ! -e "$target/rockbox.ipod" ] || [ -f "$target/rockbox.ipod" ] || return 1
     source=$DISK/$1
-    [ -s "$source/rockbox.ipod" ] || source=$DISK/$boot
-    if [ -s "$target/rockbox.ipod" ]; then
-        # A non-empty boot file alone does not prove the folder is whole.
-        [ ! -L "$source" ] && [ ! -L "$source/rockbox.ipod" ] &&
-            [ -f "$source/rockbox.ipod" ] && [ -s "$source/rockbox.ipod" ] || return 1
-        partial "$source" "$target" && return 0
+    [ -s "$target/rockbox.ipod" ] || [ -s "$source/rockbox.ipod" ] || source=$DISK/$boot
+    if [ -L "$source" ] || [ -L "$source/rockbox.ipod" ] ||
+        [ ! -f "$source/rockbox.ipod" ] || [ ! -s "$source/rockbox.ipod" ]; then
+        [ -s "$target/rockbox.ipod" ] || log "no internal copy for $1"
         return 1
     fi
-    [ ! -L "$source" ] && [ ! -L "$source/rockbox.ipod" ] &&
-        [ -f "$source/rockbox.ipod" ] && [ -s "$source/rockbox.ipod" ] ||
-        { log "no internal copy for $1"; return 1; }
-    return 0
+    # A non-empty boot file alone does not prove the folder is whole.
+    [ ! -s "$target/rockbox.ipod" ] || partial "$source" "$target"
 }
 
-# Fill holes in a partial tree without replacing settings, themes or media.
-# Move whole missing subdirectories; descend only into existing directories.
-merge() {
+# The openers for the wireless pages that an earlier Iridium put into every Rockbox folder,
+# 56 bytes each. The add-ons for Bluetooth, Wi-Fi and YouTube Music took their place.
+old_openers() {
+    for name in iridium wireless wifi-setup; do
+        old=$1/rocks/apps/$name.rock
+        [ -f "$old" ] && [ ! -L "$old" ] && [ "$(wc -c <"$old")" -eq 56 ] && echo "$old"
+    done
+    return 0
+}
+clear_openers() {
+    old_openers "$1" | while IFS= read -r old; do rm -f "$old"; done
+}
+
+# Copy what is missing from the internal tree $1 into $2, and nothing else: settings,
+# themes and media stay as they are. Each piece goes through the scratch folder, so a copy
+# that stops leaves no half file behind. The boot file is left to the caller. After each
+# piece a line for the start page says how far it is (podium-emulator, run_progress_cmd).
+fill() {
     for path in "$1"/* "$1"/.[!.]* "$1"/..?*; do
-        [ -e "$path" ] || continue
+        [ -e "$path" ] && [ "$path" != "$source/rockbox.ipod" ] || continue
         dest=$2/${path##*/}
         [ ! -L "$dest" ] || return 1
         if [ ! -e "$dest" ]; then
-            mv "$path" "$dest" || return 1
+            cp -R "$path" "$stage/part" && idle && mounted rw && mv "$stage/part" "$dest" || return 1
+            copied=$((copied + $(find "$path" -type f | wc -l)))
+            printf '@progress %s Copying Rockbox files\n' "$((copied * 100 / files))"
         elif [ -d "$path" ] && [ -d "$dest" ]; then
-            merge "$path" "$dest" || return 1
+            fill "$path" "$dest" || return 1
+        else
+            copied=$((copied + 1))
         fi
     done
 }
@@ -152,7 +169,8 @@ active=1
 mounted ro || exit 1
 repair=0
 for folder do
-    if needed "$folder"; then repair=1; break; fi
+    clear_openers "$DISK/$folder"
+    if [ -n "$(old_openers "$MNT/$folder")" ] || needed "$folder"; then repair=1; fi
 done
 [ "$repair" = 1 ] || exit "$skip"
 
@@ -162,19 +180,22 @@ idle || exit 1
 active=1
 for folder do
     idle && mounted rw || exit 1
+    # Block-device mtimes don't invalidate snapshots.
+    if [ -n "$(old_openers "$MNT/$folder")" ]; then
+        touch "$DATA/vpod-sync.stamp"
+        clear_openers "$MNT/$folder"
+    fi
     needed "$folder" || continue
-    # Block-device mtimes don't invalidate snapshots. Publish the boot file
-    # last so a failed copy is still repairable on the next start.
+    # Publish the boot file last so a failed copy is still repairable on the next start.
     touch "$DATA/vpod-sync.stamp"
     stage=$(mktemp -d "$MNT/.rbcopy.XXXXXX")
-    cp -R "$source" "$stage/tree"
-    [ -s "$stage/tree/rockbox.ipod" ] && idle && mounted rw || exit 1
-    if [ -d "$target" ]; then
-        mv "$stage/tree/rockbox.ipod" "$stage/image"
-        merge "$stage/tree" "$target"
+    files=$(find "$source" -type f | wc -l) copied=0
+    [ -d "$target" ] || mkdir "$target"
+    fill "$source" "$target" || exit 1
+    if [ ! -s "$target/rockbox.ipod" ]; then
+        cp "$source/rockbox.ipod" "$stage/image"
+        [ -s "$stage/image" ] && idle && mounted rw || exit 1
         mv -f "$stage/image" "$target/rockbox.ipod"
-    else
-        mv "$stage/tree" "$target"
     fi
     rm -rf "$stage"
     stage=

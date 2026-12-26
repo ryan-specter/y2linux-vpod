@@ -132,11 +132,12 @@ esac
 # A pass over an unchanged library adds no backup: the watcher comes by every
 # five seconds and would push every older version out within half a minute.
 service() {
+    tool=$1; shift
     IRIDIUM_SHARE="$tmp/mnt" IRIDIUM_VIEWS="$tmp/views" \
     IRIDIUM_MANIFEST="$tmp/manifest" IRIDIUM_LIBRARY_STATE="$tmp/state" \
     IRIDIUM_BACKUP="$tmp/backup" IRIDIUM_RUN="$tmp/run" \
     IRIDIUM_LIBRARY_LOG="$tmp/log" IRIDIUM_SYNC_STAMP="$tmp/sync.stamp" \
-    PODIUM_LIBRARY_BIN="$1" sh "$here/../iridium-library" "$2"
+    PODIUM_STATE_FILE="$tmp/usb.disk" PODIUM_LIBRARY_BIN="$tool" sh "$here/../iridium-library" "$@"
 }
 rm -rf "$tmp/backup"
 service "$tmp/podium-library" sync >/dev/null
@@ -169,5 +170,51 @@ service "$tmp/slow" stop
 [ ! -e "$tmp/run/library.lock" ] || fail "the stopped watcher left its lock"
 kill -0 "$watcher" 2>/dev/null && fail "the watcher still runs"
 fi
+
+# Iridium's YouTube Music page: its songs and playlists wait in the queue, and
+# "put" moves them to the card without touching the library.
+queue="$tmp/yt/ytmusic/song.page"
+page() {
+    IRIDIUM_YT_STATE_DIR="$tmp/yt" IRIDIUM_EXPERIENCE="$tmp/experience" \
+        service "$tmp/podium-library" "$@"
+}
+mkdir -p "$queue"
+echo one > "$queue/One.m4a"
+echo two > "$queue/Two.m4a"
+echo half > "$queue/Three.m4a.part"
+printf '#EXTM3U\n#PLAYLIST:Road\n#EXTINF:1,One\n#IRIDIUM-ID:1\n/Music/YTMusic/One.m4a\n#EXTINF:2,Two\n#IRIDIUM-ID:2\n/Music/YTMusic/Two.m4a\n#EXTINF:3,Mine\n/Music/gone.mp3\n' \
+    > "$queue/Road.m3u8"
+cp "$queue/Road.m3u8" "$tmp/road"
+before=$(cksum < "$tmp/mnt/iPod_Control/iTunes/iTunesDB")
+page put > "$tmp/page" || fail "put returned an error: $(cat "$tmp/page")"
+[ "$(cat "$tmp/mnt/Music/YTMusic/One.m4a" "$tmp/mnt/Music/YTMusic/Two.m4a")" = "$(printf 'one\ntwo')" ] ||
+    fail "put did not bring the songs"
+cmp "$tmp/road" "$tmp/mnt/Playlists/Road.m3u8" || fail "put did not bring the playlist"
+[ "$(ls "$queue")" = Three.m4a.part ] || fail "put left something behind or took half a file: $(ls "$queue")"
+[ "$(cksum < "$tmp/mnt/iPod_Control/iTunes/iTunesDB")" = "$before" ] || fail "put changed the library"
+
+# "saved" gives that playlist without the song whose file is gone. The entry that
+# YouTube Music did not write stays, whatever became of its file.
+rm "$tmp/mnt/Music/YTMusic/One.m4a"
+page saved Road.m3u8 > "$tmp/page"
+sed '3,5d' "$tmp/road" | cmp - "$tmp/page" || fail "saved kept the missing song or lost another: $(cat "$tmp/page")"
+[ -z "$(page saved None.m3u8)" ] || fail "saved invented a playlist"
+
+# A computer has the card: the songs wait, and the page can say why.
+echo four > "$queue/Four.m4a"
+touch "$tmp/usb.disk"
+rc=0; page put > "$tmp/page" || rc=$?
+rm "$tmp/usb.disk"
+[ "$rc" = 4 ] && grep -q "^error	Your computer is using this iPod" "$tmp/page" && [ -s "$queue/Four.m4a" ] ||
+    fail "put wrote to a card that a computer has ($rc)"
+
+# "add" ends in the library, but not on a package that only starts Rockbox.
+echo single=rockbox:podbox > "$tmp/experience"
+page add > "$tmp/page" || fail "add failed for Rockbox: $(cat "$tmp/page")"
+[ -s "$tmp/mnt/Music/YTMusic/Four.m4a" ] || fail "add did not bring the song for Rockbox"
+grep -q "library updated" "$tmp/page" && fail "add made an iPod library on a Rockbox package"
+echo single=reprise > "$tmp/experience"
+page add > "$tmp/page" || fail "add failed: $(cat "$tmp/page")"
+grep -q "library updated" "$tmp/page" || fail "add did not update the library"
 
 echo "test-library-service: ok"

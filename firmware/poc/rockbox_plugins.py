@@ -33,11 +33,8 @@ SEMIHOST_TRAP = 0xE7F600F5
 #   0 Quick Menu, 1 Bluetooth, 2 Wi-Fi, 3 Wi-Fi setup, 4 Audio Output,
 #   5 YouTube Music.
 PLUGINS = {
-    "iridium.rock": 0,
-    "wireless.rock": 0,
     "bluetooth.rock": 1,
     "wi-fi.rock": 2,
-    "wifi-setup.rock": 3,
     "audio_output.rock": 4,
     "youtube_music.rock": 5,
 }

@@ -437,6 +437,11 @@ static long long g_cable_out_until;
  * the transient and shorter than a person noticing an unplug. */
 static long long g_cable_out_at;
 #define CABLE_OUT_DEBOUNCE_MS 1500
+/* BC1.1 can report [Unknown] for a moment while a Mac reconfigures the port;
+ * tearing the bridge down on the first non-SDP/CDP sample disconnects Rockbox
+ * mid-enumeration and the emulator restarts the guest in a loop. */
+static long long g_host_lost_at;
+#define HOST_LOST_DEBOUNCE_MS 2500
 
 int usb_bridge_cable(void) {
     const char *sim = getenv("PODIUM_USB_CABLE");
@@ -1935,6 +1940,7 @@ static void bridge_stop(void) {
     g_run_off_at = 0;
     g_opened_ms = 0;
     g_run_warned = 0;
+    g_host_lost_at = 0;
     answer(ANS_STALL, NULL, 0);    /* wake ctrl_main if blocked in wait_answer() */
     /* Every thread that may be inside an ioctl on g_fd must be out of it and
      * joined before the device is closed. close() from this thread does not
@@ -2102,10 +2108,17 @@ void usb_bridge_poll(void) {
             g_cable_out_at = 0;
         }
         if (g_fd >= 0 && !usb_bridge_host_attached()) {
-            usb_bridge_log("the USB source is charge-only or unknown; disconnecting the guest's USB");
-            g_ctl->disconnect();
-            bridge_stop();
-            return;
+            if (!g_host_lost_at)
+                g_host_lost_at = now;
+            if (now - g_host_lost_at >= HOST_LOST_DEBOUNCE_MS) {
+                usb_bridge_log("the USB source is charge-only or unknown; disconnecting the guest's USB");
+                g_host_lost_at = 0;
+                g_ctl->disconnect();
+                bridge_stop();
+                return;
+            }
+        } else {
+            g_host_lost_at = 0;
         }
         /* Only start on power at the port with a classified data host and
          * after the connector role machine has withdrawn the accessory and

@@ -22,7 +22,10 @@
 
 /* Stubbed runner globals/hooks needed by s5l8702.c without linking cpu.c/machine.c */
 int g_frame_presented = 0;
-void frameout_state(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
+static uint32_t g_last_audio_rate;
+void frameout_state(uint32_t kind, uint32_t value) {
+    if (kind == FRAMEOUT_EVENT_AUDIO_RATE) g_last_audio_rate = value;
+}
 void i2s_status(char *buf, int len) { if (len > 0) buf[0] = 0; }
 void i2s_set_route(char route) { (void)route; }
 void i2s_set_volume(uint32_t l, uint32_t r) { (void)l; (void)r; }
@@ -527,6 +530,8 @@ static void test_radio_jobs(void)
     f = fopen(tool, "w");
     assert(f);
     fprintf(f, "#!/bin/sh\ncase $1 in\n"
+               "queue) [ \"$2 $3 $4\" = 'dQw4 Halo Some One' ] && [ -z \"$IRIDIUM_YT_OUTDIR\" ] || exit 1\n"
+               "  printf 'ok\\tqueued\\n' ;;\n"
                "download) [ \"$2 $3 $4\" = 'dQw4 Halo Some One' ] || exit 1; printf 'the song' > \"$IRIDIUM_YT_OUTDIR/Halo.m4a\"\n"
                "  printf 'ok\\t%%s/Halo.m4a\\n' \"$IRIDIUM_YT_OUTDIR\" ;;\n"
                "wifi-join) read -r p; printf 'ok\\t%%s|%%s|%%s\\n' \"$#\" \"$2\" \"$p\" ;;\nesac\n");
@@ -536,6 +541,13 @@ static void test_radio_jobs(void)
     setenv("VPOD_RADIO_CTL", tool, 1);
     setenv("VPOD_INCOMING", in, 1);
 
+    /* No poll follows 26: even more than JOBS requests must leave the
+     * four job slots available to readers of the streaming ABI. */
+    for (int i = 0; i < 5; i++) {
+        assert(radio_call(26, "dQw4\tHalo\tSome One", reply, sizeof reply) == 0);
+        assert(strcmp(reply, "ok\tqueued\n") == 0);
+    }
+    assert(radio_call(26, "../x", reply, sizeof reply) == -2);
     assert(radio_call(29, "26\tdQw4\tHalo\tSome One", started, sizeof started) == 0);
     radio_finish(started, reply, sizeof reply);
     assert(strcmp(reply, "ok\tHalo.m4a\t8\n") == 0);
@@ -3099,7 +3111,7 @@ int main(void) {
         memcpy(desc, dw, sizeof dw);
         s5l8702_mem_write(D + 0x100u, 4, DESC | 1u);
         memcpy(&h, s5l8702_ram_ptr(0x22038020u, 2u), 2u); assert(h == 64u);
-        /* PCM WAVE (click-wheel SFX) must not go through the AAC decoder. */
+        /* A RIFF/WAVE mailbox job must play as PCM, not as AAC. */
         {
             uint8_t wav[48];
             memset(wav, 0, sizeof wav);
@@ -3437,14 +3449,9 @@ int main(void) {
         send_battery_frame("%100u");
     }
 
-    /* 11g. Charging start while the cable stays in must reach a running guest.
-     * On a charge-only cable the kernel can report Discharging while it starts
-     * the charge; the PMU first sees external power resting ('r'), then
-     * charging ('c') up to a second later. The boot/plug edge must not lock
-     * the guest on the resting MBCS2, and the c transition must assert the
-     * shared PMU interrupt (INT3.USBLIMON) so the status bar redraws with the
-     * bolt. A replug with Charging already known must latch the edge with
-     * MBCS2=0x23 at once. */
+    /* 11g. A cable below 100 % must present charging at the plug edge, even
+     * while the kernel still says Discharging. A replug with Charging already
+     * known must latch the edge with MBCS2=0x23 at once. */
     {
         uint32_t pend = 0, chgpin = 0;
         const char *dis = "{\"battery\":{\"percent\":50,\"status\":\"Discharging\","
@@ -3514,6 +3521,17 @@ int main(void) {
     test_hold_gating();
     test_mikey_headset();
     test_radio_jobs();
+
+    /* A movie owns I2S at the film rate. The guest may rewrite CLKCTL2 to
+     * 44.1 kHz while the picture runs; the DAC must stay at 48 kHz until
+     * the movie ends, or AAC decode and the picture clock split. */
+    s5l8702_set_movie_audio_rate(48000);
+    assert(g_last_audio_rate == 48000u);
+    codec_test_write(0x05u, 0x0bu);                      /* CLKCTL2 44.1 kHz */
+    s5l8702_set_movie_audio_rate(48000);                 /* housekeeping tick */
+    assert(g_last_audio_rate == 48000u);
+    s5l8702_set_movie_audio_rate(0);
+    assert(g_last_audio_rate == 44100u);
 
     puts("s5l8702 unit tests: PASS");
     /* The device-controller window counter is the only evidence that tells a

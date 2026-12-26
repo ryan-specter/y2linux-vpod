@@ -92,7 +92,7 @@ static void out_open(void) {
  * sample by sample against the source track. Off by default. The file starts
  * at the first chunk that is not silence: a guest streams silence while it
  * sits in its menus, and that would fill the file before a song starts. */
-#define AUDIO_TEE_MAX (8u << 20)
+#define AUDIO_TEE_MAX (32u << 20)
 static void tee_out(const void *pcm, uint32_t len) {
     static int fd = -2;
     static uint32_t written;
@@ -203,28 +203,39 @@ static void click_build(void) {
     }
 }
 
-/* The click level for the output now, or 0 for no click. A speaker-only
- * preference is silent on headphones, and a headphone preference is silent
- * on the speaker: the two are not the same transducer, as on the iPod.
- * Bluetooth is standing in for "the output in use" (the Y2 has one sink at a
- * time), so it clicks quietly for every preference except Off; muting it with
- * the route would make a headset the one setting that changes the level, and
- * the level must not depend on the output. */
+/* The click level for the output now, or 0 for no PCM tick. Simulated piezo
+ * never mixes into Bluetooth PCM. Speaker preference is the external speaker
+ * only; the jack carries guest music. Headphones preference keeps PCM on the
+ * jack only — with no plug the guest or its click-route extension may put one
+ * tick on the speaker; skipping PCM here avoids a double click. */
 static uint32_t click_gain_now(void) {
-    int speaker = g_route == 's', headphones = g_route == 'h', bt = g_route == 'b';
+    int speaker = g_route == 's', headphones = g_route == 'h';
+
+    if (g_route == 'b')
+        return 0u;
 
     switch (g_clicker_route) {
     case CLICKER_OFF:
         return 0u;
     case CLICKER_HEADPHONES:
-        return (headphones || bt) ? (uint32_t)(65536.0 * CLICK_HEADPHONE_GAIN) : 0u;
+        return headphones ? (uint32_t)(65536.0 * CLICK_HEADPHONE_GAIN) : 0u;
     case CLICKER_BOTH:
-        if (speaker || bt) return 65536u;
+        if (speaker) return 65536u;
         return headphones ? (uint32_t)(65536.0 * CLICK_HEADPHONE_GAIN) : 0u;
     case CLICKER_SPEAKER:
     default:
-        return (speaker || bt) ? 65536u : 0u;
+        return speaker ? 65536u : 0u;
     }
+}
+
+/* Haptic feedback follows the guest piezo pulse whenever the clicker is on,
+ * even when PCM is gated for this output (headphones-only on the speaker pin). */
+int i2s_click_feedback(void) {
+    if (g_click_on < 0) {
+        const char *e = getenv("CLICKER");
+        g_click_on = !(e && !atoi(e));
+    }
+    return g_click_on && g_clicker_route != CLICKER_OFF;
 }
 
 /* Start one click. host is 1 when the front end generated it, 0 when the

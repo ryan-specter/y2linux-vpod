@@ -1,0 +1,50 @@
+id = "better-keyboard"
+name = "Better Keyboard"
+description = "Capitals, numbers and signs for the keyboard in Search and in other extensions. Turn the wheel to choose a character and press Center to type it. Play/Pause changes between letters and numbers with signs. Next types a space. Previous deletes; hold it to delete everything. Menu puts the keyboard away."
+version = "1.0.0"
+author = "Ryan Specter"
+license = "GPL-3.0-only"
+repository = "https://github.com/ryan-specter/y2linux-vpod"
+api = "2.12"
+stability = "beta"
+category = "system"
+
+[[module]]
+name = "main"
+trigger = "always"
+
+# The iPod's keyboard, OS 2.0.5. In the order of main.c's hooks.
+[[site]]
+name = "keyboard_new_keys"   # where a new keyboard makes the object that knows its keys
+address = 0x08203b10
+kind = "call"
+expected = 0xEB005B7C
+argc = 1
+
+[[site]]
+name = "keyboard_key_width"  # what a key shows, asked to measure it
+address = 0x0820382c
+kind = "call"
+expected = 0xEBFF3476
+argc = 1
+
+[[site]]
+name = "keyboard_key_letter" # what a key shows, asked to draw it
+address = 0x08203ec0
+kind = "call"
+expected = 0xEBFF32D1
+argc = 1
+
+[[site]]
+name = "search_typed"        # what a digit adds to the text of Search
+address = 0x08126084
+kind = "call"
+expected = 0xEB02AA60
+argc = 1
+
+[[site]]
+name = "keyboard_event"      # buttons and wheel, in the keyboard's table of functions
+address = 0x0899a064
+kind = "vtable"
+expected = 0x08204484
+argc = 2

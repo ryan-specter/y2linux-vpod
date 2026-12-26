@@ -10,6 +10,9 @@ trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 cc -std=gnu99 -O2 -Wall -Wextra -Werror -o "$tmp/podium-library" "$here/../podium-library.c" || fail "build failed"
+# The same tool with no time for covers, as when the iPod wants its drive back.
+cc -std=gnu99 -O2 -Wall -Wextra -Werror -DCOVER_SECONDS=-1 -o "$tmp/podium-library-hurry" "$here/../podium-library.c" ||
+    fail "build failed"
 # The fixture writers and database readers of the merge test.
 sed -n "/dbtool.py\" <<'PY'\$/,/^PY\$/p" "$here/test-library-merge.sh" | sed '1d;$d' > "$tmp/dbtool.py"
 
@@ -55,8 +58,8 @@ def mp3(path, title, cover):
     size = bytes([n >> 21 & 127, n >> 14 & 127, n >> 7 & 127, n & 127])
     open(path, "wb").write(b"ID3\x03\0\0" + size + tag + (b"\xff\xfb\x90\x64" + b"\0" * 413) * 40)
 
-def run(disk):
-    out = subprocess.run([os.path.join(tmp, "podium-library"), "--in-place", "--guid", GUID, disk, disk + ".manifest",
+def run(disk, tool="podium-library"):
+    out = subprocess.run([os.path.join(tmp, tool), "--in-place", "--guid", GUID, disk, disk + ".manifest",
                           disk + "/Music", disk + "/iPod_Control/Music"], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
     return out.stdout + out.stderr
@@ -146,6 +149,17 @@ assert plain[0xa4] != 1 and u32(plain, 0x160) == 0, "a song without a cover name
 assert len(pictures(disk)) == 2
 assert songs_in(pls, "Evening / Night", songs) == [YT + "red.m4a", YT + "green.mp3"]
 assert not [p for ls in pls.values() for p in ls if p["title"] == "Nothing of ours"]
+# A run that has no time for covers keeps the ones the songs have, and leaves the new song
+# to the next run.
+m4a(disk + "/Music/YTMusic/late.m4a", "Late", png(9, 9, (0, 0, 255)))
+os.utime(disk + "/Music/YTMusic/late.m4a", (2**31 - 1, 2**31 - 1))
+run(disk, "podium-library-hurry")
+songs, _ = library(disk)
+assert shows(disk, songs[YT + "red.m4a"], (254, 0, 0)) == red
+assert shows(disk, songs[YT + "red too.m4a"], (254, 0, 0)) == red
+shows(disk, songs[YT + "green.mp3"], (0, 200, 0))
+assert songs[YT + "late.m4a"]["raw"][0xa4] != 1
+os.remove(disk + "/Music/YTMusic/late.m4a")
 # The next song makes a new library; the pictures already there are used again.
 m4a(disk + "/Music/YTMusic/blue.m4a", "Blue", png(9, 9, (0, 0, 255)))
 os.remove(disk + "/Playlists/Evening - Night.m3u8")

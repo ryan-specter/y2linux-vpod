@@ -6,7 +6,9 @@
  * source: pulses closer than 40 ms are one tick. The tick keeps
  * its level while the music moves. The firmware's clicker preference is the
  * only gate: Off is silent everywhere, and Speaker, Headphones and Both all
- * click on the Y2's one output path whatever route the front end reports.
+ * matches the physical output: Speaker is the external speaker only,
+ * Headphones the jack only (no jack: silent PCM so the guest route cannot
+ * double-click), Bluetooth never carries simulated piezo PCM.
  */
 #include "dev.h"
 #include <assert.h>
@@ -115,24 +117,15 @@ int main(void)
     at = file_n - CLICK;
     assert(peak_between(at, at + CLICK) == CLICK_PEAK);
 
-    /* Bluetooth is the output in use, so it carries the same tick, and the
-     * guest volume does not change it. */
+    /* Simulated piezo never mixes into Bluetooth PCM. */
     at = file_n;
     i2s_set_route('b');
+    i2s_set_clicker_route(CLICKER_BOTH);
     usleep(60000);
     i2s_click();
     read_frames(path);
-    assert(file_n == at + CLICK);
-    assert(peak_between(at, at + CLICK) == CLICK_PEAK);
-    at = file_n;
-    i2s_set_volume(2000, 2000);
-    usleep(50000);
-    i2s_out(music, 64 * 4);
-    i2s_click();
-    i2s_out(music, 502 * 4);
-    read_frames(path);
-    assert(peak_between(at, at + 64) >= 96 && peak_between(at, at + 64) <= 104);
-    assert(peak_between(at + 64, at + 64 + CLICK) == 100 + CLICK_PEAK);
+    assert(file_n == at);
+    assert(i2s_click_feedback());
 
     /* The firmware's own clicker preference gates the output, per
      * transducer as on the iPod (dev_i2s.c click_gain_now): Off is silent on
@@ -181,6 +174,15 @@ int main(void)
     i2s_click();
     read_frames(path);
     assert(file_n == at);
+    assert(!i2s_click_feedback());
+
+    i2s_set_clicker_route(CLICKER_HEADPHONES);
+    i2s_set_route('s');
+    usleep(60000);
+    i2s_click();
+    read_frames(path);
+    assert(file_n == at);               /* jack-only: no PCM on external speaker */
+    assert(i2s_click_feedback());       /* piezo still drives haptic when on */
 
     /* A burst of same-source pulses is one tick, not a tazer buzz. */
     i2s_set_clicker_route(CLICKER_BOTH);

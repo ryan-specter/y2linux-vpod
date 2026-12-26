@@ -21,6 +21,7 @@
     "iap-auth-bypass": "catalog iap-auth-bypass/v0.2.0",
     "playback-queue": "catalog playback-queue/v0.2.0",
     "power-off": "vPod build",
+    "report-bug": "vPod build",
     "reprise-update": "vPod build",
     "usb-debug": "catalog usb-debug/v0.2.0",
     "voice-memos": "vPod build",
@@ -30,7 +31,7 @@
   "extensions": {
     "album-artists": "ccc9ceab4046b5b2c55615ca8ed0dfbf3f680e92524a0b0f3d47a74d5bed2d6b",
     "appearance": "ea8ff2b2e549b3b51744268cf37ef7d0f44bddfc8912788975fd6967b20f7030",
-    "better-keyboard": "6930aee7032645f739c5d94ed200b43f21f2400be69906ae06b1cff859af997a",
+    "better-keyboard": "4ccb8d0da3e73957dcbce61ea9d8169ed91e4cd30b5a12aca40890d3b75cb302",
     "bluetooth": "0cd1843aeb24905b63c56dbc8567193d9a5d2221302219d8ae16a3d806b8655d",
     "clicker-modes": "32d19d372a6b72e186ae9c69f77f4db60e51e2504e0639cc05d30af3243796da",
     "credits": "1e1e381ee092daef69fae7674f3362c608945c15ee357122795d9be5d1b91a5f",
@@ -45,11 +46,12 @@
     "iap-auth-bypass": "844076c5ca6d9603dae4ccfbe802ff924537be287dd50538ea5122e9b4c9afd3",
     "playback-queue": "063ef5538c8955680fe17ec27b7b85ff5554a64f000cf7105dcfc0729c6f7639",
     "power-off": "2c27ac0f4ccff63698c5c03bb728fae54164fd23014e36022bee1941867847ac",
+    "report-bug": "706c003cdf31e1a5370a7ef569a4e30bd12f57dbed28bfc64362bac51fb010d7",
     "reprise-update": "6d2f8ccf6a654fe9fb52fd3aeaf838e4b75be8c379503c1a6b07aecea220311a",
     "usb-debug": "532be6cc5bd5652193d995975154cca3c4d2f07676256bb439bd3603b2ead28b",
     "voice-memos": "c58583bef596540aa463548bdb166ba6b98b7c27cf6518b75222d7763b9567b6",
     "wifi": "50f03218507437a7c5ed11514fde897fdc69d823775ab5efdd8f8f216712bd2f",
-    "youtube-music": "d609935afad7c8a3fbcaa5842b3f5569741c7596634e00661180069918683ac7"
+    "youtube-music": "348a8f265d1fa6cc3199c8e65d690fc7a49a3bd412435c18b73f7c6d88d631ac"
   },
   "minimum_installer_version": "0.4.0",
   "tag": "v0.5.5",

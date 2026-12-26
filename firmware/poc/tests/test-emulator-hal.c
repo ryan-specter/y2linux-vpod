@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -26,6 +27,15 @@
 #define main podium_emulator_main
 #include "../podium-emulator.c"
 #undef main
+#include "../snapshot_guard.c"
+
+/* The test's panel has no graphics chip (panel.gpu stays NULL): these are only
+ * here to link. */
+int iridium_gpu_present_565(struct iridium_gpu *g, const uint16_t *p, int w, int h) { (void)g; (void)p; return w < h; }
+int iridium_gpu_present_565_native(struct iridium_gpu *g, const uint16_t *p, int w, int h) { (void)g; (void)p; return w < h; }
+int iridium_gpu_present_xrgb(struct iridium_gpu *g, const uint32_t *p, int w, int h) { (void)g; (void)p; return w < h; }
+int iridium_gpu_present_xrgb_native(struct iridium_gpu *g, const uint32_t *p, int w, int h) { (void)g; (void)p; return w < h; }
+void iridium_gpu_close(struct iridium_gpu *g) { (void)g; }
 
 /* ---- redirected files and fake monotonic time ---- */
 
@@ -43,6 +53,10 @@ static const char *T_LEVEL = "/tmp/podium-test-backlight-level";
 
 static long long g_fake_ms = 1000000;
 
+/* What a panel pixel shows at the moment the light is switched on. */
+static const uint32_t *g_pixel;
+static uint32_t g_pixel_when_lit;
+
 extern int __real_open(const char *path, int flags, ...);
 extern FILE *__real_fopen(const char *path, const char *mode);
 extern int __real_clock_gettime(clockid_t clk, struct timespec *ts);
@@ -56,8 +70,11 @@ int __wrap_open(const char *path, int flags, ...)
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
-    if (strcmp(path, "/sys/class/backlight/y2-backlight/brightness") == 0)
+    if (strcmp(path, "/sys/class/backlight/y2-backlight/brightness") == 0) {
         path = T_BACKLIGHT;
+        if (g_pixel)
+            g_pixel_when_lit = *g_pixel;
+    }
     else if (strcmp(path, "/run/podium/guest-power") == 0)
         path = T_GUEST_POWER;
     else if (strcmp(path, "/run/podium/guest-hold") == 0)
@@ -340,7 +357,124 @@ static void reset_state(void)
     drain_guest(tmp, sizeof tmp);
 }
 
+static void expect(int ok, const char *what)
+{
+    if (!ok) {
+        printf("FAIL: not so: %s\n", what);
+        exit(1);
+    }
+}
+
+/* The runner sends one picture, all of it in one colour. */
+static void guest_draws(struct panel *panel, struct surface *surface, uint16_t colour)
+{
+    static uint16_t row[320];
+    uint32_t head[FRAME_HEADER / 4] = { FRAME_MAGIC, 320u | 240u << 16 };
+    FILE *f = tmpfile();
+    for (int x = 0; x < 320; x++)
+        row[x] = colour;
+    if (!f || fwrite(head, 1, sizeof head, f) != sizeof head) {
+        printf("FAIL: no picture file\n");
+        exit(2);
+    }
+    for (int y = 0; y < 240; y++)
+        fwrite(row, sizeof row, 1, f);
+    fflush(f);
+    lseek(fileno(f), 0, SEEK_SET);
+    g_rt.fifo_fd = fileno(f);
+    if (fifo_message(panel, surface, &g_rt) != 1) {
+        printf("FAIL: the picture was not taken\n");
+        exit(1);
+    }
+    g_rt.fifo_fd = -1;
+    fclose(f);
+}
+
 /* ---- tests ---- */
+
+/* An iPod draws its lock screen's clock after its light went off. That picture,
+ * not the one from before, has to be on the panel when the light comes back. */
+static void test_dark_picture_shown_with_the_light(void)
+{
+    static uint32_t pixels[480 * 360];
+    static struct surface surface;
+    struct panel panel = { .fd = -1, .headless = 1, .pixels = pixels, .width = 480, .height = 360, .stride = 480 * 4 };
+    const uint32_t *middle = &pixels[180 * 480 + 240];
+    int upscale = g_guest_upscale;
+
+    reset_state();
+    g_guest_upscale = 0;
+    g_pixel = middle;
+    guest_draws(&panel, &surface, 0xf800);
+    expect((*middle & 0xffffff) == 0xff0000, "a lit screen shows the picture at once");
+
+    /* Locked, the light goes off, then the clock is drawn, and drawn again. */
+    hal.held = 1;
+    guest_hold_write(1);
+    hal.guest_lit = 1;
+    hal_event(FRAMEOUT_EVENT_BACKLIGHT, 0);
+    guest_draws(&panel, &surface, 0x07e0);
+    guest_draws(&panel, &surface, 0x001f);
+    expect((*middle & 0xffffff) == 0xff0000, "nothing is scaled while the light is off");
+
+    send_key(KEY_ENTER, 1);
+    hal_poll(&g_rt);
+    expect(read_int_file(T_BACKLIGHT) > 0, "a press lights a locked screen");
+    expect((g_pixel_when_lit & 0xffffff) == 0x0000ff, "the newest picture is there before the light");
+    send_key(KEY_ENTER, 0);
+    expect_guest_empty("a locked press stays out of the iPod");
+
+    /* Iridium's own page takes the screen: the iPod's picture must not return. */
+    advance_ms(60000);
+    hal_poll(&g_rt);
+    guest_draws(&panel, &surface, 0x07e0);
+    memset(ui_back, 0, sizeof ui_back);
+    panel_present_ui(&panel);
+    backlight_write(32);
+    expect((*middle & 0xffffff) == 0, "a page of Iridium's stays when the light comes on");
+
+    g_pixel = NULL;
+    g_guest_upscale = upscale;
+    reset_state();
+    printf("PASS: the picture drawn in the dark is lit\n");
+}
+
+/* An iPod that restarts itself, after an update for example, has turned its light
+ * off. The start screen has to be lit at once: files may be copied behind it. */
+static void test_restart_screen_is_lit(void)
+{
+    static uint32_t pixels[480 * 360], start[480 * 360];
+    struct panel panel = { .fd = -1, .headless = 1, .pixels = pixels, .width = 480, .height = 360, .stride = 480 * 4 };
+    char err[160];
+
+    reset_state();
+    hal.dark = 1;
+    set_backlight(0);
+    setenv("PODIUM_RUNNER", "/nonexistent/runner", 1);
+    g_pixel = &pixels[340 * 480 + 240];
+    g_pixel_when_lit = 0;
+    guest_start(&g_rt, &panel, "Restarting");
+    expect_backlight(32, "the start screen of an iPod that restarted itself");
+    expect(g_pixel_when_lit != 0, "the start screen is drawn before the light comes on");
+    g_pixel = NULL;
+    unsetenv("PODIUM_RUNNER");
+
+    /* A step that says how far it is gets a page, and the start screen returns
+     * after it. One that has nothing to do changes nothing. */
+    splash_render(&panel, "Restarting");
+    memcpy(start, pixels, sizeof start);
+    expect(run_progress_cmd(&panel, "Rockbox", "test", "true", "", err, sizeof err) == 1, "a quick step works");
+    expect(!memcmp(start, pixels, sizeof start), "a quick step shows no page");
+    last_screen.valid = 0;
+    run_progress_cmd(&panel, "Rockbox", "test", "echo '@progress 40 Copying'; sleep 0.3", "", err, sizeof err);
+    expect(memcmp(start, pixels, sizeof start) != 0, "a step with news shows its page");
+    splash_render(&panel, "Restarting");
+    expect(run_progress_cmd(&panel, "Rockbox", "test", "echo '@progress 40 Copying'; sleep 0.3; echo no; exit 1", "",
+                            err, sizeof err) == 0 && !strcmp(err, "no"), "a failed step gives its reason");
+    expect(!memcmp(start, pixels, sizeof start), "the start screen comes back after the page");
+    last_screen.valid = 0;
+    printf("PASS: the start screen is lit, and long steps show a page\n");
+}
 
 static void test_power_only_toggles_hold(void)
 {
@@ -1321,6 +1455,47 @@ static void test_card_boot_sector_fingerprint(void)
     printf("PASS: card boot-sector fingerprint\n");
 }
 
+/* The prewarm walk must pull a regular file into the page cache and skip a
+ * file larger than the 64 MiB cap, without writing either file. */
+static void test_classic_media_prewarm(void)
+{
+    const char *root = "/tmp/podium-test-prewarm";
+    const char *rock = "/tmp/podium-test-prewarm/.rockbox";
+    const char *small = "/tmp/podium-test-prewarm/.rockbox/rockbox.ipod";
+    char cmd[256];
+    int fd;
+    void *map;
+    unsigned char vec = 0;
+    struct stat st;
+
+    snprintf(cmd, sizeof cmd, "rm -rf %s && mkdir -p %s", root, rock);
+    if (system(cmd) != 0) {
+        printf("FAIL: could not make prewarm fixture\n");
+        exit(1);
+    }
+    fd = open(small, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0 || write(fd, "prewarm-bytes-0123456789", 24) != 24) {
+        printf("FAIL: could not write prewarm fixture\n");
+        exit(1);
+    }
+    close(fd);
+    classic_media_prewarm(root);
+    fd = open(small, O_RDONLY);
+    if (fd < 0 || fstat(fd, &st) != 0 || st.st_size != 24) {
+        printf("FAIL: prewarm fixture missing after walk\n");
+        exit(1);
+    }
+    map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0);
+    if (map == MAP_FAILED || mincore(map, (size_t)st.st_size, &vec) != 0 ||
+        (vec & 1) == 0) {
+        printf("FAIL: prewarm did not leave the fixture page resident\n");
+        exit(1);
+    }
+    munmap(map, (size_t)st.st_size);
+    close(fd);
+    printf("PASS: classic media prewarm fills the page cache\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1367,6 +1542,7 @@ int main(void)
     }
 
     test_card_boot_sector_fingerprint();
+    test_classic_media_prewarm();
     test_persistent_performance_flags();
     test_power_only_toggles_hold();
     test_locked_dark_button_wake();
@@ -1379,6 +1555,8 @@ int main(void)
     test_startup_hold_and_quick_menu();
     test_guest_timeout_and_redarken();
     test_host_power_inheritance();
+    test_dark_picture_shown_with_the_light();
+    test_restart_screen_is_lit();
 
     printf("test-emulator-hal: all tests passed\n");
     return 0;

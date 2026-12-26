@@ -379,12 +379,13 @@ static int ui_hint_width(const struct ui_hint *h, int n, int gap)
 {
     int w = 0;
     for (int i = 0; i < n; i++)
-        w += UI_BTN[h[i].glyph].w + 5 + ui_text_width(&UI_SMALL, h[i].label);
+        w += ui_button_w(h[i].glyph, &UI_SMALL) + 5 + ui_text_width(&UI_SMALL, h[i].label);
     return w + gap * (n > 0 ? n - 1 : 0);
 }
 
-/* Draw one centred line of glyph + label prompts, top at y_top. */
-static void ui_hint_row(struct panel *p, const struct ui_hint *h, int n, int y_top, uint32_t rgb)
+/* Draw one centred line of glyph + label prompts in a strip strip_h tall. */
+static void ui_hint_row(struct panel *p, const struct ui_hint *h, int n, int y_top, int strip_h,
+                        uint32_t rgb)
 {
     int gap = 16, total = ui_hint_width(h, n, gap);
     if (total > IR_UI_W - 2 * MARGIN) {
@@ -394,14 +395,12 @@ static void ui_hint_row(struct panel *p, const struct ui_hint *h, int n, int y_t
     int x = (IR_UI_W - total) / 2;
     if (x < MARGIN)
         x = MARGIN;
+    int baseline = y_top + (strip_h - UI_SMALL.height) / 2 + UI_SMALL.ascent;
     for (int i = 0; i < n; i++) {
-        const struct ui_btn_glyph *g = &UI_BTN[h[i].glyph];
-        for (int r = 0; r < g->h; r++)
-            for (int c = 0; c < g->w; c++)
-                ui_blend(p, x + c, y_top + r, rgb, g->data[r * g->w + c]);
-        x += g->w + 5;
+        ui_button_draw(p, h[i].glyph, x, baseline, &UI_SMALL, rgb);
+        x += ui_button_w(h[i].glyph, &UI_SMALL) + 5;
         int tw = ui_text_width(&UI_SMALL, h[i].label);
-        ui_text(p, &UI_SMALL, x, y_top + 13, h[i].label, rgb, tw + 1);
+        ui_text(p, &UI_SMALL, x, baseline, h[i].label, rgb, tw + 1);
         x += tw + gap;
     }
 }
@@ -616,7 +615,7 @@ static void render_watch_frame(struct panel *p, const struct vnc_info *vi,
     int fy = IR_UI_H - FOOT_H;
     ui_fill(p, 0, fy, IR_UI_W, 1, C_ROW_DIV);
     ui_fill(p, 0, fy + 1, IR_UI_W, FOOT_H - 1, C_FOOT);
-    ui_hint_row(p, hints, 3, fy + 7, C_DIM);
+    ui_hint_row(p, hints, 3, fy + 1, FOOT_H - 1, C_DIM);
 }
 
 static void render_msg_frame(struct panel *p, const char *line)

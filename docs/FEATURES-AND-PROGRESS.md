@@ -187,6 +187,8 @@ Full-size frames, the scripted key sequence, and the stub caveat are in [assets/
 
 ## Real-World Feature Matrix
 
+> **This table is a snapshot of 23 December 2026.** Many of its open rows have been used on a real Y2 since: click-wheel games, YouTube Music, Rockbox with music and films, Get More, and syncing a whole library. The current state is on the [progress page](https://ryan-specter.github.io/y2linux-vpod/progress/).
+
 Status below separates what has been seen on the physical **Y2** from what has been verified in **ARM/Linux VM rigs or host unit tests**. Live Y2 (`root@Y2_ADDRESS`) has been unreachable since `08:14Z` on `2026-12-23`, and paired real iPod Classic captures remain `not tested on real hardware`.
 
 | Feature | Real Y2 Hardware | ARM/Linux VM & Host Rig | Evidence / Commits | Open Gaps |

@@ -1637,7 +1637,7 @@ static int rockbox_choices(void)
 {
     int n = 0;
     for (int i = 0; i < N_SYSTEMS; i++)
-        n += rockbox_id(i) != NULL;
+        n += experience_allows(SYSTEMS[i].mode) && rockbox_id(i) != NULL;
     return n;
 }
 
@@ -3010,66 +3010,33 @@ static int run_vpod_name_set(const char *name)
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
-/* Type a line of text with the wheel. The wheel picks a character from the
- * strip (ending in the Return/Enter glyph), Center adds it or accepts on the
- * glyph, Left removes the last one, Play changes the set (abc, ABC, 123,
- * symbols), Next-track (Enter) accepts and Menu cancels. secret: show dots
- * instead of the text (the character being chosen is always shown).
- * hint: one line of small print under the field, may be NULL.
+/* Type a line of text with the wheel (iridium-entry.h has the buttons). secret:
+ * show stars instead of the text. hint: one line of small print while nothing is
+ * typed, may be NULL. initial: the text to start with; NULL for none.
  * Returns 1 when accepted (out holds the text), 0 when cancelled, -1 on stop. */
 static int text_entry_ex(struct panel *p, struct inputs *in, const char *title, const char *hint,
                          char *out, size_t len, int secret, const char *initial)
 {
-    int set = ir_charset_start_set(title), pos = 0;
+    struct ir_entry e;
+
     if (initial && initial != out)
         snprintf(out, len, "%s", initial);
     else if (!initial)
         out[0] = 0;
-    size_t n = strlen(out);
+    ir_entry_open(&e, out, len, ir_charset_start_set(title));
     for (;;) {
-        int enter = ir_charset_enter_index(set), choices = enter + 1;
-        char shown[80];
-        size_t k;
-        for (k = 0; k < n && k < sizeof(shown) - 1; k++)
-            shown[k] = secret ? '*' : out[k];
-        shown[k] = 0;
         struct ir_canvas c = ui_canvas();
-        ir_entry_screen(&c, title, title, hint, shown, set, pos, strncmp(title, "Search", 6) == 0);
+        long long now = now_ms();
+        ir_entry_screen(&c, title, hint, &e, secret, strncmp(title, "Search", 6) == 0, now);
         ui_present(p);
 
-        int key = key_press(in, 1000);
+        int key = key_press(in, IR_ENTRY_WAIT(now));
         if (key < 0)
             return -1;
-        if (key == KEY_UP)
-            pos = (pos - 1 + choices) % choices;
-        else if (key == KEY_DOWN)
-            pos = (pos + 1) % choices;
-        else if (key == KEY_PAGEUP)
-            pos = (pos - 4 + choices * 4) % choices;
-        else if (key == KEY_PAGEDOWN)
-            pos = (pos + 4) % choices;
-        else if (key == KEY_ENTER) {
-            if (pos == enter)
-                return 1;
-            if (pos == ir_charset_delete_index(set)) {
-                if (n)
-                    out[--n] = 0;
-            } else if (n + 1 < len) {
-                char ch = ir_charset_pick(set, pos);
-                out[n++] = ch;
-                out[n] = 0;
-                set = ir_charset_after_char(set, ch);
-            }
-        } else if (key == KEY_LEFT && n) {
-            out[--n] = 0;
-        } else if (key == KEY_PLAYPAUSE) {
-            set = (set + 1) % IR_CHARSET_COUNT;
-            pos = 0;
-        } else if (key == KEY_RIGHT || key == KEY_NEXTSONG) {
-            return 1;
-        } else if (key == KEY_BACK) {
+        if (key == KEY_BACK)
             return 0;                   /* keep typed text for the caller */
-        }
+        if (key ? ir_entry_key(&e, key, now_ms()) : ir_entry_held(&e, in->fd, in->count, now_ms()))
+            return 1;
     }
 }
 
@@ -4703,17 +4670,12 @@ static void extras_info_render(const struct ir_canvas *c, const char *title,
     const char *act = !strcmp(state, "installed") ? "Remove" :
                       !strcmp(state, "update") ? "Update" :
                       !strcmp(state, "staged") ? "Restart to Finish" : "Install";
-    const struct ui_btn_glyph *g = &UI_BTN[UG_OK];
+    int baseline = row + (row_h - UI_ROW.height) / 2 + UI_ROW.ascent;
+    int gw = ir_glyph_w(UG_OK, &UI_ROW);
     int aw = ir_text_width(&UI_ROW, act);
-    int ax = (c->w - (g->w + 6 + aw)) / 2;
-    int gy = row + (row_h - g->h) / 2 + 1;
-    for (int yy = 0; yy < g->h; yy++)
-        for (int xx = 0; xx < g->w; xx++) {
-            uint8_t a = g->data[yy * g->w + xx];
-            if (a >= 8)
-                ir_osos_blend(c->px, c->w, c->h, ax + xx, gy + yy, pal->ink, a);
-        }
-    ir_text(c, &UI_ROW, ax + g->w + 6, row + 17, act, pal->ink, aw + 4);
+    int ax = (c->w - (gw + aw)) / 2;
+    ir_glyph_draw(c, UG_OK, ax, baseline, &UI_ROW, pal->ink);
+    ir_text(c, &UI_ROW, ax + gw, baseline, act, pal->ink, aw + 4);
 }
 
 static int extras_info_page(struct panel *p, struct inputs *in, const char *kind,
@@ -5272,25 +5234,50 @@ static int has_guest_system(void)
     return 0;
 }
 
-/* Ask how much of the card the iPod gets, in 5 % steps from 10 to 90 %. *want
- * holds the choice; the sizes are MiB. ipod_used and other_used are what is on
- * each side now, or -1 on a card that is about to be erased. Returns 1 on
- * Center, 0 on Menu, -1 on stop. */
-static int space_page(struct panel *p, struct inputs *in, long total_mb, int *want,
+/* What the player's own Linux system keeps of a card of total_mb at least, for the programs
+ * and services that it installs: 8 GB, 4 GB on a 16 GB card, 2 GB up to 8 GB, and never more
+ * than half of a smaller card. iridium-split's linux_min() holds to the same numbers. */
+static long system_min_mb(long total_mb)
+{
+    long min = total_mb > 16384 ? 8192 : total_mb > 8192 ? 4096 : 2048;
+    return min * 2 > total_mb ? total_mb / 2 : min;
+}
+
+/* The highest 5 % step for the iPod: the first one that leaves the system min_mb or less. */
+static int space_top(long total_mb, long min_mb)
+{
+    int top = 95;
+    while (top > 10 && total_mb * (top - 5) / 100 >= total_mb - min_mb)
+        top -= 5;
+    return top;
+}
+
+/* Ask how much of the card the iPod gets, in 5 % steps from 10 % up to what leaves the
+ * system min_mb; the last step stops exactly there. *want holds the choice; the sizes are
+ * MiB. ipod_used and other_used are what is on each side now, or -1 on a card that is about
+ * to be erased. Returns 1 on Center, 0 on Menu, -1 on stop. */
+static int space_page(struct panel *p, struct inputs *in, long total_mb, long min_mb, int *want,
                       long ipod_used, long other_used)
 {
+    int top = space_top(total_mb, min_mb);
+
+    if (*want > top)
+        *want = top;
     for (;;) {
         char line[96];
         long ipod = total_mb * *want / 100;
+        int full = ipod >= total_mb - min_mb;
+        if (full)
+            ipod = total_mb - min_mb;
         const struct { const char *name; long mb, used; } side[2] = {
             {"iPod", ipod, ipod_used},
-            {only_system() >= 0 ? "Player system" : "Desktop & files", total_mb - ipod, other_used},
+            {only_system() >= 0 ? "Linux system" : "Desktop & files", total_mb - ipod, other_used},
         };
         struct ir_canvas c = ui_canvas();
         ir_sky_page(&c, "iPod Space");
         ir_text_centred(&c, &UI_HEAD, ui.w / 2, 62, "How much space for your iPod?", 0xFFFFFFu, ui.w - 24);
         IR_SKY_BAR3(&c, 13, 82, 294, CAP);
-        IR_SKY_BAR3(&c, 13, 82, 294 * *want / 100, USED);
+        IR_SKY_BAR3(&c, 13, 82, (int)(294 * ipod / total_mb), USED);
         for (int i = 0; i < 2; i++) {
             int y = 144 + i * 26;
             snprintf(line, sizeof line, "%.1f GB", side[i].mb / 1024.0);
@@ -5301,7 +5288,9 @@ static int space_page(struct panel *p, struct inputs *in, long total_mb, int *wa
                 ir_text(&c, &UI_SMALL, 300 - ir_text_width(&UI_SMALL, line), y, line, 0xF0F0F0u, 90);
             }
         }
-        ir_text_centred(&c, &UI_SMALL, ui.w / 2, 208, "Turn the wheel to assign space for your iPod.", 0xF0F0F0u, ui.w - 24);
+        snprintf(line, sizeof line, full ? "Linux keeps at least %.3g GB for its programs."
+                                         : "Turn the wheel to assign space for your iPod.", min_mb / 1024.0);
+        ir_text_centred(&c, &UI_SMALL, ui.w / 2, 208, line, 0xF0F0F0u, ui.w - 24);
         ir_text_centred(&c, &UI_SMALL, ui.w / 2, 224, "Press {OK} to continue.", 0xF0F0F0u,
                         ui.w - 24);
         ui_present(p);
@@ -5316,7 +5305,7 @@ static int space_page(struct panel *p, struct inputs *in, long total_mb, int *wa
             *want -= 5;
         else if (key == KEY_DOWN || key == KEY_PAGEDOWN || key == KEY_RIGHT)
             *want += 5;
-        *want = *want < 10 ? 10 : *want > 90 ? 90 : *want;
+        *want = *want < 10 ? 10 : *want > top ? top : *want;
     }
 }
 
@@ -5404,7 +5393,7 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb, 
             continue;
         }
         snprintf(host, sizeof host, "windows");
-        int go = space_page(p, in, card_mb, &want, -1, -1);
+        int go = space_page(p, in, card_mb, system_min_mb(card_mb), &want, -1, -1);
         if (go < 0)
             return;
         if (!go)
@@ -5525,7 +5514,10 @@ static void storage_page(struct panel *p, struct inputs *in)
         return;
     }
     int want = (pct + 2) / 5 * 5;
-    if (space_page(p, in, lin + vp, &want, vp_used, lin_used) != 1 || want == (pct + 2) / 5 * 5)
+    /* A card that gave the system less than today's minimum keeps that as its limit. */
+    long min = system_min_mb(lin + vp);
+    if (space_page(p, in, lin + vp, lin < min ? lin : min, &want, vp_used, lin_used) != 1 ||
+        want == (pct + 2) / 5 * 5)
         return;
     char cmd[96], plan[512], text[600];
     busy_render(p, "iPod Space", "Checking Files", NULL);
@@ -5539,7 +5531,7 @@ static void storage_page(struct panel *p, struct inputs *in)
         return;
     }
     snprintf(text, sizeof(text),
-             "Change iPod space?\n\n%.1f GB for your iPod, %.1f GB for other files. Your files stay. "
+             "Change iPod space?\n\n%.1f GB for your iPod, %.1f GB for the Linux system. Your files stay. "
              "Your Y2 restarts to make the change%s. Keep it plugged in.",
              pvp / 1024.0, plin / 1024.0, move > 256 ? ", which can take several minutes" : "");
     if (!confirm_page(p, in, IR_SYM_CARD, "iPod Space", text, "Change and Restart"))

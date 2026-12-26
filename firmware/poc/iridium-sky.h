@@ -53,8 +53,6 @@ IR_SKY_FN void ir_sky_page(const struct ir_canvas *c, const char *title)
     ir_text_centred(c, &UI_TITLE, c->w / 2, 15, title, 0xD8D8D8u, c->w - 90);
     ir_osos_battery_state(&pct, &mark);
     int n = IR_OSOS_BATT_W * IR_OSOS_BATT_H, level = pct < 0 ? 18 : pct * 22 / 100;
-    if (mark == IR_BATT_PLUG && pct >= 95)
-        level = 22;
     level = level < 0 ? 0 : level > 22 ? 22 : level;
     ir_sky_image(c, c->w - 31, 4, IR_OSOS_BATT_W, IR_OSOS_BATT_H, IR_SKY_BATT + level * n,
                  IR_SKY_BATT_A + level * n);
@@ -233,6 +231,7 @@ IR_SKY_FN void ir_sky_message(const struct ir_canvas *c, const char *title, int 
  * measured on a guest frame of a stock question. */
 #define IR_DIALOG_MAX 3
 #define IR_DIALOG_BAR 175       /* the silver bar's top */
+#define IR_DIALOG_CHIP_H IR_OSOS_BAR_WHITE_WELL_LEFTCAP_H
 /* Draw the dialog with the blue pill smoothly positioned at pos_x256
  * (fixed-point slot index, 256 per option from choice[n-1] left to choice[0]
  * right). Subtle rubber-band clamp past either end matches iPod/RepriseOS. */
@@ -293,7 +292,7 @@ IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const 
     for (int i = 0; i < n; i++) {
         int gw = 0;
         if (choice[i].glyph >= 0 && choice[i].glyph < UG_COUNT)
-            gw = UI_BTN[choice[i].glyph].w + 6;
+            gw = ir_glyph_w(choice[i].glyph, &UI_TITLE) + 5;
         wide += w[i] = gw + ir_text_width(&UI_TITLE, choice[i].label) + pad;
     }
     if (wide > c->w - 44) {         /* long names: drop glyphs, then close up */
@@ -308,7 +307,9 @@ IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const 
         }
     }
     int x0 = (c->w - wide) / 2, x = x0;
-    int opt_y = bar + (dark ? 28 : 13);
+    int tray_h = dark ? IR_OSOS_OVERLAY_H : IR_SKY_DIALOG_M_H;
+    int opt_y = bar + (tray_h - IR_DIALOG_CHIP_H) / 2;
+    int baseline = opt_y + (IR_DIALOG_CHIP_H - UI_TITLE.height) / 2 + UI_TITLE.ascent;
     for (int i = n - 1; i >= 0; i--) {
         left_x[i] = x;
         x += w[i];
@@ -337,26 +338,16 @@ IR_SKY_FN void ir_dialog_at(const struct ir_canvas *c, const char *title, const 
     }
     x = x0;
     for (int i = n - 1; i >= 0; x += w[i--]) {
-        int gw = 0, gh = 0;
-        const uint8_t *gd = NULL;
-        if (glyphs && choice[i].glyph >= 0 && choice[i].glyph < UG_COUNT) {
-            gw = UI_BTN[choice[i].glyph].w;
-            gh = UI_BTN[choice[i].glyph].h;
-            gd = UI_BTN[choice[i].glyph].data;
-        }
+        int gw = 0;
+        if (glyphs && choice[i].glyph >= 0 && choice[i].glyph < UG_COUNT)
+            gw = ir_glyph_w(choice[i].glyph, &UI_TITLE) + 5;
         int tw = ir_text_width(&UI_TITLE, choice[i].label);
-        int tx = x + (w[i] - (gw ? gw + 6 : 0) - tw) / 2;
-        if (gd) {
-            int gy = bar + (dark ? 30 : 17);
-            for (int yy = 0; yy < gh; yy++)
-                for (int xx = 0; xx < gw; xx++) {
-                    uint8_t a = gd[yy * gw + xx];
-                    if (a >= 8)
-                        ir_osos_blend(c->px, c->w, c->h, tx + xx, gy + yy, 0xFFFFFFu, a);
-                }
-            tx += gw + 6;
+        int tx = x + (w[i] - gw - tw) / 2;
+        if (glyphs && choice[i].glyph >= 0 && choice[i].glyph < UG_COUNT) {
+            ir_glyph_draw(c, choice[i].glyph, tx, baseline, &UI_TITLE, 0xFFFFFFu);
+            tx += gw;
         }
-        ir_text(c, &UI_TITLE, tx, opt_y + (dark ? 17 : 19), choice[i].label, 0xFFFFFFu, tw + 4);
+        ir_text(c, &UI_TITLE, tx, baseline, choice[i].label, 0xFFFFFFu, tw + 4);
     }
 }
 

@@ -44,7 +44,9 @@ is lost.
 
 ## What may be said and shown
 
-- A feature is described as working only if `docs/evidence/` proves it. `/progress/` says so for every feature,
+- A feature is described as working only if a note in `docs/evidence/` says so: what the project's owner does with
+  their own Y2 first, then what other owners report in public, then our own recordings. A newer report beats an
+  older one, and the test bench never proves a player. `/progress/` says so for every feature,
   and it is the only page that does: other pages link to `/progress/` or `/progress/#limits` (the known problems)
   and don't repeat states, dates or limits. A guide may warn of a known problem at the step where the reader
   would run into it. Such a warning is written with `warn('feature', ...)` in `tools/site/pages.py`: it asks
@@ -59,6 +61,13 @@ is lost.
   copying without iTunes, themes from themes.rockbox.org and hidden folders on Mac and Linux.
 - No download is offered until there is a public package.
 - The player on the pages is the silver Y2 itself, never a drawing. Its wheel carries the symbols printed on the real one.
+- No page says or shows that jumping inside a film works, in any firmware, until the row "Jump to another place in a
+  film" says so. Rockbox and RockPod play films; RepriseOS stutters.
+- The microSD card goes in last: take it out, install, let the player start, read what happens to the card, put it in.
+  Every guide says it with `card_out()` and `card_in()` in `pages.py`, with the picture of a card in two parts. The
+  sizes stand once, in `CARD_SIZES`, and follow the set-up program.
+- Iridium's set-up and screens are in English only. The iPod's own Language page comes after the set-up, when the
+  iPod starts for the first time, and pictures and steps stand in that order.
 - FM radio and voice recording are not supported yet. Every page that comes near them says so and links to `ipod-classic/#not-yet`.
 - Pictures come from the running software. Those in `www/assets/wheel/` are RepriseOS 0.5.5 on the
   test bench, 320x240, on 23 December 2026, with a library of public-domain titles whose covers were
@@ -82,8 +91,9 @@ the file. Whoever tests something changes the row, not the page:
 2. Change the row: state, date, how it was seen, the note, and what is missing, in words for somebody who only owns the player.
 3. Run `python3 tools/site/progress.py`, then `python3 tools/site/gen.py`, and commit both.
 
-There are four states. *Works on the Y2* needs a camera, a microphone or the computer at the other end, on that day; look
-at the picture yourself. *Works in part* also covers what only a copy of the player's own screen shows. *Known problem*
+There are four states. *Works on the Y2* needs somebody who uses it on their own Y2 (`owner`, `public`), or a camera, a
+microphone or the computer at the other end; look at the picture yourself. An owner's report goes into a note under
+`docs/evidence/` with its date, what was done, the firmware and the result, without a name or a quote. *Works in part* also covers what only a copy of the player's own screen shows. *Known problem*
 rows become the list at `#limits`. *Not checked on the Y2 yet* covers everything that has only run on the bench or
 isn't built. `To map: ...` in the last column puts a feature under "Still to be mapped out". The check refuses a row
 without proof, with a missing or uncommitted note, or with a claim its proof doesn't carry.

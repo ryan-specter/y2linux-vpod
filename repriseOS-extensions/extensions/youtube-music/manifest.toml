@@ -1,7 +1,7 @@
 id = "youtube-music"
 name = "YouTube Music"
 description = "Search YouTube Music and download songs and playlists to this iPod."
-version = "0.4.0"
+version = "0.5.0"
 author = "vPod contributors"
 license = "GPL-3.0-only"
 repository = "https://github.com/ryan-specter/y2linux-vpod"
@@ -12,3 +12,26 @@ category = "media"
 [[module]]
 name = "main"
 trigger = "always"
+
+# Its row in Extras > Apps, the list of the Homebrew extension (app.c).
+[libraries]
+optional = ["reprise"]
+
+[[asset]]
+name = "app-manifest"
+file = "app/Manifest.plist"
+
+[[asset]]
+name = "app-program"
+file = "app/youtube-music.eapp"
+
+[[asset]]
+name = "app-icon"
+file = "app/icon.raw.lcd5"
+
+[[site]]
+name = "games_list_event" # an event of the page behind Games and Apps, in its table of functions
+address = 0x0899c8a8
+kind = "vtable"
+expected = 0x0812a070
+argc = 2

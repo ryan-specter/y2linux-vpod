@@ -59,7 +59,4 @@ int vpu_finished(int *bad);
 /* Stop the picture being decoded, if any, and wait until nothing writes to its
  * planes any more. It is not reported by vpu_finished(). */
 void vpu_abort(void);
-
-/* Called on the decoder's thread after each picture, to wake a sleeping core. */
-void vpu_set_wake(void (*wake)(void));
 #endif

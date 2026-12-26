@@ -1118,7 +1118,8 @@ static uint64_t host_ns(void) {
 
 void mach_click(void) {
     if (g_dev_replay) return;
-    if (i2s_click())
+    i2s_click();
+    if (i2s_click_feedback())
         frameout_event(FRAMEOUT_EVENT_CLICK, CLICK_US);
 }
 
