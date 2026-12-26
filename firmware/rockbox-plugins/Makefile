@@ -21,18 +21,26 @@ OUT         := build
 
 # Freestanding ARMv5TE soft-float flags matching Rockbox 4.0 ipod6g (ARM926EJ-S).
 # -marm ensures hypercall UDF 0xe7f600f5 is always a 32-bit ARM instruction.
+# Better Keyboard's character sets are the RepriseOS extension's own sets.c,
+# compiled in unchanged (never copied). Its shared header comes first so
+# sets.h's #include "better_keyboard.h" finds the shared one, not this folder's.
+KEYBOARD_DIR    := ../../repriseOS-extensions/extensions/better-keyboard
+KEYBOARD_SHARED := ../../repriseOS-extensions/extensions/shared
+KEYBOARD_SRCS   := $(KEYBOARD_DIR)/sets.c
+KEYBOARD_INC    := -I$(KEYBOARD_SHARED) -I$(KEYBOARD_DIR)
+
 ARM_CFLAGS  := -mcpu=arm926ej-s -marm -mfloat-abi=soft \
                -ffreestanding -nostdlib -fno-pic -fno-pie -fno-builtin \
                -ffunction-sections -fdata-sections -fomit-frame-pointer \
-               -std=c11 -Os -Wall -Wextra -Werror
+               -std=c11 -Os -Wall -Wextra -Werror $(KEYBOARD_INC)
 ARM_LDFLAGS := -T rb_plugin.lds -nostdlib -Wl,--gc-sections -Wl,--build-id=none -Wl,--no-warn-rwx-segments
 
-HOST_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -DRB_HOST_TEST -I.
+HOST_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -DRB_HOST_TEST $(KEYBOARD_INC) -I.
 
 COMMON_ARM  := rb_crt0.c rb_radio.c
 
-ROCKS       := $(OUT)/wi-fi.rock $(OUT)/bluetooth.rock $(OUT)/youtube_music.rock $(OUT)/themes.rock $(OUT)/credits.rock $(OUT)/power_off.rock $(OUT)/report_bug.rock
-TESTS       := $(OUT)/test_radio $(OUT)/test_wifi $(OUT)/test_bluetooth $(OUT)/test_youtube_music $(OUT)/test_themes $(OUT)/test_power_off $(OUT)/test_report_bug
+ROCKS       := $(OUT)/wi-fi.rock $(OUT)/bluetooth.rock $(OUT)/youtube_music.rock $(OUT)/themes.rock $(OUT)/credits.rock $(OUT)/power_off.rock $(OUT)/report_bug.rock $(OUT)/better_keyboard.rock
+TESTS       := $(OUT)/test_radio $(OUT)/test_wifi $(OUT)/test_bluetooth $(OUT)/test_youtube_music $(OUT)/test_themes $(OUT)/test_power_off $(OUT)/test_report_bug $(OUT)/test_better_keyboard
 
 .PHONY: all rocks test verify clean
 
@@ -64,6 +72,10 @@ $(OUT)/power_off.elf: $(COMMON_ARM) power_off.c rb_api.h rb_radio.h rb_plugin.ld
 $(OUT)/report_bug.elf: $(COMMON_ARM) report_bug.c report_bug_qr.h rb_api.h rb_plugin.lds | $(OUT)
 	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) report_bug.c -o $@
 
+$(OUT)/better_keyboard.elf: $(COMMON_ARM) better_keyboard.c better_keyboard.h $(KEYBOARD_SRCS) \
+		$(KEYBOARD_DIR)/sets.h $(KEYBOARD_SHARED)/better_keyboard.h rb_api.h rb_plugin.lds | $(OUT)
+	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) better_keyboard.c $(KEYBOARD_SRCS) -o $@
+
 $(OUT)/%.rock: $(OUT)/%.elf
 	$(ARM_OBJCOPY) -O binary $< $@
 
@@ -87,6 +99,10 @@ $(OUT)/test_power_off: tests/test_power_off.c rb_radio.c rb_radio.h | $(OUT)
 
 $(OUT)/test_report_bug: tests/test_report_bug.c report_bug.c report_bug_qr.h rb_api.h | $(OUT)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_report_bug.c -o $@
+
+$(OUT)/test_better_keyboard: tests/test_better_keyboard.c better_keyboard.c better_keyboard.h $(KEYBOARD_SRCS) \
+		$(KEYBOARD_DIR)/sets.h $(KEYBOARD_SHARED)/better_keyboard.h rb_api.h | $(OUT)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_better_keyboard.c better_keyboard.c $(KEYBOARD_SRCS) -o $@
 
 test: $(TESTS)
 	@for t in $(TESTS); do echo "=== $$t ==="; "./$$t" || exit 1; done

@@ -61,6 +61,7 @@ LINUX_PAYLOADS = {
 }
 
 ROCKBOX_ADDONS = [
+    ("better_keyboard", "Better Keyboard", "better_keyboard.rock"),
     ("credits", "Credits", "credits.rock"),
     ("bluetooth", "Bluetooth", "bluetooth.rock"),
     ("power_off", "Power Off", "power_off.rock"),

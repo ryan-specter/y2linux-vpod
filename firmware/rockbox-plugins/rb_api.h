@@ -42,6 +42,7 @@
 #define RB_CONTEXT_TREE     2
 #define RB_CONTEXT_MAINMENU 4
 #define RB_CONTEXT_LIST     6
+#define RB_CONTEXT_KEYBOARD 18
 
 /* Standard UI actions (apps/action.h). */
 #define RB_ACTION_NONE            0
@@ -56,6 +57,25 @@
 #define RB_ACTION_STD_CONTEXT     12
 #define RB_ACTION_STD_MENU        13
 #define RB_ACTION_STD_QUICKSCREEN 14
+
+/* Keyboard context actions (apps/action.h, keyboard section). */
+#define RB_ACTION_KBD_LEFT         97
+#define RB_ACTION_KBD_RIGHT        98
+#define RB_ACTION_KBD_CURSOR_LEFT  99
+#define RB_ACTION_KBD_CURSOR_RIGHT 100
+#define RB_ACTION_KBD_SELECT       101
+#define RB_ACTION_KBD_PAGE_FLIP    102
+#define RB_ACTION_KBD_DONE         103
+#define RB_ACTION_KBD_ABORT        104
+#define RB_ACTION_KBD_BACKSPACE    105
+#define RB_ACTION_KBD_UP           106
+#define RB_ACTION_KBD_DOWN         107
+#define RB_ACTION_KBD_MORSE_INPUT  108
+#define RB_ACTION_KBD_MORSE_SELECT 109
+
+/* Font ids (firmware/export/font.h). */
+#define RB_FONT_SYSFIXED (-1)
+#define RB_FONT_UI       12
 
 /* File open flags (Rockbox uses newlib's values; O_RDONLY is 0). */
 #define RB_O_RDONLY 0
@@ -339,6 +359,7 @@ struct rb_plugin_api {
     void (*lcd_clear_display)(void);
     int  (*lcd_getstringsize)(const unsigned char *str, int *w, int *h);
     void (*lcd_putsxy)(int x, int y, const unsigned char *string);
+    void (*lcd_setfont)(int font);
     void (*lcd_fillrect)(int x, int y, int width, int height);
     void (*lcd_set_foreground)(unsigned foreground);
     unsigned (*lcd_get_foreground)(void);

@@ -37,6 +37,7 @@ repriseOS-extensions/packages/
   youtube-music.rvx
   linux/youtube-music.tar.gz      rootfs payload for the youtube-music release
   rockbox/catalog-v1.tsv
+  rockbox/better_keyboard.rock
   rockbox/bluetooth.rock
   rockbox/credits.rock
   rockbox/power_off.rock
@@ -185,6 +186,7 @@ credits<TAB>Credits<TAB>1.0.0<TAB><sha256><TAB>1234<TAB>credits.rock
 - Where the build has a plugin loader but a different ABI, it generates a tiny hypercall plugin carrying that build's own header for the same host page.
 - A fork without a plugin loader, including PodBox 26.12.19, cannot load `.rock` plugins; its host Quick Menu remains available with Menu/Back + Select/OK.
 - `report_bug.rock` draws its QR code with the LCD calls in the theme's foreground and background and its current font; the pages need no Linux call. On a fork with a plugin loader but a different ABI, `iridium-rockbox-addons` generates an opener for host page 6.
+- `better_keyboard.rock` is the Rockbox Better Keyboard add-on: the same sets (abc, ABC, 123) as the RepriseOS extension, compiled from the same `sets.c`, drawn in the theme's foreground and background colours with its font, and a `More` key that opens Rockbox's own full keyboard. It has no host page, so a Rockbox build with a different plugin ABI gets no copy (it is native-only, like Get Themes, Credits and Power Off). `bk_input()` in `firmware/rockbox-plugins/better_keyboard.h` takes the same arguments as `kbd_input()`.
 - The Bluetooth and Wi-Fi add-ons are a work in progress. Bluetooth, Wi-Fi and Audio Output settings are always available at any time on any firmware from the host Quick Menu with Menu/Back + Select/OK.
 
 Rockbox add-ons update in place and are not removed by `--remove`; the next `--update-all` stages them again. Path-like or `..` ids and filenames are rejected when the catalog is read and again before copying.

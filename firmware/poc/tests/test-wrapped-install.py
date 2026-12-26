@@ -104,7 +104,8 @@ if rockpod_zip.is_file():
                 fail(f"a fork with plugins must get the {name} add-on")
         if (apps / "bluetooth.rock").stat().st_size != 56:
             fail("a fork with a different plugin ABI must get the generated hypercall fallback")
-        if (apps / "credits.rock").exists() or (apps / "power_off.rock").exists():
+        if ((apps / "credits.rock").exists() or (apps / "power_off.rock").exists()
+                or (apps / "better_keyboard.rock").exists()):
             fail("native-only add-ons were copied to a fork with a different plugin ABI")
 else:
     print("skip: no cached fork Rockbox zip")

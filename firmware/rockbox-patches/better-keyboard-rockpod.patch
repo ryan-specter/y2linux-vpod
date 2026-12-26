@@ -1,0 +1,315 @@
+diff --git a/apps/recorder/keyboard.c b/apps/recorder/keyboard.c
+--- a/apps/recorder/keyboard.c
++++ b/apps/recorder/keyboard.c
+@@ -406,7 +406,311 @@ static void kbd_move_picker_horizontal(struct keyboard_parameters *pm,
+ static void kbd_move_picker_vertical(struct keyboard_parameters *pm,
+                                      struct edit_state *state, int dir);
+ 
++#ifdef HAVE_LCD_COLOR
++/* Better Keyboard: the RepriseOS sets (abc, ABC, 123) in the theme's own
++ * colours and font. More, the last key of 123, returns to the caller so
++ * kbd_input() opens Rockbox's own keyboard grid with the text so far. */
++#define BK_COLS 8
++#define BK_WIDE 3
++static const char * const bk_sets[] = {
++    "abcdefghijklmnopqrstuvwxyz",
++    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
++    "1234567890-/:;()$&@\".,?!'[]{}#%^*+=_\\|~<>`",
++};
++static char bk_tray_buf[KBD_BUF_SIZE];
++
++static int bk_len(const char *s)
++{
++    int n = 0;
++
++    while (s[n])
++        n++;
++    return n;
++}
++
++static void bk_copy(char *dst, int cap, const char *src)
++{
++    int i = 0;
++
++    while (src[i] && i + 1 < cap) {
++        dst[i] = src[i];
++        i++;
++    }
++    dst[i] = 0;
++}
++
++static int bk_keys(int set)
++{
++    return bk_len(bk_sets[set]) + BK_WIDE + (set == 2 ? 1 : 0);
++}
++
++static void bk_label(int set, int key, char *out, int cap)
++{
++    int n = bk_len(bk_sets[set]);
++
++    if (key == n + BK_WIDE)
++        bk_copy(out, cap, "More");
++    else if (key == n)
++        bk_copy(out, cap, "space");
++    else if (key == n + 1)
++        bk_copy(out, cap, "delete");
++    else if (key == n + 2)
++        bk_copy(out, cap, "Done");
++    else if (key >= 0 && key < n) {
++        out[0] = bk_sets[set][key];
++        out[1] = 0;
++    } else
++        out[0] = 0;
++}
++
++/* Use the theme's UI font; fall back to the built-in fixed font only when a
++ * large theme font cannot fit eight keys a row and six rows on the panel. */
++static void bk_fit_font(void)
++{
++    int w = 0, h = 0, max_w, i;
++    char label[16];
++    int cell = LCD_WIDTH >> 3;
++
++    lcd_setfont(FONT_UI);
++    lcd_getstringsize((const unsigned char *)"delete", &w, &h);
++    max_w = w;
++    for (i = 0; i < bk_keys(2); i++) {
++        bk_label(2, i, label, sizeof label);
++        lcd_getstringsize((const unsigned char *)label, &w, &h);
++        if (w > max_w)
++            max_w = w;
++    }
++    if (max_w > cell - 2 || (h + 4) * 6 + 24 > LCD_HEIGHT)
++        lcd_setfont(FONT_SYSFIXED);
++}
++
++static void bk_draw(const char *text, int set, int sel)
++{
++    unsigned fg = global_settings.fg_color, bg = global_settings.bg_color;
++    int w = 0, h = 0, fh, top, row_h, x, y, i, len = bk_len(text), start = 0;
++    int keys = bk_keys(set);
++    int cell = LCD_WIDTH >> 3;
++    char label[16];
++    const char *name = set == 0 ? "abc" : (set == 1 ? "ABC" : "123");
++
++    lcd_set_foreground(fg);
++    lcd_set_background(bg);
++    lcd_clear_display();
++
++    lcd_getstringsize((const unsigned char *)"M", &w, &h);
++    fh = h > 0 ? h : 8;
++
++    /* The text so far and a cursor; its tail when it is wider than the panel. */
++    lcd_getstringsize((const unsigned char *)text, &w, &h);
++    while (w + 6 > LCD_WIDTH - 12 && start < len) {
++        start++;
++        lcd_getstringsize((const unsigned char *)(text + start), &w, &h);
++    }
++    lcd_putsxy(6, 3, (const unsigned char *)(text + start));
++    if (6 + w + 1 < LCD_WIDTH - 4)
++        lcd_putsxy(6 + w + 1, 3, (const unsigned char *)"_");
++
++    top = 3 + fh + 6;
++    row_h = fh + 4;
++    for (i = 0; i < keys; i++) {
++        int row = i >> 3, col = i & 7;
++
++        bk_label(set, i, label, sizeof label);
++        lcd_getstringsize((const unsigned char *)label, &w, &h);
++        x = col * cell + ((cell - w) >> 1);
++        y = top + row * row_h + 1;
++        if (i == sel) {
++            /* The theme's selection: its ink as the bar, its ground for the
++             * label. */
++            lcd_set_foreground(fg);
++            lcd_fillrect(col * cell + 1, top + row * row_h, cell - 2, row_h - 2);
++            lcd_set_foreground(bg);
++            lcd_putsxy(x, y, (const unsigned char *)label);
++            lcd_set_foreground(fg);
++        } else {
++            lcd_putsxy(x, y, (const unsigned char *)label);
++        }
++    }
++
++    lcd_putsxy(6, LCD_HEIGHT - fh - 2, (const unsigned char *)name);
++    {
++        const char *hint = "Play: set  Menu: back";
++
++        lcd_getstringsize((const unsigned char *)hint, &w, &h);
++        x = LCD_WIDTH - 6 - w;
++        if (x < 0)
++            x = 0;
++        lcd_putsxy(x, LCD_HEIGHT - fh - 2, (const unsigned char *)hint);
++    }
++    lcd_update();
++}
++
++/* Returns 0 when Done finished, -1 when Menu left without a change, and 1
++ * when More asks kbd_input() to open the original grid with the text so far. */
++static int bk_tray(char *text, int buflen)
++{
++    int set = 0, sel = 0, ret = 1, done = 0, len, cap, pending = 0;
++
++    if (!text || buflen <= 0)
++        return 0;
++    cap = buflen - 1;
++    if (cap > KBD_BUF_SIZE - 1)
++        cap = KBD_BUF_SIZE - 1;
++    bk_copy(bk_tray_buf, cap + 1, text);
++    len = bk_len(bk_tray_buf);
++
++    while (!done) {
++        int keys = bk_keys(set), action;
++
++        if (sel >= keys)
++            sel = keys - 1;
++        bk_fit_font();
++        bk_draw(bk_tray_buf, set, sel);
++
++        action = pending;
++        pending = 0;
++        if (!action)
++            action = get_action(CONTEXT_KEYBOARD, HZ / 2);
++
++        switch (action) {
++        case ACTION_KBD_UP:
++            if (sel > 0)
++                sel--;
++            break;
++        case ACTION_KBD_DOWN:
++            if (sel + 1 < keys)
++                sel++;
++            break;
++        case ACTION_KBD_RIGHT:
++            if (len < cap) {
++                bk_tray_buf[len++] = ' ';
++                bk_tray_buf[len] = 0;
++            }
++            break;
++        case ACTION_KBD_LEFT: {
++            /* One press deletes one character; a quick repeat (held) clears. */
++            int next;
++
++            if (len > 0)
++                bk_tray_buf[--len] = 0;
++            next = get_action(CONTEXT_KEYBOARD, HZ / 3);
++            if (next == ACTION_KBD_LEFT) {
++                len = 0;
++                bk_tray_buf[0] = 0;
++            } else if (next)
++                pending = next;
++            break;
++        }
++        case ACTION_KBD_DONE:
++            set++;
++            if (set >= 3)
++                set = 0;
++            sel = 0;
++            break;
++        case ACTION_KBD_ABORT:
++            done = 1;
++            ret = -1;
++            break;
++        case ACTION_KBD_SELECT: {
++            /* Center: wait for its release to tell a short press from a hold.
++             * The release is ACTION_KBD_MORSE_SELECT (Select|Release in
++             * Rockbox's keyboard map), whatever the Morse setting is. */
++            int waited = 0, released = 0;
++
++            while (waited < HZ * 6 / 10) {
++                int a = get_action(CONTEXT_KEYBOARD, HZ / 10);
++
++                if (a == ACTION_KBD_MORSE_SELECT || a == ACTION_KBD_SELECT) {
++                    released = 1;
++                    break;
++                }
++                if (a == ACTION_NONE) {
++                    waited += HZ / 10;
++                    continue;
++                }
++                pending = a;
++            }
++            if (!released) {
++                /* Held Center means Done. Consume its release so it does not
++                 * look like a new press. */
++                int i;
++
++                for (i = 0; i < 10; i++) {
++                    int a = get_action(CONTEXT_KEYBOARD, HZ / 10);
++
++                    if (a == ACTION_KBD_MORSE_SELECT || a == ACTION_KBD_SELECT)
++                        break;
++                }
++                done = 1;
++                ret = 0;
++                break;
++            }
++            if (sel == bk_len(bk_sets[set]) + BK_WIDE) {
++                /* More: the original grid, with the text so far. */
++                bk_copy(text, cap + 1, bk_tray_buf);
++                return 1;
++            }
++            {
++                int n = bk_len(bk_sets[set]);
++
++                if (sel < n) {
++                    if (len < cap) {
++                        bk_tray_buf[len++] = bk_sets[set][sel];
++                        bk_tray_buf[len] = 0;
++                    }
++                } else if (sel == n) {
++                    if (len < cap) {
++                        bk_tray_buf[len++] = ' ';
++                        bk_tray_buf[len] = 0;
++                    }
++                } else if (sel == n + 1) {
++                    if (len > 0)
++                        bk_tray_buf[--len] = 0;
++                } else if (sel == n + 2) {
++                    done = 1;
++                    ret = 0;
++                }
++            }
++            break;
++        }
++        default:
++            if (action != ACTION_NONE)
++                default_event_handler(action);
++            break;
++        }
++    }
++
++    if (ret == 0 || ret == 1)
++        bk_copy(text, cap + 1, bk_tray_buf);
++    else
++        splash(HZ / 2, ID2P(LANG_CANCEL));
++    return ret;
++}
++#endif /* HAVE_LCD_COLOR */
++
++
++#if defined(HAVE_LCD_COLOR)
++int kbd_input(char* text, int buflen, ucschar_t *kbd)
++{
++    int tray;
++
++    if (!text || buflen <= 0)
++        return kbd_grid(text, buflen, kbd);
++    tray = bk_tray(text, buflen);
++    if (tray == 0)
++        return 0;
++    if (tray < 0)
++        return -1;
++    return kbd_grid(text, buflen, kbd);
++}
++#else
+ int kbd_input(char* text, int buflen, ucschar_t *kbd)
++{
++    return kbd_grid(text, buflen, kbd);
++}
++#endif
++
++static int kbd_grid(char* text, int buflen, ucschar_t *kbd)
+ {
+     bool done = false;
+     struct keyboard_parameters * const param = kbd_param;
