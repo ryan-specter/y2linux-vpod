@@ -256,7 +256,8 @@ opens Iridium's own FM player instead:
   EBUSY. The Y2 driver (`y2-cs43131.c`, `y2_output_put`) refuses
   `Speaker Switch on` while the headphone plug is in, so a `speaker` route
   falls back to the wired headphones and the page shows **Playing on: Wired
-  headphones**. Bluetooth routes play to their BlueALSA PCM.
+  headphones**. Bluetooth routes target their BlueALSA PCM (not tried on the
+  device yet).
 - The player matches the active Iridium Light/Dark theme and accent.
 
 Checked on the Y2 on 26 December 2026 (evidence
