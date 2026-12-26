@@ -31,8 +31,8 @@ HOST_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -DRB_HOST_TEST -I.
 
 COMMON_ARM  := rb_crt0.c rb_radio.c
 
-ROCKS       := $(OUT)/wi-fi.rock $(OUT)/bluetooth.rock $(OUT)/youtube_music.rock $(OUT)/credits.rock $(OUT)/power_off.rock
-TESTS       := $(OUT)/test_radio $(OUT)/test_wifi $(OUT)/test_bluetooth $(OUT)/test_youtube_music $(OUT)/test_power_off
+ROCKS       := $(OUT)/wi-fi.rock $(OUT)/bluetooth.rock $(OUT)/youtube_music.rock $(OUT)/credits.rock $(OUT)/power_off.rock $(OUT)/report_bug.rock
+TESTS       := $(OUT)/test_radio $(OUT)/test_wifi $(OUT)/test_bluetooth $(OUT)/test_youtube_music $(OUT)/test_power_off $(OUT)/test_report_bug
 
 .PHONY: all rocks test verify clean
 
@@ -58,6 +58,9 @@ $(OUT)/credits.elf: $(COMMON_ARM) credits.c credits_data.h rb_api.h rb_radio.h r
 $(OUT)/power_off.elf: $(COMMON_ARM) power_off.c rb_api.h rb_radio.h rb_plugin.lds | $(OUT)
 	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) power_off.c -o $@
 
+$(OUT)/report_bug.elf: $(COMMON_ARM) report_bug.c report_bug_qr.h rb_api.h rb_plugin.lds | $(OUT)
+	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) report_bug.c -o $@
+
 $(OUT)/%.rock: $(OUT)/%.elf
 	$(ARM_OBJCOPY) -O binary $< $@
 
@@ -75,6 +78,9 @@ $(OUT)/test_youtube_music: tests/test_youtube_music.c ytm_model.c youtube_music.
 
 $(OUT)/test_power_off: tests/test_power_off.c rb_radio.c rb_radio.h | $(OUT)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_power_off.c rb_radio.c -o $@
+
+$(OUT)/test_report_bug: tests/test_report_bug.c report_bug.c report_bug_qr.h rb_api.h | $(OUT)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_report_bug.c -o $@
 
 test: $(TESTS)
 	@for t in $(TESTS); do echo "=== $$t ==="; "./$$t" || exit 1; done

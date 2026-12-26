@@ -42,6 +42,7 @@ OWN = [
     ("ext-diag", ROOT / "firmware" / "rvx" / "ext-diag" / "build" / "ext-diag.rvx"),
     ("extension-manager", GUEST_EXT / "extension-manager.rvx"),
     ("power-off", GUEST_EXT / "power-off.rvx"),
+    ("report-bug", ROOT / "repriseOS-extensions" / "extensions" / "report-bug" / "build" / "report-bug.rvx"),
     ("reprise-update", GUEST_EXT / "reprise-update.rvx"),
     ("voice-memos", GUEST_EXT / "voice-memos.rvx"),
     ("wifi", GUEST_EXT / "wifi.rvx"),
@@ -62,6 +63,7 @@ ROCKBOX_ADDONS = [
     ("credits", "Credits", "credits.rock"),
     ("bluetooth", "Bluetooth", "bluetooth.rock"),
     ("power_off", "Power Off", "power_off.rock"),
+    ("report_bug", "Report a Bug", "report_bug.rock"),
     ("wi-fi", "Wi-Fi", "wi-fi.rock"),
     ("youtube_music", "YouTube Music", "youtube_music.rock"),
 ]

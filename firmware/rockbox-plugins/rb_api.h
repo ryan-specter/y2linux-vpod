@@ -9,9 +9,12 @@
  *   - text:      rb->kbd_input
  *   - messages:  rb->splash / rb->splashf
  *   - questions: rb->gui_syncyesno_run
+ *   - a page of its own: rb->lcd_* with the theme's own foreground and
+ *     background colours and current font (Report a Bug's QR codes)
  *
- * No LCD drawing, colour, font or bitmap pointers are exposed here so every
- * plugin renders entirely through the owner's active Rockbox theme.
+ * The list, menu and message calls keep the owner's active Rockbox theme; the
+ * lcd_* pointers exposed here are the same theme colours and font, for a
+ * screen the themed widgets cannot draw.
  *
  * Under -DRB_HOST_TEST the same struct field names and signatures compile on
  * a 64-bit host so plugin logic and UI flows can be unit-tested with mocks. */
@@ -172,11 +175,27 @@ struct rb_plugin_header {
  * Only the non-drawing UI, event and string functions are named; every other
  * slot is explicit byte padding verified by _Static_assert below. */
 struct rb_plugin_api {
-    uint8_t _pad_000[0x014];
+    const char *rbversion;                                                  /* 0x000 */
+    uint8_t _pad_004[0x014 - 0x004];
     void (*splash)(int ticks, const char *str);                             /* 0x014 */
     void (*splashf)(int ticks, const char *fmt, ...);                       /* 0x018 */
     void (*splash_progress)(int current, int total, const char *fmt, ...);  /* 0x01c */
-    uint8_t _pad_020[0x10c - 0x020];
+    uint8_t _pad_020[0x024 - 0x020];
+    void (*lcd_update)(void);                                               /* 0x024 */
+    void (*lcd_clear_display)(void);                                        /* 0x028 */
+    int  (*lcd_getstringsize)(const unsigned char *str, int *w, int *h);    /* 0x02c */
+    void (*lcd_putsxy)(int x, int y, const unsigned char *string);          /* 0x030 */
+    uint8_t _pad_034[0x05c - 0x034];
+    void (*lcd_setfont)(int font);                                          /* 0x05c */
+    void (*lcd_drawpixel)(int x, int y);                                    /* 0x060 */
+    uint8_t _pad_064[0x074 - 0x064];
+    void (*lcd_fillrect)(int x, int y, int width, int height);              /* 0x074 */
+    uint8_t _pad_078[0x080 - 0x078];
+    void (*lcd_set_foreground)(unsigned foreground);                        /* 0x080 */
+    unsigned (*lcd_get_foreground)(void);                                   /* 0x084 */
+    void (*lcd_set_background)(unsigned foreground);                        /* 0x088 */
+    unsigned (*lcd_get_background)(void);                                   /* 0x08c */
+    uint8_t _pad_090[0x10c - 0x090];
     void (*gui_synclist_init)(struct rb_gui_synclist *lists,
                               rb_list_get_name_fn callback_get_item_name,
                               void *data, bool scroll_all, int selected_size,
@@ -255,8 +274,20 @@ _Static_assert(sizeof(struct rb_menu_item_ex) == 12, "menu_item_ex size");
 _Static_assert(sizeof(struct rb_menu_callback_with_desc) == 12, "menu_cb size");
 _Static_assert(sizeof(struct rb_text_message) == 8, "text_message size");
 _Static_assert(sizeof(struct rb_plugin_api) == RB_PLUGIN_API_SIZE, "plugin_api size");
+_Static_assert(offsetof(struct rb_plugin_api, rbversion) == 0x000, "rbversion");
 _Static_assert(offsetof(struct rb_plugin_api, splash) == 0x014, "splash");
 _Static_assert(offsetof(struct rb_plugin_api, splashf) == 0x018, "splashf");
+_Static_assert(offsetof(struct rb_plugin_api, lcd_update) == 0x024, "lcd_update");
+_Static_assert(offsetof(struct rb_plugin_api, lcd_clear_display) == 0x028, "lcd_clear_display");
+_Static_assert(offsetof(struct rb_plugin_api, lcd_getstringsize) == 0x02c, "lcd_getstringsize");
+_Static_assert(offsetof(struct rb_plugin_api, lcd_putsxy) == 0x030, "lcd_putsxy");
+_Static_assert(offsetof(struct rb_plugin_api, lcd_setfont) == 0x05c, "lcd_setfont");
+_Static_assert(offsetof(struct rb_plugin_api, lcd_drawpixel) == 0x060, "lcd_drawpixel");
+_Static_assert(offsetof(struct rb_plugin_api, lcd_fillrect) == 0x074, "lcd_fillrect");
+_Static_assert(offsetof(struct rb_plugin_api, lcd_set_foreground) == 0x080, "lcd_set_foreground");
+_Static_assert(offsetof(struct rb_plugin_api, lcd_get_foreground) == 0x084, "lcd_get_foreground");
+_Static_assert(offsetof(struct rb_plugin_api, lcd_set_background) == 0x088, "lcd_set_background");
+_Static_assert(offsetof(struct rb_plugin_api, lcd_get_background) == 0x08c, "lcd_get_background");
 _Static_assert(offsetof(struct rb_plugin_api, gui_synclist_init) == 0x10c, "synclist_init");
 _Static_assert(offsetof(struct rb_plugin_api, gui_synclist_set_nb_items) == 0x110, "synclist_nb");
 _Static_assert(offsetof(struct rb_plugin_api, gui_synclist_set_icon_callback) == 0x118, "synclist_icon");
@@ -289,9 +320,19 @@ _Static_assert(offsetof(struct rb_plugin_api, kbd_input) == 0x5e8, "kbd_input");
 
 /* Host-side mockable API table (64-bit safe, same field names and types). */
 struct rb_plugin_api {
+    const char *rbversion;
     void (*splash)(int ticks, const char *str);
     void (*splashf)(int ticks, const char *fmt, ...);
     void (*splash_progress)(int current, int total, const char *fmt, ...);
+    void (*lcd_update)(void);
+    void (*lcd_clear_display)(void);
+    int  (*lcd_getstringsize)(const unsigned char *str, int *w, int *h);
+    void (*lcd_putsxy)(int x, int y, const unsigned char *string);
+    void (*lcd_fillrect)(int x, int y, int width, int height);
+    void (*lcd_set_foreground)(unsigned foreground);
+    unsigned (*lcd_get_foreground)(void);
+    void (*lcd_set_background)(unsigned foreground);
+    unsigned (*lcd_get_background)(void);
     void (*gui_synclist_init)(struct rb_gui_synclist *lists,
                               rb_list_get_name_fn callback_get_item_name,
                               void *data, bool scroll_all, int selected_size,

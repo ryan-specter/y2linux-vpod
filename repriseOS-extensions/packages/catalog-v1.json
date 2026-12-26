@@ -114,6 +114,28 @@
       ]
     },
     {
+      "id": "report-bug",
+      "name": "Report a Bug",
+      "description": "Show a QR code for the issue tracker and one for the Discord server, with the firmware's name and version to copy. Nothing is sent from the iPod.",
+      "author": "Ryan Specter",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.1.0",
+          "api": "2.12",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "report-bug.rvx",
+            "sha256": "706c003cdf31e1a5370a7ef569a4e30bd12f57dbed28bfc64362bac51fb010d7",
+            "size": 5300
+          }
+        }
+      ]
+    },
+    {
       "id": "reprise-update",
       "name": "Update RepriseOS",
       "description": "Asks the Iridium menu to install the latest RepriseOS from Wi-Fi.",
