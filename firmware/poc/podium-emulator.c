@@ -35,6 +35,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <math.h>
@@ -4508,8 +4509,12 @@ static int prepare_drive_before_guest(void)
     return 0;
 }
 
-static int runner_start(struct runtime *runtime)
+static int run_progress_cmd(struct panel *panel, const char *title, const char *log_tag,
+                            const char *cmd, const char *default_err, char *err, size_t err_sz);
+
+static int runner_start(struct runtime *runtime, struct panel *panel)
 {
+    char err[160];
     int pipefd[2];
     int audio_fd;
     pid_t pid;
@@ -4569,7 +4574,7 @@ static int runner_start(struct runtime *runtime)
     if (release_drive_share() != 0 ||
         (g_mode == MODE_ROCKBOX && g_guest_drive[0] && !drive_hfs && !getenv("PODIUM_DISK") &&
          access("/usr/bin/iridium-rbensure", X_OK) == 0 &&
-         system("/usr/bin/iridium-rbensure") != 0))
+         !run_progress_cmd(panel, "Rockbox", "rockbox", "/usr/bin/iridium-rbensure 2>&1", "", err, sizeof err)))
         return start_refuse(IR_SYM_CARD, "Your card is in use\n\nIf it's open on a computer, eject it "
                             "there. Then try again.");
     /* A Classic guest boots only its own 4 KiB-block disk. Given the Video
@@ -5247,9 +5252,13 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
     }
 }
 
+/* A helper that is done sooner than this and says nothing needs no page. */
+#define PROGRESS_PAGE_MS 700
+
 /* Run a helper that prints @progress lines and show how far it is on a
- * progress page. Returns 1 when the helper exited successfully; otherwise
- * fills err with its last plain line. */
+ * progress page; the iPod's start screen comes back after it. Returns 1 when
+ * the helper exited successfully; otherwise fills err with its last plain
+ * line. */
 static int run_progress_cmd(struct panel *panel, const char *title, const char *log_tag,
                             const char *cmd, const char *default_err, char *err, size_t err_sz)
 {
@@ -5257,7 +5266,7 @@ static int run_progress_cmd(struct panel *panel, const char *title, const char *
     struct ir_canvas c = { ui_back, UI_W, UI_H };
     char line[256], chunk[256];
     size_t used = 0;
-    uint64_t drawn = 0;
+    uint64_t drawn = 0, began = now_ms();
 
     snprintf(err, err_sz, "%s", default_err);
     FILE *f = popen(cmd, "r");
@@ -5266,7 +5275,7 @@ static int run_progress_cmd(struct panel *panel, const char *title, const char *
     for (;;) {
         struct pollfd pfd = { .fd = fileno(f), .events = POLLIN };
         uint64_t now = now_ms();
-        if (now - drawn >= 120) {
+        if (now - drawn >= 120 && (g.pct >= 0 || now - began >= PROGRESS_PAGE_MS)) {
             drawn = now;
             ir_progress_draw(&c, title, &g, (long long)now);
             panel_present_ui(panel);
@@ -5299,6 +5308,8 @@ static int run_progress_cmd(struct panel *panel, const char *title, const char *
         }
     }
     int status = pclose(f);
+    if (drawn && last_screen.valid && last_screen.symbol < 0)
+        splash_render(panel, last_screen.text);
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
@@ -5313,6 +5324,29 @@ static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
                             "IRIDIUM_LIBRARY_GUEST_STOPPED=1 /usr/bin/iridium-library sync 2>&1 || :; "
                             "fi; exit $rc",
                             "The game didn't install. Try again.", err, err_sz);
+}
+
+/* Songs from Iridium's YouTube Music page wait on the internal storage while an
+ * iPod runs, because the card is the iPod's then. Put them on the card and into
+ * the library before one starts again; "update" is there when the owner asked for
+ * that. What can't be added stays for the next start. */
+#define YT_QUEUE "/data/iridium/ytmusic"
+static void library_catch_up(struct panel *panel)
+{
+    char err[160];
+    glob_t songs = { 0 };
+    int waiting = glob(YT_QUEUE "/song.*/" "*.m4a", 0, NULL, &songs) == 0;
+
+    globfree(&songs);
+    if (access(YT_QUEUE "/update", F_OK) == 0)
+        waiting = 1;
+    if (!waiting || getenv("PODIUM_DISK_IMAGE") || access("/usr/bin/iridium-library", X_OK) != 0)
+        return;
+    unlink(YT_QUEUE "/update");
+    if (!run_progress_cmd(panel, "YouTube Music", "library",
+                          "IRIDIUM_LIBRARY_GUEST_STOPPED=1 /usr/bin/iridium-library add 2>&1",
+                          "songs are still waiting", err, sizeof err))
+        logline("library: %s", err);
 }
 
 /* The runner exited with RUNNER_EXIT_FORK_ROOT before its first frame: the
@@ -5468,12 +5502,15 @@ static int guest_start(struct runtime *runtime, struct panel *panel, const char 
     runtime_fresh(runtime);
     snprintf(heading, sizeof heading, "%s %s", doing, g_os_name);
     splash_render(panel, heading);
+    hal.dark = 0;                       /* an iPod that restarts itself turns its light off first */
+    backlight_write(32);
+    library_catch_up(panel);
     start_problem.text[0] = 0;
     retry_requested = 0;
     if (access(runner, X_OK) != 0)
         start_refuse(IR_SYM_ALERT, "%s can't start\n\nPart of its software is missing from your Y2. "
                      "Install it again with Innioasis Updater.", g_os_name);
-    else if (runner_start(runtime) == 0)
+    else if (runner_start(runtime, panel) == 0)
         return 1;
     if (stop_requested)
         return 0;                       /* start_setup(): Iridium has it now */
@@ -6235,21 +6272,13 @@ int main(int argc, char **argv)
              * up; its buttons start again or return to the selector, and a real
              * wedge is handled by the clock and input guards above. */
             if (!no_runner && runtime.frame_seen) {
-                /* The guest owns the panel, including its own lock and idle
-                 * screens. An unexpected exit must not replace that with the
-                 * Iridium selector: keep the last frame and restart the guest
-                 * in place. Reset the previous guest's frame and wedge state so
-                 * the new one is judged on its own frames. A clean power-off
-                 * and the Quick Menu's Shut down iPod still return to the
-                 * selector. */
-                logline("runner: guest exited; keeping the panel and restarting in place");
-                runtime_fresh(&runtime);
-                if (runner_start(&runtime) == 0) {
-                    guest_running = 1;
-                    guest_started = time(NULL);
-                    continue;
-                }
-                stop_requested = 1;
+                /* An unexpected end must not lead to the Iridium selector: the
+                 * iPod starts again behind its own start screen. A clean
+                 * power-off and the Quick Menu's Shut down iPod do lead there. */
+                logline("runner: guest exited; starting it again");
+                guest_running = guest_start(&runtime, &panel, "Restarting");
+                guest_started = time(NULL);
+                continue;
             }
         }
         if (!runtime.started && no_runner)

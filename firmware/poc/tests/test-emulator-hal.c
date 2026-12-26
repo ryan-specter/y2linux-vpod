@@ -26,6 +26,7 @@
 #define main podium_emulator_main
 #include "../podium-emulator.c"
 #undef main
+#include "../snapshot_guard.c"
 
 /* The test's panel has no graphics chip (panel.gpu stays NULL): these are only
  * here to link. */
@@ -434,6 +435,44 @@ static void test_dark_picture_shown_with_the_light(void)
     g_pixel = NULL;
     g_guest_upscale = upscale;
     reset_state();
+    printf("PASS: the picture drawn in the dark is lit\n");
+}
+
+/* An iPod that restarts itself, after an update for example, has turned its light
+ * off. The start screen has to be lit at once: files may be copied behind it. */
+static void test_restart_screen_is_lit(void)
+{
+    static uint32_t pixels[480 * 360], start[480 * 360];
+    struct panel panel = { .fd = -1, .headless = 1, .pixels = pixels, .width = 480, .height = 360, .stride = 480 * 4 };
+    char err[160];
+
+    reset_state();
+    hal.dark = 1;
+    set_backlight(0);
+    setenv("PODIUM_RUNNER", "/nonexistent/runner", 1);
+    g_pixel = &pixels[340 * 480 + 240];
+    g_pixel_when_lit = 0;
+    guest_start(&g_rt, &panel, "Restarting");
+    expect_backlight(32, "the start screen of an iPod that restarted itself");
+    expect(g_pixel_when_lit != 0, "the start screen is drawn before the light comes on");
+    g_pixel = NULL;
+    unsetenv("PODIUM_RUNNER");
+
+    /* A step that says how far it is gets a page, and the start screen returns
+     * after it. One that has nothing to do changes nothing. */
+    splash_render(&panel, "Restarting");
+    memcpy(start, pixels, sizeof start);
+    expect(run_progress_cmd(&panel, "Rockbox", "test", "true", "", err, sizeof err) == 1, "a quick step works");
+    expect(!memcmp(start, pixels, sizeof start), "a quick step shows no page");
+    last_screen.valid = 0;
+    run_progress_cmd(&panel, "Rockbox", "test", "echo '@progress 40 Copying'; sleep 0.3", "", err, sizeof err);
+    expect(memcmp(start, pixels, sizeof start) != 0, "a step with news shows its page");
+    splash_render(&panel, "Restarting");
+    expect(run_progress_cmd(&panel, "Rockbox", "test", "echo '@progress 40 Copying'; sleep 0.3; echo no; exit 1", "",
+                            err, sizeof err) == 0 && !strcmp(err, "no"), "a failed step gives its reason");
+    expect(!memcmp(start, pixels, sizeof start), "the start screen comes back after the page");
+    last_screen.valid = 0;
+    printf("PASS: the start screen is lit, and long steps show a page\n");
 }
 
 static void test_power_only_toggles_hold(void)
@@ -1474,6 +1513,7 @@ int main(void)
     test_guest_timeout_and_redarken();
     test_host_power_inheritance();
     test_dark_picture_shown_with_the_light();
+    test_restart_screen_is_lit();
 
     printf("test-emulator-hal: all tests passed\n");
     return 0;
