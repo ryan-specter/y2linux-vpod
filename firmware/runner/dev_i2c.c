@@ -275,14 +275,17 @@ void power_set(unsigned percent, char state) {
  * front end. The platform's calibrated gauge (power.json) is the source; the
  * kernel's raw BAT0 voltage is only a fallback, converted through the iPod
  * cell's curve. The front end's '%' messages carry the same gauge value. */
-#define HOST_POWER_JSON      "/run/y2/power.json"
-#define HOST_BATTERY_DIR     "/sys/class/power_supply/BAT0"
+#include "../devices/device.h"
+#define HOST_POWER_JSON      IR_DEV_POWER_JSON
+#define HOST_BATTERY_DIR     IR_DEV_BATTERY_DIR
+#define HOST_BATTERY_ALT_DIR IR_DEV_BATTERY_FALLBACK_DIR
 
 /* The platform gauge path; a test can point PODIUM_POWER_JSON at a scratch
  * file to exercise full_latched and 100 % charging without the real gauge. */
 static const char *host_power_json_path(void) {
     const char *p = getenv("PODIUM_POWER_JSON");
-    return p && *p ? p : HOST_POWER_JSON;
+    if (p && *p) return p;
+    return HOST_POWER_JSON[0] ? HOST_POWER_JSON : NULL;
 }
 #define HOST_BATTERY_POLL_US 1500000u
 
@@ -352,13 +355,15 @@ static int host_battery(int *percent, char *state) {
         /* The level must follow the battery while the cable is out, not the
          * last level the guest happened to see: read the kernel's gauge
          * before falling back to the level already applied. */
-        if (read_small(HOST_BATTERY_DIR "/capacity", buf, sizeof buf) > 0) {
+        if (read_small(HOST_BATTERY_DIR "/capacity", buf, sizeof buf) > 0 ||
+            read_small(HOST_BATTERY_ALT_DIR "/capacity", buf, sizeof buf) > 0) {
             int c = atoi(buf);
             if (c >= 0 && c <= 100) *percent = c;
         }
         return 0;
     }
-    if (read_small(host_power_json_path(), json, sizeof json) > 0 &&
+    const char *pj = host_power_json_path();
+    if (pj && read_small(pj, json, sizeof json) > 0 &&
         (v = json_battery_field(json, "percent")) && *v >= '0' && *v <= '9') {
         *percent = atoi(v);
         *state = 'u';
@@ -383,11 +388,29 @@ static int host_battery(int *percent, char *state) {
          * Charging, Charged or on battery from the PMU and pins. */
         return 0;
     }
-    if (read_small(HOST_BATTERY_DIR "/voltage_now", buf, sizeof buf) <= 0 || atoi(buf) <= 0)
+    if (read_small(HOST_BATTERY_DIR "/capacity", buf, sizeof buf) > 0 ||
+        read_small(HOST_BATTERY_ALT_DIR "/capacity", buf, sizeof buf) > 0) {
+        int cap = atoi(buf);
+        if (cap >= 0 && cap <= 100) {
+            *percent = cap;
+            *state = usb_bridge_cable() ? 'r' : 'u';
+            if (read_small(HOST_BATTERY_DIR "/status", buf, sizeof buf) > 0 ||
+                read_small(HOST_BATTERY_ALT_DIR "/status", buf, sizeof buf) > 0) {
+                if (!strncmp(buf, "Charging", 8)) *state = 'c';
+                else if (!strncmp(buf, "Full", 4)) *state = 'f';
+                else if (!strncmp(buf, "Not charging", 12)) *state = 'r';
+            }
+            return 0;
+        }
+    }
+    if ((read_small(HOST_BATTERY_DIR "/voltage_now", buf, sizeof buf) <= 0 &&
+         read_small(HOST_BATTERY_ALT_DIR "/voltage_now", buf, sizeof buf) <= 0) ||
+        atoi(buf) <= 0)
         return -1;
     *percent = (int)cell_percent((unsigned)(atoi(buf) / 1000));
     *state = usb_bridge_cable() ? 'r' : 'u';
-    if (read_small(HOST_BATTERY_DIR "/status", buf, sizeof buf) > 0) {
+    if (read_small(HOST_BATTERY_DIR "/status", buf, sizeof buf) > 0 ||
+        read_small(HOST_BATTERY_ALT_DIR "/status", buf, sizeof buf) > 0) {
         if (!strncmp(buf, "Charging", 8)) *state = 'c';
         else if (!strncmp(buf, "Full", 4)) *state = 'f';
         else if (!strncmp(buf, "Not charging", 12)) *state = 'r';

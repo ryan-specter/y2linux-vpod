@@ -24,7 +24,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#define BRIGHTNESS_SETTING "/data/iridium/brightness"
+#include "../devices/device.h"
+
+#define BRIGHTNESS_SETTING IR_DEV_STATE_DIR "/brightness"
 
 /* The last value read and when; a write updates both so the change is
  * visible at once instead of waiting for the next one-second re-read. */
@@ -77,7 +79,7 @@ static __attribute__((unused)) int brightness_set(int value)
 {
     char text[8];
     value = value < 1 ? 1 : value > 32 ? 32 : value;
-    mkdir("/data/iridium", 0755);
+    mkdir(IR_DEV_STATE_DIR, 0755);
     int fd = open(BRIGHTNESS_SETTING ".new", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0)
         return -1;

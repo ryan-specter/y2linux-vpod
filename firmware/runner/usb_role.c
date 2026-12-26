@@ -114,8 +114,21 @@ int usb_bridge_host_attached(void)
     }
     snprintf(path, sizeof path, "%s/y2-usb-presence/usb_type", power_supply_dir());
     f = fopen(path, "r");
-    if (!f)
-        return 0;
+    if (!f) {
+        /* Fallback for kernels without y2-usb-presence (e.g. MT6572 Y1 Linux 3.4.5):
+         * /sys/class/power_supply/usb/online is 1 for USB data hosts (SDP/CDP)
+         * and 0 for wall chargers (which use ac/online). */
+        snprintf(path, sizeof path, "%s/usb/online", power_supply_dir());
+        f = fopen(path, "r");
+        if (!f)
+            return 0;
+        if (fgets(buf, sizeof buf, f)) {
+            trim(buf);
+            host = strcmp(buf, "1") == 0;
+        }
+        fclose(f);
+        return host;
+    }
     if (fgets(buf, sizeof buf, f))
         host = usb_role_host_from_type(buf);
     fclose(f);

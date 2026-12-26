@@ -177,17 +177,79 @@ def mbr_entry(boot, typ, start_block, block_count):
     return entry
 
 
+def _pure_python_fat32(sectors):
+    """Build a minimal valid 4096-byte-sector FAT32 volume without mkfs.fat."""
+    total_bytes = sectors * SEC
+    total_blocks = total_bytes // BLOCK
+    rsvd_sec = 32
+    num_fats = 2
+    # Each FAT32 entry is 4 bytes -> 1024 entries per 4096-byte sector.
+    fat_sz = ((total_blocks - rsvd_sec) + 1023) // 1024
+    # Recompute exact clusters for FSInfo free count
+    data_sec = total_blocks - rsvd_sec - num_fats * fat_sz
+    free_clusters = max(0, data_sec - 1)
+
+    vol = bytearray(total_bytes)
+
+    # Boot sector (sector 0)
+    vol[0:3] = b"\xeb\x58\x90"
+    vol[3:11] = b"MSDOS5.0"
+    struct.pack_into("<H", vol, 11, BLOCK)          # BPB_BytsPerSec = 4096
+    vol[13] = 1                                     # BPB_SecPerClus = 1
+    struct.pack_into("<H", vol, 14, rsvd_sec)       # BPB_RsvdSecCnt = 32
+    vol[16] = num_fats                              # BPB_NumFATs = 2
+    struct.pack_into("<H", vol, 17, 0)              # BPB_RootEntCnt = 0
+    struct.pack_into("<H", vol, 19, 0)              # BPB_TotSec16 = 0
+    vol[21] = 0xF8                                  # BPB_Media
+    struct.pack_into("<H", vol, 22, 0)              # BPB_FATSz16 = 0
+    struct.pack_into("<H", vol, 24, 63)             # BPB_SecPerTrk
+    struct.pack_into("<H", vol, 26, 255)            # BPB_NumHeads
+    struct.pack_into("<I", vol, 28, 0)              # BPB_HiddSec
+    struct.pack_into("<I", vol, 32, total_blocks)   # BPB_TotSec32
+    struct.pack_into("<I", vol, 36, fat_sz)         # BPB_FATSz32
+    struct.pack_into("<H", vol, 40, 0)              # BPB_ExtFlags
+    struct.pack_into("<H", vol, 42, 0)              # BPB_FSVer
+    struct.pack_into("<I", vol, 44, 2)              # BPB_RootClus = 2
+    struct.pack_into("<H", vol, 48, 1)              # BPB_FSInfo = 1
+    struct.pack_into("<H", vol, 50, 6)              # BPB_BkBootSec = 6
+    vol[64] = 0x80                                  # BS_DrvNum
+    vol[66] = 0x29                                  # BS_BootSig
+    struct.pack_into("<I", vol, 67, 0x1D0D0D0C)     # BS_VolID
+    vol[71:82] = b"IPOD       "                     # BS_VolLab
+    vol[82:90] = b"FAT32   "                        # BS_FilSysType
+    vol[510:512] = b"\x55\xaa"
+
+    # FSInfo (sector 1)
+    fsi = BLOCK
+    struct.pack_into("<I", vol, fsi + 0, 0x41615252)
+    struct.pack_into("<I", vol, fsi + 484, 0x61417272)
+    struct.pack_into("<I", vol, fsi + 488, free_clusters)
+    struct.pack_into("<I", vol, fsi + 492, 3)
+    vol[fsi + 510:fsi + 512] = b"\x55\xaa"
+
+    # Backup boot sector (sector 6) & backup FSInfo (sector 7)
+    vol[6 * BLOCK:7 * BLOCK] = vol[0:BLOCK]
+    vol[7 * BLOCK:8 * BLOCK] = vol[BLOCK:2 * BLOCK]
+
+    # FAT1 & FAT2 initial entries: [0]=media, [1]=EOC, [2]=root dir EOC
+    for f in range(num_fats):
+        foff = (rsvd_sec + f * fat_sz) * BLOCK
+        struct.pack_into("<III", vol, foff, 0x0FFFFFF8, 0x0FFFFFFF, 0x0FFFFFFF)
+
+    return bytes(vol)
+
+
 def minimal_volume(sectors):
     """Return a freshly formatted FAT32 volume of `sectors` 512-byte sectors
     with no files.
 
     The UI gate needs a valid data volume, not a particular one. Formatting it
     here removes the stock disk image from that gate's inputs. The volume id is
-    fixed, so two builds produce the same bytes; `mkfs.fat` is a host tool and
-    the caller reports it when absent.
+    fixed, so two builds produce the same bytes; falls back to a pure-Python
+    4096-byte-sector FAT32 formatter when `mkfs.fat` is absent.
     """
     if not shutil.which("mkfs.fat"):
-        raise SystemExit("--minimal-data needs mkfs.fat (dosfstools)")
+        return mark_volume(_pure_python_fat32(sectors))
     with tempfile.TemporaryDirectory(prefix="classic-vol-") as directory:
         path = Path(directory) / "volume.img"
         # -C makes the file; the size is in 1024-byte blocks. -i fixes the
@@ -240,6 +302,10 @@ def install_rvx(image, offset, directory):
     """
     files = sorted(Path(directory).glob("*.rvx"))
     if not files:
+        return 0
+    if not shutil.which("mmd") or not shutil.which("mcopy"):
+        print("[!] mtools (mmd/mcopy) not installed; skipping .rvx copy into FAT32 volume",
+              file=sys.stderr)
         return 0
     base = f"{image}@@{offset}"
     # The folders may already exist from an earlier run; mmd's failure is the

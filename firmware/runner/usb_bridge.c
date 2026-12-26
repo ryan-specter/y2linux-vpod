@@ -17,10 +17,12 @@
  * Non-goals: isochronous audio scheduling or parsing guest USB payloads.
  */
 #define _GNU_SOURCE
+#include "../devices/device.h"
 #include "usb_bridge.h"
 #include "cable.h"
 #include "usb_role.h"
 #include "dev.h"
+#include "machine.h"
 #include "s5l8702.h"
 #include "raw_gadget.h"
 #include <dirent.h>
@@ -76,7 +78,7 @@ static int g_high_speed;
 static time_t g_start_retry_at, g_start_delay;
 static time_t g_run_retry_at, g_run_delay;
 
-#define BRIDGE_LOG "/data/podium/logs/usb-bridge.log"
+#define BRIDGE_LOG IR_DEV_DATA_DIR "/logs/usb-bridge.log"
 /* Present while the guest's own USB stack has its disk medium ready (the
  * Connected / Do not disconnect screen). The front end's wedge guard reads
  * it: that screen ignores keys on purpose, so a key with no redraw there
@@ -387,8 +389,16 @@ static int battery_discharging(void) {
 
     char path[320];
 
-    snprintf(path, sizeof path, "%s/BAT0/status", power_supply_dir());
+    snprintf(path, sizeof path, "%s/status", IR_DEV_BATTERY_DIR);
     fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        snprintf(path, sizeof path, "%s/status", IR_DEV_BATTERY_FALLBACK_DIR);
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+    }
+    if (fd < 0) {
+        snprintf(path, sizeof path, "%s/BAT0/status", power_supply_dir());
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+    }
     if (fd < 0)
         return -1;
     n = read(fd, b, sizeof b - 1);
@@ -460,7 +470,8 @@ int usb_bridge_cable(void) {
     d = opendir(power_supply_dir());
     if (d) {
         while ((e = readdir(d))) {
-            if (e->d_name[0] == '.' || !strcmp(e->d_name, "y2-usb-presence"))
+            if (e->d_name[0] == '.' || !strcmp(e->d_name, "y2-usb-presence") ||
+                !strcmp(e->d_name, "battery") || !strcmp(e->d_name, "BAT0"))
                 continue;
             v = supply_online(e->d_name);
             if (v < 0)
@@ -2025,6 +2036,16 @@ void usb_bridge_poll(void) {
             if (now - last >= 100) {
         last = now;
         int want = access(BRIDGE_REQUEST, F_OK) == 0;
+        /* On devices without podium-usbd (e.g. Nugget Y1), automatically request
+         * the raw-gadget USB bridge whenever a USB cable is plugged in and USB
+         * mode is not set to "charge". */
+        if (!want && access("/usr/bin/podium-usbd", X_OK) != 0 &&
+            access(RAW_DEVICE, F_OK) == 0 && usb_bridge_cable()) {
+            char mode[32] = "";
+            read_trim(IR_DEV_DATA_DIR "/usb-present", mode, sizeof mode);
+            if (strcmp(mode, "charge") != 0)
+                want = 1;
+        }
         /* The cable is the one event the guest must see at once: its USB
          * controller has to lose the port so the retail software leaves its
          * "Do not disconnect" screen and its charging screen. Waiting for

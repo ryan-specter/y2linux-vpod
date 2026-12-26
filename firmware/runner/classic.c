@@ -147,6 +147,34 @@ static int classic_map_dram(uint8_t **dram)
                    PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
 
+    if (p != MAP_FAILED && p != (void *)(uintptr_t)DRAM_BASE) {
+        munmap(p, DRAM_SIZE);
+        p = MAP_FAILED;
+    }
+    if (p == MAP_FAILED) {
+        /* Linux <4.17 lacks MAP_FIXED_NOREPLACE: verify /proc/self/maps first. */
+        FILE *mf = fopen("/proc/self/maps", "r");
+        int free_ok = 0;
+        if (mf) {
+            char line[256];
+            free_ok = 1;
+            while (fgets(line, sizeof line, mf)) {
+                unsigned long a, b;
+                if (sscanf(line, "%lx-%lx", &a, &b) == 2 &&
+                    a < (unsigned long)(DRAM_BASE + DRAM_SIZE) &&
+                    b > (unsigned long)DRAM_BASE) {
+                    free_ok = 0;
+                    break;
+                }
+            }
+            fclose(mf);
+        }
+        if (free_ok) {
+            p = mmap((void *)(uintptr_t)DRAM_BASE, DRAM_SIZE,
+                     PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        }
+    }
     if (p == MAP_FAILED) {
         *dram = calloc(1, DRAM_SIZE);
         return 0;

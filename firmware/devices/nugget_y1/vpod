@@ -1,0 +1,48 @@
+#!/bin/sh
+# Nugget Y1 launcher for Iridium / vPod (iPod Classic / RepriseOS runtime)
+VPOD_DIR="/mnt/sdcard/.vpod"
+RUN_DIR="/tmp/vpod"
+
+mkdir -p "$RUN_DIR" "$VPOD_DIR/logs" "$VPOD_DIR/state" "$VPOD_DIR/run" "$VPOD_DIR/config" "/mnt/sdcard/vPod Disk"
+
+export PODIUM_DATA_DIR="$VPOD_DIR"
+export PATH="$VPOD_DIR/bin:$PATH"
+
+# Keep dynamic CPU scaling in the Iridium menu for battery life; podium-conduit
+# switches to 1.3 GHz dual-core Turbo while the iPod guest runs and restores on exit.
+trap '"$VPOD_DIR/bin/y1-pcm-sink" --cpu-restore 2>/dev/null || true' EXIT INT TERM
+
+# Load nugget_cntvct.ko (fast userspace CNTVCT + native page 0 mapping)
+if [ ! -e /proc/y1_cntvct ]; then
+    if [ -f /lib/modules/nugget_cntvct.ko ]; then
+        insmod /lib/modules/nugget_cntvct.ko 2>/dev/null || true
+    elif [ -f "$VPOD_DIR/bin/nugget_cntvct.ko" ]; then
+        insmod "$VPOD_DIR/bin/nugget_cntvct.ko" 2>/dev/null || true
+    fi
+fi
+[ -w /proc/y1_cntvct ] && echo 1 > /proc/y1_cntvct 2>/dev/null || true
+
+# Load nugget_raw_gadget.ko (/dev/raw-gadget direct USB controller passthrough to iPod)
+if [ ! -e /sys/class/misc/raw-gadget/dev ]; then
+    if [ -f /lib/modules/nugget_raw_gadget.ko ]; then
+        insmod /lib/modules/nugget_raw_gadget.ko 2>>"$VPOD_DIR/logs/raw-gadget.log" || true
+    elif [ -f "$VPOD_DIR/bin/nugget_raw_gadget.ko" ]; then
+        insmod "$VPOD_DIR/bin/nugget_raw_gadget.ko" 2>>"$VPOD_DIR/logs/raw-gadget.log" || true
+    fi
+fi
+# MT6572 Linux 3.4.5 has no devtmpfs (/dev is tmpfs), so create /dev/raw-gadget
+# from /sys/class/misc/raw-gadget/dev (major:minor) after misc_register().
+if [ ! -e /dev/raw-gadget ] && [ -r /sys/class/misc/raw-gadget/dev ]; then
+    IFS=: read -r RG_MAJ RG_MIN < /sys/class/misc/raw-gadget/dev
+    if [ -n "$RG_MAJ" ] && [ -n "$RG_MIN" ]; then
+        mknod /dev/raw-gadget c "$RG_MAJ" "$RG_MIN" 2>/dev/null || \
+            /bin/busybox mknod /dev/raw-gadget c "$RG_MAJ" "$RG_MIN" 2>/dev/null || true
+        chmod 666 /dev/raw-gadget 2>/dev/null || true
+    fi
+fi
+
+# Ensure frame FIFO lives on tmpfs
+rm -f "$RUN_DIR/frames.fifo"
+
+# Open the Iridium selector menu (podium-conduit), which launches podium-emulator
+"$VPOD_DIR/bin/podium-conduit"

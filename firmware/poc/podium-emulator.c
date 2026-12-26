@@ -62,6 +62,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "../devices/device.h"
 #include "iridium-sky.h"
 #include "iridium-net.h"
 #include "iridium-brightness.h"
@@ -88,33 +89,33 @@
 #define FRAME_MAGIC 0x31465049u /* "IPF1" */
 #define EVENT_MAGIC 0x31455049u /* "IPE1" */
 
-#define DEFAULT_PANEL "/dev/fb0"
-#define DEFAULT_RUNNER "/data/podium/guest/runner-y2"
-#define DEFAULT_OSOS "/data/podium/guest/osos.bin"
+#define DEFAULT_PANEL IR_DEV_PANEL_PATH
+#define DEFAULT_RUNNER IR_DEV_DATA_DIR "/guest/" IR_DEV_RUNNER_NAME
+#define DEFAULT_OSOS IR_DEV_DATA_DIR "/guest/osos.bin"
 /* Foreground guest selection. MODE_FILE holds "ipod", "rockbox" or
  * "rockbox:<id>" (another Rockbox build, in /data/podium/rb/<id>/); the boot
  * selector writes it. Rockbox is the iPod Video build's main image without
  * its 8-byte file header, so it loads at the DRAM base like retailOS. Each
  * guest keeps its snapshot in its own directory, so one can never resume
  * into the other's saved state. */
-#define MODE_FILE "/data/podium/mode"
-#define ROCKBOX_IMAGE "/data/podium/rb/rockbox.bin"
-#define ROCKBOX_TMP "/data/podium/run/rockbox/"
-#define CLASSIC_REPRISE "/data/podium/guest/classic/reprise.bin"
-#define CLASSIC_OSOS    "/data/podium/guest/classic/osos-2.0.5.body"
-#define CLASSIC_DISK_IMAGE "/media/sd/.vpod/classic-disk.img"
+#define MODE_FILE IR_DEV_DATA_DIR "/mode"
+#define ROCKBOX_IMAGE IR_DEV_DATA_DIR "/rb/rockbox.bin"
+#define ROCKBOX_TMP IR_DEV_DATA_DIR "/run/rockbox/"
+#define CLASSIC_REPRISE IR_DEV_DATA_DIR "/guest/classic/reprise.bin"
+#define CLASSIC_OSOS    IR_DEV_DATA_DIR "/guest/classic/osos-2.0.5.body"
+#define CLASSIC_DISK_IMAGE IR_DEV_SD_DIR "/.vpod/classic-disk.img"
 /* The owner's library as a Classic disk (built by tools/classic-real-view): a
  * view file holding the 4 KiB-block MBR, its size in bytes, and an extent map
  * that serves the firmware partition from the firmware image and the data
  * volume from the card's vPod partition. */
-#define CLASSIC_VIEW_IMAGE   "/data/podium/classic-view/real/classic-view.img"
-#define CLASSIC_VIEW_SIZE    "/data/podium/classic-view/real/classic-view.size"
-#define CLASSIC_VIEW_EXTENTS "/data/podium/classic-view/real/classic.extents"
+#define CLASSIC_VIEW_IMAGE   IR_DEV_DATA_DIR "/classic-view/real/classic-view.img"
+#define CLASSIC_VIEW_SIZE    IR_DEV_DATA_DIR "/classic-view/real/classic-view.size"
+#define CLASSIC_VIEW_EXTENTS IR_DEV_DATA_DIR "/classic-view/real/classic.extents"
 /* The Rockbox view (podium-drive rockbox-view): the drive with block 0 a table
  * counting 4 KiB blocks, for a Classic Rockbox guest. */
-#define ROCKBOX_VIEW_IMAGE   "/data/podium/rockbox-view/rockbox-view.img"
-#define ROCKBOX_VIEW_SIZE    "/data/podium/rockbox-view/rockbox-view.size"
-#define ROCKBOX_VIEW_EXTENTS "/data/podium/rockbox-view/rockbox.extents"
+#define ROCKBOX_VIEW_IMAGE   IR_DEV_DATA_DIR "/rockbox-view/rockbox-view.img"
+#define ROCKBOX_VIEW_SIZE    IR_DEV_DATA_DIR "/rockbox-view/rockbox-view.size"
+#define ROCKBOX_VIEW_EXTENTS IR_DEV_DATA_DIR "/rockbox-view/rockbox.extents"
 /* Settings > Advanced > USB over network: present the guest's USB on the
  * usbip-vudc virtual controller instead of the cabled one, so a computer can
  * attach it with `usbip` while the cable stays Linux's. */
@@ -265,16 +266,16 @@ static void mode_read(void)
  * layout the virtual disk presents (poc/make-firmware-bin.py). The raw
  * 5.5G partition places every image 0x600 bytes early for that layout, so
  * retailOS cannot find its fonts in rsrc and restarts before the display. */
-#define DEFAULT_FIRMWARE "/data/podium/guest/firmware.bin"
-#define DEFAULT_DISK "/data/podium/disk"
+#define DEFAULT_FIRMWARE IR_DEV_DATA_DIR "/guest/firmware.bin"
+#define DEFAULT_DISK IR_DEV_VPOD_FOLDER
 /* The vPod drive's path, written by S90conduit from "podium-drive path": the
  * card's vPod partition or the drive file. */
-#define VPOD_DRIVE_FILE "/run/podium-drive"
+#define VPOD_DRIVE_FILE IR_DEV_RUN_DIR "/podium-drive"
 /* Present once a computer has synced the drive (podium-usbd writes it when
  * disk mode ends). Until then the guest keeps the folder disk with the
  * library built from the card's Music folder, so a new drive, still empty,
  * does not hide the owner's music. */
-#define VPOD_DRIVE_IN_USE "/data/podium/drive-in-use"
+#define VPOD_DRIVE_IN_USE IR_DEV_DATA_DIR "/drive-in-use"
 #define GPU_PRESENTER_FLAG "/data/iridium/gpu-presenter"
 #define EXTRA_RAM_FLAG "/data/iridium/extra-ram"
 
@@ -554,15 +555,15 @@ static void hfs_view_umount(void)
 }
 
 /* The ALSA player that plays the guest's PCM (see audio_sink_start). */
-#define AUDIO_PLAYER "/usr/bin/aplay"
+#define AUDIO_PLAYER IR_DEV_AUDIO_PLAYER
 /* Pipe capacity between the runtime and the sink: 64 KiB is ~370 ms of
  * 44.1 kHz 16-bit stereo, enough to ride out scheduling jitter. */
 #define AUDIO_PIPE_BYTES (64 * 1024)
-#define DEFAULT_TMP "/data/podium/run/"
+#define DEFAULT_TMP IR_DEV_DATA_DIR "/run/"
 /* Keep the frame pipe on RAM tmpfs: FAT32 on /media/sd rejects mkfifo, and
  * keeping FIFOs out of /data avoids touching flash if /data fills up. */
-#define DEFAULT_FIFO "/run/podium/frames.fifo"
-#define LOG_PATH "/data/podium/logs/emulator.log"
+#define DEFAULT_FIFO IR_DEV_RUN_DIR "/frames.fifo"
+#define LOG_PATH IR_DEV_DATA_DIR "/logs/emulator.log"
 
 /* Return non-zero when path is on a writable filesystem with at least min_bytes free. */
 static int dir_has_room(const char *path, uint64_t min_bytes)
@@ -589,21 +590,21 @@ static void select_runtime_tmp(char *out, size_t size, const char *guest_tag)
         snprintf(out, size, "%s", env);
         return;
     }
-    if (dir_has_room("/media/sd", min_snap)) {
-        mkdir("/media/sd/.vpod", 0755);
-        mkdir("/media/sd/.vpod/run", 0755);
-        snprintf(out, size, "/media/sd/.vpod/run/%s/", guest_tag);
+    if (dir_has_room(IR_DEV_SD_DIR, min_snap)) {
+        mkdir(IR_DEV_SD_DIR "/.vpod", 0755);
+        mkdir(IR_DEV_SD_DIR "/.vpod/run", 0755);
+        snprintf(out, size, IR_DEV_SD_DIR "/.vpod/run/%s/", guest_tag);
         mkdir(out, 0755);
         return;
     }
-    if (dir_has_room("/data/podium", min_snap)) {
-        snprintf(out, size, "/data/podium/run/%s/", guest_tag);
+    if (dir_has_room(IR_DEV_DATA_DIR, min_snap)) {
+        snprintf(out, size, IR_DEV_DATA_DIR "/run/%s/", guest_tag);
         mkdir(out, 0700);
         return;
     }
-    mkdir("/run/podium", 0755);
-    mkdir("/run/podium/run", 0755);
-    snprintf(out, size, "/run/podium/run/%s/", guest_tag);
+    mkdir(IR_DEV_RUN_DIR, 0755);
+    mkdir(IR_DEV_RUN_DIR "/run", 0755);
+    snprintf(out, size, IR_DEV_RUN_DIR "/run/%s/", guest_tag);
     mkdir(out, 0700);
 }
 /* Seconds without a guest frame before the front end stops the guest. The
@@ -824,6 +825,37 @@ static __attribute__((noinline)) void fast_scale_frame(struct panel *panel, stru
 #endif
 static void scale_frame(struct panel *panel, struct surface *surface)
 {
+    /* Scale + sharpen in cached RAM, then burst-copy to uncached /dev/fb0.
+     * Catmull-Rom + unsharp sharpening directly into uncached fbdev memory is
+     * 5-15x slower on ARMv7 Cortex-A7. */
+    static uint32_t *shadow;
+    static size_t shadow_cap;
+    size_t row_bytes = (size_t)panel->width * 4u;
+    size_t need = row_bytes * (size_t)panel->height;
+
+    if (!panel->headless && need > 0) {
+        if (need > shadow_cap) {
+            uint32_t *nb = realloc(shadow, need);
+            if (nb) {
+                shadow = nb;
+                shadow_cap = need;
+            }
+        }
+        if (shadow) {
+            struct ir_scale_out o = { shadow, panel->width, panel->height, (int)row_bytes };
+            ir_scale_frame(&o, surface, g_guest_enhance);
+            if ((size_t)panel->stride == row_bytes) {
+                memcpy(panel->pixels, shadow, need);
+            } else {
+                uint8_t *dst = (uint8_t *)panel->pixels;
+                const uint8_t *src = (const uint8_t *)shadow;
+                for (int y = 0; y < panel->height; y++)
+                    memcpy(dst + (size_t)y * (size_t)panel->stride,
+                           src + (size_t)y * row_bytes, row_bytes);
+            }
+            return;
+        }
+    }
     struct ir_scale_out o = { panel->pixels, panel->width, panel->height, panel->stride };
     ir_scale_frame(&o, surface, g_guest_enhance);
 }
@@ -1424,8 +1456,8 @@ static int start_setup(const char *why)
  * a new sink is "--open", which opens the headset to full while the value is
  * still forwarded and then switches the PCM to software volume. */
 #define BTVOL "/usr/bin/podium-btvol"
-#define BACKLIGHT_PATH "/sys/class/backlight/y2-backlight/brightness"
-#define HEADPHONE_INPUT_NAME "Y2Audio Headphone"
+#define BACKLIGHT_PATH IR_DEV_BACKLIGHT_PATH
+#define HEADPHONE_INPUT_NAME IR_DEV_HEADPHONE_INPUT_NAME
 /* The guest's codec attenuation is the player's volume. Master on this codec
  * is linear in dB (0-255 maps to -127.5..0 dB), so guest full volume (0 cB)
  * maps to Master 0 dB and the guest's PCM reaches the codec unattenuated, and
@@ -1450,7 +1482,7 @@ static int start_setup(const char *why)
  * (music goes on), its frames are taken but not drawn, and the keys go to
  * the menu, which reads the input devices itself. When it closes the last
  * guest frame is drawn again and the audio route is re-read. */
-#define RADIO_TOOL "/usr/bin/podium-radio"
+#define RADIO_TOOL IR_DEV_RADIO_PATH
 static struct {
     pid_t pid;              /* the open menu, or 0 */
     int requested;          /* the page asked for + 1, or 0 */
@@ -1589,13 +1621,14 @@ static void backlight_write(unsigned level)
     static unsigned shown = ~0u;
     int fd = open(BACKLIGHT_PATH, O_WRONLY | O_CLOEXEC);
     if (level > 32) level = 32;
+    unsigned hw = ir_dev_scale_backlight(level);
     if (fd >= 0) {
-        char text[8];
+        char text[12];
         if (level != shown) {
             shown = level;
-            logline("backlight: panel %u", level);
+            logline("backlight: panel %u (hw %u)", level, hw);
         }
-        int n = snprintf(text, sizeof(text), "%u\n", level);
+        int n = snprintf(text, sizeof(text), "%u\n", hw);
         if (write(fd, text, (size_t)n) != n)
             logline("backlight: write failed: %s", strerror(errno));
         close(fd);
@@ -1881,6 +1914,7 @@ static void hal_poll(struct runtime *runtime)
         logline("screen: guest display off");
     }
 audio:
+#if IR_DEV_HAS_ALSA
     if (hal.route_dirty) {
         hal.route_dirty = 0;
         /* Y2Audio calls its DAPM pin switches "Headphone Switch" and
@@ -1909,6 +1943,9 @@ audio:
         hal.volume_dirty = 1;
         hal.volume_at_ms = 0;
     }
+#else
+    hal.route_dirty = 0;
+#endif
     if (hal.volume_dirty && now_ms() - hal.volume_at_ms >= HAL_VOLUME_PERIOD_MS) {
         hal.volume_dirty = 0;
         hal.volume_at_ms = now_ms();
@@ -2531,12 +2568,21 @@ static void wheel_pad_poll(struct runtime *runtime)
         return;
     int forced = access(WHEEL_PAD_FORCE_FLAG, F_OK) == 0;
     int recent = now - wheel_pad_activity_ms <= WHEEL_PAD_PROBE_WINDOW_MS;
+#if !IR_DEV_HAS_WHEEL_I2C_PAD
+    /* Y1 /proc/y1_wheel_pads performs 2 I2C reads per poll: poll at 20 ms
+     * while a finger is on the ring and 50 ms when idle so touch-down is
+     * instant without hammering the MT6572 I2C bus. */
+    next_ms = now + ((wheel_pad_live && wheel_touch) ? 20 : 50);
+    (void)forced;
+    (void)recent;
+#else
     if (wheel_pad_live)
         next_ms = now + 4;
     else if (forced || recent)
         next_ms = now + 16;
     else
         next_ms = now + WHEEL_PAD_IDLE_PROBE_MS;   /* slow touch wake only */
+#endif
     int mask = iwp_mask(&wheel_pad);
     wheel_touch = mask > 0;
     if (mask < 0) {
@@ -2694,13 +2740,13 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
      * upscaling. Every key goes to the guest at once. If the chord completes,
      * overlay_chord_action() releases the keys the guest already saw, and the
      * remaining chord-key events are swallowed until all keys are up. */
-    int chord_key = is_menu_key(event->code) || event->code == KEY_ENTER ||
+    int chord_key = is_menu_key(event->code) || ir_dev_is_select_key(event->code) ||
                     event->code == KEY_LEFT || event->code == KEY_RIGHT ||
                     event->code == KEY_PLAYPAUSE;
     if (chord_key) {
         int was_fired = radio.chord.fired;
         int action = iridium_overlay_chord_event(
-            hal.held, is_menu_key(event->code), event->code == KEY_ENTER,
+            hal.held, is_menu_key(event->code), ir_dev_is_select_key(event->code),
             event->code == KEY_LEFT, event->code == KEY_RIGHT,
             event->code == KEY_PLAYPAUSE, event->value, &radio.chord);
         if (action != IRIDIUM_OVERLAY_NONE) {
@@ -2731,7 +2777,7 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
             swallow_wake_release = 0;   /* a fresh press is not the old release */
     }
     if (event->value == 1 &&
-        (event->code == KEY_ENTER || is_menu_key(event->code) ||
+        (ir_dev_is_select_key(event->code) || is_menu_key(event->code) ||
          event->code == KEY_LEFT || event->code == KEY_RIGHT ||
          event->code == KEY_PLAYPAUSE || event->code == KEY_VOLUMEUP ||
          event->code == KEY_VOLUMEDOWN || event->code == KEY_UP ||
@@ -2796,9 +2842,9 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
             down = event->code;
         else if (event->value == 0 && down == event->code) {
             down = 0;
-            if (event->code == KEY_ENTER && message_sel == 0)
+            if (ir_dev_is_select_key(event->code) && message_sel == 0)
                 retry_requested = 1;
-            else if (event->code == KEY_ENTER || is_menu_key(event->code))
+            else if (ir_dev_is_select_key(event->code) || is_menu_key(event->code))
                 stop_requested = 1;
         }
         return;
@@ -2871,7 +2917,7 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     /* Select is a click, not a hold: the stock parser treats the held Select
      * bit as a scroll and moved two rows (measured). The click bit is set by
      * '\n' and cleared by a zero byte. */
-    if (event->code == KEY_ENTER) {
+    if (ir_dev_is_select_key(event->code)) {
         if (event->value == 1)
             runner_key(runtime, '\n');
         else if (event->value == 0)
@@ -4388,6 +4434,21 @@ static int prepare_drive_before_guest(void)
 {
     char drive[128];
 
+#if IR_DEV_FOLDER_DISK_ONLY
+    /* Shared-SD devices (e.g. Innioasis Y1 running Nugget OS) do not use Y2's
+     * split-card partition; keep media in IR_DEV_VPOD_FOLDER and boot Classic
+     * guests from CLASSIC_DISK_IMAGE when present. */
+    (void)drive;
+    mkdir(IR_DEV_VPOD_FOLDER, 0755);
+    if (g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK_IMAGE") &&
+        !getenv("PODIUM_DISK") && access(CLASSIC_DISK_IMAGE, R_OK) != 0 &&
+        !classic_view_ready()) {
+        return start_refuse(IR_SYM_ALERT,
+                            "%s can't start\n\nclassic-disk.img is missing from " IR_DEV_DATA_DIR ".",
+                            g_os_name);
+    }
+    return 0;
+#else
     if (getenv("PODIUM_DISK_IMAGE") || getenv("PODIUM_DISK"))
         return 0;
     if (!drive_path(drive, sizeof drive) || !drive_alive(drive)) {
@@ -4418,7 +4479,7 @@ static int prepare_drive_before_guest(void)
         logline("storage: Classic view %s", vrc == 0 ? "rebuilt for the current card" : "rebuild failed");
         if (vrc != 0 && access(CLASSIC_DISK_IMAGE, R_OK) != 0)
             return vrc == VIEW_NO_FIRMWARE
-                ? start_refuse(IR_SYM_ALERT, "%s can't start\n\nPart of its software is missing from your Y2. "
+                ? start_refuse(IR_SYM_ALERT, "%s can't start\n\nPart of its software is missing from your " IR_DEV_SHORT_NAME ". "
                                "Install it again with Innioasis Updater. Your music stays on the card.", g_os_name)
                 : start_setup("the card gives no iPod drive");
     }
@@ -4448,6 +4509,7 @@ static int prepare_drive_before_guest(void)
                     ">>/data/podium/logs/vpod-mount.log 2>&1");
     logline("storage: drive sync %s", rc == 0 ? "finished" : "failed");
     return 0;
+#endif
 }
 
 static int runner_start(struct runtime *runtime)
@@ -4575,10 +4637,10 @@ static int runner_start(struct runtime *runtime)
          * runner.log.1. */
         {
             struct stat st;
-            if (stat("/data/podium/run/runner.log", &st) == 0 && st.st_size > 0)
-                (void)rename("/data/podium/run/runner.log", "/data/podium/run/runner.log.1");
+            if (stat(IR_DEV_DATA_DIR "/run/runner.log", &st) == 0 && st.st_size > 0)
+                (void)rename(IR_DEV_DATA_DIR "/run/runner.log", IR_DEV_DATA_DIR "/run/runner.log.1");
         }
-        logfd = open("/data/podium/run/runner.log",
+        logfd = open(IR_DEV_DATA_DIR "/run/runner.log",
                      O_WRONLY | O_CREAT | O_APPEND, 0600);
         if (logfd >= 0) {
             dup2(logfd, STDERR_FILENO);
@@ -4823,7 +4885,7 @@ static int runner_start(struct runtime *runtime)
             setenv("NOJIT", "1", 1);
         if (g_classic && !getenv("VPOD_CLASSIC_RAM_MB") &&
             flag_enabled(EXTRA_RAM_FLAG, 1))
-            setenv("VPOD_CLASSIC_RAM_MB", "96", 1);
+            setenv("VPOD_CLASSIC_RAM_MB", IR_DEV_CLASSIC_RAM_MB, 1);
 
         if (image)
             execl(runner, "runner-y2", osos, image, (char *)NULL);
@@ -5054,6 +5116,7 @@ static void runner_stop(struct runtime *runtime)
                 runtime->started = 0;
                 audio_sink_reap(runtime);
                 activity_lease_release();
+                sync();
                 return;
             }
             usleep(100000);
@@ -5069,6 +5132,7 @@ static void runner_stop(struct runtime *runtime)
                 runtime->started = 0;
                 audio_sink_reap(runtime);
                 activity_lease_release();
+                sync();
                 return;
             }
             usleep(100000);
@@ -5079,6 +5143,7 @@ static void runner_stop(struct runtime *runtime)
     runtime->started = 0;
     audio_sink_reap(runtime);
     activity_lease_release();
+    sync();
     logline("runner: killed after not stopping");
 }
 
@@ -5416,14 +5481,14 @@ static int guest_start(struct runtime *runtime, struct panel *panel, const char 
     start_problem.text[0] = 0;
     retry_requested = 0;
     if (access(runner, X_OK) != 0)
-        start_refuse(IR_SYM_ALERT, "%s can't start\n\nPart of its software is missing from your Y2. "
+        start_refuse(IR_SYM_ALERT, "%s can't start\n\nPart of its software is missing from your " IR_DEV_SHORT_NAME ". "
                      "Install it again with Innioasis Updater.", g_os_name);
     else if (runner_start(runtime) == 0)
         return 1;
     if (stop_requested)
         return 0;                       /* start_setup(): Iridium has it now */
     if (!start_problem.text[0])
-        start_refuse(IR_SYM_ALERT, "%s didn't start\n\nTry again. If it keeps happening, turn your Y2 "
+        start_refuse(IR_SYM_ALERT, "%s didn't start\n\nTry again. If it keeps happening, turn your " IR_DEV_SHORT_NAME " "
                      "off and on.", g_os_name);
     message_render(panel, start_problem.symbol, start_problem.text);
     return 0;
@@ -5432,8 +5497,12 @@ static int guest_start(struct runtime *runtime, struct panel *panel, const char 
 /* Whether the vPod drive answers now. */
 static int drive_here(void)
 {
+#if IR_DEV_FOLDER_DISK_ONLY
+    return access(IR_DEV_SD_DIR, R_OK) == 0;
+#else
     char drive[128];
     return drive_path(drive, sizeof drive) && drive_alive(drive);
+#endif
 }
 
 #define EXTRAS_HANDOFF_FILE "/run/podium/extras-handoff"
@@ -5504,9 +5573,10 @@ int main(int argc, char **argv)
     signal(SIGTERM, on_stop);
     signal(SIGINT, on_stop);
     signal(SIGUSR1, on_restart);
-    mkdir("/data/podium", 0700);
-    mkdir("/data/podium/logs", 0700);
-    mkdir("/data/podium/run", 0700);
+    mkdir(IR_DEV_DATA_DIR, 0700);
+    mkdir(IR_DEV_DATA_DIR "/logs", 0700);
+    mkdir(IR_DEV_DATA_DIR "/run", 0700);
+    mkdir(IR_DEV_RUN_DIR, 0755);
     mkdir("/run/podium", 0755);
     int lock_fd = guest_single_instance();
     if (lock_fd == -2)
@@ -5736,9 +5806,24 @@ int main(int argc, char **argv)
                     message_show(&panel, IR_SYM_ALERT, "%s isn't on this card\n\nPress {BACK}, then choose "
                                  "Settings > Software Update to install it.", g_os_name);
                 } else {
-                    logline("runner: exited (%d) before its first frame", code);
-                    message_show(&panel, IR_SYM_ALERT, "%s didn't start\n\nTry again. If it keeps "
-                                 "happening, turn your Y2 off and on.", g_os_name);
+                    char detail[160] = "";
+                    FILE *lf = fopen(IR_DEV_DATA_DIR "/run/runner.log", "re");
+                    if (lf) {
+                        char line[256];
+                        while (fgets(line, sizeof(line), lf)) {
+                            line[strcspn(line, "\r\n")] = 0;
+                            if (line[0])
+                                snprintf(detail, sizeof(detail), "%s", line);
+                        }
+                        fclose(lf);
+                    }
+                    logline("runner: exited (%d) before its first frame: %s", code, detail);
+                    if (detail[0])
+                        message_show(&panel, IR_SYM_ALERT, "%s didn't start (exit %d)\n\n%s",
+                                     g_os_name, code, detail);
+                    else
+                        message_show(&panel, IR_SYM_ALERT, "%s didn't start (exit %d)\n\nTry again. If it keeps "
+                                     "happening, turn your " IR_DEV_SHORT_NAME " off and on.", g_os_name, code);
                 }
             }
         }
@@ -5752,7 +5837,7 @@ int main(int argc, char **argv)
             runner_stop(&runtime);
             guest_running = 0;
             message_show(&panel, IR_SYM_ALERT, "%s didn't start\n\nTry again. If it keeps happening, "
-                         "turn your Y2 off and on.", g_os_name);
+                         "turn your " IR_DEV_SHORT_NAME " off and on.", g_os_name);
         }
 
         /* A guest that has drawn at least one frame and now takes interrupts
@@ -5920,7 +6005,7 @@ int main(int argc, char **argv)
                         runner_stop(&runtime);
                         guest_running = 0;
                         message_show(&panel, IR_SYM_ALERT, "%s keeps stopping\n\nTry again. If it keeps "
-                                     "happening, turn your Y2 off and on.", g_os_name);
+                                     "happening, turn your " IR_DEV_SHORT_NAME " off and on.", g_os_name);
                     } else {
                         /* Warm restart: the snapshots hold the guest's RAM,
                          * so its unsaved settings survive the recovery. */
@@ -5952,7 +6037,7 @@ int main(int argc, char **argv)
                 runner_stop(&runtime);
                 guest_running = 0;
                 hot_hits = 0;
-                message_show(&panel, IR_SYM_ALERT, "Your Y2 is too hot\n\n%s is stopped so it can cool "
+                message_show(&panel, IR_SYM_ALERT, "Your " IR_DEV_SHORT_NAME " is too hot\n\n%s is stopped so it can cool "
                              "down. Try again in a few minutes.", g_os_name);
             }
         }
@@ -6173,7 +6258,7 @@ int main(int argc, char **argv)
             if (!runtime.frame_seen) {
                 backlight_write(32);
                 message_show(&panel, IR_SYM_ALERT, "%s didn't start\n\nTry again. If it keeps happening, "
-                             "turn your Y2 off and on.", g_os_name);
+                             "turn your " IR_DEV_SHORT_NAME " off and on.", g_os_name);
             }
             /* A guest that died before its first frame is a failed start, not
              * a reason to take the panel down. Stopping here left the player

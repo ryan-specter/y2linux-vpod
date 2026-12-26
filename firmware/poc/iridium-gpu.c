@@ -18,7 +18,10 @@
 #define EGL_EGLEXT_PROTOTYPES 1
 #define GL_GLEXT_PROTOTYPES 1
 
+#include "../devices/device.h"
 #include "iridium-gpu.h"
+
+#if IR_DEV_HAS_GPU_DRM
 
 #include <drm_fourcc.h>
 #include <drm_mode.h>
@@ -1104,3 +1107,54 @@ void iridium_gpu_close(struct iridium_gpu *gpu)
         close(gpu->card_fd);
     free(gpu);
 }
+
+#else /* !IR_DEV_HAS_GPU_DRM: CPU framebuffer scaler only */
+
+#include <stdio.h>
+
+struct iridium_gpu *iridium_gpu_open(int width, int height,
+                                     char *why, size_t why_size)
+{
+    (void)width;
+    (void)height;
+    if (why && why_size)
+        snprintf(why, why_size, "DRM/GPU presenter disabled for device %s", IR_DEV_ID);
+    return NULL;
+}
+
+int iridium_gpu_present_565(struct iridium_gpu *gpu, const uint16_t *pixels,
+                            int width, int height)
+{
+    (void)gpu; (void)pixels; (void)width; (void)height;
+    return -1;
+}
+
+int iridium_gpu_present_565_native(struct iridium_gpu *gpu,
+                                   const uint16_t *pixels,
+                                   int width, int height)
+{
+    (void)gpu; (void)pixels; (void)width; (void)height;
+    return -1;
+}
+
+int iridium_gpu_present_xrgb(struct iridium_gpu *gpu, const uint32_t *pixels,
+                             int width, int height)
+{
+    (void)gpu; (void)pixels; (void)width; (void)height;
+    return -1;
+}
+
+int iridium_gpu_present_xrgb_native(struct iridium_gpu *gpu,
+                                    const uint32_t *pixels,
+                                    int width, int height)
+{
+    (void)gpu; (void)pixels; (void)width; (void)height;
+    return -1;
+}
+
+void iridium_gpu_close(struct iridium_gpu *gpu)
+{
+    (void)gpu;
+}
+
+#endif /* IR_DEV_HAS_GPU_DRM */

@@ -41,18 +41,36 @@
 #include <errno.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "../devices/device.h"
 
+#if IR_DEV_HAS_WHEEL_I2C_PAD
 #define IWP_ADDR        0x51    /* the wheel controller on I2C0 */
 #define IWP_PADS        15      /* capacitive pads round the ring */
 #define IWP_POSITIONS   (2 * IWP_PADS)  /* half a pad a position: 30 a turn */
 #define IWP_TOP_PAD     4.0     /* measured on a Y2: a 12 o'clock tap centres on pad 4 */
+#define IWP_ROW_POS     15      /* 15 quarter-positions a row: 8 rows a turn */
+#else
+/* Innioasis Y1 8-pad capacitive wheel via /proc/y1_wheel_pads.
+ * Real Y1 layout (verified in liby1/src/y1_input.c):
+ * pad 2 = 12 o'clock (MENU), pad 4 = 3 o'clock (RIGHT),
+ * pad 6 = 6 o'clock (PLAY),  pad 0 = 9 o'clock (LEFT).
+ * Using the 8 physical pads + 8 adjacent-pad in-betweens gives 16 positions. */
+#define IWP_Y1_PROC     "/proc/y1_wheel_pads"
+#define IWP_PADS        8       /* 8 capacitive pads round the Y1 ring */
+#define IWP_POSITIONS   (2 * IWP_PADS)  /* 16 positions: 8 pads + 8 in-betweens */
+#define IWP_TOP_PAD     2.0
+#define IWP_ROW_POS     8       /* 8 quarter-positions (2 half-pads) a row: 8 rows a turn */
+#define IWP_DEAD        0       /* expose every in-between half-pad step directly */
+#endif
 #define IWP_LIFT_MS     60      /* no pad this long: the thumb lifted */
+#ifndef IWP_DEAD
 #define IWP_DEAD        1       /* positions of dead band (half a pad) */
+#endif
 #define IWP_JUMP        4       /* a larger change is another finger */
 #define IWP_MAX_TPS     4.0     /* the fastest thumb, turns a second */
-#define IWP_ROW_POS     15      /* 15 quarter-positions a row: 8 rows a turn */
 #define IWP_ROW_SCALE   4       /* the accumulator's fixed point */
 
 /* No finger. */
@@ -115,7 +133,7 @@ static __attribute__((unused)) long long iwp_now_ms(void)
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-#if defined(__linux__)
+#if defined(__linux__) && IR_DEV_HAS_WHEEL_I2C_PAD
 #include <fcntl.h>
 #include <linux/i2c-dev.h>
 #include <linux/i2c.h>
@@ -205,6 +223,59 @@ static __attribute__((unused)) void iwp_close(struct iwp_src *src)
                 break;
             usleep(10000);
         }
+        close(src->fd);
+    }
+    src->fd = -1;
+}
+#elif defined(__linux__)
+#include <fcntl.h>
+#include <unistd.h>
+
+/* Innioasis Y1 procfs backend (/proc/y1_wheel_pads): avoids touching /dev/i2c-0
+ * directly so userspace never contends with the kernel wheel driver. */
+static __attribute__((unused)) int iwp_test_mode(struct iwp_src *src)
+{
+    if (src->fd < 0)
+        return 0;
+    lseek(src->fd, 0, SEEK_SET);
+    return write(src->fd, "1\n", 2) == 2;
+}
+
+static __attribute__((unused)) int iwp_open(struct iwp_src *src, const char *path)
+{
+    (void)path;
+    src->fd = -1;
+    int fd = open(IWP_Y1_PROC, O_RDWR | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    src->fd = fd;
+    (void)iwp_test_mode(src);
+    return 1;
+}
+
+static __attribute__((unused)) int iwp_mask(struct iwp_src *src)
+{
+    char buf[32];
+    if (src->fd < 0)
+        return -1;
+    ssize_t n = pread(src->fd, buf, sizeof(buf) - 1, 0);
+    if (n <= 0)
+        return -1;
+    buf[n] = '\0';
+    if (strncmp(buf, "off", 3) == 0)
+        return -1;
+    char *end = NULL;
+    long v = strtol(buf, &end, 0);
+    if (end == buf || v < 0)
+        return -1;
+    return (int)(v & ((1 << IWP_PADS) - 1));
+}
+
+static __attribute__((unused)) void iwp_close(struct iwp_src *src)
+{
+    if (src->fd >= 0) {
+        lseek(src->fd, 0, SEEK_SET);
+        if (write(src->fd, "0\n", 2) < 0) { /* best effort */ }
         close(src->fd);
     }
     src->fd = -1;

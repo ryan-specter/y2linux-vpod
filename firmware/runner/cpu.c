@@ -31,6 +31,7 @@
 #include "frameout.h"
 #include "s5l8702.h"
 #include <signal.h>
+#include <setjmp.h>
 #include <poll.h>
 #include "usb_bridge.h"
 #include <stdlib.h>
@@ -169,18 +170,44 @@ static uint64_t clock_now_ns(void) {
 
 unsigned long long g_cnt_checks;         /* status line: counter reads used */
 
+static sigjmp_buf g_cnt_probe_jmp;
+static void cnt_probe_sigill(int sig) {
+    (void)sig;
+    siglongjmp(g_cnt_probe_jmp, 1);
+}
+
 /* One machine cycle's worth of hits on the counter is enough to prove it
- * moves: at 13 MHz a pass through this loop spans thousands of ticks. */
+ * moves: at 13 MHz a pass through this loop spans thousands of ticks.
+ * Guard with a temporary SIGILL handler because older ARMv7 kernels (e.g.
+ * MT6572 Linux 3.4) do not expose CNTFRQ/CNTVCT to userspace (PL0VCTEN=0). */
 static int cnt_usable(void) {
 #if !defined(__arm__)
     return 0;                       /* clock_gettime() is the host clock */
 #else
+    struct sigaction sa, old_sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = cnt_probe_sigill;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGILL, &sa, &old_sa) != 0)
+        return 0;
+    if (sigsetjmp(g_cnt_probe_jmp, 1) != 0) {
+        sigaction(SIGILL, &old_sa, NULL);
+        fprintf(stderr, "cpu: ARM virtual counter unavailable in userspace; using clock_gettime\n");
+        return 0;
+    }
     uint32_t freq = 0;
     __asm__ volatile("mrc p15, 0, %0, c14, c0, 0" : "=r"(freq));
-    if (freq < 1000000u || freq > 1000000000u) return 0;
+    if (freq < 1000000u || freq > 1000000000u) {
+        sigaction(SIGILL, &old_sa, NULL);
+        return 0;
+    }
     uint64_t a = cnt_read();
     for (int i = 0; i < 1000 && cnt_read() == a; i++) { }
-    if (cnt_read() == a) return 0;
+    if (cnt_read() == a) {
+        sigaction(SIGILL, &old_sa, NULL);
+        return 0;
+    }
+    sigaction(SIGILL, &old_sa, NULL);
     /* Microseconds are the finest unit this counter can honestly give (77 ns
      * a tick) and the granularity the guest clock works in, so the scale
      * converts to us and stays inside 32 bits: a scale for nanoseconds would

@@ -19,6 +19,7 @@
 #endif
 
 #include "pmu_cable.h"
+#include "../devices/device.h"
 #include "s5l8702.h"
 #include "video_yuv.h"
 #include "dev.h"
@@ -61,6 +62,8 @@ void frameout_event(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 #define MINIMP3_IMPLEMENTATION
 #define MINIMP3_ONLY_MP3
 #include "minimp3.h"
+#include <pthread.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -497,24 +500,70 @@ static int read_kv_field(const char *path, const char *key, char *out, size_t ca
     return 0;
 }
 
-/* Open an anonymous memory file descriptor backed by RAM/tmpfs. */
+/* Open an anonymous memory file descriptor backed by RAM/ashmem/tmpfs. */
 static int create_mem_fd(const char *tag, uint32_t bytes) {
     int fd = -1;
 #ifdef __NR_memfd_create
     fd = (int)syscall(__NR_memfd_create, tag, MFD_CLOEXEC);
 #endif
-    if (fd < 0) {
+    if (fd >= 0) {
+        if (ftruncate(fd, (off_t)bytes) == 0)
+            return fd;
+        close(fd);
+        fd = -1;
+    }
+#if defined(__linux__)
+    /* Android / MT6572 Linux 3.4 kernels lack memfd_create (3.17+) but ship
+     * /dev/ashmem for pure-RAM shared memory without touching /tmp quota. */
+    {
+        int afd = open("/dev/ashmem", O_RDWR | O_CLOEXEC);
+        if (afd >= 0) {
+            char aname[256];
+            snprintf(aname, sizeof aname, "vpod-%s", tag);
+            if (ioctl(afd, _IOW(0x77, 1, char[256]), aname) == 0 &&
+                ioctl(afd, _IOW(0x77, 3, size_t), (size_t)bytes) == 0) {
+                return afd;
+            }
+            close(afd);
+        }
+    }
+#endif
+    {
         char tmpl[128];
         snprintf(tmpl, sizeof tmpl, "/tmp/vpod-%s-XXXXXX", tag);
         fd = mkstemp(tmpl);
-        if (fd >= 0) unlink(tmpl);
+        if (fd >= 0) {
+            unlink(tmpl);
+        } else {
+            fprintf(stderr, "s5l8702: mkstemp(%s) failed: %s\n", tmpl, strerror(errno));
+            return -1;
+        }
     }
-    if (fd < 0) return -1;
     if (ftruncate(fd, (off_t)bytes) != 0) {
+        fprintf(stderr, "s5l8702: ftruncate(%s, %u) failed: %s\n", tag, bytes, strerror(errno));
         close(fd);
         return -1;
     }
     return fd;
+}
+
+/* Return 1 if [start, start+len) does not overlap any existing mapping in
+ * /proc/self/maps. Used as a safe MAP_FIXED_NOREPLACE fallback on Linux <4.17. */
+static int va_range_free(uintptr_t start, size_t len) {
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f) return 0;
+    uintptr_t end = start + len;
+    char line[256];
+    int ok = 1;
+    while (fgets(line, sizeof line, f)) {
+        unsigned long a, b;
+        if (sscanf(line, "%lx-%lx", &a, &b) == 2 && a < end && b > start) {
+            ok = 0;
+            break;
+        }
+    }
+    fclose(f);
+    return ok;
 }
 
 /* Track unmapped accesses without flooding stderr. */
@@ -723,12 +772,21 @@ int s5l8702_reserve_peripherals(void) {
 #if defined(__linux__)
     static int reserved;
     if (reserved) return 0;
+    void *p = MAP_FAILED;
 #ifdef MAP_FIXED_NOREPLACE
-    int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_NORESERVE;
-#else
-    int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE;
+    p = mmap((void *)(uintptr_t)0x38000000u, 0x08000000u, PROT_NONE,
+             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_NORESERVE, -1, 0);
+    if (p != MAP_FAILED && p != (void *)(uintptr_t)0x38000000u) {
+        /* Older kernels (e.g. Linux 3.4) ignore MAP_FIXED_NOREPLACE and pick
+         * an arbitrary address instead of 0x38000000. */
+        munmap(p, 0x08000000u);
+        p = MAP_FAILED;
+    }
 #endif
-    void *p = mmap((void *)(uintptr_t)0x38000000u, 0x08000000u, PROT_NONE, flags, -1, 0);
+    if (p == MAP_FAILED) {
+        p = mmap((void *)(uintptr_t)0x38000000u, 0x08000000u, PROT_NONE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+    }
     if (p == MAP_FAILED) {
         fprintf(stderr, "s5l8702: cannot reserve peripheral window 0x38000000..0x40000000: %s\n",
                 strerror(errno));
@@ -884,14 +942,26 @@ static uint8_t *mmu_section_ptr(uint32_t va, uint32_t len) {
     s5l.alias[i].va = sec;
     s5l.alias[i].pa = pa;
     s5l.alias[i].native = 0;
+    {
+        void *mp = MAP_FAILED;
 #ifdef MAP_FIXED_NOREPLACE
-    if (mmap((void *)(uintptr_t)sec, 0x100000u, PROT_READ | PROT_WRITE | PROT_EXEC,
-             MAP_SHARED | MAP_FIXED_NOREPLACE, s5l.dram_fd, (off_t)(pa - S5L_DRAM_BASE))
-        == (void *)(uintptr_t)sec) {
-        s5l.alias[i].native = 1;
-        if (s5l.direct) mark_direct(s5l.direct, sec, 0x100000u);
-    }
+        mp = mmap((void *)(uintptr_t)sec, 0x100000u, PROT_READ | PROT_WRITE | PROT_EXEC,
+                  MAP_SHARED | MAP_FIXED_NOREPLACE, s5l.dram_fd, (off_t)(pa - S5L_DRAM_BASE));
+        if (mp != MAP_FAILED && mp != (void *)(uintptr_t)sec) {
+            /* Linux <4.17 ignores MAP_FIXED_NOREPLACE and maps elsewhere. */
+            munmap(mp, 0x100000u);
+            mp = MAP_FAILED;
+        }
 #endif
+        if (mp == MAP_FAILED && va_range_free((uintptr_t)sec, 0x100000u)) {
+            mp = mmap((void *)(uintptr_t)sec, 0x100000u, PROT_READ | PROT_WRITE | PROT_EXEC,
+                      MAP_SHARED | MAP_FIXED, s5l.dram_fd, (off_t)(pa - S5L_DRAM_BASE));
+        }
+        if (mp == (void *)(uintptr_t)sec) {
+            s5l.alias[i].native = 1;
+            if (s5l.direct) mark_direct(s5l.direct, sec, 0x100000u);
+        }
+    }
     fprintf(stderr, "s5l8702: guest section 0x%08x -> DRAM 0x%08x (%s)\n",
             sec, pa, s5l.alias[i].native ? "native" : "through the bus");
     return s5l.dram + (pa - S5L_DRAM_BASE) + off;
@@ -1291,13 +1361,16 @@ static int s5l_host_battery(int *percent, char *state) {
     }
     if (test_path)
         return -1;                  /* hermetic unit test: no host sysfs fallback */
-    if (s5l_small_read("/sys/class/power_supply/BAT0/capacity", buf, sizeof buf) > 0) {
+    if (s5l_small_read(IR_DEV_BATTERY_DIR "/capacity", buf, sizeof buf) > 0 ||
+        s5l_small_read(IR_DEV_BATTERY_FALLBACK_DIR "/capacity", buf, sizeof buf) > 0) {
         int pct = atoi(buf);
         if (pct >= 0 && pct <= 100) {
             *percent = pct;
             *state = !cable ? 'u' : (pct >= 100 ? 'f' : 'r');
-            if (cable && s5l_small_read("/sys/class/power_supply/BAT0/status",
-                                        buf, sizeof buf) > 0) {
+            if (cable && (s5l_small_read(IR_DEV_BATTERY_DIR "/status",
+                                         buf, sizeof buf) > 0 ||
+                          s5l_small_read(IR_DEV_BATTERY_FALLBACK_DIR "/status",
+                                         buf, sizeof buf) > 0)) {
                 if (!strncmp(buf, "Charging", 8)) *state = 'c';
                 else if (!strncmp(buf, "Full", 4)) *state = 'f';
                 else if (!strncmp(buf, "Not charging", 12)) *state = 'r';
@@ -6147,6 +6220,32 @@ static void s5l_ata_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     rb_root_read(lba, n, buf);
 }
 
+static volatile int g_disk_sync_dirty;
+static int g_disk_sync_started;
+
+static void *disk_sync_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        usleep(1000000);
+        if (__atomic_exchange_n(&g_disk_sync_dirty, 0, __ATOMIC_ACQ_REL)) {
+            int dfd = mach_disk_fd();
+            if (dfd >= 0)
+                fdatasync(dfd);
+        }
+    }
+    return NULL;
+}
+
+static void disk_sync_mark_dirty(void) {
+    if (!g_disk_sync_started) {
+        g_disk_sync_started = 1;
+        pthread_t th;
+        if (pthread_create(&th, NULL, disk_sync_thread, NULL) == 0)
+            pthread_detach(th);
+    }
+    __atomic_store_n(&g_disk_sync_dirty, 1, __ATOMIC_RELEASE);
+}
+
 /* Write n 512-byte ATA sectors to lba after undoing any ROCKBOX_ROOT exchange. */
 static void s5l_ata_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
     uint8_t *copy = NULL;
@@ -6160,6 +6259,7 @@ static void s5l_ata_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
     else {
         mach_disk_write(lba, n, out);
         ro_ov_put(lba, n, out, 0);
+        disk_sync_mark_dirty();
     }
     free(copy);
 }

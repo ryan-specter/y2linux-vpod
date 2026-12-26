@@ -37,6 +37,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../devices/device.h"
 #include "iridium-click.h"
 #include "iridium-charset.h"
 #include "iridium-theme.h"
@@ -50,8 +51,12 @@
 #include "iridium-entry.h"
 #include "iridium-power.h"
 
-#define PANEL_PATH "/dev/fb0"
-#define CTL "/usr/bin/podium-radio-ctl"
+#define PANEL_PATH IR_DEV_PANEL_PATH
+#define CTL IR_DEV_RADIO_CTL
+#ifdef IR_DEV_USE_LIBY1_RADIO
+extern int y1_radio_ctl_run(char *out, size_t size, const char *stdin_text,
+                            const char *a, const char *b, const char *c);
+#endif
 /* The native YouTube Music screen. IRIDIUM_YOUTUBE_BIN overrides it only for
  * a host-side entry-point test; the production path is fixed. */
 #define YOUTUBE_BIN "/usr/bin/iridium-youtube"
@@ -379,7 +384,11 @@ static enum key translate(const struct input_event *ev)
     switch (ev->code) {
     case KEY_UP: case KEY_PAGEUP: key = K_UP; break;
     case KEY_DOWN: case KEY_PAGEDOWN: key = K_DOWN; break;
-    case KEY_ENTER: key = ev->value == 1 ? K_SELECT : K_NONE; break;
+    case KEY_ENTER:
+#ifdef IR_DEV_EXTRA_SELECT_KEY
+    case IR_DEV_EXTRA_SELECT_KEY:
+#endif
+        key = ev->value == 1 ? K_SELECT : K_NONE; break;
     case KEY_BACK: key = ev->value == 1 ? K_BACK : K_NONE; break;
     case KEY_LEFT: key = K_LEFT; break;
     case KEY_RIGHT: case KEY_NEXTSONG: key = K_RIGHT; break;
@@ -496,6 +505,12 @@ static long elapsed_ms(const struct timespec *start)
 static int ctl_run(char *out, size_t size, const char *stdin_text, const char *a,
                    const char *b, const char *c, int cancellable)
 {
+#ifdef IR_DEV_USE_LIBY1_RADIO
+    if (!test_dir && !getenv("PODIUM_RADIO_CTL")) {
+        (void)cancellable;
+        return y1_radio_ctl_run(out, size, stdin_text, a, b, c);
+    }
+#endif
     int o[2], in[2];
     pid_t pid;
     size_t len = 0;
@@ -936,7 +951,7 @@ static void bt_device(const char *addr, const char *name, const char *flags)
         return;
     if (it[k].tag == 'c' &&
         act("Bluetooth",
-            paired ? "Connecting\n\nKeep your headphones on and near your Y2. This can take a few seconds."
+            paired ? "Connecting\n\nKeep your headphones on and near your " IR_DEV_SHORT_NAME ". This can take a few seconds."
                    : "Connecting\n\nPut your headphones in pairing mode now.",
             NULL, "bt-connect", addr, NULL))
         message(IR_SYM_DONE, "Bluetooth",
@@ -1155,7 +1170,7 @@ static int wifi_setup_page(void)
     for (;;) {
         if (wifi_setup_state(&joined, name, sizeof(name)) && joined) {
             snprintf(text, sizeof(text), "Connected\n\n%s\n\nPress {OK} to continue.",
-                     name[0] ? name : "Your Y2 is on Wi-Fi.");
+                     name[0] ? name : "Your " IR_DEV_SHORT_NAME " is on Wi-Fi.");
             message(IR_SYM_WIFI, "Wi-Fi", text, 4000);
             return 0;
         }
@@ -1396,7 +1411,7 @@ static void output_page(void)
         if (it[k].tag == 'B') {
             if (sending)
                 ctl(kick, sizeof(kick), NULL, "wireless-stop", NULL, NULL);
-            if (act("Bluetooth", "Connecting\n\nKeep your headphones on and near your Y2.", NULL,
+            if (act("Bluetooth", "Connecting\n\nKeep your headphones on and near your " IR_DEV_SHORT_NAME ".", NULL,
                     "bt-connect", keys[k], NULL))
                 message(IR_SYM_DONE, "Music plays on", labels[k], 1500);
             continue;
@@ -2364,8 +2379,8 @@ static void power_row(int tag)
                confirm("iPod", "Shut down your iPod?\n\nIridium's menu opens.", "Shut Down") &&
                act("iPod", "Shutting Down Your iPod", NULL, "guest-stop", NULL, NULL)) {
         menu_leave = 1;
-    } else if (tag == 'P' && confirm("Y2", "Turn off your Y2?", "Turn Off") &&
-               act("Y2", "Turning Off Your Y2", NULL, "system-poweroff", NULL, NULL) && !test_dir) {
+    } else if (tag == 'P' && confirm(IR_DEV_SHORT_NAME, "Turn off your " IR_DEV_SHORT_NAME "?", "Turn Off") &&
+               act(IR_DEV_SHORT_NAME, "Turning Off Your " IR_DEV_SHORT_NAME, NULL, "system-poweroff", NULL, NULL) && !test_dir) {
         for (int i = 0; i < 120; i++)
             usleep(250000);
     }
@@ -2419,7 +2434,7 @@ static void top_page(void)
         add(it, &n, 1, 'e', NULL, "Get More");
         add(it, &n, 1, 'R', "The Music Stops", "Restart iPod");
         add(it, &n, 1, 'S', "Back to Iridium", "Shut Down iPod");
-        add(it, &n, 1, 'P', "Turn Everything Off", "Power Off Y2");
+        add(it, &n, 1, 'P', "Turn Everything Off", "Power Off " IR_DEV_SHORT_NAME);
         add(it, &n, 1, 'x', NULL, "Advanced");
         int k = choose_pane("Quick Menu", it, n, &sel, IR_ICON_MENU);
         if (k < 0 || it[k].tag == 'q')

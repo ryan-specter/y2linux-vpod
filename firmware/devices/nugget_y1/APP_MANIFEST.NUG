@@ -1,0 +1,9 @@
+# Nugget Y1 Software Manifest
+name=Iridium
+name_ko=아이리디엄
+id=vpod
+version=1.0.0
+exec=vpod
+icon=APP_ICN.PNG
+description=Y1's Iridium
+description_ko=Y1에서 아이리디엄

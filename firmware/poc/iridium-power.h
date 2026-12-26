@@ -36,14 +36,16 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../devices/device.h"
+
 #ifndef IRIDIUM_BACKLIGHT_PATH
-#define IRIDIUM_BACKLIGHT_PATH "/sys/class/backlight/y2-backlight/brightness"
+#define IRIDIUM_BACKLIGHT_PATH IR_DEV_BACKLIGHT_PATH
 #endif
 #ifndef IRIDIUM_POWER_STATE_DIR
-#define IRIDIUM_POWER_STATE_DIR "/data/iridium"
+#define IRIDIUM_POWER_STATE_DIR IR_DEV_STATE_DIR
 #endif
 #ifndef IRIDIUM_POWER_HOLD_FILE
-#define IRIDIUM_POWER_HOLD_FILE "/run/podium/guest-hold"
+#define IRIDIUM_POWER_HOLD_FILE IR_DEV_RUN_DIR "/guest-hold"
 #endif
 
 #define IR_PWR_LEVEL_MAX 32u
@@ -182,16 +184,18 @@ IR_PWR_FN void ir_pwr_save_level(unsigned level)
     (void)ir_pwr_write_state("backlight-level", (int)level);
 }
 
-/* Set the panel light, 0 (off) to 32. A missing control is ignored. */
+/* Set the panel light, 0 (off) to 32 (scaled to the device's hardware range).
+ * A missing control is ignored. */
 IR_PWR_FN void ir_pwr_backlight_write(unsigned level)
 {
     if (level > IR_PWR_LEVEL_MAX)
         level = IR_PWR_LEVEL_MAX;
+    unsigned hw = ir_dev_scale_backlight(level);
     int fd = open(IRIDIUM_BACKLIGHT_PATH, O_WRONLY | O_CLOEXEC);
     if (fd < 0)
         return;
-    char text[8];
-    int n = snprintf(text, sizeof text, "%u\n", level);
+    char text[12];
+    int n = snprintf(text, sizeof text, "%u\n", hw);
     if (write(fd, text, (size_t)n) != n) { /* best effort */ }
     close(fd);
 }

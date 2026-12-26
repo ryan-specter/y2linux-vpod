@@ -70,11 +70,15 @@ static __attribute__((unused)) void click_setting(void)
     click_state.on = strncmp(text, "off", 3) != 0;
 }
 
-/* Find the vibration motor and upload a short full-strength rumble. */
+/* Find the vibration motor and upload a short full-strength rumble.
+ * Only scans /dev/input once so devices without a haptic evdev node
+ * (e.g. Innioasis Y1) do not re-scan /dev/input on every wheel tick. */
 static __attribute__((unused)) void click_init(void)
 {
-    if (click_state.fd >= 0)
+    static int probed = 0;
+    if (click_state.fd >= 0 || probed)
         return;
+    probed = 1;
     DIR *d = opendir("/dev/input");
     struct dirent *e;
     while (d && (e = readdir(d))) {

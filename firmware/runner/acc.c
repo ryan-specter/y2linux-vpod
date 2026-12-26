@@ -29,10 +29,11 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "../devices/device.h"
 #include "fd_cloexec.h"
 
-#define ACC_DIR_DEFAULT "/data/podium/accessory"
-#define ACC_DIR_FALLBACK "/run/podium/accessory"   /* when /data is read-only */
+#define ACC_DIR_DEFAULT IR_DEV_DATA_DIR "/accessory"
+#define ACC_DIR_FALLBACK IR_DEV_RUN_DIR "/accessory"   /* when data dir is read-only */
 #define ACC_POLL_MS     500u            /* state files and source retries */
 #define ACC_RING_FRAMES 8192u           /* 0.19 s of 44.1 kHz stereo: power of two */
 #define ACC_FILL_LOW    (ACC_RING_FRAMES / 4u)  /* refill only below three quarters full */
@@ -219,10 +220,26 @@ static int open_alsa(const char *name) {
         return -1;
     }
     if (pid == 0) {
-        cloexec_from(3);   /* arecord gets only stdio */
-        dup2(fds[1], 1);                        /* arecord writes to the pipe */
+        cloexec_from(3);   /* capture child gets only stdio */
+        dup2(fds[1], 1);                        /* capture child writes to the pipe */
         close(fds[0]);
         close(fds[1]);
+        if (strcmp(name, "y1:mic") == 0) {
+            execl(IR_DEV_AUDIO_PLAYER, IR_DEV_AUDIO_PLAYER, "--record-mic", (char *)NULL);
+            _exit(127);
+        }
+        if (strcmp(name, "y1:bt-mic") == 0) {
+            execl(IR_DEV_AUDIO_PLAYER, IR_DEV_AUDIO_PLAYER, "--record-bt-mic", (char *)NULL);
+            _exit(127);
+        }
+        if (strcmp(name, "y1:fm") == 0) {
+            char freq_arg[16];
+            snprintf(freq_arg, sizeof freq_arg, "%u",
+                     acc.fm_khz >= ACC_FM_MIN_KHZ && acc.fm_khz <= ACC_FM_MAX_KHZ
+                         ? acc.fm_khz : 98500u);
+            execl(IR_DEV_AUDIO_PLAYER, IR_DEV_AUDIO_PLAYER, "--record-fm", freq_arg, (char *)NULL);
+            _exit(127);
+        }
         execlp("arecord", "arecord", "-q", "-t", "raw", "-f", "S16_LE", "-r", "44100",
                "-c", "2", "-D", name, "-", (char *)NULL);
         _exit(127);                             /* no arecord: caught as EOF by the parent */
