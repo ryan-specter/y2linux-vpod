@@ -3,14 +3,16 @@
 /* Extras > YouTube Music. Linux on the Y2 has the account, searches and
  * downloads (iridium-youtube-ctl, which Iridium's own YouTube Music uses too),
  * and the iPod runs on while it works. These pages ask for that work, show how
- * far it is, write a finished song to the iPod's drive (library.c) and have
- * Folder Sync add it to the library.
+ * far it is, and write a finished song, or a whole playlist one song after the
+ * other, to the iPod's drive (library.c). New songs come into Music all at once,
+ * when the person leaves YouTube Music.
  * docs/IRIDIUM-REPRISE-BRIDGE.md explains the way between the two. */
 
 #include "keyboard.h"
 #include "library.h"
 #include "online.h"
 #include "osos-2.0.5.h"
+#include "playlist.h"
 #include "rv_api.h"
 #include "rv_libc.h"
 #include "rv_media.h"
@@ -22,23 +24,31 @@
 #define T(key) rv_text(self, RV_TEXT(key))
 
 enum {
-    SLICE = 32 * 1024,   /* of a song, for one write */
-    COPY_MS = 20,        /* between two turns of writing, for the wheel and the screen */
-    COPY_TURN_US = 80000, /* how long one turn may take */
-    ASK_MS = 500,        /* how often the sign-in page looks */
+    TURN_MS = 20,         /* between two turns of work, for the wheel and the screen */
+    TURN_US = 80000,      /* how long one turn may take */
+    DRIVE_WAIT_MS = 60000, /* how long a song waits for a drive that is in use */
+    REFUSED_MAX = 3,      /* songs in a row that fail before a playlist gives up */
+    ASK_MS = 500,         /* how often the sign-in page looks */
 };
 
 static rv_extension_handle self;
 static struct ytm ytm;
 static struct kb kb;
 static char heading[96]; /* the title of the list of songs */
+static const struct ytm_playlist *from; /* the playlist these are of; NULL after a search */
+
+static int same_text(const char *a, const char *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
 
 /* ---- A dialog with one thing to say --------------------------------------- */
 
-static char say_title[96], say_text[200];
+static char say_title[96], say_text[400];
 static const char *say_more;
 
-/* The first sentence of `text` in bold, and what to do about it under it. */
+/* The first sentence of `text` in bold, and the others under it. */
 static void say(const char *title, const char *text)
 {
     rv_copy_utf8(say_title, sizeof say_title, title);
@@ -57,106 +67,370 @@ static const char *said_title(const struct rv_context *ctx) { (void)ctx; return 
 static const char *said_text(const struct rv_context *ctx) { (void)ctx; return say_text; }
 static const char *said_more(const struct rv_context *ctx) { (void)ctx; return say_more; }
 
-/* ---- Into the library ----------------------------------------------------- */
+/* ---- New songs into Music -------------------------------------------------- */
 
-static char song_file[128];
-static uint32_t song_bytes, copied;
-static uint8_t *slice;
-static struct rv_timer *copier;
+static uint8_t new_songs; /* some were written since the last update */
+static struct rv_timer *updater;
 
-/* Folder Sync stops the music, so ask first when some plays. */
-static void add_songs(int asked)
+static void update(void *arg)
 {
-    if (!library_ready()) {
-        working_close();
-        say(T(youtube_music), T(drive_busy));
-    } else if (!asked && rv_player_playing()) {
-        working_close();
-        rv_ui_push(self, "ytm-add", NULL);
-    } else if (!library_add_songs(self)) {
-        working_close();
-        rv_ui_push(self, "ytm-restart", NULL);
-    }
-    /* Else Folder Sync's page is over this one, and both go when it is done. */
+    (void)arg;
+    updater = NULL;
+    if (library_ready()) /* else a computer has the drive: Iridium adds them at the next start */
+        library_update(self, "ytm-update", &new_songs);
+}
+
+/* The iPod is still changing pages now, so a turn later. */
+static void update_soon(void)
+{
+    if (!updater)
+        updater = rv_timer_start(self, TURN_MS, 0, update, NULL);
 }
 
 static int add_chosen(const struct rv_context *ctx, uint32_t button)
 {
     (void)ctx;
-    if (!button)
-        return 1;
-    add_songs(1);
-    return 0;
+    if (button)
+        update_soon();
+    return 1;
 }
 
-static int restart_chosen(const struct rv_context *ctx, uint32_t button)
+/* The iPod stops playing to load its library, so ask someone who is listening. */
+static void ask_to_update(void *arg)
 {
-    char reply[16];
+    updater = NULL;
+    if (rv_player_playing())
+        rv_ui_push(self, "ytm-add", NULL);
+    else
+        update(arg);
+}
 
+/* The first page has gone, so the person is leaving. */
+static void main_closed(const struct rv_context *ctx)
+{
     (void)ctx;
-    if (button)
-        radio_call((enum radio_op)JOB_OP_RESTART, NULL, reply, sizeof reply);
-    return !button;
+    if (new_songs && !updater)
+        updater = rv_timer_start(self, TURN_MS, 0, ask_to_update, NULL);
+}
+
+/* ---- A song to the drive --------------------------------------------------- */
+
+static char song_file[128]; /* its name in the folder SONGS */
+static uint32_t song_bytes, copied, drive_wait;
+static uint8_t *piece;
+static struct rv_timer *copier;
+static struct walk *walk; /* the playlist that is under way */
+
+static void walk_goes_on(const char *why, int over);
+
+/* A song is on the drive, or `why` says what kept it off. `over`: the next one
+ * would fare no better. */
+static void song_done(const char *why, int over)
+{
+    if (walk) {
+        walk_goes_on(why, over);
+        return;
+    }
+    working_close();
+    if (why)
+        say(working_title(NULL), why);
 }
 
 /* A turn of writing the song Linux has fetched to the iPod's drive. */
 static void copy(void *arg)
 {
     uint32_t start = Clock_GetMicroseconds();
-    int written = 1, read = 1;
+    int read = 1, written = 1;
+    char path[160];
 
     (void)arg;
-    if (working_open() && !library_ready())
-        return; /* a computer has the drive: go on when it gives it back */
-    if (!copied)
-        written = working_open() && library_begin(song_file);
-    while (written && read && copied < song_bytes && Clock_GetMicroseconds() - start < COPY_TURN_US) {
-        uint32_t bytes = song_bytes - copied < SLICE ? song_bytes - copied : SLICE;
+    if (!working_open())
+        song_bytes = 0; /* given up; the next page that opens is for another song */
+    if (!library_ready()) {
+        /* A computer has the drive: hands off until it is back. */
+        if (song_bytes && (drive_wait += TURN_MS) >= DRIVE_WAIT_MS)
+            song_done(T(drive_busy), 1);
+        return;
+    }
+    if (song_bytes && !copied) {
+        rv_format(path, sizeof path, "%s%s", SONGS, song_file);
+        written = library_begin(path);
+    }
+    while (read && written && copied < song_bytes && Clock_GetMicroseconds() - start < TURN_US) {
+        uint32_t bytes = song_bytes - copied < LIBRARY_PIECE ? song_bytes - copied : LIBRARY_PIECE;
 
-        read = job_read(working_job(), copied, slice, bytes);
-        written = read && library_write(slice, bytes);
+        read = job_read(working_job(), copied, piece, bytes);
+        written = read && library_write(piece, bytes);
         copied += bytes;
     }
-    if (written && copied < song_bytes && working_open()) {
-        working_show(T(adding_song), copied, song_bytes);
+    if (read && written && copied < song_bytes) {
+        /* A playlist's page keeps its full bar for this last second of a song. */
+        working_show(T(adding_song), walk ? song_bytes : copied, song_bytes);
         return;
     }
     rv_timer_cancel(self, &copier);
-    library_end(written && copied >= song_bytes);
-    rv_free(self, slice);
-    slice = NULL;
-    if (!working_open())
-        return;
-    if (written) {
-        add_songs(0);
+    rv_free(self, piece);
+    piece = NULL;
+    written = library_end(song_bytes && written);
+    if (written)
+        new_songs = 1;
+    if (song_bytes)
+        song_done(written ? NULL : read ? T(drive_full) : T(download_failed), read && !written);
+}
+
+/* The end of a download: the song's file waits with Linux, or `text` says why not. */
+static void song_came(int ok, char *text)
+{
+    if (!ok) {
+        song_done(text, 0);
+    } else if (copier) { /* an earlier song still waits for the drive */
+        song_done(T(drive_busy), 1);
+    } else if (ytm_read_file(text, song_file, sizeof song_file, &song_bytes) &&
+               (piece = rv_alloc(self, LIBRARY_PIECE)) != NULL) {
+        copied = drive_wait = 0;
+        working_show(T(adding_song), walk ? song_bytes : 0, song_bytes);
+        copier = rv_timer_start(self, TURN_MS, 1, copy, NULL);
     } else {
-        working_close();
-        say(working_title(NULL), read ? T(drive_full) : T(download_failed));
+        song_done(T(download_failed), 0);
     }
 }
 
-static void song_came(int ok, char *text)
+static void download(const char *page, const char *title, const struct ytm_song *song)
 {
-    copied = 0;
-    if (ok && ytm_read_file(text, song_file, sizeof song_file, &song_bytes) && !copier &&
-        (slice = rv_alloc(self, SLICE)) != NULL) {
-        working_show(T(adding_song), 0, song_bytes);
-        copier = rv_timer_start(self, COPY_MS, 1, copy, NULL);
+    char request[200];
+
+    ytm_song_request(song, request, sizeof request);
+    working_start(self, page, title, T(getting_ready), RADIO_OP_YTM_DOWNLOAD, request, song_came);
+}
+
+/* ---- A whole playlist ------------------------------------------------------ */
+
+/* One song after the other, in the playlist's order. A song that is here from
+ * an earlier time is passed over, so the same row also fetches what is new. */
+struct walk {
+    char rows[8192];   /* the piece of the list under way, as YouTube Music gave it */
+    const char *next;  /* the next line of it; NULL at its end */
+    char file[160];    /* the playlist file's name */
+    char *list;        /* its text */
+    struct ytm_song song;
+    uint32_t seen;     /* songs of the list so far, this one too */
+    uint32_t here;     /* of these, on the drive */
+    uint32_t added;    /* of these, new */
+    uint32_t refused;  /* failed in a row */
+    char why[200];     /* the last failure */
+    struct rv_timer *timer;
+    void (*offline)(void (*again)(void)); /* working_offline, for afterwards */
+};
+
+/* Forget the walk. What it brought stays. */
+static void walk_drop(void)
+{
+    if (!walk)
+        return;
+    working_offline = walk->offline;
+    rv_timer_cancel(self, &walk->timer);
+    rv_free(self, walk->list);
+    rv_free(self, walk);
+    walk = NULL;
+}
+
+/* The walk is over, and the playlist's page is up again. Say how it went, unless
+ * all songs came. `all`: how many the playlist has, 0 when that is not known.
+ * `why`: what ended the walk early, or NULL. */
+static void walk_end(uint32_t all, const char *why)
+{
+    char text[400], reason[200];
+    uint32_t here = walk->here, added = walk->added;
+
+    rv_copy_utf8(reason, sizeof reason, why ? why : walk->why);
+    walk_drop();
+    working_close();
+    if (all > here && here) {
+        rv_format(text, sizeof text, T(some_added), here, all, reason);
+        say(from->name, text);
+    } else if (reason[0]) {
+        say(from->name, reason);
+    } else if (!added) {
+        say(from->name, T(nothing_new));
+    }
+}
+
+/* 1 when the playlist file has the song and the song's file is on the drive. */
+static int walk_has_song(void)
+{
+    const char *path = walk->list;
+
+    while ((path = playlist_find(path, walk->song.id)) != NULL)
+        if (library_has(path))
+            return 1;
+    return 0;
+}
+
+static void rows_came(int ok, char *text);
+
+/* Ask for the songs from the one after `seen` on. */
+static void walk_load(void)
+{
+    char request[64];
+
+    rv_format(request, sizeof request, "%s\t%lu", from->id, (unsigned long)(walk ? walk->seen : 0));
+    working_start(self, "ytm-walk", from->name, T(loading_songs), RADIO_OP_YTM_PLAYLIST, request,
+                  rows_came);
+}
+
+/* On to the next song that is not here. A turn at a time: a long playlist that
+ * is here already takes a while to look through. */
+static void walk_on(void *arg)
+{
+    uint32_t start = Clock_GetMicroseconds(), all = ytm_count(from->songs);
+    char title[40];
+
+    (void)arg;
+    while (walk->next && Clock_GetMicroseconds() - start < TURN_US) {
+        const char *line = walk->next;
+
+        walk->next = radio_line(line, 1);
+        if (!ytm_read_song(&walk->song, line))
+            continue;
+        walk->seen++;
+        if (walk_has_song()) {
+            walk->here++;
+            continue;
+        }
+        rv_timer_cancel(self, &walk->timer);
+        rv_format(title, sizeof title, walk->seen > all ? T(song_number) : T(song_number_of),
+                  (unsigned)walk->seen, (unsigned)all);
+        download("ytm-walk", title, &walk->song);
+        rv_ui_redraw(self); /* the title of a page that is open already */
         return;
     }
+    if (!walk->next) {
+        rv_timer_cancel(self, &walk->timer);
+        walk_load();
+    }
+}
+
+static void walk_wait(void)
+{
+    if (!walk->timer)
+        walk->timer = rv_timer_start(self, TURN_MS, 1, walk_on, NULL);
+}
+
+/* Write the playlist file again, with the song that has just come. */
+static int walk_note_song(void)
+{
+    uint32_t room = radio_strlen(walk->list) + PLAYLIST_ENTRY;
+    char *text;
+
+    if (walk_has_song())
+        return 1; /* its entry was there, only the file was missing */
+    text = rv_alloc(self, room);
+    if (!text)
+        return 0;
+    playlist_add(walk->list, from->name, &walk->song, song_file, text, room);
+    if (!library_write_list(walk->file, text)) {
+        library_write_list(walk->file, walk->list);
+        rv_free(self, text);
+        return 0;
+    }
+    rv_free(self, walk->list);
+    walk->list = text;
+    return 1;
+}
+
+static void walk_goes_on(const char *why, int over)
+{
+    if (!why) {
+        walk->here++;
+        walk->added++;
+        walk->refused = 0;
+        if (!walk_note_song()) {
+            why = T(drive_full);
+            over = 1;
+        }
+    } else {
+        walk->refused++;
+        rv_copy_utf8(walk->why, sizeof walk->why, why);
+    }
+    if (over || walk->refused == REFUSED_MAX)
+        walk_end(ytm_count(from->songs), why);
+    else
+        walk_wait();
+}
+
+/* A piece of the list. No songs in it, or the same ones again from an Iridium
+ * that cannot count on: that was all. */
+static void rows_came(int ok, char *text)
+{
+    struct ytm_song first;
+
+    if (!walk) {
+        if (ok && library_ready() && (walk = rv_alloc(self, sizeof *walk)) != NULL) {
+            walk->offline = working_offline;
+            working_offline = NULL; /* from here on, no network is a reason to stop */
+            playlist_name(from->name, walk->file, sizeof walk->file);
+            walk->list = library_read_list(self, walk->file);
+        }
+        if (!walk || !walk->list) {
+            walk_drop();
+            working_close();
+            say(from->name, ok ? T(drive_busy) : text);
+            return;
+        }
+    } else if (!ok) {
+        walk_end(ytm_count(from->songs), text);
+        return;
+    }
+    if (!ytm_read_song(&first, text) || same_text(walk->rows, text)) {
+        walk_end(walk->seen, NULL);
+        return;
+    }
+    radio_copy(walk->rows, sizeof walk->rows, text);
+    walk->next = walk->rows;
+    walk_wait();
+}
+
+/* The song's name in the page's one line. */
+static const char *walk_message(const struct rv_context *ctx)
+{
+    (void)ctx;
+    return walk && walk->song.title[0] ? walk->song.title : T(loading_songs);
+}
+
+/* Menu: stop here. The song under way is dropped, those before it stay. */
+static int walk_cancel(const struct rv_context *ctx)
+{
+    if (!walk)
+        return working_cancel(ctx);
+    walk_drop();
     working_close();
-    say(working_title(NULL), ok ? T(download_failed) : text);
+    return 0;
+}
+
+/* Something else closed the page, such as a computer on the USB port. */
+static void walk_closed(const struct rv_context *ctx)
+{
+    int was_open = working_open();
+
+    working_closed(ctx);
+    if (was_open && !working_open())
+        walk_drop();
 }
 
 /* ---- Lists ---------------------------------------------------------------- */
 
-static uint32_t song_count(const struct rv_context *ctx) { (void)ctx; return ytm.song_count; }
+/* The songs of a playlist come after a row that fetches them all. */
+static uint32_t song_count(const struct rv_context *ctx) { (void)ctx; return ytm.song_count + !!from; }
 static uint32_t playlist_count(const struct rv_context *ctx) { (void)ctx; return ytm.playlist_count; }
 static const char *songs_title(const struct rv_context *ctx) { (void)ctx; return heading; }
 
 static const char *song_row(const struct rv_context *ctx, uint32_t index, const char **detail)
 {
     (void)ctx;
+    if (from && !index--) {
+        *detail = from->songs;
+        return T(download_playlist);
+    }
     *detail = ytm.songs[index].artist;
     return ytm.songs[index].title;
 }
@@ -170,14 +444,11 @@ static const char *playlist_row(const struct rv_context *ctx, uint32_t index, co
 
 static int song_select(const struct rv_context *ctx, uint32_t index)
 {
-    char request[200];
-
     (void)ctx;
-    if (index < ytm.song_count) {
-        ytm_song_request(&ytm.songs[index], request, sizeof request);
-        working_start(self, "ytm-working", ytm.songs[index].title, T(getting_ready),
-                      RADIO_OP_YTM_DOWNLOAD, request, song_came);
-    }
+    if (from && !index--)
+        walk_load();
+    else if (index < ytm.song_count)
+        download("ytm-working", ytm.songs[index].title, &ytm.songs[index]);
     return 0;
 }
 
@@ -196,9 +467,10 @@ static int playlist_select(const struct rv_context *ctx, uint32_t index)
 {
     (void)ctx;
     if (index < ytm.playlist_count) {
-        rv_copy_utf8(heading, sizeof heading, ytm.playlists[index].name);
+        from = &ytm.playlists[index];
+        rv_copy_utf8(heading, sizeof heading, from->name);
         working_start(self, "ytm-working", heading, T(loading_songs), RADIO_OP_YTM_PLAYLIST,
-                      ytm.playlists[index].id, songs_came);
+                      from->id, songs_came);
     }
     return 0;
 }
@@ -230,12 +502,6 @@ static struct rv_timer *live_debounce;
 static struct rv_timer *live_poll;
 static struct rv_timer *kb_slide;
 static uint8_t live_busy;
-
-static int same_text(const char *a, const char *b)
-{
-    while (*a && *a == *b) { a++; b++; }
-    return *a == *b;
-}
 
 static void live_stop(void)
 {
@@ -327,6 +593,7 @@ static void search_opened(const struct rv_context *ctx)
     (void)ctx;
     live_stop();
     kb_reset(&kb, 0);
+    from = NULL;
     ytm.song_count = 0;
     searched_query[0] = 0;
     tray_open = 1;
@@ -610,7 +877,7 @@ static int main_select(const struct rv_context *ctx, uint32_t index)
             sign_in(1);
         break;
     case SIGN_OUT: rv_ui_push(self, "ytm-sign-out", NULL); break;
-    default: add_songs(0);
+    default: ask_to_update(NULL);
     }
     return 0;
 }
@@ -630,14 +897,14 @@ static const char *account_caption(const struct rv_context *ctx)
 }
 
 static const rv_text_id ok_only[] = {RV_TEXT(ok)};
-static const rv_text_id add_buttons[] = {RV_TEXT_STOCK(later), RV_TEXT(add_now)};
-static const rv_text_id restart_buttons[] = {RV_TEXT_STOCK(later), RV_TEXT(restart)};
 static const rv_text_id sign_out_buttons[] = {RV_TEXT_STOCK(cancel), RV_TEXT(sign_out)};
+static const rv_text_id add_buttons[] = {RV_TEXT(later), RV_TEXT(add_now)};
 
 static const struct rv_screen screens[] = {
     RV_SCREEN_DYNAMIC_LIST("youtube-music", RV_TEXT(youtube_music), main_count, main_row,
                            .dynamic.select = main_select, .dynamic.detail = RV_DETAIL_BESIDE,
-                           .layout = RV_LAYOUT_FULL, .opened = main_opened),
+                           .layout = RV_LAYOUT_FULL, .opened = main_opened,
+                           .closed = main_closed),
     RV_SCREEN_CANVAS("ytm-search", RV_TEXT(search), search_draw, search_input,
                      .opened = search_opened, .closed = search_closed),
     RV_SCREEN_DYNAMIC_LIST("ytm-playlists", RV_TEXT(playlists), playlist_count, playlist_row,
@@ -648,13 +915,15 @@ static const struct rv_screen screens[] = {
                      .canvas.background = RV_BACKGROUND_ABOUT, .opened = sign_in_opened,
                      .closed = sign_in_closed),
     WORKING_PAGE("ytm-working", RV_TEXT(menu_cancels)),
+    RV_SCREEN_PROGRESS("ytm-walk", RV_TEXT_MANIFEST_NAME, 0, RV_TEXT(menu_stops), working_bar,
+                       .title_text = working_title, .progress.message_text = walk_message,
+                       .progress.cancel = walk_cancel, .closed = walk_closed),
     RV_SCREEN_DIALOG("ytm-say", RV_TEXT(youtube_music), 0, 0, ok_only, NULL,
                      .title_text = said_title, .dialog.message_text = said_text,
                      .dialog.detail_text = said_more),
-    RV_SCREEN_DIALOG("ytm-add", RV_TEXT(update_library), RV_TEXT(add_question), RV_TEXT(add_detail),
-                     add_buttons, add_chosen, .dialog.initial = 1),
-    RV_SCREEN_DIALOG("ytm-restart", RV_TEXT(update_library), RV_TEXT(restart_question),
-                     RV_TEXT(restart_detail), restart_buttons, restart_chosen),
+    WORKING_PAGE("ytm-update", RV_TEXT(menu_cancels)),
+    RV_SCREEN_DIALOG("ytm-add", RV_TEXT(youtube_music), RV_TEXT(add_question),
+                     RV_TEXT(add_detail), add_buttons, add_chosen, .dialog.initial = 1),
     RV_SCREEN_DIALOG("ytm-sign-out", RV_TEXT(youtube_music), RV_TEXT(sign_out_question),
                      RV_TEXT(sign_out_detail), sign_out_buttons, sign_out_chosen),
     ONLINE_PAGES,

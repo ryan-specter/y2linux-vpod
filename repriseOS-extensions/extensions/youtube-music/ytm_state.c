@@ -38,6 +38,36 @@ static uint32_t number(const char *text)
     return value;
 }
 
+/* "3:20" or "1:02:03" in seconds. */
+static int seconds_of(const char *text)
+{
+    int total = 0, part = 0;
+
+    if (*text < '0' || *text > '9')
+        return -1;
+    for (; (*text >= '0' && *text <= '9') || *text == ':'; text++) {
+        if (*text == ':') {
+            total = (total + part) * 60;
+            part = 0;
+        } else {
+            part = part * 10 + *text - '0';
+        }
+    }
+    return total + part;
+}
+
+uint32_t ytm_count(const char *songs)
+{
+    char digits[12];
+    uint32_t n = 0;
+
+    for (; (*songs >= '0' && *songs <= '9') || *songs == ',' || *songs == '.'; songs++)
+        if (*songs >= '0' && n + 1 < sizeof digits)
+            digits[n++] = *songs;
+    digits[n] = 0;
+    return number(digits);
+}
+
 void ytm_read_account(struct ytm *m, const char *reply)
 {
     char word[16], one[4];
@@ -90,20 +120,26 @@ int ytm_read_poll(struct ytm *m, const char *reply)
     return 1;
 }
 
+int ytm_read_song(struct ytm_song *song, const char *line)
+{
+    char length[12];
+
+    if (!radio_field(line, 0, song->id, sizeof song->id) || !song->id[0] ||
+        !text_field(line, 2, song->title, sizeof song->title))
+        return 0;
+    text_field(line, 3, song->artist, sizeof song->artist);
+    radio_field(line, 1, length, sizeof length);
+    song->seconds = seconds_of(length);
+    return 1;
+}
+
 void ytm_read_songs(struct ytm *m, const char *reply)
 {
     const char *line;
 
     m->song_count = 0;
-    for (uint32_t i = 0; m->song_count < YTM_MAX_SONGS && (line = radio_line(reply, i)); i++) {
-        struct ytm_song *song = &m->songs[m->song_count];
-
-        if (!radio_field(line, 0, song->id, sizeof song->id) || !song->id[0] ||
-            !text_field(line, 2, song->title, sizeof song->title))
-            continue;
-        text_field(line, 3, song->artist, sizeof song->artist);
-        m->song_count++;
-    }
+    for (uint32_t i = 0; m->song_count < YTM_MAX_SONGS && (line = radio_line(reply, i)); i++)
+        m->song_count += (uint32_t)ytm_read_song(&m->songs[m->song_count], line);
 }
 
 void ytm_read_playlists(struct ytm *m, const char *reply)

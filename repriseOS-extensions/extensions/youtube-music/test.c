@@ -1,13 +1,29 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-/* Host test: how the extension reads iridium-youtube-ctl's answers.
+/* Host test: how the extension reads iridium-youtube-ctl's answers, and the
+ * playlist files it writes.
  *   cc -Wall -Wextra -Werror -I../shared test.c -o /tmp/t && /tmp/t */
 #define RADIO_HOST_TEST 1
-#include "ytm_state.c"
-#include "../shared/radio.c"
 #include <assert.h>
+#include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+/* The extension kit's own, as far as these files use it. */
+static uint32_t rv_format(char *out, uint32_t capacity, const char *format, ...)
+{
+    va_list args;
+
+    va_start(args, format);
+    int length = vsnprintf(out, capacity, format, args);
+    va_end(args);
+    return (uint32_t)length;
+}
+
+#include "ytm_state.c"
+#include "../shared/radio.c"
+#include "playlist.c"
 
 int radio_menu_trap(uint32_t page)
 {
@@ -67,6 +83,44 @@ int main(void)
     assert(ytm_read_file("ok\tBjork - Joga.m4a\t4979549\n", name, sizeof name, &bytes));
     assert(!strcmp(name, "Bjork - Joga.m4a") && bytes == 4979549);
     assert(!ytm_read_file("ok\n", name, sizeof name, &bytes));
+    /* Songs come with their length, lists with how many they have. */
+    struct ytm_song song;
+    assert(ytm_read_song(&song, "abcdefghijk\t3:20\tRising Tone\tAda\tFirst\nnext\t1:00\tB\tC\n"));
+    assert(!strcmp(song.id, "abcdefghijk") && !strcmp(song.title, "Rising Tone") &&
+           !strcmp(song.artist, "Ada") && song.seconds == 200);
+    assert(ytm_read_song(&song, "a\t1:02:03\tLong\tAda") && song.seconds == 3723);
+    assert(ytm_read_song(&song, "a\t\tLive\t") && song.seconds == -1 && !song.artist[0]);
+    assert(!ytm_read_song(&song, "ok\n") && !ytm_read_song(&song, ""));
+    assert(ytm_count("49 videos") == 49 && ytm_count("1,204 songs") == 1204 && !ytm_count(""));
+
+    /* A file name for every playlist, and its real name inside. */
+    playlist_name("AC/DC: \"Best\" *live*?", name, sizeof name);
+    assert(!strcmp(name, "AC-DC- -Best- -live--"));
+    playlist_name("...And Justice", name, sizeof name);
+    assert(!strcmp(name, "-..And Justice"));
+
+    static char list[2048], next[2048];
+    const char *path;
+    ytm_read_song(&song, "abcdefghijk\t3:20\tRising Tone\tAda");
+    playlist_add("", "AC/DC", &song, "Ada - Rising Tone.m4a", list, sizeof list);
+    assert(!strcmp(list, "#EXTM3U\n#PLAYLIST:AC/DC\n#EXTINF:200,Ada - Rising Tone\n"
+                         "#IRIDIUM-ID:abcdefghijk\n/Music/YTMusic/Ada - Rising Tone.m4a\n"));
+    ytm_read_song(&song, "abcdefghij2\t\tNo Artist\t");
+    playlist_add(list, "AC/DC", &song, "No Artist.m4a", next, sizeof next);
+    assert(!strncmp(next, list, strlen(list)) &&
+           !strcmp(next + strlen(list), "#EXTINF:-1,No Artist\n#IRIDIUM-ID:abcdefghij2\n"
+                                        "/Music/YTMusic/No Artist.m4a\n"));
+    path = playlist_find(next, "abcdefghij2");
+    assert(path && !strcmp(path, "/Music/YTMusic/No Artist.m4a\n") && !playlist_find(path, "abcdefghij2"));
+    assert(!strncmp(playlist_find(next, "abcdefghijk"), "/Music/YTMusic/Ada", 18));
+    assert(!playlist_find(next, "abcdefghi") && !playlist_find(next, "abcdefghijkl") && !playlist_find("", "a"));
+
+    /* A file someone edited: Windows line ends, the last line without one. */
+    path = playlist_find("#EXTM3U\r\n#IRIDIUM-ID:one\r\n#EXTINF:1,x\r\n/Music/YTMusic/x.m4a", "one");
+    assert(path && !strcmp(path, "/Music/YTMusic/x.m4a"));
+    playlist_add("#EXTM3U\n/a.mp3", "x", &song, "b.m4a", next, sizeof next);
+    assert(!strncmp(next, "#EXTM3U\n/a.mp3\n#EXTINF:", 23));
+
     puts("test_ytm_state: PASS");
     return 0;
 }

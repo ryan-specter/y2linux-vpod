@@ -7,6 +7,9 @@
 #ifndef YTM_STATE_H
 #define YTM_STATE_H
 
+/* Where downloaded songs lie on the iPod's drive, as Iridium and Rockbox know it. */
+#define SONGS "/Music/YTMusic/"
+
 #include <stdint.h>
 
 #define YTM_MAX_SONGS 50
@@ -16,11 +19,12 @@ struct ytm_song {
     char id[16];
     char title[96];
     char artist[64];
+    int seconds; /* -1 when YouTube does not say */
 };
 
 struct ytm_playlist {
     char id[48];
-    char name[80];
+    char name[160];
     char songs[16]; /* "49 videos", or "" when YouTube does not say */
 };
 
@@ -45,9 +49,16 @@ int ytm_read_code(struct ytm *m, const char *reply);
  * (radio_error_detail says why). */
 int ytm_read_poll(struct ytm *m, const char *reply);
 
+/* One song's line in the answer to a search or a playlist; 0 when it is
+ * another line. */
+int ytm_read_song(struct ytm_song *song, const char *line);
+
 /* The answers to a search or a playlist, and to the list of playlists. */
 void ytm_read_songs(struct ytm *m, const char *reply);
 void ytm_read_playlists(struct ytm *m, const char *reply);
+
+/* How many songs "1,204 songs" says; 0 when it says nothing. */
+uint32_t ytm_count(const char *songs);
 
 /* The request that downloads `song`. The host needs the names for the file and
  * its tags; it knows the album and the cover from the list it gave. */
