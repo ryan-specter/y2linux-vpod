@@ -504,6 +504,10 @@ vpod_lock() {
     fi
     mkdir -p "$RUN" || return 1
     exec 8> "$RUN/vpod-mount.lock"
+    flock -n 8 && return
+    # Usually the library service. It leaves the covers it has not added yet
+    # for its next pass and closes the drive in a moment.
+    killall -q -TERM podium-library 2>/dev/null || :
     flock 8
 }
 

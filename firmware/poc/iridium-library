@@ -199,6 +199,23 @@ backup_db() {
     ls -1t "$BACKUP"/iTunesDB.2* 2>/dev/null | tail -n +6 | xargs rm -f
 }
 
+# Run the builder. How far it is goes to the page that started this, the rest
+# to the log. A pass that found nothing new leaves no line there: the watcher
+# comes by every five seconds. Sets quiet then.
+run_tool() {
+    quiet=
+    { "$TOOL" "$@"; echo "@exit $?"; } 2>&1 | awk -v log_file="$LOG" -v now="$(date '+%F %T')" '
+        /^@progress / { print; fflush(); next }
+        /^@exit /     { rc = $2; done = 1; next }
+        /^podium-library: unchanged/ { same = 1; next }
+        { if (!n++) print now " scanning" >> log_file; print >> log_file }
+        END { exit !done ? 1 : rc ? rc : same && !n ? 100 : 0 }'
+    rc=$?
+    [ "$rc" = 100 ] || return "$rc"
+    quiet=1
+    return 0
+}
+
 # Rebuild one mounted volume. A zero-byte database (the state left by an
 # interrupted sync) is always forced, otherwise the writer's signature skip
 # would preserve the empty file.
@@ -275,10 +292,9 @@ sync_one() {
     # The builder needs at least one root; pass the three shared music
     # folders explicitly. A missing folder is skipped by the builder's walk,
     # so the service works on a volume that has only one of them.
-    log "scanning $mount"
-    if "$TOOL" $force --in-place --views "$VIEWS" --state "$STATE" \
+    if run_tool $force --in-place --views "$VIEWS" --state "$STATE" \
         "$mount" "$MANIFEST" \
-        "$mount/Music" "$mount/Audiobooks" "$mount/iPod_Control/Music" >> "$LOG" 2>&1; then
+        "$mount/Music" "$mount/Audiobooks" "$mount/iPod_Control/Music"; then
         # A native library can legitimately be left unchanged. Require both
         # the file and its actual database record before dropping the source.
         if [ "$#" -gt 0 ]; then
@@ -308,7 +324,7 @@ sync_one() {
             echo "library update incomplete: a saved song is waiting to be added"
             return 1
         fi
-        log "library updated: $count files"
+        [ -n "$quiet" ] || log "library updated: $count files"
         echo "library updated: $count files"
         return 0
     fi
@@ -364,8 +380,9 @@ stop_watch() {
         *iridium-library*watch*)
             kill "$pid" 2>/dev/null || :
             # It leaves once the pass it is in has ended, so the song database
-            # is not cut off half written. A pass over an unchanged library
-            # takes under a second.
+            # is not cut off half written. The builder leaves the covers it has
+            # not added yet for the next pass.
+            killall -q -TERM podium-library 2>/dev/null || :
             for _ in 1 2 3 4 5 6 7 8 9 10; do
                 kill -0 "$pid" 2>/dev/null || break
                 sleep 1
