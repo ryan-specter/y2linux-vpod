@@ -5234,25 +5234,50 @@ static int has_guest_system(void)
     return 0;
 }
 
-/* Ask how much of the card the iPod gets, in 5 % steps from 10 to 90 %. *want
- * holds the choice; the sizes are MiB. ipod_used and other_used are what is on
- * each side now, or -1 on a card that is about to be erased. Returns 1 on
- * Center, 0 on Menu, -1 on stop. */
-static int space_page(struct panel *p, struct inputs *in, long total_mb, int *want,
+/* What the player's own Linux system keeps of a card of total_mb at least, for the programs
+ * and services that it installs: 8 GB, 4 GB on a 16 GB card, 2 GB up to 8 GB, and never more
+ * than half of a smaller card. iridium-split's linux_min() holds to the same numbers. */
+static long system_min_mb(long total_mb)
+{
+    long min = total_mb > 16384 ? 8192 : total_mb > 8192 ? 4096 : 2048;
+    return min * 2 > total_mb ? total_mb / 2 : min;
+}
+
+/* The highest 5 % step for the iPod: the first one that leaves the system min_mb or less. */
+static int space_top(long total_mb, long min_mb)
+{
+    int top = 95;
+    while (top > 10 && total_mb * (top - 5) / 100 >= total_mb - min_mb)
+        top -= 5;
+    return top;
+}
+
+/* Ask how much of the card the iPod gets, in 5 % steps from 10 % up to what leaves the
+ * system min_mb; the last step stops exactly there. *want holds the choice; the sizes are
+ * MiB. ipod_used and other_used are what is on each side now, or -1 on a card that is about
+ * to be erased. Returns 1 on Center, 0 on Menu, -1 on stop. */
+static int space_page(struct panel *p, struct inputs *in, long total_mb, long min_mb, int *want,
                       long ipod_used, long other_used)
 {
+    int top = space_top(total_mb, min_mb);
+
+    if (*want > top)
+        *want = top;
     for (;;) {
         char line[96];
         long ipod = total_mb * *want / 100;
+        int full = ipod >= total_mb - min_mb;
+        if (full)
+            ipod = total_mb - min_mb;
         const struct { const char *name; long mb, used; } side[2] = {
             {"iPod", ipod, ipod_used},
-            {only_system() >= 0 ? "Player system" : "Desktop & files", total_mb - ipod, other_used},
+            {only_system() >= 0 ? "Linux system" : "Desktop & files", total_mb - ipod, other_used},
         };
         struct ir_canvas c = ui_canvas();
         ir_sky_page(&c, "iPod Space");
         ir_text_centred(&c, &UI_HEAD, ui.w / 2, 62, "How much space for your iPod?", 0xFFFFFFu, ui.w - 24);
         IR_SKY_BAR3(&c, 13, 82, 294, CAP);
-        IR_SKY_BAR3(&c, 13, 82, 294 * *want / 100, USED);
+        IR_SKY_BAR3(&c, 13, 82, (int)(294 * ipod / total_mb), USED);
         for (int i = 0; i < 2; i++) {
             int y = 144 + i * 26;
             snprintf(line, sizeof line, "%.1f GB", side[i].mb / 1024.0);
@@ -5263,7 +5288,9 @@ static int space_page(struct panel *p, struct inputs *in, long total_mb, int *wa
                 ir_text(&c, &UI_SMALL, 300 - ir_text_width(&UI_SMALL, line), y, line, 0xF0F0F0u, 90);
             }
         }
-        ir_text_centred(&c, &UI_SMALL, ui.w / 2, 208, "Turn the wheel to assign space for your iPod.", 0xF0F0F0u, ui.w - 24);
+        snprintf(line, sizeof line, full ? "Linux keeps at least %.3g GB for its programs."
+                                         : "Turn the wheel to assign space for your iPod.", min_mb / 1024.0);
+        ir_text_centred(&c, &UI_SMALL, ui.w / 2, 208, line, 0xF0F0F0u, ui.w - 24);
         ir_text_centred(&c, &UI_SMALL, ui.w / 2, 224, "Press {OK} to continue.", 0xF0F0F0u,
                         ui.w - 24);
         ui_present(p);
@@ -5278,7 +5305,7 @@ static int space_page(struct panel *p, struct inputs *in, long total_mb, int *wa
             *want -= 5;
         else if (key == KEY_DOWN || key == KEY_PAGEDOWN || key == KEY_RIGHT)
             *want += 5;
-        *want = *want < 10 ? 10 : *want > 90 ? 90 : *want;
+        *want = *want < 10 ? 10 : *want > top ? top : *want;
     }
 }
 
@@ -5366,7 +5393,7 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb, 
             continue;
         }
         snprintf(host, sizeof host, "windows");
-        int go = space_page(p, in, card_mb, &want, -1, -1);
+        int go = space_page(p, in, card_mb, system_min_mb(card_mb), &want, -1, -1);
         if (go < 0)
             return;
         if (!go)
@@ -5487,7 +5514,10 @@ static void storage_page(struct panel *p, struct inputs *in)
         return;
     }
     int want = (pct + 2) / 5 * 5;
-    if (space_page(p, in, lin + vp, &want, vp_used, lin_used) != 1 || want == (pct + 2) / 5 * 5)
+    /* A card that gave the system less than today's minimum keeps that as its limit. */
+    long min = system_min_mb(lin + vp);
+    if (space_page(p, in, lin + vp, lin < min ? lin : min, &want, vp_used, lin_used) != 1 ||
+        want == (pct + 2) / 5 * 5)
         return;
     char cmd[96], plan[512], text[600];
     busy_render(p, "iPod Space", "Checking Files", NULL);
@@ -5501,7 +5531,7 @@ static void storage_page(struct panel *p, struct inputs *in)
         return;
     }
     snprintf(text, sizeof(text),
-             "Change iPod space?\n\n%.1f GB for your iPod, %.1f GB for other files. Your files stay. "
+             "Change iPod space?\n\n%.1f GB for your iPod, %.1f GB for the Linux system. Your files stay. "
              "Your Y2 restarts to make the change%s. Keep it plugged in.",
              pvp / 1024.0, plin / 1024.0, move > 256 ? ", which can take several minutes" : "");
     if (!confirm_page(p, in, IR_SYM_CARD, "iPod Space", text, "Change and Restart"))

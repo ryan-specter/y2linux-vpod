@@ -213,6 +213,24 @@ static void press(int a, int b)
     key_q_count = b ? 2 : 1;
 }
 
+/* The card: the iPod's share stops where the player's Linux system would get less than its
+ * minimum, and a card that gave it less before is left as it is. */
+static int check_card_share(struct panel *p, struct inputs *in)
+{
+    static const struct { long card, min; int top; } cards[] = {
+        {122000, 8192, 95}, {59600, 8192, 90}, {29800, 8192, 75}, {14900, 4096, 75},
+        {7600, 2048, 75}, {3700, 1850, 50},
+    };
+    for (size_t i = 0; i < sizeof cards / sizeof cards[0]; i++) {
+        int want = 90;
+        press(KEY_DOWN, KEY_ENTER);
+        if (system_min_mb(cards[i].card) != cards[i].min || space_top(cards[i].card, cards[i].min) != cards[i].top ||
+            space_page(p, in, cards[i].card, cards[i].min, &want, -1, -1) != 1 || want != cards[i].top)
+            return 0;
+    }
+    return 1;
+}
+
 /* Each firmware package lists its own update and no other firmware's. */
 static int check_update_rows(void)
 {
@@ -303,7 +321,7 @@ int main(int argc, char **argv)
     dump(&p, dir, "conduit-onboarding");
     int share = 80;
     press(KEY_BACK, 0);
-    space_page(&p, &in, 122000, &share, 9500, 2048);
+    space_page(&p, &in, 122000, system_min_mb(122000), &share, 9500, 2048);
     dump(&p, dir, "conduit-space");
     press(KEY_BACK, 0);
     confirm_page(&p, &in, IR_SYM_SYNC, "Update RepriseOS",
@@ -344,6 +362,14 @@ int main(int argc, char **argv)
         fprintf(stderr, "FAIL: dialog toolbar chip/glyph vertical inset\n");
         return 1;
     }
+    if (!check_card_share(&p, &in)) {
+        fprintf(stderr, "FAIL: the card's Linux side gets less than its minimum\n");
+        return 1;
+    }
+    press(KEY_ENTER, 0);
+    share = 90;
+    space_page(&p, &in, 29800, 8192, &share, -1, -1);
+    dump(&p, dir, "conduit-card-share");
     /* A one-choice alert: Menu/Back must not count as Select, or the question
      * under a finished alert is answered by the dismiss key. */
     message_render(&p, IR_SYM_DONE, "iPod", "You're all set");
