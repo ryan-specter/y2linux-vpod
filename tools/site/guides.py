@@ -258,14 +258,6 @@ def task(name, colour, h2, story, path, pic=None):
     return day(name, colour, h2, story, path, img('guide/' + pic[0], *size(pic[0]), pic[1]) if pic else '')
 
 
-def until_works(feature, note):
-    """A note on a known problem. It goes by itself as soon as progress.tsv says that this feature works on the Y2.
-    A row with another name stops the build here: then look at the note as well."""
-    state = {r['feature']: r['state'] for r in progress.load()}[feature]
-    return '' if state == 'Works on the Y2' else '<div class="aside"><p>%s <a href="../progress/#limits">Known problems</a> says when it is repaired.</p></div>' % note
-
-
-NO_MAC = until_works('A Mac on the cable', '<strong>Not with a Mac today, please.</strong> Rockbox can start over as soon as a Mac talks to the player. A repair is being tested. We have not tried Windows and Linux on the player yet.')
 OPEN_QUICK = 'Press ' + BOTH + ' together. The Quick Menu opens at any time, on every firmware. '
 
 # GAP, for the main session (agreed on 26 December 2026): YouTube Music in RepriseOS, and in the Quick Menu for iPod classic.
@@ -337,7 +329,7 @@ place('os-syncing.png', 'The player’s screen: Synchronizing. Do not disconnect
 '<li>' + img('y2-connected.png', 480, 360, 'The player’s screen: OK to Disconnect') + '<h4>OK to Disconnect</h4><p>Now pull the cable.</p></li>' +
 '''</ol>
 <p>On a Mac you do this in Finder, on Windows in iTunes or Apple Devices. <a href="../sync/">Your music</a> has the steps for each computer.</p>
-<p>We have seen this work with RepriseOS and a Mac. Start with a few albums: a very big copy stopped halfway once. We have not tried a Windows or Linux computer on the player yet.</p>
+<p>''' + ('' if works('Copy a whole library at once') else 'Start with a few albums. A very big copy stopped halfway once. ') + '''<a href="../progress/">What works so far</a> says which computers we have tried.</p>
 <h3>Rockbox</h3>
 <p>Rockbox needs no music program. The player is a disk, and you copy your folders to it.</p>
 <ol class="steps">
@@ -346,7 +338,7 @@ place('os-syncing.png', 'The player’s screen: Synchronizing. Do not disconnect
 <li>Eject the disk on the computer. Then pull the cable.</li>
 <li>Find the songs in <strong>Files</strong>, <strong>Music</strong>.</li>
 </ol>
-''' + NO_MAC +
+''' + no_mac() +
 trouble(('The computer shows nothing', 'Open the Quick Menu, choose <strong>USB</strong>, then <strong>Connect now</strong>. If nothing happens, try another cable. Some only charge.'),
         ('Songs you downloaded on the player are gone', 'A computer removes what it does not know when it copies for the first time. This is a <a href="../progress/#limits">known problem</a>. Copy from the computer first, download afterwards.'),
         ('You pulled the cable too early', 'Plug it in again, let the computer finish, and eject this time.')) +
@@ -394,7 +386,7 @@ trouble(('Nothing is found', 'Check the <a href="#wi-fi">Wi-Fi</a>. Then try few
 
 task('bluetooth', 'yellow', 'Connect Bluetooth headphones.', 'The washing-up is waiting, and the speaker on the kitchen shelf has no cable either.', ('Menu/Back + Select/OK', 'Bluetooth', 'Find Devices', 'Connect'), ('qm-output.png', 'Music plays on: Automatic, Speaker, Wired headphones, Kitchen Speaker')) +
 '''<article class="read" data-poster="yellow">''' +
-until_works('Bluetooth', '<strong>Bluetooth has a known problem today.</strong> After some starts of the player it does not switch on. Switch the player off and on again, then try once more.') +
+warn('Bluetooth', '<strong>Bluetooth has a known problem today.</strong> After some starts of the player it does not switch on. Switch the player off and on again, then try once more.') +
 '''<h3>The same with every firmware</h3>''' +
 walk(('qm-bluetooth-row.png', 'The Quick Menu, Bluetooth chosen', OPEN_QUICK + 'Choose <strong>Bluetooth</strong>.'),
      ('qm-bt-find.png', 'The Bluetooth page, Find Devices chosen', 'Make your headphones or speaker ready for pairing. On most you keep the power button down until a light blinks. Then choose <strong>Find Devices</strong>.'),
@@ -418,7 +410,7 @@ trouble(('Bluetooth stays off', 'Choose <strong>Power Off Y2</strong> in the Qui
 task('theme', 'night', 'Give Rockbox a new&nbsp;look.', 'It is raining, nobody needs you, and the player could do with new clothes.', ('Settings', 'Theme Settings', 'Browse Theme Files', 'the theme'), ('rb-theme-playing.png', 'Rockbox in turquoise and black, with the cover of the song on the right')) +
 '''<article class="read">
 <p>People draw themes for Rockbox and share them at <a href="https://themes.rockbox.org/index.php?target=ipod6g">themes.rockbox.org</a>. The ones for the iPod classic (6G) fit the Y2.</p>
-<h3>On the computer</h3>''' + NO_MAC + '''
+<h3>On the computer</h3>''' + no_mac() + '''
 <ol class="steps">
 <li>Download a theme. You get a zip file. Unzip it.</li>
 <li>Inside is a folder called <code>.rockbox</code>. A Mac and Linux hide names that start with a dot. On a Mac, press Command, Shift and the full stop together to see them. On Linux, press Ctrl and H.</li>
@@ -433,6 +425,9 @@ walk(('rb-theme-row.png', 'Settings in Rockbox, Theme Settings chosen', 'Open <s
      ('rb-theme-browse.png', 'Theme Settings, Browse Theme Files chosen', 'Choose <strong>Browse Theme Files</strong>.'),
      ('rb-theme-list.png', 'Four themes, Themify_2 chosen', 'Choose your theme.'),
      ('rb-theme-new.png', 'Rockbox’s main menu in turquoise and black, with date and volume beside it', 'Rockbox puts it on at once. This one is Themify&nbsp;2 by Dook.')) +
+'''<p>Our pages for Bluetooth, Wi-Fi and YouTube Music wear the theme too.</p>''' +
+shots(('rb-look-theme.png', 'The Bluetooth page in Rockbox, turquoise on dark blue', 'Bluetooth in Themify&nbsp;2.'),
+      ('rb-look-theme-wifi.png', 'The Wi-Fi page in the same colours, with three networks', 'Wi-Fi in Themify&nbsp;2.')) +
 trouble(('The unzipped folder looks empty', 'Its <code>.rockbox</code> folder is hidden. Show hidden files, as in step 2.'),
         ('The theme is not in the list', 'The file that ends in <code>.cfg</code> is in the wrong place. It belongs in <code>themes</code>, inside <code>.rockbox</code>.'),
         ('Pictures or letters are missing', 'Copy the theme’s <code>wps</code>, <code>icons</code>, <code>fonts</code> and <code>backdrops</code> once more.'),

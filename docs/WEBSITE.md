@@ -29,6 +29,7 @@ real pictures, listed in `www/assets/wheel/walk.js`.
 |---|---|
 | Words or pictures of the first page | `tools/site/home.html` |
 | Words or pictures of any other page | `tools/site/pages.py` |
+| Every button, every menu, everyday tasks | `tools/site/guides.py` |
 | The links on top and at the end | `tools/site/gen.py` |
 | What works, what doesn't, known problems | one row in `tools/site/progress.tsv` |
 | Colours, type, layout | `www/shared/poster.css` |
@@ -45,7 +46,9 @@ is lost.
 
 - A feature is described as working only if `docs/evidence/` proves it. `/progress/` says so for every feature,
   and it is the only page that does: other pages link to `/progress/` or `/progress/#limits` (the known problems)
-  and don't repeat states, dates or limits.
+  and don't repeat states, dates or limits. A guide may warn of a known problem at the step where the reader
+  would run into it. Such a warning is written with `warn('feature', ...)` in `tools/site/pages.py`: it asks
+  the tracker, and it goes by itself when the feature's row says "Works on the Y2".
 - The site says plainly that vPod is an iPod Classic emulator and that Iridium is the Linux distribution
   forked from Y2Linux that it runs on. Keep those two definitions near the top of the home page and in
   the footer and mini-site copy so searches for an iPod Classic emulator find the project.
@@ -60,6 +63,9 @@ is lost.
 - Pictures come from the running software. Those in `www/assets/wheel/` are RepriseOS 0.5.5 on the
   test bench, 320x240, on 23 December 2026, with a library of public-domain titles whose covers were
   drawn for this purpose. `y2-connected.png` and `radio.png` were read from the player's own panel.
+  Those in `www/assets/guide/` are Rockbox 4.0, RepriseOS 0.5.5 and Iridium's own pages in the VM on
+  26 December 2026, with the same kind of library and made-up names for networks, headphones and playlists;
+  `os-connected.png` and `os-syncing.png` there were read from the player's own panel.
 - No address, password, file path or owner's name in a picture or on a page. Ryan Specter is named
   as the developer.
 - `/credits/` says who made what we stand on and agrees with `licenses/THIRD-PARTY.md`. Nobody

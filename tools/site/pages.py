@@ -17,6 +17,15 @@ def strip(items, up='../assets/'): return '<ul class="strip">%s</ul>' % ''.join(
 def onward(colour, href, small, big, up='../'):
     target = href if href.startswith(('http://', 'https://', '../', './')) else up + href
     return '<a class="onward" data-poster="%s" href="%s"><span>%s</span><strong>%s</strong></a>' % (colour, target, small, big)
+STATE = {r['feature']: r['state'] for r in progress.load()}
+def works(feature):
+    """Whether progress.tsv says that this feature works on the Y2. A renamed row stops the build here: then look at the text that asks for it, too."""
+    return STATE[feature] == 'Works on the Y2'
+def warn(feature, text, up='../'):
+    """A known problem, told where the reader is about to run into it. It goes by itself when the tracker says that the feature works."""
+    return '' if works(feature) else '<div class="aside"><p>%s <a href="%sprogress/#limits">Known problems</a> says when it is repaired.</p></div>' % (text, up)
+def no_mac(up='../'):
+    return warn('A Mac on the cable', '<strong>Not with a Mac today, please.</strong> Rockbox can start over as soon as a Mac talks to the player. A repair is being tested.', up)
 PREVIEW_LINKS = (
     '<a href="https://github.com/y1-community/podbox-vpod/releases/tag/26.12.19">PodBox</a>, '
     '<a href="https://github.com/y1-community/rockpod-vpod/releases/tag/5.5">RockPod</a>, '
@@ -188,11 +197,11 @@ onward('orange', 'rockbox/', 'There’s always one who won’t do as told.', 'Th
 page('rockbox/', 'Rockbox on the Y2 with vPod, the iPod Classic emulator', 'Rockbox, the open iPod firmware, runs on the Innioasis Y2 through vPod, the iPod Classic emulator, on Iridium, the Linux distribution forked from Y2Linux.', 'orange',
 lead('The rebel.', 'Rockbox has been throwing out the software on music players since 2001. It wasn’t going to skip this one. This is the most feature-complete and stable Rockbox port for the Y2, because it runs the stable iPod Classic Rockbox firmware itself.', y2('rockbox-audio.png', 320, 240, 'A song playing in Rockbox')) +
 scene('night', '<h2 class="left">It plays what you&nbsp;have.</h2><div class="right big"><p>FLAC, Ogg, that one strange file from 2004. No library to build, no computer to ask. Drop a folder on the card and press play.</p><p>Then change the way it looks, the way it sounds, the way it scrolls. Rockbox has a setting for everything, and a setting for how you’d like to see the settings.</p></div>') +
-scene('orange', '<div class="left5">' + img('rockbox-plugins.png', 1024, 620, 'Six Rockbox screens in two themes with our add-ons for Wi-Fi, Bluetooth and YouTube Music') + '</div><div class="right7"><h2>It keeps its own&nbsp;style.</h2><p class="big">We added Wi-Fi, Bluetooth and YouTube Music here too. They wear whatever theme you picked, because telling Rockbox what to wear has never worked for anyone.</p><p class="big"><strong>The Bluetooth and Wi-Fi add-ons are a work in progress.</strong> They are preview versions. They can change, and not every Rockbox build carries every part yet.</p><p class="big"><strong>The Quick Menu always works.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any firmware, and Bluetooth, Wi-Fi and Audio Output settings are there.</p></div>') +
+scene('orange', '<div class="left5">' + img('guide/rb-look-usual.png', 320, 240, 'The Bluetooth page in Rockbox’s usual black and gold') + img('guide/rb-look-theme.png', 320, 240, 'The same page in the theme Themify 2: turquoise on dark blue') + '</div><div class="right7"><h2>It keeps its own&nbsp;style.</h2><p class="big">We added Wi-Fi, Bluetooth and YouTube Music here too. They wear whatever theme you picked, because telling Rockbox what to wear has never worked for anyone. <a href="../everyday/#theme">How to give it a new look.</a></p><p class="big"><strong>The Bluetooth and Wi-Fi add-ons are a work in progress.</strong> They are preview versions. They can change, and not every Rockbox build carries every part yet.</p><p class="big"><strong>The Quick Menu always works.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any firmware, and Bluetooth, Wi-Fi and Audio Output settings are there.</p></div>') +
 scene('paper', '<h2 class="left">It has a film player&nbsp;too.</h2><div class="right big"><p>Rockbox plays MPEG-1 films of 320 by 240. Hold Previous or Next to move through them, then let go.</p><p>So far that has only run on our test bench, with sound and a little slowly. <a href="../progress/">What works so far</a> says when somebody has watched one on a Y2.</p></div>' + strip([
   ('video-rockbox-play.png', 320, 240, 'A picture of the Earth in Rockbox’s film player, with time and volume', '<strong>On the test bench.</strong> Rockbox’s own film player.'),
   ('video-rockbox-seek.png', 1280, 480, 'Eight pictures while moving back and forth through a film in Rockbox', '<strong>Moving through it.</strong> Hold Previous or Next, then let go.')])) +
-scene('yellow', '<h2 class="off">A few things to&nbsp;know.</h2><div class="off big"><p>Rockbox can’t read a card laid out for a Mac. Card setup always makes a Windows-format (FAT32) card, which works with Macs too.</p><p>And it shares the songs with the iPod. Same card, same folder, two very different opinions about how to play them.</p><p>FM radio and voice recording <a href="../ipod-classic/#not-yet">don’t work yet</a>, not even for a rebel.</p><p><strong>Bluetooth and Wi-Fi add-ons are a work in progress.</strong> For Bluetooth, Wi-Fi and Audio Output settings at any time, hold Menu/Back and Select/OK together to open the Quick Menu. It works on every firmware, including Rockbox, PodBox and RockPod.</p><p><a href="../progress/">What works so far</a> says what has been checked on the Y2 and what is still only on the test bench.</p><p>After Rockbox is on the player, read <a href="../guide/rockbox/">Getting started with Rockbox</a>.</p></div>') +
+scene('yellow', '<h2 class="off">A few things to&nbsp;know.</h2><div class="off big"><p>Rockbox can’t read a card laid out for a Mac. Card setup always makes a Windows-format (FAT32) card, which works with Macs too.</p><p>And it shares the songs with the iPod. Same card, same folder, two very different opinions about how to play them.</p><p>FM radio and voice recording <a href="../ipod-classic/#not-yet">don’t work yet</a>, not even for a rebel.</p><p><a href="../progress/">What works so far</a> says what has been checked on the Y2 and what is still only on the test bench.</p><p>After Rockbox is on the player, read <a href="../guide/rockbox/">Getting started with Rockbox</a>.</p></div>') +
 updater_lander('Rockbox', 'cyan', 'https://github.com/y1-community/rockbox-vpod', '4.0') +
 onward('cyan', 'lxde/', 'One more. You won’t believe this one.', 'A desktop in your pocket.'))
 
@@ -359,12 +368,13 @@ lead('Getting started with&nbsp;Rockbox.', 'Same player, same card questions, th
 <h2>Rockbox opens</h2>
 <p>The apple is gone. You get Rockbox’s own menu. Open Files, walk to a folder, press Select/OK, and a song starts. There is no iTunes library to wait for.</p>
 <h2>Put music on it, with no iTunes</h2>
+''' + no_mac('../../') + '''
 <p><strong>Rockbox treats the Y2 like a USB drive.</strong> Plug the player into your computer with the cable. It appears in Finder on a Mac, File Explorer on Windows, or your file manager on Linux, the same way a USB stick or any other MP3 player does. There is no library to import and no iTunes to install.</p>
 <p>Open the drive and copy your music folders onto it. Sort them the way you like: by artist, by album, or in one big folder. When the copy finishes, eject the drive on your computer and unplug the cable. In Rockbox, open Files, walk to your folder and press Select/OK to play a song.</p>
 <p>If you use the iPod software instead, <a href="../../sync/">the music page</a> covers Finder, iTunes and Apple Devices.</p>
-<h2>Make it yours with a theme</h2>
+<h2 id="theme">Make it yours with a theme</h2>
 <p>Rockbox themes for iPod classic are at <a href="https://themes.rockbox.org/index.php?target=ipod6g">themes.rockbox.org</a>. Pick one and download its zip file.</p>
-<p><strong>How to install a theme.</strong> Unzip the theme. Inside is a folder called <code>.rockbox</code>. Copy everything inside that folder into the <code>.rockbox</code> folder on the player drive. If the computer asks about files with the same name, replace them. Eject the drive. On the player, open Settings, then Theme Settings, and pick your new theme.</p>
+<p><strong>How to install a theme.</strong> Unzip the theme. Inside is a folder called <code>.rockbox</code>. Copy what is in each of its folders into the folder of the same name in <code>.rockbox</code> on the player. Never replace a whole folder: Rockbox itself is in there. Eject the drive. On the player, open Settings, then Theme Settings, then Browse Theme Files, and pick your new theme. <a href="../../everyday/#theme">Every step with a picture.</a></p>
 <p><strong>On a Mac:</strong> Finder hides folders that start with a dot. Press <strong>Command + Shift + .</strong> (the full stop key) in Finder to show hidden files and folders. Press the same keys again to hide them.</p>
 <p><strong>On Linux:</strong> The <code>.rockbox</code> folder is hidden. Turn on hidden files in your file manager first: choose <strong>Show Hidden Files</strong> from the View menu, or press <strong>Ctrl + H</strong> in most file managers.</p>
 <h2>Bluetooth, Wi-Fi and Audio Output are in the Quick Menu</h2>
@@ -381,7 +391,7 @@ lead('Getting started with&nbsp;Rockbox.', 'Same player, same card questions, th
 scene('yellow', '<h2 class="left">Once it is&nbsp;running.</h2>' + strip([
   ('rockbox-audio.png', 320, 240, 'A song playing in Rockbox after setup', 'After the questions, Rockbox opens on its own menu. Open Files, pick a folder and press Select/OK.'),
   ('rockbox-files.png', 480, 360, 'The Files browser in Rockbox', 'Your music is in the folders you copied over. Open a folder, choose a track and press Select/OK.'),
-  ('rockbox-plugins.png', 1024, 620, 'Six Rockbox screens in two themes with our add-ons for Wi-Fi, Bluetooth and YouTube Music', 'Themes and plugins come from Rockbox, not from Apple’s Settings list.')], '../../assets/')) +
+  ('guide/rb-theme-new.png', 320, 240, 'Rockbox’s main menu in turquoise and dark blue, with date and volume beside it', 'The same menu in another theme, Themify&nbsp;2 by Dook.')], '../../assets/')) +
 onward('cyan', '../../sync/', 'Files on a disk. Songs in your ears.', 'Copy a folder over.'))
 
 page('guide/podbox/', 'Getting started with PodBox on the Y2', 'After PodBox is installed: the same card and Wi-Fi questions as Rockbox, then PodBox’s own menus and folders.', 'yellow',

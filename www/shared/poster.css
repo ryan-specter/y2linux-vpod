@@ -358,7 +358,7 @@ kbd { font: inherit; } .key, .nb { white-space: nowrap; } .key .ug { margin-righ
 .poster:has(.tree) > .in { align-items: start; } .poster .big + .frame { margin-top: 2rem; }
 mark { white-space: nowrap; background: var(--on); color: var(--poster); padding: .02em .32em .06em; border-radius: .25em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 /* Everyday tasks: numbered steps under their screens, and the drawing of a theme's folders */
-.hosts.long { row-gap: .4em; }
+.hosts.long { row-gap: .4em; } .left5 > .frame + .frame { margin-top: 1.6rem; }
 .read ol.walk { list-style: none; padding: 0; counter-reset: w; } .read .walk > li { counter-increment: w; margin: 0; }
 .read .walk figure { margin: 0; } .read .walk p { position: relative; margin-top: 1rem; padding-left: 3.2rem; min-height: 2.5rem; line-height: 1.45; text-wrap: pretty; }
 .walk p::before { content: counter(w); position: absolute; left: 0; top: -.2em; width: 2.3rem; height: 2.3rem; display: grid; place-items: center; border-radius: 50%; background: var(--poster); color: var(--on); font-weight: 700; }
