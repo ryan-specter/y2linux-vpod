@@ -19,7 +19,10 @@
 # underneath the running iPod would be unsafe. The watcher simply waits for
 # the next menu/desktop interval.
 #
-# Usage: iridium-library [sync|deliver|watch|status|stop]
+# "beside" is the exception: for a running iPod it makes the new library without
+# touching the drive, and the iPod writes it itself.
+#
+# Usage: iridium-library [sync|deliver|beside|watch|status|stop]
 # Log:   /data/podium/logs/library.log
 set -u
 
@@ -202,13 +205,13 @@ backup_db() {
     ls -1t "$BACKUP"/iTunesDB.2* 2>/dev/null | tail -n +6 | xargs rm -f
 }
 
-# Run the builder. How far it is goes to the page that started this, the rest
-# to the log. A pass that found nothing new leaves no line there: the watcher
+# Run the builder. How far it is and the file it made for a running iPod go to
+# the page that started this, the rest to the log. A pass that found nothing new leaves no line there: the watcher
 # comes by every five seconds. Sets quiet then.
 run_tool() {
     quiet=
     { "$TOOL" "$@"; echo "@exit $?"; } 2>&1 | awk -v log_file="$LOG" -v now="$(date '+%F %T')" '
-        /^@progress / { print; fflush(); next }
+        /^@progress |^ok/ { print; fflush(); next }
         /^@exit /     { rc = $2; done = 1; next }
         /^podium-library: unchanged/ { same = 1; next }
         { if (!n++) print now " scanning" >> log_file; print >> log_file }
@@ -341,6 +344,20 @@ sync_one() {
     return 1
 }
 
+# The new library for an iPod that is running. Only the iPod may write its drive
+# then, so this looks at the card and puts what the iPod has to write into the
+# folder of the runner's job, as one file (podium-library --beside). The hidden
+# originals of the new songs follow once the iPod is off.
+beside() {
+    out=${IRIDIUM_LIBRARY_OUT:-}
+    [ -d "$out" ] || return 2
+    mount=$("$VPOD" look) || return 3
+    trap '"$VPOD" unlook "$mount"' EXIT
+    trap 'exit 1' HUP INT TERM
+    run_tool --beside "$out" "$mount" "$out/manifest" \
+        "$mount/Music" "$mount/Audiobooks" "$mount/iPod_Control/Music"
+}
+
 watch() {
     mkdir -p "$RUN" 2>/dev/null || :
     if [ -s "$PIDFILE" ]; then
@@ -440,6 +457,9 @@ case "${1:-status}" in
         shift
         sync_one "$@"
         ;;
+    beside)
+        beside
+        ;;
     watch)
         watch
         ;;
@@ -450,7 +470,7 @@ case "${1:-status}" in
         status
         ;;
     *)
-        echo "usage: $0 [sync [MOUNT]|deliver|watch|status|stop]" >&2
+        echo "usage: $0 [sync [MOUNT]|deliver|beside|watch|status|stop]" >&2
         exit 2
         ;;
 esac

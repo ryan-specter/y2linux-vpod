@@ -263,6 +263,96 @@ for disk in (theirs, fresh("again")):
     assert disk != theirs or new["raw"][0x70:0x78] == old["raw"][0x70:0x78], "it is another song now"
     shows(disk, new, (10, 20, 200))
 print("a song fetched again replaces the damaged one")
+
+# 6. What the iPod counted follows its songs when others come and go: one entry
+# of 28 bytes for each song, in the library's order.
+def counts_path(disk):
+    return disk + "/iPod_Control/iTunes/Play Counts"
+def order(disk):
+    b = verify_hash58(disk + "/iPod_Control/iTunes/iTunesDB", signer, GUID)
+    return [t["strings"][2] for t in parse_mhlt(dict(parse_sections(b)[3])[1])]
+def count(disk):
+    """Give every song an entry of its own, as the iPod writes them."""
+    songs = {loc: struct.pack("<7I", 3 + i, 3890000000 + i, i, 20 * (i % 6), 0x100, i, 7) for i, loc in enumerate(order(disk))}
+    head = b"mhdp" + struct.pack("<III", 96, 28, len(songs)) + b"\0" * 80
+    open(counts_path(disk), "wb").write(head + b"".join(songs[loc] for loc in order(disk)))
+    return songs
+def follows(disk, songs):
+    b, locs = open(counts_path(disk), "rb").read(), order(disk)
+    assert u32(b, 12) == len(locs) and len(b) == 96 + 28 * len(locs), "the iPod passes over this file"
+    for i, loc in enumerate(locs):
+        assert b[96 + 28 * i:124 + 28 * i] == songs.get(loc, b"\0" * 28), "the counts of another song: " + loc
+for disk in (theirs, fresh("counts")):
+    run(disk)
+    songs, was = count(disk), order(disk)
+    m4a(disk + "/Music/YTMusic/a new one.m4a", "A New One", RED)
+    run(disk)
+    assert order(disk) == was + [YT + "a new one.m4a"], "a song lost its place"
+    follows(disk, songs)
+    os.remove(disk + "/Music/YTMusic/plain.m4a")
+    run(disk)
+    assert YT + "plain.m4a" not in order(disk) and len(order(disk)) == len(was)
+    follows(disk, songs)
+    bad = open(counts_path(disk), "rb").read()[:-28]    # not of this library: the iPod's to sort out
+    open(counts_path(disk), "wb").write(bad)
+    m4a(disk + "/Music/YTMusic/plain.m4a", "Plain")
+    run(disk)
+    assert open(counts_path(disk), "rb").read() == bad
+print("play counts and stars follow their songs")
+
+# 7. For an iPod that runs: nothing on the drive changes, and what it has to
+# write itself comes in one file.
+def files(disk):
+    return {os.path.relpath(os.path.join(d, f), disk): (os.stat(os.path.join(d, f)).st_mtime_ns, open(os.path.join(d, f), "rb").read())
+            for d, _, fs in os.walk(disk) for f in fs}
+def beside(disk):
+    out = disk + ".beside"
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    was = files(disk)
+    p = subprocess.run([os.path.join(tmp, "podium-library"), "--beside", out, disk, out + "/manifest",
+                        disk + "/Music", disk + "/iPod_Control/Music"], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    assert files(disk) == was, "it wrote to the drive of a running iPod"
+    last = p.stdout.splitlines()[-1]
+    if last == "ok":
+        return []
+    assert last == "ok\t" + out + "/library", p.stdout
+    b = open(out + "/library", "rb").read()
+    parts = [line.split("\t") for line in b[:4096].rstrip(b"\0").decode().splitlines()]
+    assert sum(int(n) for _, _, n in parts) == len(b) - 4096
+    for path, at, n in parts:                               # what the page on the iPod does
+        os.makedirs(os.path.dirname(disk + path), exist_ok=True)
+        open(disk + path, "wb").write(b[int(at):int(at) + int(n)])
+    return [os.path.basename(path) for path, _, _ in parts]
+for disk in (theirs, fresh("beside")):
+    os.path.exists(counts_path(disk)) and os.remove(counts_path(disk))
+    if disk == theirs:
+        run(disk)
+        songs, new = count(disk), 2
+        held = {f: b for f, (_, b) in files(disk).items() if f.endswith(".ithmb")}
+    else:
+        songs, held, new = {}, {}, 1                        # a drive without any library
+    m4a(disk + "/Music/YTMusic/0 while it runs.m4a", "While It Runs", png(20, 20, (200, 0, 200)))
+    with open(disk + "/Playlists/On The Road.m3u8", "w") as f:
+        f.write("#EXTM3U\n#PLAYLIST:On The Road\n/Music/YTMusic/0 while it runs.m4a\n/Music/YTMusic/red.m4a\n")
+    names = beside(disk)
+    assert names == ["F%d_%d.ithmb" % (f, new) for f in (1055, 1060, 1061)] + ["ArtworkDB"] + ["Play Counts"] * bool(songs) + ["iTunesDB"], names
+    assert all(files(disk)[f][1] == b for f, b in held.items()), "a picture file that is in use changed"
+    def right():
+        now, pls = library(disk)
+        shows(disk, now[YT + "0 while it runs.m4a"], (200, 0, 200))
+        assert songs_in(pls, "On The Road", now) == [YT + "0 while it runs.m4a", YT + "red.m4a"]
+        if songs:
+            follows(disk, songs)
+    right()
+    if disk == theirs:                                      # the player's own library is written anew each time
+        assert beside(disk) == [], "a second look found news"
+    was = order(disk)
+    run(disk)                                               # the next plain run has only the originals to add
+    assert order(disk) == was and os.path.exists(disk + "/.iridium-originals/Music/YTMusic/0 while it runs.m4a")
+    right()
+print("beside a running iPod: the drive is left alone, and its own writes make the same library")
 PY
 cat > "$tmp/red.b64" <<'B64'
 /9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4p

@@ -273,7 +273,9 @@ static int artwork_write(struct artwork *a, const char *disk, int i, const uint8
         a->number[i]++; a->used[i] = 0;
     }
     if (!a->file[i]) {
-        snprintf(path, sizeof path, "%s/iPod_Control/Artwork/F%u_%u.ithmb", disk, s->format, a->number[i]);
+        char rel[64];
+        snprintf(rel, sizeof rel, "iPod_Control/Artwork/F%u_%u.ithmb", s->format, a->number[i]);
+        written(path, sizeof path, disk, rel);
         if (!(a->file[i] = fopen(path, "r+b")) && !(a->file[i] = fopen(path, "w+b"))) return 0;
     }
     uint8_t *px = malloc(COVER_BYTES(s));
@@ -349,7 +351,7 @@ static int64_t artwork_put(struct artwork *a, const char *disk, uint64_t song, c
  * unused pictures behind. */
 static int artwork_save(struct artwork *a, const char *disk)
 {
-    char path[1200], tmp[1300];
+    char path[1200];
     for (int i = 0; i < N_COVER_SIZES; i++)
         if (a->file[i] && (fflush(a->file[i]) != 0 || fsync(fileno(a->file[i])) != 0)) return 0;
     if (buf_splice(&a->db, &a->n, a->end, 0, a->fresh.p, a->fresh.n) != 0) return 0;
@@ -357,14 +359,7 @@ static int artwork_save(struct artwork *a, const char *disk)
     wr32(a->db + a->mhsd + 8, rd32(a->db + a->mhsd + 8) + (uint32_t)a->fresh.n);
     wr32(a->db + 8, (uint32_t)a->n);
     wr32(a->db + 28, a->next_id);
-    snprintf(path, sizeof path, "%s/iPod_Control/Artwork/ArtworkDB", disk);
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "wb");
-    int ok = f && fwrite(a->db, 1, a->n, f) == a->n && fflush(f) == 0 && fsync(fileno(f)) == 0;
-    if (f && fclose(f) != 0) ok = 0;
-    if (ok && rename(tmp, path) == 0) return 1;
-    unlink(tmp);
-    return 0;
+    return replace_file(written(path, sizeof path, disk, "iPod_Control/Artwork/ArtworkDB"), a->db, a->n) == 0;
 }
 
 /* Give every song of ours without a picture the cover from its file, in the
@@ -396,7 +391,7 @@ static int artwork_apply(const char *disk, uint8_t *db, size_t n, int ours)
         artwork_new(&b);
         a.db = b.p; a.n = b.n;
         snprintf(path, sizeof path, "%s/iPod_Control/Artwork", disk);
-        (void)make_dirs(path);
+        if (!beside) (void)make_dirs(path);
     }
     links = calloc(wanted, sizeof *links);
     if (!links || !a.db || !artwork_parse(&a)) {
@@ -404,6 +399,9 @@ static int artwork_apply(const char *disk, uint8_t *db, size_t n, int ours)
         free(links); free(a.db); free(a.pic);
         return 0;
     }
+
+    /* A running iPod has the picture files open: what is new goes into new ones. */
+    for (int i = 0; beside && i < N_COVER_SIZES; i++) if (a.used[i]) { a.number[i]++; a.used[i] = 0; }
 
     size_t end = sd + len, o = sd + head;
     uint32_t count = rd32(db + o + 8);

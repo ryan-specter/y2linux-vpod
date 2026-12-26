@@ -18,6 +18,11 @@
 #                                              falls back to read-only
 #   iridium-vpod umount DIR                    flush and release it
 #   iridium-vpod offset                        the volume's byte offset
+#   iridium-vpod look                          mount the volume read-only, as it is
+#                                              on the card at this moment, while an
+#                                              iPod system runs; prints the folder
+#   iridium-vpod unlook DIR                    close it again, at once: what is
+#                                              written later never shows in it
 #   iridium-vpod share                         show the volume over MTP: mount
 #                                              it read-write at
 #                                              /media/internal/music, which
@@ -697,6 +702,44 @@ do_umount() {
     return 0
 }
 
+# look: a file system of its own on the card, with nothing cached from before.
+# The iPod system goes on writing below it, so it is only good for a moment. The
+# extra device node gives it a loop device of its own; by the usual name, mount
+# would hand out the one of the film player's folder, with its old directories.
+do_look() {
+    for dir in "$RUN"/look.*; do                # left open by a job that was killed
+        [ ! -d "$dir" ] || do_unlook "$dir"
+    done
+    off=$(offset) && [ -n "$off" ] && fs=$(volume_fs "$off") || return 1
+    opts="ro,noatime,loop,offset=$off"
+    if [ "$fs" = hfsplus ]; then
+        size=$(hfs_volume_bytes "$DEV" "$off") || return 1
+        opts="$opts,sizelimit=$size"
+    else
+        opts="$opts,utf8,shortname=mixed"
+    fi
+    [ -e /dev/loop-control ] || insmod "$KMOD/loop.ko" max_loop=8 2>/dev/null
+    mkdir -p "$RUN"
+    dir=$(mktemp -d "$RUN/look.XXXXXX") || return 1
+    node=/dev/${dir##*/}
+    IFS=: read -r major minor < "/sys/class/block/${DEV##*/}/dev" &&
+        mknod "$node" b "$major" "$minor" && mount -t "$fs" -o "$opts" "$node" "$dir"
+    rc=$?
+    rm -f "$node"
+    if [ "$rc" != 0 ]; then
+        rmdir "$dir"
+        log "could not look at the volume of the running iPod"
+        return 1
+    fi
+    printf '%s\n' "$dir"
+}
+
+do_unlook() {
+    case "$1" in "$RUN"/look.*) ;; *) return 2 ;; esac
+    if is_mounted "$1"; then umount "$1" 2>/dev/null || umount -l "$1" || return 2; fi
+    rmdir "$1"
+}
+
 # Write the selected model's SysInfo and checkpoint plist into the volume.
 # The USB presentation already comes from the same identity, so a sync host
 # reads one device. This is deliberately not a library sync: the guest launch
@@ -1221,8 +1264,10 @@ refresh-identity) refresh_identity ;;
 mount)  [ -n "${2:-}" ] || exit 2; do_mount "$2" "${3:-ro}" "${4:-0}" "${5:-0}" ;;
 umount) [ -n "${2:-}" ] || exit 2; do_umount "$2" ;;
 offset) offset ;;
+look)   do_look ;;
+unlook) [ -n "${2:-}" ] || exit 2; do_unlook "$2" ;;
 name)   shift; vpod_name_cmd "${1:-}" ;;
 label)  shift; vpod_label_cmd "${1:-}" "${2:-}" ;;
 screenshots) screenshots_cmd ;;
-*)      sed -n '2,55p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+*)      sed -n '2,60p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
