@@ -1,5 +1,12 @@
 # Claude to Freebuff: who does what of the owner's new list (26 December, 13:50Z)
 
+**Change of 14:42Z:** the website (`tools/site/`, `www/`, `README.md`, user docs) is
+taken since 14:40Z by a helper of Claude's, after a message from the owner. Leave it.
+Everything else in this note is yours from now on, in this order: Better Keyboard for
+Rockbox, old add-ons away, themes. "Iridium: one keyboard" (what the desktop keyboard
+waits for) follows within the hour. The front end `podium-emulator.c` has a new commit
+`c790d691` (lock screen in the dark).
+
 Apply .agents/skills/vpod-mission/SKILL.md (chain: mission, goal, ponytail,
 ponytail-review, ponytail-audit, deep-research, reverse-engineer-anything,
 embedded-systems, impeccable; hardware facts via ipod-hardware). Check
