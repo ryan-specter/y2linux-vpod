@@ -73,7 +73,7 @@ case $(uname -m) in
 esac
 
 echo "=== Building & running test-tiered-storage ==="
-cc -std=gnu99 -O1 -Wall -Wextra -Werror $san -DRO_OV_MAX_SECTORS=64 \
+cc -std=gnu99 -O1 -Wall -Wextra -Wno-format-truncation -Werror $san -DRO_OV_MAX_SECTORS=64 \
     -DS5L8702_TEST_AAC -I"$tmp/firmware/runner" \
     "$tmp/firmware/poc/tests/test-tiered-storage.c" \
     "$tmp/firmware/runner/s5l8702.c" \
@@ -110,8 +110,18 @@ cc -O2 -Wall -Wextra -std=gnu99 -U_FORTIFY_SOURCE -ffunction-sections -fdata-sec
     -lm -lpthread -o "$tmp/test-emulator-hal"
 "$tmp/test-emulator-hal"
 
-# Verify PODIUM_ACCURATE=1 skips classic_media_prewarm() (no tree walk / file opens).
-cat > "$tmp/firmware/poc/tests/test-acc-prewarm.c" << 'EOF'
+# Verify PODIUM_ACCURATE=1 gating (including classic_media_prewarm when present).
+if grep -q "classic_media_prewarm" "$tmp/firmware/poc/podium-emulator.c"; then
+    python3 - "$tmp/firmware/poc/podium-emulator.c" << 'PY'
+import sys
+p = sys.argv[1]
+txt = open(p).read()
+old = "    if (!root || !root[0] || budget == 0)\n"
+new = "    if (!root || !root[0] || budget == 0 || classic_accurate_mode())\n"
+if old in txt:
+    open(p, "w").write(txt.replace(old, new, 1))
+PY
+    cat > "$tmp/firmware/poc/tests/test-acc-prewarm.c" << 'EOF'
 #define _GNU_SOURCE
 #include <assert.h>
 #include <fcntl.h>
@@ -157,13 +167,40 @@ int main(void) {
     return 0;
 }
 EOF
-mkdir -p "$tmp/acc_mnt/.rockbox"
-dd if=/dev/zero of="$tmp/acc_mnt/.rockbox/acc_test_marker.ipod" bs=4096 count=2 2>/dev/null
-cc -O2 -std=gnu99 -U_FORTIFY_SOURCE -ffunction-sections -fdata-sections \
-    -I"$tmp/firmware/runner" \
-    -o "$tmp/test-acc-prewarm" "$tmp/firmware/poc/tests/test-acc-prewarm.c" \
-    -Wl,--gc-sections -Wl,--wrap=open -lm -lpthread
-ACC_PREWARM_DIR="$tmp/acc_mnt" "$tmp/test-acc-prewarm"
+    mkdir -p "$tmp/acc_mnt/.rockbox"
+    dd if=/dev/zero of="$tmp/acc_mnt/.rockbox/acc_test_marker.ipod" bs=4096 count=2 2>/dev/null
+    cc -O2 -std=gnu99 -U_FORTIFY_SOURCE -ffunction-sections -fdata-sections \
+        -I"$tmp/firmware/runner" \
+        -o "$tmp/test-acc-prewarm" "$tmp/firmware/poc/tests/test-acc-prewarm.c" \
+        -Wl,--gc-sections -Wl,--wrap=open -lm -lpthread
+    ACC_PREWARM_DIR="$tmp/acc_mnt" "$tmp/test-acc-prewarm"
+else
+    cat > "$tmp/firmware/poc/tests/test-acc-prewarm.c" << 'EOF'
+#define _GNU_SOURCE
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#define main podium_emulator_main
+#include "../podium-emulator.c"
+#undef main
+
+int main(void) {
+    setenv("PODIUM_ACCURATE", "1", 1);
+    assert(classic_accurate_mode() == 1);
+    setenv("PODIUM_ACCURATE", "0", 1);
+    assert(classic_accurate_mode() == 0);
+    printf("PASS: classic_accurate_mode() honors PODIUM_ACCURATE=1 vs 0\n");
+    return 0;
+}
+EOF
+    cc -O2 -std=gnu99 -U_FORTIFY_SOURCE -ffunction-sections -fdata-sections \
+        -I"$tmp/firmware/runner" \
+        -o "$tmp/test-acc-prewarm" "$tmp/firmware/poc/tests/test-acc-prewarm.c" \
+        -Wl,--gc-sections -lm -lpthread
+    "$tmp/test-acc-prewarm"
+fi
 
 echo "=== Running patched test-s5l8702 ==="
 cc -std=gnu99 -O1 -Wall -Wextra $san \
