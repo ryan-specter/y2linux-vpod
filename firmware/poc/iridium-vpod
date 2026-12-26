@@ -516,6 +516,25 @@ vpod_lock() {
     flock 8
 }
 
+# The read-only views of a guest that has ended: the looks of its library jobs,
+# and the film folder of a front end that was killed. Nobody reads them any more,
+# but each counted as an owner of the card, so nothing could be written to it and
+# the next guest was refused with "Your card is in use" (Y2, 2026-12-26).
+FILMS=${IRIDIUM_VPOD_FILMS:-/mnt/ipod}
+drop_views() {
+    guest_running && return 0
+    for _dv in "$RUN"/look.*; do
+        [ ! -d "$_dv" ] || do_unlook "$_dv"
+    done
+    # A front end opens the film folder for the guest it is about to start, and
+    # closes it itself.
+    pidof podium-emulator >/dev/null 2>&1 && return 0
+    while is_mounted "$FILMS"; do
+        umount "$FILMS" || { log "$FILMS is still in use"; return 0; }
+        log "closed $FILMS, left by an earlier iPod start"
+    done
+}
+
 # A read-only loop is another cached filesystem too. Never repair, export or
 # create a second loop underneath it, even if a bind mount fails.
 open_at() {
@@ -1206,7 +1225,8 @@ screenshots_cmd() {
 # the gap between unmount and publishing the USB reservation.
 case "${1:-}" in
 share|bind|unshare|export|writable|mount|umount|sync|refresh-identity|name|screenshots)
-    vpod_lock || exit 2 ;;
+    vpod_lock || exit 2
+    drop_views ;;
 esac
 case "${1:-}" in
 writable)

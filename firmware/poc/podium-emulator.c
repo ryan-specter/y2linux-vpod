@@ -4164,6 +4164,24 @@ static int classic_media_mounted(void)
     return found;
 }
 
+/* Close the film folder of a guest that has ended. Left open it counts as an
+ * owner of the card: Linux could write nothing to it, and the next guest was
+ * refused with "Your card is in use" (Y2, 2026-12-26). The film helper may
+ * need a moment to close its file; after one second the folder goes anyway,
+ * because it is read-only and nobody opens it again. */
+static void classic_media_close(void)
+{
+    for (int i = 0; classic_media_mounted(); i++) {
+        if (umount2(CLASSIC_MEDIA_MOUNT, i < 20 ? 0 : MNT_DETACH) == 0)
+            continue;                   /* there may be one below it */
+        if (errno != EBUSY || i >= 20) {
+            logline("classic: could not close %s: %s", CLASSIC_MEDIA_MOUNT, strerror(errno));
+            return;
+        }
+        usleep(50000);
+    }
+}
+
 static void classic_media_mount(const char *ext)
 {
     FILE *f = fopen(ext, "re");
@@ -4462,6 +4480,7 @@ static int runner_start(struct runtime *runtime)
     int audio_fd;
     pid_t pid;
 
+    classic_media_close();              /* of a front end that was killed */
     /* Before anything else: no guest may start on a drive an interrupted USB
      * export left pointing at another build's folder. */
     if (g_mode == MODE_ROCKBOX && !getenv("PODIUM_DISK_IMAGE") && !getenv("PODIUM_DISK") &&
@@ -4873,6 +4892,16 @@ static void clear_runner_snapshots(const char *tmp_dir)
     unlink(path);
 }
 
+/* What every end of a guest has in common, whether it was stopped or left by
+ * itself: its sound, its hold on the player's power, and its view of the card. */
+static void runner_ended(struct runtime *runtime)
+{
+    runtime->started = 0;
+    audio_sink_reap(runtime);
+    activity_lease_release();
+    classic_media_close();
+}
+
 /* Reap a runtime that ended on its own before its first frame, and return its
  * exit code (0 when it still runs). The one code the front end acts on is
  * RUNNER_EXIT_FORK_ROOT: the Rockbox build's own folder is missing, and the
@@ -4886,9 +4915,7 @@ static int runner_exit_early(struct runtime *runtime)
     if (runtime->fifo_fd >= 0) { close(runtime->fifo_fd); runtime->fifo_fd = -1; }
     if (runtime->in_fd >= 0) { close(runtime->in_fd); runtime->in_fd = -1; }
     runtime->pid = -1;
-    runtime->started = 0;
-    audio_sink_reap(runtime);
-    activity_lease_release();
+    runner_ended(runtime);
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 
@@ -5066,9 +5093,7 @@ static void runner_stop(struct runtime *runtime)
                             WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st));
                 close(runtime->in_fd);
                 runtime->in_fd = -1;
-                runtime->started = 0;
-                audio_sink_reap(runtime);
-                activity_lease_release();
+                runner_ended(runtime);
                 return;
             }
             usleep(100000);
@@ -5081,9 +5106,7 @@ static void runner_stop(struct runtime *runtime)
         for (int i = 0; i < 50; i++) {
             if (waitpid(runtime->pid, NULL, WNOHANG) == runtime->pid) {
                 logline("runner: stopped");
-                runtime->started = 0;
-                audio_sink_reap(runtime);
-                activity_lease_release();
+                runner_ended(runtime);
                 return;
             }
             usleep(100000);
@@ -5091,9 +5114,7 @@ static void runner_stop(struct runtime *runtime)
         kill(runtime->pid, SIGKILL);
     }
     waitpid(runtime->pid, NULL, 0);
-    runtime->started = 0;
-    audio_sink_reap(runtime);
-    activity_lease_release();
+    runner_ended(runtime);
     logline("runner: killed after not stopping");
 }
 
@@ -6122,9 +6143,7 @@ int main(int argc, char **argv)
 
         int status = 0;
         if (runtime.started && waitpid(runtime.pid, &status, WNOHANG) == runtime.pid) {
-            runtime.started = 0;
-            audio_sink_reap(&runtime);
-            activity_lease_release();
+            runner_ended(&runtime);
             guest_running = 0;
             if (runtime.in_fd >= 0) {
                 close(runtime.in_fd);
