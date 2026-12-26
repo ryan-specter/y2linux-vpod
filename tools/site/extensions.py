@@ -147,7 +147,7 @@ def build_body(www):
 
     out.append('''<div class="wide credits"><h2 id="credits">Credits and thanks</h2>
 <p>RepriseOS is made by its contributors and maintained at <a href="https://repriseos.com">repriseos.com</a>. Extension names, icons, screenshots, descriptions and settings paths on this page are the work of the RepriseOS contributors and the authors named on each card. They are reproduced here for documentation, with links back to the original pages and source repositories, and do not imply endorsement by the RepriseOS project.</p>
-<p>The Lyrics extension belongs to its authors in the RevisionOS community; it is not part of the official RepriseOS catalog on 23 December 2026. WDAC and Bluetooth extensions, YouTube Music, Credits, Get More, Game Installer, Update RepriseOS and ExtDiag are written by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> and the vPod contributors. Read the full <a href="../../credits/">credits page</a>.</p>
+<p>The Lyrics extension belongs to its authors in the RevisionOS community; it is not part of the official RepriseOS catalog on 23 December 2026. Wi-Fi, Bluetooth, YouTube Music, Credits, Get More, Game Installer, Update RepriseOS, ExtDiag, Power Off and Voice Memos are written by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> and the vPod contributors. Read the full <a href="../../credits/">credits page</a>.</p>
 <p><a href="https://repriseos.com/extensions">repriseos.com/extensions</a> / <a href="https://github.com/RepriseOS/repriseos-extensions">RepriseOS extensions on GitHub</a> / <a href="https://github.com/RepriseOS/repriseos">RepriseOS firmware on GitHub</a></p></div>''')
     out.append('</article>')
     return "".join(out)

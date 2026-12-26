@@ -46,6 +46,7 @@ def glyph_css(prefix):
 KEEP = [
     'Main Menu', 'Quick Menu', 'Music Menu', 'Chapter Menu', 'Sound Menu',
     'Menu Covers', 'Up Next', 'Play Next', 'Play Last', 'Play Count', 'Play all',
+    'Play or Save', 'Play and Save', 'Play starts', 'Play and skip counts',
     'Next on the list', 'Next Track', 'Select Album', 'Select All',
     'Button drawings', 'button drawings',
 ]
@@ -54,11 +55,12 @@ SKIP_TAGS = {'pre', 'code', 'script', 'style', 'svg', 'textarea', 'title', 'summ
 
 def _text(segment):
     held = {}
-    for i, phrase in enumerate(KEEP):
-        if phrase in segment:
-            key = '\x00%d\x00' % i
-            held[key] = phrase
-            segment = segment.replace(phrase, key)
+    for phrase in KEEP:
+        for variant in (phrase, phrase.replace(' ', '&nbsp;')):
+            if variant in segment:
+                key = '\x00%d\x00' % len(held)
+                held[key] = variant
+                segment = segment.replace(variant, key)
     tokens = {}
     def g(name):
         key = '\x01%d\x01' % len(tokens)
