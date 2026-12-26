@@ -13,6 +13,7 @@
 # finished card is left in OUT.img for booting. Nothing outside OUT.img and
 # /tmp is written except the tool's own state under a scratch /data/podium.
 set -eu
+export IRIDIUM_SPLIT_MIN_CARD_MB=0    # the images here are small
 fmt=${1:?mac or windows}
 img=${2:?output image}
 mb=${3:-1536}

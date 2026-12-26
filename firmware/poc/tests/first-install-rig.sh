@@ -496,7 +496,7 @@ for case_ in "$@"; do
     case $case_ in
     mac|windows)
         img=$work/card-$case_.img
-        rm -f "$img"; truncate -s 4G "$img"
+        rm -f "$img"; truncate -s 8G "$img"
         card=$(attach_card "$img")
         player "$case_" "$card" "stage 80 $case_"
         [ "$(head -n 1 "$work/$case_/split-result" 2>/dev/null)" = "Your card is ready" ] ||
@@ -557,7 +557,7 @@ for case_ in "$@"; do
     cut)
         for secs in 1 3 6 12; do
             img=$work/card-cut.img
-            rm -f "$img"; truncate -s 4G "$img"
+            rm -f "$img"; truncate -s 8G "$img"
             card=$(attach_card "$img")
             player cut "$card" "cut$secs stage 80 windows"
             losetup -d "$card"; card=$(attach_card "$img")

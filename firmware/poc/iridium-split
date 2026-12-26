@@ -79,6 +79,9 @@ HEAD=32768              # the iPod disk's FAT32 volume starts 16 MB in
 # 512-byte FAT filesystem is rejected by macOS (alignment error). The vPod
 # volume therefore uses 4096-byte FAT sectors; Y2Linux stays 512.
 VPOD_FAT_BYTES=4096
+# The smallest card that is set up is one sold as 8 GB; the smallest of those hold about
+# 7000 MiB. podium-conduit's MIN_CARD_MB is the same number.
+MIN_CARD_MB=${IRIDIUM_SPLIT_MIN_CARD_MB:-7000}
 MIN_SIDE=${IRIDIUM_SPLIT_MIN_SIDE:-1048576}  # the vPod side's minimum, 512 MB (sectors)
 
 die() { echo "iridium-split: $*" >&2; exit 1; }
@@ -186,15 +189,15 @@ used_mb() {
 }
 
 # What the Linux side keeps at least, in sectors, for the programs and services that it
-# installs: 8 GB, 4 GB on a 16 GB card, 2 GB up to 8 GB, and never more than half of a
-# smaller card. A card that is split already and gave it less keeps that as its limit.
+# installs: 2 GB on cards up to 32 GB, 4 GB above that, 8 GB on cards sold as 128 GB or
+# more, and never more than half of a card. A card that is split already and gave it less keeps that as its limit.
 # The page that asks for the size (podium-conduit, system_min_mb) has the same numbers.
 linux_min() {
     [ -z "${IRIDIUM_SPLIT_MIN_SIDE:-}" ] || { echo "$MIN_SIDE"; return; }
     mb=$(((END - L_START) / 2048))
     m=2048
-    [ "$mb" -le 8192 ] || m=4096
-    [ "$mb" -le 16384 ] || m=8192
+    [ "$mb" -le 32768 ] || m=4096
+    [ "$mb" -le 100000 ] || m=8192
     [ $((m * 2)) -le "$mb" ] || m=$((mb / 2))
     m=$((m * 2048))
     [ -z "${L_SIZE:-}" ] || [ "$L_SIZE" -ge "$m" ] || m=$L_SIZE
@@ -402,7 +405,8 @@ stage)
     not_mounted
     L_START=$ALIGN
     END=$(( ($(card_sectors) / ALIGN) * ALIGN ))
-    [ "$END" -gt $((L_START + MIN_SIDE * 2)) ] || die "card is too small to split"
+    [ $((END / 2048)) -ge "$MIN_CARD_MB" ] && [ "$END" -gt $((L_START + MIN_SIDE * 2)) ] ||
+        die "this card is too small: use a microSD card with 8 GB or more"
     nb=$(boundary "$pct") || exit 1
     l_sz=$((nb - L_START))
     v_sz=$((END - nb))
