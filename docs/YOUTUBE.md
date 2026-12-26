@@ -1,153 +1,146 @@
-# YouTube and YouTube Music on the player
+# YouTube Music on the player
 
-`podium-youtube` brings songs from YouTube and YouTube Music onto the player
-and into the same library everything else reads. There is one copy of each
-track: the tool writes a file into the card's `Add-to-iPod` folder, the
-library moves it into `Music` and lists it in the iPod database, and the tag
-tree and Rockbox's view of the same volume see it too.
+YouTube Music brings songs from YouTube Music onto the player and into the same
+Music library everything else reads. It downloads; it does not stream. Once a
+song is on the card it plays without Wi-Fi, like any other song.
 
-It has two front ends: the native **YouTube Music** screen on the player
-(Tools > YouTube Music) and the `podium-youtube` command over SSH. It is not a
-streaming player: it downloads, and the iPod software plays from its own disk
-as usual. The native screen starts with **Sign in** when no account is
-connected, then offers public search, account playlists and a library rescan;
-the same three paths are reachable from the Quick Menu.
+There are two places to use it:
 
-## What the player needs
+| Firmware | Where | Project |
+| --- | --- | --- |
+| RepriseOS | **Extras > YouTube Music**, and the **YouTube Music** icon in **Extras > Apps** | `repriseOS-extensions/extensions/youtube-music` (`youtube-music.rvx`) |
+| Rockbox (and its forks) | **Plugins > Applications > youtube_music** | `firmware/rockbox-plugins/youtube_music.c` |
 
-| Program | Why | Where it goes |
-|---|---|---|
-| `yt-dlp` for ARMv7 | resolves a video or playlist and downloads the audio | `/data/podium/bin/yt-dlp`, `/data/bin/yt-dlp`, or `PATH` |
-| `ffmpeg` (optional) | converts to AAC/M4A, writes tags, embeds the cover | `/data/bin/ffmpeg` (or `PATH`) |
-| network | Wi-Fi from the Linux menu | — |
+Both front ends talk to the same Linux helpers (`iridium-youtube-ctl`,
+`podium-ytauth`, `podium-youtube`) through the radio bridge. Linux does the
+network work; the guest shows the pages and writes the finished file to the
+card through the iPod's own file functions. No account token enters the guest.
 
-Without ffmpeg the tool takes YouTube's own M4A stream, which the iPod plays,
-but it cannot re-encode a stream that only exists as Opus and cannot embed
-cover art. With ffmpeg it always produces M4A with tags and a cover.
+## What you need
 
-`firmware/poc/fetch-youtube-tools.sh` downloads the current yt-dlp ARMv7
-release and checks it against the digest GitHub publishes. The build scripts
-stage it into a package when it is present in `firmware/.cache/media-tools/`.
-ffmpeg is not fetched automatically: there is no upstream static ARMv7 build
-we can verify, so install one from the distribution or leave it out.
+- **Wi-Fi.** Join a network first (`Extras > Get More...` and the extension
+  pages, or the Quick Menu's **Wi-Fi** page, or **Settings > Wi-Fi**). The
+  extension asks you to connect when it needs the internet.
+- **An account only for your own lists.** Search, single songs and public
+  playlists work without one. **Liked Music** and your **Playlists** need
+  Google sign-in.
 
-## Inside RepriseOS
+## RepriseOS: the extension
 
-The `youtube-music.rvx` extension adds **Music → YouTube Music**. Its Account
-row starts the same Google device sign-in and shows the code and address on
-the player; **Check sign-in** polls once. The screen also lists **Liked
-Music**, the account's **Playlists** and a click-wheel **Search**. Choosing a
-track queues `iridium-youtube-ctl download` on the host and returns at once, so
-the UI stays responsive; the track appears in the library after the next
-start, when the host ingests the drop folder. No password or token enters the
-guest.
+The extension adds a row in **Extras** and an app icon in **Extras > Apps**. Its
+caption shows the signed-in account, or **Not signed in**.
 
-## Signing in
+| Row | What it does |
+| --- | --- |
+| **Sign In** | Shows a short code. On a phone or computer open `google.com/device` and type it. The row changes to **Sign Out** with your account name when done. |
+| **Search** | Finds songs by name as you type. |
+| **Playlists** | Your account's playlists, with **Liked Music** first, and every song in the chosen list. |
+| **Update Library** | Adds songs that are on the card to the iPod's Music library now. It asks first if music is playing, because the player stops for a moment. |
+| **Sign Out** | Signs out. Downloaded songs stay on the iPod. |
 
-There are two ways to sign in for private playlists and Liked Music:
+### Search and download one song
 
-### 1. On-device code sign-in (`google.com/device`, recommended)
+1. Open **Extras**, then **YouTube Music**.
+2. Choose **Search**. The letter tray sits over the results.
+3. Turn the wheel to a letter and press **Select/OK** to type it. Results come
+   as you type.
+   - **Play/Pause** switches the letters: `abc`, `ABC` and `123` (digits and
+     signs).
+   - **Next** types a space. **Previous** deletes one letter; hold it to clear
+     the word.
+   - **Menu/Back** closes the letter tray to look at the results. Open it
+     again with **New Search**.
+4. Choose a song from the results and press **Select/OK**. The page shows
+   **Getting Ready**, then **Adding to Your iPod** while the file is written.
+5. When you leave the page with new songs, the player asks **Add the new songs
+   to Music now?** Choose **Add** (it restarts to add them) or **Later** (they
+   are added at the next start).
 
-Create your own Google Cloud OAuth 2.0 client of type **TVs and Limited Input devices**
-with the **YouTube Data API v3** enabled, then place the downloaded client credentials
-at `/data/podium/youtube-oauth.json` (or pass `--youtube-oauth FILE` when building
-an owner flash package):
+### Download a whole playlist
 
-```json
-{
-  "client_id": "YOUR_CLIENT_ID.apps.googleusercontent.com",
-  "client_secret": "YOUR_CLIENT_SECRET"
-}
-```
+1. Sign in first (see **Sign In** above).
+2. In **YouTube Music**, choose **Playlists**.
+3. Choose a playlist. The player loads its songs.
+4. The first row of the list is **Download Playlist**. Press **Select/OK**.
+5. The player downloads the songs one after another in the playlist's order.
+   The page shows **Song 4 of 12** and a progress bar for the song in hand.
+   - Songs already on the card are skipped, so the same row also fetches only
+     what is new.
+   - **Menu/Back** stops the run; the songs that arrived stay.
+   - If a playlist has nothing new, the player says **This playlist has no new
+     songs.**
+6. The songs go to **Music/YTMusic** on the card. The list is also saved as a
+   playlist file in **Playlists** (`/Playlists/NAME.m3u8`): Rockbox plays it
+   as it is, and Iridium turns it into an iPod playlist at the next restart.
+7. Add the new songs to Music as in search, or choose **Update Library**.
 
-Then choose **Tools → YouTube Music → Sign in** on the player (the Quick Menu's
-YouTube Music row opens the same native screen), or run:
+**Liked Music** is the first entry in **Playlists**. It shows the songs the
+service returns; a long Liked Music list can stop before the end (pagination is
+still to do).
 
-```sh
-podium-youtube login        # prints URL + code, polls until authorized
-podium-youtube playlists    # list your playlists (TSV)
-podium-youtube download-playlist <ID> --rebuild
-podium-youtube logout
-```
+### Rockbox: the add-on
 
-Tokens are stored at `/data/podium/youtube-token.json` with mode `0600`.
-Offline OAuth flow tests run via `sh firmware/poc/tests/test-ytauth.sh`.
+1. Open **Plugins**, then **Applications**, then **youtube_music**.
+2. The top rows are **Account** (Sign in or Sign out), **Liked Music**,
+   **Playlists** and **Search**.
+3. **Search**: type a name with Rockbox's letters, choose a song, then confirm
+   **Download ...?**. A bar shows how much has arrived. Repeat for the next
+   song.
+4. **Liked Music** and **Playlists** need the account. Choose **Account**, then
+   **Sign in**, and type the code at `google.com/device` on a phone. Open a
+   playlist and choose each song you want to download; Rockbox downloads one
+   song at a time.
+5. Downloaded songs are in **Files > Music > YTMusic**.
+6. If Rockbox's Database does not show the new song, open **Settings >
+   General Settings > Database > Update Now**.
 
-### 2. Netscape `cookies.txt` fallback
+## After a computer sync: are downloaded songs removed?
 
-For downloads where `yt-dlp` also needs browser session cookies, export a
-Netscape-format `cookies.txt` for `youtube.com` and run:
+A Mac (Finder) or iTunes sync builds the iPod's database from the computer's
+library. Songs that were downloaded on the player and are not in that library
+can leave the Music list after such a sync. This is a known problem on the
+progress page (**Songs you downloaded on the player, after a sync**).
 
-```sh
-podium-youtube cookies /media/sd/cookies.txt
-```
-
-The file is copied to `/data/podium/youtube-cookies.txt` with mode 0600 and is
-never printed, logged or committed. To sign out, delete that file. A
-`cookies.txt` carries a session: treat it like a password and do not leave the
-original on the card.
-
-## Commands
-
-```sh
-podium-youtube status                      # tools, sign-in, counts
-podium-youtube list URL                    # entries of a playlist or channel
-podium-youtube sync URL...                 # download into the drop folder
-podium-youtube sync --limit 10 URL         # first ten entries
-podium-youtube sync --dry-run URL          # list, download nothing
-podium-youtube sync --rebuild URL          # update the iPod database now
-podium-youtube liked                       # Liked Music (list=LM)
-podium-youtube watch-later                 # Watch Later (list=WL)
-podium-youtube saved add NAME URL          # remember a playlist
-podium-youtube saved list
-podium-youtube saved remove NAME
-podium-youtube sync-saved [NAME]           # everything, or one playlist
-```
-
-`sync` accepts any URL yt-dlp understands: a video, a playlist (public or,
-with the cookies file, private), a channel, or a channel's playlists tab.
-`liked` and `watch-later` are shortcuts for the account's own two lists.
-
-Downloaded tracks are already fetched tracks: yt-dlp's archive file
-(`/data/podium/youtube-archive.txt`) records each video id, so syncing the same
-playlist again downloads only what is new.
+- The downloaded files stay on the card in **Music/YTMusic**. They are not
+  deleted; the database entry is what goes.
+- In RepriseOS, open **YouTube Music** and choose **Update Library** to ask the
+  player to add the songs on the card to Music again. **Settings > Folder
+  Sync** imports music, TV episodes and playlists from the folder it watches.
+- In Rockbox, run **Database > Update Now** and open the files from **Files >
+  Music > YTMusic**.
+- A repair for the sync case has been tested on a computer only. Until it is
+  checked on a player, copy from the computer first and download afterwards.
 
 ## Where the files go
 
 ```
-/media/sd/Add-to-iPod/<title> [<id>].m4a      the download
-        |
-        | podium-library --ingest (front end start, or --rebuild)
-        v
-/media/sd/Music/<file>                        the one copy of the track
-        |
-        +-- iPod_Control/Music/Fnn/PODnnnn      what the iPod database names
-        +-- /data/podium/library-views/...      symlinks by artist and genre
-        +-- .rockbox on the vPod drive          Rockbox's own scan
+song download                 /Music/YTMusic/<Artist> - <Title>.m4a
+playlist file                 /Playlists/<name>.m3u8
+iPod database and covers      iPod_Control/, /.rockbox (Rockbox sees both)
 ```
 
-The ingest moves the file, so the card does not hold it twice.
+## Host side and sign-in (for maintainers)
 
-## Rebuilding the library
+- Account sign-in uses Google's TV/device code flow. The host helper
+  `iridium-youtube-ctl` holds the token; `podium-ytauth` and `podium-youtube`
+  cover the same flow for the SSH tool. The token file is private to root;
+  never put it in a note, a log or a commit.
+- The SSH tools (`podium-youtube status|login|playlists|sync URL...`,
+  `liked`, `watch-later`, `saved add NAME URL`, `sync-saved`) remain for
+  scripted bulk sync by URL.
+- The RepriseOS extension downloads through `iridium-youtube-ctl` and asks
+  Linux for one song at a time (`RADIO_OP_YTM_*`). Linux fetches the song
+  outside the guest volume; the extension writes it in place through the iPod's
+  file functions and then reloads the library (`reload.c`).
+- Host log: `/data/podium/logs/youtube.log`.
 
-The iPod software owns its database while it runs. The front end ingests the
-drop folder and rebuilds the database at each start, while the guest is
-stopped, so a download shows up after the next start. `--rebuild` does it
-immediately when the guest is not running; if it is, the tool says so and the
-next start still picks the file up.
+## Limits (known today)
 
-## Limits
-
-- Playlist *discovery* in the SSH tool is by URL. The RepriseOS screen lists
-  the account's playlists and Liked Music; the SSH tool still saves URLs with
-  `saved add`, and Watch Later has a shortcut because its id is fixed.
-- The RepriseOS screen queues one track at a time. It does not show download
-  progress or a failure that happens after the queue reply; the host log
-  `/data/podium/logs/youtube.log` has the reason.
-- Audio only. Video for the iPod's Videos menu is not handled.
-- The on-device screen and the SSH tool share the same token file; either can
-  sign in or out.
-- yt-dlp is updated by replacing the binary; YouTube changes its client
-  regularly, so a stale yt-dlp is the usual cause of a sudden failure.
-- Downloading is between the owner and YouTube's terms; the player only does
-  what it is told with the account's own session.
+- Downloads from the new RepriseOS screen have not been checked on a Y2 yet;
+  the progress page lists **YouTube Music** as a known problem until they pass.
+- Liked Music long lists are not paginated.
+- Audio only. Video for the Videos menu is not handled.
+- A song that the service refuses cannot be downloaded; pick another version
+  from the results.
+- Downloading is between the owner and YouTube's terms; the player does what it
+  is told with the account's own session.

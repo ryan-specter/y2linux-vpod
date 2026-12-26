@@ -270,8 +270,18 @@ YTM_IPOD = (walk(
     ('os-yt-typing.png', 'The letter a in the field, with results behind the letters', 'Turn the wheel to a letter and press Select/OK. ' + key('Play/Pause') + ' opens the signs, ' + key('Next') + ' types a space and ' + key('Previous') + ' deletes. <a href="../controls/#letters">How the letters work.</a>'),
     ('os-yt-results.png', 'Search results for a: Rising Tone chosen, with Refused Song and Déjà Vu (Live) below', 'Turn to the song you want.'),
     ('os-yt-loading.png', 'Rising Tone on the loading page, 394 KB/s and 6 seconds left', 'Press Select/OK. The player shows how much has arrived.')) +
-'''<p>The first time, YouTube Music gives you a short code to type into the page it names on your phone or computer. Then search for what you remember and pick a song.</p>''' +
-warn('YouTube Music', '<strong>Downloads are still being repaired.</strong> The song may not arrive in your library yet.'))
+'''<p>When you leave the page with new songs, the player asks <strong>Add the new songs to Music now?</strong> Choose <strong>Add</strong> to put them in Music at once (the player restarts for it) or <strong>Later</strong> to wait for the next start. <strong>Update Library</strong> does the same later.</p>
+<h3>Download a whole playlist</h3>
+<ol class="steps">
+<li>Open <strong>Extras</strong>, then <strong>YouTube Music</strong>, then <strong>Playlists</strong>. <strong>Liked Music</strong> is the first entry. If the player asks you to sign in, it shows a code: type it at <a href="https://www.google.com/device">google.com/device</a> on your phone or computer.</li>
+<li>Choose a playlist. The player loads its songs.</li>
+<li>The first row of the list is <strong>Download Playlist</strong>. Press Select/OK. The player takes the songs one after another and shows <strong>Song 4 of 12</strong>. Press Menu/Back to stop; the songs that arrived stay.</li>
+<li>Songs already on the player are skipped, so the same row fetches only what is new. Songs go to <strong>Music &gt; YTMusic</strong> and the list is saved in <strong>Playlists</strong>.</li>
+</ol>
+<p>Liked Music shows the songs the service returns; a very long liked list can stop before the end (pagination is still to do).</p>
+<h3>After a computer sync</h3>
+<p>A Mac or iTunes sync can take downloaded songs out of the Music list when they are not in the computer’s library. The files stay in <strong>Music &gt; YTMusic</strong>. Open <strong>YouTube Music</strong>, then <strong>Update Library</strong>, or <strong>Settings &gt; Folder Sync</strong>, to bring them back. The repair for this is not checked on a player yet: <a href="../progress/">see what works so far</a>.</p>''' +
+warn('YouTube Music', '<strong>Downloads from the new screen have not been checked on a player yet.</strong> They may not arrive in your library yet.'))
 
 # Which folder of a theme goes where. Drawn, because the folders are on the computer and not on the player.
 FOLDERS = '''<svg class="folders" viewBox="0 0 640 440" role="img" aria-labelledby="folders-name">
@@ -385,7 +395,8 @@ walk(('rb-applications.png', 'Plugins in Rockbox, Applications chosen', 'Open <s
      ('rb-yt-ask.png', 'The question: Download The Entertainer? Select is yes', 'Press Select/OK for yes.'),
      ('rb-yt-progress.png', 'A bar with the word Downloading', 'The bar shows how much has arrived. Then you are back in the list and can take the next song.'),
      ('rb-yt-folder.png', 'The folder YTMusic with the new song', 'Your songs are in <strong>Files</strong>, <strong>Music</strong>, <strong>YTMusic</strong>.')) +
-'''<p><strong>Liked Music</strong> and <strong>Playlists</strong> are your own lists, so they need your account. Choose <strong>Account</strong>. The player shows a code. Type it at <a href="https://www.google.com/device">google.com/device</a> on your phone.</p>''' +
+'''<p><strong>Liked Music</strong> and <strong>Playlists</strong> are your own lists, so they need your account. Choose <strong>Account</strong>. The player shows a code. Type it at <a href="https://www.google.com/device">google.com/device</a> on your phone.</p>
+<p>In a playlist, choose each song you want and confirm <strong>Download ...?</strong>. Rockbox downloads one song at a time. If a computer sync later removes the songs from the database, they are still in <strong>Files &gt; Music &gt; YTMusic</strong>; choose <strong>Settings &gt; General Settings &gt; Database &gt; Update Now</strong> to list them again.</p>''' +
 trouble(('Nothing is found', 'Check the <a href="#wi-fi">Wi-Fi</a>. Then try fewer words, for example only the name of the song.'),
         ('A song will not download', 'YouTube turns some songs down. Take another version of it from the list.'),
         ('Rockbox’s Database does not show the new song', 'Open <strong>Settings</strong>, <strong>General Settings</strong>, <strong>Database</strong>, and choose <strong>Update Now</strong>.')) +
@@ -441,3 +452,33 @@ trouble(('The unzipped folder looks empty', 'Its <code>.rockbox</code> folder is
         ('You want the old look back', 'Choose <strong>cabbiev2</strong> in the same list.')) +
 '''</article>''' +
 onward('orange', 'examples/', 'You know the steps.', 'See a whole day with&nbsp;it.'))
+
+# ---- Games: the two shelves of Get More, and what to press -----------------
+page('games/', 'Games on the Y2: click-wheel games and RepriseOS games', 'How to find, install and play click-wheel games from the Click Wheel Games Preservation Project and RepriseOS games on the Innioasis Y2, and what to do when one does not start.', 'violet',
+lead('Games, back on the&nbsp;wheel.', 'Two kinds of game run in RepriseOS: old click-wheel games saved from the store, and new games written for RepriseOS. Both are installed from Wi-Fi with <strong>Get More...</strong> and appear in the Games menu.', img('game-bejeweled.png', 320, 240, 'Bejeweled on the iPod: a full board, one red gem selected')) +
+scene('night', '<h2>Where the games&nbsp;come&nbsp;from.</h2><div class="left5">' + img('game-list.png', 320, 240, 'The Games menu with Bejeweled, Bounce, Doom and iPod Quiz') + '</div><div class="right7"><p><strong>Click-wheel Games</strong> are the classic iPod games, kept alive by the Click Wheel Games Preservation Project. You need to own a lawful copy of a game to play it.</p><p><strong>RepriseOS Games</strong> are free games written for RepriseOS, such as 2048.</p><p>Both live under <strong>Extras &gt; Games</strong> once installed.</p></div>') +
+'''<article class="read">
+<h2>Install a game with Get More</h2>
+<p>The player needs Wi-Fi. Join a network first: open <strong>Extras &gt; Get More...</strong>, or the Quick Menu, Wi-Fi page, or <strong>Settings &gt; Wi-Fi</strong>.</p>
+<ol class="steps">
+<li>Open <strong>Extras</strong>, then <strong>Get More...</strong>.</li>
+<li>Choose <strong>Click-wheel Games</strong> for the preserved games or <strong>RepriseOS Games</strong> for the new ones.</li>
+<li>Turn to a game and press Select/OK. Its page shows its version, author, description, size and what it needs.</li>
+<li>Press Select/OK on <strong>Install</strong>. A bar shows the download. Stay on Wi-Fi until it ends.</li>
+<li>Leave the list with Menu/Back. The player offers <strong>Restart to Finish</strong>. Press Select/OK; it restarts, applies the game and refreshes the library.</li>
+<li>Open <strong>Extras &gt; Games</strong> and choose the game. It plays with the wheel and Select/OK; the game shows what each button does.</li>
+</ol>''' +
+strip([('extras-item.png', 480, 360, 'An item’s page in Get More with its description, size and what it needs', 'The item page.'),
+       ('extras-progress.png', 480, 360, 'A download bar filling in Get More', 'While it downloads.'),
+       ('extras-restart-confirm.png', 480, 360, 'The player asks before it restarts to finish', 'When it is ready.')]) +
+'''<h2>Remove a game</h2>
+<p>Open <strong>Extras &gt; Get More...</strong>, choose the same category, turn to the installed game and press Select/OK. Choose <strong>Remove</strong>, then restart to finish.</p>
+<h2>If a game does not work</h2>''' +
+trouble(('Music sounds like static after playing a game', 'This is a <a href="../progress/#limits">known problem</a>. Restart the player to hear music again. A fix has not been verified on the player yet; treat the glitch as present.'),
+        ('A game does not start', 'Only two click-wheel games have been seen starting on the Y2 so far. See <a href="../progress/">what works so far</a> for the current list.'),
+        ('The list is empty or the download stops', 'Check Wi-Fi and try again. Free some space on the card if it is full.'),
+        ('The game is not in Extras &gt; Games', 'It is installed only after the restart the player asks for. Finish that restart.'),
+        ('One install from Get More, start to finish, on the player', 'This is still to come in the progress list. If a row does not behave as above, check what works so far.')) +
+'''<p class="small">Every game name, picture and character belongs to its owner. Click-wheel games come from public archival sources, and you must own a copy lawfully to play them. The Iridium and vPod developers take no responsibility for use that goes against the terms on which a game was sold.</p>
+</article>''' +
+onward('violet', 'repriseos/', 'You have games on it.', 'What else RepriseOS&nbsp;adds.'))

@@ -37,6 +37,7 @@ FIRMWARE_ID = "660eb6ff"
 # Our RepriseOS extensions. A new own extension is added here (or packaged by
 # putting its .rvx in this list) and then appears in the device catalogs.
 OWN = [
+    ("better-keyboard", GUEST_EXT / "better-keyboard.rvx"),
     ("bluetooth", GUEST_EXT / "bluetooth.rvx"),
     ("credits", GUEST_EXT / "credits.rvx"),
     ("ext-diag", ROOT / "firmware" / "rvx" / "ext-diag" / "build" / "ext-diag.rvx"),

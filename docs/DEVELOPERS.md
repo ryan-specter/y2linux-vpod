@@ -75,6 +75,8 @@ On a Mac, `tools/build-poc.sh` works through Docker or Colima.
 
 ## Read more
 
+- [AI-CONTRIBUTORS.md](AI-CONTRIBUTORS.md): how an AI tool tries a fix with the
+  tools here, proves it and sends a pull request back to the original repository
 - [IRIDIUM-REPRISE-BRIDGE.md](IRIDIUM-REPRISE-BRIDGE.md): every call between a
   firmware and Linux
 - [EXTENSIONS.md](EXTENSIONS.md): packages, catalogs, updates
