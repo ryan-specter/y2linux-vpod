@@ -5,8 +5,8 @@
  *
  * A search page (KB_FIND) gets the tray exactly as the iPod's own Search has it:
  * capitals on the strip, small letters in the field, Next types a space, Previous
- * deletes, Menu puts the tray away. The space and the digits follow the letters
- * there, and Play/Pause changes to signs and back.
+ * deletes, Menu puts the tray away. Play/Pause changes ABC to 123 (digits then
+ * every sign) and back, and the space key follows the characters in both sets.
  *
  * The OS has no text-entry screen an extension can open, and a password must
  * not have to travel through a host-drawn screen, so an extension that needs
@@ -18,12 +18,12 @@
  *
  * Elsewhere, the buttons of Iridium's text entry: the wheel moves the lens, Select
  * types the highlighted key, Play/Pause switches the character set (abc, ABC,
- * 123, #+=), Previous deletes (a long Previous clears the field), Next
- * confirms, and Menu goes back to the system, which closes the screen (the
- * caller treats that as Cancel). While the keyboard is open every one of these
- * presses is consumed, so Previous, Next and Play/Pause never reach media
- * playback. The on-screen strip keeps a Space key for spaces, a Delete key and
- * a Done (return) key after the characters.
+ * 123), Previous deletes (a long Previous clears the field), Next confirms, and
+ * Menu goes back to the system, which closes the screen (the caller treats that
+ * as Cancel). While the keyboard is open every one of these presses is consumed,
+ * so Previous, Next and Play/Pause never reach media playback. The on-screen
+ * strip keeps the lowercase words space, delete and Done after the characters,
+ * exactly as Iridium's tray and the RepriseOS Better Keyboard extension do.
  *
  * Only printable ASCII is typed: a WPA passphrase is 8-63 printable ASCII
  * characters, and the OS's fonts have every glyph of that range.
@@ -51,12 +51,14 @@ enum kb_kind {
     KB_FIND,   /* what a search page looks for */
 };
 
-/* The four pages of characters, as Iridium's iridium-charset.h. */
-enum kb_page { KB_LOWER, KB_UPPER, KB_DIGITS, KB_SYMBOLS, KB_PAGE_COUNT };
+/* The three sets of characters, as Iridium's iridium-charset.h and the
+ * Better Keyboard extension for RepriseOS: abc, ABC, 123 (digits then every
+ * sign).  A search has only ABC and 123: it starts on ABC (KB_UPPER). */
+enum kb_page { KB_LOWER, KB_UPPER, KB_DIGITS, KB_PAGE_COUNT };
 
 /* The keys after a page's characters, in wheel order. */
 enum kb_special {
-    KB_SPACE,  /* inserts a space, as Iridium's on-screen SPC key */
+    KB_SPACE,  /* inserts a space, the "space" key */
     KB_DELETE, /* deletes the last character, as Previous */
     KB_ENTER,  /* confirms and finishes, as Next */
     KB_SPECIAL_COUNT,
@@ -74,7 +76,7 @@ enum kb_result {
 struct kb {
     char text[KB_MAX + 1];
     uint8_t len;
-    uint8_t page;   /* enum kb_page; a search has its letters and digits on KB_LOWER */
+    uint8_t page;   /* enum kb_page; a search starts on KB_UPPER (ABC) */
     uint8_t kind;          /* enum kb_kind */
     uint8_t reveal;        /* 1 while the newest character may still show */
     uint8_t confirm_armed; /* 1 after Next or Enter press, fires KB_DONE on release */

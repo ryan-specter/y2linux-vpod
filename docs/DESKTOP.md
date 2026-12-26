@@ -80,10 +80,10 @@ own 480x360 in the OSOS Search tray style of the Iridium menu: a glossy
 black bar, a white field with the text so far, a dark strip of keys and a
 blue highlight on the chosen key. The wheel moves the highlight, Center
 types the key into the focused window, Previous (Left) is Backspace, Next
-(Right) is a space, and Play changes the set: abc, ABC, 123, #+=, then a
-keys set (Enter, Tab, Esc, Del, Left, Right, Up, Down). Each character set
-ends with SPC, Delete and the Return glyph, as in the Iridium menu. Menu
-closes the keyboard.
+(Right) is a space, and Play changes the set: abc, ABC, 123, then a keys
+set (Enter, Tab, Esc, Del, Left, Right, Up, Down). Each character set ends
+with space, delete and the Return glyph, as in the Iridium menu and the
+Better Keyboard extension. Menu closes the keyboard.
 
 The desktop session and its input helper draw at 480x360 with the desktop's
 own fonts; they are not enlarged from the 240p canvas that the Iridium menus

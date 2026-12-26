@@ -50,19 +50,23 @@ text and receives the result on return 0; `size` is the buffer size in bytes
 including the terminating NUL; `title` is the heading. It returns -1 when Menu
 is pressed and leaves `text` unchanged.
 
+## Use in our Rockbox add-ons
+
+`wi-fi.rock` and `youtube_music.rock` link `better_keyboard.c` with
+`-DRB_BETTER_KEYBOARD_LIBRARY` and call `bk_input()` for Wi-Fi passphrases and
+YouTube Music searches, so those screens open the theme-decorated Better
+Keyboard tray instead of Rockbox's original keyboard grid. Bluetooth has no
+text input.
+
 ## What is not done yet
 
-- `wifi.c`, `youtube_music.c` and `bluetooth.c` still call `rb->kbd_input()`;
-  switching them to `bk_input()` needs their host unit tests to drive the tray
-  actions, and is not done.
 - The core keyboard (`apps/recorder/keyboard.c`, used by rename, new playlist
   and database search) still opens Rockbox's original grid until the core patch
   is applied. The patches are in `firmware/rockbox-patches/`:
   `better-keyboard.patch` (rockbox) and `better-keyboard-rockpod.patch`
   (rockpod). `git apply --check` passes on both trees and the tray code passed
-  a stubbed host harness, but neither tree was compiled (no `arm-none-eabi`
-  compiler here), no `rockbox.ipod` was built with it, and the patch is not in
-  any package. See `firmware/rockbox-patches/README.md`.
+  a stubbed host harness, but no `rockbox.ipod` was rebuilt with it yet, and
+  the patch is not in any package. See `firmware/rockbox-patches/README.md`.
 
 ## Checks
 

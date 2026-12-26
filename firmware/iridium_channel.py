@@ -47,6 +47,164 @@ TRUST = "etc/y2linux/update-trust.json"
 COMPAT = "etc/y2linux/update-compat.json"
 VERSIONS = "etc/y2linux/versions.json"
 CHANNEL = "etc/y2linux/update-channel.json"
+FDT_MAGIC = b"\xd0\x0d\xfe\xed"
+INITRD_BASE = 0x84000000
+
+# Self-heal hook in the initramfs /init.  A failed read-only preflight or an
+# unclean filesystem must not stop the boot before e2fsck can repair it.
+INIT_HELPER_ANCHOR = "y2_stage initramfs\n"
+INIT_HELPER = """y2_fsck_repair() {
+    # Safe automatic repairs first.  An Iridium internal partition is
+    # already identity-validated; a failed check escalates to a full e2fsck
+    # repair once, then rechecks, instead of stopping at the rescue screen.
+    e2fsck -p \"$1\" > /dev/kmsg 2>&1
+    rc=$?
+    [ \"$rc\" -le 1 ] && return 0
+    echo \"<3>Y2SELFHEAL: e2fsck -p rc=$rc on $1; running e2fsck -y\" > /dev/kmsg
+    e2fsck -y \"$1\" > /dev/kmsg 2>&1
+    rc=$?
+    if [ \"$rc\" -le 1 ]; then
+        e2fsck -p \"$1\" > /dev/kmsg 2>&1
+        rc=$?
+    fi
+    return \"$rc\"
+}
+"""
+INIT_FSCK_OLD = """for dev in \"$rootdev\" \"$datadev\"; do
+    e2fsck -p \"$dev\" > /dev/kmsg 2>&1
+    rc=$?
+    [ \"$rc\" -le 1 ] || rescue \"filesystem check failed ($rc) on $dev\"
+done
+"""
+INIT_FSCK_NEW = """for dev in \"$rootdev\" \"$datadev\"; do
+    y2_fsck_repair \"$dev\"
+    rc=$?
+    [ \"$rc\" -le 1 ] || rescue \"filesystem check failed ($rc) on $dev\"
+done
+"""
+INIT_PREFLIGHT_DATA_OLD = "mount -t ext4 -o ro,noload \"$datadev\" /newdata || rescue 'update data preflight mount'\n"
+INIT_PREFLIGHT_DATA_NEW = """mount -t ext4 -o ro,noload \"$datadev\" /newdata || {
+    y2_fsck_repair \"$datadev\"
+    [ \"$?\" -le 1 ] || rescue 'update data filesystem repair failed'
+    mount -t ext4 -o ro,noload \"$datadev\" /newdata
+} || rescue 'update data preflight mount'
+"""
+INIT_PREFLIGHT_ROOT_OLD = "mount -t ext4 -o ro,noload \"$rootdev\" /newroot || rescue 'root read-only mount failed'\n"
+INIT_PREFLIGHT_ROOT_NEW = """mount -t ext4 -o ro,noload \"$rootdev\" /newroot || {
+    y2_fsck_repair \"$rootdev\"
+    [ \"$?\" -le 1 ] || rescue 'root filesystem repair failed'
+    mount -t ext4 -o ro,noload \"$rootdev\" /newroot
+} || rescue 'root read-only mount failed'
+"""
+INIT_PREFLIGHT_DATA2_OLD = "mount -t ext4 -o ro,noload \"$datadev\" /newdata || rescue 'data read-only mount failed'\n"
+INIT_PREFLIGHT_DATA2_NEW = """mount -t ext4 -o ro,noload \"$datadev\" /newdata || {
+    y2_fsck_repair \"$datadev\"
+    [ \"$?\" -le 1 ] || rescue 'data filesystem repair failed'
+    mount -t ext4 -o ro,noload \"$datadev\" /newdata
+} || rescue 'data read-only mount failed'
+"""
+
+
+def fdt_initrd_end(kernel: bytes) -> tuple[int, int]:
+    """Return (value, kernel offset) of /chosen/linux,initrd-end in the
+    single valid flattened device tree appended to the kernel."""
+    found: list[tuple[int, int]] = []
+    start = 0
+    while True:
+        at = kernel.find(FDT_MAGIC, start)
+        if at < 0:
+            break
+        start = at + 1
+        if at + 40 > len(kernel):
+            continue
+        hdr = struct.unpack_from(">10I", kernel, at)
+        magic, total, off_st, off_str, _rsv, ver, last, _cpu, size_str, size_st = hdr
+        if (magic != 0xD00DFEED or total < 40 or at + total > len(kernel) or
+                ver < 16 or last > 17 or off_st < 40 or off_str < 40 or
+                off_st + size_st > total or off_str + size_str > total):
+            continue
+        fdt = kernel[at:at + total]
+        pos, end, path, prop = off_st, total, [], None
+        try:
+            while pos + 4 <= end:
+                tok = struct.unpack_from(">I", fdt, pos)[0]
+                pos += 4
+                if tok == 1:
+                    nul = fdt.index(b"\0", pos)
+                    if nul >= end:
+                        raise ValueError
+                    path.append(fdt[pos:nul].decode("utf-8"))
+                    pos = (nul + 4) & ~3
+                elif tok == 2:
+                    if not path:
+                        raise ValueError
+                    path.pop()
+                elif tok == 3:
+                    if pos + 8 > end:
+                        raise ValueError
+                    plen, noff = struct.unpack_from(">II", fdt, pos)
+                    pos += 8
+                    if pos + plen > end or noff >= size_str:
+                        raise ValueError
+                    nul = fdt.index(b"\0", off_str + noff)
+                    pname = fdt[off_str + noff:nul].decode("ascii")
+                    if path == ["", "chosen"] and pname == "linux,initrd-end":
+                        if plen != 4 or prop is not None:
+                            raise ValueError
+                        prop = (struct.unpack_from(">I", fdt, pos)[0], at + pos)
+                    pos = (pos + plen + 3) & ~3
+                elif tok == 4:
+                    continue
+                elif tok == 9:
+                    break
+                else:
+                    raise ValueError
+        except (ValueError, UnicodeError, struct.error):
+            continue
+        if prop is not None:
+            found.append(prop)
+    if len(found) != 1:
+        raise ValueError(f"expected one appended FDT with /chosen/linux,initrd-end, found {len(found)}")
+    return found[0]
+
+
+def set_initrd_end(kernel: bytes, ramdisk_len: int) -> bytes:
+    """Return kernel with /chosen/linux,initrd-end set to 0x84000000+length."""
+    target = INITRD_BASE + ramdisk_len
+    if not 0 <= target <= 0xFFFFFFFF:
+        raise ValueError("initrd end outside 32 bits")
+    value, offset = fdt_initrd_end(kernel)
+    if value == target:
+        return kernel
+    out = bytearray(kernel)
+    struct.pack_into(">I", out, offset, target)
+    if fdt_initrd_end(bytes(out))[0] != target:
+        raise ValueError("initrd-end did not land in the appended FDT")
+    return bytes(out)
+
+
+def patch_init(data: bytes) -> bytes:
+    """The Iridium initramfs init: upstream boot/staging plus filesystem
+    self-heal around read-only preflight and the fsck pass."""
+    script = data.decode("utf-8")
+    if INIT_HELPER_ANCHOR not in script:
+        raise ValueError("initramfs init has no Iridium self-heal anchor")
+    if "y2_fsck_repair()" not in script:
+        script = script.replace(INIT_HELPER_ANCHOR, INIT_HELPER + INIT_HELPER_ANCHOR, 1)
+    for old, new, label in (
+        (INIT_FSCK_OLD, INIT_FSCK_NEW, "fsck loop"),
+        (INIT_PREFLIGHT_DATA_OLD, INIT_PREFLIGHT_DATA_NEW, "data preflight mount"),
+        (INIT_PREFLIGHT_ROOT_OLD, INIT_PREFLIGHT_ROOT_NEW, "root preflight mount"),
+        (INIT_PREFLIGHT_DATA2_OLD, INIT_PREFLIGHT_DATA2_NEW, "data read-only mount"),
+    ):
+        if new in script:
+            continue
+        if old not in script:
+            raise ValueError(f"initramfs init has no {label} to self-heal")
+        script = script.replace(old, new, 1)
+    if script.count("y2_fsck_repair") < 5:
+        raise ValueError("initramfs init self-heal patch is incomplete")
+    return script.encode("utf-8")
 
 
 def _tool(name: str, rel: str):
@@ -229,7 +387,7 @@ def patch_boot(path: Path, seq: int, limit: int, splash: bytes | None = None) ->
         name_end = pos + 110 + f[11]
         name = cpio[pos + 110:name_end - 1].decode()
         data_at = (name_end + 3) & ~3
-        if name in (TRUST, COMPAT, "sbin/reborn-splash", "sbin/y2-offline-charge"):
+        if name in ("init", TRUST, COMPAT, "sbin/reborn-splash", "sbin/y2-offline-charge"):
             names[name] = cpio[data_at:data_at + f[6]]
         pos = (data_at + f[6] + 3) & ~3
         if name == "TRAILER!!!":
@@ -237,6 +395,7 @@ def patch_boot(path: Path, seq: int, limit: int, splash: bytes | None = None) ->
     compat = json.loads(names[COMPAT])
     compat["sequence"] = seq
     replacements = {
+        "init": patch_init(names["init"]),
         TRUST: dump(trust(json.loads(names[TRUST]))),
         COMPAT: json.dumps(compat, separators=(",", ":")).encode(),
     }
@@ -250,12 +409,21 @@ def patch_boot(path: Path, seq: int, limit: int, splash: bytes | None = None) ->
     if "sbin/y2-offline-charge" in names and charger.is_file():
         replacements["sbin/y2-offline-charge"] = charger.read_bytes()
     new = _cpio_replace(cpio, replacements)
-    out = pack(kernel, gzip.compress(new, 9, mtime=0), recovery)
+    new_ramdisk = gzip.compress(new, 9, mtime=0)
+    old_end, _ = fdt_initrd_end(kernel)
+    old_target = INITRD_BASE + len(ramdisk)
+    if old_end != old_target:
+        raise RuntimeError(f"{path.name}: kernel initrd-end {old_end:#x} does not match "
+                           f"the source ramdisk ({old_target:#x})")
+    kernel2 = set_initrd_end(kernel, len(new_ramdisk))
+    out = pack(kernel2, new_ramdisk, recovery)
     if len(out) > limit:
         raise RuntimeError(f"{path.name}: {len(out)} bytes do not fit its {limit}-byte partition")
     k2, r2, rec2 = _boot_parts(out)
-    if k2 != kernel or rec2 != recovery or gzip.decompress(r2) != new:
+    if k2 != kernel2 or rec2 != recovery or gzip.decompress(r2) != new:
         raise RuntimeError(f"{path.name}: the rebuilt image does not read back")
+    if fdt_initrd_end(k2)[0] != INITRD_BASE + len(r2):
+        raise RuntimeError(f"{path.name}: rebuilt image initrd-end does not match its ramdisk")
     path.write_bytes(out)
 
 

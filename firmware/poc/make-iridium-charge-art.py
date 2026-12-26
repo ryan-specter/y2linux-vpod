@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Extract OSOS 2.0.5 ChargingMode bitmaps into iridium-charge-art.h.
 
-The charging screen on a Classic is a 320x240 sky, a 20 px title bar, and
-the battery pieces named in repriseOS-extensions/themes/docs/bitmaps.md.
-This script reads those bitmaps from firmware/guest/classic-2.0.5/osos.bin
-and writes RGBA run-length arrays the offline charger and the LOGO packer
-both use.
+The charging screen on a Classic is a 320x240 sky, the 320x24
+NowPlaying_StatusBar_Image title bar, and the battery pieces named in
+repriseOS-extensions/themes/docs/bitmaps.md.  This script reads those
+bitmaps from firmware/guest/classic-2.0.5/osos.bin and writes RGBA
+run-length arrays the offline charger and the LOGO packer both use.
 
 Usage:
     PYTHONPATH=repriseOS-extensions/themes python3.12 firmware/poc/make-iridium-charge-art.py
@@ -35,6 +35,7 @@ NAMES = (
     "ChargingMode_Image_ToggleCharging",
     "ChargingMode_Image_ToggleCharged",
     "ChargingMode_Image_Critical",
+    "NowPlaying_StatusBar_Image",
 )
 C_NAMES = {
     "ChargingMode_Image_Empty_CapLeft": "empty_cap_l",
@@ -47,6 +48,7 @@ C_NAMES = {
     "ChargingMode_Image_ToggleCharging": "bolt",
     "ChargingMode_Image_ToggleCharged": "plug",
     "ChargingMode_Image_Critical": "critical",
+    "NowPlaying_StatusBar_Image": "nowplaying_statusbar",
 }
 
 

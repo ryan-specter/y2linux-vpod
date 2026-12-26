@@ -351,6 +351,16 @@ static int mock_do_menu(const struct rb_menu_item_ex *menu, int *start_selected,
     return RB_GO_TO_PREVIOUS;
 }
 
+/* wifi.c links Better Keyboard in the real plugin; the host test routes the
+ * tray back to this scripted keyboard so the Wi-Fi flow stays isolated. */
+static int mock_kbd_input(char *buffer, int buflen, unsigned short *kbd);
+
+int bk_input(char *text, int size, const char *title)
+{
+    (void)title;
+    return mock_kbd_input(text, size, NULL);
+}
+
 static int mock_kbd_input(char *buffer, int buflen, unsigned short *kbd)
 {
     int i;

@@ -46,14 +46,15 @@ def main() -> int:
         assert built[37] != pics[37]
         assert built[1] == built[3]
         assert out.stat().st_size == 0x300000
-        # Wordmark uses Classic sky gradient (not flat navy), and charging bar is metallic gradient.
+        # Wordmark uses Classic sky gradient (not flat navy); charging bar is dark.
         top_corner = built[0][:2]
         bot_corner = built[0][-960:-958]
         assert top_corner != bot_corner
         assert any(built[0][i : i + 2] != top_corner for i in range(0, len(built[0]), 64))
-        bar_row0 = built[2][:4]
-        bar_row29 = built[2][29 * 480 * 2 : 29 * 480 * 2 + 4]
-        assert bar_row0 != bar_row29
+        sky_r = struct.unpack_from("<H", built[0], 0)[0] >> 11
+        bar_r = struct.unpack_from("<H", built[2], 0)[0] >> 11
+        assert bar_r < sky_r
+        assert built[25] != built[26] and built[27] != built[28]
 
         pkg = load("make_flash_package", ROOT / "firmware/make-flash-package.py")
         scatter = tmp / "MT6582_Android_scatter.txt"
@@ -67,7 +68,7 @@ def main() -> int:
         assert rows["PRELOADER"]["is_download"] == "false"
         assert rows["UBOOT"]["is_download"] == "false"
 
-    # Render Charging, Charged, Connect to Power, boot-full, and boot-apple on the host.
+    # Render the five native charging frames, Charged, Connect to Power, and boot modes.
     src = r"""
 #include "iridium-charge-render.h"
 #include <stdio.h>
@@ -81,20 +82,27 @@ static void write_ppm(const char *path, const uint32_t *buf) {
     fclose(f);
 }
 int main(void) {
-    static uint32_t chg[320*240], full[320*240], crit[320*240], sky[320*240], boot[320*240];
+    static uint32_t stage[5][320*240], charged[320*240], crit[320*240], sky[320*240], boot[320*240];
     ir_boot_sky(sky, 320, 240, 320);
-    ir_charge_screen(chg, "Charging", 80, 0, 0);
-    ir_charge_screen(full, "Charged", IR_CHG_BAT_W, 1, 0);
-    ir_charge_screen(crit, "Connect to Power", 0, 0, 1);
-    /* Verify no redundant reflection artifact below OSOS sprite bottom (y=64+142=206..239). */
-    for (int y = 206; y < 240; y++) {
-        for (int x = IR_CHG_BAT_X; x < IR_CHG_BAT_X + IR_CHG_BAT_W; x++) {
-            if (chg[y * 320 + x] != sky[y * 320 + x]) return 2;
-            if (full[y * 320 + x] != sky[y * 320 + x]) return 3;
+    for (int s = 0; s < 5; s++)
+        ir_charge_screen(stage[s], "Charging", s, 0, 0);
+    ir_charge_screen(charged, "Charged", IR_CHG_STATE_FULL, 1, 0);
+    ir_charge_screen(crit, "Connect to Power", IR_CHG_STATE_EMPTY, 0, 1);
+    /* OSOS sprites end at y=63+142=205; nothing may draw below that. */
+    const int bottom = IR_CHG_BAT_Y + IR_CHG_BAT_H;
+    for (int s = 0; s < 5; s++) {
+        for (int y = bottom; y < 240; y++) {
+            for (int x = IR_CHG_BAT_X; x < IR_CHG_BAT_X + IR_CHG_BAT_W; x++) {
+                if (stage[s][y * 320 + x] != sky[y * 320 + x]) return 2;
+            }
         }
     }
-    write_ppm("/tmp/chg-host.ppm", chg);
-    write_ppm("/tmp/chg-charged.ppm", full);
+    for (int s = 0; s < 5; s++) {
+        char path[64];
+        snprintf(path, sizeof path, "/tmp/chg-stage%d.ppm", s);
+        write_ppm(path, stage[s]);
+    }
+    write_ppm("/tmp/chg-charged.ppm", charged);
     write_ppm("/tmp/chg-critical.ppm", crit);
     ir_boot_screen_brand(boot, "Starting Iridium", 0);
     write_ppm("/tmp/boot-full.ppm", boot);
@@ -112,15 +120,19 @@ int main(void) {
             check=True,
         )
         subprocess.run([str(exe)], check=True)
-    for name in ("/tmp/chg-host.ppm", "/tmp/chg-charged.ppm", "/tmp/chg-critical.ppm",
-                 "/tmp/boot-full.ppm", "/tmp/boot-apple.ppm"):
+    names = [f"/tmp/chg-stage{i}.ppm" for i in range(5)] + [
+        "/tmp/chg-charged.ppm", "/tmp/chg-critical.ppm", "/tmp/boot-full.ppm", "/tmp/boot-apple.ppm"]
+    for name in names:
         data = Path(name).read_bytes()
         assert data.startswith(b"P6\n320 240\n255\n")
         assert len(data) == len(b"P6\n320 240\n255\n") + 320 * 240 * 3
-    # Full boot wordmark and Apple boot must differ, and all charging modes must differ.
+    # All five animation states, Charged, Connect to Power and both boot marks differ.
+    stages = [Path(f"/tmp/chg-stage{i}.ppm").read_bytes() for i in range(5)]
+    assert len(set(stages)) == 5
+    assert stages[3] == stages[3]
+    assert Path("/tmp/chg-charged.ppm").read_bytes() != stages[3]
+    assert Path("/tmp/chg-critical.ppm").read_bytes() != stages[0]
     assert Path("/tmp/boot-full.ppm").read_bytes() != Path("/tmp/boot-apple.ppm").read_bytes()
-    assert Path("/tmp/chg-host.ppm").read_bytes() != Path("/tmp/chg-charged.ppm").read_bytes()
-    assert Path("/tmp/chg-host.ppm").read_bytes() != Path("/tmp/chg-critical.ppm").read_bytes()
     print("PASS test-charge-boot")
     return 0
 

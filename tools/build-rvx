@@ -65,13 +65,24 @@ mkdir "$tmp/$id"
 if [ -d "$root/repriseOS-extensions/extensions/shared" ]; then
     cp -R "$root/repriseOS-extensions/extensions/shared" "$tmp/shared"
 fi
+# Better Keyboard's sets.c is shared source for extensions with a keyboard.
+if [ -f "$root/repriseOS-extensions/extensions/better-keyboard/sets.c" ]; then
+    mkdir -p "$tmp/better-keyboard"
+    cp "$root/repriseOS-extensions/extensions/better-keyboard/sets.c" \
+       "$root/repriseOS-extensions/extensions/better-keyboard/sets.h" \
+       "$tmp/better-keyboard/"
+fi
 cp -R "$src/." "$tmp/$id/"
 rm -rf "$tmp/$id/build" "$tmp/$id/$id.rvx"
 
 # -mfloat-abi=soft: the ARM926EJ-S has no VFP, and a hard-float default makes
 # Thumb-1 code uncompilable. A soft-float toolchain ignores the flag.
+extra_cflags="-mfloat-abi=soft -no-pie -I$tmp/shared"
+if [ -d "$tmp/better-keyboard" ]; then
+    extra_cflags="$extra_cflags -I$tmp/better-keyboard"
+fi
 make -C "$tmp/$id" all SDK="$tmp/sdk" CROSS_COMPILE="$tmp/tc/$crossname" PYTHON=python3 \
-    EXTRA_CFLAGS="-mfloat-abi=soft -no-pie -I$tmp/shared"
+    EXTRA_CFLAGS="$extra_cflags"
 
 # The iPod's ARM926EJ-S is ARMv5TE. A compiler for newer processors brings its own
 # division helpers, in Thumb-2, and the first division then ends the iPod. The Y2

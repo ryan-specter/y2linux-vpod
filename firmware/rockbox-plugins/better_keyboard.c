@@ -335,7 +335,10 @@ int bk_input(char *text, int size, const char *title)
     return ret;
 }
 
-/* The add-on: try the keyboard on a small text and show what was typed. */
+/* The add-on: try the keyboard on a small text and show what was typed.
+ * Other plugins link this file with RB_BETTER_KEYBOARD_LIBRARY so bk_input()
+ * is their only entry point and this plugin_start is not duplicated. */
+#ifndef RB_BETTER_KEYBOARD_LIBRARY
 enum rb_plugin_status plugin_start(const void *parameter)
 {
     char text[64];
@@ -346,3 +349,4 @@ enum rb_plugin_status plugin_start(const void *parameter)
         rb->splashf(RB_HZ * 3, "Typed: %s", text);
     return RB_PLUGIN_OK;
 }
+#endif

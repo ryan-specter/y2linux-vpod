@@ -340,56 +340,49 @@ def blit(dst, dw, dh, src, sw, sh, x0, y0, mask=False, ink=(0, 0, 0)):
             dst[j + 2] = (dst[j + 2] * ia + b * a + 127) // 255
 
 
-def charge_frame_480(sky320: bytes, sky480: bytes, bar_rows, title_font, parts, title: str,
-                     fill: int, charged: bool, critical: bool) -> bytes:
+def charge_frame_480(sky320: bytes, title_font, parts, bar_rgba, title: str,
+                     stage: int, charged: bool, critical: bool) -> bytes:
+    """Exact OSOS 2.0.5 charging layout at 320x240, scaled to LOGO 480x360."""
+    bw, bh, bar = bar_rgba
     rgb320 = bytearray(sky320)
+    blit(rgb320, SW, SH, bar, bw, bh, 0, 0)
     if critical:
         cw, ch, cr = parts["critical"]
-        bx0 = (SW - cw) // 2
-        by0 = 48
-        blit(rgb320, SW, SH, cr, cw, ch, bx0, by0)
-        bw, bh = cw, ch
+        blit(rgb320, SW, SH, cr, cw, ch, (SW - cw) // 2, 48)
     else:
-        bat_w = parts["empty_cap_l"][0] + 96 + parts["empty_cap_r"][0]
-        x = (SW - bat_w) // 2
-        y = 64
-        bx0, by0, bw, bh = x, y, bat_w, parts["empty_cap_l"][1]
+        x, y = 60, 63
+        mid_x, right_x, mid_tiles = 98, 221, 16
         ew, eh, er = parts["empty_cap_l"]
         blit(rgb320, SW, SH, er, ew, eh, x, y)
         mw, mh, mr = parts["empty_mid"]
-        for dx in range(0, 96, mw):
-            blit(rgb320, SW, SH, mr, mw, mh, x + ew + dx, y)
+        for k in range(mid_tiles):
+            blit(rgb320, SW, SH, mr, mw, mh, mid_x + k * mw, y)
         rw, rh, rr = parts["empty_cap_r"]
-        blit(rgb320, SW, SH, rr, rw, rh, x + ew + 96, y)
-        if fill > 0:
+        blit(rgb320, SW, SH, rr, rw, rh, right_x, y)
+        if stage != 4:
             gw, gh, gr = parts["green_cap_l"]
             blit(rgb320, SW, SH, gr, gw, gh, x, y)
-            inner = min(96, max(0, fill - gw))
             gmw, gmh, gmr = parts["green_mid"]
-            for dx in range(0, inner, gmw):
-                blit(rgb320, SW, SH, gmr, gmw, gmh, x + gw + dx, y)
-            if fill >= bat_w:
+            if stage >= 3:
+                for k in range(mid_tiles):
+                    blit(rgb320, SW, SH, gmr, gmw, gmh, mid_x + k * gmw, y)
                 cw, ch, cr = parts["green_cap_r"]
-                blit(rgb320, SW, SH, cr, cw, ch, x + gw + 96, y)
+                blit(rgb320, SW, SH, cr, cw, ch, right_x, y)
             else:
+                cap_x = (109, 157, 200)[max(0, min(2, stage))]
+                tiles = (cap_x - mid_x + gmw - 1) // gmw
+                for k in range(min(mid_tiles, tiles)):
+                    blit(rgb320, SW, SH, gmr, gmw, gmh, mid_x + k * gmw, y)
                 cw, ch, cr = parts["green_mid_cap"]
-                blit(rgb320, SW, SH, cr, cw, ch, x + gw + inner, y)
+                blit(rgb320, SW, SH, cr, cw, ch, cap_x, y)
         if charged:
             pw, ph, pr = parts["plug"]
-            blit(rgb320, SW, SH, pr, pw, ph, x + (bat_w - pw) // 2, y + CYL_MID - ph // 2, mask=True)
+            blit(rgb320, SW, SH, pr, pw, ph, 137, 106, mask=True)
         else:
             bw_b, bh_b, br = parts["bolt"]
-            blit(rgb320, SW, SH, br, bw_b, bh_b, x + (bat_w - bw_b) // 2, y + CYL_MID - bh_b // 2, mask=True)
-
-    dx0 = max(0, bx0 * W // SW - 2)
-    dx1 = min(W, (bx0 + bw) * W // SW + 3)
-    dy0 = max(BAR_H, by0 * H // SH - 2)
-    dy1 = min(H, (by0 + bh) * H // SH + 3)
-    rgb480 = scale_bilinear(bytes(rgb320), y_start=dy0, y_end=dy1, x_start=dx0, x_end=dx1, base=sky480)
-    for y, col in enumerate(bar_rows):
-        row = bytes(col) * W
-        rgb480[y * W * 3 : (y + 1) * W * 3] = row
-    draw_text_480(rgb480, title_font, title, W // 2, 21, (0, 0, 0))
+            blit(rgb320, SW, SH, br, bw_b, bh_b, 151, 92, mask=True)
+    rgb480 = scale_bilinear(bytes(rgb320))
+    draw_text_480(rgb480, title_font, title, W // 2, 21, (210, 210, 210))
     return bytes(rgb480)
 
 
@@ -407,7 +400,6 @@ def main() -> int:
     sky320 = load_sky_320()
     sky480 = bytes(scale_bilinear(sky320))
     wm480, title_font, sub_font = load_boot_assets()
-    bar_rows = load_osos_title_bar()
 
     mark = wordmark_frame(sky480, wm480, sub_font)
     pics[0] = mark
@@ -428,19 +420,20 @@ def main() -> int:
         "critical": "ChargingMode_Image_Critical",
     }
     parts = {k: decode_named(cat, fw, n) for k, n in names.items()}
+    bar_rgba = decode_named(cat, fw, "NowPlaying_StatusBar_Image")
 
-    bat_w = parts["empty_cap_l"][0] + 96 + parts["empty_cap_r"][0]
-    crit480 = charge_frame_480(sky320, sky480, bar_rows, title_font, parts, "Connect to Power", 0, False, True)
+    crit480 = charge_frame_480(sky320, title_font, parts, bar_rgba, "Connect to Power", 4, False, True)
     frames_rgb = {
         1: crit480,
-        2: charge_frame_480(sky320, sky480, bar_rows, title_font, parts, "Charging", parts["green_cap_l"][0] + 8, False, False),
+        2: charge_frame_480(sky320, title_font, parts, bar_rgba, "Charging", 0, False, False),
         3: crit480,
-        35: charge_frame_480(sky320, sky480, bar_rows, title_font, parts, "Charging", parts["green_cap_l"][0] + 16, False, False),
-        37: charge_frame_480(sky320, sky480, bar_rows, title_font, parts, "Charged", bat_w, True, False),
+        35: charge_frame_480(sky320, title_font, parts, bar_rgba, "Charging", 0, False, False),
+        37: charge_frame_480(sky320, title_font, parts, bar_rgba, "Charged", 3, True, False),
     }
+    cycle = (0, 1, 2, 3, 4)
     for i, slot in enumerate(range(25, 35)):
-        fill = parts["green_cap_l"][0] + 8 + i * 8
-        frames_rgb[slot] = charge_frame_480(sky320, sky480, bar_rows, title_font, parts, "Charging", fill, False, False)
+        frames_rgb[slot] = charge_frame_480(sky320, title_font, parts, bar_rgba, "Charging",
+                                          cycle[i % len(cycle)], False, False)
 
     for slot, rgb480 in frames_rgb.items():
         pics[slot] = frame_from_rgb(rgb480)

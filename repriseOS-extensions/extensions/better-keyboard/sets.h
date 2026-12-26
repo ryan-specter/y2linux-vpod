@@ -16,6 +16,11 @@ extern const char set_signs[];
 /* How many sets `kind` has. */
 uint32_t set_count(enum keyboard_kind kind);
 
+/* The characters of a set, in wheel order.  The same strings drive the
+ * RepriseOS extension, the shared canvas keyboard (Wi-Fi, YouTube Music),
+ * Iridium's entry tray and Rockbox's Better Keyboard. */
+const char *set_characters(enum keyboard_kind kind, uint32_t set);
+
 /* The name of a set, as short as a key: "abc", "ABC" or "123". */
 const char *set_name(enum keyboard_kind kind, uint32_t set);
 

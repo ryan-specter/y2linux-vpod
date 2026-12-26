@@ -38,6 +38,7 @@ TAGS_ADDR = 0x10000100
 # booted by the device's LK even when its size fields look right.
 ZIMAGE_MAGIC = b"\x18\x28\x6f\x01"
 INITRAMFS_CHANGED = {
+    "init",
     "etc/y2linux/update-trust.json",
     "etc/y2linux/update-compat.json",
     "sbin/reborn-splash",
@@ -152,6 +153,73 @@ class BootImage:
     tail: bytes
 
 
+FDT_MAGIC = b"\xd0\x0d\xfe\xed"
+INITRD_BASE = 0x84000000
+
+
+def fdt_initrd_end(kernel: bytes) -> tuple[int, int]:
+    """Return (value, kernel offset) of /chosen/linux,initrd-end in the
+    single valid flattened device tree appended to the kernel."""
+    found: list[tuple[int, int]] = []
+    start = 0
+    while True:
+        at = kernel.find(FDT_MAGIC, start)
+        if at < 0:
+            break
+        start = at + 1
+        if at + 40 > len(kernel):
+            continue
+        magic, total, off_st, off_str, _rsv, ver, last, _cpu, size_str, size_st = \
+            struct.unpack_from(">10I", kernel, at)
+        if (magic != 0xD00DFEED or total < 40 or at + total > len(kernel) or
+                ver < 16 or last > 17 or off_st < 40 or off_str < 40 or
+                off_st + size_st > total or off_str + size_str > total):
+            continue
+        fdt = kernel[at:at + total]
+        pos, end, path, prop = off_st, total, [], None
+        try:
+            while pos + 4 <= end:
+                tok = struct.unpack_from(">I", fdt, pos)[0]
+                pos += 4
+                if tok == 1:
+                    nul = fdt.index(b"\0", pos)
+                    if nul >= end:
+                        raise ValueError
+                    path.append(fdt[pos:nul].decode("utf-8"))
+                    pos = (nul + 4) & ~3
+                elif tok == 2:
+                    if not path:
+                        raise ValueError
+                    path.pop()
+                elif tok == 3:
+                    if pos + 8 > end:
+                        raise ValueError
+                    plen, noff = struct.unpack_from(">II", fdt, pos)
+                    pos += 8
+                    if pos + plen > end or noff >= size_str:
+                        raise ValueError
+                    nul = fdt.index(b"\0", off_str + noff)
+                    pname = fdt[off_str + noff:nul].decode("ascii")
+                    if path == ["", "chosen"] and pname == "linux,initrd-end":
+                        if plen != 4 or prop is not None:
+                            raise ValueError
+                        prop = (struct.unpack_from(">I", fdt, pos)[0], at + pos)
+                    pos = (pos + plen + 3) & ~3
+                elif tok == 4:
+                    continue
+                elif tok == 9:
+                    break
+                else:
+                    raise ValueError
+        except (ValueError, UnicodeError, struct.error):
+            continue
+        if prop is not None:
+            found.append(prop)
+    if len(found) != 1:
+        raise ValueError(f"expected one appended FDT with /chosen/linux,initrd-end, found {len(found)}")
+    return found[0]
+
+
 def parse_boot(path: Path) -> BootImage:
     """Parse and check one legacy MTK Android boot/recovery image."""
     raw = path.read_bytes()
@@ -220,6 +288,14 @@ def parse_boot(path: Path) -> BootImage:
     if stream.unused_data:
         raise CheckError(f"{path}: ramdisk has trailing compressed bytes")
     members = parse_cpio(cpio)
+    try:
+        initrd_end, _ = fdt_initrd_end(kernel)
+    except ValueError as exc:
+        raise CheckError(f"{path}: {exc}") from exc
+    expected_end = INITRD_BASE + len(ramdisk)
+    if initrd_end != expected_end:
+        raise CheckError(f"{path}: kernel initrd-end {initrd_end:#x} does not match "
+                         f"{len(ramdisk)}-byte ramdisk (wanted {expected_end:#x})")
     tail = raw[second_off + align(ss):]
     if any(tail):
         raise CheckError(f"{path}: nonzero bytes after the declared payloads")
@@ -250,6 +326,34 @@ def kernel_cmdline_fix(source: bytes, built: bytes) -> bool:
     return built == source.replace(USER_DEBUG_SLOW, USER_DEBUG_FAST, 1)
 
 
+def kernel_boot_fix(source: bytes, built: bytes, built_ramdisk_len: int) -> bool:
+    """True when built is source with only the allowed boot fixes: the
+    user_debug token lowered and /chosen/linux,initrd-end moved to the new
+    ramdisk end.  No other kernel byte may differ."""
+    if len(source) != len(built):
+        return False
+    try:
+        _src_end, src_off = fdt_initrd_end(source)
+        out_end, out_off = fdt_initrd_end(built)
+    except ValueError:
+        return False
+    if src_off != out_off or out_end != INITRD_BASE + built_ramdisk_len:
+        return False
+    slow = source.count(USER_DEBUG_SLOW)
+    if slow > 1:
+        return False
+    variants = [bytes(source)]
+    if slow == 1:
+        variants.append(source.replace(USER_DEBUG_SLOW, USER_DEBUG_FAST, 1))
+    target = INITRD_BASE + built_ramdisk_len
+    for candidate in variants:
+        expected = bytearray(candidate)
+        struct.pack_into(">I", expected, src_off, target)
+        if bytes(expected) == built:
+            return True
+    return False
+
+
 def _compare(source: BootImage, built: BootImage, label: str) -> list[str]:
     """Compare source and repacked bytes at every layer and return failures."""
     errors: list[str] = []
@@ -259,8 +363,9 @@ def _compare(source: BootImage, built: BootImage, label: str) -> list[str]:
         if getattr(source, field) != getattr(built, field):
             errors.append(f"{label}: {field} changed")
     if source.kernel != built.kernel:
-        if not kernel_cmdline_fix(source.kernel, built.kernel):
-            errors.append(f"{label}: kernel payload changed (only the user_debug token may be lowered)")
+        if not kernel_boot_fix(source.kernel, built.kernel, len(built.ramdisk)):
+            errors.append(f"{label}: kernel payload changed (only the user_debug token "
+                          "and /chosen/linux,initrd-end may change)")
     if source.second != built.second:
         errors.append(f"{label}: second payload changed")
     if source.tail != built.tail:
@@ -284,6 +389,14 @@ def _compare(source: BootImage, built: BootImage, label: str) -> list[str]:
         errors.append(f"{label}: cpio member order changed")
     if "init" not in out or out["init"].mode != 0o100755 or not out["init"].data.startswith(b"#!"):
         errors.append(f"{label}: init is missing or not an executable script")
+    elif "init" in src and src["init"].data != out["init"].data:
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import iridium_channel
+            if out["init"].data != iridium_channel.patch_init(src["init"].data):
+                errors.append(f"{label}: init is not the Iridium self-heal init")
+        except Exception as exc:
+            errors.append(f"{label}: cannot check the Iridium init transform: {exc}")
     splash = out.get("sbin/reborn-splash")
     if splash is None:
         errors.append(f"{label}: sbin/reborn-splash is missing")
