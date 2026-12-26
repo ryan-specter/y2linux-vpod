@@ -140,8 +140,9 @@ Linux's gadget on the port instead, and both are held to the same rule:
 | Case | The computer sees |
 | --- | --- |
 | the guest did not answer within 45 s, or reset the port in a loop (Linux's disk mode) | the device that system is on hardware: for the iPod software `Apple` / `iPod` with the Apple serial and an `Apple iPod` INQUIRY answer; for a Rockbox build `05ac:1209` "Rockbox media player" with the player's FireWire GUID as its serial, a `Rockbox media player 1.00` INQUIRY answer and no Apple checkpoint record. A plain disk that stands in for nothing says `Linux` / `vPod Disk`, because that is what it is. Either way one mass-storage disk and nothing else. The mode is the one the front end was booting (`podium-usb disk on IMAGE MODE`), so the fallback cannot present one system's identity for another |
-| the Iridium selector, no `usb-when-idle` and no `/data/podium/usb-storage` (the default since 2026-12-07) | the USB network only: the port stays Linux's, so the host keeps the link SSH uses and is handed no storage to mount. Nothing stops the selector |
-| the Iridium selector, `usb-when-idle` = `ipod` | the vPod drive as the player's iPod: Apple's ids, the `iPod` string, the Apple SCSI answer and nothing else. The selector stops while the computer owns the disk; an eject, or pulling the cable, checks the FAT and starts the selector again. `disk` presents the same disk as a plain USB disk, and `mtp` leaves the platform's device on the port |
+| the Iridium selector, a computer on the cable | the selector asks Charge or Sync. Menu/Back is Charge. The wheel moves between the two choices and Select/OK confirms. Charge leaves Linux's USB network and the selector. Sync presents the vPod drive as this player's iPod |
+| the Iridium selector, no `usb-when-idle` and no `/data/podium/usb-storage` (the default since 2026-12-07) | until the owner answers Sync, the USB network only: the port stays Linux's, so the host keeps the link SSH uses |
+| the Iridium selector, after Sync (or `usb-when-idle` = `ipod` once Sync is chosen) | the vPod drive as the player's iPod: Apple's ids, the `iPod` string, the Apple SCSI answer and nothing else. The selector stops while the computer owns the disk. A host eject shows OK to Disconnect and keeps disk mode until the cable comes out; then the FAT is checked and the selector starts again. `disk` presents the same disk as a plain USB disk, and `mtp` leaves the platform's device on the port |
 | Reborn or the desktop (a session that has the vPod volume mounted) | the platform's own device: MTP and the USB network, which is what that mode is. The idle iPod setting does not apply to a session that owns the drive |
 
 The USB network interface is Linux's SSH, and no iPod has one, so it is taken
@@ -174,11 +175,14 @@ reachable over Wi-Fi there.
 
 The selector is the one state in which the vPod drive has no guest or desktop
 writer, so a computer that plugs in there can be given an iPod rather than a
-Linux device. `/data/podium/usb-when-idle` chooses what it finds:
+Linux device. The selector asks Charge or Sync first: Menu/Back charges,
+the wheel moves between the two choices, and Select/OK confirms. Charge
+leaves the port as it is. Sync then uses `/data/podium/usb-when-idle` for
+what the computer finds:
 
 | Value | The computer sees |
 | --- | --- |
-| `ipod` (no file, with storage opted in) | the vPod drive as this player's iPod: `05ac:1261` on a Classic 7G profile, `Apple` / `iPod` strings, an `Apple   iPod` SCSI INQUIRY answer, one mass-storage disk and nothing else. Entering it stops the selector, because the disk has one writer, and shows the "Connected" notice. An eject or a cable-out checks the FAT, starts the selector again, and the guest boots from whatever the computer wrote |
+| `ipod` (no file, with storage opted in) | after Sync: the vPod drive as this player's iPod: `05ac:1261` on a Classic 7G profile, `Apple` / `iPod` strings, an `Apple   iPod` SCSI INQUIRY answer, one mass-storage disk and nothing else. Entering it stops the selector, because the disk has one writer, and shows the "Connected" notice. A host eject shows OK to Disconnect and keeps the disk until the cable comes out; cable-out checks the FAT and starts the selector again |
 | `disk` | the same disk as a plain USB disk (`Linux` / `vPod Disk`), for a computer that must not treat it as an iPod |
 | `mtp` | nothing new: the platform's own device stays on the port, which is also what a desktop session has |
 | `none` (no file, storage not opted in — the default) | the USB network and nothing else. This is the testing default: a plug-in neither exports the card nor stops the selector, so the SSH link the session runs over survives it. `podium-usb storage on` opts storage back in |

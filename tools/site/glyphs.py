@@ -44,13 +44,13 @@ def glyph_css(prefix):
 
 # Phrases that contain a button word but are screen names or commands, not buttons.
 KEEP = [
-    'Main Menu', 'Quick Menu', 'Music Menu', 'Chapter Menu', 'Sound Menu',
+    'Main Menu', 'Quick Menu', 'Context Menu', 'Music Menu', 'Chapter Menu', 'Sound Menu',
     'Menu Covers', 'Up Next', 'Play Next', 'Play Last', 'Play Count', 'Play all',
     'Play or Save', 'Play and Save', 'Play starts', 'Play and skip counts',
     'Next on the list', 'Next Track', 'Select Album', 'Select All',
     'Button drawings', 'button drawings',
 ]
-SKIP_TAGS = {'pre', 'code', 'script', 'style', 'svg', 'textarea', 'title', 'summary'}
+SKIP_TAGS = {'pre', 'code', 'kbd', 'script', 'style', 'svg', 'textarea', 'title', 'summary'}
 
 
 def _text(segment):
@@ -117,7 +117,7 @@ def test():
     ):
         got = glyphify('<p>%s</p>' % phrase)
         assert 'ug-' not in got, 'unexpected glyph in %r: %s' % (phrase, got)
-    for raw in ('<code>Menu</code>', '<pre>Play</pre>'):
+    for raw in ('<code>Menu</code>', '<pre>Play</pre>', '<kbd>Next</kbd>'):
         assert glyphify(raw) == raw, 'SKIP_TAGS modified %r' % raw
     for text, expected in (
         ('Hold Menu/Back and Select/OK', ('ug-back', 'ug-ok')),

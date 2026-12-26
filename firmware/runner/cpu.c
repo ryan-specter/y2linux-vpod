@@ -746,20 +746,24 @@ static void print_state(const struct arm_cpu *c) {
             (unsigned long long)g_n_interp, (unsigned long long)g_n_exec, (unsigned long long)g_n_irq, dev);
 }
 
+/* Print the last interpreted addresses, if PCRING asked for them. */
+static void print_pc_ring(void) {
+    if (!interp_pc_ring_on) return;
+    fprintf(stderr, " last interpreted pcs (oldest first, +1: IRQ mode):");
+    for (unsigned k = 0; k < INTERP_PC_RING; k++) {
+        uint32_t p = interp_pc_ring[(interp_pc_ring_i + k) % INTERP_PC_RING];
+        if (p) fprintf(stderr, " %x", p);
+    }
+    fprintf(stderr, "\n");
+}
+
 static void fatal(const char *why, const struct arm_cpu *c, int sig, uint32_t addr) {
     uint32_t word = 0;
     mach_fetch(c->r[15], &word);
     fprintf(stderr, "FATAL: %s (sig=%d addr=%08x pc=%08x insn=%08x)%s\n", why, sig, addr, c->r[15], word,
             g_native_cop ? " on the COP" : "");
     print_state(c);
-    if (interp_pc_ring_on) {
-        fprintf(stderr, " last interpreted pcs (oldest first, +1: IRQ mode):");
-        for (unsigned k = 0; k < INTERP_PC_RING; k++) {
-            uint32_t p = interp_pc_ring[(interp_pc_ring_i + k) % INTERP_PC_RING];
-            if (p) fprintf(stderr, " %x", p);
-        }
-        fprintf(stderr, "\n");
-    }
+    print_pc_ring();
     fprintf(stderr, " last traps (oldest first, sig:pc:addr):");
     for (unsigned k = 0; k < RING_SIZE; k++) {
         unsigned j = (g_ring_i + k) % RING_SIZE;
@@ -1822,6 +1826,8 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
             if (mach_fetch(c.r[15], &word)) snprintf(text, sizeof text, "%08x", word);
             fprintf(stderr, "cpu: cannot interpret %s at pc %08x (%s)\n",
                     text, c.r[15], (c.cpsr & ARM_CPSR_T) ? "Thumb" : "no model");
+            print_state(&c);
+            print_pc_ring();
             failed = 1;
             break;
         }

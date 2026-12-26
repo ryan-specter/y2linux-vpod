@@ -85,7 +85,7 @@ case "$url" in
     line=$(nth "$TEST_TMP/answers" "$TEST_TMP/asked")
     [ "$line" != lost ] || exit 6
     printf '%s\n%s' "${line#* }" "${line%% *}" ;;
-*itunes.apple.com*) printf '{}\n200' ;;
+*itunes.apple.com*) cat "$TEST_TMP/shop" 2>/dev/null || printf '{}'; printf '\n200' ;;
 *audio.test*)
     range=${url##*range=}
     echo "${url%%\?*} $range" >> "$TEST_TMP/slices-asked"
@@ -96,7 +96,7 @@ case "$url" in
     [ "$how" != short ] || { bytes=1000; how=0; }
     [ "$how" = 0 ] || exit "$how"
     tail -c +$((from + 1)) "$TEST_TMP/song" | head -c "$bytes" > "$out" ;;
-*) [ -z "$out" ] || printf 'FAKEIMAGE' > "$out" ;;
+*) [ -z "$out" ] || { echo "$url" >> "$TEST_TMP/pictures"; printf 'FAKEIMAGE' > "$out"; } ;;
 esac
 exit 0
 FAKE
@@ -206,4 +206,29 @@ cp "$tmp/song" "$tmp/whole"; head -c "$size" /dev/zero > "$tmp/song"; song "$siz
 expect "a damaged song" "The song was damaged on the way. Try again."
 mv "$tmp/whole" "$tmp/song"
 ls /tmp/yt-part-* /tmp/yt-aud-* /tmp/yt-img-* >/dev/null 2>&1 && fail "a failed download left files in /tmp"
+# --- the cover and what else the shop knows ---
+cover() {   # cover ARTIST TITLE THUMB: downloads the song; its pictures go to $tmp/pictures
+    rm -rf "$tmp/out" "$tmp/state"; mkdir -p "$tmp/out" "$tmp/state"
+    : > "$tmp/asked"; : > "$tmp/slices-asked"; : > "$tmp/pictures"
+    printf 'vid12345678\t3:00\t%s\t%s\t\t%s\n' "$2" "$1" "$3" > "$tmp/state/youtube-rows.tsv"
+    PATH="$tmp/bin:$PATH" IRIDIUM_YT_STATE_DIR="$tmp/state" IRIDIUM_YT_OUTDIR="$tmp/out" \
+        "$tmp/ctl" download vid12345678 "$2" "$1" > /dev/null 2>&1 || fail "the download for the cover failed"
+}
+song "$size" > "$tmp/answers"; : > "$tmp/slices"
+cat > "$tmp/shop" <<'EOF'
+{"results":[{"artistName":"Somebody Else","trackName":"Hello","collectionName":"Wrong Album","artworkUrl100":"https://shop.test/wrong/100x100bb.jpg"},
+{"artistName":"Dragonette & Martin Solveig","trackName":"Hello (Radio Edit)","collectionName":"Smash","primaryGenreName":"Dance","artworkUrl100":"https://shop.test/right/100x100bb.jpg"}]}
+EOF
+cover "Martin Solveig - Topic" "Hello" "https://yt3.googleusercontent.com/abc=w120-h120-l90-rj"
+[ "$(cat "$tmp/pictures")" = "https://yt3.googleusercontent.com/abc=w544-h544-l90-rj" ] || fail "the album's own picture is not first: $(cat "$tmp/pictures")"
+ls "$tmp/out" | grep -qx "Martin Solveig - Hello.m4a" || fail "a channel's ending is in the file name: $(ls "$tmp/out")"
+grep -q "Smash" "$tmp"/out/*.m4a || fail "the album is missing"
+grep -q "Wrong Album" "$tmp"/out/*.m4a && fail "another song's album was taken"
+cover "Martin Solveig" "Hello" "https://i.ytimg.com/vi/vid12345678/hq720.jpg"
+[ "$(cat "$tmp/pictures")" = "https://shop.test/right/600x600bb.jpg" ] || fail "for a video, the shop's cover is not first: $(cat "$tmp/pictures")"
+cover "Nobody Known" "Something Quite Different" "https://i.ytimg.com/vi/vid12345678/hq720.jpg"
+[ "$(cat "$tmp/pictures")" = "https://i.ytimg.com/vi/vid12345678/hq720.jpg" ] || fail "a song the shop does not know got: $(cat "$tmp/pictures")"
+grep -q "Album\|Smash" "$tmp"/out/*.m4a && fail "a song the shop does not know got an album"
+rm "$tmp/shop"
+
 echo "test-youtube-reasons: ok"

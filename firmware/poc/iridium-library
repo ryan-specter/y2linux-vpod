@@ -19,7 +19,10 @@
 # underneath the running iPod would be unsafe. The watcher simply waits for
 # the next menu/desktop interval.
 #
-# Usage: iridium-library [sync|watch|status|stop]
+# "beside" is the exception: for a running iPod it makes the new library without
+# touching the drive, and the iPod writes it itself.
+#
+# Usage: iridium-library [sync|deliver|beside|watch|status|stop]
 # Log:   /data/podium/logs/library.log
 set -u
 
@@ -40,6 +43,10 @@ LOG=${IRIDIUM_LIBRARY_LOG:-/data/podium/logs/library.log}
 PIDFILE="$RUN/library.pid"
 LOCK="$RUN/library.lock"
 TOOL=${PODIUM_LIBRARY_BIN:-/usr/bin/podium-library}
+VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+QUEUE=${IRIDIUM_YT_STATE_DIR:-/data/iridium}/ytmusic
+YT=${VPOD_YOUTUBE_CTL:-/usr/bin/iridium-youtube-ctl}
+USB_DISK=${PODIUM_STATE_FILE:-/run/podium-usb.disk}
 
 log() {
     mkdir -p "${LOG%/*}" 2>/dev/null || :
@@ -58,10 +65,56 @@ find_mount() {
 }
 
 guest_running() {
-    # The front end that stopped the guest calls this itself, between two runs.
-    [ "${IRIDIUM_LIBRARY_GUEST_STOPPED:-0}" = 1 ] && return 1
+    # USB or the runner still owns the volume. The front end that stopped the
+    # guest may still be alive; IRIDIUM_LIBRARY_GUEST_STOPPED is that caller's
+    # word that the runner has gone, and it never overrides a live runner.
+    [ -e "$USB_DISK" ] && return 0
     pidof runner-y2 >/dev/null 2>&1 && return 0
+    [ "${IRIDIUM_LIBRARY_GUEST_STOPPED:-0}" = 1 ] && return 1
+    [ "${IRIDIUM_INSTALL_GUEST_STOPPED:-0}" = 1 ] && return 1
     pidof podium-emulator >/dev/null 2>&1 && return 0
+    return 1
+}
+
+# The watcher can fetch to internal storage while a guest or USB owns the
+# card. Only one worker runs, and no mount lease is held during a download.
+fetch_queued() {
+    exec 9>"$QUEUE/worker.lock"
+    flock -n 9 || return
+    for request in "$QUEUE"/song.*/request; do
+        [ -f "$request" ] || continue
+        folder=${request%/*}
+        if { read -r vid && IFS= read -r title && IFS= read -r artist; } < "$request" &&
+           IRIDIUM_YT_OUTDIR="$folder" "$YT" download "$vid" "$title" "$artist" > "$folder/progress" &&
+           grep -q '^ok	' "$folder/progress"; then
+            rm -f "$request"
+        else
+            # Keep the reason, but don't keep retrying a service refusal.
+            mv "$request" "$folder/failed"
+            log "YouTube Music download failed; see $folder/progress"
+        fi
+    done
+}
+
+# Copy via a sibling temporary file. A retry accepts an identical copy,
+# never overwrites a different song or an original held back for low space.
+copy_song() {
+    song=$1
+    name=${song##*/}
+    target=$mount/Music/YTMusic/$name
+    original=$mount/.iridium-originals/Music/YTMusic/$name
+    [ ! -L "$mount/Music" ] && [ ! -L "$mount/Music/YTMusic" ] &&
+        [ ! -L "$target" ] && [ ! -L "$song" ] || return 1
+    cmp -s "$song" "$target" && return 0
+    touch "$SYNC_STAMP" && mkdir -p "${target%/*}" || return 1
+    part=$(mktemp "${target%/*}/.yt.XXXXXX") || return 1
+    # The same song again takes the place of the old file, which may be the
+    # damaged one it was fetched for, and of its hidden original.
+    if cp "$song" "$part" && cmp -s "$song" "$part" && mv -f "$part" "$target"; then
+        rm -f "$original"
+        return 0
+    fi
+    rm -f "$part"
     return 1
 }
 
@@ -152,10 +205,34 @@ backup_db() {
     ls -1t "$BACKUP"/iTunesDB.2* 2>/dev/null | tail -n +6 | xargs rm -f
 }
 
+# Run the builder. How far it is and the file it made for a running iPod go to
+# the page that started this, the rest to the log. A pass that found nothing new leaves no line there: the watcher
+# comes by every five seconds. Sets quiet then.
+run_tool() {
+    quiet=
+    { "$TOOL" "$@"; echo "@exit $?"; } 2>&1 | awk -v log_file="$LOG" -v now="$(date '+%F %T')" '
+        /^@progress |^ok/ { print; fflush(); next }
+        /^@exit /     { rc = $2; done = 1; next }
+        /^podium-library: unchanged/ { same = 1; next }
+        { if (!n++) print now " scanning" >> log_file; print >> log_file }
+        END { exit !done ? 1 : rc ? rc : same && !n ? 100 : 0 }'
+    rc=$?
+    [ "$rc" = 100 ] || return "$rc"
+    quiet=1
+    return 0
+}
+
 # Rebuild one mounted volume. A zero-byte database (the state left by an
 # interrupted sync) is always forced, otherwise the writer's signature skip
 # would preserve the empty file.
 sync_one() {
+    # Hold the same descriptor lock as unshare/export, from mount discovery
+    # through writeback. Offline drive-tree fixtures have no player helper.
+    if [ -x "$VPOD" ] || [ "$RUN" = /data/podium/run ]; then
+        mkdir -p /run/iridium || return 5
+        exec 8>/run/iridium/vpod-mount.lock
+        flock -n 8 || { echo "scan skipped: the iPod drive is busy"; return 5; }
+    fi
     if [ "$#" -gt 0 ]; then
         mount=$1
     else
@@ -177,6 +254,12 @@ sync_one() {
         echo "scan skipped: the iPod system is running; stop it to rebuild the library"
         return 4
     fi
+    if [ -x "$VPOD" ] || [ "$RUN" = /data/podium/run ]; then
+        VPOD_LOCKED=1 "$VPOD" writable "$mount" || {
+            echo "scan skipped: the iPod drive is not mounted for writing"
+            return 4
+        }
+    fi
     if ! take_lock; then
         log "another library job holds the lock"
         echo "scan skipped: another library job is running; try again"
@@ -192,28 +275,63 @@ sync_one() {
     # builder's signature check later decides the index is unchanged.
     import_had=$(find "$mount/Import" -type f 2>/dev/null | head -n 1 || :)
     import_drop "$mount"
+    # Capture the batch before the scan; a file arriving later must wait
+    # for its own pass. A partial file never has the .m4a suffix.
+    set --
+    pending=0
+    for song in "$QUEUE"/song.*/*.m4a; do
+        [ -s "$song" ] || continue
+        folder=${song%/*}
+        [ ! -e "$folder/request" ] && [ ! -e "$folder/failed" ] || continue
+        if copy_song "$song"; then
+            set -- "$@" "$song"
+        else
+            pending=1
+            log "could not copy a queued song from $folder"
+        fi
+    done
     backup_db "$mount"
     db="$mount/iPod_Control/iTunes/iTunesDB"
     db_before=$(file_mtime "$db")
     force=
     [ -s "$db" ] || force=--force
-    log "scanning $mount"
     # The builder needs at least one root; pass the three shared music
     # folders explicitly. A missing folder is skipped by the builder's walk,
     # so the service works on a volume that has only one of them.
-    if "$TOOL" $force --in-place --views "$VIEWS" --state "$STATE" \
+    if run_tool $force --in-place --views "$VIEWS" --state "$STATE" \
         "$mount" "$MANIFEST" \
-        "$mount/Music" "$mount/Audiobooks" "$mount/iPod_Control/Music" >> "$LOG" 2>&1; then
+        "$mount/Music" "$mount/Audiobooks" "$mount/iPod_Control/Music"; then
+        # A native library can legitimately be left unchanged. Require both
+        # the file and its actual database record before dropping the source.
+        if [ "$#" -gt 0 ]; then
+            sync || pending=1
+            for song do
+                name=${song##*/}
+                folder=${song%/*}
+                if [ "$pending" = 0 ] && cmp -s "$song" "$mount/Music/YTMusic/$name" &&
+                   "$TOOL" --contains "$db" ":Music:YTMusic:$name" && rm -f "$song"; then
+                    rm -f "$folder/progress"
+                    rmdir "$folder" 2>/dev/null || :
+                else
+                    pending=1
+                fi
+            done
+        fi
         db_after=$(file_mtime "$db")
         if [ -n "$import_had" ] || [ "$db_before" != "$db_after" ]; then
             : > "$SYNC_STAMP" 2>/dev/null || :
         fi
         count=$(( $(find "$mount/iPod_Control/Music" -type f 2>/dev/null | wc -l) + \
                   $(find "$mount/Music" -type f 2>/dev/null | wc -l) ))
-        log "library updated: $count files"
-        echo "library updated: $count files"
         drop_lock
         trap - EXIT HUP INT TERM
+        if [ "$pending" = 1 ]; then
+            log "library delivery pending"
+            echo "library update incomplete: a saved song is waiting to be added"
+            return 1
+        fi
+        [ -n "$quiet" ] || log "library updated: $count files"
+        echo "library updated: $count files"
         return 0
     fi
     # A failed build may have written a partial database: invalidate the
@@ -224,6 +342,20 @@ sync_one() {
     drop_lock
     trap - EXIT HUP INT TERM
     return 1
+}
+
+# The new library for an iPod that is running. Only the iPod may write its drive
+# then, so this looks at the card and puts what the iPod has to write into the
+# folder of the runner's job, as one file (podium-library --beside). The hidden
+# originals of the new songs follow once the iPod is off.
+beside() {
+    out=${IRIDIUM_LIBRARY_OUT:-}
+    [ -d "$out" ] || return 2
+    mount=$("$VPOD" look) || return 3
+    trap '"$VPOD" unlook "$mount"' EXIT
+    trap 'exit 1' HUP INT TERM
+    run_tool --beside "$out" "$mount" "$out/manifest" \
+        "$mount/Music" "$mount/Audiobooks" "$mount/iPod_Control/Music"
 }
 
 watch() {
@@ -239,6 +371,11 @@ watch() {
     log "watcher started"
     trap 'log "watcher stopped"; rm -f "$PIDFILE"; exit 0' HUP INT TERM
     while :; do
+        for request in "$QUEUE"/song.*/request; do
+            [ -f "$request" ] || break
+            fetch_queued &
+            break
+        done
         if mount=$(find_mount); then
             if ! guest_running; then
                 # In a shell of its own: sync_one sets and clears the traps
@@ -263,8 +400,9 @@ stop_watch() {
         *iridium-library*watch*)
             kill "$pid" 2>/dev/null || :
             # It leaves once the pass it is in has ended, so the song database
-            # is not cut off half written. A pass over an unchanged library
-            # takes under a second.
+            # is not cut off half written. The builder leaves the covers it has
+            # not added yet for the next pass.
+            killall -q -TERM podium-library 2>/dev/null || :
             for _ in 1 2 3 4 5 6 7 8 9 10; do
                 kill -0 "$pid" 2>/dev/null || break
                 sleep 1
@@ -305,9 +443,22 @@ status() {
 }
 
 case "${1:-status}" in
+    deliver)
+        # The downloader only reports a destination after a confirmed scan.
+        guest_running && exit 4
+        mount=$(find_mount) || {
+            "$VPOD" share >/dev/null || exit 3
+            mount=$(find_mount) || exit 3
+        }
+        sync_one "$mount" >> "$LOG" || exit $?
+        printf '%s\n' "$mount"
+        ;;
     sync)
         shift
         sync_one "$@"
+        ;;
+    beside)
+        beside
         ;;
     watch)
         watch
@@ -319,7 +470,7 @@ case "${1:-status}" in
         status
         ;;
     *)
-        echo "usage: $0 [sync [MOUNT]|watch|status|stop]" >&2
+        echo "usage: $0 [sync [MOUNT]|deliver|beside|watch|status|stop]" >&2
         exit 2
         ;;
 esac

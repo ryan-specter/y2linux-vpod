@@ -143,6 +143,18 @@ service "$tmp/podium-library" sync >/dev/null
 service "$tmp/podium-library" sync >/dev/null
 [ "$(ls "$tmp/backup" | wc -l | tr -d ' ')" = 1 ] || fail "unchanged passes added backups: $(ls "$tmp/backup")"
 
+# It leaves no line in the log either, and a builder's progress goes to the
+# page that asked for the pass, not into the log.
+lines=$(wc -l < "$tmp/log")
+service "$tmp/podium-library" sync >/dev/null
+[ "$(wc -l < "$tmp/log")" = "$lines" ] || fail "an unchanged pass wrote to the log: $(tail -n 2 "$tmp/log")"
+printf '#!/bin/sh\necho "@progress 40 Adding album artwork"\necho "4 tracks"\n' > "$tmp/talks"
+chmod 755 "$tmp/talks"
+service "$tmp/talks" sync > "$tmp/page"
+grep -q "^@progress 40 Adding album artwork" "$tmp/page" || fail "the progress did not reach the page"
+grep -q "^4 tracks" "$tmp/log" || fail "the builder's own line is not in the log"
+grep -q "@progress" "$tmp/log" && fail "progress lines went into the log"
+
 # (The stop finds its watcher through /proc, so this part runs on Linux only.)
 if [ -d /proc/self ]; then
 # Stopping the watcher in the middle of a pass lets the pass finish, removes

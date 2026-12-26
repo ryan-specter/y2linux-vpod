@@ -73,11 +73,21 @@ start)
             first=; [ -f /data/podium/.seed-stamp ] || first=1
             old=/data/podium/.seed-sums; [ -f "$old" ] || old=/dev/null
             kept=0
+            # A Rockbox build is one piece: its codecs only work with its own
+            # firmware. After an update on the player, some files of the
+            # internal copy are the update's and some are still the package's;
+            # replacing only the latter would mix two builds, which skips every
+            # song. The copy is always replaced whole. The owner's settings are
+            # on the card, where iridium-rbensure keeps them.
+            for d in "$SEED"/podium/disk/.rockbox*; do
+                [ ! -s "$d/rockbox.ipod" ] || rm -rf "/data/podium/disk/${d##*/}"
+            done
             while read -r sum rel; do
                 dst=/data/podium/$rel
                 was=$(awk -v r="$rel" '$2 == r { print $1; exit }' "$old")
                 case $rel in
                 flags/*) [ -n "$first" ] || continue ;;
+                disk/.rockbox*) was= ;;
                 esac
                 if [ -e "$dst" ]; then
                     if [ -n "$was" ]; then

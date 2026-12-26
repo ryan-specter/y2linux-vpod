@@ -19,6 +19,7 @@
  *   playlists                               -> lines of PID\tCOUNT\tTITLE
  *   playlist PLAYLIST_ID [brief]            -> lines of VID\tDUR\tTITLE\tARTIST\tALBUM\tTHUMB
  *   download VID TITLE ARTIST ALBUM THUMB   -> ok\tDEST_PATH
+ *   queue VID TITLE ARTIST                  -> ok\tqueued (library watcher owns it)
  *
  * With "brief" a line ends after ALBUM: a guest's answer is 8 KB at most, and
  * cover addresses are most of it. A download without ALBUM or THUMB takes them
@@ -44,7 +45,6 @@
 
 #define STATE_DIR_DEFAULT "/data/iridium"
 #define LIBRARY_TOOL "/usr/bin/iridium-library"
-#define VPOD_TOOL "/usr/bin/iridium-vpod"
 #define MAX_HTTP_BYTES (24u * 1024u * 1024u)
 #define MAX_MEDIA_BYTES (96u * 1024u * 1024u)
 
@@ -192,7 +192,8 @@ static int write_parts_atomic(const char *path, const struct iovec *part, size_t
             done += (size_t)w;
         }
     }
-    if (fchmod(fd, mode) != 0 || close(fd) != 0) { unlink(tmp); return -1; }
+    int failed = fchmod(fd, mode) != 0 || fsync(fd) != 0;
+    if (close(fd) != 0 || failed) { unlink(tmp); return -1; }
     if (rename(tmp, path) != 0) { unlink(tmp); return -1; }
     return 0;
 }
@@ -1315,12 +1316,20 @@ struct yt_row {
     char thumb[384];
 };
 
+/* YouTube's own channels are called "NAME - Topic": the artist is NAME. */
+static void artist_only(char *artist)
+{
+    size_t n = strlen(artist);
+    if (n > 8 && !strcmp(artist + n - 8, " - Topic")) artist[n - 8] = 0;
+}
+
 static int add_row_unique(struct yt_row *rows, int *n, int max, const struct yt_row *cand)
 {
     if (!cand->id[0] || !cand->title[0] || *n >= max) return 0;
     for (int i = 0; i < *n; i++)
         if (!strcmp(rows[i].id, cand->id)) return 0;
-    rows[(*n)++] = *cand;
+    rows[*n] = *cand;
+    artist_only(rows[(*n)++].artist);
     return 1;
 }
 
@@ -1667,13 +1676,6 @@ static void take_playlists(struct jv *page, void *into)
     collect_playlists(page, l->row, &l->n, 40, 0);
 }
 
-struct track_list { struct yt_row row[50]; int n; };
-static void take_tracks(struct jv *page, void *into)
-{
-    struct track_list *l = into;
-    collect_tracks(page, l->row, &l->n, 50, 0);
-}
-
 static int cmd_playlists(void)
 {
     struct auth_state a;
@@ -1700,22 +1702,76 @@ static int cmd_playlists(void)
 }
 
 
-static int cmd_playlist(const char *pid, int brief)
-{
-    if (!pid || !pid[0]) { printf("error\tMissing playlist id.\n"); return 1; }
-    struct auth_state a;
-    const char *bearer = ensure_tv_bearer(&a) ? a.access_token : NULL;
-    char bid[128];
-    if (!strncmp(pid, "VL", 2)) snprintf(bid, sizeof(bid), "%s", pid);
-    else snprintf(bid, sizeof(bid), "VL%s", pid);
+/* A place in a playlist: given songs were handed out, and the next one is song
+ * skip of the page that starts at from ("" is the first page). skip is -1 at the
+ * list's end. */
+struct place { int given, skip; char from[2048]; };
 
-    static struct track_list l;
-    struct yt_row *rows = l.row;
-    tv_list(bid, bearer, 4, take_tracks, &l);
-    int n = l.n;
-    return say_rows(rows, n, brief);
+/* Load (save 0) or keep the place the last answer about playlist bid stopped at. */
+static int list_place(const char *bid, struct place *at, int save)
+{
+    char p[512], line[2300], *f[4] = { 0 };
+    auth_path(p, sizeof(p), "youtube-more.tsv");
+    if (save) {
+        int n = snprintf(line, sizeof(line), "%s\t%d\t%d\t%s\n", bid, at->given, at->skip, at->from);
+        return n < (int)sizeof(line) && write_file_atomic(p, line, (size_t)n, 0600) == 0;
+    }
+    char *all = read_file_all(p, sizeof(line), NULL), *next = all;
+    for (int i = 0; next && i < 4; i++) f[i] = strsep(&next, "\t\n");
+    int same = f[3] && !strcmp(f[0], bid) && atoi(f[1]) == at->given && strlen(f[3]) < sizeof(at->from);
+    if (same) {
+        at->skip = atoi(f[2]);
+        snprintf(at->from, sizeof(at->from), "%s", f[3]);
+    }
+    free(all);
+    return same;
 }
 
+/* The songs of playlist pid from number offset on, LIST_ROWS at most; an answer
+ * without one is the end. The place it stops at is kept: the next call goes on
+ * there instead of reading a long list from its start again. */
+#define LIST_ROWS 50                    /* what the pages of the front ends hold */
+static int cmd_playlist(const char *pid, int offset, int brief)
+{
+    static struct { struct yt_row row[200]; int n; } page;
+    static struct yt_row rows[LIST_ROWS];
+    struct place at = { offset, 0, "" };
+    struct auth_state a;
+    char bid[128];
+    int n = 0, empty = 0;
+
+    if (!pid || !pid[0]) { printf("error\tMissing playlist id.\n"); return 1; }
+    const char *bearer = ensure_tv_bearer(&a) ? a.access_token : NULL;
+    snprintf(bid, sizeof(bid), "%s%s", strncmp(pid, "VL", 2) ? "VL" : "", pid);
+    if (!offset || !list_place(bid, &at, 0))
+        at = (struct place){ 0, 0, "" };
+
+    while (at.skip >= 0 && n < LIST_ROWS) {
+        int st = 0;
+        struct jv *doc = tv_browse(bid, at.from[0] ? at.from : NULL, bearer, &st);
+        if (!doc || st != 200) {            /* not the end: the next call asks again */
+            jv_free(doc);
+            if (!n) return say_why(online ? WHY_BUSY : WHY_OFFLINE);
+            break;
+        }
+        const char *next = next_page(doc, 0);
+        page.n = 0;
+        collect_tracks(doc, page.row, &page.n, 200, 0);
+        empty = page.n ? 0 : empty + 1;
+        for (; at.skip < page.n && n < LIST_ROWS; at.skip++)
+            if (at.given < offset) at.given++;              /* handed out before */
+            else rows[n++] = page.row[at.skip], at.given++;
+        if (at.skip >= page.n) {            /* on to the next page, if there is one */
+            int more = next[0] && strlen(next) < sizeof(at.from) && strcmp(next, at.from) && empty < 3;
+            snprintf(at.from, sizeof(at.from), "%s", more ? next : "");
+            at.skip = more ? 0 : -1;
+        }
+        jv_free(doc);
+    }
+    (void)list_place(bid, &at, 1);
+    if (!n && offset) { printf("ok\n"); return 0; }
+    return say_rows(rows, n, brief);
+}
 
 /* ------------------------------------------------------------------ */
 /* Pure-C MP4 defragmenter + iTunes tag/artwork injector               */
@@ -2204,8 +2260,72 @@ static enum why mp4_build_tagged_m4a(const uint8_t *raw, size_t raw_len, const c
 /* Metadata enrichment & download                                      */
 /* ------------------------------------------------------------------ */
 
-/* Query free iTunes Search API (3 s timeout, best-effort) to fill missing
- * album/genre/year and fetch a square 300x300 cover URL if available. */
+/* The letter that stands for a character in a file name, or 0 for none. */
+static char plain_letter(unsigned u)
+{
+    /* U+00C0 to U+017F, each without its accent */
+    static const char latin[] =
+        "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo-ouuuuyty"
+        "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLl"
+        "NnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
+    if (u < 0x20 || (u < 0x80 && strchr("/\\:*?\"<>|", (int)u))) return '_';
+    if (u < 0x80) return (char)u;
+    if (u >= 0xC0 && u <= 0x17F) return latin[u - 0xC0];
+    if (u == 0x2013 || u == 0x2014) return '-';
+    if (u == 0x2018 || u == 0x2019) return '\'';
+    return 0;
+}
+
+/* The next character of an UTF-8 text. */
+static unsigned next_char(const char **s)
+{
+    const unsigned char *p = (const unsigned char *)*s;
+    unsigned u = *p++;
+    if (u >= 0xC0) {            /* the first byte says how many follow */
+        u &= u >= 0xF0 ? 0x07 : u >= 0xE0 ? 0x0F : 0x1F;
+        while ((*p & 0xC0) == 0x80) u = u << 6 | (*p++ & 0x3F);
+    }
+    *s = (const char *)p;
+    return u;
+}
+
+/* A text's letters and digits, small and without accents: "Dog Blood & Skrillex"
+ * and "Dog Blood, Skrillex" are the same. */
+static void bare(const char *s, char *out, size_t size)
+{
+    size_t n = 0;
+    while (*s && n + 1 < size) {
+        char c = plain_letter(next_char(&s));
+        if (isalnum((unsigned char)c)) out[n++] = (char)tolower((unsigned char)c);
+    }
+    out[n] = 0;
+}
+
+/* Whether a shop's song is this one. YouTube's title may hold the artist, and
+ * either title may be the longer one ("(Official Video)", "(feat. ...)"). */
+static int same_song(const char *artist, const char *title, const char *shop_artist, const char *shop_title)
+{
+    char a[160], t[200], sa[160], st[200];
+    bare(artist, a, sizeof(a)); bare(title, t, sizeof(t));
+    bare(shop_artist, sa, sizeof(sa)); bare(shop_title, st, sizeof(st));
+    if (strlen(sa) < 2 || strlen(st) < 2 || strlen(t) < 2) return 0;
+    return (strstr(t, st) || strstr(st, t)) &&
+           (strstr(a, sa) || (strlen(a) > 1 && strstr(sa, a)) || strstr(t, sa));
+}
+
+/* The address of the album's own picture when YouTube names one: those are
+ * square. Anything else is a still of the video. */
+static int album_picture(const char *thumb, char *url, size_t size)
+{
+    int w, h;
+    const char *at = strstr(thumb, "googleusercontent.com/") ? strstr(thumb, "=w") : NULL;
+    if (!at || sscanf(at, "=w%d-h%d", &w, &h) != 2 || w != h) return 0;
+    return snprintf(url, size, "%.*s=w544-h544-l90-rj", (int)(at - thumb), thumb) < (int)size;
+}
+
+/* Ask the iTunes shop (a few seconds at most) for the song's album, genre, year
+ * and cover, where they are missing. An answer that is another song's is
+ * ignored: no cover is better than a wrong one. */
 static void enrich_itunes_metadata(const char *artist, const char *title,
                                    char *album, size_t album_sz,
                                    char *genre, size_t genre_sz,
@@ -2218,7 +2338,7 @@ static void enrich_itunes_metadata(const char *artist, const char *title,
         sb_ch(&term, ' ');
     }
     sb_str(&term, title);
-    sb_str(&u, "https://itunes.apple.com/search?media=music&entity=song&limit=1&term=");
+    sb_str(&u, "https://itunes.apple.com/search?media=music&entity=song&limit=5&term=");
     url_encode(&u, term.p);
     free(term.p);
 
@@ -2228,7 +2348,10 @@ static void enrich_itunes_metadata(const char *artist, const char *title,
     struct jv *root = (st == 200 && resp.n) ? json_parse(resp.p) : NULL;
     free(resp.p);
     if (!root) return;
-    struct jv *r = jidx(jkey(root, "results"), 0);
+    struct jv *all = jkey(root, "results"), *r = NULL;
+    for (int i = 0; i < 5 && (r = jidx(all, (size_t)i)) != NULL; i++)
+        if (same_song(artist ? artist : "", title, jstr(jkey(r, "artistName")), jstr(jkey(r, "trackName")))) break;
+        else r = NULL;
     if (r) {
         if (!album[0]) {
             const char *al = jstr(jkey(r, "collectionName"));
@@ -2247,7 +2370,7 @@ static void enrich_itunes_metadata(const char *artist, const char *title,
         if (au[0]) {
             const char *rep = strstr(au, "100x100");
             if (rep)
-                snprintf(art_url, art_sz, "%.*s300x300%s", (int)(rep - au), au, rep + 7);
+                snprintf(art_url, art_sz, "%.*s600x600%s", (int)(rep - au), au, rep + 7);
             else
                 snprintf(art_url, art_sz, "%s", au);
         }
@@ -2255,79 +2378,33 @@ static void enrich_itunes_metadata(const char *artist, const char *title,
     jv_free(root);
 }
 
-/* Stop active guest/Reborn (so vPod drive can mount RW) unless disabled. A
- * download for the running iPod names its own folder and needs no drive. */
-static void stop_other_players(void)
+/* Host deliveries survive runner exit. Job-owned folders instead belong to
+ * the guest until it finishes reading or cancels the job. */
+static int new_delivery(char *dir, size_t size)
 {
-    const char *keep = getenv("IRIDIUM_YT_KEEP_SESSION");
-    if ((keep && keep[0] == '1') || getenv("IRIDIUM_YT_OUTDIR")) return;
-    int rc = system("for p in podium-emulator runner-y2 podium-reborn; do "
-                    "for pid in $(pidof $p 2>/dev/null); do kill \"$pid\" 2>/dev/null; done; done");
-    (void)rc;
-    /* The guest flushes its disk before it exits, which takes a while on a
-     * large card, and the drive stays closed to Linux until it has. */
-    for (int i = 0; i < 50 && system("pidof runner-y2 podium-emulator >/dev/null 2>&1") == 0; i++)
-        usleep(200000);
+    char root[512];
+    if (snprintf(root, sizeof root, "%s/ytmusic", state_dir()) >= (int)sizeof root ||
+        snprintf(dir, size, "%s/song.XXXXXX", root) >= (int)size) return -1;
+    mkdir_p(root);
+    return mkdtemp(dir) ? 0 : -1;
 }
 
-/* Find the vPod's Music/YTMusic folder, mounting the drive when needed, and
- * put its path in dst. RepriseOS Folder Sync scans /Music without
- * modification, and Rockbox's database walks the same folder. A drive that
- * has no iPod folders yet is a new vPod, not a missing one. Returns 0, or -1
- * with the reason for the owner in why. */
-static int find_import_dir(char *dst, size_t sz, char *why, size_t why_sz)
+/* Publish a complete three-line request without waiting for the network.
+ * The library watcher passes each line as data, never as shell code. */
+static int cmd_queue(const char *vid, const char *title, const char *artist)
 {
-    snprintf(why, why_sz, "Your iPod could not be opened. Restart, then try again.");
-    const char *over = getenv("IRIDIUM_YT_OUTDIR");
-    if (over && over[0]) {
-        mkdir_p(over);
-        snprintf(dst, sz, "%s", over);
-        return 0;
+    char dir[512], path[544], t[160], a[128], req[384];
+    clean_tsv(title ? title : "", t, sizeof t);
+    clean_tsv(artist ? artist : "", a, sizeof a);
+    int n = snprintf(req, sizeof req, "%s\n%s\n%s\n", vid, t, a);
+    if (n <= 0 || n >= (int)sizeof req || new_delivery(dir, sizeof dir) != 0)
+        return say_why(WHY_SPACE);
+    snprintf(path, sizeof path, "%s/request", dir);
+    if (write_file_atomic(path, req, (size_t)n, 0600) != 0) {
+        rmdir(dir);
+        return say_why(WHY_SPACE);
     }
-    if (access(VPOD_TOOL, X_OK) == 0) {
-        FILE *tool = popen(VPOD_TOOL " share 2>&1", "r");
-        if (tool) {
-            char line[160] = "";
-            if (fgets(line, sizeof(line), tool)) {
-                line[strcspn(line, "\r\n")] = 0;
-                if (line[0])
-                    snprintf(why, why_sz, "%s", line);
-            }
-            pclose(tool);
-        }
-    }
-    static const char *const candidates[] = {
-        "/media/internal/music", "/data/iridium/desktop/media/iPod", "/data/music/iPod", NULL
-    };
-    for (int i = 0; candidates[i]; i++) {
-        struct stat here, parent;
-        char up[512];
-        snprintf(up, sizeof(up), "%s/..", candidates[i]);
-        /* a mounted volume is on another device than the folder above it */
-        if (stat(candidates[i], &here) != 0 || stat(up, &parent) != 0 || here.st_dev == parent.st_dev)
-            continue;
-        snprintf(dst, sz, "%s/Music/YTMusic", candidates[i]);
-        mkdir_p(dst);
-        if (access(dst, W_OK) == 0)
-            return 0;
-        snprintf(why, why_sz, "Your iPod is read-only. Connect it to your Mac once, then try again.");
-    }
-    return -1;
-}
-
-/* The letter that stands for a character in a file name, or 0 for none. */
-static char plain_letter(unsigned u)
-{
-    /* U+00C0 to U+017F, each without its accent */
-    static const char latin[] =
-        "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo-ouuuuyty"
-        "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLl"
-        "NnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
-    if (u < 0x20 || (u < 0x80 && strchr("/\\:*?\"<>|", (int)u))) return '_';
-    if (u < 0x80) return (char)u;
-    if (u >= 0xC0 && u <= 0x17F) return latin[u - 0xC0];
-    if (u == 0x2013 || u == 0x2014) return '-';
-    if (u == 0x2018 || u == 0x2019) return '\'';
+    puts("ok\tqueued");
     return 0;
 }
 
@@ -2345,13 +2422,8 @@ static void safe_filename(const char *artist, const char *title, const char *vid
         snprintf(raw, sizeof(raw), "%s - %s", artist, title);
     else
         snprintf(raw, sizeof(raw), "%s", title);
-    for (const unsigned char *p = (const unsigned char *)raw; *p && o < most;) {
-        unsigned u = *p++;
-        if (u >= 0xC0) {        /* UTF-8: the first byte says how many follow */
-            u &= u >= 0xF0 ? 0x07 : u >= 0xE0 ? 0x0F : 0x1F;
-            while ((*p & 0xC0) == 0x80) u = u << 6 | (*p++ & 0x3F);
-        }
-        char c = plain_letter(u);
+    for (const char *p = raw; *p && o < most;) {
+        char c = plain_letter(next_char(&p));
         if (c) dst[o++] = c;
         else lost = 1;
     }
@@ -2468,14 +2540,14 @@ static enum why resolve_audio_stream(const char *vid, char *url_out, size_t url_
 static int cmd_download(const char *vid, const char *in_title, const char *in_artist,
                         const char *in_album, const char *in_thumb)
 {
-    if (!vid || !vid[0]) { printf("error\tMissing video id.\n"); return 1; }
     char title[160], artist[128], album[128], genre[64] = "", year[16] = "", thumb[384], art_url[384] = "";
     clean_tsv(in_title && in_title[0] ? in_title : vid, title, sizeof(title));
     clean_tsv(in_artist ? in_artist : "", artist, sizeof(artist));
+    artist_only(artist);
     clean_tsv(in_album ? in_album : "", album, sizeof(album));
     snprintf(thumb, sizeof(thumb), "%s", in_thumb ? in_thumb : "");
     recall_row(vid, album, sizeof(album), thumb, sizeof(thumb));
-    if (!thumb[0]) snprintf(thumb, sizeof(thumb), "https://i.ytimg.com/vi/%s/hqdefault.jpg", vid);
+    if (!thumb[0]) snprintf(thumb, sizeof(thumb), "https://i.ytimg.com/vi/%s/hq720.jpg", vid);
 
     song_name = title;
     char stream_url[8192], stream_ua[320];
@@ -2484,13 +2556,6 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
                                         stream_ua, sizeof(stream_ua), &content_len);
     if (why != GOT_IT)
         return say_why(why);
-
-    stop_other_players();
-    char import_dir[512], no_drive[200];
-    if (find_import_dir(import_dir, sizeof(import_dir), no_drive, sizeof(no_drive)) != 0) {
-        printf("error\t%s\n", no_drive);
-        return 1;
-    }
 
     const char *tmp_audio = unfinished[1], *tmp_img = unfinished[2];
     snprintf(unfinished[1], sizeof(unfinished[1]), "/tmp/yt-aud-%ld.m4a", (long)getpid());
@@ -2511,11 +2576,14 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
     enrich_itunes_metadata(artist, title, album, sizeof(album), genre, sizeof(genre),
                            year, sizeof(year), art_url, sizeof(art_url));
 
+    /* The best picture first; the last one is there for every video. */
+    char own[400] = "", still[96];
+    snprintf(still, sizeof(still), "https://i.ytimg.com/vi/%s/hqdefault.jpg", vid);
+    (void)album_picture(thumb, own, sizeof(own));
+    const char *const cover[] = { own, art_url, thumb, still };
     int have_img = 0;
-    if (art_url[0] && http_download_file(art_url, UA_WEB, tmp_img, 15) == 0)
-        have_img = 1;
-    else if (thumb[0] && http_download_file(thumb, UA_WEB, tmp_img, 15) == 0)
-        have_img = 1;
+    for (int i = 0; i < 4 && !have_img; i++)
+        have_img = cover[i][0] && http_download_file(cover[i], UA_WEB, tmp_img, 15) == 0;
 
     size_t raw_len = 0, img_len = 0;
     const uint8_t *raw = map_file(tmp_audio, &raw_len);
@@ -2529,19 +2597,40 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
 
     printf("@progress 100 Adding to Your iPod\n");
     fflush(stdout);
-    char fname[160], dest[900];
+    char fname[160], dest[900], dir[512];
+    const char *out = getenv("IRIDIUM_YT_OUTDIR");
+    if (out && *out) {
+        mkdir_p(out);
+    } else {
+        out = NULL;
+        if (new_delivery(dir, sizeof dir) != 0) why = WHY_SPACE;
+    }
     safe_filename(artist, title, vid, fname, sizeof(fname));
-    snprintf(dest, sizeof(dest), "%s/%s", import_dir, fname);
-
-    why = mp4_build_tagged_m4a(raw, raw_len, dest, title, artist, album, genre, year, img, img_len);
+    if (why == GOT_IT) {
+        if (snprintf(dest, sizeof dest, "%s/%s", out ? out : dir, fname) >= (int)sizeof dest)
+            why = WHY_SPACE;
+        else
+            why = mp4_build_tagged_m4a(raw, raw_len, dest, title, artist, album, genre, year, img, img_len);
+        if (!out && why != GOT_IT) rmdir(dir);
+    }
     munmap((void *)raw, raw_len);
     free(img);
     if (why != GOT_IT)
         return say_why(why);
 
-    if (!getenv("IRIDIUM_YT_OUTDIR") && access(LIBRARY_TOOL, X_OK) == 0) {
-        int s = system(LIBRARY_TOOL " sync >/dev/null 2>&1 || true");
-        (void)s;
+    if (!out) {
+        char mount[512] = "";
+        FILE *lib = popen(LIBRARY_TOOL " deliver", "r");
+        if (lib) {
+            if (!fgets(mount, sizeof mount, lib)) mount[0] = 0;
+            if (pclose(lib) != 0) mount[0] = 0;
+        }
+        mount[strcspn(mount, "\r\n")] = 0;
+        if (!mount[0] || access(dest, F_OK) == 0 || errno != ENOENT) {
+            puts("error\tSong saved on your Y2. It will be added when your iPod library is writable.");
+            return 1;
+        }
+        snprintf(dest, sizeof dest, "%s/Music/YTMusic/%s", mount, fname);
     }
     printf("ok\t%s\n", dest);
     return 0;
@@ -2561,7 +2650,19 @@ int main(int argc, char **argv)
     if (!strcmp(cmd, "auth-logout")) return cmd_auth_logout();
     if (!strcmp(cmd, "search")) return cmd_search(argc > 2 ? argv[2] : "", argc > 3 && !strcmp(argv[3], "brief"));
     if (!strcmp(cmd, "playlists")) return cmd_playlists();
-    if (!strcmp(cmd, "playlist")) return cmd_playlist(argc > 2 ? argv[2] : "", argc > 3 && !strcmp(argv[3], "brief"));
+    if (!strcmp(cmd, "playlist")) {     /* ID [brief] [OFFSET] */
+        int brief = argc > 3 && !strcmp(argv[3], "brief");
+        return cmd_playlist(argc > 2 ? argv[2] : "", argc > 3 + brief ? atoi(argv[3 + brief]) : 0, brief);
+    }
+    if (!strcmp(cmd, "download") || !strcmp(cmd, "queue")) {
+        if (argc < 3 || !*argv[2] || strlen(argv[2]) > 64 ||
+            strspn(argv[2], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(argv[2])) {
+            puts("error\tInvalid video id.");
+            return 1;
+        }
+        if (!strcmp(cmd, "queue"))
+            return cmd_queue(argv[2], argc > 3 ? argv[3] : NULL, argc > 4 ? argv[4] : NULL);
+    }
     if (!strcmp(cmd, "download"))
         return cmd_download(argc > 2 ? argv[2] : "", argc > 3 ? argv[3] : "",
                             argc > 4 ? argv[4] : "", argc > 5 ? argv[5] : "",

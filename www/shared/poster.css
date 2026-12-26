@@ -321,6 +321,51 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 .ug-ccw{width:1.000em;-webkit-mask-image:url("../assets/btn_turn_ccw.svg");mask-image:url("../assets/btn_turn_ccw.svg")}
 
 
+/* The how-to pages (tools/site/guides.py): the drawn front of the player, key tables, rows of screens. */
+.front { width: 100%; height: auto; }
+.front .fill { fill: var(--ink); } .front .body { fill: var(--white, #fff); stroke: var(--ink); stroke-width: 10; }
+.front .line { fill: none; stroke: var(--ink); stroke-width: 4; } .front .lead-line { fill: none; stroke: var(--ink); stroke-width: 5; stroke-linejoin: round; }
+.front .turn { fill: none; stroke: var(--ink); stroke-width: 13; stroke-linecap: round; }
+.front text { font: 700 50px var(--face); fill: var(--on); letter-spacing: -.01em; } .front .names-l text, .front .ways .l { text-anchor: end; } .front .ways text { font-size: 38px; fill: var(--ink); }
+kbd { font: inherit; } .key, .nb { white-space: nowrap; } .key .ug { margin-right: .15em; }
+.read .keys th { width: 32%; } .read .keys td { padding-right: 1.4rem; }
+@media (min-width: 62rem) { .read .keys { margin-inline: -5rem; } }
+@media (max-width: 55.99rem) { .read .keys td[data-th]::before { content: attr(data-th); display: block; font-size: .85em; font-weight: 700; } .read .keys th { width: auto; } }
+.shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); gap: 1.8rem 1.4rem; margin-top: 2em; }
+.shots.three { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
+.read .shots figure { margin: 0; align-content: start; } .shots img { border-width: clamp(7px, .8vw, 11px); image-rendering: auto; }
+@media (min-width: 62rem) { .read .shots { margin-inline: -5rem; } }
+@media (min-resolution: 1.5dppx) { .shots img { image-rendering: pixelated; } }
+/* The menu maps on /finding-your-way/: three places with arrows between them, and a tree for every menu. */
+.places { list-style: none; display: grid; gap: 1.4rem; } .read ol.places { padding: 0; } .read .places li + li { margin: 0; }
+.places figure { margin: 0; } .read .places figure { margin: 0; } .read .places h3 { margin-top: .7em; } .read .places p { margin-top: .4em; }
+.hop, .home-run { display: grid; gap: 1.2rem; align-content: start; font-weight: 700; } .read .places .hop p { margin: 0; font-size: 1.08rem; line-height: 1.35; padding-left: 2.4rem; min-height: 5rem; position: relative; }
+.hop p::before, .home-run p::before { content: ""; position: absolute; background: currentColor; left: .4rem; top: 0; width: 18px; height: 100%; clip-path: polygon(38% 0, 62% 0, 62% calc(100% - 15px), 100% calc(100% - 15px), 50% 100%, 0 calc(100% - 15px), 38% calc(100% - 15px)); }
+.hop .back::before, .home-run p::before { transform: scaleY(-1); } .home-run p { position: relative; padding-left: 2.4rem; min-height: 5rem; }
+@media (min-width: 62rem) {
+  .places { grid-template-columns: minmax(0, 1fr) 9.5rem minmax(0, 1fr) 9.5rem minmax(0, 1fr); gap: 1.6rem 1.2rem; }
+  .read .places .hop { padding-top: 3.2rem; } .read .places .hop p { padding: 1.7rem 0 0; min-height: 0; }
+  .hop p::before { left: 0; top: 0; width: 100%; height: 18px; clip-path: polygon(0 38%, calc(100% - 15px) 38%, calc(100% - 15px) 0, 100% 50%, calc(100% - 15px) 100%, calc(100% - 15px) 62%, 0 62%); }
+  .hop .back::before { transform: scaleX(-1); }
+  .home-run { grid-column: 1 / -1; } .read .places .home-run p { padding: 1.9rem 0 0; min-height: 0; margin: 0; text-align: center; }
+  .home-run p::before { left: 12%; width: 76%; height: 18px; clip-path: polygon(0 38%, calc(100% - 15px) 38%, calc(100% - 15px) 0, 100% 50%, calc(100% - 15px) 100%, calc(100% - 15px) 62%, 0 62%); transform: scaleX(-1); }
+}
+.tree { list-style: none; padding: 0; margin: 0; } .tree + .big { margin-top: 1.8rem; }
+.tree li { position: relative; padding: 0 0 1.25rem 2.4rem; }
+.tree li::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; border-left: 5px solid var(--on); } .tree li:last-child::before { bottom: auto; height: .95rem; }
+.tree li::after { content: ""; position: absolute; left: 0; top: .82rem; width: 1.7rem; border-top: 5px solid var(--on); }
+.tree strong { display: block; font-size: var(--t1); line-height: 1.25; letter-spacing: -.012em; } .tree span { display: block; font-size: var(--t0); line-height: 1.45; max-width: 36em; } .tree .ug, .tree .key { display: inline-block; }
+.poster:has(.tree) > .in { align-items: start; } .poster .big + .frame { margin-top: 2rem; }
+mark { white-space: nowrap; background: var(--on); color: var(--poster); padding: .02em .32em .06em; border-radius: .25em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+/* Everyday tasks: numbered steps under their screens, and the drawing of a theme's folders */
+.hosts.long { row-gap: .4em; }
+.read ol.walk { list-style: none; padding: 0; counter-reset: w; } .read .walk > li { counter-increment: w; margin: 0; }
+.read .walk figure { margin: 0; } .read .walk p { position: relative; margin-top: 1rem; padding-left: 3.2rem; min-height: 2.5rem; line-height: 1.45; text-wrap: pretty; }
+.walk p::before { content: counter(w); position: absolute; left: 0; top: -.2em; width: 2.3rem; height: 2.3rem; display: grid; place-items: center; border-radius: 50%; background: var(--poster); color: var(--on); font-weight: 700; }
+.read .places h4 { margin: .7em 0 0; font-size: var(--t1); font-weight: 700; line-height: 1.2; } .aside + ol.steps { margin-top: 2.2rem; }
+.folders { display: block; width: 100%; max-width: 36rem; height: auto; margin-top: 2em; } .folders text { font: 700 27px var(--face); fill: currentColor; letter-spacing: -.01em; }
+.folders .folder { fill: var(--poster); } .folders .in-folder text { fill: var(--on); } .folders .sub text { font-weight: 400; } .folders .arrow { fill: currentColor; }
+
 /* Dark mode: invert the plain white reading surfaces and cards; poster scenes keep their colours. */
 @media (prefers-color-scheme: dark) {
   :root { color-scheme: dark; }
@@ -343,7 +388,7 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
   .read pre code { background: none; color: inherit; }
   .read .go { background: #f2f4f7; color: #14171c; }
   .read .go.soon { background: transparent; color: #f2f4f7; border-color: #f2f4f7; }
-  .read ol.steps > li::before { background: var(--paper); color: var(--ink); }
+  .read ol.steps > li::before, .walk p::before { background: var(--paper); color: var(--ink); }
   .read .credits { border-color: #f2f4f7; }
   .limits small, .progress th small { color: #aab1bc; } .sift input:checked + span { background: #f2f4f7; color: #14171c; border-color: #f2f4f7; }
   .ext:not(.ourown):not(.lyrics) { background: #14171c; color: #f2f4f7; border-color: #f2f4f7; }

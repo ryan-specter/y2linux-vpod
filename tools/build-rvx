@@ -8,7 +8,8 @@
 #
 # Usage: tools/build-rvx [--sdk DIR] [--cross PREFIX] [SOURCE]
 #   --sdk    unpacked RVX SDK (or set REPRISE_SDK)
-#   --cross  toolchain prefix; default is the ARM toolchain in firmware/.cache
+#   --cross  toolchain prefix; default is the ARM toolchain in firmware/.cache. Its
+#            helper library has to be ARMv5 (Debian: gcc-arm-linux-gnueabi)
 #   SOURCE   the extension directory (default: firmware/rvx/reprise-update)
 #
 # Writes SOURCE/build/<id>.rvx. Exit 1 with one line when a piece is missing.
@@ -23,7 +24,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
     --sdk) sdk=$2; shift 2 ;;
     --cross) cross=$2; shift 2 ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) src=$1; shift ;;
     esac
 done
@@ -71,6 +72,18 @@ rm -rf "$tmp/$id/build" "$tmp/$id/$id.rvx"
 # Thumb-1 code uncompilable. A soft-float toolchain ignores the flag.
 make -C "$tmp/$id" all SDK="$tmp/sdk" CROSS_COMPILE="$tmp/tc/$crossname" PYTHON=python3 \
     EXTRA_CFLAGS="-mfloat-abi=soft -I$tmp/shared"
+
+# The iPod's ARM926EJ-S is ARMv5TE. A compiler for newer processors brings its own
+# division helpers, in Thumb-2, and the first division then ends the iPod. The Y2
+# runs such code, so the fault does not show there.
+if grep -rqs 'libgcc\.a(' "$tmp/$id/build" --include='*.map'; then
+    helpers=$("$tmp/tc/${crossname}gcc" -mcpu=arm926ej-s -mthumb -mfloat-abi=soft -print-libgcc-file-name)
+    arch=$("$tmp/tc/${crossname}readelf" -A "$helpers" 2>/dev/null | sed -n 's/.*Tag_CPU_arch: *//p' | sort -u | tr '\n' ' ')
+    case $arch in
+    v4T*|v5*) ;;
+    *) die "$id divides with helpers for ARM ${arch:-?}, which an iPod cannot run; use a compiler whose helpers are ARMv5, such as Debian's arm-linux-gnueabi-" ;;
+    esac
+fi
 
 mkdir -p "$src/build"
 cp "$tmp/$id/build/$id.rvx" "$src/build/$id.rvx"

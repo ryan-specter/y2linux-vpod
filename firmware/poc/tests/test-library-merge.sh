@@ -422,8 +422,11 @@ for phase in 1 2 3; do
     [ -f "$tmp/disk/Audiobooks/Chapter1.m4a" ] || fail "Chapter1.m4a not restored in sync $phase"
     python3 "$tmp/dbtool.py" verify "$tmp" "$signer" "$GUID" "$phase" "$ALL_PLAYER"
 
-    # Idempotency right after each sync: no rewrite, no duplicates.
+    # Idempotency right after each sync: the next pass does not even look, and
+    # one that has to look rewrites nothing and adds no duplicates.
     cp "$db" "$tmp/after${phase}.db"
+    run_lib --views "$tmp/views" | grep -q "unchanged" || fail "an unchanged library was scanned in sync $phase"
+    rm -f "$tmp/manifest.sig"
     run_lib --views "$tmp/views" > "$tmp/idem${phase}.txt" || fail "idempotent run $phase failed"
     grep -q "preserved native iTunesDB" "$tmp/idem${phase}.txt" \
         || fail "idempotent run $phase did not preserve DB: $(cat "$tmp/idem${phase}.txt")"

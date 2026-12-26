@@ -8635,16 +8635,19 @@ static int radio_cmd(uint32_t op, char *req, struct radio_cmd *c) {
         { 20, 1, "auth-begin", 20000 },    { 21, 1, "auth-poll", 20000 },
         { 22, 1, "auth-logout", 3000 },    { 23, 1, "playlist", 20000 },
         { 24, 1, "playlists", 20000 },     { 25, 1, "playlist", 20000 },
-        { 26, 1, "download", 30000 },      { 27, 1, "search", 20000 },
+        { 26, 1, "download", 120000 },     { 27, 1, "search", 20000 },
         { 34, 2, "--list", 10000 },        { 35, 2, "--info", 10000 },
         { 36, 2, "--stage", 300000 },       { 37, 2, "--remove", 10000 },
         { 40, 2, "--update-all", 300000 },
         { 38, 0, "wifi-online", 15000 },
-        { 39, 0, "system-poweroff", 5000 },
+        { 39, 0, "system-poweroff", 5000 }, { 41, 3, "beside", 60000 },
     };
-    static const char *const envs[] = { "VPOD_RADIO_CTL", "VPOD_YOUTUBE_CTL", "VPOD_INSTALL_CTL" };
+    static const char *const envs[] = {
+        "VPOD_RADIO_CTL", "VPOD_YOUTUBE_CTL", "VPOD_INSTALL_CTL", "VPOD_LIBRARY_CTL"
+    };
     static const char *const tools[] = {
-        "/usr/bin/podium-radio-ctl", "/usr/bin/iridium-youtube-ctl", "/usr/bin/iridium-install"
+        "/usr/bin/podium-radio-ctl", "/usr/bin/iridium-youtube-ctl", "/usr/bin/iridium-install",
+        "/usr/bin/iridium-library"
     };
     size_t i = 0;
     int n = 2;
@@ -8662,6 +8665,7 @@ static int radio_cmd(uint32_t op, char *req, struct radio_cmd *c) {
         return 0;
     }
     if (op == 26) c->folder_env = "IRIDIUM_YT_OUTDIR";
+    if (op == 41) c->folder_env = "IRIDIUM_LIBRARY_OUT";
     while (req && *req && n < 5) {
         char *tab = strchr(req, '\t');
         if (tab) *tab++ = 0;
@@ -8705,6 +8709,7 @@ static int32_t radio_job(uint32_t op, char *req, uint32_t reply_ptr, uint32_t re
         return got < 0 ? -2 : (int32_t)got;
     } else {
         id = 0;
+        if (atoi(req) == 41) s5l8702_disk_flush();      /* it reads the songs from the card */
         if (radio_cmd((uint32_t)atoi(req), rest, &c) == 0) {
             tool = getenv(c.env);
             spec = (struct job_spec){ tool && *tool ? tool : c.tool, c.argv, c.input,
@@ -8749,10 +8754,16 @@ int32_t s5l8702_radio_data(uint32_t block_addr) {
         if (!g_dev_replay) frameout_event(FRAMEOUT_EVENT_GAME, 1);
         guest_reply(reply_ptr, reply_cap, "ok\n");
         return 0;
-    case 36: case 38:
+    case 36: case 38: case 41:
         return -2;              /* longer than a menu may stand still: only as a job */
     }
     if (radio_cmd(op, req, &c) != 0) return -2;
+    /* Legacy 26 has no job reader. Persist only the request in this call;
+     * 29/26 still streams the result to the guest through 30 and 32. */
+    if (op == 26) {
+        c.argv[1] = "queue";
+        c.timeout_ms = 3000;
+    }
     rc = run_radio_ctl(c.env, c.tool, c.argv, out, sizeof out, c.timeout_ms, c.input);
     /* Copy the tool's own lines even on a failure: its "error\t..." line is
      * the only explanation the guest can show. */

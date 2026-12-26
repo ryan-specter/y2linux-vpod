@@ -269,6 +269,10 @@ LINUX_DISK=/data/podium/usb-linux-disk
 # plug-in the port missed or a computer that ejected the disk and wants it
 # back without a replug. Consumed by the first loop that acts on it.
 CONNECT_NOW=/run/podium/usb-connect-now
+# Idle cable: the selector asks Charge or Sync. usbd writes ASK; the conduit
+# writes ANSWER (charge or sync). Cleared on cable-out.
+CABLE_ASK=/run/podium/usb-cable-ask
+CABLE_ANSWER=/run/podium/usb-cable-answer
 # USB over the network (Settings > Advanced > USB over network): the guest's
 # own USB is presented to a computer through USB/IP (podium-usbipd) instead
 # of the cable. The cable then stays Linux's own port (MTP, USB SSH) and this
@@ -626,8 +630,8 @@ still_linux_disk() {
 
 # The guest's own USB: give the USB controller to the runtime's bridge, so
 # the computer talks to the iPod software's (or Rockbox's) own USB stack and
-# the guest shows its own connected and syncing screens. Returns 1 when the
-# bridge cannot be used (then Linux's disk mode is used instead).
+# the guest shows its own connected and syncing screens. Returns 0 while the
+# session owns the controller, including a live guest still waiting for RUN.
 #
 # The controller must be free before the bridge binds: the platform's USB
 # service daemon binds its own gadget ("y2") and rebinds it as soon as the
@@ -678,7 +682,7 @@ enter_guest() {
     # register_driver succeed (it failed with EBUSY while "y2" stayed bound).
     echo "" > "$GADGET/UDC"                 # Linux lets go of the controller
     : > "$BRIDGE"
-    # The bridge must take the controller within 180 s, or Linux gets it back.
+    # Give a cold boot 180 s before reporting that RUN is late.
     # A cold guest boot on the Y2 spent ~65 s before its USB driver raised
     # USBCMD.RUN (2026-12-20 live log: bridge started 11:59:40, killed at
     # 12:00:42, guest RUN at 12:01:02). Taking the controller back at 60 s left
@@ -686,6 +690,7 @@ enter_guest() {
     # only after the USB task had to be woken again.
     for _ in $(seq 1 180); do
         sleep 1
+        guest_running || break
         if bridge_up; then
             start_iap
             return 0
@@ -693,20 +698,19 @@ enter_guest() {
         retired && break
         rerun_stuck_guest || :
     done
-	cable_switch_hint
-	_strays=$(raw_gadget_strays | tr '\n' ';')
-	[ -z "$_strays" ] || log "these keep a USB gadget bound until they exit, so the bridge cannot start: ${_strays%;}"
-	# A running guest owns the port until it exits: rebinding Linux's gadget
-	# here left the firmware on its USB-connected screen while the Mac saw
-	# Y2Linux (0525:a4aa) instead of the guest's MSC (2026-12-25).
-	if guest_running; then
-		rm -f "$BRIDGE"
-		log "the guest's USB bridge did not start within 180 s; the guest keeps the port (no Linux rebind)"
-		return 1
-	fi
-	log "the bridge did not start; Linux takes the controller back"
-	leave_guest
-	return 1
+    if guest_running; then
+        cable_switch_hint
+        _strays=$(raw_gadget_strays | tr '\n' ';')
+        [ -z "$_strays" ] || log "these keep a USB gadget bound until they exit, so the bridge cannot start: ${_strays%;}"
+        # The main loop skips an outstanding request on an unbound UDC.
+        # Keep guest_session watching for a late RUN, replug or guest exit.
+        log "the guest's USB bridge did not start within 180 s; the guest keeps the port (no Linux rebind)"
+        pending_run=1
+        return 0
+    fi
+    log "the bridge did not start; Linux takes the controller back"
+    leave_guest
+    return 1
 }
 
 # Send $1 (STOP or CONT) to Y2Linux's USB services: the service daemon
@@ -900,6 +904,7 @@ stop_iap() {
 
 guest_session() {
     mode=$1
+    pending_run=0
     enter_guest "$mode" || return 1
     session_frames0=$(guest_presents)
     session_seen_frames=0
@@ -1001,6 +1006,12 @@ guest_session() {
             exit 0
         fi
         sleep 0.2
+        if [ "$pending_run" = 1 ]; then
+            bridge_up || continue
+            start_iap
+            pending_run=0
+            answered=1
+        fi
         waited=$((waited + 1))
         [ "$(guest_presents)" -gt 0 ] && session_seen_frames=1
         if [ "$answered" = 0 ] && bridge_up; then answered=1; fi
@@ -1095,7 +1106,7 @@ guest_session() {
         fi
         return 0
     fi
-    if [ "$answered" = 0 ] && ! guest_has_drawn; then
+    if [ "$pending_run" = 0 ] && [ "$answered" = 0 ] && ! guest_has_drawn; then
         # The guest never answered (its USB stack did not reach RUN) and it
         # never drew a frame either. Give the host the real disk instead of an
         # iPod with no medium, which macOS shows as "Loading..." forever.
@@ -1182,6 +1193,7 @@ seen_config=0      # disk mode: the computer has used the disk at least once
 gone=0             # polls without a computer (safety only, never a sync end)
 off=0              # polls without USB power: the cable is out
 wait_unplug=0      # after an eject: no disk mode again until the cable is out
+eject_said=0       # 1 after the stay-in-disk-mode eject line has been logged
 configured=0       # polls in "configured" outside disk mode
 bound_seen=0       # after an eject: the gadget has been bound again at least once
 out_polls=0        # after an eject: polls with the gadget bound and no computer
@@ -1277,6 +1289,9 @@ while :; do
     state=$(udc_state)
     host_now=0
     usb_host_attached && host_now=1
+    if [ "$host_now" = 0 ]; then
+        rm -f "$CABLE_ASK" "$CABLE_ANSWER"
+    fi
     host_plugged=0
     [ "$host_now" = 1 ] && [ "$host_seen" = 0 ] && host_plugged=1
     [ "$connect_now_plug" = 1 ] && [ "$host_now" = 1 ] && host_plugged=1
@@ -1415,14 +1430,30 @@ while :; do
         # a dock speaks iAP and a charger does not enumerate at all.
         case "$present" in dock|serial|charge|audio) continue;; esac
         if menu_running; then
-            idle_mode=$(idle_usb_mode)
-            # mtp and none both mean Linux keeps the port; neither exports the
-            # card (mtp leaves Linux's own MTP responder to it, none is the
-            # default now that storage is off the port).
-            case "$idle_mode" in mtp|none) continue ;; esac
+            # A computer on the cable at the selector asks Charge or Sync.
+            # Charge leaves Linux's port (and the selector) alone. Sync
+            # exports the vPod disk as this player's iPod.
+            case "$present" in dock|serial|charge|audio) continue;; esac
+            if [ ! -e "$CABLE_ANSWER" ]; then
+                if [ ! -e "$CABLE_ASK" ]; then
+                    : > "$CABLE_ASK"
+                    log "computer connected: asking Charge or Sync"
+                fi
+                continue
+            fi
+            ans=$(tr -d ' \t\r\n' < "$CABLE_ANSWER" 2>/dev/null || echo)
+            rm -f "$CABLE_ASK" "$CABLE_ANSWER"
+            if [ "$ans" != sync ]; then
+                log "USB cable: Charge; the selector keeps the port"
+                wait_unplug=1; bound_seen=0; out_polls=0
+                continue
+            fi
             podium-drive path > /dev/null 2>&1 || continue
+            idle_mode=$(idle_usb_mode)
+            case "$idle_mode" in disk) ;; *) idle_mode=ipod ;; esac
+            log "USB cable: Sync; entering disk mode"
             if enter "$idle_mode"; then
-                in_disk=1; seen_config=0; gone=0; guest=$idle_mode
+                in_disk=1; seen_config=0; gone=0; guest=$idle_mode; eject_said=0
             else
                 wait_unplug=1; bound_seen=0; out_polls=0
             fi
@@ -1486,12 +1517,19 @@ while :; do
     # after 3 s without a configured port, which is exactly when macOS writes
     # its index files and resets the bus.
     if vbus; then off=0; else off=$((off + 1)); fi
+    disk_ejected || eject_said=0
     if ! disk_fn_exists; then
         log "the disk function was removed; leaving disk mode"
         leave "$guest"; in_disk=0; configured=0; bound_seen=0; out_polls=0; wait_unplug=1
     elif disk_ejected; then
-        log "host ejected the iPod volume; leaving disk mode"
-        leave "$guest"; in_disk=0; configured=0; bound_seen=0; out_polls=0; wait_unplug=1
+        # macOS Music unmounts and ejects after it has read the iPod. A real
+        # iPod stays on OK to Disconnect until the cable comes out; leaving
+        # here restarted the guest under the still-connected computer
+        # (2026-12-25 20:33Z: AMPDevicesAgent unmount, then Iridium cold boot).
+        if [ "$eject_said" = 0 ]; then
+            log "host ejected the iPod volume; staying in disk mode until the cable is out"
+            eject_said=1
+        fi
     elif [ "$off" -ge 3 ]; then
         log "the cable is out; leaving disk mode"
         leave "$guest"; in_disk=0; configured=0; bound_seen=0; out_polls=0; wait_unplug=1
