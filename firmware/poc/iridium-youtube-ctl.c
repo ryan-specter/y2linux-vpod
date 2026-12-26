@@ -2437,8 +2437,12 @@ static void safe_filename(const char *artist, const char *title, const char *vid
         if (c) dst[o++] = c;
         else lost = 1;
     }
-    while (o && (dst[o - 1] == ' ' || dst[o - 1] == '.')) o--;
+    while (o && strchr(lost ? " .-" : " .", dst[o - 1])) o--;
     dst[o] = 0;
+    /* The iPod doesn't open a file whose name begins with a space. */
+    size_t junk = strspn(dst, " .-");
+    memmove(dst, dst + junk, o - junk + 1);
+    o -= junk;
     if (lost || !o) snprintf(dst + o, sz - o, "%s[%s]", o ? " " : "", vid);
     strcat(dst, ".m4a");
 }
