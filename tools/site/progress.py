@@ -10,11 +10,13 @@ DATA = 'tools/site/progress.tsv'
 REPO = 'https://github.com/ryan-specter/y2linux-vpod/blob/main/'
 COLUMNS = ['area', 'feature', 'firmware', 'state', 'date', 'seen', 'proof', 'missing']
 STATES = {  # words in the file: name in the stylesheet, meaning on the page
-    'Works on the Y2': ('works', 'A camera saw it on the player, a microphone heard it, or the computer at the other end confirmed it.'),
-    'Works in part': ('part', 'It runs on the player, but something is missing, or all we have is a copy of the player’s own screen.'),
-    'Known problem': ('problem', 'It went wrong the last time we tried it on a player.'),
-    'Not checked on the Y2 yet': ('open', 'It may run on our test bench, or it isn’t built. Nobody has seen it on a player.')}
-SEEN = {'camera': 'Camera', 'microphone': 'Microphone', 'computer': 'Computer', 'screen': 'Copy of the screen', 'owner': 'By hand', 'bench': 'Test bench only', 'none': 'Not seen yet'}
+    'Works on the Y2': ('works', 'It works on a real Y2. We use it on our own player, other owners report it, or a camera, a microphone or the computer at the other end showed it.'),
+    'Works in part': ('part', 'It works on a real Y2, but something is missing, or it doesn’t work every time.'),
+    'Known problem': ('problem', 'It went wrong the last time somebody tried it on a Y2.'),
+    'Not checked on the Y2 yet': ('open', 'Nobody has confirmed it on a Y2. It may run on our test bench, or it isn’t built yet.')}
+SEEN = {'owner': 'Used on our own player', 'public': 'Reported by owners', 'camera': 'Seen by our camera', 'microphone': 'Heard by our microphone', 'computer': 'Seen on the computer',
+        'screen': 'Copy of the player’s screen', 'bench': 'Test bench only', 'none': 'Not tried yet'}
+USED = ('owner', 'public')  # somebody used it on a Y2: full proof, collected in a note that names the day
 MEDIA = re.compile(r'\.(png|jpe?g|wav|mp4|mov)$', re.I)
 
 def read(path=os.path.join(ROOT, DATA)):
@@ -52,9 +54,11 @@ def faults(rows):
         if kind not in SEEN: say('unknown "seen": %s; use one of: %s' % (kind, ', '.join(SEEN)))
         note = os.path.join(ROOT, r['proof'])
         if works:
-            if kind not in ('camera', 'microphone', 'computer'): say('"Works on the Y2" needs a camera, a microphone or the computer at the other end')
+            if kind not in USED + ('camera', 'microphone', 'computer'): say('"Works on the Y2" needs an owner who used it, a camera, a microphone or the computer at the other end')
             if kind in ('camera', 'microphone') and not shot: say('name the picture or recording: %s FILE' % kind)
-            if not r['proof'].startswith('docs/evidence/') or r['date'].replace('-', '') not in r['proof'].replace('-', ''): say('"Works on the Y2" needs a note in docs/evidence, in a folder of that day (%s)' % r['date'])
+            if not r['proof'].startswith('docs/evidence/'): say('"Works on the Y2" needs a note in docs/evidence')
+            elif kind not in USED and r['date'].replace('-', '') not in r['proof'].replace('-', ''): say('"Works on the Y2" needs a note in a folder of that day (%s)' % r['date'])
+            elif kind in USED and os.path.isfile(note) and r['date'] not in open(note, encoding='utf-8', errors='replace').read(): say('%s has no line for that day (%s)' % (r['proof'], r['date']))
         if not r['proof'].strip(): continue
         if not os.path.isfile(note): say('no such file: %s' % r['proof']); continue
         if MEDIA.search(note): say('give the note that describes the picture, not the picture: GitHub gets the notes only'); continue
@@ -95,18 +99,18 @@ def tables(rows):
         body = ''.join('<tr class="%s"><th scope="row">%s <small>%s</small></th><td><span class="state %s">%s</span></td><td><a href="%s">%s</a><br>%s</td><td>%s</td></tr>' % (
             STATES[r['state']][0], html.escape(r['feature']), html.escape(r['firmware']), STATES[r['state']][0], r['state'],
             REPO + r['proof'], SEEN[r['seen'].split(' ')[0]], day(r['date']), html.escape(r['missing'] or 'Nothing we know of.')) for r in rows if r['area'] == area)
-        out.append('<section class="area"><h2 id="%s">%s</h2><div class="scroll spec"><table><thead><tr><th scope="col">What</th><th scope="col">State</th><th scope="col">Proof</th><th scope="col">What’s missing</th></tr></thead><tbody>%s</tbody></table></div></section>'
+        out.append('<section class="area"><h2 id="%s">%s</h2><div class="scroll spec"><table><thead><tr><th scope="col">What</th><th scope="col">State</th><th scope="col">How we know</th><th scope="col">What’s missing</th></tr></thead><tbody>%s</tbody></table></div></section>'
                    % (re.sub(r'[^a-z0-9]+', '-', area.lower()).strip('-'), html.escape(area), body))
     return ''.join(out)
 
 def test():
     """Every rule has to refuse the row that breaks it, and pass a good one."""
-    note = 'docs/evidence/2026-12-22-y2-first-start/README.md'
+    note, used = 'docs/evidence/2026-12-22-y2-first-start/README.md', 'docs/evidence/2026-12-26-owner-reports/README.md'
     good = ['Area', 'Feature', 'RepriseOS', 'Works on the Y2', '2026-12-22', 'computer', note, '']
     def with_(**k): return [k.get(c, v) for c, v in zip(COLUMNS, good)]
-    assert not faults([(1, good)]), faults([(1, good)])
+    for row in (good, with_(seen='owner', proof=used, date='2026-12-26'), with_(seen='public', proof=used, date='2026-12-25')): assert not faults([(1, row)]), faults([(1, row)])
     for word, row in (('nothing in column "proof"', with_(proof='')), ('no such file', with_(proof=note + 'x')), ('no such file', with_(seen='camera panel-after-sync-2.png')), ('unknown state', with_(state='Fine')),
-                      ('needs a camera', with_(seen='bench')), ('name the picture', with_(seen='camera')), ('in a folder of that day', with_(date='2026-12-21')), ('needs a note in docs/evidence', with_(proof='journal/2026-12-22.md')),
+                      ('needs an owner who used it', with_(seen='bench')), ('needs an owner who used it', with_(seen='screen')), ('has no line for that day', with_(seen='owner', proof=used, date='2026-12-01')), ('name the picture', with_(seen='camera')), ('in a folder of that day', with_(date='2026-12-21')), ('needs a note in docs/evidence', with_(proof='journal/2026-12-22.md')),
                       ('say what is missing', with_(state='Known problem')), ('future', with_(date='2999-01-01')), ('is not YYYY-MM-DD', with_(date='yesterday')), ('columns', good[:5]), ('not the picture', with_(proof=os.path.dirname(note) + '/panel-after-sync.png'))):
         got = faults([(1, row)]); assert any(word in g for g in got), (word, got)
     assert any('second row' in g for g in faults([(1, good), (2, good)]))

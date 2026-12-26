@@ -260,16 +260,13 @@ def task(name, colour, h2, story, path, pic=None):
 
 OPEN_QUICK = 'Press ' + BOTH + ' together. The Quick Menu opens at any time, on every firmware. '
 
-# GAP, for the main session (agreed on 26 December 2026): YouTube Music in RepriseOS, and in the Quick Menu for iPod classic.
-# Both pages are being rebuilt. Put their steps and pictures into YTM_IPOD, for example
-#   YTM_IPOD = walk(('os-yt-search.png', 'what is on the screen', 'what to do'), ...) + '<p>...</p>'
-# with the pictures in www/assets/guide/. While it is empty, the page only says where YouTube Music stands in the menus.
+# YouTube Music in RepriseOS. From the package after 26 December 2026 on it stands in Extras > Apps instead of Extras.
 YTM_IPOD = (walk(
-    ('os-extras.png', 'Extras in RepriseOS with YouTube Music chosen', 'Open <strong>Extras</strong>, then <strong>YouTube Music</strong>.'),
+    ('os-extras.png', 'Extras in RepriseOS with YouTube Music chosen', 'Open <strong>Extras</strong>, then <strong>YouTube Music</strong>. In newer versions it is one step further in, under <strong>Apps</strong>.'),
     ('os-yt-search.png', 'Search in RepriseOS with an empty field and the letters below', 'Choose <strong>Search</strong>.'),
     ('os-yt-typing.png', 'The letter a in the field, with results behind the letters', 'Turn the wheel to a letter and press Select/OK. ' + key('Play/Pause') + ' opens the signs, ' + key('Next') + ' types a space and ' + key('Previous') + ' deletes. <a href="../controls/#letters">How the letters work.</a>'),
     ('os-yt-results.png', 'Search results for a: Rising Tone chosen, with Refused Song and Déjà Vu (Live) below', 'Turn to the song you want.'),
-    ('os-yt-loading.png', 'Rising Tone on the loading page, 394 KB/s and 6 seconds left', 'Press Select/OK. The player shows how much has arrived.')) +
+    ('os-yt-loading.png', 'Rising Tone on the loading page, 394 KB/s and 6 seconds left', 'Press Select/OK. The player shows how much has arrived. The song comes with its cover.')) +
 '''<p>When you leave the page with new songs, the player asks <strong>Add the new songs to Music now?</strong> Choose <strong>Add</strong> to put them in Music at once (the player restarts for it) or <strong>Later</strong> to wait for the next start. <strong>Update Library</strong> does the same later.</p>
 <h3>Download a whole playlist</h3>
 <ol class="steps">
@@ -278,10 +275,9 @@ YTM_IPOD = (walk(
 <li>The first row of the list is <strong>Download Playlist</strong>. Press Select/OK. The player takes the songs one after another and shows <strong>Song 4 of 12</strong>. Press Menu/Back to stop; the songs that arrived stay.</li>
 <li>Songs already on the player are skipped, so the same row fetches only what is new. Songs go to <strong>Music &gt; YTMusic</strong> and the list is saved in <strong>Playlists</strong>.</li>
 </ol>
-<p>Liked Music shows the songs the service returns; a very long liked list can stop before the end (pagination is still to do).</p>
+<p>Liked Music doesn’t show every song you liked yet. A repair is built and comes with the next version.</p>
 <h3>After a computer sync</h3>
-<p>A Mac or iTunes sync can take downloaded songs out of the Music list when they are not in the computer’s library. The files stay in <strong>Music &gt; YTMusic</strong>. Open <strong>YouTube Music</strong>, then <strong>Update Library</strong>, or <strong>Settings &gt; Folder Sync</strong>, to bring them back. The repair for this is not checked on a player yet: <a href="../progress/">see what works so far</a>.</p>''' +
-warn('YouTube Music', '<strong>Downloads from the new screen have not been checked on a player yet.</strong> They may not arrive in your library yet.'))
+<p>A Mac or iTunes sync can take downloaded songs out of the Music list when they are not in the computer’s library. The files stay in <strong>Music &gt; YTMusic</strong>. Open <strong>YouTube Music</strong>, then <strong>Update Library</strong>, to bring them back. This is a <a href="../progress/#limits">known problem</a>, and so are covers that disappear after Update Library.</p>''')
 
 # Which folder of a theme goes where. Drawn, because the folders are on the computer and not on the player.
 FOLDERS = '''<svg class="folders" viewBox="0 0 640 440" role="img" aria-labelledby="folders-name">
@@ -355,7 +351,7 @@ place('os-syncing.png', 'The player’s screen: Synchronizing. Do not disconnect
 <li>Eject the disk on the computer. Then pull the cable.</li>
 <li>Find the songs in <strong>Files</strong>, <strong>Music</strong>.</li>
 </ol>
-''' + no_mac() +
+''' + no_cable() +
 trouble(('The computer shows nothing', 'Open the Quick Menu, choose <strong>USB</strong>, then <strong>Connect now</strong>. If nothing happens, try another cable. Some only charge.'),
         ('Songs you downloaded on the player are gone', 'A computer removes what it does not know when it copies for the first time. This is a <a href="../progress/#limits">known problem</a>. Copy from the computer first, download afterwards.'),
         ('You pulled the cable too early', 'Plug it in again, let the computer finish, and eject this time.')) +
@@ -428,7 +424,7 @@ trouble(('Bluetooth stays off', 'Choose <strong>Power Off Y2</strong> in the Qui
 task('theme', 'night', 'Give Rockbox a new&nbsp;look.', 'It is raining, nobody needs you, and the player could do with new clothes.', ('Settings', 'Theme Settings', 'Browse Theme Files', 'the theme'), ('rb-theme-playing.png', 'Rockbox in turquoise and black, with the cover of the song on the right')) +
 '''<article class="read">
 <p>People draw themes for Rockbox and share them at <a href="https://themes.rockbox.org/index.php?target=ipod6g">themes.rockbox.org</a>. The ones for the iPod classic (6G) fit the Y2.</p>
-<h3>On the computer</h3>''' + no_mac() + '''
+<h3>On the computer</h3>''' + no_cable() + '''
 <ol class="steps">
 <li>Download a theme. You get a zip file. Unzip it.</li>
 <li>Inside is a folder called <code>.rockbox</code>. A Mac and Linux hide names that start with a dot. On a Mac, press Command, Shift and the full stop together to see them. On Linux, press Ctrl and H.</li>
@@ -474,11 +470,10 @@ strip([('extras-item.png', 480, 360, 'An item’s page in Get More with its desc
 '''<h2>Remove a game</h2>
 <p>Open <strong>Extras &gt; Get More...</strong>, choose the same category, turn to the installed game and press Select/OK. Choose <strong>Remove</strong>, then restart to finish.</p>
 <h2>If a game does not work</h2>''' +
-trouble(('Music sounds like static after playing a game', 'This is a <a href="../progress/#limits">known problem</a>. Restart the player to hear music again. A fix has not been verified on the player yet; treat the glitch as present.'),
-        ('A game does not start', 'Only two click-wheel games have been seen starting on the Y2 so far. See <a href="../progress/">what works so far</a> for the current list.'),
+trouble(('Music sounds like static after a game', 'This is a <a href="../progress/#limits">known problem</a> of Spore Origins and Asphalt 4. Open the Quick Menu, choose <strong>Restart iPod</strong>, and the music is back.'),
+        ('A game does not start', 'Peggle, Bejeweled, Vortex, PAC-MAN, Pirates of the Caribbean, Asphalt 4 and Spore Origins have run on the Y2. Nobody has tried them all. If yours stays black, choose <strong>Restart iPod</strong> in the Quick Menu.'),
         ('The list is empty or the download stops', 'Check Wi-Fi and try again. Free some space on the card if it is full.'),
-        ('The game is not in Extras &gt; Games', 'It is installed only after the restart the player asks for. Finish that restart.'),
-        ('One install from Get More, start to finish, on the player', 'This is still to come in the progress list. If a row does not behave as above, check what works so far.')) +
+        ('The game is not in Extras &gt; Games', 'It is installed only after the restart the player asks for. Finish that restart.')) +
 '''<p class="small">Every game name, picture and character belongs to its owner. Click-wheel games come from public archival sources, and you must own a copy lawfully to play them. The Iridium and vPod developers take no responsibility for use that goes against the terms on which a game was sold.</p>
 </article>''' +
 onward('violet', 'repriseos/', 'You have games on it.', 'What else RepriseOS&nbsp;adds.'))

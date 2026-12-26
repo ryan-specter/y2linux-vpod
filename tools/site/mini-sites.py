@@ -19,6 +19,9 @@ OUT = ROOT / "local" / "release" / "repos"
 MAIN = "https://ryan-specter.github.io/y2linux-vpod/"
 KO_FI = "https://ko-fi.com/teamslide"
 GET = MAIN + "get/#updater"
+# The getting-started guide of each flavour on the main site.
+GUIDE = {"repriseos-vpod": MAIN + "guide/", "ipod-classic-vpod": MAIN + "guide/", "rockbox-vpod": MAIN + "guide/rockbox/",
+         "podbox-vpod": MAIN + "guide/podbox/", "rockpod-vpod": MAIN + "guide/rockpod/"}
 AGENTS = ('Claude, Antigravity, Freebuff and Grok Build')
 EXPERIENCE = {
     "repriseos-vpod": "vpod-reprise",
@@ -51,15 +54,12 @@ FLAVOURS = [
             "RepriseOS 0.5.5 for iPod classic hardware, run by vPod on the Y2.",
             "The vPod extensions: Wi-Fi, Bluetooth, YouTube Music, Credits and Get More.",
             "The osos 2.0.5 base firmware.",
-            "H.264 video playback with pause and the scrubber.",
         ],
-        "video_html": '<section id="video"><div class="wrap two"><div><p class="kicker">Video</p><h2>Films are on their way.</h2></div><div><p>Short H.264 clips have played on the Y2, with pause and with the scrubber: press Select/OK to open the scrubber, turn the wheel to move the playhead, then press Select/OK to jump. Longer films and seeking can still freeze, turn green or stay black, and that part is being rewritten.</p><p><a href="https://ryan-specter.github.io/y2linux-vpod/progress/#limits">What works so far</a> says what works and what does not.</p></div></div></section>\n\n',
-        "video_md": "## Video\n\nShort H.264 clips have played on the Y2, with pause and with the scrubber: press Select/OK to open the scrubber, turn the wheel to move the playhead, then press Select/OK to jump. Longer films and seeking can still freeze, turn green or stay black, and that part is being rewritten. See [What works so far](https://ryan-specter.github.io/y2linux-vpod/progress/#limits).\n\n",
+        "video_html": '<section id="video"><div class="wrap two"><div><p class="kicker">Video</p><h2>Films need a little longer.</h2></div><div><p>RepriseOS opens a film on the Y2, but the picture stutters, and jumping to another place goes wrong. Rockbox plays films smoothly today.</p><p><a href="https://ryan-specter.github.io/y2linux-vpod/progress/#limits">Known problems today</a> says when that changes.</p></div></div></section>\n\n',
+        "video_md": "## Video\n\nRepriseOS opens a film on the Y2, but the picture stutters, and jumping to another place goes wrong. Rockbox plays films smoothly today. [Known problems today](https://ryan-specter.github.io/y2linux-vpod/progress/#limits) says when that changes.\n\n",
         "credits": 'RepriseOS is made by its maintainers at <a href="https://repriseos.com">repriseos.com</a> and is not an official RepriseOS release.',
-        "status": "Preview package. Not every real-world row has been re-tested on this exact build. The project website and the release notes say what is verified and what is not.",
+        "status": "This is a preview. We use it on our own Y2. The project website says what works and what still goes wrong.",
         "shots": [
-            ("video-reprise-play.png", "An Earth frame playing in the Movies player on the Y2"),
-            ("video-reprise-scrub.png", "The scrubber over a film, showing 0:00 / -0:30"),
             ("reprise/equalizer.png", "Equalizer settings in RepriseOS"),
             ("ytm.png", "YouTube Music through vPod on the Y2"),
             ("wheel/c-04.png", "Cover Flow on the iPod classic wheel"),
@@ -77,22 +77,21 @@ FLAVOURS = [
         "h1": "Your iPod, your rules.",
         "lead": "Rockbox 4.0 is iPod classic firmware and the most feature-complete and stable Rockbox port for the Innioasis Y2, because it runs the stable iPod Classic Rockbox firmware itself. vPod, the iPod Classic emulator, runs it on the Y2 on top of Iridium, the Linux distribution forked from Y2Linux.",
         "desc": "Rockbox is open iPod classic firmware and the most feature-complete and stable Rockbox port for the Innioasis Y2, running the stable iPod Classic Rockbox firmware. vPod runs it on the Y2 atop Iridium.",
-        "body": "Rockbox gives you folders, FLAC and Ogg, plugins and themes. This package carries the stable Rockbox 4.0 build for iPod Classic 6G, the most feature-complete and stable Rockbox port for the Y2, with vPod and Iridium underneath. Rockbox’s MPEG player plays MPEG-1 video with sound and hold-to-seek.",
+        "body": "Rockbox gives you folders, FLAC and Ogg, plugins and themes. This package carries the stable Rockbox 4.0 build for iPod Classic 6G, the most feature-complete and stable Rockbox port for the Y2, with vPod and Iridium underneath. It plays films, too.",
         "inside": [
             "Rockbox 4.0 for iPod classic 6G, run by vPod on the Y2.",
             "The most feature-complete and stable Rockbox port for the Y2, built on the stable iPod Classic Rockbox firmware.",
             "Iridium and vPod support underneath.",
             "Rockbox plugins and themes, with the limits listed in the release notes.",
-            "MPEG-1 video playback and held Previous/Next seeking, verified on the test bench.",
+            "A film player for MPEG files, the ones that end in .mpg.",
         ],
-        "video_html": '<section id="video"><div class="wrap two"><div><p class="kicker">Video</p><h2>Films play too.</h2></div><div><p><strong>Rockbox 4.0 plays MPEG-1 video with picture and sound.</strong> Hold Previous to rewind and Next to fast-forward, then let go to carry on. The player’s own on-screen display shows the time and volume.</p><p>This passed on our test bench with Rockbox 4.0. It has not been measured on the Y2 yet, and software decoding is slow on the bench. <a href="https://ryan-specter.github.io/y2linux-vpod/progress/#limits">What works so far</a> says when that changes.</p></div></div></section>\n\n',
-        "video_md": "## Video\n\n**Rockbox 4.0 plays MPEG-1 video with picture and sound.** Hold Previous to rewind and Next to fast-forward, then let go to carry on. The player’s own on-screen display shows the time and volume. This passed on our test bench with Rockbox 4.0; it has not been measured on the Y2 yet, and software decoding is slow on the bench. See [What works so far](https://ryan-specter.github.io/y2linux-vpod/progress/#limits).\n\n",
+        "video_html": '<section id="video"><div class="wrap two"><div><p class="kicker">Video</p><h2>Films play too.</h2></div><div><p><strong>Rockbox plays MPEG films smoothly on the Y2, with picture and sound.</strong> Open the film in Files and choose Play from beginning.</p><p>Jumping to another place in a film isn’t confirmed on a player yet. <a href="https://ryan-specter.github.io/y2linux-vpod/progress/">What works so far</a> says when it is.</p></div></div></section>\n\n',
+        "video_md": "## Video\n\n**Rockbox plays MPEG films smoothly on the Y2, with picture and sound.** Open the film in Files and choose Play from beginning. Jumping to another place in a film isn’t confirmed on a player yet. [What works so far](https://ryan-specter.github.io/y2linux-vpod/progress/) says when it is.\n\n",
         "credits": 'Rockbox is made by the Rockbox contributors at <a href="https://www.rockbox.org">rockbox.org</a>.',
-        "status": "Preview package built from the stable Rockbox 4.0 iPod Classic 6G firmware. Hardware rows are not all complete for this exact build. Rockbox expects a Windows (FAT32) format card. The project website lists what is verified.",
+        "status": "This is a preview, built from the stable Rockbox 4.0 for the iPod classic 6G. We use it on our own Y2. The project website says what works and what still goes wrong. Rockbox needs a card in Windows format (FAT32), and the set-up makes one.",
         "shots": [
-            ("video-rockbox-play.png", "A decoded Earth frame in Rockbox’s MPEG player"),
-            ("video-rockbox-seek.png", "Eight frames across rewind, release and fast-forward in Rockbox"),
             ("rockbox-audio.png", "Rockbox Now Playing"),
+            ("video-rockbox-menu.png", "Rockbox’s film player: Play from beginning"),
             ("rockbox-plugins.png", "Our Bluetooth, Wi-Fi and YouTube Music pages in two themes"),
         ],
         "extra": '<p>Rockbox source and documentation: <a href="https://github.com/Rockbox/rockbox">Rockbox on GitHub</a>.</p>',
@@ -115,7 +114,7 @@ FLAVOURS = [
             "A Rockbox fork with its own layout and changes.",
         ],
         "credits": 'PodBox is made by <a href="https://github.com/anthonyfletcher/podbox">Anthony Fletcher</a> at <a href="https://github.com/anthonyfletcher/podbox">anthonyfletcher/podbox</a>.',
-        "status": "Preview package built from the latest PodBox iPod 6G build. Hardware verification is incomplete.",
+        "status": "This is a preview, built from the latest PodBox for the iPod classic 6G. It starts on the Y2, and not all of it has been tried there. The project website says what works and what still goes wrong.",
         "shots": [],
         "extra": '<p>PodBox source: <a href="https://github.com/anthonyfletcher/podbox">anthonyfletcher/podbox on GitHub</a>.</p>',
         "sha": "edecdcd90baf0918b9fc42af2cae18744b0589be816b45a5ccf12fc081baf049",
@@ -137,7 +136,7 @@ FLAVOURS = [
             "A Rockbox fork with its own changes and look.",
         ],
         "credits": 'RockPod is made by <a href="https://github.com/nuxcodes/rockpod">nuxcodes</a> at <a href="https://github.com/nuxcodes/rockpod">nuxcodes/rockpod</a>.',
-        "status": "Preview package built from RockPod 5.5. Hardware verification is incomplete.",
+        "status": "This is a preview, built from RockPod 5.5. It starts on the Y2, and not all of it has been tried there. The project website says what works and what still goes wrong.",
         "shots": [],
         "extra": '<p>RockPod source: <a href="https://github.com/nuxcodes/rockpod">nuxcodes/rockpod on GitHub</a>.</p>',
         "sha": "5febdfafea195c3020258364f92ffb096e7de74038cbade4810389b944f48766",
@@ -159,7 +158,7 @@ FLAVOURS = [
             "Iridium and vPod support underneath.",
         ],
         "credits": 'iPod classic software is made by Apple. This project is a hobby project with no tie to Apple or Innioasis.',
-        "status": "Preview package. Not every hardware row is complete for this build. The project website lists the verified results.",
+        "status": "This is a preview. It has run on the Y2, and nobody has told us yet how the newest package does. The project website says what works and what still goes wrong.",
         "shots": [
             ("wheel/music-0.png", "The Music menu on the iPod classic wheel"),
             ("classic-lock.png", "The iPod classic lock screen"),
@@ -308,21 +307,22 @@ def build_site(f, docs):
                          + name_esc + ' preview release is available for the Innioasis Y2 in Innioasis Updater CE. '
                          'Discord: <a href="https://discord.gg/zHrT2zrcek">Innioasis / Timmkoo mod community</a>.')
         updater_heading = "Get it in Innioasis&nbsp;Updater."
-        updater_steps = ('<p class="small">In Innioasis Updater CE:</p>\n<ol>'
+        updater_steps = ('<ol><li>Take the microSD card out of the Y2.</li>\n'
                          '<li>Connect your Y2 to your computer and open <strong>Innioasis Updater CE</strong>.</li>\n'
                          '<li>Choose <strong>' + name_esc + '</strong> in the firmware list for Y2.</li>\n'
-                         '<li>Click <strong>Install</strong> and leave the cable alone until the player finishes.</li>\n'
-                         '<li>Put the microSD card in if it is out, then follow the first-start questions.</li></ol>')
+                         '<li>Click <strong>Install</strong> and leave the cable alone until the player has started.</li>\n'
+                         '<li>Read <a href="' + GUIDE[f["repo"]] + '#card">what happens to the card</a>, then put it in and follow the questions.</li></ol>')
         updater_actions = ('<p class="actions"><a class="btn" href="' + release_url + '">Preview release</a> '
                            '<a class="btn" href="' + MAIN + 'get/#preview">All preview builds</a></p>')
         updater_note = ('<p class="small"><strong>' + name_esc + ' preview release is available for the Innioasis Y2 in Innioasis Updater CE.</strong> '
                         'Preview builds for ' + other_links + ' are on GitHub. More firmwares will land in Updater CE in the future.</p>')
         md_small = (name_esc + ' preview release is available for the Innioasis Y2 in Innioasis Updater CE. Preview development build. Not a finished public release.')
         md_heading = 'Get it in Innioasis Updater'
-        md_steps = ('1. Connect your Y2 to your computer and open Innioasis Updater CE.\n'
-                    '2. Choose ' + f["name"] + ' in the firmware list for Y2.\n'
-                    '3. Click Install and leave the cable alone until the player finishes.\n'
-                    '4. Put the microSD card in if it is out, then follow the first-start questions. Select is Choose a Network. Menu is Don\'t connect. If it offers newer software, Menu is Use this version. A failed download offers Try Again.\n\n'
+        md_steps = ('1. Take the microSD card out of the Y2.\n'
+                    '2. Connect your Y2 to your computer and open Innioasis Updater CE.\n'
+                    '3. Choose ' + f["name"] + ' in the firmware list for Y2.\n'
+                    '4. Click Install and leave the cable alone until the player has started.\n'
+                    '5. Read [what happens to the card](' + GUIDE[f["repo"]] + '#card), then put it in and follow the questions. Select is Choose a Network. Menu is Don\'t connect. If it offers newer software, Menu is Use this version. A failed download offers Try Again.\n\n'
                     '**RepriseOS and Rockbox preview releases are available for the Y2 in Innioasis Updater CE now.** '
                     'Preview builds for PodBox, RockPod, iPod classic and Iridium Full are on GitHub; more firmwares will land in Updater CE in the future.')
     else:
@@ -385,7 +385,7 @@ def build_site(f, docs):
 <div><p class="kicker">iPod classic firmware on your Y2</p><h2>%(updater_heading)s</h2></div>
 <div>
 <p><strong>This is iPod classic firmware.</strong> %(name)s is made for iPod classic hardware. vPod is the iPod Classic emulator that runs it on your Innioasis Y2, on top of Iridium, the Linux distribution forked from Y2Linux.%(updater_intro)s</p>
-<p><strong>Flash first. Then the card.</strong> Installing %(name)s writes the player and leaves the microSD card as it is. Put the card in if it is out, then follow the questions. A new card is wiped and repartitioned for vPod on that first start. Copy your music and files off the card first. A card that already holds a vPod is kept as it is. Select is Choose a Network. Menu is Don't connect.</p>
+<p><strong>The card goes in last.</strong> Take the microSD card out, install %(name)s, and put the card in when the player has started and asks for it. A new card is erased and divided in two: one part for your iPod, one for the programs of the player’s own Linux. Copy your files off it first. A card that already holds a vPod is kept as it is. <a href="%(guide)s#card">What happens to the card</a>. Select is Choose a Network. Menu is Don't connect.</p>
 %(updater_steps)s
 %(updater_actions)s
 %(updater_note)s
@@ -404,7 +404,7 @@ def build_site(f, docs):
 <div>
 <p>%(status)s</p>
 <p class="actions"><a class="btn" href="%(release_url)s">Open the %(version)s release</a> <a class="btn" href="%(issues)s">Report issues</a> <a class="btn" href="%(main)sget/#preview">All preview builds</a></p>
-<p class="small">File: <code>rom_y2.zip</code>. SHA-256: <code>%(sha)s</code>. Back up your music and card first. The flash writes the player and leaves the card as it is. On the first start, put the card in if it is out, then follow the questions. Select is Choose a Network. Menu is Don't connect. If it offers newer software, Menu is Use this version. A new card is wiped and repartitioned for vPod so your iPod gets its own partition. Later, Settings, Reset, Set up again runs those questions and keeps the music.</p>
+<p class="small">File: <code>rom_y2.zip</code>. SHA-256: <code>%(sha)s</code>. Copy your music and files off the card first, and take it out. Put it in when the player has started, then follow the questions. Select is Choose a Network. Menu is Don't connect. If it offers newer software, Menu is Use this version. Later, Settings, Reset, Set up again runs those questions and keeps the music.</p>
 <p class="small">Discord: <a href="https://discord.gg/zHrT2zrcek">Innioasis / Timmkoo mod community</a>. <a href="%(get)s">Read the full Innioasis Updater steps on the main site</a>.</p>
 </div>
 </div></section>
@@ -420,7 +420,7 @@ def build_site(f, docs):
 ''' % {
         "title": esc(f["title"]), "lead": esc(f["lead"]), "desc": esc(f["desc"]), "main": MAIN, "colour": f["colour"],
         "name": esc(f["name"]), "h1": esc(f["h1"]), "body": f["body"], "release_url": release_url,
-        "get": GET, "version": esc(f["version"]), "inside": inside, "extra": f["extra"],
+        "guide": GUIDE[f["repo"]], "get": GET, "version": esc(f["version"]), "inside": inside, "extra": f["extra"],
         "shots": shot_html, "status": f["status"], "sha": f["sha"], "kofi": KO_FI,
         "agents": AGENTS, "credits": f["credits"], "repo_url": repo_url,
         "quick_menu": quick_menu_html(f), "quick_md": quick_menu_md(f), "video_html": video_html, "video_md": video_md,
@@ -503,7 +503,7 @@ The builder reads every firmware payload from the tree or the fetched inputs: th
 
 %(updater_md_steps)s
 
-**Flash first. Then the card.** Installing %(name)s writes the player and leaves the card as it is. A new card is wiped and repartitioned for vPod on the first start. Back up your music and files first. To run the questions again later, open Iridium Settings, Reset, Set up again. That keeps the music.
+**The card goes in last.** Take the microSD card out, install %(name)s, and put the card in when the player has started and asks for it. A new card is erased and divided in two: one part for your iPod, one for the programs of the player’s own Linux. Copy your files off it first. A card that already holds a vPod is kept as it is. To run the questions again later, open Iridium Settings, Reset, Set up again. That keeps the music.
 
 %(quick_md)s%(video_md)s## What is inside
 

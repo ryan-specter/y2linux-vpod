@@ -24,7 +24,9 @@ the known problems. Read it before you install.
 
 [How to get it](https://ryan-specter.github.io/y2linux-vpod/get/) compares them, and the
 [owner's guide](docs/PREVIEW.md) goes through the installation. Each release has the same
-`rom_y2.zip` for Innioasis Updater. Installing leaves the microSD card as it is.
+`rom_y2.zip` for Innioasis Updater. Take the microSD card out before you install, and put it
+in when the player has started and asks for it: a new card is erased then and divided
+between your iPod and the player's own Linux.
 
 ## Use it
 

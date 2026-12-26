@@ -104,8 +104,7 @@ progress page (**Songs you downloaded on the player, after a sync**).
 - The downloaded files stay on the card in **Music/YTMusic**. They are not
   deleted; the database entry is what goes.
 - In RepriseOS, open **YouTube Music** and choose **Update Library** to ask the
-  player to add the songs on the card to Music again. **Settings > Folder
-  Sync** imports music, TV episodes and playlists from the folder it watches.
+  player to add the songs on the card to Music again.
 - In Rockbox, run **Database > Update Now** and open the files from **Files >
   Music > YTMusic**.
 - A repair for the sync case has been tested on a computer only. Until it is
@@ -136,9 +135,11 @@ iPod database and covers      iPod_Control/, /.rockbox (Rockbox sees both)
 
 ## Limits (known today)
 
-- Downloads from the new RepriseOS screen have not been checked on a Y2 yet;
-  the progress page lists **YouTube Music** as a known problem until they pass.
-- Liked Music long lists are not paginated.
+- Downloads work on the Y2 in RepriseOS, Iridium and Rockbox (used there since
+  25 December 2026). The progress page has the rows.
+- Liked Music can stop before the end of a long list, and a big playlist can
+  arrive with a few songs missing.
+- **Update Library** can lose album covers.
 - Audio only. Video for the Videos menu is not handled.
 - A song that the service refuses cannot be downloaded; pick another version
   from the results.
