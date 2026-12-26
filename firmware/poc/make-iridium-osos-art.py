@@ -10,8 +10,10 @@ Sources:
       OptionBar_White_{Well,Thumb}_*_Image     volume/option bar 3-slice
       Background_LightBlue_Image 320x240       right-pane backdrop texture
       PreviewArea_Shadow_Image 26x240          the list's shadow on the pane
-      System_Overlay/Input_Field/*Button_*     the search bar, for text entry
-      Media_SearchProxy_Image 55x55            the Search row's icon
+      System_Overlay/Input_Field               the search bar, for text entry
+      Media_*Proxy_Image 55x55                 the picture of a search, song or
+                                               playlist row
+      Settings_MainMenu_Checkmark*_Image       the tick of a song that is here
   * RepriseOS extension icons (78x121 coverage masks):
       wifi/assets/settings-wifi.png, bluetooth/assets/settings-bluetooth.png
   * Radio icon: OSOS Settings_Radio_Image mask (78x121) if present, else
@@ -360,15 +362,13 @@ def main() -> int:
                 al = [rgba[i + 3] for i in range(0, len(rgba), 4)]
                 bars[(theme, part, cap)] = (w, h, px, al)
 
-    # Text entry, the guest's own search bar: the glossy overlay it floats on,
-    # the white field, the dark strip of letters and the blue chosen key, each
-    # a 3-slice; and the magnifying glass of its Search row.
+    # Text entry, the guest's own search bar: the glossy overlay it floats on and
+    # the white field, each a 3-slice (its strip of letters and the blue chosen key
+    # are the black option bar above); and the pictures of its Search page's rows.
     entry = []
     for base, names in (
         ("OVERLAY", ("Overlay_Left", "Overlay_Middle", "Overlay_Right")),
         ("FIELD", ("Input_Field_Left", "Input_Field_Middle", "Input_Field_Right")),
-        ("STRIP", ("NormalButtonLeftCap", "NormalButtonFill", "NormalButtonRightCap")),
-        ("KEY", ("ActiveButtonLeftCap", "ActiveButtonFill", "ActiveButtonRightCap")),
     ):
         for part, name in zip(("L", "M", "R"), names):
             info, rgba = load_osos(cat, fw_bytes, f"System_{name}_Image")
@@ -379,11 +379,23 @@ def main() -> int:
                 entry += [f"#define IR_OSOS_{base}_CAP {w}", f"#define IR_OSOS_{base}_H {h}"]
             entry.append(arr_u16(f"IR_OSOS_{base}_{part}", [rgb565(*rgba[i : i + 3]) for i in at]))
             entry.append(arr_u8(f"IR_OSOS_{base}_{part}_A", [rgba[i + 3] for i in at]))
-    info, rgba = load_osos(cat, fw_bytes, "Media_SearchProxy_Image")
-    search_dark_px, _ = png_rgba(DARK_THEME / "media-search-proxy.png", info["width"], info["height"])
-    entry += [f"#define IR_OSOS_SEARCH_W {info['width']}", f"#define IR_OSOS_SEARCH_H {info['height']}",
-              arr_u16("IR_OSOS_SEARCH", [rgb565(*rgba[i : i + 3]) for i in range(0, len(rgba), 4)]),
-              arr_u16("IR_OSOS_SEARCH_DARK", search_dark_px), ""]
+    for kind, name, dark_name in (("SEARCH", "Media_SearchProxy_Image", "media-search-proxy.png"),
+                                  ("SONG", "Media_AudioProxy_Image", "media-audio-proxy.png"),
+                                  ("PLAYLIST", "Media_PlaylistsProxy_Image", "media-playlists-proxy.png")):
+        info, rgba = load_osos(cat, fw_bytes, name)
+        size = info["width"]
+        dark_px, _ = png_rgba(DARK_THEME / dark_name, size, size)
+        if kind == "SEARCH":
+            entry.append(f"#define IR_OSOS_TILE {size}")
+        entry += [arr_u16(f"IR_OSOS_{kind}", [rgb565(*rgba[i : i + 3]) for i in range(0, len(rgba), 4)]),
+                  arr_u16(f"IR_OSOS_{kind}_DARK", dark_px)]
+    # The black tick and the white one have one shape.
+    info, black = load_osos(cat, fw_bytes, "Settings_MainMenu_CheckmarkBlack_Image")
+    _, white = load_osos(cat, fw_bytes, "Settings_MainMenu_CheckmarkWhite_Image")
+    if black[3::4] != white[3::4]:
+        raise ValueError("the black and the white tick differ in shape")
+    entry += [f"#define IR_OSOS_TICK_W {info['width']}", f"#define IR_OSOS_TICK_H {info['height']}",
+              arr_u8("IR_OSOS_TICK_A", list(black[3::4])), ""]
 
     # Real OSOS scrollbar 3-part bitmaps (Light from osos.bin, Dark from dark theme set).
     scroll_defs = []

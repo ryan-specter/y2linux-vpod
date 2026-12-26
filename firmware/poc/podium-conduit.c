@@ -1637,7 +1637,7 @@ static int rockbox_choices(void)
 {
     int n = 0;
     for (int i = 0; i < N_SYSTEMS; i++)
-        n += rockbox_id(i) != NULL;
+        n += experience_allows(SYSTEMS[i].mode) && rockbox_id(i) != NULL;
     return n;
 }
 
@@ -3010,66 +3010,33 @@ static int run_vpod_name_set(const char *name)
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
-/* Type a line of text with the wheel. The wheel picks a character from the
- * strip (ending in the Return/Enter glyph), Center adds it or accepts on the
- * glyph, Left removes the last one, Play changes the set (abc, ABC, 123,
- * symbols), Next-track (Enter) accepts and Menu cancels. secret: show dots
- * instead of the text (the character being chosen is always shown).
- * hint: one line of small print under the field, may be NULL.
+/* Type a line of text with the wheel (iridium-entry.h has the buttons). secret:
+ * show stars instead of the text. hint: one line of small print while nothing is
+ * typed, may be NULL. initial: the text to start with; NULL for none.
  * Returns 1 when accepted (out holds the text), 0 when cancelled, -1 on stop. */
 static int text_entry_ex(struct panel *p, struct inputs *in, const char *title, const char *hint,
                          char *out, size_t len, int secret, const char *initial)
 {
-    int set = ir_charset_start_set(title), pos = 0;
+    struct ir_entry e;
+
     if (initial && initial != out)
         snprintf(out, len, "%s", initial);
     else if (!initial)
         out[0] = 0;
-    size_t n = strlen(out);
+    ir_entry_open(&e, out, len, ir_charset_start_set(title));
     for (;;) {
-        int enter = ir_charset_enter_index(set), choices = enter + 1;
-        char shown[80];
-        size_t k;
-        for (k = 0; k < n && k < sizeof(shown) - 1; k++)
-            shown[k] = secret ? '*' : out[k];
-        shown[k] = 0;
         struct ir_canvas c = ui_canvas();
-        ir_entry_screen(&c, title, title, hint, shown, set, pos, strncmp(title, "Search", 6) == 0);
+        long long now = now_ms();
+        ir_entry_screen(&c, title, hint, &e, secret, strncmp(title, "Search", 6) == 0, now);
         ui_present(p);
 
-        int key = key_press(in, 1000);
+        int key = key_press(in, IR_ENTRY_WAIT(now));
         if (key < 0)
             return -1;
-        if (key == KEY_UP)
-            pos = (pos - 1 + choices) % choices;
-        else if (key == KEY_DOWN)
-            pos = (pos + 1) % choices;
-        else if (key == KEY_PAGEUP)
-            pos = (pos - 4 + choices * 4) % choices;
-        else if (key == KEY_PAGEDOWN)
-            pos = (pos + 4) % choices;
-        else if (key == KEY_ENTER) {
-            if (pos == enter)
-                return 1;
-            if (pos == ir_charset_delete_index(set)) {
-                if (n)
-                    out[--n] = 0;
-            } else if (n + 1 < len) {
-                char ch = ir_charset_pick(set, pos);
-                out[n++] = ch;
-                out[n] = 0;
-                set = ir_charset_after_char(set, ch);
-            }
-        } else if (key == KEY_LEFT && n) {
-            out[--n] = 0;
-        } else if (key == KEY_PLAYPAUSE) {
-            set = (set + 1) % IR_CHARSET_COUNT;
-            pos = 0;
-        } else if (key == KEY_RIGHT || key == KEY_NEXTSONG) {
-            return 1;
-        } else if (key == KEY_BACK) {
+        if (key == KEY_BACK)
             return 0;                   /* keep typed text for the caller */
-        }
+        if (key ? ir_entry_key(&e, key, now_ms()) : ir_entry_held(&e, in->fd, in->count, now_ms()))
+            return 1;
     }
 }
 

@@ -22,7 +22,11 @@
 # "beside" is the exception: for a running iPod it makes the new library without
 # touching the drive, and the iPod writes it itself.
 #
-# Usage: iridium-library [sync|deliver|beside|watch|status|stop]
+# Iridium's YouTube Music page puts each song on the card as it comes ("put") and
+# has the library updated once, when its owner leaves it ("add"). While an iPod
+# runs, songs and playlists wait in the queue and go on the card when it stops.
+#
+# Usage: iridium-library [sync|add|deliver|put|saved NAME|beside|watch|status|stop]
 # Log:   /data/podium/logs/library.log
 set -u
 
@@ -45,8 +49,10 @@ LOCK="$RUN/library.lock"
 TOOL=${PODIUM_LIBRARY_BIN:-/usr/bin/podium-library}
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 QUEUE=${IRIDIUM_YT_STATE_DIR:-/data/iridium}/ytmusic
+PAGE_QUEUE=$QUEUE/song.page     # what Iridium's own YouTube Music page fetches
 YT=${VPOD_YOUTUBE_CTL:-/usr/bin/iridium-youtube-ctl}
 USB_DISK=${PODIUM_STATE_FILE:-/run/podium-usb.disk}
+EXPERIENCE=${IRIDIUM_EXPERIENCE:-/data/podium/experience}
 
 log() {
     mkdir -p "${LOG%/*}" 2>/dev/null || :
@@ -117,6 +123,103 @@ copy_song() {
     rm -f "$part"
     return 1
 }
+
+# A playlist the YouTube Music page wrote takes the place of the one on the card,
+# whose songs it has as well.
+copy_list() {
+    list=$1
+    target=$mount/Playlists/${list##*/}
+    [ ! -L "$mount/Playlists" ] && [ ! -L "$target" ] && [ ! -L "$list" ] || return 1
+    cmp -s "$list" "$target" && return 0
+    touch "$SYNC_STAMP" && mkdir -p "$mount/Playlists" || return 1
+    part=$(mktemp "$mount/Playlists/.yt.XXXXXX") || return 1
+    cp "$list" "$part" && cmp -s "$list" "$part" && mv -f "$part" "$target" && return 0
+    rm -f "$part"
+    return 1
+}
+
+# Whether file $1 finds room on the card, with a little to spare for the library.
+fits() {
+    free=$(df -Pk "$mount" 2>/dev/null | awk 'NR == 2 { print $4 }')
+    [ "${free:-0}" -gt "$(($(wc -c < "$1") / 1024 + 2048))" ]
+}
+
+# One job at a time has the card, from finding its mount to the last write. Waits
+# up to $1 seconds for another one. Offline drive-tree fixtures have no player
+# helper, and nothing to hold.
+hold_card() {
+    [ -x "$VPOD" ] || [ "$RUN" = /data/podium/run ] || return 0
+    mkdir -p /run/iridium || return 1
+    exec 8>/run/iridium/vpod-mount.lock
+    flock -w "$1" 8
+}
+
+# Put what waits in the queue on the card now and leave the library for later.
+# What went wrong is said on a line for the page that asked.
+put() {
+    if guest_running; then
+        [ -e "$USB_DISK" ] || return 4
+        printf 'error\tYour computer is using this iPod. Eject it on the computer, then try again.\n'
+        return 4
+    fi
+    mount=$(find_mount) || {
+        "$VPOD" share >/dev/null 2>&1 || :
+        mount=$(find_mount) || return 3
+    }
+    hold_card 60 || return 5
+    if [ -x "$VPOD" ]; then
+        VPOD_LOCKED=1 "$VPOD" writable "$mount" || return 4
+    fi
+    for file in "$QUEUE"/song.*/*.m4a "$QUEUE"/song.*/*.m3u8; do
+        [ -s "$file" ] || continue
+        folder=${file%/*}
+        [ ! -e "$folder/request" ] && [ ! -e "$folder/failed" ] || continue
+        if ! fits "$file"; then
+            rm -f "$file"               # nobody asks for it again; its row does
+            rmdir "$folder" 2>/dev/null || :
+            printf 'error\tYour iPod is full. Delete something, then try again.\n'
+            return 1
+        fi
+        case $file in
+            *.m4a) copy_song "$file" ;;
+            *) copy_list "$file" ;;
+        esac && sync && rm -f "$file" || return 1
+        rmdir "$folder" 2>/dev/null || :
+    done
+}
+
+# The playlist file $1, with those of its YouTube songs that are still there:
+# the others are to be fetched again. What somebody else put in it stays.
+saved() {
+    look=
+    if ! mount=$(find_mount); then
+        look=$("$VPOD" look 2>/dev/null) || look=
+        mount=$look
+    fi
+    for list in "$PAGE_QUEUE/$1" "$mount/Playlists/$1"; do
+        [ -s "$list" ] || continue
+        entry=
+        while IFS= read -r line || [ -n "$line" ]; do
+            case $line in
+                '#EXTINF:'*|'#IRIDIUM-ID:'*) entry=$entry$line$newline; continue ;;
+                '#'*|'') ;;
+                *)  file=${line%"$return_sign"}
+                    case $entry in
+                        *'#IRIDIUM-ID:'*)
+                            [ -e "$mount$file" ] || [ -e "$PAGE_QUEUE/${file##*/}" ] || { entry=; continue; } ;;
+                    esac
+                    ;;
+            esac
+            printf '%s%s\n' "$entry" "$line"
+            entry=
+        done < "$list"
+        break
+    done
+    [ -z "$look" ] || "$VPOD" unlook "$look"
+}
+newline='
+'
+return_sign=$(printf '\r')
 
 # Modification time of one file, or "missing". GNU stat first (the player);
 # BSD stat on a developer Mac has no -c. The marker only has to differ after
@@ -226,13 +329,9 @@ run_tool() {
 # interrupted sync) is always forced, otherwise the writer's signature skip
 # would preserve the empty file.
 sync_one() {
-    # Hold the same descriptor lock as unshare/export, from mount discovery
-    # through writeback. Offline drive-tree fixtures have no player helper.
-    if [ -x "$VPOD" ] || [ "$RUN" = /data/podium/run ]; then
-        mkdir -p /run/iridium || return 5
-        exec 8>/run/iridium/vpod-mount.lock
-        flock -n 8 || { echo "scan skipped: the iPod drive is busy"; return 5; }
-    fi
+    # The same descriptor lock as unshare/export, from mount discovery through
+    # writeback.
+    hold_card 0 || { echo "scan skipped: the iPod drive is busy"; return 5; }
     if [ "$#" -gt 0 ]; then
         mount=$1
     else
@@ -288,6 +387,15 @@ sync_one() {
         else
             pending=1
             log "could not copy a queued song from $folder"
+        fi
+    done
+    # A playlist needs no record of its own before its source goes.
+    for list in "$QUEUE"/song.*/*.m3u8; do
+        [ -s "$list" ] || continue
+        if copy_list "$list" && sync && rm -f "$list"; then
+            rmdir "${list%/*}" 2>/dev/null || :
+        else
+            log "could not copy the playlist $list"
         fi
     done
     backup_db "$mount"
@@ -377,7 +485,8 @@ watch() {
             break
         done
         if mount=$(find_mount); then
-            if ! guest_running; then
+            # The YouTube Music page updates the library once, when it closes.
+            if ! guest_running && ! pidof iridium-youtube >/dev/null 2>&1; then
                 # In a shell of its own: sync_one sets and clears the traps
                 # above, and the watcher must keep the ones it has.
                 (sync_one "$mount") >/dev/null 2>&1 || :
@@ -457,6 +566,23 @@ case "${1:-status}" in
         shift
         sync_one "$@"
         ;;
+    add)
+        # New songs from YouTube Music. Whoever has a package that only starts
+        # Rockbox keeps music in folders: the card is enough there.
+        if grep -q '^single=rockbox' "$EXPERIENCE" 2>/dev/null; then
+            put
+        else
+            find_mount >/dev/null || guest_running || "$VPOD" share >/dev/null 2>&1 || :
+            sync_one
+        fi
+        ;;
+    put)
+        put
+        ;;
+    saved)
+        [ -n "${2:-}" ] || exit 2
+        saved "$2"
+        ;;
     beside)
         beside
         ;;
@@ -470,7 +596,7 @@ case "${1:-status}" in
         status
         ;;
     *)
-        echo "usage: $0 [sync [MOUNT]|deliver|beside|watch|status|stop]" >&2
+        echo "usage: $0 [sync [MOUNT]|add|deliver|put|saved NAME|beside|watch|status|stop]" >&2
         exit 2
         ;;
 esac
