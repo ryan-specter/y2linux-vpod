@@ -228,6 +228,11 @@ downloader, one updater and one set of tools serve everybody.
 - **A usable pull request** solves one problem, is as small as it can be, and fills in
   `.github/PULL_REQUEST_TEMPLATE.md`: what was seen, each firmware's result, what was
   not checked.
+- **Porting to other players goes upstream too (owner, 2026-12-26).** When we port
+  Iridium Linux and vPod to other hardware or players (the Innioasis Y1, Y3 and
+  others), send the improvements and hardware support we learn upstream as a pull
+  request to Iridium Linux and to schulzcode's `y2linux` and `y2reborn`, with the
+  same rules as above. A port never keeps a fix to itself.
 
 How to do all this, for people and for tools: `docs/DEVELOPERS.md` and its four guides
 (`y2-ipod-firmware`, `y2-iridium-lab`, `y2-firmware-extensions`, `y2-firmware-release`).
