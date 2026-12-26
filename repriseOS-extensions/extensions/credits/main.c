@@ -11,13 +11,13 @@
 #include "data.h"
 
 static const struct rv_screen screens[] = {
-    RV_SCREEN_TEXT("credits", "Credits", credits_paragraphs),
+    RV_SCREEN_TEXT("credits", RV_TEXT(credits), credits_paragraphs),
 };
 
 static const struct rv_menu_entry entries[] = {
     RV_MENU_ENTRY(
-        RV_MENU_SETTINGS, RV_SETTINGS_LEGAL, RV_ROW_PUSH("Credits", "credits"),
-        .pane = RV_PANE(.caption = "Supporters")),
+        RV_MENU_SETTINGS, RV_SETTINGS_LEGAL, RV_ROW_PUSH(RV_TEXT(credits), "credits"),
+        .pane = RV_PANE(.caption = RV_TEXT(supporters))),
 };
 
 static const struct rv_descriptor extension = {

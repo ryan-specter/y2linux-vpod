@@ -34,15 +34,15 @@
       "releases": [
         {
           "version": "0.1.0",
-          "api": "2.4",
+          "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
           "prerelease": false,
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "credits.rvx",
-            "sha256": "03928a5b1a38521820af18468a032400964ebdc982397e52fa0009dc83db591c",
-            "size": 3024
+            "sha256": "1e1e381ee092daef69fae7674f3362c608945c15ee357122795d9be5d1b91a5f",
+            "size": 3212
           }
         }
       ]
