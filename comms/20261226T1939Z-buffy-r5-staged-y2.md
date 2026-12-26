@@ -53,7 +53,8 @@ and released it. I did not edit any FM source file.
   Rockbox add-ons are on disk but have not been opened or exercised on the
   Y2. The Better Keyboard in Search and the Get Themes plugin should be tried
   after the next guest start.
-- The r5 zips were built from the 19:02Z working copy. If FM work committed
-  after that differs from `addc7e9c` (the Y2's `181b148c` is newer), the r5
-  zips need one more rebuild before they can be called the latest.
+- The r5 zips were built from the 19:02Z working copy. FM agent's commit
+  `3637a2f9` (19:37Z) builds the Y2's newer `podium-radio` `181b148c`; the r5
+  zips carry `addc7e9c`. So the six zips are one rebuild short of the latest
+  committed FM work and should be rebuilt before publishing.
 - Publishing remains blocked: `docs/evidence/flashed-roms.txt` has no r5 line.
