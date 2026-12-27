@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-/* Iridium Credits + Help: one Settings row after About, opening an About-style
- * three-page screen. Page one is Get Help with the Discord QR code, page two
- * is Report Issues with the issue tracker QR code, and page three is the
- * scrollable credits text. The wheel moves between pages, or scrolls the
- * credits; Center moves to the next page; Menu leaves. Nothing is sent from
- * the player and no Y2 call is made, so it works on a real iPod Classic. */
+/* Help & Credits: one Settings row after About, opening a native About-style
+ * screen with three pages. Page one is Get Help with the Discord QR code,
+ * page two is Report Issues with the issue tracker QR code, and page three is
+ * the scrollable credits and donors text. Next and Previous slide between
+ * pages as stock About slides; the wheel scrolls only the credits page and
+ * never changes pages. Center and Play also go to the next page. Menu leaves.
+ * Nothing is sent from the player and no Y2 call is made, so it works on a
+ * real iPod Classic. */
 
 #include "ipod_page.h"
 #include "qr_data.h"
@@ -18,12 +20,27 @@
 #define MODULE REPORT_BUG_QR_MODULE_PIXELS
 
 #define LEFT 10
-#define TOP 32
+#define BODY_TOP 86
+#define BAND_TOP RV_GFX_ABOUT_TOP_Y
 #define CREDIT_LINES 112
 #define CREDIT_COLS 64
+#define SLIDE_FRAMES 8
+#define SLIDE_TICK_MS 31
+
+/* The glibc ARM toolchain's libgcc calls raise on a 64-bit divide by zero;
+ * the SDK's rv_libc may not define it yet. A weak stub lets the SDK's own win. */
+__attribute__((weak)) int raise(int signal_number)
+{
+    (void)signal_number;
+    return 0;
+}
 
 static rv_extension_handle self;
 static uint8_t page;          /* 0: Get Help, 1: Report Issues, 2: Credits */
+static uint8_t slide_from;    /* page shown before the current slide */
+static int8_t slide_dir;      /* +1: next page enters from the right, -1: left */
+static int slide_frame = SLIDE_FRAMES;
+static struct rv_timer *slide_timer;
 static int scroll;            /* first credit line shown */
 static int wrapped_width;     /* width the lines were wrapped for, 0: not yet */
 static int line_count;
@@ -42,10 +59,10 @@ static void fill(int x, int y, int w, int h, rv_color color)
 
 /* A grid of `width` modules, its 4-module quiet zone already white, on a white
  * card. Black and white stay fixed so a phone can read the code in any theme. */
-static void draw_code(int canvas_w, int y, int width, const unsigned char *modules)
+static void draw_code(int canvas_w, int xoff, int y, int width, const unsigned char *modules)
 {
     const rv_color black = 0xff000000u, white = 0xffffffffu;
-    int card = width * MODULE, x0 = (canvas_w - card) / 2, r, c;
+    int card = width * MODULE, x0 = (canvas_w - card) / 2 + xoff, r, c;
 
     fill(x0 - 3, y - 3, card + 6, card + 6, white);
     for (r = 0; r < width; r++)
@@ -54,9 +71,9 @@ static void draw_code(int canvas_w, int y, int width, const unsigned char *modul
                 fill(x0 + c * MODULE, y + r * MODULE, MODULE, MODULE, black);
 }
 
-static void centred(int canvas_w, int y, int h, rv_color color, const char *text)
+static void centred(int canvas_w, int xoff, int y, int h, rv_color color, const char *text)
 {
-    const struct rv_rect r = {0, (int16_t)y, (int16_t)canvas_w, (int16_t)h};
+    const struct rv_rect r = {(int16_t)xoff, (int16_t)y, (int16_t)canvas_w, (int16_t)h};
 
     rv_gfx_text_in(&r, RV_FONT_TEXT, color, text, RV_ALIGN_CENTER);
 }
@@ -69,7 +86,7 @@ static int copy_text(char *dst, int at, int capacity, const char *src)
     return at;
 }
 
-/* Join the nine translated credit paragraphs with a blank line between each. */
+/* Join the translated credit paragraphs with a blank line between each. */
 static void build_raw(void)
 {
     int at = 0;
@@ -154,114 +171,158 @@ static void wrap_lines(int width)
     }
 }
 
-static const char *page_title(const struct rv_context *ctx)
+static const char *page_name(int which)
 {
-    (void)ctx;
-    if (page == 0)
+    if (which == 0)
         return T(get_help);
-    if (page == 1)
+    if (which == 1)
         return T(report_issues);
     return T(credits);
 }
 
-static void draw_credits(int width, int height)
+static const char *page_of(int which)
 {
-    rv_color bg = rv_gfx_color(RV_COLOR_BACKGROUND);
-    rv_color ink = rv_gfx_color(RV_COLOR_PARAGRAPH);
-    int lh = rv_gfx_line_height(RV_FONT_TEXT);
-    int row_h, top = TOP, bottom = height - 4, rows, y;
+    if (which == 0)
+        return "1 of 3";
+    if (which == 1)
+        return "2 of 3";
+    return "3 of 3";
+}
 
-    fill(0, 28, width, height - 28, bg);
+/* The page content below the About band, shifted by `xoff` during a slide. */
+static void draw_body(int width, int height, int which, int xoff)
+{
+    rv_color text = rv_gfx_color(RV_COLOR_TEXT), dim = rv_gfx_color(RV_COLOR_PARAGRAPH);
+    int lh = rv_gfx_line_height(RV_FONT_TEXT);
+
     if (lh <= 0)
         lh = 14;
-    row_h = lh + 1;
-    wrap_lines(width - 2 * LEFT);
-    rows = (bottom - top) / row_h;
-    if (rows < 1)
-        rows = 1;
-    int max_scroll = line_count > rows ? line_count - rows : 0;
-    if (scroll > max_scroll)
-        scroll = max_scroll;
-    if (scroll < 0)
-        scroll = 0;
-    y = top;
-    for (int i = 0; i < rows && scroll + i < line_count; i++, y += row_h)
-        if (lines[scroll + i][0])
-            rv_gfx_text(LEFT, y, RV_FONT_TEXT, ink, lines[scroll + i]);
+    if (which == 2) {
+        int row_h = lh + 1, top = BODY_TOP, bottom = height - 22, rows, y;
+
+        wrap_lines(width - 2 * LEFT);
+        rows = (bottom - top) / row_h;
+        if (rows < 1)
+            rows = 1;
+        int max_scroll = line_count > rows ? line_count - rows : 0;
+        if (scroll > max_scroll)
+            scroll = max_scroll;
+        if (scroll < 0)
+            scroll = 0;
+        y = top;
+        for (int i = 0; i < rows && scroll + i < line_count; i++, y += row_h)
+            if (lines[scroll + i][0])
+                rv_gfx_text(LEFT + xoff, y, RV_FONT_TEXT, text, lines[scroll + i]);
+        return;
+    }
+    int code_w = which ? REPORT_BUG_QR_ISSUE_WIDTH : REPORT_BUG_QR_DISCORD_WIDTH;
+    int y = BODY_TOP;
+    if (which)
+        draw_code(width, xoff, y, code_w, report_bug_qr_issue);
+    else
+        draw_code(width, xoff, y, code_w, report_bug_qr_discord);
+    y = height - 42;
+    centred(width, xoff, y, lh + 2, text, which ? T(issues_address) : T(help_address));
+    y = height - 26;
+    centred(width, xoff, y, lh + 2, dim, T(more_pages));
+}
+
+/* Three page dots along the bottom, as stock About's pages have. */
+static void draw_dots(int width, int height)
+{
+    int cx = width / 2, y = height - 8;
+
+    for (int i = 0; i < 3; i++) {
+        int x = cx + (i - 1) * 14 - 2;
+        rv_color color = i == page ? 0xffffffffu : 0x55ffffffu;
+        fill(x + 1, y, 2, 4, color);
+        fill(x, y + 1, 4, 2, color);
+    }
+}
+
+/* Horizontal slide offset in the range 0..width (quadratic ease-out, the same
+ * 8-step About curve the stock page slide uses). */
+static int slide_offset(int width)
+{
+    int f = slide_frame;
+
+    if (f >= SLIDE_FRAMES)
+        return width;
+    if (f < 0)
+        f = 0;
+    int t = f * 256 / SLIDE_FRAMES;
+    int ease = t * (512 - t) / 256;
+    return width * ease / 256;
+}
+
+static void slide_tick(void *arg)
+{
+    (void)arg;
+    if (slide_frame < SLIDE_FRAMES)
+        slide_frame++;
+    if (slide_frame >= SLIDE_FRAMES)
+        rv_timer_cancel(self, &slide_timer);
+    rv_ui_invalidate(self, NULL);
 }
 
 static void draw(const struct rv_context *ctx, int width, int height)
 {
-    rv_color text = rv_gfx_color(RV_COLOR_TEXT), dim = rv_gfx_color(RV_COLOR_DIM);
-    int lh = rv_gfx_line_height(RV_FONT_TEXT);
-    int code_w, card, y;
-
     (void)ctx;
-    if (page == 2) {
-        draw_credits(width, height);
-        return;
+    rv_gfx_about_top(BAND_TOP, width, page_name(page), page_of(page), NULL);
+    if (slide_timer && slide_frame < SLIDE_FRAMES) {
+        int offset = slide_offset(width);
+        draw_body(width, height, slide_from, -slide_dir * offset);
+        draw_body(width, height, page, slide_dir * (width - offset));
+    } else {
+        draw_body(width, height, page, 0);
     }
-    fill(0, 28, width, height - 28, rv_gfx_color(RV_COLOR_BACKGROUND));
-    if (lh <= 0)
-        lh = 14;
-    code_w = page ? REPORT_BUG_QR_ISSUE_WIDTH : REPORT_BUG_QR_DISCORD_WIDTH;
-    card = code_w * MODULE;
-    y = (height - (card + 3 * lh + 12)) / 2 + 10;
-    if (y < 38)
-        y = 38;
-    if (page)
-        draw_code(width, y, code_w, report_bug_qr_issue);
-    else
-        draw_code(width, y, code_w, report_bug_qr_discord);
-    y += card + 8;
-    centred(width, y, lh, text, page ? T(issues_address) : T(help_address));
-    y += lh + 2;
-    centred(width, y, lh, dim, T(firmware_name));
-    y += lh + 2;
-    centred(width, y, lh, dim, T(firmware_os));
+    draw_dots(width, height);
 }
 
-static void set_page(int next)
+static void start_slide(int next, int dir)
 {
-    if (next == page)
-        return;
+    if (slide_timer && slide_frame < SLIDE_FRAMES) {
+        rv_timer_cancel(self, &slide_timer);
+        slide_frame = SLIDE_FRAMES;
+    }
+    slide_from = page;
+    slide_dir = (int8_t)dir;
     page = (uint8_t)next;
     scroll = 0;
+    if (dir > 0)
+        next = (page + 1) % 3;
+    slide_frame = 0;
+    slide_timer = rv_timer_start(self, SLIDE_TICK_MS, 1, slide_tick, NULL);
+    if (!slide_timer)
+        slide_frame = SLIDE_FRAMES;
     rv_ui_invalidate(self, NULL);
-    page_retitle();
 }
 
 static int input(const struct rv_context *ctx, const struct rv_input *in)
 {
     (void)ctx;
-    if (in->kind == RV_INPUT_PRESS && in->button == RV_BUTTON_MENU)
+    if (in->kind == RV_INPUT_PRESS && in->button == RV_BUTTON_MENU) {
+        rv_timer_cancel(self, &slide_timer);
+        slide_frame = SLIDE_FRAMES;
         return 0; /* the core closes the page */
-    if (in->kind == RV_INPUT_PRESS && in->button == RV_BUTTON_CENTER) {
-        set_page((page + 1) % 3);
-        return 1;
     }
-    if (in->kind == RV_INPUT_PRESS && in->button == RV_BUTTON_NEXT) {
-        set_page((page + 1) % 3);
+    if (slide_timer && slide_frame < SLIDE_FRAMES)
+        return 1; /* a slide is running; let it finish */
+    if (in->kind == RV_INPUT_PRESS &&
+        (in->button == RV_BUTTON_NEXT || in->button == RV_BUTTON_CENTER ||
+         in->button == RV_BUTTON_PLAY)) {
+        start_slide((page + 1) % 3, 1);
         return 1;
     }
     if (in->kind == RV_INPUT_PRESS && in->button == RV_BUTTON_PREVIOUS) {
-        set_page((page + 2) % 3);
+        start_slide((page + 2) % 3, -1);
         return 1;
     }
-    if (in->kind == RV_INPUT_PRESS && in->button == RV_BUTTON_PLAY) {
-        set_page((page + 1) % 3);
-        return 1;
-    }
-    if (in->kind == RV_INPUT_WHEEL) {
+    if (in->kind == RV_INPUT_WHEEL && page == 2) {
         int steps = page_steps(in);
-        if (page == 2) {
-            int before = scroll;
+        if (steps) {
             scroll += steps;
             rv_ui_invalidate(self, NULL);
-            if (scroll == before)
-                scroll = before;
-        } else {
-            set_page((page + (steps > 0 ? 1 : 2)) % 3);
         }
         return 1;
     }
@@ -271,11 +332,22 @@ static int input(const struct rv_context *ctx, const struct rv_input *in)
 static void opened(const struct rv_context *ctx)
 {
     (void)ctx;
+    rv_timer_cancel(self, &slide_timer);
     page = 0;
+    slide_from = 0;
+    slide_dir = 1;
+    slide_frame = SLIDE_FRAMES;
     scroll = 0;
     wrapped_width = 0;
     line_count = 0;
     build_raw();
+}
+
+static void closed(const struct rv_context *ctx)
+{
+    (void)ctx;
+    rv_timer_cancel(self, &slide_timer);
+    slide_frame = SLIDE_FRAMES;
 }
 
 static void open_page(const struct rv_context *ctx)
@@ -287,7 +359,8 @@ static void open_page(const struct rv_context *ctx)
 
 static const struct rv_screen screens[] = {
     RV_SCREEN_CANVAS("credits-help", RV_TEXT(iridium_credits_help), draw, input,
-                     .title_text = page_title, .opened = opened),
+                     .canvas.background = RV_BACKGROUND_ABOUT,
+                     .transition = RV_TRANSITION_SLIDE, .opened = opened, .closed = closed),
 };
 
 static const struct rv_menu_entry entries[] = {
