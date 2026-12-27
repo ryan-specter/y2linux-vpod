@@ -2404,13 +2404,15 @@ static int key_press(struct inputs *in, int timeout_ms)
         key_q_head = (key_q_head + 1) % 64;
         key_q_count--;
         if (ir_pwr_locked()) {
-            ir_pwr_host_activity();
+            if (key == KEY_ENTER)
+                ir_pwr_host_activity();     /* Select wakes a locked page */
             return 0;
         }
         return ir_pwr_host_activity() ? 0 : key;    /* a dark page only lights up */
     }
     if (ir_wheel_finger_get() != finger_before) {
-        ir_pwr_host_activity();
+        if (!ir_pwr_locked())
+            ir_pwr_host_activity();         /* a locked wheel does not wake */
         return 0;
     }
     if ((conduit_wheel_pad_live || ir_wheel_finger_get()) && timeout_ms > 50)
@@ -2488,8 +2490,9 @@ static int key_press(struct inputs *in, int timeout_ms)
                 take = 1;
             if (!take)
                 continue;
-            /* Power is Hold in every Iridium screen, and a locked screen
-             * swallows every other key. Both wake a dark panel first. */
+            /* Power is Hold in every Iridium screen. Dark, Power only wakes;
+             * lit, it locks or unlocks. A locked page wakes on Select, as the
+             * locked Classic does, and swallows every other key. */
             if (e->code == KEY_POWER) {
                 if (e->value == 1) {
                     ir_pwr_host_power_press();
@@ -2498,7 +2501,8 @@ static int key_press(struct inputs *in, int timeout_ms)
                 continue;
             }
             if (ir_pwr_locked()) {
-                ir_pwr_host_activity();
+                if (e->code == KEY_ENTER && e->value == 1)
+                    ir_pwr_host_activity();
                 if (e->value == 1)
                     return 0;
                 continue;
@@ -4830,6 +4834,7 @@ static int extras_catalog_page(struct panel *p, struct inputs *in, const char *k
         profile_save_guest();
         char done[240];
         snprintf(done, sizeof done, "%s%s\n\n%s", label, remove ? " removed" : " installed",
+                 remove ? "It was removed from your iPod." :
                  !strcmp(kind, "extension") ? "Start RepriseOS to use it." :
                  !strcmp(kind, "app") ? "Start RepriseOS to open it." : "Start RepriseOS to play it.");
         /* Completion toolbar, in the same dialog as the OS screens: RepriseOS
