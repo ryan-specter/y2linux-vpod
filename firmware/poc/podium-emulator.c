@@ -1328,8 +1328,33 @@ static struct { int valid, symbol; char text[240]; } last_screen;
 /* Whether a vPod drive answered when the message on the screen was drawn. */
 static int message_had_card;
 
+/* 1 when the experience contract names one firmware (single=): those
+ * packages boot under the Apple logo alone, with no caption. */
+static int splash_single(void)
+{
+    static int tried, single;
+    if (!tried) {
+        tried = 1;
+        FILE *contract = fopen("/data/podium/experience", "re");
+        if (contract) {
+            char line[200];
+            while (fgets(line, sizeof line, contract)) {
+                if (strncmp(line, "single=", 7) != 0)
+                    continue;
+                char *v = line + 7;
+                v[strcspn(v, "\r\n")] = 0;
+                single = v[0] != 0;
+                break;
+            }
+            fclose(contract);
+        }
+    }
+    return single;
+}
+
 /* The screen while the iPod starts: its own Apple logo and, in white under it,
- * what is starting; or a package's own artwork behind the same line. */
+ * what is starting; or a package's own artwork behind the same line. A
+ * single-firmware package shows only the Apple logo. */
 static void splash_render(struct panel *panel, const char *heading)
 {
     presenter_quiesce();
@@ -1340,7 +1365,9 @@ static void splash_render(struct panel *panel, const char *heading)
     if (splash_backdrop()) {
         struct ir_canvas c = { ui_back, UI_W, UI_H };
         ir_text_centred(&c, &UI_HEAD, UI_W / 2, IR_STATUS_BASE, heading, 0xFFFFFFu, UI_W - 24);
-    } else
+    } else if (splash_single())
+        ir_boot_screen_brand(ui_back, NULL, 1);
+    else
         ir_boot_screen(ui_back, heading);
     panel_present_ui(panel);
 }

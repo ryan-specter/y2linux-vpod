@@ -23,6 +23,13 @@ runs off the page, one that comes in from the left, one that rises from below), 
 The click wheel on the first page works, with a finger, a mouse or the arrow keys. It walks through
 real pictures, listed in `www/assets/wheel/walk.js`.
 
+Type stays compact on desktop: headings and big links use the `--t0` to `--t4` scale and the
+poster-link sizes in `poster.css`, so the page fits a laptop screen without giant words. Screenshots
+are shown at 480x360 and smoothed by the browser (`image-rendering: auto`), never pixelated. Every
+screenshot is upscaled from the Y2's 320x240 panel with the same Catmull-Rom scaler the Y2 uses
+(`firmware/poc/iridium-scaler.h`), then quantised to a 256-colour palette PNG for size. Pages carry
+a caption that pictures can look softer on everyday phones and computers than the real Y2 screen.
+
 ## Changing something
 
 | To change | Edit |
@@ -64,8 +71,19 @@ is lost.
 - No page says or shows that jumping inside a film works, in any firmware, until the row "Jump to another place in a
   film" says so. Rockbox and RockPod play films; RepriseOS stutters.
 - The microSD card goes in last: take it out, install, let the player start, read what happens to the card, put it in.
-  Every guide says it with `card_out()` and `card_in()` in `pages.py`, with the picture of a card in two parts. The
-  sizes stand once, in `CARD_SIZES`, and follow the set-up program.
+  Every guide says it with `card_out()` and `card_in()` in `pages.py`. Only the Iridium Full guide mentions the
+  card split: it uses `card_in(..., split=True)` with the picture of a card in two parts and `CARD_SIZES`, which
+  follows `system_min_mb()` in `firmware/poc/podium-conduit.c`. The single-firmware guides use the default
+  `card_in()` wording: the player allocates the minimum Linux area for the card size by itself.
+- Every firmware lander, getting started guide, `/get/` and the footer say that this is iPod classic firmware
+  throughout, running on an experimental iPod classic emulator that is improving regularly. They point to the
+  Discord (`https://discord.gg/zHrT2zrcek`) for a message and to the GitHub issue tracker
+  (`https://github.com/ryan-specter/y2linux-vpod/issues/new`) for issues and feature requests. Use
+  `emulator_note()` in `pages.py`.
+- The Rockbox getting started guide transposes the iPod classic 6G Rockbox manual button names to the Y2
+  wheel: it shows the home-page Y2 front with a Rockbox screen (`wheel_map()` uses `y2()` and the printed
+  wheel glyphs; no extra drawn ring or invented symbols) and a table of manual name, Y2 button (glyph and
+  name) and action. Rockbox, PodBox and RockPod share those controls.
 - Iridium's set-up and screens are in English only. The iPod's own Language page comes after the set-up, when the
   iPod starts for the first time, and pictures and steps stand in that order.
 - FM radio and voice recording are not supported yet. Every page that comes near them says so and links to `ipod-classic/#not-yet`.
@@ -75,6 +93,9 @@ is lost.
   Those in `www/assets/guide/` are Rockbox 4.0, RepriseOS 0.5.5 and Iridium's own pages in the VM on
   26 December 2026, with the same kind of library and made-up names for networks, headphones and playlists;
   `os-connected.png` and `os-syncing.png` there were read from the player's own panel.
+  Every 320x240 screenshot is stored at 480x360 after Catmull-Rom upscaling, and every 480x360 screenshot
+  is compressed with the same palette steps; markup sizes (`width="480" height="360"`) must match the
+  files, and `tools/site-check` verifies this. The 78x121 icons under `www/assets/reprise/` stay as they are.
 - No address, password, file path or owner's name in a picture or on a page. Ryan Specter is named
   as the developer.
 - `/credits/` says who made what we stand on and agrees with `licenses/THIRD-PARTY.md`. Nobody

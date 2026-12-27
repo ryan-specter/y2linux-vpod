@@ -12,13 +12,13 @@
   --cable-w: clamp(8px, 1.1vw, 14px); --cable-mid: #d3d8de; --cable-edge: #868d98;
   --face: "Source Sans 3", "Myriad Pro", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --t0: clamp(1.09rem, 1rem + .4vw, 1.3rem);
-  --t1: clamp(1.35rem, 1.12rem + 1vw, 1.95rem);
-  --t2: clamp(1.6rem, 1.3rem + 1.4vw, 2.5rem);
-  --t3: clamp(2.65rem, 1.5rem + 4.9vw, 5.9rem);
-  --t4: clamp(3.9rem, 1.5rem + 9.6vw, 10.5rem);
-  --gutter: clamp(1.25rem, 5vw, 5rem);
-  --wide: 82rem;
+  --t0: clamp(1.05rem, .98rem + .28vw, 1.2rem);
+  --t1: clamp(1.25rem, 1.08rem + .7vw, 1.65rem);
+  --t2: clamp(1.5rem, 1.22rem + 1.1vw, 2.15rem);
+  --t3: clamp(2rem, 1.45rem + 2.3vw, 3.4rem);
+  --t4: clamp(2.7rem, 1.6rem + 4.2vw, 5.4rem);
+  --gutter: clamp(1.25rem, 4vw, 4rem);
+  --wide: 96rem;
   --out: cubic-bezier(.23, 1, .32, 1);
 }
 [data-poster] { --on: var(--ink); }
@@ -63,8 +63,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 @media (min-width: 60.01rem) { .bar details::details-content { content-visibility: visible; display: contents; } .bar details:not([open]) ul { display: flex; } }
 
 /* A scene */
-.poster { position: relative; isolation: isolate; overflow: clip; background: var(--poster); color: var(--on); --pad: clamp(5.5rem, 11vw, 10rem); padding: var(--pad) var(--gutter); }
-.in { position: relative; max-width: var(--wide); margin-inline: auto; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: clamp(1.5rem, 3.4vw, 3.5rem); align-items: center; }
+.poster { position: relative; isolation: isolate; overflow: clip; background: var(--poster); color: var(--on); --pad: clamp(4.5rem, 7.5vw, 7rem); padding: var(--pad) var(--gutter); }
+.in { position: relative; max-width: var(--wide); margin-inline: auto; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: clamp(1.25rem, 2.6vw, 2.8rem); align-items: center; }
 .in > * { grid-column: 1 / -1; }
 .big { font-size: var(--t1); line-height: 1.32; letter-spacing: -.008em; max-width: 34em; }
 .big p + p { margin-top: 1em; }
@@ -91,7 +91,7 @@ h2 + .big, h1 + .big { margin-top: clamp(1.4rem, 2.6vw, 2.6rem); }
 .cable .gloss { stroke: var(--cable); stroke-width: calc(var(--cable-w) * .34); }
 
 /* The first scene */
-.hero { min-height: min(100svh, 62rem); display: grid; padding-block: clamp(5.5rem, 9vh, 7rem) clamp(2.5rem, 6vh, 5rem); }
+.hero { min-height: min(92svh, 56rem); display: grid; padding-block: clamp(4.8rem, 8vh, 6.2rem) clamp(2rem, 4vh, 3.4rem); }
 .hero .in { width: 100%; align-content: center; }
 .hero .big { max-width: 21em; font-weight: 500; }
 .stage { position: relative; display: grid; justify-items: center; gap: 1.1rem; }
@@ -102,7 +102,7 @@ h2 + .big, h1 + .big { margin-top: clamp(1.4rem, 2.6vw, 2.6rem); }
 .player-end { position: relative; grid-area: 2 / 1; justify-self: center; align-self: start; width: calc(var(--w) * .21); margin-top: -1.1rem; z-index: -1; pointer-events: none; }
 .player-end svg { display: block; width: 100%; height: auto; overflow: visible; transform: translateY(-23.5%); filter: drop-shadow(.1rem .24rem .34rem rgb(11 11 13 / .28)); }
 .stage .clicker { grid-area: 2 / 1; justify-self: end; align-self: start; } /* beside the cable, never on it */
-.hosts { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: .1em .55em; font-size: var(--t3); font-weight: 700; line-height: 1; letter-spacing: -.035em; }
+.hosts { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: .1em .55em; font-size: clamp(1.8rem, 1.25rem + 2.1vw, 3rem); font-weight: 700; line-height: 1; letter-spacing: -.035em; }
 .hosts a { text-decoration-thickness: .05em; }
 /* The words end where the player begins, at every width: "it's an iPod." is 5.3em wide. */
 @media (min-width: 56rem) {
@@ -119,8 +119,7 @@ h2 + .big, h1 + .big { margin-top: clamp(1.4rem, 2.6vw, 2.6rem); }
 .hero .player { --w: inherit; }
 .player .y2 { display: block; width: 100%; height: 100%; }
 .screen { position: absolute; left: 12.6%; top: 7.64%; width: 74.96%; aspect-ratio: 4 / 3; overflow: clip; border-radius: .9cqw; background: var(--ink); }
-.screen img { position: absolute; inset: 0; width: 100%; height: 100%; }
-@media (min-width: 56rem) and (min-height: 51rem) { .screen img { image-rendering: pixelated; } } /* here a pixel of the iPod is a whole pixel */
+.screen img { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: auto; } /* screenshots are already upscaled with Catmull-Rom, so let the browser smooth them */
 .wheel { position: absolute; left: 19.95%; top: 53.35%; width: 59.77%; aspect-ratio: 1; border-radius: 50%; touch-action: none; cursor: grab; }
 .wheel:active { cursor: grabbing; }
 .wheel button { position: absolute; width: 31%; height: 31%; border-radius: 50%; transition: background-color 120ms; }
@@ -140,7 +139,7 @@ h2 + .big, h1 + .big { margin-top: clamp(1.4rem, 2.6vw, 2.6rem); }
 
 /* Real screens, shown big */
 .frame { display: grid; gap: .9rem; }
-.frame img, .shot { width: 100%; aspect-ratio: 4 / 3; image-rendering: pixelated; border: clamp(8px, 1.1vw, 16px) solid var(--ink); border-radius: clamp(14px, 1.8vw, 26px); background: var(--ink); }
+.frame img, .shot { width: 100%; aspect-ratio: 4 / 3; image-rendering: auto; border: clamp(8px, 1.1vw, 16px) solid var(--ink); border-radius: clamp(14px, 1.8vw, 26px); background: var(--ink); }
 .frame.photo img { image-rendering: auto; aspect-ratio: auto; }
 [data-poster="night"] .frame img { border-color: var(--paper); }
 figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
@@ -161,14 +160,41 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 
 /* Four posters on a wall */
 .wall { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.wall a { display: flex; flex-direction: column; justify-content: space-between; gap: 2.5rem; min-height: clamp(32rem, 88svh, 46rem); padding: clamp(1.5rem, 2.4vw, 2.8rem); background: var(--poster); color: var(--ink); text-decoration: none; overflow: clip; }
-.wall h3 { font-size: clamp(2.4rem, 3.9vw, 4.6rem); line-height: .9; letter-spacing: -.04em; }
+.wall a { display: flex; flex-direction: column; justify-content: space-between; gap: 2rem; min-height: clamp(24rem, 64svh, 34rem); padding: clamp(1.5rem, 2.4vw, 2.6rem); background: var(--poster); color: var(--ink); text-decoration: none; overflow: clip; }
+.wall h3 { font-size: clamp(1.9rem, 1.4rem + 2vw, 3.2rem); line-height: .95; letter-spacing: -.035em; }
 .wall p { margin-top: 1.1rem; font-size: var(--t0); line-height: 1.35; }
 .wall .player { --w: 116%; max-width: none; margin: 0 -8% -11rem; transition: transform 380ms var(--out); }
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) { .wall a:hover .player { transform: translateY(-5%); } }
 .wall a:focus-visible { outline-offset: -8px; }
 @media (max-width: 64rem) { .wall { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wall a { min-height: 34rem; } }
 @media (max-width: 40rem) { .wall { grid-template-columns: minmax(0, 1fr); } .wall a { min-height: 0; } .wall .player { --w: min(100%, 24rem); margin: 0 auto -11rem; } }
+
+/* Which firmware is on the player: the question as a wall, and small on top of every page that needs the answer.
+   route.js marks the chosen one and says which parts to hide. */
+.poster.ask { min-height: 0; padding-block: clamp(5.4rem, 7vw, 6.5rem) clamp(1.8rem, 2.6vw, 2.4rem); } .ask .in { align-items: end; } .poster.ask h1 { font-size: clamp(2.6rem, 1.6rem + 4vw, 5rem); } .ask h2 { font-size: clamp(1.8rem, 1.35rem + 1.8vw, 2.9rem); } .ask h2 + .big { margin-top: .8rem; }
+.lead:has(.which) h1 { font-size: clamp(2.4rem, 1.6rem + 3.4vw, 4.6rem); line-height: .92; } .lead:has(.which) h1 + .big { margin-top: clamp(1rem, 1.5vw, 1.5rem); }
+.wall.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.wall.three a { min-height: 0; gap: 2rem; } .wall.three .player { --w: min(76%, 26rem); margin: 0 auto -19rem; }
+.also { padding-block: clamp(2rem, 3.4vw, 3rem); } .also p { font-size: var(--t2); font-weight: 700; letter-spacing: -.02em; line-height: 1.05; }
+.also .hosts { font-size: var(--t2); gap: .5em .9em; } .also .hosts a { display: inline-block; padding-block: .35em; }
+@media (max-width: 55.99rem) {
+  .ask .in, .also .in { row-gap: 1.2rem; }
+  .wall.three { grid-template-columns: minmax(0, 1fr); }
+  .wall.three a { display: grid; grid-template-columns: minmax(0, 1fr) 13rem; align-items: center; gap: 1rem; padding: 0 var(--gutter); height: 10.5rem; }
+  .wall.three .player { --w: 13rem; margin: 1.4rem 0 0; align-self: start; } .wall.three p { margin-top: .5rem; }
+}
+.which { margin-top: clamp(1.8rem, 3vw, 2.8rem); }
+.which h2 { font-size: var(--t1); line-height: 1.2; letter-spacing: -.015em; }
+.which ul { list-style: none; padding: 0; margin-top: .9rem; display: grid; grid-template-columns: repeat(3, minmax(0, 11.5rem)); gap: .7rem; }
+.which a { display: grid; gap: .45rem; padding: .5rem; border: 3px solid var(--on); border-radius: 1.1rem; font-size: 1.25rem; font-weight: 700; line-height: 1.15; text-align: center; text-decoration: none; transition: transform 160ms var(--out); }
+.which img { width: 100%; height: auto; aspect-ratio: 4 / 3; border-radius: .65rem; background: var(--ink); }
+.which .also { display: flex; flex-wrap: wrap; padding: 0; margin-top: .7rem; } .which .also a { place-items: center; min-height: 3.5rem; padding: .3rem 1.2rem; border-radius: 3rem; }
+.which a:active { transform: scale(.97); } @media (hover: hover) and (pointer: fine) { .which a:hover { text-decoration: underline; text-decoration-thickness: .1em; } }
+.which [aria-current] { background: var(--on); color: var(--poster); } .which [aria-current] span::before, .which .also [aria-current]::before { content: "\2713\a0"; }
+.which .also [aria-current] { display: inline-flex; align-items: center; }
+[data-kind="ipod"] [data-for="rockbox"], [data-kind="rockbox"] [data-for="ipod"], .after, [data-installed] .before { display: none; }
+[data-installed] .after { display: revert; }
+.read > .before:first-child > h2, .read > [data-for] > h2:first-child:not([id]), [data-installed] .read > .before + h2 { margin-top: 0; }
 
 /* What the iPod asks and what vPod answers */
 .talk { display: grid; gap: clamp(1.8rem, 3.4vw, 3.4rem); }
@@ -190,13 +216,13 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
   .poster.bleed .player { --w: min(36rem, 44vw); max-width: none; margin: 0 0 calc(-12rem - var(--pad)) -3rem; } .poster.rise .player { --w: min(40rem, 62vw); margin: 0 0 -12rem; }
   .poster.rise .right:has(.player) { justify-self: end; }
 }
-.read { max-width: var(--wide); margin-inline: auto; padding: clamp(3.5rem, 7vw, 7rem) var(--gutter); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 42rem) minmax(0, 1fr); }
+.read { max-width: var(--wide); margin-inline: auto; padding: clamp(3rem, 5vw, 5rem) var(--gutter); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 46rem) minmax(0, 1fr); }
 .read > * { grid-column: 2; }
 .read > .wide, .read > figure.wide { grid-column: 1 / -1; }
-.read h2 { font-size: clamp(2.2rem, 1.5rem + 2.7vw, 3.9rem); margin-top: 1.5em; line-height: .98; }
+.read h2 { font-size: clamp(1.85rem, 1.4rem + 1.7vw, 2.9rem); margin-top: 1.4em; line-height: 1.02; }
 .read > h2:first-child { margin-top: 0; }
-.read h3 { margin-top: 1.7em; font-size: clamp(1.4rem, 1.2rem + .8vw, 1.9rem); }
-.read p, .read li { font-size: clamp(1.15rem, 1.08rem + .3vw, 1.32rem); line-height: 1.56; }
+.read h3 { margin-top: 1.6em; font-size: clamp(1.3rem, 1.15rem + .6vw, 1.65rem); }
+.read p, .read li { font-size: clamp(1.1rem, 1.04rem + .25vw, 1.24rem); line-height: 1.54; }
 .read p, .read ul, .read ol, .read figure, .read table, .read pre, .read dl { margin-top: 1.15em; }
 .read figure { margin-block: 2.4em; } .read ul, .read ol { padding-left: 1.3em; } .read li + li { margin-top: .5em; }
 .read ol.steps { list-style: none; padding: 0; counter-reset: s; }
@@ -249,7 +275,7 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 }
 .read code { font: .9em var(--mono); background: var(--fog); padding: .1em .35em; border-radius: 4px; }
 .read pre { overflow-x: auto; padding: 1.2rem 1.4rem; background: var(--ink); color: var(--paper); border-radius: 12px; font: .98rem/1.5 var(--mono); } .read pre code { background: none; padding: 0; font: inherit; }
-@media (min-width: 62rem) { .read pre { margin-inline: -5rem; } }
+@media (min-width: 62rem) { .read pre { margin-inline: -7rem; } }
 .aside { background: var(--poster); color: var(--on); padding: 1.6rem 1.8rem; border-radius: 1.4rem; margin-top: 2em; } .aside > :first-child { margin-top: 0; }
 .names { list-style: none; padding: 0; display: grid; gap: clamp(1.8rem, 3.2vw, 3rem); }
 .names strong { display: block; font-size: var(--t2); line-height: 1.02; letter-spacing: -.025em; }
@@ -257,7 +283,7 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 .path { list-style: none; padding: 0; margin-top: 1.5rem; display: flex; flex-wrap: wrap; gap: .2em .55em; font-size: var(--t1); font-weight: 700; line-height: 1.25; }
 .path li + li::before { content: "/"; font-weight: 400; margin-right: .55em; }
 /* Seven days, each a door */
-.week { grid-column: 1 / -1; list-style: none; padding: 0; margin-top: clamp(1.6rem, 3vw, 3rem); font-size: clamp(1.75rem, .7rem + 4.4vw, 5.2rem); font-weight: 700; line-height: 1.06; letter-spacing: -.035em; }
+.week { grid-column: 1 / -1; list-style: none; padding: 0; margin-top: clamp(1.4rem, 2.4vw, 2.4rem); font-size: clamp(1.6rem, 1rem + 2.4vw, 3.2rem); font-weight: 700; line-height: 1.08; letter-spacing: -.03em; }
 .week a { display: block; padding: .12em 0; text-decoration: none; }
 .week span { font-weight: 300; }
 .week a:active { transform: translateX(.12em); }
@@ -273,7 +299,7 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 /* The door to the next page, and the end */
 .onward { display: block; background: var(--poster); color: var(--on); text-decoration: none; padding: clamp(3rem, 7vw, 7rem) var(--gutter); }
 .onward span { display: block; max-width: var(--wide); margin-inline: auto; font-size: var(--t1); font-weight: 600; }
-.onward strong { display: block; max-width: var(--wide); margin-inline: auto; font-size: var(--t3); line-height: .92; letter-spacing: -.035em; }
+.onward strong { display: block; max-width: var(--wide); margin-inline: auto; font-size: clamp(1.9rem, 1.4rem + 2.2vw, 3.1rem); line-height: .98; letter-spacing: -.03em; }
 @media (hover: hover) and (pointer: fine) { .onward:hover strong { text-decoration: underline; text-decoration-thickness: .06em; } }
 .end { background: var(--ink); color: var(--paper); padding: clamp(3rem, 6vw, 6rem) var(--gutter) 2.5rem; }
 .end > div { max-width: var(--wide); margin-inline: auto; display: grid; gap: 2.5rem; }
@@ -288,7 +314,7 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 
 
 /* Extension catalog, added 23 December 2026 */
-.read.extpage { grid-template-columns: minmax(0, 1fr) minmax(0, 76rem) minmax(0, 1fr); }
+.read.extpage { grid-template-columns: minmax(0, 1fr) minmax(0, 84rem) minmax(0, 1fr); }
 .extgroup { margin-top: clamp(2.4rem, 5vw, 4.5rem); }
 .extgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); gap: clamp(1rem, 2.2vw, 1.8rem); align-items: start; margin-top: 1.6rem; }
 .extgrid.ours { grid-template-columns: repeat(auto-fill, minmax(min(100%, 23rem), 1fr)); }
@@ -310,7 +336,7 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 .ourown .extdetail, .lyrics .extdetail { color: var(--ink); }
 .extshots { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: .55rem; margin-top: .35rem; }
 .extshots figure { margin: 0 !important; }
-.extshot { display: block; width: 100%; height: auto; border: 3px solid var(--ink); border-radius: .6rem; background: var(--ink); image-rendering: pixelated; }
+.extshot { display: block; width: 100%; height: auto; border: 3px solid var(--ink); border-radius: .6rem; background: var(--ink); image-rendering: auto; }
 .ext .extlinks { margin-top: auto; padding-top: .65rem; font-size: .94rem; font-weight: 600; line-height: 1.35; }
 .ext .extlinks a { overflow-wrap: anywhere; }
 .ext .extnote { margin-top: .5rem; padding: .8rem .9rem; border-radius: .8rem; background: rgb(11 11 13 / .1); font-size: .95rem; }
@@ -337,6 +363,11 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 .ug-cw{width:1.000em;-webkit-mask-image:url("../assets/btn_turn_cw.svg");mask-image:url("../assets/btn_turn_cw.svg")}
 .ug-ccw{width:1.000em;-webkit-mask-image:url("../assets/btn_turn_ccw.svg");mask-image:url("../assets/btn_turn_ccw.svg")}
 
+/* The Rockbox wheel figure on the Getting started guide: the home-page Y2 with a Rockbox screen */
+.wheelmap { display: grid; gap: 1rem; justify-items: center; }
+.wheelmap .player { --w: min(100%, 21rem); margin: 0; }
+.wheelmap figcaption { text-align: center; max-width: 34em; }
+
 
 /* The how-to pages (tools/site/guides.py): the drawn front of the player, key tables, rows of screens. */
 .front { width: 100%; height: auto; }
@@ -346,13 +377,13 @@ figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 .front text { font: 700 50px var(--face); fill: var(--on); letter-spacing: -.01em; } .front .names-l text, .front .ways .l { text-anchor: end; } .front .ways text { font-size: 38px; fill: var(--ink); }
 kbd { font: inherit; } .key, .nb { white-space: nowrap; } .key .ug { margin-right: .15em; }
 .read .keys th { width: 32%; } .read .keys td { padding-right: 1.4rem; }
-@media (min-width: 62rem) { .read .keys { margin-inline: -5rem; } }
+@media (min-width: 62rem) { .read .keys { margin-inline: -7rem; } }
 @media (max-width: 55.99rem) { .read .keys td[data-th]::before { content: attr(data-th); display: block; font-size: .85em; font-weight: 700; } .read .keys th { width: auto; } }
 .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); gap: 1.8rem 1.4rem; margin-top: 2em; }
 .shots.three { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
 .read .shots figure { margin: 0; align-content: start; } .shots img { border-width: clamp(7px, .8vw, 11px); image-rendering: auto; }
-@media (min-width: 62rem) { .read .shots { margin-inline: -5rem; } }
-@media (min-resolution: 1.5dppx) { .shots img { image-rendering: pixelated; } }
+@media (min-width: 62rem) { .read .shots { margin-inline: -7rem; } }
+.capture-note { margin-top: 1.2em; font-size: 1.02rem !important; line-height: 1.45 !important; opacity: .78; max-width: 48em; }
 /* The menu maps on /finding-your-way/: three places with arrows between them, and a tree for every menu. */
 .places { list-style: none; display: grid; gap: 1.4rem; } .read ol.places { padding: 0; } .read .places li + li { margin: 0; }
 .places figure { margin: 0; } .read .places figure { margin: 0; } .read .places h3 { margin-top: .7em; } .read .places p { margin-top: .4em; }

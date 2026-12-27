@@ -3,9 +3,10 @@
 #  - "--start" returns at once with no display to draw on. The initramfs calls
 #    it before it loads the display driver and waits for it, so a version that
 #    waited for the display hung every start;
-#  - pre-boot is clean (Apple logo, or wordmark + Powered by Y2Linux), routine
-#    early phases add no status line, and after switch_root it says
-#    "Starting Iridium + vPod"; maintenance phases keep their action line.
+#  - the Apple splash (single-firmware) stays clean (logo alone) for routine
+#    phases before and after boot; the Full splash shows wordmark + tagline,
+#    then "Starting Iridium + vPod" after switch_root; maintenance phases keep
+#    their action line, and a failed start draws the Classic error page.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 poc=$(CDPATH= cd -- "$here/.." && pwd)
@@ -24,16 +25,16 @@ timeout 10 "$tmp/splash" --quiet-if-normal || :
 timeout 10 "$tmp/splash" --start || [ $? -ne 124 ] || fail "--start waits for the display: the Y2 would never start"
 [ $(($(date +%s) - begin)) -le 3 ] || fail "--start took too long"
 pkill -f "$tmp/splash" 2>/dev/null || :
-strings "$tmp/splash" | grep -q "Starting Iridium + vPod" || fail "post-boot caption is missing"
 strings "$tmp/splash" | grep -qx "Starting Iridium" && fail "old pre-boot Starting Iridium line is left"
 strings "$tmp/splash" | grep -q "Starting System" && fail "an old status line is left"
 strings "$tmp/splash" | grep -q "Hold Power for 10 seconds" && fail "old power-button instruction is left"
+strings "$tmp/splash" | grep -q "Can't Start Up" || fail "error page heading is missing"
 strings "$tmp/splash-full" | grep -q "Powered by Y2Linux" || fail "full pre-boot tagline is missing"
 strings "$tmp/splash-full" | grep -q "Starting Iridium + vPod" || fail "full post-boot caption is missing"
 
-# Rendered through the program's own test mode: pre-boot routine phases keep
-# the clean frame; switch_root then changes it to the post-boot caption, and a
-# maintenance phase changes it again.
+# Rendered through the program's own test mode: the Apple splash keeps the
+# clean logo through routine phases, before and after boot; a maintenance
+# phase and a failed start each change the frame.
 mkdir -p "$tmp/run"
 echo start > "$tmp/run/phase"
 timeout 30 "$tmp/splash" --test "$tmp/run" "$tmp/run/sock" &
@@ -45,11 +46,15 @@ sleep 1
 cmp -s "$tmp/run/frame.raw" "$tmp/a.raw" || fail "routine pre-boot phase drew a status line"
 echo media_setup > "$tmp/run/phase"
 sleep 1
-cmp -s "$tmp/run/frame.raw" "$tmp/a.raw" && fail "post-boot caption was not drawn"
-cp "$tmp/run/frame.raw" "$tmp/b.raw"
+cmp -s "$tmp/run/frame.raw" "$tmp/a.raw" || fail "routine post-boot phase drew a caption on the Apple splash"
 echo card_setup > "$tmp/run/phase"
 sleep 1
-cmp -s "$tmp/run/frame.raw" "$tmp/b.raw" && fail "maintenance caption was not drawn"
+cmp -s "$tmp/run/frame.raw" "$tmp/a.raw" && fail "maintenance caption was not drawn"
+cp "$tmp/run/frame.raw" "$tmp/b.raw"
+echo rescue > "$tmp/run/phase"
+sleep 1
+cmp -s "$tmp/run/frame.raw" "$tmp/b.raw" && fail "failed start did not draw the error page"
+cmp -s "$tmp/run/frame.raw" "$tmp/a.raw" && fail "error page equals the boot logo frame"
 kill "$pid" 2>/dev/null || :
 wait "$pid" 2>/dev/null || :
 

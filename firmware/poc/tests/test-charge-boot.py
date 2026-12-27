@@ -84,9 +84,11 @@ def main() -> int:
         assert rows["PRELOADER"]["is_download"] == "false"
         assert rows["UBOOT"]["is_download"] == "false"
 
-    # Render the five native charging frames, Charged, Connect to Power, and boot modes.
+    # Render the five native charging frames, Charged, Connect to Power, the
+    # hold hint, the error page, and boot modes.
     src = r"""
 #include "iridium-charge-render.h"
+#include "iridium-error-render.h"
 #include <stdio.h>
 static void write_ppm(const char *path, const uint32_t *buf) {
     FILE *f = fopen(path, "wb");
@@ -99,11 +101,15 @@ static void write_ppm(const char *path, const uint32_t *buf) {
 }
 int main(void) {
     static uint32_t stage[5][320*240], charged[320*240], crit[320*240], sky[320*240], boot[320*240];
+    static uint32_t hint[320*240], error[320*240];
     ir_boot_sky(sky, 320, 240, 320);
     for (int s = 0; s < 5; s++)
         ir_charge_screen(stage[s], "Charging", s, 0, 0);
     ir_charge_screen(charged, "Charged", IR_CHG_STATE_FULL, 1, 0);
     ir_charge_screen(crit, "Connect to Power", IR_CHG_STATE_EMPTY, 0, 1);
+    ir_charge_screen(hint, "Hold Power to Start", 2, 0, 0);
+    ir_error_screen(error, "Error", "Can't Start Up",
+                    "Your Y2 could not start.\nRestart it.");
     /* OSOS sprites end at y=63+142=205; nothing may draw below that. */
     const int bottom = IR_CHG_BAT_Y + IR_CHG_BAT_H;
     for (int s = 0; s < 5; s++) {
@@ -120,6 +126,8 @@ int main(void) {
     }
     write_ppm("/tmp/chg-charged.ppm", charged);
     write_ppm("/tmp/chg-critical.ppm", crit);
+    write_ppm("/tmp/chg-hint.ppm", hint);
+    write_ppm("/tmp/chg-error.ppm", error);
     ir_boot_screen_brand(boot, "Starting Iridium", 0);
     write_ppm("/tmp/boot-full.ppm", boot);
     ir_boot_screen_brand(boot, "Starting Iridium", 1);
@@ -137,7 +145,8 @@ int main(void) {
         )
         subprocess.run([str(exe)], check=True)
     names = [f"/tmp/chg-stage{i}.ppm" for i in range(5)] + [
-        "/tmp/chg-charged.ppm", "/tmp/chg-critical.ppm", "/tmp/boot-full.ppm", "/tmp/boot-apple.ppm"]
+        "/tmp/chg-charged.ppm", "/tmp/chg-critical.ppm", "/tmp/chg-hint.ppm", "/tmp/chg-error.ppm",
+        "/tmp/boot-full.ppm", "/tmp/boot-apple.ppm"]
     for name in names:
         data = Path(name).read_bytes()
         assert data.startswith(b"P6\n320 240\n255\n")
@@ -148,6 +157,9 @@ int main(void) {
     assert stages[3] == stages[3]
     assert Path("/tmp/chg-charged.ppm").read_bytes() != stages[3]
     assert Path("/tmp/chg-critical.ppm").read_bytes() != stages[0]
+    # The hint keeps the stage 2 battery frame but replaces the title.
+    assert Path("/tmp/chg-hint.ppm").read_bytes() != stages[2]
+    assert Path("/tmp/chg-error.ppm").read_bytes() != stages[0]
     assert Path("/tmp/boot-full.ppm").read_bytes() != Path("/tmp/boot-apple.ppm").read_bytes()
     print("PASS test-charge-boot")
     return 0

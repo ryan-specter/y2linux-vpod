@@ -5347,11 +5347,14 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb, 
             continue;
         }
         snprintf(host, sizeof host, "windows");
-        int go = space_page(p, in, card_mb, system_min_mb(card_mb), &want, -1, -1);
-        if (go < 0)
-            return;
-        if (!go)
-            continue;
+        int single = only_system() >= 0;
+        if (!single) {
+            int go = space_page(p, in, card_mb, system_min_mb(card_mb), &want, -1, -1);
+            if (go < 0)
+                return;
+            if (!go)
+                continue;
+        }
         char cmd[64];
         const char *confirm = fat32_only
             ? "Set up this card for Rockbox?\n\n"
@@ -5369,7 +5372,8 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb, 
             continue;
         }
         int fd = open(SPLIT_REQUEST, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-        int n = snprintf(cmd, sizeof(cmd), "stage %d %s\n", want, host);
+        int n = single ? snprintf(cmd, sizeof(cmd), "stage min %s\n", host)
+                       : snprintf(cmd, sizeof(cmd), "stage %d %s\n", want, host);
         if (fd < 0 || write(fd, cmd, (size_t)n) != n) {
             if (fd >= 0)
                 close(fd);
@@ -5379,7 +5383,10 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb, 
         }
         fsync(fd);
         close(fd);
-        logline("conduit: storage stage %d%% for %s requested; restarting", want, host);
+        if (single)
+            logline("conduit: storage stage min for %s requested; restarting", host);
+        else
+            logline("conduit: storage stage %d%% for %s requested; restarting", want, host);
         conduit_reboot(p, "Then it sets up your card. Don't take it out.");
         return;
     }
@@ -5464,6 +5471,18 @@ static void storage_page(struct panel *p, struct inputs *in)
         sscanf(out, "card %ld linux %ld %ld vpod %ld %ld vpod_percent %d",
                &card, &lin, &lin_used, &vp, &vp_used, &pct) < 6) {
         message_render(p, IR_SYM_ALERT, "iPod Space", out[0] ? last_line(out) : "Your Y2 can't read this card.");
+        page_wait(in);
+        return;
+    }
+    if (only_system() >= 0) {
+        /* Single-firmware packages give Linux only the space its programs
+         * need; there is no share to choose. */
+        char text[220];
+        snprintf(text, sizeof text,
+                 "Shared card\n\n%.1f GB for your iPod, %.1f GB for the Linux system. "
+                 "The Linux system keeps only the space its programs need.",
+                 vp / 1024.0, lin / 1024.0);
+        message_render(p, IR_SYM_CARD, "iPod Space", text);
         page_wait(in);
         return;
     }
@@ -7107,8 +7126,9 @@ static int run_emulator(struct panel *p, const char *label)
          * that starts straight into its iPod never leaves the Apple logo. */
         char status[64];
         snprintf(status, sizeof(status), "Starting %s", label);
-        /* A Classic guest start always shows the Apple logo. */
-        ir_boot_screen_brand(ui.back, status, 1);
+        /* Single-firmware packages boot under the Apple logo alone; Iridium
+         * Full keeps "Starting <guest>" when launching from its menu. */
+        ir_boot_screen_brand(ui.back, xp_single[0] ? NULL : status, 1);
         ui_present(p);
     }
 
@@ -7328,8 +7348,10 @@ int main(void)
     /* The card's settings and the extension check take a few seconds: they
      * pass under the iPod's own start-up screen. */
     if (panel.fd >= 0 && ui_open(&panel) == 0) {
-        /* Full keeps the Iridium wordmark; a one-firmware package shows Apple. */
-        ir_boot_screen_brand(ui.back, "Starting Iridium + vPod", xp_single[0] != '\0');
+        /* Full keeps the Iridium wordmark and caption; a one-firmware package
+         * shows only the Apple logo. */
+        ir_boot_screen_brand(ui.back, xp_single[0] ? NULL : "Starting Iridium + vPod",
+                             xp_single[0] != '\0');
         ui_present(&panel);
     }
 

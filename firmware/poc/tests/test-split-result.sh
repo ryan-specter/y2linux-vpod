@@ -90,7 +90,7 @@ grep -q "Settings > iPod Drive > Erase microSD Card" "$tmp/result" ||
 # The start-up screen says what is being done to the card, then goes on.
 mkdir -p "$tmp/splash"
 printf '#!/bin/sh\ncat "%s/splash/phase" > "%s/seen"\n' "$tmp" "$tmp" > "$fake"; chmod 755 "$fake"
-for want in "stage 80 mac=card_setup" "factory=card_erase" "70=card_space"; do
+for want in "stage 80 mac=card_setup" "stage min windows=card_setup" "factory=card_erase" "70=card_space"; do
     printf '%s\n' "${want%=*}" > "$tmp/request"
     IRIDIUM_SPLIT_REQUEST="$tmp/request" IRIDIUM_SPLIT_RESULT="$tmp/result" IRIDIUM_SPLIT_PHASE="$tmp/splash/phase" \
     IRIDIUM_SPLIT_LOG="$tmp/log/split.log" IRIDIUM_SPLIT_TOOL="$fake" sh "$poc/S02iridium-split" start
