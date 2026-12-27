@@ -77,7 +77,7 @@ text input.
   `size` limit, all 95 printable ASCII characters, the font fallback and the
   add-on entry point.
 - ARM: `build/better_keyboard.rock` built in `vpod-arm:latest` with
-  `arm-linux-gnueabihf-gcc`; 3532 bytes, Rockbox 4.0 ipod6g header verified
+  `arm-linux-gnueabihf-gcc`; 3408 bytes, Rockbox 4.0 ipod6g header verified
   (`api 0x66c`), no undefined symbols (no libgcc calls).
 - Not checked: running the add-on in the Rockbox guest on the Y2 or on a real
   iPod Classic; any theme other than the default.
