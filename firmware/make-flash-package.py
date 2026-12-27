@@ -1206,18 +1206,18 @@ def main() -> int:
     ap.add_argument("--classic-rockbox", type=Path, metavar="ZIP",
                     default=CLASSIC_ROCKBOX_INPUTS["ipod6g"],
                     help="the Rockbox 4.0 build for the iPod Classic 6G: staged as "
-                         "/data/podium/rb/ipod6g and the drive's /.rockbox-ipod6g "
-                         "(default: the fetched cache copy)")
+                         "/data/podium/rb/ipod6g (template .rockbox) and, when "
+                         "default, the drive's /.rockbox (default: the fetched cache copy)")
     ap.add_argument("--classic-podbox", type=Path, metavar="ZIP",
                     default=CLASSIC_ROCKBOX_INPUTS["podbox"],
                     help="PodBox's Rockbox build for the iPod Classic 6G: staged as "
-                         "/data/podium/rb/podbox and the drive's /.rockbox-podbox "
-                         "(default: the fetched cache copy)")
+                         "/data/podium/rb/podbox (template .rockbox), off the drive "
+                         "unless selected (default: the fetched cache copy)")
     ap.add_argument("--classic-rockpod", type=Path, metavar="ZIP",
                     default=CLASSIC_ROCKBOX_INPUTS["rockpod"],
                     help="RockPod's Rockbox build for the iPod Classic 6G: staged as "
-                         "/data/podium/rb/rockpod and the drive's /.rockbox-rockpod "
-                         "(default: the fetched cache copy)")
+                         "/data/podium/rb/rockpod (template .rockbox), off the drive "
+                         "unless selected (default: the fetched cache copy)")
     ap.add_argument("--package-name", metavar="NAME",
                     help="folder and zip name (default: derived from the release); useful for a "
                          "firmware package that is not called Iridium")

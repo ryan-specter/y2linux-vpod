@@ -79,15 +79,17 @@ start)
             # replacing only the latter would mix two builds, which skips every
             # song. The copy is always replaced whole. The owner's settings are
             # on the card, where iridium-rbensure keeps them.
-            for d in "$SEED"/podium/disk/.rockbox*; do
-                [ ! -s "$d/rockbox.ipod" ] || rm -rf "/data/podium/disk/${d##*/}"
+            for d in "$SEED"/podium/disk/.rockbox "$SEED"/podium/rb/.rockbox "$SEED"/podium/rb/*/.rockbox; do
+                [ -s "$d/rockbox.ipod" ] || continue
+                rel=${d#"$SEED/podium/"}
+                rm -rf "/data/podium/$rel"
             done
             while read -r sum rel; do
                 dst=/data/podium/$rel
                 was=$(awk -v r="$rel" '$2 == r { print $1; exit }' "$old")
                 case $rel in
                 flags/*) [ -n "$first" ] || continue ;;
-                disk/.rockbox*) was= ;;
+                disk/.rockbox*|rb/*/.rockbox*) was= ;;
                 esac
                 if [ -e "$dst" ]; then
                     if [ -n "$was" ]; then
@@ -100,6 +102,12 @@ start)
                 fi
                 mkdir -p "$(dirname "$dst")" && cp -a "$SEED/podium/$rel" "$dst.seed" && mv "$dst.seed" "$dst"
             done < "$SEED/SUMS"
+            # One visible Rockbox folder: clear legacy per-build folders the
+            # old package kept on the drive (rbensure also clears them on boot).
+            for d in /data/podium/disk/.rockbox-?*; do
+                [ -e "$d" ] || [ -L "$d" ] || continue
+                rm -rf "$d"
+            done
             cp "$SEED/SUMS" /data/podium/.seed-sums
             cp "$SEED/STAMP" /data/podium/.seed-stamp
             echo "podium: installed the vPod files of $(cat "$SEED/STAMP") (kept $kept of the owner's)" > /dev/kmsg
