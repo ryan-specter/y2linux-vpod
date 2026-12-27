@@ -93,13 +93,13 @@
     },
     {
       "id": "iridium-credits-help",
-      "name": "Iridium Credits + Help",
-      "description": "Get Help on Discord, report issues and read the Iridium and vPod credits. Works on iPod Classic and the Y2.",
+      "name": "Help & Credits",
+      "description": "Get Help on Discord, report issues and read the credits and donors, on About-style pages. Works on iPod Classic and the Y2.",
       "author": "Ryan Specter",
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "0.1.0",
+          "version": "0.2.0",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -107,8 +107,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "iridium-credits-help.rvx",
-            "sha256": "95c908acb05fc2f098eb0609de224f17b0cd7f4396356147e8a67ea07225109d",
-            "size": 9048
+            "sha256": "e1a4dedd5a5b04fddb250a4d22a30828c8adec1a398566cebca4833432e17f07",
+            "size": 9828
           }
         }
       ]

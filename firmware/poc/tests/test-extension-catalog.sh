@@ -100,11 +100,11 @@ printf '"defaults":["usb-debug","lock-screen","dsp","../evil","missing"]}\n' >> 
 run defaults "$tmp/policy.json" > "$tmp/out" 2>&1 || { cat "$tmp/out"; fail "defaults failed"; }
 [ "$(cat "$tmp/vol/Reprise/Extensions/dsp.rvx")" = "new dsp" ] || fail "defaults did not update an installed extension"
 [ "$(cat "$tmp/vol/Reprise/Extensions/usb-debug.rvx")" = "new usb-debug" ] || fail "defaults did not install a new default"
-[ "$(cat "$tmp/vol/Reprise/Extensions/folder-sync.rvx")" = "new folder-sync" ] || fail "defaults did not install Folder Sync"
+[ ! -e "$tmp/vol/Reprise/Extensions/folder-sync.rvx" ] || fail "defaults installed Folder Sync"
 [ ! -e "$tmp/vol/Reprise/Extensions/lock-screen.rvx" ] || fail "defaults installed an extension the owner removed"
 [ -e "$tmp/vol/Reprise/Extensions.removed/lock-screen.rvx" ] || fail "defaults cleared a removal"
 [ "$(cat "$tmp/vol/Reprise/Extensions/wifi.rvx")" = ours ] || fail "defaults touched our own extension"
-rm -f "$tmp/vol/Reprise/Extensions/usb-debug.rvx" "$tmp/vol/Reprise/Extensions/folder-sync.rvx"
+rm -f "$tmp/vol/Reprise/Extensions/usb-debug.rvx"
 echo "PASS: defaults"
 
 echo tampered > "$tmp/net/assets/usb-debug.rvx"

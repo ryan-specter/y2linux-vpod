@@ -183,13 +183,14 @@ defaults)
         [ -n "$(row "$id")" ] || continue
         [ "$(row "$id" | cut -f4)" = "$digest" ] || want "$id"
     done < "$TMP/have"
-    # The release policy's default set, and Folder Sync, which is standard on
-    # this iPod. An extension the owner removed stays removed.
+    # The release policy's default set. An extension the owner removed stays
+    # removed. Folder Sync is not in the default set; the owner can install it
+    # from Get More when needed.
     ids=$(tr '\n' ' ' < "$2" |
         sed -n 's/.*"defaults"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p' |
         tr ',' '\n' | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//' |
         grep -E '^[a-z0-9][a-z0-9-]*$' | tr '\n' ' ')
-    for id in $ids folder-sync; do
+    for id in $ids; do
         [ "$id" = "$EXCLUDE" ] && continue
         [ -n "$(row "$id")" ] || continue
         grep -qx "$id" "$TMP/removed" && continue

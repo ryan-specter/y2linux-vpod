@@ -436,7 +436,8 @@ static int radio_power_filter(const struct input_event *e)
         return 0;
     }
     if (ir_pwr_locked()) {
-        ir_pwr_host_activity();
+        if (e->code == KEY_ENTER && e->value == 1)
+            ir_pwr_host_activity();     /* Select wakes a locked page */
         return 0;
     }
     return !ir_pwr_host_activity();

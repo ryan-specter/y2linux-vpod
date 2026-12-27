@@ -2218,20 +2218,23 @@ static char hal_hold_reset(void)
  * dark screen. The panel holds the guest's own last frame (a real Classic's
  * transflective LCD needs no separate image). Returns 1 when the press must
  * not reach the guest. */
-static int hal_screen_wake_key(void)
+static int hal_screen_wake_key(int code)
 {
     if (!hal.dark)
         return 0;
+    /* Locked: only Select wakes the backlight; wheel and other keys stay dark
+     * and are swallowed. Unlocked: any key wakes and goes to the guest. */
+    if (hal.held && code != KEY_ENTER)
+        return 1;
     hal_wake_panel();
     return hal.held;
 }
 
-/* A wheel touch on a dark screen wakes the host panel for both locked and
- * unlocked guests. A locked pad touch is then swallowed by the caller; an
- * unlocked touch goes to the guest and its own backlight takes over. */
+/* A wheel touch on a dark screen wakes an unlocked guest and goes to it. A
+ * locked Classic wheel touch does not wake the panel; the caller swallows it. */
 static void hal_screen_wake_wheel(void)
 {
-    if (hal.dark)
+    if (hal.dark && !hal.held)
         hal_wake_panel();
 }
 
@@ -2612,8 +2615,8 @@ static void wheel_pad_poll(struct runtime *runtime)
     if (ev.down || ev.rows || ev.lift || ev.pos != IWP_NONE)
         wheel_pad_last_ms = now;
     int idle = (mask == 0 && now - wheel_pad_last_ms > WHEEL_PAD_IDLE_MS);
-    /* Any pad movement wakes a dark host screen, held or not. Hold then blocks
-     * the wheel in the guest: no touch reaches it, a finger that was down is
+    /* Any pad movement wakes a dark unlocked screen. Held, the wheel does not
+     * wake the panel: no touch reaches the guest, a finger that was down is
      * released, and the follower restarts for a fresh touch-down on unlock. */
     if (hal.dark && (ev.down || ev.rows || ev.pos != IWP_NONE))
         hal_screen_wake_wheel();
@@ -2780,7 +2783,7 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
          event->code == KEY_VOLUMEDOWN || event->code == KEY_UP ||
          event->code == KEY_DOWN || event->code == KEY_PAGEUP ||
          event->code == KEY_PAGEDOWN)) {
-        if (hal_screen_wake_key()) {
+        if (hal_screen_wake_key(event->code)) {
             swallow_wake_release = 1;
             swallow_wake_code = event->code;
             return;
