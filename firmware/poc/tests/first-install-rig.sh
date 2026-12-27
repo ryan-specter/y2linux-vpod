@@ -283,7 +283,7 @@ if grep -q '^/dev/' "$c/path"; then
     # Read the card as another machine would, not through the player's tools.
     mkdir -p "$c/card"
     if mount -t "$type" -o "ro,loop,offset=$offset" "$r/dev/mmcblk1p2" "$c/card" 2>> "$c/problems"; then
-        # depth 4 covers ./.rockbox-ipod6g/rocks/apps/*.rock
+        # depth 4 covers ./.rockbox/rocks/apps/*.rock
         ( cd "$c/card" && find . -maxdepth 4 | sort ) > "$c/files"
         umount "$c/card"
     fi
@@ -297,8 +297,8 @@ case "$kind" in
 rockbox)
     cp "$r/data/podium/rockbox-view/"* "$c/out/" 2>/dev/null || :
     cp "$r/data/podium/rb/$rbid/rockbox.bin" "$c/out/" 2>/dev/null || :
-    if [ -s "$c/fs" ] && grep -q '^hfsplus ' "$c/fs" && [ -d "$r/data/podium/disk/.rockbox-$rbid" ]; then
-        cp -a "$r/data/podium/disk/.rockbox-$rbid" "$c/out/" 2>/dev/null || :
+    if [ -s "$c/fs" ] && grep -q '^hfsplus ' "$c/fs" && [ -d "$r/data/podium/disk/.rockbox" ]; then
+        cp -a "$r/data/podium/disk/.rockbox" "$c/out/" 2>/dev/null || :
     fi;;
 classic)
     cp "$r/data/podium/classic-view/real/"* "$c/out/" 2>/dev/null || :
@@ -342,11 +342,11 @@ boot() {            # boot CASE CARD: the package's guest on the player's view o
             { ls -l "${2}"* "/sys/class/block/${2##*/}"*/dev 2>&1 || :; fail "$1: cannot mount HFS+ card ${2}p2"; }
         _mounted=1
         _manifest=
-        if [ -d "$o/.rockbox-$rig_rb" ]; then
+        if [ -d "$o/.rockbox" ]; then
             _manifest="$o/rockbox-folders.manifest"
-            ( cd "$o/.rockbox-$rig_rb" && find . -type f | sort | while IFS= read -r _f; do
+            ( cd "$o/.rockbox" && find . -type f | sort | while IFS= read -r _f; do
                 _f=${_f#./}
-                printf '.rockbox-%s/%s\t%s/.rockbox-%s/%s\n' "$rig_rb" "$_f" "$o" "$rig_rb" "$_f"
+                printf '.rockbox/%s\t%s/.rockbox/%s\n' "$_f" "$o" "$_f"
             done ) > "$_manifest"
         fi
     else
@@ -382,13 +382,13 @@ boot() {            # boot CASE CARD: the package's guest on the player's view o
         ( sleep 55; for k in e e e e e e '\n' '\0' e '\n' '\0'; do printf "$k"; sleep 1.5; done; sleep 30 ) |
         if [ "$_fs_type" = hfsplus ]; then
             RUNNER_TMP="$c/" VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=96 VPOD_USB_VBUS=0 \
-                CODE_RANGES=image PV=0 EXIT_ON_POWEROFF=1 ROCKBOX_ROOT=".rockbox-$rig_rb" \
+                CODE_RANGES=image PV=0 EXIT_ON_POWEROFF=1 \
                 VDISK="$c/card" VDISK_MANIFEST_EXTRA="$_manifest" PODIUM_LIBRARY=0 \
                 FRAMES_FIFO="$c/frames.fifo" \
                 timeout 160 "$runner" "$_bin" > "$c/runner.log" 2>&1 || :
         else
             RUNNER_TMP="$c/" VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=96 VPOD_USB_VBUS=0 \
-                CODE_RANGES=image PV=0 EXIT_ON_POWEROFF=1 ROCKBOX_ROOT=".rockbox-$rig_rb" \
+                CODE_RANGES=image PV=0 EXIT_ON_POWEROFF=1 \
                 FRAMES_FIFO="$c/frames.fifo" DISK_EXTENTS="$o/extents.host" DISK_WRITE=1 \
                 PODIUM_DISK_VIEW=1 PODIUM_DISK_BYTES="$(cat "$_view_size")" \
                 timeout 160 "$runner" "$_bin" "$_view_img" > "$c/runner.log" 2>&1 || :
@@ -427,7 +427,7 @@ print(f"  {best} colours on the richest of the last frames (floor {floor})")
 sys.exit(best < floor)
 PY
     # Keep the logs and frames; the player's images would fill the disk.
-    rm -rf "${c:?}/upper" "${c:?}/wk" "${c:?}/data.img" "$o/fw" "$o/.rockbox-ipod6g" "$o/.rockbox-podbox" "$o/.rockbox-rockpod"
+    rm -rf "${c:?}/upper" "${c:?}/wk" "${c:?}/data.img" "$o/fw" "$o/.rockbox" "$o/.rockbox-ipod6g" "$o/.rockbox-podbox" "$o/.rockbox-rockpod"
     echo "PASS: $1: $_label starts from the card ($n frames)"
 }
 
@@ -444,8 +444,8 @@ checks() {          # checks CASE: what the card must hold before the iPod start
         _extra="$(grep -c 'Extensions/.*rvx' "$c/files") extensions";;
     rockbox)
         grep -qx ./.rockbox "$c/files" || { cat "$c/files" | head -n 40; fail "$1: the card has no ./.rockbox"; }
-        for f in ./.rockbox-$rig_rb/rocks/apps/bluetooth.rock ./.rockbox-$rig_rb/rocks/apps/wi-fi.rock \
-                 ./.rockbox-$rig_rb/rocks/apps/youtube_music.rock; do
+        for f in ./.rockbox/rocks/apps/bluetooth.rock ./.rockbox/rocks/apps/wi-fi.rock \
+                 ./.rockbox/rocks/apps/youtube_music.rock; do
             grep -qx "$f" "$c/files" || { cat "$c/files" | head -n 40; fail "$1: the card has no $f"; }
         done
         _extra="Rockbox $rig_rb with 3 plugins";;

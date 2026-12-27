@@ -1,34 +1,67 @@
 #!/bin/sh
-# Restore missing FAT boot files before the runner takes the drive. Unlike
-# rbupdate, never replace an owner's tree or refresh unrelated add-ons.
-# An unavailable seed doesn't prevent boot. After a fork-root exit, --retry
+# Keep the single visible .rockbox folder ready before a Rockbox build starts.
+# Every build uses .rockbox; the selected build is identified by ROCKBOX_BUILD
+# (or the optional argument), and its complete template lives in internal
+# storage at /data/podium/rb/<id>/.rockbox (stock: /data/podium/rb/.rockbox).
+# When the card's .rockbox holds another build, replace it whole from that
+# template; when it already holds the build, repair only missing files and
+# keep the owner's settings, themes and media. Legacy .rockbox-<id> folders
+# are migrated (for the selected build) and removed so one folder remains.
+# An unavailable seed does not prevent boot. After a failed start, --retry
 # asks whether anything was actually repaired before restarting the guest.
 set -eu
 
 DATA=${IRIDIUM_RB_DATA:-/data/podium}
+RB_DIR=${IRIDIUM_RB_DIR:-$DATA/rb}
 RUN=${IRIDIUM_RB_RUN:-/run}
 MOUNTS=${IRIDIUM_RB_MOUNTS:-/proc/mounts}
 LOG=${IRIDIUM_RBENSURE_LOG:-$DATA/logs/rbensure.log}
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 DISK=${IRIDIUM_RB_DISK:-$DATA/disk}
-boot=${ROCKBOX_ROOT:-.rockbox}
 skip=0
+build=
 [ -z "${IRIDIUM_RB_MOUNT:-}" ] || exit 2
-case "${1:-}" in
-    --retry) skip=1 ;;
-    default) boot=.rockbox ;;
-    '') ;;
-    *) boot=.rockbox-$1 ;;
-esac
-case "$boot" in
-    .rockbox) set -- .rockbox ;;
-    .rockbox-?*)
-        id=${boot#.rockbox-}
-        case "$id" in *[!a-z0-9-]*) exit 2 ;; esac
-        [ "${#id}" -le 32 ] || exit 2
-        set -- "$boot" .rockbox ;;
-    *) exit 2 ;;
-esac
+for arg do
+    case "$arg" in
+        --retry) skip=1 ;;
+        default|.rockbox) build= ;;
+        .rockbox-*) build=${arg#.rockbox-} ;;
+        *) build=$arg ;;
+    esac
+done
+if [ -z "$build" ] && [ -n "${ROCKBOX_BUILD:-}" ]; then
+    build=$ROCKBOX_BUILD
+fi
+if [ -z "$build" ] && [ -n "${ROCKBOX_ROOT:-}" ]; then
+    case "$ROCKBOX_ROOT" in
+        .rockbox-?*) build=${ROCKBOX_ROOT#.rockbox-} ;;
+    esac
+fi
+if [ -n "$build" ]; then
+    case "$build" in
+        *[!a-z0-9-]*) exit 2 ;;
+    esac
+    [ "${#build}" -le 32 ] || exit 2
+fi
+
+# The selected build's internal template. Older installs kept build trees at
+# /data/podium/disk/.rockbox-<id>; accept that only as a fallback source.
+source=
+if [ -n "$build" ]; then
+    for candidate in "$RB_DIR/$build/.rockbox" "$DISK/.rockbox-$build"; do
+        if [ -d "$candidate" ] && [ ! -L "$candidate" ] && [ -s "$candidate/rockbox.ipod" ]; then
+            source=$candidate
+            break
+        fi
+    done
+else
+    for candidate in "$RB_DIR/.rockbox" "$DISK/.rockbox"; do
+        if [ -d "$candidate" ] && [ ! -L "$candidate" ] && [ -s "$candidate/rockbox.ipod" ]; then
+            source=$candidate
+            break
+        fi
+    done
+fi
 
 # Log recovery only; no log write on a normal boot.
 log() {
@@ -47,6 +80,7 @@ idle() {
     for state in "$RUN"/iridium/vpod*.loop; do
         [ ! -e "$state" ] || [ "$state" = "$own" ] || return 1
     done
+    return 0
 }
 
 # Verify the kernel's mount, not just a successful command or a writable
@@ -71,14 +105,14 @@ release() {
 # Clean up only our own scratch paths, on failure or interruption too.
 # shellcheck disable=SC2329 # Called by the EXIT trap.
 cleanup() {
-    [ -z "$stage" ] || rm -rf "$stage"
+    [ -z "${stage:-}" ] || rm -rf "$stage"
     if [ "$active" = 1 ] || [ -e "$own" ]; then release || exit 1; fi
     rmdir "$MNT" || exit 1
 }
 
 # A copy that stopped after rockbox.ipod still boots, on the wrong default
 # theme and icons. The card tree has a hole when a top-level entry of the
-# internal build is missing, or a staged directory with files is empty.
+# template is missing, or a staged directory with files is empty.
 partial() {
     for path in "$1"/* "$1"/.[!.]* "$1"/..?*; do
         [ -e "$path" ] || continue
@@ -98,26 +132,6 @@ partial() {
     return 1
 }
 
-# Check again after changing mounts. A folder with a boot file is compared with its own
-# internal copy only: another fork has other files, so it says nothing about holes. A
-# missing stock tree can use the selected fork's bundled copy, as in rbupdate's
-# ensure_stock.
-needed() {
-    target=$MNT/$1
-    [ ! -L "$target" ] && [ ! -L "$target/rockbox.ipod" ] || return 1
-    [ ! -e "$target" ] || [ -d "$target" ] || return 1
-    [ ! -e "$target/rockbox.ipod" ] || [ -f "$target/rockbox.ipod" ] || return 1
-    source=$DISK/$1
-    [ -s "$target/rockbox.ipod" ] || [ -s "$source/rockbox.ipod" ] || source=$DISK/$boot
-    if [ -L "$source" ] || [ -L "$source/rockbox.ipod" ] ||
-        [ ! -f "$source/rockbox.ipod" ] || [ ! -s "$source/rockbox.ipod" ]; then
-        [ -s "$target/rockbox.ipod" ] || log "no internal copy for $1"
-        return 1
-    fi
-    # A non-empty boot file alone does not prove the folder is whole.
-    [ ! -s "$target/rockbox.ipod" ] || partial "$source" "$target"
-}
-
 # The openers for the wireless pages that an earlier Iridium put into every Rockbox folder,
 # 56 bytes each. The add-ons for Bluetooth, Wi-Fi and YouTube Music took their place.
 old_openers() {
@@ -131,7 +145,7 @@ clear_openers() {
     old_openers "$1" | while IFS= read -r old; do rm -f "$old"; done
 }
 
-# Copy what is missing from the internal tree $1 into $2, and nothing else: settings,
+# Copy what is missing from the internal template $1 into $2, and nothing else: settings,
 # themes and media stay as they are. Each piece goes through the scratch folder, so a copy
 # that stops leaves no half file behind. The boot file is left to the caller. After each
 # piece a line for the start page says how far it is (podium-emulator, run_progress_cmd).
@@ -152,6 +166,8 @@ fill() {
     done
 }
 
+[ -n "$source" ] && clear_openers "$source"
+
 # Hold iridium-vpod's own lock across both mounts, including the gap.
 mkdir -p "$RUN/iridium"
 exec 8>"$RUN/iridium/vpod-mount.lock"
@@ -167,39 +183,105 @@ idle || exit 1
 "$VPOD" mount "$MNT" ro 0 0 || exit "$skip"
 active=1
 mounted ro || exit 1
-repair=0
-for folder do
-    clear_openers "$DISK/$folder"
-    if [ -n "$(old_openers "$MNT/$folder")" ] || needed "$folder"; then repair=1; fi
+
+target=$MNT/.rockbox
+legacy=
+if [ -n "$build" ] && [ -d "$MNT/.rockbox-$build" ] && [ ! -L "$MNT/.rockbox-$build" ] &&
+   [ -s "$MNT/.rockbox-$build/rockbox.ipod" ]; then
+    legacy=$MNT/.rockbox-$build
+fi
+mode=
+if [ -n "$source" ]; then
+    if [ ! -e "$target" ] || [ ! -d "$target" ] || [ -L "$target" ] ||
+       [ ! -s "$target/rockbox.ipod" ] || [ -L "$target/rockbox.ipod" ]; then
+        if [ -n "$legacy" ]; then mode=legacy; else mode=install; fi
+    elif ! cmp -s "$target/rockbox.ipod" "$source/rockbox.ipod"; then
+        if [ -n "$legacy" ]; then mode=legacy; else mode=switch; fi
+    elif partial "$source" "$target"; then
+        mode=fill
+    fi
+elif [ -n "$legacy" ]; then
+    if [ ! -s "$target/rockbox.ipod" ] || ! cmp -s "$target/rockbox.ipod" "$legacy/rockbox.ipod"; then
+        mode=legacy
+    fi
+fi
+legacy_any=0
+for d in "$MNT"/.rockbox-?*; do
+    if [ -e "$d" ] || [ -L "$d" ]; then legacy_any=1; fi
 done
+repair=0
+[ -z "$mode" ] || repair=1
+[ "$legacy_any" = 0 ] || repair=1
+[ -z "$(old_openers "$target" 2>/dev/null || :)" ] || repair=1
 [ "$repair" = 1 ] || exit "$skip"
+log "preparing .rockbox for ${build:-stock}: $mode"
 
 release || exit 1
 idle || exit 1
 "$VPOD" mount "$MNT" rw 0 0 || exit "$skip"
 active=1
-for folder do
-    idle && mounted rw || exit 1
-    # Block-device mtimes don't invalidate snapshots.
-    if [ -n "$(old_openers "$MNT/$folder")" ]; then
-        touch "$DATA/vpod-sync.stamp"
-        clear_openers "$MNT/$folder"
+idle && mounted rw || exit 1
+touch "$DATA/vpod-sync.stamp"
+
+if [ -n "$mode" ]; then
+    if [ "$mode" = legacy ]; then
+        src_use=$legacy
+    else
+        src_use=$source
     fi
-    needed "$folder" || continue
-    # Publish the boot file last so a failed copy is still repairable on the next start.
-    touch "$DATA/vpod-sync.stamp"
-    stage=$(mktemp -d "$MNT/.rbcopy.XXXXXX")
-    files=$(find "$source" -type f | wc -l) copied=0
-    [ -d "$target" ] || mkdir "$target"
-    fill "$source" "$target" || exit 1
-    if [ ! -s "$target/rockbox.ipod" ]; then
-        cp "$source/rockbox.ipod" "$stage/image"
-        [ -s "$stage/image" ] && idle && mounted rw || exit 1
-        mv -f "$stage/image" "$target/rockbox.ipod"
+    if [ ! -s "$src_use/rockbox.ipod" ]; then
+        log "no usable source for .rockbox (${build:-stock})"
+        exit 1
     fi
-    rm -rf "$stage"
-    stage=
-    log "restored $folder"
-    skip=0
+    if [ "$mode" = fill ]; then
+        stage=$(mktemp -d "$MNT/.rbcopy.XXXXXX")
+        files=$(find "$source" -type f | wc -l) copied=0
+        [ -d "$target" ] || mkdir "$target"
+        fill "$source" "$target" || exit 1
+        if [ ! -s "$target/rockbox.ipod" ]; then
+            cp "$source/rockbox.ipod" "$stage/image"
+            [ -s "$stage/image" ] && idle && mounted rw || exit 1
+            mv -f "$stage/image" "$target/rockbox.ipod"
+        fi
+        rm -rf "$stage"
+        stage=
+    else
+        printf '@progress 30 Copying Rockbox files\n'
+        stage=$(mktemp -d "$MNT/.rbcopy.XXXXXX")
+        if ! cp -a "$src_use/." "$stage/"; then
+            rm -rf "$stage"
+            stage=
+            log "failed to copy ${build:-stock} into .rockbox"
+            exit 1
+        fi
+        if [ ! -s "$stage/rockbox.ipod" ]; then
+            rm -rf "$stage"
+            stage=
+            log "copied template has no rockbox.ipod"
+            exit 1
+        fi
+        printf '@progress 90 Finishing Rockbox\n'
+        bak=$MNT/.rbold.$$
+        rm -rf "$bak"
+        if [ -e "$target" ] || [ -L "$target" ]; then
+            mv "$target" "$bak" || { rm -rf "$stage"; stage=; exit 1; }
+        fi
+        if ! mv "$stage" "$target"; then
+            [ -e "$bak" ] && mv "$bak" "$target" || :
+            stage=
+            log "failed to put ${build:-stock} in place"
+            exit 1
+        fi
+        stage=
+        rm -rf "$bak"
+    fi
+    log "installed .rockbox for ${build:-stock} ($mode)"
+fi
+
+clear_openers "$target" 2>/dev/null || :
+for d in "$MNT"/.rockbox-?*; do
+    [ -e "$d" ] || [ -L "$d" ] || continue
+    rm -rf "$d"
 done
+skip=0
 exit "$skip"

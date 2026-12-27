@@ -95,11 +95,11 @@ def main() -> None:
         installer.stage_rockbox_builds(stage, [f"podbox={zip1}=PodBox|A FORK", f"rockpod={zip2}"])
         disk = stage / "data/podium/disk"
 
-        # Each build's folder holds exactly its own files plus the shims.
+        # Each build's template holds exactly its own files plus the shims.
         for ident, files in (("podbox", files1), ("rockpod", files2)):
-            folder = disk / f".rockbox-{ident}"
+            folder = stage / f"data/podium/rb/{ident}/.rockbox"
             if not folder.is_dir():
-                fail(f"{ident}: no .rockbox-{ident} folder was staged")
+                fail(f"{ident}: no internal .rockbox template was staged")
             got = read_tree(folder)
             want = set(files) | shims(installer, files)
             # RockPod's zip has no config of its own: its bundled theme is
@@ -143,10 +143,9 @@ def main() -> None:
                         words[5] == words[2] + 28 and words[6] == 0x100):
                     fail(f"{ident}: {name} has a malformed hypercall plugin header")
 
-        # Staging forks must not create or overwrite the stock folder: the
-        # stock build's files come from its own zip.
-        if (disk / ".rockbox").exists():
-            fail("staging forks wrote a stock .rockbox folder")
+        # Staging forks must not put per-build folders on the visible drive.
+        if (disk / ".rockbox").exists() or list(disk.glob(".rockbox-*")) if disk.exists() else False:
+            fail("staging forks wrote a Rockbox folder on the visible drive")
 
         # A zip for another iPod model is refused instead of half-staged.
         wrong = tmp / "wrong.zip"

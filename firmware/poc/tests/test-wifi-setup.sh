@@ -120,9 +120,12 @@ grep -q '^wifi-power\|^wifi-scan' "$tmp/log-joined" &&
     fail "a connected player was switched or scanned"
 pass "an already connected player passes straight through"
 
-# Settings Wi-Fi join and Bluetooth Connected must wait and name Select.
-grep -q 'Connected\\n\\nPress {OK} to continue' "$poc/podium-radio.c" ||
-    fail "a Connected page does not tell the owner to press Select"
+# Settings Wi-Fi join and Bluetooth Connected show the RepriseOS result
+# dialog: a Connected heading and name behind an OK button.
+grep -q 'result_dialog("Wi-Fi", IR_SYM_WIFI, "Connected"' "$poc/podium-radio.c" ||
+    fail "Settings Wi-Fi join does not show the Connected result dialog"
+grep -q 'result_dialog("Bluetooth", IR_SYM_DONE, ok_heading' "$poc/podium-radio.c" ||
+    fail "Bluetooth connect does not show the Connected result dialog"
 grep -n 'message(IR_SYM_WIFI, "Wi-Fi", "Connected", 2000)' "$poc/podium-radio.c" &&
     fail "Settings Wi-Fi join still auto-dismisses Connected"
 grep -n 'Music now plays through this device.", 2500' "$poc/podium-radio.c" &&
@@ -139,7 +142,7 @@ grep -n 'Choose a network to continue.", 3500' "$poc/podium-radio.c" &&
     fail "YouTube Music Connect to Wi-Fi still auto-dismisses"
 grep -n 'download from Get More.", 3500' "$poc/podium-radio.c" &&
     fail "Get More Connect to Wi-Fi still auto-dismisses"
-grep -q 'No networks found", 2500' "$poc/podium-radio.c" ||
-    fail "No networks found should stay a short toast"
+grep -q 'add(it, &n, 0, 0, NULL, "No networks found")' "$poc/podium-radio.c" ||
+    fail "No networks found should stay a short list row"
 
 echo "test-wifi-setup: PASS"

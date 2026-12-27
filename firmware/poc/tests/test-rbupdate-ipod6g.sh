@@ -1,7 +1,8 @@
 #!/bin/sh
-# test-rbupdate-ipod6g: iridium-rbupdate ipod6g writes rb/ipod6g/rockbox.bin
-# and .rockbox-ipod6g on the drive from a zip archive, and restores
-# .rockbox-ipod6g offline from /data/podium/disk with --from-disk.
+# Test iridium-rbupdate: a build download updates /data/podium/rb/<id>/rockbox.bin
+# and its internal .rockbox template, and installs the single visible .rockbox
+# folder on the card. --from-disk restores or switches .rockbox from the
+# internal template, without a download.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
@@ -19,73 +20,62 @@ IRIDIUM_RB_URL="file://$tmp/rb.zip" IRIDIUM_RB_DIR="$tmp/rb" \
 IRIDIUM_RB_MOUNT="$tmp/mnt" IRIDIUM_FETCH="$here/../iridium-fetch" sh "$here/../iridium-rbupdate" ipod6g > "$tmp/out" 2>&1 ||
     { cat "$tmp/out"; fail "rbupdate ipod6g failed"; }
 grep -q "updated ipod6g" "$tmp/out" || { cat "$tmp/out"; fail "no updated ipod6g line"; }
+grep -q "@progress 100" "$tmp/out" || { cat "$tmp/out"; fail "no completion progress"; }
 [ "$(cat "$tmp/rb/ipod6g/rockbox.bin")" = "PAYLOAD-RB6G" ] || fail "rockbox.bin header not stripped"
-[ -s "$tmp/mnt/.rockbox-ipod6g/rockbox.ipod" ] || fail ".rockbox-ipod6g not copied"
-[ -s "$tmp/mnt/.rockbox-ipod6g/config.cfg" ] || fail "config.cfg not copied"
-[ -s "$tmp/mnt/.rockbox/rockbox.ipod" ] || fail "stock .rockbox not mirrored"
-[ -s "$tmp/mnt/.rockbox/config.cfg" ] || fail "stock .rockbox is incomplete"
-[ ! -e "$tmp/rb/rockbox.bin" ] || fail "6G build touched default folder"
+[ -s "$tmp/rb/ipod6g/.rockbox/rockbox.ipod" ] || fail "internal template was not updated"
+[ -s "$tmp/mnt/.rockbox/rockbox.ipod" ] || fail ".rockbox not copied to the card"
+[ -s "$tmp/mnt/.rockbox/config.cfg" ] || fail "config.cfg not copied"
+[ ! -e "$tmp/mnt/.rockbox-ipod6g" ] || fail "a visible .rockbox-ipod6g folder was made"
+[ ! -e "$tmp/rb/rockbox.bin" ] || fail "6G build touched the stock root"
 
-# --from-disk restores the folder without a download and leaves the card's
-# other files alone; an existing folder is never overwritten.
-mkdir -p "$tmp/disk/.rockbox-ipod6g/rocks" "$tmp/mnt2"
-cp -a "$tmp/mnt/.rockbox-ipod6g/." "$tmp/disk/.rockbox-ipod6g/"
-printf 'rocks\n' > "$tmp/disk/.rockbox-ipod6g/rocks/apps.txt"
+# --from-disk restores .rockbox without a download, leaves card media alone,
+# and removes a legacy per-build folder.
+mkdir -p "$tmp/rb/ipod6g/.rockbox/rocks" "$tmp/mnt2/.rockbox-old"
+printf 'rocks\n' > "$tmp/rb/ipod6g/.rockbox/rocks/apps.txt"
 printf 'keep\n' > "$tmp/mnt2/keep.txt"
+printf 'old\n' > "$tmp/mnt2/.rockbox-old/stale"
+printf 'song\n' > "$tmp/mnt2/Music.mp3"
 IRIDIUM_RB_DIR="$tmp/rb" IRIDIUM_RB_MOUNT="$tmp/mnt2" \
-IRIDIUM_RB_SOURCE="$tmp/disk/.rockbox-ipod6g" IRIDIUM_FETCH=/bin/false \
-sh "$here/../iridium-rbupdate" ipod6g --from-disk > "$tmp/out2" 2>&1 ||
+IRIDIUM_FETCH=/bin/false sh "$here/../iridium-rbupdate" ipod6g --from-disk > "$tmp/out2" 2>&1 ||
     { cat "$tmp/out2"; fail "rbupdate --from-disk failed"; }
 grep -q "@progress 30 Copying Rockbox files" "$tmp/out2" ||
     { cat "$tmp/out2"; fail "no copy progress line"; }
 grep -q "restored ipod6g" "$tmp/out2" ||
     { cat "$tmp/out2"; fail "no restored ipod6g line"; }
-[ -s "$tmp/mnt2/.rockbox-ipod6g/rockbox.ipod" ] || fail "--from-disk did not restore rockbox.ipod"
-[ -s "$tmp/mnt2/.rockbox-ipod6g/rocks/apps.txt" ] || fail "--from-disk did not restore subfolders"
-[ -s "$tmp/mnt2/.rockbox/rockbox.ipod" ] || fail "--from-disk did not create stock .rockbox"
+[ -s "$tmp/mnt2/.rockbox/rockbox.ipod" ] || fail "--from-disk did not restore rockbox.ipod"
+[ -s "$tmp/mnt2/.rockbox/rocks/apps.txt" ] || fail "--from-disk did not restore subfolders"
+[ ! -e "$tmp/mnt2/.rockbox-old" ] || fail "--from-disk left a legacy .rockbox-* folder"
 [ "$(cat "$tmp/mnt2/keep.txt")" = keep ] || fail "--from-disk changed another card file"
+[ "$(cat "$tmp/mnt2/Music.mp3")" = song ] || fail "--from-disk changed media"
 [ -z "$(find "$tmp/mnt2" -maxdepth 1 -name '.rbcopy-*' -print)" ] || fail "temporary copy left on card"
 
-# A card that already has the fork folder but no stock .rockbox (the first
-# boot after flashing) is repaired without overwriting the fork folder.
-mkdir -p "$tmp/mnt4/.rockbox-ipod6g"
-cp -a "$tmp/disk/.rockbox-ipod6g/." "$tmp/mnt4/.rockbox-ipod6g/"
-printf 'existing\n' > "$tmp/mnt4/.rockbox-ipod6g/user.cfg"
-IRIDIUM_RB_DIR="$tmp/rb" IRIDIUM_RB_MOUNT="$tmp/mnt4" \
-IRIDIUM_RB_SOURCE="$tmp/disk/.rockbox-ipod6g" IRIDIUM_FETCH=/bin/false \
-sh "$here/../iridium-rbupdate" ipod6g --from-disk > "$tmp/out4" 2>&1 ||
-    { cat "$tmp/out4"; fail "rbupdate --from-disk did not repair missing .rockbox"; }
-grep -q "restored ipod6g" "$tmp/out4" || { cat "$tmp/out4"; fail "no restored line for repair"; }
-[ -s "$tmp/mnt4/.rockbox/rockbox.ipod" ] || fail "repair did not create stock .rockbox"
-[ "$(cat "$tmp/mnt4/.rockbox-ipod6g/user.cfg")" = existing ] ||
-    fail "repair overwrote the fork folder"
-[ -z "$(find "$tmp/mnt4" -maxdepth 1 -name '.rbstock-*' -print)" ] || fail "repair left a temporary stock folder"
+# Asking to restore the build already in .rockbox does not overwrite it
+# (the owner's settings there are kept).
+printf 'mine\n' > "$tmp/mnt2/.rockbox/user.cfg"
 IRIDIUM_RB_DIR="$tmp/rb" IRIDIUM_RB_MOUNT="$tmp/mnt2" \
-IRIDIUM_RB_SOURCE="$tmp/disk/.rockbox-ipod6g" IRIDIUM_FETCH=/bin/false \
-sh "$here/../iridium-rbupdate" ipod6g --from-disk > "$tmp/out3" 2>&1 &&
-    fail "--from-disk overwrote an existing folder"
-grep -q "already on the vPod drive" "$tmp/out3" ||
+IRIDIUM_FETCH=/bin/false sh "$here/../iridium-rbupdate" ipod6g --from-disk > "$tmp/out3" 2>&1 &&
+    fail "--from-disk overwrote an existing .rockbox"
+grep -q "already has this build on the vPod drive" "$tmp/out3" ||
     { cat "$tmp/out3"; fail "no already-present error"; }
+[ "$(cat "$tmp/mnt2/.rockbox/user.cfg")" = mine ] || fail "refused restore changed settings"
 
-# A folder without rockbox.ipod is what a half-finished copy leaves. It is
-# replaced by the complete internal copy; music and other files stay, and no
-# backup or staging folder is left behind.
-mkdir -p "$tmp/mnt5/.rockbox-ipod6g/rocks" "$tmp/mnt5/Music"
-printf 'half\n' > "$tmp/mnt5/.rockbox-ipod6g/rocks/half.rock"
+# A .rockbox holding another build, or a half-copied one, is replaced from
+# the template; music and other files stay, and no backup or staging folder
+# is left behind.
+mkdir -p "$tmp/mnt5/.rockbox/rocks" "$tmp/mnt5/Music"
+printf 'half\n' > "$tmp/mnt5/.rockbox/rocks/half.rock"
 printf 'song\n' > "$tmp/mnt5/Music/song.mp3"
 IRIDIUM_RB_DIR="$tmp/rb" IRIDIUM_RB_MOUNT="$tmp/mnt5" \
-IRIDIUM_RB_SOURCE="$tmp/disk/.rockbox-ipod6g" IRIDIUM_FETCH=/bin/false \
-sh "$here/../iridium-rbupdate" ipod6g --from-disk > "$tmp/out5" 2>&1 ||
-    { cat "$tmp/out5"; fail "--from-disk did not replace a half-copied folder"; }
-[ -s "$tmp/mnt5/.rockbox-ipod6g/rockbox.ipod" ] || fail "the half-copied folder has no rockbox.ipod"
-[ ! -e "$tmp/mnt5/.rockbox-ipod6g/rocks/half.rock" ] || fail "the half-copied files stayed"
-[ "$(cat "$tmp/mnt5/Music/song.mp3")" = song ] || fail "replacing the folder touched the music"
+IRIDIUM_FETCH=/bin/false sh "$here/../iridium-rbupdate" ipod6g --from-disk > "$tmp/out5" 2>&1 ||
+    { cat "$tmp/out5"; fail "--from-disk did not replace a half-copied .rockbox"; }
+[ -s "$tmp/mnt5/.rockbox/rockbox.ipod" ] || fail "the replaced .rockbox has no rockbox.ipod"
+[ ! -e "$tmp/mnt5/.rockbox/rocks/half.rock" ] || fail "the half-copied files stayed"
+[ "$(cat "$tmp/mnt5/Music/song.mp3")" = song ] || fail "replacing .rockbox touched the music"
 [ -z "$(find "$tmp/mnt5" -maxdepth 1 \( -name '*.bak.*' -o -name '.rbcopy-*' \) -print)" ] ||
-    fail "replacing the folder left a backup or staging folder"
+    fail "replacing .rockbox left a backup or staging folder"
 
-# PodBox and RockPod: each fork updates into its own folder and drive folder,
-# prints download progress with its name, and can use the URL staged by the
-# package when no --url/IRIDIUM_RB_URL is given.
+# PodBox and RockPod: each fork updates its own template and the same visible
+# .rockbox, prints progress with its name, and uses its staged URL file.
 python3 - "$tmp/podbox.zip" "$tmp/rockpod.zip" <<'PY'
 import sys, zipfile
 for path, tag in zip(sys.argv[1:], (b"PAYLOAD-PODBOX", b"PAYLOAD-ROCKPOD")):
@@ -102,13 +92,12 @@ sh "$here/../iridium-rbupdate" podbox > "$tmp/pb-out" 2>&1 ||
 grep -q "updated podbox" "$tmp/pb-out" || { cat "$tmp/pb-out"; fail "no updated podbox line"; }
 grep -q "@download .*PodBox" "$tmp/pb-out" ||
     { cat "$tmp/pb-out"; fail "no PodBox download progress"; }
-grep -q "@progress 100" "$tmp/pb-out" ||
-    { cat "$tmp/pb-out"; fail "no completion progress"; }
 [ "$(cat "$tmp/rb2/podbox/rockbox.bin")" = "PAYLOAD-PODBOX" ] ||
     fail "podbox rockbox.bin header not stripped"
-[ -s "$tmp/mnt-pb/.rockbox-podbox/rockbox.ipod" ] || fail ".rockbox-podbox not copied"
-[ -s "$tmp/mnt-pb/.rockbox/rockbox.ipod" ] || fail "podbox did not mirror stock .rockbox"
-[ ! -e "$tmp/mnt-pb/.rockbox-ipod6g" ] || fail "podbox touched .rockbox-ipod6g"
+[ -s "$tmp/rb2/podbox/.rockbox/rockbox.ipod" ] || fail "podbox template was not updated"
+[ -s "$tmp/mnt-pb/.rockbox/rockbox.ipod" ] || fail "podbox did not install .rockbox"
+[ ! -e "$tmp/mnt-pb/.rockbox-podbox" ] || fail "podbox made a visible .rockbox-podbox"
+[ ! -e "$tmp/rb2/podbox/url" ] || fail "podbox test unexpectedly wrote a url file"
 printf 'file://%s\n' "$tmp/rockpod.zip" > "$tmp/rb2/rockpod/url"
 IRIDIUM_RB_DIR="$tmp/rb2" IRIDIUM_RB_MOUNT="$tmp/mnt-rp" \
 IRIDIUM_FETCH="$here/../iridium-fetch" \
@@ -119,11 +108,9 @@ grep -q "@download .*RockPod" "$tmp/rp-out" ||
     { cat "$tmp/rp-out"; fail "no RockPod download progress"; }
 [ "$(cat "$tmp/rb2/rockpod/rockbox.bin")" = "PAYLOAD-ROCKPOD" ] ||
     fail "rockpod rockbox.bin header not stripped"
-[ -s "$tmp/mnt-rp/.rockbox-rockpod/rockbox.ipod" ] || fail ".rockbox-rockpod not copied"
-[ -s "$tmp/mnt-rp/.rockbox/rockbox.ipod" ] || fail "rockpod did not mirror stock .rockbox"
+[ -s "$tmp/mnt-rp/.rockbox/rockbox.ipod" ] || fail "rockpod did not install .rockbox"
+[ ! -e "$tmp/mnt-rp/.rockbox-rockpod" ] || fail "rockpod made a visible .rockbox-rockpod"
 
-# The published update sources: Rockbox 6G from the Rockbox 4.0 release, the
-# forks from their own latest GitHub releases.
 for want in \
     'https://download.rockbox.org/release/4.0/rockbox-ipod6g-4.0.zip' \
     'https://github.com/anthonyfletcher/podbox/releases/latest/download/rockbox-ipod6g.zip' \
@@ -133,6 +120,7 @@ done
 
 # A failed download names a cause and does not replace the packaged build.
 printf 'PACKAGED\n' > "$tmp/rb/ipod6g/rockbox.bin"
+printf 'PACKAGED\n' > "$tmp/rb/ipod6g/.rockbox/rockbox.ipod"
 IRIDIUM_RB_DIR="$tmp/rb" IRIDIUM_RB_MOUNT="$tmp/mnt" IRIDIUM_FETCH=/bin/false \
 IRIDIUM_RB_URL="https://example.invalid/rockbox.zip" \
 sh "$here/../iridium-rbupdate" ipod6g > "$tmp/off" 2>&1 &&
@@ -141,9 +129,6 @@ grep -q "Check your Wi-Fi" "$tmp/off" && fail "generic Wi-Fi download error: $(c
 grep -Eq "Wi-Fi is not connected|cannot reach the internet|download failed" "$tmp/off" ||
     fail "offline rbupdate did not name the cause: $(cat "$tmp/off")"
 [ "$(cat "$tmp/rb/ipod6g/rockbox.bin")" = "PACKAGED" ] || fail "failed download replaced rockbox.bin"
-mkdir -p "$tmp/mnt3"
-IRIDIUM_RB_DIR="$tmp/rb" IRIDIUM_RB_MOUNT="$tmp/mnt3" \
-IRIDIUM_RB_SOURCE="$tmp/disk/.rockbox-ipod6g" IRIDIUM_FETCH=/bin/false \
-sh "$here/../iridium-rbupdate" ipod6g --from-disk > "$tmp/seed" 2>&1 ||
-    { cat "$tmp/seed"; fail "from-disk after a failed download"; }
-echo "rbupdate ipod6g tests passed"
+[ "$(cat "$tmp/rb/ipod6g/.rockbox/rockbox.ipod")" = "PACKAGED" ] || fail "failed download replaced template"
+
+echo "test-rbupdate-ipod6g: PASS"

@@ -829,6 +829,14 @@ refresh_rockbox_addons() { # [MOUNT]
     if [ -n "${1:-}" ] && [ "$rbdisk" != "$1" ] && [ -d "$rbdisk" ]; then
         "$helper" --all "$rbdisk" >/dev/null 2>&1 || :
     fi
+    # Inactive build templates live under /data/podium/rb/<id>/.rockbox and
+    # must receive the same add-ons as the visible folder.
+    local rbrb=${IRIDIUM_RB_DIR:-/data/podium/rb}
+    for rbroot in "$rbrb" "$rbrb"/*/; do
+        rbroot=${rbroot%/}
+        [ -d "$rbroot/.rockbox" ] || continue
+        "$helper" --all "$rbroot" >/dev/null 2>&1 || :
+    done
     return 0
 }
 

@@ -490,9 +490,9 @@ def check_one_build(path: Path, z: zipfile.ZipFile, ipod: bytes) -> None:
 def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox",
                  model: bytes = ROCKBOX_MODEL) -> bytes:
     """Unpack the Rockbox zip's .rockbox folder into the staged vPod drive as
-    folder (".rockbox" for the stock build, ".rockbox-<id>" for another
-    build: the runtime shows that build its own folder as /.rockbox) and
-    return the bare firmware (rockbox.ipod without its 8-byte header).
+    folder (always ".rockbox": every build keeps its files in the folder its
+    own firmware expects, and only the active build is on the visible drive)
+    and return the bare firmware (rockbox.ipod without its 8-byte header).
 
     ``model`` is the four-byte tag the build must carry: ``ipvd`` for the
     iPod Video, ``ip6g`` for the Classic 6G. It is the guest's own model byte,
@@ -543,8 +543,9 @@ BUILD_ID = re.compile(r"^[a-z0-9-]{1,32}$")
 def parse_rockbox_build(text: str) -> tuple[str, Path, str, str]:
     """Parse --rockbox-build ID=ZIP[=LABEL[|DESCRIPTION[|URL]]] into (id, zip,
     label file text, URL). The player updates the build from URL (Settings >
-    Software Update); a build without one shows no update row. The id names /data/podium/rb/<id>/ and the drive's
-    /.rockbox-<id>, so it is letters, digits and '-' only."""
+    Software Update); a build without one shows no update row. The id names
+    /data/podium/rb/<id>/ (binary, label and .rockbox template), so it is
+    letters, digits and '-' only."""
     parts = text.split("=", 2)
     if len(parts) < 2 or not BUILD_ID.match(parts[0]):
         raise SystemExit(f"--rockbox-build {text}: expected ID=ZIP[=LABEL], ID of a-z 0-9 -")
@@ -556,12 +557,22 @@ def parse_rockbox_build(text: str) -> tuple[str, Path, str, str]:
 
 
 def stage_rockbox_builds(stage: Path, builds: list[str]) -> None:
-    """Stage other Rockbox builds beside the stock one: the firmware and the
-    selector's label in data/podium/rb/<id>/, the build's folder as
-    /.rockbox-<id> of the vPod drive."""
+    """Stage other Rockbox builds beside the stock one: the firmware, the
+    selector's label and the complete .rockbox template in
+    data/podium/rb/<id>/. Only the selected build is installed as .rockbox on
+    the visible vPod drive, so the other builds never add extra .rockbox-*
+    folders there."""
     for text in builds or []:
         ident, zpath, label, url = parse_rockbox_build(text)
-        put(stage, f"data/podium/rb/{ident}/rockbox.bin", from_rockbox(zpath, stage, f".rockbox-{ident}"), 0o644)
+        with tempfile.TemporaryDirectory() as tmp:
+            build_stage = Path(tmp)
+            binary = from_rockbox(zpath, build_stage, ".rockbox")
+            root = build_stage / "data/podium/disk/.rockbox"
+            for src in sorted(root.rglob("*")):
+                if src.is_file():
+                    put(stage, f"data/podium/rb/{ident}/.rockbox/{src.relative_to(root).as_posix()}",
+                        src.read_bytes(), 0o644)
+        put(stage, f"data/podium/rb/{ident}/rockbox.bin", binary, 0o644)
         put(stage, f"data/podium/rb/{ident}/label", label.encode(), 0o644)
         if url:
             put(stage, f"data/podium/rb/{ident}/url", f"{url}\n".encode(), 0o644)
@@ -670,6 +681,14 @@ def main() -> int:
             put(stage, "data/podium/guest/firmware.bin", firmware, 0o644)
             put(stage, "data/podium/guest/identity", f"{detect_ipsw_identity(firmware)}\n".encode(), 0o644)
             put(stage, "data/podium/rb/rockbox.bin", from_rockbox(args.rockbox, stage), 0o644)
+            # Keep the stock build's folder as a template too: switching back
+            # to it replaces .rockbox without depending on the drive's copy.
+            stock = stage / "data/podium/disk/.rockbox"
+            if stock.is_dir():
+                for src in sorted(stock.rglob("*")):
+                    if src.is_file():
+                        put(stage, f"data/podium/rb/.rockbox/{src.relative_to(stock).as_posix()}",
+                            src.read_bytes(), 0o644)
         stage_rockbox_builds(stage, args.rockbox_build)
         stage_y2_colourways(stage)
         for src, rel, mode in staged_files():
