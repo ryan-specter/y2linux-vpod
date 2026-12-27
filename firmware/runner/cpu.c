@@ -609,7 +609,8 @@ static void env_semihost(void *ctx, struct arm_cpu *c) {
     case 0x01: case 0x09: result = 1; break;                        /* SYS_OPEN, SYS_ISTTY */
     case 0x18: fprintf(stderr, "guest: exit through semihosting (reason %08x)\n", arg); break;
     case PV_CALL_RADIO_MENU:
-        if (!g_dev_replay) frameout_event(FRAMEOUT_EVENT_RADIO, arg > 5 ? 0 : arg);
+        /* Pages 0..5 are the host menus; page 7 is the Rockbox FM add-on. */
+        if (!g_dev_replay) frameout_event(FRAMEOUT_EVENT_RADIO, (arg > 5 && arg != 7) ? 0 : arg);
         result = 0;
         break;
     case PV_CALL_RADIO_DATA:

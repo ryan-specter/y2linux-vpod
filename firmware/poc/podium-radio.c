@@ -41,6 +41,7 @@
 #include "iridium-charset.h"
 #include "iridium-theme.h"
 #include "iridium-osos.h"
+#include "iridium-fm-art.h"
 #include "iridium-scaler.h"
 #include "iridium-overlay.h"
 #include "podium-ui-font.h"
@@ -2000,31 +2001,6 @@ static void fm_format_khz(int khz, char *out, size_t size)
         snprintf(out, size, "%d.%02d", mhz, rem / 10);
 }
 
-/* Draw s in font f scaled by an integer factor around baseline y. */
-static int text_big(const struct ui_font *f, int x, int y, const char *s, uint32_t rgb, int scale)
-{
-    for (const char *c = s; *c; c++) {
-        int ch = (unsigned char)*c;
-        const struct ui_glyph *g;
-        const uint8_t *cov;
-        if (ch < 32 || ch > 126)
-            ch = '?';
-        g = &f->glyphs[ch - 32];
-        cov = f->data + g->offset;
-        for (int r = 0; r < g->h; r++)
-            for (int k = 0; k < g->w; k++) {
-                unsigned a = cov[r * g->w + k];
-                if (!a)
-                    continue;
-                for (int dy = 0; dy < scale; dy++)
-                    for (int dx = 0; dx < scale; dx++)
-                        blend(x + (g->left + k) * scale + dx, y + (g->top + r) * scale + dy, rgb, a);
-            }
-        x += g->advance * scale;
-    }
-    return x;
-}
-
 /* The Y2's own output: the route file, or the jack when it says automatic.
  * Bluetooth routes name their BlueALSA PCM; every local route plays on
  * "default" with the matching pin switch set. */
@@ -2330,73 +2306,201 @@ static int fm_stations_page(int *khz)
     }
 }
 
-/* Draw the Classic Radio page in the active Light/Dark theme: the status bar
- * titled Radio, the large frequency digits, the tuning scale, RDS lines,
- * signal bars and a footer with the output route and button hints. */
-static void fm_draw(const struct fm_state *s, const char *out_label)
+/* ---- Classic Radio screen art (OSOS 2.0.5, see iridium-fm-art.h) ----
+ *
+ * The Alt-mode player draws the original Radio GUI from the extracted OSOS
+ * bitmaps at their exact 320x240 coordinates: light-blue background, status
+ * bar with the Radio title and signal icon, the white frequency digits (with
+ * their reflection) and MHz, the bottom bar and strip, the tuning scale with
+ * presets and dial, and the RDS line. The listening layout shows RDS text;
+ * the tuning layout (while the station is changed) shows ticks and markers. */
+
+static void fm_art_mask(int x0, int y0, int w, int h, int stride, const uint8_t *mask, uint32_t rgb)
 {
-    struct ir_canvas c = canvas();
-    char freq[24], line[64];
-    int mid = panel.width / 2;
-
-    fill(0, 0, panel.width, panel.height, C_BACK);
-    ir_title_bar(&c, panel.width, "Radio");
-
-    fm_format_khz(s->khz, freq, sizeof freq);
-    int fw = text_width(&UI_HEAD, freq) * 3;
-    int mw = text_width(&UI_SMALL, "MHz");
-    int fx = mid - (fw + 6 + mw) / 2;
-    text_big(&UI_HEAD, fx, 96, freq, C_TEXT, 3);
-    text_f(&UI_SMALL, fx + fw + 6, 96, "MHz", C_DIM, mw + 4);
-
-    /* The tuning scale: 87.5 to 108.0 MHz with a tick each MHz. */
-    int x0 = 24, x1 = panel.width - 24, by = 122;
-    fill(x0, by, x1 - x0, 1, C_BAR_RULE);
-    for (int mhz = 88; mhz <= 108; mhz++) {
-        int tx = x0 + ((mhz * 1000 - 87500) * (x1 - x0)) / (108000 - 87500);
-        int major = mhz % 2 == 0;
-        fill(tx, by - (major ? 4 : 2), 1, major ? 9 : 5, major ? C_DIM : C_BAR_RULE);
+    for (int y = 0; y < h; y++) {
+        const uint8_t *row = mask + (size_t)y * stride;
+        for (int x = 0; x < w; x++)
+            if (row[x])
+                blend(x0 + x, y0 + y, rgb, row[x]);
     }
-    if (s->khz >= 87500 && s->khz <= 108000) {
-        int pos = x0 + ((s->khz - 87500) * (x1 - x0)) / (108000 - 87500);
-        fill(x0, by, pos - x0, 2, C_ACCENT);
-        fill(pos - 1, by - 7, 3, 15, C_ACCENT);
+}
+
+static void fm_art_rgba(int x0, int y0, int w, int h, const uint16_t *px, const uint8_t *alpha)
+{
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            int i = y * w + x;
+            if (alpha[i])
+                blend(x0 + x, y0 + y, ir_osos_rgb565(px[i]), alpha[i]);
+        }
+}
+
+/* One-decimal MHz text, as the OSOS Radio screen labels its band. */
+static int fm_art_format_khz(int khz, char *out, size_t size)
+{
+    if (khz < 87500 || khz > 108000)
+        return 0;
+    int tenths = (khz + 50) / 100;
+    snprintf(out, size, "%d.%d", tenths / 10, tenths % 10);
+    return 1;
+}
+
+static void fm_art_frequency(int khz)
+{
+    char freq[16];
+    int ids[8], ws[8], n = 0, total = 0;
+
+    if (!fm_art_format_khz(khz, freq, sizeof freq))
+        return;
+    for (const char *p = freq; *p; p++) {
+        int id = *p == '.' ? 10 : (*p >= '0' && *p <= '9' ? *p - '0' : -1);
+        if (id < 0 || n >= 8)
+            continue;
+        ids[n] = id;
+        ws[n] = IR_FM_DIGIT_W[id];
+        total += ws[n];
+        n++;
     }
-    ir_text(&c, &UI_SMALL, x0, 141, "87.5", C_DIM, 40);
-    ir_text(&c, &UI_SMALL, x1 - ir_text_width(&UI_SMALL, "108.0"), 141, "108.0", C_DIM, 40);
+    int x = (IR_FM_SCREEN_W - (total + 4 + IR_FM_MHZ_W)) / 2;
+    for (int i = 0; i < n; i++) {
+        const uint8_t *mask = IR_FM_DIGIT_A + (size_t)ids[i] * IR_FM_DIGIT_H * IR_FM_DIGIT_STRIDE;
+        fm_art_mask(x, IR_FM_DIGITS_Y, ws[i], IR_FM_DIGIT_H, IR_FM_DIGIT_STRIDE, mask, 0xFFFFFFu);
+        x += ws[i];
+    }
+    fm_art_mask(x + 4, IR_FM_DIGITS_Y + 52, IR_FM_MHZ_W, IR_FM_MHZ_H, IR_FM_MHZ_W, IR_FM_MHZ_A, 0xFFFFFFu);
+}
 
-    /* Station name (RDS / PS) or the tuner state, then RadioText. */
-    const char *ps = s->psn[0] ? s->psn : !s->powered ? "Tuner Off" : "";
-    if (ps[0])
-        ir_text_centred(&c, &UI_ROW, mid, 163, ps, C_TEXT, panel.width - 40);
-    if (s->rts[0])
-        ir_text_centred(&c, &UI_SMALL, mid, 178, s->rts, C_DIM, panel.width - 32);
+/* The ticks image spans 88.0 MHz at x=20 to 108.0 MHz at x=300. */
+static int fm_art_scale_x(int khz)
+{
+    int x = 20 + (khz - 88000) * 14 / 1000;
+    if (x < 0)
+        x = 0;
+    if (x > IR_FM_SCREEN_W - IR_FM_DIAL_W)
+        x = IR_FM_SCREEN_W - IR_FM_DIAL_W;
+    return x;
+}
 
-    /* Stereo or mono, and how strong the signal is. */
-    if (s->powered) {
-        ir_text(&c, &UI_SMALL, x0, 192, s->stereo ? "Stereo" : "Mono",
-                s->stereo ? C_ACCENT : C_DIM, 60);
-        snprintf(line, sizeof line, "%d dBm", s->dbm);
-        int lw = ir_text_width(&UI_SMALL, line);
-        ir_text(&c, &UI_SMALL, x1 - lw, 192, line, C_DIM, lw + 4);
-        int bars = s->dbm >= -45 ? 5 : s->dbm >= -55 ? 4 : s->dbm >= -65 ? 3 :
-                   s->dbm >= -75 ? 2 : s->dbm >= -85 ? 1 : 0;
-        int bx = x1 - lw - 8 - 5 * 8;
-        for (int i = 0; i < 5; i++) {
-            int bh = 4 + i * 2;
-            fill(bx + i * 8, 192 - bh, 5, bh, i < bars ? C_ACCENT : C_BAR_RULE);
+static void fm_art_bottom(void)
+{
+    fm_art_rgba(0, IR_FM_BOTTOM_BAR_Y, IR_FM_BOTTOM_BAR_W, IR_FM_BOTTOM_BAR_H,
+                IR_FM_BOTTOM_BAR, IR_FM_BOTTOM_BAR_A);
+    for (int x = 0; x < IR_FM_SCREEN_W; x++) {
+        int sx = x % IR_FM_BOTTOM_BG_W;
+        for (int y = 0; y < IR_FM_BOTTOM_BG_H; y++) {
+            int i = y * IR_FM_BOTTOM_BG_W + sx;
+            if (IR_FM_BOTTOM_BG_A[i])
+                blend(x, IR_FM_BOTTOM_Y + y, ir_osos_rgb565(IR_FM_BOTTOM_BG[i]), IR_FM_BOTTOM_BG_A[i]);
         }
     }
+}
 
-    /* Footer bar: the output route and the player's controls. */
-    fill(0, 197, panel.width, panel.height - 197, C_FOOT);
-    fill(0, 197, panel.width, 1, C_BAR_RULE);
-    snprintf(line, sizeof line, "Playing on: %s", out_label[0] ? out_label : "Speaker");
-    ir_text_centred(&c, &UI_SMALL, mid, 211, line, C_TEXT, panel.width - 20);
-    ir_text_centred(&c, &UI_SMALL, mid, 224, "{WHEEL} Seek   {OK} Stations   {PLAY} Output",
-                    C_DIM, panel.width - 12);
-    ir_text_centred(&c, &UI_SMALL, mid, 236, "{BACK} Stop Radio   Left/Right Tune",
-                    C_DIM, panel.width - 12);
+/* Preset dots and their frequency labels on the tuning scale (up to two, as
+ * the reference World tuning layout). */
+static void fm_art_presets(const int *presets, int npresets)
+{
+    for (int i = 0; i < npresets && i < 2; i++) {
+        char label[16];
+        if (!fm_art_format_khz(presets[i], label, sizeof label))
+            continue;
+        int px = fm_art_scale_x(presets[i]);
+        int ix = px - IR_FM_PRESET_W / 2, iy = IR_FM_TICKS_Y + 14;
+        if (ix < 0) ix = 0;
+        if (ix > IR_FM_SCREEN_W - IR_FM_PRESET_W) ix = IR_FM_SCREEN_W - IR_FM_PRESET_W;
+        fm_art_rgba(ix, iy, IR_FM_PRESET_W, IR_FM_PRESET_H, IR_FM_PRESET, IR_FM_PRESET_A);
+        int tw = text_width(&UI_SMALL, label);
+        int tx = px - tw / 2;
+        if (tx < 0) tx = 0;
+        if (tx > IR_FM_SCREEN_W - tw) tx = IR_FM_SCREEN_W - tw;
+        text_f(&UI_SMALL, tx, IR_FM_TICKS_Y + 11, label, 0xFFFFFFu, IR_FM_SCREEN_W);
+    }
+}
+
+static void fm_art_rds(const struct fm_state *s)
+{
+    char text[192];
+
+    if (s->psn[0] && s->rts[0])
+        snprintf(text, sizeof text, "%s  %s", s->psn, s->rts);
+    else if (s->psn[0])
+        snprintf(text, sizeof text, "%s", s->psn);
+    else
+        snprintf(text, sizeof text, "%s", s->rts);
+    if (text[0])
+        text_f(&UI_ROW, IR_FM_RDS_X, IR_FM_RDS_Y + 24, text, IR_FM_RDS_RGB, IR_FM_RDS_W);
+}
+
+static void fm_draw(const struct fm_state *s, const char *out_label, int tuning, long long now,
+                    const int *presets, int npresets)
+{
+    (void)out_label;
+    for (int y = 0; y < IR_FM_SCREEN_H && y < panel.height; y++)
+        for (int x = 0; x < IR_FM_SCREEN_W && x < panel.width; x++)
+            panel.back[(size_t)y * panel.width + x] = ir_osos_rgb565(IR_FM_BG[y * IR_FM_SCREEN_W + x]);
+    fm_art_rgba(0, 0, IR_FM_STATUS_W, IR_FM_STATUS_H, IR_FM_STATUS, IR_FM_STATUS_A);
+    text_f(&UI_HEAD, IR_FM_TITLE_X, 19, IR_FM_TITLE_STRING, 0xFFFFFFu, 250);
+    if (s->powered)
+        fm_art_rgba(IR_FM_STATUS_SIGNAL_X, IR_FM_STATUS_SIGNAL_Y,
+                    IR_FM_SIGNAL_LIGHT_W, IR_FM_SIGNAL_LIGHT_H, IR_FM_SIGNAL_LIGHT, IR_FM_SIGNAL_LIGHT_A);
+    else
+        fm_art_rgba(IR_FM_STATUS_SIGNAL_X, IR_FM_STATUS_SIGNAL_Y,
+                    IR_FM_SIGNAL_DARK_W, IR_FM_SIGNAL_DARK_H, IR_FM_SIGNAL_DARK, IR_FM_SIGNAL_DARK_A);
+    fm_art_bottom();
+    fm_art_frequency(s->khz);
+
+    if (tuning) {
+        fm_art_mask(0, IR_FM_TICKS_Y, IR_FM_TICKS_W, IR_FM_TICKS_H, IR_FM_TICKS_W,
+                    IR_FM_TICKS_A, IR_FM_TICKS_RGB);
+        int frame = (int)((now / 120) % IR_FM_SCAN_FRAMES);
+        int n = IR_FM_SCAN_W * IR_FM_SCAN_H;
+        fm_art_rgba(IR_FM_SCAN_X, IR_FM_SCAN_Y, IR_FM_SCAN_W, IR_FM_SCAN_H,
+                    IR_FM_SCAN + frame * n, IR_FM_SCAN_A + frame * n);
+        fm_art_presets(presets, npresets);
+        if (s->khz >= 87500 && s->khz <= 108000)
+            fm_art_rgba(fm_art_scale_x(s->khz), IR_FM_DIAL_Y, IR_FM_CURRENT_W, IR_FM_CURRENT_H,
+                        IR_FM_CURRENT, IR_FM_CURRENT_A);
+    } else {
+        fm_art_rds(s);
+    }
+}
+
+/* Up to max strongest stations from the scanned list, for the preset markers. */
+static int fm_presets_load(int *out, int max)
+{
+    char list[4096], line[128];
+    int khz[16], dbm[16], n = 0;
+
+    list[0] = 0;
+    ctl(list, sizeof list, NULL, "fm-stations", NULL, NULL);
+    for (char *p = list; *p && n < 16;) {
+        char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len >= sizeof line)
+            len = sizeof line - 1;
+        memcpy(line, p, len);
+        line[len] = 0;
+        p = nl ? nl + 1 : p + len;
+        char *f[2] = { "", "" };
+        if (fields(line, f, 2) < 1)
+            continue;
+        int k = atoi(f[0]);
+        if (k < 87500 || k > 108000)
+            continue;
+        khz[n] = k;
+        dbm[n] = f[1][0] ? atoi(f[1]) : -100;
+        n++;
+    }
+    int count = n < max ? n : max;
+    for (int i = 0; i < count; i++) {
+        int best = i;
+        for (int j = i + 1; j < n; j++)
+            if (dbm[j] > dbm[best])
+                best = j;
+        int tk = khz[i]; khz[i] = khz[best]; khz[best] = tk;
+        int td = dbm[i]; dbm[i] = dbm[best]; dbm[best] = td;
+        out[i] = khz[i];
+    }
+    return count;
 }
 
 /* Rockbox guests have no light/dark theme of their own: the Classic Radio
@@ -2425,7 +2529,9 @@ static void fm_player(void)
     const char *start_env = getenv("PODIUM_FM_START_KHZ");
     long long end_ms = secs_env && atoi(secs_env) > 0
         ? now_ms() + (long long)atoi(secs_env) * 1000 : 0;
-    int khz, last_khz = -1, last_draw = 0;
+    int khz, last_khz = -1, last_draw = 0, last_layout = -1;
+    int presets[2] = { 0, 0 }, npresets = 0;
+    long long tuning_until = 0;
     char out_label[32] = "";
     int mixer = !test_dir;
 
@@ -2477,6 +2583,7 @@ static void fm_player(void)
     if (start_env || khz != s.khz)
         fm_tune_khz(khz, &khz);
     fm_read(&s);
+    npresets = fm_presets_load(presets, 2);
 
     for (;;) {
         char dev[160];
@@ -2501,11 +2608,14 @@ static void fm_player(void)
         if (force == 1 && fm_pin == 2)
             snprintf(out_label, sizeof out_label, "Wired headphones");
 
-        if (s.khz != last_khz || now_ms() - last_draw >= 900) {
-            fm_draw(&s, out_label);
+        long long now = now_ms();
+        int tuning = now < tuning_until;
+        if (s.khz != last_khz || tuning != last_layout || now - last_draw >= (tuning ? 150 : 900)) {
+            fm_draw(&s, out_label, tuning, now, presets, npresets);
             panel_present();
             last_khz = s.khz;
-            last_draw = now_ms();
+            last_draw = now;
+            last_layout = tuning;
         }
         if (end_ms && now_ms() >= end_ms)
             break;
@@ -2520,6 +2630,7 @@ static void fm_player(void)
                 if (nk >= 87500 && nk <= 108000)
                     khz = nk;
                 fm_read(&s);
+                tuning_until = now_ms() + 2500;
             } else {
                 message(IR_SYM_ALERT, "FM Radio",
                         ctl_error(out) ? ctl_error(out) : "No station was found.", 2500);
@@ -2528,11 +2639,16 @@ static void fm_player(void)
             int nk = khz + (k == K_RIGHT ? 100 : -100);
             if (nk < 87500) nk = 87500;
             if (nk > 108000) nk = 108000;
-            if (fm_tune_khz(nk, &khz))
+            if (fm_tune_khz(nk, &khz)) {
                 fm_read(&s);
+                tuning_until = now_ms() + 2500;
+            }
         } else if (k == K_SELECT) {
-            if (fm_stations_page(&khz))
+            if (fm_stations_page(&khz)) {
                 fm_read(&s);
+                npresets = fm_presets_load(presets, 2);
+                tuning_until = now_ms() + 2500;
+            }
         } else if (k == K_PLAY) {
             output_page();
             last_draw = 0;

@@ -8,8 +8,8 @@
 # with that ABI gets the native plugins. Other forks get a tiny hypercall
 # plugin carrying the profile's own plugin header: it opens the same host
 # page over the runtime's PV_CALL_RADIO_MENU hypercall (0x100), so builds
-# with a plugin loader show Bluetooth, Wi-Fi, YouTube Music, Audio Output and
-# Report a Bug under Plugins > Applications. The openers that an earlier
+# with a plugin loader show Bluetooth, Wi-Fi, YouTube Music, FM Radio, Audio Output
+# and Report a Bug under Plugins > Applications. The openers that an earlier
 # Iridium added (Iridium, Wireless, Wi-Fi Setup) are taken away. A build with
 # no plugin loader (PodBox 26.12.19) has no profile to stage.
 #
@@ -110,7 +110,7 @@ stage_profile() {
     # A build with no plugin at all gives nothing to copy a plugin header from.
     [ -n "$ref" ] || return 0
 
-    for name in better_keyboard.rock bluetooth.rock credits.rock power_off.rock report_bug.rock wi-fi.rock youtube_music.rock; do
+    for name in better_keyboard.rock bluetooth.rock credits.rock fm_radio.rock power_off.rock report_bug.rock wi-fi.rock youtube_music.rock; do
         src=$(native_src "$name" 2>/dev/null) || src=
         dst="$apps/$name"
         if [ -n "$src" ] && same_abi "$src" "$ref"; then
@@ -122,6 +122,7 @@ stage_profile() {
             wi-fi.rock) page=2;;
             youtube_music.rock) page=5;;
             report_bug.rock) page=6;;
+            fm_radio.rock) page=7;;
             *) continue;;    # Credits and Power Off have no fallback page
         esac
         gen_plugin "$ref" "$page" "$dst" || :

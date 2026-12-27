@@ -285,11 +285,12 @@ def enable_logo_scatter(path: Path) -> None:
         raise SystemExit(f"{path.name}: LOGO size {logo['partition_size']}")
 
 
-def write_logo_image(out: Path) -> None:
+def write_logo_image(out: Path, single: str = "") -> None:
     """Build logo.bin beside the other package images."""
     script = HERE / "poc" / "make-iridium-logo.py"
     dest = out / LOGO_IMAGE
-    subprocess.run([sys.executable, str(script), "--out", str(dest)], check=True)
+    brand = "apple" if single else "iridium"
+    subprocess.run([sys.executable, str(script), "--out", str(dest), "--brand", brand], check=True)
     if dest.stat().st_size != LOGO_SIZE:
         raise SystemExit(f"logo.bin is {dest.stat().st_size} bytes, expected {LOGO_SIZE}")
 
@@ -1360,7 +1361,7 @@ def main() -> int:
 
     shutil.copytree(release, out)
     sanitize_recovery_doc(out)
-    write_logo_image(out)
+    write_logo_image(out, single)
     for scatter_name in ("MT6582_Android_scatter.txt", "MT6582_preserve_data_scatter.txt"):
         enable_logo_scatter(out / scatter_name)
     # The Y2 kernel's command line ships user_debug=31, which makes every

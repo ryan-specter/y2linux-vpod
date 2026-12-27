@@ -39,6 +39,10 @@
  * was attached; 20 Hz is still 12x faster than the 250 ms state refresh. */
 #define DOCK_ROLE_POLL_MS 50u
 #define DOCK_STEP_MS 350u            /* between two identification steps */
+/* A guest can be booting while the cable is already in: it drops the first
+ * identification while its accessory manager has not yet seen the resistor.
+ * Retry the whole IDPS sequence until the guest answers anything. */
+#define DOCK_RETRY_MS 1000u
 #define DOCK_JACK_SWITCH "/sys/class/switch/h2w/state"
 #define DOCK_HEADSET_BIT 0x02u      /* the standard h2w headphone bit */
 #define DOCK_TX_MAX 1024u
@@ -198,6 +202,8 @@ struct dock_state {
                                        * 2 lingoes sent, 3 EndIDPS sent */
     unsigned long long step_ms;      /* when the identification's step went */
     unsigned trans;                    /* the identification's transaction ID */
+    int identified;                    /* the guest accepted the lingoes */
+    int legacy;                        /* IDPS refused: send Identify alone */
     int power;                         /* the tuner's power bit */
     int fm_power;                      /* the menu's FM switch, as last read */
     unsigned band;                     /* Table 3-109 */
@@ -390,6 +396,8 @@ static void dock_clear_link(void) {
     pkt_len = 0;
     dock.tx_n = 0;
     dock.tx_next = 0;
+    dock.identified = 0;
+    dock.legacy = 0;
     dock.power = 0;
     dock.status = 0;
     dock.rds_pending = 0;
@@ -591,6 +599,10 @@ static void dock_send_start_idps(void) {
 
 static void dock_send_lingoes(void) {
     uint8_t d[12];
+
+    /* A retry must not be queued behind bytes of the failed sequence. */
+    dock.tx_n = 0;
+    dock.tx_next = 0;
     /* A car declares the advanced remote lingo; the radio remote declares
      * the tuner one. A car that does not see its lingo in the mask never
      * asks the device anything. */
@@ -630,7 +642,24 @@ static void dock_send_lingoes(void) {
     dock.step_ms = dock_ms();
 }
 
+/* Send IdentifyDeviceLingoes on its own, without the IDPS wrapper, and keep
+ * sending it until the guest answers a command. Firmware that refuses IDPS
+ * (or an older remote-compatible stack) accepts this legacy form. */
+static void dock_send_legacy_lingoes(void) {
+    dock.legacy = 1;
+    if (dock_trace())
+        fprintf(stderr, "dock: identification without IDPS (legacy Identify)\n");
+    pkt_n = 0;
+    pkt_len = 0;
+    dock_send_lingoes();
+}
+
 static void dock_send_end_idps(void) {
+    if (dock.legacy) {
+        dock.phase = 3;
+        dock.step_ms = dock_ms();
+        return;
+    }
     uint8_t d[3];
     d[0] = (uint8_t)(dock.trans >> 8);
     d[1] = (uint8_t)dock.trans;
@@ -722,7 +751,26 @@ static void dock_idps_steps(unsigned long long now) {
     if (dock.phase == 1 && now - dock.step_ms >= DOCK_STEP_MS) {
         dock_send_lingoes();
     } else if (dock.phase == 2 && now - dock.step_ms >= DOCK_STEP_MS) {
-        dock_send_end_idps();
+        if (dock.legacy) {
+            if (!dock.identified && now - dock.step_ms >= DOCK_RETRY_MS) {
+                if (dock_trace())
+                    fprintf(stderr, "dock: no guest answer to legacy Identify; retrying\n");
+                pkt_n = 0;
+                pkt_len = 0;
+                dock_send_lingoes();
+            }
+        } else {
+            dock_send_end_idps();
+        }
+    } else if (dock.phase == 3 && !dock.identified &&
+               now - dock.step_ms >= DOCK_RETRY_MS) {
+        /* The guest never accepted the IDPS sequence (it was still booting,
+         * or its parser only takes the legacy Identify). Drop stale bytes,
+         * then send IdentifyDeviceLingoes alone and retry that until the
+         * guest answers. Audio and tuner state stay untouched. */
+        if (dock_trace())
+            fprintf(stderr, "dock: IDPS not accepted; trying legacy Identify\n");
+        dock_send_legacy_lingoes();
     }
 }
 
@@ -830,6 +878,10 @@ static void dock_ack_ok_then_seek_done(void) {
  * protocol; this accessory uses the unauthenticated option, so the device's
  * policy decides whether they arrive at all. */
 static void dock_tuner(uint8_t cmd, const uint8_t *d, unsigned n) {
+    if (!dock.identified) {
+        dock.identified = 1;
+        if (dock.phase == 2) dock.phase = 3;
+    }
     switch (cmd) {
     case RC_GET_TUNER_CAPS: {
         unsigned caps = CAP_FM_BAND | CAP_POWER | CAP_NOTIFY | CAP_RES_100K |
@@ -986,13 +1038,29 @@ static void dock_tuner(uint8_t cmd, const uint8_t *d, unsigned n) {
 /* ---------- the general lingo ---------- */
 
 static void dock_general(uint8_t cmd, const uint8_t *d, unsigned n) {
+    if (!car && cmd != GC_ACK && dock.phase == 2)
+        dock.identified = 1;              /* a real command proves it parsed */
     switch (cmd) {
     case GC_ACK:
         if (n < 2) break;
+        if (!car && d[0] != ACK_OK &&
+            (d[1] == GC_START_IDPS || d[1] == GC_IDENTIFY_DEVICE_LINGOES ||
+             d[1] == GC_END_IDPS)) {
+            /* The guest refused IDPS: fall back to a plain Identify. */
+            dock_send_legacy_lingoes();
+            break;
+        }
         if (dock.phase == 1 && d[1] == GC_START_IDPS) {
             dock_send_lingoes();            /* an ACK advances either step */
-        } else if (dock.phase == 2 && d[1] == GC_IDENTIFY_DEVICE_LINGOES) {
-            dock_send_end_idps();
+        } else if (d[1] == GC_IDENTIFY_DEVICE_LINGOES) {
+            if (d[0] != ACK_OK) break;
+            dock.identified = 1;
+            if (dock.legacy || car) {
+                if (car) dock_send_end_idps();
+                else { dock.phase = 3; dock.step_ms = dock_ms(); }
+            } else if (dock.phase == 2) {
+                dock_send_end_idps();
+            }
         }
         break;
     case CAR_RET_DEVICE_NAME:
@@ -1120,7 +1188,7 @@ void dock_guest_configured(void) {
      * the same initialization, which discards any bytes queued before it, so
      * restart whenever the link is not idle and not only after the last IDPS
      * step. */
-    if (dock.presented && dock.phase != 0) {
+    if (dock.presented && (dock.phase != 0 || dock.tx_n > dock.tx_next || pkt_n)) {
         if (dock_trace())
             fprintf(stderr, "dock: guest configured; restarting phase %u with %u queued bytes\n",
                     dock.phase, dock.tx_n - dock.tx_next);
@@ -1129,6 +1197,8 @@ void dock_guest_configured(void) {
         dock.tx_next = 0;
         pkt_n = 0;
         pkt_len = 0;
+        dock.identified = 0;
+        dock.legacy = 0;
     }
 }
 
@@ -1184,6 +1254,8 @@ static void dock_sync_role(unsigned khz, int host_owned, int fresh_read) {
         pkt_len = 0;
         dock.tx_n = 0;
         dock.tx_next = 0;
+        dock.identified = 0;
+        dock.legacy = 0;
         /* The tuner starts where the menu put it, not at 0 kHz. */
         if (fresh_read && khz) dock.khz = khz;
         dock_identify();

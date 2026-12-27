@@ -58,6 +58,13 @@ enum radio_op {
     RADIO_OP_WIFI_ONLINE = 38,
     /* Asks the host to stop the guest cleanly, unmount, and power the Y2 off. */
     RADIO_OP_SYSTEM_POWEROFF = 39,
+    /* FM radio broker (podium-radio-ctl): state (available, jack, mode, ...),
+     * mode (off|on|alt) and asking Iridium to open its Classic Radio screen
+     * (fm-open writes /run/podium/fm-request; the front end asks, stops the
+     * guest, runs the player, then restarts the guest). */
+    RADIO_OP_FM_STATE = 46,
+    RADIO_OP_FM_MODE = 47,
+    RADIO_OP_FM_OPEN = 48,
 };
 
 /* What a call returned: RADIO_ANSWERED and `reply` holds the lines, or one of

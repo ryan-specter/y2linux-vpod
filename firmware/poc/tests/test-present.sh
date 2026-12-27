@@ -397,6 +397,8 @@ grep -qx "fm-tune 96600" "$tmp/log6p" || fail "right did not tune up 100 kHz"
 grep -qx "fm-power off" "$tmp/log6p" || fail "the FM player did not power the tuner off"
 set -- "$tmp/ui6p"/*.ppm
 [ -s "$1" ] || fail "the FM player drew nothing"
+[ -s "$2" ] || fail "the FM player did not redraw after tuning"
+cmp -s "$1" "$2" && fail "tuning did not switch to the Classic tuning layout"
 pass "the FM player tunes and stops"
 
 # Restart iPod and Shut Down iPod are on the top page. Both ask first, then send

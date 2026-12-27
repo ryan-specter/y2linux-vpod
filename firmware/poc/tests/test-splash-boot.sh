@@ -3,8 +3,9 @@
 #  - "--start" returns at once with no display to draw on. The initramfs calls
 #    it before it loads the display driver and waits for it, so a version that
 #    waited for the display hung every start;
-#  - it reports "Starting Iridium" first, follows the phase file, and leaves
-#    when it is told to stop.
+#  - pre-boot is clean (Apple logo, or wordmark + Powered by Y2Linux), routine
+#    early phases add no status line, and after switch_root it says
+#    "Starting Iridium + vPod"; maintenance phases keep their action line.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 poc=$(CDPATH= cd -- "$here/.." && pwd)
@@ -15,25 +16,53 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 [ -d /usr/include/drm ] || { mkdir -p "$tmp/inc"; ln -s /usr/include/libdrm "$tmp/inc/drm"; }
 cc -std=gnu99 -O2 -Wall -I"$poc" -I"$tmp/inc" -o "$tmp/splash" "$poc/iridium-splash.c" -lm ||
     { echo "test-splash-boot: SKIP (no DRM headers)"; exit 0; }
+cc -std=gnu99 -O2 -Wall -I"$poc" -I"$tmp/inc" -DIR_BOOT_APPLE=0 \
+    -o "$tmp/splash-full" "$poc/iridium-splash.c" -lm
 [ ! -e /dev/dri/card0 ] || { echo "test-splash-boot: SKIP (this computer has a display)"; exit 0; }
 begin=$(date +%s)
 timeout 10 "$tmp/splash" --quiet-if-normal || :
 timeout 10 "$tmp/splash" --start || [ $? -ne 124 ] || fail "--start waits for the display: the Y2 would never start"
 [ $(($(date +%s) - begin)) -le 3 ] || fail "--start took too long"
 pkill -f "$tmp/splash" 2>/dev/null || :
-strings "$tmp/splash" | grep -qx "Starting Iridium" || fail "the first line is not Starting Iridium"
+strings "$tmp/splash" | grep -q "Starting Iridium + vPod" || fail "post-boot caption is missing"
+strings "$tmp/splash" | grep -qx "Starting Iridium" && fail "old pre-boot Starting Iridium line is left"
 strings "$tmp/splash" | grep -q "Starting System" && fail "an old status line is left"
+strings "$tmp/splash" | grep -q "Hold Power for 10 seconds" && fail "old power-button instruction is left"
+strings "$tmp/splash-full" | grep -q "Powered by Y2Linux" || fail "full pre-boot tagline is missing"
+strings "$tmp/splash-full" | grep -q "Starting Iridium + vPod" || fail "full post-boot caption is missing"
 
-# Rendered through the program's own test mode: the frame changes with the phase.
+# Rendered through the program's own test mode: pre-boot routine phases keep
+# the clean frame; switch_root then changes it to the post-boot caption, and a
+# maintenance phase changes it again.
 mkdir -p "$tmp/run"
 echo start > "$tmp/run/phase"
-timeout 20 "$tmp/splash" --test "$tmp/run" "$tmp/run/sock" &
+timeout 30 "$tmp/splash" --test "$tmp/run" "$tmp/run/sock" &
 pid=$!
 sleep 1
 cp "$tmp/run/frame.raw" "$tmp/a.raw" 2>/dev/null || fail "no frame was drawn"
-echo rc_connectivity > "$tmp/run/phase"
+echo storage_discovery > "$tmp/run/phase"
 sleep 1
-cmp -s "$tmp/run/frame.raw" "$tmp/a.raw" && fail "the line does not follow the start-up"
+cmp -s "$tmp/run/frame.raw" "$tmp/a.raw" || fail "routine pre-boot phase drew a status line"
+echo media_setup > "$tmp/run/phase"
+sleep 1
+cmp -s "$tmp/run/frame.raw" "$tmp/a.raw" && fail "post-boot caption was not drawn"
+cp "$tmp/run/frame.raw" "$tmp/b.raw"
+echo card_setup > "$tmp/run/phase"
+sleep 1
+cmp -s "$tmp/run/frame.raw" "$tmp/b.raw" && fail "maintenance caption was not drawn"
+kill "$pid" 2>/dev/null || :
+wait "$pid" 2>/dev/null || :
+
+# The Full splash changes from wordmark + tagline to the post-boot caption too.
+mkdir -p "$tmp/run-full"
+echo start > "$tmp/run-full/phase"
+timeout 30 "$tmp/splash-full" --test "$tmp/run-full" "$tmp/run-full/sock" &
+pid=$!
+sleep 1
+cp "$tmp/run-full/frame.raw" "$tmp/f.raw" 2>/dev/null || fail "full splash drew no frame"
+echo media_setup > "$tmp/run-full/phase"
+sleep 1
+cmp -s "$tmp/run-full/frame.raw" "$tmp/f.raw" && fail "full post-boot caption was not drawn"
 kill "$pid" 2>/dev/null || :
 wait "$pid" 2>/dev/null || :
 echo "test-splash-boot: ok"
