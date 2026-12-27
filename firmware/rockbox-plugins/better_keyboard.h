@@ -10,12 +10,12 @@
  *   size   bytes in text, including its terminating NUL
  *   title  the heading, or NULL for none
  *
- * Controls: wheel moves one key per click, Center types the chosen key,
- * Play/Pause changes the set, Next types a space, Previous deletes one
- * (held, clears the text), Center held finishes (returns 0), Menu leaves
- * without a change (returns -1). The last key of "123" is More: it opens
- * Rockbox's own keyboard with the text so far, and finishes with its text
- * when that keyboard is accepted.
+ * Controls: wheel moves one key per click, Center types the chosen key
+ * (holding it never finishes), Play/Pause changes the set, Next finishes
+ * (returns 0), Previous deletes one (held, clears the text), Menu leaves
+ * without a change (returns -1). Every set has its own space key. The last
+ * key of "123" is More: it opens Rockbox's own keyboard with the text so far,
+ * and finishes with its text when that keyboard is accepted.
  *
  * Only Rockbox's own API is used: the current theme's foreground and
  * background colours, the UI font (or the built-in fixed font if the theme's

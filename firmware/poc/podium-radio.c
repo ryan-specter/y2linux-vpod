@@ -859,12 +859,12 @@ static int add(struct item *items, int *n, int selectable, int tag, const char *
 }
 
 /* Enter text with the wheel (iridium-entry.h has the buttons). Returns 1 with the
- * text in out, 0 when cancelled. secret: show stars instead of the text. */
+ * text in out, 0 when cancelled. secret: show stars instead of the text. Start
+ * with what out already holds, so reopening the keyboard keeps the text. */
 static int enter_text(const char *title, char *out, size_t size, int secret)
 {
     struct ir_entry e;
 
-    out[0] = 0;
     ir_entry_open(&e, out, size, ir_charset_start_set(title));
     for (;;) {
         struct ir_canvas c = canvas();
@@ -904,6 +904,76 @@ static int wifi_join(const char *ssid, const char *pass)
     char text[128];
     snprintf(text, sizeof text, "Connecting\n\n%s", ssid);
     return act("Wi-Fi", text, pass, "wifi-join", ssid, NULL);
+}
+
+/* After the password keyboard is dismissed: the pills ask what to do. Returns 0
+ * to connect, 1 to change the password and 2 to go back to the network list. */
+static int wifi_password_choice(const char *ssid)
+{
+    static const struct ui_hint choice[] = {
+        { UG_OK, "Connect" },
+        { -1, "Change Password" },
+        { UG_BACK, "Back to List" },
+    };
+    struct ir_canvas c = canvas();
+    char text[128];
+    long long shown = now_ms();
+    int sel = 0, last_pos = 0;
+
+    snprintf(text, sizeof text, "Connect to %.64s with this password?", ssid);
+    for (;;) {
+        ir_dialog_at(&c, "Wi-Fi", text, choice, 3, sel, last_pos);
+        panel_present();
+        enum key k = key_wait(-1);
+        if (k == K_UP || k == K_DOWN || k == K_LEFT || k == K_RIGHT) {
+            int next = ir_dialog_turn(sel, 3, k == K_DOWN || k == K_RIGHT);
+            if (next != sel) {
+                int from = last_pos, to = next << 8;
+                sel = next;
+                if (!test_dir) {
+                    for (int step = 1; step <= 6; step++) {
+                        int inv = 6 - step;
+                        ir_dialog_at(&c, "Wi-Fi", text, choice, 3, sel,
+                                     to + ((from - to) * inv * inv) / 36);
+                        panel_present();
+                        usleep(12000);
+                    }
+                }
+                last_pos = to;
+            }
+        }
+        if (k == K_SELECT && (test_dir || now_ms() - shown > 400))
+            return sel;
+        if (k == K_BACK)
+            return 2;
+    }
+}
+
+/* A password network's keyboard and confirm tray, then the join. Change
+ * Password reopens the keyboard with what was typed; Back to List and Menu
+ * join nothing. Returns 1 when connected. */
+static int wifi_password_join(const char *ssid, int secure)
+{
+    char pass[64] = "";
+
+    if (!secure)
+        return wifi_join(ssid, "");
+    for (;;) {
+        if (!enter_text("Password", pass, sizeof pass, 1) || !pass[0]) {
+            memset(pass, 0, sizeof pass);
+            return 0;
+        }
+        int choice = wifi_password_choice(ssid);
+        if (choice == 1)
+            continue;
+        if (choice == 2) {
+            memset(pass, 0, sizeof pass);
+            return 0;
+        }
+        int ok = wifi_join(ssid, pass);
+        memset(pass, 0, sizeof pass);
+        return ok;
+    }
 }
 
 /* The device page of one Bluetooth device: connect, disconnect or forget. */
@@ -1081,15 +1151,9 @@ static void wifi_page(void)
         } else if (it[k].tag == -3) {
             wifi_saved_page();
         } else if (it[k].tag >= 0 && it[k].selectable) {
-            char pass[64] = "";
-            char title[48];
-            snprintf(title, sizeof(title), "Password");
-            if (secure[k] && !enter_text(title, pass, sizeof(pass), 1))
-                continue;
-            if (wifi_join(ssids[k], pass))
+            if (wifi_password_join(ssids[k], secure[k]))
                 message(IR_SYM_WIFI, "Wi-Fi",
                         "Connected\n\nPress {OK} to continue.", 4000);
-            memset(pass, 0, sizeof(pass));
         }
     }
 }
@@ -1185,12 +1249,7 @@ static int wifi_setup_page(void)
         }
         if (it[k].tag < 0 || !it[k].selectable)
             continue;
-        char pass[64] = "";
-        if (secure[k] && !enter_text("Password", pass, sizeof(pass), 1))
-            continue;
-        int ok = wifi_join(ssids[k], pass);
-        memset(pass, 0, sizeof(pass));
-        if (ok) {
+        if (wifi_password_join(ssids[k], secure[k])) {
             snprintf(text, sizeof(text), "Connected\n\n%s\n\nPress {OK} to continue.", ssids[k]);
             message(IR_SYM_WIFI, "Wi-Fi", text, 4000);
             return 0;

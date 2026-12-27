@@ -617,9 +617,9 @@ void kb_draw(struct kb *k, int width, int height)
         rich_draw(60, y2, RV_FONT_TEXT, dim, "{PREV}: delete");
         rich_draw(172, y2, RV_FONT_TEXT, dim, "{NEXT}: space");
     } else {
-        rich_draw(172, y, RV_FONT_TEXT, dim, "Hold {OK}: Done");
+        rich_draw(172, y, RV_FONT_TEXT, dim, "{NEXT}: Done");
         rich_draw(60, y2, RV_FONT_TEXT, dim, "{PREV}: delete");
-        rich_draw(172, y2, RV_FONT_TEXT, dim, "{NEXT}: space");
+        rich_draw(172, y2, RV_FONT_TEXT, dim, "{OK}: type");
     }
     kb_draw_tray(k, width, height);
 }

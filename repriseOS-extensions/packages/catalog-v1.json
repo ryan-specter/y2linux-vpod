@@ -209,7 +209,7 @@
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "0.1.1",
+          "version": "0.1.2",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -217,8 +217,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "wifi.rvx",
-            "sha256": "9e7d549d249c61f4c8a3a064c46d1353870d7f95de37b7ec7b318986e30060dd",
-            "size": 21636
+            "sha256": "c8fa01ee19365b4aba510cec5cad66976b5b2d312fde35dbd58a5a59c12462f9",
+            "size": 22164
           }
         }
       ]
@@ -231,7 +231,7 @@
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "0.5.2",
+          "version": "0.5.3",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -239,8 +239,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "youtube-music.rvx",
-            "sha256": "02b8f44e82c9f61695cc4fe5c37fb4c6e9053151674b1c40ce48ec3d0f7fdd83",
-            "size": 34380
+            "sha256": "b94a47497cfab2e011400f8874e7bd24d7acc13f5430d7b3d4260e65c34a0ff5",
+            "size": 34428
           },
           "linux": {
             "url": "linux/youtube-music.tar.gz",

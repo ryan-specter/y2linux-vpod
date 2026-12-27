@@ -802,8 +802,12 @@ static int search_input(const struct rv_context *ctx, const struct rv_input *inp
     if (found.covered) {
         int length = kb.len;
 
-        if (input->kind == RV_INPUT_PRESS && input->button == RV_BUTTON_MENU && kb.len) {
-            tray(0);
+        if (input->kind == RV_INPUT_PRESS && input->button == RV_BUTTON_MENU) {
+            if (kb.len) {
+                tray(0); /* hide the keyboard; the results stay scrollable */
+            } else {
+                rv_ui_pop(self); /* empty search: back to the previous page */
+            }
             return 1;
         }
         int result = kb_input(&kb, input);
