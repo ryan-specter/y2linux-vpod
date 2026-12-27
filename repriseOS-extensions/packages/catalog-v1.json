@@ -77,7 +77,7 @@
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "0.5.0",
+          "version": "0.6.0",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -85,7 +85,7 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "extension-manager.rvx",
-            "sha256": "d2d2664c9a2d63764097579886d0c4b38d436574e5578b853bda606f319b1719",
+            "sha256": "265fc80039b8e768bc897aa1d9a0da5405709747c16261cfb3a90712514aa73b",
             "size": 19848
           }
         }
