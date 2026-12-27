@@ -82,8 +82,9 @@ is lost.
   `emulator_note()` in `pages.py`.
 - The Rockbox getting started guide transposes the iPod classic 6G Rockbox manual button names to the Y2
   wheel: it shows the home-page Y2 front with a Rockbox screen (`wheel_map()` uses `y2()` and the printed
-  wheel glyphs; no extra drawn ring or invented symbols) and a table of manual name, Y2 button (glyph and
-  name) and action. Rockbox, PodBox and RockPod share those controls.
+    wheel glyphs; no extra drawn ring or invented symbols) and a table of manual name, Y2 button (glyph and name) and action. Rockbox, PodBox and RockPod share those controls.
+- The RepriseOS getting started guide carries the same general usage as an iPod classic, transposed to vPod on the Y2: `repriseos_usage()` in `pages.py` uses `wheel_map()` with the RepriseOS main menu and a table of Apple's button names, the Y2 glyph and name, and what each does in RepriseOS, then a tour with RepriseOS screens of the music menus, Now Playing, shuffle, Extras, Settings, Screen Lock and the cable screens. The pictures are the existing `os-*.png`, `radio.png` and `y2-connected.png` RepriseOS screens.
+- Rockbox USB passthrough works on the Y2 (owner report, 27 December 2026, `docs/evidence/2026-12-27-owner-rockbox-usb/README.md`): the orange warning box for Rockbox on a computer's cable is gone from the site (`no_cable()` in `pages.py` was removed), and the row "A computer on the cable" says Works on the Y2.
 - The header bar and footer "Getting started" links go to the RepriseOS guide (`guide/repriseos/`). The
   firmware chooser (`guide/`) stays in the footer as "All first steps" and on the pages that offer the choice.
 - Slow transfers in Default USB mode lead to Alternative USB mode. `usb_slow()` in `pages.py` gives the

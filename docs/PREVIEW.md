@@ -66,7 +66,7 @@ To update an existing Iridium or Y2Linux install while keeping your settings and
 
 The questions on the player are in English only for now. The iPod itself asks for its language when it starts for the first time, after the set-up.
 
-Start-up screens use a logo with a moving loading throbber: the Iridium logo while Linux starts, the Apple logo while the emulator starts and when the guest starts. Text is shown only for errors.
+Start-up screens use a logo with a moving white segmented loading spinner (OS X / iPod classic style): the Iridium logo while Linux starts, the Apple logo while the emulator starts and when the guest starts. Screens that cannot animate show the logo with a centred "...". Text is shown only for errors.
 
 What you see on first boot depends on the card in the slot:
 

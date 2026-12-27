@@ -80,7 +80,7 @@ flowchart LR
 ### Start-up, power and video
 
 - **Switch on:** Hold **Power** for at least 1.5 seconds while the Y2 is off. The player starts while Power is still down or when you release it after that hold; a short press does nothing.
-- **Start-up screens:** Iridium boot, emulator startup and guest starts draw a logo with a moving loading throbber instead of a text caption. Text remains for errors.
+- **Start-up screens:** Iridium boot, emulator startup and guest starts draw a logo with a moving white segmented loading spinner (OS X / iPod classic style) instead of a text caption. One-shot screens that cannot animate show the logo with a centred "...". Text remains for errors.
 - **Alternative USB mode:** the notice wakes when a key is pressed instead of staying dark on the cable.
 - **Video playback on Linux (default):** **Iridium Settings > Video** and **Quick Menu > Advanced > Video playback on Linux** select the Linux decoder (on by default, `/data/iridium/video-alt`) or the guest's video chip. The Linux decoder now writes planar YUV420 directly into the guest's video plane, keeps the guest's own OSD, subtitles and controls, and follows alternate AAC tracks in the movie clock index. VPU decode remains experimental and host-tested only.
 

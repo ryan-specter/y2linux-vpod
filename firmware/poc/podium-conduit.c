@@ -7122,11 +7122,11 @@ static int run_emulator(struct panel *p, const char *label)
      * below can take seconds on a large card, and a menu that stays put
      * reads as a click that was missed. */
     if (ui_open(p) == 0) {
-        /* Every guest start shows the Apple logo with the loading throbber,
-         * with no caption: the front end keeps it turning until the guest's
-         * first frame. */
+        /* This hand-off page is painted once while the checks run, so it
+         * cannot turn a throbber: the Apple logo with a centred "...". The
+         * front end replaces it with the animated logo when the guest starts. */
         (void)label;
-        ir_boot_screen_loading_brand(ui.back, 1, 0);
+        ir_boot_screen_static_brand(ui.back, 1);
         ui_present(p);
     }
 
@@ -7346,9 +7346,10 @@ int main(void)
     /* The card's settings and the extension check take a few seconds: they
      * pass under the iPod's own start-up screen. */
     if (panel.fd >= 0 && ui_open(&panel) == 0) {
-        /* Full shows the Iridium wordmark and a one-firmware package the
-         * Apple logo, each with the loading throbber and no caption. */
-        ir_boot_screen_loading_brand(ui.back, xp_single[0] != '\0', 0);
+        /* This card/extension check is synchronous, so the page cannot turn
+         * a throbber: Full shows the Iridium wordmark and a one-firmware
+         * package the Apple logo, each with a centred "..." and no caption. */
+        ir_boot_screen_static_brand(ui.back, xp_single[0] != '\0');
         ui_present(&panel);
     }
 

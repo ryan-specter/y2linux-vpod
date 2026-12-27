@@ -26,8 +26,6 @@ def works(feature):
 def warn(feature, text, up='../'):
     """A known problem, told where the reader is about to run into it. It goes by itself when the tracker says that the feature works."""
     return '' if works(feature) else '<div class="aside"><p>%s <a href="%sprogress/#limits">Known problems</a> says when it is repaired.</p></div>' % (text, up)
-def no_cable(up='../'):
-    return warn('A computer on the cable', '<strong>Not on a computer’s cable today, please.</strong> Rockbox can start over again and again while a Mac or a Windows computer is connected. A repair is built and goes onto the player next. Until then, charge from a wall plug and let <a href="%severyday/#youtube-music">YouTube Music</a> bring the songs.' % up, up)
 def usb_slow(up='../'):
     """A pointer to Alternative USB mode for slow Default transfers: sync, guides, landers, /get/ and help pages."""
     return ('<div class="aside usb-help"><p><strong>Slow transfers with the Default USB setting?</strong> '
@@ -71,7 +69,7 @@ def guide_lead(slug, name, line, src, w, h, alt):
                 y2(src, w, h, alt, '../../assets/'), go=pick(slug, lambda s: '../%s/' % s, '../../assets/'))
 def rockbox_music(up):
     """How songs get onto Rockbox and its forks: for the guide and for the page about music."""
-    return no_cable(up) + '''
+    return '''
 <p><strong>Rockbox treats the Y2 like a USB drive.</strong> Plug the player into your computer with the cable. It appears in Finder on a Mac, File Explorer on Windows, or your file manager on Linux, the same way a USB stick or any other MP3 player does. There is no library to import and no iTunes to install.</p>
 <p>Open the drive and copy your music folders onto it. Sort them the way you like: by artist, by album, or in one big folder. When the copy finishes, eject the drive on your computer and unplug the cable. In Rockbox, open Files, walk to your folder and press Select/OK to play a song.</p>
 <p>If the copy feels slow in Default USB mode, or the computer does not show the player, the <a href="%stroubleshooting/">troubleshooting pages</a> list what to try, including <a href="%stroubleshooting/usb/">Alternative USB mode</a>.</p>''' % (up, up)
@@ -139,10 +137,10 @@ CAPTION_NOTE = '<p class="capture-note">Pictures are upscaled from the Y2’s 32
 def glyph_key(cls, name):
     """A printed Y2 glyph followed by its name, like key() in guides.py."""
     return '<span class="key"><span aria-hidden="true"><span class="ug ug-%s"></span></span> <kbd>%s</kbd></span>' % (cls, name)
-def wheel_map():
-    """The home-page Y2 front with a Rockbox screen on it, for the Rockbox Getting started guide."""
+def wheel_map(pic='guide/rb-main.png', alt='The silver Innioasis Y2 showing the Rockbox main menu'):
+    """The home-page Y2 front with a firmware screen on it, for the Getting started guides."""
     return ('<figure class="wheelmap">'
-            + y2('guide/rb-main.png', 480, 360, 'The silver Innioasis Y2 showing the Rockbox main menu', '../../assets/')
+            + y2(pic, 480, 360, alt, '../../assets/')
             + '<figcaption>The Y2 front. On the wheel: <kbd>Menu/Back</kbd> at the top, <kbd>Previous</kbd> on the left, <kbd>Next</kbd> on the right, <kbd>Play/Pause</kbd> at the bottom, and <kbd>Select/OK</kbd> in the centre. Turn the wheel to scroll a list or change the volume.</figcaption></figure>')
 FREEZE = DOC + 'CODE-FREEZE.md'
 PREVIEWS = (
@@ -366,6 +364,58 @@ day('computer', 'lime', 'The album you ripped at the&nbsp;weekend.', 'Plug in th
 </article>''' +
 onward('cyan', 'guide/', 'None of this is any use on an empty card.', 'Getting started'))
 
+def repriseos_usage(up):
+    """The iPod classic wheel and everyday use, transposed to the Y2 and shown with RepriseOS screens."""
+    return '''<h2 id="wheel">The wheel and buttons in RepriseOS</h2>
+<p>RepriseOS runs on the iPod classic, so its menus use Apple’s names for the buttons. On the Y2 they are the same wheel and buttons, drawn with the glyphs printed on this player.</p>''' + wheel_map('wheel/main-0.png', 'The silver Innioasis Y2 showing the RepriseOS main menu') + '''
+<div class="scroll"><table><thead><tr><th>iPod classic</th><th>On the Y2</th><th>What it does in RepriseOS</th></tr></thead><tbody>
+<tr><th><kbd>Scroll wheel</kbd></th><td><kbd>Turn the wheel clockwise or counter-clockwise</kbd></td><td>Moves down or up a list. While a song plays, louder or quieter.</td></tr>
+<tr><th><kbd>Select</kbd></th><td>''' + glyph_key('ok', 'Select/OK') + '''</td><td>Opens the line or plays the song. Hold it for the song’s menu. On Now Playing, it shows the place in the song, then the stars, then shuffle.</td></tr>
+<tr><th><kbd>Menu</kbd></th><td>''' + glyph_key('back', 'Menu/Back') + '''</td><td>One step back. Hold it for the main menu.</td></tr>
+<tr><th><kbd>Previous</kbd></th><td>''' + glyph_key('prev', 'Previous') + '''</td><td>The song from the start. Twice: the song before. Hold it to wind back.</td></tr>
+<tr><th><kbd>Next</kbd></th><td>''' + glyph_key('next', 'Next') + '''</td><td>The next song. Hold it to wind forward.</td></tr>
+<tr><th><kbd>Play / Pause</kbd></th><td>''' + glyph_key('play', 'Play/Pause') + '''</td><td>Plays, pauses, and plays on. Hold it to pause and darken the screen. The next press on any button wakes it.</td></tr>
+<tr><th><kbd>Volume</kbd> on the side</th><td><kbd>Volume</kbd> buttons</td><td>Louder or quieter, on any screen.</td></tr>
+</tbody></table></div>
+<p>RepriseOS has the same rows in its main menu as the iPod classic, and a few more: Get More and YouTube Music are in Extras. Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together and the Quick Menu opens over any screen.</p>
+
+<h2 id="music">Your music</h2>
+<p>Open Music to find your songs. Artists, Albums, Songs, Genres and Playlists are the rows you know. Cover Flow turns the covers; Search finds a song by its name.</p>''' + strip([
+    ('guide/os-music.png', 480, 360, 'The Music menu in RepriseOS, Artists chosen', 'Open Music, then Artists. Turn the wheel to move, press Select/OK to open.'),
+    ('guide/os-artists.png', 480, 360, 'A list of artists, Antonio Vivaldi chosen', 'Turn to the artist. Press Select/OK.'),
+    ('guide/os-songs.png', 480, 360, 'Four songs by this artist, Spring chosen', 'Turn to the song. Press Select/OK.'),
+    ('guide/os-playing.png', 480, 360, 'Spring on the Now Playing screen, with its cover', 'It plays. The wheel is the volume now.'),
+], up + 'assets/') + '''
+<p>Cover Flow and Playlists work the same way: open the row, turn the wheel, press Select/OK.</p>''' + strip([
+    ('guide/os-coverflow.png', 480, 360, 'Cover Flow in RepriseOS: record covers side by side', 'Cover Flow in Music.'),
+    ('guide/os-playlists.png', 480, 360, 'Playlists in RepriseOS: Kitchen, Sunday Morning and On-The-Go', 'Playlists in Music.'),
+], up + 'assets/') + '''
+
+<h2 id="playing">While a song plays</h2>
+<p>The wheel sets the volume. Press Select/OK once and the wheel moves through the song; press it again and the wheel sets the stars; once more and the wheel sets shuffle. Hold Select/OK for the song’s menu, for example to put it on a playlist.</p>''' + strip([
+    ('guide/os-position.png', 480, 360, 'Now Playing with a small mark on the line that shows the place in the song', 'One press on Select/OK: the place in the song.'),
+    ('guide/os-stars.png', 480, 360, 'The same screen with five dots below the cover', 'The second press: the stars.'),
+    ('guide/os-shuffle.png', 480, 360, 'The same screen with a switch for shuffle: Off, Songs, Albums', 'The third press: shuffle.'),
+], up + 'assets/') + '''
+<p>Shuffle Songs in the main menu plays everything, mixed. To add songs to <span class="nb">On-The-Go</span>, hold Select/OK on a song and choose <strong>Add to On-The-Go</strong>. <a href="''' + up + '''everyday/#playlist">Every step with a picture.</a></p>
+
+<h2 id="settings">Settings, Extras and the lock</h2>
+<p>Settings has Backlight, Brightness, EQ, Sound Check, Clicker, Appearance, Language, Wi-Fi and Bluetooth, and lists for what the main menu shows. Extras holds Clocks, Calendars, Contacts, Alarms, Games, Apps, Get More, YouTube Music, Notes, Screen Lock and Stopwatch.</p>
+<p><strong>Screen Lock</strong> in Extras is the four-number combination lock. Choose four numbers and remember them: Iridium asks for the same four, so nobody walks around the lock by leaving the iPod. If you forget them, the only way back is to install the player again.</p>''' + strip([
+    ('guide/os-extras.png', 480, 360, 'Extras in RepriseOS with Clocks, Calendars, Contacts, Alarms, Games, Apps, Get More and YouTube Music', 'Extras.'),
+    ('radio.png', 480, 360, 'Settings in RepriseOS with Bluetooth and Wi-Fi in the list', 'Settings, with Bluetooth and Wi-Fi between Appearance and Audiobooks.'),
+], up + 'assets/') + '''
+<p>Wi-Fi and Bluetooth are also in the Quick Menu. Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together, choose Wi-Fi or Bluetooth, and press Select/OK.</p>
+
+<h2 id="cable">On the cable</h2>
+<p>Plug the player into your computer and it sees an iPod. These three screens tell you when to wait and when to unplug.</p>''' + strip([
+    ('guide/os-connected.png', 480, 360, 'The player’s screen: Connected. Eject before disconnecting', 'Connected.'),
+    ('guide/os-syncing.png', 480, 360, 'The player’s screen: Synchronizing. Do not disconnect', 'Synchronizing.'),
+    ('y2-connected.png', 480, 360, 'The player’s screen: OK to Disconnect', 'OK to Disconnect.'),
+], up + 'assets/') + '''
+<p>On a Mac you copy in Finder, on Windows in iTunes or Apple Devices. <a href="''' + up + '''sync/">Your music</a> has the steps for each computer.</p>
+'''
+
 def ipod_guide(slug, name, colour, line, get_more, ytm):
     """The guide for one of the two firmwares with the iPod's own menus. `get_more` and `ytm` say where the shelf and YouTube Music are."""
     page('guide/%s/' % slug, 'Getting started with %s on the Y2' % name, 'From an empty memory card to your own music in your ears: how the first start goes on the Innioasis Y2 with %s.' % name, colour,
@@ -396,6 +446,7 @@ scene('lime', '<h2 class="left">The screens you will&nbsp;see.</h2>' + strip([
   ('y2-connected.png', 480, 360, 'The Y2 after syncing with a Mac: OK to Disconnect', '<strong>Plug it in.</strong> Your computer sees an iPod.')], '../../assets/') + CAPTION_NOTE) +
 scene('orange', '<div class="left"><h2>Behind the&nbsp;door.</h2><p class="big">Hold Menu/Back and Select/OK together and the Quick Menu opens over whatever is running: Bluetooth, Wi-Fi, Audio Output, or a restart when the iPod sulks. Press Menu/Back and it closes again.</p><p>You’ll see FM Radio in the list. It doesn’t play yet, and Voice Memos can’t record yet. <a href="../../ipod-classic/#not-yet">Here is why</a>.</p></div><div class="right">' + img('iridium-dark-quickmenu.png', 480, 360, 'The Quick Menu', up='../../assets/') + '</div>') +
 '''<article class="read">
+''' + (repriseos_usage('../../') if slug == 'repriseos' else '') + '''
 <h2>A little later</h2>
 <h3>Get More</h3>
 <p>''' + get_more + '''</p>

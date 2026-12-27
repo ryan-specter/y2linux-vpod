@@ -10,8 +10,15 @@
  *
  * Normal startup and guest start show only a logo (the Apple logo for guests
  * and single-firmware packages, the Iridium wordmark for Iridium Full) with
- * an animated loading throbber. Startup captions are not drawn; text belongs
- * to the error page (iridium-error-render.h) and to messages. */
+ * an animated loading throbber: white tapered segments on a ring, the OS X
+ * and iPod classic loading spinner. Startup captions are not drawn; text belongs
+ * to the error page (iridium-error-render.h) and to messages.
+ *
+ * Only a screen that really animates (the iridium-splash daemon, the front
+ * end's guest start) draws the turning throbber. A one-shot screen that cannot
+ * animate (iridium-splash --fb-once, the conduit's synchronous card checks)
+ * draws the same logo in the same place with a centred "..." where the
+ * throbber's centre would be, never a frozen throbber frame. */
 #ifndef IRIDIUM_BOOT_RENDER_H
 #define IRIDIUM_BOOT_RENDER_H
 
@@ -32,7 +39,6 @@
 #define IR_BOOT_SPIN_FRAMES 12
 #define IR_BOOT_SPIN_CX 160
 #define IR_BOOT_SPIN_CY 174
-#define IR_BOOT_SPIN_R  16
 
 static inline uint32_t ir_boot_pack(unsigned r, unsigned g, unsigned b)
 {
@@ -151,47 +157,125 @@ static __attribute__((unused)) void ir_boot_spin_dot(uint32_t *px, int cx, int c
     }
 }
 
-/* Draw the animated loading throbber: twelve dots on a ring under the logo.
- * The lit head turns with `frame`; the trail fades behind it. Costs only a
- * few hundred pixels per frame and uses no floating point. */
+/* The static "..." shown where the throbber would turn: three white dots
+ * centred on the throbber's centre (IR_BOOT_SPIN_CX, IR_BOOT_SPIN_CY). Used by
+ * one-shot screens that cannot animate. */
+static __attribute__((unused)) void ir_boot_ellipsis(uint32_t *px)
+{
+    ir_boot_spin_dot(px, IR_BOOT_SPIN_CX - 10, IR_BOOT_SPIN_CY, 255u);
+    ir_boot_spin_dot(px, IR_BOOT_SPIN_CX, IR_BOOT_SPIN_CY, 255u);
+    ir_boot_spin_dot(px, IR_BOOT_SPIN_CX + 10, IR_BOOT_SPIN_CY, 255u);
+}
+
+/* Draw the animated loading throbber: twelve white tapered segments on a ring
+ * under the logo, the spinner OS X and the iPod classic use while they start.
+ * The brightest segment turns with `frame`, one twelfth of a turn each step,
+ * and the tail fades behind it. Fixed point, no floating point. For screens
+ * that animate it; static screens call ir_boot_screen_static_brand() instead. */
 static __attribute__((unused)) void ir_boot_throbber(uint32_t *px, int frame)
 {
-    static const int cos64[IR_BOOT_SPIN_FRAMES] = {
-        64, 55, 32, 0, -32, -55, -64, -55, -32, 0, 32, 55
+    enum { SPIN_N = 12, BOX = 38, HALF = BOX / 2, R_IN = 88, R_OUT = 240, STEP = 8 };
+    static const int cos1024[SPIN_N] = {
+        1024, 887, 512, 0, -512, -887, -1024, -887, -512, 0, 512, 887
     };
-    static const int sin64[IR_BOOT_SPIN_FRAMES] = {
-        0, 32, 55, 64, 55, 32, 0, -32, -55, -64, -55, -32
+    static const int sin1024[SPIN_N] = {
+        0, 512, 887, 1024, 887, 512, 0, -512, -887, -1024, -887, -512
     };
-    int head = frame % IR_BOOT_SPIN_FRAMES;
+    /* Coverage of the whole spinner in 1/255, so overlapping brushes of one
+     * segment blend once and the background is touched only where white is. */
+    uint8_t cov[BOX * BOX];
+    memset(cov, 0, sizeof cov);
+    int head = frame % SPIN_N;
     if (head < 0)
-        head += IR_BOOT_SPIN_FRAMES;
-    for (int i = 0; i < IR_BOOT_SPIN_FRAMES; i++) {
-        int x = IR_BOOT_SPIN_CX + (cos64[i] * IR_BOOT_SPIN_R +
-                                   (cos64[i] >= 0 ? 32 : -32)) / 64;
-        int y = IR_BOOT_SPIN_CY + (sin64[i] * IR_BOOT_SPIN_R +
-                                   (sin64[i] >= 0 ? 32 : -32)) / 64;
-        unsigned lag = (unsigned)((head - i + IR_BOOT_SPIN_FRAMES) % IR_BOOT_SPIN_FRAMES);
-        unsigned alpha = 255u - lag * 19u;
-        ir_boot_spin_dot(px, x, y, alpha);
+        head += SPIN_N;
+    for (int i = 0; i < SPIN_N; i++) {
+        unsigned lag = (unsigned)((head - i + SPIN_N) % SPIN_N);
+        unsigned alpha = (unsigned)(SPIN_N - (int)lag) * 255u / SPIN_N;
+        for (int r16 = R_IN; r16 <= R_OUT; r16 += STEP) {
+            int x16 = IR_BOOT_SPIN_CX * 16 + (cos1024[i] * r16) / 1024;
+            int y16 = IR_BOOT_SPIN_CY * 16 + (sin1024[i] * r16) / 1024;
+            int rad16 = 17 + (r16 - R_IN) * 17 / (R_OUT - R_IN); /* 1.1 to 2.1 px */
+            int x0 = (x16 - rad16 - 8) / 16, x1 = (x16 + rad16 + 8) / 16;
+            int y0 = (y16 - rad16 - 8) / 16, y1 = (y16 + rad16 + 8) / 16;
+            for (int y = y0; y <= y1; y++) {
+                int ly = y - (IR_BOOT_SPIN_CY - HALF);
+                if (ly < 0 || ly >= BOX)
+                    continue;
+                int dy16 = y * 16 + 8 - y16;
+                for (int x = x0; x <= x1; x++) {
+                    int lx = x - (IR_BOOT_SPIN_CX - HALF);
+                    if (lx < 0 || lx >= BOX)
+                        continue;
+                    int dx16 = x * 16 + 8 - x16;
+                    /* Signed distance from the round brush edge, 1/256 px. */
+                    int e = rad16 * rad16 + 16 * rad16 + 64 - dx16 * dx16 - dy16 * dy16;
+                    if (e <= 0)
+                        continue;
+                    int c = e * 8 / rad16;
+                    if (c > 255)
+                        c = 255;
+                    unsigned a = (alpha * (unsigned)c) >> 8;
+                    if (a > cov[(size_t)ly * BOX + lx])
+                        cov[(size_t)ly * BOX + lx] = (uint8_t)a;
+                }
+            }
+        }
+    }
+    for (int ly = 0; ly < BOX; ly++) {
+        int y = IR_BOOT_SPIN_CY - HALF + ly;
+        if (y < 0 || y >= IR_BOOT_SRC_H)
+            continue;
+        for (int lx = 0; lx < BOX; lx++) {
+            unsigned a = cov[(size_t)ly * BOX + lx];
+            int x = IR_BOOT_SPIN_CX - HALF + lx;
+            if (!a || x < 0 || x >= IR_BOOT_SRC_W)
+                continue;
+            uint32_t bg = px[(size_t)y * IR_BOOT_SRC_W + x];
+            uint32_t out = 0;
+            for (int shift = 0; shift <= 16; shift += 8) {
+                unsigned bc = ir_boot_channel(bg, shift);
+                out |= ((bc * (255u - a) + 255u * a + 127u) / 255u) << shift;
+            }
+            px[(size_t)y * IR_BOOT_SRC_W + x] = out;
+        }
     }
 }
 
-/* The loading screen: apple 1 is the Apple logo (guests and single-firmware
- * packages), apple 0 the Iridium wordmark (Iridium Full). `frame` turns the
- * throbber. No startup caption is drawn. */
-static __attribute__((unused)) void ir_boot_screen_loading_brand(uint32_t *px, int apple, int frame)
+/* Draw the logo or wordmark over the sky, in the one startup position. */
+static __attribute__((unused)) void ir_boot_brand(uint32_t *px, int apple)
 {
     ir_boot_sky(px, IR_BOOT_SRC_W, IR_BOOT_SRC_H, IR_BOOT_SRC_W);
     if (apple)
         ir_boot_logo(px, IR_BOOT_SRC_W, IR_BOOT_SRC_H, IR_BOOT_SRC_W, IR_BOOT_LOGO_X, IR_BOOT_LOGO_Y);
     else
         ir_boot_wordmark(px, IR_BOOT_LOGO_Y);
+}
+
+/* The animated loading screen: apple 1 is the Apple logo (guests and
+ * single-firmware packages), apple 0 the Iridium wordmark (Iridium Full).
+ * `frame` turns the throbber. No startup caption is drawn. */
+static __attribute__((unused)) void ir_boot_screen_loading_brand(uint32_t *px, int apple, int frame)
+{
+    ir_boot_brand(px, apple);
     ir_boot_throbber(px, frame);
 }
 
 static __attribute__((unused)) void ir_boot_screen_loading(uint32_t *px, int frame)
 {
     ir_boot_screen_loading_brand(px, IR_BOOT_APPLE, frame);
+}
+
+/* The one-shot loading screen for screens that cannot animate: the same
+ * brand in the same place, with a centred "..." where the throbber would be. */
+static __attribute__((unused)) void ir_boot_screen_static_brand(uint32_t *px, int apple)
+{
+    ir_boot_brand(px, apple);
+    ir_boot_ellipsis(px);
+}
+
+static __attribute__((unused)) void ir_boot_screen_static(uint32_t *px)
+{
+    ir_boot_screen_static_brand(px, IR_BOOT_APPLE);
 }
 
 #endif

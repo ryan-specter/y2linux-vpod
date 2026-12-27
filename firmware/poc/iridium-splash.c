@@ -135,6 +135,7 @@ typedef struct {
     uint32_t *pixels;
 
     int spin;                   /* loading throbber frame */
+    int still;                  /* one-shot paint: logo with "...", no throbber */
     int booted;                 /* switch_root reached: post-boot state */
     int failed;
     char current_token[64];
@@ -503,6 +504,8 @@ static void render_frame(SplashCtx *ctx)
     if (ctx->failed)
         ir_error_screen(splash_src, "Error", "Can't Start Up",
                         "Your Y2 could not start.\nRestart it. If the problem\ncontinues, install the\nfirmware again.");
+    else if (ctx->still)
+        ir_boot_screen_static(splash_src);
     else
         ir_boot_screen_loading(splash_src, ctx->spin);
     struct ir_scale_out out = {
@@ -776,6 +779,7 @@ static int fb_once(void)
     ctx.height = var.yres;
     ctx.crtc_set = 1;               /* the kernel already scans this buffer */
     ctx.spin = 0;
+    ctx.still = 1;                  /* one shot: no daemon turns the throbber */
     render_frame(&ctx);
     msync(map, len, MS_SYNC);
     munmap(map, len);

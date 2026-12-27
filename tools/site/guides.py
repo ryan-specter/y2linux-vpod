@@ -355,7 +355,7 @@ place('os-syncing.png', 'The player’s screen: Synchronizing. Do not disconnect
 <li>Eject the disk on the computer. Then pull the cable.</li>
 <li>Find the songs in <strong>Files</strong>, <strong>Music</strong>.</li>
 </ol>
-''' + no_cable() +
+''' +
 '</div>' + trouble(('The computer shows nothing', 'Open the Quick Menu, choose <strong>USB</strong>, then <strong>Connect now</strong>. If nothing happens, try another cable. Some only charge.'),
         ('The transfer feels slow', 'Switch to <strong>Alternative USB mode</strong> in the Quick Menu, under USB. <a href="../troubleshooting/usb/">How to switch, and what to expect</a>.'),
         ('Songs you downloaded on the player are gone', 'A computer removes what it does not know when it copies for the first time. This is a <a href="../progress/#limits">known problem</a>. Copy from the computer first, download afterwards.'),
@@ -429,7 +429,7 @@ trouble(('Bluetooth stays off', 'Choose <strong>Power Off Y2</strong> in the Qui
 task('theme', 'night', 'Give Rockbox a new&nbsp;look.', 'It is raining, nobody needs you, and the player could do with new clothes.', ('Settings', 'Theme Settings', 'Browse Theme Files', 'the theme'), ('rb-theme-playing.png', 'Rockbox in turquoise and black, with the cover of the song on the right'), 'rockbox') +
 '''<article class="read" data-for="rockbox">
 <p>People draw themes for Rockbox and share them at <a href="https://themes.rockbox.org/index.php?target=ipod6g">themes.rockbox.org</a>. The ones for the iPod classic (6G) fit the Y2.</p>
-<h3>On the computer</h3>''' + no_cable() + '''
+<h3>On the computer</h3>''' + '''
 <ol class="steps">
 <li>Download a theme. You get a zip file. Unzip it.</li>
 <li>Inside is a folder called <code>.rockbox</code>. A Mac and Linux hide names that start with a dot. On a Mac, press Command, Shift and the full stop together to see them. On Linux, press Ctrl and H.</li>
@@ -508,7 +508,6 @@ lead('Slow transfers? Change the&nbsp;answer.', 'In <strong>Default</strong> mod
 ''' + warn('Alternative USB mode', '<strong>Alternative USB mode does not work reliably yet.</strong> In the last test on a Y2 the Mac saw the disk but could not open it, and the mode has switched itself on once. If it does not work for you, switch back to <strong>Default</strong> and use the steps for your computer on the <a href="../../sync/">Your music</a> page.', '../../') + '''
 <h2 id="rockbox">Rockbox, PodBox and RockPod</h2>
 <p>On Rockbox and its forks there is no library sync: the player is a disk, and you copy folders onto it. The same <strong>Quick Menu &gt; USB</strong> menu holds the mode switch.</p>
-''' + no_cable('../../') + '''
 <h2 id="still">Still slow, or still not&nbsp;seen?</h2>
 <p>Try another cable: many cables carry power only and never data. Try another USB port, and avoid a hub if you can. On a Mac, look for the iPod in a Finder window; on Windows, in File Explorer or Apple Devices; on Linux, in your file manager.</p>
 <p>The <a href="../">troubleshooting page</a> covers the computer, Wi-Fi, Bluetooth, charging and startup problems. <a href="../../progress/#limits">Known problems today</a> says when Alternative USB mode is repaired.</p>
@@ -533,7 +532,6 @@ lead('Something is&nbsp;stuck.', 'Most of the small problems have a short answer
 <li><strong>Switch to Alternative USB mode.</strong> In the same USB menu, choose <strong>Mode</strong>, then <strong>Alternative</strong>. <a href="usb/">How to switch, and what to expect</a>.</li>
 <li><strong>Eject before you unplug.</strong> A pulled cable can leave the computer waiting. Plug it back in, choose <strong>Connect now</strong>, and eject properly this time.</li>
 </ol>
-''' + no_cable('../') + '''
 <h2 id="start">It will not start, or has stopped&nbsp;answering</h2>
 <p>To switch the Y2 on from off, hold <strong>Power</strong> for about 1.5 seconds. A shorter press does nothing.</p>
 <ol class="steps">
@@ -547,7 +545,7 @@ lead('Something is&nbsp;stuck.', 'Most of the small problems have a short answer
 <p>The Bluetooth add-on is still a preview and does not always switch on or find earphones. If your earphones are missing, your phone may be holding on to them: switch Bluetooth off on the phone and choose <strong>Find Devices</strong> again. If sound still comes from the Y2, open the Quick Menu, choose <strong>Output</strong>, and pick your headphones or speaker.</p>
 <p>The Y2’s own speaker stays silent today. Use earphones or a Bluetooth speaker. <a href="../progress/#limits">Known problems today</a> has the current list.</p>
 <h2 id="charging">Charging and battery</h2>
-<p>Charge the Y2 from a wall plug when you can. While it is on a computer’s cable, Rockbox, PodBox and RockPod can restart over and over; a wall plug avoids that. A normal charge takes a while, and the Y2 can be used while it charges.</p>
+<p>Charge the Y2 from a wall plug or from a computer’s cable. A normal charge takes a while, and the Y2 can be used while it charges.</p>
 <h2 id="card">The memory card and the first&nbsp;start</h2>
 <p>A new card is erased when the player sets it up, so copy anything you want to keep off it first. The card goes in last: take it out for the install, and put it in when the new firmware has started and asks for it. A card that already holds a vPod is kept as it is.</p>
 <p>To run the first-start questions again, open Iridium’s Settings, then Reset. <strong>Set up again</strong> keeps your music; <strong>Erase microSD Card</strong> does not.</p>

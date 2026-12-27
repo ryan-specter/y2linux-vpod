@@ -7,8 +7,7 @@ firmware by the Apple logo, while Iridium Full keeps the Iridium wordmark.
 
 ## What changed
 
-- `firmware/poc/iridium-boot-render.h`: added `ir_boot_throbber()` (12 white
-  dots on a ring, trailing fade, 12 frames, integer-only) and
+- `firmware/poc/iridium-boot-render.h`: added `ir_boot_throbber()` and
   `ir_boot_screen_loading_brand()` / `ir_boot_screen_loading()` that draw the
   sky, the Apple logo or Iridium wordmark, and the throbber with no text.
   Startup caption helpers and the "Powered by Y2Linux" tagline were removed.
@@ -26,6 +25,16 @@ firmware by the Apple logo, while Iridium Full keeps the Iridium wordmark.
   single-firmware package and the Iridium wordmark for Iridium Full, each
   with the throbber and no caption; guest launch always shows the Apple logo
   with the throbber.
+- **27 December 2026, second pass:** the owner asked for the white segmented
+  OS X Tiger/Leopard and iPod classic style loading spinner in place of the
+  first 12-dot ring, still centred where the old caption sat. `ir_boot_throbber()`
+  now draws twelve tapered white segments on a ring with a fading tail, 12
+  frames (one twelfth of a turn each 110 ms), antialiased with integer fixed
+  point. It is the same spinner on the Apple logo screens and on the Iridium
+  wordmark screen of Iridium Full. One-shot screens that cannot animate
+  (`iridium-splash --fb-once`, the conduit's synchronous card checks) keep the
+  logo with a centred "..." (`ir_boot_screen_static_brand()`) and never draw a
+  frozen spinner.
 - Tests updated for the new screens: `test-splash-boot.sh`,
   `test-charge-boot.py`, `test-emulator-ui.c`, `test-iridium-240p.sh`.
 
@@ -45,8 +54,10 @@ firmware by the Apple logo, while Iridium Full keeps the Iridium wordmark.
 
 `apple0.png`, `apple3.png` and `iridium0.png` are host renders of
 `ir_boot_screen_loading_brand()` at 320x240 (2x nearest-neighbour for viewing),
-not camera frames. They show the regular Classic Apple logo with the turning
-throbber, and the Iridium wordmark with the same throbber.
+not camera frames. They show the regular Classic Apple logo with the white
+segmented spinner at frames 0 and 3, and the Iridium wordmark with the same
+spinner at frame 0. They were re-rendered on 27 December 2026 for the
+segmented spinner.
 
 `firmware/poc/iridium-splash` and `firmware/poc/iridium-splash-full` are
 ignored build artifacts. Both were rebuilt with the repository ARM flags
