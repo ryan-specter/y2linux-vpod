@@ -1,0 +1,4 @@
+radio = "라디오"
+pane_caption = "FM 라디오 듣기"
+fm_error = "라디오를 열 수 없음"
+ok = "OK"

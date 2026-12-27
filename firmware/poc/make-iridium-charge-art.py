@@ -24,6 +24,7 @@ from rvt import bitmaps, catalog  # noqa: E402
 
 OSOS = ROOT / "firmware/guest/classic-2.0.5/osos.bin"
 OUT = ROOT / "firmware/poc/iridium-charge-art.h"
+DARK_BG = ROOT / "repriseos-main/themes/dark/background-dark-image.png"
 NAMES = (
     "ChargingMode_Image_Empty_CapLeft",
     "ChargingMode_Image_Empty_CapRight",
@@ -114,9 +115,19 @@ def main() -> int:
         if args.preview:
             args.preview.mkdir(parents=True, exist_ok=True)
             (args.preview / f"{key}.png").write_bytes(bitmaps.write_png(w, h, rgba))
+    dw, dh, drgba = bitmaps.read_png(DARK_BG.read_bytes())
+    if (dw, dh) != (320, 240):
+        raise SystemExit(f"unexpected dark background size {dw}x{dh}")
+    dblob = rle(drgba)
+    chunks.append(f"#define IR_CHG_DARK_BG_W {dw}\n")
+    chunks.append(f"#define IR_CHG_DARK_BG_H {dh}\n")
+    chunks.append(c_array("dark_bg", dblob))
+    if args.preview:
+        args.preview.mkdir(parents=True, exist_ok=True)
+        (args.preview / "dark_bg.png").write_bytes(bitmaps.write_png(dw, dh, drgba))
     chunks.append("#endif\n")
     OUT.write_text("".join(chunks))
-    print(f"{OUT}: {len(NAMES)} ChargingMode bitmaps")
+    print(f"{OUT}: {len(NAMES)} ChargingMode bitmaps + RepriseOS dark background")
     return 0
 
 

@@ -157,7 +157,10 @@ def load_boot_assets():
     wm_rle = byte_array("ir_boot_wordmark_480_rle")
     title_font = glyph_table("IR_LOGO_TITLE_480")
     sub_font = glyph_table("IR_LOGO_SUB_480")
-    return (wm_w, wm_h, wm_rle), title_font, sub_font
+    logo = (define_int("IR_BOOT_LOGO_X"), define_int("IR_BOOT_LOGO_Y"),
+            define_int("IR_BOOT_LOGO_W"), define_int("IR_BOOT_LOGO_H"),
+            byte_array("ir_boot_logo_rle"))
+    return (wm_w, wm_h, wm_rle), title_font, sub_font, logo
 
 
 def load_osos_title_bar() -> list[tuple[int, int, int]]:
@@ -308,6 +311,34 @@ def wordmark_frame(sky480: bytes, wm480, sub_font) -> bytes:
     return frame_from_rgb(bytes(rgb))
 
 
+def apple_frame(sky320: bytes, logo) -> bytes:
+    """Clean 1:1 Classic Apple-logo startup frame for single-firmware builds."""
+    lx0, ly0, lw, lh, rle = logo
+    rgb = bytearray(sky320)
+    pos = 0
+    total = lw * lh
+    for off in range(0, len(rle), 5):
+        if pos >= total:
+            break
+        cnt, r, g, b, a = rle[off : off + 5]
+        if a == 0:
+            pos += cnt
+            continue
+        ia = 255 - a
+        for _ in range(cnt):
+            if pos >= total:
+                break
+            dx = lx0 + pos % lw
+            dy = ly0 + pos // lw
+            if 0 <= dx < SW and 0 <= dy < SH:
+                i = (dy * SW + dx) * 3
+                rgb[i] = (rgb[i] * ia + r * a + 127) // 255
+                rgb[i + 1] = (rgb[i + 1] * ia + g * a + 127) // 255
+                rgb[i + 2] = (rgb[i + 2] * ia + b * a + 127) // 255
+            pos += 1
+    return frame_from_rgb(bytes(scale_bilinear(bytes(rgb))))
+
+
 def decode_named(cat, fw, name):
     for a in cat.assets:
         if a["name"] == name:
@@ -390,6 +421,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, default=HERE / "logo.bin")
     ap.add_argument("--preview", type=Path, default=None)
+    ap.add_argument("--brand", choices=("iridium", "apple"), default="iridium",
+                    help="power-on brand: full Iridium wordmark or clean Classic Apple logo")
     args = ap.parse_args()
 
     src = stock_logo().read_bytes()
@@ -399,9 +432,12 @@ def main() -> int:
 
     sky320 = load_sky_320()
     sky480 = bytes(scale_bilinear(sky320))
-    wm480, title_font, sub_font = load_boot_assets()
+    wm480, title_font, sub_font, apple_logo = load_boot_assets()
 
-    mark = wordmark_frame(sky480, wm480, sub_font)
+    if args.brand == "apple":
+        mark = apple_frame(sky320, apple_logo)
+    else:
+        mark = wordmark_frame(sky480, wm480, sub_font)
     pics[0] = mark
     pics[38] = mark
 
@@ -461,7 +497,7 @@ def main() -> int:
     again = parse(out)
     if again != pics:
         raise SystemExit("logo.bin did not round-trip")
-    print(f"{args.out}: {len(out)} bytes, slots 0/38 Iridium, charging slots Classic")
+    print(f"{args.out}: {len(out)} bytes, slots 0/38 {args.brand}, charging slots Classic")
     return 0
 
 

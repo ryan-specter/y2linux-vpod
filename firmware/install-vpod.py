@@ -138,6 +138,7 @@ BUILT = [
     (POC / "iridium-vpod", "usr/bin/iridium-vpod", 0o755),
     (POC / "iridium-library", "usr/bin/iridium-library", 0o755),
     (POC / "iridium-splash", "usr/bin/iridium-splash", 0o755),
+    (POC / "iridium-lowpower", "usr/bin/iridium-lowpower", 0o755),
     (POC / "iridium-repair", "usr/bin/iridium-repair", 0o755),
     (POC / "iridium-testkeys", "usr/bin/iridium-testkeys", 0o755),
     (POC / "iridium-screenshot", "usr/bin/iridium-screenshot", 0o755),
@@ -383,7 +384,7 @@ def wrapped_asset(reference: bytes | None) -> bytes | None:
 # it is not packaged, not listed and not staged on the player.
 ROCKBOX_NATIVE_ADDONS = ("wi-fi.rock", "bluetooth.rock", "youtube_music.rock",
                          "credits.rock", "power_off.rock", "report_bug.rock",
-                         "better_keyboard.rock")
+                         "better_keyboard.rock", "fm_radio.rock")
 ROCKBOX_GENERATED_FALLBACK = {"bluetooth.rock": 1, "wi-fi.rock": 2,
                               "youtube_music.rock": 5, "report_bug.rock": 6}
 

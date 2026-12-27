@@ -53,6 +53,8 @@ run_ctl() {          # run_ctl MODE VERB [ARG...]
     PODIUM_MIC_CAPTURE="${PODIUM_MIC_CAPTURE-alsa:test-mic}" \
     PODIUM_FM_CAPTURE="${PODIUM_FM_CAPTURE-}" \
     PODIUM_FM_SYSFS="$tmp/fm" \
+    PODIUM_FM_MODE_FILE="$tmp/fm-mode" PODIUM_FM_FREQ_FILE="$tmp/fm-freq" \
+    PODIUM_FM_STATIONS_FILE="$tmp/fm-stations" PODIUM_FM_REQUEST="$tmp/fm-request" \
     PODIUM_MIC_WATCH_DISABLE=1 PODIUM_MIC_WATCH_PID="$tmp/mic-watch.pid" \
     PATH="$tmp/bin:$PATH" \
         "$ctlsh" "$@"
@@ -136,6 +138,46 @@ run_ctl ipod acc-fm on 12 > /dev/null 2>&1 && fail "acc-fm still accepted a freq
 run_ctl rockbox mic-source bogus >/dev/null 2>&1 && fail "mic-source accepted an unknown source"
 pass "ctl state and capability gating"
 
+# FM broker modes: canonical off/on/alt, the old native/iridium values, the
+# Radio Remote follow the mode, and fm-open is gated on alt + jack + tuner.
+run_ctl ipod fm-mode > "$tmp/fm-mode.txt" || fail "fm-mode read failed"
+grep -qx "off" "$tmp/fm-mode.txt" || fail "iPod default FM mode is not Off"
+run_ctl rockbox fm-mode > "$tmp/fm-mode-rb.txt" || fail "fm-mode read failed for Rockbox"
+grep -qx "alt" "$tmp/fm-mode-rb.txt" || fail "Rockbox default FM mode is not Alt"
+rm -f "$tmp/acc/fm" "$tmp/fm-request"
+PODIUM_DOCK_JACK=1 run_ctl ipod fm-mode on > "$tmp/fm-on.txt" || fail "fm-mode on failed"
+grep -qx "mode	on" "$tmp/fm-on.txt" || fail "fm-mode on did not report On"
+[ "$(sed -n 1p "$tmp/acc/fm")" = on ] || fail "On did not attach the Radio Remote"
+[ "$(sed -n 2p "$tmp/acc/fm")" = 98500 ] || fail "On lost the default frequency line"
+PODIUM_DOCK_JACK=1 run_ctl ipod fm-state > "$tmp/fm-state-on.txt" || fail "fm-state failed"
+grep -qx "mode	on" "$tmp/fm-state-on.txt" || fail "fm-state did not report canonical On"
+if run_ctl rockbox fm-mode on > "$tmp/rb-fm-mode.txt" 2>&1; then
+    fail "Rockbox was allowed the native FM accessory mode"
+fi
+grep -q "^error" "$tmp/rb-fm-mode.txt" || fail "the Rockbox On refusal is unclear"
+if PODIUM_DOCK_JACK=1 run_ctl ipod fm-open > "$tmp/fm-open-on.txt" 2>&1; then
+    fail "fm-open succeeded while the mode was On"
+fi
+grep -q "^error" "$tmp/fm-open-on.txt" || fail "the non-Alt fm-open refusal is unclear"
+PODIUM_DOCK_JACK=1 run_ctl ipod fm-mode alt > "$tmp/fm-alt.txt" || fail "fm-mode alt failed"
+grep -qx "mode	alt" "$tmp/fm-alt.txt" || fail "fm-mode alt did not report Alt"
+[ "$(sed -n 1p "$tmp/acc/fm")" = off ] || fail "Alt did not withdraw the Radio Remote"
+if PODIUM_DOCK_JACK=0 run_ctl ipod fm-open > "$tmp/fm-open-nojack.txt" 2>&1; then
+    fail "fm-open succeeded without headphones"
+fi
+grep -q "^error" "$tmp/fm-open-nojack.txt" || fail "the no-jack fm-open refusal is unclear"
+PODIUM_DOCK_JACK=1 run_ctl ipod fm-open > "$tmp/fm-open.txt" || fail "fm-open failed in Alt with headphones"
+grep -qx "ok" "$tmp/fm-open.txt" || fail "fm-open did not answer ok"
+[ -e "$tmp/fm-request" ] || fail "fm-open did not create the FM request"
+printf 'native\n' > "$tmp/fm-mode"
+run_ctl ipod fm-state > "$tmp/fm-old-on.txt" || fail "fm-state failed on old native value"
+grep -qx "mode	on" "$tmp/fm-old-on.txt" || fail "old native value did not read as On"
+printf 'iridium\n' > "$tmp/fm-mode"
+run_ctl ipod fm-state > "$tmp/fm-old-alt.txt" || fail "fm-state failed on old iridium value"
+grep -qx "mode	alt" "$tmp/fm-old-alt.txt" || fail "old iridium value did not read as Alt"
+run_ctl ipod fm-mode bogus >/dev/null 2>&1 && fail "fm-mode accepted an unknown mode"
+pass "FM broker modes, Radio Remote gating and fm-open validation"
+
 # The microphone accessory is always presentable: without any capture source it
 # still turns on (acc.c feeds silence) so the guest keeps Voice Memos. Device
 # selection follows the preference and falls back to the other source.
@@ -185,7 +227,7 @@ acc-state) printf 'mic\toff\nfm\t%s\nfreq\t98500\nmic_source\t%s\n' "${PODIUM_TE
 fm-state)
     mode=${PODIUM_TEST_FM_MODE:-}
     if [ -z "$mode" ]; then
-        case "${PODIUM_TEST_GUEST:-rockbox}" in rockbox*) mode=iridium;; *) mode=native;; esac
+        case "${PODIUM_TEST_GUEST:-rockbox}" in rockbox*) mode=alt;; *) mode=off;; esac
     fi
     jack=${PODIUM_TEST_JACK:-}
     if [ -z "$jack" ]; then
@@ -201,9 +243,9 @@ fm-jack)
 fm-mode)
     mode=${PODIUM_TEST_FM_MODE:-}
     if [ -z "$mode" ]; then
-        case "${PODIUM_TEST_GUEST:-rockbox}" in rockbox*) mode=iridium;; *) mode=native;; esac
+        case "${PODIUM_TEST_GUEST:-rockbox}" in rockbox*) mode=alt;; *) mode=off;; esac
     fi
-    printf '%s\n' "$mode" ;;
+    printf '%s\n' "${2:-$mode}" ;;
 fm-stations|fm-scan) printf '95100\t-30\n102400\t-31\n' ;;
 fm-tune)   printf 'khz\t%s\nok\n' "${2:-0}" ;;
 fm-seek)   printf 'khz\t102400\nok\n' ;;
@@ -284,34 +326,47 @@ menu "dsdsb" "$tmp/log13" "$tmp/ui13" ipod
 grep -qx "usb-prefer linux" "$tmp/log13" || fail "the Mode row never switched to Alternative"
 pass "menu switches the USB mode in one press"
 
-# The top-page FM Radio row toggles the radio remote both ways for the iPod
-# software (including withdrawing it while attached), and is not offered at
-# all for Rockbox.
+# The top-page FM Radio row opens the three-way Off / On / Alt page. Off and
+# On call fm-mode (the host attaches or withdraws the remote), and the row is
+# hidden for Rockbox when no headphones are plugged in.
 mkdir -p "$tmp/ui6" "$tmp/ui7" "$tmp/ui6r" "$tmp/ui7r"
 : > "$tmp/log6"
-menu "sb" "$tmp/log6" "$tmp/ui6" ipod on
-grep -qx "acc-fm off" "$tmp/log6" || fail "the attached radio remote could not be turned off from the top page"
+menu "sds" "$tmp/log6" "$tmp/ui6" ipod off 1 off
+grep -qx "fm-mode on" "$tmp/log6" || fail "the mode page did not turn On from Off"
 : > "$tmp/log6b"
-menu "sb" "$tmp/log6b" "$tmp/ui6" ipod off
-grep -qx "acc-fm on" "$tmp/log6b" || fail "the top page did not turn the radio remote on"
+menu "sus" "$tmp/log6b" "$tmp/ui6" ipod on 1 on
+grep -qx "fm-mode off" "$tmp/log6b" || fail "the mode page could not turn the radio Off"
+grep -q "^acc-fm" "$tmp/log6" && fail "the mode page still used acc-fm instead of fm-mode"
 : > "$tmp/log6r"
 menu "sb" "$tmp/log6r" "$tmp/ui6r" rockbox on
-grep -q "^acc-fm" "$tmp/log6r" && fail "Rockbox was still offered the FM radio row"
+grep -q "^fm-mode\|^acc-fm" "$tmp/log6r" && fail "Rockbox was still offered the FM radio row without headphones"
 : > "$tmp/log7"
 menu "dddddddddddssdssddsb" "$tmp/log7" "$tmp/ui7" ipod on
 grep -qx "present" "$tmp/log7" || fail "the connection page moved when the radio row changed"
-pass "FM radio toggles off for the iPod software and is hidden for Rockbox"
+pass "FM radio Off/On modes are chosen on the three-way page and hidden without headphones"
 
-# With headphones in, Rockbox gets the FM Radio row in Iridium mode: it hands
-# the front end the request for the Iridium FM player, which asks the one
-# question (--fm-confirm), stops the guest and starts --fm.
+# With headphones in, Rockbox gets the FM Radio row in Alt mode. Selecting Alt
+# asks Back / Continue, then hands the front end the request for the Iridium FM
+# player, which asks --fm-confirm, stops the guest and starts --fm.
 mkdir -p "$tmp/ui6i"
 : > "$tmp/log6i"
-menu "s" "$tmp/log6i" "$tmp/ui6i" rockbox off 1
-
+menu "sss" "$tmp/log6i" "$tmp/ui6i" rockbox off 1 alt
+grep -qx "fm-mode alt" "$tmp/log6i" || fail "Alt mode was not stored before opening the FM player"
 grep -qx "fm-open" "$tmp/log6i" || fail "the FM radio row did not ask for the FM player"
-grep -q "^acc-fm" "$tmp/log6i" && fail "Iridium FM mode attached the radio remote"
-pass "FM radio in Iridium mode asks the front end for the FM player"
+grep -q "^acc-fm" "$tmp/log6i" && fail "Alt FM mode attached the radio remote"
+pass "FM radio in Alt mode asks the front end for the FM player"
+
+# The Alt question takes Continue (right pill) and Back cancels without
+# leaving the menu or asking for the player.
+mkdir -p "$tmp/ui6a"
+: > "$tmp/log6a"
+menu "sddss" "$tmp/log6a" "$tmp/ui6a" ipod off 1 off
+grep -qx "fm-mode alt" "$tmp/log6a" || fail "Alt Continue did not store Alt mode"
+grep -qx "fm-open" "$tmp/log6a" || fail "Alt Continue did not open the FM player"
+: > "$tmp/log6x"
+menu "sddsb" "$tmp/log6x" "$tmp/ui6a" ipod off 1 off
+grep -q "^fm-open" "$tmp/log6x" && fail "Alt Back still opened the FM player"
+pass "the Alt mode question offers Continue and Back"
 
 # No plug in the 3.5 mm jack means no antenna: the row is not offered at all.
 mkdir -p "$tmp/ui6h"
@@ -321,7 +376,7 @@ grep -qx "usb-connect-now" "$tmp/log6h" || fail "without headphones the first ro
 grep -q "^acc-fm" "$tmp/log6h" && fail "the FM radio row was offered without headphones"
 pass "FM radio is hidden when no headphones are plugged in"
 
-# The question itself: Start Radio exits 0, Menu exits 1.
+# The question itself: Continue exits 0, Back exits 1.
 mkdir -p "$tmp/ui6c"
 PODIUM_RADIO_TEST="$tmp/ui6c" PODIUM_RADIO_KEYS=s "$tmp/podium-radio" --fm-confirm ||
     fail "--fm-confirm did not accept Start Radio"

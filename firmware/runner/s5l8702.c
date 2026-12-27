@@ -8757,6 +8757,8 @@ static int radio_cmd(uint32_t op, char *req, struct radio_cmd *c) {
         { 39, 0, "system-poweroff", 5000 }, { 41, 3, "beside", 60000 },
         { 42, 4, "list", 10000 },          { 43, 4, "info", 10000 },
         { 44, 4, "preview", 60000 },       { 45, 4, "get", 120000 },
+        { 46, 0, "fm-state", 3000 },        { 47, 0, "fm-mode", 3000 },
+        { 48, 0, "fm-open", 3000 },
     };
     static const char *const envs[] = {
         "VPOD_RADIO_CTL", "VPOD_YOUTUBE_CTL", "VPOD_INSTALL_CTL", "VPOD_LIBRARY_CTL",

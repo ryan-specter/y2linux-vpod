@@ -1,0 +1,24 @@
+id = "fm-radio"
+name = "Radio"
+description = "Add the Radio row to the main menu and open Iridium FM Radio in Alt mode when headphones are plugged in."
+version = "0.1.0"
+author = "Ryan Specter"
+license = "GPL-3.0-only"
+repository = "https://github.com/ryan-specter/y2linux-vpod"
+api = "2.12"
+stability = "beta"
+category = "media"
+
+[[module]]
+name = "main"
+trigger = "always"
+
+[[asset]]
+name = "settings-radio"
+file = "assets/settings-radio.png"
+kind = "icon"
+
+[[asset]]
+name = "indicator-radio"
+file = "assets/indicator-radio.png"
+kind = "indicator"

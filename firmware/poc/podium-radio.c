@@ -77,7 +77,12 @@
 #define C_ONSEL     (iridium_theme_current()->on_sel)
 #define C_FIELD     (iridium_theme_current()->field)
 #define C_ACCENT    (iridium_theme_current()->accent)
+#define C_FOOT      (iridium_theme_current()->foot)
 #define C_BAR_INK   (iridium_theme_is_dark() ? 0xE8E8E8u : 0x000000u)
+
+/* Set by the Quick Menu while FM mode is not Off and the jack has a plug, so
+ * the title bar carries the FM status icon on every list page it opens. */
+static int quick_fm_badge;
 
 /* The panel: the mapped framebuffer and an off-screen copy that is drawn
  * into and copied over in one go, so a menu never flickers. */
@@ -781,6 +786,21 @@ static const char *pane_hint_for(int tag)
     }
 }
 
+/* A small FM radio status icon for the title bar (13 x 9 px): body outline,
+ * two dial knobs and an antenna. Drawn in the bar's ink colour. */
+static void fm_badge_draw(int x, int y, uint32_t ink)
+{
+    fill(x, y + 3, 13, 1, ink);
+    fill(x, y + 8, 13, 1, ink);
+    fill(x, y + 3, 1, 6, ink);
+    fill(x + 12, y + 3, 1, 6, ink);
+    fill(x + 2, y + 5, 1, 2, ink);
+    fill(x + 4, y + 5, 1, 2, ink);
+    fill(x + 6, y + 6, 5, 1, ink);
+    for (int i = 0; i < 4; i++)
+        fill(x + 9 + i / 2, y + 2 - i, 1, 1, ink);
+}
+
 /* Show a list and let the owner choose. Returns the chosen row's index,
  * -1 for Back. *selected keeps the cursor between calls. With pane set (an
  * icon id) the list takes the left half and the right half previews the
@@ -813,6 +833,8 @@ static int choose_pane(const char *title, const struct item *items, int n, int *
             ir_pane(&c, IR_ICON_NONE, NULL, NULL);
         }
         ir_title_bar(&c, list_w, title);
+        if (quick_fm_badge)
+            fm_badge_draw(list_w - IR_VALUE_INSET - IR_OSOS_BATT_W - 17, 6, C_BAR_INK);
         for (int i = top; i < n && i < top + IR_LIST_ROWS; i++) {
             if (!items[i].selectable)           /* an information row: small print */
                 text_f(&UI_SMALL, IR_LIST_INSET, ir_row_base(i - top), items[i].label, C_DIM,
@@ -1655,6 +1677,14 @@ static const char *ctl_field(const char *out, const char *name, const char *def)
     return def;
 }
 
+/* 1 when a ctl_field() value (which runs to the end of the output) is exactly
+ * the word want. */
+static int ctl_field_is(const char *v, const char *want)
+{
+    size_t n = strlen(want);
+    return !strncmp(v, want, n) && (!v[n] || v[n] == '\n' || v[n] == '\r' || v[n] == '\t');
+}
+
 /* The USB connection and accessory page of the Quick Menu.
  *
  * What the port looks like from outside is the layer's choice, not the guest's:
@@ -1779,6 +1809,42 @@ static int confirm(const char *title, const char *text, const char *yes)
     }
 }
 
+/* A two-button question with its own labels: the right pill is Select/OK,
+ * the left one is Back/Menu. Same motion as confirm(). */
+static int fm_confirm_choice(const char *title, const char *text, const char *yes, const char *no)
+{
+    const struct ui_hint choice[] = {{UG_OK, yes}, {UG_BACK, no}};
+    struct ir_canvas c = canvas();
+    long long shown = now_ms();
+    int sel = 0, last_pos = 0;
+    for (;;) {
+        ir_dialog_at(&c, title, text, choice, 2, sel, last_pos);
+        panel_present();
+        enum key k = key_wait(-1);
+        if (k == K_UP || k == K_DOWN || k == K_LEFT || k == K_RIGHT) {
+            int next = ir_dialog_turn(sel, 2, k == K_DOWN || k == K_RIGHT);
+            if (next != sel) {
+                int from = last_pos, to = next << 8;
+                sel = next;
+                if (!test_dir) {
+                    for (int step = 1; step <= 6; step++) {
+                        int inv = 6 - step;
+                        ir_dialog_at(&c, title, text, choice, 2, sel,
+                                     to + ((from - to) * inv * inv) / 36);
+                        panel_present();
+                        usleep(12000);
+                    }
+                }
+                last_pos = to;
+            }
+        }
+        if (k == K_SELECT && (test_dir || now_ms() - shown > 400))
+            return sel == 0;
+        if (k == K_BACK)
+            return 0;
+    }
+}
+
 /* ---- FM Radio ----
  *
  * The Y2's MT6627 tuner is driven through the kernel's fm sysfs by
@@ -1787,17 +1853,39 @@ static int confirm(const char *title, const char *text, const char *yes)
  * the output "Music plays on" chose. The 3.5 mm plug is also the FM antenna,
  * so the radio is offered only while a plug is in.
  *
- * Two modes:
- *   native   the emulated Apple Radio Remote: the iPod software's own Radio
- *            screen drives the same tuner (acc-fm attaches the accessory)
- *   iridium  this player: --fm-confirm asks, and --fm plays (the front end
- *            stops the guest, waits for it, then starts the guest again)
+ * Three modes:
+ *   off  no radio; the emulated remote is withdrawn and no row or icon shows
+ *   on   the emulated Apple Radio Remote: the iPod software's own Radio screen
+ *        drives the tuner
+ *   alt  this player: the Classic Radio screen, the guest stops while the radio
+ *        plays and starts again when it ends
  */
 struct fm_state {
     int available, jack, powered, khz, stereo, dbm;
     char mode[16];
     char capture[64];
+    char psn[48];
+    char rts[96];
 };
+
+/* The RDS file the platform's radio daemon writes, when there is one. */
+static void fm_read_rds(struct fm_state *s)
+{
+    const char *path = getenv("PODIUM_RDS_FILE");
+    FILE *f = fopen(path && *path ? path : "/data/podium/accessory/rds", "r");
+    char line[160];
+
+    if (!f)
+        return;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strncmp(line, "psn ", 4) || !strncmp(line, "psn\t", 4))
+            snprintf(s->psn, sizeof s->psn, "%.*s", (int)sizeof s->psn - 1, line + 4);
+        else if (!strncmp(line, "rt ", 3) || !strncmp(line, "rt\t", 3))
+            snprintf(s->rts, sizeof s->rts, "%.*s", (int)sizeof s->rts - 1, line + 3);
+    }
+    fclose(f);
+}
 
 /* Read what the tuner and the jack say now. */
 static void fm_read(struct fm_state *s)
@@ -1806,8 +1894,9 @@ static void fm_read(struct fm_state *s)
     const char *p;
 
     memset(s, 0, sizeof *s);
-    snprintf(s->mode, sizeof s->mode, "native");
+    snprintf(s->mode, sizeof s->mode, "off");
     snprintf(s->capture, sizeof s->capture, "plughw:0,2");
+    fm_read_rds(s);
     ctl(out, sizeof out, NULL, "fm-state", NULL, NULL);
     s->available = atoi(ctl_field(out, "available", "0")) != 0;
     s->jack = atoi(ctl_field(out, "jack", "0")) != 0;
@@ -1815,9 +1904,17 @@ static void fm_read(struct fm_state *s)
     s->khz = atoi(ctl_field(out, "khz", "0"));
     s->dbm = atoi(ctl_field(out, "signal", "0"));
     s->stereo = atoi(ctl_field(out, "stereo", "0")) != 0;
-    p = ctl_field(out, "mode", "native");
-    if (!strncmp(p, "iridium", 7))
-        snprintf(s->mode, sizeof s->mode, "iridium");
+    p = ctl_field(out, "mode", "off");
+    if (ctl_field_is(p, "alt") || !strncmp(p, "iridium", 7))
+        snprintf(s->mode, sizeof s->mode, "alt");
+    else if (ctl_field_is(p, "on") || !strncmp(p, "native", 6))
+        snprintf(s->mode, sizeof s->mode, "on");
+    p = ctl_field(out, "psn", "");
+    if (*p)
+        snprintf(s->psn, sizeof s->psn, "%.*s", (int)strcspn(p, "\r\n"), p);
+    p = ctl_field(out, "rt", "");
+    if (*p)
+        snprintf(s->rts, sizeof s->rts, "%.*s", (int)strcspn(p, "\r\n"), p);
     p = ctl_field(out, "capture", "plughw:0,2");
     if (*p)
         snprintf(s->capture, sizeof s->capture, "%.*s", (int)strcspn(p, "\r\n"), p);
@@ -1827,14 +1924,64 @@ static void fm_read(struct fm_state *s)
  * playback. Returns 1 when the owner agrees. */
 static int fm_confirm(void)
 {
-    int yes;
-
     host_keep_awake = 1;
-    yes = confirm("FM Radio",
-                  "Start FM radio?\n\nMedia playback on your iPod stops while the radio plays. "
-                  "It starts again when you stop.",
-                  "Start Radio");
-    return yes;
+    return fm_confirm_choice("FM Radio",
+                             "Switch to Alt mode?\n\nMedia playback on your iPod stops and the iPod "
+                             "sleeps briefly while you listen to the radio.",
+                             "Continue", "Back");
+}
+
+/* Quick Menu > FM Radio: the three-way Off / On / Alt choice. */
+static void fm_mode_page(void)
+{
+    struct fm_state s;
+    struct item it[3];
+    int n = 0, sel, k;
+    char out[256];
+    const char *want;
+
+    fm_read(&s);
+    sel = !strcmp(s.mode, "alt") ? 2 : !strcmp(s.mode, "on") ? 1 : 0;
+    add(it, &n, 1, 'o', "No radio", "Off");
+    add(it, &n, 1, 'n', "iPod Radio", "On");
+    add(it, &n, 1, 'a', "Iridium FM", "Alt");
+    k = choose("FM Radio", it, n, &sel);
+    if (k < 0)
+        return;
+    if (it[k].tag == 'a') {
+        if (!fm_confirm_choice("FM Radio",
+                               "Switch to Alt mode?\n\nMedia playback on your iPod stops and the iPod "
+                               "sleeps briefly while you listen to the radio.",
+                               "Continue", "Back"))
+            return;
+        out[0] = 0;
+        if (ctl(out, sizeof out, NULL, "fm-mode", "alt", NULL) != 0 || ctl_error(out)) {
+            message(IR_SYM_ALERT, "FM Radio",
+                    ctl_error(out) ? ctl_error(out) : "Could not switch to Alt mode.", 5000);
+            return;
+        }
+        out[0] = 0;
+        if (ctl(out, sizeof out, NULL, "fm-open", NULL, NULL) != 0 || ctl_error(out)) {
+            message(IR_SYM_ALERT, "FM Radio",
+                    ctl_error(out) ? ctl_error(out) : "Could not start FM radio.", 5000);
+            return;
+        }
+        menu_leave = 1;
+        return;
+    }
+    want = it[k].tag == 'n' ? "on" : "off";
+    if (!strcmp(s.mode, want))
+        return;
+    out[0] = 0;
+    if (ctl(out, sizeof out, NULL, "fm-mode", want, NULL) != 0 || ctl_error(out)) {
+        message(IR_SYM_ALERT, "FM Radio",
+                ctl_error(out) ? ctl_error(out) : "Could not change the FM radio mode.", 5000);
+        return;
+    }
+    if (!strcmp(want, "on"))
+        message(IR_SYM_DONE, "FM Radio", "FM Radio is on\n\nOpen Radio in your iPod's menu.", 2500);
+    else
+        message(IR_SYM_DONE, "FM Radio", "FM Radio is off", 2500);
 }
 
 static void fm_format_khz(int khz, char *out, size_t size)
@@ -2183,7 +2330,9 @@ static int fm_stations_page(int *khz)
     }
 }
 
-/* Draw the FM Radio page in the active Light/Dark theme. */
+/* Draw the Classic Radio page in the active Light/Dark theme: the status bar
+ * titled Radio, the large frequency digits, the tuning scale, RDS lines,
+ * signal bars and a footer with the output route and button hints. */
 static void fm_draw(const struct fm_state *s, const char *out_label)
 {
     struct ir_canvas c = canvas();
@@ -2191,55 +2340,79 @@ static void fm_draw(const struct fm_state *s, const char *out_label)
     int mid = panel.width / 2;
 
     fill(0, 0, panel.width, panel.height, C_BACK);
-    ir_title_bar(&c, panel.width, "FM Radio");
+    ir_title_bar(&c, panel.width, "Radio");
 
     fm_format_khz(s->khz, freq, sizeof freq);
-    int fw = text_width(&UI_HEAD, freq) * 2;
+    int fw = text_width(&UI_HEAD, freq) * 3;
     int mw = text_width(&UI_SMALL, "MHz");
     int fx = mid - (fw + 6 + mw) / 2;
-    text_big(&UI_HEAD, fx, 86, freq, C_TEXT, 2);
-    text_f(&UI_SMALL, fx + fw + 6, 86, "MHz", C_DIM, mw + 4);
+    text_big(&UI_HEAD, fx, 96, freq, C_TEXT, 3);
+    text_f(&UI_SMALL, fx + fw + 6, 96, "MHz", C_DIM, mw + 4);
 
-    /* The band bar: 87.5 to 108.0 MHz. */
-    int x0 = 26, x1 = panel.width - 26, by = 108;
-    fill(x0, by, x1 - x0, 2, C_BAR_RULE);
-    for (int mhz = 88; mhz <= 108; mhz += 2) {
+    /* The tuning scale: 87.5 to 108.0 MHz with a tick each MHz. */
+    int x0 = 24, x1 = panel.width - 24, by = 122;
+    fill(x0, by, x1 - x0, 1, C_BAR_RULE);
+    for (int mhz = 88; mhz <= 108; mhz++) {
         int tx = x0 + ((mhz * 1000 - 87500) * (x1 - x0)) / (108000 - 87500);
-        fill(tx, by - 3, 1, 8, C_BAR_RULE);
+        int major = mhz % 2 == 0;
+        fill(tx, by - (major ? 4 : 2), 1, major ? 9 : 5, major ? C_DIM : C_BAR_RULE);
     }
     if (s->khz >= 87500 && s->khz <= 108000) {
         int pos = x0 + ((s->khz - 87500) * (x1 - x0)) / (108000 - 87500);
         fill(x0, by, pos - x0, 2, C_ACCENT);
-        fill(pos - 2, by - 6, 5, 14, C_ACCENT);
+        fill(pos - 1, by - 7, 3, 15, C_ACCENT);
     }
+    ir_text(&c, &UI_SMALL, x0, 141, "87.5", C_DIM, 40);
+    ir_text(&c, &UI_SMALL, x1 - ir_text_width(&UI_SMALL, "108.0"), 141, "108.0", C_DIM, 40);
+
+    /* Station name (RDS / PS) or the tuner state, then RadioText. */
+    const char *ps = s->psn[0] ? s->psn : !s->powered ? "Tuner Off" : "";
+    if (ps[0])
+        ir_text_centred(&c, &UI_ROW, mid, 163, ps, C_TEXT, panel.width - 40);
+    if (s->rts[0])
+        ir_text_centred(&c, &UI_SMALL, mid, 178, s->rts, C_DIM, panel.width - 32);
 
     /* Stereo or mono, and how strong the signal is. */
-    text_f(&UI_SMALL, 26, 144, s->powered ? (s->stereo ? "Stereo" : "Mono") : "Tuner off",
-           s->stereo ? C_ACCENT : C_DIM, 80);
     if (s->powered) {
+        ir_text(&c, &UI_SMALL, x0, 192, s->stereo ? "Stereo" : "Mono",
+                s->stereo ? C_ACCENT : C_DIM, 60);
         snprintf(line, sizeof line, "%d dBm", s->dbm);
-        int lw = text_width(&UI_SMALL, line);
-        text_f(&UI_SMALL, panel.width - 26 - lw, 144, line, C_DIM, lw + 4);
+        int lw = ir_text_width(&UI_SMALL, line);
+        ir_text(&c, &UI_SMALL, x1 - lw, 192, line, C_DIM, lw + 4);
         int bars = s->dbm >= -45 ? 5 : s->dbm >= -55 ? 4 : s->dbm >= -65 ? 3 :
                    s->dbm >= -75 ? 2 : s->dbm >= -85 ? 1 : 0;
-        int bx = panel.width - 26 - lw - 10 - 5 * 9;
+        int bx = x1 - lw - 8 - 5 * 8;
         for (int i = 0; i < 5; i++) {
             int bh = 4 + i * 2;
-            fill(bx + i * 9, 145 - bh, 6, bh, i < bars ? C_ACCENT : C_BAR_RULE);
+            fill(bx + i * 8, 192 - bh, 5, bh, i < bars ? C_ACCENT : C_BAR_RULE);
         }
     }
 
+    /* Footer bar: the output route and the player's controls. */
+    fill(0, 197, panel.width, panel.height - 197, C_FOOT);
+    fill(0, 197, panel.width, 1, C_BAR_RULE);
     snprintf(line, sizeof line, "Playing on: %s", out_label[0] ? out_label : "Speaker");
-    text_f(&UI_ROW, mid - text_width(&UI_ROW, line) / 2, 172, line, C_TEXT, panel.width - 32);
+    ir_text_centred(&c, &UI_SMALL, mid, 211, line, C_TEXT, panel.width - 20);
+    ir_text_centred(&c, &UI_SMALL, mid, 224, "{WHEEL} Seek   {OK} Stations   {PLAY} Output",
+                    C_DIM, panel.width - 12);
+    ir_text_centred(&c, &UI_SMALL, mid, 236, "{BACK} Stop Radio   Left/Right Tune",
+                    C_DIM, panel.width - 12);
+}
 
-    static const char *const hints[] = {
-        "Turn: Seek    Select: Stations",
-        "Left/Right: Tune    Play: Output",
-        "Menu: Stop Radio",
-    };
-    for (int i = 0; i < 3; i++)
-        text_f(&UI_SMALL, mid - text_width(&UI_SMALL, hints[i]) / 2, 200 + i * 14,
-               hints[i], C_DIM, panel.width - 16);
+/* Rockbox guests have no light/dark theme of their own: the Classic Radio
+ * screen uses the standard light Iridium theme and accent while one runs. */
+static void fm_apply_guest_theme(void)
+{
+    char out[128];
+    const char *guest;
+
+    out[0] = 0;
+    ctl(out, sizeof out, NULL, "present", NULL, NULL);
+    guest = strchr(out, '\t');
+    if (guest && !strncmp(guest + 1, "rockbox", 7)) {
+        setenv("IRIDIUM_THEME", "light", 1);
+        iridium_theme_invalidate();
+    }
 }
 
 /* The Iridium FM player (--fm). Powers the tuner, captures it, plays it on the
@@ -2259,6 +2432,7 @@ static void fm_player(void)
     host_keep_awake = 1;
     memset(&s, 0, sizeof s);
     memset(&a, 0, sizeof a);
+    fm_apply_guest_theme();
     fm_read(&s);
     if (!s.available) {
         message(IR_SYM_ALERT, "FM Radio", "No FM tuner was found on this player.", 6000);
@@ -2269,8 +2443,15 @@ static void fm_player(void)
                 "Plug in headphones\n\nThe headphone cable is also the FM antenna.", 6000);
         return;
     }
-    if (!act("FM Radio", "Starting Radio", NULL, "fm-power", "on", NULL))
-        return;
+    {
+        char out[256];
+        out[0] = 0;
+        if (ctl(out, sizeof out, NULL, "fm-power", "on", NULL) != 0 || ctl_error(out)) {
+            message(IR_SYM_ALERT, "FM Radio",
+                    ctl_error(out) ? ctl_error(out) : "Could not start the radio.", 5000);
+            return;
+        }
+    }
     /* The tuner needs a moment after power=1 before it accepts a frequency. */
     if (!test_dir)
         usleep(800000);
@@ -3021,20 +3202,18 @@ static void top_page(void)
     int sel = 0;
     for (;;) {
         char route[256], acc[256];
-        char fm_mode[16] = "native";
-        int fm_on, fm_jack = 0, fm_ok = 0;
+        char fm_mode[16] = "off";
+        int fm_ok = 0, fm_jack = 0, fm_badge;
         struct item it[12];
         int n = 0;
 
         output_now(route, sizeof(route));
         acc[0] = 0;
         ctl(acc, sizeof(acc), NULL, "acc-state", NULL, NULL);
-        fm_on = !strncmp(ctl_field(acc, "fm", "off"), "on", 2);
         /* FM Radio shows only while a plug is in the 3.5 mm jack: the cable
-         * is the antenna. The mode decides what the row does: native joins
-         * the emulated Apple Radio Remote the iPod software drives; iridium
-         * (the default for Rockbox and forks) asks first, then hands the
-         * front end a request for the Iridium FM player (--fm). */
+         * is the antenna. Off shows no radio; On attaches the emulated Apple
+         * Radio Remote for the iPod's own Radio screen; Alt hands the front
+         * end a request for the Iridium Classic Radio player (--fm). */
         {
             char fs[256];
             const char *m;
@@ -3043,13 +3222,15 @@ static void top_page(void)
             ctl(fs, sizeof(fs), NULL, "fm-state", NULL, NULL);
             fm_jack = atoi(ctl_field(fs, "jack", "0")) != 0;
             fm_ok = atoi(ctl_field(fs, "available", "0")) != 0;
-            m = ctl_field(fs, "mode", "native");
-            snprintf(fm_mode, sizeof(fm_mode), "%s", !strncmp(m, "iridium", 7) ? "iridium" : "native");
+            m = ctl_field(fs, "mode", "off");
+            snprintf(fm_mode, sizeof(fm_mode), "%s",
+                     ctl_field_is(m, "alt") || !strncmp(m, "iridium", 7) ? "alt"
+                     : ctl_field_is(m, "on") || !strncmp(m, "native", 6) ? "on" : "off");
         }
         if (fm_jack) {
-            int ir = !strcmp(fm_mode, "iridium");
-            const char *note = !ir ? (fm_on ? "On" : fm_ok ? "Off" : "No tuner")
-                                   : (fm_ok ? NULL : "No tuner");
+            const char *note = !fm_ok ? "No tuner"
+                             : !strcmp(fm_mode, "off") ? "Off"
+                             : !strcmp(fm_mode, "alt") ? "Alt" : "On";
             add(it, &n, 1, 'f', note, "FM Radio");
         }
         /* One press is the sync workflow: a page of choices in front of a
@@ -3075,27 +3256,19 @@ static void top_page(void)
         add(it, &n, 1, 'S', "Back to Iridium", "Shut Down iPod");
         add(it, &n, 1, 'P', "Turn Everything Off", "Power Off Y2");
         add(it, &n, 1, 'x', NULL, "Advanced");
+        fm_badge = fm_jack && fm_ok && strcmp(fm_mode, "off") != 0;
+        quick_fm_badge = fm_badge;
         int k = choose_pane("Quick Menu", it, n, &sel, IR_ICON_MENU);
         if (k < 0 || it[k].tag == 'q')
             return;
         if (it[k].tag == 'f') {
-            if (!strcmp(fm_mode, "iridium")) {
-                if (!fm_ok) {
-                    message(IR_SYM_ALERT, "FM Radio", "No FM tuner was found on this player.", 5000);
-                } else if (act("FM Radio", "Starting Radio", NULL, "fm-open", NULL, NULL)) {
-                    /* The front end asks once (--fm-confirm), stops the guest
-                     * and starts --fm; the Quick Menu closes for it. */
-                    menu_leave = 1;
+            if (!fm_ok) {
+                message(IR_SYM_ALERT, "FM Radio", "No FM tuner was found on this player.", 5000);
+            } else {
+                fm_mode_page();
+                if (menu_leave)
                     return;
-                }
-            } else if (act("FM Radio", fm_on ? "Disconnecting" : "Connecting",
-                           NULL, "acc-fm", fm_on ? "off" : "on", NULL))
-                /* The virtual iAP accessory makes the retail firmware show its
-                 * own Radio screen, so this row attaches more than audio. */
-                message(IR_SYM_DONE, "FM Radio",
-                        fm_on ? "FM Radio is off"
-                              : "FM Radio is on\n\nOpen Radio in your iPod's menu.",
-                        2500);
+            }
         }
         if (it[k].tag == 'U')
             usb_page();
@@ -3200,9 +3373,10 @@ int main(int argc, char **argv)
     inputs_open();
     if (!test_dir)
         ir_pwr_host_enter();
-    if (argc > 1 && !strcmp(argv[1], "--fm-confirm"))
+    if (argc > 1 && !strcmp(argv[1], "--fm-confirm")) {
+        fm_apply_guest_theme();
         return fm_confirm() ? 0 : 1;
-    else if (argc > 1 && !strcmp(argv[1], "--fm")) {
+    } else if (argc > 1 && !strcmp(argv[1], "--fm")) {
         fm_player();
         return 0;
     } else if (argc > 1 && !strcmp(argv[1], "bluetooth"))

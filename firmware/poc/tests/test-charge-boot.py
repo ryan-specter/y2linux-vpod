@@ -56,6 +56,22 @@ def main() -> int:
         assert bar_r < sky_r
         assert built[25] != built[26] and built[27] != built[28]
 
+        # Single-firmware packages carry the clean Classic Apple logo instead
+        # of the Iridium wordmark + "Powered by Y2Linux".
+        apple_out = tmp / "logo-apple.bin"
+        subprocess.run(
+            [py, str(POC / "make-iridium-logo.py"), "--out", str(apple_out),
+             "--brand", "apple"],
+            check=True,
+        )
+        apple = logo_mod.parse(apple_out.read_bytes())
+        assert len(apple) == 39
+        assert apple[0] == apple[38] != built[0]
+        assert apple[1] == built[1] and apple[2] == built[2]  # charging slots unchanged
+        assert apple[4] == pics[4]
+        assert apple_out.stat().st_size == 0x300000
+        assert apple[0][:2] != apple[0][-960:-958]  # Classic sky gradient
+
         pkg = load("make_flash_package", ROOT / "firmware/make-flash-package.py")
         scatter = tmp / "MT6582_Android_scatter.txt"
         scatter.write_text(

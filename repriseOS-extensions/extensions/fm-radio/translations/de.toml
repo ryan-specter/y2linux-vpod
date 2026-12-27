@@ -1,0 +1,4 @@
+radio = "Radio"
+pane_caption = "FM-Radio hören"
+fm_error = "Radio kann nicht geöffnet werden"
+ok = "OK"

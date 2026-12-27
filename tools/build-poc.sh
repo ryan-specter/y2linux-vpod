@@ -122,6 +122,7 @@ echo "build-poc: $root/firmware/poc/iridium-splash-full"
     die "iridium-splash-full failed to build"
 "$STRIP" "$root/firmware/poc/iridium-splash-full"
 build "$root/firmware/poc/iridium-offline-charge.c" "$root/firmware/poc/iridium-offline-charge" -lm
+build "$root/firmware/poc/iridium-lowpower.c" "$root/firmware/poc/iridium-lowpower" -lm
 build "$root/firmware/poc/iridium-testkeys.c" "$root/firmware/poc/iridium-testkeys"
 build "$root/firmware/poc/iridium-ipsw.c" "$root/firmware/poc/iridium-ipsw"
 build "$root/firmware/poc/iridium-fatmove.c" "$root/firmware/poc/iridium-fatmove"
