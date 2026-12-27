@@ -31,12 +31,13 @@ SEMIHOST_TRAP = 0xE7F600F5
 # Page numbers match firmware/runner/cpu.c (PV_CALL_RADIO_MENU) and
 # firmware/poc/podium-emulator.c (radio pages[]):
 #   0 Quick Menu, 1 Bluetooth, 2 Wi-Fi, 3 Wi-Fi setup, 4 Audio Output,
-#   5 YouTube Music.
+#   5 YouTube Music, 7 FM Radio (the host validates mode/jack/tuner).
 PLUGINS = {
     "bluetooth.rock": 1,
     "wi-fi.rock": 2,
     "audio_output.rock": 4,
     "youtube_music.rock": 5,
+    "fm_radio.rock": 7,
 }
 
 
@@ -51,7 +52,7 @@ def header_of(reference: bytes) -> tuple:
 
 def build(reference: bytes, page: int) -> bytes:
     """A plugin that opens the radio menu at page (0 top, 1 Bluetooth,
-    2 Wi-Fi, 3 Wi-Fi setup, 4 Audio Output, 5 YouTube Music), with the
+    2 Wi-Fi, 3 Wi-Fi setup, 4 Audio Output, 5 YouTube Music, 7 FM Radio), with the
     header fields of the reference plugin."""
     magic, target_api, load, api_size = header_of(reference)
     code = [

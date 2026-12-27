@@ -1475,6 +1475,7 @@ static int start_setup(const char *why)
  * the menu, which reads the input devices itself. When it closes the last
  * guest frame is drawn again and the audio route is re-read. */
 #define RADIO_TOOL "/usr/bin/podium-radio"
+#define RADIO_CTL  "/usr/bin/podium-radio-ctl"
 static struct {
     pid_t pid;              /* the open menu, or 0 */
     int requested;          /* the page asked for + 1, or 0 */
@@ -2046,7 +2047,8 @@ static void hal_event(uint16_t kind, uint32_t value)
                 }
             } else {
                 warned = 0;
-                radio.requested = (int)(value > 5 ? 0 : value) + 1;
+                /* Page 7 is the Rockbox FM fork add-on, not a host menu. */
+                radio.requested = (int)((value > 5 && value != 7) ? 0 : value) + 1;
             }
         }
     } else if (kind == FRAMEOUT_EVENT_BACKLIGHT) {
@@ -5381,6 +5383,23 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
     }
     int page = radio.requested - 1;
     radio.requested = 0;
+    if (page == 7) {
+        /* A tiny fork add-on can only open page 7. Route it through the
+         * broker so mode, jack and tuner are checked like fm-open; a created
+         * /run/podium/fm-request is picked up by the main loop below. */
+        pid_t ctl = fork();
+        if (ctl == 0) {
+            execl(RADIO_CTL, "podium-radio-ctl", "fm-open", (char *)NULL);
+            _exit(127);
+        }
+        int st = 0;
+        if (ctl > 0)
+            while (waitpid(ctl, &st, 0) < 0 && errno == EINTR)
+                ;
+        logline("fm: rockbox add-on page 7 %s",
+                ctl > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0 ? "queued" : "refused");
+        return;
+    }
     presenter_quiesce();
     if (access(RADIO_TOOL, X_OK) != 0) {
         logline("radio: %s is not installed", RADIO_TOOL);

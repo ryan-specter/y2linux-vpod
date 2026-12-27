@@ -582,6 +582,69 @@ static void test_identification(void) {
     digest("identification", packets);
 }
 
+/* A booting guest (or one whose parser refuses IDPS) drops the first
+ * identification. The accessory retries it, then falls back to a plain
+ * IdentifyDeviceLingoes until the guest answers, and stops once it does. */
+static void test_legacy_identification(void) {
+    uint8_t data[256];
+    unsigned n;
+
+    write_state("fm", "on\n98500\n");
+    dock_reset();
+    guest_configure();
+    dock_poll();
+    if (!expect(0x00, 0x38, "StartIDPS before retry", data, &n)) return;
+    /* No ACK: the timed steps go on. */
+    usleep(380000);
+    dock_poll();
+    if (!expect(0x00, 0x13, "Identify after StartIDPS timeout", data, &n)) return;
+    usleep(380000);
+    dock_poll();
+    if (!expect(0x00, 0x3B, "EndIDPS after Identify timeout", data, &n)) return;
+    usleep(1050000);
+    dock_poll();
+    if (!expect(0x00, 0x13, "legacy Identify after silent guest", data, &n)) return;
+    if (n != 12 || data[3] != 0x8D || data[7] != 0x0E || data[11] != 0x03)
+        fail("the legacy Identify is not the radio remote's identity");
+    guest_ack(0x00, 0x13);
+    if (recv_packet(&data[0], &data[1], data + 2, &n))
+        fail("the legacy Identify was answered with EndIDPS");
+    /* The guest's first command is answered; no more Identify retries. */
+    guest_send(0x00, 0x14, NULL, 0);
+    if (!expect(0x00, 0x15, "RetDevAuthenticationInfo", data, &n)) return;
+    usleep(1200000);
+    dock_poll();
+    if (recv_packet(&data[0], &data[1], data + 2, &n))
+        fail("the accessory kept identifying after the guest answered");
+
+    /* A guest that NACKs EndIDPS gets a legacy Identify at once. */
+    dock_reset();
+    guest_configure();
+    dock_poll();
+    if (!expect(0x00, 0x38, "StartIDPS before NACK", data, &n)) return;
+    guest_ack(0x00, 0x38);
+    if (!expect(0x00, 0x13, "Identify before NACK", data, &n)) return;
+    guest_ack(0x00, 0x13);
+    if (!expect(0x00, 0x3B, "EndIDPS before NACK", data, &n)) return;
+    guest_ack(0x04, 0x3B);
+    if (!expect(0x00, 0x13, "legacy Identify after refused EndIDPS", data, &n)) return;
+    guest_ack(0x00, 0x13);
+    if (recv_packet(&data[0], &data[1], data + 2, &n))
+        fail("a refused IDPS was followed by EndIDPS");
+    /* Return the accessory to the identified radio-remote state the
+     * following tests expect, without a tuner query. */
+    dock_reset();
+    write_state("fm", "on\n87600\n");
+    guest_configure();
+    dock_poll();
+    if (!expect(0x00, 0x38, "StartIDPS after retry test", data, &n)) return;
+    guest_ack(0x00, 0x38);
+    if (!expect(0x00, 0x13, "Identify after retry test", data, &n)) return;
+    guest_ack(0x00, 0x13);
+    if (!expect(0x00, 0x3B, "EndIDPS after retry test", data, &n)) return;
+    digest("legacy identification retry", packets);
+}
+
 /* A car's head unit (or a docking station): the same attachment, but the
  * accessory declares the advanced remote lingo and runs the General lingo
  * handshake a head unit asks, so the device shows a car what it is. */
@@ -1074,6 +1137,7 @@ int main(void) {
     test_usb_role_classifier();
     test_usb_roles_and_transitions();
     test_identification();
+    test_legacy_identification();
     test_auth_v1();
     test_tuner();
     test_rds();
