@@ -1,12 +1,13 @@
 /*
  * iridium-y2-settings - desktop Y2 Control Center for Audio, Bluetooth, Wi-Fi,
- * USB, Rockbox fork selection, VNC mode, Music Library sync and Dev switches.
+ * USB, Video playback, Rockbox fork selection, VNC mode, Music Library sync
+ * and Dev switches.
  *
  * Runs unprivileged in LXDE/X11 over iridium-x11.h (zero GTK/Python deps) and
  * sends allowlisted requests to root iridium-ctld via /usr/bin/iridium-ctl
  * (/run/iridium/ctl.sock).
  *
- * Usage: iridium-y2-settings [audio|bluetooth|wifi|usb|dev] [--render-ppm FILE]
+ * Usage: iridium-y2-settings [audio|bluetooth|wifi|usb|video|dev] [--render-ppm FILE]
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -24,7 +25,7 @@
 #define MAX_LIST 24
 #define MAX_ACTS 32
 
-enum tab_id { TAB_AUDIO = 0, TAB_BT = 1, TAB_WIFI = 2, TAB_USB = 3, TAB_DEV = 4 };
+enum tab_id { TAB_AUDIO = 0, TAB_BT = 1, TAB_WIFI = 2, TAB_USB = 3, TAB_VIDEO = 4, TAB_DEV = 5 };
 
 struct bt_entry { char addr[24], flags[16], name[96]; };
 struct wifi_entry { char sig[16], sec[8], ssid[96]; };
@@ -44,7 +45,8 @@ enum {
     ACT_BT_PWR, ACT_BT_SCAN, ACT_BT_CONN, ACT_BT_DISC, ACT_BT_FORGET,
     ACT_WIFI_PWR, ACT_WIFI_SCAN, ACT_WIFI_CONN, ACT_WIFI_BOX,
     ACT_USB_MTP, ACT_USB_IPOD, ACT_USB_DISK,
-    ACT_RB_SELECT, ACT_LIB_SYNC, ACT_VNC_MODE, ACT_UPSCALE, ACT_GPU, ACT_RAM
+        ACT_RB_SELECT, ACT_LIB_SYNC, ACT_VNC_MODE, ACT_UPSCALE, ACT_GPU, ACT_RAM,
+    ACT_VIDEO_ALT
 };
 
 static struct {
@@ -60,6 +62,7 @@ static struct {
     char usb_mode[24];
     char vnc_mode[24];
     int upscale, gpu, ram;
+    int video_alt;
     char status_msg[160];
 
     struct bt_entry bts[MAX_LIST];
@@ -171,6 +174,7 @@ static void refresh_status(void)
             else if (!strcmp(f[0], "upscale")) st.upscale = atoi(f[1]) ? 1 : 0;
             else if (!strcmp(f[0], "gpu")) st.gpu = atoi(f[1]) ? 1 : 0;
             else if (!strcmp(f[0], "ram")) st.ram = atoi(f[1]) ? 1 : 0;
+            else if (!strcmp(f[0], "video_alt")) st.video_alt = atoi(f[1]) ? 1 : 0;
         }
         p = nl;
     }
@@ -251,20 +255,21 @@ static void render_ui(struct ix_app *a)
     st.n_acts = 0;
     ix_fill(a, 0, 0, a->w, a->h, IX_BG);
 
-    /* Top tab bar: size each tab to its label so all five fit without
-     * truncating the existing labels or the new Dev/Debug tab. */
-    static const char *const tabs[] = { "Audio", "Bluetooth", "Wi-Fi", "Y2 & USB", "Dev/Debug" };
-    int tab_w[5], tab_total = 0;
-    for (int i = 0; i < 5; i++) {
-        tab_w[i] = ix_text_w(&UI_SMALL, tabs[i]) + 14;
+    /* Top tab bar: size each tab to its label. Six tabs (Video is the new
+     * one) still fit the 440 px window with a slightly tighter pad. */
+    static const char *const tabs[] = { "Audio", "Bluetooth", "Wi-Fi", "Y2 & USB", "Video", "Dev/Debug" };
+    enum { NTABS = (int)(sizeof tabs / sizeof tabs[0]) };
+    int tab_w[NTABS], tab_total = 0;
+    for (int i = 0; i < NTABS; i++) {
+        tab_w[i] = ix_text_w(&UI_SMALL, tabs[i]) + 10;
         tab_total += tab_w[i];
     }
-    int tx = 12 + (a->w - 24 - (tab_total + 4 * 5)) / 2;
-    for (int i = 0; i < 5; i++) {
+    int tx = 12 + (a->w - 24 - (tab_total + (NTABS - 1) * 4)) / 2;
+    for (int i = 0; i < NTABS; i++) {
         struct ix_rect r = { tx, 10, tab_w[i], 28 };
         ix_btn(a, r, tabs[i], 0, (int)st.tab == i);
         add_act(r.x, r.y, r.w, r.h, ACT_TAB, i);
-        tx += tab_w[i] + 5;
+        tx += tab_w[i] + 4;
     }
 
     int cy = 48;
@@ -418,6 +423,26 @@ static void render_ui(struct ix_app *a)
         snprintf(vl, sizeof(vl), "VNC: %s", !strcmp(st.vnc_mode, "remote") ? "Remote Resizable" : "On-device 360p");
         ix_btn(a, bsy, "Sync Music Library", 1, 0); add_act(bsy.x, bsy.y, bsy.w, bsy.h, ACT_LIB_SYNC, 0);
         ix_btn(a, bvnc, vl, 0, !strcmp(st.vnc_mode, "remote")); add_act(bvnc.x, bvnc.y, bvnc.w, bvnc.h, ACT_VNC_MODE, 0);
+    } else if (st.tab == TAB_VIDEO) {
+        /* Video: the alternative Linux-side film mode, on by default until
+         * RepriseOS guest film playback is smooth. */
+        ix_box(a, 12, cy, a->w - 24, 112, IX_CARD, IX_BORDER);
+        char vl[128];
+        snprintf(vl, sizeof(vl), "Video playback: %s",
+                 st.video_alt ? "Linux decoder" : "iPod video chip");
+        ix_text(a, &UI_SMALL, 24, cy + 24, vl, IX_TEXT, a->w - 150);
+        struct ix_rect vt = { 292, cy + 10, 124, 32 };
+        ix_btn(a, vt, st.video_alt ? "Turn Off" : "Turn On", 0, st.video_alt);
+        add_act(vt.x, vt.y, vt.w, vt.h, ACT_VIDEO_ALT, 0);
+        ix_text(a, &UI_SMALL, 24, cy + 60, "Linux decodes the film under the iPod's own", IX_DIM, a->w - 48);
+        ix_text(a, &UI_SMALL, 24, cy + 78, "controls, scrubber, subtitles and alternate audio.", IX_DIM, a->w - 48);
+        ix_text(a, &UI_SMALL, 24, cy + 96, "On is recommended for RepriseOS today.", IX_DIM, a->w - 48);
+
+        cy += 120;
+        ix_box(a, 12, cy, a->w - 24, 78, IX_CARD, IX_BORDER);
+        ix_text(a, &UI_SMALL, 24, cy + 22, "Off uses the iPod video chip. Experimental:", IX_TEXT, a->w - 48);
+        ix_text(a, &UI_SMALL, 24, cy + 40, "baseline H.264 only, and not tried on a film yet.", IX_DIM, a->w - 48);
+        ix_text(a, &UI_SMALL, 24, cy + 60, "Applies when the iPod next starts.", IX_DIM, a->w - 48);
     } else if (st.tab == TAB_DEV) {
         /* Dev / Debug: performance switches; upscale is live, GPU/RAM apply at restart. */
         ix_box(a, 12, cy, a->w - 24, 100, IX_CARD, IX_BORDER);
@@ -587,6 +612,13 @@ static void handle_click(struct ix_app *a, int x, int y)
             int rc = run_ctl(out, sizeof(out), "upscale", nxt, NULL, NULL, NULL);
             refresh_status();
             snprintf(st.status_msg, sizeof(st.status_msg), rc == 0 ? "Upscaling updated" : "Upscaling update failed");
+        } else if (k == ACT_VIDEO_ALT) {
+            const char *nxt = st.video_alt ? "off" : "on";
+            int rc = run_ctl(out, sizeof(out), "video-alt", nxt, NULL, NULL, NULL);
+            refresh_status();
+            snprintf(st.status_msg, sizeof(st.status_msg),
+                     rc == 0 ? "Video playback saved - applies when the iPod next starts"
+                             : "Could not save the video setting");
         }
         render_ui(a);
         return;
@@ -605,12 +637,14 @@ int main(int argc, char **argv)
     snprintf(st.usb_mode, sizeof(st.usb_mode), "none");
     snprintf(st.vnc_mode, sizeof(st.vnc_mode), "mirror");
     st.upscale = 1;
+    st.video_alt = 1;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "audio")) st.tab = TAB_AUDIO;
         else if (!strcmp(argv[i], "bluetooth")) st.tab = TAB_BT;
         else if (!strcmp(argv[i], "wifi")) st.tab = TAB_WIFI;
         else if (!strcmp(argv[i], "usb")) st.tab = TAB_USB;
+        else if (!strcmp(argv[i], "video")) st.tab = TAB_VIDEO;
         else if (!strcmp(argv[i], "dev") || !strcmp(argv[i], "debug")) st.tab = TAB_DEV;
         else if (!strcmp(argv[i], "--render-ppm") && i + 1 < argc) render_ppm = argv[++i];
     }

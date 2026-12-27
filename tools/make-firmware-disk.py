@@ -262,7 +262,8 @@ def install_rvx(image, offset, directory):
 # safe on a real iPod Classic: without the marker below they hide their rows
 # and show the Y2-only notice instead of touching the host trap.
 Y2_HOST_EXTENSIONS = ("wifi", "bluetooth", "youtube-music", "fm-radio",
-                      "extension-manager", "power-off", "reprise-update")
+                      "extension-manager", "power-off", "reprise-update",
+                      "usb-sync-charge")
 
 
 def install_y2_markers(image, offset, directory):

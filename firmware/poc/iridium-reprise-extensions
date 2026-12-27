@@ -126,7 +126,7 @@ write_result() {
 # Extensions that call the Y2 host's radio channel read this marker in their
 # own data folder; the same files stay hidden with a Y2-only notice on a real
 # iPod Classic, which never gets it.
-HOST_EXTS="wifi bluetooth youtube-music extension-manager power-off reprise-update"
+HOST_EXTS="wifi bluetooth youtube-music extension-manager power-off reprise-update usb-sync-charge"
 mark_y2_host() {
     for id in $HOST_EXTS; do
         [ -e "$R/Extensions/$id.rvx" ] || continue

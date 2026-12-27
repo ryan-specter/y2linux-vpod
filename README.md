@@ -34,7 +34,9 @@ between your iPod and the player's own Linux.
   Bluetooth, Wi-Fi, Audio Output and the USB choices, and the way back to the Iridium menu.
 - **Hold.** A short press of **Power** on a lit screen turns Hold on or off. The music
   plays on; wheel, buttons and Quick Menu do nothing. On a dark screen the first press
-  only wakes it. Holding Power for about ten seconds restarts the Y2.
+  only wakes it. Holding Power for about ten seconds restarts the Y2. To turn the Y2
+  on from off, hold Power for at least 1.5 seconds (about two seconds in practice);
+  a short tap does not start it.
 - **The Iridium menu** has the firmwares of your package, **Get More** (music, games,
   extensions), **Settings** and **Power Off Y2**. A package for one firmware goes straight
   into it.

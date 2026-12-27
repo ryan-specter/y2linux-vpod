@@ -82,8 +82,9 @@ is lost.
   `emulator_note()` in `pages.py`.
 - The Rockbox getting started guide transposes the iPod classic 6G Rockbox manual button names to the Y2
   wheel: it shows the home-page Y2 front with a Rockbox screen (`wheel_map()` uses `y2()` and the printed
-  wheel glyphs; no extra drawn ring or invented symbols) and a table of manual name, Y2 button (glyph and
-  name) and action. Rockbox, PodBox and RockPod share those controls.
+    wheel glyphs; no extra drawn ring or invented symbols) and a table of manual name, Y2 button (glyph and name) and action. Rockbox, PodBox and RockPod share those controls.
+- The RepriseOS getting started guide carries the same general usage as an iPod classic, transposed to vPod on the Y2: `repriseos_usage()` in `pages.py` uses `wheel_map()` with the RepriseOS main menu and a table of Apple's button names, the Y2 glyph and name, and what each does in RepriseOS, then a tour with RepriseOS screens of the music menus, Now Playing, shuffle, Extras, Settings, Screen Lock and the cable screens. The pictures are the existing `os-*.png`, `radio.png` and `y2-connected.png` RepriseOS screens.
+- Rockbox USB passthrough works on the Y2 (owner report, 27 December 2026, `docs/evidence/2026-12-27-owner-rockbox-usb/README.md`): the orange warning box for Rockbox on a computer's cable is gone from the site (`no_cable()` in `pages.py` was removed), and the row "A computer on the cable" says Works on the Y2.
 - The header bar and footer "Getting started" links go to the RepriseOS guide (`guide/repriseos/`). The
   firmware chooser (`guide/`) stays in the footer as "All first steps" and on the pages that offer the choice.
 - Slow transfers in Default USB mode lead to Alternative USB mode. `usb_slow()` in `pages.py` gives the
@@ -92,10 +93,14 @@ is lost.
   links "Slow USB transfers". `/troubleshooting/` is the general help area; `/troubleshooting/usb/` is the
   dedicated slow-transfer and Alternative USB mode page. Both stay honest about the "Alternative USB mode"
   row in `progress.tsv` through `warn('Alternative USB mode', ...)` until that row says "Works on the Y2".
-- Keep `/troubleshooting/` in step with the software: USB modes and `Connect now`, restarts (`Restart iPod`,
-  10-second Power), card setup, Wi-Fi, Bluetooth, charging, the known problems in `progress.tsv`, and the
-  Discord and GitHub help links. A repair or a new known problem updates both troubleshooting pages and the
-  USB hints in the same change.
+- Keep `/troubleshooting/` in step with the software: USB modes and `Connect now`, the Charge or Sync prompt
+  inside RepriseOS (and Rockbox `USB Connect`), restarts (`Restart iPod`, 10-second Power), switching on
+  (hold Power for about 1.5 seconds; a short press does nothing), the Linux decoder video setting, card setup,
+  Wi-Fi, Bluetooth, charging, the known problems in `progress.tsv`, and the Discord and GitHub help links.
+  A repair or a new known problem updates both troubleshooting pages and the USB hints in the same change.
+- Every place that tells someone to start the Y2 after a restart says to hold Power for about 1.5 seconds;
+  never say to tap it. `tools/site/progress.tsv` carries the new features as "Not checked on the Y2 yet"
+  until a Y2 run proves them.
 - Iridium's set-up and screens are in English only. The iPod's own Language page comes after the set-up, when the
   iPod starts for the first time, and pictures and steps stand in that order.
 - FM radio and voice recording are not supported yet. Every page that comes near them says so and links to `ipod-classic/#not-yet`.

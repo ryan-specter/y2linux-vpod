@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-only
+usb = "USB"
+question = "Charge only, or sync this iPod with the computer?"
+charge = "Charge"
+sync = "Sync"

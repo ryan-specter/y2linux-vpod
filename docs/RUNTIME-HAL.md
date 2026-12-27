@@ -460,6 +460,29 @@ panel as it is; a lit screen stays lit, and the guest's own backlight timeout
 decides when it goes dark. Unlocking a dark panel relights it at the guest's
 last brightness so the player is usable again.
 
+**Powering on from off.** The stock loader starts Linux as soon as it sees a
+Power press, before userspace can time the press. The initramfs program
+`/sbin/y2-offline-charge` (`firmware/poc/iridium-offline-charge.c`, run by
+`/init` before the splash and storage) gates normal boots whose loader reason
+is a user power-on: reason 0 (cold Power press), 1 (power-on at plug-in) or 3
+(charger reset with Power held). Software restarts and watchdog resets (reason
+4), forced boots (reason 6), RTC/META/other reasons, recovery images
+(`y2.recovery=1`, `recovery_image=1`) and charger-mode boots (loader modes 8
+and 9, which keep the offline charging screen and its 2 s hold) start at once.
+The panel stays dark while the gate waits. The hold is measured against Linux
+monotonic time, which starts at Linux boot and therefore after the physical
+press: Power still down at 1.5 s of uptime, or released at or after that point,
+completes the gate and lets init continue. A key already up at the first look
+(a press released before userspace opened input) or released before 1.5 s
+powers the player off again through `reboot(RB_POWER_OFF)`. Because the press
+precedes Linux, the physical hold is at least 1.5 s and in practice about two
+seconds; holding longer starts the player without waiting for release. If the
+PMIC key device is missing or unreadable, the gate is skipped so a boot is
+never blocked. Host test: `firmware/poc/tests/test-charge-boot.py`; not yet
+verified on a Y2, because the gate ships in the BOOTIMG and RECOVERY initramfs
+(`sbin/y2-offline-charge`, `firmware/iridium_channel.py`) and needs a package
+rebuild and flash.
+
 While no running guest owns the panel (no runner, or a started guest that has
 not presented a visible frame yet, including hidden black frames; the boot,
 restart, stopped and error screens), a Power press that would lock is ignored.

@@ -4603,9 +4603,11 @@ static int32_t radio_data(uint32_t block)
     case 46: args[1] = (char *)"fm-state"; break;
     case 47: args[1] = (char *)"fm-mode"; break;
     case 48: args[1] = (char *)"fm-open"; break;
+    case 49: args[1] = (char *)"usb-cable-state"; break;
+    case 50: args[1] = (char *)"usb-cable-answer"; break;
     default: return -1;
     }
-    /* Radio ops 1-18, 39 and 46-48 keep podium-radio-ctl. A C label does not skip
+    /* Radio ops 1-18, 39 and 46-50 keep podium-radio-ctl. A C label does not skip
      * the code under it, so falling through youtube: would retarget every
      * radio verb (including Power Off) to iridium-youtube-ctl. */
     goto youtube_run;

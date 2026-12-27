@@ -7122,13 +7122,11 @@ static int run_emulator(struct panel *p, const char *label)
      * below can take seconds on a large card, and a menu that stays put
      * reads as a click that was missed. */
     if (ui_open(p) == 0) {
-        /* The same screen the boot splash and the front end show, so a player
-         * that starts straight into its iPod never leaves the Apple logo. */
-        char status[64];
-        snprintf(status, sizeof(status), "Starting %s", label);
-        /* Single-firmware packages boot under the Apple logo alone; Iridium
-         * Full keeps "Starting <guest>" when launching from its menu. */
-        ir_boot_screen_brand(ui.back, xp_single[0] ? NULL : status, 1);
+        /* This hand-off page is painted once while the checks run, so it
+         * cannot turn a throbber: the Apple logo with a centred "...". The
+         * front end replaces it with the animated logo when the guest starts. */
+        (void)label;
+        ir_boot_screen_static_brand(ui.back, 1);
         ui_present(p);
     }
 
@@ -7348,10 +7346,10 @@ int main(void)
     /* The card's settings and the extension check take a few seconds: they
      * pass under the iPod's own start-up screen. */
     if (panel.fd >= 0 && ui_open(&panel) == 0) {
-        /* Full keeps the Iridium wordmark and caption; a one-firmware package
-         * shows only the Apple logo. */
-        ir_boot_screen_brand(ui.back, xp_single[0] ? NULL : "Starting Iridium + vPod",
-                             xp_single[0] != '\0');
+        /* This card/extension check is synchronous, so the page cannot turn
+         * a throbber: Full shows the Iridium wordmark and a one-firmware
+         * package the Apple logo, each with a centred "..." and no caption. */
+        ir_boot_screen_static_brand(ui.back, xp_single[0] != '\0');
         ui_present(&panel);
     }
 

@@ -26,8 +26,6 @@ def works(feature):
 def warn(feature, text, up='../'):
     """A known problem, told where the reader is about to run into it. It goes by itself when the tracker says that the feature works."""
     return '' if works(feature) else '<div class="aside"><p>%s <a href="%sprogress/#limits">Known problems</a> says when it is repaired.</p></div>' % (text, up)
-def no_cable(up='../'):
-    return warn('A computer on the cable', '<strong>Not on a computer’s cable today, please.</strong> Rockbox can start over again and again while a Mac or a Windows computer is connected. A repair is built and goes onto the player next. Until then, charge from a wall plug and let <a href="%severyday/#youtube-music">YouTube Music</a> bring the songs.' % up, up)
 def usb_slow(up='../'):
     """A pointer to Alternative USB mode for slow Default transfers: sync, guides, landers, /get/ and help pages."""
     return ('<div class="aside usb-help"><p><strong>Slow transfers with the Default USB setting?</strong> '
@@ -71,7 +69,7 @@ def guide_lead(slug, name, line, src, w, h, alt):
                 y2(src, w, h, alt, '../../assets/'), go=pick(slug, lambda s: '../%s/' % s, '../../assets/'))
 def rockbox_music(up):
     """How songs get onto Rockbox and its forks: for the guide and for the page about music."""
-    return no_cable(up) + '''
+    return '''
 <p><strong>Rockbox treats the Y2 like a USB drive.</strong> Plug the player into your computer with the cable. It appears in Finder on a Mac, File Explorer on Windows, or your file manager on Linux, the same way a USB stick or any other MP3 player does. There is no library to import and no iTunes to install.</p>
 <p>Open the drive and copy your music folders onto it. Sort them the way you like: by artist, by album, or in one big folder. When the copy finishes, eject the drive on your computer and unplug the cable. In Rockbox, open Files, walk to your folder and press Select/OK to play a song.</p>
 <p>If the copy feels slow in Default USB mode, or the computer does not show the player, the <a href="%stroubleshooting/">troubleshooting pages</a> list what to try, including <a href="%stroubleshooting/usb/">Alternative USB mode</a>.</p>''' % (up, up)
@@ -139,10 +137,10 @@ CAPTION_NOTE = '<p class="capture-note">Pictures are upscaled from the Y2’s 32
 def glyph_key(cls, name):
     """A printed Y2 glyph followed by its name, like key() in guides.py."""
     return '<span class="key"><span aria-hidden="true"><span class="ug ug-%s"></span></span> <kbd>%s</kbd></span>' % (cls, name)
-def wheel_map():
-    """The home-page Y2 front with a Rockbox screen on it, for the Rockbox Getting started guide."""
+def wheel_map(pic='guide/rb-main.png', alt='The silver Innioasis Y2 showing the Rockbox main menu'):
+    """The home-page Y2 front with a firmware screen on it, for the Getting started guides."""
     return ('<figure class="wheelmap">'
-            + y2('guide/rb-main.png', 480, 360, 'The silver Innioasis Y2 showing the Rockbox main menu', '../../assets/')
+            + y2(pic, 480, 360, alt, '../../assets/')
             + '<figcaption>The Y2 front. On the wheel: <kbd>Menu/Back</kbd> at the top, <kbd>Previous</kbd> on the left, <kbd>Next</kbd> on the right, <kbd>Play/Pause</kbd> at the bottom, and <kbd>Select/OK</kbd> in the centre. Turn the wheel to scroll a list or change the volume.</figcaption></figure>')
 FREEZE = DOC + 'CODE-FREEZE.md'
 PREVIEWS = (
@@ -341,12 +339,13 @@ day('computer', 'lime', 'The album you ripped at the&nbsp;weekend.', 'Plug in th
 <ol class="steps">
 <li><strong>Restart the iPod.</strong> Hold Menu/Back and Select/OK together, choose Restart iPod, and let it come back. Your music isn’t touched.</li>
 <li><strong>Wake the computer connection.</strong> If the computer doesn’t see the player, open the Quick Menu with Menu/Back and Select/OK together, choose USB, then Connect now. Try another cable too; many cables only carry power and keep quiet about the rest. If transfers are slow in Default mode, switch to Alternative USB mode in the same menu. <a href="../troubleshooting/usb/">How to switch</a>.</li>
-<li><strong>Still nothing?</strong> Hold Power for about 10 seconds to restart the Y2. Then press Power again to start it. Nothing on the card is changed.</li>
+<li><strong>Still nothing?</strong> Hold Power for about 10 seconds to restart the Y2. Then hold Power for about 1.5 seconds to start it. Nothing on the card is changed.</li>
 </ol>
 <h2 id="hold">Hold and the power&nbsp;button</h2>
+<p>To switch the Y2 on from off, hold <strong>Power</strong> for about 1.5 seconds. A shorter press does nothing.</p>
 <p>The Y2 does not have a separate Hold switch. A short press of <strong>Power</strong> does that job. On a lit screen, one short press turns Hold on or off. While Hold is on, the wheel, the buttons and the Quick Menu are ignored. The music keeps playing. Press Power again to unlock the controls.</p>
 <p>On a dark screen, a short press of Power only wakes the screen. It does not change Hold. If Hold was on, press Power once to wake the screen and again to unlock the controls. The screen still goes dark by itself after the player’s normal idle timeout, so Power is not a sleep button.</p>
-<p>Hold Power for about 10 seconds to restart the Y2 if it stops answering. Then press Power again to start it.</p>
+<p>Hold Power for about 10 seconds to restart the Y2 if it stops answering. Then hold Power for about 1.5 seconds to start it.</p>
 <h2 id="again">Begin again, with or without the&nbsp;music</h2>
 <p>Open Iridium’s Settings, then Reset. <strong>Set up again</strong> runs the questions from the first start, including Wi-Fi with <strong>Choose a Network</strong> or <strong>Don't connect</strong>, and keeps the card, your music and your saved Wi-Fi. <strong>Erase microSD Card</strong> starts with a clean card, asks you to confirm, and means it. The name you chose lives on the card, so a new card starts by asking for it.</p>
 <h2>A few more, quickly</h2>
@@ -354,7 +353,7 @@ day('computer', 'lime', 'The album you ripped at the&nbsp;weekend.', 'Plug in th
 <tr><th>change Bluetooth, Wi-Fi or Audio Output on any firmware</th><td>Hold Menu/Back and Select/OK together. Pick Bluetooth, Wi-Fi or Audio Output, then press Select/OK. Menu/Back closes the menu.</td></tr>
 <tr><th>stop your pocket skipping songs</th><td>Press Power briefly to turn Hold on. The wheel, buttons and Quick Menu stop responding, but the music keeps playing. Press Power again to unlock.</td></tr>
 <tr><th>unlock the controls or wake a dark screen</th><td>Press Power once to wake a dark screen. If Hold was on, press Power again to unlock the controls.</td></tr>
-<tr><th>restart a player that will not answer</th><td>Hold Power for about 10 seconds. Press Power again to start it.</td></tr>
+<tr><th>restart a player that will not answer</th><td>Hold Power for about 10 seconds. Hold Power for about 1.5 seconds to start it.</td></tr>
 <tr><th>make it louder</th><td>Turn the wheel while a song plays.</td></tr>
 <tr><th>jump to the good part of a song</th><td>Press Select/OK while it plays, then turn the wheel.</td></tr>
 <tr><th>move your music to another Y2</th><td>Move the card. Your songs, playlists, settings and name go with it.</td></tr>
@@ -364,6 +363,58 @@ day('computer', 'lime', 'The album you ripped at the&nbsp;weekend.', 'Plug in th
 <p>Want the story rather than the recipe? <a href="../days/">A week with it</a> has seven ordinary days, and <a href="../guide/">Getting started</a> starts from an empty card. For the full button table, menu map or picture walkthrough, see <a href="../controls/">every button</a>, <a href="../finding-your-way/">finding your way around</a> and <a href="../everyday/">everyday tasks</a>.</p>
 </article>''' +
 onward('cyan', 'guide/', 'None of this is any use on an empty card.', 'Getting started'))
+
+def repriseos_usage(up):
+    """The iPod classic wheel and everyday use, transposed to the Y2 and shown with RepriseOS screens."""
+    return '''<h2 id="wheel">The wheel and buttons in RepriseOS</h2>
+<p>RepriseOS runs on the iPod classic, so its menus use Apple’s names for the buttons. On the Y2 they are the same wheel and buttons, drawn with the glyphs printed on this player.</p>''' + wheel_map('wheel/main-0.png', 'The silver Innioasis Y2 showing the RepriseOS main menu') + '''
+<div class="scroll"><table><thead><tr><th>iPod classic</th><th>On the Y2</th><th>What it does in RepriseOS</th></tr></thead><tbody>
+<tr><th><kbd>Scroll wheel</kbd></th><td><kbd>Turn the wheel clockwise or counter-clockwise</kbd></td><td>Moves down or up a list. While a song plays, louder or quieter.</td></tr>
+<tr><th><kbd>Select</kbd></th><td>''' + glyph_key('ok', 'Select/OK') + '''</td><td>Opens the line or plays the song. Hold it for the song’s menu. On Now Playing, it shows the place in the song, then the stars, then shuffle.</td></tr>
+<tr><th><kbd>Menu</kbd></th><td>''' + glyph_key('back', 'Menu/Back') + '''</td><td>One step back. Hold it for the main menu.</td></tr>
+<tr><th><kbd>Previous</kbd></th><td>''' + glyph_key('prev', 'Previous') + '''</td><td>The song from the start. Twice: the song before. Hold it to wind back.</td></tr>
+<tr><th><kbd>Next</kbd></th><td>''' + glyph_key('next', 'Next') + '''</td><td>The next song. Hold it to wind forward.</td></tr>
+<tr><th><kbd>Play / Pause</kbd></th><td>''' + glyph_key('play', 'Play/Pause') + '''</td><td>Plays, pauses, and plays on. Hold it to pause and darken the screen. The next press on any button wakes it.</td></tr>
+<tr><th><kbd>Volume</kbd> on the side</th><td><kbd>Volume</kbd> buttons</td><td>Louder or quieter, on any screen.</td></tr>
+</tbody></table></div>
+<p>RepriseOS has the same rows in its main menu as the iPod classic, and a few more: Get More and YouTube Music are in Extras. Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together and the Quick Menu opens over any screen.</p>
+
+<h2 id="music">Your music</h2>
+<p>Open Music to find your songs. Artists, Albums, Songs, Genres and Playlists are the rows you know. Cover Flow turns the covers; Search finds a song by its name.</p>''' + strip([
+    ('guide/os-music.png', 480, 360, 'The Music menu in RepriseOS, Artists chosen', 'Open Music, then Artists. Turn the wheel to move, press Select/OK to open.'),
+    ('guide/os-artists.png', 480, 360, 'A list of artists, Antonio Vivaldi chosen', 'Turn to the artist. Press Select/OK.'),
+    ('guide/os-songs.png', 480, 360, 'Four songs by this artist, Spring chosen', 'Turn to the song. Press Select/OK.'),
+    ('guide/os-playing.png', 480, 360, 'Spring on the Now Playing screen, with its cover', 'It plays. The wheel is the volume now.'),
+], up + 'assets/') + '''
+<p>Cover Flow and Playlists work the same way: open the row, turn the wheel, press Select/OK.</p>''' + strip([
+    ('guide/os-coverflow.png', 480, 360, 'Cover Flow in RepriseOS: record covers side by side', 'Cover Flow in Music.'),
+    ('guide/os-playlists.png', 480, 360, 'Playlists in RepriseOS: Kitchen, Sunday Morning and On-The-Go', 'Playlists in Music.'),
+], up + 'assets/') + '''
+
+<h2 id="playing">While a song plays</h2>
+<p>The wheel sets the volume. Press Select/OK once and the wheel moves through the song; press it again and the wheel sets the stars; once more and the wheel sets shuffle. Hold Select/OK for the song’s menu, for example to put it on a playlist.</p>''' + strip([
+    ('guide/os-position.png', 480, 360, 'Now Playing with a small mark on the line that shows the place in the song', 'One press on Select/OK: the place in the song.'),
+    ('guide/os-stars.png', 480, 360, 'The same screen with five dots below the cover', 'The second press: the stars.'),
+    ('guide/os-shuffle.png', 480, 360, 'The same screen with a switch for shuffle: Off, Songs, Albums', 'The third press: shuffle.'),
+], up + 'assets/') + '''
+<p>Shuffle Songs in the main menu plays everything, mixed. To add songs to <span class="nb">On-The-Go</span>, hold Select/OK on a song and choose <strong>Add to On-The-Go</strong>. <a href="''' + up + '''everyday/#playlist">Every step with a picture.</a></p>
+
+<h2 id="settings">Settings, Extras and the lock</h2>
+<p>Settings has Backlight, Brightness, EQ, Sound Check, Clicker, Appearance, Language, Wi-Fi and Bluetooth, and lists for what the main menu shows. Extras holds Clocks, Calendars, Contacts, Alarms, Games, Apps, Get More, YouTube Music, Notes, Screen Lock and Stopwatch.</p>
+<p><strong>Screen Lock</strong> in Extras is the four-number combination lock. Choose four numbers and remember them: Iridium asks for the same four, so nobody walks around the lock by leaving the iPod. If you forget them, the only way back is to install the player again.</p>''' + strip([
+    ('guide/os-extras.png', 480, 360, 'Extras in RepriseOS with Clocks, Calendars, Contacts, Alarms, Games, Apps, Get More and YouTube Music', 'Extras.'),
+    ('radio.png', 480, 360, 'Settings in RepriseOS with Bluetooth and Wi-Fi in the list', 'Settings, with Bluetooth and Wi-Fi between Appearance and Audiobooks.'),
+], up + 'assets/') + '''
+<p>Wi-Fi and Bluetooth are also in the Quick Menu. Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together, choose Wi-Fi or Bluetooth, and press Select/OK.</p>
+
+<h2 id="cable">On the cable</h2>
+<p>Plug the player into your computer and it sees an iPod. These three screens tell you when to wait and when to unplug.</p>''' + strip([
+    ('guide/os-connected.png', 480, 360, 'The player’s screen: Connected. Eject before disconnecting', 'Connected.'),
+    ('guide/os-syncing.png', 480, 360, 'The player’s screen: Synchronizing. Do not disconnect', 'Synchronizing.'),
+    ('y2-connected.png', 480, 360, 'The player’s screen: OK to Disconnect', 'OK to Disconnect.'),
+], up + 'assets/') + '''
+<p>On a Mac you copy in Finder, on Windows in iTunes or Apple Devices. <a href="''' + up + '''sync/">Your music</a> has the steps for each computer.</p>
+'''
 
 def ipod_guide(slug, name, colour, line, get_more, ytm):
     """The guide for one of the two firmwares with the iPod's own menus. `get_more` and `ytm` say where the shelf and YouTube Music are."""
@@ -395,6 +446,7 @@ scene('lime', '<h2 class="left">The screens you will&nbsp;see.</h2>' + strip([
   ('y2-connected.png', 480, 360, 'The Y2 after syncing with a Mac: OK to Disconnect', '<strong>Plug it in.</strong> Your computer sees an iPod.')], '../../assets/') + CAPTION_NOTE) +
 scene('orange', '<div class="left"><h2>Behind the&nbsp;door.</h2><p class="big">Hold Menu/Back and Select/OK together and the Quick Menu opens over whatever is running: Bluetooth, Wi-Fi, Audio Output, or a restart when the iPod sulks. Press Menu/Back and it closes again.</p><p>You’ll see FM Radio in the list. It doesn’t play yet, and Voice Memos can’t record yet. <a href="../../ipod-classic/#not-yet">Here is why</a>.</p></div><div class="right">' + img('iridium-dark-quickmenu.png', 480, 360, 'The Quick Menu', up='../../assets/') + '</div>') +
 '''<article class="read">
+''' + (repriseos_usage('../../') if slug == 'repriseos' else '') + '''
 <h2>A little later</h2>
 <h3>Get More</h3>
 <p>''' + get_more + '''</p>
@@ -415,16 +467,18 @@ def EVERY_FIRMWARE(up):
 <tr><th>Select/OK</th><td>Open it, or say yes.</td></tr>
 <tr><th>Menu</th><td>One step back.</td></tr>
 <tr><th>Hold Menu/Back and Select/OK together</th><td>The Quick Menu opens, over anything and on every firmware. It has Bluetooth, Wi-Fi, Audio Output, USB and Restart iPod.</td></tr>
+<tr><th>Power, held for about 1.5 seconds, while off</th><td>Switches the Y2 on. A shorter press does nothing.</td></tr>
 <tr><th>Power, briefly on a lit screen</th><td>Turns Hold on or off. Hold on ignores the wheel, buttons and Quick Menu, so your pocket can’t skip songs. The music keeps playing. Press Power again to unlock.</td></tr>
 <tr><th>Power, briefly on a dark screen</th><td>Wakes the screen only. It does not change Hold. If Hold was on, press Power again to unlock the controls.</td></tr>
-<tr><th>Power, held for about 10 seconds</th><td>Restarts the Y2 if it stops answering. Press Power again to start it.</td></tr>
+<tr><th>Power, held for about 10 seconds</th><td>Restarts the Y2 if it stops answering. Hold Power for about 1.5 seconds to start it.</td></tr>
 <tr><th>Previous, Next and Play together</th><td>Switches the picture between small and sharp, and large.</td></tr>
 </tbody></table></div>
 <h2 id="hold">Hold and the power button</h2>
+<p>To switch the Y2 on from off, hold <strong>Power</strong> for about 1.5 seconds. A shorter press does nothing.</p>
 <p>The Y2 does not have a separate Hold switch. A short press of <strong>Power</strong> does that job. On a lit screen, one short press turns Hold on or off. While Hold is on, the wheel, the buttons and the Quick Menu are ignored. The music keeps playing. Press Power again to unlock the controls.</p>
 <p>On a dark screen, a short press of Power only wakes the screen. It does not change Hold. If Hold was on, press Power once to wake the screen and again to unlock the controls. The screen still goes dark by itself after the player’s normal idle timeout, so Power is not a sleep button.</p>
 <h2>When something goes wrong</h2>
-<p><strong>It stopped answering.</strong> Hold Menu/Back and Select/OK together, then choose Restart iPod. Your music isn’t touched. If that doesn’t help, hold Power for about 10 seconds to restart the Y2. Then press Power again to start it.</p>
+<p><strong>It stopped answering.</strong> Hold Menu/Back and Select/OK together, then choose Restart iPod. Your music isn’t touched. If that doesn’t help, hold Power for about 10 seconds to restart the Y2. Then hold Power for about 1.5 seconds to start it.</p>
 <p><strong>The computer doesn’t see it.</strong> Open the Quick Menu with Menu/Back and Select/OK together, choose USB, then Connect now. Then try another cable. Many cables only carry power and keep quiet about it.</p>
 <p><strong>Transfers feel slow in Default USB mode?</strong> Switch to Alternative USB mode in the Quick Menu, under USB. <a href="%stroubleshooting/usb/">How to switch, and what to expect</a>. <a href="%stroubleshooting/">Troubleshooting</a> covers the rest.</p>
 <p><strong>You’d like to begin again.</strong> Iridium’s Settings, Reset. <strong>Set up again</strong> runs the first-start questions and keeps your music. <strong>Erase microSD Card</strong> does not, and it will make sure you meant it.</p>''' % (up, up, up, up, up)
@@ -505,9 +559,10 @@ guide_lead('rockbox', 'Rockbox', 'Same player, same card questions, then a diffe
 <h2>If you miss the iPod</h2>
 <p>Rockbox stays Rockbox. If you want the iPod software, install the RepriseOS or iPod classic package instead; each firmware is its own install. Menu still goes back, and a long press of Power still restarts a silent player.</p>
 <h2>Hold and the power button</h2>
+<p>To switch the Y2 on from off, hold <strong>Power</strong> for about 1.5 seconds. A shorter press does nothing.</p>
 <p>The Y2 has no separate Hold switch. A short press of <strong>Power</strong> turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press it again to unlock. Hold Power for about 10 seconds to restart the Y2.</p>
 <h2>When something sticks</h2>
-<p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then press Power again to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
+<p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then hold Power for about 1.5 seconds to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
 <p>Slow transfers or a computer that does not see the player? <a href="../../troubleshooting/">Troubleshooting</a> lists the fixes, including <a href="../../troubleshooting/usb/">Alternative USB mode</a>.</p>
 <p>For every Rockbox button, menu and step-by-step guide, see <a href="../../controls/#rockbox">Rockbox controls</a>, <a href="../../finding-your-way/#rockbox">Rockbox menus</a> and <a href="../../everyday/">everyday tasks with pictures</a>.</p>
 </article>''' +
@@ -532,9 +587,10 @@ guide_lead('podbox', 'PodBox', 'PodBox is a Rockbox fork by <a href="https://git
 <p><strong>Bluetooth and Wi-Fi add-ons are a work in progress.</strong> On Rockbox builds that can load them, they are preview versions and may change. PodBox 26.12.19 has no Rockbox plugin loader, so it cannot load Rockbox plugins or our .rock add-ons at all.</p>
 <p><strong>The Quick Menu is always there.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. It opens over PodBox with Bluetooth, Wi-Fi and Audio Output settings inside. Turn the wheel to one, press Select/OK to open it, then press Menu/Back to close the menu and go back to your music.</p>
 <h2>Hold and the power button</h2>
+<p>To switch the Y2 on from off, hold <strong>Power</strong> for about 1.5 seconds. A shorter press does nothing.</p>
 <p>The Y2 has no separate Hold switch. A short press of <strong>Power</strong> turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press it again to unlock. Hold Power for about 10 seconds to restart the Y2.</p>
 <h2>When something sticks</h2>
-<p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then press Power again to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
+<p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then hold Power for about 1.5 seconds to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
 <p>PodBox shares its Rockbox button layout and menus: see <a href="../../controls/#rockbox">Rockbox controls</a>, <a href="../../finding-your-way/#rockbox">Rockbox menus</a> and <a href="../../everyday/">everyday tasks with pictures</a>.</p>
 </article>''' +
 onward('orange', '../../everyday/', 'It plays. Now what?', 'Show me how.'), head=route('guide', 'podbox'))
@@ -554,9 +610,10 @@ guide_lead('rockpod', 'RockPod', 'RockPod is a Rockbox fork by <a href="https://
 <p><strong>Bluetooth and Wi-Fi add-ons are a work in progress.</strong> They may still change, and not every build carries them yet. When they are present, look under Plugins, then Applications. YouTube Music stands there as well.</p>
 <p><strong>The Quick Menu always works.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. Bluetooth, Wi-Fi and Audio Output settings are in that menu. Turn the wheel to one, press Select/OK to open it, then press Menu/Back to close the menu and go back to your music.</p>
 <h2>Hold and the power button</h2>
+<p>To switch the Y2 on from off, hold <strong>Power</strong> for about 1.5 seconds. A shorter press does nothing.</p>
 <p>The Y2 has no separate Hold switch. A short press of <strong>Power</strong> turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press it again to unlock. Hold Power for about 10 seconds to restart the Y2.</p>
 <h2>When something sticks</h2>
-<p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then press Power again to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps the music, and <strong>Erase microSD Card</strong> starts clean when you ask it to.</p>
+<p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then hold Power for about 1.5 seconds to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps the music, and <strong>Erase microSD Card</strong> starts clean when you ask it to.</p>
 <p>RockPod shares its Rockbox button layout and menus: see <a href="../../controls/#rockbox">Rockbox controls</a>, <a href="../../finding-your-way/#rockbox">Rockbox menus</a> and <a href="../../everyday/">everyday tasks with pictures</a>.</p>
 </article>''' +
 onward('orange', '../../everyday/', 'It plays. Now what?', 'Show me how.'), head=route('guide', 'rockpod'))
@@ -580,7 +637,7 @@ lead('Plug it&nbsp;in.', 'Your computer says hello to an iPod. The iPod says hel
 <ol class="steps"><li>Plug in and open <strong>Rhythmbox</strong>. The iPod is in the list on the left.</li><li>Drag songs onto it.</li><li>Right-click it, choose Eject.</li></ol>
 <p>Rather not use a music program at all? Open the player like a memory stick and drop files into its <strong>Music</strong> folder. The next time the iPod starts, they’re in the library.</p>
 </article>''' +
-scene('yellow', '<h2 class="left">Two ways to pick up the&nbsp;phone.</h2><div class="right big"><p>When your computer calls, somebody on the player has to answer. Normally the iPod’s own software does, just like the real thing. That is called <strong>Default</strong>.</p><p><strong>Transfers feel slow in Default?</strong> Switch to <strong>Alternative</strong> in the Quick Menu, under USB. The iPod takes a nap and Linux answers for it, in the same voice, with the same drive.</p><p><a href="../troubleshooting/usb/">How Alternative USB mode works, and what to expect</a>.</p>' + ('' if works('Alternative USB mode') else '<p>Alternative USB mode has a <a href="../progress/#limits">known problem</a> today. If it does not work for you, switch back to Default.</p>') + '</div>', 'ipod') +
+scene('yellow', '<h2 class="left">Two ways to pick up the&nbsp;phone.</h2><div class="right big"><p>When your computer calls, somebody on the player has to answer. Normally the iPod’s own software does, just like the real thing. That is called <strong>Default</strong>.</p><p><strong>Transfers feel slow in Default?</strong> Switch to <strong>Alternative</strong> in the Quick Menu, under USB. The iPod takes a nap and Linux answers for it, in the same voice, with the same drive. In Alternative the iPod asks <strong>Charge</strong> or <strong>Sync</strong> when the cable goes in; on Rockbox open <strong>Plugins &gt; Applications &gt; USB Connect</strong> first.</p><p><a href="../troubleshooting/usb/">How Alternative USB mode works, and what to expect</a>.</p>' + ('' if works('Alternative USB mode') else '<p>Alternative USB mode has a <a href="../progress/#limits">known problem</a> today. If it does not work for you, switch back to Default.</p>') + '</div>', 'ipod') +
 '''<article class="read" id="rockbox" data-for="rockbox">
 <h2>Rockbox, PodBox and RockPod</h2>''' + rockbox_music('../') + usb_slow('../') + '''
 </article>
@@ -746,12 +803,12 @@ op 40         iridium-install       update every installed extension and Rockbox
 <p>RepriseOS’s own <strong>USB Debug</strong> extension works here too. It gives you frames and key presses over the cable without any help from Linux.</p>
 <h3>Where extensions, apps and games come from</h3>
 <p>Official RepriseOS extensions come from <code>https://raw.githubusercontent.com/RepriseOS/extensions/catalog/catalog-v2.json</code>, the same catalog branch and file that the RepriseOS Installer desktop app reads. Homebrew apps and games come from <code>https://raw.githubusercontent.com/RepriseOS/homebrew/catalog/catalog-v1.json</code>, also the same catalog the desktop app reads. The device tools <code>iridium-install</code> and <code>iridium-extension-catalog</code> read those addresses and check every package by SHA-256.</p>
-<p>The official extensions bundled in <code>firmware/guest/classic-2.0.5/extensions</code> are the stable packages from that RepriseOS catalog. Our own extensions (<code>wifi</code>, <code>bluetooth</code>, <code>voice-memos</code>, <code>youtube-music</code>, <code>credits</code>, <code>power-off</code>, <code>reprise-update</code>, <code>extension-manager</code> and <code>ext-diag</code>) are built from this repository and are not in the RepriseOS catalog.</p>
+<p>The official extensions bundled in <code>firmware/guest/classic-2.0.5/extensions</code> are the stable packages from that RepriseOS catalog. Our own extensions (<code>wifi</code>, <code>bluetooth</code>, <code>voice-memos</code>, <code>youtube-music</code>, <code>credits</code>, <code>power-off</code>, <code>reprise-update</code>, <code>extension-manager</code>, <code>ext-diag</code>, <code>better-keyboard</code>, <code>fm-radio</code> and <code>usb-sync-charge</code>) are built from this repository and are not in the RepriseOS catalog.</p>
 <p>Click-wheel games download as zips from <code>games/clickwheel-games</code> in <code>ryan-specter/y2linux-vpod</code>, with <code>y1-community/y2linux-vpod</code> as the fallback. The catalog of those zips is <code>firmware/poc/games/catalog-clickwheel.tsv</code>, generated by <code>tools/games-catalog</code>.</p>
 <h3>Our own package repository and Linux payloads</h3>
-<p>Our own extensions are packaged in <code>repriseOS-extensions/packages/</code> in this repository: <code>catalog-v1.json</code> (RepriseOS schema version 2, firmware id <code>660eb6ff</code>), the nine <code>.rvx</code> files, <code>linux/youtube-music.tar.gz</code>, and <code>rockbox/catalog-v1.tsv</code> with five <code>.rock</code> add-ons. The primary URL is <code>https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main/repriseOS-extensions/packages/catalog-v1.json</code>; the <code>y1-community/y2linux-vpod</code> mirror has the same path. The device merges this catalog over the official RepriseOS catalog, so an own id wins, and every first-install zip embeds the whole folder at <code>/data/podium/own-extensions/</code> for offline first installs. The last live copy is cached at <code>/data/iridium/own-catalog.json</code>.</p>
+<p>Our own extensions are packaged in <code>repriseOS-extensions/packages/</code> in this repository: <code>catalog-v1.json</code> (RepriseOS schema version 2, firmware id <code>660eb6ff</code>), the twelve <code>.rvx</code> files, <code>linux/youtube-music.tar.gz</code>, and <code>rockbox/catalog-v1.tsv</code> with nine <code>.rock</code> add-ons. The primary URL is <code>https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main/repriseOS-extensions/packages/catalog-v1.json</code>; the <code>y1-community/y2linux-vpod</code> mirror has the same path. The device merges this catalog over the official RepriseOS catalog, so an own id wins, and every first-install zip embeds the whole folder at <code>/data/podium/own-extensions/</code> for offline first installs. The last live copy is cached at <code>/data/iridium/own-catalog.json</code>.</p>
 <p>An extension release may also name a <code>linux</code> object: a gzipped tar of rootfs files (<code>usr/bin/...</code>, <code>etc/...</code>) for a program, script or dependency. <code>iridium-install</code> stages it with the <code>.rvx</code>, checks both SHA-256 hashes, extracts it to <code>/data/iridium/extensions/&lt;id&gt;/root/</code>, copies the files into the rootfs and keeps backups in <code>backup/</code>. A boot hook in <code>S90conduit</code> calls <code>iridium-install --restore-linux</code> after a rootfs update, and removing the extension restores the old files. The YouTube Music extension carries <code>iridium-youtube-ctl</code>, <code>podium-youtube</code> and <code>podium-ytauth</code> this way. The long-term plan is to distribute Iridium updates through Alpine Package Keeper; packaging Linux components inside extensions is the working mechanism now.</p>
-<p>Our Rockbox add-ons are ordinary <code>.rock</code> plugins. Their TSV catalog lists id, name, version, SHA-256, size and filename. Packages and the on-device helper stage native plugins where a build's plugin ABI matches Rockbox 4.0, and generated hypercall plugins for other builds that have a plugin loader: Iridium, Wireless, Bluetooth, Wi-Fi, Wi-Fi setup, Audio Output and YouTube Music. These appear under Plugins, Applications. A fork that removed the plugin loader, such as PodBox 26.12.19, cannot show <code>.rock</code> entries; its host Quick Menu remains available. The Bluetooth and Wi-Fi add-ons are a work in progress. On every firmware, at any time, hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together to open the Quick Menu for Bluetooth, Wi-Fi and Audio Output settings.</p>
+<p>Our Rockbox add-ons are ordinary <code>.rock</code> plugins. Their TSV catalog lists id, name, version, SHA-256, size and filename. Packages and the on-device helper stage native plugins where a build's plugin ABI matches Rockbox 4.0, and generated hypercall plugins for other builds that have a plugin loader: Iridium, Wireless, Bluetooth, Wi-Fi, Wi-Fi setup, Audio Output and YouTube Music. Native plugins include <strong>USB Connect</strong>, the Charge or Connect prompt for Alternative USB mode; open it from Plugins, Applications before you connect the cable. These appear under Plugins, Applications. A fork that removed the plugin loader, such as PodBox 26.12.19, cannot show <code>.rock</code> entries; its host Quick Menu remains available. The Bluetooth and Wi-Fi add-ons are a work in progress. On every firmware, at any time, hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together to open the Quick Menu for Bluetooth, Wi-Fi and Audio Output settings.</p>
 <p><strong>Update Extensions</strong> is in RepriseOS Get More..., Iridium Get More and the Quick Menu. The RepriseOS extension sends job op <code>40</code> (<code>JOB_OP_UPDATE</code> in <code>repriseOS-extensions/extensions/shared/job.h</code>); the runner maps op 40 to <code>iridium-install --update-all</code> in <code>firmware/runner/s5l8702.c</code>. The backend stages the newest release of every installed extension (following <code>requires</code> and Linux payload changes) plus every Rockbox add-on; <code>--apply</code> installs them while the guest is stopped. The full schema, payload example, environment variables, tests and release workflow are in <a href="https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/EXTENSIONS.md">docs/EXTENSIONS.md</a>.</p>
 <h3>Add your own firmware</h3>
 <p>A firmware package is the shared Y2Linux, Iridium and vPod base plus the firmware files. The active contract is one manifest and one experience file; no firmware core patch is needed when the firmware can load an extension or addon. Every package carries the same firmware base, and the experience file only chooses the default boot target and the visible rows.</p>
@@ -855,7 +912,7 @@ scene('pink', '<h2 class="off" id="why-iridium">Why is Iridium Full&nbsp;last?</
 <p>These are previews, not finished releases. The release notes say what changed and what was tested. <a href="../progress/">What works so far</a> has a line for every feature.</p>
 <div class="aside"><p><strong>Before any install:</strong> copy your music and anything else you care about off the Y2 and off the microSD card. Then take the card out. It goes in again when the player has started: <a href="#card-wipe">what happens to the card</a>. Keep the player on charge. Do not unplug it while Updater is writing. The first boot can take longer than usual.</p></div>
 <h2>If something goes wrong</h2>
-<p>If the player does not answer, hold Power for about 10 seconds to restart the Y2, then press Power again to start it. If Updater cannot see it, try another USB cable or port and keep the player plugged in while Updater looks. Slow transfers afterwards have their own fix: <a href="../troubleshooting/usb/">Alternative USB mode</a>. More help is in <a href="../troubleshooting/">Troubleshooting</a>, the <a href="../guide/">Getting started</a> page and <a href="../examples/">Everyday examples</a>.</p>
+<p>If the player does not answer, hold Power for about 10 seconds to restart the Y2, then hold Power for about 1.5 seconds to start it. If Updater cannot see it, try another USB cable or port and keep the player plugged in while Updater looks. Slow transfers afterwards have their own fix: <a href="../troubleshooting/usb/">Alternative USB mode</a>. More help is in <a href="../troubleshooting/">Troubleshooting</a>, the <a href="../guide/">Getting started</a> page and <a href="../examples/">Everyday examples</a>.</p>
 <p>Questions, bugs and kind words belong in a <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">new issue</a> on ryan-specter/y2linux-vpod. Bring the firmware name and version when you write.</p>
 </div></section>''' +
 scene('yellow', '<h2 class="off">That is the whole&nbsp;path.</h2><div class="off big"><p>Choose <strong>RepriseOS</strong> or <strong>Rockbox</strong> in Innioasis Updater CE, click Install, and let it finish. For the other firmwares, use a preview build from GitHub. When the player has started, put the microSD card in and follow the questions. More firmwares will land in Updater CE later. Report issues, and decide which firmware fits your pocket.</p><p class="updater-actions"><a class="go" href="#preview">Try a preview build</a> <a class="go" href="https://discord.gg/zHrT2zrcek">Discord</a> <a class="go" href="../guide/">Getting started</a></p></div>'))

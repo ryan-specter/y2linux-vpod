@@ -8,10 +8,14 @@
  * player named, and passes
  * its frames to the panel through frameout.c.
  *
- * Frames go to the named pipe as 16-byte headers (magic "IPV1", width,
- * height, sequence) and RGB565 pixels, 320x240, the panel's size. The movie
- * plays once: when the last frame is written the helper exits, the runner
- * marks the service eof, and the retail player's end-of-film screen runs.
+ * Frames go to the named pipe as 16-byte headers (magic, width, height,
+ * sequence, pts) and pixels, 320x240, the panel's size. With the mode word
+ * "yuv" (the Classic runner's default) the pixels are planar YUV420, magic
+ * "IPV2": the runner writes them straight into the guest's planar video
+ * plane, skipping the RGB565 colour round trip. "rgb" keeps the old "IPV1"
+ * RGB565 stream for a runner without that sink. The movie plays once: when
+ * the last frame is written the helper exits, the runner marks the service
+ * eof, and the retail player's end-of-film screen runs.
  *
  * Audio is not decoded: the panel is the output this service is for, and
  * the retail player sets the movie's volume to 0 (mp_setvol 0).
@@ -33,7 +37,8 @@
 
 #define PANEL_W 320
 #define PANEL_H 240
-#define FRAME_MAGIC 0x31565049u             /* "IPV1" */
+#define FRAME_MAGIC 0x31565049u             /* "IPV1": RGB565 pixels */
+#define FRAME_MAGIC_YUV 0x32565049u         /* "IPV2": planar YUV420, tight */
 #define FRAME_HDR 16u
 #define DEFAULT_FRAME_US 66667              /* when the file names no frame rate */
 #define LATE_US 80000                       /* later than this: decode, do not paint ... */
@@ -116,7 +121,7 @@ static void pace_sent(struct pace *p, long long from_us) {
  * cannot be opened or has no video stream. */
 static int play_once(const char *path, int out, const char *meta, int first,
                      long long *duration_ms, int *audio_rate, int start_ms,
-                     long long origin_ms) {
+                     long long origin_ms, int yuv) {
     AVFormatContext *fmt = NULL;
     AVCodecContext *codec = NULL;
     struct SwsContext *sws = NULL;
@@ -147,7 +152,8 @@ static int play_once(const char *path, int out, const char *meta, int first,
         goto out;
     }
     sws = sws_getContext(codec->width, codec->height, codec->pix_fmt,
-                         PANEL_W, PANEL_H, AV_PIX_FMT_RGB565LE,
+                         PANEL_W, PANEL_H,
+                         yuv ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_RGB565LE,
                          SWS_BILINEAR, NULL, NULL, NULL);
     if (!sws) goto out;
     *duration_ms = fmt->duration > 0 ? fmt->duration / (AV_TIME_BASE / 1000) : 0;
@@ -198,18 +204,34 @@ static int play_once(const char *path, int out, const char *meta, int first,
                 continue;
             }
             uint8_t hdr[FRAME_HDR] = {0};
-            uint8_t *dst[4] = { rgb };
-            int stride[4] = { PANEL_W * 2 };
+            uint8_t *dst[4];
+            int stride[4];
+            size_t payload;
+            if (yuv) {                   /* tight Y, then U, then V */
+                dst[0] = rgb;
+                dst[1] = rgb + PANEL_W * PANEL_H;
+                dst[2] = rgb + PANEL_W * PANEL_H + (PANEL_W / 2) * (PANEL_H / 2);
+                dst[3] = NULL;
+                stride[0] = PANEL_W;
+                stride[1] = PANEL_W / 2;
+                stride[2] = PANEL_W / 2;
+                stride[3] = 0;
+                payload = (size_t)PANEL_W * PANEL_H * 3 / 2;
+            } else {
+                dst[0] = rgb; dst[1] = dst[2] = dst[3] = NULL;
+                stride[0] = PANEL_W * 2; stride[1] = stride[2] = stride[3] = 0;
+                payload = (size_t)PANEL_W * PANEL_H * 2;
+            }
             sws_scale(sws, (const uint8_t *const *)frame->data, frame->linesize,
                       0, codec->height, dst, stride);
             av_frame_unref(frame);
-            put32(hdr, FRAME_MAGIC);
+            put32(hdr, yuv ? FRAME_MAGIC_YUV : FRAME_MAGIC);
             put16(hdr + 4, PANEL_W);
             put16(hdr + 6, PANEL_H);
             put32(hdr + 8, seq);
             put32(hdr + 12, (uint32_t)ms);
             long long from = now_us();
-            if (write_all(out, hdr, sizeof hdr) < 0 || write_all(out, rgb, sizeof rgb) < 0) {
+            if (write_all(out, hdr, sizeof hdr) < 0 || write_all(out, rgb, payload) < 0) {
                 ret = -1;
                 goto out;
             }
@@ -228,12 +250,13 @@ out:
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: podium-video <movie> <frame-fifo> [meta-file] [start-ms] [origin-ms]\n");
+        fprintf(stderr, "usage: podium-video <movie> <frame-fifo> [meta-file] [start-ms] [origin-ms] [rgb|yuv]\n");
         return 2;
     }
     const char *path = argv[1], *fifo = argv[2], *meta = argc > 3 ? argv[3] : NULL;
     int start_ms = argc > 4 ? atoi(argv[4]) : 0;
     long long origin_ms = argc > 5 ? atoll(argv[5]) : 0;
+    int yuv = argc > 6 && !strcmp(argv[6], "yuv");
     if (start_ms < 0) start_ms = 0;
     if (origin_ms < 0) origin_ms = 0;
     struct sigaction sa = {0};
@@ -251,7 +274,7 @@ int main(int argc, char **argv) {
     }
     long long duration = 0;
     int audio_rate = 0;
-    if (play_once(path, out, meta, 1, &duration, &audio_rate, start_ms, origin_ms) < 0) {
+    if (play_once(path, out, meta, 1, &duration, &audio_rate, start_ms, origin_ms, yuv) < 0) {
         fprintf(stderr, "podium-video: %s did not decode\n", path);
         close(out);
         return 1;

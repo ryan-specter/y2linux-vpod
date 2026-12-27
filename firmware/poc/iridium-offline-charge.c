@@ -19,6 +19,7 @@
 #include <sys/reboot.h>
 #include <time.h>
 #include <unistd.h>
+#include "iridium-power-gate.h"
 
 #define BAT "/sys/class/power_supply/BAT0/"
 #define SOURCE "/sys/class/power_supply/y2-usb-presence/online"
@@ -215,15 +216,103 @@ static int power_input(void)
     }
     return -1;
 }
-static void power_off(void)
+/* The PMIC key device is built into the kernel; give it a bounded moment to
+ * appear before deciding that a normal boot has no usable key input. */
+static int power_input_wait(unsigned wait_ms)
 {
-    if (logfd >= 0) dprintf(logfd, "Y2CHARGE: source removed; hardware poweroff\n");
+    uint64_t until = milliseconds() + wait_ms;
+    int fd;
+    while ((fd = power_input()) < 0 && milliseconds() < until) poll(NULL, 0, 20);
+    return fd;
+}
+/* Current pressed state of KEY_POWER, or -1 if it cannot be queried. */
+static int power_key_down(int fd)
+{
+    unsigned char keys[(KEY_MAX + 7) / 8];
+    memset(keys, 0, sizeof(keys));
+    if (ioctl(fd, EVIOCGKEY(sizeof(keys)), keys) < 0) return -1;
+    return (keys[KEY_POWER / 8] >> (KEY_POWER % 8)) & 1;
+}
+static void power_off(const char *why)
+{
+    if (logfd >= 0) dprintf(logfd, "Y2CHARGE: %s; hardware poweroff\n", why);
     screen(false);
     /* PID1 has mounted no root/data. Kernel shutdown inhibits charging first. */
     sync();
     reboot(RB_POWER_OFF);
     /* Never fall through to normal boot if the PMIC did not turn off. */
     for (;;) poll(NULL, 0, 1000);
+}
+/* A normal boot from the Power key waits here, screen dark, for the minimum
+ * hold.  The loader already started Linux on the press, so the hold is timed
+ * from Linux boot (CLOCK_MONOTONIC starts at zero there): a key down until
+ * 1.5 s of uptime has been held physically for at least that long.  A press
+ * already released before userspace could open the key device fails at once.
+ * Returns true when the hold completed and init may go on. */
+static bool power_on_gate(int logfd)
+{
+    int input = power_input_wait(1500);
+    if (input < 0) {
+        if (logfd >= 0) dprintf(logfd, "Y2CHARGE: power-key input missing; power-on gate skipped\n");
+        return true;
+    }
+    int down = power_key_down(input);
+    if (down < 0) {
+        if (logfd >= 0) dprintf(logfd, "Y2CHARGE: power-key state unreadable; power-on gate skipped\n");
+        close(input);
+        return true;
+    }
+    struct ir_power_gate gate;
+    ir_power_gate_start(&gate, down != 0, 0);
+    enum ir_power_gate_state state = gate.state;
+    while (state == IR_POWER_GATE_HOLDING) {
+        uint64_t now = milliseconds();
+        down = power_key_down(input);
+        if (down < 0) {
+            if (logfd >= 0) dprintf(logfd, "Y2CHARGE: power-key state lost; power-on gate skipped\n");
+            close(input);
+            return true;
+        }
+        state = ir_power_gate_step(&gate, down != 0, now);
+        if (state != IR_POWER_GATE_HOLDING) break;
+        struct pollfd pfd = { .fd = input, .events = POLLIN };
+        uint64_t end = gate.down_ms + IR_POWER_ON_HOLD_MS;
+        uint64_t left = end > milliseconds() ? end - milliseconds() : 0;
+        int wait = left > 40 ? 40 : (int)left;
+        int ready = poll(&pfd, 1, wait);
+        if (ready > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+            if (logfd >= 0) dprintf(logfd, "Y2CHARGE: power-key input lost; power-on gate skipped\n");
+            close(input);
+            return true;
+        }
+        if (ready > 0 && (pfd.revents & POLLIN)) {
+            struct input_event events[16];
+            ssize_t bytes = read(input, events, sizeof(events));
+            if (bytes > 0 && bytes % (ssize_t)sizeof(events[0]) == 0) {
+                for (unsigned n = 0; n < (unsigned)bytes / sizeof(events[0]); n++) {
+                    struct input_event *e = &events[n];
+                    if (e->type == EV_KEY && e->code == KEY_POWER) {
+                        state = ir_power_gate_step(&gate, e->value != 0, milliseconds());
+                        if (state != IR_POWER_GATE_HOLDING) break;
+                    } else if (e->type == EV_SYN && e->code == SYN_DROPPED) {
+                        int now_down = power_key_down(input);
+                        if (now_down >= 0)
+                            state = ir_power_gate_step(&gate, now_down != 0, milliseconds());
+                    }
+                }
+            }
+        }
+    }
+    close(input);
+    bool boot = state == IR_POWER_GATE_DONE;
+    if (logfd >= 0) {
+        if (boot)
+            dprintf(logfd, "Y2CHARGE: power-on hold complete; normal boot\n");
+        else
+            dprintf(logfd, "Y2CHARGE: power-on key released before %u ms; staying off\n",
+                    IR_POWER_ON_HOLD_MS);
+    }
+    return boot;
 }
 static void display_close(void)
 {
@@ -278,7 +367,7 @@ static int leave_for_normal_boot(int input, int logfd)
     if (read_number(SOURCE, &source))
         return 0;
     if (!source)
-        power_off();
+        power_off("source removed");
     if (read_number(BAT "voltage_now", &voltage) ||
         read_number(BAT "present", &battery_present) ||
         !safe_boot_sample(source, battery_present, voltage))
@@ -294,7 +383,7 @@ int main(void)
 {
     char metadata[160], status[64] = "Unknown\n";
     int valid, mode, reason, offline, online = -1, uv = 0, present = 0, light = 0;
-    int input = -1, good_voltage = 0;
+    int input = -1, good_voltage = 0, recovery_image = 0;
     bool cpu_policy_applied = false;
     struct power_interaction power = {0};
     uint64_t next_sample = 0, next_frame = 0;
@@ -312,8 +401,15 @@ int main(void)
         poll(NULL, 0, 100);
     }
     if (online < 0 || !present || uv <= 0) return 2;
-    if (!offline && uv >= BOOT_UV) return 0;
-    if (!online) power_off();
+    recovery_image = strstr(metadata, "recovery_image=1") != NULL;
+    if (!offline && uv >= BOOT_UV) {
+        /* Power-on from off: hold Power for the minimum gesture.  Software
+         * restarts, forced reason 6 and recovery images start at once. */
+        if (!ir_power_on_gate_needed(reason, recovery_image != 0)) return 0;
+        if (power_on_gate(logfd)) return 0;
+        power_off("power-on key released before the hold completed");
+    }
+    if (!online) power_off("source removed");
     if (logfd >= 0) dprintf(logfd, "Y2CHARGE: offline mode=%d reason=%d battery=%duV; no switch_root\n", mode, reason, uv);
     if (!read_number(LIGHT, &light) && light > 0) saved_light = light > 8 ? 8 : light;
     /* Policy is already powersave at boot. Keep it explicit in the small
@@ -326,7 +422,7 @@ int main(void)
             int source, voltage, battery_present;
             if (!read_number(SOURCE, &source)) {
                 online = source;
-                if (!online) power_off();
+                if (!online) power_off("source removed");
             }
             if (!read_number(BAT "voltage_now", &voltage) &&
                 !read_number(BAT "present", &battery_present) && safe_boot_sample(online, battery_present, voltage))

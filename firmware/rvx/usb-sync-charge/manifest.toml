@@ -1,0 +1,14 @@
+id = "usb-sync-charge"
+name = "USB Sync or Charge"
+description = "Asks Charge or Sync inside the iPod when a computer connects and Alternative USB mode is preferred."
+version = "0.1.0"
+author = "Ryan Specter"
+license = "GPL-3.0-only"
+repository = "https://github.com/ryan-specter/y2linux-vpod"
+api = "2.12"
+stability = "beta"
+category = "system"
+
+[[module]]
+name = "main"
+trigger = "always"

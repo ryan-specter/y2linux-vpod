@@ -101,7 +101,9 @@ int main(int argc, char **argv)
     delayed = argv[3];
     assert(mkdtemp(tmp) != NULL);
     setenv("RUNNER_TMP", tmp, 1);
-    video_set_sink(count_sink);
+    /* The Classic runner registers a planar-YUV sink, so the real helper is
+     * asked for "IPV2" frames here too; count_sink accepts either format. */
+    video_set_yuv_sink(count_sink);
 
     /* Delayed first frame + advancing AAC: current helper resets its pacing
      * deadline, so every picture stays >400 ms late and the sink stays empty. */
@@ -158,7 +160,7 @@ int main(int argc, char **argv)
     assert(g_presented >= 5);
     assert(host_after_seek >= 1400);
     video_stop();
-    video_set_sink(NULL);
+    video_set_yuv_sink(NULL);
 
     puts("test-video-catchup: ok");
     return 0;

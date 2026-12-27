@@ -23,8 +23,8 @@ out, exactly as the Iridium menu does from `/data/podium/experience`.
 
 | Firmware | What it has |
 | --- | --- |
-| RepriseOS | Wi-Fi, Bluetooth and YouTube Music as its own rows (`repriseOS-extensions/extensions/`), with a keyboard for the wheel |
-| Rockbox 4.0 for the 6G | Bluetooth, Wi-Fi and YouTube Music as plugins drawn by Rockbox (`firmware/rockbox-plugins/`) |
+| RepriseOS | Wi-Fi, Bluetooth, YouTube Music and USB Sync or Charge (`usb-sync-charge`, in `firmware/rvx/`) as its own rows, with a keyboard for the wheel |
+| Rockbox 4.0 for the 6G | Bluetooth, Wi-Fi and YouTube Music as plugins, plus the USB Connect plugin (`usb_connect.c`), drawn by Rockbox (`firmware/rockbox-plugins/`) |
 | Rockbox forks with another plugin version | small plugins that open Iridium's page (call `0x100`) |
 | Builds without a plugin loader (PodBox 26.12.19) | the Quick Menu: Menu and Select together |
 | Revision OS | nothing of ours yet; it needs its own build of an extension |

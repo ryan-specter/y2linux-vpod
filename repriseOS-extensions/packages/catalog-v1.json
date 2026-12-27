@@ -180,6 +180,28 @@
       ]
     },
     {
+      "id": "usb-sync-charge",
+      "name": "USB Sync or Charge",
+      "description": "Asks Charge or Sync inside the iPod when a computer connects and Alternative USB mode is preferred.",
+      "author": "Ryan Specter",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.1.0",
+          "api": "2.12",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "usb-sync-charge.rvx",
+            "sha256": "f8b9ad85e37d5d4a757a5e85d8d48a1bf0a93d7c3f3d12dc6843060da5dae62f",
+            "size": 2896
+          }
+        }
+      ]
+    },
+    {
       "id": "voice-memos",
       "name": "Voice Memos",
       "description": "Shows the stock Voice Memos screen and its recording rows.",

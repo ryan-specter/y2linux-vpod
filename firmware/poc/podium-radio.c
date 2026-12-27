@@ -15,7 +15,9 @@
  * and their output), so the radio layer can change without rebuilding this.
  *
  * Usage: podium-radio [bluetooth|wifi]   (the page to open; default: the top)
- *        podium-radio --usb ipod|rockbox (the USB disk mode screen, until a signal)
+ *        podium-radio --usb ipod|rockbox (the USB disk mode screen, until a signal;
+ *        it owns the panel light and keys, so any key wakes it and Power
+ *        wakes it or toggles Hold)
  * Exit status 0. The chosen audio output is left in /data/podium/audio-route.
  */
 #define _GNU_SOURCE
@@ -149,6 +151,14 @@ static int panel_open(void)
     panel.mem = mmap(NULL, panel.size, PROT_READ | PROT_WRITE, MAP_SHARED, panel.fd, 0);
     if (panel.mem == MAP_FAILED)
         return -1;
+    /* Unblank fbdev after a DRM handoff so the page is visible even when the
+     * panel was left blanked. The light itself is set by the page or, for
+     * the Alternative USB notice, by ir_pwr_host_enter(). */
+    int bfd = open("/sys/class/graphics/fb0/blank", O_WRONLY | O_CLOEXEC);
+    if (bfd >= 0) {
+        if (write(bfd, "0\n", 2) < 0) { /* best effort */ }
+        close(bfd);
+    }
     panel.back = calloc((size_t)panel.width * panel.height, 4);
     return panel.back ? 0 : -1;
 }
@@ -447,6 +457,61 @@ static int radio_power_filter(const struct input_event *e)
         return 0;
     }
     return !ir_pwr_host_activity();
+}
+
+/* One input event on the Alternative USB notice. Returns 1 when the page
+ * needs a repaint: the event woke a dark panel, or Power changed Hold. Power
+ * follows the rest of Iridium (a dark screen wakes without toggling; a lit
+ * screen toggles Hold). Any other key or wheel step only wakes the light and
+ * restarts the inherited idle timer; a locked page takes only Select. */
+static int usb_input_event(const struct input_event *e)
+{
+    if (e->type == EV_KEY && e->code == KEY_POWER && e->value == 1) {
+        int dark = ir_pwr_host_dark(), locked = ir_pwr_locked();
+        ir_pwr_host_power_press();
+        return dark != ir_pwr_host_dark() || locked != ir_pwr_locked();
+    }
+    if (e->type == EV_KEY && e->value == 0)
+        return 0;
+    if (e->type != EV_KEY && e->type != EV_REL)
+        return 0;
+    if (ir_pwr_locked() &&
+        !(e->type == EV_KEY && e->value == 1 && e->code == KEY_ENTER))
+        return 0;
+    return ir_pwr_host_activity();
+}
+
+/* Poll the keys and wheel for up to timeout_ms and feed every event to
+ * usb_input_event(). Returns 1 when the caller should repaint. */
+static int usb_input_poll(int timeout_ms)
+{
+    struct pollfd fds[MAX_INPUTS];
+
+    if (input_count <= 0) {
+        poll(NULL, 0, timeout_ms);
+        return 0;
+    }
+    for (int i = 0; i < input_count; i++) {
+        fds[i].fd = input_fd[i];
+        fds[i].events = POLLIN;
+        fds[i].revents = 0;
+    }
+    int pr = poll(fds, (nfds_t)input_count, timeout_ms < 0 ? 0 : timeout_ms);
+    if (pr <= 0)
+        return 0;
+    int repaint = 0;
+    for (int i = 0; i < input_count; i++) {
+        if (!(fds[i].revents & (POLLIN | POLLERR | POLLHUP)))
+            continue;
+        struct input_event ev[16];
+        ssize_t n = read(input_fd[i], ev, sizeof ev);
+        for (ssize_t k = 0; n > 0 && k + (ssize_t)sizeof(*ev) <= n;
+             k += (ssize_t)sizeof(*ev)) {
+            if (usb_input_event(&ev[k / (ssize_t)sizeof(*ev)]))
+                repaint = 1;
+        }
+    }
+    return repaint;
 }
 
 /* Wait up to timeout_ms (-1: no limit) for the next menu key. */
@@ -3572,15 +3637,18 @@ static void advanced_page(void)
 {
     int sel = 0;
     for (;;) {
-        char up[32], enh[32];
+        char up[32], enh[32], vdo[32];
         struct item it[12];
         int n = 0;
         ctl(up, sizeof(up), NULL, "upscale", NULL, NULL);
         ctl(enh, sizeof(enh), NULL, "enhance", NULL, NULL);
+        ctl(vdo, sizeof(vdo), NULL, "video-alt", NULL, NULL);
         int up_on = setting_is_on(up), enh_on = setting_is_on(enh);
+        int va_on = setting_is_on(vdo);
         add(it, &n, 1, 'd', "Microphone, USB, SSH", "Development");
         add(it, &n, 1, 'U', up_on ? "On" : "Off", "Upscaling");
         add(it, &n, 1, 'E', enh_on ? "On" : "Off", "Image enhancement");
+        add(it, &n, 1, 'V', va_on ? "On" : "Off", "Video playback on Linux");
         int k = choose("Advanced", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
             return;
@@ -3593,6 +3661,10 @@ static void advanced_page(void)
             act("Image enhancement",
                 enh_on ? "Turning Off" : "Turning On",
                 NULL, "enhance", enh_on ? "off" : "on", NULL);
+        } else if (it[k].tag == 'V') {
+            act("Video playback on Linux",
+                va_on ? "Turning Off" : "Turning On",
+                NULL, "video-alt", va_on ? "off" : "on", NULL);
         }
     }
 }
@@ -3745,7 +3817,20 @@ static void usb_screen(const char *guest)
 {
     enum { NONE, CONNECTED, SYNCING, EJECTED } shown = NONE, now;
     long long last = card_written(), quiet_at = 0;
+    long long started = now_ms(), run_ms = -1;
     struct ir_canvas c = canvas();
+
+    if (test_dir) {
+        const char *v = getenv("PODIUM_RADIO_USB_RUN_MS");
+        run_ms = v && *v ? atoll(v) : 0;
+    }
+    /* The guest and the selector are stopped while podium-usbd owns the card.
+     * This notice is the only owner of the panel: light it at the guest's
+     * stored level, read the keys, and run the inherited idle timer so the
+     * screen can sleep and be woken again. */
+    ir_pwr_host_enter();
+    if (!test_dir)
+        inputs_open();
 
     if (guest && !strncmp(guest, "rockbox", 7)) {
         const char *big = "Drive on computer", *hint = "Eject it to go back.";
@@ -3754,25 +3839,52 @@ static void usb_screen(const char *guest)
         text_f(&UI_SMALL, (panel.width - text_width(&UI_SMALL, hint)) / 2, panel.height / 2 + 24, hint, C_DIM,
                panel.width);
         panel_present();
-        while (!test_dir)
-            pause();
+        for (;;) {
+            host_tick();
+            long long t = now_ms();
+            if (test_dir && run_ms >= 0 && t - started >= run_ms)
+                break;
+            int wait = 200;
+            if (test_dir && run_ms >= 0 && run_ms - (t - started) < wait)
+                wait = (int)(run_ms - (t - started));
+            if (wait < 0)
+                break;
+            if (usb_input_poll(wait))
+                panel_present();
+        }
         return;
     }
-    do {
-        long long written = card_written(), t = now_ms();
-        if (written != last)
-            quiet_at = t + 3000;        /* a sync pauses between two songs */
-        last = written;
-        now = access("/run/podium-msc/ejected-lun0", F_OK) == 0 ? EJECTED : t < quiet_at ? SYNCING : CONNECTED;
-        if (now == SYNCING)
-            ir_sky_working(&c, "iPod", "Synchronizing", "Do not disconnect.", -1, (int)(t / 120));
-        else if (now != shown)
-            ir_sky_disk(&c, "iPod", now == EJECTED);
-        if (now == SYNCING || now != shown)
-            panel_present();
-        shown = now;
-        usleep(now == SYNCING ? 120000 : 250000);
-    } while (!test_dir);
+    for (;;) {
+        long long t = now_ms();
+        int was_dark = ir_pwr_host_dark();
+        host_tick();
+        if (!ir_pwr_host_dark()) {
+            long long written = card_written();
+            if (written != last)
+                quiet_at = t + 3000;    /* a sync pauses between two songs */
+            last = written;
+            now = access("/run/podium-msc/ejected-lun0", F_OK) == 0 ? EJECTED : t < quiet_at ? SYNCING : CONNECTED;
+            if (was_dark)
+                shown = NONE;           /* repaint the notice after waking */
+            if (now == SYNCING)
+                ir_sky_working(&c, "iPod", "Synchronizing", "Do not disconnect.", -1, (int)(t / 120));
+            else if (now != shown)
+                ir_sky_disk(&c, "iPod", now == EJECTED);
+            if (now == SYNCING || now != shown) {
+                panel_present();
+                shown = now;
+            }
+        }
+        if (test_dir && run_ms >= 0 && t - started >= run_ms)
+            break;
+        int wait = !ir_pwr_host_dark() && shown == SYNCING ? 120 : 250;
+        if (test_dir && run_ms >= 0 && run_ms - (t - started) < wait)
+            wait = (int)(run_ms - (t - started));
+        if (wait < 0)
+            wait = 0;
+        if (usb_input_poll(wait))
+            shown = NONE;               /* woke the light or changed Hold */
+    }
 }
 
 /* Open the panel and the keys, show the requested page, and leave. */

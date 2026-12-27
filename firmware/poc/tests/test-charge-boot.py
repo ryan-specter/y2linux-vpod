@@ -84,6 +84,55 @@ def main() -> int:
         assert rows["PRELOADER"]["is_download"] == "false"
         assert rows["UBOOT"]["is_download"] == "false"
 
+    # Power-on gesture gate: a normal boot needs a 1.5 s Power hold; a release
+    # before that fails, with or without the key still down at 1.5 s, and a
+    # press released before Linux saw it is a short press.
+    gate_src = r"""
+#include "iridium-power-gate.h"
+#include <assert.h>
+int main(void) {
+    struct ir_power_gate g;
+    assert(ir_power_on_gate_needed(0, false));
+    assert(ir_power_on_gate_needed(1, false));
+    assert(ir_power_on_gate_needed(3, false));
+    assert(!ir_power_on_gate_needed(2, false));
+    assert(!ir_power_on_gate_needed(4, false));
+    assert(!ir_power_on_gate_needed(5, false));
+    assert(!ir_power_on_gate_needed(6, false));
+    assert(!ir_power_on_gate_needed(7, false));
+    assert(!ir_power_on_gate_needed(0, true));
+    ir_power_gate_start(&g, false, 1000);
+    assert(g.state == IR_POWER_GATE_FAILED);
+    ir_power_gate_start(&g, true, 1000);
+    assert(ir_power_gate_step(&g, true, 2499) == IR_POWER_GATE_HOLDING);
+    assert(ir_power_gate_step(&g, false, 2499) == IR_POWER_GATE_FAILED);
+    assert(ir_power_gate_step(&g, true, 5000) == IR_POWER_GATE_FAILED);
+    ir_power_gate_start(&g, true, 1000);
+    assert(ir_power_gate_step(&g, false, 2500) == IR_POWER_GATE_DONE);
+    assert(ir_power_gate_step(&g, true, 2600) == IR_POWER_GATE_DONE);
+    ir_power_gate_start(&g, true, 1000);
+    assert(ir_power_gate_step(&g, true, 2500) == IR_POWER_GATE_DONE);
+    assert(ir_power_gate_step(&g, false, 2600) == IR_POWER_GATE_DONE);
+    /* The boot uses clock origin 0 (Linux uptime): held to 1.5 s passes,
+     * earlier release fails, and a key already up at first look fails. */
+    ir_power_gate_start(&g, true, 0);
+    assert(ir_power_gate_step(&g, true, 1499) == IR_POWER_GATE_HOLDING);
+    assert(ir_power_gate_step(&g, true, 1500) == IR_POWER_GATE_DONE);
+    ir_power_gate_start(&g, true, 0);
+    assert(ir_power_gate_step(&g, false, 1499) == IR_POWER_GATE_FAILED);
+    return 0;
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        gfile = Path(tmp) / "gate.c"
+        gexe = Path(tmp) / "gate"
+        gfile.write_text(gate_src)
+        subprocess.run(
+            ["cc", "-std=gnu99", "-O2", "-I", str(POC), "-o", str(gexe), str(gfile)],
+            check=True,
+        )
+        subprocess.run([str(gexe)], check=True)
+
     # Render the five native charging frames, Charged, Connect to Power, the
     # hold hint, the error page, and boot modes.
     src = r"""
@@ -128,9 +177,13 @@ int main(void) {
     write_ppm("/tmp/chg-critical.ppm", crit);
     write_ppm("/tmp/chg-hint.ppm", hint);
     write_ppm("/tmp/chg-error.ppm", error);
-    ir_boot_screen_brand(boot, "Starting Iridium", 0);
+    ir_boot_screen_loading_brand(boot, 0, 0);
     write_ppm("/tmp/boot-full.ppm", boot);
-    ir_boot_screen_brand(boot, "Starting Iridium", 1);
+    ir_boot_screen_loading_brand(boot, 0, 1);
+    write_ppm("/tmp/boot-full-spin.ppm", boot);
+    ir_boot_screen_loading_brand(boot, 0, 12);
+    write_ppm("/tmp/boot-full-loop.ppm", boot);
+    ir_boot_screen_loading_brand(boot, 1, 0);
     write_ppm("/tmp/boot-apple.ppm", boot);
     return 0;
 }
@@ -146,7 +199,8 @@ int main(void) {
         subprocess.run([str(exe)], check=True)
     names = [f"/tmp/chg-stage{i}.ppm" for i in range(5)] + [
         "/tmp/chg-charged.ppm", "/tmp/chg-critical.ppm", "/tmp/chg-hint.ppm", "/tmp/chg-error.ppm",
-        "/tmp/boot-full.ppm", "/tmp/boot-apple.ppm"]
+        "/tmp/boot-full.ppm", "/tmp/boot-full-spin.ppm", "/tmp/boot-full-loop.ppm",
+        "/tmp/boot-apple.ppm"]
     for name in names:
         data = Path(name).read_bytes()
         assert data.startswith(b"P6\n320 240\n255\n")
@@ -160,7 +214,13 @@ int main(void) {
     # The hint keeps the stage 2 battery frame but replaces the title.
     assert Path("/tmp/chg-hint.ppm").read_bytes() != stages[2]
     assert Path("/tmp/chg-error.ppm").read_bytes() != stages[0]
-    assert Path("/tmp/boot-full.ppm").read_bytes() != Path("/tmp/boot-apple.ppm").read_bytes()
+    boot_full = Path("/tmp/boot-full.ppm").read_bytes()
+    boot_spin = Path("/tmp/boot-full-spin.ppm").read_bytes()
+    boot_loop = Path("/tmp/boot-full-loop.ppm").read_bytes()
+    assert boot_full != Path("/tmp/boot-apple.ppm").read_bytes()
+    # The loading throbber changes from frame to frame and loops after 12.
+    assert boot_full != boot_spin
+    assert boot_full == boot_loop
     print("PASS test-charge-boot")
     return 0
 

@@ -65,6 +65,11 @@ enum radio_op {
     RADIO_OP_FM_STATE = 46,
     RADIO_OP_FM_MODE = 47,
     RADIO_OP_FM_OPEN = 48,
+    /* USB cable prompt (usb-sync-charge extension): whether a Charge/Sync ask
+     * is waiting in Alternative mode (ask, pref, answer lines), and the
+     * guest's answer: shown, charge or sync. */
+    RADIO_OP_USB_CABLE_STATE = 49,
+    RADIO_OP_USB_CABLE_ANSWER = 50,
 };
 
 /* What a call returned: RADIO_ANSWERED and `reply` holds the lines, or one of

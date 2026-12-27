@@ -1328,48 +1328,44 @@ static struct { int valid, symbol; char text[240]; } last_screen;
 /* Whether a vPod drive answered when the message on the screen was drawn. */
 static int message_had_card;
 
-/* 1 when the experience contract names one firmware (single=): those
- * packages boot under the Apple logo alone, with no caption. */
-static int splash_single(void)
-{
-    static int tried, single;
-    if (!tried) {
-        tried = 1;
-        FILE *contract = fopen("/data/podium/experience", "re");
-        if (contract) {
-            char line[200];
-            while (fgets(line, sizeof line, contract)) {
-                if (strncmp(line, "single=", 7) != 0)
-                    continue;
-                char *v = line + 7;
-                v[strcspn(v, "\r\n")] = 0;
-                single = v[0] != 0;
-                break;
-            }
-            fclose(contract);
-        }
-    }
-    return single;
-}
+/* The screen while a guest starts: a package's own artwork behind the loading
+ * throbber, or the regular Apple logo with the throbber. No startup caption is
+ * drawn; text is reserved for messages and errors. */
+static unsigned splash_spin;
+static long long splash_spin_at;
 
-/* The screen while the iPod starts: its own Apple logo and, in white under it,
- * what is starting; or a package's own artwork behind the same line. A
- * single-firmware package shows only the Apple logo. */
-static void splash_render(struct panel *panel, const char *heading)
+static void splash_paint(struct panel *panel, unsigned spin)
 {
     presenter_quiesce();
+    if (splash_backdrop())
+        ir_boot_throbber(ui_back, (int)spin);
+    else
+        ir_boot_screen_loading_brand(ui_back, 1, (int)spin);
+    panel_present_ui(panel);
+}
+
+static void splash_render(struct panel *panel, const char *heading)
+{
     last_screen.valid = 1;
     last_screen.symbol = -1;
-    if (heading != last_screen.text)
-        snprintf(last_screen.text, sizeof last_screen.text, "%s", heading);
-    if (splash_backdrop()) {
-        struct ir_canvas c = { ui_back, UI_W, UI_H };
-        ir_text_centred(&c, &UI_HEAD, UI_W / 2, IR_STATUS_BASE, heading, 0xFFFFFFu, UI_W - 24);
-    } else if (splash_single())
-        ir_boot_screen_brand(ui_back, NULL, 1);
-    else
-        ir_boot_screen(ui_back, heading);
-    panel_present_ui(panel);
+    snprintf(last_screen.text, sizeof last_screen.text, "%s", heading);
+    splash_spin = 0;
+    splash_spin_at = now_ms();
+    splash_paint(panel, splash_spin);
+}
+
+/* Turn the loading throbber while a guest starts and has not presented its
+ * first frame yet. Called from the guest-start wait in the main loop. */
+static void splash_tick(struct panel *panel, struct runtime *runtime, int guest_running)
+{
+    if (!guest_running || runtime->frame_seen || !runtime->started)
+        return;
+    long long now = now_ms();
+    if (now - splash_spin_at < 110)
+        return;
+    splash_spin = (splash_spin + 1) % IR_BOOT_SPIN_FRAMES;
+    splash_spin_at = now;
+    splash_paint(panel, splash_spin);
 }
 
 /* The lit choice of the message on the screen, and whether it moved. */
@@ -6066,6 +6062,7 @@ int main(int argc, char **argv)
          * instead of booting on another build's files. Say why, so the owner
          * sees what to reinstall rather than a timeout. */
         if (guest_running && !runtime.frame_seen) {
+            splash_tick(&panel, &runtime, guest_running);
             int code = runner_exit_early(&runtime);
             if (code) {
                 guest_running = 0;

@@ -35,8 +35,9 @@ int main(void)
     g_guest_upscale = 1;
     g_guest_enhance = 1;
 
-    /* Default boot screen must render bright Apple logo pixels, not black. */
-    ir_boot_screen(ui_back, "Starting RepriseOS");
+    /* Default boot screen must render bright Apple logo and throbber pixels,
+     * not black, with no startup caption. */
+    ir_boot_screen_loading(ui_back, 0);
     panel_present_ui(&p);
     if (!ui_surface.taps_ready || !g_xblk_ready) {
         printf("test-emulator-ui: FAIL (taps not built for UI)\n");

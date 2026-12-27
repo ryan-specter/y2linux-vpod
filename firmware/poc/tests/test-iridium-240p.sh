@@ -355,7 +355,7 @@ int main(int argc, char **argv)
     text_entry_ex(&p, &in, "Your name", "Turn the wheel to choose letters.", typed, sizeof typed, 0, "Ryan");
     dump(&p, dir, "conduit-entry");
     ui_open(&p);
-    ir_boot_screen(ui.back, "Starting RepriseOS");
+    ir_boot_screen_loading(ui.back, 0);
     ui_present(&p);
     dump(&p, dir, "conduit-boot");
     /* The SSH login page in the tool's own format (one item per line), with a
@@ -568,7 +568,7 @@ int main(int argc, char **argv)
     static struct surface s;
     static uint32_t src[IR_UI_W * IR_UI_H];
     static uint32_t out[480 * 360];
-    ir_boot_screen(src, "Starting Connectivity");
+    ir_boot_screen_loading(src, 0);
     struct ir_scale_out o = { out, 480, 360, 480 * 4 };
     ir_present_240p(&o, src, &s, 1, 1);
     char path[512];

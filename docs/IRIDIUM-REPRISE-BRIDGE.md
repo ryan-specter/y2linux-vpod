@@ -104,9 +104,18 @@ twice that time.
 | 38 get online | | only as a job: Wi-Fi on, waits for a known network | 15 s |
 | 39 power off | | `ok`; stops the firmware, unmounts, switches the Y2 off | 5 s |
 | 40 update all | | extensions and our Rockbox plugins; use it as a job | 300 s |
+| 49 USB cable state | | `ask` `0` or `1`, `pref` `linux` or `guest`, `answer` `sync`, `charge` or empty | 3 s |
+| 50 USB cable answer | `shown`, `charge` or `sync` | `ok` or `error`; marks the guest's prompt on screen, or writes its answer for the USB daemon | 3 s |
+
+Operations 49 and 50 are the USB cable prompt (`usb-sync-charge` extension and
+the Rockbox USB Connect plugin). In Alternative USB mode `podium-usbd` writes
+`/run/podium/usb-cable-ask`; the guest reads it with 49, marks its dialog on
+screen with 50 `shown` (the host falls back to disk mode if no prompt appears
+within five seconds), and answers with 50 `charge` or `sync`.
 
 Kinds: `clickwheel`, `game`, `app`, `extension`, `rockbox`. States: `installed`,
-`update`, `staged`, `-`. The next free number is 41.
+`update`, `staged`, `-`. The next free number is 51. (Operations 46 to 48 are the FM
+radio broker, in use by the FM work.)
 
 ## 5. Jobs: long work while the firmware runs on
 
