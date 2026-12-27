@@ -2,7 +2,9 @@
 # Upload the six first-install zips as rom_y2.zip on the existing preview
 # releases, optionally update release notes, and dispatch existing mirrors.
 # Notes must say which Colima and Y2 rows actually ran. A zip that has no line
-# in docs/evidence/flashed-roms.txt (flashed to a Y2 and started) is refused.
+# in docs/evidence/flashed-roms.txt (flashed to a Y2 and started) is refused,
+# unless --allow-unflashed is given for an owner waiver; the notes must then say
+# what was not tested on a Y2.
 #
 # Usage: tools/publish-flavour-roms.sh [options] [DIR]
 set -eu
@@ -12,6 +14,7 @@ dir_set=0
 notes_dir=""
 mirrors=1
 dry_run=0
+allow_unflashed=0
 filters=""
 
 usage() {
@@ -28,6 +31,8 @@ Options:
   --notes-dir DIR   If DIR/<repo-name>.md exists, update release notes via gh
   --mirrors         Dispatch mirror.yml on the 3 existing *-vpod-mirror repos (default)
   --no-mirrors      Skip mirror workflow dispatches
+  --allow-unflashed Publish even without a flash line (owner waiver; the notes
+                    must say what was not tested on a Y2)
   --dry-run         Validate inputs and print planned gh commands without calling gh
   -h, --help        Show this help and exit
 EOF
@@ -86,6 +91,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         --no-mirrors)
             mirrors=0
+            shift
+            ;;
+        --allow-unflashed)
+            allow_unflashed=1
             shift
             ;;
         --dry-run)
@@ -156,9 +165,13 @@ preflight() {        # REPO TAG SLUG MIRROR
     zip=$(resolve_zip "$slug")
     sha=$(shasum -a 256 "$zip" | awk '{print $1}')
     # A zip writes the boot logo and the whole system: it goes out only after
-    # it was flashed to a real Y2 and started there. One line per zip.
-    [ "$dry_run" = 1 ] || grep -q "^$sha " "$flashed" 2>/dev/null ||
-        die "$slug has not been flashed to a Y2 yet: no line '$sha  WHAT WAS SEEN' in $flashed"
+    # it was flashed to a real Y2 and started there. One line per zip. The
+    # owner can waive this for one release with --allow-unflashed; the release
+    # notes must then say that it was not tested on a Y2.
+    if [ "$dry_run" = 0 ] && [ "$allow_unflashed" = 0 ]; then
+        grep -q "^$sha " "$flashed" 2>/dev/null ||
+            die "$slug has not been flashed to a Y2 yet: no line '$sha  WHAT WAS SEEN' in $flashed (use --allow-unflashed only with the owner's waiver)"
+    fi
     if [ "$dry_run" = 1 ]; then
         echo "[dry-run] $repo $tag <- $zip (rom_y2.zip sha256=$sha)"
         echo "[dry-run] gh release upload $tag ... rom_y2.zip SHA256SUMS --clobber -R $repo"
@@ -184,6 +197,9 @@ publish() {          # REPO TAG SLUG MIRROR
     mkdir -p "$dir"
     cp "$zip" "$dir/rom_y2.zip"
     ( cd "$dir" && shasum -a 256 rom_y2.zip > SHA256SUMS && shasum -a 256 -c SHA256SUMS >/dev/null )
+    if [ "$allow_unflashed" = 1 ]; then
+        echo "warning: $repo $tag is published without a Y2 flash line (owner waiver)" >&2
+    fi
     echo "upload $repo $tag ($(basename -- "$zip"))"
     gh release upload "$tag" "$dir/rom_y2.zip" "$dir/SHA256SUMS" \
         --clobber -R "$repo"
