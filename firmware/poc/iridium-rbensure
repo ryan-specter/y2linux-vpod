@@ -111,22 +111,16 @@ cleanup() {
 }
 
 # A copy that stopped after rockbox.ipod still boots, on the wrong default
-# theme and icons. The card tree has a hole when a top-level entry of the
-# template is missing, or a staged directory with files is empty.
+# theme and icons. The card tree has a hole when any template entry, at any
+# depth, is missing from the card copy.
 partial() {
     for path in "$1"/* "$1"/.[!.]* "$1"/..?*; do
         [ -e "$path" ] || continue
         dest=$2/${path##*/}
         [ -e "$dest" ] || return 0
-        if [ -d "$path" ] && [ -d "$dest" ] && [ ! -L "$dest" ]; then
-            src_any=0 tgt_any=0
-            for sub in "$path"/* "$path"/.[!.]* "$path"/..?*; do
-                if [ -e "$sub" ]; then src_any=1; break; fi
-            done
-            for sub in "$dest"/* "$dest"/.[!.]* "$dest"/..?*; do
-                if [ -e "$sub" ]; then tgt_any=1; break; fi
-            done
-            [ "$src_any" = 0 ] || [ "$tgt_any" = 1 ] || return 0
+        if [ -d "$path" ] && [ ! -L "$path" ]; then
+            [ -d "$dest" ] && [ ! -L "$dest" ] || return 0
+            partial "$path" "$dest" && return 0
         fi
     done
     return 1

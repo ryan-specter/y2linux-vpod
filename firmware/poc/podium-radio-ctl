@@ -774,24 +774,35 @@ wifi-join)
     ssid=${2:-}; [ -n "$ssid" ] || fail usage
     psk=; IFS= read -r psk || :
     printf '@progress 10 Joining Wi-Fi network\n'
-    id=$($WPA add_network 2>/dev/null | tail -n1)
-    case "$id" in ''|*[!0-9]*) fail "Wi-Fi is off";; esac
-    # The name goes in hex, so quotes and other characters in it stay exact.
-    hex=$(printf '%s' "$ssid" | od -An -tx1 | tr -d ' \n')
-    $WPA set_network "$id" ssid "$hex" >/dev/null
-    if [ -n "$psk" ]; then
-        [ ${#psk} -ge 8 ] || { $WPA remove_network "$id" >/dev/null; fail "the password needs at least 8 characters"; }
-        # The 256-bit key is derived here (the password goes in on stdin) and
-        # set as hex: a password with quotes in it cannot break the quoting.
-        key=$(printf '%s\n' "$psk" | wpa_passphrase "$ssid" 2>/dev/null | sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')
-        [ -n "$key" ] || { $WPA remove_network "$id" >/dev/null; fail "the password was not accepted"; }
-        $WPA set_network "$id" psk "$key" | grep -q OK || { $WPA remove_network "$id" >/dev/null; fail "the password was not accepted"; }
-    else
-        $WPA set_network "$id" key_mgmt NONE >/dev/null
+    id=; created=0
+    # An empty password means "connect to my saved network": reuse its profile
+    # and key instead of adding an open network with the same name.
+    if [ -z "$psk" ]; then
+        id=$($WPA list_networks 2>/dev/null | awk -F'\t' -v s="$ssid" 'NR > 1 && $2 == s { print $1; exit }')
+    fi
+    if [ -z "$id" ]; then
+        id=$($WPA add_network 2>/dev/null | tail -n1)
+        case "$id" in ''|*[!0-9]*) fail "Wi-Fi is off";; esac
+        created=1
+        # The name goes in hex, so quotes and other characters in it stay exact.
+        hex=$(printf '%s' "$ssid" | od -An -tx1 | tr -d ' \n')
+        $WPA set_network "$id" ssid "$hex" >/dev/null
+        if [ -n "$psk" ]; then
+            [ ${#psk} -ge 8 ] || { $WPA remove_network "$id" >/dev/null; fail "the password needs at least 8 characters"; }
+            # The 256-bit key is derived here (the password goes in on stdin) and
+            # set as hex: a password with quotes in it cannot break the quoting.
+            key=$(printf '%s\n' "$psk" | wpa_passphrase "$ssid" 2>/dev/null | sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')
+            [ -n "$key" ] || { $WPA remove_network "$id" >/dev/null; fail "the password was not accepted"; }
+            $WPA set_network "$id" psk "$key" | grep -q OK || { $WPA remove_network "$id" >/dev/null; fail "the password was not accepted"; }
+        else
+            $WPA set_network "$id" key_mgmt NONE >/dev/null
+        fi
     fi
     $WPA select_network "$id" >/dev/null
-    $WPA save_config >/dev/null 2>&1 || :
-    /usr/bin/iridium-keychain save >/dev/null 2>&1 || :
+    if [ "$created" = 1 ]; then
+        $WPA save_config >/dev/null 2>&1 || :
+        /usr/bin/iridium-keychain save >/dev/null 2>&1 || :
+    fi
     printf '@progress 20 Waiting for the network\n'
     for n in $(seq 1 20); do
         st=$($WPA status 2>/dev/null)
@@ -806,7 +817,8 @@ wifi-join)
     done
     case "$($WPA status 2>/dev/null)" in
     *wpa_state=COMPLETED*) fail "joined, but no address yet; it may still arrive";;
-    *) $WPA remove_network "$id" >/dev/null; $WPA save_config >/dev/null 2>&1; $WPA reconnect >/dev/null 2>&1
+    *) [ "$created" = 0 ] || { $WPA remove_network "$id" >/dev/null; $WPA save_config >/dev/null 2>&1 || :; }
+       $WPA reconnect >/dev/null 2>&1 || :
        fail "could not join: check the password";;
     esac;;
 wifi-forget)

@@ -102,10 +102,23 @@ start)
                 fi
                 mkdir -p "$(dirname "$dst")" && cp -a "$SEED/podium/$rel" "$dst.seed" && mv "$dst.seed" "$dst"
             done < "$SEED/SUMS"
-            # One visible Rockbox folder: clear legacy per-build folders the
-            # old package kept on the drive (rbensure also clears them on boot).
+            # One visible Rockbox folder: keep a legacy per-build folder as an
+            # internal template when the package does not already carry one,
+            # then clear the legacy folder from the drive (rbensure does the
+            # same on boot).
             for d in /data/podium/disk/.rockbox-?*; do
                 [ -e "$d" ] || [ -L "$d" ] || continue
+                lid=${d##*/.rockbox-}
+                tpl=/data/podium/rb/$lid/.rockbox
+                if [ ! -s "$tpl/rockbox.ipod" ] && [ -s "$d/rockbox.ipod" ] &&
+                   mkdir -p "/data/podium/rb/$lid" 2>/dev/null; then
+                    rm -rf "$tpl.new"
+                    if cp -a "$d" "$tpl.new" 2>/dev/null && [ -s "$tpl.new/rockbox.ipod" ]; then
+                        mv "$tpl.new" "$tpl" 2>/dev/null || rm -rf "$tpl.new"
+                    else
+                        rm -rf "$tpl.new"
+                    fi
+                fi
                 rm -rf "$d"
             done
             cp "$SEED/SUMS" /data/podium/.seed-sums

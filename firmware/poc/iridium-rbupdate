@@ -129,15 +129,22 @@ fi
 if [ "$FROM_DISK" = "1" ]; then
     SOURCE=${IRIDIUM_RB_SOURCE:-$BIN_DIR/.rockbox}
     if [ ! -d "$SOURCE" ] || [ -L "$SOURCE" ] || [ ! -s "$SOURCE/rockbox.ipod" ]; then
-        for alt in "$DISK/.rockbox-$FORK" "$DISK/.rockbox"; do
-            if [ "$FORK" != default ] && [ -d "$alt" ] && [ -s "$alt/rockbox.ipod" ]; then
+        SOURCE=
+        # Only the stock build may fall back to the card's visible /.rockbox;
+        # another fork's legacy folder is named .rockbox-<id>.
+        if [ "$FORK" = default ]; then
+            for alt in "$DISK/.rockbox" "$DISK/.rockbox-default"; do
+                if [ -d "$alt" ] && [ ! -L "$alt" ] && [ -s "$alt/rockbox.ipod" ]; then
+                    SOURCE=$alt
+                    break
+                fi
+            done
+        else
+            alt="$DISK/.rockbox-$FORK"
+            if [ -d "$alt" ] && [ ! -L "$alt" ] && [ -s "$alt/rockbox.ipod" ]; then
                 SOURCE=$alt
-                break
-            elif [ "$FORK" = default ] && [ -d "$alt" ] && [ -s "$alt/rockbox.ipod" ]; then
-                SOURCE=$alt
-                break
             fi
-        done
+        fi
     fi
     [ -d "$SOURCE" ] && [ ! -L "$SOURCE" ] || die "no .rockbox template in internal storage for $FORK"
     [ -s "$SOURCE/rockbox.ipod" ] || die ".rockbox template for $FORK is incomplete"
