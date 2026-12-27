@@ -100,14 +100,14 @@ static long long menu_opened_ms;        /* used to skip keys held at menu open *
 
 /* Test mode, for checking the layout on a computer: PODIUM_RADIO_TEST=dir
  * draws into memory and writes each presented picture to dir/NNN.ppm, and
- * PODIUM_RADIO_KEYS replays keys (u d s b l r p; w lets a timed wait end)
- * instead of reading evdev. PODIUM_RADIO_CTL names a stand-in helper. */
+ * PODIUM_RADIO_KEYS replays keys (u d s b l r p; c long-press Select; w lets
+ * a timed wait end) instead of reading evdev. PODIUM_RADIO_CTL names a stand-in helper. */
 static const char *test_dir, *test_keys;
 
 /* The keys of the menus, from the Y2's evdev codes. */
 /* Named by what they do here; the values are evdev's, for iridium-entry.h. */
 enum key { K_NONE, K_UP = KEY_UP, K_DOWN = KEY_DOWN, K_SELECT = KEY_ENTER, K_BACK = KEY_BACK, K_LEFT = KEY_LEFT,
-           K_RIGHT = KEY_RIGHT, K_PLAY = KEY_PLAYPAUSE, K_TIMEOUT = KEY_MAX + 1 };
+           K_RIGHT = KEY_RIGHT, K_PLAY = KEY_PLAYPAUSE, K_TIMEOUT = KEY_MAX + 1, K_CONTEXT };
 
 /* Milliseconds on the monotonic clock. */
 static long long now_ms(void)
@@ -465,6 +465,7 @@ static enum key key_wait(int timeout_ms)
         case 'u': return K_UP;
         case 'd': return K_DOWN;
         case 's': return K_SELECT;
+        case 'c': return K_CONTEXT;
         case 'l': return K_LEFT;
         case 'r': return K_RIGHT;
         case 'p': return K_PLAY;
@@ -802,13 +803,26 @@ static void fm_badge_draw(int x, int y, uint32_t ink)
         fill(x + 9 + i / 2, y + 2 - i, 1, 1, ink);
 }
 
+/* Is the Select button still down? Used for the RepriseOS long press that
+ * opens a list's context menu. */
+static int select_held(void)
+{
+    for (int i = 0; i < input_count; i++) {
+        unsigned char keys[KEY_MAX / 8 + 1] = {0};
+        if (ioctl(input_fd[i], EVIOCGKEY(sizeof keys), keys) >= 0 &&
+            ((keys[KEY_ENTER / 8] >> (KEY_ENTER % 8)) & 1))
+            return 1;
+    }
+    return 0;
+}
+
 /* Show a list and let the owner choose. Returns the chosen row's index,
- * -1 for Back. *selected keeps the cursor between calls. With pane set (an
- * icon id) the list takes the left half and the right half previews the
- * selected row: its name, its icon or else that one, and a caption, as the
- * iPod's Settings do. */
-static int choose_pane(const char *title, const struct item *items, int n, int *selected,
-                       int pane)
+ * -1 for Back, and with ctx set -3 for a long press of Select. *selected
+ * keeps the cursor between calls. With pane set (an icon id) the list takes
+ * the left half and the right half previews the selected row: its name, its
+ * icon or else that one, and a caption, as the iPod's Settings do. */
+static int choose_list(const char *title, const struct item *items, int n, int *selected,
+                       int pane, int ctx)
 {
     int top = 0;
 
@@ -849,7 +863,19 @@ static int choose_pane(const char *title, const struct item *items, int n, int *
         }
         ir_list_scrollbar(&c, list_w, top, n);
         panel_present();
-        switch (key_wait(-1)) {
+        enum key k = key_wait(-1);
+        if (ctx && k == K_SELECT && !test_dir) {
+            long long since = now_ms();
+            while (select_held()) {
+                if (now_ms() - since >= IR_ENTRY_HOLD) {
+                    k = K_CONTEXT;
+                    break;
+                }
+                host_tick();
+                usleep(20000);
+            }
+        }
+        switch (k) {
         case K_UP:
             for (int i = *selected - 1; i >= 0; i--)
                 if (items[i].selectable) { *selected = i; break; }
@@ -862,6 +888,10 @@ static int choose_pane(const char *title, const struct item *items, int n, int *
             if (n > 0 && items[*selected].selectable)
                 return *selected;
             break;
+        case K_CONTEXT:
+            if (ctx)
+                return -3;
+            break;
         case K_BACK: case K_LEFT:
             return -1;
         default:
@@ -870,9 +900,15 @@ static int choose_pane(const char *title, const struct item *items, int n, int *
     }
 }
 
+static int choose_pane(const char *title, const struct item *items, int n, int *selected,
+                       int pane)
+{
+    return choose_list(title, items, n, selected, pane, 0);
+}
+
 static int choose(const char *title, const struct item *items, int n, int *selected)
 {
-    return choose_pane(title, items, n, selected, 0);
+    return choose_list(title, items, n, selected, 0, 0);
 }
 
 /* Add a row to a list; returns its index, or -1 when the list is full. */
@@ -892,10 +928,34 @@ static int add(struct item *items, int *n, int selectable, int tag, const char *
     return (*n)++;
 }
 
+/* A full-width RepriseOS-style list with a long-press context menu: the scan
+ * row (1) or the power row (0), then the system's Cancel row. Cancel goes back
+ * to the list. Returns the chosen row index, or -1 for Back. */
+static int choose_ctx(const char *title, const struct item *items, int n, int *selected,
+                      const char *scan, const char *toggle)
+{
+    for (;;) {
+        int k = choose_list(title, items, n, selected, 0, 1);
+        if (k != -3)
+            return k;
+        struct item c[3];
+        int cn = 0, csel = 0;
+        add(c, &cn, 1, 1, NULL, "%s", scan);
+        add(c, &cn, 1, 0, NULL, "%s", toggle);
+        add(c, &cn, 1, -1, NULL, "Cancel");
+        int pick = choose_list(title, c, cn, &csel, 0, 0);
+        if (pick == 0)
+            return 1;                   /* Scan */
+        if (pick == 1)
+            return 0;                   /* Toggle power */
+    }
+}
+
 /* Enter text with the wheel (iridium-entry.h has the buttons). Returns 1 with the
  * text in out, 0 when cancelled. secret: show stars instead of the text. Start
  * with what out already holds, so reopening the keyboard keeps the text. */
-static int enter_text(const char *title, char *out, size_t size, int secret)
+static int enter_text(const char *title, const char *heading, const char *hint,
+                      char *out, size_t size, int secret)
 {
     struct ir_entry e;
 
@@ -903,7 +963,7 @@ static int enter_text(const char *title, char *out, size_t size, int secret)
     for (;;) {
         struct ir_canvas c = canvas();
         long long now = now_ms();
-        ir_entry_screen(&c, title, NULL, &e, secret, 0, now);
+        ir_entry_screen(&c, title, heading, hint, &e, secret, 0, now);
         panel_present();
         enum key k = key_wait(test_dir ? -1 : IR_ENTRY_WAIT(now));
         if (k == K_BACK)
@@ -1029,7 +1089,8 @@ static int wifi_password_join(const char *ssid)
     char pass[64] = "";
 
     for (;;) {
-        if (!enter_text("Password", pass, sizeof pass, 1) || !pass[0]) {
+        if (!enter_text("Wi-Fi", ssid, "Enter password, then press {NEXT}",
+                        pass, sizeof pass, 1) || !pass[0]) {
             memset(pass, 0, sizeof pass);
             return 0;
         }
@@ -1180,8 +1241,8 @@ static void bluetooth_page(void)
             snprintf(detail, sizeof detail, "Off");
         }
         add(it, &n, 1, -1, detail, "Bluetooth");
+        add(it, &n, 1, -2, "8s", "Scan for Devices");
         if (on) {
-            add(it, &n, 1, -2, "8s", "Scan for Devices");
             ctl(out, sizeof(out), NULL, "bt-list", NULL, NULL);
             /* Connected first, then paired, then the other audio devices. */
             for (int pass = 0; pass < 3; pass++) {
@@ -1208,13 +1269,12 @@ static void bluetooth_page(void)
                 }
             }
         }
-        int k = choose_pane("Bluetooth", it, n, &sel, IR_ICON_BT);
+        int k = choose_ctx("Bluetooth", it, n, &sel, "Scan for Devices", "Toggle Bluetooth");
         if (k < 0)
             return;
         if (it[k].tag == -1) {
             char out2[512];
             if (on) {
-                busy_message("Bluetooth", "Turning Bluetooth Off", 0);
                 ctl(out2, sizeof out2, NULL, "bt-power", "off", NULL);
             } else {
                 int rc = run_busy("Bluetooth", "Turning On", NULL, "bt-power", "on", NULL, 0,
@@ -1274,10 +1334,13 @@ static void wifi_page(void)
         char state[256], *f[3] = { "", "", "" };
         char saved_out[4096] = "";
         state[0] = 0;
-        ctl(state, sizeof(state), NULL, "wifi-state", NULL, NULL);
+        int state_rc = ctl(state, sizeof(state), NULL, "wifi-state", NULL, NULL);
+        const char *err = ctl_error(state);
+        if (state_rc != 0 && !err)
+            err = "Wi-Fi is not available";
         fields(state, f, 3);
         const char *st = f[0], *cur_ssid = f[1], *ip = f[2];
-        int on = st[0] && strcmp(st, "OFF") != 0 && strcmp(st, "INTERFACE_DISABLED") != 0;
+        int on = !err && st[0] && strcmp(st, "OFF") != 0 && strcmp(st, "INTERFACE_DISABLED") != 0;
         int is_joined = !strcmp(st, "COMPLETED");
 
         if (first && on) {
@@ -1340,7 +1403,9 @@ static void wifi_page(void)
         }
 
         char status[64];
-        if (cur_ssid[0] && ip[0])
+        if (err)
+            snprintf(status, sizeof status, "%.63s", err);
+        else if (cur_ssid[0] && ip[0])
             snprintf(status, sizeof status, "%s (%s)", cur_ssid, ip);
         else if (cur_ssid[0])
             snprintf(status, sizeof status, "%s", cur_ssid);
@@ -1362,13 +1427,12 @@ static void wifi_page(void)
             if (r < 0) break;
             row_net[r] = i;
         }
-        int k = choose_pane("Wi-Fi", it, n, &sel, IR_ICON_WIFI);
+        int k = choose_ctx("Wi-Fi", it, n, &sel, "Scan Networks", "Toggle Wi-Fi");
         if (k < 0)
             return;
         if (it[k].tag == -1) {
             char out[256] = "";
             if (on) {
-                busy_message("Wi-Fi", "Turning Wi-Fi Off", 0);
                 ctl(out, sizeof out, NULL, "wifi-power", "off", NULL);
                 found[0] = 0;
             } else {
@@ -1498,7 +1562,7 @@ static int wifi_setup_page(void)
             snprintf(buf, sizeof(buf), "%.*s", (int)strcspn(line, "\n"), line);
             if (fields(buf, g, 4) != 4)
                 continue;
-            int i = add(it, &n, 1, n, g[2][0] == '1' ? "Locked" : "Open", "%s", g[3]);
+            int i = add(it, &n, 1, n, g[2][0] == '1' ? "Password" : "Open", "%s", g[3]);
             if (i < 0)
                 break;
             snprintf(ssids[i], sizeof(ssids[i]), "%s", g[3]);
@@ -1508,7 +1572,7 @@ static int wifi_setup_page(void)
             add(it, &n, 0, 0, NULL, "No networks found");
         add(it, &n, 1, -2, NULL, "Search again");
         add(it, &n, 1, -3, NULL, "Set up later");
-        int k = choose_pane("Choose a Network", it, n, &sel, IR_ICON_WIFI);
+        int k = choose("Choose a Network", it, n, &sel);
         if (k < 0 || it[k].tag == -3)
             return 1;
         if (it[k].tag == -2) {
@@ -1590,7 +1654,7 @@ static void wireless_page(void)
         }
         if (it[k].tag == -5) {
             char addr[128] = "";
-            if (enter_text("Receiver address", addr, sizeof(addr), 0) && addr[0])
+            if (enter_text("Wireless Audio", "Receiver address", NULL, addr, sizeof(addr), 0) && addr[0])
                 act("Wireless Audio", "Connecting", NULL, "wireless-start", addr, NULL);
             continue;
         }

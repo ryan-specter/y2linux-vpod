@@ -1586,8 +1586,8 @@ static const char *rockbox_fork(int i)
 /* The Rockbox slot. A player can carry several Rockbox builds, but its menu
  * shows one: the build whose id is in ROCKBOX_SLOT_FILE ("podbox"; "stock" is
  * the build without an id). Set-up asks for it, Settings > Rockbox Build
- * changes it. Each build keeps its files in a folder of its own on the drive
- * (/.rockbox-<id>), so a change touches no music, playlist or photo. */
+ * changes it. Every build uses the drive's one /.rockbox folder, switched from
+ * its internal template at /data/podium/rb/<id>/.rockbox on start. */
 #define ROCKBOX_SLOT_FILE "/data/podium/rb-build"
 
 /* 1 when this player opens on the full menu instead of one firmware. */
@@ -3022,7 +3022,7 @@ static int text_entry_ex(struct panel *p, struct inputs *in, const char *title, 
     for (;;) {
         struct ir_canvas c = ui_canvas();
         long long now = now_ms();
-        ir_entry_screen(&c, title, hint, &e, secret, strncmp(title, "Search", 6) == 0, now);
+        ir_entry_screen(&c, title, title, hint, &e, secret, strncmp(title, "Search", 6) == 0, now);
         ui_present(p);
 
         int key = key_press(in, IR_ENTRY_WAIT(now));

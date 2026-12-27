@@ -223,8 +223,9 @@ IR_LIST_FN void ir_entry_tray(const struct ir_canvas *c, const struct ir_entry *
  * nothing is typed (may be NULL). secret shows stars, because a password is read
  * over a shoulder; the lens still shows the letter being chosen. search puts the
  * magnifying glass of the guest's Search row there. */
-IR_LIST_FN void ir_entry_screen(const struct ir_canvas *c, const char *title, const char *hint,
-                                const struct ir_entry *e, int secret, int search, long long now)
+IR_LIST_FN void ir_entry_screen(const struct ir_canvas *c, const char *title, const char *heading,
+                                const char *hint, const struct ir_entry *e, int secret, int search,
+                                long long now)
 {
     const struct iridium_palette *pal = iridium_theme_current();
     int x = search ? IR_TALL_TEXT : 12, room = c->w - x - 12;
@@ -248,7 +249,7 @@ IR_LIST_FN void ir_entry_screen(const struct ir_canvas *c, const char *title, co
             ir_osos_put(c->px, c->w, c->h, i % IR_OSOS_TILE, IR_LIST_TOP + i / IR_OSOS_TILE,
                         ir_osos_rgb565(icon[i]));
     }
-    ir_text(c, &UI_ROW, x, 43, title, pal->ink, room);
+    ir_text(c, &UI_ROW, x, 43, heading ? heading : title, pal->ink, room);
     if (shown[0])
         ir_text(c, &UI_SMALL, x, 60, ir_text_tail(&UI_SMALL, shown, room), pal->ink_soft, room);
     else if (hint)

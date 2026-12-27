@@ -1,7 +1,7 @@
 #!/bin/sh
 # iridium-rockbox-addons: stage our bespoke Rockbox add-ons in every Rockbox
-# profile (/.rockbox and /.rockbox-<fork> on the vPod drive, and the internal
-# copy under /data/podium/disk).
+# profile (the visible /.rockbox on the vPod drive, the internal templates
+# under /data/podium/rb/<id>/.rockbox, and legacy .rockbox-* folders).
 #
 # Native plugins in $OWN_SHIPPED/rockbox (or an override in
 # /data/iridium/rockbox-native) target the Rockbox 4.0 ipod6g ABI. A profile
@@ -14,7 +14,7 @@
 # no plugin loader (PodBox 26.12.19) has no profile to stage.
 #
 # Usage:
-#   iridium-rockbox-addons --all ROOT       every ROOT/.rockbox* profile
+#   iridium-rockbox-addons --all ROOT       every ROOT/.rockbox profile (also legacy .rockbox-*)
 #   iridium-rockbox-addons PROFILE...       named profile folders
 set -u
 

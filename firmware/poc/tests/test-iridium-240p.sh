@@ -11,10 +11,11 @@ poc=$(cd "$here/.." && pwd)
 tmp=$(mktemp -d)
 # Keep the frames when asked, also when a check fails: they show why.
 finish() {
-    for suite in ${RENDER_OUT:+conduit dark full quick wifi bluetooth wifi-setup youtube panel panel-320}; do
+    for suite in ${RENDER_OUT:+conduit dark full quick wifi bluetooth wifi-setup wifi-ctx bt-ctx wifi-dialog youtube panel panel-320}; do
         mkdir -p "$RENDER_OUT/$suite"
         cp "$tmp/$suite"/*.ppm "$RENDER_OUT/$suite"/ 2>/dev/null || true
     done
+    [ -z "${RENDER_OUT:-}" ] || cp "$tmp"/log-* "$RENDER_OUT"/ 2>/dev/null || true
     rm -rf "$tmp"
 }
 trap finish EXIT
@@ -593,6 +594,7 @@ cc -std=gnu99 -O2 -Wall -Wextra -Werror -I"$poc" \
     fail "podium-radio does not build on the host"
 cat > "$tmp/ctl" <<'STUB'
 #!/bin/sh
+printf '%s\n' "$*" >> "${PODIUM_RADIO_LOG:-/dev/null}"
 case "$1" in
 acc-state) printf 'mic\toff\nfm\toff\nfreq\t98500\nmic_available\t1\nfm_available\t1\n' ;;
 usb-state) printf 'ok\tcomputer\tipod\tipod\t0\n' ;;
@@ -610,17 +612,25 @@ upscale|enhance)
 esac
 STUB
 chmod 755 "$tmp/ctl"
-radio_run() {    # radio_run SUITE ARGS... (keys in RADIO_KEYS)
-    rm -rf "$tmp/$1"; mkdir -p "$tmp/$1"
-    PODIUM_RADIO_TEST="$tmp/$1" PODIUM_RADIO_CTL="$tmp/ctl" \
-    PODIUM_RADIO_KEYS="${RADIO_KEYS:-b}" IRIDIUM_STATE_DIR="$tmp/state" \
+radio_run() {    # radio_run SUITE ARGS... (keys in radio_keys)
+    suite=$1; shift
+    rm -rf "$tmp/$suite"; mkdir -p "$tmp/$suite"
+    PODIUM_RADIO_TEST="$tmp/$suite" PODIUM_RADIO_CTL="$tmp/ctl" \
+    PODIUM_RADIO_LOG="${radio_log:-/dev/null}" \
+    PODIUM_RADIO_KEYS="${radio_keys:-b}" IRIDIUM_STATE_DIR="$tmp/state" \
     IRIDIUM_UPSCALE=1 IRIDIUM_ENHANCE=1 IRIDIUM_THEME=light \
         "$tmp/podium-radio" "$@" >/dev/null 2>&1 || true
 }
-RADIO_KEYS=b radio_run quick
-RADIO_KEYS=b radio_run wifi wifi
-RADIO_KEYS=b radio_run bluetooth bluetooth
-RADIO_KEYS=b radio_run wifi-setup wifi-setup
+radio_keys=b; radio_log=/dev/null
+radio_run quick
+radio_run wifi wifi
+radio_run bluetooth bluetooth
+radio_run wifi-setup wifi-setup
+# Long press Select opens the RepriseOS context menu: Scan first, Toggle second,
+# Cancel third. Navigating to the dialog's Cancel returns to the list.
+radio_keys=csb; radio_log="$tmp/log-wifi-ctx"; radio_run wifi-ctx wifi wifi
+radio_keys=cdsb; radio_log="$tmp/log-bt-ctx"; radio_run bt-ctx bluetooth bluetooth
+radio_keys=ddsbb; radio_log="$tmp/log-wifi-dialog"; radio_run wifi-dialog wifi wifi
 
 # --- iridium-youtube: YouTube Music home and song-search character row ------
 cc -std=gnu99 -O2 -Wall -Wextra -Werror -I"$poc" \
@@ -645,7 +655,8 @@ IRIDIUM_UPSCALE=1 IRIDIUM_ENHANCE=1 IRIDIUM_THEME=light \
 # --- checks -----------------------------------------------------------------
 frames=0
 for f in "$tmp"/conduit/*.ppm "$tmp"/quick/*.ppm "$tmp"/wifi/*.ppm \
-         "$tmp"/bluetooth/*.ppm "$tmp"/wifi-setup/*.ppm "$tmp"/youtube/*.ppm \
+         "$tmp"/bluetooth/*.ppm "$tmp"/wifi-setup/*.ppm "$tmp"/wifi-ctx/*.ppm \
+         "$tmp"/bt-ctx/*.ppm "$tmp"/wifi-dialog/*.ppm "$tmp"/youtube/*.ppm \
          "$tmp"/panel/*.ppm; do
     [ -e "$f" ] || continue
     head -c 15 "$f" | grep -q 'P6 480 360 255' || fail "$f is not 480x360 PPM"
@@ -680,6 +691,14 @@ done
 [ -s "$tmp/quick/000.ppm" ] || fail "no Quick Menu frame"
 [ -s "$tmp/wifi/001.ppm" ] || fail "no Wi-Fi frame"
 [ -s "$tmp/bluetooth/001.ppm" ] || fail "no Bluetooth list frame"
+[ -s "$tmp/wifi-ctx/002.ppm" ] || fail "no Wi-Fi context menu frame"
+[ -s "$tmp/bt-ctx/002.ppm" ] || fail "no Bluetooth context menu frame"
+[ -s "$tmp/wifi-dialog/004.ppm" ] || fail "no saved network dialog frame"
+[ "$(grep -c '^wifi-scan' "$tmp/log-wifi-ctx")" -ge 2 ] || fail "the Wi-Fi context Scan row did not start a new scan"
+grep -Eq '^bt-power[[:space:]]+off' "$tmp/log-bt-ctx" || fail "the Bluetooth context Toggle row did not switch off"
+[ "$(grep -Ec '^bt-scan[[:space:]]+8' "$tmp/log-bt-ctx")" = 1 ] || fail "Bluetooth context Toggle also scanned"
+grep -Eq '^wifi-(join|forget)' "$tmp/log-wifi-dialog" && fail "cancelling the saved network dialog acted on it"
+[ "$(ls "$tmp/wifi-dialog" | wc -l)" -ge 2 ] || fail "cancelling the saved network dialog left the page"
 [ -s "$tmp/youtube/000.ppm" ] || fail "no YouTube Music home frame"
 # Frames: 000-001 YouTube Music list (selection move), then the search's keyboard:
 # 002 capitals, 003 digits and signs, 004 capitals again, 005 the list after Menu.
@@ -704,12 +723,28 @@ if px(240, 180) == (0, 0, 0):
     sys.exit('centre pixel is black')
 PY
 
-# Art tiles (Quick Menu, Wi-Fi, Bluetooth, YouTube Music): the tile's alpha 0
-# pixels hold stray white (top corners) and grey (left edge, row 78) in the
-# OSOS asset; composited through the mask they leave the sky untouched.
-# (Wi-Fi and Bluetooth begin with a working page; their list is picture 001.)
-python3 - "$tmp/quick/000.ppm" "$tmp/wifi/001.ppm" \
-         "$tmp/bluetooth/001.ppm" "$tmp/youtube/000.ppm" <<'PY' || fail "art tile alpha edge is visible"
+# The Wi-Fi and Bluetooth lists are full-width RepriseOS lists: the selection
+# bar reaches the right edge and there is no split pane. The network pages open
+# with a working scan page, so their list is 001; the context menus are 002.
+python3 - "$tmp/wifi/001.ppm" "$tmp/bluetooth/001.ppm" \
+         "$tmp/wifi-ctx/002.ppm" "$tmp/bt-ctx/002.ppm" <<'PY' || fail "a network list is not a full-width RepriseOS list"
+import sys
+for path in sys.argv[1:]:
+    raw = open(path, 'rb').read().split(b'\n', 1)[1]
+    def px(x, y):
+        i = (y * 480 + x) * 3
+        return raw[i], raw[i + 1], raw[i + 2]
+    r, g, b = px(450, 48)
+    if not (b > 180 and b > r + 100):
+        sys.exit(f'{path}: selected row does not reach the right edge: {(r, g, b)}')
+    if min(px(450, 300)) < 235:
+        sys.exit(f'{path}: the right side has a pane instead of list ground: {px(450, 300)}')
+PY
+
+# Art tiles (Quick Menu, YouTube Music): the tile's alpha 0 pixels hold stray
+# white (top corners) and grey (left edge, row 78) in the OSOS asset; composited
+# through the mask they leave the sky untouched.
+python3 - "$tmp/quick/000.ppm" "$tmp/youtube/000.ppm" <<'PY' || fail "art tile alpha edge is visible"
 import sys
 for path in sys.argv[1:]:
     raw = open(path, 'rb').read().split(b'\n', 1)[1]
