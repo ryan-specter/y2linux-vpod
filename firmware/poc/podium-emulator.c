@@ -3638,34 +3638,45 @@ static int manifest_add_tree(FILE *out, const char *root, const char *mount,
     return added;
 }
 
-/* Write the manifest that gives a generated volume the Rockbox builds, and
- * return its path (a static buffer), or NULL when no build folder exists.
- * Called only for a guest whose drive is generated rather than the card's own
- * volume. Side effects: writes ROCKBOX_FOLDERS_MANIFEST. */
+/* Write the manifest that gives a generated volume the single /.rockbox
+ * folder, holding the selected build, and return its path (a static buffer),
+ * or NULL when no build folder exists. ROCKBOX_BUILD names a fork id (mode_read
+ * sets it); without it, the package default on the virtual disk is the stock
+ * build. Called only for a guest whose drive is generated rather than the
+ * card's own volume. Side effects: writes ROCKBOX_FOLDERS_MANIFEST. */
 static const char *rockbox_folders_manifest(void)
 {
     static char path[PATH_MAX];
-    DIR *d = opendir(ROCKBOX_FOLDERS);
-    if (!d) return NULL;
+    char candidates[4][PATH_MAX];
+    int n = 0, found = -1;
+    const char *build = getenv("ROCKBOX_BUILD");
+    if (build && *build && strlen(build) <= 32 &&
+        strspn(build, "abcdefghijklmnopqrstuvwxyz0123456789-") == strlen(build)) {
+        snprintf(candidates[n], sizeof candidates[n], "/data/podium/rb/%s/.rockbox", build);
+        n++;
+        snprintf(candidates[n], sizeof candidates[n], "%s/.rockbox-%s", ROCKBOX_FOLDERS, build);
+        n++;
+    }
+    snprintf(candidates[n], sizeof candidates[n], "%s/.rockbox", ROCKBOX_FOLDERS);
+    n++;
+    snprintf(candidates[n], sizeof candidates[n], "/data/podium/rb/.rockbox");
+    n++;
+    for (int i = 0; i < n; i++) {
+        char check[PATH_MAX];
+        struct stat st;
+        snprintf(check, sizeof check, "%s/rockbox.ipod", candidates[i]);
+        if (stat(candidates[i], &st) == 0 && S_ISDIR(st.st_mode) && access(check, R_OK) == 0) {
+            found = i;
+            break;
+        }
+    }
+    if (found < 0) return NULL;
     snprintf(path, sizeof path, "%s", ROCKBOX_FOLDERS_MANIFEST);
     FILE *out = fopen(path, "w");
-    if (!out) {
-        closedir(d);
-        return NULL;
-    }
-    int total = 0;
-    struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-        if (strcmp(e->d_name, ".rockbox") != 0) continue;
-        char full[PATH_MAX];
-        snprintf(full, sizeof full, "%s/%s", ROCKBOX_FOLDERS, e->d_name);
-        struct stat st;
-        if (stat(full, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-        /* The folder is the walk's root, so its own name is the mount and the
-         * first path component is empty. */
-        total += manifest_add_tree(out, full, e->d_name, "", 0);
-    }
-    closedir(d);
+    if (!out) return NULL;
+    /* The folder is the walk's root, so its own name is the mount and the
+     * first path component is empty. */
+    int total = manifest_add_tree(out, candidates[found], ".rockbox", "", 0);
     if (fclose(out) != 0 || total == 0) {
         unlink(path);
         return NULL;

@@ -131,4 +131,17 @@ grep -Eq "Wi-Fi is not connected|cannot reach the internet|download failed" "$tm
 [ "$(cat "$tmp/rb/ipod6g/rockbox.bin")" = "PACKAGED" ] || fail "failed download replaced rockbox.bin"
 [ "$(cat "$tmp/rb/ipod6g/.rockbox/rockbox.ipod")" = "PACKAGED" ] || fail "failed download replaced template"
 
+# Another fork must not restore the stock build's visible .rockbox when its
+# own template is missing.
+mkdir -p "$tmp/rb3/podbox" "$tmp/disk3/.rockbox" "$tmp/mnt3/.rockbox"
+printf 'STOCK\n' > "$tmp/disk3/.rockbox/rockbox.ipod"
+printf 'STOCK\n' > "$tmp/mnt3/.rockbox/rockbox.ipod"
+if IRIDIUM_RB_DIR="$tmp/rb3" IRIDIUM_RB_DISK="$tmp/disk3" IRIDIUM_RB_MOUNT="$tmp/mnt3" \
+   sh "$here/../iridium-rbupdate" podbox --from-disk > "$tmp/out-pb-missing" 2>&1; then
+    fail "--from-disk podbox restored the stock .rockbox"
+fi
+grep -q 'no .rockbox template' "$tmp/out-pb-missing" ||
+    { cat "$tmp/out-pb-missing"; fail "unexpected --from-disk podbox error"; }
+[ "$(cat "$tmp/mnt3/.rockbox/rockbox.ipod")" = STOCK ] ||
+    fail "--from-disk podbox changed the stock .rockbox"
 echo "test-rbupdate-ipod6g: PASS"
