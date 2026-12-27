@@ -1,31 +1,24 @@
 #!/bin/sh
 # podium-rbview: each Rockbox build's own folder, where Linux tools expect it.
 #
-# The guest's disk holds one folder per Rockbox build: /.rockbox for the stock
-# build and /.rockbox-<id> for every other one (install-vpod.py stages them,
-# the runtime shows a build its own folder as /.rockbox). The runtime's swap
-# is per disk read, inside the guest's own process; on the Linux side a build
-# is just a sibling folder with a name no Rockbox build or tool knows. A tool
-# that reads or edits a build's themes, plugins, config or fonts (the library
-# importer, a tweak package, a file manager) would otherwise have to know both
-# that naming and where the drive lives, and would be wrong for every build but
-# one.
+# Every Rockbox build keeps a complete .rockbox template under
+# /data/podium/rb/<id>/.rockbox (the standalone Video build: /data/podium/rb),
+# and the guest's drive has one visible /.rockbox folder for the selected
+# build (iridium-rbensure copies the template there when the build changes).
+# Older installs kept per-build folders /.rockbox-<id> on the drive; this tool
+# still understands them for those cards.
 #
 # This gives every build one path with the shape Rockbox itself expects:
 #
 #   /data/podium/rb/<id>/rockbox.bin     the build's firmware (put there by
 #                                        the installer)
-#   /data/podium/rb/<id>/.rockbox   ->   the drive's /.rockbox-<id>
+#   /data/podium/rb/<id>/.rockbox        the build's complete template
 #
 # so the software layers we run (Rockbox's own tools, our plugins and tweak
 # store, a desktop file manager) see a complete installation per build and
-# edit the very bytes that build boots with. The stock build gets the same
-# view at /data/podium/rb/stock, pointing at the drive's /.rockbox.
-#
-# The links are only a view: the guest's disk is not touched, no file is
-# copied, and removing the links changes nothing for any build. The folder a
-# link points at is never created here; a build whose folder is missing is
-# reported (its link removed) so tools do not read an empty installation.
+# edit the very bytes that build boots with. A legacy per-build folder on the
+# drive still gets a link view; a real template directory is already its own
+# view and is left alone.
 #
 # Usage:
 #   podium-rbview up [ID...]      make the views (default: every build)
@@ -116,7 +109,11 @@ builds() {
 source_of() {
     if [ "$1" = stock ]; then
         [ -d "$DISK/.rockbox" ] && echo "$DISK/.rockbox"
+    elif [ -d "$RB/$1/.rockbox" ] && [ ! -L "$RB/$1/.rockbox" ]; then
+        # New layout: each build's real .rockbox template is already its view.
+        echo "$RB/$1/.rockbox"
     else
+        # Legacy per-build folder on the drive (pre-one-folder installs).
         [ -d "$DISK/.rockbox-$1" ] && echo "$DISK/.rockbox-$1"
     fi
 }
@@ -138,6 +135,7 @@ up)
             missing=1
             continue
         fi
+        [ "$src" = "$dir/.rockbox" ] && [ ! -L "$src" ] && continue
         link_to "$dir/.rockbox" "$src"
         # The stock build's firmware sits at the builds' root; the view is a
         # build folder like the others, so it gets the same link.

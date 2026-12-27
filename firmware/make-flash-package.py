@@ -392,15 +392,18 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
                           rockbox_builds: list[tuple[str, Path, str, str, str]],
                           osos: Path | None = None,
                           rvx: Path | None = None, version: Path | None = None,
-                          view: Path | None = None) -> list[str]:
+                          view: Path | None = None, default_build: str = "") -> list[str]:
     """Stage the Classic 2.0.5 guests in the data image, ready at first boot.
 
     Writes the Reprise body the player boots as the Classic guest, Apple's OS
     body beside it (the fallback the runtime selects when no CFW body exists),
     the RVX extension set the classic updater installs, its release marker, and
     each Rockbox build in rockbox_builds as (id, zip, label, detail, url): its
-    firmware, selector label, update address, Classic marker and the drive's
-    /.rockbox-<id> folder. The owner's Classic library view
+    firmware, selector label, update address, Classic marker and its complete
+    .rockbox template in /podium/rb/<id>/. The package's default build (or the
+    first build when none matches) is copied to the single visible
+    /podium/disk/.rockbox folder; the other builds stay off the vPod drive
+    until the owner selects one. The owner's Classic library view
     (the 4 KiB-block view of the microSD vPod drive) goes in the same image
     when given. Every file is created root-owned; the data image is the volume
     the runtime reads, so nothing has to be copied to the player after a flash.
@@ -504,12 +507,14 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
                 count += 1
             if count:
                 done.append(f"{count} RVX extensions at /{CLASSIC_DIR}/extensions")
+        default_root = None
+        default_name = ""
         for fid, zip_path, rb_name, rb_detail, rb_url in rockbox_builds:
-            stage = tmp / "stage"
+            stage = tmp / f"stage-{fid}"
             # Every Classic build carries the 'ip6g' model tag; asking for it
             # here keeps a Video build from being installed as a Classic one.
             mkdir(f"/podium/rb/{fid}")
-            binary = installer.from_rockbox(zip_path, stage, f".rockbox-{fid}", b"ip6g")
+            binary = installer.from_rockbox(zip_path, stage, ".rockbox", b"ip6g")
             (tmp / f"rb-{fid}.bin").write_bytes(binary)
             put(tmp / f"rb-{fid}.bin", f"/podium/rb/{fid}/rockbox.bin")
             (tmp / f"rb-{fid}.label").write_text(f"{rb_name}\n{rb_detail}\n")
@@ -520,26 +525,42 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
             # machine (the stock ipod6g id is known by name already).
             (tmp / f"rb-{fid}.classic").write_text("ip6g\n")
             put(tmp / f"rb-{fid}.classic", f"/podium/rb/{fid}/classic")
-            root = stage / "data" / "podium" / "disk" / f".rockbox-{fid}"
+            root = stage / "data" / "podium" / "disk" / ".rockbox"
             # from_rockbox has already staged our bespoke add-ons in this
             # build's rocks/apps: native where the ABI matches, generated
-            # hypercall plugins with this build's own header otherwise.
-            mkdir(f"/podium/disk/.rockbox-{fid}")
+            # hypercall plugins with this build's own header otherwise. Keep
+            # the complete build as an internal template; all builds use
+            # .rockbox when selected, never a visible .rockbox-<id> folder.
+            mkdir(f"/podium/rb/{fid}/.rockbox")
             count = 0
             for src in sorted(root.rglob("*")):
                 rel = src.relative_to(root).as_posix()
-                dest = f"/podium/disk/.rockbox-{fid}/{rel}"
+                dest = f"/podium/rb/{fid}/.rockbox/{rel}"
                 if src.is_dir():
                     mkdir(dest, 0o40755)
                 else:
                     put(src, dest)
                     count += 1
-            done.append(f"{rb_name} ({count} files) at /podium/rb/{fid}")
+            if default_root is None or fid == default_build:
+                default_root = root
+                default_name = fid
+            done.append(f"{rb_name} ({count} files) at /podium/rb/{fid}/.rockbox")
 
-        # The runner swaps /.rockbox with /.rockbox-<id>. A fork-only disk
-        # with no stock folder cannot start that build (rb_root.c).
-        if rockbox_builds:
+        # The vPod drive carries one Rockbox folder, .rockbox, with the
+        # package's default build; the other builds stay internal until the
+        # owner onboards one.
+        if rockbox_builds and default_root is not None:
             mkdir("/podium/disk/.rockbox")
+            count = 0
+            for src in sorted(default_root.rglob("*")):
+                rel = src.relative_to(default_root).as_posix()
+                dest = f"/podium/disk/.rockbox/{rel}"
+                if src.is_dir():
+                    mkdir(dest, 0o40755)
+                else:
+                    put(src, dest)
+                    count += 1
+            done.append(f"{default_name} ({count} files) in the visible /.rockbox folder")
 
         if cmds:
             debugfs(image, "\n".join(cmds) + "\n")
@@ -1297,6 +1318,10 @@ def main() -> int:
                        ("rockpod", args.classic_rockpod)):
         rb_name, rb_detail, rb_url = CLASSIC_ROCKBOX_FORKS[fid]
         classic_builds.append((fid, zpath.resolve(), rb_name, rb_detail, rb_url))
+    default_build = single[8:] if single.startswith("rockbox:") else ""
+    if default_build not in {b[0] for b in classic_builds}:
+        default_build = "ipod6g" if any(b[0] == "ipod6g" for b in classic_builds) else (
+            classic_builds[0][0] if classic_builds else "")
     problem = classic_firmware_error(args.classic_fw)
     if problem:
         ap.error(problem)
@@ -1609,7 +1634,7 @@ def main() -> int:
                                        classic_osos.resolve() if classic_osos else None,
                                        classic_rvx.resolve() if classic_rvx else None,
                                        classic_version.resolve() if classic_version else None,
-                                       classic_view)
+                                       classic_view, default_build)
         classic_note = "; ".join(staged)
         print(f"Y2DATA.img: {classic_note}")
         r = subprocess.run(["e2fsck", "-fn", str(out / "Y2DATA.img")], capture_output=True, text=True)

@@ -139,9 +139,10 @@ static int g_classic = 0;
 static int g_classic_retail = 0;
 /* The Rockbox build: its image and snapshot directory. The stock build uses
  * ROCKBOX_IMAGE and ROCKBOX_TMP; a build <id> uses /data/podium/rb/<id>/
- * rockbox.bin, its own snapshot directory, and its own /.rockbox-<id>
- * folder on the vPod drive (the runtime shows it to the build as /.rockbox,
- * ROCKBOX_ROOT). */
+ * rockbox.bin, its own snapshot directory, and its .rockbox template in
+ * /data/podium/rb/<id>/. Every build runs on the single visible /.rockbox
+ * folder; ROCKBOX_BUILD names the selected build to iridium-rbensure, which
+ * installs its template there before the runner starts. */
 static char g_rockbox_image[128] = ROCKBOX_IMAGE;
 static char g_rockbox_tmp[128] = ROCKBOX_TMP;
 /* Display name and short subtitle for the active foreground system, matching
@@ -171,11 +172,10 @@ static void mode_read(void)
     char text[64] = {0};
     const char *env = getenv("PODIUM_MODE");
 
-    /* A folder name belongs to one guest at a time. A ROCKBOX_ROOT left in the
-     * environment by an earlier start (a shell, a service script) would show
-     * another build's /.rockbox to this one, which is the contamination the
-     * per-build folder exists to stop; only the branch below sets it again. */
+    /* Selected build is published to iridium-rbensure; every build runs on
+     * the one visible .rockbox folder and never maps another folder name. */
     unsetenv("ROCKBOX_ROOT");
+    unsetenv("ROCKBOX_BUILD");
     if (env) {
         snprintf(text, sizeof(text), "%s", env);
     } else {
@@ -226,7 +226,7 @@ static void mode_read(void)
     snprintf(g_os_name, sizeof(g_os_name), "Rockbox");
     if (text[7] == ':' && text[8]) {
         const char *id = text + 8;
-        char image[128], label_path[160], mach_path[160], lbuf[96] = {0}, root[64];
+        char image[128], label_path[160], mach_path[160], lbuf[96] = {0};
         /* An id is a plain folder name: letters, digits and '-' only, so a
          * mode file can never point outside /data/podium/rb/. */
         if (strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") != strlen(id) || strlen(id) > 32) {
@@ -243,8 +243,7 @@ static void mode_read(void)
             g_classic = 1;
         snprintf(g_rockbox_image, sizeof(g_rockbox_image), "%s", image);
         snprintf(g_rockbox_tmp, sizeof(g_rockbox_tmp), "/data/podium/run/rockbox-%s/", id);
-        snprintf(root, sizeof(root), ".rockbox-%s", id);
-        setenv("ROCKBOX_ROOT", root, 1);     /* inherited by the runtime */
+        setenv("ROCKBOX_BUILD", id, 1);     /* inherited by iridium-rbensure */
 
         snprintf(g_os_name, sizeof(g_os_name), "%s", id);
         snprintf(label_path, sizeof(label_path), "/data/podium/rb/%s/label", id);
@@ -3595,11 +3594,10 @@ static void library_update(const char *disk)
         setenv("VDISK_MANIFEST", LIBRARY_MANIFEST, 1);
 }
 
-/* The Rockbox builds installed on the player: one folder per build at the root
- * of the internal disk folder - "/.rockbox" for the stock build and
- * "/.rockbox-<id>" for each fork. They are read for a guest whose drive cannot
- * carry them itself (a Mac-formatted library, where the volume the guest sees
- * is generated from a read-only mount). */
+/* The active Rockbox folder on the internal disk: the single "/.rockbox"
+ * folder carries the selected build's complete tree. It is read for a guest
+ * whose drive cannot carry it itself (a Mac-formatted library, where the
+ * volume the guest sees is generated from a read-only mount). */
 #define ROCKBOX_FOLDERS "/data/podium/disk"
 /* Where the generated manifest is written: /run is a tmpfs and always exists,
  * while the runtime's temporary directory is the runtime's to create. */
@@ -3658,7 +3656,7 @@ static const char *rockbox_folders_manifest(void)
     int total = 0;
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
-        if (strncmp(e->d_name, ".rockbox", 8) != 0) continue;
+        if (strcmp(e->d_name, ".rockbox") != 0) continue;
         char full[PATH_MAX];
         snprintf(full, sizeof full, "%s/%s", ROCKBOX_FOLDERS, e->d_name);
         struct stat st;
@@ -4725,9 +4723,11 @@ static int runner_start(struct runtime *runtime, struct panel *panel)
         g_guest_drive[0] = 0;
     }
 
-    /* mode_read set ROCKBOX_ROOT for this build. Inherit it as data, after
-     * sync and unshare, before the runner opens the card. Mac volumes use
-     * the internal folder manifest instead. Never race a failed unmount. */
+    /* mode_read set ROCKBOX_BUILD for this build. Inherit it as data, after
+     * sync and unshare, before the runner opens the card; iridium-rbensure
+     * installs that build's template into the one visible .rockbox folder.
+     * Mac volumes use the internal folder manifest instead. Never race a
+     * failed unmount. */
     if (release_drive_share() != 0 ||
         (g_mode == MODE_ROCKBOX && g_guest_drive[0] && !drive_hfs && !getenv("PODIUM_DISK") &&
          access("/usr/bin/iridium-rbensure", X_OK) == 0 &&
@@ -4864,10 +4864,9 @@ static int runner_start(struct runtime *runtime, struct panel *panel)
                     }
                     setenv("PODIUM_DISK", HFS_VIEW, 1);
                     /* A Mac's volume carries the music but none of Rockbox's
-                     * own files: give the generated volume the builds from the
-                     * internal storage at their real folder names, so
-                     * /.rockbox and /.rockbox-<id> exist and the per-build
-                     * mapping has the folder it is told to map. */
+                     * own files: give the generated volume the single
+                     * /.rockbox folder from internal storage, holding the
+                     * selected build. */
                     const char *folders = rockbox_folders_manifest();
                     if (folders)
                         setenv("VDISK_MANIFEST_EXTRA", folders, 1);
@@ -5564,10 +5563,10 @@ static void library_catch_up(struct panel *panel)
         logline("library: %s", err);
 }
 
-/* The runner exited with RUNNER_EXIT_FORK_ROOT before its first frame: the
- * build's own /.rockbox-<id> folder is not on the drive. One restore from
- * the internal copy is allowed per start. Returns 1 when the folder is now
- * on the drive, so the caller can start the guest again. */
+/* The runner exited before its first frame because the selected build's
+ * .rockbox folder is not complete on the drive. One restore from the internal
+ * template is allowed per start. Returns 1 when the folder is now on the
+ * drive, so the caller can start the guest again. */
 static int rockbox_folder_restore(struct panel *panel, const char *root,
                                   int *tried)
 {
@@ -5879,11 +5878,14 @@ int main(int argc, char **argv)
         setenv("WHEEL_LIFT_US", "40000", 1);
     const char *snap_tag = g_classic ? "classic" : "ipod";
     if (g_mode == MODE_ROCKBOX) {
-        const char *rb = getenv("ROCKBOX_ROOT");
-        if (rb && strncmp(rb, ".rockbox-", 9) == 0 && rb[9])
-            snap_tag = rb + 1; /* rockbox-<id> */
-        else
+        const char *rb = getenv("ROCKBOX_BUILD");
+        if (rb && *rb) {
+            static char tag[48];
+            snprintf(tag, sizeof tag, "rockbox-%s", rb);
+            snap_tag = tag;
+        } else {
             snap_tag = "rockbox";
+        }
     }
     select_runtime_tmp(runtime.tmp, sizeof(runtime.tmp), snap_tag);
     snprintf(runtime.fifo_path, sizeof(runtime.fifo_path), "%s",
@@ -6022,17 +6024,17 @@ int main(int argc, char **argv)
             }
         }
 
-        /* A Rockbox build whose own /.rockbox-<id> folder is not on the drive
-         * exits at once instead of booting on the stock folder. Say why, so the
-         * owner sees which folder to reinstall rather than a timeout. */
+        /* A Rockbox start whose .rockbox folder is not ready exits at once
+         * instead of booting on another build's files. Say why, so the owner
+         * sees what to reinstall rather than a timeout. */
         if (guest_running && !runtime.frame_seen) {
             int code = runner_exit_early(&runtime);
             if (code) {
                 guest_running = 0;
                 if (code == 78) {
-                    const char *root = getenv("ROCKBOX_ROOT");
-                    logline("rockbox: %s is not on the vPod drive; not starting %s on the stock folder",
-                            root ? root : ".rockbox-<id>", g_os_name);
+                    const char *root = ".rockbox";
+                    logline("rockbox: %s is not complete on the vPod drive; not starting %s",
+                            root, g_os_name);
                     if (rockbox_folder_restore(&panel, root, &rockbox_folder_tried)) {
                         clear_runner_snapshots(runtime.tmp);
                         last_percent = -1;
@@ -6518,9 +6520,9 @@ int main(int argc, char **argv)
              * the generic error and never restored the build's folder. */
             if (!runtime.frame_seen && WIFEXITED(status) &&
                 WEXITSTATUS(status) == 78) {
-                const char *root = getenv("ROCKBOX_ROOT");
-                logline("rockbox: %s is not on the vPod drive; not starting %s on the stock folder",
-                        root ? root : ".rockbox-<id>", g_os_name);
+                const char *root = ".rockbox";
+                logline("rockbox: %s is not complete on the vPod drive; not starting %s",
+                        root, g_os_name);
                 if (rockbox_folder_restore(&panel, root, &rockbox_folder_tried)) {
                     clear_runner_snapshots(runtime.tmp);
                     last_percent = -1;

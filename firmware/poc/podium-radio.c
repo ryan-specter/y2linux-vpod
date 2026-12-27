@@ -694,7 +694,7 @@ static const char *ctl_error(char *out)
  * wait_ms; one that is there to be read is a question with only OK. */
 static void message(int symbol, const char *title, const char *text, int wait_ms)
 {
-    static const struct ui_hint ok[] = {{UG_OK, "Select"}};
+    static const struct ui_hint ok[] = {{UG_OK, "OK"}};
     struct ir_canvas c = canvas();
     if (wait_ms >= 4000)
         ir_dialog(&c, title, text, ok, 1, 0);
@@ -747,7 +747,7 @@ static int fields(char *line, char **f, int max)
  * it can be chosen (an information row cannot). */
 struct item {
     char label[96];
-    char note[24];
+    char note[64];
     int selectable;
     int tag;                    /* what the caller needs to act on the row */
 };
@@ -932,42 +932,34 @@ static int act(const char *title, const char *text, const char *stdin_text,
     return 0;
 }
 
-/* Join a network, saying which. Returns 1 when connected. */
-static int wifi_join(const char *ssid, const char *pass)
+/* The dialog style RepriseOS extensions use: title bar, a bold question,
+ * smaller detail and up to three pill choices (first on the right). Returns
+ * the chosen index, or -1 when the owner backs out. */
+static int choice_dialog(const char *title, const char *heading, const char *detail,
+                         const struct ui_hint *choice, int n)
 {
-    char text[128];
-    snprintf(text, sizeof text, "Connecting\n\n%s", ssid);
-    return act("Wi-Fi", text, pass, "wifi-join", ssid, NULL);
-}
-
-/* After the password keyboard is dismissed: the pills ask what to do. Returns 0
- * to connect, 1 to change the password and 2 to go back to the network list. */
-static int wifi_password_choice(const char *ssid)
-{
-    static const struct ui_hint choice[] = {
-        { UG_OK, "Connect" },
-        { -1, "Change Password" },
-        { UG_BACK, "Back to List" },
-    };
     struct ir_canvas c = canvas();
-    char text[128];
+    char text[256];
     long long shown = now_ms();
     int sel = 0, last_pos = 0;
 
-    snprintf(text, sizeof text, "Connect to %.64s with this password?", ssid);
+    if (detail && detail[0])
+        snprintf(text, sizeof text, "%s\n\n%s", heading, detail);
+    else
+        snprintf(text, sizeof text, "%s", heading);
     for (;;) {
-        ir_dialog_at(&c, "Wi-Fi", text, choice, 3, sel, last_pos);
+        ir_dialog_at(&c, title, text, choice, n, sel, last_pos);
         panel_present();
         enum key k = key_wait(-1);
         if (k == K_UP || k == K_DOWN || k == K_LEFT || k == K_RIGHT) {
-            int next = ir_dialog_turn(sel, 3, k == K_DOWN || k == K_RIGHT);
+            int next = ir_dialog_turn(sel, n, k == K_DOWN || k == K_RIGHT);
             if (next != sel) {
                 int from = last_pos, to = next << 8;
                 sel = next;
                 if (!test_dir) {
                     for (int step = 1; step <= 6; step++) {
                         int inv = 6 - step;
-                        ir_dialog_at(&c, "Wi-Fi", text, choice, 3, sel,
+                        ir_dialog_at(&c, title, text, choice, n, sel,
                                      to + ((from - to) * inv * inv) / 36);
                         panel_present();
                         usleep(12000);
@@ -979,102 +971,239 @@ static int wifi_password_choice(const char *ssid)
         if (k == K_SELECT && (test_dir || now_ms() - shown > 400))
             return sel;
         if (k == K_BACK)
-            return 2;
+            return -1;
     }
 }
 
-/* A password network's keyboard and confirm tray, then the join. Change
- * Password reopens the keyboard with what was typed; Back to List and Menu
- * join nothing. Returns 1 when connected. */
-static int wifi_password_join(const char *ssid, int secure)
+/* Show one RepriseOS-style result dialog: heading, detail and OK. */
+static void result_dialog(const char *title, int symbol, const char *heading,
+                          const char *detail)
 {
+    char text[256];
+    if (detail && detail[0])
+        snprintf(text, sizeof text, "%s\n\n%s", heading, detail);
+    else
+        snprintf(text, sizeof text, "%s", heading);
+    message(symbol, title, text, 5000);
+}
+
+static int run_busy(const char *title, const char *text, const char *stdin_text,
+                    const char *a, const char *b, const char *c, int cancel,
+                    char *out, size_t size)
+{
+    busy_message(title, text, cancel);
+    if (out && size)
+        out[0] = 0;
+    return ctl_run(out, size, stdin_text, a, b, c, cancel);
+}
+
+/* Join a network through podium-radio-ctl and show the RepriseOS result:
+ * "Connected" with the SSID, or "Couldn't Join" with the reason. */
+static int wifi_join_now(const char *ssid, const char *pass)
+{
+    char out[512];
+    int rc = run_busy("Wi-Fi", "Joining network", pass, "wifi-join", ssid, NULL, 1,
+                      out, sizeof out);
+    if (rc == 0) {
+        result_dialog("Wi-Fi", IR_SYM_WIFI, "Connected", ssid);
+        return 1;
+    }
+    if (rc == -2)
+        return 0;
+    const char *why = ctl_error(out);
+    result_dialog("Wi-Fi", IR_SYM_ALERT, "Couldn't Join",
+                  why ? why : "That didn't work. Try again.");
+    return 0;
+}
+
+/* A secured network with no saved entry: the password keyboard, then the
+ * RepriseOS Connect / Change Password / Back to List choice. Returns 1 when
+ * connected, 0 when cancelled or failed. */
+static int wifi_password_join(const char *ssid)
+{
+    static const struct ui_hint choice[] = {
+        { UG_OK, "Connect" },
+        { -1, "Change Password" },
+        { UG_BACK, "Back to List" },
+    };
     char pass[64] = "";
 
-    if (!secure)
-        return wifi_join(ssid, "");
     for (;;) {
         if (!enter_text("Password", pass, sizeof pass, 1) || !pass[0]) {
             memset(pass, 0, sizeof pass);
             return 0;
         }
-        int choice = wifi_password_choice(ssid);
-        if (choice == 1)
+        int pick = choice_dialog("Wi-Fi", "Connect to Wi-Fi?", ssid, choice, 3);
+        if (pick == 1)
             continue;
-        if (choice == 2) {
+        if (pick != 0) {
             memset(pass, 0, sizeof pass);
             return 0;
         }
-        int ok = wifi_join(ssid, pass);
+        size_t len = strlen(pass);
+        if (len < 8 || len > 63) {
+            memset(pass, 0, sizeof pass);
+            result_dialog("Wi-Fi", IR_SYM_ALERT, "Couldn't Join",
+                          "Passwords are 8 to 63 characters");
+            return 0;
+        }
+        int ok = wifi_join_now(ssid, pass);
         memset(pass, 0, sizeof pass);
         return ok;
     }
 }
 
-/* The device page of one Bluetooth device: connect, disconnect or forget. */
-static void bt_device(const char *addr, const char *name, const char *flags)
+/* Forget one saved network by its saved id, with the RepriseOS result. */
+static int wifi_forget_now(const char *id)
 {
-    struct item it[4];
-    int n = 0, sel = 0, connected = strchr(flags, 'C') != NULL, paired = strchr(flags, 'P') != NULL;
-
-    if (connected)
-        add(it, &n, 1, 'd', NULL, "Disconnect");
-    else
-        add(it, &n, 1, 'c', NULL, "Connect and play here");
-    if (paired)
-        add(it, &n, 1, 'f', NULL, "Forget this device");
-    int k = choose(name, it, n, &sel);
-    if (k < 0)
-        return;
-    if (it[k].tag == 'c' &&
-        act("Bluetooth",
-            paired ? "Connecting\n\nKeep your headphones on and near your Y2. This can take a few seconds."
-                   : "Connecting\n\nPut your headphones in pairing mode now.",
-            NULL, "bt-connect", addr, NULL))
-        message(IR_SYM_DONE, "Bluetooth",
-                "Connected\n\nMusic now plays through this device.\n\nPress {OK} to continue.",
-                4000);
-    if (it[k].tag == 'd')
-        act("Bluetooth", "Disconnecting", NULL, "bt-disconnect", addr, NULL);
-    if (it[k].tag == 'f')
-        act("Bluetooth", "Removing This Device", NULL, "bt-forget", addr, NULL);
+    char out[512];
+    int rc = run_busy("Wi-Fi", "Forgetting network", NULL, "wifi-forget", id, NULL, 1,
+                      out, sizeof out);
+    if (rc == 0)
+        return 1;
+    if (rc == -2)
+        return 0;
+    const char *why = ctl_error(out);
+    result_dialog("Wi-Fi", IR_SYM_ALERT, "Couldn't Forget",
+                  why ? why : "That didn't work. Try again.");
+    return 0;
 }
 
-/* The Bluetooth page: the switch, a search, and the known and found devices. */
+/* Scan networks with the RepriseOS working page. Returns 0 on success, -2
+ * when cancelled and -1 on failure (with the Couldn't Scan dialog shown). */
+static int wifi_scan_now(char *found, size_t size)
+{
+    int rc = run_busy("Wi-Fi", "Scanning for networks", NULL, "wifi-scan", NULL, NULL, 1,
+                      found, size);
+    if (rc == 0)
+        return 0;
+    if (rc == -2)
+        return -2;
+    const char *why = ctl_error(found);
+    result_dialog("Wi-Fi", IR_SYM_ALERT, "Couldn't Scan",
+                  why ? why : "That didn't work. Try again.");
+    return -1;
+}
+
+/* Read the saved network ids and names the way wifi-saved prints them. */
+static int wifi_saved_parse(const char *reply, char ids[][12], char names[][96], int max)
+{
+    int n = 0;
+    for (const char *line = reply; *line && n < max;
+         line += strcspn(line, "\n") + (line[strcspn(line, "\n")] != 0)) {
+        char buf[160], *g[3] = { "", "", "" };
+        snprintf(buf, sizeof buf, "%.*s", (int)strcspn(line, "\n"), line);
+        if (fields(buf, g, 3) < 2)
+            continue;
+        snprintf(ids[n], 12, "%.11s", g[0]);
+        snprintf(names[n], 96, "%.95s", g[1]);
+        n++;
+    }
+    return n;
+}
+
+/* One Bluetooth device action with the RepriseOS working page and result. */
+static int bt_action(const char *addr, const char *name, int action)
+{
+    const char *text, *op, *ok_heading, *fail_heading;
+    if (action == 0) {
+        op = "bt-connect";
+        text = "Connecting";
+        ok_heading = "Connected";
+        fail_heading = "Couldn't Connect";
+    } else if (action == 1) {
+        op = "bt-disconnect";
+        text = "Disconnecting";
+        ok_heading = "Disconnected";
+        fail_heading = "Couldn't Disconnect";
+    } else {
+        op = "bt-forget";
+        text = "Forgetting device";
+        ok_heading = NULL;
+        fail_heading = "Couldn't Forget";
+    }
+    char out[512];
+    int rc = run_busy("Bluetooth", text, NULL, op, addr, NULL, 1, out, sizeof out);
+    if (rc == 0) {
+        if (ok_heading)
+            result_dialog("Bluetooth", IR_SYM_DONE, ok_heading, name);
+        return 1;
+    }
+    if (rc == -2)
+        return 0;
+    const char *why = ctl_error(out);
+    result_dialog("Bluetooth", IR_SYM_ALERT, fail_heading,
+                  why ? why : "That didn't work. Try again.");
+    return 0;
+}
+
+/* Refresh the Bluetooth list from podium-radio-ctl and draw it. */
 static void bluetooth_page(void)
 {
     static char addrs[MAX_ITEMS][18], flags[MAX_ITEMS][4];
     int sel = 0;
 
-    for (;;) {
+    for (int first = 1; ; first = 0) {
         char out[8192], state[64];
-        struct item it[MAX_ITEMS];
-        int n = 0, on;
-
-        busy_message("Bluetooth", "Looking for Devices", 0);
+        int on;
         ctl(state, sizeof(state), NULL, "bt-state", NULL, NULL);
         on = strstr(state, "\ton") != NULL;
-        add(it, &n, 1, -1, on ? "On" : "Off", "Bluetooth");
+        if (first && on) {
+            char scan[512];
+            int rc = run_busy("Bluetooth", "Scanning for devices", NULL, "bt-scan", "8", NULL, 1,
+                              scan, sizeof scan);
+            if (rc < 0 && rc != -2) {
+                const char *why = ctl_error(scan);
+                result_dialog("Bluetooth", IR_SYM_ALERT, "Couldn't Scan",
+                              why ? why : "That didn't work. Try again.");
+            }
+            ctl(state, sizeof(state), NULL, "bt-state", NULL, NULL);
+            on = strstr(state, "\ton") != NULL;
+        }
+
+        struct item it[MAX_ITEMS];
+        int n = 0;
+        char detail[64] = "";
+        if (!strncmp(state, "power\ton", 8)) {
+            /* The connected device, when one is playing, is the status detail. */
+            ctl(out, sizeof(out), NULL, "bt-state", NULL, NULL);
+            char *cl = strstr(out, "connected ");
+            if (cl) {
+                cl += 10;
+                char *sp = strchr(cl, ' ');
+                if (sp && sp[1])
+                    snprintf(detail, sizeof detail, "%.*s", (int)strcspn(sp + 1, "\r\n"), sp + 1);
+            }
+            if (!detail[0])
+                snprintf(detail, sizeof detail, "On");
+        } else {
+            snprintf(detail, sizeof detail, "Off");
+        }
+        add(it, &n, 1, -1, detail, "Bluetooth");
         if (on) {
-            char *f[4];
-            add(it, &n, 1, -2, NULL, "Find Devices");
+            add(it, &n, 1, -2, "8s", "Scan for Devices");
             ctl(out, sizeof(out), NULL, "bt-list", NULL, NULL);
-            /* Connected first, then paired, then found: one pass per group
-             * over the same output (fields() leaves the lines intact). */
+            /* Connected first, then paired, then the other audio devices. */
             for (int pass = 0; pass < 3; pass++) {
                 for (char *line = out; *line; line += strcspn(line, "\n") + (line[strcspn(line, "\n")] != 0)) {
-                    char buf[160];
+                    char buf[160], *f[4] = { "", "", "", "" };
                     snprintf(buf, sizeof(buf), "%.*s", (int)strcspn(line, "\n"), line);
                     if (fields(buf, f, 4) != 4)
                         continue;
                     int group = strchr(f[1], 'C') ? 0 : strchr(f[1], 'P') ? 1 : 2;
-                    /* found devices: only those that play audio, or the list fills with phones and TVs */
-                    if (group != pass || (group == 2 && strcmp(f[2], "audio")))
+                    if (group != pass)
                         continue;
-                    int i = add(it, &n, 1, n, group == 0 ? "Playing" : group == 1 ? "Paired" : NULL,
-                                "%s", f[3]);
+                    char note[64];
+                    if (group == 0)
+                        snprintf(note, sizeof note, "Connected");
+                    else if (group == 1)
+                        snprintf(note, sizeof note, "%s", strcmp(f[2], "audio") == 0 ? "Paired (Audio)" : "Paired");
+                    else
+                        snprintf(note, sizeof note, "%.63s", strcmp(f[2], "audio") == 0 ? "Audio" : f[0]);
+                    int i = add(it, &n, 1, n, note, "%s", f[3]);
                     if (i < 0)
                         break;
-                    snprintf(addrs[i], sizeof(addrs[i]), "%s", f[0]);
+                    snprintf(addrs[i], sizeof(addrs[i]), "%.17s", f[0]);
                     snprintf(flags[i], sizeof(flags[i]), "%.3s", f[1]);
                 }
             }
@@ -1082,112 +1211,218 @@ static void bluetooth_page(void)
         int k = choose_pane("Bluetooth", it, n, &sel, IR_ICON_BT);
         if (k < 0)
             return;
-        if (it[k].tag == -1)
-            act("Bluetooth", on ? "Turning Bluetooth Off" : "Turning Bluetooth On", NULL, "bt-power",
-                on ? "off" : "on", NULL);
-        else if (it[k].tag == -2)
-            act("Bluetooth", "Searching\n\nPut your headphones in pairing mode.",
-                NULL, "bt-scan", "8", NULL);
-        else
-            bt_device(addrs[k], it[k].label, flags[k]);
-    }
-}
-
-static int confirm(const char *title, const char *text, const char *yes);
-
-/* The saved-networks page: choose one to forget it. */
-static void wifi_saved_page(void)
-{
-    int sel = 0;
-    for (;;) {
-        char out[4096], ids[MAX_ITEMS][8];
-        struct item it[MAX_ITEMS];
-        int n = 0;
-
-        out[0] = 0;
-        busy_message("Wi-Fi", "Loading Saved Networks", 0);
-        ctl(out, sizeof(out), NULL, "wifi-saved", NULL, NULL);
-        for (char *line = strtok(out, "\n"); line; line = strtok(NULL, "\n")) {
-            char *g[3] = { "", "", "" };
-            if (fields(line, g, 3) < 2)
-                continue;
-            int i = add(it, &n, 1, 0, strstr(g[2], "CURRENT") ? "In Use" : NULL, "%s", g[1]);
-            if (i < 0)
-                break;
-            snprintf(ids[i], sizeof(ids[i]), "%.7s", g[0]);
+        if (it[k].tag == -1) {
+            char out2[512];
+            if (on) {
+                busy_message("Bluetooth", "Turning Bluetooth Off", 0);
+                ctl(out2, sizeof out2, NULL, "bt-power", "off", NULL);
+            } else {
+                int rc = run_busy("Bluetooth", "Turning On", NULL, "bt-power", "on", NULL, 0,
+                                  out2, sizeof out2);
+                if (rc == 0) {
+                    char scan[512];
+                    int sr = run_busy("Bluetooth", "Scanning for devices", NULL, "bt-scan", "8", NULL, 1,
+                                      scan, sizeof scan);
+                    if (sr < 0 && sr != -2) {
+                        const char *why = ctl_error(scan);
+                        result_dialog("Bluetooth", IR_SYM_ALERT, "Couldn't Scan",
+                                      why ? why : "That didn't work. Try again.");
+                    }
+                }
+            }
+        } else if (it[k].tag == -2) {
+            char scan[512];
+            int rc = run_busy("Bluetooth", "Scanning for devices", NULL, "bt-scan", "8", NULL, 1,
+                              scan, sizeof scan);
+            if (rc < 0 && rc != -2) {
+                const char *why = ctl_error(scan);
+                result_dialog("Bluetooth", IR_SYM_ALERT, "Couldn't Scan",
+                              why ? why : "That didn't work. Try again.");
+            }
+        } else if (it[k].tag >= 0 && it[k].selectable) {
+            int idx = it[k].tag;
+            int connected = strchr(flags[idx], 'C') != NULL;
+            static const struct ui_hint connected_buttons[] = {
+                { UG_OK, "Disconnect" }, { -1, "Forget" }, { UG_BACK, "Cancel" },
+            };
+            static const struct ui_hint device_buttons[] = {
+                { UG_OK, "Connect" }, { -1, "Forget" }, { UG_BACK, "Cancel" },
+            };
+            int pick = choice_dialog("Bluetooth", it[k].label, addrs[idx],
+                                     connected ? connected_buttons : device_buttons, 3);
+            if (pick == 0) {
+                bt_action(addrs[idx], it[k].label, connected ? 1 : 0);
+            } else if (pick == 1) {
+                bt_action(addrs[idx], it[k].label, 2);
+            }
         }
-        if (!n)
-            add(it, &n, 0, 0, NULL, "No Saved Networks");
-        int k = choose("Saved Networks", it, n, &sel);
-        if (k < 0)
-            return;
-        char text[160];
-        snprintf(text, sizeof(text), "Forget %.90s?\n\nYou'll need its password to join it again.", it[k].label);
-        if (confirm("Wi-Fi", text, "Forget"))
-            act("Wi-Fi", "Removing This Network", NULL, "wifi-forget", ids[k], NULL);
     }
 }
 
-/* The Wi-Fi page: the switch, the connection, a search, and saved networks. */
+/* The Wi-Fi page: the switch, Scan Networks and the discovered/saved network
+ * rows, matching the RepriseOS Wi-Fi extension's list, dialogs and results. */
 static void wifi_page(void)
 {
+    static char found[8192] = "";
     static char ssids[MAX_ITEMS][96];
-    static int secure[MAX_ITEMS];
-    char found[8192] = "";
+    static char saved_ids[MAX_ITEMS][12], saved_names[MAX_ITEMS][96];
+    static int secure[MAX_ITEMS], saved[MAX_ITEMS], connected[MAX_ITEMS];
     int sel = 0;
+    int first = 1;
 
     for (;;) {
         char state[256], *f[3] = { "", "", "" };
-        struct item it[MAX_ITEMS];
-        int n = 0;
-
+        char saved_out[4096] = "";
         state[0] = 0;
-        busy_message("Wi-Fi", "Checking Wi-Fi", 0);
         ctl(state, sizeof(state), NULL, "wifi-state", NULL, NULL);
         fields(state, f, 3);
-        const char *st = f[0], *ssid = f[1], *ip = f[2];
+        const char *st = f[0], *cur_ssid = f[1], *ip = f[2];
         int on = st[0] && strcmp(st, "OFF") != 0 && strcmp(st, "INTERFACE_DISABLED") != 0;
-        add(it, &n, 1, -1, on ? "On" : "Off", "Wi-Fi");
-        if (on) {
-            if (!strcmp(st, "COMPLETED"))
-                add(it, &n, 0, 0, ip[0] ? ip : "No address", "%s", ssid);
-            else
-                add(it, &n, 0, 0, NULL, "Not connected");
-            add(it, &n, 1, -2, NULL, "Find Networks");
-            add(it, &n, 1, -3, NULL, "Saved Networks");
-            for (char *line = found; *line; line += strcspn(line, "\n") + (line[strcspn(line, "\n")] != 0)) {
-                char buf[160], *g[4];
-                snprintf(buf, sizeof(buf), "%.*s", (int)strcspn(line, "\n"), line);
-                if (fields(buf, g, 4) != 4)
-                    continue;
-                int i = add(it, &n, 1, n, g[2][0] == '1' ? "Locked" : "Open", "%s", g[3]);
-                if (i < 0)
+        int is_joined = !strcmp(st, "COMPLETED");
+
+        if (first && on) {
+            if (wifi_scan_now(found, sizeof found) == -2)
+                return;
+        }
+        first = 0;
+
+        ctl(saved_out, sizeof(saved_out), NULL, "wifi-saved", NULL, NULL);
+        int nsaved = wifi_saved_parse(saved_out, saved_ids, saved_names, MAX_ITEMS);
+
+        int count = 0;
+        for (char *line = found; *line && count < MAX_ITEMS;
+             line += strcspn(line, "\n") + (line[strcspn(line, "\n")] != 0)) {
+            char buf[160], *g[4] = { "", "", "", "" };
+            snprintf(buf, sizeof(buf), "%.*s", (int)strcspn(line, "\n"), line);
+            if (fields(buf, g, 4) != 4)
+                continue;
+            snprintf(ssids[count], sizeof(ssids[count]), "%.95s", g[3]);
+            secure[count] = g[2][0] == '1';
+            saved[count] = 0;
+            connected[count] = is_joined && !strcmp(ssids[count], cur_ssid);
+            for (int j = 0; j < nsaved; j++) {
+                if (!strcmp(saved_names[j], ssids[count])) {
+                    saved[count] = 1;
                     break;
-                snprintf(ssids[i], sizeof(ssids[i]), "%s", g[3]);
-                secure[i] = g[2][0] == '1';
+                }
             }
+            count++;
+        }
+        for (int j = 0; j < nsaved && count < MAX_ITEMS; j++) {
+            int at = -1;
+            for (int i = 0; i < count; i++)
+                if (!strcmp(ssids[i], saved_names[j])) { at = i; break; }
+            if (at < 0) {
+                at = count++;
+                snprintf(ssids[at], sizeof(ssids[at]), "%.95s", saved_names[j]);
+                secure[at] = 0;
+                connected[at] = is_joined && !strcmp(ssids[at], cur_ssid);
+            }
+            saved[at] = 1;
+        }
+        /* Connected first, then saved, then the scanned order. */
+        for (int i = 1; i < count; i++) {
+            int key_rank = (connected[i] ? 4 : 0) + (saved[i] ? 2 : 0);
+            int j = i;
+            while (j > 0) {
+                int prev_rank = (connected[j - 1] ? 4 : 0) + (saved[j - 1] ? 2 : 0);
+                if (prev_rank >= key_rank)
+                    break;
+                char ts[96]; int ti;
+                memcpy(ts, ssids[j], sizeof ts);
+                memcpy(ssids[j], ssids[j - 1], sizeof ssids[j]);
+                memcpy(ssids[j - 1], ts, sizeof ssids[j - 1]);
+                ti = secure[j]; secure[j] = secure[j - 1]; secure[j - 1] = ti;
+                ti = saved[j]; saved[j] = saved[j - 1]; saved[j - 1] = ti;
+                ti = connected[j]; connected[j] = connected[j - 1]; connected[j - 1] = ti;
+                j--;
+            }
+        }
+
+        char status[64];
+        if (cur_ssid[0] && ip[0])
+            snprintf(status, sizeof status, "%s (%s)", cur_ssid, ip);
+        else if (cur_ssid[0])
+            snprintf(status, sizeof status, "%s", cur_ssid);
+        else
+            snprintf(status, sizeof status, "%s", on ? (st[0] ? st : "On") : "Off");
+
+        struct item it[MAX_ITEMS];
+        int n = 0;
+        add(it, &n, 1, -1, status, "Wi-Fi");
+        add(it, &n, 1, -2, on ? "Refresh" : "Adapter Off", "Scan Networks");
+        static int row_net[MAX_ITEMS];
+        for (int i = 0; i < count; i++) {
+            char note[64];
+            if (connected[i]) snprintf(note, sizeof note, "Connected");
+            else if (saved[i]) snprintf(note, sizeof note, "Saved");
+            else if (secure[i]) snprintf(note, sizeof note, "Password");
+            else snprintf(note, sizeof note, "Open");
+            int r = add(it, &n, 1, i, note, "%s", ssids[i]);
+            if (r < 0) break;
+            row_net[r] = i;
         }
         int k = choose_pane("Wi-Fi", it, n, &sel, IR_ICON_WIFI);
         if (k < 0)
             return;
         if (it[k].tag == -1) {
-            act("Wi-Fi", on ? "Turning Wi-Fi Off" : "Turning Wi-Fi On", NULL, "wifi-power",
-                on ? "off" : "on", NULL);
-            found[0] = 0;
-        } else if (it[k].tag == -2) {
-            busy_message("Wi-Fi", "Looking for Networks", 1);
-            if (ctl_run(found, sizeof(found), NULL, "wifi-scan", NULL, NULL, 1) == -2) {
+            char out[256] = "";
+            if (on) {
+                busy_message("Wi-Fi", "Turning Wi-Fi Off", 0);
+                ctl(out, sizeof out, NULL, "wifi-power", "off", NULL);
                 found[0] = 0;
-                continue;
+            } else {
+                int rc = run_busy("Wi-Fi", "Turning Wi-Fi On", NULL, "wifi-power", "on", NULL, 0,
+                                  out, sizeof out);
+                if (rc != 0) {
+                    const char *why = ctl_error(out);
+                    result_dialog("Wi-Fi", IR_SYM_ALERT, "Couldn't Turn Wi-Fi On",
+                                  why ? why : "That didn't work. Try again.");
+                } else {
+                    wifi_scan_now(found, sizeof found);
+                }
             }
-            if (!found[0])
-                message(IR_SYM_WIFI, "Wi-Fi", "No networks found", 2500);
-        } else if (it[k].tag == -3) {
-            wifi_saved_page();
-        } else if (it[k].tag >= 0 && it[k].selectable) {
-            if (wifi_password_join(ssids[k], secure[k]))
-                message(IR_SYM_WIFI, "Wi-Fi",
-                        "Connected\n\nPress {OK} to continue.", 4000);
+            sel = 0;
+        } else if (it[k].tag == -2) {
+            int rc = wifi_scan_now(found, sizeof found);
+            if (rc == -2)
+                found[0] = 0;
+            sel = 0;
+        } else if (k < n && it[k].selectable) {
+            int idx = row_net[k];
+            if (idx < 0 || idx >= count)
+                continue;
+            if (secure[idx] && !saved[idx]) {
+                wifi_password_join(ssids[idx]);
+            } else if (saved[idx]) {
+                static const struct ui_hint saved_buttons[] = {
+                    { UG_OK, "Connect" }, { -1, "Forget" }, { UG_BACK, "Cancel" },
+                };
+                char detail[96];
+                if (connected[idx] && ip[0])
+                    snprintf(detail, sizeof detail, "%s", ip);
+                else
+                    snprintf(detail, sizeof detail, "%s", connected[idx] ? "Connected" :
+                             saved[idx] ? "Saved" : secure[idx] ? "Password" : "Open");
+                int pick = choice_dialog("Wi-Fi", ssids[idx], detail, saved_buttons, 3);
+                if (pick == 0) {
+                    wifi_join_now(ssids[idx], "");
+                } else if (pick == 1) {
+                    const char *id = "";
+                    for (int j = 0; j < nsaved; j++)
+                        if (!strcmp(saved_names[j], ssids[idx])) { id = saved_ids[j]; break; }
+                    if (id[0] && wifi_forget_now(id)) {
+                        /* next pass reloads saved networks */
+                    }
+                }
+            } else {
+                static const struct ui_hint join_buttons[] = {
+                    { UG_OK, "Join" }, { UG_BACK, "Cancel" },
+                };
+                int pick = choice_dialog("Wi-Fi", ssids[idx], "Open", join_buttons, 2);
+                if (pick == 0)
+                    wifi_join_now(ssids[idx], "");
+            }
         }
     }
 }
@@ -1216,8 +1451,9 @@ static int wifi_setup_state(int *joined, char *ssid, size_t size)
 static int wifi_setup_page(void)
 {
     static char ssids[MAX_ITEMS][96];
+    static char saved_ids[MAX_ITEMS][12], saved_names[MAX_ITEMS][96];
     static int secure[MAX_ITEMS];
-    char found[8192] = "", name[96] = "", text[160];
+    char found[8192] = "", name[96] = "";
     int sel = 0, joined = 0;
 
     if (!wifi_setup_state(&joined, name, sizeof(name))) {
@@ -1239,13 +1475,12 @@ static int wifi_setup_page(void)
     }
     for (;;) {
         if (wifi_setup_state(&joined, name, sizeof(name)) && joined) {
-            snprintf(text, sizeof(text), "Connected\n\n%s\n\nPress {OK} to continue.",
-                     name[0] ? name : "Your Y2 is on Wi-Fi.");
-            message(IR_SYM_WIFI, "Wi-Fi", text, 4000);
+            result_dialog("Wi-Fi", IR_SYM_WIFI, "Connected",
+                          name[0] ? name : "Your Y2 is on Wi-Fi.");
             return 0;
         }
         if (!found[0]) {
-            busy_message("Wi-Fi", "Looking for Networks", 1);
+            busy_message("Wi-Fi", "Scanning for networks", 1);
             int rc = ctl_run(found, sizeof(found), NULL, "wifi-scan", NULL, NULL, 1);
             if (rc == -2)
                 return 1;
@@ -1283,9 +1518,16 @@ static int wifi_setup_page(void)
         }
         if (it[k].tag < 0 || !it[k].selectable)
             continue;
-        if (wifi_password_join(ssids[k], secure[k])) {
-            snprintf(text, sizeof(text), "Connected\n\n%s\n\nPress {OK} to continue.", ssids[k]);
-            message(IR_SYM_WIFI, "Wi-Fi", text, 4000);
+        char saved_reply[4096] = "";
+        ctl(saved_reply, sizeof saved_reply, NULL, "wifi-saved", NULL, NULL);
+        int nsaved = wifi_saved_parse(saved_reply, saved_ids, saved_names, MAX_ITEMS);
+        int is_saved = 0;
+        for (int j = 0; j < nsaved; j++)
+            if (!strcmp(saved_names[j], ssids[k])) { is_saved = 1; break; }
+        if (secure[k] && !is_saved) {
+            if (wifi_password_join(ssids[k]))
+                return 0;
+        } else if (wifi_join_now(ssids[k], "")) {
             return 0;
         }
     }
@@ -1431,7 +1673,7 @@ static void output_page(void)
         /* Bluetooth: connected and paired audio devices */
         ctl(bt, sizeof(bt), NULL, "bt-list", NULL, NULL);
         for (char *line = bt; *line; line += strcspn(line, "\n") + (line[strcspn(line, "\n")] != 0)) {
-            char buf[160], *f[4];
+            char buf[160], *f[4] = { "", "", "", "" };
             snprintf(buf, sizeof(buf), "%.*s", (int)strcspn(line, "\n"), line);
             if (fields(buf, f, 4) != 4 || strcmp(f[2], "audio") || !strpbrk(f[1], "PC"))
                 continue;
@@ -1439,7 +1681,7 @@ static void output_page(void)
             i = add(it, &n, 1, 'B', on ? mark : "Bluetooth", "%s", f[3]);
             if (i < 0) break;
             snprintf(keys[i], sizeof(keys[i]), "%s", f[0]);
-            snprintf(labels[i], sizeof(labels[i]), "%s", f[3]);
+            snprintf(labels[i], sizeof(labels[i]), "%.63s", f[3]);
         }
 
         /* Network receivers from the last discovery */
@@ -1499,7 +1741,7 @@ static void usb_identity_page(void)
         list[0] = 0;
         ctl(list, sizeof(list), NULL, "usb-identity-list", NULL, NULL);
         for (char *line = strtok(list, "\n"); line; line = strtok(NULL, "\n")) {
-            char *f[4];
+            char *f[4] = { "", "", "", "" };
             if (fields(line, f, 4) < 3)
                 continue;
             int on = f[3] && strstr(f[3], "selected") != NULL;

@@ -229,18 +229,19 @@ def main() -> None:
                 "/podium/rb/ipod6g/label",
                 "/podium/rb/ipod6g/url",
                 "/podium/rb/ipod6g/classic",
-                "/podium/disk/.rockbox-ipod6g/rockbox.ipod",
+                "/podium/rb/ipod6g/.rockbox/rockbox.ipod",
                 "/podium/rb/podbox/rockbox.bin",
                 "/podium/rb/podbox/label",
                 "/podium/rb/podbox/url",
                 "/podium/rb/podbox/classic",
-                "/podium/disk/.rockbox-podbox/rockbox.ipod",
+                "/podium/rb/podbox/.rockbox/rockbox.ipod",
                 "/podium/rb/rockpod/rockbox.bin",
                 "/podium/rb/rockpod/label",
                 "/podium/rb/rockpod/url",
                 "/podium/rb/rockpod/classic",
-                "/podium/disk/.rockbox-rockpod/rockbox.ipod",
+                "/podium/rb/rockpod/.rockbox/rockbox.ipod",
                 "/podium/disk/.rockbox",
+                "/podium/disk/.rockbox/rockbox.ipod",
             ]
 
             cases = {
@@ -378,10 +379,12 @@ def main() -> None:
                         raise SystemExit(f"{experience}: {fid} update URL is wrong")
                     if not debugfs_exists(y2data, f"/podium/rb/{fid}/classic"):
                         raise SystemExit(f"{experience}: {fid} Classic marker is missing")
-                    if not debugfs_exists(y2data, f"/podium/disk/.rockbox-{fid}/rockbox.ipod"):
-                        raise SystemExit(f"{experience}: {fid} drive folder is missing")
-                    if not debugfs_exists(y2data, "/podium/disk/.rockbox"):
-                        raise SystemExit(f"{experience}: stock /.rockbox is missing; a fork cannot start")
+                    if not debugfs_exists(y2data, f"/podium/rb/{fid}/.rockbox/rockbox.ipod"):
+                        raise SystemExit(f"{experience}: {fid} .rockbox template is missing")
+                    if debugfs_exists(y2data, f"/podium/disk/.rockbox-{fid}"):
+                        raise SystemExit(f"{experience}: {fid} created a visible .rockbox-* folder")
+                if not debugfs_exists(y2data, "/podium/disk/.rockbox/rockbox.ipod"):
+                    raise SystemExit(f"{experience}: visible /.rockbox is missing its build")
                 for path in ("/podium/guest/osos.bin", "/podium/guest/firmware.bin",
                              "/podium/rb/rockbox.bin"):
                     if debugfs_exists(y2data, path):
@@ -395,7 +398,7 @@ def main() -> None:
                     if not debugfs_exists(y2root, path):
                         raise SystemExit(f"{experience}: missing {path} in Y2ROOT.img")
                 # The staged stock Rockbox build gets the Credits plugin.
-                credits_rock = "/podium/disk/.rockbox-ipod6g/rocks/apps/credits.rock"
+                credits_rock = "/podium/rb/ipod6g/.rockbox/rocks/apps/credits.rock"
                 if not debugfs_exists(y2data, credits_rock):
                     raise SystemExit(f"{experience}: missing {credits_rock} in Y2DATA.img")
                 # The seed in Y2ROOT.img carries the contract, not firmware images.
