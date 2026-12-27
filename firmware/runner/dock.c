@@ -1107,14 +1107,28 @@ int dock_guest_available(void) {
     return dock.presented && !dock_link_published() && dock.tx_n > 0;
 }
 
+unsigned dock_guest_pending(void) {
+    if (!dock.presented || dock_link_published() || dock.tx_next >= dock.tx_n)
+        return 0;
+    return dock.tx_n - dock.tx_next;
+}
+
 void dock_guest_configured(void) {
     /* A firmware that configures its port after the accessory declared its
      * lingos is a fresh identification: the driver's line-control write
-     * happens once, at boot or after a resume. */
-    if (dock.presented && dock.phase == 3) {
+     * happens once, at boot or after a resume.  The port's FIFO is reset by
+     * the same initialization, which discards any bytes queued before it, so
+     * restart whenever the link is not idle and not only after the last IDPS
+     * step. */
+    if (dock.presented && dock.phase != 0) {
+        if (dock_trace())
+            fprintf(stderr, "dock: guest configured; restarting phase %u with %u queued bytes\n",
+                    dock.phase, dock.tx_n - dock.tx_next);
         dock.phase = 0;
         dock.tx_n = 0;
         dock.tx_next = 0;
+        pkt_n = 0;
+        pkt_len = 0;
     }
 }
 
@@ -1191,6 +1205,7 @@ void dock_poll(void) {
             dock_role_poll();
             dock_sync_role(0, host_owned, 0);
         }
+        if (dock.presented && dock.phase == 0) dock_identify();
         dock_idps_steps(now);
         return;
     }

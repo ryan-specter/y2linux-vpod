@@ -24,11 +24,47 @@ WORDMARK_W = 294
 WORDMARK_H = 76
 
 
+def _c_string_bytes(s: str) -> bytes:
+    """Decode the escapes make-ui-font.py puts in a C string literal."""
+    out = bytearray()
+    i = 0
+    simple = {"n": 10, "t": 9, "r": 13, "\\": 92, '"': 34, "'": 39, "a": 7, "b": 8, "f": 12, "v": 11}
+    while i < len(s):
+        c = s[i]
+        if c != "\\":
+            out.extend(c.encode("latin-1"))
+            i += 1
+            continue
+        n = s[i + 1]
+        if n in "01234567":
+            j = i + 1
+            digits = ""
+            while j < len(s) and len(digits) < 3 and s[j] in "01234567":
+                digits += s[j]
+                j += 1
+            out.append(int(digits, 8) & 0xFF)
+            i = j
+        elif n == "x":
+            j = i + 2
+            hx = ""
+            while j < len(s) and s[j] in "0123456789abcdefABCDEF":
+                hx += s[j]
+                j += 1
+            out.append(int(hx, 16) & 0xFF if hx else 0)
+            i = j
+        else:
+            out.append(simple.get(n, ord(n)) & 0xFF)
+            i += 2
+    return bytes(out)
+
+
 def _load_ui_title_font():
     """Parse UI_TITLE glyph bitmaps directly from podium-ui-font.h."""
     txt = FONT_H.read_text()
+    # make-ui-font.py writes the bytes either as a C string literal
+    # ("\230\377...") or as a numeric array ({ 0, 1, ... }).
     m_data = re.search(
-        r"static const uint8_t UI_TITLE_data\[\d+\]\s*=\s*\{(.*?)\};", txt, re.S
+        r"static const uint8_t UI_TITLE_data\[[^\]]*\]\s*=\s*(.*?);", txt, re.S
     )
     m_glyphs = re.search(
         r"static const struct ui_glyph UI_TITLE_glyphs\[\d+\]\s*=\s*\{(.*?)\};",
@@ -37,7 +73,11 @@ def _load_ui_title_font():
     )
     if not m_data or not m_glyphs:
         raise RuntimeError(f"cannot parse UI_TITLE from {FONT_H}")
-    data = bytes(int(x) for x in re.findall(r"-?\d+", m_data.group(1)))
+    body = m_data.group(1)
+    if '"' in body:
+        data = b"".join(_c_string_bytes(s) for s in re.findall(r'"((?:[^"\\]|\\.)*)"', body, re.S))
+    else:
+        data = bytes(int(x) for x in re.findall(r"-?\d+", body))
     glyph_body = re.sub(r"/\*.*?\*/", "", m_glyphs.group(1), flags=re.S)
     glyphs = []
     for g in re.findall(r"\{([^}]+)\}", glyph_body):
