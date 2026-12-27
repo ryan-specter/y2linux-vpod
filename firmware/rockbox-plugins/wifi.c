@@ -244,44 +244,76 @@ static enum rb_plugin_status handle_saved_network(uint32_t net_idx,
     return RB_PLUGIN_OK;
 }
 
-/* Prompt for a WPA passphrase via Better Keyboard, validate its length
- * (8..63 bytes), connect, and wipe the passphrase buffer immediately. */
+/* Prompt for a WPA passphrase via Better Keyboard. An empty entry goes back
+ * to the network list. Otherwise the tray asks Connect, Change Password (keeps
+ * the text and reopens the keyboard) or Back to List. Connect validates the
+ * length (8..63 bytes) and joins; the passphrase is then wiped immediately. */
 static enum rb_plugin_status handle_secured_network(uint32_t net_idx,
                                                     const char *ssid)
 {
-    char err[96];
-    int ok;
+    const char *items[3] = { "Connect", "Change Password", "Back to List" };
+    char err[96], prompt[80];
+    int enter = 1, ok;
 
     rb_mem_zero(g_pass, (uint32_t)sizeof g_pass);
-    if (bk_input(g_pass, (int)sizeof g_pass, NULL) != 0) {
+    for (;;) {
+        if (enter) {
+            if (bk_input(g_pass, (int)sizeof g_pass, NULL) != 0 || !g_pass[0]) {
+                rb_mem_zero(g_pass, (uint32_t)sizeof g_pass);
+                return RB_PLUGIN_OK;
+            }
+        }
+        enter = 0;
+
+        {
+            struct rb_menu_item_ex menu;
+            struct rb_menu_callback_with_desc desc;
+            int menu_sel = 0;
+            int choice;
+
+            rb->snprintf(prompt, sizeof prompt, "Connect to %.60s?", ssid);
+            rb_init_stringlist_menu(&menu, &desc, prompt, items, 3u);
+            choice = rb->do_menu(&menu, &menu_sel, NULL, false);
+            if (choice == RB_MENU_ATTACHED_USB) {
+                rb_mem_zero(g_pass, (uint32_t)sizeof g_pass);
+                return RB_PLUGIN_USB_CONNECTED;
+            }
+            if (choice == 1) {
+                enter = 1; /* Change Password: reopen with the text kept */
+                continue;
+            }
+            if (choice != 0) { /* Back to List or Menu */
+                rb_mem_zero(g_pass, (uint32_t)sizeof g_pass);
+                return RB_PLUGIN_OK;
+            }
+        }
+
+        if (!wifi_model_validate_password(g_pass, err, (uint32_t)sizeof err)) {
+            rb_mem_zero(g_pass, (uint32_t)sizeof g_pass);
+            rb->splashf(RB_HZ * 2, "%s", err);
+            return RB_PLUGIN_OK;
+        }
+
+        {
+            struct ui_progress progress;
+            char start[96];
+
+            rb->snprintf(start, sizeof start, "Y2 is connecting to %s...", ssid);
+            progress.fallback = start;
+            rb->splashf(0, "%s", start);
+            ok = wifi_model_connect_job(&g_model, net_idx, g_pass, ui_job_progress, &progress);
+        }
+        /* Wipe the passphrase before waiting on the 2-second result splash. */
         rb_mem_zero(g_pass, (uint32_t)sizeof g_pass);
+
+        if (ok) {
+            rb->splashf(RB_HZ * 2, "Connected to %s", ssid);
+        } else {
+            rb->splashf(RB_HZ * 2, "%s",
+                        g_model.notice[0] ? g_model.notice : "Could not connect");
+        }
         return RB_PLUGIN_OK;
     }
-    if (!wifi_model_validate_password(g_pass, err, (uint32_t)sizeof err)) {
-        rb_mem_zero(g_pass, (uint32_t)sizeof g_pass);
-        rb->splashf(RB_HZ * 2, "%s", err);
-        return RB_PLUGIN_OK;
-    }
-
-    {
-        struct ui_progress progress;
-        char start[96];
-
-        rb->snprintf(start, sizeof start, "Y2 is connecting to %s...", ssid);
-        progress.fallback = start;
-        rb->splashf(0, "%s", start);
-        ok = wifi_model_connect_job(&g_model, net_idx, g_pass, ui_job_progress, &progress);
-    }
-    /* Wipe the passphrase before waiting on the 2-second result splash. */
-    rb_mem_zero(g_pass, (uint32_t)sizeof g_pass);
-
-    if (ok) {
-        rb->splashf(RB_HZ * 2, "Connected to %s", ssid);
-    } else {
-        rb->splashf(RB_HZ * 2, "%s",
-                    g_model.notice[0] ? g_model.notice : "Could not connect");
-    }
-    return RB_PLUGIN_OK;
 }
 
 /* Ask confirmation before joining an open unsaved network.

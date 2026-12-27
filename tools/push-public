@@ -37,6 +37,38 @@ git read-tree master
 git ls-tree -r "$base" -- games/clickwheel-games updater.png .gitattributes |
     git update-index --index-info
 
+# A tracked symlink whose target is not in this copy (for example a link to a
+# skill kept only on this computer) would reach GitHub dangling; mirror copies
+# cannot follow it. Drop those links from the public copy.
+dangling=$(python3 - <<'PY'
+import posixpath, subprocess
+entries = subprocess.check_output(["git", "ls-files", "-s"], text=True).splitlines()
+paths, links = set(), []
+for line in entries:
+    meta, path = line.split("\t", 1)
+    mode, sha, _stage = meta.split()
+    paths.add(path)
+    if mode == "120000":
+        links.append((path, sha))
+bad = []
+for path, sha in links:
+    target = subprocess.check_output(["git", "cat-file", "-p", sha]).decode("utf-8", "surrogateescape").rstrip("\n")
+    if target.startswith("/"):
+        bad.append(path)
+        continue
+    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+    if resolved in ("..", "") or resolved.startswith("../") or not (
+        resolved in paths or any(p.startswith(resolved + "/") for p in paths)
+    ):
+        bad.append(path)
+if bad:
+    print("\n".join(bad))
+PY
+)
+if [ -n "$dangling" ]; then
+    printf '%s\n' "$dangling" | git update-index --force-remove --stdin
+fi
+
 tree=$(git write-tree)
 
 # Checks. The players download the zips from here, so they may never go missing.

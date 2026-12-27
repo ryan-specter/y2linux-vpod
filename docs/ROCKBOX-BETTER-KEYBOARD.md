@@ -26,16 +26,16 @@ It sits in `firmware/rockbox-plugins/` with the other native add-ons.
 | Button | Action in the tray |
 | --- | --- |
 | Wheel | Move one key per click (stops at both ends) |
-| Center | Type the selected key |
-| Center held (0.6 s) | Finish (same as `Done`) |
+| Center | Type the selected key (holding it does nothing more) |
 | Play/Pause | Change the set: abc → ABC → 123 → abc |
-| Next | Type a space |
+| Next | Finish, the same as `Done` |
 | Previous | Delete one character; held (a quick repeat), clear all |
 | Menu | Leave without a change |
 
-Rockbox's keyboard button map (`CONTEXT_KEYBOARD`, `apps/keymaps/keymap-ipod.c`)
-sends these as `ACTION_KBD_UP/DOWN/SELECT/DONE/RIGHT/LEFT/ABORT`; the Center
-release is `ACTION_KBD_MORSE_SELECT` whatever the Morse setting is.
+Every set has its own space key. Rockbox's keyboard button map
+(`CONTEXT_KEYBOARD`, `apps/keymaps/keymap-ipod.c`) sends these as
+`ACTION_KBD_UP/DOWN/SELECT/DONE/RIGHT/LEFT/ABORT`; the Center release is
+`ACTION_KBD_MORSE_SELECT` whatever the Morse setting is.
 
 ## Use from other plugins
 
@@ -71,10 +71,11 @@ text input.
 ## Checks
 
 - Host: `make -C firmware/rockbox-plugins test` — `test_better_keyboard: ok`
-  covers every control, set switching, the lowercase wide keys, held Center and
-  held Previous, Menu leaving the caller's text unchanged, More with accept and
-  cancel, the `size` limit, all 95 printable ASCII characters, the font fallback
-  and the add-on entry point.
+  covers every control, set switching, the lowercase wide keys, Next finishing
+  without a space, held Center typing once without finishing, held Previous,
+  Menu leaving the caller's text unchanged, More with accept and cancel, the
+  `size` limit, all 95 printable ASCII characters, the font fallback and the
+  add-on entry point.
 - ARM: `build/better_keyboard.rock` built in `vpod-arm:latest` with
   `arm-linux-gnueabihf-gcc`; 3532 bytes, Rockbox 4.0 ipod6g header verified
   (`api 0x66c`), no undefined symbols (no libgcc calls).

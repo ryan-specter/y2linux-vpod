@@ -32,6 +32,7 @@ static char dlg_message[72];
 static char dlg_detail[64];
 static char job_ssid[64];
 static uint8_t pending_connect, pending_forget;
+static uint8_t password_to_confirm, password_reopen, password_choice;
 static void (*go_on)(void); /* what another extension waits for a network with */
 
 static void show_result(const char *message, const char *detail)
@@ -336,7 +337,10 @@ static const char *dlg_detail_text(const struct rv_context *ctx)
 static void password_opened(const struct rv_context *ctx)
 {
     (void)ctx;
-    kb_reset(&wifi_kb, KB_SECRET);
+    if (!password_reopen)
+        kb_reset(&wifi_kb, KB_SECRET);
+    password_reopen = 0;
+    password_to_confirm = 0;
     kb_show(&wifi_kb, self);
 }
 
@@ -344,7 +348,8 @@ static void password_closed(const struct rv_context *ctx)
 {
     (void)ctx;
     kb_hide(&wifi_kb);
-    kb_wipe(&wifi_kb);
+    if (!password_to_confirm)
+        kb_wipe(&wifi_kb);
 }
 
 static void password_draw(const struct rv_context *ctx, int width, int height)
@@ -361,13 +366,45 @@ static int password_input(const struct rv_context *ctx, const struct rv_input *i
 
     (void)ctx;
     if (r == KB_DONE) {
+        if (!wifi_kb.text[0]) {
+            rv_ui_pop(self);
+            return 1;
+        }
+        password_to_confirm = 1;
+        password_choice = 0xff;
+        radio_copy(dlg_message, sizeof dlg_message, T(password_connect));
+        radio_copy(dlg_detail, sizeof dlg_detail,
+                   join_idx < model.net_count ? model.nets[join_idx].ssid : "");
+        rv_ui_pop(self);
+        rv_ui_push(self, "wifi-password-confirm", NULL);
+        return 1;
+    }
+    if (r == KB_CHANGED)
+        rv_ui_invalidate(self, NULL);
+    return r != KB_IGNORED;
+}
+
+static int password_confirm_chosen(const struct rv_context *ctx, uint32_t button)
+{
+    (void)ctx;
+    password_choice = (uint8_t)button;
+    return 1;
+}
+
+static void password_confirm_closed(const struct rv_context *ctx)
+{
+    uint8_t choice = password_choice;
+
+    (void)ctx;
+    password_to_confirm = 0;
+    password_choice = 0xff;
+    if (choice == 0) {
         char password[KB_MAX + 1];
         int had = 0;
 
         radio_copy(password, sizeof password, wifi_kb.text);
         had = password[0] != 0;
         kb_wipe(&wifi_kb);
-        rv_ui_pop(self);
         if (had) {
             start_join(join_idx, password);
         } else {
@@ -380,11 +417,12 @@ static int password_input(const struct rv_context *ctx, const struct rv_input *i
             for (i = 0; i < sizeof password; i++)
                 p[i] = 0;
         }
-        return 1;
+    } else if (choice == 1) {
+        password_reopen = 1;
+        page_push(self, "wifi-password");
+    } else {
+        kb_wipe(&wifi_kb);
     }
-    if (r == KB_CHANGED)
-        rv_ui_invalidate(self, NULL);
-    return r != KB_IGNORED;
 }
 
 static int result_ok(const struct rv_context *ctx, uint32_t button)
@@ -397,6 +435,8 @@ static int result_ok(const struct rv_context *ctx, uint32_t button)
 static const rv_text_id saved_buttons[] = {RV_TEXT(connect), RV_TEXT(forget), RV_TEXT_STOCK(cancel)};
 static const rv_text_id one_ok[] = {RV_TEXT(ok)};
 static const rv_text_id join_buttons[] = {RV_TEXT(join), RV_TEXT_STOCK(cancel)};
+static const rv_text_id password_buttons[] = {RV_TEXT(connect), RV_TEXT(change_password),
+                                               RV_TEXT(back_to_list)};
 
 static const struct rv_context_row list_menu[] = {
     RV_CONTEXT_ROW(RV_ROW_ACTION(RV_TEXT(scan_networks), ctx_scan)),
@@ -421,6 +461,11 @@ static const struct rv_screen screens[] = {
     WORKING_PAGE("wifi-working", RV_TEXT(menu_cancels)),
     RV_SCREEN_CANVAS("wifi-password", RV_TEXT(wifi), password_draw, password_input,
                      .opened = password_opened, .closed = password_closed),
+    RV_SCREEN_DIALOG("wifi-password-confirm", RV_TEXT(wifi), 0, 0,
+                     password_buttons, password_confirm_chosen, .dialog.initial = 0,
+                     .dialog.message_text = dlg_message_text,
+                     .dialog.detail_text = dlg_detail_text,
+                     .closed = password_confirm_closed),
     RV_SCREEN_DIALOG("wifi-result", RV_TEXT(wifi), 0, 0,
                      one_ok, result_ok, .dialog.initial = 0,
                      .dialog.message_text = dlg_message_text,

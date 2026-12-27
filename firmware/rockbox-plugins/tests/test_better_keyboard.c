@@ -123,9 +123,9 @@ static int mock_get_action(int context, int timeout)
 {
     last_context = context;
     (void)timeout;
+    poll_calls++;
     if (action_head < action_tail)
         return actions[action_head++];
-    poll_calls++;
     return RB_ACTION_NONE;
 }
 
@@ -204,11 +204,10 @@ static void type_key(int set, int index)
     queue_push(RB_ACTION_KBD_MORSE_SELECT);
 }
 
-/* Finish by holding Center (no following action = release never comes in time). */
-static void finish_hold(void)
+/* Finish with Next, which dismisses the keyboard without typing a space. */
+static void finish_next(void)
 {
-    queue_push(RB_ACTION_KBD_SELECT);
-    /* No release action: the mock returns 0 and ticks until the hold ends. */
+    queue_push(RB_ACTION_KBD_RIGHT);
 }
 
 static void test_controls(void)
@@ -223,9 +222,9 @@ static void test_controls(void)
     queue_push(RB_ACTION_KBD_DOWN);
     queue_push(RB_ACTION_KBD_SELECT);
     queue_push(RB_ACTION_KBD_MORSE_SELECT);
-    finish_hold();
+    finish_next();
     rc = bk_input(text, (int)sizeof text, "Search");
-    check(rc == 0, "typing a letter then holding Center returns 0");
+    check(rc == 0, "typing a letter then Next returns 0");
     check(!strcmp(text, "c"), "two clicks of the wheel then Center types c");
     check(seen_string("Search"), "title is drawn");
     check(seen_string("space") && !seen_string("SPACE"), "the wide key reads space in small letters");
@@ -242,7 +241,7 @@ static void test_controls(void)
     setup();
     strcpy(text, "");
     type_key(1, 0);                 /* ABC, first key = A */
-    finish_hold();
+    finish_next();
     rc = bk_input(text, (int)sizeof text, "T");
     check(rc == 0 && !strcmp(text, "A"), "Play then Center types A from ABC");
     check(seen_string("ABC"), "the ABC set name is shown");
@@ -251,7 +250,7 @@ static void test_controls(void)
     setup();
     strcpy(text, "");
     type_key(2, 0);                 /* 123, first key = 1 */
-    finish_hold();
+    finish_next();
     rc = bk_input(text, (int)sizeof text, "T");
     check(rc == 0 && !strcmp(text, "1"), "two Plays then Center types 1 from 123");
     check(seen_string("123") && seen_string("More"), "123 and More are drawn in the 123 set");
@@ -259,18 +258,17 @@ static void test_controls(void)
           seen_string("[") && seen_string("#") && seen_string("="),
           "the 123 set shows its signs");
 
-    /* Next types a space; Previous deletes one; held Previous clears. */
+    /* Next finishes without adding a space; Previous deletes; held Previous clears. */
     setup();
     strcpy(text, "ab");
     queue_push(RB_ACTION_KBD_RIGHT);
-    finish_hold();
     rc = bk_input(text, (int)sizeof text, "T");
-    check(rc == 0 && !strcmp(text, "ab "), "Next types a space");
+    check(rc == 0 && !strcmp(text, "ab"), "Next finishes without adding a space");
 
     setup();
     strcpy(text, "abc");
     queue_push(RB_ACTION_KBD_LEFT);
-    finish_hold();
+    finish_next();
     rc = bk_input(text, (int)sizeof text, "T");
     check(rc == 0 && !strcmp(text, "ab"), "Previous deletes one character");
 
@@ -278,7 +276,7 @@ static void test_controls(void)
     strcpy(text, "abcdef");
     queue_push(RB_ACTION_KBD_LEFT);
     queue_push(RB_ACTION_KBD_LEFT);     /* the quick repeat of a hold */
-    finish_hold();
+    finish_next();
     rc = bk_input(text, (int)sizeof text, "T");
     check(rc == 0 && !strcmp(text, ""), "held Previous clears the text");
 
@@ -293,13 +291,17 @@ static void test_controls(void)
     check(rc == -1, "Menu returns -1");
     check(!strcmp(text, "keep me"), "Menu leaves the caller's text unchanged");
 
-    /* Held Center means Done, without typing the selected key. */
+    /* Holding Center never finishes: its release types the key once. */
     setup();
     strcpy(text, "x");
-    finish_hold();
+    queue_push(RB_ACTION_KBD_SELECT);
+    queue_push_n(RB_ACTION_NONE, 80);   /* held for many ticks */
+    queue_push(RB_ACTION_KBD_MORSE_SELECT);
+    finish_next();
     rc = bk_input(text, (int)sizeof text, "T");
-    check(rc == 0 && !strcmp(text, "x"), "held Center finishes without typing");
-    check(poll_calls > 0, "held Center waited for the release");
+    check(rc == 0 && !strcmp(text, "xa"),
+          "held Center types once on release and does not finish");
+    check(poll_calls >= 80, "held Center waited for its release");
 
     /* The selection stops at both ends of a set. */
     setup();
@@ -308,7 +310,7 @@ static void test_controls(void)
     queue_push(RB_ACTION_KBD_UP);           /* already at the first key */
     queue_push(RB_ACTION_KBD_SELECT);
     queue_push(RB_ACTION_KBD_MORSE_SELECT);
-    finish_hold();
+    finish_next();
     rc = bk_input(text, (int)sizeof text, "T");
     check(rc == 0 && !strcmp(text, "aa"), "Previous above the first key stays on it");
 
@@ -394,21 +396,21 @@ static void test_all_characters(void)
         setup();
         strcpy(out1, "");
         type_key(set, key);
-        finish_hold();
+        finish_next();
         rc = bk_input(out1, (int)sizeof out1, "T");
         if (rc != 0 || strcmp(out1, (char[]){ (char)c, 0 })) {
             fprintf(stderr, "FAIL: typing character %d (%c) gave \"%s\" rc %d\n", c, c, out1, rc);
             fail_count++;
         }
 
-        /* Space also comes from the next button. */
+        /* Next finishes instead of typing a space. */
         if (c == ' ') {
             setup();
-            strcpy(out2, "");
+            strcpy(out2, "ab");
             queue_push(RB_ACTION_KBD_RIGHT);
-            finish_hold();
             rc = bk_input(out2, (int)sizeof out2, "T");
-            check(rc == 0 && !strcmp(out2, " "), "Next types a space too");
+            check(rc == 0 && !strcmp(out2, "ab"),
+                  "Next finishes without adding a space");
         }
     }
 }
@@ -422,7 +424,7 @@ static void test_font_fallback(void)
     setup();
     char_w = 8;
     strcpy(text, "");
-    finish_hold();
+    finish_next();
     check(bk_input(text, (int)sizeof text, "T") == 0, "wide font still accepts");
     check(font_calls > 0 && int_font == RB_FONT_SYSFIXED,
           "a wide theme font falls back to the built-in fixed font");
@@ -438,7 +440,7 @@ static void test_plugin(void)
     queue_push(RB_ACTION_KBD_DOWN);
     queue_push(RB_ACTION_KBD_SELECT);
     queue_push(RB_ACTION_KBD_MORSE_SELECT);
-    finish_hold();
+    finish_next();
     check(plugin_start(NULL) == RB_PLUGIN_OK, "plugin_start returns OK");
     check(!strcmp(last_splash, "Typed: b"), "the add-on shows what was typed");
 
@@ -447,7 +449,6 @@ static void test_plugin(void)
     memset(text, 'x', sizeof text);
     text[3] = 0;
     queue_push(RB_ACTION_KBD_RIGHT);
-    finish_hold();
     check(bk_input(text, 4, "T") == 0 && strlen(text) == 3, "the size limit is respected");
 }
 

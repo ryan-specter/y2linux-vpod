@@ -10,7 +10,9 @@
  *
  * The page keeps a struct ir_entry, draws it with ir_entry_screen() or
  * ir_entry_tray(), hands every key to ir_entry_key() and asks ir_entry_held()
- * when IR_ENTRY_WAIT ran out. Menu is the page's own.
+ * when IR_ENTRY_WAIT ran out. Menu is the page's own. Next finishes a text
+ * field (and types a space in a live search); holding OK never finishes it or
+ * changes what a press typed.
  *
  * Include linux/input.h, sys/ioctl.h, iridium-list.h and iridium-charset.h first.
  */
@@ -36,7 +38,7 @@ struct ir_entry {
     int live;                           /* a search whose results follow every letter:
                                          * capitals that type small letters, no key to
                                          * delete or to finish */
-    int down, typed;                    /* the button that may be held, and whether it typed */
+    int down;                           /* Previous, the only button that acts when held */
     long long since;
 };
 
@@ -89,7 +91,6 @@ IR_LIST_FN void ir_entry_type(struct ir_entry *e, char c)
         return;
     e->text[e->len++] = c;
     e->text[e->len] = 0;
-    e->typed = 1;
 }
 
 /* Take the last letter away, which may be more than one byte long. */
@@ -100,16 +101,16 @@ IR_LIST_FN void ir_entry_delete(struct ir_entry *e)
 }
 
 /* A key was pressed (its evdev code). The wheel moves the lens and stops at
- * both ends, Center types, Next types a space, Previous deletes and Play/Pause
- * brings the next set. Returns 1 when the text is finished. */
+ * both ends, Center types, Next finishes a text field (or types a space in a
+ * live search), Previous deletes and Play/Pause brings the next set. Returns 1
+ * when the text is finished. */
 IR_LIST_FN int ir_entry_key(struct ir_entry *e, int code, long long now)
 {
     const char *keys = ir_entry_keys(e);
     char key = keys[e->pick];
     int last = (int)strlen(keys) - 1;
 
-    e->typed = 0;
-    e->down = code == KEY_ENTER || code == KEY_LEFT ? code : 0;
+    e->down = code == KEY_LEFT ? code : 0;
     e->since = now;
     switch (code) {
     case KEY_UP: e->pick--; break;
@@ -128,7 +129,11 @@ IR_LIST_FN int ir_entry_key(struct ir_entry *e, int code, long long now)
             e->set = ir_charset_after_char(e->set, key);
         }
         break;
-    case KEY_RIGHT: case KEY_NEXTSONG: ir_entry_type(e, ' '); break;
+    case KEY_RIGHT: case KEY_NEXTSONG:
+        if (!e->live)
+            return 1;
+        ir_entry_type(e, ' ');
+        break;
     case KEY_LEFT: ir_entry_delete(e); break;
     case KEY_PLAYPAUSE:
         e->set = (e->set + 1) % IR_CHARSET_COUNT;
@@ -145,9 +150,10 @@ IR_LIST_FN int ir_entry_key(struct ir_entry *e, int code, long long now)
     return 0;
 }
 
-/* Is the button of the last press still down? Previous held empties the text.
- * Center held finishes it, without the letter that the press typed: returns 1
- * then. fd: the page's n input devices. */
+/* Is Previous, the only button that acts when held, still down? A long press
+ * empties the text. Center and Next never act on a hold: their press is the
+ * only event that types a character or finishes the entry. fd: the page's n
+ * input devices. */
 IR_LIST_FN int ir_entry_held(struct ir_entry *e, const int *fd, int n, long long now)
 {
     int down = 0, code = e->down;
@@ -163,14 +169,9 @@ IR_LIST_FN int ir_entry_held(struct ir_entry *e, const int *fd, int n, long long
     e->down = 0;
     if (!down)
         return 0;
-    if (code == KEY_LEFT) {
-        e->len = 0;
-        e->text[0] = 0;
-        return 0;
-    }
-    if (e->typed)
-        ir_entry_delete(e);
-    return !e->live;
+    e->len = 0;
+    e->text[0] = 0;
+    return 0;
 }
 
 /* Draw the tray over the page: the end of shown (the text, or stars for it), the
@@ -258,9 +259,9 @@ IR_LIST_FN void ir_entry_screen(const struct ir_canvas *c, const char *title, co
     /* what the buttons do */
     snprintf(next, sizeof next, "{PLAY}: %s", IR_CHARSET_NAMES[(e->set + 1) % IR_CHARSET_COUNT]);
     ir_text(c, &UI_SMALL, 60, 118, next, pal->ink_soft, 100);
-    ir_text(c, &UI_SMALL, 172, 118, "Hold {OK}: Done", pal->ink_soft, 140);
+    ir_text(c, &UI_SMALL, 172, 118, e->live ? "{NEXT}: space" : "{NEXT}: Done", pal->ink_soft, 140);
     ir_text(c, &UI_SMALL, 60, 138, "{PREV}: delete", pal->ink_soft, 100);
-    ir_text(c, &UI_SMALL, 172, 138, "{NEXT}: space", pal->ink_soft, 140);
+    ir_text(c, &UI_SMALL, 172, 138, "{OK}: type", pal->ink_soft, 140);
 
     ir_entry_tray(c, e, shown, now);
 }

@@ -13,8 +13,6 @@
 #define BK_COLS       8            /* a power of two: row = i >> 3, col = i & 7 */
 #define BK_CELL_W     (BK_SCREEN_W >> 3)
 #define BK_TEXT_MAX   512          /* working buffer in .bss */
-#define BK_HOLD_TICKS 60           /* Center held 0.6 s means Done */
-#define BK_POLL_TICKS 10
 #define BK_REPEAT_TICKS 30         /* a second Previous this soon is a hold */
 
 /* One working copy of the text, so Menu leaves the caller's buffer alone. */
@@ -240,7 +238,9 @@ int bk_input(char *text, int size, const char *title)
                 sel++;
             break;
         case RB_ACTION_KBD_RIGHT:
-            bk_append(bk_work, &len, cap + 1u, ' ');
+            /* Next finishes the entry; space is a key of every set. */
+            done = 1;
+            ret = 0;
             break;
         case RB_ACTION_KBD_LEFT: {
             /* One press deletes one character. Held, the next repeat comes
@@ -268,38 +268,17 @@ int bk_input(char *text, int size, const char *title)
             ret = -1;
             break;
         case RB_ACTION_KBD_SELECT: {
-            /* Center: wait for its release to tell a short press from a hold.
-             * The release is ACTION_KBD_MORSE_SELECT (Select|Release in
+            /* Center types on release. Holding it never finishes the entry;
+             * the release is ACTION_KBD_MORSE_SELECT (Select|Release in
              * Rockbox's keyboard map), whatever the Morse setting is. */
-            int waited = 0, released = 0;
+            int released = 0;
 
-            while (waited < BK_HOLD_TICKS) {
-                int a = rb->get_action(RB_CONTEXT_KEYBOARD, BK_POLL_TICKS);
-                if (a == RB_ACTION_KBD_MORSE_SELECT || a == RB_ACTION_KBD_SELECT) {
+            while (!released) {
+                int a = rb->get_action(RB_CONTEXT_KEYBOARD, RB_HZ);
+                if (a == RB_ACTION_KBD_MORSE_SELECT || a == RB_ACTION_KBD_SELECT)
                     released = 1;
-                    break;
-                }
-                if (a == 0) {
-                    waited += BK_POLL_TICKS;
-                    continue;
-                }
-                /* Another button while Select is down: keep it for later. */
-                if (a != RB_ACTION_NONE)
-                    pending = a;
-            }
-            if (!released) {
-                /* Held Center means Done. Consume the release so it does not
-                 * look like a new press on the next loop. */
-                int i;
-
-                for (i = 0; i < 10; i++) {
-                    int a = rb->get_action(RB_CONTEXT_KEYBOARD, BK_POLL_TICKS);
-                    if (a == RB_ACTION_KBD_MORSE_SELECT || a == RB_ACTION_KBD_SELECT)
-                        break;
-                }
-                done = 1;
-                ret = 0;
-                break;
+                else if (a != RB_ACTION_NONE && a != RB_ACTION_UNKNOWN)
+                    pending = a; /* another button while Center is down */
             }
             if (bk_is_more(set, sel)) {
                 /* The whole of Rockbox's own keyboard, with the text so far. */

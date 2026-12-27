@@ -133,6 +133,8 @@ static struct kbd_script kbd_queue[16];
 static int kbd_head;
 static int kbd_tail;
 static int kbd_was_zeroed;
+static char kbd_initials[16][80];
+static int kbd_open_count;
 
 static enum rb_yesno_res yesno_queue[16];
 static int yesno_head;
@@ -162,6 +164,7 @@ static void ui_mock_reset(void)
     last_menu_count = 0;
     kbd_head = kbd_tail = 0;
     kbd_was_zeroed = 1;
+    kbd_open_count = 0;
     yesno_head = yesno_tail = 0;
     last_yesno_nb = 0;
     splash_len = 0;
@@ -370,6 +373,11 @@ static int mock_kbd_input(char *buffer, int buflen, unsigned short *kbd)
     for (i = 0; i < buflen; i++) {
         if (buffer[i] != 0)
             kbd_was_zeroed = 0;
+    }
+    if (kbd_open_count < 16) {
+        snprintf(kbd_initials[kbd_open_count], sizeof kbd_initials[kbd_open_count],
+                 "%.79s", buffer);
+        kbd_open_count++;
     }
     if (kbd_head < kbd_tail) {
         struct kbd_script s = kbd_queue[kbd_head++];
@@ -775,8 +783,10 @@ static void test_plugin_e2e_full_flow(void)
     push_action(RB_ACTION_STD_NEXT); /* sel = 4 (Neighbor5G) */
     push_action(RB_ACTION_STD_OK);
     push_kbd(0, "short");            /* rejected locally */
+    push_menu(0);                    /* tray: Connect */
     push_action(RB_ACTION_STD_OK);
     push_kbd(0, "supersecret1");     /* accepted -> joins Neighbor5G */
+    push_menu(0);                    /* tray: Connect */
 
     /* 3. After join refresh, nb=4 so sel clamped from 4 to 3 (OldCafe).
      *    Move two rows up to Row 1 ("Scan Networks") and rescan so FreeWiFi
@@ -1025,6 +1035,60 @@ static void test_plugin_modals_and_cancellations(void)
     check(saw_refresh_splash == 1, "context Refresh splash");
 }
 
+/* The password confirm tray: Change Password keeps the text, Back to List
+ * and an empty entry join nothing and wipe the buffer. */
+static void test_plugin_password_tray(void)
+{
+    int i, joins = 0;
+
+    radio_mock_reset();
+    ui_mock_reset();
+    op_reply[RB_OP_WIFI_STATE] = "DISCONNECTED\t\t\n";
+    op_reply[RB_OP_WIFI_SAVED] = "";
+    op_reply[RB_OP_WIFI_SCAN] = "aa:bb:cc:dd:ee:01\t-55\t1\tSecNet\n";
+    op_reply[RB_OP_WIFI_JOIN] = "ok\n";
+
+    push_action(RB_ACTION_STD_NEXT); /* Scan Networks */
+    push_action(RB_ACTION_STD_OK);
+    push_action(RB_ACTION_STD_NEXT); /* SecNet */
+    push_action(RB_ACTION_STD_OK);
+    push_kbd(0, "preserved1");
+    push_menu(1);                    /* Change Password */
+    push_kbd(0, "changed123");
+    push_menu(0);                    /* Connect */
+
+    /* After the join refresh the list is back to the status and scan rows
+     * (sel clamped to 1), so scan and open SecNet again: Back to List, then an
+     * empty entry, then exit. */
+    push_action(RB_ACTION_STD_OK);   /* row 1 Scan Networks */
+    push_action(RB_ACTION_STD_NEXT); /* row 2 SecNet */
+    push_action(RB_ACTION_STD_OK);
+    push_kbd(0, "backpass1");
+    push_menu(2);                    /* Back to List */
+    push_action(RB_ACTION_STD_OK);
+    push_kbd(0, "");                /* empty password: straight back, no tray */
+
+    check(plugin_start(NULL) == RB_PLUGIN_OK, "password tray flow exits OK");
+    check(kbd_open_count == 4, "four keyboard opens (first, change, back, empty)");
+    check(kbd_initials[0][0] == 0, "first password field starts empty");
+    check(strcmp(kbd_initials[1], "preserved1") == 0,
+          "Change Password reopens with the text kept");
+    check(kbd_initials[2][0] == 0, "Back to List wipes the password");
+    check(kbd_initials[3][0] == 0, "failed connection wipes the password");
+    check(strcmp(last_menu_title, "Connect to SecNet?") == 0, "tray asks to connect");
+    check(last_menu_count == 3, "tray has three choices");
+    check(strcmp(last_menu_items[0], "Connect") == 0, "tray[0] Connect");
+    check(strcmp(last_menu_items[1], "Change Password") == 0, "tray[1] Change Password");
+    check(strcmp(last_menu_items[2], "Back to List") == 0, "tray[2] Back to List");
+    for (i = 0; i < radio_log_len; i++)
+        if (radio_log[i].op == RB_OP_WIFI_JOIN) {
+            joins++;
+            check(strcmp(radio_log[i].req, "SecNet\tchanged123") == 0,
+                  "Connect joins with the changed password");
+        }
+    check(joins == 1, "only Connect joined");
+}
+
 int main(void)
 {
     test_state_parsing();
@@ -1032,6 +1096,7 @@ int main(void)
     test_wpa_validation_and_join();
     test_forget_and_errors();
     test_plugin_e2e_full_flow();
+    test_plugin_password_tray();
     test_plugin_row_formatting();
     test_plugin_modals_and_cancellations();
     test_plugin_no_control_and_sys_events();

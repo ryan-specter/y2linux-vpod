@@ -77,13 +77,34 @@ grep -q '^wifi-power off' "$tmp/log-open" && fail "the setup page switched the r
 pass "radio on, networks listed, open network joins and ends the step"
 
 # 2. A locked network: Select opens it, nine Selects type nine characters,
-#    Right finishes, the key goes to the ctl on stdin (never argv), and the
-#    connection ends the page.
-run "ssssssssssr" locked
+#    Next confirms them without adding a space, the confirm tray starts on
+#    Connect, the key goes to the ctl on stdin (never argv), and the connection
+#    ends the page.
+run "ssssssssssrs" locked
 [ "$(cat "$tmp/rc-locked")" = 0 ] || fail "joining a locked network did not end the page with 0"
 grep -qx 'join Home pwlen 9' "$tmp/log-locked" ||
     { cat "$tmp/log-locked" >&2; fail "the locked network was not joined with its password"; }
 pass "locked network asks for the password and ends the step"
+
+# The confirm tray: Change Password reopens the keyboard with the text kept,
+# and Connect then joins it.
+run "ssssssssssrusrs" changed
+[ "$(cat "$tmp/rc-changed")" = 0 ] || fail "changing the password then connecting did not end the page with 0"
+grep -qx 'join Home pwlen 9' "$tmp/log-changed" ||
+    { cat "$tmp/log-changed" >&2; fail "Change Password lost the typed password"; }
+pass "Change Password keeps the text and Connect joins"
+
+# Back to List joins nothing and returns to the network list.
+run "ssssssssssruus" back
+[ "$(cat "$tmp/rc-back")" = 1 ] || fail "Back to List did not return to the list"
+[ "$(grep -c '^join ' "$tmp/log-back")" = 0 ] || fail "Back to List joined a network"
+pass "Back to List returns to the network list without joining"
+
+# Dismissing an empty password field goes straight back to the network list.
+run "sr" empty
+[ "$(cat "$tmp/rc-empty")" = 1 ] || fail "an empty password did not return to the list"
+[ "$(grep -c '^join ' "$tmp/log-empty")" = 0 ] || fail "an empty password joined a network"
+pass "an empty password returns to the network list"
 
 # 3. Menu at once: "set up later" is exit 1, and the radio stays on.
 run "" later
