@@ -65,14 +65,17 @@ SDK 2.6 set no longer loads. `extensions/` holds:
   package (digests and tags in `REPRISE-VERSION`). `lock-screen` is not in the
   set: the iPod's own Extras > Screen Lock does that job, and an owner who wants
   the extension installs it from Get More...;
-- **our own** `wifi`, `bluetooth`, `voice-memos`, `youtube-music`, `credits`,
-  `reprise-update` (Settings → Update RepriseOS, which asks the Iridium menu to
-  fetch a newer release; see `docs/CLASSIC-REPRISE.md`), `power-off`
-  (Settings → Power Off: the guest shows Powering Off, then the host stops
-  the iPod, unmounts, and turns the Y2 off) and
-  `extension-manager`, built from this project's sources (`firmware/rvx/`
-  and `repriseOS-extensions/extensions/`) against the release's RVX SDK.
-  Our own extensions are not in the RepriseOS catalog.
+- **our own** `better-keyboard`, `wifi`, `bluetooth`, `voice-memos`,
+  `youtube-music`, `iridium-credits-help` (Settings → Iridium Credits + Help,
+  next to About), `reprise-update` (Settings → Update RepriseOS, which asks
+  the Iridium menu to fetch a newer release; see `docs/CLASSIC-REPRISE.md`),
+  `power-off` (Settings → Power Off: the guest shows Powering Off, then the
+  host stops the iPod, unmounts, and turns the Y2 off) and `extension-manager`
+  (Get More 0.6.0, with the Apps and Games Get More rows), built from this
+  project's sources (`firmware/rvx/` and `repriseOS-extensions/extensions/`)
+  against the release's RVX SDK. Our own packages are published in our merged
+  catalog under `repriseOS-extensions/packages/`; Better Keyboard is also
+  submitted to the RepriseOS extension catalog (PR #204).
 
 On the player, `iridium-install` and `iridium-extension-catalog` read the same
 RepriseOS catalog URLs as the desktop app. Click-wheel game zips come from
