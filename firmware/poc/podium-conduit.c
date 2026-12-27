@@ -7395,7 +7395,7 @@ int main(void)
      * pass under the iPod's own start-up screen. */
     if (panel.fd >= 0 && ui_open(&panel) == 0) {
         /* Full keeps the Iridium wordmark; a one-firmware package shows Apple. */
-        ir_boot_screen_brand(ui.back, "Starting Iridium", xp_single[0] != '\0');
+        ir_boot_screen_brand(ui.back, "Starting Iridium + vPod", xp_single[0] != '\0');
         ui_present(&panel);
     }
 

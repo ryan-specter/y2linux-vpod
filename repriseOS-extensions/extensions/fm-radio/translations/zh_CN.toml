@@ -1,0 +1,4 @@
+radio = "收音机"
+pane_caption = "收听 FM 收音机"
+fm_error = "无法打开收音机"
+ok = "OK"

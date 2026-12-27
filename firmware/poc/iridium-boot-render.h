@@ -135,12 +135,16 @@ static __attribute__((unused)) void ir_boot_screen_brand(uint32_t *px, const cha
     if (caption)
         ir_text_centred(&c, &UI_HEAD, IR_BOOT_SRC_W / 2, IR_STATUS_BASE, status, 0xFFFFFFu,
                         IR_BOOT_SRC_W - 24);
+    else if (!apple)
+        ir_text_centred(&c, &UI_HEAD, IR_BOOT_SRC_W / 2, IR_STATUS_BASE,
+                        "Powered by Y2Linux", 0xF2F5F8u, IR_BOOT_SRC_W - 24);
 }
 
-/* The boot screen: the logo on the sky and, in white under it, a status line
- * ("Starting Iridium"). The line sits where the iPod puts "Connected", in the
- * same face and size, and the logo where it puts that screen's icon. status
- * may be NULL for the logo alone, centred. */
+/* The boot screen: the chosen brand on the sky and, in white under it, a
+ * status line ("Starting Iridium + vPod" after boot, NULL for clean pre-boot).
+ * The line sits where the iPod puts "Connected", in the same face and size,
+ * and the logo where it puts that screen's icon. status may be NULL for the
+ * logo alone, centred; the non-Apple brand then adds "Powered by Y2Linux". */
 static __attribute__((unused)) void ir_boot_screen(uint32_t *px, const char *status)
 {
     ir_boot_screen_brand(px, status, IR_BOOT_APPLE);

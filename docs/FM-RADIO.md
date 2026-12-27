@@ -1,9 +1,9 @@
 # The FM radio remote in the guest's Radio menu
 
-> **Work in progress, not supported yet (23 December 2026).** FM radio does not play in the iPod
-> software on the Y2. What follows is the model we have, tested on a computer only, and the way we
-> want to go: find out exactly what Apple's iPod Radio Remote and an iPod classic say to each other,
-> then let the Y2's own tuner answer in the remote's place.
+> **Status (27 December 2026).** Iridium's own 1:1 Classic Radio player works on the Y2 (tested
+> 26 December 2026; see below). The emulated Apple Radio Remote path is wired for FM mode On, but
+> live Y2 testing of the iPod software's own Radio screen is still pending. Internal-speaker
+> output while the antenna plug is in is refused by the kernel driver.
 
 The iPod Video's 30-pin connector carries a serial port, and the iPod Radio
 Remote is an accessory that speaks the accessory protocol (iAP) over it. When
@@ -31,13 +31,14 @@ charge of the port and the built-in remote stays silent. Without one the
 built-in remote answers, so a plain player has the radio remote with no
 adapter and no cable.
 
-## Connect FM in the Quick Menu
+## The FM Radio row in the Quick Menu
 
-The Quick Menu (press Menu and Select together in either system) has one top-level row
-for this whole layer: **Connect FM** when the remote is not attached,
-**Disconnect FM** when it is. The row calls `podium-radio-ctl acc-fm on|off`,
-which writes the same state file the Wireless menu writes, so the two
-switches always agree.
+The Quick Menu (press Menu and Select together in either system) has one
+top-level row for this whole layer: **FM Radio**, shown while a plug is in the
+3.5 mm jack. It offers **Off**, **On** and **Alt** and calls
+`podium-radio-ctl fm-mode`, which writes the same state file as the Wireless
+menu, so the switches agree. The low-level `podium-radio-ctl acc-fm on|off`
+verb remains for compatibility and also writes that state file.
 
 The row is deliberately more than an audio source. Turning it on attaches the
 virtual accessory below, and that attachment is what makes the retail
@@ -58,8 +59,8 @@ The accessory is attached when either is true:
 
 - the **FM state is on**: `/data/podium/accessory/fm` (or
   `PODIUM_ACCESSORY_DIR/fm`), line 1 `on`. Two owner-facing switches write
-  it: the Quick Menu's **Connect FM** row and the Wireless menu's FM radio
-  row. Both go through `podium-radio-ctl`, so they cannot disagree. Line 2
+  it: the Quick Menu's **FM Radio** row (mode On) and the Wireless menu's FM
+  radio row. Both go through `podium-radio-ctl`, so they cannot disagree. Line 2
   is the frequency in kHz, which the remote reads when it attaches, and the
   same file is what `acc.c`'s capture reads, so the sound and the remote
   follow each other,
@@ -170,7 +171,7 @@ becomes a status bit or an RDS notification, whichever mask it enabled.
 The **sound** is the platform's capture path: `acc.c` feeds the tuner's audio
 into the guest's PCM as 44.1 kHz stereo, repeating the last frame on an
 underrun so the guest's timing and its recording clock are undisturbed. On the
-first **Connect FM**, `podium-radio-ctl` reads the kernel's
+first time mode **On** attaches the remote, `podium-radio-ctl` reads the kernel's
 `FM Capture` line from `arecord -l` and writes
 `/data/podium/accessory/fm-device` as `alsa:plughw:CARD,DEVICE` (card 0,
 device 2 on the stock Y2). The MT6627 capture runs at 48 kHz; `plughw`
@@ -209,10 +210,9 @@ file source, and `test-present` checks that the menu records
 
 ## Checking it
 
-The Quick Menu row itself is checked by `test-present.sh`, which compiles the
-menu, replays keys and asserts that the USB connection page is reached (the
-Connect FM row is row 0, so the page is one row down) and that a supported
-connection reaches the ctl.
+The Quick Menu rows are checked by `test-present.sh`, which compiles the
+menu, replays keys and checks the USB connection page, the FM Radio
+Off/On/Alt choice, the Alt Continue/Back prompt and the ctl actions.
 
 `firmware/poc/tests/test-dock.sh` compiles `dock.c` and `acc.c` with the
 host compiler and plays the guest's side by hand: framing and its errors,
@@ -238,7 +238,7 @@ authentication refusal are unverified.
 ## Iridium FM player (tested on the Y2, 26 December 2026)
 
 When the emulated Apple Radio Remote does not drive the guest (Rockbox and its
-forks, or when FM mode is set to `iridium`), the Quick Menu **FM Radio** row
+forks, or when FM mode is set to `alt`), the Quick Menu **FM Radio** row
 opens Iridium's own FM player instead:
 
 - The row appears only while a plug is in the 3.5 mm jack (the cable is the
@@ -268,6 +268,69 @@ in the emulator log, screen staying lit on the FM page, and microphone
 recordings beside the Y2: mean -26.7 dB while playing vs -41.3 dB after
 stopping.
 
-Not working yet: the native emulated Apple Radio Remote itself (the guest reads
-our UART frames but sends no TX/ACK), and internal-speaker output while the
-antenna plug is in (refused by the kernel driver above).
+Still unconfirmed on the Y2: the native emulated Apple Radio Remote itself (in
+the 26 December test the guest read our UART frames but sent no TX/ACK), and
+internal-speaker output while the antenna plug is in (refused by the kernel
+driver above).
+
+## Three FM modes, the RepriseOS Radio extension and the Rockbox plugin (27 December 2026)
+
+The single FM layer now has three owner-facing modes:
+
+| Mode | What runs | How it is reached |
+|---|---|---|
+| **Off** | nothing; the emulated Radio Remote is withdrawn | Quick Menu > FM Radio > Off (default for the iPod software) |
+| **On** | the emulated Apple Radio Remote is attached and the iPod's own Radio row appears (live Y2 check pending) | Quick Menu > FM Radio > On |
+| **Alt** | Iridium's 1:1 iPod Classic Radio screen (`podium-radio --fm`) | Quick Menu > FM Radio > Alt (default for Rockbox and its forks) |
+
+The Quick Menu row is offered only while a plug is in the 3.5 mm jack, because
+the cable is the FM antenna. Selecting **Alt** asks `Continue / Back`, stores
+`alt`, then `fm-open` writes `/run/podium/fm-request`; the front end asks
+`--fm-confirm`, stops the guest, runs the FM player, and starts the guest again.
+
+`podium-radio-ctl` speaks the canonical `off`, `on`, `alt` names on `fm-mode`
+and `fm-state`, and still reads the old `native` (on) and `iridium` (alt)
+state-file values. Setting `on` attaches the Radio Remote only when the tuner
+is present and the 3.5 mm jack has a plug; `off` and `alt` detach it. `fm-open`
+succeeds only when the mode is `alt`, the jack has a plug and the tuner or
+capture source is present. The runner's two `0x101` tables (`classic.c` and
+`s5l8702.c`) answer operations 46 `fm-state`, 47 `fm-mode` and 48 `fm-open`.
+
+### RepriseOS Radio extension
+
+`repriseOS-extensions/extensions/fm-radio` (packaged as `fm-radio.rvx`, seeded
+in `firmware/guest/classic-2.0.5/extensions/`) adds a **Radio** row in the
+Main Menu position of Apple's own Radio row and a radio indicator in Now
+Playing. It reads `fm-state` on a timer and shows both only when
+`available=1`, `jack=1` and `mode=alt`; choosing Radio calls `fm-open`. In
+mode `on` the extension stays hidden and the native Apple Radio row owns the
+feature. On a real iPod Classic the `.y2` host marker is absent, so the
+extension makes no host calls and shows neither row nor indicator. The host
+marker is written by `iridium-reprise-sync` (and `tools/make-firmware-disk.py`).
+
+### Rockbox plugin
+
+`firmware/rockbox-plugins/fm_radio.c` builds `fm_radio.rock` with the native
+Rockbox 4.0 `ipod6g` ABI and asks for the same host operations 46 and 48
+through hypercall `0x101`. It never patches Rockbox core. Under **Plugins >
+Applications > FM Radio** it says why when headphones are missing, the tuner is
+missing, or the mode is Off/On, and otherwise asks the front end to open the
+Classic Radio screen. The plugin is packed as a native Rockbox add-on for
+matching builds (`install-vpod.py` checks its header before installing) and in
+the Rockbox add-on catalog. Stock Rockbox 4.0 (the Rockbox-6G flavour) matches
+and gets `fm_radio.rock`. RockPod uses plugin API 280 and does not get this
+plugin; PodBox 26.12.19 has no plugin loader. In those forks the owner still
+reaches FM Alt from the Quick Menu's **FM Radio** row.
+
+Host checks on 27 December 2026 (no Y2 attached):
+
+- `firmware/rockbox-plugins`: `make test` passes, including 46 checks in
+  `test_fm_radio`; `fm_radio.rock`'s header matches stock Rockbox 4.0 ipod6g.
+- `repriseOS-extensions/extensions/fm-radio/tests/test_fm_state.c` passes.
+- `firmware/poc/tests/test-present.sh` passes the mode, jack, attach/detach and
+  `fm-open` checks.
+- `firmware/poc/tests/test-y2-host.sh` passes with `fm-radio` marked.
+
+Live Y2 testing of the new Radio row, Now Playing indicator and Rockbox plugin
+is still to be done: the Y2 was not reachable over Wi-Fi SSH on 27 December
+2026.

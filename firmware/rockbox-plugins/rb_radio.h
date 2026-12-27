@@ -53,6 +53,10 @@ enum rb_radio_op {
     RB_OP_THEMES_INFO    = 43,
     RB_OP_THEMES_PREVIEW = 44,
     RB_OP_THEMES_GET     = 45,
+    /* FM radio: state, mode (off|on|alt) and opening Iridium's Radio GUI. */
+    RB_OP_FM_STATE       = 46,
+    RB_OP_FM_MODE        = 47,
+    RB_OP_FM_OPEN        = 48,
 };
 
 /* A host job started with rb_radio_job_start(). */

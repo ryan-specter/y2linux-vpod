@@ -52,9 +52,11 @@
 #   acc-fm on|off            present (or withdraw) the FM radio remote; the guest tunes
 #   fm-state                 available, jack, mode, tuner power, kHz, signal, stereo
 #   fm-jack                  1 when a plug is in the 3.5mm jack (the FM antenna)
-#   fm-mode [native|iridium] print or choose the FM mode: native = the guest's
-#                            own Radio screen through the virtual remote; iridium
-#                            = Iridium's own FM player
+#   fm-mode [off|on|alt]     print or choose the FM mode: off = no remote;
+#                            on = the guest's own Radio screen through the
+#                            virtual remote; alt = Iridium's own FM player.
+#                            Old state values native (on) and iridium (alt) are
+#                            still read.
 #   mic-source [internal|bluetooth]  print or choose the microphone preference
 #   mic-refresh              re-pick the microphone capture device for the
 #                            preference, with fallback to the other source
@@ -369,13 +371,41 @@ fm_jack() {
     return 1
 }
 
-# native: the emulated iPod Radio Remote; iridium: the Iridium FM player.
-# The default follows the guest: Rockbox and forks get the Iridium player,
-# the iPod software gets its own Radio screen.
+# Canonical modes: off, on (the emulated Apple Radio Remote, the iPod's own
+# Radio screen) and alt (Iridium's 1:1 Classic Radio player). Older state
+# files may say native (on) or iridium (alt); read both.
+fm_mode_canon() {
+    case "${1:-}" in
+    off) printf 'off\n';;
+    on|native) printf 'on\n';;
+    alt|iridium) printf 'alt\n';;
+    *) return 1;;
+    esac
+}
+
+# Attach or withdraw the emulated Radio Remote. Keeps the last heard
+# frequency on line 2 so the menu switch and the guest stay in step.
+fm_remote_state() {
+    want=$1
+    prev=$(sed -n 2p "$ACC_DIR/fm" 2>/dev/null | tr -d ' \r') || :
+    case "${prev:-}" in ''|*[!0-9]*) prev=98500;; esac
+    state_write "$ACC_DIR/fm" "$want" "$prev" || return 1
+    if [ "$want" = on ] && [ -z "${PODIUM_FM_CAPTURE:-}" ] && [ ! -s "$ACC_DIR/fm.pcm" ]; then
+        # acc.c opens an ALSA source when one is named; record the kernel's
+        # capture so the guest's radio app gets the sound, not just a label.
+        dev=$(capture_device fm) || dev=
+        [ -n "$dev" ] && state_write "$ACC_DIR/fm-device" "$dev" 2>/dev/null || :
+    fi
+    return 0
+}
+
+# The default follows the guest: Rockbox and forks get Alt (Iridium's player),
+# the iPod software gets Off until On (native Radio) or Alt is chosen.
 fm_mode_now() {
     v=$(state_read "$FM_MODE_FILE" '')
-    case "$v" in native|iridium) printf '%s\n' "$v"; return;; esac
-    case "$(guest_now)" in rockbox|rockbox:*) printf 'iridium\n';; *) printf 'native\n';; esac
+    canon=$(fm_mode_canon "$v" 2>/dev/null) || canon=
+    if [ -n "$canon" ]; then printf '%s\n' "$canon"; return; fi
+    case "$(guest_now)" in rockbox|rockbox:*) printf 'alt\n';; *) printf 'off\n';; esac
 }
 
 fm_state_print() {
@@ -959,9 +989,21 @@ fm-jack)
     fm_jack && echo 1 || echo 0;;
 fm-mode)
     if [ $# -ge 2 ]; then
-        case "$2" in native|iridium) ;; *) fail usage;; esac
-        state_write "$FM_MODE_FILE" "$2" || fail "could not save the FM radio mode"
-        ok
+        canon=$(fm_mode_canon "$2") || fail usage
+        if [ "$canon" = on ]; then
+            case "$(guest_now)" in
+                rockbox|rockbox:*)
+                    fail "Rockbox has no FM radio accessory; choose Alt for Iridium FM" ;;
+            esac
+        fi
+        state_write "$FM_MODE_FILE" "$canon" || fail "could not save the FM radio mode"
+        if [ "$canon" = on ] && fm_available && fm_jack; then
+            fm_remote_state on || fail "could not attach the FM radio accessory"
+        else
+            fm_remote_state off || fail "could not set the FM radio accessory"
+        fi
+        printf 'mode\t%s\n' "$(fm_mode_now)"
+        exit 0
     fi
     fm_mode_now;;
 fm-power)
@@ -1031,6 +1073,9 @@ fm-stations)
     [ -r "$FM_STATIONS_FILE" ] && cat "$FM_STATIONS_FILE"
     :;;
 fm-open)
+    [ "$(fm_mode_now)" = alt ] || fail "FM Radio is not in Alt mode"
+    fm_jack || fail "Plug in 3.5 mm headphones: the cable is the FM antenna"
+    fm_available || fail "No FM tuner was found on this player"
     mkdir -p "${FM_REQUEST_FILE%/*}" 2>/dev/null || :
     : > "$FM_REQUEST_FILE" 2>/dev/null || fail "could not ask the player to start FM radio"
     ok;;
@@ -1046,17 +1091,7 @@ acc-fm)
     fi
     # The guest's Radio Remote tunes the station; keep the last heard
     # frequency line so the menu switch and the guest stay in step.
-    prev=$(sed -n 2p "$ACC_DIR/fm" 2>/dev/null | tr -d ' \r') || :
-    case "${prev:-}" in ''|*[!0-9]*) prev=98500;; esac
-    state_write "$ACC_DIR/fm" "$2" "$prev" || fail "could not save the FM radio state"
-    if [ "$2" = on ]; then
-        # acc.c opens an ALSA source when one is named; record the kernel's
-        # capture so the guest's radio app gets the sound, not just a label.
-        if [ -z "${PODIUM_FM_CAPTURE:-}" ] && [ ! -s "$ACC_DIR/fm.pcm" ]; then
-            dev=$(capture_device fm) || dev=
-            [ -n "$dev" ] && state_write "$ACC_DIR/fm-device" "$dev" 2>/dev/null || :
-        fi
-    fi
+    fm_remote_state "$2" || fail "could not save the FM radio state"
     ok;;
 usb-state)
     port="Linux (MTP/SSH)"

@@ -428,6 +428,12 @@ start)
     if [ -x /usr/bin/podium-powerlink ]; then
         setsid /usr/bin/podium-powerlink </dev/null >/dev/null 2>&1 &
     fi
+    # Clock-only Connect to Power takeover at 1% battery. One copy (flock);
+    # it stops the guest/radios itself, so this hook only starts it.
+    if [ -x /usr/bin/iridium-lowpower ]; then
+        mkdir -p /data/podium/logs
+        setsid /usr/bin/iridium-lowpower </dev/null >>/data/podium/logs/lowpower.log 2>&1 &
+    fi
     # On-demand VNC listener (:5900 -> 127.0.0.1:5901). Accepts connections at
     # ~0% CPU and wakes the desktop automatically when someone connects.
     if [ -x /usr/bin/iridium-vncd ] && ! pidof iridium-vncd >/dev/null; then

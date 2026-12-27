@@ -252,7 +252,9 @@ static bool power_event(struct power_interaction *p, const struct input_event *e
     if (e->value == 1) {
         p->pressed = true; p->down = now; p->show_until = now + SCREEN_MS;
     } else if (e->value == 0) {
-        bool start = p->pressed && now - p->down >= HOLD_MS;
+        /* A brief press or a long hold both start normal boot; a hold also
+         * starts while the key is still down after HOLD_MS (see main). */
+        bool start = p->pressed && now - p->down >= 20;
         p->pressed = false; p->show_until = now + SCREEN_MS;
         return start;
     }
@@ -261,6 +263,26 @@ static bool power_event(struct power_interaction *p, const struct input_event *e
 static bool safe_boot_sample(int source, int present, int voltage)
 {
     return source == 1 && present == 1 && voltage >= BOOT_UV;
+}
+/* User asked to start normally (Power pressed or held). Check the charger and
+ * pack freshly, leave the offline screen, and let init continue to rootfs. */
+static int leave_for_normal_boot(int input, int logfd)
+{
+    int source, voltage, battery_present;
+    if (read_number(SOURCE, &source))
+        return 0;
+    if (!source)
+        power_off();
+    if (read_number(BAT "voltage_now", &voltage) ||
+        read_number(BAT "present", &battery_present) ||
+        !safe_boot_sample(source, battery_present, voltage))
+        return 0;
+    if (logfd >= 0)
+        dprintf(logfd, "Y2CHARGE: power request; normal boot\n");
+    display_close();
+    if (input >= 0)
+        close(input);
+    return 1;
 }
 int main(void)
 {
@@ -321,6 +343,10 @@ int main(void)
                 }
             }
             if (input < 0) { input = power_input(); power.pressed = false; power.dropped = false; }
+            /* Holding Power down starts the player without waiting for release. */
+            if (power.pressed && now - power.down >= HOLD_MS &&
+                leave_for_normal_boot(input, logfd))
+                return 0;
             next_sample = now + 1000;
         }
         bool held = power.pressed && now - power.down >= HOLD_MS;
@@ -349,18 +375,9 @@ int main(void)
             if (bytes <= 0 || bytes % sizeof(events[0])) continue;
             for (unsigned n = 0; n < (unsigned)bytes / sizeof(events[0]); n++) {
                 struct input_event *e = &events[n];
-                if (power_event(&power, e, milliseconds()) && good_voltage >= 3) {
-                    int source, voltage, battery_present;
-                    /* Unplug wins over a Power release in the polling gap. */
-                    if (read_number(SOURCE, &source)) continue;
-                    if (!source) power_off();
-                    if (read_number(BAT "voltage_now", &voltage) ||
-                        read_number(BAT "present", &battery_present) ||
-                        !safe_boot_sample(source, battery_present, voltage)) continue;
-                    if (logfd >= 0) dprintf(logfd, "Y2CHARGE: deliberate Power release; normal boot\n");
-                    display_close(); close(input);
+                if (power_event(&power, e, milliseconds()) &&
+                    leave_for_normal_boot(input, logfd))
                     return 0;
-                }
             }
         }
     }

@@ -4,11 +4,12 @@
  *
  * Uses direct kernel DRM/KMS ioctls (<drm/drm.h>, <drm/drm_mode.h>) so it runs
  * in early initramfs and on the root filesystem with zero shared-library
- * dependencies. Shows the OSOS Apple-logo boot screen from iridium-boot-render.h
- * (actual OSOS 2.0.5 background and logo, 240p then upscaled like the guest)
- * with a status line that follows the boot phase tokens in /run/reborn-splash.
- * Hands display mastership cleanly to the UI service on READY 1 /
- * RELEASED 1 / PRESENTED 1.
+ * dependencies. Uses iridium-boot-render.h: single-firmware packages show the
+ * clean 1:1 Classic Apple logo with no pre-boot caption; Iridium Full shows
+ * the Iridium wordmark with "Powered by Y2Linux". After boot the status line
+ * follows the boot phase tokens in /run/reborn-splash ("Starting Iridium +
+ * vPod" for routine phases, with maintenance captions kept). Hands display
+ * mastership cleanly to the UI service on READY 1 / RELEASED 1 / PRESENTED 1.
  *
  * "--start" must return at once: init calls it before the display driver is
  * loaded and waits for it, so anything that waits for the display belongs in
@@ -51,28 +52,32 @@
 
 /* What the owner reads while each boot phase runs. The tokens are the
  * platform's: init and rcS write them to the phase file. A token that is not
- * listed leaves the line as it is. */
-static const struct { const char *token, *status; } PHASES[] = {
-    {"start", "Starting Iridium"},
-    {"storage_discovery", "Starting Iridium"},
-    {"rescue_update", "Updating"},
-    {"storage_preflight", "Checking Storage"},
-    {"fsck_start", "Checking Storage"},
-    {"root_data_mounted", "Starting Iridium"},
-    {"switch_root", "Starting Iridium"},
-    {"media_setup", "Setting Up Storage"},
-    {"rc_time", "Setting the Clock"},
-    {"rc_power", "Starting Power"},
-    {"rc_bluetooth", "Starting Bluetooth"},
-    {"rc_connectivity", "Starting Connectivity"},
-    {"conn_wifi_wait", "Starting Wi-Fi"},
-    {"conn_wifi", "Starting Wi-Fi"},
-    {"conn_bluetooth_wait", "Starting Bluetooth"},
-    {"conn_bluetooth", "Starting Bluetooth"},
+ * listed leaves the line as it is. action marks real maintenance work;
+ * booted marks the first phase after switch_root. Routine pre-boot startup
+ * has no caption (clean Classic logo or Iridium wordmark + tagline); once
+ * booted the caption is "Starting Iridium + vPod". */
+#define STARTING_BOOT "Starting Iridium + vPod"
+static const struct { const char *token, *status; unsigned char action, booted; } PHASES[] = {
+    {"start", STARTING_BOOT, 0, 0},
+    {"storage_discovery", STARTING_BOOT, 0, 0},
+    {"rescue_update", "Updating", 1, 0},
+    {"storage_preflight", "Checking Storage", 1, 0},
+    {"fsck_start", "Checking Storage", 1, 0},
+    {"root_data_mounted", STARTING_BOOT, 0, 0},
+    {"switch_root", STARTING_BOOT, 0, 0},
+    {"media_setup", STARTING_BOOT, 0, 1},
+    {"rc_time", STARTING_BOOT, 0, 1},
+    {"rc_power", STARTING_BOOT, 0, 1},
+    {"rc_bluetooth", STARTING_BOOT, 0, 1},
+    {"rc_connectivity", STARTING_BOOT, 0, 1},
+    {"conn_wifi_wait", STARTING_BOOT, 0, 1},
+    {"conn_wifi", STARTING_BOOT, 0, 1},
+    {"conn_bluetooth_wait", STARTING_BOOT, 0, 1},
+    {"conn_bluetooth", STARTING_BOOT, 0, 1},
     /* Written by S02iridium-split: work on the card the owner asked for. */
-    {"card_setup", "Setting Up Your Card"},
-    {"card_space", "Changing iPod Space"},
-    {"card_erase", "Erasing Your Card"},
+    {"card_setup", "Setting Up Your Card", 1, 1},
+    {"card_space", "Changing iPod Space", 1, 1},
+    {"card_erase", "Erasing Your Card", 1, 1},
 };
 #define PHASE_COUNT (sizeof PHASES / sizeof PHASES[0])
 /* The token init writes when it gives up and stays in its rescue shell. */
@@ -130,6 +135,7 @@ typedef struct {
     uint32_t *pixels;
 
     const char *status;         /* the line under the logo */
+    int booted;                 /* switch_root reached: post-boot caption */
     int failed;
     char current_token[64];
     char last_phase_file[64];
@@ -485,7 +491,7 @@ static void drm_cleanup(SplashCtx *ctx)
     }
 }
 
-/* Render the Apple-logo boot screen at 320x240 and present it through the
+/* Render the branded boot screen at 320x240 and present it through the
  * same scaler, sharpening, contrast and upscale setting as every Iridium
  * screen and guest frame. Performs the initial CRTC modeset if needed. */
 static struct surface splash_surface;
@@ -494,16 +500,10 @@ static uint32_t splash_src[IR_BOOT_SRC_W * IR_BOOT_SRC_H];
 static void render_frame(SplashCtx *ctx)
 {
     if (!ctx->pixels) return;
-    if (ctx->failed) {
-        struct ir_canvas c = { splash_src, IR_BOOT_SRC_W, IR_BOOT_SRC_H };
+    if (ctx->failed)
         ir_boot_screen(splash_src, "Can't Start Up");
-        ir_text_centred(&c, &UI_TITLE, IR_BOOT_SRC_W / 2, 196,
-                        "Hold Power for 10 seconds,", 0xFFFFFFu, 296);
-        ir_text_centred(&c, &UI_TITLE, IR_BOOT_SRC_W / 2, 212,
-                        "then turn it on again.", 0xFFFFFFu, 296);
-    } else {
+    else
         ir_boot_screen(splash_src, ctx->status);
-    }
     struct ir_scale_out out = {
         ctx->pixels, (int)ctx->width, (int)ctx->height, (int)ctx->pitch
     };
@@ -605,8 +605,12 @@ static void apply_token(SplashCtx *ctx, const char *tok_in)
         if (strncmp(tok, PHASES[i].token, len) != 0 ||
             (tok[len] && !(tok[len] == '_' && isdigit((unsigned char)tok[len + 1]))))
             continue;
-        int same = !ctx->failed && ctx->status && strcmp(ctx->status, PHASES[i].status) == 0;
-        ctx->status = PHASES[i].status;
+        if (PHASES[i].booted)
+            ctx->booted = 1;
+        const char *status = PHASES[i].action ? PHASES[i].status :
+                             ctx->booted ? STARTING_BOOT : "";
+        int same = !ctx->failed && ctx->status && strcmp(ctx->status, status) == 0;
+        ctx->status = status;
         ctx->failed = 0;
         snprintf(ctx->current_token, sizeof ctx->current_token, "%s", tok);
         if (!same)
@@ -699,7 +703,7 @@ static void init_ctx(SplashCtx *ctx, const char *dir, const char *sock)
     snprintf(ctx->pid_path, sizeof ctx->pid_path, "%s/pid", base);
     snprintf(ctx->ready_path, sizeof ctx->ready_path, "%s/ready", base);
     snprintf(ctx->released_path, sizeof ctx->released_path, "%s/released", base);
-    ctx->status = PHASES[0].status;
+    ctx->status = "";
     snprintf(ctx->current_token, sizeof ctx->current_token, "%s", PHASES[0].token);
 }
 
@@ -773,7 +777,7 @@ static int fb_once(void)
     ctx.width = var.xres;
     ctx.height = var.yres;
     ctx.crtc_set = 1;               /* the kernel already scans this buffer */
-    ctx.status = "Starting Iridium";
+    ctx.status = "";
     render_frame(&ctx);
     msync(map, len, MS_SYNC);
     munmap(map, len);
