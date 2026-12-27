@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "app.h"
+#include "host.h"
 #include "library.h"
 #include "osos-2.0.5.h"
 #include "reprise.h"
@@ -62,6 +63,8 @@ static void put_package(void *arg)
 void app_start(rv_extension_handle handle)
 {
     self = handle;
+    if (!host_here())
+        return;
     rv_timer_start(self, TRY_AGAIN_MS, 0, put_package, NULL);
 }
 
@@ -91,6 +94,8 @@ uint32_t app_on_list_event(void *controller, void *event, const void *next)
     /* Apple's page for a game would come next, so the event ends here for this app. */
     if (!identifier)
         return rv_hook_next(next, (uint32_t)controller, (uint32_t)event, 0, 0, 0, 0);
+    if (!host_here())
+        return rv_ui_push(self, "ytm-y2-only", NULL) == RV_OK;
     COUNT_OPENING((uint8_t *)GamesService_Get() + GamesService_play_counts, identifier);
     return rv_ui_push(self, APP_ID, NULL) == RV_OK;
 }

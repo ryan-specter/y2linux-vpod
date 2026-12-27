@@ -48,6 +48,7 @@
 #include "iridium-sky.h"
 #include "iridium-net.h"
 #include "iridium-entry.h"
+#include "iridium-inputs.h"
 #include "iridium-power.h"
 
 #define PANEL_PATH "/dev/fb0"
@@ -310,10 +311,17 @@ static void inputs_open(void)
     char path[64];
 
     for (int i = 0; i < MAX_INPUTS && input_count < MAX_INPUTS; i++) {
+        char name[64] = { 0 };
         snprintf(path, sizeof(path), "/dev/input/event%d", i);
         int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-        if (fd >= 0)
-            input_fd[input_count++] = fd;
+        if (fd < 0)
+            continue;
+        ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name);
+        if (!iridium_input_is_own(fd, name)) {
+            close(fd);
+            continue;
+        }
+        input_fd[input_count++] = fd;
     }
     menu_opened_ms = now_ms();
 }
@@ -375,10 +383,12 @@ static enum key translate(const struct input_event *ev)
     static struct iridium_overlay_chord chord;
 
     if (ev->type == EV_KEY) {
-        int ck = ev->code == KEY_LEFT || ev->code == KEY_RIGHT || ev->code == KEY_PLAYPAUSE;
+        int left = ev->code == KEY_LEFT || ev->code == KEY_PREVIOUSSONG;
+        int right = ev->code == KEY_RIGHT || ev->code == KEY_NEXTSONG;
+        int ck = left || right || ev->code == KEY_PLAYPAUSE;
         if (ck) {
             int act = iridium_overlay_chord_event(
-                0, 0, 0, ev->code == KEY_LEFT, ev->code == KEY_RIGHT,
+                0, 0, 0, left, right,
                 ev->code == KEY_PLAYPAUSE, ev->value, &chord);
             if (act == IRIDIUM_OVERLAY_UPSCALE) {
                 ir_upscale_save(!ir_upscale_setting());
@@ -395,7 +405,7 @@ static enum key translate(const struct input_event *ev)
     case KEY_DOWN: case KEY_PAGEDOWN: key = K_DOWN; break;
     case KEY_ENTER: key = ev->value == 1 ? K_SELECT : K_NONE; break;
     case KEY_BACK: key = ev->value == 1 ? K_BACK : K_NONE; break;
-    case KEY_LEFT: key = ev->value == 1 ? K_LEFT : K_NONE; break;
+    case KEY_LEFT: case KEY_PREVIOUSSONG: key = ev->value == 1 ? K_LEFT : K_NONE; break;
     case KEY_RIGHT: case KEY_NEXTSONG: key = ev->value == 1 ? K_RIGHT : K_NONE; break;
     case KEY_PLAYPAUSE: key = ev->value == 1 ? K_PLAY : K_NONE; break;
     default: key = K_NONE; break;

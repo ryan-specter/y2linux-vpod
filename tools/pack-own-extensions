@@ -39,11 +39,10 @@ FIRMWARE_ID = "660eb6ff"
 OWN = [
     ("better-keyboard", GUEST_EXT / "better-keyboard.rvx"),
     ("bluetooth", GUEST_EXT / "bluetooth.rvx"),
-    ("credits", GUEST_EXT / "credits.rvx"),
     ("ext-diag", ROOT / "firmware" / "rvx" / "ext-diag" / "build" / "ext-diag.rvx"),
     ("extension-manager", GUEST_EXT / "extension-manager.rvx"),
     ("power-off", GUEST_EXT / "power-off.rvx"),
-    ("report-bug", ROOT / "repriseOS-extensions" / "extensions" / "report-bug" / "build" / "report-bug.rvx"),
+    ("iridium-credits-help", ROOT / "repriseOS-extensions" / "extensions" / "iridium-credits-help" / "build" / "iridium-credits-help.rvx"),
     ("reprise-update", GUEST_EXT / "reprise-update.rvx"),
     ("voice-memos", GUEST_EXT / "voice-memos.rvx"),
     ("wifi", GUEST_EXT / "wifi.rvx"),
@@ -151,7 +150,10 @@ def build() -> None:
             raise SystemExit(f"own extension package is missing: {src} (build it first)")
         dst = PACKAGES / f"{ident}.rvx"
         shutil.copy2(src, dst)
-        name, description, version, author = rvx_texts(dst, ident)
+        name, description, version, _author = rvx_texts(dst, ident)
+        # Every RepriseOS extension made by Iridium and vPod is credited to
+        # Ryan Specter, including ones whose source is no longer in this tree.
+        author = "Ryan Specter"
         release = {
             "version": version,
             "api": read_api(ident),

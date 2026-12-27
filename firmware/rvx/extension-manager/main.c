@@ -9,6 +9,8 @@
  * The screen is in Extras, after Games. It replaces the old request-file
  * Extras and the separate Game Installer. */
 
+#include "app.h"
+#include "host.h"
 #include "job.h"
 #include "online.h"
 #include "rv_api.h"
@@ -90,6 +92,12 @@ static char info_id[48];
 static char info_reply[2048];
 
 static char say_title[96], say_text[200];
+static void say(const char *title, const char *text);
+
+void extras_say_y2_only(void)
+{
+    say(T(extras), T(only_y2));
+}
 /* The host refreshes installed-state.tsv whenever RepriseOS is stopped. Until
  * it has, installed.txt written by the pre-start sync tells this app what is
  * already on the volume, so a first boot never offers an installed item as a
@@ -102,7 +110,6 @@ static const rv_text_id ok_only[] = { RV_TEXT(ok) };
 static const rv_text_id remove_buttons[] = { RV_TEXT_STOCK(cancel), RV_TEXT(remove) };
 static const rv_text_id open_get_more_buttons[] = { RV_TEXT_STOCK(cancel), RV_TEXT(open_get_more_ok) };
 
-static void say(const char *title, const char *text);
 static void update_extensions(void);
 
 static int open_get_more_chosen(const struct rv_context *ctx, uint32_t button)
@@ -112,6 +119,10 @@ static int open_get_more_chosen(const struct rv_context *ctx, uint32_t button)
     int result;
 
     (void)ctx;
+    if (!host_here()) {
+        say(T(extras), T(only_y2));
+        return 0;
+    }
     if (!button)
         return 1;
     result = radio_call((enum radio_op)JOB_OP_LIST, "__open_iridium_get_more__", reply, sizeof reply);
@@ -327,7 +338,7 @@ static void load_list(int kind)
 static uint32_t category_count(const struct rv_context *ctx)
 {
     (void)ctx;
-    return CATEGORIES;
+    return host_here() ? CATEGORIES : 0;
 }
 
 static const char *category_row(const struct rv_context *ctx, uint32_t index, const char **detail)
@@ -346,6 +357,8 @@ static const char *category_row(const struct rv_context *ctx, uint32_t index, co
 static int category_select(const struct rv_context *ctx, uint32_t index)
 {
     (void)ctx;
+    if (!host_here())
+        return 1;
     if (index < (uint32_t)KINDS) {
         list_kind = (int)index;
         rv_ui_push(self, "extras-list", NULL);
@@ -369,13 +382,13 @@ static const char *list_title(const struct rv_context *ctx)
 static uint32_t list_count(const struct rv_context *ctx)
 {
     (void)ctx;
-    return item_count;
+    return host_here() ? item_count : 0;
 }
 
 static const char *list_row(const struct rv_context *ctx, uint32_t index, const char **detail)
 {
     (void)ctx;
-    if (index >= item_count)
+    if (!host_here() || index >= item_count)
         return "";
     const struct list_item *it = &items[index];
     char *end = detail_buf + sizeof detail_buf;
@@ -393,6 +406,10 @@ static const char *list_row(const struct rv_context *ctx, uint32_t index, const 
 static void list_opened(const struct rv_context *ctx)
 {
     (void)ctx;
+    if (!host_here()) {
+        rv_ui_refresh(self, "extras-list");
+        return;
+    }
     load_list(list_kind);
     rv_ui_refresh(self, "extras-list");
 }
@@ -772,7 +789,8 @@ static const struct rv_screen screens[] = {
                      RV_TEXT(open_get_more_detail), open_get_more_buttons, open_get_more_chosen,
                      .bitmap = RV_BITMAP("extras")),
     RV_SCREEN_DYNAMIC_LIST("extras-browse", RV_TEXT(extras), category_count, category_row,
-                           .dynamic.select = category_select, .dynamic.detail = RV_DETAIL_BESIDE),
+                           .dynamic.select = category_select, .dynamic.detail = RV_DETAIL_BESIDE,
+                           .dynamic.empty = RV_TEXT(only_y2)),
     RV_SCREEN_DYNAMIC_LIST("extras-list", 0, list_count, list_row,
                            .title_text = list_title, .dynamic.select = list_select,
                            .dynamic.detail = RV_DETAIL_BESIDE,
@@ -793,15 +811,42 @@ static const struct rv_menu_entry entries[] = {
                   .pane = RV_PANE(.bitmap = RV_BITMAP("extras"))),
 };
 
-static const struct rv_descriptor extension = {
-    .size = sizeof extension,
+static const struct rv_hook hooks[] = {
+    RV_HOOK_FILTER(RV_RAW_SITE(0), extras_app_list_event),
+};
+
+/* Get More is a row in the stock Games and Apps lists, which open its
+ * confirmation page through the list hook. The Extras row is the fallback
+ * for an iPod without the Homebrew extension's Apps list. */
+static const struct rv_descriptor in_apps = {
+    .size = sizeof in_apps,
     RV_SCREENS(screens),
+    RV_HOOKS(hooks),
+};
+
+static const struct rv_descriptor in_extras = {
+    .size = sizeof in_extras,
+    RV_SCREENS(screens),
+    RV_HOOKS(hooks),
     RV_ENTRIES(entries),
+};
+
+/* A real iPod Classic: no menu row and no app package, but keep the hook so
+ * a stale Get More app row still opens the compatibility message. */
+static const struct rv_descriptor extension_off = {
+    .size = sizeof extension_off,
+    RV_SCREENS(screens),
+    RV_HOOKS(hooks),
 };
 
 const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
     self = handle;
     online_init(self);
-    return &extension;
+    if (!host_init(handle))
+        return &extension_off;
+    if (!extras_app_list_there())
+        return &in_extras;
+    extras_app_start(self);
+    return &in_apps;
 }

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include "host.h"
 #include "online.h"
 #include "radio.h"
 #include "working.h"
@@ -33,6 +34,8 @@ void online_init(rv_extension_handle self)
 
 void online_first(void (*then)(void))
 {
+    if (!host_here())
+        return;
     if (online())
         then();
     else
@@ -53,7 +56,7 @@ void online_closed(const struct rv_context *ctx)
     char reply[16];
 
     (void)ctx;
-    if (!wanted)
+    if (!wanted || !host_here())
         return;
     wanted = 0;
     wifi = rv_extension_service("wifi");

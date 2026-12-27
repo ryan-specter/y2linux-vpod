@@ -78,6 +78,22 @@ done
 R="$MNT/Reprise/Extensions"
 mkdir -p "$R" || { echo "error: the guest volume has no Reprise folder" >&2; exit 1; }
 
+# Extensions that call the Y2 host's radio channel carry a marker in their own
+# data folder. Without it they hide their rows and show the Y2-only notice, so
+# the same .rvx files stay safe on a real iPod Classic. The host is the only
+# place these markers exist; a real Classic copied from the seed never has one.
+HOST_EXTS="wifi bluetooth youtube-music extension-manager power-off reprise-update"
+mark_y2_host() {
+    for id in $HOST_EXTS; do
+        [ -e "$R/$id.rvx" ] || continue
+        d="$MNT/Reprise/Data/Extensions/$id"
+        if [ ! -f "$d/.y2" ] || [ "$(cat "$d/.y2" 2>/dev/null)" != "1" ]; then
+            mkdir -p "$d" && printf '1\n' > "$d/.y2.new" && mv "$d/.y2.new" "$d/.y2" ||
+                echo "error: cannot mark $id for this Y2" >&2
+        fi
+    done
+}
+
 # Lock Screen 1.2.0 belonged to the set until 2026-12-23. It is another author's
 # extension that covers the iPod's own Screen Lock, and leaving it crashed the iPod
 # software. A card that still holds the set's copy loses it once; the mark on the
@@ -92,6 +108,13 @@ fi
 
 n=0
 need=0
+# Credits and Report a Bug were merged into Iridium Credits + Help; the old
+# pair is retired when the seed carries the merged extension.
+merge=0
+[ -f "$SEED/iridium-credits-help.rvx" ] && merge=1
+[ "$merge" = 1 ] && for b in credits.rvx report-bug.rvx; do
+    [ -e "$R/$b" ] && need=1
+done
 for f in "$SEED"/*.rvx; do
     [ -e "$f" ] || continue
     b=$(basename "$f")
@@ -152,6 +175,7 @@ write_install_state() {
 }
 
 if [ "$need" -eq 0 ]; then
+    mark_y2_host
     write_manager_list
     write_install_state
     printf '@progress 100 Extensions already up to date\n'
@@ -181,6 +205,9 @@ for f in "$R"/*.rvx; do
     [ -e "$f" ] || continue
     b=$(basename "$f")
     [ "$b" = "$EXCLUDE" ] && continue
+    if [ "$merge" = 1 ]; then
+        case "$b" in credits.rvx|report-bug.rvx) continue ;; esac
+    fi
     [ -e "$STAGE/$b" ] || cp "$f" "$STAGE/$b" || { echo "error: cannot keep $b" >&2; exit 1; }
 done
 printf '@progress 75 Switching to the new extension set\n'
@@ -188,6 +215,7 @@ rm -rf "$MNT/Reprise/Extensions.old"
 mv "$R" "$MNT/Reprise/Extensions.old" || { echo "error: cannot move the old set" >&2; exit 1; }
 mv "$STAGE" "$R" || { echo "error: cannot switch to the new set" >&2; exit 1; }
 
+mark_y2_host
 write_manager_list
 write_install_state
 if [ "$n" = 1 ]; then installed="1 extension installed"; else installed="$n extensions installed"; fi

@@ -1,0 +1,3 @@
+[package]
+copyright = ["Ryan Specter"]
+notice = "ipod_page.c and ipod_page.h come from the RepriseOS extensions shared library by lgreitis and RepriseOS contributors."

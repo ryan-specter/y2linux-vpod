@@ -6,6 +6,8 @@
 #    removed; an extension we ship in the image is updated there too;
 #  - a package that does not match its SHA-256 changes nothing;
 #  - update touches only what is installed, never our own extensions;
+#  - defaults updates installed extensions, installs new defaults and Folder
+#    Sync, skips removed extensions and ignores bad ids;
 #  - every download reports bytes for the progress bar.
 # The real catalog's shape is covered by its first lines, kept below as a
 # hand-made file with the same members (escapes, prereleases, other firmware).
@@ -19,7 +21,7 @@ sum() { sha256sum "$1" | cut -c1-64; }
 
 mkdir -p "$tmp/bin" "$tmp/net/assets" "$tmp/vol/Reprise/Extensions" "$tmp/vol/Reprise/Extensions.removed" "$tmp/seed"
 cc -std=gnu99 -O2 -Wall -Wextra -Werror -o "$tmp/bin/reprise-assemble" "$poc/reprise-assemble.c"
-for id in dsp equalizer lock-screen usb-debug; do echo "new $id" > "$tmp/net/assets/$id.rvx"; done
+for id in dsp equalizer folder-sync lock-screen usb-debug; do echo "new $id" > "$tmp/net/assets/$id.rvx"; done
 rel() {     # rel ID VERSION PRERELEASE FIRMWARE REQUIRES
     printf '{"version":"%s","api":"2.21","firmware_id":"%s","requires":[%s],"prerelease":%s,' "$2" "$4" "$5" "$3"
     printf '"changelog":"Fixes \\"x\\"\\nand\\u2019s","package":{"url":"assets/%s.rvx","sha256":"%s","size":%s}}' \
@@ -30,6 +32,7 @@ rel() {     # rel ID VERSION PRERELEASE FIRMWARE REQUIRES
     printf '{"id":"dsp","name":"DSP","releases":[%s]},' "$(rel dsp 0.2.0 false 660eb6ff '')"
     printf '{"id":"equalizer","name":"Equalizer","releases":[%s,%s]},' \
         "$(rel equalizer 0.9.0 true 660eb6ff '')" "$(rel equalizer 0.2.1 false 660eb6ff '"dsp"')"
+    printf '{"id":"folder-sync","name":"Folder Sync","releases":[%s]},' "$(rel folder-sync 0.1.7 false 660eb6ff '')"
     printf '{"id":"lock-screen","name":"Lock Screen","releases":[%s]},' "$(rel lock-screen 1.2.0 false 660eb6ff '')"
     printf '{"id":"usb-debug","name":"USB Debug","releases":[%s]},' "$(rel usb-debug 0.2.0 false 660eb6ff '')"
     printf '{"id":"nano","name":"Other iPod","releases":[%s]},' "$(rel dsp 1.0.0 false deadbeef '')"
@@ -62,7 +65,7 @@ run() {
 }
 
 run list "$tmp/list.tsv" > "$tmp/out" 2>&1 || { cat "$tmp/out"; fail "list failed"; }
-printf 'dsp\tDSP\t0.2.0\tInstalled\nequalizer\tEqualizer\t0.2.1\t\nlock-screen\tLock Screen\t1.2.0\tUpdate\nusb-debug\tUSB Debug\t0.2.0\t\n' > "$tmp/want.tsv"
+printf 'dsp\tDSP\t0.2.0\tInstalled\nequalizer\tEqualizer\t0.2.1\t\nfolder-sync\tFolder Sync\t0.1.7\t\nlock-screen\tLock Screen\t1.2.0\tUpdate\nusb-debug\tUSB Debug\t0.2.0\t\n' > "$tmp/want.tsv"
 cmp -s "$tmp/want.tsv" "$tmp/list.tsv" || { cat "$tmp/list.tsv"; fail "the list is wrong"; }
 grep -q '^@download [0-9]* [1-9][0-9]* the extension list$' "$tmp/out" || { cat "$tmp/out"; fail "the download reports no bytes"; }
 grep -q rw "$tmp/mounts" && fail "listing mounted the iPod for writing"
@@ -87,6 +90,22 @@ run update > "$tmp/out" 2>&1 || { cat "$tmp/out"; fail "update failed"; }
 [ ! -e "$tmp/vol/Reprise/Extensions/usb-debug.rvx" ] || fail "update installed something new"
 grep -q -- "--status" "$tmp/manager" || fail "the iPod's own list was not refreshed"
 echo "PASS: update"
+
+# defaults: the release's default set plus Folder Sync, one removal respected.
+printf 'old dsp' > "$tmp/vol/Reprise/Extensions/dsp.rvx"
+rm -f "$tmp/vol/Reprise/Extensions/lock-screen.rvx"
+echo gone > "$tmp/vol/Reprise/Extensions.removed/lock-screen.rvx"
+printf '{"api":131093,"minimum_sdk":131084,"firmware_id":1712240383,' > "$tmp/policy.json"
+printf '"defaults":["usb-debug","lock-screen","dsp","../evil","missing"]}\n' >> "$tmp/policy.json"
+run defaults "$tmp/policy.json" > "$tmp/out" 2>&1 || { cat "$tmp/out"; fail "defaults failed"; }
+[ "$(cat "$tmp/vol/Reprise/Extensions/dsp.rvx")" = "new dsp" ] || fail "defaults did not update an installed extension"
+[ "$(cat "$tmp/vol/Reprise/Extensions/usb-debug.rvx")" = "new usb-debug" ] || fail "defaults did not install a new default"
+[ "$(cat "$tmp/vol/Reprise/Extensions/folder-sync.rvx")" = "new folder-sync" ] || fail "defaults did not install Folder Sync"
+[ ! -e "$tmp/vol/Reprise/Extensions/lock-screen.rvx" ] || fail "defaults installed an extension the owner removed"
+[ -e "$tmp/vol/Reprise/Extensions.removed/lock-screen.rvx" ] || fail "defaults cleared a removal"
+[ "$(cat "$tmp/vol/Reprise/Extensions/wifi.rvx")" = ours ] || fail "defaults touched our own extension"
+rm -f "$tmp/vol/Reprise/Extensions/usb-debug.rvx" "$tmp/vol/Reprise/Extensions/folder-sync.rvx"
+echo "PASS: defaults"
 
 echo tampered > "$tmp/net/assets/usb-debug.rvx"
 run get usb-debug > "$tmp/out" 2>&1 && fail "a damaged package was accepted"

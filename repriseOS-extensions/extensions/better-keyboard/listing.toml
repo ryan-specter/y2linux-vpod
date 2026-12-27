@@ -1,4 +1,5 @@
-details = "Gives the iPod's own keyboard in Search and other pages capitals, digits and signs: Play/Pause changes set, Next types a space, Previous deletes."
+details = "Adds the missing numbers and symbols to the keyboard used for Music search on iPod classic, making it faster than ever to find Toots and the Maytals' \"54-46 Was My Number\". Turn the wheel to choose a character and press Center to type it. Play/Pause changes between letters and numbers with signs. Next types a space. Previous deletes; hold it to delete everything. Menu closes the keyboard."
+author_handle = "ryan-specter"
 
 [[screenshots]]
 file = "screenshots/signs.png"

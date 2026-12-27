@@ -4,7 +4,8 @@
 #  - --update builds the body on the player from the release's OS recipe and
 #    the kept 2.0.5 image, installs it in /data (old body kept as .prev) and on
 #    the volume, keeps the release files, and installs no extension files
-#    (0.5.5 ships none, so the volume's set stays);
+#    (0.5.5 ships none, so the volume's set stays), keeps the release's
+#    extension-defaults policy and asks the catalog to apply it;
 #  - a manifest whose signature does not match is refused before anything
 #    changes;
 #  - --assemble rebuilds the body from the kept release and hands over to
@@ -75,7 +76,12 @@ cat > "$tmp/bin/sync-stub" <<EOF
 #!/bin/sh
 echo "sync \$*" > "$tmp/sync-called"
 EOF
-chmod 755 "$tmp/bin/curl" "$tmp/bin/iridium-vpod" "$tmp/bin/sync-stub"
+cat > "$tmp/bin/catalog-stub" <<EOF
+#!/bin/sh
+echo "\$@" >> "$tmp/catalog-args"
+if [ "\$1" = defaults ]; then cp "\$2" "$tmp/catalog-policy"; fi
+EOF
+chmod 755 "$tmp/bin/curl" "$tmp/bin/iridium-vpod" "$tmp/bin/sync-stub" "$tmp/bin/catalog-stub"
 
 # The player's /data/podium/guest/classic as an image stages it, with an older
 # body in place so the replacement is visible.
@@ -88,7 +94,7 @@ run() {
     PATH="$tmp/bin:$PATH" IRIDIUM_VPOD="$tmp/bin/iridium-vpod" IRIDIUM_CLASSIC_GUEST="$tmp/guest" \
         IRIDIUM_REPRISE_BODY="$tmp/guest/reprise.bin" IRIDIUM_REPRISE_ASSEMBLE="$tmp/bin/reprise-assemble" \
         IRIDIUM_REPRISE_SYNC="$tmp/bin/sync-stub" IRIDIUM_FETCH="$root/firmware/poc/iridium-fetch" \
-        IRIDIUM_EXTENSION_TOOL="$tmp/bin/none" sh "$tool" "$@"
+        IRIDIUM_EXTENSION_TOOL="$tmp/bin/catalog-stub" sh "$tool" "$@"
 }
 fail() { echo "FAIL $*"; exit 1; }
 

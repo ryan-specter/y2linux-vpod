@@ -11,7 +11,9 @@
 #  - installs the release's .rvx set into the vPod volume's /Reprise/Extensions
 #    when the release ships one (releases up to 0.5.3 did; 0.5.5 ships none,
 #    so the extensions the image seeded stay), with the same staging and
-#    rollback rules as iridium-reprise-update (the python3 version).
+#    rollback rules as iridium-reprise-update (the python3 version);
+#  - keeps the release's extension-defaults policy, then updates installed
+#    extensions and installs any new defaults from it (and Folder Sync).
 # The release's files are kept in $GUEST/release, so --assemble can rebuild the
 # body later without a network. It prints "@progress <pct> <message>" lines so
 # the Iridium menu can show a live progress bar.
@@ -247,6 +249,19 @@ body=0
 progress 74 "Building RepriseOS $tag"
 assemble_body "$TMP/release" "$M" "$TMP/reprise.bin" && body=1
 
+# The release's default-extension policy, when it carries one (0.5.5 and
+# later): list of ids installed and updated after the body is in place.
+defaults_blob=""
+if "$ASSEMBLE" --files "$M" extension_defaults > "$TMP/defaults.files" 2>/dev/null; then
+    dformat=$(awk '$1 == "format" { print $2 }' "$TMP/defaults.files")
+    [ "$dformat" = reprise-extension-defaults-v1 ] ||
+        die "this release's extension defaults ($dformat) need a newer Iridium"
+    defaults_blob=$(awk '$1 == "policy" { print $2 }' "$TMP/defaults.files")
+    [ -f "$TMP/release/$defaults_blob.blob" ] || die "the release is missing its extension defaults"
+    cp "$TMP/release/$defaults_blob.blob" "$TMP/extension-defaults.json" ||
+        die "cannot stage the extension defaults"
+fi
+
 # The extension set, when the release ships one (releases up to 0.5.3).
 count=0
 if "$ASSEMBLE" --files "$M" extensions > "$TMP/pairs" 2>/dev/null; then
@@ -273,7 +288,8 @@ if [ "$body" = 1 ]; then
     mkdir -p "$RELEASE.new" &&
         cp "$M" "$RELEASE.new/classic-manifest.json" &&
         cp "$M.sig" "$RELEASE.new/classic-manifest.json.sig" &&
-        cp "$TMP/release/$rec.blob" "$TMP/release/$dat.blob" "$RELEASE.new/" ||
+        cp "$TMP/release/$rec.blob" "$TMP/release/$dat.blob" "$RELEASE.new/" &&
+        { [ -z "$defaults_blob" ] || cp "$TMP/release/$defaults_blob.blob" "$RELEASE.new/"; } ||
         die "cannot keep the release files (is /data full?)"
     rm -rf "$RELEASE.old"
     { [ ! -d "$RELEASE" ] || mv "$RELEASE" "$RELEASE.old"; } && mv "$RELEASE.new" "$RELEASE" ||
@@ -344,13 +360,19 @@ if [ -e "$target/extension-manager.rvx" ] && mkdir -p "$D"; then
 fi
 sync
 # A release since 0.5.5 ships no extensions: the ones on the iPod come from
-# RepriseOS's own catalog. The new system is already in place and works with
-# the old ones, so a catalog that cannot be reached is not a failed update.
+# RepriseOS's own catalog. Update the installed ones and install any defaults
+# the release names (plus Folder Sync). The new system is already in place and
+# works with the old ones, so a catalog that cannot be reached is not a failed
+# update.
 "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1 || :
 rmdir "$MNT" 2>/dev/null || :
 MNT=
-if [ "$body" = 1 ] && [ -x "$CATALOG" ]; then
-    "$CATALOG" update 2>&1 | grep '^@' || :
+if [ -x "$CATALOG" ]; then
+    if [ -n "$defaults_blob" ] && [ -s "$TMP/extension-defaults.json" ]; then
+        "$CATALOG" defaults "$TMP/extension-defaults.json" 2>&1 | grep '^@' || :
+    elif [ "$body" = 1 ]; then
+        "$CATALOG" update 2>&1 | grep '^@' || :
+    fi
 fi
 progress 100 "RepriseOS $tag installed"
 if [ "$body" = 1 ]; then
