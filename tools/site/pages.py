@@ -8,11 +8,13 @@ def y2(src, w, h, alt, up='../assets/'):
             '<div class="screen"><img src="%s%s" width="%d" height="%d" alt="%s"></div></div>' % (up, up, up, up, src, w, h, alt))
 def lead(h1, big, pic, cls='left', side='right', go=''):
     return '<section class="poster lead"><div class="in"><div class="%s"><h1>%s</h1><p class="big">%s</p>%s</div><div class="%s">%s</div></div></section>' % (cls, h1, big, go, side, pic)
-def scene(colour, inner): return '<section class="poster" data-poster="%s"><div class="in">%s</div></section>' % (colour, inner)
-def day(name, colour, h2, story, path, pic='', kind='', side='right'):
+def scene(colour, inner, only=''):
+    """One poster. `only` is 'ipod' or 'rockbox' when it belongs to one kind of firmware: www/shared/route.js hides the other."""
+    return '<section class="poster" data-poster="%s"%s><div class="in">%s</div></section>' % (colour, ' data-for="%s"' % only if only else '', inner)
+def day(name, colour, h2, story, path, pic='', kind='', side='right', only=''):
     """One day of the week: what happens, and the buttons that make it happen."""
     steps = '<ol class="path" aria-label="What to press">%s</ol>' % ''.join('<li>%s</li>' % i for i in path)
-    return '<section class="poster %s" id="%s" data-poster="%s"><div class="in"><div class="left"><h2>%s</h2><p class="big">%s</p>%s</div>%s</div></section>' % (kind, name, colour, h2, story, steps, '<div class="%s">%s</div>' % (side, pic) if pic else '')
+    return '<section class="poster %s" id="%s" data-poster="%s"%s><div class="in"><div class="left"><h2>%s</h2><p class="big">%s</p>%s</div>%s</div></section>' % (kind, name, colour, ' data-for="%s"' % only if only else '', h2, story, steps, '<div class="%s">%s</div>' % (side, pic) if pic else '')
 def strip(items, up='../assets/'): return '<ul class="strip">%s</ul>' % ''.join('<li>%s</li>' % img(i[0], i[1], i[2], i[3], up=up, cap=i[4]) for i in items)
 def onward(colour, href, small, big, up='../'):
     target = href if href.startswith(('http://', 'https://', '../', './')) else up + href
@@ -26,6 +28,11 @@ def warn(feature, text, up='../'):
     return '' if works(feature) else '<div class="aside"><p>%s <a href="%sprogress/#limits">Known problems</a> says when it is repaired.</p></div>' % (text, up)
 def no_cable(up='../'):
     return warn('A computer on the cable', '<strong>Not on a computer’s cable today, please.</strong> Rockbox can start over again and again while a Mac or a Windows computer is connected. A repair is built and goes onto the player next. Until then, charge from a wall plug and let <a href="%severyday/#youtube-music">YouTube Music</a> bring the songs.' % up, up)
+def usb_slow(up='../'):
+    """A pointer to Alternative USB mode for slow Default transfers: sync, guides, landers, /get/ and help pages."""
+    return ('<div class="aside usb-help"><p><strong>Slow transfers with the Default USB setting?</strong> '
+            'Switch to <strong>Alternative USB mode</strong>: hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together, choose <strong>USB</strong>, then <strong>Alternative</strong>. '
+            '<a href="%stroubleshooting/usb/">How to switch, and what to expect</a>.</p></div>' % up)
 PREVIEW_LINKS = (
     '<a href="https://github.com/y1-community/podbox-vpod/releases/tag/26.12.19">PodBox</a>, '
     '<a href="https://github.com/y1-community/rockpod-vpod/releases/tag/5.5">RockPod</a>, '
@@ -33,20 +40,59 @@ PREVIEW_LINKS = (
     '<a href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">Iridium Full</a>'
 )
 
-# The set-up program follows the same numbers: firmware/poc/podium-conduit.c, page "iPod Space".
-CARD_SIZES = 'The Linux part takes at least 8 GB on cards bigger than 16 GB, about 4 GB on a 16 GB card, and about 2 GB on cards of 8 GB or less.'
+# --- The choice of firmware ---
+# In the order in which the site offers them. The slug is the value of ?firmware= in an address, the folder of the
+# guide, and a word www/shared/route.js knows. docs/WEBSITE.md and /developers/ describe the addresses.
+ROUTES = (
+    ('repriseos', 'RepriseOS', 'The iPod, continued.', ('wheel/c-04.png', 480, 360, 'Cover Flow'), 'pink'),
+    ('rockbox', 'Rockbox', 'Your folders, your rules.', ('rockbox-audio.png', 480, 360, 'A song in Rockbox'), 'cyan'),
+    ('ipod-classic', 'iPod classic', 'Exactly as you left it.', ('wheel/now-0.png', 480, 360, 'A song on the iPod'), 'lime'),
+)
+MORE_ROUTES = (('podbox', 'PodBox'), ('rockpod', 'RockPod'), ('iridium', 'Iridium Full'))
+QUESTION = 'Which one is on your&nbsp;Y2?'
+def route(page_kind, own=''):
+    """What route.js has to know: a page of the guide or one with parts for several firmwares, and the firmware it is about."""
+    return ' data-page="%s"%s' % (page_kind, ' data-own="%s"' % own if own else '')
+def pick(own, to, up='../assets/'):
+    """The question, small enough to stay on top of a page. `own` is the chosen one, `to` makes the address for a slug."""
+    here = lambda slug: ' aria-current="page"' if slug == own else ''
+    big = ''.join('<li><a href="%s" data-firmware="%s"%s><img src="%s%s" width="%d" height="%d" alt="%s"><span>%s</span></a></li>' % ((to(s), s, here(s), up) + pic + (name,)) for s, name, line, pic, colour in ROUTES)
+    small = ''.join('<li><a href="%s" data-firmware="%s"%s>%s</a></li>' % (to(s), s, here(s), name) for s, name in MORE_ROUTES)
+    return '<nav class="which" aria-labelledby="pick"><h2 id="pick">%s</h2><ul>%s</ul><ul class="also">%s</ul><p class="quiet" role="status"></p></nav>' % (QUESTION, big, small)
+def pick_wall(to, up='../assets/'):
+    """The same question as big as a wall, for the page where everybody chooses. The question itself stands above it."""
+    big = ''.join('<a href="%s" data-firmware="%s" data-poster="%s"><div><h3>%s</h3><p>%s</p></div>%s</a>' % (to(s), s, colour, name, line, y2(*pic, up=up)) for s, name, line, pic, colour in ROUTES)
+    small = ''.join('<li><a href="%s" data-firmware="%s">%s</a></li>' % (to(s), s, name) for s, name in MORE_ROUTES)
+    return '<nav aria-labelledby="pick"><div class="wall three">%s</div><div class="poster also" data-poster="night"><div class="in"><p class="left">Or one of these?</p><ul class="hosts right">%s</ul></div></div></nav>' % (big, small)
+def guide_lead(slug, name, line, src, w, h, alt):
+    """The first screen of a guide: the firmware, the choice, and a greeting for somebody who has just installed it (?installed=1)."""
+    return lead('<span class="before">Getting started with %s.</span><span class="after">%s is on your&nbsp;Y2.</span>' % (name.replace(' ', '&nbsp;'), name),
+                '<span class="before">%s</span><span class="after">Well done, that was the hard part. Now its memory card, a few questions, and the first song.</span>' % line,
+                y2(src, w, h, alt, '../../assets/'), go=pick(slug, lambda s: '../%s/' % s, '../../assets/'))
+def rockbox_music(up):
+    """How songs get onto Rockbox and its forks: for the guide and for the page about music."""
+    return no_cable(up) + '''
+<p><strong>Rockbox treats the Y2 like a USB drive.</strong> Plug the player into your computer with the cable. It appears in Finder on a Mac, File Explorer on Windows, or your file manager on Linux, the same way a USB stick or any other MP3 player does. There is no library to import and no iTunes to install.</p>
+<p>Open the drive and copy your music folders onto it. Sort them the way you like: by artist, by album, or in one big folder. When the copy finishes, eject the drive on your computer and unplug the cable. In Rockbox, open Files, walk to your folder and press Select/OK to play a song.</p>
+<p>If the copy feels slow in Default USB mode, or the computer does not show the player, the <a href="%stroubleshooting/">troubleshooting pages</a> list what to try, including <a href="%stroubleshooting/usb/">Alternative USB mode</a>.</p>''' % (up, up)
+
+# The set-up program follows the same numbers: firmware/poc/podium-conduit.c, system_min_mb().
+CARD_SIZES = 'The Linux part takes at least 2 GB on cards up to 32 GB, 4 GB on cards above 32 GB, and 8 GB on cards above 100 GB, and never more than half of the card.'
 def card_picture(what):
     """A microSD card cut in two, each part with its words beside it. `what` names what the Linux part holds."""
     return ('<figure class="halves"><div class="half mine"><i></i><p><strong>Your iPod.</strong> Music, films, photos and games.</p></div>'
             '<div class="half linux"><i></i><p><strong>The player’s Linux.</strong> %s, and room for more.</p></div></figure>' % what)
 def card_out(firmware, up):
     """The first step of every guide: the card is out while the player is written."""
-    return ('<h2 id="install">Take the card out, then install</h2><p>Take the microSD card out of the Y2. Install %s as <a href="%sget/#updater">How to get it</a> shows, and wait until the player has started.</p>' % (firmware, up))
-def card_in(goes_with):
-    """The second step of every guide: what happens to the card, and then the card goes in. `goes_with` names what the Linux programs belong to."""
-    return ('<h2 id="card">Read this, then put the card in</h2><p>The player has started and asks for its card. <strong>A new card is erased first</strong>, so copy everything you want to keep off it. Then the player divides it in two.</p>'
-            + card_picture('The programs behind ' + goes_with) +
-            '<p>The iPod can’t run those programs itself. The player’s own Linux does it for the iPod, and it needs a place to put them. ' + CARD_SIZES + '</p>'
+    return ('<div class="before"><h2 id="install">Take the card out, then install</h2><p>Take the microSD card out of the Y2. Install %s as <a href="%sget/#updater">How to get it</a> shows, and wait until the player has started.</p></div>' % (firmware, up))
+def card_in(goes_with, split=False):
+    """The second step of every guide: what happens to the card, and then the card goes in. Only the Iridium Full guide explains the share; a single-firmware package gives Linux only its minimum, so the default leaves the share out."""
+    if split:
+        return ('<h2 id="card">Read this, then put the card in</h2><p>The player has started and asks for its card. <strong>A new card is erased first</strong>, so copy everything you want to keep off it. Then the player divides it in two.</p>'
+                + card_picture('The programs behind ' + goes_with) +
+                '<p>The iPod can’t run those programs itself. The player’s own Linux does it for the iPod, and it needs a place to put them. ' + CARD_SIZES + '</p>'
+                '<p>Now push the card in. If it already holds a vPod, nothing is erased and it starts as you left it.</p>')
+    return ('<h2 id="card">Read this, then put the card in</h2><p>The player has started and asks for its card. <strong>A new card is erased first</strong>, so copy everything you want to keep off it. The player prepares the card for your iPod by itself: its own Linux system keeps only the small space it needs and the rest goes to your iPod.</p>'
             '<p>Now push the card in. If it already holds a vPod, nothing is erased and it starts as you left it.</p>')
 def updater_lander(firmware, colour, repo, tag):
     """The clear install path shown on every iPod classic firmware lander."""
@@ -56,8 +102,8 @@ def updater_lander(firmware, colour, repo, tag):
                  '<li>Connect the Y2 to your computer and open <strong>Innioasis Updater CE</strong>.</li>'
                  '<li>Choose <strong>%s</strong> in the firmware list for Y2.</li>'
                  '<li>Click <strong>Install</strong> and leave the cable alone until the player has started.</li>'
-                 '<li>Read <a href="../guide/' + ('rockbox/' if firmware == 'Rockbox' else '') + '#card">what happens to the card</a>, then put it in.</li>'
-                 '<li>Follow the questions on the player: your name, a name for your iPod, its share of the card, then Wi-Fi.</li></ol>')
+                 '<li>Read <a href="../guide/' + firmware.lower() + '/#card">what happens to the card</a>, then put it in.</li>'
+                 '<li>Follow the questions on the player: your name, a name for your iPod, then Wi-Fi.</li></ol>')
         actions = ('<p class="updater-actions"><a class="go" href="../get/#updater">Install steps</a> <a class="go" href="%s/releases/tag/%s">Preview release</a> <a class="go" href="../get/#preview">All preview builds</a> <a class="go" href="%s">Discord</a></p>')
         status = ('<p><strong>%s preview release is available for the Innioasis Y2 in Innioasis Updater CE.</strong> '
                   'Preview builds for %s are on GitHub. Firmwares for PodBox, RockPod, iPod classic and Iridium Full will land in Updater CE in the future. '
@@ -66,7 +112,7 @@ def updater_lander(firmware, colour, repo, tag):
             '<p><strong>This is iPod classic firmware.</strong> %s is made for iPod classic hardware. vPod lets that same firmware run on your Innioasis Y2, and Innioasis Updater CE installs it for you.</p>'
             '<p><strong>The card goes in last.</strong> Take it out before you install, and put it in when the player has started and asks for it. A new card is erased then, so copy your music off it first. A card that already holds a vPod is kept as it is.</p>'
             % firmware + steps % firmware + actions % (repo, tag, DISCORD_HREF)
-            + status % (firmware, PREVIEW_LINKS, NEW_ISSUE, DISCORD) + '</div>')
+            + status % (firmware, PREVIEW_LINKS, NEW_ISSUE, DISCORD) + emulator_note() + usb_slow('../') + '</div>')
     steps = ('<p><strong>This preview is on GitHub.</strong> RepriseOS and Rockbox preview releases are available for the Innioasis Y2 in Innioasis Updater CE now. '
              '%s is not in Updater CE yet. Download this preview from its release below; more firmwares will land in Updater CE in the future.</p>')
     actions = ('<p class="updater-actions"><a class="go" href="%s/releases/tag/%s">Preview release</a> <a class="go" href="https://github.com/y1-community/repriseos-vpod/releases/tag/0.5.5">RepriseOS preview</a> '
@@ -77,12 +123,27 @@ def updater_lander(firmware, colour, repo, tag):
     return scene(colour, '<h2 class="left" id="get-it">Get this preview.</h2><div class="right big">'
         '<p><strong>This is iPod classic firmware.</strong> %s is made for iPod classic hardware. vPod lets that same firmware run on your Innioasis Y2.</p>'
         '<p><strong>The card goes in last.</strong> Take it out before you install, and put it in when the player has started and asks for it. A new card is erased then, so copy your music off it first. A card that already holds a vPod is kept as it is.</p>'
-        % firmware + steps % firmware + actions % (repo, tag, DISCORD_HREF) + status % (NEW_ISSUE, DISCORD) + '</div>')
+        % firmware + steps % firmware + actions % (repo, tag, DISCORD_HREF) + status % (NEW_ISSUE, DISCORD) + emulator_note() + usb_slow('../') + '</div>')
 
 # Invite from Ryan Specter, checked 23 December 2026: Discord API guild "Innioasis / Timmkoo mod community".
 DISCORD_HREF = 'https://discord.gg/zHrT2zrcek'
 NEW_ISSUE = 'https://github.com/ryan-specter/y2linux-vpod/issues/new'
 DISCORD = '<strong>Discord:</strong> <a href="%s">Innioasis / Timmkoo mod community</a>.' % DISCORD_HREF
+
+def emulator_note():
+    """What runs the firmware, how it is going, and where to ask for help."""
+    return ('<div class="aside"><p><strong>This is iPod classic firmware throughout, running on an experimental iPod classic emulator that is improving regularly.</strong> '
+            'If you need help or run into an issue, <a href="%s">join the Discord</a> and send a message, or '
+            '<a href="%s">open an issue on GitHub</a>. Feature requests are welcome too.</p></div>' % (DISCORD_HREF, NEW_ISSUE))
+CAPTION_NOTE = '<p class="capture-note">Pictures are upscaled from the Y2’s 320 x 240 screen the way the Y2 scales them. On everyday phones and computers they can look softer than the real screen on a Y2.</p>'
+def glyph_key(cls, name):
+    """A printed Y2 glyph followed by its name, like key() in guides.py."""
+    return '<span class="key"><span aria-hidden="true"><span class="ug ug-%s"></span></span> <kbd>%s</kbd></span>' % (cls, name)
+def wheel_map():
+    """The home-page Y2 front with a Rockbox screen on it, for the Rockbox Getting started guide."""
+    return ('<figure class="wheelmap">'
+            + y2('guide/rb-main.png', 480, 360, 'The silver Innioasis Y2 showing the Rockbox main menu', '../../assets/')
+            + '<figcaption>The Y2 front. On the wheel: <kbd>Menu/Back</kbd> at the top, <kbd>Previous</kbd> on the left, <kbd>Next</kbd> on the right, <kbd>Play/Pause</kbd> at the bottom, and <kbd>Select/OK</kbd> in the centre. Turn the wheel to scroll a list or change the volume.</figcaption></figure>')
 FREEZE = DOC + 'CODE-FREEZE.md'
 PREVIEWS = (
     ('PodBox (fork)', 'A Rockbox fork by Anthony Fletcher, with its own layout and changes.',
@@ -111,28 +172,28 @@ def preview_notes():
     return ('<p><strong>Choose your iPod Classic firmware.</strong> These are the iPod Classic firmwares available to install on an Innioasis Y2. The project runs the firmware you choose: the one you remember, the community builds that keep it moving, or a Rockbox fork with a different plan. Forks sit at the top; RepriseOS and Rockbox are the recommended picks for most people. Iridium Full waits at the bottom for power users, tinkerers and developers who want the Linux desktop. Every firmware is its own install.</p>'
             '%s'
             '<p><strong>This is a preview.</strong> Most of it works. Some things still go wrong, and <a href="../progress/#limits">Known problems today</a> is a short list of them. Read it before you install.</p>'
+            '<p><strong>This is iPod classic firmware throughout, running on an experimental iPod classic emulator that is improving regularly.</strong> If you need help or run into an issue, <a href="%s">join the Discord</a> and send a message, or <a href="%s">report it on GitHub</a>. Feature requests are welcome too.</p>'
             '<p><strong>The Quick Menu works on every firmware.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen. Bluetooth, Wi-Fi and Audio Output settings are inside. On Rockbox, PodBox and RockPod, the Wi-Fi and Bluetooth add-ons are a work in progress; the Quick Menu still works there.</p>'
-            '<p id="discord">%s Report a bug by <a href="%s">opening a new issue</a>.</p>'
             '<p>From 24 December 2026 the preview tree is frozen so people can open pull requests against a known tip. '
-            '<a href="%s">Read the freeze note</a>.</p>' % (preview_table(), DISCORD, NEW_ISSUE, FREEZE))
+            '<a href="%s">Read the freeze note</a>.</p>' % (preview_table(), DISCORD_HREF, NEW_ISSUE, FREEZE))
 
 page('days/', 'A week with it: what you would do with an iPod now', 'Seven ordinary days with the player in your pocket, and exactly which buttons to press on each of them.', 'pink',
 lead('A week with&nbsp;it.', 'Seven ordinary days. The phone stays in the&nbsp;bag.',
-     y2('wheel/now-0.png', 320, 240, 'Now Playing: Sugar Plum Fairy from The Nutcracker')) +
+     y2('wheel/now-0.png', 480, 360, 'Now Playing: Sugar Plum Fairy from The Nutcracker')) +
 day('monday', 'yellow', 'Monday, the&nbsp;7:42.', 'One hand on the rail, the other in your pocket. You want that record with the planets on it, and you know roughly where it is, because records have covers and you have a thumb. Three stops later you notice nobody has asked you to rate anything.',
-    ['Music', 'Cover Flow', 'turn', 'Select/OK'], img('wheel/c-03.png', 320, 240, 'Cover Flow with The Planets in front'), 'bleed') +
+    ['Music', 'Cover Flow', 'turn', 'Select/OK'], img('wheel/c-03.png', 480, 360, 'Cover Flow with The Planets in front'), 'bleed') +
 day('tuesday', 'cyan', 'Tuesday, a song from a&nbsp;café.', 'It was playing when you paid, and you caught half a line. The café has Wi-Fi. You spell what you remember with the wheel, pick the one with the right cover, and carry on with your coffee while it arrives.',
-    ['Extras', 'YouTube Music', 'Search'], img('ytm.png', 320, 240, 'The YouTube Music page in RepriseOS'), 'flip') +
+    ['Extras', 'YouTube Music', 'Search'], img('ytm.png', 480, 360, 'The YouTube Music page in RepriseOS'), 'flip') +
 day('wednesday', 'night', 'Wednesday, flour on both&nbsp;hands.', 'The player sits on the shelf and the speaker by the window does the singing. You chose it once, weeks ago. Everything you own, in any order, and not one message about a parcel in the middle of the&nbsp;onions.',
     ['Settings', 'Bluetooth', 'your speaker', 'Shuffle Songs'], img('radio.png', 480, 360, 'Bluetooth and Wi-Fi in the iPod’s Settings')) +
 day('thursday', 'lime', 'Thursday, the back&nbsp;seat.', 'Somebody is seven, and it is an hour to grandma’s. You can hand this over without a second thought: there is no feed in it, no shop and nobody to talk to. Just a board of gems and a wheel to turn, and that turns out to be plenty.',
-    ['Get More', 'Games', 'Bejeweled'], img('game-bejeweled.png', 320, 240, 'Bejeweled on the iPod: a full board, one red gem selected'), 'rise') +
+    ['Get More', 'Games', 'Bejeweled'], img('game-bejeweled.png', 480, 360, 'Bejeweled on the iPod: a full board, one red gem selected'), 'rise') +
 day('friday', 'orange', 'Friday, eleven hours by&nbsp;train.', 'You packed on Thursday night: the cable, two audiobooks, a pile of podcasts. The computer said it was done, the player said it was fine to pull the plug. From here on you need a window seat and no signal at all.',
     ['Plug it in', 'drag it over', 'eject', 'go'], img('y2-connected.png', 480, 360, 'The player after a sync: OK to Disconnect'), 'flip') +
 day('saturday', 'violet', 'Saturday, a box in the&nbsp;attic.', 'Inside is a laptop with a cracked hinge, and on it a library that stops in 2009. You plug the player in. The old program sees an iPod, because it has only ever known iPods, and gives it everything, down to the playlist you made for somebody whose name you now say differently.',
-    ['Music', 'Playlists'], img('wheel/music-2.png', 320, 240, 'Playlists in the Music menu')) +
+    ['Music', 'Playlists'], img('wheel/music-2.png', 480, 360, 'Playlists in the Music menu')) +
 day('sunday', 'yellow', 'Sunday, the good&nbsp;headphones.', 'Nobody needs you before noon. Today the player you set up as a Rockbox gets its turn: folders the way you sorted them, files as large as they like, an equalizer with more bands than you have opinions.',
-    ['Rockbox', 'Files', 'that folder', 'play'], img('rockbox-audio.png', 320, 240, 'Rockbox playing a song'), 'rise') +
+    ['Rockbox', 'Files', 'that folder', 'play'], img('rockbox-audio.png', 480, 360, 'Rockbox playing a song'), 'rise') +
 scene('night', '<h2 class="off">The two buttons to&nbsp;remember.</h2><div class="off big"><p>Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together. The Quick Menu opens over whatever is on the screen: a song, a menu, a game, even the settings. It works at any time, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox and RockPod.</p><p>Bluetooth, Wi-Fi and Audio Output settings are inside. So are USB and Restart iPod. Press <strong>Menu/Back</strong> and the menu closes. Your music never stopped.</p></div>') +
 '''<section class="poster" data-poster="paper"><div class="read">
 <h2>I want to</h2>
@@ -162,7 +223,7 @@ lead('The first thing you&nbsp;see.', 'Iridium is the Linux distribution forked 
 scene('night', '<h2 class="left">One firmware, chosen&nbsp;once.</h2><div class="right big"><p>RepriseOS, Rockbox and iPod classic each have their own package. Pick the one you want in Innioasis Updater CE, or try its preview build, and that firmware boots straight into the player.</p><p>Iridium Full is the separate package for power users, tinkerers and developers. It adds the Linux desktop and the toolbox for people treating the Y2 as part iPod, part cyberdeck. It is not the pick for everyday listening.</p><p class="updater-actions"><a class="go" href="../get/#preview">Choose a firmware</a> <a class="go" href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">Iridium Full preview</a></p></div>') +
 scene('orange', '<div class="left"><h2>The menu behind the&nbsp;menu.</h2><p class="big">The iPod’s own software has never heard of Wi-Fi. So Iridium waits in the wings. Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together, in the middle of a song, and it steps forward: headphones, a network, another speaker across the room. The same two buttons open the Quick Menu at any time, on every firmware.</p><p class="big">Press <strong>Menu/Back</strong> and it’s gone. The song never stopped.</p><p>Bluetooth, Wi-Fi and Audio Output settings are in the Quick Menu. The first line says FM Radio. That one is still being built and <a href="../ipod-classic/#not-yet">doesn’t play yet</a>.</p></div><div class="right">' + img('iridium-dark-quickmenu.png', 480, 360, 'The Quick Menu lying over a running iPod: FM Radio, USB, Wi-Fi, Bluetooth, Output, Wireless Audio, YouTube Music, Extras') + '</div>') +
 scene('lime', '<div class="left5">' + img('iridium-light-general.png', 480, 360, 'Iridium’s General settings in the iPod’s light style') + '</div><div class="right7"><h2>It borrowed the iPod’s handwriting.</h2><p class="big">Same letters, same blue bar, same slide from one page to the next. The scroll bar only shows itself while your thumb is on the wheel, because that is when you need it. If you can’t tell where the iPod ends and Iridium begins, we did it right.</p></div>') +
-scene('cyan', '<h2 class="left">It packs the&nbsp;bag.</h2><div class="right big"><p>When the player has started for the first time, you put the memory card in. Iridium asks your name, lets you give the iPod its share of the card, and asks about Wi-Fi: Select is <strong>Choose a Network</strong>, Menu is <strong>Don\'t connect</strong>. <strong>A new card is erased for this, so copy your files off it first.</strong> <a href="../guide/#card">What happens to the card</a>.</p><p>Iridium’s own screens are in English only for now. The iPod itself speaks many languages and asks for yours when it starts for the first time.</p><p>Your songs, playlists and settings live on that card. Move it to another Y2 and your iPod moves with it. To run those questions again later, open Settings, then Reset, then <strong>Set up again</strong>.</p><p>It also goes shopping. Get More is a shelf of games, little apps and additions for your iPod, with a proper page for each: what it is, who made it, how big it is.</p></div>' + strip([
+scene('cyan', '<h2 class="left">It packs the&nbsp;bag.</h2><div class="right big"><p>When the player has started for the first time, you put the memory card in. Iridium asks your name, prepares the card for your iPod by itself, and asks about Wi-Fi: Select is <strong>Choose a Network</strong>, Menu is <strong>Don\'t connect</strong>. <strong>A new card is erased for this, so copy your files off it first.</strong> <a href="../guide/#card">What happens to the card</a>.</p><p>Iridium’s own screens are in English only for now. The iPod itself speaks many languages and asks for yours when it starts for the first time.</p><p>Your songs, playlists and settings live on that card. Move it to another Y2 and your iPod moves with it. To run those questions again later, open Settings, then Reset, then <strong>Set up again</strong>.</p><p>It also goes shopping. Get More is a shelf of games, little apps and additions for your iPod, with a proper page for each: what it is, who made it, how big it is.</p></div>' + strip([
   ('extras-item.png', 480, 360, 'An item’s page in Get More with its description, size and what it needs', 'Everything you want to know before you say yes.', ),
   ('extras-progress.png', 480, 360, 'A download with a progress bar in megabytes', 'It tells you how far along it is.'),
   ('extras-restart-confirm.png', 480, 360, 'A question: restart your iPod to finish?', 'And it asks before it interrupts the music.'),
@@ -170,7 +231,7 @@ scene('cyan', '<h2 class="left">It packs the&nbsp;bag.</h2><div class="right big
 onward('yellow', 'vpod/', 'So how does an iPod run on something that isn’t one?', 'With a good lie.'))
 
 page('vpod/', 'vPod: the iPod Classic emulator for the Innioasis Y2', 'vPod is an iPod Classic emulator on the Innioasis Y2. It runs iPod firmware on top of Iridium, the Linux distribution forked from Y2Linux.', 'yellow',
-lead('The good&nbsp;lie.', 'vPod is an iPod Classic emulator. The iPod’s software is loyal. It will only ever work for an iPod. So vPod became one.', y2('wheel/now-0.png', 320, 240, 'Now Playing on the iPod software running on vPod, the iPod Classic emulator')) +
+lead('The good&nbsp;lie.', 'vPod is an iPod Classic emulator. The iPod’s software is loyal. It will only ever work for an iPod. So vPod became one.', y2('wheel/now-0.png', 480, 360, 'Now Playing on the iPod software running on vPod, the iPod Classic emulator')) +
 scene('night', '<h2 class="left">They speak the same&nbsp;language.</h2><div class="right big"><p>Here is the lucky part. The chip inside the iPod classic and the chip inside the Y2 come from the same family. A sentence written for one makes sense to the other.</p><p>So nothing is translated. The iPod’s program runs on the Y2’s processor directly, at full speed, word for word as Apple wrote it.</p></div>') +
 scene('yellow', '<div class="left"><h2>Then it reaches for something.</h2><p class="big">A program doesn’t only think. It touches things: the screen, the wheel, the disk. And the moment the iPod’s software reaches out, its hand closes on nothing, because none of those parts are here.</p><p class="big">That is where vPod stands.</p></div><dl class="talk off"><div><dt>“Draw this picture.”</dt><dd>vPod carries it to the Y2’s own screen, dot by dot.</dd></div><div><dt>“Read song number 212.”</dt><dd>It fetches the right piece of your memory card and calls it a hard disk.</dd></div><div><dt>“Send this to the headphone chip.”</dt><dd>It hands the sound to Linux, which knows where your headphones are.</dd></div><div><dt>“Somebody plugged in a cable.”</dt><dd>It lets the iPod do the talking. The computer hears an iPod because it is one.</dd></div></dl>') +
 scene('pink', '<h2>Four storeys, one&nbsp;song.</h2><ul class="layers"><li data-poster="paper"><strong>The iPod</strong><span>Apple’s software, RepriseOS or Rockbox. It believes everything it is told.</span></li><li data-poster="yellow"><strong>vPod</strong><span>Plays every part of an iPod’s circuit board that isn’t the processor.</span></li><li data-poster="violet"><strong>Iridium and Linux</strong><span>Run the real screen, the real wheel, Wi-Fi, Bluetooth, the card and the battery.</span></li><li data-poster="night"><strong>The Y2</strong><span>Metal, glass and a wheel. The only thing here you can drop.</span></li></ul>') +
@@ -179,41 +240,41 @@ scene('lime', '<h2 class="off">It never takes&nbsp;sides.</h2><div class="off bi
 onward('cyan', 'sync/', 'It even fools your computer.', 'Plug it in.'))
 
 page('repriseos/', 'RepriseOS on the Y2 with vPod, the iPod Classic emulator', 'RepriseOS on the Innioasis Y2: vPod, the iPod Classic emulator, runs it on Iridium, the Linux distribution forked from Y2Linux, with Wi-Fi and YouTube Music.', 'pink',
-lead('The iPod, continued.', 'Apple put down the pen in 2014. A handful of people picked it up again and called the next chapter RepriseOS.', y2('wheel/c-05.png', 320, 240, 'Cover Flow in RepriseOS')) +
+lead('The iPod, continued.', 'Apple put down the pen in 2014. A handful of people picked it up again and called the next chapter RepriseOS.', y2('wheel/c-05.png', 480, 360, 'Cover Flow in RepriseOS')) +
 scene('paper', '<h2 class="left">Everything you remember, plus the things you asked&nbsp;for.</h2><div class="right big"><p>It is still the iPod. Cover Flow still flips, the clock still ticks. But there is a proper equalizer now, a queue you can add to, new looks, and a folder you can fill with music from any computer.</p><p>All of that is the work of the <a href="https://repriseos.com">RepriseOS</a> team. We only gave it a new place to live.</p><p>Two things still wait for their turn, here and on the iPod classic: <a href="../ipod-classic/#not-yet">recording your voice, and FM radio</a>.</p></div>') +
 scene('night', '<h2 class="left5">Then we taught it to go&nbsp;online.</h2><p class="big right7">The Y2 has an antenna. No iPod classic ever did. So we wrote these additions that look as if they had always been there. Bluetooth, Wi-Fi and Audio Output settings are in the Quick Menu too: hold Menu/Back and Select/OK together at any time, on every firmware.</p>' + strip([
-  ('wheel/more-0.png', 320, 240, 'Get More in RepriseOS', '<strong>Get More.</strong> A shelf of games, apps and additions, right inside the iPod.'),
-  ('ytm.png', 320, 240, 'YouTube Music in RepriseOS', '<strong>YouTube Music.</strong> Find a song with the wheel and keep it for the train.'),
+  ('wheel/more-0.png', 480, 360, 'Get More in RepriseOS', '<strong>Get More.</strong> A shelf of games, apps and additions, right inside the iPod.'),
+  ('ytm.png', 480, 360, 'YouTube Music in RepriseOS', '<strong>YouTube Music.</strong> Find a song with the wheel and keep it for the train.'),
   ('radio.png', 480, 360, 'Settings in RepriseOS on the player, with Bluetooth and Wi-Fi in the list', '<strong>Wi-Fi and Bluetooth.</strong> In Settings, between Appearance and Audiobooks, where you’d look for them.')])) +
 scene('paper', '<div class="left5">' + img('video-reprise-play.png', 480, 360, 'The Earth at night, in a test film on the player', cap='A test film on the Y2. It runs, but not smoothly yet.') + '</div><div class="right7"><h2>Films need a little&nbsp;longer.</h2><p class="big">RepriseOS opens a film, but the picture stutters, and jumping to another place goes wrong. For films today, <a href="../rockbox/#films">Rockbox</a> is the one.</p><p><a href="../progress/#limits">Known problems today</a> says when that changes.</p></div>') +
 scene('yellow', '<h2 class="left">Yes, the games.</h2><p class="big right">Somewhere in a drawer you still have a high score. The old click-wheel games run again, and next to them the new ones fans have written since: a 2048, and arcade favourites like PAC-MAN. Here is what they look like on the wheel.</p>' + strip([
-  ('game-bejeweled.png', 320, 240, 'Bejeweled on the iPod: a full board, one red gem selected', 'Bejeweled.'),
-  ('game-pacman.png', 320, 240, 'PAC-MAN played with the click wheel: 70 points on stage 1', 'PAC-MAN.'),
-  ('game-tetris.png', 320, 240, 'Tetris on the iPod: a red piece falling over level 1', 'Tetris.'),
-  ('game-spore.png', 320, 240, 'Spore Origins, level 1, played with the click wheel', 'Spore Origins.'),
-  ('game-sims-bowling.png', 320, 240, 'The Sims Bowling: the power bar set for the first frame', 'The Sims Bowling.'),
-  ('game-vortex.png', 320, 240, 'Vortex, built into the iPod software, level 1', 'Vortex.'),
+  ('game-bejeweled.png', 480, 360, 'Bejeweled on the iPod: a full board, one red gem selected', 'Bejeweled.'),
+  ('game-pacman.png', 480, 360, 'PAC-MAN played with the click wheel: 70 points on stage 1', 'PAC-MAN.'),
+  ('game-tetris.png', 480, 360, 'Tetris on the iPod: a red piece falling over level 1', 'Tetris.'),
+  ('game-spore.png', 480, 360, 'Spore Origins, level 1, played with the click wheel', 'Spore Origins.'),
+  ('game-sims-bowling.png', 480, 360, 'The Sims Bowling: the power bar set for the first frame', 'The Sims Bowling.'),
+  ('game-vortex.png', 480, 360, 'Vortex, built into the iPod software, level 1', 'Vortex.'),
   ('game-2048.png', 480, 360, '2048, a community game written for the iPod, with two tiles on the board', '2048, written by the community.'),
-  ('game-list.png', 320, 240, 'The iPod Games menu: Bejeweled, Bounce, Doom and iPod Quiz', 'The Games menu.')])) +
+  ('game-list.png', 480, 360, 'The iPod Games menu: Bejeweled, Bounce, Doom and iPod Quiz', 'The Games menu.')])) +
 scene('paper', '<div class="mid small"><p><strong>About the games.</strong> Every game name, picture and character on this page belongs to its owner. We show them for archival, fair-use purposes, to keep a record of software that would otherwise be lost. Click-wheel games come from public archival sources, and you must own a copy lawfully to play them. The Iridium and vPod developers take no responsibility for use that goes against the terms on which a game was sold.</p></div>') +
 scene('pink', '<h2 class="off">We don’t touch a&nbsp;thing.</h2><p class="big off">RepriseOS on the Y2 is RepriseOS, straight from its makers. Our additions are ordinary extensions, the kind anybody can write. <a href="extensions/">Browse every extension, ours included</a>. When they release a new version, you get the new version.</p><p class="big off"><a href="../developers/">How to write one yourself</a></p>') +
 updater_lander('RepriseOS', 'yellow', 'https://github.com/y1-community/repriseos-vpod', '0.5.5') +
 onward('lime', 'ipod-classic/', 'Prefer it the way it was?', 'Exactly as you left it.'))
 
 page('ipod-classic/', 'iPod classic on the Y2: Apple’s firmware through vPod', 'Apple’s iPod classic software, menus unchanged, runs on the Y2 through vPod, the iPod Classic emulator, on Iridium, the Linux distribution forked from Y2Linux.', 'lime',
-lead('Exactly as you left&nbsp;it.', 'Version 2.0.5. The last one Apple made. The menus are exactly as Apple left them. It runs on the Innioasis Y2 through vPod, the iPod Classic emulator, on top of Iridium.', y2('wheel/music-0.png', 320, 240, 'The Music menu of the iPod classic software, running in vPod')) +
+lead('Exactly as you left&nbsp;it.', 'Version 2.0.5. The last one Apple made. The menus are exactly as Apple left them. It runs on the Innioasis Y2 through vPod, the iPod Classic emulator, on top of Iridium.', y2('wheel/music-0.png', 480, 360, 'The Music menu of the iPod classic software, running in vPod')) +
 scene('paper', '<div class="mid big"><p>You know this one. You know that a slow thumb goes one song at a time and a fast thumb goes through the alphabet. You know the screen where you typed your name with a wheel. You know that holding Select/OK does something, though you’re not sure what.</p><p>There was a 160-gigabyte brick in your coat for years, and it never once asked you to update an app.</p></div>') +
-scene('violet', '<div class="left"><h2>Nothing new.<br>That’s the feature.</h2><p class="big">No additions, no accounts, no network. Playlists, Genius, Notes, a stopwatch, and a combination lock for your diary. If you want to know what the rest of this project is measured against, it is this.</p></div><div class="right">' + img('classic-lock.png', 320, 240, 'The combination lock screen of the iPod') + '</div>') +
+scene('violet', '<div class="left"><h2>Nothing new.<br>That’s the feature.</h2><p class="big">No additions, no accounts, no network. Playlists, Genius, Notes, a stopwatch, and a combination lock for your diary. If you want to know what the rest of this project is measured against, it is this.</p></div><div class="right">' + img('classic-lock.png', 480, 360, 'The combination lock screen of the iPod') + '</div>') +
 scene('cyan" id="not-yet', '<h2 class="left">Two things it can’t do&nbsp;yet.</h2><div class="right big"><p><strong>Hear you.</strong> Voice Memos is in the menu and the Y2 has a microphone, but the two haven’t met. Recording doesn’t work yet.</p><p><strong>Play the radio.</strong> The Y2 has an FM radio. No iPod classic ever had one. Apple sold it separately: a little remote control on the headphone cable, with the radio inside. Plug it in, and the iPod grew a Radio page.</p><p>That is our way in, and it’s a long one. We want to find out exactly what Apple’s iPod Radio Remote and the iPod say to each other. Then the Y2 can answer in its place, and the iPod’s own Radio page will tune the Y2.</p></div>') +
 scene('night', '<h2 class="left">And when you miss the&nbsp;future?</h2><p class="big right">Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together, on any screen. The Quick Menu opens over Apple’s software with Wi-Fi, Bluetooth and the speaker in the kitchen, and Apple’s software never finds out. The same two buttons work at any time, on every firmware.</p>') +
 updater_lander('iPod classic', 'violet', 'https://github.com/y1-community/ipod-classic-vpod', '2.0.5') +
 onward('orange', 'rockbox/', 'There’s always one who won’t do as told.', 'The rebel.'))
 
 page('rockbox/', 'Rockbox on the Y2 with vPod, the iPod Classic emulator', 'Rockbox, the open iPod firmware, runs on the Innioasis Y2 through vPod, the iPod Classic emulator, on Iridium, the Linux distribution forked from Y2Linux.', 'orange',
-lead('The rebel.', 'Rockbox has been throwing out the software on music players since 2001. It wasn’t going to skip this one. This is the most feature-complete and stable Rockbox port for the Y2, because it runs the stable iPod Classic Rockbox firmware itself.', y2('rockbox-audio.png', 320, 240, 'A song playing in Rockbox')) +
+lead('The rebel.', 'Rockbox has been throwing out the software on music players since 2001. It wasn’t going to skip this one. This is the most feature-complete and stable Rockbox port for the Y2, because it runs the stable iPod Classic Rockbox firmware itself.', y2('rockbox-audio.png', 480, 360, 'A song playing in Rockbox')) +
 scene('night', '<h2 class="left">It plays what you&nbsp;have.</h2><div class="right big"><p>FLAC, Ogg, that one strange file from 2004. No library to build, no computer to ask. Drop a folder on the card and press play.</p><p>Then change the way it looks, the way it sounds, the way it scrolls. Rockbox has a setting for everything, and a setting for how you’d like to see the settings.</p></div>') +
-scene('orange', '<div class="left5">' + img('guide/rb-look-usual.png', 320, 240, 'The Bluetooth page in Rockbox’s usual black and gold') + img('guide/rb-look-theme.png', 320, 240, 'The same page in the theme Themify 2: turquoise on dark blue') + '</div><div class="right7"><h2>It keeps its own&nbsp;style.</h2><p class="big">We added Wi-Fi, Bluetooth and YouTube Music here too. They wear whatever theme you picked, because telling Rockbox what to wear has never worked for anyone. <a href="../everyday/#theme">How to give it a new look.</a></p><p class="big"><strong>The Bluetooth and Wi-Fi add-ons are a work in progress.</strong> They are preview versions. They can change, and not every Rockbox build carries every part yet.</p><p class="big"><strong>The Quick Menu always works.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any firmware, and Bluetooth, Wi-Fi and Audio Output settings are there.</p></div>') +
-scene('paper', '<div class="left5">' + img('video-rockbox-menu.png', 320, 240, 'Rockbox’s film player, Play from beginning chosen', cap='Open the film in Files, then choose Play from beginning.') + '</div><div class="right7"><h2 id="films">It plays films&nbsp;too.</h2><p class="big">Smoothly, with picture and sound. We watch them on our own Y2, in Rockbox and in its fork RockPod.</p><p>They have to be MPEG films, files that end in <code>.mpg</code>. The screen is 320 by 240 for Rockbox, so that is the best size. Jumping to another place in a film isn’t confirmed on a player yet. <a href="../progress/">What works so far</a> says when it is.</p></div>') +
+scene('orange', '<div class="left5">' + img('guide/rb-look-usual.png', 480, 360, 'The Bluetooth page in Rockbox’s usual black and gold') + img('guide/rb-look-theme.png', 480, 360, 'The same page in the theme Themify 2: turquoise on dark blue') + '</div><div class="right7"><h2>It keeps its own&nbsp;style.</h2><p class="big">We added Wi-Fi, Bluetooth and YouTube Music here too. They wear whatever theme you picked, because telling Rockbox what to wear has never worked for anyone. <a href="../everyday/#theme">How to give it a new look.</a></p><p class="big"><strong>The Bluetooth and Wi-Fi add-ons are a work in progress.</strong> They are preview versions. They can change, and not every Rockbox build carries every part yet.</p><p class="big"><strong>The Quick Menu always works.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any firmware, and Bluetooth, Wi-Fi and Audio Output settings are there.</p></div>') +
+scene('paper', '<div class="left5">' + img('video-rockbox-menu.png', 480, 360, 'Rockbox’s film player, Play from beginning chosen', cap='Open the film in Files, then choose Play from beginning.') + '</div><div class="right7"><h2 id="films">It plays films&nbsp;too.</h2><p class="big">Smoothly, with picture and sound. We watch them on our own Y2, in Rockbox and in its fork RockPod.</p><p>They have to be MPEG films, files that end in <code>.mpg</code>. The screen is 320 by 240 for Rockbox, so that is the best size. Jumping to another place in a film isn’t confirmed on a player yet. <a href="../progress/">What works so far</a> says when it is.</p></div>') +
 scene('yellow', '<h2 class="off">A few things to&nbsp;know.</h2><div class="off big"><p>Rockbox can’t read a card laid out for a Mac. Card setup always makes a Windows-format (FAT32) card, which works with Macs too.</p><p>And it shares the songs with the iPod. Same card, same folder, two very different opinions about how to play them.</p><p>FM radio and voice recording <a href="../ipod-classic/#not-yet">don’t work yet</a>, not even for a rebel.</p><p><a href="../progress/">What works so far</a> says what works on a real Y2 and what doesn’t yet.</p><p>After Rockbox is on the player, read <a href="../guide/rockbox/">Getting started with Rockbox</a>.</p></div>') +
 updater_lander('Rockbox', 'cyan', 'https://github.com/y1-community/rockbox-vpod', '4.0') +
 onward('cyan', 'lxde/', 'One more. You won’t believe this one.', 'A desktop in your pocket.'))
@@ -227,10 +288,10 @@ scene('lime', '<h2 class="left">It can fill its own&nbsp;iPod.</h2><p class="big
   ('desktop-files.png', 480, 360, 'The file manager showing the home folder', 'Your files, in a window, on a thing with a headphone jack.')])) +
 scene('violet', '<h2 class="off">Or borrow a bigger&nbsp;screen.</h2><p class="big off">On the same Wi-Fi, your computer can open the player’s desktop in a window and use it with a real keyboard. When you’re done, hold Menu and Play for two seconds and the desktop closes. Back on the player, you are at the Iridium menu again.</p>') +
 scene('paper', '<h2 class="left" id="get-it">How to get Iridium&nbsp;Full.</h2><div class="right big"><p><strong>Install the Iridium Full firmware.</strong> It is its own package, with the Linux desktop and the developer toolbox included. The preview build is on GitHub now. RepriseOS and Rockbox preview releases are available in Innioasis Updater CE; other firmwares will land in Updater CE later.</p><p><strong>Just want an iPod in your pocket?</strong> Choose RepriseOS or Rockbox in Innioasis Updater CE. They are the recommended picks for everyday listening, and they boot straight into the player with no desktop to look after.</p><p class="updater-actions"><a class="go" href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">Iridium Full preview 0.9.0</a> <a class="go" href="https://github.com/y1-community/repriseos-vpod/releases/tag/0.5.5">RepriseOS preview</a> <a class="go" href="https://github.com/y1-community/rockbox-vpod/releases/tag/4.0">Rockbox preview</a> <a class="go" href="../get/#updater">Install steps</a></p><p class="small">Iridium Full is best suited to power users, tinkerers and developers. For everyday listening, choose RepriseOS or Rockbox.</p></div>') +
-onward('yellow', 'guide/', 'Enough looking. Time to hold one.', 'Getting started with it.'))
+onward('yellow', 'guide/iridium/', 'Enough looking. Time to hold one.', 'Getting started with it.'))
 
 page('examples/', 'Everyday examples: what to press for the small things', 'Concrete ways to use the player in ordinary life: the train, the kitchen, a friend’s question, a card from a Mac, and a set-up that needs doing again.', 'orange',
-lead('Small things, done&nbsp;well.', 'Not a tour of features. A pile of ordinary moments, and what to do in each one.', y2('wheel/cf-open.png', 320, 240, 'The Entertainer open from Cover Flow')) +
+lead('Small things, done&nbsp;well.', 'Not a tour of features. A pile of ordinary moments, and what to do in each one.', y2('wheel/cf-open.png', 480, 360, 'The Entertainer open from Cover Flow')) +
 '''<section class="poster" data-poster="paper"><div class="read">
 <h2>Pick your moment</h2>
 <div class="scroll"><table><thead><tr><th>If this is you</th><th>Start here</th></tr></thead><tbody>
@@ -251,13 +312,13 @@ lead('Small things, done&nbsp;well.', 'Not a tour of features. A pile of ordinar
 <p><a href="../progress/">What works so far</a> says, plainly, what goes well on a real Y2 and what doesn’t yet.</p>
 </div></section>''' +
 day('train', 'yellow', 'The 7:42, one hand on the&nbsp;rail.', 'You don’t want to choose. You want the player to choose. Turn to Shuffle Songs in the first menu, press Select/OK, and put it in your coat. Press Power once to turn Hold on, so the bag strap can’t skip a song. Press Power again to unlock it.',
-    ['Music', 'Shuffle Songs', 'Select/OK', 'Power: Hold on'], img('wheel/now-0.png', 320, 240, 'Now Playing: Sugar Plum Fairy from The Nutcracker'), 'bleed') +
+    ['Music', 'Shuffle Songs', 'Select/OK', 'Power: Hold on'], img('wheel/now-0.png', 480, 360, 'Now Playing: Sugar Plum Fairy from The Nutcracker'), 'bleed') +
 day('kitchen', 'cyan', 'Something on, both hands in the&nbsp;flour.', 'The speaker in the kitchen has been paired since the week you bought it. Hold Menu/Back and Select/OK together, choose Output, pick the speaker and let the screen fade. Menu/Back closes the door behind you.',
     ['Menu/Back + Select/OK', 'Output', 'your speaker', 'Menu/Back'], img('radio.png', 480, 360, 'Bluetooth and Wi-Fi in the iPod’s Settings'), 'flip') +
 day('guest', 'violet', 'Somebody picks it up and asks what it&nbsp;is.', 'No account, no feed and no shop to explain. Hand it over on Now Playing and let them turn the wheel. If they want to see more, hold Menu/Back and Select/OK together. That opens the Quick Menu, the hidden door. It works at any time, on any firmware, with USB, Wi-Fi, Bluetooth, Output and Extras inside. FM Radio is listed there too, though it <a href="../ipod-classic/#not-yet">doesn’t play yet</a>.',
     ['Menu/Back + Select/OK', 'Extras', 'turn', 'Menu/Back'], img('iridium-dark-quickmenu.png', 480, 360, 'The Quick Menu lying over a running iPod'), 'rise') +
 day('cover', 'night', 'You remember the sleeve, not the&nbsp;title.', 'It was green, or maybe blue, and there was a planet on it. Open Music, choose Cover Flow, and turn the wheel until the right sleeve faces you. Press Select/OK to open the tracks and play the one you came for.',
-    ['Music', 'Cover Flow', 'turn', 'Select/OK'], img('wheel/c-03.png', 320, 240, 'Cover Flow with The Planets in front'), 'bleed') +
+    ['Music', 'Cover Flow', 'turn', 'Select/OK'], img('wheel/c-03.png', 480, 360, 'Cover Flow with The Planets in front'), 'bleed') +
 day('computer', 'lime', 'The album you ripped at the&nbsp;weekend.', 'Plug in the cable. Your computer calls it an iPod, because that is what it has always known. Open Finder on a Mac, or iTunes on Windows, tick the album and press Apply. When the player says it is safe, eject and unplug.',
     ['Plug in', 'Finder or iTunes', 'Sync', 'Eject'], img('y2-connected.png', 480, 360, 'The player after a sync: OK to Disconnect'), 'flip') +
 '''<article class="read">
@@ -279,7 +340,7 @@ day('computer', 'lime', 'The album you ripped at the&nbsp;weekend.', 'Plug in th
 <h2 id="stuck">When it stops&nbsp;answering</h2>
 <ol class="steps">
 <li><strong>Restart the iPod.</strong> Hold Menu/Back and Select/OK together, choose Restart iPod, and let it come back. Your music isn’t touched.</li>
-<li><strong>Wake the computer connection.</strong> If the computer doesn’t see the player, open the Quick Menu with Menu/Back and Select/OK together, choose USB, then Connect now. Try another cable too; many cables only carry power and keep quiet about the rest.</li>
+<li><strong>Wake the computer connection.</strong> If the computer doesn’t see the player, open the Quick Menu with Menu/Back and Select/OK together, choose USB, then Connect now. Try another cable too; many cables only carry power and keep quiet about the rest. If transfers are slow in Default mode, switch to Alternative USB mode in the same menu. <a href="../troubleshooting/usb/">How to switch</a>.</li>
 <li><strong>Still nothing?</strong> Hold Power for about 10 seconds to restart the Y2. Then press Power again to start it. Nothing on the card is changed.</li>
 </ol>
 <h2 id="hold">Hold and the power&nbsp;button</h2>
@@ -304,15 +365,16 @@ day('computer', 'lime', 'The album you ripped at the&nbsp;weekend.', 'Plug in th
 </article>''' +
 onward('cyan', 'guide/', 'None of this is any use on an empty card.', 'Getting started'))
 
-page('guide/', 'Getting started with Iridium and vPod', 'From a bare player and an empty memory card to your own music in your ears: how the first start goes on the Y2 with RepriseOS or iPod classic.', 'yellow',
-lead('Getting started with&nbsp;it.', 'A player, an empty memory card, a cable and about an hour. Put the kettle on.', y2('onboard-card.png', 480, 360, 'New microSD Card: the Y2 asks whether to set up this card for your iPod')) +
+def ipod_guide(slug, name, colour, line, get_more, ytm):
+    """The guide for one of the two firmwares with the iPod's own menus. `get_more` and `ytm` say where the shelf and YouTube Music are."""
+    page('guide/%s/' % slug, 'Getting started with %s on the Y2' % name, 'From an empty memory card to your own music in your ears: how the first start goes on the Innioasis Y2 with %s.' % name, colour,
+guide_lead(slug, name, line, 'onboard-card.png', 480, 360, 'New microSD Card: the Y2 asks whether to set up this card for your iPod') +
 '''<article class="read">
-<div class="aside"><p><strong>RepriseOS and Rockbox preview releases are available for the Innioasis Y2 in Innioasis Updater CE.</strong> Preview builds for PodBox, RockPod, iPod classic and Iridium Full are on GitHub, and more firmwares will land in Updater CE later. Discord: <a href="https://discord.gg/zHrT2zrcek">Innioasis / Timmkoo mod community</a>. The repository and its release notes say what has been tested and what has not. This is how it goes.</p><p>This guide is for RepriseOS and iPod classic. Rockbox, PodBox and RockPod follow <a href="rockbox/">their own getting started guide</a>. The Quick Menu works the same on every firmware: hold Menu/Back and Select/OK together at any time for Bluetooth, Wi-Fi and Audio Output settings.</p></div>
-''' + card_out('the firmware you chose', '../') + card_in('RepriseOS’s extensions and Iridium’s own extras') + '''
+''' + card_out(name, '../../') + card_in(('RepriseOS’s extensions and ' if slug == 'repriseos' else '') + 'Iridium’s own extras') + emulator_note() + '''
 <h2>It asks your name</h2>
 <p>The Y2 has seen the new card and asks whether to set it up. Press Select/OK for <strong>Set Up</strong>. You tell it your name, then your iPod’s name, turning the wheel through the letters. Take your time over the second one. You’ll see it every day. Play changes the set of letters, Previous rubs one out, and Next means done.</p>
-<h2>You share out the card</h2>
-<p>Turn the wheel to give the iPod its part. The rest is called <strong>Player system</strong> on this page: that is the player’s Linux. Then the player asks one last time. Nothing is erased until you choose <strong>Erase and Restart</strong>. The Y2 starts again by itself, so leave the card in.</p>
+<h2>It sets up the card</h2>
+<p>The player prepares the card for your iPod by itself: its own Linux system keeps only the small space its programs need, and the rest goes to your iPod. Then the player asks one last time. Nothing is erased until you choose <strong>Erase and Restart</strong>. The Y2 starts again by itself, so leave the card in.</p>
 <p>The card gets the Windows format (FAT32), which Windows, Linux and Mac computers can all read. The Mac format, HFS+, is an experiment for developers in Iridium’s Settings, under Developer.</p>
 <h2>Wi-Fi can wait</h2>
 <p>Iridium asks about Wi-Fi. Select is <strong>Choose a Network</strong>. Menu is <strong>Don't connect</strong>. You can keep the version already on this Y2 and go on without a network.</p>
@@ -320,29 +382,34 @@ lead('Getting started with&nbsp;it.', 'A player, an empty memory card, a cable a
 <p>If the player is online it may offer a newer copy of the iPod software. Select is <strong>Install</strong>. Menu is <strong>Use this version</strong>. If a download fails, Select is <strong>Try Again</strong>. Menu is still <strong>Use this version</strong>.</p>
 <h2>It becomes an iPod</h2>
 <p>The apple appears. The iPod is awake now, and the first thing it wants to know is your language: turn the wheel to it and press Select/OK. The iPod speaks many languages. Iridium’s own screens, the set-up included, are in English only for now.</p>
-<p>Then its menu opens, and a silence that wants filling. <a href="../sync/">Plug it into your computer</a> now, or let <a href="../everyday/#youtube-music">YouTube Music</a> bring the first song.</p>
+<p>Then its menu opens, and a silence that wants filling. <a href="../../sync/">Plug it into your computer</a> now, or let <a href="../../everyday/#youtube-music">YouTube Music</a> bring the first song.</p>''' + usb_slow('../../') + '''
 <h2>You find the hidden door</h2>
-<p><strong>Hold Menu/Back and Select/OK together.</strong> Do it on any screen, even in the middle of a song. That is the Quick Menu. It works at any time and on every firmware: iPod classic, RepriseOS, Rockbox, PodBox and RockPod. If you remember one thing from this first start, remember these two buttons.</p>
+<p><strong>Hold Menu/Back and Select/OK together.</strong> Do it on any screen, even in the middle of a song. That is the Quick Menu. It works at any time and on every firmware. If you remember one thing from this first start, remember these two buttons.</p>
 <p>Bluetooth, Wi-Fi and Audio Output settings are in the Quick Menu, so you can join a network, connect headphones or pick a speaker without leaving what you were doing. Press Menu/Back to close it. The song never stopped.</p>
 </article>''' +
 scene('lime', '<h2 class="left">The screens you will&nbsp;see.</h2>' + strip([
   ('onboard-card.png', 480, 360, 'New microSD Card, with the choices Not Now and Set Up', '<strong>You put the card in.</strong> The player asks before it erases anything.'),
-  ('onboard-space.png', 480, 360, 'iPod Space, with a bar between the iPod and the player system', '<strong>You share it out.</strong> The wheel gives the iPod its part. The rest is for the player’s Linux.'),
   ('onboard-erase.png', 480, 360, 'Set Up microSD Card, with the choices Cancel and Erase and Restart', '<strong>It asks once more.</strong> Nothing is erased until you choose Erase and Restart.'),
   ('classic-language.png', 640, 480, 'The iPod’s Welcome page with a list of languages', '<strong>The iPod starts.</strong> The first time, it asks for its language.'),
-  ('wheel/main-0.png', 320, 240, 'The iPod’s main menu, with Music chosen', '<strong>And here is its menu.</strong> From now on, the player starts here.'),
-  ('y2-connected.png', 480, 360, 'The Y2 after syncing with a Mac: OK to Disconnect', 'Plug in after setup and your computer sees an iPod.')])) +
-scene('orange', '<div class="left"><h2>Behind the&nbsp;door.</h2><p class="big">Hold Menu/Back and Select/OK together and the Quick Menu opens over whatever is running: Bluetooth, Wi-Fi, Audio Output, or a restart when the iPod sulks. It works on every firmware. Press Menu/Back and it closes again.</p><p>You’ll see FM Radio in the list. It doesn’t play yet, and Voice Memos can’t record yet. <a href="../ipod-classic/#not-yet">Here is why</a>.</p></div><div class="right">' + img('iridium-dark-quickmenu.png', 480, 360, 'The Quick Menu') + '</div>') +
+  ('wheel/main-0.png', 480, 360, 'The iPod’s main menu, with Music chosen', '<strong>And here is its menu.</strong> From now on, the player starts here.'),
+  ('y2-connected.png', 480, 360, 'The Y2 after syncing with a Mac: OK to Disconnect', '<strong>Plug it in.</strong> Your computer sees an iPod.')], '../../assets/') + CAPTION_NOTE) +
+scene('orange', '<div class="left"><h2>Behind the&nbsp;door.</h2><p class="big">Hold Menu/Back and Select/OK together and the Quick Menu opens over whatever is running: Bluetooth, Wi-Fi, Audio Output, or a restart when the iPod sulks. Press Menu/Back and it closes again.</p><p>You’ll see FM Radio in the list. It doesn’t play yet, and Voice Memos can’t record yet. <a href="../../ipod-classic/#not-yet">Here is why</a>.</p></div><div class="right">' + img('iridium-dark-quickmenu.png', 480, 360, 'The Quick Menu', up='../../assets/') + '</div>') +
 '''<article class="read">
 <h2>A little later</h2>
 <h3>Get More</h3>
-<p>In RepriseOS, open Extras and then Get More. In Iridium, open Get More. It’s the same shelf from two sides: games, small apps, additions. Read the page, press Select/OK, watch the bar fill. If the iPod has to restart to finish, it asks you first.</p>
+<p>''' + get_more + '''</p>
 <h3>A song you don’t own yet</h3>
-<p>YouTube Music is on that same menu. The first time, it shows you a short code. Type it into the page it names, on your phone or computer, and you’re signed in everywhere on the player. Search for a song, press Select/OK, and it arrives in your library with its cover. <a href="../everyday/#youtube-music">Every step with a picture.</a></p>
+<p>''' + ytm + ''' The first time, it shows you a short code. Type it into the page it names, on your phone or computer, and you’re signed in everywhere on the player. Search for a song, press Select/OK, and it arrives in your library with its cover. <a href="../../everyday/#youtube-music">Every step with a picture.</a></p>
 <h3>A lock</h3>
 <p>Extras, then Screen Lock, and choose four numbers. Iridium asks for the same four, so nobody walks around the lock by leaving the iPod. If you forget them, the only way back is to install the player again. We mean that kindly.</p>
-<h2>Which button does what</h2>
-<p>Here is the short list. For every press, long press and screen, see <a href="../controls/">every button</a>, <a href="../finding-your-way/">finding your way around</a> and <a href="../everyday/">everyday tasks step by step</a>.</p>
+''' + EVERY_FIRMWARE('../../') + '''
+</article>''' +
+onward('cyan', '../../sync/', 'Silence is nice. Music is nicer.', 'Plug it in.'), head=route('guide', slug))
+
+def EVERY_FIRMWARE(up):
+    """What is the same whichever firmware is on the player: the buttons, Hold, and the way out when something sticks."""
+    return '''<h2>Which button does what</h2>
+<p>Here is the short list. For every press, long press and screen, see <a href="%scontrols/">every button</a>, <a href="%sfinding-your-way/">finding your way around</a> and <a href="%severyday/">everyday tasks step by step</a>.</p>
 <div class="scroll"><table><thead><tr><th>You do this</th><th>And this happens</th></tr></thead><tbody>
 <tr><th>Turn the wheel</th><td>Up and down the list. Faster thumb, bigger steps.</td></tr>
 <tr><th>Select/OK</th><td>Open it, or say yes.</td></tr>
@@ -356,35 +423,76 @@ scene('orange', '<div class="left"><h2>Behind the&nbsp;door.</h2><p class="big">
 <h2 id="hold">Hold and the power button</h2>
 <p>The Y2 does not have a separate Hold switch. A short press of <strong>Power</strong> does that job. On a lit screen, one short press turns Hold on or off. While Hold is on, the wheel, the buttons and the Quick Menu are ignored. The music keeps playing. Press Power again to unlock the controls.</p>
 <p>On a dark screen, a short press of Power only wakes the screen. It does not change Hold. If Hold was on, press Power once to wake the screen and again to unlock the controls. The screen still goes dark by itself after the player’s normal idle timeout, so Power is not a sleep button.</p>
-<p>Hold Power for about 10 seconds to restart the Y2 if it stops answering. Then press Power again to start it.</p>
 <h2>When something goes wrong</h2>
-<p><strong>The iPod stopped answering.</strong> Hold Menu/Back and Select/OK together, then choose Restart iPod. Your music isn’t touched.</p>
+<p><strong>It stopped answering.</strong> Hold Menu/Back and Select/OK together, then choose Restart iPod. Your music isn’t touched. If that doesn’t help, hold Power for about 10 seconds to restart the Y2. Then press Power again to start it.</p>
 <p><strong>The computer doesn’t see it.</strong> Open the Quick Menu with Menu/Back and Select/OK together, choose USB, then Connect now. Then try another cable. Many cables only carry power and keep quiet about it.</p>
-<p><strong>You’d like to begin again.</strong> Iridium’s Settings, Reset. <strong>Set up again</strong> runs the first-start questions and keeps your music. <strong>Erase microSD Card</strong> does not, and it will make sure you meant it.</p>
-<h2>The same on every firmware</h2>
-<p>Some things are the same whichever firmware you chose. On iPod classic, RepriseOS, Rockbox, PodBox and RockPod, hold Menu/Back and Select/OK together at any time to open the Quick Menu. Bluetooth, Wi-Fi and Audio Output settings are always in that menu. The first-start questions about your name, the card and Wi-Fi are the same too. <a href="../guide/rockbox/">Getting started with Rockbox</a> covers what is different: copying music as folders, adding themes, and the Rockbox add-ons.</p>
+<p><strong>Transfers feel slow in Default USB mode?</strong> Switch to Alternative USB mode in the Quick Menu, under USB. <a href="%stroubleshooting/usb/">How to switch, and what to expect</a>. <a href="%stroubleshooting/">Troubleshooting</a> covers the rest.</p>
+<p><strong>You’d like to begin again.</strong> Iridium’s Settings, Reset. <strong>Set up again</strong> runs the first-start questions and keeps your music. <strong>Erase microSD Card</strong> does not, and it will make sure you meant it.</p>''' % (up, up, up, up, up)
+
+page('guide/', 'Getting started: which firmware is on your Y2?', 'Getting started with an Innioasis Y2: choose RepriseOS, Rockbox, iPod classic, PodBox, RockPod or Iridium Full, and see only the steps for that one.', 'yellow',
+'''<section class="poster lead ask"><div class="in"><h1 class="left">Getting started.</h1><div class="right"><h2 id="pick">''' + QUESTION + '''</h2><p class="big">Pick it, and you see only what belongs to it.</p></div></div></section>
+''' + pick_wall(lambda slug: slug + '/') +
+'''<article class="read">
+''' + emulator_note() + usb_slow('../') + '''
+<h2>Nothing on it yet?</h2>
+<p>Take RepriseOS if you like the iPod’s own menus, or Rockbox if you like your own folders. Both are in Innioasis Updater CE. <a href="../get/">How to get it</a> shows all six and how to install them.</p>
+<h2 id="card">What happens to the memory card</h2>
+<p>The microSD card goes into the player last, when the new firmware has started and asks for it. <strong>A new card is erased then</strong>, so copy everything you want to keep off it. The player prepares the card for your iPod by itself: its own Linux system keeps only the space it needs for its programs, and the rest goes to your iPod. The <a href="iridium/">Iridium Full guide</a> explains the split when you want to change it.</p>
+<p>A card that already holds a vPod is not erased. It starts as you left it.</p>
+''' + EVERY_FIRMWARE('../') + '''
 </article>''' +
-onward('cyan', 'sync/', 'Silence is nice. Music is nicer.', 'Plug it in.'))
+onward('cyan', 'get/', 'Not installed yet?', 'How to get it.'), head=route('guide'))
+
+ipod_guide('repriseos', 'RepriseOS', 'pink', 'A player, an empty memory card, a cable and about an hour. Put the kettle on.',
+  'Open Extras and then Get More. It’s a shelf of games, small apps and additions. Read the page, press Select/OK, watch the bar fill. If the iPod has to restart to finish, it asks you first. The same shelf is in Iridium’s menu.',
+  'Open Extras, then YouTube Music. In newer versions it is one step further in, under Apps.')
+ipod_guide('ipod-classic', 'iPod classic', 'lime', 'A player, an empty memory card, a cable and about an hour. Then it is 2009 again.',
+  'Open the Quick Menu and then Get More. It’s a shelf of games. Read the page, press Select/OK, watch the bar fill. If the iPod has to restart to finish, it asks you first. The same shelf is in Iridium’s menu.',
+  'YouTube Music is in the Quick Menu.')
+
+page('guide/iridium/', 'Getting started with Iridium Full on the Y2', 'After Iridium Full is installed: the memory card, the questions, and then Iridium’s own menu with the Linux desktop.', 'violet',
+guide_lead('iridium', 'Iridium Full', 'The same questions as everywhere else. At the end you stand in Iridium’s own menu, with every firmware and a Linux desktop behind it.', 'iridium-dark-home.png', 480, 360, 'Iridium’s menu on the Y2') +
+'''<article class="read">
+''' + card_out('Iridium Full', '../../') + card_in('RepriseOS’s extensions, Rockbox’s add-ons, the desktop and Iridium’s own extras', split=True) + emulator_note() + '''
+<h2>Name, card, Wi-Fi</h2>
+<p>Press Select/OK for <strong>Set Up</strong>. The player asks your name, a name for your iPod and how much of the card belongs to it. Nothing is erased until you choose <strong>Erase and Restart</strong>. After the restart, Select is <strong>Choose a Network</strong> and Menu is <strong>Don't connect</strong>. These questions are in English only for now.</p>
+<h2>You are in Iridium’s menu</h2>
+<p>With the other packages the player goes straight into its firmware. This one stops here and lets you choose: a firmware, the Linux desktop, Get More or Settings.</p>
+''' + warn('Start an iPod firmware from Iridium Full', '<strong>Starting an iPod firmware from here has a known problem.</strong> If you want one of them every day, install the package made for it.', '../../') + '''
+<h2>Open the desktop</h2>
+<p>Choose the desktop in the menu. The ring around the wheel moves the pointer, the wheel scrolls, and Select/OK clicks. To come back, hold Menu and Play together for two seconds. <a href="../../lxde/">More about the desktop</a>.</p>
+''' + EVERY_FIRMWARE('../../') + '''
+</article>''' +
+onward('cyan', '../../lxde/', 'A computer for your shirt pocket.', 'See the desktop.'), head=route('guide', 'iridium'))
 
 page('guide/rockbox/', 'Getting started with Rockbox on the Y2', 'After Rockbox is installed: set up the card for Windows or Linux, put songs on as files, and play them from the folders you already keep.', 'orange',
-lead('Getting started with&nbsp;Rockbox.', 'Same player, same card questions, then a different way of listening. This is the stable iPod Classic Rockbox build, the most feature-complete and stable Rockbox port for the Y2. Folders, files, and the wheel.', y2('rockbox-audio.png', 320, 240, 'A song playing in Rockbox', '../../assets/')) +
+guide_lead('rockbox', 'Rockbox', 'Same player, same card questions, then a different way of listening: folders, files, and the wheel. This is the stable Rockbox 4.0 for the iPod classic.', 'rockbox-audio.png', 480, 360, 'A song playing in Rockbox') +
 '''<article class="read">
-<div class="aside"><p><strong>Remember two buttons.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time to open the Quick Menu for Bluetooth, Wi-Fi and Audio Output settings. It works on every firmware.</p></div>
-''' + card_out('Rockbox', '../../') + card_in('Rockbox’s add-ons and Iridium’s own extras') + '''
+''' + card_out('Rockbox', '../../') + card_in('Rockbox’s add-ons and Iridium’s own extras') + emulator_note() + '''
 <h2>It asks your name</h2>
 <p>The Y2 has seen the new card and asks whether to set it up. Press Select/OK for <strong>Set Up</strong>. It asks who you are, then what to call the player. Turn the wheel through the letters. Play changes the set. Previous rubs out. Next means done.</p>
-<h2>You share out the card</h2>
-<p>Turn the wheel to give your music its part. The rest is called <strong>Player system</strong> on this page: that is the player’s Linux. Nothing is erased until you choose <strong>Erase and Restart</strong>. The card gets the Windows format (FAT32), which Rockbox needs and every computer can read.</p>
+<h2>It sets up the card</h2>
+<p>The player prepares the card for your iPod by itself: its own Linux system keeps only the small space its programs need, and the rest goes to your iPod. Nothing is erased until you choose <strong>Erase and Restart</strong>. The card gets the Windows format (FAT32), which Rockbox needs and every computer can read.</p>
 <p>These questions are in English only for now. You can choose Rockbox’s language later in its own settings.</p>
 <h2>Wi-Fi can wait</h2>
 <p>Select is <strong>Choose a Network</strong>. Menu is <strong>Don't connect</strong>. If you join, pick the network and type the password with the wheel. Play cycles small letters, capitals, numbers and symbols. Previous deletes. Next finishes. If the player is online it may offer newer Rockbox. Select is <strong>Install</strong>. Menu is <strong>Use this version</strong>. If a download fails, Select is <strong>Try Again</strong>. Menu is still <strong>Use this version</strong>.</p>
 <h2>Rockbox opens</h2>
 <p>The apple is gone. You get Rockbox’s own menu. Open Files, walk to a folder, press Select/OK, and a song starts. There is no iTunes library to wait for.</p>
+<h2 id="wheel">The wheel and buttons in Rockbox</h2>
+<p>Rockbox runs on the iPod classic, so its manual uses Apple’s names for the buttons. On the Y2 they are the same wheel and buttons, drawn with the glyphs printed on this player.</p>
+''' + wheel_map() + '''
+<div class="scroll"><table><thead><tr><th>Rockbox manual</th><th>On the Y2</th><th>What it does in Rockbox</th></tr></thead><tbody>
+<tr><th><kbd>Scroll wheel</kbd></th><td><kbd>Turn the wheel clockwise or counter-clockwise</kbd></td><td>Moves down or up a list. While a song plays, louder or quieter.</td></tr>
+<tr><th><kbd>Select</kbd></th><td>''' + glyph_key('ok', 'Select/OK') + '''</td><td>Opens the line or plays the song. Hold it for the context menu. On a song, back to the list.</td></tr>
+<tr><th><kbd>Menu</kbd></th><td>''' + glyph_key('back', 'Menu/Back') + '''</td><td>The main menu. Hold it for the quick screen.</td></tr>
+<tr><th><kbd>Left / Previous</kbd></th><td>''' + glyph_key('prev', 'Previous') + '''</td><td>One step back. On a song, the song from the start; twice for the song before.</td></tr>
+<tr><th><kbd>Right / Next</kbd></th><td>''' + glyph_key('next', 'Next') + '''</td><td>Opens the line, like Select/OK. On a song, the next song.</td></tr>
+<tr><th><kbd>Play / Pause</kbd></th><td>''' + glyph_key('play', 'Play/Pause') + '''</td><td>Plays or pauses. On the quick screen, Select/OK closes it and the wheel sets the volume.</td></tr>
+</tbody></table></div>
+<p>In a setting, turning the wheel changes the value and Select/OK accepts it. When Rockbox asks for a word, turn the wheel to the letter, Previous and Next move one letter left or right, and Select/OK takes it. Hold Previous or Next to read a name that runs off the screen.</p>
+<div class="shots three">''' + img('guide/rb-main.png', 480, 360, 'The main menu of Rockbox with Files, Database, Resume Playback, Settings, Recording, Playlists, Plugins, System and Shortcuts', up='../../assets/', cap='The main menu. Menu/Back always brings you here; hold it for the quick screen.') + img('guide/rb-playing.png', 480, 360, 'A song playing in Rockbox: cover, names and time', up='../../assets/', cap='While a song plays, the wheel is the volume and Select/OK goes back to the list.') + img('guide/rb-quick.png', 480, 360, 'The quick screen in Rockbox with Shuffle on the left and Repeat on the right', up='../../assets/', cap='Hold Menu/Back for the quick screen. Previous and Next change the settings; Select/OK closes it.') + '</div>' + CAPTION_NOTE + '''
 <h2>Put music on it, with no iTunes</h2>
-''' + no_cable('../../') + '''
-<p><strong>Rockbox treats the Y2 like a USB drive.</strong> Plug the player into your computer with the cable. It appears in Finder on a Mac, File Explorer on Windows, or your file manager on Linux, the same way a USB stick or any other MP3 player does. There is no library to import and no iTunes to install.</p>
-<p>Open the drive and copy your music folders onto it. Sort them the way you like: by artist, by album, or in one big folder. When the copy finishes, eject the drive on your computer and unplug the cable. In Rockbox, open Files, walk to your folder and press Select/OK to play a song.</p>
-<p>If you use the iPod software instead, <a href="../../sync/">the music page</a> covers Finder, iTunes and Apple Devices.</p>
+''' + rockbox_music('../../') + '''
 <h2 id="theme">Make it yours with a theme</h2>
 <p>Rockbox themes for iPod classic are at <a href="https://themes.rockbox.org/index.php?target=ipod6g">themes.rockbox.org</a>. Pick one and download its zip file.</p>
 <p><strong>How to install a theme.</strong> Unzip the theme. Inside is a folder called <code>.rockbox</code>. Copy what is in each of its folders into the folder of the same name in <code>.rockbox</code> on the player. Never replace a whole folder: Rockbox itself is in there. Eject the drive. On the player, open Settings, then Theme Settings, then Browse Theme Files, and pick your new theme. <a href="../../everyday/#theme">Every step with a picture.</a></p>
@@ -400,25 +508,26 @@ lead('Getting started with&nbsp;Rockbox.', 'Same player, same card questions, th
 <p>The Y2 has no separate Hold switch. A short press of <strong>Power</strong> turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press it again to unlock. Hold Power for about 10 seconds to restart the Y2.</p>
 <h2>When something sticks</h2>
 <p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then press Power again to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
+<p>Slow transfers or a computer that does not see the player? <a href="../../troubleshooting/">Troubleshooting</a> lists the fixes, including <a href="../../troubleshooting/usb/">Alternative USB mode</a>.</p>
 <p>For every Rockbox button, menu and step-by-step guide, see <a href="../../controls/#rockbox">Rockbox controls</a>, <a href="../../finding-your-way/#rockbox">Rockbox menus</a> and <a href="../../everyday/">everyday tasks with pictures</a>.</p>
 </article>''' +
 scene('yellow', '<h2 class="left">Once it is&nbsp;running.</h2>' + strip([
-  ('rockbox-audio.png', 320, 240, 'A song playing in Rockbox after setup', 'After the questions, Rockbox opens on its own menu. Open Files, pick a folder and press Select/OK.'),
+  ('rockbox-audio.png', 480, 360, 'A song playing in Rockbox after setup', 'After the questions, Rockbox opens on its own menu. Open Files, pick a folder and press Select/OK.'),
   ('rockbox-files.png', 480, 360, 'The Files browser in Rockbox', 'Your music is in the folders you copied over. Open a folder, choose a track and press Select/OK.'),
-  ('guide/rb-theme-new.png', 320, 240, 'Rockbox’s main menu in turquoise and dark blue, with date and volume beside it', 'The same menu in another theme, Themify&nbsp;2 by Dook.')], '../../assets/')) +
-onward('cyan', '../../sync/', 'Files on a disk. Songs in your ears.', 'Copy a folder over.'))
+  ('guide/rb-theme-new.png', 480, 360, 'Rockbox’s main menu in turquoise and dark blue, with date and volume beside it', 'The same menu in another theme, Themify&nbsp;2 by Dook.')], '../../assets/') + CAPTION_NOTE) +
+onward('cyan', '../../everyday/', 'It plays. Now what?', 'Show me how.'), head=route('guide', 'rockbox'))
 
 page('guide/podbox/', 'Getting started with PodBox on the Y2', 'After PodBox is installed: the same card and Wi-Fi questions as Rockbox, then PodBox’s own menus and folders.', 'yellow',
-lead('Getting started with&nbsp;PodBox.', 'PodBox is a Rockbox fork. The first hour is Rockbox’s hour, with PodBox’s own look once it opens.', y2('rockbox-audio.png', 320, 240, 'A Rockbox-family player showing a song', '../../assets/')) +
+guide_lead('podbox', 'PodBox', 'PodBox is a Rockbox fork by <a href="https://github.com/anthonyfletcher/podbox">Anthony Fletcher</a>. The first hour is Rockbox’s hour, with PodBox’s own look once it opens.', 'guide/podbox-music.png', 480, 360, 'PodBox’s Music menu with Album, Artist, Genre and Year') +
 '''<article class="read">
-<div class="aside"><p>PodBox is made by <a href="https://github.com/anthonyfletcher/podbox">Anthony Fletcher</a>.</p></div>
-''' + card_out('PodBox', '../../') + card_in('Iridium’s own extras') + '''
+''' + card_out('PodBox', '../../') + card_in('Iridium’s own extras') + emulator_note() + '''
 <h2>Name, card, Wi-Fi</h2>
-<p>Iridium asks your name, a name for the player and how much of the card is for your music. The card gets the Windows format (FAT32). These questions are in English only for now. After that, Select is <strong>Choose a Network</strong> and Menu is <strong>Don't connect</strong>. If you join, Play, Previous and Next work as on every other first start: change the letters, rub out, done. If it offers newer software, Select is <strong>Install</strong> and Menu is <strong>Use this version</strong>. A failed download offers <strong>Try Again</strong> or <strong>Use this version</strong>.</p>
+<p>The player asks your name and a name for itself. It prepares the card for your iPod by itself: its own Linux system keeps only the small space its programs need, and the rest goes to your iPod. The card gets the Windows format (FAT32). These questions are in English only for now. After that, Select is <strong>Choose a Network</strong> and Menu is <strong>Don't connect</strong>. If you join, Play, Previous and Next work as on every other first start: change the letters, rub out, done. If it offers newer software, Select is <strong>Install</strong> and Menu is <strong>Use this version</strong>. A failed download offers <strong>Try Again</strong> or <strong>Use this version</strong>.</p>
 <h2>PodBox opens</h2>
 <p>You land in PodBox, not in Apple’s menus. Open Files, find a folder, play a song. The menus follow PodBox, so a setting you know from stock Rockbox may sit under a different heading.</p>
 <h2>Put music on it</h2>
 <p>Copy folders onto the iPod drive from your computer, eject, and play from Files. There is no need to build an iTunes library for this firmware.</p>
+<p>If the copy feels slow or the computer does not show the player, try <a href="../../troubleshooting/usb/">Alternative USB mode</a>. <a href="../../troubleshooting/">Troubleshooting</a> covers the rest.</p>
 <h2>The Y2 extras and the Quick Menu</h2>
 <p><strong>Bluetooth and Wi-Fi add-ons are a work in progress.</strong> On Rockbox builds that can load them, they are preview versions and may change. PodBox 26.12.19 has no Rockbox plugin loader, so it cannot load Rockbox plugins or our .rock add-ons at all.</p>
 <p><strong>The Quick Menu is always there.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. It opens over PodBox with Bluetooth, Wi-Fi and Audio Output settings inside. Turn the wheel to one, press Select/OK to open it, then press Menu/Back to close the menu and go back to your music.</p>
@@ -428,19 +537,19 @@ lead('Getting started with&nbsp;PodBox.', 'PodBox is a Rockbox fork. The first h
 <p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then press Power again to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
 <p>PodBox shares its Rockbox button layout and menus: see <a href="../../controls/#rockbox">Rockbox controls</a>, <a href="../../finding-your-way/#rockbox">Rockbox menus</a> and <a href="../../everyday/">everyday tasks with pictures</a>.</p>
 </article>''' +
-onward('orange', '../rockbox/', 'PodBox is one Rockbox. The stock one is another.', 'Getting started with Rockbox'))
+onward('orange', '../../everyday/', 'It plays. Now what?', 'Show me how.'), head=route('guide', 'podbox'))
 
 page('guide/rockpod/', 'Getting started with RockPod on the Y2', 'After RockPod is installed: FAT32 card, files on the drive, and RockPod’s own menus.', 'cyan',
-lead('Getting started with&nbsp;RockPod.', 'RockPod is a Rockbox fork. Set the card up, copy your folders, and learn RockPod’s menus with the wheel.', y2('rockbox-audio.png', 320, 240, 'A Rockbox-family player showing a song', '../../assets/')) +
+guide_lead('rockpod', 'RockPod', 'RockPod is a Rockbox fork by <a href="https://github.com/nuxcodes/rockpod">nuxcodes</a>. Set the card up, copy your folders, and learn its menus with the wheel.', 'rockbox-audio.png', 480, 360, 'A song playing in Rockbox, which RockPod is built on') +
 '''<article class="read">
-<div class="aside"><p>RockPod is made by <a href="https://github.com/nuxcodes/rockpod">nuxcodes</a>.</p></div>
-''' + card_out('RockPod', '../../') + card_in('RockPod’s add-ons and Iridium’s own extras') + '''
+''' + card_out('RockPod', '../../') + card_in('RockPod’s add-ons and Iridium’s own extras') + emulator_note() + '''
 <h2>Name, card, Wi-Fi</h2>
-<p>The player asks your name, a name for itself and how much of the card is for your music. The card gets the Windows format (FAT32). These questions are in English only for now. Then Select is <strong>Choose a Network</strong> and Menu is <strong>Don't connect</strong>. If you join, type the password with the wheel. Play changes the letters. Previous deletes. Next is done. If it offers newer software, Select is <strong>Install</strong> and Menu is <strong>Use this version</strong>. A failed download offers <strong>Try Again</strong> or <strong>Use this version</strong>.</p>
+<p>The player asks your name, a name for itself. It prepares the card for your iPod by itself: its own Linux system keeps only the small space its programs need, and the rest goes to your iPod. The card gets the Windows format (FAT32). These questions are in English only for now. Then Select is <strong>Choose a Network</strong> and Menu is <strong>Don't connect</strong>. If you join, type the password with the wheel. Play changes the letters. Previous deletes. Next is done. If it offers newer software, Select is <strong>Install</strong> and Menu is <strong>Use this version</strong>. A failed download offers <strong>Try Again</strong> or <strong>Use this version</strong>.</p>
 <h2>RockPod opens</h2>
 <p>RockPod greets you with its own menus. Files is still the honest way in: open a folder, press Select/OK, listen. Themes and plugins follow RockPod, not Apple’s Settings list.</p>
 <h2>Put music on it</h2>
 <p>Copy folders onto the iPod drive, eject, and play them from Files. Keep the folders named the way you like them. RockPod does not need an iTunes library to start.</p>
+<p>If the copy feels slow or the computer does not show the player, try <a href="../../troubleshooting/usb/">Alternative USB mode</a>. <a href="../../troubleshooting/">Troubleshooting</a> covers the rest.</p>
 <h2>The Y2 extras and the Quick Menu</h2>
 <p><strong>Bluetooth and Wi-Fi add-ons are a work in progress.</strong> They may still change, and not every build carries them yet. When they are present, look under Plugins, then Applications. YouTube Music stands there as well.</p>
 <p><strong>The Quick Menu always works.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. Bluetooth, Wi-Fi and Audio Output settings are in that menu. Turn the wheel to one, press Select/OK to open it, then press Menu/Back to close the menu and go back to your music.</p>
@@ -450,13 +559,15 @@ lead('Getting started with&nbsp;RockPod.', 'RockPod is a Rockbox fork. Set the c
 <p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then press Power again to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps the music, and <strong>Erase microSD Card</strong> starts clean when you ask it to.</p>
 <p>RockPod shares its Rockbox button layout and menus: see <a href="../../controls/#rockbox">Rockbox controls</a>, <a href="../../finding-your-way/#rockbox">Rockbox menus</a> and <a href="../../everyday/">everyday tasks with pictures</a>.</p>
 </article>''' +
-onward('orange', '../rockbox/', 'RockPod is one Rockbox. The stock one is another.', 'Getting started with Rockbox'))
+onward('orange', '../../everyday/', 'It plays. Now what?', 'Show me how.'), head=route('guide', 'rockpod'))
 
 page('sync/', 'Put your music on it: Finder, iTunes, Apple Devices, Rhythmbox', 'How to fill the player from a Mac, a Windows PC or Linux, and why your computer thinks it is an iPod.', 'cyan',
-lead('Plug it&nbsp;in.', 'Your computer says hello to an iPod. The iPod says hello back. Nobody mentions the elephant in the room.', y2('y2-connected.png', 480, 360, 'The Y2’s own screen after a sync with a Mac: OK to Disconnect')) +
-'''<section class="poster" data-poster="night"><div class="in"><h2>Which computer is on your&nbsp;desk?</h2>
+lead('Plug it&nbsp;in.', 'Your computer says hello to an iPod. The iPod says hello back. Nobody mentions the elephant in the room.', y2('y2-connected.png', 480, 360, 'The Y2’s own screen after a sync with a Mac: OK to Disconnect'),
+     go=pick('repriseos', lambda s: '?firmware=%s#%s' % (s, 'rockbox' if s in ('rockbox', 'podbox', 'rockpod') else 'ipod'))) +
+'''<section class="poster" id="ipod" data-for="ipod" data-poster="night"><div class="in"><h2>Which computer is on your&nbsp;desk?</h2>
 <ul class="hosts pick"><li><a href="#mac">A Mac</a></li><li><a href="#windows">Windows</a></li><li><a href="#linux">Linux</a></li></ul></div></section>
-<article class="read">
+<article class="read" data-for="ipod">
+''' + usb_slow('../') + '''
 <h2 id="mac">On a Mac</h2>
 <p>Since 2019 there’s no iTunes on a Mac. Its work was split in two: the Music app keeps your songs, and Finder puts them on the iPod.</p>
 <ol class="steps"><li>Put your songs or your ripped CDs into the <strong>Music</strong> app, as always.</li><li>Plug in the player. Open a <strong>Finder</strong> window. Your iPod is in the list on the left, by the name you gave it.</li><li>Click it, open the <strong>Music</strong> tab, tick <strong>Sync music</strong>, and choose everything or just a few albums.</li><li>Press <strong>Apply</strong>. When it’s done, click the small eject sign next to the name. Then unplug.</li></ol>
@@ -469,8 +580,11 @@ lead('Plug it&nbsp;in.', 'Your computer says hello to an iPod. The iPod says hel
 <ol class="steps"><li>Plug in and open <strong>Rhythmbox</strong>. The iPod is in the list on the left.</li><li>Drag songs onto it.</li><li>Right-click it, choose Eject.</li></ol>
 <p>Rather not use a music program at all? Open the player like a memory stick and drop files into its <strong>Music</strong> folder. The next time the iPod starts, they’re in the library.</p>
 </article>''' +
-scene('yellow', '<h2 class="left">Two ways to pick up the&nbsp;phone.</h2><div class="right big"><p>When your computer calls, somebody on the player has to answer. Normally the iPod’s own software does, just like the real thing. That is called <strong>Default</strong>.</p><p>If your computer and the iPod can’t agree on something, switch to <strong>Alternative</strong> in the Quick Menu, under USB. Now the iPod takes a nap and Linux answers for it, in the same voice, with the same music.</p>' + ('' if works('Alternative USB mode') else '<p>That second way has a <a href="../progress/#limits">known problem</a> today. Try the first one first.</p>') + '</div>') +
-'''<article class="read">
+scene('yellow', '<h2 class="left">Two ways to pick up the&nbsp;phone.</h2><div class="right big"><p>When your computer calls, somebody on the player has to answer. Normally the iPod’s own software does, just like the real thing. That is called <strong>Default</strong>.</p><p><strong>Transfers feel slow in Default?</strong> Switch to <strong>Alternative</strong> in the Quick Menu, under USB. The iPod takes a nap and Linux answers for it, in the same voice, with the same drive.</p><p><a href="../troubleshooting/usb/">How Alternative USB mode works, and what to expect</a>.</p>' + ('' if works('Alternative USB mode') else '<p>Alternative USB mode has a <a href="../progress/#limits">known problem</a> today. If it does not work for you, switch back to Default.</p>') + '</div>', 'ipod') +
+'''<article class="read" id="rockbox" data-for="rockbox">
+<h2>Rockbox, PodBox and RockPod</h2>''' + rockbox_music('../') + usb_slow('../') + '''
+</article>
+<article class="read">
 <h2>The card format</h2>
 <p>Card setup, resets and erases make a FAT32 (Windows format) card. It works with Windows, Linux and Macs, and it is the only kind Rockbox can read. HFS+ is an experimental option for developers only, under Iridium’s Settings, Developer.</p>
 <p>To change an old Mac card, open Iridium’s Settings, Reset, Set up again. It erases the iPod’s part of the card, so fill it again afterwards.</p>
@@ -479,8 +593,9 @@ scene('yellow', '<h2 class="left">Two ways to pick up the&nbsp;phone.</h2><div c
 <p>Did it anyway? We all do. Plug it back in, choose <strong>Connect now</strong> in the Quick Menu, and eject properly this time.</p>
 <h2>Before you plug it in</h2>
 <p><a href="../progress/#limits">Known problems today</a> is a short list. Read it first, above all with Rockbox, PodBox or RockPod on the player.</p>
+<p>Slow transfers in Default mode? <a href="../troubleshooting/usb/">Switch to Alternative USB mode</a>. More help is in <a href="../troubleshooting/">Troubleshooting</a>.</p>
 </article>''' +
-onward('night', 'how-it-was-built/', 'All of this took a while.', 'How it was made.'))
+onward('night', 'how-it-was-built/', 'All of this took a while.', 'How it was made.'), head=route('parts', 'repriseos'))
 
 page('how-it-was-built/', 'How the iPod Classic emulator vPod was made', 'How vPod, the iPod Classic emulator, and Iridium, the Linux distribution forked from Y2Linux, were built: ARM guest execution, S5L8702 models and guest firmware.', 'night',
 lead('How it was&nbsp;made.', 'vPod is an iPod Classic emulator. Iridium is the Linux distribution, forked from Y2Linux, that it runs on. This is the engineering story: what executes where, how the iPod classic hardware is modeled, and what the failures taught us.', img('iridium-dark-bolt.png', 480, 360, 'Iridium’s first menu while charging', lazy=False)) +
@@ -557,7 +672,7 @@ onward('pink', 'credits/', 'None of this started with us.', 'Nobody builds this 
 
 ROWS = progress.load()
 page('progress/', 'What works so far on the Innioasis Y2', 'The progress tracker of Iridium and vPod: what works on a real Innioasis Y2, what works in part, what goes wrong today, and what nobody has tried on a player yet.', 'lime',
-lead('What works so&nbsp;far.', 'One line for every feature: does it work on a real Y2, how do we know, and what is still missing?', img('wheel/main-6.png', 320, 240, 'The iPod’s Settings row with its free space', lazy=False)) +
+lead('What works so&nbsp;far.', 'One line for every feature: does it work on a real Y2, how do we know, and what is still missing?', img('wheel/main-6.png', 480, 360, 'The iPod’s Settings row with its free space', lazy=False)) +
 '''<article class="read progress">
 <h2>This is a&nbsp;preview.</h2>
 <p>You can use it, and it gets better every week. Some things still go wrong. This page says which, so that nothing takes you by surprise. The newest line is from ''' + progress.day(max(r['date'] for r in ROWS)) + '''.</p>
@@ -716,7 +831,7 @@ page('repriseos/extensions/', 'RepriseOS extensions: the official catalog and th
 
 page('get/', 'How to get it: Innioasis Updater, the six builds and preview releases', 'How to install RepriseOS, Rockbox and other iPod classic firmwares on the Innioasis Y2. RepriseOS and Rockbox preview releases are in Innioasis Updater CE; other preview builds are on GitHub.', 'lime',
 '''<section class="poster lead"><div class="in"><div class="left"><h1>How to get&nbsp;it.</h1><p class="big"><strong>RepriseOS and Rockbox preview releases are available for the Innioasis Y2 in Innioasis Updater CE.</strong> Open Innioasis Updater CE, pick the firmware you want, and press Install. Other firmwares have preview builds on GitHub, with more set to land in Updater CE.</p><p><strong>These are iPod Classic firmwares for the Innioasis Y2.</strong> The project is for running the firmware you choose, whether that is the iPod software you remember, RepriseOS, Rockbox, or a Rockbox fork. The lists below put forks first, mark RepriseOS and Rockbox as recommended, and keep Iridium Full at the bottom for power users, tinkerers and developers.</p><p><strong>RepriseOS and Rockbox preview releases are in Updater CE now.</strong> Preview builds for PodBox, RockPod, iPod classic and Iridium Full are on GitHub; more firmwares will land in Updater CE in the future. Testers can try any preview build, open a new issue on ryan-specter/y2linux-vpod, and see every firmware in the table below.</p><p class="updater-actions"><a class="go" href="#preview">Try a preview build</a> <a class="go" href="https://discord.gg/zHrT2zrcek">Discord</a></p></div><div class="right big"><p><strong>The microSD card goes in last.</strong> Take it out, install the firmware, and put the card in when the player has started and asks for it. A new card is erased then, so copy your files off it first.</p><p>This page explains the paths now, so the first start is easy: what each firmware is for, which one to choose in Updater, and why Iridium Full waits at the bottom for power users, tinkerers and developers.</p><p><a href="#card-wipe">Your card</a> / <a href="#updater">The Updater path</a> / <a href="#flavours">Which firmware?</a> / <a href="#preview">Preview development builds</a></p></div></div></section>''' +
-scene('pink', '<div class="left"><h2 id="card-wipe">One card, two&nbsp;parts.</h2><p class="big">Put the microSD card in when the new firmware has started. The player asks for it. A new card is erased first, so copy your files off it before that. Then the player divides it in two.</p></div><div class="right">' + card_picture('The programs behind RepriseOS’s extensions, Rockbox’s add-ons and Iridium’s own extras') + '<p>' + CARD_SIZES + '</p><p>A card that already holds a vPod is kept as it is, with your music on it.</p></div>') +
+scene('pink', '<div class="left"><h2 id="card-wipe">The card goes in&nbsp;last.</h2><p class="big">Put the microSD card in when the new firmware has started. The player asks for it. A new card is erased first, so copy your files off it before that. The player prepares the card for your iPod by itself: its own Linux system keeps only the small space it needs, and the rest goes to your iPod.</p></div><div class="right big"><p>There is nothing to choose. The player asks your name, a name for your iPod, then about Wi-Fi.</p><p>A card that already holds a vPod is kept as it is, with your music on it.</p></div>') +
 scene('lime', '<h2 class="off">In Innioasis&nbsp;Updater now.</h2><div class="off big"><p><strong>RepriseOS and Rockbox preview releases are available for the Innioasis Y2 in Innioasis Updater CE.</strong> Preview builds for PodBox, RockPod, iPod classic and Iridium Full are on GitHub. More firmwares will land in Updater CE in the future. There is nothing to pay for.</p><p class="updater-actions"><a class="go" href="#preview">See all preview builds</a> <a class="go" href="https://discord.gg/zHrT2zrcek">Discord</a></p><p>Installation is the same as any other Y2 firmware: connect the player, open Innioasis Updater CE, choose RepriseOS or Rockbox, and click Install.</p></div>') +
 scene('night', '<h2 class="left" id="updater">Pick your firmware. Click&nbsp;Install.</h2><ol class="steps right big"><li>Copy the music and files you want to keep off your Y2 and its microSD card. Then take the card out.</li><li>Connect the Y2 to your computer and open <strong>Innioasis Updater CE</strong>.</li><li>In the firmware list for Y2, choose <strong>RepriseOS</strong> (recommended) or <strong>Rockbox</strong> (recommended). Their preview releases are available now.</li><li>For <strong>PodBox</strong>, <strong>RockPod</strong>, <strong>iPod classic</strong> or <strong>Iridium Full</strong>, use the preview build links in the table below. More firmwares will land in Updater CE in the future. Iridium Full is for power users, tinkerers and developers who want the Linux desktop; for everyday listening, choose RepriseOS or Rockbox.</li><li>Click <strong>Install</strong> and leave the cable alone until the player has started.</li><li>Read <a href="#card-wipe">what happens to the card</a>. Then put it in and follow the questions. Select is <strong>Choose a Network</strong>. Menu is <strong>Don\'t connect</strong>. If it offers newer iPod software, Menu is <strong>Use this version</strong>. A failed download offers <strong>Try Again</strong>.</li></ol>') +
 scene('cyan', '<h2 class="left" id="flavours">Six builds, one&nbsp;choice.</h2><p class="big right">RepriseOS, Rockbox, PodBox, RockPod and iPod classic each start straight into their own firmware. Their menus are the firmware’s own; vPod and Iridium sit underneath and make the Y2 act like the iPod it expects. Iridium Full starts at the Iridium menu and adds the Linux desktop.</p>') +
@@ -736,11 +851,11 @@ scene('pink', '<h2 class="off" id="why-iridium">Why is Iridium Full&nbsp;last?</
 '''<section class="poster" data-poster="paper"><div class="read">
 <h2 id="preview">Preview development builds</h2>
 <p>These are the iPod Classic firmwares available to install on an Innioasis Y2, listed as preview development builds for testers. <strong>RepriseOS and Rockbox preview releases are available in Innioasis Updater CE now.</strong> Preview builds for PodBox, RockPod, iPod classic and Iridium Full are on GitHub; more firmwares will land in Updater CE in the future. Each firmware has its own repository and release notes. Report issues by opening a new issue on <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">ryan-specter/y2linux-vpod</a>.</p>
-''' + preview_notes() + '''
+''' + preview_notes() + usb_slow('../') + '''
 <p>These are previews, not finished releases. The release notes say what changed and what was tested. <a href="../progress/">What works so far</a> has a line for every feature.</p>
 <div class="aside"><p><strong>Before any install:</strong> copy your music and anything else you care about off the Y2 and off the microSD card. Then take the card out. It goes in again when the player has started: <a href="#card-wipe">what happens to the card</a>. Keep the player on charge. Do not unplug it while Updater is writing. The first boot can take longer than usual.</p></div>
 <h2>If something goes wrong</h2>
-<p>If the player does not answer, hold Power for about 10 seconds to restart the Y2, then press Power again to start it. If Updater cannot see it, try another USB cable or port and keep the player plugged in while Updater looks. The <a href="../guide/">Getting started</a> page and <a href="../examples/">Everyday examples</a> have the rest of the small answers.</p>
+<p>If the player does not answer, hold Power for about 10 seconds to restart the Y2, then press Power again to start it. If Updater cannot see it, try another USB cable or port and keep the player plugged in while Updater looks. Slow transfers afterwards have their own fix: <a href="../troubleshooting/usb/">Alternative USB mode</a>. More help is in <a href="../troubleshooting/">Troubleshooting</a>, the <a href="../guide/">Getting started</a> page and <a href="../examples/">Everyday examples</a>.</p>
 <p>Questions, bugs and kind words belong in a <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">new issue</a> on ryan-specter/y2linux-vpod. Bring the firmware name and version when you write.</p>
 </div></section>''' +
 scene('yellow', '<h2 class="off">That is the whole&nbsp;path.</h2><div class="off big"><p>Choose <strong>RepriseOS</strong> or <strong>Rockbox</strong> in Innioasis Updater CE, click Install, and let it finish. For the other firmwares, use a preview build from GitHub. When the player has started, put the microSD card in and follow the questions. More firmwares will land in Updater CE later. Report issues, and decide which firmware fits your pocket.</p><p class="updater-actions"><a class="go" href="#preview">Try a preview build</a> <a class="go" href="https://discord.gg/zHrT2zrcek">Discord</a> <a class="go" href="../guide/">Getting started</a></p></div>'))
@@ -795,7 +910,7 @@ scene('cyan', '''<div class="left"><h1>Two ways to get the iPod look on a&nbsp;Y
 <tr><th>Linux programs inside extensions</th><td>Android apps, not RepriseOS Linux payloads</td><td>Extension releases can carry a tar.gz of programs, scripts and dependencies that self-stage, restore after a rootfs update and back up old files</td></tr>
 <tr><th>Rockbox add-ons</th><td>No Rockbox</td><td>Our .rock add-ons install into every .rockbox and .rockbox-* profile whose build has a plugin loader; PodBox 26.12.19 has none. The Bluetooth and Wi-Fi add-ons are a work in progress; the Quick Menu opens with Menu/Back + Select/OK at any time on any firmware</td></tr>
 <tr><th>Click-wheel games and homebrew</th><td>Depends on what apps the launcher offers; not the iPod game catalog</td><td>Click-wheel games from our repository plus RepriseOS homebrew games and apps from the same catalog as the desktop installer</td></tr>
-<tr><th>Finder, iTunes, Apple Devices and Rhythmbox sync</th><td>Android file transfer is not the iPod firmware's USB stack; check Classy's docs for its transfer options</td><td>Yes, as a real iPod, through Default passthrough. Alternative USB mode has a <a href="../progress/#limits">known problem</a> today</td></tr>
+<tr><th>Finder, iTunes, Apple Devices and Rhythmbox sync</th><td>Android file transfer is not the iPod firmware's USB stack; check Classy's docs for its transfer options</td><td>Yes, as a real iPod, through Default passthrough. If Default feels slow, <a href="../troubleshooting/usb/">switch to Alternative USB mode</a>; it has a <a href="../progress/#limits">known problem</a> today</td></tr>
 <tr><th>Menus, Cover Flow and wheel</th><td>Recreated in Android</td><td>Drawn and handled by the actual firmware</td></tr>
 <tr><th>Bluetooth and Wi-Fi hardware</th><td>Android platform features; use depends on the launcher</td><td>Y2 radio services exposed to the guest through extensions and Quick Menu; Bluetooth has a <a href="../progress/#limits">known problem</a> today</td></tr>
 <tr><th>YouTube Music</th><td>Depends on which Android apps are installed</td><td>Our YouTube Music extension and its Linux helper download songs and whole playlists into the iPod’s own library</td></tr>

@@ -305,13 +305,17 @@ static void in_append(unsigned ep, const uint8_t *p, uint32_t n)
     b.inlen[ep] += n;
 }
 
-/* Hand the bridge one whole data segment (up to 16 KiB) at a time, not one
- * 512-byte packet per host request: the 12 KiB FAT reads of a Mac mount took
- * 5.7 ms each because each command issued 24 endpoint ioctls. The guest's IN
- * transfers complete at the arm (dwc2_bridge_in_done below), so it can fill
- * inbuf to the whole stage before anything is sent; data and the trailing CSW
+/* Hand the bridge one whole data segment (up to 128 KiB, the Mac's READ(10)
+ * stage) at a time, not one 512-byte packet per host request: the 12 KiB FAT
+ * reads of a Mac mount took 5.7 ms each because each command issued 24
+ * endpoint ioctls. The guest's IN transfers complete at the arm
+ * (dwc2_bridge_in_done below), so it can fill inbuf to the whole stage before
+ * anything is sent, while the host worker writes it out in 16 KiB raw-gadget
+ * chunks (order-2 allocations, stable under low memory). Each extra guest
+ * round trip cost about 2.5 ms, so a 128 KiB read sent as eight 16 KiB
+ * segments spent about 20 ms in the bridge alone. Data and the trailing CSW
  * still go out as separate segments. */
-#define IN_SEGMENT_MAX 16384u
+#define IN_SEGMENT_MAX 131072u
 static void in_flush(unsigned ep)
 {
     uint32_t len, seq, want;

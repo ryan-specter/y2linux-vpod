@@ -242,6 +242,39 @@ downloader, one updater and one set of tools serve everybody.
 How to do all this, for people and for tools: `docs/DEVELOPERS.md` and its four guides
 (`y2-ipod-firmware`, `y2-iridium-lab`, `y2-firmware-extensions`, `y2-firmware-release`).
 
+## 2d. Docs and the live site stay current (hard rule)
+
+Documentation is context that future agents and developers trust. A stale
+sentence does not sit still: it makes a later agent infer a regression, restore
+a removed feature or keep a wrong limit. Every change keeps the written truth
+and the live GitHub Pages site in step with the software people actually run.
+
+- **Same change, same truth.** When behaviour, a screen, a button, a limit, a
+  path, a command or a workflow changes, search `docs/`, `README.md`,
+  `AGENTS.md`, `tools/site/` and `www/` for every sentence that describes the
+  old behaviour. Fix it in the same commit. A note in `docs/plan/` or an
+  evidence note stays as the historical record; mark it as such there instead
+  of letting a current guide repeat it.
+- **Describe real use today.** Write what the software does now on a real Y2,
+  in the words of `tools/site/progress.tsv` and the evidence notes, not what
+  was planned, measured once or true in an earlier build. A row that changes
+  state changes its guide, help and known-problem copy with it. Anything not
+  checked on the Y2 says it is unverified.
+- **The live site moves with the code.** A change to website copy, guides,
+  the progress tracker or screenshots is not finished until
+  `python3 tools/site/gen.py`, `tools/site-check` and
+  `python3 tools/site/glyphs.py --test` pass and the rebuilt `www/` is
+  published with `tools/push-public` (never `master`). Do the same for real
+  software changes that make old site or doc text wrong, even when the change
+  touches no file under `tools/site/`.
+- **Help finds the reader.** A change to onboarding, the Quick Menu, USB
+  modes, card setup, firmware selection or a known problem updates the first
+  start guides, the footer and header links, and `/troubleshooting/` (with
+  `/troubleshooting/usb/` for slow Default transfers) in the same change.
+- **Check before you claim.** Run `tools/site-check` after regenerating; it
+  enforces the links, fragments, image sizes, copy rules and the wording in
+  `docs/WEBSITE.md`. Never edit `www/**/index.html` by hand.
+
 ## 3. Commenting standard (new code)
 
 We are writing this codebase to be read and overseen by humans.
@@ -464,6 +497,7 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-25 19:41Z (nothing deployed; **Classic not tested on real hardware**) Grok desktop on the Mac, lock released. Owner 19:26Z desktop start: 14:30 and 19:23 `the X server did not start`; from 19:28 the existing path starts. Live `iridium-desktop` `54ab0c90`, conduit `c6b6b7b1`. Player 19:41:32Z `desktop=running` after password `iridium`; camera `docs/evidence/2026-12-25-desktop-start/cam-y2-1941-desktop.png`. 19:23 X timeout not reproduced. No flash.
 - 2026-12-23 22:31Z (nothing deployed; **Y2 and Classic not verified**) Grok t57u on the Mac. Mac-format HFS+ r/w: `iridium-vpod` `5da5ba32` unmounts from `/proc/mounts` (32-bit `mountpoint` EOVERFLOW on 2040 atime); `podium-usbd` `999465be` same share check. Colima and armv7l `test-hfs-rw-mount` PASS; `fsck.hfsplus -f -n` OK after write and after journal re-enable. Disk after cleanup ~11 Gi then 10 Gi; kept t44u-chg and t55u. Conduit not edited. Y2 ping loss. Evidence `docs/evidence/2026-12-23-hfs-rw/`.
 - 2026-12-23 20:54Z (nothing deployed; **Y2 and Classic not verified**) Grok t47u on the Mac. Reverted uncommitted guest charging-percent patch (`read10-direct-055.patch` NOP at `0x19EC80`). Live t44u-chg `rom_y2.zip` files keep stock `bne` at that offset and runner `ba50ddb8` MBCS1 `0x07`. Flavour Pages still name those hashes. Y2 not flashed. USB passthrough not re-run.
 - 2026-12-23 20:54Z (nothing deployed; **Y2 and Classic not verified**) Grok t44u on the Mac. Live preview `rom_y2.zip` files match `firmware/out/first-install-t44u-chg/` (seed runner `ba50ddb8`, conduit `6455caf7` with Don't connect). Payload inspect: Reprise 20 rvx, Rockbox forks `/.rockbox`, Classic osos only, password SSH, no owner key. Flavour Pages hashes match. Public main after the Pages hash commit `1f98c4e7`. Y2 not flashed. USB passthrough not re-run. Colima t44u-chg zips not booted.

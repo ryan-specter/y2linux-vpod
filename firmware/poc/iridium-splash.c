@@ -5,11 +5,12 @@
  * Uses direct kernel DRM/KMS ioctls (<drm/drm.h>, <drm/drm_mode.h>) so it runs
  * in early initramfs and on the root filesystem with zero shared-library
  * dependencies. Uses iridium-boot-render.h: single-firmware packages show the
- * clean 1:1 Classic Apple logo with no pre-boot caption; Iridium Full shows
- * the Iridium wordmark with "Powered by Y2Linux". After boot the status line
- * follows the boot phase tokens in /run/reborn-splash ("Starting Iridium +
- * vPod" for routine phases, with maintenance captions kept). Hands display
- * mastership cleanly to the UI service on READY 1 / RELEASED 1 / PRESENTED 1.
+ * clean 1:1 Classic Apple logo with no caption ever; Iridium Full shows the
+ * Iridium wordmark with "Powered by Y2Linux", then "Starting Iridium + vPod"
+ * once booted. Maintenance phases keep their action caption in both. A failed
+ * start gets its own Classic error page (iridium-error-render.h). Hands
+ * display mastership cleanly to the UI service on READY 1 / RELEASED 1 /
+ * PRESENTED 1.
  *
  * "--start" must return at once: init calls it before the display driver is
  * loaded and waits for it, so anything that waits for the display belongs in
@@ -48,14 +49,15 @@
 #include <unistd.h>
 
 #include "iridium-boot-render.h"
+#include "iridium-error-render.h"
 #include "iridium-scaler.h"
 
 /* What the owner reads while each boot phase runs. The tokens are the
  * platform's: init and rcS write them to the phase file. A token that is not
  * listed leaves the line as it is. action marks real maintenance work;
- * booted marks the first phase after switch_root. Routine pre-boot startup
- * has no caption (clean Classic logo or Iridium wordmark + tagline); once
- * booted the caption is "Starting Iridium + vPod". */
+ * booted marks the first phase after switch_root. Routine startup has no
+ * caption on the Apple-only splash; on Iridium Full it shows the wordmark +
+ * tagline before boot and "Starting Iridium + vPod" once booted. */
 #define STARTING_BOOT "Starting Iridium + vPod"
 static const struct { const char *token, *status; unsigned char action, booted; } PHASES[] = {
     {"start", STARTING_BOOT, 0, 0},
@@ -501,7 +503,8 @@ static void render_frame(SplashCtx *ctx)
 {
     if (!ctx->pixels) return;
     if (ctx->failed)
-        ir_boot_screen(splash_src, "Can't Start Up");
+        ir_error_screen(splash_src, "Error", "Can't Start Up",
+                        "Your Y2 could not start.\nRestart it. If the problem\ncontinues, install the\nfirmware again.");
     else
         ir_boot_screen(splash_src, ctx->status);
     struct ir_scale_out out = {
@@ -608,7 +611,11 @@ static void apply_token(SplashCtx *ctx, const char *tok_in)
         if (PHASES[i].booted)
             ctx->booted = 1;
         const char *status = PHASES[i].action ? PHASES[i].status :
+#if IR_BOOT_APPLE
+                             "";
+#else
                              ctx->booted ? STARTING_BOOT : "";
+#endif
         int same = !ctx->failed && ctx->status && strcmp(ctx->status, status) == 0;
         ctx->status = status;
         ctx->failed = 0;

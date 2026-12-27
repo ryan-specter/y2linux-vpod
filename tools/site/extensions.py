@@ -13,7 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def _size(www, rel):
-    """Return (width, height) from a PNG header, or a 320x240 default."""
+    """Return (width, height) from a PNG header, or a 480x360 default."""
     path = os.path.join(www, "assets", rel)
     try:
         head = open(path, "rb").read(32)
@@ -21,7 +21,7 @@ def _size(www, rel):
             return struct.unpack(">II", head[16:24])
     except OSError:
         pass
-    return (320, 240)
+    return (480, 360)
 
 
 def _e(text):
@@ -147,7 +147,7 @@ def build_body(www):
 
     out.append('''<div class="wide credits"><h2 id="credits">Credits and thanks</h2>
 <p>RepriseOS is made by its contributors and maintained at <a href="https://repriseos.com">repriseos.com</a>. Extension names, icons, screenshots, descriptions and settings paths on this page are the work of the RepriseOS contributors and the authors named on each card. They are reproduced here for documentation, with links back to the original pages and source repositories, and do not imply endorsement by the RepriseOS project.</p>
-<p>The Lyrics extension belongs to its authors in the RevisionOS community; it is not part of the official RepriseOS catalog on 23 December 2026. Wi-Fi, Bluetooth, YouTube Music, Credits, Get More, Game Installer, Update RepriseOS, ExtDiag, Power Off and Voice Memos are written by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> and the vPod contributors. Read the full <a href="../../credits/">credits page</a>.</p>
+<p>The Lyrics extension belongs to its authors in the RevisionOS community; it is not part of the official RepriseOS catalog on 23 December 2026. Wi-Fi, Bluetooth, YouTube Music, Credits, Get More, Game Installer, Update RepriseOS, ExtDiag, Power Off and Voice Memos are written by <a href="https://ko-fi.com/teamslide">Ryan Specter</a>. Read the full <a href="../../credits/">credits page</a>.</p>
 <p><a href="https://repriseos.com/extensions">repriseos.com/extensions</a> / <a href="https://github.com/RepriseOS/repriseos-extensions">RepriseOS extensions on GitHub</a> / <a href="https://github.com/RepriseOS/repriseos">RepriseOS firmware on GitHub</a></p></div>''')
     out.append('</article>')
     return "".join(out)

@@ -26,6 +26,7 @@
 #define BOOT_UV 3400000 /* stock precharge→CC threshold; margin over LK's 3.2V */
 #define SCREEN_MS 8000
 #define HOLD_MS 2000 /* below the untouched PMIC emergency long-press interval */
+#define HINT_MS 4000 /* a short press shows the hold hint this long */
 
 static int logfd = -1, fb = -1, tty = -1;
 static struct fb_fix_screeninfo fix;
@@ -165,7 +166,6 @@ static unsigned draw(const char *status, bool held, bool boot_ready, uint64_t no
     const char *title;
     int stage = IR_CHG_STATE_0, charged = 0, critical = 0;
     unsigned delay = 1000;
-    (void)held;
     if (!boot_ready) {
         title = "Connect to Power";
         critical = 1;
@@ -180,6 +180,8 @@ static unsigned draw(const char *status, bool held, bool boot_ready, uint64_t no
         delay = IR_CHG_FRAME_MS - (unsigned)((now - chg_anim_start) % IR_CHG_FRAME_MS);
         if (delay < 10) delay += IR_CHG_FRAME_MS;
     }
+    /* A short press keeps the same animation frame; only the title changes. */
+    if (held && boot_ready) title = "Hold Power to Start";
     ir_charge_screen(chg_src, title, stage, charged, critical);
     struct ir_scale_out out = { chg_out, 480, 360, 480 * (int)sizeof(uint32_t) };
     ir_present_240p(&out, chg_src, &chg_surface, ir_upscale_setting(), ir_enhance_setting());
@@ -236,7 +238,7 @@ static void display_close(void)
  * Source/presence/voltage are checked separately, freshly, before handover. */
 struct power_interaction {
     bool pressed, dropped;
-    uint64_t down, show_until;
+    uint64_t down, show_until, hint_until;
 };
 static bool power_event(struct power_interaction *p, const struct input_event *e, uint64_t now)
 {
@@ -252,9 +254,13 @@ static bool power_event(struct power_interaction *p, const struct input_event *e
     if (e->value == 1) {
         p->pressed = true; p->down = now; p->show_until = now + SCREEN_MS;
     } else if (e->value == 0) {
-        /* A brief press or a long hold both start normal boot; a hold also
-         * starts while the key is still down after HOLD_MS (see main). */
-        bool start = p->pressed && now - p->down >= 20;
+        /* Only a hold of HOLD_MS (or holding still, see main) starts normal
+         * boot; a short press keeps the charging screen up and shows the hint. */
+        bool start = p->pressed && now - p->down >= HOLD_MS;
+        if (p->pressed && !start) {
+            p->hint_until = now + HINT_MS;
+            p->show_until = now + SCREEN_MS;
+        }
         p->pressed = false; p->show_until = now + SCREEN_MS;
         return start;
     }
@@ -349,7 +355,7 @@ int main(void)
                 return 0;
             next_sample = now + 1000;
         }
-        bool held = power.pressed && now - power.down >= HOLD_MS;
+        bool held = power.pressed || now < power.hint_until;
         if (pixels && (now < power.show_until || power.pressed)) {
             if (!lit || now >= next_frame) {
                 unsigned delay = draw(status, held, good_voltage >= 3, now);
@@ -379,6 +385,7 @@ int main(void)
                     leave_for_normal_boot(input, logfd))
                     return 0;
             }
+            next_frame = 0; /* paint a new hint or title at once */
         }
     }
 }

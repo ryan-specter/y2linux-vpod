@@ -62,7 +62,7 @@
       <svg class="cable from-player" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="edge w" d="M50 0 V100"/><path class="body w" d="M50 0 V100"/><path class="lit w" d="M50 0 V100"/><path class="gloss w" d="M50 0 V100"/></svg>
       <div class="player hint" data-player data-frames="assets/wheel/">
         <img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 56rem) 26.7rem, 84vw" width="1222" height="1979" fetchpriority="high" alt="The iPod Classic emulator vPod showing the iPod main menu on a silver Innioasis Y2">
-        <div class="screen"><img src="assets/wheel/main-0.png" width="320" height="240" alt="iPod Classic main menu, Music selected, running in vPod" fetchpriority="high"></div>
+        <div class="screen"><img src="assets/wheel/main-0.png" width="480" height="360" alt="iPod Classic main menu, Music selected, running in vPod" fetchpriority="high"></div>
         <div class="wheel" role="group" aria-label="Click wheel. Arrow keys turn it, the centre button opens, Menu goes back.">
           <button class="m" data-k="m" type="button" aria-label="Menu, go back"></button>
           <button class="b" data-k="b" type="button" aria-label="Up one line"></button>
@@ -118,11 +118,18 @@
 </section>
 
 <nav class="wall" aria-label="Four ways to use the player">
-  <a href="repriseos/" data-poster="pink"><div><h3>RepriseOS</h3><p>The iPod, if somebody had kept going.</p></div><div class="player"><img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 64rem) 29vw, 50vw" width="1222" height="1979" loading="lazy" alt=""><div class="screen"><img src="assets/wheel/c-04.png" width="320" height="240" loading="lazy" alt="Cover Flow in RepriseOS"></div></div></a>
-  <a href="ipod-classic/" data-poster="lime"><div><h3>iPod classic</h3><p>Exactly as you left it.</p></div><div class="player"><img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 64rem) 29vw, 50vw" width="1222" height="1979" loading="lazy" alt=""><div class="screen"><img src="assets/wheel/now-0.png" width="320" height="240" loading="lazy" alt="Now Playing on the iPod"></div></div></a>
-  <a href="rockbox/" data-poster="yellow"><div><h3>Rockbox</h3><p>For people who take the back off things.</p></div><div class="player"><img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 64rem) 29vw, 50vw" width="1222" height="1979" loading="lazy" alt=""><div class="screen"><img src="assets/rockbox-audio.png" width="320" height="240" loading="lazy" alt="A song playing in Rockbox"></div></div></a>
+  <a href="repriseos/" data-poster="pink"><div><h3>RepriseOS</h3><p>The iPod, if somebody had kept going.</p></div><div class="player"><img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 64rem) 29vw, 50vw" width="1222" height="1979" loading="lazy" alt=""><div class="screen"><img src="assets/wheel/c-04.png" width="480" height="360" loading="lazy" alt="Cover Flow in RepriseOS"></div></div></a>
+  <a href="ipod-classic/" data-poster="lime"><div><h3>iPod classic</h3><p>Exactly as you left it.</p></div><div class="player"><img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 64rem) 29vw, 50vw" width="1222" height="1979" loading="lazy" alt=""><div class="screen"><img src="assets/wheel/now-0.png" width="480" height="360" loading="lazy" alt="Now Playing on the iPod"></div></div></a>
+  <a href="rockbox/" data-poster="yellow"><div><h3>Rockbox</h3><p>For people who take the back off things.</p></div><div class="player"><img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 64rem) 29vw, 50vw" width="1222" height="1979" loading="lazy" alt=""><div class="screen"><img src="assets/rockbox-audio.png" width="480" height="360" loading="lazy" alt="A song playing in Rockbox"></div></div></a>
   <a href="lxde/" data-poster="cyan"><div><h3>Iridium Full</h3><p>For tinkerers: a Linux desktop. Not the daily pick.</p></div><div class="player"><img class="y2" src="assets/y2.webp" srcset="assets/y2-611.webp 611w, assets/y2.webp 1222w" sizes="(min-width: 64rem) 29vw, 50vw" width="1222" height="1979" loading="lazy" alt=""><div class="screen"><img src="assets/desktop.png" width="480" height="360" loading="lazy" alt="The Linux desktop on the player's screen"></div></div></a>
 </nav>
+
+<section class="poster" data-poster="night">
+  <div class="in">
+    <div class="left"><h2>Already on your&nbsp;player?</h2><p class="big">Then start here. You see only what belongs to yours.</p></div>
+    <div class="right"><!-- pick --><!-- /pick --></div>
+  </div>
+</section>
 
 <section class="poster" data-poster="yellow">
   <div class="in">
@@ -145,6 +152,7 @@
         <div class="left">
       <h2>Your computer believes it&nbsp;too.</h2>
       <p class="big">Plug it in and an iPod appears where iPods always appeared. Drag an album across, eject, walk out of the door.</p>
+      <p class="big">Transfers slow in Default USB mode? <a href="troubleshooting/usb/">Try Alternative USB mode.</a></p>
       <a class="go" href="sync/">Plug it in</a>
     </div>
     <div class="plug right" aria-hidden="true">
@@ -188,14 +196,15 @@
     <h2 class="left">And then it learned new&nbsp;tricks.</h2>
     <p class="big right">No iPod ever went looking for Wi-Fi. This one does, in the iPod’s own handwriting, so nothing feels bolted on.</p>
     <ul class="strip">
-      <!-- strip --><li><figure class="frame"><img src="assets/wheel/more-0.png" width="320" height="240" loading="lazy" alt="Get More in RepriseOS"><figcaption>Games, small apps and additions, from inside the iPod.</figcaption></figure></li>
-      <li><figure class="frame"><img src="assets/game-bejeweled.png" width="320" height="240" loading="lazy" alt="Bejeweled on the iPod: a full board, one red gem selected"><figcaption>Bejeweled, running right on the wheel.</figcaption></figure></li>
-      <li><figure class="frame"><img src="assets/game-pacman.png" width="320" height="240" loading="lazy" alt="PAC-MAN played with the click wheel, 70 points on stage 1"><figcaption>PAC-MAN, seventy points in.</figcaption></figure></li>
-      <li><figure class="frame"><img src="assets/ytm.png" width="320" height="240" loading="lazy" alt="YouTube Music in RepriseOS"><figcaption>YouTube Music, found with a thumb.</figcaption></figure></li>
+      <!-- strip --><li><figure class="frame"><img src="assets/wheel/more-0.png" width="480" height="360" loading="lazy" alt="Get More in RepriseOS"><figcaption>Games, small apps and additions, from inside the iPod.</figcaption></figure></li>
+      <li><figure class="frame"><img src="assets/game-bejeweled.png" width="480" height="360" loading="lazy" alt="Bejeweled on the iPod: a full board, one red gem selected"><figcaption>Bejeweled, running right on the wheel.</figcaption></figure></li>
+      <li><figure class="frame"><img src="assets/game-pacman.png" width="480" height="360" loading="lazy" alt="PAC-MAN played with the click wheel, 70 points on stage 1"><figcaption>PAC-MAN, seventy points in.</figcaption></figure></li>
+      <li><figure class="frame"><img src="assets/ytm.png" width="480" height="360" loading="lazy" alt="YouTube Music in RepriseOS"><figcaption>YouTube Music, found with a thumb.</figcaption></figure></li>
       <li><figure class="frame"><img src="assets/radio.png" width="480" height="360" loading="lazy" alt="Bluetooth and Wi-Fi in the iPod’s Settings"><figcaption>Bluetooth and Wi-Fi, right where you’d look.</figcaption></figure></li>
       <li><figure class="frame"><img src="assets/iridium-dark-quickmenu.png" width="480" height="360" loading="lazy" alt="Iridium’s Quick Menu"><figcaption>A hidden menu over whatever is playing. Hold Menu/Back and Select/OK together.</figcaption></figure></li>
       <li><figure class="frame"><img src="assets/extras-progress.png" width="480" height="360" loading="lazy" alt="A game downloading"><figcaption>A new game, on its way through the air.</figcaption></figure></li><!-- /strip -->
     </ul>
+    <p class="capture-note">Pictures are upscaled from the Y2’s 320 x 240 screen the way the Y2 scales them. On everyday phones and computers they can look softer than the real screen on a Y2.</p>
     <p><strong>On every firmware, at any time.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together. The Quick Menu opens over whatever is playing, with Bluetooth, Wi-Fi and Audio Output settings inside. Press <strong>Menu/Back</strong> to close it. On Rockbox, PodBox and RockPod, the Wi-Fi and Bluetooth add-ons are a work in progress; the Quick Menu still works there.</p>
     <p class="small">Game names, pictures and characters belong to their owners and are shown for archival, fair-use purposes. You must own a copy lawfully to play a game; the Iridium and vPod developers accept no liability for use against the terms of purchase.</p>
   </div>
@@ -206,6 +215,7 @@
     <h2 class="off">It isn’t finished.</h2>
     <div class="off big">
       <p>Music, syncing, YouTube Music, games and Cover Flow run on a real Y2 today, and Rockbox plays films. Other things still go wrong: Bluetooth doesn’t always switch on, and films stutter in RepriseOS. <a href="progress/">What works so far</a> has a line for every feature.</p>
+      <p><strong>Slow music transfers on the cable?</strong> If <a href="sync/">plugging in</a> feels slow in Default USB mode, <a href="troubleshooting/usb/">switch to Alternative USB mode</a>. <a href="troubleshooting/">Troubleshooting</a> lists the other small fixes.</p>
       <p>Recording your voice and listening to FM radio don’t work yet either. <a href="ipod-classic/#not-yet">What we have in mind for them</a> is quite something.</p>
       <p><strong>RepriseOS and Rockbox preview releases are available for the Innioasis Y2 in Innioasis Updater CE.</strong> Preview builds for <a href="https://github.com/y1-community/podbox-vpod/releases/tag/26.12.19">PodBox</a>, <a href="https://github.com/y1-community/rockpod-vpod/releases/tag/5.5">RockPod</a>, <a href="https://github.com/y1-community/ipod-classic-vpod/releases/tag/2.0.5">iPod classic</a> and <a href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">Iridium Full</a> are on GitHub, with more to land in Updater CE in the future. Take the microSD card out before you install, and put it in when the player has started and asks for it. A new card is erased then, so copy your files off it first. <a href="guide/#card">What happens to the card</a>.</p>
       <p class="updater-actions"><a class="go" href="#preview">Try a preview build</a> <a class="go" href="https://discord.gg/zHrT2zrcek">Discord</a></p>
@@ -258,6 +268,7 @@
 
 </main>
 <!-- end --><!-- /end -->
+<script src="shared/route.js"></script>
 <script src="assets/wheel/walk.js" defer></script>
 <script src="shared/wheel.js" defer></script>
 </body>

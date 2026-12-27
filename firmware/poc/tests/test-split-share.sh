@@ -1,7 +1,8 @@
 #!/bin/sh
 # How iridium-split divides a card: the Linux side keeps 2 GB on cards up to 32 GB, 4 GB
 # above that, 8 GB from 128 GB on, never more than half, and never more than it has on a card
-# that is split already. Runs the tool's own functions on numbers; no card and no image.
+# that is split already. "min" gives Linux exactly that minimum. Runs the tool's own
+# functions on numbers; no card and no image.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 die() { echo "FAIL: $*" >&2; exit 1; }
@@ -30,4 +31,13 @@ expect   3700 90 1850         # smaller than the set-up takes: half
 L_SIZE=$((3000 * 2048))       # split earlier, with 3000 MB for Linux
 expect  59600 95 3000
 expect  59600 50 29800
+unset L_SIZE 2>/dev/null || :
+# min: single-firmware packages give Linux exactly linux_min and the rest to the vPod.
+expect 244000 min 8192
+expect 122000 min 8192
+expect  59600 min 4096
+expect  29800 min 2048
+expect  14900 min 2048
+expect   7600 min 2048
+expect   3700 min 1850
 echo "test-split-share: PASS"

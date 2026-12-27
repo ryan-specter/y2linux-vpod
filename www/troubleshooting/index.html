@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Troubleshooting: slow transfers, the computer, Wi-Fi, Bluetooth and startup</title>
+<meta name="description" content="What to try when the Innioasis Y2 does not do what you expect: slow USB transfers, a computer that does not see the player, Wi-Fi, Bluetooth, charging, startup and where to get help.">
+<link rel="canonical" href="https://ryan-specter.github.io/y2linux-vpod/troubleshooting/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Iridium and vPod">
+<meta property="og:title" content="Troubleshooting: slow transfers, the computer, Wi-Fi, Bluetooth and startup">
+<meta property="og:description" content="What to try when the Innioasis Y2 does not do what you expect: slow USB transfers, a computer that does not see the player, Wi-Fi, Bluetooth, charging, startup and where to get help.">
+<meta property="og:url" content="https://ryan-specter.github.io/y2linux-vpod/troubleshooting/">
+<meta property="og:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Troubleshooting: slow transfers, the computer, Wi-Fi, Bluetooth and startup">
+<meta name="twitter:description" content="What to try when the Innioasis Y2 does not do what you expect: slow USB transfers, a computer that does not see the player, Wi-Fi, Bluetooth, charging, startup and where to get help.">
+<meta name="twitter:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
+<meta name="theme-color" content="#2cc3f2">
+<link rel="preload" href="../assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../shared/poster.css">
+<script src="../shared/route.js"></script>
+</head>
+<body data-poster="cyan">
+<!-- bar --><a class="skip" href="#main">Skip to the story</a>
+<header class="bar"><a class="name" href="../">Iridium &amp; vPod</a>
+<nav aria-label="Pages"><details><summary>Menu</summary><ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../guide/repriseos/">Getting started</a></li><li><a href="../everyday/">Everyday tasks</a></li><li><a href="../sync/">Your music</a></li><li><a href="../developers/">For developers</a></li></ul></details></nav></header><!-- /bar -->
+<main id="main">
+<section class="poster lead"><div class="in"><div class="left"><h1>Something is&nbsp;stuck.</h1><p class="big">Most of the small problems have a short answer. Find what you see, try the steps, and ask us if it still will not go.</p></div><div class="right"><div class="player"><img class="y2" src="../assets/y2.webp" srcset="../assets/y2-611.webp 611w, ../assets/y2.webp 1222w" sizes="(min-width: 56rem) 40rem, 84vw" width="1222" height="1979" fetchpriority="high" alt=""><div class="screen"><img src="../assets/iridium-dark-quickmenu.png" width="480" height="360" alt="The Quick Menu"></div></div></div></div></section><article class="read">
+<ul class="hosts pick long"><li><a href="#usb">Slow transfers on the cable</a></li><li><a href="#computer">The computer does not see the player</a></li><li><a href="#start">It will not start</a></li><li><a href="#wifi">Wi-Fi</a></li><li><a href="#bluetooth">Bluetooth</a></li><li><a href="#charging">Charging and battery</a></li><li><a href="#card">The memory card</a></li><li><a href="#music">Music, games and films</a></li><li><a href="#help">Ask for help</a></li></ul>
+<div class="aside"><p><strong>This is iPod classic firmware throughout, running on an experimental iPod classic emulator that is improving regularly.</strong> If you need help or run into an issue, <a href="https://discord.gg/zHrT2zrcek">join the Discord</a> and send a message, or <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">open an issue on GitHub</a>. Feature requests are welcome too.</p></div>
+<h2 id="usb">Slow music transfers on the cable</h2>
+<div class="aside usb-help"><p><strong>Slow transfers with the Default USB setting?</strong> Switch to <strong>Alternative USB mode</strong>: hold <strong><span class="ug ug-back" role="img" aria-label="Menu/Back" title="Menu/Back"></span></strong> and <strong><span class="ug ug-ok" role="img" aria-label="Select/OK" title="Select/OK"></span></strong> together, choose <strong>USB</strong>, then <strong>Alternative</strong>. <a href="../troubleshooting/usb/">How to switch, and what to expect</a>.</p></div>
+<p>The iPod pauses and Iridium hands the same drive to the computer directly, so try it when Default feels slow. <a href="usb/">Everything about slow transfers and Alternative USB mode</a>.</p>
+<div class="aside"><p><strong>Alternative USB mode has a known problem today.</strong> If it does not work for you, switch back to Default. <a href="usb/">Slow USB transfers and Alternative USB mode</a> has the full steps. <a href="../progress/#limits">Known problems</a> says when it is repaired.</p></div>
+<h2 id="computer">The computer does not see the player</h2>
+<ol class="steps">
+<li><strong>Unlock the controls.</strong> If Hold is on, a short press of <strong>Power</strong> turns it off. On a dark screen, press Power once to wake it, then check.</li>
+<li><strong>Wake the cable.</strong> Hold <span class="ug ug-back" role="img" aria-label="Menu/Back" title="Menu/Back"></span> and <span class="ug ug-ok" role="img" aria-label="Select/OK" title="Select/OK"></span> together, choose <strong>USB</strong>, then <strong>Connect now</strong>.</li>
+<li><strong>Try another cable.</strong> Many cables only carry power and never data. Try another USB port too.</li>
+<li><strong>Switch to Alternative USB mode.</strong> In the same USB menu, choose <strong>Mode</strong>, then <strong>Alternative</strong>. <a href="usb/">How to switch, and what to expect</a>.</li>
+<li><strong>Eject before you unplug.</strong> A pulled cable can leave the computer waiting. Plug it back in, choose <strong>Connect now</strong>, and eject properly this time.</li>
+</ol>
+<div class="aside"><p><strong>Not on a computer’s cable today, please.</strong> Rockbox can start over again and again while a Mac or a Windows computer is connected. A repair is built and goes onto the player next. Until then, charge from a wall plug and let <a href="../everyday/#youtube-music">YouTube Music</a> bring the songs. <a href="../progress/#limits">Known problems</a> says when it is repaired.</p></div>
+<h2 id="start">It will not start, or has stopped&nbsp;answering</h2>
+<ol class="steps">
+<li><strong>Restart the iPod.</strong> Hold <span class="ug ug-back" role="img" aria-label="Menu/Back" title="Menu/Back"></span> and <span class="ug ug-ok" role="img" aria-label="Select/OK" title="Select/OK"></span> together, choose <strong>Restart iPod</strong>, and let it come back. Your music is not touched.</li>
+<li><strong>Restart the Y2.</strong> Hold Power for about 10 seconds. Then press Power again to start it.</li>
+<li><strong>Check the card.</strong> A loose card can stop the player from starting. Hold Power for 10 seconds to switch off, check that the microSD card is pushed in all the way, then start again.</li>
+</ol>
+<h2 id="wifi">Wi-Fi</h2>
+<p>Open the Quick Menu, choose <strong>Wi-Fi</strong>, and pick <strong>Choose a Network</strong>. If you are asked for a password, turn the wheel to each letter; <strong><span class="ug ug-play" role="img" aria-label="Play/Pause" title="Play/Pause"></span></strong> changes between small letters, capitals, numbers and symbols, <strong><span class="ug ug-prev" role="img" aria-label="Previous" title="Previous"></span></strong> rubs a letter out, and <strong><span class="ug ug-next" role="img" aria-label="Next" title="Next"></span></strong> means done. You can also skip Wi-Fi and connect later from the Quick Menu. <a href="../everyday/#wi-fi">Wi-Fi with pictures</a>.</p>
+<h2 id="bluetooth">Bluetooth</h2>
+<p>The Bluetooth add-on is still a preview and does not always switch on or find earphones. If your earphones are missing, your phone may be holding on to them: switch Bluetooth off on the phone and choose <strong>Find Devices</strong> again. If sound still comes from the Y2, open the Quick Menu, choose <strong>Output</strong>, and pick your headphones or speaker.</p>
+<p>The Y2’s own speaker stays silent today. Use earphones or a Bluetooth speaker. <a href="../progress/#limits">Known problems today</a> has the current list.</p>
+<h2 id="charging">Charging and battery</h2>
+<p>Charge the Y2 from a wall plug when you can. While it is on a computer’s cable, Rockbox, PodBox and RockPod can restart over and over; a wall plug avoids that. A normal charge takes a while, and the Y2 can be used while it charges.</p>
+<h2 id="card">The memory card and the first&nbsp;start</h2>
+<p>A new card is erased when the player sets it up, so copy anything you want to keep off it first. The card goes in last: take it out for the install, and put it in when the new firmware has started and asks for it. A card that already holds a vPod is kept as it is.</p>
+<p>To run the first-start questions again, open Iridium’s Settings, then Reset. <strong>Set up again</strong> keeps your music; <strong>Erase microSD Card</strong> does not.</p>
+<h2 id="music">Music, games and films</h2>
+<ul>
+<li><strong>Music sounds like static after a game.</strong> This is a known problem of Spore Origins and Asphalt 4. Open the Quick Menu and choose <strong>Restart iPod</strong>.</li>
+<li><strong>Album covers are missing after YouTube Music loads the library.</strong> <a href="../progress/#limits">Known problems today</a> lists it.</li>
+<li><strong>Films stutter in RepriseOS.</strong> Rockbox and RockPod play MPEG films smoothly today. Jumping inside a film is not confirmed yet.</li>
+<li><strong>A game will not start or download.</strong> Check Wi-Fi and free space, restart the iPod, and try again. <a href="../games/">Games</a> has the install steps.</li>
+</ul>
+<h2 id="help">Ask for&nbsp;help</h2>
+<p>When you write to us, say which firmware and version you have, what you pressed, and what happened. A photo of the screen helps. <a href="../progress/#limits">Known problems today</a> is the short list of what is already being fixed.</p>
+<p><a class="go" href="https://discord.gg/zHrT2zrcek">Join the Discord</a> <a class="go" href="https://github.com/ryan-specter/y2linux-vpod/issues/new">Open an issue</a></p>
+<h2 id="more">More help</h2>
+<p><a href="../sync/">Your music</a> and <a href="usb/">Slow USB transfers</a> cover the cable. <a href="../guide/repriseos/">Getting started with RepriseOS</a>, <a href="../controls/">Every button</a> and <a href="../finding-your-way/">Finding your way</a> cover the basics. <a href="../guide/rockbox/">Getting started with Rockbox</a> is for Rockbox, PodBox and RockPod.</p>
+</article><a class="onward" data-poster="yellow" href="./usb/"><span>Sync feels slow?</span><strong>Alternative USB mode</strong></a>
+</main>
+<!-- end --><footer class="end"><div>
+<div class="cols"><div><h2>Firmwares and players</h2><ul><li><a href="../repriseos/">RepriseOS</a></li><li><a href="../repriseos/extensions/">All extensions</a></li><li><a href="../ipod-classic/">iPod classic</a></li><li><a href="../rockbox/">Rockbox</a></li><li><a href="../lxde/">Iridium Full desktop</a></li><li><a href="../classy/">Classy compared</a></li><li><a href="../cost/">Restomod cost</a></li></ul></div><div><h2>Guides</h2><ul><li><a href="../guide/repriseos/">Getting started</a></li><li><a href="../guide/">All first steps</a></li><li><a href="../guide/rockbox/">Rockbox first steps</a></li><li><a href="../games/">Games</a></li><li><a href="../everyday/">Everyday tasks</a></li><li><a href="../controls/">Every button</a></li><li><a href="../finding-your-way/">Every menu</a></li><li><a href="../sync/">Your music</a></li><li><a href="../troubleshooting/">Troubleshooting</a></li><li><a href="../troubleshooting/usb/">Slow USB transfers</a></li></ul></div><div><h2>The project</h2><ul><li><a href="../iridium/">Iridium</a></li><li><a href="../vpod/">vPod</a></li><li><a href="../days/">A week with it</a></li><li><a href="../examples/">Everyday examples</a></li><li><a href="../how-it-was-built/">How it was made</a></li><li><a href="../progress/">What works so far</a></li><li><a href="../get/">How to get it</a></li><li><a href="../developers/">For developers</a></li><li><a href="../credits/">People</a></li></ul></div><ul class="links"><li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul></div>
+<p class="small"><strong>vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2.</strong> Iridium is the Linux distribution, forked from <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a>, that runs it on the Innioasis Y2.</p>
+<p class="small">Iridium and vPod are made by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. Every screen on this site is a real picture taken from the running software, upscaled from the Y2’s 320 x 240 display with the same smoothing the Y2 uses. On everyday phones and computers the pictures can look softer or less sharp than the real screen on a Y2.</p>
+<p class="small"><strong>This is iPod classic firmware throughout, running on an experimental iPod classic emulator that is improving regularly.</strong> If you need help or run into an issue, <a href="https://discord.gg/zHrT2zrcek">join the Discord</a> and send a message, or <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">open an issue on GitHub</a>. Feature requests are welcome too.</p>
+</div></footer><!-- /end -->
+</body>
+</html>

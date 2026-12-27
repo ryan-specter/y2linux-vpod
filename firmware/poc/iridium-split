@@ -83,6 +83,8 @@ VPOD_FAT_BYTES=4096
 # 7000 MiB. podium-conduit's MIN_CARD_MB is the same number.
 MIN_CARD_MB=${IRIDIUM_SPLIT_MIN_CARD_MB:-7000}
 MIN_SIDE=${IRIDIUM_SPLIT_MIN_SIDE:-1048576}  # the vPod side's minimum, 512 MB (sectors)
+# Single-firmware packages ask for "min": Linux gets exactly linux_min() and
+# the rest of the card goes to the vPod drive (podium-conduit card_setup_wizard).
 
 die() { echo "iridium-split: $*" >&2; exit 1; }
 say() { echo "$*"; { echo "iridium-split: $*" > /dev/kmsg; } 2>/dev/null; return 0; }
@@ -204,17 +206,21 @@ linux_min() {
     echo "$m"
 }
 
-# The boundary for a vPod share of PERCENT, aligned: the Linux side keeps linux_min, the
-# vPod side MIN_SIDE.
+# The boundary for a vPod share of PERCENT or "min", aligned: the Linux side keeps
+# linux_min, the vPod side MIN_SIDE. "min" gives Linux exactly linux_min.
 boundary() {
     pct=$1
-    case $pct in ''|*[!0-9]*) die "PERCENT must be a number";; esac
-    [ "$pct" -ge 5 ] && [ "$pct" -le 95 ] || die "PERCENT must be 5-95"
-    # awk: sectors times percent can pass 2^31
-    nb=$(awk -v e="$END" -v s="$L_START" -v p="$pct" -v a=$ALIGN \
-        'BEGIN { n = e - (e - s) * p / 100; printf "%d", int(n / a) * a }')
     keep=$(linux_min)
-    [ $((nb - L_START)) -ge "$keep" ] || nb=$(( (L_START + keep + ALIGN - 1) / ALIGN * ALIGN ))
+    if [ "$pct" = min ]; then
+        nb=$(( (L_START + keep + ALIGN - 1) / ALIGN * ALIGN ))
+    else
+        case $pct in ''|*[!0-9]*) die "PERCENT must be a number or min";; esac
+        [ "$pct" -ge 5 ] && [ "$pct" -le 95 ] || die "PERCENT must be 5-95 or min"
+        # awk: sectors times percent can pass 2^31
+        nb=$(awk -v e="$END" -v s="$L_START" -v p="$pct" -v a=$ALIGN \
+            'BEGIN { n = e - (e - s) * p / 100; printf "%d", int(n / a) * a }')
+        [ $((nb - L_START)) -ge "$keep" ] || nb=$(( (L_START + keep + ALIGN - 1) / ALIGN * ALIGN ))
+    fi
     [ $((END - nb)) -ge $MIN_SIDE ] || nb=$(( (END - MIN_SIDE) / ALIGN * ALIGN ))
     echo "$nb"
 }

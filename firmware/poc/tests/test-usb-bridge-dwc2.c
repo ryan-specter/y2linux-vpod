@@ -47,7 +47,7 @@ static int ep_write_n, ep_write_ep;
 static uint8_t ep_write_data[512];
 static uint32_t ep_write_len;
 static uint32_t ep_write_lens[64];
-static uint8_t ep_write_stream[16384];
+static uint8_t ep_write_stream[524288];
 static uint32_t ep_write_stream_len;
 static uint32_t cbw_in_len, cbw_in_seq;
 static int ep_read_n, ep_read_ep;
@@ -471,6 +471,60 @@ int main(void)
         ops->ep_done(1, 1, NULL, 13);
     }
     printf("bulk IN: 12288 bytes in 960-byte guest transfers sent as one segment\n");
+
+    /* A 128 KiB SCSI read (the Mac's READ(10) of 32 blocks) arrives as
+     * 960-byte guest transfers; the whole stage goes to the host as one
+     * request, not eight 16 KiB ones. */
+    {
+        static uint8_t data[131072];
+        static const uint8_t csw[13] = { 'U', 'S', 'B', 'S', 4, 0, 0, 0, 0, 0, 0, 0, 0 };
+        int base = ep_write_n;
+        uint32_t s0 = ep_write_stream_len;
+
+        for (i = 0; i < (int)sizeof data; i++) data[i] = (uint8_t)(i * 13 + 5);
+        cbw_in_seq++;
+        cbw_in_len = sizeof data;
+        for (uint32_t off = 0, n; off < sizeof data; off += n) {
+            n = sizeof data - off < 960 ? (uint32_t)(sizeof data - off) : 960;
+            send_in(1, 0x4000, data + off, n);
+            assert((rd(DIEPINT(1)) & XFERCOMP) && !(rd(DIEPCTL(1)) & EPENA));
+            wr(DIEPINT(1), 0xffu);
+            if (off + n < sizeof data) assert(ep_write_n == base);
+            ops->ep_done(1, 1, NULL, n);
+        }
+        assert(ep_write_n == base + 1 && ep_write_lens[base] == sizeof data);
+        assert(ep_write_stream_len - s0 == sizeof data);
+        assert(!memcmp(ep_write_stream + s0, data, sizeof data));
+        send_in(1, 0x4000, csw, sizeof csw);
+        assert(ep_write_n == base + 2 && ep_write_len == 13);
+        assert(!memcmp(ep_write_data, csw, 13));
+        wr(DIEPINT(1), 0xffu);
+        ops->ep_done(1, 1, NULL, 13);
+    }
+    printf("bulk IN: 128 KiB in 960-byte guest transfers sent as one segment\n");
+
+    /* A stage larger than the segment cap (192 KiB): two requests, in order. */
+    {
+        static uint8_t data[196608];
+        int base = ep_write_n;
+        uint32_t s0 = ep_write_stream_len;
+
+        for (i = 0; i < (int)sizeof data; i++) data[i] = (uint8_t)(i * 5 + 9);
+        cbw_in_seq++;
+        cbw_in_len = sizeof data;
+        for (uint32_t off = 0, n; off < sizeof data; off += n) {
+            n = sizeof data - off < 960 ? (uint32_t)(sizeof data - off) : 960;
+            send_in(1, 0x4000, data + off, n);
+            assert((rd(DIEPINT(1)) & XFERCOMP) && !(rd(DIEPCTL(1)) & EPENA));
+            wr(DIEPINT(1), 0xffu);
+            ops->ep_done(1, 1, NULL, n);
+        }
+        assert(ep_write_n == base + 2);
+        assert(ep_write_lens[base] == 131072 && ep_write_lens[base + 1] == 65536);
+        assert(ep_write_stream_len - s0 == sizeof data);
+        assert(!memcmp(ep_write_stream + s0, data, sizeof data));
+    }
+    printf("bulk IN: 192 KiB split into 128 KiB + 64 KiB segments\n");
 
     /* An answer shorter than the computer's allocation (INQUIRY page: 252 of
      * 255): the guest's short transfer ends the data stage; the 13-byte
