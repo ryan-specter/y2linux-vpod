@@ -256,8 +256,10 @@ a pipe, and have to be enlarged by exactly 1.5x to fill the panel.
 
 `scale_frame()` in `podium-emulator.c` builds two lookup tables once (which
 source pixels feed each output column and row) and then produces 480x360
-pixels with a bilinear blend. The result goes into the framebuffer and is shown
-with `FBIOPAN_DISPLAY` so the panel never shows a half-drawn frame.
+pixels with a bilinear blend. The result is copied into the single mapped
+framebuffer and `FBIOPAN_DISPLAY` is called with the current yoffset. There is
+no second buffer, so a redraw can be seen half-drawn; the keyboard flicker in
+the 240p GUIs has this cause.
 
 This is the default because it is the fastest path on this hardware, and
 because it always works. It costs about 12.6 ms per frame and about 21.6 ms of

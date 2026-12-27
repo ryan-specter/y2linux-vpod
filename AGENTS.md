@@ -228,6 +228,11 @@ downloader, one updater and one set of tools serve everybody.
 - **A usable pull request** solves one problem, is as small as it can be, and fills in
   `.github/PULL_REQUEST_TEMPLATE.md`: what was seen, each firmware's result, what was
   not checked.
+- **RepriseOS extensions go back to RepriseOS (owner, 2026-12-27).** If we develop an
+  extension that can usefully apply to iPod Classic (no Y2-only dependency; the
+  device's own menus, keyboard or firmware calls are enough), submit it back as a
+  RepriseOS extension through the normal RepriseOS catalog submission process, so it
+  is available to other users. Better Keyboard is the standing example.
 - **Porting to other players goes upstream too (owner, 2026-12-26).** When we port
   Iridium Linux and vPod to other hardware or players (the Innioasis Y1, Y3 and
   others), send the improvements and hardware support we learn upstream as a pull

@@ -6,12 +6,12 @@
     {
       "id": "better-keyboard",
       "name": "Better Keyboard",
-      "description": "Capitals, numbers and signs for the keyboard in Search and in other extensions. Turn the wheel to choose a character and press Center to type it. Play/Pause changes between letters and numbers with signs. Next types a space. Previous deletes; hold it to delete everything. Menu puts the keyboard away.",
+      "description": "Turn the wheel to choose a character and press Center to type it. Play/Pause changes between letters and numbers with signs. Next types a space. Previous deletes; hold it to delete everything. Menu closes the keyboard.",
       "author": "Ryan Specter",
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "1.0.1",
+          "version": "1.0.2",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -19,8 +19,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "better-keyboard.rvx",
-            "sha256": "ff5ed2448fe0042218eb92f97059f1d872396e36b7df3004a0d6d32036ade35d",
-            "size": 3964
+            "sha256": "f4d21c76a1158836ebf6c259b18f8778d4228bf9a8b74db0d8ce17a3cc47ac34",
+            "size": 3764
           }
         }
       ]
@@ -29,7 +29,7 @@
       "id": "bluetooth",
       "name": "Bluetooth",
       "description": "Pair, connect and switch Bluetooth audio headphones and speakers from Settings.",
-      "author": "RepriseOS contributors",
+      "author": "Ryan Specter",
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
@@ -41,30 +41,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "bluetooth.rvx",
-            "sha256": "0cd1843aeb24905b63c56dbc8567193d9a5d2221302219d8ae16a3d806b8655d",
-            "size": 10528
-          }
-        }
-      ]
-    },
-    {
-      "id": "credits",
-      "name": "Credits",
-      "description": "Show the donors, the open source projects we donate to and the projects Iridium and vPod are built with.",
-      "author": "Ryan Specter",
-      "repository": "https://github.com/ryan-specter/y2linux-vpod",
-      "releases": [
-        {
-          "version": "0.1.0",
-          "api": "2.12",
-          "firmware_id": "660eb6ff",
-          "requires": [],
-          "prerelease": false,
-          "changelog": "Current vPod and Iridium build.",
-          "package": {
-            "url": "credits.rvx",
-            "sha256": "1e1e381ee092daef69fae7674f3362c608945c15ee357122795d9be5d1b91a5f",
-            "size": 3212
+            "sha256": "426714f9d4139b5687f57632955dc89b92b39b23b59c2b3558fe0b9f9552bfaf",
+            "size": 11060
           }
         }
       ]
@@ -73,7 +51,7 @@
       "id": "ext-diag",
       "name": "ExtDiag",
       "description": "Shows why each installed extension did or did not start.",
-      "author": "Iridium",
+      "author": "Ryan Specter",
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
@@ -85,8 +63,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "ext-diag.rvx",
-            "sha256": "2adf3cc26ecc8e1fa11c253239ce017a830d644bc765bdd7f81abec6464ceb86",
-            "size": 1720
+            "sha256": "36e004d94f956c0ba31b86d2f6d8993b879ae284a0b1b230353c3371b7856ee5",
+            "size": 1724
           }
         }
       ]
@@ -95,11 +73,11 @@
       "id": "extension-manager",
       "name": "Get More...",
       "description": "Games, apps and extensions in one place: information, install, update and remove.",
-      "author": "Iridium",
+      "author": "Ryan Specter",
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "0.5.0",
+          "version": "0.6.0",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -107,38 +85,16 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "extension-manager.rvx",
-            "sha256": "34ec998122f874e168cc9b11eff175709659c307f3c61ee356ffe1ea000e675a",
-            "size": 14884
+            "sha256": "265fc80039b8e768bc897aa1d9a0da5405709747c16261cfb3a90712514aa73b",
+            "size": 19848
           }
         }
       ]
     },
     {
-      "id": "power-off",
-      "name": "Power Off",
-      "description": "Turns the Y2 off from Settings. The iPod shows Powering Off while the host unmounts and powers down.",
-      "author": "Iridium",
-      "repository": "https://github.com/ryan-specter/y2linux-vpod",
-      "releases": [
-        {
-          "version": "0.1.0",
-          "api": "2.12",
-          "firmware_id": "660eb6ff",
-          "requires": [],
-          "prerelease": false,
-          "changelog": "Current vPod and Iridium build.",
-          "package": {
-            "url": "power-off.rvx",
-            "sha256": "2c27ac0f4ccff63698c5c03bb728fae54164fd23014e36022bee1941867847ac",
-            "size": 2128
-          }
-        }
-      ]
-    },
-    {
-      "id": "report-bug",
-      "name": "Report a Bug",
-      "description": "Show a QR code for the issue tracker and one for the Discord server, with the firmware's name and version to copy. Nothing is sent from the iPod.",
+      "id": "iridium-credits-help",
+      "name": "Iridium Credits + Help",
+      "description": "Get Help on Discord, report issues and read the Iridium and vPod credits. Works on iPod Classic and the Y2.",
       "author": "Ryan Specter",
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
@@ -150,9 +106,31 @@
           "prerelease": false,
           "changelog": "Current vPod and Iridium build.",
           "package": {
-            "url": "report-bug.rvx",
-            "sha256": "706c003cdf31e1a5370a7ef569a4e30bd12f57dbed28bfc64362bac51fb010d7",
-            "size": 5300
+            "url": "iridium-credits-help.rvx",
+            "sha256": "95c908acb05fc2f098eb0609de224f17b0cd7f4396356147e8a67ea07225109d",
+            "size": 9048
+          }
+        }
+      ]
+    },
+    {
+      "id": "power-off",
+      "name": "Power Off",
+      "description": "Turns the Y2 off from Settings. The iPod shows Powering Off while the host unmounts and powers down.",
+      "author": "Ryan Specter",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.1.0",
+          "api": "2.12",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "power-off.rvx",
+            "sha256": "d1ccb4d6d9255d8213b744d790ff97591610f38d20e596f49bd4f3c503768dc2",
+            "size": 2644
           }
         }
       ]
@@ -161,7 +139,7 @@
       "id": "reprise-update",
       "name": "Update RepriseOS",
       "description": "Asks the Iridium menu to install the latest RepriseOS from Wi-Fi.",
-      "author": "Iridium",
+      "author": "Ryan Specter",
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
@@ -173,8 +151,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "reprise-update.rvx",
-            "sha256": "6d2f8ccf6a654fe9fb52fd3aeaf838e4b75be8c379503c1a6b07aecea220311a",
-            "size": 1060
+            "sha256": "36ec38b69f4b63ab8f9e26e950603a878fdd8ad2c2a38630e6f1aa55c88a3cde",
+            "size": 1512
           }
         }
       ]
@@ -183,7 +161,7 @@
       "id": "voice-memos",
       "name": "Voice Memos",
       "description": "Shows the stock Voice Memos screen and its recording rows.",
-      "author": "Iridium",
+      "author": "Ryan Specter",
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
@@ -195,8 +173,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "voice-memos.rvx",
-            "sha256": "c58583bef596540aa463548bdb166ba6b98b7c27cf6518b75222d7763b9567b6",
-            "size": 696
+            "sha256": "d61ae1a2ba63b457a3bd7c415e657bfb0d13670cecec2fb9b2b9571c84418b51",
+            "size": 700
           }
         }
       ]
@@ -205,7 +183,7 @@
       "id": "wifi",
       "name": "Wi-Fi",
       "description": "View Wi-Fi connection status, scan access points and manage saved networks from Settings.",
-      "author": "RepriseOS contributors",
+      "author": "Ryan Specter",
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
@@ -217,8 +195,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "wifi.rvx",
-            "sha256": "c8fa01ee19365b4aba510cec5cad66976b5b2d312fde35dbd58a5a59c12462f9",
-            "size": 22164
+            "sha256": "1d257399affe05fa29cfdee2405b3e23db7ffacd7c65f8a0f0f6ed7ebc4f4764",
+            "size": 22784
           }
         }
       ]
@@ -227,7 +205,7 @@
       "id": "youtube-music",
       "name": "YouTube Music",
       "description": "Search YouTube Music and download songs and playlists to this iPod.",
-      "author": "vPod contributors",
+      "author": "Ryan Specter",
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
@@ -239,8 +217,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "youtube-music.rvx",
-            "sha256": "b94a47497cfab2e011400f8874e7bd24d7acc13f5430d7b3d4260e65c34a0ff5",
-            "size": 34428
+            "sha256": "48d292522b191d51ad5275fe0d3184c6a603b8128481bb396c5d3958cb9674c3",
+            "size": 35120
           },
           "linux": {
             "url": "linux/youtube-music.tar.gz",

@@ -1034,6 +1034,10 @@ do_apply() {
                     cp "$pkg" "$dst.new" && cmp -s "$pkg" "$dst.new" && mv "$dst.new" "$dst" ||
                         { rm -f "$dst.new"; fail "Cannot install $name."; }
                     rm -f "$MNT/Reprise/Extensions.removed/$id.rvx" 2>/dev/null || :
+                    case " wifi bluetooth youtube-music extension-manager power-off reprise-update " in
+                        *" $id "*) mkdir -p "$MNT/Reprise/Data/Extensions/$id" 2>/dev/null &&
+                            printf '1\n' > "$MNT/Reprise/Data/Extensions/$id/.y2" 2>/dev/null || : ;;
+                    esac
                     if [ -f "$SEED/$id.rvx" ]; then
                         mkdir -p "$SEED" 2>/dev/null || :
                         cp "$pkg" "$SEED/$id.rvx.new" && mv "$SEED/$id.rvx.new" "$SEED/$id.rvx" 2>/dev/null || :

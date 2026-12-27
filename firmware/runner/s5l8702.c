@@ -5544,17 +5544,32 @@ static void pmu_cable_edge(void) {
     pmu_cable_state = live;
 }
 
+/* UART_TRACE=1: UART0 register writes and received bytes, for a guest that
+ * seems not to hear or answer the accessory. Off by default. */
+static int uart_trace(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("UART_TRACE") != NULL;
+    return on;
+}
+
 static void uart0_tx_sink(void *ctx, uint8_t b) {
     (void)ctx;
+    if (uart_trace()) fprintf(stderr, "uart0 tx %02x\n", b);
     dock_guest_byte(b);
 }
 
 static void uart0_pump(void) {
     dock_poll();
-    while (dock_guest_available()) {
+    /* Do not take a byte from the accessory unless the FIFO has room: the
+     * UART drops the newest byte when full, and a packet longer than the
+     * 16-byte FIFO (the 18-byte IdentifyDeviceLingoes) would lose its tail
+     * and leave the guest waiting for the rest of a frame it cannot parse. */
+    while (!uartc_rx_full(0) && dock_guest_available()) {
         uint8_t c;
         if (!dock_guest_read(&c)) break;
         if (!uartc_push(0, c)) break;
+        if (uart_trace())
+            fprintf(stderr, "uart0 push %02x (dock %u left)\n", c, dock_guest_pending());
     }
     vic_raise(0, (int)IRQ_UART0, uartc_irq(0));
 }
@@ -7298,6 +7313,16 @@ static int dev_read32_hw(uint32_t a, uint32_t *out) {
         int port = (int)((a - UART0_BASE) / 0x4000u);
         uint32_t o = (a - UART0_BASE) & 0xffu;
         *out = uartc_read(port, o);
+        if (port == 0 && uart_trace()) {
+            if (o == UARTC_URXH)
+                fprintf(stderr, "uart0 rx %02x pc=%08x\n", *out & 0xffu, dev_access_pc());
+            else if (o == UARTC_UTRSTAT && *out)
+                fprintf(stderr, "uart0 status %08x\n", *out);
+        }
+        /* The guest drains the FIFO one byte at a time; refill it after each
+         * receive so a packet longer than the FIFO arrives in one read loop. */
+        if (port == 0 && o == UARTC_URXH)
+            uart0_pump();
         if (port >= 0 && port < 4)
             vic_raise(0, (int)(IRQ_UART0 + (unsigned)port), uartc_irq(port));
         return 0;
@@ -8448,6 +8473,8 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
                 fprintf(stderr, "uart%d: %c (0x%02x @ +0x%x)\n", port, ch, ch, o);
             }
         }
+        if (port == 0 && uart_trace())
+            fprintf(stderr, "uart0 write +%02x=%08x pc=%08x\n", o, val, dev_access_pc());
         uartc_write(port, o, val);
         if (port == 0 && o == UARTC_UCON && (val & UARTC_UCON_RX_INT))
             dock_guest_configured();

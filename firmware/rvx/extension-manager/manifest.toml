@@ -1,8 +1,8 @@
 id = "extension-manager"
 name = "Get More..."
 description = "Games, apps and extensions in one place: information, install, update and remove."
-version = "0.5.0"
-author = "Iridium"
+version = "0.6.0"
+author = "Ryan Specter"
 license = "GPL-3.0-only"
 repository = "https://github.com/ryan-specter/y2linux-vpod"
 api = "2.12"
@@ -16,3 +16,26 @@ trigger = "always"
 name = "extras"
 file = "assets/extras.png"
 kind = "icon"
+
+# The Get More row in the stock Games and Apps lists (app.c).
+[libraries]
+optional = ["reprise"]
+
+[[asset]]
+name = "app-manifest"
+file = "app/Manifest.plist"
+
+[[asset]]
+name = "app-program"
+file = "app/get-more.eapp"
+
+[[asset]]
+name = "app-icon"
+file = "app/icon.raw.lcd5"
+
+[[site]]
+name = "games_list_event" # an event of the page behind Games and Apps, in its table of functions
+address = 0x0899c8a8
+kind = "vtable"
+expected = 0x0812a070
+argc = 2

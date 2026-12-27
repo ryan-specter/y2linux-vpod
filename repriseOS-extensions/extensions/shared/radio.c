@@ -5,6 +5,7 @@
 #include "radio.h"
 #include <stddef.h>
 #ifndef RADIO_HOST_TEST
+#include "host.h"
 #include "rv_api.h"
 #endif
 
@@ -47,6 +48,10 @@ static RV_ARM int radio_menu_trap(uint32_t page)
 
 int radio_menu(uint32_t page)
 {
+#ifndef RADIO_HOST_TEST
+    if (!host_here())
+        return RADIO_NO_CONTROL;
+#endif
     return radio_menu_trap(page);
 }
 
@@ -100,6 +105,10 @@ int radio_call(enum radio_op op, const char *request, char *reply, uint32_t capa
     if (!reply || capacity < 2)
         return RADIO_FAILED;
     reply[0] = 0;
+#ifndef RADIO_HOST_TEST
+    if (!host_here())
+        return RADIO_NO_CONTROL;
+#endif
     block.op = (uint32_t)op;
     block.request = (radio_addr_t)(uintptr_t)request;
     block.request_len = radio_strlen(request);

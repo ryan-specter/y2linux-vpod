@@ -1,0 +1,9 @@
+Copyright (C) Ryan Specter
+
+GPL-3.0-only. Provided as is, without warranty of any kind.
+
+Source: github.com/ryan-specter/better-keyboard
+
+ipod_page.c and ipod_page.h come from the RepriseOS extensions shared library by lgreitis and RepriseOS contributors.
+
+The licence texts are in the LICENSE file.

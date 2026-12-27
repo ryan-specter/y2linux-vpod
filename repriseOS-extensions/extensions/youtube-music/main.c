@@ -19,6 +19,7 @@
 #include "rv_libc.h"
 #include "rv_media.h"
 #include "rv_menus.h"
+#include "host.h"
 #include "rv_ui.h"
 #include "tall_list.h"
 #include "working.h"
@@ -126,6 +127,8 @@ static void ask_to_update(void *arg)
 static void main_closed(const struct rv_context *ctx)
 {
     (void)ctx;
+    if (!host_here())
+        return;
     if (new_songs && !updater)
         updater = rv_timer_start(self, TURN_MS, 0, ask_to_update, NULL);
 }
@@ -844,6 +847,8 @@ static void read_account(void)
 {
     char reply[256];
 
+    if (!host_here())
+        return;
     radio_call(RADIO_OP_YTM_STATE, NULL, reply, sizeof reply);
     ytm_read_account(&ytm, reply);
 }
@@ -853,7 +858,7 @@ static void read_preferences(void)
     char reply[64];
     const char *line;
 
-    if (radio_call(RADIO_OP_YTM_STATE, "keep", reply, sizeof reply) != RADIO_ANSWERED)
+    if (!host_here() || radio_call(RADIO_OP_YTM_STATE, "keep", reply, sizeof reply) != RADIO_ANSWERED)
         return;
     line = radio_line(reply, 0);
     if (line && line[0] == 'k' && line[1] == 'e' && line[2] == 'e' && line[3] == 'p' &&
@@ -978,17 +983,27 @@ static const uint8_t rows[2][5] = {
 static void main_opened(const struct rv_context *ctx)
 {
     (void)ctx;
+    if (!host_here()) {
+        rv_ui_refresh(self, NULL);
+        return;
+    }
     read_account();
     read_preferences();
     rv_ui_refresh(self, NULL);
 }
 
-static uint32_t main_count(const struct rv_context *ctx) { (void)ctx; return RV_COUNT(rows[0]); }
+static uint32_t main_count(const struct rv_context *ctx)
+{
+    (void)ctx;
+    return host_here() ? RV_COUNT(rows[0]) : 0;
+}
 
 static const char *main_row(const struct rv_context *ctx, uint32_t index, const char **detail)
 {
     (void)ctx;
     *detail = NULL;
+    if (!host_here())
+        return "";
     switch (rows[ytm.signed_in][index]) {
     case SIGN_IN: return T(sign_in);
     case SEARCH: return ipod_text(IPOD_SEARCH);
@@ -1002,6 +1017,8 @@ static const char *main_row(const struct rv_context *ctx, uint32_t index, const 
 static int main_select(const struct rv_context *ctx, uint32_t index)
 {
     (void)ctx;
+    if (!host_here())
+        return 1;
     switch (rows[ytm.signed_in][index]) {
     case SIGN_IN: sign_in(0); break;
     case SEARCH: online_first(open_search); break;
@@ -1035,6 +1052,8 @@ static const char *account_caption(const struct rv_context *ctx)
     static uint8_t asked;
 
     (void)ctx;
+    if (!host_here())
+        return T(only_y2);
     if (!asked) {
         asked = 1;
         read_account();
@@ -1049,8 +1068,11 @@ static const rv_text_id add_buttons[] = {RV_TEXT(later), RV_TEXT(add_now)};
 static const struct rv_screen screens[] = {
     RV_SCREEN_DYNAMIC_LIST("youtube-music", RV_TEXT(youtube_music), main_count, main_row,
                            .dynamic.select = main_select, .dynamic.detail = RV_DETAIL_BESIDE,
+                           .dynamic.empty = RV_TEXT(only_y2),
                            .layout = RV_LAYOUT_FULL, .opened = main_opened,
                            .closed = main_closed),
+    RV_SCREEN_DIALOG("ytm-y2-only", RV_TEXT(youtube_music), RV_TEXT(only_y2), 0,
+                     ok_only, NULL),
     RV_SCREEN_CANVAS("ytm-search", 0, search_draw, search_input, .title_text = search_title,
                      .opened = search_opened, .closed = search_closed),
     RV_SCREEN_DYNAMIC_LIST("ytm-playlists", RV_TEXT(playlists), playlist_count, playlist_row,
@@ -1098,10 +1120,20 @@ static const struct rv_descriptor in_extras = {
     RV_ENTRIES(entries),
 };
 
+/* On a real iPod Classic: no menu row, no app package; keep the list hook so
+ * a stale app row still opens the compatibility message. */
+static const struct rv_descriptor off_host = {
+    .size = sizeof off_host,
+    RV_SCREENS(screens),
+    RV_HOOKS(hooks),
+};
+
 const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
     self = handle;
     online_init(self);
+    if (!host_init(handle))
+        return &off_host;
     if (!app_list_there())
         return &in_extras;
     app_start(self);

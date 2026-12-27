@@ -23,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RVX_HEADER = ROOT / "repriseOS-extensions" / "extensions" / "report-bug" / "qr_data.h"
+HELPER_HEADER = ROOT / "repriseOS-extensions" / "extensions" / "iridium-credits-help" / "qr_data.h"
 ROCKBOX_HEADER = ROOT / "firmware" / "rockbox-plugins" / "report_bug_qr.h"
 
 ISSUES_URL = "https://github.com/ryan-specter/y2linux-vpod/issues"
@@ -400,6 +401,7 @@ def write_headers() -> None:
     )
     RVX_HEADER.parent.mkdir(parents=True, exist_ok=True)
     RVX_HEADER.write_text(rvx, encoding="utf-8")
+    HELPER_HEADER.write_text(rvx, encoding="utf-8")
     ROCKBOX_HEADER.write_text(rockbox, encoding="utf-8")
     print(f"wrote {RVX_HEADER.relative_to(ROOT)} and {ROCKBOX_HEADER.relative_to(ROOT)}: "
           f"issues {len(issue)}x{len(issue)}, discord {len(discord)}x{len(discord)}")

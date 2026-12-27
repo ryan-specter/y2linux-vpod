@@ -4,6 +4,7 @@
  * networks, and forgets saved ones. Secured networks use the guest's
  * click-wheel keyboard so the password never leaves RepriseOS. */
 
+#include "host.h"
 #include "ipod_page.h"
 #include "keyboard.h"
 #include "online.h"
@@ -44,7 +45,7 @@ static void show_result(const char *message, const char *detail)
 static const char *pane_caption(const struct rv_context *ctx)
 {
     (void)ctx;
-    return wifi_model_pane_caption(&model);
+    return host_here() ? wifi_model_pane_caption(&model) : T(only_y2);
 }
 
 /* A network is joined: leave the list, and let the extension that sent the
@@ -80,6 +81,8 @@ static void scan_done(int ok, char *text)
 
 static void start_scan(void)
 {
+    if (!host_here())
+        return;
     working_start(self, "wifi-working", T(wifi), T(scanning), RADIO_OP_WIFI_SCAN, "",
                   scan_done);
 }
@@ -101,6 +104,8 @@ static void power_done(int ok, char *text)
  * networks follow. */
 static void toggle_power(void)
 {
+    if (!host_here())
+        return;
     if (model.powered) {
         wifi_model_toggle_power(&model);
         rv_ui_refresh(self, NULL);
@@ -116,6 +121,10 @@ static void screen_opened(const struct rv_context *ctx)
     if (!ctx->arg)
         go_on = NULL;
     model.notice[0] = 0;
+    if (!host_here()) {
+        rv_ui_refresh(self, "wifi");
+        return;
+    }
     wifi_model_refresh(&model);
     if (go_on && !model.powered)
         toggle_power(); /* the owner asked for a network */
@@ -141,6 +150,11 @@ static void known_done(int ok, char *text)
 
 static void connect(void (*then)(void), int choose)
 {
+    if (!host_here()) {
+        if (choose)
+            rv_ui_push(self, "wifi", NULL);
+        return;
+    }
     go_on = then;
     if (choose)
         rv_ui_push(self, "wifi", &go_on);
@@ -154,13 +168,17 @@ static const struct wifi_service service = {connect};
 static uint32_t list_count(const struct rv_context *ctx)
 {
     (void)ctx;
-    return 2u + model.net_count;
+    return host_here() ? 2u + model.net_count : 0;
 }
 
 static const char *list_row(const struct rv_context *ctx, uint32_t index,
                             const char **detail)
 {
     (void)ctx;
+    if (!host_here()) {
+        *detail = NULL;
+        return "";
+    }
     if (index == 0) {
         *detail = model.status_detail;
         return T(wifi);
@@ -181,6 +199,8 @@ static const char *list_row(const struct rv_context *ctx, uint32_t index,
 static int list_select(const struct rv_context *ctx, uint32_t index)
 {
     (void)ctx;
+    if (!host_here())
+        return 1;
     if (index == 0) {
         toggle_power();
         return 0;
@@ -447,6 +467,7 @@ static const struct rv_screen screens[] = {
     RV_SCREEN_DYNAMIC_LIST("wifi", RV_TEXT(wifi), list_count, list_row,
                            .dynamic.select = list_select,
                            .dynamic.detail = RV_DETAIL_BESIDE,
+                           .dynamic.empty = RV_TEXT(only_y2),
                            .layout = RV_LAYOUT_FULL,
                            RV_SCREEN_CONTEXT(list_menu),
                            .opened = screen_opened),
@@ -488,10 +509,17 @@ static const struct rv_descriptor extension = {
     .service = &service,
 };
 
+/* No Settings row on a real iPod Classic: the radio there is not the Y2's. */
+static const struct rv_descriptor extension_off = {
+    .size = sizeof extension_off,
+    RV_SCREENS(screens),
+    .service = &service,
+};
+
 const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
     self = handle;
     wifi_model_init(&model);
     kb_reset(&wifi_kb, KB_SECRET);
-    return &extension;
+    return host_init(handle) ? &extension : &extension_off;
 }

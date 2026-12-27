@@ -9,6 +9,8 @@
 # Usage: iridium-extension-catalog list FILE every extension, with its state, into FILE
 #        iridium-extension-catalog get ID    install or update one, and what it needs
 #        iridium-extension-catalog update    update the ones already installed
+#        iridium-extension-catalog defaults FILE  update installed and install missing
+#                                             defaults from a release policy JSON
 #
 # FILE holds "id<TAB>name<TAB>version<TAB>state", state being Installed,
 # Update or empty. Every package is checked against the catalog's SHA-256 and
@@ -128,12 +130,17 @@ install_wanted() {
     "$MANAGER" --status >/dev/null 2>&1 || :     # the list Extras > Extensions shows
 }
 
-# note_have: which packages the volume holds already ("id sha256" lines).
+# note_have: which packages the volume holds already ("id sha256" lines) and
+# which ones the owner removed.
 note_have() {
     mount_vpod any
     : > "$TMP/have"
+    : > "$TMP/removed"
     for f in "$MNT/Reprise/Extensions"/*.rvx; do
         [ -e "$f" ] && printf '%s %s\n' "$(basename "$f" .rvx)" "$(sha "$f")" >> "$TMP/have"
+    done
+    for f in "$MNT/Reprise/Extensions.removed"/*.rvx; do
+        [ -e "$f" ] && basename "$f" .rvx >> "$TMP/removed"
     done
     release
 }
@@ -164,6 +171,32 @@ update)
     done < "$TMP/have"
     install_wanted
     echo "ok: Your extensions are up to date."
+    ;;
+defaults)
+    [ $# -eq 2 ] || fail "usage: iridium-extension-catalog defaults FILE"
+    [ -f "$2" ] || fail "the release has no default-extension policy"
+    load_catalog
+    note_have
+    # Installed extensions are updated too, as with `update`.
+    while read -r id digest; do
+        [ "$id" = "$EXCLUDE" ] && continue
+        [ -n "$(row "$id")" ] || continue
+        [ "$(row "$id" | cut -f4)" = "$digest" ] || want "$id"
+    done < "$TMP/have"
+    # The release policy's default set, and Folder Sync, which is standard on
+    # this iPod. An extension the owner removed stays removed.
+    ids=$(tr '\n' ' ' < "$2" |
+        sed -n 's/.*"defaults"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p' |
+        tr ',' '\n' | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//' |
+        grep -E '^[a-z0-9][a-z0-9-]*$' | tr '\n' ' ')
+    for id in $ids folder-sync; do
+        [ "$id" = "$EXCLUDE" ] && continue
+        [ -n "$(row "$id")" ] || continue
+        grep -qx "$id" "$TMP/removed" && continue
+        [ "$(row "$id" | cut -f4)" = "$(grep "^$id " "$TMP/have" | cut -d' ' -f2)" ] || want "$id"
+    done
+    install_wanted
+    echo "ok: Your extensions and defaults are up to date."
     ;;
 *)
     sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'

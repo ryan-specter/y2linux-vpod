@@ -62,7 +62,7 @@ def manifest(files):
                 "LaunchingArtwork": "icon.raw.lcd5"}
     return plistlib.dumps({
         "Name": "YouTube Music", "BuildIdentifier": "youtube-music", "GUID": "youtube-music",
-        "Version": "1.0", "Author": "vPod contributors", "License": "GPL-3.0-only",
+        "Version": "1.0", "Author": "Ryan Specter", "License": "GPL-3.0-only",
         "Repository": "https://github.com/ryan-specter/y2linux-vpod", "HeapSize": 1024,
         "UserDataPath": "youtube-music",
         "Files": [{"Path": name, "Size": len(data), "DRM": False, "Verify": False}

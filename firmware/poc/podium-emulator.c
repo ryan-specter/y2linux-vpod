@@ -2735,14 +2735,15 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
      * upscaling. Every key goes to the guest at once. If the chord completes,
      * overlay_chord_action() releases the keys the guest already saw, and the
      * remaining chord-key events are swallowed until all keys are up. */
+    int left_key = event->code == KEY_LEFT || event->code == KEY_PREVIOUSSONG;
+    int right_key = event->code == KEY_RIGHT || event->code == KEY_NEXTSONG;
     int chord_key = is_menu_key(event->code) || event->code == KEY_ENTER ||
-                    event->code == KEY_LEFT || event->code == KEY_RIGHT ||
-                    event->code == KEY_PLAYPAUSE;
+                    left_key || right_key || event->code == KEY_PLAYPAUSE;
     if (chord_key) {
         int was_fired = radio.chord.fired;
         int action = iridium_overlay_chord_event(
             hal.held, is_menu_key(event->code), event->code == KEY_ENTER,
-            event->code == KEY_LEFT, event->code == KEY_RIGHT,
+            left_key, right_key,
             event->code == KEY_PLAYPAUSE, event->value, &radio.chord);
         if (action != IRIDIUM_OVERLAY_NONE) {
             overlay_chord_action(runtime, action);
@@ -2774,6 +2775,7 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     if (event->value == 1 &&
         (event->code == KEY_ENTER || is_menu_key(event->code) ||
          event->code == KEY_LEFT || event->code == KEY_RIGHT ||
+         event->code == KEY_PREVIOUSSONG || event->code == KEY_NEXTSONG ||
          event->code == KEY_PLAYPAUSE || event->code == KEY_VOLUMEUP ||
          event->code == KEY_VOLUMEDOWN || event->code == KEY_UP ||
          event->code == KEY_DOWN || event->code == KEY_PAGEUP ||
@@ -2925,8 +2927,10 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     case KEY_BACK:
     case KEY_MENU:
     case KEY_ESC: press = 'M'; break;
-    case KEY_LEFT: press = 'B'; break;
-    case KEY_RIGHT: press = 'F'; break;
+    case KEY_LEFT:
+    case KEY_PREVIOUSSONG: press = 'B'; break;
+    case KEY_RIGHT:
+    case KEY_NEXTSONG: press = 'F'; break;
     case KEY_PLAYPAUSE: press = 'P'; break;
     default: return;
     }

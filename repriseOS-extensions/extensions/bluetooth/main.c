@@ -4,6 +4,7 @@
  * pairs, connects, disconnects or forgets audio devices via hypercall 0x101. */
 
 #include "bt_state.h"
+#include "host.h"
 #include "working.h"
 #include "radio.h"
 #include "rv_api.h"
@@ -31,7 +32,7 @@ static uint8_t pending_action;
 static const char *pane_caption(const struct rv_context *ctx)
 {
     (void)ctx;
-    return bt_model_pane_caption(&model);
+    return host_here() ? bt_model_pane_caption(&model) : T(only_y2);
 }
 
 static void start_scan(void);
@@ -49,6 +50,8 @@ static void bt_power_done(int ok, char *text)
 
 static void toggle_power(void)
 {
+    if (!host_here())
+        return;
     if (model.powered) {
         bt_model_toggle_power(&model);
         rv_ui_refresh(self, NULL);
@@ -62,6 +65,10 @@ static void screen_opened(const struct rv_context *ctx)
 {
     (void)ctx;
     model.notice[0] = 0;
+    if (!host_here()) {
+        rv_ui_refresh(self, "bluetooth");
+        return;
+    }
     bt_model_refresh(&model);
     if (model.powered)
         start_scan();
@@ -72,13 +79,17 @@ static void screen_opened(const struct rv_context *ctx)
 static uint32_t list_count(const struct rv_context *ctx)
 {
     (void)ctx;
-    return 2u + model.dev_count;
+    return host_here() ? 2u + model.dev_count : 0;
 }
 
 static const char *list_row(const struct rv_context *ctx, uint32_t index,
                             const char **detail)
 {
     (void)ctx;
+    if (!host_here()) {
+        *detail = NULL;
+        return "";
+    }
     if (index == 0) {
         *detail = model.power_detail;
         return T(bluetooth);
@@ -99,6 +110,8 @@ static const char *list_row(const struct rv_context *ctx, uint32_t index,
 static int list_select(const struct rv_context *ctx, uint32_t index)
 {
     (void)ctx;
+    if (!host_here())
+        return 1;
     if (index == 0) {
         toggle_power();
         return 0;
@@ -134,6 +147,8 @@ static void scan_done(int ok, char *text)
 
 static void start_scan(void)
 {
+    if (!host_here())
+        return;
     working_start(self, "bt-working", T(bluetooth), T(scanning), RADIO_OP_BT_SCAN, "8",
                   scan_done);
 }
@@ -262,6 +277,7 @@ static const struct rv_screen screens[] = {
     RV_SCREEN_DYNAMIC_LIST("bluetooth", RV_TEXT(bluetooth), list_count, list_row,
                            .dynamic.select = list_select,
                            .dynamic.detail = RV_DETAIL_BESIDE,
+                           .dynamic.empty = RV_TEXT(only_y2),
                            .layout = RV_LAYOUT_FULL,
                            RV_SCREEN_CONTEXT(list_menu),
                            .opened = screen_opened),
@@ -295,9 +311,15 @@ static const struct rv_descriptor extension = {
     RV_ENTRIES(entries),
 };
 
+/* No Settings row on a real iPod Classic: the radio there is not the Y2's. */
+static const struct rv_descriptor extension_off = {
+    .size = sizeof extension_off,
+    RV_SCREENS(screens),
+};
+
 const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
     self = handle;
     bt_model_init(&model);
-    return &extension;
+    return host_init(handle) ? &extension : &extension_off;
 }

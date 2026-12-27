@@ -73,6 +73,9 @@ int dock_guest_read(uint8_t *c);
  * data-ready bit and the UART's receive interrupt). */
 int dock_guest_available(void);
 
+/* Bytes queued for the guest and not yet taken by the UART pump. */
+unsigned dock_guest_pending(void);
+
 /* The guest configured its serial port (a line-control write): a real
  * accessory answers a firmware that configured the port after it was
  * attached, so the identification restarts when it is complete. */

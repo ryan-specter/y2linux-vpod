@@ -258,6 +258,38 @@ def install_rvx(image, offset, directory):
     return len(files)
 
 
+# Extensions that call the Y2 host's radio channel. Their .rvx files are also
+# safe on a real iPod Classic: without the marker below they hide their rows
+# and show the Y2-only notice instead of touching the host trap.
+Y2_HOST_EXTENSIONS = ("wifi", "bluetooth", "youtube-music", "extension-manager",
+                      "power-off", "reprise-update")
+
+
+def install_y2_markers(image, offset, directory):
+    """Write the Y2-host marker into the data folder of each host extension
+    present in `directory`. Returns the number of markers written.
+
+    Only a Y2 guest disk gets these; a disk copied to a real Classic or built
+    from a plain extension folder does not.
+    """
+    names = {path.stem for path in Path(directory).glob("*.rvx")}
+    ids = [ext for ext in Y2_HOST_EXTENSIONS if ext in names]
+    if not ids:
+        return 0
+    base = f"{image}@@{offset}"
+    for folder in ("::/Reprise", "::/Reprise/Data", "::/Reprise/Data/Extensions"):
+        subprocess.run(["mmd", "-i", base, folder], capture_output=True)
+    with tempfile.TemporaryDirectory(prefix="y2-host-") as temporary:
+        marker = Path(temporary) / ".y2"
+        marker.write_bytes(b"1\n")
+        for ext in ids:
+            folder = f"::/Reprise/Data/Extensions/{ext}"
+            subprocess.run(["mmd", "-i", base, folder], capture_output=True)
+            subprocess.run(["mcopy", "-o", "-i", base, str(marker), folder + "/.y2"],
+                           check=True, capture_output=True)
+    return len(ids)
+
+
 def find_games(directory):
     """Return (bundles, licence_file) for a supplied game library.
 
@@ -410,11 +442,12 @@ def main(out_path, rvx_dir=None, games_dir=None, minimal_data=False):
 
     directory_block = FW_BLOCK + directory_offset // BLOCK + 1
     written = install_rvx(out_path, data_byte, rvx_dir) if rvx_dir else 0
+    markers = install_y2_markers(out_path, data_byte, rvx_dir) if rvx_dir else 0
     games = licence = 0
     if games_dir:
         games, licence = install_games(out_path, data_byte, game_bundles, game_licence)
     print(json.dumps({"data_offset": data_byte, "data_block": data_block,
-                      "extensions": written, "games": games,
+                      "extensions": written, "host_markers": markers, "games": games,
                       "licence": bool(licence)})
           if os.environ.get("CLASSIC_DISK_JSON") else "")
     print(
@@ -430,6 +463,7 @@ def main(out_path, rvx_dir=None, games_dir=None, minimal_data=False):
         f"  data volume         block {data_block} (ATA LBA "
         f"{data_block * PER_BLOCK}), {data_sec // PER_BLOCK} blocks"
         + (f"\n  extensions          {written} .rvx in /Reprise/Extensions" if rvx_dir else "")
+        + (f"\n  Y2 host markers     {markers} extension data folder(s)" if rvx_dir else "")
         + (f"\n  games               {games} bundle(s) in /iPod_Control/Games_RO"
            + (" with IC-Info.sidb" if licence else "")
            if games_dir else "")
