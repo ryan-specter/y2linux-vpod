@@ -39,8 +39,8 @@ HOST_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -DRB_HOST_TEST $(KEYBOARD_INC)
 
 COMMON_ARM  := rb_crt0.c rb_radio.c
 
-ROCKS       := $(OUT)/wi-fi.rock $(OUT)/bluetooth.rock $(OUT)/youtube_music.rock $(OUT)/themes.rock $(OUT)/credits.rock $(OUT)/power_off.rock $(OUT)/report_bug.rock $(OUT)/better_keyboard.rock $(OUT)/fm_radio.rock
-TESTS       := $(OUT)/test_radio $(OUT)/test_wifi $(OUT)/test_bluetooth $(OUT)/test_youtube_music $(OUT)/test_themes $(OUT)/test_power_off $(OUT)/test_report_bug $(OUT)/test_better_keyboard $(OUT)/test_fm_radio
+ROCKS       := $(OUT)/wi-fi.rock $(OUT)/bluetooth.rock $(OUT)/youtube_music.rock $(OUT)/themes.rock $(OUT)/credits.rock $(OUT)/power_off.rock $(OUT)/report_bug.rock $(OUT)/better_keyboard.rock $(OUT)/fm_radio.rock $(OUT)/usb_connect.rock
+TESTS       := $(OUT)/test_radio $(OUT)/test_wifi $(OUT)/test_bluetooth $(OUT)/test_youtube_music $(OUT)/test_themes $(OUT)/test_power_off $(OUT)/test_report_bug $(OUT)/test_better_keyboard $(OUT)/test_fm_radio $(OUT)/test_usb_connect
 
 .PHONY: all rocks test verify clean
 
@@ -85,6 +85,9 @@ $(OUT)/better_keyboard.elf: $(COMMON_ARM) better_keyboard.c better_keyboard.h $(
 $(OUT)/fm_radio.elf: $(COMMON_ARM) fm_radio.c rb_api.h rb_radio.h rb_plugin.lds | $(OUT)
 	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) fm_radio.c -o $@
 
+$(OUT)/usb_connect.elf: $(COMMON_ARM) usb_model.c usb_connect.c rb_api.h rb_radio.h usb_model.h rb_plugin.lds | $(OUT)
+	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $(COMMON_ARM) usb_model.c usb_connect.c -o $@
+
 $(OUT)/%.rock: $(OUT)/%.elf
 	$(ARM_OBJCOPY) -O binary $< $@
 
@@ -115,6 +118,9 @@ $(OUT)/test_better_keyboard: tests/test_better_keyboard.c better_keyboard.c bett
 
 $(OUT)/test_fm_radio: tests/test_fm_radio.c fm_radio.c rb_radio.c rb_api.h rb_radio.h | $(OUT)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_fm_radio.c fm_radio.c rb_radio.c -o $@
+
+$(OUT)/test_usb_connect: tests/test_usb_connect.c usb_model.c rb_radio.c rb_radio.h usb_model.h | $(OUT)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_usb_connect.c usb_model.c rb_radio.c -o $@
 
 test: $(TESTS)
 	@for t in $(TESTS); do echo "=== $$t ==="; "./$$t" || exit 1; done

@@ -55,7 +55,9 @@ flowchart LR
 | Scroll wheel | Move selection; finger-only 6 px scrollbar appears while touching the wheel | Native guest wheel behavior |
 | Center (`Select`) | Open item or confirm | Native guest select |
 | `Menu` | Go back | Native guest menu/back |
+| `Power` (hold about 1.5 s, while off) | Switch the Y2 on; a shorter press does nothing | Same |
 | `Power` (short press) | Toggle Hold | Toggle guest Hold switch |
+| `Power` (hold about 10 s) | Restart the Y2 | Same |
 | `Menu + Select` | — | Open the **Quick Menu** overlay |
 | `Prev + Next + Play/Pause` | Toggle crisp 1:1 native 240p (centered) vs 360p scaled | Toggle 240p vs 360p live |
 | `Volume +` / `Volume -` | Adjust ALSA `Master` volume | Click-wheel step / guest volume |
@@ -70,10 +72,17 @@ flowchart LR
 ### Adding music and syncing
 
 - **Computer sync (`Default` / passthrough):** Plug the Y2 into a Mac (Finder/Apple Music), Windows PC (iTunes/Apple Devices), or Linux (Rhythmbox). The guest talks to the host directly as an iPod Classic. Eject on the computer before unplugging. The "connect to a computer" step is shown only in Alternative USB mode, never during onboarding, reset or setup.
-- **Computer sync (`Alternative`):** Pauses the guest while USB is connected and lets Linux present the same backing drive and serial number directly. Toggle under **Quick Menu > USB** or **Settings > vPod Drive > USB**.
+- **Computer sync (`Alternative`):** Asks the running guest **Charge** or **Sync** when a computer connects, then on Sync pauses the guest and lets Linux present the same backing drive and serial number directly. RepriseOS uses the bundled `usb-sync-charge` extension (same slider toolbar as the selector); Rockbox has the `USB Connect` plugin under Plugins > Applications (Connect or Charge). A guest without the prompt falls back to Linux disk mode after a short wait. Toggle under **Quick Menu > USB** or **Settings > vPod Drive > USB**.
 - **Folder Sync (`Music/Imported/`):** Files dropped into `Music/` are moved into `Music/Imported/` by `iridium-library` so the `.iridium-originals/` vault preserves them across syncs (`86c711e4`).
 - **YouTube Music:** Open from **Quick Menu**, Iridium **Get More**, or RepriseOS **Extras > YouTube Music**. Sign in once at `google.com/device` with the code on screen; downloads are saved onto the iPod drive for offline playback.
 - **Quick Menu > Get More:** While an iPod or RepriseOS guest is running, open **Quick Menu > Get More** to browse **Click-wheel Games**, **RepriseOS Games**, **Apps**, and **Extensions** from the same catalog as Iridium's Get More and RepriseOS's **Get More...**. Select an item for its version, author, description, Size, and Needs on the info screen, then confirm Install or Remove. Downloads show live progress. When you leave Extras with items staged, Iridium offers one **Restart**; the front end applies staged items and refreshes the library at restart. `iridium-reprise-sync` caches Installed/Update/Staged state on the card at start, so the list is right after a fresh boot or reset card.
+
+### Start-up, power and video
+
+- **Switch on:** Hold **Power** for at least 1.5 seconds while the Y2 is off. The player starts while Power is still down or when you release it after that hold; a short press does nothing.
+- **Start-up screens:** Iridium boot, emulator startup and guest starts draw a logo with a moving loading throbber instead of a text caption. Text remains for errors.
+- **Alternative USB mode:** the notice wakes when a key is pressed instead of staying dark on the cable.
+- **Video playback on Linux (default):** **Iridium Settings > Video** and **Quick Menu > Advanced > Video playback on Linux** select the Linux decoder (on by default, `/data/iridium/video-alt`) or the guest's video chip. The Linux decoder now writes planar YUV420 directly into the guest's video plane, keeps the guest's own OSD, subtitles and controls, and follows alternate AAC tracks in the movie clock index. VPU decode remains experimental and host-tested only.
 
 ### Native Screen Lock integration
 

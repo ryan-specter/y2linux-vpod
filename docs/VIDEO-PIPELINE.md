@@ -181,6 +181,41 @@ One runtime fact found on the way: the conduit points `RUNNER_TMP` at
 fell back to the runner's own `/data/local/tmp` before it could start. The
 card mount is a manual test step for now; the conduit does not mount it.
 
+### Classic/OSOS host decode and the Linux-side alternative mode (2026-12-27)
+
+On the S5L8702 (iPod classic, OSOS, RepriseOS) `podium-video` decodes the
+film and its frames go into the guest's own planar-YUV video plane
+(`s5l8702_video_write_yuv`), under the guest's own OSD, scrubber, subtitles
+and controls. The old path went YUV -> RGB565 in the helper and RGB565 -> YUV
+in the runner; the helper now emits planar YUV420 ("IPV2") when the runner
+passes `yuv` as the sixth argument, and the runner writes it straight into the
+guest plane. IPV1/RGB565 remains supported for older helpers and non-Classic
+VideoCore paths.
+
+Iridium's Y2 Control Center has a **Video** tab: **Video playback: Linux
+decoder** (default, the alternative mode above) or **iPod video chip** (the
+S5L8702 VPU-B model in `vpu.c`, experimental baseline H.264 only). The
+choice is `/data/iridium/video-alt` (`1`/absent on, `0` off); the runner reads
+it in `video_mode.h` and `s5l8702_vpu_on()`. `VPOD_VPU=1|0` overrides it for a
+bench. It applies when the iPod next starts.
+
+Alternate Audio: the MP4 AAC sample table (`video.c` `mp4_prepare`) now reads
+every audio trak and stores each sample's track sample rate, so when the
+guest's Alternate Audio setting switches tracks the picture follows that
+track's AAC clock and the movie output rate follows its rate. The guest still
+draws SubtitleView/subtitles, the OSD, fit/fullscreen and volume itself above
+the plane; the host only writes the plane.
+
+Seek hold: the movie player reallocates or double-buffers its planar-YUV
+buffer when it seeks. `s5l8702_video_write_yuv()` now keeps the last decoded
+frame, and `disp_video_restore_held()` writes it into the moved same-layout
+plane when `s5l8702_video_frame_valid()` or the compose path next asks for the
+plane, so the picture holds while the restarted helper decodes its first frame
+instead of the cleared buffer showing green or black. A different layout (the
+guest leaving the player) is never written; the cache is freed when the
+decoder releases the plane. Host-tested in `test-s5l8702.sh` and described in
+`docs/evidence/2026-12-27-video-seek-hold/README.md`; not yet verified on a Y2.
+
 **Narrowest interface for a host decoder:** the VideoCore media-player
 service, i.e. the `mp_*` text commands on the VideoCore command channel plus
 the passthru sample handler. Every decoded pixel, the A/V clock and the scaling

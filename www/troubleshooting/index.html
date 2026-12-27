@@ -31,7 +31,7 @@
 <div class="aside"><p><strong>This is iPod classic firmware throughout, running on an experimental iPod classic emulator that is improving regularly.</strong> If you need help or run into an issue, <a href="https://discord.gg/zHrT2zrcek">join the Discord</a> and send a message, or <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">open an issue on GitHub</a>. Feature requests are welcome too.</p></div>
 <h2 id="usb">Slow music transfers on the cable</h2>
 <div class="aside usb-help"><p><strong>Slow transfers with the Default USB setting?</strong> Switch to <strong>Alternative USB mode</strong>: hold <strong><span class="ug ug-back" role="img" aria-label="Menu/Back" title="Menu/Back"></span></strong> and <strong><span class="ug ug-ok" role="img" aria-label="Select/OK" title="Select/OK"></span></strong> together, choose <strong>USB</strong>, then <strong>Alternative</strong>. <a href="../troubleshooting/usb/">How to switch, and what to expect</a>.</p></div>
-<p>The iPod pauses and Iridium hands the same drive to the computer directly, so try it when Default feels slow. <a href="usb/">Everything about slow transfers and Alternative USB mode</a>.</p>
+<p>The iPod asks <strong>Charge</strong> or <strong>Sync</strong>, and Iridium hands the same drive to the computer directly on Sync, so try it when Default feels slow. On Rockbox, open <strong>Plugins &gt; Applications &gt; USB Connect</strong> before you plug in. <a href="usb/">Everything about slow transfers and Alternative USB mode</a>.</p>
 <div class="aside"><p><strong>Alternative USB mode has a known problem today.</strong> If it does not work for you, switch back to Default. <a href="usb/">Slow USB transfers and Alternative USB mode</a> has the full steps. <a href="../progress/#limits">Known problems</a> says when it is repaired.</p></div>
 <h2 id="computer">The computer does not see the player</h2>
 <ol class="steps">
@@ -43,10 +43,11 @@
 </ol>
 <div class="aside"><p><strong>Not on a computer’s cable today, please.</strong> Rockbox can start over again and again while a Mac or a Windows computer is connected. A repair is built and goes onto the player next. Until then, charge from a wall plug and let <a href="../everyday/#youtube-music">YouTube Music</a> bring the songs. <a href="../progress/#limits">Known problems</a> says when it is repaired.</p></div>
 <h2 id="start">It will not start, or has stopped&nbsp;answering</h2>
+<p>To switch the Y2 on from off, hold <strong>Power</strong> for about 1.5 seconds. A shorter press does nothing.</p>
 <ol class="steps">
 <li><strong>Restart the iPod.</strong> Hold <span class="ug ug-back" role="img" aria-label="Menu/Back" title="Menu/Back"></span> and <span class="ug ug-ok" role="img" aria-label="Select/OK" title="Select/OK"></span> together, choose <strong>Restart iPod</strong>, and let it come back. Your music is not touched.</li>
-<li><strong>Restart the Y2.</strong> Hold Power for about 10 seconds. Then press Power again to start it.</li>
-<li><strong>Check the card.</strong> A loose card can stop the player from starting. Hold Power for 10 seconds to switch off, check that the microSD card is pushed in all the way, then start again.</li>
+<li><strong>Restart the Y2.</strong> Hold Power for about 10 seconds. Then hold Power for about 1.5 seconds to start it.</li>
+<li><strong>Check the card.</strong> A loose card can stop the player from starting. Hold Power for 10 seconds to switch off, check that the microSD card is pushed in all the way, then hold Power for about 1.5 seconds to start it again.</li>
 </ol>
 <h2 id="wifi">Wi-Fi</h2>
 <p>Open the Quick Menu, choose <strong>Wi-Fi</strong>, and pick <strong>Choose a Network</strong>. If you are asked for a password, turn the wheel to each letter; <strong><span class="ug ug-play" role="img" aria-label="Play/Pause" title="Play/Pause"></span></strong> changes between small letters, capitals, numbers and symbols, <strong><span class="ug ug-prev" role="img" aria-label="Previous" title="Previous"></span></strong> rubs a letter out, and <strong><span class="ug ug-next" role="img" aria-label="Next" title="Next"></span></strong> means done. You can also skip Wi-Fi and connect later from the Quick Menu. <a href="../everyday/#wi-fi">Wi-Fi with pictures</a>.</p>
@@ -62,7 +63,7 @@
 <ul>
 <li><strong>Music sounds like static after a game.</strong> This is a known problem of Spore Origins and Asphalt 4. Open the Quick Menu and choose <strong>Restart iPod</strong>.</li>
 <li><strong>Album covers are missing after YouTube Music loads the library.</strong> <a href="../progress/#limits">Known problems today</a> lists it.</li>
-<li><strong>Films stutter in RepriseOS.</strong> Rockbox and RockPod play MPEG films smoothly today. Jumping inside a film is not confirmed yet.</li>
+<li><strong>Films stutter in RepriseOS.</strong> The Linux decoder setting is on by default under Iridium’s Settings, Video, and Quick Menu, Advanced, Video playback on Linux; it is <a href="../progress/">not checked on the Y2 yet</a>. Rockbox and RockPod play MPEG films smoothly today. Jumping inside a film is not confirmed yet.</li>
 <li><strong>A game will not start or download.</strong> Check Wi-Fi and free space, restart the iPod, and try again. <a href="../games/">Games</a> has the install steps.</li>
 </ul>
 <h2 id="help">Ask for&nbsp;help</h2>

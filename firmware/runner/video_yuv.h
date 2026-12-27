@@ -6,6 +6,7 @@
  */
 #ifndef VIDEO_YUV_H
 #define VIDEO_YUV_H
+#include <string.h>
 #include "s5l8702.h"
 
 /* BT.601 limited-range. Chroma is the nearest luma sample of each block: a
@@ -64,6 +65,65 @@ static inline void s5l8702_rgb565_to_plane(const struct s5l_video_plane *p,
                 int cx = by2 ? (dx >> 1) : dx;
                 urow[cx] = (uint8_t)(uu < 0 ? 0 : uu > 255 ? 255 : uu);
                 vrow[cx] = (uint8_t)(vv < 0 ? 0 : vv > 255 ? 255 : vv);
+            }
+        }
+    }
+}
+
+/* Planar YUV420 (tight Y, then U, then V, as sws_scale writes it) to the
+ * guest's planar video plane. Same geometry and subsampling rules as the
+ * RGB565 conversion above; the common same-size 4:2:0 case is row copies. */
+static inline void s5l8702_yuv420_to_plane(const struct s5l_video_plane *p,
+                                           const uint8_t *yuv, int width, int height) {
+    if (p->width <= 0 || p->height <= 0 || width < 2 || height < 2 ||
+        (width & 1) || (height & 1))
+        return;
+    const uint8_t *sy = yuv;
+    const uint8_t *su = yuv + (size_t)width * (size_t)height;
+    const uint8_t *sv = su + (size_t)(width / 2) * (size_t)(height / 2);
+    int sw2 = width / 2, sh2 = height / 2;
+    int dw = p->width, dh = p->height, sub = p->subsample;
+    int xmap[1024];
+    int use_map = dw <= (int)(sizeof xmap / sizeof xmap[0]);
+    if (use_map)
+        for (int dx = 0; dx < dw; dx++)
+            xmap[dx] = (int)((uint32_t)dx * (uint32_t)width / (uint32_t)dw);
+    int chroma_rows = sub == 420 ? (dh + 1) / 2 : dh;
+    for (int dy = 0; dy < dh; dy++) {
+        int syy = (int)((uint32_t)dy * (uint32_t)height / (uint32_t)dh);
+        const uint8_t *srow = sy + (size_t)syy * (size_t)width;
+        uint8_t *yrow = p->y + (size_t)dy * (size_t)p->y_stride;
+        if (width == dw) {
+            memcpy(yrow, srow, (size_t)dw);
+        } else {
+            for (int dx = 0; dx < dw; dx++) {
+                int sx = use_map ? xmap[dx]
+                                 : (int)((uint32_t)dx * (uint32_t)width / (uint32_t)dw);
+                yrow[dx] = srow[sx];
+            }
+        }
+        if (sub == 420 && (dy & 1)) continue;
+        int cy = (sub == 420) ? dy / 2 : dy;
+        int uy = (int)((uint32_t)cy * (uint32_t)sh2 / (uint32_t)chroma_rows);
+        const uint8_t *urow = su + (size_t)uy * (size_t)sw2;
+        const uint8_t *vrow = sv + (size_t)uy * (size_t)sw2;
+        uint8_t *du = p->u + (size_t)cy * (size_t)p->uv_stride;
+        uint8_t *dv = p->v + (size_t)cy * (size_t)p->uv_stride;
+        if (sub == 444) {
+            for (int dx = 0; dx < dw; dx++) {
+                int sx = (use_map ? xmap[dx]
+                                  : (int)((uint32_t)dx * (uint32_t)width / (uint32_t)dw)) / 2;
+                du[dx] = urow[sx]; dv[dx] = vrow[sx];
+            }
+        } else {
+            for (int dx = 0; dx + 1 < dw; dx += 2) {
+                int sx = (use_map ? xmap[dx]
+                                  : (int)((uint32_t)dx * (uint32_t)width / (uint32_t)dw)) / 2;
+                du[dx / 2] = urow[sx]; dv[dx / 2] = vrow[sx];
+            }
+            if (dw & 1) {
+                int sx = sw2 - 1;
+                du[dw / 2] = urow[sx]; dv[dw / 2] = vrow[sx];
             }
         }
     }

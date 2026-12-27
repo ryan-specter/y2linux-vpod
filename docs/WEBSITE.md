@@ -92,10 +92,14 @@ is lost.
   links "Slow USB transfers". `/troubleshooting/` is the general help area; `/troubleshooting/usb/` is the
   dedicated slow-transfer and Alternative USB mode page. Both stay honest about the "Alternative USB mode"
   row in `progress.tsv` through `warn('Alternative USB mode', ...)` until that row says "Works on the Y2".
-- Keep `/troubleshooting/` in step with the software: USB modes and `Connect now`, restarts (`Restart iPod`,
-  10-second Power), card setup, Wi-Fi, Bluetooth, charging, the known problems in `progress.tsv`, and the
-  Discord and GitHub help links. A repair or a new known problem updates both troubleshooting pages and the
-  USB hints in the same change.
+- Keep `/troubleshooting/` in step with the software: USB modes and `Connect now`, the Charge or Sync prompt
+  inside RepriseOS (and Rockbox `USB Connect`), restarts (`Restart iPod`, 10-second Power), switching on
+  (hold Power for about 1.5 seconds; a short press does nothing), the Linux decoder video setting, card setup,
+  Wi-Fi, Bluetooth, charging, the known problems in `progress.tsv`, and the Discord and GitHub help links.
+  A repair or a new known problem updates both troubleshooting pages and the USB hints in the same change.
+- Every place that tells someone to start the Y2 after a restart says to hold Power for about 1.5 seconds;
+  never say to tap it. `tools/site/progress.tsv` carries the new features as "Not checked on the Y2 yet"
+  until a Y2 run proves them.
 - Iridium's set-up and screens are in English only. The iPod's own Language page comes after the set-up, when the
   iPod starts for the first time, and pictures and steps stand in that order.
 - FM radio and voice recording are not supported yet. Every page that comes near them says so and links to `ipod-classic/#not-yet`.

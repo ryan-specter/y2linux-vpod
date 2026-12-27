@@ -88,7 +88,7 @@ new one) can bring to players.
 
 ## Boot Splash Credits and Modular Self-Repair (`iridium-repair`)
 
-Iridium replaces the stock boot splash in `BOOTIMG`, `RECOVERY` (`sbin/reborn-splash`), and rootfs (`/usr/libexec/reborn-splash`, keeping `.y2linux` alongside it) with the static DRM KMS `iridium-splash` showing the Iridium wordmark while explicitly crediting **Y2Linux** and **Reborn**. Credits also appear in **Settings > About this player**.
+Iridium replaces the stock boot splash in `BOOTIMG`, `RECOVERY` (`sbin/reborn-splash`), and rootfs (`/usr/libexec/reborn-splash`, keeping `.y2linux` alongside it) with the static DRM KMS `iridium-splash` showing the Iridium wordmark (or the Apple logo on a single-firmware package) with an animated loading throbber. Startup captions are kept for errors; credits appear in **Settings > About this player**.
 
 To keep Iridium cleanly modular over upstream Y2Linux/Reborn changes without overwriting Reborn's core tools (`/usr/bin/reborn`, `/usr/sbin/y2-*`):
 

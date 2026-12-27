@@ -4,10 +4,10 @@
  *
  * Uses direct kernel DRM/KMS ioctls (<drm/drm.h>, <drm/drm_mode.h>) so it runs
  * in early initramfs and on the root filesystem with zero shared-library
- * dependencies. Uses iridium-boot-render.h: single-firmware packages show the
- * clean 1:1 Classic Apple logo with no caption ever; Iridium Full shows the
- * Iridium wordmark with "Powered by Y2Linux", then "Starting Iridium + vPod"
- * once booted. Maintenance phases keep their action caption in both. A failed
+ * dependencies. Uses iridium-boot-render.h: single-firmware packages and
+ * guest starts show the clean 1:1 Classic Apple logo with an animated loading
+ * throbber; Iridium Full shows the Iridium wordmark with the same throbber.
+ * No startup phase draws a caption; text belongs to the error page. A failed
  * start gets its own Classic error page (iridium-error-render.h). Hands
  * display mastership cleanly to the UI service on READY 1 / RELEASED 1 /
  * PRESENTED 1.
@@ -52,34 +52,32 @@
 #include "iridium-error-render.h"
 #include "iridium-scaler.h"
 
-/* What the owner reads while each boot phase runs. The tokens are the
- * platform's: init and rcS write them to the phase file. A token that is not
- * listed leaves the line as it is. action marks real maintenance work;
- * booted marks the first phase after switch_root. Routine startup has no
- * caption on the Apple-only splash; on Iridium Full it shows the wordmark +
- * tagline before boot and "Starting Iridium + vPod" once booted. */
-#define STARTING_BOOT "Starting Iridium + vPod"
-static const struct { const char *token, *status; unsigned char action, booted; } PHASES[] = {
-    {"start", STARTING_BOOT, 0, 0},
-    {"storage_discovery", STARTING_BOOT, 0, 0},
-    {"rescue_update", "Updating", 1, 0},
-    {"storage_preflight", "Checking Storage", 1, 0},
-    {"fsck_start", "Checking Storage", 1, 0},
-    {"root_data_mounted", STARTING_BOOT, 0, 0},
-    {"switch_root", STARTING_BOOT, 0, 0},
-    {"media_setup", STARTING_BOOT, 0, 1},
-    {"rc_time", STARTING_BOOT, 0, 1},
-    {"rc_power", STARTING_BOOT, 0, 1},
-    {"rc_bluetooth", STARTING_BOOT, 0, 1},
-    {"rc_connectivity", STARTING_BOOT, 0, 1},
-    {"conn_wifi_wait", STARTING_BOOT, 0, 1},
-    {"conn_wifi", STARTING_BOOT, 0, 1},
-    {"conn_bluetooth_wait", STARTING_BOOT, 0, 1},
-    {"conn_bluetooth", STARTING_BOOT, 0, 1},
+/* The boot phases the platform writes to the phase file. They drive the
+ * state files and the failure page only; the screen stays the logo with its
+ * loading throbber from the first frame to the handoff, with no caption for
+ * routine startup or for maintenance work. `booted` marks the first phase
+ * after switch_root for the state record. */
+static const struct { const char *token; unsigned char booted; } PHASES[] = {
+    {"start", 0},
+    {"storage_discovery", 0},
+    {"rescue_update", 0},
+    {"storage_preflight", 0},
+    {"fsck_start", 0},
+    {"root_data_mounted", 0},
+    {"switch_root", 0},
+    {"media_setup", 1},
+    {"rc_time", 1},
+    {"rc_power", 1},
+    {"rc_bluetooth", 1},
+    {"rc_connectivity", 1},
+    {"conn_wifi_wait", 1},
+    {"conn_wifi", 1},
+    {"conn_bluetooth_wait", 1},
+    {"conn_bluetooth", 1},
     /* Written by S02iridium-split: work on the card the owner asked for. */
-    {"card_setup", "Setting Up Your Card", 1, 1},
-    {"card_space", "Changing iPod Space", 1, 1},
-    {"card_erase", "Erasing Your Card", 1, 1},
+    {"card_setup", 1},
+    {"card_space", 1},
+    {"card_erase", 1},
 };
 #define PHASE_COUNT (sizeof PHASES / sizeof PHASES[0])
 /* The token init writes when it gives up and stays in its rescue shell. */
@@ -136,8 +134,8 @@ typedef struct {
     uint64_t map_size;
     uint32_t *pixels;
 
-    const char *status;         /* the line under the logo */
-    int booted;                 /* switch_root reached: post-boot caption */
+    int spin;                   /* loading throbber frame */
+    int booted;                 /* switch_root reached: post-boot state */
     int failed;
     char current_token[64];
     char last_phase_file[64];
@@ -506,7 +504,7 @@ static void render_frame(SplashCtx *ctx)
         ir_error_screen(splash_src, "Error", "Can't Start Up",
                         "Your Y2 could not start.\nRestart it. If the problem\ncontinues, install the\nfirmware again.");
     else
-        ir_boot_screen(splash_src, ctx->status);
+        ir_boot_screen_loading(splash_src, ctx->spin);
     struct ir_scale_out out = {
         ctx->pixels, (int)ctx->width, (int)ctx->height, (int)ctx->pitch
     };
@@ -610,17 +608,10 @@ static void apply_token(SplashCtx *ctx, const char *tok_in)
             continue;
         if (PHASES[i].booted)
             ctx->booted = 1;
-        const char *status = PHASES[i].action ? PHASES[i].status :
-#if IR_BOOT_APPLE
-                             "";
-#else
-                             ctx->booted ? STARTING_BOOT : "";
-#endif
-        int same = !ctx->failed && ctx->status && strcmp(ctx->status, status) == 0;
-        ctx->status = status;
+        int was_failed = ctx->failed;
         ctx->failed = 0;
         snprintf(ctx->current_token, sizeof ctx->current_token, "%s", tok);
-        if (!same)
+        if (was_failed)
             render_frame(ctx);
         write_state_file(ctx);
         return;
@@ -710,7 +701,7 @@ static void init_ctx(SplashCtx *ctx, const char *dir, const char *sock)
     snprintf(ctx->pid_path, sizeof ctx->pid_path, "%s/pid", base);
     snprintf(ctx->ready_path, sizeof ctx->ready_path, "%s/ready", base);
     snprintf(ctx->released_path, sizeof ctx->released_path, "%s/released", base);
-    ctx->status = "";
+    ctx->spin = 0;
     snprintf(ctx->current_token, sizeof ctx->current_token, "%s", PHASES[0].token);
 }
 
@@ -784,7 +775,7 @@ static int fb_once(void)
     ctx.width = var.xres;
     ctx.height = var.yres;
     ctx.crtc_set = 1;               /* the kernel already scans this buffer */
-    ctx.status = "";
+    ctx.spin = 0;
     render_frame(&ctx);
     msync(map, len, MS_SYNC);
     munmap(map, len);
@@ -902,6 +893,7 @@ int main(int argc, char **argv)
     int done = 0;
     long long start_ms = mono_ms();
     long long released_at_ms = 0;
+    long long next_spin_ms = 0;
 
     while (!g_stop && !done) {
         long long now = mono_ms();
@@ -918,8 +910,16 @@ int main(int argc, char **argv)
                 render_frame(&ctx);
         }
         poll_phase_file(&ctx);
+        /* Keep the loading throbber turning until the front end takes the
+         * display (or the error page replaces it). */
+        if (!released_sent && !ctx.failed && now >= next_spin_ms) {
+            ctx.spin = (ctx.spin + 1) % IR_BOOT_SPIN_FRAMES;
+            next_spin_ms = now + 110;
+            if (ctx.test_mode || ctx.drm_fd >= 0)
+                render_frame(&ctx);
+        }
 
-        int wait_ms = ctx.test_mode ? 200 : (ctx.drm_fd < 0 ? 50 : 100);
+        int wait_ms = ctx.test_mode ? 50 : (ctx.drm_fd < 0 ? 50 : 100);
         struct pollfd pfd = { .fd = lfd, .events = POLLIN };
         int pr = poll(&pfd, 1, wait_ms);
         if (pr <= 0)

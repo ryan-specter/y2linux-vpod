@@ -45,6 +45,7 @@ OWN = [
     ("power-off", GUEST_EXT / "power-off.rvx"),
     ("iridium-credits-help", ROOT / "repriseOS-extensions" / "extensions" / "iridium-credits-help" / "build" / "iridium-credits-help.rvx"),
     ("reprise-update", GUEST_EXT / "reprise-update.rvx"),
+    ("usb-sync-charge", GUEST_EXT / "usb-sync-charge.rvx"),
     ("voice-memos", GUEST_EXT / "voice-memos.rvx"),
     ("wifi", GUEST_EXT / "wifi.rvx"),
     ("youtube-music", GUEST_EXT / "youtube-music.rvx"),
@@ -67,6 +68,7 @@ ROCKBOX_ADDONS = [
     ("fm_radio", "FM Radio", "fm_radio.rock"),
     ("power_off", "Power Off", "power_off.rock"),
     ("report_bug", "Report a Bug", "report_bug.rock"),
+    ("usb_connect", "USB Connect", "usb_connect.rock"),
     ("wi-fi", "Wi-Fi", "wi-fi.rock"),
     ("youtube_music", "YouTube Music", "youtube_music.rock"),
 ]

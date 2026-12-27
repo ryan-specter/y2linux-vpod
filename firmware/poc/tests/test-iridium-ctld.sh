@@ -2,7 +2,7 @@
 # Host round-trip test for iridium-ctld and iridium-ctl.
 #
 # Covers:
-#   - ping and status defaults (upscale=1, gpu=0, ram=1, usb_mode, usb_rb)
+#   - ping and status defaults (upscale=1, gpu=0, ram=1, video_alt=1, usb_mode, usb_rb)
 #   - upscale flag parsing consistency with flag_file_on() (OFF, no, false, " 0")
 #   - gpu/ram/vnc-mode toggles and invalid-argument rejections
 #   - volume and brightness get/set/+/-/toggle/clamp and non-numeric rejections
@@ -120,6 +120,7 @@ expect_eq "$(ctl ping)" "ok" "ping"
 expect_eq "$(status_field upscale)" "1" "default upscale"
 expect_eq "$(status_field gpu)" "0" "default gpu"
 expect_eq "$(status_field ram)" "1" "default ram"
+expect_eq "$(status_field video_alt)" "1" "default video_alt"
 expect_eq "$(status_field usb_mode)" "none" "default usb_mode"
 expect_eq "$(status_field usb_rb)" "default" "default usb_rb"
 expect_eq "$(status_field vnc_mode)" "mirror" "default vnc_mode"
@@ -141,7 +142,12 @@ expect_eq "$(ctl ram off)" "ok	off" "ram off"
 expect_eq "$(status_field ram)" "0" "status ram off"
 expect_eq "$(ctl vnc-mode remote)" "ok	remote" "vnc-mode remote"
 expect_eq "$(status_field vnc_mode)" "remote" "status vnc_mode remote"
+expect_eq "$(ctl video-alt off)" "ok	off" "video-alt off"
+expect_eq "$(status_field video_alt)" "0" "status video_alt off"
+expect_eq "$(ctl video-alt on)" "ok	on" "video-alt on"
+expect_eq "$(status_field video_alt)" "1" "status video_alt on"
 expect_fail "upscale invalid" upscale maybe
+expect_fail "video-alt invalid" video-alt maybe
 expect_fail "vnc-mode invalid" vnc-mode sideways
 
 # volume validation + arithmetic

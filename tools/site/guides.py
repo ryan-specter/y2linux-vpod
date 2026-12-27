@@ -63,7 +63,8 @@ lead('Every button.', 'A wheel and five buttons on the front. Volume and Power o
 table(('You do this', 'This happens'), (
   ('Press ' + BOTH + ' together', 'The Quick Menu opens at any time, on every firmware. Bluetooth, Wi-Fi and Audio Output settings are in it, along with USB and switching off.'),
   ('Press <kbd>Power</kbd> once', 'Hold goes on. The wheel and all other buttons do nothing now, and the music plays on. Press it once more and Hold is off. If the screen was dark, the first press only lights it.'),
-  ('Long press on <kbd>Power</kbd>, 10 seconds', 'The player restarts.'),
+  ('Hold <kbd>Power</kbd> for about 1.5 seconds, while the player is off', 'Switches the player on. A shorter press does nothing.'),
+  ('Long press on <kbd>Power</kbd>, 10 seconds', 'The player restarts. Hold Power for about 1.5 seconds to start it again.'),
   ('Press both <kbd>Volume</kbd> buttons together', 'Takes a picture of the screen. It waits in the Photos folder on the player’s disk after you have shut the iPod software down.'),
   ('Press ' + key('Previous') + ', ' + key('Next') + ' and ' + key('Play/Pause') + ' together', 'Makes the picture small and sharp, or as big as the screen again. If there is suddenly a black frame around everything, press these three once more.'),
 )) + '''
@@ -484,13 +485,13 @@ onward('violet', 'repriseos/', 'You have games on it.', 'What else RepriseOS&nbs
 
 # ---- Troubleshooting: the general help area, and slow USB transfers ----------
 page('troubleshooting/usb/', 'Slow USB transfers: switch to Alternative USB mode on the Y2', 'Why Default USB transfers can be slow on the Innioasis Y2, how to switch to Alternative USB mode in the Quick Menu, and what to expect from it today.', 'yellow',
-lead('Slow transfers? Change the&nbsp;answer.', 'In <strong>Default</strong> mode the iPod’s own software answers your computer. If a sync crawls or the computer will not mount the iPod, switch to <strong>Alternative USB mode</strong>: the iPod pauses, and Iridium answers with the same drive and the same name.',
+lead('Slow transfers? Change the&nbsp;answer.', 'In <strong>Default</strong> mode the iPod’s own software answers your computer. If a sync crawls or the computer will not mount the iPod, switch to <strong>Alternative USB mode</strong>: the iPod asks <strong>Charge</strong> or <strong>Sync</strong>, and on Sync Iridium answers with the same drive and the same name.',
      y2('guide/qm-usb-row.png', 480, 360, 'The Quick Menu with USB chosen', '../../assets/')) +
 '''<article class="read">
 ''' + emulator_note() + '''
 <h2 id="why">Why Default can feel&nbsp;slow</h2>
 <p>An iPod classic was never a fast USB drive. In <strong>Default</strong> mode its own software handles every command your computer sends over the cable. That is the real iPod behaviour, and it is the mode Finder, iTunes, Apple Devices and Rhythmbox expect when they sync.</p>
-<p>If a big sync takes far longer than you expect, or the computer cannot open the iPod, you have another way in: <strong>Alternative USB mode</strong>. Iridium, the Linux system on the Y2, presents the same iPod drive and serial number to the computer directly. The iPod pauses while the cable is in, and the computer mounts it as a disk.</p>
+<p>If a big sync takes far longer than you expect, or the computer cannot open the iPod, you have another way in: <strong>Alternative USB mode</strong>. Iridium, the Linux system on the Y2, presents the same iPod drive and serial number to the computer directly. When you choose Sync, the iPod pauses and the computer mounts the drive as a disk.</p>
 <h2 id="switch">Switch to Alternative USB mode</h2>
 <ol class="steps">
 <li>Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together. The Quick Menu opens over anything on the screen.</li>
@@ -499,6 +500,9 @@ lead('Slow transfers? Change the&nbsp;answer.', 'In <strong>Default</strong> mod
 <li>Connect the cable if it is not in already. If the computer was already on the cable and missed it, choose <strong>Connect now</strong> in the same USB menu.</li>
 </ol>
 <p>On <strong>Iridium Full</strong>, the same switch is under <strong>Settings &gt; vPod Drive &gt; USB</strong>.</p>
+<h2 id="prompt">Charge or Sync inside the&nbsp;iPod</h2>
+<p>With <strong>Alternative</strong> chosen, a computer on the cable asks the iPod itself. In RepriseOS, our bundled USB extension shows a <strong>USB</strong> screen with the same slider toolbar: <strong>Charge</strong> only tops up the battery and leaves the iPod running, and <strong>Sync</strong> pauses it so the computer can mount the drive. <strong>Menu/Back</strong> chooses Charge.</p>
+<p>On Rockbox, open <strong>Plugins &gt; Applications &gt; USB Connect</strong> before you plug in. It shows the same choice with <strong>Connect</strong> and <strong>Charge</strong>. A guest without the prompt still enters disk mode by itself after a short wait.</p>
 <h2 id="expect">What to expect</h2>
 <p>Your computer sees the same iPod. Copy or sync as usual, then eject on the computer before you pull the cable. When you want the iPod running normally again, open <strong>Quick Menu &gt; USB &gt; Mode</strong> and switch back to <strong>Default</strong>.</p>
 ''' + warn('Alternative USB mode', '<strong>Alternative USB mode does not work reliably yet.</strong> In the last test on a Y2 the Mac saw the disk but could not open it, and the mode has switched itself on once. If it does not work for you, switch back to <strong>Default</strong> and use the steps for your computer on the <a href="../../sync/">Your music</a> page.', '../../') + '''
@@ -519,7 +523,7 @@ lead('Something is&nbsp;stuck.', 'Most of the small problems have a short answer
 ''' + emulator_note() + '''
 <h2 id="usb">Slow music transfers on the cable</h2>
 ''' + usb_slow('../') + '''
-<p>The iPod pauses and Iridium hands the same drive to the computer directly, so try it when Default feels slow. <a href="usb/">Everything about slow transfers and Alternative USB mode</a>.</p>
+<p>The iPod asks <strong>Charge</strong> or <strong>Sync</strong>, and Iridium hands the same drive to the computer directly on Sync, so try it when Default feels slow. On Rockbox, open <strong>Plugins &gt; Applications &gt; USB Connect</strong> before you plug in. <a href="usb/">Everything about slow transfers and Alternative USB mode</a>.</p>
 ''' + warn('Alternative USB mode', '<strong>Alternative USB mode has a known problem today.</strong> If it does not work for you, switch back to Default. <a href="usb/">Slow USB transfers and Alternative USB mode</a> has the full steps.', '../') + '''
 <h2 id="computer">The computer does not see the player</h2>
 <ol class="steps">
@@ -531,10 +535,11 @@ lead('Something is&nbsp;stuck.', 'Most of the small problems have a short answer
 </ol>
 ''' + no_cable('../') + '''
 <h2 id="start">It will not start, or has stopped&nbsp;answering</h2>
+<p>To switch the Y2 on from off, hold <strong>Power</strong> for about 1.5 seconds. A shorter press does nothing.</p>
 <ol class="steps">
 <li><strong>Restart the iPod.</strong> Hold Menu/Back and Select/OK together, choose <strong>Restart iPod</strong>, and let it come back. Your music is not touched.</li>
-<li><strong>Restart the Y2.</strong> Hold Power for about 10 seconds. Then press Power again to start it.</li>
-<li><strong>Check the card.</strong> A loose card can stop the player from starting. Hold Power for 10 seconds to switch off, check that the microSD card is pushed in all the way, then start again.</li>
+<li><strong>Restart the Y2.</strong> Hold Power for about 10 seconds. Then hold Power for about 1.5 seconds to start it.</li>
+<li><strong>Check the card.</strong> A loose card can stop the player from starting. Hold Power for 10 seconds to switch off, check that the microSD card is pushed in all the way, then hold Power for about 1.5 seconds to start it again.</li>
 </ol>
 <h2 id="wifi">Wi-Fi</h2>
 <p>Open the Quick Menu, choose <strong>Wi-Fi</strong>, and pick <strong>Choose a Network</strong>. If you are asked for a password, turn the wheel to each letter; <strong>Play</strong> changes between small letters, capitals, numbers and symbols, <strong>Previous</strong> rubs a letter out, and <strong>Next</strong> means done. You can also skip Wi-Fi and connect later from the Quick Menu. <a href="../everyday/#wi-fi">Wi-Fi with pictures</a>.</p>
@@ -550,7 +555,7 @@ lead('Something is&nbsp;stuck.', 'Most of the small problems have a short answer
 <ul>
 <li><strong>Music sounds like static after a game.</strong> This is a known problem of Spore Origins and Asphalt 4. Open the Quick Menu and choose <strong>Restart iPod</strong>.</li>
 <li><strong>Album covers are missing after YouTube Music loads the library.</strong> <a href="../progress/#limits">Known problems today</a> lists it.</li>
-<li><strong>Films stutter in RepriseOS.</strong> Rockbox and RockPod play MPEG films smoothly today. Jumping inside a film is not confirmed yet.</li>
+<li><strong>Films stutter in RepriseOS.</strong> The Linux decoder setting is on by default under Iridium’s Settings, Video, and Quick Menu, Advanced, Video playback on Linux; it is <a href="../progress/">not checked on the Y2 yet</a>. Rockbox and RockPod play MPEG films smoothly today. Jumping inside a film is not confirmed yet.</li>
 <li><strong>A game will not start or download.</strong> Check Wi-Fi and free space, restart the iPod, and try again. <a href="../games/">Games</a> has the install steps.</li>
 </ul>
 <h2 id="help">Ask for&nbsp;help</h2>

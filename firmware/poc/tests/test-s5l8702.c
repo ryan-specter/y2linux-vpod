@@ -2692,6 +2692,93 @@ int main(void) {
         s5l8702_video_set_decoder_active(0);
     }
 
+    /* 9c-2. Seek hold frame on the YUV sink: the movie player reallocates or
+     * double-buffers its YUV plane when it seeks. The last host frame must be
+     * written into the moved buffer so the picture holds while the restarted
+     * helper decodes, instead of the cleared buffer showing green/black. */
+    {
+        uint8_t *y = s5l8702_ram_ptr(0x08740000u, 1024u);
+        uint8_t *u = s5l8702_ram_ptr(0x08740400u, 64u);
+        uint8_t *v = s5l8702_ram_ptr(0x08740440u, 64u);
+        uint8_t *y2 = s5l8702_ram_ptr(0x08750000u, 1024u);
+        uint8_t *u2 = s5l8702_ram_ptr(0x08750400u, 64u);
+        uint8_t *v2 = s5l8702_ram_ptr(0x08750440u, 64u);
+        uint8_t *y3 = s5l8702_ram_ptr(0x08760000u, 1024u);
+        uint8_t *u3 = s5l8702_ram_ptr(0x08760400u, 64u);
+        uint8_t *v3 = s5l8702_ram_ptr(0x08760440u, 64u);
+        assert(y && u && v && y2 && u2 && v2 && y3 && u3 && v3);
+        memset(y, 0, 1024u); memset(u, 0x5a, 64u); memset(v, 0x5a, 64u);
+        memset(y2, 0, 1024u); memset(u2, 0x5a, 64u); memset(v2, 0x5a, 64u);
+        memset(y3, 0, 1024u); memset(u3, 0x5a, 64u); memset(v3, 0x5a, 64u);
+
+        s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u); /* orange BG */
+        s5l8702_mem_write(0x38900038u, 4, 0x08740000u);
+        s5l8702_mem_write(0x3890003cu, 4, 0x08740400u);
+        s5l8702_mem_write(0x38900040u, 4, 0x08740440u);
+        s5l8702_mem_write(0x38900044u, 4, 0u);
+        s5l8702_mem_write(0x38900030u, 4, 0u);
+        s5l8702_mem_write(0x38900034u, 4, 0u);
+        s5l8702_mem_write(0x3890004cu, 4, (120u << 16) | 160u);
+        s5l8702_mem_write(0x38900050u, 4, 0u);
+        s5l8702_mem_write(0x38900054u, 4, 0u);
+        s5l8702_mem_write(0x38900088u, 4, 64u);          /* L2 stride */
+        s5l8702_mem_write(0x3890008cu, 4, 8u << 8);      /* L2 fmt 8 */
+        s5l8702_mem_write(0x38900090u, 4, 0u);
+        s5l8702_mem_write(0x38900094u, 4, (160u << 16) | 120u);
+        s5l8702_mem_write(0x3890009cu, 4, 0u);
+        s5l8702_mem_write(0x389000d4u, 4, 1u);           /* {video, UI1, UI0} */
+        s5l8702_mem_write(0x389000d8u, 4, 0u);
+        s5l8702_mem_write(0x389000e0u, 4, 0u);
+        s5l8702_mem_write(0x389000e8u, 4, 0u);
+        s5l8702_mem_write(0x38900008u, 4, 1u << 4);      /* enable L2 */
+        s5l8702_video_set_decoder_active(1);
+
+        uint8_t yuv[16 * 16 * 3 / 2];
+        memset(yuv, 128, sizeof yuv);       /* neutral grey = RGB565 0x8410 */
+        assert(s5l8702_video_write_yuv(yuv, 16, 16) == 1);
+        assert(s5l8702_video_frame_valid() == 1);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("YUV frame did not show on the movie plane",
+                 g_last_fb[60 * 320 + 10], 0x8410u);
+
+        /* Same layout, new addresses: a seek or double-buffer flip. */
+        s5l8702_mem_write(0x38900038u, 4, 0x08750000u);
+        s5l8702_mem_write(0x3890003cu, 4, 0x08750400u);
+        s5l8702_mem_write(0x38900040u, 4, 0x08750440u);
+        assert(s5l8702_video_frame_valid() == 1);
+        video_px("seek plane move left the new luma plane cleared", y2[2 * 64 + 15], 128u);
+        video_px("seek plane move left the new chroma plane cleared", u2[0], 128u);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("seek plane move did not compose the held picture",
+                 g_last_fb[60 * 320 + 10], 0x8410u);
+
+        /* The compose path restores too when no frame_valid() call came first. */
+        s5l8702_mem_write(0x38900038u, 4, 0x08760000u);
+        s5l8702_mem_write(0x3890003cu, 4, 0x08760400u);
+        s5l8702_mem_write(0x38900040u, 4, 0x08760440u);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("compose path did not keep the held picture after a plane move",
+                 g_last_fb[60 * 320 + 10], 0x8410u);
+        video_px("compose path did not fill the moved Y plane", y3[2 * 64 + 15], 128u);
+        video_px("compose path did not fill the moved U plane", u3[0], 128u);
+
+        /* No movie plane (guest left the player): the plane is not valid and
+         * a further host frame is refused rather than written anywhere. */
+        s5l8702_mem_write(0x38900040u, 4, 0u);
+        assert(s5l8702_video_frame_valid() == 0);
+        assert(s5l8702_video_write_yuv(yuv, 16, 16) == -1);
+
+        s5l8702_mem_write(0x38900008u, 4, 0u);
+        s5l8702_mem_write(0x38900038u, 4, 0u);
+        s5l8702_mem_write(0x3890003cu, 4, 0u);
+        s5l8702_mem_write(0x38900040u, 4, 0u);
+        s5l8702_mem_write(0x3890004cu, 4, 0u);
+        s5l8702_video_set_decoder_active(0);
+    }
+
     /* 9d. Movie plane with a cropped, horizontally scaled source window:
      * RepriseOS programs +0x030/+0x034 to source x=40..280 for a 320-wide
      * 4:3-SAR frame so the 240-wide window fills the 320-wide screen. The

@@ -17,17 +17,22 @@ input devices.
 ## 1. Boot selector
 
 The conduit (`podium-conduit`) is the first program that draws after
-Y2Linux's platform services are up. It replaces the boot splash with a status
-screen, then a selector:
+Y2Linux's platform services are up. It replaces the boot splash with the
+loading screen (the Iridium wordmark, or the Apple logo on a single-firmware
+package, with a loading throbber) while it checks the card, then shows the
+selector:
 
 ```
-  PODIUM                           status lines while services start:
-  ─────────────────────────         "Starting storage…", "microSD ready",
-  ▶ iPod                            "Battery 91 % charging"
+  PODIUM
+  ─────────────────────────
+  ▶ iPod
     Rockbox
-    Linux Desktop                   wheel moves, Center selects;
-    Linux Console                   no input for 3 s → last used mode
+    Linux Desktop
+    Linux Console
 ```
+
+The wheel moves, Center selects, and with no input for 3 s the last used mode
+starts.
 
 - The last choice is remembered in `/data/podium/mode`.
 - Holding Menu while the selector is up always shows it (no timeout), so a

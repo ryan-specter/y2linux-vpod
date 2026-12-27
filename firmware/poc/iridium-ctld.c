@@ -8,7 +8,8 @@
  * a strictly allowlisted tab-delimited verb protocol (no shell invocation;
  * arguments validated and passed via fork/execvp) to query and control:
  *   status | ping | volume ... | brightness ... | audio ... | bt ... |
- *   wifi ... | usb ... | vnc-mode ... | upscale on|off | library-sync | yt ...
+ *   wifi ... | usb ... | vnc-mode ... | upscale on|off | video-alt on|off |
+ *   library-sync | yt ...
  */
 #define _GNU_SOURCE
 #include <ctype.h>
@@ -364,9 +365,13 @@ static void handle_status(int cfd)
     char upscale_path[512];
     snprintf(upscale_path, sizeof(upscale_path), "%s/upscale", g_state);
     int upscale_on = flag_file_on(upscale_path, 1);
+    /* Alternative video playback (the Linux-side decoder under the guest's
+     * own OSD) is the default until RepriseOS film playback is smooth. */
+    char flag_path[512];
+    snprintf(flag_path, sizeof(flag_path), "%s/video-alt", g_state);
+    int video_alt_on = flag_file_on(flag_path, 1);
     /* Extra Classic RAM defaults on; the GPU presenter defaults off because
      * the CPU scaler was faster on the Y2 (2026-12-20 live measurement). */
-    char flag_path[512];
     snprintf(flag_path, sizeof(flag_path), "%s/gpu-presenter", g_state);
     int gpu_on = flag_file_on(flag_path, 0);
     snprintf(flag_path, sizeof(flag_path), "%s/extra-ram", g_state);
@@ -388,10 +393,11 @@ static void handle_status(int cfd)
     dprintf_err(cfd,
                 "volume\t%d\nmuted\t%d\nbrightness\t%d\nbrightness_max\t%d\n"
                 "audio\t%s\nbt\t%s\nwifi\t%s\nusb_rb\t%s\nusb_mode\t%s\nvnc_mode\t%s\n"
-                "upscale\t%d\ngpu\t%d\nram\t%d\n",
+                "upscale\t%d\ngpu\t%d\nram\t%d\nvideo_alt\t%d\n",
                 vol, muted, bcur, bmax, route, bt_state, wifi_state,
                 rb_fork[0] ? rb_fork : "default", usb_mode,
-                vnc_mode[0] ? vnc_mode : "mirror", upscale_on, gpu_on, ram_on);
+                vnc_mode[0] ? vnc_mode : "mirror", upscale_on, gpu_on, ram_on,
+                video_alt_on);
 }
 
 static void handle_volume(int cfd, int ntok, char **tok)
@@ -529,13 +535,15 @@ static void dispatch_request(int cfd, char *line)
             dprintf_err(cfd, "error\tfailed to write vnc-mode\n");
         else
             dprintf_err(cfd, "ok\t%s\n", tok[1]);
-    } else if (!strcmp(v, "upscale") || !strcmp(v, "gpu") || !strcmp(v, "ram")) {
+    } else if (!strcmp(v, "upscale") || !strcmp(v, "gpu") || !strcmp(v, "ram") ||
+               !strcmp(v, "video-alt")) {
         if (ntok < 2 || (strcmp(tok[1], "on") && strcmp(tok[1], "off"))) {
             dprintf_err(cfd, "error\tusage: %s on|off\n", v);
             return;
         }
         const char *name = !strcmp(v, "upscale") ? "upscale" :
-                           !strcmp(v, "gpu") ? "gpu-presenter" : "extra-ram";
+                           !strcmp(v, "gpu") ? "gpu-presenter" :
+                           !strcmp(v, "video-alt") ? "video-alt" : "extra-ram";
         char pbuf[512];
         snprintf(pbuf, sizeof(pbuf), "%s/%s", g_state, name);
         if (write_text_file(pbuf, !strcmp(tok[1], "on") ? "1\n" : "0\n") != 0)

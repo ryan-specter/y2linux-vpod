@@ -384,7 +384,7 @@ def wrapped_asset(reference: bytes | None) -> bytes | None:
 # it is not packaged, not listed and not staged on the player.
 ROCKBOX_NATIVE_ADDONS = ("wi-fi.rock", "bluetooth.rock", "youtube_music.rock",
                          "credits.rock", "power_off.rock", "report_bug.rock",
-                         "better_keyboard.rock", "fm_radio.rock")
+                         "better_keyboard.rock", "fm_radio.rock", "usb_connect.rock")
 ROCKBOX_GENERATED_FALLBACK = {"bluetooth.rock": 1, "wi-fi.rock": 2,
                               "youtube_music.rock": 5, "report_bug.rock": 6}
 

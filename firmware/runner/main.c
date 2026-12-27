@@ -161,6 +161,7 @@ int main(int argc, char **argv) {
     }
     if (s5l8702_enabled()) {
         video_set_sink(s5l8702_video_write_rgb565);
+        video_set_yuv_sink(s5l8702_video_write_yuv);
         video_set_host_hook(s5l8702_video_set_decoder_active);
         /* Reserve the device window before any large allocation can grow the
          * heap into it; a guest MMIO access must trap, never hit host memory. */

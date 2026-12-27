@@ -273,6 +273,7 @@ CONNECT_NOW=/run/podium/usb-connect-now
 # writes ANSWER (charge or sync). Cleared on cable-out.
 CABLE_ASK=/run/podium/usb-cable-ask
 CABLE_ANSWER=/run/podium/usb-cable-answer
+CABLE_SHOWN=/run/podium/usb-cable-shown
 # USB over the network (Settings > Advanced > USB over network): the guest's
 # own USB is presented to a computer through USB/IP (podium-usbipd) instead
 # of the cable. The cable then stays Linux's own port (MTP, USB SSH) and this
@@ -602,6 +603,64 @@ connect_now_action() {
     echo session
 }
 # <<< connect-now
+
+# >>> cable-ask
+# A computer on the cable in Alternative USB mode asks the guest Charge or
+# Sync inside its own screen: the RepriseOS extension (usb-sync-charge) and
+# the Rockbox plugin poll /run/podium/usb-cable-ask through host operations 49
+# and 50, write their answer, and mark /run/podium/usb-cable-shown while the
+# prompt is on screen. The daemon gives a guest screen a short grace to
+# appear, then falls back to entering disk mode directly, so a guest without
+# the extension or plugin behaves as before.
+cable_clean() {
+    rm -f "$CABLE_ASK" "$CABLE_ANSWER" "$CABLE_SHOWN"
+    cable_ask_since=0
+}
+cable_now() { date +%s; }
+# 1 when the running guest can show the Charge/Sync prompt: RepriseOS has the
+# bundled extension, Rockbox may have the plugin open. Other firmware guests
+# go straight to Linux's disk mode, as before.
+guest_can_ask() {
+    case "$(cat "$MODE_FILE" 2>/dev/null | tr -d ' \t\r\n')" in
+    reprise|rockbox|rockbox:*) return 0 ;;
+    esac
+    return 1
+}
+# Open a new question for this plug-in. A stale answer or shown marker from
+# an earlier plug must not satisfy it.
+cable_ask_begin() {
+    cable_ask_since=$(cable_now)
+    rm -f "$CABLE_ANSWER" "$CABLE_SHOWN"
+    : > "$CABLE_ASK"
+}
+# Resolve a pending question into cable_action:
+#   none      no ask file
+#   wait      still waiting (prompt shown, or inside the grace time)
+#   sync      the guest chose Sync/Connect
+#   charge    the guest chose Charge
+#   fallback  no guest screen reported the prompt within the grace time
+cable_ask_action() {
+    cable_action=none
+    [ -e "$CABLE_ASK" ] || return 0
+    if [ -r "$CABLE_ANSWER" ]; then
+        _ca_ans=$(tr -d ' \t\r\n' < "$CABLE_ANSWER" 2>/dev/null || :)
+    else
+        _ca_ans=
+    fi
+    case "$_ca_ans" in
+    sync) cable_action=sync; return 0 ;;
+    charge) cable_action=charge; return 0 ;;
+    esac
+    [ -e "$CABLE_SHOWN" ] && { cable_action=wait; return 0; }
+    [ "${cable_ask_since:-0}" != 0 ] || cable_ask_since=$(cable_now)
+    _ca_now=$(cable_now)
+    if [ $((_ca_now - cable_ask_since)) -lt "${PODIUM_USB_CABLE_GRACE:-5}" ]; then
+        cable_action=wait
+    else
+        cable_action=fallback
+    fi
+}
+# <<< cable-ask
 
 # The guest never answered: leave its bridge and hand the drive to Linux's
 # disk mode so the computer can still mount and sync. Disk mode ends on the
@@ -1203,6 +1262,8 @@ adopted=$?
 [ "$adopted" = 2 ] && { podium-usb disk off >> "$LOG" 2>&1 || : ; }
 share_try=0
 last_guest_pid=
+cable_ask_since=0  # epoch the pending guest Charge/Sync question was opened
+guest_charge_only=0 # 1 after the guest chose Charge: the port is charge-only
 host_seen=0        # previous poll's host-attached answer, for a plug-in edge
 # A computer already on the cable when this copy starts (after an eject the
 # conduit restarts the daemon while the Mac stays attached) is not a new
@@ -1255,6 +1316,13 @@ while :; do
         out_polls=0
         configured=0
         bridge_kept=0
+        # A guest start, stop or mode change ends a stale Charge/Sync question.
+        # The selector's own question (no guest and no change) is left alone.
+        cable_clean
+        if [ "${guest_charge_only:-0}" = 1 ]; then
+            podium-usb charge off >> "$LOG" 2>&1 && log "USB connection: back to a data port"
+            guest_charge_only=0
+        fi
     fi
     last_guest_pid=$cur_pid
     last_mode=$cur_mode
@@ -1290,7 +1358,17 @@ while :; do
     host_now=0
     usb_host_attached && host_now=1
     if [ "$host_now" = 0 ]; then
-        rm -f "$CABLE_ASK" "$CABLE_ANSWER"
+        cable_clean
+        # A guest that chose Charge gets a data port again once the cable is out.
+        if [ "${guest_charge_only:-0}" = 1 ]; then
+            podium-usb charge off >> "$LOG" 2>&1 && log "USB connection: back to a data port"
+            guest_charge_only=0
+        fi
+    fi
+    # Leaving Alternative (Default mode) gives up a guest's charge-only port too.
+    if [ "${guest_charge_only:-0}" = 1 ] && [ ! -e "$LINUX_DISK" ]; then
+        podium-usb charge off >> "$LOG" 2>&1 && log "USB connection: back to a data port"
+        guest_charge_only=0
     fi
     host_plugged=0
     [ "$host_now" = 1 ] && [ "$host_seen" = 0 ] && host_plugged=1
@@ -1351,7 +1429,8 @@ while :; do
         wanted=$(present_mode)
         if [ "$wanted" = charge ] && [ ! -f /run/podium-usb.charge ]; then
             podium-usb charge on >> "$LOG" 2>&1 && log "USB connection: charge only"
-        elif [ "$wanted" != charge ] && [ -f /run/podium-usb.charge ]; then
+        elif [ "$wanted" != charge ] && [ -f /run/podium-usb.charge ] &&
+             [ "${guest_charge_only:-0}" = 0 ]; then
             podium-usb charge off >> "$LOG" 2>&1 && log "USB connection: back to a data port"
         fi
         # USB audio: Linux's own sound-card role, which the guest cannot use;
@@ -1380,6 +1459,57 @@ while :; do
             continue
         fi
         net_said=0
+        # A Charge/Sync question to a running guest (RepriseOS extension or
+        # Rockbox plugin) in Alternative USB mode: the guest keeps running
+        # while the question is up, and only a Sync/Connect answer stops it
+        # for Linux's disk mode. Without a guest screen taking the question in
+        # the grace time, the old direct disk-mode path runs unchanged. The
+        # selector's own question (no guest) is handled further down.
+        if [ -e "$CABLE_ASK" ] && guest_running; then
+            if [ "$present" != computer ] || [ ! -e "$LINUX_DISK" ] ||
+               [ -e "$AUTO_OFF" ]; then
+                log "USB cable: the Charge or Sync question is no longer needed"
+                cable_clean
+            else
+                cable_ask_action
+                _ask_mode=$(guest_kind)
+                case "$cable_action" in
+                none|wait)
+                    continue
+                    ;;
+                sync)
+                    log "USB cable: Sync from the guest; entering disk mode"
+                    cable_clean
+                    if [ -n "$_ask_mode" ] && enter "$_ask_mode"; then
+                        in_disk=1; seen_config=0; gone=0; guest=$_ask_mode
+                    else
+                        wait_unplug=1; bound_seen=0; out_polls=0
+                    fi
+                    continue
+                    ;;
+                charge)
+                    log "USB cable: Charge from the guest; the guest keeps running"
+                    cable_clean
+                    guest_charge_only=1
+                    podium-usb charge on >> "$LOG" 2>&1 &&
+                        log "USB connection: charge only (guest)" ||
+                        log "USB connection: could not switch to charge only"
+                    wait_unplug=1; bound_seen=0; out_polls=0
+                    continue
+                    ;;
+                fallback)
+                    log "the guest did not show Charge or Sync; entering disk mode"
+                    cable_clean
+                    if [ -n "$_ask_mode" ] && enter "$_ask_mode"; then
+                        in_disk=1; seen_config=0; gone=0; guest=$_ask_mode
+                    else
+                        wait_unplug=1; bound_seen=0; out_polls=0
+                    fi
+                    continue
+                    ;;
+                esac
+            fi
+        fi
         if guest_running && want_guest_bridge && usb_host_attached &&
            [ ! -e "$BRIDGE" ] &&
            [ "$present" != charge ] && [ "$present" != audio ]; then
@@ -1408,6 +1538,14 @@ while :; do
            [ -e "$LINUX_DISK" ] && guest_running && [ ! -e "$AUTO_OFF" ] &&
            podium-drive path > /dev/null 2>&1; then
             mode=$(guest_kind)
+            if [ -n "$mode" ] && guest_can_ask; then
+                # Ask inside the guest (RepriseOS extension or Rockbox plugin)
+                # instead of stopping it at once. The pending block above
+                # waits for the guest's screen and answer.
+                cable_ask_begin
+                log "computer connected: asking the guest Charge or Sync"
+                continue
+            fi
             if [ -n "$mode" ] && enter "$mode"; then
                 in_disk=1; seen_config=0; gone=0; guest=$mode
                 continue

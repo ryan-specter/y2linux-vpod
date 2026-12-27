@@ -47,6 +47,11 @@ void video_poll(void);
  * Without one, frames go to frameout as on VideoCore. */
 void video_set_sink(int (*sink)(const uint8_t *, int, int));
 
+/* Install the Classic planar-YUV sink (s5l8702_video_write_yuv) at startup.
+ * When present, the helper is asked for planar YUV420 frames and they go to
+ * this sink instead of the RGB565 one, skipping the colour round trip. */
+void video_set_yuv_sink(int (*sink)(const uint8_t *, int, int));
+
 /* Install a hook told when the host decoder starts owning the Classic video
  * plane and when it releases it (1 = owns, 0 = idle). The composer uses it to
  * keep stale guest YUV buffers hidden until the decoder writes a frame into

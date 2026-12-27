@@ -57,6 +57,10 @@ enum rb_radio_op {
     RB_OP_FM_STATE       = 46,
     RB_OP_FM_MODE        = 47,
     RB_OP_FM_OPEN        = 48,
+    /* USB cable prompt: state (ask, pref, answer) and the answer word
+     * (shown, charge or sync; the plugin's Connect button sends sync). */
+    RB_OP_USB_CABLE_STATE  = 49,
+    RB_OP_USB_CABLE_ANSWER = 50,
 };
 
 /* A host job started with rb_radio_job_start(). */

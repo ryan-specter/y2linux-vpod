@@ -61,8 +61,12 @@
 #   mic-refresh              re-pick the microphone capture device for the
 #                            preference, with fallback to the other source
 #   upscale [on|off]         print or set the 1.5x panel upscaler
+#   video-alt [on|off]       print or set the Linux-side movie playback mode
 #   enhance [on|off]         print or set contrast/detail enhancement
 #
+# The USB cable prompt (Alternative mode with a running guest):
+#   usb-cable-state          ask, pref and answer lines for the guest prompt
+#   usb-cable-answer WORD    shown | charge | sync: the guest's prompt answer
 # The USB connection and accessory choices are read by the runtime and by the
 # USB daemon, so the menu only has to write them:
 #   /data/podium/usb-present        computer | charge | dock | serial | audio
@@ -135,6 +139,7 @@ PRESENT_FILE=${PODIUM_PRESENT_FILE:-/data/podium/usb-present}
 ACC_DIR=${PODIUM_ACCESSORY_DIR:-/data/podium/accessory}
 UPSCALE_FILE=${PODIUM_UPSCALE_FILE:-/data/iridium/upscale}
 ENHANCE_FILE=${PODIUM_ENHANCE_FILE:-/data/iridium/enhance}
+VIDEO_ALT_FILE=${PODIUM_VIDEO_ALT_FILE:-/data/iridium/video-alt}
 # The Y2 kernel's MT6627 tuner: power, frequency (kHz), signal and scan. The
 # remote's SetTunerCtrl/SetTunerFreq writes these, so the guest tunes the same
 # tuner whose capture ALSA feeds into its radio app.
@@ -143,6 +148,14 @@ FM_FREQ_FILE=${PODIUM_FM_FREQ_FILE:-/data/podium/fm-frequency}
 FM_STATIONS_FILE=${PODIUM_FM_STATIONS_FILE:-/data/podium/fm-stations}
 FM_MODE_FILE=${PODIUM_FM_MODE_FILE:-/data/podium/fm-mode}
 FM_REQUEST_FILE=${PODIUM_FM_REQUEST:-/run/podium/fm-request}
+# The USB cable prompt (usb-sync-charge extension and the host's Charge/Sync
+# screen share it): the USB daemon writes the ask, the guest or the selector
+# writes the answer. A guest extension may also write shown while the prompt
+# is on screen; the host's Alternative-mode path waits only while it is there.
+USB_CABLE_ASK=${PODIUM_USB_CABLE_ASK:-/run/podium/usb-cable-ask}
+USB_CABLE_ANSWER=${PODIUM_USB_CABLE_ANSWER:-/run/podium/usb-cable-answer}
+USB_CABLE_SHOWN=${PODIUM_USB_CABLE_SHOWN:-/run/podium/usb-cable-shown}
+USB_PREF_FILE=${PODIUM_USB_PREF_FILE:-/data/podium/usb-linux-disk}
 
 # The foreground guest as the capability table names it. The mode file is the
 # same one the front end and the config directories use, so an accessory the
@@ -887,6 +900,13 @@ enhance)
         ok
     fi
     state_read "$ENHANCE_FILE" on;;
+video-alt)
+    if [ $# -ge 2 ]; then
+        case "$2" in on|off) ;; *) fail usage;; esac
+        state_write "$VIDEO_ALT_FILE" "$2" || fail "could not save the video setting"
+        ok
+    fi
+    state_read "$VIDEO_ALT_FILE" on;;
 present)
     printf '%s\t%s\n' "$(state_read "$PRESENT_FILE" computer)" "$(guest_now)";;
 usb-connect-now)
@@ -1104,6 +1124,27 @@ acc-fm)
     # The guest's Radio Remote tunes the station; keep the last heard
     # frequency line so the menu switch and the guest stay in step.
     fm_remote_state "$2" || fail "could not save the FM radio state"
+    ok;;
+usb-cable-state)
+    ask=0; [ -e "$USB_CABLE_ASK" ] && ask=1
+    pref=guest; [ -e "$USB_PREF_FILE" ] && pref=linux
+    ans=$(tr -d ' \t\r\n' 2>/dev/null < "$USB_CABLE_ANSWER" || :)
+    printf 'ask\t%s\npref\t%s\nanswer\t%s\n' "$ask" "$pref" "$ans"
+    ;;
+usb-cable-answer)
+    case "${2:-}" in
+    sync|charge)
+        mkdir -p "${USB_CABLE_ANSWER%/*}" 2>/dev/null || :
+        tmp="${USB_CABLE_ANSWER}.new.$$"
+        printf '%s\n' "$2" > "$tmp" 2>/dev/null && mv -f "$tmp" "$USB_CABLE_ANSWER" 2>/dev/null ||
+            { rm -f "$tmp"; fail "could not answer the USB prompt"; }
+        ;;
+    shown)
+        mkdir -p "${USB_CABLE_SHOWN%/*}" 2>/dev/null || :
+        : > "$USB_CABLE_SHOWN" 2>/dev/null || fail "could not report the USB prompt"
+        ;;
+    *) fail usage;;
+    esac
     ok;;
 usb-state)
     port="Linux (MTP/SSH)"

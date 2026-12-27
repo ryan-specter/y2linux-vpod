@@ -176,10 +176,11 @@ and Power Off Y2. The other firmwares of the package stay hidden.
 `--splash` takes a 4:3 image between 320×240 and 480×360. The builder converts
 it once, on the computer, to the panel's raw 480×360 little-endian BGRA frame
 and stages it as `/data/podium/splash.fb` (the original is kept beside it,
-under its own name, in the same folder). The front end draws it behind its loading text from the moment
-the packaged system is selected until the guest's first frames arrive, so a
-firmware package shows its own identity rather than the generic Iridium
-loading screen. The Iridium title bar and progress line stay: they are the
+under its own name, in the same folder). The front end draws it behind the
+loading throbber from the moment the packaged system is selected until the
+guest's first frames arrive, so a firmware package shows its own identity
+rather than the generic Apple logo loading screen. Progress pages for longer
+maintenance work keep the Iridium title bar and progress line: they are the
 player's own chrome and they report progress honestly.
 
 The image is never cropped. A 4:3 source scales to the panel exactly; anything

@@ -36,6 +36,7 @@
 #include "image_patch.h"
 #include "media.h"
 #include "video.h"
+#include "video_mode.h"
 #include "jit.h"
 #include "machine.h"
 #include "privtrap.h"
@@ -1942,13 +1943,13 @@ __attribute__((weak)) int vpu_submit(const struct vpu_job *job) { (void)job; ret
 __attribute__((weak)) int vpu_finished(int *bad) { (void)bad; return 0; }
 __attribute__((weak)) void vpu_abort(void) { }
 
-/* VPOD_VPU=1: the video block decodes, so a film runs in the guest's own
- * player, with its clock, pause, seeking and on-screen controls. Otherwise a
- * trigger only reports a finished picture, and video.c plays the film on the
- * host into the guest's video plane. */
+/* The Iridium Video setting decides the film path: the default (alternative
+ * on) has video.c play the film on the host into the guest's video plane,
+ * under the guest's own OSD and controls. Only an explicit off setting (or
+ * VPOD_VPU=1) lets the guest's own video block decode the film. */
 int s5l8702_vpu_on(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("VPOD_VPU"); on = e && *e == '1'; }
+    if (on < 0) on = video_guest_vpu_requested(getenv("VPOD_VPU"));
     return on;
 }
 
@@ -2828,6 +2829,13 @@ static int disp_stage_hidden(uint32_t blend) {
  * composed; when no decoder is active the guest plane composes normally. */
 static int disp_video_host_active, disp_video_host_valid;
 static struct disp_video disp_video_host_sig;
+/* Last decoded planar YUV frame for the movie plane. A seek reallocates or
+ * double-buffers the guest's plane with the same layout; writing this frame
+ * into the new buffer at once keeps the old picture up while the restarted
+ * helper decodes its first frame, instead of the guest's cleared buffer
+ * showing green/black for the gap. Freed when the decoder releases the plane. */
+static uint8_t *disp_host_frame;
+static int disp_host_frame_w, disp_host_frame_h;
 
 /* Source dimensions are not in the layer descriptor: that word is the
  * destination size. While Y, U and V are one allocation the source is
@@ -3046,10 +3054,40 @@ static int disp_video_same_layout(const struct disp_video *a, const struct disp_
            a->sub == b->sub;
 }
 
+/* Refill a moved movie plane with the last host frame when the guest moved to
+ * a new buffer with the same layout (seek / double-buffer flip). The picture
+ * stays valid until the restarted decoder writes its next frame; a different
+ * layout is the guest leaving the player and is never written. */
+static void disp_video_restore_held(void) {
+    if (!disp_video_host_active || !disp_video_host_valid || !disp_host_frame ||
+        disp_host_frame_w <= 0 || disp_host_frame_h <= 0)
+        return;
+    struct disp_video v;
+    if (!disp_video_find(&v)) return;
+    if (disp_video_same(&v, &disp_video_host_sig)) return;
+    if (!disp_video_same_layout(&v, &disp_video_host_sig)) return;
+    int uh = (v.sub == 420) ? (v.sh + 1) / 2 : v.sh;
+    uint8_t *yp = s5l8702_ram_ptr(v.y, (uint32_t)(v.y_stride * v.sh));
+    uint8_t *up = s5l8702_ram_ptr(v.u, (uint32_t)(v.uv_stride * uh));
+    uint8_t *vp = s5l8702_ram_ptr(v.v, (uint32_t)(v.uv_stride * uh));
+    if (!yp || !up || !vp) return;
+    struct s5l_video_plane p;
+    p.y = yp; p.u = up; p.v = vp;
+    p.width = v.sw; p.height = v.sh;
+    p.y_stride = v.y_stride; p.uv_stride = v.uv_stride;
+    p.subsample = v.sub; p.format = v.fmt;
+    s5l8702_yuv420_to_plane(&p, disp_host_frame, disp_host_frame_w, disp_host_frame_h);
+    disp_video_host_sig = v;
+    disp_video_host_valid = 1;
+}
+
 static int disp_video_visible_find(struct disp_video *v) {
     if (!disp_video_find(v)) return 0;
     if (disp_video_host_active &&
         (!disp_video_host_valid || !disp_video_same(v, &disp_video_host_sig))) {
+        disp_video_restore_held();
+        if (disp_video_host_valid && disp_video_same(v, &disp_video_host_sig))
+            return 1;
         v->valid = 0;
         return 0;
     }
@@ -3061,10 +3099,16 @@ void s5l8702_video_set_decoder_active(int active) {
     if (active == disp_video_host_active) return;
     disp_video_host_active = active;
     disp_video_host_valid = 0;
+    if (!active) {
+        free(disp_host_frame);
+        disp_host_frame = NULL;
+        disp_host_frame_w = disp_host_frame_h = 0;
+    }
 }
 
 int s5l8702_video_frame_valid(void) {
     if (!disp_video_host_active) return 1;
+    disp_video_restore_held();
     struct disp_video v;
     if (!disp_video_find(&v)) return 0;
     return disp_video_host_valid && disp_video_same(&v, &disp_video_host_sig);
@@ -3222,6 +3266,51 @@ int s5l8702_video_write_rgb565(const uint8_t *rgb, int width, int height) {
     p.y_stride = v.y_stride; p.uv_stride = v.uv_stride;
     p.subsample = v.sub; p.format = v.fmt;
     s5l8702_rgb565_to_plane(&p, rgb, width, height);
+    disp_video_host_sig = v;
+    disp_video_host_valid = 1;
+    return 1;
+}
+
+/* The same sink for a planar YUV420 frame from the host decoder: the helper's
+ * sws_scale already outputs Y/U/V, so this writes the guest's own plane with
+ * no RGB565 colour round trip. Same return values as the RGB565 sink. */
+int s5l8702_video_write_yuv(const uint8_t *yuv, int width, int height) {
+    if (!s5l.enabled) return 0;
+    struct disp_video v;
+    if (!yuv || width <= 0 || height <= 0 || (width & 1) || (height & 1) ||
+        !disp_video_find(&v))
+        return -1;
+    if (disp_video_host_active && disp_video_host_valid &&
+        !disp_video_same(&v, &disp_video_host_sig)) {
+        if (!disp_video_same_layout(&v, &disp_video_host_sig))
+            return -2;
+        disp_video_host_sig = v;
+    }
+    int uh = (v.sub == 420) ? (v.sh + 1) / 2 : v.sh;
+    uint8_t *yp = s5l8702_ram_ptr(v.y, (uint32_t)(v.y_stride * v.sh));
+    uint8_t *up = s5l8702_ram_ptr(v.u, (uint32_t)(v.uv_stride * uh));
+    uint8_t *vp = s5l8702_ram_ptr(v.v, (uint32_t)(v.uv_stride * uh));
+    if (!yp || !up || !vp) return -1;
+    struct s5l_video_plane p;
+    p.y = yp; p.u = up; p.v = vp;
+    p.width = v.sw; p.height = v.sh;
+    p.y_stride = v.y_stride; p.uv_stride = v.uv_stride;
+    p.subsample = v.sub; p.format = v.fmt;
+    s5l8702_yuv420_to_plane(&p, yuv, width, height);
+    /* Remember this frame so a seek's plane move can keep the picture up. */
+    if (disp_host_frame_w != width || disp_host_frame_h != height) {
+        size_t n = (size_t)width * (size_t)height * 3u / 2u;
+        uint8_t *nb = realloc(disp_host_frame, n);
+        if (nb) {
+            disp_host_frame = nb;
+            disp_host_frame_w = width;
+            disp_host_frame_h = height;
+        } else {
+            disp_host_frame_w = disp_host_frame_h = 0;
+        }
+    }
+    if (disp_host_frame && disp_host_frame_w == width && disp_host_frame_h == height)
+        memcpy(disp_host_frame, yuv, (size_t)width * (size_t)height * 3u / 2u);
     disp_video_host_sig = v;
     disp_video_host_valid = 1;
     return 1;
@@ -8759,6 +8848,7 @@ static int radio_cmd(uint32_t op, char *req, struct radio_cmd *c) {
         { 44, 4, "preview", 60000 },       { 45, 4, "get", 120000 },
         { 46, 0, "fm-state", 3000 },        { 47, 0, "fm-mode", 3000 },
         { 48, 0, "fm-open", 3000 },
+        { 49, 0, "usb-cable-state", 3000 }, { 50, 0, "usb-cable-answer", 3000 },
     };
     static const char *const envs[] = {
         "VPOD_RADIO_CTL", "VPOD_YOUTUBE_CTL", "VPOD_INSTALL_CTL", "VPOD_LIBRARY_CTL",

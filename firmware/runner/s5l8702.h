@@ -83,7 +83,7 @@ void s5l8702_update_direct(uint8_t *direct, int page0_mapped);
 
 /* Return host pointer inside DRAM or IRAM for guest addr..addr+len, else NULL. */
 uint8_t *s5l8702_ram_ptr(uint32_t addr, uint32_t len);
-int s5l8702_vpu_on(void);       /* 1: the guest's own player decodes films (VPOD_VPU=1) */
+int s5l8702_vpu_on(void);       /* 1: the guest's own VPU decodes films (Video setting off or VPOD_VPU=1) */
 
 /* The planar-YUV video plane the guest display controller has programmed.
  * A host decoder writes its Y/U/V frame into these guest buffers and the next
@@ -105,6 +105,11 @@ int s5l8702_video_plane(struct s5l_video_plane *out);
  * 1 wrote the frame, 0 not Classic mode, -1 Classic but no active plane,
  * -2 the guest repointed the decoder-owned plane (stop the decoder). */
 int s5l8702_video_write_rgb565(const uint8_t *rgb, int width, int height);
+
+/* Write one decoded planar YUV420 frame (Y, then U, then V, all tight) into
+ * that plane. This is the fast path used by the host decoder; the same return
+ * values as s5l8702_video_write_rgb565(). */
+int s5l8702_video_write_yuv(const uint8_t *yuv, int width, int height);
 
 /* Tell the composer a host decoder owns the Classic video plane (1) or has
  * released it (0). While owned, the video plane is composed only after a host
