@@ -68,6 +68,9 @@ SUMS = "SHA256SUMS"
 # this display extension is never installed or carried forward.
 EXCLUDED_IDS = {"battery-percentage"}
 EXCLUDED_FILES = {f"{ext_id}.rvx" for ext_id in EXCLUDED_IDS}
+# Folder Sync 0.1.7 was in the set until 2026-12-27 and is no longer seeded.
+# A copy the owner installs later from Get More is carried forward.
+OLD_FOLDER_SYNC = "22dccfc1e92a99f023a6a0b0e7cbedbf59984dd98f6c338c7f57f5f1e959da48"
 
 
 def die(message: str) -> None:
@@ -395,6 +398,9 @@ def install(volume: Path, rvx_dir: Path, tag: str | None) -> int:
                     continue
                 # Credits and Report a Bug were merged into Iridium Credits + Help.
                 if merged and extra.name in {"credits.rvx", "report-bug.rvx"}:
+                    continue
+                if (extra.name == "folder-sync.rvx" and
+                        sha256(extra.read_bytes()) == OLD_FOLDER_SYNC):
                     continue
                 if not (stage / extra.name).exists():
                     shutil.copyfile(extra, stage / extra.name)
