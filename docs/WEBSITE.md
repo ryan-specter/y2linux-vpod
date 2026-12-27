@@ -36,7 +36,7 @@ a caption that pictures can look softer on everyday phones and computers than th
 |---|---|
 | Words or pictures of the first page | `tools/site/home.html` |
 | Words or pictures of any other page | `tools/site/pages.py` |
-| Every button, every menu, everyday tasks | `tools/site/guides.py` |
+| Every button, every menu, everyday tasks, troubleshooting | `tools/site/guides.py` |
 | The links on top and at the end | `tools/site/gen.py` |
 | What works, what doesn't, known problems | one row in `tools/site/progress.tsv` |
 | Colours, type, layout | `www/shared/poster.css` |
@@ -84,6 +84,18 @@ is lost.
   wheel: it shows the home-page Y2 front with a Rockbox screen (`wheel_map()` uses `y2()` and the printed
   wheel glyphs; no extra drawn ring or invented symbols) and a table of manual name, Y2 button (glyph and
   name) and action. Rockbox, PodBox and RockPod share those controls.
+- The header bar and footer "Getting started" links go to the RepriseOS guide (`guide/repriseos/`). The
+  firmware chooser (`guide/`) stays in the footer as "All first steps" and on the pages that offer the choice.
+- Slow transfers in Default USB mode lead to Alternative USB mode. `usb_slow()` in `pages.py` gives the
+  Quick Menu steps and a link to `/troubleshooting/usb/`; it appears on the sync page, both iPod guides
+  (`EVERY_FIRMWARE()`), every firmware lander, `/get/`, `/guide/`, the troubleshooting pages, and the footer
+  links "Slow USB transfers". `/troubleshooting/` is the general help area; `/troubleshooting/usb/` is the
+  dedicated slow-transfer and Alternative USB mode page. Both stay honest about the "Alternative USB mode"
+  row in `progress.tsv` through `warn('Alternative USB mode', ...)` until that row says "Works on the Y2".
+- Keep `/troubleshooting/` in step with the software: USB modes and `Connect now`, restarts (`Restart iPod`,
+  10-second Power), card setup, Wi-Fi, Bluetooth, charging, the known problems in `progress.tsv`, and the
+  Discord and GitHub help links. A repair or a new known problem updates both troubleshooting pages and the
+  USB hints in the same change.
 - Iridium's set-up and screens are in English only. The iPod's own Language page comes after the set-up, when the
   iPod starts for the first time, and pictures and steps stand in that order.
 - FM radio and voice recording are not supported yet. Every page that comes near them says so and links to `ipod-classic/#not-yet`.

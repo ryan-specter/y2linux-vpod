@@ -12,11 +12,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.normpath(os.path.join(HERE, '..', '..', 'www'))
 SITE = 'https://ryan-specter.github.io/y2linux-vpod/'
 SHARE_IMAGE = SITE + 'assets/iridium-dark-home.png'
-NAV = [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('guide/', 'Getting started'), ('everyday/', 'Everyday tasks'), ('sync/', 'Your music'), ('developers/', 'For developers')]
+NAV = [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('guide/repriseos/', 'Getting started'), ('everyday/', 'Everyday tasks'), ('sync/', 'Your music'), ('developers/', 'For developers')]
 # The footer groups every page once: firmware, guides, then the project.
 END_GROUPS = [
     ('Firmwares and players', [('repriseos/', 'RepriseOS'), ('repriseos/extensions/', 'All extensions'), ('ipod-classic/', 'iPod classic'), ('rockbox/', 'Rockbox'), ('lxde/', 'Iridium Full desktop'), ('classy/', 'Classy compared'), ('cost/', 'Restomod cost')]),
-    ('Guides', [('guide/', 'Getting started'), ('guide/repriseos/', 'RepriseOS first steps'), ('guide/rockbox/', 'Rockbox first steps'), ('games/', 'Games'), ('everyday/', 'Everyday tasks'), ('controls/', 'Every button'), ('finding-your-way/', 'Every menu'), ('sync/', 'Your music')]),
+    ('Guides', [('guide/repriseos/', 'Getting started'), ('guide/', 'All first steps'), ('guide/rockbox/', 'Rockbox first steps'), ('games/', 'Games'), ('everyday/', 'Everyday tasks'), ('controls/', 'Every button'), ('finding-your-way/', 'Every menu'), ('sync/', 'Your music'), ('troubleshooting/', 'Troubleshooting'), ('troubleshooting/usb/', 'Slow USB transfers')]),
     ('The project', [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('days/', 'A week with it'), ('examples/', 'Everyday examples'), ('how-it-was-built/', 'How it was made'), ('progress/', 'What works so far'), ('get/', 'How to get it'), ('developers/', 'For developers'), ('credits/', 'People')]),
 ]
 def bar(up, here):

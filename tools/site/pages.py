@@ -28,6 +28,11 @@ def warn(feature, text, up='../'):
     return '' if works(feature) else '<div class="aside"><p>%s <a href="%sprogress/#limits">Known problems</a> says when it is repaired.</p></div>' % (text, up)
 def no_cable(up='../'):
     return warn('A computer on the cable', '<strong>Not on a computer’s cable today, please.</strong> Rockbox can start over again and again while a Mac or a Windows computer is connected. A repair is built and goes onto the player next. Until then, charge from a wall plug and let <a href="%severyday/#youtube-music">YouTube Music</a> bring the songs.' % up, up)
+def usb_slow(up='../'):
+    """A pointer to Alternative USB mode for slow Default transfers: sync, guides, landers, /get/ and help pages."""
+    return ('<div class="aside usb-help"><p><strong>Slow transfers with the Default USB setting?</strong> '
+            'Switch to <strong>Alternative USB mode</strong>: hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together, choose <strong>USB</strong>, then <strong>Alternative</strong>. '
+            '<a href="%stroubleshooting/usb/">How to switch, and what to expect</a>.</p></div>' % up)
 PREVIEW_LINKS = (
     '<a href="https://github.com/y1-community/podbox-vpod/releases/tag/26.12.19">PodBox</a>, '
     '<a href="https://github.com/y1-community/rockpod-vpod/releases/tag/5.5">RockPod</a>, '
@@ -68,7 +73,8 @@ def rockbox_music(up):
     """How songs get onto Rockbox and its forks: for the guide and for the page about music."""
     return no_cable(up) + '''
 <p><strong>Rockbox treats the Y2 like a USB drive.</strong> Plug the player into your computer with the cable. It appears in Finder on a Mac, File Explorer on Windows, or your file manager on Linux, the same way a USB stick or any other MP3 player does. There is no library to import and no iTunes to install.</p>
-<p>Open the drive and copy your music folders onto it. Sort them the way you like: by artist, by album, or in one big folder. When the copy finishes, eject the drive on your computer and unplug the cable. In Rockbox, open Files, walk to your folder and press Select/OK to play a song.</p>'''
+<p>Open the drive and copy your music folders onto it. Sort them the way you like: by artist, by album, or in one big folder. When the copy finishes, eject the drive on your computer and unplug the cable. In Rockbox, open Files, walk to your folder and press Select/OK to play a song.</p>
+<p>If the copy feels slow in Default USB mode, or the computer does not show the player, the <a href="%stroubleshooting/">troubleshooting pages</a> list what to try, including <a href="%stroubleshooting/usb/">Alternative USB mode</a>.</p>''' % (up, up)
 
 # The set-up program follows the same numbers: firmware/poc/podium-conduit.c, system_min_mb().
 CARD_SIZES = 'The Linux part takes at least 2 GB on cards up to 32 GB, 4 GB on cards above 32 GB, and 8 GB on cards above 100 GB, and never more than half of the card.'
@@ -106,7 +112,7 @@ def updater_lander(firmware, colour, repo, tag):
             '<p><strong>This is iPod classic firmware.</strong> %s is made for iPod classic hardware. vPod lets that same firmware run on your Innioasis Y2, and Innioasis Updater CE installs it for you.</p>'
             '<p><strong>The card goes in last.</strong> Take it out before you install, and put it in when the player has started and asks for it. A new card is erased then, so copy your music off it first. A card that already holds a vPod is kept as it is.</p>'
             % firmware + steps % firmware + actions % (repo, tag, DISCORD_HREF)
-            + status % (firmware, PREVIEW_LINKS, NEW_ISSUE, DISCORD) + emulator_note() + '</div>')
+            + status % (firmware, PREVIEW_LINKS, NEW_ISSUE, DISCORD) + emulator_note() + usb_slow('../') + '</div>')
     steps = ('<p><strong>This preview is on GitHub.</strong> RepriseOS and Rockbox preview releases are available for the Innioasis Y2 in Innioasis Updater CE now. '
              '%s is not in Updater CE yet. Download this preview from its release below; more firmwares will land in Updater CE in the future.</p>')
     actions = ('<p class="updater-actions"><a class="go" href="%s/releases/tag/%s">Preview release</a> <a class="go" href="https://github.com/y1-community/repriseos-vpod/releases/tag/0.5.5">RepriseOS preview</a> '
@@ -117,7 +123,7 @@ def updater_lander(firmware, colour, repo, tag):
     return scene(colour, '<h2 class="left" id="get-it">Get this preview.</h2><div class="right big">'
         '<p><strong>This is iPod classic firmware.</strong> %s is made for iPod classic hardware. vPod lets that same firmware run on your Innioasis Y2.</p>'
         '<p><strong>The card goes in last.</strong> Take it out before you install, and put it in when the player has started and asks for it. A new card is erased then, so copy your music off it first. A card that already holds a vPod is kept as it is.</p>'
-        % firmware + steps % firmware + actions % (repo, tag, DISCORD_HREF) + status % (NEW_ISSUE, DISCORD) + emulator_note() + '</div>')
+        % firmware + steps % firmware + actions % (repo, tag, DISCORD_HREF) + status % (NEW_ISSUE, DISCORD) + emulator_note() + usb_slow('../') + '</div>')
 
 # Invite from Ryan Specter, checked 23 December 2026: Discord API guild "Innioasis / Timmkoo mod community".
 DISCORD_HREF = 'https://discord.gg/zHrT2zrcek'
@@ -334,7 +340,7 @@ day('computer', 'lime', 'The album you ripped at the&nbsp;weekend.', 'Plug in th
 <h2 id="stuck">When it stops&nbsp;answering</h2>
 <ol class="steps">
 <li><strong>Restart the iPod.</strong> Hold Menu/Back and Select/OK together, choose Restart iPod, and let it come back. Your music isn’t touched.</li>
-<li><strong>Wake the computer connection.</strong> If the computer doesn’t see the player, open the Quick Menu with Menu/Back and Select/OK together, choose USB, then Connect now. Try another cable too; many cables only carry power and keep quiet about the rest.</li>
+<li><strong>Wake the computer connection.</strong> If the computer doesn’t see the player, open the Quick Menu with Menu/Back and Select/OK together, choose USB, then Connect now. Try another cable too; many cables only carry power and keep quiet about the rest. If transfers are slow in Default mode, switch to Alternative USB mode in the same menu. <a href="../troubleshooting/usb/">How to switch</a>.</li>
 <li><strong>Still nothing?</strong> Hold Power for about 10 seconds to restart the Y2. Then press Power again to start it. Nothing on the card is changed.</li>
 </ol>
 <h2 id="hold">Hold and the power&nbsp;button</h2>
@@ -376,7 +382,7 @@ guide_lead(slug, name, line, 'onboard-card.png', 480, 360, 'New microSD Card: th
 <p>If the player is online it may offer a newer copy of the iPod software. Select is <strong>Install</strong>. Menu is <strong>Use this version</strong>. If a download fails, Select is <strong>Try Again</strong>. Menu is still <strong>Use this version</strong>.</p>
 <h2>It becomes an iPod</h2>
 <p>The apple appears. The iPod is awake now, and the first thing it wants to know is your language: turn the wheel to it and press Select/OK. The iPod speaks many languages. Iridium’s own screens, the set-up included, are in English only for now.</p>
-<p>Then its menu opens, and a silence that wants filling. <a href="../../sync/">Plug it into your computer</a> now, or let <a href="../../everyday/#youtube-music">YouTube Music</a> bring the first song.</p>
+<p>Then its menu opens, and a silence that wants filling. <a href="../../sync/">Plug it into your computer</a> now, or let <a href="../../everyday/#youtube-music">YouTube Music</a> bring the first song.</p>''' + usb_slow('../../') + '''
 <h2>You find the hidden door</h2>
 <p><strong>Hold Menu/Back and Select/OK together.</strong> Do it on any screen, even in the middle of a song. That is the Quick Menu. It works at any time and on every firmware. If you remember one thing from this first start, remember these two buttons.</p>
 <p>Bluetooth, Wi-Fi and Audio Output settings are in the Quick Menu, so you can join a network, connect headphones or pick a speaker without leaving what you were doing. Press Menu/Back to close it. The song never stopped.</p>
@@ -420,13 +426,14 @@ def EVERY_FIRMWARE(up):
 <h2>When something goes wrong</h2>
 <p><strong>It stopped answering.</strong> Hold Menu/Back and Select/OK together, then choose Restart iPod. Your music isn’t touched. If that doesn’t help, hold Power for about 10 seconds to restart the Y2. Then press Power again to start it.</p>
 <p><strong>The computer doesn’t see it.</strong> Open the Quick Menu with Menu/Back and Select/OK together, choose USB, then Connect now. Then try another cable. Many cables only carry power and keep quiet about it.</p>
-<p><strong>You’d like to begin again.</strong> Iridium’s Settings, Reset. <strong>Set up again</strong> runs the first-start questions and keeps your music. <strong>Erase microSD Card</strong> does not, and it will make sure you meant it.</p>''' % (up, up, up)
+<p><strong>Transfers feel slow in Default USB mode?</strong> Switch to Alternative USB mode in the Quick Menu, under USB. <a href="%stroubleshooting/usb/">How to switch, and what to expect</a>. <a href="%stroubleshooting/">Troubleshooting</a> covers the rest.</p>
+<p><strong>You’d like to begin again.</strong> Iridium’s Settings, Reset. <strong>Set up again</strong> runs the first-start questions and keeps your music. <strong>Erase microSD Card</strong> does not, and it will make sure you meant it.</p>''' % (up, up, up, up, up)
 
 page('guide/', 'Getting started: which firmware is on your Y2?', 'Getting started with an Innioasis Y2: choose RepriseOS, Rockbox, iPod classic, PodBox, RockPod or Iridium Full, and see only the steps for that one.', 'yellow',
 '''<section class="poster lead ask"><div class="in"><h1 class="left">Getting started.</h1><div class="right"><h2 id="pick">''' + QUESTION + '''</h2><p class="big">Pick it, and you see only what belongs to it.</p></div></div></section>
 ''' + pick_wall(lambda slug: slug + '/') +
 '''<article class="read">
-''' + emulator_note() + '''
+''' + emulator_note() + usb_slow('../') + '''
 <h2>Nothing on it yet?</h2>
 <p>Take RepriseOS if you like the iPod’s own menus, or Rockbox if you like your own folders. Both are in Innioasis Updater CE. <a href="../get/">How to get it</a> shows all six and how to install them.</p>
 <h2 id="card">What happens to the memory card</h2>
@@ -501,6 +508,7 @@ guide_lead('rockbox', 'Rockbox', 'Same player, same card questions, then a diffe
 <p>The Y2 has no separate Hold switch. A short press of <strong>Power</strong> turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press it again to unlock. Hold Power for about 10 seconds to restart the Y2.</p>
 <h2>When something sticks</h2>
 <p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then press Power again to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
+<p>Slow transfers or a computer that does not see the player? <a href="../../troubleshooting/">Troubleshooting</a> lists the fixes, including <a href="../../troubleshooting/usb/">Alternative USB mode</a>.</p>
 <p>For every Rockbox button, menu and step-by-step guide, see <a href="../../controls/#rockbox">Rockbox controls</a>, <a href="../../finding-your-way/#rockbox">Rockbox menus</a> and <a href="../../everyday/">everyday tasks with pictures</a>.</p>
 </article>''' +
 scene('yellow', '<h2 class="left">Once it is&nbsp;running.</h2>' + strip([
@@ -519,6 +527,7 @@ guide_lead('podbox', 'PodBox', 'PodBox is a Rockbox fork by <a href="https://git
 <p>You land in PodBox, not in Apple’s menus. Open Files, find a folder, play a song. The menus follow PodBox, so a setting you know from stock Rockbox may sit under a different heading.</p>
 <h2>Put music on it</h2>
 <p>Copy folders onto the iPod drive from your computer, eject, and play from Files. There is no need to build an iTunes library for this firmware.</p>
+<p>If the copy feels slow or the computer does not show the player, try <a href="../../troubleshooting/usb/">Alternative USB mode</a>. <a href="../../troubleshooting/">Troubleshooting</a> covers the rest.</p>
 <h2>The Y2 extras and the Quick Menu</h2>
 <p><strong>Bluetooth and Wi-Fi add-ons are a work in progress.</strong> On Rockbox builds that can load them, they are preview versions and may change. PodBox 26.12.19 has no Rockbox plugin loader, so it cannot load Rockbox plugins or our .rock add-ons at all.</p>
 <p><strong>The Quick Menu is always there.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. It opens over PodBox with Bluetooth, Wi-Fi and Audio Output settings inside. Turn the wheel to one, press Select/OK to open it, then press Menu/Back to close the menu and go back to your music.</p>
@@ -540,6 +549,7 @@ guide_lead('rockpod', 'RockPod', 'RockPod is a Rockbox fork by <a href="https://
 <p>RockPod greets you with its own menus. Files is still the honest way in: open a folder, press Select/OK, listen. Themes and plugins follow RockPod, not Apple’s Settings list.</p>
 <h2>Put music on it</h2>
 <p>Copy folders onto the iPod drive, eject, and play them from Files. Keep the folders named the way you like them. RockPod does not need an iTunes library to start.</p>
+<p>If the copy feels slow or the computer does not show the player, try <a href="../../troubleshooting/usb/">Alternative USB mode</a>. <a href="../../troubleshooting/">Troubleshooting</a> covers the rest.</p>
 <h2>The Y2 extras and the Quick Menu</h2>
 <p><strong>Bluetooth and Wi-Fi add-ons are a work in progress.</strong> They may still change, and not every build carries them yet. When they are present, look under Plugins, then Applications. YouTube Music stands there as well.</p>
 <p><strong>The Quick Menu always works.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. Bluetooth, Wi-Fi and Audio Output settings are in that menu. Turn the wheel to one, press Select/OK to open it, then press Menu/Back to close the menu and go back to your music.</p>
@@ -557,6 +567,7 @@ lead('Plug it&nbsp;in.', 'Your computer says hello to an iPod. The iPod says hel
 '''<section class="poster" id="ipod" data-for="ipod" data-poster="night"><div class="in"><h2>Which computer is on your&nbsp;desk?</h2>
 <ul class="hosts pick"><li><a href="#mac">A Mac</a></li><li><a href="#windows">Windows</a></li><li><a href="#linux">Linux</a></li></ul></div></section>
 <article class="read" data-for="ipod">
+''' + usb_slow('../') + '''
 <h2 id="mac">On a Mac</h2>
 <p>Since 2019 there’s no iTunes on a Mac. Its work was split in two: the Music app keeps your songs, and Finder puts them on the iPod.</p>
 <ol class="steps"><li>Put your songs or your ripped CDs into the <strong>Music</strong> app, as always.</li><li>Plug in the player. Open a <strong>Finder</strong> window. Your iPod is in the list on the left, by the name you gave it.</li><li>Click it, open the <strong>Music</strong> tab, tick <strong>Sync music</strong>, and choose everything or just a few albums.</li><li>Press <strong>Apply</strong>. When it’s done, click the small eject sign next to the name. Then unplug.</li></ol>
@@ -569,9 +580,9 @@ lead('Plug it&nbsp;in.', 'Your computer says hello to an iPod. The iPod says hel
 <ol class="steps"><li>Plug in and open <strong>Rhythmbox</strong>. The iPod is in the list on the left.</li><li>Drag songs onto it.</li><li>Right-click it, choose Eject.</li></ol>
 <p>Rather not use a music program at all? Open the player like a memory stick and drop files into its <strong>Music</strong> folder. The next time the iPod starts, they’re in the library.</p>
 </article>''' +
-scene('yellow', '<h2 class="left">Two ways to pick up the&nbsp;phone.</h2><div class="right big"><p>When your computer calls, somebody on the player has to answer. Normally the iPod’s own software does, just like the real thing. That is called <strong>Default</strong>.</p><p>If your computer and the iPod can’t agree on something, switch to <strong>Alternative</strong> in the Quick Menu, under USB. Now the iPod takes a nap and Linux answers for it, in the same voice, with the same music.</p>' + ('' if works('Alternative USB mode') else '<p>That second way has a <a href="../progress/#limits">known problem</a> today. Try the first one first.</p>') + '</div>', 'ipod') +
+scene('yellow', '<h2 class="left">Two ways to pick up the&nbsp;phone.</h2><div class="right big"><p>When your computer calls, somebody on the player has to answer. Normally the iPod’s own software does, just like the real thing. That is called <strong>Default</strong>.</p><p><strong>Transfers feel slow in Default?</strong> Switch to <strong>Alternative</strong> in the Quick Menu, under USB. The iPod takes a nap and Linux answers for it, in the same voice, with the same drive.</p><p><a href="../troubleshooting/usb/">How Alternative USB mode works, and what to expect</a>.</p>' + ('' if works('Alternative USB mode') else '<p>Alternative USB mode has a <a href="../progress/#limits">known problem</a> today. If it does not work for you, switch back to Default.</p>') + '</div>', 'ipod') +
 '''<article class="read" id="rockbox" data-for="rockbox">
-<h2>Rockbox, PodBox and RockPod</h2>''' + rockbox_music('../') + '''
+<h2>Rockbox, PodBox and RockPod</h2>''' + rockbox_music('../') + usb_slow('../') + '''
 </article>
 <article class="read">
 <h2>The card format</h2>
@@ -582,6 +593,7 @@ scene('yellow', '<h2 class="left">Two ways to pick up the&nbsp;phone.</h2><div c
 <p>Did it anyway? We all do. Plug it back in, choose <strong>Connect now</strong> in the Quick Menu, and eject properly this time.</p>
 <h2>Before you plug it in</h2>
 <p><a href="../progress/#limits">Known problems today</a> is a short list. Read it first, above all with Rockbox, PodBox or RockPod on the player.</p>
+<p>Slow transfers in Default mode? <a href="../troubleshooting/usb/">Switch to Alternative USB mode</a>. More help is in <a href="../troubleshooting/">Troubleshooting</a>.</p>
 </article>''' +
 onward('night', 'how-it-was-built/', 'All of this took a while.', 'How it was made.'), head=route('parts', 'repriseos'))
 
@@ -839,11 +851,11 @@ scene('pink', '<h2 class="off" id="why-iridium">Why is Iridium Full&nbsp;last?</
 '''<section class="poster" data-poster="paper"><div class="read">
 <h2 id="preview">Preview development builds</h2>
 <p>These are the iPod Classic firmwares available to install on an Innioasis Y2, listed as preview development builds for testers. <strong>RepriseOS and Rockbox preview releases are available in Innioasis Updater CE now.</strong> Preview builds for PodBox, RockPod, iPod classic and Iridium Full are on GitHub; more firmwares will land in Updater CE in the future. Each firmware has its own repository and release notes. Report issues by opening a new issue on <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">ryan-specter/y2linux-vpod</a>.</p>
-''' + preview_notes() + '''
+''' + preview_notes() + usb_slow('../') + '''
 <p>These are previews, not finished releases. The release notes say what changed and what was tested. <a href="../progress/">What works so far</a> has a line for every feature.</p>
 <div class="aside"><p><strong>Before any install:</strong> copy your music and anything else you care about off the Y2 and off the microSD card. Then take the card out. It goes in again when the player has started: <a href="#card-wipe">what happens to the card</a>. Keep the player on charge. Do not unplug it while Updater is writing. The first boot can take longer than usual.</p></div>
 <h2>If something goes wrong</h2>
-<p>If the player does not answer, hold Power for about 10 seconds to restart the Y2, then press Power again to start it. If Updater cannot see it, try another USB cable or port and keep the player plugged in while Updater looks. The <a href="../guide/">Getting started</a> page and <a href="../examples/">Everyday examples</a> have the rest of the small answers.</p>
+<p>If the player does not answer, hold Power for about 10 seconds to restart the Y2, then press Power again to start it. If Updater cannot see it, try another USB cable or port and keep the player plugged in while Updater looks. Slow transfers afterwards have their own fix: <a href="../troubleshooting/usb/">Alternative USB mode</a>. More help is in <a href="../troubleshooting/">Troubleshooting</a>, the <a href="../guide/">Getting started</a> page and <a href="../examples/">Everyday examples</a>.</p>
 <p>Questions, bugs and kind words belong in a <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">new issue</a> on ryan-specter/y2linux-vpod. Bring the firmware name and version when you write.</p>
 </div></section>''' +
 scene('yellow', '<h2 class="off">That is the whole&nbsp;path.</h2><div class="off big"><p>Choose <strong>RepriseOS</strong> or <strong>Rockbox</strong> in Innioasis Updater CE, click Install, and let it finish. For the other firmwares, use a preview build from GitHub. When the player has started, put the microSD card in and follow the questions. More firmwares will land in Updater CE later. Report issues, and decide which firmware fits your pocket.</p><p class="updater-actions"><a class="go" href="#preview">Try a preview build</a> <a class="go" href="https://discord.gg/zHrT2zrcek">Discord</a> <a class="go" href="../guide/">Getting started</a></p></div>'))
@@ -898,7 +910,7 @@ scene('cyan', '''<div class="left"><h1>Two ways to get the iPod look on a&nbsp;Y
 <tr><th>Linux programs inside extensions</th><td>Android apps, not RepriseOS Linux payloads</td><td>Extension releases can carry a tar.gz of programs, scripts and dependencies that self-stage, restore after a rootfs update and back up old files</td></tr>
 <tr><th>Rockbox add-ons</th><td>No Rockbox</td><td>Our .rock add-ons install into every .rockbox and .rockbox-* profile whose build has a plugin loader; PodBox 26.12.19 has none. The Bluetooth and Wi-Fi add-ons are a work in progress; the Quick Menu opens with Menu/Back + Select/OK at any time on any firmware</td></tr>
 <tr><th>Click-wheel games and homebrew</th><td>Depends on what apps the launcher offers; not the iPod game catalog</td><td>Click-wheel games from our repository plus RepriseOS homebrew games and apps from the same catalog as the desktop installer</td></tr>
-<tr><th>Finder, iTunes, Apple Devices and Rhythmbox sync</th><td>Android file transfer is not the iPod firmware's USB stack; check Classy's docs for its transfer options</td><td>Yes, as a real iPod, through Default passthrough. Alternative USB mode has a <a href="../progress/#limits">known problem</a> today</td></tr>
+<tr><th>Finder, iTunes, Apple Devices and Rhythmbox sync</th><td>Android file transfer is not the iPod firmware's USB stack; check Classy's docs for its transfer options</td><td>Yes, as a real iPod, through Default passthrough. If Default feels slow, <a href="../troubleshooting/usb/">switch to Alternative USB mode</a>; it has a <a href="../progress/#limits">known problem</a> today</td></tr>
 <tr><th>Menus, Cover Flow and wheel</th><td>Recreated in Android</td><td>Drawn and handled by the actual firmware</td></tr>
 <tr><th>Bluetooth and Wi-Fi hardware</th><td>Android platform features; use depends on the launcher</td><td>Y2 radio services exposed to the guest through extensions and Quick Menu; Bluetooth has a <a href="../progress/#limits">known problem</a> today</td></tr>
 <tr><th>YouTube Music</th><td>Depends on which Android apps are installed</td><td>Our YouTube Music extension and its Linux helper download songs and whole playlists into the iPod’s own library</td></tr>
