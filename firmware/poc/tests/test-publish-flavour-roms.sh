@@ -269,6 +269,19 @@ fi
 grep -q "has not been flashed to a Y2 yet" "$tmp/out" || fail "no reason for the refusal"
 [ ! -s "$STUB_GH_LOG" ] || fail "an unflashed zip invoked gh"
 
+# --- 6c. --allow-unflashed waives the flash gate (owner waiver) -------------
+reset_stub
+FLASHED_ROMS=/dev/null sh "$real_tool" --dir "$custom" --only podbox-vpod --no-mirrors \
+    --allow-unflashed > "$tmp/out" 2>&1 || {
+    cat "$tmp/out" >&2
+    fail "--allow-unflashed run failed"
+}
+assert_uploaded_repo y1-community/podbox-vpod 26.12.19 "$custom/PodBox-1.0.0-beta.9.3.71-r2-first-flash.zip"
+upload_count=$(grep -c '^release upload ' "$STUB_GH_LOG" || :)
+[ "$upload_count" = 1 ] || fail "expected 1 upload with --allow-unflashed, got $upload_count"
+grep -q "warning: y1-community/podbox-vpod 26.12.19 is published without a Y2 flash line" "$tmp/out" ||
+    fail "missing owner-waiver warning for --allow-unflashed"
+
 # --- 7. Error cases: missing dir, missing zip, ambiguous multi-match zip ----
 reset_stub
 if sh "$real_tool" --dir "$tmp/no-such-dir" > "$tmp/out" 2>&1; then
