@@ -2046,7 +2046,7 @@ int s5l8702_hold_on(void) {
 /* Persist the host clock to the hardware RTC without delaying the guest's
  * USB transfer: double-fork so no zombie is left and the runner keeps
  * servicing SCSI while hwclock runs. */
-static void host_clock_save_rtc(void) {
+void host_clock_save_rtc(void) {
     pid_t p = fork();
     if (p == 0) {
         setsid();
@@ -2068,7 +2068,7 @@ static void host_clock_save_rtc(void) {
 /* Ask the network time helper to resync after an iTunes clock set. Fresh
  * BusyBox ntpd steps at once from its first reply; double-fork so the USB
  * transfer is not delayed and no zombie is left. */
-static void host_time_sync_request(void) {
+void host_time_sync_request(void) {
     if (access("/usr/bin/iridium-time-sync", X_OK) != 0)
         return;
     pid_t p = fork();
@@ -5511,6 +5511,37 @@ void s5l8702_wheel_poll(uint64_t now_us) {
 
 /* ---------- I2C0 + PCF50635 + CS42L55 ---------- */
 
+/* A guest sets the PCF50635 calendar by writing the seven registers
+ * 0x59..0x5f, with the year last (0x5f). Rockbox, RepriseOS and the Apple
+ * power driver all read and write this window. Treat the completed write as
+ * a real clock set: update the host clock, save it to the hardware RTC and
+ * ask the network time helper to resync ntpd. Reads return host local time,
+ * so the guest sees the new clock at once and follows a later NTP step. */
+static void pmu_rtc_write(uint8_t reg, uint8_t val) {
+    s5l.pmu[reg] = val;
+    if (reg != 0x5fu)
+        return;
+    time_t epoch = 0;
+    if (!host_clock_pmu_local_epoch(&s5l.pmu[0x59], &epoch)) {
+        fprintf(stderr, "s5l8702: guest RTC write ignored: invalid calendar\n");
+        return;
+    }
+    struct timespec ts = { .tv_sec = epoch, .tv_nsec = 0 };
+    if (clock_settime(CLOCK_REALTIME, &ts) != 0) {
+        fprintf(stderr, "s5l8702: guest RTC could not set host clock: %s\n",
+                strerror(errno));
+        return;
+    }
+    struct tm tm;
+    if (localtime_r(&epoch, &tm))
+        fprintf(stderr, "s5l8702: host clock set from guest RTC: "
+                "%04d-%02d-%02d %02d:%02d:%02d local -> UTC %lld\n",
+                tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                tm.tm_hour, tm.tm_min, tm.tm_sec, (long long)epoch);
+    host_clock_save_rtc();
+    host_time_sync_request();
+}
+
 static void pmu_write(uint8_t reg, uint8_t val) {
     /* Read-only PCF50635 status, interrupt-pending, ADC result, and hold GPIO
      * registers must never be clobbered by guest writes or stale bus bytes. */
@@ -5518,6 +5549,10 @@ static void pmu_write(uint8_t reg, uint8_t val) {
         reg == 0x4cu || reg == 0x4du ||
         (reg >= 0x55u && reg <= 0x57u) || reg == 0x85u || reg == 0x87u)
         return;
+    if (reg >= 0x59u && reg <= 0x5fu) {
+        pmu_rtc_write(reg, val);
+        return;
+    }
     s5l.pmu[reg] = val;
     if (reg == 0x54u && (val & 1u)) {
         pmu_update_battery();
@@ -5749,6 +5784,21 @@ void s5l8702_pmu_tick(void) {
     pmu_cable_edge();
     uart0_pump();
     word_watch_tick();
+
+    /* Keep network time correcting the host (and through the host clock, the
+     * guest) while a guest runs. The helper restarts busybox ntpd when the
+     * network is Online, so a fresh daemon steps at once and a daemon that
+     * exited is replaced; it stops ntpd when Offline and lets the platform
+     * start it at the next Online change. One minute after start, then every
+     * 15 minutes. */
+    static uint64_t next_time_sync_us;
+    uint64_t time_now = wheel_host_us();
+    if (next_time_sync_us == 0) {
+        next_time_sync_us = time_now + 60ull * 1000000ull;
+    } else if (time_now >= next_time_sync_us) {
+        next_time_sync_us = time_now + 900ull * 1000000ull;
+        host_time_sync_request();
+    }
 }
 
 static uint8_t pmu_read(uint8_t reg) {

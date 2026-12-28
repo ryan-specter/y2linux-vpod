@@ -4,7 +4,8 @@
 # Notes must say which Colima and Y2 rows actually ran. A zip that has no line
 # in docs/evidence/flashed-roms.txt (flashed to a Y2 and started) is refused,
 # unless --allow-unflashed is given for an owner waiver; the notes must then say
-# what was not tested on a Y2.
+# what was not tested on a Y2. Every notes file must say that the user is
+# testing a brand new emulator and give the GitHub issue link and Discord invite.
 #
 # Usage: tools/publish-flavour-roms.sh [options] [DIR]
 set -eu
@@ -156,6 +157,19 @@ resolve_zip() {
     printf '%s\n' "$1"
 }
 
+check_notes() {      # NOTES_FILE
+    n_file=$1
+    [ -f "$n_file" ] || return 0
+    grep -q 'Preview development build' "$n_file" ||
+        die "notes $n_file must start with Preview development build"
+    grep -qi 'brand new emulator' "$n_file" ||
+        die "notes $n_file must say that the user is testing a brand new emulator"
+    grep -q 'https://github.com/ryan-specter/y2linux-vpod/issues/new' "$n_file" ||
+        die "notes $n_file must give the GitHub issue link"
+    grep -q 'https://discord.gg/zHrT2zrcek' "$n_file" ||
+        die "notes $n_file must give the Discord invite link"
+}
+
 matched=0
 flashed=${FLASHED_ROMS:-$root/docs/evidence/flashed-roms.txt}
 preflight() {        # REPO TAG SLUG MIRROR
@@ -164,6 +178,9 @@ preflight() {        # REPO TAG SLUG MIRROR
     matched=$((matched + 1))
     zip=$(resolve_zip "$slug")
     sha=$(shasum -a 256 "$zip" | awk '{print $1}')
+    if [ -n "$notes_dir" ]; then
+        check_notes "$notes_dir/${repo##*/}.md"
+    fi
     # A zip writes the boot logo and the whole system: it goes out only after
     # it was flashed to a real Y2 and started there. One line per zip. The
     # owner can waive this for one release with --allow-unflashed; the release
@@ -208,6 +225,7 @@ publish() {          # REPO TAG SLUG MIRROR
     if [ -n "$notes_dir" ]; then
         notes_file="$notes_dir/${repo##*/}.md"
         if [ -f "$notes_file" ]; then
+            check_notes "$notes_file"
             echo "notes $repo $tag ($notes_file)"
             gh release edit "$tag" -R "$repo" --notes-file "$notes_file"
         fi

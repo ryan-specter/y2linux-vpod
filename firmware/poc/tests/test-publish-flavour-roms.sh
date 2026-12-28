@@ -194,7 +194,7 @@ sh "$real_tool" --dir "$custom" --mirrors > "$tmp/out" 2>&1 || {
     fail "--dir --mirrors run failed"
 }
 assert_uploaded_repo y1-community/repriseos-vpod 0.5.5 "$custom/RepriseOS-1.0.0-beta.9.3.71-r2-first-flash.zip"
-assert_uploaded_repo y1-community/rockbox-vpod 4.0 "$custom/Rockbox-6G-1.0.0-beta.9.3.71-r2-first-flash.zip"
+assert_uploaded_repo ryan-specter/Y2-Rockbox 4.0 "$custom/Rockbox-6G-1.0.0-beta.9.3.71-r2-first-flash.zip"
 assert_uploaded_repo y1-community/podbox-vpod 26.12.19 "$custom/PodBox-1.0.0-beta.9.3.71-r2-first-flash.zip"
 assert_uploaded_repo y1-community/rockpod-vpod 5.5 "$custom/RockPod-1.0.0-beta.9.3.71-r2-first-flash.zip"
 assert_uploaded_repo y1-community/ipod-classic-vpod 2.0.5 "$custom/iPod-Classic-1.0.0-beta.9.3.71-r2-first-flash.zip"
@@ -226,8 +226,14 @@ mirror_count=$(grep -c '^workflow run ' "$STUB_GH_LOG" || :)
 # --- 5. --only filtering + --notes-dir release edit -------------------------
 notes=$tmp/notes
 mkdir -p "$notes"
-printf '%s\n' 'Test notes for RepriseOS.' > "$notes/repriseos-vpod.md"
-printf '%s\n' 'Test notes for Iridium.' > "$notes/y2linux-vpod.md"
+printf '%s\n' 'Preview development build. Not a finished release.' \
+    'You are testing a brand new emulator.' \
+    'GitHub: https://github.com/ryan-specter/y2linux-vpod/issues/new' \
+    'Discord: https://discord.gg/zHrT2zrcek' > "$notes/repriseos-vpod.md"
+printf '%s\n' 'Preview development build. Not a finished release.' \
+    'You are testing a brand new emulator.' \
+    'GitHub: https://github.com/ryan-specter/y2linux-vpod/issues/new' \
+    'Discord: https://discord.gg/zHrT2zrcek' > "$notes/y2linux-vpod.md"
 
 reset_stub
 sh "$real_tool" --dir "$custom" --only repriseos-vpod --notes-dir "$notes" --mirrors > "$tmp/out" 2>&1 || {
@@ -252,6 +258,18 @@ sh "$real_tool" --dir "$custom" --only podbox-vpod --notes-dir "$notes" > "$tmp/
 if grep -q '^release edit ' "$STUB_GH_LOG"; then
     fail "unexpected gh release edit when podbox-vpod.md is absent"
 fi
+
+# Notes that do not say how to report an issue are refused before any gh call.
+bad_notes=$tmp/bad-notes
+mkdir -p "$bad_notes"
+printf '%s\n' 'Preview development build. Not a finished release.' \
+    'Test notes without the reporting block.' > "$bad_notes/podbox-vpod.md"
+reset_stub
+if sh "$real_tool" --dir "$custom" --only podbox-vpod --notes-dir "$bad_notes" > "$tmp/out" 2>&1; then
+    fail "notes without the reporting block were accepted"
+fi
+grep -q "brand new emulator" "$tmp/out" || fail "no reason for the notes refusal"
+[ ! -s "$STUB_GH_LOG" ] || fail "bad notes invoked gh"
 
 # --- 6. --dry-run validates without calling gh ------------------------------
 reset_stub

@@ -1508,38 +1508,44 @@ static void test_classic_media_prewarm(void)
     printf("PASS: classic media prewarm fills the page cache\n");
 }
 
-/* A panel opened on fbdev composes into a RAM shadow buffer and panel_present()
- * copies it to the mapped fb0. A pipe stands in for fbdev here, so
- * FBIO_WAITFORVSYNC fails (ENOTTY) and the copy still puts the whole frame on
- * the mapping; a pan-only path would leave the mapping unchanged. */
-static void test_shadow_frame_copied_to_panel(void)
+/* A removed evdev node reports POLLHUP forever. inputs_poll must close and
+ * drop it instead of returning at once on every pass (the busy loop that
+ * froze the interface and stuttered audio on the Y2). */
+static void test_dead_input_is_removed(void)
 {
-    enum { W = 8, H = 4, BYTES = W * H * 4 };
-    static uint32_t mapping[W * H], shadow[W * H];
-    struct panel panel;
-    int fds[2];
+    struct inputs in;
+    struct runtime rt;
+    int p[2];
 
-    expect(pipe(fds) == 0, "a pipe for the fake fbdev");
-    for (int i = 0; i < W * H; i++) {
-        mapping[i] = 0x00112233u;
-        shadow[i] = 0x00445566u;
+    memset(&in, 0, sizeof in);
+    memset(in.fd, -1, sizeof in.fd);
+    memset(&rt, 0, sizeof rt);
+    if (pipe(p) < 0) {
+        printf("FAIL: dead input pipe: %s\n", strerror(errno));
+        exit(1);
     }
-    memset(&panel, 0, sizeof panel);
-    panel.fd = fds[0];
-    panel.mapping = (uint8_t *)mapping;
-    panel.mapping_bytes = BYTES;
-    panel.pixels = shadow;
-    panel.shadow = (uint8_t *)shadow;
-    panel.width = W;
-    panel.height = H;
-    panel.stride = W * 4;
-    panel_present(&panel);
-    expect(memcmp(mapping, shadow, BYTES) == 0,
-           "the shadow frame is copied to the mapped panel");
-    expect(fcntl(fds[0], F_GETFD) >= 0, "the panel fd stays open after a present");
-    close(fds[0]);
-    close(fds[1]);
-    printf("PASS: shadow frame is copied to the mapped panel\n");
+    int fl = fcntl(p[0], F_GETFL, 0);
+    if (fl >= 0)
+        fcntl(p[0], F_SETFL, fl | O_NONBLOCK);
+    in.fd[0] = p[0];
+    snprintf(in.name[0], sizeof in.name[0], "dead-node");
+    in.count = 1;
+    close(p[1]);
+    inputs_poll(&in, &rt, 0);
+    if (in.count != 0) {
+        printf("FAIL: dead input node was not removed\n");
+        exit(1);
+    }
+    if (fcntl(p[0], F_GETFD) >= 0) {
+        printf("FAIL: dead input fd was not closed\n");
+        exit(1);
+    }
+    inputs_poll(&in, &rt, 0);
+    if (in.count != 0) {
+        printf("FAIL: empty input set changed\n");
+        exit(1);
+    }
+    printf("PASS: dead input node is closed and removed\n");
 }
 
 int main(void)
@@ -1587,7 +1593,7 @@ int main(void)
         return 1;
     }
 
-    test_shadow_frame_copied_to_panel();
+    test_dead_input_is_removed();
     test_card_boot_sector_fingerprint();
     test_classic_media_prewarm();
     test_persistent_performance_flags();

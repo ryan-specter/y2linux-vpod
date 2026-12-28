@@ -187,6 +187,13 @@ int s5l8702_hold_on(void);
  * helper to resync, both in the background. */
 int s5l8702_clock_from_write_buffer(const uint8_t payload[12]);
 
+/* Save the host clock to the hardware RTC (hwclock -w -u) and ask the network
+ * time helper to resync ntpd. Both double-fork, so the caller never waits on
+ * the child and no descriptor leaks into the daemon. Shared by the PMU clock
+ * set paths of both machine models (s5l8702.c and dev_i2c.c). */
+void host_clock_save_rtc(void);
+void host_time_sync_request(void);
+
 void s5l8702_status(char *buf, int len);
 /* Guest accesses to the DWC2 window since reset: 0 = reads, non-zero = writes.
  * A guest that never touches its controller cannot enumerate. */

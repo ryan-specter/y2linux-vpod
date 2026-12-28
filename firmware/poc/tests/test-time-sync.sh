@@ -32,7 +32,7 @@ run_sync() {
 printf '{"schema":1,"state":"Online"}\n' > "$network"
 run_sync
 [ "$(cat "$calls")" = "$(printf 'stop\nstart')" ] || fail "online call order: $(cat "$calls")"
-grep -q 'restarted ntpd for an immediate network sync' "$log" || fail "online log"
+grep -q 'clock set; restarted ntpd for an immediate network sync' "$log" || fail "online log"
 
 # 2. Online with a space after the colon (the other JSON shape).
 printf '{"state": "Online"}\n' > "$network"
@@ -43,7 +43,7 @@ run_sync
 printf '{"schema":1,"state":"Offline"}\n' > "$network"
 run_sync
 [ "$(cat "$calls")" = "stop" ] || fail "offline calls: $(cat "$calls")"
-grep -q 'stopped ntpd so a fresh one starts when Online' "$log" || fail "offline log"
+grep -q 'clock set while offline; stopped ntpd so a fresh one starts when Online' "$log" || fail "offline log"
 
 # 4. Missing network file is offline, not a crash.
 rm -f "$network"

@@ -52,6 +52,8 @@ static void expect_bad(const char *name, const uint8_t p[12])
 
 int main(void)
 {
+    setenv("TZ", "UTC", 1);
+    tzset();
     uint8_t p[12];
     /* 2024-03-10 01:30:00, UTC-5 (offset -20 qh), US DST flag 0. */
     put(p, 2024, 69, -20, 1, 30, 0, 0);
@@ -109,6 +111,50 @@ int main(void)
         host_clock_pmu_bcd(0, 0, NULL)) {
         fprintf(stderr, "FAIL guest RTC accepted an invalid register\n");
         fails++;
+    }
+
+    /* Guest-written PCF50635/PCF50605 calendar bytes -> epoch (local and UTC). */
+    {
+        const uint8_t ok[7] = {0x00, 0x00, 0x10, 0x01, 0x28, 0x12, 0x26};
+        const uint8_t leap[7] = {0x00, 0x00, 0x12, 0x04, 0x29, 0x02, 0x24};
+        const uint8_t bad_year[7] = {0x00, 0x00, 0x10, 0x01, 0x28, 0x12, 0x19};
+        const uint8_t bad_feb[7] = {0x00, 0x00, 0x10, 0x01, 0x29, 0x02, 0x26};
+        const uint8_t bad_day[7] = {0x00, 0x00, 0x10, 0x01, 0x32, 0x12, 0x26};
+        const uint8_t bad_mon[7] = {0x00, 0x00, 0x10, 0x01, 0x28, 0x13, 0x26};
+        const uint8_t bad_hour[7] = {0x00, 0x00, 0x24, 0x01, 0x28, 0x12, 0x26};
+        const uint8_t bad_sec[7] = {0x60, 0x00, 0x10, 0x01, 0x28, 0x12, 0x26};
+        const uint8_t bad_bcd[7] = {0x0a, 0x00, 0x10, 0x01, 0x28, 0x12, 0x26};
+        time_t ep = 0;
+        if (!host_clock_pmu_local_epoch(ok, &ep) || (long long)ep != 1798452000LL) {
+            fprintf(stderr, "FAIL guest RTC set local: ok=%d got=%lld\n",
+                    host_clock_pmu_local_epoch(ok, &ep), (long long)ep);
+            fails++;
+        }
+        if (!host_clock_pmu_utc_epoch(ok, &ep) || (long long)ep != 1798452000LL) {
+            fprintf(stderr, "FAIL guest RTC set UTC: got=%lld\n", (long long)ep);
+            fails++;
+        }
+        if (!host_clock_pmu_utc_epoch(leap, &ep) || (long long)ep != 1709208000LL) {
+            fprintf(stderr, "FAIL guest RTC leap day: got=%lld\n", (long long)ep);
+            fails++;
+        }
+        const uint8_t *bad[] = {bad_year, bad_feb, bad_day, bad_mon,
+                                bad_hour, bad_sec, bad_bcd};
+        for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            ep = 123;
+            if (host_clock_pmu_local_epoch(bad[i], &ep) ||
+                host_clock_pmu_utc_epoch(bad[i], &ep)) {
+                fprintf(stderr, "FAIL guest RTC accepted invalid calendar %zu\n", i);
+                fails++;
+            }
+        }
+        if (host_clock_pmu_local_epoch(NULL, &ep) ||
+            host_clock_pmu_local_epoch(ok, NULL) ||
+            host_clock_pmu_utc_epoch(NULL, &ep) ||
+            host_clock_pmu_utc_epoch(ok, NULL)) {
+            fprintf(stderr, "FAIL guest RTC accepted NULL\n");
+            fails++;
+        }
     }
 
     /* Wall-clock step detector for guest RTC offsets. */

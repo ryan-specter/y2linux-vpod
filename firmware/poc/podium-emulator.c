@@ -618,7 +618,6 @@ struct panel {
     uint8_t *mapping;
     size_t mapping_bytes;
     uint32_t *pixels;
-    uint8_t *shadow;        /* off-screen frame; panel_present copies it at vblank */
     int width;
     int height;
     int stride;
@@ -895,41 +894,25 @@ static int panel_open(struct panel *panel, const char *path)
     }
     panel->pixels = (uint32_t *)panel->mapping;
     /* mediatekdrmfb exposes one 480x360 scanout buffer (yres_virtual ==
-     * yres), so FBIOPAN_DISPLAY cannot show a second buffer. Compose into RAM
-     * and copy to fb0 at vertical blanking: the panel must never scan the
-     * 15-18 ms CPU scale while it is half drawn. Allocation failure keeps the
-     * direct mapping as the fallback. */
-    panel->shadow = calloc(1, panel->mapping_bytes);
-    if (panel->shadow)
-        panel->pixels = (uint32_t *)panel->shadow;
+     * yres), so FBIOPAN_DISPLAY cannot show a second buffer. The CPU scaler
+     * writes straight to the mapping as before: the r14 shadow buffer with a
+     * blocking FBIO_WAITFORVSYNC on every present added up to a panel frame of
+     * wait plus a 691 KB copy per frame and starved the guest (audio stutter
+     * and frozen input on the Y2). */
     logline("panel: %dx%d stride %d bpp 32", panel->width, panel->height,
             panel->stride);
     return 0;
 }
 
-/* Present the composed frame. With a shadow buffer, wait for vertical
- * blanking and copy the whole frame to the mapped fb0 in one burst; without
- * one (headless panel or host tests) keep the old FBIOPAN_DISPLAY path. */
+/* Ask fbdev to present the mapped pixels. Never blocks on vertical blanking:
+ * the r14 shadow copy waited in FBIO_WAITFORVSYNC and copied 691 KB on every
+ * present, which stalled the presenter and starved the guest on the Y2. */
 static void panel_present(struct panel *panel)
 {
+    struct fb_var_screeninfo var = panel->var;
+
     if (panel->fd < 0)
         return;
-    if (panel->shadow) {
-        static int vsync_warned;
-        int zero = 0;
-
-        /* drm_fb_helper_ioctl implements only FBIO_WAITFORVSYNC. Starting the
-         * 691 KB copy at blanking keeps it ahead of the panel scan, unlike the
-         * 15-18 ms scaler writes that used to race the beam. */
-        if (ioctl(panel->fd, FBIO_WAITFORVSYNC, &zero) < 0 && !vsync_warned) {
-            vsync_warned = 1;
-            logline("panel: FBIO_WAITFORVSYNC failed (%s); copying without vsync",
-                    strerror(errno));
-        }
-        memcpy(panel->mapping, panel->shadow, panel->mapping_bytes);
-        return;
-    }
-    struct fb_var_screeninfo var = panel->var;
     var.activate = FB_ACTIVATE_NOW;
     if (ioctl(panel->fd, FBIOPAN_DISPLAY, &var) < 0)
         logline("panel: pan failed: %s", strerror(errno));
@@ -1092,7 +1075,6 @@ static void panel_close(struct panel *panel)
     }
     if (panel->gpu)
         iridium_gpu_close(panel->gpu);
-    free(panel->shadow);
     if (panel->mapping) {
         if (panel->headless)
             free(panel->mapping);
@@ -2308,9 +2290,12 @@ static void panel_state_write(struct panel *panel, struct runtime *rt)
     int off = guest_screen_off();
     unsigned int fb_hash = 0;
     if (panel->pixels) {
+        /* Sample every 16th pixel: the old full-frame loop read all 172,800
+         * pixels on the main thread every 500 ms and stalled input polling. */
         const unsigned int *pp = panel->pixels;
         unsigned int h = 2166136261u;
-        for (size_t i = 0; i < (size_t)panel->width * (size_t)panel->height; i++)
+        size_t count = (size_t)panel->width * (size_t)panel->height;
+        for (size_t i = 0; i < count; i += 16)
             h = (h ^ (pp[i] & 0xffffffu)) * 16777619u;
         fb_hash = h;
     }
@@ -3011,25 +2996,52 @@ static void inputs_read_fd(int fd, struct runtime *runtime)
     }
 }
 
-/* Poll every input node for up to timeout_ms and translate what arrived. */
+/* Close and forget one input node. Swapping the last node into its slot keeps
+ * the poll array compact, so a removed evdev cannot keep waking the loop with
+ * POLLHUP and starve the guest. */
+static void inputs_remove(struct inputs *inputs, int idx)
+{
+    if (idx < 0 || idx >= inputs->count)
+        return;
+    logline("input %s removed (device gone)", inputs->name[idx]);
+    if (inputs->fd[idx] >= 0)
+        close(inputs->fd[idx]);
+    inputs->count--;
+    if (idx != inputs->count) {
+        inputs->fd[idx] = inputs->fd[inputs->count];
+        memcpy(inputs->name[idx], inputs->name[inputs->count],
+               sizeof(inputs->name[idx]));
+    }
+    inputs->fd[inputs->count] = -1;
+    inputs->name[inputs->count][0] = '\0';
+}
+
+/* Poll every input node for up to timeout_ms and translate what arrived. A
+ * node that disappeared (POLLHUP, POLLERR or POLLNVAL) is closed and removed:
+ * leaving it in the set makes poll return at once on every pass. */
 static void inputs_poll(struct inputs *inputs, struct runtime *runtime,
                         int timeout_ms)
 {
     struct pollfd fds[MAX_INPUTS];
     int ready;
+    int count = inputs->count;
 
-    for (int i = 0; i < inputs->count; i++) {
+    for (int i = 0; i < count; i++) {
         fds[i].fd = inputs->fd[i];
         fds[i].events = POLLIN;
         fds[i].revents = 0;
     }
-    ready = poll(fds, (nfds_t)inputs->count, timeout_ms);
+    ready = poll(fds, (nfds_t)count, timeout_ms);
     if (ready <= 0)
         return;
 
-    for (int i = 0; i < inputs->count; i++) {
+    for (int i = 0; i < count; i++) {
         if (fds[i].revents & POLLIN)
             inputs_read_fd(inputs->fd[i], runtime);
+    }
+    for (int i = count - 1; i >= 0; i--) {
+        if (fds[i].revents & (POLLERR | POLLHUP | POLLNVAL))
+            inputs_remove(inputs, i);
     }
 }
 
@@ -6391,9 +6403,17 @@ int main(int argc, char **argv)
         ready = poll(pfds, nfds, wheel_pad_on && wheel_pad_live ? 1 : 5);
 
         if (ready > 0) {
-            for (int i = 0; i < inputs.count; i++) {
+            int input_count = inputs.count;
+            for (int i = 0; i < input_count; i++) {
                 if (pfds[i].revents & POLLIN)
                     inputs_read_fd(inputs.fd[i], &runtime);
+            }
+            /* A removed evdev node reports POLLHUP/POLLERR/POLLNVAL on every
+             * poll. Drop it before the fifo path can poll the inputs again, or
+             * the main loop spins at full speed and starves the guest audio. */
+            for (int i = input_count - 1; i >= 0; i--) {
+                if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL))
+                    inputs_remove(&inputs, i);
             }
             if (test_idx >= 0 && (pfds[test_idx].revents & POLLIN))
                 test_keys_poll(&runtime);
