@@ -1634,7 +1634,11 @@ static int hal_on_headphones(void)
  * across a dim (3), and only rises again on a boot, wake or owner input. */
 static unsigned hal_wake_level(void)
 {
-    unsigned lvl = hal.guest_level > hal.last_level ? hal.guest_level : hal.last_level;
+    unsigned lvl = hal.last_level;
+    /* 1..3 without owner input is the idle dim (OSOS dims to 3 before off);
+     * it must not override a lower stored setting of 1 or 2. */
+    if (hal.guest_level > lvl && (hal.guest_level > 3 || hal.bl_cand_owner))
+        lvl = hal.guest_level;
     return lvl > 0 ? lvl : 32u;
 }
 
@@ -2245,7 +2249,10 @@ static void hal_event(uint16_t kind, uint32_t value)
         /* Keep the guest's brightness setting, not its idle dim: a level that
          * drops with no owner input is the timeout dim, not a new setting. */
         int owner_input = hal_input_ms && now_ms() - hal_input_ms <= BL_INPUT_MS;
-        if (level >= hal.last_level || was_boot_or_wake || owner_input)
+        /* A low level with no owner input is the timeout dim; never let it
+         * raise a stored brightness setting of 1 or 2. */
+        if (was_boot_or_wake || owner_input ||
+            (level > 3 && level >= hal.last_level))
             hal.last_level = level;
         hal.guest_level = level;
         hal.bl_cand = level;
