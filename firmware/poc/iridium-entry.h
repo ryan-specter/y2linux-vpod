@@ -10,9 +10,9 @@
  *
  * The page keeps a struct ir_entry, draws it with ir_entry_screen() or
  * ir_entry_tray(), hands every key to ir_entry_key() and asks ir_entry_held()
- * when IR_ENTRY_WAIT ran out. Menu is the page's own. Next finishes a text
- * field (and types a space in a live search); holding OK never finishes it or
- * changes what a press typed.
+ * when IR_ENTRY_WAIT ran out. Menu is the page's own. Next always types a space, as on the iPod's
+ * own keyboard (Better Keyboard does the same); Center on the Done key
+ * finishes the text. Holding OK never finishes it or changes what a press typed.
  *
  * Include linux/input.h, sys/ioctl.h, iridium-list.h and iridium-charset.h first.
  */
@@ -21,6 +21,8 @@
 
 #define IR_ENTRY_BLINK  280             /* ms the cursor is there, and then not */
 #define IR_ENTRY_HOLD   700             /* ms after which a button counts as held */
+#define IR_ENTRY_ANIM_FRAMES 8          /* the tray rises and falls in eight frames */
+#define IR_ENTRY_ANIM_STEP   30         /* milliseconds between frames */
 
 /* Whether the cursor is there now, and how long until that changes (ms). */
 #define IR_ENTRY_CARET(now) ((now) / IR_ENTRY_BLINK % 2 == 0)
@@ -130,8 +132,6 @@ IR_LIST_FN int ir_entry_key(struct ir_entry *e, int code, long long now)
         }
         break;
     case KEY_RIGHT: case KEY_NEXTSONG:
-        if (!e->live)
-            return 1;
         ir_entry_type(e, ' ');
         break;
     case KEY_LEFT: ir_entry_delete(e); break;
@@ -174,18 +174,36 @@ IR_LIST_FN int ir_entry_held(struct ir_entry *e, const int *fd, int n, long long
     return 0;
 }
 
+/* The tray's offset for an opening step: 0 is at rest, frames is fully below the
+ * bottom edge. Eased out as the iPod's Search tray opens. */
+IR_LIST_FN int ir_entry_anim_in(int step, int frames)
+{
+    if (step <= 0)
+        return IR_OSOS_OVERLAY_H;
+    if (step >= frames)
+        return 0;
+    int p = 64 - ((frames - step) * (frames - step) * 64) / (frames * frames);
+    return IR_OSOS_OVERLAY_H - (IR_OSOS_OVERLAY_H * p) / 64;
+}
+
+/* The tray's offset for a closing step, the reverse of ir_entry_anim_in. */
+IR_LIST_FN int ir_entry_anim_out(int step, int frames)
+{
+    return IR_OSOS_OVERLAY_H - ir_entry_anim_in(step, frames);
+}
+
 /* Draw the tray over the page: the end of shown (the text, or stars for it), the
  * cursor, and the strip. The strip stands still while the lens walks over it and
  * moves only when the lens would leave it. */
-IR_LIST_FN void ir_entry_tray(const struct ir_canvas *c, const struct ir_entry *e, const char *shown,
-                              long long now)
+IR_LIST_FN void ir_entry_tray_at(const struct ir_canvas *c, const struct ir_entry *e, const char *shown,
+                                 long long now, int offset)
 {
     enum { TRAY_W = 280, INSET = 21, FIELD_X = 7, FIELD_W = 67, STRIP_X = 84, STRIP_W = 189, H = 26 };
     static int scroll;
     uint32_t well[STRIP_W * H];
     const struct ir_canvas strip = { well, STRIP_W, H };
     const char *keys = ir_entry_keys(e);
-    int left = (c->w - TRAY_W) / 2, top = c->h - IR_OSOS_OVERLAY_H, x, w;
+    int left = (c->w - TRAY_W) / 2, top = c->h - IR_OSOS_OVERLAY_H + offset, x, w;
 
     IR_ENTRY_SLICE(c, left, top, TRAY_W, OVERLAY);
     top += INSET;
@@ -206,7 +224,11 @@ IR_LIST_FN void ir_entry_tray(const struct ir_canvas *c, const struct ir_entry *
     if (scroll < x + w - STRIP_W)
         scroll = x + w - STRIP_W;
     /* On a canvas of its own, whose edges cut the letters at both ends. */
-    for (int r = 0; r < H; r++)
+    int r0 = top < 0 ? -top : 0;
+    int r1 = top + H > c->h ? c->h - top : H;
+    if (r0 < 0) r0 = 0;
+    if (r1 > H) r1 = H;
+    for (int r = r0; r < r1; r++)
         memcpy(well + r * STRIP_W, c->px + (top + r) * c->w + left, STRIP_W * sizeof *well);
     x = -scroll;
     for (int i = 0; keys[i] && x < STRIP_W; i++, x += w) {
@@ -215,17 +237,23 @@ IR_LIST_FN void ir_entry_tray(const struct ir_canvas *c, const struct ir_entry *
             ir_osos_option_themed(well, STRIP_W, H, x, 0, w + 4, 1, 1);
         ir_text(&strip, &UI_KEY, x + 4, 19, ir_entry_label(keys[i]), 0xFFFFFFu, w);
     }
-    for (int r = 0; r < H; r++)
+    for (int r = r0; r < r1; r++)
         memcpy(c->px + (top + r) * c->w + left, well + r * STRIP_W, STRIP_W * sizeof *well);
+}
+
+IR_LIST_FN void ir_entry_tray(const struct ir_canvas *c, const struct ir_entry *e, const char *shown,
+                              long long now)
+{
+    ir_entry_tray_at(c, e, shown, now, 0);
 }
 
 /* Draw the whole screen. title names what is asked for, hint explains it while
  * nothing is typed (may be NULL). secret shows stars, because a password is read
  * over a shoulder; the lens still shows the letter being chosen. search puts the
  * magnifying glass of the guest's Search row there. */
-IR_LIST_FN void ir_entry_screen(const struct ir_canvas *c, const char *title, const char *heading,
-                                const char *hint, const struct ir_entry *e, int secret, int search,
-                                long long now)
+IR_LIST_FN void ir_entry_screen_at(const struct ir_canvas *c, const char *title, const char *heading,
+                                   const char *hint, const struct ir_entry *e, int secret, int search,
+                                   long long now, int offset)
 {
     const struct iridium_palette *pal = iridium_theme_current();
     int x = search ? IR_TALL_TEXT : 12, room = c->w - x - 12;
@@ -260,11 +288,18 @@ IR_LIST_FN void ir_entry_screen(const struct ir_canvas *c, const char *title, co
     /* what the buttons do */
     snprintf(next, sizeof next, "{PLAY}: %s", IR_CHARSET_NAMES[(e->set + 1) % IR_CHARSET_COUNT]);
     ir_text(c, &UI_SMALL, 60, 118, next, pal->ink_soft, 100);
-    ir_text(c, &UI_SMALL, 172, 118, e->live ? "{NEXT}: space" : "{NEXT}: Done", pal->ink_soft, 140);
+    ir_text(c, &UI_SMALL, 172, 118, "{NEXT}: space", pal->ink_soft, 140);
     ir_text(c, &UI_SMALL, 60, 138, "{PREV}: delete", pal->ink_soft, 100);
-    ir_text(c, &UI_SMALL, 172, 138, "{OK}: type", pal->ink_soft, 140);
+    ir_text(c, &UI_SMALL, 172, 138, e->live ? "{OK}: type" : "{BACK}: options", pal->ink_soft, 140);
 
-    ir_entry_tray(c, e, shown, now);
+    ir_entry_tray_at(c, e, shown, now, offset);
+}
+
+IR_LIST_FN void ir_entry_screen(const struct ir_canvas *c, const char *title, const char *heading,
+                                const char *hint, const struct ir_entry *e, int secret, int search,
+                                long long now)
+{
+    ir_entry_screen_at(c, title, heading, hint, e, secret, search, now, 0);
 }
 
 #endif

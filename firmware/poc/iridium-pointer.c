@@ -890,6 +890,22 @@ static void osk_open(int set, int pos, const char *typed, int *first)
     x_image(g_px, g_w, g_h);
 }
 
+/* Close the keyboard: slide the dock back down below the bottom edge in
+ * eight frames (240 ms), the reverse of osk_open. */
+static void osk_close(int set, int pos, const char *typed, int *first)
+{
+    int y0;
+    if (x_connect() < 0) return;
+    osk_render(set, pos, typed, first);
+    y0 = (X.height ? X.height : 360) - g_h;
+    for (int i = 1; i <= 8 && X.fd >= 0; i++) {
+        int dy = (g_h * i * i + 32) / 64;
+        x_place(0, y0 + dy, g_w, g_h);
+        x_image(g_px, g_w, g_h);
+        usleep(30000);
+    }
+}
+
 /* ---- the input state machine ---- */
 
 enum mode { POINT, MENU, OSK };
@@ -1088,7 +1104,7 @@ static void key_popup(int mfd, int kfd, const struct input_event *ev)
         break;
     }
     case KEY_PLAYPAUSE: s.set = (s.set + 1) % N_SETS; s.pos = 0; s.first = 0; break;
-    case KEY_BACK: x_hide(); s.mode = POINT; return;
+    case KEY_BACK: osk_close(s.set, s.pos, s.typed, &s.first); x_hide(); s.mode = POINT; return;
     default: return;
     }
     draw_osk(s.set, s.pos, s.typed, &s.first);
