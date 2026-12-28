@@ -82,7 +82,13 @@ grep -q "6 tracks" "$tmp/out4.txt" || fail "a new song did not join the signed d
 printf '\364' | dd of="$db" bs=1 seek=4 conv=notrunc 2>/dev/null
 cp "$db" "$tmp/finder.db"
 cp "$first" "$tmp/music/late ${first##*/}"
-run > "$tmp/out5.txt" || fail "the run over a computer's database failed"
+# A native-labelled database whose layout cannot take the waiting songs is
+# never overwritten: the pass fails so the watcher comes back to it.
+rc=0
+run > "$tmp/out5.txt" 2> "$tmp/out5.err" || rc=$?
+[ "$rc" -eq 1 ] || fail "the run over a computer's database returned $rc, not 1"
+grep -q "6 player song(s) wait" "$tmp/out5.err" ||
+    fail "the failed merge did not say why: $(cat "$tmp/out5.err")"
 cmp -s "$db" "$tmp/finder.db" || fail "a computer's database was overwritten"
 
 echo "test-library: ok"

@@ -111,6 +111,12 @@ progress page (**Songs you downloaded on the player, after a sync**).
   make new ones, so the songs on the card are the only copies (and a sync that
   deletes them deletes them for good). Turning the row back on keeps the hidden
   copies again from the next library update.
+- Only songs downloaded on the player (`Music/YTMusic/`) and files dropped on the
+  player through `Import` (`Music/Imported/`) get a hidden copy. Music copied
+  from a computer — a Rockbox library in `/Music`, Audiobooks, and tracks that
+  iTunes or Finder synced — is never duplicated into `.iridium-originals`. A
+  copy an older build kept for such a song is removed at the next library
+  update; the song in `/Music` stays.
 - In RepriseOS, open **YouTube Music** and choose **Update Library** to ask the
   player to add the songs on the card to Music again.
 - In Rockbox, run **Database > Update Now** and open the files from **Files >

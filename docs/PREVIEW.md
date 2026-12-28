@@ -153,6 +153,9 @@ To turn it on, open **Settings > Remote Access** (or **Quick Menu > Advanced > D
 - After Spore Origins or Asphalt 4 the music can sound like static. **Quick Menu > Restart iPod** brings it back.
 - The iPod asks for its language again after some restarts.
 - Folder Sync and **Alternative** USB mode do not work reliably.
+- Rockbox builds before r15 kept a second copy of `/Music` in `.iridium-originals/`, so Rockbox's database showed every song twice. This build removes those copies without touching `/Music`; after updating, run **Database > Update Now**.
 - The Y2's own speaker stays silent. Use earphones.
 
-**Nobody has reported it yet:** a card in Mac format (HFS+), syncing RepriseOS or iPod classic with Windows, anything with Linux on the computer, moving a card between two players, and Wireless Audio.
+**Reported and fixed on a computer only:** syncing RepriseOS or iPod classic with iTunes for Windows (the Store version) can lose songs downloaded on the player from the Music list (owner report, 27 December 2026; four songs). The library now merges player downloads into the Windows database layout and fails safely instead of losing them. This has not been tried on a Windows PC yet.
+
+**Nobody has reported it yet:** a card in Mac format (HFS+), anything with Linux on the computer, moving a card between two players, and Wireless Audio.
