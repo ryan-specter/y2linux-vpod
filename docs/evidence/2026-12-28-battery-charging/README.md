@@ -36,54 +36,69 @@ instead of the plug/Charged state.
 
 ## Changes made in this lane
 
+- `firmware/poc/podium-charge`: writes the gauge percent (`80..100`) to
+  `/data/podium/full-anchor` on the finish transition and keeps it after the
+  cable leaves (because the gauge holds at 92-96 % during top-off).
+- `firmware/runner/battery_anchor.h`: shared `podium_full_anchor()` and
+  `podium_full_scaled()` helpers included by `firmware/poc/iridium-osos.h`,
+  `firmware/runner/dev_i2c.c`, and `firmware/runner/s5l8702.c`. Unifies
+  `PODIUM_FULL_ANCHOR` / `IRIDIUM_FULL_ANCHOR` overrides and hermetic
+  `PODIUM_POWER_JSON` / `IRIDIUM_POWER_JSON` isolation, skips double-scaling
+  when `power.json` carries its own numeric `anchor_percent`, and scales the
+  percent only while leaving Charged gating (`raw pct >= 100`, `full_latched`,
+  `status:"Full"`, or `/run/podium/charged`) intact.
 - `firmware/poc/iridium-osos.h`: `ir_osos_battery_state()` treats
   `full_latched:true`, `status:"Full"`, or the `podium-charge` finish mark on a
   high pack (`percent >= 90`) as **100 % + plug**. A stale finish mark on a low
   pack, or a `Discharging` sample, does not show the plug. Under 100 % on a
-  cable it still shows the bolt.
+  cable it still shows the bolt; scaled 100 % at the anchor without finish
+  keeps the bolt.
 - `firmware/poc/podium-emulator.c` `platform_battery()`: the same rule for the
   frame sent to the guest: finish mark with `voltage_uv >= 4.0 V` or
-  `percent >= 90` (not over an active `Charging` sample), or
-  `full_latched`/`Full`, becomes `%100f`; a stale mark on a low/unplugged pack
-  stays resting/on-battery.
-- Tests: `firmware/poc/tests/test-iridium-battery-mark.sh` (PASS) and a new
-  `test_platform_battery_full()` case in `firmware/poc/tests/test-emulator-hal.c`
-  (PASS in Colima `vpod-build`).
+  `percent >= 90`, or `full_latched`/`Full`, becomes `%100f`; a stale mark on
+  a low pack stays resting, and an unplugged pack stays on battery. The
+  finish mark wins over `power.json` still calling the top-off `Charging`
+  (the live Y2 state at 93 %). Scaled 100 % on a cable without finish stays
+  `'c'` or `'r'`.
+- `firmware/runner/dev_i2c.c` `host_battery()` and
+  `firmware/runner/s5l8702.c` `s5l_host_battery()`: decide cable/Charged state
+  from raw percent (`pct >= 100`, non-charging `full_latched`, `status:"Full"`,
+  or finish mark with `pct >= 90` / `uv >= 4000000`) and apply
+  `podium_full_scaled(..., podium_full_anchor(...))` to the reported percent.
+- Tests: `firmware/poc/tests/test-charge.sh`,
+  `firmware/poc/tests/test-iridium-battery-mark.sh`,
+  `test_platform_battery_full()` in `firmware/poc/tests/test-emulator-hal.c`,
+  and anchor cases in `firmware/poc/tests/test-power.c` and
+  `firmware/poc/tests/test-s5l8702.c`.
 - Agent rule: `AGENTS.md` section 0b, `.agents/rules/battery.md` and
   `.agents/rules/plan.md` now require battery-drain and charging-status checks
   for every power/charging/UI/runner/USB change.
-- Gap left for the runner owner (this lane does not own runner files): in
-  `firmware/runner/s5l8702.c` `s5l_host_battery()`, when the cable is present
-  and the JSON has `full_latched:true` / `status:"Full"`, or
-  `/run/podium/charged` exists with `percent >= 90` (or `voltage_uv >= 4.0 V`),
-  return `*percent = 100; *state = 'f';`. Without that hunk the guest still
-  ignores the emulator's `%100f` frame because JSON is readable and reports
-  `'c'` until `percent >= 100` (which the Y2 gauge never reaches at finish).
-  The guest's Classic "Charged" full-screen draw is downstream of that PMU
-  state; the earlier 2026-12-15 evidence found the menu-bar plug while the
-  full-screen Charged draw also depends on RepriseOS lock-screen/theme data.
 
 ## Checks run
 
+- `sh firmware/poc/tests/test-charge.sh` -> `test-charge: ok` (finish saves
+  92 % anchor, keeps across unplug/below-4 V, updates to 95 % on new finish).
 - `sh firmware/poc/tests/test-iridium-battery-mark.sh` -> PASS (including
-  full_latched -> 100/plug, finish 92/96 % -> 100/plug, finish 89 % -> bolt,
-  stale mark on unplugged pack -> no mark).
-- `docker run --rm -v "$PWD":/src -w /src vpod-build sh firmware/poc/tests/test-emulator-hal.sh`
-  -> `test-emulator-hal: all tests passed`, including
-  `PASS: platform battery maps finish and full_latched to Charged 100 %`.
-- `sh firmware/poc/tests/test-charge.sh` -> `test-charge: ok`.
-- ARM build of `podium-emulator.c` in `vpod-arm` succeeds (local artifact
-  md5 `4c90b543a262e4a50e0a14ba48ab6ae6`); this lane did not deploy it to the
-  Y2 because the lock was held by other verifiers and the runner hunk is still
-  needed for the guest display.
+  finish/full_latched cases, anchor scaling, unified `PODIUM_FULL_ANCHOR` /
+  `IRIDIUM_FULL_ANCHOR` overrides, and cable-at-anchor bolt without finish).
+- `sh firmware/poc/tests/test-scroll-slide.sh` -> `test-scroll-slide: ok`.
+- `sh firmware/poc/tests/test-osos-bar.sh` -> `test-osos-bar: PASS`.
+- `docker run --rm -v "$PWD":/src -w /src vpod-build` (`test-power.sh`,
+  `test-iridium-240p.sh`, `test-usb-bridge-dwc2.sh`, `test-emulator-hal.sh`,
+  `test-s5l8702.sh`) -> all PASS (`test-power: ok`,
+  `test-iridium-240p: PASS (55 frames, 320x240 through shared scaler)`,
+  `test-usb-bridge-dwc2: PASS`, `test-emulator-hal: all tests passed`,
+  `s5l8702 unit tests: PASS`).
 
 ## Not verified
 
+- ARM rebuild of `podium-emulator` and `runner-y2` after the shared
+  `battery_anchor.h` deduplication and live Y2 deployment are pending.
 - No unplugged battery-drain run was made in this pass; the Y2 is on USB and
   was being tested by other lanes. The 09:10-11:05Z discharge above is the
   latest real cable-out interval from the Y2's own journal.
-- Iridium's panel was not viewed on the Y2 with a finish mark (the panel and
-  camera were in use by other lanes; the camera frame shows the desk, not the
-  Y2). Camera/panel proof of the plug icon and the guest Charged screen remains
-  to be captured after the runner hunk lands.
+- Iridium's panel was not yet viewed on the Y2 with the new binaries and a
+  finish mark. Camera/panel proof of the plug icon, unplugged 100 % anchor
+  retention, and the guest Charged screen remains to be captured after
+  deployment.
 - No battery-percentage check on a Rockbox-only flavour in this pass.

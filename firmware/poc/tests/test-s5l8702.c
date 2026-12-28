@@ -3595,6 +3595,81 @@ int main(void) {
         remove("/tmp/s5l8702-test-charged");
         unsetenv("PODIUM_CHARGED_MARK");
 
+        /* podium-charge's full anchor: the gauge percent at finish (92 %) is
+         * the pack's 100 %, so an unplugged full pack keeps showing 100 % and
+         * scales down from the anchor as the gauge falls. */
+        {
+            static char anchor_path[] = "/tmp/s5l8702-test-anchor";
+            FILE *af = fopen(anchor_path, "w");
+            assert(af != NULL);
+            fputs("92\n", af);
+            fclose(af);
+            setenv("PODIUM_FULL_ANCHOR", anchor_path, 1);
+
+            g_test_cable = 0;
+            write_live_power_json("{\"battery\":{\"percent\":92,\"status\":\"Discharging\","
+                                  "\"charging\":false,\"full_latched\":false}}");
+            poll_live_power();
+            assert(pmu_batt_mv() == 4011u);              /* 100 %: top of the curve */
+            write_live_power_json("{\"battery\":{\"percent\":91,\"status\":\"Discharging\","
+                                  "\"charging\":false,\"full_latched\":false}}");
+            poll_live_power();
+            {
+                uint32_t mv99 = pmu_batt_mv();
+                write_live_power_json("{\"battery\":{\"percent\":46,\"status\":\"Discharging\","
+                                      "\"charging\":false,\"full_latched\":false}}");
+                poll_live_power();
+                assert(pmu_batt_mv() < mv99);            /* 50 %: below 99 % */
+                assert(pmu_batt_mv() > 3700u);           /* above the bare 46 % floor */
+            }
+            /* The platform's own numeric anchor_percent already scales
+             * power.json: the anchor file must not scale it twice. */
+            {
+                uint32_t raw90, with_anchor;
+                remove(anchor_path);
+                write_live_power_json("{\"battery\":{\"percent\":90,\"status\":\"Discharging\","
+                                      "\"charging\":false,\"full_latched\":false}}");
+                poll_live_power();
+                raw90 = pmu_batt_mv();
+                af = fopen(anchor_path, "w");
+                assert(af != NULL && fputs("92\n", af) >= 0);
+                fclose(af);
+                write_live_power_json("{\"battery\":{\"percent\":90,\"status\":\"Discharging\","
+                                      "\"charging\":false,\"full_latched\":false,"
+                                      "\"anchor_percent\":88.0}}");
+                poll_live_power();
+                with_anchor = pmu_batt_mv();
+                assert(with_anchor == raw90);
+            }
+            /* The anchor gauge on a cable is 100 %, but Charged only with
+             * the finish mark: without it the pack is still topping off and
+             * draws the bolt. */
+            g_test_cable = 1;
+            wheel_wait_us(260000u);
+            write_live_power_json("{\"battery\":{\"percent\":92,\"status\":\"Not charging\","
+                                  "\"charging\":false,\"full_latched\":false}}");
+            poll_live_power();
+            assert(pmu_batt_mv() == 4011u);              /* 100 % at the anchor */
+            assert(pmu_i2c_read(0x4bu) == 0x07u);
+            s5l8702_mem_read(0x3cf00164u, 4, &chg);
+            assert((chg & 0x10u) == 0u);                 /* bolt: pin low */
+            setenv("PODIUM_CHARGED_MARK", "/tmp/s5l8702-test-charged", 1);
+            {
+                FILE *cf = fopen("/tmp/s5l8702-test-charged", "w");
+                assert(cf != NULL);
+                fputs("1\n", cf);
+                fclose(cf);
+            }
+            poll_live_power();
+            assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0xe0u);
+            s5l8702_mem_read(0x3cf00164u, 4, &chg);
+            assert((chg & 0x10u) != 0u);                 /* Charged: pin high */
+            remove("/tmp/s5l8702-test-charged");
+            unsetenv("PODIUM_CHARGED_MARK");
+            remove(anchor_path);
+            unsetenv("PODIUM_FULL_ANCHOR");
+        }
+
         /* The cable leaves while the saved JSON still says Charging: the
          * guest unplugs, and the battery level keeps following the host. */
         write_live_power_json("{\"battery\":{\"percent\":77,\"status\":\"Charging\","

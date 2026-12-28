@@ -1937,13 +1937,16 @@ static void test_platform_battery_full(void)
 {
     static const char *P = "/tmp/podium-test-power.json";
     static const char *C = "/tmp/podium-test-charged";
+    static const char *A = "/tmp/podium-test-full-anchor";
     int pct = -1;
     char state = '?';
 
     setenv("PODIUM_POWER_JSON", P, 1);
     setenv("PODIUM_USB_CABLE", "1", 1);
     setenv("IRIDIUM_CHARGED_PATH", C, 1);
+    setenv("IRIDIUM_FULL_ANCHOR", A, 1);
     unlink(C);
+    unlink(A);
 
     write_text_file(P, "{\"battery\":{\"percent\":92,\"status\":\"Not charging\","
                       "\"charging\":false,\"full_latched\":false,\"voltage_uv\":4020000}}");
@@ -1977,9 +1980,49 @@ static void test_platform_battery_full(void)
     expect(platform_battery(&pct, &state) == 0 && pct == 80 && state == 'u',
            "unplugged ignores the finish mark");
 
+    /* podium-charge's full anchor: the gauge percent at finish (92 %) is the
+     * pack's 100 %, so an unplugged full pack keeps showing 100 % and scales
+     * down from the anchor as the gauge falls. */
+    write_text_file(A, "92\n");
+    write_text_file(P, "{\"battery\":{\"percent\":92,\"status\":\"Discharging\","
+                      "\"charging\":false,\"full_latched\":false,\"voltage_uv\":4130000}}");
+    expect(platform_battery(&pct, &state) == 0 && pct == 100 && state == 'u',
+           "unplugged at the finish anchor stays 100 %");
+    write_text_file(P, "{\"battery\":{\"percent\":91,\"status\":\"Discharging\","
+                      "\"charging\":false,\"full_latched\":false,\"voltage_uv\":4110000}}");
+    expect(platform_battery(&pct, &state) == 0 && pct == 99 && state == 'u',
+           "one gauge point below the anchor shows 99 %");
+    write_text_file(P, "{\"battery\":{\"percent\":46,\"status\":\"Discharging\","
+                      "\"charging\":false,\"full_latched\":false,\"voltage_uv\":3900000}}");
+    expect(platform_battery(&pct, &state) == 0 && pct == 50 && state == 'u',
+           "half the anchor gauge shows 50 %");
+    setenv("PODIUM_USB_CABLE", "1", 1);
+    unlink(C);
+    write_text_file(P, "{\"battery\":{\"percent\":92,\"status\":\"Not charging\","
+                      "\"charging\":false,\"full_latched\":false,\"voltage_uv\":4100000}}");
+    expect(platform_battery(&pct, &state) == 0 && pct == 100 && state == 'r',
+           "the anchor gauge on a cable without the finish mark is not Charged");
+    write_text_file(P, "{\"battery\":{\"percent\":92,\"status\":\"Charging\","
+                      "\"charging\":true,\"full_latched\":false,\"voltage_uv\":4100000}}");
+    expect(platform_battery(&pct, &state) == 0 && pct == 100 && state == 'c',
+           "charging up to the anchor shows 100 % and stays Charging");
+    write_text_file(C, "1\n");
+    write_text_file(P, "{\"battery\":{\"percent\":92,\"status\":\"Not charging\","
+                      "\"charging\":false,\"full_latched\":false,\"voltage_uv\":4100000}}");
+    expect(platform_battery(&pct, &state) == 0 && pct == 100 && state == 'f',
+           "the anchor gauge with the finish mark is Charged");
+    unlink(C);
+    setenv("PODIUM_USB_CABLE", "0", 1);
+    write_text_file(P, "{\"battery\":{\"percent\":90,\"status\":\"Discharging\","
+                      "\"charging\":false,\"full_latched\":false,\"anchor_percent\":88.0}}");
+    expect(platform_battery(&pct, &state) == 0 && pct == 90 && state == 'u',
+           "a platform anchor_percent already scales power.json");
+    unlink(A);
+
     unsetenv("PODIUM_POWER_JSON");
     unsetenv("PODIUM_USB_CABLE");
     unsetenv("IRIDIUM_CHARGED_PATH");
+    unsetenv("IRIDIUM_FULL_ANCHOR");
     unlink(P);
     unlink(C);
     printf("PASS: platform battery maps finish and full_latched to Charged 100 %%\n");

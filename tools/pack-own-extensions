@@ -48,6 +48,7 @@ OWN = [
     ("usb-sync-charge", GUEST_EXT / "usb-sync-charge.rvx"),
     ("voice-memos", GUEST_EXT / "voice-memos.rvx"),
     ("wifi", GUEST_EXT / "wifi.rvx"),
+    ("y2-tvout", ROOT / "repriseOS-extensions" / "extensions" / "y2-tvout" / "build" / "y2-tvout.rvx"),
     ("youtube-music", GUEST_EXT / "youtube-music.rvx"),
 ]
 

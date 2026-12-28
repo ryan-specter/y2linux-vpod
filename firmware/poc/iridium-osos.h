@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "iridium-osos-art.h"
+#include "../runner/battery_anchor.h"
 
 /* Right-pane icon ids. */
 enum ir_osos_icon {
@@ -88,6 +89,17 @@ static __attribute__((unused)) int ir_osos_charged(void)
     return access(path && *path ? path : "/run/podium/charged", F_OK) == 0;
 }
 
+/* Shared finish-anchor helpers live in ../runner/battery_anchor.h. */
+static inline int ir_osos_full_anchor(const char *battery)
+{
+    return podium_full_anchor(battery, 0);
+}
+
+static inline int ir_osos_full_scaled(int percent, int anchor)
+{
+    return podium_full_scaled(percent, anchor);
+}
+
 /* Battery percent (-1 when unknown) and mark from the platform power service.
  * The plug is Charged at 100 % or when podium-charge's end-of-charge mark
  * (`/run/podium/charged`) is present on a high pack: the platform gauge can
@@ -125,12 +137,17 @@ static __attribute__((unused)) void ir_osos_battery_state(int *pct, int *mark)
         finish = 0;
         source = 0;
     }
+    /* The finish anchor scales the percent only: the plug still needs the
+     * full latch, the finish mark, or a raw 100 % on a charge source. */
+    int raw_pct = *pct;
+    if (!full && !finish)
+        *pct = ir_osos_full_scaled(*pct, ir_osos_full_anchor(b));
     if (full || finish) {
         *pct = 100;
         *mark = IR_BATT_PLUG;
-    } else if (*pct >= 100 && source) {
+    } else if (raw_pct >= 100 && source) {
         *mark = IR_BATT_PLUG;
-    } else if (*pct < 100 && source) {
+    } else if (source) {
         *mark = IR_BATT_BOLT;
     }
 }

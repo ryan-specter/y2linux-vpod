@@ -25,6 +25,7 @@
     "voice-memos": "vPod build",
     "wifi": "vPod build",
     "y2-radio": "vPod build",
+    "y2-tvout": "vPod build",
     "youtube-music": "vPod build"
   },
   "extensions": {
@@ -49,6 +50,7 @@
     "voice-memos": "d61ae1a2ba63b457a3bd7c415e657bfb0d13670cecec2fb9b2b9571c84418b51",
     "wifi": "97e0513f84a7a751ce1e5bbf23737358dd1ef6fbd1b984b19a123683174ece84",
     "y2-radio": "3f135523fe517ca78be8f7ebe48c6ae04c88bb1156fa0ee0bb1c414e1f38c007",
+    "y2-tvout": "14eeaff9853258f936c17b67d59a146e248920e57f61b4a7f0a68c99ccf2ed00",
     "youtube-music": "23ea1cb1f9d0b8085f1718835cd3be34e9e852c63af6fb44a34a5b863043522f"
   },
   "minimum_installer_version": "0.4.0",

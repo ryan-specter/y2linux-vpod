@@ -35,9 +35,12 @@ EOF
 }
 
 write_state 4175000 0 1 1 1 CONSTANT_VOLTAGE
+printf '{"battery":{"percent":92,"status":"Charging","charging":true,"full_latched":false}}\n' > "$tmp/power.json"
 PODIUM_CHARGING_STATE="$tmp/state" \
 PODIUM_CHARGE_CEILING="$tmp/ceiling" \
 PODIUM_CHARGED_FILE="$tmp/charged" \
+PODIUM_FULL_ANCHOR="$tmp/anchor" \
+PODIUM_POWER_JSON="$tmp/power.json" \
 PODIUM_CHARGE_LOG="$tmp/charge.log" \
 PODIUM_CHARGE_PID="$tmp/pid" \
 PODIUM_CHARGE_INTERVAL=1 \
@@ -47,6 +50,8 @@ pid=$!
 sleep 2
 [ -f "$tmp/charged" ] || { echo "test-charge: finish did not set the plug mark" >&2; exit 1; }
 [ "$(cat "$tmp/ceiling")" = 650000 ] || { echo "test-charge: ceiling changed too early" >&2; exit 1; }
+# The gauge percent at finish (92 %) is saved as the full anchor.
+[ "$(cat "$tmp/anchor" 2>/dev/null)" = 92 ] || { echo "test-charge: finish did not save the gauge anchor" >&2; exit 1; }
 
 # 5 mV is not the 10 mV fall that ends the step.
 write_state 4170000 0 1 1 1 CONSTANT_VOLTAGE
@@ -69,18 +74,23 @@ sleep 2
 [ "$(cat "$tmp/ceiling")" = 650000 ] || { echo "test-charge: finish 0 did not restore the ceiling" >&2; exit 1; }
 [ -f "$tmp/charged" ] || { echo "test-charge: finish 0 removed the plug mark above 4.0 V" >&2; exit 1; }
 
-# The cable goes: the plug mark is cleared.
+# The cable goes: the plug mark is cleared, the full anchor stays.
 write_state 4150000 0 0 0 0 NO_SOURCE
 sleep 2
 [ ! -f "$tmp/charged" ] || { echo "test-charge: cable removal did not clear the plug mark" >&2; exit 1; }
+[ "$(cat "$tmp/anchor" 2>/dev/null)" = 92 ] || { echo "test-charge: cable removal cleared the full anchor" >&2; exit 1; }
 
-# A new cable at finish makes the mark again; below 4.0 V removes it.
+# A new cable at finish makes the mark again and updates the anchor to the
+# gauge percent at this finish; below 4.0 V removes only the mark.
+printf '{"battery":{"percent":95,"status":"Not charging","charging":false,"full_latched":false}}\n' > "$tmp/power.json"
 write_state 4170000 0 1 1 1 CONSTANT_CURRENT
 sleep 2
 [ -f "$tmp/charged" ] || { echo "test-charge: new cable did not set the plug mark" >&2; exit 1; }
+[ "$(cat "$tmp/anchor" 2>/dev/null)" = 95 ] || { echo "test-charge: a new finish did not update the full anchor" >&2; exit 1; }
 write_state 3999000 0 1 1 1 CONSTANT_CURRENT
 sleep 2
 [ ! -f "$tmp/charged" ] || { echo "test-charge: below 4.0 V did not clear the plug mark" >&2; exit 1; }
+[ "$(cat "$tmp/anchor" 2>/dev/null)" = 95 ] || { echo "test-charge: below 4.0 V cleared the full anchor" >&2; exit 1; }
 
 # Rising above 4.0 V while finish stays set must not flicker the mark back on.
 write_state 4020000 0 1 1 1 CONSTANT_CURRENT

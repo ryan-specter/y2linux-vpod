@@ -75,6 +75,10 @@ int s5l8702_clock_from_write_buffer(const uint8_t payload[12])
     (void)payload;
     return 0;
 }
+/* The RTC write path calls the host clock helpers (s5l8702.c); this test has
+ * no guest clock or host NTP sync. */
+void host_clock_save_rtc(void) {}
+void host_time_sync_request(void) {}
 
 /* ---- the guest's view of the two models ---- */
 

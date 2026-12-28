@@ -22,6 +22,7 @@
  * waits for the ready flag with no timeout.
  */
 #include "acc.h"
+#include "battery_anchor.h"
 #include "dev.h"
 #include "host_clock.h"
 #include "s5l8702.h"
@@ -341,7 +342,9 @@ static const char *json_battery_field(const char *json, const char *key) {
 static int host_battery(int *percent, char *state) {
     static char json[4096];
     char buf[64];
-    const char *v;
+    const char *v, *battery = NULL;
+    const char *envp = getenv("PODIUM_POWER_JSON");
+    int test_path = envp && *envp;
 
     /* The level comes from the platform's gauge with the cable in or out: a
      * running battery has to be seen going down. Without the gauge, the
@@ -349,9 +352,10 @@ static int host_battery(int *percent, char *state) {
      * the level it already shows. */
     *percent = pmu.percent;
     if (read_small(host_power_json_path(), json, sizeof json) > 0 &&
-        (v = json_battery_field(json, "percent")) && *v >= '0' && *v <= '9')
+        (v = json_battery_field(json, "percent")) && *v >= '0' && *v <= '9') {
         *percent = atoi(v);
-    else if (read_small(HOST_BATTERY_DIR "/capacity", buf, sizeof buf) > 0)
+        battery = strstr(json, "\"battery\"");
+    } else if (read_small(HOST_BATTERY_DIR "/capacity", buf, sizeof buf) > 0)
         *percent = atoi(buf);
     else if (read_small(HOST_BATTERY_DIR "/voltage_now", buf, sizeof buf) > 0 && atoi(buf) > 0)
         *percent = (int)cell_percent((unsigned)(atoi(buf) / 1000));
@@ -359,8 +363,14 @@ static int host_battery(int *percent, char *state) {
     if (*percent > 100) *percent = 100;
     /* The live switch alone decides about the charger, never the saved state
      * (it can be stale or gone): a cable that comes back is always an edge the
-     * guest can see. Charged only at 100 %, below that charging. */
+     * guest can see. Charged only at a raw 100 %, below that charging. */
     *state = !usb_bridge_cable() ? 'u' : *percent >= 100 ? 'f' : 'c';
+    /* The finish anchor is the pack's 100 %: the gauge holds at 92-96 % at
+     * the end of a charge, so an unplugged full pack keeps showing 100 % and
+     * scales down from the anchor as the gauge falls. It scales the percent
+     * after the state, so it never makes a charging cable Charged. */
+    if (battery)
+        *percent = podium_full_scaled(*percent, podium_full_anchor(battery, test_path));
     return 0;
 }
 

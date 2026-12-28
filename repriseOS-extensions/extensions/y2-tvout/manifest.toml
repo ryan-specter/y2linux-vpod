@@ -1,0 +1,14 @@
+id = "y2-tvout"
+name = "Hide TV Out"
+description = "Hides the TV Out, TV Signal, and TV Screen settings under Videos and Photos on players without TV-out hardware."
+version = "0.1.0"
+author = "Ryan Specter"
+license = "GPL-3.0-only"
+repository = "https://github.com/ryan-specter/y2linux-vpod"
+api = "2.12"
+stability = "beta"
+category = "system"
+
+[[module]]
+name = "main"
+trigger = "always"
