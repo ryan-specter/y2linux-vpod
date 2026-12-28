@@ -44,6 +44,7 @@
 #include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include "checkpoint-classic.h"
 #include "fwguard.h"
 #include <sys/types.h>
 #include <time.h>
@@ -361,6 +362,131 @@ static void clear_sense(msc_lun_t *lun) {
     lun->sense_ascq = 0;
 }
 
+static ssize_t image_pread_all(int fd, void *buf, size_t count, uint64_t off);
+static size_t checkpoint_page_count(const msc_ctx_t *ctx);
+
+/* Find a scalar string/integer value for top-level XML key in a NUL-terminated
+ * checkpoint.  Returns 1 and fills the byte span of the value text. */
+static int ckpt_value_span(const char *xml, const char *key,
+                           size_t *vstart, size_t *vend,
+                           char *tag, size_t tagcap) {
+    char pat[96];
+    snprintf(pat, sizeof(pat), "<key>%s</key>", key);
+    const char *k = strstr(xml, pat);
+    if (!k) return 0;
+    const char *p = k + strlen(pat);
+    const char *nkey = strstr(p, "<key>");
+    const char *os = strstr(p, "<string>");
+    const char *oi = strstr(p, "<integer>");
+    const char *o = NULL;
+    const char *tag_name = NULL;
+    if (os && (!nkey || os < nkey) && (!oi || os < oi)) { o = os; tag_name = "string"; }
+    else if (oi && (!nkey || oi < nkey)) { o = oi; tag_name = "integer"; }
+    else return 0;
+    char close[16];
+    snprintf(close, sizeof(close), "</%s>", tag_name);
+    const char *v = o + strlen(tag_name) + 2;
+    const char *e = strstr(v, close);
+    if (!e) return 0;
+    *vstart = (size_t)(v - xml);
+    *vend = (size_t)(e - xml);
+    if (tag && tagcap) snprintf(tag, tagcap, "%s", tag_name);
+    return 1;
+}
+
+/* Replace a scalar value in xml with text[0..len), if the key exists with the
+ * same scalar tag.  Returns 1 when changed. */
+static int ckpt_set_text(char *xml, size_t *xmllen, size_t cap,
+                         const char *key, const char *text, size_t len) {
+    size_t vs, ve;
+    char tag[16];
+    if (!ckpt_value_span(xml, key, &vs, &ve, tag, sizeof(tag))) return 0;
+    size_t tail = *xmllen - ve;
+    size_t nlen = vs + len + tail;
+    if (nlen >= cap) return 0;
+    char *tmp = malloc(cap);
+    if (!tmp) return 0;
+    memcpy(tmp, xml, vs);
+    memcpy(tmp + vs, text, len);
+    memcpy(tmp + vs + len, xml + ve, tail);
+    memcpy(xml, tmp, nlen);
+    free(tmp);
+    *xmllen = nlen;
+    return 1;
+}
+
+/* True when the first iPod LUN's backing volume starts with an HFS+ header at
+ * +1024; FAT32 is the fallback.  Used only when the short Checkpoint omitted
+ * VolumeFormat (the captured 3115-byte identity file does). */
+static int ckpt_lun_is_hfs(msc_ctx_t *ctx) {
+    for (int i = 0; i < ctx->num_luns; i++) {
+        msc_lun_t *lun = &ctx->luns[i];
+        if (!lun->is_ipod || lun->fd < 0) continue;
+        uint8_t b[512];
+        if (image_pread_all(lun->fd, b, sizeof(b), lun->offset + 1024) == (ssize_t)sizeof(b) &&
+            (memcmp(b, "H+", 2) == 0 || memcmp(b, "HX", 2) == 0))
+            return 1;
+        if (image_pread_all(lun->fd, b, sizeof(b), lun->offset) == (ssize_t)sizeof(b) &&
+            memcmp(b + 0x52, "FAT32", 5) == 0)
+            return 0;
+    }
+    return 0;
+}
+
+/* macOS AMPDevicesAgent authenticates a Classic through the SCSI Checkpoint
+ * (EVPD 0xC0/0xC2+).  The 3115-byte captured SysInfoExtended carries identity
+ * fields only; without AudioCodecs and the rest, AMPDevicesAgent logs
+ * "audioCodecInfo->codecType != kUnknownDeviceAudioCodecType" and
+ * "RegisterIPodDevice failed (1138)", so Finder/Music never offers to sync in
+ * Alternative USB mode even though the volume mounts.  Serve the full 2.0.5
+ * Classic record the RepriseOS guest itself returns, with the active
+ * identity and volume format patched in from the short file. */
+static int checkpoint_expand_classic(msc_ctx_t *ctx) {
+    if (ctx->checkpoint_len == 0) return 0;
+    char *shortxml = malloc(ctx->checkpoint_len + 1);
+    if (!shortxml) return 0;
+    memcpy(shortxml, ctx->checkpoint, ctx->checkpoint_len);
+    shortxml[ctx->checkpoint_len] = '\0';
+    int short_is_full = strstr(shortxml, "<key>AudioCodecs</key>") != NULL;
+    int classic = strstr(shortxml, "iPod Classic") != NULL &&
+                  strstr(shortxml, "<key>FamilyID</key>") != NULL;
+    if (short_is_full || !classic) { free(shortxml); return 0; }
+
+    size_t len = strlen(CHECKPOINT_CLASSIC_TEMPLATE);
+    if (len >= CHECKPOINT_MAX_BYTES) { free(shortxml); return 0; }
+    char *full = malloc(CHECKPOINT_MAX_BYTES);
+    if (!full) { free(shortxml); return 0; }
+    memcpy(full, CHECKPOINT_CLASSIC_TEMPLATE, len + 1);
+
+    static const char *const keys[] = {
+        "SerialNumber", "FireWireGUID", "FamilyID", "UpdaterFamilyID",
+        "VisibleBuildID", "FireWireVersion", "ModelNumStr",
+        "usb_vid", "usb_pid", "VolumeFormat",
+    };
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        size_t s, e;
+        char stag[16], ttag[16];
+        if (!ckpt_value_span(shortxml, keys[i], &s, &e, stag, sizeof(stag))) continue;
+        size_t ts, te;
+        if (!ckpt_value_span(full, keys[i], &ts, &te, ttag, sizeof(ttag))) continue;
+        if (strcmp(stag, ttag) != 0) continue;
+        ckpt_set_text(full, &len, CHECKPOINT_MAX_BYTES, keys[i], shortxml + s, e - s);
+    }
+    /* VolumeFormat is not in the captured short file. */
+    if (!strstr(shortxml, "<key>VolumeFormat</key>")) {
+        const char *fmt = ckpt_lun_is_hfs(ctx) ? "HFS+" : "FAT32";
+        ckpt_set_text(full, &len, CHECKPOINT_MAX_BYTES, "VolumeFormat", fmt, strlen(fmt));
+    }
+    if (len >= CHECKPOINT_MAX_BYTES) { free(full); free(shortxml); return 0; }
+    memcpy(ctx->checkpoint, full, len);
+    ctx->checkpoint_len = len;
+    msc_log(ctx, "expanded Classic checkpoint to full SysInfoExtended (%zu bytes, %zu pages)",
+            len, checkpoint_page_count(ctx));
+    free(full);
+    free(shortxml);
+    return 1;
+}
+
 /* Load or reload the Apple Checkpoint SysInfoExtended XML file into RAM. */
 static void load_checkpoint(msc_ctx_t *ctx) {
     if (!ctx->checkpoint_path[0]) {
@@ -395,6 +521,7 @@ static void load_checkpoint(msc_ctx_t *ctx) {
     msc_log(ctx, "loaded checkpoint %s (%zu bytes, %zu pages)",
             ctx->checkpoint_path, got,
             got ? (got + CHECKPOINT_PAGE_CHUNK - 1) / CHECKPOINT_PAGE_CHUNK : 0);
+    if (got) (void)checkpoint_expand_classic(ctx);
 }
 
 /* Return the number of 248-byte Checkpoint EVPD pages currently available. */
