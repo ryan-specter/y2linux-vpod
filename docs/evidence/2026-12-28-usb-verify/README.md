@@ -14,7 +14,7 @@ for over 30 minutes with no attached SSH session; it was released at 13:30Z.
 | `/data/podium/guest/runner-y2` | `36d7cf606fefdde8ad6f43306e91507a` |
 | `/usr/bin/podium-emulator` | `ccaf5fb91226257c4b528515993ace0e` |
 | `/usr/bin/podium-msc` (default tests) | `19266035280a6cdf610410d8b53bebc9` |
-| `/usr/bin/podium-msc` (Alternative-mode test) | `b9d1b298b52a3bde9d6f0d114e983845` (built from `12c5cd52`; old binary kept at `/tmp/podium-msc.old`, restored after test) |
+| `/usr/bin/podium-msc` (final Y2 state) | `19266035280a6cdf610410d8b53bebc9`; the `b9d1b298b52a3bde9d6f0d114e983845` binary built from `12c5cd52` was deployed at 13:22Z but Y2 showed `192660...` again at 13:25Z (a concurrent deploy/restore), so the 13:26Z live Alternative run logged the old `lun0 ejected by host` format; the new binary's CDB handling is covered by `test-msc.sh`. |
 
 The earlier USB-lane commits are `aab51619` (bridge eject answer, cross-host
 START STOP UNIT), `e73f62cb` (keep a host-ejected vPod ejected until replug),
@@ -70,7 +70,8 @@ Clean flow: host attached, guest stopped, `/data/podium/usb-linux-disk` set,
 `S90conduit` restarted; the selector asked Charge or Sync (`ask=1 pref=linux`;
 `panel-alt-prompt.png` is the startup frame captured while it came up), and
 `podium-radio-ctl usb-cable-answer sync` entered `disk mode (ipod) on
-/dev/mmcblk1p2` at 13:26:16Z using new `podium-msc` `b9d1b298...`.
+/dev/mmcblk1p2` at 13:26:16Z with `podium-msc` `192660...` on the Y2 (see the
+table above).
 
 - Mac showed `05ac:1261` Apple iPod Classic; `diskutil list` showed the
   `RYAN'S Y2` partition, but this session did not auto-mount it; `diskutil
@@ -123,6 +124,8 @@ Clean flow: host attached, guest stopped, `/data/podium/usb-linux-disk` set,
 - No full 1 GiB iTunes sync was run; measurements are 32/64/128 MiB transfers
   with fsync plus cold read. iTunes/Finder library sync progress UI was not
   driven (panel shows the guest's own Connected/menu screens).
+- `podium-msc` `b9d1b298` from `12c5cd52` was not confirmed live after the
+  concurrent restore; its START STOP UNIT cases pass in Colima `test-msc.sh`.
 - No flash, no partition write; `/data` remained 100% full and all test files
   used `/tmp` or `/run`; `/data/podium/usb-linux-disk` was removed and the
   lock released at 13:30Z before fm-buffy took the player. The Y2 was left under

@@ -19,8 +19,11 @@ Lane result, on top of commits already in master (`aab51619`, `e73f62cb`,
   `msc.log` `lun0 ejected by host`; usbd `host ejected the iPod volume;
   staying in disk mode until the cable is out`; `usb-cable-state`
   `phase=ejecting progress=100`; podium-msc pid unchanged. New `podium-msc`
-  md5 `b9d1b298b52a3bde9d6f0d114e983845` (from `12c5cd52`) deployed for the
-  test; old binary restored at `/tmp/podium-msc.old` after.
+  md5 `b9d1b298b52a3bde9d6f0d114e983845` (from `12c5cd52`) was deployed at
+  13:22Z, but Y2 showed `192660...` again at 13:25Z (a concurrent restore), so
+  the 13:26Z live run logged the old `lun0 ejected by host` format; the new
+  binary's Start=0/LoEj=0 handling is verified by Colima `test-msc.sh`. Final
+  Y2 `/usr/bin/podium-msc` is `192660...`.
 - **Colima `vpod-build`:** `test-s5l8702.sh` PASS (Mac host and container; the
   stale-RO-overlay abort at `test-s5l8702.c:2949` is fixed by `27eecd1a`),
   `test-msc.sh` PASS (LoEj=0 Start=0 macOS, LoEj=1 Start=0 Linux, Start=1 load,
