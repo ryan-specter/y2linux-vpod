@@ -50,6 +50,12 @@ warnings; both link ARMv5 helpers (`arm-linux-gnueabi-`).
 
 ## Verification run
 
+Clean rebuild on 2026-12-28 12:46Z in Colima `vpod-arm:soft` produced the
+exact hashes in the table above (35,308 bytes YouTube Music 0.5.4 and 20,148
+bytes extension-manager 0.6.1). `strings` on the built files shows version
+`0.5.4` with `games_list_event` in `youtube-music.rvx`, and version `0.6.1`
+with no `games_list_event` in `extension-manager.rvx`.
+
 In Colima:
 
 | Command | Result |
@@ -69,36 +75,31 @@ In Colima:
 `gcc:13`. The entrypoint test in `vpod-build` had a stale six-down count; the
 test environment has no FM row, so YouTube Music is the sixth row (five downs).
 
-## Guest seed and manifest steps (left to the release lane)
-
-Because the FM lane owns `firmware/guest/classic-2.0.5/**` in the same
-working tree, these files were not overwritten here. The built RVX are in the
-paths above. To integrate:
-
-```sh
-cp repriseOS-extensions/extensions/youtube-music/build/youtube-music.rvx \
-   firmware/guest/classic-2.0.5/extensions/youtube-music.rvx
-cp firmware/rvx/extension-manager/build/extension-manager.rvx \
-   firmware/guest/classic-2.0.5/extensions/extension-manager.rvx
-shasum -a 256 firmware/guest/classic-2.0.5/extensions/youtube-music.rvx \
-    firmware/guest/classic-2.0.5/extensions/extension-manager.rvx
-```
-
-Update the matching lines in `firmware/guest/classic-2.0.5/MANIFEST.sha256`,
-the `extensions` digests in `REPRISE-VERSION`, and the `REPRISE-VERSION` digest
-in `MANIFEST.sha256`; then run `tools/classic-inputs`,
-`python3 tools/pack-own-extensions`, and `test-own-extensions.sh`.
+Both built RVX were also copied to the ignored staging folder
+`firmware/.cache/rvx-staged/` with the same SHA-256 values. The release/FM
+lane packaged them into the guest seed and own catalog in commit `1ef49e9d`;
+the seed files now match the two SHA-256 values above, and `REPRISE-VERSION`
+and `MANIFEST.sha256` were updated there.
 
 ## Live Y2
 
-Not installed or reloaded on the live Y2 in this lane: the parent agent held
-`/data/podium/LOCK` (`buffy-y2-test`) for USB ejection work at 12:33Z while
-the Y2 was actively syncing. The live guest has RepriseOS 0.5.5 (API 2.21,
-which provides `rv_extension_service`). The Y2 copy in
-`/data/podium/guest/classic/extensions/` is still the old 35,120-byte
-YouTube Music and 19,848-byte extension-manager. After the release lane
-copies the new files, restart the guest (or run `iridium-reprise-sync apply`
-with the guest stopped, then start conduit) and check that:
+Read-only check at 12:45-12:50Z: the guest is RepriseOS 0.5.5 (API 2.21, which
+provides `rv_extension_service`), running in `reprise` mode. The live seed
+`/data/podium/guest/classic/extensions/` still had the old 35,120-byte YouTube
+Music and 19,848-byte extension-manager; the earlier 12:33Z seed update copied
+`y2-radio.rvx` but not these two. `emulator.log`, `conduit.log` and `runner.log`
+had no `RV_CONFLICT` or `games_list_event` messages.
+
+The two new RVX were copied to `/tmp/youtube-agent/` on the Y2 (md5
+`3a800ed09aff85edf9eb912d770c465e` YouTube Music, `7db884e23a0975444899eecbac05020a`
+extension-manager). The live seed publish and guest restart could not run
+because `/data/podium/LOCK` was held first by `buffy-y2-test` (12:33Z) and then
+by `usb-eject-speed verify` (13:05Z) while other agents tested USB. An install
+attempt waited for the lock, saw it free briefly at 13:12:17Z, then found it
+re-taken by `usb-eject-speed verify` before the guest could be stopped. No live
+Y2 files or guest state were changed. **The live Y2 check is not verified.**
+
+The release lane can run these checks when the next guest restart happens:
 1. Apps/Get More opens the Get More page (not Apple's launcher).
 2. Extras/YouTube Music opens the YouTube Music page.
-3. Runner log has no `RV_CONFLICT` for `games_list_event`.
+3. Runner/emulator log has no `RV_CONFLICT` for `games_list_event`.
