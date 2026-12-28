@@ -6,8 +6,8 @@
  *
  * The stock Radio screen (Radio_Screen 0x0dad0abe / Radio_Screen_Default
  * 0x0dad0abf) runs on TRadioCntlr. Its property getter is the vtable slot at
- * 0x0898a1f8 (expected 0x08110924); its tuner provider is the object at
- * TRadioCntlr+0x88, whose vtable (0x089b0568) supplies availability, power,
+ * 0x089899f8 (expected 0x08110924); its tuner provider is the object at
+ * TRadioCntlr+0x88, whose vtable (0x089afd68) supplies availability, power,
  * tune and seek at +0x20, +0x24, +0x40, +0x4c and +0x50. While the host reports
  * Alt mode with a plug in the 3.5 mm jack, these hooks answer from
  * podium-radio-ctl through the runner's FM operations 46, 51, 52, 53, 56 and
@@ -21,6 +21,7 @@
 #include "radio.h"
 #include "radio_state.h"
 #include "rv_api.h"
+#include "rv_media.h"
 #include "rv_menus.h"
 #include "rv_ui.h"
 #include <stddef.h>
@@ -45,8 +46,6 @@ enum {
 #define OSOS_UI_GET_CONTROLLER_REGISTRY 0x081d5950u
 #define OSOS_UI_CREATE_SCREEN_CONTROLLER 0x081d59e0u
 #define OSOS_SCREEN_CONTROLLER_CREATE_NAMED 0x0812a0d8u
-#define OSOS_NAVIGATOR_GET 0x08104d00u
-#define OSOS_NAVIGATOR_PUSH 0x0810514cu
 #define PROPERTY_STRING 0x53747220u
 
 static rv_extension_handle self;
@@ -204,21 +203,6 @@ static void *create_native_radio(void)
         controller = ((named_fn)(uintptr_t)OSOS_SCREEN_CONTROLLER_CREATE_NAMED)(
             radio_app, RADIO_SCREEN, RADIO_LAYOUT, 0);
     return controller;
-}
-
-static int push_native_radio(void *controller)
-{
-    typedef void *(*get_fn)(void);
-    typedef void (*push_fn)(void *, void *, uint32_t);
-    void *navigator;
-
-    if (!controller)
-        return 0;
-    navigator = ((get_fn)(uintptr_t)OSOS_NAVIGATOR_GET)();
-    if (!navigator)
-        return 0;
-    ((push_fn)(uintptr_t)OSOS_NAVIGATOR_PUSH)(navigator, controller, 0);
-    return 1;
 }
 
 /* Raw hook 0: TRadioCntlr property getter. */
@@ -386,10 +370,9 @@ static void open_radio(const struct rv_context *ctx)
         void *controller = create_native_radio();
         if (controller) {
             start_host_radio();
-            if (push_native_radio(controller)) {
-                native_opened = 1;
-                return;
-            }
+            rv_controller_push(ctx->controller, controller);
+            native_opened = 1;
+            return;
         }
     }
     /* The native screen is not available here: fall back to Iridium's
