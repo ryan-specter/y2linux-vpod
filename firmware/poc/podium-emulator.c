@@ -3298,12 +3298,16 @@ static int platform_battery(int *percent, char *state)
         return -1;
     *percent = atoi(pct + strlen("\"percent\":"));
     *state = 'u';
-    if (strstr(battery, "\"full_latched\":true") || strstr(battery, "\"status\":\"Full\""))
+    int full = strstr(battery, "\"full_latched\":true") != NULL ||
+               strstr(battery, "\"status\":\"Full\"") != NULL;
+    if (full)
         *state = 'f';
     else if (strstr(battery, "\"charging\":true") || strstr(battery, "\"status\":\"Charging\""))
         *state = 'c';
     else if (strstr(battery, "\"status\":\"Not charging\""))
         *state = 'r';
+    char *vv = strstr(battery, "\"voltage_uv\":");
+    int uv = vv ? atoi(vv + strlen("\"voltage_uv\":")) : -1;
     /* The platform's JSON can lag a cable change. The live cable state owns
      * the charging letter: unplugged is on battery, cable with no charging
      * status is external power resting. */
@@ -3313,16 +3317,24 @@ static int platform_battery(int *percent, char *state)
             *state = 'u';
         else if (cable == 1 && *state == 'u')
             *state = 'r';
-        /* Kernel finish can touch /run/podium/charged before the gauge reads
-         * Full; do not force Charged over an active Charging JSON sample. */
+        /* podium-charge sets /run/podium/charged when the charger reaches its
+         * end voltage, but the gauge holds at 92-97 % during top-off. Show
+         * Charged at 100 % only when the pack is high (>= 4.0 V or >= 90 %),
+         * and never over an active Charging sample. */
         if (cable == 1 && *state != 'c' && ir_osos_charged() &&
-            (strstr(battery, "\"full_latched\":true") ||
-             strstr(battery, "\"status\":\"Full\"") || *percent >= 95))
+            (full || *percent >= 90 || uv >= 4000000)) {
+            *percent = 100;
             *state = 'f';
-        /* A full pack that has stopped taking charge still reports Not
+        }
+        /* full_latched is the platform's Full anchor: display it at 100 %.
+         * A full pack that has stopped taking charge still reports Not
          * charging; the guest Charged icon needs state 'f' / BAT_FULL. */
-        if (cable == 1 && *percent >= 100 && *state == 'r')
+        if (cable == 1 && full) {
+            *percent = 100;
             *state = 'f';
+        } else if (cable == 1 && *percent >= 100 && *state == 'r') {
+            *state = 'f';
+        }
     }
     return 0;
 }

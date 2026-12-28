@@ -1,0 +1,134 @@
+===BEFORE 12:31:36
+fd9996cfda0c0158d72ed756cd036c9b  /usr/bin/podium-emulator
+682b208476f42eab525d13084cee77a6  /usr/bin/podium-radio-ctl
+4575 5151 1377
+===DEPLOYED
+ccaf5fb91226257c4b528515993ace0e  /usr/bin/podium-emulator
+b559b559720ef0d8e794d0a4892d93a8  /usr/bin/podium-radio-ctl
+===SWITCH_DEVICE
+y2-switch: SW_HEADPHONE_INSERT=1
+I: Bus=0000 Vendor=0000 Product=0000 Version=0000
+N: Name="Y2Audio Headphone"
+P: Phys=ALSA
+S: Sysfs=/devices/platform/sound/sound/card0/input5
+U: Uniq=
+H: Handlers=event5 
+B: PROP=0
+B: EV=21
+--
+I: Bus=0006 Vendor=1d6b Product=0106 Version=0000
+N: Name="Y2Audio Headphone"
+P: Phys=
+S: Sysfs=/devices/virtual/input/input10
+U: Uniq=
+H: Handlers=event6 
+B: PROP=0
+B: EV=21
+===RESTART 12:31:38
+restart_rc=0
+===AFTER_START 12:32:35 waited=51
+2574 6493 5904 6492
+---started lines
+panel: 480x360 stride 1920 bpp 32
+panel: upscale on (480x360 sharpened); Prev+Next+Play/Pause toggles
+panel: enhance on (Catmull-Rom, 0.3 definition, contrast and black level)
+input /dev/input/event0: Y2 navigation buttons
+input /dev/input/event1: mtk-pmic-keys
+input /dev/input/event2: regulator-haptic
+input /dev/input/event3: APT32F click-wheel
+input /dev/input/event4: mt6582-keypad
+input /dev/input/event5: Y2Audio Headphone
+input /dev/input/event6: Y2Audio Headphone
+audio: sink pid 6492 on default at 44100 Hz
+audio: output headphones
+audio: guest volume 0 cB -> runtime gain
+panel: dark=0 lit=0 level=0 held=0 guest_off=0 active=1 read=0 presented=0 dropped=0 drop=none q=0 d=0 busy=0
+---mixer_initial
+numid=13,iface=MIXER,name='Headphone Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=on
+numid=14,iface=MIXER,name='Speaker Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=off
+headphones=1
+---panel
+frames_read=0 presented=0 dropped=0 drop=none queued=0 done=0 busy=0 active=1 dark=0 lit=0 level=0 held=0 guest_off=0 radio=0 frame_age_ms=-1 present_age_ms=-1 input_age_ms=-1 frame_seen=0 seq=0 frame_hash=00000000 presented_hash=00000000 fb_hash=a08861f7 upscale=1 enhance=1
+===AFTER_SIMULATED_UNPLUG 12:32:39
+audio: amixer cset Speaker Switch on failed
+audio: output speaker
+audio: guest volume 0 cB -> runtime gain
+audio: amixer cset Speaker Switch on failed
+audio: output speaker
+audio: guest volume 0 cB -> runtime gain
+audio: amixer cset Speaker Switch on failed
+audio: output speaker
+audio: guest volume 0 cB -> runtime gain
+audio: amixer cset Speaker Switch on failed
+audio: output speaker
+audio: guest volume 0 cB -> runtime gain
+audio: amixer cset Speaker Switch on failed
+audio: output speaker
+audio: guest volume 0 cB -> runtime gain
+audio: amixer cset Speaker Switch on failed
+audio: output speaker
+audio: guest volume 0 cB -> runtime gain
+audio: amixer cset Speaker Switch on failed
+audio: output speaker
+audio: guest volume 0 cB -> runtime gain
+audio: amixer cset Speaker Switch on failed
+audio: output speaker
+audio: guest volume 0 cB -> runtime gain
+audio: amixer cset Speaker Switch on failed
+audio: output speaker
+audio: guest volume 0 cB -> runtime gain
+audio: amixer cset Speaker Switch on failed
+audio: output speaker
+audio: guest volume 0 cB -> runtime gain
+audio: amixer cset Speaker Switch on failed
+audio: output speaker
+audio: guest volume 0 cB -> runtime gain
+audio: amixer cset Speaker Switch on failed
+audio: output speaker
+audio: guest volume 0 cB -> runtime gain
+audio: amixer cset Speaker Switch on failed
+audio: output speaker
+audio: guest volume 0 cB -> runtime gain
+audio: amixer cset Speaker Switch on failed
+y2-switch: SW_HEADPHONE_INSERT=1
+y2-switch: SW_HEADPHONE_INSERT=0
+numid=13,iface=MIXER,name='Headphone Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=off
+numid=14,iface=MIXER,name='Speaker Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=off
+headphones=0
+===AFTER_SIMULATED_REPLUG 12:32:43
+audio: output headphones
+audio: guest volume 0 cB -> runtime gain
+audio: guest volume 148 cB -> runtime gain
+y2-switch: SW_HEADPHONE_INSERT=1
+y2-switch: SW_HEADPHONE_INSERT=0
+y2-switch: SW_HEADPHONE_INSERT=1
+numid=13,iface=MIXER,name='Headphone Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=on
+numid=14,iface=MIXER,name='Speaker Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=off
+headphones=1
+===ALSA_SUBSTREAM
+state: RUNNING
+owner_pid   : 6492
+trigger_time: 51605.875916955
+tstamp      : 0.000000000
+delay       : 4004
+avail       : 1292
+avail_max   : 3972
+-----
+hw_ptr      : 42376
+appl_ptr    : 46380
+===POWER_THERMAL
+/sys/class/thermal/thermal_zone0/temp=56825 /sys/class/thermal/thermal_zone1/temp=60100 
+1.99 1.67 1.72 6/167 7224
+===END

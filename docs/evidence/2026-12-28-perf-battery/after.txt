@@ -1,0 +1,48 @@
+PIDS emu=4575 run=5151 aplay=5150
+T0 1798457930
+3.17 2.87 2.90 2/166 17590
+63800
+1040000
+P 4575 454 328
+P 5151 2792 1916
+P 5150 2 5
+C0 2572724 12 3865319 12583686 43330 0 2636
+FDS
+lr-x------    1 root     root            64 Dec 28 11:38 10 -> /dev/input/event5
+lr-x------    1 root     root            64 Dec 28 11:38 5 -> /dev/input/event0
+lr-x------    1 root     root            64 Dec 28 11:38 6 -> /dev/input/event1
+lr-x------    1 root     root            64 Dec 28 11:38 7 -> /dev/input/event2
+lr-x------    1 root     root            64 Dec 28 11:38 8 -> /dev/input/event3
+lr-x------    1 root     root            64 Dec 28 11:38 9 -> /dev/input/event4
+TASKS
+4575 320 326 (podium-emulator) S
+4577 29 2 (podium-emulator) S
+4579 104 1 (podium-emulator) S
+T1 1798457950
+3.02 2.86 2.90 2/164 20252
+64000
+598000
+P 4575 471 401
+P 5151 3225 2285
+P 5150 2 5
+C1 2574493 12 3866931 12589039 43330 0 2636
+frames_read=42 presented=42 dropped=0 drop=none queued=42 done=42 busy=0 active=1 dark=0 lit=1 level=23 held=0 guest_off=0 radio=0 frame_age_ms=89961 present_age_ms=89950 input_age_ms=-1 frame_seen=1 seq=42 frame_hash=b0901964 presented_hash=b0901964 fb_hash=24ea83ec upscale=1 enhance=1
+ 1377     1  0.1       02:30 podium-conduit
+ 4575  1377  6.9       02:05 podium-emulator
+ 5150  4575  0.0       02:03 aplay
+ 5151  4575 44.7       02:03 runner-y2
+LOGTAIL
+input /dev/input/event5: Y2Audio Headphone
+presenter: multicore worker started
+input /dev/input/event0: Y2 navigation buttons
+input /dev/input/event1: mtk-pmic-keys
+input /dev/input/event2: regulator-haptic
+input /dev/input/event3: APT32F click-wheel
+input /dev/input/event4: mt6582-keypad
+input /dev/input/event5: Y2Audio Headphone
+RUNLOG
+st pc=22000018 cpsr=60000192 traps=570061 guest=61080656 interp=66 jit=61080590 blocks=1216147/33385/202/0/0 p0=0 thumb=0 exec=750 stop=0 irq=121250 sleep=86158 gt=115072ms pcwatch=0 | s5l8702 vic0=00000102/21af010f vic1=00000000 bl=23 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0a074df0 frgo=1 ata=1709/143 blr=2e/01 usb=75371/35897 audio 1288 KB (0 KB lost, gap 0 ms)
+time: handlers 8122 (1864 ms, of it asleep 1087 ms, COP 0 ms, caught up 307 ms) jit: step 66 read 1896479 write 505723 link 26042 validate 0 priv 820174 stepcls 8/0/55/3 cop 0 at 00000000 (asleep) native 0 presents 42
+irqs: L1=110 L8=1767 L21=40 dspjobs=0  vic0 en 21af010f raw 00000102 vic1 en 00000002 raw 00000000
+LOCK
+perf-battery dead-input-fix 1798457727

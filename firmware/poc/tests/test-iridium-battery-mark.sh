@@ -1,5 +1,6 @@
 #!/bin/sh
-# ir_osos_battery_state: bolt under 100% on a charge source, plug only at 100%.
+# ir_osos_battery_state: bolt under 100% on a charge source; plug at 100%,
+# full_latched or podium-charge's end-of-charge mark on a high pack.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 poc=$(cd "$here/.." && pwd)
@@ -60,17 +61,23 @@ int main(int argc, char **argv)
     expect("charging-40-charged", "{\"battery\":{\"percent\":40,\"status\":\"Charging\","
            "\"charging\":true,\"full_latched\":false}}", 40, IR_BATT_BOLT, 1);
     expect("full-latched", "{\"battery\":{\"percent\":99,\"status\":\"Charging\","
-           "\"charging\":true,\"full_latched\":true}}", 99, IR_BATT_BOLT, 0);
+           "\"charging\":true,\"full_latched\":true}}", 100, IR_BATT_PLUG, 0);
     expect("full-status", "{\"battery\":{\"percent\":100,\"status\":\"Full\","
            "\"charging\":false,\"full_latched\":true}}", 100, IR_BATT_PLUG, 0);
     expect("finish-96", "{\"battery\":{\"percent\":96,\"status\":\"Not charging\","
-           "\"charging\":false,\"full_latched\":false}}", 96, IR_BATT_BOLT, 1);
+           "\"charging\":false,\"full_latched\":false}}", 100, IR_BATT_PLUG, 1);
+    expect("finish-92", "{\"battery\":{\"percent\":92,\"status\":\"Not charging\","
+           "\"charging\":false,\"full_latched\":false}}", 100, IR_BATT_PLUG, 1);
+    expect("finish-89", "{\"battery\":{\"percent\":89,\"status\":\"Not charging\","
+           "\"charging\":false,\"full_latched\":false}}", 89, IR_BATT_BOLT, 1);
     expect("finish-80", "{\"battery\":{\"percent\":80,\"status\":\"Not charging\","
            "\"charging\":false,\"full_latched\":false}}", 80, IR_BATT_BOLT, 0);
     expect("full-not-charging", "{\"battery\":{\"percent\":100,\"status\":\"Not charging\","
            "\"charging\":false,\"full_latched\":false}}", 100, IR_BATT_PLUG, 0);
     expect("unplugged-80", "{\"battery\":{\"percent\":80,\"status\":\"Discharging\","
            "\"charging\":false,\"full_latched\":false}}", 80, IR_BATT_NONE, 0);
+    expect("unplugged-stale-mark", "{\"battery\":{\"percent\":95,\"status\":\"Discharging\","
+           "\"charging\":false,\"full_latched\":false}}", 95, IR_BATT_NONE, 1);
     return 0;
 }
 EOF

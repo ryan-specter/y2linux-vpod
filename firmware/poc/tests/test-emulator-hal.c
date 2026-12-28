@@ -1859,6 +1859,60 @@ static void test_audio_route_ready(void)
     printf("PASS: Bluetooth readiness distinguishes not-connected from timeout\n");
 }
 
+/* Battery status sent to the guest: the platform gauge holds at 92-97 % at
+ * the end of a charge while podium-charge's finish mark is set.  That mark or
+ * full_latched is Charged at 100 %, never a bolt or an external-resting state;
+ * a stale mark on a low or unplugged pack must not show Charged. */
+static void test_platform_battery_full(void)
+{
+    static const char *P = "/tmp/podium-test-power.json";
+    static const char *C = "/tmp/podium-test-charged";
+    int pct = -1;
+    char state = '?';
+
+    setenv("PODIUM_POWER_JSON", P, 1);
+    setenv("PODIUM_USB_CABLE", "1", 1);
+    setenv("IRIDIUM_CHARGED_PATH", C, 1);
+    unlink(C);
+
+    write_text_file(P, "{\"battery\":{\"percent\":92,\"status\":\"Not charging\","
+                      "\"charging\":false,\"full_latched\":false,\"voltage_uv\":4020000}}");
+    expect(platform_battery(&pct, &state) == 0 && pct == 92 && state == 'r',
+           "Not charging below finish is external resting");
+
+    write_text_file(C, "1\n");
+    expect(platform_battery(&pct, &state) == 0 && pct == 100 && state == 'f',
+           "finish mark at 92 % is Charged at 100 %");
+
+    write_text_file(P, "{\"battery\":{\"percent\":80,\"status\":\"Not charging\","
+                      "\"charging\":false,\"full_latched\":false,\"voltage_uv\":3900000}}");
+    expect(platform_battery(&pct, &state) == 0 && pct == 80 && state == 'r',
+           "stale finish mark on a low pack stays resting");
+
+    unlink(C);
+    write_text_file(P, "{\"battery\":{\"percent\":97,\"status\":\"Full\","
+                      "\"charging\":false,\"full_latched\":true,\"voltage_uv\":4080000}}");
+    expect(platform_battery(&pct, &state) == 0 && pct == 100 && state == 'f',
+           "full_latched is Charged at 100 %");
+
+    write_text_file(C, "1\n");
+    write_text_file(P, "{\"battery\":{\"percent\":92,\"status\":\"Charging\","
+                      "\"charging\":true,\"full_latched\":false,\"voltage_uv\":4050000}}");
+    expect(platform_battery(&pct, &state) == 0 && pct == 92 && state == 'c',
+           "active charging keeps the bolt even with a finish mark");
+
+    setenv("PODIUM_USB_CABLE", "0", 1);
+    expect(platform_battery(&pct, &state) == 0 && pct == 92 && state == 'u',
+           "unplugged ignores the finish mark");
+
+    unsetenv("PODIUM_POWER_JSON");
+    unsetenv("PODIUM_USB_CABLE");
+    unsetenv("IRIDIUM_CHARGED_PATH");
+    unlink(P);
+    unlink(C);
+    printf("PASS: platform battery maps finish and full_latched to Charged 100 %%\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1909,6 +1963,7 @@ int main(void)
     test_audio_pin_retry();
     test_audio_route_file();
     test_audio_route_ready();
+    test_platform_battery_full();
     test_card_boot_sector_fingerprint();
     test_classic_media_prewarm();
     test_persistent_performance_flags();

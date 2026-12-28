@@ -1,0 +1,19 @@
+T0 1798457222
+2.30 3.05 2.90 3/161 21951
+69800
+1040000
+P 16611 393313 1967125
+P 17137 515262 304174
+P 10828 90 515
+C0 2515033 12 3804139 12439346 26828 0 2294
+8
+T1 1798457242
+2.54 3.06 2.91 4/157 22975
+69900
+1040000
+P 16611 393633 1968734
+P 17137 515653 304405
+P 10828 90 515
+C1 2517341 12 3806335 12442580 26828 0 2295
+frames_read=38628 presented=8276 dropped=30350 drop=radio queued=8242 done=8242 busy=0 active=1 dark=0 lit=1 level=23 held=0 guest_off=0 radio=0 frame_age_ms=58371 present_age_ms=58347 input_age_ms=44462 frame_seen=1 seq=38628 frame_hash=b0901964 presented_hash=b0901964 fb_hash=36a00bd5 upscale=1 enhance=1
+lr-x------    1 root     root            64 Dec 28 11:16 11 -> /dev/input/event6 (deleted)

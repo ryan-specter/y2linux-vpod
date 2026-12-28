@@ -1,0 +1,28 @@
+before: event0 event1 event2 event3 event4 event5 
+-rwxr-xr-x    1 root     root        420212 Dec 27 21:12 /usr/bin/iridium-testkeys
+testkeys_pid=31793 devs=event0 event1 event2 event3 event4 event5 event6 
+emu_fds_before:
+lr-x------    1 root     root            64 Dec 28 11:38 10 -> /dev/input/event5
+lr-x------    1 root     root            64 Dec 28 11:38 5 -> /dev/input/event0
+lr-x------    1 root     root            64 Dec 28 11:38 6 -> /dev/input/event1
+lr-x------    1 root     root            64 Dec 28 11:38 7 -> /dev/input/event2
+lr-x------    1 root     root            64 Dec 28 11:38 8 -> /dev/input/event3
+lr-x------    1 root     root            64 Dec 28 11:38 9 -> /dev/input/event4
+EMU_CPU_T0 563 718
+after_kill: event0 event1 event2 event3 event4 event5 
+emu_fds_after:
+lr-x------    1 root     root            64 Dec 28 11:38 10 -> /dev/input/event5
+lr-x------    1 root     root            64 Dec 28 11:38 5 -> /dev/input/event0
+lr-x------    1 root     root            64 Dec 28 11:38 6 -> /dev/input/event1
+lr-x------    1 root     root            64 Dec 28 11:38 7 -> /dev/input/event2
+lr-x------    1 root     root            64 Dec 28 11:38 8 -> /dev/input/event3
+lr-x------    1 root     root            64 Dec 28 11:38 9 -> /dev/input/event4
+input /dev/input/event6: y2-testkeys
+input /dev/input/event6: y2-testkeys
+input /dev/input/event6: y2-testkeys
+input /dev/input/event6: y2-testkeys
+EMU_CPU_T1 572 746
+frames_read=42 presented=42 dropped=0 drop=none queued=42 done=42 busy=0 active=1 dark=0 lit=1 level=23 held=0 guest_off=0 radio=0 frame_age_ms=188934 present_age_ms=188923 input_age_ms=-1 frame_seen=1 seq=42 frame_hash=b0901964 presented_hash=b0901964 fb_hash=24ea83ec upscale=1 enhance=1
+1.96 2.57 2.79 3/164 800
+63600
+1040000
