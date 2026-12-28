@@ -57,10 +57,45 @@ screen check with 571f and the retired `fm-radio.rvx` removed is still open.
 - Colima `test-s5l8702.sh` compiles with no FM truncation warnings (the later
   direct-view overlay failure was fixed in `27eecd1a`).
 
+## Later check with 3f135523 (16:37-16:41Z)
+
+With the `571f3b31` RVX on the running Y2 the Radio row did **not** appear.
+Cause found in the RepriseOS 0.5.5 source (`payload/rvx/hooks.c`,
+`RVX_HOOK_SLOTS` 256, 248 named sites): all extensions share 8 raw-site
+slots. Better Keyboard binds 5 and YouTube Music 1; `y2-radio` declared its
+6 hooks in the descriptor, so the third bind returned NO_MEMORY and a failed
+descriptor bind stops the module from loading (docs/hook-sites.md) - the row
+never registered. All six site words match the 0.5.5 image at file offset
+`address - 0x7ff4868`, so the addresses are correct.
+
+Commit `49a1711d` moves the hooks out of the descriptor: `open_radio` binds
+them at run time with `rv_hook_bind` (API 2.0, present in 0.5.5) after the
+native controller is created, unbinds on unload, and falls back to Classic
+Radio (`fm-open`) if the pool refuses. Rebuilt RVX: 11,972 B, SHA-256
+`3f135523...` (seeded in the guest, MANIFEST, REPRISE-VERSION and own
+catalog). The RVX was copied live to `/data/podium/guest/classic/extensions/`
+and `/data/podium/own-extensions/`, the conduit restarted, `fm-mode alt`, plug
+in the jack.
+
+- `panel-radio-row-restored.png`: the Main Menu now shows **Radio** between
+  Voice Memos and Settings.
+- `panel-radio-selected-restored.png`: **Radio** selected; pane caption
+  "Listen to FM Radio".
+- Selecting Radio logged `fm: radio requested; asking` and `fm: stopping the
+  guest for the radio`: with 2 free raw slots the native hook bind fails, so
+  the extension took the Classic Radio fallback (the old `podium-radio --fm`
+  prompt). Killing that prompt returned to the menu and the guest restarted.
+
+Still open: the native Apple Radio screen needs at least 4 free raw sites
+for its tuner hooks. On RepriseOS 0.5.5 with Better Keyboard enabled it
+cannot bind them; a core named site for the Radio tuner or fewer raw sites
+in Better Keyboard would be needed. Native screen, live tune, Rockbox FM and
+the no-second-prompt `podium-radio` path remain unverified on the Y2.
+
 ## Not verified
 
 - Native Apple Radio screen opened by **Radio** on the corrected `571f3b31`
-  build.
+  or `3f135523` build.
 - Live tuning, seek, RDS text and audio output through the native screen.
 - Rockbox `fm_radio.rock` on the Y2.
 - The new `podium-radio` no-second-prompt path on the Y2.
