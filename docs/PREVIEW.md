@@ -2,7 +2,7 @@
 
 Iridium runs iPod Classic software on an Innioasis Y2. You do not need an Apple `.ipsw` file, a real iPod, or a separate Wi-Fi, Bluetooth, and FM radio firmware download; everything needed to run the player is already inside the preview package.
 
-This is a preview release. Read **What works, and what does not yet** at the bottom before you flash your daily player. For screenshots, architecture diagrams, and the current Y2 vs VM verification matrix, see [FEATURES-AND-PROGRESS.md](FEATURES-AND-PROGRESS.md).
+This is a preview release, and you are testing a brand new emulator. vPod is a new iPod classic emulator, and Iridium is the Linux distribution that runs it on the Innioasis Y2. The software is still in development and can have bugs. Read **What works, and what does not yet** at the bottom before you flash your daily player. Report an issue on [GitHub](https://github.com/ryan-specter/y2linux-vpod/issues/new), or join the [Discord](https://discord.gg/zHrT2zrcek) and send a message. For screenshots, architecture diagrams, and the current Y2 vs VM verification matrix, see [FEATURES-AND-PROGRESS.md](FEATURES-AND-PROGRESS.md).
 
 ## What you need
 

@@ -297,7 +297,7 @@ Each flavour has a GitHub repository with its own release notes and build instru
 | RockPod | `5.5` | `https://github.com/y1-community/rockpod-vpod` | Repository README and mini-site |
 | iPod classic | `2.0.5` | `https://github.com/y1-community/ipod-classic-vpod` | Repository README and mini-site |
 
-Each release publishes `rom_y2.zip` for Innioasis Updater CE and the documentation sites are published from `docs/` in those repositories. The repository READMEs contain the dependencies, the exact `make-flash-package.py` command for that firmware and the upstream policy.
+Each release publishes `rom_y2.zip` for Innioasis Updater CE and the documentation sites are published from `docs/` in those repositories. The repository READMEs contain the dependencies, the exact `make-flash-package.py` command for that firmware and the upstream policy. Every preview release note says that the user is testing a brand new emulator and gives the GitHub issue link and the Discord invite. `tools/publish-flavour-roms.sh` refuses notes that leave these out.
 
 Improvements belong upstream in `ryan-specter/y2linux-vpod`, not in a flavour repository. A firmware-specific adaptation belongs in that firmware's own project or in an ordinary extension/addon written against the documented bridge, with the same best practices used by the existing extensions. Flavour repositories carry only their release asset, site and README; they do not fork the runner or host tools.
 
