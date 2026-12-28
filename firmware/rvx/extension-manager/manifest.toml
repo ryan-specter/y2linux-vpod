@@ -1,7 +1,7 @@
 id = "extension-manager"
 name = "Get More..."
 description = "Games, apps and extensions in one place: information, install, update and remove."
-version = "0.6.0"
+version = "0.6.1"
 author = "Ryan Specter"
 license = "GPL-3.0-only"
 repository = "https://github.com/ryan-specter/y2linux-vpod"
@@ -17,7 +17,9 @@ name = "extras"
 file = "assets/extras.png"
 kind = "icon"
 
-# The Get More row in the stock Games and Apps lists (app.c).
+# The Get More row in the stock Games and Apps lists (app.c). The list event
+# hook is owned by youtube-music; that hook opens this page through the
+# extension-manager main service.
 [libraries]
 optional = ["reprise"]
 
@@ -33,9 +35,3 @@ file = "app/get-more.eapp"
 name = "app-icon"
 file = "app/icon.raw.lcd5"
 
-[[site]]
-name = "games_list_event" # an event of the page behind Games and Apps, in its table of functions
-address = 0x0899c8a8
-kind = "vtable"
-expected = 0x0812a070
-argc = 2
