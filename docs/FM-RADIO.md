@@ -331,15 +331,21 @@ Radio player (`podium-radio --fm`).
 Package history: `064e886d` / `d6772fcc` briefly put wrong `+0x800` vtable
 addresses (`0x0898a1f8`, `0x089b0568`) and a raw navigator push into the
 11,832-byte `5fafc9c6...` RVX; those addresses came from a stale
-`arm-disasm` body offset and are not the Radio vtable. The correction restores
-the original `da118fcd` addresses above and uses `rv_controller_push`, and
-rebuilds as 11,828 B, SHA-256 `571f3b31...`. Until the seed, manifest and own
-package are updated to that build, do not ship `5faf...`. The live Y2 guest
-(on 28 December, with the wrong `5faf...` RVX) showed the Radio row and pane
-"Listen to FM Radio"; selecting it fell back to `fm-open` and the Classic
-Radio prompt. The prompt was the old `podium-radio` without the Alt-ready
-skip; direct live proof of the corrected native Radio screen is pending. Panel
-captures so far are in `docs/evidence/2026-12-28-y2-radio/`.
+`arm-disasm` body offset and are not the Radio vtable. Commits `f9508bfc` and
+`1ad72235` restore the original `da118fcd` addresses above, push with
+`rv_controller_push`, and seed the rebuilt 11,828-byte SHA-256 `571f3b31...`
+RVX in the guest and own package. Do not ship `5faf...` or `3ff8...` copies.
+
+A second fallback cause found live on 28 December: the Y2 card's
+`/Reprise/Extensions` contained both the retired `fm-radio.rvx` and
+`y2-radio.rvx`. The old extension's Radio row only calls `fm-open` (the
+Classic Radio player), which looked like Y2 Radio falling back. The card-side
+sync therefore needs a one-time retirement for the known old `fm-radio.rvx`
+(the same pattern as folder-sync and credits); that fix and its test belong
+to the FM live lane. The panel captures taken during that check are in
+`docs/evidence/2026-12-28-y2-radio/`; the old prompt also shows that the Y2
+still had the old `podium-radio` without the Alt-ready skip. Direct live proof
+of the native Apple Radio screen with the corrected build is still pending.
 
 ### Rockbox plugin
 

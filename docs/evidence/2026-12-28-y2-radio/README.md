@@ -18,10 +18,14 @@ record.
   (`podium-radio-ctl guest-restart`) so the guest ran with charge-only USB.
   The guest then entered the RepriseOS Main Menu and stayed responsive.
 - `panel-radio-row-listen.png`: in the Main Menu, selecting **Radio** showed
-  the pane text "Listen to FM Radio". This confirms the `y2-radio` extension
-  is active and its Radio row replaces the stock row position.
+  the pane text "Listen to FM Radio". **Correction:** this did not prove that
+  `y2-radio.rvx` was the active row. The Y2 card's `/Reprise/Extensions`
+  contained both the retired `fm-radio.rvx` and `y2-radio.rvx`. The old
+  extension's Radio row shows the same pane and only calls `fm-open` (Classic
+  Radio). The 571f build and card-side retirement of `fm-radio.rvx` are the
+  follow-up fix.
 - `panel-old-alt-prompt.png`: pressing Select on Radio did **not** open Apple's
-  Radio screen. The extension fell back to `fm-open`; the Y2's
+  Radio screen. The front end received `fm-open`; the Y2's
   `podium-radio --fm-confirm` (the older binary without commit `4d2a2e32`)
   showed "Switch to Alt mode?" with Back / Continue. Choosing Back returned to
   the menu. The emulator log recorded `fm: radio requested; asking` and
@@ -35,11 +39,12 @@ vtable addresses in `d6772fcc`. Those addresses are wrong: they came from a
 stale `arm-disasm` body offset. The original `da118fcd` addresses
 (`0x089899f8` and `0x089afd88..`) are correct.
 
-The later working-tree fix restores those addresses and changes the screen
-open path to `rv_controller_push(ctx->controller, controller)`. It builds as
-11,828 B, SHA-256 `571f3b31...`. It was not deployed to the Y2 during this
-capture, so the native Apple Radio screen live check is still open. The
-Alt-ready no-prompt fix (`4d2a2e32`) was also not deployed on the Y2 yet.
+Commit `f9508bfc` restores those addresses and pushes the native screen with
+`rv_controller_push(ctx->controller, controller)`. Commit `1ad72235` seeds the
+rebuilt 11,828 B, SHA-256 `571f3b31...` RVX in the guest and own package. It
+was not deployed to the Y2 during this capture. The Alt-ready no-prompt fix
+(`4d2a2e32`) was also not deployed on the Y2 yet. The live native Radio
+screen check with 571f and the retired `fm-radio.rvx` removed is still open.
 
 ## Checks that passed
 
