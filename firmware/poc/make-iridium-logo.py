@@ -303,11 +303,27 @@ def scale_bilinear(src: bytes, y_start: int = 0, y_end: int = H,
     return out
 
 
+def ellipsis_480(rgb: bytearray, cx: int, cy: int) -> None:
+    """Three white dots at the boot throbber centre (320x240 -> 480x360)."""
+    for ox in (-15, 0, 15):
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
+                d2 = dx * dx + dy * dy
+                a = 255 if d2 <= 8 else 140 if d2 <= 15 else 0
+                if not a:
+                    continue
+                x, y = cx + ox + dx, cy + dy
+                if 0 <= x < W and 0 <= y < H:
+                    i = (y * W + x) * 3
+                    for ch in range(3):
+                        rgb[i + ch] = (rgb[i + ch] * (255 - a) + 255 * a + 127) // 255
+
+
 def wordmark_frame(sky480: bytes, wm480, sub_font) -> bytes:
     wm_w, wm_h, wm_rle = wm480
     rgb = bytearray(sky480)
     blit_rle_480(rgb, wm_rle, wm_w, wm_h, (W - wm_w) // 2, 150 - wm_h // 2)
-    draw_text_480(rgb, sub_font, "Powered by Y2Linux", W // 2, 280, (242, 245, 248))
+    ellipsis_480(rgb, W // 2, 261)          # where the boot throbber turns
     return frame_from_rgb(bytes(rgb))
 
 
@@ -336,7 +352,9 @@ def apple_frame(sky320: bytes, logo) -> bytes:
                 rgb[i + 1] = (rgb[i + 1] * ia + g * a + 127) // 255
                 rgb[i + 2] = (rgb[i + 2] * ia + b * a + 127) // 255
             pos += 1
-    return frame_from_rgb(bytes(scale_bilinear(bytes(rgb))))
+    rgb480 = scale_bilinear(bytes(rgb))
+    ellipsis_480(rgb480, W // 2, 261)       # where the boot throbber turns
+    return frame_from_rgb(bytes(rgb480))
 
 
 def decode_named(cat, fw, name):

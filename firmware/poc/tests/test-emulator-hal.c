@@ -644,7 +644,7 @@ static void test_locked_dark_button_wake(void)
     hal.guest_timeout_ms = 0;
     set_backlight(0);
     long long t2 = g_fake_ms;
-    send_key(KEY_BACK, 1);
+    send_key(KEY_ENTER, 1);          /* locked: Select wakes; other keys stay dark */
     expect_guest_empty("fallback wake press is swallowed");
     hal_poll(&g_rt);
     expect_backlight(9, "fallback wake uses last brightness");
@@ -653,7 +653,7 @@ static void test_locked_dark_button_wake(void)
                hal.wake_until_ms, t2 + 5000);
         exit(1);
     }
-    send_key(KEY_BACK, 0);
+    send_key(KEY_ENTER, 0);
     expect_guest_empty("fallback wake release is swallowed");
     advance_ms(4999);
     hal_poll(&g_rt);
@@ -666,8 +666,8 @@ static void test_locked_dark_button_wake(void)
 
 static void test_locked_dark_wheel_wakes_and_swallows(void)
 {
-    /* A locked guest ignores the wheel, but the host still wakes the panel
-     * so the owner can view the lock screen; no input reaches the guest. */
+    /* A locked guest ignores the wheel, and a locked wheel touch does not
+     * wake the dark panel either (d28a9c90); no input reaches the guest. */
     reset_state();
     hal.held = 1;
     hal.dark = 1;
@@ -675,21 +675,20 @@ static void test_locked_dark_wheel_wakes_and_swallows(void)
     hal.guest_lit = 1;
     hal.guest_timeout_ms = 3000;
     set_backlight(0);
-    long long t0 = g_fake_ms;
 
     send_key(KEY_DOWN, 1);
     expect_guest_empty("locked dark step wheel is swallowed");
-    if (!hal.held || hal.dark || hal.wake_until_ms != t0 + 3000) {
-        printf("FAIL: locked dark step wheel wake held=%d dark=%d wake=%lld\n",
+    if (!hal.held || !hal.dark || hal.wake_until_ms != 0) {
+        printf("FAIL: locked dark step wheel changed wake state held=%d dark=%d wake=%lld\n",
                hal.held, hal.dark, hal.wake_until_ms);
         exit(1);
     }
     hal_poll(&g_rt);
-    expect_backlight(17, "locked dark step wheel lights last level");
+    expect_backlight(0, "locked dark step wheel stays dark");
     send_key(KEY_DOWN, 0);
     expect_guest_empty("locked dark step wheel release is swallowed");
 
-    /* Pad touch wakes too and is swallowed while hold stays on. */
+    /* Pad touch stays dark too while hold is on. */
     reset_state();
     hal.held = 1;
     hal.dark = 1;
@@ -698,19 +697,30 @@ static void test_locked_dark_wheel_wakes_and_swallows(void)
     hal.guest_timeout_ms = 3000;
     set_backlight(0);
     pad_enable();
-    t0 = g_fake_ms + 10;   /* pad_touch advances 10 ms before polling */
     pad_touch(1 << 4);
     expect_guest_empty("locked dark pad touch is swallowed");
-    if (!hal.held || hal.dark || hal.wake_until_ms != t0 + 3000) {
-        printf("FAIL: locked dark pad touch wake held=%d dark=%d wake=%lld\n",
+    if (!hal.held || !hal.dark || hal.wake_until_ms != 0) {
+        printf("FAIL: locked dark pad touch changed wake state held=%d dark=%d wake=%lld\n",
                hal.held, hal.dark, hal.wake_until_ms);
         exit(1);
     }
     hal_poll(&g_rt);
-    expect_backlight(17, "locked dark pad touch lights last level");
+    expect_backlight(0, "locked dark pad touch stays dark");
     pad_lift();
     expect_guest_empty("locked dark pad lift is swallowed");
-    printf("PASS: locked dark wheel wakes and stays swallowed\n");
+
+    /* Select still wakes a locked dark panel for a glance; hold stays on. */
+    send_key(KEY_ENTER, 1);
+    expect_guest_empty("locked dark Select wake is swallowed");
+    if (!hal.held || hal.dark) {
+        printf("FAIL: locked dark Select did not wake held=%d dark=%d\n", hal.held, hal.dark);
+        exit(1);
+    }
+    hal_poll(&g_rt);
+    expect_backlight(17, "locked dark Select lights last level");
+    send_key(KEY_ENTER, 0);
+    expect_guest_empty("locked dark Select release is swallowed");
+    printf("PASS: locked dark wheel stays dark and swallowed\n");
 }
 
 static void test_wheel_one_packet_per_change(void)
@@ -1006,6 +1016,8 @@ static void test_startup_hold_and_quick_menu(void)
      * Starting a new guest must keep its boot screen lit: the stale state is
      * applied only after this guest has lit the panel and the grace passed. */
     reset_state();
+    unlink(T_LEVEL);                 /* no stored brightness: boot at full */
+    unlink(T_TIMEOUT);
     set_guest_power("screen-off-playing\n");
     hal_hold_reset();
     if (hal.dark || hal.held || hal.guest_lit_at_ms != 0) {
@@ -1496,6 +1508,40 @@ static void test_classic_media_prewarm(void)
     printf("PASS: classic media prewarm fills the page cache\n");
 }
 
+/* A panel opened on fbdev composes into a RAM shadow buffer and panel_present()
+ * copies it to the mapped fb0. A pipe stands in for fbdev here, so
+ * FBIO_WAITFORVSYNC fails (ENOTTY) and the copy still puts the whole frame on
+ * the mapping; a pan-only path would leave the mapping unchanged. */
+static void test_shadow_frame_copied_to_panel(void)
+{
+    enum { W = 8, H = 4, BYTES = W * H * 4 };
+    static uint32_t mapping[W * H], shadow[W * H];
+    struct panel panel;
+    int fds[2];
+
+    expect(pipe(fds) == 0, "a pipe for the fake fbdev");
+    for (int i = 0; i < W * H; i++) {
+        mapping[i] = 0x00112233u;
+        shadow[i] = 0x00445566u;
+    }
+    memset(&panel, 0, sizeof panel);
+    panel.fd = fds[0];
+    panel.mapping = (uint8_t *)mapping;
+    panel.mapping_bytes = BYTES;
+    panel.pixels = shadow;
+    panel.shadow = (uint8_t *)shadow;
+    panel.width = W;
+    panel.height = H;
+    panel.stride = W * 4;
+    panel_present(&panel);
+    expect(memcmp(mapping, shadow, BYTES) == 0,
+           "the shadow frame is copied to the mapped panel");
+    expect(fcntl(fds[0], F_GETFD) >= 0, "the panel fd stays open after a present");
+    close(fds[0]);
+    close(fds[1]);
+    printf("PASS: shadow frame is copied to the mapped panel\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1541,6 +1587,7 @@ int main(void)
         return 1;
     }
 
+    test_shadow_frame_copied_to_panel();
     test_card_boot_sector_fingerprint();
     test_classic_media_prewarm();
     test_persistent_performance_flags();

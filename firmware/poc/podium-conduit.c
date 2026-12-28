@@ -54,6 +54,7 @@
 #include "iridium-list.h"
 #include "iridium-entry.h"
 #include "iridium-sky.h"
+#include "iridium-onboarding-render.h"
 #include "iridium-lock.h"
 #include "iridium-power.h"
 #include "iridium-net.h"
@@ -6065,24 +6066,40 @@ static void card_mark_announced(void)
 
 static void onboarding_run(struct panel *p, struct inputs *in);
 
-/* Say that there is no card, until one is put in or the owner goes on without.
- * Returns 1 when a card went in; its settings are loaded by then. */
+/* No-card onboarding page (wait=0 is Insert MicroSD; wait=1 is Please Wait). */
+static void onboard_card_page(struct panel *p, int wait, int frame)
+{
+    struct ir_canvas c = ui_canvas();
+    if (wait)
+        ir_onboard_please_wait_screen(c.px, c.w, c.h, frame);
+    else
+        ir_onboard_no_card_screen(c.px, c.w, c.h);
+    ir_pwr_host_activity();
+    ui_present(p);
+}
+
+/* No card: show the iPod-style Insert MicroSD page until one is put in.
+ * There is no way past this page into the Iridium menu without a card.
+ * Returns 1 when a card went in and its settings are loaded. */
 static int ask_for_card(struct panel *p, struct inputs *in, const char *without)
 {
-    const struct ui_hint hints[] = {{UG_BACK, without}};
-    message_render_hints(p, IR_SYM_CARD, "microSD Card",
-                         "No microSD card\n\nPut one in to use your iPod. A card you have used before "
-                         "starts as you left it, and a new one is set up first.",
-                         hints, 1);
+    (void)without;
     for (;;) {
-        int key = key_press(in, 1000);
+        onboard_card_page(p, 0, 0);
+        int key = key_press(in, 250);
         if (card_profile_changed()) {
             char sd[32];
             int present = sd_block_name(sd, sizeof sd) != NULL;
-            if (present)
+            if (present) {
+                /* Card detected: show Please Wait until the wizard reads it. */
+                for (int f = 0; f < 6; f++) {
+                    onboard_card_page(p, 1, f);
+                    usleep(IR_ONBOARD_FRAME_MS * 1000);
+                }
                 return 1;
+            }
         }
-        if (key < 0 || stop_requested || key == KEY_BACK)
+        if (key < 0 || stop_requested)
             return 0;
     }
 }
@@ -6106,6 +6123,7 @@ static void onboarding_run(struct panel *p, struct inputs *in)
     if (onboarding_offered)
         return;
     onboarding_offered = 1;
+    onboard_card_page(p, 1, 0);
     vpod_name_refresh();
     char info[64] = "";
     if (access(SPLIT_TOOL, X_OK) == 0)
