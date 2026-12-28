@@ -308,29 +308,38 @@ plus the tuner operations 51 `power`, 52 `tune`, 53 `seek`, 56 `audio` and
 ### Y2 Radio extension (RepriseOS)
 
 `repriseOS-extensions/extensions/y2-radio` (packaged as `y2-radio.rvx`, seeded
-in `firmware/guest/classic-2.0.5/extensions/`; 11,832 B, SHA-256
-`5fafc9c6...` in commit `064e886d`) replaces the earlier `fm-radio` package.
-It adds a **Radio** row in the Main Menu position of Apple's own Radio row and
-a radio indicator in Now Playing. It reads `fm-state` on a timer and shows both
-only when the `.y2` host marker is present, `available=1`, `jack=1` and
-`mode=alt`. On a real iPod Classic the marker is absent, so the extension
+in `firmware/guest/classic-2.0.5/extensions/`) replaces the earlier `fm-radio`
+package. It adds a **Radio** row in the Main Menu position of Apple's own Radio
+row and a radio indicator in Now Playing. It reads `fm-state` on a timer and
+shows both only when the `.y2` host marker is present, `available=1`, `jack=1`
+and `mode=alt`. On a real iPod Classic the marker is absent, so the extension
 makes no host calls and shows neither row nor indicator. The host marker is
 written by `iridium-reprise-sync` (and `tools/make-firmware-disk.py`).
 
 Choosing **Radio** tries the stock OSOS 2.0.5 Radio screen through the UI
 registry: `create_screen(registry, Radio_Screen 0x0dad0abe,
-Radio_Screen_Default 0x0dad0abf, 0)` and a navigator push. While that screen
-runs, the extension hooks `TRadioCntlr`'s property getter (vtable slot
-`0x0898a1f8`, expected `0x08110924`) and tuner provider (vtable `0x089b0568`,
-available/power/tune/seek up/seek down slots) and answers them from
+Radio_Screen_Default 0x0dad0abf, 0)` and `rv_controller_push` on the extension
+context's controller (the same SDK path used by cover-grid and album-artists).
+While that screen runs, the extension hooks `TRadioCntlr`'s property getter
+(vtable slot `0x089899f8`, expected `0x08110924`) and tuner provider (vtable
+`0x089afd68`; availability/power/tune/seek up/seek down at `0x089afd88`,
+`0x089afd8c`, `0x089afda8`, `0x089afdb4`, `0x089afdb8`) and answers them from
 `podium-radio-ctl` through the runner's FM operations. If the native screen
 cannot be created, it falls back to `fm-open`, which opens the Iridium Classic
-Radio player (`podium-radio --fm`). Corrected vtable addresses were rebuilt
-into the guest seed and own package in `064e886d`; the 12:25Z build showed the
-Radio row and pane "Listen to FM Radio" in the live guest, and selecting it
-fell back to the Classic Radio prompt. Direct live proof of the corrected
-native screen is still pending because the Y2 was held by another agent's USB
-verification; panel captures so far are in `docs/evidence/2026-12-28-y2-radio/`.
+Radio player (`podium-radio --fm`).
+
+Package history: `064e886d` / `d6772fcc` briefly put wrong `+0x800` vtable
+addresses (`0x0898a1f8`, `0x089b0568`) and a raw navigator push into the
+11,832-byte `5fafc9c6...` RVX; those addresses came from a stale
+`arm-disasm` body offset and are not the Radio vtable. The correction restores
+the original `da118fcd` addresses above and uses `rv_controller_push`, and
+rebuilds as 11,828 B, SHA-256 `571f3b31...`. Until the seed, manifest and own
+package are updated to that build, do not ship `5faf...`. The live Y2 guest
+(on 28 December, with the wrong `5faf...` RVX) showed the Radio row and pane
+"Listen to FM Radio"; selecting it fell back to `fm-open` and the Classic
+Radio prompt. The prompt was the old `podium-radio` without the Alt-ready
+skip; direct live proof of the corrected native Radio screen is pending. Panel
+captures so far are in `docs/evidence/2026-12-28-y2-radio/`.
 
 ### Rockbox plugin
 
