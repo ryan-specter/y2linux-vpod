@@ -3925,7 +3925,7 @@ static int audio_route_ready(const char *device)
     const char *dev;
     char addr[18], cmd[128], line[128];
     FILE *f;
-    int ready = 1, saw = 0;
+    int ready = 0, saw = 0;
 
     if (strncmp(device, "bluealsa", 8) != 0)
         return 1;

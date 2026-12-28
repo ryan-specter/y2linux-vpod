@@ -50,6 +50,11 @@ static const char *T_DRIVE_BOOT = "/tmp/podium-test-drive-boot";
 static const char *T_CARD = "/tmp/podium-test-card";
 static const char *T_TIMEOUT = "/tmp/podium-test-backlight-timeout";
 static const char *T_LEVEL = "/tmp/podium-test-backlight-level";
+static const char *T_HEADPHONES = "/tmp/podium-test-headphones";
+static const char *T_AUDIO_ROUTE = "/tmp/podium-test-audio-route";
+static const char *T_AMIXER_LOG = "/tmp/podium-test-amixer.log";
+static const char *T_BT_LOG = "/tmp/podium-test-bluetoothctl.log";
+static const char *T_AUDIO_BIN = "/tmp/podium-test-audio-bin";
 
 static long long g_fake_ms = 1000000;
 
@@ -100,6 +105,8 @@ FILE *__wrap_fopen(const char *path, const char *mode)
 {
     if (strcmp(path, "/data/podium/logs/emulator.log") == 0)
         return __real_fopen("/dev/null", mode);
+    if (strcmp(path, "/run/podium/headphones") == 0)
+        return __real_fopen(T_HEADPHONES, mode);
     return __real_fopen(path, mode);
 }
 
@@ -1548,6 +1555,206 @@ static void test_dead_input_is_removed(void)
     printf("PASS: dead input node is closed and removed\n");
 }
 
+/* Drain the queued amixer children and return once all have run. */
+static void drain_amixer(void)
+{
+    for (int i = 0; i < 500 && (amixer_pid > 0 || amixer_qn > 0); i++) {
+        amixer_pump();
+        usleep(2000);
+    }
+    amixer_pump();
+}
+
+static int log_has(const char *path, const char *needle)
+{
+    char line[512];
+    FILE *f = __real_fopen(path, "r");
+    if (!f)
+        return 0;
+    int found = 0;
+    while (fgets(line, sizeof line, f))
+        if (strstr(line, needle)) { found = 1; break; }
+    fclose(f);
+    return found;
+}
+
+/* The Y2 mixer exposes the output pins as DAPM controls reached by name with
+ * `cset`; `sset` cannot find them (confirmed on the Y2 2026-12-28). The route
+ * must switch the old pin off first, and keep the headphone pin when the jack
+ * is in even if the owner chose Speaker. */
+static void test_audio_pin_route(void)
+{
+    char script[256], cmd[512];
+    const char *saved_path = getenv("PATH");
+    char old_path[1024] = {0};
+    if (saved_path)
+        snprintf(old_path, sizeof old_path, "%s", saved_path);
+
+    snprintf(cmd, sizeof cmd, "rm -rf %s && mkdir -p %s", T_AUDIO_BIN, T_AUDIO_BIN);
+    expect(system(cmd) == 0, "make fake audio bin dir");
+    snprintf(script, sizeof script, "%s/amixer", T_AUDIO_BIN);
+    write_text_file(script,
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$*\" >> \"$PODIUM_AMIXER_LOG\"\n"
+        "exit 0\n");
+    snprintf(cmd, sizeof cmd, "chmod +x %s", script);
+    expect(system(cmd) == 0, "chmod fake amixer");
+    snprintf(cmd, sizeof cmd, "%s:%s", T_AUDIO_BIN, old_path);
+    setenv("PATH", cmd, 1);
+    setenv("PODIUM_AMIXER", script, 1);
+    setenv("PODIUM_AMIXER_LOG", T_AMIXER_LOG, 1);
+    setenv("PODIUM_INPUT_DIR", "/tmp/podium-test-no-input", 1);
+
+    reset_state();
+    hal.headphones = 1;
+    hal.force_route = 0;
+    hal.route_dirty = 1;
+    unlink(T_AMIXER_LOG);
+    hal_poll(&g_rt);
+    drain_amixer();
+    expect(log_has(T_AMIXER_LOG, "cset name=Speaker Switch off"),
+           "jack in: speaker pin switches off first");
+    expect(log_has(T_AMIXER_LOG, "cset name=Headphone Switch on"),
+           "jack in: headphone pin switches on");
+    expect(!log_has(T_AMIXER_LOG, "sset Speaker Switch") &&
+           !log_has(T_AMIXER_LOG, "sset Headphone Switch"),
+           "pin switches never use sset");
+    {
+        char line[512];
+        FILE *f = __real_fopen(T_AMIXER_LOG, "r");
+        int spk = -1, hp = -1, n = 0;
+        while (f && fgets(line, sizeof line, f)) {
+            if (strstr(line, "cset name=Speaker Switch off")) spk = n;
+            if (strstr(line, "cset name=Headphone Switch on")) hp = n;
+            n++;
+        }
+        if (f) fclose(f);
+        expect(spk >= 0 && hp > spk, "speaker off runs before headphone on");
+    }
+
+    /* Unplug: the jack file follows the switch and the speaker becomes the pin. */
+    hal_set_headphones(0);
+    unlink(T_AMIXER_LOG);
+    hal_poll(&g_rt);
+    drain_amixer();
+    expect(read_int_file(T_HEADPHONES) == 0, "unplug publishes headphones=0");
+    expect(log_has(T_AMIXER_LOG, "cset name=Headphone Switch off"),
+           "unplug: headphone pin switches off");
+    expect(log_has(T_AMIXER_LOG, "cset name=Speaker Switch on"),
+           "unplug: speaker pin switches on");
+
+    /* Forced speaker with the plug still inserted keeps the headphone pin. */
+    hal_set_headphones(1);
+    hal.force_route = 1;
+    hal.route_dirty = 1;
+    unlink(T_AMIXER_LOG);
+    hal_poll(&g_rt);
+    drain_amixer();
+    expect(log_has(T_AMIXER_LOG, "cset name=Headphone Switch on") &&
+           log_has(T_AMIXER_LOG, "cset name=Speaker Switch off"),
+           "forced speaker with jack in keeps the headphone pin");
+
+    /* Forced headphones with no jack chooses the headphone pin. */
+    hal_set_headphones(0);
+    hal.force_route = 2;
+    hal.route_dirty = 1;
+    unlink(T_AMIXER_LOG);
+    hal_poll(&g_rt);
+    drain_amixer();
+    expect(log_has(T_AMIXER_LOG, "cset name=Headphone Switch on") &&
+           !log_has(T_AMIXER_LOG, "cset name=Speaker Switch on"),
+           "forced headphones with no jack chooses headphones");
+
+    if (old_path[0]) setenv("PATH", old_path, 1);
+    unsetenv("PODIUM_AMIXER");
+    unsetenv("PODIUM_AMIXER_LOG");
+    unsetenv("PODIUM_INPUT_DIR");
+    reset_state();
+    printf("PASS: output pins use cset by name and follow the jack\n");
+}
+
+/* The route file chooses an ALSA PCM or forces one of the Y2's pins. */
+static void test_audio_route_file(void)
+{
+    char out[160];
+    setenv("PODIUM_AUDIO_ROUTE", T_AUDIO_ROUTE, 1);
+    unsetenv("PODIUM_AUDIO_DEVICE");
+
+    write_text_file(T_AUDIO_ROUTE, "speaker\n");
+    hal.force_route = 0;
+    hal.route_dirty = 0;
+    audio_route_wanted(out, sizeof out);
+    expect(!strcmp(out, "default") && hal.force_route == 1 && hal.route_dirty,
+           "route file speaker forces the speaker pin");
+
+    write_text_file(T_AUDIO_ROUTE, "headphones\n");
+    audio_route_wanted(out, sizeof out);
+    expect(!strcmp(out, "default") && hal.force_route == 2,
+           "route file headphones forces the headphone pin");
+
+    write_text_file(T_AUDIO_ROUTE, "bluealsa:DEV=AA:BB:CC:DD:EE:FF,PROFILE=a2dp\n");
+    audio_route_wanted(out, sizeof out);
+    expect(!strcmp(out, "bluealsa:DEV=AA:BB:CC:DD:EE:FF,PROFILE=a2dp") &&
+           hal.force_route == 0, "route file selects a Bluetooth PCM");
+
+    unlink(T_AUDIO_ROUTE);
+    hal.force_route = 1;
+    audio_route_wanted(out, sizeof out);
+    expect(!strcmp(out, "default") && hal.force_route == 0,
+           "absent route file returns to the jack");
+    unsetenv("PODIUM_AUDIO_ROUTE");
+    reset_state();
+    printf("PASS: audio route file selects PCMs and forced pins\n");
+}
+
+/* Bluetooth readiness: only a completed query that says the device is not
+ * connected blocks the route; a timeout must not lock a reconnecting headset
+ * out or take the working sink down. */
+static void test_audio_route_ready(void)
+{
+    char script[256], cmd[512], old_path[1024] = {0};
+    const char *saved_path = getenv("PATH");
+    if (saved_path)
+        snprintf(old_path, sizeof old_path, "%s", saved_path);
+    snprintf(cmd, sizeof cmd, "rm -rf %s && mkdir -p %s", T_AUDIO_BIN, T_AUDIO_BIN);
+    expect(system(cmd) == 0, "make fake bluetooth bin dir");
+    snprintf(script, sizeof script, "%s/bluetoothctl", T_AUDIO_BIN);
+    write_text_file(script,
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$*\" >> \"$PODIUM_BT_LOG\"\n"
+        "case \"$FAKE_BT_MODE\" in\n"
+        "connected) echo 'Device AA'; echo 'Connected: yes' ;;\n"
+        "no) echo 'Device AA'; echo 'Connected: no' ;;\n"
+        "missing) echo 'Device AA not available'; exit 1 ;;\n"
+        "hang) sleep 5 ;;\n"
+        "esac\n");
+    snprintf(cmd, sizeof cmd, "chmod +x %s", script);
+    expect(system(cmd) == 0, "chmod fake bluetoothctl");
+    snprintf(cmd, sizeof cmd, "%s:%s", T_AUDIO_BIN, old_path);
+    setenv("PATH", cmd, 1);
+    setenv("PODIUM_BT_LOG", T_BT_LOG, 1);
+    unlink(T_BT_LOG);
+
+    const char *dev = "bluealsa:DEV=AA:BB:CC:DD:EE:FF,PROFILE=a2dp";
+    setenv("FAKE_BT_MODE", "connected", 1);
+    expect(audio_route_ready(dev) == 1, "connected Bluetooth device is ready");
+    expect(log_has(T_BT_LOG, "info AA:BB:CC:DD:EE:FF"),
+           "the full Bluetooth address reaches bluetoothctl");
+    setenv("FAKE_BT_MODE", "no", 1);
+    expect(audio_route_ready(dev) == 0, "disconnected Bluetooth device is not ready");
+    setenv("FAKE_BT_MODE", "missing", 1);
+    expect(audio_route_ready(dev) == 0, "an unavailable Bluetooth device is not ready");
+    setenv("FAKE_BT_MODE", "hang", 1);
+    long long t0 = g_fake_ms;
+    expect(audio_route_ready(dev) == 1, "a timed-out Bluetooth probe keeps the sink eligible");
+    expect((int)(g_fake_ms - t0) == 0, "fake clock did not move");
+
+    if (old_path[0]) setenv("PATH", old_path, 1);
+    unsetenv("PODIUM_BT_LOG");
+    unsetenv("FAKE_BT_MODE");
+    printf("PASS: Bluetooth readiness distinguishes not-connected from timeout\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1594,6 +1801,9 @@ int main(void)
     }
 
     test_dead_input_is_removed();
+    test_audio_pin_route();
+    test_audio_route_file();
+    test_audio_route_ready();
     test_card_boot_sector_fingerprint();
     test_classic_media_prewarm();
     test_persistent_performance_flags();

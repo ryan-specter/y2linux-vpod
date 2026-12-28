@@ -125,6 +125,16 @@ expect_route "$tmp/config/ipod/audio-route" ""
 expect_route "$tmp/config/rockbox/audio-route" ""
 expect_route "$tmp/config/reborn/audio-route" "speaker"
 
+# 9b. A stale state file with a literal backslash-t is ignored, so it does
+#     not clear another fork's route when no headset is connected.
+: > "$tmp/connected"
+mkdir -p "$tmp/config/ipod"
+printf 'golden\n' > "$tmp/config/ipod/audio-route"
+printf 'AA:AA:AA:AA:AA:AA\\t%s\n' "$tmp/config/ipod" > "$BT_ROUTE_STATE"
+sync
+expect_route "$tmp/config/ipod/audio-route" "golden"
+rm -f "$tmp/config/ipod/audio-route" "$BT_ROUTE_STATE"
+
 # 8b. Bluetooth off in the radio daemon skips BlueZ and does not route.
 echo AA:AA:AA:AA:AA:AA > "$tmp/connected"
 printf '0\n' > "$tmp/enabled"
