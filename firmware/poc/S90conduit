@@ -73,6 +73,37 @@ start)
             first=; [ -f /data/podium/.seed-stamp ] || first=1
             old=/data/podium/.seed-sums; [ -f "$old" ] || old=/dev/null
             kept=0
+            # The flavour this image came in with, as the boot target the
+            # owner would get on a clean card: the contract's single= mode,
+            # an explicitly seeded default mode, or the selector. Compare it
+            # with what this player actually starts now (including an
+            # on-device flavour switch) so a flash from another flavour
+            # replaces the old choice while the vPod Drive and card stay.
+            seed_x="$SEED/podium/experience"
+            new_single=
+            [ -f "$seed_x" ] && new_single=$(sed -n 's/^single=//p' "$seed_x" | head -n 1 | tr -d '\r')
+            new_mode=
+            new_auto=
+            if [ -n "$new_single" ]; then
+                new_sig="single:$new_single"
+                new_mode=$new_single
+            elif [ -e "$SEED/podium/autoboot" ] && [ -s "$SEED/podium/mode" ]; then
+                new_mode=$(head -n 1 "$SEED/podium/mode" | tr -d '\r')
+                new_sig="mode:$new_mode"
+                new_auto=1
+            else
+                new_sig=selector
+            fi
+            cur_x=/data/podium/experience
+            cur_single=
+            [ -f "$cur_x" ] && cur_single=$(sed -n 's/^single=//p' "$cur_x" | head -n 1 | tr -d '\r')
+            if [ -n "$cur_single" ]; then
+                cur_sig="single:$cur_single"
+            else
+                cur_sig=selector
+            fi
+            flavour_changed=
+            [ "$new_sig" = "$cur_sig" ] || flavour_changed=1
             # A Rockbox build is one piece: its codecs only work with its own
             # firmware. After an update on the player, some files of the
             # internal copy are the update's and some are still the package's;
@@ -91,6 +122,10 @@ start)
                 flags/*) [ -n "$first" ] || continue ;;
                 disk/.rockbox*|rb/*/.rockbox*) was= ;;
                 esac
+                if [ "$rel" = experience ] && [ -n "$flavour_changed" ]; then
+                    mkdir -p "$(dirname "$dst")" && cp -a "$SEED/podium/$rel" "$dst.seed" && mv "$dst.seed" "$dst"
+                    continue
+                fi
                 if [ -e "$dst" ]; then
                     if [ -n "$was" ]; then
                         [ "$(sha256sum "$dst" | cut -d' ' -f1)" = "$was" ] || { kept=$((kept + 1)); continue; }
@@ -121,6 +156,16 @@ start)
                 fi
                 rm -rf "$d"
             done
+            if [ -n "$flavour_changed" ]; then
+                [ -f "$SEED/podium/experience" ] || rm -f /data/podium/experience
+                if [ -n "$new_mode" ]; then
+                    printf '%s\n' "$new_mode" > /data/podium/mode
+                else
+                    : > /data/podium/mode
+                fi
+                if [ -n "$new_auto" ]; then : > /data/podium/autoboot; else rm -f /data/podium/autoboot; fi
+                echo "podium: boot preference follows the flashed flavour ($new_sig)" > /dev/kmsg
+            fi
             cp "$SEED/SUMS" /data/podium/.seed-sums
             cp "$SEED/STAMP" /data/podium/.seed-stamp
             echo "podium: installed the vPod files of $(cat "$SEED/STAMP") (kept $kept of the owner's)" > /dev/kmsg

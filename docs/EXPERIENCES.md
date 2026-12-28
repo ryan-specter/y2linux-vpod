@@ -146,6 +146,18 @@ existed keep every feature.
 A package without the file behaves exactly as before: the full selector,
 remembered system, auto-start switch, desktop and VNC settings.
 
+A flash from one flavour to another updates the startup boot preference to the
+flavour the flashed package came in with. `S90conduit` compares the seed's
+contract with the contract the player is running; when the single-firmware
+target (or selector) differs, it replaces `/data/podium/experience` with the
+package's contract and resets `/data/podium/mode` and `/data/podium/autoboot`
+to the package default: the single system's mode, an explicitly seeded
+`--default-mode`, or the selector. A same-flavour update keeps the owner's
+contract edits and start choice. The vPod Drive, card, music and profiles stay
+untouched, and every package still carries the complete firmware base. The
+`iridium-flavour set` developer tool records the same mode when it switches
+flavour on a running player.
+
 ### What single mode looks like
 
 At power-on the chosen system starts without the selector. Inside the guest
