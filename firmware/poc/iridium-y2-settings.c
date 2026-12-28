@@ -394,7 +394,7 @@ static void render_ui(struct ix_app *a)
                            : !strcmp(st.usb_mode, "disk") ? "USB Disk"
                            : !strcmp(st.usb_mode, "guest") ? "iPod (USB)"
                            : !strcmp(st.usb_mode, "none") ? "USB network only"
-                           : "MTP";
+                           : "MTP Sync";
         char uml[64];
         snprintf(uml, sizeof(uml), "USB Gadget Mode (active: %s):", um_lbl);
         ix_text(a, &UI_SMALL, 24, cy + 18, uml, IX_TEXT, a->w - 48);
@@ -418,10 +418,25 @@ static void render_ui(struct ix_app *a)
 
         cy += 62;
         ix_box(a, 12, cy, a->w - 24, 56, IX_CARD, IX_BORDER);
-        struct ix_rect bsy = { 24, cy + 10, 188, 36 }, bvnc = { 224, cy + 10, 192, 36 };
+        char gm[24] = "";
+        FILE *mf = fopen("/data/podium/mode", "r");
+        if (mf) {
+            if (!fgets(gm, sizeof(gm), mf)) gm[0] = 0;
+            fclose(mf);
+        }
+        gm[strcspn(gm, " \t\r\n")] = 0;
+        int has_ipod_lib = !gm[0] || !strncmp(gm, "reprise", 7) ||
+                           !strncmp(gm, "classic", 7) || !strncmp(gm, "ipod", 4) ||
+                           !strncmp(gm, "iridium", 7);
+        struct ix_rect bsy = { 24, cy + 10, 188, 36 };
+        struct ix_rect bvnc = has_ipod_lib ? (struct ix_rect){ 224, cy + 10, 192, 36 }
+                                          : (struct ix_rect){ 24, cy + 10, 392, 36 };
         char vl[48];
         snprintf(vl, sizeof(vl), "VNC: %s", !strcmp(st.vnc_mode, "remote") ? "Remote Resizable" : "On-device 360p");
-        ix_btn(a, bsy, "Sync Music Library", 1, 0); add_act(bsy.x, bsy.y, bsy.w, bsy.h, ACT_LIB_SYNC, 0);
+        if (has_ipod_lib) {
+            ix_btn(a, bsy, "Update iPod Library", 1, 0);
+            add_act(bsy.x, bsy.y, bsy.w, bsy.h, ACT_LIB_SYNC, 0);
+        }
         ix_btn(a, bvnc, vl, 0, !strcmp(st.vnc_mode, "remote")); add_act(bvnc.x, bvnc.y, bvnc.w, bvnc.h, ACT_VNC_MODE, 0);
     } else if (st.tab == TAB_VIDEO) {
         /* Video: the alternative Linux-side film mode, on by default until

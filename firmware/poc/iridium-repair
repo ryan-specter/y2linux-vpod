@@ -44,6 +44,7 @@ usr/bin/podium-usbd
 usr/bin/podium-powerlink
 usr/bin/podium-usb
 usr/bin/podium-msc
+usr/bin/podium-mtp-library
 usr/bin/podium-radio
 usr/bin/podium-radio-ctl
 usr/bin/podium-library

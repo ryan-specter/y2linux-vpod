@@ -251,6 +251,24 @@ the selector is up, the vPod volume at its Internal Storage path (the
 responder declares that storage `notmounted`, so it is exported before
 `iridium-vpod share` mounts the volume there).
 
+MTP Sync mode (`podium-radio-ctl usb-prefer mtp`, Quick Menu > USB >
+Mode cycling Default / Alternative / MTP Sync) is the owner-facing version
+for syncing with a computer. The guest keeps running when the cable goes in
+and asks **Charge** or **Connect** (the `usb-connect` screen of the
+`usb-sync-charge` extension, or the selector's own page). **Charge** keeps the
+guest running on a charge-only port. **Connect** stops the guest, mounts the
+vPod volume at the responder's Internal Storage path and puts the platform's
+MTP responder on the port, so the computer sees the player's own label, the
+drive and folders, and a `Library/` folder of real directories with `Play.m3u8`
+playlists (Artists, Album Artists, Albums, Genres) built by
+`podium-mtp-library`. The port owner stays Linux; `podium-usbd` leaves MTP
+mode when the cable comes out or the host disconnects, and `podium-usb
+mtp-sync off` ingests files dropped on the volume into `Music/` and the
+iPod database (or just `Music/` for a Rockbox-only card) before the guest
+starts again. `Update iPod Library` in Iridium Settings or the RepriseOS
+YouTube Music settings runs the same beside-the-guest update while it plays.
+A run with no guest and no MTP preference still behaves as described below.
+
 On a Linux desktop MTP fails for a reason the player cannot fix: the first
 client to open the MTP interface holds it until it exits. GVFS's MTP backend
 (what `gio mount mtp://...` and Rhythmbox use), KDE's `kiod6`, and a Wine

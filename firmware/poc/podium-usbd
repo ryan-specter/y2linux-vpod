@@ -269,6 +269,11 @@ RAW_MODULE=/data/podium/kmod/raw_gadget.ko
 # an iPod. The earlier opt-in marker usb-guest-bridge is no longer needed; a
 # player that still carries it is unaffected.
 LINUX_DISK=/data/podium/usb-linux-disk
+# MTP sync mode (podium-radio-ctl usb-prefer mtp): the third owner-facing mode.
+USB_MTP=${PODIUM_USB_MTP_FILE:-/data/podium/usb-mtp}
+MTP_SYNC_MARK=${PODIUM_USB_MTP_SYNC_FILE:-/run/podium-usb.mtp-sync}
+MTP_EVENTS_FILE=${PODIUM_MTP_EVENTS:-/run/y2/mtp-events.json}
+MTP_INGEST_PID=${PODIUM_USB_MTP_INGEST_PID:-/run/podium-usb.mtp-ingest.pid}
 # Quick Menu > USB > Connect now (podium-radio-ctl usb-connect-now): one
 # request to (re)present the player to the computer on the cable now, for a
 # plug-in the port missed or a computer that ejected the disk and wants it
@@ -507,8 +512,11 @@ want_guest_bridge() {
     # or a controller the bridge cannot map) and for rescuing a player whose
     # guest will not enumerate. Nothing here takes the controller from a guest
     # that is running: see guest_session().
-    [ ! -e "$LINUX_DISK" ] && ! usb_network
+    [ ! -e "$LINUX_DISK" ] && [ ! -e "$USB_MTP" ] && ! usb_network
 }
+
+# 1 when the owner chose MTP sync mode (podium-radio-ctl usb-prefer mtp).
+usb_pref_is_mtp() { [ -e "$USB_MTP" ]; }
 
 # True while the owner has moved the guest's USB to the network (see
 # USB_NETWORK). A physical guest session ends when this turns on, because the
@@ -605,7 +613,8 @@ retired() { [ "$(cat "$GENFILE" 2>/dev/null)" != "$gen" ]; }
 connect_now_action() {
     [ -e "$CONNECT_NOW" ] || { echo none; return 0; }
     if ! guest_running; then echo player; return 0; fi
-    if [ -e "$LINUX_DISK" ] && [ "$in_disk" = 0 ]; then
+    if { [ -e "$LINUX_DISK" ] || [ -e "${USB_MTP:-/data/podium/usb-mtp}" ]; } &&
+       [ "${in_disk:-0}" = 0 ] && [ "${in_mtp:-0}" = 0 ]; then
         if usb_host_attached; then echo disk; else echo charger; fi
         return 0
     fi
@@ -999,6 +1008,59 @@ enter() {
     return 0
 }
 
+# Enter MTP sync mode after the owner chose Connect: stop the guest/selector,
+# link MTP and share the vPod volume. On failure, put Linux's port and Iridium
+# back so the panel never freezes.
+mtp_wait_ingest() {
+    [ -f "$MTP_INGEST_PID" ] || return 0
+    p=$(cat "$MTP_INGEST_PID" 2>/dev/null || :)
+    i=0
+    case "$p" in
+    ''|*[!0-9]*) rm -f "$MTP_INGEST_PID"; return 0 ;;
+    esac
+    while kill -0 "$p" 2>/dev/null && [ "$i" -lt 300 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    rm -f "$MTP_INGEST_PID"
+}
+
+enter_mtp() {
+    m=${1:-$(guest_kind)}
+    [ -n "$m" ] || m=ipod
+    port_check linux || { log "not entering MTP mode: $(port_why linux)"; return 1; }
+    mtp_wait_ingest
+    rm -f "$MTP_INGEST_PID"
+    log "computer connected: MTP sync mode"
+    stop_screen 2>/dev/null || :
+    if podium-usb mtp-sync on >> "$LOG" 2>&1; then
+        start_screen "$m"
+        return 0
+    fi
+    log "MTP mode failed; the port is Linux's again"
+    port_do linux-resume || platform_pause CONT
+    port_release linux
+    if [ -x /etc/init.d/S90conduit ]; then
+        setsid /etc/init.d/S90conduit start </dev/null >/dev/null 2>&1 &
+    fi
+    return 1
+}
+
+# Leave MTP sync mode (host eject or cable out): ingest new songs into the
+# library and start the guest again before the port returns to the selector.
+leave_mtp() {
+    log "leaving MTP sync mode; ingesting new songs and restarting the iPod"
+    stop_screen 2>/dev/null || :
+    guest_ui_clean
+    # A live ingest may still be finishing; let it release the library locks
+    # before the final ingest unmounts the volume.
+    mtp_wait_ingest
+    podium-usb mtp-sync off >> "$LOG" 2>&1 || log "MTP sync cleanup reported an error"
+    port_do linux-resume || platform_pause CONT
+    port_release linux
+    wait_unplug=1; bound_seen=0; out_polls=0; configured=0
+}
+
 # Leave disk mode: drive check, cold boot, back into the guest.
 leave() {
     log "leaving disk mode ($1)"
@@ -1076,7 +1138,7 @@ guest_port() {
             podium-usb guest off >> "$LOG" 2>&1 && log "the port is the guest's own USB; Linux's identity is off"
             port_changed=1
         fi
-    elif [ -f /run/podium-usb.guest ] && ! guest_running; then
+    elif [ -f /run/podium-usb.guest ]; then
         podium-usb guest off >> "$LOG" 2>&1 && log "the port is Linux's again"
         port_changed=1
     fi
@@ -1310,6 +1372,19 @@ guest_session() {
         fi
     done
     leave_guest
+    if [ -e "${USB_MTP:-/data/podium/usb-mtp}" ] &&
+       [ "$(present_mode)" = computer ] && usb_host_attached; then
+        # Quick Menu > USB > Mode chose MTP Sync while this session held the
+        # port: stop the guest, share the volume and present MTP now instead
+        # of waiting for a replug that will not come.
+        log "USB mode is MTP Sync; entering MTP sync mode"
+        if enter_mtp "$mode"; then
+            in_mtp=1; seen_config=0; gone=0; off=0; wait_unplug=0
+        else
+            wait_unplug=1; bound_seen=0; out_polls=0
+        fi
+        return 0
+    fi
     if [ -e "$LINUX_DISK" ] && [ "$(present_mode)" = computer ] && usb_host_attached; then
         # Quick Menu > USB > Mode chose Alternative while this session held
         # the port: stop the guest and give the computer Iridium's own disk
@@ -1417,10 +1492,21 @@ screen=
 adopt_export
 adopted=$?
 [ "$adopted" = 2 ] && { podium-usb disk off >> "$LOG" 2>&1 || : ; }
+if [ -f "$MTP_SYNC_MARK" ] && [ "$(podium-usb mtp-sync status 2>/dev/null || :)" = active ]; then
+    in_mtp=1
+    log "MTP sync mode is already on the port; adopting it"
+fi
 share_try=0
 last_guest_pid=
 cable_ask_since=0  # epoch the pending guest Charge/Sync question was opened
 guest_charge_only=0 # 1 after the guest chose Charge: the port is charge-only
+in_mtp=0            # 1 while MTP sync mode owns the port
+off=0               # polls without USB power while in MTP mode
+mtp_seen_config=0   # host configured the MTP gadget at least once
+mtp_gone=0          # polls without a configured MTP gadget after it was seen
+mtp_ingest_gen=0    # last MTP upload generation already queued for ingest
+mtp_pending_gen=    # newest upload generation not yet quiet
+mtp_pending_since=0
 host_seen=0        # previous poll's host-attached answer, for a plug-in edge
 # A computer already on the cable when this copy starts (after an eject the
 # conduit restarts the daemon while the Mac stays attached) is not a new
@@ -1434,6 +1520,7 @@ usb_host_attached && host_seen=1
 # the network link is never gated — that is the SSH the owner tests over.
 storage_policy() {
     [ -e "$STORAGE_SWITCH" ] && return 0
+    [ "$in_mtp" = 1 ] && return 0
     [ -e "$CONFIG_LINKS/ffs.mtp" ] || return 0
     [ -f "$STATE" ] && return 0
     [ "$in_disk" = 0 ] || return 0
@@ -1525,7 +1612,7 @@ while :; do
         fi
     fi
     # Leaving Alternative (Default mode) gives up a guest's charge-only port too.
-    if [ "${guest_charge_only:-0}" = 1 ] && [ ! -e "$LINUX_DISK" ]; then
+    if [ "${guest_charge_only:-0}" = 1 ] && [ ! -e "$LINUX_DISK" ] && ! usb_pref_is_mtp; then
         podium-usb charge off >> "$LOG" 2>&1 && log "USB connection: back to a data port"
         guest_charge_only=0
     fi
@@ -1571,7 +1658,7 @@ while :; do
         continue
     fi
     bound_seen=0
-    if [ "$in_disk" = 0 ]; then
+    if [ "$in_disk" = 0 ] && [ "$in_mtp" = 0 ]; then
         # A guest samples the USB port while its USB stack boots, not only
         # when a computer happens to finish enumerating Linux's fallback.
         # Give the controller to the runtime's bridge as soon as a computer
@@ -1625,7 +1712,8 @@ while :; do
         # the grace time, the old direct disk-mode path runs unchanged. The
         # selector's own question (no guest) is handled further down.
         if [ -e "$CABLE_ASK" ] && guest_running; then
-            if [ "$present" != computer ] || [ ! -e "$LINUX_DISK" ] ||
+            if [ "$present" != computer ] ||
+               { [ ! -e "$LINUX_DISK" ] && ! usb_pref_is_mtp; } ||
                [ -e "$AUTO_OFF" ]; then
                 log "USB cable: the Charge or Sync question is no longer needed"
                 cable_clean
@@ -1637,6 +1725,16 @@ while :; do
                     continue
                     ;;
                 sync)
+                    if usb_pref_is_mtp; then
+                        log "USB cable: Connect from the guest; entering MTP sync mode"
+                        cable_clean
+                        if enter_mtp; then
+                            in_mtp=1; seen_config=0; gone=0; off=0; wait_unplug=0
+                        else
+                            wait_unplug=1; bound_seen=0; out_polls=0
+                        fi
+                        continue
+                    fi
                     log "USB cable: Sync from the guest; entering disk mode"
                     cable_clean
                     # RepriseOS keeps the guest on screen while Linux exports the
@@ -1665,6 +1763,16 @@ while :; do
                     continue
                     ;;
                 fallback)
+                    if usb_pref_is_mtp; then
+                        log "the guest did not show Charge or Connect; entering MTP sync mode"
+                        cable_clean
+                        if enter_mtp; then
+                            in_mtp=1; seen_config=0; gone=0; off=0; wait_unplug=0
+                        else
+                            wait_unplug=1; bound_seen=0; out_polls=0
+                        fi
+                        continue
+                    fi
                     log "the guest did not show Charge or Sync; entering disk mode"
                     cable_clean
                     if [ -n "$_ask_mode" ] && enter "$_ask_mode"; then
@@ -1702,15 +1810,27 @@ while :; do
         # session ends); after an eject the guest keeps running with the same
         # computer attached until the cable or the Mode changes.
         if [ "$present" = computer ] && usb_host_attached &&
-           [ -e "$LINUX_DISK" ] && guest_running && [ ! -e "$AUTO_OFF" ] &&
-           [ ! -e "$CABLE_ASK" ] && podium-drive path > /dev/null 2>&1; then
+           { [ -e "$LINUX_DISK" ] || usb_pref_is_mtp; } && guest_running &&
+           [ ! -e "$AUTO_OFF" ] && [ ! -e "$CABLE_ASK" ] && podium-drive path > /dev/null 2>&1; then
             mode=$(guest_kind)
             if [ -n "$mode" ] && guest_can_ask; then
                 # Ask inside the guest (RepriseOS extension or Rockbox plugin)
                 # instead of stopping it at once. The pending block above
                 # waits for the guest's screen and answer.
                 cable_ask_begin
-                log "computer connected: asking the guest Charge or Sync"
+                if usb_pref_is_mtp; then
+                    log "computer connected: asking the guest Charge or Connect"
+                else
+                    log "computer connected: asking the guest Charge or Sync"
+                fi
+                continue
+            fi
+            if usb_pref_is_mtp && [ -n "$mode" ]; then
+                if enter_mtp; then
+                    in_mtp=1; seen_config=0; gone=0; off=0; wait_unplug=0
+                else
+                    wait_unplug=1; bound_seen=0; out_polls=0
+                fi
                 continue
             fi
             if [ -n "$mode" ] && enter "$mode"; then
@@ -1735,14 +1855,19 @@ while :; do
         # a dock speaks iAP and a charger does not enumerate at all.
         case "$present" in dock|serial|charge|audio) continue;; esac
         if menu_running; then
-            # A computer on the cable at the selector asks Charge or Sync.
-            # Charge leaves Linux's port (and the selector) alone. Sync
-            # exports the vPod disk as this player's iPod.
+            # A computer on the cable at the selector asks Charge or Sync
+            # (Connect in MTP mode). Charge leaves Linux's port (and the
+            # selector) alone. Connect exports the vPod volume over MTP in
+            # MTP mode, or as this player's iPod in the other modes.
             case "$present" in dock|serial|charge|audio) continue;; esac
             if [ ! -e "$CABLE_ANSWER" ]; then
                 if [ ! -e "$CABLE_ASK" ]; then
                     : > "$CABLE_ASK"
-                    log "computer connected: asking Charge or Sync"
+                    if usb_pref_is_mtp; then
+                        log "computer connected: asking Charge or Connect"
+                    else
+                        log "computer connected: asking Charge or Sync"
+                    fi
                 fi
                 continue
             fi
@@ -1754,6 +1879,15 @@ while :; do
                 continue
             fi
             podium-drive path > /dev/null 2>&1 || continue
+            if usb_pref_is_mtp; then
+                log "USB cable: Connect; entering MTP sync mode"
+                if enter_mtp; then
+                    in_mtp=1; seen_config=0; gone=0; off=0; wait_unplug=0
+                else
+                    wait_unplug=1; bound_seen=0; out_polls=0
+                fi
+                continue
+            fi
             idle_mode=$(idle_usb_mode)
             case "$idle_mode" in disk) ;; *) idle_mode=ipod ;; esac
             log "USB cable: Sync; entering disk mode"
@@ -1774,6 +1908,9 @@ while :; do
         # volume.  The guest is stopped by enter() as it always is in disk
         # mode; eject cold-boots it again.
         if ! want_guest_bridge; then
+            # MTP sync mode is handled above (prompt/Connect); never fall
+            # through to the disk export while the owner chose MTP.
+            if usb_pref_is_mtp; then continue; fi
             # Alternative mode: only a new plug-in enters disk mode (the
             # edge is handled above); without one the guest keeps running
             # with the computer still attached until the cable or Mode
@@ -1807,6 +1944,69 @@ while :; do
         else
             wait_unplug=1; bound_seen=0; out_polls=0
         fi
+        continue
+    fi
+    # MTP sync mode owns the port; handle it before disk mode.
+    if [ "$in_mtp" = 1 ]; then
+        if [ ! -f "$MTP_SYNC_MARK" ]; then
+            # podium-usb mtp-sync off (explicit eject or a failure cleanup)
+            # already ingested the library and started the guest.
+            log "MTP sync mode was ended; resuming the port"
+            in_mtp=0
+            continue
+        fi
+        # Cable out for 3 polls is the reliable eject signal.  A host that
+        # dropped its configuration without cutting VBUS is caught too.
+        if vbus; then off=0; else off=$((off + 1)); fi
+        case "$state" in
+        configured) mtp_seen_config=1; mtp_gone=0 ;;
+        *) [ "$mtp_seen_config" = 1 ] && mtp_gone=$((mtp_gone + 1)) ;;
+        esac
+        if [ "$off" -ge 3 ]; then
+            log "the cable is out; leaving MTP sync mode"
+            leave_mtp
+            in_mtp=0
+            continue
+        fi
+        if [ "$mtp_seen_config" = 1 ] && [ "$mtp_gone" -ge 5 ]; then
+            log "the host disconnected; leaving MTP sync mode"
+            leave_mtp
+            in_mtp=0
+            continue
+        fi
+        # Ingest a finished upload without unmounting while the session is
+        # open.  The receipt's active flag is file-copy activity; a quiet
+        # generation means the copy is closed and the library can be updated.
+        ev=$(tr -d '\r\n' < "$MTP_EVENTS_FILE" 2>/dev/null || :)
+        case "$ev" in
+        *'"active":true'*) mtp_pending_gen=; mtp_pending_since=0 ;;
+        *)
+            gen=$(printf '%s\n' "$ev" | sed -n 's/.*"generation":\([0-9][0-9]*\).*/\1/p' | head -n1)
+            case "${gen:-}" in
+            ''|*[!0-9]*) ;;
+            *)
+                if [ "$gen" != 0 ] && [ "$gen" != "$mtp_ingest_gen" ]; then
+                    if [ "$mtp_pending_gen" != "$gen" ]; then
+                        mtp_pending_gen=$gen
+                        mtp_pending_since=$(date +%s)
+                    else
+                        now_sec=$(date +%s)
+                        if [ $((now_sec - mtp_pending_since)) -ge 3 ]; then
+                            mtp_ingest_gen=$gen
+                            mtp_pending_gen=
+                            ( if [ -x /usr/bin/iridium-library ]; then
+                                  /usr/bin/iridium-library sync /media/internal/music >> "$LOG" 2>&1 || :
+                              fi
+                              [ -x /usr/bin/iridium-vpod ] && /usr/bin/iridium-vpod sync >> "$LOG" 2>&1 || :
+                            ) &
+                            echo $! > "$MTP_INGEST_PID"
+                        fi
+                    fi
+                fi
+                ;;
+            esac
+            ;;
+        esac
         continue
     fi
     # In disk mode. The device re-enumerated with the disk only.

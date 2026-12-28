@@ -615,11 +615,18 @@ static void dispatch_request(int cfd, char *line)
                 // MTP has to turn it on as well as detach the disk, or the
                 // panel would select MTP and then report `none` from the port.
                 char sink[256];
+                const char *pm[] = { g_radio, "usb-prefer", "mtp", NULL };
+                run_tool(NULL, sink, sizeof(sink), pm);
                 const char *son[] = { g_usb, "storage", "on", NULL };
                 run_tool(NULL, sink, sizeof(sink), son);
                 const char *av[] = { g_usb, "desktop-off", NULL };
                 forward_tool(cfd, NULL, av);
             } else if (!strcmp(m, "ipod") || !strcmp(m, "disk")) {
+                char sink[256];
+                // An explicit iPod or raw-disk choice must not keep an old
+                // MTP Sync preference active on the next cable plug-in.
+                const char *pg[] = { g_radio, "usb-prefer", "guest", NULL };
+                run_tool(NULL, sink, sizeof(sink), pg);
                 char dev[256];
                 if (get_vpod_drive(dev, sizeof(dev)) != 0) {
                     dprintf_err(cfd, "error\tvPod drive not found\n");

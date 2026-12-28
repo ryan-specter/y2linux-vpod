@@ -102,6 +102,22 @@ STATE=${PODIUM_STATE_FILE:-/run/podium-usb.disk}   # holds the exported image wh
 DISK_MODE=${PODIUM_DISK_MODE_FILE:-/run/podium-usb.disk-mode}  # the system the disk stands in for
 CHARGE_MARK=${PODIUM_CHARGE_FILE:-/run/podium-usb.charge}      # present while the port is charge-only
 GUEST=${PODIUM_GUEST_FILE:-/run/podium-usb.guest}  # a leftover guest marker from an older daemon
+# MTP sync mode: one marker says the mode is active on the port, and the log
+# records what the share and library sync did. Both are overridable for tests.
+MTP_SYNC_MARK=${PODIUM_USB_MTP_SYNC_FILE:-/run/podium-usb.mtp-sync}
+MTP_SWITCH_WAS=${PODIUM_USB_MTP_SWITCH_WAS:-/run/podium-usb.mtp-storage-was}
+MTP_MOUNTED=${PODIUM_USB_MTP_MOUNTED:-/run/podium-usb.mtp-mounted}
+UMTPRD=${PODIUM_UMTPRD:-/usr/sbin/umtprd}
+UMTPRD_CONF=${PODIUM_UMTPRD_CONF:-/run/y2/umtprd.conf}
+MTP_ROOTS=${PODIUM_MTP_ROOTS:-/run/y2/mtp-roots.json}
+MTP_LIBRARY_BIN=${PODIUM_MTP_LIBRARY_BIN:-/usr/bin/podium-mtp-library}
+LIBRARY_BIN=${PODIUM_LIBRARY_BIN:-/usr/bin/iridium-library}
+VPOD_LOG=${PODIUM_VPOD_LOG:-/data/podium/logs/vpod-mount.log}
+S90=${PODIUM_INIT_SCRIPT:-/etc/init.d/S90conduit}
+VPOD_BIN=${PODIUM_VPOD_BIN:-/usr/bin/iridium-vpod}
+VPOD_SHARE=${PODIUM_VPOD_SHARE:-/media/internal/music}
+LIBRARY_VIEWS=${PODIUM_LIBRARY_VIEWS:-/data/podium/library-views}
+FLAGS_BIN=${PODIUM_FLAGS_BIN:-/usr/bin/podium-flags}
 SAVED_ID=${PODIUM_SAVED_ID_FILE:-/run/podium-usb.id}   # the gadget's own vendor/product while
                                     # it shows the iPod identity
 # The iPod the computer is shown.
@@ -1269,6 +1285,79 @@ port_why() { [ -x "$PORT_BIN" ] && "$PORT_BIN" check "$1" 2>&1 | sed 's/^refused
 port_claim() { [ -x "$PORT_BIN" ] || return 0; "$PORT_BIN" claim "$1" "$2" "${3:-}" >/dev/null; }
 port_release() { [ -x "$PORT_BIN" ] && "$PORT_BIN" release "$1" >/dev/null 2>&1; }
 
+# The platform's MTP responder owns two fixed storage slots, one of which is
+# /media/internal/music "Internal Storage".  It is declared notmounted at boot;
+# its mount command calls y2_fs_pin() on the root (which accepts a path not
+# named in /run/y2/mtp-expect.txt), so MTP sync mode mounts the vPod volume in
+# that slot rather than replacing the responder or the gadget.  The Y2 MTP
+# responder refuses symlinks and nested mounts inside a storage root, so the
+# Library view is real directories with playlists (podium-mtp-library), never a
+# bind mount of the symlink tree.
+mtp_responder_pids() {
+    if [ -d /proc/1 ]; then
+        for d in /proc/[0-9]*; do
+            [ -r "$d/cmdline" ] || continue
+            case "$(tr '\0' ' ' 2>/dev/null < "$d/cmdline")" in
+            *umtprd*) printf '%s\n' "${d#/proc/}" ;;
+            esac
+        done
+    else
+        pidof umtprd 2>/dev/null || :
+    fi
+}
+
+mtp_storage_on() {
+    [ -x "$UMTPRD" ] || return 1
+    if [ -z "$(mtp_responder_pids)" ]; then
+        [ -f "$UMTPRD_CONF" ] || return 1
+        "$UMTPRD" -conf "$UMTPRD_CONF" >> "$VPOD_LOG" 2>&1 &
+        sleep 0.5
+    fi
+    rm -f "$MTP_MOUNTED"
+    "$UMTPRD" -cmd:"mount:Internal Storage" >> "$VPOD_LOG" 2>&1 || :
+    i=0
+    while [ "$i" -lt 20 ]; do
+        if grep -q "\"$VPOD_SHARE\"" "$MTP_ROOTS" 2>/dev/null; then
+            echo "Internal Storage" > "$MTP_MOUNTED"
+            return 0
+        fi
+        sleep 0.1
+        i=$((i + 1))
+    done
+    # A platform config without the fixed slot can still take a named view.
+    if "$UMTPRD" -cmd:"addstorage:$VPOD_SHARE vPod rw" >> "$VPOD_LOG" 2>&1 &&
+       "$UMTPRD" -cmd:"mount:vPod" >> "$VPOD_LOG" 2>&1; then
+        i=0
+        while [ "$i" -lt 20 ]; do
+            if grep -q "\"$VPOD_SHARE\"" "$MTP_ROOTS" 2>/dev/null; then
+                echo vPod > "$MTP_MOUNTED"
+                return 0
+            fi
+            sleep 0.1
+            i=$((i + 1))
+        done
+    fi
+    return 1
+}
+
+mtp_storage_off() {
+    name=$(cat "$MTP_MOUNTED" 2>/dev/null || :)
+    rm -f "$MTP_MOUNTED"
+    [ -n "$name" ] || return 0
+    if [ -x "$UMTPRD" ]; then
+        "$UMTPRD" -cmd:"unmount:$name" >> "$VPOD_LOG" 2>&1 || :
+        [ "$name" = "Internal Storage" ] ||
+            "$UMTPRD" -cmd:"rmstorage:$name" >> "$VPOD_LOG" 2>&1 || :
+    fi
+    i=0
+    while [ "$i" -lt 20 ]; do
+        grep -q "\"$VPOD_SHARE\"" "$MTP_ROOTS" 2>/dev/null || return 0
+        sleep 0.1
+        i=$((i + 1))
+    done
+    return 0
+}
+
 # Reserve the drive before any LUN opens. The reservation survives a crash
 # until a successful detach; neither a slow guest stop nor EBUSY is a handoff.
 reserve_disk() {
@@ -1509,6 +1598,104 @@ case "${1:-} ${2:-}" in
         rebind storage_on || die "no MTP function in the gadget to link"
     fi
     echo "podium-usb: storage is on the USB port again (MTP)"
+    ;;
+# MTP sync mode: the computer gets MTP (Internal Storage = the shared vPod
+# volume) and the tag tree at Library/. The guest is stopped first, as in disk
+# mode, and "mtp-sync off" ingests new songs into Music/ and iTunesDB and
+# starts the selector again. The USB mode preference stays MTP.
+"mtp-sync on")
+    [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
+    [ -f "$STATE" ] && die "the drive is on USB (disk mode); not changing"
+    port_check linux || die "$(port_why linux)"
+    port_claim linux mtp || die "could not take the USB port"
+    # A previous Charge choice leaves the gadget unbound; restore it first.
+    if [ -f "$CHARGE_MARK" ]; then
+        rm -f "$CHARGE_MARK"
+        rebind detach >>/dev/null 2>&1 || :
+    fi
+    # Remember whether MTP storage was already opted in (storage on), so off
+    # restores the owner's choice instead of clearing it unconditionally.
+    if [ -e "$STORAGE_SWITCH" ]; then : > "$MTP_SWITCH_WAS"; else rm -f "$MTP_SWITCH_WAS"; fi
+    "$S90" stop >/dev/null 2>&1
+    mkdir -p "${STORAGE_SWITCH%/*}" 2>/dev/null || :
+    : > "$STORAGE_SWITCH"
+    if [ ! -e "$CONFIG/ffs.mtp" ]; then
+        if ! rebind storage_on; then
+            [ -f "$MTP_SWITCH_WAS" ] || rm -f "$STORAGE_SWITCH"
+            rm -f "$MTP_SYNC_MARK" "$MTP_SWITCH_WAS"
+            "$S90" start >/dev/null 2>&1
+            port_release linux
+            die "could not link the MTP function"
+        fi
+    fi
+    if [ -x "$VPOD_BIN" ]; then
+        "$VPOD_BIN" unshare >/dev/null 2>&1 || :
+        if ! "$VPOD_BIN" share >/dev/null 2>&1; then
+            [ -f "$MTP_SWITCH_WAS" ] || rm -f "$STORAGE_SWITCH"
+            rm -f "$MTP_SYNC_MARK" "$MTP_SWITCH_WAS"
+            [ -e "$CONFIG/ffs.mtp" ] && { rebind storage_off 2>/dev/null || :; }
+            "$S90" start >/dev/null 2>&1
+            port_release linux
+            die "could not share the vPod volume over MTP"
+        fi
+        # The responder serves regular files/directories only inside its pinned
+        # root: build Library/ as real playlist folders, not a symlink bind.
+        umount "$VPOD_SHARE/Library" 2>/dev/null || :
+        views=$LIBRARY_VIEWS
+        [ -d "$views" ] || views=/data/music/views
+        if [ -x "$MTP_LIBRARY_BIN" ]; then
+            "$MTP_LIBRARY_BIN" "$views" "$VPOD_SHARE" >> "$VPOD_LOG" 2>&1 || :
+        fi
+    fi
+    if ! mtp_storage_on; then
+        mtp_storage_off >> "$VPOD_LOG" 2>&1 || :
+        [ -f "$MTP_SWITCH_WAS" ] || rm -f "$STORAGE_SWITCH"
+        rm -f "$MTP_SYNC_MARK" "$MTP_SWITCH_WAS"
+        [ -e "$CONFIG/ffs.mtp" ] && { rebind storage_off 2>/dev/null || :; }
+        [ -x "$VPOD_BIN" ] && "$VPOD_BIN" unshare >/dev/null 2>&1 || :
+        "$S90" start >/dev/null 2>&1
+        port_release linux
+        die "the MTP responder could not mount the vPod volume"
+    fi
+    : > "$MTP_SYNC_MARK"
+    echo "podium-usb: MTP sync mode is on the port (Internal Storage = vPod volume)"
+    ;;
+"mtp-sync off")
+    # Drop the responder's pin before unmounting; then ingest every new file
+    # into Music/ and the iTunesDB (or just Music for Rockbox-only) and restart
+    # the guest on the synced library.
+    mtp_storage_off >> "$VPOD_LOG" 2>&1 || :
+    # Legacy cleanup: an older build bind-mounted a symlink tree here.
+    if umount "$VPOD_SHARE/Library" 2>/dev/null; then
+        rmdir "$VPOD_SHARE/Library" 2>/dev/null || :
+    fi
+    if [ -x "$LIBRARY_BIN" ] && [ -d "$VPOD_SHARE" ]; then
+        "$LIBRARY_BIN" sync "$VPOD_SHARE" >> "$VPOD_LOG" 2>&1 || :
+    fi
+    if [ -x "$VPOD_BIN" ]; then
+        "$VPOD_BIN" sync >> "$VPOD_LOG" 2>&1 || :
+        "$VPOD_BIN" unshare >/dev/null 2>&1 || :
+    fi
+    if [ -f "$MTP_SYNC_MARK" ] || [ -e "$STORAGE_SWITCH" ]; then
+        [ -f "$MTP_SWITCH_WAS" ] || rm -f "$STORAGE_SWITCH"
+        rm -f "$MTP_SYNC_MARK" "$MTP_SWITCH_WAS"
+        if [ ! -e "$STORAGE_SWITCH" ] && [ -e "$CONFIG/ffs.mtp" ]; then
+            rebind storage_off >>/dev/null 2>&1 || :
+        fi
+    fi
+    # The library changed under the guest: no stale snapshot or DRAM resume.
+    rm -f /data/podium/run/snap.bin /data/podium/run/rockbox/snap.bin /data/podium/run/rockbox-*/snap.bin /data/podium/run/guest-dram.bin \
+          /media/sd/.vpod/run/snap.bin /media/sd/.vpod/run/*/snap.bin /media/sd/.vpod/run/*/guest-dram.bin 2>/dev/null || :
+    [ -x "$DRIVE_BIN" ] && "$DRIVE_BIN" check >> "$VPOD_LOG" 2>&1 || :
+    touch /data/podium/drive-in-use 2>/dev/null || :
+    touch /run/podium-resume 2>/dev/null || :
+    [ -x "$FLAGS_BIN" ] && "$FLAGS_BIN" import-disk >/dev/null 2>&1 || :
+    "$S90" start >/dev/null 2>&1
+    port_release linux
+    echo "podium-usb: MTP sync finished; library updated and the iPod is starting"
+    ;;
+"mtp-sync status")
+    if [ -f "$MTP_SYNC_MARK" ]; then echo active; else echo inactive; fi
     ;;
 "desktop-off"*)
     img=$(cat "$STATE" 2>/dev/null || podium-drive path 2>/dev/null || :)

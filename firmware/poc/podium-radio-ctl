@@ -158,6 +158,8 @@ USB_CABLE_SHOWN=${PODIUM_USB_CABLE_SHOWN:-/run/podium/usb-cable-shown}
 USB_GUEST_PHASE=${PODIUM_USB_GUEST_PHASE:-/run/podium/usb-guest-phase}
 USB_GUEST_PROGRESS=${PODIUM_USB_GUEST_PROGRESS:-/run/podium/usb-guest-progress}
 USB_PREF_FILE=${PODIUM_USB_PREF_FILE:-/data/podium/usb-linux-disk}
+# MTP sync mode, chosen beside Default (guest) and Alternative (linux disk).
+USB_MTP_FILE=${PODIUM_USB_MTP_FILE:-/data/podium/usb-mtp}
 # The host battery gauge, as the runner and the emulator read it: the guest's
 # OK to Disconnect page fills its bottom bar with this percentage.
 POWER_JSON=${PODIUM_POWER_JSON:-/run/y2/power.json}
@@ -1148,7 +1150,10 @@ acc-fm)
     ok;;
 usb-cable-state)
     ask=0; [ -e "$USB_CABLE_ASK" ] && ask=1
-    pref=guest; [ -e "$USB_PREF_FILE" ] && pref=linux
+    pref=guest
+    if [ -e "$USB_MTP_FILE" ]; then pref=mtp
+    elif [ -e "$USB_PREF_FILE" ]; then pref=linux
+    fi
     ans=$(tr -d ' \t\r\n' 2>/dev/null < "$USB_CABLE_ANSWER" || :)
     phase=$(tr -d ' \t\r\n' 2>/dev/null < "$USB_GUEST_PHASE" || :)
     case "$phase" in connected|syncing|ejecting) ;; *) phase=idle ;; esac
@@ -1188,15 +1193,25 @@ usb-state)
     port="Linux (MTP/SSH)"
     [ -f /run/podium-usb.guest ] && port="Guest ($(cat /run/podium-usb.guest 2>/dev/null))"
     [ -f /run/podium-usb.disk ] && disk="on" || disk="off"
-    [ -e /data/podium/usb-linux-disk ] && pref="linux" || pref="guest"
+    pref=guest
+    if [ -e "$USB_MTP_FILE" ]; then pref="mtp"
+    elif [ -e "$USB_PREF_FILE" ]; then pref="linux"
+    fi
     ident=$(cat /data/podium/usb-identity 2>/dev/null || echo video)
     serial=$(/usr/bin/podium-usb serial show 2>/dev/null || echo "-")
     printf '%s\t%s\t%s\t%s\t%s\n' "$port" "$disk" "$pref" "$ident" "$serial"
     ;;
 usb-prefer)
     case "${2:-}" in
-    linux) mkdir -p /data/podium && : > /data/podium/usb-linux-disk ;;
-    guest) rm -f /data/podium/usb-linux-disk ;;
+    mtp)
+        mkdir -p "${USB_MTP_FILE%/*}" "${USB_PREF_FILE%/*}" 2>/dev/null || :
+        rm -f "$USB_PREF_FILE"
+        : > "$USB_MTP_FILE" ;;
+    linux)
+        mkdir -p "${USB_PREF_FILE%/*}" 2>/dev/null || :
+        rm -f "$USB_MTP_FILE"
+        : > "$USB_PREF_FILE" ;;
+    guest) rm -f "$USB_PREF_FILE" "$USB_MTP_FILE" ;;
     *) fail usage ;;
     esac
     ok;;
