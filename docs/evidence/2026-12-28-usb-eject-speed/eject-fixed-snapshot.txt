@@ -1,0 +1,28 @@
+--- test at Mon Dec 28 12:45:55 UTC 2026 ---
+Disk /Volumes/RYAN'S Y2 ejected
+eject_rc=0
+=== t+2s: Discord Macintosh HD Neo98 Recovery 
+=== t+4s: Discord Macintosh HD Neo98 Recovery 
+=== t+6s: Discord Macintosh HD Neo98 Recovery 
+=== t+8s: Discord Macintosh HD Neo98 Recovery 
+=== t+12s: Discord Macintosh HD Neo98 Recovery 
+=== md5 now ===
+75bab6cbddbda684abe7ba80eb1965f8  /usr/bin/podium-usbd
+---usbd---
+2026-12-28 12:42:22 the computer left; the guest keeps the port until a computer plugs in again
+2026-12-28 12:42:22 a computer is back; offering it the guest's USB
+2026-12-28 12:42:22 the computer is back on the guest's USB
+2026-12-28 12:44:51 the guest's USB ended; Linux has the controller again
+2026-12-28 12:45:07 started (generation 9)
+2026-12-28 12:45:07 a newer podium-usbd took the conduit; exiting
+2026-12-28 12:45:10 computer connected: asking Charge or Sync
+2026-12-28 12:45:41 computer connected: the guest's own USB (ipod)
+2026-12-28 12:46:07 the computer ejected the disk; the guest keeps the port until the cable is replugged
+---runner---
+57:usb bridge: guest: USBCMD.RUN 1 (7120 ms after the cable)
+66:usb bridge: the guest's driver runs: on the bus
+188:usb bridge: CBW op 0x1b START STOP cdbs 1b 00 00 00 03 00 (0 bytes); tag 19000000
+1421:usb bridge: CBW op 0x1b START STOP cdbs 1b 00 00 00 02 00 (0 bytes); tag 82030000
+1422:usb bridge: computer ejected the disk (START STOP UNIT LoEj 1 Start 0)
+1426:usb bridge: stopped
+1430:usb bridge: guest: USBCMD.RUN 0

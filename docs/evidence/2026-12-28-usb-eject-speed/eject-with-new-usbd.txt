@@ -1,0 +1,37 @@
+Mon Dec 28 12:39:44 UTC 2026
+Disk /Volumes/RYAN'S Y2 ejected
+eject_rc=0
+=== volumes 6s after eject ===
+Discord
+Macintosh HD
+Neo98
+RYAN'S Y2
+Recovery
+=== wait 4s more ===
+Discord
+Macintosh HD
+Neo98
+RYAN'S Y2
+Recovery
+---usbd---
+2026-12-28 12:38:25 the computer left; the guest keeps the port until a computer plugs in again
+2026-12-28 12:38:25 a computer is back; offering it the guest's USB
+2026-12-28 12:38:25 the computer is back on the guest's USB
+2026-12-28 12:38:29 the guest's USB ended; Linux has the controller again
+2026-12-28 12:38:50 started (generation 7)
+2026-12-28 12:38:50 a newer podium-usbd took the conduit; exiting
+2026-12-28 12:39:24 computer connected: the guest's own USB (ipod)
+2026-12-28 12:39:46 the computer left; the guest keeps the port until a computer plugs in again
+2026-12-28 12:39:46 a computer is back; offering it the guest's USB
+2026-12-28 12:39:46 the computer is back on the guest's USB
+---runner---
+57:usb bridge: guest: USBCMD.RUN 1 (7282 ms after the cable)
+66:usb bridge: the guest's driver runs: on the bus
+193:usb bridge: CBW op 0x1b START STOP cdbs 1b 00 00 00 03 00 (0 bytes); tag 1b000000
+1470:usb bridge: CBW op 0x1b START STOP cdbs 1b 00 00 00 02 00 (0 bytes); tag 9b030000
+1471:usb bridge: computer ejected the disk (START STOP UNIT LoEj 1 Start 0)
+1592:usb bridge: stopped
+1602:usb bridge: the guest's driver runs: on the bus
+1679:usb bridge: CBW op 0x1b START STOP cdbs 1b 00 00 00 03 00 (0 bytes); tag 08000000
+---udc---
+configured

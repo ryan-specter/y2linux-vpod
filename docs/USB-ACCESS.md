@@ -202,9 +202,12 @@ The eject path depends on who serves the disk. The kernel's `mass_storage`
 function has no way to tell the daemon that the host sent START STOP UNIT,
 so with it an eject leaves disk mode only when the host stops using the port
 or the cable goes out. `podium-msc` (the userspace backend, chosen when
-`/usr/bin/podium-msc` exists) records `ejected-lun0` and the daemon leaves by
-itself. The kernel backend remains the fallback for a system without the
-daemon.
+`/usr/bin/podium-msc` exists) treats START STOP UNIT with Start=0 as an eject
+for every host (macOS sends LoEj=0, Linux sends LoEj=1; Start=1 is a load) and
+records `ejected-lun0`; the daemon then shows the ejecting screen and stays in
+disk mode until the cable comes out, like a real iPod, so a host eject never
+cold-boots the guest while the computer is still attached. The kernel backend
+remains the fallback for a system without the daemon.
 
 ### What the panel reports
 
