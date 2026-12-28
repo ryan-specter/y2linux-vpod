@@ -202,7 +202,7 @@ assert_uploaded_repo ryan-specter/y2linux-vpod 0.9.0 "$custom/Iridium-1.0.0-beta
 
 mirror_count=$(grep -c '^workflow run ' "$STUB_GH_LOG" || :)
 [ "$mirror_count" = 3 ] || fail "expected exactly 3 mirror workflow runs, got $mirror_count"
-for m in repriseos-vpod-mirror rockbox-vpod-mirror y2linux-vpod-mirror; do
+for m in repriseos-vpod-mirror y2-rockbox-mirror y2linux-vpod-mirror; do
     has_gh_line "workflow run " "mirror.yml" "-R y1-community/$m" "-f force=true" ||
         fail "missing workflow run for y1-community/$m"
 done

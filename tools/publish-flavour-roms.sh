@@ -239,7 +239,7 @@ publish() {          # REPO TAG SLUG MIRROR
 for_each_flavour() {
     fn=$1
     "$fn" y1-community/repriseos-vpod    0.5.5    RepriseOS    repriseos-vpod-mirror
-    "$fn" ryan-specter/Y2-Rockbox        4.0      Rockbox-6G   rockbox-vpod-mirror
+    "$fn" ryan-specter/Y2-Rockbox        4.0      Rockbox-6G   y2-rockbox-mirror
     "$fn" y1-community/podbox-vpod       26.12.19 PodBox       ""
     "$fn" y1-community/rockpod-vpod      5.5      RockPod      ""
     "$fn" y1-community/ipod-classic-vpod 2.0.5    iPod-Classic ""
