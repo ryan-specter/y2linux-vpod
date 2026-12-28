@@ -61,14 +61,21 @@ mode=alt. No flash, no card or guest changes by this lane.
   `test-s5l8702.sh`. Needs ARM rebuilds of `runner-y2`, `podium-emulator` and
   `/usr/bin/podium-charge` and a live Y2 check (unplug → still 100 % in Iridium
   and guests).
-- **Backlight (owner report: vPod resets the guest's backlight).** Peer fix in
-  the tree: `podium-emulator.c` no longer stores the idle dim or boot level as
-  the brightness setting and wakes at the setting; `iridium-profile` keeps
-  newer guest settings (Preferences, Rockbox `config.cfg`, Reprise settings)
-  instead of overlaying an older profile snapshot. Evidence:
+- **Backlight (owner report: vPod resets the guest's backlight).** Committed
+  as `811fe70a` and `17d800bb` (not in r16): `podium-emulator.c` no longer
+  stores the idle dim or boot level as the brightness setting, ignores a dim
+  of 3 over a setting of 1-2, and wakes at the setting; `iridium-profile`
+  keeps newer guest settings (Preferences, Rockbox `config.cfg`, Reprise
+  settings) instead of overlaying an older profile snapshot, and reads file
+  times with date -r on the Y2 (no stat applet). Evidence:
   `docs/evidence/2026-12-28-backlight-guest-owned/README.md`. Host checks pass
   (`test-profile.sh`, `test-backlight-defaults.sh`, `test-emulator-hal.sh`,
-  `test-host-power.sh`); not live on Y2.
+  `test-host-power.sh`); not built for ARM and not live on Y2.
+- **Power screens (owner report: Restarting/Shutting down show cancel).**
+  Committed as `6cbf52f9` (not in r16): `podium-radio.c` shows no cancel hint
+  and ignores Menu on the confirmed Restarting Your iPod / Shutting Down Your
+  iPod / Turning Off Your Y2 pages; cancellable actions keep their prompt.
+  test-present.sh passes in gcc:13; not verified on Y2.
 - **Y2 Radio 0.3.0 (owner report: Alt does not reach RepriseOS's Radio UI or
   icon; On shows no native Radio item).** Peer changes in the tree: the
   extension binds only two raw sites (TRadioCntlr property getter and the tuner
@@ -100,8 +107,7 @@ mode=alt. No flash, no card or guest changes by this lane.
   `iridium-video-art.h`, `iridium-video-osd.h`, `make-iridium-video-art.py`
   and `tests/test-video-player.sh` are in the tree; not verified on Y2.
 - **Not started this pass:** the TV-out hiding extension (the worker hit the
-  account subagent limit), the cancel instructions on the Restarting/Shutting
-  down screens, and the clean-state iPod classic + Y2 parity sprint.
+  account subagent limit) and the clean-state iPod classic + Y2 parity sprint.
 
 ## Rules for every worker
 

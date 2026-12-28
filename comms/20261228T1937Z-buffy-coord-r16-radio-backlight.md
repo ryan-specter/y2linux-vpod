@@ -25,7 +25,11 @@
   debian:bookworm), test-profile.sh (macOS and Docker),
   test-backlight-defaults.sh, test-onboarding-offline.sh pass. NOT built for
   ARM; NOT verified on Y2 or real iPod Classic. Needs ARM rebuild of
-  podium-emulator + iridium-profile and live check.
+  podium-emulator + iridium-profile and live check. Follow-up `17d800bb`:
+  iridium-profile file_time falls back to date -r because the Y2 BusyBox has
+  no stat applet (the first commit's stat call returned 0 there), and a guest
+  setting of 1-2 is no longer raised by the idle dim (3); test-profile and
+  test-emulator-hal pass including the no-stat and low-setting cases.
 - `6cbf52f9` Power screens: Restarting Your iPod / Shutting Down Your iPod /
   Turning Off Your Y2 no longer show "Press {BACK} to cancel." and Menu is
   ignored (act_power in podium-radio.c). test-present.sh passes in gcc:13
@@ -95,4 +99,5 @@ interface, use REA/observations; alone test on both players; Y2 lock protocol.
 4. ARM rebuild of podium-emulator, iridium-profile, podium-radio and live Y2
    check of backlight ownership and the power screens (camera + panel).
 5. MTP duplicate cleanup and 598-track verification; free /data.
-6. Rebuild all six r16 zips from the new master HEAD and republish.
+6. Rebuild the next release (r17) from the new master HEAD and republish
+   after a Y2 flash; r16 assets stay as published and are not re-uploaded.
