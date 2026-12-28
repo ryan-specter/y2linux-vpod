@@ -246,6 +246,28 @@
       ]
     },
     {
+      "id": "y2-tvout",
+      "name": "Hide TV Out",
+      "description": "Hides the TV Out, TV Signal, and TV Screen settings under Videos and Photos on players without TV-out hardware.",
+      "author": "Ryan Specter",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.1.0",
+          "api": "2.12",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "y2-tvout.rvx",
+            "sha256": "14eeaff9853258f936c17b67d59a146e248920e57f61b4a7f0a68c99ccf2ed00",
+            "size": 1072
+          }
+        }
+      ]
+    },
+    {
       "id": "youtube-music",
       "name": "YouTube Music",
       "description": "Search YouTube Music and download songs and playlists to this iPod.",
