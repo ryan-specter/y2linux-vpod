@@ -3517,6 +3517,15 @@ int main(void) {
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) == 0u);                     /* still charging */
 
+        /* The platform's Full status is Charged at 100 % on the cable. */
+        write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Full\","
+                              "\"charging\":false,\"full_latched\":false}}");
+        poll_live_power();
+        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0xe0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
+        assert(pmu_batt_mv() == 4011u);
+
         /* 99 % while the platform still says Charging stays Charging: no
          * whole-percent promotion to full and no 100 % cell voltage. */
         write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
@@ -3567,6 +3576,24 @@ int main(void) {
         assert((pmu_i2c_read(0x04u) & 0x01u) != 0u);     /* INT3.BATFULL */
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
+
+        /* podium-charge's finish mark with a high pack is Charged at 100 %,
+         * even while power.json still calls the top-off Charging. */
+        setenv("PODIUM_CHARGED_MARK", "/tmp/s5l8702-test-charged", 1);
+        {
+            FILE *cf = fopen("/tmp/s5l8702-test-charged", "w");
+            assert(cf != NULL);
+            fputs("1\n", cf);
+            fclose(cf);
+        }
+        write_live_power_json("{\"battery\":{\"percent\":93,\"status\":\"Charging\","
+                              "\"charging\":true,\"full_latched\":false,\"voltage_uv\":4061645}}");
+        poll_live_power();
+        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0xe0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
+        remove("/tmp/s5l8702-test-charged");
+        unsetenv("PODIUM_CHARGED_MARK");
 
         /* The cable leaves while the saved JSON still says Charging: the
          * guest unplugs, and the battery level keeps following the host. */

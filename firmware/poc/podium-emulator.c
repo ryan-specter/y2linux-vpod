@@ -3317,11 +3317,12 @@ static int platform_battery(int *percent, char *state)
             *state = 'u';
         else if (cable == 1 && *state == 'u')
             *state = 'r';
-        /* podium-charge sets /run/podium/charged when the charger reaches its
-         * end voltage, but the gauge holds at 92-97 % during top-off. Show
-         * Charged at 100 % only when the pack is high (>= 4.0 V or >= 90 %),
-         * and never over an active Charging sample. */
-        if (cable == 1 && *state != 'c' && ir_osos_charged() &&
+        /* podium-charge sets /run/podium/charged when the charger enters its
+         * finish step, but power.json can keep saying Charging while the gauge
+         * holds at 92-97 % during top-off. Show Charged at 100 % when the pack
+         * is high (>= 4.0 V or >= 90 %); a stale mark on a low pack stays as
+         * it is. */
+        if (cable == 1 && ir_osos_charged() &&
             (full || *percent >= 90 || uv >= 4000000)) {
             *percent = 100;
             *state = 'f';

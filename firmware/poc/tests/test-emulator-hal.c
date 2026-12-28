@@ -1898,11 +1898,13 @@ static void test_platform_battery_full(void)
     write_text_file(C, "1\n");
     write_text_file(P, "{\"battery\":{\"percent\":92,\"status\":\"Charging\","
                       "\"charging\":true,\"full_latched\":false,\"voltage_uv\":4050000}}");
-    expect(platform_battery(&pct, &state) == 0 && pct == 92 && state == 'c',
-           "active charging keeps the bolt even with a finish mark");
+    expect(platform_battery(&pct, &state) == 0 && pct == 100 && state == 'f',
+           "finish mark on a high pack shows Charged during top-off");
 
     setenv("PODIUM_USB_CABLE", "0", 1);
-    expect(platform_battery(&pct, &state) == 0 && pct == 92 && state == 'u',
+    write_text_file(P, "{\"battery\":{\"percent\":80,\"status\":\"Discharging\","
+                      "\"charging\":false,\"full_latched\":false,\"voltage_uv\":3900000}}");
+    expect(platform_battery(&pct, &state) == 0 && pct == 80 && state == 'u',
            "unplugged ignores the finish mark");
 
     unsetenv("PODIUM_POWER_JSON");

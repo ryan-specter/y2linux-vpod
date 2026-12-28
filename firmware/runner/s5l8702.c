@@ -1266,21 +1266,37 @@ static int s5l_host_battery(int *percent, char *state) {
         if (v && *v >= '0' && *v <= '9') {
             int pct = atoi(v);
             char st;
+            const char *battery = strstr(json, "\"battery\"");
+            int charging = battery && (strstr(battery, "\"charging\":true") ||
+                                       strstr(battery, "\"status\":\"Charging\""));
+            int full = battery && (strstr(battery, "\"status\":\"Full\"") ||
+                                   (strstr(battery, "\"full_latched\":true") && !charging));
+            const char *vv = s5l_json_battery_field(json, "voltage_uv");
+            int uv = vv && *vv >= '0' ? atoi(vv) : -1;
+            const char *mark = getenv("PODIUM_CHARGED_MARK");
+            int mark_on = mark && *mark ? access(mark, F_OK) == 0
+                                        : !test_path && access("/run/podium/charged", F_OK) == 0;
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
             /* Classic charge UI 0x080498b8 returns Charged (3) when
              * 0x082b3094 reads GPIO pin 92 high, and Charging (1) when it
              * is low. Pin 92 follows batt_state 'c'. Charged is 100 % on a
              * cable; below that a charge source stays 'c' so the guest
-             * draws the bolt, not the plug. shortcut: kernel Not charging
-             * below 100 % still reports charging, until the gauge itself
-             * holds Full until 100 %. */
+             * draws the bolt, not the plug. A full pack or podium-charge's
+             * end-of-charge mark (with a high pack) is Charged at 100 %. */
             if (!cable)
                 st = 'u';
-            else if (pct >= 100)
-                st = 'f';
-            else
+            else if (pct >= 100 || full ||
+                     (mark_on && (pct >= 90 || uv >= 4000000))) {
+                if (!full && pct < 100 && !mark_on)
+                    st = 'c';
+                else {
+                    st = 'f';
+                    pct = 100;
+                }
+            } else {
                 st = 'c';
+            }
             *percent = pct;
             *state = st;
             return 0;
