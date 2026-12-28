@@ -211,21 +211,18 @@ int main(void)
         ev = (struct rv_input){.kind = RV_INPUT_RELEASE, .button = RV_BUTTON_CENTER};
         assert(kb_input(&k, &ev) == KB_DONE && k.confirm_armed == 0);
 
-        /* Next arms on press, fires KB_DONE on release; long-press cancels confirm. */
+        /* Next types a space, as Better Keyboard and the iPod keyboard do;
+         * long-press and release stay consumed and never finish the entry. */
         ev = (struct rv_input){.kind = RV_INPUT_PRESS, .button = RV_BUTTON_NEXT};
-        assert(kb_input(&k, &ev) == KB_UNCHANGED && k.confirm_armed == 1);
+        assert(kb_input(&k, &ev) == KB_CHANGED && strcmp(k.text, "acA ") == 0);
         ev = (struct rv_input){.kind = RV_INPUT_LONG_PRESS, .button = RV_BUTTON_NEXT};
-        assert(kb_input(&k, &ev) == KB_UNCHANGED && k.confirm_armed == 0);
+        assert(kb_input(&k, &ev) == KB_UNCHANGED && strcmp(k.text, "acA ") == 0);
         ev = (struct rv_input){.kind = RV_INPUT_RELEASE, .button = RV_BUTTON_NEXT};
         assert(kb_input(&k, &ev) == KB_UNCHANGED);
-        ev = (struct rv_input){.kind = RV_INPUT_PRESS, .button = RV_BUTTON_NEXT};
-        assert(kb_input(&k, &ev) == KB_UNCHANGED);
-        ev = (struct rv_input){.kind = RV_INPUT_RELEASE, .button = RV_BUTTON_NEXT};
-        assert(kb_input(&k, &ev) == KB_DONE);
 
         /* Previous deletes, long-press clears, empty delete is still consumed. */
         ev = (struct rv_input){.kind = RV_INPUT_PRESS, .button = RV_BUTTON_PREVIOUS};
-        assert(kb_input(&k, &ev) == KB_CHANGED && strcmp(k.text, "ac") == 0);
+        assert(kb_input(&k, &ev) == KB_CHANGED && strcmp(k.text, "acA") == 0);
         ev = (struct rv_input){.kind = RV_INPUT_RELEASE, .button = RV_BUTTON_PREVIOUS};
         assert(kb_input(&k, &ev) == KB_UNCHANGED);
         ev = (struct rv_input){.kind = RV_INPUT_LONG_PRESS, .button = RV_BUTTON_PREVIOUS};
@@ -233,13 +230,14 @@ int main(void)
         ev = (struct rv_input){.kind = RV_INPUT_PRESS, .button = RV_BUTTON_PREVIOUS};
         assert(kb_input(&k, &ev) == KB_UNCHANGED);
 
-        /* Menu is left to the system on press, long-press and release. */
+        /* Menu/Back dismisses a text keyboard to its toolbar; a long press
+         * still belongs to the system, and the release stays consumed. */
         ev = (struct rv_input){.kind = RV_INPUT_PRESS, .button = RV_BUTTON_MENU};
-        assert(kb_input(&k, &ev) == KB_IGNORED);
+        assert(kb_input(&k, &ev) == KB_MENU);
         ev = (struct rv_input){.kind = RV_INPUT_LONG_PRESS, .button = RV_BUTTON_MENU};
         assert(kb_input(&k, &ev) == KB_IGNORED);
         ev = (struct rv_input){.kind = RV_INPUT_RELEASE, .button = RV_BUTTON_MENU};
-        assert(kb_input(&k, &ev) == KB_IGNORED);
+        assert(kb_input(&k, &ev) == KB_UNCHANGED);
 
         /* Wrap back to abc. */
         assert(k.page == KB_LOWER);

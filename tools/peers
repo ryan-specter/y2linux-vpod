@@ -13,11 +13,30 @@
 # delivery attempt. Directories are the lab's real paths, which the callers
 # quote rather than split.
 
+# Resolve the player for this checkout, preserving each caller's default.
+# Read the ignored DHCP override as data, never as a shell script.
+player_host() {
+	host_file=${HERE:-tools}/../.cache/y2-host
+	if [ -n "${Y2_HOST:-}" ]; then
+		printf '%s\n' "$Y2_HOST"
+	elif [ -f "$host_file" ]; then
+		address=$(cat "$host_file") || return 1
+		case "$address" in
+		''|-*|*[!a-zA-Z0-9._-]*) echo "Invalid player host in $host_file" >&2; return 1 ;;
+		esac
+		printf '%s\n' "$address"
+	else
+		printf '%s\n' "$1"
+	fi
+}
+
 peer_host() {
 	case $1 in
 	linux) echo "deck@192.168.1.253" ;;
 	mac) echo "ryan@192.168.1.217" ;;
-	player) echo "root@192.168.1.248" ;;
+	player)
+		address=$(player_host 192.168.1.248) || return 1
+		printf '%s@%s\n' "${Y2_USER:-root}" "$address" ;;
 	*) return 1 ;;
 	esac
 }
@@ -37,7 +56,7 @@ peer_key() {
 	case $1 in
 	linux) echo "$HOME/.ssh/iridium_linux_ed25519" ;;
 	mac) echo "$HOME/.ssh/mac_ed25519" ;;
-	player) echo "$HOME/.ssh/y2_ed25519" ;;
+	player) echo "${Y2_KEY:-$HOME/.ssh/y2_ed25519}" ;;
 	*) return 1 ;;
 	esac
 }

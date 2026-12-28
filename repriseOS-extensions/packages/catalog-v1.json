@@ -239,8 +239,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "wifi.rvx",
-            "sha256": "1d257399affe05fa29cfdee2405b3e23db7ffacd7c65f8a0f0f6ed7ebc4f4764",
-            "size": 22784
+            "sha256": "e020db1a267aa9c63402678d3af9707a8bf4a35a09b01b78ad6b68e01fab5f5b",
+            "size": 23136
           }
         }
       ]
@@ -261,8 +261,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "youtube-music.rvx",
-            "sha256": "48d292522b191d51ad5275fe0d3184c6a603b8128481bb396c5d3958cb9674c3",
-            "size": 35120
+            "sha256": "7015ffc0e4fd57c33b7ac00963bd0a64921a848ddd9143b8d10d781f86c2cccd",
+            "size": 35352
           },
           "linux": {
             "url": "linux/youtube-music.tar.gz",

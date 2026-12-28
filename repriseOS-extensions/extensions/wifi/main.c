@@ -33,7 +33,7 @@ static char dlg_message[72];
 static char dlg_detail[64];
 static char job_ssid[64];
 static uint8_t pending_connect, pending_forget;
-static uint8_t password_to_confirm, password_reopen, password_choice;
+static uint8_t password_to_confirm, password_reopen, password_choice, password_next;
 static void (*go_on)(void); /* what another extension waits for a network with */
 
 static void show_result(const char *message, const char *detail)
@@ -359,8 +359,11 @@ static void password_opened(const struct rv_context *ctx)
     (void)ctx;
     if (!password_reopen)
         kb_reset(&wifi_kb, KB_SECRET);
+    else
+        kb_appear(&wifi_kb);         /* the tray rises again after Change Password */
     password_reopen = 0;
     password_to_confirm = 0;
+    password_next = 0;
     kb_show(&wifi_kb, self);
 }
 
@@ -380,23 +383,36 @@ static void password_draw(const struct rv_context *ctx, int width, int height)
     kb_draw(&wifi_kb, width, height);
 }
 
+/* The tray has finished sliding away: show the Connect / Change Password /
+ * Back to List toolbar for a typed password, or go back to the list. */
+static void password_left(void *unused)
+{
+    (void)unused;
+    if (password_next) {
+        rv_ui_pop(self);
+        rv_ui_push(self, "wifi-password-confirm", NULL);
+    } else {
+        rv_ui_pop(self);
+    }
+    password_next = 0;
+}
+
 static int password_input(const struct rv_context *ctx, const struct rv_input *input)
 {
     int r = kb_input(&wifi_kb, input);
 
     (void)ctx;
-    if (r == KB_DONE) {
-        if (!wifi_kb.text[0]) {
-            rv_ui_pop(self);
-            return 1;
+    if (r == KB_DONE || r == KB_MENU) {
+        password_next = wifi_kb.text[0] != 0;
+        if (password_next) {
+            password_to_confirm = 1;
+            password_choice = 0xff;
+            radio_copy(dlg_message, sizeof dlg_message, T(password_connect));
+            radio_copy(dlg_detail, sizeof dlg_detail,
+                       join_idx < model.net_count ? model.nets[join_idx].ssid : "");
         }
-        password_to_confirm = 1;
-        password_choice = 0xff;
-        radio_copy(dlg_message, sizeof dlg_message, T(password_connect));
-        radio_copy(dlg_detail, sizeof dlg_detail,
-                   join_idx < model.net_count ? model.nets[join_idx].ssid : "");
-        rv_ui_pop(self);
-        rv_ui_push(self, "wifi-password-confirm", NULL);
+        rv_ui_invalidate(self, NULL);
+        kb_leave(&wifi_kb, password_left, NULL);
         return 1;
     }
     if (r == KB_CHANGED)

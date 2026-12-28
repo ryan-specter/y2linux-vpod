@@ -1016,26 +1016,56 @@ static int choose_ctx(const char *title, const struct item *items, int n, int *s
     }
 }
 
-/* Enter text with the wheel (iridium-entry.h has the buttons). Returns 1 with the
- * text in out, 0 when cancelled. secret: show stars instead of the text. Start
- * with what out already holds, so reopening the keyboard keeps the text. */
+/* Draw the text page with the keyboard tray at the given slide offset. */
+static void entry_show(const char *title, const char *heading, const char *hint,
+                       const struct ir_entry *e, int secret, int offset, long long now)
+{
+    struct ir_canvas c = canvas();
+    ir_entry_screen_at(&c, title, heading, hint, e, secret, 0, now, offset);
+    panel_present();
+}
+
+/* Slide the keyboard tray in or out over the page, like the iPod's Search
+ * tray. Test runs skip the wait so their frames and key scripts stay quick. */
+static void entry_anim(const char *title, const char *heading, const char *hint,
+                       const struct ir_entry *e, int secret, int opening)
+{
+    if (test_dir)
+        return;
+    for (int step = 0; step <= IR_ENTRY_ANIM_FRAMES; step++) {
+        int off = opening ? ir_entry_anim_in(step, IR_ENTRY_ANIM_FRAMES)
+                          : ir_entry_anim_out(step, IR_ENTRY_ANIM_FRAMES);
+        entry_show(title, heading, hint, e, secret, off, now_ms());
+        if (step < IR_ENTRY_ANIM_FRAMES)
+            usleep(IR_ENTRY_ANIM_STEP * 1000);
+    }
+}
+
+/* Enter text with the wheel (iridium-entry.h has the buttons). Returns 1 with
+ * the text in out, 2 when Menu/Back asks for the toolbar (or to go back), 0
+ * when cancelled. secret: show stars instead of the text. Start with what out
+ * already holds, so reopening the keyboard keeps the text. Next types a space;
+ * Select on the Done key finishes the entry. */
 static int enter_text(const char *title, const char *heading, const char *hint,
                       char *out, size_t size, int secret)
 {
     struct ir_entry e;
 
     ir_entry_open(&e, out, size, ir_charset_start_set(title));
+    entry_anim(title, heading, hint, &e, secret, 1);
     for (;;) {
-        struct ir_canvas c = canvas();
         long long now = now_ms();
-        ir_entry_screen(&c, title, heading, hint, &e, secret, 0, now);
-        panel_present();
+        entry_show(title, heading, hint, &e, secret, 0, now);
         enum key k = key_wait(test_dir ? -1 : IR_ENTRY_WAIT(now));
-        if (k == K_BACK)
-            return 0;
+        if (k == K_BACK) {
+            entry_anim(title, heading, hint, &e, secret, 0);
+            return 2;
+        }
         if (k == K_TIMEOUT ? ir_entry_held(&e, input_fd, input_count, now_ms())
-                           : ir_entry_key(&e, (int)k, now_ms()))
+                           : ir_entry_key(&e, (int)k, now_ms())) {
+            entry_anim(title, heading, hint, &e, secret, 0);
             return 1;
+        }
     }
 }
 
@@ -1154,8 +1184,9 @@ static int wifi_password_join(const char *ssid)
     char pass[64] = "";
 
     for (;;) {
-        if (!enter_text("Wi-Fi", ssid, "Enter password, then press {NEXT}",
-                        pass, sizeof pass, 1) || !pass[0]) {
+        int how = enter_text("Wi-Fi", ssid, "Enter password, then press Menu for options",
+                             pass, sizeof pass, 1);
+        if (how == 0 || (how == 1 && !pass[0])) {
             memset(pass, 0, sizeof pass);
             return 0;
         }
@@ -1719,7 +1750,12 @@ static void wireless_page(void)
         }
         if (it[k].tag == -5) {
             char addr[128] = "";
-            if (enter_text("Wireless Audio", "Receiver address", NULL, addr, sizeof(addr), 0) && addr[0])
+            int how = enter_text("Wireless Audio", "Receiver address", NULL, addr, sizeof(addr), 0);
+            if (how == 2 && addr[0]) {
+                const struct ui_hint go[] = {{UG_OK, "Connect"}, {UG_BACK, "Cancel"}};
+                how = choice_dialog("Wireless Audio", "Connect to receiver?", addr, go, 2) == 0 ? 1 : 0;
+            }
+            if (how == 1 && addr[0])
                 act("Wireless Audio", "Connecting", NULL, "wireless-start", addr, NULL);
             continue;
         }

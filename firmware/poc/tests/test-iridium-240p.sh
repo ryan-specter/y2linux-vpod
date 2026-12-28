@@ -172,7 +172,7 @@ static void queue_keys(const int *keys, int n, int end)
 }
 
 /* Every set ends with the keys space, delete and Done, and the wheel stops there.
- * The space key types a space twice; Next finishes the entry without adding one. */
+ * The space key types a space twice; the on-screen Done key finishes the entry. */
 static int check_space_entry(struct panel *p, struct inputs *in)
 {
     enum { END = -1 };
@@ -191,16 +191,18 @@ static int check_space_entry(struct panel *p, struct inputs *in)
     return 1;
 }
 
-/* Next confirms non-live text without typing a space. */
-static int check_next_finishes(struct panel *p, struct inputs *in)
+/* Next types a space on a non-live field too, as Better Keyboard and the
+ * iPod's own keyboard do; Done on the strip finishes the entry. */
+static int check_next_space(struct panel *p, struct inputs *in)
 {
-    static const int keys[] = { KEY_ENTER, KEY_RIGHT };
+    enum { END = -1 };
+    static const int keys[] = { KEY_ENTER, KEY_RIGHT, END, KEY_ENTER };
     char out[8] = "";
     key_q_head = 0;
     key_q_count = 0;
-    queue_keys(keys, sizeof keys / sizeof keys[0], 0);
+    queue_keys(keys, sizeof keys / sizeof keys[0], END);
     return text_entry_ex(p, in, "Your name", NULL, out, sizeof out, 0, "") == 1 &&
-           strcmp(out, "A") == 0;
+           strcmp(out, "A ") == 0;
 }
 
 /* Name entry opens on ABC: Play is not needed, Center types a capital, then
@@ -299,8 +301,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "FAIL: the keyboard cannot type a space on every character set\n");
         return 1;
     }
-    if (!check_next_finishes(&p, &in)) {
-        fprintf(stderr, "FAIL: Next does not finish text entry without a space\n");
+    if (!check_next_space(&p, &in)) {
+        fprintf(stderr, "FAIL: Next does not type a space, or Done does not finish text entry\n");
         return 1;
     }
     if (!check_name_caps(&p, &in)) {
@@ -355,6 +357,10 @@ int main(int argc, char **argv)
     text_entry_ex(&p, &in, "Your name", "Turn the wheel to choose letters.", typed, sizeof typed, 0, "Ryan");
     dump(&p, dir, "conduit-entry");
     ui_open(&p);
+    onboard_card_page(&p, 0, 0);
+    dump(&p, dir, "conduit-insert-microsd");
+    onboard_card_page(&p, 1, 0);
+    dump(&p, dir, "conduit-please-wait");
     ir_boot_screen_loading(ui.back, 0);
     ui_present(&p);
     dump(&p, dir, "conduit-boot");

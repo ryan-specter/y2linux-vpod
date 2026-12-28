@@ -56,8 +56,17 @@ def main() -> int:
         assert bar_r < sky_r
         assert built[25] != built[26] and built[27] != built[28]
 
+        def lum(frame, x, y):
+            px = struct.unpack_from("<H", frame, (y * 480 + x) * 2)[0]
+            return ((px >> 11) & 31) * 8 + ((px >> 5) & 63) * 4 + (px & 31) * 8
+
+        for frame in (built[0], built[38]):
+            assert lum(frame, 240, 261) > lum(frame, 240, 200) + 60, \
+                "boot frame has no centred white ellipsis dot"
+
         # Single-firmware packages carry the clean Classic Apple logo instead
-        # of the Iridium wordmark + "Powered by Y2Linux".
+        # of the Iridium wordmark. Both static boot frames show the logo and a
+        # centred "..." where the animated throbber turns.
         apple_out = tmp / "logo-apple.bin"
         subprocess.run(
             [py, str(POC / "make-iridium-logo.py"), "--out", str(apple_out),

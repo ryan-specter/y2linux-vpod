@@ -268,10 +268,15 @@ in the emulator log, screen staying lit on the FM page, and microphone
 recordings beside the Y2: mean -26.7 dB while playing vs -41.3 dB after
 stopping.
 
-Still unconfirmed on the Y2: the native emulated Apple Radio Remote itself (in
-the 26 December test the guest read our UART frames but sent no TX/ACK), and
+Still unconfirmed on the Y2: the native emulated Apple Radio Remote itself, and
 internal-speaker output while the antenna plug is in (refused by the kernel
-driver above).
+driver above). In the 26 December test the guest read our UART frames but sent
+no TX/ACK. The 27 December dock change retries identification with a legacy
+Identify when the guest drops IDPS and stops when the guest answers; in the
+Colima test rig the guest then entered the authentication exchange but
+returned status 0x07 because iap-auth-bypass did not bind in that test disk.
+The Y2 has the seeded iap-auth-bypass extension, so live confirmation is still
+needed.
 
 ## Three FM modes, the RepriseOS Radio extension and the Rockbox plugin (27 December 2026)
 

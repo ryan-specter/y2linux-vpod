@@ -16,12 +16,13 @@
  *     draw:   kb_draw(&kb, width, height);
  *     input:  r = kb_input(&kb, input);  KB_DONE -> use kb.text, then kb_wipe
  *
- * Elsewhere, the buttons of Iridium's text entry: the wheel moves the lens, Select
- * types the highlighted key, Play/Pause switches the character set (abc, ABC,
- * 123), Previous deletes (a long Previous clears the field), Next confirms, and
- * Menu goes back to the system, which closes the screen (the caller treats that
- * as Cancel). While the keyboard is open every one of these presses is consumed,
- * so Previous, Next and Play/Pause never reach media playback. The on-screen
+ * Elsewhere, the buttons match the iPod's own keyboard and Better Keyboard:
+ * the wheel moves the lens, Select types the highlighted key, Play/Pause
+ * switches the character set (abc, ABC, 123), Previous deletes (a long
+ * Previous clears the field), Next types a space, Select on the on-screen
+ * Done key finishes, and Menu/Back dismisses the tray to show the caller's
+ * toolbar (KB_MENU). While the keyboard is open every one of these presses is
+ * consumed, so Previous, Next and Play/Pause never reach media playback. The on-screen
  * strip keeps the lowercase words space, delete and Done after the characters,
  * exactly as Iridium's tray and the RepriseOS Better Keyboard extension do.
  *
@@ -70,6 +71,7 @@ enum kb_result {
     KB_UNCHANGED = 0,
     KB_CHANGED = 1,
     KB_DONE = 2,
+    KB_MENU = 3, /* Menu/Back: dismiss the tray and show the caller's toolbar */
 };
 
 /* One field and its keyboard. `text` is NUL-terminated and `len` long. */
@@ -83,9 +85,12 @@ struct kb {
     uint16_t key;          /* the highlighted key */
     int16_t scroll;        /* how far the strip has moved left; drawing sets it */
     uint8_t appear;        /* frames of the pop-up still to show */
+    uint8_t leave;         /* frames of the slide-away still to show */
+    void (*left)(void *);  /* called when the slide-away finishes */
+    void *left_arg;
     uint8_t dark;          /* the cursor blinks: 1 while it is not to be seen */
     void *owner;           /* the extension, from kb_show to kb_hide */
-    struct rv_timer *blink, *strip, *rise;
+    struct rv_timer *blink, *strip, *rise, *fall;
 };
 
 struct rv_input;
@@ -128,12 +133,17 @@ int kb_clear(struct kb *k);
  * of a secret field. Always NUL-terminated within `capacity`. */
 void kb_display(const struct kb *k, char *out, uint32_t capacity);
 
-/* Apply one input: wheel, center press, Previous (delete, long clears), Next
- * (confirm) and Play/Pause (switch set) are consumed. KB_IGNORED for Menu and
- * anything else the system should handle, KB_DONE for Done or Next, otherwise
+/* Apply one input: wheel, center press (including the Done key), Previous
+ * (delete, long clears), Next (space) and Play/Pause (switch set) are consumed.
+ * Menu/Back on a text field returns KB_MENU; on a search field it is KB_IGNORED
+ * so the system can close the screen. KB_DONE for the Done key, otherwise
  * whether the canvas needs a redraw. A release is reported as KB_UNCHANGED
  * (consumed): its press went to this screen. */
 int kb_input(struct kb *k, const struct rv_input *input);
+
+/* Slide the tray away in KB_ANIM_FRAMES frames, then call done(arg) on the UI
+ * task. The caller usually opens a toolbar or pops the screen from done. */
+void kb_leave(struct kb *k, void (*done)(void *), void *arg);
 
 #ifndef KEYBOARD_HOST_TEST
 #include "rv_api.h"

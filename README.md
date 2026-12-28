@@ -16,7 +16,7 @@ the known problems. Read it before you install.
 ## Get it
 
 - [RepriseOS (recommended) 0.5.5](https://github.com/y1-community/repriseos-vpod/releases/tag/0.5.5)
-- [Rockbox (recommended) 4.0](https://github.com/y1-community/rockbox-vpod/releases/tag/4.0) - the stable iPod Classic Rockbox firmware and the most feature-complete and stable Rockbox port for the Y2
+- [Rockbox (recommended) 4.0](https://github.com/ryan-specter/Y2-Rockbox/releases/tag/4.0) - the stable iPod Classic Rockbox firmware and the most feature-complete and stable Rockbox port for the Y2
 - [PodBox (fork) 26.12.19](https://github.com/y1-community/podbox-vpod/releases/tag/26.12.19)
 - [RockPod (fork) 5.5](https://github.com/y1-community/rockpod-vpod/releases/tag/5.5)
 - [iPod classic 2.0.5](https://github.com/y1-community/ipod-classic-vpod/releases/tag/2.0.5)

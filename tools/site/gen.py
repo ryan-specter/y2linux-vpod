@@ -34,6 +34,57 @@ def end(up):
             'Every screen on this site is a real picture taken from the running software, upscaled from the Y2’s 320 x 240 display with the same smoothing the Y2 uses. On everyday phones and computers the pictures can look softer or less sharp than the real screen on a Y2.</p>\n'
             '<p class="small"><strong>This is iPod classic firmware throughout, running on an experimental iPod classic emulator that is improving regularly.</strong> If you need help or run into an issue, <a href="https://discord.gg/zHrT2zrcek">join the Discord</a> and send a message, or <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">open an issue on GitHub</a>. Feature requests are welcome too.</p>\n</div></footer><!-- /end -->' % (cols, li))
 KIND = {'days/': 'flip', 'iridium/': 'bleed', 'vpod/': 'flip', 'repriseos/': 'rise', 'ipod-classic/': 'bleed', 'rockbox/': 'flip', 'lxde/': 'rise', 'examples/': 'rise', 'sync/': 'flip', 'how-it-was-built/': 'bleed'}
+IMG_TAG = re.compile(r'<img\b[^>]*>')
+
+def webp_twin(url, page_dir):
+    """Use the .webp copy of an image when optimize-images.py made one beside the .png."""
+    if not url or url.startswith(('http://', 'https://', 'data:', '//')):
+        return url
+    base, sep, query = url.partition('?')
+    if not base.lower().endswith('.png'):
+        return url
+    target = os.path.normpath(os.path.join(page_dir, base.replace('/', os.sep)))
+    if os.path.isfile(os.path.splitext(target)[0] + '.webp'):
+        return base[:-4] + '.webp' + sep + query
+    return url
+
+def optimize_html(html_text, page_dir):
+    """Swap to WebP copies, add async decoding and lazy loading below the fold.
+
+    The first two images and the leader/hero player (div.screen) stay eager;
+    images that already say loading or fetchpriority keep their setting.
+    """
+    html_text = html_text.replace('<div class="screen"><img ', '<div class="screen"><img data-eager ')
+    seen = [0]
+
+    def fix(m):
+        tag = m.group(0)
+        tag = re.sub(r'(?<![\w-])src="([^"]+)"', lambda mm: 'src="%s"' % webp_twin(mm.group(1), page_dir), tag)
+
+        def fix_srcset(mm):
+            out = []
+            for cand in mm.group(1).split(','):
+                bits = cand.strip().split()
+                if bits:
+                    bits[0] = webp_twin(bits[0], page_dir)
+                out.append(' '.join(bits))
+            return 'srcset="%s"' % ', '.join(out)
+
+        tag = re.sub(r'srcset="([^"]*)"', fix_srcset, tag)
+        eager = 'data-eager' in tag or 'fetchpriority="high"' in tag
+        tag = tag.replace(' data-eager ', ' ')
+        if 'decoding=' not in tag:
+            tag = tag[:-1] + ' decoding="async">'
+        if not eager and seen[0] >= 2 and 'loading=' not in tag:
+            tag = tag[:-1] + ' loading="lazy">'
+        seen[0] += 1
+        return tag
+
+    return IMG_TAG.sub(fix, html_text)
+
+def write_page(path, html_text):
+    html_text = optimize_html(html_text, os.path.dirname(path))
+    open(path, 'w').write(glyphify(html_text))
 def page(path, title, desc, colour, body, scripts='', head=''):
     """Write one page. `colour` is the poster colour of its first scene. `head` is what www/shared/route.js has to know about it."""
     if path in KIND: body = body.replace('poster lead"', 'poster lead %s"' % KIND[path], 1)
@@ -75,14 +126,14 @@ def page(path, title, desc, colour, body, scripts='', head=''):
 </html>
 ''' % (t, d_attr, url, t, d_attr, url, SHARE_IMAGE, t, d_attr, SHARE_IMAGE, hexes[colour], up, up, up, head, colour, bar(up, path), body.strip(), end(up), scripts)
     d = os.path.join(OUT, path); os.makedirs(d, exist_ok=True)
-    open(os.path.join(d, 'index.html'), 'w').write(glyphify(html_out))
+    write_page(os.path.join(d, 'index.html'), html_out)
 if __name__ == '__main__':
     ns = {'page': page, 'OUT': OUT, 'build_extensions': lambda: build_body(OUT), 'progress': progress}
     for f in ('pages.py', 'guides.py'): exec(open(os.path.join(HERE, f)).read(), ns)
     s = open(os.path.join(HERE, 'home.html')).read()
     for name, text in (('bar', bar('', '')), ('pick', ns['pick']('', lambda slug: 'guide/%s/' % slug, 'assets/')), ('end', end(''))):
         s = re.sub(r'<!-- %s -->.*?<!-- /%s -->' % (name, name), lambda m: text, s, flags=re.S)
-    open(OUT + '/index.html', 'w').write(glyphify(s))
+    write_page(OUT + '/index.html', s)
     pages = []
     for base, _, files in os.walk(OUT):
         if 'index.html' in files:

@@ -47,9 +47,14 @@
 #endif
 
 #define IR_PWR_LEVEL_MAX 32u
+/* iPod classic, OSOS and RepriseOS default: 10 seconds. Rockbox defaults
+ * to 5 seconds (firmware/backlight.c backlight_timeout_normal = 5*HZ), and
+ * its setting accepts 1 to 90 seconds (up to 120 in some builds) or On.
+ * One hour is the largest value worth storing; Never is stored as 0. */
 #define IR_PWR_DEFAULT_TIMEOUT_MS 10000
+#define IR_PWR_ROCKBOX_DEFAULT_TIMEOUT_MS 5000
 #define IR_PWR_MIN_TIMEOUT_MS 1000
-#define IR_PWR_MAX_TIMEOUT_MS 300000
+#define IR_PWR_MAX_TIMEOUT_MS 3600000
 #define IR_PWR_DEBOUNCE_MS 300
 
 #define IR_PWR_FN static __attribute__((unused))
@@ -139,12 +144,30 @@ IR_PWR_FN int ir_pwr_timeout_ms(void)
     return cached;
 }
 
-/* Remember the guest's timeout in whole seconds (0 = never). */
+/* The firmware default a guest uses before its own timeout is known:
+ * Rockbox 5 s, iPod classic / OSOS / RepriseOS 10 s. */
+IR_PWR_FN int ir_pwr_default_timeout_ms(int rockbox)
+{
+    return rockbox ? IR_PWR_ROCKBOX_DEFAULT_TIMEOUT_MS : IR_PWR_DEFAULT_TIMEOUT_MS;
+}
+
+/* 1 when a measured guest light-off duration is a timeout to remember.
+ * Rockbox allows 1..90 s (or more); OSOS allows 2..30 s; Never has no
+ * light-off event. Durations below 1 s and above one hour are ignored. */
+IR_PWR_FN int ir_pwr_timeout_learnable(long long ms)
+{
+    return ms >= IR_PWR_MIN_TIMEOUT_MS && ms <= IR_PWR_MAX_TIMEOUT_MS;
+}
+
+/* Remember the guest's timeout in whole seconds (0 = never). A small
+ * positive value rounds up to 1 s and never turns into 0 (Always On). */
 IR_PWR_FN void ir_pwr_save_timeout_ms(long long ms)
 {
+    if (ms > IR_PWR_MAX_TIMEOUT_MS)
+        ms = IR_PWR_MAX_TIMEOUT_MS;
     int sec = ms <= 0 ? 0 : (int)((ms + 500) / 1000);
-    if (sec > IR_PWR_MAX_TIMEOUT_MS / 1000)
-        sec = IR_PWR_MAX_TIMEOUT_MS / 1000;
+    if (ms > 0 && sec < 1)
+        sec = 1;
     if (ir_pwr_stored_timeout_ms() == sec * 1000)
         return;
     (void)ir_pwr_write_state("backlight-timeout", sec);

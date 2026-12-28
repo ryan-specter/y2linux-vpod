@@ -43,6 +43,7 @@ a caption that pictures can look softer on everyday phones and computers than th
 | The wheel | `www/shared/wheel.js`, `www/assets/wheel/walk.js` |
 | The silver player | `tools/site/y2.py` makes `www/assets/y2.webp`; `y2()` in `tools/site/pages.py` puts a screen into it |
 
+After adding or changing a screenshot, run `python3 tools/site/optimize-images.py` first: it writes a `.webp` copy beside the PNG, and `gen.py` links the copy.
 Then run `python3 tools/site/gen.py` and `tools/site-check`, look at the pages at 1280 and 390
 pixels wide, and use the wheel once with the keyboard. `gen.py` also writes `www/sitemap.xml` and
 `www/robots.txt`. `python3 tools/site/mini-sites.py` rebuilds the firmware mini-sites under
@@ -110,9 +111,15 @@ is lost.
   Those in `www/assets/guide/` are Rockbox 4.0, RepriseOS 0.5.5 and Iridium's own pages in the VM on
   26 December 2026, with the same kind of library and made-up names for networks, headphones and playlists;
   `os-connected.png` and `os-syncing.png` there were read from the player's own panel.
+  The six `lock-*.png` pictures in `www/assets/guide/` were also read from the player's own panel on
+  28 December 2026: RepriseOS and iPod classic Settings > Backlight and Brightness, Screen Lock, and
+  the status-bar padlock with Hold on.
   Every 320x240 screenshot is stored at 480x360 after Catmull-Rom upscaling, and every 480x360 screenshot
   is compressed with the same palette steps; markup sizes (`width="480" height="360"`) must match the
   files, and `tools/site-check` verifies this. The 78x121 icons under `www/assets/reprise/` stay as they are.
+  Beside each screenshot PNG of 200 pixels or wider `tools/site/optimize-images.py` writes a WebP copy at
+  quality 75; `gen.py` uses that copy in the page, adds `decoding="async"` to every image and
+  `loading="lazy"` to images below the fold. The first two images and the main player stay eager.
 - No address, password, file path or owner's name in a picture or on a page. Ryan Specter is named
   as the developer.
 - `/credits/` says who made what we stand on and agrees with `licenses/THIRD-PARTY.md`. Nobody

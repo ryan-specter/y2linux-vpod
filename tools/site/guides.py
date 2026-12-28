@@ -62,13 +62,23 @@ lead('Every button.', 'A wheel and five buttons on the front. Volume and Power o
 <p>These work at any time, with every firmware, on every screen.</p>''' +
 table(('You do this', 'This happens'), (
   ('Press ' + BOTH + ' together', 'The Quick Menu opens at any time, on every firmware. Bluetooth, Wi-Fi and Audio Output settings are in it, along with USB and switching off.'),
-  ('Press <kbd>Power</kbd> once', 'Hold goes on. The wheel and all other buttons do nothing now, and the music plays on. Press it once more and Hold is off. If the screen was dark, the first press only lights it.'),
+  ('Press <kbd>Power</kbd> once', 'On a lit screen: locks the controls or unlocks them (Hold on or off). Hold on means the wheel, buttons and Quick Menu do nothing, the music plays on, and a padlock shows in the status bar. On a dark screen: the first press only wakes the backlight and does not change Hold; press it again while the screen is lit to lock or unlock.'),
   ('Hold <kbd>Power</kbd> for about 1.5 seconds, while the player is off', 'Switches the player on. A shorter press does nothing.'),
   ('Long press on <kbd>Power</kbd>, 10 seconds', 'The player restarts. Hold Power for about 1.5 seconds to start it again.'),
   ('Press both <kbd>Volume</kbd> buttons together', 'Takes a picture of the screen. It waits in the Photos folder on the player’s disk after you have shut the iPod software down.'),
   ('Press ' + key('Previous') + ', ' + key('Next') + ' and ' + key('Play/Pause') + ' together', 'Makes the picture small and sharp, or as big as the screen again. If there is suddenly a black frame around everything, press these three once more.'),
 )) + '''
 <p>A <strong>long press</strong> means: keep the button down for about a second.</p>
+<h2 id="hold">Hold, the lock icon and the backlight</h2>
+<p>On the Y2, <strong>Power</strong> is also Hold. One short press on a lit screen locks the controls or unlocks them. On a dark screen the first press only wakes the backlight and does not change Hold; press it again while the screen is lit to lock or unlock. While Hold is on, the wheel, the buttons and the Quick Menu are ignored, the music keeps playing, and a padlock shows in the status bar. The backlight still goes dark after the time in the firmware’s own settings, whether Hold is on or not.</p>
+<div data-for="ipod"><p><strong>Where the padlock is:</strong> in RepriseOS and iPod classic it is in the top status bar, beside the battery. On a real iPod classic the physical Hold switch is on the top edge; the Y2 does the same job with Power.</p></div>
+<div data-for="rockbox"><p><strong>Where the padlock is:</strong> Rockbox, PodBox and RockPod show it in the theme’s status area on the Now Playing screen. Rockbox’s usual theme has a small gold padlock beside the battery; other themes draw their own.</p></div>
+<h3 id="backlight">Backlight time and brightness</h3>
+<div class="scroll"><table><thead><tr><th>Firmware</th><th>Where to change it</th></tr></thead><tbody>
+<tr><th>RepriseOS and iPod classic</th><td><strong>Settings &gt; Backlight</strong> for how long the screen stays lit (Off, 2, 5, 10, 20 or 30 seconds, or Always On; a new player starts at 10 seconds). <strong>Settings &gt; Brightness</strong> for the light level.</td></tr>
+<tr><th>Rockbox, PodBox, RockPod</th><td><strong>Settings &gt; General Settings &gt; Display &gt; LCD Settings</strong>: <strong>Backlight</strong> (Never, Always or 1 to 90 seconds; a new install starts at 5 seconds), <strong>Brightness</strong>, <strong>Backlight (While Plugged In)</strong> and <strong>Backlight on Hold</strong>.</td></tr>
+<tr><th>Iridium’s own menu</th><td>No separate setting: it uses the last timeout and brightness your firmware had, so it matches what you chose inside the iPod.</td></tr>
+</tbody></table></div>
 <div data-for="ipod"><h2 id="ipod">RepriseOS and iPod&nbsp;classic</h2>
 <p>These two use the same buttons in the same way.</p>''' +
 table(('Button', 'In a menu or a list', 'On the Now Playing screen'), (
@@ -138,7 +148,7 @@ table(('Screen', 'Buttons'), (
 '''
 <p>All other screens are in <a href="https://www.rockbox.org/manual.shtml">Rockbox’s own manual</a>. Look for the iPod Classic there: the Y2 has the same buttons in the same places.</p>
 </div><h2 id="nothing-happens">Nothing happens when you press?</h2>
-<p>Then Hold is on. Press <strong>Power</strong> once on a lit screen and try again. There is no separate Hold switch on the Y2.</p>
+<p>Then Hold is on. Look for the padlock in the status bar. Press <strong>Power</strong> once on a lit screen and try again. If the screen is dark, the first press only wakes the backlight and does not change Hold; press it again while the screen is lit to unlock the controls. There is no separate Hold switch on the Y2.</p>
 <p>If that does not help, keep Power pressed for 10 seconds. The player restarts, and your music stays where it is.</p>
 </article>''' +
 onward('lime', 'finding-your-way/', 'Now you know the buttons.', 'Find your way&nbsp;around.'), head=route('parts'))
@@ -236,7 +246,8 @@ table(('You look for', 'RepriseOS and iPod classic', 'Rockbox'), (
   ('Playlists', 'Music / Playlists', 'Playlists'),
   ('Everything, mixed', 'Shuffle Songs', 'Database / Shuffle Songs'),
   ('Bass and treble', 'Settings / EQ', 'Settings / Sound Settings'),
-  ('How long the screen stays lit', 'Settings / Backlight', 'Settings / General Settings / Display / LCD Settings'),
+  ('How long the screen stays lit', 'Settings / Backlight', 'Settings / General Settings / Display / LCD Settings / Backlight'),
+  ('How bright the screen light is', 'Settings / Brightness', 'Settings / General Settings / Display / LCD Settings / Brightness'),
   ('Another look', 'RepriseOS: Settings / Appearance', 'Settings / Theme Settings'),
   ('A clock or an alarm', 'Extras / Clocks, Extras / Alarms', 'Plugins / Applications / clock or alarmclock'),
   ('Games', 'Extras / Games', 'Plugins / Games'),
@@ -345,7 +356,7 @@ place('os-syncing.png', 'The player’s screen: Synchronizing. Do not disconnect
 '<li class="hop"><p>Eject the iPod on the computer</p></li>' +
 '<li>' + img('y2-connected.png', 480, 360, 'The player’s screen: OK to Disconnect') + '<h4>OK to Disconnect</h4><p>Now pull the cable.</p></li>' +
 '''</ol>
-<p>On a Mac you do this in Finder, on Windows in iTunes or Apple Devices. <a href="../sync/">Your music</a> has the steps for each computer.</p>
+<p>On a Mac you do this in Finder with the Music app, on Windows in iTunes or Apple Music with Apple Devices, and on Linux in Rhythmbox. <a href="../sync/">Your music</a> has the steps for each computer.</p>
 <p>''' + ('' if works('Copy a whole library at once') else 'Start with a few albums. A very big copy stopped halfway once. ') + '''<a href="../progress/">What works so far</a> says which computers we have tried.</p>
 </div><div data-for="rockbox"><h3>Rockbox</h3>
 <p>Rockbox needs no music program. The player is a disk, and you copy your folders to it.</p>
@@ -526,7 +537,7 @@ lead('Something is&nbsp;stuck.', 'Most of the small problems have a short answer
 ''' + warn('Alternative USB mode', '<strong>Alternative USB mode has a known problem today.</strong> If it does not work for you, switch back to Default. <a href="usb/">Slow USB transfers and Alternative USB mode</a> has the full steps.', '../') + '''
 <h2 id="computer">The computer does not see the player</h2>
 <ol class="steps">
-<li><strong>Unlock the controls.</strong> If Hold is on, a short press of <strong>Power</strong> turns it off. On a dark screen, press Power once to wake it, then check.</li>
+<li><strong>Unlock the controls.</strong> Look for the padlock in the status bar. If Hold is on, a short press of <strong>Power</strong> on a lit screen turns it off. On a dark screen, press Power once to wake the screen, then press it again to unlock the controls.</li>
 <li><strong>Wake the cable.</strong> Hold Menu/Back and Select/OK together, choose <strong>USB</strong>, then <strong>Connect now</strong>.</li>
 <li><strong>Try another cable.</strong> Many cables only carry power and never data. Try another USB port too.</li>
 <li><strong>Switch to Alternative USB mode.</strong> In the same USB menu, choose <strong>Mode</strong>, then <strong>Alternative</strong>. <a href="usb/">How to switch, and what to expect</a>.</li>

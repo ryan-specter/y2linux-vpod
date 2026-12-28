@@ -1345,7 +1345,11 @@ case "${1:-} ${2:-}" in
     [ ! -e "$STATE" ] || die "the drive is already on USB"
     port_check linux || die "$(port_why linux)"
     port_claim linux "$1" || die "could not take the USB port"
-    /etc/init.d/S90conduit stop >/dev/null 2>&1    # the iPod system lets go of the disk
+    # PODIUM_KEEP_GUEST=1 shares the card while the guest stays on screen (the
+    # RepriseOS USB Connect screens read it through podium-radio-ctl). The
+    # caller stops the guest before "disk off" restarts a fresh one.
+    [ "${PODIUM_KEEP_GUEST:-0}" = 1 ] ||
+        /etc/init.d/S90conduit stop >/dev/null 2>&1    # the iPod system lets go of the disk
     # The volume's own record must name the same model as the bus and the
     # Checkpoint, or a sync host reads two devices. Written here, while the
     # drive is unmounted, from the same identity presentation() uses.
@@ -1361,7 +1365,7 @@ case "${1:-} ${2:-}" in
         img=$image
         release_disk
         port_release linux
-        /etc/init.d/S90conduit start >/dev/null 2>&1
+        [ "${PODIUM_KEEP_GUEST:-0}" = 1 ] || /etc/init.d/S90conduit start >/dev/null 2>&1
         die "could not add the disk"
     fi
     echo "$mode" > "$DISK_MODE"

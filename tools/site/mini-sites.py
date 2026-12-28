@@ -20,8 +20,14 @@ MAIN = "https://ryan-specter.github.io/y2linux-vpod/"
 KO_FI = "https://ko-fi.com/teamslide"
 GET = MAIN + "get/#updater"
 # The getting-started guide of each flavour on the main site.
-GUIDE = {"repriseos-vpod": MAIN + "guide/", "ipod-classic-vpod": MAIN + "guide/", "rockbox-vpod": MAIN + "guide/rockbox/",
+GUIDE = {"repriseos-vpod": MAIN + "guide/repriseos/", "ipod-classic-vpod": MAIN + "guide/ipod-classic/", "rockbox-vpod": MAIN + "guide/rockbox/",
          "podbox-vpod": MAIN + "guide/podbox/", "rockpod-vpod": MAIN + "guide/rockpod/"}
+# The Rockbox preview repository lives under the owner's account as Y2-Rockbox;
+# the other flavours stay in the y1-community organisation.
+GITHUB = {"rockbox-vpod": ("ryan-specter", "Y2-Rockbox")}
+def gh_repo(repo):
+    """(GitHub owner, repository name) for a flavour key."""
+    return GITHUB.get(repo, ("y1-community", repo))
 AGENTS = ('Claude, Antigravity, Freebuff and Grok Build')
 EXPERIENCE = {
     "repriseos-vpod": "vpod-reprise",
@@ -273,7 +279,8 @@ def quick_menu_md(f):
 
 
 def build_site(f, docs):
-    repo_url = "https://github.com/y1-community/" + f["repo"]
+    owner, gh_name = gh_repo(f["repo"])
+    repo_url = "https://github.com/%s/%s" % (owner, gh_name)
     release_url = repo_url + "/releases/tag/" + f["tag"]
     shots = f["shots"]
     shot_html = ""
@@ -294,7 +301,7 @@ def build_site(f, docs):
     inside = "".join("<li>%s</li>" % esc(x) for x in f["inside"])
     video_html = f.get("video_html", "")
     video_md = f.get("video_md", "")
-    site_url = "https://y1-community.github.io/" + f["repo"] + "/"
+    site_url = "https://%s.github.io/%s/" % (owner, gh_name)
     name_esc = esc(f["name"])
     in_updater = f["repo"] in ("repriseos-vpod", "rockbox-vpod")
     get_it_label = "Get it in Innioasis Updater" if in_updater else "Get this preview"
@@ -335,7 +342,7 @@ def build_site(f, docs):
                          'Download this preview from its release below; more firmwares will land in Updater CE later.</p>')
         updater_actions = ('<p class="actions"><a class="btn" href="' + release_url + '">Preview release</a> '
                            '<a class="btn" href="https://github.com/y1-community/repriseos-vpod/releases/tag/0.5.5">RepriseOS preview</a> '
-                           '<a class="btn" href="https://github.com/y1-community/rockbox-vpod/releases/tag/4.0">Rockbox preview</a> '
+                           '<a class="btn" href="https://github.com/ryan-specter/Y2-Rockbox/releases/tag/4.0">Rockbox preview</a> '
                            '<a class="btn" href="' + MAIN + 'get/#preview">All preview builds</a></p>')
         updater_note = ''
         md_small = 'Preview development build. Not a finished public release. This preview is on GitHub; RepriseOS and Rockbox preview releases are available for the Y2 in Innioasis Updater CE now, and more firmwares will land there later.'
@@ -488,7 +495,7 @@ The builder reads every firmware payload from the tree or the fetched inputs: th
 
 **%(updater_md_small)s**
 
-- Small site: https://y1-community.github.io/%(repo)s/
+- Small site: %(site_url)s
 - Preview release and `rom_y2.zip`: %(release_url)s
 - SHA-256 of `rom_y2.zip`: `%(sha)s`
 - Main project, documentation and progress: %(main)s
@@ -519,7 +526,7 @@ The builder reads every firmware payload from the tree or the fetched inputs: th
 
 Built by [Ryan Specter](%(kofi)s) with agentic development tools %(agents)s.
 ''' % {
-        "title": f["title"], "lead": f["lead"], "repo": f["repo"], "release_url": release_url,
+        "title": f["title"], "lead": f["lead"], "repo": f["repo"], "release_url": release_url, "site_url": site_url,
         "sha": f["sha"], "main": MAIN, "name": f["name"],
         "inside_md": "\n".join("- " + x for x in f["inside"]),
         "build_md": build_md,
@@ -538,7 +545,7 @@ def check(out_dir=OUT):
         repo = f["repo"]
         base = out_dir / repo
         docs = base / "docs"
-        expected_url = "https://y1-community.github.io/" + repo + "/"
+        expected_url = "https://%s.github.io/%s/" % gh_repo(repo)
         req = [docs / "index.html", docs / "assets" / "mini.css", docs / "sitemap.xml", docs / "robots.txt", base / "README.md"]
         missing = [p for p in req if not p.is_file()]
         for p in missing:

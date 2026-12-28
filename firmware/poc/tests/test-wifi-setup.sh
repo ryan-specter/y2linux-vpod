@@ -77,31 +77,38 @@ grep -q '^wifi-power off' "$tmp/log-open" && fail "the setup page switched the r
 pass "radio on, networks listed, open network joins and ends the step"
 
 # 2. A locked network: Select opens it, nine Selects type nine characters,
-#    Next confirms them without adding a space, the confirm tray starts on
-#    Connect, the key goes to the ctl on stdin (never argv), and the connection
-#    ends the page.
-run "ssssssssssrs" locked
+#    Menu/Back dismisses the keyboard and shows the Connect / Change Password /
+#    Back to List toolbar (Connect first), the key goes to the ctl on stdin
+#    (never argv), and the connection ends the page.
+run "ssssssssssbs" locked
 [ "$(cat "$tmp/rc-locked")" = 0 ] || fail "joining a locked network did not end the page with 0"
 grep -qx 'join Home pwlen 9' "$tmp/log-locked" ||
     { cat "$tmp/log-locked" >&2; fail "the locked network was not joined with its password"; }
 pass "locked network asks for the password and ends the step"
 
+# Next types a space on a text field, and Menu/Back then shows the toolbar.
+run "ssssssssssrbs" nextspace
+[ "$(cat "$tmp/rc-nextspace")" = 0 ] || fail "typing a space with Next then connecting did not end the page with 0"
+grep -qx 'join Home pwlen 10' "$tmp/log-nextspace" ||
+    { cat "$tmp/log-nextspace" >&2; fail "Next did not type a space on the password field"; }
+pass "Next types a space on the Wi-Fi password keyboard"
+
 # The confirm tray: Change Password reopens the keyboard with the text kept,
 # and Connect then joins it.
-run "ssssssssssrusrs" changed
+run "ssssssssssbusbs" changed
 [ "$(cat "$tmp/rc-changed")" = 0 ] || fail "changing the password then connecting did not end the page with 0"
 grep -qx 'join Home pwlen 9' "$tmp/log-changed" ||
     { cat "$tmp/log-changed" >&2; fail "Change Password lost the typed password"; }
 pass "Change Password keeps the text and Connect joins"
 
 # Back to List joins nothing and returns to the network list.
-run "ssssssssssruus" back
+run "ssssssssssbuus" back
 [ "$(cat "$tmp/rc-back")" = 1 ] || fail "Back to List did not return to the list"
 [ "$(grep -c '^join ' "$tmp/log-back")" = 0 ] || fail "Back to List joined a network"
 pass "Back to List returns to the network list without joining"
 
-# Dismissing an empty password field goes straight back to the network list.
-run "sr" empty
+# Menu/Back on an empty password field goes straight back to the network list.
+run "sb" empty
 [ "$(cat "$tmp/rc-empty")" = 1 ] || fail "an empty password did not return to the list"
 [ "$(grep -c '^join ' "$tmp/log-empty")" = 0 ] || fail "an empty password joined a network"
 pass "an empty password returns to the network list"

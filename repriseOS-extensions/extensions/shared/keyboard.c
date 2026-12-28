@@ -51,6 +51,10 @@ void kb_reset(struct kb *k, enum kb_kind kind)
     k->key = 0;
     k->scroll = 0;
     k->appear = kind == KB_FIND ? 0 : KB_ANIM_FRAMES;
+    k->leave = 0;
+    k->left = NULL;
+    k->left_arg = NULL;
+    k->fall = NULL;
     k->dark = 0;
 }
 
@@ -190,6 +194,9 @@ int kb_next_page(struct kb *k)
  * system, which closes the screen. */
 int kb_input(struct kb *k, const struct rv_input *input)
 {
+    /* While the tray slides away, every event stays on this screen. */
+    if (k->leave)
+        return KB_UNCHANGED;
     switch (input->kind) {
     case RV_INPUT_WHEEL:
         return kb_wheel(k, page_steps(input));
@@ -207,15 +214,17 @@ int kb_input(struct kb *k, const struct rv_input *input)
             k->confirm_armed = 0;
             return kb_delete(k);
         case RV_BUTTON_NEXT:
-            if (k->kind == KB_FIND)
-                return kb_type(k, ' ');
-            k->confirm_armed = 1;
+            /* Next types a space, as Better Keyboard and the original iPod
+             * keyboard do. Done is the on-screen key, or Menu/Back's toolbar. */
+            k->confirm_armed = 0;
             k->reveal = 0;
-            return KB_UNCHANGED;
+            return kb_type(k, ' ');
         case RV_BUTTON_PLAY:
             return kb_next_page(k);
+        case RV_BUTTON_MENU:
+            return k->kind == KB_FIND ? KB_IGNORED : KB_MENU;
         default:
-            return KB_IGNORED; /* Menu: the system closes the screen */
+            return KB_IGNORED;
         }
     case RV_INPUT_LONG_PRESS:
         k->confirm_armed = 0;
@@ -224,9 +233,8 @@ int kb_input(struct kb *k, const struct rv_input *input)
         return input->button == RV_BUTTON_MENU ? KB_IGNORED : KB_UNCHANGED;
     case RV_INPUT_RELEASE:
         if (input->button == RV_BUTTON_MENU)
-            return KB_IGNORED;
-        if ((input->button == RV_BUTTON_NEXT || input->button == RV_BUTTON_CENTER) &&
-            k->confirm_armed) {
+            return k->kind == KB_FIND ? KB_IGNORED : KB_UNCHANGED;
+        if (input->button == RV_BUTTON_CENTER && k->confirm_armed) {
             k->confirm_armed = 0;
             return KB_DONE;
         }
@@ -462,14 +470,6 @@ static void blink(void *arg)
     rv_ui_invalidate(k->owner, &field_at);
 }
 
-static void strip_again(void *arg)
-{
-    struct kb *k = arg;
-
-    k->strip = NULL;
-    rv_ui_invalidate(k->owner, &strip_at);
-}
-
 static void rise(void *arg)
 {
     struct kb *k = arg;
@@ -480,9 +480,47 @@ static void rise(void *arg)
         rv_timer_cancel(k->owner, &k->rise);
 }
 
+/* One frame of the tray sliding away; when it is gone, tell the caller. */
+static void fall(void *arg)
+{
+    struct kb *k = arg;
+
+    if (k->leave)
+        k->leave--;
+    rv_ui_invalidate(k->owner, NULL);
+    if (k->leave)
+        return;
+    rv_timer_cancel(k->owner, &k->fall);
+    void (*done)(void *) = k->left;
+    void *done_arg = k->left_arg;
+    k->left = NULL;
+    k->left_arg = NULL;
+    if (done)
+        done(done_arg);
+}
+
 void kb_appear(struct kb *k)
 {
     k->appear = KB_ANIM_FRAMES;
+}
+
+void kb_leave(struct kb *k, void (*done)(void *), void *arg)
+{
+    if (k->leave)
+        return;
+    rv_timer_cancel(k->owner, &k->rise);
+    k->appear = 0;
+    k->leave = KB_ANIM_FRAMES;
+    k->left = done;
+    k->left_arg = arg;
+    k->fall = rv_timer_start(k->owner, KB_ANIM_STEP, 1, fall, k);
+    if (!k->fall) {                  /* heap full: no animation, still go on */
+        k->leave = 0;
+        k->left = NULL;
+        k->left_arg = NULL;
+        if (done)
+            done(arg);
+    }
 }
 
 void kb_show(struct kb *k, rv_extension_handle self)
@@ -502,7 +540,11 @@ void kb_hide(struct kb *k)
     rv_timer_cancel(k->owner, &k->blink);
     rv_timer_cancel(k->owner, &k->strip);
     rv_timer_cancel(k->owner, &k->rise);
+    rv_timer_cancel(k->owner, &k->fall);
     k->appear = 0;
+    k->leave = 0;
+    k->left = NULL;
+    k->left_arg = NULL;
 }
 
 void kb_draw_tray(struct kb *k, int width, int height)
@@ -514,7 +556,14 @@ void kb_draw_tray(struct kb *k, int width, int height)
 
     /* The pop-up: the tray starts below the screen and rises to its place in
      * KB_ANIM_FRAMES frames, eased out as the Search page's tray opens. */
-    if (k->appear) {
+    if (k->leave) {
+        int p = KB_ANIM_FRAMES - (int)k->leave;
+        if (p < 1) p = 1;
+        if (p > KB_ANIM_FRAMES) p = KB_ANIM_FRAMES;
+        /* Slide away with the same eased shape, reversed. */
+        slide = (TRAY_UP * p * p + (KB_ANIM_FRAMES * KB_ANIM_FRAMES) / 2) /
+                (KB_ANIM_FRAMES * KB_ANIM_FRAMES);
+    } else if (k->appear) {
         int t = KB_ANIM_FRAMES - (int)k->appear + 1;
         int e;
         if (t < 1) t = 1;
@@ -524,7 +573,7 @@ void kb_draw_tray(struct kb *k, int width, int height)
     }
     y = height - TRAY_UP + slide;
     int strip = tray + FIELD_X + field_w + STRIP_GAP, end = tray + TRAY_WIDTH - STRIP_END;
-    int text_y = y + TRAY_INSET + ((TRAY_ROW - page_line_height(PAGE_KEY)) >> 1) + 1, x, w, cut = 0;
+    int text_y = y + TRAY_INSET + ((TRAY_ROW - page_line_height(PAGE_KEY)) >> 1) + 1, x, w;
     char shown[KB_MAX + 1], buf[8];
     const char *visible = shown;
     uint32_t key, count = kb_key_count(k);
@@ -556,26 +605,27 @@ void kb_draw_tray(struct kb *k, int width, int height)
     if (x + w > k->scroll + end - strip)
         k->scroll = (int16_t)(x + w - (end - strip));
 
-    /* The letters at both ends are cut by the strip's edges. Drawing can only be cut by
-     * the part of the canvas that is being redrawn, so they come when that is the strip. */
-    int alone = rv_gfx_clip()->width <= strip_at.width + 2;
+    /* Every key is drawn in this one pass. A key comes only when its whole label
+     * fits inside the strip: the canvas has no clip of its own, so a label cut by
+     * the strip's ends would spill past them, and skipping it until the next
+     * frame made the edge letters flash. A label that does not fit now appears
+     * whole as the strip scrolls. */
     for (x = strip - k->scroll, key = 0; key < count && x < end; key++, x += w) {
+        int sign = k->kind != KB_FIND && key >= kb_char_count(k) + KB_DELETE;
+        int left, right;
+
         w = key_width(k, key);
-        if (x + w + KEY_PAD <= strip)
+        left = sign ? x + KEY_PAD + 3 : x + 2 * KEY_PAD;
+        right = sign ? x + KEY_PAD + 13 : x + w;
+        if (left < strip || right > end)
             continue;
-        if (!alone && (x + KEY_PAD < strip || x + KEY_PAD + w > end)) {
-            cut = 1;
-            continue;
-        }
         if (key == k->key)
             bar(x, y, w + 2 * KEY_PAD, PIC_LENS_LEFT, PIC_LENS_LEFT + 1, PIC_LENS_LEFT + 2, 6);
-        if (k->kind != KB_FIND && key >= kb_char_count(k) + KB_DELETE)
+        if (sign)
             draw_sign((int)(key - kb_char_count(k)), x + KEY_PAD, y, white);
         else
             page_text(PAGE_KEY, x + 2 * KEY_PAD, text_y, white, strip_label(k, key, buf));
     }
-    if (cut && k->blink && !k->strip)
-        k->strip = rv_timer_start(k->owner, 1, 0, strip_again, k);
 }
 
 void kb_draw(struct kb *k, int width, int height)
@@ -617,9 +667,9 @@ void kb_draw(struct kb *k, int width, int height)
         rich_draw(60, y2, RV_FONT_TEXT, dim, "{PREV}: delete");
         rich_draw(172, y2, RV_FONT_TEXT, dim, "{NEXT}: space");
     } else {
-        rich_draw(172, y, RV_FONT_TEXT, dim, "{NEXT}: Done");
+        rich_draw(172, y, RV_FONT_TEXT, dim, "{NEXT}: space");
         rich_draw(60, y2, RV_FONT_TEXT, dim, "{PREV}: delete");
-        rich_draw(172, y2, RV_FONT_TEXT, dim, "{OK}: type");
+        rich_draw(172, y2, RV_FONT_TEXT, dim, "{BACK}: options");
     }
     kb_draw_tray(k, width, height);
 }

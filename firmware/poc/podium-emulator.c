@@ -618,6 +618,7 @@ struct panel {
     uint8_t *mapping;
     size_t mapping_bytes;
     uint32_t *pixels;
+    uint8_t *shadow;        /* off-screen frame; panel_present copies it at vblank */
     int width;
     int height;
     int stride;
@@ -893,18 +894,42 @@ static int panel_open(struct panel *panel, const char *path)
         return -1;
     }
     panel->pixels = (uint32_t *)panel->mapping;
+    /* mediatekdrmfb exposes one 480x360 scanout buffer (yres_virtual ==
+     * yres), so FBIOPAN_DISPLAY cannot show a second buffer. Compose into RAM
+     * and copy to fb0 at vertical blanking: the panel must never scan the
+     * 15-18 ms CPU scale while it is half drawn. Allocation failure keeps the
+     * direct mapping as the fallback. */
+    panel->shadow = calloc(1, panel->mapping_bytes);
+    if (panel->shadow)
+        panel->pixels = (uint32_t *)panel->shadow;
     logline("panel: %dx%d stride %d bpp 32", panel->width, panel->height,
             panel->stride);
     return 0;
 }
 
-/* Ask fbdev to present the mapped pixels. */
+/* Present the composed frame. With a shadow buffer, wait for vertical
+ * blanking and copy the whole frame to the mapped fb0 in one burst; without
+ * one (headless panel or host tests) keep the old FBIOPAN_DISPLAY path. */
 static void panel_present(struct panel *panel)
 {
-    struct fb_var_screeninfo var = panel->var;
-
     if (panel->fd < 0)
         return;
+    if (panel->shadow) {
+        static int vsync_warned;
+        int zero = 0;
+
+        /* drm_fb_helper_ioctl implements only FBIO_WAITFORVSYNC. Starting the
+         * 691 KB copy at blanking keeps it ahead of the panel scan, unlike the
+         * 15-18 ms scaler writes that used to race the beam. */
+        if (ioctl(panel->fd, FBIO_WAITFORVSYNC, &zero) < 0 && !vsync_warned) {
+            vsync_warned = 1;
+            logline("panel: FBIO_WAITFORVSYNC failed (%s); copying without vsync",
+                    strerror(errno));
+        }
+        memcpy(panel->mapping, panel->shadow, panel->mapping_bytes);
+        return;
+    }
+    struct fb_var_screeninfo var = panel->var;
     var.activate = FB_ACTIVATE_NOW;
     if (ioctl(panel->fd, FBIOPAN_DISPLAY, &var) < 0)
         logline("panel: pan failed: %s", strerror(errno));
@@ -1067,6 +1092,7 @@ static void panel_close(struct panel *panel)
     }
     if (panel->gpu)
         iridium_gpu_close(panel->gpu);
+    free(panel->shadow);
     if (panel->mapping) {
         if (panel->headless)
             free(panel->mapping);
@@ -1624,7 +1650,7 @@ static unsigned hal_wake_level(void)
 /* The guest's own backlight timeout for a locked wake, or the default. */
 static long long hal_wake_ms(void)
 {
-    if (hal.guest_timeout_ms >= 2000 && hal.guest_timeout_ms <= 30000)
+    if (ir_pwr_timeout_learnable(hal.guest_timeout_ms))
         return hal.guest_timeout_ms;
     return HOLD_WAKE_MS;
 }
@@ -1909,7 +1935,7 @@ static void hal_poll(struct runtime *runtime)
     if (keep_awake_forced() && (hal.dark || guest_screen_off())) {
         hal.dark = 0;
         hal.wake_until_ms = 0;
-        backlight_write(32);
+        backlight_write(hal_wake_level());
     }
     /* The file holds the previous guest's state until the new runner writes
      * its first state. Do not let that stale "screen off" darken the boot
@@ -1920,7 +1946,7 @@ static void hal_poll(struct runtime *runtime)
         now_ms() - hal.guest_lit_at_ms >= GUEST_POWER_GRACE_MS) {
         if (!hal.held && now_ms() - hal_last_power_ms >= 1000) {
             long long dur = now_ms() - hal.guest_lit_at_ms;
-            if (dur >= 2000 && dur <= 30000) {
+            if (ir_pwr_timeout_learnable(dur)) {
                 hal.guest_timeout_ms = dur;
                 ir_pwr_save_timeout_ms(dur);
             }
@@ -2120,7 +2146,7 @@ static void hal_event(uint16_t kind, uint32_t value)
                 hal.guest_level > 0 && hal.guest_lit_at_ms &&
                 now_ms() - hal_last_power_ms >= 1000) {
                 long long dur = now_ms() - hal.guest_lit_at_ms;
-                if (dur >= 2000 && dur <= 30000) {
+                if (ir_pwr_timeout_learnable(dur)) {
                     hal.guest_timeout_ms = dur;
                     ir_pwr_save_timeout_ms(dur);
                 }
@@ -2215,6 +2241,10 @@ static char hal_power_pressed(void)
 static char hal_hold_reset(void)
 {
     int saved_timeout = ir_pwr_stored_timeout_ms();
+    if (saved_timeout < 0) {
+        saved_timeout = ir_pwr_default_timeout_ms(g_mode == MODE_ROCKBOX);
+        ir_pwr_save_timeout_ms(saved_timeout);
+    }
     unsigned saved_level = ir_pwr_host_level();
     hal.held = 0;
     guest_hold_write(0);
@@ -2222,13 +2252,13 @@ static char hal_hold_reset(void)
     hal.dark = 0;
     hal.guest_lit = 0;
     hal.guest_lit_at_ms = 0;
-    hal.guest_timeout_ms = saved_timeout > 0 ? saved_timeout : 0;
+    hal.guest_timeout_ms = saved_timeout;
     hal.last_level = saved_level;
     hal.bl_cand = 0;
     hal.wake_pending = 0;
     hal.wake_until_ms = 0;
     guest_power_reset();             /* the previous guest's screen-off is stale */
-    backlight_write(32);             /* the guest's boot screen must be visible */
+    backlight_write(hal_wake_level()); /* the guest's boot screen must be visible */
     logline("screen: guest start");
     return 'U';
 }
@@ -4583,6 +4613,10 @@ static void hal_guest_session_start(void)
 {
     guest_clicker_active_set();
     int saved_timeout = ir_pwr_stored_timeout_ms();
+    if (saved_timeout < 0) {
+        saved_timeout = ir_pwr_default_timeout_ms(g_mode == MODE_ROCKBOX);
+        ir_pwr_save_timeout_ms(saved_timeout);
+    }
     hal.bl_session = 0;
     hal.bl_user_set = 0;
     hal.bl_base = 0;
@@ -4590,7 +4624,7 @@ static void hal_guest_session_start(void)
     hal.guest_lit = 0;
     hal.guest_level = 0;
     hal.guest_lit_at_ms = 0;
-    hal.guest_timeout_ms = saved_timeout > 0 ? saved_timeout : 0;
+    hal.guest_timeout_ms = saved_timeout;
     hal.last_level = ir_pwr_host_level();
     hal.wake_pending = 0;
     hal.held = 0;
@@ -5455,7 +5489,7 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
         iridium_overlay_chord_reset(&radio.chord);
         hal.dark = 0;                    /* the menu needs a lit panel, held or not */
         hal.wake_pending = 0;
-        backlight_write(32);
+        backlight_write(hal_wake_level());
         logline("radio: menu open (page %d)", page);
     }
 }
@@ -5612,7 +5646,7 @@ static int rockbox_folder_restore(struct panel *panel, const char *root,
     if (!root)
         root = ".rockbox";
     *tried = 1;
-    backlight_write(32);
+    backlight_write(hal_wake_level());
     if (run_progress_cmd(panel, "Rockbox", "rockbox", "/usr/bin/iridium-rbensure --retry 2>&1",
                          "Rockbox folder didn't copy. Try again.", err, sizeof err)) {
         logline("rockbox: restored %s from internal storage; starting %s",
@@ -5751,7 +5785,7 @@ static int guest_start(struct runtime *runtime, struct panel *panel, const char 
     snprintf(heading, sizeof heading, "%s %s", doing, g_os_name);
     splash_render(panel, heading);
     hal.dark = 0;                       /* an iPod that restarts itself turns its light off first */
-    backlight_write(32);
+    backlight_write(hal_wake_level());
     library_catch_up(panel);
     start_problem.text[0] = 0;
     retry_requested = 0;
@@ -6392,7 +6426,7 @@ int main(int argc, char **argv)
                 logline("fm: request ignored (hold is on or podium-radio is missing)");
             } else {
                 int was_running = runtime.started && guest_running;
-                backlight_write(32);
+                backlight_write(hal_wake_level());
                 if (wheel_pad_on) {
                     iwp_close(&wheel_pad);
                     wheel_pad_on = 0;
@@ -6456,7 +6490,7 @@ int main(int argc, char **argv)
             game.requested = game.asked_wifi = 0;
             if (runtime.started && guest_running && iridium_overlay_allowed(hal.held)) {
                 logline("games: install requested by the guest");
-                backlight_write(32);
+                backlight_write(hal_wake_level());
                 runner_stop(&runtime);
                 guest_running = 0;
                 char install_err[160] = "";
@@ -6495,7 +6529,7 @@ int main(int argc, char **argv)
             if (runtime.started) {
                 char apply_err[160];
                 logline("runner: restart requested from the Quick Menu");
-                backlight_write(32);
+                backlight_write(hal_wake_level());
                 runner_stop(&runtime);
                 if (access("/data/iridium/staged", F_OK) == 0 &&
                     !run_game_installer(&panel, apply_err, sizeof apply_err))
@@ -6566,14 +6600,14 @@ int main(int argc, char **argv)
                     guest_started = time(NULL);
                     continue;
                 }
-                backlight_write(32);
+                backlight_write(hal_wake_level());
                 message_show(&panel, IR_SYM_ALERT, "%s isn't on this card\n\nPress {BACK}, then choose "
                              "Settings > Software Update to install it.", g_os_name);
                 continue;
             }
             logline("runner: exited (status 0x%x); returning to selector", status);
             if (!runtime.frame_seen) {
-                backlight_write(32);
+                backlight_write(hal_wake_level());
                 message_show(&panel, IR_SYM_ALERT, "%s didn't start\n\nTry again. If it keeps happening, "
                              "turn your Y2 off and on.", g_os_name);
             }
@@ -6607,7 +6641,7 @@ int main(int argc, char **argv)
     runner_stop(&runtime);
     if (!extras_handoff_requested) {
         inputs_close(&inputs);
-        backlight_write(32);
+        backlight_write(hal_wake_level());
         if (panel.fd >= 0)
             ioctl(panel.fd, FBIOBLANK, FB_BLANK_UNBLANK);
         panel_close(&panel);

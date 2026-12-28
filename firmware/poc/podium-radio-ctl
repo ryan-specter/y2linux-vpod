@@ -65,8 +65,8 @@
 #   enhance [on|off]         print or set contrast/detail enhancement
 #
 # The USB cable prompt (Alternative mode with a running guest):
-#   usb-cable-state          ask, pref and answer lines for the guest prompt
-#   usb-cable-answer WORD    shown | charge | sync: the guest's prompt answer
+#   usb-cable-state          ask, pref, answer, phase and progress lines
+#   usb-cable-answer WORD    shown | charge | sync (connect = sync): the guest's answer
 # The USB connection and accessory choices are read by the runtime and by the
 # USB daemon, so the menu only has to write them:
 #   /data/podium/usb-present        computer | charge | dock | serial | audio
@@ -155,6 +155,8 @@ FM_REQUEST_FILE=${PODIUM_FM_REQUEST:-/run/podium/fm-request}
 USB_CABLE_ASK=${PODIUM_USB_CABLE_ASK:-/run/podium/usb-cable-ask}
 USB_CABLE_ANSWER=${PODIUM_USB_CABLE_ANSWER:-/run/podium/usb-cable-answer}
 USB_CABLE_SHOWN=${PODIUM_USB_CABLE_SHOWN:-/run/podium/usb-cable-shown}
+USB_GUEST_PHASE=${PODIUM_USB_GUEST_PHASE:-/run/podium/usb-guest-phase}
+USB_GUEST_PROGRESS=${PODIUM_USB_GUEST_PROGRESS:-/run/podium/usb-guest-progress}
 USB_PREF_FILE=${PODIUM_USB_PREF_FILE:-/data/podium/usb-linux-disk}
 
 # The foreground guest as the capability table names it. The mode file is the
@@ -1129,14 +1131,22 @@ usb-cable-state)
     ask=0; [ -e "$USB_CABLE_ASK" ] && ask=1
     pref=guest; [ -e "$USB_PREF_FILE" ] && pref=linux
     ans=$(tr -d ' \t\r\n' 2>/dev/null < "$USB_CABLE_ANSWER" || :)
-    printf 'ask\t%s\npref\t%s\nanswer\t%s\n' "$ask" "$pref" "$ans"
+    phase=$(tr -d ' \t\r\n' 2>/dev/null < "$USB_GUEST_PHASE" || :)
+    case "$phase" in connected|syncing|ejecting) ;; *) phase=idle ;; esac
+    progress=$(tr -d ' \t\r\n' 2>/dev/null < "$USB_GUEST_PROGRESS" || :)
+    case "$progress" in ''|*[!0-9]*) progress=0 ;; esac
+    [ "${#progress}" -le 3 ] || progress=0
+    [ "$progress" -le 100 ] || progress=100
+    printf 'ask\t%s\npref\t%s\nanswer\t%s\nphase\t%s\nprogress\t%s\n' \
+        "$ask" "$pref" "$ans" "$phase" "$progress"
     ;;
 usb-cable-answer)
     case "${2:-}" in
-    sync|charge)
+    sync|connect|charge)
+        ans=$2; [ "$ans" = connect ] && ans=sync
         mkdir -p "${USB_CABLE_ANSWER%/*}" 2>/dev/null || :
         tmp="${USB_CABLE_ANSWER}.new.$$"
-        printf '%s\n' "$2" > "$tmp" 2>/dev/null && mv -f "$tmp" "$USB_CABLE_ANSWER" 2>/dev/null ||
+        printf '%s\n' "$ans" > "$tmp" 2>/dev/null && mv -f "$tmp" "$USB_CABLE_ANSWER" 2>/dev/null ||
             { rm -f "$tmp"; fail "could not answer the USB prompt"; }
         ;;
     shown)

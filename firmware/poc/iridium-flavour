@@ -26,8 +26,10 @@
 # skip-onboarding removes it, records the current card CID as announced when
 # a cached player name exists, and never touches the card or its setup.
 #
+# A single-firmware flavour records its mode as the startup preference.
 # Going from a one-firmware flavour to iridium also switches "Start Last iPod"
-# off, so the player opens on the launcher and not in the old firmware.
+# off and clears the remembered mode, so the player opens on the launcher and
+# not in the old firmware.
 #
 # A running guest is left alone by list/show/set/onboard/skip-onboarding.
 # "restart" uses S90conduit's own stop/start (the documented safe stop: it
@@ -553,7 +555,16 @@ cmd_set() {
     } | write_atomic "$EXPERIENCE" 644; then
         fail "cannot write $EXPERIENCE"
     fi
-    if [ -n "$C_SINGLE" ] && [ -z "$P_SINGLE" ]; then
+    if [ -n "$P_SINGLE" ]; then
+        if ! printf '%s\n' "$P_SINGLE" | write_atomic "$MODE_FILE" 644; then
+            fail "cannot write $MODE_FILE"
+        fi
+    elif [ -n "$C_SINGLE" ]; then
+        # Back to the selector: remove the old single's remembered choice.
+        # The empty mode file also stops iridium-profile restoring start-mode.
+        if ! printf '' | write_atomic "$MODE_FILE" 644; then
+            fail "cannot write $MODE_FILE"
+        fi
         rm -f "$AUTOBOOT_FILE"
     fi
     echo "iridium-flavour: set $cs_preset${cs_rb:+ --rockbox-build $cs_rb} -> $EXPERIENCE"

@@ -449,7 +449,10 @@ int main(int argc, char **argv)
             poll(NULL, 0, 300);
             continue;
         }
-        if (lit && now - last_activity_ms >= LIGHT_MS) {
+        int timeout_ms = ir_pwr_timeout_ms();
+        if (timeout_ms <= 0)
+            timeout_ms = LIGHT_MS;      /* never keep the clock lit at 1% battery */
+        if (lit && now - last_activity_ms >= timeout_ms) {
             ir_pwr_backlight_write(0);
             lit = 0;
         }
