@@ -393,11 +393,12 @@ Host checks on 28 December 2026:
   `fm-open` checks, the Quick Menu and Classic Radio screen checks, and the
   Alt-ready `--fm-confirm` no-second-prompt regression.
 - `tools/classic-inputs` (35 files) and `tools/site-check` (31 pages) pass.
-- Colima `test-s5l8702.sh` compiles with no FM truncation warnings; its runtime
-  run still stops at the USB lane's uncommitted direct-view overlay assertion
-  (`test-s5l8702.c:2949`), not in the FM code.
+- Colima `test-s5l8702.sh` passes (`s5l8702 unit tests: PASS`) after the
+  direct-view overlay fix in `27eecd1a`; `test-own-extensions` passes with the
+  571f seed and package (`1ad72235`).
 
-Live Y2 testing of the corrected native Radio screen, Now Playing indicator and
-Rockbox plugin GUI is still to be completed; the Y2 was reachable and running
-the 12:25Z Y2 Radio build, but its lock was held by USB verification through
-13:20Z.
+Live Y2 testing of the corrected native Radio screen (`571f3b31`) with the
+retired `fm-radio.rvx` removed, the Now Playing indicator, and the Rockbox
+plugin GUI is still to be completed. The earlier Y2 check was the old
+`fm-radio.rvx` row on the card and fell back to the old prompt, as recorded in
+`docs/evidence/2026-12-28-y2-radio/`.
