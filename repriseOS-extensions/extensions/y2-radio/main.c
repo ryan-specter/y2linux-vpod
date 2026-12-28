@@ -346,6 +346,43 @@ static void start_poll(void)
     rv_timer_start(self, 1, 0, poll_tick, NULL);
 }
 
+/* RepriseOS 0.5.5 shares a pool of eight raw sites between all extensions.
+ * Better Keyboard alone holds five, so a descriptor that bound these six
+ * hooks at load made the whole module fail to load (and with it the Radio
+ * row). Bind them only while the native Radio screen is open; when the pool
+ * is full, open_radio falls back to Classic Radio. */
+static int hooks_bound;
+
+static int bind_radio_hooks(void)
+{
+    unsigned i;
+
+    if (hooks_bound)
+        return 1;
+    for (i = 0; i < sizeof hooks / sizeof hooks[0]; i++) {
+        int result = rv_hook_bind(self, &hooks[i]);
+
+        if (result != RV_OK && result != RV_ALREADY_BOUND) {
+            while (i > 0)
+                rv_hook_unbind(self, &hooks[--i]);
+            return 0;
+        }
+    }
+    hooks_bound = 1;
+    return 1;
+}
+
+static void unbind_radio_hooks(void)
+{
+    unsigned i;
+
+    if (!hooks_bound)
+        return;
+    for (i = 0; i < sizeof hooks / sizeof hooks[0]; i++)
+        rv_hook_unbind(self, &hooks[i]);
+    hooks_bound = 0;
+}
+
 static int indicator_available(const struct rv_context *ctx)
 {
     (void)ctx;
@@ -368,7 +405,7 @@ static void open_radio(const struct rv_context *ctx)
     refresh_state();
     if (y2_radio_active(&state)) {
         void *controller = create_native_radio();
-        if (controller) {
+        if (controller && bind_radio_hooks()) {
             start_host_radio();
             rv_controller_push(ctx->controller, controller);
             native_opened = 1;
@@ -443,13 +480,13 @@ static void extension_unload(void)
         if (host_here() && y2_radio_active(&state))
             stop_host_radio();
     }
+    unbind_radio_hooks();
     native_opened = 0;
     poll = NULL;
 }
 
 static const struct rv_descriptor extension = {
     .size = sizeof extension,
-    RV_HOOKS(hooks),
     RV_SETTINGS(settings),
     .unload = extension_unload,
     .setting_changed = changed,
@@ -469,6 +506,7 @@ const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
     self = handle;
     active = 0;
+    hooks_bound = 0;
     native_opened = 0;
     poll = NULL;
     return host_init(handle) ? &extension : &extension_off;
