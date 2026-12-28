@@ -292,7 +292,7 @@ Each flavour has a GitHub repository with its own release notes and build instru
 | --- | --- | --- | --- |
 | Iridium Full | `0.9.0` | `https://github.com/ryan-specter/y2linux-vpod` | Main site and this document |
 | RepriseOS | `0.5.5` | `https://github.com/y1-community/repriseos-vpod` | Repository README and mini-site |
-| Rockbox | `4.0` | `https://github.com/y1-community/rockbox-vpod` | Repository README and mini-site |
+| Rockbox | `4.0` | `https://github.com/ryan-specter/Y2-Rockbox` | Repository README and mini-site |
 | PodBox | `26.12.19` | `https://github.com/y1-community/podbox-vpod` | Repository README and mini-site |
 | RockPod | `5.5` | `https://github.com/y1-community/rockpod-vpod` | Repository README and mini-site |
 | iPod classic | `2.0.5` | `https://github.com/y1-community/ipod-classic-vpod` | Repository README and mini-site |
