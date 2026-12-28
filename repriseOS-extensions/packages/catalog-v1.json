@@ -92,28 +92,6 @@
       ]
     },
     {
-      "id": "fm-radio",
-      "name": "Radio",
-      "description": "Add the Radio row to the main menu and open Iridium FM Radio in Alt mode when headphones are plugged in.",
-      "author": "Ryan Specter",
-      "repository": "https://github.com/ryan-specter/y2linux-vpod",
-      "releases": [
-        {
-          "version": "0.1.0",
-          "api": "2.12",
-          "firmware_id": "660eb6ff",
-          "requires": [],
-          "prerelease": false,
-          "changelog": "Current vPod and Iridium build.",
-          "package": {
-            "url": "fm-radio.rvx",
-            "sha256": "92aa60f7209103ae995de3fb1648e6cef59bde3f21c3512baf70eaacaee2cced",
-            "size": 8892
-          }
-        }
-      ]
-    },
-    {
       "id": "iridium-credits-help",
       "name": "Help & Credits",
       "description": "Get Help on Discord, report issues and read the credits and donors, on About-style pages. Works on iPod Classic and the Y2.",
@@ -241,6 +219,28 @@
             "url": "wifi.rvx",
             "sha256": "97e0513f84a7a751ce1e5bbf23737358dd1ef6fbd1b984b19a123683174ece84",
             "size": 22988
+          }
+        }
+      ]
+    },
+    {
+      "id": "y2-radio",
+      "name": "Y2 Radio",
+      "description": "Show Apple's Radio screen on the Y2 and tune the Y2 FM hardware from its own controls, with no 30-pin Radio Remote needed.",
+      "author": "Ryan Specter",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.2.0",
+          "api": "2.12",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "y2-radio.rvx",
+            "sha256": "3ff8f37ac42ed49bf45c13f6441e41c19039b9108c8ff2a03a4b3ed49c118101",
+            "size": 11832
           }
         }
       ]

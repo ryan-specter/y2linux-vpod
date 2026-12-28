@@ -39,22 +39,31 @@ Copy the built binaries (`build/wi-fi.rock`, `build/bluetooth.rock`, `build/yout
 
 ## FM Radio
 
-`fm_radio.rock` appears under **Plugins > Applications** as **FM Radio**. It uses
-hypercall `0x101` operations 46 (`fm-state`) and 48 (`fm-open`): when the host
-reports `jack=1`, `available=1` and `mode=alt`, `fm-open` creates
-`/run/podium/fm-request`; the front end asks for confirmation, stops the guest,
-runs Iridium's Classic Radio screen, and restarts the guest when the radio
-stops. With no plug it shows "FM radio needs 3.5 mm headphones" (the cable is
-the antenna); with no tuner it shows "No FM tuner was found"; with mode Off or
-On it points the owner at Alt in the Quick Menu.
+`fm_radio.rock` appears under **Plugins > Applications** as **FM Radio**. It
+draws a full-screen radio panel in the owner's Rockbox theme colours and
+current font (with the fixed font only if the theme font is too wide), and
+controls the Y2 tuner through hypercall `0x101` while Rockbox keeps running:
+
+- wheel: tune in 100 kHz steps
+- Select: tuner and host FM audio on/off
+- Left: seek down; hold Select: seek up
+- Menu: stop the radio and exit
+
+The host contract is `fm-state` (46), `fm-power` (51), `fm-tune` (52),
+`fm-seek` (53), `fm-audio` (56) and RDS (57); the runner also accepts the
+optional scan/station ops 54/55. The display shows the frequency, RDS station
+name and RadioText, signal bars, dBm and stereo/mono, with the theme's
+foreground/background colours. Without a 3.5 mm plug (the cable is the antenna)
+it shows "FM radio needs 3.5 mm headphones"; without a tuner "No FM tuner was
+found". On an older host that lacks the tuning ops, it falls back to `fm-open`
+(48), which asks the front end to run Iridium's Classic Radio screen instead.
 
 Stock Rockbox 4.0 for `ipod6g` has no native Radio screen: `ipod6g.h` keeps
 `CONFIG_TUNER IPOD_REMOTE_TUNER` commented out, the 4.0 zip has no
 `radio.rock`, and `apps/radio/radio.c` and `apps/iap/iap-lingo7.c` compile only
 when `CONFIG_TUNER` is set. A custom Rockbox build could enable that tuner
 driver (the cached source carries `iap-lingo7.c`), but this package does not
-patch Rockbox or change its update path; the plugin hands off to Iridium's
-Classic Radio screen instead.
+patch Rockbox or change its update path.
 
 ## Notes
 

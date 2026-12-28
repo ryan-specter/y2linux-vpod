@@ -57,6 +57,16 @@ enum rb_radio_op {
     RB_OP_FM_STATE       = 46,
     RB_OP_FM_MODE        = 47,
     RB_OP_FM_OPEN        = 48,
+    /* FM radio controls for the Rockbox theme GUI: power on|off, tune GHz,
+     * seek up|down, scan step, station list, host audio relay on|off|status
+     * and the platform RDS psn/rt text. */
+    RB_OP_FM_POWER       = 51,
+    RB_OP_FM_TUNE        = 52,
+    RB_OP_FM_SEEK        = 53,
+    RB_OP_FM_SCAN        = 54,
+    RB_OP_FM_STATIONS    = 55,
+    RB_OP_FM_AUDIO       = 56,
+    RB_OP_FM_RDS         = 57,
     /* USB cable prompt: state (ask, pref, answer) and the answer word
      * (shown, charge or sync; the plugin's Connect button sends sync). */
     RB_OP_USB_CABLE_STATE  = 49,

@@ -261,7 +261,7 @@ def install_rvx(image, offset, directory):
 # Extensions that call the Y2 host's radio channel. Their .rvx files are also
 # safe on a real iPod Classic: without the marker below they hide their rows
 # and show the Y2-only notice instead of touching the host trap.
-Y2_HOST_EXTENSIONS = ("wifi", "bluetooth", "youtube-music", "fm-radio",
+Y2_HOST_EXTENSIONS = ("wifi", "bluetooth", "youtube-music", "y2-radio",
                       "extension-manager", "power-off", "reprise-update",
                       "usb-sync-charge")
 
