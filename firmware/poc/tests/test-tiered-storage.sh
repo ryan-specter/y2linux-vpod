@@ -61,6 +61,9 @@ fi
 if [ -z "$mkfs_hfs" ] && [ -x "$root/firmware/.cache/hfsprogs-build/out-host/mkfs.hfsplus" ]; then
     mkfs_hfs="$root/firmware/.cache/hfsprogs-build/out-host/mkfs.hfsplus"
 fi
+if [ -z "$mkfs_hfs" ] && [ -x "$root/firmware/.cache/hfsprogs-build/out/mkfs.hfsplus" ]; then
+    mkfs_hfs="$root/firmware/.cache/hfsprogs-build/out/mkfs.hfsplus"
+fi
 if [ -n "$mkfs_hfs" ]; then
     hfs_img="$tmp/work/hfsplus.img"
     truncate -s 64M "$hfs_img"
@@ -110,17 +113,16 @@ cc -O2 -Wall -Wextra -std=gnu99 -U_FORTIFY_SOURCE -ffunction-sections -fdata-sec
     -lm -lpthread -o "$tmp/test-emulator-hal"
 "$tmp/test-emulator-hal"
 
-# Verify PODIUM_ACCURATE=1 gating (including classic_media_prewarm when present).
+# Verify PODIUM_ACCURATE=1 gating and that PODIUM_DISK_WRITEBACK=1 is not forced by default.
+if grep -q 'setenv("PODIUM_DISK_WRITEBACK", "1"' "$tmp/firmware/poc/podium-emulator.c"; then
+    echo "FAIL: podium-emulator.c must not force PODIUM_DISK_WRITEBACK=1 by default" >&2
+    exit 1
+fi
 if grep -q "classic_media_prewarm" "$tmp/firmware/poc/podium-emulator.c"; then
-    python3 - "$tmp/firmware/poc/podium-emulator.c" << 'PY'
-import sys
-p = sys.argv[1]
-txt = open(p).read()
-old = "    if (!root || !root[0] || budget == 0)\n"
-new = "    if (!root || !root[0] || budget == 0 || classic_accurate_mode())\n"
-if old in txt:
-    open(p, "w").write(txt.replace(old, new, 1))
-PY
+    grep -q 'budget == 0 || classic_accurate_mode()' "$tmp/firmware/poc/podium-emulator.c" || {
+        echo "FAIL: classic_media_prewarm() is not gated by classic_accurate_mode() in patch" >&2
+        exit 1
+    }
     cat > "$tmp/firmware/poc/tests/test-acc-prewarm.c" << 'EOF'
 #define _GNU_SOURCE
 #include <assert.h>

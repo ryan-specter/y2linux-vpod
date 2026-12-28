@@ -1,8 +1,7 @@
 diff --git a/firmware/poc/podium-emulator.c b/firmware/poc/podium-emulator.c
 --- a/firmware/poc/podium-emulator.c
 +++ b/firmware/poc/podium-emulator.c
-@@ -4139,7 +4139,18 @@
-     fclose(f);
+@@ -4443,6 +4443,17 @@
      return writable;
  }
  
@@ -20,8 +19,16 @@ diff --git a/firmware/poc/podium-emulator.c b/firmware/poc/podium-emulator.c
  /* Mount the Classic data volume read-only at /mnt/ipod so the guest runtime's
   * movie helper can open the files the firmware reads. The data partition is
   * the largest extent in the view map; its store LBA is in 512-byte sectors.
--@@ -4970,9 +4981,16 @@
-+@@ -4837,9 +4848,16 @@
+@@ -4646,7 +4657,7 @@
+     size_t used = 0;
+     char path[512];
+ 
+-    if (!root || !root[0] || budget == 0)
++    if (!root || !root[0] || budget == 0 || classic_accurate_mode())
+         return;
+     snprintf(path, sizeof path, "%s/.rockbox", root);
+     used += media_prewarm_tree(path, (size_t)budget - used);
+@@ -5302,9 +5313,15 @@
           * fallback for a runner build that cannot use the JIT here. */
          if (getenv("PODIUM_INTERP"))
              setenv("NOJIT", "1", 1);
@@ -33,7 +40,6 @@ diff --git a/firmware/poc/podium-emulator.c b/firmware/poc/podium-emulator.c
 +            setenv("PODIUM_DISK_WRITEBACK", "0", 1);
 +        } else {
 +            unsetenv("PODIUM_ACCURATE");
-+            setenv("PODIUM_DISK_WRITEBACK", "1", 1);
 +            if (g_classic && !getenv("VPOD_CLASSIC_RAM_MB") &&
 +                flag_enabled(EXTRA_RAM_FLAG, 1))
 +                setenv("VPOD_CLASSIC_RAM_MB", "96", 1);
@@ -66,7 +72,7 @@ diff --git a/firmware/runner/machine.c b/firmware/runner/machine.c
 diff --git a/firmware/runner/s5l8702.c b/firmware/runner/s5l8702.c
 --- a/firmware/runner/s5l8702.c
 +++ b/firmware/runner/s5l8702.c
-@@ -1377,8 +1377,15 @@
+@@ -1445,8 +1445,15 @@
   * whose backing store is read-only stays in RAM and is logged once. The
   * 128 MiB cap holds the whole ~96 MB firmware image in the Y2's 1 GB RAM.
   * DISK_RO_OVERLAY keeps the read-only test overlay: cached, never mirrored. */
@@ -82,7 +88,7 @@ diff --git a/firmware/runner/s5l8702.c b/firmware/runner/s5l8702.c
  
  struct ro_ov_ent {
      uint64_t lba;
-@@ -1420,8 +1427,8 @@
+@@ -1488,8 +1495,8 @@
      ro_ov_dirty_tail = e;
  }
  
@@ -93,7 +99,7 @@ diff --git a/firmware/runner/s5l8702.c b/firmware/runner/s5l8702.c
  static int ro_ov_flush_one(struct ro_ov_ent *e) {
      if (!e->dirty) return 0;
      if (mach_disk_write(e->lba, 1, e->sec) == 0) {
-@@ -1429,21 +1436,26 @@
+@@ -1497,21 +1504,26 @@
          e->tries = 0;
          return 0;
      }
@@ -132,7 +138,7 @@ diff --git a/firmware/runner/s5l8702.c b/firmware/runner/s5l8702.c
          if (ro_ov_flush_one(e) != 0)
              ro_ov_dirty_link(e);
      }
-@@ -1456,11 +1468,15 @@
+@@ -1524,11 +1536,15 @@
      struct timespec ts;
      clock_gettime(CLOCK_MONOTONIC, &ts);
      uint64_t start = (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
@@ -149,8 +155,8 @@ diff --git a/firmware/runner/s5l8702.c b/firmware/runner/s5l8702.c
          clock_gettime(CLOCK_MONOTONIC, &ts);
          uint64_t now = (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
          if (now - start >= 2000ULL) break;
-@@ -1481,29 +1497,65 @@
-     ro_ov_count = 0;
+@@ -1569,29 +1585,65 @@
+     }
  }
  
 -static void ro_ov_reset(void) {
@@ -223,7 +229,7 @@ diff --git a/firmware/runner/s5l8702.c b/firmware/runner/s5l8702.c
                  fprintf(stderr, "s5l8702: in-RAM ATA cache out of memory\n");
                  return;
              }
-@@ -6238,6 +6290,18 @@
+@@ -6479,6 +6531,18 @@
      rb_root_read(lba, n, buf);
  }
  
@@ -236,29 +242,43 @@ diff --git a/firmware/runner/s5l8702.c b/firmware/runner/s5l8702.c
 +    if (!getenv("PODIUM_DISK_VIEW") || s5l_accurate_mode())
 +        return 0;
 +    const char *wb = getenv("PODIUM_DISK_WRITEBACK");
-+    return !wb || strcmp(wb, "0") != 0;
++    return wb && strcmp(wb, "1") == 0;
 +}
 +
  /* Write n 512-byte ATA sectors to lba after undoing any ROCKBOX_ROOT exchange. */
  static void s5l_ata_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
      uint8_t *copy = NULL;
-@@ -6246,11 +6310,12 @@
+@@ -6487,19 +6551,24 @@
      const uint8_t *out = rb_root_write(lba, n, buf, &copy);
      if (getenv("DISK_RO_OVERLAY"))
          ro_ov_put(lba, n, out, 0);
--    else if (getenv("PODIUM_DISK_VIEW"))
 +    else if (s5l_writeback_enabled())
-         ro_ov_put(lba, n, out, 1);     /* write-back: mirrored by the flush */
-     else {
--        mach_disk_write(lba, n, out);
--        ro_ov_put(lba, n, out, 0);
-+        int rc = mach_disk_write(lba, n, out);
-+        if (!s5l_accurate_mode() || (rc != 0 && getenv("PODIUM_DISK_VIEW")))
++        ro_ov_put(lba, n, out, 1);     /* write-back: mirrored by the flush */
+     else if (getenv("PODIUM_DISK_VIEW")) {
+         /* Write directly into the view's writable extents. A write-back
+          * cache here filled 128 MiB and then mirrored its 262,144 sectors one
+          * 512-byte pwrite at a time on the guest thread, holding a USB sync
+          * near 4 MB/s. A sector with no writable store stays in RAM so the
+-         * guest still reads back what it wrote. */
+-        if (mach_disk_write(lba, n, out) != 0)
+-            ro_ov_put(lba, n, out, 0);
+-        else
++         * guest still reads back what it wrote (unless Accurate mode). */
++        if (mach_disk_write(lba, n, out) == 0)
+             ro_ov_drop(lba, n);
++        else if (!s5l_accurate_mode())
 +            ro_ov_put(lba, n, out, 0);
+     } else {
+         mach_disk_write(lba, n, out);
+-        ro_ov_put(lba, n, out, 0);
++        if (!s5l_accurate_mode())
++            ro_ov_put(lba, n, out, 0);
++        else
++            ro_ov_drop(lba, n);
      }
      free(copy);
  }
-@@ -6549,6 +6614,10 @@
+@@ -6798,6 +6867,10 @@
          case 0x30: case 0x34: case 0x39: case 0xC5:
          case 0xCA: case 0x35:
              s5l.ata_read = 0; s5l.ata_outpos = 0; s5l.ata_drq = 1;
@@ -281,7 +301,7 @@ diff --git a/firmware/runner/usb_bridge.c b/firmware/runner/usb_bridge.c
  #include <dirent.h>
  #include <errno.h>
  #include <fcntl.h>
-@@ -2025,6 +2027,7 @@
+@@ -2028,6 +2030,7 @@
      g_start_delay = 0;
      g_run_retry_at = 0;
      g_run_delay = 0;
@@ -289,7 +309,7 @@ diff --git a/firmware/runner/usb_bridge.c b/firmware/runner/usb_bridge.c
      cable(0);
      unlink(BRIDGE_REQUEST);
      bridge_disk_state(0);
-@@ -2394,7 +2397,7 @@
+@@ -2419,7 +2422,7 @@
  
  void usb_bridge_guest_run(int run) {
      if (run != g_guest_run && g_fd >= 0) {
