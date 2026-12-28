@@ -788,6 +788,20 @@ static void busy_message(const char *title, const char *text, int cancel)
     struct ir_canvas c = canvas();
     snprintf(both, sizeof both, "%s%s", text,
              !cancel ? "" : strchr(text, '\n') ? "\nPress {BACK} to cancel." : "\n\nPress {BACK} to cancel.");
+    if (test_dir) {
+        /* Keep the wording of every busy page for the host checks. */
+        char path[512], flat[sizeof both];
+        size_t i;
+        for (i = 0; both[i] && i + 1 < sizeof flat; i++)
+            flat[i] = both[i] == '\n' ? ' ' : both[i];
+        flat[i] = 0;
+        snprintf(path, sizeof path, "%s/busy.txt", test_dir);
+        FILE *f = fopen(path, "a");
+        if (f) {
+            fprintf(f, "%s\t%s\n", title, flat);
+            fclose(f);
+        }
+    }
     ir_sky_message(&c, title, IR_SYM_SYNC, both);
     panel_present();
 }
@@ -1070,14 +1084,14 @@ static int enter_text(const char *title, const char *heading, const char *hint,
 }
 
 /* Run an action behind a message that says so, then show any failure. text is
- * a message's (heading, empty line, detail). Returns 1 when it succeeded, 0
- * when cancelled or failed. */
-static int act(const char *title, const char *text, const char *stdin_text,
-               const char *a, const char *b, const char *c)
+ * a message's (heading, empty line, detail). cancel: Menu stops the helper and
+ * the page says so. Returns 1 when it succeeded, 0 when cancelled or failed. */
+static int act_run(const char *title, const char *text, const char *stdin_text,
+                   const char *a, const char *b, const char *c, int cancel)
 {
     char out[2048];
-    busy_message(title, text, 1);
-    int rc = ctl_run(out, sizeof(out), stdin_text, a, b, c, 1);
+    busy_message(title, text, cancel);
+    int rc = ctl_run(out, sizeof(out), stdin_text, a, b, c, cancel);
     if (rc == 0)
         return 1;
     if (rc == -2)                       /* user pressed Menu to cancel */
@@ -1085,6 +1099,21 @@ static int act(const char *title, const char *text, const char *stdin_text,
     const char *why = ctl_error(out);
     message(IR_SYM_ALERT, title, why ? why : "That didn't work. Try again.", 5000);
     return 0;
+}
+
+/* A cancellable action: the page offers Menu to stop it. */
+static int act(const char *title, const char *text, const char *stdin_text,
+               const char *a, const char *b, const char *c)
+{
+    return act_run(title, text, stdin_text, a, b, c, 1);
+}
+
+/* A power transition the owner has already confirmed: it cannot be cancelled,
+ * so the page gives no cancel instruction and Menu is ignored while it runs. */
+static int act_power(const char *title, const char *text, const char *a,
+                     const char *b, const char *c)
+{
+    return act_run(title, text, NULL, a, b, c, 0);
 }
 
 /* The dialog style RepriseOS extensions use: title bar, a bold question,
@@ -3535,7 +3564,7 @@ static void extras_page(void)
     }
     if (extras_any_staged() &&
         confirm("Get More", "Restart your iPod to finish?\n\nThe music stops for a moment.", "Restart") &&
-        act("iPod", "Restarting Your iPod", NULL, "guest-restart", NULL, NULL)) {
+        act_power("iPod", "Restarting Your iPod", "guest-restart", NULL, NULL)) {
         usleep(1200000);                /* until the front end draws its own screen */
         menu_leave = 1;
     }
@@ -3728,14 +3757,14 @@ static void power_row(int tag)
 {
     if (tag == 'R' &&
         confirm("iPod", "Restart your iPod?\n\nThe music stops. Nothing is erased.", "Restart") &&
-        act("iPod", "Restarting Your iPod", NULL, "guest-restart", NULL, NULL)) {
+        act_power("iPod", "Restarting Your iPod", "guest-restart", NULL, NULL)) {
         usleep(1200000);                /* until the front end draws its own screen */
     } else if (tag == 'S' &&
                confirm("iPod", "Shut down your iPod?\n\nIridium's menu opens.", "Shut Down") &&
-               act("iPod", "Shutting Down Your iPod", NULL, "guest-stop", NULL, NULL)) {
+               act_power("iPod", "Shutting Down Your iPod", "guest-stop", NULL, NULL)) {
         menu_leave = 1;
     } else if (tag == 'P' && confirm("Y2", "Turn off your Y2?", "Turn Off") &&
-               act("Y2", "Turning Off Your Y2", NULL, "system-poweroff", NULL, NULL) && !test_dir) {
+               act_power("Y2", "Turning Off Your Y2", "system-poweroff", NULL, NULL) && !test_dir) {
         for (int i = 0; i < 120; i++)
             usleep(250000);
     }
