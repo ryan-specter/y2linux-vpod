@@ -168,6 +168,10 @@ export PODIUM_MSC_BIN="$tmp/no-msc"
 export PODIUM_USB_MTP_MOUNTED="$tmp/mtp-mounted"
 export PODIUM_UMTPRD="$tmp/umtprd"
 export PODIUM_UMTPRD_CONF="$tmp/umtprd.conf"
+export PODIUM_MTP_CONF="$tmp/umtprd-vpod.conf"
+export PODIUM_MTP_LABEL_FILE="$tmp/mtp-label"
+export PODIUM_MTP_UMTPRD_PID="$tmp/mtp-umtprd.pid"
+export PODIUM_MTP_LOG="$tmp/mtp-umtprd.log"
 export PODIUM_MTP_ROOTS="$tmp/roots.json"
 export PODIUM_MTP_LIBRARY_BIN="$poc/podium-mtp-library"
 export PODIUM_LIBRARY_BIN="$tmp/no-library"
@@ -187,6 +191,24 @@ grep -qx share "$VPOD_CALLS" || fail "mtp-sync on did not share the vPod volume"
 [ -e "$tmp/mtp-sync" ] || fail "mtp-sync on did not write its active marker"
 [ "$(sh "$usb" mtp-sync status)" = active ] || fail "status is not active after on"
 grep -q 'MTP sync mode is on the port' "$tmp/on.out" || fail "on did not say it is on"
+grep -qF "MTP sync mode is on the port (RYAN'S Y2 = vPod volume)" "$tmp/on.out" ||
+    fail "on did not name the vPod storage with its volume label"
+grep -qF "storage \"$tmp/share\" \"RYAN'S Y2\" \"rw,notmounted\"" "$tmp/umtprd-vpod.conf" ||
+    fail "the MTP responder config does not name the single vPod storage with the volume label"
+grep -q '^storage ' "$tmp/umtprd-vpod.conf" || fail "the MTP responder config has no storage"
+[ "$(grep -c '^storage ' "$tmp/umtprd-vpod.conf")" = 1 ] ||
+    fail "the MTP responder config kept extra platform storages"
+grep -qF 'IRIDIUM_VPOD_NOFLUSH=1 "$VPOD_BIN" share' "$usb" ||
+    fail "mtp-sync on does not mount the MTP share without per-close flush"
+grep -q 'upload_gen=' "$usbd" || fail "the daemon upload generation still overwrites gen"
+grep -qF 'IRIDIUM_VPOD_REFRESH_VIEWS=1 "$VPOD_BIN" sync' "$usb" ||
+    fail "mtp-sync on does not refresh views before building Library"
+grep -q -- '--refresh-views' "$poc/iridium-vpod" ||
+    fail "iridium-vpod sync cannot ask podium-library to refresh views"
+grep -q 'clear_dir(dir)' "$poc/podium-library.c" ||
+    fail "a view rebuild keeps stale or duplicate links"
+grep -q 'Wait for connection' "$usb" ||
+    fail "mtp-sync on binds before the responder wrote its descriptors"
 
 sh "$usb" mtp-sync off > "$tmp/off.out" 2>&1 || { cat "$tmp/off.out" >&2; fail "mtp-sync off failed"; }
 [ ! -e "$tmp/usb-storage" ] || fail "mtp-sync off did not remove the storage opt-in"
@@ -204,6 +226,8 @@ grep -q 'Album Artists/%s/%s' "$poc/podium-library.c" || fail "Album Artists vie
 grep -q 'Albums/%s' "$poc/podium-library.c" || fail "Albums view is missing"
 grep -q 't->album_artist\[0\]' "$poc/podium-library.c" || fail "album artist tags are not read"
 grep -q 'Add-to-iPod' "$poc/iridium-vpod" || fail "root drop ingest is missing"
+grep -qF '"$mnt/"[.]*) continue' "$poc/iridium-vpod" ||
+    fail "the root drop scan walks the hidden .iridium-originals vault"
 grep -q 'Charge only, or connect this iPod' "$poc/podium-conduit.c" ||
     fail "the selector prompt has no Connect wording"
 grep -q 'USB_MTP_FILE' "$poc/podium-conduit.c" || fail "the selector prompt ignores MTP mode"

@@ -109,7 +109,15 @@ MTP_SWITCH_WAS=${PODIUM_USB_MTP_SWITCH_WAS:-/run/podium-usb.mtp-storage-was}
 MTP_MOUNTED=${PODIUM_USB_MTP_MOUNTED:-/run/podium-usb.mtp-mounted}
 UMTPRD=${PODIUM_UMTPRD:-/usr/sbin/umtprd}
 UMTPRD_CONF=${PODIUM_UMTPRD_CONF:-/run/y2/umtprd.conf}
+# MTP sync mode runs umtprd with a private one-storage config: only the
+# shared vPod volume, named with the volume label the drive mode uses.
+MTP_CONF=${PODIUM_MTP_CONF:-/run/y2/umtprd-vpod.conf}
+MTP_LABEL_FILE=${PODIUM_MTP_LABEL_FILE:-/run/podium-usb.mtp-label}
+MTP_UMTPRD_PID=${PODIUM_MTP_UMTPRD_PID:-/run/podium-usb.umtprd.pid}
 MTP_ROOTS=${PODIUM_MTP_ROOTS:-/run/y2/mtp-roots.json}
+# umtprd's own log goes to tmpfs: /data can be full on a device, and the
+# readiness wait below reads this file.
+MTP_LOG=${PODIUM_MTP_LOG:-/tmp/umtprd-vpod.log}
 MTP_LIBRARY_BIN=${PODIUM_MTP_LIBRARY_BIN:-/usr/bin/podium-mtp-library}
 LIBRARY_BIN=${PODIUM_LIBRARY_BIN:-/usr/bin/iridium-library}
 VPOD_LOG=${PODIUM_VPOD_LOG:-/data/podium/logs/vpod-mount.log}
@@ -1285,58 +1293,138 @@ port_why() { [ -x "$PORT_BIN" ] && "$PORT_BIN" check "$1" 2>&1 | sed 's/^refused
 port_claim() { [ -x "$PORT_BIN" ] || return 0; "$PORT_BIN" claim "$1" "$2" "${3:-}" >/dev/null; }
 port_release() { [ -x "$PORT_BIN" ] && "$PORT_BIN" release "$1" >/dev/null 2>&1; }
 
-# The platform's MTP responder owns two fixed storage slots, one of which is
-# /media/internal/music "Internal Storage".  It is declared notmounted at boot;
-# its mount command calls y2_fs_pin() on the root (which accepts a path not
-# named in /run/y2/mtp-expect.txt), so MTP sync mode mounts the vPod volume in
-# that slot rather than replacing the responder or the gadget.  The Y2 MTP
-# responder refuses symlinks and nested mounts inside a storage root, so the
-# Library view is real directories with playlists (podium-mtp-library), never a
-# bind mount of the symlink tree.
+# The platform's stock umtprd exposes SD Card, Old Storage and Internal Storage
+# (and only the slot pin lets a vPod share mount). MTP sync mode instead runs
+# umtprd with a generated config that has one storage: the shared vPod volume,
+# named with the drive's volume label. The gadget then carries our own MTP
+# identity (Y2Linux/Y2), not an iPod mass-storage or Apple identity. The Y2
+# responder refuses symlinks and nested mounts in a storage root, so the
+# Library view is real directories with relative playlists
+# (podium-mtp-library).
 mtp_responder_pids() {
     if [ -d /proc/1 ]; then
         for d in /proc/[0-9]*; do
             [ -r "$d/cmdline" ] || continue
-            case "$(tr '\0' ' ' 2>/dev/null < "$d/cmdline")" in
-            *umtprd*) printf '%s\n' "${d#/proc/}" ;;
-            esac
+            [ "${d#/proc/}" = "$$" ] && continue
+            _hit=
+            while IFS= read -r _tok; do
+                case "$_tok" in
+                */umtprd|umtprd) _hit=1; break ;;
+                esac
+            done <<EOF
+$(tr '\0' '\n' 2>/dev/null < "$d/cmdline")
+EOF
+            [ -n "$_hit" ] && printf '%s\n' "${d#/proc/}"
         done
     else
         pidof umtprd 2>/dev/null || :
     fi
 }
 
+mtp_label() {
+    _l=$("$VPOD_BIN" label 2>/dev/null | tr -d '\r\n"\\' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    [ -n "$_l" ] || _l=vPod
+    printf '%s' "$_l"
+}
+
+mtp_prepare_conf() {
+    [ -r "$UMTPRD_CONF" ] || return 1
+    _l=$(mtp_label)
+    mkdir -p "${MTP_CONF%/*}" 2>/dev/null || :
+    _tmp="$MTP_CONF.new.$$"
+    {
+        grep -v '^[[:space:]]*storage[[:space:]]' "$UMTPRD_CONF" 2>/dev/null || :
+        printf 'storage "%s" "%s" "rw,notmounted"\n' "$VPOD_SHARE" "$_l"
+    } > "$_tmp" 2>/dev/null || { rm -f "$_tmp"; return 1; }
+    mv -f "$_tmp" "$MTP_CONF" || { rm -f "$_tmp"; return 1; }
+    printf '%s\n' "$_l" > "$MTP_LABEL_FILE" 2>/dev/null || :
+    return 0
+}
+
+mtp_responder_stop() {
+    _pids=$(mtp_responder_pids)
+    [ -n "$_pids" ] || return 0
+    for _p in $_pids; do kill -TERM "$_p" 2>/dev/null || :; done
+    _i=0
+    while [ "$_i" -lt 20 ]; do
+        _left=
+        for _p in $_pids; do [ -d "/proc/$_p" ] && _left="$_left $_p"; done
+        [ -n "$_left" ] || return 0
+        sleep 0.1
+        _i=$((_i + 1))
+    done
+    for _p in $_pids; do kill -KILL "$_p" 2>/dev/null || :; done
+    sleep 0.1
+    return 0
+}
+
+mtp_own_identity() {
+    [ "$DRYRUN" = 1 ] && return 0
+    rm -f "$SAVED_ID"
+    own_identity
+}
+
+# Run inside rebind(): the UDC is unbound and platform daemons are paused.
+# Link ffs.mtp, replace any running responder with our one-storage umtprd and
+# leave it waiting so the bind that follows sees its descriptors.
+mtp_attach() {
+    storage_on || return 1
+    mtp_own_identity
+    mtp_responder_stop
+    rm -f "$MTP_SYNC_MARK" "$MTP_MOUNTED"
+    [ -f "$MTP_CONF" ] || return 1
+    if [ "$DRYRUN" = 1 ]; then
+        "$UMTPRD" -conf "$MTP_CONF" >> "$VPOD_LOG" 2>&1 || :
+        return 0
+    fi
+    # A direct background child dies when this command's shell exits; a
+    # keeper shell that waits for umtprd survives (proved on Y2, 15:44Z).
+    : > "$MTP_LOG" 2>/dev/null || :
+    nohup sh -c '"$0" -conf "$1" >> "$2" 2>&1 < /dev/null & wait' \
+        "$UMTPRD" "$MTP_CONF" "$MTP_LOG" >/dev/null 2>&1 < /dev/null &
+    _keeper=$!
+    echo "$_keeper" > "$MTP_UMTPRD_PID" 2>/dev/null || :
+    # The bind must see FunctionFS descriptors already written; checking only
+    # that the pid exists raced startup and gave "failed to start y2: -19".
+    _i=0
+    while [ "$_i" -lt 50 ]; do
+        if grep -q 'Wait for connection' "$MTP_LOG" 2>/dev/null &&
+           [ -n "$(pidof umtprd 2>/dev/null || :)" ]; then
+            return 0
+        fi
+        kill -0 "$_keeper" 2>/dev/null || return 1
+        sleep 0.1
+        _i=$((_i + 1))
+    done
+    return 1
+}
+
+mtp_start_stock() {
+    [ -x "$UMTPRD" ] && [ -f "$UMTPRD_CONF" ] || return 0
+    [ -z "$(mtp_responder_pids)" ] || return 0
+    if [ "$DRYRUN" = 1 ]; then
+        "$UMTPRD" -conf "$UMTPRD_CONF" >> "$VPOD_LOG" 2>&1 || :
+        return 0
+    fi
+    nohup sh -c '"$0" -conf "$1" >> "$2" 2>&1 < /dev/null & wait' \
+        "$UMTPRD" "$UMTPRD_CONF" "$MTP_LOG" >/dev/null 2>&1 < /dev/null &
+}
+
 mtp_storage_on() {
     [ -x "$UMTPRD" ] || return 1
-    if [ -z "$(mtp_responder_pids)" ]; then
-        [ -f "$UMTPRD_CONF" ] || return 1
-        "$UMTPRD" -conf "$UMTPRD_CONF" >> "$VPOD_LOG" 2>&1 &
-        sleep 0.5
-    fi
+    _label=$(cat "$MTP_LABEL_FILE" 2>/dev/null | tr -d '\r\n')
+    [ -n "$_label" ] || _label=$(mtp_label)
     rm -f "$MTP_MOUNTED"
-    "$UMTPRD" -cmd:"mount:Internal Storage" >> "$VPOD_LOG" 2>&1 || :
+    "$UMTPRD" -cmd:"mount:$_label" >> "$VPOD_LOG" 2>&1 || :
     i=0
     while [ "$i" -lt 20 ]; do
         if grep -q "\"$VPOD_SHARE\"" "$MTP_ROOTS" 2>/dev/null; then
-            echo "Internal Storage" > "$MTP_MOUNTED"
+            printf '%s\n' "$_label" > "$MTP_MOUNTED"
             return 0
         fi
         sleep 0.1
         i=$((i + 1))
     done
-    # A platform config without the fixed slot can still take a named view.
-    if "$UMTPRD" -cmd:"addstorage:$VPOD_SHARE vPod rw" >> "$VPOD_LOG" 2>&1 &&
-       "$UMTPRD" -cmd:"mount:vPod" >> "$VPOD_LOG" 2>&1; then
-        i=0
-        while [ "$i" -lt 20 ]; do
-            if grep -q "\"$VPOD_SHARE\"" "$MTP_ROOTS" 2>/dev/null; then
-                echo vPod > "$MTP_MOUNTED"
-                return 0
-            fi
-            sleep 0.1
-            i=$((i + 1))
-        done
-    fi
     return 1
 }
 
@@ -1346,8 +1434,6 @@ mtp_storage_off() {
     [ -n "$name" ] || return 0
     if [ -x "$UMTPRD" ]; then
         "$UMTPRD" -cmd:"unmount:$name" >> "$VPOD_LOG" 2>&1 || :
-        [ "$name" = "Internal Storage" ] ||
-            "$UMTPRD" -cmd:"rmstorage:$name" >> "$VPOD_LOG" 2>&1 || :
     fi
     i=0
     while [ "$i" -lt 20 ]; do
@@ -1356,6 +1442,21 @@ mtp_storage_off() {
         i=$((i + 1))
     done
     return 0
+}
+
+mtp_fail_restore() {
+    mtp_storage_off >> "$VPOD_LOG" 2>&1 || :
+    mtp_responder_stop
+    rm -f "$MTP_UMTPRD_PID"
+    [ -f "$MTP_SWITCH_WAS" ] || rm -f "$STORAGE_SWITCH"
+    rm -f "$MTP_SYNC_MARK" "$MTP_SWITCH_WAS"
+    if [ -e "$CONFIG/ffs.mtp" ]; then
+        rebind storage_off >> "$VPOD_LOG" 2>&1 || :
+    fi
+    mtp_start_stock
+    [ -x "$VPOD_BIN" ] && "$VPOD_BIN" unshare >> "$VPOD_LOG" 2>&1 || :
+    "$S90" start >> "$VPOD_LOG" 2>&1 || :
+    port_release linux
 }
 
 # Reserve the drive before any LUN opens. The reservation survives a crash
@@ -1619,46 +1720,47 @@ case "${1:-} ${2:-}" in
     "$S90" stop >/dev/null 2>&1
     mkdir -p "${STORAGE_SWITCH%/*}" 2>/dev/null || :
     : > "$STORAGE_SWITCH"
-    if [ ! -e "$CONFIG/ffs.mtp" ]; then
-        if ! rebind storage_on; then
-            [ -f "$MTP_SWITCH_WAS" ] || rm -f "$STORAGE_SWITCH"
-            rm -f "$MTP_SYNC_MARK" "$MTP_SWITCH_WAS"
-            "$S90" start >/dev/null 2>&1
-            port_release linux
-            die "could not link the MTP function"
-        fi
+    [ -x "$VPOD_BIN" ] || { mtp_fail_restore; die "iridium-vpod is missing"; }
+    if ! mtp_prepare_conf; then
+        mtp_fail_restore
+        die "could not write the MTP responder config from $UMTPRD_CONF"
     fi
-    if [ -x "$VPOD_BIN" ]; then
-        "$VPOD_BIN" unshare >/dev/null 2>&1 || :
-        if ! "$VPOD_BIN" share >/dev/null 2>&1; then
-            [ -f "$MTP_SWITCH_WAS" ] || rm -f "$STORAGE_SWITCH"
-            rm -f "$MTP_SYNC_MARK" "$MTP_SWITCH_WAS"
-            [ -e "$CONFIG/ffs.mtp" ] && { rebind storage_off 2>/dev/null || :; }
-            "$S90" start >/dev/null 2>&1
-            port_release linux
-            die "could not share the vPod volume over MTP"
-        fi
-        # The responder serves regular files/directories only inside its pinned
-        # root: build Library/ as real playlist folders, not a symlink bind.
-        umount "$VPOD_SHARE/Library" 2>/dev/null || :
-        views=$LIBRARY_VIEWS
-        [ -d "$views" ] || views=/data/music/views
-        if [ -x "$MTP_LIBRARY_BIN" ]; then
-            "$MTP_LIBRARY_BIN" "$views" "$VPOD_SHARE" >> "$VPOD_LOG" 2>&1 || :
-        fi
+    "$VPOD_BIN" unshare >/dev/null 2>&1 || :
+    # No flush on the MTP share: the Library tree has hundreds of files and
+    # every close would otherwise wait for FAT writeback. mtp-sync off syncs.
+    if ! IRIDIUM_VPOD_NOFLUSH=1 "$VPOD_BIN" share >> "$VPOD_LOG" 2>&1; then
+        mtp_fail_restore
+        die "could not share the vPod volume over MTP"
+    fi
+    # Refresh the tag views (Albums and Album Artists included) while the
+    # volume is mounted and before the Library tree is built. The explicit
+    # refresh rebuilds them even when the library signature is unchanged.
+    IRIDIUM_VPOD_REFRESH_VIEWS=1 "$VPOD_BIN" sync >> "$VPOD_LOG" 2>&1 || :
+    # The responder serves regular files/directories only inside its pinned
+    # root: build Library/ as real playlist folders, not a symlink bind.
+    umount "$VPOD_SHARE/Library" 2>/dev/null || :
+    rm -rf "$VPOD_SHARE/Library" 2>/dev/null || :
+    views=$LIBRARY_VIEWS
+    [ -d "$views" ] || views=/data/music/views
+    if [ -x "$MTP_LIBRARY_BIN" ]; then
+        "$MTP_LIBRARY_BIN" "$views" "$VPOD_SHARE" >> "$VPOD_LOG" 2>&1 || :
+    fi
+    # One flush after the bulk Library build; the share itself has no flush.
+    sync
+    if ! rebind mtp_attach; then
+        mtp_fail_restore
+        die "could not bind the MTP responder"
     fi
     if ! mtp_storage_on; then
-        mtp_storage_off >> "$VPOD_LOG" 2>&1 || :
-        [ -f "$MTP_SWITCH_WAS" ] || rm -f "$STORAGE_SWITCH"
-        rm -f "$MTP_SYNC_MARK" "$MTP_SWITCH_WAS"
-        [ -e "$CONFIG/ffs.mtp" ] && { rebind storage_off 2>/dev/null || :; }
-        [ -x "$VPOD_BIN" ] && "$VPOD_BIN" unshare >/dev/null 2>&1 || :
-        "$S90" start >/dev/null 2>&1
-        port_release linux
+        mtp_fail_restore
         die "the MTP responder could not mount the vPod volume"
     fi
+    if [ "$DRYRUN" != 1 ] && [ -z "$(udc_name)" ]; then
+        mtp_fail_restore
+        die "the MTP gadget did not bind to a USB controller"
+    fi
     : > "$MTP_SYNC_MARK"
-    echo "podium-usb: MTP sync mode is on the port (Internal Storage = vPod volume)"
+    echo "podium-usb: MTP sync mode is on the port ($(mtp_label) = vPod volume)"
     ;;
 "mtp-sync off")
     # Drop the responder's pin before unmounting; then ingest every new file
@@ -1681,6 +1783,10 @@ case "${1:-} ${2:-}" in
         fi
         "$VPOD_BIN" unshare >/dev/null 2>&1 || :
     fi
+    if [ -f "$MTP_UMTPRD_PID" ] || [ -f "$MTP_SYNC_MARK" ] || [ -e "$STORAGE_SWITCH" ]; then
+        mtp_responder_stop
+    fi
+    rm -f "$MTP_UMTPRD_PID"
     if [ -f "$MTP_SYNC_MARK" ] || [ -e "$STORAGE_SWITCH" ]; then
         [ -f "$MTP_SWITCH_WAS" ] || rm -f "$STORAGE_SWITCH"
         rm -f "$MTP_SYNC_MARK" "$MTP_SWITCH_WAS"
@@ -1688,6 +1794,9 @@ case "${1:-} ${2:-}" in
             rebind storage_off >>/dev/null 2>&1 || :
         fi
     fi
+    # Put the platform responder back (not during the rebind, which pauses
+    # umtprd and unlinks ffs.mtp under it).
+    mtp_start_stock
     # The library changed under the guest: no stale snapshot or DRAM resume.
     rm -f /data/podium/run/snap.bin /data/podium/run/rockbox/snap.bin /data/podium/run/rockbox-*/snap.bin /data/podium/run/guest-dram.bin \
           /media/sd/.vpod/run/snap.bin /media/sd/.vpod/run/*/snap.bin /media/sd/.vpod/run/*/guest-dram.bin 2>/dev/null || :

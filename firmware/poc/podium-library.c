@@ -672,11 +672,36 @@ static int put_link(const char *dir, unsigned nn, const char *title, const char 
     return link_file(target, link) == 0;
 }
 
+/* Remove everything under a derived view directory without following the
+ * symlinks inside it. A view rebuild starts from empty, so removed tracks do
+ * not leave dead links and two tracks with one name never gain extra copies. */
+static void clear_dir(const char *path)
+{
+    DIR *d = opendir(path);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char p[1500];
+        if (snprintf(p, sizeof p, "%s/%s", path, e->d_name) >= (int)sizeof p) continue;
+        struct stat st;
+        if (lstat(p, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            clear_dir(p);
+            rmdir(p);
+        } else {
+            unlink(p);
+        }
+    }
+    closedir(d);
+}
+
 /* Build the tag view under dir. Each track becomes one absolute symlink per
  * tree, so the view costs no space and follows every rebuild. Returns the
  * number of links made, -1 when a directory cannot be created. */
 static int write_views(const char *dir)
 {
+    clear_dir(dir);
     int made = 0;
     for (int i = 0; i < n_tracks; i++) {
         const struct track *t = &tracks[i];
@@ -2179,6 +2204,10 @@ static int merge_native_db(const char *disk, const char *guid_hex,
     int covers = r2 < 0 || r3 < 0 ? 0 : artwork_apply(disk, db, db_n, 0);
     int lists = r2 < 0 || r3 < 0 ? 0 : playlists_apply(disk, &db, &db_n);
     if (!n_add && !renewed && !covers && !lists) {                /* nothing changed: leave the file alone */
+        if (views) {
+            int made = write_views(views);
+            if (made < 0) fprintf(stderr, "podium-library: cannot write the view at %s\n", views);
+        }
         free(db);
         free(tracks);
         tracks = NULL;
@@ -2972,11 +3001,12 @@ int main(int argc, char **argv)
         free(db);
         return !found;
     }
-    int force = 0, i = 1;
+    int force = 0, refresh_views = 0, i = 1;
     const char *views = NULL, *drop = NULL, *state = NULL, *name_disk = NULL, *name_set = NULL,
                *name_guid = NULL, *repair_disk = NULL;
     for (; i < argc && argv[i][0] == '-'; i++) {
         if (!strcmp(argv[i], "--force")) force = 1;
+        else if (!strcmp(argv[i], "--refresh-views")) refresh_views = 1;
         else if (!strcmp(argv[i], "--views") && i + 1 < argc) views = argv[++i];
         else if (!strcmp(argv[i], "--ingest") && i + 1 < argc) drop = argv[++i];
         else if (!strcmp(argv[i], "--beside") && i + 1 < argc) beside = argv[++i];
@@ -3028,7 +3058,7 @@ int main(int argc, char **argv)
         return 1;
     }
     if (argc - i < 3) {
-        fprintf(stderr, "usage: %s [--force] [--ingest DIR] [--views DIR] "
+        fprintf(stderr, "usage: %s [--force] [--refresh-views] [--ingest DIR] [--views DIR] "
                         "[--in-place] [--state FILE] [--guid HEX] [--name DISK [NAME]] DISK_DIR MANIFEST ROOT...\n", argv[0]);
         return 2;
     }
@@ -3054,9 +3084,10 @@ int main(int argc, char **argv)
     if (s) { if (!fgets(old, sizeof(old), s)) old[0] = 0; fclose(s); }
     old[strcspn(old, "\n")] = 0;
     /* A requested view that is not there yet needs the tracks, so it forces a
-     * run; an existing one is still valid for the same library. */
+     * run; an existing one is still valid for the same library. An explicit
+     * --refresh-views rebuilds it even when the library is unchanged. */
     int views_missing = views && access(views, F_OK) != 0;
-    if (!force && !views_missing && !strcmp(old, now) && (native || access(manifest, R_OK) == 0)) {
+    if (!force && !refresh_views && !views_missing && !strcmp(old, now) && (native || access(manifest, R_OK) == 0)) {
         printf("podium-library: unchanged (%s)\n", now);
         return 0;
     }

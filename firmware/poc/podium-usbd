@@ -1996,14 +1996,18 @@ while :; do
             case "${gen:-}" in
             ''|*[!0-9]*) ;;
             *)
-                if [ "$gen" != 0 ] && [ "$gen" != "$mtp_ingest_gen" ]; then
-                    if [ "$mtp_pending_gen" != "$gen" ]; then
-                        mtp_pending_gen=$gen
+                # umtprd's upload generation lives in the same variable name
+                # as the daemon's own loop generation. Keep it separate so the
+                # outer retired() check still sees the daemon generation.
+                upload_gen=${gen:-0}
+                if [ "$upload_gen" != 0 ] && [ "$upload_gen" != "$mtp_ingest_gen" ]; then
+                    if [ "$mtp_pending_gen" != "$upload_gen" ]; then
+                        mtp_pending_gen=$upload_gen
                         mtp_pending_since=$(date +%s)
                     else
                         now_sec=$(date +%s)
                         if [ $((now_sec - mtp_pending_since)) -ge 3 ]; then
-                            mtp_ingest_gen=$gen
+                            mtp_ingest_gen=$upload_gen
                             mtp_pending_gen=
                             ( [ -x "$VPOD_BIN" ] && "$VPOD_BIN" sync >> "$LOG" 2>&1 || :
                               views=$LIBRARY_VIEWS
@@ -2011,6 +2015,7 @@ while :; do
                               if [ -x "$MTP_LIBRARY_BIN" ] && [ -d "$VPOD_SHARE" ]; then
                                   "$MTP_LIBRARY_BIN" "$views" "$VPOD_SHARE" >> "$LOG" 2>&1 || :
                               fi
+                              sync 2>/dev/null || :
                             ) &
                             echo $! > "$MTP_INGEST_PID"
                         fi
