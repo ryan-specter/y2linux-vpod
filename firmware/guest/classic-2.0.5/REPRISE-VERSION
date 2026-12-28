@@ -24,6 +24,7 @@
     "usb-debug": "catalog usb-debug/v0.2.0",
     "voice-memos": "vPod build",
     "wifi": "vPod build",
+    "y2-radio": "vPod build",
     "youtube-music": "vPod build"
   },
   "extensions": {
@@ -36,7 +37,7 @@
     "equalizer": "def467cabba3246e937326033bc051a395f23de57e6986610822d98bf8b9c0a6",
     "eu-volume-limit": "ec911a338f0a3423b333ffaf4a0659589cc7182a7ee4c3aa5ff60f2b8a8d5ef1",
     "extension-info": "ad597d5a5deb52557fc5235d9558ce1a4e0008141cd14f0210a28e894613b16c",
-    "extension-manager": "265fc80039b8e768bc897aa1d9a0da5405709747c16261cfb3a90712514aa73b",
+    "extension-manager": "c1e881f927e5841215075ad71b6150cf43bea71e9232efdc4c9163edb8819426",
     "file-info": "082b2345b8f015dae678c3333cd1a16f1d51dac3bf2aaded195e322ef91cbe9a",
     "homebrew": "560689a853729921cb38c37bb3c64559e8e6b1fca1b99fd3a79e21456dda2638",
     "iap-auth-bypass": "844076c5ca6d9603dae4ccfbe802ff924537be287dd50538ea5122e9b4c9afd3",
@@ -47,7 +48,8 @@
     "usb-debug": "532be6cc5bd5652193d995975154cca3c4d2f07676256bb439bd3603b2ead28b",
     "voice-memos": "d61ae1a2ba63b457a3bd7c415e657bfb0d13670cecec2fb9b2b9571c84418b51",
     "wifi": "97e0513f84a7a751ce1e5bbf23737358dd1ef6fbd1b984b19a123683174ece84",
-    "youtube-music": "14ca37bc20b4d3cc9f0d94c1a85de821369a5f653a356458f786159e3be01817"
+    "y2-radio": "571f3b3168002364475465de6d50e1d4ae56aae71043c846941c803b5fd62504",
+    "youtube-music": "23ea1cb1f9d0b8085f1718835cd3be34e9e852c63af6fb44a34a5b863043522f"
   },
   "minimum_installer_version": "0.4.0",
   "tag": "v0.5.5",

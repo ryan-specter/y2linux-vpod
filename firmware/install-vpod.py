@@ -107,6 +107,7 @@ BUILT = [
     (POC / "podium-library", "usr/bin/podium-library", 0o755),
     (POC / "podium-msc", "usr/bin/podium-msc", 0o755),
     (POC / "podium-usb", "usr/bin/podium-usb", 0o755),
+    (POC / "podium-mtp-library", "usr/bin/podium-mtp-library", 0o755),
     (POC / "podium-update", "usr/bin/podium-update", 0o755),
     (POC / "podium-radio", "usr/bin/podium-radio", 0o755),
     (POC / "podium-radio-ctl", "usr/bin/podium-radio-ctl", 0o755),

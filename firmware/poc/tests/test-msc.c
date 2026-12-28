@@ -378,19 +378,112 @@ int main(void) {
     run_req_sense(&ctx, 2, sense);
     assert(sense[2] == SK_DATA_PROTECT && sense[12] == ASC_WRITE_PROTECTED);
 
-    /* 5. Eject via START STOP UNIT sets ejected-lun0 and TUR fails 02/3A/00 */
-    uint8_t eject_cdb[6] = { SCSI_START_STOP_UNIT, 0, 0, 0, 0x02, 0 }; /* LoEj=1, Start=0 */
-    assert(podium_msc_test_exec(&ctx, 0, eject_cdb, 6, NULL, 0, NULL, NULL) == 0);
+    /* 5. Eject via START STOP UNIT sets ejected-lun0 and TUR fails 02/3A/00.
+     * macOS sends Start=0 with LoEj=0 (0x00); Linux sends LoEj=1 (0x02). */
     char ej_file[PATH_MAX];
     snprintf(ej_file, sizeof(ej_file), "%s/ejected-lun0", tmpdir);
-    assert(access(ej_file, F_OK) == 0);
-
     uint8_t tur_cdb[6] = { SCSI_TEST_UNIT_READY, 0 };
+    uint8_t eject_cdb[6] = { SCSI_START_STOP_UNIT, 0, 0, 0, 0x02, 0 }; /* LoEj=1, Start=0 */
+    assert(podium_msc_test_exec(&ctx, 0, eject_cdb, 6, NULL, 0, NULL, NULL) == 0);
+    assert(access(ej_file, F_OK) == 0);
     assert(podium_msc_test_exec(&ctx, 0, tur_cdb, 6, NULL, 0, NULL, NULL) == 1);
     run_req_sense(&ctx, 0, sense);
     assert(sense[2] == SK_NOT_READY && sense[12] == ASC_MEDIUM_NOT_PRESENT);
 
-    /* Re-emit reassembled Checkpoint XML path for Python plistlib check if requested */
+    uint8_t load_cdb[6] = { SCSI_START_STOP_UNIT, 0, 0, 0, 0x01, 0 }; /* Start=1 */
+    assert(podium_msc_test_exec(&ctx, 0, load_cdb, 6, NULL, 0, NULL, NULL) == 0);
+    assert(access(ej_file, F_OK) != 0);
+    assert(podium_msc_test_exec(&ctx, 0, tur_cdb, 6, NULL, 0, NULL, NULL) == 0);
+
+    uint8_t mac_eject_cdb[6] = { SCSI_START_STOP_UNIT, 0, 0, 0, 0x00, 0 }; /* LoEj=0, Start=0 */
+    assert(podium_msc_test_exec(&ctx, 0, mac_eject_cdb, 6, NULL, 0, NULL, NULL) == 0);
+    assert(access(ej_file, F_OK) == 0);
+    assert(podium_msc_test_exec(&ctx, 0, tur_cdb, 6, NULL, 0, NULL, NULL) == 1);
+    run_req_sense(&ctx, 0, sense);
+    assert(sense[2] == SK_NOT_READY && sense[12] == ASC_MEDIUM_NOT_PRESENT);
+
+    /* 6. A short Classic checkpoint expands to the full guest Checkpoint.
+     * macOS AMPDevicesAgent fails to authenticate an iPod Classic served the
+     * 3115-byte identity-only XML (no AudioCodecs) in Alternative USB mode. */
+    {
+        char short_path[PATH_MAX], hfs_path[PATH_MAX];
+        snprintf(short_path, sizeof(short_path), "%s/classic-short.xml", tmpdir);
+        const char *short_xml =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<plist version=\"1.0\">\n<dict>\n"
+            "\t<key>FamilyID</key>\n\t<integer>11</integer>\n"
+            "\t<key>FireWireGUID</key>\n\t<string>000A2700AABBCCDD</string>\n"
+            "\t<key>ModelNumStr</key>\n\t<string>MB565</string>\n"
+            "\t<key>ProductType</key>\n\t<string>iPod Classic</string>\n"
+            "\t<key>SerialNumber</key>\n\t<string>TEST1234567</string>\n"
+            "\t<key>UpdaterFamilyID</key>\n\t<integer>38</integer>\n"
+            "\t<key>VisibleBuildID</key>\n\t<string>2.0.5</string>\n"
+            "\t<key>VolumeFormat</key>\n\t<string>FAT32</string>\n"
+            "</dict>\n</plist>\n";
+        int sfd = open(short_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        assert(sfd >= 0);
+        assert(write(sfd, short_xml, strlen(short_xml)) == (ssize_t)strlen(short_xml));
+        close(sfd);
+
+        msc_ctx_t cctx;
+        memset(&cctx, 0, sizeof(cctx));
+        copy_padded(cctx.vendor, 8, "Apple   ");
+        copy_padded(cctx.product, 16, "iPod            ");
+        copy_padded(cctx.rev, 4, "1.62");
+        snprintf(cctx.checkpoint_path, sizeof(cctx.checkpoint_path), "%s", short_path);
+        load_checkpoint(&cctx);
+        assert(cctx.checkpoint_len > 10000);
+        assert(cctx.checkpoint_len <= CHECKPOINT_MAX_BYTES);
+        char *full = malloc(cctx.checkpoint_len + 1);
+        assert(full != NULL);
+        memcpy(full, cctx.checkpoint, cctx.checkpoint_len);
+        full[cctx.checkpoint_len] = '\0';
+        assert(strstr(full, "<key>AudioCodecs</key>") != NULL);
+        assert(strstr(full, "<string>TEST1234567</string>") != NULL);
+        assert(strstr(full, "<string>000A2700AABBCCDD</string>") != NULL);
+        assert(strstr(full, "<key>VolumeFormat</key>\n<string>FAT32</string>") != NULL);
+        assert(checkpoint_page_count(&cctx) == 53);
+        free(full);
+
+        /* Without VolumeFormat, an HFS+ backing volume selects HFS+. */
+        snprintf(hfs_path, sizeof(hfs_path), "%s/classic-hfs.img", tmpdir);
+        int hfd = open(hfs_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        assert(hfd >= 0);
+        assert(ftruncate(hfd, 8192) == 0);
+        uint8_t hdr[2] = { 'H', '+' };
+        assert(pwrite(hfd, hdr, sizeof(hdr), 1024) == (ssize_t)sizeof(hdr));
+        close(hfd);
+        char nofmt_path[PATH_MAX];
+        snprintf(nofmt_path, sizeof(nofmt_path), "%s/classic-short-nofmt.xml", tmpdir);
+        const char *nofmt_xml =
+            "<plist><dict><key>ProductType</key><string>iPod Classic</string>"
+            "<key>FamilyID</key><integer>11</integer>"
+            "<key>SerialNumber</key><string>TEST1234567</string>"
+            "</dict></plist>";
+        int nfd = open(nofmt_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        assert(nfd >= 0);
+        assert(write(nfd, nofmt_xml, strlen(nofmt_xml)) == (ssize_t)strlen(nofmt_xml));
+        close(nfd);
+        msc_ctx_t hctx;
+        memset(&hctx, 0, sizeof(hctx));
+        copy_padded(hctx.vendor, 8, "Apple   ");
+        copy_padded(hctx.product, 16, "iPod            ");
+        snprintf(hctx.checkpoint_path, sizeof(hctx.checkpoint_path), "%s", nofmt_path);
+        char hspec[PATH_MAX + 16];
+        snprintf(hspec, sizeof(hspec), "%s:ipod", hfs_path);
+        assert(parse_lun_spec(&hctx, 0, hspec) == 0);
+        hctx.num_luns = 1;
+        load_checkpoint(&hctx);
+        full = malloc(hctx.checkpoint_len + 1);
+        assert(full != NULL);
+        memcpy(full, hctx.checkpoint, hctx.checkpoint_len);
+        full[hctx.checkpoint_len] = '\0';
+        assert(strstr(full, "<key>VolumeFormat</key>\n<string>HFS+</string>") != NULL);
+        free(full);
+        close(hctx.luns[0].fd);
+    }
+
+    /* Re-emit reassembled Checkpoint XML for Python plistlib check if requested */
     test_smart_commands(&ctx);
     const char *prefs_on = getenv("PODIUM_TEST_PREFS_ENABLED");
     const char *prefs_off = getenv("PODIUM_TEST_PREFS_DISABLED");

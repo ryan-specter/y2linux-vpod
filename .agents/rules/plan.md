@@ -15,6 +15,11 @@ goes wrong most often.
   `tools/usb-guest-check` with all five. What helps everybody goes back as a pull request.
 - **The player is shared** (section 7). Take `/data/podium/LOCK` before you stop a
   firmware, change USB or touch the card. Flashing needs the owner's word, each time.
+- **Battery and charging (hard rule, 2026-12-28).** Any change to power, charging,
+  battery UI, idle/sleep, runner/emulator ticks or USB sync must test battery drain
+  and charging status over Wi-Fi SSH (when off USB) or `power-journal.jsonl` (when on
+  USB), and check Iridium, the vPod guest and the guest's battery/Charged icon. See
+  `.agents/rules/battery.md` and `AGENTS.md` section 0b.
 - **Private things stay private.** No password, key, token, address or serial number in a
   tracked file, a note, a log or a picture.
 - **Making a firmware, an extension or a release?** Start with `docs/DEVELOPERS.md`.

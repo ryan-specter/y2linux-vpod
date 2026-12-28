@@ -4605,6 +4605,11 @@ static int32_t radio_data(uint32_t block)
     case 48: args[1] = (char *)"fm-open"; break;
     case 49: args[1] = (char *)"usb-cable-state"; break;
     case 50: args[1] = (char *)"usb-cable-answer"; break;
+    case 51: args[1] = (char *)"fm-power"; break;
+    case 52: args[1] = (char *)"fm-tune"; break;
+    case 53: args[1] = (char *)"fm-seek"; timeout = 6000; break;
+    case 54: args[1] = (char *)"fm-scan"; timeout = 30000; break;
+    case 55: args[1] = (char *)"fm-stations"; break;
     default: return -1;
     }
     /* Radio ops 1-18, 39 and 46-50 keep podium-radio-ctl. A C label does not skip

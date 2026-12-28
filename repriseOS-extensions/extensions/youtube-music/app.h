@@ -17,7 +17,8 @@ int app_list_there(void);
 void app_start(rv_extension_handle self);
 
 /* The handler for raw site 0, an event of the Games and Apps lists: when the chosen row
- * is this app, open the list screen "youtube-music" and count that as one opening. */
+ * is this app, open the list screen "youtube-music" and count that as one opening;
+ * when it is the Get More row, open the extension-manager page through its service. */
 uint32_t app_on_list_event(void *controller, void *event, const void *next);
 
 #endif

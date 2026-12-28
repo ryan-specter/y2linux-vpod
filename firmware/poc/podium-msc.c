@@ -44,6 +44,7 @@
 #include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include "checkpoint-classic.h"
 #include "fwguard.h"
 #include <sys/types.h>
 #include <time.h>
@@ -361,6 +362,131 @@ static void clear_sense(msc_lun_t *lun) {
     lun->sense_ascq = 0;
 }
 
+static ssize_t image_pread_all(int fd, void *buf, size_t count, uint64_t off);
+static size_t checkpoint_page_count(const msc_ctx_t *ctx);
+
+/* Find a scalar string/integer value for top-level XML key in a NUL-terminated
+ * checkpoint.  Returns 1 and fills the byte span of the value text. */
+static int ckpt_value_span(const char *xml, const char *key,
+                           size_t *vstart, size_t *vend,
+                           char *tag, size_t tagcap) {
+    char pat[96];
+    snprintf(pat, sizeof(pat), "<key>%s</key>", key);
+    const char *k = strstr(xml, pat);
+    if (!k) return 0;
+    const char *p = k + strlen(pat);
+    const char *nkey = strstr(p, "<key>");
+    const char *os = strstr(p, "<string>");
+    const char *oi = strstr(p, "<integer>");
+    const char *o = NULL;
+    const char *tag_name = NULL;
+    if (os && (!nkey || os < nkey) && (!oi || os < oi)) { o = os; tag_name = "string"; }
+    else if (oi && (!nkey || oi < nkey)) { o = oi; tag_name = "integer"; }
+    else return 0;
+    char close[16];
+    snprintf(close, sizeof(close), "</%s>", tag_name);
+    const char *v = o + strlen(tag_name) + 2;
+    const char *e = strstr(v, close);
+    if (!e) return 0;
+    *vstart = (size_t)(v - xml);
+    *vend = (size_t)(e - xml);
+    if (tag && tagcap) snprintf(tag, tagcap, "%s", tag_name);
+    return 1;
+}
+
+/* Replace a scalar value in xml with text[0..len), if the key exists with the
+ * same scalar tag.  Returns 1 when changed. */
+static int ckpt_set_text(char *xml, size_t *xmllen, size_t cap,
+                         const char *key, const char *text, size_t len) {
+    size_t vs, ve;
+    char tag[16];
+    if (!ckpt_value_span(xml, key, &vs, &ve, tag, sizeof(tag))) return 0;
+    size_t tail = *xmllen - ve;
+    size_t nlen = vs + len + tail;
+    if (nlen >= cap) return 0;
+    char *tmp = malloc(cap);
+    if (!tmp) return 0;
+    memcpy(tmp, xml, vs);
+    memcpy(tmp + vs, text, len);
+    memcpy(tmp + vs + len, xml + ve, tail);
+    memcpy(xml, tmp, nlen);
+    free(tmp);
+    *xmllen = nlen;
+    return 1;
+}
+
+/* True when the first iPod LUN's backing volume starts with an HFS+ header at
+ * +1024; FAT32 is the fallback.  Used only when the short Checkpoint omitted
+ * VolumeFormat (the captured 3115-byte identity file does). */
+static int ckpt_lun_is_hfs(msc_ctx_t *ctx) {
+    for (int i = 0; i < ctx->num_luns; i++) {
+        msc_lun_t *lun = &ctx->luns[i];
+        if (!lun->is_ipod || lun->fd < 0) continue;
+        uint8_t b[512];
+        if (image_pread_all(lun->fd, b, sizeof(b), lun->offset + 1024) == (ssize_t)sizeof(b) &&
+            (memcmp(b, "H+", 2) == 0 || memcmp(b, "HX", 2) == 0))
+            return 1;
+        if (image_pread_all(lun->fd, b, sizeof(b), lun->offset) == (ssize_t)sizeof(b) &&
+            memcmp(b + 0x52, "FAT32", 5) == 0)
+            return 0;
+    }
+    return 0;
+}
+
+/* macOS AMPDevicesAgent authenticates a Classic through the SCSI Checkpoint
+ * (EVPD 0xC0/0xC2+).  The 3115-byte captured SysInfoExtended carries identity
+ * fields only; without AudioCodecs and the rest, AMPDevicesAgent logs
+ * "audioCodecInfo->codecType != kUnknownDeviceAudioCodecType" and
+ * "RegisterIPodDevice failed (1138)", so Finder/Music never offers to sync in
+ * Alternative USB mode even though the volume mounts.  Serve the full 2.0.5
+ * Classic record the RepriseOS guest itself returns, with the active
+ * identity and volume format patched in from the short file. */
+static int checkpoint_expand_classic(msc_ctx_t *ctx) {
+    if (ctx->checkpoint_len == 0) return 0;
+    char *shortxml = malloc(ctx->checkpoint_len + 1);
+    if (!shortxml) return 0;
+    memcpy(shortxml, ctx->checkpoint, ctx->checkpoint_len);
+    shortxml[ctx->checkpoint_len] = '\0';
+    int short_is_full = strstr(shortxml, "<key>AudioCodecs</key>") != NULL;
+    int classic = strstr(shortxml, "iPod Classic") != NULL &&
+                  strstr(shortxml, "<key>FamilyID</key>") != NULL;
+    if (short_is_full || !classic) { free(shortxml); return 0; }
+
+    size_t len = strlen(CHECKPOINT_CLASSIC_TEMPLATE);
+    if (len >= CHECKPOINT_MAX_BYTES) { free(shortxml); return 0; }
+    char *full = malloc(CHECKPOINT_MAX_BYTES);
+    if (!full) { free(shortxml); return 0; }
+    memcpy(full, CHECKPOINT_CLASSIC_TEMPLATE, len + 1);
+
+    static const char *const keys[] = {
+        "SerialNumber", "FireWireGUID", "FamilyID", "UpdaterFamilyID",
+        "VisibleBuildID", "FireWireVersion", "ModelNumStr",
+        "usb_vid", "usb_pid", "VolumeFormat",
+    };
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        size_t s, e;
+        char stag[16], ttag[16];
+        if (!ckpt_value_span(shortxml, keys[i], &s, &e, stag, sizeof(stag))) continue;
+        size_t ts, te;
+        if (!ckpt_value_span(full, keys[i], &ts, &te, ttag, sizeof(ttag))) continue;
+        if (strcmp(stag, ttag) != 0) continue;
+        ckpt_set_text(full, &len, CHECKPOINT_MAX_BYTES, keys[i], shortxml + s, e - s);
+    }
+    /* VolumeFormat is not in the captured short file. */
+    if (!strstr(shortxml, "<key>VolumeFormat</key>")) {
+        const char *fmt = ckpt_lun_is_hfs(ctx) ? "HFS+" : "FAT32";
+        ckpt_set_text(full, &len, CHECKPOINT_MAX_BYTES, "VolumeFormat", fmt, strlen(fmt));
+    }
+    if (len >= CHECKPOINT_MAX_BYTES) { free(full); free(shortxml); return 0; }
+    memcpy(ctx->checkpoint, full, len);
+    ctx->checkpoint_len = len;
+    msc_log(ctx, "expanded Classic checkpoint to full SysInfoExtended (%zu bytes, %zu pages)",
+            len, checkpoint_page_count(ctx));
+    free(full);
+    free(shortxml);
+    return 1;
+}
+
 /* Load or reload the Apple Checkpoint SysInfoExtended XML file into RAM. */
 static void load_checkpoint(msc_ctx_t *ctx) {
     if (!ctx->checkpoint_path[0]) {
@@ -395,6 +521,7 @@ static void load_checkpoint(msc_ctx_t *ctx) {
     msc_log(ctx, "loaded checkpoint %s (%zu bytes, %zu pages)",
             ctx->checkpoint_path, got,
             got ? (got + CHECKPOINT_PAGE_CHUNK - 1) / CHECKPOINT_PAGE_CHUNK : 0);
+    if (got) (void)checkpoint_expand_classic(ctx);
 }
 
 /* Return the number of 248-byte Checkpoint EVPD pages currently available. */
@@ -1159,12 +1286,16 @@ static int scsi_prepare_cmd(msc_ctx_t *ctx, int lun_idx, const uint8_t *cdb,
     case SCSI_START_STOP_UNIT: {
         int loej = (cdb[4] & 0x02U) != 0;
         int start = (cdb[4] & 0x01U) != 0;
-        if (loej && !start) {
+        /* A host's eject is START STOP UNIT with Start=0. macOS sends
+         * CDB[4]=0x00 (LoEj=0, Stop Unit); Linux sends 0x02 (LoEj=1).
+         * Both end the host's use of the medium. Start=1 (0x01/0x03) is a
+         * load/start and keeps the medium present. */
+        if (!start) {
             if (lun->fd >= 0 && !lun->read_only) (void)fdatasync(lun->fd);
             lun->ejected = 1;
             state_sync_eject(ctx, lun_idx);
-            msc_log(ctx, "lun%d ejected by host", lun_idx);
-        } else if (start) {
+            msc_log(ctx, "lun%d ejected by host (LoEj %d, Start %d)", lun_idx, loej, start);
+        } else {
             if (lun->fd >= 0 && lun->num_blocks > 0) {
                 lun->ejected = 0;
                 /* The host writes iTunesPrefs before starting/ejecting a
@@ -1579,10 +1710,44 @@ static int align_bot_residue(int ep_in, int ep_out, msc_dir_t dir, uint32_t expe
     return 0;
 }
 
+/* Per-window throughput: one log line per 5 s of active block I/O, so a slow
+ * sync can be told apart from the USB transport, the backing store and FUA
+ * cache flushes without a per-command log. */
+struct msc_io_stats {
+    uint64_t since_ms, cmd_ns, disk_ns, fsync_ns;
+    uint64_t rd_bytes, wr_bytes, small_cmds;
+    uint32_t cmds, fua;
+};
+static struct msc_io_stats g_io_stats;
+
+static uint64_t msc_mono_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static void msc_stats_line(msc_ctx_t *ctx, uint64_t now_ns) {
+    uint64_t now_ms = now_ns / 1000000ULL;
+    if (!g_io_stats.since_ms) g_io_stats.since_ms = now_ms;
+    if (!g_io_stats.cmds || now_ms - g_io_stats.since_ms < 5000ULL) return;
+    uint64_t span_ms = now_ms - g_io_stats.since_ms;
+    msc_log(ctx, "io %u cmds (%llu small) in %llu ms: read %llu KiB, write %llu KiB, "
+            "cmd %llu ms, disk %llu ms, FUA %u / %llu ms",
+            g_io_stats.cmds, (unsigned long long)g_io_stats.small_cmds,
+            (unsigned long long)span_ms,
+            (unsigned long long)(g_io_stats.rd_bytes / 1024ULL),
+            (unsigned long long)(g_io_stats.wr_bytes / 1024ULL),
+            (unsigned long long)(g_io_stats.cmd_ns / 1000000ULL),
+            (unsigned long long)(g_io_stats.disk_ns / 1000000ULL),
+            g_io_stats.fua, (unsigned long long)(g_io_stats.fsync_ns / 1000000ULL));
+    g_io_stats = (struct msc_io_stats){ .since_ms = now_ms };
+}
+
 /* Main Bulk-Only Transport worker executing CBW -> Data -> CSW transactions. */
 static void run_bot_loop(msc_ctx_t *ctx) {
     uint8_t *io_buf = malloc(MSC_IO_BUF_SIZE);
     if (!io_buf) return;
+    g_io_stats = (struct msc_io_stats){ .since_ms = msc_mono_ns() / 1000000ULL };
 
     while (!ctx->stop) {
         if (ctx->reload_checkpoint) {
@@ -1606,6 +1771,7 @@ static void run_bot_loop(msc_ctx_t *ctx) {
             continue;
         }
 
+        uint64_t cmd_t0 = msc_mono_ns();
         uint32_t tag = le32_rd(cbw + 4);
         uint32_t xfer_len = le32_rd(cbw + 8);
         uint8_t flags = cbw[12];
@@ -1667,12 +1833,15 @@ static void run_bot_loop(msc_ctx_t *ctx) {
             while (done < target) {
                 size_t chunk = target - done;
                 if (chunk > MSC_IO_BUF_SIZE) chunk = MSC_IO_BUF_SIZE;
+                if (chunk < 32U * 1024U) g_io_stats.small_cmds++;
+                uint64_t disk_t0 = msc_mono_ns();
                 if (cmd_dir == DIR_IN) {
                     if (lun_pread_all(lun, io_buf, chunk, off + done) < 0) {
                         set_sense(lun, SK_MEDIUM_ERROR, ASC_READ_ERROR, 0x00);
                         io_err = 1;
                         break;
                     }
+                    g_io_stats.disk_ns += msc_mono_ns() - disk_t0;
                     if (ffs_write_exact(ctx->ep_in_fd, io_buf, chunk) < 0) {
                         io_err = 2;
                         break;
@@ -1682,17 +1851,26 @@ static void run_bot_loop(msc_ctx_t *ctx) {
                         io_err = 2;
                         break;
                     }
+                    disk_t0 = msc_mono_ns();
                     if (lun_pwrite_all(lun, io_buf, chunk, off + done) < 0) {
                         set_sense(lun, SK_MEDIUM_ERROR, ASC_WRITE_ERROR, 0x00);
                         io_err = 1;
                         break;
                     }
+                    g_io_stats.disk_ns += msc_mono_ns() - disk_t0;
                 }
                 done += (uint32_t)chunk;
             }
             if (io_err == 2) continue;
             if (io_err == 1) csw_status = BOT_CSW_FAIL;
-            else if (cmd_dir == DIR_OUT && (cdb[1] & 0x08U)) (void)fdatasync(lun->fd);
+            else if (cmd_dir == DIR_OUT && (cdb[1] & 0x08U)) {
+                uint64_t fs_t0 = msc_mono_ns();
+                (void)fdatasync(lun->fd);
+                g_io_stats.fsync_ns += msc_mono_ns() - fs_t0;
+                g_io_stats.fua++;
+            }
+            if (cmd_dir == DIR_IN) g_io_stats.rd_bytes += done;
+            else g_io_stats.wr_bytes += done;
             state_touch_io(ctx);
             if (align_bot_residue(ctx->ep_in_fd, ctx->ep_out_fd, host_dir,
                                   xfer_len, done, mp, io_buf, &residue) < 0) {
@@ -1706,6 +1884,10 @@ static void run_bot_loop(msc_ctx_t *ctx) {
         put_le32(csw + 8, residue);
         csw[12] = csw_status;
         (void)ffs_write_exact(ctx->ep_in_fd, csw, sizeof(csw));
+        uint64_t cmd_t1 = msc_mono_ns();
+        g_io_stats.cmds++;
+        g_io_stats.cmd_ns += cmd_t1 - cmd_t0;
+        msc_stats_line(ctx, cmd_t1);
     }
     free(io_buf);
 }

@@ -3,8 +3,10 @@
 # syncs via the hidden vault + working-copy architecture.
 #
 # Scenarios tested:
-#   0. Fresh non-native build vaults player-downloaded originals into
-#      .iridium-originals/ and writes db.stamp so even Sync 1 cannot lose them.
+#   0. Fresh non-native build vaults player-downloaded originals (Music/YTMusic)
+#      into .iridium-originals/ and writes db.stamp so even Sync 1 cannot lose
+#      them. Songs that came from a computer (Audiobooks/, plain /Music/) are
+#      NOT vaulted.
 #   1. Three consecutive Finder syncs (each writing a new 0xf4/0x75 iTunesDB
 #      with updated tracks/play counts/playlists/smart playlists AND deleting
 #      the working copies on disk, including removing Music/YTMusic/):
@@ -406,20 +408,20 @@ python3 "$tmp/dbtool.py" seed_media "$tmp" "$signer" "$GUID"
 run_lib --views "$tmp/views" > "$tmp/out0.txt" || fail "initial build failed"
 [ -f "$vault/Music/YTMusic/Downloaded.m4a" ] || fail "Downloaded.m4a not vaulted before Sync 1"
 [ -f "$vault/Music/YTMusic/VoiceNote.wav" ] || fail "VoiceNote.wav not vaulted before Sync 1"
-[ -f "$vault/Audiobooks/Chapter1.m4a" ] || fail "Chapter1.m4a not vaulted before Sync 1"
+[ ! -e "$vault/Audiobooks/Chapter1.m4a" ] || fail "Audiobooks file was vaulted but is not a device download"
 [ -f "$vault/db.stamp" ] || fail "db.stamp missing after initial build"
 
 # 1. Three consecutive Finder syncs: each deletes BOTH DB entries AND working files.
-ALL_PLAYER=":Audiobooks:Chapter1.m4a,:Music:YTMusic:Downloaded.m4a,:Music:YTMusic:VoiceNote.wav"
+ALL_PLAYER=":Music:YTMusic:Downloaded.m4a,:Music:YTMusic:VoiceNote.wav"
 for phase in 1 2 3; do
     python3 "$tmp/dbtool.py" finder_sync "$tmp" "$signer" "$GUID" "$phase"
     [ ! -e "$tmp/disk/Music/YTMusic/Downloaded.m4a" ] || fail "fixture did not remove working copy in sync $phase"
     run_lib --views "$tmp/views" > "$tmp/sync${phase}.txt" || fail "sync $phase merge failed"
-    grep -q "merged 3 track(s) into native iTunesDB" "$tmp/sync${phase}.txt" \
-        || fail "sync $phase expected 3 merged tracks, got: $(cat "$tmp/sync${phase}.txt")"
+    grep -q "merged 2 track(s) into native iTunesDB" "$tmp/sync${phase}.txt" \
+        || fail "sync $phase expected 2 merged tracks, got: $(cat "$tmp/sync${phase}.txt")"
     [ -f "$tmp/disk/Music/YTMusic/Downloaded.m4a" ] || fail "Downloaded.m4a not restored in sync $phase"
     [ -f "$tmp/disk/Music/YTMusic/VoiceNote.wav" ] || fail "VoiceNote.wav not restored in sync $phase"
-    [ -f "$tmp/disk/Audiobooks/Chapter1.m4a" ] || fail "Chapter1.m4a not restored in sync $phase"
+    [ ! -e "$tmp/disk/Audiobooks/Chapter1.m4a" ] || fail "computer-added Audiobooks file came back in sync $phase"
     python3 "$tmp/dbtool.py" verify "$tmp" "$signer" "$GUID" "$phase" "$ALL_PLAYER"
 
     # Idempotency right after each sync: the next pass does not even look, and
@@ -444,17 +446,17 @@ run_lib > "$tmp/del.txt" || fail "owner deletion run failed"
 grep -q "removed 1 deleted track(s) from native iTunesDB" "$tmp/del.txt" \
     || fail "expected deletion prune message, got: $(cat "$tmp/del.txt")"
 [ ! -e "$vault/Music/YTMusic/VoiceNote.wav" ] || fail "vault original survived owner deletion"
-python3 "$tmp/dbtool.py" verify_only "$tmp" "$signer" "$GUID" 6 \
-    ":Audiobooks:Chapter1.m4a,:Music:YTMusic:Downloaded.m4a" ":Music:YTMusic:VoiceNote.wav"
+python3 "$tmp/dbtool.py" verify_only "$tmp" "$signer" "$GUID" 5 \
+    ":Music:YTMusic:Downloaded.m4a" ":Audiobooks:Chapter1.m4a,:Music:YTMusic:VoiceNote.wav"
 
 python3 "$tmp/dbtool.py" finder_sync "$tmp" "$signer" "$GUID" 4
 run_lib > "$tmp/sync4.txt" || fail "sync 4 after deletion failed"
-grep -q "merged 2 track(s) into native iTunesDB" "$tmp/sync4.txt" \
-    || fail "sync 4 expected 2 merged tracks, got: $(cat "$tmp/sync4.txt")"
+grep -q "merged 1 track(s) into native iTunesDB" "$tmp/sync4.txt" \
+    || fail "sync 4 expected 1 merged track, got: $(cat "$tmp/sync4.txt")"
 [ ! -e "$tmp/disk/Music/YTMusic/VoiceNote.wav" ] || fail "deleted song came back after sync 4"
 [ ! -e "$vault/Music/YTMusic/VoiceNote.wav" ] || fail "deleted vault original came back"
 python3 "$tmp/dbtool.py" verify "$tmp" "$signer" "$GUID" 4 \
-    ":Audiobooks:Chapter1.m4a,:Music:YTMusic:Downloaded.m4a"
+    ":Music:YTMusic:Downloaded.m4a"
 
 # 3. Low free space: new download is kept in vault, NOT copied back, NOT in iTunesDB, clear stderr.
 python3 "$tmp/dbtool.py" make_wav "$tmp" "$signer" "$GUID" "$tmp/disk/Music/YTMusic/LowSpace.wav"
@@ -468,8 +470,8 @@ env PODIUM_LIBRARY_MAX_FREE_BYTES=1024 "$tmp/podium-library" --in-place \
 [ ! -e "$tmp/disk/Music/YTMusic/LowSpace.wav" ] || fail "low-space run should not copy working file"
 grep -q "low space: kept Music/YTMusic/LowSpace.wav in vault" "$tmp/low.err" \
     || fail "low-space warning missing on stderr: $(cat "$tmp/low.err")"
-python3 "$tmp/dbtool.py" verify_only "$tmp" "$signer" "$GUID" 6 \
-    ":Audiobooks:Chapter1.m4a,:Music:YTMusic:Downloaded.m4a" ":Music:YTMusic:LowSpace.wav"
+python3 "$tmp/dbtool.py" verify_only "$tmp" "$signer" "$GUID" 5 \
+    ":Music:YTMusic:Downloaded.m4a" ":Music:YTMusic:LowSpace.wav"
 
 # Once space returns (even with unchanged iTunesDB), LowSpace.wav is NOT treated as deleted:
 # it is restored from the vault and merged cleanly.
@@ -477,17 +479,24 @@ run_lib > "$tmp/recover.txt" || fail "post-low-space recovery run failed"
 grep -q "merged 1 track(s) into native iTunesDB" "$tmp/recover.txt" \
     || fail "expected LowSpace.wav to merge once space returned, got: $(cat "$tmp/recover.txt")"
 [ -f "$tmp/disk/Music/YTMusic/LowSpace.wav" ] || fail "LowSpace.wav not restored after space returned"
-python3 "$tmp/dbtool.py" verify_only "$tmp" "$signer" "$GUID" 7 \
-    ":Audiobooks:Chapter1.m4a,:Music:YTMusic:Downloaded.m4a,:Music:YTMusic:LowSpace.wav"
+python3 "$tmp/dbtool.py" verify_only "$tmp" "$signer" "$GUID" 6 \
+    ":Music:YTMusic:Downloaded.m4a,:Music:YTMusic:LowSpace.wav"
 
-# 4. Without any GUID, a new download must NOT leave an unsigned native DB.
+# 4. Without any GUID, a new download must NOT leave an unsigned native DB;
+#    the pass fails so the watcher retries once the player's GUID is there.
 cp "$db" "$tmp/before_noguid.db"
 rm -f "$tmp/disk/iPod_Control/Device/SysInfo"
 python3 "$tmp/dbtool.py" make_wav "$tmp" "$signer" "$GUID" "$tmp/disk/Music/YTMusic/NoGuid.wav"
-run_lib > "$tmp/noguid.txt" 2>"$tmp/noguid.err" || fail "no-guid run failed"
+rc=0
+run_lib > "$tmp/noguid.txt" 2> "$tmp/noguid.err" || rc=$?
+[ "$rc" -eq 1 ] || fail "no-guid run returned $rc, not 1"
 cmp -s "$db" "$tmp/before_noguid.db" || fail "native DB was modified without a GUID"
-grep -q "preserved native iTunesDB" "$tmp/noguid.txt" || fail "no-guid run did not report preserved"
+grep -q "no GUID; cannot re-sign merged native iTunesDB" "$tmp/noguid.err" \
+    || fail "no-guid warning missing: $(cat "$tmp/noguid.err")"
+grep -q "not in the native iTunesDB; will try again" "$tmp/noguid.err" \
+    || fail "waiting song not reported: $(cat "$tmp/noguid.err")"
 [ -f "$vault/Music/YTMusic/NoGuid.wav" ] || fail "NoGuid.wav not kept safe in vault"
+[ ! -f "$tmp/manifest.sig" ] || fail "a done mark stayed after the waiting pass"
 
 # 5. A song record of an older build (0xf4 bytes) is brought to full length by
 # the repair every guest start runs, and the result is signed.

@@ -956,6 +956,27 @@ do_sync() {
     fi
 
     prepare_dirs "$mnt"
+    # Files a computer drops at the root of the vPod volume over MTP (or a file
+    # manager) enter the library through the same ingest path and land in Music/,
+    # so Rockbox sees them and the iPod database lists them on this pass.
+    for _drop in "$mnt"/*; do
+        [ -f "$_drop" ] || continue
+        case "$(basename "$_drop" | tr 'A-Z' 'a-z')" in
+        *.mp3|*.m4a|*.m4b|*.wav|*.mp4|*.m4v)
+            mv -f "$_drop" "$mnt/Add-to-iPod/" 2>/dev/null || :
+            ;;
+        esac
+    done
+    # A computer may also drop audio inside a new folder (not only the root,
+    # Music/ or iPod_Control/Music). Move every audio file from those folders
+    # into Add-to-iPod too, so it reaches Music/ and the database on this pass.
+    find "$mnt" -type f \( -iname '*.mp3' -o -iname '*.m4a' -o -iname '*.m4b' -o -iname '*.wav' \) 2>/dev/null |
+    while IFS= read -r _drop; do
+        case "$_drop" in
+        "$mnt/Music/"*|"$mnt/Audiobooks/"*|"$mnt/iPod_Control/"*|"$mnt/Add-to-iPod/"*|"$mnt/Library/"*) continue ;;
+        esac
+        mv -f "$_drop" "$mnt/Add-to-iPod/" 2>/dev/null || :
+    done
     _vol_fs=$(volume_fs "$(offset 2>/dev/null)" 2>/dev/null || :)
     # First shared-library start: move the owner's free-range card music onto
     # the vPod volume when the volume has no music yet. The folder disk used

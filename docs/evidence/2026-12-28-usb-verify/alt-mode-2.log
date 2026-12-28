@@ -1,0 +1,41 @@
+start 2026-12-28T13:27:31Z
+/dev/disk5 on /Volumes/RYAN'S Y2 (msdos, local, nodev, nosuid, noowners, noatime, fskit)
+alt write 32 MiB incl fsync: 28.84 MB/s (1.16s)
+=== eject (alt) ===
+Disk /Volumes/RYAN'S Y2 ejected
+eject_rc=0
+Discord
+Macintosh HD
+Neo98
+Recovery
+=== usbd tail ===
+2026-12-28 13:26:15 the guest did not show Charge or Sync; entering disk mode
+2026-12-28 13:26:16 computer connected: disk mode (ipod) on /dev/mmcblk1p2
+podium-usb: the computer sees iPod Classic (0x05ac:0x1261)
+podium-usb: the USB network is out ecm.usb0: an iPod's port has no network interface
+podium-usb: /dev/mmcblk1p2 is on USB as ipod's disk
+2026-12-28 13:27:38 host ejected the iPod volume; staying in disk mode until the cable is out
+=== msc tail ===
+1798463659.022 Get Max LUN -> 0
+1798463763.394 lun0 ejected by host
+1798463912.218 ffs unbind
+1798464399.120 loaded checkpoint /data/podium/checkpoint.xml (3115 bytes, 13 pages)
+1798464399.219 ffs bind
+1798464399.452 ffs enable (maxpacket=512)
+1798464399.463 Get Max LUN -> 0
+1798464457.777 lun0 ejected by host
+=== eject marker ===
+-rw-r--r--    1 root     root             2 Dec 28 13:27 /run/podium-msc/ejected-lun0
+=== cable state ===
+ask	0
+pref	linux
+answer	
+phase	ejecting
+progress	100
+battery	85
+=== pids ===
+2403: /bin/sh /usr/bin/podium-usbd 
+5771: /usr/bin/podium-msc --ffs /dev/ffs-ipod --state /run/podium-msc --vendor Apple    --product iPod             --rev 1.62 --serial 8M8371TA2C7 --guid 000A2700137F2820 --lun /dev/mmcblk1p2:offset=16777216:size=116459044864:sector=4096:ipod --checkpoint /data/podium/checkpoint.xml 
+8697: sh -c echo "=== usbd tail ==="; tail -6 /data/podium/logs/usbd.log; echo "=== msc tail ==="; tail -8 /data/podium/logs/msc.log; echo "=== eject marker ==="; ls -l /run/podium-msc/ejected-lun0 2>/dev/null; echo "=== cable state ==="; podium-radio-ctl usb-cable-state; echo "=== pids ==="; for p in /proc/[0-9]*; do c=$(tr "\0" " " < $p/cmdline 2>/dev/null); case "$c" in *podium-emulator*|*runner-y2*|*podium-conduit*|*podium-usbd*|*podium-msc*) echo "${p##*/}: $c";; esac; done 
+panel-shot: docs/evidence/2026-12-28-usb-verify/panel-alt-after-eject.png (480x360)
+end 2026-12-28T13:27:46Z

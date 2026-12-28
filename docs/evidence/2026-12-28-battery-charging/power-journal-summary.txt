@@ -1,0 +1,44 @@
+Y2 power journal summary, copied from /data/system/platform/power-journal.jsonl on 2026-12-28 12:47Z
+215 snapshot records, 2026-12-27 22:02:45Z .. 2026-12-28 12:46:37Z (14.73 h)
+Host: Innioasis Y2, Buildroot Y2Linux 1.0.0-beta.9.3.71-iridium.12 (still running on the Y2; r16 not flashed)
+
+Discharge interval (cable out):
+  2026-12-28 09:10:28Z  92%  Discharging  4,043,408 uV  remaining 1,194,700 uAh
+  2026-12-28 11:05:34Z  52%  Discharging  3,707,226 uV  remaining   670,059 uAh
+  elapsed 1.918 h (1 h 55 min)
+  drop 40 percentage points = 20.85 %/h
+  remaining_uah_estimate drop 524,641 uAh = 273.5 mA average
+  environment in snapshots: state Normal, backlight 0, USB controller "not attached",
+  radios unblocked (wlan/bluetooth) and Wi-Fi SSH used for the session.
+
+Charge interval:
+  2026-12-27 22:22:13Z  45% Charging
+  2026-12-28 02:25:39Z  95% Charging
+  elapsed 4.057 h; 50 points = 12.3 %/h average.
+  2026-12-28 02:25Z..09:03Z: gauge holds at 95% while kernel charger alternates
+  HOLD/Not charging (70 mA ceiling, /data/podium/logs/charge.log) and
+  CONSTANT_CURRENT/Charging (650 mA) about every 17 minutes. Voltage 4.01-4.14 V.
+  full_latched stayed false in every journal snapshot; status never became "Full".
+  /run/podium/charged: set 00:08:29Z by podium-charge ("end voltage reached"),
+  cleared 09:10:29Z on cable removal. It was present through the 95% HOLD cycles,
+  but /run/y2/power.json percent stayed 92-95 and the current Iridium/guest code
+  required percent >= 100 for the plug icon, so the plug was not shown.
+
+Live read-only sample 2026-12-28 13:06Z (USB attached, not flashed):
+  /run/y2/power.json battery: percent 79, status Charging, charging true,
+    full_latched false, voltage_uv 4,058,789, remaining_uah_estimate 1,024,184
+  /sys/class/power_supply/BAT0/charging_state:
+    phase=CONSTANT_CURRENT source=2 charge_limit_ua=650000, full=0, finish=0
+  /run/podium/charged: absent (not at end voltage)
+  /run/y2/power.json state Normal, voltage_uv 4,058,789
+  /sys/class/power_supply/BAT0/uevent: STATUS=Charging, PRESENT=1,
+    VOLTAGE_NOW=3,917,902 (earlier 12:37Z sample), CHARGE_BEHAVIOUR=auto
+  /data/system/platform/battery-ui.json: {"schema":1,"ui_percent":67,"anchor_percent":null}
+    (at 12:46Z, when power.json percent was 64)
+  thermal zones at 13:06Z: pmic-thermal 58,579 mC, cpu-thermal 61,000 mC
+  /proc/loadavg at 12:43Z: 1.79 1.96 1.87
+
+Note: /sys/class/power_supply/BAT0 has no capacity, charge_now or current_now
+attributes on this kernel; the calibrated state comes from /run/y2/power.json.
+The current USB-connected state cannot measure unplugged drain; the discharge
+above is the last real cable-out interval in the platform journal.

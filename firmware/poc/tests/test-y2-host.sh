@@ -99,7 +99,7 @@ vol="$tmp/vol"
 seed="$tmp/seed"
 games="$tmp/games"
 mkdir -p "$tmp/bin" "$vol/Reprise/Extensions" "$seed" "$games"
-for id in wifi bluetooth youtube-music fm-radio extension-manager power-off reprise-update usb-sync-charge dsp; do
+for id in wifi bluetooth youtube-music y2-radio extension-manager power-off reprise-update usb-sync-charge dsp; do
     printf '%s\n' "$id" > "$seed/$id.rvx"
 done
 cat > "$tmp/bin/iridium-vpod" <<STUB
@@ -110,7 +110,17 @@ umount) rm "\$2" && mkdir "\$2" ;;
 esac
 STUB
 printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/pidof"
+cat > "$tmp/bin/sha256sum" <<'STUB'
+#!/bin/sh
+case "$*" in
+*fm-radio.rvx) echo "92aa60f7209103ae995de3fb1648e6cef59bde3f21c3512baf70eaacaee2cced  $2"; exit 0 ;;
+esac
+exit 1
+STUB
 chmod 755 "$tmp/bin"/*
+# A card from before 2026-12-28 still holds the retired fm-radio launcher;
+# Y2 Radio must replace it instead of leaving both Radio rows on the card.
+printf 'old Classic Radio launcher\n' > "$vol/Reprise/Extensions/fm-radio.rvx"
 
 run_sync() {
     PATH="$tmp/bin:$PATH" IRIDIUM_VPOD="$tmp/bin/iridium-vpod" \
@@ -121,7 +131,7 @@ run_sync() {
 }
 
 run_sync apply
-for id in wifi bluetooth youtube-music fm-radio extension-manager power-off reprise-update usb-sync-charge; do
+for id in wifi bluetooth youtube-music y2-radio extension-manager power-off reprise-update usb-sync-charge; do
     [ "$(cat "$vol/Reprise/Data/Extensions/$id/.y2" 2>/dev/null)" = 1 ] ||
         fail "$id is not marked as a Y2 host extension"
 done
@@ -129,7 +139,11 @@ done
     fail "DSP was marked as a Y2-only extension"
 [ -f "$vol/Reprise/Extensions/dsp.rvx" ] ||
     fail "DSP was not installed by sync apply"
-echo "PASS: sync apply marks host extensions"
+[ -f "$vol/Reprise/Extensions/y2-radio.rvx" ] ||
+    fail "Y2 Radio was not installed by sync apply"
+[ ! -e "$vol/Reprise/Extensions/fm-radio.rvx" ] ||
+    fail "the retired fm-radio extension was not removed"
+echo "PASS: sync apply marks host extensions and retires fm-radio"
 
 rm -f "$vol/Reprise/Data/Extensions/wifi/.y2"
 run_sync ensure

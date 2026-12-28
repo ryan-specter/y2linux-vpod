@@ -10,6 +10,7 @@
  * Extras and the separate Game Installer. */
 
 #include "app.h"
+#include "apps_list.h"
 #include "host.h"
 #include "job.h"
 #include "online.h"
@@ -811,32 +812,39 @@ static const struct rv_menu_entry entries[] = {
                   .pane = RV_PANE(.bitmap = RV_BITMAP("extras"))),
 };
 
-static const struct rv_hook hooks[] = {
-    RV_HOOK_FILTER(RV_RAW_SITE(0), extras_app_list_event),
-};
+/* YouTube Music owns the single exclusive Games/Apps list hook and calls this
+ * service to open Get More for the "get-more" row. The Extras row is the
+ * fallback for an iPod without the Homebrew extension's Apps list. */
+static void open_get_more(void)
+{
+    if (!host_here()) {
+        extras_say_y2_only();
+        return;
+    }
+    rv_ui_push(self, "extras", NULL);
+}
 
-/* Get More is a row in the stock Games and Apps lists, which open its
- * confirmation page through the list hook. The Extras row is the fallback
- * for an iPod without the Homebrew extension's Apps list. */
+static const struct apps_list_service apps_list_service = { open_get_more };
+
 static const struct rv_descriptor in_apps = {
     .size = sizeof in_apps,
+    .service = &apps_list_service,
     RV_SCREENS(screens),
-    RV_HOOKS(hooks),
 };
 
 static const struct rv_descriptor in_extras = {
     .size = sizeof in_extras,
+    .service = &apps_list_service,
     RV_SCREENS(screens),
-    RV_HOOKS(hooks),
     RV_ENTRIES(entries),
 };
 
-/* A real iPod Classic: no menu row and no app package, but keep the hook so
+/* A real iPod Classic: no menu row and no app package, but keep the service so
  * a stale Get More app row still opens the compatibility message. */
 static const struct rv_descriptor extension_off = {
     .size = sizeof extension_off,
+    .service = &apps_list_service,
     RV_SCREENS(screens),
-    RV_HOOKS(hooks),
 };
 
 const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)

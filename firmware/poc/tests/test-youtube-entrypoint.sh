@@ -18,12 +18,13 @@ chmod +x "$tmp/iridium-youtube"
 
 cc -std=gnu99 -O2 -Wall -Wextra -I"$here/.." \
     "$here/../podium-radio.c" -lm -lpthread -o "$tmp/podium-radio"
-# The Quick Menu starts on FM and lists: FM, USB, Advanced, Bluetooth, Wi-Fi,
-# Wireless audio, YouTube Music, Music plays on, Done. Six downs reach
-# YouTube Music; the final s selects it.  Keep this count in step with the row
-# order: a shifted row would otherwise run another action and the
-# entry-point test would silently stop testing the native screen.
-PODIUM_RADIO_TEST="$tmp/frames" PODIUM_RADIO_KEYS=dddddds \
+# In the test environment there is no radio control helper, so no FM row:
+# USB, Wi-Fi, Bluetooth, Output, Wireless Audio, YouTube Music, Get More, then
+# the power rows and Advanced. Five downs reach YouTube Music; the final s
+# selects it. Keep this count in step with the row order: a shifted row would
+# otherwise run another action and the entry-point test would silently stop
+# testing the native screen.
+PODIUM_RADIO_TEST="$tmp/frames" PODIUM_RADIO_KEYS=ddddds \
 IRIDIUM_YOUTUBE_BIN="$tmp/iridium-youtube" RADIO_YT_LOG="$log" \
     "$tmp/podium-radio"
 

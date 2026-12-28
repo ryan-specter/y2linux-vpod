@@ -1,0 +1,23 @@
+TS 1798458105
+2.51 2.63 2.80 2/161 8098
+63600
+1040000
+P 4575 618 948
+P 5151 6975 4679
+C0 2584040 12 3876395 12630383 43334 0 2636
+TS 1798458125
+2.58 2.64 2.80 7/163 10715
+63800
+1040000
+P 4575 642 1014
+P 5151 7455 4993
+C1 2585171 12 3877588 12635733 43335 0 2636
+ 1377     1  0.1       05:25 podium-conduit
+ 4575  1377  5.5       05:00 podium-emulator
+ 5150  4575  0.0       04:58 aplay
+ 5151  4575 41.6       04:58 runner-y2
+frames_read=42 presented=42 dropped=0 drop=none queued=42 done=42 busy=0 active=1 dark=0 lit=1 level=23 held=0 guest_off=0 radio=0 frame_age_ms=265316 present_age_ms=265305 input_age_ms=-1 frame_seen=1 seq=42 frame_hash=b0901964 presented_hash=b0901964 fb_hash=24ea83ec upscale=1 enhance=1
+input /dev/input/event6: y2-testkeys
+input /dev/input/event6: y2-testkeys
+input /dev/input/event6: y2-testkeys
+input /dev/input/event6: y2-testkeys

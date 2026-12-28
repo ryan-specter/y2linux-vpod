@@ -1929,10 +1929,9 @@ static void present_page(void);
 
 /* Quick Menu > USB: the two choices an owner makes about a computer, and
  * nothing else. Connect now presents the player to the computer on the cable
- * (after an eject, or a plug-in the port missed); Mode picks who answers it.
- * Default: the iPod software's own USB, while it keeps running. Alternative:
- * the iPod stops and Iridium presents the same iPod (serial, iTunesDB and
- * disk), its disk mounted whatever iTunes' Disk Use says. The port's readouts,
+ * (after an eject, or a plug-in the port missed); Mode cycles Default (the
+ * guest's own USB), Alternative (Linux's iPod disk) and MTP Sync (Charge or
+ * Connect, then MTP with the vPod volume and Library view). The port's readouts,
  * the accessory roles, the model identity and the raw disk exports are for
  * developers and live in Advanced > Development > USB details. */
 static void usb_page(void)
@@ -1946,10 +1945,18 @@ static void usb_page(void)
         out[0] = 0;
         ctl(out, sizeof(out), NULL, "usb-state", NULL, NULL);
         fields(out, f, 5);
-        int alt = strcmp(f[2], "linux") == 0;
+        const char *mode_lbl = !strcmp(f[2], "mtp") ? "MTP Sync"
+                             : !strcmp(f[2], "linux") ? "Alternative" : "Default";
+        const char *mode_next = !strcmp(f[2], "linux") ? "mtp"
+                               : !strcmp(f[2], "mtp") ? "guest" : "linux";
+        const char *mode_msg = !strcmp(f[2], "mtp")
+            ? "Default\n\nYour iPod keeps running and talks to the computer itself."
+            : !strcmp(f[2], "linux")
+            ? "MTP Sync\n\nChoose Connect when a computer asks: the iPod stops and the computer mounts the iPod volume with a library view over MTP."
+            : "Alternative\n\nYour iPod stops while a computer is connected, and Iridium shows its disk instead.";
 
         add(it, &n, 1, 'c', NULL, "Connect now");
-        add(it, &n, 1, 'm', alt ? "Alternative" : "Default", "Mode");
+        add(it, &n, 1, 'm', mode_lbl, "Mode");
 
         int k = choose("USB", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
@@ -1960,14 +1967,8 @@ static void usb_page(void)
                         "Your computer sees the iPod in a few seconds\n\n"
                         "Eject it there before you unplug it.", 3000);
         } else if (it[k].tag == 'm') {
-            if (act("USB", "Switching", NULL, "usb-prefer",
-                    alt ? "guest" : "linux", NULL))
-                message(IR_SYM_INFO, "USB",
-                        alt ? "Default\n\nYour iPod keeps running and talks to the "
-                              "computer itself."
-                            : "Alternative\n\nYour iPod stops while a computer is "
-                              "connected, and Iridium shows its disk instead.",
-                        3000);
+            if (act("USB", "Switching", NULL, "usb-prefer", mode_next, NULL))
+                message(IR_SYM_INFO, "USB", mode_msg, 3000);
         }
     }
 }
@@ -2328,15 +2329,30 @@ static void fm_read(struct fm_state *s)
         snprintf(s->capture, sizeof s->capture, "%.*s", (int)strcspn(p, "\r\n"), p);
 }
 
+#define FM_ALT_PROMPT_TEXT \
+    "Switch to Alt mode?\n\nMedia playback on your iPod stops and the iPod " \
+    "sleeps briefly while you listen to the radio."
+
+/* True when the tuner is already in Alt mode with the antenna jack in.
+ * Opening the FM player then needs no "Switch to Alt mode?" question. */
+static int fm_state_alt_ready(const struct fm_state *s)
+{
+    return s->available && s->jack && !strcmp(s->mode, "alt");
+}
+
 /* The question before FM radio takes the screen and stops the guest's
- * playback. Returns 1 when the owner agrees. */
+ * playback. Returns 1 when the owner agrees, or when Alt mode is already
+ * active with the tuner and jack ready (the Y2 Radio extension goes straight
+ * to the player). */
 static int fm_confirm(void)
 {
+    struct fm_state s;
+
     host_keep_awake = 1;
-    return fm_confirm_choice("FM Radio",
-                             "Switch to Alt mode?\n\nMedia playback on your iPod stops and the iPod "
-                             "sleeps briefly while you listen to the radio.",
-                             "Continue", "Back");
+    fm_read(&s);
+    if (fm_state_alt_ready(&s))
+        return 1;
+    return fm_confirm_choice("FM Radio", FM_ALT_PROMPT_TEXT, "Continue", "Back");
 }
 
 /* Quick Menu > FM Radio: the three-way Off / On / Alt choice. */
@@ -2357,10 +2373,10 @@ static void fm_mode_page(void)
     if (k < 0)
         return;
     if (it[k].tag == 'a') {
-        if (!fm_confirm_choice("FM Radio",
-                               "Switch to Alt mode?\n\nMedia playback on your iPod stops and the iPod "
-                               "sleeps briefly while you listen to the radio.",
-                               "Continue", "Back"))
+        /* Already Alt needs no switch question; any other mode does, because
+         * the guest stops while the tuner is handed over. */
+        if (strcmp(s.mode, "alt") != 0 &&
+            !fm_confirm_choice("FM Radio", FM_ALT_PROMPT_TEXT, "Continue", "Back"))
             return;
         out[0] = 0;
         if (ctl(out, sizeof out, NULL, "fm-mode", "alt", NULL) != 0 || ctl_error(out)) {
@@ -3775,7 +3791,8 @@ static void top_page(void)
         usb[0] = 0;
         ctl(usb, sizeof(usb), NULL, "usb-state", NULL, NULL);
         fields(usb, uf, 5);
-        add(it, &n, 1, 'U', strcmp(uf[2], "linux") == 0 ? "Alternative" : "Default", "USB");
+        add(it, &n, 1, 'U', strcmp(uf[2], "linux") == 0 ? "Alternative"
+                        : strcmp(uf[2], "mtp") == 0 ? "MTP Sync" : "Default", "USB");
         add(it, &n, 1, 'w', NULL, "Wi-Fi");
         add(it, &n, 1, 'b', NULL, "Bluetooth");
         add(it, &n, 1, 'a', route, "Output");

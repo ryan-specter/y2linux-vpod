@@ -10,7 +10,7 @@ This directory builds standalone Rockbox 4.0 plugins for the iPod Classic (`ipod
 | `power_off.rock` | Asks, shows Powering Off, then asks the host to stop the guest, unmount, and turn the Y2 off |
 | `report_bug.rock` | Report a Bug: QR code for the issue tracker and a second page for Discord with the short address and `Rockbox <version>`; Center or the wheel turns the page, Menu leaves |
 | `better_keyboard.rock` | Better Keyboard: a themed keyboard tray with the RepriseOS sets (abc, ABC, 123), lowercase `space`, `delete`, `Done` and a `More` key that opens Rockbox's own full keyboard. `bk_input()` in `better_keyboard.h` takes the same arguments as `kbd_input()`; `wi-fi.rock` and `youtube_music.rock` call it for passphrases and searches |
-| `fm_radio.rock` | FM Radio: asks the host for the FM state and opens Iridium's 1:1 Classic Radio screen when FM mode is Alt and the 3.5 mm antenna plug is in. Shows a short message when the plug is out, the tuner is missing, FM is off or On (native remote) mode is selected |
+| `fm_radio.rock` | FM Radio: a full-screen radio GUI in the current Rockbox theme's colours and font. It tunes the Y2 tuner and controls host FM audio while Rockbox keeps running, shows frequency, RDS, signal and stereo, and falls back to Iridium's Classic Radio screen on an older host |
 
 ## Design contract
 
@@ -39,22 +39,31 @@ Copy the built binaries (`build/wi-fi.rock`, `build/bluetooth.rock`, `build/yout
 
 ## FM Radio
 
-`fm_radio.rock` appears under **Plugins > Applications** as **FM Radio**. It uses
-hypercall `0x101` operations 46 (`fm-state`) and 48 (`fm-open`): when the host
-reports `jack=1`, `available=1` and `mode=alt`, `fm-open` creates
-`/run/podium/fm-request`; the front end asks for confirmation, stops the guest,
-runs Iridium's Classic Radio screen, and restarts the guest when the radio
-stops. With no plug it shows "FM radio needs 3.5 mm headphones" (the cable is
-the antenna); with no tuner it shows "No FM tuner was found"; with mode Off or
-On it points the owner at Alt in the Quick Menu.
+`fm_radio.rock` appears under **Plugins > Applications** as **FM Radio**. It
+draws a full-screen radio panel in the owner's Rockbox theme colours and
+current font (with the fixed font only if the theme font is too wide), and
+controls the Y2 tuner through hypercall `0x101` while Rockbox keeps running:
+
+- wheel: tune in 100 kHz steps
+- Select: tuner and host FM audio on/off
+- Left: seek down; hold Select: seek up
+- Menu: stop the radio and exit
+
+The host contract is `fm-state` (46), `fm-power` (51), `fm-tune` (52),
+`fm-seek` (53), `fm-audio` (56) and RDS (57); the runner also accepts the
+optional scan/station ops 54/55. The display shows the frequency, RDS station
+name and RadioText, signal bars, dBm and stereo/mono, with the theme's
+foreground/background colours. Without a 3.5 mm plug (the cable is the antenna)
+it shows "FM radio needs 3.5 mm headphones"; without a tuner "No FM tuner was
+found". On an older host that lacks the tuning ops, it falls back to `fm-open`
+(48), which asks the front end to run Iridium's Classic Radio screen instead.
 
 Stock Rockbox 4.0 for `ipod6g` has no native Radio screen: `ipod6g.h` keeps
 `CONFIG_TUNER IPOD_REMOTE_TUNER` commented out, the 4.0 zip has no
 `radio.rock`, and `apps/radio/radio.c` and `apps/iap/iap-lingo7.c` compile only
 when `CONFIG_TUNER` is set. A custom Rockbox build could enable that tuner
 driver (the cached source carries `iap-lingo7.c`), but this package does not
-patch Rockbox or change its update path; the plugin hands off to Iridium's
-Classic Radio screen instead.
+patch Rockbox or change its update path.
 
 ## Notes
 

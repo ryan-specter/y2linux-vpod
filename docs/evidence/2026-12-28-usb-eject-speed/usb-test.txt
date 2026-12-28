@@ -1,0 +1,32 @@
+Mon Dec 28 12:35:45 UTC 2026
+=== cleanup stale temp ===
+/dev/disk5s1   108Gi   4.7Gi   104Gi     5%       0     0     -   /Volumes/RYAN'S Y2
+=== write 32MiB -> /Volumes/RYAN'S Y2/.buffy-usb-speed-1798461345.tmp ===
+32+0 records in
+32+0 records out
+33554432 bytes transferred in 4.317040 secs (7772555 bytes/sec)
+real 4.33
+user 0.00
+sys 0.01
+-rwx------@ 1 ryan  staff    32M Dec 28 12:35 /Volumes/RYAN'S Y2/.buffy-usb-speed-1798461345.tmp
+=== read 32MiB ===
+32+0 records in
+32+0 records out
+33554432 bytes transferred in 0.002507 secs (13384296769 bytes/sec)
+real 0.00
+user 0.00
+sys 0.00
+=== remove temp ===
+=== macOS diskutil eject ===
+Disk /Volumes/RYAN'S Y2 ejected
+eject_rc=0
+Mon Dec 28 12:36:06 UTC 2026
+usb bridge: CBW op 0x1b START STOP cdbs 1b 00 00 00 03 00 (0 bytes); tag 4f030000
+usb bridge: CBW op 0x1b START STOP cdbs 1b 00 00 00 02 00 (0 bytes); tag 6a060000
+usb bridge: computer ejected the disk (START STOP UNIT LoEj 1 Start 0)
+usb bridge: CBW op 0x1b START STOP cdbs 1b 00 00 00 03 00 (0 bytes); tag 08000000
+usb bridge: CBW op 0x1b START STOP cdbs 1b 00 00 00 03 00 (0 bytes); tag 09000000
+udc=configured
+usb bridge: CBW op 0x28 lba 336 blocks 3 (12288 bytes); tag f8000000
+usb bridge: CBW op 0x28 lba 339 blocks 3 (12288 bytes); tag f9000000
+usb bridge: CBW op 0x28 lba 342 blocks 3 (12288 bytes); tag fa000000

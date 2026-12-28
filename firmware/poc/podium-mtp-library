@@ -1,0 +1,69 @@
+#!/bin/sh
+# podium-mtp-library: build the MTP "Library" folder from the tag views.
+#
+# The vPod data volume is a FAT/HFS filesystem shared with the guests, and the
+# Y2 MTP responder only serves regular files and directories inside its pinned
+# storage root (no symlinks, no nested mounts).  Copying the library for
+# Artists/Albums/Genres would double the music, so the Library folder holds
+# real directories with per-album / per-genre M3U8 playlists that point at the
+# one copy of each track under Music/ or iPod_Control/Music.  Playlist entries
+# are relative to the playlist file, so a host that mounts the storage root
+# resolves them without a device-specific absolute path.
+#
+# Usage: podium-mtp-library VIEWS SHARE
+#   VIEWS  the tag-view tree podium-library writes (Artists/, Album Artists/,
+#          Albums/, Genres/, ...), usually /data/podium/library-views or
+#          /data/music/views
+#   SHARE  the mounted vPod volume root (e.g. /media/internal/music)
+set -u
+
+views=${1:-}
+share=${2:-}
+[ -n "$views" ] && [ -n "$share" ] || {
+    echo "usage: podium-mtp-library VIEWS SHARE" >&2
+    exit 2
+}
+[ -d "$views" ] || exit 0
+[ -d "$share" ] || exit 1
+
+dest=$share/Library
+# Remove an old bind mount from a previous build, then start from a clean tree.
+umount "$dest" 2>/dev/null || :
+rm -rf "$dest" 2>/dev/null || :
+mkdir -p "$dest" 2>/dev/null || exit 1
+
+# Each symlink in the tag view becomes one line in its folder's Play.m3u8.
+# The relative path climbs from Library/<dir>/ back to the storage root, then
+# names the track under Music/ or iPod_Control/Music.
+find "$views" -type l 2>/dev/null | while IFS= read -r link; do
+    rel=${link#"$views"/}
+    [ "$rel" != "$link" ] || continue
+    dir=${rel%/*}
+    target=$(readlink "$link" 2>/dev/null) || continue
+    case "$target" in
+    "$share"/*) entry=${target#"$share"/} ;;
+    /run/iridium/vpod-sync/*) entry=${target#/run/iridium/vpod-sync/} ;;
+    /data/music/*) entry=${target#/data/music/} ;;
+    *) continue ;;
+    esac
+    up="../"
+    d=$dir
+    while [ -n "$d" ]; do
+        up="../$up"
+        case "$d" in
+        */*) d=${d%/*} ;;
+        *) d= ;;
+        esac
+    done
+    outdir="$dest/$dir"
+    mkdir -p "$outdir" 2>/dev/null || continue
+    printf '%s%s\n' "$up" "$entry" >> "$outdir/Play.m3u8" 2>/dev/null || :
+done
+
+# Keep each playlist in a stable order and drop duplicate lines.
+find "$dest" -name 'Play.m3u8' -type f 2>/dev/null | while IFS= read -r list; do
+    sort -u "$list" > "$list.tmp" 2>/dev/null && mv -f "$list.tmp" "$list" 2>/dev/null ||
+        rm -f "$list.tmp" 2>/dev/null || :
+done
+sync 2>/dev/null || :
+exit 0

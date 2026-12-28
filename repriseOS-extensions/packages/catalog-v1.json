@@ -77,7 +77,7 @@
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "0.6.0",
+          "version": "0.6.1",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -85,30 +85,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "extension-manager.rvx",
-            "sha256": "265fc80039b8e768bc897aa1d9a0da5405709747c16261cfb3a90712514aa73b",
-            "size": 19848
-          }
-        }
-      ]
-    },
-    {
-      "id": "fm-radio",
-      "name": "Radio",
-      "description": "Add the Radio row to the main menu and open Iridium FM Radio in Alt mode when headphones are plugged in.",
-      "author": "Ryan Specter",
-      "repository": "https://github.com/ryan-specter/y2linux-vpod",
-      "releases": [
-        {
-          "version": "0.1.0",
-          "api": "2.12",
-          "firmware_id": "660eb6ff",
-          "requires": [],
-          "prerelease": false,
-          "changelog": "Current vPod and Iridium build.",
-          "package": {
-            "url": "fm-radio.rvx",
-            "sha256": "92aa60f7209103ae995de3fb1648e6cef59bde3f21c3512baf70eaacaee2cced",
-            "size": 8892
+            "sha256": "c1e881f927e5841215075ad71b6150cf43bea71e9232efdc4c9163edb8819426",
+            "size": 20148
           }
         }
       ]
@@ -195,8 +173,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "usb-sync-charge.rvx",
-            "sha256": "5dba7022fce5a1de42da30f6f13147c79d73d58904ec8fbdeede0871c9e573e6",
-            "size": 33472
+            "sha256": "f8d6164e257c1b3a80973f5fc31f8c84b1eca7be403c9fefa41ef6bed6e3adb7",
+            "size": 33688
           }
         }
       ]
@@ -246,6 +224,28 @@
       ]
     },
     {
+      "id": "y2-radio",
+      "name": "Y2 Radio",
+      "description": "Show Apple's Radio screen on the Y2 and tune the Y2 FM hardware from its own controls, with no 30-pin Radio Remote needed.",
+      "author": "Ryan Specter",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.2.0",
+          "api": "2.12",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "y2-radio.rvx",
+            "sha256": "571f3b3168002364475465de6d50e1d4ae56aae71043c846941c803b5fd62504",
+            "size": 11828
+          }
+        }
+      ]
+    },
+    {
       "id": "youtube-music",
       "name": "YouTube Music",
       "description": "Search YouTube Music and download songs and playlists to this iPod.",
@@ -253,7 +253,7 @@
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "0.5.3",
+          "version": "0.5.4",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -261,8 +261,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "youtube-music.rvx",
-            "sha256": "14ca37bc20b4d3cc9f0d94c1a85de821369a5f653a356458f786159e3be01817",
-            "size": 35204
+            "sha256": "23ea1cb1f9d0b8085f1718835cd3be34e9e852c63af6fb44a34a5b863043522f",
+            "size": 35580
           },
           "linux": {
             "url": "linux/youtube-music.tar.gz",

@@ -1,0 +1,4 @@
+radio = "ラジオ"
+pane_caption = "FMラジオを聴く"
+fm_error = "ラジオを開けません"
+ok = "OK"

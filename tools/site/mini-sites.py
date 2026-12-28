@@ -462,8 +462,8 @@ The zip is built from the main [vPod Linux tree](https://github.com/ryan-specter
 ```sh
 git clone https://github.com/ryan-specter/y2linux-vpod.git
 cd y2linux-vpod
-# Y2Linux 1.0 Beta 9.3.71, radio firmware, Rockbox/PodBox/RockPod and Classic inputs
-tools/fetch-first-install-inputs baseline-324
+# Y2Linux 1.0 Beta 9.3.73, radio firmware, Rockbox/PodBox/RockPod and Classic inputs
+tools/fetch-first-install-inputs baseline-326
 # ARM binaries, host tools, RVX extensions and Rockbox plugin builds (Linux with the cross compiler)
 CROSS=arm-linux-gnueabihf- tools/build-poc.sh
 tools/build-rvx --sdk firmware/.cache/rvx-sdk/repriseos-rvx-sdk-2.21.0 \\
@@ -473,7 +473,7 @@ make -C firmware/rockbox-plugins rocks
 python3 tools/pack-own-extensions
 # Build this flavour (output: firmware/out/%(output)s)
 python3 firmware/make-flash-package.py --experience %(exp)s \\
-  --release firmware/.cache/ci-inputs/y2linux/Y2Linux-1.0.0-beta.9.3.71-first-install \\
+  --release firmware/.cache/ci-inputs/y2linux/Y2Linux-1.0.0-beta.9.3.73-first-install \\
   --radio-firmware firmware/.cache/ci-inputs/radiofw \\
   %(inputs)s \\
   --no-owner-key --out firmware/out
@@ -495,7 +495,7 @@ The builder reads every firmware payload from the tree or the fetched inputs: th
 - Report issues and open pull requests in the main project; a flavour repo only carries its release asset, site and this README. Full extension, payload, Rockbox add-on and release docs are in `docs/EXTENSIONS.md`, `docs/EXPERIENCES.md` and `docs/PREVIEW.md` in the main tree, and on the [developer page](https://ryan-specter.github.io/y2linux-vpod/developers/).
 ''' % {
         "exp": exp, "inputs": BUILD_INPUT[f["repo"]],
-        "output": "<Package>-1.0.0-beta.9.3.71-r1-first-flash.zip",
+        "output": "<Package>-1.0.0-beta.9.3.73-r1-first-flash.zip",
     }
     readme = '''# %(title)s
 

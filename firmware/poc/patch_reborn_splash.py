@@ -211,13 +211,14 @@ def _encode_rle(pixels: list[tuple[int, int, int]]) -> bytes:
 
 
 def _locate_sprite_table(data: bytes) -> tuple[int, int]:
-    """Find (table_off, payload_base) by validating all 19 sprite rows.
+    """Find (table_off, payload_base) by validating the whole sprite table.
 
-    Sprite 0's data length changes when the wordmark is branded, so matching
-    the original 13464-byte length is not enough: a repack may receive an
-    image that was already branded by an earlier build.  The first four
-    fields identify sprite 0; its data length is then checked against the RLE
-    payload itself.
+    The table has 19 sprites in older releases and 26 since the failure
+    reason lines were added.  Its count is not hard-coded: try each count and
+    keep the longest contiguous table whose RLE rows all decode to exactly
+    w*h pixels.  Sprite 0's data length changes when the wordmark is branded,
+    so the first four fields identify sprite 0 and its length is checked
+    against the payload itself.
     """
     # Sprite 0 is <HHHHII = (93, 110, 294, 76, 0, dlen).  The dlen field is
     # deliberately not part of the search: the patched value is shorter.
@@ -227,13 +228,16 @@ def _locate_sprite_table(data: bytes) -> tuple[int, int]:
         table_off = data.find(prefix, table_off)
         if table_off < 0:
             break
-        if table_off + 16 * 19 <= len(data):
-            dlen = struct.unpack_from("<I", data, table_off + 12)[0]
-            if 0 < dlen <= WORDMARK_SLOT_MAX and dlen % 4 == 0:
+        dlen = struct.unpack_from("<I", data, table_off + 12)[0]
+        if 0 < dlen <= WORDMARK_SLOT_MAX and dlen % 4 == 0:
+            best = None
+            for count in range(1, 65):
+                table_end = table_off + count * 16
+                if table_end > len(data):
+                    break
                 entries = [struct.unpack_from("<HHHHII", data, table_off + i * 16)
-                           for i in range(19)]
-                scan_start = table_off + 19 * 16
-                for base in range(scan_start, min(len(data), scan_start + 32)):
+                           for i in range(count)]
+                for base in range(table_end, min(len(data), table_end + 32)):
                     ok = True
                     for _, _, w, h, doff, length in entries:
                         chunk = data[base + doff : base + doff + length]
@@ -241,7 +245,11 @@ def _locate_sprite_table(data: bytes) -> tuple[int, int]:
                             ok = False
                             break
                     if ok:
-                        return table_off, base
+                        if best is None or count > best[2]:
+                            best = (table_off, base, count)
+                        break
+            if best is not None and best[2] >= 19:
+                return best[0], best[1]
         table_off += 1
     raise RuntimeError("could not find and verify the splash sprite table")
 

@@ -1266,21 +1266,37 @@ static int s5l_host_battery(int *percent, char *state) {
         if (v && *v >= '0' && *v <= '9') {
             int pct = atoi(v);
             char st;
+            const char *battery = strstr(json, "\"battery\"");
+            int charging = battery && (strstr(battery, "\"charging\":true") ||
+                                       strstr(battery, "\"status\":\"Charging\""));
+            int full = battery && (strstr(battery, "\"status\":\"Full\"") ||
+                                   (strstr(battery, "\"full_latched\":true") && !charging));
+            const char *vv = s5l_json_battery_field(json, "voltage_uv");
+            int uv = vv && *vv >= '0' ? atoi(vv) : -1;
+            const char *mark = getenv("PODIUM_CHARGED_MARK");
+            int mark_on = mark && *mark ? access(mark, F_OK) == 0
+                                        : !test_path && access("/run/podium/charged", F_OK) == 0;
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
             /* Classic charge UI 0x080498b8 returns Charged (3) when
              * 0x082b3094 reads GPIO pin 92 high, and Charging (1) when it
              * is low. Pin 92 follows batt_state 'c'. Charged is 100 % on a
              * cable; below that a charge source stays 'c' so the guest
-             * draws the bolt, not the plug. shortcut: kernel Not charging
-             * below 100 % still reports charging, until the gauge itself
-             * holds Full until 100 %. */
+             * draws the bolt, not the plug. A full pack or podium-charge's
+             * end-of-charge mark (with a high pack) is Charged at 100 %. */
             if (!cable)
                 st = 'u';
-            else if (pct >= 100)
-                st = 'f';
-            else
+            else if (pct >= 100 || full ||
+                     (mark_on && (pct >= 90 || uv >= 4000000))) {
+                if (!full && pct < 100 && !mark_on)
+                    st = 'c';
+                else {
+                    st = 'f';
+                    pct = 100;
+                }
+            } else {
                 st = 'c';
+            }
             *percent = pct;
             *state = st;
             return 0;
@@ -1480,6 +1496,26 @@ static void ro_ov_clear(void) {
     }
     ro_ov_dirty_head = ro_ov_dirty_tail = NULL;
     ro_ov_count = 0;
+}
+
+/* Drop cached overlay sectors without writing them back: a direct write to
+ * the same LBA range has already reached the backing store and must not be
+ * hidden by an older read-only or deferred entry. */
+static void ro_ov_drop(uint64_t lba, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+        struct ro_ov_ent **pp = &ro_ov_bucket[ro_ov_hash(lba + i)];
+        while (*pp) {
+            struct ro_ov_ent *e = *pp;
+            if (e->lba != lba + i) {
+                pp = &e->hnext;
+                continue;
+            }
+            *pp = e->hnext;
+            if (e->dirty) ro_ov_dirty_unlink(e);
+            free(e);
+            if (ro_ov_count) ro_ov_count--;
+        }
+    }
 }
 
 static void ro_ov_reset(void) {
@@ -6400,9 +6436,17 @@ static void s5l_ata_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
     const uint8_t *out = rb_root_write(lba, n, buf, &copy);
     if (getenv("DISK_RO_OVERLAY"))
         ro_ov_put(lba, n, out, 0);
-    else if (getenv("PODIUM_DISK_VIEW"))
-        ro_ov_put(lba, n, out, 1);     /* write-back: mirrored by the flush */
-    else {
+    else if (getenv("PODIUM_DISK_VIEW")) {
+        /* Write directly into the view's writable extents. A write-back
+         * cache here filled 128 MiB and then mirrored its 262,144 sectors one
+         * 512-byte pwrite at a time on the guest thread, holding a USB sync
+         * near 4 MB/s. A sector with no writable store stays in RAM so the
+         * guest still reads back what it wrote. */
+        if (mach_disk_write(lba, n, out) != 0)
+            ro_ov_put(lba, n, out, 0);
+        else
+            ro_ov_drop(lba, n);
+    } else {
         mach_disk_write(lba, n, out);
         ro_ov_put(lba, n, out, 0);
     }
@@ -8861,6 +8905,228 @@ static void guest_reply(uint32_t ptr, uint32_t cap, const char *text) {
     s5l8702_mem_write(ptr + (uint32_t)n, 1, 0);
 }
 
+/* ---------- FM radio audio relay and RDS for the theme GUI ----------
+ *
+ * The goal is a Rockbox screen that stays in the guest while Y2 hardware plays
+ * the tuner. The existing Iridium FM player stops the guest and owns the whole
+ * panel; a Rockbox plugin cannot use that. Operations 51..55 run the same
+ * podium-radio-ctl tuner verbs, while 56 relays the FM capture PCM to the
+ * active ALSA output and 57 returns the platform's RDS text. */
+static pid_t fm_audio_cap, fm_audio_play;
+static int fm_audio_atexit;
+
+static void fm_audio_stop(void) {
+    pid_t p[2];
+    int n = 0;
+
+    if (fm_audio_cap > 0) p[n++] = fm_audio_cap;
+    if (fm_audio_play > 0) p[n++] = fm_audio_play;
+    fm_audio_cap = 0;
+    fm_audio_play = 0;
+    for (int i = 0; i < n; i++) (void)kill(p[i], SIGTERM);
+    for (int t = 0; t < 10; t++) {
+        int left = 0;
+        for (int i = 0; i < n; i++) {
+            if (p[i] <= 0) continue;
+            pid_t r = waitpid(p[i], NULL, WNOHANG);
+            if (r == p[i] || (r < 0 && errno == ECHILD)) p[i] = 0;
+            else left++;
+        }
+        if (!left) return;
+        usleep(20000);
+    }
+    for (int i = 0; i < n; i++) {
+        if (p[i] <= 0) continue;
+        (void)kill(p[i], SIGKILL);
+        while (waitpid(p[i], NULL, 0) < 0 && errno == EINTR) { }
+    }
+}
+
+static int fm_audio_running(void) {
+    int cap_alive = 0, play_alive = 0;
+
+    if (fm_audio_cap > 0) {
+        pid_t r = waitpid(fm_audio_cap, NULL, WNOHANG);
+        if (r == fm_audio_cap || (r < 0 && errno == ECHILD)) fm_audio_cap = 0;
+        else if (r == 0) cap_alive = 1;
+    }
+    if (fm_audio_play > 0) {
+        pid_t r = waitpid(fm_audio_play, NULL, WNOHANG);
+        if (r == fm_audio_play || (r < 0 && errno == ECHILD)) fm_audio_play = 0;
+        else if (r == 0) play_alive = 1;
+    }
+    if (!cap_alive || !play_alive) {
+        if (fm_audio_cap > 0 || fm_audio_play > 0) fm_audio_stop();
+        return 0;
+    }
+    return 1;
+}
+
+static int fm_audio_start(const char *capdev, const char *outdev) {
+    int pfd[2];
+    pid_t cap, play;
+
+    fm_audio_stop();
+    if (pipe(pfd) != 0) return -1;
+    cap = fork();
+    if (cap < 0) { close(pfd[0]); close(pfd[1]); return -1; }
+    if (cap == 0) {
+        int nul;
+        cloexec_from(3);
+        signal(SIGPIPE, SIG_DFL);
+        dup2(pfd[1], STDOUT_FILENO);
+        close(pfd[0]);
+        close(pfd[1]);
+        nul = open("/dev/null", O_RDWR);
+        if (nul >= 0) {
+            dup2(nul, STDIN_FILENO);
+            dup2(nul, STDERR_FILENO);
+            if (nul > 2) close(nul);
+        }
+        execlp("arecord", "arecord", "-q", "-t", "raw", "-f", "S16_LE",
+               "-r", "48000", "-c", "2", "-D", capdev, (char *)NULL);
+        _exit(127);
+    }
+    play = fork();
+    if (play < 0) {
+        close(pfd[0]); close(pfd[1]);
+        kill(cap, SIGTERM);
+        while (waitpid(cap, NULL, 0) < 0 && errno == EINTR) { }
+        return -1;
+    }
+    if (play == 0) {
+        int nul;
+        cloexec_from(3);
+        signal(SIGPIPE, SIG_DFL);
+        dup2(pfd[0], STDIN_FILENO);
+        close(pfd[0]);
+        close(pfd[1]);
+        nul = open("/dev/null", O_RDWR);
+        if (nul >= 0) {
+            dup2(nul, STDOUT_FILENO);
+            dup2(nul, STDERR_FILENO);
+            if (nul > 2) close(nul);
+        }
+        execlp("aplay", "aplay", "-q", "-t", "raw", "-f", "S16_LE",
+               "-r", "48000", "-c", "2", "-B", "120000", "-D", outdev,
+               (char *)NULL);
+        _exit(127);
+    }
+    close(pfd[0]);
+    close(pfd[1]);
+    fm_audio_cap = cap;
+    fm_audio_play = play;
+    if (!fm_audio_atexit) {
+        atexit(fm_audio_stop);
+        fm_audio_atexit = 1;
+    }
+    return 0;
+}
+
+/* Follow the active fork's audio route for the FM relay. Bluetooth and
+ * wireless senders use their named ALSA PCM; speaker and headphones use the
+ * card's default PCM (podium-emulator owns the pin switches). */
+static void fm_audio_output(char *out, size_t cap) {
+    const char *env = getenv("VPOD_FM_OUTPUT");
+    char line[256] = "";
+
+    if (env && *env) { snprintf(out, cap, "%s", env); return; }
+    char *argv[] = { (char *)"podium-radio-ctl", (char *)"route", NULL };
+    if (run_radio_ctl("VPOD_RADIO_CTL", "/usr/bin/podium-radio-ctl", argv,
+                      line, sizeof line, 2000, NULL) == 0) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strncmp(line, "bluealsa", 8) || !strncmp(line, "wireless", 8)) {
+            snprintf(out, cap, "%s", line);
+            return;
+        }
+    }
+    snprintf(out, cap, "default");
+}
+
+static int32_t radio_fm_audio(const char *req, uint32_t reply_ptr, uint32_t reply_cap) {
+    if (!strcmp(req, "off")) {
+        fm_audio_stop();
+        guest_reply(reply_ptr, reply_cap, "ok\n");
+        return 0;
+    }
+    if (!strcmp(req, "status")) {
+        guest_reply(reply_ptr, reply_cap,
+                    fm_audio_running() ? "state\trunning\n" : "state\tstopped\n");
+        return 0;
+    }
+    if (!strncmp(req, "on", 2) && (req[2] == 0 || req[2] == '\t')) {
+        char capdev[128], outdev[200];
+        const char *given = req[2] == '\t' ? req + 3 : "";
+        const char *env_cap = getenv("VPOD_FM_CAPTURE");
+
+        if (*given) snprintf(capdev, sizeof capdev, "%.*s", (int)sizeof capdev - 1, given);
+        else if (env_cap && *env_cap) snprintf(capdev, sizeof capdev, "%.*s", (int)sizeof capdev - 1, env_cap);
+        else snprintf(capdev, sizeof capdev, "%s", "plughw:0,2");
+        capdev[strcspn(capdev, "\r\n")] = 0;
+        fm_audio_output(outdev, sizeof outdev);
+        if (fm_audio_start(capdev, outdev) != 0) {
+            guest_reply(reply_ptr, reply_cap, "error\tCould not start FM audio\n");
+            return 0;
+        }
+        guest_reply(reply_ptr, reply_cap, "ok\n");
+        return 0;
+    }
+    guest_reply(reply_ptr, reply_cap, "error\tUsage: on|off|status\n");
+    return 0;
+}
+
+/* Read the platform's RDS file shared with podium-radio's accessory path. */
+static void fm_rds_read(char *psn, size_t psn_cap, char *rt, size_t rt_cap) {
+    const char *path = getenv("PODIUM_RDS_FILE");
+    char line[256];
+    FILE *f;
+
+    if (psn && psn_cap) psn[0] = 0;
+    if (rt && rt_cap) rt[0] = 0;
+    if (!path || !*path) path = "/data/podium/accessory/rds";
+    f = fopen(path, "r");
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (psn && psn_cap && !strncmp(line, "psn", 3) &&
+            (line[3] == ' ' || line[3] == '\t'))
+            snprintf(psn, psn_cap, "%.*s", (int)psn_cap - 1, line + 4);
+        else if (rt && rt_cap && !strncmp(line, "rt", 2) &&
+                 (line[2] == ' ' || line[2] == '\t'))
+            snprintf(rt, rt_cap, "%.*s", (int)rt_cap - 1, line + 3);
+    }
+    fclose(f);
+    for (char *p = psn; p && *p; p++) if (*p == '\t') *p = ' ';
+    for (char *p = rt; p && *p; p++) if (*p == '\t') *p = ' ';
+}
+
+/* The chip's RDS fields travel with fm-state too, so the Rockbox GUI gets
+ * station name and RadioText on the same poll as signal and stereo. */
+static void fm_rds_state_append(char *out, size_t cap) {
+    char psn[96], rt[192], extra[320];
+    size_t used = strlen(out);
+
+    if (used + 1u >= cap) return;
+    fm_rds_read(psn, sizeof psn, rt, sizeof rt);
+    if (!psn[0] && !rt[0]) return;
+    extra[0] = 0;
+    if (psn[0]) snprintf(extra, sizeof extra, "rds_ps\t%s\n", psn);
+    if (rt[0]) {
+        size_t at = strlen(extra);
+        snprintf(extra + at, sizeof extra - at, "rds_rt\t%s\n", rt);
+    }
+    snprintf(out + used, cap - used, "%s", extra);
+}
+
+static int32_t radio_fm_rds(uint32_t reply_ptr, uint32_t reply_cap) {
+    char psn[96], rt[192], out[512];
+
+    fm_rds_read(psn, sizeof psn, rt, sizeof rt);
+    snprintf(out, sizeof out, "psn\t%s\nrt\t%s\n", psn, rt);
+    guest_reply(reply_ptr, reply_cap, out);
+    return 0;
+}
+
 /* One operation of the data call that a program answers. */
 struct radio_cmd {
     const char *env, *tool;     /* the program: a test's own one, else this path */
@@ -8899,6 +9165,9 @@ static int radio_cmd(uint32_t op, char *req, struct radio_cmd *c) {
         { 46, 0, "fm-state", 3000 },        { 47, 0, "fm-mode", 3000 },
         { 48, 0, "fm-open", 3000 },
         { 49, 0, "usb-cable-state", 3000 }, { 50, 0, "usb-cable-answer", 3000 },
+        { 51, 0, "fm-power", 3000 },        { 52, 0, "fm-tune", 3000 },
+        { 53, 0, "fm-seek", 6000 },         { 54, 0, "fm-scan", 30000 },
+        { 55, 0, "fm-stations", 3000 },
     };
     static const char *const envs[] = {
         "VPOD_RADIO_CTL", "VPOD_YOUTUBE_CTL", "VPOD_INSTALL_CTL", "VPOD_LIBRARY_CTL",
@@ -9012,6 +9281,10 @@ int32_t s5l8702_radio_data(uint32_t block_addr) {
         if (!g_dev_replay) frameout_event(FRAMEOUT_EVENT_GAME, 1);
         guest_reply(reply_ptr, reply_cap, "ok\n");
         return 0;
+    case 56:
+        return radio_fm_audio(req, reply_ptr, reply_cap);
+    case 57:
+        return radio_fm_rds(reply_ptr, reply_cap);
     case 36: case 38: case 41: case 44: case 45:
         return -2;              /* longer than a menu may stand still: only as a job */
     }
@@ -9023,6 +9296,7 @@ int32_t s5l8702_radio_data(uint32_t block_addr) {
         c.timeout_ms = 3000;
     }
     rc = run_radio_ctl(c.env, c.tool, c.argv, out, sizeof out, c.timeout_ms, c.input);
+    if (op == 46 && rc == 0) fm_rds_state_append(out, sizeof out);
     /* Copy the tool's own lines even on a failure: its "error\t..." line is
      * the only explanation the guest can show. */
     guest_reply(reply_ptr, reply_cap, out);

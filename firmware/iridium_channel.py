@@ -103,6 +103,44 @@ INIT_PREFLIGHT_DATA2_NEW = """mount -t ext4 -o ro,noload \"$datadev\" /newdata |
     mount -t ext4 -o ro,noload \"$datadev\" /newdata
 } || rescue 'data read-only mount failed'
 """
+# The initramfs /init names a short rescue code (b1, s1, s2, s3, u1) before
+# the reason text since Y2Linux 9.3.72. Keep the code-carrying forms beside
+# the older ones so the same transform checks and patches both layouts.
+INIT_FSCK_OLD_V2 = """for dev in "$rootdev" "$datadev"; do
+    e2fsck -p "$dev" > /dev/kmsg 2>&1
+    rc=$?
+    if [ "$dev" = "$rootdev" ]; then part=s3; else part=s2; fi
+    [ "$rc" -le 1 ] || rescue "$part" "filesystem check failed ($rc) on $dev"
+done
+"""
+INIT_FSCK_NEW_V2 = """for dev in "$rootdev" "$datadev"; do
+    if [ "$dev" = "$rootdev" ]; then part=s3; else part=s2; fi
+    y2_fsck_repair "$dev"
+    rc=$?
+    [ "$rc" -le 1 ] || rescue "$part" "filesystem check failed ($rc) on $dev"
+done
+"""
+INIT_PREFLIGHT_DATA_OLD_V2 = "mount -t ext4 -o ro,noload \"$datadev\" /newdata || rescue s2 'update data preflight mount'\n"
+INIT_PREFLIGHT_DATA_NEW_V2 = """mount -t ext4 -o ro,noload "$datadev" /newdata || {
+    y2_fsck_repair "$datadev"
+    [ "$?" -le 1 ] || rescue s2 'update data filesystem repair failed'
+    mount -t ext4 -o ro,noload "$datadev" /newdata
+} || rescue s2 'update data preflight mount'
+"""
+INIT_PREFLIGHT_ROOT_OLD_V2 = "mount -t ext4 -o ro,noload \"$rootdev\" /newroot || rescue s3 'root read-only mount failed'\n"
+INIT_PREFLIGHT_ROOT_NEW_V2 = """mount -t ext4 -o ro,noload "$rootdev" /newroot || {
+    y2_fsck_repair "$rootdev"
+    [ "$?" -le 1 ] || rescue s3 'root filesystem repair failed'
+    mount -t ext4 -o ro,noload "$rootdev" /newroot
+} || rescue s3 'root read-only mount failed'
+"""
+INIT_PREFLIGHT_DATA2_OLD_V2 = "mount -t ext4 -o ro,noload \"$datadev\" /newdata || rescue s2 'data read-only mount failed'\n"
+INIT_PREFLIGHT_DATA2_NEW_V2 = """mount -t ext4 -o ro,noload "$datadev" /newdata || {
+    y2_fsck_repair "$datadev"
+    [ "$?" -le 1 ] || rescue s2 'data filesystem repair failed'
+    mount -t ext4 -o ro,noload "$datadev" /newdata
+} || rescue s2 'data read-only mount failed'
+"""
 
 
 def fdt_initrd_end(kernel: bytes) -> tuple[int, int]:
@@ -191,17 +229,24 @@ def patch_init(data: bytes) -> bytes:
         raise ValueError("initramfs init has no Iridium self-heal anchor")
     if "y2_fsck_repair()" not in script:
         script = script.replace(INIT_HELPER_ANCHOR, INIT_HELPER + INIT_HELPER_ANCHOR, 1)
-    for old, new, label in (
-        (INIT_FSCK_OLD, INIT_FSCK_NEW, "fsck loop"),
-        (INIT_PREFLIGHT_DATA_OLD, INIT_PREFLIGHT_DATA_NEW, "data preflight mount"),
-        (INIT_PREFLIGHT_ROOT_OLD, INIT_PREFLIGHT_ROOT_NEW, "root preflight mount"),
-        (INIT_PREFLIGHT_DATA2_OLD, INIT_PREFLIGHT_DATA2_NEW, "data read-only mount"),
-    ):
-        if new in script:
+    steps = (
+        (((INIT_FSCK_OLD, INIT_FSCK_OLD_V2), (INIT_FSCK_NEW, INIT_FSCK_NEW_V2)), "fsck loop"),
+        (((INIT_PREFLIGHT_DATA_OLD, INIT_PREFLIGHT_DATA_OLD_V2),
+          (INIT_PREFLIGHT_DATA_NEW, INIT_PREFLIGHT_DATA_NEW_V2)), "data preflight mount"),
+        (((INIT_PREFLIGHT_ROOT_OLD, INIT_PREFLIGHT_ROOT_OLD_V2),
+          (INIT_PREFLIGHT_ROOT_NEW, INIT_PREFLIGHT_ROOT_NEW_V2)), "root preflight mount"),
+        (((INIT_PREFLIGHT_DATA2_OLD, INIT_PREFLIGHT_DATA2_OLD_V2),
+          (INIT_PREFLIGHT_DATA2_NEW, INIT_PREFLIGHT_DATA2_NEW_V2)), "data read-only mount"),
+    )
+    for (olds, news), label in steps:
+        if any(new in script for new in news):
             continue
-        if old not in script:
+        for old, new in zip(olds, news):
+            if old in script:
+                script = script.replace(old, new, 1)
+                break
+        else:
             raise ValueError(f"initramfs init has no {label} to self-heal")
-        script = script.replace(old, new, 1)
     if script.count("y2_fsck_repair") < 5:
         raise ValueError("initramfs init self-heal patch is incomplete")
     return script.encode("utf-8")

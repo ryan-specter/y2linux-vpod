@@ -10,8 +10,8 @@
  *
  * Normal startup and guest start show only a logo (the Apple logo for guests
  * and single-firmware packages, the Iridium wordmark for Iridium Full) with
- * an animated loading throbber: white tapered segments on a ring, the OS X
- * and iPod classic loading spinner. Startup captions are not drawn; text belongs
+ * an animated loading throbber: twelve white rounded radial capsules, the
+ * OS X Tiger boot spinner scaled to match the Apple logo. Startup captions are not drawn; text belongs
  * to the error page (iridium-error-render.h) and to messages.
  *
  * Only a screen that really animates (the iridium-splash daemon, the front
@@ -136,53 +136,67 @@ static __attribute__((unused)) void ir_boot_wordmark(uint32_t *px, int ly0)
                      IR_BOOT_WORDMARK_W, IR_BOOT_WORDMARK_H, wx, wy);
 }
 
-/* Blend a white dot of radius sqrt(5) at (cx, cy) with the given opacity. */
-static __attribute__((unused)) void ir_boot_spin_dot(uint32_t *px, int cx, int cy, unsigned alpha)
+/* Blend white over one pixel with the given opacity. */
+static inline void ir_boot_white(uint32_t *px, int x, int y, unsigned alpha)
 {
-    for (int dy = -2; dy <= 2; dy++) {
-        for (int dx = -2; dx <= 2; dx++) {
-            if (dx * dx + dy * dy > 5)
-                continue;
-            int x = cx + dx, y = cy + dy;
-            if (x < 0 || x >= IR_BOOT_SRC_W || y < 0 || y >= IR_BOOT_SRC_H)
-                continue;
-            uint32_t bg = px[(size_t)y * IR_BOOT_SRC_W + x];
-            uint32_t out = 0;
-            for (int shift = 0; shift <= 16; shift += 8) {
-                unsigned bc = ir_boot_channel(bg, shift);
-                out |= ((bc * (255u - alpha) + 255u * alpha + 127u) / 255u) << shift;
+    if (!alpha || x < 0 || x >= IR_BOOT_SRC_W || y < 0 || y >= IR_BOOT_SRC_H)
+        return;
+    uint32_t bg = px[(size_t)y * IR_BOOT_SRC_W + x];
+    uint32_t out = 0;
+    for (int shift = 0; shift <= 16; shift += 8) {
+        unsigned bc = ir_boot_channel(bg, shift);
+        out |= ((bc * (255u - alpha) + 255u * alpha + 127u) / 255u) << shift;
+    }
+    px[(size_t)y * IR_BOOT_SRC_W + x] = out;
+}
+
+/* The static "..." shown where the throbber would turn: three white round
+ * dots centred on the throbber's centre (IR_BOOT_SPIN_CX, IR_BOOT_SPIN_CY).
+ * Dot centres are 7 px apart, 3 px across. Used by one-shot screens that
+ * cannot animate. */
+static __attribute__((unused)) void ir_boot_ellipsis(uint32_t *px)
+{
+    enum { DOT_R16 = 24, DOT_STEP = 7 }; /* 1.5 px radius, 7 px pitch */
+    for (int k = -1; k <= 1; k++) {
+        int cx = IR_BOOT_SPIN_CX + k * DOT_STEP, cy = IR_BOOT_SPIN_CY;
+        for (int y = cy - 2; y <= cy + 2; y++) {
+            for (int x = cx - 2; x <= cx + 2; x++) {
+                int dx16 = x * 16 + 8 - (cx * 16 + 8);
+                int dy16 = y * 16 + 8 - (cy * 16 + 8);
+                int e = DOT_R16 * DOT_R16 - dx16 * dx16 - dy16 * dy16;
+                if (e <= 0)
+                    continue;
+                int c = e * 16 / DOT_R16;
+                if (c > 255)
+                    c = 255;
+                ir_boot_white(px, x, y, (unsigned)c);
             }
-            px[(size_t)y * IR_BOOT_SRC_W + x] = out;
         }
     }
 }
 
-/* The static "..." shown where the throbber would turn: three white dots
- * centred on the throbber's centre (IR_BOOT_SPIN_CX, IR_BOOT_SPIN_CY). Used by
- * one-shot screens that cannot animate. */
-static __attribute__((unused)) void ir_boot_ellipsis(uint32_t *px)
-{
-    ir_boot_spin_dot(px, IR_BOOT_SPIN_CX - 10, IR_BOOT_SPIN_CY, 255u);
-    ir_boot_spin_dot(px, IR_BOOT_SPIN_CX, IR_BOOT_SPIN_CY, 255u);
-    ir_boot_spin_dot(px, IR_BOOT_SPIN_CX + 10, IR_BOOT_SPIN_CY, 255u);
-}
-
-/* Draw the animated loading throbber: twelve white tapered segments on a ring
- * under the logo, the spinner OS X and the iPod classic use while they start.
- * The brightest segment turns with `frame`, one twelfth of a turn each step,
- * and the tail fades behind it. Fixed point, no floating point. For screens
- * that animate it; static screens call ir_boot_screen_static_brand() instead. */
+/* Draw the animated loading throbber: the OS X Tiger boot spinner, twelve
+ * rounded radial capsules at 30-degree pitch in white. The wheel is 20.25 px
+ * across (R_OUT 9 px plus a 1.125 px round brush) with a 6.75 px open centre,
+ * matching the 28 px Tiger spinner beside its 102px Apple logo scaled to our
+ * 72 px logo. The brightest capsule starts at the top and turns clockwise
+ * with `frame`; the tail fades counter-clockwise behind it. Fixed point, no
+ * floating point. For screens that animate it; static screens call
+ * ir_boot_screen_static_brand() instead. */
 static __attribute__((unused)) void ir_boot_throbber(uint32_t *px, int frame)
 {
-    enum { SPIN_N = 12, BOX = 38, HALF = BOX / 2, R_IN = 88, R_OUT = 240, STEP = 8 };
-    static const int cos1024[SPIN_N] = {
-        1024, 887, 512, 0, -512, -887, -1024, -887, -512, 0, 512, 887
+    enum {
+        SPIN_N = 12, BOX = 24, HALF = BOX / 2,
+        R_IN16 = 72, R_OUT16 = 144, STEP16 = 2, BRUSH16 = 18
     };
-    static const int sin1024[SPIN_N] = {
+    static const int cos1024[SPIN_N] = {
         0, 512, 887, 1024, 887, 512, 0, -512, -887, -1024, -887, -512
     };
+    static const int sin1024[SPIN_N] = {
+        -1024, -887, -512, 0, 512, 887, 1024, 887, 512, 0, -512, -887
+    };
     /* Coverage of the whole spinner in 1/255, so overlapping brushes of one
-     * segment blend once and the background is touched only where white is. */
+     * capsule blend once and the background is touched only where white is. */
     uint8_t cov[BOX * BOX];
     memset(cov, 0, sizeof cov);
     int head = frame % SPIN_N;
@@ -191,12 +205,11 @@ static __attribute__((unused)) void ir_boot_throbber(uint32_t *px, int frame)
     for (int i = 0; i < SPIN_N; i++) {
         unsigned lag = (unsigned)((head - i + SPIN_N) % SPIN_N);
         unsigned alpha = (unsigned)(SPIN_N - (int)lag) * 255u / SPIN_N;
-        for (int r16 = R_IN; r16 <= R_OUT; r16 += STEP) {
+        for (int r16 = R_IN16; r16 <= R_OUT16; r16 += STEP16) {
             int x16 = IR_BOOT_SPIN_CX * 16 + (cos1024[i] * r16) / 1024;
             int y16 = IR_BOOT_SPIN_CY * 16 + (sin1024[i] * r16) / 1024;
-            int rad16 = 17 + (r16 - R_IN) * 17 / (R_OUT - R_IN); /* 1.1 to 2.1 px */
-            int x0 = (x16 - rad16 - 8) / 16, x1 = (x16 + rad16 + 8) / 16;
-            int y0 = (y16 - rad16 - 8) / 16, y1 = (y16 + rad16 + 8) / 16;
+            int x0 = (x16 - BRUSH16 - 8) / 16, x1 = (x16 + BRUSH16 + 8) / 16;
+            int y0 = (y16 - BRUSH16 - 8) / 16, y1 = (y16 + BRUSH16 + 8) / 16;
             for (int y = y0; y <= y1; y++) {
                 int ly = y - (IR_BOOT_SPIN_CY - HALF);
                 if (ly < 0 || ly >= BOX)
@@ -208,10 +221,10 @@ static __attribute__((unused)) void ir_boot_throbber(uint32_t *px, int frame)
                         continue;
                     int dx16 = x * 16 + 8 - x16;
                     /* Signed distance from the round brush edge, 1/256 px. */
-                    int e = rad16 * rad16 + 16 * rad16 + 64 - dx16 * dx16 - dy16 * dy16;
+                    int e = BRUSH16 * BRUSH16 + 16 * BRUSH16 + 64 - dx16 * dx16 - dy16 * dy16;
                     if (e <= 0)
                         continue;
-                    int c = e * 8 / rad16;
+                    int c = e * 8 / BRUSH16;
                     if (c > 255)
                         c = 255;
                     unsigned a = (alpha * (unsigned)c) >> 8;
@@ -230,13 +243,7 @@ static __attribute__((unused)) void ir_boot_throbber(uint32_t *px, int frame)
             int x = IR_BOOT_SPIN_CX - HALF + lx;
             if (!a || x < 0 || x >= IR_BOOT_SRC_W)
                 continue;
-            uint32_t bg = px[(size_t)y * IR_BOOT_SRC_W + x];
-            uint32_t out = 0;
-            for (int shift = 0; shift <= 16; shift += 8) {
-                unsigned bc = ir_boot_channel(bg, shift);
-                out |= ((bc * (255u - a) + 255u * a + 127u) / 255u) << shift;
-            }
-            px[(size_t)y * IR_BOOT_SRC_W + x] = out;
+            ir_boot_white(px, x, y, a);
         }
     }
 }

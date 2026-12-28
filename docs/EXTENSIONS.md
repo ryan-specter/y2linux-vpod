@@ -34,12 +34,14 @@ repriseOS-extensions/packages/
   reprise-update.rvx
   voice-memos.rvx
   wifi.rvx
+  y2-radio.rvx
   youtube-music.rvx
   linux/youtube-music.tar.gz      rootfs payload for the youtube-music release
   rockbox/catalog-v1.tsv
   rockbox/better_keyboard.rock
   rockbox/bluetooth.rock
   rockbox/credits.rock
+  rockbox/fm_radio.rock
   rockbox/power_off.rock
   rockbox/report_bug.rock
   rockbox/wi-fi.rock
@@ -152,6 +154,7 @@ The seeded own extensions are:
 | `extension-manager` | Get More... | Games, apps and extensions in one place; version 0.5.0 adds Update Extensions. |
 | `ext-diag` | ExtDiag | Shows why an installed extension did or did not start. |
 | `voice-memos` | Voice Memos | Shows the stock Voice Memos screen; microphone capture is not supported yet. |
+| `y2-radio` | Y2 Radio | Opens Apple's own iPod Classic Radio screen and drives the Y2 FM tuner from its controls while FM mode is Alt and a 3.5 mm plug is in the jack. The runner answers the screen's model and tuner hooks with `podium-radio-ctl`; it falls back to `fm-open` when the native screen is unavailable. It replaces the older `fm-radio` extension. |
 
 There are three places where a person can start the same operation:
 
@@ -186,18 +189,20 @@ credits<TAB>Credits<TAB>1.0.0<TAB><sha256><TAB>1234<TAB>credits.rock
 - Where the build has a plugin loader but a different ABI, it generates a tiny hypercall plugin carrying that build's own header for the same host page.
 - A fork without a plugin loader, including PodBox 26.12.19, cannot load `.rock` plugins; its host Quick Menu remains available with Menu/Back + Select/OK.
 - `report_bug.rock` draws its QR code with the LCD calls in the theme's foreground and background and its current font; the pages need no Linux call. On a fork with a plugin loader but a different ABI, `iridium-rockbox-addons` generates an opener for host page 6.
-- `better_keyboard.rock` is the Rockbox Better Keyboard add-on: the same sets (abc, ABC, 123) as the RepriseOS extension, compiled from the same `sets.c`, drawn in the theme's foreground and background colours with its font, and a `More` key that opens Rockbox's own full keyboard. `wi-fi.rock` and `youtube_music.rock` use the same tray through `bk_input()` for passphrases and searches. It has no host page, so a Rockbox build with a different plugin ABI gets no copy (it is native-only, like Credits and Power Off; Get Themes is shelved since 26 December 2026, see `docs/ROCKBOX-THEMES.md`). `bk_input()` in `firmware/rockbox-plugins/better_keyboard.h` takes the same arguments as `kbd_input()`. The core keyboard patches in `firmware/rockbox-patches/` give Rockbox's own `kbd_input()` the same tray when applied.
+- `fm_radio.rock` is the Rockbox FM Radio GUI add-on. It draws in the current Rockbox theme's colours and font and tunes the Y2 tuner directly through op 46 (state), 51 (power), 52 (tune), 53 (seek), 56 (host audio) and 57 (RDS) while Rockbox keeps running. Stock Rockbox 4.0 for `ipod6g` has no native Radio screen, so this plugin is the radio GUI on Rockbox forks; it falls back to `fm-open` on an older host.
+
+`better_keyboard.rock` is the Rockbox Better Keyboard add-on: the same sets (abc, ABC, 123) as the RepriseOS extension, compiled from the same `sets.c`, drawn in the theme's foreground and background colours with its font, and a `More` key that opens Rockbox's own full keyboard. `wi-fi.rock` and `youtube_music.rock` use the same tray through `bk_input()` for passphrases and searches. It has no host page, so a Rockbox build with a different plugin ABI gets no copy (it is native-only, like Credits and Power Off; Get Themes is shelved since 26 December 2026, see `docs/ROCKBOX-THEMES.md`). `bk_input()` in `firmware/rockbox-plugins/better_keyboard.h` takes the same arguments as `kbd_input()`. The core keyboard patches in `firmware/rockbox-patches/` give Rockbox's own `kbd_input()` the same tray when applied.
 - The Bluetooth and Wi-Fi add-ons are a work in progress. Bluetooth, Wi-Fi and Audio Output settings are always available at any time on any firmware from the host Quick Menu with Menu/Back + Select/OK.
 
 Rockbox add-ons update in place and are not removed by `--remove`; the next `--update-all` stages them again. Path-like or `..` ids and filenames are rejected when the catalog is read and again before copying.
 
 ## Rebuilding our packages and first-install zips
 
-Prerequisites on Linux, Docker or Colima on macOS: Python 3.11 or later, `git`, `curl`, `unzip`, GNU `make`, e2fsprogs (`debugfs`, `e2fsck`, `mke2fs`) and an ARM cross toolchain (`arm-linux-gnueabihf-gcc`, `arm-linux-gnueabihf-objcopy`, `arm-linux-gnueabihf-nm`). The RVX SDK needs a version that supports translations and `repository`, such as `firmware/.cache/rvx-sdk/repriseos-rvx-sdk-2.21.0` after `tools/fetch-first-install-inputs baseline-324`.
+Prerequisites on Linux, Docker or Colima on macOS: Python 3.11 or later, `git`, `curl`, `unzip`, GNU `make`, e2fsprogs (`debugfs`, `e2fsck`, `mke2fs`) and an ARM cross toolchain (`arm-linux-gnueabihf-gcc`, `arm-linux-gnueabihf-objcopy`, `arm-linux-gnueabihf-nm`). The RVX SDK needs a version that supports translations and `repository`, such as `firmware/.cache/rvx-sdk/repriseos-rvx-sdk-2.21.0` after `tools/fetch-first-install-inputs baseline-326`.
 
 ```sh
 # 1. Inputs and ARM tools (Linux or an armv7 Linux container)
-tools/fetch-first-install-inputs baseline-324
+tools/fetch-first-install-inputs baseline-326
 CROSS=arm-linux-gnueabihf- tools/build-poc.sh
 
 # 2. RVX extension and Rockbox plugin builds
@@ -213,7 +218,7 @@ tools/classic-inputs
 
 # 5. Build a first-install zip (repeat for each experience)
 python3 firmware/make-flash-package.py --experience vpod-reprise \
-  --release firmware/.cache/ci-inputs/y2linux/Y2Linux-1.0.0-beta.9.3.71-first-install \
+  --release firmware/.cache/ci-inputs/y2linux/Y2Linux-1.0.0-beta.9.3.73-first-install \
   --radio-firmware firmware/.cache/ci-inputs/radiofw \
   --classic-reprise firmware/guest/classic-2.0.5/reprise.bin \
   --classic-osos firmware/guest/classic-2.0.5/osos.bin \

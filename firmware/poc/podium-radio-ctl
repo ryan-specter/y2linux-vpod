@@ -158,6 +158,8 @@ USB_CABLE_SHOWN=${PODIUM_USB_CABLE_SHOWN:-/run/podium/usb-cable-shown}
 USB_GUEST_PHASE=${PODIUM_USB_GUEST_PHASE:-/run/podium/usb-guest-phase}
 USB_GUEST_PROGRESS=${PODIUM_USB_GUEST_PROGRESS:-/run/podium/usb-guest-progress}
 USB_PREF_FILE=${PODIUM_USB_PREF_FILE:-/data/podium/usb-linux-disk}
+# MTP sync mode, chosen beside Default (guest) and Alternative (linux disk).
+USB_MTP_FILE=${PODIUM_USB_MTP_FILE:-/data/podium/usb-mtp}
 # The host battery gauge, as the runner and the emulator read it: the guest's
 # OK to Disconnect page fills its bottom bar with this percentage.
 POWER_JSON=${PODIUM_POWER_JSON:-/run/y2/power.json}
@@ -264,9 +266,10 @@ route_set() {
     route_set_at "$ROUTE" "$1"
 }
 
-# Whether ADDR is a connected audio sink in BlueZ's eyes.
-bt_audio_addr() {
-    info=$(timeout 5 bluetoothctl info "$1" 2>/dev/null) || return 1
+# Probe ADDR with BlueZ: 0 connected audio sink, 1 answered but not an
+# audio device, 2 query failed (timeout or D-Bus error).
+bt_audio_probe() {
+    info=$(timeout 5 bluetoothctl info "$1" 2>/dev/null) || return 2
     case "$info" in
     *"Audio Sink"*|*0000110b-0000-1000-8000-00805f9b34fb*|*"Icon: audio-"*) return 0;;
     esac
@@ -293,29 +296,41 @@ bt_route_sync() {
             break
         done < "$BT_ROUTE_STATE"
     fi
+    # A state file from an older build may carry a literal backslash-t. It
+    # fails the address shape check, so the device is treated as new.
+    case "$last_addr" in ??:??:??:??:??:??) ;; *) last_addr= ; last_dir= ;; esac
     conn=
+    query_ok=0
     # The radio daemon writes 1 here while Bluetooth is on. Skip BlueZ when
     # it is off so the watcher does not wake the controller every few seconds.
     if [ ! -r "$BT_ENABLED_FILE" ] ||
        [ "$(tr -d ' \r\n' < "$BT_ENABLED_FILE" 2>/dev/null || :)" = 1 ]; then
-        conn=$(timeout 3 bluetoothctl devices Connected 2>/dev/null |
-               awk '$1 == "Device" && $2 ~ /^..:..:..:..:..:..$/ { print $2 }') || conn=
+        if raw=$(timeout 3 bluetoothctl devices Connected 2>/dev/null); then
+            query_ok=1
+            conn=$(printf '%s\n' "$raw" |
+                   awk '$1 == "Device" && $2 ~ /^..:..:..:..:..:..$/ { print $2 }')
+        fi
+    else
+        query_ok=1
     fi
     pref=$(cat "$BT_PREF" 2>/dev/null | tr -d '\r\n' || :)
     chosen=
+    probe_failed=0
     if [ -n "$conn" ]; then
         for addr in $conn; do
-            if [ -n "$pref" ] && [ "$addr" = "$pref" ] && bt_audio_addr "$addr"; then
-                chosen=$addr
-                break
+            if [ -n "$pref" ] && [ "$addr" = "$pref" ]; then
+                bt_audio_probe "$addr"
+                rc=$?
+                if [ "$rc" = 0 ]; then chosen=$addr; break; fi
+                [ "$rc" = 2 ] && probe_failed=1
             fi
         done
         if [ -z "$chosen" ]; then
             for addr in $conn; do
-                if bt_audio_addr "$addr"; then
-                    chosen=$addr
-                    break
-                fi
+                bt_audio_probe "$addr"
+                rc=$?
+                if [ "$rc" = 0 ]; then chosen=$addr; break; fi
+                [ "$rc" = 2 ] && probe_failed=1
             done
         fi
     fi
@@ -333,10 +348,11 @@ bt_route_sync() {
             state_write "$BT_ROUTE_STATE" "$chosen	$dir"
             mic_refresh_if_on
         fi
-    elif [ -n "$last_addr" ]; then
+    elif [ -n "$last_addr" ] && [ "$query_ok" = 1 ] && [ "$probe_failed" = 0 ]; then
         # All audio devices are gone: drop every Bluetooth route so each fork
         # returns to the Y2's own output. A manual Speaker/Headphones file is
-        # not a bluealsa route and stays.
+        # not a bluealsa route and stays. A failed query is not a disconnect;
+        # keep the route until BlueZ answers again.
         for d in "$CONFIG_ROOT"/*; do
             [ -d "$d" ] || continue
             file="$d/audio-route"
@@ -348,6 +364,7 @@ bt_route_sync() {
             case "$cur" in bluealsa:*) rm -f "$ROUTE" 2>/dev/null || :;; esac
         fi
         state_write "$BT_ROUTE_STATE" ""
+        echo "bt-route: $last_addr disconnected; Bluetooth route cleared"
         mic_refresh_if_on
     fi
 }
@@ -667,6 +684,7 @@ bt-route-watch)
     echo $$ > "$pidfile" 2>/dev/null || :
     trap 'rm -f "$pidfile" 2>/dev/null || :' EXIT
     [ "${PODIUM_CONFIG_DIR:-}" = "" ] && PODIUM_CONFIG_DYNAMIC=1
+    echo "bt-route-watch: watching BlueZ (pid $$)"
     while :; do
         bt_route_sync
         sleep "${PODIUM_BT_ROUTE_INTERVAL:-5}"
@@ -1132,7 +1150,10 @@ acc-fm)
     ok;;
 usb-cable-state)
     ask=0; [ -e "$USB_CABLE_ASK" ] && ask=1
-    pref=guest; [ -e "$USB_PREF_FILE" ] && pref=linux
+    pref=guest
+    if [ -e "$USB_MTP_FILE" ]; then pref=mtp
+    elif [ -e "$USB_PREF_FILE" ]; then pref=linux
+    fi
     ans=$(tr -d ' \t\r\n' 2>/dev/null < "$USB_CABLE_ANSWER" || :)
     phase=$(tr -d ' \t\r\n' 2>/dev/null < "$USB_GUEST_PHASE" || :)
     case "$phase" in connected|syncing|ejecting) ;; *) phase=idle ;; esac
@@ -1172,15 +1193,25 @@ usb-state)
     port="Linux (MTP/SSH)"
     [ -f /run/podium-usb.guest ] && port="Guest ($(cat /run/podium-usb.guest 2>/dev/null))"
     [ -f /run/podium-usb.disk ] && disk="on" || disk="off"
-    [ -e /data/podium/usb-linux-disk ] && pref="linux" || pref="guest"
+    pref=guest
+    if [ -e "$USB_MTP_FILE" ]; then pref="mtp"
+    elif [ -e "$USB_PREF_FILE" ]; then pref="linux"
+    fi
     ident=$(cat /data/podium/usb-identity 2>/dev/null || echo video)
     serial=$(/usr/bin/podium-usb serial show 2>/dev/null || echo "-")
     printf '%s\t%s\t%s\t%s\t%s\n' "$port" "$disk" "$pref" "$ident" "$serial"
     ;;
 usb-prefer)
     case "${2:-}" in
-    linux) mkdir -p /data/podium && : > /data/podium/usb-linux-disk ;;
-    guest) rm -f /data/podium/usb-linux-disk ;;
+    mtp)
+        mkdir -p "${USB_MTP_FILE%/*}" "${USB_PREF_FILE%/*}" 2>/dev/null || :
+        rm -f "$USB_PREF_FILE"
+        : > "$USB_MTP_FILE" ;;
+    linux)
+        mkdir -p "${USB_PREF_FILE%/*}" 2>/dev/null || :
+        rm -f "$USB_MTP_FILE"
+        : > "$USB_PREF_FILE" ;;
+    guest) rm -f "$USB_PREF_FILE" "$USB_MTP_FILE" ;;
     *) fail usage ;;
     esac
     ok;;

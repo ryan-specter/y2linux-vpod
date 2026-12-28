@@ -88,7 +88,8 @@ static void *asset_arrows;
 static void *bar_empty[2][3]; /* [0] Light, [1] Dark: left cap, fill, right cap */
 static void *bar_full[3];
 
-static const rv_text_id cable_buttons[] = {RV_TEXT(charge), RV_TEXT(sync)};
+static const rv_text_id cable_buttons_sync[] = {RV_TEXT(charge), RV_TEXT(sync)};
+static const rv_text_id cable_buttons_mtp[] = {RV_TEXT(charge), RV_TEXT(connect)};
 
 #define T(key) rv_text(self, RV_TEXT(key))
 
@@ -367,7 +368,7 @@ static void usb_disk_closed(const struct rv_context *ctx)
 static void poll_state(void *arg)
 {
     char reply[224] = "";
-    int ask, preferred, done;
+    int ask, preferred, mtp, done;
     enum phase new_phase = PHASE_IDLE;
     int new_progress, new_battery;
 
@@ -377,7 +378,8 @@ static void poll_state(void *arg)
     if (radio_call(RADIO_OP_USB_CABLE_STATE, NULL, reply, sizeof reply) != RADIO_ANSWERED)
         return;
     ask = state_is(reply, "ask", "1");
-    preferred = state_is(reply, "pref", "linux");
+    mtp = state_is(reply, "pref", "mtp");
+    preferred = state_is(reply, "pref", "linux") || mtp;
     done = state_is(reply, "answer", "sync") || state_is(reply, "answer", "charge");
     if (state_is(reply, "phase", "connected"))
         new_phase = PHASE_CONNECTED;
@@ -443,7 +445,7 @@ static void poll_state(void *arg)
     }
     if (dialog_open || asked)
         return;
-    if (rv_ui_push(self, "usb-cable", NULL) == RV_OK) {
+    if (rv_ui_push(self, mtp ? "usb-connect" : "usb-cable", NULL) == RV_OK) {
         asked = 1;
         dialog_open = 1;
         answered = 0;
@@ -477,7 +479,10 @@ static void unload(void)
 
 static const struct rv_screen screens[] = {
     RV_SCREEN_DIALOG("usb-cable", RV_TEXT(usb), RV_TEXT(question), 0,
-                     cable_buttons, cable_chosen, .dialog.initial = 0,
+                     cable_buttons_sync, cable_chosen, .dialog.initial = 0,
+                     .closed = cable_closed),
+    RV_SCREEN_DIALOG("usb-connect", RV_TEXT(usb), RV_TEXT(question_connect), 0,
+                     cable_buttons_mtp, cable_chosen, .dialog.initial = 0,
                      .closed = cable_closed),
     RV_SCREEN_CANVAS("usb-disk", RV_TEXT(ipod), usb_disk_draw, usb_disk_input,
                      .canvas.background = RV_BACKGROUND_ABOUT,

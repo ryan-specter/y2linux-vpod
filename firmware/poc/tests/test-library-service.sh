@@ -44,6 +44,7 @@ PODIUM_LIBRARY_BIN="$tmp/podium-library" \
 
 [ -f "$tmp/mnt/Music/Imported/dropped.wav" ] || fail "import drop did not move to Music/Imported/"
 [ -f "$tmp/mnt/.iridium-originals/Music/Imported/dropped.wav" ] || fail "imported file was not vaulted"
+[ ! -e "$tmp/mnt/.iridium-originals/Music/user.wav" ] || fail "music copied from a computer was vaulted"
 [ ! -e "$tmp/mnt/Import/dropped.wav" ] || fail "import drop left source file behind"
 [ -s "$tmp/mnt/iPod_Control/iTunes/iTunesDB" ] || fail "no iTunesDB was written"
 # RepriseOS Folder Sync rejects an mhbd header shorter than 0x6c.
@@ -64,7 +65,8 @@ grep -q "imported dropped.wav -> Music/Imported" "$tmp/log" || fail "import log 
 
 # A signed iTunesDB from iTunes/libgpod must survive a scheduled scan. The
 # builder used to replace it with its bare 0x0d database, which a Classic
-# shows as "No Music". Remove the signature skip so the guard itself runs.
+# shows as "No Music". This one has no layout the merge can add to, so the
+# pass must fail, keep the file byte-for-byte and leave the retry mark off.
 python3 - "$tmp/mnt/iPod_Control/iTunes/iTunesDB" <<'PY'
 import struct, sys
 h = bytearray(0x68)
@@ -76,15 +78,27 @@ open(sys.argv[1], "wb").write(h)
 PY
 cp "$tmp/mnt/iPod_Control/iTunes/iTunesDB" "$tmp/native.db"
 rm -f "$tmp/manifest.sig"
-IRIDIUM_SHARE="$tmp/mnt" IRIDIUM_VIEWS="$tmp/views" \
+rc=0
+out=$(IRIDIUM_SHARE="$tmp/mnt" IRIDIUM_VIEWS="$tmp/views" \
 IRIDIUM_MANIFEST="$tmp/manifest" IRIDIUM_LIBRARY_STATE="$tmp/state" \
 IRIDIUM_BACKUP="$tmp/backup" IRIDIUM_RUN="$tmp/run" \
 IRIDIUM_LIBRARY_LOG="$tmp/log" IRIDIUM_SYNC_STAMP="$tmp/sync.stamp" \
 PODIUM_LIBRARY_BIN="$tmp/podium-library" \
-    sh "$here/../iridium-library" sync >/dev/null || fail "the native-DB scan failed"
+    sh "$here/../iridium-library" sync 2>&1) || rc=$?
+[ "$rc" -eq 1 ] || fail "the native-DB scan returned $rc, not 1"
 cmp "$tmp/native.db" "$tmp/mnt/iPod_Control/iTunes/iTunesDB" \
     || fail "the scan replaced a native iTunesDB"
-grep -q "preserved native iTunesDB" "$tmp/log" || fail "the native-DB guard did not run"
+grep -q "player song(s) wait for a good one\|cannot merge into this native iTunesDB layout" "$tmp/log" \
+    || fail "the native-DB guard did not run: $(tail -n 4 "$tmp/log")"
+grep -q "library update failed" "$tmp/log" || fail "the failed scan was not logged"
+[ -s "$tmp/manifest.sig" ] && fail "a finished marker stayed after a failed merge"
+# Take the waiting songs, the vault and the native fixture away: the passes
+# below need a database the builder can add new player songs to.
+rm -rf "$tmp/mnt/Music/user.wav" "$tmp/mnt/Music/Imported/dropped.wav" "$tmp/mnt/.iridium-originals"
+rm -f "$tmp/mnt/iPod_Control/iTunes/iTunesDB" "$tmp/manifest.sig"
+"$tmp/podium-library" --force --views "$tmp/views" "$tmp/mnt" "$tmp/manifest" \
+    "$tmp/mnt/Music" "$tmp/mnt/Audiobooks" "$tmp/mnt/iPod_Control/Music" >/dev/null \
+    || fail "the fresh empty library build failed"
 
 # A guest holds the volume: the service must report a skipped scan, not a
 # rebuild. The menu page shows this line and its non-zero status instead of

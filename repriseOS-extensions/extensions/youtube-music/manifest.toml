@@ -1,7 +1,7 @@
 id = "youtube-music"
 name = "YouTube Music"
 description = "Search YouTube Music and download songs and playlists to this iPod."
-version = "0.5.3"
+version = "0.5.4"
 author = "Ryan Specter"
 license = "GPL-3.0-only"
 repository = "https://github.com/ryan-specter/y2linux-vpod"
@@ -30,7 +30,7 @@ name = "app-icon"
 file = "app/icon.raw.lcd5"
 
 [[site]]
-name = "games_list_event" # an event of the page behind Games and Apps, in its table of functions
+name = "games_list_event" # one exclusive raw site: it also opens Get More through extension-manager's service
 address = 0x0899c8a8
 kind = "vtable"
 expected = 0x0812a070

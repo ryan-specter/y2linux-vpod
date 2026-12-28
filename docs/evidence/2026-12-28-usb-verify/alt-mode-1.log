@@ -1,0 +1,34 @@
+start 2026-12-28T13:15:56Z
+mount:
+/dev/disk5 on /Volumes/RYAN'S Y2 (msdos, local, nodev, nosuid, noowners, noatime, fskit)
+alt write 32 MiB incl fsync: 28.87 MB/s (1.16s)
+=== msc log after write ===
+=== diskutil eject (alternative mode) ===
+Disk /Volumes/RYAN'S Y2 ejected
+eject_rc=0
+volumes:
+Discord
+Macintosh HD
+Neo98
+Recovery
+=== Y2 state after eject ===
+pids=25629,18022,19175
+-rw-r--r--    1 root     root             2 Dec 28 13:16 /run/podium-msc/ejected-lun0
+2026-12-28 13:14:15 started (generation 12)
+podium-usb: the computer sees iPod Classic (0x05ac:0x1261)
+podium-usb: the USB network is out ecm.usb0: an iPod's port has no network interface
+podium-usb: /dev/mmcblk1p2 is on USB as ipod's disk
+2026-12-28 13:14:19 a newer podium-usbd took the conduit; exiting
+2026-12-28 13:14:20 computer connected: asking Charge or Sync
+---
+1798463763.394 lun0 ejected by host
+---
+ask	1
+pref	linux
+answer	
+phase	connected
+progress	0
+battery	80
+frames_read=0 presented=0 dropped=0 drop=none queued=0 done=0 busy=0 active=1 dark=0 lit=0 level=32 held=0 guest_off=0 radio=0 frame_age_ms=
+panel-shot: docs/evidence/2026-12-28-usb-verify/panel-alt-after-eject.png (480x360)
+end 2026-12-28T13:16:11Z

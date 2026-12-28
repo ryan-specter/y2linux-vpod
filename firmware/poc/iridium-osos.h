@@ -89,9 +89,12 @@ static __attribute__((unused)) int ir_osos_charged(void)
 }
 
 /* Battery percent (-1 when unknown) and mark from the platform power service.
- * The plug is Charged and appears only at 100 % on a charge source. Under
- * 100 % a cable, Charging, Not charging, Full or the charged file is the
- * bolt: kernel finish and full_latched can arrive before the gauge reads 100. */
+ * The plug is Charged at 100 % or when podium-charge's end-of-charge mark
+ * (`/run/podium/charged`) is present on a high pack: the platform gauge can
+ * hold at 92-97 % while the charger tops off, so `percent >= 100` alone never
+ * showed the plug. Under 100 % a cable, Charging or Not charging is the bolt.
+ * A stale finish mark on a low pack, or an unplugged (Discharging) sample,
+ * must not show the plug. */
 static __attribute__((unused)) void ir_osos_battery_state(int *pct, int *mark)
 {
     char text[4096];
@@ -109,16 +112,27 @@ static __attribute__((unused)) void ir_osos_battery_state(int *pct, int *mark)
     if (!p)
         return;
     *pct = atoi(p + strlen("\"percent\":"));
-    int source = ir_osos_charged() ||
-                 strstr(b, "\"full_latched\":true") ||
-                 strstr(b, "\"status\":\"Full\"") ||
+    int discharging = strstr(b, "\"status\":\"Discharging\"") != NULL;
+    int full = strstr(b, "\"full_latched\":true") != NULL ||
+               strstr(b, "\"status\":\"Full\"") != NULL;
+    int finish = ir_osos_charged() && *pct >= 90;
+    int source = ir_osos_charged() || full ||
                  strstr(b, "\"charging\":true") ||
                  strstr(b, "\"status\":\"Charging\"") ||
                  strstr(b, "\"status\":\"Not charging\"");
-    if (*pct >= 100 && source)
+    if (discharging) {
+        full = 0;
+        finish = 0;
+        source = 0;
+    }
+    if (full || finish) {
+        *pct = 100;
         *mark = IR_BATT_PLUG;
-    else if (*pct < 100 && source)
+    } else if (*pct >= 100 && source) {
+        *mark = IR_BATT_PLUG;
+    } else if (*pct < 100 && source) {
         *mark = IR_BATT_BOLT;
+    }
 }
 
 /* Draw one 26x13 gauge layer at (x0, y0). */

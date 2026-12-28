@@ -17,6 +17,7 @@ cat > "$tmp/bin/bluetoothctl" <<'SH'
 #!/bin/sh
 case "$1" in
 devices)
+    [ -f "$FAKE_BT_DIR/devices_fail" ] && exit 1
     while IFS= read -r addr; do
         [ -n "$addr" ] || continue
         case "$addr" in
@@ -27,6 +28,7 @@ devices)
     done < "$FAKE_BT_DIR/connected"
     ;;
 info)
+    [ -f "$FAKE_BT_DIR/info_fail" ] && exit 1
     case "$2" in
     AA:AA:AA:AA:AA:AA|BB:BB:BB:BB:BB:BB)
         echo "Device $2"
@@ -125,6 +127,16 @@ expect_route "$tmp/config/ipod/audio-route" ""
 expect_route "$tmp/config/rockbox/audio-route" ""
 expect_route "$tmp/config/reborn/audio-route" "speaker"
 
+# 9b. A stale state file with a literal backslash-t is ignored, so it does
+#     not clear another fork's route when no headset is connected.
+: > "$tmp/connected"
+mkdir -p "$tmp/config/ipod"
+printf 'golden\n' > "$tmp/config/ipod/audio-route"
+printf 'AA:AA:AA:AA:AA:AA\\t%s\n' "$tmp/config/ipod" > "$BT_ROUTE_STATE"
+sync
+expect_route "$tmp/config/ipod/audio-route" "golden"
+rm -f "$tmp/config/ipod/audio-route" "$BT_ROUTE_STATE"
+
 # 8b. Bluetooth off in the radio daemon skips BlueZ and does not route.
 echo AA:AA:AA:AA:AA:AA > "$tmp/connected"
 printf '0\n' > "$tmp/enabled"
@@ -139,6 +151,20 @@ env -u PODIUM_CONFIG_DIR PODIUM_MODE=reprise PODIUM_CONFIG_ROOT="$PODIUM_CONFIG_
     PODIUM_BT_ENABLED_FILE="$tmp/enabled" PATH="$PATH" \
     sh "$ctl" bt-route-sync >/dev/null
 expect_route "$tmp/config/ipod/audio-route" "bluealsa:DEV=AA:AA:AA:AA:AA:AA,PROFILE=a2dp"
+
+# 9c. A failed BlueZ query is not a disconnect: keep the routed headset.
+: > "$tmp/devices_fail"
+sync
+expect_route "$tmp/config/ipod/audio-route" "bluealsa:DEV=AA:AA:AA:AA:AA:AA,PROFILE=a2dp"
+rm -f "$tmp/devices_fail"
+: > "$tmp/info_fail"
+sync
+expect_route "$tmp/config/ipod/audio-route" "bluealsa:DEV=AA:AA:AA:AA:AA:AA,PROFILE=a2dp"
+rm -f "$tmp/info_fail"
+# Once BlueZ confirms the list is empty, the route is cleared.
+: > "$tmp/connected"
+sync
+expect_route "$tmp/config/ipod/audio-route" ""
 
 # 10. Watch loop starts, follows a connect, and stops on signal.
 rm -f "$BT_ROUTE_STATE" "$tmp/config/ipod/audio-route"

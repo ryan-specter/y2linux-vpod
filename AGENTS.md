@@ -89,6 +89,17 @@ hour, even when the news is "still broken", with the newest capture.
   a file, a note or a tool's output. It holds for that player and that session. Claims
   made without the checks then say "not seen, not heard".
 
+**Battery and charging checks (hard rule, 2026-12-28).** Every agent that changes
+power, charging, battery UI, idle/sleep, the guest runner or emulator tick, or
+USB sync must test battery drain and charging status, not only CPU or
+temperature. When the Y2 is not on USB, map the drain over Wi-Fi SSH from
+`/run/y2/power.json` and `/sys/class/power_supply/BAT0/charging_state` (time,
+%/hour, estimated mA, thermal zones); when it must stay on USB, use
+`/data/system/platform/power-journal.jsonl` and `/data/logs/system.log`. Check
+Iridium's status bar, the vPod guest's battery/Charged icon and plug mark
+(`/run/podium/charged`), and the guest's own battery screen. See
+`.agents/rules/battery.md` for the exact checks and evidence rules.
+
 ## 1. Reference material is invisible
 
 This workspace contains engineering reference material — other projects' source

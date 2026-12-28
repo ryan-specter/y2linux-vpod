@@ -278,7 +278,7 @@ returned status 0x07 because iap-auth-bypass did not bind in that test disk.
 The Y2 has the seeded iap-auth-bypass extension, so live confirmation is still
 needed.
 
-## Three FM modes, the RepriseOS Radio extension and the Rockbox plugin (27 December 2026)
+## Three FM modes, the Y2 Radio extension and the Rockbox plugin (28 December 2026)
 
 The single FM layer now has three owner-facing modes:
 
@@ -286,12 +286,14 @@ The single FM layer now has three owner-facing modes:
 |---|---|---|
 | **Off** | nothing; the emulated Radio Remote is withdrawn | Quick Menu > FM Radio > Off (default for the iPod software) |
 | **On** | the emulated Apple Radio Remote is attached and the iPod's own Radio row appears (live Y2 check pending) | Quick Menu > FM Radio > On |
-| **Alt** | Iridium's 1:1 iPod Classic Radio screen (`podium-radio --fm`) | Quick Menu > FM Radio > Alt (default for Rockbox and its forks) |
+| **Alt** | the Y2 Radio extension's native Classic Radio screen while the guest runs, or Iridium's Classic Radio player (`podium-radio --fm`) as fallback | Quick Menu > FM Radio > Alt (default for Rockbox and its forks) |
 
 The Quick Menu row is offered only while a plug is in the 3.5 mm jack, because
 the cable is the FM antenna. Selecting **Alt** asks `Continue / Back`, stores
 `alt`, then `fm-open` writes `/run/podium/fm-request`; the front end asks
 `--fm-confirm`, stops the guest, runs the FM player, and starts the guest again.
+When FM is already Alt with a jack and a tuner, `--fm-confirm` and the Quick
+Menu Alt path go straight to the player without a second prompt.
 
 `podium-radio-ctl` speaks the canonical `off`, `on`, `alt` names on `fm-mode`
 and `fm-state`, and still reads the old `native` (on) and `iridium` (alt)
@@ -299,31 +301,68 @@ state-file values. Setting `on` attaches the Radio Remote only when the tuner
 is present and the 3.5 mm jack has a plug; `off` and `alt` detach it. `fm-open`
 succeeds only when the mode is `alt`, the jack has a plug and the tuner or
 capture source is present. The runner's two `0x101` tables (`classic.c` and
-`s5l8702.c`) answer operations 46 `fm-state`, 47 `fm-mode` and 48 `fm-open`.
+`s5l8702.c`) answer operations 46 `fm-state`, 47 `fm-mode` and 48 `fm-open`,
+plus the tuner operations 51 `power`, 52 `tune`, 53 `seek`, 56 `audio` and
+57 `RDS` used by the extensions below.
 
-### RepriseOS Radio extension
+### Y2 Radio extension (RepriseOS)
 
-`repriseOS-extensions/extensions/fm-radio` (packaged as `fm-radio.rvx`, seeded
-in `firmware/guest/classic-2.0.5/extensions/`) adds a **Radio** row in the
-Main Menu position of Apple's own Radio row and a radio indicator in Now
-Playing. It reads `fm-state` on a timer and shows both only when
-`available=1`, `jack=1` and `mode=alt`; choosing Radio calls `fm-open`. In
-mode `on` the extension stays hidden and the native Apple Radio row owns the
-feature. On a real iPod Classic the `.y2` host marker is absent, so the
-extension makes no host calls and shows neither row nor indicator. The host
-marker is written by `iridium-reprise-sync` (and `tools/make-firmware-disk.py`).
+`repriseOS-extensions/extensions/y2-radio` (packaged as `y2-radio.rvx`, seeded
+in `firmware/guest/classic-2.0.5/extensions/`) replaces the earlier `fm-radio`
+package. `iridium-reprise-sync` retires the default `fm-radio.rvx` once when
+the seed carries `y2-radio.rvx`, so an upgraded card has only the new Radio
+row (a copy the owner installs later with another hash is kept). It adds a
+**Radio** row in the Main Menu position of Apple's own Radio
+row and a radio indicator in Now Playing. It reads `fm-state` on a timer and
+shows both only when the `.y2` host marker is present, `available=1`, `jack=1`
+and `mode=alt`. On a real iPod Classic the marker is absent, so the extension
+makes no host calls and shows neither row nor indicator. The host marker is
+written by `iridium-reprise-sync` (and `tools/make-firmware-disk.py`).
+
+Choosing **Radio** tries the stock OSOS 2.0.5 Radio screen through the UI
+registry: `create_screen(registry, Radio_Screen 0x0dad0abe,
+Radio_Screen_Default 0x0dad0abf, 0)` and `rv_controller_push` on the extension
+context's controller (the same SDK path used by cover-grid and album-artists).
+While that screen runs, the extension hooks `TRadioCntlr`'s property getter
+(vtable slot `0x089899f8`, expected `0x08110924`) and tuner provider (vtable
+`0x089afd68`; availability/power/tune/seek up/seek down at `0x089afd88`,
+`0x089afd8c`, `0x089afda8`, `0x089afdb4`, `0x089afdb8`) and answers them from
+`podium-radio-ctl` through the runner's FM operations. If the native screen
+cannot be created, it falls back to `fm-open`, which opens the Iridium Classic
+Radio player (`podium-radio --fm`).
+
+Package history: `064e886d` / `d6772fcc` briefly put wrong `+0x800` vtable
+addresses (`0x0898a1f8`, `0x089b0568`) and a raw navigator push into the
+11,832-byte `5fafc9c6...` RVX; those addresses came from a stale
+`arm-disasm` body offset and are not the Radio vtable. Commits `f9508bfc` and
+`1ad72235` restore the original `da118fcd` addresses above, push with
+`rv_controller_push`, and seed the rebuilt 11,828-byte SHA-256 `571f3b31...`
+RVX in the guest and own package. Do not ship `5faf...` or `3ff8...` copies.
+
+A second fallback cause found live on 28 December: the Y2 card's
+`/Reprise/Extensions` contained both the retired `fm-radio.rvx` and
+`y2-radio.rvx`. The old extension's Radio row only calls `fm-open` (the
+Classic Radio player), which looked like Y2 Radio falling back. Commit
+`9b5ca59d` retires the known old `fm-radio.rvx` when `y2-radio.rvx` is seeded,
+with a test (the same pattern as folder-sync and credits). The panel captures
+taken during that check are in `docs/evidence/2026-12-28-y2-radio/`; the old
+prompt also shows that the Y2 still had the old `podium-radio` without the
+Alt-ready skip. Direct live proof of the native Apple Radio screen with the
+corrected build and retired old extension is still pending.
 
 ### Rockbox plugin
 
-`firmware/rockbox-plugins/fm_radio.c` builds `fm_radio.rock` with the native
-Rockbox 4.0 `ipod6g` ABI and asks for the same host operations 46 and 48
-through hypercall `0x101`. It never patches Rockbox core. Under **Plugins >
-Applications > FM Radio** it says why when headphones are missing, the tuner is
-missing, or the mode is Off/On, and otherwise asks the front end to open the
-Classic Radio screen. The plugin is packed as a native Rockbox add-on for
-matching builds (`install-vpod.py` checks its header before installing) and in
-the Rockbox add-on catalog. Stock Rockbox 4.0 (the Rockbox-6G flavour) matches
-and gets `fm_radio.rock`. RockPod uses plugin API 280 and does not get this
+`firmware/rockbox-plugins/fm_radio.c` builds `fm_radio.rock` (8,276 B, SHA-256
+`c282f218...`) with the native Rockbox 4.0 `ipod6g` ABI. It draws in the
+current Rockbox theme's colours and font and tunes the Y2 tuner directly
+through ops 46 (state), 51 (power), 52 (tune), 53 (seek), 56 (host audio) and
+57 (RDS) while Rockbox keeps running; on an older host it falls back to
+`fm-open`. It never patches Rockbox core. Under **Plugins > Applications > FM
+Radio** it says why when headphones are missing, the tuner is missing, or the
+mode is Off/On. The plugin is packed as a native Rockbox add-on for matching
+builds (`install-vpod.py` checks its header before installing) and in the
+Rockbox add-on catalog. Stock Rockbox 4.0 (the Rockbox-6G flavour) matches and
+gets `fm_radio.rock`. RockPod uses plugin API 280 and does not get this
 plugin; PodBox 26.12.19 has no plugin loader. In those forks the owner still
 reaches FM Alt from the Quick Menu's **FM Radio** row.
 
@@ -341,17 +380,25 @@ digits and MHz, the tuning ticks and current marker, the signal and scanning
 frames, the bottom bar, and the RDS rectangle, all at the resource-bank
 coordinates. The tuning layout appears after tuning and returns to the RDS
 listening layout. Evidence and reference renders are in
-`docs/evidence/2026-12-27-fm-radio-re/`.
+`docs/evidence/2026-12-27-fm-radio-re/`. This screen is also the fallback when
+Apple's native Radio screen cannot be created.
 
-Host checks on 27 December 2026 (no Y2 attached):
+Host checks on 28 December 2026:
 
-- `firmware/rockbox-plugins`: `make test` passes, including 46 checks in
+- `firmware/rockbox-plugins`: `make test` passes, including 70 checks in
   `test_fm_radio`; `fm_radio.rock`'s header matches stock Rockbox 4.0 ipod6g.
-- `repriseOS-extensions/extensions/fm-radio/tests/test_fm_state.c` passes.
+- `repriseOS-extensions/extensions/y2-radio/tests/test_fm_state.c` passes;
+  `test-y2-host`, `test-own-extensions` and `test-extension-catalog` pass.
 - `firmware/poc/tests/test-present.sh` passes the mode, jack, attach/detach and
-  `fm-open` checks, and the Quick Menu and Classic Radio screen checks.
-- `firmware/poc/tests/test-y2-host.sh` passes with `fm-radio` marked.
+  `fm-open` checks, the Quick Menu and Classic Radio screen checks, and the
+  Alt-ready `--fm-confirm` no-second-prompt regression.
+- `tools/classic-inputs` (35 files) and `tools/site-check` (31 pages) pass.
+- Colima `test-s5l8702.sh` passes (`s5l8702 unit tests: PASS`) after the
+  direct-view overlay fix in `27eecd1a`; `test-own-extensions` passes with the
+  571f seed and package (`1ad72235`).
 
-Live Y2 testing of the new Radio row, Now Playing indicator and Rockbox plugin
-is still to be done: the Y2 was not reachable over Wi-Fi SSH on 27 December
-2026.
+Live Y2 testing of the corrected native Radio screen (`571f3b31`) with the
+retired `fm-radio.rvx` removed, the Now Playing indicator, and the Rockbox
+plugin GUI is still to be completed. The earlier Y2 check was the old
+`fm-radio.rvx` row on the card and fell back to the old prompt, as recorded in
+`docs/evidence/2026-12-28-y2-radio/`.

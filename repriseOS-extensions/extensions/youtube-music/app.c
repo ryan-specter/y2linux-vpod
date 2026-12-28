@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "app.h"
+#include "apps_list.h"
 #include "host.h"
 #include "library.h"
 #include "osos-2.0.5.h"
@@ -68,32 +69,45 @@ void app_start(rv_extension_handle handle)
     rv_timer_start(self, TRY_AGAIN_MS, 0, put_package, NULL);
 }
 
-/* The identifier of the row that the list has chosen when it is this app's, else NULL. */
-static void *chosen(void)
+/* The identifier of the row that the list has chosen when this extension's
+ * hook owns it (YouTube Music or Get More), else NULL. */
+static void *chosen(const char **app_id)
 {
     uint8_t *games = GamesService_Get();
     void *model = UI_GetSelectionModel(), *entry;
+    const char *id;
     int row = (*(int (**)(void *))(*(uint8_t **)model + SelectionModel_current_index_method))(model);
 
     entry = row < 0 ? NULL : GAME_AT(games + GamesService_list, row);
-    if (!entry || strcmp(NativeString_GetUtf8((struct NativeString *)((uint8_t *)entry +
-                                                                     GameListEntry_identifier)),
-                         APP_ID))
+    if (!entry)
         return NULL;
+    id = NativeString_GetUtf8((struct NativeString *)((uint8_t *)entry +
+                                                      GameListEntry_identifier));
+    if (strcmp(id, APP_ID) && strcmp(id, APPS_LIST_ID_GET_MORE))
+        return NULL;
+    *app_id = id;
     return (uint8_t *)entry + GameListEntry_identifier;
 }
 
 uint32_t app_on_list_event(void *controller, void *event, const void *next)
 {
+    const struct apps_list_service *service;
+    const char *app_id = NULL;
     void *identifier;
     char *name;
 
     EVENT_NAME(&name, controller, event);
-    identifier = strcmp(name, "list.chosen") ? NULL : chosen();
+    identifier = strcmp(name, "list.chosen") ? NULL : chosen(&app_id);
     CppString_Destroy(&name);
     /* Apple's page for a game would come next, so the event ends here for this app. */
     if (!identifier)
         return rv_hook_next(next, (uint32_t)controller, (uint32_t)event, 0, 0, 0, 0);
+    if (!strcmp(app_id, APPS_LIST_ID_GET_MORE)) {
+        service = rv_extension_service("extension-manager");
+        if (service && service->open_get_more)
+            service->open_get_more();
+        return RV_OK;
+    }
     if (!host_here())
         return rv_ui_push(self, "ytm-y2-only", NULL) == RV_OK;
     COUNT_OPENING((uint8_t *)GamesService_Get() + GamesService_play_counts, identifier);

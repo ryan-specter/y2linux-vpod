@@ -17,6 +17,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import re
 import struct
@@ -304,19 +305,34 @@ def scale_bilinear(src: bytes, y_start: int = 0, y_end: int = H,
 
 
 def ellipsis_480(rgb: bytearray, cx: int, cy: int) -> None:
-    """Three white dots at the boot throbber centre (320x240 -> 480x360)."""
-    for ox in (-15, 0, 15):
-        for dy in range(-4, 5):
-            for dx in range(-4, 5):
-                d2 = dx * dx + dy * dy
-                a = 255 if d2 <= 8 else 140 if d2 <= 15 else 0
-                if not a:
-                    continue
-                x, y = cx + ox + dx, cy + dy
-                if 0 <= x < W and 0 <= y < H:
-                    i = (y * W + x) * 3
-                    for ch in range(3):
-                        rgb[i + ch] = (rgb[i + ch] * (255 - a) + 255 * a + 127) // 255
+    """Three clean white dots centred on the boot throbber centre.
+
+    Matches ir_boot_ellipsis() at 320x240 (radius 1.5 px, 7 px pitch) scaled
+    1.5x to the 480x360 LOGO frames: radius 2.25 px, 10.5 px pitch. The
+    half-pixel dot centres are rendered with 4x4 supersampled coverage so the
+    pitch is 10.5 px and the edges stay smooth.
+    """
+    r = 2.25
+    ss = 4
+    centres = (cx - 10.5, float(cx), cx + 10.5)
+    samples = [(i + 0.5) / ss - 0.5 for i in range(ss)]
+    for y in range(cy - 4, cy + 5):
+        for x in range(cx - 14, cx + 15):
+            if not (0 <= x < W and 0 <= y < H):
+                continue
+            cover = 0.0
+            for oy in samples:
+                py = y + oy
+                for ox in samples:
+                    px = x + ox
+                    d = min(math.hypot(px - dcx, py - cy) for dcx in centres)
+                    cover += max(0.0, min(1.0, r + 0.5 - d))
+            a = int(round(cover * 255.0 / (ss * ss)))
+            if a <= 0:
+                continue
+            i = (y * W + x) * 3
+            for ch in range(3):
+                rgb[i + ch] = (rgb[i + ch] * (255 - a) + 255 * a + 127) // 255
 
 
 def wordmark_frame(sky480: bytes, wm480, sub_font) -> bytes:

@@ -31,8 +31,10 @@
  *   --ingest DIR   move the media files dropped in DIR into the first ROOT
  *                  (a rename when both are on the card, a copy and delete
  *                  across file systems), then scan as usual
- *   --views DIR    after a rebuild, write a tag tree of symlinks:
- *                  DIR/Artists/<artist>/<album>/<nn title.ext> and
+ *   --views DIR    after a rebuild, write tag trees of symlinks:
+ *                  DIR/Artists/<artist>/<album>/<nn title.ext>,
+ *                  DIR/Album Artists/<album artist>/<album>/<nn title.ext>,
+ *                  DIR/Albums/<album>/<nn title.ext> and
  *                  DIR/Genres/<genre>/<nn title.ext>. The library is
  *                  rebuilt when the tree is missing, so a start that
  *                  changes nothing leaves the last tree alone.
@@ -86,7 +88,7 @@ enum { MEDIA_MUSIC = 1, MEDIA_MOVIE = 2, MEDIA_AUDIOBOOK = 8 };
 struct track {
     char path[1024];              /* host file */
     char ext[5];                  /* upper-case short-name extension */
-    char title[TEXT_MAX], artist[TEXT_MAX], album[TEXT_MAX], genre[TEXT_MAX];
+    char title[TEXT_MAX], artist[TEXT_MAX], album_artist[TEXT_MAX], album[TEXT_MAX], genre[TEXT_MAX];
     uint32_t size, ms, kbps, rate, number, year, media;
     const char *type_code;        /* 4-character file type, e.g. "MP3 " */
     const char *type_text;        /* the type name the iPod shows */
@@ -229,6 +231,7 @@ static uint32_t mp3_id3(FILE *f, struct track *t)
         char tmp[TEXT_MAX];
         if (!strcmp(id, "TIT2") || !strcmp(id, "TT2")) id3_text(t->title, b, fs);
         else if (!strcmp(id, "TPE1") || !strcmp(id, "TP1")) id3_text(t->artist, b, fs);
+        else if (!strcmp(id, "TPE2") || !strcmp(id, "TP2")) id3_text(t->album_artist, b, fs);
         else if (!strcmp(id, "TALB") || !strcmp(id, "TAL")) id3_text(t->album, b, fs);
         else if (!strcmp(id, "TCON") || !strcmp(id, "TCO")) id3_text(t->genre, b, fs);
         else if (!strcmp(id, "TRCK") || !strcmp(id, "TRK")) { id3_text(tmp, b, fs); t->number = (uint32_t)atoi(tmp); }
@@ -367,6 +370,7 @@ static int mp4_read(FILE *f, struct track *t)
         long it;
         if ((it = mp4_find(f, il, ie, "\xa9nam", &len))) mp4_text(f, it, len, t->title);
         if ((it = mp4_find(f, il, ie, "\xa9" "ART", &len))) mp4_text(f, it, len, t->artist);
+        if ((it = mp4_find(f, il, ie, "aART", &len))) mp4_text(f, it, len, t->album_artist);
         if ((it = mp4_find(f, il, ie, "\xa9" "alb", &len))) mp4_text(f, it, len, t->album);
         if ((it = mp4_find(f, il, ie, "\xa9gen", &len))) mp4_text(f, it, len, t->genre);
         if ((it = mp4_find(f, il, ie, "\xa9" "day", &len))) { char y[TEXT_MAX] = { 0 }; mp4_text(f, it, len, y); t->year = (uint32_t)atoi(y); }
@@ -676,15 +680,24 @@ static int write_views(const char *dir)
     int made = 0;
     for (int i = 0; i < n_tracks; i++) {
         const struct track *t = &tracks[i];
-        char artist[128], album[128], genre[128], title[128];
+        char artist[128], album_artist[128], album[128], genre[128], title[128];
         char target[1200], path[1300];
         unsigned nn = t->number ? t->number : (unsigned)i + 1;
         path_component(artist, sizeof artist, t->artist[0] ? t->artist : "Unknown Artist", "Unknown Artist");
+        path_component(album_artist, sizeof album_artist,
+                       t->album_artist[0] ? t->album_artist : (t->artist[0] ? t->artist : "Unknown Artist"),
+                       "Unknown Artist");
         path_component(album, sizeof album, t->album[0] ? t->album : "Unknown Album", "Unknown Album");
         path_component(genre, sizeof genre, t->genre[0] ? t->genre : "Unknown Genre", "Unknown Genre");
         path_component(title, sizeof title, t->title, "Track");
         if (!realpath(t->path, target)) continue;
         snprintf(path, sizeof path, "%s/Artists/%s/%s", dir, artist, album);
+        if (make_dirs(path)) return -1;
+        if (put_link(path, nn, title, t->ext, i + 1, target)) made++;
+        snprintf(path, sizeof path, "%s/Album Artists/%s/%s", dir, album_artist, album);
+        if (make_dirs(path)) return -1;
+        if (put_link(path, nn, title, t->ext, i + 1, target)) made++;
+        snprintf(path, sizeof path, "%s/Albums/%s", dir, album);
         if (make_dirs(path)) return -1;
         if (put_link(path, nn, title, t->ext, i + 1, target)) made++;
         snprintf(path, sizeof path, "%s/Genres/%s", dir, genre);
@@ -1089,7 +1102,10 @@ static int itunesdb_valid(const uint8_t *b, size_t n)
         uint32_t h = rd32(b + o + 4), t = rd32(b + o + 8);
         if (h < 0x60 || t < h || o + t > n)
             return 0;
-        if (rd32(b + o + 0xc) == 2) {
+        /* The Classic firmware reads dataset 3 (podcasts layout) before 2,
+         * and libgpod accepts either as the playlist list. A database that
+         * carries only one of them is still complete. */
+        if (rd32(b + o + 0xc) == 2 || rd32(b + o + 0xc) == 3) {
             if (h < 0x5c || o + t < o + h + 0x5c || memcmp(b + o + h, "mhlp", 4) != 0)
                 return 0;
             master = 1;
@@ -1978,9 +1994,40 @@ static int renew_records(const char *disk, uint8_t *db, size_t n)
     return renewed;
 }
 
+/* Count the locations in `active` that the valid iTunesDB at dbpath does not
+ * list (paths relative to the disk: "Music/YTMusic/Song.m4a"). Returns 0 when
+ * every one is listed or there is nothing to check, -1 when the database
+ * cannot be read. */
+static int db_unlisted(const char *dbpath, const struct loc_list *active)
+{
+    if (active->n == 0) return 0;
+    size_t n = 0;
+    uint8_t *db = itunesdb_load(dbpath, &n);
+    struct loc_list locs = { 0 };
+    uint32_t count, tid;
+    uint64_t dbid;
+    size_t end;
+    int ok = db && itunesdb_valid(db, n) &&
+             scan_mhlt(db, n, &locs, &count, &tid, &dbid, &end) == 1;
+    int missing = 0;
+    for (size_t i = 0; ok && i < active->n; i++) {
+        char colon[1100];
+        size_t o = 1;
+        colon[0] = ':';
+        for (const char *p = active->items[i]; *p && o + 1 < sizeof colon; p++)
+            colon[o++] = (*p == '/') ? ':' : *p;
+        colon[o] = 0;
+        if (!loc_list_has(&locs, colon)) missing++;
+    }
+    loc_list_free(&locs);
+    free(db);
+    return ok ? missing : -1;
+}
+
 /* Merge player-downloaded tracks (outside iPod_Control/) into a valid native
  * iTunesDB and re-sign with hash58. Returns 1 if tracks were merged, 0 if the
- * DB was left untouched, -1 on fatal write/memory error. */
+ * DB was left untouched with no player song waiting, -1 on fatal write/memory
+ * error or when player-local songs exist and the database cannot take them. */
 static int merge_native_db(const char *disk, const char *guid_hex,
                            int first_root, int argc, char **argv, const char *views)
 {
@@ -1988,9 +2035,10 @@ static int merge_native_db(const char *disk, const char *guid_hex,
     snprintf(dbpath, sizeof dbpath, "%s/iPod_Control/iTunes/iTunesDB", disk);
     size_t db_n = 0;
     uint8_t *db = itunesdb_load(dbpath, &db_n);
-    if (!db || !itunesdb_valid(db, db_n)) {
+    int valid = db && itunesdb_valid(db, db_n);
+    if (!valid) {
         free(db);
-        return 0;
+        db = NULL;
     }
 
     size_t dlen = strlen(disk);
@@ -2016,17 +2064,34 @@ static int merge_native_db(const char *disk, const char *guid_hex,
         walk(argv[i], media, 0);
     }
 
+    /* Player-local songs are waiting but the database cannot take them:
+     * leave it alone, say so, and let the caller retry. Nothing is stamped
+     * as done, so a later pass cannot take them for an owner deletion. */
+    if (!db) {
+        int waiting = n_tracks;
+        free(tracks);
+        tracks = NULL;
+        if (waiting) {
+            fprintf(stderr, "podium-library: native iTunesDB is not valid; %d player song(s) wait for a good one\n", waiting);
+            return -1;
+        }
+        return 0;
+    }
+
     struct loc_list locs = { 0 };
     uint32_t mhlt_count = 0, max_tid = 0;
     uint64_t max_dbid = 0;
     size_t mhlt_ins = 0;
     int sr = scan_mhlt(db, db_n, &locs, &mhlt_count, &max_tid, &max_dbid, &mhlt_ins);
     if (sr <= 0) {
+        int waiting = n_tracks;
         loc_list_free(&locs);
         free(db);
         free(tracks);
         tracks = NULL;
-        return sr < 0 ? -1 : 0;
+        if (waiting)
+            fprintf(stderr, "podium-library: cannot merge into this native iTunesDB layout; %d player song(s) wait\n", waiting);
+        return sr < 0 || waiting ? -1 : 0;
     }
 
     qsort(tracks, (size_t)n_tracks, sizeof(*tracks), by_path);
@@ -2157,6 +2222,13 @@ static int merge_native_db(const char *disk, const char *guid_hex,
  *
  *   - Originals live in <disk>/.iridium-originals/<relpath>, a dot-prefixed
  *     vault folder that no iTunesDB entry ever points to.
+ *   - Only songs the player itself put there get a hidden original: YouTube
+ *     Music downloads (Music/YTMusic/) and files dropped into Import, which
+ *     iridium-library moves to Music/Imported/. Everything else (a Rockbox
+ *     library in /Music, music copied from a computer, Audiobooks, synced
+ *     files in iPod_Control/Music) is listed where it stands and never
+ *     duplicated into the vault. Copies older builds kept for those paths are
+ *     removed on the first pass, without touching their working files.
  *   - Working copies live at <disk>/<relpath>, which iTunesDB references.
  *   - <disk>/.iridium-originals/db.stamp stores the last seen iTunesDB byte
  *     size, SHA-1 digest, and active working-copy relative paths.
@@ -2339,11 +2411,23 @@ static int materialize_from_vault(const char *disk, const char *rel,
     return 1;
 }
 
-/* Walk a player-local working tree root, vaulting any new supported file and
- * recording active working copies (and every relpath visited in this pass so
- * vault_scan_orig does not retry a file just deferred for low space). */
+/* Only what the player itself added to the card gets a hidden original:
+ * YouTube Music downloads (Music/YTMusic/) and files dropped into Import
+ * (Music/Imported/). Music copied from a computer, iTunes/Finder-synced
+ * tracks, Audiobooks and Rockbox libraries in /Music stay in one place. */
+static int rel_is_vaulted(const char *rel)
+{
+    return strncmp(rel, "Music/YTMusic/", 14) == 0 ||
+           strncmp(rel, "Music/Imported/", 15) == 0;
+}
+
+/* Walk a player-local working tree root, vaulting any new player-added file
+ * and recording active working copies (and every vaulted relpath visited in
+ * this pass so vault_scan_orig does not retry a file just deferred for low
+ * space). */
 static void vault_scan_work(const char *disk, size_t dlen, const char *dir, int depth,
-                            struct loc_list *active, struct loc_list *seen)
+                            struct loc_list *active, struct loc_list *seen,
+                            const char *vault_root)
 {
     DIR *d = opendir(dir);
     struct dirent *e;
@@ -2355,20 +2439,28 @@ static void vault_scan_work(const char *disk, size_t dlen, const char *dir, int 
         if (snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p) continue;
         if (stat(p, &st) != 0) continue;
         if (S_ISDIR(st.st_mode)) {
-            vault_scan_work(disk, dlen, p, depth + 1, active, seen);
+            vault_scan_work(disk, dlen, p, depth + 1, active, seen, vault_root);
             continue;
         }
         if (!S_ISREG(st.st_mode) || st.st_size <= 0 || !supported(e->d_name)) continue;
         if (strncmp(p, disk, dlen) != 0 || p[dlen] != '/') continue;
         const char *rel = p + dlen + 1;
         if (strncasecmp(rel, "iPod_Control/", 13) == 0) continue;
-        if (!loc_list_has(seen, rel))
-            (void)loc_list_add(seen, rel);
-        /* An owner who opted out keeps the song only once, where it is indexed. */
-        if (!keep_yt_originals && !strncmp(rel, "Music/YTMusic/", 14)) continue;
         char orig[1200];
         if (snprintf(orig, sizeof orig, "%s/" VAULT_DIR "/%s", disk, rel) >= (int)sizeof orig)
             continue;
+        if (!rel_is_vaulted(rel)) {
+            /* A copy an older build kept for a computer-added song is a
+             * duplicate now: drop it, the working file here is the song. */
+            struct stat ost;
+            if (stat(orig, &ost) == 0 && S_ISREG(ost.st_mode) && unlink(orig) == 0)
+                prune_empty_parents(orig, vault_root);
+            continue;
+        }
+        if (!loc_list_has(seen, rel))
+            (void)loc_list_add(seen, rel);
+        /* An owner who opted out keeps the song only once, where it is indexed. */
+        if (!keep_yt_originals) continue;
         struct stat ost;
         if (stat(orig, &ost) != 0) {
             if (move_to_vault(p, orig) != 0) {
@@ -2396,7 +2488,7 @@ static void vault_scan_work(const char *disk, size_t dlen, const char *dir, int 
 static void vault_scan_orig(const char *disk, const char *vault_root, const char *dir, int depth,
                             int db_changed, const struct vault_stamp *prev,
                             const struct loc_list *seen,
-                            struct loc_list *active, struct loc_list *deleted)
+                            struct loc_list *active, struct loc_list *deleted, int *kept)
 {
     DIR *d = opendir(dir);
     struct dirent *e;
@@ -2409,22 +2501,49 @@ static void vault_scan_orig(const char *disk, const char *vault_root, const char
         if (snprintf(orig, sizeof orig, "%s/%s", dir, e->d_name) >= (int)sizeof orig) continue;
         if (stat(orig, &st) != 0) continue;
         if (S_ISDIR(st.st_mode)) {
-            vault_scan_orig(disk, vault_root, orig, depth + 1, db_changed, prev, seen, active, deleted);
+            vault_scan_orig(disk, vault_root, orig, depth + 1, db_changed, prev, seen, active, deleted, kept);
             continue;
         }
         if (!S_ISREG(st.st_mode) || st.st_size <= 0 || !supported(e->d_name)) continue;
         if (strncmp(orig, vault_root, vlen) != 0 || orig[vlen] != '/') continue;
         const char *rel = orig + vlen + 1;
-        if (!keep_yt_originals && !strncmp(rel, "Music/YTMusic/", 14)) {
+        if (!rel_is_vaulted(rel)) {
+            /* A duplicate an older build kept for a computer-added song. Drop
+             * the hidden copy. If its working file is also gone while iTunesDB
+             * is unchanged, the owner deleted it on the player: prune the
+             * record so it does not stay as a dead entry. */
+            char work[1200];
+            struct stat wst;
+            int gone = 1;
+            if (snprintf(work, sizeof work, "%s/%s", disk, rel) < (int)sizeof work)
+                gone = stat(work, &wst) != 0;
+            if (unlink(orig) == 0) {
+                prune_empty_parents(orig, vault_root);
+                if (gone && !db_changed && loc_list_has(&prev->active, rel) &&
+                    !loc_list_has(deleted, rel))
+                    (void)loc_list_add(deleted, rel);
+            } else {
+                (*kept)++;
+            }
+            continue;
+        }
+        if (!keep_yt_originals) {
             if (unlink(orig) == 0) prune_empty_parents(orig, vault_root);
             continue;
         }
-        if (loc_list_has(seen, rel)) continue;
+        if (loc_list_has(seen, rel)) {
+            (*kept)++;
+            continue;
+        }
         char work[1200];
-        if (snprintf(work, sizeof work, "%s/%s", disk, rel) >= (int)sizeof work) continue;
+        if (snprintf(work, sizeof work, "%s/%s", disk, rel) >= (int)sizeof work) {
+            (*kept)++;
+            continue;
+        }
         struct stat wst;
         if (stat(work, &wst) == 0) {
             if (!loc_list_has(active, rel)) (void)loc_list_add(active, rel);
+            (*kept)++;
             continue;
         }
         if (!db_changed && loc_list_has(&prev->active, rel)) {
@@ -2433,6 +2552,8 @@ static void vault_scan_orig(const char *disk, const char *vault_root, const char
             if (unlink(orig) == 0) {
                 prune_empty_parents(orig, vault_root);
                 (void)loc_list_add(deleted, rel);
+            } else {
+                (*kept)++;
             }
         } else {
             /* Computer sync changed iTunesDB (or file was previously held back
@@ -2440,6 +2561,7 @@ static void vault_scan_orig(const char *disk, const char *vault_root, const char
             if (materialize_from_vault(disk, rel, orig, work, (uint64_t)st.st_size) == 1) {
                 if (!loc_list_has(active, rel)) (void)loc_list_add(active, rel);
             }
+            (*kept)++;
         }
     }
     closedir(d);
@@ -2471,11 +2593,21 @@ static void sync_vault(const char *disk, int first_root, int argc, char **argv,
         if (strcasecmp(rel, "iPod_Control") == 0 ||
             strncasecmp(rel, "iPod_Control/", 13) == 0)
             continue;
-        vault_scan_work(disk, dlen, argv[i], 0, active, &seen);
+        vault_scan_work(disk, dlen, argv[i], 0, active, &seen, vault_root);
     }
+    int kept = 0;
     if (vault_dir_exists(disk))
-        vault_scan_orig(disk, vault_root, vault_root, 0, db_changed, prev, &seen, active, deleted);
+        vault_scan_orig(disk, vault_root, vault_root, 0, db_changed, prev, &seen, active, deleted, &kept);
     loc_list_free(&seen);
+
+    /* Nothing left to keep: take the hidden folder and its stamp away, so a
+     * card with only computer-managed music has no .iridium-originals at all. */
+    if (kept == 0 && active->n == 0 && vault_dir_exists(disk)) {
+        char stamp[1300];
+        snprintf(stamp, sizeof stamp, "%s/" VAULT_STAMP, vault_root);
+        unlink(stamp);
+        rmdir(vault_root);
+    }
 }
 
 /* Remove any track whose location matches one of the colon paths in del_locs
@@ -2686,7 +2818,7 @@ static uint64_t library_files(const char *disk, int native, int first_root, int 
 {
     char p[1100];
     sig_hash = 1469598103934665603ull;
-    sig_mix("covers and playlists", 20);              /* what this version writes: a new one looks again */
+    sig_mix("vault only downloads", 20);              /* what this version writes: a new one looks again */
     sig_mix("yt originals", (uint64_t)keep_yt_originals);
     for (int i = first_root; i < argc; i++)
         if (!native || !strstr(argv[i], "/iPod_Control")) sig_walk(argv[i], 0);
@@ -2937,7 +3069,7 @@ int main(int argc, char **argv)
     int use_vault = 0;
     if (!beside) {
         sync_vault(disk, first_root, argc, argv, &vprev, &vactive, &vdeleted);
-        use_vault = vprev.has_stamp || vactive.n > 0 || vdeleted.n > 0 || vault_dir_exists(disk);
+        use_vault = vactive.n > 0 || vault_dir_exists(disk);
         files = library_files(disk, native, first_root, argc, argv);    /* the vault may have moved some */
     }
 
@@ -2949,6 +3081,22 @@ int main(int argc, char **argv)
         }
         int merged = merge_native_db(disk, name_guid, first_root, argc, argv, views);
         if (merged < 0) {
+            /* Drop the done mark so the watcher tries again. The old vault
+             * stamp stays, so db_changed remains true and no song is ever
+             * taken for an owner deletion because of a merge that did not run. */
+            unfinished = 1;
+            library_done(sigpath, disk, files);
+            loc_list_free(&vprev.active); loc_list_free(&vactive); loc_list_free(&vdeleted);
+            return 1;
+        }
+        char dbfull[1300];
+        snprintf(dbfull, sizeof dbfull, "%s/iPod_Control/iTunes/iTunesDB", disk);
+        int unlisted = use_vault ? db_unlisted(dbfull, &vactive) : 0;
+        if (unlisted != 0) {
+            fprintf(stderr, "podium-library: %d restored song(s) are not in the native iTunesDB; will try again\n",
+                    unlisted > 0 ? unlisted : (int)vactive.n);
+            unfinished = 1;
+            library_done(sigpath, disk, files);
             loc_list_free(&vprev.active); loc_list_free(&vactive); loc_list_free(&vdeleted);
             return 1;
         }
