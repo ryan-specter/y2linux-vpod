@@ -1,7 +1,7 @@
 id = "usb-sync-charge"
 name = "USB Sync or Charge"
-description = "Asks Charge or Sync inside the iPod when a computer connects and Alternative USB mode is preferred."
-version = "0.1.0"
+description = "Asks Charge or Sync inside the iPod when a computer connects in Alternative USB mode, then shows the iPod's Connected, Synchronizing and OK to Disconnect screens."
+version = "0.2.0"
 author = "Ryan Specter"
 license = "GPL-3.0-only"
 repository = "https://github.com/ryan-specter/y2linux-vpod"
@@ -12,3 +12,72 @@ category = "system"
 [[module]]
 name = "main"
 trigger = "always"
+
+# Stock OSOS 2.0.5 disk-mode artwork, extracted byte for byte from osos.bin by
+# assets/make_assets.py. Data, not PNG: the BMaps are the firmware's own
+# bitmaps, including their palettes and alpha. Loaded only while the disk page
+# is open.
+[[asset]]
+name = "disk-disc"
+file = "assets/disk-disc.bin"
+preload = "never"
+
+[[asset]]
+name = "disk-connected"
+file = "assets/disk-connected.bin"
+preload = "never"
+
+[[asset]]
+name = "disk-disconnect"
+file = "assets/disk-disconnect.bin"
+preload = "never"
+
+[[asset]]
+name = "disk-arrows"
+file = "assets/disk-arrows.bin"
+preload = "never"
+
+[[asset]]
+name = "disk-bar-empty-left"
+file = "assets/disk-bar-empty-left.bin"
+preload = "never"
+
+[[asset]]
+name = "disk-bar-empty-fill"
+file = "assets/disk-bar-empty-fill.bin"
+preload = "never"
+
+[[asset]]
+name = "disk-bar-empty-right"
+file = "assets/disk-bar-empty-right.bin"
+preload = "never"
+
+[[asset]]
+name = "disk-bar-empty-left-dark"
+file = "assets/disk-bar-empty-left-dark.bin"
+preload = "never"
+
+[[asset]]
+name = "disk-bar-empty-fill-dark"
+file = "assets/disk-bar-empty-fill-dark.bin"
+preload = "never"
+
+[[asset]]
+name = "disk-bar-empty-right-dark"
+file = "assets/disk-bar-empty-right-dark.bin"
+preload = "never"
+
+[[asset]]
+name = "disk-bar-full-left"
+file = "assets/disk-bar-full-left.bin"
+preload = "never"
+
+[[asset]]
+name = "disk-bar-full-fill"
+file = "assets/disk-bar-full-fill.bin"
+preload = "never"
+
+[[asset]]
+name = "disk-bar-full-right"
+file = "assets/disk-bar-full-right.bin"
+preload = "never"

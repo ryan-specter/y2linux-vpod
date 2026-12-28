@@ -65,7 +65,7 @@
 #   enhance [on|off]         print or set contrast/detail enhancement
 #
 # The USB cable prompt (Alternative mode with a running guest):
-#   usb-cable-state          ask, pref, answer, phase and progress lines
+#   usb-cable-state          ask, pref, answer, phase, progress and battery lines
 #   usb-cable-answer WORD    shown | charge | sync (connect = sync): the guest's answer
 # The USB connection and accessory choices are read by the runtime and by the
 # USB daemon, so the menu only has to write them:
@@ -158,6 +158,9 @@ USB_CABLE_SHOWN=${PODIUM_USB_CABLE_SHOWN:-/run/podium/usb-cable-shown}
 USB_GUEST_PHASE=${PODIUM_USB_GUEST_PHASE:-/run/podium/usb-guest-phase}
 USB_GUEST_PROGRESS=${PODIUM_USB_GUEST_PROGRESS:-/run/podium/usb-guest-progress}
 USB_PREF_FILE=${PODIUM_USB_PREF_FILE:-/data/podium/usb-linux-disk}
+# The host battery gauge, as the runner and the emulator read it: the guest's
+# OK to Disconnect page fills its bottom bar with this percentage.
+POWER_JSON=${PODIUM_POWER_JSON:-/run/y2/power.json}
 
 # The foreground guest as the capability table names it. The mode file is the
 # same one the front end and the config directories use, so an accessory the
@@ -1137,8 +1140,17 @@ usb-cable-state)
     case "$progress" in ''|*[!0-9]*) progress=0 ;; esac
     [ "${#progress}" -le 3 ] || progress=0
     [ "$progress" -le 100 ] || progress=100
-    printf 'ask\t%s\npref\t%s\nanswer\t%s\nphase\t%s\nprogress\t%s\n' \
-        "$ask" "$pref" "$ans" "$phase" "$progress"
+    battery=$(tr -d '\r\n' 2>/dev/null < "$POWER_JSON" |
+        sed -n 's/.*"percent"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+    case "$battery" in
+    ''|*[!0-9]*) battery=-1 ;;
+    *)
+        [ "${#battery}" -le 4 ] || battery=-1
+        [ "$battery" -le 100 ] || battery=100
+        ;;
+    esac
+    printf 'ask\t%s\npref\t%s\nanswer\t%s\nphase\t%s\nprogress\t%s\nbattery\t%s\n' \
+        "$ask" "$pref" "$ans" "$phase" "$progress" "$battery"
     ;;
 usb-cable-answer)
     case "${2:-}" in
