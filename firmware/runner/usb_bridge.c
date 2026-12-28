@@ -268,7 +268,9 @@ static int g_apple_restore;
  * (2026-12-20 rig), which a Mac reports as a disk not ejected properly.
  * Set and read on the guest thread only. */
 #define EJECT_GRACE_MS 300
+#define EJECT_ANSWER_MS 300          /* a guest silent this long gets a good status for us */
 static int g_eject_wait_csw;
+static uint32_t g_eject_tag;
 static long long g_eject_cbw_at, g_eject_csw_at;
 static uint32_t g_apple_data_left;
 static uint32_t g_apple_csw_tag;
@@ -2010,6 +2012,7 @@ static void bridge_stop(void) {
     g_apple_upload = 0;
     g_apple_restore = 0;
     g_eject_wait_csw = 0;
+    g_eject_tag = 0;
     g_eject_cbw_at = g_eject_csw_at = 0;
     g_apple_data_left = 0;
     g_apple_csw_pending = 0;
@@ -2133,6 +2136,19 @@ void usb_bridge_poll(void) {
         /* The eject's status has had its grace on the wire: withdraw the
          * request, as the CBW handler used to do at once. A guest that has
          * not answered the eject in 2 s is let go all the same. */
+        /* A Mac's eject often never gets a CSW from an Apple guest: the guest
+         * stops answering SCSI (or is already in Folder Sync) while keeping
+         * USBCMD.RUN.  Waiting 2 s and then dropping the bus under the host
+         * made the computer time out, reset the bus, and loop against a
+         * bridge that ignores resets while the disk is mounted.  Return the
+         * good status the guest never sent, then withdraw after the same
+         * grace as a guest-answered eject. */
+        if (g_eject_wait_csw && now - g_eject_cbw_at >= EJECT_ANSWER_MS) {
+            usb_bridge_log("the guest did not answer the eject; returning good status for the computer");
+            apple_send_csw(g_eject_tag);
+            g_eject_wait_csw = 0;
+            g_eject_csw_at = now;
+        }
         if ((g_eject_csw_at && now - g_eject_csw_at >= EJECT_GRACE_MS) ||
             (g_eject_wait_csw && now - g_eject_cbw_at >= 2000)) {
             g_eject_csw_at = 0;
@@ -2234,6 +2250,10 @@ void usb_bridge_poll(void) {
                     usb_bridge_log("CBW op 0x%02x lba %u blocks %u (%u bytes); tag %02x%02x%02x%02x",
                                    op, lba, blocks, xfer,
                                    e->data[4], e->data[5], e->data[6], e->data[7]);
+                } else if (op == 0x1b) {
+                    usb_bridge_log("CBW op 0x1b START STOP cdbs %02x %02x %02x %02x %02x %02x (%u bytes); tag %02x%02x%02x%02x",
+                                   e->data[15], e->data[16], e->data[17], e->data[18], e->data[19], e->data[20], xfer,
+                                   e->data[4], e->data[5], e->data[6], e->data[7]);
                 } else if (op == 0x12) {
                     /* INQUIRY, including the page a sync host reads the
                      * Checkpoint from (EVPD=1, page 0xC0). Without the page
@@ -2311,20 +2331,25 @@ void usb_bridge_poll(void) {
                     }
                     unlink(BRIDGE_REQUEST);
                 }
-                /* START STOP UNIT with LoEj=1, Start=0 ejects the medium.
+                /* START STOP UNIT with Start=0 stops/ejects the medium.  macOS
+                 * sends LoEj=0 (CDB[4]=0x00) for an eject, Linux sends
+                 * LoEj=1 (0x02); both mean the host is done with the disk.
+                 * Start=1 (0x01/0x03) is a load/start and is left alone.
                  * RepriseOS leaves its USB stack running after this command,
                  * so the guest panel stayed on "Connected" forever. Record
                  * the eject and withdraw the bridge request: poll stops the
                  * bridge, and podium-usbd keeps the port for the guest but
                  * waits for a cable replug before offering the disk again.
                  * After an Apple firmware upload this is the reboot request. */
-                if (op == 0x1b && (e->data[19] & 3u) == 2u) {
+                if (op == 0x1b && !(e->data[19] & 1u)) {
                     if (g_apple_upload && !g_apple_restore &&
                         access(APPLE_RESTORE_REQUEST, F_OK) != 0)
                         apple_marker(APPLE_UPDATE_REQUEST, "update");
                     bridge_disk_state(0);
-                    usb_bridge_log("computer ejected the disk (START STOP UNIT)");
+                    usb_bridge_log("computer ejected the disk (START STOP UNIT LoEj %u Start %u)",
+                                   (e->data[19] >> 1) & 1u, e->data[19] & 1u);
                     g_eject_wait_csw = 1;   /* withdrawn once the guest answers */
+                    g_eject_tag = g_cbw_tag;
                     g_eject_cbw_at = bridge_now_ms();
                 }
                 /* WRITE BUFFER (CDB at byte 15): low 5 bits of CDB byte 1
