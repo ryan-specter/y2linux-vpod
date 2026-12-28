@@ -1482,6 +1482,26 @@ static void ro_ov_clear(void) {
     ro_ov_count = 0;
 }
 
+/* Drop cached overlay sectors without writing them back: a direct write to
+ * the same LBA range has already reached the backing store and must not be
+ * hidden by an older read-only or deferred entry. */
+static void ro_ov_drop(uint64_t lba, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+        struct ro_ov_ent **pp = &ro_ov_bucket[ro_ov_hash(lba + i)];
+        while (*pp) {
+            struct ro_ov_ent *e = *pp;
+            if (e->lba != lba + i) {
+                pp = &e->hnext;
+                continue;
+            }
+            *pp = e->hnext;
+            if (e->dirty) ro_ov_dirty_unlink(e);
+            free(e);
+            if (ro_ov_count) ro_ov_count--;
+        }
+    }
+}
+
 static void ro_ov_reset(void) {
     ro_ov_flush_all();
     ro_ov_clear();
@@ -6408,6 +6428,8 @@ static void s5l_ata_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
          * guest still reads back what it wrote. */
         if (mach_disk_write(lba, n, out) != 0)
             ro_ov_put(lba, n, out, 0);
+        else
+            ro_ov_drop(lba, n);
     } else {
         mach_disk_write(lba, n, out);
         ro_ov_put(lba, n, out, 0);
@@ -9021,8 +9043,8 @@ static int32_t radio_fm_audio(const char *req, uint32_t reply_ptr, uint32_t repl
         const char *given = req[2] == '\t' ? req + 3 : "";
         const char *env_cap = getenv("VPOD_FM_CAPTURE");
 
-        if (*given) snprintf(capdev, sizeof capdev, "%s", given);
-        else if (env_cap && *env_cap) snprintf(capdev, sizeof capdev, "%s", env_cap);
+        if (*given) snprintf(capdev, sizeof capdev, "%.*s", (int)sizeof capdev - 1, given);
+        else if (env_cap && *env_cap) snprintf(capdev, sizeof capdev, "%.*s", (int)sizeof capdev - 1, env_cap);
         else snprintf(capdev, sizeof capdev, "%s", "plughw:0,2");
         capdev[strcspn(capdev, "\r\n")] = 0;
         fm_audio_output(outdev, sizeof outdev);

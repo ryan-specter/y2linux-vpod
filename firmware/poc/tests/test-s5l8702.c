@@ -277,6 +277,7 @@ static uint16_t g_last_fb[320 * 240];
 static int g_poweroff_called = 0, g_reboot_called = 0;
 static int g_jit_flushes = 0;
 static uint8_t g_disk[16384];
+static int g_disk_write_refuse;
 
 void jit_flush(void) { g_jit_flushes++; }
 void jit_static_code(uint32_t lo, uint32_t hi) { (void)lo; (void)hi; }
@@ -315,6 +316,7 @@ void mach_disk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     if ((lba + n) * 512u <= sizeof g_disk) memcpy(buf, g_disk + lba * 512u, n * 512u);
 }
 int mach_disk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
+    if (g_disk_write_refuse) return -1;
     if ((lba + n) * 512u <= sizeof g_disk) memcpy(g_disk + lba * 512u, buf, n * 512u);
     return 0;
 }
@@ -2934,19 +2936,28 @@ int main(void) {
     s5l8702_disk_read(0, 1, ro_r);
     assert(memcmp(ro_r, ro_w, sizeof ro_w) == 0);             /* session reads back overlay */
 
-    /* 10b. Write-back overlay: a view write stays in RAM until the flush, then
-     * reaches the backing disk; reads see the buffered bytes immediately. */
+    /* 10b. Direct view write: a guest ATA write reaches the backing extent
+     * immediately, with no 128 MiB write-back cache to flush one sector at a
+     * time. A write the backing stores refuse stays in RAM and reads back. */
     uint8_t wb_w[4096], wb_r[4096];
     memset(wb_w, 0x3cu, sizeof wb_w);
     setenv("PODIUM_DISK_VIEW", "1", 1);
     s5l8702_disk_write(0, 1, wb_w);
-    assert(memcmp(g_disk, orig_zero, sizeof orig_zero) == 0);
+    assert(memcmp(g_disk, wb_w, sizeof wb_w) == 0);
     memset(wb_r, 0, sizeof wb_r);
     s5l8702_disk_read(0, 1, wb_r);
     assert(memcmp(wb_r, wb_w, sizeof wb_w) == 0);
-    g_test_us += 20000ull;
-    s5l8702_frame_poll(g_test_us);
-    assert(memcmp(g_disk, wb_w, sizeof wb_w) == 0);
+
+    uint8_t wb2_w[4096], wb2_r[4096];
+    memcpy(wb2_w, orig_zero, sizeof wb2_w);
+    wb2_w[0] = 0xa5u; wb2_w[4095] = 0x5au;
+    g_disk_write_refuse = 1;
+    s5l8702_disk_write(0, 1, wb2_w);
+    g_disk_write_refuse = 0;
+    assert(memcmp(g_disk, wb_w, sizeof wb_w) == 0); /* refused: disk unchanged */
+    memset(wb2_r, 0, sizeof wb2_r);
+    s5l8702_disk_read(0, 1, wb2_r);
+    assert(memcmp(wb2_r, wb2_w, sizeof wb2_w) == 0); /* guest still reads its write */
     unsetenv("PODIUM_DISK_VIEW");
 
     /* The cable edge has to reach the guest: the PCF50635's INT output (EIC
