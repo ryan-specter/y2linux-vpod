@@ -233,7 +233,7 @@ fm-state)
     if [ -z "$jack" ]; then
         case "${PODIUM_TEST_GUEST:-rockbox}" in rockbox*) jack=0;; *) jack=1;; esac
     fi
-    printf 'available\t1\njack\t%s\nmode\t%s\npowered\t%s\nkhz\t96500\nsignal\t-48\nstereo\t0\ncapture\tplughw:0,2\n' "$jack" "$mode" "${PODIUM_TEST_POWERED:-0}" ;;
+    printf 'available\t%s\njack\t%s\nmode\t%s\npowered\t%s\nkhz\t96500\nsignal\t-48\nstereo\t0\ncapture\tplughw:0,2\n' "${PODIUM_TEST_AVAILABLE:-1}" "$jack" "$mode" "${PODIUM_TEST_POWERED:-0}" ;;
 fm-jack)
     jack=${PODIUM_TEST_JACK:-}
     if [ -z "$jack" ]; then
@@ -368,6 +368,16 @@ menu "sddsb" "$tmp/log6x" "$tmp/ui6a" ipod off 1 off
 grep -q "^fm-open" "$tmp/log6x" && fail "Alt Back still opened the FM player"
 pass "the Alt mode question offers Continue and Back"
 
+# Already in Alt mode: choosing Alt again does not ask the switch question.
+# The trailing Back key would cancel the question if one appeared, so a log
+# with fm-mode alt and fm-open proves the prompt was skipped.
+mkdir -p "$tmp/ui6s"
+: > "$tmp/log6s"
+menu "ssb" "$tmp/log6s" "$tmp/ui6s" ipod off 1 alt
+grep -qx "fm-mode alt" "$tmp/log6s" || fail "Alt again did not store Alt mode"
+grep -qx "fm-open" "$tmp/log6s" || fail "Alt again did not open the FM player"
+pass "choosing Alt again in the Quick Menu skips the switch question"
+
 # No plug in the 3.5 mm jack means no antenna: the row is not offered at all.
 mkdir -p "$tmp/ui6h"
 : > "$tmp/log6h"
@@ -390,7 +400,17 @@ PODIUM_RADIO_TEST="$tmp/ui6c" PODIUM_RADIO_CTL="$tmp/ctl" \
 PODIUM_TEST_LOG="$tmp/log6c" PODIUM_TEST_FM_MODE=alt PODIUM_TEST_JACK=1 \
 PODIUM_RADIO_KEYS=b "$tmp/podium-radio" --fm-confirm ||
     fail "--fm-confirm asked again in Alt mode with the jack in"
-pass "the FM radio question takes yes and no and is skipped in Alt mode"
+if PODIUM_RADIO_TEST="$tmp/ui6c" PODIUM_RADIO_CTL="$tmp/ctl" \
+   PODIUM_TEST_LOG="$tmp/log6c" PODIUM_TEST_FM_MODE=alt PODIUM_TEST_JACK=0 \
+   PODIUM_RADIO_KEYS=b "$tmp/podium-radio" --fm-confirm; then
+    fail "--fm-confirm skipped the question in Alt mode without the jack"
+fi
+if PODIUM_RADIO_TEST="$tmp/ui6c" PODIUM_RADIO_CTL="$tmp/ctl" \
+   PODIUM_TEST_LOG="$tmp/log6c" PODIUM_TEST_FM_MODE=alt PODIUM_TEST_JACK=1 \
+   PODIUM_TEST_AVAILABLE=0 PODIUM_RADIO_KEYS=b "$tmp/podium-radio" --fm-confirm; then
+    fail "--fm-confirm skipped the question with no tuner available"
+fi
+pass "the FM radio question takes yes and no and is skipped only when Alt, jack and tuner are ready"
 
 # The Iridium FM player: tune, then stop through the question. The stand-in
 # ctl answers the tuner verbs, so the whole flow runs without sound hardware.

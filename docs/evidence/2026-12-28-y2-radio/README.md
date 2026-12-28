@@ -22,8 +22,9 @@ record.
   `y2-radio.rvx` was the active row. The Y2 card's `/Reprise/Extensions`
   contained both the retired `fm-radio.rvx` and `y2-radio.rvx`. The old
   extension's Radio row shows the same pane and only calls `fm-open` (Classic
-  Radio). The 571f build and card-side retirement of `fm-radio.rvx` are the
-  follow-up fix.
+  Radio). Commit `9b5ca59d` now retires the old `fm-radio.rvx` during sync and
+  `1ad72235` seeds the 571f build; the live proof with both in place is still
+  open.
 - `panel-old-alt-prompt.png`: pressing Select on Radio did **not** open Apple's
   Radio screen. The front end received `fm-open`; the Y2's
   `podium-radio --fm-confirm` (the older binary without commit `4d2a2e32`)

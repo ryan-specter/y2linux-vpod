@@ -342,13 +342,13 @@ RVX in the guest and own package. Do not ship `5faf...` or `3ff8...` copies.
 A second fallback cause found live on 28 December: the Y2 card's
 `/Reprise/Extensions` contained both the retired `fm-radio.rvx` and
 `y2-radio.rvx`. The old extension's Radio row only calls `fm-open` (the
-Classic Radio player), which looked like Y2 Radio falling back. The card-side
-sync therefore needs a one-time retirement for the known old `fm-radio.rvx`
-(the same pattern as folder-sync and credits); that fix and its test belong
-to the FM live lane. The panel captures taken during that check are in
-`docs/evidence/2026-12-28-y2-radio/`; the old prompt also shows that the Y2
-still had the old `podium-radio` without the Alt-ready skip. Direct live proof
-of the native Apple Radio screen with the corrected build is still pending.
+Classic Radio player), which looked like Y2 Radio falling back. Commit
+`9b5ca59d` retires the known old `fm-radio.rvx` when `y2-radio.rvx` is seeded,
+with a test (the same pattern as folder-sync and credits). The panel captures
+taken during that check are in `docs/evidence/2026-12-28-y2-radio/`; the old
+prompt also shows that the Y2 still had the old `podium-radio` without the
+Alt-ready skip. Direct live proof of the native Apple Radio screen with the
+corrected build and retired old extension is still pending.
 
 ### Rockbox plugin
 
