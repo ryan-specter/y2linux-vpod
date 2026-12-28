@@ -293,6 +293,9 @@ bt_route_sync() {
             break
         done < "$BT_ROUTE_STATE"
     fi
+    # A state file from an older build may carry a literal backslash-t. It
+    # fails the address shape check, so the device is treated as new.
+    case "$last_addr" in ??:??:??:??:??:??) ;; *) last_addr= ; last_dir= ;; esac
     conn=
     # The radio daemon writes 1 here while Bluetooth is on. Skip BlueZ when
     # it is off so the watcher does not wake the controller every few seconds.
@@ -348,6 +351,7 @@ bt_route_sync() {
             case "$cur" in bluealsa:*) rm -f "$ROUTE" 2>/dev/null || :;; esac
         fi
         state_write "$BT_ROUTE_STATE" ""
+        echo "bt-route: $last_addr disconnected; Bluetooth route cleared"
         mic_refresh_if_on
     fi
 }
@@ -667,6 +671,7 @@ bt-route-watch)
     echo $$ > "$pidfile" 2>/dev/null || :
     trap 'rm -f "$pidfile" 2>/dev/null || :' EXIT
     [ "${PODIUM_CONFIG_DIR:-}" = "" ] && PODIUM_CONFIG_DYNAMIC=1
+    echo "bt-route-watch: watching BlueZ (pid $$)"
     while :; do
         bt_route_sync
         sleep "${PODIUM_BT_ROUTE_INTERVAL:-5}"

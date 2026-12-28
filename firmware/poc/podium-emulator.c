@@ -1689,12 +1689,20 @@ struct amixer_cmd {
     char a[64], b[24], c[24];    /* a Bluetooth command: a address, b percent */
     int has_c;
     int bt;                      /* headset level instead of an amixer control */
+    int cset;                    /* raw control by name: cset name=<a> <b> */
 };
 static struct amixer_cmd amixer_q[AMIXER_Q];
 static int amixer_qn;
 static pid_t amixer_pid;
 static char amixer_inflight[128];
-static int amixer_inflight_bt;  /* that command carries a headset level */
+static int amixer_inflight_bt;   /* that command carries a headset level */
+static int amixer_inflight_cset; /* the running command is a raw cset */
+static int amixer_inflight_pin;  /* ... and it is one of the output pin switches */
+/* The Y2 refuses a pin switch while the other pin is active during a stream,
+ * and refuses Speaker while the headphone plug is in. Retry a refused pin
+ * change a few times; a jack or route change starts a fresh budget. */
+static long long route_retry_at_ms;
+static int route_retries;
 /* The level this player last <b>got</b> onto the headset, 0-100. The value is
  * absolute, so there is nothing to accumulate: it is written when the guest's
  * volume differs from it, and it stays unset until a write actually lands, so
@@ -1714,8 +1722,18 @@ static void amixer_pump(void)
         pid_t r = waitpid(amixer_pid, &status, WNOHANG);
         if (r == amixer_pid) {
             if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-                logline("audio: amixer sset %s failed", amixer_inflight);
-                if (amixer_inflight_bt && amixer_inflight_opt) {
+                logline("audio: %s failed", amixer_inflight);
+                if (amixer_inflight_pin && route_retries < 40) {
+                    /* The codec's pin switch is refused until the other pin is
+                     * off, or until the codec has seen the jack leave. A short
+                     * retry lets the unplug event win that race. */
+                    route_retries++;
+                    route_retry_at_ms = now_ms() + 150;
+                    hal.route_dirty = 1;
+                } else if (amixer_inflight_pin && route_retries == 40) {
+                    route_retries++;
+                    logline("audio: output pin switch is still refused");
+                } else if (amixer_inflight_bt && amixer_inflight_opt) {
                     /* The headset was not opened; ask again with the next
                      * level, since a stream that opens late still needs it. */
                     bt_opened = 0;
@@ -1739,6 +1757,8 @@ static void amixer_pump(void)
         } else if (r < 0 && errno == ECHILD) {
             amixer_pid = 0;              /* reaped elsewhere: forget its state */
             amixer_inflight_bt = 0;
+            amixer_inflight_cset = 0;
+            amixer_inflight_pin = 0;
             bt_pct_valid = 0;
         }
     }
@@ -1748,11 +1768,14 @@ static void amixer_pump(void)
             memmove(&amixer_q[0], &amixer_q[1], (size_t)(amixer_qn - 1) * sizeof(amixer_q[0]));
         amixer_qn--;
         amixer_inflight_bt = cmd.bt;
+        amixer_inflight_cset = cmd.cset;
+        amixer_inflight_pin = cmd.cset &&
+            (!strcmp(cmd.a, "Speaker Switch") || !strcmp(cmd.a, "Headphone Switch"));
         amixer_inflight_opt = cmd.bt && cmd.a[0] == '-';
         if (cmd.bt && !amixer_inflight_opt)
             bt_pct = atoi(cmd.b);        /* what this attempt asks for */
         snprintf(amixer_inflight, sizeof(amixer_inflight), "%s %s %s",
-                 cmd.bt ? "Bluetooth" : AMIXER_BT,
+                 cmd.bt ? "Bluetooth" : cmd.cset ? "amixer cset" : "amixer sset",
                  cmd.a, cmd.b);
         pid_t pid = fork();
         if (pid == 0) {
@@ -1765,9 +1788,21 @@ static void amixer_pump(void)
             }
             if (cmd.bt)              /* both forms: podium-btvol A B ("--open" as A) */
                 execl(BTVOL, "podium-btvol", cmd.a, cmd.b, (char *)NULL);
-            else
-                execl(AMIXER, "amixer", "-q", "-c", "0", "sset",
+            else if (cmd.cset) {
+                char sel[80];
+                const char *bin = getenv("PODIUM_AMIXER");
+                if (!bin || !*bin)
+                    bin = AMIXER;
+                snprintf(sel, sizeof sel, "name=%s", cmd.a);
+                execl(bin, "amixer", "-q", "-c", "0", "cset", sel, cmd.b,
+                      (char *)NULL);
+            } else {
+                const char *bin = getenv("PODIUM_AMIXER");
+                if (!bin || !*bin)
+                    bin = AMIXER;
+                execl(bin, "amixer", "-q", "-c", "0", "sset",
                       cmd.a, cmd.b, cmd.has_c ? cmd.c : NULL, (char *)NULL);
+            }
             _exit(127);
         }
         if (pid > 0)
@@ -1775,12 +1810,13 @@ static void amixer_pump(void)
     }
 }
 
-/* Queue an amixer sset command, coalescing duplicate queued controls. bt picks
- * the BlueALSA PCM instead of card 0. */
-static void amixer_dev(int bt, const char *a, const char *b, const char *c)
+/* Queue an amixer command, coalescing duplicate queued controls. bt picks the
+ * BlueALSA PCM instead of card 0; cset selects a raw control by name. */
+static void amixer_dev(int bt, const char *a, const char *b, const char *c, int cset)
 {
     for (int i = 0; i < amixer_qn; i++) {
-        if (amixer_q[i].bt == bt && strcmp(amixer_q[i].a, a) == 0) {
+        if (amixer_q[i].bt == bt && amixer_q[i].cset == cset &&
+            strcmp(amixer_q[i].a, a) == 0) {
             /* The level is absolute, so a newer one replaces the queued one. */
             snprintf(amixer_q[i].b, sizeof(amixer_q[i].b), "%s", b ? b : "");
             snprintf(amixer_q[i].c, sizeof(amixer_q[i].c), "%s", c ? c : "");
@@ -1796,6 +1832,7 @@ static void amixer_dev(int bt, const char *a, const char *b, const char *c)
         snprintf(dst->c, sizeof(dst->c), "%s", c ? c : "");
         dst->has_c = (c != NULL);
         dst->bt = bt;
+        dst->cset = cset;
     }
     amixer_pump();
 }
@@ -1803,7 +1840,15 @@ static void amixer_dev(int bt, const char *a, const char *b, const char *c)
 /* Queue an amixer sset command on card 0. */
 static void amixer3(const char *a, const char *b, const char *c)
 {
-    amixer_dev(0, a, b, c);
+    amixer_dev(0, a, b, c, 0);
+}
+
+/* Queue an amixer cset command on card 0. The Y2 pin switches are DAPM
+ * controls whose simple-mixer names do not include " Switch"; cset with the
+ * exact control name is the only form that reaches them. */
+static void amixer_cset3(const char *a, const char *b)
+{
+    amixer_dev(0, a, b, NULL, 1);
 }
 
 /* The A2DP device a route names ("bluealsa:DEV=<address>,PROFILE=a2dp"), as
@@ -1939,22 +1984,23 @@ static void hal_poll(struct runtime *runtime)
         logline("screen: guest display off");
     }
 audio:
-    if (hal.route_dirty) {
+    if (hal.route_dirty && now_ms() >= route_retry_at_ms) {
         hal.route_dirty = 0;
         /* Y2Audio calls its DAPM pin switches "Headphone Switch" and
          * "Speaker Switch" (y2-cs43131.c). The card only changes one pin at
          * a time while a stream runs, so clear the other output first. The
-         * older unprefixed names stay as a fallback for earlier kernels. */
-        if (hal_on_headphones()) {
-            amixer3("Speaker Switch", "off", NULL);
-            amixer3("Headphone Switch", "on", NULL);
-            amixer3("Speaker", "off", NULL);
-            amixer3("Headphone", "on", NULL);
+         * driver also refuses Speaker while the 3.5 mm jack has a plug; a
+         * forced Speaker choice then stays on headphones until the plug
+         * leaves, instead of turning both pins off. The controls are reached
+         * with cset by exact name: sset cannot find "Speaker Switch". */
+        int want_hp = hal_on_headphones();
+        int pin_hp = want_hp || (hal.headphones && hal.force_route == 1);
+        if (pin_hp) {
+            amixer_cset3("Speaker Switch", "off");
+            amixer_cset3("Headphone Switch", "on");
         } else {
-            amixer3("Headphone Switch", "off", NULL);
-            amixer3("Speaker Switch", "on", NULL);
-            amixer3("Headphone", "off", NULL);
-            amixer3("Speaker", "on", NULL);
+            amixer_cset3("Headphone Switch", "off");
+            amixer_cset3("Speaker Switch", "on");
         }
         /* The analog headphone amp has its own three-step gain. Its power-on
          * default is Low, which made the guest's full scale quiet even with
@@ -1962,8 +2008,9 @@ audio:
          * fixed gain just gives the amp the headroom the Y2 was built with. */
         amixer3("HP Output Level", "High", NULL);
         amixer3("Master", "0dB", NULL);
-        logline("audio: output %s%s", hal_on_headphones() ? "headphones" : "speaker",
-                hal.force_route ? " (chosen in Music plays on)" : "");
+        logline("audio: output %s%s%s", pin_hp ? "headphones" : "speaker",
+                !want_hp && pin_hp ? " (speaker refused while the jack is in)" : "",
+                (want_hp || !pin_hp) && hal.force_route ? " (chosen in Music plays on)" : "");
         hal.volume_dirty = 1;
         hal.volume_at_ms = 0;
     }
@@ -1994,12 +2041,12 @@ audio:
              * opens the headset to full, then puts the PCM in software mode. */
             if (!bt_opened) {
                 bt_opened = 1;
-                amixer_dev(1, "--open", mac, NULL);
+                amixer_dev(1, "--open", mac, NULL, 0);
             }
             {
                 char value[8];
                 snprintf(value, sizeof(value), "%u", pct);
-                amixer_dev(1, mac, value, NULL);
+                amixer_dev(1, mac, value, NULL, 0);
             }
             logline("audio: guest volume %u cB -> Bluetooth PCM unity (runtime gain)",
                     hal.attenuation);
@@ -2432,6 +2479,8 @@ static void hal_set_headphones(int inserted)
     if (inserted != hal.headphones) {
         hal.headphones = inserted;
         hal.route_dirty = 1;
+        route_retry_at_ms = 0;
+        route_retries = 0;
         headphones_publish();
     }
 }
@@ -3811,6 +3860,8 @@ static void audio_route_wanted(char *out, size_t size)
     if (force != hal.force_route) {
         hal.force_route = force;
         hal.route_dirty = 1;
+        route_retry_at_ms = 0;
+        route_retries = 0;
     }
 }
 
@@ -3872,7 +3923,7 @@ static pid_t audio_spawn(struct runtime *runtime, const char *device)
 static int audio_route_ready(const char *device)
 {
     const char *dev;
-    char addr[18], cmd[64], line[128];
+    char addr[18], cmd[128], line[128];
     FILE *f;
     int ready = 1, saw = 0;
 
@@ -3885,9 +3936,11 @@ static int audio_route_ready(const char *device)
     /* The check runs on the main loop every retry. A D-Bus query that stalls
      * must not freeze the panel and the guest's backlight; other daemons wrap
      * bluetoothctl the same way. The kill-after also catches a child that
-     * ignores SIGTERM, so the probe is bounded at 0.7 s. A timeout is "not
-     * ready": a missing tool (127) still lets ALSA answer, as before. */
-    snprintf(cmd, sizeof cmd, "timeout -k 0.2 0.5 bluetoothctl info %s 2>/dev/null", addr);
+     * ignores SIGTERM, so the probe is bounded at 0.9 s. A missing tool or a
+     * killed probe does not prove the device is gone: let ALSA answer, and
+     * the sink's own exit handles a dead route. Only a completed query that
+     * reports Connected: no (or no device) counts as not ready. */
+    snprintf(cmd, sizeof cmd, "timeout -k 0.2 0.7 bluetoothctl info %s 2>/dev/null", addr);
     if ((f = popen(cmd, "r")) == NULL)
         return 1;
     while (fgets(line, sizeof line, f)) {
@@ -3900,13 +3953,22 @@ static int audio_route_ready(const char *device)
     int status = pclose(f);
     if (saw)
         return ready;
-    return WIFEXITED(status) && WEXITSTATUS(status) == 127; /* no tool: let ALSA answer */
+    if (WIFSIGNALED(status))
+        return 1;                        /* timed out: let ALSA answer */
+    if (WIFEXITED(status)) {
+        int code = WEXITSTATUS(status);
+        if (code == 124 || code == 137 || code == 143)
+            return 1;                    /* timeout's exit codes */
+        if (code == 127)
+            return 1;                    /* no tool: let ALSA answer */
+    }
+    return 0;
 }
 
 static void audio_route_apply(struct runtime *runtime, int force)
 {
     static time_t last, failed_at;
-    static char failed[160];
+    static char failed[160], not_ready[160];
     char want[160];
     time_t now = time(NULL);
 
@@ -3927,15 +3989,20 @@ static void audio_route_apply(struct runtime *runtime, int force)
         snprintf(want, sizeof(want), "default");
     if (force)
         failed[0] = 0;
-    /* Never take a working sink down for a route that cannot open yet. */
+    /* Never take a working sink down for a route that cannot open yet. A
+     * device that is not connected is checked again on the next second, not
+     * locked out for the ten-second sink-failure pause, so a headset that
+     * finishes connecting takes the audio at once. */
     if (strcmp(want, runtime->audio_device) && strcmp(want, "default") &&
         !audio_route_ready(want)) {
-        if (!failed[0] || strcmp(failed, want))
+        if (strcmp(not_ready, want)) {
             logline("audio: %s is not connected; keeping %s", want,
                     runtime->audio_device[0] ? runtime->audio_device : "default");
-        snprintf(failed, sizeof(failed), "%s", want);
-        failed_at = now;
+            snprintf(not_ready, sizeof(not_ready), "%s", want);
+        }
         snprintf(want, sizeof(want), "default");
+    } else if (not_ready[0]) {
+        not_ready[0] = 0;
     }
     if (runtime->audio_pid > 0 && !strcmp(want, runtime->audio_device) &&
         runtime->audio_rate_playing == guest_audio_rate)
@@ -3965,6 +4032,11 @@ static void audio_route_apply(struct runtime *runtime, int force)
          * separate from card 0's Master, so it must be written on arrival. */
         hal.volume_dirty = 1;
         hal.volume_at_ms = 0;
+        /* Re-assert the pin route once the old stream has closed; the Y2
+         * only allows a pin change after the previous stream releases it. */
+        hal.route_dirty = 1;
+        route_retry_at_ms = 0;
+        route_retries = 0;
         logline("audio: sink pid %d on %s at %u Hz", (int)pid, want, guest_audio_rate);
     }
 }
