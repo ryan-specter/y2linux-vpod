@@ -650,7 +650,13 @@ do_mount() {
     fi
     [ "$mode" = any ] && mode=rw                # Linux can always write FAT32
     opts="$mode,noatime,uid=$uid,gid=$gid,fmask=0022,dmask=0022,utf8,shortname=mixed"
-    [ "$mode" = rw ] && opts="$opts,flush"
+    # Guest and desktop mounts flush on every close. The MTP share skips it
+    # (IRIDIUM_VPOD_NOFLUSH=1): its per-song Library tree and host uploads
+    # otherwise stall for minutes in FAT writeback. mtp-sync off runs sync
+    # before it unmounts.
+    if [ "$mode" = rw ] && [ "${IRIDIUM_VPOD_NOFLUSH:-0}" != 1 ]; then
+        opts="$opts,flush"
+    fi
     repaired=
     if [ "$mode" = rw ]; then
         if [ "$(blockdev --getro "$DEV" 2>/dev/null)" = 1 ]; then
@@ -972,8 +978,11 @@ do_sync() {
     # into Add-to-iPod too, so it reaches Music/ and the database on this pass.
     find "$mnt" -type f \( -iname '*.mp3' -o -iname '*.m4a' -o -iname '*.m4b' -o -iname '*.wav' \) 2>/dev/null |
     while IFS= read -r _drop; do
-        case "$_drop" in
-        "$mnt/Music/"*|"$mnt/Audiobooks/"*|"$mnt/iPod_Control/"*|"$mnt/Add-to-iPod/"*|"$mnt/Library/"*) continue ;;
+                case "$_drop" in
+        "$mnt/Music/"*|"$mnt/Audiobooks/"*|"$mnt/iPod_Control/"*|"$mnt/Add-to-iPod/"*|"$mnt/Library/"*)
+            continue ;;
+        # Never walk the vault: its hidden originals are the songs, not drops.
+        "$mnt/"[.]*) continue ;;
         esac
         mv -f "$_drop" "$mnt/Add-to-iPod/" 2>/dev/null || :
     done
@@ -1048,6 +1057,8 @@ do_sync() {
             # database exists, so a fresh or damaged drive still gets music.
             pguid=$(identity_guid)
             force=
+            refresh=
+            [ "${IRIDIUM_VPOD_REFRESH_VIEWS:-0}" = 1 ] && refresh=--refresh-views
             if [ ! -s "$mnt/iPod_Control/iTunes/iTunesDB" ] || \
                ! /usr/bin/podium-library --repair "$mnt" ${pguid:+--guid "$pguid"} >> "$LOG" 2>&1; then
                 force=--force
@@ -1057,13 +1068,13 @@ do_sync() {
             # unmounted immediately after sync; omit views if using temp mount.
             if [ "$mnt" = "$SHARE" ]; then
                 # shellcheck disable=SC2086
-                /usr/bin/podium-library $force ${pguid:+--guid "$pguid"} --ingest "$mnt/Add-to-iPod" \
+                /usr/bin/podium-library $force $refresh ${pguid:+--guid "$pguid"} --ingest "$mnt/Add-to-iPod" \
                     --views /data/podium/library-views \
                     "$mnt" /data/podium/vpod-volume.manifest $roots >> "$LOG" 2>&1 || ok=0
             else
                 log "views skipped: $SHARE unavailable"
                 # shellcheck disable=SC2086
-                /usr/bin/podium-library $force ${pguid:+--guid "$pguid"} --ingest "$mnt/Add-to-iPod" \
+                /usr/bin/podium-library $force $refresh ${pguid:+--guid "$pguid"} --ingest "$mnt/Add-to-iPod" \
                     "$mnt" /data/podium/vpod-volume.manifest $roots >> "$LOG" 2>&1 || ok=0
             fi
             [ "$ok" = 1 ] || log "library build failed; the drive is not marked usable"

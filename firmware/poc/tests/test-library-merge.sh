@@ -439,6 +439,20 @@ done
 [ -n "$(find "$tmp/views/Artists/Synth Crew/Night Drive" -type l 2>/dev/null | head -n 1)" ] \
     || fail "restored download missing from --views"
 
+# --refresh-views rebuilds an existing view even when the library signature is
+# unchanged, and the rebuild clears stale links instead of adding duplicates.
+mkdir -p "$tmp/views/Albums/Stale Album"
+ln -s "$tmp/disk/Music/YTMusic/Downloaded.m4a" "$tmp/views/Albums/Stale Album/01 Gone.m4a"
+views_before=$(find "$tmp/views" -type l | wc -l | tr -d ' ')
+cp "$db" "$tmp/before-refresh.db"
+run_lib --views "$tmp/views" --refresh-views > "$tmp/refresh.txt" || fail "refresh-views run failed"
+grep -q "preserved native iTunesDB" "$tmp/refresh.txt" \
+    || fail "refresh-views did not leave the DB alone: $(cat "$tmp/refresh.txt")"
+cmp -s "$db" "$tmp/before-refresh.db" || fail "refresh-views changed iTunesDB"
+[ ! -e "$tmp/views/Albums/Stale Album/01 Gone.m4a" ] || fail "refresh-views kept a stale link"
+[ "$(find "$tmp/views" -type l | wc -l | tr -d ' ')" = "$((views_before - 1))" ] \
+    || fail "refresh-views left duplicate links: $(find "$tmp/views" -type l | wc -l) vs $((views_before - 1))"
+
 # 2. Owner deletion (no Finder sync; iTunesDB matches db.stamp):
 #    deleting VoiceNote.wav removes vault original + DB entry, and it stays deleted in Sync 4.
 rm -f "$tmp/disk/Music/YTMusic/VoiceNote.wav"
