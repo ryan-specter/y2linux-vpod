@@ -19,6 +19,11 @@ OUT = ROOT / "local" / "release" / "repos"
 MAIN = "https://ryan-specter.github.io/y2linux-vpod/"
 KO_FI = "https://ko-fi.com/teamslide"
 GET = MAIN + "get/#updater"
+DISCORD_HREF = "https://discord.gg/zHrT2zrcek"
+NEW_ISSUE = "https://github.com/ryan-specter/y2linux-vpod/issues/new"
+TESTER_MD = ('**You are testing a brand new emulator.** vPod is a new iPod classic emulator, and Iridium is the Linux distribution that runs it on the Innioasis Y2. '
+             'The software is still in development and can have bugs. '
+             'Report an issue on [GitHub](' + NEW_ISSUE + '), or join the [Discord](' + DISCORD_HREF + ') and send a message.')
 # The getting-started guide of each flavour on the main site.
 GUIDE = {"repriseos-vpod": MAIN + "guide/repriseos/", "ipod-classic-vpod": MAIN + "guide/ipod-classic/", "rockbox-vpod": MAIN + "guide/rockbox/",
          "podbox-vpod": MAIN + "guide/podbox/", "rockpod-vpod": MAIN + "guide/rockpod/"}
@@ -310,9 +315,9 @@ def build_site(f, docs):
                    '<a href="https://github.com/y1-community/ipod-classic-vpod/releases/tag/2.0.5">iPod classic</a> and '
                    '<a href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">Iridium Full</a>')
     if in_updater:
-        updater_small = ('Preview development build. Not a finished public release. '
+        updater_small = ('Preview development build. Not a finished public release. You are testing a brand new emulator. '
                          + name_esc + ' preview release is available for the Innioasis Y2 in Innioasis Updater CE. '
-                         'Discord: <a href="https://discord.gg/zHrT2zrcek">Innioasis / Timmkoo mod community</a>.')
+                         'Report an issue on <a href="' + NEW_ISSUE + '">GitHub</a>, or join the <a href="' + DISCORD_HREF + '">Discord</a>.')
         updater_heading = "Get it in Innioasis&nbsp;Updater."
         updater_steps = ('<ol><li>Take the microSD card out of the Y2.</li>\n'
                          '<li>Connect your Y2 to your computer and open <strong>Innioasis Updater CE</strong>.</li>\n'
@@ -323,7 +328,8 @@ def build_site(f, docs):
                            '<a class="btn" href="' + MAIN + 'get/#preview">All preview builds</a></p>')
         updater_note = ('<p class="small"><strong>' + name_esc + ' preview release is available for the Innioasis Y2 in Innioasis Updater CE.</strong> '
                         'Preview builds for ' + other_links + ' are on GitHub. More firmwares will land in Updater CE in the future.</p>')
-        md_small = (name_esc + ' preview release is available for the Innioasis Y2 in Innioasis Updater CE. Preview development build. Not a finished public release.')
+        md_small = (name_esc + ' preview release is available for the Innioasis Y2 in Innioasis Updater CE. Preview development build. Not a finished public release. '
+                    'You are testing a brand new emulator. Report an issue on [GitHub](' + NEW_ISSUE + '), or join the [Discord](' + DISCORD_HREF + ').')
         md_heading = 'Get it in Innioasis Updater'
         md_steps = ('1. Take the microSD card out of the Y2.\n'
                     '2. Connect your Y2 to your computer and open Innioasis Updater CE.\n'
@@ -333,9 +339,9 @@ def build_site(f, docs):
                     '**RepriseOS and Rockbox preview releases are available for the Y2 in Innioasis Updater CE now.** '
                     'Preview builds for PodBox, RockPod, iPod classic and Iridium Full are on GitHub; more firmwares will land in Updater CE in the future.')
     else:
-        updater_small = ('Preview development build. Not a finished public release. This preview is on GitHub. '
+        updater_small = ('Preview development build. Not a finished public release. This preview is on GitHub. You are testing a brand new emulator. '
                          'RepriseOS and Rockbox preview releases are available for the Innioasis Y2 in Innioasis Updater CE now; more firmwares will land in Updater CE later. '
-                         'Discord: <a href="https://discord.gg/zHrT2zrcek">Innioasis / Timmkoo mod community</a>.')
+                         'Report an issue on <a href="' + NEW_ISSUE + '">GitHub</a>, or join the <a href="' + DISCORD_HREF + '">Discord</a>.')
         updater_heading = "Get this&nbsp;preview."
         updater_steps = ('<p><strong>This preview is on GitHub.</strong> ' + name_esc + ' is not in Innioasis Updater CE yet. '
                          'RepriseOS and Rockbox preview releases are available for the Y2 in Innioasis Updater CE now. '
@@ -345,7 +351,8 @@ def build_site(f, docs):
                            '<a class="btn" href="https://github.com/ryan-specter/Y2-Rockbox/releases/tag/4.0">Rockbox preview</a> '
                            '<a class="btn" href="' + MAIN + 'get/#preview">All preview builds</a></p>')
         updater_note = ''
-        md_small = 'Preview development build. Not a finished public release. This preview is on GitHub; RepriseOS and Rockbox preview releases are available for the Y2 in Innioasis Updater CE now, and more firmwares will land there later.'
+        md_small = ('Preview development build. Not a finished public release. This preview is on GitHub; RepriseOS and Rockbox preview releases are available for the Y2 in Innioasis Updater CE now, and more firmwares will land there later. '
+                    'You are testing a brand new emulator. Report an issue on [GitHub](' + NEW_ISSUE + '), or join the [Discord](' + DISCORD_HREF + ').')
         md_heading = 'Get this preview'
         md_steps = ('**This preview is on GitHub.** ' + f["name"] + ' is not in Innioasis Updater CE yet. '
                     'RepriseOS and Rockbox preview releases are available for the Y2 in Innioasis Updater CE now. '
@@ -409,6 +416,7 @@ def build_site(f, docs):
 <section id="preview"><div class="wrap two">
 <div><p class="kicker">Preview development build</p><h2>For testers.</h2></div>
 <div>
+<p><strong>You are testing a brand new emulator.</strong> vPod is a new iPod classic emulator, and Iridium is the Linux distribution that runs it on the Innioasis Y2. The software is still in development and can have bugs. Report an issue on <a href="%(issues)s">GitHub</a>, or join the <a href="%(discord)s">Discord</a> and send a message.</p>
 <p>%(status)s</p>
 <p class="actions"><a class="btn" href="%(release_url)s">Open the %(version)s release</a> <a class="btn" href="%(issues)s">Report issues</a> <a class="btn" href="%(main)sget/#preview">All preview builds</a></p>
 <p class="small">File: <code>rom_y2.zip</code>. SHA-256: <code>%(sha)s</code>. Copy your music and files off the card first, and take it out. Put it in when the player has started, then follow the questions. Select is Choose a Network. Menu is Don't connect. If it offers newer software, Menu is Use this version. Later, Settings, Reset, Set up again runs those questions and keeps the music.</p>
@@ -431,7 +439,7 @@ def build_site(f, docs):
         "shots": shot_html, "status": f["status"], "sha": f["sha"], "kofi": KO_FI,
         "agents": AGENTS, "credits": f["credits"], "repo_url": repo_url,
         "quick_menu": quick_menu_html(f), "quick_md": quick_menu_md(f), "video_html": video_html, "video_md": video_md,
-        "issues": "https://github.com/ryan-specter/y2linux-vpod/issues/new",
+        "issues": NEW_ISSUE, "discord": DISCORD_HREF,
         "site_url": site_url,
         "updater_small": updater_small, "updater_heading": updater_heading,
         "updater_steps": updater_steps, "updater_actions": updater_actions,
@@ -495,6 +503,8 @@ The builder reads every firmware payload from the tree or the fetched inputs: th
 
 **%(updater_md_small)s**
 
+%(tester_md)s
+
 - Small site: %(site_url)s
 - Preview release and `rom_y2.zip`: %(release_url)s
 - SHA-256 of `rom_y2.zip`: `%(sha)s`
@@ -533,7 +543,7 @@ Built by [Ryan Specter](%(kofi)s) with agentic development tools %(agents)s.
         "status": f["status"], "kofi": KO_FI, "agents": AGENTS,
         "credits_md": f["credits"], "quick_md": quick_menu_md(f), "video_md": video_md,
         "updater_md_small": md_small, "updater_md_heading": md_heading,
-        "updater_md_steps": md_steps,
+        "updater_md_steps": md_steps, "tester_md": TESTER_MD,
     }
     (docs.parent / "README.md").write_text(readme, encoding="utf-8")
 
