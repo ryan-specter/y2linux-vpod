@@ -1703,6 +1703,7 @@ static int amixer_inflight_pin;  /* ... and it is one of the output pin switches
  * change a few times; a jack or route change starts a fresh budget. */
 static long long route_retry_at_ms;
 static int route_retries;
+static int route_fallback_pin;    /* 1 speaker, 2 headphones: restore after refused pin */
 /* The level this player last <b>got</b> onto the headset, 0-100. The value is
  * absolute, so there is nothing to accumulate: it is written when the guest's
  * volume differs from it, and it stays unset until a write actually lands, so
@@ -1731,8 +1732,16 @@ static void amixer_pump(void)
                     route_retry_at_ms = now_ms() + 150;
                     hal.route_dirty = 1;
                 } else if (amixer_inflight_pin && route_retries == 40) {
+                    /* The driver still reports a plug that refuses the
+                     * speaker, or the pin never settled. Restore the other pin
+                     * once so both outputs are not left off and silent. */
                     route_retries++;
-                    logline("audio: output pin switch is still refused");
+                    logline("audio: output pin switch is still refused; restoring %s",
+                            strstr(amixer_inflight, "Speaker Switch on") ?
+                            "headphones" : "speaker");
+                    route_fallback_pin = strstr(amixer_inflight, "Speaker Switch on") ? 2 : 1;
+                    route_retry_at_ms = now_ms() + 50;
+                    hal.route_dirty = 1;
                 } else if (amixer_inflight_bt && amixer_inflight_opt) {
                     /* The headset was not opened; ask again with the next
                      * level, since a stream that opens late still needs it. */
@@ -1994,7 +2003,10 @@ audio:
          * leaves, instead of turning both pins off. The controls are reached
          * with cset by exact name: sset cannot find "Speaker Switch". */
         int want_hp = hal_on_headphones();
-        int pin_hp = want_hp || (hal.headphones && hal.force_route == 1);
+        int fallback = route_fallback_pin;
+        route_fallback_pin = 0;
+        int pin_hp = fallback ? fallback == 2 :
+            (want_hp || (hal.headphones && hal.force_route == 1));
         if (pin_hp) {
             amixer_cset3("Speaker Switch", "off");
             amixer_cset3("Headphone Switch", "on");
@@ -2008,11 +2020,19 @@ audio:
          * fixed gain just gives the amp the headroom the Y2 was built with. */
         amixer3("HP Output Level", "High", NULL);
         amixer3("Master", "0dB", NULL);
-        logline("audio: output %s%s%s", pin_hp ? "headphones" : "speaker",
-                !want_hp && pin_hp ? " (speaker refused while the jack is in)" : "",
-                (want_hp || !pin_hp) && hal.force_route ? " (chosen in Music plays on)" : "");
-        hal.volume_dirty = 1;
-        hal.volume_at_ms = 0;
+        if (fallback) {
+            logline("audio: output %s after refused pin switch",
+                    pin_hp ? "headphones" : "speaker");
+            hal.volume_dirty = 1;
+            hal.volume_at_ms = 0;
+        } else if (route_retries == 0) {
+            /* Log once per route attempt; a refused pin retries quietly. */
+            logline("audio: output %s%s%s", pin_hp ? "headphones" : "speaker",
+                    !want_hp && pin_hp ? " (speaker refused while the jack is in)" : "",
+                    (want_hp || !pin_hp) && hal.force_route ? " (chosen in Music plays on)" : "");
+            hal.volume_dirty = 1;
+            hal.volume_at_ms = 0;
+        }
     }
     if (hal.volume_dirty && now_ms() - hal.volume_at_ms >= HAL_VOLUME_PERIOD_MS) {
         hal.volume_dirty = 0;
@@ -2481,6 +2501,7 @@ static void hal_set_headphones(int inserted)
         hal.route_dirty = 1;
         route_retry_at_ms = 0;
         route_retries = 0;
+        route_fallback_pin = 0;
         headphones_publish();
     }
 }
@@ -3862,6 +3883,7 @@ static void audio_route_wanted(char *out, size_t size)
         hal.route_dirty = 1;
         route_retry_at_ms = 0;
         route_retries = 0;
+        route_fallback_pin = 0;
     }
 }
 
@@ -4037,6 +4059,7 @@ static void audio_route_apply(struct runtime *runtime, int force)
         hal.route_dirty = 1;
         route_retry_at_ms = 0;
         route_retries = 0;
+        route_fallback_pin = 0;
         logline("audio: sink pid %d on %s at %u Hz", (int)pid, want, guest_audio_rate);
     }
 }

@@ -357,6 +357,9 @@ static void reset_state(void)
     g_rt.frame_seen = 1;
     g_rt.visible_seen = 1;
     g_rt.first_frame_at = time(NULL) - 10;
+    route_retries = 0;
+    route_retry_at_ms = 0;
+    route_fallback_pin = 0;
     hal_route_sent = hal_route_now();
     iwp_prepare(&wheel_follow);
     set_guest_power("active\n");
@@ -1673,6 +1676,107 @@ static void test_audio_pin_route(void)
     printf("PASS: output pins use cset by name and follow the jack\n");
 }
 
+/* A refused pin switch is retried; if it stays refused, restore the other pin
+ * instead of leaving both outputs off and the music silent. */
+static void test_audio_pin_retry(void)
+{
+    char script[256], cmd[512];
+    const char *saved_path = getenv("PATH");
+    char old_path[1024] = {0};
+    const char *fail_once = "/tmp/podium-test-amixer-fail-once";
+    const char *fail_always = "/tmp/podium-test-amixer-fail-always";
+
+    if (saved_path)
+        snprintf(old_path, sizeof old_path, "%s", saved_path);
+    snprintf(cmd, sizeof cmd, "rm -rf %s && mkdir -p %s", T_AUDIO_BIN, T_AUDIO_BIN);
+    expect(system(cmd) == 0, "make fake audio bin dir");
+    snprintf(script, sizeof script, "%s/amixer", T_AUDIO_BIN);
+    write_text_file(script,
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$*\" >> \"$PODIUM_AMIXER_LOG\"\n"
+        "case \"$*\" in\n"
+        "*'Speaker Switch on'*)\n"
+        "    if [ -f \"$PODIUM_AMIXER_FAIL_ONCE\" ]; then rm -f \"$PODIUM_AMIXER_FAIL_ONCE\"; exit 1; fi\n"
+        "    [ -f \"$PODIUM_AMIXER_FAIL_ALWAYS\" ] && exit 1\n"
+        "    ;;\n"
+        "esac\n"
+        "exit 0\n");
+    snprintf(cmd, sizeof cmd, "chmod +x %s", script);
+    expect(system(cmd) == 0, "chmod fake amixer");
+    snprintf(cmd, sizeof cmd, "%s:%s", T_AUDIO_BIN, old_path);
+    setenv("PATH", cmd, 1);
+    setenv("PODIUM_AMIXER", script, 1);
+    setenv("PODIUM_AMIXER_LOG", T_AMIXER_LOG, 1);
+    setenv("PODIUM_AMIXER_FAIL_ONCE", fail_once, 1);
+    setenv("PODIUM_AMIXER_FAIL_ALWAYS", fail_always, 1);
+    unlink(fail_once);
+    unlink(fail_always);
+    setenv("PODIUM_INPUT_DIR", "/tmp/podium-test-no-input", 1);
+
+    /* One refused Speaker Switch on is retried after 150 ms and succeeds. */
+    reset_state();
+    hal.headphones = 1;
+    hal.route_dirty = 1;
+    hal_poll(&g_rt);
+    drain_amixer();
+    hal_set_headphones(0);
+    write_text_file(fail_once, "1\n");
+    unlink(T_AMIXER_LOG);
+    hal_poll(&g_rt);
+    drain_amixer();
+    expect(hal.route_dirty == 1 && route_retries == 1 &&
+           route_retry_at_ms == g_fake_ms + 150,
+           "refused output pin waits 150 ms before the next try");
+    advance_ms(150);
+    hal_poll(&g_rt);
+    drain_amixer();
+    expect(hal.route_dirty == 0 && route_retries == 1,
+           "retried output pin succeeds without another retry");
+    {
+        int n = 0;
+        char line[512];
+        FILE *f = __real_fopen(T_AMIXER_LOG, "r");
+        while (f && fgets(line, sizeof line, f))
+            if (strstr(line, "cset name=Speaker Switch on")) n++;
+        if (f) fclose(f);
+        expect(n == 2, "speaker pin retried once after its refusal");
+    }
+
+    /* A driver that keeps refusing Speaker on restores headphones once. */
+    reset_state();
+    hal.headphones = 1;
+    hal.route_dirty = 1;
+    hal_poll(&g_rt);
+    drain_amixer();
+    hal_set_headphones(0);
+    write_text_file(fail_always, "1\n");
+    unlink(T_AMIXER_LOG);
+    route_retries = 40;
+    hal_poll(&g_rt);
+    drain_amixer();
+    expect(route_retries == 41 && route_fallback_pin == 2 && hal.route_dirty == 1,
+           "exhausted retries schedule the last valid pin");
+    advance_ms(50);
+    hal_poll(&g_rt);
+    drain_amixer();
+    expect(log_has(T_AMIXER_LOG, "cset name=Headphone Switch on") &&
+           log_has(T_AMIXER_LOG, "cset name=Speaker Switch off"),
+           "fallback re-enables the headphone pin");
+    expect(route_fallback_pin == 0 && hal.route_dirty == 0,
+           "fallback pin runs only once");
+
+    unlink(fail_once);
+    unlink(fail_always);
+    if (old_path[0]) setenv("PATH", old_path, 1);
+    unsetenv("PODIUM_AMIXER");
+    unsetenv("PODIUM_AMIXER_LOG");
+    unsetenv("PODIUM_AMIXER_FAIL_ONCE");
+    unsetenv("PODIUM_AMIXER_FAIL_ALWAYS");
+    unsetenv("PODIUM_INPUT_DIR");
+    reset_state();
+    printf("PASS: refused output pin retries and falls back\n");
+}
+
 /* The route file chooses an ALSA PCM or forces one of the Y2's pins. */
 static void test_audio_route_file(void)
 {
@@ -1802,6 +1906,7 @@ int main(void)
 
     test_dead_input_is_removed();
     test_audio_pin_route();
+    test_audio_pin_retry();
     test_audio_route_file();
     test_audio_route_ready();
     test_card_boot_sector_fingerprint();

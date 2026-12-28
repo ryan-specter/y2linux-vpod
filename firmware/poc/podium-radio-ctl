@@ -264,9 +264,10 @@ route_set() {
     route_set_at "$ROUTE" "$1"
 }
 
-# Whether ADDR is a connected audio sink in BlueZ's eyes.
-bt_audio_addr() {
-    info=$(timeout 5 bluetoothctl info "$1" 2>/dev/null) || return 1
+# Probe ADDR with BlueZ: 0 connected audio sink, 1 answered but not an
+# audio device, 2 query failed (timeout or D-Bus error).
+bt_audio_probe() {
+    info=$(timeout 5 bluetoothctl info "$1" 2>/dev/null) || return 2
     case "$info" in
     *"Audio Sink"*|*0000110b-0000-1000-8000-00805f9b34fb*|*"Icon: audio-"*) return 0;;
     esac
@@ -297,28 +298,37 @@ bt_route_sync() {
     # fails the address shape check, so the device is treated as new.
     case "$last_addr" in ??:??:??:??:??:??) ;; *) last_addr= ; last_dir= ;; esac
     conn=
+    query_ok=0
     # The radio daemon writes 1 here while Bluetooth is on. Skip BlueZ when
     # it is off so the watcher does not wake the controller every few seconds.
     if [ ! -r "$BT_ENABLED_FILE" ] ||
        [ "$(tr -d ' \r\n' < "$BT_ENABLED_FILE" 2>/dev/null || :)" = 1 ]; then
-        conn=$(timeout 3 bluetoothctl devices Connected 2>/dev/null |
-               awk '$1 == "Device" && $2 ~ /^..:..:..:..:..:..$/ { print $2 }') || conn=
+        if raw=$(timeout 3 bluetoothctl devices Connected 2>/dev/null); then
+            query_ok=1
+            conn=$(printf '%s\n' "$raw" |
+                   awk '$1 == "Device" && $2 ~ /^..:..:..:..:..:..$/ { print $2 }')
+        fi
+    else
+        query_ok=1
     fi
     pref=$(cat "$BT_PREF" 2>/dev/null | tr -d '\r\n' || :)
     chosen=
+    probe_failed=0
     if [ -n "$conn" ]; then
         for addr in $conn; do
-            if [ -n "$pref" ] && [ "$addr" = "$pref" ] && bt_audio_addr "$addr"; then
-                chosen=$addr
-                break
+            if [ -n "$pref" ] && [ "$addr" = "$pref" ]; then
+                bt_audio_probe "$addr"
+                rc=$?
+                if [ "$rc" = 0 ]; then chosen=$addr; break; fi
+                [ "$rc" = 2 ] && probe_failed=1
             fi
         done
         if [ -z "$chosen" ]; then
             for addr in $conn; do
-                if bt_audio_addr "$addr"; then
-                    chosen=$addr
-                    break
-                fi
+                bt_audio_probe "$addr"
+                rc=$?
+                if [ "$rc" = 0 ]; then chosen=$addr; break; fi
+                [ "$rc" = 2 ] && probe_failed=1
             done
         fi
     fi
@@ -336,10 +346,11 @@ bt_route_sync() {
             state_write "$BT_ROUTE_STATE" "$chosen	$dir"
             mic_refresh_if_on
         fi
-    elif [ -n "$last_addr" ]; then
+    elif [ -n "$last_addr" ] && [ "$query_ok" = 1 ] && [ "$probe_failed" = 0 ]; then
         # All audio devices are gone: drop every Bluetooth route so each fork
         # returns to the Y2's own output. A manual Speaker/Headphones file is
-        # not a bluealsa route and stays.
+        # not a bluealsa route and stays. A failed query is not a disconnect;
+        # keep the route until BlueZ answers again.
         for d in "$CONFIG_ROOT"/*; do
             [ -d "$d" ] || continue
             file="$d/audio-route"
