@@ -13,7 +13,7 @@ copy of one raw file.
 | `lock-repriseos-timeout.png` | `raw/y2-reprise-backlight-sub.png` | RepriseOS, Settings > Backlight: the timeout list (Off, 2, 5, 10, 20, 30 seconds, Always On; 2 Seconds selected) with the Backlight row preview. |
 | `lock-repriseos-brightness.png` | `raw/y2-reprise-brightness-sub.png` | RepriseOS, Settings > Brightness: the brightness slider with its percentage. |
 | `lock-repriseos-screenlock.png` | `raw/y2-m25.png` | RepriseOS, Extras > Screen Lock: New Combination, the number wheel with the four digits. |
-| `lock-repriseos-lockicon.png` | `raw/y2-m29.png` | RepriseOS main menu with Hold on: small padlock in the top status bar beside the battery. Not referenced by the current guide text; kept for the lock icon description. |
+| `lock-repriseos-lockicon.png` | `raw/y2-m29.png` | RepriseOS main menu with Hold on: small padlock in the top status bar beside the battery. Used in the RepriseOS iPod guide Hold section (`ipod_guide` in `tools/site/pages.py`). |
 | `lock-classic-timeout.png` | `raw/classic-backlight-choices.png` | iPod classic, Settings > Backlight: Off, 2, 5, 10, 20 and 30 seconds, Always On, with the Backlight preview. |
 | `lock-classic-lockicon.png` | `raw/classic-hold-power2.png` | iPod classic main menu on Settings with Hold on (one short Power press on the lit screen): padlock in the top status bar between the title and the battery. |
 | `lock-repriseos-lockscreen.png` | `docs/evidence/2026-12-22-repriseos-055-rig/07-lock-screen-then-main-menu.png` (left 320x240 half, Lanczos upscale) | RepriseOS Lock Screen extension (Dr.RetroMod): `Locked` bar, clock 10:01 AM, `Tuesday, December 22`, `Switch Hold off to unlock`. NOT a Y2 capture; see below. |
