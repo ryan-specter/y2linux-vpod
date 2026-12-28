@@ -20,7 +20,7 @@ MAIN = "https://ryan-specter.github.io/y2linux-vpod/"
 KO_FI = "https://ko-fi.com/teamslide"
 GET = MAIN + "get/#updater"
 # The getting-started guide of each flavour on the main site.
-GUIDE = {"repriseos-vpod": MAIN + "guide/", "ipod-classic-vpod": MAIN + "guide/", "rockbox-vpod": MAIN + "guide/rockbox/",
+GUIDE = {"repriseos-vpod": MAIN + "guide/repriseos/", "ipod-classic-vpod": MAIN + "guide/ipod-classic/", "rockbox-vpod": MAIN + "guide/rockbox/",
          "podbox-vpod": MAIN + "guide/podbox/", "rockpod-vpod": MAIN + "guide/rockpod/"}
 AGENTS = ('Claude, Antigravity, Freebuff and Grok Build')
 EXPERIENCE = {

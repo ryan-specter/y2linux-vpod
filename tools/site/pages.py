@@ -1,4 +1,5 @@
 """The words and pictures of every page except the home page (home.html). Run gen.py after a change."""
+import os
 DOC = 'https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/'
 def img(src, w, h, alt, up='../assets/', cap='', cls='frame', lazy=True):
     return '<figure class="%s"><img src="%s%s" width="%d" height="%d"%s alt="%s">%s</figure>' % (cls, up, src, w, h, ' loading="lazy"' if lazy else ' fetchpriority="high"', alt, '<figcaption>%s</figcaption>' % cap if cap else '')
@@ -16,6 +17,10 @@ def day(name, colour, h2, story, path, pic='', kind='', side='right', only=''):
     steps = '<ol class="path" aria-label="What to press">%s</ol>' % ''.join('<li>%s</li>' % i for i in path)
     return '<section class="poster %s" id="%s" data-poster="%s"%s><div class="in"><div class="left"><h2>%s</h2><p class="big">%s</p>%s</div>%s</div></section>' % (kind, name, colour, ' data-for="%s"' % only if only else '', h2, story, steps, '<div class="%s">%s</div>' % (side, pic) if pic else '')
 def strip(items, up='../assets/'): return '<ul class="strip">%s</ul>' % ''.join('<li>%s</li>' % img(i[0], i[1], i[2], i[3], up=up, cap=i[4]) for i in items)
+def lock_pic(name, fallback, alt, cap='', up='../../assets/'):
+    """A lock or screen light picture: the new screen in guide/ when it is there, else an existing picture."""
+    f = 'guide/' + name if os.path.exists(os.path.join(OUT, 'assets/guide', name)) else fallback
+    return img(f, 480, 360, alt, up=up, cap=cap)
 def onward(colour, href, small, big, up='../'):
     target = href if href.startswith(('http://', 'https://', '../', './')) else up + href
     return '<a class="onward" data-poster="%s" href="%s"><span>%s</span><strong>%s</strong></a>' % (colour, target, small, big)
@@ -67,6 +72,13 @@ def guide_lead(slug, name, line, src, w, h, alt):
     return lead('<span class="before">Getting started with %s.</span><span class="after">%s is on your&nbsp;Y2.</span>' % (name.replace(' ', '&nbsp;'), name),
                 '<span class="before">%s</span><span class="after">Well done, that was the hard part. Now its memory card, a few questions, and the first song.</span>' % line,
                 y2(src, w, h, alt, '../../assets/'), go=pick(slug, lambda s: '../%s/' % s, '../../assets/'))
+def hold_lock_rockbox():
+    """Hold, the padlock and the screen light in Rockbox, PodBox and RockPod (they share the buttons and settings)."""
+    return '''<h2 id="hold">Hold, the lock icon and the screen light</h2>
+<p>To switch the Y2 on from off, hold <strong>Power</strong> for about 1.5 seconds. A shorter press does nothing.</p>
+<p>The Y2 has no separate Hold switch. A short press of <strong>Power</strong> turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Rockbox shows a padlock in the theme’s status area on the Now Playing screen while Hold is on: a small gold padlock in Rockbox’s usual theme, and other themes draw their own. Press Power again to unlock. On a dark screen, Power only wakes the screen and lights it. If Hold was on, the padlock is there when it lights: press Power again while it is lit to unlock. Hold Power for about 10 seconds to restart the Y2.</p>
+<p><strong>The screen light.</strong> It goes off after the time in Rockbox’s settings, 5 seconds at first. Open <strong>Settings &gt; General Settings &gt; Display &gt; LCD Settings</strong>. There, <strong>Backlight</strong> sets the time (1 to 90 seconds, or On or Never), <strong>Brightness</strong> sets the light level, and the rows <strong>Backlight (While Plugged In)</strong> and <strong>Backlight on Hold</strong> change what happens on a charger or with Hold on. PodBox and RockPod are Rockbox forks; if a row sits under another heading there, look in its Settings for Display or LCD Settings. Rockbox has no combination lock: Hold is its lock.</p>'''
+
 def rockbox_music(up):
     """How songs get onto Rockbox and its forks: for the guide and for the page about music."""
     return '''
@@ -401,7 +413,14 @@ def repriseos_usage(up):
 
 <h2 id="settings">Settings, Extras and the lock</h2>
 <p>Settings has Backlight, Brightness, EQ, Sound Check, Clicker, Appearance, Language, Wi-Fi and Bluetooth, and lists for what the main menu shows. Extras holds Clocks, Calendars, Contacts, Alarms, Games, Apps, Get More, YouTube Music, Notes, Screen Lock and Stopwatch.</p>
-<p><strong>Screen Lock</strong> in Extras is the four-number combination lock. Choose four numbers and remember them: Iridium asks for the same four, so nobody walks around the lock by leaving the iPod. If you forget them, the only way back is to install the player again.</p>''' + strip([
+<h3 id="backlight">How long the screen stays lit</h3>
+<p><strong>Backlight</strong> in Settings decides how long the screen light stays on after the last press: 2, 5, 10, 15, 20 or 30 seconds, or Always On. It starts at 10 seconds. <strong>Brightness</strong> is a separate slider for how bright the light is. The iPod remembers both; Iridium’s own menu and screens take the last settings your iPod used.</p>''' + lock_pic('lock-repriseos-timeout.png', 'radio.png', 'Settings > Backlight in RepriseOS with the timeout choices', 'Backlight: how long the screen stays lit.', up=up + 'assets/') + lock_pic('lock-repriseos-brightness.png', 'guide/os-playing.png', 'Settings > Brightness in RepriseOS with the brightness slider', 'Brightness: how bright the screen light is.', up=up + 'assets/') + '''
+<h3 id="combination">Screen Lock: a four-number combination</h3>
+<p><strong>Screen Lock</strong> in Extras is the four-number combination lock. Choose four numbers, type them again to confirm, then choose Lock. Remember them: Iridium asks for the same four, so nobody walks around the lock by leaving the iPod. If you forget them, the only way back is to install the player again. Screen Lock and Hold do different jobs: Hold locks the buttons while you listen, Screen Lock keeps other people out of your library.</p>''' + lock_pic('lock-repriseos-screenlock.png', 'classic-lock.png', 'The Screen Lock combination screen in RepriseOS with its number wheel', 'Screen Lock: four numbers keep others out of your library.', up=up + 'assets/') + '''
+<h3 id="lockscreen">A lock screen screensaver: the Lock Screen extension</h3>
+<p>Hold can turn the screen into a lock screen you can look at. Install the <a href="https://repriseos.com/extensions/lock-screen"><strong>Lock Screen</strong> extension by Dr.RetroMod</a> (in the RepriseOS extension catalogue; on the player, Get More... has extensions, and the RepriseOS Installer app on a computer installs them too). With it, Hold on shows a clock in a style and colour you choose, the date, and the song that is playing with its cover and a progress bar. Hold off returns you to the screen where you were.</p>
+<p>It makes a calm screensaver to leave while the player charges or sits in a dock, and on the go you can wake the screen to look at it without unlocking: press Power once to light it, and press Power again to unlock. <strong>Settings &gt; Appearance &gt; Lock Screen</strong> has the choices: clock style (Segment, Thin, Dots or Analog), colour and background, what the song line shows, and what unlocking does, for example <strong>Light on Unlock</strong> or <strong>Stay While Playing</strong>.</p>''' + lock_pic('lock-repriseos-lockscreen.png', 'guide/os-playing.png', 'The RepriseOS Lock Screen extension: a clock, the date and the playing song with its cover and progress bar', 'The Lock Screen extension: clock, date and the song that plays.', up=up + 'assets/') + warn('The lock screen add-on', '<strong>The Lock Screen extension has a known problem today.</strong> Leaving it crashed RepriseOS, so our package does not bring it until that is put right.', up) + warn('The clock on the lock screen', '<strong>The lock screen clock has a known problem today.</strong> With Hold on, an older picture can hide the clock. A repair is built and goes onto the player next.', up) + '''
+''' + strip([
     ('guide/os-extras.png', 480, 360, 'Extras in RepriseOS with Clocks, Calendars, Contacts, Alarms, Games, Apps, Get More and YouTube Music', 'Extras.'),
     ('radio.png', 480, 360, 'Settings in RepriseOS with Bluetooth and Wi-Fi in the list', 'Settings, with Bluetooth and Wi-Fi between Appearance and Audiobooks.'),
 ], up + 'assets/') + '''
@@ -452,8 +471,18 @@ scene('orange', '<div class="left"><h2>Behind the&nbsp;door.</h2><p class="big">
 <p>''' + get_more + '''</p>
 <h3>A song you don’t own yet</h3>
 <p>''' + ytm + ''' The first time, it shows you a short code. Type it into the page it names, on your phone or computer, and you’re signed in everywhere on the player. Search for a song, press Select/OK, and it arrives in your library with its cover. <a href="../../everyday/#youtube-music">Every step with a picture.</a></p>
-<h3>A lock</h3>
-<p>Extras, then Screen Lock, and choose four numbers. Iridium asks for the same four, so nobody walks around the lock by leaving the iPod. If you forget them, the only way back is to install the player again. We mean that kindly.</p>
+<h3 id="lock">Hold, Screen Lock and the screen light</h3>
+<p>Power on the Y2 does the job of the iPod’s Hold switch: on a lit screen a short press locks the controls, and a second press unlocks them. On a dark screen the first press only lights it; the next press while it is lit locks or unlocks. While Hold is on a padlock shows in the status bar, and the wheel and buttons do nothing, but the music keeps playing. <strong>Screen Lock</strong> in Extras is different: a four-number combination that keeps other people out of your library. Choose four numbers, type them again to confirm, then choose Lock. Remember them: Iridium asks for the same four. If you forget them, the only way back is to install the player again. We mean that kindly.</p>
+<p>Settings has <strong>Backlight</strong> (2, 5, 10, 15, 20 or 30 seconds, or Always On; 10 seconds at first) and <strong>Brightness</strong>. The screen light goes off by itself after the time you set, locked or not. Your firmware remembers both; Iridium’s own menu takes the last ones it used.</p>
+''' + ('' if slug == 'repriseos' else lock_pic('lock-classic-timeout.png', 'radio.png', 'Settings > Backlight in iPod classic with the timeout choices', 'Backlight in iPod classic.') + lock_pic('lock-classic-lockicon.png', 'classic-lock.png', 'The iPod classic status bar with its padlock while Hold is on', 'The padlock shows that Hold is on.')) + '''
+<h3 id="music-on">Which programs sync an iPod?</h3>
+<p>RepriseOS and iPod classic both show your computer an iPod, so the programs made for one still sync it:</p>
+<ul>
+<li><strong>On a Mac:</strong> the Music app keeps your songs and <strong>Finder</strong> copies the ones you choose onto the iPod. An older Mac uses iTunes for both.</li>
+<li><strong>On Windows:</strong> <strong>iTunes</strong>, or <strong>Apple Music</strong> with <strong>Apple Devices</strong>.</li>
+<li><strong>On Linux:</strong> <strong>Rhythmbox</strong>, or copy files into the iPod’s <strong>Music</strong> folder like a memory stick.</li>
+</ul>
+<p><a href="../../sync/">Your music</a> walks through each computer, and <a href="../../progress/">What works so far</a> says which ones have been used on a Y2. Rockbox, PodBox and RockPod are different: they need no sync program. <a href="../rockbox/">Getting started with Rockbox</a> shows how they work.</p>
 ''' + EVERY_FIRMWARE('../../') + '''
 </article>''' +
 onward('cyan', '../../sync/', 'Silence is nice. Music is nicer.', 'Plug it in.'), head=route('guide', slug))
@@ -468,15 +497,23 @@ def EVERY_FIRMWARE(up):
 <tr><th>Menu</th><td>One step back.</td></tr>
 <tr><th>Hold Menu/Back and Select/OK together</th><td>The Quick Menu opens, over anything and on every firmware. It has Bluetooth, Wi-Fi, Audio Output, USB and Restart iPod.</td></tr>
 <tr><th>Power, held for about 1.5 seconds, while off</th><td>Switches the Y2 on. A shorter press does nothing.</td></tr>
-<tr><th>Power, briefly on a lit screen</th><td>Turns Hold on or off. Hold on ignores the wheel, buttons and Quick Menu, so your pocket can’t skip songs. The music keeps playing. Press Power again to unlock.</td></tr>
-<tr><th>Power, briefly on a dark screen</th><td>Wakes the screen only. It does not change Hold. If Hold was on, press Power again to unlock the controls.</td></tr>
+<tr><th>Power, briefly on a lit screen</th><td>Locks or unlocks the controls: it turns Hold on or off. Hold on ignores the wheel, buttons and Quick Menu, so your pocket can’t skip songs. The music keeps playing. While Hold is on, a padlock shows in the status bar. Press Power again to unlock.</td></tr>
+<tr><th>Power, briefly on a dark screen</th><td>Wakes the backlight only. It does not change Hold. If Hold was on, the padlock is there when the screen lights: press Power again while it is lit to unlock the controls.</td></tr>
 <tr><th>Power, held for about 10 seconds</th><td>Restarts the Y2 if it stops answering. Hold Power for about 1.5 seconds to start it.</td></tr>
 <tr><th>Previous, Next and Play together</th><td>Switches the picture between small and sharp, and large.</td></tr>
 </tbody></table></div>
-<h2 id="hold">Hold and the power button</h2>
+<h2 id="hold">Hold, the lock icon and the screen light</h2>
 <p>To switch the Y2 on from off, hold <strong>Power</strong> for about 1.5 seconds. A shorter press does nothing.</p>
-<p>The Y2 does not have a separate Hold switch. A short press of <strong>Power</strong> does that job. On a lit screen, one short press turns Hold on or off. While Hold is on, the wheel, the buttons and the Quick Menu are ignored. The music keeps playing. Press Power again to unlock the controls.</p>
-<p>On a dark screen, a short press of Power only wakes the screen. It does not change Hold. If Hold was on, press Power once to wake the screen and again to unlock the controls. The screen still goes dark by itself after the player’s normal idle timeout, so Power is not a sleep button.</p>
+<p>The Y2 does not have a separate Hold switch. A short press of <strong>Power</strong> does that job. On a lit screen, one short press locks the controls: Hold is on. The wheel, the buttons and the Quick Menu are ignored, the music keeps playing, and a padlock shows in the status bar. Press Power again to unlock the controls.</p>
+<p>On a dark screen, the first short press of Power only wakes the backlight. It does not change Hold. If Hold was on, the padlock is there when the screen lights: press Power again while it is lit to unlock. If Hold was off, that press only wakes the screen, and the next press while it is lit locks the controls. The backlight goes dark by itself after the time in your firmware’s settings, so Power is not a sleep button.</p>
+<p><strong>The padlock in the status bar.</strong> While Hold is on, RepriseOS and iPod classic show a small padlock in the top status bar. Rockbox, PodBox and RockPod show a padlock in the theme’s status area on the Now Playing screen: a gold padlock in Rockbox’s usual theme, and other themes draw their own. On a real iPod classic the Hold switch is on the top edge, and the same padlock shows in the status bar while it is on. On the Y2, Power does that job.</p>
+<h3 id="light">Change the backlight time or brightness</h3>
+<p>The screen light is never set to stay on by itself. It goes off after the time in your firmware’s own settings: 10 seconds at first on RepriseOS and iPod classic, and 5 seconds at first on Rockbox. The firmware keeps its own timeout and brightness. Iridium’s own menu and screens take the last ones your firmware used, so the player behaves the same way outside the iPod menus too.</p>
+<div class="scroll"><table><thead><tr><th>Firmware</th><th>Where to change it</th></tr></thead><tbody>
+<tr><th>RepriseOS</th><td><strong>Settings &gt; Backlight</strong>: 2, 5, 10, 15, 20 or 30 seconds, or Always On. <strong>Settings &gt; Brightness</strong>: a slider for the light level.</td></tr>
+<tr><th>iPod classic (2.0.5)</th><td>The same rows in the same places: <strong>Settings &gt; Backlight</strong> and <strong>Settings &gt; Brightness</strong>.</td></tr>
+<tr><th>Rockbox, PodBox, RockPod</th><td><strong>Settings &gt; General Settings &gt; Display &gt; LCD Settings</strong>: <strong>Backlight</strong> (1 to 90 seconds, or On or Never), <strong>Brightness</strong>, <strong>Backlight (While Plugged In)</strong> and <strong>Backlight on Hold</strong>. PodBox and RockPod are Rockbox forks; if a row sits under another heading there, look in Settings for Display or LCD Settings.</td></tr>
+</tbody></table></div>
 <h2>When something goes wrong</h2>
 <p><strong>It stopped answering.</strong> Hold Menu/Back and Select/OK together, then choose Restart iPod. Your music isn’t touched. If that doesn’t help, hold Power for about 10 seconds to restart the Y2. Then hold Power for about 1.5 seconds to start it.</p>
 <p><strong>The computer doesn’t see it.</strong> Open the Quick Menu with Menu/Back and Select/OK together, choose USB, then Connect now. Then try another cable. Many cables only carry power and keep quiet about it.</p>
@@ -488,6 +525,24 @@ page('guide/', 'Getting started: which firmware is on your Y2?', 'Getting starte
 ''' + pick_wall(lambda slug: slug + '/') +
 '''<article class="read">
 ''' + emulator_note() + usb_slow('../') + '''
+<h2 id="new">Brand new to MP3 players?</h2>
+<p>An iPod is a small player that keeps your music in its memory and plays it through headphones or a speaker. No phone, no account and no internet are needed once the songs are on it.</p>
+<div class="scroll"><table><thead><tr><th>Word</th><th>What it means on the player</th></tr></thead><tbody>
+<tr><th>A song (track)</th><td>One music file, for example an MP3. The player lists it by its title, artist and album.</td></tr>
+<tr><th>An album</th><td>A group of songs that came out together, with a cover picture. Open Albums to see the covers.</td></tr>
+<tr><th>An artist</th><td>The band or the singer. Open Artists to find all their albums.</td></tr>
+<tr><th>A playlist</th><td>Your own list of songs in your own order. On RepriseOS and iPod classic you add songs to <span class="nb">On-The-Go</span> and save it under a name; in Rockbox you add songs to a named playlist.</td></tr>
+<tr><th>The library</th><td>The list of every song that RepriseOS and iPod classic keep. A computer syncs into it. Rockbox does not need one: it plays the folders on the card as they are.</td></tr>
+<tr><th>A sync</th><td>One program on the computer putting chosen music onto the player and updating its list. On a Mac it is Finder with the Music app; on Windows iTunes or Apple Music with Apple Devices; on Linux Rhythmbox. Rockbox users simply copy folders instead.</td></tr>
+<tr><th>The wheel</th><td>Turn it to move through a list, press Select/OK in the middle to open a line. Menu/Back goes back. Play/Pause starts and stops the music.</td></tr>
+</tbody></table></div>
+<h3>Four everyday moments</h3>
+<ul>
+<li><strong>The commute.</strong> Open Shuffle Songs (every firmware has one) and press Select/OK. Then press Power once: Hold is on, so the strap in your bag cannot skip songs. Press Power again to unlock.</li>
+<li><strong>The kitchen.</strong> Connect your speaker with Bluetooth once, then play an album through it. The screen darkens by itself after a few seconds; the music keeps playing.</li>
+<li><strong>The old laptop.</strong> Your songs are in iTunes, the Music app or just folders on the laptop. Plug in the cable and copy them over. On RepriseOS and iPod classic the player says Connected, then Synchronizing while it works. Eject it before you unplug.</li>
+<li><strong>The present.</strong> Hand the player to somebody who has never used one: they turn the wheel, press Select/OK, and press Power once to lock it before it goes in a pocket.</li>
+</ul>
 <h2>Nothing on it yet?</h2>
 <p>Take RepriseOS if you like the iPod’s own menus, or Rockbox if you like your own folders. Both are in Innioasis Updater CE. <a href="../get/">How to get it</a> shows all six and how to install them.</p>
 <h2 id="card">What happens to the memory card</h2>
@@ -545,8 +600,11 @@ guide_lead('rockbox', 'Rockbox', 'Same player, same card questions, then a diffe
 </tbody></table></div>
 <p>In a setting, turning the wheel changes the value and Select/OK accepts it. When Rockbox asks for a word, turn the wheel to the letter, Previous and Next move one letter left or right, and Select/OK takes it. Hold Previous or Next to read a name that runs off the screen.</p>
 <div class="shots three">''' + img('guide/rb-main.png', 480, 360, 'The main menu of Rockbox with Files, Database, Resume Playback, Settings, Recording, Playlists, Plugins, System and Shortcuts', up='../../assets/', cap='The main menu. Menu/Back always brings you here; hold it for the quick screen.') + img('guide/rb-playing.png', 480, 360, 'A song playing in Rockbox: cover, names and time', up='../../assets/', cap='While a song plays, the wheel is the volume and Select/OK goes back to the list.') + img('guide/rb-quick.png', 480, 360, 'The quick screen in Rockbox with Shuffle on the left and Repeat on the right', up='../../assets/', cap='Hold Menu/Back for the quick screen. Previous and Next change the settings; Select/OK closes it.') + '</div>' + CAPTION_NOTE + '''
+<h2 id="new">New to a music player?</h2>
+<p>Rockbox plays the music files you copy onto the card: MP3, and FLAC, Ogg and more. It does not need a library or a sync program. Your folders are the menus: one folder for an artist, one inside for an album, the songs inside that. A playlist is a list of songs in the order you want: hold Select/OK on a song and choose <strong>Add to Playlist</strong>. <a href="../../everyday/#playlist">Every step with a picture.</a></p>
 <h2>Put music on it, with no iTunes</h2>
 ''' + rockbox_music('../../') + '''
+<p><strong>Which program syncs with Rockbox?</strong> None is needed. iTunes, Finder’s iPod sync, Apple Devices and Rhythmbox are made for an iPod library (RepriseOS and iPod classic). For Rockbox, PodBox and RockPod, plug in the cable and copy folders from Finder on a Mac, File Explorer on Windows or a file manager on Linux, like a USB stick.</p>
 <h2 id="theme">Make it yours with a theme</h2>
 <p>Rockbox themes for iPod classic are at <a href="https://themes.rockbox.org/index.php?target=ipod6g">themes.rockbox.org</a>. Pick one and download its zip file.</p>
 <p><strong>How to install a theme.</strong> Unzip the theme. Inside is a folder called <code>.rockbox</code>. Copy what is in each of its folders into the folder of the same name in <code>.rockbox</code> on the player. Never replace a whole folder: Rockbox itself is in there. Eject the drive. On the player, open Settings, then Theme Settings, then Browse Theme Files, and pick your new theme. <a href="../../everyday/#theme">Every step with a picture.</a></p>
@@ -558,9 +616,7 @@ guide_lead('rockbox', 'Rockbox', 'Same player, same card questions, then a diffe
 <p><strong>The Quick Menu always works.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. Bluetooth, Wi-Fi and Audio Output settings are always in that menu. Turn the wheel to one, press Select/OK to open it, then press Menu/Back to close the menu and go back to your music.</p>
 <h2>If you miss the iPod</h2>
 <p>Rockbox stays Rockbox. If you want the iPod software, install the RepriseOS or iPod classic package instead; each firmware is its own install. Menu still goes back, and a long press of Power still restarts a silent player.</p>
-<h2>Hold and the power button</h2>
-<p>To switch the Y2 on from off, hold <strong>Power</strong> for about 1.5 seconds. A shorter press does nothing.</p>
-<p>The Y2 has no separate Hold switch. A short press of <strong>Power</strong> turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press it again to unlock. Hold Power for about 10 seconds to restart the Y2.</p>
+''' + hold_lock_rockbox() + '''
 <h2>When something sticks</h2>
 <p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then hold Power for about 1.5 seconds to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
 <p>Slow transfers or a computer that does not see the player? <a href="../../troubleshooting/">Troubleshooting</a> lists the fixes, including <a href="../../troubleshooting/usb/">Alternative USB mode</a>.</p>
@@ -586,9 +642,7 @@ guide_lead('podbox', 'PodBox', 'PodBox is a Rockbox fork by <a href="https://git
 <h2>The Y2 extras and the Quick Menu</h2>
 <p><strong>Bluetooth and Wi-Fi add-ons are a work in progress.</strong> On Rockbox builds that can load them, they are preview versions and may change. PodBox 26.12.19 has no Rockbox plugin loader, so it cannot load Rockbox plugins or our .rock add-ons at all.</p>
 <p><strong>The Quick Menu is always there.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. It opens over PodBox with Bluetooth, Wi-Fi and Audio Output settings inside. Turn the wheel to one, press Select/OK to open it, then press Menu/Back to close the menu and go back to your music.</p>
-<h2>Hold and the power button</h2>
-<p>To switch the Y2 on from off, hold <strong>Power</strong> for about 1.5 seconds. A shorter press does nothing.</p>
-<p>The Y2 has no separate Hold switch. A short press of <strong>Power</strong> turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press it again to unlock. Hold Power for about 10 seconds to restart the Y2.</p>
+''' + hold_lock_rockbox() + '''
 <h2>When something sticks</h2>
 <p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then hold Power for about 1.5 seconds to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps your songs, and <strong>Erase microSD Card</strong> starts clean if you meant to.</p>
 <p>PodBox shares its Rockbox button layout and menus: see <a href="../../controls/#rockbox">Rockbox controls</a>, <a href="../../finding-your-way/#rockbox">Rockbox menus</a> and <a href="../../everyday/">everyday tasks with pictures</a>.</p>
@@ -609,9 +663,7 @@ guide_lead('rockpod', 'RockPod', 'RockPod is a Rockbox fork by <a href="https://
 <h2>The Y2 extras and the Quick Menu</h2>
 <p><strong>Bluetooth and Wi-Fi add-ons are a work in progress.</strong> They may still change, and not every build carries them yet. When they are present, look under Plugins, then Applications. YouTube Music stands there as well.</p>
 <p><strong>The Quick Menu always works.</strong> Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together at any time, on any screen, on any firmware: iPod classic, RepriseOS, Rockbox, PodBox or RockPod. Bluetooth, Wi-Fi and Audio Output settings are in that menu. Turn the wheel to one, press Select/OK to open it, then press Menu/Back to close the menu and go back to your music.</p>
-<h2>Hold and the power button</h2>
-<p>To switch the Y2 on from off, hold <strong>Power</strong> for about 1.5 seconds. A shorter press does nothing.</p>
-<p>The Y2 has no separate Hold switch. A short press of <strong>Power</strong> turns Hold on or off on a lit screen. While Hold is on, the wheel, buttons and Quick Menu are ignored, but music keeps playing. Press Power again to unlock. On a dark screen, Power only wakes the screen; if Hold was on, press it again to unlock. Hold Power for about 10 seconds to restart the Y2.</p>
+''' + hold_lock_rockbox() + '''
 <h2>When something sticks</h2>
 <p>To restart, hold Menu/Back and Select/OK together and choose Restart iPod. Or hold Power for about 10 seconds, then hold Power for about 1.5 seconds to start it. Iridium’s Settings, then Reset: <strong>Set up again</strong> keeps the music, and <strong>Erase microSD Card</strong> starts clean when you ask it to.</p>
 <p>RockPod shares its Rockbox button layout and menus: see <a href="../../controls/#rockbox">Rockbox controls</a>, <a href="../../finding-your-way/#rockbox">Rockbox menus</a> and <a href="../../everyday/">everyday tasks with pictures</a>.</p>
