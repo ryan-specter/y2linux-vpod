@@ -182,12 +182,12 @@
     {
       "id": "usb-sync-charge",
       "name": "USB Sync or Charge",
-      "description": "Asks Charge or Sync inside the iPod when a computer connects and Alternative USB mode is preferred.",
+      "description": "Asks Charge or Sync inside the iPod when a computer connects in Alternative USB mode, then shows the iPod's Connected, Synchronizing and OK to Disconnect screens.",
       "author": "Ryan Specter",
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "0.1.0",
+          "version": "0.2.0",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -195,8 +195,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "usb-sync-charge.rvx",
-            "sha256": "f8b9ad85e37d5d4a757a5e85d8d48a1bf0a93d7c3f3d12dc6843060da5dae62f",
-            "size": 2896
+            "sha256": "5dba7022fce5a1de42da30f6f13147c79d73d58904ec8fbdeede0871c9e573e6",
+            "size": 33472
           }
         }
       ]
@@ -239,8 +239,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "wifi.rvx",
-            "sha256": "e020db1a267aa9c63402678d3af9707a8bf4a35a09b01b78ad6b68e01fab5f5b",
-            "size": 23136
+            "sha256": "97e0513f84a7a751ce1e5bbf23737358dd1ef6fbd1b984b19a123683174ece84",
+            "size": 22988
           }
         }
       ]
@@ -261,8 +261,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "youtube-music.rvx",
-            "sha256": "7015ffc0e4fd57c33b7ac00963bd0a64921a848ddd9143b8d10d781f86c2cccd",
-            "size": 35352
+            "sha256": "14ca37bc20b4d3cc9f0d94c1a85de821369a5f653a356458f786159e3be01817",
+            "size": 35204
           },
           "linux": {
             "url": "linux/youtube-music.tar.gz",
