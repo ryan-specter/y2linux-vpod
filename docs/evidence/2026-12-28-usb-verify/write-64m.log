@@ -1,0 +1,16 @@
+start 2026-12-28T13:08:38Z
+mount:
+/dev/disk5s1 on /Volumes/RYAN'S Y2 (msdos, local, nodev, nosuid, noowners, noatime, fskit)
+y2 before:
+2.30 1.51 1.36 2/166 13175
+thermal_zone0=57995 thermal_zone1=61800 
+BAT0/status=Charging 
+bridge lines: 1449
+write 64 MiB: 3570.35 MB/s (0.02s), fsync 8.97s, total 7.47 MB/s
+read 64 MiB (F_NOCACHE): 67.1 MB in 8.10s = 8.28 MB/s
+y2 after:
+2.29 1.56 1.38 1/167 15527
+thermal_zone0=59164 thermal_zone1=62900 
+BAT0/status=Charging 
+bridge lines: 2367
+end 2026-12-28T13:08:57Z

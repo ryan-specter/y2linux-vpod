@@ -1,0 +1,19 @@
+start 2026-12-28T13:12:58Z
+write 64 MiB incl fsync: 7.65 MB/s (8.78s)
+=== unmount/remount to drop host cache ===
+Volume RYAN'S Y2 on disk5s1 unmounted
+unmount_rc=0
+Volume(s) mounted successfully
+mount_rc=0
+Discord
+Macintosh HD
+Neo98
+RYAN'S Y2
+Recovery
+=== cold read 64 MiB ===
+cold read 64 MiB: 67.1 MB in 11.37s = 5.90 MB/s
+2026-12-28 13:11:44 started (generation 11)
+2026-12-28 13:11:45 a newer podium-usbd took the conduit; exiting
+2026-12-28 13:11:47 computer connected: asking Charge or Sync
+2026-12-28 13:12:18 computer connected: the guest's own USB (ipod)
+end 2026-12-28T13:13:27Z

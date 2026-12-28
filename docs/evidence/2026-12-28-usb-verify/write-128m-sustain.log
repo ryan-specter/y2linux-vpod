@@ -1,0 +1,11 @@
+start 2026-12-28T13:09:33Z
+thermal before:
+thermal_zone0=58579 thermal_zone1=61500 
+1.76 1.51 1.37 2/171 19938
+write 128 MiB: buffered 0.05s, fsync 17.67s, total 7.57 MB/s
+read 128 MiB (F_NOCACHE): 919.56 MB/s (0.15s)
+thermal after:
+thermal_zone0=59749 thermal_zone1=63500 
+2.60 1.72 1.44 1/168 22081
+frames_read=185 presented=185 dropped=0 drop=none queued=185 done=185 busy=0 active=1 dark=0 lit=1 level=23 held=0 guest
+end 2026-12-28T13:09:53Z
