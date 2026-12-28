@@ -6,8 +6,8 @@
  *
  * The stock Radio screen (Radio_Screen 0x0dad0abe / Radio_Screen_Default
  * 0x0dad0abf) runs on TRadioCntlr. Its property getter is the vtable slot at
- * 0x089899f8 (expected 0x08110924); its tuner provider is the object at
- * TRadioCntlr+0x88, whose vtable (0x089afd68) supplies availability, power,
+ * 0x0898a1f8 (expected 0x08110924); its tuner provider is the object at
+ * TRadioCntlr+0x88, whose vtable (0x089b0568) supplies availability, power,
  * tune and seek at +0x20, +0x24, +0x40, +0x4c and +0x50. While the host reports
  * Alt mode with a plug in the 3.5 mm jack, these hooks answer from
  * podium-radio-ctl through the runner's FM operations 46, 51, 52, 53, 56 and
