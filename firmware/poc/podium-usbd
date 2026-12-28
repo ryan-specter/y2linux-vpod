@@ -75,7 +75,12 @@ adopt_export() {
     seen_config=1
     gone=0
     log "disk mode ($guest) is already on the port; adopting it"
-    start_screen "$guest"
+    if command -v guest_running >/dev/null 2>&1 && guest_running; then
+        # A kept-guest export: the guest itself draws the connected page.
+        kept_guest=1
+    else
+        start_screen "$guest"
+    fi
     return 0
 }
 # <<< adopt-export
@@ -274,6 +279,10 @@ CONNECT_NOW=/run/podium/usb-connect-now
 CABLE_ASK=/run/podium/usb-cable-ask
 CABLE_ANSWER=/run/podium/usb-cable-answer
 CABLE_SHOWN=/run/podium/usb-cable-shown
+# The phase/progress files the running RepriseOS guest reads (bridge op 49) to
+# draw the 1:1 USB connected, syncing and ejecting screens.
+USB_GUEST_PHASE=${PODIUM_USB_GUEST_PHASE:-/run/podium/usb-guest-phase}
+USB_GUEST_PROGRESS=${PODIUM_USB_GUEST_PROGRESS:-/run/podium/usb-guest-progress}
 # USB over the network (Settings > Advanced > USB over network): the guest's
 # own USB is presented to a computer through USB/IP (podium-usbipd) instead
 # of the cable. The cable then stays Linux's own port (MTP, USB SSH) and this
@@ -648,7 +657,7 @@ cable_ask_action() {
         _ca_ans=
     fi
     case "$_ca_ans" in
-    sync) cable_action=sync; return 0 ;;
+    sync|connect) cable_action=sync; return 0 ;;
     charge) cable_action=charge; return 0 ;;
     esac
     [ -e "$CABLE_SHOWN" ] && { cable_action=wait; return 0; }
@@ -661,6 +670,124 @@ cable_ask_action() {
     fi
 }
 # <<< cable-ask
+
+# >>> guest-ui
+# The screen a running guest should show during a Linux USB disk export. The
+# RepriseOS usb-sync-charge extension polls these files through bridge op 49
+# (podium-radio-ctl usb-cable-state): phase idle|connected|syncing|ejecting,
+# progress 0..100 for the syncing bar. Removed when no export is active.
+USB_GUEST_PHASE=${PODIUM_USB_GUEST_PHASE:-/run/podium/usb-guest-phase}
+USB_GUEST_PROGRESS=${PODIUM_USB_GUEST_PROGRESS:-/run/podium/usb-guest-progress}
+ui_written_start=
+ui_written_last=
+ui_sync_until=0
+ui_phase=
+ui_progress=
+kept_guest=0
+
+guest_ui_now() { date +%s; }
+
+# Sectors written to the card since boot, or -1 without a counter. The
+# exported device in STATE is preferred; this board can expose the microSD as
+# mmcblk0 or mmcblk1/2. PODIUM_CARD_STAT_FILE is a test hook.
+card_written() {
+    n=
+    if [ -n "${PODIUM_CARD_STAT_FILE:-}" ]; then
+        n=$(awk '{print $7}' "$PODIUM_CARD_STAT_FILE" 2>/dev/null) || n=
+    else
+        dev=$(tr -d ' \t\r\n' < "$STATE" 2>/dev/null || :)
+        case "$dev" in
+        /dev/*) n=$(awk '{print $7}' "/sys/class/block/${dev##*/}/stat" 2>/dev/null) || n= ;;
+        esac
+        if [ -z "$n" ]; then
+            for f in /sys/class/block/mmcblk1/stat /sys/class/block/mmcblk2/stat /sys/class/block/mmcblk0/stat; do
+                n=$(awk '{print $7}' "$f" 2>/dev/null) || n=
+                [ -n "$n" ] && break
+            done
+        fi
+    fi
+    case "${n:-}" in
+    ''|*[!0-9]*) echo -1 ;;
+    *) echo "$n" ;;
+    esac
+}
+
+guest_ui_write_file() {
+    _gu_dir=${1%/*}
+    [ -d "$_gu_dir" ] || mkdir -p "$_gu_dir" 2>/dev/null || :
+    _gu_tmp="${1}.new.$$"
+    printf '%s\n' "$2" > "$_gu_tmp" 2>/dev/null && mv -f "$_gu_tmp" "$1" 2>/dev/null ||
+        rm -f "$_gu_tmp"
+}
+
+guest_ui_set() {
+    if [ "$ui_phase" != "$1" ] || [ "$ui_progress" != "$2" ]; then
+        guest_ui_write_file "$USB_GUEST_PHASE" "$1"
+        guest_ui_write_file "$USB_GUEST_PROGRESS" "$2"
+        ui_phase=$1
+        ui_progress=$2
+    fi
+}
+
+guest_ui_begin() {
+    ui_written_start=
+    ui_written_last=
+    ui_sync_until=0
+    ui_phase=
+    ui_progress=
+    _gu_cur=$(card_written)
+    if [ "$_gu_cur" -ge 0 ] 2>/dev/null; then
+        ui_written_start=$_gu_cur
+        ui_written_last=$_gu_cur
+    fi
+    guest_ui_set connected 0
+}
+
+guest_ui_clean() {
+    rm -f "$USB_GUEST_PHASE" "$USB_GUEST_PROGRESS"
+    ui_phase=
+    ui_progress=
+    ui_written_start=
+    ui_written_last=
+    ui_sync_until=0
+}
+
+# Advance the guest-facing phase from the export's own activity, once a poll
+# while in disk mode. Syncing holds three seconds past the last write so the
+# gaps between songs stay on the syncing page; progress fills with the bytes
+# written since the export began (95% cap until the host ejects).
+guest_ui_tick() {
+    [ "${in_disk:-0}" = 1 ] || return 0
+    _gt_now=$(guest_ui_now)
+    _gt_cur=$(card_written)
+    if disk_ejected; then
+        guest_ui_set ejecting 100
+        return 0
+    fi
+    if [ "$_gt_cur" -ge 0 ] 2>/dev/null; then
+        [ -n "${ui_written_start:-}" ] || ui_written_start=$_gt_cur
+        [ -n "${ui_written_last:-}" ] || ui_written_last=$_gt_cur
+        if [ "$_gt_cur" -gt "$ui_written_last" ]; then
+            ui_written_last=$_gt_cur
+            ui_sync_until=$((_gt_now + 3))
+        fi
+    fi
+    if [ "$_gt_now" -lt "$ui_sync_until" ]; then
+        _gt_pct=0
+        if [ "$_gt_cur" -ge 0 ] 2>/dev/null && [ -n "${ui_written_start:-}" ] &&
+           [ "$_gt_cur" -gt "$ui_written_start" ]; then
+            _gt_mb=$(( (_gt_cur - ui_written_start) / 2048 ))
+            if [ "$_gt_mb" -ge 1 ]; then
+                _gt_pct=$(( 100 * _gt_mb / (_gt_mb + 16) ))
+                [ "$_gt_pct" -le 95 ] || _gt_pct=95
+            fi
+        fi
+        guest_ui_set syncing "$_gt_pct"
+    else
+        guest_ui_set connected 0
+    fi
+}
+# <<< guest-ui
 
 # The guest never answered: leave its bridge and hand the drive to Linux's
 # disk mode so the computer can still mount and sync. Disk mode ends on the
@@ -804,6 +931,8 @@ leave_guest() {
 
 # Enter disk mode for the guest of $1 (ipod or rockbox).
 enter() {
+    keep=${ENTER_KEEP:-0}
+    ENTER_KEEP=0
     drive=$(podium-drive path) || return 1
     # Linux's disk export takes the controller and the volume: refuse while a
     # guest session or the guest's bridge owns either.
@@ -823,17 +952,31 @@ enter() {
     # and, when the selector is still up, races the platform's own rebind.
     if [ -f "$STATE" ] && disk_linked; then
         log "disk mode is already on the port; adopting it"
-        start_screen "$1"
+        if [ "$keep" = 1 ]; then kept_guest=1; else start_screen "$1"; fi
+        guest_ui_begin
         return 0
     fi
     # The mode goes with the disk: Linux's disk mode is standing in for that
     # system, so the computer must get its identity and its SCSI answer (an
     # Apple iPod for the retail software, Rockbox's own for a build), not
     # Linux's device with a disk attached.
-    case "$1" in
-    ipod) podium-usb ipod on "$drive" >> "$LOG" 2>&1 ;;
-    *)    podium-usb disk on "$drive" "$1" >> "$LOG" 2>&1 ;;
-    esac || {
+    enter_failed=0
+    if [ "$keep" = 1 ]; then
+        # Share the card with the guest still on screen: podium-usb skips its
+        # S90conduit stop, and the guest extension draws the connected,
+        # syncing and ejecting pages from the phase/progress files.
+        if [ "$1" = ipod ]; then
+            PODIUM_KEEP_GUEST=1 podium-usb ipod on "$drive" >> "$LOG" 2>&1 || enter_failed=1
+        else
+            PODIUM_KEEP_GUEST=1 podium-usb disk on "$drive" "$1" >> "$LOG" 2>&1 || enter_failed=1
+        fi
+    else
+        case "$1" in
+        ipod) podium-usb ipod on "$drive" >> "$LOG" 2>&1 || enter_failed=1 ;;
+        *)    podium-usb disk on "$drive" "$1" >> "$LOG" 2>&1 || enter_failed=1 ;;
+        esac
+    fi
+    if [ "$enter_failed" = 1 ]; then
         # The export stopped the selector before it failed. Release the port
         # and start Iridium again: waiting for a cable unplug with the panel
         # already stopped is the freeze users force-restart. podium-usb's own
@@ -841,11 +984,18 @@ enter() {
         log "disk mode failed; the port is Linux's again"
         port_do linux-resume || platform_pause CONT
         port_release linux
-        [ -x /etc/init.d/S90conduit ] &&
+        if [ "$keep" != 1 ] && [ -x /etc/init.d/S90conduit ]; then
             setsid /etc/init.d/S90conduit start </dev/null >/dev/null 2>&1 &
+        fi
         return 1
-    }
-    start_screen "$1"
+    fi
+    if [ "$keep" = 1 ]; then
+        kept_guest=1
+        log "computer connected: disk mode ($1) sharing the card (guest stays shown)"
+    else
+        start_screen "$1"
+    fi
+    guest_ui_begin
     return 0
 }
 
@@ -853,6 +1003,13 @@ enter() {
 leave() {
     log "leaving disk mode ($1)"
     stop_screen
+    guest_ui_clean
+    if [ "${kept_guest:-0}" = 1 ]; then
+        kept_guest=0
+        # The guest stayed on screen during the export; stop it before disk
+        # off restarts a fresh guest with the synced library.
+        /etc/init.d/S90conduit stop >/dev/null 2>&1
+    fi
     # The computer may leave the FAT volume marked dirty (a pulled cable).
     [ -d "$FUNC" ] && echo "" > "$FUNC/lun.0/file" 2>/dev/null
     podium-drive check >> "$LOG" 2>&1 || log "drive check reported problems"
@@ -1319,6 +1476,7 @@ while :; do
         # A guest start, stop or mode change ends a stale Charge/Sync question.
         # The selector's own question (no guest and no change) is left alone.
         cable_clean
+        [ "$in_disk" = 1 ] || guest_ui_clean
         if [ "${guest_charge_only:-0}" = 1 ]; then
             podium-usb charge off >> "$LOG" 2>&1 && log "USB connection: back to a data port"
             guest_charge_only=0
@@ -1359,6 +1517,7 @@ while :; do
     usb_host_attached && host_now=1
     if [ "$host_now" = 0 ]; then
         cable_clean
+        [ "$in_disk" = 1 ] || guest_ui_clean
         # A guest that chose Charge gets a data port again once the cable is out.
         if [ "${guest_charge_only:-0}" = 1 ]; then
             podium-usb charge off >> "$LOG" 2>&1 && log "USB connection: back to a data port"
@@ -1480,6 +1639,14 @@ while :; do
                 sync)
                     log "USB cable: Sync from the guest; entering disk mode"
                     cable_clean
+                    # RepriseOS keeps the guest on screen while Linux exports the
+                    # card, so its USB screen shows the 1:1 connected, syncing and
+                    # ejecting pages. Rockbox/fallback stop the guest as before.
+                    if [ -n "$_ask_mode" ] && [ "$_ask_mode" = ipod ] &&
+                       [ "$(cat "$MODE_FILE" 2>/dev/null | tr -d ' \t\r\n')" = reprise ]; then
+                        ENTER_KEEP=1
+                        log "the RepriseOS guest stays shown while Linux exports the card"
+                    fi
                     if [ -n "$_ask_mode" ] && enter "$_ask_mode"; then
                         in_disk=1; seen_config=0; gone=0; guest=$_ask_mode
                     else
@@ -1534,9 +1701,9 @@ while :; do
         # disk mode here (choosing Alternative in the menu is handled when the
         # session ends); after an eject the guest keeps running with the same
         # computer attached until the cable or the Mode changes.
-        if [ "$present" = computer ] && [ "$host_plugged" = 1 ] &&
+        if [ "$present" = computer ] && usb_host_attached &&
            [ -e "$LINUX_DISK" ] && guest_running && [ ! -e "$AUTO_OFF" ] &&
-           podium-drive path > /dev/null 2>&1; then
+           [ ! -e "$CABLE_ASK" ] && podium-drive path > /dev/null 2>&1; then
             mode=$(guest_kind)
             if [ -n "$mode" ] && guest_can_ask; then
                 # Ask inside the guest (RepriseOS extension or Rockbox plugin)
@@ -1643,6 +1810,7 @@ while :; do
         continue
     fi
     # In disk mode. The device re-enumerated with the disk only.
+    guest_ui_tick
     case "$state" in
     configured) seen_config=1; gone=0;;
     *) gone=$((gone + 1));;

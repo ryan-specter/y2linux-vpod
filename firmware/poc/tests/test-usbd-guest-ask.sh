@@ -32,7 +32,7 @@ grep -q '^cable_ask_begin()' "$tmp/ask.sh" || fail "cable_ask_begin is missing"
 # The Alternative-mode plug branch must ask a guest that can show the prompt,
 # not enter disk mode directly; entering disk mode waits for the Sync/Connect
 # answer (or the grace fallback).
-awk '/if \[ "\$present" = computer \] && \[ "\$host_plugged" = 1 \] &&/,/^        fi$/' "$src" \
+awk '/if \[ "\$present" = computer \] && usb_host_attached &&/,/^        fi$/' "$src" \
     > "$tmp/alt-branch.sh"
 grep -q 'guest_can_ask' "$tmp/alt-branch.sh" ||
     fail "Alternative plug-in does not ask the guest"
@@ -122,6 +122,9 @@ printf 'charge \r\n' > "$CABLE_ANSWER"
 cable_ask_action
 [ "$cable_action" = charge ] || fail "charge was not read as Charge"
 printf 'connect\n' > "$CABLE_ANSWER"
+cable_ask_action
+[ "$cable_action" = sync ] || fail "connect was not read as Sync"
+printf 'nonsense\n' > "$CABLE_ANSWER"
 FAKE_NOW=20000
 cable_ask_action
 [ "$cable_action" = wait ] || fail "an unknown answer must not stop the host"
