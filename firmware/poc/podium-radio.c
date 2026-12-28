@@ -2328,11 +2328,24 @@ static void fm_read(struct fm_state *s)
         snprintf(s->capture, sizeof s->capture, "%.*s", (int)strcspn(p, "\r\n"), p);
 }
 
+/* True when the tuner is already in Alt mode with the antenna jack in.
+ * Opening the FM player then needs no "Switch to Alt mode?" question. */
+static int fm_alt_ready(void)
+{
+    struct fm_state s;
+
+    fm_read(&s);
+    return s.available && s.jack && !strcmp(s.mode, "alt");
+}
+
 /* The question before FM radio takes the screen and stops the guest's
- * playback. Returns 1 when the owner agrees. */
+ * playback. Returns 1 when the owner agrees, or when Alt mode is already
+ * active (the Y2 Radio extension goes straight to the player). */
 static int fm_confirm(void)
 {
     host_keep_awake = 1;
+    if (fm_alt_ready())
+        return 1;
     return fm_confirm_choice("FM Radio",
                              "Switch to Alt mode?\n\nMedia playback on your iPod stops and the iPod "
                              "sleeps briefly while you listen to the radio.",
@@ -2357,7 +2370,8 @@ static void fm_mode_page(void)
     if (k < 0)
         return;
     if (it[k].tag == 'a') {
-        if (!fm_confirm_choice("FM Radio",
+        if (strcmp(s.mode, "alt") != 0 && !fm_alt_ready() &&
+            !fm_confirm_choice("FM Radio",
                                "Switch to Alt mode?\n\nMedia playback on your iPod stops and the iPod "
                                "sleeps briefly while you listen to the radio.",
                                "Continue", "Back"))

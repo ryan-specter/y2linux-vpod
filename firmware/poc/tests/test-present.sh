@@ -376,14 +376,21 @@ grep -qx "usb-connect-now" "$tmp/log6h" || fail "without headphones the first ro
 grep -q "^acc-fm" "$tmp/log6h" && fail "the FM radio row was offered without headphones"
 pass "FM radio is hidden when no headphones are plugged in"
 
-# The question itself: Continue exits 0, Back exits 1.
+# The question itself: Continue exits 0, Back exits 1. When the tuner is
+# already in Alt mode with the antenna jack in (the Y2 Radio extension calls
+# fm-open in that state) there is no "Switch to Alt mode?" question: the
+# player opens straight away, even with Back queued as the only key.
 mkdir -p "$tmp/ui6c"
 PODIUM_RADIO_TEST="$tmp/ui6c" PODIUM_RADIO_KEYS=s "$tmp/podium-radio" --fm-confirm ||
     fail "--fm-confirm did not accept Start Radio"
 if PODIUM_RADIO_TEST="$tmp/ui6c" PODIUM_RADIO_KEYS=b "$tmp/podium-radio" --fm-confirm; then
     fail "--fm-confirm accepted Menu as yes"
 fi
-pass "the FM radio question takes yes and no"
+PODIUM_RADIO_TEST="$tmp/ui6c" PODIUM_RADIO_CTL="$tmp/ctl" \
+PODIUM_TEST_LOG="$tmp/log6c" PODIUM_TEST_FM_MODE=alt PODIUM_TEST_JACK=1 \
+PODIUM_RADIO_KEYS=b "$tmp/podium-radio" --fm-confirm ||
+    fail "--fm-confirm asked again in Alt mode with the jack in"
+pass "the FM radio question takes yes and no and is skipped in Alt mode"
 
 # The Iridium FM player: tune, then stop through the question. The stand-in
 # ctl answers the tuner verbs, so the whole flow runs without sound hardware.

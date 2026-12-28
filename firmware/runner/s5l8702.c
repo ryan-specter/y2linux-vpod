@@ -9052,10 +9052,10 @@ static void fm_rds_read(char *psn, size_t psn_cap, char *rt, size_t rt_cap) {
         line[strcspn(line, "\r\n")] = 0;
         if (psn && psn_cap && !strncmp(line, "psn", 3) &&
             (line[3] == ' ' || line[3] == '\t'))
-            snprintf(psn, psn_cap, "%s", line + 4);
+            snprintf(psn, psn_cap, "%.*s", (int)psn_cap - 1, line + 4);
         else if (rt && rt_cap && !strncmp(line, "rt", 2) &&
                  (line[2] == ' ' || line[2] == '\t'))
-            snprintf(rt, rt_cap, "%s", line + 3);
+            snprintf(rt, rt_cap, "%.*s", (int)rt_cap - 1, line + 3);
     }
     fclose(f);
     for (char *p = psn; p && *p; p++) if (*p == '\t') *p = ' ';
