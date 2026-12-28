@@ -18,6 +18,17 @@ grep -q 'apple_send_csw(g_eject_tag)' "$bridge" ||
 grep -q 'EJECT_ANSWER_MS' "$bridge" ||
     { echo "FAIL: the unanswered-eject wait is missing" >&2; exit 1; }
 
+# The USB daemon must recognize the runner's actual eject log line, which
+# includes the START STOP UNIT fields before the closing parenthesis.
+usbd="$root/poc/podium-usbd"
+sh -n "$usbd" || { echo "FAIL: podium-usbd syntax" >&2; exit 1; }
+grep -q 'computer ejected the disk' "$usbd" ||
+    { echo "FAIL: podium-usbd does not watch for the runner eject line" >&2; exit 1; }
+printf '1798461741 computer ejected the disk (START STOP UNIT LoEj 1 Start 0)\n' |
+    awk -v cut=1798461727 '$1 ~ /^[0-9]+$/ && $1 >= cut' |
+    grep -q -e 'guest cleared USBCMD.RUN (eject)' -e 'computer ejected the disk' ||
+    { echo "FAIL: the runner eject line is not recognized" >&2; exit 1; }
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/eject.c" <<'EOF'

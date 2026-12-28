@@ -1158,7 +1158,7 @@ guest_session() {
         fi
         if [ ! -e "$BRIDGE" ]; then
             if [ "$left" = 0 ]; then
-                if recent_enter 15 | grep -q -e "guest cleared USBCMD.RUN (eject)" -e "computer ejected the disk (START STOP UNIT)"; then
+                if recent_enter 15 | grep -q -e "guest cleared USBCMD.RUN (eject)" -e "computer ejected the disk"; then
                     ejected=1
                     log "the computer ejected the disk; the guest keeps the port until the cable is replugged"
                 else
