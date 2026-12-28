@@ -152,6 +152,9 @@ printf 'stale-theme\n' > "$card/host/state/theme"
 printf 'stale-cfw\n' > "$card/guest/iPod_Control/Device/CFWPreferences"
 printf '150\n' > "$card/updated"
 printf 'dirty-drive\n' > "$drive/iPod_Control/Device/CFWPreferences"
+touch -t 202601010200 "$internal/guest/iPod_Control/Device/CFWPreferences" \
+                    "$card/guest/iPod_Control/Device/CFWPreferences"
+touch -t 202601010100 "$drive/iPod_Control/Device/CFWPreferences"
 now=400
 [ "$(run_profile restore)" = "internal-to-card" ] || fail "stale card restore result"
 [ "$(cat "$state/theme")" = "internal-theme" ] || fail "internal host settings applied"
@@ -190,6 +193,7 @@ run_profile save >/dev/null
 sd2=$tmp/sd2
 mkdir -p "$sd2"
 printf 'junk-drive\n' > "$drive/iPod_Control/Device/CFWPreferences"
+touch -t 202601010050 "$drive/iPod_Control/Device/CFWPreferences"
 printf 'blank\n' > "$state/theme"
 now=700
 [ "$(PROFILE_SD="$sd2" run_profile restore)" = "internal-to-card" ] || fail "blank card restore result"
@@ -270,4 +274,47 @@ cmp -s "$card/guest/iPod_Control/Device/Preferences" "$good" || fail "save overw
 [ "$(cat "$card/updated")" = "1300" ] || fail "save update stamp"
 [ "$(run_profile restore)" = in-sync ] || fail "kept Preferences restore result"
 cmp -s "$drive/iPod_Control/Device/Preferences" "$good" || fail "good Preferences not written back to drive"
+# 13. The guest's own settings on the drive (its Preferences carry the
+# backlight brightness and timer) are never reset by an older profile: a
+# drive file newer than the profile is kept and folded into internal and card.
+sd=$tmp/sd5; internal=$tmp/internal5; state=$tmp/state5; drive=$tmp/drive5; tz=$tmp/TZ5
+mkdir -p "$sd" "$drive/iPod_Control/Device" "$drive/iPod_Control/iTunes" "$state" "$drive/.rockbox"
+printf 'GMT0\n' > "$tz"
+cp "$seed" "$drive/iPod_Control/Device/Preferences"
+printf 'backlight:\n  brightness: 10\n' > "$drive/.rockbox/config.cfg"
+touch -t 202601010101 "$drive/iPod_Control/Device/Preferences" "$drive/.rockbox/config.cfg"
+now=2000
+[ "$(run_profile restore)" = "created" ] || fail "brightness profile create"
+card=$sd/.vpod/profile
+# The guest saves a new brightness/timeout in Preferences and Rockbox's
+# config while it runs after the last profile save.
+printf 'X' | dd of="$drive/iPod_Control/Device/Preferences" bs=1 seek=2 count=1 conv=notrunc 2>/dev/null
+printf 'backlight:\n  brightness: 8\n' > "$drive/.rockbox/config.cfg"
+touch -t 202601020101 "$drive/iPod_Control/Device/Preferences" "$drive/.rockbox/config.cfg"
+now=2050
+[ "$(run_profile restore)" = "in-sync" ] || fail "guest-owned brightness restore result"
+cp "$seed" "$tmp/new-prefs"
+printf 'X' | dd of="$tmp/new-prefs" bs=1 seek=2 count=1 conv=notrunc 2>/dev/null
+cmp -s "$tmp/new-prefs" "$drive/iPod_Control/Device/Preferences" || fail "drive Preferences were reset"
+cmp -s "$drive/iPod_Control/Device/Preferences" "$internal/guest/iPod_Control/Device/Preferences" || fail "newer drive Preferences not folded into internal"
+cmp -s "$drive/iPod_Control/Device/Preferences" "$card/guest/iPod_Control/Device/Preferences" || fail "newer drive Preferences not folded into card"
+cmp -s "$drive/.rockbox/config.cfg" "$internal/guest/.rockbox/config.cfg" || fail "newer Rockbox config not folded into internal"
+cmp -s "$drive/.rockbox/config.cfg" "$card/guest/.rockbox/config.cfg" || fail "newer Rockbox config not folded into card"
+[ "$(cat "$card/updated")" = "2050" ] || fail "card updated from drive guest settings"
+[ "$(cat "$internal/updated")" = "2050" ] || fail "internal updated from drive guest settings"
+# A later boot with the folded profile does not overwrite it either.
+now=2100
+[ "$(run_profile restore)" = "in-sync" ] || fail "second guest-owned restore result"
+cmp -s "$tmp/new-prefs" "$drive/iPod_Control/Device/Preferences" || fail "second restore reset drive Preferences"
+
+# 14. A profile file that really is newer (same id) still reaches the drive,
+# so a restored card can bring its setting back.
+printf 'backlight-new\n' > "$internal/guest/.rockbox/config.cfg"
+printf 'backlight-new\n' > "$card/guest/.rockbox/config.cfg"
+touch -t 202601030101 "$internal/guest/.rockbox/config.cfg" "$card/guest/.rockbox/config.cfg"
+printf 'card-old\n' > "$drive/.rockbox/config.cfg"
+touch -t 202601030100 "$drive/.rockbox/config.cfg"
+now=2200
+[ "$(run_profile restore)" = "in-sync" ] || fail "newer profile restore result"
+[ "$(cat "$drive/.rockbox/config.cfg")" = "backlight-new" ] || fail "newer profile setting did not reach the drive"
 echo "profile tests passed"

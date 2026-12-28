@@ -44,6 +44,7 @@ HOST_NAMES="vpod-name vpod-clicker theme timezone tz-lat volume upscale rb-usb-f
 GUEST_FILES="iPod_Control/Device/CFWPreferences iPod_Control/Device/CFWPreferences.bak iPod_Control/Device/Prefs iPod_Control/Device/Preferences iPod_Control/iTunes/iTunesPrefs iPod_Control/iTunes/vpod-name"
 PREFS_REL=iPod_Control/Device/Preferences
 PREFS_SEED=${IRIDIUM_PROFILE_PREFS_SEED:-/usr/share/iridium/Preferences.seed}
+FORCE_GUEST_APPLY=0
 CHANGED=""
 
 log() { echo "$(date '+%F %T') profile: $*" >> "$LOG" 2>/dev/null || :; }
@@ -86,6 +87,32 @@ repair_profiles() {
     [ -n "$CARD_DIR" ] && [ -s "$CARD_DIR/id" ] && ensure_guest_prefs "$CARD_DIR/guest"
     return 0
 }
+# Relative paths of every guest settings file under tree $1: the Apple
+# Preferences, CFWPreferences/Prefs/iTunesPrefs/name, Rockbox configs and the
+# RepriseOS extension settings.
+guest_files_list() {
+    gfl_root=$1
+    for gfl_rel in $GUEST_FILES; do
+        [ -f "$gfl_root/$gfl_rel" ] && printf '%s\n' "$gfl_rel"
+    done
+    for gfl_rb in "$gfl_root"/.rockbox "$gfl_root"/.rockbox-*; do
+        [ -d "$gfl_rb" ] || continue
+        gfl_b=${gfl_rb##*/}
+        for gfl_f in config.cfg fixed.cfg eqs; do
+            [ -f "$gfl_rb/$gfl_f" ] && printf '%s\n' "$gfl_b/$gfl_f"
+        done
+    done
+    if [ -d "$gfl_root/Reprise/Data/Extensions" ]; then
+        (cd "$gfl_root" && find Reprise/Data/Extensions -type f 2>/dev/null) || :
+    fi
+    return 0
+}
+
+# Modification time of path $1 in whole seconds (0 when unreadable).
+file_time() {
+    stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0
+}
+
 ensure_drive_prefs() {
     # A detached library scan can hold the drive for a moment at boot; retry
     # so a fresh card always gets its valid Preferences before the guest runs.
@@ -266,7 +293,28 @@ apply_guest_from() {
     [ -d "$ag_src" ] || return 0
     [ -n "$(ls -A "$ag_src" 2>/dev/null)" ] || return 0
     guest_mount rw || guest_mount ro || return 0
-    cp -a "$ag_src/." "$GDIR/" 2>/dev/null || :
+    # The drive is the guest's live copy of its own settings: Apple
+    # Preferences (backlight brightness and timer are stored there),
+    # CFWPreferences and the Rockbox config. Never reset a newer drive
+    # setting with an older profile copy: fill a missing file, repair an
+    # invalid Preferences, or apply a profile file that is newer than the
+    # drive's. FORCE_GUEST_APPLY is set only when a card with a different
+    # profile id is adopted.
+    guest_files_list "$ag_src" | while IFS= read -r ag_rel; do
+        ag_sf="$ag_src/$ag_rel"
+        ag_df="$GDIR/$ag_rel"
+        if [ -e "$ag_df" ] && [ "$FORCE_GUEST_APPLY" != 1 ]; then
+            if [ "$ag_rel" = "$PREFS_REL" ] && ! prefs_good "$ag_df"; then
+                :                       # a broken Preferences is always repaired
+            else
+                ag_st=$(file_time "$ag_sf")
+                ag_dt=$(file_time "$ag_df")
+                [ "$ag_st" -gt "$ag_dt" ] || continue
+            fi
+        fi
+        mkdir -p "${ag_df%/*}" 2>/dev/null || :
+        cp -a "$ag_sf" "$ag_df" 2>/dev/null || :
+    done
     ensure_guest_prefs "$GDIR"
     if [ -z "$GUEST_DIR" ]; then sync; fi
     guest_umount
@@ -341,8 +389,12 @@ cmd_restore() {
     iupd=$(read_file "$INTERNAL/updated" 2>/dev/null)
     ACTION=""
     FROM=""
+    FORCE_GUEST_APPLY=0
     if [ -n "$cid" ]; then
         if [ -z "$iid" ] || [ "$cid" != "$iid" ] || [ "${cupd:-0}" -gt "${iupd:-0}" ]; then
+            if [ -n "$iid" ] && [ "$cid" != "$iid" ]; then
+                FORCE_GUEST_APPLY=1   # another player's card: its guest settings win
+            fi
             log "restore: card profile $cid ($cupd) -> internal ($iid $iupd)"
             if copy_card_to_internal; then
                 apply_host_from "$CARD_DIR/host"
@@ -387,6 +439,37 @@ cmd_restore() {
     repair_profiles
     ensure_drive_prefs
     card_commit || :
+    # The guest writes its settings on the drive while it runs. If the drive
+    # kept a newer file than the profile (a boot after the player was powered
+    # off or restarted without a profile save), fold the drive's guest
+    # settings into the internal store and the card instead of leaving the
+    # profile stale and resetting them on the next boot.
+    if [ -s "$INTERNAL/id" ] && mkwork; then
+        rm -f "$WORK/drive-guest-differs" "$WORK/drive-guest.list"
+        if guest_mount ro; then
+            guest_files_list "$INTERNAL/guest" > "$WORK/drive-guest.list"
+            while IFS= read -r dg_rel; do
+                if [ ! -f "$GDIR/$dg_rel" ] || ! cmp -s "$GDIR/$dg_rel" "$INTERNAL/guest/$dg_rel" 2>/dev/null; then
+                    : > "$WORK/drive-guest-differs"
+                    break
+                fi
+            done < "$WORK/drive-guest.list"
+            guest_umount
+        fi
+        if [ -f "$WORK/drive-guest-differs" ]; then
+            dg_stage=$(mktemp -d "$WORK/restore.XXXXXX" 2>/dev/null) || dg_stage=""
+            if [ -n "$dg_stage" ]; then
+                copy_host_to "$dg_stage/host"
+                if capture_guest_to "$dg_stage/guest"; then
+                    stamp_internal "$dg_stage"
+                    publish_internal_to_card || log "restore: card not updated from drive guest settings"
+                    log "restore: drive guest settings newer than the profile; saved"
+                fi
+                rm -rf "$dg_stage"
+            fi
+        fi
+        rm -f "$WORK/drive-guest.list" "$WORK/drive-guest-differs"
+    fi
     # Wi-Fi and Bluetooth secrets travel in iridium-keychain on the card.
     if [ -x "$KEYCHAIN" ]; then
         "$KEYCHAIN" restore >/dev/null 2>&1 || :

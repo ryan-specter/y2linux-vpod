@@ -287,6 +287,13 @@ seeded from internal; a card with a different profile id is never overwritten.
 `iridium-profile save` runs after a guest stops and writes both guest and host
 changes back to internal and to the same card; `save-host` runs after host
 setting/name/label changes; `forget-guest` clears drive prefs after an erase.
+The guest owns its settings on the drive: Apple's `Preferences` carries the
+backlight brightness and timer. `restore` never replaces a drive settings file
+that is newer than the profile copy with the older copy; a drive file newer
+than the profile (a boot after the player was powered off while the guest ran)
+is kept and folded back into internal and the card, so a guest-side setting is
+not reset. A card with a different profile id still replaces the drive's guest
+settings.
 
 `iridium-vpod name NAME` and `iridium-vpod label [LABEL]` update the volume
 label through `iridium-fatlabel` for both FAT32 and HFS+. FAT32 writes the

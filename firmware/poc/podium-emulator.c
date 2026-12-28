@@ -1525,6 +1525,10 @@ static struct {
 /* A fresh guest can fade its own boot screen in steps. Nothing counts as the
  * boot baseline or a user change until the guest has been lit this long. */
 #define BL_SESSION_BOOT_MS 5000
+/* A slider move reaches the guest as wheel rows; only a brightness event this
+ * soon after a person's key or wheel row is a setting change. The guest's idle
+ * timeout is at least 2 s after the last key, so a dim arrives outside it. */
+#define BL_INPUT_MS 1500
 
 static struct {
     int held;                /* the guest's hold switch is on (toggled by Power) */
@@ -1541,6 +1545,7 @@ static struct {
     long long bl_lit_ms;     /* when the guest first lit this session */
     unsigned bl_base;        /* first settled guest level of the session (boot default) */
     unsigned bl_cand;        /* a changed guest level waiting to settle, 0 if none */
+    int bl_cand_owner;       /* the candidate followed the owner's own input */
     long long bl_cand_ms;    /* when the candidate arrived */
     int bl_session;          /* the boot level of this session has been recorded */
     int bl_user_set;         /* the guest's slider was changed this session */
@@ -1557,6 +1562,9 @@ static unsigned swallow_wake_code;
 /* Last Power press, for ignoring light-off events that follow a lock or wake
  * press too closely to be the guest's own backlight timeout. */
 static long long hal_last_power_ms = -1000000;
+/* When a person's key or wheel row last reached the guest (0 = none). The
+ * guest's own idle dim follows no input and must not become its brightness. */
+static long long hal_input_ms;
 
 /* The ALSA PCM the sink plays to now (audio_route_apply keeps it current).
  * A BlueALSA route plays through a separate PCM, so the guest's volume has to
@@ -1621,12 +1629,13 @@ static int hal_on_headphones(void)
     return hal.force_route ? hal.force_route == 2 : hal.headphones;
 }
 
-/* The guest's brightness for a host wake, before the guest has spoken again. */
+/* The guest's brightness setting for a host screen, before the guest has
+ * spoken again. Never the guest's idle dim: `last_level` keeps the setting
+ * across a dim (3), and only rises again on a boot, wake or owner input. */
 static unsigned hal_wake_level(void)
 {
-    if (hal.guest_level > 0)
-        return hal.guest_level;
-    return hal.last_level > 0 ? hal.last_level : 32u;
+    unsigned lvl = hal.guest_level > hal.last_level ? hal.guest_level : hal.last_level;
+    return lvl > 0 ? lvl : 32u;
 }
 
 /* The guest's own backlight timeout for a locked wake, or the default. */
@@ -1925,12 +1934,28 @@ static void hal_poll(struct runtime *runtime)
 {
     amixer_pump();
     hal_send_route(runtime);
-    /* A guest brightness change that stayed put is the owner's choice: store
-     * it so the Iridium menus and the desktop inherit the guest's level. */
+    /* A guest starts each session at its own saved brightness (and may fade
+     * it in steps). Remember the first lit session before anything changed;
+     * only a settled level that follows the owner's own key or wheel input is
+     * the guest's brightness setting. The idle dim (OSOS level 3) arrives
+     * with no input and must never be stored as that setting. */
+    if (!hal.bl_session && hal.guest_lit && hal.guest_level > hal.bl_base)
+        hal.bl_base = hal.guest_level;
+    if (!hal.bl_session && hal.guest_lit && !hal.dark && hal.bl_base > 0 &&
+        hal.bl_lit_ms && now_ms() - hal.bl_lit_ms >= BL_SESSION_BOOT_MS)
+        hal.bl_session = 1;
     if (hal.bl_cand && hal.guest_lit && hal.guest_lit_at_ms &&
         now_ms() - hal.bl_cand_ms >= BL_SETTLE_MS) {
-        ir_pwr_save_level(hal.bl_cand);
+        unsigned lvl = hal.bl_cand;
+        int owner_input = hal.bl_cand_owner;
         hal.bl_cand = 0;
+        hal.bl_cand_owner = 0;
+        if (hal.bl_session && lvl && owner_input &&
+            (lvl != hal.bl_base || hal.bl_user_set)) {
+            ir_pwr_save_level(lvl);
+            hal.bl_user_set = 1;
+            logline("backlight: saved brightness %u from the guest", lvl);
+        }
     }
     int guest_held = guest_hold_read();
     if (guest_held >= 0 && guest_held != hal.held) {
@@ -1988,6 +2013,7 @@ static void hal_poll(struct runtime *runtime)
             }
         }
         hal.bl_cand = 0;
+        hal.bl_cand_owner = 0;
         hal.dark = 1;
         backlight_write(0);
         logline("screen: guest display off");
@@ -2200,8 +2226,10 @@ static void hal_event(uint16_t kind, uint32_t value)
                     ir_pwr_save_timeout_ms(dur);
                 }
             }
-            if (level == 0)
+            if (level == 0) {
                 hal.bl_cand = 0;
+                hal.bl_cand_owner = 0;
+            }
             hal.guest_level = level;
             if (!hal.dark) {
                 backlight_write(0);
@@ -2211,11 +2239,17 @@ static void hal_event(uint16_t kind, uint32_t value)
         }
         if (level == hal.guest_level && !was_dark)
             return;
-        if (was_dark || hal.guest_level == 0)
+        int was_boot_or_wake = hal.guest_level == 0;
+        if (was_dark || was_boot_or_wake)
             hal.guest_lit_at_ms = now_ms();
-        hal.last_level = level;
+        /* Keep the guest's brightness setting, not its idle dim: a level that
+         * drops with no owner input is the timeout dim, not a new setting. */
+        int owner_input = hal_input_ms && now_ms() - hal_input_ms <= BL_INPUT_MS;
+        if (level >= hal.last_level || was_boot_or_wake || owner_input)
+            hal.last_level = level;
         hal.guest_level = level;
         hal.bl_cand = level;
+        hal.bl_cand_owner = owner_input;
         hal.bl_cand_ms = now_ms();
         backlight_write(level);
     }
@@ -2303,7 +2337,12 @@ static char hal_hold_reset(void)
     hal.guest_lit_at_ms = 0;
     hal.guest_timeout_ms = saved_timeout;
     hal.last_level = saved_level;
+    hal.bl_session = 0;
+    hal.bl_user_set = 0;
+    hal.bl_base = 0;
+    hal.bl_lit_ms = 0;
     hal.bl_cand = 0;
+    hal.bl_cand_owner = 0;
     hal.wake_pending = 0;
     hal.wake_until_ms = 0;
     guest_power_reset();             /* the previous guest's screen-off is stale */
@@ -2564,11 +2603,14 @@ static void runner_key(struct runtime *runtime, char key)
         return;
     if (write(runtime->in_fd, &key, 1) != 1)
         logline("input: guest pipe write failed: %s", strerror(errno));
-    else if (!g_key_synthetic && wedge_key_expects_frame((unsigned char)key)) {
-        if (runtime->last_frame_ms >= runtime->last_input_ms)
-            runtime->unanswered = 0;
-        runtime->unanswered++;
-        runtime->last_input_ms = now_ms();
+    else if (!g_key_synthetic) {
+        hal_input_ms = now_ms();
+        if (wedge_key_expects_frame((unsigned char)key)) {
+            if (runtime->last_frame_ms >= runtime->last_input_ms)
+                runtime->unanswered = 0;
+            runtime->unanswered++;
+            runtime->last_input_ms = now_ms();
+        }
     }
 }
 
@@ -4740,7 +4782,9 @@ static void hal_guest_session_start(void)
     hal.bl_session = 0;
     hal.bl_user_set = 0;
     hal.bl_base = 0;
+    hal.bl_lit_ms = 0;
     hal.bl_cand = 0;
+    hal.bl_cand_owner = 0;
     hal.guest_lit = 0;
     hal.guest_level = 0;
     hal.guest_lit_at_ms = 0;

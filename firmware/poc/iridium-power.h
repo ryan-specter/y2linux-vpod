@@ -9,8 +9,8 @@
  *   backlight-timeout  seconds the guest kept a lit screen lit before it
  *                      turned the light off; 0 means the guest never times
  *                      out. Absent: IR_PWR_DEFAULT_TIMEOUT_MS.
- *   backlight-level    last nonzero panel level (1-32) the guest used.
- *                      Absent: 32.
+ *   backlight-level    the guest's brightness setting (1-32), never its idle
+ *                      dim. Absent: 32.
  *
  * The guest's hold switch is /run/podium/guest-hold, shared with the runner
  * and the emulator, so a locked guest returns to a locked menu and Power in
