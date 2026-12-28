@@ -317,4 +317,33 @@ touch -t 202601030100 "$drive/.rockbox/config.cfg"
 now=2200
 [ "$(run_profile restore)" = "in-sync" ] || fail "newer profile restore result"
 [ "$(cat "$drive/.rockbox/config.cfg")" = "backlight-new" ] || fail "newer profile setting did not reach the drive"
+
+# 15. The Y2's BusyBox has no stat applet: file_time must still read mtimes
+# through date -r. Hide stat and make date -r answer from the host stat.
+real_stat=$(command -v stat)
+real_date=$(command -v date)
+mkdir -p "$tmp/nostat"
+cat > "$tmp/nostat/stat" <<'SH'
+#!/bin/sh
+exit 127
+SH
+cat > "$tmp/nostat/date" <<SH
+#!/bin/sh
+if [ "\${1:-}" = -r ]; then
+    if "$real_stat" -c %Y "\$2" >/dev/null 2>&1; then
+        "$real_stat" -c %Y "\$2"
+    else
+        "$real_stat" -f %m "\$2"
+    fi
+    exit 0
+fi
+exec "$real_date" "\$@"
+SH
+chmod +x "$tmp/nostat/stat" "$tmp/nostat/date"
+printf 'card-old\n' > "$drive/.rockbox/config.cfg"
+touch -t 202601030100 "$drive/.rockbox/config.cfg"
+touch -t 202601030101 "$internal/guest/.rockbox/config.cfg" "$card/guest/.rockbox/config.cfg"
+now=2300
+PATH="$tmp/nostat:$PATH" run_profile restore >/dev/null || fail "no-stat restore result"
+[ "$(cat "$drive/.rockbox/config.cfg")" = "backlight-new" ] || fail "date -r fallback did not see the newer profile"
 echo "profile tests passed"

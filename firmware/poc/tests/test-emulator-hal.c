@@ -1393,6 +1393,38 @@ static void test_host_power_inheritance(void)
         exit(1);
     }
 
+    /* A setting of 1 or 2 is lower than the idle dim (3): the dim must not
+     * raise it and a dark wake must use the setting. */
+    reset_state();
+    unlink(T_LEVEL);
+    set_backlight(2);
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 2;
+    hal.last_level = 2;
+    hal.guest_lit = 1;
+    hal.guest_lit_at_ms = g_fake_ms;
+    hal.bl_lit_ms = g_fake_ms;
+    advance_ms(BL_SESSION_BOOT_MS + 100);
+    hal_poll(&g_rt);
+    advance_ms(BL_INPUT_MS + 100);
+    hal_event(FRAMEOUT_EVENT_BACKLIGHT, 3);
+    advance_ms(BL_SETTLE_MS + 100);
+    hal_poll(&g_rt);
+    if (hal.last_level != 2 || read_int_file(T_LEVEL) != -1) {
+        printf("FAIL: idle dim raised a setting of 2 (%d, last %u)\n",
+               read_int_file(T_LEVEL), hal.last_level);
+        exit(1);
+    }
+    hal.dark = 1;
+    hal.guest_level = 0;
+    hal.held = 1;
+    set_backlight(0);
+    send_key(KEY_ENTER, 1);
+    hal_poll(&g_rt);
+    expect_backlight(2, "dark wake uses a setting of 2, not the dim of 3");
+    send_key(KEY_ENTER, 0);
+
     /* A light-off within one second of a Power press is not a timeout. */
     reset_state();
     hal.held = 0;

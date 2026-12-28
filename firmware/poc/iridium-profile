@@ -109,8 +109,11 @@ guest_files_list() {
 }
 
 # Modification time of path $1 in whole seconds (0 when unreadable).
+# GNU stat, then BSD stat (macOS), then date -r: the player's BusyBox has no
+# stat applet, so without the date fallback every file looks like time 0.
 file_time() {
-    stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0
+    stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null ||
+        date -r "$1" +%s 2>/dev/null || echo 0
 }
 
 ensure_drive_prefs() {
