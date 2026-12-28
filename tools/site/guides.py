@@ -75,8 +75,8 @@ table(('You do this', 'This happens'), (
 <div data-for="rockbox"><p><strong>Where the padlock is:</strong> Rockbox, PodBox and RockPod show it in the theme’s status area on the Now Playing screen. Rockbox’s usual theme has a small gold padlock beside the battery; other themes draw their own.</p></div>
 <h3 id="backlight">Backlight time and brightness</h3>
 <div class="scroll"><table><thead><tr><th>Firmware</th><th>Where to change it</th></tr></thead><tbody>
-<tr><th>RepriseOS and iPod classic</th><td><strong>Settings &gt; Backlight</strong> for how long the screen stays lit (2, 5, 10, 15, 20 or 30 seconds, or Always On; 10 seconds at first). <strong>Settings &gt; Brightness</strong> for the light level.</td></tr>
-<tr><th>Rockbox, PodBox, RockPod</th><td><strong>Settings &gt; General Settings &gt; Display &gt; LCD Settings</strong>: <strong>Backlight</strong> (1 to 90 seconds, or On or Never; 5 seconds at first), <strong>Brightness</strong>, <strong>Backlight (While Plugged In)</strong> and <strong>Backlight on Hold</strong>.</td></tr>
+<tr><th>RepriseOS and iPod classic</th><td><strong>Settings &gt; Backlight</strong> for how long the screen stays lit (Off, 2, 5, 10, 20 or 30 seconds, or Always On; a new player starts at 10 seconds). <strong>Settings &gt; Brightness</strong> for the light level.</td></tr>
+<tr><th>Rockbox, PodBox, RockPod</th><td><strong>Settings &gt; General Settings &gt; Display &gt; LCD Settings</strong>: <strong>Backlight</strong> (Never, Always or 1 to 90 seconds; a new install starts at 5 seconds), <strong>Brightness</strong>, <strong>Backlight (While Plugged In)</strong> and <strong>Backlight on Hold</strong>.</td></tr>
 <tr><th>Iridium’s own menu</th><td>No separate setting: it uses the last timeout and brightness your firmware had, so it matches what you chose inside the iPod.</td></tr>
 </tbody></table></div>
 <div data-for="ipod"><h2 id="ipod">RepriseOS and iPod&nbsp;classic</h2>
