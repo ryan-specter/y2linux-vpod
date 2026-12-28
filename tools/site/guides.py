@@ -516,7 +516,7 @@ lead('Slow transfers? Change the&nbsp;answer.', 'In <strong>Default</strong> mod
 <p>On Rockbox, open <strong>Plugins &gt; Applications &gt; USB Connect</strong> before you plug in. It shows the same choice with <strong>Connect</strong> and <strong>Charge</strong>. A guest without the prompt still enters disk mode by itself after a short wait.</p>
 <h2 id="expect">What to expect</h2>
 <p>Your computer sees the same iPod. Copy or sync as usual, then eject on the computer before you pull the cable. When you want the iPod running normally again, open <strong>Quick Menu &gt; USB &gt; Mode</strong> and switch back to <strong>Default</strong>.</p>
-''' + warn('Alternative USB mode', '<strong>Alternative USB mode does not work reliably yet.</strong> In the last test on a Y2 the Mac saw the disk but could not open it, and the mode has switched itself on once. If it does not work for you, switch back to <strong>Default</strong> and use the steps for your computer on the <a href="../../sync/">Your music</a> page.', '../../') + '''
+''' + warn('Alternative USB mode', '<strong>Alternative USB mode only works in part today.</strong> In the latest test on a Y2 a Mac wrote and ejected the drive once mounted, though it did not mount automatically, and Windows and replugging have not been checked yet. If your computer does not mount it or it behaves oddly, switch back to <strong>Default</strong> and use the steps for your computer on the <a href="../../sync/">Your music</a> page.', '../../') + '''
 <h2 id="rockbox">Rockbox, PodBox and RockPod</h2>
 <p>On Rockbox and its forks there is no library sync: the player is a disk, and you copy folders onto it. The same <strong>Quick Menu &gt; USB</strong> menu holds the mode switch.</p>
 <h2 id="still">Still slow, or still not&nbsp;seen?</h2>
@@ -534,7 +534,7 @@ lead('Something is&nbsp;stuck.', 'Most of the small problems have a short answer
 <h2 id="usb">Slow music transfers on the cable</h2>
 ''' + usb_slow('../') + '''
 <p>The iPod asks <strong>Charge</strong> or <strong>Sync</strong>, and Iridium hands the same drive to the computer directly on Sync, so try it when Default feels slow. On Rockbox, open <strong>Plugins &gt; Applications &gt; USB Connect</strong> before you plug in. <a href="usb/">Everything about slow transfers and Alternative USB mode</a>.</p>
-''' + warn('Alternative USB mode', '<strong>Alternative USB mode has a known problem today.</strong> If it does not work for you, switch back to Default. <a href="usb/">Slow USB transfers and Alternative USB mode</a> has the full steps.', '../') + '''
+''' + warn('Alternative USB mode', '<strong>Alternative USB mode only works in part today.</strong> Automatic mounting, replugging and Windows still need a check on a Y2. If it does not mount or behave cleanly for you, switch back to Default. <a href="usb/">Slow USB transfers and Alternative USB mode</a> has the full steps.', '../') + '''
 <h2 id="computer">The computer does not see the player</h2>
 <ol class="steps">
 <li><strong>Unlock the controls.</strong> Look for the padlock in the status bar. If Hold is on, a short press of <strong>Power</strong> on a lit screen turns it off. On a dark screen, press Power once to wake the screen, then press it again to unlock the controls.</li>

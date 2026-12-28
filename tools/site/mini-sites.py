@@ -76,7 +76,7 @@ FLAVOURS = [
             ("wheel/c-04.png", "Cover Flow on the iPod classic wheel"),
         ],
         "extra": '<p>Read about <a href="' + MAIN + 'repriseos/extensions/">the RepriseOS extensions on the Y2</a>, including the official catalog and the extensions made here.</p>',
-        "sha": "b7dff8f34d6c7504c79d3e68e81f3755da9b64f545ca81ab38596f7f149325e8",
+        "sha": "1e01cdc29446b74769baddeb3eb5f4b2d3186259aa3ceab19cb03aee71936785",
     },
     {
         "repo": "rockbox-vpod",
@@ -106,7 +106,7 @@ FLAVOURS = [
             ("rockbox-plugins.png", "Our Bluetooth, Wi-Fi and YouTube Music pages in two themes"),
         ],
         "extra": '<p>Rockbox source and documentation: <a href="https://github.com/Rockbox/rockbox">Rockbox on GitHub</a>.</p>',
-        "sha": "a90ecaf66735f16215b6d3b056ca2c2e574867b85655c651bf995121bc24c2c6",
+        "sha": "2f2e57e656c9c0c5a454f327af87a9edc20b7a1fd5720db5b8d244014198bc0b",
     },
     {
         "repo": "podbox-vpod",
@@ -128,7 +128,7 @@ FLAVOURS = [
         "status": "This is a preview, built from the latest PodBox for the iPod classic 6G. It starts on the Y2, and not all of it has been tried there. The project website says what works and what still goes wrong.",
         "shots": [],
         "extra": '<p>PodBox source: <a href="https://github.com/anthonyfletcher/podbox">anthonyfletcher/podbox on GitHub</a>.</p>',
-        "sha": "edecdcd90baf0918b9fc42af2cae18744b0589be816b45a5ccf12fc081baf049",
+        "sha": "973120a951a4550c4e8ed05515f97bd76166236b23899d8168ab9de40a09ccc3",
     },
     {
         "repo": "rockpod-vpod",
@@ -150,7 +150,7 @@ FLAVOURS = [
         "status": "This is a preview, built from RockPod 5.5. It starts on the Y2, and not all of it has been tried there. The project website says what works and what still goes wrong.",
         "shots": [],
         "extra": '<p>RockPod source: <a href="https://github.com/nuxcodes/rockpod">nuxcodes/rockpod on GitHub</a>.</p>',
-        "sha": "5febdfafea195c3020258364f92ffb096e7de74038cbade4810389b944f48766",
+        "sha": "cc2e0f16b0ead0bea99b6d09d88d430a4f30f9b5abc81cde75a9c898efced748",
     },
     {
         "repo": "ipod-classic-vpod",
@@ -176,7 +176,7 @@ FLAVOURS = [
             ("wheel/cf-open.png", "Cover Flow in iPod classic"),
         ],
         "extra": '',
-        "sha": "d338c14b48dbbd655f5eed1124f748c2c84adb102a0c1caf0e2ec108ee6b24bb",
+        "sha": "117a8c7c1946ff8596a0d371cd54018452c4105ba3e8d19fa881c6ba0e291a49",
     },
 ]
 

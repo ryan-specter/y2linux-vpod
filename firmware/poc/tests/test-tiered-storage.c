@@ -39,6 +39,7 @@ void i2s_status(char *buf, int len) { if (len > 0) buf[0] = 0; }
 void i2s_set_route(char route) { (void)route; }
 void i2s_set_volume(uint32_t l, uint32_t r) { (void)l; (void)r; }
 void i2s_set_clicker_route(uint32_t route) { (void)route; }
+void i2s_set_external(int on) { (void)on; }
 void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf) { (void)lba; (void)n; (void)buf; }
 void jit_flush(void) {}
 void jit_static_code(uint32_t lo, uint32_t hi) { (void)lo; (void)hi; }
@@ -231,7 +232,51 @@ int main(int argc, char **argv) {
     assert(memcmp(sec, fw_bytes, 512) == 0);
     printf("PASS: Test 1 - Tier 1 RAM-resident RO firmware extent + writable data extent\n");
 
-    /* Test 2: Async write-back + s5l8702_disk_flush() durability + ATA 0xE7/0xEA. */
+    /* Test 1b: Default PODIUM_DISK_VIEW=1 direct write + ro_ov_drop() + RO fallback. */
+    uint8_t ov_stale[512], direct_pat[512];
+    memset(ov_stale, 0xaau, sizeof ov_stale);
+    setenv("DISK_RO_OVERLAY", "1", 1);
+    s5l8702_disk_write(139, 1, ov_stale);
+    unsetenv("DISK_RO_OVERLAY");
+    read_file_at(data_path, (139 - 136) * 512, sec, 512);
+    assert(sec[0] == 0); /* Still only in clean ro_ov */
+    s5l8702_disk_read(139, 1, sec);
+    assert(memcmp(sec, ov_stale, 512) == 0);
+
+    memset(direct_pat, 0xbbu, sizeof direct_pat);
+    direct_pat[0] = 0xD1; direct_pat[511] = 0x2E;
+    s5l8702_disk_write(139, 1, direct_pat); /* Default: PODIUM_DISK_WRITEBACK unset */
+    read_file_at(data_path, (139 - 136) * 512, sec, 512);
+    assert(memcmp(sec, direct_pat, 512) == 0); /* Direct write hit disk immediately */
+    s5l8702_disk_read(139, 1, sec);
+    assert(memcmp(sec, direct_pat, 512) == 0); /* ro_ov_drop() evicted stale 0xAA overlay */
+
+    setenv("PODIUM_DISK_WRITEBACK", "0", 1);
+    memset(direct_pat, 0xbcu, sizeof direct_pat);
+    s5l8702_disk_write(138, 1, direct_pat);
+    read_file_at(data_path, (138 - 136) * 512, sec, 512);
+    assert(memcmp(sec, direct_pat, 512) == 0);
+    unsetenv("PODIUM_DISK_WRITEBACK");
+
+    /* Refused write in default mode falls back to clean RAM overlay, then direct write drops it. */
+    g_fail_pwrite_remaining = 1;
+    memset(ov_stale, 0xbdu, sizeof ov_stale);
+    s5l8702_disk_write(137, 1, ov_stale);
+    g_fail_pwrite_remaining = 0;
+    read_file_at(data_path, (137 - 136) * 512, sec, 512);
+    assert(sec[0] == 0);
+    s5l8702_disk_read(137, 1, sec);
+    assert(memcmp(sec, ov_stale, 512) == 0);
+    memset(direct_pat, 0xbeu, sizeof direct_pat);
+    s5l8702_disk_write(137, 1, direct_pat);
+    read_file_at(data_path, (137 - 136) * 512, sec, 512);
+    assert(memcmp(sec, direct_pat, 512) == 0);
+    s5l8702_disk_read(137, 1, sec);
+    assert(memcmp(sec, direct_pat, 512) == 0);
+    printf("PASS: Test 1b - Default PODIUM_DISK_VIEW=1 direct write + ro_ov_drop() + RO fallback\n");
+
+    /* Test 2: Opt-in async write-back (PODIUM_DISK_WRITEBACK=1) + durability + ATA 0xE7/0xEA. */
+    setenv("PODIUM_DISK_WRITEBACK", "1", 1);
     uint8_t pat[512];
     memset(pat, 0x3cu, sizeof pat);
     pat[0] = 0xDE; pat[1] = 0xAD; pat[510] = 0xBE; pat[511] = 0xEF;
@@ -368,7 +413,7 @@ int main(int argc, char **argv) {
     }
     printf("PASS: Test 4 - Safe RO_OV_MAX_SECTORS eviction preserves every dirty sector\n");
 
-    /* Test 5: Accurate vs Enhanced gating. */
+    /* Test 5: Accurate vs Opt-in Write-Back gating (PODIUM_DISK_WRITEBACK=1 stays set). */
     setenv("PODIUM_ACCURATE", "1", 1);
     memset(pat, 0x99u, 512);
     pat[0] = 0xAC;
@@ -381,14 +426,14 @@ int main(int argc, char **argv) {
     memset(pat, 0x55u, 512);
     pat[0] = 0xE1;
     s5l8702_disk_write(161, 1, pat);
-    /* Enhanced mode buffers in RAM until ro_ov_flush_step() / s5l8702_disk_flush(). */
+    /* Opt-in write-back mode buffers in RAM until ro_ov_flush_step() / s5l8702_disk_flush(). */
     read_file_at(data_path, (161 - 136) * 512, sec, 512);
     assert(sec[0] == 0);
     g_test_us += 20000ull;
     s5l8702_frame_poll(g_test_us);
     read_file_at(data_path, (161 - 136) * 512, sec, 512);
     assert(sec[0] == 0xE1);
-    printf("PASS: Test 5 - Accurate (synchronous) vs Enhanced (async write-back) gating\n");
+    printf("PASS: Test 5 - Accurate (synchronous) vs Opt-in Write-Back (PODIUM_DISK_WRITEBACK=1) gating\n");
 
     /* Test 6: 25-cycle FAT32 (and optional HFS+) consistency + throughput/latency benchmark. */
     disk_extent_close();
@@ -465,8 +510,11 @@ int main(int argc, char **argv) {
         printf("PASS: Test 6b - 25-cycle HFS+ write -> async step -> flush -> host parity\n");
     }
 
-    /* Throughput & latency benchmark: 64 x 4 KiB writes async write-back vs Accurate sync+fsync. */
+    /* Throughput & latency benchmark: 64 x 4 KiB writes across opt-in write-back,
+     * default direct PODIUM_DISK_VIEW=1 (+ ro_ov_drop), and Accurate sync+fsync. */
     const int n_ops = 64;
+    setenv("PODIUM_DISK_WRITEBACK", "1", 1);
+    unsetenv("PODIUM_ACCURATE");
     double t0 = now_s();
     for (int i = 0; i < n_ops; i++) {
         memset(blk, (int)(0x30 + i), sizeof blk);
@@ -475,6 +523,16 @@ int main(int argc, char **argv) {
     double t_guest_wb = now_s() - t0;
     s5l8702_disk_flush();
     double t_total_wb = now_s() - t0;
+
+    unsetenv("PODIUM_DISK_WRITEBACK");
+    t0 = now_s();
+    for (int i = 0; i < n_ops; i++) {
+        memset(blk, (int)(0x40 + i), sizeof blk);
+        s5l8702_disk_write(base_lba + (uint64_t)((i % 32) * 8), 8, blk);
+    }
+    double t_direct = now_s() - t0;
+    s5l8702_disk_flush();
+    double t_direct_sync = now_s() - t0;
 
     setenv("PODIUM_ACCURATE", "1", 1);
     t0 = now_s();
@@ -490,9 +548,14 @@ int main(int argc, char **argv) {
            n_ops, (t_guest_wb * 1e6) / n_ops, (bytes / (1024.0 * 1024.0)) / t_guest_wb);
     printf("BENCH async_wb_plus_flush: ops=%d us_per_op=%.2f MiBps=%.2f\n",
            n_ops, (t_total_wb * 1e6) / n_ops, (bytes / (1024.0 * 1024.0)) / t_total_wb);
+    printf("BENCH direct_view_default: ops=%d us_per_op=%.2f MiBps=%.2f\n",
+           n_ops, (t_direct * 1e6) / n_ops, (bytes / (1024.0 * 1024.0)) / t_direct);
+    printf("BENCH direct_view_plus_sync: ops=%d us_per_op=%.2f MiBps=%.2f\n",
+           n_ops, (t_direct_sync * 1e6) / n_ops, (bytes / (1024.0 * 1024.0)) / t_direct_sync);
     printf("BENCH accurate_sync_fsync: ops=%d us_per_op=%.2f MiBps=%.2f\n",
            n_ops, (t_sync * 1e6) / n_ops, (bytes / (1024.0 * 1024.0)) / t_sync);
-    printf("BENCH guest_speedup_x=%.2fx\n", t_sync / t_guest_wb);
+    printf("BENCH guest_speedup_x=%.2fx direct_speedup_x=%.2fx\n",
+           t_sync / t_guest_wb, t_sync / t_direct);
 
     disk_extent_close();
     close(g_disk_fd);

@@ -26,6 +26,14 @@ printf 'audio:x:18:iridium\n' > "$tmp/root/etc/group"
 : > "$tmp/vpod.log"
 
 # Fake system utilities (chroot, id, mount, mountpoint, umount, chown, chgrp, chmod, pidof).
+# Prefer native true/false binaries when present to avoid ~100 redundant sh forks on macOS.
+true_bin=""; false_bin=""
+for b in /usr/bin/true /bin/true; do [ -x "$b" ] && { true_bin=$b; break; }; done
+for b in /usr/bin/false /bin/false; do [ -x "$b" ] && { false_bin=$b; break; }; done
+make_true() { if [ -n "$true_bin" ]; then ln -sf "$true_bin" "$1"; else printf '#!/bin/sh\nexit 0\n' > "$1"; fi; }
+make_false() { if [ -n "$false_bin" ]; then ln -sf "$false_bin" "$1"; else printf '#!/bin/sh\nexit 1\n' > "$1"; fi; }
+real_chmod=$(command -v chmod)
+
 cat > "$tmp/bin/id" <<'EOF'
 #!/bin/sh
 if [ "${1:-}" = "-u" ] && [ "$#" -eq 1 ]; then echo 0; exit 0; fi
@@ -52,27 +60,27 @@ cat > "$tmp/bin/mount" <<EOF
 #!/bin/sh
 # Track bind_desktop_ro and tmpfs mounts and simulate /usr/share becoming visible.
 last=""
-prev=""
-for a in "\$@"; do prev=\$last; last=\$a; done
+for a in "\$@"; do last=\$a; done
 if [ "\$last" = "$tmp/root/usr/share" ]; then
     echo "bind_desktop_ro" >> "$tmp/order"
     cp -R "$tmp/desktop-ro/usr/share/." "$tmp/root/usr/share/"
 fi
 printf '%s\n' "\$*" >> "$tmp/mounts-recorded"
-echo "1" > "$tmp/mounts-state/\$(echo "\$last" | tr '/' '_')"
+mkdir -p "$tmp/mounts-state\$last"
+: > "$tmp/mounts-state\$last/.mounted"
 EOF
 
 cat > "$tmp/bin/mountpoint" <<EOF
 #!/bin/sh
 [ "\${1:-}" = "-q" ] && shift
-[ -f "$tmp/mounts-state/\$(echo "\$1" | tr '/' '_')" ]
+[ -f "$tmp/mounts-state\$1/.mounted" ]
 EOF
 
 cat > "$tmp/bin/umount" <<EOF
 #!/bin/sh
 [ "\${1:-}" = "-l" ] && shift
 tgt=\$1
-rm -f "$tmp/mounts-state/\$(echo "\$tgt" | tr '/' '_')"
+rm -f "$tmp/mounts-state\$tgt/.mounted"
 if [ "\$tgt" = "$tmp/root/tmp" ]; then
     echo "umount_tmp" >> "$tmp/order"
     rm -rf "$tmp/root/tmp/"* "$tmp/root/tmp/".X* 2>/dev/null || :
@@ -84,20 +92,9 @@ cat > "$tmp/bin/chown" <<EOF
 printf '%s\n' "\$*" >> "$tmp/chown.log"
 EOF
 
-cat > "$tmp/bin/chgrp" <<'EOF'
-#!/bin/sh
-exit 0
-EOF
-
-cat > "$tmp/bin/chmod" <<'EOF'
-#!/bin/sh
-/bin/chmod "$@" 2>/dev/null || true
-EOF
-
-cat > "$tmp/bin/pidof" <<'EOF'
-#!/bin/sh
-exit 1
-EOF
+make_true "$tmp/bin/chgrp"
+make_true "$tmp/bin/chmod"
+make_false "$tmp/bin/pidof"
 
 # Fake dbus-daemon: fails unless bind_desktop_ro already exposed system.conf.
 cat > "$tmp/bin/dbus-daemon" <<EOF
@@ -112,15 +109,8 @@ mkdir -p "$tmp/root/run/dbus"
 exit 0
 EOF
 
-cat > "$tmp/bin/dbus-uuidgen" <<'EOF'
-#!/bin/sh
-exit 0
-EOF
-
-cat > "$tmp/bin/x11vnc" <<'EOF'
-#!/bin/sh
-exit 0
-EOF
+make_true "$tmp/bin/dbus-uuidgen"
+make_true "$tmp/bin/x11vnc"
 
 cat > "$tmp/bin/su" <<'EOF'
 #!/bin/sh
@@ -200,7 +190,7 @@ echo "(EE) Fatal server error: simulated-early-xorg-crash" > "$tmp/root/tmp/Xorg
 echo "stderr-xorg-boom" >&2
 exit 1
 EOF
-chmod +x "$tmp/root/usr/bin/Xorg"
+"$real_chmod" +x "$tmp/root/usr/bin/Xorg"
 
 t0=$(date +%s)
 if sh "$tool" run iridium; then
@@ -257,7 +247,7 @@ while True:
     time.sleep(1)
 ' "$tmp/root/tmp/.X11-unix/X0"
 EOF
-chmod +x "$tmp/root/usr/bin/Xorg"
+"$real_chmod" +x "$tmp/root/usr/bin/Xorg"
 
 sh "$tool" run iridium || fail "expected clean run to succeed"
 grep -q "session on mirror" "$IRIDIUM_DESKTOP_LOG" || fail "missing session started log"
