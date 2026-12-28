@@ -194,6 +194,10 @@ int main(void) {
     write_ppm("/tmp/boot-full-loop.ppm", boot);
     ir_boot_screen_loading_brand(boot, 1, 0);
     write_ppm("/tmp/boot-apple.ppm", boot);
+    ir_boot_brand(boot, 1);
+    write_ppm("/tmp/boot-apple-nospin.ppm", boot);
+    ir_boot_screen_static_brand(boot, 1);
+    write_ppm("/tmp/boot-static.ppm", boot);
     return 0;
 }
 """
@@ -209,7 +213,7 @@ int main(void) {
     names = [f"/tmp/chg-stage{i}.ppm" for i in range(5)] + [
         "/tmp/chg-charged.ppm", "/tmp/chg-critical.ppm", "/tmp/chg-hint.ppm", "/tmp/chg-error.ppm",
         "/tmp/boot-full.ppm", "/tmp/boot-full-spin.ppm", "/tmp/boot-full-loop.ppm",
-        "/tmp/boot-apple.ppm"]
+        "/tmp/boot-apple.ppm", "/tmp/boot-apple-nospin.ppm", "/tmp/boot-static.ppm"]
     for name in names:
         data = Path(name).read_bytes()
         assert data.startswith(b"P6\n320 240\n255\n")
@@ -230,6 +234,38 @@ int main(void) {
     # The loading throbber changes from frame to frame and loops after 12.
     assert boot_full != boot_spin
     assert boot_full == boot_loop
+
+    # The Tiger throbber is the 20 px, 12-capsule wheel at (160, 174), not the
+    # old 34 px star; its centre is open. The static screen draws three clean
+    # dots on the same centre (17 px overall) instead of a frozen wheel.
+    def body(path):
+        return Path(path).read_bytes().split(b"\n", 3)[3]
+
+    def bbox(a, b):
+        xs, ys = [], []
+        for y in range(240):
+            for x in range(320):
+                i = (y * 320 + x) * 3
+                if a[i : i + 3] != b[i : i + 3]:
+                    xs.append(x)
+                    ys.append(y)
+        assert xs and ys
+        return min(xs), max(xs), min(ys), max(ys)
+
+    brand = body("/tmp/boot-apple-nospin.ppm")
+    apple = body("/tmp/boot-apple.ppm")
+    static = body("/tmp/boot-static.ppm")
+    x0, x1, y0, y1 = bbox(apple, brand)
+    assert 19 <= x1 - x0 + 1 <= 22 and 19 <= y1 - y0 + 1 <= 22, (x0, x1, y0, y1)
+    assert abs((x0 + x1) / 2 - 160) <= 1 and abs((y0 + y1) / 2 - 174) <= 1
+    i = (174 * 320 + 160) * 3
+    assert apple[i : i + 3] == brand[i : i + 3], "throbber centre is not open"
+    sx0, sx1, sy0, sy1 = bbox(static, brand)
+    assert 16 <= sx1 - sx0 + 1 <= 19 and 3 <= sy1 - sy0 + 1 <= 4, (sx0, sx1, sy0, sy1)
+    row = [static[(174 * 320 + x) * 3 : (174 * 320 + x) * 3 + 3] !=
+           brand[(174 * 320 + x) * 3 : (174 * 320 + x) * 3 + 3] for x in range(320)]
+    groups = sum(1 for x in range(1, 320) if row[x] and not row[x - 1])
+    assert groups == 3, f"static ellipsis has {groups} dots, not 3"
     print("PASS test-charge-boot")
     return 0
 
