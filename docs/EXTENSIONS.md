@@ -193,11 +193,11 @@ Rockbox add-ons update in place and are not removed by `--remove`; the next `--u
 
 ## Rebuilding our packages and first-install zips
 
-Prerequisites on Linux, Docker or Colima on macOS: Python 3.11 or later, `git`, `curl`, `unzip`, GNU `make`, e2fsprogs (`debugfs`, `e2fsck`, `mke2fs`) and an ARM cross toolchain (`arm-linux-gnueabihf-gcc`, `arm-linux-gnueabihf-objcopy`, `arm-linux-gnueabihf-nm`). The RVX SDK needs a version that supports translations and `repository`, such as `firmware/.cache/rvx-sdk/repriseos-rvx-sdk-2.21.0` after `tools/fetch-first-install-inputs baseline-324`.
+Prerequisites on Linux, Docker or Colima on macOS: Python 3.11 or later, `git`, `curl`, `unzip`, GNU `make`, e2fsprogs (`debugfs`, `e2fsck`, `mke2fs`) and an ARM cross toolchain (`arm-linux-gnueabihf-gcc`, `arm-linux-gnueabihf-objcopy`, `arm-linux-gnueabihf-nm`). The RVX SDK needs a version that supports translations and `repository`, such as `firmware/.cache/rvx-sdk/repriseos-rvx-sdk-2.21.0` after `tools/fetch-first-install-inputs baseline-326`.
 
 ```sh
 # 1. Inputs and ARM tools (Linux or an armv7 Linux container)
-tools/fetch-first-install-inputs baseline-324
+tools/fetch-first-install-inputs baseline-326
 CROSS=arm-linux-gnueabihf- tools/build-poc.sh
 
 # 2. RVX extension and Rockbox plugin builds
@@ -213,7 +213,7 @@ tools/classic-inputs
 
 # 5. Build a first-install zip (repeat for each experience)
 python3 firmware/make-flash-package.py --experience vpod-reprise \
-  --release firmware/.cache/ci-inputs/y2linux/Y2Linux-1.0.0-beta.9.3.71-first-install \
+  --release firmware/.cache/ci-inputs/y2linux/Y2Linux-1.0.0-beta.9.3.73-first-install \
   --radio-firmware firmware/.cache/ci-inputs/radiofw \
   --classic-reprise firmware/guest/classic-2.0.5/reprise.bin \
   --classic-osos firmware/guest/classic-2.0.5/osos.bin \

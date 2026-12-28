@@ -101,12 +101,12 @@ populate_out_dir() {
     p_dir=$1
     p_rev=${2:-r1}
     mkdir -p "$p_dir"
-    make_fixture_zip "$p_dir/RepriseOS-1.0.0-beta.9.3.71-$p_rev-first-flash.zip" "reprise-$p_rev"
-    make_fixture_zip "$p_dir/Rockbox-6G-1.0.0-beta.9.3.71-$p_rev-first-flash.zip" "rockbox-$p_rev"
-    make_fixture_zip "$p_dir/PodBox-1.0.0-beta.9.3.71-$p_rev-first-flash.zip" "podbox-$p_rev"
-    make_fixture_zip "$p_dir/RockPod-1.0.0-beta.9.3.71-$p_rev-first-flash.zip" "rockpod-$p_rev"
-    make_fixture_zip "$p_dir/iPod-Classic-1.0.0-beta.9.3.71-$p_rev-first-flash.zip" "classic-$p_rev"
-    make_fixture_zip "$p_dir/Iridium-1.0.0-beta.9.3.71-$p_rev-first-flash.zip" "iridium-$p_rev"
+    make_fixture_zip "$p_dir/RepriseOS-1.0.0-beta.9.3.73-$p_rev-first-flash.zip" "reprise-$p_rev"
+    make_fixture_zip "$p_dir/Rockbox-6G-1.0.0-beta.9.3.73-$p_rev-first-flash.zip" "rockbox-$p_rev"
+    make_fixture_zip "$p_dir/PodBox-1.0.0-beta.9.3.73-$p_rev-first-flash.zip" "podbox-$p_rev"
+    make_fixture_zip "$p_dir/RockPod-1.0.0-beta.9.3.73-$p_rev-first-flash.zip" "rockpod-$p_rev"
+    make_fixture_zip "$p_dir/iPod-Classic-1.0.0-beta.9.3.73-$p_rev-first-flash.zip" "classic-$p_rev"
+    make_fixture_zip "$p_dir/Iridium-1.0.0-beta.9.3.73-$p_rev-first-flash.zip" "iridium-$p_rev"
 }
 
 reset_stub() {
@@ -173,7 +173,7 @@ sh "$ws/tools/publish-flavour-roms.sh" --only podbox-vpod > "$tmp/out" 2>&1 || {
     cat "$tmp/out" >&2
     fail "default-dir run failed"
 }
-assert_uploaded_repo y1-community/podbox-vpod 26.12.19 "$ws/firmware/out/first-install-t58u/PodBox-1.0.0-beta.9.3.71-r1-first-flash.zip"
+assert_uploaded_repo y1-community/podbox-vpod 26.12.19 "$ws/firmware/out/first-install-t58u/PodBox-1.0.0-beta.9.3.73-r1-first-flash.zip"
 upload_count=$(grep -c '^release upload ' "$STUB_GH_LOG" || :)
 [ "$upload_count" = 1 ] || fail "expected 1 upload with --only podbox-vpod, got $upload_count"
 
@@ -193,12 +193,12 @@ sh "$real_tool" --dir "$custom" --mirrors > "$tmp/out" 2>&1 || {
     cat "$tmp/out" >&2
     fail "--dir --mirrors run failed"
 }
-assert_uploaded_repo y1-community/repriseos-vpod 0.5.5 "$custom/RepriseOS-1.0.0-beta.9.3.71-r2-first-flash.zip"
-assert_uploaded_repo ryan-specter/Y2-Rockbox 4.0 "$custom/Rockbox-6G-1.0.0-beta.9.3.71-r2-first-flash.zip"
-assert_uploaded_repo y1-community/podbox-vpod 26.12.19 "$custom/PodBox-1.0.0-beta.9.3.71-r2-first-flash.zip"
-assert_uploaded_repo y1-community/rockpod-vpod 5.5 "$custom/RockPod-1.0.0-beta.9.3.71-r2-first-flash.zip"
-assert_uploaded_repo y1-community/ipod-classic-vpod 2.0.5 "$custom/iPod-Classic-1.0.0-beta.9.3.71-r2-first-flash.zip"
-assert_uploaded_repo ryan-specter/y2linux-vpod 0.9.0 "$custom/Iridium-1.0.0-beta.9.3.71-r2-first-flash.zip"
+assert_uploaded_repo y1-community/repriseos-vpod 0.5.5 "$custom/RepriseOS-1.0.0-beta.9.3.73-r2-first-flash.zip"
+assert_uploaded_repo ryan-specter/Y2-Rockbox 4.0 "$custom/Rockbox-6G-1.0.0-beta.9.3.73-r2-first-flash.zip"
+assert_uploaded_repo y1-community/podbox-vpod 26.12.19 "$custom/PodBox-1.0.0-beta.9.3.73-r2-first-flash.zip"
+assert_uploaded_repo y1-community/rockpod-vpod 5.5 "$custom/RockPod-1.0.0-beta.9.3.73-r2-first-flash.zip"
+assert_uploaded_repo y1-community/ipod-classic-vpod 2.0.5 "$custom/iPod-Classic-1.0.0-beta.9.3.73-r2-first-flash.zip"
+assert_uploaded_repo ryan-specter/y2linux-vpod 0.9.0 "$custom/Iridium-1.0.0-beta.9.3.73-r2-first-flash.zip"
 
 mirror_count=$(grep -c '^workflow run ' "$STUB_GH_LOG" || :)
 [ "$mirror_count" = 3 ] || fail "expected exactly 3 mirror workflow runs, got $mirror_count"
@@ -294,7 +294,7 @@ FLASHED_ROMS=/dev/null sh "$real_tool" --dir "$custom" --only podbox-vpod --no-m
     cat "$tmp/out" >&2
     fail "--allow-unflashed run failed"
 }
-assert_uploaded_repo y1-community/podbox-vpod 26.12.19 "$custom/PodBox-1.0.0-beta.9.3.71-r2-first-flash.zip"
+assert_uploaded_repo y1-community/podbox-vpod 26.12.19 "$custom/PodBox-1.0.0-beta.9.3.73-r2-first-flash.zip"
 upload_count=$(grep -c '^release upload ' "$STUB_GH_LOG" || :)
 [ "$upload_count" = 1 ] || fail "expected 1 upload with --allow-unflashed, got $upload_count"
 grep -q "warning: y1-community/podbox-vpod 26.12.19 is published without a Y2 flash line" "$tmp/out" ||
@@ -318,7 +318,7 @@ fi
 
 ambig_dir=$tmp/ambig
 populate_out_dir "$ambig_dir" r1
-make_fixture_zip "$ambig_dir/RepriseOS-1.0.0-beta.9.3.71-r2-first-flash.zip" "reprise-r2"
+make_fixture_zip "$ambig_dir/RepriseOS-1.0.0-beta.9.3.73-r2-first-flash.zip" "reprise-r2"
 reset_stub
 if sh "$real_tool" --dir "$ambig_dir" --only repriseos-vpod > "$tmp/out" 2>&1; then
     fail "ambiguous multi-match zip unexpectedly succeeded"

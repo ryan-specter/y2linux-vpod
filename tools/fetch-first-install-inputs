@@ -3,7 +3,7 @@
 # package needs that is not in git, for one Y2Linux release.
 #
 # Usage: tools/fetch-first-install-inputs [Y2LINUX_TAG] [OUT_DIR]
-#   Y2LINUX_TAG  a Y2Linux release tag (default baseline-324, Y2Linux 1.0 Beta 9.3.71)
+#   Y2LINUX_TAG  a Y2Linux release tag (default baseline-326, Y2Linux 1.0 Beta 9.3.73)
 #   OUT_DIR      where inputs go (default firmware/.cache/ci-inputs)
 #
 # Fetches, and refuses anything whose checksum does not match:
@@ -28,7 +28,7 @@
 # Progress goes to stderr. Nothing on the player or in git is touched.
 set -eu
 
-tag=${1:-baseline-324}
+tag=${1:-baseline-326}
 out=${2:-firmware/.cache/ci-inputs}
 root=$(cd "$(dirname "$0")/.." && pwd)
 y2linux_repo=${Y2LINUX_REPO:-SchulzCode/Y2Linux}

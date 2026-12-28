@@ -876,14 +876,14 @@ python3 firmware/make-flash-package.py --experience vpod-rockbox --release &lt;u
 <p>These are the dependencies and commands for a reproducible package on Linux, or in Docker or Colima on macOS. You need Python 3.11 or later, <code>git</code>, <code>curl</code>, <code>unzip</code>, GNU <code>make</code>, e2fsprogs (<code>debugfs</code>, <code>e2fsck</code>, <code>mke2fs</code>) and an ARM cross compiler (<code>arm-linux-gnueabihf-gcc</code>, <code>arm-linux-gnueabihf-objcopy</code>, <code>arm-linux-gnueabihf-nm</code>).</p>
 <pre><code>git clone https://github.com/ryan-specter/y2linux-vpod.git
 cd y2linux-vpod
-tools/fetch-first-install-inputs baseline-324
+tools/fetch-first-install-inputs baseline-326
 CROSS=arm-linux-gnueabihf- tools/build-poc.sh
 tools/build-rvx --sdk firmware/.cache/rvx-sdk/repriseos-rvx-sdk-2.21.0 \\
   firmware/rvx/extension-manager
 make -C firmware/rockbox-plugins rocks
 python3 tools/pack-own-extensions
 python3 firmware/make-flash-package.py --experience vpod-reprise \\
-  --release firmware/.cache/ci-inputs/y2linux/Y2Linux-1.0.0-beta.9.3.71-first-install \\
+  --release firmware/.cache/ci-inputs/y2linux/Y2Linux-1.0.0-beta.9.3.73-first-install \\
   --radio-firmware firmware/.cache/ci-inputs/radiofw \\
   --classic-reprise firmware/guest/classic-2.0.5/reprise.bin \\
   --classic-osos firmware/guest/classic-2.0.5/osos.bin \\
