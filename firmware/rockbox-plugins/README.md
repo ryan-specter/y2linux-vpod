@@ -10,7 +10,7 @@ This directory builds standalone Rockbox 4.0 plugins for the iPod Classic (`ipod
 | `power_off.rock` | Asks, shows Powering Off, then asks the host to stop the guest, unmount, and turn the Y2 off |
 | `report_bug.rock` | Report a Bug: QR code for the issue tracker and a second page for Discord with the short address and `Rockbox <version>`; Center or the wheel turns the page, Menu leaves |
 | `better_keyboard.rock` | Better Keyboard: a themed keyboard tray with the RepriseOS sets (abc, ABC, 123), lowercase `space`, `delete`, `Done` and a `More` key that opens Rockbox's own full keyboard. `bk_input()` in `better_keyboard.h` takes the same arguments as `kbd_input()`; `wi-fi.rock` and `youtube_music.rock` call it for passphrases and searches |
-| `fm_radio.rock` | FM Radio: asks the host for the FM state and opens Iridium's 1:1 Classic Radio screen when FM mode is Alt and the 3.5 mm antenna plug is in. Shows a short message when the plug is out, the tuner is missing, FM is off or On (native remote) mode is selected |
+| `fm_radio.rock` | FM Radio: a full-screen radio GUI in the current Rockbox theme's colours and font. It tunes the Y2 tuner and controls host FM audio while Rockbox keeps running, shows frequency, RDS, signal and stereo, and falls back to Iridium's Classic Radio screen on an older host |
 
 ## Design contract
 
