@@ -31,8 +31,10 @@
  *   --ingest DIR   move the media files dropped in DIR into the first ROOT
  *                  (a rename when both are on the card, a copy and delete
  *                  across file systems), then scan as usual
- *   --views DIR    after a rebuild, write a tag tree of symlinks:
- *                  DIR/Artists/<artist>/<album>/<nn title.ext> and
+ *   --views DIR    after a rebuild, write tag trees of symlinks:
+ *                  DIR/Artists/<artist>/<album>/<nn title.ext>,
+ *                  DIR/Album Artists/<album artist>/<album>/<nn title.ext>,
+ *                  DIR/Albums/<album>/<nn title.ext> and
  *                  DIR/Genres/<genre>/<nn title.ext>. The library is
  *                  rebuilt when the tree is missing, so a start that
  *                  changes nothing leaves the last tree alone.
@@ -86,7 +88,7 @@ enum { MEDIA_MUSIC = 1, MEDIA_MOVIE = 2, MEDIA_AUDIOBOOK = 8 };
 struct track {
     char path[1024];              /* host file */
     char ext[5];                  /* upper-case short-name extension */
-    char title[TEXT_MAX], artist[TEXT_MAX], album[TEXT_MAX], genre[TEXT_MAX];
+    char title[TEXT_MAX], artist[TEXT_MAX], album_artist[TEXT_MAX], album[TEXT_MAX], genre[TEXT_MAX];
     uint32_t size, ms, kbps, rate, number, year, media;
     const char *type_code;        /* 4-character file type, e.g. "MP3 " */
     const char *type_text;        /* the type name the iPod shows */
@@ -229,6 +231,7 @@ static uint32_t mp3_id3(FILE *f, struct track *t)
         char tmp[TEXT_MAX];
         if (!strcmp(id, "TIT2") || !strcmp(id, "TT2")) id3_text(t->title, b, fs);
         else if (!strcmp(id, "TPE1") || !strcmp(id, "TP1")) id3_text(t->artist, b, fs);
+        else if (!strcmp(id, "TPE2") || !strcmp(id, "TP2")) id3_text(t->album_artist, b, fs);
         else if (!strcmp(id, "TALB") || !strcmp(id, "TAL")) id3_text(t->album, b, fs);
         else if (!strcmp(id, "TCON") || !strcmp(id, "TCO")) id3_text(t->genre, b, fs);
         else if (!strcmp(id, "TRCK") || !strcmp(id, "TRK")) { id3_text(tmp, b, fs); t->number = (uint32_t)atoi(tmp); }
@@ -367,6 +370,7 @@ static int mp4_read(FILE *f, struct track *t)
         long it;
         if ((it = mp4_find(f, il, ie, "\xa9nam", &len))) mp4_text(f, it, len, t->title);
         if ((it = mp4_find(f, il, ie, "\xa9" "ART", &len))) mp4_text(f, it, len, t->artist);
+        if ((it = mp4_find(f, il, ie, "aART", &len))) mp4_text(f, it, len, t->album_artist);
         if ((it = mp4_find(f, il, ie, "\xa9" "alb", &len))) mp4_text(f, it, len, t->album);
         if ((it = mp4_find(f, il, ie, "\xa9gen", &len))) mp4_text(f, it, len, t->genre);
         if ((it = mp4_find(f, il, ie, "\xa9" "day", &len))) { char y[TEXT_MAX] = { 0 }; mp4_text(f, it, len, y); t->year = (uint32_t)atoi(y); }
@@ -676,15 +680,24 @@ static int write_views(const char *dir)
     int made = 0;
     for (int i = 0; i < n_tracks; i++) {
         const struct track *t = &tracks[i];
-        char artist[128], album[128], genre[128], title[128];
+        char artist[128], album_artist[128], album[128], genre[128], title[128];
         char target[1200], path[1300];
         unsigned nn = t->number ? t->number : (unsigned)i + 1;
         path_component(artist, sizeof artist, t->artist[0] ? t->artist : "Unknown Artist", "Unknown Artist");
+        path_component(album_artist, sizeof album_artist,
+                       t->album_artist[0] ? t->album_artist : (t->artist[0] ? t->artist : "Unknown Artist"),
+                       "Unknown Artist");
         path_component(album, sizeof album, t->album[0] ? t->album : "Unknown Album", "Unknown Album");
         path_component(genre, sizeof genre, t->genre[0] ? t->genre : "Unknown Genre", "Unknown Genre");
         path_component(title, sizeof title, t->title, "Track");
         if (!realpath(t->path, target)) continue;
         snprintf(path, sizeof path, "%s/Artists/%s/%s", dir, artist, album);
+        if (make_dirs(path)) return -1;
+        if (put_link(path, nn, title, t->ext, i + 1, target)) made++;
+        snprintf(path, sizeof path, "%s/Album Artists/%s/%s", dir, album_artist, album);
+        if (make_dirs(path)) return -1;
+        if (put_link(path, nn, title, t->ext, i + 1, target)) made++;
+        snprintf(path, sizeof path, "%s/Albums/%s", dir, album);
         if (make_dirs(path)) return -1;
         if (put_link(path, nn, title, t->ext, i + 1, target)) made++;
         snprintf(path, sizeof path, "%s/Genres/%s", dir, genre);

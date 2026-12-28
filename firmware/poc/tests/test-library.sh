@@ -43,9 +43,13 @@ grep -q "4 tracks" "$tmp/out1.txt" || fail "the library does not list four track
 [ -z "$(ls -A "$tmp/drop")" ] || fail "the drop folder still holds files"
 [ -s "$tmp/disk/iPod_Control/iTunes/iTunesDB" ] || fail "no iTunesDB"
 [ "$(wc -l < "$tmp/manifest" | tr -d ' ')" = 4 ] || fail "the manifest is not four lines"
-[ "$(find "$tmp/views" -type l | wc -l | tr -d ' ')" = 9 ] || fail "the tag tree is not nine links"
+[ "$(find "$tmp/views" -type l | wc -l | tr -d ' ')" = 17 ] || fail "the tag tree is not seventeen links"
 [ -n "$(find "$tmp/views/Genres" -type l -name '* one.WAV' 2>/dev/null | head -n 1)" ] ||
     fail "the tag tree does not link a track"
+[ -n "$(find "$tmp/views/Albums" -type l -name '* one.WAV' 2>/dev/null | head -n 1)" ] ||
+    fail "the Albums view does not link a track"
+[ -L "$tmp/views/Album Artists/Unknown Artist/Unknown Album/01 synced.WAV" ] ||
+    fail "the Album Artists view does not link a track"
 [ -L "$tmp/views/Synced from iTunes/Unknown Artist/Unknown Album/01 synced.WAV" ] ||
     fail "the iTunes-managed files have no separate view"
 
