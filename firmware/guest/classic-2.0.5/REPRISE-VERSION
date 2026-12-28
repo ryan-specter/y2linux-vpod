@@ -48,7 +48,7 @@
     "usb-debug": "532be6cc5bd5652193d995975154cca3c4d2f07676256bb439bd3603b2ead28b",
     "voice-memos": "d61ae1a2ba63b457a3bd7c415e657bfb0d13670cecec2fb9b2b9571c84418b51",
     "wifi": "97e0513f84a7a751ce1e5bbf23737358dd1ef6fbd1b984b19a123683174ece84",
-    "y2-radio": "5fafc9c6e001ab8332f908ecdda1cabfb1caac926fd174eb521ca1e83ee70a45",
+    "y2-radio": "571f3b3168002364475465de6d50e1d4ae56aae71043c846941c803b5fd62504",
     "youtube-music": "afcd8bb34c8364286bf76af971a56b2bb7234fc182eb19088a1dad27a8d61768"
   },
   "minimum_installer_version": "0.4.0",
