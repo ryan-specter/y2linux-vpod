@@ -21,6 +21,7 @@
 #define HOST_CLOCK_H
 
 #include <stdint.h>
+#include <string.h>
 #include <time.h>
 
 static inline long long host_clock_days_from_civil(int y, unsigned m, unsigned d)
@@ -83,6 +84,105 @@ static inline int host_clock_pmu_bcd(time_t now, int which, uint8_t *bcd)
     }
     if (v < 0) v = 0;
     *bcd = (uint8_t)(((v / 10) << 4) | (v % 10));
+    return 1;
+}
+
+/* Decode a BCD field 0..max. Returns 1 and stores the value when both digits
+ * are decimal and the value is not above max. */
+static inline int host_clock_bcd_field(uint8_t b, int max, int *out)
+{
+    int hi = (b >> 4) & 0xf, lo = b & 0xf;
+    if (hi > 9 || lo > 9 || hi * 10 + lo > max)
+        return 0;
+    if (out) *out = hi * 10 + lo;
+    return 1;
+}
+
+/* Decode the seven PCF50635 calendar bytes a guest writes to 0x59..0x5f
+ * (seconds, minutes, hours, weekday, day, month, year as BCD) into civil
+ * fields. Returns 1 when every field is valid BCD and names a real calendar
+ * date in 2020..2099; the weekday byte is ignored because the date fixes it.
+ */
+static inline int host_clock_pmu_decode(const uint8_t bcd[7], int *sec,
+                                       int *min, int *hour, int *mday,
+                                       int *mon, int *year)
+{
+    if (!bcd)
+        return 0;
+    int s, mi, h, wd, d, mo, y;
+    if (!host_clock_bcd_field(bcd[0], 59, &s) ||
+        !host_clock_bcd_field(bcd[1], 59, &mi) ||
+        !host_clock_bcd_field(bcd[2], 23, &h) ||
+        !host_clock_bcd_field(bcd[3], 7, &wd) ||
+        !host_clock_bcd_field(bcd[4], 31, &d) ||
+        !host_clock_bcd_field(bcd[5], 12, &mo) ||
+        !host_clock_bcd_field(bcd[6], 99, &y))
+        return 0;
+    (void)wd;
+    if (d < 1 || mo < 1 || y < 20 || y > 99)
+        return 0;
+    static const int days_in_month[12] = {31, 28, 31, 30, 31, 30,
+                                          31, 31, 30, 31, 30, 31};
+    int full_year = 2000 + y;
+    int leap = (full_year % 4 == 0 && full_year % 100 != 0) ||
+               full_year % 400 == 0;
+    int limit = days_in_month[mo - 1] + (mo == 2 && leap ? 1 : 0);
+    if (d > limit)
+        return 0;
+    if (sec) *sec = s;
+    if (min) *min = mi;
+    if (hour) *hour = h;
+    if (mday) *mday = d;
+    if (mon) *mon = mo - 1;
+    if (year) *year = full_year - 1900;
+    return 1;
+}
+
+/* The same seven bytes as UTC civil time (the PP502x PCF50605 clock is UTC). */
+static inline int host_clock_pmu_utc_epoch(const uint8_t bcd[7], time_t *epoch)
+{
+    int sec, min, hour, mday, mon, year;
+    if (!epoch || !host_clock_pmu_decode(bcd, &sec, &min, &hour, &mday,
+                                         &mon, &year))
+        return 0;
+    long long days = host_clock_days_from_civil(year + 1900, (unsigned)mon + 1,
+                                                (unsigned)mday);
+    long long utc = days * 86400LL + (long long)hour * 3600LL +
+                    (long long)min * 60LL + sec;
+    if (utc < 1577836800LL || utc > 4133980799LL)
+        return 0;
+    *epoch = (time_t)utc;
+    return 1;
+}
+
+/* The same seven bytes as local civil time (the S5L8702 PCF50635 clock). The
+ * host timezone applies, as it does for host_clock_pmu_bcd; the Y2 runs UTC.
+ * An impossible local time (a DST gap) is rejected. */
+static inline int host_clock_pmu_local_epoch(const uint8_t bcd[7], time_t *epoch)
+{
+    int sec, min, hour, mday, mon, year;
+    if (!epoch || !host_clock_pmu_decode(bcd, &sec, &min, &hour, &mday,
+                                         &mon, &year))
+        return 0;
+    struct tm tm;
+    memset(&tm, 0, sizeof tm);
+    tm.tm_sec = sec;
+    tm.tm_min = min;
+    tm.tm_hour = hour;
+    tm.tm_mday = mday;
+    tm.tm_mon = mon;
+    tm.tm_year = year;
+    tm.tm_isdst = -1;
+    time_t t = mktime(&tm);
+    long long tt = (long long)t;
+    if (t == (time_t)-1 || tt < 1577836800LL || tt > 4133980799LL)
+        return 0;
+    struct tm check;
+    if (!localtime_r(&t, &check) || check.tm_sec != sec || check.tm_min != min ||
+        check.tm_hour != hour || check.tm_mday != mday || check.tm_mon != mon ||
+        check.tm_year != year)
+        return 0;
+    *epoch = t;
     return 1;
 }
 

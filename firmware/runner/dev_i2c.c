@@ -24,6 +24,7 @@
 #include "acc.h"
 #include "dev.h"
 #include "host_clock.h"
+#include "s5l8702.h"
 #include "usb_bridge.h"
 #include <fcntl.h>
 #include <stdio.h>
@@ -409,15 +410,6 @@ static void pmu_adc_start(void) {
 }
 
 static uint8_t to_bcd(int v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
-static int from_bcd(uint8_t v) { return ((v >> 4) & 0xf) * 10 + (v & 0xf); }
-
-/* seconds since 1970 of a UTC date (the C library of the target has no timegm) */
-static int64_t utc_seconds(const struct tm *tm) {
-    int64_t y = tm->tm_year + 1900, m = tm->tm_mon + 1;
-    if (m <= 2) { y--; m += 12; }
-    int64_t days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + tm->tm_mday - 719469;
-    return ((days * 24 + tm->tm_hour) * 60 + tm->tm_min) * 60 + tm->tm_sec;
-}
 
 static long long rtc_last_host, rtc_last_mono = -1;
 
@@ -449,19 +441,34 @@ static uint8_t pmu_rtc_read(uint8_t reg) {
 }
 
 /* The guest writes all seven clock registers in one transfer: the year,
- * the last one, sets the new time. */
+ * the last one, sets the new time. The PCF50605 clock is UTC civil time.
+ * A valid write sets the host clock, saves it to the hardware RTC and asks
+ * the network time helper to resync ntpd, the same as the S5L8702 PMU.
+ * If the host clock cannot be changed (no permission), keep the old
+ * guest-visible offset so the guest still sees the time it set. */
 static void pmu_rtc_write(uint8_t reg, uint8_t value) {
-    struct tm tm;
     pmu.regs[reg] = value;
     if (reg != PMU_RTCYR) return;
-    pmu_now(&tm);
-    tm.tm_sec  = from_bcd(pmu.regs[PMU_RTCSC]);
-    tm.tm_min  = from_bcd(pmu.regs[PMU_RTCMN]);
-    tm.tm_hour = from_bcd(pmu.regs[PMU_RTCHR]);
-    tm.tm_mday = from_bcd(pmu.regs[PMU_RTCDT]);
-    tm.tm_mon  = from_bcd(pmu.regs[PMU_RTCMT]) - 1;
-    tm.tm_year = from_bcd(value) + PMU_RTC_EPOCH_YEAR;
-    pmu.rtc_offset = utc_seconds(&tm) - (int64_t)time(NULL);
+    uint8_t bcd[7];
+    for (int i = 0; i < 7; i++) bcd[i] = pmu.regs[PMU_RTCSC + i];
+    bcd[6] = value;
+    time_t epoch = 0;
+    if (!host_clock_pmu_utc_epoch(bcd, &epoch)) {
+        fprintf(stderr, "PMU: guest RTC write ignored: invalid calendar\n");
+        return;
+    }
+    struct timespec ts = { .tv_sec = epoch, .tv_nsec = 0 };
+    if (clock_settime(CLOCK_REALTIME, &ts) != 0) {
+        pmu.rtc_offset = (int64_t)epoch - (int64_t)time(NULL);
+        return;
+    }
+    rtc_last_host = 0;
+    rtc_last_mono = -1;
+    pmu.rtc_offset = 0;
+    fprintf(stderr, "PMU: host clock set from guest RTC -> UTC %lld\n",
+            (long long)epoch);
+    host_clock_save_rtc();
+    host_time_sync_request();
 }
 
 static uint8_t pmu_read_reg(uint8_t reg) {

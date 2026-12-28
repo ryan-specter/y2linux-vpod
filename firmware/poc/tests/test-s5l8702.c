@@ -36,6 +36,24 @@ void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf)
 }
 static uint64_t g_test_us = 1000000ull;
 
+#ifdef S5L8702_TEST_CLOCK_WRAP
+/* Host unit test only: act like the root runner's clock_settime() without
+ * changing the computer's clock. __wrap_time keeps the guest RTC reads in
+ * step with the last time the guest set. */
+static time_t g_fake_now = 1700000000;
+static unsigned g_clock_sets;
+time_t __wrap_time(time_t *t) {
+    if (t) *t = g_fake_now;
+    return g_fake_now;
+}
+int __wrap_clock_settime(clockid_t clock_id, const struct timespec *ts) {
+    if (clock_id != CLOCK_REALTIME) return -1;
+    g_fake_now = ts->tv_sec;
+    g_clock_sets++;
+    return 0;
+}
+#endif
+
 /* The click wheel measures its 60 ms press guard and its step spacing on
  * CLOCK_MONOTONIC, because the guest clock stops in wfi, so advancing the fake
  * guest clock is not enough: the harness must spend that time for real. This
@@ -149,6 +167,40 @@ static uint8_t pmu_i2c_read(uint8_t reg) {
     s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
     return (uint8_t)v;
 }
+
+#ifdef S5L8702_TEST_CLOCK_WRAP
+/* A guest (Rockbox, RepriseOS, iPod classic) sets the PCF50635 calendar by
+ * writing 0x59..0x5f, year last. The host clock must move to that local civil
+ * time, reads must show it, and an invalid calendar must leave it alone. */
+static void test_guest_rtc_set(void) {
+    setenv("TZ", "UTC", 1);
+    tzset();
+    g_fake_now = 1700000000;
+    g_clock_sets = 0;
+    /* 2026-12-28 10:00:00 UTC, Monday. */
+    const uint8_t good[7] = {0x00, 0x00, 0x10, 0x01, 0x28, 0x12, 0x26};
+    for (int i = 0; i < 7; i++)
+        pmu_i2c_write((uint8_t)(0x59 + i), good[i]);
+    assert(g_clock_sets == 1);
+    assert(g_fake_now == 1798452000);
+    for (int i = 0; i < 7; i++)
+        assert(pmu_i2c_read((uint8_t)(0x59 + i)) == good[i]);
+
+    /* February 30 and a non-decimal second nibble are refused. */
+    const uint8_t feb30[7] = {0x00, 0x00, 0x10, 0x01, 0x30, 0x02, 0x26};
+    for (int i = 0; i < 7; i++)
+        pmu_i2c_write((uint8_t)(0x59 + i), feb30[i]);
+    assert(g_clock_sets == 1 && g_fake_now == 1798452000);
+    const uint8_t bad_bcd[7] = {0x0a, 0x00, 0x10, 0x01, 0x28, 0x12, 0x26};
+    for (int i = 0; i < 7; i++)
+        pmu_i2c_write((uint8_t)(0x59 + i), bad_bcd[i]);
+    assert(g_clock_sets == 1 && g_fake_now == 1798452000);
+    const uint8_t year2019[7] = {0x00, 0x00, 0x10, 0x01, 0x28, 0x12, 0x19};
+    for (int i = 0; i < 7; i++)
+        pmu_i2c_write((uint8_t)(0x59 + i), year2019[i]);
+    assert(g_clock_sets == 1 && g_fake_now == 1798452000);
+}
+#endif
 
 /* One ADC conversion on mux channel ch, the way the Classic OS starts it
  * (ADCC1 = 0x0d | ch << 4, plus bit 1 for an 8-bit result), returned as the
@@ -623,6 +675,9 @@ int main(void) {
     s5l8702_select(1);
     int p0 = 0;
     (void)s5l8702_init_memory(&p0);
+#ifdef S5L8702_TEST_CLOCK_WRAP
+    test_guest_rtc_set();
+#endif
     assert(s5l8702_ram_ptr(0x08400000u, 512u) != NULL);
     /* The peripheral window must be reserved PROT_NONE: native guest code
      * reaches a device model only through the fault on an unmapped page. A

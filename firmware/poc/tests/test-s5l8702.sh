@@ -12,7 +12,13 @@ case $(uname -m) in
     arm*) san=-fsanitize=undefined ;;
     *) san=-fsanitize=address,undefined ;;
 esac
-cc -std=gnu99 -O2 -Wall -Wextra -Werror $san \
+# On Linux the guest RTC test intercepts clock_settime() and time() so it can
+# act like the root runner without touching the host clock.
+clockwrap=""
+case $(uname -s) in
+    Linux) clockwrap="-DS5L8702_TEST_CLOCK_WRAP -Wl,--wrap=clock_settime -Wl,--wrap=time" ;;
+esac
+cc -std=gnu99 -O2 -Wall -Wextra -Werror $san $clockwrap \
     -DS5L8702_TEST_AAC -I"$runner" "$here/test-s5l8702.c" "$runner/s5l8702.c" "$runner/jobs.c" "$runner/privtrap.c" \
     "$runner/dev_dwc2.c" "$runner/usb_classic.c" "$runner/uartc.c" "$runner/dock.c" "$runner/cable.c" \
     "$runner/acc.c" -lm -o "$out"
