@@ -27,7 +27,7 @@ word `0xeafc5b10`).
 
 From the event/name tables in `reprise.bin` (`0x40d1e4..0x40d23c`,
 `0x40afb4..0x40b00c`) and the `ITEM` resource tables (`0x756b28..0x756f88` for
-`Video_Settings`, `0x757868..0x757c28` for `PhotosSettings`), plus the UI
+`Video_Settings`, `0x7577c8..0x757c28` for `PhotosSettings`), plus the UI
 strings at `0x80635c..`:
 
 - **Videos > Settings (`ITEM` `0x34`, 7 `0xa0`-byte `MenuRow` entries starting at `0x756b28`)**:
@@ -38,10 +38,10 @@ strings at `0x80635c..`:
   - `0x0dad082b` (`Video_Settings_List_AlternateAudio`, `"Alternate Audio"`, `+0x64 = 1`) — **KEEP VISIBLE**
   - `0x0dad082c` (`Video_Settings_List_Captions`, `"Captions"`, `+0x64 = 1`) — **KEEP VISIBLE**
   - `0x0dad082d` (`Video_Settings_List_Subtitles`, `"Subtitles"`, `+0x64 = 1`) — **KEEP VISIBLE**
-- **Photos > Settings (`ITEM` `0x3d`, `MenuRow` entries at `0x757868..0x757c28`)**:
-  - `0x0dad0a4d` (`Photos_Settings_TV_Out_Item`, `"TV Out"`, `+0x64 = 1`) — **HIDE**
-  - `0x0dad0a4e` (`Photos_Settings_TV_Signal_Item`, `"TV Signal"`, `+0x64 = 1`) — **HIDE**
-  - `0x0dad0a48..0x0dad0a4c` (Time Per Slide, Transitions, Repeat, Shuffle Photos) — **KEEP VISIBLE**
+- **Photos > Settings (`ITEM` `0x3d`, 7 `0xa0`-byte `MenuRow` entries starting at `0x7577c8`, spanning `0x7577c8..0x757c28`)**:
+  - `0x0dad0a4d` (`Photos_Settings_TV_Out_Item` at `0x757ae8+0x30`, `"TV Out"`, `+0x64 = 1`) — **HIDE**
+  - `0x0dad0a4e` (`Photos_Settings_TV_Signal_Item` at `0x757b88+0x30`, `"TV Signal"`, `+0x64 = 1`) — **HIDE**
+  - `0x0dad0a48..0x0dad0a4c` (`0x7577c8..0x757ae8`: Time Per Slide, Transitions, Repeat, Shuffle Photos) — **KEEP VISIBLE**
 
 Note the distinction between `0x0dad0829` (`Video_Settings_List_WideScreenTV`,
 `"TV Screen"`) and `0x0dad082a` (`Video_Settings_List_WideScreen`,
