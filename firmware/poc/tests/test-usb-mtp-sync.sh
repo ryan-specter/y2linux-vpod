@@ -71,6 +71,8 @@ grep -q 'podium-usb charge on' "$usbd" || fail "Charge does not make the port ch
 grep -q 'guest_charge_only=1' "$usbd" || fail "Charge is not remembered"
 grep -q 'Charge from the guest; the guest keeps running' "$usbd" ||
     fail "Charge branch is missing"
+grep -q 'the selector keeps the port charge-only' "$usbd" ||
+    fail "selector Charge does not make the port charge-only"
 
 # The bridge must never take the controller in MTP mode, and Alternative must
 # still refuse it.
@@ -95,7 +97,9 @@ rm -f "$USB_MTP"
 
 # ---- podium-usb mtp-sync on/off against a fixture gadget --------------------
 mkdir -p "$tmp/gadget/configs/c.1" "$tmp/gadget/functions/ffs.mtp" "$tmp/gadget/strings"
-mkdir -p "$tmp/share" "$tmp/views"
+mkdir -p "$tmp/share/Music" "$tmp/views/Albums/My Album"
+: > "$tmp/share/Music/a.mp3"
+ln -s "$tmp/share/Music/a.mp3" "$tmp/views/Albums/My Album/01 Song.mp3"
 cat > "$tmp/umtprd" <<'SH'
 #!/bin/sh
 # Fixture responder: the platform umtprd's -cmd mount/unmount interface.
@@ -178,6 +182,8 @@ sh "$usb" mtp-sync on > "$tmp/on.out" 2>&1 || { cat "$tmp/on.out" >&2; fail "mtp
 grep -qx stop "$tmp/s90.log" || fail "mtp-sync on did not stop the selector/guest"
 grep -qx share "$VPOD_CALLS" || fail "mtp-sync on did not share the vPod volume"
 [ -d "$tmp/share/Library" ] || fail "mtp-sync on did not create the Library view"
+[ "$(cat "$tmp/share/Library/Albums/My Album/Play.m3u8" 2>/dev/null)" = "../../../Music/a.mp3" ] ||
+    fail "the Library playlist does not hold a relative track path"
 [ -e "$tmp/mtp-sync" ] || fail "mtp-sync on did not write its active marker"
 [ "$(sh "$usb" mtp-sync status)" = active ] || fail "status is not active after on"
 grep -q 'MTP sync mode is on the port' "$tmp/on.out" || fail "on did not say it is on"
@@ -188,6 +194,7 @@ sh "$usb" mtp-sync off > "$tmp/off.out" 2>&1 || { cat "$tmp/off.out" >&2; fail "
 [ ! -e "$tmp/gadget/configs/c.1/ffs.mtp" ] || fail "mtp-sync off did not unlink ffs.mtp"
 grep -qx sync "$VPOD_CALLS" || fail "mtp-sync off did not run the library sync"
 grep -qx unshare "$VPOD_CALLS" || fail "mtp-sync off did not release the MTP share"
+[ ! -e "$tmp/share/Library" ] || fail "mtp-sync off left the Library view on the volume"
 grep -qx start "$tmp/s90.log" || fail "mtp-sync off did not restart the selector"
 grep -qx import-disk "$FLAGS_LOG" || fail "mtp-sync off did not import disk flags"
 [ "$(sh "$usb" mtp-sync status)" = inactive ] || fail "status is not inactive after off"

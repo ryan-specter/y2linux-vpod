@@ -1665,15 +1665,20 @@ case "${1:-} ${2:-}" in
     # into Music/ and the iTunesDB (or just Music for Rockbox-only) and restart
     # the guest on the synced library.
     mtp_storage_off >> "$VPOD_LOG" 2>&1 || :
-    # Legacy cleanup: an older build bind-mounted a symlink tree here.
-    if umount "$VPOD_SHARE/Library" 2>/dev/null; then
-        rmdir "$VPOD_SHARE/Library" 2>/dev/null || :
+    # Drop the temporary tag view from the volume before ingesting; the host
+    # session is over, and the real drive must not keep our playlist tree.
+    if [ -e "$VPOD_SHARE/Library" ] || [ -L "$VPOD_SHARE/Library" ]; then
+        umount "$VPOD_SHARE/Library" 2>/dev/null || :
+        rm -rf "$VPOD_SHARE/Library" 2>/dev/null || :
     fi
-    if [ -x "$LIBRARY_BIN" ] && [ -d "$VPOD_SHARE" ]; then
-        "$LIBRARY_BIN" sync "$VPOD_SHARE" >> "$VPOD_LOG" 2>&1 || :
-    fi
+    sync_ok=1
     if [ -x "$VPOD_BIN" ]; then
-        "$VPOD_BIN" sync >> "$VPOD_LOG" 2>&1 || :
+        # iridium-vpod sync ingests Add-to-iPod into Music/ and rebuilds the
+        # iTunesDB and tag views; it also mounts the volume when needed.
+        "$VPOD_BIN" sync >> "$VPOD_LOG" 2>&1 || sync_ok=0
+        if [ "$sync_ok" = 0 ]; then
+            "$LIBRARY_BIN" sync "$VPOD_SHARE" >> "$VPOD_LOG" 2>&1 || :
+        fi
         "$VPOD_BIN" unshare >/dev/null 2>&1 || :
     fi
     if [ -f "$MTP_SYNC_MARK" ] || [ -e "$STORAGE_SWITCH" ]; then
@@ -1692,7 +1697,11 @@ case "${1:-} ${2:-}" in
     [ -x "$FLAGS_BIN" ] && "$FLAGS_BIN" import-disk >/dev/null 2>&1 || :
     "$S90" start >/dev/null 2>&1
     port_release linux
-    echo "podium-usb: MTP sync finished; library updated and the iPod is starting"
+    if [ "$sync_ok" = 1 ]; then
+        echo "podium-usb: MTP sync finished; library updated and the iPod is starting"
+    else
+        echo "podium-usb: MTP sync finished, but the library sync reported an error; the iPod is starting" >&2
+    fi
     ;;
 "mtp-sync status")
     if [ -f "$MTP_SYNC_MARK" ]; then echo active; else echo inactive; fi

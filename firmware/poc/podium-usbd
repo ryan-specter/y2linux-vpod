@@ -274,6 +274,10 @@ USB_MTP=${PODIUM_USB_MTP_FILE:-/data/podium/usb-mtp}
 MTP_SYNC_MARK=${PODIUM_USB_MTP_SYNC_FILE:-/run/podium-usb.mtp-sync}
 MTP_EVENTS_FILE=${PODIUM_MTP_EVENTS:-/run/y2/mtp-events.json}
 MTP_INGEST_PID=${PODIUM_USB_MTP_INGEST_PID:-/run/podium-usb.mtp-ingest.pid}
+VPOD_SHARE=${PODIUM_VPOD_SHARE:-/media/internal/music}
+VPOD_BIN=${PODIUM_VPOD_BIN:-/usr/bin/iridium-vpod}
+LIBRARY_VIEWS=${PODIUM_LIBRARY_VIEWS:-/data/podium/library-views}
+MTP_LIBRARY_BIN=${PODIUM_MTP_LIBRARY_BIN:-/usr/bin/podium-mtp-library}
 # Quick Menu > USB > Connect now (podium-radio-ctl usb-connect-now): one
 # request to (re)present the player to the computer on the cable now, for a
 # plug-in the port missed or a computer that ejected the disk and wants it
@@ -1874,7 +1878,14 @@ while :; do
             ans=$(tr -d ' \t\r\n' < "$CABLE_ANSWER" 2>/dev/null || echo)
             rm -f "$CABLE_ASK" "$CABLE_ANSWER"
             if [ "$ans" != sync ]; then
-                log "USB cable: Charge; the selector keeps the port"
+                log "USB cable: Charge; the selector keeps the port charge-only"
+                if [ "${guest_charge_only:-0}" != 1 ]; then
+                    if podium-usb charge on >> "$LOG" 2>&1; then
+                        guest_charge_only=1
+                    else
+                        log "USB connection: could not switch to charge only"
+                    fi
+                fi
                 wait_unplug=1; bound_seen=0; out_polls=0
                 continue
             fi
@@ -1994,10 +2005,12 @@ while :; do
                         if [ $((now_sec - mtp_pending_since)) -ge 3 ]; then
                             mtp_ingest_gen=$gen
                             mtp_pending_gen=
-                            ( if [ -x /usr/bin/iridium-library ]; then
-                                  /usr/bin/iridium-library sync /media/internal/music >> "$LOG" 2>&1 || :
+                            ( [ -x "$VPOD_BIN" ] && "$VPOD_BIN" sync >> "$LOG" 2>&1 || :
+                              views=$LIBRARY_VIEWS
+                              [ -d "$views" ] || views=/data/music/views
+                              if [ -x "$MTP_LIBRARY_BIN" ] && [ -d "$VPOD_SHARE" ]; then
+                                  "$MTP_LIBRARY_BIN" "$views" "$VPOD_SHARE" >> "$LOG" 2>&1 || :
                               fi
-                              [ -x /usr/bin/iridium-vpod ] && /usr/bin/iridium-vpod sync >> "$LOG" 2>&1 || :
                             ) &
                             echo $! > "$MTP_INGEST_PID"
                         fi

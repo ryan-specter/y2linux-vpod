@@ -6,7 +6,9 @@
 # storage root (no symlinks, no nested mounts).  Copying the library for
 # Artists/Albums/Genres would double the music, so the Library folder holds
 # real directories with per-album / per-genre M3U8 playlists that point at the
-# one copy of each track under Music/ or iPod_Control/Music.
+# one copy of each track under Music/ or iPod_Control/Music.  Playlist entries
+# are relative to the playlist file, so a host that mounts the storage root
+# resolves them without a device-specific absolute path.
 #
 # Usage: podium-mtp-library VIEWS SHARE
 #   VIEWS  the tag-view tree podium-library writes (Artists/, Album Artists/,
@@ -31,22 +33,31 @@ rm -rf "$dest" 2>/dev/null || :
 mkdir -p "$dest" 2>/dev/null || exit 1
 
 # Each symlink in the tag view becomes one line in its folder's Play.m3u8.
-# The absolute path on the player is written with a leading slash, as the
-# guests and most MTP hosts read M3U8 entries.
+# The relative path climbs from Library/<dir>/ back to the storage root, then
+# names the track under Music/ or iPod_Control/Music.
 find "$views" -type l 2>/dev/null | while IFS= read -r link; do
     rel=${link#"$views"/}
     [ "$rel" != "$link" ] || continue
     dir=${rel%/*}
     target=$(readlink "$link" 2>/dev/null) || continue
     case "$target" in
-    "$share"/*) entry=${target#"$share"} ;;
-    /run/iridium/vpod-sync/*) entry=${target#/run/iridium/vpod-sync} ;;
-    /data/music/*) entry=${target#/data/music} ;;
+    "$share"/*) entry=${target#"$share"/} ;;
+    /run/iridium/vpod-sync/*) entry=${target#/run/iridium/vpod-sync/} ;;
+    /data/music/*) entry=${target#/data/music/} ;;
     *) continue ;;
     esac
+    up="../"
+    d=$dir
+    while [ -n "$d" ]; do
+        up="../$up"
+        case "$d" in
+        */*) d=${d%/*} ;;
+        *) d= ;;
+        esac
+    done
     outdir="$dest/$dir"
     mkdir -p "$outdir" 2>/dev/null || continue
-    printf '%s\n' "$entry" >> "$outdir/Play.m3u8" 2>/dev/null || :
+    printf '%s%s\n' "$up" "$entry" >> "$outdir/Play.m3u8" 2>/dev/null || :
 done
 
 # Keep each playlist in a stable order and drop duplicate lines.
