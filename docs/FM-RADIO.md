@@ -309,7 +309,10 @@ plus the tuner operations 51 `power`, 52 `tune`, 53 `seek`, 56 `audio` and
 
 `repriseOS-extensions/extensions/y2-radio` (packaged as `y2-radio.rvx`, seeded
 in `firmware/guest/classic-2.0.5/extensions/`) replaces the earlier `fm-radio`
-package. It adds a **Radio** row in the Main Menu position of Apple's own Radio
+package. `iridium-reprise-sync` retires the default `fm-radio.rvx` once when
+the seed carries `y2-radio.rvx`, so an upgraded card has only the new Radio
+row (a copy the owner installs later with another hash is kept). It adds a
+**Radio** row in the Main Menu position of Apple's own Radio
 row and a radio indicator in Now Playing. It reads `fm-state` on a timer and
 shows both only when the `.y2` host marker is present, `available=1`, `jack=1`
 and `mode=alt`. On a real iPod Classic the marker is absent, so the extension

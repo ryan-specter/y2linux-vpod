@@ -124,6 +124,15 @@ old_folder_sync() {
         [ "$(sha256sum "$R/folder-sync.rvx" 2>/dev/null | cut -d' ' -f1)" = "$FOLDER_SYNC" ]
 }
 old_folder_sync && need=1
+# fm-radio 0.1.0 was the Classic Radio launcher until 2026-12-28. Y2 Radio
+# (y2-radio) replaces it: a card that still holds the old default loses it
+# once, and a copy the owner installs later from Get More is carried forward.
+FM_RADIO=92aa60f7209103ae995de3fb1648e6cef59bde3f21c3512baf70eaacaee2cced
+old_fm_radio() {
+    [ -f "$SEED/y2-radio.rvx" ] &&
+        [ "$(sha256sum "$R/fm-radio.rvx" 2>/dev/null | cut -d' ' -f1)" = "$FM_RADIO" ]
+}
+old_fm_radio && need=1
 for f in "$SEED"/*.rvx; do
     [ -e "$f" ] || continue
     b=$(basename "$f")
@@ -218,6 +227,7 @@ for f in "$R"/*.rvx; do
         case "$b" in credits.rvx|report-bug.rvx) continue ;; esac
     fi
     if [ "$b" = "folder-sync.rvx" ] && old_folder_sync; then continue; fi
+    if [ "$b" = "fm-radio.rvx" ] && old_fm_radio; then continue; fi
     [ -e "$STAGE/$b" ] || cp "$f" "$STAGE/$b" || { echo "error: cannot keep $b" >&2; exit 1; }
 done
 printf '@progress 75 Switching to the new extension set\n'
