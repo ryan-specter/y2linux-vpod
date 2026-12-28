@@ -237,17 +237,15 @@ full and CHGHALT bit 1 when charging stops with external power present; the
 shared PMU interrupt pin (EIC group 3 bit 3) is asserted while an INT2, INT3 or
 hold latch is pending, and each interrupt register is clear-on-read.
 The guest firmware derives the battery icon, charging state and full state from
-the ADC, MBCS2/3 and the charger-status pin; the host passes the platform gauge
-through unchanged and does not force 100 % or full at 99 %. Full comes from
-`full_latched`/`Full` (or a 100 % sysfs capacity with no status) or a `%NNNf`
-fallback frame. A cable with a 100 % pack that reports `Not charging` is also
-full (`f`, MBCS2 `0x2a`): charge current has stopped and a real iPod shows
-the fully-charged icon while it stays plugged in. External resting (`Not
-charging` below 100 %) reports state `r`, MBCS2 HALT
-(`0x2b`) and a high charger-status pin, and the guest decides what to show. No
-RepriseOS extension supplies battery or charge status. The 2026-12-14 capture of
-an 80 % pack next to a "Connect to Power" AOD is the regression this row exists
-to prevent.
+the ADC, MBCS2/3 and the charger-status pin. Classic `0x080498b8` returns
+Charging (1) when `0x082b3094` reads GPIO pin 92 low, and Charged (3) when that
+pin is high. The host reports Charged (`f`, MBCS2 `0x2a`, pin 92 high) only
+when the cable is in and the gauge is 100 %. Below 100 % a cable reports
+charging (`c`, MBCS2 `0x23`, pin 92 low), even if the JSON says `Not charging`,
+`Full` or `full_latched`. A `%NNNf` fallback frame is still honoured when no
+host gauge is readable. No RepriseOS extension supplies battery or charge
+status. The 2026-12-14 capture of an 80 % pack next to a "Connect to Power"
+AOD is the regression this row exists to prevent.
 
 ## 10. Dock, accessory and FM radio
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# y2 — host-side control of a Y2 running our Linux system over the USB cable.
+# y2 — host-side control of a Y2 over Wi-Fi or USB.
 #
 # The player exposes a USB Ethernet interface when it is running and plugged in.
 # This tool configures the host end of that link, waits for it, and then drives
@@ -7,7 +7,7 @@
 # explicit action (see firmware/).
 #
 # Configuration (environment):
-#   Y2_HOST   player address           default 10.42.0.1
+#   Y2_HOST   player address           default .cache/y2-host, then 10.42.0.1
 #   Y2_HOST_IP host end of the link    default 10.42.0.2/24
 #   Y2_KEY    private key               default ~/.ssh/y2_ed25519
 #   Y2_USER   login user                default root
@@ -17,13 +17,14 @@
 # The tool is deliberately dependency-free: bash, iproute2 and openssh.
 set -euo pipefail
 
-Y2_HOST="${Y2_HOST:-10.42.0.1}"
+HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/peers"
+Y2_HOST=$(player_host 10.42.0.1)
 Y2_HOST_IP="${Y2_HOST_IP:-10.42.0.2/24}"
-Y2_KEY="${Y2_KEY:-$HOME/.ssh/y2_ed25519}"
+Y2_KEY=$(peer_key player)
 Y2_USER="${Y2_USER:-root}"
 Y2_ELEVATE="${Y2_ELEVATE:-sudo}"
-SSH_OPTS=(-i "$Y2_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
-          -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5)
+SSH_OPTS=(-i "$Y2_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5)
 
 usage() {
     cat <<'USAGE'
@@ -84,7 +85,7 @@ ssh_run() {
 wait_for_ssh() {
     local deadline=$((SECONDS + ${1:-60}))
     while [ $SECONDS -lt $deadline ]; do
-        if ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$Y2_USER@$Y2_HOST" true 2>/dev/null; then
+        if ssh "${SSH_OPTS[@]}" "$Y2_USER@$Y2_HOST" true 2>/dev/null; then
             echo "player reachable at $Y2_HOST"
             return 0
         fi

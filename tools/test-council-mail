@@ -23,7 +23,7 @@ trap 'rm -rf "$T"' EXIT
 fail() { echo "test-council-mail: FAIL: $1" >&2; exit 1; }
 
 mkdir -p "$T/tools" "$T/docs/council" "$T/comms" "$T/bin" "$T/home"
-cp "$HERE/council" "$HERE/mailbox" "$HERE/peers" "$T/tools/"
+cp "$HERE/council" "$HERE/mailbox" "$HERE/peers" "$HERE/y2" "$T/tools/"
 cp "$HERE/../docs/council/tasks.txt" "$T/docs/council/"
 chmod +x "$T/tools/"*
 note=20261205T060000Z-note-mac-to-linux-111.md
@@ -169,5 +169,26 @@ touch -t 203101011000 "$T/comms/20261205T070000Z-note-mac-to-linux-222.md"
 HOME=$T/home PATH="$T/bin:/usr/bin:/bin" VPOD_COUNCIL_MACHINE=linux VPOD_COUNCIL_DRY=1 \
 	sh "$T/tools/council" tick >"$T/dry" 2>&1
 grep -q "the open marker" "$T/dry" || fail "a newer peer note hid the previous question"
+
+# Both clients use the same local lease and honour explicit developer settings.
+(
+	unset Y2_HOST Y2_KEY Y2_USER
+	export HOME="$T/home" PATH="$T/bin:/usr/bin:/bin" SSH_ARGS="$T/ssh.args"
+	"$T/tools/y2" ssh true && grep -qx 'root@10.42.0.1' "$SSH_ARGS" || fail "USB default"
+	mkdir -p "$T/.cache"
+	echo player.local >"$T/.cache/y2-host"
+	for client in y2 council; do
+		case $client in
+		y2) set -- ssh true ;;
+		council) set -- doctor ;;
+		esac
+		"$T/tools/$client" "$@" >/dev/null && grep -qx 'root@player.local' "$SSH_ARGS" || fail "$client lease"
+		grep -Eq 'StrictHostKeyChecking=no|UserKnownHostsFile=/dev/null' "$SSH_ARGS" && fail "$client host verification"
+		Y2_HOST=other.local Y2_USER=dev Y2_KEY="$HOME/my key" "$T/tools/$client" "$@" >/dev/null || fail "$client override"
+		grep -qx 'dev@other.local' "$SSH_ARGS" && grep -qxF "$HOME/my key" "$SSH_ARGS" || fail "$client override ignored"
+	done
+	echo 'bad host' >"$T/.cache/y2-host"
+	if "$T/tools/y2" ssh true 2>/dev/null; then fail "invalid lease accepted"; fi
+) || exit 1
 
 echo "test-council-mail: ok"

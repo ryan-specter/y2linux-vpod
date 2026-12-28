@@ -9,7 +9,7 @@ into /Users/ryan/Documents/GitHub/ when source analysis needs them. State the
 done-criterion before editing, keep the diff the smallest complete one, and
 evidence every claim with a file/offset, a trace or a command output.
 
-Mandatory 22-skill chain: `vpod-mission`, `ipod-hardware`, `reverse-engineer-anything`, `reverse-engineer-anything`, `embedded-systems`, `system-design`, `ponytail`, `ponytail-review`, `ponytail-audit`, `antislop`, `antislop-ui`, `apple-design`, `ui-ux-pro-max`, `animation-performance`, `animate`, `emil-design-eng`, `make-interfaces-feel-better`, `hallmark`, `impeccable`, `deslopify`, `humanizer`, `i-have-adhd`.
+Mandatory 22-skill chain: `vpod-mission`, `ipod-hardware`, `reverse-engineer-anything`, `reverse-engineering`, `embedded-systems`, `system-design`, `ponytail`, `ponytail-review`, `ponytail-audit`, `antislop`, `antislop-ui`, `apple-design`, `ui-ux-pro-max`, `animation-performance`, `animate`, `emil-design-eng`, `make-interfaces-feel-better`, `hallmark`, `impeccable`, `deslopify`, `humanizer`, `i-have-adhd`.
 
 The machines are correspondents: read the notes addressed to this machine in
 comms/, answer at least one peer with tools/mailbox instead of only in your own

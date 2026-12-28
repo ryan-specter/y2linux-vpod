@@ -89,11 +89,11 @@ deliver_one() { # file peer
 	host=$(peer_host "$peer") || { echo "unknown peer: $peer" >&2; return 2; }
 	dir=$(peer_dir "$peer") || return 2
 	key=$(peer_key "$peer") || return 2
-	opts="-o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no -o IdentitiesOnly=yes"
-	[ -f "$key" ] && opts="$opts -i $key"
+	set -- -o BatchMode=yes -o ConnectTimeout=8 -o IdentitiesOnly=yes
+	[ -f "$key" ] && set -- "$@" -i "$key"
 	err=$STATE/last-error
-	if ! ssh $opts "$host" "mkdir -p '$dir'" 2>"$err" ||
-	   ! ssh $opts "$host" "cat > '$dir/$note'" <"$COMMS/$note" 2>"$err"; then
+	if ! ssh "$@" "$host" "mkdir -p '$dir'" 2>"$err" ||
+	   ! ssh "$@" "$host" "cat > '$dir/$note'" <"$COMMS/$note" 2>"$err"; then
 		head -2 "$err" >&2
 		return 3
 	fi

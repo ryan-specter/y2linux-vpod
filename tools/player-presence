@@ -140,12 +140,12 @@ remote_check() {
 	esac
 	host=$(peer_host "$label") || return 4
 	key=$(peer_key "$label") || return 4
-	opts="-o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no -o IdentitiesOnly=yes"
-	[ -f "$key" ] && opts="$opts -i $key"
+	set -- -o BatchMode=yes -o ConnectTimeout=8 -o IdentitiesOnly=yes
+	[ -f "$key" ] && set -- "$@" -i "$key"
 	if [ "$label" = player ]; then
-		out=$(timeout 20 ssh $opts "$host" 'test -d /data/podium && printf "PRESENT=yes\nHOLDER=player\nROLE=player\nHOW=player-data-partition\n"' 2>&1)
+		out=$(timeout 20 ssh "$@" "$host" 'test -d /data/podium && printf "PRESENT=yes\nHOLDER=player\nROLE=player\nHOW=player-data-partition\n"' 2>&1)
 	else
-		out=$(timeout 25 ssh $opts "$host" "cd $repo && tools/player-presence --local" 2>&1)
+		out=$(timeout 25 ssh "$@" "$host" "cd $repo && tools/player-presence --local" 2>&1)
 	fi
 	rc=$?
 	if printf '%s\n' "$out" | grep -q '^PRESENT=yes'; then
