@@ -103,3 +103,27 @@ packages after this note was written, so the "not replaced" limit is closed:
   and `test-reprise-update-sh.sh` passed in `debian:bookworm` with
   curl, zip and gcc installed (`vpod-build` has no curl or zip, so those two
   could not run there). Not run on a Y2 or the classic.
+
+## One-pass strip draw (2026-12-28)
+
+`kb_draw_tray()` in `shared/keyboard.c` now draws the whole strip in one pass:
+a key is drawn only when its whole label (text or arrow sign) fits inside the
+strip window, so nothing is ever drawn past the strip ends and the 1 ms
+`strip_again` redraw of clipped edge keys is gone. The trade-off is that a
+label that would be half past the strip end is not shown until it fits whole;
+the selected key always fits through the existing scroll logic.
+
+Both extensions that link the shared keyboard were rebuilt with SDK 2.21.0 in
+`vpod-arm:soft` and copied to `firmware/guest/classic-2.0.5/extensions/` and
+`repriseOS-extensions/packages/`:
+
+- `wifi.rvx` 22,988 bytes, sha256
+  `97e0513f84a7a751ce1e5bbf23737358dd1ef6fbd1b984b19a123683174ece84`
+- `youtube-music.rvx` 35,204 bytes, sha256
+  `14ca37bc20b4d3cc9f0d94c1a85de821369a5f653a356458f786159e3be01817`
+
+`REPRISE-VERSION`, `MANIFEST.sha256` and `repriseOS-extensions/packages` were
+updated to match (commit `2a821d35`); `tools/classic-inputs` prints 35 files
+ok. `test-wifi-setup.sh`, `test-own-extensions.sh`, `test-usb-cable-ask.sh` and
+test-usbd-guest-ask.sh pass in Docker. The new strip was not viewed on a Y2 or a
+rig.

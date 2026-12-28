@@ -5,6 +5,11 @@ preferred mode, the running guest asks Charge or Sync with the same option-bar
 screen the host shows at the selector; a Rockbox plugin is a bonus with
 Connect in place of Sync.
 
+Later on 2026-12-28 the extension (version 0.2.0) also draws the guest
+disk-mode pages (Connected, Synchronizing, OK to Disconnect) while Linux lends
+the card to the computer; see
+[`../2026-12-27-usb-guest-ui/README.md`](../2026-12-27-usb-guest-ui/README.md).
+
 ## The screen it matches
 
 `usb_cable_ask()` in `firmware/poc/podium-conduit.c` draws the host prompt:

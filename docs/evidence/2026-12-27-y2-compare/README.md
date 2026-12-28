@@ -453,5 +453,13 @@ Host checks in Docker `vpod-build`: `test-panel-shadow.sh` PASS;
 `test-emulator-hal.sh` all tests passed; `test-emulator-ui.sh` ok;
 `test-iridium-240p.sh` PASS (55 frames). Not checked on the Y2: the panel was
 not driven, so the vsync ioctl result, the added present latency and the
-visible keyboard redraw are still to be seen on the player. Section 5.3 (the
-guest keyboard strip redraw) is not applied.
+visible keyboard redraw are still to be seen on the player.
+
+Section 5.3 is also applied in `repriseOS-extensions/extensions/shared/keyboard.c`
+(commit `be081fd5`): `kb_draw_tray()` draws every key in one pass and draws a
+key only when its whole label fits inside the strip window, so the 1 ms
+`strip_again` redraw and the half-cut edge labels are gone. The two extensions
+that link the shared keyboard were rebuilt with the fix and packaged in
+`2a821d35` (`wifi.rvx` 22,988 bytes, `youtube-music.rvx` 35,204 bytes; guest
+`MANIFEST.sha256` and `REPRISE-VERSION` updated; `tools/classic-inputs` 35
+files ok). The new strip was not viewed on a Y2 or a rig.
