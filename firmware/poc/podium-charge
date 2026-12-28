@@ -15,11 +15,19 @@
 # cable, removed when the cable goes or the pack falls below 4.0 V. The guest
 # and Iridium screens show the plug from it.
 #
+# At the same finish it writes the gauge percent to /data/podium/full-anchor
+# and keeps it after the cable leaves: the platform gauge holds at 92-96 %
+# during top-off, so that percent is the pack's 100 %. The guest, the runner
+# and Iridium scale the gauge from that anchor, so an unplugged full pack
+# keeps showing 100 % and falls from there as the gauge falls.
+#
 # Paths and the interval are overridable so the script can be exercised on a
 # build host:
 #   PODIUM_CHARGING_STATE    BAT0 charging_state file
 #   PODIUM_CHARGE_CEILING    BAT0 constant_charge_current_max file
 #   PODIUM_CHARGED_FILE      /run/podium/charged
+#   PODIUM_FULL_ANCHOR       /data/podium/full-anchor (gauge % at finish)
+#   PODIUM_POWER_JSON        /run/y2/power.json (gauge percent source)
 #   PODIUM_CHARGE_LOG        /data/podium/logs/charge.log
 #   PODIUM_CHARGE_PID        /run/podium-charge.pid
 #   PODIUM_CHARGE_INTERVAL   seconds between reads (default 15)
@@ -28,6 +36,8 @@ set -u
 state=${PODIUM_CHARGING_STATE:-/sys/class/power_supply/BAT0/charging_state}
 ceiling=${PODIUM_CHARGE_CEILING:-/sys/class/power_supply/BAT0/constant_charge_current_max}
 charged=${PODIUM_CHARGED_FILE:-/run/podium/charged}
+anchor=${PODIUM_FULL_ANCHOR:-/data/podium/full-anchor}
+power=${PODIUM_POWER_JSON:-/run/y2/power.json}
 log=${PODIUM_CHARGE_LOG:-/data/podium/logs/charge.log}
 pidfile=${PODIUM_CHARGE_PID:-/run/podium-charge.pid}
 interval=${PODIUM_CHARGE_INTERVAL:-15}
@@ -61,6 +71,25 @@ trap cleanup EXIT
 trap 'exit 0' TERM INT
 
 mkdir -p "${charged%/*}" 2>/dev/null || :
+mkdir -p "${anchor%/*}" 2>/dev/null || :
+
+# The platform gauge's percent, from power.json's battery object.
+battery_percent() {
+    [ -r "$power" ] || return 1
+    tr -d '\n\r' < "$power" 2>/dev/null |
+        sed -n 's/.*"battery":{[^}]*"percent":\([0-9][0-9]*\).*/\1/p' | head -n 1
+}
+
+# The gauge percent at finish is the pack's 100 % for the screens and guests.
+save_anchor() {
+    pct=$(battery_percent) || pct=
+    case $pct in ''|*[!0-9]*) return 0 ;; esac
+    if [ "$pct" -ge 80 ] && [ "$pct" -le 100 ]; then
+        if printf '%s\n' "$pct" > "$anchor" 2>/dev/null; then
+            logline "full anchor ${pct} %"
+        fi
+    fi
+}
 
 read_state() {
     phase= online= present= battery_uv= hold= finish=
@@ -123,6 +152,7 @@ while :; do
                 if [ "$prev_finish" = 0 ] && [ ! -f "$charged" ]; then
                     : > "$charged" 2>/dev/null || :
                     logline "end voltage reached: plug mark set"
+                    save_anchor
                 fi
                 if [ "$hold" = 1 ]; then
                     restore

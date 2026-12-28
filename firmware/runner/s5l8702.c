@@ -19,6 +19,7 @@
 #endif
 
 #include "pmu_cable.h"
+#include "battery_anchor.h"
 #include "vpu.h"
 #include "s5l8702.h"
 #include "video_yuv.h"
@@ -1278,27 +1279,31 @@ static int s5l_host_battery(int *percent, char *state) {
                                         : !test_path && access("/run/podium/charged", F_OK) == 0;
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
-            /* Classic charge UI 0x080498b8 returns Charged (3) when
-             * 0x082b3094 reads GPIO pin 92 high, and Charging (1) when it
-             * is low. Pin 92 follows batt_state 'c'. Charged is 100 % on a
-             * cable; below that a charge source stays 'c' so the guest
-             * draws the bolt, not the plug. A full pack or podium-charge's
-             * end-of-charge mark (with a high pack) is Charged at 100 %. */
-            if (!cable)
-                st = 'u';
-            else if (pct >= 100 || full ||
-                     (mark_on && (pct >= 90 || uv >= 4000000))) {
-                if (!full && pct < 100 && !mark_on)
-                    st = 'c';
-                else {
+            {
+                int anchor = podium_full_anchor(battery, test_path);
+                int shown = podium_full_scaled(pct, anchor);
+
+                /* Classic charge UI 0x080498b8 returns Charged (3) when
+                 * 0x082b3094 reads GPIO pin 92 high, and Charging (1) when it
+                 * is low. Pin 92 follows batt_state 'c'. Charged is 100 % on a
+                 * cable; below that a charge source stays 'c' so the guest
+                 * draws the bolt, not the plug. A raw 100 %, a full pack, the
+                 * platform's Full status or podium-charge's end-of-charge mark
+                 * (with a high pack) is Charged at 100 %. The finish anchor
+                 * scales the gauge up so an unplugged full pack keeps showing
+                 * 100 %, but it never makes a charging cable Charged. */
+                if (!cable)
+                    st = 'u';
+                else if (pct >= 100 || full ||
+                         (mark_on && (pct >= 90 || uv >= 4000000))) {
                     st = 'f';
-                    pct = 100;
+                    shown = 100;
+                } else {
+                    st = 'c';
                 }
-            } else {
-                st = 'c';
+                *percent = shown;
+                *state = st;
             }
-            *percent = pct;
-            *state = st;
             return 0;
         }
     }

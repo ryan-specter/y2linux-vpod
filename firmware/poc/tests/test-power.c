@@ -66,6 +66,10 @@ int s5l8702_clock_from_write_buffer(const uint8_t payload[12])
     (void)payload;
     return 0;
 }
+/* The RTC write path calls the host clock helpers (s5l8702.c); this test has
+ * no guest clock or host NTP sync. */
+void host_clock_save_rtc(void) {}
+void host_time_sync_request(void) {}
 
 /* Plug or unplug the simulated cable through the bridge's own override,
  * which the real usb_bridge_cable() reads. */
@@ -257,6 +261,46 @@ int main(void) {
     cable(1);
     power_tick(20000000);
     expect_powered(1);
+
+    /* The finish anchor (podium-charge) is the pack's 100 %: on battery a
+     * full pack at the finish gauge keeps showing 100 %, the ADC follows the
+     * scaled level down, and a platform anchor_percent already scales
+     * power.json so the file is not applied twice. */
+    {
+        static const char *A = "/tmp/test-power-anchor";
+        FILE *f = fopen(A, "w");
+        unsigned full_adc, raw46, raw90;
+
+        assert(f != NULL && fputs("92\n", f) >= 0 && fclose(f) == 0);
+        setenv("PODIUM_FULL_ANCHOR", A, 1);
+        cable(0);
+        power_set(100, 'u');
+        full_adc = battery_adc();
+        write_power_json("{\"battery\":{\"percent\":92,\"status\":\"Discharging\","
+                         "\"charging\":false,\"full_latched\":false}}");
+        power_resume();
+        power_tick(30000000);
+        assert(battery_adc() == full_adc);            /* 92 % at the anchor is 100 % */
+        power_set(46, 'u');
+        raw46 = battery_adc();
+        write_power_json("{\"battery\":{\"percent\":46,\"status\":\"Discharging\","
+                         "\"charging\":false,\"full_latched\":false}}");
+        power_resume();
+        power_tick(45000000);
+        assert(battery_adc() > raw46 && battery_adc() < full_adc); /* 50 % > 46 % */
+        remove(A);
+        power_set(90, 'u');
+        raw90 = battery_adc();
+        write_power_json("{\"battery\":{\"percent\":90,\"status\":\"Discharging\","
+                         "\"charging\":false,\"full_latched\":false,\"anchor_percent\":88.0}}");
+        power_resume();
+        power_tick(60000000);
+        assert(battery_adc() == raw90);               /* platform anchor: no double scale */
+        unsetenv("PODIUM_FULL_ANCHOR");
+        cable(1);
+        power_set(70, 'c');
+        power_resume();
+    }
     cable(1);
     power_set(70, 'c');
     power_resume();

@@ -3357,6 +3357,7 @@ static int platform_battery(int *percent, char *state)
         *state = 'r';
     char *vv = strstr(battery, "\"voltage_uv\":");
     int uv = vv ? atoi(vv + strlen("\"voltage_uv\":")) : -1;
+    int anchor = ir_osos_full_anchor(battery);
     /* The platform's JSON can lag a cable change. The live cable state owns
      * the charging letter: unplugged is on battery, cable with no charging
      * status is external power resting. */
@@ -3384,6 +3385,18 @@ static int platform_battery(int *percent, char *state)
             *state = 'f';
         } else if (cable == 1 && *percent >= 100 && *state == 'r') {
             *state = 'f';
+        }
+        /* The gauge holds at 92-96 % at the end of a charge: the anchor
+         * percent from podium-charge is the pack's 100 % and scales down as
+         * the gauge falls, so an unplugged full pack keeps showing 100 %.
+         * The anchor scales the percent only; Charged still needs the full
+         * latch or the finish mark above, so a cable at the anchor without
+         * the mark stays charging (or resting) at 100 %. */
+        if (*percent < 100) {
+            int shown = ir_osos_full_scaled(*percent, anchor);
+
+            if (shown != *percent)
+                *percent = shown;
         }
     }
     return 0;

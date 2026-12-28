@@ -15,6 +15,22 @@ cat > "$tmp/mark.c" <<'EOF'
 
 static const char *charged_path;
 static const char *tmproot;
+static char anchor_path[512];
+
+static void set_anchor(const char *value)
+{
+    if (!value) {
+        remove(anchor_path);
+        return;
+    }
+    FILE *f = fopen(anchor_path, "w");
+    if (!f) {
+        perror(anchor_path);
+        exit(1);
+    }
+    fputs(value, f);
+    fclose(f);
+}
 
 static void expect(const char *label, const char *json, int want_pct, int want_mark,
                    int touch_charged)
@@ -55,6 +71,8 @@ int main(int argc, char **argv)
     }
     tmproot = argv[1];
     charged_path = argv[2];
+    snprintf(anchor_path, sizeof anchor_path, "%s/full-anchor", tmproot);
+    setenv("IRIDIUM_FULL_ANCHOR", anchor_path, 1);
 
     expect("rest-50", "{\"battery\":{\"percent\":50,\"status\":\"Not charging\","
            "\"charging\":false,\"full_latched\":false}}", 50, IR_BATT_BOLT, 1);
@@ -78,6 +96,40 @@ int main(int argc, char **argv)
            "\"charging\":false,\"full_latched\":false}}", 80, IR_BATT_NONE, 0);
     expect("unplugged-stale-mark", "{\"battery\":{\"percent\":95,\"status\":\"Discharging\","
            "\"charging\":false,\"full_latched\":false}}", 95, IR_BATT_NONE, 1);
+
+    /* podium-charge's full anchor: the gauge percent at finish (92 %) is the
+     * pack's 100 %, so an unplugged full pack keeps showing 100 % and scales
+     * down from the anchor as the gauge falls. */
+    set_anchor("92\n");
+    expect("anchor-unplugged-at-finish", "{\"battery\":{\"percent\":92,\"status\":\"Discharging\","
+           "\"charging\":false,\"full_latched\":false}}", 100, IR_BATT_NONE, 0);
+    expect("anchor-unplugged-one-down", "{\"battery\":{\"percent\":91,\"status\":\"Discharging\","
+           "\"charging\":false,\"full_latched\":false}}", 99, IR_BATT_NONE, 0);
+    expect("anchor-unplugged-half", "{\"battery\":{\"percent\":46,\"status\":\"Discharging\","
+           "\"charging\":false,\"full_latched\":false}}", 50, IR_BATT_NONE, 0);
+    expect("anchor-cable-at-gauge-not-finished", "{\"battery\":{\"percent\":92,\"status\":\"Not charging\","
+           "\"charging\":false,\"full_latched\":false}}", 100, IR_BATT_BOLT, 0);
+    expect("anchor-cable-charging-to-anchor", "{\"battery\":{\"percent\":92,\"status\":\"Charging\","
+           "\"charging\":true,\"full_latched\":false}}", 100, IR_BATT_BOLT, 0);
+    expect("anchor-cable-at-finish-mark", "{\"battery\":{\"percent\":92,\"status\":\"Not charging\","
+           "\"charging\":false,\"full_latched\":false}}", 100, IR_BATT_PLUG, 1);
+    expect("anchor-stale-mark-low", "{\"battery\":{\"percent\":84,\"status\":\"Not charging\","
+           "\"charging\":false,\"full_latched\":false}}", 91, IR_BATT_BOLT, 1);
+    expect("anchor-platform-own", "{\"battery\":{\"percent\":90,\"status\":\"Discharging\","
+           "\"charging\":false,\"full_latched\":false,\"anchor_percent\":88.0}}",
+           90, IR_BATT_NONE, 0);
+    set_anchor("79\n");
+    expect("anchor-out-of-range", "{\"battery\":{\"percent\":80,\"status\":\"Discharging\","
+           "\"charging\":false,\"full_latched\":false}}", 80, IR_BATT_NONE, 0);
+    /* Unified env override: PODIUM_FULL_ANCHOR works when IRIDIUM_FULL_ANCHOR is unset. */
+    unsetenv("IRIDIUM_FULL_ANCHOR");
+    setenv("PODIUM_FULL_ANCHOR", anchor_path, 1);
+    set_anchor("92\n");
+    expect("anchor-unified-podium-env", "{\"battery\":{\"percent\":92,\"status\":\"Discharging\","
+           "\"charging\":false,\"full_latched\":false}}", 100, IR_BATT_NONE, 0);
+    unsetenv("PODIUM_FULL_ANCHOR");
+    setenv("IRIDIUM_FULL_ANCHOR", anchor_path, 1);
+    set_anchor(NULL);
     return 0;
 }
 EOF
