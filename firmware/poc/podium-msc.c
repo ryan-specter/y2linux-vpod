@@ -1159,12 +1159,16 @@ static int scsi_prepare_cmd(msc_ctx_t *ctx, int lun_idx, const uint8_t *cdb,
     case SCSI_START_STOP_UNIT: {
         int loej = (cdb[4] & 0x02U) != 0;
         int start = (cdb[4] & 0x01U) != 0;
-        if (loej && !start) {
+        /* A host's eject is START STOP UNIT with Start=0. macOS sends
+         * CDB[4]=0x00 (LoEj=0, Stop Unit); Linux sends 0x02 (LoEj=1).
+         * Both end the host's use of the medium. Start=1 (0x01/0x03) is a
+         * load/start and keeps the medium present. */
+        if (!start) {
             if (lun->fd >= 0 && !lun->read_only) (void)fdatasync(lun->fd);
             lun->ejected = 1;
             state_sync_eject(ctx, lun_idx);
-            msc_log(ctx, "lun%d ejected by host", lun_idx);
-        } else if (start) {
+            msc_log(ctx, "lun%d ejected by host (LoEj %d, Start %d)", lun_idx, loej, start);
+        } else {
             if (lun->fd >= 0 && lun->num_blocks > 0) {
                 lun->ejected = 0;
                 /* The host writes iTunesPrefs before starting/ejecting a
@@ -1579,10 +1583,44 @@ static int align_bot_residue(int ep_in, int ep_out, msc_dir_t dir, uint32_t expe
     return 0;
 }
 
+/* Per-window throughput: one log line per 5 s of active block I/O, so a slow
+ * sync can be told apart from the USB transport, the backing store and FUA
+ * cache flushes without a per-command log. */
+struct msc_io_stats {
+    uint64_t since_ms, cmd_ns, disk_ns, fsync_ns;
+    uint64_t rd_bytes, wr_bytes, small_cmds;
+    uint32_t cmds, fua;
+};
+static struct msc_io_stats g_io_stats;
+
+static uint64_t msc_mono_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static void msc_stats_line(msc_ctx_t *ctx, uint64_t now_ns) {
+    uint64_t now_ms = now_ns / 1000000ULL;
+    if (!g_io_stats.since_ms) g_io_stats.since_ms = now_ms;
+    if (!g_io_stats.cmds || now_ms - g_io_stats.since_ms < 5000ULL) return;
+    uint64_t span_ms = now_ms - g_io_stats.since_ms;
+    msc_log(ctx, "io %u cmds (%llu small) in %llu ms: read %llu KiB, write %llu KiB, "
+            "cmd %llu ms, disk %llu ms, FUA %u / %llu ms",
+            g_io_stats.cmds, (unsigned long long)g_io_stats.small_cmds,
+            (unsigned long long)span_ms,
+            (unsigned long long)(g_io_stats.rd_bytes / 1024ULL),
+            (unsigned long long)(g_io_stats.wr_bytes / 1024ULL),
+            (unsigned long long)(g_io_stats.cmd_ns / 1000000ULL),
+            (unsigned long long)(g_io_stats.disk_ns / 1000000ULL),
+            g_io_stats.fua, (unsigned long long)(g_io_stats.fsync_ns / 1000000ULL));
+    g_io_stats = (struct msc_io_stats){ .since_ms = now_ms };
+}
+
 /* Main Bulk-Only Transport worker executing CBW -> Data -> CSW transactions. */
 static void run_bot_loop(msc_ctx_t *ctx) {
     uint8_t *io_buf = malloc(MSC_IO_BUF_SIZE);
     if (!io_buf) return;
+    g_io_stats = (struct msc_io_stats){ .since_ms = msc_mono_ns() / 1000000ULL };
 
     while (!ctx->stop) {
         if (ctx->reload_checkpoint) {
@@ -1606,6 +1644,7 @@ static void run_bot_loop(msc_ctx_t *ctx) {
             continue;
         }
 
+        uint64_t cmd_t0 = msc_mono_ns();
         uint32_t tag = le32_rd(cbw + 4);
         uint32_t xfer_len = le32_rd(cbw + 8);
         uint8_t flags = cbw[12];
@@ -1667,12 +1706,15 @@ static void run_bot_loop(msc_ctx_t *ctx) {
             while (done < target) {
                 size_t chunk = target - done;
                 if (chunk > MSC_IO_BUF_SIZE) chunk = MSC_IO_BUF_SIZE;
+                if (chunk < 32U * 1024U) g_io_stats.small_cmds++;
+                uint64_t disk_t0 = msc_mono_ns();
                 if (cmd_dir == DIR_IN) {
                     if (lun_pread_all(lun, io_buf, chunk, off + done) < 0) {
                         set_sense(lun, SK_MEDIUM_ERROR, ASC_READ_ERROR, 0x00);
                         io_err = 1;
                         break;
                     }
+                    g_io_stats.disk_ns += msc_mono_ns() - disk_t0;
                     if (ffs_write_exact(ctx->ep_in_fd, io_buf, chunk) < 0) {
                         io_err = 2;
                         break;
@@ -1682,17 +1724,26 @@ static void run_bot_loop(msc_ctx_t *ctx) {
                         io_err = 2;
                         break;
                     }
+                    disk_t0 = msc_mono_ns();
                     if (lun_pwrite_all(lun, io_buf, chunk, off + done) < 0) {
                         set_sense(lun, SK_MEDIUM_ERROR, ASC_WRITE_ERROR, 0x00);
                         io_err = 1;
                         break;
                     }
+                    g_io_stats.disk_ns += msc_mono_ns() - disk_t0;
                 }
                 done += (uint32_t)chunk;
             }
             if (io_err == 2) continue;
             if (io_err == 1) csw_status = BOT_CSW_FAIL;
-            else if (cmd_dir == DIR_OUT && (cdb[1] & 0x08U)) (void)fdatasync(lun->fd);
+            else if (cmd_dir == DIR_OUT && (cdb[1] & 0x08U)) {
+                uint64_t fs_t0 = msc_mono_ns();
+                (void)fdatasync(lun->fd);
+                g_io_stats.fsync_ns += msc_mono_ns() - fs_t0;
+                g_io_stats.fua++;
+            }
+            if (cmd_dir == DIR_IN) g_io_stats.rd_bytes += done;
+            else g_io_stats.wr_bytes += done;
             state_touch_io(ctx);
             if (align_bot_residue(ctx->ep_in_fd, ctx->ep_out_fd, host_dir,
                                   xfer_len, done, mp, io_buf, &residue) < 0) {
@@ -1706,6 +1757,10 @@ static void run_bot_loop(msc_ctx_t *ctx) {
         put_le32(csw + 8, residue);
         csw[12] = csw_status;
         (void)ffs_write_exact(ctx->ep_in_fd, csw, sizeof(csw));
+        uint64_t cmd_t1 = msc_mono_ns();
+        g_io_stats.cmds++;
+        g_io_stats.cmd_ns += cmd_t1 - cmd_t0;
+        msc_stats_line(ctx, cmd_t1);
     }
     free(io_buf);
 }

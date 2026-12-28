@@ -378,14 +378,26 @@ int main(void) {
     run_req_sense(&ctx, 2, sense);
     assert(sense[2] == SK_DATA_PROTECT && sense[12] == ASC_WRITE_PROTECTED);
 
-    /* 5. Eject via START STOP UNIT sets ejected-lun0 and TUR fails 02/3A/00 */
-    uint8_t eject_cdb[6] = { SCSI_START_STOP_UNIT, 0, 0, 0, 0x02, 0 }; /* LoEj=1, Start=0 */
-    assert(podium_msc_test_exec(&ctx, 0, eject_cdb, 6, NULL, 0, NULL, NULL) == 0);
+    /* 5. Eject via START STOP UNIT sets ejected-lun0 and TUR fails 02/3A/00.
+     * macOS sends Start=0 with LoEj=0 (0x00); Linux sends LoEj=1 (0x02). */
     char ej_file[PATH_MAX];
     snprintf(ej_file, sizeof(ej_file), "%s/ejected-lun0", tmpdir);
-    assert(access(ej_file, F_OK) == 0);
-
     uint8_t tur_cdb[6] = { SCSI_TEST_UNIT_READY, 0 };
+    uint8_t eject_cdb[6] = { SCSI_START_STOP_UNIT, 0, 0, 0, 0x02, 0 }; /* LoEj=1, Start=0 */
+    assert(podium_msc_test_exec(&ctx, 0, eject_cdb, 6, NULL, 0, NULL, NULL) == 0);
+    assert(access(ej_file, F_OK) == 0);
+    assert(podium_msc_test_exec(&ctx, 0, tur_cdb, 6, NULL, 0, NULL, NULL) == 1);
+    run_req_sense(&ctx, 0, sense);
+    assert(sense[2] == SK_NOT_READY && sense[12] == ASC_MEDIUM_NOT_PRESENT);
+
+    uint8_t load_cdb[6] = { SCSI_START_STOP_UNIT, 0, 0, 0, 0x01, 0 }; /* Start=1 */
+    assert(podium_msc_test_exec(&ctx, 0, load_cdb, 6, NULL, 0, NULL, NULL) == 0);
+    assert(access(ej_file, F_OK) != 0);
+    assert(podium_msc_test_exec(&ctx, 0, tur_cdb, 6, NULL, 0, NULL, NULL) == 0);
+
+    uint8_t mac_eject_cdb[6] = { SCSI_START_STOP_UNIT, 0, 0, 0, 0x00, 0 }; /* LoEj=0, Start=0 */
+    assert(podium_msc_test_exec(&ctx, 0, mac_eject_cdb, 6, NULL, 0, NULL, NULL) == 0);
+    assert(access(ej_file, F_OK) == 0);
     assert(podium_msc_test_exec(&ctx, 0, tur_cdb, 6, NULL, 0, NULL, NULL) == 1);
     run_req_sense(&ctx, 0, sense);
     assert(sense[2] == SK_NOT_READY && sense[12] == ASC_MEDIUM_NOT_PRESENT);
