@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 usb = "USB"
 question = "Charge only, or sync this iPod with the computer?"
+question_connect = "Charge only, or connect this iPod to the computer?"
 charge = "Charge"
 sync = "Sync"
+connect = "Connect"
 # The iPod's own disk-mode pages (the stock OSOS 2.0.5 words).
 ipod = "iPod"
 connected = "Connected"

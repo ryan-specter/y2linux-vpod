@@ -123,6 +123,15 @@ static void ask_to_update(void *arg)
         update(arg);
 }
 
+/* Settings > Update iPod Library: rebuild the library while the iPod runs,
+ * through the same beside-the-guest update the YouTube Music page uses. */
+static void update_library_chosen(const struct rv_context *ctx)
+{
+    (void)ctx;
+    new_songs = 1;
+    update_soon();
+}
+
 /* The first page has gone, so the person is leaving. */
 static void main_closed(const struct rv_context *ctx)
 {
@@ -1097,11 +1106,19 @@ static const struct rv_screen screens[] = {
     ONLINE_PAGES,
 };
 
+/* The Settings row is available wherever the extension runs on the Y2. */
+static const struct rv_menu_entry settings_entries[] = {
+    RV_MENU_ENTRY(RV_MENU_SETTINGS, RV_SETTINGS_MUSIC_MENU,
+                  RV_ROW_ACTION(RV_TEXT(update_ipod_library), update_library_chosen)),
+};
+
 /* The row in Extras, for an iPod without the Apps list. */
 static const struct rv_menu_entry entries[] = {
     RV_MENU_ENTRY(RV_MENU_EXTRAS, RV_EXTRAS_GAMES,
                   RV_ROW_PUSH(RV_TEXT(youtube_music), "youtube-music"),
                   .pane = RV_PANE(.caption_text = account_caption)),
+    RV_MENU_ENTRY(RV_MENU_SETTINGS, RV_SETTINGS_MUSIC_MENU,
+                  RV_ROW_ACTION(RV_TEXT(update_ipod_library), update_library_chosen)),
 };
 
 static const struct rv_hook hooks[] = {
@@ -1112,6 +1129,7 @@ static const struct rv_descriptor in_apps = {
     .size = sizeof in_apps,
     RV_SCREENS(screens),
     RV_HOOKS(hooks),
+    RV_ENTRIES(settings_entries),
 };
 
 static const struct rv_descriptor in_extras = {

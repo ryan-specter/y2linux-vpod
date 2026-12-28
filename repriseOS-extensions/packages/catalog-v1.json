@@ -173,8 +173,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "usb-sync-charge.rvx",
-            "sha256": "5dba7022fce5a1de42da30f6f13147c79d73d58904ec8fbdeede0871c9e573e6",
-            "size": 33472
+            "sha256": "f8d6164e257c1b3a80973f5fc31f8c84b1eca7be403c9fefa41ef6bed6e3adb7",
+            "size": 33688
           }
         }
       ]
@@ -261,8 +261,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "youtube-music.rvx",
-            "sha256": "afcd8bb34c8364286bf76af971a56b2bb7234fc182eb19088a1dad27a8d61768",
-            "size": 35308
+            "sha256": "23ea1cb1f9d0b8085f1718835cd3be34e9e852c63af6fb44a34a5b863043522f",
+            "size": 35580
           },
           "linux": {
             "url": "linux/youtube-music.tar.gz",
