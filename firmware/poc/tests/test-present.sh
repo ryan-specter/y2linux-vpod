@@ -255,6 +255,10 @@ upscale|enhance)
     f="$PODIUM_TEST_LOG.$1"
     if [ $# -ge 2 ]; then printf '%s\n' "$2" > "$f"; echo ok
     else cat "$f" 2>/dev/null || echo off; fi ;;
+guest-restart|guest-stop|system-poweroff)
+    [ -n "${PODIUM_TEST_SLOW:-}" ] && sleep 0.4
+    printf 'done\n' >> "$PODIUM_TEST_LOG.done"
+    echo ok ;;
 *)         echo ok ;;
 esac
 EOF
@@ -324,7 +328,12 @@ pass "menu connects the player to a computer in one press"
 mkdir -p "$tmp/ui13"
 menu "dsdsb" "$tmp/log13" "$tmp/ui13" ipod
 grep -qx "usb-prefer linux" "$tmp/log13" || fail "the Mode row never switched to Alternative"
-pass "menu switches the USB mode in one press"
+# The switch can be stopped with Menu, so its busy page must still say so.
+switch_line=$(grep -F "Switching" "$tmp/ui13/busy.txt" 2>/dev/null | tail -1)
+case "$switch_line" in *"Press {BACK} to cancel."*) ;; *)
+    fail "a cancellable action lost its cancel hint" ;;
+esac
+pass "menu switches the USB mode in one press and a cancellable switch still offers Menu"
 
 # The top-page FM Radio row opens the three-way Off / On / Alt page. Off and
 # On call fm-mode (the host attaches or withdraws the remote), and the row is
@@ -441,10 +450,32 @@ pass "menu restarts the guest from its top page"
 menu "dddddddddss" "$tmp/log10" "$tmp/ui10" ipod
 grep -qx "guest-stop" "$tmp/log10" || fail "Stop guest never reached the ctl"
 pass "menu stops the guest from its top page"
-: > "$tmp/log10b"
-menu "ddddddddsb" "$tmp/log10b" "$tmp/ui10" ipod
-grep -q "guest-restart" "$tmp/log10b" && fail "Restart iPod did not wait for an answer"
-pass "restarting waits for an answer"
+# Once confirmed, a power transition cannot be cancelled: the busy page gives
+# no cancel instruction and Menu is ignored while the helper runs. A slow
+# stand-in ctl plus PODIUM_RADIO_CANCEL asks for a cancel 150 ms into any
+# cancellable helper call; the power verbs must still run to the end.
+mkdir -p "$tmp/ui10b" "$tmp/ui10s" "$tmp/ui10p"
+for spec in "ddddddddss:guest-restart:Restarting Your iPod:ui10b:log10b" \
+            "dddddddddss:guest-stop:Shutting Down Your iPod:ui10s:log10s" \
+            "ddddddddddssb:system-poweroff:Turning Off Your Y2:ui10p:log10p"; do
+    keys=${spec%%:*}
+    rest=${spec#*:}
+    verb=${rest%%:*}
+    rest=${rest#*:}
+    heading=${rest%%:*}
+    rest=${rest#*:}
+    uidir=${rest%%:*}
+    log=$tmp/${rest#*:}
+    : > "$log"
+    rm -f "$log.done"
+    PODIUM_RADIO_CANCEL=1 PODIUM_TEST_SLOW=1 menu "$keys" "$log" "$tmp/$uidir" ipod
+    grep -qx "$verb" "$log" || fail "$heading never reached the ctl"
+    [ -s "$log.done" ] || fail "$heading was cancelled even though it cannot be cancelled"
+    line=$(grep -F "$heading" "$tmp/$uidir/busy.txt" 2>/dev/null | tail -1)
+    [ -n "$line" ] || fail "$heading page was not drawn"
+    case "$line" in *cancel*) fail "$heading offered a cancel instruction" ;; esac
+done
+pass "restart, shut down and power off show no cancel hint and cannot be cancelled"
 
 # Development is nested under Advanced: Quick Menu > Advanced > Development >
 # Microphone source > Bluetooth calls the ctl. There is no duplicate SSH or

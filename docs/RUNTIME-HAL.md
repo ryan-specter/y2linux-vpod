@@ -496,8 +496,19 @@ The front end lights the panel only when the guest cannot: a button press on a
 locked, dark screen lights the guest's last frame so the owner can see the
 screensaver, and the press is swallowed (with its repeats and release) so the
 guest does not dismiss it. The wheel never wakes a locked screen. The wake uses
-the guest's last nonzero brightness and the guest's own backlight timeout once
-learned (5 s until then).
+the guest's brightness setting (never its idle dim) and the guest's own
+backlight timeout once learned (5 s until then).
+
+**Brightness belongs to the guest.** The front end stores
+`/data/iridium/backlight-level` only when the guest's level settles after the
+owner's own key or wheel input, and only after the boot session has settled
+(5 s). The guest's boot level, fade steps and its idle dim (OSOS level 3) are
+never stored. The front end's last-level state also ignores a drop with no
+owner input, so a dark-screen wake, a host menu and a guest restart light the
+panel at the guest's brightness setting, never at the dim. The guest's own
+Preferences keep brightness and the backlight timer across restarts;
+`iridium-profile` never overlays an older profile copy on a newer drive
+Preferences or Rockbox config (see STORAGE.md).
 
 On an unlocked guest, any button or wheel input wakes the panel at once and
 also goes to the guest, as on a real iPod. The guest's rising backlight level

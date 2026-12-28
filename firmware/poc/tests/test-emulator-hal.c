@@ -351,6 +351,7 @@ static void reset_state(void)
     swallow_wake_release = 0;
     swallow_wake_code = 0;
     hal_last_power_ms = -1000000;
+    hal_input_ms = 0;
     g_last_input_s = 0;
     g_key_synthetic = 0;
     g_rt.started = 1;
@@ -1336,16 +1337,53 @@ static void test_host_power_inheritance(void)
         exit(1);
     }
 
-    /* A bright change that stays put is stored once it settles. */
+    /* A settled change after the owner's own input is the new brightness
+     * setting. The guest's idle dim (3) arrives with no input and must not
+     * replace it, and a host wake must light the setting, not the dim. */
     reset_state();
-    set_backlight(0);
+    unlink(T_LEVEL);
+    set_backlight(16);
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 16;
+    hal.last_level = 16;
+    hal.guest_lit = 1;
+    hal.guest_lit_at_ms = g_fake_ms;
+    hal.bl_lit_ms = g_fake_ms;
+    advance_ms(BL_SESSION_BOOT_MS + 100);
+    hal_poll(&g_rt);                        /* boot session baselined at 16 */
+    if (read_int_file(T_LEVEL) != -1) {
+        printf("FAIL: boot brightness was stored as a change (%d)\n", read_int_file(T_LEVEL));
+        exit(1);
+    }
+    send_key(KEY_PLAYPAUSE, 1);             /* the owner moves the brightness slider */
+    send_key(KEY_PLAYPAUSE, 0);
     hal_event(FRAMEOUT_EVENT_BACKLIGHT, 19);
-    advance_ms(800);
+    advance_ms(BL_SETTLE_MS + 100);
     hal_poll(&g_rt);
     if (read_int_file(T_LEVEL) != 19) {
         printf("FAIL: guest brightness was not stored (%d)\n", read_int_file(T_LEVEL));
         exit(1);
     }
+    /* Idle dim to 3 with no input: the panel dims, the setting does not. */
+    advance_ms(BL_INPUT_MS + 100);
+    hal_event(FRAMEOUT_EVENT_BACKLIGHT, 3);
+    advance_ms(BL_SETTLE_MS + 100);
+    hal_poll(&g_rt);
+    if (read_int_file(T_LEVEL) != 19 || hal.last_level != 19) {
+        printf("FAIL: idle dim replaced the brightness setting (%d, last %u)\n",
+               read_int_file(T_LEVEL), hal.last_level);
+        exit(1);
+    }
+    expect_backlight(3, "the guest idle dim is shown");
+    hal.dark = 1;
+    hal.guest_level = 0;
+    hal.held = 1;
+    set_backlight(0);
+    send_key(KEY_ENTER, 1);
+    hal_poll(&g_rt);
+    expect_backlight(19, "dark wake uses the brightness setting, not the dim");
+    send_key(KEY_ENTER, 0);
 
     /* A new guest start loads both inherited values. */
     hal_hold_reset();
