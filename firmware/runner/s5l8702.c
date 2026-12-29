@@ -1281,7 +1281,7 @@ static int s5l_host_battery(int *percent, char *state) {
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
             {
-                int anchor = podium_full_anchor(battery, test_path);
+                int anchor = podium_full_anchor(battery);
                 int shown = podium_full_scaled(pct, anchor);
 
                 /* Classic charge UI 0x080498b8 returns Charged (3) when

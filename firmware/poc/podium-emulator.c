@@ -3357,7 +3357,7 @@ static int platform_battery(int *percent, char *state)
         *state = 'r';
     char *vv = strstr(battery, "\"voltage_uv\":");
     int uv = vv ? atoi(vv + strlen("\"voltage_uv\":")) : -1;
-    int anchor = podium_full_anchor(battery, 0);
+    int anchor = podium_full_anchor(battery);
     /* The platform's JSON can lag a cable change. The live cable state owns
      * the charging letter: unplugged is on battery, cable with no charging
      * status is external power resting. */

@@ -16,7 +16,7 @@
 /* Returns the finish anchor (80..100), or 0 when absent, invalid, in a
  * hermetic test without an explicit anchor override, or when battery already
  * carries its own numeric anchor_percent. */
-static inline int podium_full_anchor(const char *battery, int hermetic_test)
+static inline int podium_full_anchor(const char *battery)
 {
     const char *p = battery ? strstr(battery, "\"anchor_percent\":") : NULL;
     const char *path;
@@ -38,7 +38,7 @@ static inline int podium_full_anchor(const char *battery, int hermetic_test)
     if (!path || !*path) {
         const char *pj = getenv("PODIUM_POWER_JSON");
         const char *ij = getenv("IRIDIUM_POWER_JSON");
-        if (hermetic_test || (pj && *pj) || (ij && *ij))
+        if ((pj && *pj) || (ij && *ij))
             return 0;                   /* hermetic test: no host anchor file */
         path = "/data/podium/full-anchor";
     }
