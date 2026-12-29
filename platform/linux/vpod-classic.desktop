@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=vPod
+Comment=iPod Classic emulator
+Exec=vpod-host
+Terminal=false
+Categories=AudioVideo;Audio;Player;
