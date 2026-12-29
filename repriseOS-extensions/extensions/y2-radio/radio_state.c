@@ -112,7 +112,32 @@ void y2_radio_parse(const char *reply, struct y2_radio_state *state)
 
 int y2_radio_active(const struct y2_radio_state *state)
 {
-    return state && state->available && state->jack && same(state->mode, "alt");
+    return state && state->available && state->jack &&
+           (same(state->mode, "on") || same(state->mode, "alt"));
+}
+
+/* The Main Menu pane caption: the tuned frequency only in FM mode On (Alt
+ * runs the tuner with the guest stopped, so it has no frequency to show).
+ * Returns 1 and copies `plain` when the caption is shown. */
+int y2_radio_pane_caption(const struct y2_radio_state *state, const char *plain,
+                          char *out, unsigned capacity)
+{
+    unsigned i = 0;
+
+    if (!out || !capacity)
+        return 0;
+    out[0] = 0;
+    if (!state || !y2_radio_active(state) || !same(state->mode, "on"))
+        return 0;
+    if (state->khz < 87500 || state->khz > 108000)
+        return 0;
+    if (plain)
+        while (plain[i] && i + 1 < capacity) {
+            out[i] = plain[i];
+            i++;
+        }
+    out[i] = 0;
+    return i > 0;
 }
 
 void y2_radio_format_khz(int khz, int unit, char *out, unsigned capacity)

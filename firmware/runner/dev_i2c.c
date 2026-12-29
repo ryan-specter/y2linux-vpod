@@ -343,8 +343,6 @@ static int host_battery(int *percent, char *state) {
     static char json[4096];
     char buf[64];
     const char *v, *battery = NULL;
-    const char *envp = getenv("PODIUM_POWER_JSON");
-    int test_path = envp && *envp;
 
     /* The level comes from the platform's gauge with the cable in or out: a
      * running battery has to be seen going down. Without the gauge, the
@@ -371,7 +369,7 @@ static int host_battery(int *percent, char *state) {
      * scales down from the anchor as the gauge falls. It scales the percent
      * after the state, so it never makes a charging cable Charged. */
     if (battery)
-        *percent = podium_full_scaled(*percent, podium_full_anchor(battery, test_path));
+        *percent = podium_full_scaled(*percent, podium_full_anchor(battery));
     return 0;
 }
 

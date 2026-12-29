@@ -460,6 +460,19 @@ int acc_capture_frame(int16_t frame[2]) {
     return 1;
 }
 
+/* The 3.5 mm plug is the FM antenna. Close the tuner capture source as soon
+ * as it leaves, even when the guest has stopped reading the capture input
+ * (a paused Radio screen no longer calls acc_refresh): otherwise the arecord
+ * child keeps the FM capture PCM open and the tuner audio path alive. */
+void acc_jack_guard(void) {
+    if (dock_jack())
+        return;
+    if (acc.kind == ACC_FM) {
+        close_source();
+        acc.tried = -1;
+    }
+}
+
 unsigned acc_fm_khz(void) {
     acc_refresh();
     return acc.fm_khz;

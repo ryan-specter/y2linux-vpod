@@ -55,6 +55,8 @@ run_ctl() {          # run_ctl MODE VERB [ARG...]
     PODIUM_FM_SYSFS="$tmp/fm" \
     PODIUM_FM_MODE_FILE="$tmp/fm-mode" PODIUM_FM_FREQ_FILE="$tmp/fm-freq" \
     PODIUM_FM_STATIONS_FILE="$tmp/fm-stations" PODIUM_FM_REQUEST="$tmp/fm-request" \
+    PODIUM_FM_LOCATION_FILE="$tmp/fm-location" PODIUM_FM_ONLINE_OFFLINE=1 \
+    PODIUM_POWER_QUICK_MENU_FILE="$tmp/power-quick-menu" \
     PODIUM_MIC_WATCH_DISABLE=1 PODIUM_MIC_WATCH_PID="$tmp/mic-watch.pid" \
     PATH="$tmp/bin:$PATH" \
         "$ctlsh" "$@"
@@ -140,10 +142,22 @@ pass "ctl state and capability gating"
 
 # FM broker modes: canonical off/on/alt, the old native/iridium values, the
 # Radio Remote follow the mode, and fm-open is gated on alt + jack + tuner.
+# The iPod software defaults to On whenever a plug is in the 3.5mm jack; the
+# first fm-state keeps the emulated Radio Remote withdrawn (the Y2 Radio
+# extension opens Apple's Radio screen through its tuner hooks), and On never
+# attaches the remote.
+rm -f "$tmp/fm-mode" "$tmp/acc/fm"
 run_ctl ipod fm-mode > "$tmp/fm-mode.txt" || fail "fm-mode read failed"
-grep -qx "off" "$tmp/fm-mode.txt" || fail "iPod default FM mode is not Off"
+grep -qx "on" "$tmp/fm-mode.txt" || fail "iPod default FM mode is not On"
 run_ctl rockbox fm-mode > "$tmp/fm-mode-rb.txt" || fail "fm-mode read failed for Rockbox"
 grep -qx "alt" "$tmp/fm-mode-rb.txt" || fail "Rockbox default FM mode is not Alt"
+run_ctl ipod fm-mode > /dev/null || fail "fm-mode read failed after default On"
+PODIUM_DOCK_JACK=1 run_ctl ipod fm-state > "$tmp/fm-state-default.txt" || fail "fm-state failed at default On"
+grep -qx "mode	on" "$tmp/fm-state-default.txt" || fail "fm-state did not report default On"
+[ "$(sed -n 1p "$tmp/acc/fm")" = on ] || fail "default On did not attach the Radio Remote"
+PODIUM_DOCK_JACK=0 run_ctl ipod fm-state > "$tmp/fm-state-nojack.txt" || fail "fm-state failed with the plug pulled"
+[ "$(sed -n 1p "$tmp/acc/fm")" = off ] || fail "pulling the jack did not withdraw the Radio Remote"
+[ "$(sed -n 2p "$tmp/acc/fm")" = 98500 ] || fail "default On lost the frequency line"
 rm -f "$tmp/acc/fm" "$tmp/fm-request"
 PODIUM_DOCK_JACK=1 run_ctl ipod fm-mode on > "$tmp/fm-on.txt" || fail "fm-mode on failed"
 grep -qx "mode	on" "$tmp/fm-on.txt" || fail "fm-mode on did not report On"
@@ -169,6 +183,7 @@ grep -q "^error" "$tmp/fm-open-nojack.txt" || fail "the no-jack fm-open refusal 
 PODIUM_DOCK_JACK=1 run_ctl ipod fm-open > "$tmp/fm-open.txt" || fail "fm-open failed in Alt with headphones"
 grep -qx "ok" "$tmp/fm-open.txt" || fail "fm-open did not answer ok"
 [ -e "$tmp/fm-request" ] || fail "fm-open did not create the FM request"
+# Old values native/iridium still map cleanly; bogus rejected.
 printf 'native\n' > "$tmp/fm-mode"
 run_ctl ipod fm-state > "$tmp/fm-old-on.txt" || fail "fm-state failed on old native value"
 grep -qx "mode	on" "$tmp/fm-old-on.txt" || fail "old native value did not read as On"
@@ -177,6 +192,26 @@ run_ctl ipod fm-state > "$tmp/fm-old-alt.txt" || fail "fm-state failed on old ir
 grep -qx "mode	alt" "$tmp/fm-old-alt.txt" || fail "old iridium value did not read as Alt"
 run_ctl ipod fm-mode bogus >/dev/null 2>&1 && fail "fm-mode accepted an unknown mode"
 pass "FM broker modes, Radio Remote gating and fm-open validation"
+
+# Online station info location & Hold Power for Quick Menu toggle.
+run_ctl ipod fm-location > "$tmp/fm-loc-def.txt" || fail "fm-location default read failed"
+grep -qx "auto" "$tmp/fm-loc-def.txt" || fail "fm-location did not default to auto"
+run_ctl ipod fm-location "London, GB" > "$tmp/fm-loc-set.txt" || fail "fm-location set failed"
+grep -qx "location	London, GB" "$tmp/fm-loc-set.txt" || fail "fm-location did not store custom location"
+run_ctl ipod fm-location off > /dev/null || fail "fm-location off failed"
+[ "$(run_ctl ipod fm-location)" = off ] || fail "fm-location did not read off"
+if run_ctl ipod fm-location-search London > "$tmp/fm-lsearch.txt" 2>&1; then
+    fail "fm-location-search worked without a network"
+fi
+grep -q "No internet connection" "$tmp/fm-lsearch.txt" ||
+    fail "fm-location-search offline error mismatch: $(cat "$tmp/fm-lsearch.txt")"
+run_ctl ipod power-quick-menu > "$tmp/pqm-def.txt" || fail "power-quick-menu default read failed"
+grep -qx "on" "$tmp/pqm-def.txt" || fail "power-quick-menu did not default to on"
+run_ctl ipod power-quick-menu off > /dev/null || fail "power-quick-menu off failed"
+[ "$(run_ctl ipod power-quick-menu)" = off ] || fail "power-quick-menu did not read off"
+run_ctl ipod power-quick-menu on > /dev/null || fail "power-quick-menu on failed"
+run_ctl ipod power-quick-menu bogus >/dev/null 2>&1 && fail "power-quick-menu accepted invalid value"
+pass "fm-location and power-quick-menu settings"
 
 # The microphone accessory is always presentable: without any capture source it
 # still turns on (acc.c feeds silence) so the guest keeps Voice Memos. Device
@@ -227,7 +262,7 @@ acc-state) printf 'mic\toff\nfm\t%s\nfreq\t98500\nmic_source\t%s\n' "${PODIUM_TE
 fm-state)
     mode=${PODIUM_TEST_FM_MODE:-}
     if [ -z "$mode" ]; then
-        case "${PODIUM_TEST_GUEST:-rockbox}" in rockbox*) mode=alt;; *) mode=off;; esac
+        case "${PODIUM_TEST_GUEST:-rockbox}" in rockbox*) mode=alt;; *) mode=on;; esac
     fi
     jack=${PODIUM_TEST_JACK:-}
     if [ -z "$jack" ]; then
@@ -243,18 +278,34 @@ fm-jack)
 fm-mode)
     mode=${PODIUM_TEST_FM_MODE:-}
     if [ -z "$mode" ]; then
-        case "${PODIUM_TEST_GUEST:-rockbox}" in rockbox*) mode=alt;; *) mode=off;; esac
+        case "${PODIUM_TEST_GUEST:-rockbox}" in rockbox*) mode=alt;; *) mode=on;; esac
     fi
     printf '%s\n' "${2:-$mode}" ;;
+fm-location)
+    f="$PODIUM_TEST_LOG.fm-location"
+    if [ $# -ge 2 ]; then shift; printf '%s\n' "$*" > "$f"; echo ok
+    elif [ -f "$f" ]; then cat "$f"
+    else echo auto; fi ;;
+fm-location-search)
+    f="$PODIUM_TEST_LOG.fm-location-search"
+    if [ -f "$f" ]; then cat "$f"
+    else
+        printf 'London, England\tUnited Kingdom\tLondon, England, GB\n'
+        printf 'London, Ontario\tCanada\tLondon, Ontario, CA\n'
+    fi ;;
+fm-rds-lookup) echo ok ;;
 fm-stations|fm-scan) printf '95100\t-30\n102400\t-31\n' ;;
 fm-tune)   printf 'khz\t%s\nok\n' "${2:-0}" ;;
 fm-seek)   printf 'khz\t102400\nok\n' ;;
 fm-power|fm-open) echo ok ;;
 route)     printf 'speaker\n' ;;
-upscale|enhance)
+usb-state) printf 'ok\tcomputer\t%s\tipod\t0\n' "${PODIUM_TEST_USB:-guest}" ;;
+upscale|enhance|video-alt|power-quick-menu)
     f="$PODIUM_TEST_LOG.$1"
     if [ $# -ge 2 ]; then printf '%s\n' "$2" > "$f"; echo ok
-    else cat "$f" 2>/dev/null || echo off; fi ;;
+    elif [ -f "$f" ]; then cat "$f"
+    elif [ "$1" = video-alt ] || [ "$1" = power-quick-menu ]; then echo on
+    else echo off; fi ;;
 guest-restart|guest-stop|system-poweroff)
     [ -n "${PODIUM_TEST_SLOW:-}" ] && sleep 0.4
     printf 'done\n' >> "$PODIUM_TEST_LOG.done"
@@ -271,6 +322,15 @@ menu() {             # menu KEYS LOGFILE UIDIR GUEST [FM] [JACK] [FMMODE]
     PODIUM_RADIO_KEYS="$1" \
         "$tmp/podium-radio" ||
         fail "podium-radio exited non-zero for keys $1"
+}
+
+page() {             # page PAGE KEYS LOGFILE UIDIR GUEST [USB] [FMMODE]
+    PODIUM_RADIO_TEST="$4" PODIUM_RADIO_CTL="$tmp/ctl" PODIUM_TEST_LOG="$3" \
+    PODIUM_TEST_GUEST="$5" PODIUM_TEST_USB="${6:-guest}" \
+    PODIUM_TEST_FM_MODE="${7:-}" \
+    PODIUM_RADIO_KEYS="$2" \
+        "$tmp/podium-radio" "$1" ||
+        fail "podium-radio $1 exited non-zero for keys $2"
 }
 
 # Top page: FM Radio is row 0, USB row 1, Restart iPod, Shut Down iPod and Power Off Y2
@@ -395,6 +455,62 @@ grep -qx "usb-connect-now" "$tmp/log6h" || fail "without headphones the first ro
 grep -q "^acc-fm" "$tmp/log6h" && fail "the FM radio row was offered without headphones"
 pass "FM radio is hidden when no headphones are plugged in"
 
+# Settings > Guest Modes: one page for the FM, USB and Video Playback guest
+# modes. Each row shows the current mode and changes it through the same ctl
+# verbs as the Quick Menu (fm-mode) and the USB and Advanced pages
+# (usb-prefer, video-alt).
+mkdir -p "$tmp/uiGM1" "$tmp/uiGM2" "$tmp/uiGM3"
+: > "$tmp/logGM1"
+page guest-modes "sdsb" "$tmp/logGM1" "$tmp/uiGM1" ipod guest off
+grep -qx "fm-mode on" "$tmp/logGM1" || fail "Guest Modes FM Radio row did not set On"
+[ -s "$tmp/uiGM1/001.ppm" ] || fail "the Guest Modes page drew nothing"
+: > "$tmp/logGM2"
+page guest-modes "dsdsbb" "$tmp/logGM2" "$tmp/uiGM2" ipod guest
+grep -qx "usb-prefer linux" "$tmp/logGM2" || fail "Guest Modes USB row did not switch mode"
+: > "$tmp/logGM3"
+page guest-modes "ddsb" "$tmp/logGM3" "$tmp/uiGM3" ipod guest
+grep -qx "video-alt off" "$tmp/logGM3" || fail "Guest Modes Video Playback row did not switch"
+pass "Guest Modes changes FM, USB and Video Playback through the shared settings"
+
+# Online Station Info > Set Location: the search screen (magnifier keyboard),
+# the matching places list with "Search Again", then the pick is stored with
+# fm-location. Typing "am": Select on 'a', wheel twelve times to 'm', Select,
+# then sixteen times to Done, Select. Result row 0 is London, England, GB.
+mkdir -p "$tmp/uiFL1" "$tmp/uiFL2"
+: > "$tmp/logFL1"
+type_am="s$(printf 'dddddddddddd')s$(printf 'dddddddddddddddd')s"
+menu "sdddsds${type_am}s" "$tmp/logFL1" "$tmp/uiFL1" ipod off 1 off
+grep -qx "fm-location-search am" "$tmp/logFL1" ||
+    fail "the location search did not send the typed place name"
+[ "$(cat "$tmp/logFL1.fm-location" 2>/dev/null)" = "London, England, GB" ] ||
+    fail "picking the first place did not save it: $(cat "$tmp/logFL1.fm-location" 2>/dev/null)"
+[ -s "$tmp/uiFL1/001.ppm" ] || fail "the location search drew nothing"
+# One Down picks the second place, so the list is a real picker.
+: > "$tmp/logFL2"
+menu "sdddsds${type_am}ds" "$tmp/logFL2" "$tmp/uiFL2" ipod off 1 off
+[ "$(cat "$tmp/logFL2.fm-location" 2>/dev/null)" = "London, Ontario, CA" ] ||
+    fail "picking the second place did not save it: $(cat "$tmp/logFL2.fm-location" 2>/dev/null)"
+pass "Set Location searches for a place and saves the one picked from the list"
+
+# "Search Again" reopens the keyboard with the query kept; Done searches the
+# same name again, so the ctl is asked twice and a pick still saves.
+: > "$tmp/logFL3"
+type_done="$(printf 'd%.0s' $(seq 1 28))s"
+menu "sdddsds${type_am}dds${type_done}s" "$tmp/logFL3" "$tmp/uiFL1" ipod off 1 off
+[ "$(grep -c '^fm-location-search am$' "$tmp/logFL3")" -eq 2 ] ||
+    fail "Search Again did not run the search a second time: $(grep -c '^fm-location-search am$' "$tmp/logFL3")"
+[ "$(cat "$tmp/logFL3.fm-location" 2>/dev/null)" = "London, England, GB" ] ||
+    fail "picking a place after Search Again did not save it"
+
+# No matches: the notice is shown and the page returns to the keyboard; Back
+# leaves the picker without storing anything.
+: > "$tmp/logFL4"
+: > "$tmp/logFL4.fm-location-search"
+menu "sdddsds${type_am}sb" "$tmp/logFL4" "$tmp/uiFL1" ipod off 1 off
+grep -qx "fm-location-search am" "$tmp/logFL4" || fail "the empty search never reached the ctl"
+[ ! -e "$tmp/logFL4.fm-location" ] || fail "an empty search saved a location anyway"
+pass "Search Again repeats the query and an empty result saves nothing"
+
 # The question itself: Continue exits 0, Back exits 1. When the tuner is
 # already in Alt mode with the antenna jack in (the Y2 Radio extension calls
 # fm-open in that state) there is no "Switch to Alt mode?" question: the
@@ -421,21 +537,45 @@ if PODIUM_RADIO_TEST="$tmp/ui6c" PODIUM_RADIO_CTL="$tmp/ctl" \
 fi
 pass "the FM radio question takes yes and no and is skipped only when Alt, jack and tuner are ready"
 
-# The Iridium FM player: tune, then stop through the question. The stand-in
-# ctl answers the tuner verbs, so the whole flow runs without sound hardware.
+# The Iridium FM player: a redraw of Apple's OSOS 2.0.5 Radio screen. The
+# stand-in ctl answers the tuner verbs, so the whole flow runs without sound
+# hardware. Keys: d = wheel (volume in Default, +100 kHz in Tuning), s =
+# Center (opens/closes the dial), p = Play/Pause (tuner standby and wake),
+# R = hold Next (seek), w = timeout (a timed layout returns to Default),
+# b + s = Menu then confirm stop.
 mkdir -p "$tmp/ui6p"
 : > "$tmp/log6p"
+: > "$tmp/rds6p"
 PODIUM_RADIO_TEST="$tmp/ui6p" PODIUM_RADIO_CTL="$tmp/ctl" PODIUM_TEST_LOG="$tmp/log6p" \
-PODIUM_TEST_GUEST=rockbox PODIUM_TEST_JACK=1 PODIUM_RADIO_KEYS="rbs" \
+PODIUM_TEST_GUEST=ipod PODIUM_TEST_JACK=1 PODIUM_TEST_POWERED=1 PODIUM_TEST_FM_MODE=alt \
+PODIUM_RDS_FILE="$tmp/rds6p" PODIUM_FM_VOLUME_FILE="$tmp/fm-volume6p" \
+PODIUM_FM_PRESETS_FILE="$tmp/fm-presets6p" PODIUM_RADIO_KEYS="dwsdRppsbs" \
     "$tmp/podium-radio" --fm || fail "--fm exited non-zero"
 grep -qx "fm-power on" "$tmp/log6p" || fail "the FM player did not power the tuner on"
-grep -qx "fm-tune 96600" "$tmp/log6p" || fail "right did not tune up 100 kHz"
-grep -qx "fm-power off" "$tmp/log6p" || fail "the FM player did not power the tuner off"
+grep -qx "fm-tune 96600" "$tmp/log6p" || fail "the wheel in the tuning layout did not tune up 100 kHz"
+grep -qx "fm-power off" "$tmp/log6p" || fail "Play/Pause did not put the tuner in standby"
+grep -qx "fm-seek up" "$tmp/log6p" || fail "holding Next did not seek"
+[ "$(cat "$tmp/fm-volume6p" 2>/dev/null)" = 184 ] ||
+    fail "the wheel in the listening layout did not change and save the volume"
 set -- "$tmp/ui6p"/*.ppm
+[ "$#" -ge 4 ] || fail "the FM player drew too few frames"
 [ -s "$1" ] || fail "the FM player drew nothing"
-[ -s "$2" ] || fail "the FM player did not redraw after tuning"
-cmp -s "$1" "$2" && fail "tuning did not switch to the Classic tuning layout"
-pass "the FM player tunes and stops"
+cmp -s "$1" "$2" && fail "the wheel did not open the Volume layout"
+cmp -s "$1" "$4" && fail "Center did not open the Classic tuning layout"
+# With RDS the station name is the status-bar title and the RadioText fills
+# the bottom strip; the frame must differ from the no-RDS frame.
+mkdir -p "$tmp/ui6r"
+: > "$tmp/log6r"
+printf 'psn KQED\nrt KQED 88.5 FM\n' > "$tmp/rds6r"
+PODIUM_RADIO_TEST="$tmp/ui6r" PODIUM_RADIO_CTL="$tmp/ctl" PODIUM_TEST_LOG="$tmp/log6r" \
+PODIUM_TEST_GUEST=ipod PODIUM_TEST_JACK=1 PODIUM_TEST_POWERED=1 PODIUM_TEST_FM_MODE=alt \
+PODIUM_RDS_FILE="$tmp/rds6r" PODIUM_FM_VOLUME_FILE="$tmp/fm-volume6r" \
+PODIUM_FM_PRESETS_FILE="$tmp/fm-presets6r" PODIUM_RADIO_KEYS="bs" \
+    "$tmp/podium-radio" --fm || fail "--fm exited non-zero with RDS"
+set -- "$tmp/ui6r"/*.ppm
+[ -s "$1" ] || fail "the FM player drew nothing with RDS"
+cmp -s "$tmp/ui6p/001.ppm" "$1" && fail "RDS did not change the Radio screen"
+pass "the FM player mirrors the OSOS Radio screen: volume, tuning, seek, standby and RDS"
 
 # Restart iPod and Shut Down iPod are on the top page. Both ask first, then send
 # their verb. Shutting down also closes the menu so the selector can own the
@@ -495,5 +635,16 @@ menu "dddddddddddsddsusddsb" "$tmp/log12" "$tmp/ui12" ipod
 grep -qx "enhance on" "$tmp/log12" || fail "Image enhancement did not toggle from off to on"
 grep -qx "upscale on" "$tmp/log12" || fail "Upscaling did not toggle from off to on"
 pass "menu toggles upscaling and image enhancement from off to on"
+
+# Unlock row appears at the top of the Quick Menu when guest-hold is 1, and
+# selecting it writes the unlock request file and exits the menu.
+mkdir -p "$tmp/ui13"
+: > "$tmp/log13"
+printf '1\n' > "$tmp/guest-hold"
+rm -f "$tmp/guest-unlock"
+PODIUM_GUEST_HOLD_FILE="$tmp/guest-hold" PODIUM_GUEST_UNLOCK_FILE="$tmp/guest-unlock" \
+    menu "s" "$tmp/log13" "$tmp/ui13" ipod
+[ -f "$tmp/guest-unlock" ] || fail "Unlock row did not write guest-unlock when guest-hold is 1"
+pass "Quick Menu shows Unlock at the top when locked and requests unlock"
 
 echo "test-present: ok"

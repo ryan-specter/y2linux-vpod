@@ -1281,7 +1281,7 @@ static int s5l_host_battery(int *percent, char *state) {
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
             {
-                int anchor = podium_full_anchor(battery, test_path);
+                int anchor = podium_full_anchor(battery);
                 int shown = podium_full_scaled(pct, anchor);
 
                 /* Classic charge UI 0x080498b8 returns Charged (3) when
@@ -6865,6 +6865,8 @@ void s5l8702_tick(uint64_t now_us) {
     if (now_us - fm_guard_us >= 200000ull) {
         fm_guard_us = now_us;
         fm_audio_guard();
+        acc_jack_guard();
+        dock_jack_guard();
     }
     if (vpu_busy) {
         int bad;

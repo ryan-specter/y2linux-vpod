@@ -22,9 +22,15 @@ struct y2_radio_state {
  * never by line number. */
 void y2_radio_parse(const char *reply, struct y2_radio_state *state);
 
-/* True only when the host has the tuner, a plug in the 3.5 mm jack and FM
- * mode Alt. */
+/* True when the host has the tuner, a plug in the 3.5 mm jack and FM mode
+ * On or Alt. */
 int y2_radio_active(const struct y2_radio_state *state);
+
+/* The Main Menu pane caption: the plain tuned frequency while FM mode is On,
+ * and blank in Alt mode, without a tuner, without a jack or with no valid
+ * frequency. Returns 1 and fills `out` when a caption shows. */
+int y2_radio_pane_caption(const struct y2_radio_state *state, const char *plain,
+                          char *out, unsigned capacity);
 
 /* "106.4 MHz" with `unit` true, or "106.4" without. `khz` is 87500..108000. */
 void y2_radio_format_khz(int khz, int unit, char *out, unsigned capacity);

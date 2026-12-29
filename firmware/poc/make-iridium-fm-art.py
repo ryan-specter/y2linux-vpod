@@ -61,6 +61,10 @@ LAYOUT = {
     "VOLUME_H": 7,
     "VOL_LEFT_X": 40,        # Radio_VolumeLeft_ImageView 0x0dad0abb
     "VOL_LEFT_Y": 215,
+    "VOL_RIGHT_X": 260,      # Radio_VolumeRight_ImageView 0x0dad0abc, right-anchored y=213
+    "VOL_RIGHT_Y": 212,
+    "PAUSE_X": 266,          # pause glyph centred in the 20x16 status signal slot (263,3)
+    "PAUSE_Y": 3,
     "MENU_ICON_X": 174,      # RadioIcon_Template 0x0dad079a views
     "MENU_ICON_Y": 61,
     "MENU_FREQ_X": 226,
@@ -329,6 +333,39 @@ def main() -> int:
     out += [f"#define IR_FM_SCAN_W {sw}", f"#define IR_FM_SCAN_H {sh}", "#define IR_FM_SCAN_FRAMES 7",
             arr_u16("IR_FM_SCAN", scan_px), arr_u8("IR_FM_SCAN_A", scan_al), ""]
 
+    # Paused status glyph: NowPlaying_White_Pause_Image (14x16) as a white mask.
+    e, rgba = load_bitmap("NowPlaying_White_Pause_Image", fw, by_name)
+    w, h = e["width"], e["height"]
+    assert (w, h) == (14, 16)
+    out += [f"#define IR_FM_PAUSE_W {w}", f"#define IR_FM_PAUSE_H {h}",
+            arr_u8("IR_FM_PAUSE_A", [rgba[i + 3] for i in range(0, len(rgba), 4)]), ""]
+
+    # Volume bar speaker icons: System_Overlay_VolumeLeft_Image (15x13) and
+    # System_Overlay_VolumeRight_Image (19x17), RGBA.
+    for nm, macro, dims in (("System_Overlay_VolumeLeft_Image", "IR_FM_VOL_LEFT", (15, 13)),
+                            ("System_Overlay_VolumeRight_Image", "IR_FM_VOL_RIGHT", (19, 17))):
+        e, rgba = load_bitmap(nm, fw, by_name)
+        w, h, px, al = split(e, rgba)
+        assert (w, h) == dims, (nm, w, h)
+        out += [f"#define {macro}_W {w}", f"#define {macro}_H {h}",
+                arr_u16(macro, px), arr_u8(macro + "_A", al), ""]
+
+    # Progress bar (ViewType_Progress) pieces: the dark track and white fill
+    # from NowPlaying_ProgressBar_* and NowPlaying_ProgressFill_*.
+    for nm, macro, dims in (
+        ("NowPlaying_ProgressBar_LeftEndcap_Image", "IR_FM_PB_TRACK_L", (12, 7)),
+        ("NowPlaying_ProgressBar_Growth_Image", "IR_FM_PB_TRACK_G", (5, 7)),
+        ("NowPlaying_ProgressBar_RightEndcap_Image", "IR_FM_PB_TRACK_R", (12, 7)),
+        ("NowPlaying_ProgressFill_LeftEndcap_Image", "IR_FM_PB_FILL_L", (3, 7)),
+        ("NowPlaying_ProgressFill_Growth_Image", "IR_FM_PB_FILL_G", (2, 7)),
+        ("NowPlaying_ProgressFill_RightEndcap_Image", "IR_FM_PB_FILL_R", (4, 7)),
+    ):
+        e, rgba = load_bitmap(nm, fw, by_name)
+        w, h, px, al = split(e, rgba)
+        assert (w, h) == dims, (nm, w, h)
+        out += [f"#define {macro}_W {w}", f"#define {macro}_H {h}",
+                arr_u16(macro, px), arr_u8(macro + "_A", al), ""]
+
     for nm, macro, dims in (
         ("Radio_Preset_Image", "IR_FM_PRESET", (11, 11)),
         ("Radio_Current_Image", "IR_FM_CURRENT", (2, 36)),
@@ -410,12 +447,13 @@ def main() -> int:
             glyphs.append((e["width"], e["height"], rgba))
         total_w = sum(g[0] for g in glyphs)
         em, rmhz = load_bitmap("Radio_MHz_Image", fw, by_name)
-        combined_w = total_w + 4 + em["width"]
+        combined_w = total_w + 2 + em["width"]
         x = (320 - combined_w) // 2
         for gw, gh, grgba in glyphs:
             cv.draw_rgba(x, LAYOUT["DIGITS_Y"], gw, gh, grgba)
             x += gw
-        cv.draw_rgba(x + 4, LAYOUT["DIGITS_Y"] + 52, em["width"], em["height"], rmhz)
+        # Solid digit baseline is row 52, solid MHz baseline is row 21 (52 - 21 = 31).
+        cv.draw_rgba(x + 2, LAYOUT["DIGITS_Y"] + 31, em["width"], em["height"], rmhz)
         return total_w
 
     # 1. Default listening screen (Radio_Screen_Default / SLyt 0x0dad0abf)
@@ -435,8 +473,6 @@ def main() -> int:
     ep, rp = load_bitmap("Radio_Preset_Image", fw, by_name)
     for px in (40, 238):
         cv.draw_rgba(px, LAYOUT["TICKS_Y"] + 14, 11, 11, rp)
-    draw_text(cv, 34, LAYOUT["TICKS_Y"] + 1, "88.5", scale=1)
-    draw_text(cv, 232, LAYOUT["TICKS_Y"] + 1, "106.4", scale=1)
     ec, rc = load_bitmap("Radio_Current_Image", fw, by_name)
     cv.draw_rgba(160, LAYOUT["DIAL_Y"], 2, 36, rc)
     escan, rscan = load_bitmap("Radio_Scanning_1_Image", fw, by_name)

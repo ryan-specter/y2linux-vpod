@@ -130,7 +130,7 @@ static __attribute__((unused)) void ir_osos_battery_state(int *pct, int *mark)
      * full latch, the finish mark, or a raw 100 % on a charge source. */
     int raw_pct = *pct;
     if (!full && !finish)
-        *pct = podium_full_scaled(*pct, podium_full_anchor(b, 0));
+        *pct = podium_full_scaled(*pct, podium_full_anchor(b));
     if (full || finish) {
         *pct = 100;
         *mark = IR_BATT_PLUG;

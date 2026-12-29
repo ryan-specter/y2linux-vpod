@@ -112,6 +112,23 @@ static void role_tick(void) {
     dock_poll();
 }
 
+/* Put the owner's USB presentation choice (podium-usbd's PRESENT_FILE) into a
+ * fixture file: "charge", "computer" or "" (empty: the default role). */
+static void set_usb_present(const char *mode) {
+    static char path[420];
+    FILE *f;
+
+    if (!path[0])
+        snprintf(path, sizeof path, "%s/usb-present", dir);
+    setenv("PODIUM_PRESENT_FILE", path, 1);
+    f = fopen(path, "w");
+    if (!f) fail("cannot write the usb-present fixture");
+    else {
+        if (mode && *mode) fprintf(f, "%s\n", mode);
+        fclose(f);
+    }
+}
+
 static void digest(const char *text, unsigned v) {
     fprintf(stderr, "test-dock: %s (%u) ok\n", text, v);
 }
@@ -278,23 +295,22 @@ static void expect_tuner_caps(const char *what) {
     }
     caps = ((unsigned)data[0] << 24) | ((unsigned)data[1] << 16) |
            ((unsigned)data[2] << 8) | data[3];
-    if (caps != 0x07050302u) {
+    if (caps != 0x070d0302u) {
         fprintf(stderr, "test-dock: %s caps %08x\n", what, caps);
         fail("the radio-capability surface changed");
     }
+    if (data[4] != 0x01 || data[5] != 0x00)
+        fail("RetTunerCaps reserved bytes are not 0x01/0x00");
 }
 
-/* The complete identity a retail or RepriseOS guest consumes: StartIDPS,
- * IdentifyDeviceLingoes (mask 0x8D, options 0x0E, device ID 3), EndIDPS and
- * the RF Tuner capability word. */
+/* The complete identity a retail or RepriseOS guest consumes: the Apple
+ * Radio Remote's own IdentifyDeviceLingoes (mask 0x8D, options 0x0E, device
+ * ID 3), with no IDPS wrapper, and the RF Tuner capability word. */
 static void expect_remote_identity(const char *what) {
     uint8_t data[256];
     unsigned n;
 
-    if (!expect(0x00, 0x38, what, data, &n)) return;
-    if (n != 2 || data[0] != 0) fail("StartIDPS fields");
-    guest_ack(0x00, 0x38);
-    if (!expect(0x00, 0x13, "IdentifyDeviceLingoes after StartIDPS", data, &n)) return;
+    if (!expect(0x00, 0x13, what, data, &n)) return;
     if (n != 12) fail("IdentifyDeviceLingoes length");
     else if (!(data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 0x8D))
         fail("IdentifyDeviceLingoes mask is not 0x8D");
@@ -302,8 +318,6 @@ static void expect_remote_identity(const char *what) {
              data[8] || data[9] || data[10] || data[11] != 0x03)
         fail("IdentifyDeviceLingoes options/device ID are not 0x0E/3");
     guest_ack(0x00, 0x13);
-    if (!expect(0x00, 0x3B, "EndIDPS", data, &n)) return;
-    if (n != 3 || data[2] != 0) fail("EndIDPS status");
     expect_tuner_caps("radio capability surface");
     digest(what, packets);
 }
@@ -368,7 +382,7 @@ static void test_usb_roles_and_transitions(void) {
     int i;
 
     write_state("fm", "on\n87600\n");
-    unsetenv("PODIUM_DOCK_JACK");
+    setenv("PODIUM_DOCK_JACK", "1", 1);
     set_usb_source("0", "[Unknown] SDP DCP CDP BrickID");
     bridge_claimed = 0;
     dock_reset();
@@ -381,6 +395,50 @@ static void test_usb_roles_and_transitions(void) {
     if (bridge_claimed || usb_bridge_role_start_allowed(1, cable_usb_insert_allowed()))
         fail("no host: the bridge claimed the USB port while the remote was presented");
     expect_remote_identity("no-host radio remote identity");
+
+    /* A computer's data-capable port (CDP) in the charge-only USB role: the
+     * Y2 only charges, so the remote stays presented and the guest can show
+     * charging and the Radio row together. */
+    set_usb_source("1", "[CDP] SDP DCP CDP BrickID");
+    set_usb_present("charge");
+    role_tick();
+    bridge_step();
+    if (!dock_presented() || !cable_accessory_present())
+        fail("charge-only USB role withdrew the radio remote on a CDP port");
+    if (cable_role() != CABLE_ROLE_CHARGER)
+        fail("charge-only USB role on CDP is not the charger role");
+    if (bridge_claimed || usb_bridge_role_start_allowed(1, cable_usb_insert_allowed()))
+        fail("charge-only USB role on CDP claimed the USB port");
+    expect_tuner_caps("charge-only role live radio caps on CDP");
+    /* The default USB role (computer) on the same CDP port withdraws the
+     * remote so the guest's USB stack can own the port. */
+    set_usb_present("computer");
+    role_tick();
+    bridge_step();
+    expect_withdrawn("the default USB role let CDP keep the radio remote");
+    for (i = 0; i < 6 && !bridge_claimed; i++) {
+        role_tick();
+        bridge_step();
+    }
+    if (!bridge_claimed)
+        fail("the default USB role never gave CDP the USB port");
+    /* Back to charge-only with the bridge open: the bridge is still stopping,
+     * so the remote waits; once podium-usbd has withdrawn the bridge the
+     * remote returns while the cable stays in. */
+    set_usb_present("charge");
+    set_usb_source("1", "[CDP] SDP DCP CDP BrickID");
+    role_tick();
+    if (dock_presented() || cable_accessory_present())
+        fail("the remote returned before the open bridge stopped");
+    bridge_claimed = 0;                  /* podium-usbd withdrew the bridge */
+    for (i = 0; i < 6 && !cable_accessory_present(); i++) {
+        role_tick();
+        bridge_step();
+    }
+    if (!dock_presented() || !cable_accessory_present())
+        fail("charge-only did not restore the radio remote on CDP after the bridge");
+    expect_remote_identity("charge-only radio remote identity on CDP after bridge");
+    set_usb_present("");
 
     /* Charge-only DCP: the live accessory stays; the port stays free. */
     set_usb_source("1", "[DCP] SDP DCP CDP BrickID");
@@ -478,9 +536,9 @@ static void test_usb_roles_and_transitions(void) {
     }
     if (!dock_presented() || !cable_accessory_present())
         fail("the remote did not return after the second host");
-    if (!expect(0x00, 0x38, "StartIDPS before mid-identification withdraw", data, &n)) return;
-    if (n != 2 || data[0] != 0)
-        fail("StartIDPS fields before mid-identification withdraw");
+    if (!expect(0x00, 0x13, "Identify before mid-identification withdraw", data, &n)) return;
+    if (n != 12 || data[3] != 0x8D)
+        fail("Identify fields before mid-identification withdraw");
     /* Send a partial guest frame, then the host arrives before identification ends. */
     dock_guest_byte(0xFF);
     dock_guest_byte(0x55);
@@ -547,13 +605,10 @@ static void test_identification(void) {
     dock_poll();
     if (!dock_presented()) fail("the FM row is on: not presented");
 
-    /* The accessory starts with StartIDPS; its transaction ID opens at 1. */
-    if (expect(0x00, 0x38, "StartIDPS", data, &n)) {
-        if (n != 2 || data[0] != 0 || data[1] != 1) fail("StartIDPS's transaction ID");
-    }
-    guest_ack(0x00, 0x38);
-    /* The ACK advances the step: the lingos, with General and RF Tuner in
-     * the mask and no authentication (there is no Apple chip here). The
+    /* The Apple Radio Remote identifies with IdentifyDeviceLingoes alone:
+     * mask 0x8D (General + Simple Remote + Display Remote + RF Tuner),
+     * options 0x0E (authenticate immediately, intermittent high power) and
+     * device ID 3. No StartIDPS/EndIDPS: the real remote predates IDPS. The
      * payload is the mask first — a transaction prefix would shift it and a
      * device reads the mask's last byte for its mode bits. */
     if (expect(0x00, 0x13, "IdentifyDeviceLingoes", data, &n)) {
@@ -565,10 +620,9 @@ static void test_identification(void) {
             fail("the authentication option and device ID are not the radio remote's");
     }
     guest_ack(0x00, 0x13);
-    /* The ACK completes the identification. */
-    if (expect(0x00, 0x3B, "EndIDPS", data, &n)) {
-        if (n != 3 || data[2] != 0) fail("EndIDPS's status");
-    }
+    /* The ACK completes the identification: no IDPS wrapper follows. */
+    if (recv_packet(&data[0], &data[1], data + 2, &n))
+        fail("the radio remote's Identify was wrapped in IDPS");
     /* The lingo versions the firmware may ask for. */
     guest_send(0x00, 0x0F, (uint8_t[]){ 0x07 }, 1);
     if (expect(0x00, 0x10, "ReturnLingoProtocolVersion", data, &n)) {
@@ -582,9 +636,8 @@ static void test_identification(void) {
     digest("identification", packets);
 }
 
-/* A booting guest (or one whose parser refuses IDPS) drops the first
- * identification. The accessory retries it, then falls back to a plain
- * IdentifyDeviceLingoes until the guest answers, and stops once it does. */
+/* A booting guest drops the first identification. The accessory repeats
+ * IdentifyDeviceLingoes once a second until the guest answers, then stops. */
 static void test_legacy_identification(void) {
     uint8_t data[256];
     unsigned n;
@@ -593,22 +646,22 @@ static void test_legacy_identification(void) {
     dock_reset();
     guest_configure();
     dock_poll();
-    if (!expect(0x00, 0x38, "StartIDPS before retry", data, &n)) return;
-    /* No ACK: the timed steps go on. */
-    usleep(380000);
-    dock_poll();
-    if (!expect(0x00, 0x13, "Identify after StartIDPS timeout", data, &n)) return;
-    usleep(380000);
-    dock_poll();
-    if (!expect(0x00, 0x3B, "EndIDPS after Identify timeout", data, &n)) return;
-    usleep(1050000);
-    dock_poll();
-    if (!expect(0x00, 0x13, "legacy Identify after silent guest", data, &n)) return;
+    if (!expect(0x00, 0x13, "Identify before retry", data, &n)) return;
     if (n != 12 || data[3] != 0x8D || data[7] != 0x0E || data[11] != 0x03)
-        fail("the legacy Identify is not the radio remote's identity");
+        fail("the Identify is not the radio remote's identity");
+    /* No ACK: the timed retry goes out after a second, never an IDPS step. */
+    usleep(380000);
+    dock_poll();
+    if (recv_packet(&data[0], &data[1], data + 2, &n))
+        fail("the Identify was retried before a second passed");
+    usleep(720000);
+    dock_poll();
+    if (!expect(0x00, 0x13, "Identify retry after a silent guest", data, &n)) return;
+    if (n != 12 || data[3] != 0x8D || data[7] != 0x0E || data[11] != 0x03)
+        fail("the Identify retry is not the radio remote's identity");
     guest_ack(0x00, 0x13);
     if (recv_packet(&data[0], &data[1], data + 2, &n))
-        fail("the legacy Identify was answered with EndIDPS");
+        fail("the Identify was answered with an IDPS packet");
     /* The guest's first command is answered; no more Identify retries. */
     guest_send(0x00, 0x14, NULL, 0);
     if (!expect(0x00, 0x15, "RetDevAuthenticationInfo", data, &n)) return;
@@ -617,31 +670,29 @@ static void test_legacy_identification(void) {
     if (recv_packet(&data[0], &data[1], data + 2, &n))
         fail("the accessory kept identifying after the guest answered");
 
-    /* A guest that NACKs EndIDPS gets a legacy Identify at once. */
+    /* A guest that NACKs Identify gets another Identify after a second, and
+     * never an EndIDPS. */
     dock_reset();
     guest_configure();
     dock_poll();
-    if (!expect(0x00, 0x38, "StartIDPS before NACK", data, &n)) return;
-    guest_ack(0x00, 0x38);
     if (!expect(0x00, 0x13, "Identify before NACK", data, &n)) return;
-    guest_ack(0x00, 0x13);
-    if (!expect(0x00, 0x3B, "EndIDPS before NACK", data, &n)) return;
-    guest_ack(0x04, 0x3B);
-    if (!expect(0x00, 0x13, "legacy Identify after refused EndIDPS", data, &n)) return;
+    guest_ack(0x04, 0x13);
+    if (recv_packet(&data[0], &data[1], data + 2, &n))
+        fail("a refused Identify was answered at once");
+    usleep(1050000);
+    dock_poll();
+    if (!expect(0x00, 0x13, "Identify after refused Identify", data, &n)) return;
     guest_ack(0x00, 0x13);
     if (recv_packet(&data[0], &data[1], data + 2, &n))
-        fail("a refused IDPS was followed by EndIDPS");
+        fail("a refused Identify was followed by an IDPS packet");
     /* Return the accessory to the identified radio-remote state the
      * following tests expect, without a tuner query. */
     dock_reset();
     write_state("fm", "on\n87600\n");
     guest_configure();
     dock_poll();
-    if (!expect(0x00, 0x38, "StartIDPS after retry test", data, &n)) return;
-    guest_ack(0x00, 0x38);
     if (!expect(0x00, 0x13, "Identify after retry test", data, &n)) return;
     guest_ack(0x00, 0x13);
-    if (!expect(0x00, 0x3B, "EndIDPS after retry test", data, &n)) return;
     digest("legacy identification retry", packets);
 }
 
@@ -739,11 +790,14 @@ static void test_tuner(void) {
         unsigned caps = n >= 4 ? ((unsigned)data[0] << 24) | ((unsigned)data[1] << 16) |
                                  ((unsigned)data[2] << 8) | data[3] : 0;
         if (n != 6) fail("the capabilities' length");
+        if (data[4] != 0x01 || data[5] != 0x00)
+            fail("RetTunerCaps reserved bytes are not 0x01/0x00");
         if (!(caps & 0x02u)) fail("no FM band capability");
         if (!(caps & 0x100u)) fail("no power control capability");
         if (!(caps & 0x200u)) fail("no status notification capability");
         if (((caps >> 16) & 0x3u) != 0x1u) fail("no 100 kHz resolution");
         if (!(caps & (1u << 18))) fail("no seek capability");
+        if (!(caps & (1u << 19))) fail("no RSSI-threshold seek capability");
         if (!(caps & (1u << 24))) fail("no RDS capability");
         if (!(caps & (1u << 25))) fail("no RSSI capability");
         if (!(caps & (1u << 26))) fail("no stereo capability");
@@ -795,6 +849,33 @@ static void test_tuner(void) {
     if (expect(0x07, 0x07, "RetTunerBand", data, &n)) {
         if (n != 1 || data[0] != 0x01) fail("the band is not FM EU/US");
     }
+    /* The status-change-notification control bit (bit 1) is kept and
+     * reported; the raw RDS bit (bit 3) is refused whole, and leaves the
+     * power and notification state alone. */
+    guest_send(0x07, 0x05, (uint8_t[]){ 0x03 }, 1);
+    if (expect(0x00, 0x02, "ACK SetTunerCtrl power+notify", data, &n)) {
+        if (n != 2 || data[0] != 0x00) fail("SetTunerCtrl power+notify was refused");
+    }
+    guest_send(0x07, 0x03, NULL, 0);
+    if (expect(0x07, 0x04, "RetTunerCtrl power+notify", data, &n)) {
+        if (n != 1 || data[0] != 0x03) fail("RetTunerCtrl does not report the notify bit");
+    }
+    guest_send(0x07, 0x05, (uint8_t[]){ 0x0b }, 1);       /* power+notify+raw RDS */
+    if (expect(0x00, 0x02, "ACK SetTunerCtrl raw RDS", data, &n)) {
+        if (n != 2 || data[0] != 0x04) fail("raw RDS mode is not refused");
+    }
+    guest_send(0x07, 0x03, NULL, 0);
+    if (expect(0x07, 0x04, "RetTunerCtrl after raw RDS", data, &n)) {
+        if (n != 1 || data[0] != 0x03) fail("a refused raw RDS changed the control state");
+    }
+    guest_send(0x07, 0x05, (uint8_t[]){ 0x01 }, 1);        /* power only again */
+    if (expect(0x00, 0x02, "ACK SetTunerCtrl power", data, &n)) {
+        if (n != 2 || data[0] != 0x00) fail("SetTunerCtrl power was refused");
+    }
+    guest_send(0x07, 0x03, NULL, 0);
+    if (expect(0x07, 0x04, "RetTunerCtrl power", data, &n)) {
+        if (n != 1 || data[0] != 0x01) fail("RetTunerCtrl still reports the notify bit");
+    }
     digest("tuner", packets);
 }
 
@@ -808,8 +889,19 @@ static void test_rds(void) {
                        "rt On the air\npsn TEST\nstereo 1\nrssi 180\n");
     guest_send(0x07, 0x18, (uint8_t[]){ 0x06 }, 1);        /* status: RSSI, stereo */
     if (!expect(0x00, 0x02, "ACK SetStatusNotifyMask", data, &n)) return;
-    guest_send(0x07, 0x20, (uint8_t[]){ 0x40, 0x00, 0x00, 0x04 }, 4);
+    /* Status change notification was disabled by the power-only SetTunerCtrl
+     * the tuner test left: the state file is read and the changes stay
+     * pending for GetTunerStatus, with no StatusChangeNotify sent. */
+    poll_wait();
+    {
+        uint8_t l, c;
+        if (recv_packet(&l, &c, data, &n))
+            fail("a notification was sent while status change notification is disabled");
+    }
+    guest_send(0x07, 0x20, (uint8_t[]){ 0x40, 0x00, 0x00, 0x10 }, 4);
     if (!expect(0x00, 0x02, "ACK SetRdsNotifyMask", data, &n)) return;
+    guest_send(0x07, 0x05, (uint8_t[]){ 0x03 }, 1);        /* enable notifications */
+    if (!expect(0x00, 0x02, "ACK SetTunerCtrl notify on", data, &n)) return;
     poll_wait();
     /* The program name and the RadioText arrive as data notifications. */
     if (expect(0x07, 0x21, "RdsReadyNotify PSN", data, &n)) {
@@ -845,7 +937,7 @@ static void test_rds(void) {
         unsigned bits = n == 4 ? ((unsigned)data[0] << 24) | ((unsigned)data[1] << 16) |
                                  ((unsigned)data[2] << 8) | data[3] : 0;
         if (n != 4) fail("the ready status's length");
-        else if (!(bits & 0x04u)) fail("RadioText is not ready");
+        else if (!(bits & 0x10u)) fail("RadioText is not ready");
         else if (!(bits & 0x40000000u)) fail("the service name is not ready");
     }
     guest_send(0x07, 0x14, NULL, 0);
@@ -899,33 +991,35 @@ static void test_jack_and_off(void) {
     unsigned n;
     char text[80];
 
-    /* The 3.5mm jack alone presents the accessory (its headphones are the
-     * remote's antenna), and the firmware sees the same detect contact. */
+    /* FM mode Off with a plug in the 3.5mm jack does not present the remote:
+     * the menu switch is what attaches it, and the plug is its antenna. */
     write_state("fm", "off\n0\n");
     setenv("PODIUM_DOCK_JACK", "1", 1);
     dock_reset();
     dock_poll();
-    if (!dock_presented()) fail("the jack is plugged: not presented");
-    if (!dock_guest_available()) fail("the jack did not start the identification");
-    if (acc_present_wait()) fail("the capture path runs on the jack alone");
-    /* It is detached when the jack is pulled and the menu's FM row is off. */
+    if (dock_presented()) fail("FM mode Off still presented the remote");
+    if (dock_guest_available()) fail("FM mode Off started the identification");
+    if (acc_present_wait()) fail("the capture path runs in FM mode Off");
+    /* Pulling the plug detaches an attached remote. */
+    write_state("fm", "on\n87600\n");
+    dock_reset();
+    dock_poll();
+    if (!dock_presented()) fail("FM mode On with the jack in: not presented");
     unsetenv("PODIUM_DOCK_JACK");
     poll_wait();
     if (dock_presented()) fail("the jack was pulled: still presented");
 
-    /* The menu's FM row presents it. The firmware's power off does not take
-     * it away (a real remote stays attached), the frequency the menu
-     * recorded survives, and the capture path follows the menu, not the
-     * tuner's power. A tune while the power is off fails. */
+    /* The menu's FM row with the plug in presents it. The firmware's power
+     * off does not take it away (a real remote stays attached), the frequency
+     * the menu recorded survives, and the capture path follows the menu, not
+     * the tuner's power. A tune while the power is off fails. */
     write_state("fm", "on\n87600\n");
+    setenv("PODIUM_DOCK_JACK", "1", 1);
     dock_reset();
     dock_poll();
     if (!acc_present_wait()) fail("the menu's FM row is on: no capture path");
-    if (!expect(0x00, 0x38, "StartIDPS", data, &n)) return;
-    guest_ack(0x00, 0x38);
     if (!expect(0x00, 0x13, "IdentifyDeviceLingoes", data, &n)) return;
     guest_ack(0x00, 0x13);
-    if (!expect(0x00, 0x3B, "EndIDPS", data, &n)) return;
     guest_send(0x07, 0x05, (uint8_t[]){ 0x01 }, 1);
     if (!expect(0x00, 0x02, "ACK power on", data, &n)) return;
     guest_send(0x07, 0x0B, (uint8_t[]){ 0x00, 0x01, 0x81, 0x8C }, 4);
@@ -969,11 +1063,8 @@ static void test_framing(void) {
     setenv("PODIUM_DOCK_JACK", "1", 1);
     dock_reset();
     dock_poll();
-    if (!expect(0x00, 0x38, "StartIDPS", data, &n)) return;
-    guest_ack(0x00, 0x38);
     if (!expect(0x00, 0x13, "IdentifyDeviceLingoes", data, &n)) return;
     guest_ack(0x00, 0x13);
-    if (!expect(0x00, 0x3B, "EndIDPS", data, &n)) return;
     /* A checksum that does not add up is dropped without an answer. */
     memcpy(bad, frame, sizeof bad);
     bad[3] ^= 0x40;
@@ -1021,11 +1112,8 @@ static void test_snapshot(void) {
     write_state("fm", "on\n98700\n");
     dock_reset();
     dock_poll();
-    if (!expect(0x00, 0x38, "StartIDPS", data, &n)) return;
-    guest_ack(0x00, 0x38);
     if (!expect(0x00, 0x13, "IdentifyDeviceLingoes", data, &n)) return;
     guest_ack(0x00, 0x13);
-    if (!expect(0x00, 0x3B, "EndIDPS", data, &n)) return;
     guest_send(0x07, 0x05, (uint8_t[]){ 0x01 }, 1);
     if (!expect(0x00, 0x02, "ACK power for snapshot", data, &n)) return;
     guest_send(0x07, 0x0B, (uint8_t[]){ 0x00, 0x01, 0x81, 0x8C }, 4);
@@ -1070,20 +1158,98 @@ static void test_auth_v1(void) {
     req_sig[20] = 0x00;
     guest_send(0x00, 0x17, req_sig, sizeof req_sig);
     if (expect(0x00, 0x18, "RetDevAuthenticationSignature", data, &n)) {
-        if (n != 20) fail("Auth v1.0 signature length");
+        if (n != 20) fail("Auth v1.0 20-byte challenge signature length");
+    }
+    /* Authentication 1.0's challenge is 16 bytes. OSOS 2.0.5 refuses a
+     * signature longer than the challenge, so the answer must match it. */
+    memset(req_sig, 0x5A, 16);
+    req_sig[16] = 0x01;
+    guest_send(0x00, 0x17, req_sig, 17);
+    if (expect(0x00, 0x18, "RetDevAuthenticationSignature 16", data, &n)) {
+        if (n != 16) fail("Auth v1.0 16-byte challenge signature length");
     }
     guest_send(0x00, 0x19, (uint8_t[]){ 0x00 }, 1);
     if (dock_guest_available()) fail("AckDevAuthenticationStatus received unexpected reply");
     digest("auth v1.0", packets);
 }
 
+/* The accessory info exchange an iPod runs after a non-IDPS identification
+ * and authentication: GetAccessoryInfo (0x27) per info type, answered by
+ * RetAccessoryInfo (0x28) starting with the echoed type. The capability
+ * answer names the types the accessory supports, and the minimum lingo
+ * version is answered for every lingo the identify mask declared (General,
+ * Simple Remote, Display Remote and RF Tuner for the radio remote). */
+static void test_accessory_info(void) {
+    uint8_t data[256];
+    unsigned n;
+    static const struct { uint8_t type; const char *text; } str[] = {
+        { 0x01, "iPod Radio Remote" }, { 0x06, "Apple Inc." }, { 0x07, "A1187" },
+    };
+    static const uint8_t lingos[] = { 0x00, 0x02, 0x03, 0x07 };
+
+    guest_send(0x00, 0x27, (uint8_t[]){ 0x00 }, 1);
+    if (expect(0x00, 0x28, "RetAccessoryInfo capabilities", data, &n)) {
+        unsigned mask = n == 5 ? ((unsigned)data[1] << 24) | ((unsigned)data[2] << 16) |
+                                 ((unsigned)data[3] << 8) | data[4] : 0;
+        if (n != 5 || data[0] != 0x00) fail("accessory info capabilities payload");
+        else if ((mask & 0x2fbu) != 0x2fbu) fail("accessory info capabilities mask");
+        else if (mask & ~0x2fbu) fail("accessory advertises info types it does not answer");
+    }
+    for (unsigned i = 0; i < sizeof str / sizeof str[0]; i++) {
+        guest_send(0x00, 0x27, (uint8_t[]){ str[i].type }, 1);
+        if (expect(0x00, 0x28, str[i].text, data, &n)) {
+            size_t len = strlen(str[i].text);
+            if (n != len + 2 || data[0] != str[i].type || memcmp(data + 1, str[i].text, len) ||
+                data[1 + len] != 0)
+                fail("an accessory info string is not NUL-terminated text");
+        }
+    }
+    for (unsigned i = 0; i < sizeof lingos; i++) {
+        guest_send(0x00, 0x27, (uint8_t[]){ 0x03, lingos[i] }, 2);
+        if (expect(0x00, 0x28, "RetAccessoryInfo lingo version", data, &n)) {
+            if (n != 4 || data[0] != 0x03 || data[1] != lingos[i] || data[2] != 1 || data[3] != 0)
+                fail("a declared lingo has no minimum version answer");
+        }
+    }
+    guest_send(0x00, 0x27, (uint8_t[]){ 0x04 }, 1);
+    if (expect(0x00, 0x28, "RetAccessoryInfo firmware", data, &n)) {
+        if (n != 4 || data[0] != 0x04) fail("accessory firmware version payload");
+    }
+    guest_send(0x00, 0x27, (uint8_t[]){ 0x05 }, 1);
+    if (expect(0x00, 0x28, "RetAccessoryInfo hardware", data, &n)) {
+        if (n != 4 || data[0] != 0x05) fail("accessory hardware version payload");
+    }
+    guest_send(0x00, 0x27, (uint8_t[]){ 0x09 }, 1);
+    if (expect(0x00, 0x28, "RetAccessoryInfo max payload", data, &n)) {
+        unsigned mp = n == 3 ? ((unsigned)data[1] << 8) | data[2] : 0;
+        if (n != 3 || data[0] != 0x09 || mp < 128 || mp > 506)
+            fail("accessory incoming max payload size");
+    }
+    /* A type it does not advertise is refused, not left unanswered. */
+    guest_send(0x00, 0x27, (uint8_t[]){ 0x02 }, 1);
+    if (expect(0x00, 0x02, "ACK GetAccessoryInfo unsupported type", data, &n)) {
+        if (n != 2 || data[0] != 0x04 || data[1] != 0x27)
+            fail("an unsupported accessory info type is not refused");
+    }
+    /* The accessory may ask the iPod for the protocol version of any lingo
+     * it declared. */
+    for (unsigned i = 0; i < sizeof lingos; i++) {
+        guest_send(0x00, 0x0f, (uint8_t[]){ lingos[i] }, 1);
+        if (expect(0x00, 0x10, "ReturnLingoProtocolVersion", data, &n)) {
+            if (n != 3 || data[0] != lingos[i] || data[1] != 1 || data[2] != 0)
+                fail("a declared lingo has no protocol version answer");
+        }
+    }
+    digest("accessory info", packets);
+}
+
 static void test_jack_priority_and_immediate_sync(void) {
     uint8_t data[256];
     unsigned n;
 
-    /* Start detached within the 250 ms poll cache window, then plug the 3.5mm
-     * jack while no USB host owns the bus: dock_guest_byte() must sync
-     * immediately rather than dropping early guest iAP packets. */
+    /* Start detached within the 250 ms poll cache window, then turn FM on and
+     * plug the 3.5mm jack while no USB host owns the bus: dock_guest_byte()
+     * must sync immediately rather than dropping early guest iAP packets. */
     write_state("fm", "off\n0\n");
     unsetenv("PODIUM_DOCK_JACK");
     set_usb_source("0", "[Unknown] SDP DCP CDP BrickID");
@@ -1092,19 +1258,21 @@ static void test_jack_priority_and_immediate_sync(void) {
     dock_poll();
     if (dock_presented()) fail("detached baseline still presented");
 
+    write_state("fm", "on\n87600\n");
     setenv("PODIUM_DOCK_JACK", "1", 1);
-    if (!dock_presented()) fail("jack did not present FM remote when no USB host");
+    if (!dock_presented()) fail("FM On with the jack in did not present the remote");
     guest_send(0x07, 0x01, NULL, 0);
     if (!dock_guest_available()) fail("jack did not sync before 250 ms poll");
-    /* First packets in queue are StartIDPS followed by RetTunerCaps. */
-    if (!expect(0x00, 0x38, "StartIDPS on immediate jack sync", data, &n)) return;
+    /* First packets in queue are IdentifyDeviceLingoes followed by RetTunerCaps. */
+    if (!expect(0x00, 0x13, "Identify on immediate jack sync", data, &n)) return;
     if (!expect(0x07, 0x02, "RetTunerCaps on immediate jack sync", data, &n)) return;
 
-    /* A data host withdraws presentation even when the 3.5mm jack is in. */
+    /* A data host withdraws presentation even when FM is On and the jack is in. */
     set_usb_source("1", "[SDP] SDP DCP CDP BrickID");
     if (dock_presented()) fail("USB host did not override jack presentation");
     set_usb_source("0", "[Unknown] SDP DCP CDP BrickID");
     unsetenv("PODIUM_DOCK_JACK");
+    write_state("fm", "off\n0\n");
     dock_reset();
     digest("jack priority and immediate sync", packets);
 }
@@ -1122,7 +1290,7 @@ int main(void) {
         write_state("fm-hw/frequency", "0\n");
         setenv("PODIUM_FM_SYSFS", fm, 1);
     }
-    unsetenv("PODIUM_DOCK_JACK");
+    setenv("PODIUM_DOCK_JACK", "1", 1);   /* plug in the 3.5mm jack by default */
     {
         char ps[380];
         snprintf(ps_dir, sizeof ps_dir, "%s/ps", dir);
@@ -1132,6 +1300,7 @@ int main(void) {
         setenv("PODIUM_POWER_SUPPLY_DIR", ps_dir, 1);
         set_usb_source("0", "[Unknown] SDP DCP CDP BrickID");
     }
+    set_usb_present("");
 
     test_detached();
     test_usb_role_classifier();
@@ -1139,6 +1308,7 @@ int main(void) {
     test_identification();
     test_legacy_identification();
     test_auth_v1();
+    test_accessory_info();
     test_tuner();
     test_rds();
     test_seek();
@@ -1161,6 +1331,6 @@ int main(void) {
         fprintf(stderr, "test-dock: %d failures\n", fails);
         return 1;
     }
-    printf("test-dock: ok (frame, identification, tuner, RDS, seek, jack, snapshot, USB roles)\n");
+    printf("test-dock: ok (frame, identification, auth, accessory info, tuner, RDS, seek, jack, snapshot, USB roles)\n");
     return 0;
 }

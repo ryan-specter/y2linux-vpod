@@ -715,6 +715,40 @@ static void logline(const char *fmt, ...)
  * missing file means on (the existing behaviour). */
 #define UPSCALE_SETTING "/data/iridium/upscale"
 #define ENHANCE_SETTING "/data/iridium/enhance"
+#define POWER_QUICK_MENU_SETTING "/data/iridium/power-quick-menu"
+#define POWER_QUICK_MENU_HOLD_MS 500
+#define GUEST_UNLOCK_PATH "/run/podium/guest-unlock"
+
+static long long now_ms(void);
+
+/* Opt-out toggle for Hold Power (1.5 s) opening the Quick Menu instead of
+ * Menu + Select. Absent file means on. Cached for 500 ms so the input loop
+ * stays fast. */
+static int power_quick_menu_enabled(void)
+{
+    static long long checked = -1;
+    static int cached = 1;
+    long long now = now_ms();
+    if (checked >= 0 && now >= checked && now - checked < 500)
+        return cached;
+    FILE *f = fopen(POWER_QUICK_MENU_SETTING, "r");
+    cached = 1;
+    if (f) {
+        char b[16] = { 0 };
+        size_t n = fread(b, 1, sizeof(b) - 1, f);
+        fclose(f);
+        if (n > 0 && (b[0] == '0' || (b[0] == 'o' && b[1] == 'f')))
+            cached = 0;
+    }
+    checked = now;
+    return cached;
+}
+
+static struct {
+    int down;
+    int acted;
+    long long since_ms;
+} power_hold;
 static volatile int g_guest_upscale = 1;
 static volatile int g_guest_enhance = 1;
 
@@ -976,21 +1010,23 @@ static unsigned int g_last_seq;
 static unsigned int g_frame_hash;
 static unsigned int g_presented_frame_hash;
 
-/* Fast frame fingerprint for the diagnostics state file. The old byte-at-a-
- * time FNV loop cost milliseconds per frame on the main and presenter cores;
- * four bytes per step is enough to tell frames apart. */
+/* Sampled frame fingerprint for /run/podium/panel-state (16-word stride cuts
+ * work 16x vs scanning all 153 KB every frame). */
 static unsigned int frame_hash565(const uint16_t *rgb)
 {
     unsigned int h = 2166136261u;
     const uint8_t *pb = (const uint8_t *)rgb;
     size_t n = (size_t)SOURCE_WIDTH * SOURCE_HEIGHT * 2u;
-    for (size_t i = 0; i + 4 <= n; i += 4) {
+    for (size_t i = 0; i + 4 <= n; i += 64) {
         uint32_t w;
         memcpy(&w, pb + i, 4);
         h = (h ^ w) * 16777619u;
     }
     return h;
 }
+
+static long long g_frame_hash_ms;
+static long long g_presented_hash_ms;
 
 static uint64_t panel_clock_ns(clockid_t id)
 {
@@ -1038,8 +1074,12 @@ static void panel_present_guest(struct panel *panel, struct surface *surface,
     }
 
     g_frames_presented++;
-    g_last_presented_ms = now_ms();
-    g_presented_frame_hash = frame_hash565(rgb);
+    long long pnow = now_ms();
+    g_last_presented_ms = pnow;
+    if (pnow - g_presented_hash_ms >= 250) {
+        g_presented_hash_ms = pnow;
+        g_presented_frame_hash = frame_hash565(rgb);
+    }
     if (wall0 != 0) {
         uint64_t wall1 = panel_clock_ns(CLOCK_MONOTONIC);
         uint64_t cpu1 = panel_clock_ns(CLOCK_PROCESS_CPUTIME_ID);
@@ -1509,6 +1549,7 @@ static int start_setup(const char *why)
 static struct {
     pid_t pid;              /* the open menu, or 0 */
     int requested;          /* the page asked for + 1, or 0 */
+    int by_power_hold;      /* opened via 0.5 s Power hold (allowed while locked) */
     struct iridium_overlay_chord chord;
 } radio;
 
@@ -2902,8 +2943,10 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
                     left_key || right_key || event->code == KEY_PLAYPAUSE;
     if (chord_key) {
         int was_fired = radio.chord.fired;
+        int want_menu_chord = !power_quick_menu_enabled();
         int action = iridium_overlay_chord_event(
-            hal.held, is_menu_key(event->code), event->code == KEY_ENTER,
+            hal.held, want_menu_chord && is_menu_key(event->code),
+            want_menu_chord && event->code == KEY_ENTER,
             left_key, right_key,
             event->code == KEY_PLAYPAUSE, event->value, &radio.chord);
         if (action != IRIDIUM_OVERLAY_NONE) {
@@ -2957,7 +3000,36 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
      * the screen. An unlock still works, and normal toggling resumes as soon
      * as the guest has drawn a visible frame. */
     if (event->code == KEY_POWER) {
+        if (!power_quick_menu_enabled()) {
+            if (event->value == 1) {
+                hal_last_power_ms = now_ms();
+                if (hal.dark) {
+                    int was_held = hal.held;
+                    hal_wake_panel();
+                    if (!was_held)
+                        runner_key(runtime, 'T');
+                    logline("power: wake (%s)", was_held ? "locked" : "unlocked");
+                } else if (!hal.held && !guest_owns_panel(runtime)) {
+                    logline("hold: ignored until the guest has drawn");
+                } else {
+                    char cmd = hal_power_pressed();
+                    if (cmd)
+                        runner_key(runtime, cmd);
+                }
+            }
+            return;
+        }
         if (event->value == 1) {
+            power_hold.down = 1;
+            power_hold.acted = 0;
+            power_hold.since_ms = now_ms();
+        } else if (event->value == 0) {
+            int was_down = power_hold.down;
+            int was_acted = power_hold.acted;
+            power_hold.down = 0;
+            power_hold.acted = 0;
+            if (!was_down || was_acted)
+                return;
             hal_last_power_ms = now_ms();
             if (hal.dark) {
                 /* Dark screen: Power only wakes. A locked guest stays locked
@@ -3357,7 +3429,7 @@ static int platform_battery(int *percent, char *state)
         *state = 'r';
     char *vv = strstr(battery, "\"voltage_uv\":");
     int uv = vv ? atoi(vv + strlen("\"voltage_uv\":")) : -1;
-    int anchor = podium_full_anchor(battery, 0);
+    int anchor = podium_full_anchor(battery);
     /* The platform's JSON can lag a cable change. The live cable state owns
      * the charging letter: unplugged is on battery, cable with no charging
      * status is external power resting. */
@@ -3681,10 +3753,14 @@ static int fifo_message(struct panel *panel, struct surface *surface,
                 rgb[(size_t)y * SOURCE_WIDTH + x] = row[x * width / SOURCE_WIDTH];
         }
     }
-    g_frame_hash = frame_hash565(rgb);
+    long long fnow = now_ms();
+    if (fnow - g_frame_hash_ms >= 250) {
+        g_frame_hash_ms = fnow;
+        g_frame_hash = frame_hash565(rgb);
+    }
     runtime->frame_seen = 1;
     last_screen.valid = 0;              /* the iPod has the screen now */
-    runtime->last_frame_ms = now_ms();
+    runtime->last_frame_ms = fnow;
     if (!runtime->first_frame_at)
         runtime->first_frame_at = time(NULL);
     /* A guest in its boot path can present entirely black frames before it
@@ -5595,6 +5671,47 @@ static int capture_frame(const struct panel *panel, const char *path)
 
 /* Entry point: open the panel and inputs, start the guest, then carry frames
  * and keys until stopped or until the guest exits. */
+/* Ramp the backlight up to hal_wake_level() over ~125 ms when opening the
+ * Quick Menu from a dark panel. Runs once per dark-to-menu wake. */
+static void power_hold_fade_in(void)
+{
+    unsigned target = hal_wake_level();
+    if (target < 1)
+        target = 1;
+    for (int step = 1; step <= 6; step++) {
+        unsigned lvl = (target * (unsigned)step + 5u) / 6u;
+        if (lvl < 1)
+            lvl = 1;
+        backlight_write(lvl);
+        if (step < 6)
+            usleep(25000);
+    }
+    hal.dark = 0;
+    hal.wake_pending = 0;
+    hal.wake_until_ms = now_ms() + hal_wake_ms();
+}
+
+/* Advance the Hold Power (0.5 s) timer: opens the Quick Menu whether locked
+ * or unlocked (while locked, Quick Menu shows an Unlock row at the top). */
+static void power_hold_poll(struct runtime *runtime, struct panel *panel, struct surface *surface)
+{
+    (void)runtime;
+    (void)panel;
+    (void)surface;
+    long long now = now_ms();
+
+    if (power_hold.down && !power_hold.acted && power_quick_menu_enabled() &&
+        radio.pid <= 0 && now - power_hold.since_ms >= POWER_QUICK_MENU_HOLD_MS) {
+        power_hold.acted = 1;
+        if (hal.dark)
+            power_hold_fade_in();
+        guest_hold_write(hal.held);
+        radio.by_power_hold = 1;
+        radio.requested = 1;
+        logline("power: hold 0.5s; opening Quick Menu (%s)", hal.held ? "locked" : "unlocked");
+    }
+}
+
 /* Open the radio menu when it was asked for, and restore the guest's
  * screen and the audio route when it closes. */
 static void radio_poll(struct runtime *runtime, struct panel *panel, struct surface *surface)
@@ -5605,7 +5722,21 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
         if (waitpid(radio.pid, NULL, WNOHANG) != radio.pid)
             return;
         radio.pid = 0;
+        radio.by_power_hold = 0;
         iridium_overlay_chord_reset(&radio.chord);
+        if (access(GUEST_UNLOCK_PATH, F_OK) == 0) {
+            unlink(GUEST_UNLOCK_PATH);
+            if (hal.held) {
+                hal.held = 0;
+                guest_hold_write(0);
+                runner_key(runtime, 'U');
+                logline("power: unlocked from Quick Menu");
+            }
+        } else if (hal.held && guest_hold_read() == 0) {
+            hal.held = 0;
+            runner_key(runtime, 'U');
+            logline("power: unlocked via Power inside Quick Menu");
+        }
         logline("radio: menu closed");
         /* Back to the guest with the panel lit, whatever the guest asked for
          * while the menu was open: the owner is looking at the screen. The
@@ -5626,12 +5757,13 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
     }
     if (!radio.requested)
         return;
-    if (!iridium_overlay_allowed(hal.held)) {
-        /* Defence in depth: the request may have arrived before a Power press
-         * locked the guest. Never paint a host menu over the padlock. */
+    int from_locked = radio.by_power_hold && hal.held;
+    if (!radio.by_power_hold && !iridium_overlay_allowed(hal.held)) {
+        /* Defence in depth: non-Power requests must not bypass hold. */
         radio.requested = 0;
         return;
     }
+    radio.by_power_hold = 0;
     int page = radio.requested - 1;
     radio.requested = 0;
     if (page == 7) {
@@ -5662,6 +5794,8 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
     }
     pid_t pid = fork();
     if (pid == 0) {
+        if (from_locked)
+            setenv("PODIUM_OVERLAY_FROM_LOCKED", "1", 1);
         if (page)
             execl(RADIO_TOOL, "podium-radio", pages[page], (char *)NULL);
         else
@@ -5745,6 +5879,12 @@ static int run_progress_cmd(struct panel *panel, const char *title, const char *
             drawn = now;
             ir_progress_draw(&c, title, &g, (long long)now);
             panel_present_ui(panel);
+        } else if (!drawn && last_screen.valid && last_screen.symbol < 0 &&
+                   now - splash_spin_at >= 110) {
+            /* Keep the boot throbber turning before the progress page appears. */
+            splash_spin = (splash_spin + 1) % IR_BOOT_SPIN_FRAMES;
+            splash_spin_at = now;
+            splash_paint(panel, splash_spin);
         }
         int pr = poll(&pfd, 1, 120);
         if (pr < 0 && errno != EINTR)
@@ -6608,6 +6748,7 @@ int main(int argc, char **argv)
 
         test_keys_poll(&runtime);
         wheel_pad_poll(&runtime);
+        power_hold_poll(&runtime, &panel, surface);
         radio_poll(&runtime, &panel, surface);
         /* FM Radio: the Quick Menu (or a guest plugin) asks for the Iridium
          * player. Ask, stop the guest, play, and start the guest again. */

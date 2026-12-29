@@ -99,7 +99,7 @@ vol="$tmp/vol"
 seed="$tmp/seed"
 games="$tmp/games"
 mkdir -p "$tmp/bin" "$vol/Reprise/Extensions" "$seed" "$games"
-for id in wifi bluetooth youtube-music y2-radio extension-manager power-off reprise-update usb-sync-charge dsp; do
+for id in wifi bluetooth youtube-music y2-radio extension-manager power-off reprise-update usb-sync-charge y2-tvout dsp; do
     printf '%s\n' "$id" > "$seed/$id.rvx"
 done
 cat > "$tmp/bin/iridium-vpod" <<STUB
@@ -131,7 +131,7 @@ run_sync() {
 }
 
 run_sync apply
-for id in wifi bluetooth youtube-music y2-radio extension-manager power-off reprise-update usb-sync-charge; do
+for id in wifi bluetooth youtube-music y2-radio extension-manager power-off reprise-update usb-sync-charge y2-tvout; do
     [ "$(cat "$vol/Reprise/Data/Extensions/$id/.y2" 2>/dev/null)" = 1 ] ||
         fail "$id is not marked as a Y2 host extension"
 done

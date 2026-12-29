@@ -81,6 +81,9 @@ struct iridium_gpu {
     int guest_w, guest_h;
     GLint guest_internal;
     GLenum guest_format, guest_type;
+    int has_bgra_read;
+    uint8_t *rgba_buf;
+    size_t rgba_buf_size;
 
     /* Two display-owned XRGB8888 buffers imported into Lima. The GPU renders
      * into the back buffer and KMS flips it; there is no readback or copy.
@@ -419,6 +422,11 @@ static int init_gl(struct iridium_gpu *g, char *why, size_t why_size)
     glUniform1i(g->tex_uniform, 0);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
+    {
+        const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
+        g->has_bgra_read = extensions &&
+            strstr(extensions, "GL_EXT_read_format_bgra") != NULL;
+    }
     if (glGetError() != GL_NO_ERROR) {
         set_why(why, why_size, "GLES setup failed");
         return -1;
@@ -875,8 +883,23 @@ static int present(struct iridium_gpu *g, const void *pixels,
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
                     native ? GL_NEAREST : GL_LINEAR);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexImage2D(GL_TEXTURE_2D, 0, format == GL_RGBA ? GL_RGBA : GL_RGB,
-                 width, height, 0, format, type, pixels);
+    {
+        GLint internal = format == GL_RGBA ? GL_RGBA : GL_RGB;
+        if (g->guest_w != width || g->guest_h != height ||
+            g->guest_internal != internal || g->guest_format != format ||
+            g->guest_type != type) {
+            glTexImage2D(GL_TEXTURE_2D, 0, internal, width, height, 0,
+                         format, type, pixels);
+            g->guest_w = width;
+            g->guest_h = height;
+            g->guest_internal = internal;
+            g->guest_format = format;
+            g->guest_type = type;
+        } else {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height,
+                            format, type, pixels);
+        }
+    }
     glUniform1i(g->tex_uniform, 0);
     glBindBuffer(GL_ARRAY_BUFFER, g->vbo);
     glEnableVertexAttribArray((GLuint)g->pos_attr);
@@ -898,26 +921,24 @@ static int present(struct iridium_gpu *g, const void *pixels,
     }
 
     if (g->using_dumb) {
-        const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
-        int direct_bgra = g->dumb_pitch == (uint32_t)width * 4 &&
-                          extensions &&
-                          strstr(extensions, "GL_EXT_read_format_bgra") != NULL;
+        int direct_bgra = g->dumb_pitch == (uint32_t)g->width * 4 &&
+                          g->has_bgra_read;
 
         if (!g->dumb_map)
             return -1;
         if (g->can_map) {
             uint32_t stride = 0;
             void *map_data = NULL;
-            void *src = gbm_bo_map(g->bo, 0, 0, (uint32_t)width,
-                                   (uint32_t)height, GBM_BO_TRANSFER_READ,
+            void *src = gbm_bo_map(g->bo, 0, 0, (uint32_t)g->width,
+                                   (uint32_t)g->height, GBM_BO_TRANSFER_READ,
                                    &stride, &map_data);
 
             if (!src)
                 return -1;
-            for (int y = 0; y < height; y++)
+            for (int y = 0; y < g->height; y++)
                 memcpy((uint8_t *)g->dumb_map + (size_t)y * g->dumb_pitch,
                        (const uint8_t *)src + (size_t)y * stride,
-                       (size_t)width * 4);
+                       (size_t)g->width * 4);
             gbm_bo_unmap(g->bo, map_data);
             goto copied_frame;
         }
@@ -926,37 +947,40 @@ static int present(struct iridium_gpu *g, const void *pixels,
             /* The KMS dumb buffer is XRGB8888, whose bytes are B,G,R,X.
              * BGRA readback writes B,G,R,A directly with no swizzle; the
              * unused alpha is the X byte. */
-            glReadPixels(0, 0, width, height, GL_BGRA_EXT, GL_UNSIGNED_BYTE,
+            glReadPixels(0, 0, g->width, g->height, GL_BGRA_EXT, GL_UNSIGNED_BYTE,
                          g->dumb_map);
             if (glGetError() == GL_NO_ERROR)
                 direct_bgra = 1;
             else
-                direct_bgra = 0;
+                direct_bgra = g->has_bgra_read = 0;
         }
         if (!direct_bgra) {
-            uint8_t *rgba = malloc((size_t)width * height * 4);
-
-            if (!rgba)
-                return -1;
-            glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
+            size_t need = (size_t)g->width * g->height * 4;
+            if (g->rgba_buf_size < need) {
+                uint8_t *nb = realloc(g->rgba_buf, need);
+                if (!nb)
+                    return -1;
+                g->rgba_buf = nb;
+                g->rgba_buf_size = need;
+            }
+            uint8_t *rgba = g->rgba_buf;
+            glReadPixels(0, 0, g->width, g->height, GL_RGBA, GL_UNSIGNED_BYTE,
                          rgba);
             if (glGetError() != GL_NO_ERROR) {
                 fprintf(stderr, "gpu: glReadPixels failed\n");
-                free(rgba);
                 return -1;
             }
-            for (int y = 0; y < height; y++) {
+            for (int y = 0; y < g->height; y++) {
                 uint32_t *dst = (uint32_t *)((uint8_t *)g->dumb_map +
                                              (size_t)y * g->dumb_pitch);
-                const uint8_t *src = rgba + (size_t)y * width * 4;
+                const uint8_t *src = rgba + (size_t)y * g->width * 4;
 
-                for (int x = 0; x < width; x++) {
+                for (int x = 0; x < g->width; x++) {
                     dst[x] = ((uint32_t)src[x * 4] << 16) |
                              ((uint32_t)src[x * 4 + 1] << 8) |
                              (uint32_t)src[x * 4 + 2];
                 }
             }
-            free(rgba);
         }
     }
 copied_frame:
@@ -1102,5 +1126,6 @@ void iridium_gpu_close(struct iridium_gpu *gpu)
         gbm_device_destroy(gpu->gbm);
     if (gpu->card_fd >= 0)
         close(gpu->card_fd);
+    free(gpu->rgba_buf);
     free(gpu);
 }

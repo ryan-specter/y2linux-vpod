@@ -434,25 +434,31 @@ static enum key translate(const struct input_event *ev)
     return key;
 }
 
+/* Non-zero when Quick Menu was opened from a locked guest via 0.5 s Power
+ * hold so navigation and the Unlock row remain usable until Power is tapped. */
+static int g_overlay_from_locked;
+
 /* Hold/Power and idle light for the radio and YouTube menus. Returns 1 when
  * the event is a real key for the page, 0 when the host consumed it: Power,
- * any key while locked, and the press that lights a dark page. */
+ * any key while locked (unless opened by Power hold), and the press that lights a dark page. */
 static int radio_power_filter(const struct input_event *e)
 {
     if (test_dir || e->type != EV_KEY)
         return 1;
+    int locked = ir_pwr_locked() && !g_overlay_from_locked;
     if (e->value == 0)
-        return !ir_pwr_locked();
+        return !locked;
     if (e->value == 2) {
-        if (ir_pwr_locked())
+        if (locked)
             return 0;
         return !ir_pwr_host_activity();
     }
     if (e->code == KEY_POWER) {
+        g_overlay_from_locked = 0;
         ir_pwr_host_power_press();
         return 0;
     }
-    if (ir_pwr_locked()) {
+    if (locked) {
         if (e->code == KEY_ENTER && e->value == 1)
             ir_pwr_host_activity();     /* Select wakes a locked page */
         return 0;
@@ -4382,15 +4388,44 @@ static void guest_modes_page(void)
 
 /* The top page: the Quick Menu over the radios, audio output and the
  * accessories the layer presents to the guest. */
+static int guest_hold_is_on(void)
+{
+    const char *p = getenv("PODIUM_GUEST_HOLD_FILE");
+    char c = 0;
+    FILE *f = fopen(p && *p ? p : "/run/podium/guest-hold", "r");
+    if (!f)
+        return 0;
+    if (fread(&c, 1, 1, f) != 1)
+        c = 0;
+    fclose(f);
+    return c == '1';
+}
+
+static void guest_unlock_request(void)
+{
+    const char *p = getenv("PODIUM_GUEST_UNLOCK_FILE");
+    FILE *f = fopen(p && *p ? p : "/run/podium/guest-unlock", "w");
+    if (f) {
+        fputs("1\n", f);
+        fclose(f);
+    }
+}
+
 static void top_page(void)
 {
     int sel = 0;
+    const char *fl = getenv("PODIUM_OVERLAY_FROM_LOCKED");
+    if (fl && fl[0] == '1')
+        g_overlay_from_locked = 1;
     for (;;) {
         char route[256], acc[256];
         char fm_mode[16] = "off";
         int fm_ok = 0, fm_jack = 0, fm_badge;
-        struct item it[12];
+        struct item it[16];
         int n = 0;
+
+        if (guest_hold_is_on())
+            add(it, &n, 1, 'L', "Hold is On", "Unlock");
 
         output_now(route, sizeof(route));
         acc[0] = 0;
@@ -4447,6 +4482,11 @@ static void top_page(void)
         int k = choose_pane("Quick Menu", it, n, &sel, IR_ICON_MENU);
         if (k < 0 || it[k].tag == 'q')
             return;
+        if (it[k].tag == 'L') {
+            guest_unlock_request();
+            menu_leave = 1;
+            return;
+        }
         if (it[k].tag == 'f') {
             if (!fm_ok) {
                 message(IR_SYM_ALERT, "FM Radio", "No FM tuner was found on this player.", 5000);

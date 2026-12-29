@@ -1,4 +1,3 @@
 radio = "Radio"
-pane_caption = "Écouter la radio FM"
 fm_error = "Impossible d'ouvrir la radio"
 ok = "OK"

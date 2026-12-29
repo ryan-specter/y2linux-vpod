@@ -69,6 +69,10 @@ static struct {
 /* Largest single write to the audio output: PIPE_BUF, so pipe writes are atomic. */
 #define PCM_CHUNK 4096u
 static int g_out_fd = -2;                   /* -2: AUDIO_OUT not read yet, -1: no output */
+/* The FM relay writes its PCM straight into the audio pipe (the runner's
+ * stdout), so the guest's own DAC samples are dropped while it runs: two
+ * writers would interleave and break the frame alignment. */
+static int g_external;
 static uint64_t g_bytes_out, g_bytes_lost;
 static uint64_t g_last_out_ns, g_max_gap_ns;    /* host time between two outputs: the largest in a status period */
 static uint8_t g_direct[DIRECT_BUF];
@@ -179,6 +183,17 @@ void i2s_set_volume(uint32_t left_cb, uint32_t right_cb) {
     apply_volume();
 }
 
+/* Hand the audio pipe to an external source (the FM capture relay) or take
+ * it back. The guest keeps running its own I2S/DMA code; its samples, and
+ * any pending click, are dropped while the pipe belongs to the relay. */
+void i2s_set_external(int on) {
+    g_external = on ? 1 : 0;
+    if (on) {
+        g_click_pos = CLICK_FRAMES;
+        g_direct_n = 0;
+    }
+}
+
 void i2s_set_route(char route) {
     if (route != 's' && route != 'h' && route != 'b') return;
     g_route = route;
@@ -250,7 +265,7 @@ static int click_start(int host) {
         g_click_on = !(e && !atoi(e));
         if (g_click_on) click_build();
     }
-    if (!g_click_on) return 0;
+    if (!g_click_on || g_external) return 0;
     uint32_t gain = click_gain_now();
     if (!gain) return 0;                 /* wrong output for this preference */
     if (g_out_fd == -2) out_open();
@@ -342,6 +357,7 @@ void i2s_out(const void *pcm, uint32_t len) {
      * static. Cutting here covers both the DMA path and the click mix. */
     len &= ~3u;
     if (g_dev_replay || !len) return;
+    if (g_external) return;                 /* the FM relay owns the audio pipe */
     note_playback(pcm, len);
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);

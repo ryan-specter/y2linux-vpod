@@ -40,9 +40,9 @@ instead of the plug/Charged state.
   `/data/podium/full-anchor` on the finish transition and keeps it after the
   cable leaves (because the gauge holds at 92-96 % during top-off).
 - `firmware/runner/battery_anchor.h`: shared `podium_full_anchor()` and
-  `podium_full_scaled()` helpers included by `firmware/poc/iridium-osos.h`,
-  `firmware/poc/podium-emulator.c`, `firmware/runner/dev_i2c.c`, and
-  `firmware/runner/s5l8702.c`. Unifies
+  `podium_full_scaled()` helpers called by `firmware/poc/iridium-osos.h`,
+  `firmware/poc/podium-emulator.c` (which includes it through `iridium-osos.h`),
+  `firmware/runner/dev_i2c.c`, and `firmware/runner/s5l8702.c`. Unifies
   `PODIUM_FULL_ANCHOR` / `IRIDIUM_FULL_ANCHOR` overrides and hermetic
   `PODIUM_POWER_JSON` / `IRIDIUM_POWER_JSON` isolation, skips double-scaling
   when `power.json` carries its own numeric `anchor_percent`, and scales the
@@ -84,12 +84,18 @@ instead of the plug/Charged state.
   `IRIDIUM_FULL_ANCHOR` overrides, and cable-at-anchor bolt without finish).
 - `sh firmware/poc/tests/test-scroll-slide.sh` -> `test-scroll-slide: ok`.
 - `sh firmware/poc/tests/test-osos-bar.sh` -> `test-osos-bar: PASS`.
-- `docker run --rm -v "$PWD":/src -w /src vpod-build` (`test-power.sh`,
-  `test-iridium-240p.sh`, `test-usb-bridge-dwc2.sh`, `test-emulator-hal.sh`,
-  `test-s5l8702.sh`) -> all PASS (`test-power: ok`,
-  `test-iridium-240p: PASS (55 frames, 320x240 through shared scaler)`,
-  `test-usb-bridge-dwc2: PASS`, `test-emulator-hal: all tests passed`,
-  `s5l8702 unit tests: PASS`).
+- `sh firmware/poc/tests/test-usb-bridge-dwc2.sh` -> `test-usb-bridge-dwc2: PASS`.
+- Rerun after the wrapper cleanup (2026-12-29, Colima `vpod-build`,
+  `python3 tools/test-all --build never` with `--only` on the battery tests):
+  `test-battery-percent-map`, `test-charge-boot`, `test-charge`,
+  `test-conduit-scroll-slide`, `test-host-power`, `test-iridium-240p`,
+  `test-iridium-battery-mark`, `test-lowpower`, `test-osos-bar`, `test-power`,
+  `test-powerlink`, `test-s5l8702`, `test-scroll-slide` all PASS.
+  `test-emulator-hal` passes `platform battery maps finish and full_latched to
+  Charged 100 %` and then fails on the separate in-progress power quick-menu
+  checks (`power-quick-menu second short tap unlocks on release`); the
+  untracked `test-power-quick-menu.sh` also fails. Both belong to peer
+  power-quick-menu work in `podium-emulator.c`, not the battery anchor.
 
 ## Not verified
 
