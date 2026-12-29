@@ -36,11 +36,18 @@ Repo: `https://github.com/ryan-specter/y2linux-vpod.git` (public branch `main`, 
 
 1. **~4-second periodic audio stutter (RepriseOS + Rockbox) & stuck muted volume:**
    - Live Y2 `/proc/asound/card0/pcm0p/sub0/status` + `runner.log` measured ALSA `XRUN` 8× in 12 s during Music playback (`aplay -B 120000` = 120.1 ms buffer, `period_size=1324`, `buffer_size=5296`).
-   - Two compounding causes in `runner-y2`:
-     - **218–244 ms write gaps** (`audio ... KB (0 KB lost, gap 218..244 ms)`), ~2× larger than the 120 ms ALSA buffer.
-     - **Production rate ~90.5% of 44.1 kHz wall-clock:** `150.2 KiB/s` (38,450 frames/s) vs required `172.27 KiB/s`, with `caught up 387..553 ms` every 2 s. Raising `PLAYER_BUFFER_US` alone only stretches the XRUN period (~1.3 s → ~4.2 s).
-   - **Guest volume stuck muted (`65535 cB`) after Voice Memos:** entering Voice Memos logged `classic: output level 0/256 -> host 65535 cB`; starting Music emitted no restore until the wheel turned (`200/256 -> 214 cB`).
+   - **Exact root cause pinpointed by `@audio-core` (board `#45`, 0 files edited):**
+     - `y2-radio` (`repriseOS-extensions/extensions/y2-radio/main.c:61,713`, `POLL_MS=1500`) polls op 46 (`fm-state`) and `usb-sync-charge` (`firmware/rvx/usb-sync-charge/main.c:38,378`, `POLL_MS=1000`) polls op 49 (`usb-cable-state`).
+     - `s5l8702.c:9399` (`s5l8702_radio_data()` -> `run_radio_ctl()`) synchronously `fork()`s + `execv("/usr/bin/podium-radio-ctl")` + blocks in `poll()`/`waitpid()` on the single guest CPU thread. `fm_state_print()` (lines 938–968) runs `config_resolve`, `fm_mode_reconcile`, `fm_available`, and `capture_device fm` (`arecord -l | grep | sed`), freezing guest audio DMA & stdout PCM for **218–244 ms every 1.5 s** (plus ~100 ms every 1.0 s for `usb-cable-state`).
+     - With `aplay -B 120000` (`podium-emulator.c:4054`), every 240 ms stall forces an ALSA XRUN, and `s5l8702.c:6946` (`if (now_us - due > 100000ull) due = now_us`) discards stalled audio time (`150.2 KiB/s` = 90.5% of 44.1 kHz, `caught up 387..553 ms` every 2 s).
+     - **Fix to apply on Windows:** answer op 46 (`fm-state`) and op 49 (`usb-cable-state`) natively in C in `s5l8702.c` when `VPOD_RADIO_CTL` is unset (read sysfs/state files + `/proc/asound/pcm` directly in <0.1 ms, delegating to `podium-radio-ctl` only on reconcile edge changes); raise `PLAYER_BUFFER_US` in `podium-emulator.c:4054` to `250000`–`300000`; anchor LLI-extend restarts (`s5l8702.c:4806`) to `audio_dma_due_us` + fractional-us accumulator (like `dev_dma.c:76`) for Rockbox drift.
+   - **Guest volume stuck muted (`65535 cB`) after Voice Memos:** `hle.c:167-191` (`hle_classic_output` at `Audio_SetOutputLevel` `0x081a66c4`): Voice Memos sends `Audio_SetOutputLevel(0, 0)` -> `mach_volume(VOLUME_MUTE, VOLUME_MUTE)` (`65535 cB` -> `g_gain_q16=0` in `dev_i2s.c`), disables `s5l8702_volume_poll()` via `s5l8702_volume_hooked()`, and still passes `c->r[5] = 256u` into OSOS's mixer. Starting Music emits non-silent samples while host gain stays muted until the wheel turns (`200/256 -> 214 cB`). Fix: trace/restore volume when playback resumes from `VOLUME_MUTE` (check `OSOS_VOLUME_WORD` `0x08b70688` / `Audio_SetOutputLevel` callers).
+   - **FM relay `i2s_set_external()` / `fm_audio_pipe` bugs (`s5l8702.c:8950-9057`, `dev_i2s.c:414`):**
+     - `fm_audio_guard()` (`s5l8702.c:9024`) does not reap a dead `fm_audio_cap` while `dock_jack()==1`, leaving `g_external=1` (all guest audio dropped) permanently.
+     - `fm_audio_stop()` (`s5l8702.c:8994`) calls `i2s_set_external(0)` *before* killing/reaping `fm_audio_cap`, risking interleaved writes & 4-byte alignment static on fd 1.
+     - `i2s_reset()` (`dev_i2s.c:414`) / `s5l8702_reset()` do not reset `g_external` / call `fm_audio_stop()`.
    - Also check `podium-emulator.c`: `audio_route_apply()` runs every 1 s and earlier `emulator.log` showed repeated `audio: the sink on default ended` restarts.
+   - Host tests run by `@audio-core`: `test-s5l8702.sh`, `test-dock.sh`, `test-emulator-hal.sh`, `test-clicker.sh`, `test-usbd-audio.sh`, `test-audio-mic-check.sh` PASS (`test-aac-songs.sh` failed in unprivileged Docker on `mmap IRAM0_HI @ 0x2000`; `runner-y2` confirmed linked with FAAD).
 
 2. **YouTube Music & Get More launch broken on Y2:**
    - Confirmed live on Y2 (`Extras > Apps > YouTube Music` and `Extras > Apps > Get More...`): both hit Apple's stock error `"This version of the game is no longer supported. Connect your iPod to iTunes and download the latest version."` (while `Asphalt4` launches cleanly to Gameloft menu).
