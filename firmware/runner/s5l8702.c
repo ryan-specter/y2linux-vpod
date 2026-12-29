@@ -769,7 +769,7 @@ int s5l8702_init_memory(int *page0_mapped) {
         s5l.dram = (uint8_t *)(uintptr_t)S5L_DRAM_BASE;
         s5l.iram = (uint8_t *)(uintptr_t)S5L_IRAM_BASE;
     } else {
-#if defined(__arm__)
+#if defined(__arm__) && !defined(VPOD_HOST_INTERP)
         return -1;
 #else
         /* macOS 27 denies fixed mappings below 4 GiB. The host interpreter
@@ -793,7 +793,7 @@ int s5l8702_init_memory(int *page0_mapped) {
     } else {
         s5l.page0_mapped = 0;
         if (map_fixed(PAGE0_END, S5L_IRAM_SIZE - PAGE0_END, s5l.iram_fd, PAGE0_END, "IRAM0_HI") < 0) {
-#if defined(__arm__)
+#if defined(__arm__) && !defined(VPOD_HOST_INTERP)
             return -1;
 #else
             /* The host interpreter fetches IRAM through s5l8702_ram_ptr(); it
@@ -823,7 +823,7 @@ void s5l8702_update_direct(uint8_t *direct, int page0_mapped) {
      * backing store (macOS) must send every access through ram_ptr(). */
     int fixed_dram = s5l.dram == (uint8_t *)(uintptr_t)S5L_DRAM_BASE;
     int fixed_iram = s5l.iram == (uint8_t *)(uintptr_t)S5L_IRAM_BASE;
-#if defined(__arm__)
+#if defined(__arm__) && !defined(VPOD_HOST_INTERP)
     mark_direct(direct, 0x0u, S5L_IRAM_SIZE);
 #endif
     if (fixed_dram) {
@@ -2276,7 +2276,7 @@ static void new_code_line(uint32_t mva) {
     s_new_codes = n + 1u;
 }
 
-#ifdef __arm__
+#if defined(__arm__) && !defined(VPOD_HOST_INTERP)
 /* One kernel call per 64 KB, so an address without memory ends only its own. */
 static void host_code_sync(uint32_t lo, uint32_t hi) {
     while (lo < hi) {
@@ -2317,7 +2317,7 @@ static void guest_code_sync(uint32_t lo, uint32_t hi) {
  * its memory is handed over. The first calls of each kind are logged with
  * their cost, because the whole-memory case is the expensive one. */
 static void new_code_publish(void) {
-#ifdef __arm__
+#if defined(__arm__) && !defined(VPOD_HOST_INTERP)
     static unsigned lines_seen, all_seen;
     struct timespec a, b;
     int all = s_new_codes == 0u || s_new_codes > NEW_CODE_RANGES;

@@ -15,7 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
-#if defined(__arm__)
+#if defined(__arm__) && !defined(VPOD_HOST_INTERP)
 #include <ucontext.h>
 #endif
 
@@ -37,7 +37,7 @@ static int is_guest_pc(uint32_t pc) {
            (pc >= GUEST_IRAM_BASE && pc < GUEST_IRAM_BASE + GUEST_IRAM_SIZE) || (pc >> 28) == 0x9;
 }
 
-#if defined(__arm__)
+#if defined(__arm__) && !defined(VPOD_HOST_INTERP)
 static void on_prof(int sig, siginfo_t *si, void *vctx) {
     ucontext_t *uc = vctx;
     uint32_t pc = (uint32_t)uc->uc_mcontext.arm_pc, base = (uint32_t)(uintptr_t)__executable_start;
@@ -61,7 +61,7 @@ void hostprof_jit_range(uint32_t lo, uint32_t hi) {
 }
 
 void hostprof_start(void) {
-#if !defined(__arm__)
+#if !defined(__arm__) || defined(VPOD_HOST_INTERP)
     return;                         /* no ARM pc to sample in the host build */
 #else
     struct sigaction sa;

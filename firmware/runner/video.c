@@ -16,6 +16,10 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
+#if defined(__ANDROID__) && defined(__arm__) && __ANDROID_API__ < 24 && defined(_FILE_OFFSET_BITS) && _FILE_OFFSET_BITS == 64
+#define fseeko(f, o, w) fseek((f), (long)(o), (w))
+#define ftello(f)       ((off_t)ftell((f)))
+#endif
 #include <stdlib.h>
 #include <string.h>
 #ifdef __linux__

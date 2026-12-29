@@ -168,7 +168,7 @@ static uint32_t g_cnt_mul_us;            /* us = (delta * mul) >> 32 */
 static int g_cnt_state;                  /* 0 unset, 1 counter, -1 system call */
 
 static uint64_t cnt_read(void) {
-#if defined(__arm__)
+#if defined(__arm__) && !defined(VPOD_HOST_INTERP)
     uint32_t lo, hi;
     __asm__ volatile("mrrc p15, 1, %0, %1, c14" : "=r"(lo), "=r"(hi));
     return ((uint64_t)hi << 32) | lo;
@@ -188,7 +188,7 @@ unsigned long long g_cnt_checks;         /* status line: counter reads used */
 /* One machine cycle's worth of hits on the counter is enough to prove it
  * moves: at 13 MHz a pass through this loop spans thousands of ticks. */
 static int cnt_usable(void) {
-#if !defined(__arm__)
+#if !defined(__arm__) || defined(VPOD_HOST_INTERP)
     return 0;                       /* clock_gettime() is the host clock */
 #else
     uint32_t freq = 0;
@@ -466,7 +466,7 @@ static void tprof_print(void) {
     g_tprof_total = 0;
 }
 
-#if defined(__arm__)
+#if defined(__arm__) && !defined(VPOD_HOST_INTERP)
 static void uc_to_cpu(const ucontext_t *uc, struct arm_cpu *c) {
     const unsigned long *r = &uc->uc_mcontext.arm_r0;   /* r0..r10, fp, ip, sp, lr, pc */
     for (int i = 0; i < 16; i++) c->r[i] = (uint32_t)r[i];
@@ -977,7 +977,7 @@ void cpu_clock_poll(void) {
  * ignores the signal (g_in_handler is set), and sleep_until_irq checks the
  * timers on every wake; the timer only burned host CPU during sleep. */
 static void tick_alarm(int on) {
-#if defined(__arm__)
+#if defined(__arm__) && !defined(VPOD_HOST_INTERP)
     struct itimerval it;
     memset(&it, 0, sizeof it);
     if (on) {
@@ -1386,7 +1386,7 @@ static void ww_init(void) {
 
 /* If addr is a store into the watched range, log it, open its page and
  * return 1 (the caller returns and the store is retried); else 0. */
-#if defined(__arm__)
+#if defined(__arm__) && !defined(VPOD_HOST_INTERP)
 static int ww_fault(int sig, uint32_t addr, ucontext_t *uc) {
     if (sig != SIGSEGV || g_ww_hi == 0) return 0;
     const uint32_t *bases = s5l8702_enabled() ? ww_s5l_bases : ww_bases;
@@ -1428,7 +1428,7 @@ static void ww_rearm(void) {
     g_ww_nopen = 0;
 }
 
-#if defined(__arm__)
+#if defined(__arm__) && !defined(VPOD_HOST_INTERP)
 /* Privileged instructions that trap in native code but need no handler round
  * trip once they are rewritten in guest memory.
  *
@@ -1689,7 +1689,7 @@ static void on_tick(int sig, siginfo_t *si, void *vctx) {
 
 /* ---- calibration: the kernel's cost of one trap ---- */
 
-#if defined(__arm__)
+#if defined(__arm__) && !defined(VPOD_HOST_INTERP)
 static void on_calibrate(int sig, siginfo_t *si, void *vctx) {
     ucontext_t *uc = vctx;
     (void)sig; (void)si;

@@ -1,15 +1,17 @@
 #!/bin/sh
-# Build the Android vPod debug APK without Gradle.
+# Build the dual-ABI Android vPod debug APK (arm64-v8a + armeabi-v7a) without Gradle.
 #
 # Requirements: Android SDK command-line tools, platform android-34,
 # build-tools 34.0.0, NDK 26.1.10909125, and JDK 17.
-# Output: platform/android/.build/vpod-debug.apk (arm64-v8a, minSdk 21).
+# Output: platform/android/.build/vpod-debug.apk (minSdk 21).
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 out="$here/.build"
-mkdir -p "$out/obj" "$out/classes" "$out/dex" "$out/pkg/lib/arm64-v8a"
+rm -rf "$out/pkg" "$out/classes" "$out/dex"
+mkdir -p "$out/obj/arm64-v8a" "$out/obj/armeabi-v7a" "$out/classes" "$out/dex" \
+    "$out/pkg/lib/arm64-v8a" "$out/pkg/lib/armeabi-v7a"
 
 SDK=${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}
 BT="$SDK/build-tools/34.0.0"
@@ -18,7 +20,6 @@ NDK="$SDK/ndk/26.1.10909125"
 JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home}
 JDK="$JAVA_HOME"
 TOOLCHAIN=$(ls -d "$NDK/toolchains/llvm/prebuilt/"* | head -1)
-CC="$TOOLCHAIN/bin/aarch64-linux-android21-clang"
 export JAVA_HOME="$JDK"
 export PATH="$JDK/bin:$BT:$PATH"
 
@@ -26,26 +27,37 @@ for f in "$BT/aapt2" "$BT/d8" "$BT/zipalign" "$BT/apksigner" "$PLATFORM" "$NDK" 
     [ -e "$f" ] || { echo "vpod-android: missing $f" >&2; exit 1; }
 done
 
-echo "vpod-android: compiling the shared Classic runner for arm64-v8a"
 SRCS="acc.c armemu.c cable.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c
 dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c dev_usb.c
 disk_extent.c dock.c dram_backing.c frameout.c hle.c hostprof.c image_patch.c
 interp.c jit.c jobs.c machine.c main.c media.c privtrap.c pv.c rb_root.c
 s5l8702.c uartc.c usb_bridge_stub.c usb_bridge_dwc2.c usb_classic.c usb_role.c
 vcpu.c vdisk.c video.c"
-OBJS=""
-for src in $SRCS; do
-    obj="$out/obj/${src%.c}.o"
-    "$CC" -O2 -g -std=gnu99 -D_FILE_OFFSET_BITS=64 -I"$root/firmware/runner" \
-        -Dmain=vpod_runner_main -fPIC -c "$root/firmware/runner/$src" -o "$obj"
-    OBJS="$OBJS $obj"
-done
-JNIOBJ="$out/obj/vpod_jni.o"
-"$CC" -O2 -g -std=gnu99 -D_FILE_OFFSET_BITS=64 -I"$root/firmware/runner" \
-    -I"$JDK/include" -I"$JDK/include/darwin" -fPIC \
-    -c "$here/jni/vpod_jni.c" -o "$JNIOBJ"
-"$CC" -shared -o "$out/pkg/lib/arm64-v8a/libvpodrunner.so" \
-    $OBJS "$JNIOBJ" -lm -llog -Wl,-soname,libvpodrunner.so
+
+build_abi() {
+    abi="$1"
+    cc="$2"
+    extra="$3"
+    echo "vpod-android: compiling shared Classic runner for $abi"
+    objs=""
+    for src in $SRCS; do
+        obj="$out/obj/$abi/${src%.c}.o"
+        if [ ! -f "$obj" ] || [ "$root/firmware/runner/$src" -nt "$obj" ]; then
+            "$cc" -O2 -g -std=gnu99 -D_FILE_OFFSET_BITS=64 $extra -I"$root/firmware/runner" \
+                -Dmain=vpod_runner_main -fPIC -c "$root/firmware/runner/$src" -o "$obj"
+        fi
+        objs="$objs $obj"
+    done
+    jniobj="$out/obj/$abi/vpod_jni.o"
+    "$cc" -O2 -g -std=gnu99 -D_FILE_OFFSET_BITS=64 $extra -I"$root/firmware/runner" \
+        -I"$JDK/include" -I"$JDK/include/darwin" -fPIC \
+        -c "$here/jni/vpod_jni.c" -o "$jniobj"
+    "$cc" -shared -o "$out/pkg/lib/$abi/libvpodrunner.so" \
+        $objs "$jniobj" -lm -llog -Wl,-soname,libvpodrunner.so
+}
+
+build_abi arm64-v8a   "$TOOLCHAIN/bin/aarch64-linux-android21-clang"    ""
+build_abi armeabi-v7a "$TOOLCHAIN/bin/armv7a-linux-androideabi21-clang" "-DVPOD_HOST_INTERP"
 
 echo "vpod-android: compiling Java host"
 "$JDK/bin/javac" -source 8 -target 8 -Xlint:-options \
@@ -73,4 +85,4 @@ fi
 "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
     --ks-key-alias androiddebugkey --out "$out/vpod-debug.apk" "$out/aligned.apk"
 "$BT/apksigner" verify --verbose "$out/vpod-debug.apk" | head -4
-echo "vpod-android: built $out/vpod-debug.apk"
+echo "vpod-android: built $out/vpod-debug.apk (arm64-v8a + armeabi-v7a)"

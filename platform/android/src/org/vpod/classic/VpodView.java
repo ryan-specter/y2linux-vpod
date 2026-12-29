@@ -9,6 +9,7 @@ import android.graphics.RectF;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -21,22 +22,34 @@ import java.io.IOException;
 /**
  * Full-screen host for the guest's 320x240 panel.
  *
- * The whole view is a wheel surface: a circular drag around the centre sends
- * wheel detents anywhere on the screen, and a tap confirms (Select). The
- * Android back button or back swipe sends Menu/Back. A hardware keyboard uses
- * W/A/S/D, arrow keys, Enter and Backspace with the same key bytes.
+ * Input parity covers:
+ * - Circular drag anywhere on the screen -> wheel detents (e/q).
+ * - Single tap anywhere -> center Select (\n / 0).
+ * - Android Back button / Back swipe -> Menu/Back (M / m).
+ * - Capacitive keyboard / trackpad / mouse omnidirectional scroll
+ *   (Clicks Communicator, Unihertz Titan 2, Titan 2 Elite) -> wheel detents.
+ * - Hardware keyboard W/A/S/D, arrows, Enter, Space, Backspace/Escape,
+ *   plus unassigned printable/physical keys -> Select/OK for compact keyboards.
  */
 public class VpodView extends View {
+    public interface EventListener {
+        void onAudioRate(int rateHz);
+        void onVolume(int packedCb);
+    }
+
     private static final int PANEL_W = 320;
     private static final int PANEL_H = 240;
     private static final int FRAME_MAGIC = 0x31465049; // IPF1
     private static final int EVENT_MAGIC = 0x31455049; // IPE1
+    private static final int EVENT_VOLUME = 2;
+    private static final int EVENT_AUDIO_RATE = 5;
     private static final float STEP_DEG = 22f;
     private static final float TAP_PX = 14f;
 
     private final Paint paint = new Paint();
     private final RectF dst = new RectF();
     private final Handler main = new Handler(Looper.getMainLooper());
+    private EventListener listener;
     private Bitmap bitmap;
     private String status = "Starting vPod…";
     private boolean hasFrame;
@@ -45,6 +58,7 @@ public class VpodView extends View {
     private boolean tracking;
     private float lastAngle;
     private float accumDeg;
+    private float scrollAccum;
     private float downX, downY;
     private boolean dragged;
     private long downAt;
@@ -58,12 +72,17 @@ public class VpodView extends View {
         paint.setAntiAlias(true);
     }
 
+    public void setEventListener(EventListener l) {
+        this.listener = l;
+    }
+
     public void setStatus(String text) {
         status = text;
         postInvalidate();
     }
 
     public void startReader(final String fifoPath) {
+        running = true;
         Thread t = new Thread(() -> {
             File fifo = new File(fifoPath);
             while (running && !fifo.exists()) {
@@ -78,7 +97,17 @@ public class VpodView extends View {
                     in.readFully(header);
                     int magic = (header[0] & 0xff) | ((header[1] & 0xff) << 8)
                             | ((header[2] & 0xff) << 16) | ((header[3] & 0xff) << 24);
-                    if (magic == EVENT_MAGIC) continue;
+                    if (magic == EVENT_MAGIC) {
+                        int kind = (header[4] & 0xff) | ((header[5] & 0xff) << 8);
+                        int val = (header[8] & 0xff) | ((header[9] & 0xff) << 8)
+                                | ((header[10] & 0xff) << 16) | ((header[11] & 0xff) << 24);
+                        final EventListener l = listener;
+                        if (l != null) {
+                            if (kind == EVENT_AUDIO_RATE) main.post(() -> l.onAudioRate(val));
+                            else if (kind == EVENT_VOLUME) main.post(() -> l.onVolume(val));
+                        }
+                        continue;
+                    }
                     if (magic != FRAME_MAGIC) continue;
                     in.readFully(payload);
                     for (int i = 0; i < argb.length; i++) {
@@ -118,30 +147,30 @@ public class VpodView extends View {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        float vw = w;
-        float vh = h;
-        float scale = Math.min(vw / PANEL_W, vh / PANEL_H);
-        float dw = PANEL_W * scale;
-        float dh = PANEL_H * scale;
-        dst.set((vw - dw) / 2f, (vh - dh) / 2f, (vw + dw) / 2f, (vh + dh) / 2f);
+        if (w <= 0 || h <= 0) return;
+        float scale = Math.min((float) w / PANEL_W, (float) h / PANEL_H);
+        float pw = PANEL_W * scale;
+        float ph = PANEL_H * scale;
+        dst.set((w - pw) / 2f, (h - ph) / 2f, (w + pw) / 2f, (h + ph) / 2f);
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
-        super.onDraw(canvas);
-        if (hasFrame && bitmap != null) {
+        canvas.drawColor(Color.BLACK);
+        if (hasFrame && bitmap != null && !bitmap.isRecycled()) {
+            paint.setFilterBitmap(false);
             canvas.drawBitmap(bitmap, null, dst, paint);
-        } else {
-            paint.setColor(Color.rgb(210, 214, 220));
-            paint.setTextAlign(Paint.Align.CENTER);
-            paint.setTextSize(getResources().getDisplayMetrics().density * 16f);
-            String[] lines = status.split("\n");
-            float y = getHeight() / 2f - (lines.length - 1) * 14f;
-            for (String line : lines) {
-                canvas.drawText(line, getWidth() / 2f, y, paint);
-                y += 28f;
-            }
-            paint.setTextAlign(Paint.Align.LEFT);
+            return;
+        }
+        paint.setColor(Color.rgb(200, 206, 214));
+        paint.setTextAlign(Paint.Align.CENTER);
+        paint.setTextSize(Math.max(24f, getWidth() / 22f));
+        String[] lines = status.split("\n");
+        float lineH = paint.getFontSpacing();
+        float y = getHeight() / 2f - (lines.length - 1) * lineH / 2f;
+        for (String line : lines) {
+            canvas.drawText(line, getWidth() / 2f, y, paint);
+            y += lineH;
         }
     }
 
@@ -221,6 +250,68 @@ public class VpodView extends View {
         }
     }
 
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent e) {
+        int src = e.getSource();
+        boolean scrollSrc = (src & (InputDevice.SOURCE_MOUSE
+                | InputDevice.SOURCE_TOUCHPAD
+                | InputDevice.SOURCE_TRACKBALL
+                | InputDevice.SOURCE_CLASS_POINTER)) != 0;
+        if (scrollSrc && (e.getActionMasked() == MotionEvent.ACTION_SCROLL
+                || e.getActionMasked() == MotionEvent.ACTION_MOVE)) {
+            float v = e.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            float h = e.getAxisValue(MotionEvent.AXIS_HSCROLL);
+            if (v == 0f && h == 0f) {
+                v = -e.getAxisValue(MotionEvent.AXIS_RELATIVE_Y);
+                h = e.getAxisValue(MotionEvent.AXIS_RELATIVE_X);
+            }
+            /* Combine omnidirectional capacitive keyboard/trackpad motion into wheel detents */
+            float delta = Math.abs(v) >= Math.abs(h) ? -v : h;
+            if (delta != 0f) {
+                scrollAccum += delta;
+                while (Math.abs(scrollAccum) >= 0.45f) {
+                    key(scrollAccum > 0f ? 'e' : 'q');
+                    scrollAccum -= scrollAccum > 0f ? 0.45f : -0.45f;
+                }
+                return true;
+            }
+        }
+        return super.onGenericMotionEvent(e);
+    }
+
+    private static boolean isReservedSystemKey(int code) {
+        switch (code) {
+            case KeyEvent.KEYCODE_HOME:
+            case KeyEvent.KEYCODE_BACK:
+            case KeyEvent.KEYCODE_APP_SWITCH:
+            case KeyEvent.KEYCODE_POWER:
+            case KeyEvent.KEYCODE_SLEEP:
+            case KeyEvent.KEYCODE_WAKEUP:
+            case KeyEvent.KEYCODE_CAMERA:
+            case KeyEvent.KEYCODE_MENU:
+            case KeyEvent.KEYCODE_SETTINGS:
+            case KeyEvent.KEYCODE_VOLUME_MUTE:
+            case KeyEvent.KEYCODE_SHIFT_LEFT:
+            case KeyEvent.KEYCODE_SHIFT_RIGHT:
+            case KeyEvent.KEYCODE_ALT_LEFT:
+            case KeyEvent.KEYCODE_ALT_RIGHT:
+            case KeyEvent.KEYCODE_CTRL_LEFT:
+            case KeyEvent.KEYCODE_CTRL_RIGHT:
+            case KeyEvent.KEYCODE_META_LEFT:
+            case KeyEvent.KEYCODE_META_RIGHT:
+            case KeyEvent.KEYCODE_CAPS_LOCK:
+            case KeyEvent.KEYCODE_NUM_LOCK:
+            case KeyEvent.KEYCODE_SCROLL_LOCK:
+            case KeyEvent.KEYCODE_SYM:
+            case KeyEvent.KEYCODE_LANGUAGE_SWITCH:
+            case KeyEvent.KEYCODE_SEARCH:
+            case KeyEvent.KEYCODE_UNKNOWN:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     public boolean handleKeyEvent(KeyEvent e) {
         int code = e.getKeyCode();
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
@@ -271,6 +362,12 @@ public class VpodView extends View {
                 if (up) key('n');
                 return true;
             default:
+                /* Compact keyboards (Clicks Communicator, Titan 2): unassigned physical keys act as OK/Select */
+                if (!isReservedSystemKey(code)) {
+                    if (down && e.getRepeatCount() == 0) key('\n');
+                    if (up) key(0);
+                    return true;
+                }
                 return false;
         }
     }
