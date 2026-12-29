@@ -363,8 +363,9 @@ static int host_battery(int *percent, char *state) {
     if (*percent > 100) *percent = 100;
     /* The live switch alone decides about the charger, never the saved state
      * (it can be stale or gone): a cable that comes back is always an edge the
-     * guest can see. Charged only at a raw 100 %, below that charging. */
-    *state = !usb_bridge_cable() ? 'u' : *percent >= 100 ? 'f' : 'c';
+     * guest can see. Charged at 99 % and above (the Y2 gauge rests at 99 % on a
+     * full cell), below that charging. */
+    *state = !usb_bridge_cable() ? 'u' : *percent >= 99 ? 'f' : 'c';
     /* The finish anchor is the pack's 100 %: the gauge holds at 92-96 % at
      * the end of a charge, so an unplugged full pack keeps showing 100 % and
      * scales down from the anchor as the gauge falls. It scales the percent
