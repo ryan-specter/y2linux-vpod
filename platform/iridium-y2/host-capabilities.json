@@ -1,0 +1,23 @@
+{
+  "schema": "org.vpod.host-capabilities/v0",
+  "target": "iridium-y2",
+  "display": {"width": 480, "height": 360, "panel": "y2"},
+  "guest_display": {"width": 320, "height": 240, "format": "RGB565"},
+  "input": {
+    "physical_wheel": true,
+    "touch": false,
+    "keyboard": true,
+    "keys": ["menu", "select", "left", "right", "play_pause"]
+  },
+  "hardware": {
+    "audio_out": true,
+    "microphone": true,
+    "storage": true,
+    "usb_role": true,
+    "fm_radio": {"optional": true, "detect": "runtime", "inactive_when_absent": true},
+    "power": true,
+    "backlight": true,
+    "hold_switch": true
+  },
+  "notes": "Iridium Linux owns these services on the Y2. Every optional capability is enabled only when the hardware is detected; FM features stay inactive without FM hardware."
+}
