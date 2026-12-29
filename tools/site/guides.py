@@ -113,7 +113,7 @@ table(('Button', 'In menus and in Files', 'While a song is on the screen'), (
   ('Long press on ' + key('Menu/Back'), 'The quick screen.'),
   (key('Play/Pause'), 'In Files: to the song that is playing.', 'Pause, and on again.'),
   ('Long press on ' + key('Play/Pause'), 'In Files: stops the music.', 'Stops the music.'),
-  ('<kbd>Volume</kbd> on the side', 'Nothing. Rockbox 4.0 does not know these two buttons yet. While a song is on the screen, the wheel sets the volume.'),
+  ('<kbd>Volume</kbd> on the side', 'Nothing in Rockbox 4.0. These buttons act as the iPod’s headphone-remote volume buttons. Most Rockbox builds do not include the <a href="https://terminalbytes.com/reverse-engineering-ipod-classic-mikey-chip/">Mikey chip</a> driver for them, and the Y2’s 3.5 mm socket has no inline remote support. Turn the wheel on the Now Playing screen to set the volume.'),
 )) +
 '''
 <h3 id="quick-screen">The quick screen</h3>

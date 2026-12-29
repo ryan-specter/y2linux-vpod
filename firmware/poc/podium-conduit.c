@@ -1266,7 +1266,7 @@ enum row_kind {
 enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_PACKAGES, SCREEN_TWEAKS, SCREEN_HELP, SCREEN_SETTINGS,
                  SCREEN_DRIVE, SCREEN_SETUP, SCREEN_UPDATE, SCREEN_GENERAL, SCREEN_REMOTE,
                  SCREEN_DEVELOPER };
-enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_USB, TOOL_YOUTUBE,
+enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_USB, TOOL_GUEST_MODES, TOOL_YOUTUBE,
                TOOL_SSH_SHOW, TOOL_SSH_NEW,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_CARD_RESET,
                TOOL_REPRISE_UPDATE,
@@ -1801,6 +1801,7 @@ static void menu_build(struct menu *m, int id)
         if (rockbox_choices() > 1)
             menu_add(m, "Rockbox Build", SYSTEMS[rockbox_slot()].label, ROW_TOOL, TOOL_ROCKBOX_SLOT);
         menu_add(m, "General", "Name, Time and More", ROW_OPEN, SCREEN_GENERAL);
+        menu_add(m, "Guest Modes", "FM, USB and Video", ROW_TOOL, TOOL_GUEST_MODES);
         if (access("/usr/bin/iridium-format-vpod", X_OK) == 0)
             menu_add(m, "Developer", "Advanced and Experimental", ROW_OPEN, SCREEN_DEVELOPER);
         if (xp_remote)
@@ -2922,6 +2923,72 @@ static int run_progress(struct panel *p, const char *title, const char *cmd, cha
     while (outn && (out[outn - 1] == '\n' || out[outn - 1] == ' '))
         out[--outn] = 0;
     int st = pclose(f);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+/* Boot-logo frames while a synchronous check runs. The white Tiger throbber
+ * turns for the first 5 s; a step still running then shows its caption for
+ * 1.6 s and goes back to the throbber, so long waits stay alive but quiet. */
+#define BOOT_STEP_CAPTION_MS 5000
+#define BOOT_STEP_CAPTION_SHOW_MS 1600
+static void boot_step_frame(int apple, const char *caption, long long elapsed, int *caption_done)
+{
+    struct ir_canvas c = { ui.back, ui.w, ui.h };
+    if (elapsed >= BOOT_STEP_CAPTION_MS + BOOT_STEP_CAPTION_SHOW_MS)
+        *caption_done = 1;
+    if (caption && caption[0] && elapsed >= BOOT_STEP_CAPTION_MS && !*caption_done) {
+        ir_boot_brand(ui.back, apple);
+        ir_text_centred(&c, &UI_HEAD, ui.w / 2, IR_BOOT_SPIN_CY - 7, caption, 0xFFFFFFu, ui.w - 24);
+    } else {
+        ir_boot_screen_loading_brand(ui.back, apple, (int)(elapsed / 110));
+    }
+}
+
+static int run_boot_step(struct panel *p, int apple, const char *caption, const char *cmd,
+                         char *out, size_t len)
+{
+    if (!p || p->fd < 0 || ui_open(p) != 0) {
+        if (out && len)
+            return run_capture(cmd, out, len);
+        int rc = system(cmd);
+        return rc < 0 ? -1 : WIFEXITED(rc) ? WEXITSTATUS(rc) : -1;
+    }
+    char buf[512];
+    size_t outn = 0;
+    if (out && len)
+        out[0] = 0;
+    FILE *f = popen(cmd, "r");
+    if (!f)
+        return -1;
+    int fd = fileno(f), caption_done = 0;
+    long long start = now_ms(), drawn = -1;
+    for (;;) {
+        long long t = now_ms();
+        if (drawn < 0 || t - drawn >= 110) {
+            drawn = t;
+            boot_step_frame(apple, caption, t - start, &caption_done);
+            ui_present(p);
+        }
+        struct pollfd pfd = { .fd = fd, .events = POLLIN };
+        int pr = poll(&pfd, 1, 110);
+        if (pr < 0 && errno != EINTR)
+            break;
+        if (pr <= 0)
+            continue;
+        ssize_t r = read(fd, buf, sizeof buf - 1);
+        if (r <= 0)
+            break;
+        if (out && len) {
+            buf[r] = 0;
+            tail_add(out, len, &outn, buf, (size_t)r);
+        }
+    }
+    if (out && len)
+        while (outn && (out[outn - 1] == '\n' || out[outn - 1] == ' '))
+            out[--outn] = 0;
+    int st = pclose(f);
+    ir_boot_screen_loading_brand(ui.back, apple, (int)((now_ms() - start) / 110));
+    ui_present(p);
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 
@@ -5195,11 +5262,17 @@ static long system_min_mb(long total_mb)
     return min * 2 > total_mb ? total_mb / 2 : min;
 }
 
-/* The highest 5 % step for the iPod: the first one that leaves the system min_mb or less. */
+/* The vPod side's own 32-bit MBR entry cannot address more than 2 TiB; larger
+ * cards give the rest to Y2Linux (iridium-split's MAX_VPOD is the same limit). */
+#define VPOD_MAX_MB 2097152L
+
+/* The highest 5 % step for the iPod: the first one that leaves the system min_mb or less
+ * and stays within the vPod side's 2 TiB address limit. */
 static int space_top(long total_mb, long min_mb)
 {
     int top = 95;
-    while (top > 10 && total_mb * (top - 5) / 100 >= total_mb - min_mb)
+    while (top > 10 && (total_mb * (top - 5) / 100 >= total_mb - min_mb ||
+                        total_mb * top / 100 > VPOD_MAX_MB))
         top -= 5;
     return top;
 }
@@ -6896,6 +6969,8 @@ go_back:
                     run_radio_page(in, "wireless");
                 else if (r->arg == TOOL_USB)
                     run_radio_page(in, "usb");
+                else if (r->arg == TOOL_GUEST_MODES)
+                    run_radio_page(in, "guest-modes");
                 else if (r->arg == TOOL_YOUTUBE)
                     /* One launcher decides what the row means: the radio
                      * program opens the native screen or reports that it is
@@ -7145,21 +7220,22 @@ static int run_emulator(struct panel *p, const char *label)
      * below can take seconds on a large card, and a menu that stays put
      * reads as a click that was missed. */
     if (ui_open(p) == 0) {
-        /* This hand-off page is painted once while the checks run, so it
-         * cannot turn a throbber: the Apple logo with a centred "...". The
-         * front end replaces it with the animated logo when the guest starts. */
+        /* The hand-off stays alive while these checks run; the front end
+         * replaces the logo with the guest's own screen when it starts. */
         (void)label;
-        ir_boot_screen_static_brand(ui.back, 1);
+        ir_boot_screen_loading_brand(ui.back, 1, 0);
         ui_present(p);
     }
 
     /* The guest's disk must have no other writer: MTP's view of it goes. */
-    if (system("/usr/bin/iridium-vpod unshare >/dev/null 2>&1") != 0)
+    if (run_boot_step(p, 1, "Starting Storage", "/usr/bin/iridium-vpod unshare >/dev/null 2>&1",
+                      NULL, 0) != 0)
         logline("conduit: the vPod drive's MTP folder did not unmount");
     /* Repair or seed the valid Preferences right before the guest starts, so
      * a fresh card never asks for the language again (seed, 2026-12-23). */
     if (access("/usr/bin/iridium-profile", X_OK) == 0)
-        system("/usr/bin/iridium-profile prefs >/dev/null 2>&1");
+        run_boot_step(p, 1, "Setting Up Connectivity", "/usr/bin/iridium-profile prefs >/dev/null 2>&1",
+                      NULL, 0);
     /* Do not rewrite the disk's SysInfo here. The guest owns the disk's
      * identity; a write changes what the guest sees, touches
      * /data/podium/vpod-sync.stamp and drops the guest snapshot, so the next
@@ -7169,7 +7245,9 @@ static int run_emulator(struct panel *p, const char *label)
     /* A Mac pull without an eject leaves the volume's clean flag clear. Clean
      * the raw volume before the guest opens it; this is not an identity write
      * and does not touch the snapshot. */
-    if (system("/usr/bin/podium-drive check >>/data/podium/logs/drive-check.log 2>&1") != 0)
+    if (run_boot_step(p, 1, "Starting Storage",
+                      "/usr/bin/podium-drive check >>/data/podium/logs/drive-check.log 2>&1",
+                      NULL, 0) != 0)
         logline("conduit: the drive clean check reported problems");
     panel_close(p);
     logline("conduit: starting %s", EMULATOR_PATH);
@@ -7315,12 +7393,13 @@ static int usb_request_install(struct panel *p, int restore) {
  * A body swapped without its extensions left older UI extensions on the
  * volume and wedged the guest UI (Cover Flow, or a selection after playing
  * to the end of the queue, 2026-12-15). At conduit start no guest runs. */
-static void reprise_seed_sync(void)
+static void reprise_seed_sync(struct panel *p, int apple)
 {
     if (!reprise_sync_tool() || access("/data/podium/guest/classic/extensions", F_OK) != 0)
         return;
     char out[256] = "";
-    int rc = run_capture("/usr/bin/iridium-reprise-sync ensure 2>&1", out, sizeof out);
+    int rc = run_boot_step(p, apple, "Setting Up Connectivity",
+                           "/usr/bin/iridium-reprise-sync ensure 2>&1", out, sizeof out);
     if (rc != 0)
         logline("conduit: RepriseOS extension sync failed: %s", out[0] ? last_line(out) : "no output");
     else if (strstr(out, "updated"))
@@ -7367,12 +7446,11 @@ int main(void)
         logline("conduit: panel %dx%d %dbpp stride %d", panel.width, panel.height,
                 panel.bpp, panel.stride);
     /* The card's settings and the extension check take a few seconds: they
-     * pass under the iPod's own start-up screen. */
+     * pass under the animated start-up throbber (the wordmark for Full, the
+     * Apple logo for a single-firmware package). */
+    int boot_apple = xp_single[0] != '\0';
     if (panel.fd >= 0 && ui_open(&panel) == 0) {
-        /* This card/extension check is synchronous, so the page cannot turn
-         * a throbber: Full shows the Iridium wordmark and a one-firmware
-         * package the Apple logo, each with a centred "..." and no caption. */
-        ir_boot_screen_static_brand(ui.back, xp_single[0] != '\0');
+        ir_boot_screen_loading_brand(ui.back, boot_apple, 0);
         ui_present(&panel);
     }
 
@@ -7385,12 +7463,15 @@ int main(void)
     /* Load the inserted card's profile (host settings, guest prefs, Wi-Fi and
      * Bluetooth secrets) before naming/onboarding runs. */
     if (access("/usr/bin/iridium-profile", X_OK) == 0)
-        system("/usr/bin/iridium-profile restore >/dev/null 2>&1");
+        run_boot_step(&panel, boot_apple, "Starting Storage",
+                      "/usr/bin/iridium-profile restore >/dev/null 2>&1", NULL, 0);
     else if (access("/usr/bin/iridium-keychain", X_OK) == 0)
-        system("/usr/bin/iridium-keychain restore >/dev/null 2>&1");
-    reprise_seed_sync();
+        run_boot_step(&panel, boot_apple, "Starting Storage",
+                      "/usr/bin/iridium-keychain restore >/dev/null 2>&1", NULL, 0);
+    reprise_seed_sync(&panel, boot_apple);
     if (access("/usr/bin/iridium-vpod", X_OK) == 0)
-        system("/usr/bin/iridium-vpod screenshots >/dev/null 2>&1");
+        run_boot_step(&panel, boot_apple, "Starting Storage",
+                      "/usr/bin/iridium-vpod screenshots >/dev/null 2>&1", NULL, 0);
 
     /* Selector, then the chosen guest; a guest that exits returns here. */
     for (int first = 1; !stop_requested; first = 0) {

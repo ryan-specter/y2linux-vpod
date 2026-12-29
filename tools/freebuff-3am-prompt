@@ -1,0 +1,184 @@
+#!/bin/sh
+# Schedule and deliver the 03:00 continuation prompt to the Freebuff desktop.
+#
+# Why this exists: the owner asked for a 3am job that types the continuation
+# prompt into the open Freebuff conversation and presses Return, so the work
+# carries on without the owner being awake. A launchd user agent survives the
+# coding agent process; a nohup child does not.
+#
+# Usage:
+#   tools/freebuff-3am-prompt --install [--at HH:MM]
+#   tools/freebuff-3am-prompt --status
+#   tools/freebuff-3am-prompt --remove
+#   tools/freebuff-3am-prompt --dry-run
+#   tools/freebuff-3am-prompt --run
+#
+# The worker builds the prompt from the brief plus the current tree state,
+# puts it on the clipboard, activates Freebuff, clicks the message box, selects
+# the old draft, pastes and presses Return. If System Events is not allowed or
+# the box moved, the log says DELIVERY FAILED and the prompt stays on the
+# clipboard; it never pretends to have sent it.
+set -eu
+
+LABEL=${FREEBUFF_LABEL:-com.freebuff.continue-vpod}
+LOG=${FREEBUFF_LOG:-/tmp/freebuff-3am-prompt.log}
+PROMPT_FILE=${FREEBUFF_PROMPT_FILE:-/tmp/freebuff-3am-prompt.txt}
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+BRIEF="$ROOT/docs/plan/contrib/freebuff/PROMPT-CONTINUE-3AM.md"
+AT=03:00
+# Screen point inside the Freebuff message box on the 1920x1080 point desktop
+# (window at 0,30 size 960x955, AX text area x=352..913 y=681..922).
+CLICK_X=${FREEBUFF_CLICK_X:-600}
+CLICK_Y=${FREEBUFF_CLICK_Y:-890}
+ACTION=${1:-}
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+
+usage() {
+    sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --install|--status|--remove|--run|--dry-run) ACTION=$1; shift ;;
+        --at) AT=${2:?--at needs HH:MM}; shift 2 ;;
+        --brief) BRIEF=${2:?--brief needs a path}; shift 2 ;;
+        --label) LABEL=${2:?--label needs a name}; PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"; shift 2 ;;
+        --log) LOG=${2:?--log needs a path}; shift 2 ;;
+        --prompt-file) PROMPT_FILE=${2:?--prompt-file needs a path}; shift 2 ;;
+        --help|-h) usage ;;
+        *) echo "freebuff-3am-prompt: unknown argument: $1" >&2; usage ;;
+    esac
+done
+
+[ -n "$ACTION" ] || usage
+[ -f "$BRIEF" ] || { echo "freebuff-3am-prompt: no brief: $BRIEF" >&2; exit 2; }
+
+make_prompt() {
+    cat <<'EOF'
+Apply .agents/skills/vpod-mission/SKILL.md and keep /reverse-engineer-anything and /ponytail active. Check chronology first: newest journal, comms, evidence and git state beat any re-entered summary. Never regress working features. Use the camera and microphone proof tools where the owner asks for proof, and state what you did not verify.
+EOF
+    printf '\n'
+    printf 'Workspace: %s\n' "$ROOT"
+    printf 'Generated: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    if command -v git >/dev/null 2>&1; then
+        head=$(git -C "$ROOT" log --oneline -1 2>/dev/null || true)
+        dirty=$(git -C "$ROOT" status --short 2>/dev/null | wc -l | tr -d ' ')
+        printf 'Git: %s (%s changed paths in working tree)\n' "$head" "$dirty"
+    fi
+    newest_journal=$(ls -1 "$ROOT/journal" 2>/dev/null | sort | tail -1 || true)
+    newest_comms=$(ls -1 "$ROOT/comms" 2>/dev/null | sort | tail -1 || true)
+    newest_evidence=$(ls -1 "$ROOT/docs/evidence" 2>/dev/null | sort | tail -1 || true)
+    printf 'Newest journal: %s\nNewest comms: %s\nNewest evidence dir: %s\n\n' \
+        "$newest_journal" "$newest_comms" "$newest_evidence"
+    cat "$BRIEF"
+}
+
+run_worker() {
+    mkdir -p "$(dirname "$LOG")"
+    {
+        echo "=== $(date -u '+%Y-%m-%dT%H:%M:%SZ') worker start ==="
+        echo "brief: $BRIEF"
+        make_prompt > "$PROMPT_FILE"
+        pbcopy < "$PROMPT_FILE"
+        echo "prompt copied; bytes=$(wc -c < "$PROMPT_FILE")"
+        open -a /Applications/Freebuff.app || true
+        sleep 3
+        set +e
+        osascript <<OSA
+tell application "Freebuff" to activate
+delay 1
+tell application "System Events"
+  tell process "Freebuff"
+    set frontmost to true
+    delay 1
+    click at {$CLICK_X, $CLICK_Y}
+    delay 0.5
+    keystroke "a" using command down
+    delay 0.2
+    keystroke "v" using command down
+    delay 1
+    key code 36
+  end tell
+end tell
+OSA
+        rc=$?
+        set -e
+        echo "osascript=$rc"
+        if [ "$rc" -ne 0 ]; then
+            echo "DELIVERY FAILED: System Events was not allowed or the Freebuff message box moved."
+            echo "The prompt is on the clipboard and in $PROMPT_FILE."
+        else
+            echo "DELIVERY SENT: check the Freebuff chat for the prompt and the reply."
+            echo "The prompt is also in $PROMPT_FILE."
+        fi
+        echo "=== $(date -u '+%Y-%m-%dT%H:%M:%SZ') worker done ==="
+    } >>"$LOG" 2>&1
+}
+
+case "$ACTION" in
+    --run)
+        run_worker
+        ;;
+    --dry-run)
+        make_prompt > "$PROMPT_FILE"
+        echo "prompt: $PROMPT_FILE ($(wc -c < "$PROMPT_FILE") bytes)"
+        cat "$PROMPT_FILE"
+        ;;
+    --install)
+        hour=${AT%%:*}
+        minute=${AT#*:}
+        case "$hour:$minute" in
+            [0-9][0-9]:[0-9][0-9]) ;;
+            *) echo "freebuff-3am-prompt: --at must be HH:MM" >&2; exit 2 ;;
+        esac
+        mkdir -p "$(dirname "$PLIST")"
+        cat > "$PLIST.tmp" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>$ROOT/tools/freebuff-3am-prompt</string>
+    <string>--run</string>
+    <string>--brief</string>
+    <string>$BRIEF</string>
+    <string>--label</string>
+    <string>$LABEL</string>
+    <string>--log</string>
+    <string>$LOG</string>
+    <string>--prompt-file</string>
+    <string>$PROMPT_FILE</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>$hour</integer>
+    <key>Minute</key><integer>$minute</integer>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>StandardOutPath</key><string>$LOG</string>
+  <key>StandardErrorPath</key><string>$LOG</string>
+</dict>
+</plist>
+EOF
+        mv "$PLIST.tmp" "$PLIST"
+        launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+        launchctl bootstrap "gui/$(id -u)" "$PLIST"
+        echo "installed $LABEL at $AT; log $LOG"
+        launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | sed -n '1,14p' || true
+        ;;
+    --status)
+        launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null || {
+            echo "not installed"
+            exit 1
+        }
+        ;;
+    --remove)
+        launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+        rm -f "$PLIST"
+        echo "removed $LABEL"
+        ;;
+esac

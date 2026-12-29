@@ -113,7 +113,7 @@ static const struct rv_screen screens[] = {
 static const struct rv_menu_entry entries[] = {
     RV_MENU_ENTRY(RV_MENU_SETTINGS, RV_SETTINGS_LEGAL,
                   RV_ROW_ACTION(RV_TEXT(report_bug), open_page),
-                  .pane = RV_PANE(.caption = RV_TEXT(pane_caption))),
+                  .pane = RV_PANE(.caption = RV_TEXT(pane_caption), .bitmap = RV_BITMAP("report-bug"))),
 };
 
 static const struct rv_descriptor extension = {

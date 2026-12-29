@@ -99,7 +99,7 @@
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "0.2.0",
+          "version": "0.2.1",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -107,8 +107,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "iridium-credits-help.rvx",
-            "sha256": "e1a4dedd5a5b04fddb250a4d22a30828c8adec1a398566cebca4833432e17f07",
-            "size": 9828
+            "sha256": "5d56eaf5a24c502fa2b0ec97e508fcd57c98c75615c113443f5aa8441db02579",
+            "size": 11184
           }
         }
       ]
@@ -129,8 +129,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "power-off.rvx",
-            "sha256": "d1ccb4d6d9255d8213b744d790ff97591610f38d20e596f49bd4f3c503768dc2",
-            "size": 2644
+            "sha256": "4ab9b5ab0dea00bc1eed0bfc3a799ab00139df61ab08f6c86bd6773cfe1f5f10",
+            "size": 4808
           }
         }
       ]
@@ -151,8 +151,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "reprise-update.rvx",
-            "sha256": "36ec38b69f4b63ab8f9e26e950603a878fdd8ad2c2a38630e6f1aa55c88a3cde",
-            "size": 1512
+            "sha256": "1239acee0a8cb2076d097e588d817955ad2e8b5594e96e990f649dea0e4748ad",
+            "size": 2980
           }
         }
       ]
@@ -226,7 +226,29 @@
     {
       "id": "y2-radio",
       "name": "Y2 Radio",
-      "description": "Show Apple's Radio screen on the Y2 and tune the Y2 FM hardware from its own controls, with no 30-pin Radio Remote needed.",
+      "description": "Apple's Radio row and screen on the Y2, tuning the Y2 FM hardware from its own controls with no 30-pin Radio Remote needed. In FM mode On the real OSOS Radio screen runs in the guest; in Alt the row asks first and opens Iridium's FM Radio screen with the guest stopped.",
+      "author": "Ryan Specter",
+      "repository": "https://github.com/ryan-specter/y2linux-vpod",
+      "releases": [
+        {
+          "version": "0.4.0",
+          "api": "2.12",
+          "firmware_id": "660eb6ff",
+          "requires": [],
+          "prerelease": false,
+          "changelog": "Current vPod and Iridium build.",
+          "package": {
+            "url": "y2-radio.rvx",
+            "sha256": "a88475d5926b0e3c6b24bc34415244796bfb34b6e34485493b7aed1483fa166c",
+            "size": 28204
+          }
+        }
+      ]
+    },
+    {
+      "id": "y2-tvout",
+      "name": "Hide TV Out",
+      "description": "On the Y2 only, hides the TV Out, TV Signal, and TV Screen settings under Videos and Photos because the Y2 has no TV-out hardware. On a real iPod classic it does nothing.",
       "author": "Ryan Specter",
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
@@ -238,31 +260,9 @@
           "prerelease": false,
           "changelog": "Current vPod and Iridium build.",
           "package": {
-            "url": "y2-radio.rvx",
-            "sha256": "3f135523fe517ca78be8f7ebe48c6ae04c88bb1156fa0ee0bb1c414e1f38c007",
-            "size": 11972
-          }
-        }
-      ]
-    },
-    {
-      "id": "y2-tvout",
-      "name": "Hide TV Out",
-      "description": "Hides the TV Out, TV Signal, and TV Screen settings under Videos and Photos on players without TV-out hardware.",
-      "author": "Ryan Specter",
-      "repository": "https://github.com/ryan-specter/y2linux-vpod",
-      "releases": [
-        {
-          "version": "0.1.0",
-          "api": "2.12",
-          "firmware_id": "660eb6ff",
-          "requires": [],
-          "prerelease": false,
-          "changelog": "Current vPod and Iridium build.",
-          "package": {
             "url": "y2-tvout.rvx",
-            "sha256": "14eeaff9853258f936c17b67d59a146e248920e57f61b4a7f0a68c99ccf2ed00",
-            "size": 1072
+            "sha256": "3fbaeed3ea955ce1b807719f12f6394c9699dd93ecc331111c6d28c5fe55592a",
+            "size": 1424
           }
         }
       ]
@@ -283,8 +283,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "youtube-music.rvx",
-            "sha256": "23ea1cb1f9d0b8085f1718835cd3be34e9e852c63af6fb44a34a5b863043522f",
-            "size": 35580
+            "sha256": "c61deb891d1d6dcd19e905d994019bf3b95d1a2f0181d002d95f5d24ed0f12cc",
+            "size": 37428
           },
           "linux": {
             "url": "linux/youtube-music.tar.gz",
