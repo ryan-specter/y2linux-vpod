@@ -294,6 +294,45 @@ vbus() { return 0; }
 grep -q "computer ejected the disk" "$tmp/log" || fail "the host eject was not reported"
 [ "$(grep -c 'the cable is out' "$tmp/log")" = 1 ] || fail "expected one confirmed cable-out"
 
+# The same wait with the daemon's real recent_enter over a bridge log in the
+# runner's own format. The 2026-12-28 12:42 Y2 regression was string drift
+# between the two: the daemon matched "computer ejected the disk (START STOP
+# UNIT)" while the runner logged the LoEj/Start fields, so the eject was not
+# recognized and the guest's USB was offered straight back to the computer
+# (the vPod reconnected and stayed on its USB screen). Every runner line the
+# daemon matches must pass the real timestamped window.
+for eject_line in \
+    "computer ejected the disk (START STOP UNIT LoEj 1 Start 0)" \
+    "computer ejected the disk (START STOP UNIT LoEj 0 Start 0)" \
+    "guest cleared USBCMD.RUN (eject); stopping bridge"; do
+    BRIDGE_LOG=$tmp/bridge-eject.log
+    printf '%s\n' "-- enter $(date +%s)" "$(date +%s) $eject_line" > "$BRIDGE_LOG"
+    since_enter() { cat "$BRIDGE_LOG"; }
+    # shellcheck disable=SC1090
+    . "$tmp/recent.sh"
+    : > "$tmp/log"; : > "$BRIDGE"; : > "$tmp/eject_error"; enters=0
+    frames 100
+    hp=0
+    vbus() { [ "$hp" -lt 6 ] || [ "$hp" -ge 16 ]; }
+    usb_host_attached() { vbus; }
+    guest_running() {
+        hp=$((hp + 1))
+        [ "$hp" = 2 ] && rm -f "$BRIDGE"
+        if [ "$hp" -ge 3 ] && [ "$hp" -lt 16 ] && [ -e "$BRIDGE" ]; then
+            echo "request before replug at hp=$hp (line: $eject_line)" >> "$tmp/eject_error"
+        fi
+        [ "$hp" -lt 20 ]
+    }
+    count=0
+    guest_session ipod || fail "the session returned nonzero across a real-log eject"
+    vbus() { return 0; }
+    [ ! -s "$tmp/eject_error" ] ||
+        fail "the bridge was offered before a replug after: $eject_line: $(cat "$tmp/eject_error")"
+    grep -q "the computer ejected the disk; the guest keeps the port" "$tmp/log" ||
+        fail "the runner's eject line was not recognized: $eject_line"
+    [ -e "$BRIDGE" ] || fail "the bridge was not offered after the replug: $eject_line"
+done
+
 # ---- Connect now ----
 # Quick Menu > USB > Connect now writes $CONNECT_NOW. After an eject the
 # disk waits for the cable to come out; Connect now must forget that wait

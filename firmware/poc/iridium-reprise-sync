@@ -82,7 +82,7 @@ mkdir -p "$R" || { echo "error: the guest volume has no Reprise folder" >&2; exi
 # data folder. Without it they hide their rows and show the Y2-only notice, so
 # the same .rvx files stay safe on a real iPod Classic. The host is the only
 # place these markers exist; a real Classic copied from the seed never has one.
-HOST_EXTS="wifi bluetooth youtube-music y2-radio extension-manager power-off reprise-update usb-sync-charge"
+HOST_EXTS="wifi bluetooth youtube-music y2-radio extension-manager power-off reprise-update usb-sync-charge y2-tvout"
 mark_y2_host() {
     for id in $HOST_EXTS; do
         [ -e "$R/$id.rvx" ] || continue

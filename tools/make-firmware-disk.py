@@ -263,7 +263,7 @@ def install_rvx(image, offset, directory):
 # and show the Y2-only notice instead of touching the host trap.
 Y2_HOST_EXTENSIONS = ("wifi", "bluetooth", "youtube-music", "y2-radio",
                       "extension-manager", "power-off", "reprise-update",
-                      "usb-sync-charge")
+                      "usb-sync-charge", "y2-tvout")
 
 
 def install_y2_markers(image, offset, directory):

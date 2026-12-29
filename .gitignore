@@ -43,6 +43,7 @@ firmware/poc/reprise-assemble
 firmware/poc/iridium-screenshot
 # Desktop overlay ELFs and additional built tools
 firmware/poc/iridium-ctld
+firmware/poc/iridium-uevent-wait
 firmware/poc/iridium-vncd
 firmware/poc/iridium-youtube
 firmware/poc/iridium-youtube-ctl

@@ -131,6 +131,7 @@ build "$root/firmware/poc/reprise-assemble.c" "$root/firmware/poc/reprise-assemb
 build "$root/firmware/poc/iridium-panel.c" "$root/firmware/poc/iridium-panel" -lm
 build "$root/firmware/poc/iridium-screenshot.c" "$root/firmware/poc/iridium-screenshot"
 build "$root/firmware/poc/iridium-ctld.c" "$root/firmware/poc/iridium-ctld"
+build "$root/firmware/poc/iridium-uevent-wait.c" "$root/firmware/poc/iridium-uevent-wait"
 # The VNC bridge the Iridium menus switch on for remote viewing.
 build "$root/firmware/poc/iridium-vncd.c" "$root/firmware/poc/iridium-vncd"
 build "$root/firmware/poc/iridium-y2-settings.c" \

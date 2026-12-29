@@ -55,6 +55,7 @@ static const char *T_AUDIO_ROUTE = "/tmp/podium-test-audio-route";
 static const char *T_AMIXER_LOG = "/tmp/podium-test-amixer.log";
 static const char *T_BT_LOG = "/tmp/podium-test-bluetoothctl.log";
 static const char *T_AUDIO_BIN = "/tmp/podium-test-audio-bin";
+static const char *T_POWER_QUICK_MENU = "/tmp/podium-test-power-quick-menu";
 
 static long long g_fake_ms = 1000000;
 
@@ -107,6 +108,8 @@ FILE *__wrap_fopen(const char *path, const char *mode)
         return __real_fopen("/dev/null", mode);
     if (strcmp(path, "/run/podium/headphones") == 0)
         return __real_fopen(T_HEADPHONES, mode);
+    if (strcmp(path, "/data/iridium/power-quick-menu") == 0)
+        return __real_fopen(T_POWER_QUICK_MENU, mode);
     return __real_fopen(path, mode);
 }
 
@@ -487,8 +490,15 @@ static void test_restart_screen_is_lit(void)
     printf("PASS: the start screen is lit, and long steps show a page\n");
 }
 
+static void set_power_quick_menu(int on)
+{
+    write_text_file(T_POWER_QUICK_MENU, on ? "1\n" : "0\n");
+    advance_ms(600);
+}
+
 static void test_power_only_toggles_hold(void)
 {
+    set_power_quick_menu(0);
     reset_state();
     hal.held = 0;
     hal.dark = 0;
@@ -1231,6 +1241,85 @@ static void test_startup_hold_and_quick_menu(void)
     send_key(KEY_RIGHT, 0);
     expect_guest("bf", 2, "Left/Right releases reach a running guest");
     printf("PASS: startup hold and Quick Menu\n");
+}
+
+static void test_power_quick_menu_default(void)
+{
+    set_power_quick_menu(1);
+    reset_state();
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    g_rt.started = 1;
+    g_rt.frame_seen = 1;
+    g_rt.visible_seen = 1;
+    set_backlight(20);
+    power_hold.down = 0;
+    power_hold.acted = 0;
+
+    /* Short tap acts on release, not press. */
+    send_key(KEY_POWER, 1);
+    expect_guest_empty("power-quick-menu short press waits for release");
+    advance_ms(200);
+    send_key(KEY_POWER, 0);
+    expect_guest("L", 1, "power-quick-menu short tap locks on release");
+    if (!hal.held || read_int_file(T_GUEST_HOLD) != 1) {
+        printf("FAIL: power-quick-menu short tap did not lock\n");
+        exit(1);
+    }
+
+    /* Hold >= 500 ms while locked opens Quick Menu (with by_power_hold=1 so
+     * Unlock row is reachable), without sending L/U. */
+    advance_ms(400);
+    send_key(KEY_POWER, 1);
+    advance_ms(600);
+    power_hold_poll(&g_rt, &(struct panel){0}, NULL);
+    if (radio.requested != 1 || !radio.by_power_hold || !hal.held) {
+        printf("FAIL: hold power 0.5s while locked did not open Quick Menu (req=%d by_pw=%d held=%d)\n",
+               radio.requested, radio.by_power_hold, hal.held);
+        exit(1);
+    }
+    radio.requested = 0;
+    radio.by_power_hold = 0;
+    send_key(KEY_POWER, 0);
+    expect_guest_empty("hold power locked release sends nothing");
+
+    /* Unlock on release, then hold >= 500 ms opens Quick Menu without sending L/U. */
+    advance_ms(400);
+    send_key(KEY_POWER, 1);
+    send_key(KEY_POWER, 0);
+    expect_guest("U", 1, "power-quick-menu second short tap unlocks on release");
+
+    advance_ms(400);
+    send_key(KEY_POWER, 1);
+    advance_ms(600);
+    power_hold_poll(&g_rt, &(struct panel){0}, NULL);
+    if (radio.requested != 1 || hal.held) {
+        printf("FAIL: hold power 0.5s did not open Quick Menu (req=%d held=%d)\n",
+               radio.requested, hal.held);
+        exit(1);
+    }
+    radio.requested = 0;
+    radio.by_power_hold = 0;
+    send_key(KEY_POWER, 0);
+    expect_guest_empty("hold power release sends nothing");
+
+    /* Menu+Select does not open Quick Menu and passes both keys cleanly. */
+    radio.chord.fired = 0;
+    send_key(KEY_BACK, 1);
+    send_key(KEY_ENTER, 1);
+    if (radio.requested != 0) {
+        printf("FAIL: Menu+Select opened Quick Menu while Hold Power is on\n");
+        exit(1);
+    }
+    send_key(KEY_ENTER, 0);
+    send_key(KEY_BACK, 0);
+    expect_guest("M\n\0m", 4, "Menu+Select passes cleanly without stuck chord");
+
+    set_power_quick_menu(0);
+    printf("PASS: hold power quick menu default and opt-out\n");
 }
 
 static void test_guest_timeout_and_redarken(void)
@@ -2083,6 +2172,7 @@ int main(void)
     test_classic_media_prewarm();
     test_persistent_performance_flags();
     test_power_only_toggles_hold();
+    test_power_quick_menu_default();
     test_locked_dark_button_wake();
     test_locked_dark_wheel_wakes_and_swallows();
     test_wheel_one_packet_per_change();

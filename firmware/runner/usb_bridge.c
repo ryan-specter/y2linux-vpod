@@ -2159,6 +2159,7 @@ void usb_bridge_poll(void) {
         if (want && g_fd >= 0 && g_bus && !g_guest_run &&
             usb_bridge_eject_is_due(g_run_off_at, now)) {
             usb_bridge_log("guest cleared USBCMD.RUN (eject); stopping bridge");
+            unlink(BRIDGE_REQUEST);
             want = 0;
         }
         if (!want && g_fd >= 0) { g_ctl->disconnect(); bridge_stop(); }

@@ -154,6 +154,7 @@ BUILT = [
     (POC / "Preferences.seed", "usr/share/iridium/Preferences.seed", 0o644),
     (POC / "iridium-time-sync", "usr/bin/iridium-time-sync", 0o755),
     (POC / "iridium-ctld", "usr/bin/iridium-ctld", 0o755),
+    (POC / "iridium-uevent-wait", "usr/bin/iridium-uevent-wait", 0o755),
     (POC / "iridium-vncd", "usr/bin/iridium-vncd", 0o755),
     (POC / "iridium-youtube", "usr/bin/iridium-youtube", 0o755),
     (POC / "iridium-youtube-ctl", "usr/bin/iridium-youtube-ctl", 0o755),
