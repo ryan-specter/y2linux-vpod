@@ -374,22 +374,32 @@ start)
             chmod -R a+rX /data/firmware
             echo "podium: radio firmware copied to /data/firmware/mt6582 (installer said: $(tail -n1 "$log"))" > /dev/kmsg
         fi
-        # Ensure FM patch/coeff blobs are present in mt6627/ even when y2-platform
+        # Ensure FM patch/coeff blobs are present even when y2-platform
         # reports Ready so stock FM tuner firmware is complete out of the box.
+        # The y2linux kernel requests mediatek/mt6582/mt6627_fm_v1_patch.bin
+        # (Y2_CONN_FW "mediatek/mt6582/", flat in that folder), so the files
+        # go flat there as well as in the mt6627/ subfolder older builders use.
         mkdir -p /data/firmware/mt6582/mt6627
         for f in mt6627_fm_v1_patch.bin mt6627_fm_v1_coeff.bin; do
-            [ -f "$RADIO/$f" ] && cp "$RADIO/$f" "/data/firmware/mt6582/mt6627/$f"
+            [ -f "$RADIO/$f" ] || continue
+            cp "$RADIO/$f" "/data/firmware/mt6582/$f"
+            cp "$RADIO/$f" "/data/firmware/mt6582/mt6627/$f"
         done
         chmod -R a+rX /data/firmware
         cp "$RADIO/SHA256SUMS" "$RADIO/.installed"
         cp "$log" /media/sd/vpod-radiofw.txt 2>/dev/null || :
         ( /etc/init.d/S41y2-connectivity restart > /dev/null 2>&1 & )
-    elif [ -f "$RADIO/mt6627_fm_v1_patch.bin" ] && [ ! -f /data/firmware/mt6582/mt6627/mt6627_fm_v1_patch.bin ]; then
+    elif [ -f "$RADIO/mt6627_fm_v1_patch.bin" ] &&
+         { [ ! -f /data/firmware/mt6582/mt6627_fm_v1_patch.bin ] ||
+           [ ! -f /data/firmware/mt6582/mt6627/mt6627_fm_v1_patch.bin ]; }; then
         # Idempotent repair for players where y2-platform installed Wi-Fi/BT earlier
-        # without copying the mt6627 FM blobs.
+        # without copying the mt6627 FM blobs (flat path the kernel requests, plus
+        # the mt6627/ subfolder).
         mkdir -p /data/firmware/mt6582/mt6627
         for f in mt6627_fm_v1_patch.bin mt6627_fm_v1_coeff.bin; do
-            [ -f "$RADIO/$f" ] && cp "$RADIO/$f" "/data/firmware/mt6582/mt6627/$f"
+            [ -f "$RADIO/$f" ] || continue
+            cp "$RADIO/$f" "/data/firmware/mt6582/$f"
+            cp "$RADIO/$f" "/data/firmware/mt6582/mt6627/$f"
         done
         chmod -R a+rX /data/firmware
     fi

@@ -65,10 +65,10 @@ static int value_is(const char *reply, const char *name, const char *want)
     return 0;
 }
 
-int fm_state_is_alt(const char *reply)
+int fm_state_is_active(const char *reply)
 {
     if (!reply)
         return 0;
     return value_is(reply, "available", "1") && value_is(reply, "jack", "1") &&
-           value_is(reply, "mode", "alt");
+           (value_is(reply, "mode", "on") || value_is(reply, "mode", "alt"));
 }

@@ -53,8 +53,9 @@
 #   fm-state                 available, jack, mode, tuner power, kHz, signal, stereo
 #   fm-jack                  1 when a plug is in the 3.5mm jack (the FM antenna)
 #   fm-mode [off|on|alt]     print or choose the FM mode: off = no remote;
-#                            on = the guest's own Radio screen through the
-#                            virtual remote; alt = Iridium's own FM player.
+#                            on = the virtual Radio Remote, so the guest
+#                            shows its own Radio row, pane and screen;
+#                            alt = Iridium's own FM player.
 #                            Old state values native (on) and iridium (alt) are
 #                            still read.
 #   fm-location [auto|off|NAME]  print or set online RDS station-info location
@@ -457,12 +458,22 @@ fm_mode_now() {
     case "$(guest_now)" in rockbox|rockbox:*) printf 'alt\n';; *) printf 'on\n';; esac
 }
 
-# Keep the emulated Apple Radio Remote withdrawn. FM mode On runs Apple's
-# 2.0.5 Radio screen through the Y2 Radio extension's tuner hooks; the stock
-# iAP radio remote path without those hooks panics OSOS 2.0.5 (watchdog
-# reset). The frequency line is preserved for the next attach.
+# Keep the emulated Apple Radio Remote in step with the FM mode. In FM mode
+# On with a tuner and a plug in the 3.5 mm jack it stays attached, so OSOS
+# shows its own Radio row, RadioIcon pane and Radio screen; Off and Alt keep
+# it withdrawn (Alt runs the Iridium player with the guest stopped). The
+# frequency line is preserved across attach/detach.
 fm_mode_reconcile() {
     have=$(sed -n 1p "$ACC_DIR/fm" 2>/dev/null | tr -d ' \r') || have=
+    want=off
+    if [ "$(fm_mode_now)" = on ] && fm_jack && fm_available; then
+        want=on
+    fi
+    if [ "$want" = on ]; then
+        [ "$have" = on ] && return 0
+        fm_remote_state on
+        return
+    fi
     [ "$have" = off ] && return 0
     fm_remote_state off
 }
@@ -914,7 +925,8 @@ fm_power_down() {
         for d in /proc/[0-9]*; do
             pid=${d#/proc/}
             [ "$pid" != "$$" ] || continue
-            cmd=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null) || continue
+            [ -r "$d/cmdline" ] || continue
+            cmd=$({ tr '\0' ' ' < "$d/cmdline"; } 2>/dev/null) || continue
             case "$cmd" in
             arecord*"plughw:$card,$dev"*|arecord*"hw:$card,$dev"*)
                 kill "$pid" 2>/dev/null || : ;;
@@ -925,7 +937,10 @@ fm_power_down() {
 
 fm_state_print() {
     fm_mode_reconcile
-    if ! fm_jack && [ "$(cat "$FM_SYSFS/power" 2>/dev/null | tr -d ' \r\n')" = 1 ]; then
+    # The 3.5 mm plug is the FM antenna. On removal always cut the tuner and
+    # any leftover FM capture (a paused Radio screen can leave arecord open
+    # even when the tuner power already reads 0).
+    if ! fm_jack; then
         fm_power_down
     fi
     printf 'available\t%s\n' "$(fm_available && echo 1 || echo 0)"
@@ -1543,8 +1558,8 @@ fm-mode)
             esac
         fi
         state_write "$FM_MODE_FILE" "$canon" || fail "could not save the FM radio mode"
-        fm_remote_state off || fail "could not set the FM radio accessory"
         fm_power_down
+        fm_mode_reconcile || fail "could not set the FM radio accessory"
         printf 'mode\t%s\n' "$(fm_mode_now)"
         exit 0
     fi
@@ -1553,6 +1568,7 @@ fm-power)
     case "${2:-}" in on|off) ;; *) fail usage;; esac
     fm_available || fail "no FM tuner: the MT6627 device or FM Capture PCM is missing"
     if [ "$2" = on ]; then
+        fm_jack || fail "Plug in 3.5 mm headphones: the cable is the FM antenna"
         [ -w "$FM_SYSFS/power" ] || fail "the FM tuner is not writable"
         if ! printf '1\n' > "$FM_SYSFS/power" 2>/dev/null; then
             err=$(cat "$FM_SYSFS/state" 2>/dev/null) || :

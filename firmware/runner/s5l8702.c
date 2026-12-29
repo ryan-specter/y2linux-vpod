@@ -6865,6 +6865,8 @@ void s5l8702_tick(uint64_t now_us) {
     if (now_us - fm_guard_us >= 200000ull) {
         fm_guard_us = now_us;
         fm_audio_guard();
+        acc_jack_guard();
+        dock_jack_guard();
     }
     if (vpu_busy) {
         int bad;

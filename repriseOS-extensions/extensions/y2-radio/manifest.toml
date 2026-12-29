@@ -1,7 +1,7 @@
 id = "y2-radio"
 name = "Y2 Radio"
-description = "Show Apple's Radio screen on the Y2 and tune the Y2 FM hardware from its own controls, with no 30-pin Radio Remote needed."
-version = "0.2.0"
+description = "The iPod's own Radio row, RadioIcon pane and Radio screen driven by the Y2 FM tuner. In FM mode On the emulated Apple Radio Remote makes OSOS show its native Radio item and the extension feeds its tuner and frequency from the host; in Alt an extension Radio row asks first and opens Iridium's FM Radio screen with the guest stopped."
+version = "0.4.0"
 author = "Ryan Specter"
 license = "GPL-3.0-only"
 repository = "https://github.com/ryan-specter/y2linux-vpod"
@@ -14,19 +14,22 @@ name = "main"
 trigger = "always"
 
 [[asset]]
-name = "settings-radio"
-file = "assets/settings-radio.png"
-kind = "icon"
+name = "radio-pane"
+file = "assets/radio-pane.png"
+kind = "picture"
 
 [[asset]]
-name = "indicator-radio"
-file = "assets/indicator-radio.png"
-kind = "indicator"
+name = "radio-badge"
+file = "assets/radio-badge.png"
+kind = "badge"
 
-# OSOS 2.0.5 Radio screen. The extension entry opens Apple's own Radio screen
-# (Radio_Screen 0x0dad0abe, Radio_Screen_Default 0x0dad0abf) and the hooks
-# below feed its model and tuner from the Y2 Linux FM broker instead of the
-# iAP Radio Remote. All original words are the pinned OSOS 2.0.5 image.
+# OSOS 2.0.5 Radio item. In FM mode On the emulated Radio Remote makes OSOS
+# show its own Radio row, RadioIcon pane and Radio screen (0x0dad0abe /
+# 0x0dad0abf); the hooks below feed that screen's model and tuner from the Y2
+# Linux FM broker instead of the stock iAP provider. In FM mode Alt the
+# extension row asks first and calls fm-open so the front end stops the guest
+# and runs Iridium's FM player. All original words are the pinned OSOS 2.0.5
+# image.
 
 # TRadioCntlr property getter (vtable slot 0x089899f8): supplies the frequency
 # and RDS strings from the host while the native Radio screen runs.
@@ -37,41 +40,16 @@ kind = "vtable"
 expected = 0x08110924
 argc = 4
 
-# TRadioCntlr+0x88 tuner provider wrapper: availability, power, tune and the
-# two seek directions. The wrapper normally forwards to the iAP radio
-# controller; while FM mode is Alt, the extension answers them from
-# podium-radio-ctl (host operaions 51, 52 and 53).
+# TRadioCntlr+0x88 tuner provider wrapper: availability. RepriseOS 0.5.5 shares
+# only eight raw hook sites between all extensions, so only the property getter
+# and this availability slot are hooked. The first property read copies the
+# stock provider object (vtable 0x089afd68) and replaces availability (+0x20),
+# power (+0x24), tune (+0x40), the tuner status/frequency read (+0x44) and the
+# two seeks (+0x4c, +0x50) with handlers that answer from podium-radio-ctl;
+# the remaining slots keep the stock OSOS code.
 [[site]]
 name = "radio_tuner_available"
 address = 0x089afd88
 kind = "vtable"
 expected = 0x08251be0
-argc = 1
-
-[[site]]
-name = "radio_tuner_power"
-address = 0x089afd8c
-kind = "vtable"
-expected = 0x08251b08
-argc = 2
-
-[[site]]
-name = "radio_tuner_tune"
-address = 0x089afda8
-kind = "vtable"
-expected = 0x08251a18
-argc = 2
-
-[[site]]
-name = "radio_tuner_seek_up"
-address = 0x089afdb4
-kind = "vtable"
-expected = 0x08251bc8
-argc = 1
-
-[[site]]
-name = "radio_tuner_seek_down"
-address = 0x089afdb8
-kind = "vtable"
-expected = 0x08251bf0
 argc = 1

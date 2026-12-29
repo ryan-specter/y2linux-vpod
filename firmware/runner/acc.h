@@ -95,6 +95,11 @@ int acc_capture_frame(int16_t frame[2]);
  * it is absent or out of the FM band. */
 unsigned acc_fm_khz(void);
 
+/* Close a tuner capture source when the 3.5 mm plug leaves, even if the
+ * guest has stopped reading the capture input (paused Radio screen, so
+ * acc_refresh is no longer called). */
+void acc_jack_guard(void);
+
 /* "mic", "fm" or "" for a status log: which source the capture input is
  * reading. */
 const char *acc_source_name(void);

@@ -251,6 +251,7 @@ int main(void)
     /* 5. The tuner: its frequency comes from the second line, out-of-band or
      *    unreadable values count as "no frequency", and the tuner wins over
      *    the microphone because the guest has one capture input. */
+    assert(setenv("PODIUM_DOCK_JACK", "1", 1) == 0);
     {
         static const int16_t radio[1][2] = { { 7000, 8000 } };
         write_pcm("fm.pcm", radio, 1);
@@ -288,6 +289,7 @@ int main(void)
     write_text("fm", "off\n");
     acc_refresh_now();
     assert(!strcmp(acc_source_name(), "mic"));  /* the microphone again */
+    unsetenv("PODIUM_DOCK_JACK");
 
     /* 6. A FIFO source: the ring wraps without losing order, a short read
      *    does not shift a frame, and an empty pipe repeats the last frame. */

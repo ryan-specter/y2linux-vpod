@@ -62,6 +62,11 @@ const char *dock_device_model(void);
  * PODIUM_DOCK_JACK=0/1 simulates it for a test without the player. */
 int dock_jack(void);
 
+/* Power the tuner off when the 3.5 mm plug leaves, even if no Radio Remote
+ * link was presented (a USB host owns the port, or the guest screen is not
+ * playing). Called from the machine tick. */
+void dock_jack_guard(void);
+
 /* One byte the guest's SER0 wrote (the accessory's receive input). Bytes
  * that do not form a valid packet are dropped, never answered. */
 void dock_guest_byte(uint8_t c);

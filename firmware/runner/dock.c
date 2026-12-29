@@ -2,9 +2,10 @@
  *
  * The protocol is the accessory protocol (iAP): 0xFF 0x55 length lingo
  * command data checksum, the checksum making the payload's byte sum zero.
- * An accessory identifies in three steps (StartIDPS, IdentifyDeviceLingoes,
- * EndIDPS) or, on firmware without IDPS, with IdentifyDeviceLingoes alone.
- * The RF Tuner lingo (0x07) is the one that makes the firmware show its
+ * The radio remote identifies the way the real Apple iPod Radio Remote does:
+ * IdentifyDeviceLingoes alone, mask 0x8D, options 0x0E, device ID 3 (it
+ * predates IDPS). A car profile sends StartIDPS, IdentifyDeviceLingoes and
+ * EndIDPS instead. The RF Tuner lingo (0x07) is the one that makes the firmware show its
  * Radio menu: the identification declares General (0x00) and RF Tuner (0x07)
  * in the lingo mask, and the tuner band/frequency/mode/status/RDS commands
  * follow (Table 3-93 lists their exact IDs).
@@ -53,6 +54,7 @@
 #define CAP_NOTIFY (1u << 9)        /* status change notifications */
 #define CAP_RES_100K (1u << 16)     /* FM resolution 100 kHz (bits 17:16 = 01) */
 #define CAP_SEEK (1u << 18)         /* tuner seek */
+#define CAP_SEEK_RSSI (1u << 19)    /* tuner seek with an RSSI threshold */
 #define CAP_RDS (1u << 24)          /* RDS/RBDS */
 #define CAP_RSSI (1u << 25)         /* RSSI */
 #define CAP_STEREO (1u << 26)       /* stereo indicator */
@@ -62,8 +64,9 @@
 #define STATUS_RSSI 0x02u
 #define STATUS_STEREO 0x04u
 
-/* RDS data-ready bits: RT and PSN (Table 3-140). */
-#define RDS_RT 0x00000004u
+/* RDS data-ready bits: 1 << data type. RadioText's parsed type is 0x04
+ * (bit 4 = 0x10); the Program Service Name's is 0x1E (bit 30). */
+#define RDS_RT 0x00000010u
 #define RDS_PSN 0x40000000u
 
 /* The RDS data types the parsed mode uses (Table 3-140/3-143). */
@@ -87,6 +90,8 @@
 
 /* The general lingo and the lingo this accessory adds (Table 2-14). */
 #define LINGO_GENERAL 0x00u
+#define LINGO_SIMPLE_REMOTE 0x02u
+#define LINGO_DISPLAY_REMOTE 0x03u
 #define LINGO_RF_TUNER 0x07u
 /* A car's head unit and a docking station are accessories too, and their
  * 30-pin language is the advanced remote lingo (4): after the
@@ -174,10 +179,31 @@
 #define MODE_RES_100K 0x01u
 #define MODE_MONO 0x10u
 
-/* The control bits (Table 3-104/3-106): bit 0 powers the tuner, bit 2
- * switches the RDS data to the raw mode this accessory does not support. */
+/* The control bits (Table 3-104/3-106): bit 0 powers the tuner, bit 1
+ * enables the tuner's status change notifications and bit 3 switches the
+ * RDS data to the raw mode this accessory does not support. */
 #define CTRL_POWER 0x01u
-#define CTRL_RDS_RAW 0x04u
+#define CTRL_NOTIFY 0x02u
+#define CTRL_RDS_RAW 0x08u
+
+/* Accessory info types (Table 2-52/2-56) and this accessory's answers. The
+ * capability mask is the bits of the types it answers: info capabilities
+ * (0), name (1), minimum lingo version (3), firmware (4), hardware (5),
+ * manufacturer (6), model number (7) and incoming maximum payload (9). */
+#define ACI_CAPS 0x00u
+#define ACI_NAME 0x01u
+#define ACI_LINGO_VERSION 0x03u
+#define ACI_FIRMWARE 0x04u
+#define ACI_HARDWARE 0x05u
+#define ACI_MANUFACTURER 0x06u
+#define ACI_MODEL 0x07u
+#define ACI_MAX_PAYLOAD 0x09u
+#define DOCK_INFO_CAPS ((1u << ACI_CAPS) | (1u << ACI_NAME) | (1u << ACI_LINGO_VERSION) | \
+                        (1u << ACI_FIRMWARE) | (1u << ACI_HARDWARE) | (1u << ACI_MANUFACTURER) | \
+                        (1u << ACI_MODEL) | (1u << ACI_MAX_PAYLOAD))
+/* The largest packet payload this accessory's frame buffer takes: the iAP
+ * length byte is at most 253 for lingo + command + payload. */
+#define DOCK_MAX_PAYLOAD 0x00FBu
 
 /* The seek threshold used when the guest has not set one. */
 #define SEEK_RSSI_DEFAULT 0
@@ -205,6 +231,7 @@ struct dock_state {
     int identified;                    /* the guest accepted the lingoes */
     int legacy;                        /* IDPS refused: send Identify alone */
     int power;                         /* the tuner's power bit */
+    int ctrl_notify;                   /* the status change notification bit */
     int fm_power;                      /* the menu's FM switch, as last read */
     unsigned band;                     /* Table 3-109 */
     unsigned khz;                      /* the tuned frequency */
@@ -304,11 +331,19 @@ static int dock_read_fm(int *power, unsigned *khz) {
  * the same remote command a real radio remote sends, so apply it to the
  * hardware here; the state file remains the platform's record. A path that
  * is absent is an older kernel or a host test, not an error. */
+static int hw_written_power = -1;      /* what the host tuner last got */
+static unsigned hw_written_khz;
+
 static void dock_hw_fm(void) {
     const char *env = getenv("PODIUM_FM_SYSFS");
     char path[256], value[24];
     FILE *f;
 
+    /* Only a real change goes to the kernel: a SetTunerCtrl that only moves
+     * the notification bit, or a repeat of the same power/frequency, must
+     * not re-drive the tuner (each write re-opens its sysfs attributes). */
+    if (dock.power == hw_written_power && (!dock.power || dock.khz == hw_written_khz))
+        return;
     if (!env || !*env) env = "/sys/devices/platform/18070000.connectivity/fm";
     if (snprintf(path, sizeof path, "%s/power", env) >= (int)sizeof path) return;
     if (access(path, W_OK) != 0) return;
@@ -316,6 +351,7 @@ static void dock_hw_fm(void) {
     if (!f) return;
     fputs(dock.power ? "1\n" : "0\n", f);
     fclose(f);
+    hw_written_power = dock.power ? 1 : 0;
     if (!dock.power) return;
     if (snprintf(path, sizeof path, "%s/frequency", env) >= (int)sizeof path) return;
     f = fopen(path, "w");
@@ -323,6 +359,7 @@ static void dock_hw_fm(void) {
     snprintf(value, sizeof value, "%u\n", dock.khz);
     fputs(value, f);
     fclose(f);
+    hw_written_khz = dock.khz;
 }
 
 /* Write the frequency the guest tuned, keeping the menu's switch (line 1):
@@ -351,11 +388,27 @@ static int dock_link_published(void) {
 
 int dock_jack(void) {
     const char *env = getenv("PODIUM_DOCK_JACK");
+    const char *file = getenv("PODIUM_JACK_FILE");
     char buf[32];
     FILE *f;
     unsigned long state;
 
     if (env && *env) return atoi(env) != 0;
+    /* The live Y2 kernel has no h2w switch: podium-emulator reads the jack
+     * input device and publishes /run/podium/headphones (as the radio-ctl
+     * fm_jack does). Fall back to the standard h2w switch elsewhere. */
+    if (!file || !*file) file = "/run/podium/headphones";
+    f = fopen(file, "r");
+    if (f) {
+        if (fgets(buf, sizeof buf, f)) {
+            fclose(f);
+            buf[strcspn(buf, " \t\r\n")] = 0;
+            if (buf[0] == '0' || buf[0] == '1')
+                return buf[0] == '1';
+        } else {
+            fclose(f);
+        }
+    }
     f = fopen(DOCK_JACK_SWITCH, "r");
     if (!f) return 0;
     if (!fgets(buf, sizeof buf, f)) {
@@ -365,6 +418,60 @@ int dock_jack(void) {
     fclose(f);
     state = strtoul(buf, NULL, 0);
     return (state & DOCK_HEADSET_BIT) != 0;
+}
+
+/* The 3.5 mm plug is the Radio Remote's antenna and plug detect. On its
+ * removal force the tuner off once for the edge, whatever owner powered it
+ * (native Radio screen, ctl fm-power, Iridium player) and even when no
+ * accessory link was presented (a USB host owns the port). */
+void dock_jack_guard(void) {
+    static int jack_last = -1;
+    int jack = dock_jack();
+
+    if (jack == jack_last)
+        return;
+    jack_last = jack;
+    if (jack)
+        return;
+    dock.power = 0;
+    hw_written_power = -1;
+    dock_hw_fm();
+}
+
+/* 1 when the owner chose a USB role that never uses the guest's USB stack
+ * (charge-only or a USB sound card). The computer's port can still classify
+ * as a data host (SDP/CDP), for example a Mac USB port while the Y2 only
+ * charges. The FM remote is the Y2's own tuner and 3.5 mm jack, separate from
+ * the USB port, so it stays presented in those roles and a computer cable
+ * does not withdraw the Radio row. */
+static int dock_present_charge_only(void) {
+    const char *env = getenv("PODIUM_PRESENT_FILE");
+    const char *fallback = getenv("PODIUM_PRESENT_FALLBACK");
+    const char *paths[2];
+    char buf[24];
+    int i;
+
+    paths[0] = env && *env ? env : "/data/podium/usb-present";
+    paths[1] = fallback && *fallback ? fallback : "/run/podium/usb-present";
+    for (i = 0; i < 2; i++) {
+        FILE *f = fopen(paths[i], "r");
+        if (!f) continue;
+        if (fgets(buf, sizeof buf, f)) {
+            fclose(f);
+            buf[strcspn(buf, " \t\r\n")] = 0;
+            return strcmp(buf, "charge") == 0 || strcmp(buf, "audio") == 0;
+        }
+        fclose(f);
+    }
+    return 0;
+}
+
+/* 1 when the guest's USB stack owns the 30-pin role instead of the accessory.
+ * A data-capable source is a host only when the guest may use USB data; while
+ * the owner chose charge-only, a computer's SDP/CDP port is only charging. */
+static int dock_usb_host_owns(void) {
+    if (usb_bridge_vbus()) return 1;
+    return usb_bridge_host_attached() && !dock_present_charge_only();
 }
 
 int dock_presented(void) {
@@ -378,11 +485,14 @@ int dock_presented(void) {
      * keeps a remote's contact closed will keep offering its remote screens
      * and never reach its USB one. usb_bridge_vbus() keeps this true while
      * an already-open bridge session is still stopping after the source
-     * changed to charge-only. Charge-only DCP/APPLE_BRICK_ID is not a data
-     * host, so the remote stays presented and the body can show charging and
-     * Radio together. */
-    if (usb_bridge_host_attached() || usb_bridge_vbus()) return 0;
-    return dock_read_fm(&power, &khz) || dock_jack();
+     * changed to charge-only. Charge-only DCP/APPLE_BRICK_ID and a computer
+     * port in the charge-only USB role are not data hosts, so the remote
+     * stays presented and the body can show charging and Radio together. */
+    if (dock_usb_host_owns()) return 0;
+    /* The remote is attached only in FM mode On with a plug in the 3.5 mm
+     * jack: the menu switch attaches it and the plug is its antenna. Off and
+     * Alt withdraw it, and pulling the plug detaches it even while On. */
+    return dock_read_fm(&power, &khz) && dock_jack();
 }
 
 /* Drop the accessory's link state completely: no half-assembled guest frame,
@@ -399,6 +509,7 @@ static void dock_clear_link(void) {
     dock.identified = 0;
     dock.legacy = 0;
     dock.power = 0;
+    dock.ctrl_notify = 0;
     dock.status = 0;
     dock.rds_pending = 0;
     dock.mask_status = 0;
@@ -426,9 +537,9 @@ static void dock_withdraw(int host_owned) {
  * machine lets the USB bridge start only after the accessory has withdrawn
  * and its link has been quiet for two polls. */
 static void dock_role_poll(void) {
-    int wanted = (dock.fm_power || dock_jack()) && !dock_link_published();
+    int wanted = dock.fm_power && dock_jack() && !dock_link_published();
     int powered = usb_bridge_cable();
-    int host = usb_bridge_host_attached() || usb_bridge_vbus();
+    int host = dock_usb_host_owns();
 
     cable_inputs(wanted, powered, host);
     cable_link_idle(dock.tx_n == 0 && pkt_n == 0);
@@ -534,8 +645,8 @@ static void dock_car_queries(void);
  * drops a corrupted command; the search for the next sync pair starts at
  * the byte after the bad sync, so a stray 0xFF cannot swallow a frame. */
 void dock_guest_byte(uint8_t c) {
-    if (dock_link_published() || usb_bridge_host_attached() || usb_bridge_vbus()) {
-        dock_withdraw(usb_bridge_host_attached() || usb_bridge_vbus());
+    if (dock_link_published() || dock_usb_host_owns()) {
+        dock_withdraw(dock_usb_host_owns());
         return;                             /* a data host owns the port */
     }
     /* If the jack or FM state became presented between 250 ms poll intervals,
@@ -740,8 +851,17 @@ int dock_is_car(void) { return car; }
 
 static void dock_identify(void) {
     car = dock_profile();
-    dock.trans = (dock.trans + 1) & 0xFFFF;
-    dock_send_start_idps();
+    if (car) {
+        dock.trans = (dock.trans + 1) & 0xFFFF;
+        dock_send_start_idps();
+        return;
+    }
+    /* The real Apple Radio Remote sends IdentifyDeviceLingoes with no IDPS
+     * wrapper (its captured identification is FF 55 0E 00 13 0000008D
+     * 0000000E 00000003). Sending StartIDPS and then Identify leaves an
+     * IDPS-capable firmware inside an IDPS session it never receives FID
+     * tokens for, so the radio remote follows the real remote instead. */
+    dock_send_legacy_lingoes();
 }
 
 /* The identification's timed steps: the accessory does not wait forever for
@@ -885,25 +1005,30 @@ static void dock_tuner(uint8_t cmd, const uint8_t *d, unsigned n) {
     switch (cmd) {
     case RC_GET_TUNER_CAPS: {
         unsigned caps = CAP_FM_BAND | CAP_POWER | CAP_NOTIFY | CAP_RES_100K |
-                        CAP_SEEK | CAP_RDS | CAP_RSSI | CAP_STEREO;
-        /* Table 3-99's payload is six bytes; the last two are its reserved
-         * fields, which this accessory sends as zero. */
+                        CAP_SEEK | CAP_SEEK_RSSI | CAP_RDS | CAP_RSSI | CAP_STEREO;
+        /* Table 3-99's payload is six bytes: the capability word, then the
+         * two reserved bytes a real tuner sends as 0x01 and 0x00. */
         uint8_t out[6] = { (uint8_t)(caps >> 24), (uint8_t)(caps >> 16),
-                           (uint8_t)(caps >> 8), (uint8_t)caps, 0, 0 };
+                           (uint8_t)(caps >> 8), (uint8_t)caps, 0x01, 0x00 };
         dock_send(LINGO_RF_TUNER, RC_RET_TUNER_CAPS, out, 6);
         break;
     }
     case RC_GET_TUNER_CTRL:
         dock_send(LINGO_RF_TUNER, RC_RET_TUNER_CTRL,
-                  (uint8_t[]){ (uint8_t)(dock.power ? CTRL_POWER : 0) }, 1);
+                  (uint8_t[]){ (uint8_t)((dock.power ? CTRL_POWER : 0) |
+                                         (dock.ctrl_notify ? CTRL_NOTIFY : 0)) }, 1);
         break;
     case RC_SET_TUNER_CTRL: {
         if (n < 1) { dock_ack(ACK_BAD_PARAM, cmd); break; }
-        if ((d[0] & CTRL_RDS_RAW) && !(d[0] & CTRL_POWER)) {
-            dock_ack(ACK_BAD_PARAM, cmd);    /* raw RDS is not supported */
+        /* Raw RDS mode is not declared in RetTunerCaps, so it cannot be
+         * switched on; the protocol requires a bad-parameter ACK for a
+         * control bit the tuner does not support. */
+        if (d[0] & CTRL_RDS_RAW) {
+            dock_ack(ACK_BAD_PARAM, cmd);
             break;
         }
         dock.power = (d[0] & CTRL_POWER) != 0;
+        dock.ctrl_notify = (d[0] & CTRL_NOTIFY) != 0;
         dock_write_fm();
         dock_ack(ACK_OK, cmd);
         break;
@@ -1037,6 +1162,84 @@ static void dock_tuner(uint8_t cmd, const uint8_t *d, unsigned n) {
 
 /* ---------- the general lingo ---------- */
 
+/* 1 when the lingo is one this accessory declared in its identification
+ * mask: General always, plus the remote lingoes for the radio remote or the
+ * advanced remote lingo for a car. The iPod asks for the minimum protocol
+ * version of every lingo in the mask (GetAccessoryInfo type 0x03), so every
+ * declared lingo must answer. */
+static int dock_lingo_ok(uint8_t lingo) {
+    if (lingo == LINGO_GENERAL) return 1;
+    if (car) return lingo == LINGO_ADVANCED_REMOTE;
+    return lingo == LINGO_SIMPLE_REMOTE || lingo == LINGO_DISPLAY_REMOTE ||
+           lingo == LINGO_RF_TUNER;
+}
+
+/* RetAccessoryInfo (0x28): the identity an iPod asks for after a non-IDPS
+ * identification, by the info type in GetAccessoryInfo (0x27). The payload
+ * starts with the echoed info type. The capabilities answer is the bit mask
+ * of the types this accessory supports, so the iPod asks no others. */
+static void dock_send_accessory_info(const uint8_t *d, unsigned n) {
+    uint8_t out[80];
+    unsigned type = n >= 1 ? d[0] : 0;
+    const char *text = NULL;
+    unsigned len = 0;
+
+    out[0] = (uint8_t)type;
+    switch (type) {
+    case ACI_CAPS:
+        out[1] = (uint8_t)(DOCK_INFO_CAPS >> 24);
+        out[2] = (uint8_t)(DOCK_INFO_CAPS >> 16);
+        out[3] = (uint8_t)(DOCK_INFO_CAPS >> 8);
+        out[4] = (uint8_t)DOCK_INFO_CAPS;
+        len = 5;
+        break;
+    case ACI_NAME:
+        text = "iPod Radio Remote";
+        break;
+    case ACI_MANUFACTURER:
+        text = "Apple Inc.";
+        break;
+    case ACI_MODEL:
+        text = "A1187";
+        break;
+    case ACI_LINGO_VERSION: {
+        unsigned lingo = n >= 2 ? d[1] : LINGO_GENERAL;
+        if (!dock_lingo_ok((uint8_t)lingo)) {
+            dock_ack(ACK_BAD_PARAM, GC_GET_ACCESSORY_INFO);
+            return;
+        }
+        out[1] = (uint8_t)lingo;
+        out[2] = 1;                     /* version 1.0 of each lingo */
+        out[3] = 0;
+        len = 4;
+        break;
+    }
+    case ACI_FIRMWARE:
+    case ACI_HARDWARE:
+        out[1] = 1;
+        out[2] = 0;
+        out[3] = 0;
+        len = 4;
+        break;
+    case ACI_MAX_PAYLOAD:
+        out[1] = (uint8_t)(DOCK_MAX_PAYLOAD >> 8);
+        out[2] = (uint8_t)DOCK_MAX_PAYLOAD;
+        len = 3;
+        break;
+    default:
+        dock_ack(ACK_BAD_PARAM, GC_GET_ACCESSORY_INFO);
+        return;
+    }
+    if (text) {
+        len = (unsigned)strlen(text);
+        if (len > sizeof out - 2) len = (unsigned)sizeof out - 2;
+        memcpy(out + 1, text, len);
+        out[1 + len] = 0;               /* the info strings end with a NUL */
+        len += 2;
+    }
+    dock_send(LINGO_GENERAL, GC_RET_ACCESSORY_INFO, out, len);
+}
+
 static void dock_general(uint8_t cmd, const uint8_t *d, unsigned n) {
     if (!car && cmd != GC_ACK && dock.phase == 2)
         dock.identified = 1;              /* a real command proves it parsed */
@@ -1046,8 +1249,14 @@ static void dock_general(uint8_t cmd, const uint8_t *d, unsigned n) {
         if (!car && d[0] != ACK_OK &&
             (d[1] == GC_START_IDPS || d[1] == GC_IDENTIFY_DEVICE_LINGOES ||
              d[1] == GC_END_IDPS)) {
-            /* The guest refused IDPS: fall back to a plain Identify. */
-            dock_send_legacy_lingoes();
+            /* The guest refused the step: stay on the plain Identify and
+             * retry it after the retry interval, never at once, so a guest
+             * that keeps refusing cannot be ping-ponged a packet per ACK. */
+            dock.legacy = 1;
+            dock.phase = 2;
+            dock.step_ms = dock_ms();
+            pkt_n = 0;
+            pkt_len = 0;
             break;
         }
         if (dock.phase == 1 && d[1] == GC_START_IDPS) {
@@ -1088,8 +1297,7 @@ static void dock_general(uint8_t cmd, const uint8_t *d, unsigned n) {
     case GC_REQUEST_LINGO_VERSION: {
         uint8_t out[3];
         if (n < 1) { dock_ack(ACK_BAD_PARAM, cmd); break; }
-        if (d[0] != LINGO_GENERAL && d[0] != LINGO_RF_TUNER &&
-            !(car && d[0] == LINGO_ADVANCED_REMOTE)) {
+        if (!dock_lingo_ok(d[0])) {
             dock_ack(ACK_BAD_PARAM, cmd);
             break;
         }
@@ -1109,12 +1317,16 @@ static void dock_general(uint8_t cmd, const uint8_t *d, unsigned n) {
                     n >= 1 ? d[0] : 0xffu);
         break;
     case GC_GET_DEV_AUTH_SIG: {
+        /* The request is the challenge followed by the retry counter. The
+         * signature the iPod expects is as long as the challenge it chose
+         * (16 bytes for Authentication 1.0, 20 for 2.0): a longer signature
+         * fails OSOS 2.0.5's length check before its verifier runs, leaving
+         * the accessory unauthenticated and the RF Tuner lingo refused. */
         uint8_t sig[20];
-        unsigned take = n < sizeof sig ? n : (unsigned)sizeof sig;
+        unsigned len = n > 1 ? n - 1 : 16;
+        if (len > sizeof sig) len = (unsigned)sizeof sig;
         memset(sig, 0, sizeof sig);
-        if (take)
-            memcpy(sig, d, take);
-        dock_send(LINGO_GENERAL, GC_RET_DEV_AUTH_SIG, sig, (unsigned)sizeof sig);
+        dock_send(LINGO_GENERAL, GC_RET_DEV_AUTH_SIG, sig, len);
         break;
     }
     case GC_ACK_DEV_AUTH_STAT:
@@ -1122,22 +1334,9 @@ static void dock_general(uint8_t cmd, const uint8_t *d, unsigned n) {
             fprintf(stderr, "dock: auth status=%02x\n",
                     n >= 1 ? d[0] : 0xffu);
         break;
-    case GC_GET_ACCESSORY_INFO: {
-        uint8_t type = n >= 1 ? d[0] : 0;
-        if (type == 0x03) {                  /* a lingo's version */
-            uint8_t lingo = n >= 2 ? d[1] : LINGO_GENERAL;
-            if (lingo != LINGO_GENERAL && lingo != LINGO_RF_TUNER &&
-                !(car && lingo == LINGO_ADVANCED_REMOTE)) {
-                dock_ack(ACK_BAD_PARAM, cmd);
-                break;
-            }
-            dock_send(LINGO_GENERAL, GC_RET_ACCESSORY_INFO,
-                      (uint8_t[]){ 0x03, lingo, 1, 0 }, 4);
-        } else {
-            dock_ack(ACK_BAD_PARAM, cmd);
-        }
+    case GC_GET_ACCESSORY_INFO:
+        dock_send_accessory_info(d, n);
         break;
-    }
     default:
         dock_ack(ACK_BAD_PARAM, cmd);
         break;
@@ -1205,10 +1404,16 @@ void dock_guest_configured(void) {
 /* ---------- the poll ---------- */
 
 static void dock_notify(void) {
-    /* StatusChangeNotify (0x19) carries the status bits the mask allows;
+    /* Nothing is sent before the guest has identified the accessory: an
+     * unsolicited RF Tuner packet on an unidentified link is noise the
+     * firmware did not ask for; the bits wait for GetTunerStatus. */
+    if (!dock.identified) return;
+    /* StatusChangeNotify (0x19) carries the status bits the mask allows, and
+     * only while SetTunerCtrl enabled status change notification; with it
+     * disabled the status stays pending for the guest's next GetTunerStatus.
      * RdsReadyNotify (0x21) replaces it for the RDS data the guest named in
      * its RDS mask (the protocol's rule for a nonzero RDS mask). */
-    uint8_t status = (uint8_t)(dock.status & dock.mask_status);
+    uint8_t status = dock.ctrl_notify ? (uint8_t)(dock.status & dock.mask_status) : 0;
 
     /* Only the data that changed since the guest last heard it is sent:
      * a notification on every poll would be a stream of the same text. */
@@ -1270,7 +1475,7 @@ void dock_poll(void) {
     int power, host_owned;
     unsigned khz;
 
-    host_owned = usb_bridge_host_attached() || usb_bridge_vbus();
+    host_owned = dock_usb_host_owns();
     if (dock.read_once && now - dock.read_ms < DOCK_POLL_MS) {
         if (now - role_ms >= DOCK_ROLE_POLL_MS) {
             role_ms = now;
@@ -1297,6 +1502,8 @@ void dock_reset(void) {
     memset(&dock, 0, sizeof dock);
     pkt_n = 0;
     pkt_len = 0;
+    hw_written_power = -1;
+    hw_written_khz = 0;
     dock.rssi = 0x80;                         /* the level is not measured yet */
     dock.band = BAND_FM_EU_US;
     dock.seek_rssi = SEEK_RSSI_DEFAULT;
