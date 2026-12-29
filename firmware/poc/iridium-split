@@ -219,9 +219,10 @@ boundary() {
     else
         case $pct in ''|*[!0-9]*) die "PERCENT must be a number or min";; esac
         [ "$pct" -ge 5 ] && [ "$pct" -le 95 ] || die "PERCENT must be 5-95 or min"
-        # awk: sectors times percent can pass 2^31
+        # awk in double precision: sectors times percent can pass 2^31, and
+        # mawk's %d saturates at 2^31-1 (which made 4 TB/8 TB shares wrong).
         nb=$(awk -v e="$END" -v s="$L_START" -v p="$pct" -v a=$ALIGN \
-            'BEGIN { n = e - (e - s) * p / 100; printf "%d", int(n / a) * a }')
+            'BEGIN { n = e - (e - s) * p / 100; printf "%.0f", int(n / a) * a }')
         [ $((nb - L_START)) -ge "$keep" ] || nb=$(( (L_START + keep + ALIGN - 1) / ALIGN * ALIGN ))
     fi
     [ $((END - nb)) -ge $MIN_SIDE ] || nb=$(( (END - MIN_SIDE) / ALIGN * ALIGN ))
@@ -299,6 +300,7 @@ step_table() {
     nb=$1
     sfdisk -d "$CARD" > "$STATE/table.old" || die "reading the partition table failed"
     awk -v ls="$L_START" -v nb="$nb" -v end="$END" '
+        BEGIN { CONVFMT = "%.0f"; OFMT = "%.0f" }
         /start=/ && n == 0 { sub(/size= *[0-9]+/, "size=" (nb - ls)); n++; print; next }
         /start=/ && n == 1 { sub(/start= *[0-9]+/, "start=" nb); sub(/size= *[0-9]+/, "size=" (end - nb)); n++; print; next }
         { print }' "$STATE/table.old" > "$STATE/table.new"
@@ -350,10 +352,16 @@ factory)
     [ -x "$MKEXFAT" ] || die "mkfs.exfat is missing ($MKEXFAT)"
     not_mounted
     END=$(( ($(card_sectors) / ALIGN) * ALIGN ))
+    [ "$END" -le $((0xFFFFFFFF)) ] || END=$(( (END - 33) / ALIGN * ALIGN ))
     [ "$END" -gt $((ALIGN * 2)) ] || die "card is too small"
     size=$((END - ALIGN))
-    printf 'label: dos\nstart=%d, size=%d, type=7\n' "$ALIGN" "$size" |
-        sfdisk -q "$CARD" || die "partitioning failed"
+    if [ "$END" -gt $((0xFFFFFFFF)) ]; then
+        printf 'label: gpt\nstart=%d, size=%d, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="Y2LINUX"\n' \
+            "$ALIGN" "$size" | sfdisk -q "$CARD" || die "partitioning failed"
+    else
+        printf 'label: dos\nstart=%d, size=%d, type=7\n' "$ALIGN" "$size" |
+            sfdisk -q "$CARD" || die "partitioning failed"
+    fi
     if [ -b "$CARD" ]; then
         blockdev --rereadpt "$CARD" 2>/dev/null || partx -u "$CARD" 2>/dev/null || :
         part_ready "${CARD}p1" || die "the card's new partition did not appear"
@@ -418,6 +426,8 @@ stage)
     not_mounted
     L_START=$ALIGN
     END=$(( ($(card_sectors) / ALIGN) * ALIGN ))
+    # A GPT needs the last 33 sectors for its backup table; keep the end aligned.
+    [ "$END" -le $((0xFFFFFFFF)) ] || END=$(( (END - 33) / ALIGN * ALIGN ))
     [ $((END / 2048)) -ge "$MIN_CARD_MB" ] && [ "$END" -gt $((L_START + MIN_SIDE * 2)) ] ||
         die "this card is too small: use a microSD card with 8 GB or more"
     nb=$(boundary "$pct") || exit 1
