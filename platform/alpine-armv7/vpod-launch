@@ -1,0 +1,29 @@
+#!/bin/sh
+# vPod launcher for Alpine armv7.
+# Data: $XDG_DATA_HOME/vpod/disk.img (or $VPOD_DISK) and /usr/share/vpod/reprise.bin.
+# Host window: /usr/bin/vpod-host from the Linux desktop target, or $VPOD_HOST.
+set -eu
+
+: "${XDG_DATA_HOME:=$HOME/.local/share}"
+: "${VPOD_DISK:=$XDG_DATA_HOME/vpod/disk.img}"
+: "${VPOD_BODY:=/usr/share/vpod/reprise.bin}"
+: "${VPOD_HOST:=/usr/bin/vpod-host}"
+
+[ -x "$VPOD_HOST" ] || {
+    echo "vpod-classic: host front end missing (expected $VPOD_HOST)." >&2
+    echo "Install the Linux desktop host from platform/linux." >&2
+    exit 1
+}
+[ -f "$VPOD_DISK" ] || {
+    echo "vpod-classic: Classic disk image not found at $VPOD_DISK." >&2
+    echo "Build it with tools/make-firmware-disk.py, or set VPOD_DISK." >&2
+    exit 1
+}
+[ -f "$VPOD_BODY" ] || {
+    echo "vpod-classic: Classic body not found at $VPOD_BODY." >&2
+    exit 1
+}
+
+export VPOD_RUNNER=/usr/lib/vpod/runner
+export VPOD_BODY VPOD_DISK
+exec "$VPOD_HOST" "$@"

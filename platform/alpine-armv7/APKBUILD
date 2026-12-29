@@ -1,0 +1,41 @@
+# vPod Alpine package scaffold for armv7.
+#
+# This builds the shared Classic runner and installs the data layout. The
+# desktop window host comes from platform/linux (vpod-host); merge that host
+# before publishing the package. Run `abuild checksum` after cutting a release
+# tag so the source checksum is real.
+pkgname=vpod
+pkgver=0.1.0
+pkgrel=0
+pkgdesc="iPod Classic emulator for armv7 Linux"
+url="https://github.com/ryan-specter/y2linux-vpod"
+arch="armv7"
+license="GPL-2.0-or-later"
+depends=""
+makedepends=""
+source="$pkgname-$pkgver.tar.gz::https://github.com/ryan-specter/y2linux-vpod/archive/refs/tags/v$pkgver.tar.gz"
+builddir="$srcdir/y2linux-vpod-$pkgver"
+options="!check"
+
+build() {
+	cd "$builddir/firmware/runner"
+	cc -O2 -std=gnu99 -D_FILE_OFFSET_BITS=64 -I. \
+		acc.c armemu.c cable.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c \
+		dev_dma.c dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c \
+		dev_soc.c dev_usb.c disk_extent.c dock.c dram_backing.c frameout.c \
+		hle.c hostprof.c image_patch.c interp.c jit.c jobs.c machine.c \
+		main.c media.c privtrap.c pv.c rb_root.c s5l8702.c uartc.c \
+		usb_bridge.c usb_bridge_dwc2.c usb_classic.c usb_role.c \
+		vcpu.c vdisk.c video.c \
+		-lpthread -lm -o vpod-runner
+}
+
+package() {
+	install -Dm755 "$builddir/firmware/runner/vpod-runner" \
+		"$pkgdir/usr/lib/vpod/runner"
+	install -Dm644 "$builddir/firmware/guest/classic-2.0.5/reprise.bin" \
+		"$pkgdir/usr/share/vpod/reprise.bin"
+	install -Dm755 "$startdir/vpod-launch" "$pkgdir/usr/bin/vpod-classic"
+	install -Dm644 "$startdir/vpod-classic.desktop" \
+		"$pkgdir/usr/share/applications/vpod-classic.desktop"
+}
