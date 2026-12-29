@@ -253,6 +253,18 @@ downloader, one updater and one set of tools serve everybody.
 How to do all this, for people and for tools: `docs/DEVELOPERS.md` and its four guides
 (`y2-ipod-firmware`, `y2-iridium-lab`, `y2-firmware-extensions`, `y2-firmware-release`).
 
+## 2e. Every target has the same features; JIT where possible (hard rule)
+
+vPod is one emulator on many targets: Iridium Linux on Y2, standalone Alpine
+armv7, Y2Reborn / Y2Linux apps, Android, iOS, macOS, Linux and Windows. Every
+feature that works on one target must work on every other target where its
+hardware exists. Missing hardware (for example no FM radio on a phone) makes
+that feature inactive in every way; it never makes a separate feature set.
+CPU translation must use JIT where the host permits it, with the interpreter as
+an honest fallback. Target work lives on `platform/<target>` branches and
+merges back to `main`. The contract is `docs/PLATFORMS.md`; the agent rule is
+`.agents/rules/platform-parity.md`.
+
 ## 2d. Docs and the live site stay current (hard rule)
 
 Documentation is context that future agents and developers trust. A stale
