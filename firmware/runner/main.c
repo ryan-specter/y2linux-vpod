@@ -17,6 +17,9 @@
 #include "video.h"
 #include <signal.h>
 #include <stdio.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -62,10 +65,12 @@ static int guest_ranges_free(void) {
  * so it asks for the setting itself. When the write fails, the mapping fails
  * too and page 0 keeps running interpreted (machine.c says so at boot). */
 static void allow_page0(void) {
+#ifdef __linux__
     FILE *f = fopen("/proc/sys/vm/mmap_min_addr", "w");
     if (!f) return;
     fputs("0\n", f);
     fclose(f);
+#endif
 }
 
 #include "media.h"
@@ -113,8 +118,9 @@ int main(int argc, char **argv) {
      * front end already narrows the mask to CPUs 1 and up (podium-emulator
      * guest_schedule()); a runner started alone keeps the whole mask and the
      * same rule picks core 1. RUNNER_CPU names a core for a measurement. */
-    cpu_set_t set;
     int core = 0;
+#ifdef __linux__
+    cpu_set_t set;
     if (sched_getaffinity(0, sizeof set, &set) == 0) {
         int fallback = -1;
         for (int i = 0; i < CPU_SETSIZE; i++) {
@@ -135,6 +141,7 @@ int main(int argc, char **argv) {
     CPU_ZERO(&set);
     CPU_SET(core, &set);
     if (sched_setaffinity(0, sizeof set, &set)) perror("runner: sched_setaffinity");
+#endif
     fprintf(stderr, "runner: core %d\n", core);
     allow_page0();
     if (argc < 2) {
@@ -155,7 +162,13 @@ int main(int argc, char **argv) {
         }
         snprintf(num, sizeof num, "%d", n + 1);
         setenv("RUNNER_RELAUNCH", num, 1);
+#ifdef __APPLE__
+        char exe[4096];
+        uint32_t exe_sz = sizeof exe;
+        if (_NSGetExecutablePath(exe, &exe_sz) == 0) execv(exe, argv);
+#else
         execv("/proc/self/exe", argv);
+#endif
         perror("runner: execv");
         return 1;
     }
@@ -172,9 +185,11 @@ int main(int argc, char **argv) {
      * handheld and the guest shared its core at the weight of an SSH command.
      * Root may raise the limit; a runner started by the front end inherits it
      * from podium-emulator's guest_schedule(). */
+    int nice = runner_nice_value(getenv("RUNNER_NICE"));
+#ifdef RLIMIT_NICE
     struct rlimit nl = { 20, 20 };
     if (setrlimit(RLIMIT_NICE, &nl)) perror("runner: setrlimit RLIMIT_NICE");
-    int nice = runner_nice_value(getenv("RUNNER_NICE"));
+#endif
     if (setpriority(PRIO_PROCESS, 0, nice)) perror("runner: setpriority");
     fprintf(stderr, "runner: nice %d\n", nice);
     struct runner *r = runner_create();

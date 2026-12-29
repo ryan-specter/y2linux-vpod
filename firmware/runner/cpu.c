@@ -41,6 +41,22 @@
 #include <sys/time.h>
 #include <sys/mman.h>
 
+#ifdef __APPLE__
+/* Darwin has poll() but not ppoll(). The wait is in microseconds; round up so
+ * a short sleep cannot turn into a busy loop. */
+static int vpod_ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *ts,
+                      const sigset_t *sigmask) {
+    (void)sigmask;
+    int ms = -1;
+    if (ts) {
+        ms = (int)(ts->tv_sec * 1000 + (ts->tv_nsec + 999999) / 1000000);
+        if (ms < 0) ms = 0;
+    }
+    return poll(fds, nfds, ms);
+}
+#define ppoll(fds, nfds, ts, sigmask) vpod_ppoll((fds), (nfds), (ts), (sigmask))
+#endif
+
 #define TICK_US             1000u   /* period of the asynchronous timer check */
 #define STATUS_PERIOD_US    2000000u
 #define HOUSEKEEP_PERIOD_US 8000u   /* Key input and frame output: 8 ms aligns cleanly as 2x of the
@@ -1848,6 +1864,7 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
         static int exit_after_frame = -1;
         if (exit_after_frame < 0) exit_after_frame = getenv("VPOD_EXIT_AFTER_FRAME") != NULL;
         if (exit_after_frame && g_frame_presented) {
+            frameout_drain(2000);
             fprintf(stderr, "stop: first frame presented, VPOD_EXIT_AFTER_FRAME at %llu instructions\n",
                     (unsigned long long)insns);
             break;
