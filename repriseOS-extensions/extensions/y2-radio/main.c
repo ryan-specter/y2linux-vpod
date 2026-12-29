@@ -65,7 +65,6 @@ enum {
     FM_OP_POWER = 51,
     FM_OP_TUNE = 52,
     FM_OP_SEEK = 53,
-    FM_OP_AUDIO = 56,
     FM_OP_RDS = 57,
 };
 
@@ -213,13 +212,6 @@ static void refresh_state(void)
     refresh_state_with(1);
 }
 
-static int host_audio(int on)
-{
-    char reply[64];
-
-    return host_call(FM_OP_AUDIO, on ? "on" : "off", reply, sizeof reply);
-}
-
 static int host_power(int on, int khz)
 {
     char reply[96], req[16];
@@ -246,7 +238,6 @@ static void start_host_radio(void)
     state.khz = khz;
     update_strings();
     host_power(1, khz);
-    host_audio(1);
     state.powered = 1;
     host_started = 1;
 }
@@ -255,7 +246,6 @@ static void stop_host_radio(void)
 {
     char reply[64];
 
-    host_call(FM_OP_AUDIO, "off", reply, sizeof reply);
     host_call(FM_OP_POWER, "off", reply, sizeof reply);
     state.powered = 0;
     host_started = 0;
@@ -748,18 +738,34 @@ static void poll_tick(void *arg)
     {
         void *top = top_controller();
 
-        if (!host_started) {
-            if (top && top != native_controller)
-                menu_controller = top;
-        } else if (top && menu_controller) {
-            if (!native_controller && top != menu_controller)
-                native_controller = top;
-            if (native_controller ? top != native_controller
-                                  : top == menu_controller) {
+        if (native_controller) {
+            /* The Radio screen is gone however the host was stopped (Menu,
+             * another app, or an unplug that already powered the tuner off).
+             * Put the stock provider back so nothing outside the Radio screen
+             * can reach the copied vtable, then stop the radio. */
+            if (!top || top != native_controller) {
                 stop_host_radio();
                 native_controller = NULL;
                 radio_standby();
                 standby_pending = 1;
+                restore_provider();
+                stopped = 1;
+            }
+        } else if (!host_started) {
+            /* Keep the Main Menu controller seen first. A Radio screen opened
+             * from OSOS's own row starts with the host still off; recording it
+             * as the menu would make the next poll stop its tuner as soon as
+             * playback starts. */
+            if (top && !menu_controller)
+                menu_controller = top;
+        } else if (top && menu_controller) {
+            if (top != menu_controller) {
+                native_controller = top;
+            } else {
+                stop_host_radio();
+                radio_standby();
+                standby_pending = 1;
+                restore_provider();
                 stopped = 1;
             }
         }

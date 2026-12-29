@@ -321,9 +321,34 @@ static void source_fill(void) {
     close_source();                              /* the end of a FIFO or of the child */
 }
 
+/* 1 or 0 from the tuner's sysfs power, or -1 when the file is missing (an
+ * older kernel, or a host test without a tuner): then the menu switch alone
+ * decides, as before. */
+static int fm_power_on(void) {
+    const char *env = getenv("PODIUM_FM_SYSFS");
+    char path[256], line[32];
+    FILE *f;
+
+    if (!env || !*env) env = "/sys/devices/platform/18070000.connectivity/fm";
+    if (snprintf(path, sizeof path, "%s/power", env) >= (int)sizeof path)
+        return -1;
+    f = fopen(path, "r");
+    if (!f)
+        return -1;
+    if (!fgets(line, sizeof line, f)) {
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    return strtol(line, NULL, 10) != 0;
+}
+
 /* Which accessory the capture input should carry: the tuner wins while it is
  * on, because a radio is what the guest asked to record; else the
- * microphone; else nothing. */
+ * microphone; else nothing. The tuner's power is not checked here: the guest
+ * opens its capture path as the Radio screen appears, often just before the
+ * first power write lands, and must find a source. acc_jack_guard() closes it
+ * when the tuner stays off (a paused or closed Radio screen). */
 static int wanted_kind(void) {
     if (acc.on[ACC_FM] && dock_jack()) return ACC_FM;
     if (acc.on[ACC_MIC]) return ACC_MIC;
@@ -461,16 +486,19 @@ int acc_capture_frame(int16_t frame[2]) {
 }
 
 /* The 3.5 mm plug is the FM antenna. Close the tuner capture source as soon
- * as it leaves, even when the guest has stopped reading the capture input
- * (a paused Radio screen no longer calls acc_refresh): otherwise the arecord
- * child keeps the FM capture PCM open and the tuner audio path alive. */
+ * as it leaves, or as soon as the tuner powers off, even when the guest has
+ * stopped reading the capture input (a paused Radio screen no longer calls
+ * acc_refresh): otherwise the arecord child keeps the FM capture PCM open
+ * and the tuner audio path alive. A source that just opened gets one second
+ * so the Radio screen's own power-up does not close it. */
 void acc_jack_guard(void) {
-    if (dock_jack())
+    if (acc.kind != ACC_FM)
         return;
-    if (acc.kind == ACC_FM) {
-        close_source();
-        acc.tried = -1;
-    }
+    if (dock_jack() && (fm_power_on() != 0 || !acc.open_ms ||
+                        host_ms() - acc.open_ms < 1000u))
+        return;
+    close_source();
+    acc.tried = -1;
 }
 
 unsigned acc_fm_khz(void) {
