@@ -205,7 +205,7 @@ static const struct rv_screen screens[] = {
 static const struct rv_menu_entry entries[] = {
     RV_MENU_ENTRY(RV_MENU_EXTRAS, RV_EXTRAS_GAMES,
                   RV_ROW_PUSH(RV_TEXT(get_games), "games_menu"),
-                  .pane = RV_PANE(.caption = RV_TEXT(download_and_install))),
+                  .pane = RV_PANE(.caption = RV_TEXT(download_and_install), .bitmap = RV_BITMAP("game-installer"))),
 };
 
 static const struct rv_descriptor extension = {

@@ -109,7 +109,8 @@ static const char *test_dir, *test_keys;
 /* The keys of the menus, from the Y2's evdev codes. */
 /* Named by what they do here; the values are evdev's, for iridium-entry.h. */
 enum key { K_NONE, K_UP = KEY_UP, K_DOWN = KEY_DOWN, K_SELECT = KEY_ENTER, K_BACK = KEY_BACK, K_LEFT = KEY_LEFT,
-           K_RIGHT = KEY_RIGHT, K_PLAY = KEY_PLAYPAUSE, K_TIMEOUT = KEY_MAX + 1, K_CONTEXT };
+           K_RIGHT = KEY_RIGHT, K_PLAY = KEY_PLAYPAUSE, K_TIMEOUT = KEY_MAX + 1, K_CONTEXT,
+           K_HOLD_PREV, K_HOLD_NEXT };
 
 /* Milliseconds on the monotonic clock. */
 static long long now_ms(void)
@@ -534,6 +535,8 @@ static enum key key_wait(int timeout_ms)
         case 'l': return K_LEFT;
         case 'r': return K_RIGHT;
         case 'p': return K_PLAY;
+        case 'L': return K_HOLD_PREV;
+        case 'R': return K_HOLD_NEXT;
         case 'w': return K_TIMEOUT;
         default: return K_BACK;
         }
@@ -1032,24 +1035,25 @@ static int choose_ctx(const char *title, const struct item *items, int n, int *s
 
 /* Draw the text page with the keyboard tray at the given slide offset. */
 static void entry_show(const char *title, const char *heading, const char *hint,
-                       const struct ir_entry *e, int secret, int offset, long long now)
+                       const struct ir_entry *e, int secret, int search, int offset,
+                       long long now)
 {
     struct ir_canvas c = canvas();
-    ir_entry_screen_at(&c, title, heading, hint, e, secret, 0, now, offset);
+    ir_entry_screen_at(&c, title, heading, hint, e, secret, search, now, offset);
     panel_present();
 }
 
 /* Slide the keyboard tray in or out over the page, like the iPod's Search
  * tray. Test runs skip the wait so their frames and key scripts stay quick. */
 static void entry_anim(const char *title, const char *heading, const char *hint,
-                       const struct ir_entry *e, int secret, int opening)
+                       const struct ir_entry *e, int secret, int search, int opening)
 {
     if (test_dir)
         return;
     for (int step = 0; step <= IR_ENTRY_ANIM_FRAMES; step++) {
         int off = opening ? ir_entry_anim_in(step, IR_ENTRY_ANIM_FRAMES)
                           : ir_entry_anim_out(step, IR_ENTRY_ANIM_FRAMES);
-        entry_show(title, heading, hint, e, secret, off, now_ms());
+        entry_show(title, heading, hint, e, secret, search, off, now_ms());
         if (step < IR_ENTRY_ANIM_FRAMES)
             usleep(IR_ENTRY_ANIM_STEP * 1000);
     }
@@ -1057,30 +1061,44 @@ static void entry_anim(const char *title, const char *heading, const char *hint,
 
 /* Enter text with the wheel (iridium-entry.h has the buttons). Returns 1 with
  * the text in out, 2 when Menu/Back asks for the toolbar (or to go back), 0
- * when cancelled. secret: show stars instead of the text. Start with what out
- * already holds, so reopening the keyboard keeps the text. Next types a space;
+ * when cancelled. secret: show stars instead of the text. search: draw the
+ * magnifier search screen the Search pages use. Start with what out already
+ * holds, so reopening the keyboard keeps the text. Next types a space;
  * Select on the Done key finishes the entry. */
-static int enter_text(const char *title, const char *heading, const char *hint,
-                      char *out, size_t size, int secret)
+static int enter_text_mode(const char *title, const char *heading, const char *hint,
+                           char *out, size_t size, int secret, int search)
 {
     struct ir_entry e;
 
     ir_entry_open(&e, out, size, ir_charset_start_set(title));
-    entry_anim(title, heading, hint, &e, secret, 1);
+    entry_anim(title, heading, hint, &e, secret, search, 1);
     for (;;) {
         long long now = now_ms();
-        entry_show(title, heading, hint, &e, secret, 0, now);
+        entry_show(title, heading, hint, &e, secret, search, 0, now);
         enum key k = key_wait(test_dir ? -1 : IR_ENTRY_WAIT(now));
         if (k == K_BACK) {
-            entry_anim(title, heading, hint, &e, secret, 0);
+            entry_anim(title, heading, hint, &e, secret, search, 0);
             return 2;
         }
         if (k == K_TIMEOUT ? ir_entry_held(&e, input_fd, input_count, now_ms())
                            : ir_entry_key(&e, (int)k, now_ms())) {
-            entry_anim(title, heading, hint, &e, secret, 0);
+            entry_anim(title, heading, hint, &e, secret, search, 0);
             return 1;
         }
     }
+}
+
+static int enter_text(const char *title, const char *heading, const char *hint,
+                      char *out, size_t size, int secret)
+{
+    return enter_text_mode(title, heading, hint, out, size, secret, 0);
+}
+
+/* The same keyboard drawn as a Search screen (magnifier row). */
+static int enter_search_text(const char *title, const char *heading, const char *hint,
+                             char *out, size_t size)
+{
+    return enter_text_mode(title, heading, hint, out, size, 0, 1);
 }
 
 /* Run an action behind a message that says so, then show any failure. text is
@@ -2384,73 +2402,181 @@ static int fm_confirm(void)
     return fm_confirm_choice("FM Radio", FM_ALT_PROMPT_TEXT, "Continue", "Back");
 }
 
-/* Quick Menu > FM Radio: the three-way Off / On / Alt choice. */
-static void fm_mode_page(void)
+/* Search for a place by name, then pick one from the matching list as the Wi-Fi
+ * chooser does (keyboard, results, "Search Again" to retry). Saves the pick
+ * with fm-location. Returns 1 when a place was saved. */
+static int fm_location_pick(void)
 {
-    struct fm_state s;
-    struct item it[3];
-    int n = 0, sel, k;
-    char out[256];
-    const char *want;
+    char query[96] = "";
+    int sel = 0;
 
-    fm_read(&s);
-    sel = !strcmp(s.mode, "alt") ? 2 : !strcmp(s.mode, "on") ? 1 : 0;
-    add(it, &n, 1, 'o', "No radio", "Off");
-    add(it, &n, 1, 'n', "iPod Radio", "On");
-    add(it, &n, 1, 'a', "Iridium FM", "Alt");
-    k = choose("FM Radio", it, n, &sel);
-    if (k < 0)
-        return;
-    if (it[k].tag == 'a') {
-        /* Already Alt needs no switch question; any other mode does, because
-         * the guest stops while the tuner is handed over. */
-        if (strcmp(s.mode, "alt") != 0 &&
-            !fm_confirm_choice("FM Radio", FM_ALT_PROMPT_TEXT, "Continue", "Back"))
-            return;
-        out[0] = 0;
-        if (ctl(out, sizeof out, NULL, "fm-mode", "alt", NULL) != 0 || ctl_error(out)) {
-            message(IR_SYM_ALERT, "FM Radio",
-                    ctl_error(out) ? ctl_error(out) : "Could not switch to Alt mode.", 5000);
-            return;
+    for (;;) {
+        int how = enter_search_text("Search Location", "Location",
+                                    "Type a city or country name", query, sizeof query);
+        if (how != 1 || !query[0])
+            return 0;
+        char out[4096];
+        int rc = run_busy("Station Info", "Searching", NULL, "fm-location-search",
+                          query, NULL, 1, out, sizeof out);
+        if (rc == -2)
+            return 0;
+        if (rc != 0) {
+            const char *why = ctl_error(out);
+            result_dialog("Station Info", IR_SYM_ALERT, "Couldn't Search",
+                          why ? why : "Check the Wi-Fi connection and try again.");
+            continue;
         }
-        out[0] = 0;
-        if (ctl(out, sizeof out, NULL, "fm-open", NULL, NULL) != 0 || ctl_error(out)) {
-            message(IR_SYM_ALERT, "FM Radio",
-                    ctl_error(out) ? ctl_error(out) : "Could not start FM radio.", 5000);
-            return;
+        struct item it[10];
+        char values[9][160];
+        int n = 0;
+        for (char *line = out; *line;
+             line += strcspn(line, "\n") + (line[strcspn(line, "\n")] != 0)) {
+            char buf[256], *g[4];
+            snprintf(buf, sizeof(buf), "%.*s", (int)strcspn(line, "\n"), line);
+            if (n >= 8)
+                break;
+            if (fields(buf, g, 4) < 3 || !g[0][0] || !g[2][0])
+                continue;
+            int i = add(it, &n, 1, n, g[1], "%s", g[0]);
+            if (i < 0)
+                break;
+            snprintf(values[i], sizeof(values[i]), "%s", g[2]);
         }
-        menu_leave = 1;
-        return;
+        if (!n) {
+            result_dialog("Station Info", IR_SYM_ALERT, "No Places Found",
+                          "Check the spelling or try a nearby city.");
+            continue;
+        }
+        add(it, &n, 1, -2, NULL, "Search Again");
+        for (;;) {
+            int k = choose("Choose Location", it, n, &sel);
+            if (k < 0)
+                return 0;
+            if (it[k].tag == -2) {
+                sel = 0;
+                break;
+            }
+            if (it[k].tag >= 0 && it[k].tag < n) {
+                if (act("Station Info", "Saving", NULL, "fm-location",
+                        values[it[k].tag], NULL))
+                    return 1;
+                /* Save failed: the alert is gone, show the places again. */
+            }
+        }
     }
-    want = it[k].tag == 'n' ? "on" : "off";
-    if (!strcmp(s.mode, want))
-        return;
-    out[0] = 0;
-    if (ctl(out, sizeof out, NULL, "fm-mode", want, NULL) != 0 || ctl_error(out)) {
-        message(IR_SYM_ALERT, "FM Radio",
-                ctl_error(out) ? ctl_error(out) : "Could not change the FM radio mode.", 5000);
-        return;
-    }
-    if (!strcmp(want, "on"))
-        message(IR_SYM_DONE, "FM Radio", "FM Radio is on\n\nOpen Radio in your iPod's menu.", 2500);
-    else
-        message(IR_SYM_DONE, "FM Radio", "FM Radio is off", 2500);
 }
 
-static void fm_format_khz(int khz, char *out, size_t size)
+/* Online RDS station lookup settings: auto (IP geolocation), manual city/country, or off. */
+static void fm_location_page(void)
 {
-    int mhz, rem;
+    int sel = 0;
+    for (;;) {
+        char cur[128], note[128];
+        struct item it[5];
+        int n = 0, k;
 
-    if (khz < 87500 || khz > 108000) {
-        snprintf(out, size, "--.-");
+        cur[0] = 0;
+        ctl(cur, sizeof cur, NULL, "fm-location", NULL, NULL);
+        cur[strcspn(cur, "\r\n")] = 0;
+        if (!cur[0])
+            snprintf(cur, sizeof cur, "auto");
+        if (!strcasecmp(cur, "auto"))
+            snprintf(note, sizeof note, "Active");
+        else
+            snprintf(note, sizeof note, "Detect from Internet");
+        add(it, &n, 1, 'a', note, "Auto (Internet)");
+        add(it, &n, 1, 'm', (!strcasecmp(cur, "auto") || !strcasecmp(cur, "off")) ? "City or country" : cur,
+            "Set Location...");
+        add(it, &n, 1, 'r', "Look up current station", "Refresh Now");
+        add(it, &n, 1, 'o', !strcasecmp(cur, "off") ? "Active" : "Hardware RDS only", "Off");
+        k = choose("Radio Settings", it, n, &sel);
+        if (k < 0)
+            return;
+        if (it[k].tag == 'a') {
+            act("Station Info", "Saving", NULL, "fm-location", "auto", NULL);
+        } else if (it[k].tag == 'o') {
+            act("Station Info", "Turning Off", NULL, "fm-location", "off", NULL);
+        } else if (it[k].tag == 'r') {
+            char out[128];
+            ctl(out, sizeof out, NULL, "fm-rds-lookup", NULL, NULL);
+            message(IR_SYM_DONE, "Station Info", "Station lookup finished", 1500);
+        } else if (it[k].tag == 'm') {
+            fm_location_pick();
+        }
+    }
+}
+
+/* Quick Menu > FM Radio: Off / On / Alt mode plus Online Station Info. */
+static void fm_mode_page(void)
+{
+    int sel = -1;
+    for (;;) {
+        struct fm_state s;
+        char loc[128], loc_lbl[64], out[256];
+        struct item it[4];
+        int n = 0, k;
+        const char *want;
+
+        fm_read(&s);
+        if (sel < 0)
+            sel = !strcmp(s.mode, "alt") ? 2 : !strcmp(s.mode, "on") ? 1 : 0;
+        loc[0] = 0;
+        ctl(loc, sizeof loc, NULL, "fm-location", NULL, NULL);
+        loc[strcspn(loc, "\r\n")] = 0;
+        if (!loc[0] || !strcasecmp(loc, "auto"))
+            snprintf(loc_lbl, sizeof loc_lbl, "Auto");
+        else if (!strcasecmp(loc, "off"))
+            snprintf(loc_lbl, sizeof loc_lbl, "Off");
+        else
+            snprintf(loc_lbl, sizeof loc_lbl, "%.40s", loc);
+
+        add(it, &n, 1, 'o', "No radio", "Off");
+        add(it, &n, 1, 'n', "iPod Radio", "On");
+        add(it, &n, 1, 'a', "Iridium FM", "Alt");
+        add(it, &n, 1, 'l', loc_lbl, "Online Station Info");
+        k = choose("FM Radio", it, n, &sel);
+        if (k < 0)
+            return;
+        if (it[k].tag == 'l') {
+            fm_location_page();
+            continue;
+        }
+        if (it[k].tag == 'a') {
+            /* Already Alt needs no switch question; any other mode does, because
+             * the guest stops while the tuner is handed over. */
+            if (strcmp(s.mode, "alt") != 0 &&
+                !fm_confirm_choice("FM Radio", FM_ALT_PROMPT_TEXT, "Continue", "Back"))
+                return;
+            out[0] = 0;
+            if (ctl(out, sizeof out, NULL, "fm-mode", "alt", NULL) != 0 || ctl_error(out)) {
+                message(IR_SYM_ALERT, "FM Radio",
+                        ctl_error(out) ? ctl_error(out) : "Could not switch to Alt mode.", 5000);
+                return;
+            }
+            out[0] = 0;
+            if (ctl(out, sizeof out, NULL, "fm-open", NULL, NULL) != 0 || ctl_error(out)) {
+                message(IR_SYM_ALERT, "FM Radio",
+                        ctl_error(out) ? ctl_error(out) : "Could not start FM radio.", 5000);
+                return;
+            }
+            menu_leave = 1;
+            return;
+        }
+        want = it[k].tag == 'n' ? "on" : "off";
+        if (!strcmp(s.mode, want))
+            return;
+        out[0] = 0;
+        if (ctl(out, sizeof out, NULL, "fm-mode", want, NULL) != 0 || ctl_error(out)) {
+            message(IR_SYM_ALERT, "FM Radio",
+                    ctl_error(out) ? ctl_error(out) : "Could not change the FM radio mode.", 5000);
+            return;
+        }
+        if (!strcmp(want, "on"))
+            message(IR_SYM_DONE, "FM Radio", "FM Radio is on\n\nOpen Radio in your iPod's menu.", 2500);
+        else
+            message(IR_SYM_DONE, "FM Radio", "FM Radio is off", 2500);
         return;
     }
-    mhz = khz / 1000;
-    rem = khz % 1000;
-    if (rem % 100 == 0)
-        snprintf(out, size, "%d.%d", mhz, rem / 100);
-    else
-        snprintf(out, size, "%d.%02d", mhz, rem / 10);
 }
 
 /* The Y2's own output: the route file, or the jack when it says automatic.
@@ -2578,6 +2704,16 @@ struct fm_audio {
     int force;
 };
 
+/* SIGTERM from the front end or a closing terminal must stop the FM capture
+ * and playback children and power the tuner down, not orphan them and leave
+ * the radio audible over the output. */
+static volatile sig_atomic_t fm_quit;
+static void fm_signal_quit(int signal_number)
+{
+    (void)signal_number;
+    fm_quit = 1;
+}
+
 static void fm_audio_stop(struct fm_audio *a)
 {
     if (a->cap > 0)
@@ -2617,6 +2753,7 @@ static int fm_audio_start(struct fm_audio *a, const char *capdev, const char *ou
         return -1;
     a->cap = fork();
     if (a->cap == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
         signal(SIGPIPE, SIG_DFL);
         dup2(pfd[1], STDOUT_FILENO);
         close(pfd[0]);
@@ -2627,6 +2764,7 @@ static int fm_audio_start(struct fm_audio *a, const char *capdev, const char *ou
     }
     a->play = fork();
     if (a->play == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
         signal(SIGPIPE, SIG_DFL);
         dup2(pfd[0], STDIN_FILENO);
         close(pfd[0]);
@@ -2707,65 +2845,42 @@ static int fm_tune_khz(int khz, int *now_khz)
     return 1;
 }
 
-/* The station list page: pick a scanned station or scan the whole band. */
-static int fm_stations_page(int *khz)
-{
-    int sel = 0;
-
-    for (;;) {
-        char list[4096];
-        static char vals[MAX_ITEMS][16];
-        struct item it[MAX_ITEMS];
-        int n = 0;
-
-        list[0] = 0;
-        ctl(list, sizeof list, NULL, "fm-stations", NULL, NULL);
-        for (char *line = strtok(list, "\n"); line; line = strtok(NULL, "\n")) {
-            char *f[2] = { "", "" };
-            char name[24], note[32];
-            int k, i;
-            if (fields(line, f, 2) < 1)
-                continue;
-            k = atoi(f[0]);
-            if (k < 87500 || k > 108000)
-                continue;
-            fm_format_khz(k, name, sizeof name);
-            if (f[1][0])
-                snprintf(note, sizeof note, "%s dBm", f[1]);
-            else
-                note[0] = 0;
-            i = add(it, &n, 1, 'T', note, "%s MHz", name);
-            if (i < 0)
-                break;
-            snprintf(vals[i], sizeof vals[i], "%d", k);
-        }
-        add(it, &n, 1, 'S', NULL, "Scan for stations");
-
-        int k = choose("Stations", it, n, &sel);
-        if (k < 0)
-            return 0;
-        if (it[k].tag == 'S') {
-            busy_message("FM Radio", "Scanning Stations", 0);
-            if (!fm_scan_band(NULL))
-                message(IR_SYM_ALERT, "FM Radio", "The scan failed. Try again.", 2500);
-            sel = 0;
-            continue;
-        }
-        if (it[k].tag == 'T') {
-            if (fm_tune_khz(atoi(vals[k]), khz))
-                return 1;
-        }
-    }
-}
-
 /* ---- Classic Radio screen art (OSOS 2.0.5, see iridium-fm-art.h) ----
  *
- * The Alt-mode player draws the original Radio GUI from the extracted OSOS
- * bitmaps at their exact 320x240 coordinates: light-blue background, status
- * bar with the Radio title and signal icon, the white frequency digits (with
- * their reflection) and MHz, the bottom bar and strip, the tuning scale with
- * presets and dial, and the RDS line. The listening layout shows RDS text;
- * the tuning layout (while the station is changed) shows ticks and markers. */
+ * The Alt-mode player is a 1:1 redraw of Apple's OSOS 2.0.5 Radio screen from
+ * the extracted bitmaps at their exact 320x240 coordinates, with the shipped
+ * screen's layouts, animations and button map:
+ *
+ *   Default (Radio_Screen_Default 0x0dad0abf): status bar centred title (the
+ *     RDS station name, or "Radio" without one), antenna or pause glyph,
+ *     battery; the big white frequency digits with their reflection and MHz;
+ *     the bottom strip with the RadioText centred, empty without RDS.
+ *   Tuning (Radio_Screen_Tuning_Default/Japan 0x0dad0ac0/c1): the bottom strip
+ *     is the 88..108 scale (Radio_Ticks_Image) with the saved favorite
+ *     stations (Radio_Preset_Image) and the 2x36 yellow dial
+ *     (Radio_Current_Image); the 7 scanning frames blink at (50,30) while a
+ *     seek runs. Center toggles the dial; it also returns to Default.
+ *   Volume (Radio_Screen_Volume 0x0dad0ac2): temporary overlay shown while the
+ *     wheel moves the volume: the speaker icons (System_Overlay_VolumeLeft /
+ *     Right) and the 182x7 progress bar (NowPlaying_ProgressBar/Fill pieces).
+ *
+ * Buttons (SEVT 0x0dad0abf/0x0dad0ac0/0x0dad0ac2): wheel = volume in Default
+ * (opening the Volume layout), +100 kHz in Tuning; Next/Prev tap = next or
+ * previous favorite (TuneToNextPreset/Previous), held = seek up/down
+ * (SeekUpWithTimer/SeekDownWithTimer), with the scanning glyph; Center tap =
+ * HandleTuning (toggle the dial), Center hold in Tuning = TogglePreset (mark
+ * or unmark the current station as a favorite); Play/Pause = TogglePlayPause,
+ * radio standby (pause glyph, tuner off, same station on wake); Menu exits. */
+
+enum fm_layout { FM_LAY_DEFAULT, FM_LAY_TUNING, FM_LAY_VOLUME };
+
+#define FM_VOLUME_STEP   8      /* wheel detent, of 256 (32 steps) */
+#define FM_VOLUME_DEFAULT 176   /* about -3.3 dB until the listener moves it */
+#define FM_TUNING_MS     3000   /* the tuning dial returns to Default */
+#define FM_VOLUME_MS     1500   /* the volume overlay returns to Default */
+#define FM_SCAN_MS       100    /* one scanning frame (7 frames) */
+#define FM_SEEK_MS       1200   /* the scanning glyph stays after a seek */
+#define FM_PRESET_MAX    16
 
 static void fm_art_mask(int x0, int y0, int w, int h, int stride, const uint8_t *mask, uint32_t rgb)
 {
@@ -2785,6 +2900,34 @@ static void fm_art_rgba(int x0, int y0, int w, int h, const uint16_t *px, const 
             if (alpha[i])
                 blend(x0 + x, y0 + y, ir_osos_rgb565(px[i]), alpha[i]);
         }
+}
+
+/* First clip_w columns of a w-wide RGBA bitmap at (x0, y0). */
+static void fm_art_rgba_clip(int x0, int y0, int w, int clip_w, int h, const uint16_t *px,
+                             const uint8_t *alpha)
+{
+    if (clip_w > w)
+        clip_w = w;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < clip_w; x++) {
+            int i = y * w + x;
+            if (alpha[i])
+                blend(x0 + x, y0 + y, ir_osos_rgb565(px[i]), alpha[i]);
+        }
+}
+
+/* tile_w-wide RGBA strip tiled across count columns at (x0, y0). */
+static void fm_art_tile(int x0, int y0, int tile_w, int count, int h, const uint16_t *px,
+                        const uint8_t *alpha)
+{
+    for (int x = 0; x < count; x++) {
+        int sx = x % tile_w;
+        for (int y = 0; y < h; y++) {
+            int i = y * tile_w + sx;
+            if (alpha[i])
+                blend(x0 + x, y0 + y, ir_osos_rgb565(px[i]), alpha[i]);
+        }
+    }
 }
 
 /* One-decimal MHz text, as the OSOS Radio screen labels its band. */
@@ -2813,16 +2956,17 @@ static void fm_art_frequency(int khz)
         total += ws[n];
         n++;
     }
-    int x = (IR_FM_SCREEN_W - (total + 4 + IR_FM_MHZ_W)) / 2;
+    int x = (IR_FM_SCREEN_W - (total + 2 + IR_FM_MHZ_W)) / 2;
     for (int i = 0; i < n; i++) {
         const uint8_t *mask = IR_FM_DIGIT_A + (size_t)ids[i] * IR_FM_DIGIT_H * IR_FM_DIGIT_STRIDE;
         fm_art_mask(x, IR_FM_DIGITS_Y, ws[i], IR_FM_DIGIT_H, IR_FM_DIGIT_STRIDE, mask, 0xFFFFFFu);
         x += ws[i];
     }
-    fm_art_mask(x + 4, IR_FM_DIGITS_Y + 52, IR_FM_MHZ_W, IR_FM_MHZ_H, IR_FM_MHZ_W, IR_FM_MHZ_A, 0xFFFFFFu);
+    /* Solid digit baseline is row 52, solid MHz baseline is row 21 (52 - 21 = 31). */
+    fm_art_mask(x + 2, IR_FM_DIGITS_Y + 31, IR_FM_MHZ_W, IR_FM_MHZ_H, IR_FM_MHZ_W, IR_FM_MHZ_A, 0xFFFFFFu);
 }
 
-/* The ticks image spans 88.0 MHz at x=20 to 108.0 MHz at x=300. */
+/* The ticks image spans 88.0 MHz at x=20 to 108.0 MHz at x=300 (14 px/MHz). */
 static int fm_art_scale_x(int khz)
 {
     int x = 20 + (khz - 88000) * 14 / 1000;
@@ -2837,21 +2981,279 @@ static void fm_art_bottom(void)
 {
     fm_art_rgba(0, IR_FM_BOTTOM_BAR_Y, IR_FM_BOTTOM_BAR_W, IR_FM_BOTTOM_BAR_H,
                 IR_FM_BOTTOM_BAR, IR_FM_BOTTOM_BAR_A);
-    for (int x = 0; x < IR_FM_SCREEN_W; x++) {
-        int sx = x % IR_FM_BOTTOM_BG_W;
-        for (int y = 0; y < IR_FM_BOTTOM_BG_H; y++) {
-            int i = y * IR_FM_BOTTOM_BG_W + sx;
-            if (IR_FM_BOTTOM_BG_A[i])
-                blend(x, IR_FM_BOTTOM_Y + y, ir_osos_rgb565(IR_FM_BOTTOM_BG[i]), IR_FM_BOTTOM_BG_A[i]);
+    fm_art_tile(0, IR_FM_BOTTOM_Y, IR_FM_BOTTOM_BG_W, IR_FM_SCREEN_W, IR_FM_BOTTOM_H,
+                IR_FM_BOTTOM_BG, IR_FM_BOTTOM_BG_A);
+}
+
+/* Truncate with "..." to max_w pixels in font f. */
+static void fm_fit_text(const struct ui_font *f, const char *in, int max_w, char *out, size_t size)
+{
+    snprintf(out, size, "%s", in);
+    if (text_width(f, out) <= max_w)
+        return;
+    int n = (int)strlen(out);
+    while (n > 0) {
+        out[--n] = 0;
+        char tmp[200];
+        snprintf(tmp, sizeof tmp, "%.180s...", out);
+        if (text_width(f, tmp) <= max_w) {
+            snprintf(out, size, "%s", tmp);
+            return;
         }
     }
 }
 
-/* Preset dots and their frequency labels on the tuning scale (up to two, as
- * the reference World tuning layout). */
+/* The text Apple's Radio screen shows: the status bar title is the RDS
+ * station name (Program Service) when there is one, else "Radio"; the bottom
+ * strip is the RadioText and stays empty without RDS. The frequency appears
+ * only in the big digits and on the tuning dial. */
+static void fm_station_line(const struct fm_state *s, int title, char *out, size_t size)
+{
+    if (title)
+        snprintf(out, size, "%s", s->psn[0] ? s->psn : IR_FM_TITLE_STRING);
+    else
+        snprintf(out, size, "%s", s->rts);
+}
+
+static void fm_art_centred(const struct ui_font *f, int baseline, const char *text, int max_w)
+{
+    char buf[200];
+    fm_fit_text(f, text, max_w, buf, sizeof buf);
+    int w = text_width(f, buf);
+    text_f(f, IR_FM_SCREEN_W / 2 - w / 2, baseline, buf, 0xFFFFFFu, max_w);
+}
+
+/* The temporary Volume layout's 182x7 bar: dark track and white fill. */
+static void fm_art_volume_bar(int level)
+{
+    const int X = IR_FM_VOLUME_X, Y = IR_FM_VOLUME_Y, W = IR_FM_VOLUME_W, H = IR_FM_VOLUME_H;
+    const int le = IR_FM_PB_TRACK_L_W, re = IR_FM_PB_TRACK_R_W, gw = IR_FM_PB_TRACK_G_W;
+    const int fle = IR_FM_PB_FILL_L_W, fre = IR_FM_PB_FILL_R_W, fgw = IR_FM_PB_FILL_G_W;
+    int fw;
+
+    if (level < 0)
+        level = 0;
+    if (level > 256)
+        level = 256;
+    fm_art_rgba(X, Y, le, H, IR_FM_PB_TRACK_L, IR_FM_PB_TRACK_L_A);
+    if (W > le + re)
+        fm_art_tile(X + le, Y, gw, W - le - re, H, IR_FM_PB_TRACK_G, IR_FM_PB_TRACK_G_A);
+    fm_art_rgba(X + W - re, Y, re, H, IR_FM_PB_TRACK_R, IR_FM_PB_TRACK_R_A);
+
+    fw = level * W / 256;
+    if (fw <= 0)
+        return;
+    if (fw <= fle) {
+        fm_art_rgba_clip(X, Y, fle, fw, H, IR_FM_PB_FILL_L, IR_FM_PB_FILL_L_A);
+    } else if (fw <= fle + fre) {
+        fm_art_rgba(X, Y, fle, H, IR_FM_PB_FILL_L, IR_FM_PB_FILL_L_A);
+        fm_art_rgba_clip(X + fw - fre, Y, fre, fw - fle, H, IR_FM_PB_FILL_R, IR_FM_PB_FILL_R_A);
+    } else {
+        fm_art_rgba(X, Y, fle, H, IR_FM_PB_FILL_L, IR_FM_PB_FILL_L_A);
+        fm_art_tile(X + fle, Y, fgw, fw - fle - fre, H, IR_FM_PB_FILL_G, IR_FM_PB_FILL_G_A);
+        fm_art_rgba(X + fw - fre, Y, fre, H, IR_FM_PB_FILL_R, IR_FM_PB_FILL_R_A);
+    }
+}
+
+/* Saved favorite stations (the Radio screen's presets). */
+static const char *fm_presets_path(void)
+{
+    const char *p = getenv("PODIUM_FM_PRESETS_FILE");
+    if (p && *p)
+        return p;
+    return "/data/podium/accessory/fm-presets";
+}
+
+static int fm_presets_load(int *out, int max)
+{
+    char path[512], line[64];
+    const char *env = getenv("PODIUM_FM_PRESETS_FILE");
+    int n = 0;
+    FILE *f;
+
+    if (!env || !*env) {
+        if (!test_dir)
+            snprintf(path, sizeof path, "%s", fm_presets_path());
+        else
+            snprintf(path, sizeof path, "%s/fm-presets", test_dir);
+    } else {
+        snprintf(path, sizeof path, "%s", env);
+    }
+    f = fopen(path, "r");
+    if (!f)
+        return 0;
+    while (fgets(line, sizeof line, f) && n < max) {
+        int k = atoi(line);
+        if (k >= 87500 && k <= 108000) {
+            int dup = 0;
+            for (int i = 0; i < n; i++)
+                if (out[i] == k)
+                    dup = 1;
+            if (!dup)
+                out[n++] = k;
+        }
+    }
+    fclose(f);
+    for (int i = 1; i < n; i++) {          /* sorted ascending */
+        int v = out[i], j = i - 1;
+        while (j >= 0 && out[j] > v) {
+            out[j + 1] = out[j];
+            j--;
+        }
+        out[j + 1] = v;
+    }
+    return n;
+}
+
+static void fm_presets_save(const int *in, int n)
+{
+    char path[512], tmp[520];
+    const char *env = getenv("PODIUM_FM_PRESETS_FILE");
+    FILE *f;
+
+    if (!env || !*env) {
+        if (!test_dir)
+            snprintf(path, sizeof path, "%s", fm_presets_path());
+        else
+            snprintf(path, sizeof path, "%s/fm-presets", test_dir);
+    } else {
+        snprintf(path, sizeof path, "%s", env);
+    }
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    f = fopen(tmp, "w");
+    if (!f)
+        return;
+    for (int i = 0; i < n; i++)
+        fprintf(f, "%d\n", in[i]);
+    if (fclose(f) == 0)
+        rename(tmp, path);
+    else
+        remove(tmp);
+}
+
+static int fm_presets_toggle(int *list, int *n, int khz)
+{
+    if (khz < 87500 || khz > 108000)
+        return 0;
+    for (int i = 0; i < *n; i++) {
+        if (list[i] == khz) {              /* remove */
+            for (int j = i + 1; j < *n; j++)
+                list[j - 1] = list[j];
+            (*n)--;
+            fm_presets_save(list, *n);
+            return 1;
+        }
+    }
+    if (*n >= FM_PRESET_MAX)
+        return 0;
+    list[(*n)++] = khz;
+    fm_presets_save(list, *n);
+    return 1;
+}
+
+/* The next (dir=+1) or previous (dir=-1) favorite from khz, wrapping once.
+ * Returns 0 when there is none. */
+static int fm_presets_neighbour(const int *list, int n, int khz, int dir)
+{
+    int best = 0;
+    if (n <= 0)
+        return 0;
+    if (dir > 0) {
+        for (int i = 0; i < n; i++)
+            if (list[i] > khz && (!best || list[i] < best))
+                best = list[i];
+        if (!best)
+            best = list[0];                /* wrap to the lowest */
+    } else {
+        for (int i = 0; i < n; i++)
+            if (list[i] < khz && list[i] > best)
+                best = list[i];
+        if (!best)
+            best = list[n - 1];            /* wrap to the highest */
+    }
+    return best == khz ? 0 : best;
+}
+
+/* Volume: 0..256 like the OSOS mixer, mapped to -20*log10(level/256) dB of
+ * attenuation on the card's Master control (muted below -57 dB). */
+static int fm_volume_path(char *path, size_t size)
+{
+    const char *env = getenv("PODIUM_FM_VOLUME_FILE");
+    if (env && *env) {
+        snprintf(path, size, "%s", env);
+        return 1;
+    }
+    if (test_dir) {
+        snprintf(path, size, "%s/fm-volume", test_dir);
+        return 1;
+    }
+    snprintf(path, size, "%s", "/data/podium/accessory/fm-volume");
+    return 1;
+}
+
+static int fm_volume_load(void)
+{
+    char path[512], buf[32];
+    FILE *f;
+
+    if (!fm_volume_path(path, sizeof path))
+        return FM_VOLUME_DEFAULT;
+    f = fopen(path, "r");
+    if (!f)
+        return FM_VOLUME_DEFAULT;
+    if (!fgets(buf, sizeof buf, f)) {
+        fclose(f);
+        return FM_VOLUME_DEFAULT;
+    }
+    fclose(f);
+    int v = atoi(buf);
+    if (v < 0 || v > 256)
+        v = FM_VOLUME_DEFAULT;
+    return v;
+}
+
+static void fm_volume_save(int level)
+{
+    char path[512], tmp[520];
+    FILE *f;
+
+    if (!fm_volume_path(path, sizeof path))
+        return;
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    f = fopen(tmp, "w");
+    if (!f)
+        return;
+    fprintf(f, "%d\n", level);
+    if (fclose(f) == 0)
+        rename(tmp, path);
+    else
+        remove(tmp);
+}
+
+static void fm_volume_apply(int level, int mixer)
+{
+    char val[24];
+
+    if (!mixer)
+        return;
+    if (level <= 0)
+        snprintf(val, sizeof val, "mute");
+    else {
+        double db = 20.0 * log10((double)level / 256.0);
+        if (db <= -57.0)
+            snprintf(val, sizeof val, "mute");
+        else if (db >= -0.05)
+            snprintf(val, sizeof val, "0dB");
+        else
+            snprintf(val, sizeof val, "%.2fdB", db);
+    }
+    fm_amixer("Master", val, NULL);
+}
+
+/* Preset dots and their frequency labels on the tuning scale. */
 static void fm_art_presets(const int *presets, int npresets)
 {
-    for (int i = 0; i < npresets && i < 2; i++) {
+    for (int i = 0; i < npresets; i++) {
         char label[16];
         if (!fm_art_format_khz(presets[i], label, sizeof label))
             continue;
@@ -2864,95 +3266,120 @@ static void fm_art_presets(const int *presets, int npresets)
         int tx = px - tw / 2;
         if (tx < 0) tx = 0;
         if (tx > IR_FM_SCREEN_W - tw) tx = IR_FM_SCREEN_W - tw;
-        text_f(&UI_SMALL, tx, IR_FM_TICKS_Y + 11, label, 0xFFFFFFu, IR_FM_SCREEN_W);
+        text_f(&UI_SMALL, tx, IR_FM_TICKS_Y + 10, label, 0xFFFFFFu, IR_FM_SCREEN_W);
     }
 }
 
-static void fm_art_rds(const struct fm_state *s)
+static void fm_draw(const struct fm_state *s, int khz, int layout, int playing, int volume,
+                    int scan_frame, const int *presets, int npresets)
 {
-    char text[192];
+    char line[200];
 
-    if (s->psn[0] && s->rts[0])
-        snprintf(text, sizeof text, "%s  %s", s->psn, s->rts);
-    else if (s->psn[0])
-        snprintf(text, sizeof text, "%s", s->psn);
-    else
-        snprintf(text, sizeof text, "%s", s->rts);
-    if (text[0])
-        text_f(&UI_ROW, IR_FM_RDS_X, IR_FM_RDS_Y + 24, text, IR_FM_RDS_RGB, IR_FM_RDS_W);
-}
-
-static void fm_draw(const struct fm_state *s, const char *out_label, int tuning, long long now,
-                    const int *presets, int npresets)
-{
-    (void)out_label;
     for (int y = 0; y < IR_FM_SCREEN_H && y < panel.height; y++)
         for (int x = 0; x < IR_FM_SCREEN_W && x < panel.width; x++)
             panel.back[(size_t)y * panel.width + x] = ir_osos_rgb565(IR_FM_BG[y * IR_FM_SCREEN_W + x]);
     fm_art_rgba(0, 0, IR_FM_STATUS_W, IR_FM_STATUS_H, IR_FM_STATUS, IR_FM_STATUS_A);
-    text_f(&UI_HEAD, IR_FM_TITLE_X, 19, IR_FM_TITLE_STRING, 0xFFFFFFu, 250);
-    if (s->powered)
-        fm_art_rgba(IR_FM_STATUS_SIGNAL_X, IR_FM_STATUS_SIGNAL_Y,
-                    IR_FM_SIGNAL_LIGHT_W, IR_FM_SIGNAL_LIGHT_H, IR_FM_SIGNAL_LIGHT, IR_FM_SIGNAL_LIGHT_A);
-    else
-        fm_art_rgba(IR_FM_STATUS_SIGNAL_X, IR_FM_STATUS_SIGNAL_Y,
-                    IR_FM_SIGNAL_DARK_W, IR_FM_SIGNAL_DARK_H, IR_FM_SIGNAL_DARK, IR_FM_SIGNAL_DARK_A);
-    fm_art_bottom();
-    fm_art_frequency(s->khz);
 
-    if (tuning) {
+    /* Status bar: centred station title, antenna (playing) or pause glyph,
+     * and the OSOS battery gauge at the right edge. */
+    fm_station_line(s, 1, line, sizeof line);
+    fm_art_centred(&UI_TITLE, 16, line, IR_FM_SCREEN_W - 2 * 64);
+    if (playing)
+        /* The status bar draws the antenna glyph white, not the blue of the
+         * Radio_Signal_Indicator_Light_Image pixels. */
+        fm_art_mask(IR_FM_STATUS_SIGNAL_X, IR_FM_STATUS_SIGNAL_Y,
+                    IR_FM_SIGNAL_LIGHT_W, IR_FM_SIGNAL_LIGHT_H, IR_FM_SIGNAL_LIGHT_W,
+                    IR_FM_SIGNAL_LIGHT_A, 0xFFFFFFu);
+    else
+        fm_art_mask(IR_FM_PAUSE_X, IR_FM_PAUSE_Y, IR_FM_PAUSE_W, IR_FM_PAUSE_H, IR_FM_PAUSE_W,
+                    IR_FM_PAUSE_A, 0xFFFFFFu);
+    {
+        int pct, mark, n = IR_OSOS_BATT_W * IR_OSOS_BATT_H;
+        ir_osos_battery_state(&pct, &mark);
+        int level = pct < 0 ? 18 : pct * 22 / 100;
+        level = level < 0 ? 0 : level > 22 ? 22 : level;
+        /* Monochrome white-outline battery (StatusBarBlack_Battery_Image) on NowPlaying_StatusBar_Image. */
+        fm_art_rgba(IR_FM_SCREEN_W - 31, 5, IR_OSOS_BATT_W, IR_OSOS_BATT_H,
+                    IR_SKY_BATT + level * n, IR_SKY_BATT_A + level * n);
+        if (mark != IR_BATT_NONE)
+            fm_art_rgba(IR_FM_SCREEN_W - 31, 5, IR_OSOS_BATT_W, IR_OSOS_BATT_H,
+                        IR_SKY_BATT + (mark == IR_BATT_PLUG ? 23 : 24) * n,
+                        IR_SKY_BATT_A + (mark == IR_BATT_PLUG ? 23 : 24) * n);
+    }
+
+    fm_art_bottom();
+    fm_art_frequency(khz);
+
+    if (scan_frame >= 0) {
+        const int n = IR_FM_SCAN_W * IR_FM_SCAN_H;
+        fm_art_rgba(IR_FM_SCAN_X, IR_FM_SCAN_Y, IR_FM_SCAN_W, IR_FM_SCAN_H,
+                    IR_FM_SCAN + (scan_frame % IR_FM_SCAN_FRAMES) * n,
+                    IR_FM_SCAN_A + (scan_frame % IR_FM_SCAN_FRAMES) * n);
+    }
+
+    if (layout == FM_LAY_TUNING) {
         fm_art_mask(0, IR_FM_TICKS_Y, IR_FM_TICKS_W, IR_FM_TICKS_H, IR_FM_TICKS_W,
                     IR_FM_TICKS_A, IR_FM_TICKS_RGB);
-        int frame = (int)((now / 120) % IR_FM_SCAN_FRAMES);
-        int n = IR_FM_SCAN_W * IR_FM_SCAN_H;
-        fm_art_rgba(IR_FM_SCAN_X, IR_FM_SCAN_Y, IR_FM_SCAN_W, IR_FM_SCAN_H,
-                    IR_FM_SCAN + frame * n, IR_FM_SCAN_A + frame * n);
         fm_art_presets(presets, npresets);
-        if (s->khz >= 87500 && s->khz <= 108000)
-            fm_art_rgba(fm_art_scale_x(s->khz), IR_FM_DIAL_Y, IR_FM_CURRENT_W, IR_FM_CURRENT_H,
+        if (khz >= 87500 && khz <= 108000)
+            fm_art_rgba(fm_art_scale_x(khz), IR_FM_DIAL_Y, IR_FM_CURRENT_W, IR_FM_CURRENT_H,
                         IR_FM_CURRENT, IR_FM_CURRENT_A);
+    } else if (layout == FM_LAY_VOLUME) {
+        fm_art_volume_bar(volume);
+        fm_art_rgba(IR_FM_VOL_LEFT_X, IR_FM_VOL_LEFT_Y, IR_FM_VOL_LEFT_W, IR_FM_VOL_LEFT_H,
+                    IR_FM_VOL_LEFT, IR_FM_VOL_LEFT_A);
+        fm_art_rgba(IR_FM_VOL_RIGHT_X, IR_FM_VOL_RIGHT_Y, IR_FM_VOL_RIGHT_W, IR_FM_VOL_RIGHT_H,
+                    IR_FM_VOL_RIGHT, IR_FM_VOL_RIGHT_A);
     } else {
-        fm_art_rds(s);
+        /* Default layout: RadioText centred in the bottom strip; blank
+         * without RDS (the frequency is never repeated here). */
+        fm_station_line(s, 0, line, sizeof line);
+        if (line[0])
+            fm_art_centred(&UI_ROW, 226, line, IR_FM_SCREEN_W - 24);
     }
 }
 
-/* Up to max strongest stations from the scanned list, for the preset markers. */
-static int fm_presets_load(int *out, int max)
+/* Is the key still down? Used for the Center and Next/Prev long presses. */
+static int fm_key_held(int code)
 {
-    char list[4096], line[128];
-    int khz[16], dbm[16], n = 0;
+    for (int i = 0; i < input_count; i++) {
+        unsigned char keys[KEY_MAX / 8 + 1] = {0};
+        if (ioctl(input_fd[i], EVIOCGKEY(sizeof keys), keys) >= 0 &&
+            ((keys[code / 8] >> (code % 8)) & 1))
+            return 1;
+    }
+    return 0;
+}
 
-    list[0] = 0;
-    ctl(list, sizeof list, NULL, "fm-stations", NULL, NULL);
-    for (char *p = list; *p && n < 16;) {
-        char *nl = strchr(p, '\n');
-        size_t len = nl ? (size_t)(nl - p) : strlen(p);
-        if (len >= sizeof line)
-            len = sizeof line - 1;
-        memcpy(line, p, len);
-        line[len] = 0;
-        p = nl ? nl + 1 : p + len;
-        char *f[2] = { "", "" };
-        if (fields(line, f, 2) < 1)
-            continue;
-        int k = atoi(f[0]);
-        if (k < 87500 || k > 108000)
-            continue;
-        khz[n] = k;
-        dbm[n] = f[1][0] ? atoi(f[1]) : -100;
-        n++;
+/* Convert a just-pressed Center/Next/Prev into its long-press key when the
+ * button stays down for IR_ENTRY_HOLD. */
+static enum key fm_long_press(enum key k)
+{
+    int code;
+    enum key held_key;
+
+    if (test_dir)
+        return k;
+    if (k == K_SELECT) {
+        held_key = K_CONTEXT;
+        code = KEY_ENTER;
+    } else if (k == K_RIGHT) {
+        held_key = K_HOLD_NEXT;
+        code = fm_key_held(KEY_RIGHT) ? KEY_RIGHT : KEY_NEXTSONG;
+    } else if (k == K_LEFT) {
+        held_key = K_HOLD_PREV;
+        code = fm_key_held(KEY_LEFT) ? KEY_LEFT : KEY_PREVIOUSSONG;
+    } else {
+        return k;
     }
-    int count = n < max ? n : max;
-    for (int i = 0; i < count; i++) {
-        int best = i;
-        for (int j = i + 1; j < n; j++)
-            if (dbm[j] > dbm[best])
-                best = j;
-        int tk = khz[i]; khz[i] = khz[best]; khz[best] = tk;
-        int td = dbm[i]; dbm[i] = dbm[best]; dbm[best] = td;
-        out[i] = khz[i];
+    long long since = now_ms();
+    while (fm_key_held(code)) {
+        if (now_ms() - since >= IR_ENTRY_HOLD)
+            return held_key;
+        host_tick();
+        usleep(20000);
     }
-    return count;
+    return k;
 }
 
 /* Rockbox guests have no light/dark theme of their own: the Classic Radio
@@ -2971,8 +3398,9 @@ static void fm_apply_guest_theme(void)
     }
 }
 
-/* The Iridium FM player (--fm). Powers the tuner, captures it, plays it on the
- * chosen output, and returns after the owner confirms stopping it. */
+/* The Iridium FM player (--fm). A redraw of the OSOS 2.0.5 Radio screen:
+ * powers the tuner, captures it, plays it on the chosen output, and returns
+ * after the owner confirms stopping it. */
 static void fm_player(void)
 {
     struct fm_state s;
@@ -2981,15 +3409,24 @@ static void fm_player(void)
     const char *start_env = getenv("PODIUM_FM_START_KHZ");
     long long end_ms = secs_env && atoi(secs_env) > 0
         ? now_ms() + (long long)atoi(secs_env) * 1000 : 0;
-    int khz, last_khz = -1, last_draw = 0, last_layout = -1;
-    int presets[2] = { 0, 0 }, npresets = 0;
-    long long tuning_until = 0;
+    int khz, last_khz = -1, last_draw = 0, last_layout = -1, last_scan = -1;
+    int last_playing = -1, last_volume = -1;
+    int layout = FM_LAY_DEFAULT;
+    long long layout_until = 0;
+    long long seek_until = 0;
+    int playing = 1;
+    int volume = FM_VOLUME_DEFAULT;
+    int presets[FM_PRESET_MAX], npresets;
     char out_label[32] = "";
     int mixer = !test_dir;
 
     host_keep_awake = 1;
     memset(&s, 0, sizeof s);
     memset(&a, 0, sizeof a);
+    fm_quit = 0;
+    signal(SIGTERM, fm_signal_quit);
+    signal(SIGINT, fm_signal_quit);
+    signal(SIGHUP, fm_signal_quit);
     fm_apply_guest_theme();
     fm_read(&s);
     if (!s.available) {
@@ -3035,11 +3472,19 @@ static void fm_player(void)
     if (start_env || khz != s.khz)
         fm_tune_khz(khz, &khz);
     fm_read(&s);
-    npresets = fm_presets_load(presets, 2);
+    volume = fm_volume_load();
+    npresets = fm_presets_load(presets, FM_PRESET_MAX);
+    if (npresets == 0) {
+        /* The stock World tuning layout starts with its two factory presets. */
+        presets[0] = 88500;
+        presets[1] = 106400;
+        npresets = 2;
+    }
 
     for (;;) {
         char dev[160];
         int force;
+        long long now = now_ms();
 
         fm_read(&s);
         if (!s.jack) {
@@ -3048,62 +3493,158 @@ static void fm_player(void)
                     "The cable is the antenna.", 5000);
             break;
         }
-        if (!s.powered) {                /* the tuner powered down: bring it back once */
+        if (playing && !s.powered) {     /* the tuner powered down: bring it back once */
             char tmp[128];
             ctl(tmp, sizeof tmp, NULL, "fm-power", "on", NULL);
             fm_read(&s);
         }
-        fm_route(dev, sizeof dev, &force, out_label, sizeof out_label, s.jack);
-        if (!test_dir &&
-            (!fm_audio_alive(&a) || strcmp(a.dev, dev) || a.force != force))
-            fm_audio_start(&a, s.capture, dev, force, mixer);
-        if (force == 1 && fm_pin == 2)
-            snprintf(out_label, sizeof out_label, "Wired headphones");
-
-        long long now = now_ms();
-        int tuning = now < tuning_until;
-        if (s.khz != last_khz || tuning != last_layout || now - last_draw >= (tuning ? 150 : 900)) {
-            fm_draw(&s, out_label, tuning, now, presets, npresets);
-            panel_present();
-            last_khz = s.khz;
-            last_draw = now;
-            last_layout = tuning;
+        if (playing) {
+            fm_route(dev, sizeof dev, &force, out_label, sizeof out_label, s.jack);
+            if (!test_dir &&
+                (!fm_audio_alive(&a) || strcmp(a.dev, dev) || a.force != force)) {
+                if (fm_audio_start(&a, s.capture, dev, force, mixer) == 0) {
+                    /* fm_mixer reset Master to 0 dB: put the listener's level back. */
+                    fm_volume_apply(volume, mixer);
+                    last_volume = volume;
+                }
+            }
+            if (force == 1 && fm_pin == 2)
+                snprintf(out_label, sizeof out_label, "Wired headphones");
         }
-        if (end_ms && now_ms() >= end_ms)
+        host_keep_awake = playing ? 1 : 0;
+
+        /* Timed layouts return to the Default listening layout. */
+        if (layout != FM_LAY_DEFAULT && layout_until && now >= layout_until) {
+            layout = FM_LAY_DEFAULT;
+            layout_until = 0;
+        }
+        if (seek_until && now >= seek_until)
+            seek_until = 0;
+        int scan_frame = -1;
+        if (seek_until) {
+            long long started = seek_until - FM_SEEK_MS;
+            int frame = (int)(((now - started) / FM_SCAN_MS) % IR_FM_SCAN_FRAMES);
+            if (frame < 0)
+                frame = 0;
+            scan_frame = frame;
+        }
+
+        int frame_interval = scan_frame >= 0 ? FM_SCAN_MS : 250;
+        if (khz != last_khz || layout != last_layout || playing != last_playing ||
+            volume != last_volume || scan_frame != last_scan || now - last_draw >= frame_interval) {
+            fm_draw(&s, khz, layout, playing, volume, scan_frame, presets, npresets);
+            panel_present();
+            last_khz = khz;
+            last_layout = layout;
+            last_playing = playing;
+            last_volume = volume;
+            last_scan = scan_frame;
+            last_draw = now;
+        }
+        if (fm_quit || (end_ms && now_ms() >= end_ms))
             break;
-        enum key k = key_wait(test_dir ? -1 : 250);
-        if (k == K_NONE || k == K_TIMEOUT)
+
+        enum key k = key_wait(test_dir ? -1 : (scan_frame >= 0 ? FM_SCAN_MS : 250));
+        if (fm_quit)
+            break;
+        if (k == K_NONE)
             continue;
+        if (k == K_TIMEOUT) {
+            /* Scripted 'w': let the timed layout expire as it would by itself. */
+            if (test_dir && layout != FM_LAY_DEFAULT) {
+                layout = FM_LAY_DEFAULT;
+                layout_until = 0;
+            }
+            continue;
+        }
         last_draw = 0;
+        k = fm_long_press(k);
+
         if (k == K_UP || k == K_DOWN) {
+            if (layout == FM_LAY_TUNING) {
+                int nk = khz + (k == K_DOWN ? 100 : -100);
+                if (nk < 87500)
+                    nk = 87500;
+                if (nk > 108000)
+                    nk = 108000;
+                if (nk != khz && fm_tune_khz(nk, &khz)) {
+                    fm_read(&s);
+                    layout_until = now_ms() + FM_TUNING_MS;
+                }
+            } else {
+                int nv = volume + (k == K_DOWN ? FM_VOLUME_STEP : -FM_VOLUME_STEP);
+                if (nv < 0)
+                    nv = 0;
+                if (nv > 256)
+                    nv = 256;
+                if (nv != volume) {
+                    volume = nv;
+                    fm_volume_apply(volume, mixer);
+                    fm_volume_save(volume);
+                }
+                layout = FM_LAY_VOLUME;
+                layout_until = now_ms() + FM_VOLUME_MS;
+            }
+        } else if (k == K_SELECT) {
+            if (layout == FM_LAY_TUNING) {
+                layout = FM_LAY_DEFAULT;
+                layout_until = 0;
+            } else {
+                layout = FM_LAY_TUNING;
+                layout_until = now_ms() + FM_TUNING_MS;
+            }
+        } else if (k == K_CONTEXT) {
+            if (layout == FM_LAY_TUNING && fm_presets_toggle(presets, &npresets, khz))
+                layout_until = now_ms() + FM_TUNING_MS;
+        } else if (k == K_RIGHT || k == K_LEFT) {
+            int nk = fm_presets_neighbour(presets, npresets, khz, k == K_RIGHT ? 1 : -1);
+            if (nk && fm_tune_khz(nk, &khz)) {
+                fm_read(&s);
+                if (layout == FM_LAY_TUNING)
+                    layout_until = now_ms() + FM_TUNING_MS;
+            }
+        } else if (k == K_HOLD_NEXT || k == K_HOLD_PREV) {
             char out[256];
-            if (ctl(out, sizeof out, NULL, "fm-seek", k == K_UP ? "up" : "down", NULL) == 0) {
+            if (ctl(out, sizeof out, NULL, "fm-seek", k == K_HOLD_NEXT ? "up" : "down", NULL) == 0) {
                 int nk = atoi(ctl_field(out, "khz", "0"));
                 if (nk >= 87500 && nk <= 108000)
                     khz = nk;
                 fm_read(&s);
-                tuning_until = now_ms() + 2500;
+                seek_until = now_ms() + FM_SEEK_MS;
+                if (layout == FM_LAY_TUNING)
+                    layout_until = now_ms() + FM_TUNING_MS;
             } else {
                 message(IR_SYM_ALERT, "FM Radio",
                         ctl_error(out) ? ctl_error(out) : "No station was found.", 2500);
             }
-        } else if (k == K_LEFT || k == K_RIGHT) {
-            int nk = khz + (k == K_RIGHT ? 100 : -100);
-            if (nk < 87500) nk = 87500;
-            if (nk > 108000) nk = 108000;
-            if (fm_tune_khz(nk, &khz)) {
-                fm_read(&s);
-                tuning_until = now_ms() + 2500;
-            }
-        } else if (k == K_SELECT) {
-            if (fm_stations_page(&khz)) {
-                fm_read(&s);
-                npresets = fm_presets_load(presets, 2);
-                tuning_until = now_ms() + 2500;
-            }
         } else if (k == K_PLAY) {
-            output_page();
-            last_draw = 0;
+            if (playing) {
+                /* TogglePlayPause: radio standby, the tuner turns itself off
+                 * and the pause glyph replaces the antenna. */
+                if (!test_dir)
+                    fm_audio_stop(&a);
+                {
+                    char tmp[128];
+                    ctl(tmp, sizeof tmp, NULL, "fm-power", "off", NULL);
+                }
+                playing = 0;
+                layout = FM_LAY_DEFAULT;
+                layout_until = 0;
+                seek_until = 0;
+                host_keep_awake = 0;
+            } else {
+                char tmp[128];
+                if (ctl(tmp, sizeof tmp, NULL, "fm-power", "on", NULL) == 0 && !test_dir)
+                    usleep(800000);
+                int nk = khz;
+                if (fm_tune_khz(khz, &nk))
+                    khz = nk;
+                fm_read(&s);
+                playing = 1;
+                layout = FM_LAY_DEFAULT;
+                layout_until = 0;
+                host_keep_awake = 1;
+            }
         } else if (k == K_BACK) {
             if (!confirm("FM Radio", "Stop FM radio?\n\nPlayback returns to your iPod.",
                          "Stop Radio"))
@@ -3718,18 +4259,30 @@ static void advanced_page(void)
 {
     int sel = 0;
     for (;;) {
-        char up[32], enh[32], vdo[32];
+        char up[32], enh[32], vdo[32], pqm[32], loc[64], loc_note[64];
         struct item it[12];
         int n = 0;
         ctl(up, sizeof(up), NULL, "upscale", NULL, NULL);
         ctl(enh, sizeof(enh), NULL, "enhance", NULL, NULL);
         ctl(vdo, sizeof(vdo), NULL, "video-alt", NULL, NULL);
+        ctl(pqm, sizeof(pqm), NULL, "power-quick-menu", NULL, NULL);
+        ctl(loc, sizeof(loc), NULL, "fm-location", NULL, NULL);
+        loc[strcspn(loc, "\r\n")] = 0;
+        if (!loc[0] || !strcasecmp(loc, "auto"))
+            snprintf(loc_note, sizeof loc_note, "Auto");
+        else if (!strcasecmp(loc, "off"))
+            snprintf(loc_note, sizeof loc_note, "Off");
+        else
+            snprintf(loc_note, sizeof loc_note, "%.40s", loc);
         int up_on = setting_is_on(up), enh_on = setting_is_on(enh);
         int va_on = setting_is_on(vdo);
+        int pqm_on = pqm[0] ? setting_is_on(pqm) : 1;
         add(it, &n, 1, 'd', "Microphone, USB, SSH", "Development");
         add(it, &n, 1, 'U', up_on ? "On" : "Off", "Upscaling");
         add(it, &n, 1, 'E', enh_on ? "On" : "Off", "Image enhancement");
         add(it, &n, 1, 'V', va_on ? "On" : "Off", "Video playback on Linux");
+        add(it, &n, 1, 'Q', pqm_on ? "On" : "Off", "Hold Power for Quick Menu");
+        add(it, &n, 1, 'r', loc_note, "Radio Settings");
         int k = choose("Advanced", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
             return;
@@ -3746,6 +4299,12 @@ static void advanced_page(void)
             act("Video playback on Linux",
                 va_on ? "Turning Off" : "Turning On",
                 NULL, "video-alt", va_on ? "off" : "on", NULL);
+        } else if (it[k].tag == 'Q') {
+            act("Quick Menu Trigger",
+                pqm_on ? "Turning Off" : "Turning On",
+                NULL, "power-quick-menu", pqm_on ? "off" : "on", NULL);
+        } else if (it[k].tag == 'r') {
+            fm_location_page();
         }
     }
 }
@@ -3767,6 +4326,57 @@ static void power_row(int tag)
                act_power("Y2", "Turning Off Your Y2", "system-poweroff", NULL, NULL) && !test_dir) {
         for (int i = 0; i < 120; i++)
             usleep(250000);
+    }
+}
+
+/* Iridium Settings > Guest Modes: the three guest-mode switches that also
+ * live in the Quick Menu and on the USB and Advanced pages, on one list.
+ * Each row shows the current mode and opens the same control, so the screens
+ * cannot disagree:
+ *   FM Radio       Off / On / Alt                 fm-mode (then fm-open on Alt)
+ *   USB            Default / Alternative / MTP Sync   usb-prefer
+ *   Video Playback Off / On (Linux)               video-alt */
+static void guest_modes_page(void)
+{
+    int sel = 0;
+    for (;;) {
+        char usb[1024], vdo[32];
+        char *uf[5] = { "", "", "", "", "" };
+        struct fm_state fs;
+        struct item it[4];
+        int n = 0, k;
+        const char *fm_lbl, *usb_lbl;
+        int va_on;
+
+        fm_read(&fs);
+        fm_lbl = !strcmp(fs.mode, "alt") ? "Alt"
+               : !strcmp(fs.mode, "on") ? "On" : "Off";
+        usb[0] = 0;
+        ctl(usb, sizeof(usb), NULL, "usb-state", NULL, NULL);
+        fields(usb, uf, 5);
+        usb_lbl = !strcmp(uf[2], "mtp") ? "MTP Sync"
+                : !strcmp(uf[2], "linux") ? "Alternative" : "Default";
+        vdo[0] = 0;
+        ctl(vdo, sizeof(vdo), NULL, "video-alt", NULL, NULL);
+        va_on = setting_is_on(vdo);
+
+        add(it, &n, 1, 'f', fm_lbl, "FM Radio");
+        add(it, &n, 1, 'u', usb_lbl, "USB");
+        add(it, &n, 1, 'v', va_on ? "On" : "Off", "Video Playback");
+
+        k = choose("Guest Modes", it, n, &sel);
+        if (k < 0 || it[k].tag == 'q')
+            return;
+        if (it[k].tag == 'f') {
+            fm_mode_page();
+            if (menu_leave)
+                return;
+        } else if (it[k].tag == 'u') {
+            usb_page();
+        } else if (it[k].tag == 'v') {
+            act("Video Playback", va_on ? "Turning Off" : "Turning On",
+                NULL, "video-alt", va_on ? "off" : "on", NULL);
+        }
     }
 }
 
@@ -4005,6 +4615,8 @@ int main(int argc, char **argv)
         wireless_page();
     else if (argc > 1 && !strcmp(argv[1], "usb"))
         usb_page();
+    else if (argc > 1 && !strcmp(argv[1], "guest-modes"))
+        guest_modes_page();
     else if (argc > 1 && !strcmp(argv[1], "present"))
         present_page();
     else if (argc > 1 && (!strcmp(argv[1], "output") || !strcmp(argv[1], "audio")))

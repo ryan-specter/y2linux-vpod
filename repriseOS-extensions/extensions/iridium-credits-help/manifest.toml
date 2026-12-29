@@ -1,7 +1,7 @@
 id = "iridium-credits-help"
 name = "Help & Credits"
 description = "Get Help on Discord, report issues and read the credits and donors, on About-style pages. Works on iPod Classic and the Y2."
-version = "0.2.0"
+version = "0.2.1"
 author = "Ryan Specter"
 license = "GPL-3.0-only"
 repository = "https://github.com/ryan-specter/y2linux-vpod"
@@ -12,3 +12,8 @@ category = "system"
 [[module]]
 name = "main"
 trigger = "always"
+
+[[asset]]
+name = "credits-help"
+file = "assets/credits-help.png"
+kind = "icon"

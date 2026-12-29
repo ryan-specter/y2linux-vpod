@@ -83,6 +83,9 @@ VPOD_FAT_BYTES=4096
 # 7000 MiB. podium-conduit's MIN_CARD_MB is the same number.
 MIN_CARD_MB=${IRIDIUM_SPLIT_MIN_CARD_MB:-7000}
 MIN_SIDE=${IRIDIUM_SPLIT_MIN_SIDE:-1048576}  # the vPod side's minimum, 512 MB (sectors)
+# The iPod disk's own MBR partition entry is 32-bit: the vPod side can address at
+# most 2 TiB - 16 MiB. Larger cards give the rest to Y2Linux.
+MAX_VPOD=$((0xFFFFFFFF - HEAD))
 # Single-firmware packages ask for "min": Linux gets exactly linux_min() and
 # the rest of the card goes to the vPod drive (podium-conduit card_setup_wizard).
 
@@ -168,7 +171,7 @@ card_sectors() {
 
 # "START SIZE TYPE" of partition N from the card's table.
 part() {
-    sfdisk -d "$CARD" 2>/dev/null | sed -n "s/^[^:]*$1 *: *start= *\([0-9]*\), *size= *\([0-9]*\), *type= *\([0-9a-fA-F]*\).*/\1 \2 \3/p" | head -n 1
+    sfdisk -d "$CARD" 2>/dev/null | sed -n "s/^[^:]*$1 *: *start= *\([0-9]*\), *size= *\([0-9]*\), *type= *\([^, ]*\).*/\1 \2 \3/p" | head -n 1
 }
 
 # The current layout: L_START L_SIZE B (the boundary: vPod start) END.
@@ -222,6 +225,9 @@ boundary() {
         [ $((nb - L_START)) -ge "$keep" ] || nb=$(( (L_START + keep + ALIGN - 1) / ALIGN * ALIGN ))
     fi
     [ $((END - nb)) -ge $MIN_SIDE ] || nb=$(( (END - MIN_SIDE) / ALIGN * ALIGN ))
+    if [ $((END - nb)) -gt "$MAX_VPOD" ]; then
+        nb=$(( (END - MAX_VPOD + ALIGN - 1) / ALIGN * ALIGN ))
+    fi
     echo "$nb"
 }
 
@@ -384,7 +390,8 @@ factory)
     if [ -n "$p1" ] && [ -n "$p2" ]; then
         set -- $p1; l_s=$1 l_sz=$2
         set -- $p2; b=$1 p2_t=$3
-        if [ "$p2_t" = "da" ] && [ "$b" = "$((l_s + l_sz))" ]; then
+        if { [ "$p2_t" = "da" ] || [ "$(echo "$p2_t" | tr a-f A-F)" = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7" ]; } &&
+            [ "$b" = "$((l_s + l_sz))" ]; then
             echo "split $mb"
             exit 0
         fi
@@ -419,8 +426,14 @@ stage)
     [ "$v_sz" -ge $((HEAD + 65536)) ] || die "vPod side too small"
 
     say "staging card: Y2Linux $((l_sz / 2048)) MB, vPod $((v_sz / 2048)) MB"
-    printf 'label: dos\nstart=%d, size=%d, type=c\nstart=%d, size=%d, type=da\n' \
-        "$L_START" "$l_sz" "$nb" "$v_sz" | sfdisk -q "$CARD" || die "partitioning failed"
+    if [ "$END" -gt $((0xFFFFFFFF)) ]; then
+        # DOS partition entries hold 32-bit LBAs; 4 TB and 8 TB cards need GPT.
+        printf 'label: gpt\nstart=%d, size=%d, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="Y2LINUX"\nstart=%d, size=%d, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="vPod"\n' \
+            "$L_START" "$l_sz" "$nb" "$v_sz" | sfdisk -q "$CARD" || die "partitioning failed"
+    else
+        printf 'label: dos\nstart=%d, size=%d, type=c\nstart=%d, size=%d, type=da\n' \
+            "$L_START" "$l_sz" "$nb" "$v_sz" | sfdisk -q "$CARD" || die "partitioning failed"
+    fi
     [ -b "$CARD" ] && { blockdev --rereadpt "$CARD" 2>/dev/null || partx -u "$CARD" 2>/dev/null || :; }
 
     # 1. Format Partition 1 (Y2LINUX FAT32 for Linux apps & documents).

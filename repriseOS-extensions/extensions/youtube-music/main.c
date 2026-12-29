@@ -1116,7 +1116,7 @@ static const struct rv_menu_entry settings_entries[] = {
 static const struct rv_menu_entry entries[] = {
     RV_MENU_ENTRY(RV_MENU_EXTRAS, RV_EXTRAS_GAMES,
                   RV_ROW_PUSH(RV_TEXT(youtube_music), "youtube-music"),
-                  .pane = RV_PANE(.caption_text = account_caption)),
+                  .pane = RV_PANE(.caption_text = account_caption, .bitmap = RV_BITMAP("youtube-music"))),
     RV_MENU_ENTRY(RV_MENU_SETTINGS, RV_SETTINGS_MUSIC_MENU,
                   RV_ROW_ACTION(RV_TEXT(update_ipod_library), update_library_chosen)),
 };

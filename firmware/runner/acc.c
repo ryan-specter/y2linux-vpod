@@ -325,7 +325,7 @@ static void source_fill(void) {
  * on, because a radio is what the guest asked to record; else the
  * microphone; else nothing. */
 static int wanted_kind(void) {
-    if (acc.on[ACC_FM]) return ACC_FM;
+    if (acc.on[ACC_FM] && dock_jack()) return ACC_FM;
     if (acc.on[ACC_MIC]) return ACC_MIC;
     return -1;
 }

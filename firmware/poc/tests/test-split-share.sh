@@ -6,7 +6,7 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 die() { echo "FAIL: $*" >&2; exit 1; }
-MIN_SIDE=1048576 ALIGN=8192 L_START=8192
+MIN_SIDE=1048576 ALIGN=8192 L_START=8192 HEAD=32768 MAX_VPOD=$((0xFFFFFFFF - HEAD))
 unset IRIDIUM_SPLIT_MIN_SIDE L_SIZE 2>/dev/null || :
 eval "$(sed -n '/^linux_min()/,/^}/p; /^boundary()/,/^}/p' "$here/../iridium-split")"
 
@@ -34,6 +34,10 @@ expect  59600 50 29800
 unset L_SIZE 2>/dev/null || :
 # min: single-firmware packages give Linux exactly linux_min and the rest to the vPod.
 expect 244000 min 8192
+expect 3814697 95 1717561    # 4 TB: vPod side is capped at 2 TiB; the rest goes to Linux
+expect 3814697 min 1717561
+expect 7629395 95 5532259    # 8 TB: same 2 TiB cap
+expect 7629395 min 5532259
 expect 122000 min 8192
 expect  59600 min 4096
 expect  29800 min 2048

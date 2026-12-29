@@ -11,3 +11,8 @@ category = "other"
 [[module]]
 name = "main"
 trigger = "always"
+
+[[asset]]
+name = "game-installer"
+file = "assets/game-installer.png"
+kind = "icon"

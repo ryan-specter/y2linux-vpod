@@ -12,3 +12,8 @@ category = "system"
 [[module]]
 name = "main"
 trigger = "always"
+
+[[asset]]
+name = "credits"
+file = "assets/credits.png"
+kind = "icon"

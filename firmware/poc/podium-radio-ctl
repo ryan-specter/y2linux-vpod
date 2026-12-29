@@ -57,6 +57,11 @@
 #                            virtual remote; alt = Iridium's own FM player.
 #                            Old state values native (on) and iridium (alt) are
 #                            still read.
+#   fm-location [auto|off|NAME]  print or set online RDS station-info location
+#   fm-location-search QUERY  find places by name; each row is
+#                            City, Region<TAB>Country<TAB>City, Region, CC
+#   fm-rds-lookup [KHZ]      fetch online station name/RDS text into accessory/rds
+#   power-quick-menu [on|off]  print or set Hold Power for Quick Menu (default on)
 #   mic-source [internal|bluetooth]  print or choose the microphone preference
 #   mic-refresh              re-pick the microphone capture device for the
 #                            preference, with fallback to the other source
@@ -148,6 +153,13 @@ FM_FREQ_FILE=${PODIUM_FM_FREQ_FILE:-/data/podium/fm-frequency}
 FM_STATIONS_FILE=${PODIUM_FM_STATIONS_FILE:-/data/podium/fm-stations}
 FM_MODE_FILE=${PODIUM_FM_MODE_FILE:-/data/podium/fm-mode}
 FM_REQUEST_FILE=${PODIUM_FM_REQUEST:-/run/podium/fm-request}
+FM_LOCATION_FILE=${PODIUM_FM_LOCATION_FILE:-/data/podium/fm-location}
+FM_GEO_CACHE=${PODIUM_FM_GEO_CACHE:-/tmp/fm-geo.tsv}
+FM_ONLINE_CACHE=${PODIUM_FM_ONLINE_CACHE:-/data/podium/fm-online-cache.tsv}
+FM_RDS_PID=${PODIUM_FM_RDS_PID:-/run/podium/fm-rds.pid}
+FM_RDS_HW_PID=${PODIUM_FM_RDS_HW_PID:-/run/podium/fm-rds-hw.pid}
+FM_RDS_FILE=${PODIUM_RDS_FILE:-$ACC_DIR/rds}
+POWER_QUICK_MENU_FILE=${PODIUM_POWER_QUICK_MENU_FILE:-/data/iridium/power-quick-menu}
 # The USB cable prompt (usb-sync-charge extension and the host's Charge/Sync
 # screen share it): the USB daemon writes the ask, the guest or the selector
 # writes the answer. A guest extension may also write shown while the prompt
@@ -434,16 +446,488 @@ fm_remote_state() {
     return 0
 }
 
-# The default follows the guest: Rockbox and forks get Alt (Iridium's player),
-# the iPod software gets Off until On (native Radio) or Alt is chosen.
+# The default is On (the iPod's own Radio screen through the emulated Radio
+# Remote) for the iPod software whenever a plug is in the 3.5mm jack, until
+# the owner chooses Off or Alt. Rockbox cannot drive the iAP remote, so it
+# defaults to Alt (Iridium's player).
 fm_mode_now() {
     v=$(state_read "$FM_MODE_FILE" '')
     canon=$(fm_mode_canon "$v" 2>/dev/null) || canon=
     if [ -n "$canon" ]; then printf '%s\n' "$canon"; return; fi
-    case "$(guest_now)" in rockbox|rockbox:*) printf 'alt\n';; *) printf 'off\n';; esac
+    case "$(guest_now)" in rockbox|rockbox:*) printf 'alt\n';; *) printf 'on\n';; esac
+}
+
+# Keep the emulated Apple Radio Remote withdrawn. FM mode On runs Apple's
+# 2.0.5 Radio screen through the Y2 Radio extension's tuner hooks; the stock
+# iAP radio remote path without those hooks panics OSOS 2.0.5 (watchdog
+# reset). The frequency line is preserved for the next attach.
+fm_mode_reconcile() {
+    have=$(sed -n 1p "$ACC_DIR/fm" 2>/dev/null | tr -d ' \r') || have=
+    [ "$have" = off ] && return 0
+    fm_remote_state off
+}
+
+# Read a JSON string field from a compact single-object response (BusyBox-safe).
+json_str() {
+    printf '%s\n' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
+}
+
+fm_online_fetch() {
+    url=$1
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --max-time 3 --connect-timeout 2 -A "Iridium-FM/1.0" "$url" 2>/dev/null
+    elif command -v wget >/dev/null 2>&1; then
+        timeout 4 wget -qO- -T 3 "$url" 2>/dev/null
+    else
+        return 1
+    fi
+}
+
+# Print the configured online station-info location ("auto", "off", or custom text).
+fm_location_now() {
+    if [ -r "$FM_LOCATION_FILE" ]; then
+        val=$(sed -n 1p "$FM_LOCATION_FILE" 2>/dev/null | tr -d '\r') || val=
+        [ -n "${val:-}" ] && { printf '%s\n' "$val"; return 0; }
+    fi
+    printf 'auto\n'
+}
+
+# Return 0 when an online lookup is likely to succeed (Wi-Fi/network route up).
+fm_network_up() {
+    [ "${PODIUM_FM_ONLINE_OFFLINE:-0}" = 1 ] && return 1
+    if [ -n "${PODIUM_GEO_URL:-}${PODIUM_RADIO_API_URL:-}" ]; then
+        return 0
+    fi
+    has_address && return 0
+    [ -r /proc/net/route ] && awk 'NR>1 && $2=="00000000" { found=1 } END { exit !found }' /proc/net/route 2>/dev/null && return 0
+    return 1
+}
+
+# Resolve CC<TAB>CITY<TAB>REGION for the active location setting.
+fm_geo_resolve() {
+    loc=$(fm_location_now)
+    case "$loc" in
+    off|Off|OFF) return 1 ;;
+    auto|Auto|AUTO|'')
+        if [ -s "$FM_GEO_CACHE" ]; then
+            cat "$FM_GEO_CACHE"
+            return 0
+        fi
+        gurl=${PODIUM_GEO_URL:-"http://ip-api.com/json/?fields=status,countryCode,regionName,city"}
+        body=$(fm_online_fetch "$gurl") || return 1
+        cc=$(json_str "$body" countryCode)
+        [ -n "$cc" ] || cc=$(json_str "$body" country_code)
+        city=$(json_str "$body" city)
+        reg=$(json_str "$body" regionName)
+        [ -n "$reg" ] || reg=$(json_str "$body" region)
+        if [ -z "$cc" ]; then
+            body=$(fm_online_fetch "https://ipinfo.io/json") || return 1
+            cc=$(json_str "$body" country)
+            city=$(json_str "$body" city)
+            reg=$(json_str "$body" region)
+        fi
+        [ -n "$cc" ] || return 1
+        cc=$(printf '%s' "$cc" | tr 'abcdefghijklmnopqrstuvwxyz' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+        mkdir -p "${FM_GEO_CACHE%/*}" 2>/dev/null || :
+        printf '%s\t%s\t%s\n' "$cc" "$city" "$reg" > "$FM_GEO_CACHE" 2>/dev/null || :
+        printf '%s\t%s\t%s\n' "$cc" "$city" "$reg"
+        return 0
+        ;;
+    *)
+        # Accept "City, CC" or "CC" (2 letters) or freeform city name.
+        case "$loc" in
+        [A-Za-z][A-Za-z])
+            cc=$(printf '%s' "$loc" | tr 'abcdefghijklmnopqrstuvwxyz' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+            printf '%s\t\t\n' "$cc"
+            ;;
+        *,*)
+            # "City, Region, CC" from the location picker, "City, CC",
+            # "City, Region" or freeform text.
+            last=$(printf '%s' "${loc##*,}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            rest=$(printf '%s' "${loc%,*}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            city=$(printf '%s' "${rest%%,*}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            mid=$(printf '%s' "${rest#*,}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            case "$loc" in
+            *,*,*)
+                case "$last" in
+                [A-Za-z][A-Za-z])
+                    cc=$(printf '%s' "$last" | tr 'abcdefghijklmnopqrstuvwxyz' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+                    printf '%s\t%s\t%s\n' "$cc" "$city" "$mid" ;;
+                *)
+                    printf '\t%s\t%s, %s\n' "$city" "$mid" "$last" ;;
+                esac
+                ;;
+            *)
+                case "$last" in
+                [A-Za-z][A-Za-z]) cc=$(printf '%s' "$last" | tr 'abcdefghijklmnopqrstuvwxyz' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'); printf '%s\t%s\t\n' "$cc" "$city" ;;
+                UK|uk) printf 'GB\t%s\t\n' "$city" ;;
+                USA|usa) printf 'US\t%s\t\n' "$city" ;;
+                *) printf '\t%s\t%s\n' "$city" "$last" ;;
+                esac
+                ;;
+            esac
+            ;;
+        *)
+            printf '\t%s\t\n' "$loc"
+            ;;
+        esac
+        return 0
+        ;;
+    esac
+}
+
+# Search for places by name through the Open-Meteo geocoding API. Prints one
+# row per match: "City, Region<TAB>Country<TAB>City, Region, CC". The third
+# field is what fm-location stores and fm_geo_resolve reads back.
+fm_location_search() {
+    q=$(printf '%s' "$1" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    [ -n "$q" ] || { printf 'error\tType a city or country name\n'; return 1; }
+    fm_network_up || { printf 'error\tNo internet connection\n'; return 1; }
+    enc=$(printf '%s' "$q" | sed 's/%/%25/g; s/ /%20/g; s/&/%26/g; s/#/%23/g; s/+/%2B/g; s/?/%3F/g')
+    base=${PODIUM_GEO_SEARCH_URL:-"https://geocoding-api.open-meteo.com/v1/search"}
+    body=$(fm_online_fetch "${base}?name=${enc}&count=8&language=en&format=json") ||
+        { printf 'error\tCould not reach the location service\n'; return 1; }
+    rows=$(printf '%s' "$body" | tr '\n' ' ' | sed 's/},[[:space:]]*{/}\n{/g' | awk '
+    function unesc(s) {
+        gsub(/\\"/, "\"", s); gsub(/\\\//, "/", s); gsub(/\\t/, " ", s)
+        gsub(/\r|\n/, " ", s); gsub(/^[ ]+|[ ]+$/, "", s); return s
+    }
+    function field(obj, k,   pat, rest) {
+        pat = "\"" k "\"[ \t]*:[ \t]*\""
+        if (match(obj, pat)) {
+            rest = substr(obj, RSTART + RLENGTH)
+            if (match(rest, /^([^"\\]|\\.)*/)) return unesc(substr(rest, 1, RLENGTH))
+        }
+        return ""
+    }
+    BEGIN { n = 0 }
+    {
+        nm = field($0, "name")
+        if (nm == "") next
+        reg = field($0, "admin1")
+        cc = toupper(field($0, "country_code"))
+        ctry = field($0, "country")
+        key = nm "|" reg "|" cc
+        if (key in seen) next
+        seen[key] = 1
+        lbl = nm
+        if (reg != "" && reg != nm) lbl = lbl ", " reg
+        # Keep the stored value short enough for the menu and keep the CC.
+        val = substr(nm, 1, 60)
+        if (reg != "" && reg != nm) val = val ", " substr(reg, 1, 60)
+        if (cc != "") val = val ", " cc
+        note = ctry != "" ? ctry : cc
+        gsub(/\t/, " ", lbl); gsub(/\t/, " ", note); gsub(/\t/, " ", val)
+        printf "%s\t%s\t%s\n", substr(lbl, 1, 90), substr(note, 1, 60), val
+        if (++n >= 8) exit
+    }')
+    [ -n "$rows" ] || return 0
+    printf '%s\n' "$rows"
+}
+
+# Match one tuned frequency (e.g. 95100 -> "95.1") against the RadioBrowser JSON
+# and write /data/podium/accessory/rds (only when no hardware RDS owns it).
+fm_rds_write_atomic() {
+    mkdir -p "${FM_RDS_FILE%/*}" 2>/dev/null || :
+    tmp="${FM_RDS_FILE}.new.$$"
+    printf '%s\n' "$@" > "$tmp" 2>/dev/null && mv -f "$tmp" "$FM_RDS_FILE" 2>/dev/null ||
+        { rm -f "$tmp" 2>/dev/null || :; return 1; }
+}
+
+fm_rds_has_hw() {
+    [ -r "$FM_RDS_FILE" ] || return 1
+    src=$(awk '$1=="source"{print $2; exit}' "$FM_RDS_FILE" 2>/dev/null) || src=
+    [ -n "$src" ] && [ "$src" != "online" ] && return 0
+    [ -z "$src" ] && [ -s "$FM_RDS_FILE" ] && return 0
+    return 1
+}
+
+fm_rds_clear_online() {
+    [ -r "$FM_RDS_FILE" ] || return 0
+    src=$(awk '$1=="source"{print $2; exit}' "$FM_RDS_FILE" 2>/dev/null) || src=
+    [ "$src" = "online" ] && rm -f "$FM_RDS_FILE" 2>/dev/null || :
+}
+
+# Search TuneIn's OPML endpoint and return NAME<TAB>SHOW. When FREQ is set,
+# only stations whose name or subtext (now-playing show) carries that exact
+# frequency token are accepted. When WANT is set, the name must contain it.
+fm_tunein_search() {
+    q=$(printf '%s' "$1" | sed 's/%/%25/g; s/ /%20/g')
+    want=$2
+    freq=$3
+    [ -n "$q" ] || return 1
+    body=$(fm_online_fetch "https://opml.radiotime.com/Search.ashx?render=json&query=$q") || return 1
+    printf '%s' "$body" | tr '\n' ' ' | sed 's/"element" *: *"outline"/\n&/g' | awk -v want="$want" -v freq="$freq" '
+    function fld(s, k,   pat, rest) {
+        pat = "\"" k "\"[ \\t]*:[ \\t]*\""
+        if (match(s, pat)) {
+            rest = substr(s, RSTART + RLENGTH)
+            if (match(rest, /^([^"\\]|\\.)*/)) {
+                s = substr(rest, 1, RLENGTH)
+                gsub(/\\t/, " ", s); gsub(/\r|\n/, " ", s)
+                gsub(/^[ ]+|[ ]+$/, "", s); return s
+            }
+        }
+        return ""
+    }
+    BEGIN { best = 0 }
+    {
+        if (fld($0, "item") != "station") next
+        nm = fld($0, "text")
+        sh = fld($0, "subtext")
+        ct = fld($0, "current_track")
+        if (nm == "") next
+        low = tolower(nm)
+        score = 0
+        if (want != "" && index(low, tolower(want)) > 0) score += 3
+        if (freq != "") {
+            tok = "(^|[^0-9])" freq "([^0-9]|$)"
+            if (tolower(nm " " sh) ~ tok) score += 2
+        }
+        if (score <= 0) next
+        if (sh == "" || sh == "Listen live") sh = ct
+        if (sh == nm) sh = ""
+        if (score > best) { best = score; bn = nm; bs = sh }
+    }
+    END { if (best > 0) printf "%s\t%s\n", bn, bs }'
+}
+
+fm_rds_lookup() {
+    khz=${1:-}
+    case "$khz" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$khz" -ge 87500 ] && [ "$khz" -le 108000 ] || return 1
+    loc=$(fm_location_now)
+    case "$loc" in off|Off|OFF) fm_rds_clear_online; return 0 ;; esac
+    fm_rds_has_hw && return 0
+    fm_network_up || return 0
+
+    geo=$(fm_geo_resolve) || return 0
+    cc=$(printf '%s' "$geo" | cut -f1)
+    city=$(printf '%s' "$geo" | cut -f2)
+    reg=$(printf '%s' "$geo" | cut -f3)
+
+    mhz_i=$((khz / 1000))
+    mhz_r=$(((khz % 1000) / 100))
+    freq_dot="${mhz_i}.${mhz_r}"
+
+    # Build a small per-frequency query URL (fast, bounded).
+    base=${PODIUM_RADIO_API_URL:-"https://de1.api.radio-browser.info/json/stations/search"}
+    qname=$(printf '%s' "$freq_dot" | sed 's/ /%20/g')
+    if [ -n "$cc" ]; then
+        qurl="${base}?name=${qname}&countrycode=${cc}&hidebroken=true&limit=25&order=votes&reverse=true"
+    else
+        qurl="${base}?name=${qname}&hidebroken=true&limit=25&order=votes&reverse=true"
+    fi
+    body=$(fm_online_fetch "$qurl") || return 0
+
+    # Parse JSON array objects into name<TAB>state<TAB>tags<TAB>url and pick best match.
+    best=$(printf '%s' "$body" | awk -v freq="$freq_dot" -v city="$city" -v reg="$reg" '
+    function unesc(s) {
+        gsub(/\\"/, "\"", s); gsub(/\\\//, "/", s); gsub(/\\t/, " ", s)
+        gsub(/\r|\n/, " ", s); gsub(/^[ ]+|[ ]+$/, "", s); return s
+    }
+    function field(obj, k,   pat, i, rest, j) {
+        pat = "\"" k "\"[ \t]*:[ \t]*\""
+        if (match(obj, pat)) {
+            rest = substr(obj, RSTART + RLENGTH)
+            if (match(rest, /^([^"\\]|\\.)*/))
+                return unesc(substr(rest, 1, RLENGTH))
+        }
+        return ""
+    }
+    BEGIN { RS="\\},[ \t\r\n]*\\{"; best_score=-1 }
+    {
+        nm = field($0, "name")
+        if (nm == "") next
+        st = field($0, "state")
+        tg = field($0, "tags")
+        url = field($0, "url_resolved")
+        if (url == "") url = field($0, "url")
+        # Require exact frequency token (avoid 101.1 matching 101.10 or 95.1 matching 195.1).
+        low = tolower(nm " " tg)
+        fpat = "(^|[^0-9])" freq "([^0-9]|$)"
+        if (low !~ fpat) next
+        score = 1
+        if (city != "" && index(tolower(nm " " st " " tg), tolower(city)) > 0) score += 10
+        if (reg != "" && index(tolower(nm " " st " " tg), tolower(reg)) > 0) score += 5
+        if (score > best_score) {
+            best_score = score
+            best_nm = nm
+            best_tg = tg
+            best_st = st
+            best_url = url
+        }
+    }
+    END {
+        if (best_score > 0)
+            printf "%s\t%s\t%s\t%s\n", best_nm, best_st, best_tg, best_url
+    }')
+
+    # Confirm the tuner did not move while we waited on HTTP.
+    cur=$(state_read "$FM_FREQ_FILE" '')
+    [ -n "$cur" ] && [ "$cur" != "$khz" ] && return 0
+    fm_rds_has_hw && return 0
+
+    show=
+    if [ -n "$best" ]; then
+        b_name=$(printf '%s' "$best" | cut -f1)
+        b_state=$(printf '%s' "$best" | cut -f2)
+        b_tags=$(printf '%s' "$best" | cut -f3)
+        b_url=$(printf '%s' "$best" | cut -f4)
+        # TuneIn adds the programme/show line when the stream has no ICY title.
+        ti=$(fm_tunein_search "$b_name" "$b_name" "") || ti=
+        [ -n "$ti" ] && show=$(printf '%s' "$ti" | cut -f2)
+    else
+        # Known-station lookup missed; try a frequency search with the city.
+        tq="$freq_dot"
+        [ -n "$city" ] && tq="$freq_dot $city"
+        ti=$(fm_tunein_search "$tq" "" "$freq_dot") || ti=
+        if [ -z "$ti" ]; then
+            fm_rds_clear_online
+            return 0
+        fi
+        b_name=$(printf '%s' "$ti" | cut -f1)
+        b_state=
+        b_tags=
+        b_url=
+        show=$(printf '%s' "$ti" | cut -f2)
+    fi
+
+    # Short station name for the status bar (<= 28 chars).
+    psn=$(printf '%s' "$b_name" | tr -s ' ' | sed 's/^ //;s/ $//' | cut -c1-28)
+    if [ -n "$show" ]; then
+        rt="$show"
+    else
+        rt="$b_name"
+        [ -n "$b_tags" ] && rt="$b_name - $(printf '%s' "$b_tags" | cut -d',' -f1-2 | sed 's/,/, /g')"
+    fi
+    rt=$(printf '%s' "$rt" | cut -c1-96)
+
+    # Optional quick ICY StreamTitle probe (max 2s, bounded bytes).
+    if [ -n "$b_url" ] && command -v curl >/dev/null 2>&1; then
+        case "$b_url" in
+        http://*|https://*)
+            icy=$(curl -fsSL --max-time 2 --connect-timeout 1 -r 0-24576 \
+                -H "Icy-MetaData: 1" "$b_url" 2>/dev/null | \
+                tr '\000' ' ' | sed -n "s/.*StreamTitle='\([^']*\)'.*/\1/p" | head -n 1 | cut -c1-96) || icy=
+            [ -n "${icy:-}" ] && rt="$icy"
+            ;;
+        esac
+    fi
+
+    # Final staleness guard before writing.
+    cur=$(state_read "$FM_FREQ_FILE" '')
+    [ -n "$cur" ] && [ "$cur" != "$khz" ] && return 0
+    fm_rds_has_hw && return 0
+    fm_rds_write_atomic "psn $psn" "rt $rt" "station $b_name" "source online" "khz $khz"
+}
+
+# Remove a hardware-sourced RDS file when the station changes so the online
+# lookup for the new frequency is not blocked by the previous station.
+fm_rds_clear_hw() {
+    [ -r "$FM_RDS_FILE" ] || return 0
+    src=$(awk '$1=="source"{print $2; exit}' "$FM_RDS_FILE" 2>/dev/null) || src=
+    [ "$src" = hardware ] || return 0
+    hwkhz=$(awk '$1=="khz"{print $2; exit}' "$FM_RDS_FILE" 2>/dev/null) || hwkhz=
+    cur=$(state_read "$FM_FREQ_FILE" '')
+    [ -n "$hwkhz" ] && [ -n "$cur" ] && [ "$hwkhz" != "$cur" ] &&
+        rm -f "$FM_RDS_FILE" 2>/dev/null || :
+}
+
+# Follow the kernel MT6627 decoder's root-only "rds" attribute (pi=, ps=, rt=)
+# while the tuner is on. Hardware RDS wins over the online lookup; when the
+# attribute or its PS/RT is absent, the online lookup path keeps the file.
+fm_rds_hw_watch_bg() {
+    [ -e "$FM_SYSFS/rds" ] || return 0
+    if [ -r "$FM_RDS_HW_PID" ]; then
+        old=$(cat "$FM_RDS_HW_PID" 2>/dev/null) || old=
+        case "$old" in [0-9]*) kill "$old" 2>/dev/null || : ;; esac
+    fi
+    mkdir -p "${FM_RDS_HW_PID%/*}" 2>/dev/null || :
+    (
+        echo $$ > "$FM_RDS_HW_PID" 2>/dev/null || :
+        last=
+        while [ "$(cat "$FM_SYSFS/power" 2>/dev/null | tr -d ' \r\n')" = 1 ]; do
+            hwkhz=$(cat "$FM_SYSFS/frequency" 2>/dev/null | tr -d ' \r\n') || hwkhz=
+            case "$hwkhz" in ''|*[!0-9]*) sleep 1; continue ;; esac
+            raw=$(cat "$FM_SYSFS/rds" 2>/dev/null) || raw=
+            ps=$(printf '%s\n' "$raw" | awk -F= '$1=="ps"{ sub(/^ps=/,""); print; exit }')
+            rt=$(printf '%s\n' "$raw" | awk -F= '$1=="rt"{ sub(/^rt=/,""); print; exit }')
+            if [ -n "$ps$rt" ]; then
+                key="$hwkhz|$ps|$rt"
+                if [ "$key" != "$last" ]; then
+                    [ -n "$ps" ] || ps=$rt
+                    fm_rds_write_atomic "psn $ps" "rt ${rt:-$ps}" "station $ps" \
+                        "source hardware" "khz $hwkhz" && last=$key
+                fi
+            fi
+            sleep 1
+        done
+        rm -f "$FM_RDS_HW_PID" 2>/dev/null || :
+    ) </dev/null >/dev/null 2>&1 &
+}
+
+fm_rds_lookup_bg() {
+    khz=${1:-}
+    [ -n "$khz" ] || return 0
+    [ "${PODIUM_FM_ONLINE_OFFLINE:-0}" = 1 ] && return 0
+    loc=$(fm_location_now)
+    case "$loc" in off|Off|OFF) fm_rds_clear_online; return 0 ;; esac
+    if [ "${PODIUM_FM_RDS_SYNC:-0}" = 1 ]; then
+        fm_rds_lookup "$khz"
+        return 0
+    fi
+    if [ -r "$FM_RDS_PID" ]; then
+        old=$(cat "$FM_RDS_PID" 2>/dev/null) || old=
+        case "$old" in [0-9]*) kill "$old" 2>/dev/null || : ;; esac
+    fi
+    mkdir -p "${FM_RDS_PID%/*}" 2>/dev/null || :
+    (
+        echo $$ > "$FM_RDS_PID" 2>/dev/null || :
+        fm_rds_lookup "$khz" >/dev/null 2>&1 || :
+        rm -f "$FM_RDS_PID" 2>/dev/null || :
+    ) </dev/null >/dev/null 2>&1 &
+}
+
+# Power the tuner down and stop its RDS watchers. The 3.5 mm plug is the
+# Radio Remote's antenna: unplugging it stops the radio, as on the iPod.
+fm_power_down() {
+    local old line card dev d pid cmd
+    if [ -r "$FM_RDS_HW_PID" ]; then
+        old=$(cat "$FM_RDS_HW_PID" 2>/dev/null) || old=
+        case "$old" in [0-9]*) kill "$old" 2>/dev/null || : ;; esac
+        rm -f "$FM_RDS_HW_PID" 2>/dev/null || :
+    fi
+    if [ -r "$FM_RDS_PID" ]; then
+        old=$(cat "$FM_RDS_PID" 2>/dev/null) || old=
+        case "$old" in [0-9]*) kill "$old" 2>/dev/null || : ;; esac
+        rm -f "$FM_RDS_PID" 2>/dev/null || :
+    fi
+    [ -e "$FM_SYSFS/power" ] && printf '0\n' > "$FM_SYSFS/power" 2>/dev/null || :
+    # Stop any leftover capture of the FM tuner (a killed player or relay can
+    # leave arecord running); its aplay then sees end of input. Only the FM
+    # Capture PCM is matched, never the microphone.
+    line=$(arecord -l 2>/dev/null | grep 'FM Capture' | head -n 1) || :
+    card=$(printf '%s\n' "$line" | sed -n 's/^card \([0-9][0-9]*\).*/\1/p')
+    dev=$(printf '%s\n' "$line" | sed -n 's/.*device \([0-9][0-9]*\):.*/\1/p')
+    if [ -n "$card" ] && [ -n "$dev" ]; then
+        for d in /proc/[0-9]*; do
+            pid=${d#/proc/}
+            [ "$pid" != "$$" ] || continue
+            cmd=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null) || continue
+            case "$cmd" in
+            arecord*"plughw:$card,$dev"*|arecord*"hw:$card,$dev"*)
+                kill "$pid" 2>/dev/null || : ;;
+            esac
+        done
+    fi
 }
 
 fm_state_print() {
+    fm_mode_reconcile
+    if ! fm_jack && [ "$(cat "$FM_SYSFS/power" 2>/dev/null | tr -d ' \r\n')" = 1 ]; then
+        fm_power_down
+    fi
     printf 'available\t%s\n' "$(fm_available && echo 1 || echo 0)"
     printf 'jack\t%s\n' "$(fm_jack && echo 1 || echo 0)"
     printf 'mode\t%s\n' "$(fm_mode_now)"
@@ -930,6 +1414,13 @@ video-alt)
         ok
     fi
     state_read "$VIDEO_ALT_FILE" on;;
+power-quick-menu)
+    if [ $# -ge 2 ]; then
+        case "$2" in on|off) ;; *) fail usage;; esac
+        state_write "$POWER_QUICK_MENU_FILE" "$2" || fail "could not save the Quick Menu trigger setting"
+        ok
+    fi
+    state_read "$POWER_QUICK_MENU_FILE" on;;
 present)
     printf '%s\t%s\n' "$(state_read "$PRESENT_FILE" computer)" "$(guest_now)";;
 usb-connect-now)
@@ -1052,11 +1543,8 @@ fm-mode)
             esac
         fi
         state_write "$FM_MODE_FILE" "$canon" || fail "could not save the FM radio mode"
-        if [ "$canon" = on ] && fm_available && fm_jack; then
-            fm_remote_state on || fail "could not attach the FM radio accessory"
-        else
-            fm_remote_state off || fail "could not set the FM radio accessory"
-        fi
+        fm_remote_state off || fail "could not set the FM radio accessory"
+        fm_power_down
         printf 'mode\t%s\n' "$(fm_mode_now)"
         exit 0
     fi
@@ -1075,9 +1563,44 @@ fm-power)
         khz=$(state_read "$FM_FREQ_FILE" '')
         case "$khz" in ''|*[!0-9]*) khz=;; esac
         [ -n "$khz" ] && printf '%s\n' "$khz" > "$FM_SYSFS/frequency" 2>/dev/null || :
+        fm_rds_hw_watch_bg
+        [ -n "$khz" ] && fm_rds_lookup_bg "$khz"
     else
-        printf '0\n' > "$FM_SYSFS/power" 2>/dev/null || :
+        fm_power_down
     fi
+    ok;;
+fm-location-search)
+    [ $# -ge 2 ] || fail usage
+    shift
+    out=$(fm_location_search "$*") || { printf '%s\n' "$out"; exit 1; }
+    [ -n "$out" ] || fail "No places found"
+    printf '%s\n' "$out"
+    ;;
+fm-location)
+    if [ $# -ge 2 ]; then
+        shift
+        loc="$*"
+        loc=$(printf '%s' "$loc" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        [ -n "$loc" ] || fail usage
+        case "$loc" in
+        off|Off|OFF)
+            state_write "$FM_LOCATION_FILE" off || fail "could not save the radio location"
+            fm_rds_clear_online ;;
+        auto|Auto|AUTO)
+            state_write "$FM_LOCATION_FILE" auto || fail "could not save the radio location"
+            rm -f "$FM_GEO_CACHE" 2>/dev/null || : ;;
+        *)
+            state_write "$FM_LOCATION_FILE" "$loc" || fail "could not save the radio location"
+            rm -f "$FM_GEO_CACHE" 2>/dev/null || : ;;
+        esac
+        printf 'location\t%s\n' "$(fm_location_now)"
+        ok
+    fi
+    fm_location_now;;
+fm-rds-lookup)
+    khz=${2:-$(state_read "$FM_FREQ_FILE" '')}
+    case "$khz" in ''|*[!0-9]*) fail usage;; esac
+    fm_rds_lookup "$khz"
     ok;;
 fm-tune)
     khz=${2:-}
@@ -1091,6 +1614,9 @@ fm-tune)
         [ -e "$FM_SYSFS/frequency" ] && printf '%s\n' "$khz" > "$FM_SYSFS/frequency" 2>/dev/null || :
     fi
     state_write "$FM_FREQ_FILE" "$khz" || :
+    fm_rds_clear_hw
+    fm_rds_hw_watch_bg
+    fm_rds_lookup_bg "$khz"
     printf 'khz\t%s\n' "$khz"
     ok;;
 fm-seek)
@@ -1101,6 +1627,9 @@ fm-seek)
     printf '%s\n' "$dir" > "$FM_SYSFS/seek" 2>/dev/null || fail "seek found no station"
     khz=$(cat "$FM_SYSFS/frequency" 2>/dev/null | tr -d ' \r\n') || :
     [ -n "$khz" ] && state_write "$FM_FREQ_FILE" "$khz" || :
+    fm_rds_clear_hw
+    fm_rds_hw_watch_bg
+    [ -n "$khz" ] && fm_rds_lookup_bg "$khz"
     printf 'khz\t%s\n' "${khz:-0}"
     ok;;
 fm-scan)

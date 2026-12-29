@@ -12,3 +12,8 @@ category = "system"
 [[module]]
 name = "main"
 trigger = "always"
+
+[[asset]]
+name = "report-bug"
+file = "assets/report-bug.png"
+kind = "icon"

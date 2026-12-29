@@ -45,7 +45,7 @@ static void request(const struct rv_context *ctx)
  * Settings keeps the stock layout plus Bluetooth and Wi-Fi at the top. */
 static const struct rv_menu_entry entries[] = {
     RV_MENU_ENTRY(RV_MENU_EXTRAS, RV_EXTRAS_GAMES, RV_ROW_ACTION(RV_TEXT(update_repriseos), request),
-                  .pane = RV_PANE(.caption = RV_TEXT(install_latest))),
+                  .pane = RV_PANE(.caption = RV_TEXT(install_latest), .bitmap = RV_BITMAP("reprise-update"))),
 };
 
 static const struct rv_descriptor extension = {

@@ -6,6 +6,11 @@
  * the scrollable credits and donors text. Next and Previous slide between
  * pages as stock About slides; the wheel scrolls only the credits page and
  * never changes pages. Center and Play also go to the next page. Menu leaves.
+ * All text is white, as every label on the About background is; the band is
+ * at the stock About position (RV_GFX_ABOUT_TOP_Y) and the page dots are at
+ * the stock About rows, with the code, address, hint and dots each in their
+ * own rows inside the body under the band. The QR modules are 2 px so the
+ * code, its address, the hint and the dots all fit there without touching.
  * Nothing is sent from the player and no Y2 call is made, so it works on a
  * real iPod Classic. */
 
@@ -17,13 +22,19 @@
 #include "rv_ui.h"
 
 #define T(key) rv_text(self, RV_TEXT(key))
-#define MODULE REPORT_BUG_QR_MODULE_PIXELS
+/* The 3 px codes of the Report a Bug pages do not fit between the stock band
+ * (screen rows 61..100) and the stock page dots (screen row 220) together
+ * with an address line, the hint and the dots: 2 px modules do. */
+#define MODULE 2
+#define QR_BORDER 3
 
 #define LEFT 10
-#define BODY_TOP 86
 #define BAND_TOP RV_GFX_ABOUT_TOP_Y
+#define BAND_HEIGHT 39
+#define BODY_TOP (BAND_TOP + BAND_HEIGHT + 3) /* 3 px under the band */
+#define DOTS_GAP 20                           /* stock dots at screen y 220 */
 #define CREDIT_LINES 112
-#define CREDIT_COLS 64
+#define CREDIT_COLS 80
 #define SLIDE_FRAMES 8
 #define SLIDE_TICK_MS 31
 
@@ -57,18 +68,21 @@ static void fill(int x, int y, int w, int h, rv_color color)
     rv_gfx_fill(&r, color);
 }
 
-/* A grid of `width` modules, its 4-module quiet zone already white, on a white
- * card. Black and white stay fixed so a phone can read the code in any theme. */
-static void draw_code(int canvas_w, int xoff, int y, int width, const unsigned char *modules)
+/* A grid of `width` modules, its 4-module quiet zone already white, on its
+ * white square, whose top edge is at `top`. Returns the square's height.
+ * Black and white stay fixed so a phone can read the code in any theme. */
+static int draw_code(int canvas_w, int xoff, int top, int width, const unsigned char *modules)
 {
     const rv_color black = 0xff000000u, white = 0xffffffffu;
-    int card = width * MODULE, x0 = (canvas_w - card) / 2 + xoff, r, c;
+    int grid = width * MODULE, card = grid + 2 * QR_BORDER;
+    int x0 = (canvas_w - grid) / 2 + xoff, r, c;
 
-    fill(x0 - 3, y - 3, card + 6, card + 6, white);
+    fill(x0 - QR_BORDER, top, card, card, white);
     for (r = 0; r < width; r++)
         for (c = 0; c < width; c++)
             if (modules[r * width + c])
-                fill(x0 + c * MODULE, y + r * MODULE, MODULE, MODULE, black);
+                fill(x0 + c * MODULE, top + QR_BORDER + r * MODULE, MODULE, MODULE, black);
+    return card;
 }
 
 static void centred(int canvas_w, int xoff, int y, int h, rv_color color, const char *text)
@@ -106,7 +120,8 @@ static void add_line(const char *s)
     copy_text(lines[line_count++], 0, CREDIT_COLS, s);
 }
 
-/* Wrap the raw credits text into lines for `width` pixels. */
+/* Wrap the raw credits text into lines for `width` pixels. `cur` is kept
+ * NUL-terminated: the trial line copies it with copy_text. */
 static void wrap_lines(int width)
 {
     const char *p = raw;
@@ -145,6 +160,7 @@ static void wrap_lines(int width)
             for (int i = 0; i < wn; i++)
                 cur[i] = word[i];
             used = wn;
+            cur[used] = 0;
         } else {
             char trial[CREDIT_COLS * 2];
             int n = copy_text(trial, 0, (int)sizeof trial, cur);
@@ -152,16 +168,18 @@ static void wrap_lines(int width)
                 trial[n++] = ' ';
                 copy_text(trial, n, (int)sizeof trial, word);
             }
-            if (rv_gfx_measure(RV_FONT_TEXT, trial) > width) {
+            if (rv_gfx_measure(RV_FONT_TEXT, trial) > width || used + 1 + wn >= CREDIT_COLS) {
                 cur[used] = 0;
                 add_line(cur);
                 for (int i = 0; i < wn; i++)
                     cur[i] = word[i];
                 used = wn;
+                cur[used] = 0;
             } else {
                 cur[used++] = ' ';
                 for (int i = 0; i < wn; i++)
                     cur[used++] = word[i];
+                cur[used] = 0;
             }
         }
     }
@@ -189,16 +207,20 @@ static const char *page_of(int which)
     return "3 of 3";
 }
 
-/* The page content below the About band, shifted by `xoff` during a slide. */
+/* The page content below the About band, shifted by `xoff` during a slide.
+ * `height` is the canvas height below the 20 px title bar (220), so the stock
+ * About band is at y 41..80 and the stock page dots at y 200..205. */
 static void draw_body(int width, int height, int which, int xoff)
 {
-    rv_color text = rv_gfx_color(RV_COLOR_TEXT), dim = rv_gfx_color(RV_COLOR_PARAGRAPH);
+    /* White, as every text on the About background is. */
+    rv_color text = rv_gfx_stock_text(0xffffffffu);
     int lh = rv_gfx_line_height(RV_FONT_TEXT);
+    int top = BODY_TOP, bottom = height - DOTS_GAP - 3;
 
     if (lh <= 0)
         lh = 14;
     if (which == 2) {
-        int row_h = lh + 1, top = BODY_TOP, bottom = height - 22, rows, y;
+        int row_h = lh + 2, rows, y;
 
         wrap_lines(width - 2 * LEFT);
         rows = (bottom - top) / row_h;
@@ -215,28 +237,48 @@ static void draw_body(int width, int height, int which, int xoff)
                 rv_gfx_text(LEFT + xoff, y, RV_FONT_TEXT, text, lines[scroll + i]);
         return;
     }
+
     int code_w = which ? REPORT_BUG_QR_ISSUE_WIDTH : REPORT_BUG_QR_DISCORD_WIDTH;
-    int y = BODY_TOP;
+    int card = code_w * MODULE + 2 * QR_BORDER;
+    int area = bottom - top;
+    int gap = 3, lgap = 2, show_hint = 1;
+    int total = card + gap + lh + lgap + lh;
+
+    if (total > area) {                 /* tight: close the gaps before losing a line */
+        gap = 1;
+        lgap = 1;
+        total = card + gap + lh + lgap + lh;
+    }
+    if (total > area) {                 /* a larger font: keep the code and address */
+        show_hint = 0;
+        gap = 3;
+        total = card + gap + lh;
+    }
+    int y = top + (area - total) / 2;
     if (which)
         draw_code(width, xoff, y, code_w, report_bug_qr_issue);
     else
         draw_code(width, xoff, y, code_w, report_bug_qr_discord);
-    y = height - 42;
-    centred(width, xoff, y, lh + 2, text, which ? T(issues_address) : T(help_address));
-    y = height - 26;
-    centred(width, xoff, y, lh + 2, dim, T(more_pages));
+    y += card + gap;
+    centred(width, xoff, y, lh, text, which ? T(issues_address) : T(help_address));
+    if (show_hint)
+        centred(width, xoff, y + lh + lgap, lh, text, T(more_pages));
 }
 
-/* Three page dots along the bottom, as stock About's pages have. */
+/* Three 6 x 6 page dots at the stock About position and spacing: screen rows
+ * 220..225, 13 px apart, centred. The current page is white; the others are
+ * the stock 50 % black. */
 static void draw_dots(int width, int height)
 {
-    int cx = width / 2, y = height - 8;
+    int x = width / 2 - (3 * 13 - 7) / 2, y = height - DOTS_GAP;
+    rv_color on = rv_gfx_stock_text(0xffffffffu);
+    const rv_color off = 0x80000000u;
 
-    for (int i = 0; i < 3; i++) {
-        int x = cx + (i - 1) * 14 - 2;
-        rv_color color = i == page ? 0xffffffffu : 0x55ffffffu;
-        fill(x + 1, y, 2, 4, color);
-        fill(x, y + 1, 4, 2, color);
+    for (int i = 0; i < 3; i++, x += 13) {
+        rv_color color = i == page ? on : off;
+        fill(x + 1, y, 4, 1, color);
+        fill(x, y + 1, 6, 4, color);
+        fill(x + 1, y + 5, 4, 1, color);
     }
 }
 
@@ -289,8 +331,6 @@ static void start_slide(int next, int dir)
     slide_dir = (int8_t)dir;
     page = (uint8_t)next;
     scroll = 0;
-    if (dir > 0)
-        next = (page + 1) % 3;
     slide_frame = 0;
     slide_timer = rv_timer_start(self, SLIDE_TICK_MS, 1, slide_tick, NULL);
     if (!slide_timer)
@@ -366,7 +406,7 @@ static const struct rv_screen screens[] = {
 static const struct rv_menu_entry entries[] = {
     RV_MENU_ENTRY(RV_MENU_SETTINGS, RV_SETTINGS_ABOUT,
                   RV_ROW_ACTION(RV_TEXT(iridium_credits_help), open_page),
-                  .pane = RV_PANE(.caption = RV_TEXT(pane_caption))),
+                  .pane = RV_PANE(.caption = RV_TEXT(pane_caption), .bitmap = RV_BITMAP("credits-help"))),
 };
 
 static const struct rv_descriptor extension = {

@@ -50,7 +50,7 @@ static const struct rv_screen screens[] = {
 
 static const struct rv_menu_entry entries[] = {
     RV_MENU_ENTRY(RV_MENU_SETTINGS, RV_SETTINGS_LEGAL, RV_ROW_ACTION(RV_TEXT(power_off), ask),
-                  .pane = RV_PANE(.caption = RV_TEXT(turn_off))),
+                  .pane = RV_PANE(.caption = RV_TEXT(turn_off), .bitmap = RV_BITMAP("power-off"))),
 };
 
 static const struct rv_descriptor extension = {

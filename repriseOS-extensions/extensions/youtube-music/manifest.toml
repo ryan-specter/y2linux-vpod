@@ -35,3 +35,8 @@ address = 0x0899c8a8
 kind = "vtable"
 expected = 0x0812a070
 argc = 2
+
+[[asset]]
+name = "youtube-music"
+file = "assets/youtube-music.png"
+kind = "icon"
