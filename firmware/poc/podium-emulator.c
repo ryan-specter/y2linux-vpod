@@ -3357,7 +3357,7 @@ static int platform_battery(int *percent, char *state)
         *state = 'r';
     char *vv = strstr(battery, "\"voltage_uv\":");
     int uv = vv ? atoi(vv + strlen("\"voltage_uv\":")) : -1;
-    int anchor = ir_osos_full_anchor(battery);
+    int anchor = podium_full_anchor(battery, 0);
     /* The platform's JSON can lag a cable change. The live cable state owns
      * the charging letter: unplugged is on battery, cable with no charging
      * status is external power resting. */
@@ -3393,7 +3393,7 @@ static int platform_battery(int *percent, char *state)
          * latch or the finish mark above, so a cable at the anchor without
          * the mark stays charging (or resting) at 100 %. */
         if (*percent < 100) {
-            int shown = ir_osos_full_scaled(*percent, anchor);
+            int shown = podium_full_scaled(*percent, anchor);
 
             if (shown != *percent)
                 *percent = shown;

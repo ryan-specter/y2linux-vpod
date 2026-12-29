@@ -41,7 +41,8 @@ instead of the plug/Charged state.
   cable leaves (because the gauge holds at 92-96 % during top-off).
 - `firmware/runner/battery_anchor.h`: shared `podium_full_anchor()` and
   `podium_full_scaled()` helpers included by `firmware/poc/iridium-osos.h`,
-  `firmware/runner/dev_i2c.c`, and `firmware/runner/s5l8702.c`. Unifies
+  `firmware/poc/podium-emulator.c`, `firmware/runner/dev_i2c.c`, and
+  `firmware/runner/s5l8702.c`. Unifies
   `PODIUM_FULL_ANCHOR` / `IRIDIUM_FULL_ANCHOR` overrides and hermetic
   `PODIUM_POWER_JSON` / `IRIDIUM_POWER_JSON` isolation, skips double-scaling
   when `power.json` carries its own numeric `anchor_percent`, and scales the
