@@ -61,16 +61,17 @@ lead('Every button.', 'A wheel and five buttons on the front. Volume and Power o
 <h2>The same everywhere</h2>
 <p>These work at any time, with every firmware, on every screen.</p>''' +
 table(('You do this', 'This happens'), (
-  ('Press ' + BOTH + ' together', 'The Quick Menu opens at any time, on every firmware. Bluetooth, Wi-Fi and Audio Output settings are in it, along with USB and switching off.'),
-  ('Press <kbd>Power</kbd> once', 'On a lit screen: locks the controls or unlocks them (Hold on or off). Hold on means the wheel, buttons and Quick Menu do nothing, the music plays on, and a padlock shows in the status bar. On a dark screen: the first press only wakes the backlight and does not change Hold; press it again while the screen is lit to lock or unlock.'),
+  ('Hold <kbd>Power</kbd> for 0.5 seconds', 'Opens the Quick Menu on every firmware, with or without releasing (default on). When opened while Hold is on, an <strong>Unlock</strong> row appears at the top. Turn off <strong>Hold Power for Quick Menu</strong> in <strong>Quick Menu &gt; Advanced</strong> to restore ' + BOTH + '.'),
+  ('Press ' + BOTH + ' together', 'Opens the Quick Menu when <strong>Hold Power for Quick Menu</strong> is off in <strong>Quick Menu &gt; Advanced</strong>.'),
+  ('Press <kbd>Power</kbd> once', 'On a lit screen: locks or unlocks the controls (Hold on or off). While Hold is on, the wheel and buttons do nothing, music keeps playing, and a padlock appears in the status bar. On a dark screen: the first press wakes the backlight; press again while lit to lock or unlock.'),
   ('Hold <kbd>Power</kbd> for about 1.5 seconds, while the player is off', 'Switches the player on. A shorter press does nothing.'),
-  ('Long press on <kbd>Power</kbd>, 10 seconds', 'The player restarts. Hold Power for about 1.5 seconds to start it again.'),
-  ('Press both <kbd>Volume</kbd> buttons together', 'Takes a picture of the screen. It waits in the Photos folder on the player’s disk after you have shut the iPod software down.'),
-  ('Press ' + key('Previous') + ', ' + key('Next') + ' and ' + key('Play/Pause') + ' together', 'Makes the picture small and sharp, or as big as the screen again. If there is suddenly a black frame around everything, press these three once more.'),
+  ('Long press on <kbd>Power</kbd>, 10 seconds', 'Restarts the player. Hold Power for about 1.5 seconds to start it again.'),
+  ('Press both <kbd>Volume</kbd> buttons together', 'Takes a screenshot. It waits in the Photos folder once you shut the iPod software down.'),
+  ('Press ' + key('Previous') + ', ' + key('Next') + ' and ' + key('Play/Pause') + ' together', 'Toggles crisp native 240p and full-screen scaled 360p. Press again to switch back.'),
 )) + '''
 <p>A <strong>long press</strong> means: keep the button down for about a second.</p>
 <h2 id="hold">Hold, the lock icon and the backlight</h2>
-<p>On the Y2, <strong>Power</strong> is also Hold. One short press on a lit screen locks the controls or unlocks them. On a dark screen the first press only wakes the backlight and does not change Hold; press it again while the screen is lit to lock or unlock. While Hold is on, the wheel, the buttons and the Quick Menu are ignored, the music keeps playing, and a padlock shows in the status bar. The backlight still goes dark after the time in the firmware’s own settings, whether Hold is on or not.</p>
+<p>On the Y2, <strong>Power</strong> is also Hold. One short press on a lit screen locks the controls or unlocks them. On a dark screen the first press only wakes the backlight and does not change Hold; press it again while the screen is lit to lock or unlock. While Hold is on, the wheel and front buttons are ignored (pocket-safe), while holding Power for 0.5 s opens the Quick Menu with an <strong>Unlock</strong> row at the top (if you opted out, <strong>Menu/Back + Select/OK</strong> stays ignored while Hold is on). Music keeps playing, and a padlock shows in the status bar. The backlight still goes dark after the time in the firmware’s own settings, whether Hold is on or not.</p>
 <div data-for="ipod"><p><strong>Where the padlock is:</strong> in RepriseOS and iPod classic it is in the top status bar, beside the battery. On a real iPod classic the physical Hold switch is on the top edge; the Y2 does the same job with Power.</p></div>
 <div data-for="rockbox"><p><strong>Where the padlock is:</strong> Rockbox, PodBox and RockPod show it in the theme’s status area on the Now Playing screen. Rockbox’s usual theme has a small gold padlock beside the battery; other themes draw their own.</p></div>
 <h3 id="backlight">Backlight time and brightness</h3>
@@ -113,7 +114,7 @@ table(('Button', 'In menus and in Files', 'While a song is on the screen'), (
   ('Long press on ' + key('Menu/Back'), 'The quick screen.'),
   (key('Play/Pause'), 'In Files: to the song that is playing.', 'Pause, and on again.'),
   ('Long press on ' + key('Play/Pause'), 'In Files: stops the music.', 'Stops the music.'),
-  ('<kbd>Volume</kbd> on the side', 'Nothing in Rockbox 4.0. These buttons act as the iPod’s headphone-remote volume buttons. Most Rockbox builds do not include the <a href="https://terminalbytes.com/reverse-engineering-ipod-classic-mikey-chip/">Mikey chip</a> driver for them, and the Y2’s 3.5 mm socket has no inline remote support. Turn the wheel on the Now Playing screen to set the volume.'),
+  ('<kbd>Volume</kbd> on the side', 'Nothing in Rockbox 4.0. These buttons map to the iPod’s headphone-remote volume buttons. Most Rockbox builds omit the <a href="https://terminalbytes.com/reverse-engineering-ipod-classic-mikey-chip/">Mikey chip</a> driver they need, and the Y2’s 3.5 mm jack does not support inline remote button controls. Turn the wheel on Now Playing to set the volume.'),
 )) +
 '''
 <h3 id="quick-screen">The quick screen</h3>
@@ -171,8 +172,8 @@ lead('Find your&nbsp;way.', 'The player has two menus. One belongs to your firmw
 <h2 id="map">Three places</h2>
 <ol class="places wide">''' +
 place('os-main.png', 'The main menu of RepriseOS with Music, Videos, Photos and Podcasts', 'Your firmware', 'RepriseOS, iPod classic or Rockbox. The player starts here. Your music is here.') +
-'<li class="hop"><p>Press ' + BOTH + ' together</p><p class="back">' + key('Menu/Back') + '</p></li>' +
-place('qm-menu.png', 'The Quick Menu with FM Radio, USB, Wi-Fi, Bluetooth, Output and Wireless Audio', 'Quick Menu', 'It opens over your firmware, on every screen. The music plays on. Wi-Fi, Bluetooth and USB are here.') +
+'<li class="hop"><p>Hold <kbd>Power</kbd> for 0.5 s</p><p class="back">' + key('Menu/Back') + '</p></li>' +
+place('qm-menu.png', 'The Quick Menu with FM Radio, USB, Wi-Fi, Bluetooth, Output and Wireless Audio', 'Quick Menu', 'Opens over your firmware on every screen while music keeps playing. Hold Power for 0.5 s, with or without releasing (or ' + BOTH + ' if opted out in Advanced). Shows an Unlock row at the top when Hold is on.') +
 '<li class="hop"><p>Choose Shut Down iPod</p></li>' +
 place('ir-home.png', 'Iridium’s menu with Start RepriseOS, Get More, Settings and Power Off Y2', 'Iridium', 'The menu behind your firmware. Updates, the microSD card and the player’s name are here.') +
 '''<li class="home-run"><p>Choose the first row. It is called Start RepriseOS, Start iPod Classic or Start Rockbox&nbsp;6G.</p></li>
@@ -180,9 +181,9 @@ place('ir-home.png', 'Iridium’s menu with Start RepriseOS, Get More, Settings 
 <h2 id="back">Back to Iridium</h2>
 <p>You are in your firmware and want to update it, or set up the card.</p>
 <ol class="steps">
-<li>Press ''' + BOTH + ''' together. The Quick Menu opens.</li>
+<li>Hold <strong>Power</strong> for 0.5 seconds, with or without releasing (or press ''' + BOTH + ''' if you opted out in <strong>Advanced</strong>). The Quick Menu opens.</li>
 <li>Turn the wheel clockwise to <strong>Shut Down iPod</strong>. Press Select/OK.</li>
-<li>The player asks once more. Press Select/OK again. Iridium’s menu opens.</li>
+<li>Confirm with Select/OK. Iridium’s menu opens.</li>
 </ol>''' +
 shots(('qm-shutdown.png', 'The Quick Menu with Shut Down iPod chosen', 'Shut Down iPod in the Quick Menu.'),
       ('qm-shutdown-ask.png', 'The question: Shut down your iPod? Iridium’s menu opens. Cancel or Shut Down', 'Select/OK shuts it down. Menu/Back leaves everything as it is.')) +
@@ -195,6 +196,7 @@ scene('cyan', '<div class="left5"><h2 id="ipod">RepriseOS and iPod&nbsp;classic.
   ('Photos', 'All Photos, your albums, Settings'),
   ('Podcasts', 'One row for each podcast'),
   ('Extras', 'Clocks, Calendars, Contacts, Alarms, Games, <mark>Apps</mark>, <mark>Get More...</mark>, <mark>YouTube Music</mark>, Notes, Screen Lock, Stopwatch'),
+  ('Radio', 'Shows in <strong>FM Radio &gt; On</strong> (native Radio screen) or <strong>Alt</strong> (Iridium Classic Radio player) when 3.5 mm headphones are plugged in as the antenna.'),
   ('Voice Memos', 'Voice recording is not supported yet. <a href="../ipod-classic/#not-yet">Why, and what is planned</a>.'),
   ('Settings', 'About, <mark>Folder Sync</mark>, Shuffle, Repeat, Main Menu, Music Menu, Volume Limit, Backlight, Brightness, <mark>Wi-Fi</mark>, <mark>Appearance</mark>, <mark>Bluetooth</mark>, Audiobooks, EQ, Sound Check, Clicker, Date &amp; Time, Sort By, Language, Legal, <mark>CFW Info</mark>, <mark>Power Off</mark>, <mark>Update RepriseOS</mark>, <mark>USB Debug</mark>, Reset Settings'),
   ('Shuffle Songs', 'Plays everything, mixed'),
@@ -207,12 +209,12 @@ scene('orange', '<div class="left5"><h2 id="rockbox">Rockbox.</h2><p class="big"
   ('Settings', 'Sound Settings, Playback Settings, General Settings, Theme Settings, Recording Settings, Time &amp; Date, Manage Settings'),
   ('Recording', 'Voice recording is not supported yet. <a href="../ipod-classic/#not-yet">Why, and what is planned</a>.'),
   ('Playlists', 'Your own lists'),
-  ('Plugins', 'Games, Applications, Demos. Our additions <mark>bluetooth</mark>, <mark>wi-fi</mark> and <mark>youtube_music</mark> are in Applications. The Bluetooth and Wi-Fi add-ons are a work in progress; the Quick Menu (' + BOTH + ') always works at any time on every firmware.'),
+  ('Plugins', 'Games, Applications, Demos. Our add-ons <mark>bluetooth</mark>, <mark>wi-fi</mark>, <mark>fm_radio</mark> and <mark>youtube_music</mark> live in Applications. Bluetooth and Wi-Fi add-ons are previews; the Quick Menu (hold Power 0.5 s, or ' + BOTH + ' if opted out) always works on every firmware.'),
   ('System', 'Rockbox Info, Credits, Running Time, Legal Notices'),
   ('Shortcuts', 'Rows you put there yourself, from the context menu'),
 )) + '</div>', 'rockbox') +
-scene('violet', '<div class="left5"><h2 id="quick-menu">Quick Menu.</h2><p class="big">Press ' + BOTH + ' together. It works at any time, on every firmware, and holds Bluetooth, Wi-Fi and Audio Output settings.</p>' + img('guide/qm-menu.png', 480, 360, 'The Quick Menu with FM Radio, USB, Wi-Fi, Bluetooth, Output and Wireless Audio', cap='The Quick Menu.') + '</div><div class="right7">' + tree((
-  ('FM Radio', 'FM radio is not supported yet. <a href="../ipod-classic/#not-yet">Why, and what is planned</a>. Rockbox has no such row.'),
+scene('violet', '<div class="left5"><h2 id="quick-menu">Quick Menu.</h2><p class="big">Hold <strong>Power</strong> for 0.5 s, with or without releasing (or ' + BOTH + ' if opted out in <strong>Advanced</strong>). When opened while locked, an <strong>Unlock</strong> row sits at the top.</p>' + img('guide/qm-menu.png', 480, 360, 'The Quick Menu with FM Radio, USB, Wi-Fi, Bluetooth, Output and Wireless Audio', cap='The Quick Menu.') + '</div><div class="right7">' + tree((
+  ('FM Radio', '<strong>Off</strong>, <strong>On</strong> (native iPod/RepriseOS Radio screen), <strong>Alt</strong> (Iridium Classic Radio player), plus <strong>Online Station Info</strong> (IP or city search). Needs 3.5 mm headphones as the antenna; unplugging stops FM.'),
   ('USB', 'Connect now, and the mode for the cable'),
   ('Wi-Fi', 'Find a network and join it'),
   ('Bluetooth', 'Find headphones or a speaker'),
@@ -238,7 +240,7 @@ scene('pink', '<div class="left5"><h2 id="iridium">Iridium.</h2><p class="big">Y
 )) + '</div>') +
 '''<article class="read">
 <h2 id="where">Where is it?</h2>
-<p>A stroke means: open the first row, then the second one inside it.</p>''' +
+<p>A slash means: open the first row, then the second one inside it.</p>''' +
 table(('You look for', 'RepriseOS and iPod classic', 'Rockbox'), (
   ('Songs by an artist', 'Music / Artists', 'Database / Artist'),
   ('One song by its name', 'Music / Search', 'Database / Search'),
@@ -252,7 +254,7 @@ table(('You look for', 'RepriseOS and iPod classic', 'Rockbox'), (
   ('A clock or an alarm', 'Extras / Clocks, Extras / Alarms', 'Plugins / Applications / clock or alarmclock'),
   ('Games', 'Extras / Games', 'Plugins / Games'),
   ('YouTube Music', 'RepriseOS: Extras / YouTube Music. iPod classic: Quick Menu / YouTube Music', 'Plugins / Applications / youtube_music'),
-  ('Wi-Fi and Bluetooth', 'Quick Menu (' + BOTH + ', at any time on every firmware)'),
+  ('Wi-Fi and Bluetooth', 'Quick Menu (hold Power 0.5 s, or ' + BOTH + ' if opted out)'),
   ('Updates', 'Iridium’s menu: Settings / Software Update'),
   ('Switching off', 'Quick Menu / Power Off Y2'),
 )) + '</article>' +
@@ -272,7 +274,7 @@ def task(name, colour, h2, story, path, pic=None, only=''):
     return day(name, colour, h2, story, path, img('guide/' + pic[0], *size(pic[0]), pic[1]) if pic else '', only=only)
 
 
-OPEN_QUICK = 'Press ' + BOTH + ' together. The Quick Menu opens at any time, on every firmware. '
+OPEN_QUICK = 'Hold <strong>Power</strong> for 0.5 s (or press ' + BOTH + ' if you opted out in <strong>Advanced</strong>). '
 
 # YouTube Music in RepriseOS. From the package after 26 December 2026 on it stands in Extras > Apps instead of Extras.
 YTM_IPOD = (walk(
@@ -373,7 +375,7 @@ place('os-syncing.png', 'The player’s screen: Synchronizing. Do not disconnect
         ('You pulled the cable too early', 'Plug it in again, let the computer finish, and eject this time.')) +
 '''</article>''' +
 
-task('wi-fi', 'violet', 'Join a <span class="nb">Wi-Fi network.</span>', 'You are at a friend’s place, and the password is on a note on the fridge.', ('Menu/Back + Select/OK', 'Wi-Fi', 'Find Networks', 'the network'), ('qm-wf-typed.png', 'The password page with eight stars, and letters to choose from below')) +
+task('wi-fi', 'violet', 'Join a <span class="nb">Wi-Fi network.</span>', 'You are at a friend’s place, and the password is on a note on the fridge.', ('Hold Power 0.5 s', 'Wi-Fi', 'Find Networks', 'the network'), ('qm-wf-typed.png', 'The password page with eight stars, and letters to choose from below')) +
 '''<article class="read" data-poster="violet">
 <h3>The same with every firmware</h3>''' +
 walk(('qm-wifi-row.png', 'The Quick Menu, Wi-Fi chosen', OPEN_QUICK + 'Choose <strong>Wi-Fi</strong>.'),
@@ -382,7 +384,7 @@ walk(('qm-wifi-row.png', 'The Quick Menu, Wi-Fi chosen', OPEN_QUICK + 'Choose <s
      ('qm-wf-password.png', 'An empty password line and the letters a to k', 'Turn to a letter, press Select/OK. ' + key('Play/Pause') + ' switches to capitals, numbers and signs. ' + key('Previous') + ' deletes. ' + key('Next') + ' means done.'),
      ('qm-wf-connected.png', 'The page says Connected', 'You are in. The player remembers this network.'), three=True) +
 '''<div data-for="rockbox"><h3>Rockbox has its own page too</h3>
-<p>It looks like the rest of Rockbox and does the same. <strong>The Wi-Fi and Bluetooth Rockbox add-ons are a work in progress</strong> and are not in every build yet. The Quick Menu (''' + BOTH + ''') always works at any time on every firmware and has Bluetooth, Wi-Fi and Audio Output settings.</p>''' +
+<p>It looks like the rest of Rockbox and does the same. <strong>The Wi-Fi and Bluetooth Rockbox add-ons are previews</strong> and are not in every build yet. The Quick Menu (hold Power 0.5 s, or ''' + BOTH + ''' if opted out) always works on every firmware.</p>''' +
 walk(('rb-wifi-start.png', 'The Wi-Fi page in Rockbox, Scan Networks chosen', 'Open <strong>Plugins</strong>, <strong>Applications</strong>, <strong>wi-fi</strong>. Choose <strong>Scan Networks</strong>.'),
      ('rb-wifi-networks.png', 'Three networks with their strength, My Network chosen', 'Choose yours. Lock means that it has a password.'),
      ('rb-wifi-keyboard.png', 'Rockbox’s letters', 'Type the password. ' + key('Play/Pause') + ' means done. <a href="../controls/#letters">How the letters work.</a>'),
@@ -414,7 +416,7 @@ walk(('rb-applications.png', 'Plugins in Rockbox, Applications chosen', 'Open <s
         ('Rockbox’s Database does not show the new song', 'Open <strong>Settings</strong>, <strong>General Settings</strong>, <strong>Database</strong>, and choose <strong>Update Now</strong>.')) +
 '''</article>''' +
 
-task('bluetooth', 'yellow', 'Connect Bluetooth headphones.', 'The washing-up is waiting, and the speaker on the kitchen shelf has no cable either.', ('Menu/Back + Select/OK', 'Bluetooth', 'Find Devices', 'Connect'), ('qm-output.png', 'Music plays on: Automatic, Speaker, Wired headphones, Kitchen Speaker')) +
+task('bluetooth', 'yellow', 'Connect Bluetooth headphones.', 'The washing-up is waiting, and the speaker on the kitchen shelf has no cable either.', ('Hold Power 0.5 s', 'Bluetooth', 'Find Devices', 'Connect'), ('qm-output.png', 'Music plays on: Automatic, Speaker, Wired headphones, Kitchen Speaker')) +
 '''<article class="read" data-poster="yellow">''' +
 warn('Bluetooth', '<strong>Bluetooth has a known problem today.</strong> After some starts of the player it does not switch on. Switch the player off and on again, then try once more.') +
 '''<h3>The same with every firmware</h3>''' +
@@ -425,7 +427,7 @@ walk(('qm-bluetooth-row.png', 'The Quick Menu, Bluetooth chosen', OPEN_QUICK + '
      ('qm-bt-connect.png', 'One line: Connect and play here', 'Choose <strong>Connect and play here</strong>.'),
      ('qm-bt-connected.png', 'The page says Connected. Music now plays through this device', 'Done. Your music plays there now.'), three=True) +
 '''<div data-for="rockbox"><h3>Rockbox has its own page too</h3>
-<p><strong>The Bluetooth and Wi-Fi Rockbox add-ons are a work in progress</strong> and are not in every build yet. The Quick Menu (''' + BOTH + ''') always works at any time on every firmware and has Bluetooth, Wi-Fi and Audio Output settings.</p>''' +
+<p><strong>The Bluetooth and Wi-Fi Rockbox add-ons are previews</strong> and are not in every build yet. The Quick Menu (hold Power 0.5 s, or ''' + BOTH + ''' if opted out) always works on every firmware.</p>''' +
 walk(('rb-bt-row.png', 'Applications in Rockbox, bluetooth chosen', 'Open <strong>Plugins</strong>, <strong>Applications</strong>, <strong>bluetooth</strong>.'),
      ('rb-bt-list.png', 'The Bluetooth page in Rockbox, Scan for Devices chosen', 'Choose <strong>Scan for Devices</strong>.'),
      ('rb-bt-pair.png', 'Two lines for My Headphones: Pair and Connect, Cancel', 'Choose your headphones, then <strong>Pair &amp; Connect</strong>.'),
@@ -505,7 +507,7 @@ lead('Slow transfers? Change the&nbsp;answer.', 'In <strong>Default</strong> mod
 <p>If a big sync takes far longer than you expect, or the computer cannot open the iPod, you have another way in: <strong>Alternative USB mode</strong>. Iridium, the Linux system on the Y2, presents the same iPod drive and serial number to the computer directly. When you choose Sync, the iPod pauses and the computer mounts the drive as a disk.</p>
 <h2 id="switch">Switch to Alternative USB mode</h2>
 <ol class="steps">
-<li>Hold <strong>Menu/Back</strong> and <strong>Select/OK</strong> together. The Quick Menu opens over anything on the screen.</li>
+<li>Hold <strong>Power</strong> for 0.5 seconds, with or without releasing (or press <strong>Menu/Back</strong> and <strong>Select/OK</strong> if you opted out in <strong>Advanced</strong>). The Quick Menu opens.</li>
 <li>Turn the wheel to <strong>USB</strong> and press Select/OK.</li>
 <li>Choose <strong>Mode</strong>, then <strong>Alternative</strong>.</li>
 <li>Connect the cable if it is not in already. If the computer was already on the cable and missed it, choose <strong>Connect now</strong> in the same USB menu.</li>
@@ -538,7 +540,7 @@ lead('Something is&nbsp;stuck.', 'Most of the small problems have a short answer
 <h2 id="computer">The computer does not see the player</h2>
 <ol class="steps">
 <li><strong>Unlock the controls.</strong> Look for the padlock in the status bar. If Hold is on, a short press of <strong>Power</strong> on a lit screen turns it off. On a dark screen, press Power once to wake the screen, then press it again to unlock the controls.</li>
-<li><strong>Wake the cable.</strong> Hold Menu/Back and Select/OK together, choose <strong>USB</strong>, then <strong>Connect now</strong>.</li>
+<li><strong>Wake the cable.</strong> Open the Quick Menu (hold Power 0.5 s, or Menu/Back + Select/OK if opted out), choose <strong>USB</strong>, then <strong>Connect now</strong>.</li>
 <li><strong>Try another cable.</strong> Many cables only carry power and never data. Try another USB port too.</li>
 <li><strong>Switch to Alternative USB mode.</strong> In the same USB menu, choose <strong>Mode</strong>, then <strong>Alternative</strong>. <a href="usb/">How to switch, and what to expect</a>.</li>
 <li><strong>Eject before you unplug.</strong> A pulled cable can leave the computer waiting. Plug it back in, choose <strong>Connect now</strong>, and eject properly this time.</li>
@@ -546,19 +548,19 @@ lead('Something is&nbsp;stuck.', 'Most of the small problems have a short answer
 <h2 id="start">It will not start, or has stopped&nbsp;answering</h2>
 <p>To switch the Y2 on from off, hold <strong>Power</strong> for about 1.5 seconds. A shorter press does nothing.</p>
 <ol class="steps">
-<li><strong>Restart the iPod.</strong> Hold Menu/Back and Select/OK together, choose <strong>Restart iPod</strong>, and let it come back. Your music is not touched.</li>
+<li><strong>Restart the iPod.</strong> Open the Quick Menu (hold Power 0.5 s, or Menu/Back + Select/OK if opted out), choose <strong>Restart iPod</strong>, and let it restart. Your music is untouched.</li>
 <li><strong>Restart the Y2.</strong> Hold Power for about 10 seconds. Then hold Power for about 1.5 seconds to start it.</li>
 <li><strong>Check the card.</strong> A loose card can stop the player from starting. Hold Power for 10 seconds to switch off, check that the microSD card is pushed in all the way, then hold Power for about 1.5 seconds to start it again.</li>
 </ol>
 <h2 id="wifi">Wi-Fi</h2>
-<p>Open the Quick Menu, choose <strong>Wi-Fi</strong>, and pick <strong>Choose a Network</strong>. If you are asked for a password, turn the wheel to each letter; <strong>Play</strong> changes between small letters, capitals, numbers and symbols, <strong>Previous</strong> rubs a letter out, and <strong>Next</strong> means done. You can also skip Wi-Fi and connect later from the Quick Menu. <a href="../everyday/#wi-fi">Wi-Fi with pictures</a>.</p>
+<p>Open the Quick Menu, choose <strong>Wi-Fi</strong>, and pick <strong>Choose a Network</strong>. Turn the wheel to each letter; <strong>Play</strong> switches between lowercase, capitals, numbers and symbols, <strong>Previous</strong> deletes a letter, and <strong>Next</strong> finishes. You can skip Wi-Fi and connect later. <a href="../everyday/#wi-fi">Wi-Fi with pictures</a>.</p>
 <h2 id="bluetooth">Bluetooth</h2>
 <p>The Bluetooth add-on is still a preview and does not always switch on or find earphones. If your earphones are missing, your phone may be holding on to them: switch Bluetooth off on the phone and choose <strong>Find Devices</strong> again. If sound still comes from the Y2, open the Quick Menu, choose <strong>Output</strong>, and pick your headphones or speaker.</p>
 <p>The Y2’s own speaker stays silent today. Use earphones or a Bluetooth speaker. <a href="../progress/#limits">Known problems today</a> has the current list.</p>
 <h2 id="charging">Charging and battery</h2>
 <p>Charge the Y2 from a wall plug or from a computer’s cable. A normal charge takes a while, and the Y2 can be used while it charges.</p>
 <h2 id="card">The memory card and the first&nbsp;start</h2>
-<p>A new card is erased when the player sets it up, so copy anything you want to keep off it first. The card goes in last: take it out for the install, and put it in when the new firmware has started and asks for it. A card that already holds a vPod is kept as it is.</p>
+<p>A new card is erased when the player sets it up, so copy anything you want to keep off it first. Insert the card last, after installing the firmware and starting the player. Cards of any size, including large 128 GB+ cards, are supported; cards over 2 TiB use GPT with the vPod side capped at 2 TiB. An existing vPod card is kept as it is.</p>
 <p>To run the first-start questions again, open Iridium’s Settings, then Reset. <strong>Set up again</strong> keeps your music; <strong>Erase microSD Card</strong> does not.</p>
 <h2 id="music">Music, games and films</h2>
 <ul>

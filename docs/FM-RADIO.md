@@ -1,9 +1,12 @@
 # The FM radio remote in the guest's Radio menu
 
-> **Status (27 December 2026).** Iridium's own 1:1 Classic Radio player works on the Y2 (tested
-> 26 December 2026; see below). The emulated Apple Radio Remote path is wired for FM mode On, but
-> live Y2 testing of the iPod software's own Radio screen is still pending. Internal-speaker
-> output while the antenna plug is in is refused by the kernel driver.
+> **Status (29 December 2026).** Iridium's Alt-mode Classic Radio player (`podium-radio --fm`) and
+> the native OSOS/RepriseOS Radio row, pane and screen (On mode, `y2-radio.rvx` 0.4.0, SDK 2.21) both
+> run on the Y2 with simulated jack plug/unplug (`d2e01091`), **Online Station Info** (Open-Meteo
+> geocoding + RDS lookup), and automatic jack-unplug stop guards (`acc_jack_guard` and
+> `dock_jack_guard`). Physical 3.5 mm unplug, quiet listening tests, and real iPod Classic RVUD
+> fake-tuner comparison remain open. Internal-speaker output while the antenna plug is in is refused
+> by the kernel driver.
 
 The iPod Video's 30-pin connector carries a serial port, and the iPod Radio
 Remote is an accessory that speaks the accessory protocol (iAP) over it. When
@@ -33,10 +36,10 @@ adapter and no cable.
 
 ## The FM Radio row in the Quick Menu
 
-The Quick Menu (press Menu and Select together in either system) has one
+The Quick Menu (hold **Power** for 0.5 s, with or without releasing; default on, showing an **Unlock** row at the top when Hold is on; opt out in **Quick Menu > Advanced > Hold Power for Quick Menu** to restore **Menu + Select**) has one
 top-level row for this whole layer: **FM Radio**, shown while a plug is in the
-3.5 mm jack. It offers **Off**, **On** and **Alt** and calls
-`podium-radio-ctl fm-mode`, which writes the same state file as the Wireless
+3.5 mm jack. It offers **Off**, **On**, **Alt** and **Online Station Info** (Auto IP geolocation, city search via Open-Meteo geocoding, or Off for hardware RDS only) and calls
+`podium-radio-ctl fm-mode` / `fm-location`, which write the same state files as the Wireless
 menu, so the switches agree. The low-level `podium-radio-ctl acc-fm on|off`
 verb remains for compatibility and also writes that state file.
 

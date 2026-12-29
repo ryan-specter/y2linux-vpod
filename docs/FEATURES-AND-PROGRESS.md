@@ -41,7 +41,7 @@ flowchart LR
     D --> F["Iridium Selector or direct Guest boot"]
     E --> F
     F --> G["Guest owns USB port (Default passthrough or Alternative disk mode)"]
-    F --> H["Menu + Select -> Quick Menu (Radio, Wi-Fi, BT, Output, Get More, YouTube Music, Restart/Shut Down, Advanced)"]
+    F --> H["Hold Power 0.5s -> Quick Menu (Unlock if locked, Radio, Wi-Fi, BT, Output, Get More, YouTube Music, Restart/Shut Down, Advanced)"]
 ```
 
 ---
@@ -58,7 +58,8 @@ flowchart LR
 | `Power` (hold about 1.5 s, while off) | Switch the Y2 on; a shorter press does nothing | Same |
 | `Power` (short press) | Toggle Hold | Toggle guest Hold switch |
 | `Power` (hold about 10 s) | Restart the Y2 | Same |
-| `Menu + Select` | — | Open the **Quick Menu** overlay |
+| `Power` (hold 0.5 s) | — | Open the **Quick Menu** overlay, with or without releasing (default on; shows **Unlock** at top when Hold is on; opt out in **Quick Menu > Advanced > Hold Power for Quick Menu** to restore `Menu + Select`). |
+| `Menu + Select` | — | Open the **Quick Menu** when **Hold Power for Quick Menu** is turned off |
 | `Prev + Next + Play/Pause` | Toggle crisp 1:1 native 240p (centered) vs 360p scaled | Toggle 240p vs 360p live |
 | `Volume +` / `Volume -` | Adjust ALSA `Master` volume | Click-wheel step / guest volume |
 

@@ -30,10 +30,17 @@ between your iPod and the player's own Linux.
 
 ## Use it
 
-- **Quick Menu.** Press **Menu/Back** and **Select/OK** together, in any firmware. It has
-  Bluetooth, Wi-Fi, Audio Output and the USB choices, and the way back to the Iridium menu.
+- **Quick Menu.** Hold **Power** for 0.5 seconds, with or without releasing, in any
+  firmware (default on; turn off **Hold Power for Quick Menu** in **Quick Menu > Advanced**
+  to restore **Menu/Back + Select/OK**). When opened while Hold is on, an **Unlock** row
+  appears at the top. It
+  has **FM Radio** (**On** native Radio screen, **Alt** Classic Radio player, and
+  **Online Station Info** with 3.5 mm headphones), Bluetooth, Wi-Fi, Audio Output, USB
+  choices, and the way back to the Iridium menu.
 - **Hold.** A short press of **Power** on a lit screen turns Hold on or off. The music
-  plays on; wheel, buttons and Quick Menu do nothing. On a dark screen the first press
+  plays on; the wheel and front buttons are ignored (pocket-safe), while holding **Power**
+  for 0.5 seconds opens the Quick Menu with an **Unlock** row at the top (if you opted out,
+  **Menu/Back + Select/OK** stays ignored while Hold is on). On a dark screen the first press
   only wakes it. Holding Power for about ten seconds restarts the Y2. To turn the Y2
   on from off, hold Power for at least 1.5 seconds (about two seconds in practice);
   a short tap does not start it.
