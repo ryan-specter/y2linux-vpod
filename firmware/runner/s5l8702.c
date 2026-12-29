@@ -507,8 +507,12 @@ static int create_mem_fd(const char *tag, uint32_t bytes) {
     fd = (int)syscall(__NR_memfd_create, tag, MFD_CLOEXEC);
 #endif
     if (fd < 0) {
-        char tmpl[128];
-        snprintf(tmpl, sizeof tmpl, "/tmp/vpod-%s-XXXXXX", tag);
+        char tmpl[256];
+        const char *dir = getenv("TMPDIR");
+        if (!dir || !*dir) dir = "/tmp";
+        size_t n = strlen(dir);
+        snprintf(tmpl, sizeof tmpl, "%s%svpod-%s-XXXXXX", dir,
+                 (n && dir[n - 1] == '/') ? "" : "/", tag);
         fd = mkstemp(tmpl);
         if (fd >= 0) unlink(tmpl);
     }
@@ -724,7 +728,7 @@ static int map_fixed(uint32_t va, uint32_t size, int fd, off_t off, const char *
  * window PROT_NONE; the heap stops below it, and malloc's larger requests
  * fall back to mmap, which the kernel places outside the guest window. */
 int s5l8702_reserve_peripherals(void) {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
     static int reserved;
     if (reserved) return 0;
 #ifdef MAP_FIXED_NOREPLACE
@@ -752,12 +756,15 @@ int s5l8702_init_memory(int *page0_mapped) {
     s5l.nor = calloc(1, S5L_NOR_SIZE);
     if (s5l.dram_fd < 0 || s5l.iram_fd < 0 || !s5l.nor) return -1;
 
-    int fixed = map_fixed(S5L_DRAM_BASE, s5l.dram_size, s5l.dram_fd, 0, "DRAM") == 0 &&
-                map_fixed(S5L_DRAM_UNCACHED48, s5l.dram_size, s5l.dram_fd, 0, "DRAM48") == 0 &&
-                map_fixed(S5L_DRAM_UNCACHED88, s5l.dram_size, s5l.dram_fd, 0, "DRAM88") == 0 &&
-                map_fixed(S5L_IRAM_BASE, S5L_IRAM_SIZE, s5l.iram_fd, 0, "IRAM") == 0 &&
-                map_fixed(S5L_IRAM_UNCACHED40, S5L_IRAM_SIZE, s5l.iram_fd, 0, "IRAM40") == 0 &&
-                map_fixed(S5L_IRAM_UNCACHED62, S5L_IRAM_SIZE, s5l.iram_fd, 0, "IRAM62") == 0;
+    int fixed = 0;
+#ifndef __ANDROID__
+    fixed = map_fixed(S5L_DRAM_BASE, s5l.dram_size, s5l.dram_fd, 0, "DRAM") == 0 &&
+            map_fixed(S5L_DRAM_UNCACHED48, s5l.dram_size, s5l.dram_fd, 0, "DRAM48") == 0 &&
+            map_fixed(S5L_DRAM_UNCACHED88, s5l.dram_size, s5l.dram_fd, 0, "DRAM88") == 0 &&
+            map_fixed(S5L_IRAM_BASE, S5L_IRAM_SIZE, s5l.iram_fd, 0, "IRAM") == 0 &&
+            map_fixed(S5L_IRAM_UNCACHED40, S5L_IRAM_SIZE, s5l.iram_fd, 0, "IRAM40") == 0 &&
+            map_fixed(S5L_IRAM_UNCACHED62, S5L_IRAM_SIZE, s5l.iram_fd, 0, "IRAM62") == 0;
+#endif
     if (fixed) {
         s5l.dram = (uint8_t *)(uintptr_t)S5L_DRAM_BASE;
         s5l.iram = (uint8_t *)(uintptr_t)S5L_IRAM_BASE;

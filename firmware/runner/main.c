@@ -152,6 +152,7 @@ int main(int argc, char **argv) {
     /* The host loader puts the program and its libraries at random addresses.
      * If one of them is in a guest range (including 0x38000000..0x40000000),
      * start again for a new layout before reserving the peripheral window. */
+#ifndef __ANDROID__
     if (!guest_ranges_free()) {
         const char *e = getenv("RUNNER_RELAUNCH");
         int n = e ? atoi(e) : 0;
@@ -172,6 +173,7 @@ int main(int argc, char **argv) {
         perror("runner: execv");
         return 1;
     }
+#endif
     if (s5l8702_enabled()) {
         video_set_sink(s5l8702_video_write_rgb565);
         video_set_yuv_sink(s5l8702_video_write_yuv);

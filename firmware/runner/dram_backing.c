@@ -45,7 +45,7 @@ static void append_reason(char *why, size_t why_len, const char *reason) {
 /* Create an unnamed RAM file of `size` bytes. Returns the fd, or -1 with a
  * reason in why[]. */
 static int open_memfd(uint64_t size, char *why, size_t why_len) {
-#ifdef __linux__
+#if defined(__linux__) && !defined(__ANDROID__)
     int fd = memfd_create("guest-dram", MFD_CLOEXEC);
     if (fd < 0) {
         snprintf(why, why_len, "memfd: %s", strerror(errno));
