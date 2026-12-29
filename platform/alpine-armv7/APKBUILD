@@ -1,9 +1,8 @@
-# vPod Alpine package scaffold for armv7.
+# vPod Alpine package for armv7.
 #
-# This builds the shared Classic runner and installs the data layout. The
-# desktop window host comes from platform/linux (vpod-host); merge that host
-# before publishing the package. Run `abuild checksum` after cutting a release
-# tag so the source checksum is real.
+# Builds both the shared Classic runner and the standalone Linux host
+# (vpod-host) from this package layout. Run `abuild checksum` after cutting a
+# release tag so the source checksum matches the release tarball.
 pkgname=vpod
 pkgver=0.1.0
 pkgrel=0
@@ -11,8 +10,8 @@ pkgdesc="iPod Classic emulator for armv7 Linux"
 url="https://github.com/ryan-specter/y2linux-vpod"
 arch="armv7"
 license="GPL-2.0-or-later"
-depends=""
-makedepends=""
+depends="alsa-utils python3"
+makedepends="gcc musl-dev linux-headers"
 source="$pkgname-$pkgver.tar.gz::https://github.com/ryan-specter/y2linux-vpod/archive/refs/tags/v$pkgver.tar.gz"
 builddir="$srcdir/y2linux-vpod-$pkgver"
 options="!check"
@@ -28,11 +27,25 @@ build() {
 		usb_bridge.c usb_bridge_dwc2.c usb_classic.c usb_role.c \
 		vcpu.c vdisk.c video.c \
 		-lpthread -lm -o vpod-runner
+
+	host_flags="-O2 -std=gnu99"
+	host_libs="-lpthread -lm"
+	if pkg-config --exists sdl2 2>/dev/null; then
+		host_flags="$host_flags -DVPOD_USE_SDL2 $(pkg-config --cflags sdl2)"
+		host_libs="$host_libs $(pkg-config --libs sdl2)"
+	fi
+	cc $host_flags "$startdir/vpod-host.c" $host_libs -o "$builddir/vpod-host"
+}
+
+check() {
+	"$builddir/vpod-host" --self-test
 }
 
 package() {
 	install -Dm755 "$builddir/firmware/runner/vpod-runner" \
 		"$pkgdir/usr/lib/vpod/runner"
+	install -Dm755 "$builddir/vpod-host" \
+		"$pkgdir/usr/bin/vpod-host"
 	install -Dm644 "$builddir/firmware/guest/classic-2.0.5/reprise.bin" \
 		"$pkgdir/usr/share/vpod/reprise.bin"
 	install -Dm755 "$startdir/vpod-launch" "$pkgdir/usr/bin/vpod-classic"
