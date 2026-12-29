@@ -1,49 +1,35 @@
 # vPod for iOS
 
-iOS is an app target for the same production Classic machine. It is started on
-this branch after Android, following the owner's order.
+iOS host contract and shared input/capability/mode model for the Classic
+machine (`firmware/runner`).
 
-## Current state
+## Shared model (`VpodIOS/VpodInput.swift`)
 
-- `VpodIOS/VpodInput.swift` holds the touch-wheel and keyboard input model with
-  the shared key-byte contract. It has no UIKit dependency and can be checked
-  with the host Swift compiler.
-- No iOS UI target or IPA is built or verified yet. This machine has Apple
-  Command Line Tools only (no iOS SDK, no simulator, no `xcodebuild`).
-- The runner must be linked into the app as a static library or framework and
-  run in-process, as on Android, because iOS forbids spawning a separate
-  executable. Add an Objective-C/Swift entry that sets `RUNNER_TMP`,
-  `FRAMES_FIFO`, `VPOD_MACHINE=classic`, `VPOD_CLASSIC_RAM_MB=96`,
-  `TMPDIR`, and starts `vpod_runner_main` on a worker thread.
+No UIKit or MediaPlayer dependency so it type-checks directly on macOS:
 
-## UI and input contract
-
-- Show the guest's 320x240 `IPF1` frames in a full-screen panel; the whole
-  screen is the wheel surface, with circular finger drag around the centre
-  for wheel detents and tap for Select.
-- There is no system back button on iOS. Provide the Menu/Back action with an
-  edge-swipe gesture or an on-screen Back area.
-- Hardware keyboards support W/A/S/D, arrow keys, Enter, Space and
-  Backspace/Escape. `VpodInput.hardwareKey` maps them to the shared bytes.
+- `VpodKeyByte` / `VpodWheelGesture` / `VpodInput`: circular finger wheel
+  anywhere on the screen (`e`/`q`), tap Select (`\n`/`0`), hardware keyboard
+  `W/A/S/D`, arrows, Enter, Space, Backspace/Escape.
+- `VpodEmulationMode`: **Performance** (augmented, default, 96 MB) vs
+  **Accurate** (64 MB).
+- `VpodBuildFlavour`: `sideload` (`VPOD_STORE_BUILD=0`, defaults to RepriseOS)
+  vs `storeCompliant` (`VPOD_STORE_BUILD=1`, Rockbox-branded app bundling no
+  proprietary firmware/games, paired with `VpodDeveloperAction` for decrypted
+  2.0.5 firmware zip / Rockbox fork zip install and separate Reprise Games zip
+  import).
+- `VpodMediaImportSource`: local + purchased Apple Music library import
+  contract (`MPMediaQuery.songs()` on iOS, excluding DRM/cloud-only items) plus
+  folder picker sync.
+- `VpodCapabilities`: keeps absent FM radio and raw USB gadget inactive.
+- `VpodFrameEvent`: parses `IPE1` events (volume, backlight, audio rate).
 
 ## Engine
 
-iOS blocks writable-and-executable memory for third-party apps. Until an
-allowed JIT or dual-mapped code cache exists, the host uses the portable
-interpreter (`interp.c`) and keeps the same behavior. Record the engine and
-measurements in this README once an iOS build runs.
+iOS sandboxes block JIT execution in third-party apps; the host uses the
+portable interpreter (`interp.c`).
 
-## Build requirements (not present on this machine)
+## Verification status
 
-- Xcode with an iOS SDK and simulator or device.
-- The shared `firmware/runner` C sources built for `iphoneos`/`iphonesimulator`
-  with `usb_bridge_stub.c` instead of Linux raw-gadget.
-- A SwiftUI/UIKit host that links the runner, reads `FRAMES_FIFO`, and presents
-  the panel with the gesture and keyboard model above.
-
-## Verified
-
-- Input model: type-checked on macOS with `swiftc -typecheck` (see the branch
-  commit/evidence note).
-- iOS app, simulator, device, audio, USB and FM behavior: **not built and not
-  verified**.
+- Type-checked on macOS 2026-12-29 with `swiftc -typecheck VpodInput.swift`.
+- iOS app target, simulator/device run, audio output, MediaPlayer import, and
+  zip installer UI: **not built and not verified** (no iOS SDK on this host).
