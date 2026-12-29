@@ -177,7 +177,7 @@ int main(void) {
     expect_powered(0);
 
     /* The runtime's host-battery detector must follow the platform gauge:
-     * charging below 100 %, Charged only at 100 %, and a stale Charging
+     * charging below 99 %, Charged at 99 % and above, and a stale Charging
      * JSON ignored once the cable is out. */
     write_power_json("{\"battery\":{\"percent\":80,\"status\":\"Charging\","
                      "\"charging\":true,\"full_latched\":false}}");
@@ -186,18 +186,25 @@ int main(void) {
     power_tick(0);
     expect_powered(1);
 
-    write_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
+    write_power_json("{\"battery\":{\"percent\":98,\"status\":\"Charging\","
                      "\"charging\":true,\"full_latched\":true}}");
     power_resume();
     power_tick(0);
     expect_powered(1);
 
-    /* Below 100 % stays charging even if the JSON already says Full. */
-    write_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
+    /* Below 99 % stays charging even if the JSON already says Full. */
+    write_power_json("{\"battery\":{\"percent\":98,\"status\":\"Charging\","
                      "\"charging\":true,\"full_latched\":false}}");
     power_resume();
     power_tick(0);
     expect_powered(1);
+
+    /* 99 % on a cable is Charged (the Y2 gauge rests at 99 % when full). */
+    write_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
+                     "\"charging\":true,\"full_latched\":false}}");
+    power_resume();
+    power_tick(0);
+    expect_powered(0);
 
     write_power_json("{\"battery\":{\"percent\":100,\"status\":\"Charging\","
                      "\"charging\":true,\"full_latched\":false}}");
@@ -205,8 +212,8 @@ int main(void) {
     power_tick(0);
     expect_powered(0);
 
-    /* Below 100 %, Not charging on a cable is still the charging bolt. */
-    write_power_json("{\"battery\":{\"percent\":99,\"status\":\"Not charging\","
+    /* Below 99 %, Not charging on a cable is still the charging bolt. */
+    write_power_json("{\"battery\":{\"percent\":98,\"status\":\"Not charging\","
                      "\"charging\":false,\"full_latched\":false}}");
     power_resume();
     power_tick(0);

@@ -1288,14 +1288,16 @@ static int s5l_host_battery(int *percent, char *state) {
                  * 0x082b3094 reads GPIO pin 92 high, and Charging (1) when it
                  * is low. Pin 92 follows batt_state 'c'. Charged is 100 % on a
                  * cable; below that a charge source stays 'c' so the guest
-                 * draws the bolt, not the plug. A raw 100 %, a full pack, the
-                 * platform's Full status or podium-charge's end-of-charge mark
-                 * (with a high pack) is Charged at 100 %. The finish anchor
-                 * scales the gauge up so an unplugged full pack keeps showing
-                 * 100 %, but it never makes a charging cable Charged. */
+                 * draws the bolt, not the plug. 99 % or more on a cable, a full
+                 * pack, the platform's Full status or podium-charge's
+                 * end-of-charge mark (with a high pack) is Charged at 100 %
+                 * (the Y2 gauge often rests at 99 % when the cell is full).
+                 * The finish anchor scales the gauge up so an unplugged full
+                 * pack keeps showing 100 %, but it never makes a charging cable
+                 * Charged. */
                 if (!cable)
                     st = 'u';
-                else if (pct >= 100 || full ||
+                else if (pct >= 99 || full ||
                          (mark_on && (pct >= 90 || uv >= 4000000))) {
                     st = 'f';
                     shown = 100;
@@ -1314,7 +1316,7 @@ static int s5l_host_battery(int *percent, char *state) {
         int pct = atoi(buf);
         if (pct >= 0 && pct <= 100) {
             *percent = pct;
-            *state = !cable ? 'u' : (pct >= 100 ? 'f' : 'c');
+            *state = !cable ? 'u' : (pct >= 99 ? 'f' : 'c');
             return 0;
         }
     }
@@ -1337,7 +1339,7 @@ static int s5l_host_power_sync(void) {
         if (s5l.batt_state != 'u' || !pmu_live_cable())
             return 0;
         pct = s5l.batt_pct;
-        st = pct >= 100 ? 'f' : 'c';
+        st = pct >= 99 ? 'f' : 'c';
     }
     if (pct == s5l.batt_pct && st == s5l.batt_state)
         return 0;

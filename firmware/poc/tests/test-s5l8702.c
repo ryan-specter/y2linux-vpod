@@ -30,6 +30,7 @@ void i2s_status(char *buf, int len) { if (len > 0) buf[0] = 0; }
 void i2s_set_route(char route) { (void)route; }
 void i2s_set_volume(uint32_t l, uint32_t r) { (void)l; (void)r; }
 void i2s_set_clicker_route(uint32_t route) { (void)route; }
+void i2s_set_external(int on) { (void)on; }
 void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf)
 {
     (void)lba; (void)n; (void)buf;
@@ -3425,9 +3426,21 @@ int main(void) {
         s5l8702_mem_write(0x38900024u, 4, 0u);
 
         /* 11e. A full cell on external power reports BAT_FULL (MBCS2 0x2a)
-         * with VBATSTAT|VLIM (MBCS3 0xE0), even with a 3.5mm plug in and no
-         * USB host session: the guest must show Charged like a real iPod. The
-         * jack still presents the accessory-ID reading on channel 7. */
+         * with VBATSTAT|VLIM (MBCS3 0xE0), even with FM mode on and a 3.5mm
+         * plug in and no USB host session: the guest must show Charged like a
+         * real iPod. The jack still presents the accessory-ID reading on
+         * channel 7. */
+        char accdir[] = "/tmp/s5l8702-acc-XXXXXX";
+        char fmpath[sizeof(accdir) + 8];
+        FILE *fmf;
+        assert(mkdtemp(accdir) != NULL);
+        snprintf(fmpath, sizeof fmpath, "%s/fm", accdir);
+        fmf = fopen(fmpath, "w");
+        assert(fmf != NULL);
+        fputs("on\n87500\n", fmf);
+        fclose(fmf);
+        setenv("PODIUM_ACCESSORY_DIR", accdir, 1);
+
         g_test_cable = 0;
         wheel_wait_us(260000u); s5l8702_pmu_tick();
         pmu_i2c_write(0x52u, 1u);
@@ -3455,6 +3468,9 @@ int main(void) {
         assert(dock_presented() == 0);
         assert(pmu_adc(7u, 0) == 1023u);
         unsetenv("PODIUM_DOCK_JACK");
+        unsetenv("PODIUM_ACCESSORY_DIR");
+        unlink(fmpath);
+        rmdir(accdir);
         send_battery_frame("%100u");
     }
 
@@ -3507,9 +3523,9 @@ int main(void) {
         assert((chg & 0x10u) == 0u);
         assert(pmu_batt_mv() == mv80);
 
-        /* full_latched at 99 % stays Charging: Charged is 100 % only.
+        /* full_latched at 98 % stays Charging: Charged starts at 99 %.
          * Classic 0x080498b8 maps pin 92 low to Charging (1). */
-        write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
+        write_live_power_json("{\"battery\":{\"percent\":98,\"status\":\"Charging\","
                               "\"charging\":true,\"full_latched\":true}}");
         poll_live_power();
         assert(pmu_i2c_read(0x4bu) == 0x07u);
@@ -3526,9 +3542,8 @@ int main(void) {
         assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
         assert(pmu_batt_mv() == 4011u);
 
-        /* 99 % while the platform still says Charging stays Charging: no
-         * whole-percent promotion to full and no 100 % cell voltage. */
-        write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
+        /* 98 % while the platform still says Charging stays Charging. */
+        write_live_power_json("{\"battery\":{\"percent\":98,\"status\":\"Charging\","
                               "\"charging\":true,\"full_latched\":false}}");
         poll_live_power();
         assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
@@ -3536,8 +3551,20 @@ int main(void) {
         assert((chg & 0x10u) == 0u);                     /* still charging */
         assert(pmu_batt_mv() >= 3964u && pmu_batt_mv() <= 4011u);
 
-        /* 100 % on a cable is Charged even while the JSON still says
-         * Charging: pin 92 high, MBCS2 BAT_FULL, INT3.BATFULL. */
+        /* 99 % on a cable is Charged, even while the JSON still says Charging
+         * (the Y2 gauge often rests at 99 % on a full cell): pin 92 high. */
+        write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
+                              "\"charging\":true,\"full_latched\":false}}");
+        poll_live_power();
+        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0xe0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
+
+        /* Back to charging, then 100 % gives a fresh Charged edge: pin 92
+         * high, MBCS2 BAT_FULL, INT3.BATFULL. */
+        write_live_power_json("{\"battery\":{\"percent\":80,\"status\":\"Charging\","
+                              "\"charging\":true,\"full_latched\":false}}");
+        poll_live_power();
         (void)pmu_i2c_read(0x04u);
         write_live_power_json("{\"battery\":{\"percent\":100,\"status\":\"Charging\","
                               "\"charging\":true,\"full_latched\":false}}");
@@ -3554,9 +3581,9 @@ int main(void) {
         assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
         assert(pmu_batt_mv() == 4011u);
 
-        /* Below 100 %, Not charging on a cable stays Charging: the guest
+        /* Below 99 %, Not charging on a cable stays Charging: the guest
          * draws the bolt, not the Charged plug. */
-        write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Not charging\","
+        write_live_power_json("{\"battery\":{\"percent\":98,\"status\":\"Not charging\","
                               "\"charging\":false,\"full_latched\":false}}");
         poll_live_power();
         assert(pmu_i2c_read(0x4bu) == 0x07u);

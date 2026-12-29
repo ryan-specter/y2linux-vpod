@@ -161,9 +161,9 @@ static uint64_t chg_anim_start;
 
 /* Returns the next frame delay in ms: OSOS steps through the five native
  * charging frames at its measured 571 ms cadence (3 partial, full, empty). */
-static unsigned draw(const char *status, bool held, bool boot_ready, uint64_t now)
+static unsigned draw(const char *status, bool held, bool boot_ready, bool gauge_full, uint64_t now)
 {
-    bool full = !strcmp(status, "Full\n") || !strcmp(status, "Charged\n");
+    bool full = gauge_full || !strcmp(status, "Full\n") || !strcmp(status, "Charged\n");
     const char *title;
     int stage = IR_CHG_STATE_0, charged = 0, critical = 0;
     unsigned delay = 1000;
@@ -418,6 +418,7 @@ int main(void)
     power.show_until = milliseconds() + SCREEN_MS;
     for (;;) {
         uint64_t now = milliseconds();
+        int capacity = -1;
         if (now >= next_sample) {
             int source, voltage, battery_present;
             if (!read_number(SOURCE, &source)) {
@@ -429,6 +430,7 @@ int main(void)
                 good_voltage = good_voltage < 3 ? good_voltage + 1 : 3;
             else good_voltage = 0;
             if (read_text(BAT "status", status, sizeof(status))) strcpy(status, "Unknown\n");
+            (void)read_number(BAT "capacity", &capacity);
             if (fb < 0 && !display_open()) {
                 /* A late panel probe still gets a full initial display period. */
                 power.show_until = now + SCREEN_MS;
@@ -454,7 +456,7 @@ int main(void)
         bool held = power.pressed || now < power.hint_until;
         if (pixels && (now < power.show_until || power.pressed)) {
             if (!lit || now >= next_frame) {
-                unsigned delay = draw(status, held, good_voltage >= 3, now);
+                unsigned delay = draw(status, held, good_voltage >= 3, online > 0 && capacity >= 99, now);
                 next_frame = now + delay;
             }
             screen(true);
