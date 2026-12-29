@@ -1012,11 +1012,14 @@ static void test_jack_and_off(void) {
     /* The menu's FM row with the plug in presents it. The firmware's power
      * off does not take it away (a real remote stays attached), the frequency
      * the menu recorded survives, and the capture path follows the menu, not
-     * the tuner's power. A tune while the power is off fails. */
+     * the tuner's power; the runner's 200 ms guard closes the source when the
+     * tuner stays off. A tune while the power is off fails. */
     write_state("fm", "on\n87600\n");
+    write_state("fm-hw/power", "0\n");
     setenv("PODIUM_DOCK_JACK", "1", 1);
     dock_reset();
     dock_poll();
+    if (!dock_presented()) fail("the menu's FM row is on: no remote");
     if (!acc_present_wait()) fail("the menu's FM row is on: no capture path");
     if (!expect(0x00, 0x13, "IdentifyDeviceLingoes", data, &n)) return;
     guest_ack(0x00, 0x13);

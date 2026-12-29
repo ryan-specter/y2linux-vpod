@@ -1,0 +1,13 @@
+id = "voice-memos"
+name = "Voice Memos"
+description = "Shows the stock Voice Memos screen and its recording rows."
+version = "0.1.0"
+author = "Ryan Specter"
+license = "GPL-3.0-only"
+repository = "https://github.com/ryan-specter/y2linux-vpod"
+api = "2.12"
+category = "media"
+
+[[module]]
+name = "main"
+trigger = "always"

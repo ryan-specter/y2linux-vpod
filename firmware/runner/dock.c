@@ -334,6 +334,55 @@ static int dock_read_fm(int *power, unsigned *khz) {
 static int hw_written_power = -1;      /* what the host tuner last got */
 static unsigned hw_written_khz;
 
+/* Read the tuner's real power and frequency from the kernel. Returns 1 when
+ * the power file answered, 0 when it is absent (older kernel or a test). */
+static int dock_read_hw_fm(int *power, unsigned *khz) {
+    const char *env = getenv("PODIUM_FM_SYSFS");
+    char path[256], line[80];
+    FILE *f;
+    unsigned long k;
+
+    *power = 0;
+    *khz = 0;
+    if (!env || !*env) env = "/sys/devices/platform/18070000.connectivity/fm";
+    if (snprintf(path, sizeof path, "%s/power", env) >= (int)sizeof path) return 0;
+    f = fopen(path, "r");
+    if (!f) return 0;
+    if (!fgets(line, sizeof line, f)) {
+        fclose(f);
+        return 0;
+    }
+    fclose(f);
+    *power = strtol(line, NULL, 10) != 0;
+    if (!*power) return 1;
+    if (snprintf(path, sizeof path, "%s/frequency", env) >= (int)sizeof path) return 1;
+    f = fopen(path, "r");
+    if (!f) return 1;
+    if (fgets(line, sizeof line, f)) {
+        k = strtoul(line, NULL, 10);
+        if (k >= 87500ul && k <= 108000ul) *khz = (unsigned)k;
+    }
+    fclose(f);
+    return 1;
+}
+
+/* Keep the dock's view of the tuner in step with the kernel. Another owner
+ * (the extension's host power/tune, podium-radio-ctl, the Iridium player or
+ * an unplug) can change the tuner without going through this accessory, and
+ * the guest's SetTunerMode/SetTunerBand must see the real state. */
+static void dock_sync_hw_fm(void) {
+    int power;
+    unsigned khz;
+
+    if (!dock_read_hw_fm(&power, &khz)) return;
+    dock.power = power;
+    hw_written_power = power;
+    if (power && khz) {
+        dock.khz = khz;
+        hw_written_khz = khz;
+    }
+}
+
 static void dock_hw_fm(void) {
     const char *env = getenv("PODIUM_FM_SYSFS");
     char path[256], value[24];
@@ -998,6 +1047,7 @@ static void dock_ack_ok_then_seek_done(void) {
  * protocol; this accessory uses the unauthenticated option, so the device's
  * policy decides whether they arrive at all. */
 static void dock_tuner(uint8_t cmd, const uint8_t *d, unsigned n) {
+    dock_sync_hw_fm();
     if (!dock.identified) {
         dock.identified = 1;
         if (dock.phase == 2) dock.phase = 3;
@@ -1492,6 +1542,7 @@ void dock_poll(void) {
     dock.fm_power = dock_read_fm(&power, &khz);
     dock_role_poll();
     dock_sync_role(khz, host_owned, 1);
+    dock_sync_hw_fm();
     if (dock.presented && dock.phase == 0) dock_identify();
     dock_idps_steps(now);
     dock_read_rds();
