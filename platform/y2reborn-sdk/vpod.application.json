@@ -1,0 +1,32 @@
+{
+  "schema": "org.y2reborn.app/v0",
+  "id": "org.vpod.classic",
+  "name": "vPod",
+  "summary": "iPod Classic emulator",
+  "version": "0.1.0",
+  "exec": "/usr/lib/vpod/runner",
+  "host": "/usr/bin/vpod-host",
+  "runtime": "y2reborn-app",
+  "window": {
+    "mode": "application",
+    "width": 320,
+    "height": 240,
+    "resizable": true,
+    "fullscreen": false
+  },
+  "inputs": {
+    "wheel": ["up", "down", "select", "menu", "back", "left", "right", "play_pause"],
+    "touch": ["wheel_gesture_anywhere", "tap_select", "back_swipe"],
+    "keyboard": ["w", "a", "s", "d", "arrows", "enter", "space", "backspace", "escape"]
+  },
+  "capabilities": {
+    "required": ["display", "input"],
+    "optional": ["audio_out", "storage", "touch", "keyboard", "physical_wheel", "fm_radio", "microphone", "usb_role"]
+  },
+  "data": {
+    "state_dir": "/data/apps/vpod/state",
+    "release_dir": "/data/apps/vpod/releases",
+    "body_relpath": "firmware/guest/classic-2.0.5/reprise.bin",
+    "disk_env": "VPOD_DISK"
+  }
+}
