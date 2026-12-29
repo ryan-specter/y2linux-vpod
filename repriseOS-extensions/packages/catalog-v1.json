@@ -239,8 +239,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "y2-radio.rvx",
-            "sha256": "1fec75227075f7747033c2612354d8aa36b7056732fd6e3b39c82d3b973a78bf",
-            "size": 28140
+            "sha256": "ea6bc25866848d2b8bb67f1493000e81558306c3ae5f0f9ba286a714a3565ccd",
+            "size": 29216
           }
         }
       ]
