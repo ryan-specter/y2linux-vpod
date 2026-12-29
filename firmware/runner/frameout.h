@@ -21,6 +21,9 @@ void frameout_send(const uint8_t *pixels, uint32_t width, uint32_t height, uint3
 /* Write what waits, as far as the pipe takes it (housekeeping) */
 void frameout_poll(void);
 
+/* Wait up to ms for the pending frame to leave a small pipe (exit gate). */
+int frameout_drain(int ms);
+
 /* An event for the app: a message of FRAMEOUT_HEADER bytes only (magic
  * "IPE1", kind as 16 bit, value as 32 bit at offset 8). It goes after the
  * frame that is in the pipe. Without a reader it is dropped. */

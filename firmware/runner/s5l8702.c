@@ -811,24 +811,28 @@ static void mark_direct(uint8_t *direct, uint32_t start, uint32_t size) {
 void s5l8702_update_direct(uint8_t *direct, int page0_mapped) {
     (void)page0_mapped;
     memset(direct, 0, 1u << 16);
-    /* IRAM [0x2000, 0x40000) is always mmap'd at VA 0x2000..0x3ffff even when
-     * mmap_min_addr denies page 0 (< 0x2000). Mark the whole 256 KiB IRAM window
-     * direct; jit.c (is_direct/emit_check) and interp.c (is_direct) separately
-     * guard [0, PAGE0_END) whenever page 0 is not mapped. The host interpreter
-     * has no fixed mapping there at all: its accesses go through the backing
-     * store, so no block is direct. */
+    /* The host can access guest RAM at the same address only when the fixed
+     * mappings below 4 GiB succeeded. A host that falls back to movable
+     * backing store (macOS) must send every access through ram_ptr(). */
+    int fixed_dram = s5l.dram == (uint8_t *)(uintptr_t)S5L_DRAM_BASE;
+    int fixed_iram = s5l.iram == (uint8_t *)(uintptr_t)S5L_IRAM_BASE;
 #if defined(__arm__)
     mark_direct(direct, 0x0u, S5L_IRAM_SIZE);
 #endif
-    mark_direct(direct, S5L_DRAM_BASE, s5l.dram_size);
-    mark_direct(direct, S5L_DRAM_UNCACHED48, s5l.dram_size);
-    mark_direct(direct, S5L_DRAM_UNCACHED88, s5l.dram_size);
-    mark_direct(direct, S5L_IRAM_BASE, S5L_IRAM_SIZE);
-    mark_direct(direct, S5L_IRAM_UNCACHED40, S5L_IRAM_SIZE);
-    mark_direct(direct, S5L_IRAM_UNCACHED62, S5L_IRAM_SIZE);
+    if (fixed_dram) {
+        mark_direct(direct, S5L_DRAM_BASE, s5l.dram_size);
+        mark_direct(direct, S5L_DRAM_UNCACHED48, s5l.dram_size);
+        mark_direct(direct, S5L_DRAM_UNCACHED88, s5l.dram_size);
+    }
+    if (fixed_iram) {
+        mark_direct(direct, S5L_IRAM_BASE, S5L_IRAM_SIZE);
+        mark_direct(direct, S5L_IRAM_UNCACHED40, S5L_IRAM_SIZE);
+        mark_direct(direct, S5L_IRAM_UNCACHED62, S5L_IRAM_SIZE);
+    }
     s5l.direct = direct;
-    for (int i = 0; i < s5l.n_alias; i++)
-        if (s5l.alias[i].native) mark_direct(direct, s5l.alias[i].va, 0x100000u);
+    if (fixed_dram)
+        for (int i = 0; i < s5l.n_alias; i++)
+            if (s5l.alias[i].native) mark_direct(direct, s5l.alias[i].va, 0x100000u);
 }
 
 /* Whether a 1 MB virtual section overlaps a window this machine always maps

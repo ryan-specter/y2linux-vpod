@@ -14,7 +14,9 @@
 #define _GNU_SOURCE
 #include "runner.h"
 #include "machine.h"
+#ifdef __linux__
 #include <linux/fs.h>
+#endif
 #include <sys/ioctl.h>
 #include "dev.h"
 #include "disk_extent.h"
@@ -42,7 +44,11 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <sys/mount.h>
+#else
 #include <sys/statfs.h>
+#endif
 #include <sys/statvfs.h>
 
 #ifndef RUNNER_TMP
@@ -376,11 +382,13 @@ uint64_t mach_disk_sectors(void) {
     if (mach_disk_fd() >= 0 && fstat(mach_disk_fd(), &st) == 0) {
         /* A partition or whole disk (the vPod drive on the microSD) has no
          * file size; the block layer reports its byte size instead. */
+#ifdef __linux__
         if (S_ISBLK(st.st_mode)) {
             uint64_t bytes = 0;
             if (ioctl(mach_disk_fd(), BLKGETSIZE64, &bytes) == 0) return bytes / 512;
             return 0;
         }
+#endif
         return (uint64_t)st.st_size / 512;
     }
     return 0;

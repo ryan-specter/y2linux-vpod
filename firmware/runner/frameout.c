@@ -180,6 +180,15 @@ void frameout_poll(void) {
     flush();
 }
 
+int frameout_drain(int ms) {
+    for (int waited = 0; waited <= ms; waited++) {
+        flush();
+        if (g_fd < 0 || (g_cur.off == g_cur.len && g_next.len == 0)) return 1;
+        usleep(1000);
+    }
+    return 0;
+}
+
 static void queue_event(uint32_t kind, uint32_t value) {
     if (g_n_events == MAX_EVENTS) return;           /* the reader is slow: drop */
     uint8_t *e = g_events[g_n_events++];
