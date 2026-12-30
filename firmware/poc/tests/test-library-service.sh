@@ -9,13 +9,19 @@
 #
 # Usage: sh firmware/poc/tests/test-library-service.sh
 set -eu
+# 32-bit ARMv7 hosts (the Y1/Y2): build with the product runner's Cortex-A7
+# NEON/VFPv4 flags; tests also use 64-bit file offsets like the product build.
+arm_flags=""
+case $(uname -m) in
+    armv7*|armv8l) arm_flags="-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -marm" ;;
+esac
 
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-cc -std=gnu99 -O2 -Wall -Wextra -o "$tmp/podium-library" "$here/../podium-library.c" \
+cc $arm_flags -D_FILE_OFFSET_BITS=64 -std=gnu99 -O2 -Wall -Wextra -o "$tmp/podium-library" "$here/../podium-library.c" \
     || fail "builder did not compile"
 
 # A real WAV in each half of the library: the free-range Music folder and the

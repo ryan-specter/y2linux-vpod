@@ -14,6 +14,12 @@
 # d down, b/end Back) and frames land in PODIUM_RADIO_TEST, so no panel,
 # radio or input device is needed. Runs on Linux (the page uses linux/input.h).
 set -eu
+# 32-bit ARMv7 hosts (the Y1/Y2): build with the product runner's Cortex-A7
+# NEON/VFPv4 flags; tests also use 64-bit file offsets like the product build.
+arm_flags=""
+case $(uname -m) in
+    armv7*|armv8l) arm_flags="-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -marm" ;;
+esac
 here=$(cd "$(dirname "$0")" && pwd)
 poc=$(cd "$here/.." && pwd)
 tmp=$(mktemp -d)
@@ -21,7 +27,7 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
 
-cc -O2 -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 -I"$poc" \
+cc $arm_flags -O2 -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 -I"$poc" \
     -o "$tmp/podium-radio" "$poc/podium-radio.c" -lm -lpthread ||
     fail "podium-radio does not build on the host"
 

@@ -8,6 +8,12 @@
 #
 # Usage: sh firmware/poc/tests/test-patches.sh
 set -eu
+# 32-bit ARMv7 hosts (the Y1/Y2): build with the product runner's Cortex-A7
+# NEON/VFPv4 flags; tests also use 64-bit file offsets like the product build.
+arm_flags=""
+case $(uname -m) in
+    armv7*|armv8l) arm_flags="-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -marm" ;;
+esac
 
 here=$(cd "$(dirname "$0")" && pwd)
 poc="$here/.."
@@ -17,7 +23,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-cc -O2 -Wall -Wextra -Werror -I"$root/firmware/runner" \
+cc $arm_flags -D_FILE_OFFSET_BITS=64 -O2 -Wall -Wextra -Werror -I"$root/firmware/runner" \
     -o "$tmp/test-patches" "$poc/test-patches.c" "$root/firmware/runner/image_patch.c" ||
     fail "test-patches does not build"
 

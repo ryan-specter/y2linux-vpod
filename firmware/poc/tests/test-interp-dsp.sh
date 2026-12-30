@@ -11,6 +11,12 @@
 # there. SMULWB was once run as SMLAWB with r0, and SMULTB as a W form: every
 # blended pixel of Spore Origins had the wrong colour. Needs a Linux host (the runner's build target); runs on any CPU.
 set -eu
+# 32-bit ARMv7 hosts (the Y1/Y2): build with the product runner's Cortex-A7
+# NEON/VFPv4 flags; tests also use 64-bit file offsets like the product build.
+arm_flags=""
+case $(uname -m) in
+    armv7*|armv8l) arm_flags="-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -marm" ;;
+esac
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$ROOT/firmware/runner"
 tmp=$(mktemp -d)
@@ -106,6 +112,6 @@ srcs="acc.c armemu.c cable.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c
       dram_backing.c frameout.c hle.c hostprof.c image_patch.c interp.c jit.c jobs.c machine.c media.c
       privtrap.c pv.c rb_root.c s5l8702.c uartc.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c
       usb_role.c vcpu.c vdisk.c video.c"
-cc -O1 -std=gnu99 -D_FILE_OFFSET_BITS=64 -I. -o "$tmp/t" "$tmp/t.c" $srcs -lpthread -lm \
+cc $arm_flags -O1 -std=gnu99 -D_FILE_OFFSET_BITS=64 -I. -o "$tmp/t" "$tmp/t.c" $srcs faad/*.o -lpthread -lm \
     >"$tmp/build.log" 2>&1 || { tail -8 "$tmp/build.log"; echo "test-interp-dsp: FAIL - build"; exit 1; }
 "$tmp/t"

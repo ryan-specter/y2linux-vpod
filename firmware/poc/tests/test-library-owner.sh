@@ -4,6 +4,12 @@
 #
 # Usage: sh firmware/poc/tests/test-library-owner.sh
 set -eu
+# 32-bit ARMv7 hosts (the Y1/Y2): build with the product runner's Cortex-A7
+# NEON/VFPv4 flags; tests also use 64-bit file offsets like the product build.
+arm_flags=""
+case $(uname -m) in
+    armv7*|armv8l) arm_flags="-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -marm" ;;
+esac
 
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
@@ -67,7 +73,7 @@ IRIDIUM_LIBRARY_GUEST_STOPPED=1 sync >/dev/null ||
 rm -f "$tmp/emu"
 
 # --contains is how a queued song is acknowledged: only an indexed path counts.
-cc -std=gnu99 -O2 -Wall -Wextra -o "$tmp/podium-library.bin" "$here/../podium-library.c" \
+cc $arm_flags -D_FILE_OFFSET_BITS=64 -std=gnu99 -O2 -Wall -Wextra -o "$tmp/podium-library.bin" "$here/../podium-library.c" \
     || fail "builder did not compile"
 python3 - "$tmp/mnt" <<'PY'
 import math, os, struct, sys, wave
