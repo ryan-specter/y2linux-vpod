@@ -74,23 +74,32 @@ sends the runner's hold toggle and stops wheel input reaching the guest.
   event. Key repeat is ignored, so one key press moves one item.
 - `A`/`D` or Left/Right: previous/next; `Enter`: select; `Space`: play/pause;
   `Backspace`/`Escape`: Menu/Back; `H`: hold switch; `Q`: quit.
+- Right-click anywhere (or press `F10`) to open the in-window **Quick Menu**
+  (Resume, Switch System, Mode: Performance/Accurate, Hold, Theme: Light/Dark,
+  Developer Menu in Store builds, Quit).
 - Drag the glass toolbar to move the borderless window; `X` closes it.
-- System selector pill cycles RepriseOS / OSOS / Rockbox / PodBox / RockPod;
-  mode pill switches Performance / Accurate.
+- System selector pill cycles RepriseOS / OSOS / Rockbox / PodBox / RockPod
+  (Rockbox-family only when `VPOD_STORE_BUILD=1` / `STORE_BUILD=1`, showing the
+  `"Rockbox UI Simulator"` title and Developer Menu); mode pill switches
+  Performance / Accurate (`VPOD_EMU_MODE=performance|accurate` + `VPOD_MODE`).
+- `EVENT_BACKLIGHT` keeps desktop simulated backlight at 100% and draws a
+  `BACKLIGHT LOW` hint when guest backlight is `<= 8/32`.
 
 ## Engine
 
-On x86_64 and arm64 Linux hosts the portable interpreter (`interp.c`) is the
-current engine. On 32-bit ARM Linux hosts the existing ARM32 native/JIT path
-is available when the host permits executable guest mappings.
+On x86_64 and arm64 Linux hosts the shared runner selects the host JIT where
+permitted or falls back to the portable interpreter (`interp.c`). On 32-bit ARM
+Linux hosts the existing ARM32 native/JIT path is available when the host
+permits executable guest mappings.
 
 ## Verification
 
-- Built and passed `./vpod-host --self-test` on the host compiler for both
-  auto-detected and forced `VPOD_THEME=light|dark`, including palette
-  contrast, left-toolbar hold layout, absolute wheel angle mapping, and
-  folder-drive resolution.
-- SDL2 build compiled on macOS with Homebrew SDL2 headers.
-- Not verified live on a Linux desktop in this pass: SSH to `iridium-linux`
-  timed out and `linux-local` was unavailable; Wayland/X11 live window
-  materials and PipeWire/ALSA playback still need a run on a Linux desktop.
+- Built and passed `./vpod-host --self-test` with `-Wall -Wextra -Werror` on
+  macOS `clang`, Docker `vpod-build:latest` (`gcc`), and Docker `vpod-arm:latest`
+  (`arm-linux-gnueabihf-gcc`) for default, `VPOD_THEME=light`, `VPOD_THEME=dark`,
+  and `VPOD_STORE_BUILD=1` (covering palette contrast, left-toolbar Hold layout,
+  absolute wheel angle mapping, folder-drive resolution, Quick Menu overlay
+  rendering/toggling, store-build filtering, and safe sync arg validation).
+- Not verified live on a Linux desktop in this pass: Wayland/X11 live SDL2
+  window materials and PipeWire/ALSA playback still need a run on a Linux
+  desktop.

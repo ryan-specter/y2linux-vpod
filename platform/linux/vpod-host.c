@@ -37,7 +37,15 @@
 #include <unistd.h>
 
 #ifdef VPOD_USE_SDL2
+#if defined(__has_include)
+#if __has_include(<SDL2/SDL.h>)
 #include <SDL2/SDL.h>
+#else
+#include <SDL.h>
+#endif
+#else
+#include <SDL2/SDL.h>
+#endif
 #endif
 #ifdef VPOD_USE_GTK4
 #include <gtk/gtk.h>
@@ -53,6 +61,10 @@
 #define EVENT_VOLUME     2u
 #define EVENT_BACKLIGHT  3u
 #define EVENT_AUDIO_RATE 5u
+
+#ifndef VPOD_STORE_BUILD
+#define VPOD_STORE_BUILD 0
+#endif
 
 #define PI_D     3.14159265358979323846
 
@@ -113,7 +125,11 @@ typedef struct {
     uint32_t       caps;
     VpodSystem     system;
     int            accurate_mode; /* 0 = Performance (default), 1 = Accurate */
+    int            store_build;   /* 1 = Rockbox UI Simulator store flavour */
+    int            dev_unlocked;  /* 1 = firmware zip installed via Developer Menu */
     int            hold_on;
+    int            quick_menu_open;
+    int            quick_menu_sel;
     int            backlight_level;
     int            running;
     int            has_frame;
@@ -170,11 +186,78 @@ typedef struct {
 
 static HostState g_host;
 
-#ifdef VPOD_USE_SDL2
 static int in_rect(VRect r, int x, int y) {
     return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
-#endif
+
+static int is_store_build(void) {
+    const char *env = getenv("VPOD_STORE_BUILD");
+    if (env && *env) return (strcmp(env, "1") == 0 || strcasecmp(env, "true") == 0);
+    return VPOD_STORE_BUILD != 0;
+}
+
+static int system_allowed(const HostState *h, VpodSystem s) {
+    if (!h->store_build || h->dev_unlocked) return 1;
+    return s != SYS_REPRISE && s != SYS_OSOS;
+}
+
+static void cycle_system(HostState *h) {
+    for (int step = 1; step <= SYS_COUNT; step++) {
+        VpodSystem cand = (VpodSystem)((h->system + step) % SYS_COUNT);
+        if (system_allowed(h, cand)) {
+            h->system = cand;
+            return;
+        }
+    }
+}
+
+static int is_safe_shell_arg(const char *s) {
+    if (!s || !*s) return 0;
+    for (size_t i = 0; s[i]; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7f || c == '"' || c == '\'' || c == '`' ||
+            c == '$' || c == ';' || c == '|' || c == '&' || c == '<' || c == '>') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int quick_menu_count(const HostState *h) {
+    return h->store_build ? 7 : 6;
+}
+
+static VRect quick_menu_rect(const HostState *h) {
+    return (VRect){ h->screen_rect.x + 12, h->screen_rect.y + 10,
+                    PANEL_W - 24, PANEL_H - 20 };
+}
+
+static VRect quick_menu_row_rect(const HostState *h, int idx) {
+    VRect card = quick_menu_rect(h);
+    int row_h = h->store_build ? 24 : 28;
+    return (VRect){ card.x + 10, card.y + 32 + idx * row_h, card.w - 20, row_h - 4 };
+}
+
+static void quick_menu_label(const HostState *h, int idx, char *buf, size_t cap) {
+    int quit_idx = quick_menu_count(h) - 1;
+    if (idx == 0) {
+        snprintf(buf, cap, "RESUME");
+    } else if (idx == 1) {
+        snprintf(buf, cap, "SYS: %s", SYS_NAMES[h->system]);
+    } else if (idx == 2) {
+        snprintf(buf, cap, "MODE: %s", h->accurate_mode ? "ACCURATE" : "PERF");
+    } else if (idx == 3) {
+        snprintf(buf, cap, "HOLD: %s", h->hold_on ? "ON" : "OFF");
+    } else if (idx == 4) {
+        snprintf(buf, cap, "THEME: %s", h->theme_target ? "DARK" : "LIGHT");
+    } else if (h->store_build && idx == 5) {
+        snprintf(buf, cap, "DEV: %s", h->dev_unlocked ? "UNLOCKED" : "INSTALL ZIP");
+    } else if (idx == quit_idx) {
+        snprintf(buf, cap, "QUIT");
+    } else {
+        buf[0] = '\0';
+    }
+}
 
 static uint32_t argb(uint8_t a, uint8_t r, uint8_t g, uint8_t b) {
     return ((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
@@ -657,7 +740,8 @@ static void init_state(HostState *h) {
     /* Absent hardware (FM radio, raw USB gadget) stays inactive on desktop */
     h->caps = VPOD_CAP_DISPLAY | VPOD_CAP_TOUCH_WHEEL | VPOD_CAP_KEYBOARD |
               VPOD_CAP_AUDIO_OUT | VPOD_CAP_STORAGE;
-    h->system = SYS_REPRISE;
+    h->store_build = is_store_build();
+    h->system = h->store_build ? SYS_ROCKBOX : SYS_REPRISE;
     h->accurate_mode = 0;
     h->audio_rate_hz = 44100;
     h->audio_gain = 1.0f;
@@ -864,6 +948,27 @@ static void render_shell(HostState *h) {
                   1, argb(255, 255, 220, 120), PANEL_W);
     }
 
+    /* Right-click Quick Menu overlay rendered inside the display frame */
+    if (h->quick_menu_open) {
+        VRect card = quick_menu_rect(h);
+        fill_round_rect_grad(h->canvas, card, 10,
+                             p->c[P_GLASS_TOP], p->c[P_GLASS_BOT], p->c[P_ACCENT]);
+        draw_text(h->canvas, h->store_build ? "ROCKBOX QUICK MENU" : "QUICK MENU",
+                  card.x, card.y + 10, 1, p->c[P_TEXT], card.w);
+        int count = quick_menu_count(h);
+        for (int i = 0; i < count; i++) {
+            VRect row = quick_menu_row_rect(h, i);
+            int sel = (i == h->quick_menu_sel);
+            uint32_t bg_top = sel ? p->c[P_ACCENT] : p->c[P_PILL_TOP];
+            uint32_t bg_bot = sel ? p->c[P_ACCENT] : p->c[P_PILL_BOT];
+            uint32_t fg = sel ? argb(255, 255, 255, 255) : p->c[P_PILL_TEXT];
+            fill_round_rect_grad(h->canvas, row, 6, bg_top, bg_bot, p->c[P_PILL_EDGE]);
+            char lbl[48];
+            quick_menu_label(h, i, lbl, sizeof lbl);
+            draw_text(h->canvas, lbl, row.x + 8, row.y + (row.h - 7) / 2, 1, fg, 0);
+        }
+    }
+
     /* Click wheel with the native material look of the active theme */
     fill_circle_grad(h->canvas, h->wheel_cx, h->wheel_cy, h->wheel_r,
                      p->c[P_WHEEL_TOP], p->c[P_WHEEL_BOT], p->c[P_WHEEL_EDGE]);
@@ -934,6 +1039,8 @@ static int has_cap(const HostState *h, uint32_t cap) {
 static int ext_run(const char *tool, const char *verb, const char *arg, char *out, size_t cap) {
     if (!tool || !verb || !out || cap == 0) return -1;
     out[0] = '\0';
+    if (!is_safe_shell_arg(tool) || !is_safe_shell_arg(verb)) return -1;
+    if (arg && *arg && !is_safe_shell_arg(arg)) return -1;
     char cmd[1024];
     if (arg && *arg) snprintf(cmd, sizeof cmd, "\"%s\" %s \"%s\" 2>/dev/null", tool, verb, arg);
     else             snprintf(cmd, sizeof cmd, "\"%s\" %s 2>/dev/null", tool, verb);
@@ -945,16 +1052,20 @@ static int ext_run(const char *tool, const char *verb, const char *arg, char *ou
 }
 
 static int sync_folder_to_itunesdb(const HostState *h, const char *src_dir, const char *mount_dir) {
-    if (!src_dir || !*src_dir || !mount_dir || !*mount_dir) return -1;
-    char cmd[1024];
+    if (!is_safe_shell_arg(src_dir) || !is_safe_shell_arg(mount_dir) ||
+        !is_safe_shell_arg(h->tools_dir)) {
+        return -1;
+    }
+    char cmd[1536];
     snprintf(cmd, sizeof cmd,
+             "mkdir -p \"%s/iPod_Control/Music/F00\" \"%s/iPod_Control/iTunes\" && "
              "for f in \"%s\"/*.mp3 \"%s\"/*.m4a; do "
              "[ -f \"$f\" ] || continue; b=$(basename \"$f\"); "
-             "mkdir -p \"%s/iPod_Control/Music/F00\" && cp \"$f\" \"%s/iPod_Control/Music/F00/$b\" && "
+             "cp \"$f\" \"%s/iPod_Control/Music/F00/$b\" && "
              "python3 \"%s/itunesdb-add-track.py\" \"%s/iPod_Control/iTunes/iTunesDB\" "
              "\"%s/iPod_Control/Music/F00/$b\" \"$b\" \"Synced\" \":iPod_Control:Music:F00:$b\"; "
              "done",
-             src_dir, src_dir, mount_dir, mount_dir, h->tools_dir, mount_dir, mount_dir);
+             mount_dir, mount_dir, src_dir, src_dir, mount_dir, h->tools_dir, mount_dir, mount_dir);
     return system(cmd);
 }
 
@@ -1083,8 +1194,10 @@ static int start_runner(HostState *h) {
         dup2(out_p[1], STDOUT_FILENO);
         close(in_p[0]); close(in_p[1]);
         close(out_p[0]); close(out_p[1]);
+        const char *mode_str = h->accurate_mode ? "accurate" : "performance";
         setenv("VPOD_MACHINE", "classic", 1);
-        setenv("VPOD_MODE", h->accurate_mode ? "accurate" : "performance", 1);
+        setenv("VPOD_EMU_MODE", mode_str, 1);
+        setenv("VPOD_MODE", mode_str, 1);
         setenv("VPOD_CLASSIC_RAM_MB", h->accurate_mode ? "64" : "96", 1);
         setenv("FRAMES_FIFO", fifo_buf, 1);
         setenv("AUDIO_OUT", "-", 1);
@@ -1108,6 +1221,37 @@ static int start_runner(HostState *h) {
     return 0;
 }
 
+/* Execute the selected Quick Menu row. Returns 1 when Quit is requested. */
+static int quick_menu_activate(HostState *h, int idx, int restart_runner) {
+    int quit_idx = quick_menu_count(h) - 1;
+    if (idx == 0) {
+        h->quick_menu_open = 0;
+    } else if (idx == 1) {
+        cycle_system(h);
+        if (restart_runner) start_runner(h);
+    } else if (idx == 2) {
+        h->accurate_mode = !h->accurate_mode;
+        if (restart_runner) start_runner(h);
+    } else if (idx == 3) {
+        h->hold_on = !h->hold_on;
+        send_key(h, 'H');
+    } else if (idx == 4) {
+        h->theme_target = !h->theme_target;
+        h->theme_dark = h->theme_target;
+    } else if (h->store_build && idx == 5) {
+        const char *zip = getenv("VPOD_FIRMWARE_ZIP");
+        if (zip && *zip) {
+            char out[512];
+            if (ext_run(h->catalog_tool, "install-firmware", zip, out, sizeof out) == 0)
+                h->dev_unlocked = 1;
+        }
+    } else if (idx == quit_idx) {
+        h->quick_menu_open = 0;
+        return 1;
+    }
+    return 0;
+}
+
 static int run_self_test(void) {
     init_state(&g_host);
     /* Verify IPF1 RGB565 decode (pure red 0xF800) */
@@ -1127,9 +1271,9 @@ static int run_self_test(void) {
     if (has_cap(&g_host, VPOD_CAP_FM_RADIO)) return 5;
     if (has_cap(&g_host, VPOD_CAP_USB_ROLE)) return 6;
 
-    /* Verify mode toggle default = Performance */
+    /* Verify mode toggle default = Performance and store vs direct default system */
     if (g_host.accurate_mode != 0) return 7;
-    if (g_host.system != SYS_REPRISE) return 8;
+    if (g_host.system != (g_host.store_build ? SYS_ROCKBOX : SYS_REPRISE)) return 8;
 
     /* Theme legibility and material consistency in both modes. */
     for (int dark = 0; dark <= 1; dark++) {
@@ -1174,9 +1318,38 @@ static int run_self_test(void) {
     rmdir("/tmp/vpod-host-selftest-drive");
     if (!drive_ok) return 25;
 
-    printf("vpod-host self-test: PASS (shell=%dx%d, system=%s, mode=%s, theme=%s, hold=left, wheel=absolute, drive=folder)\n",
+    /* Quick Menu overlay geometry, rendering, and action toggling */
+    g_host.quick_menu_open = 1;
+    g_host.quick_menu_sel = 2; /* MODE row */
+    render_shell(&g_host);
+    VRect qm_card = quick_menu_rect(&g_host);
+    VRect qm_row2 = quick_menu_row_rect(&g_host, 2);
+    if (!in_rect(qm_card, qm_row2.x + 2, qm_row2.y + 2)) return 26;
+    if (quick_menu_activate(&g_host, 2, 0) != 0 || g_host.accurate_mode != 1) return 27;
+    if (quick_menu_activate(&g_host, 2, 0) != 0 || g_host.accurate_mode != 0) return 28;
+    if (quick_menu_activate(&g_host, quick_menu_count(&g_host) - 1, 0) != 1) return 29;
+    if (g_host.quick_menu_open != 0) return 30;
+
+    /* Store build filtering skips proprietary Apple firmware targets */
+    if (g_host.store_build && !g_host.dev_unlocked) {
+        VpodSystem first = g_host.system;
+        for (int k = 0; k < SYS_COUNT; k++) {
+            cycle_system(&g_host);
+            if (g_host.system == SYS_REPRISE || g_host.system == SYS_OSOS) return 31;
+        }
+        g_host.system = first;
+    }
+
+    /* Shell safety check for sync/extension paths */
+    if (!is_safe_shell_arg("/home/user/Music/vPod") || is_safe_shell_arg("bad;rm -rf /") ||
+        is_safe_shell_arg("bad$(id)")) {
+        return 32;
+    }
+
+    printf("vpod-host self-test: PASS (shell=%dx%d, system=%s, mode=%s, store=%d, theme=%s, hold=left, wheel=absolute, quickmenu=ok, drive=folder)\n",
            WIN_W, WIN_H, SYS_NAMES[g_host.system],
            g_host.accurate_mode ? "accurate" : "performance",
+           g_host.store_build,
            g_host.theme_dark ? "dark" : "light");
     return 0;
 }
@@ -1192,7 +1365,8 @@ static void print_usage(void) {
            "Environment:\n"
            "  VPOD_FOLDER=DIR         host folder used as the FAT32 iPod drive\n"
            "  VPOD_DISK=FILE.img      legacy disk image fallback\n"
-           "  VPOD_THEME=light|dark   override automatic GTK/Plasma detection\n");
+           "  VPOD_THEME=light|dark   override automatic GTK/Plasma detection\n"
+           "  VPOD_STORE_BUILD=1      Rockbox UI Simulator store flavour\n");
 }
 
 #ifdef VPOD_USE_SDL2
@@ -1208,7 +1382,8 @@ static int run_sdl2_ui(HostState *h) {
         fprintf(stderr, "vpod-host: SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
-    SDL_Window *win = SDL_CreateWindow("vPod", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+    const char *win_title = h->store_build ? "Rockbox UI Simulator" : "vPod";
+    SDL_Window *win = SDL_CreateWindow(win_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                        WIN_W, WIN_H, SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI);
     SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
@@ -1239,6 +1414,26 @@ static int run_sdl2_ui(HostState *h) {
             if (ev.type == SDL_QUIT) { quit = 1; break; }
             if (ev.type == SDL_KEYDOWN) {
                 if (ev.key.repeat) continue; /* one key press = one step */
+                if (h->quick_menu_open) {
+                    int n = quick_menu_count(h);
+                    switch (ev.key.keysym.sym) {
+                    case SDLK_w: case SDLK_UP:
+                        h->quick_menu_sel = (h->quick_menu_sel + n - 1) % n;
+                        break;
+                    case SDLK_s: case SDLK_DOWN:
+                        h->quick_menu_sel = (h->quick_menu_sel + 1) % n;
+                        break;
+                    case SDLK_RETURN: case SDLK_SPACE:
+                        if (quick_menu_activate(h, h->quick_menu_sel, 1)) quit = 1;
+                        break;
+                    case SDLK_ESCAPE: case SDLK_BACKSPACE: case SDLK_F10:
+                        h->quick_menu_open = 0;
+                        break;
+                    case SDLK_q: quit = 1; break;
+                    default: break;
+                    }
+                    continue;
+                }
                 switch (ev.key.keysym.sym) {
                 case SDLK_w: case SDLK_UP:    send_key(h, 'q'); break;
                 case SDLK_s: case SDLK_DOWN:  send_key(h, 'e'); break;
@@ -1248,10 +1443,12 @@ static int run_sdl2_ui(HostState *h) {
                 case SDLK_SPACE:              send_key(h, 'P'); break;
                 case SDLK_BACKSPACE: case SDLK_ESCAPE: send_key(h, 'M'); break;
                 case SDLK_h:                  h->hold_on = !h->hold_on; send_key(h, 'H'); break;
+                case SDLK_F10:                h->quick_menu_open = 1; h->quick_menu_sel = 0; break;
                 case SDLK_q: quit = 1; break;
                 default: break;
                 }
             } else if (ev.type == SDL_KEYUP) {
+                if (h->quick_menu_open) continue;
                 switch (ev.key.keysym.sym) {
                 case SDLK_a: case SDLK_LEFT:  send_key(h, 'b'); break;
                 case SDLK_d: case SDLK_RIGHT: send_key(h, 'f'); break;
@@ -1264,9 +1461,36 @@ static int run_sdl2_ui(HostState *h) {
                 int dir = ev.wheel.y > 0 ? 'q' : (ev.wheel.y < 0 ? 'e' : 0);
                 if (!dir && ev.wheel.preciseY != 0.0f)
                     dir = ev.wheel.preciseY > 0 ? 'q' : 'e';
+                if (h->quick_menu_open && dir) {
+                    int n = quick_menu_count(h);
+                    h->quick_menu_sel = (dir == 'q') ? (h->quick_menu_sel + n - 1) % n
+                                                     : (h->quick_menu_sel + 1) % n;
+                    continue;
+                }
                 if (dir) send_key(h, (unsigned char)dir);
+            } else if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_RIGHT) {
+                h->quick_menu_open = !h->quick_menu_open;
+                h->quick_menu_sel = 0;
+                if (h->dragging_wheel && h->wheel_moved) send_key(h, '&');
+                h->dragging_wheel = 0; h->wheel_moved = 0; h->show_touch = 0; h->press_sector = 0;
             } else if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT) {
                 int x = ev.button.x, y = ev.button.y;
+                if (h->quick_menu_open) {
+                    VRect card = quick_menu_rect(h);
+                    if (!in_rect(card, x, y)) {
+                        h->quick_menu_open = 0;
+                    } else {
+                        int n = quick_menu_count(h);
+                        for (int r = 0; r < n; r++) {
+                            if (in_rect(quick_menu_row_rect(h, r), x, y)) {
+                                h->quick_menu_sel = r;
+                                if (quick_menu_activate(h, r, 1)) quit = 1;
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if (in_rect(h->btn_close, x, y)) { quit = 1; break; }
                 if (in_rect(h->btn_hold, x, y)) {
                     h->hold_on = !h->hold_on;
@@ -1278,7 +1502,7 @@ static int run_sdl2_ui(HostState *h) {
                     continue;
                 }
                 if (in_rect(h->btn_sys, x, y)) {
-                    h->system = (VpodSystem)((h->system + 1) % SYS_COUNT);
+                    cycle_system(h);
                     start_runner(h);
                     continue;
                 }

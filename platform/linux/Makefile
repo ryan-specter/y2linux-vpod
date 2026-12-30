@@ -10,6 +10,10 @@ CFLAGS  += -DVPOD_USE_SDL2 $(SDL2_CFLAGS)
 LDFLAGS += $(SDL2_LIBS)
 endif
 
+ifeq ($(STORE_BUILD),1)
+CFLAGS  += -DVPOD_STORE_BUILD=1
+endif
+
 .PHONY: all clean test
 all: vpod-host
 
@@ -20,6 +24,7 @@ test: vpod-host
 	./vpod-host --self-test
 	VPOD_THEME=light ./vpod-host --self-test
 	VPOD_THEME=dark ./vpod-host --self-test
+	VPOD_STORE_BUILD=1 ./vpod-host --self-test
 
 clean:
 	rm -f vpod-host
