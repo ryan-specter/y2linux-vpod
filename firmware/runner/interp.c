@@ -56,6 +56,7 @@ struct ictx {
     struct arm_cpu *c;
     uint32_t pc;                    /* the instruction that executes */
     int slow;
+    int trace;                      /* one of the optional watch modes is on */
 };
 
 /* 1 if the host can access [a, a + size) at the same address */
@@ -64,20 +65,95 @@ static inline int is_direct(const uint8_t *direct, uint32_t a, uint32_t size) {
     return (a & 0xffffu) <= 0x10000u - size || direct[(a + size - 1) >> 16];
 }
 
-static inline uint32_t host_read(uint32_t a, int size) {
-    const void *p = (const void *)(uintptr_t)a;
-    if (size == 1) return *(const uint8_t *)p;
+static inline uint32_t ptr_read(const uint8_t *p, int size) {
+    if (size == 1) return *p;
     if (size == 2) { uint16_t h; memcpy(&h, p, 2); return h; }
     uint32_t w;
     memcpy(&w, p, 4);
     return w;
 }
 
-static inline void host_write(uint32_t a, int size, uint32_t v) {
-    void *p = (void *)(uintptr_t)a;
-    if (size == 1) *(uint8_t *)p = (uint8_t)v;
+static inline void ptr_write(uint8_t *p, int size, uint32_t v) {
+    if (size == 1) *p = (uint8_t)v;
     else if (size == 2) { uint16_t h = (uint16_t)v; memcpy(p, &h, 2); }
     else memcpy(p, &v, 4);
+}
+
+/* One host pointer per 64 KiB guest page. This replaces the linear scan of
+ * the backing-store windows on every fetch, load and store. Direct pages
+ * point at the guest address itself; backing-store pages point into the
+ * movable host allocation. A hole or a partial page stays zero and takes
+ * the bus slow path, exactly as the old per-access bounds test did. */
+static uintptr_t g_ram_lut[1u << 16];
+static const uint8_t *g_lut_direct;
+static const struct interp_ram *g_lut_ram;
+static int g_lut_nram;
+static uint32_t g_lut_gen;
+static int g_lut_ready;
+
+static void ram_lut_rebuild(const struct interp_env *env) {
+    memset(g_ram_lut, 0, sizeof g_ram_lut);
+    if (env->direct) {
+        for (uint32_t p = 0; p < (1u << 16); p++)
+            if (env->direct[p] && (p != 0 || mach_page0()))
+                g_ram_lut[p] = (uintptr_t)p << 16;
+    }
+    if (env->ram) {
+        for (int i = 0; i < env->n_ram; i++) {
+            const struct interp_ram *r = &env->ram[i];
+            uint64_t start = r->addr, end = start + r->size;
+            for (uint64_t a = (start + 0xffffull) & ~0xffffull;
+                 a + 0x10000ull <= end; a += 0x10000ull) {
+                uint32_t p = (uint32_t)(a >> 16);
+                if (!g_ram_lut[p])
+                    g_ram_lut[p] = (uintptr_t)(r->host + (a - start));
+            }
+        }
+    }
+    g_lut_direct = env->direct;
+    g_lut_ram = env->ram;
+    g_lut_nram = env->n_ram;
+    g_lut_gen = s5l8702_enabled() ? s5l8702_ram_gen() : 0u;
+    g_lut_ready = 1;
+}
+
+static inline void ram_lut_ensure(const struct interp_env *env) {
+    uint32_t gen = s5l8702_enabled() ? s5l8702_ram_gen() : 0u;
+    if (__builtin_expect(g_lut_ready && env->direct == g_lut_direct &&
+                         env->ram == g_lut_ram && env->n_ram == g_lut_nram &&
+                         gen == g_lut_gen, 1))
+        return;
+    ram_lut_rebuild(env);
+}
+
+static inline uint8_t *lut_ptr(uint32_t a, uint32_t size) {
+    uintptr_t base = g_ram_lut[a >> 16];
+    uint32_t off = a & 0xffffu;
+    if (__builtin_expect(!base || off + size > 0x10000u, 0)) return NULL;
+    return (uint8_t *)base + off;
+}
+
+/* A contiguous guest range (LDM/STM) starts only when every page it touches
+ * has a consecutive host page in the LUT. */
+static inline uint8_t *fast_ram_range(uint32_t a, uint32_t len) {
+    if (!len) return NULL;
+    uint32_t off = a & 0xffffu;
+    if (off + len <= 0x10000u) return lut_ptr(a, len);
+    uint64_t end = (uint64_t)a + len;
+    if (end > 0x100000000ull) return NULL;
+    uint32_t first = a >> 16, last = (uint32_t)((end - 1u) >> 16);
+    uintptr_t base = g_ram_lut[first];
+    if (!base) return NULL;
+    uintptr_t p = base;
+    for (uint32_t pg = first; pg <= last; pg++, p += 0x10000u)
+        if (g_ram_lut[pg] != p) return NULL;
+    return (uint8_t *)base + off;
+}
+
+/* The host pointer for an access, or NULL when it is a device or page 0. */
+static inline uint8_t *fast_ram(struct ictx *x, uint32_t a, int size) {
+    (void)x;
+    return lut_ptr(a, (uint32_t)size);
 }
 
 /* A device, page 0 or another address that the host does not map. The
@@ -144,9 +220,8 @@ static const char *itdb_name(uint32_t t)
 static struct { uint32_t pc; uint8_t tag; } itdb_seen[256];
 static int itdb_seen_n;
 
-static void itdb_load(uint32_t pc, uint32_t a, uint32_t val)
+static void itdb_load_trace(uint32_t pc, uint32_t a, uint32_t val)
 {
-    if (itdb_on < 0) itdb_on = getenv("ITDB_TRACE") != NULL;
     if (!itdb_on) return;
     uint32_t tag = itdb_tag(val);
     if (!tag) return;
@@ -173,6 +248,16 @@ static void itdb_load(uint32_t pc, uint32_t a, uint32_t val)
         }
         itdb_dump = 24;
     }
+}
+
+static inline __attribute__((always_inline)) void itdb_load(uint32_t pc, uint32_t a, uint32_t val)
+{
+    if (__builtin_expect(itdb_on <= 0, 1)) {
+        if (itdb_on == 0) return;
+        itdb_on = getenv("ITDB_TRACE") != NULL;
+        if (!itdb_on) return;
+    }
+    itdb_load_trace(pc, a, val);
 }
 
 /*
@@ -211,10 +296,18 @@ static void itdb_watch_load_env(void)
     fprintf(stderr, "itdb: watch %08x..%08x\n", iw.lo, iw.hi);
 }
 
-static int itdb_watch(uint32_t pc, uint32_t a, int size, uint32_t val, int store)
+static int itdb_watch_trace(uint32_t pc, uint32_t a, int size, uint32_t val, int store);
+
+static inline __attribute__((always_inline)) int itdb_watch(uint32_t pc, uint32_t a, int size, uint32_t val, int store)
 {
+    if (__builtin_expect(iw_init && !iw.on, 1)) return 0;
     if (!iw_init) itdb_watch_load_env();
     if (!iw.on) return 0;
+    return itdb_watch_trace(pc, a, size, val, store);
+}
+
+static int itdb_watch_trace(uint32_t pc, uint32_t a, int size, uint32_t val, int store)
+{
     if (a < iw.lo || a >= iw.hi) {
         if (store && iw.last_ok && val == iw.last && iw.copies < 8) {
             uint32_t page = a >> 12;
@@ -256,13 +349,17 @@ static int itdb_watch(uint32_t pc, uint32_t a, int size, uint32_t val, int store
     return 0;
 }
 
-static inline int mem_read(struct ictx *x, uint32_t a, int size, uint32_t *val) {
+static inline __attribute__((always_inline)) int mem_read(struct ictx *x, uint32_t a, int size, uint32_t *val) {
     int rc;
-    if (is_direct(x->direct, a, (uint32_t)size)) { *val = host_read(a, size); rc = 0; }
+    uint8_t *p = fast_ram(x, a, size);
+    if (__builtin_expect(p != NULL, 1)) { *val = ptr_read(p, size); rc = 0; }
     else rc = slow_read(x, a, size, val);
-    if (!rc && x->pc) {
+    if (__builtin_expect(!rc && x->pc && x->trace, 0)) {
         if (size == 4) itdb_load(x->pc, a, *val);
-        else if (itdb_on && is_direct(x->direct, a, 4)) itdb_load(x->pc, a, host_read(a, 4));
+        else if (itdb_on) {
+            uint8_t *q = fast_ram(x, a, 4);
+            if (q) itdb_load(x->pc, a, ptr_read(q, 4));
+        }
         itdb_watch(x->pc, a, size, *val, 0);
     }
     return rc;
@@ -295,10 +392,13 @@ static inline void sw_watch_check(uint32_t pc, uint32_t a, int size, uint32_t va
                     pc, a, size, val);
 }
 
-static inline int mem_write(struct ictx *x, uint32_t a, int size, uint32_t val) {
-    sw_watch_check(x->pc, a, size, val);
-    itdb_watch(x->pc, a, size, val, 1);
-    if (is_direct(x->direct, a, (uint32_t)size)) { host_write(a, size, val); return 0; }
+static inline __attribute__((always_inline)) int mem_write(struct ictx *x, uint32_t a, int size, uint32_t val) {
+    if (__builtin_expect(x->trace, 0)) {
+        if (sw_watch.n) sw_watch_check(x->pc, a, size, val);
+        if (iw.on) itdb_watch(x->pc, a, size, val, 1);
+    }
+    uint8_t *p = fast_ram(x, a, size);
+    if (__builtin_expect(p != NULL, 1)) { ptr_write(p, size, val); return 0; }
     return slow_write(x, a, size, val);
 }
 
@@ -543,20 +643,21 @@ static int exec_multi(struct ictx *x, uint32_t insn) {
     int pre = (insn >> 24) & 1;
     if (insn & 0x00800000u) { start = base + (pre ? 4 : 0); final = base + 4 * n; }
     else { start = base - 4 * n + (pre ? 0 : 4); final = base - 4 * n; }
-    if (!is_direct(x->direct, start, 4 * n)) return via_armemu(x, insn);
-    const uint32_t *p = (const uint32_t *)(uintptr_t)start;
+    uint8_t *p = fast_ram_range(start, 4u * n);
+    if (!p) return via_armemu(x, insn);
     int wback = (insn >> 21) & 1;
     if (insn & 0x00100000u) {
         uint32_t newpc = 0;
+        unsigned k = 0;
         if (wback) c->r[rn] = final;                        /* a loaded base wins over write-back */
         for (unsigned i = 0; i < 15; i++)
-            if ((list >> i) & 1) memcpy(&c->r[i], p++, 4);
-        if (list & 0x8000) memcpy(&newpc, p, 4);
+            if ((list >> i) & 1) c->r[i] = ptr_read(p + 4 * k++, 4);
+        if (list & 0x8000) newpc = ptr_read(p + 4 * k, 4);
         c->r[15] = pc + 4;
-        if (itdb_on || iw.on) {
-            for (unsigned i = 0, k = 0; i < 15; i++) {
+        if (__builtin_expect(itdb_on || iw.on, 0)) {
+            for (unsigned i = 0, j = 0; i < 15; i++) {
                 if (!((list >> i) & 1)) continue;
-                uint32_t a = start + 4 * k++, w = host_read(a, 4);
+                uint32_t a = start + 4 * j++, w = ptr_read(p + 4 * (j - 1), 4);
                 itdb_load(pc, a, w);
                 itdb_watch(pc, a, 4, w, 0);
             }
@@ -564,10 +665,10 @@ static int exec_multi(struct ictx *x, uint32_t insn) {
         if (list & 0x8000) load_pc(c, newpc);
         return INTERP_OK;
     }
-    uint32_t *q = (uint32_t *)(uintptr_t)start;
+    unsigned k = 0;
     for (unsigned i = 0; i < 15; i++)
-        if ((list >> i) & 1) memcpy(q++, &c->r[i], 4);
-    if (list & 0x8000) { uint32_t w = pc + 12; memcpy(q, &w, 4); }
+        if ((list >> i) & 1) ptr_write(p + 4 * k++, 4, c->r[i]);
+    if (list & 0x8000) ptr_write(p + 4 * k, 4, pc + 12);
     if (wback) c->r[rn] = final;
     c->r[15] = pc + 4;
     return INTERP_OK;
@@ -1189,27 +1290,28 @@ static int interp_thumb_trace = -1;
 static uint32_t arg_pcs[8];
 static int arg_n = -1, arg_hits[8];
 
-static void arg_probe(const struct arm_cpu *c, uint32_t pc)
+static void arg_prepare(void)
 {
-    int i;
+    if (arg_n >= 0) return;
+    const char *e = getenv("VPOD_ARG");
 
-    if (arg_n < 0) {
-        const char *e = getenv("VPOD_ARG");
+    arg_n = 0;
+    if (e) {
+        const char *p = e;
+        while (*p && arg_n < 8) {
+            char *end = NULL;
+            unsigned long a = strtoul(p, &end, 0);
 
-        arg_n = 0;
-        if (e) {
-            const char *p = e;
-            while (*p && arg_n < 8) {
-                char *end = NULL;
-                unsigned long a = strtoul(p, &end, 0);
-
-                if (end == p) break;
-                arg_pcs[arg_n++] = (uint32_t)a;
-                p = (*end == ',') ? end + 1 : end;
-            }
+            if (end == p) break;
+            arg_pcs[arg_n++] = (uint32_t)a;
+            p = (*end == ',') ? end + 1 : end;
         }
     }
-    for (i = 0; i < arg_n; i++) {
+}
+
+static void arg_probe(const struct arm_cpu *c, uint32_t pc)
+{
+    for (int i = 0; i < arg_n; i++) {
         if (arg_pcs[i] == pc && arg_hits[i] < 8) {
             arg_hits[i]++;
             fprintf(stderr, "vpod: arg pc 0x%08" PRIx32 " r0 0x%08" PRIx32
@@ -1242,19 +1344,22 @@ static unsigned pc_hit_nmore;
  * instruction. The total goes out with the status line in cpu.c. */
 uint64_t interp_pc_hit_count(void) { return pc_hit_count; }
 
+static void pc_hit_prepare(void)
+{
+    if (pc_hit_on >= 0) return;
+    const char *e = getenv("VPOD_PC_HIT");
+
+    char *end = NULL;
+
+    pc_hit_want = e ? (uint32_t)strtoul(e, &end, 0) : 0;
+    while (end && *end == ',' && pc_hit_nmore < PC_HIT_MORE)
+        pc_hit_more[pc_hit_nmore++] = (uint32_t)strtoul(end + 1, &end, 0);
+    pc_hit_on = pc_hit_want != 0;
+    sw_watch_load();
+}
+
 static void pc_hit(const struct arm_cpu *c, uint32_t pc, uint32_t insn)
 {
-    if (pc_hit_on < 0) {
-        const char *e = getenv("VPOD_PC_HIT");
-
-        char *end = NULL;
-
-        pc_hit_want = e ? (uint32_t)strtoul(e, &end, 0) : 0;
-        while (end && *end == ',' && pc_hit_nmore < PC_HIT_MORE)
-            pc_hit_more[pc_hit_nmore++] = (uint32_t)strtoul(end + 1, &end, 0);
-        pc_hit_on = pc_hit_want != 0;
-        sw_watch_load();
-    }
     if (!pc_hit_on) return;
     for (unsigned i = 0; i < pc_hit_nmore; i++) {
         if (pc != pc_hit_more[i] || ++pc_hit_more_n[i] > 8) continue;
@@ -1322,13 +1427,23 @@ static void pc_hit(const struct arm_cpu *c, uint32_t pc, uint32_t insn)
 }
 
 int interp_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, struct interp_run *run) {
-    struct ictx x = { { ibus_read, ibus_write, 0 }, env, env->direct ? env->direct : g_no_direct, c, 0, 0 };
+    struct ictx x = { { ibus_read, ibus_write, 0 }, env, env->direct ? env->direct : g_no_direct,
+                      c, 0, 0, 0 };
+    if (itdb_on < 0) itdb_on = getenv("ITDB_TRACE") != NULL;
+    if (!iw_init) itdb_watch_load_env();
+    if (arg_n < 0) arg_prepare();
+    if (pc_hit_on < 0) pc_hit_prepare();
 
     if (interp_thumb_trace < 0) {
         const char *e = getenv("VPOD_THUMB_TRACE");
 
         interp_thumb_trace = e ? atoi(e) : 0;
     }
+    ram_lut_ensure(env);
+    x.trace = itdb_on || iw.on || sw_watch.n;
+    const int tracing = itdb_on || arg_n || pc_hit_on || interp_pc_ring_on ||
+                        interp_thumb_trace > 0 || itdb_dump > 0;
+    const uint32_t idle_limit = run->idle_limit;
     uint32_t n = 0, idle = run->idle;
     int rc = INTERP_OK;
     x.bus.ctx = &x;
@@ -1338,40 +1453,47 @@ int interp_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, 
         uint32_t pc = c->r[15], insn = 0;
         int thumb = (c->cpsr & ARM_CPSR_T) != 0;
 
-        /* Instruction fetch stays on the machine's own path even when data
-         * accesses are direct: fetch carries the coverage, gate and hot-pc
-         * instruments every run is read through, and bypassing it turned a
-         * healthy guest into "0 image pages" (2026-12-10). */
-        if (thumb) {
-            if (mem_read(&x, pc, 2, &insn)) { rc = INTERP_STOP; break; }
-        } else if (!env->fetch(env->ctx, pc, &insn)) {
-            rc = INTERP_STOP; break;
-        }
         x.pc = pc;
-        itdb_last_lr = c->r[14];
-        itdb_ring[itdb_ring_i].pc = pc;
-        itdb_ring[itdb_ring_i].insn = insn;
-        itdb_ring_i = (itdb_ring_i + 1) % 16;
-        if (itdb_ring_n < 16) itdb_ring_n++;
-        if (arg_n != 0) arg_probe(c, pc);
-        if (pc_hit_on != 0) pc_hit(c, pc, insn);
-        x.slow = 0;
-        if (interp_pc_ring_on) interp_pc_ring[interp_pc_ring_i++ % INTERP_PC_RING] = pc | (v->mode == VCPU_IRQ);
-        if (thumb && interp_thumb_trace && interp_thumb_trace-- > 0) {
-            fprintf(stderr, "  thumb %08" PRIx32 ": %04x r0=%08" PRIx32
-                    " r4=%08" PRIx32 " sp=%08" PRIx32 "\n", pc, insn & 0xffff,
-                    c->r[0], c->r[4], c->r[13]);
+        /* Instruction fetch stays on the machine's own range check: page 0
+         * and packed ROM are not in the LUT and use the machine's fetch
+         * callback below. */
+        if (thumb) {
+            uint8_t *fp = fast_ram(&x, pc, 2);
+            if (__builtin_expect(fp != NULL, 1)) insn = ptr_read(fp, 2);
+            else if (mem_read(&x, pc, 2, &insn)) { rc = INTERP_STOP; break; }
+        } else {
+            uint8_t *fp = fast_ram(&x, pc, 4);
+            if (__builtin_expect(fp != NULL, 1)) insn = ptr_read(fp, 4);
+            else if (!env->fetch(env->ctx, pc, &insn)) { rc = INTERP_STOP; break; }
         }
+        if (__builtin_expect(tracing, 0)) {
+            if (itdb_on) {
+                itdb_last_lr = c->r[14];
+                itdb_ring[itdb_ring_i].pc = pc;
+                itdb_ring[itdb_ring_i].insn = insn;
+                itdb_ring_i = (itdb_ring_i + 1) % 16;
+                if (itdb_ring_n < 16) itdb_ring_n++;
+            }
+            if (arg_n != 0) arg_probe(c, pc);
+            if (pc_hit_on != 0) pc_hit(c, pc, insn);
+            if (interp_pc_ring_on) interp_pc_ring[interp_pc_ring_i++ % INTERP_PC_RING] = pc | (v->mode == VCPU_IRQ);
+            if (thumb && interp_thumb_trace && interp_thumb_trace-- > 0) {
+                fprintf(stderr, "  thumb %08" PRIx32 ": %04x r0=%08" PRIx32
+                        " r4=%08" PRIx32 " sp=%08" PRIx32 "\n", pc, insn & 0xffff,
+                        c->r[0], c->r[4], c->r[13]);
+            }
+        }
+        x.slow = 0;
         rc = thumb ? exec_thumb16(&x, v, (uint16_t)insn) : exec(&x, v, insn);
         if (rc != INTERP_OK) { c->r[15] = pc; break; }
-        if (itdb_dump > 0) {
+        if (__builtin_expect(tracing && itdb_dump > 0, 0)) {
             itdb_dump--;
             fprintf(stderr, "itdb: step pc=%08x insn=%08x r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x cpsr=%08x next=%08x\n",
                     pc, insn, c->r[0], c->r[1], c->r[2], c->r[3], c->r[14],
                     c->cpsr, c->r[15]);
         }
         n++;
-        if (x.slow) {
+        if (__builtin_expect(x.slow != 0, 0)) {
             idle = 0;
             /* A device write or WFI can stop the core; an MSR can unmask an IRQ. */
             if (((x.slow & SLOW_PRIV) && (!env->irq_ready || env->irq_ready(env->ctx) ||
@@ -1380,7 +1502,7 @@ int interp_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, 
                 run->stop = 1;
                 break;
             }
-        } else if (run->idle_limit && ++idle >= run->idle_limit) {
+        } else if (idle_limit && ++idle >= idle_limit) {
             run->stop = 1;
             break;
         }
