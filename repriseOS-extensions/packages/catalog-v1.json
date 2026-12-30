@@ -195,8 +195,8 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "voice-memos.rvx",
-            "sha256": "d61ae1a2ba63b457a3bd7c415e657bfb0d13670cecec2fb9b2b9571c84418b51",
-            "size": 700
+            "sha256": "5c9b823029d773d996fe33fb38413c0668ba78d60c4390b4735c153785dff120",
+            "size": 684
           }
         }
       ]
@@ -275,7 +275,7 @@
       "repository": "https://github.com/ryan-specter/y2linux-vpod",
       "releases": [
         {
-          "version": "0.5.4",
+          "version": "0.5.5",
           "api": "2.12",
           "firmware_id": "660eb6ff",
           "requires": [],
@@ -283,13 +283,13 @@
           "changelog": "Current vPod and Iridium build.",
           "package": {
             "url": "youtube-music.rvx",
-            "sha256": "c61deb891d1d6dcd19e905d994019bf3b95d1a2f0181d002d95f5d24ed0f12cc",
-            "size": 37428
+            "sha256": "d55f138e3640a84a4bce8ffdcf261197d4371987caf3e8ca8935746682f7edfc",
+            "size": 37712
           },
           "linux": {
             "url": "linux/youtube-music.tar.gz",
-            "sha256": "282674ba2c13dc31819d586c236eea7c280095b14907e4a52cb2d659aa458419",
-            "size": 320910
+            "sha256": "82a9ea31bec2ad35a31d1dbfd2e78b36041d19b38f8efe1d4f918e26326c7b09",
+            "size": 306275
           }
         }
       ]

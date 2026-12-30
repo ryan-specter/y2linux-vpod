@@ -139,9 +139,19 @@ final class RunnerBridge {
     var onStateChanged: (() -> Void)?
     var onExit: ((Int32) -> Void)?
 
+    private static func defaultRoot(cwd: String) -> String {
+        if let resources = Bundle.main.resourceURL {
+            let packaged = resources.appendingPathComponent("vpod").path
+            if FileManager.default.fileExists(atPath: packaged + "/platform/macos/vpod-drive-ctl") {
+                return packaged
+            }
+        }
+        return cwd
+    }
+
     init() {
         let cwd = FileManager.default.currentDirectoryPath
-        rootDir = env("VPOD_ROOT", cwd)
+        rootDir = env("VPOD_ROOT", RunnerBridge.defaultRoot(cwd: cwd))
         macosDir = rootDir + "/platform/macos"
         buildDir = macosDir + "/.build"
 

@@ -16,9 +16,13 @@ int app_list_there(void);
 /* Put the package on the drive when it is missing, as soon as the drive is free. */
 void app_start(rv_extension_handle self);
 
-/* The handler for raw site 0, an event of the Games and Apps lists: when the chosen row
- * is this app, open the list screen "youtube-music" and count that as one opening;
- * when it is the Get More row, open the extension-manager page through its service. */
-uint32_t app_on_list_event(void *controller, void *event, const void *next);
+/* Install the Games/Apps list event vtable hook at 0x0899c8a8 without consuming
+ * a RepriseOS raw hook slot: when the chosen row is this app, open "youtube-music"
+ * and count that as one opening; when it is Get More, open extension-manager's
+ * page through its service. All other rows chain to the previous handler. */
+void app_install_list_hook(rv_extension_handle self);
+
+/* Restore the Games/Apps list vtable slot when this extension unloads. */
+void app_remove_list_hook(void);
 
 #endif

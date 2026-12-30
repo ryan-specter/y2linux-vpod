@@ -831,14 +831,18 @@ def locate_rockbox_zip(system: str) -> Path:
     candidates = [
         ROOT / "firmware" / ".cache" / "ci-inputs" / fname,
         ROOT.parent / "vpod-linux" / "firmware" / ".cache" / "ci-inputs" / fname,
+        DATA_DIR / "firmware" / ".cache" / "ci-inputs" / fname,
         DATA_DIR / "fw-cache" / fname,
     ]
     for c in candidates:
         if c.is_file():
             return c
-    # Fetch via tools/latest-inputs (prefers upstream, falls back to repo backup).
-    run([sys.executable, str(ROOT / "tools" / "latest-inputs"), "fetch", key], check=True)
-    return candidates[0]
+    # Fetch into the writable host data directory: an installed .app bundle is read-only.
+    run([sys.executable, str(ROOT / "tools" / "latest-inputs"), "--root", str(DATA_DIR), "fetch", key], check=True)
+    fetched = DATA_DIR / "firmware" / ".cache" / "ci-inputs" / fname
+    if not fetched.is_file():
+        raise RuntimeError(f"{fname} was not fetched into {fetched.parent}")
+    return fetched
 
 
 def install_rockbox_payload(system: str, disk: Path, zpath: Path) -> Path:

@@ -1788,7 +1788,7 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
     if (getenv("HOSTPROF")) hostprof_start();
     /* A watched pc needs every instruction to pass through the interpreter,
      * or the count is only what the JIT happened to hand it. */
-    g_jit_on = !getenv("NOJIT") && !getenv("VPOD_PC_HIT") && jit_init() == 0;
+    g_jit_on = !getenv("NOJIT") && !getenv("VPOD_NO_JIT") && !getenv("VPOD_PC_HIT") && jit_init() == 0;
     interp_pc_ring_on = getenv("PCRING") != NULL;
     g_tasklog = getenv("TASKLOG") != NULL;
     g_cop_on = (mach_cold_boot() || g_cop_from_snap) && !getenv("NOCOP");
@@ -1875,7 +1875,7 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
     }
     env_ram_init();
     g_prof_on = getenv("PROFILE") != NULL;
-    g_jit_on = !getenv("NOJIT") && !trace_watches && jit_init() == 0;
+    g_jit_on = !getenv("NOJIT") && !getenv("VPOD_NO_JIT") && !trace_watches && jit_init() == 0;
     interp_pc_ring_on = getenv("PCRING") != NULL;
     g_tasklog = getenv("TASKLOG") != NULL;
     g_cop_on = g_native_cop_on = 0;     /* the COP runs as one core here */

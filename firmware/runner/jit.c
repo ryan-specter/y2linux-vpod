@@ -40,7 +40,7 @@
  * EXIT_INTERWORK back to jit_run() so cpsr.T stays consistent with the block.
  */
 #define _GNU_SOURCE
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(_WIN32)
 #include "jit_arm64.c"
 #elif defined(__x86_64__) || defined(_M_X64)
 #include "jit_x86_64.c"

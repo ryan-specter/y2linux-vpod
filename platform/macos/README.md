@@ -31,9 +31,10 @@ Wheel uses the current window background material (`NSVisualEffectView`
   stereo PCM into `AudioQueue`, responds dynamically to `IPE1` sample-rate
   changes (44.1 / 48 kHz), and defaults to quiet host volume (25%) with a live
   slider and mute toggle.
-- **Virtual vPod Drive & Folder-to-iTunesDB Sync**: manages a persistent
-  `vpod-drive.img` (`~/Library/Application Support/vPod/vpod-drive.img`).
-  Mount and unmount in Finder via `hdiutil`, sync local Mac **Music**,
+- **Virtual vPod Drive & Folder-to-iTunesDB Sync**: uses a host folder-backed
+  FAT32 drive (`~/Library/Application Support/vPod/Drive`) whose capacity and
+  free space follow the Mac volume; `VPOD_DRIVE_MODE=image` keeps the legacy
+  `vpod-drive.img` path. Mount and unmount in Finder via `hdiutil`, sync local Mac **Music**,
   **Videos**, and **Photos** folders into binary `iTunesDB`, `Artwork`, and
   `Photos/Photo Database` (`podium-library` + `make-photos.py`), or import
   local/purchased non-DRM tracks from Apple Music (`iTunesLibrary.framework`).
@@ -66,6 +67,16 @@ click-wheel game zips into `/iPod_Control/Games_RO`).
 The macOS build is a universal binary (`arm64` + `x86_64`) with a macOS 13.0
 (Ventura) deployment target. Set `VPOD_UNIVERSAL=0` to build only this Mac's
 architecture.
+
+`./platform/macos/build.sh` also builds a movable `platform/macos/.build/vPod.app`
+and `platform/macos/.build/vPod-macOS-universal-0.10.0.dmg` (set `VPOD_VERSION`
+for another version, or `VPOD_BUILD_DMG=0` to skip the image). The app carries
+the runner, staged firmware, helper scripts, and offline firmware tools in
+`Contents/Resources/vpod`; it does not need the checkout after launch. Point
+`VPOD_ROOT` at a checkout to override the bundled resources. The preview app is
+ad-hoc signed, not notarized: right-click it and choose Open, or clear the
+download quarantine with
+`xattr -dr com.apple.quarantine /Applications/vPod.app`.
 
 Requirements on macOS: Command Line Tools (`swiftc`, `cc`), Python 3,
 `dosfstools`, `mtools`, and `ffmpeg` (`brew install dosfstools mtools ffmpeg`).

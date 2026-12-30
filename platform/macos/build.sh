@@ -121,4 +121,80 @@ fi
 
 chmod +x "$here/vpod-host-ctl" "$here/vpod-install-ctl" "$here/vpod-library-ctl" "$here/vpod-drive-ctl"
 
-echo "vpod-macos: built $out/vpod-mac"
+version="${VPOD_VERSION:-0.10.0}"
+app="$out/vPod.app"
+res="$app/Contents/Resources/vpod"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$res/platform/macos/.build" \
+    "$res/firmware/guest/classic-2.0.5" "$res/firmware/poc" "$res/tools"
+cp "$out/vpod-mac" "$app/Contents/MacOS/vPod"
+chmod +x "$app/Contents/MacOS/vPod"
+for helper in vpod-host-ctl vpod-install-ctl vpod-library-ctl vpod-drive-ctl; do
+    cp "$here/$helper" "$res/platform/macos/$helper"
+    chmod +x "$res/platform/macos/$helper"
+done
+cp "$out/runner-host" "$out/podium-library" "$out/iridium-youtube-ctl" "$res/platform/macos/.build/"
+cp -R "$out/staged-firmware" "$res/platform/macos/.build/staged-firmware"
+for f in reprise.bin osos.bin; do
+    [ -f "$root/firmware/guest/classic-2.0.5/$f" ] && cp "$root/firmware/guest/classic-2.0.5/$f" "$res/firmware/guest/classic-2.0.5/$f"
+done
+if [ -d "$root/firmware/guest/classic-2.0.5/extensions" ]; then
+    cp -R "$root/firmware/guest/classic-2.0.5/extensions" "$res/firmware/guest/classic-2.0.5/extensions"
+fi
+for f in Preferences.seed make-photos.py; do
+    [ -f "$root/firmware/poc/$f" ] && cp "$root/firmware/poc/$f" "$res/firmware/poc/$f"
+done
+[ -f "$root/firmware/latest-inputs.json" ] && cp "$root/firmware/latest-inputs.json" "$res/firmware/latest-inputs.json"
+for f in make-firmware-disk.py latest-inputs fetch-reprise; do
+    cp "$root/tools/$f" "$res/tools/$f"
+    chmod +x "$res/tools/$f"
+done
+
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleDisplayName</key><string>vPod — iPod Classic Simulator</string>
+    <key>CFBundleExecutable</key><string>vPod</string>
+    <key>CFBundleIdentifier</key><string>org.vpod.classic.macos</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>vPod</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>$version</string>
+    <key>LSMinimumSystemVersion</key><string>$macos_min</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict>
+</plist>
+PLIST
+
+codesign --force --deep --sign - "$app"
+
+if [ "${VPOD_BUILD_DMG:-1}" != 0 ]; then
+    dmg="$out/vPod-macOS-universal-$version.dmg"
+    dmg_root="$out/dmg-root"
+    rm -rf "$dmg_root" "$dmg"
+    mkdir -p "$dmg_root"
+    cp -R "$app" "$dmg_root/vPod.app"
+    ln -s /Applications "$dmg_root/Applications"
+    cat > "$dmg_root/README.txt" <<'TXT'
+Move vPod.app to Applications and open it.
+
+This preview build is ad-hoc signed, not notarized. On first launch, right-click
+vPod.app and choose Open, or clear the download quarantine:
+  xattr -dr com.apple.quarantine /Applications/vPod.app
+
+vPod runs entirely on this Mac. Its drive is a folder in
+~/Library/Application Support/vPod/Drive and its free space follows that disk.
+TXT
+    hdiutil create -volname "vPod Classic $version" -srcfolder "$dmg_root" \
+        -ov -format UDZO "$dmg" >/dev/null
+    rm -rf "$dmg_root"
+    codesign --force --sign - "$dmg"
+    echo "vpod-macos: built $dmg"
+fi
+
+echo "vpod-macos: built $out/vpod-mac and $app"

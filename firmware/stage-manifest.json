@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "description": "Canonical firmware files that every vPod host app must stage (bundle) so guests boot offline without missing fonts or resources.",
+  "canonical_root": "firmware/",
+  "files": [
+    {
+      "name": "reprise.bin",
+      "source": "firmware/guest/classic-2.0.5/reprise.bin",
+      "systems": ["RepriseOS"],
+      "required": true
+    },
+    {
+      "name": "osos.bin",
+      "source": "firmware/guest/classic-2.0.5/osos.bin",
+      "systems": ["iPod Classic OS 2.0.5"],
+      "required": true
+    },
+    {
+      "name": "rockbox.bin",
+      "source": "firmware/.cache/rockbox/rockbox.bin",
+      "systems": ["Rockbox"],
+      "required": false
+    },
+    {
+      "name": "rockpod.bin",
+      "source": "firmware/.cache/rockbox/forks/rockpod-6g/rockbox.bin",
+      "systems": ["RockPod"],
+      "required": false
+    },
+    {
+      "name": "extensions/",
+      "source": "firmware/guest/classic-2.0.5/extensions",
+      "systems": ["RepriseOS"],
+      "required": true
+    }
+  ],
+  "notes": [
+    "podbox.bin is not produced by this repo's build; stage it from the PodBox build when available.",
+    "Each host app must extract these into its writable data dir at first run (see Android extractBundledAssets).",
+    "Missing required files must be reported to the user with the expected location, never fail silently."
+  ]
+}
