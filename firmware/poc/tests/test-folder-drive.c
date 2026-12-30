@@ -455,9 +455,53 @@ static void test_classic_4k(void) {
     printf("test-folder-drive (4096B Classic): PASS\n");
 }
 
+static void test_host_free_space(void) {
+    char base[] = "/tmp/vpod-folder-free-XXXXXX";
+    assert(mkdtemp(base) != NULL);
+    setenv("RUNNER_TMP", base, 1);
+    setenv("VPOD_MACHINE", "classic", 1);
+    unsetenv("VDISK_SECTOR_SIZE");
+    char root[512];
+    snprintf(root, sizeof root, "%s/card", base);
+    assert(mkdir(root, 0755) == 0);
+
+    /* 233 GiB host volume with 3 GiB free (< 1/64 of disk, previously truncated to 0!). */
+    const uint64_t cases[2][2] = {
+        { 233ULL << 30, 3ULL << 30 },
+        { 233ULL << 30, (9ULL << 30) + (100ULL << 20) },
+    };
+    for (int i = 0; i < 2; i++) {
+        struct vdisk_config cfg = { root, NULL, NULL, NULL, cases[i][0], cases[i][1], 4096 };
+        assert(vdisk_open(&cfg) == 0);
+        uint8_t mbr[SECTOR], boot[SECTOR], fsinfo[SECTOR];
+        read_sector(0, mbr);
+        uint32_t part_blk = rd32(mbr + 0x1ce + 8);
+        read_sector((uint64_t)part_blk * 8u, boot);
+        uint32_t spc = boot[13];
+        uint32_t lsec = rd16(boot + 11);
+        assert(lsec == 4096u);
+        read_sector((uint64_t)(part_blk + 1u) * 8u, fsinfo);
+        assert(rd32(fsinfo) == 0x41615252u);
+        uint64_t free_bytes = (uint64_t)rd32(fsinfo + 488) * spc * lsec;
+        assert(free_bytes > 0);
+        assert(free_bytes <= cases[i][1]);
+        assert(cases[i][1] - free_bytes < (16ULL << 20));
+        printf("free-space case %d: want %llu MB, fsinfo %llu MB\n",
+               i, (unsigned long long)(cases[i][1] >> 20), (unsigned long long)(free_bytes >> 20));
+        vdisk_close();
+    }
+
+    char cmd[700];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", base);
+    assert(system(cmd) == 0);
+    unsetenv("VPOD_MACHINE");
+    printf("test-folder-drive (host free space): PASS\n");
+}
+
 int main(void) {
     test_video_512();
     test_classic_4k();
+    test_host_free_space();
     printf("test-folder-drive: ALL PASS\n");
     return 0;
 }

@@ -153,20 +153,28 @@ final class RunnerBridge {
 
         // Default to a folder-backed FAT32 drive (capacity and free space
         // follow the host volume). Keep explicit disk images working for
-        // existing installs and tests.
+        // existing installs and tests via VPOD_DRIVE_MODE=image or VPOD_DISK=<file>.
         let explicitDisk = ProcessInfo.processInfo.environment["VPOD_DISK"].flatMap { $0.isEmpty ? nil : $0 }
         let requestedMode = ProcessInfo.processInfo.environment["VPOD_DRIVE_MODE"]
         if let disk = explicitDisk {
             var isDir: ObjCBool = false
-            let existsDir = FileManager.default.fileExists(atPath: disk, isDirectory: &isDir) && isDir.boolValue
-            driveUsesFolder = (requestedMode == "folder") || existsDir
+            let exists = FileManager.default.fileExists(atPath: disk, isDirectory: &isDir)
+            if requestedMode == "image" {
+                driveUsesFolder = false
+            } else if requestedMode == "folder" || (exists && isDir.boolValue) {
+                driveUsesFolder = true
+            } else if exists && !isDir.boolValue {
+                driveUsesFolder = false
+            } else {
+                driveUsesFolder = !disk.lowercased().hasSuffix(".img")
+            }
             diskPath = disk
-        } else if requestedMode == "folder" {
-            driveUsesFolder = true
-            diskPath = env("VPOD_DRIVE_FOLDER", dataDir + "/Drive")
-        } else {
+        } else if requestedMode == "image" {
             driveUsesFolder = false
             diskPath = dataDir + "/vpod-drive.img"
+        } else {
+            driveUsesFolder = true
+            diskPath = env("VPOD_DRIVE_FOLDER", dataDir + "/Drive")
         }
         if driveUsesFolder {
             try? FileManager.default.createDirectory(atPath: diskPath, withIntermediateDirectories: true)
@@ -390,9 +398,15 @@ final class RunnerBridge {
 
         if driveUsesFolder {
             e["VDISK"] = diskPath
-            let fwPart = rootDir + "/firmware/.cache/classic/qemu/Firmware-38.9.0.5"
-            if FileManager.default.fileExists(atPath: fwPart) {
-                e["VDISK_FIRMWARE"] = fwPart
+            e["VDISK_SECTOR_SIZE"] = "4096"
+            e.removeValue(forKey: "VDISK_SIZE_MB")
+            e.removeValue(forKey: "VDISK_FREE_MB")
+            let stagedFw = buildDir + "/staged-firmware/Firmware-38.9.0.5"
+            let cacheFw = rootDir + "/firmware/.cache/classic/qemu/Firmware-38.9.0.5"
+            if FileManager.default.fileExists(atPath: stagedFw) {
+                e["VDISK_FIRMWARE"] = stagedFw
+            } else if FileManager.default.fileExists(atPath: cacheFw) {
+                e["VDISK_FIRMWARE"] = cacheFw
             }
         }
         for (k, v) in extraEnv {
