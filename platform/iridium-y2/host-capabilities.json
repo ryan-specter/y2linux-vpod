@@ -19,5 +19,25 @@
     "backlight": true,
     "hold_switch": true
   },
-  "notes": "Iridium Linux owns these services on the Y2. Every optional capability is enabled only when the hardware is detected; FM features stay inactive without FM hardware."
+  "reborn": {
+    "installable_from_menu": true,
+    "acknowledgement_required": true,
+    "acknowledgement_covers": ["mtp_usb_differences", "library_media_available", "exclusive_quick_menu_gesture"],
+    "media_library_available_in_reborn": true,
+    "works_on_single_firmware_flavour": true,
+    "exclusive_interface": true,
+    "exclusive_flag": "/data/iridium/reborn-gui-mode",
+    "quick_menu": {
+      "combos": ["menu+select", "power"],
+      "power_hold_ms": 3000,
+      "reborn_power_menu_preserved": true
+    },
+    "branding_preserved": ["logos", "battery_charging", "preboot_screens"],
+    "upstream_tracking": {
+      "project": "Y2Reborn / Y2Linux",
+      "baseline": "beta 10",
+      "policy": "selective; keep Iridium branding and vPod USB/disk passthrough"
+    }
+  },
+  "notes": "Iridium Linux owns these services on the Y2. Every optional capability is enabled only when the hardware is detected; FM features stay inactive without FM hardware. Reborn is an installable exclusive interface on this host, not a vPod requirement."
 }

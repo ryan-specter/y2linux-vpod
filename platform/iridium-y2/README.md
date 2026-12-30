@@ -18,6 +18,8 @@ macOS, Linux, Windows) use the same shared runner and never depend on Iridium.
   Iridium data partition; never write user data into `/usr`.
 - **USB role:** raw-gadget bridge on Linux when the Y2 USB controller is
   available. Other hosts use `usb_bridge_stub.c` or their own capability.
+  Y1/Y2 disk and USB passthrough stay as they are; do not replace them with
+  track ingestion.
 - **FM radio:** an optional capability owned by this adapter. The Y2 radio
   hardware and Iridium radio service are bound only when present. With no FM
   hardware (or in a host without the capability), FM features stay inactive:
@@ -25,13 +27,58 @@ macOS, Linux, Windows) use the same shared runner and never depend on Iridium.
 
 The capability list is `host-capabilities.json`.
 
-## Branch boundary
+## Reborn interface (Iridium-hosted)
 
-This branch owns Iridium-specific host integration only. Shared changes to
-`firmware/runner` belong on the shared target branch and merge back to `main`.
-When porting improvements learned here to other systems, send the hardware or
-protocol fixes upstream to Iridium/Y2Linux/Y2Reborn as required by `AGENTS.md`
-section 2c.
+Iridium carries the stock Reborn player as an optional interface that users
+install from the Iridium menu. The implementation lives in the Iridium layer
+(`firmware/poc/podium-reborn.c`, `podium-radio.c`, `podium-radio-ctl` and the
+flavour/overlay scripts), not in the vPod runner.
+
+- **Install and switch from the menu:** the Iridium menu has a `Reborn GUI`
+  row. Enabling it asks for on-screen acknowledgement first: Reborn GUI uses
+  MTP/USB differently from iPod mode, library media stays available on the
+  player, and the Quick Menu gesture is Menu + Select or Power for 3 seconds.
+  `podium-radio-ctl reborn-gui on|off` stores the setting in
+  `/data/iridium/reborn-gui-mode`; `podium-reborn` starts Reborn from its
+  image start script (`/etc/init.d/reborn.disabled`) when installed and only
+  watches keys when it is absent.
+- **Exclusive interface:** while Reborn runs in this mode it takes the screen
+  and owns its normal Home/Back behaviour. Iridium stops the vPod background
+  layer before handing over the CPU and gives the vPod USB disk supervisor
+  back after Reborn ends. MTP and other platform services are left to Iridium.
+- **Quick Menu gesture:** hold Menu + Select continuously for 3 seconds, or
+  hold Power continuously for 3 seconds, to open Iridium's Quick Menu over
+  Reborn without stopping it. Shorter Power presses and holds pass through so
+  Reborn's own power menu behaves normally. With exclusive mode off, a Menu
+  hold returns to the Iridium selector as before.
+- **Shared library media:** Reborn gets the same library media, including on
+  single-firmware flavour builds; flavour switching keeps vPod Drive and music.
+  Files added in Reborn appear in the vPod library and vice versa.
+- **Branding:** Iridium keeps its own logos, battery charging screens and
+  preboot screens when Reborn or Y2Linux updates are folded in.
+
+## Upstream sync (Y2Reborn / Y2Linux)
+
+Updates from Y2Linux and Reborn are integrated selectively, not by replacing
+Iridium's host layer:
+
+- Take host/kernel/package improvements and Reborn app changes that do not
+  change Iridium's branding, default interface or Y1/Y2 USB/disk passthrough.
+- Keep Iridium's desktop/quick-menu layer, logos, battery/preboot assets and
+  the vPod bridge (`podium-*`) on top of the upstream baseline.
+- Track the upstream baseline in release notes; check Reborn compatibility on
+  every bump (media library, power menu, MTP/USB ownership).
+- Send fixes that help upstream back as pull requests only after a human
+  approves them; never force-push or rewrite upstream branches.
+
+## Branch and repo split
+
+vPod stays in the existing repository and branches (`main`, `platform/*`,
+`y1`). Iridium Linux packaging is being separated from vPod per
+`REPO-SPLIT.md` in this directory, which also lists the branch ownership and
+upstream PR rules. The `y1` branch is owned by its port author and is never
+rewritten; Y1-related findings go to the `y1` maintainer through the normal
+handoff channel.
 
 ## Engine
 
@@ -41,5 +88,11 @@ boot/frame measurement on the player before claiming this target verified.
 
 ## Verified
 
-- Contract only on this branch; no new Iridium host build or hardware run was
-  made in this session. The shared runner's existing Y2 behavior is unchanged.
+- Host contract and Reborn GUI host logic are checked by
+  `sh firmware/poc/tests/test-reborn-gui.sh` (exclusive Quick Menu hold logic,
+  3 s constant and flag, menu setting verb, acknowledgement copy) and the
+  Iridium present/control tests in `firmware/poc/tests/test-present.sh`.
+- This branch carries the contract only; no new Iridium image build or live Y2
+  run was made in this session. Risk items: Reborn was not installed live on
+  the Y2 here, and MTP behaviour in Reborn GUI mode has not been observed on
+  hardware in this session.
