@@ -337,6 +337,11 @@ int mach_disk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
     static fwguard_range fw_guard;
     static int fw_guard_ready;
     int view = getenv("PODIUM_DISK_VIEW") != NULL;
+    if (vdisk_active()) {
+        if (!vdisk_live()) return 0;                    /* old read-only folder disk */
+        if (lba >= vdisk_sectors() || n > vdisk_sectors() - lba) return -1;
+        return vdisk_write(lba, n, buf) == 0 ? 0 : -1;
+    }
     extent_map_once();
     int fd = mach_disk_fd();
     int rc = 0;
@@ -400,8 +405,10 @@ int runner_open_vdisk(struct runner *r) {
     const char *root = getenv("VDISK");
     struct statfs fs;
     struct vdisk_config cfg = { root, getenv("VDISK_FIRMWARE"), getenv("VDISK_MANIFEST"),
-                                getenv("VDISK_MANIFEST_EXTRA"), 0, 0 };
+                                getenv("VDISK_MANIFEST_EXTRA"), 0, 0, 0 };
     if (!root) return -1;
+    if (s5l8702_enabled() && !getenv("VDISK_SECTOR_SIZE"))
+        cfg.sector_size = 4096;
     if (getenv("VDISK_SIZE_MB")) {
         cfg.size_bytes = strtoull(getenv("VDISK_SIZE_MB"), NULL, 0) << 20;
         cfg.free_bytes = getenv("VDISK_FREE_MB") ? strtoull(getenv("VDISK_FREE_MB"), NULL, 0) << 20 : cfg.size_bytes / 2;
@@ -410,8 +417,9 @@ int runner_open_vdisk(struct runner *r) {
         cfg.free_bytes = (uint64_t)fs.f_bavail * (uint64_t)fs.f_bsize;
     }
     if (vdisk_open(&cfg)) return -1;
-    fprintf(stderr, "vdisk: %s, %llu MB, layout %08x\n", root,
-            (unsigned long long)(vdisk_sectors() >> 11), vdisk_layout_id());
+    fprintf(stderr, "vdisk: %s, %llu MB, %llu MB free, layout %08x\n", root,
+            (unsigned long long)(vdisk_sectors() >> 11),
+            (unsigned long long)(cfg.free_bytes >> 20), vdisk_layout_id());
     /* A Rockbox build keeps its own folder (.rockbox-<id>) on the disk and
      * must see it as /.rockbox. The exchange reads through the folder disk as
      * well (mach_disk_read_raw), so a fork on a player without a drive still
@@ -1082,6 +1090,7 @@ static void drop_snapshots(void) {
 
 void mach_disk_sync(void) {
     if (s5l8702_enabled()) s5l8702_disk_flush();
+    if (vdisk_live()) vdisk_flush();
     disk_extent_sync();
     if (g_r && g_r->disk_fd >= 0)
         fdatasync(g_r->disk_fd);
@@ -1348,15 +1357,20 @@ int mach_key_wake(void) {
  * layout id with them, so a stale file is never replayed onto another volume.
  * A quiet guest writes nothing, so playback does not arm this at all. */
 static void overlay_checkpoint(void) {
-    static unsigned long long next_ms;
-    /* A disk with no overlay file (a folder disk, an image) keeps its writes
-     * elsewhere: there is nothing to save and nothing to say. */
-    if (!getenv("VDISK_OVERLAY") || !ide_overlay_dirty()) return;
+    static unsigned long long next_ms, next_folder_ms;
+    int folder_dirty = vdisk_live() && vdisk_dirty();
+    int overlay_dirty = getenv("VDISK_OVERLAY") && ide_overlay_dirty();
+    if (!folder_dirty && !overlay_dirty) return;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     unsigned long long now = (unsigned long long)ts.tv_sec * 1000ULL +
                              (unsigned long long)ts.tv_nsec / 1000000ULL;
-    if (now < next_ms) return;
+    if (folder_dirty && now >= next_folder_ms) {
+        next_folder_ms = now + 5000ULL;
+        if (vdisk_flush() == 0 && getenv("VDISK_LOG"))
+            fprintf(stderr, "vdisk: folder changes saved\n");
+    }
+    if (!overlay_dirty || now < next_ms) return;
     next_ms = now + 30000ULL;
     if (overlay_file(1))
         fprintf(stderr, "vdisk: the written sectors are saved\n");

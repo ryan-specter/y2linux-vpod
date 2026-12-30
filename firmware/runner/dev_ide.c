@@ -26,6 +26,7 @@
 #include "machine.h"
 #include "media.h"
 #include "rb_root.h"
+#include "vdisk.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -178,10 +179,11 @@ static void disk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
     if (lba == 0 && n == 1 && !g_dev_replay) {
         static const uint8_t zero[512];
         int fd = mach_disk_fd();
-        if (fd >= 0 && memcmp(buf, zero, sizeof zero) == 0) {
+        if ((fd >= 0 || vdisk_live()) && memcmp(buf, zero, sizeof zero) == 0) {
             uint8_t old[512];
-            if (pread(fd, old, sizeof old, 0) == (ssize_t)sizeof old &&
-                old[510] == 0x55 && old[511] == 0xaa) {
+            int ok = fd >= 0 ? pread(fd, old, sizeof old, 0) == (ssize_t)sizeof old
+                             : mach_disk_read_raw(0, 1, old) == 0;
+            if (ok && old[510] == 0x55 && old[511] == 0xaa) {
                 static int said;
                 if (!said) {
                     said = 1;
@@ -191,6 +193,16 @@ static void disk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
                 return;
             }
         }
+    }
+    if (vdisk_live()) {
+        uint8_t *copy;
+        const uint8_t *out = rb_root_write(lba, n, buf, &copy);   /* undo the .rockbox exchange */
+        if (vdisk_write(lba, n, out) != 0) {
+            fprintf(stderr, "ide: folder disk write error at sector %llu\n", (unsigned long long)lba);
+            write_failed = 1;
+        }
+        free(copy);
+        return;
     }
     if (disk_write_through) {
         uint8_t *copy;
@@ -469,12 +481,12 @@ static void ide_exec_cmd(uint8_t cmd) {
         set_dsc = 1;
         break;
     case 0xe0: case 0xe2: case 0xe6:         /* standby immediate, standby, sleep */
-        if (!g_dev_replay && disk_write_through > 0) mach_disk_sync();
+        if (!g_dev_replay && (disk_write_through > 0 || vdisk_live())) mach_disk_sync();
         break;
     case 0xe1:                          /* idle immediate */
         break;
     case 0xe3: case 0xe7: case 0xea:    /* IDLE, FLUSH CACHE (EXT) */
-        if (!g_dev_replay && disk_write_through > 0) mach_disk_sync();
+        if (!g_dev_replay && (disk_write_through > 0 || vdisk_live())) mach_disk_sync();
         set_dsc = 1;
         break;
     case 0xe5:                          /* CHECK POWER MODE: active */
