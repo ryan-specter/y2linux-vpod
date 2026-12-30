@@ -63,6 +63,7 @@
 #                            City, Region<TAB>Country<TAB>City, Region, CC
 #   fm-rds-lookup [KHZ]      fetch online station name/RDS text into accessory/rds
 #   power-quick-menu [on|off]  print or set Hold Power for Quick Menu (default on)
+#   reborn-gui [on|off]      print or set exclusive Reborn GUI mode (default off)
 #   mic-source [internal|bluetooth]  print or choose the microphone preference
 #   mic-refresh              re-pick the microphone capture device for the
 #                            preference, with fallback to the other source
@@ -161,6 +162,7 @@ FM_RDS_PID=${PODIUM_FM_RDS_PID:-/run/podium/fm-rds.pid}
 FM_RDS_HW_PID=${PODIUM_FM_RDS_HW_PID:-/run/podium/fm-rds-hw.pid}
 FM_RDS_FILE=${PODIUM_RDS_FILE:-$ACC_DIR/rds}
 POWER_QUICK_MENU_FILE=${PODIUM_POWER_QUICK_MENU_FILE:-/data/iridium/power-quick-menu}
+REBORN_GUI_MODE_FILE=${PODIUM_REBORN_GUI_MODE_FILE:-/data/iridium/reborn-gui-mode}
 # The USB cable prompt (usb-sync-charge extension and the host's Charge/Sync
 # screen share it): the USB daemon writes the ask, the guest or the selector
 # writes the answer. A guest extension may also write shown while the prompt
@@ -1436,6 +1438,13 @@ power-quick-menu)
         ok
     fi
     state_read "$POWER_QUICK_MENU_FILE" on;;
+reborn-gui)
+    if [ $# -ge 2 ]; then
+        case "$2" in on|off) ;; *) fail usage;; esac
+        state_write "$REBORN_GUI_MODE_FILE" "$2" || fail "could not save the Reborn GUI setting"
+        ok
+    fi
+    state_read "$REBORN_GUI_MODE_FILE" off;;
 present)
     printf '%s\t%s\n' "$(state_read "$PRESENT_FILE" computer)" "$(guest_now)";;
 usb-connect-now)
