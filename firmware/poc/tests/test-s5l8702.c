@@ -30,7 +30,12 @@ void i2s_status(char *buf, int len) { if (len > 0) buf[0] = 0; }
 void i2s_set_route(char route) { (void)route; }
 void i2s_set_volume(uint32_t l, uint32_t r) { (void)l; (void)r; }
 void i2s_set_clicker_route(uint32_t route) { (void)route; }
+static int g_test_i2s_playing, g_test_i2s_muted;
+static uint32_t g_test_hle_vol_sync = 0xffffffffu;
 void i2s_set_external(int on) { (void)on; }
+int i2s_guest_playing(void) { return g_test_i2s_playing; }
+int i2s_volume_muted(void) { return g_test_i2s_muted; }
+void hle_classic_volume_sync(uint32_t cb) { g_test_hle_vol_sync = cb; }
 void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf)
 {
     (void)lba; (void)n; (void)buf;
@@ -628,6 +633,164 @@ static void test_radio_jobs(void)
     rmdir(in);
     rmdir(dir);
     puts("radio jobs: PASS");
+}
+
+/* Native zero-fork op 46 (fm-state) and op 49 (usb-cable-state), Voice Memos
+ * mute-restore, and Rockbox audio DMA LLI-extend 0-ppm cadence tests. */
+static void test_audio_core_fixes(void)
+{
+    char dir[] = "/tmp/test-audio-core.XXXXXX", path[256], reply[1024];
+    FILE *f;
+
+    assert(mkdtemp(dir) != NULL);
+
+    /* 1. Native op 49 (usb-cable-state) without VPOD_RADIO_CTL. */
+    unsetenv("VPOD_RADIO_CTL");
+    snprintf(path, sizeof path, "%s/ask", dir);
+    f = fopen(path, "w"); assert(f); fclose(f);
+    setenv("PODIUM_USB_CABLE_ASK", path, 1);
+    snprintf(path, sizeof path, "%s/mtp", dir);
+    f = fopen(path, "w"); assert(f); fclose(f);
+    setenv("PODIUM_USB_MTP_FILE", path, 1);
+    snprintf(path, sizeof path, "%s/ans", dir);
+    f = fopen(path, "w"); assert(f); fputs("sync\n", f); fclose(f);
+    setenv("PODIUM_USB_CABLE_ANSWER", path, 1);
+    snprintf(path, sizeof path, "%s/phase", dir);
+    f = fopen(path, "w"); assert(f); fputs("syncing\n", f); fclose(f);
+    setenv("PODIUM_USB_GUEST_PHASE", path, 1);
+    snprintf(path, sizeof path, "%s/prog", dir);
+    f = fopen(path, "w"); assert(f); fputs("42\n", f); fclose(f);
+    setenv("PODIUM_USB_GUEST_PROGRESS", path, 1);
+    snprintf(path, sizeof path, "%s/power.json", dir);
+    f = fopen(path, "w"); assert(f);
+    fputs("{\"battery\":{\"percent\":87,\"status\":\"Charging\"}}\n", f);
+    fclose(f);
+    setenv("PODIUM_POWER_JSON", path, 1);
+    assert(radio_call(49, "", reply, sizeof reply) == 0);
+    assert(strstr(reply, "ask\t1\n") != NULL);
+    assert(strstr(reply, "pref\tmtp\n") != NULL);
+    assert(strstr(reply, "answer\tsync\n") != NULL);
+    assert(strstr(reply, "phase\tsyncing\n") != NULL);
+    assert(strstr(reply, "progress\t42\n") != NULL);
+    assert(strstr(reply, "battery\t87\n") != NULL);
+
+    /* 2. Native op 46 (fm-state) steady state without VPOD_RADIO_CTL. */
+    char fm_dir[256], acc_dir[256], pcm_path[256], mode_path[256], rds_path[256];
+    snprintf(fm_dir, sizeof fm_dir, "%s/fm", dir);
+    snprintf(acc_dir, sizeof acc_dir, "%s/acc", dir);
+    assert(mkdir(fm_dir, 0755) == 0 && mkdir(acc_dir, 0755) == 0);
+    snprintf(path, sizeof path, "%s/power", fm_dir);
+    f = fopen(path, "w"); assert(f); fputs("1\n", f); fclose(f);
+    snprintf(path, sizeof path, "%s/frequency", fm_dir);
+    f = fopen(path, "w"); assert(f); fputs("101100\n", f); fclose(f);
+    snprintf(path, sizeof path, "%s/signal", fm_dir);
+    f = fopen(path, "w"); assert(f); fputs("rssi_dbm=-48 stereo=1\n", f); fclose(f);
+    snprintf(path, sizeof path, "%s/fm", acc_dir);
+    f = fopen(path, "w"); assert(f); fputs("on\n101100\n", f); fclose(f);
+    snprintf(pcm_path, sizeof pcm_path, "%s/pcm", dir);
+    f = fopen(pcm_path, "w"); assert(f);
+    fputs("00-00: Y2 Headphone Playback :  : playback 1\n"
+          "00-02: Y2 FM Capture snd-soc-dummy-dai-2 :  : capture 1\n", f);
+    fclose(f);
+    snprintf(mode_path, sizeof mode_path, "%s/fm-mode", dir);
+    f = fopen(mode_path, "w"); assert(f); fputs("on\n", f); fclose(f);
+    snprintf(rds_path, sizeof rds_path, "%s/rds", acc_dir);
+    f = fopen(rds_path, "w"); assert(f); fputs("psn\tBBC R1\nrt\tLive\n", f); fclose(f);
+    setenv("PODIUM_FM_SYSFS", fm_dir, 1);
+    setenv("PODIUM_ACCESSORY_DIR", acc_dir, 1);
+    setenv("PODIUM_ASOUND_PCM", pcm_path, 1);
+    setenv("PODIUM_FM_MODE_FILE", mode_path, 1);
+    setenv("PODIUM_RDS_FILE", rds_path, 1);
+    setenv("PODIUM_DOCK_JACK", "1", 1);
+    assert(radio_call(46, "", reply, sizeof reply) == 0);
+    assert(strstr(reply, "available\t1\n") != NULL);
+    assert(strstr(reply, "jack\t1\n") != NULL);
+    assert(strstr(reply, "mode\ton\n") != NULL);
+    assert(strstr(reply, "powered\t1\n") != NULL);
+    assert(strstr(reply, "khz\t101100\n") != NULL);
+    assert(strstr(reply, "signal\t-48\n") != NULL);
+    assert(strstr(reply, "stereo\t1\n") != NULL);
+    assert(strstr(reply, "capture\tplughw:0,2\n") != NULL);
+    assert(strstr(reply, "rds_ps\tBBC R1\n") != NULL);
+    assert(strstr(reply, "rds_rt\tLive\n") != NULL);
+
+    unsetenv("PODIUM_USB_CABLE_ASK");
+    unsetenv("PODIUM_USB_MTP_FILE");
+    unsetenv("PODIUM_USB_CABLE_ANSWER");
+    unsetenv("PODIUM_USB_GUEST_PHASE");
+    unsetenv("PODIUM_USB_GUEST_PROGRESS");
+    unsetenv("PODIUM_FM_SYSFS");
+    unsetenv("PODIUM_ACCESSORY_DIR");
+    unsetenv("PODIUM_ASOUND_PCM");
+    unsetenv("PODIUM_FM_MODE_FILE");
+    unsetenv("PODIUM_RDS_FILE");
+    unsetenv("PODIUM_DOCK_JACK");
+    setenv("PODIUM_POWER_JSON", "/nonexistent-s5l8702-test-power", 1);
+
+    /* 3. Voice Memos stuck-mute recovery in s5l8702_volume_poll(). */
+    uint32_t vol_word = 200u;
+    uint8_t *vp = s5l8702_ram_ptr(0x08b70688u, 4u);
+    assert(vp != NULL);
+    memcpy(vp, &vol_word, 4u);
+    uint32_t pcm_addr = 0x08100000u;
+    uint32_t d0 = 0x38200100u;
+    s5l8702_mem_write(d0 + 0x10u, 4, 0u);
+    s5l8702_mem_write(d0 + 0x00u, 4, pcm_addr);
+    s5l8702_mem_write(d0 + 0x04u, 4, 0x3ca00010u);
+    s5l8702_mem_write(d0 + 0x08u, 4, 0u);
+    s5l8702_mem_write(d0 + 0x0cu, 4, (1u << 31) | (1u << 26) | (2u << 18) | 1024u);
+    s5l8702_mem_write(d0 + 0x10u, 4, 1u);
+    s5l8702_volume_hooked();
+    g_test_i2s_muted = 1;
+    g_test_i2s_playing = 1;
+    g_last_vol_l = VOLUME_MUTE;
+    g_test_hle_vol_sync = 0xffffffffu;
+    /* While RX capture is running (Voice Memos recording), keep muted. */
+    s5l8702_mem_write(0x3ca00034u, 4, 0x4u);
+    s5l8702_volume_poll(g_test_us + 200000ull);
+    assert(g_last_vol_l == VOLUME_MUTE);
+    /* Once recording stops and guest plays non-silent audio, restore 200/256 (214 cB). */
+    s5l8702_mem_write(0x3ca00034u, 4, 0x0u);
+    s5l8702_volume_poll(g_test_us + 400000ull);
+    assert(g_last_vol_l == 214u && g_last_vol_r == 214u && g_test_hle_vol_sync == 214u);
+    /* If the user actually turned volume to 0, keep muted. */
+    vol_word = 0u;
+    memcpy(vp, &vol_word, 4u);
+    g_last_vol_l = VOLUME_MUTE;
+    s5l8702_volume_poll(g_test_us + 600000ull);
+    assert(g_last_vol_l == VOLUME_MUTE);
+    g_test_i2s_muted = 0;
+    g_test_i2s_playing = 0;
+
+    /* 4. Rockbox LLI-extend anchoring + fractional-us cadence (1000 x 4096 B
+     * at 44.1 kHz = 23219.955 ms exact, even with 3 ms ISR latency each buffer). */
+    uint32_t lli_addr = 0x08104000u;
+    uint32_t lli[4] = { pcm_addr, 0x3ca00010u, 0u, (1u << 31) | (1u << 26) | (2u << 18) | 1024u };
+    memcpy(s5l8702_ram_ptr(lli_addr, sizeof lli), lli, sizeof lli);
+    s5l8702_mem_write(d0 + 0x10u, 4, 0u);
+    uint64_t t_start = g_test_us;
+    s5l8702_mem_write(d0 + 0x00u, 4, pcm_addr);
+    s5l8702_mem_write(d0 + 0x04u, 4, 0x3ca00010u);
+    s5l8702_mem_write(d0 + 0x08u, 4, 0u);
+    s5l8702_mem_write(d0 + 0x0cu, 4, (1u << 31) | (1u << 26) | (2u << 18) | 1024u);
+    s5l8702_mem_write(d0 + 0x10u, 4, 1u);
+    for (int i = 0; i < 999; i++) {
+        uint64_t due = s5l8702_next_deadline_us();
+        g_test_us = due + 3000ull; /* simulate 3 ms ISR latency on every refill */
+        s5l8702_tick(g_test_us);
+        s5l8702_mem_write(0x38200008u, 4, 1u); /* clear TC IRQ */
+        s5l8702_mem_write(d0 + 0x08u, 4, lli_addr); /* extend stopped chain */
+    }
+    uint64_t final_due = s5l8702_next_deadline_us();
+    uint64_t elapsed_us = final_due - t_start;
+    /* Expected: 1000 * 4096 * 1e6 / 176400 = 23,219,954.6 us (0-ppm, no 3 s drift!) */
+    assert(elapsed_us >= 23219950ull && elapsed_us <= 23219960ull);
+    s5l8702_mem_write(d0 + 0x10u, 4, 0u);
+
+    char rm_cmd[300];
+    snprintf(rm_cmd, sizeof rm_cmd, "rm -rf '%s'", dir);
+    (void)system(rm_cmd);
+    puts("audio-core fixes: PASS");
 }
 
 /* Words of a guest routine by address, for arm_publishes_code. */
@@ -3803,6 +3966,7 @@ int main(void) {
     test_hold_gating();
     test_mikey_headset();
     test_radio_jobs();
+    test_audio_core_fixes();
 
     /* A movie owns I2S at the film rate. The guest may rewrite CLKCTL2 to
      * 44.1 kHz while the picture runs; the DAC must stay at 48 kHz until

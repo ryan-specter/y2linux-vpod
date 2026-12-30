@@ -2,24 +2,24 @@
 /* Voice Memos: exposes the stock iPod Classic Voice Memos screen and its
  * recording rows without consuming any raw hook slots.
  *
- * The stock firmware hides the Voice Memos menu row and its recording rows
- * until an external voice-recorder accessory closes the dock detect contact
- * and sets the runtime mic-present flag (0x0824ff5e). On the Y2, the runner's
+ * The stock firmware hides the Voice Memos menu row (0x0dad0790) and its
+ * recording rows (0x0dad0db9..0x0dad0dbb) via MenuItem_SetVisible (0x0827e3a8
+ * -> 0x08194ff0, verified at osos.bin 0x081553b8..0x081553e8) until an
+ * external voice-recorder accessory reports a mic. On the Y2, the runner's
  * capture path always provides clean audio (real mic PCM when available, or
- * silence before the kernel mic driver is flashed) so enabling the stock rows
+ * silence before the kernel mic driver is flashed), so enabling the stock rows
  * lets Voice Memos open and record safely without crashing.
  */
 
 #include "rv_api.h"
 #include <stdint.h>
 
-/* Classic 2.0.5 runtime addresses:
- *   0x0824ff5e  uint8_t mic/recorder accessory-present flag
- *   0x08194ff0  void SettingsModel_SetItemVisible(uint32_t item_id, int visible)
+/* Classic 2.0.5 runtime addresses (verified in osos.bin 0x081553b8..0x081553f8):
+ *   0x08194ff0  void MenuItem_SetVisible(uint32_t item_id, int visible)
+ *               (branch target of 0x0827e3a8 MenuItem_SetVisible_branch)
  *   0x0dad0790  Main/Extras Voice Memos row
- *   0x0dad0db9..0x0dad0dbb  Voice Memos recording action rows
+ *   0x0dad0db9..0x0dad0dbb  Voice Memos recording/quality/list rows
  */
-#define OSOS_MIC_PRESENT_ADDR    0x0824ff5eu
 #define OSOS_SET_ITEM_VISIBLE    0x08194ff0u
 
 #define ITEM_VOICE_MEMOS_MAIN    0x0dad0790u
@@ -43,7 +43,6 @@ static void osos_show_row(uint32_t item_id)
 static void enable_voice_memos(void *arg)
 {
     (void)arg;
-    *(volatile uint8_t *)OSOS_MIC_PRESENT_ADDR = 1u;
     osos_show_row(ITEM_VOICE_MEMOS_MAIN);
     osos_show_row(ITEM_VOICE_MEMOS_REC_0);
     osos_show_row(ITEM_VOICE_MEMOS_REC_1);

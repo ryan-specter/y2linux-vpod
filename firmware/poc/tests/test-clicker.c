@@ -202,6 +202,27 @@ int main(void)
     read_frames(path);
     assert(file_n == before + 5 * CLICK);
 
+    /* External FM relay ownership drops guest PCM; i2s_reset clears it and
+     * volume/playback predicates track mute and non-silent samples. */
+    i2s_set_volume(VOLUME_MUTE, VOLUME_MUTE);
+    assert(i2s_volume_muted());
+    i2s_set_volume(0, 0);
+    assert(!i2s_volume_muted());
+    i2s_set_external(1);
+    before = file_n;
+    {
+        int16_t tone[64];
+        for (int i = 0; i < 64; i++) tone[i] = 1000;
+        i2s_out(tone, sizeof tone);
+        read_frames(path);
+        assert(file_n == before);       /* dropped while FM relay owns pipe */
+        i2s_reset();
+        assert(!i2s_guest_playing());
+        i2s_out(tone, sizeof tone);
+        read_frames(path);
+        assert(file_n > before && i2s_guest_playing());
+    }
+
     unlink(path);
     puts("test-clicker: ok");
     return 0;

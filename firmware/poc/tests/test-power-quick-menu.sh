@@ -21,8 +21,8 @@ grep -q 'POWER_QUICK_MENU_HOLD_MS 500' "$emu" ||
     fail "hold threshold is not 500 ms"
 grep -q 'int want_menu_chord = !power_quick_menu_enabled();' "$emu" ||
     fail "Menu+Select is not gated on !power_quick_menu_enabled()"
-grep -q 'want_menu_chord && is_menu_key(event->code)' "$emu" ||
-    fail "Menu key is not gated on want_menu_chord"
+grep -q 'is_menu_key(event->code),' "$emu" ||
+    fail "Menu key is not passed to iridium_overlay_chord_event"
 grep -q 'want_menu_chord && event->code == KEY_ENTER' "$emu" ||
     fail "Select key is not gated on want_menu_chord"
 grep -q 'radio.by_power_hold = 1;' "$emu" ||

@@ -62,6 +62,9 @@
  * The stock start script and the binary both inherit this environment. */
 #define WIRELESS_TAP       "/usr/lib/podium-wireless-tap.so"
 #define HOLD_MS            1500          /* shorter hold returns reliably even with wheel noise */
+#define REBORN_QM_HOLD_MS  3000          /* exclusive Reborn GUI mode: Menu+Select or Power held 3 s */
+#define REBORN_GUI_FLAG    "/data/iridium/reborn-gui-mode"
+#define RADIO_TOOL         "/usr/bin/podium-radio"
 #define MAX_INPUTS         32
 #define POLL_MS            100           /* the hold is checked at this rate */
 #define STOP_WAIT_MS       4000          /* Reborn gets this long to stop */
@@ -383,6 +386,53 @@ static int is_menu_key(unsigned code)
     return code == KEY_BACK || code == KEY_MENU || code == KEY_ESC;
 }
 
+/* Return 1 when evdev key code is Select/OK. */
+static int is_select_key(unsigned code)
+{
+    return code == KEY_ENTER || code == KEY_KPENTER;
+}
+
+/* Return 1 when evdev key code is Power. */
+static int is_power_key(unsigned code)
+{
+    return code == KEY_POWER;
+}
+
+/* Return 1 when exclusive Reborn GUI mode is enabled (file holds "on" or "1"). */
+static int reborn_gui_mode(void)
+{
+    const char *path = getenv("PODIUM_REBORN_GUI_MODE");
+    char b[16] = {0};
+    int fd = open(path && *path ? path : REBORN_GUI_FLAG, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    ssize_t n = read(fd, b, sizeof b - 1);
+    close(fd);
+    return n > 0 && (b[0] == '1' || (b[0] == 'o' && b[1] == 'n'));
+}
+
+/* Open Iridium's Quick Menu over Reborn without stopping the player. */
+static void spawn_quick_menu(void)
+{
+    if (access(RADIO_TOOL, X_OK) != 0) {
+        logline("podium-reborn: %s is not installed", RADIO_TOOL);
+        return;
+    }
+    pid_t pid = fork();
+    int st = 0;
+    if (pid == 0) {
+        execl(RADIO_TOOL, "podium-radio", (char *)NULL);
+        _exit(127);
+    }
+    if (pid > 0) {
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+            ;
+        logline("podium-reborn: Quick Menu closed (status 0x%x)", st);
+    } else {
+        logline("podium-reborn: Quick Menu fork failed: %s", strerror(errno));
+    }
+}
+
 /* Return 1 for capacitive wheel / volume / touch events that frequently fire
  * underneath a thumb holding Menu and must not reset the hold timer. */
 static int is_wheel_or_aux_key(unsigned code)
@@ -393,7 +443,21 @@ static int is_wheel_or_aux_key(unsigned code)
            code == BTN_TOUCH;
 }
 
-/* Watch the keys until Menu has been held long enough or a stop arrives.
+/* Pure hold decision: 0 = keep watching, 1 = exit to selector, 2 = open Quick Menu. */
+static int reborn_hold_action(int exclusive, int menu_down, int select_down,
+                              int power_down, long long held_ms)
+{
+    if (exclusive) {
+        if ((power_down || (menu_down && select_down)) && held_ms >= REBORN_QM_HOLD_MS)
+            return 2;
+        return 0;
+    }
+    return menu_down && held_ms >= HOLD_MS ? 1 : 0;
+}
+
+/* Watch the keys until Menu has been held long enough (or in exclusive Reborn
+ * GUI mode, Menu+Select or Power held 3 s continuously opens Quick Menu so
+ * Reborn's own power menu keeps working).
  *
  * Only a press seen here starts the timer: a key already down when the
  * player starts (a stuck contact, a key held during the handoff) must not
@@ -403,8 +467,14 @@ static int is_wheel_or_aux_key(unsigned code)
 static void watch_hold(int *fds, int count)
 {
     long long down_ms = 0;
+    int menu_down = 0, select_down = 0, power_down = 0;
+    int qm_fired = 0;
     int hw_init = 0;
     int prev_hw = 0;
+    int exclusive = reborn_gui_mode();
+
+    if (exclusive)
+        logline("podium-reborn: exclusive Reborn GUI mode (Menu+Select or Power 3s -> Quick Menu)");
 
     while (!stop_requested) {
         struct pollfd pfd[MAX_INPUTS];
@@ -437,44 +507,88 @@ static void watch_hold(int *fds, int count)
                 if (key->value != 0 && key->code != KEY_POWER)
                     click();
                 if (is_menu_key(key->code)) {
-                    if (key->value == 1 || (key->value == 2 && down_ms == 0))
-                        down_ms = now_ms();
+                    if (key->value == 1 || (key->value == 2 && !menu_down)) {
+                        menu_down = 1;
+                        if (!exclusive && down_ms == 0)
+                            down_ms = now_ms();
+                    } else if (key->value == 0) {
+                        menu_down = 0;
+                        if (!exclusive)
+                            down_ms = 0;
+                    }
+                } else if (is_select_key(key->code)) {
+                    if (key->value == 1 || (key->value == 2 && !select_down))
+                        select_down = 1;
                     else if (key->value == 0)
+                        select_down = 0;
+                    if (!exclusive && key->value == 1)
                         down_ms = 0;
-                } else if (key->value == 1 && !is_wheel_or_aux_key(key->code)) {
+                } else if (is_power_key(key->code)) {
+                    if (key->value == 1 || (key->value == 2 && !power_down))
+                        power_down = 1;
+                    else if (key->value == 0)
+                        power_down = 0;
+                    if (!exclusive && key->value == 1)
+                        down_ms = 0;
+                } else if (!exclusive && key->value == 1 && !is_wheel_or_aux_key(key->code)) {
                     down_ms = 0;
+                }
+                if (exclusive) {
+                    if (power_down || (menu_down && select_down)) {
+                        if (down_ms == 0) {
+                            down_ms = now_ms();
+                            qm_fired = 0;
+                        }
+                    } else {
+                        down_ms = 0;
+                        qm_fired = 0;
+                    }
                 }
             }
         }
-        int hw_valid = 0, hw_down = 0;
-        for (int i = 0; i < count; i++) {
-            unsigned long keys[KEY_MAX / (8 * sizeof(long)) + 1];
-            memset(keys, 0, sizeof(keys));
-            if (ioctl(fds[i], EVIOCGKEY(sizeof(keys)), keys) >= 0) {
-                hw_valid = 1;
-                const unsigned codes[3] = { KEY_BACK, KEY_MENU, KEY_ESC };
-                for (int c = 0; c < 3; c++) {
-                    unsigned k = codes[c];
-                    if ((keys[k / (8 * sizeof(long))] >> (k % (8 * sizeof(long)))) & 1UL)
-                        hw_down = 1;
+        if (!exclusive) {
+            int hw_valid = 0, hw_down = 0;
+            for (int i = 0; i < count; i++) {
+                unsigned long keys[KEY_MAX / (8 * sizeof(long)) + 1];
+                memset(keys, 0, sizeof(keys));
+                if (ioctl(fds[i], EVIOCGKEY(sizeof(keys)), keys) >= 0) {
+                    hw_valid = 1;
+                    const unsigned codes[3] = { KEY_BACK, KEY_MENU, KEY_ESC };
+                    for (int c = 0; c < 3; c++) {
+                        unsigned k = codes[c];
+                        if ((keys[k / (8 * sizeof(long))] >> (k % (8 * sizeof(long)))) & 1UL)
+                            hw_down = 1;
+                    }
+                }
+            }
+            if (hw_valid) {
+                if (!hw_init) {
+                    hw_init = 1;
+                    prev_hw = hw_down;
+                } else {
+                    if (hw_down && !prev_hw && down_ms == 0)
+                        down_ms = now_ms();
+                    else if (!hw_down && prev_hw)
+                        down_ms = 0;
+                    prev_hw = hw_down;
                 }
             }
         }
-        if (hw_valid) {
-            if (!hw_init) {
-                hw_init = 1;
-                prev_hw = hw_down;
-            } else {
-                if (hw_down && !prev_hw && down_ms == 0)
-                    down_ms = now_ms();
-                else if (!hw_down && prev_hw)
-                    down_ms = 0;
-                prev_hw = hw_down;
+        if (down_ms) {
+            int act = reborn_hold_action(exclusive, menu_down || !exclusive,
+                                         select_down, power_down, now_ms() - down_ms);
+            if (act == 1) {
+                logline("podium-reborn: Menu held %d ms; returning to the Podium menu", HOLD_MS);
+                return;
             }
-        }
-        if (down_ms && now_ms() - down_ms >= HOLD_MS) {
-            logline("podium-reborn: Menu held %d ms; returning to the Podium menu", HOLD_MS);
-            return;
+            if (act == 2 && !qm_fired) {
+                qm_fired = 1;
+                logline("podium-reborn: 3s hold detected; opening Quick Menu");
+                spawn_quick_menu();
+                down_ms = 0;
+                menu_down = select_down = power_down = 0;
+                exclusive = reborn_gui_mode();
+            }
         }
     }
 }
