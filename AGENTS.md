@@ -271,6 +271,16 @@ where viable). Target work lives on `platform/<target>` branches and merges
 back to `main`. The contract is `docs/PLATFORMS.md`; the agent rule is
 `.agents/rules/platform-parity.md`.
 
+- **Commit and push every target (hard rule).** Any shared runner, firmware,
+extension, test or release change must reach every active `platform/*` branch in
+the same work session. Merge it into each branch, keep target-only host files
+separate, run that target's available checks, commit on that branch and push it
+to `origin`. Never leave a shared fix only on `master`, `main` or one host
+branch. If a target cannot be built or tested on this computer, still sync and
+commit the shared code, record what was not verified, and do not call parity
+verified. Every release must publish matching host builds where the host can
+be built, with honest notes for targets that were not tested.
+
 ## 2f. Legacy 240p display and backlight rules (hard rule)
 
 vPod runs on obsolete and small devices. These rules apply to every host and

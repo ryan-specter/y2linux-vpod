@@ -28,6 +28,17 @@ vPod is one emulator on many targets, not one fork per device.
 - **Do not fork the machine.** Hosts add lifecycle, display, input and
   capability adapters only. `firmware/runner` remains the single Classic
   machine, and `docs/PLATFORMS.md` is the contract.
+- **Commit and push every target (hard rule).** Any shared runner, firmware,
+  extension, test or release change must reach every active `platform/*`
+  branch in the same work session. Merge the same change into each branch,
+  keep target-only host files separate, run that target's available checks,
+  commit on that branch and push it to `origin`. Never leave a shared fix only
+  on `master`, `main` or one host branch. If a target cannot be built or tested
+  on this computer, still sync and commit the shared code, record what was not
+  verified in the target README or release notes, and do not call parity
+  verified. A Y2-only host adapter change is exempt only when it touches no
+  shared file. Every release must publish matching Android and desktop builds
+  where they can be built, and state honestly which targets were not tested.
 - **Cohesive release parity (hard rule).** Every vPod / Iridium release must
   be accompanied by matching vPod smartphone (Android APK) and computer
   (macOS / Windows / Linux) builds/releases so every platform progresses
