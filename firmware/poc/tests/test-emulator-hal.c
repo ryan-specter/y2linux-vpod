@@ -1318,6 +1318,25 @@ static void test_power_quick_menu_default(void)
     send_key(KEY_BACK, 0);
     expect_guest("M\n\0m", 4, "Menu+Select passes cleanly without stuck chord");
 
+    /* Menu/Back + Play/Pause opens Quick Menu instantly on both Y1 and Y2
+     * even while Hold Power (0.5 s) is enabled, and releases all chord keys. */
+    radio.requested = 0;
+    iridium_overlay_chord_reset(&radio.chord);
+    send_key(KEY_BACK, 1);
+    send_key(KEY_PLAYPAUSE, 1);
+    if (radio.requested != 1) {
+        printf("FAIL: Menu+Play/Pause did not open Quick Menu\n");
+        exit(1);
+    }
+    radio.requested = 0;
+    send_key(KEY_PLAYPAUSE, 0);
+    send_key(KEY_BACK, 0);
+    if (radio.chord.fired || radio.chord.menu_down || radio.chord.play_down) {
+        printf("FAIL: Menu+Play/Pause chord did not reset on release\n");
+        exit(1);
+    }
+    { char _d[64]; drain_guest(_d, sizeof _d); }
+
     set_power_quick_menu(0);
     printf("PASS: hold power quick menu default and opt-out\n");
 }
