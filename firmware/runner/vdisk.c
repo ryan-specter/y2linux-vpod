@@ -51,7 +51,8 @@
 #define EOC             0x0fffffffu
 #define BAD_CLUSTER     0x0ffffff7u
 #define MIN_CLUSTERS    65525u          /* fewer is FAT16 */
-#define FREE_STEPS      64u             /* the free space is rounded down to 1/64 of the disk */
+#define FREE_QUANT      (16ULL << 20)   /* gentle 16 MiB rounding for free space >= 32 MiB */
+#define FAT32_MAX_CLUST 0x0fffffe0ULL   /* safe ceiling below 0x0ffffff0 EOC/bad markers */
 #define FD_CACHE        8
 
 struct node {
@@ -595,6 +596,11 @@ int vdisk_open(const struct vdisk_config *cfg) {
         vd.part_block = VIDEO_PART_LBA;
         if (FW_BLOCK + vd.fw_blocks > vd.part_block) goto fail;
     }
+    /* Clamp volumes larger than FAT32's 32 KiB-cluster limit (~7.9 TiB) so 8 TB+
+     * host drives still mount cleanly instead of failing geometry(). */
+    uint64_t max_data_bytes = FAT32_MAX_CLUST * 32768ULL;
+    uint64_t max_sectors = (max_data_bytes / vd.lsec + vd.part_block + RESERVED + 16384ULL) * vd.per_lsec;
+    if (vd.sectors > max_sectors) vd.sectors = max_sectors;
     if (geometry()) goto fail;
     vd.root = node_new(NULL, NULL, 1);
     if (!vd.root) goto fail;
@@ -608,12 +614,20 @@ int vdisk_open(const struct vdisk_config *cfg) {
     make_sfns(vd.root);
     vd.alloc_end = 2;
     if (allocate(vd.root) || make_dir(vd.root)) goto fail;
-    uint64_t step = cfg->size_bytes / FREE_STEPS;
-    uint64_t want = step ? cfg->free_bytes / step * step / cluster_bytes() : cfg->free_bytes / cluster_bytes();
+    /* Keep free space aligned with the host drive. Avoid coarse 1/64 rounding
+     * (which zeroed out <1.56% free on large drives, e.g. <3.6 GiB on 233 GiB). */
+    uint64_t free_bytes = cfg->free_bytes;
+    uint64_t max_vol_bytes = (uint64_t)vd.clusters * cluster_bytes();
+    if (free_bytes > max_vol_bytes) free_bytes = max_vol_bytes;
+    uint64_t free_q = free_bytes;
+    if (free_q >= (32ULL << 20)) free_q &= ~(FREE_QUANT - 1ULL);
+    uint64_t want = free_q / cluster_bytes();
     uint32_t avail = vd.clusters + 2 - vd.alloc_end;
+    if (free_bytes > 0 && want == 0 && avail > 0) want = 1;
     vd.bad_end = vd.alloc_end + (want < avail ? avail - (uint32_t)want : 0);
     uint32_t h = 2166136261u;
-    h = fnv(h, &cfg->size_bytes, sizeof cfg->size_bytes);
+    uint64_t eff_size = vd.sectors * ATA_SECTOR;
+    h = fnv(h, &eff_size, sizeof eff_size);
     h = fnv(h, &vd.bad_end, sizeof vd.bad_end);
     h = fnv(h, &vd.fw_blocks, sizeof vd.fw_blocks);
     if (vd.lsec != 512u) {
