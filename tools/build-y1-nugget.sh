@@ -31,8 +31,8 @@ command -v "$CC" >/dev/null 2>&1 || die "cross-compiler $CC not found"
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/guest/classic" "$STAGE_DIR/rb" "$OUT_DIR"
 
-echo "[1/6] Building InniLib 2.0 static library (libinni.a)..."
-make -C "$INNILIB_DIR" CROSS_COMPILE="$CROSS" libinni.a
+echo "[1/6] Building InniLib 2.0 static library (build/libinni.a)..."
+make -C "$INNILIB_DIR" DEVICE=y1 CROSS_COMPILE="$CROSS" build/libinni.a
 
 echo "[2/6] Building $DEV_RUNNER_BIN (PP502x + S5L8702, Y1 Nugget 6.18)..."
 (cd "$ROOT/firmware/runner" &&
@@ -49,10 +49,14 @@ echo "[2/6] Building $DEV_RUNNER_BIN (PP502x + S5L8702, Y1 Nugget 6.18)..."
 "$STRIP" "$STAGE_DIR/bin/$DEV_RUNNER_BIN"
 
 echo "[3/6] Building inni-pcm-sink (InniLib 2.0 audio/BT/FM/CPU/power helper)..."
+FDK_LIB=""
+if [[ -f "$INNILIB_DIR/third_party/fdk-aac/lib/libfdk-aac.a" ]]; then
+    FDK_LIB="$INNILIB_DIR/third_party/fdk-aac/lib/libfdk-aac.a"
+fi
 "$CC" $DEV_ARCH_CFLAGS -std=gnu99 $WARN \
     -I"$INNILIB_DIR/include" \
     "$ROOT/firmware/devices/y1_nugget/inni-pcm-sink.c" \
-    "$INNILIB_DIR/libinni.a" -lpthread -lm \
+    "$INNILIB_DIR/build/libinni.a" $FDK_LIB -lpthread -lm \
     -o "$STAGE_DIR/bin/inni-pcm-sink"
 "$STRIP" "$STAGE_DIR/bin/inni-pcm-sink"
 
@@ -65,7 +69,10 @@ for bin in podium-conduit podium-library podium-radio podium-flagdisk \
     "$STRIP" "$STAGE_DIR/bin/${bin}"
 done
 "$CC" $DEV_ARCH_CFLAGS -std=gnu99 $WARN -static $INC \
-    "$ROOT/firmware/poc/podium-emulator.c" "$ROOT/firmware/poc/iridium-gpu.c" \
+    "$ROOT/firmware/poc/podium-emulator.c" \
+    "$ROOT/firmware/poc/iridium-gpu.c" \
+    "$ROOT/firmware/poc/snapshot_guard.c" \
+    "$ROOT/firmware/poc/keep_awake.c" \
     -lpthread -lm -o "$STAGE_DIR/bin/podium-emulator"
 "$STRIP" "$STAGE_DIR/bin/podium-emulator"
 
