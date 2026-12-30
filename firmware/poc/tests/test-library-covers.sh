@@ -4,14 +4,20 @@
 # song's record, and /Playlists/*.m3u8 must reach both playlist lists, without
 # touching one byte of what a computer wrote. Needs only cc and python3.
 set -eu
+# 32-bit ARMv7 hosts (the Y1/Y2): build with the product runner's Cortex-A7
+# NEON/VFPv4 flags; tests also use 64-bit file offsets like the product build.
+arm_flags=""
+case $(uname -m) in
+    armv7*|armv8l) arm_flags="-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -marm" ;;
+esac
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-cc -std=gnu99 -O2 -Wall -Wextra -Werror -o "$tmp/podium-library" "$here/../podium-library.c" || fail "build failed"
+cc $arm_flags -D_FILE_OFFSET_BITS=64 -std=gnu99 -O2 -Wall -Wextra -Werror -o "$tmp/podium-library" "$here/../podium-library.c" || fail "build failed"
 # The same tool with no time for covers, as when the iPod wants its drive back.
-cc -std=gnu99 -O2 -Wall -Wextra -Werror -DCOVER_SECONDS=-1 -o "$tmp/podium-library-hurry" "$here/../podium-library.c" ||
+cc $arm_flags -D_FILE_OFFSET_BITS=64 -std=gnu99 -O2 -Wall -Wextra -Werror -DCOVER_SECONDS=-1 -o "$tmp/podium-library-hurry" "$here/../podium-library.c" ||
     fail "build failed"
 # The fixture writers and database readers of the merge test.
 sed -n "/dbtool.py\" <<'PY'\$/,/^PY\$/p" "$here/test-library-merge.sh" | sed '1d;$d' > "$tmp/dbtool.py"
