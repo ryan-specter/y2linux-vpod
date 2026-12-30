@@ -1,40 +1,82 @@
-# vPod for generic Linux desktop
+# vPod for Linux desktops (Plasma, GTK, X11 and Wayland)
 
 Standalone Linux desktop host for the shared iPod Classic machine
-(`firmware/runner`). Provides a borderless anodized Classic simulator shell,
-click wheel input, system selector, emulation mode toggle, ALSA/PipeWire audio
-output, folder-to-iTunesDB sync, and capability-gated host extensions.
+(`firmware/runner`). It renders the anodized Classic shell around the
+guest's 320x240 RGB565 frames, sends the shared key-byte contract to the
+runner, handles audio output, folder-to-iTunesDB sync, and capability-gated
+host extensions.
 
 ## Build and run
 
-Zero external GUI dev headers are required for the portable core build:
+The portable headless build has no external GUI headers:
 
 ```sh
 make -C platform/linux test
 ```
 
-For the windowed SDL2 desktop host (recommended when `libsdl2-dev` is
-installed):
+Build the windowed SDL2 desktop host when `libsdl2-dev` (or Homebrew SDL2) is
+installed:
 
 ```sh
 make -C platform/linux USE_SDL2=1
 VPOD_RUNNER=./runner VPOD_BODY=firmware/guest/classic-2.0.5/reprise.bin \
-    VPOD_DISK=disk.img ./platform/linux/vpod-host
+    ./platform/linux/vpod-host
 ```
 
-## Features and controls
+`USE_SDL2=1` uses `sdl2-config` or `pkg-config sdl2`. For a non-standard
+prefix: `make USE_SDL2=1 SDL2_CFLAGS=... SDL2_LIBS=...`.
 
-- System selector pill: **RepriseOS** (default), OSOS, Rockbox, PodBox, RockPod.
-- Mode toggle pill: **Performance** (augmented, default) vs **Accurate**
-  (`VPOD_MODE=performance|accurate`, `VPOD_CLASSIC_RAM_MB=96|64`).
-- Audio output: `AUDIO_OUT=-` piped to `pw-cat` (PipeWire) or `aplay` (ALSA),
-  adapting sample rate and gain from `IPE1` events.
-- Input: click wheel drag (`q`/`e`), ring sectors (`M`/`B`/`F`/`P`), center
-  Select (`\n`/`0`), mouse wheel, and keyboard `W/A/S/D`, arrows, Enter, Space,
-  Backspace/Escape.
-- Extension & sync hooks: `--sync SRC MNT`, `--youtube VERB [ARG]`,
-  `--get-more VERB [ARG]`. Absent hardware (FM radio, raw USB gadget) stays
-  inactive.
+## Drive: folder as FAT32 (default)
+
+The guest's iPod drive is a host folder, not a disk image:
+
+- Default folder: `~/Music/vPod`
+- Override: `VPOD_FOLDER=/path/to/folder` or `--folder /path/to/folder`
+- The folder is passed to the runner as `VDISK`; the guest sees a FAT32
+  volume whose total and free space match the filesystem holding that folder
+  (use MicroSD root directly where the platform supports it).
+- `VPOD_DISK=/path/to/disk.img` keeps the legacy image-disk fallback only when
+  that regular file already exists.
+- `--sync SRC MNT` copies MP3/M4A files into the folder's `iPod_Control` tree
+  and adds them to `iTunesDB` when the library tools are available.
+
+## Theme, materials and hold switch
+
+The host detects the desktop's theme and cross-fades the iPod materials over
+220 ms:
+
+- GTK: `GTK_THEME`, `~/.config/gtk-3.0/settings.ini` and `gtk-4.0` (including
+  `gtk-application-prefer-dark-theme`), then `gsettings` `color-scheme` and
+  `gtk-theme`.
+- Plasma: active `ColorScheme` via `kdeglobals` / `kreadconfig5/6`, plus
+  `[Colors:Window] BackgroundNormal` luminance when the scheme name is
+  neutral (for example plain Breeze).
+- Override with `VPOD_THEME=light|dark` (`auto` follows the desktop).
+
+Light mode uses light glass/body/wheel materials and dark text. Dark mode uses
+dark glass/body/wheel materials and light text. The center Select button uses
+the same glass material slots as the toolbar and window surface, so it
+switches with the theme instead of staying dark in light mode.
+
+The hold switch is a pill at the left of the toolbar with a readable label in
+both themes and a warm orange track when locked. Clicking it (or pressing `H`)
+sends the runner's hold toggle and stops wheel input reaching the guest.
+
+## Controls
+
+- Click wheel drag: absolute capacitive pad position (`@xx`, 0..119 clockwise
+  from 12 o'clock) with touch lift (`&`). Small back-and-forth thumb wiggles
+  cross the guest wheel dead zone and move focus between adjacent items.
+- Clicking a wheel sector presses Menu / Next / Play / Prev; pressing the
+  center selects. A drag that starts on a sector becomes wheel input, not a
+  ring-button click.
+- Trackpad/mouse wheel, and `W`/`S` or Up/Down, send one discrete detent per
+  event. Key repeat is ignored, so one key press moves one item.
+- `A`/`D` or Left/Right: previous/next; `Enter`: select; `Space`: play/pause;
+  `Backspace`/`Escape`: Menu/Back; `H`: hold switch; `Q`: quit.
+- Drag the glass toolbar to move the borderless window; `X` closes it.
+- System selector pill cycles RepriseOS / OSOS / Rockbox / PodBox / RockPod;
+  mode pill switches Performance / Accurate.
 
 ## Engine
 
@@ -42,9 +84,13 @@ On x86_64 and arm64 Linux hosts the portable interpreter (`interp.c`) is the
 current engine. On 32-bit ARM Linux hosts the existing ARM32 native/JIT path
 is available when the host permits executable guest mappings.
 
-## Verified on 2026-12-29
+## Verification
 
-- Compiled and passed `./vpod-host --self-test` in Docker `vpod-build:latest`
-  and `vpod-arm:latest` (`aarch64` + `arm-linux-gnueabihf-gcc`).
-- Not verified live: SDL2 GUI window display under Wayland/X11, PipeWire/ALSA
-  audio playback, and interactive mouse/keyboard input on a Linux desktop.
+- Built and passed `./vpod-host --self-test` on the host compiler for both
+  auto-detected and forced `VPOD_THEME=light|dark`, including palette
+  contrast, left-toolbar hold layout, absolute wheel angle mapping, and
+  folder-drive resolution.
+- SDL2 build compiled on macOS with Homebrew SDL2 headers.
+- Not verified live on a Linux desktop in this pass: SSH to `iridium-linux`
+  timed out and `linux-local` was unavailable; Wayland/X11 live window
+  materials and PipeWire/ALSA playback still need a run on a Linux desktop.
