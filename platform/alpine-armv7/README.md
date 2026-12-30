@@ -15,7 +15,11 @@ firmware data and user disk images out of `/usr` runtime writes.
 
 ## Verification
 
-- `vpod-host.c` compiled and passed `--self-test` in Docker `vpod-build:latest`
-  and `vpod-arm:latest` (`arm-linux-gnueabihf-gcc`) on 2026-12-29.
-- Not verified: full `abuild` APK creation and `abuild checksum` against a
+- `vpod-host.c` (byte-for-byte identical to `platform/linux/vpod-host.c`)
+  compiled with `-Wall -Wextra -Werror` and passed `--self-test` (default,
+  `VPOD_THEME=light`, `VPOD_THEME=dark`, `VPOD_STORE_BUILD=1`) in macOS `clang`,
+  Docker `vpod-build:latest` (`gcc`), and Docker `vpod-arm:latest`
+  (`arm-linux-gnueabihf-gcc`) on 2026-12-30; `APKBUILD` syntax checked with
+  `sh -n`.
+- Not verified live: full `abuild` APK creation and `abuild checksum` against a
   published release tarball on an Alpine armv7 host.
