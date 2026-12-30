@@ -10,6 +10,36 @@
 #endif
 #include <windows.h>
 
+/* Escape single quotes for PowerShell '...' literals and reject control chars. */
+static int escape_ps_single(const char *in, char *out, size_t cap) {
+    if (!in || !*in || !out || cap < 2) return -1;
+    size_t j = 0;
+    for (size_t i = 0; in[i]; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c < 0x20 || c == 0x7f) return -1;
+        if (c == '\'') {
+            if (j + 2 >= cap) return -1;
+            out[j++] = '\'';
+            out[j++] = '\'';
+        } else {
+            if (j + 1 >= cap) return -1;
+            out[j++] = (char)c;
+        }
+    }
+    out[j] = '\0';
+    return 0;
+}
+
+/* Reject quotes/control chars in filenames passed to CreateProcessA. */
+static int is_safe_arg(const char *s) {
+    if (!s || !*s) return 0;
+    for (size_t i = 0; s[i]; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == '"' || c == '`' || c == '|' || c == '&' || c == ';') return 0;
+    }
+    return 1;
+}
+
 static int run_hidden_cmd(const char *cmd, char *out_buf, size_t out_cap) {
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
     HANDLE rd = NULL, wr = NULL;
@@ -57,12 +87,13 @@ static int run_hidden_cmd(const char *cmd, char *out_buf, size_t out_cap) {
 }
 
 int vpod_sync_mount_image(const char *image_path, char *out_drive, size_t out_cap) {
-    if (!image_path || !*image_path) return -1;
+    char esc[768];
+    if (escape_ps_single(image_path, esc, sizeof esc) != 0) return -1;
     char cmd[1024];
     snprintf(cmd, sizeof cmd,
              "powershell -NoProfile -Command \"$i=Mount-DiskImage -ImagePath '%s' -PassThru; "
              "($i | Get-Volume).DriveLetter\"",
-             image_path);
+             esc);
     char buf[64];
     int rc = run_hidden_cmd(cmd, buf, sizeof buf);
     if (rc != 0) return -1;
@@ -75,19 +106,24 @@ int vpod_sync_mount_image(const char *image_path, char *out_drive, size_t out_ca
 }
 
 int vpod_sync_unmount_image(const char *image_path) {
-    if (!image_path || !*image_path) return -1;
+    char esc[768];
+    if (escape_ps_single(image_path, esc, sizeof esc) != 0) return -1;
     char cmd[1024];
     snprintf(cmd, sizeof cmd,
              "powershell -NoProfile -Command \"Dismount-DiskImage -ImagePath '%s'\"",
-             image_path);
+             esc);
     return run_hidden_cmd(cmd, NULL, 0);
 }
 
 int vpod_sync_folder(const char *src_folder, const char *mount_root, const char *tools_dir) {
     if (!src_folder || !*src_folder || !mount_root || !*mount_root) return -1;
-    char music_dir[MAX_PATH], db_path[MAX_PATH], pattern[MAX_PATH];
+    char ctl_dir[MAX_PATH], mus_parent[MAX_PATH], music_dir[MAX_PATH], db_path[MAX_PATH], pattern[MAX_PATH];
+    snprintf(ctl_dir, sizeof ctl_dir, "%s\\iPod_Control", mount_root);
+    snprintf(mus_parent, sizeof mus_parent, "%s\\iPod_Control\\Music", mount_root);
     snprintf(music_dir, sizeof music_dir, "%s\\iPod_Control\\Music\\F00", mount_root);
     snprintf(db_path, sizeof db_path, "%s\\iPod_Control\\iTunes\\iTunesDB", mount_root);
+    CreateDirectoryA(ctl_dir, NULL);
+    CreateDirectoryA(mus_parent, NULL);
     CreateDirectoryA(music_dir, NULL);
 
     snprintf(pattern, sizeof pattern, "%s\\*.*", src_folder);
@@ -97,6 +133,7 @@ int vpod_sync_folder(const char *src_folder, const char *mount_root, const char 
     int synced = 0;
     do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (!is_safe_arg(fd.cFileName)) continue;
         const char *ext = strrchr(fd.cFileName, '.');
         if (!ext) continue;
         if (_stricmp(ext, ".mp3") != 0 && _stricmp(ext, ".m4a") != 0 &&
@@ -108,7 +145,7 @@ int vpod_sync_folder(const char *src_folder, const char *mount_root, const char 
         snprintf(dst_file, sizeof dst_file, "%s\\%s", music_dir, fd.cFileName);
         if (!CopyFileA(src_file, dst_file, FALSE)) continue;
 
-        if (tools_dir && *tools_dir) {
+        if (tools_dir && *tools_dir && is_safe_arg(tools_dir) && is_safe_arg(db_path) && is_safe_arg(dst_file)) {
             char cmd[1536];
             char dev_path[MAX_PATH];
             snprintf(dev_path, sizeof dev_path, ":iPod_Control:Music:F00:%s", fd.cFileName);

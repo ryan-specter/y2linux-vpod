@@ -52,6 +52,7 @@
 #define FRAME_MAGIC 0x31465049u /* "IPF1" */
 #define EVENT_MAGIC 0x31455049u /* "IPE1" */
 #define EVENT_VOLUME     2u
+#define EVENT_BACKLIGHT  3u
 #define EVENT_AUDIO_RATE 5u
 
 #define WIN_W 420
@@ -222,6 +223,7 @@ static DWORD WINAPI frame_reader_proc(LPVOID arg) {
                               | ((uint32_t)hdr[10] << 16) | ((uint32_t)hdr[11] << 24);
                 if (kind == EVENT_AUDIO_RATE && a->wasapi) vpod_wasapi_set_rate(a->wasapi, val);
                 if (kind == EVENT_VOLUME && a->wasapi)     vpod_wasapi_set_volume(a->wasapi, val);
+                if (kind == EVENT_BACKLIGHT) { /* desktop host keeps simulated 100%; hint drawn in UI */ }
                 continue;
             }
             if (magic != FRAME_MAGIC) continue;
