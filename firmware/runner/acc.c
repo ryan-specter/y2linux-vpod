@@ -31,8 +31,9 @@
 #include <unistd.h>
 #include "fd_cloexec.h"
 
-#define ACC_DIR_DEFAULT "/data/podium/accessory"
-#define ACC_DIR_FALLBACK "/run/podium/accessory"   /* when /data is read-only */
+#include "../devices/device.h"
+#define ACC_DIR_DEFAULT IR_DEV_DATA_DIR "/accessory"
+#define ACC_DIR_FALLBACK IR_DEV_RUN_DIR "/accessory"   /* when /data is read-only */
 #define ACC_POLL_MS     500u            /* state files and source retries */
 #define ACC_RING_FRAMES 8192u           /* 0.19 s of 44.1 kHz stereo: power of two */
 #define ACC_FILL_LOW    (ACC_RING_FRAMES / 4u)  /* refill only below three quarters full */

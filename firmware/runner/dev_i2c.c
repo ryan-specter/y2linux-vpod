@@ -278,7 +278,8 @@ void power_set(unsigned percent, char state) {
  * kernel's raw BAT0 voltage is only a fallback, converted through the iPod
  * cell's curve. The front end's '%' messages carry the same gauge value. */
 #define HOST_POWER_JSON      "/run/y2/power.json"
-#define HOST_BATTERY_DIR     "/sys/class/power_supply/BAT0"
+#include "../devices/device.h"
+#define HOST_BATTERY_DIR     IR_DEV_BATTERY_DIR
 
 /* The platform gauge path; a test can point PODIUM_POWER_JSON at a scratch
  * file to exercise full_latched and 100 % charging without the real gauge. */

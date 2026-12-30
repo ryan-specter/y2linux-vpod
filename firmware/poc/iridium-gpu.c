@@ -19,6 +19,56 @@
 #define GL_GLEXT_PROTOTYPES 1
 
 #include "iridium-gpu.h"
+#include "../devices/device.h"
+
+#if !IR_DEV_HAS_GPU_DRM
+#include <stdio.h>
+
+struct iridium_gpu *iridium_gpu_open(int width, int height,
+                                     char *why, size_t why_size)
+{
+    (void)width;
+    (void)height;
+    if (why && why_size > 0)
+        snprintf(why, why_size, "DRM/GPU presenter disabled on %s (fbdev path)", IR_DEV_ID);
+    return NULL;
+}
+
+int iridium_gpu_present_565(struct iridium_gpu *gpu, const uint16_t *pixels,
+                            int width, int height)
+{
+    (void)gpu; (void)pixels; (void)width; (void)height;
+    return -1;
+}
+
+int iridium_gpu_present_565_native(struct iridium_gpu *gpu,
+                                   const uint16_t *pixels,
+                                   int width, int height)
+{
+    (void)gpu; (void)pixels; (void)width; (void)height;
+    return -1;
+}
+
+int iridium_gpu_present_xrgb(struct iridium_gpu *gpu, const uint32_t *pixels,
+                             int width, int height)
+{
+    (void)gpu; (void)pixels; (void)width; (void)height;
+    return -1;
+}
+
+int iridium_gpu_present_xrgb_native(struct iridium_gpu *gpu,
+                                    const uint32_t *pixels,
+                                    int width, int height)
+{
+    (void)gpu; (void)pixels; (void)width; (void)height;
+    return -1;
+}
+
+void iridium_gpu_close(struct iridium_gpu *gpu)
+{
+    (void)gpu;
+}
+#else
 
 #include <drm_fourcc.h>
 #include <drm_mode.h>
@@ -1129,3 +1179,4 @@ void iridium_gpu_close(struct iridium_gpu *gpu)
     free(gpu->rgba_buf);
     free(gpu);
 }
+#endif /* !IR_DEV_HAS_GPU_DRM */

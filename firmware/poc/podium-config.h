@@ -36,8 +36,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../devices/device.h"
 
-#define PODIUM_CONFIG_ROOT "/data/podium/config"
+#define PODIUM_CONFIG_ROOT IR_DEV_DATA_DIR "/config"
 
 /* Copy the active mode name: PODIUM_MODE if set, else /data/podium/mode.
  * Newlines are stripped. Empty or missing becomes "default". */
@@ -49,7 +50,7 @@ static void podium_config_mode(char *out, size_t size)
     if (env && *env) {
         snprintf(out, size, "%s", env);
     } else {
-        f = fopen("/data/podium/mode", "re");
+        f = fopen(IR_DEV_DATA_DIR "/mode", "re");
         if (f) {
             if (!fgets(out, (int)size, f))
                 out[0] = 0;

@@ -31,10 +31,11 @@
 #include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
+#include "../devices/device.h"
 
-#define CLICK_SETTING   "/data/iridium/vpod-clicker"
+#define CLICK_SETTING   IR_DEV_STATE_DIR "/vpod-clicker"
 /* Set while the vPod guest runs; Iridium menus must not rumble over it. */
-#define CLICK_GUEST_ACTIVE "/run/podium/guest-clicker-active"
+#define CLICK_GUEST_ACTIVE IR_DEV_RUN_DIR "/guest-clicker-active"
 #define CLICK_DEVICE    "regulator-haptic"
 #define CLICK_PULSE_MS  5        /* a tick, not a buzz */
 #define CLICK_GAP_MS    20       /* a fast turn sends steps closer than this: merge them */

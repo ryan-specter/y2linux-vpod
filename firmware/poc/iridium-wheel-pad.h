@@ -43,7 +43,20 @@
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
+#include "../devices/device.h"
 
+#if defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+#define IWP_ADDR        0x51    /* APT32F1203 via /proc/y1_wheel_pads */
+#define IWP_PADS        8       /* 8 capacitive pads round the Y1 ring */
+#define IWP_POSITIONS   (2 * IWP_PADS)  /* half a pad a position: 16 a turn */
+#define IWP_TOP_PAD     2.0     /* Y1 Menu zone = pads 1,2,3 (center pad 2) */
+#define IWP_LIFT_MS     60      /* no pad this long: the thumb lifted */
+#define IWP_DEAD        1       /* positions of dead band (half a pad) */
+#define IWP_JUMP        3       /* a larger change is another finger */
+#define IWP_MAX_TPS     4.0     /* the fastest thumb, turns a second */
+#define IWP_ROW_POS     8       /* 8 quarter-positions a row: 8 rows a turn */
+#define IWP_ROW_SCALE   4       /* the accumulator's fixed point */
+#else
 #define IWP_ADDR        0x51    /* the wheel controller on I2C0 */
 #define IWP_PADS        15      /* capacitive pads round the ring */
 #define IWP_POSITIONS   (2 * IWP_PADS)  /* half a pad a position: 30 a turn */
@@ -54,6 +67,7 @@
 #define IWP_MAX_TPS     4.0     /* the fastest thumb, turns a second */
 #define IWP_ROW_POS     15      /* 15 quarter-positions a row: 8 rows a turn */
 #define IWP_ROW_SCALE   4       /* the accumulator's fixed point */
+#endif
 
 /* No finger. */
 #define IWP_NONE        (-1)
@@ -115,7 +129,64 @@ static __attribute__((unused)) long long iwp_now_ms(void)
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-#if defined(__linux__)
+#if defined(__linux__) && defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+
+static int iwp_test_mode(struct iwp_src *src)
+{
+    int fd = open(IR_DEV_WHEEL_PADS_PROC, O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    ssize_t w = write(fd, "1\n", 2);
+    close(fd);
+    return (w > 0) ? 1 : 0;
+}
+
+static int iwp_open(struct iwp_src *src, const char *path)
+{
+    (void)path;
+    src->fd = -1;
+    if (!iwp_test_mode(src))
+        return 0;
+    int fd = open(IR_DEV_WHEEL_PADS_PROC, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    src->fd = fd;
+    return 1;
+}
+
+static int iwp_mask(struct iwp_src *src)
+{
+    char buf[32];
+    if (src->fd < 0)
+        return -1;
+    if (lseek(src->fd, 0, SEEK_SET) < 0)
+        return -1;
+    ssize_t n = read(src->fd, buf, sizeof(buf) - 1);
+    if (n <= 0)
+        return -1;
+    buf[n] = '\0';
+    unsigned int val = 0;
+    if (sscanf(buf, "0x%x", &val) != 1)
+        return -1;
+    return (int)(val & ((1u << IWP_PADS) - 1u));
+}
+
+static __attribute__((unused)) void iwp_close(struct iwp_src *src)
+{
+    if (src->fd >= 0) {
+        close(src->fd);
+        src->fd = -1;
+    }
+    int fd = open(IR_DEV_WHEEL_PADS_PROC, O_WRONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        (void)write(fd, "0\n", 2);
+        close(fd);
+    }
+}
+#elif defined(__linux__)
 #include <fcntl.h>
 #include <linux/i2c-dev.h>
 #include <linux/i2c.h>

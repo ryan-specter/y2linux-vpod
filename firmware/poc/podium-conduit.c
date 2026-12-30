@@ -62,8 +62,12 @@
 #include "iridium-overlay.h"
 #include "credits_data.h"
 
-#define PANEL_PATH "/dev/fb0"
+#define PANEL_PATH IR_DEV_PANEL_PATH
+#if defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+#define EMULATOR_PATH IR_DEV_DATA_DIR "/bin/podium-emulator"
+#else
 #define EMULATOR_PATH "/usr/bin/podium-emulator"
+#endif
 /* The stock player and the watcher that brings the panel back on a Menu hold. */
 #define REBORN_BIN "/usr/bin/reborn"
 #define REBORN_HELPER "/usr/bin/podium-reborn"
@@ -78,8 +82,8 @@
 #define DESKTOP_STORAGE_IMG "/media/sd/.iridium/desktop-storage.img"
 #define PKG_MAX 32768                              /* cached repository packages */
 #define PKG_INSTALLED_MAX 2048
-#define IRIDIUM_STATE "/data/iridium"               /* Iridium's settings */
-#define BACKLIGHT_PATH "/sys/class/backlight/y2-backlight/brightness"
+#define IRIDIUM_STATE IR_DEV_STATE_DIR              /* Iridium's settings */
+#define BACKLIGHT_PATH IR_DEV_BACKLIGHT_PATH
 /* The Wi-Fi and USB SSH switches. podium-flags owns the flag files and the
  * rules between them (ssh_no, ssh_wifi_no, ssh_usb_no and the ssh_on recovery
  * file), and the Quick Menu changes them through the same commands, so the two
@@ -160,13 +164,13 @@ static const char *sd_block_name(char *buf, size_t size);
 static void trim_name(char *s);
 #define LOG_PATH "/data/podium/logs/conduit.log"
 /* The selector writes the chosen guest here; the emulator reads it. */
-#define MODE_FILE "/data/podium/mode"
+#define MODE_FILE IR_DEV_DATA_DIR "/mode"
 
 /* The Classic guest's image. Its presence is what puts the RepriseOS row in
  * the list: the front end boots that file with the Classic SoC model. */
-#define CLASSIC_REPRISE "/data/podium/guest/classic/reprise.bin"
+#define CLASSIC_REPRISE IR_DEV_DATA_DIR "/guest/classic/reprise.bin"
 /* Apple's unmodified 2.0.5 image: the third guest row on a triple-boot image. */
-#define CLASSIC_OSOS "/data/podium/guest/classic/osos-2.0.5.body"
+#define CLASSIC_OSOS IR_DEV_DATA_DIR "/guest/classic/osos-2.0.5.body"
 #define POWER_STATE_PATH "/run/y2/power.json"
 /* With a remembered mode and no input, the selector continues after this. */
 #define SELECT_TIMEOUT_MS 3000
@@ -7330,8 +7334,10 @@ static int panel_owned_by_another(void)
             continue;
         comm[strcspn(comm, "\r\n")] = 0;
         if (strcmp(comm, "podium-emulator") == 0 || strcmp(comm, "runner-y2") == 0 ||
+            strcmp(comm, IR_DEV_RUNNER_NAME) == 0 ||
             strcmp(comm, "podium-reborn") == 0 || strcmp(comm, "podium-conduit") == 0) {
-            if ((strcmp(comm, "podium-emulator") == 0 || strcmp(comm, "runner-y2") == 0) &&
+            if ((strcmp(comm, "podium-emulator") == 0 || strcmp(comm, "runner-y2") == 0 ||
+                 strcmp(comm, IR_DEV_RUNNER_NAME) == 0) &&
                 (bg_emulator_pid > 0 || access(GUEST_STOPPING_FILE, F_OK) == 0))
                 continue;
             found = 1;

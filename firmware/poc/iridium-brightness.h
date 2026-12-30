@@ -23,8 +23,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "../devices/device.h"
 
-#define BRIGHTNESS_SETTING "/data/iridium/brightness"
+#define BRIGHTNESS_SETTING IR_DEV_STATE_DIR "/brightness"
 
 /* The last value read and when; a write updates both so the change is
  * visible at once instead of waiting for the next one-second re-read. */

@@ -100,6 +100,20 @@ int usb_bridge_host_attached(void)
         return 0;
     /* A zero online bit means the cable is out, even if a stale type remained.
      * A missing online file leaves usb_type as the source of truth. */
+#if defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+    snprintf(path, sizeof path, "%s/usb/online", power_supply_dir());
+    f = fopen(path, "r");
+    if (f) {
+        int online = 0;
+        if (fgets(buf, sizeof buf, f)) {
+            trim(buf);
+            online = strcmp(buf, "1") == 0;
+        }
+        fclose(f);
+        return online;
+    }
+    return 0;
+#endif
     snprintf(path, sizeof path, "%s/y2-usb-presence/online", power_supply_dir());
     f = fopen(path, "r");
     if (f) {

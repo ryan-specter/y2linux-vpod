@@ -91,20 +91,24 @@
 #define EVENT_MAGIC 0x31455049u /* "IPE1" */
 
 #define DEFAULT_PANEL "/dev/fb0"
+#if defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+#define DEFAULT_RUNNER IR_DEV_DATA_DIR "/bin/" IR_DEV_RUNNER_NAME
+#else
 #define DEFAULT_RUNNER "/data/podium/guest/runner-y2"
-#define DEFAULT_OSOS "/data/podium/guest/osos.bin"
+#endif
+#define DEFAULT_OSOS IR_DEV_DATA_DIR "/guest/osos.bin"
 /* Foreground guest selection. MODE_FILE holds "ipod", "rockbox" or
  * "rockbox:<id>" (another Rockbox build, in /data/podium/rb/<id>/); the boot
  * selector writes it. Rockbox is the iPod Video build's main image without
  * its 8-byte file header, so it loads at the DRAM base like retailOS. Each
  * guest keeps its snapshot in its own directory, so one can never resume
  * into the other's saved state. */
-#define MODE_FILE "/data/podium/mode"
-#define ROCKBOX_IMAGE "/data/podium/rb/rockbox.bin"
-#define ROCKBOX_TMP "/data/podium/run/rockbox/"
-#define CLASSIC_REPRISE "/data/podium/guest/classic/reprise.bin"
-#define CLASSIC_OSOS    "/data/podium/guest/classic/osos-2.0.5.body"
-#define CLASSIC_DISK_IMAGE "/media/sd/.vpod/classic-disk.img"
+#define MODE_FILE IR_DEV_DATA_DIR "/mode"
+#define ROCKBOX_IMAGE IR_DEV_DATA_DIR "/rb/rockbox.bin"
+#define ROCKBOX_TMP IR_DEV_DATA_DIR "/run/rockbox/"
+#define CLASSIC_REPRISE IR_DEV_DATA_DIR "/guest/classic/reprise.bin"
+#define CLASSIC_OSOS    IR_DEV_DATA_DIR "/guest/classic/osos-2.0.5.body"
+#define CLASSIC_DISK_IMAGE IR_DEV_SD_DIR "/.vpod/classic-disk.img"
 /* The owner's library as a Classic disk (built by tools/classic-real-view): a
  * view file holding the 4 KiB-block MBR, its size in bytes, and an extent map
  * that serves the firmware partition from the firmware image and the data
@@ -266,8 +270,12 @@ static void mode_read(void)
  * layout the virtual disk presents (poc/make-firmware-bin.py). The raw
  * 5.5G partition places every image 0x600 bytes early for that layout, so
  * retailOS cannot find its fonts in rsrc and restarts before the display. */
-#define DEFAULT_FIRMWARE "/data/podium/guest/firmware.bin"
+#define DEFAULT_FIRMWARE IR_DEV_DATA_DIR "/guest/firmware.bin"
+#if defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+#define DEFAULT_DISK IR_DEV_VPOD_FOLDER
+#else
 #define DEFAULT_DISK "/data/podium/disk"
+#endif
 /* The vPod drive's path, written by S90conduit from "podium-drive path": the
  * card's vPod partition or the drive file. */
 #define VPOD_DRIVE_FILE "/run/podium-drive"
@@ -591,16 +599,16 @@ static void hfs_view_umount(void)
     logline("hfs: released %s", HFS_VIEW);
 }
 
-/* The ALSA player that plays the guest's PCM (see audio_sink_start). */
-#define AUDIO_PLAYER "/usr/bin/aplay"
+/* The ALSA / InniLib audio player that plays the guest's PCM (see audio_sink_start). */
+#define AUDIO_PLAYER IR_DEV_AUDIO_PLAYER
 /* Pipe capacity between the runtime and the sink: 64 KiB is ~370 ms of
  * 44.1 kHz 16-bit stereo, enough to ride out scheduling jitter. */
 #define AUDIO_PIPE_BYTES (64 * 1024)
-#define DEFAULT_TMP "/data/podium/run/"
+#define DEFAULT_TMP IR_DEV_DATA_DIR "/run/"
 /* Keep the frame pipe on RAM tmpfs: FAT32 on /media/sd rejects mkfifo, and
  * keeping FIFOs out of /data avoids touching flash if /data fills up. */
-#define DEFAULT_FIFO "/run/podium/frames.fifo"
-#define LOG_PATH "/data/podium/logs/emulator.log"
+#define DEFAULT_FIFO IR_DEV_RUN_DIR "/frames.fifo"
+#define LOG_PATH IR_DEV_DATA_DIR "/logs/emulator.log"
 
 /* Return non-zero when path is on a writable filesystem with at least min_bytes free. */
 static int dir_has_room(const char *path, uint64_t min_bytes)
@@ -1556,8 +1564,8 @@ static int start_setup(const char *why)
  * a new sink is "--open", which opens the headset to full while the value is
  * still forwarded and then switches the PCM to software volume. */
 #define BTVOL "/usr/bin/podium-btvol"
-#define BACKLIGHT_PATH "/sys/class/backlight/y2-backlight/brightness"
-#define HEADPHONE_INPUT_NAME "Y2Audio Headphone"
+#define BACKLIGHT_PATH IR_DEV_BACKLIGHT_PATH
+#define HEADPHONE_INPUT_NAME IR_DEV_HEADPHONE_INPUT_NAME
 /* The guest's codec attenuation is the player's volume. Master on this codec
  * is linear in dB (0-255 maps to -127.5..0 dB), so guest full volume (0 cB)
  * maps to Master 0 dB and the guest's PCM reaches the codec unattenuated, and
@@ -1582,8 +1590,13 @@ static int start_setup(const char *why)
  * (music goes on), its frames are taken but not drawn, and the keys go to
  * the menu, which reads the input devices itself. When it closes the last
  * guest frame is drawn again and the audio route is re-read. */
+#if defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+#define RADIO_TOOL IR_DEV_DATA_DIR "/bin/podium-radio"
+#define RADIO_CTL  IR_DEV_DATA_DIR "/bin/podium-radio-ctl"
+#else
 #define RADIO_TOOL "/usr/bin/podium-radio"
 #define RADIO_CTL  "/usr/bin/podium-radio-ctl"
+#endif
 static struct {
     pid_t pid;              /* the open menu, or 0 */
     int requested;          /* the page asked for + 1, or 0 */
@@ -1740,12 +1753,18 @@ static void backlight_write(unsigned level)
     int fd = open(BACKLIGHT_PATH, O_WRONLY | O_CLOEXEC);
     if (level > 32) level = 32;
     if (fd >= 0) {
-        char text[8];
+        char text[12];
+        unsigned hw = level;
+        if (IR_DEV_BACKLIGHT_MAX != 32u) {
+            hw = level ? ((level * IR_DEV_BACKLIGHT_MAX + 16u) / 32u) : 0u;
+            if (level && hw == 0u) hw = 1u;
+            if (hw > IR_DEV_BACKLIGHT_MAX) hw = IR_DEV_BACKLIGHT_MAX;
+        }
         if (level != shown) {
             shown = level;
-            logline("backlight: panel %u", level);
+            logline("backlight: panel %u (hw %u)", level, hw);
         }
-        int n = snprintf(text, sizeof(text), "%u\n", level);
+        int n = snprintf(text, sizeof(text), "%u\n", hw);
         if (write(fd, text, (size_t)n) != n)
             logline("backlight: write failed: %s", strerror(errno));
         close(fd);
@@ -2146,6 +2165,11 @@ audio:
     if (hal.volume_dirty && now_ms() - hal.volume_at_ms >= HAL_VOLUME_PERIOD_MS) {
         hal.volume_dirty = 0;
         hal.volume_at_ms = now_ms();
+#if defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+        /* On Y1 Nugget 6.18, the runner applies guest attenuation to PCM and
+         * inni-pcm-sink routes directly via InniLib 2.0 without amixer/BlueALSA. */
+        return;
+#endif
         if (hal_bt_route()) {
             /* The PCM stays at unity and the runtime applies the guest volume,
              * exactly as it does for the speaker and the jack. The player's
@@ -3861,8 +3885,12 @@ static int fifo_message(struct panel *panel, struct surface *surface,
 }
 
 /* The on-device library builder and where its outputs go. */
+#if defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+#define LIBRARY_TOOL IR_DEV_DATA_DIR "/bin/podium-library"
+#else
 #define LIBRARY_TOOL "/usr/bin/podium-library"
-#define LIBRARY_MANIFEST "/data/podium/library.manifest"
+#endif
+#define LIBRARY_MANIFEST IR_DEV_DATA_DIR "/library.manifest"
 /* The tag tree (symlinks on ext4, never on the card) and the folder the
  * owner drops files into over MTP or disk mode; both are views of the one
  * copy of the music in LIBRARY_ROOTS. */
@@ -4102,11 +4130,15 @@ static pid_t audio_spawn(struct runtime *runtime, const char *device)
 
     if (pid == 0) {
         dup2(runtime->audio_read_fd, STDIN_FILENO);
+#if defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+        execl(AUDIO_PLAYER, "inni-pcm-sink", rate, (char *)NULL);
+#else
         if (access(WIRELESS_TAP, R_OK) == 0)
             setenv("LD_PRELOAD", WIRELESS_TAP, 1);
         execl(AUDIO_PLAYER, "aplay", "-q", "-t", "raw", "-f", "S16_LE",
               "-r", rate, "-c", "2", "-B", bt ? BT_BUFFER_US : PLAYER_BUFFER_US,
               "-D", device, (char *)NULL);
+#endif
         _exit(127);
     }
     if (pid < 0)
@@ -5436,9 +5468,9 @@ static int runner_start(struct runtime *runtime, struct panel *panel)
             setenv("VPOD_CLASSIC_RAM_MB", "96", 1);
 
         if (image)
-            execl(runner, "runner-y2", osos, image, (char *)NULL);
+            execl(runner, IR_DEV_RUNNER_NAME, osos, image, (char *)NULL);
         else
-            execl(runner, "runner-y2", osos, (char *)NULL);
+            execl(runner, IR_DEV_RUNNER_NAME, osos, (char *)NULL);
         _exit(127);
     }
 

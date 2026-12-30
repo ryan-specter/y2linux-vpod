@@ -18,6 +18,7 @@
 #define PODIUM_BUILD_NOTE "unknown"
 #endif
 
+#include "../devices/device.h"
 #include "pmu_cable.h"
 #include "battery_anchor.h"
 #include "vpu.h"
@@ -1361,7 +1362,8 @@ static int s5l_host_battery(int *percent, char *state) {
     }
     if (test_path)
         return -1;                  /* hermetic unit test: no host sysfs fallback */
-    if (s5l_small_read("/sys/class/power_supply/BAT0/capacity", buf, sizeof buf) > 0) {
+    if (s5l_small_read(IR_DEV_BATTERY_DIR "/capacity", buf, sizeof buf) > 0 ||
+        s5l_small_read(IR_DEV_BATTERY_FALLBACK_DIR "/capacity", buf, sizeof buf) > 0) {
         int pct = atoi(buf);
         if (pct >= 0 && pct <= 100) {
             *percent = pct;
@@ -1633,7 +1635,7 @@ static void ro_ov_apply(uint64_t lba, uint32_t n, uint8_t *buf) {
     }
 }
 
-#define GUEST_HOLD_PATH "/run/podium/guest-hold"
+#define GUEST_HOLD_PATH IR_DEV_RUN_DIR "/guest-hold"
 
 static void wheel_cancel_input(void);
 

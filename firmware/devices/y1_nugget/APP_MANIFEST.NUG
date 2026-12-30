@@ -1,0 +1,6 @@
+NAME=vPod (iPod Classic)
+ID=vpod
+EXEC=/mnt/sdcard/.vpod/bin/vpod
+DESC=Native iPod Classic / RepriseOS / Rockbox runtime (Nugget 6.18 + InniLib 2.0)
+CATEGORY=player
+DEVICE=y1

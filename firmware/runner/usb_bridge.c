@@ -38,7 +38,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define BRIDGE_REQUEST "/run/podium-usb-bridge"
+#include "../devices/device.h"
+#define BRIDGE_REQUEST IR_DEV_RUN_DIR "-usb-bridge"
 #define RAW_DEVICE "/dev/raw-gadget"
 /* The gadget controller the bridge binds: the Y2's musb port by default.
  * PODIUM_UDC_DRIVER / PODIUM_UDC_DEVICE name another one, so the same bridge
@@ -50,7 +51,11 @@ static const char *udc_name(const char *env, const char *dflt) {
     return v && *v ? v : dflt;
 }
 #define UDC_DRIVER udc_name("PODIUM_UDC_DRIVER", "musb-hdrc")
+#if defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+#define UDC_DEVICE udc_name("PODIUM_UDC_DEVICE", IR_DEV_UDC_NAME)
+#else
 #define UDC_DEVICE udc_name("PODIUM_UDC_DEVICE", "musb-hdrc.4.auto")
+#endif
 #define GUEST_ANSWER_MS 5000        /* stall EP0 if guest does not respond within 5 s */
 /* Class/vendor housekeeping (HID SET_IDLE, SET_PROTOCOL) is something a
  * guest's stack may simply not implement. Waiting the full 5 s for it is as
@@ -76,7 +81,7 @@ static int g_high_speed;
 static time_t g_start_retry_at, g_start_delay;
 static time_t g_run_retry_at, g_run_delay;
 
-#define BRIDGE_LOG "/data/podium/logs/usb-bridge.log"
+#define BRIDGE_LOG IR_DEV_DATA_DIR "/logs/usb-bridge.log"
 /* Present while the guest's own USB stack has its disk medium ready (the
  * Connected / Do not disconnect screen). The front end's wedge guard reads
  * it: that screen ignores keys on purpose, so a key with no redraw there
