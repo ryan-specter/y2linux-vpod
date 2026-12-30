@@ -1,0 +1,1132 @@
+#!/usr/bin/env python3
+"""vpod-drive-ctl: macOS virtual drive, Finder mount, Folder-to-iTunesDB sync,
+and guest firmware selector/updater helper for VpodMac.
+
+Manages the persistent virtual iPod Classic disk image (`vpod-drive.img`),
+enforces macOS capability gating for RepriseOS host extensions, mounts/unmounts
+a Finder-accessible FAT32 volume cleanly while the guest is paused, syncs Mac
+Music / Videos / Photos folders directly into iTunesDB + Artwork + Photo
+Database via native `podium-library` and `make-photos.py`, and prepares or
+updates guest firmwares (RepriseOS, iPod Classic OS 2.0.5, Rockbox 6G, PodBox,
+RockPod).
+
+Commands:
+  init DISK                     Create/initialize persistent vpod-drive.img
+  info DISK                     Print JSON summary (tracks, videos, photos, state)
+  mount DISK [--open]           Create/sync Finder DMG mirror & attach via hdiutil
+  unmount DISK                  Detach Finder mirror, write changes back & re-index
+  sync DISK [--music D] [--videos D] [--photos D]
+                                Sync Mac folders into iTunesDB & Photo Database
+  beside DISK OUT_DIR           Build a --beside library pack for a running guest
+  prepare-guest SYSTEM DISK     Prepare body + env for reprise|osos|rockbox|podbox|rockpod
+  update TARGET DISK            Update reprise|rockbox|podbox|rockpod from upstream/backup
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import time
+import struct
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = Path(os.environ.get("VPOD_ROOT", str(HERE.parent.parent)))
+BUILD_DIR = HERE / ".build"
+DATA_DIR = Path(os.environ.get(
+    "VPOD_DATA_DIR",
+    str(Path.home() / "Library" / "Application Support" / "vPod"),
+))
+MOUNT_STATE_FILE = DATA_DIR / "mount-state.json"
+
+# Extensions whose host capabilities exist on macOS get the .y2 host marker.
+MAC_CAPABLE_EXTENSIONS = (
+    "youtube-music",
+    "extension-manager",
+    "power-off",
+    "reprise-update",
+)
+# Extensions tied to absent Y2 hardware MUST NOT carry a .y2 marker on macOS,
+# so they gracefully hide their rows per .agents/rules/platform-parity.md.
+Y2_ONLY_HARDWARE_EXTENSIONS = (
+    "wifi",
+    "bluetooth",
+    "y2-radio",
+    "usb-sync-charge",
+    "y2-tvout",
+)
+
+AUDIO_EXTS = {".mp3", ".m4a", ".m4b", ".wav", ".aif", ".aiff"}
+VIDEO_EXTS = {".mp4", ".m4v"}
+PHOTO_EXTS = {".jpg", ".jpeg"}
+
+
+def tool_env() -> dict[str, str]:
+    """Environment with Homebrew paths so mtools/dosfstools/ffmpeg are found."""
+    e = dict(os.environ)
+    extra = "/opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin"
+    e["PATH"] = f"{extra}:{e.get('PATH', '')}"
+    e["MTOOLS_SKIP_CHECK"] = "1"
+    return e
+
+
+def run(cmd: list[str], check: bool = True, capture: bool = True,
+        timeout: float | None = None) -> subprocess.CompletedProcess:
+    """Execute a subprocess with Homebrew PATH, closed stdin, and mtools check relaxed."""
+    return subprocess.run(cmd, env=tool_env(), check=check,
+                          stdin=subprocess.DEVNULL,
+                          capture_output=capture, text=True, timeout=timeout)
+
+
+def drive_lock(disk: Path):
+    """Serialize image writers so two app launches never mcopy at once."""
+    lock_path = DATA_DIR / "drive-ctl.lock"
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_path, "w")
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    return fh
+
+
+def fat_file_size(base: str, fat_path: str) -> tuple[int, float] | None:
+    """(size, mtime) of a file inside the FAT32 image, or None when unreadable."""
+    try:
+        r = subprocess.run(["mdir", "-i", base, f"::{fat_path}"], env=tool_env(),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=8)
+    except subprocess.TimeoutExpired:
+        return None
+    if r.returncode != 0:
+        return None
+    m = re.search(r"(\d+)\s+(\d{4}-\d{2}-\d{2})\s+(\d{1,2}:\d{2})", r.stdout)
+    if not m:
+        return None
+    try:
+        stamp = time.mktime(time.strptime(f"{m.group(2)} {m.group(3)}", "%Y-%m-%d %H:%M"))
+    except ValueError:
+        stamp = 0.0
+    return int(m.group(1)), stamp
+
+
+def fat_install_file(base: str, src: Path, fat_path: str, timeout: float = 25) -> None:
+    """Copy src into the image only when the target is missing, differs in
+    size, or is older than src. A bounded timeout stops a corrupt FAT chain
+    from spinning forever."""
+    st = src.stat()
+    have = fat_file_size(base, fat_path)
+    if have and have[0] == st.st_size and have[1] >= st.st_mtime - 120:
+        return
+    try:
+        run(["mcopy", "-o", "-i", base, str(src), f"::{fat_path}"], check=False,
+            timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f"vpod-drive-ctl: mcopy timed out for ::/{fat_path} (skipped)", file=sys.stderr)
+
+
+def is_folder_mode(disk: Path) -> bool:
+    """True when the drive is a host folder backed by VDISK instead of an image."""
+    return os.environ.get("VPOD_DRIVE_MODE") == "folder" or disk.is_dir()
+
+
+def export_image_to_folder(image: Path, folder: Path) -> bool:
+    """One-time migration of an existing FAT32 disk image into the host folder."""
+    if not image.is_file() or image.resolve() == folder.resolve():
+        return False
+    try:
+        off, _ = fat_slice_info(image)
+    except Exception:
+        return False
+    folder.mkdir(parents=True, exist_ok=True)
+    r = run(["mcopy", "-s", "-n", "-i", f"{image}@@{off}", "::/*", str(folder) + "/"], check=False)
+    # Old firmware-disk seed images contain a malformed long name on the
+    # top-level Reprise directory; normalize it for the folder-backed drive.
+    for p in list(folder.iterdir()):
+        if p.is_dir() and p.name != "Reprise" and p.name.lower().startswith("reprise"):
+            dst = folder / "Reprise"
+            if dst.exists():
+                shutil.copytree(p, dst, dirs_exist_ok=True)
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                p.rename(dst)
+    return r.returncode == 0 or any(folder.iterdir())
+
+
+def folder_copy_tree(src_dir: Path, dst_dir: Path) -> None:
+    """Copy a host tree into the folder drive, skipping dotfiles."""
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for root, dirs, files in os.walk(src_dir):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        rel = Path(root).relative_to(src_dir)
+        out = dst_dir / rel
+        out.mkdir(parents=True, exist_ok=True)
+        for fn in files:
+            if not fn.startswith("."):
+                shutil.copy2(Path(root) / fn, out / fn)
+
+
+def folder_ensure_dirs(folder: Path) -> None:
+    for rel in (
+        "iPod_Control/iTunes", "iPod_Control/Device", "iPod_Control/Music",
+        "iPod_Control/Artwork", "Photos/Full Resolution", "Import", "Playlists",
+        "Calendars", "Contacts", "Notes", "Recordings",
+        "Reprise/Firmware", "Reprise/Extensions", "Reprise/Data/Extensions",
+        "Reprise/Crashes",
+    ):
+        (folder / rel).mkdir(parents=True, exist_ok=True)
+
+
+def folder_init(disk: Path) -> dict:
+    folder = disk
+    existed = folder.is_dir() and any(folder.iterdir())
+    folder.mkdir(parents=True, exist_ok=True)
+    marker = folder / ".vpod-folder-drive"
+    created = not marker.exists()
+    migrated = False
+    if created and not any(p.name != ".vpod-folder-drive" for p in folder.iterdir()):
+        candidates = [DATA_DIR / "vpod-drive.img", BUILD_DIR / "disk.img"]
+        for image in candidates:
+            if export_image_to_folder(image, folder):
+                migrated = True
+                break
+    folder_ensure_dirs(folder)
+    fw_dir = ROOT / "firmware" / "guest" / "classic-2.0.5"
+    body = fw_dir / "reprise.bin"
+    if body.is_file():
+        shutil.copy2(body, folder / "Reprise/Firmware/reprise.bin")
+    ext_dir = fw_dir / "extensions"
+    if ext_dir.is_dir():
+        for rvx in sorted(ext_dir.glob("*.rvx")):
+            shutil.copy2(rvx, folder / "Reprise/Extensions" / rvx.name)
+    seed = ROOT / "firmware" / "poc" / "Preferences.seed"
+    prefs = folder / "iPod_Control/Device/Preferences"
+    if seed.is_file() and not prefs.is_file():
+        shutil.copy2(seed, prefs)
+    # macOS capability markers on the folder drive.
+    for ext in MAC_CAPABLE_EXTENSIONS:
+        d = folder / "Reprise/Data/Extensions" / ext
+        d.mkdir(parents=True, exist_ok=True)
+        (d / ".y2").write_bytes(b"1\n")
+    for ext in Y2_ONLY_HARDWARE_EXTENSIONS:
+        (folder / "Reprise/Data/Extensions" / ext / ".y2").unlink(missing_ok=True)
+    marker.write_text("1\n")
+    return {"ok": True, "disk": str(folder), "created": created, "migrated": migrated, "mode": "folder"}
+
+
+def folder_sync(disk: Path, music_dir: Path | None, videos_dir: Path | None,
+                photos_dir: Path | None, extra_files: list[Path] | None = None) -> dict:
+    folder = disk
+    folder_ensure_dirs(folder)
+    plib = podium_library_bin()
+    music_out = folder / "iPod_Control/Music"
+    itunes_out = folder / "iPod_Control/iTunes"
+    artwork_out = folder / "iPod_Control/Artwork"
+    yt_music_dir = DATA_DIR / "ytmusic" / "downloads"
+    sources: list[tuple[Path, set[str]]] = []
+    if music_dir and music_dir.is_dir():
+        sources.append((music_dir, AUDIO_EXTS))
+    if yt_music_dir.is_dir():
+        sources.append((yt_music_dir, AUDIO_EXTS))
+    if videos_dir and videos_dir.is_dir():
+        sources.append((videos_dir, VIDEO_EXTS))
+    added_tracks = 0
+    added_videos = 0
+
+    def ingest_file(src: Path, exts: set[str]) -> None:
+        nonlocal added_tracks, added_videos
+        if not src.is_file() or src.suffix.lower() not in exts:
+            return
+        digest = hashlib.sha1(str(src).encode("utf-8")).hexdigest()
+        bucket = int(digest[:4], 16) % 50
+        short_name = f"VP{digest[4:10].upper()}{src.suffix.upper()}"
+        dst_dir = music_out / f"F{bucket:02d}"
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        dst = dst_dir / short_name
+        if not dst.is_file() or dst.stat().st_size != src.stat().st_size:
+            shutil.copy2(src, dst)
+        if src.suffix.lower() in VIDEO_EXTS:
+            added_videos += 1
+        else:
+            added_tracks += 1
+
+    for src_root, exts in sources:
+        for r_str, _, files in os.walk(src_root):
+            if any(part.startswith(".") for part in Path(r_str).parts):
+                continue
+            for fn in sorted(files):
+                if not fn.startswith("."):
+                    ingest_file(Path(r_str) / fn, exts)
+    for ef in (extra_files or []):
+        ingest_file(ef, AUDIO_EXTS | VIDEO_EXTS)
+
+    with tempfile.TemporaryDirectory(prefix="vpod-sync-folder-") as td:
+        manifest = Path(td) / "library.manifest"
+        res = run([str(plib), "--force", str(folder), str(manifest), str(music_out)], check=False)
+        if res.returncode != 0:
+            raise RuntimeError(f"podium-library failed: {res.stderr.strip() or res.stdout.strip()}")
+
+    synced_photos = 0
+    if photos_dir and photos_dir.is_dir():
+        photo_files = [p for p in photos_dir.rglob("*") if p.is_file()
+                       and not p.name.startswith(".") and p.suffix.lower() in PHOTO_EXTS]
+        if photo_files:
+            make_photos = ROOT / "firmware" / "poc" / "make-photos.py"
+            pr = run([sys.executable, str(make_photos), str(photos_dir), str(folder)], check=False)
+            if pr.returncode == 0:
+                synced_photos = len(photo_files)
+    tracks = sum(1 for p in music_out.rglob("*") if p.is_file() and p.suffix.lower() in AUDIO_EXTS)
+    videos = sum(1 for p in music_out.rglob("*") if p.is_file() and p.suffix.lower() in VIDEO_EXTS)
+    return {"ok": True, "tracks": tracks, "videos": videos, "photos": synced_photos,
+            "added_tracks": added_tracks, "added_videos": added_videos, "mode": "folder",
+            "disk": str(folder)}
+
+
+def folder_info(disk: Path) -> dict:
+    folder = disk
+    if not folder.is_dir():
+        return {"exists": False, "disk": str(folder), "mode": "folder"}
+    usage = shutil.disk_usage(folder)
+    music = folder / "iPod_Control/Music"
+    tracks = sum(1 for p in music.rglob("*") if p.is_file() and p.suffix.lower() in AUDIO_EXTS) if music.is_dir() else 0
+    videos = sum(1 for p in music.rglob("*") if p.is_file() and p.suffix.lower() in VIDEO_EXTS) if music.is_dir() else 0
+    photos = sum(1 for p in (folder / "Photos/Full Resolution").rglob("*") if p.is_file() and p.suffix.lower() in PHOTO_EXTS)
+    exts = sorted((folder / "Reprise/Extensions").glob("*.rvx")) if (folder / "Reprise/Extensions").is_dir() else []
+    mounted = None
+    if MOUNT_STATE_FILE.is_file():
+        try:
+            st = json.loads(MOUNT_STATE_FILE.read_text())
+            if st.get("mountpoint") and Path(st["mountpoint"]).is_dir():
+                mounted = st["mountpoint"]
+        except Exception:
+            pass
+    return {
+        "exists": True, "disk": str(folder), "mode": "folder",
+        "size_mb": round(usage.total / (1024 * 1024), 1),
+        "volume_mb": round(usage.total / (1024 * 1024), 1),
+        "free_mb": round(usage.free / (1024 * 1024), 1),
+        "tracks": tracks, "videos": videos, "photos": photos,
+        "extensions": len(exts), "mounted": mounted,
+        "capabilities": {
+            "display": True, "click_wheel": True, "keyboard": True,
+            "coreaudio": True,
+            "youtube_music": (BUILD_DIR / "iridium-youtube-ctl").is_file(),
+            "get_more": True, "fm_radio": False, "y2_wifi_hw": False,
+            "y2_bt_hw": False, "usb_gadget": False,
+        },
+    }
+
+
+def fat_slice_info(disk: Path) -> tuple[int, int]:
+    """Return (byte_offset, byte_length) of partition 1 (FAT32) in vpod-drive.img."""
+    with disk.open("rb") as f:
+        mbr = f.read(512)
+    if len(mbr) < 512 or mbr[510:512] != b"\x55\xaa":
+        raise RuntimeError(f"{disk}: invalid MBR signature")
+    lba_4k, blocks_4k = struct.unpack_from("<II", mbr, 462 + 8)
+    if lba_4k == 0 or blocks_4k == 0:
+        raise RuntimeError(f"{disk}: FAT32 partition entry missing")
+    return lba_4k * 4096, blocks_4k * 4096
+
+
+def mtools_base(disk: Path) -> str:
+    """Return mtools image specifier `path@@byte_offset` for disk's FAT32 volume."""
+    off, _ = fat_slice_info(disk)
+    return f"{disk}@@{off}"
+
+
+def mmd_p(base: str, rel_path: str) -> None:
+    """Create nested directories inside the FAT32 image (idempotent, never prompts)."""
+    parts = [p for p in rel_path.strip("/").split("/") if p]
+    cur = ""
+    for p in parts:
+        cur = f"{cur}/{p}"
+        run(["mmd", "-D", "s", "-i", base, f"::{cur}"], check=False)
+
+
+def configure_mac_capability_markers(disk: Path) -> None:
+    """Write .y2 markers ONLY for macOS-capable extensions and remove Y2-only ones."""
+    if is_folder_mode(disk):
+        for ext in MAC_CAPABLE_EXTENSIONS:
+            d = disk / "Reprise/Data/Extensions" / ext
+            d.mkdir(parents=True, exist_ok=True)
+            (d / ".y2").write_bytes(b"1\n")
+        for ext in Y2_ONLY_HARDWARE_EXTENSIONS:
+            (disk / "Reprise/Data/Extensions" / ext / ".y2").unlink(missing_ok=True)
+        return
+    base = mtools_base(disk)
+    mmd_p(base, "Reprise/Data/Extensions")
+    with tempfile.TemporaryDirectory(prefix="vpod-mac-caps-") as td:
+        marker = Path(td) / ".y2"
+        marker.write_bytes(b"1\n")
+        for ext in MAC_CAPABLE_EXTENSIONS:
+            folder = f"Reprise/Data/Extensions/{ext}"
+            mmd_p(base, folder)
+            run(["mcopy", "-o", "-i", base, str(marker), f"::/{folder}/.y2"], check=False)
+        for ext in Y2_ONLY_HARDWARE_EXTENSIONS:
+            run(["mdel", "-i", base, f"::/Reprise/Data/Extensions/{ext}/.y2"], check=False)
+
+
+def seed_preferences(disk: Path) -> None:
+    """Install Preferences.seed if Device/Preferences is missing so RepriseOS skips
+    the Language screen and boots straight to the Main Menu."""
+    seed = ROOT / "firmware" / "poc" / "Preferences.seed"
+    if not seed.is_file():
+        return
+    if is_folder_mode(disk):
+        prefs = disk / "iPod_Control/Device/Preferences"
+        if not prefs.is_file():
+            prefs.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(seed, prefs)
+        return
+    base = mtools_base(disk)
+    check = run(["mdir", "-i", base, "::/iPod_Control/Device/Preferences"], check=False)
+    if check.returncode == 0:
+        return
+    mmd_p(base, "iPod_Control/Device")
+    run(["mcopy", "-o", "-i", base, str(seed), "::/iPod_Control/Device/Preferences"])
+
+
+def ensure_base_dirs(disk: Path) -> None:
+    """Ensure standard iPod media folders exist inside the virtual drive."""
+    if is_folder_mode(disk):
+        folder_ensure_dirs(disk)
+        return
+    base = mtools_base(disk)
+    for d in (
+        "iPod_Control/iTunes",
+        "iPod_Control/Device",
+        "iPod_Control/Music",
+        "iPod_Control/Artwork",
+        "Photos",
+        "Import",
+        "Playlists",
+    ):
+        mmd_p(base, d)
+
+
+def ensure_reprise_runtime(disk: Path) -> None:
+    """Install the RepriseOS body and latest RVX extensions into the virtual disk."""
+    fw_dir = ROOT / "firmware" / "guest" / "classic-2.0.5"
+    if is_folder_mode(disk):
+        (disk / "Reprise/Firmware").mkdir(parents=True, exist_ok=True)
+        (disk / "Reprise/Extensions").mkdir(parents=True, exist_ok=True)
+        body = fw_dir / "reprise.bin"
+        if body.is_file():
+            shutil.copy2(body, disk / "Reprise/Firmware/reprise.bin")
+        ext_dir = fw_dir / "extensions"
+        if ext_dir.is_dir():
+            for rvx in sorted(ext_dir.glob("*.rvx")):
+                shutil.copy2(rvx, disk / "Reprise/Extensions" / rvx.name)
+        return
+    base = mtools_base(disk)
+    body = fw_dir / "reprise.bin"
+    if body.is_file():
+        mmd_p(base, "Reprise/Firmware")
+        fat_install_file(base, body, "Reprise/Firmware/reprise.bin")
+    ext_dir = fw_dir / "extensions"
+    if ext_dir.is_dir():
+        mmd_p(base, "Reprise/Extensions")
+        for rvx in sorted(ext_dir.glob("*.rvx")):
+            fat_install_file(base, rvx, f"Reprise/Extensions/{rvx.name}")
+
+
+def cmd_init(disk: Path) -> dict:
+    """Initialize persistent vpod-drive.img if missing, seed Preferences & Mac caps."""
+    lock = drive_lock(disk)
+    try:
+        return _cmd_init_locked(disk)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
+
+def _cmd_init_locked(disk: Path) -> dict:
+    if is_folder_mode(disk):
+        res = folder_init(disk)
+        seed_preferences(disk)
+        configure_mac_capability_markers(disk)
+        return res
+    disk.parent.mkdir(parents=True, exist_ok=True)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    created = False
+    if not disk.is_file():
+        seed_img = BUILD_DIR / "disk.img"
+        if seed_img.is_file() and seed_img.resolve() != disk.resolve():
+            shutil.copy2(seed_img, disk)
+            created = True
+        else:
+            rvx_dir = ROOT / "firmware" / "guest" / "classic-2.0.5" / "extensions"
+            cmd = [
+                sys.executable, str(ROOT / "tools" / "make-firmware-disk.py"),
+                str(disk), "--minimal-data",
+            ]
+            if rvx_dir.is_dir():
+                cmd += ["--rvx", str(rvx_dir)]
+            run(cmd, check=True)
+            created = True
+    ensure_base_dirs(disk)
+    ensure_reprise_runtime(disk)
+    seed_preferences(disk)
+    configure_mac_capability_markers(disk)
+    return {"ok": True, "disk": str(disk), "created": created}
+
+
+def mtools_count_files(base: str, fat_dir: str, exts: set[str]) -> int:
+    """Count files matching exts recursively under fat_dir using mdir -/ -b."""
+    r = run(["mdir", "-/", "-b", "-i", base, f"::{fat_dir}"], check=False)
+    if r.returncode != 0:
+        return 0
+    n = 0
+    for line in r.stdout.splitlines():
+        p = line.strip()
+        if p and not p.endswith("/") and Path(p).suffix.lower() in exts:
+            n += 1
+    return n
+
+
+def cmd_info(disk: Path) -> dict:
+    """Return JSON summary of vpod-drive.img and active capabilities."""
+    if is_folder_mode(disk):
+        return folder_info(disk)
+    if not disk.is_file():
+        return {"exists": False, "disk": str(disk)}
+    off, length = fat_slice_info(disk)
+    base = f"{disk}@@{off}"
+    tracks = mtools_count_files(base, "/iPod_Control/Music", AUDIO_EXTS)
+    videos = mtools_count_files(base, "/iPod_Control/Music", VIDEO_EXTS)
+    photos = mtools_count_files(base, "/Photos/Full Resolution", PHOTO_EXTS)
+    exts: list[str] = []
+    r = run(["mdir", "-b", "-i", base, "::/Reprise/Extensions"], check=False)
+    if r.returncode == 0:
+        exts = sorted(
+            Path(l.strip()).stem
+            for l in r.stdout.splitlines()
+            if l.strip().lower().endswith(".rvx")
+        )
+    mounted = None
+    if MOUNT_STATE_FILE.is_file():
+        try:
+            st = json.loads(MOUNT_STATE_FILE.read_text())
+            if st.get("mountpoint") and Path(st["mountpoint"]).is_dir():
+                mounted = st["mountpoint"]
+        except Exception:
+            pass
+    return {
+        "exists": True,
+        "disk": str(disk),
+        "size_mb": round(disk.stat().st_size / (1024 * 1024), 1),
+        "volume_mb": round(length / (1024 * 1024), 1),
+        "tracks": tracks,
+        "videos": videos,
+        "photos": photos,
+        "extensions": len(exts),
+        "mounted": mounted,
+        "capabilities": {
+            "display": True,
+            "click_wheel": True,
+            "keyboard": True,
+            "coreaudio": True,
+            "youtube_music": (BUILD_DIR / "iridium-youtube-ctl").is_file(),
+            "get_more": True,
+            "fm_radio": False,
+            "y2_wifi_hw": False,
+            "y2_bt_hw": False,
+            "usb_gadget": False,
+        },
+    }
+
+
+def podium_library_bin() -> Path:
+    """Locate compiled native macOS podium-library binary."""
+    cand = BUILD_DIR / "podium-library"
+    if cand.is_file():
+        return cand
+    raise RuntimeError(
+        f"missing {cand}; run platform/macos/build.sh to compile podium-library"
+    )
+
+
+def copy_tree_into_fat(base: str, src_dir: Path, fat_dest: str) -> None:
+    """Mirror local directory contents into fat_dest inside the FAT32 volume
+    using a single recursive mcopy -s invocation for fast syncs."""
+    mmd_p(base, fat_dest)
+    entries = [p for p in sorted(src_dir.iterdir()) if not p.name.startswith(".")]
+    if not entries:
+        return
+    # Batch in one recursive mcopy call so 400-file trees (.rockbox) copy in <1 s.
+    run(["mcopy", "-s", "-o", "-i", base] + [str(p) for p in entries] + [f"::{fat_dest}/"], check=True)
+
+
+def extract_fat_subdir(base: str, fat_sub: str, dest: Path) -> None:
+    """Copy a directory out of the FAT32 volume into dest (best-effort)."""
+    dest.mkdir(parents=True, exist_ok=True)
+    run(["mcopy", "-s", "-o", "-i", base, f"::{fat_sub}/*", str(dest)], check=False)
+
+
+def sync_stage_tree(
+    disk: Path,
+    music_dir: Path | None,
+    videos_dir: Path | None,
+    photos_dir: Path | None,
+    stage_root: Path | None = None,
+    extra_files: list[Path] | None = None,
+) -> dict:
+    """Sync host Music/Videos/Photos folders into vpod-drive.img via podium-library
+    and make-photos.py, preserving existing tracks and artwork."""
+    if is_folder_mode(disk):
+        cmd_init(disk)
+        return folder_sync(disk, music_dir, videos_dir, photos_dir, extra_files)
+    cmd_init(disk)
+    base = mtools_base(disk)
+    plib = podium_library_bin()
+
+    with tempfile.TemporaryDirectory(prefix="vpod-sync-") as td:
+        work = stage_root if stage_root else Path(td)
+        ipod_ctrl = work / "iPod_Control"
+        music_out = ipod_ctrl / "Music"
+        itunes_out = ipod_ctrl / "iTunes"
+        artwork_out = ipod_ctrl / "Artwork"
+        playlists_out = work / "Playlists"
+        for d in (music_out, itunes_out, artwork_out, playlists_out):
+            d.mkdir(parents=True, exist_ok=True)
+
+        # Pull existing music & playlists from virtual drive when not syncing from a mounted root.
+        if stage_root is None:
+            extract_fat_subdir(base, "/iPod_Control/Music", music_out)
+            extract_fat_subdir(base, "/Playlists", playlists_out)
+
+        # Also ingest any YouTube Music downloads staged in DATA_DIR/ytmusic.
+        yt_music_dir = DATA_DIR / "ytmusic" / "downloads"
+        scan_sources: list[tuple[Path, set[str]]] = []
+        if music_dir and music_dir.is_dir():
+            scan_sources.append((music_dir, AUDIO_EXTS))
+        if yt_music_dir.is_dir():
+            scan_sources.append((yt_music_dir, AUDIO_EXTS))
+        if videos_dir and videos_dir.is_dir():
+            scan_sources.append((videos_dir, VIDEO_EXTS))
+
+        copied_tracks = 0
+        copied_videos = 0
+        def ingest_file(src: Path, allowed_exts: set[str]) -> None:
+            nonlocal copied_tracks, copied_videos
+            if not src.is_file():
+                return
+            ext = src.suffix.lower()
+            if ext not in allowed_exts:
+                return
+            # Spread across F00..F49 deterministically by path hash so re-syncs
+            # are idempotent and match iPod Classic directory layout.
+            digest = hashlib.sha1(str(src).encode("utf-8")).hexdigest()
+            bucket = int(digest[:4], 16) % 50
+            short_name = f"VP{digest[4:10].upper()}{ext.upper()}"
+            dst_dir = music_out / f"F{bucket:02d}"
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            dst = dst_dir / short_name
+            if not dst.is_file() or dst.stat().st_size != src.stat().st_size:
+                shutil.copy2(src, dst)
+            if ext in VIDEO_EXTS:
+                copied_videos += 1
+            else:
+                copied_tracks += 1
+
+        for src_root, allowed_exts in scan_sources:
+            for r_str, _, files in os.walk(src_root):
+                if any(part.startswith(".") for part in Path(r_str).parts):
+                    continue
+                for fn in sorted(files):
+                    if fn.startswith("."):
+                        continue
+                    ingest_file(Path(r_str) / fn, allowed_exts)
+
+        for ef in (extra_files or []):
+            ingest_file(ef, AUDIO_EXTS | VIDEO_EXTS)
+
+        # Build binary iTunesDB + Artwork DB using native podium-library.
+        manifest = Path(td) / "library.manifest"
+        res = run(
+            [str(plib), "--force", str(work), str(manifest), str(music_out)],
+            check=False,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"podium-library failed: {res.stderr.strip() or res.stdout.strip()}")
+
+        # Write Music, iTunesDB, and Artwork back into vpod-drive.img.
+        copy_tree_into_fat(base, music_out, "/iPod_Control/Music")
+        copy_tree_into_fat(base, itunes_out, "/iPod_Control/iTunes")
+        if any(artwork_out.iterdir()):
+            copy_tree_into_fat(base, artwork_out, "/iPod_Control/Artwork")
+
+        # Sync Photos folder if provided (JPEG -> Full Resolution + UYVY thumbnails + Photo Database).
+        synced_photos = 0
+        if photos_dir and photos_dir.is_dir():
+            photo_files = [
+                p for p in photos_dir.rglob("*")
+                if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in PHOTO_EXTS
+            ]
+            if photo_files:
+                make_photos = ROOT / "firmware" / "poc" / "make-photos.py"
+                pr = run([sys.executable, str(make_photos), str(photos_dir), str(work)], check=False)
+                if pr.returncode == 0 and (work / "Photos").is_dir():
+                    copy_tree_into_fat(base, work / "Photos", "/Photos")
+                    synced_photos = len(photo_files)
+
+        track_count = sum(
+            1 for p in music_out.rglob("*")
+            if p.is_file() and p.suffix.lower() in AUDIO_EXTS
+        )
+        video_count = sum(
+            1 for p in music_out.rglob("*")
+            if p.is_file() and p.suffix.lower() in VIDEO_EXTS
+        )
+        return {
+            "ok": True,
+            "tracks": track_count,
+            "videos": video_count,
+            "photos": synced_photos,
+            "added_tracks": copied_tracks,
+            "added_videos": copied_videos,
+        }
+
+
+def cmd_beside(disk: Path, out_dir: Path) -> dict:
+    """Build a --beside library update bundle while the guest continues running."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    plib = podium_library_bin()
+    if is_folder_mode(disk):
+        cmd_init(disk)
+        music_dir = disk / "iPod_Control/Music"
+        music_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="vpod-beside-") as td:
+            manifest = Path(td) / "beside.manifest"
+            r = run([str(plib), "--force", "--beside", str(out_dir),
+                     str(disk), str(manifest), str(music_dir)], check=False)
+            if r.returncode != 0:
+                raise RuntimeError(r.stderr.strip() or "beside library build failed")
+        return {"ok": True, "out": str(out_dir), "mode": "folder"}
+    base = mtools_base(disk)
+    with tempfile.TemporaryDirectory(prefix="vpod-beside-") as td:
+        work = Path(td) / "disk"
+        music_out = work / "iPod_Control" / "Music"
+        music_out.mkdir(parents=True, exist_ok=True)
+        extract_fat_subdir(base, "/iPod_Control/Music", music_out)
+        manifest = Path(td) / "beside.manifest"
+        r = run([str(plib), "--force", "--beside", str(out_dir),
+                 str(work), str(manifest), str(music_out)], check=False)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip() or "beside library build failed")
+    return {"ok": True, "out": str(out_dir)}
+
+
+def cmd_mount(disk: Path, open_finder: bool) -> dict:
+    """Mirror vpod-drive.img's FAT32 contents into a macOS-native FAT32 disk image
+    and mount it in Finder via hdiutil attach (safe for 4096-byte iPod volumes)."""
+    cmd_init(disk)
+    if is_folder_mode(disk):
+        state = {"disk": str(disk), "mountpoint": str(disk), "folder": True}
+        MOUNT_STATE_FILE.write_text(json.dumps(state, indent=2))
+        if open_finder:
+            run(["open", str(disk)], check=False)
+        return {"ok": True, **state}
+    if MOUNT_STATE_FILE.is_file():
+        st = json.loads(MOUNT_STATE_FILE.read_text())
+        if st.get("mountpoint") and Path(st["mountpoint"]).is_dir():
+            if open_finder:
+                run(["open", st["mountpoint"]], check=False)
+            return {"ok": True, "already_mounted": True, **st}
+
+    dmg = DATA_DIR / "vpod-finder-volume.sparseimage"
+    if dmg.exists():
+        dmg.unlink()
+    run([
+        "hdiutil", "create", "-size", "512m", "-fs", "MS-DOS",
+        "-volname", "VPOD", "-type", "SPARSE", "-o", str(dmg),
+    ], check=True)
+    att = run(["hdiutil", "attach", str(dmg)], check=True)
+    dev = ""
+    mp = ""
+    for line in att.stdout.splitlines():
+        cols = [c.strip() for c in line.split("\t") if c.strip()]
+        if cols and not dev:
+            dev = cols[0]
+        for c in cols:
+            if c.startswith("/Volumes/"):
+                mp = c
+    if not mp:
+        if dev:
+            run(["hdiutil", "detach", dev], check=False)
+        raise RuntimeError(f"hdiutil attach produced no mountpoint: {att.stdout}")
+
+    # Populate mounted Finder volume from vpod-drive.img.
+    base = mtools_base(disk)
+    for sub in ("iPod_Control", "Photos", "Playlists", "Import", "Reprise"):
+        dst = Path(mp) / sub
+        dst.mkdir(parents=True, exist_ok=True)
+        extract_fat_subdir(base, f"/{sub}", dst)
+
+    state = {"disk": str(disk), "dmg": str(dmg), "dev": dev, "mountpoint": mp}
+    MOUNT_STATE_FILE.write_text(json.dumps(state, indent=2))
+    if open_finder:
+        run(["open", mp], check=False)
+    return {"ok": True, **state}
+
+
+def cmd_unmount(disk: Path) -> dict:
+    """Sync edits from the mounted Finder volume back into vpod-drive.img,
+    rebuild iTunesDB for any added music/import files, and detach cleanly."""
+    if is_folder_mode(disk):
+        was = False
+        if MOUNT_STATE_FILE.is_file():
+            try:
+                st = json.loads(MOUNT_STATE_FILE.read_text())
+                was = bool(st.get("folder")) or Path(st.get("mountpoint", "")) == disk
+            except Exception:
+                was = False
+            MOUNT_STATE_FILE.unlink(missing_ok=True)
+        return {"ok": True, "was_mounted": was}
+    if not MOUNT_STATE_FILE.is_file():
+        return {"ok": True, "was_mounted": False}
+    st = json.loads(MOUNT_STATE_FILE.read_text())
+    mp = Path(st.get("mountpoint", ""))
+    dev = st.get("dev", "")
+    dmg = Path(st.get("dmg", ""))
+    synced = {}
+    try:
+        if mp.is_dir():
+            import_dir = mp / "Import"
+            photos_dir = mp / "Photos" / "Full Resolution"
+            synced = sync_stage_tree(
+                disk,
+                music_dir=import_dir if import_dir.is_dir() else None,
+                videos_dir=import_dir if import_dir.is_dir() else None,
+                photos_dir=photos_dir if photos_dir.is_dir() else None,
+                stage_root=mp,
+            )
+            # Also sync any user-added Reprise extensions back to disk.
+            if (mp / "Reprise" / "Extensions").is_dir():
+                copy_tree_into_fat(mtools_base(disk), mp / "Reprise" / "Extensions", "/Reprise/Extensions")
+            configure_mac_capability_markers(disk)
+    finally:
+        if dev:
+            run(["hdiutil", "detach", dev], check=False)
+        if dmg.exists():
+            dmg.unlink(missing_ok=True)
+        MOUNT_STATE_FILE.unlink(missing_ok=True)
+    return {"ok": True, "was_mounted": True, **synced}
+
+
+def locate_rockbox_zip(system: str) -> Path:
+    """Find cached Rockbox/PodBox/RockPod zip across workspace or fetch it."""
+    names = {
+        "rockbox": ("rockbox-6g", "rockbox-ipod6g-4.0.zip"),
+        "podbox": ("podbox", "podbox-rockbox-ipod6g.zip"),
+        "rockpod": ("rockpod", "rockpod-rockbox-ipod6g.zip"),
+    }
+    key, fname = names[system]
+    candidates = [
+        ROOT / "firmware" / ".cache" / "ci-inputs" / fname,
+        ROOT.parent / "vpod-linux" / "firmware" / ".cache" / "ci-inputs" / fname,
+        DATA_DIR / "fw-cache" / fname,
+    ]
+    for c in candidates:
+        if c.is_file():
+            return c
+    # Fetch via tools/latest-inputs (prefers upstream, falls back to repo backup).
+    run([sys.executable, str(ROOT / "tools" / "latest-inputs"), "fetch", key], check=True)
+    return candidates[0]
+
+
+def install_rockbox_payload(system: str, disk: Path, zpath: Path) -> Path:
+    """Unpack Rockbox/PodBox/RockPod zip into disk's FAT32 volume and return rockbox.ipod."""
+    fw_out = DATA_DIR / "fw" / system
+    fw_out.mkdir(parents=True, exist_ok=True)
+    body = fw_out / "rockbox.ipod"
+    fat_root = "/.rockbox" if system == "rockbox" else f"/.rockbox-{system}"
+    base = None if is_folder_mode(disk) else mtools_base(disk)
+
+    with tempfile.TemporaryDirectory(prefix=f"vpod-rb-{system}-") as td:
+        with zipfile.ZipFile(zpath, "r") as zf:
+            zf.extractall(td)
+        rb_dir = Path(td) / ".rockbox"
+        if not rb_dir.is_dir():
+            raise RuntimeError(f"{zpath}: archive has no .rockbox directory")
+        ipod_bin = rb_dir / "rockbox.ipod"
+        if not ipod_bin.is_file():
+            raise RuntimeError(f"{zpath}: missing .rockbox/rockbox.ipod")
+        shutil.copy2(ipod_bin, body)
+        # Only copy the folder tree into disk if not already present or on update.
+        if is_folder_mode(disk):
+            dst = disk / fat_root.lstrip("/")
+            if not (dst / "rockbox.ipod").is_file():
+                folder_copy_tree(rb_dir, dst)
+        else:
+            chk = run(["mdir", "-i", base, f"::{fat_root}/rockbox.ipod"], check=False)
+            if chk.returncode != 0:
+                copy_tree_into_fat(base, rb_dir, fat_root)
+    return body
+
+
+def cmd_prepare_guest(system: str, disk: Path) -> dict:
+    """Prepare firmware body and runner environment for the chosen guest OS,
+    preferring M14 staged firmware payloads when present."""
+    cmd_init(disk)
+    system = system.lower()
+    base_env = {"VDISK": str(disk)} if is_folder_mode(disk) else {}
+    staged = BUILD_DIR / "staged-firmware"
+    if system == "reprise":
+        body = staged / "reprise.bin" if (staged / "reprise.bin").is_file() else ROOT / "firmware" / "guest" / "classic-2.0.5" / "reprise.bin"
+        return {"ok": True, "system": "reprise", "label": "RepriseOS", "body": str(body), "env": dict(base_env)}
+    if system == "osos":
+        body = staged / "osos.bin" if (staged / "osos.bin").is_file() else ROOT / "firmware" / "guest" / "classic-2.0.5" / "osos.bin"
+        return {"ok": True, "system": "osos", "label": "iPod Classic OS 2.0.5", "body": str(body), "env": dict(base_env)}
+    if system in ("rockbox", "podbox", "rockpod"):
+        zpath = locate_rockbox_zip(system)
+        body = install_rockbox_payload(system, disk, zpath)
+        env = dict(base_env)
+        if system != "rockbox":
+            env["ROCKBOX_ROOT"] = f".rockbox-{system}"
+        labels = {"rockbox": "Rockbox 6G", "podbox": "PodBox", "rockpod": "RockPod"}
+        return {"ok": True, "system": system, "label": labels[system], "body": str(body), "env": env}
+    raise RuntimeError(f"Unknown guest system: {system}")
+
+
+def cmd_update(target: str, disk: Path) -> dict:
+    """Update RepriseOS or Rockbox/PodBox/RockPod extensions/firmware cleanly."""
+    cmd_init(disk)
+    target = target.lower()
+    if target == "reprise":
+        with tempfile.TemporaryDirectory(prefix="vpod-reprise-upd-") as td:
+            r = run([sys.executable, str(ROOT / "tools" / "fetch-reprise"), "--rvx", td], check=False)
+            if r.returncode != 0:
+                # Fall back to tracked extension set if offline.
+                rvx_src = ROOT / "firmware" / "guest" / "classic-2.0.5" / "extensions"
+                note = "Offline fallback: refreshed from tracked RepriseOS bundle"
+            else:
+                rvx_src = Path(td)
+                note = (r.stdout.strip().splitlines() or ["Updated RepriseOS from upstream"])[-1]
+            count = 0
+            if is_folder_mode(disk):
+                ext_dir = disk / "Reprise/Extensions"
+                ext_dir.mkdir(parents=True, exist_ok=True)
+                for p in sorted(rvx_src.glob("*.rvx")):
+                    shutil.copy2(p, ext_dir / p.name)
+                    count += 1
+            else:
+                base = mtools_base(disk)
+                mmd_p(base, "Reprise/Extensions")
+                for p in sorted(rvx_src.glob("*.rvx")):
+                    run(["mcopy", "-o", "-i", base, str(p), "::/Reprise/Extensions/"], check=True)
+                    count += 1
+            configure_mac_capability_markers(disk)
+            return {"ok": True, "target": "reprise", "extensions": count, "message": note}
+    if target in ("rockbox", "podbox", "rockpod"):
+        key = "rockbox-6g" if target == "rockbox" else target
+        r = run([sys.executable, str(ROOT / "tools" / "latest-inputs"), "fetch", key], check=False)
+        zpath = locate_rockbox_zip(target)
+        # Force refresh into FAT32 volume.
+        fw_out = DATA_DIR / "fw" / target
+        fw_out.mkdir(parents=True, exist_ok=True)
+        body = fw_out / "rockbox.ipod"
+        fat_root = "/.rockbox" if target == "rockbox" else f"/.rockbox-{target}"
+        with tempfile.TemporaryDirectory(prefix=f"vpod-rb-upd-{target}-") as td:
+            with zipfile.ZipFile(zpath, "r") as zf:
+                zf.extractall(td)
+            rb_dir = Path(td) / ".rockbox"
+            shutil.copy2(rb_dir / "rockbox.ipod", body)
+            if is_folder_mode(disk):
+                folder_copy_tree(rb_dir, disk / fat_root.lstrip("/"))
+            else:
+                copy_tree_into_fat(mtools_base(disk), rb_dir, fat_root)
+        msg = (r.stdout.strip().splitlines() or [f"Refreshed {target} from {zpath.name}"])[-1]
+        return {"ok": True, "target": target, "body": str(body), "message": msg}
+    raise RuntimeError(f"Unknown update target: {target}")
+
+
+def cmd_install_zip(zip_path: Path, disk: Path) -> dict:
+    """Developer Menu: inspect a user-supplied firmware zip and install either
+    a Rockbox fork (.rockbox/rockbox.ipod) or decrypted OSOS 2.0.5 / RepriseOS
+    firmware files into local user data."""
+    if not zip_path.is_file():
+        raise RuntimeError(f"Zip not found: {zip_path}")
+    cmd_init(disk)
+    with tempfile.TemporaryDirectory(prefix="vpod-fwzip-") as td:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(td)
+        root = Path(td)
+        # Case 1: Rockbox / fork zip (.rockbox/rockbox.ipod)
+        rb_bins = list(root.rglob("rockbox.ipod"))
+        if rb_bins:
+            rb_dir = rb_bins[0].parent
+            slug = zip_path.stem.lower().replace(" ", "-")[:20] or "custom"
+            fw_dir = DATA_DIR / "fw" / f"custom-{slug}"
+            fw_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(rb_bins[0], fw_dir / "rockbox.ipod")
+            if is_folder_mode(disk):
+                folder_copy_tree(rb_dir, disk / ".rockbox")
+            else:
+                copy_tree_into_fat(mtools_base(disk), rb_dir, "/.rockbox")
+            return {
+                "ok": True,
+                "kind": "rockbox",
+                "body": str(fw_dir / "rockbox.ipod"),
+                "message": f"Installed Rockbox firmware from {zip_path.name}",
+            }
+        # Case 2: Decrypted OSOS 2.0.5 / RepriseOS firmware bundle
+        fw_out = DATA_DIR / "fw" / "user-classic"
+        fw_out.mkdir(parents=True, exist_ok=True)
+        found: list[str] = []
+        for cand_name in ("reprise.bin", "osos.bin", "Firmware-38.9.0.5"):
+            hits = list(root.rglob(cand_name))
+            if hits:
+                shutil.copy2(hits[0], fw_out / cand_name)
+                found.append(cand_name)
+        rvx_files = list(root.rglob("*.rvx"))
+        if rvx_files:
+            if is_folder_mode(disk):
+                ext_dir = disk / "Reprise/Extensions"
+                ext_dir.mkdir(parents=True, exist_ok=True)
+                for rvx in rvx_files:
+                    shutil.copy2(rvx, ext_dir / rvx.name)
+            else:
+                base = mtools_base(disk)
+                mmd_p(base, "Reprise/Extensions")
+                for rvx in rvx_files:
+                    run(["mcopy", "-o", "-i", base, str(rvx), "::/Reprise/Extensions/"], check=True)
+            configure_mac_capability_markers(disk)
+            found.append(f"{len(rvx_files)} .rvx")
+        if found:
+            return {
+                "ok": True,
+                "kind": "classic-firmware",
+                "files": found,
+                "message": f"Detected & installed Classic firmware files: {', '.join(found)}",
+            }
+        raise RuntimeError(
+            "No recognized decrypted OSOS 2.0.5 (osos.bin / reprise.bin / Firmware-38.9.0.5) "
+            "or Rockbox (.rockbox/rockbox.ipod) payload found in zip."
+        )
+
+
+def cmd_install_games(zip_path: Path, disk: Path) -> dict:
+    """Developer Menu: install Reprise Games / click-wheel game bundles from a zip
+    into /iPod_Control/Games_RO on the virtual drive."""
+    if not zip_path.is_file():
+        raise RuntimeError(f"Game zip not found: {zip_path}")
+    cmd_init(disk)
+    base = None if is_folder_mode(disk) else mtools_base(disk)
+    with tempfile.TemporaryDirectory(prefix="vpod-gameszip-") as td:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(td)
+        root = Path(td)
+        manifests = list(root.rglob("Manifest.plist"))
+        if not manifests:
+            raise RuntimeError("No click-wheel game bundle (Manifest.plist) found in zip.")
+        if is_folder_mode(disk):
+            games_root = disk / "iPod_Control/Games_RO"
+            games_root.mkdir(parents=True, exist_ok=True)
+        else:
+            mmd_p(base, "iPod_Control/Games_RO")
+        installed: list[str] = []
+        for m in manifests:
+            bundle = m.parent
+            if is_folder_mode(disk):
+                folder_copy_tree(bundle, disk / "iPod_Control/Games_RO" / bundle.name)
+            else:
+                copy_tree_into_fat(base, bundle, f"/iPod_Control/Games_RO/{bundle.name}")
+            installed.append(bundle.name)
+        return {
+            "ok": True,
+            "games": installed,
+            "message": f"Installed {len(installed)} game(s): {', '.join(installed)}",
+        }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="vPod macOS virtual drive & sync controller")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_init = sub.add_parser("init")
+    p_init.add_argument("disk", type=Path)
+
+    p_info = sub.add_parser("info")
+    p_info.add_argument("disk", type=Path)
+
+    p_mnt = sub.add_parser("mount")
+    p_mnt.add_argument("disk", type=Path)
+    p_mnt.add_argument("--open", action="store_true")
+
+    p_umnt = sub.add_parser("unmount")
+    p_umnt.add_argument("disk", type=Path)
+
+    p_sync = sub.add_parser("sync")
+    p_sync.add_argument("disk", type=Path)
+    p_sync.add_argument("--music", type=Path)
+    p_sync.add_argument("--videos", type=Path)
+    p_sync.add_argument("--photos", type=Path)
+    p_sync.add_argument("--filelist", type=Path)
+
+    p_beside = sub.add_parser("beside")
+    p_beside.add_argument("disk", type=Path)
+    p_beside.add_argument("out_dir", type=Path)
+
+    p_prep = sub.add_parser("prepare-guest")
+    p_prep.add_argument("system")
+    p_prep.add_argument("disk", type=Path)
+
+    p_upd = sub.add_parser("update")
+    p_upd.add_argument("target")
+    p_upd.add_argument("disk", type=Path)
+
+    p_izip = sub.add_parser("install-zip")
+    p_izip.add_argument("zip_path", type=Path)
+    p_izip.add_argument("disk", type=Path)
+
+    p_igame = sub.add_parser("install-games")
+    p_igame.add_argument("zip_path", type=Path)
+    p_igame.add_argument("disk", type=Path)
+
+    args = ap.parse_args()
+    try:
+        if args.cmd == "init":
+            res = cmd_init(args.disk)
+        elif args.cmd == "info":
+            res = cmd_info(args.disk)
+        elif args.cmd == "mount":
+            res = cmd_mount(args.disk, args.open)
+        elif args.cmd == "unmount":
+            res = cmd_unmount(args.disk)
+        elif args.cmd == "sync":
+            extra = []
+            if args.filelist and args.filelist.is_file():
+                extra = [
+                    Path(line.strip())
+                    for line in args.filelist.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+            res = sync_stage_tree(args.disk, args.music, args.videos, args.photos, extra_files=extra)
+        elif args.cmd == "beside":
+            res = cmd_beside(args.disk, args.out_dir)
+        elif args.cmd == "prepare-guest":
+            res = cmd_prepare_guest(args.system, args.disk)
+        elif args.cmd == "update":
+            res = cmd_update(args.target, args.disk)
+        elif args.cmd == "install-zip":
+            res = cmd_install_zip(args.zip_path, args.disk)
+        elif args.cmd == "install-games":
+            res = cmd_install_games(args.zip_path, args.disk)
+        else:
+            raise RuntimeError(f"Unknown command: {args.cmd}")
+        print(json.dumps(res))
+        return 0
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

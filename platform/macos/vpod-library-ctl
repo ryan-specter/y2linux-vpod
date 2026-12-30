@@ -1,0 +1,42 @@
+#!/bin/sh
+# vpod-library-ctl: macOS library bridge wired via VPOD_LIBRARY_CTL.
+#
+# Handles op 41 ("beside") from RepriseOS extensions such as YouTube Music so
+# newly downloaded tracks are indexed into an iTunesDB bundle without racing
+# the running guest on the virtual disk, and also accepts "sync" / "add" when
+# invoked by iridium-youtube-ctl after a download finishes.
+#
+# Inputs:
+#   $1                    Verb (beside | sync | add | status)
+#   VPOD_DISK             Path to persistent vpod-drive.img
+#   IRIDIUM_LIBRARY_OUT   Output directory for the "beside" library bundle
+#
+# Outputs:
+#   Tab-separated status lines on stdout.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+verb="${1:-sync}"
+shift 2>/dev/null || true
+
+disk="${VPOD_DISK:-$HOME/Library/Application Support/vPod/Drive}"
+if [ ! -d "$disk" ] && [ ! -f "$disk" ]; then
+    legacy="$HOME/Library/Application Support/vPod/vpod-drive.img"
+    if [ -f "$legacy" ]; then disk="$legacy"; fi
+fi
+
+case "$verb" in
+beside)
+    out="${IRIDIUM_LIBRARY_OUT:-/tmp/vpod-library-beside}"
+    exec python3 "$here/vpod-drive-ctl" beside "$disk" "$out"
+    ;;
+sync|add|deliver)
+    exec python3 "$here/vpod-drive-ctl" sync "$disk" "$@"
+    ;;
+status)
+    exec python3 "$here/vpod-drive-ctl" info "$disk"
+    ;;
+*)
+    printf 'ok\n'
+    ;;
+esac

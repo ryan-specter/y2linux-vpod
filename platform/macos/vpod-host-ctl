@@ -1,0 +1,134 @@
+#!/bin/sh
+# vpod-host-ctl: macOS capability-gated host bridge for guest extensions
+# (wired via VPOD_RADIO_CTL).
+#
+# Implements the tab-separated protocol queried by RepriseOS and Rockbox guest
+# extensions through s5l8702_radio_data(). Hardware absent on macOS (FM tuner,
+# dedicated Wi-Fi/Bluetooth daemon controls, USB OTG cable switcher) reports
+# unavailable per .agents/rules/platform-parity.md, while supported host
+# capabilities (network reachability, YouTube Music helper, clean guest power
+# off, CoreAudio default output route) answer natively.
+#
+# Inputs:
+#   $1      Verb (features, wifi-state, wifi-online, fm-state, bt-state,
+#           audio-routes, audio-route, route, usb-cable-state, system-poweroff, ...)
+#   VPOD_YOUTUBE_CTL    Path to native iridium-youtube-ctl binary (optional)
+#   VPOD_POWEROFF_FLAG  Path touched on system-poweroff so VpodMac stops cleanly
+#
+# Outputs:
+#   Tab-separated lines on stdout; exit 0 on handled verbs, non-zero on error.
+set -u
+
+verb="${1:-}"
+shift 2>/dev/null || true
+
+is_online() {
+    # Fast local default-route check (<5 ms, no DNS or external traffic).
+    route -n get default >/dev/null 2>&1
+}
+
+youtube_available() {
+    if [ -n "${VPOD_YOUTUBE_CTL:-}" ] && [ -x "${VPOD_YOUTUBE_CTL}" ]; then
+        return 0
+    fi
+    command -v iridium-youtube-ctl >/dev/null 2>&1
+}
+
+case "$verb" in
+features)
+    printf 'remote\tyes\n'
+    printf 'wireless\tno\n'
+    if youtube_available; then
+        printf 'youtube\tyes\n'
+    else
+        printf 'youtube\tno\n'
+    fi
+    ;;
+
+wifi-state)
+    if is_online; then
+        printf 'connected\tmacOS Network\t127.0.0.1\n'
+    else
+        printf 'offline\t\t\n'
+    fi
+    ;;
+
+wifi-online)
+    if is_online; then
+        printf 'ok\n'
+    else
+        printf 'error\tThis Mac is not connected to a network.\n'
+        exit 1
+    fi
+    ;;
+
+wifi-saved)
+    ;;
+
+wifi-power|wifi-scan|wifi-join|wifi-forget)
+    printf 'error\tWi-Fi hardware is managed by macOS System Settings.\n'
+    exit 1
+    ;;
+
+bt-state)
+    printf 'power\toff\n'
+    ;;
+
+bt-list)
+    ;;
+
+bt-power|bt-scan|bt-pair|bt-connect|bt-disconnect|bt-forget)
+    printf 'error\tBluetooth hardware is managed by macOS System Settings.\n'
+    exit 1
+    ;;
+
+audio-routes)
+    printf 'default\tmacOS CoreAudio\t1\n'
+    ;;
+
+audio-route)
+    printf 'ok\n'
+    ;;
+
+route)
+    printf 'default\n'
+    ;;
+
+fm-state)
+    # FM tuner hardware is absent on macOS; never advertise a fake tuner.
+    printf 'available\t0\n'
+    printf 'jack\t0\n'
+    printf 'mode\toff\n'
+    ;;
+
+fm-mode|fm-open|fm-power|fm-tune|fm-seek|fm-scan|fm-stations)
+    printf 'error\tFM radio hardware is not present on this Mac.\n'
+    exit 1
+    ;;
+
+usb-cable-state)
+    printf 'ask\t0\n'
+    printf 'pref\tguest\n'
+    printf 'answer\t\n'
+    printf 'phase\tidle\n'
+    printf 'progress\t0\n'
+    printf 'battery\t100\n'
+    ;;
+
+usb-cable-answer)
+    printf 'ok\n'
+    ;;
+
+system-poweroff)
+    if [ -n "${VPOD_POWEROFF_FLAG:-}" ]; then
+        mkdir -p "$(dirname "$VPOD_POWEROFF_FLAG")" 2>/dev/null || true
+        date -u +%s > "$VPOD_POWEROFF_FLAG" 2>/dev/null || true
+    fi
+    printf 'ok\n'
+    ;;
+
+*)
+    printf 'error\tUnsupported host action: %s\n' "$verb"
+    exit 1
+    ;;
+esac

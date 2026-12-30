@@ -1,0 +1,10 @@
+{
+  "host_volume" : 0.20000000298023224,
+  "system" : "reprise",
+  "is_playing" : true,
+  "frames" : 55,
+  "mode" : "performance",
+  "sample_rate_hz" : 44100,
+  "pcm_bytes" : 3592192,
+  "pcm_non_silent_bytes" : 270336
+}
