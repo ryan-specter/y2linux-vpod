@@ -40,6 +40,24 @@
  * EXIT_INTERWORK back to jit_run() so cpsr.T stays consistent with the block.
  */
 #define _GNU_SOURCE
+#if defined(__aarch64__) && !defined(_WIN32)
+#include "jit_arm64.c"
+#elif defined(__x86_64__) || defined(_M_X64)
+#include "jit_x86_64.c"
+#elif !defined(__arm__)
+#include "jit.h"
+uint64_t jit_n_translated, jit_n_blocks, jit_n_flushes, jit_n_stale, jit_n_collide;
+uint64_t jit_n_page0, jit_n_thumb;
+uint64_t jit_n_step, jit_n_read, jit_n_write, jit_n_link, jit_n_validate, jit_n_priv;
+uint64_t jit_n_step_run[4];
+int jit_init(void) { return -1; }
+void jit_static_code(uint32_t lo, uint32_t hi) { (void)lo; (void)hi; }
+void jit_flush(void) { }
+void jit_read_prof_print(void) { }
+int jit_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, struct interp_run *run) {
+    return interp_run(v, c, env, run);
+}
+#else
 #include "jit.h"
 #include "hostprof.h"
 #include "privtrap.h"
@@ -1786,3 +1804,4 @@ int jit_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, str
     run->idle = idle;
     return rc;
 }
+#endif /* defined(__arm__) */

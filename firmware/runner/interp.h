@@ -25,6 +25,15 @@ enum {
     INTERP_ERROR        /* not executed: the instruction is invalid here */
 };
 
+/* A host backing-store window for guest RAM: host pointer for
+ * [addr, addr + size). Used when there is no fixed mapping at the guest
+ * address (a movable allocation, e.g. macOS). */
+struct interp_ram {
+    uint8_t *host;
+    uint32_t addr;
+    uint32_t size;
+};
+
 /* Callbacks for what the interpreter cannot do itself. */
 struct interp_env {
     /* data access that is not direct (see below). While it runs, c->r[15]
@@ -44,6 +53,10 @@ struct interp_env {
      * 1: the host has guest RAM at the same address, so the interpreter
      * accesses it directly. Page 0 is never direct. NULL: no block is. */
     const uint8_t *direct;
+    /* host windows for guest RAM when the host has no fixed mapping at the
+     * guest address; NULL/0 when every RAM access uses direct[] or the bus. */
+    const struct interp_ram *ram;
+    int n_ram;
     /* after a device write: 1 if the batch must stop (the write stopped the
      * core, for example). NULL: every device write stops the batch. */
     int (*need_stop)(void *ctx);
