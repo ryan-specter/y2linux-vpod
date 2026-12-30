@@ -138,8 +138,10 @@ Java_org_vpod_classic_MainActivity_nativeStart(JNIEnv *env, jobject thiz,
     if (folder_drive) {
         setenv("VDISK", disk, 1);
         setenv("VDISK_OVERLAY", overlay, 1);
-        setenv("VDISK_SIZE_MB", "512", 1);
-        setenv("VDISK_FREE_MB", "400", 1);
+        /* Let runner_open_vdisk() read the host drive's real capacity and
+         * available space via statfs(disk) instead of a hardcoded 512/400 MB cap. */
+        unsetenv("VDISK_SIZE_MB");
+        unsetenv("VDISK_FREE_MB");
         if (fw_copy[0]) {
             setenv("VDISK_FIRMWARE", fw_copy, 1);
             setenv("VDISK_SECTOR_SIZE", "4096", 1);

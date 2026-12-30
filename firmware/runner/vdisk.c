@@ -40,9 +40,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#define SECTOR          512u
-#define FW_LBA          63u
-#define PART_LBA        32768u
+#define ATA_SECTOR      512u
+#define FW_BLOCK        63u
+#define VIDEO_PART_LBA  32768u
 #define RESERVED        32u
 #define NFATS           2u
 #define FSINFO_SECTOR   1u
@@ -51,7 +51,8 @@
 #define EOC             0x0fffffffu
 #define BAD_CLUSTER     0x0ffffff7u
 #define MIN_CLUSTERS    65525u          /* fewer is FAT16 */
-#define FREE_STEPS      64u             /* the free space is rounded down to 1/64 of the disk */
+#define FREE_QUANT      (16ULL << 20)   /* gentle 16 MiB rounding for free space >= 32 MiB */
+#define FAT32_MAX_CLUST 0x0fffffe0ULL   /* safe ceiling below 0x0ffffff0 EOC/bad markers */
 #define FD_CACHE        8
 
 struct node {
@@ -107,12 +108,13 @@ static struct {
     int live;                               /* 1: host folder receives guest writes */
     int dirty;                              /* 1: overlay has sectors since last flush */
     int data_dirty;                         /* 1: volume data region wrote since flush */
-    uint64_t sectors;
+    uint32_t lsec;                          /* logical block / FAT sector bytes: 512 or 4096 */
+    uint32_t per_lsec;                      /* 512-byte ATA sectors per logical block: 1 or 8 */
+    uint64_t sectors;                       /* total disk size in 512-byte ATA sectors */
     int fw_fd;
-    uint32_t fw_sectors;
-    uint32_t lsec, lsec_ratio;              /* logical block bytes (512 or 4096) and /512 ratio */
-    uint32_t fw_lba, inner_mbr_lba, part_lba; /* ATA 512B LBA offsets */
-    uint32_t vol_lsecs, fat_lsecs;          /* FAT32 counts in logical sectors */
+    uint32_t fw_blocks;                     /* firmware partition length in logical blocks */
+    uint32_t table_block;                   /* Classic: presented partition table block, else 0 */
+    uint32_t part_block;                    /* FAT32 partition start in logical blocks */
     uint32_t vol_sectors, spc, fat_sectors, clusters;
     uint32_t alloc_end, bad_end;            /* clusters [alloc_end, bad_end) are bad */
     struct node *root;
@@ -135,7 +137,11 @@ static struct {
 } vd = { .fw_fd = -1, .ov_fd = -1 };
 
 static uint32_t cluster_bytes(void) { return vd.spc * vd.lsec; }
-static uint32_t cluster_sectors(void) { return vd.spc * vd.lsec_ratio; }
+static uint32_t cluster_ata(void) { return vd.spc * vd.per_lsec; }
+static uint64_t fw_ata_lba(void) { return (uint64_t)FW_BLOCK * vd.per_lsec; }
+static uint64_t fw_ata_sectors(void) { return (uint64_t)vd.fw_blocks * vd.per_lsec; }
+static uint64_t table_ata_lba(void) { return (uint64_t)vd.table_block * vd.per_lsec; }
+static uint64_t part_ata_lba(void) { return (uint64_t)vd.part_block * vd.per_lsec; }
 
 /* ---------- the tree ---------- */
 
@@ -179,12 +185,27 @@ static void set_file(struct node *n, const char *host, const struct stat *st) {
     n->mtime = st->st_mtime;
 }
 
+/* Host-owned folders that are not part of the iPod drive: Y2's hidden
+ * .vpod working folder and the metadata/trash folders a desktop OS puts on
+ * a removable card. A card's own music, iPod_Control, .rockbox and photos
+ * are all kept. */
+static int scan_skip(const char *name) {
+    static const char *const skip[] = {
+        ".vpod", ".Spotlight-V100", ".fseventsd", ".Trashes", "lost+found",
+        "$RECYCLE.BIN", "System Volume Information",
+    };
+    for (unsigned i = 0; i < sizeof skip / sizeof skip[0]; i++)
+        if (!strcmp(name, skip[i])) return 1;
+    return 0;
+}
+
 static void scan(const char *path, struct node *dir) {
     DIR *d = opendir(path);
     struct dirent *e;
     if (!d) return;
     while ((e = readdir(d)) != NULL) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (scan_skip(e->d_name)) continue;
         char *p;
         struct stat st;
         if (asprintf(&p, "%s/%s", path, e->d_name) < 0) continue;
@@ -494,85 +515,92 @@ static uint32_t hash_tree(uint32_t h, const struct node *n) {
     return h;
 }
 
-/* the cluster size: the largest that still gives a FAT32 volume */
+/* Resolve the logical block / FAT32 sector size: 512 for Video 5G, 4096 for Classic. */
+static uint32_t resolve_lsec(const struct vdisk_config *cfg, uint64_t fw_bytes) {
+    if (cfg->sector_size) {
+        if (cfg->sector_size == 512u || cfg->sector_size == 4096u) return cfg->sector_size;
+        return 0;
+    }
+    const char *env_ss = getenv("VDISK_SECTOR_SIZE");
+    if (env_ss && *env_ss) {
+        unsigned long v = strtoul(env_ss, NULL, 0);
+        if (v == 512ul || v == 4096ul) return (uint32_t)v;
+        return 0;
+    }
+    const char *mach = getenv("VPOD_MACHINE");
+    if (mach && !strcmp(mach, "classic")) return 4096u;
+    if (fw_bytes > (uint64_t)(VIDEO_PART_LBA - FW_BLOCK) * ATA_SECTOR) return 4096u;
+    return 512u;
+}
+
+/* the cluster size: the largest (up to 32 KiB) that still gives a FAT32 volume */
 static int geometry(void) {
     static const uint32_t spcs[] = { 64, 32, 16, 8, 4, 2, 1 };
-    uint32_t rsv_sec = RESERVED * vd.lsec_ratio;
-    if (vd.sectors <= vd.part_lba + rsv_sec + 1024u * vd.lsec_ratio) return -1;
-    uint64_t avail_lsecs = (vd.sectors - vd.part_lba) / vd.lsec_ratio;
-    vd.vol_lsecs = (uint32_t)(avail_lsecs < 0xffffffffu ? avail_lsecs : 0xffffffffu);
-    vd.vol_sectors = vd.vol_lsecs * vd.lsec_ratio;
+    uint64_t total_blocks = vd.sectors / vd.per_lsec;
+    if (total_blocks <= (uint64_t)vd.part_block + RESERVED + 1024u) return -1;
+    uint64_t vol = total_blocks - vd.part_block;
+    vd.vol_sectors = (uint32_t)(vol < 0xffffffffu ? vol : 0xffffffffu);
     for (unsigned i = 0; i < sizeof spcs / sizeof spcs[0]; i++) {
         uint32_t spc = spcs[i], fs = 1;
+        if (spc * vd.lsec > 32768u) continue;
         for (;;) {
-            if (vd.vol_lsecs <= RESERVED + NFATS * fs) { fs = vd.vol_lsecs; break; }
-            uint32_t data = vd.vol_lsecs - RESERVED - NFATS * fs;
-            uint32_t need = (uint32_t)(((uint64_t)data / spc + 2) * 4 + vd.lsec - 1) / vd.lsec;
-            if (need <= fs) break;
-            fs = need;
+            if ((uint64_t)RESERVED + (uint64_t)NFATS * fs >= vd.vol_sectors) { fs = 0; break; }
+            uint64_t data = vd.vol_sectors - RESERVED - (uint64_t)NFATS * fs;
+            uint64_t need = ((data / spc + 2) * 4 + vd.lsec - 1) / vd.lsec;
+            if (need > 0xffffffffu) { fs = 0; break; }
+            if ((uint32_t)need <= fs) break;
+            fs = (uint32_t)need;
         }
-        if (vd.vol_lsecs <= RESERVED + NFATS * fs) continue;
-        uint32_t clusters = (vd.vol_lsecs - RESERVED - NFATS * fs) / spc;
+        if (!fs) continue;
+        uint64_t clusters = (vd.vol_sectors - RESERVED - (uint64_t)NFATS * fs) / spc;
         if (clusters >= MIN_CLUSTERS + 16 && clusters < 0x0ffffff0u) {
             vd.spc = spc;
-            vd.fat_lsecs = fs;
-            vd.fat_sectors = fs * vd.lsec_ratio;
-            vd.clusters = clusters;
+            vd.fat_sectors = fs;
+            vd.clusters = (uint32_t)clusters;
             return 0;
         }
     }
     return -1;
 }
 
-static int fw_is_classic_4k(int fd) {
-    const char *ss = getenv("VDISK_SECTOR_SIZE");
-    if (ss && atoi(ss) == 4096) return 1;
-    const char *m = getenv("VPOD_MACHINE");
-    if (m && strcmp(m, "classic") == 0) return 1;
-    if (fd >= 0) {
-        uint8_t mag[4];
-        if (pread(fd, mag, 4, 0x100) == 4 &&
-            mag[0] == ']' && mag[1] == 'i' && mag[2] == 'h' && mag[3] == '[')
-            return 1;
-    }
-    return 0;
-}
-
 int vdisk_open(const struct vdisk_config *cfg) {
     struct stat st;
+    uint64_t fw_bytes = 0;
     vdisk_close();
-    vd.sectors = cfg->size_bytes / SECTOR;
     vd.fw_fd = cfg->firmware ? open(cfg->firmware, O_RDONLY) : -1;
     if (vd.fw_fd >= 0 && fstat(vd.fw_fd, &st) == 0) {
-        /* Some Classic-only folder launches have no Video firmware partition;
-         * allow an absent firmware file by leaving fw_sectors = 0. */
-        vd.fw_sectors = (uint32_t)((st.st_size + SECTOR - 1) / SECTOR);
+        fw_bytes = (uint64_t)st.st_size;
     } else {
         if (vd.fw_fd >= 0) {
             close(vd.fw_fd);
             vd.fw_fd = -1;
         }
-        vd.fw_sectors = 0;
     }
-    if (fw_is_classic_4k(vd.fw_fd)) {
-        vd.lsec = 4096u;
-        vd.lsec_ratio = 8u;
-        vd.fw_lba = FW_LBA * 8u;
-        uint32_t fw_blocks = (vd.fw_sectors + 7u) / 8u;
-        vd.inner_mbr_lba = (FW_LBA + fw_blocks) * 8u;
-        vd.part_lba = (FW_LBA + fw_blocks + 1u) * 8u;
-        /* Classic FAT32 with 4096B sectors requires >= 65536 clusters (~256 MiB);
-         * ensure the data volume has at least 512 MiB (131072 4K blocks) after fw. */
-        uint64_t min_total = (uint64_t)vd.part_lba + 131072ull * 8ull;
-        if (vd.sectors < min_total) vd.sectors = min_total;
+    vd.lsec = resolve_lsec(cfg, fw_bytes);
+    if (!vd.lsec) goto fail;
+    vd.per_lsec = vd.lsec / ATA_SECTOR;
+    vd.sectors = (cfg->size_bytes / vd.lsec) * vd.per_lsec;
+    /* Some Classic-only folder launches have no firmware partition;
+     * allow an absent firmware file by leaving fw_blocks = 0. */
+    vd.fw_blocks = (uint32_t)((fw_bytes + vd.lsec - 1) / vd.lsec);
+    if (vd.lsec == 4096u) {
+        /* Classic layout (tools/make-firmware-disk.py):
+         *   block 0: MBR in 4096-byte blocks
+         *   block 63 .. 63+fw_blocks-1: firmware partition (ATA LBA 504..)
+         *   table_block = 63+fw_blocks: presented 1-entry partition table
+         *   part_block = table_block+1: FAT32 data volume (bps=4096) */
+        vd.table_block = FW_BLOCK + vd.fw_blocks;
+        vd.part_block = vd.table_block + 1u;
     } else {
-        vd.lsec = SECTOR;
-        vd.lsec_ratio = 1u;
-        vd.fw_lba = FW_LBA;
-        vd.inner_mbr_lba = 0;
-        vd.part_lba = PART_LBA;
-        if (vd.fw_lba + vd.fw_sectors > vd.part_lba) goto fail;
+        vd.table_block = 0;
+        vd.part_block = VIDEO_PART_LBA;
+        if (FW_BLOCK + vd.fw_blocks > vd.part_block) goto fail;
     }
+    /* Clamp volumes larger than FAT32's 32 KiB-cluster limit (~7.9 TiB) so 8 TB+
+     * host drives still mount cleanly instead of failing geometry(). */
+    uint64_t max_data_bytes = FAT32_MAX_CLUST * 32768ULL;
+    uint64_t max_sectors = (max_data_bytes / vd.lsec + vd.part_block + RESERVED + 16384ULL) * vd.per_lsec;
+    if (vd.sectors > max_sectors) vd.sectors = max_sectors;
     if (geometry()) goto fail;
     vd.root = node_new(NULL, NULL, 1);
     if (!vd.root) goto fail;
@@ -586,14 +614,26 @@ int vdisk_open(const struct vdisk_config *cfg) {
     make_sfns(vd.root);
     vd.alloc_end = 2;
     if (allocate(vd.root) || make_dir(vd.root)) goto fail;
-    uint64_t step = cfg->size_bytes / FREE_STEPS;
-    uint64_t want = step ? cfg->free_bytes / step * step / cluster_bytes() : cfg->free_bytes / cluster_bytes();
+    /* Keep free space aligned with the host drive. Avoid coarse 1/64 rounding
+     * (which zeroed out <1.56% free on large drives, e.g. <3.6 GiB on 233 GiB). */
+    uint64_t free_bytes = cfg->free_bytes;
+    uint64_t max_vol_bytes = (uint64_t)vd.clusters * cluster_bytes();
+    if (free_bytes > max_vol_bytes) free_bytes = max_vol_bytes;
+    uint64_t free_q = free_bytes;
+    if (free_q >= (32ULL << 20)) free_q &= ~(FREE_QUANT - 1ULL);
+    uint64_t want = free_q / cluster_bytes();
     uint32_t avail = vd.clusters + 2 - vd.alloc_end;
+    if (free_bytes > 0 && want == 0 && avail > 0) want = 1;
     vd.bad_end = vd.alloc_end + (want < avail ? avail - (uint32_t)want : 0);
     uint32_t h = 2166136261u;
-    h = fnv(h, &cfg->size_bytes, sizeof cfg->size_bytes);
+    uint64_t eff_size = vd.sectors * ATA_SECTOR;
+    h = fnv(h, &eff_size, sizeof eff_size);
     h = fnv(h, &vd.bad_end, sizeof vd.bad_end);
-    h = fnv(h, &vd.fw_sectors, sizeof vd.fw_sectors);
+    h = fnv(h, &vd.fw_blocks, sizeof vd.fw_blocks);
+    if (vd.lsec != 512u) {
+        h = fnv(h, &vd.lsec, sizeof vd.lsec);
+        h = fnv(h, &vd.part_block, sizeof vd.part_block);
+    }
     vd.layout = hash_tree(h, vd.root);
     vd.serial = vd.layout ^ 0x1234abcdu;
     vd.live = getenv("VDISK_READONLY") == NULL;
@@ -650,18 +690,19 @@ static int host_fd(struct node *n) {
 }
 
 static void read_mbr(uint8_t *s) {
-    put32(s + 0x1be + 8, FW_LBA);
-    put32(s + 0x1be + 12, (vd.fw_sectors + vd.lsec_ratio - 1u) / vd.lsec_ratio); /* type 0: firmware */
+    if (vd.lsec == 4096u) s[0x1be] = 0x80;
+    put32(s + 0x1be + 8, FW_BLOCK);
+    put32(s + 0x1be + 12, vd.fw_blocks);                /* type 0: the firmware */
     s[0x1ce + 4] = 0x0b;
-    put32(s + 0x1ce + 8, vd.part_lba / vd.lsec_ratio);
-    put32(s + 0x1ce + 12, vd.vol_lsecs);
+    put32(s + 0x1ce + 8, vd.part_block);
+    put32(s + 0x1ce + 12, vd.vol_sectors);
     s[510] = 0x55; s[511] = 0xaa;
 }
 
-static void read_inner_mbr(uint8_t *s) {
+static void read_table(uint8_t *s) {
     s[0x1be + 4] = 0x0b;
     put32(s + 0x1be + 8, 1u);
-    put32(s + 0x1be + 12, vd.vol_lsecs);
+    put32(s + 0x1be + 12, vd.vol_sectors);
     s[510] = 0x55; s[511] = 0xaa;
 }
 
@@ -669,19 +710,20 @@ static void read_boot(uint8_t *s) {
     static const uint8_t jump[3] = { 0xeb, 0x58, 0x90 };
     memcpy(s, jump, 3);
     memcpy(s + 3, "MSDOS5.0", 8);
-    put16(s + 11, (uint16_t)vd.lsec);
+    put16(s + 11, vd.lsec);
     s[13] = (uint8_t)vd.spc;
     put16(s + 14, RESERVED);
     s[16] = NFATS;
     s[21] = 0xf8;
     put16(s + 24, 63);
     put16(s + 26, 255);
-    put32(s + 28, vd.part_lba / vd.lsec_ratio);
-    put32(s + 32, vd.vol_lsecs);
-    put32(s + 36, vd.fat_lsecs);
+    put32(s + 28, vd.part_block);
+    put32(s + 32, vd.vol_sectors);
+    put32(s + 36, vd.fat_sectors);
     put32(s + 44, 2);                                   /* the root folder */
     put16(s + 48, FSINFO_SECTOR);
     put16(s + 50, BACKUP_SECTOR);
+    if (vd.lsec == 4096u) memcpy(s + 0x34, "FAT", 3);   /* Classic OS volume mark */
     s[64] = 0x80;
     s[66] = 0x29;
     put32(s + 67, vd.serial);
@@ -699,56 +741,74 @@ static void read_fsinfo(uint8_t *s) {
     put32(s + 508, 0xaa550000u);
 }
 
-/* one 512-byte ATA sector of the volume: v is the 512B sector offset from vd.part_lba */
-static void read_volume(uint32_t v, uint8_t *s) {
-    uint32_t ls = v / vd.lsec_ratio;
-    uint32_t sub = v % vd.lsec_ratio;
-    if (ls < RESERVED) {
-        uint32_t r = ls >= BACKUP_SECTOR ? ls - BACKUP_SECTOR : ls;
-        if (sub == 0) {
-            if (r == 0) read_boot(s);
-            else if (r == FSINFO_SECTOR) read_fsinfo(s);
-        }
+/* one 512-byte ATA sector of the volume: v_ata is the ATA sector offset inside the partition */
+static void read_volume(uint64_t v_ata, uint8_t *s) {
+    uint64_t v_lsec = v_ata / vd.per_lsec;
+    uint32_t sub = (uint32_t)(v_ata % vd.per_lsec);
+    if (v_lsec < RESERVED) {
+        if (sub != 0) return;                           /* bytes 512..4095 of boot/FSInfo are zero */
+        uint32_t r = (uint32_t)(v_lsec >= BACKUP_SECTOR ? v_lsec - BACKUP_SECTOR : v_lsec);
+        if (r == 0) read_boot(s);
+        else if (r == FSINFO_SECTOR) read_fsinfo(s);
         return;
     }
-    uint32_t fls = ls - RESERVED;
-    if (fls < NFATS * vd.fat_lsecs) {
-        uint32_t byte_off = (fls % vd.fat_lsecs) * vd.lsec + sub * SECTOR;
-        uint32_t c0 = byte_off / 4u;
-        for (uint32_t i = 0; i < SECTOR / 4; i++)
-            if (c0 + i < vd.clusters + 2) put32(s + 4 * i, fat_entry(c0 + i));
+    uint64_t f_lsec = v_lsec - RESERVED;
+    if (f_lsec < (uint64_t)NFATS * vd.fat_sectors) {
+        uint64_t in_fat_ata = (f_lsec % vd.fat_sectors) * vd.per_lsec + sub;
+        uint64_t c0 = in_fat_ata * (ATA_SECTOR / 4);
+        for (uint32_t i = 0; i < ATA_SECTOR / 4; i++)
+            if (c0 + i < (uint64_t)vd.clusters + 2) put32(s + 4 * i, fat_entry((uint32_t)(c0 + i)));
         return;
     }
-    uint64_t d_byte = (uint64_t)(fls - NFATS * vd.fat_lsecs) * vd.lsec + (uint64_t)sub * SECTOR;
-    uint32_t cb = cluster_bytes();
-    uint32_t c = (uint32_t)(d_byte / cb) + 2;
+    uint64_t data_ata_off = ((uint64_t)RESERVED + (uint64_t)NFATS * vd.fat_sectors) * vd.per_lsec;
+    uint64_t d_ata = v_ata - data_ata_off;
+    uint32_t c_ata = cluster_ata();
+    uint64_t c64 = d_ata / c_ata + 2;
+    if (c64 >= (uint64_t)vd.clusters + 2) return;
+    uint32_t c = (uint32_t)c64;
     struct run *r = find_run(c);
     if (!r) return;
-    uint64_t off = r->host_off + (uint64_t)(c - r->first) * cb + (d_byte % cb);
+    uint64_t off = r->host_off + (uint64_t)(c - r->first) * cluster_bytes() + (d_ata % c_ata) * ATA_SECTOR;
     struct node *n = r->node;
-    if (n->is_dir) { memcpy(s, n->dir + off, SECTOR); return; }
+    if (n->is_dir) {
+        if (off + ATA_SECTOR <= (uint64_t)n->nclusters * cluster_bytes())
+            memcpy(s, n->dir + off, ATA_SECTOR);
+        return;
+    }
     if (off >= n->size) return;
     int fd = host_fd(n);
-    if (fd >= 0 && pread(fd, s, SECTOR, (off_t)off) < 0) memset(s, 0, SECTOR);
+    if (fd >= 0 && pread(fd, s, ATA_SECTOR, (off_t)off) < 0) memset(s, 0, ATA_SECTOR);
 }
 
-static int read_volume_run(uint32_t v, uint32_t n, uint8_t *buf) {
-    uint32_t data_v0 = (RESERVED + NFATS * vd.fat_lsecs) * vd.lsec_ratio;
-    if (v < data_v0) return 0;
-    uint64_t d_byte = (uint64_t)(v - data_v0) * SECTOR;
-    uint32_t cb = cluster_bytes();
-    uint32_t c = (uint32_t)(d_byte / cb) + 2;
+/* Serve a whole read from one file when all of it lies in one contiguous
+ * cluster run: one pread instead of one per sector. A tag database build
+ * reads every file in the library, and the per-sector path made that tens of
+ * thousands of syscalls per track; this path is what makes the library
+ * reachable at the rate the card allows.
+ * Inputs: v_ata is the first 512-byte ATA sector in the volume, n the count, buf the buffer.
+ * Returns 1 when the whole request was served, 0 when the caller must fall
+ * back to the per-sector path. */
+static int read_volume_run(uint64_t v_ata, uint32_t n, uint8_t *buf) {
+    uint64_t data_ata_off = ((uint64_t)RESERVED + (uint64_t)NFATS * vd.fat_sectors) * vd.per_lsec;
+    if (v_ata < data_ata_off) return 0;                 /* boot, FSInfo, FAT: synthesised */
+    uint64_t d_ata = v_ata - data_ata_off;
+    uint32_t c_ata = cluster_ata();
+    uint64_t c64 = d_ata / c_ata + 2;
+    if (c64 >= (uint64_t)vd.clusters + 2) return 0;
+    uint32_t c = (uint32_t)c64;
     struct run *r = find_run(c);
     if (!r) return 0;
-    uint64_t rel = (uint64_t)(c - r->first) * cb + (d_byte % cb);
+    uint64_t rel = (uint64_t)(c - r->first) * cluster_bytes() + (d_ata % c_ata) * ATA_SECTOR;
     uint64_t off = r->host_off + rel;
-    uint64_t bytes = (uint64_t)n * SECTOR;
+    uint64_t bytes = (uint64_t)n * ATA_SECTOR;
     if (bytes == 0) return 1;
-    uint32_t last = r->first + (uint32_t)((rel + bytes - 1) / cb);
-    if (last >= r->first + r->n) return 0;
+    /* The last byte must still be in this run: a read that crosses into the
+     * next file would return that file's data. */
+    uint64_t last = r->first + (rel + bytes - 1) / cluster_bytes();
+    if (last >= (uint64_t)r->first + r->n) return 0;
     struct node *node = r->node;
     if (node->is_dir) {
-        if (rel + bytes > (uint64_t)node->nclusters * cb) return 0;
+        if (rel + bytes > (uint64_t)node->nclusters * cluster_bytes()) return 0;
         memcpy(buf, node->dir + rel, (size_t)bytes);
         return 1;
     }
@@ -818,11 +878,11 @@ static int ov_cmp(const void *a, const void *b) {
 }
 
 static int ov_replace(uint64_t lba, uint32_t n, const uint8_t *buf) {
-    size_t bytes = (size_t)n * SECTOR;
+    size_t bytes = (size_t)n * ATA_SECTOR;
     /* Sequential DMA/PIO writes: extend the last extent in place. */
     if (vd.nov) {
         struct ov_extent *last = &vd.ov[vd.nov - 1];
-        if (last->lba + last->n == lba && last->off + (uint64_t)last->n * SECTOR == vd.ov_end) {
+        if (last->lba + last->n == lba && last->off + (uint64_t)last->n * ATA_SECTOR == vd.ov_end) {
             if (ov_append(buf, bytes) == UINT64_MAX) return -1;
             last->n += n;
             return 0;
@@ -852,7 +912,7 @@ static int ov_replace(uint64_t lba, uint32_t n, const uint8_t *buf) {
             out[on++] = e;
         }
         if (e_end > end) {                                 /* keep right piece */
-            struct ov_extent r = { end, (uint32_t)(e_end - end), e.off + (end - e.lba) * SECTOR };
+            struct ov_extent r = { end, (uint32_t)(e_end - end), e.off + (end - e.lba) * ATA_SECTOR };
             out[on++] = r;
         }
     }
@@ -865,7 +925,7 @@ static int ov_replace(uint64_t lba, uint32_t n, const uint8_t *buf) {
         struct ov_extent e = out[i];
         if (m) {
             struct ov_extent *p = &out[m - 1];
-            if (p->lba + p->n == e.lba && p->off + (uint64_t)p->n * SECTOR == e.off) {
+            if (p->lba + p->n == e.lba && p->off + (uint64_t)p->n * ATA_SECTOR == e.off) {
                 p->n += e.n;
                 continue;
             }
@@ -903,8 +963,8 @@ static void ov_apply(uint64_t lba, uint32_t n, uint8_t *buf) {
         uint64_t a = e->lba > lba ? e->lba : lba;
         uint64_t b = e->lba + e->n < end ? e->lba + e->n : end;
         if (b > a)
-            (void)pread_all(vd.ov_fd, buf + (size_t)(a - lba) * SECTOR,
-                            (size_t)(b - a) * SECTOR, e->off + (a - e->lba) * SECTOR);
+            (void)pread_all(vd.ov_fd, buf + (size_t)(a - lba) * ATA_SECTOR,
+                            (size_t)(b - a) * ATA_SECTOR, e->off + (a - e->lba) * ATA_SECTOR);
     }
 }
 
@@ -917,7 +977,7 @@ static void ov_drop_range(uint64_t a, uint64_t b) {
         if (e_end <= a || e.lba >= b) { vd.ov[m++] = e; continue; }
         if (e.lba < a) { e.n = (uint32_t)(a - e.lba); vd.ov[m++] = e; }
         if (e_end > b) {
-            struct ov_extent r = { b, (uint32_t)(e_end - b), e.off + (b - e.lba) * SECTOR };
+            struct ov_extent r = { b, (uint32_t)(e_end - b), e.off + (b - e.lba) * ATA_SECTOR };
             vd.ov[m++] = r;
         }
     }
@@ -932,7 +992,7 @@ static int ov_compact(void) {
     uint64_t noff = 0;
     uint8_t buf[16384];
     for (uint32_t i = 0; i < vd.nov; i++) {
-        uint64_t len = (uint64_t)vd.ov[i].n * SECTOR, done = 0;
+        uint64_t len = (uint64_t)vd.ov[i].n * ATA_SECTOR, done = 0;
         while (done < len) {
             size_t chunk = len - done > sizeof buf ? sizeof buf : (size_t)(len - done);
             if (pread_all(vd.ov_fd, buf, chunk, vd.ov[i].off + done) ||
@@ -953,7 +1013,7 @@ static int ov_compact(void) {
 /* ---------- FAT32 parser for folder writeback ---------- */
 
 #define FAT_CACHE_SLOTS 64
-static struct { uint32_t sec; int valid; uint8_t data[SECTOR]; } fat_cache[FAT_CACHE_SLOTS];
+static struct { uint64_t sec; int valid; uint8_t data[ATA_SECTOR]; } fat_cache[FAT_CACHE_SLOTS];
 
 static void fat_cache_reset(void) { memset(fat_cache, 0, sizeof fat_cache); }
 
@@ -965,28 +1025,28 @@ static void read_lba_current(uint64_t lba, uint8_t *buf) {
     ov_apply(lba, 1, buf);
 }
 
-static int read_vol_sector(uint32_t v, uint8_t *s) {
-    if (v >= vd.vol_sectors) { memset(s, 0, SECTOR); return -1; }
-    read_lba_current((uint64_t)vd.part_lba + v, s);
+static int read_vol_ata_sector(uint64_t v_ata, uint8_t *s) {
+    if (v_ata >= (uint64_t)vd.vol_sectors * vd.per_lsec) { memset(s, 0, ATA_SECTOR); return -1; }
+    read_lba_current(part_ata_lba() + v_ata, s);
     return 0;
 }
 
-static uint32_t volume_data_lba(void) {
-    return vd.part_lba + (RESERVED + NFATS * vd.fat_lsecs) * vd.lsec_ratio;
+static uint64_t volume_data_lba(void) {
+    return part_ata_lba() + ((uint64_t)RESERVED + (uint64_t)NFATS * vd.fat_sectors) * vd.per_lsec;
 }
 
 static uint32_t fat_get(uint32_t c) {
     if (c >= vd.clusters + 2) return EOC;
-    uint32_t byte = c * 4;
-    uint32_t fsec = byte / SECTOR;
-    if (fsec >= vd.fat_sectors) return EOC;
-    uint32_t slot = fsec % FAT_CACHE_SLOTS;
+    uint64_t byte = (uint64_t)c * 4;
+    uint64_t fsec = byte / ATA_SECTOR;
+    if (fsec >= (uint64_t)vd.fat_sectors * vd.per_lsec) return EOC;
+    uint32_t slot = (uint32_t)(fsec % FAT_CACHE_SLOTS);
     if (!fat_cache[slot].valid || fat_cache[slot].sec != fsec) {
-        if (read_vol_sector(RESERVED * vd.lsec_ratio + fsec, fat_cache[slot].data)) return EOC;
+        if (read_vol_ata_sector((uint64_t)RESERVED * vd.per_lsec + fsec, fat_cache[slot].data)) return EOC;
         fat_cache[slot].sec = fsec;
         fat_cache[slot].valid = 1;
     }
-    return vrd32(fat_cache[slot].data + (byte % SECTOR)) & 0x0fffffffu;
+    return vrd32(fat_cache[slot].data + (byte % ATA_SECTOR)) & 0x0fffffffu;
 }
 
 static int cluster_valid(uint32_t c) { return c >= 2 && c < vd.clusters + 2 && c != BAD_CLUSTER; }
@@ -997,9 +1057,9 @@ static int cluster_is_end(uint32_t c) {
 
 static void read_cluster_raw(uint32_t c, uint8_t *buf) {
     if (!cluster_valid(c)) { memset(buf, 0, cluster_bytes()); return; }
-    uint32_t cs = cluster_sectors();
-    uint64_t lba = (uint64_t)volume_data_lba() + (uint64_t)(c - 2) * cs;
-    for (uint32_t i = 0; i < cs; i++) read_lba_current(lba + i, buf + (size_t)i * SECTOR);
+    uint32_t c_ata = cluster_ata();
+    uint64_t lba = volume_data_lba() + (uint64_t)(c - 2) * c_ata;
+    for (uint32_t i = 0; i < c_ata; i++) read_lba_current(lba + i, buf + (size_t)i * ATA_SECTOR);
 }
 
 static uint32_t hash_contig(uint32_t first, uint32_t n) {
@@ -1311,8 +1371,8 @@ static int file_overlay_dirty(const struct fnode *cur) {
             c = next; run_n++;
             next = fat_get(c);
         }
-        uint64_t lba = (uint64_t)volume_data_lba() + (uint64_t)(run_first - 2) * cluster_sectors();
-        if (ov_overlaps(lba, (uint64_t)run_n * cluster_sectors())) return 1;
+        uint64_t lba = volume_data_lba() + (uint64_t)(run_first - 2) * cluster_ata();
+        if (ov_overlaps(lba, (uint64_t)run_n * cluster_ata())) return 1;
         if (cluster_is_end(next)) break;
         c = next;
     }
@@ -1450,8 +1510,8 @@ static void clear_file_overlay(struct fnode **flat, size_t nflat) {
                 c = next; rn++;
                 next = fat_get(c);
             }
-            uint64_t lba = (uint64_t)volume_data_lba() + (uint64_t)(rfirst - 2) * cluster_sectors();
-            ov_drop_range(lba, lba + (uint64_t)rn * cluster_sectors());
+            uint64_t lba = volume_data_lba() + (uint64_t)(rfirst - 2) * cluster_ata();
+            ov_drop_range(lba, lba + (uint64_t)rn * cluster_ata());
             if (cluster_is_end(next)) break;
             c = next;
         }
@@ -1558,7 +1618,7 @@ static int flush_live(void) {
             vd.dirty = 0;
             vd.data_dirty = 0;
             /* Folder writes may still have unreferenced data sectors. */
-            if (vd.nov && ov_overlaps(volume_data_lba(), (uint64_t)vd.clusters * cluster_sectors()))
+            if (vd.nov && ov_overlaps(volume_data_lba(), (uint64_t)vd.clusters * cluster_ata()))
                 vd.data_dirty = 1;
         }
     }
@@ -1573,7 +1633,7 @@ int vdisk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
     if (!vd.active || !vd.live || !n || lba >= vd.sectors || n > vd.sectors - lba) return -1;
     if (ov_replace(lba, n, buf)) return -1;
     vd.dirty = 1;
-    if (lba + n > (uint64_t)volume_data_lba()) vd.data_dirty = 1;
+    if (lba + n > volume_data_lba()) vd.data_dirty = 1;
     return 0;
 }
 
@@ -1590,22 +1650,36 @@ void vdisk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
 }
 
 static void vdisk_base_read(uint64_t lba, uint32_t n, uint8_t *buf) {
-    memset(buf, 0, (size_t)n * SECTOR);
-    if (!vd.active) return;
-    if (lba >= vd.part_lba && lba < vd.sectors &&
-        read_volume_run((uint32_t)(lba - vd.part_lba), n, buf))
+    memset(buf, 0, (size_t)n * ATA_SECTOR);
+    if (!vd.active || !n) return;
+    uint64_t p_lba = part_ata_lba();
+    uint64_t f_lba = fw_ata_lba();
+    uint64_t f_sec = fw_ata_sectors();
+    /* The common case first: a run of sectors inside one file or one firmware
+     * region, served by one read. The per-sector path below stays for a read
+     * that starts on a boundary sector or crosses two files. */
+    if (lba >= p_lba && lba < vd.sectors &&
+        read_volume_run(lba - p_lba, n, buf))
         return;
-    if (vd.fw_fd >= 0 && lba >= vd.fw_lba && lba + n <= vd.fw_lba + vd.fw_sectors &&
-        pread(vd.fw_fd, buf, (size_t)n * SECTOR, (off_t)((lba - vd.fw_lba) * SECTOR)) == (ssize_t)n * SECTOR)
-        return;
+    if (vd.fw_fd >= 0 && lba >= f_lba && lba + n <= f_lba + f_sec) {
+        ssize_t got = pread(vd.fw_fd, buf, (size_t)n * ATA_SECTOR, (off_t)((lba - f_lba) * ATA_SECTOR));
+        if (got >= 0) {
+            if ((size_t)got < (size_t)n * ATA_SECTOR)
+                memset(buf + got, 0, (size_t)n * ATA_SECTOR - (size_t)got);
+            return;
+        }
+    }
+    uint64_t t_lba = table_ata_lba();
     for (uint32_t i = 0; i < n; i++) {
         uint64_t a = lba + i;
-        uint8_t *s = buf + (size_t)i * SECTOR;
+        uint8_t *s = buf + (size_t)i * ATA_SECTOR;
         if (a == 0) read_mbr(s);
-        else if (vd.inner_mbr_lba && a == vd.inner_mbr_lba) read_inner_mbr(s);
-        else if (vd.fw_fd >= 0 && a >= vd.fw_lba && a < vd.fw_lba + vd.fw_sectors) {
-            if (pread(vd.fw_fd, s, SECTOR, (off_t)((a - vd.fw_lba) * SECTOR)) < 0) memset(s, 0, SECTOR);
+        else if (vd.fw_fd >= 0 && a >= f_lba && a < f_lba + f_sec) {
+            ssize_t got = pread(vd.fw_fd, s, ATA_SECTOR, (off_t)((a - f_lba) * ATA_SECTOR));
+            if (got < 0) memset(s, 0, ATA_SECTOR);
+            else if ((size_t)got < ATA_SECTOR) memset(s + got, 0, ATA_SECTOR - (size_t)got);
         }
-        else if (a >= vd.part_lba && a < vd.sectors) read_volume((uint32_t)(a - vd.part_lba), s);
+        else if (vd.table_block && a == t_lba) read_table(s);
+        else if (a >= p_lba && a < vd.sectors) read_volume(a - p_lba, s);
     }
 }

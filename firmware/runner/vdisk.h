@@ -15,6 +15,7 @@ struct vdisk_config {
     const char *manifest_extra; /* NULL, or a second such list, added after the first */
     uint64_t size_bytes;        /* the disk size */
     uint64_t free_bytes;        /* the free space the volume shows */
+    uint32_t sector_size;       /* 0 = auto, 512 = Video 5G, 4096 = Classic logical blocks */
 };
 
 /* Build the disk. Returns 0 on success. */
