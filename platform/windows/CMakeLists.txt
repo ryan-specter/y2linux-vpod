@@ -69,13 +69,14 @@ if(VPOD_BUILD_RUNNER)
         ${RUNNER_DIR}/rb_root.c
         ${RUNNER_DIR}/s5l8702.c
         ${RUNNER_DIR}/uartc.c
-        ${RUNNER_DIR}/usb_bridge_stub.c
+        ${RUNNER_DIR}/usb_bridge.c
         ${RUNNER_DIR}/usb_bridge_dwc2.c
         ${RUNNER_DIR}/usb_classic.c
         ${RUNNER_DIR}/usb_role.c
         ${RUNNER_DIR}/vcpu.c
         ${RUNNER_DIR}/vdisk.c
         ${RUNNER_DIR}/video.c
+        ${RUNNER_DIR}/vpu.c
         src/vpod_win32_shim.c
     )
     target_include_directories(vpod-runner PRIVATE ${RUNNER_DIR} src)

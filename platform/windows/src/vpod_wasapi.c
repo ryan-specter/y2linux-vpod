@@ -11,6 +11,7 @@
 #ifndef COBJMACROS
 #define COBJMACROS
 #endif
+#include <initguid.h>
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>

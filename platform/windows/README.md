@@ -69,7 +69,13 @@ permitted or falls back to the portable interpreter (`interp.c`).
   `vpod_wasapi.c`, `vpod_sync.c`, `vpod_win.c`, `vpod_win32_shim.c`) checked
   with `clang -Wall -Wextra -Werror -std=gnu99 -fsyntax-only`, and host unit
   tests verified `vpod_sync_escape_ps_single()` and `vpod_sync_is_safe_arg()`.
-- **Not verified live:** Native Windows compilation (`cl.exe` / MinGW-w64),
-  Mica / Acrylic DWM rendering, MSI Claw 8 AI+ touch/gamepad ergonomics, WASAPI
-  audio output, PowerShell `Mount-DiskImage` sync, and live `firmware/runner`
-  execution under `vpod_win32_shim.c` were not run on a Windows machine.
+- **Cross-compiled on 2026-12-30:** The complete host (`vpod-win.exe`) compiled
+  and linked with MinGW-w64 `x86_64-w64-mingw32-gcc` (`-Wall -Wextra -Werror`)
+  for both `VPOD_STORE_BUILD=0` and `VPOD_STORE_BUILD=1` under Docker
+  `linux/amd64` (fixed `_O_BINARY` include and local WASAPI GUID definitions).
+- **Not verified live:** MSVC `cl.exe`, Mica / Acrylic DWM rendering, MSI Claw
+  8 AI+ touch/gamepad ergonomics, WASAPI audio output, PowerShell
+  `Mount-DiskImage` sync, and live `firmware/runner` execution under
+  `vpod_win32_shim.c` were not run on a Windows machine. The optional
+  `-BuildRunner` target was not compile-checked (the Docker x86_64 QEMU layer
+  crashed on compiler invocations).
