@@ -14,7 +14,9 @@
 #define _GNU_SOURCE
 #include "runner.h"
 #include "machine.h"
+#ifdef __linux__
 #include <linux/fs.h>
+#endif
 #include <sys/ioctl.h>
 #include "dev.h"
 #include "disk_extent.h"
@@ -42,7 +44,13 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <sys/mount.h>
+#else
 #include <sys/statfs.h>
+#endif
 #include <sys/statvfs.h>
 
 #ifndef RUNNER_TMP
@@ -381,11 +389,13 @@ uint64_t mach_disk_sectors(void) {
     if (mach_disk_fd() >= 0 && fstat(mach_disk_fd(), &st) == 0) {
         /* A partition or whole disk (the vPod drive on the microSD) has no
          * file size; the block layer reports its byte size instead. */
+#ifdef __linux__
         if (S_ISBLK(st.st_mode)) {
             uint64_t bytes = 0;
             if (ioctl(mach_disk_fd(), BLKGETSIZE64, &bytes) == 0) return bytes / 512;
             return 0;
         }
+#endif
         return (uint64_t)st.st_size / 512;
     }
     return 0;
@@ -403,18 +413,33 @@ uint64_t mach_disk_sectors(void) {
 int runner_open_vdisk(struct runner *r) {
     (void)r;
     const char *root = getenv("VDISK");
+#ifndef _WIN32
     struct statfs fs;
+#endif
     struct vdisk_config cfg = { root, getenv("VDISK_FIRMWARE"), getenv("VDISK_MANIFEST"),
                                 getenv("VDISK_MANIFEST_EXTRA"), 0, 0, 0 };
     if (!root) return -1;
     if (s5l8702_enabled() && !getenv("VDISK_SECTOR_SIZE"))
         cfg.sector_size = 4096;
-    if (getenv("VDISK_SIZE_MB")) {
-        cfg.size_bytes = strtoull(getenv("VDISK_SIZE_MB"), NULL, 0) << 20;
-        cfg.free_bytes = getenv("VDISK_FREE_MB") ? strtoull(getenv("VDISK_FREE_MB"), NULL, 0) << 20 : cfg.size_bytes / 2;
-    } else if (statfs(root, &fs) == 0) {
-        cfg.size_bytes = (uint64_t)fs.f_blocks * (uint64_t)fs.f_bsize;
-        cfg.free_bytes = (uint64_t)fs.f_bavail * (uint64_t)fs.f_bsize;
+    const char *env_size = getenv("VDISK_SIZE_MB");
+    uint64_t req_mb = (env_size && *env_size) ? strtoull(env_size, NULL, 0) : 0;
+    if (req_mb > 0) {
+        const char *env_free = getenv("VDISK_FREE_MB");
+        cfg.size_bytes = req_mb << 20;
+        cfg.free_bytes = (env_free && *env_free) ? strtoull(env_free, NULL, 0) << 20 : cfg.size_bytes / 2;
+    } else {
+#ifdef _WIN32
+        ULARGE_INTEGER avail = {0}, total = {0};
+        if (GetDiskFreeSpaceExA(root, &avail, &total, NULL)) {
+            cfg.size_bytes = (uint64_t)total.QuadPart;
+            cfg.free_bytes = (uint64_t)avail.QuadPart;
+        }
+#else
+        if (statfs(root, &fs) == 0) {
+            cfg.size_bytes = (uint64_t)fs.f_blocks * (uint64_t)fs.f_bsize;
+            cfg.free_bytes = (uint64_t)fs.f_bavail * (uint64_t)fs.f_bsize;
+        }
+#endif
     }
     if (vdisk_open(&cfg)) return -1;
     fprintf(stderr, "vdisk: %s, %llu MB, %llu MB free, layout %08x\n", root,
@@ -500,7 +525,9 @@ static int dram_copy(int save) {
 }
 
 static void snapshot_save(const struct arm_cpu *c, const struct vcpu *v) {
+#ifndef _WIN32
     struct statfs fs;
+#endif
     const char *dir = getenv("RUNNER_TMP");
     const char *base = (dir && *dir) ? dir : RUNNER_TMP;
     if (!strncmp(base, "/run/", 5)) {
