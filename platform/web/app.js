@@ -53,9 +53,10 @@ bootBtn.addEventListener("click", () => {
   renderIdle("Booting…");
   worker = new Worker("worker.js");
   worker.onmessage = (event) => {
-    const { type, text } = event.data || {};
-    if (type === "stdout" || type === "stderr") log(text);
-    if (type === "status") log(text);
+    const msg = event.data || {};
+    if (msg.type === "stdout" || msg.type === "stderr") log(msg.text);
+    if (msg.type === "status") log(msg.text);
+    if (msg.type === "frame") drawFrame(msg);
   };
   worker.onerror = (err) => log(`Worker error: ${err.message}`);
   worker.postMessage({ type: "boot", firmware: firmware.buffer, disk: disk ? disk.buffer : null });
@@ -72,5 +73,25 @@ document.querySelectorAll("#wheel .sector, #select").forEach((btn) => {
   btn.addEventListener("pointercancel", release);
   btn.addEventListener("pointerleave", release);
 });
+
+function drawFrame(msg) {
+  const canvas = $("screen");
+  const ctx = canvas.getContext("2d");
+  if (canvas.width !== msg.w || canvas.height !== msg.h) {
+    canvas.width = msg.w;
+    canvas.height = msg.h;
+  }
+  const src = new Uint8Array(msg.pixels);
+  const img = ctx.createImageData(msg.w, msg.h);
+  const dst = img.data;
+  for (let i = 0, j = 0; i < src.length; i += 2, j += 4) {
+    const v = src[i] | (src[i + 1] << 8);
+    dst[j] = ((v >> 11) & 0x1f) * 255 / 31 | 0;
+    dst[j + 1] = ((v >> 5) & 0x3f) * 255 / 63 | 0;
+    dst[j + 2] = (v & 0x1f) * 255 / 31 | 0;
+    dst[j + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
 
 renderIdle("Powered off");

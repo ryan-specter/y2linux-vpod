@@ -35,11 +35,10 @@ to `platform/web/build` (ignored by git):
 
 ## Limits and exact blockers (not yet working in the browser)
 
-1. **Frame output**: `frameout.c` writes frames to a POSIX FIFO
-   (`/data/local/tmp/frames.fifo`); in Emscripten that fails
-   (`frameout: cannot make /data/local/tmp/frames.fifo`) and no pixels reach the
-   page yet. Needs an `__EMSCRIPTEN__` frame/event hook that forwards frames to
-   the worker (or an in-memory ring) instead of a FIFO.
+1. **Frame output**: wired. `frameout.c` now has an `__EMSCRIPTEN__` path that
+   converts each present to RGB565 and calls `vpod_web_post_frame`, which posts a
+   transferable `frame` message to the page; `app.js` converts RGB565 to RGBA and
+   paints the `#screen` canvas. (No FIFO is used under wasm.)
 2. **Input**: button presses from the page are posted to the worker but the
    runner does not read them yet; it needs a wasm-side event queue feeding the
    guest click-wheel/button state.

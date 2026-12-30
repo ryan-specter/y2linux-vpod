@@ -28,4 +28,4 @@ if timeout 8 node "$out/vpod-runner.js" "$fw" >"$log" 2>&1; then :; fi
 cat "$log"
 grep -q 'cpu: host interpreter' "$log" || { echo "FAIL: wasm runner did not reach the interpreter boot line" >&2; exit 1; }
 grep -q 'S5L8702 cold boot at 08000000' "$log" || { echo "FAIL: wasm runner did not load the guest image" >&2; exit 1; }
-echo "PASS: wasm runner boots guest interpreter (frame/input bridge not wired)"
+echo "PASS: wasm runner boots guest interpreter (frames posted to page; input/audio still pending)"

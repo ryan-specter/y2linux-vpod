@@ -37,6 +37,16 @@
 #ifdef __ARM_NEON
 #include <arm_neon.h>
 #endif
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+EM_JS(void, vpod_web_post_frame, (const void *ptr, int w, int h), {
+    var bytes = w * h * 2;
+    var view = new Uint8Array(HEAPU8.buffer, ptr, bytes);
+    var copy = new Uint8Array(bytes);
+    copy.set(view);
+    postMessage({ type: "frame", w: w, h: h, pixels: copy.buffer }, [copy.buffer]);
+});
+#endif
 
 #ifndef F_SETPIPE_SZ
 #define F_SETPIPE_SZ 1031
@@ -167,20 +177,34 @@ static void flush(void) {
 }
 
 void frameout_send(const uint8_t *pixels, uint32_t width, uint32_t height, uint32_t stride, uint32_t bpp) {
+#ifdef __EMSCRIPTEN__
+    /* Web: no FIFO; convert to RGB565 and hand the frame to the page. */
+    static struct msg m;
+    if (!build(&m, pixels, width, height, stride, bpp)) return;
+    vpod_web_post_frame(m.buf + FRAMEOUT_HEADER, width, height);
+    return;
+#else
     if (!writer()) return;
     /* a message that did not start yet is replaced; one that started must end first */
     struct msg *m = (g_cur.off == g_cur.len || g_cur.off == 0) ? &g_cur : &g_next;
     if (!build(m, pixels, width, height, stride, bpp)) return;
     if (m == &g_cur) g_next.len = g_next.off = 0;      /* the newest frame is in g_cur */
     flush();
+#endif
 }
 
 void frameout_poll(void) {
+#ifdef __EMSCRIPTEN__
+    return;
+#endif
     if (g_fd < 0 && g_any_state) writer();              /* a new reader gets the states */
     flush();
 }
 
 int frameout_drain(int ms) {
+#ifdef __EMSCRIPTEN__
+    return 1;
+#endif
     for (int waited = 0; waited <= ms; waited++) {
         flush();
         if (g_fd < 0 || (g_cur.off == g_cur.len && g_next.len == 0)) return 1;
@@ -199,12 +223,19 @@ static void queue_event(uint32_t kind, uint32_t value) {
 }
 
 void frameout_event(uint32_t kind, uint32_t value) {
+#ifdef __EMSCRIPTEN__
+    return;
+#endif
     if (!writer()) return;
     queue_event(kind, value);
     flush();
 }
 
 void frameout_state(uint32_t kind, uint32_t value) {
+#ifdef __EMSCRIPTEN__
+    if (kind < FRAMEOUT_STATES) { g_state[kind] = value; g_state_set[kind] = 1; g_any_state = 1; }
+    return;
+#endif
     if (kind < FRAMEOUT_STATES) {
         g_state[kind] = value;
         g_state_set[kind] = 1;
