@@ -37,9 +37,16 @@ public enum VpodBuildFlavour: Int {
     case sideload = 0
     case storeCompliant = 1
 
-    public var displayName: String { self == .storeCompliant ? "vPod for Rockbox" : "vPod" }
+    public var displayName: String { self == .storeCompliant ? "Rockbox UI Simulator" : "vPod" }
     public var defaultSystem: VpodGuestSystem { self == .storeCompliant ? .rockbox : .repriseOS }
     public var bundlesProprietaryFirmware: Bool { self == .sideload }
+}
+
+/// Adaptive pose contract for standard portrait iPhones vs dual/compact poses (iPhone Duo).
+public enum VpodDevicePose {
+    case portraitFascia        // Tall phone: Classic body + on-screen Click Wheel
+    case compactFullScreen     // Square/compact/folded pose: maximized 320x240 + AssistiveTouch + anywhere wheel
+    case duoDualPane           // Dual-screen / unfolded pose: upper display + lower wheel/library deck
 }
 
 public enum VpodGuestSystem: String, CaseIterable {
