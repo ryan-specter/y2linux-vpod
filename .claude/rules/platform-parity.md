@@ -1,0 +1,1 @@
+../../.agents/rules/platform-parity.md

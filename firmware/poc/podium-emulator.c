@@ -51,6 +51,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -499,6 +500,43 @@ static int drive_path(char *out, size_t size)
     if (size)
         out[0] = 0;
     return 0;
+}
+
+/* The folder-drive root: the card's own file system root, presented to the
+ * guest as a FAT32 volume built from it (vdisk.c), so the card needs no vPod
+ * partition and its existing contents stay in place. Usable only when it is a
+ * writable directory that is a mount point of its own file system (not a
+ * plain folder on the rootfs). PODIUM_CARD overrides the default /media/sd,
+ * PODIUM_FOLDER_DRIVE=0 disables folder mode, and an explicit disk image or
+ * folder disk keeps the old path. */
+static int card_folder_drive(char *out, size_t size)
+{
+    const char *off = getenv("PODIUM_FOLDER_DRIVE");
+    const char *card;
+    struct stat st, parent;
+    struct statvfs vfs;
+    char parent_path[PATH_MAX];
+
+    if (off && (!strcmp(off, "0") || !strcasecmp(off, "off") ||
+                !strcasecmp(off, "no") || !strcasecmp(off, "false")))
+        return 0;
+    if (getenv("PODIUM_DISK_IMAGE") || getenv("PODIUM_DISK"))
+        return 0;
+    card = getenv("PODIUM_CARD");
+    if (!card || !*card)
+        card = "/media/sd";
+    if (strlen(card) >= size || stat(card, &st) != 0 || !S_ISDIR(st.st_mode))
+        return 0;
+    if (access(card, R_OK | W_OK | X_OK) != 0)
+        return 0;
+    if (statvfs(card, &vfs) != 0 || (vfs.f_flag & ST_RDONLY))
+        return 0;
+    if (snprintf(parent_path, sizeof(parent_path), "%s/..", card) >=
+            (int)sizeof(parent_path) ||
+        stat(parent_path, &parent) != 0 || st.st_dev == parent.st_dev)
+        return 0;                       /* not a mount point of its own volume */
+    snprintf(out, size, "%s", card);
+    return 1;
 }
 
 /* Mount the shared HFS+ volume read-only for Rockbox's generated FAT view.
@@ -2945,7 +2983,7 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
         int was_fired = radio.chord.fired;
         int want_menu_chord = !power_quick_menu_enabled();
         int action = iridium_overlay_chord_event(
-            hal.held, want_menu_chord && is_menu_key(event->code),
+            hal.held, is_menu_key(event->code),
             want_menu_chord && event->code == KEY_ENTER,
             left_key, right_key,
             event->code == KEY_PLAYPAUSE, event->value, &radio.chord);
@@ -4048,10 +4086,11 @@ static void audio_route_wanted(char *out, size_t size)
  * audio at most; with the 120 ms player buffer the sink is empty well inside
  * a quarter of a second of the guest going quiet. */
 #define BT_PIPE_BYTES (128 * 1024)
-#define BT_BUFFER_US "120000"
-/* The player buffer of every route. The kernel default is about 500 ms, which
- * is audible as a pause that takes half a second to go quiet. */
-#define PLAYER_BUFFER_US "120000"
+#define BT_BUFFER_US "260000"
+/* The player buffer of every route. Raised from 120 ms to 260 ms to absorb
+ * transient scheduling jitter without adding sluggish pause latency (pairs
+ * with native op 46/49 handling in the runner). */
+#define PLAYER_BUFFER_US "260000"
 
 static pid_t audio_spawn(struct runtime *runtime, const char *device)
 {
@@ -4928,8 +4967,10 @@ static int classic_view_build(void)
  * Returns 0, or -1 with start_problem set. */
 static int prepare_drive_before_guest(void)
 {
-    char drive[128];
+    char drive[128], folder[PATH_MAX];
 
+    if (card_folder_drive(folder, sizeof folder))
+        return 0;                       /* the folder drive needs no view/sync */
     if (getenv("PODIUM_DISK_IMAGE") || getenv("PODIUM_DISK"))
         return 0;
     if (!drive_path(drive, sizeof drive) || !drive_alive(drive)) {
@@ -5001,16 +5042,21 @@ static int runner_start(struct runtime *runtime, struct panel *panel)
     int pipefd[2];
     int audio_fd;
     pid_t pid;
+    char folder_root[PATH_MAX];
+    int folder_drive = card_folder_drive(folder_root, sizeof folder_root);
 
     classic_media_close();              /* of a front end that was killed */
     /* Before anything else: no guest may start on a drive an interrupted USB
      * export left pointing at another build's folder. */
-    if (g_mode == MODE_ROCKBOX && !getenv("PODIUM_DISK_IMAGE") && !getenv("PODIUM_DISK") &&
-        access("/run/podium-usb.disk", F_OK) == 0)
+    if (!folder_drive && g_mode == MODE_ROCKBOX && !getenv("PODIUM_DISK_IMAGE") &&
+        !getenv("PODIUM_DISK") && access("/run/podium-usb.disk", F_OK) == 0)
         return start_refuse(IR_SYM_CARD, "Your card is in use\n\nEject it on your computer. Then try again.");
-    restore_usb_export_swap();
-    if (prepare_drive_before_guest() != 0)
+    if (!folder_drive)
+        restore_usb_export_swap();
+    if (!folder_drive && prepare_drive_before_guest() != 0)
         return -1;
+    if (folder_drive)
+        logline("storage: using the card folder %s as the drive", folder_root);
 
     /* A Mac's Disk Utility writes an Apple Partition Map with the map and
      * HFS+ data volume, but retailOS also looks for the Apple_MDFW firmware
@@ -5020,7 +5066,8 @@ static int runner_start(struct runtime *runtime, struct panel *panel)
      * Run it before opening the drive so a Mac format followed by an eject and
      * immediate guest start cannot boot a disk the firmware cannot parse. */
     int drive_hfs = 0;
-    if (!getenv("PODIUM_DISK_IMAGE") && access("/usr/bin/podium-drive", X_OK) == 0 &&
+    if (!folder_drive && !getenv("PODIUM_DISK_IMAGE") &&
+        access("/usr/bin/podium-drive", X_OK) == 0 &&
         system("/usr/bin/podium-drive fs 2>/dev/null | grep -q '^hfsplus '") == 0) {
         int prep;
         drive_hfs = 1;
@@ -5036,7 +5083,7 @@ static int runner_start(struct runtime *runtime, struct panel *panel)
      * is where prepare-apm wrote it. */
     int drive_ready = 0;
     g_guest_drive[0] = 0;
-    if (!getenv("PODIUM_DISK_IMAGE")) {
+    if (!folder_drive && !getenv("PODIUM_DISK_IMAGE")) {
         char probe[128];
         if (drive_path(probe, sizeof probe) && drive_alive(probe) &&
             access(probe, R_OK | W_OK) == 0)
@@ -5056,9 +5103,13 @@ static int runner_start(struct runtime *runtime, struct panel *panel)
      * installs that build's template into the one visible .rockbox folder.
      * Mac volumes use the internal folder manifest instead. Never race a
      * failed unmount. */
+    int want_rbensure = g_mode == MODE_ROCKBOX && !getenv("PODIUM_DISK") &&
+                        access("/usr/bin/iridium-rbensure", X_OK) == 0 &&
+                        (folder_drive || (g_guest_drive[0] && !drive_hfs));
+    if (folder_drive && g_mode == MODE_ROCKBOX)
+        setenv("IRIDIUM_RB_FOLDER", folder_root, 1);
     if (release_drive_share() != 0 ||
-        (g_mode == MODE_ROCKBOX && g_guest_drive[0] && !drive_hfs && !getenv("PODIUM_DISK") &&
-         access("/usr/bin/iridium-rbensure", X_OK) == 0 &&
+        (want_rbensure &&
          !run_progress_cmd(panel, "Rockbox", "rockbox", "/usr/bin/iridium-rbensure 2>&1", "", err, sizeof err)))
         return start_refuse(IR_SYM_CARD, "Your card is in use\n\nIf it's open on a computer, eject it "
                             "there. Then try again.");
@@ -5066,7 +5117,7 @@ static int runner_start(struct runtime *runtime, struct panel *panel)
      * drive instead it finds no firmware image header (']ih[' at +0x100),
      * cannot mount its font volume and stops at OS PANIC / DATA ABORT, PC
      * 0x0817B444, so when that disk cannot be read the guest is not started. */
-    if (g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK_IMAGE") &&
+    if (!folder_drive && g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK_IMAGE") &&
         !getenv("PODIUM_DISK") && access(CLASSIC_DISK_IMAGE, R_OK) != 0 &&
         !classic_view_ready()) {
         logline("runner: no Classic view and no %s", CLASSIC_DISK_IMAGE);
@@ -5161,14 +5212,15 @@ static int runner_start(struct runtime *runtime, struct panel *panel)
         int classic_view_rw = 0;
         /* The owner's library first: a Classic guest given the library view
          * shows the synced music; the standalone image has none. */
-        if (!image && g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK") &&
+        if (!folder_drive && !image && g_classic && g_mode == MODE_IPOD &&
+            !getenv("PODIUM_DISK") &&
             (image = classic_library_view(&classic_view_rw)) != NULL)
             image_ro = !classic_view_rw;
         /* An explicit folder disk is the caller's choice (desktop and test
          * runs). Do not replace it with the shared drive or the card image. */
         if (getenv("PODIUM_DISK"))
             image = NULL;
-        if (!image && !getenv("PODIUM_DISK") &&
+        if (!folder_drive && !image && !getenv("PODIUM_DISK") &&
             (access(VPOD_DRIVE_IN_USE, F_OK) == 0 ||
              (g_mode == MODE_ROCKBOX && !drive_hfs)) &&
             drive_path(drive, sizeof(drive)) &&
@@ -5247,8 +5299,8 @@ static int runner_start(struct runtime *runtime, struct panel *panel)
                 }
             }
         }
-        if (!image && g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK") &&
-            access(CLASSIC_DISK_IMAGE, R_OK) == 0) {
+        if (!folder_drive && !image && g_classic && g_mode == MODE_IPOD &&
+            !getenv("PODIUM_DISK") && access(CLASSIC_DISK_IMAGE, R_OK) == 0) {
             image = CLASSIC_DISK_IMAGE;
             if (access(CLASSIC_DISK_IMAGE, W_OK) != 0)
                 image_ro = 1;
@@ -5301,13 +5353,14 @@ static int runner_start(struct runtime *runtime, struct panel *panel)
         logline("guest: %s (%s machine) image %s", g_os_name,
                 g_classic ? "Classic S5L8702" : "iPod Video PP5022", osos);
         const char *runner = getenv("PODIUM_RUNNER") ? getenv("PODIUM_RUNNER") : DEFAULT_RUNNER;
-        const char *folder_disk = getenv("PODIUM_DISK") ? getenv("PODIUM_DISK") : DEFAULT_DISK;
+        const char *folder_disk = folder_drive ? folder_root :
+            (getenv("PODIUM_DISK") ? getenv("PODIUM_DISK") : DEFAULT_DISK);
         char folder_db[4096] = "";
         /* The folder fallback builds a Video-style FAT volume. A Classic
          * firmware cannot read it and reaches the OS PANIC site, so no
          * Classic guest is ever started that way unless the caller named a
          * folder disk explicitly (tests and desktop runs). */
-        if (!image && g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK")) {
+        if (!folder_drive && !image && g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK")) {
             logline("runner: no Classic disk image is readable; the guest is not started");
             _exit(1);
         }

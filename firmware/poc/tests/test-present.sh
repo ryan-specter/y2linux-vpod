@@ -57,6 +57,7 @@ run_ctl() {          # run_ctl MODE VERB [ARG...]
     PODIUM_FM_STATIONS_FILE="$tmp/fm-stations" PODIUM_FM_REQUEST="$tmp/fm-request" \
     PODIUM_FM_LOCATION_FILE="$tmp/fm-location" PODIUM_FM_ONLINE_OFFLINE=1 \
     PODIUM_POWER_QUICK_MENU_FILE="$tmp/power-quick-menu" \
+    PODIUM_REBORN_GUI_MODE_FILE="$tmp/reborn-gui-mode" \
     PODIUM_MIC_WATCH_DISABLE=1 PODIUM_MIC_WATCH_PID="$tmp/mic-watch.pid" \
     PATH="$tmp/bin:$PATH" \
         "$ctlsh" "$@"
@@ -212,6 +213,12 @@ run_ctl ipod power-quick-menu off > /dev/null || fail "power-quick-menu off fail
 run_ctl ipod power-quick-menu on > /dev/null || fail "power-quick-menu on failed"
 run_ctl ipod power-quick-menu bogus >/dev/null 2>&1 && fail "power-quick-menu accepted invalid value"
 pass "fm-location and power-quick-menu settings"
+[ "$(run_ctl ipod reborn-gui)" = off ] || fail "reborn-gui did not default to off"
+run_ctl ipod reborn-gui on > /dev/null || fail "reborn-gui on failed"
+[ "$(run_ctl ipod reborn-gui)" = on ] || fail "reborn-gui did not read on"
+run_ctl ipod reborn-gui off > /dev/null || fail "reborn-gui off failed"
+run_ctl ipod reborn-gui bogus >/dev/null 2>&1 && fail "reborn-gui accepted invalid value"
+pass "reborn-gui setting"
 
 # The microphone accessory is always presentable: without any capture source it
 # still turns on (acc.c feeds silence) so the guest keeps Voice Memos. Device
@@ -300,7 +307,7 @@ fm-seek)   printf 'khz\t102400\nok\n' ;;
 fm-power|fm-open) echo ok ;;
 route)     printf 'speaker\n' ;;
 usb-state) printf 'ok\tcomputer\t%s\tipod\t0\n' "${PODIUM_TEST_USB:-guest}" ;;
-upscale|enhance|video-alt|power-quick-menu)
+upscale|enhance|video-alt|power-quick-menu|reborn-gui)
     f="$PODIUM_TEST_LOG.$1"
     if [ $# -ge 2 ]; then printf '%s\n' "$2" > "$f"; echo ok
     elif [ -f "$f" ]; then cat "$f"
