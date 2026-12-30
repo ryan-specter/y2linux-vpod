@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>vPod — iPod Classic Simulator</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="stage">
+    <section class="ipod" aria-label="iPod Classic Simulator">
+      <div class="topbar">
+        <span class="brand">vPod</span>
+        <label class="select-label" for="system">System</label>
+        <select id="system" aria-label="System">
+          <option value="reprise" selected>RepriseOS</option>
+          <option value="rockbox">Rockbox</option>
+        </select>
+        <label class="hold" title="Hold Switch">
+          <span>HOLD</span>
+          <input type="checkbox" id="hold" />
+          <i aria-hidden="true"></i>
+        </label>
+        <button class="icon" id="filesBtn" title="Drive &amp; Files" aria-label="Drive and files">▤</button>
+        <button class="icon" id="settingsBtn" title="Settings" aria-label="Settings">⚙</button>
+      </div>
+
+      <div class="screen-bezel">
+        <canvas id="screen" width="320" height="240" aria-label="iPod screen"></canvas>
+      </div>
+
+      <div class="wheel" id="wheel" role="group" aria-label="Click Wheel">
+        <button class="sector top" data-key="M" aria-label="Menu">MENU</button>
+        <button class="sector right" data-key="F" aria-label="Next">⏭</button>
+        <button class="sector bottom" data-key="P" aria-label="Play or pause">⏯</button>
+        <button class="sector left" data-key="B" aria-label="Previous">⏮</button>
+        <button class="centre" id="select" aria-label="Select"></button>
+      </div>
+
+      <p class="hint" id="hint">Load <code>osos.bin</code> (unencrypted 2.0.5 firmware) and boot. Both modes use the wasm interpreter.</p>
+    </section>
+
+    <aside class="panel" id="filesPanel" aria-label="Drive and files">
+      <h2>Drive &amp; Files</h2>
+      <label class="file">
+        <span>Firmware (<code>osos.bin</code>)</span>
+        <input type="file" id="firmwareFile" accept=".bin,application/octet-stream" />
+      </label>
+      <label class="file">
+        <span>iPod disk image (optional <code>.img</code>)</span>
+        <input type="file" id="diskFile" accept=".img,.bin,application/octet-stream" />
+      </label>
+      <fieldset class="mode">
+        <legend>Emulation mode</legend>
+        <label><input type="radio" name="mode" value="performance" checked /> Performance (Augmented)</label>
+        <label><input type="radio" name="mode" value="accurate" /> Accurate</label>
+      </fieldset>
+      <button class="primary" id="bootBtn" disabled>Boot</button>
+      <div class="log" id="log" role="log" aria-live="polite"></div>
+      <p class="note">Browser limits: no wasm host JIT yet; the runner boots in the interpreter and frame/input wiring is in progress. Files stay on this device.</p>
+    </aside>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
