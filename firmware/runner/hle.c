@@ -164,11 +164,16 @@ static void hle_ata_read(struct arm_cpu *c) {
  * fade channel stays in the guest, where its ramp belongs. Forwarding both
  * channels left the host at channel 1's 256 after every change, so the wheel
  * never changed what the listener heard. */
+static uint32_t g_classic_vol_cb = 0xffffffffu;
+
+void hle_classic_volume_sync(uint32_t cb) {
+    g_classic_vol_cb = cb;
+}
+
 static void hle_classic_output(struct arm_cpu *c) {
     uint32_t level = c->r[0];
     uint32_t channel = c->r[1];
     uint32_t cb = 0;
-    static uint32_t last = 0xffffffffu;
 
     c->r[5] = level;                    /* the replaced mov r5,r0 */
     if (channel == 0u && level <= 256u) {
@@ -177,8 +182,8 @@ static void hle_classic_output(struct arm_cpu *c) {
             double db = 20.0 * log10((double)level / 256.0);
             cb = db <= -57.0 ? VOLUME_MUTE : (uint32_t)(-db * 100.0 + 0.5);
         }
-        if (cb != last) {
-            last = cb;
+        if (cb != g_classic_vol_cb) {
+            g_classic_vol_cb = cb;
             fprintf(stderr, "classic: output level %u/256 -> host %u cB\n", level, cb);
             mach_volume(cb, cb);
             s5l8702_volume_hooked();    /* the snapshot poll must not override this */

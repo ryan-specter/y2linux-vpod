@@ -4265,13 +4265,14 @@ static void advanced_page(void)
 {
     int sel = 0;
     for (;;) {
-        char up[32], enh[32], vdo[32], pqm[32], loc[64], loc_note[64];
+        char up[32], enh[32], vdo[32], pqm[32], rbg[32], loc[64], loc_note[64];
         struct item it[12];
         int n = 0;
         ctl(up, sizeof(up), NULL, "upscale", NULL, NULL);
         ctl(enh, sizeof(enh), NULL, "enhance", NULL, NULL);
         ctl(vdo, sizeof(vdo), NULL, "video-alt", NULL, NULL);
         ctl(pqm, sizeof(pqm), NULL, "power-quick-menu", NULL, NULL);
+        ctl(rbg, sizeof(rbg), NULL, "reborn-gui", NULL, NULL);
         ctl(loc, sizeof(loc), NULL, "fm-location", NULL, NULL);
         loc[strcspn(loc, "\r\n")] = 0;
         if (!loc[0] || !strcasecmp(loc, "auto"))
@@ -4283,11 +4284,13 @@ static void advanced_page(void)
         int up_on = setting_is_on(up), enh_on = setting_is_on(enh);
         int va_on = setting_is_on(vdo);
         int pqm_on = pqm[0] ? setting_is_on(pqm) : 1;
+        int rbg_on = setting_is_on(rbg);
         add(it, &n, 1, 'd', "Microphone, USB, SSH", "Development");
         add(it, &n, 1, 'U', up_on ? "On" : "Off", "Upscaling");
         add(it, &n, 1, 'E', enh_on ? "On" : "Off", "Image enhancement");
         add(it, &n, 1, 'V', va_on ? "On" : "Off", "Video playback on Linux");
         add(it, &n, 1, 'Q', pqm_on ? "On" : "Off", "Hold Power for Quick Menu");
+        add(it, &n, 1, 'G', rbg_on ? "On" : "Off", "Reborn GUI");
         add(it, &n, 1, 'r', loc_note, "Radio Settings");
         int k = choose("Advanced", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
@@ -4309,6 +4312,17 @@ static void advanced_page(void)
             act("Quick Menu Trigger",
                 pqm_on ? "Turning Off" : "Turning On",
                 NULL, "power-quick-menu", pqm_on ? "off" : "on", NULL);
+        } else if (it[k].tag == 'G') {
+            if (rbg_on) {
+                act("Reborn GUI", "Turning Off", NULL, "reborn-gui", "off", NULL);
+            } else if (confirm("Reborn GUI",
+                               "Reborn GUI uses MTP/USB differently from iPod mode. "
+                               "Your library media stays available on the player.\n\n"
+                               "Hold Menu+Select or Power for 3 s to open Iridium's "
+                               "Quick Menu; Reborn's own power menu keeps working.",
+                               "Enable")) {
+                act("Reborn GUI", "Turning On", NULL, "reborn-gui", "on", NULL);
+            }
         } else if (it[k].tag == 'r') {
             fm_location_page();
         }
