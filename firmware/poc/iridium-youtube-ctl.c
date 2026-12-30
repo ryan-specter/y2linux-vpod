@@ -578,6 +578,14 @@ static int say_why(enum why why)
     return 1;
 }
 
+static int pipe_cloexec(int fds[2])
+{
+    if (pipe(fds) < 0) return -1;
+    fcntl(fds[0], F_SETFD, fcntl(fds[0], F_GETFD) | FD_CLOEXEC);
+    fcntl(fds[1], F_SETFD, fcntl(fds[1], F_GETFD) | FD_CLOEXEC);
+    return 0;
+}
+
 static int http_call(const char *url, const char *post_body, const char *const *headers,
                      int max_time_s, struct sbuf *out)
 {
@@ -585,8 +593,8 @@ static int http_call(const char *url, const char *post_body, const char *const *
         int out_p[2], in_p[2];
         out->n = 0;
         if (out->p) out->p[0] = 0;
-        if (pipe2(out_p, O_CLOEXEC) < 0) return -1;
-        if (post_body && pipe2(in_p, O_CLOEXEC) < 0) {
+        if (pipe_cloexec(out_p) < 0) return -1;
+        if (post_body && pipe_cloexec(in_p) < 0) {
             close(out_p[0]); close(out_p[1]); return -1;
         }
         pid_t pid = fork();

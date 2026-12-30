@@ -210,8 +210,10 @@ static int open_alsa(const char *name) {
 
     if (!*name || strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_,.:=@-+") != strlen(name))
         return -1;
-    if (pipe2(fds, O_CLOEXEC) != 0)
+    if (pipe(fds) != 0)
         return -1;
+    fcntl(fds[0], F_SETFD, fcntl(fds[0], F_GETFD) | FD_CLOEXEC);
+    fcntl(fds[1], F_SETFD, fcntl(fds[1], F_GETFD) | FD_CLOEXEC);
     pid = fork();
     if (pid < 0) {
         close(fds[0]);
