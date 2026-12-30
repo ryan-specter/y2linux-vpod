@@ -1,0 +1,101 @@
+#!/bin/sh
+# vpod-y2reborn-launch: launch wrapper for vPod inside the Y2Reborn / Y2Linux
+# Beta 10 modular app SDK. Supports both Iridium SDK and RepriseOS SDK modes,
+# preserves Y1/Y2 USB passthrough, exports Quick Menu triggers (Menu/Back +
+# Play/Pause and 3 s Power hold so Reborn's own power menu works normally),
+# and gates optional FM radio hardware cleanly.
+#
+# Usage:
+#   vpod-y2reborn-launch [--sdk iridium|reprise] [--mode performance|accurate] [--print-env] [runner args...]
+set -eu
+
+sdk=iridium
+mode=${VPOD_EMU_MODE:-performance}
+print_env=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --sdk)
+        shift; [ $# -gt 0 ] || { echo "missing --sdk value" >&2; exit 2; }
+        sdk=$1 ;;
+    --mode)
+        shift; [ $# -gt 0 ] || { echo "missing --mode value" >&2; exit 2; }
+        mode=$1 ;;
+    --print-env)
+        print_env=1 ;;
+    --)
+        shift; break ;;
+    *)
+        break ;;
+    esac
+    shift
+done
+
+case "$sdk" in iridium|reprise) ;; *) echo "invalid --sdk: $sdk (expected iridium|reprise)" >&2; exit 2;; esac
+case "$mode" in performance|accurate) ;; *) echo "invalid --mode: $mode (expected performance|accurate)" >&2; exit 2;; esac
+
+STATE_DIR=${VPOD_STATE_DIR:-/data/apps/vpod/state}
+RUNNER=${VPOD_RUNNER:-/usr/lib/vpod/runner}
+FIFO=${FRAMES_FIFO:-$STATE_DIR/frames.fifo}
+FM_SYSFS=${PODIUM_FM_SYSFS:-/sys/devices/platform/mt6627-fm}
+USB_HOOK=${VPOD_USB_HOOK:-$(dirname "$0")/vpod-y2reborn-usb-hook}
+REBORN_GUI_FLAG=${PODIUM_REBORN_GUI_MODE_FILE:-/data/iridium/reborn-gui-mode}
+
+mkdir -p "$STATE_DIR" 2>/dev/null || :
+
+# Capability checks: disable absent hardware instead of branching on OS name.
+cap_fm=0
+[ -d "$FM_SYSFS" ] && cap_fm=1
+cap_usb_pt=0
+if [ -x "$USB_HOOK" ] && "$USB_HOOK" check >/dev/null 2>&1; then
+    cap_usb_pt=1
+fi
+
+VPOD_SDK=$sdk
+VPOD_MACHINE=classic
+VPOD_CLASSIC_RAM_MB=96
+VPOD_EMU_MODE=$mode
+VPOD_MODE=$mode
+RUNNER_TMP=${RUNNER_TMP:-$STATE_DIR/tmp}
+TMPDIR=${TMPDIR:-$STATE_DIR/tmp}
+FRAMES_FIFO=$FIFO
+VPOD_QUICK_MENU_COMBO=menu+select
+VPOD_POWER_QM_HOLD_MS=3000
+VPOD_REBORN_GUI_FLAG=$REBORN_GUI_FLAG
+VPOD_USB_MODE=passthrough
+VPOD_CAP_FM=$cap_fm
+VPOD_CAP_USB_PASSTHROUGH=$cap_usb_pt
+
+# Default folder-backed vPod drive to microSD root when mounted, else app state.
+if [ -z "${VDISK:-}" ] && [ -z "${VPOD_DISK:-}" ]; then
+    if [ -d /media/sd ]; then
+        VDISK=/media/sd
+    else
+        VDISK=$STATE_DIR/drive
+    fi
+fi
+
+export VPOD_SDK VPOD_MACHINE VPOD_CLASSIC_RAM_MB VPOD_EMU_MODE VPOD_MODE \
+    RUNNER_TMP TMPDIR FRAMES_FIFO VPOD_QUICK_MENU_COMBO VPOD_POWER_QM_HOLD_MS \
+    VPOD_REBORN_GUI_FLAG VPOD_USB_MODE VPOD_CAP_FM VPOD_CAP_USB_PASSTHROUGH
+
+[ -n "${VDISK:-}" ] && export VDISK
+[ -n "${VPOD_DISK:-}" ] && export VPOD_DISK
+[ -n "${VDISK_FIRMWARE:-}" ] && export VDISK_FIRMWARE
+
+if [ "$print_env" = 1 ]; then
+    printf 'VPOD_SDK=%s\n' "$VPOD_SDK"
+    printf 'VPOD_MACHINE=%s\n' "$VPOD_MACHINE"
+    printf 'VPOD_CLASSIC_RAM_MB=%s\n' "$VPOD_CLASSIC_RAM_MB"
+    printf 'VPOD_EMU_MODE=%s\n' "$VPOD_EMU_MODE"
+    printf 'VPOD_QUICK_MENU_COMBO=%s\n' "$VPOD_QUICK_MENU_COMBO"
+    printf 'VPOD_POWER_QM_HOLD_MS=%s\n' "$VPOD_POWER_QM_HOLD_MS"
+    printf 'VPOD_USB_MODE=%s\n' "$VPOD_USB_MODE"
+    printf 'VPOD_CAP_FM=%s\n' "$VPOD_CAP_FM"
+    printf 'VPOD_CAP_USB_PASSTHROUGH=%s\n' "$VPOD_CAP_USB_PASSTHROUGH"
+    [ -n "${VDISK:-}" ] && printf 'VDISK=%s\n' "$VDISK"
+    exit 0
+fi
+
+mkdir -p "$RUNNER_TMP" "${VDISK:-$STATE_DIR/drive}"
+exec "$RUNNER" "$@"

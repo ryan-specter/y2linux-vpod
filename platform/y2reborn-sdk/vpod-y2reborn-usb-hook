@@ -1,0 +1,60 @@
+#!/bin/sh
+# vpod-y2reborn-usb-hook: preserve Y1/Y2 disk and USB passthrough under the
+# Y2Reborn / Y2Linux Beta 10 app SDK (never replace Y1/Y2 with track ingestion).
+#
+# Usage:
+#   vpod-y2reborn-usb-hook status       print mode and availability
+#   vpod-y2reborn-usb-hook check        exit 0 when passthrough is ready
+#   vpod-y2reborn-usb-hook passthrough  request guest USB bridge handoff
+#   vpod-y2reborn-usb-hook release      withdraw guest USB bridge request
+set -eu
+
+BRIDGE_REQ=${PODIUM_BRIDGE_REQUEST:-/run/podium-usb-bridge}
+PORT_TOOL=${PODIUM_PORT_TOOL:-/usr/bin/podium-port}
+RAW_NODE=${PODIUM_RAW_GADGET_NODE:-/dev/raw-gadget}
+RAW_KO=${PODIUM_RAW_GADGET_KO:-/data/podium/kmod/raw_gadget.ko}
+USB_ROLE_FILE=${PODIUM_USB_ROLE_FILE:-/data/podium/usb-present}
+
+has_passthrough() {
+    [ -e "$RAW_NODE" ] || [ -f "$RAW_KO" ] || [ -x "$PORT_TOOL" ]
+}
+
+role_now() {
+    if [ -r "$USB_ROLE_FILE" ]; then
+        tr -d ' \t\r\n' < "$USB_ROLE_FILE"
+    else
+        echo "computer"
+    fi
+}
+
+case "${1:-status}" in
+status)
+    avail=0
+    has_passthrough && avail=1
+    printf 'mode=passthrough\tavailable=%s\trole=%s\trequested=%s\n' \
+        "$avail" "$(role_now)" "$([ -e "$BRIDGE_REQ" ] && echo 1 || echo 0)"
+    ;;
+check)
+    has_passthrough || {
+        echo "vpod-y2reborn-usb-hook: USB passthrough unavailable (no raw-gadget or podium-port)" >&2
+        exit 1
+    }
+    ;;
+passthrough)
+    has_passthrough || {
+        echo "vpod-y2reborn-usb-hook: USB passthrough unavailable" >&2
+        exit 1
+    }
+    mkdir -p "$(dirname "$BRIDGE_REQ")"
+    : > "$BRIDGE_REQ"
+    echo "ok"
+    ;;
+release)
+    rm -f "$BRIDGE_REQ"
+    echo "ok"
+    ;;
+*)
+    echo "usage: $0 status|check|passthrough|release" >&2
+    exit 2
+    ;;
+esac

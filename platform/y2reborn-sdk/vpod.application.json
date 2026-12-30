@@ -5,8 +5,15 @@
   "summary": "iPod Classic emulator",
   "version": "0.1.0",
   "exec": "/usr/lib/vpod/runner",
-  "host": "/usr/bin/vpod-host",
+  "host": "/usr/bin/vpod-y2reborn-launch",
+  "usb_hook": "/usr/bin/vpod-y2reborn-usb-hook",
   "runtime": "y2reborn-app",
+  "sdk_variants": ["iridium.app.json", "reprise.app.json"],
+  "engine": {
+    "default": "performance",
+    "modes": ["performance", "accurate"],
+    "env": "VPOD_EMU_MODE"
+  },
   "window": {
     "mode": "application",
     "width": 320,
@@ -19,14 +26,25 @@
     "touch": ["wheel_gesture_anywhere", "tap_select", "back_swipe"],
     "keyboard": ["w", "a", "s", "d", "arrows", "enter", "space", "backspace", "escape"]
   },
+  "quick_menu": {
+    "combos": ["menu+select"],
+    "power_hold_ms": 3000,
+    "reborn_power_menu_preserved": true
+  },
+  "usb": {
+    "mode": "passthrough",
+    "preserve_disk_passthrough": true
+  },
   "capabilities": {
     "required": ["display", "input"],
-    "optional": ["audio_out", "storage", "touch", "keyboard", "physical_wheel", "fm_radio", "microphone", "usb_role"]
+    "optional": ["audio_out", "storage", "touch", "keyboard", "physical_wheel", "fm_radio", "microphone", "usb_role", "usb_passthrough"]
   },
   "data": {
     "state_dir": "/data/apps/vpod/state",
     "release_dir": "/data/apps/vpod/releases",
     "body_relpath": "firmware/guest/classic-2.0.5/reprise.bin",
-    "disk_env": "VPOD_DISK"
+    "disk_env": "VPOD_DISK",
+    "folder_drive_env": "VDISK",
+    "firmware_partition_env": "VDISK_FIRMWARE"
   }
 }

@@ -4,32 +4,41 @@ This target packages vPod as an application for the Y2Reborn / Y2Linux app SDK
 instead of as a built-in part of Iridium Linux. It uses the same shared
 `firmware/runner` Classic machine and the same `frameout` frame stream.
 
-## Application contract
+## Package contents
 
-- Application id: `org.vpod.classic`; name: `vPod`.
-- One main window; the SDK gives it a display surface and an input channel.
-- The app tells the SDK its capabilities and degrades when an optional one is
-  absent. FM radio, microphone and USB role are optional and inactive when the
-  SDK or hardware does not provide them.
-- Full-screen touch hosts use the shared gesture contract: circular wheel drag
-  anywhere on the screen, tap to confirm, back gesture as Menu/Back.
-- Hardware keyboards support W/A/S/D, arrows, Enter, Space, Backspace/Escape.
-- State and releases live under `/data/apps/vpod/`; the Classic body and disk
-  image are read-only inputs or the owner's data, never shipped into `/usr`.
+- `vpod.application.json` - shared draft manifest (`schema: org.y2reborn.app/v0`,
+  id `org.vpod.classic`) linking both SDK variants.
+- `iridium.app.json` - **Iridium SDK** launch manifest (host adapter with
+  optional FM radio, microSD folder-backed `VDISK`, and raw-gadget USB passthrough).
+- `reprise.app.json` - **RepriseOS SDK** launch manifest (adds RepriseOS
+  extension API `2.21` metadata and `Reprise/Extensions` directory).
+- `vpod-y2reborn-launch` - launch wrapper supporting `--sdk iridium|reprise`,
+  `--mode performance|accurate` (default `performance`), `--print-env`, Quick
+  Menu triggers, capability gating, and microSD `VDISK` default.
+- `vpod-y2reborn-usb-hook` - USB passthrough hook (`status`, `check`,
+  `passthrough`, `release`) that preserves Y1/Y2 disk and USB passthrough
+  instead of switching Y1/Y2 to track ingestion (`AGENTS.md §2g`).
+- `test-y2reborn-sdk.sh` - standalone host self-test (no root or player needed).
 
-`vpod.application.json` is a draft manifest using `schema:
-org.y2reborn.app/v0`. The upstream Y2Reborn / Y2Linux app SDK schema was not
-present in the local `y2reborn`/`y2linux` checkouts reviewed on 2026-12-29, so
-the adapter must map these fields to the published schema when it lands without
-dropping the capability list or changing the id.
+## Quick Menu and USB passthrough contract
+
+- **Quick Menu:** `Menu/Back + Play/Pause` opens the Quick Menu immediately on
+  both Y1 (no power button) and Y2; in exclusive Reborn GUI mode
+  (`/data/iridium/reborn-gui-mode`), holding `Power` or `Menu + Select` for
+  3000 ms opens the Quick Menu so Reborn's own power menu keeps working.
+- **USB passthrough:** Y1/Y2 keep raw-gadget USB and disk passthrough via
+  `vpod-y2reborn-usb-hook` (`/run/podium-usb-bridge`, `/usr/bin/podium-port`).
+  Capability checks disable FM radio (`VPOD_CAP_FM=0`) and USB passthrough
+  (`VPOD_CAP_USB_PASSTHROUGH=0`) when the underlying hardware nodes are absent.
 
 ## Lifecycle adapter
 
 The app SDK host adapter needs four functions, matching every vPod host:
 
-1. Start the runner in-process with the Classic body and disk, setting
-   `RUNNER_TMP`, `FRAMES_FIFO`, `VPOD_MACHINE=classic`, `VPOD_CLASSIC_RAM_MB=96`
-   and `TMPDIR` to writable app state.
+1. Start the runner (or `vpod-y2reborn-launch --sdk iridium|reprise`) with the
+   Classic body and disk, setting `RUNNER_TMP`, `FRAMES_FIFO`,
+   `VPOD_MACHINE=classic`, `VPOD_CLASSIC_RAM_MB=96`, `VPOD_EMU_MODE`, and
+   `TMPDIR` to writable app state.
 2. Read `IPF1` frames and hand the 320x240 RGB565 buffer to the SDK display
    surface; forward `IPE1` events (click, volume, backlight, radio, audio rate).
 3. Map SDK input events to the raw key bytes documented in
@@ -37,19 +46,21 @@ The app SDK host adapter needs four functions, matching every vPod host:
 4. Publish capability state from the SDK; hide FM radio when no FM hardware is
    available instead of opening a radio socket.
 
-The host implementation can reuse the Android JNI pattern (runner compiled as
-a shared library with `main` renamed, started on a worker thread) or a Linux
-in-process C adapter. Do not require root and do not spawn an external binary
-if the SDK sandbox forbids it.
-
 ## Engine
 
-Where the SDK runs on armv7 Linux with an ARM32 JIT/native path available, use
-it when executable guest mappings are allowed. On arm64 hosts use the
-interpreter until an arm64 JIT is added, and keep the same behavior. Record the
-engine and a measurement before merging this target.
+On armv7 Linux hosts where executable guest mappings are allowed, run the
+native/JIT engine (`VPOD_EMU_MODE=performance`, default). On hosts where W^X or
+missing engine support blocks JIT, fall back to `interp_run` while keeping the
+same behavior. `VPOD_EMU_MODE=accurate` enables stricter per-slice fidelity.
 
-## Verified
+## Verification
 
-- Contract and draft manifest only. No Y2Reborn / Y2Linux SDK build exists yet;
-  the app has not been launched inside Reborn. Built, not verified.
+Run `sh platform/y2reborn-sdk/test-y2reborn-sdk.sh` on any POSIX host with
+`python3`.
+
+- Verified: host self-test (`test-y2reborn-sdk.sh`) validates all three JSON
+  manifests, `vpod-y2reborn-usb-hook`, and `vpod-y2reborn-launch` env defaults
+  and capability gating.
+- Not verified: live launch inside a Y2Reborn / Y2Linux Beta 10 SDK runtime
+  (upstream SDK schema is not yet published in local checkouts). No upstream PRs
+  were opened; `origin/y1` was not touched.

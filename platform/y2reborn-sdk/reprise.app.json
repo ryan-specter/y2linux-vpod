@@ -1,0 +1,59 @@
+{
+  "schema": "org.y2reborn.app/v0",
+  "id": "org.vpod.classic",
+  "name": "vPod",
+  "variant": "reprise-sdk",
+  "summary": "iPod Classic emulator (RepriseOS SDK guest adapter)",
+  "version": "0.1.0",
+  "exec": "/usr/lib/vpod/runner",
+  "host": "/usr/bin/vpod-y2reborn-launch",
+  "usb_hook": "/usr/bin/vpod-y2reborn-usb-hook",
+  "runtime": "y2reborn-app",
+  "guest_api": {
+    "reprise_extension_api": "2.21",
+    "extensions_dir": "Reprise/Extensions"
+  },
+  "engine": {
+    "default": "performance",
+    "modes": ["performance", "accurate"],
+    "env": "VPOD_EMU_MODE",
+    "jit_policy": "native-when-allowed-else-interp"
+  },
+  "window": {
+    "mode": "application",
+    "width": 320,
+    "height": 240,
+    "resizable": false,
+    "fullscreen": false,
+    "scale_policy": "1:1-at-240p-or-sharp-fit"
+  },
+  "inputs": {
+    "wheel": ["up", "down", "select", "menu", "back", "left", "right", "play_pause"],
+    "touch": ["wheel_gesture_anywhere", "tap_select", "back_swipe"],
+    "keyboard": ["w", "a", "s", "d", "arrows", "enter", "space", "backspace", "escape"]
+  },
+  "quick_menu": {
+    "combos": ["menu+select"],
+    "power_hold_ms": 3000,
+    "reborn_power_menu_preserved": true,
+    "flag": "/data/iridium/reborn-gui-mode"
+  },
+  "usb": {
+    "mode": "passthrough",
+    "preserve_disk_passthrough": true,
+    "bridge_request": "/run/podium-usb-bridge",
+    "port_owner": "/usr/bin/podium-port"
+  },
+  "capabilities": {
+    "required": ["display", "input"],
+    "optional": ["audio_out", "storage", "touch", "keyboard", "physical_wheel", "fm_radio", "microphone", "usb_role", "usb_passthrough"]
+  },
+  "data": {
+    "state_dir": "/data/apps/vpod/state",
+    "release_dir": "/data/apps/vpod/releases",
+    "body_relpath": "firmware/guest/classic-2.0.5/reprise.bin",
+    "disk_env": "VPOD_DISK",
+    "folder_drive_env": "VDISK",
+    "firmware_partition_env": "VDISK_FIRMWARE"
+  }
+}
