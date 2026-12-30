@@ -25,7 +25,7 @@ build() {
 		hle.c hostprof.c image_patch.c interp.c jit.c jobs.c machine.c \
 		main.c media.c privtrap.c pv.c rb_root.c s5l8702.c uartc.c \
 		usb_bridge.c usb_bridge_dwc2.c usb_classic.c usb_role.c \
-		vcpu.c vdisk.c video.c \
+		vcpu.c vdisk.c video.c vpu.c \
 		-lpthread -lm -o vpod-runner
 
 	host_flags="-O2 -std=gnu99"
