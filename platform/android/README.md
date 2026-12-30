@@ -14,10 +14,23 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 ./platform/android/build.sh
 ```
 
-Output: `platform/android/.build/vpod-debug.apk` (bundled sideload build with
-RepriseOS + OSOS + extensions) containing:
-- `lib/arm64-v8a/libvpodrunner.so` (portable interpreter)
+Output: `platform/android/.build/vpod-0.10.0.apk` and the identical
+`.build/vpod-preview.apk` (versionName `0.10.0`, versionCode `1000`, minSdk 21,
+non-debuggable sideload preview). The bundled Direct build includes RepriseOS,
+Classic OS 2.0.5, extensions, and the canonical cache Rockbox/RockPod binaries
+when present. It contains:
+- `lib/arm64-v8a/libvpodrunner.so` (ARM64 JIT with interpreter fallback)
 - `lib/armeabi-v7a/libvpodrunner.so` (`-DVPOD_HOST_INTERP` W^X-safe interpreter)
+
+Asset staging happens under `.build/assets` from tracked
+`firmware/guest/classic-2.0.5` files and the documented canonical caches
+(`firmware/.cache/rockbox/...`, `firmware/.cache/classic/qemu/Firmware-38.9.0.5`).
+The build does not depend on the old ignored `platform/android/assets` folder.
+
+Signing uses the ignored local `.build/debug.keystore` by default (CN=Android
+Debug, not a Play Store upload key). For another key, set
+`VPOD_ANDROID_KEYSTORE`, `VPOD_ANDROID_KEY_ALIAS`, and
+`VPOD_ANDROID_KEYSTORE_PASS`; never commit a keystore or password.
 
 ## Adaptive form factors & controls
 
@@ -61,13 +74,18 @@ RepriseOS + OSOS + extensions) containing:
   before process termination, and Android builds skip fixed low-address
   `MAP_FIXED`/`PROT_EXEC` page-0 mappings in `s5l8702.c`.
 
-## Engine & live verification (2026-12-30)
+## Engine & verification
 
 - **`arm64-v8a`:** Native **ARM64 dynamic recompiler (`jit_arm64.c`)** via
   RWX / `mprotect` W^X with automatic `-1` fallback to `interp_run()`.
 - **`armeabi-v7a`:** Portable interpreter (`-DVPOD_HOST_INTERP`) for Android
   W^X safety.
-- **Verified live on Unihertz Titan 2 (Android 17 / API 37, `1076x1200`):**
+- **Verified on this Mac for the 0.10.0 preview:** shared audio-core tests
+  (`test-s5l8702.sh`: PASS), folder-drive/free-space tests
+  (`test-folder-drive.sh`: ALL PASS), both Android ABIs compiled, APK version
+  badging and `apksigner` v1/v2/v3 verification PASS. **Not installed or
+  tested on the attached Titan 2 or emulator for this build.**
+- **Earlier build verified live on Unihertz Titan 2 (Android 17 / API 37, `1076x1200`):**
   - Dual-ABI sideload APK (`arm64-v8a` + `armeabi-v7a`, bundled `reprise.bin`,
     `osos.bin`, `rockbox.bin`, `rockpod.bin`, `classic-rsrc.img`, `extensions/`)
     built and signed (`apksigner` v1/v2/v3 = true).
@@ -76,15 +94,24 @@ RepriseOS + OSOS + extensions) containing:
   - `cpu: host ARM64 JIT (performance mode, budget=4096)` ran live (`99.96%` JIT,
     879M+ instructions, `presents 10 -> 11`, `bl=13`, real `screenBrightness`
     `0.40625`, `audio: guest now playing`, `vdisk` 603 MB / 400 MB free).
-  - Live screenshot confirmed RepriseOS Settings (`400 MB Free`, full Helvetica
-    fonts, subtle top-right AssistiveTouch disc, subtle offset hairline cue,
-    zero `OS PANIC`, zero app crash).
-- **Verified live on Android 14 API 34 arm64 emulator (`emulator-5554`):**
+  - Live screenshot on that earlier build confirmed RepriseOS Settings (full
+    Helvetica fonts, subtle top-right AssistiveTouch disc, subtle offset
+    hairline cue, zero `OS PANIC`, zero app crash). The 0.10.0 build includes
+    the later exact host-free-space repair.
+- **Earlier build verified live on Android 14 API 34 arm64 emulator (`emulator-5554`):**
   - ARM64 JIT booted RepriseOS to Language / Welcome screen in ~4 s and entered
     Main Menu (`Music`, `Videos`, `Photos`, `Podcasts`, `Extras`, `Voice Memos`,
     `Settings`, `Shuffle Songs`) inside the anodized portrait Classic fascia
     with transparent center Select annulus cutout.
-- **Not verified live:** `armeabi-v7a` physical device boot, interactive
-  YouTube Music OAuth / Get More `.rvx` download over device network,
-  Bluetooth/headset `MediaSession` hardware buttons, and Android 4.2 / 2.x
-  legacy NDK builds.
+- **Not verified live:** the 0.10.0 preview on a device, `armeabi-v7a`
+  physical device boot, interactive YouTube Music OAuth / Get More `.rvx`
+  download over device network, Bluetooth/headset `MediaSession` hardware
+  buttons, and Android 4.2 / 2.x legacy NDK builds.
+
+## 0.10.0 parity updates
+
+This preview includes the shared 2026-12-30 runner work: exact host free space
+for the folder-backed vDisk, native fast answers for op 46/49, exact 0-ppm
+audio DMA cadence, Voice Memos mute restore and Classic volume-cache sync,
+live folder-vDisk writes through `dev_ide.c`, the updated RepriseOS extensions
+(YouTube Music 0.5.5, Voice Memos 0.1.0), and the shared parity rule/contract.

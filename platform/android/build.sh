@@ -1,27 +1,26 @@
 #!/bin/sh
-# Build the dual-ABI Android vPod debug APK (arm64-v8a + armeabi-v7a) without Gradle.
+# Build the dual-ABI Android vPod sideload preview APK (arm64-v8a + armeabi-v7a)
+# without Gradle.
 #
 # Requirements: Android SDK command-line tools, platform android-34,
-# build-tools 34.0.0, NDK 26.1.10909125, and JDK 17.
-# Output: platform/android/.build/vpod-debug.apk (minSdk 21).
+# build-tools 34.0.0, NDK 26.1.10909125, JDK 17, and the canonical firmware
+# sources/caches documented in README.md.
+#
+# Output: platform/android/.build/vpod-0.10.0.apk (minSdk 21, non-debuggable
+# preview signed with a local ignored keystore by default).
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 out="$here/.build"
-rm -rf "$out/pkg" "$out/classes" "$out/dex"
+version_name=0.10.0
+version_code=1000
+
+die() { echo "vpod-android: $*" >&2; exit 1; }
+
+rm -rf "$out/obj" "$out/pkg" "$out/classes" "$out/dex" "$out/assets"
 mkdir -p "$out/obj/arm64-v8a" "$out/obj/armeabi-v7a" "$out/classes" "$out/dex" \
     "$out/pkg/lib/arm64-v8a" "$out/pkg/lib/armeabi-v7a" "$out/pkg/assets/extensions"
-
-# Stage firmware files from their canonical locations into the bundle assets so
-# no host is missing RepriseOS / Classic OS / Rockbox / RockPod (and fonts).
-FW_GUEST="$root/firmware/guest/classic-2.0.5"
-FW_RB="$root/firmware/.cache/rockbox"
-[ -f "$FW_GUEST/reprise.bin" ] && cp -f "$FW_GUEST/reprise.bin" "$here/assets/reprise.bin"
-[ -f "$FW_GUEST/osos.bin" ] && cp -f "$FW_GUEST/osos.bin" "$here/assets/osos.bin"
-[ -f "$FW_RB/rockbox.bin" ] && cp -f "$FW_RB/rockbox.bin" "$here/assets/rockbox.bin"
-[ -f "$FW_RB/forks/rockpod-6g/rockbox.bin" ] && cp -f "$FW_RB/forks/rockpod-6g/rockbox.bin" "$here/assets/rockpod.bin"
-[ -d "$FW_GUEST/extensions" ] && cp -r "$FW_GUEST/extensions/." "$here/assets/extensions/"
 
 SDK=${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}
 BT="$SDK/build-tools/34.0.0"
@@ -29,13 +28,56 @@ PLATFORM="$SDK/platforms/android-34/android.jar"
 NDK="$SDK/ndk/26.1.10909125"
 JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home}
 JDK="$JAVA_HOME"
-TOOLCHAIN=$(ls -d "$NDK/toolchains/llvm/prebuilt/"* | head -1)
+TOOLCHAIN=$(ls -d "$NDK/toolchains/llvm/prebuilt/"* 2>/dev/null | head -1)
 export JAVA_HOME="$JDK"
 export PATH="$JDK/bin:$BT:$PATH"
 
-for f in "$BT/aapt2" "$BT/d8" "$BT/zipalign" "$BT/apksigner" "$PLATFORM" "$NDK" "$JDK/bin/javac"; do
-    [ -e "$f" ] || { echo "vpod-android: missing $f" >&2; exit 1; }
+for f in "$BT/aapt2" "$BT/d8" "$BT/zipalign" "$BT/apksigner" "$PLATFORM" "$NDK" \
+    "$JDK/bin/javac" "$TOOLCHAIN/bin/aarch64-linux-android21-clang" \
+    "$TOOLCHAIN/bin/armv7a-linux-androideabi21-clang"; do
+    [ -e "$f" ] || die "missing $f"
 done
+
+# Stage firmware from tracked sources plus canonical caches. The old ignored
+# platform/android/assets directory is not used, so stale files cannot leak in.
+if [ "${VPOD_STORE_BUILD:-0}" = "0" ]; then
+    FW_GUEST="$root/firmware/guest/classic-2.0.5"
+    cache_root="$root/firmware/.cache"
+    if [ ! -d "$cache_root" ]; then
+        common_dir=$(git -C "$root" rev-parse --git-common-dir)
+        case "$common_dir" in /*) ;; *) common_dir="$root/$common_dir" ;; esac
+        cache_root="$(dirname "$common_dir")/firmware/.cache"
+    fi
+    FW_RB="$cache_root/rockbox"
+    stage="$out/assets"
+    mkdir -p "$stage/extensions"
+    [ -f "$FW_GUEST/reprise.bin" ] || die "missing $FW_GUEST/reprise.bin"
+    [ -f "$FW_GUEST/osos.bin" ] || die "missing $FW_GUEST/osos.bin"
+    [ -d "$FW_GUEST/extensions" ] || die "missing $FW_GUEST/extensions"
+    cp "$FW_GUEST/reprise.bin" "$stage/reprise.bin"
+    cp "$FW_GUEST/osos.bin" "$stage/osos.bin"
+    cp -R "$FW_GUEST/extensions/." "$stage/extensions/"
+    if [ -f "$FW_RB/rockbox.bin" ]; then
+        cp "$FW_RB/rockbox.bin" "$stage/rockbox.bin"
+    else
+        echo "vpod-android: warning: $FW_RB/rockbox.bin not found; Rockbox omitted" >&2
+    fi
+    if [ -f "$FW_RB/forks/rockpod-6g/rockbox.bin" ]; then
+        cp "$FW_RB/forks/rockpod-6g/rockbox.bin" "$stage/rockpod.bin"
+    else
+        echo "vpod-android: warning: RockPod cache binary not found; RockPod omitted" >&2
+    fi
+    # RepriseOS and Classic OS need the firmware partition's fonts and resources.
+    fw_resource="$cache_root/classic/qemu/Firmware-38.9.0.5"
+    [ -f "$fw_resource" ] || die "missing Classic firmware partition (fonts and resources): $fw_resource"
+    python3 -c 'import hashlib, sys
+with open(sys.argv[1], "rb") as f:
+    h = hashlib.sha256()
+    for block in iter(lambda: f.read(1024 * 1024), b""): h.update(block)
+if h.hexdigest() != "9450c5b51f8785d41c1eef041eac3c7a521d0b325d730f591759b49d041086aa":
+    sys.exit("vpod-android: invalid Classic firmware partition checksum")' "$fw_resource"
+    cp "$fw_resource" "$stage/classic-rsrc.img"
+fi
 
 SRCS="acc.c armemu.c cable.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c
 dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c dev_usb.c
@@ -52,18 +94,18 @@ build_abi() {
     objs=""
     for src in $SRCS; do
         obj="$out/obj/$abi/${src%.c}.o"
-        if [ ! -f "$obj" ] || [ "$root/firmware/runner/$src" -nt "$obj" ] || \
-           ([ "$src" = "jit.c" ] && { [ "$root/firmware/runner/jit_arm64.c" -nt "$obj" ] || [ "$root/firmware/runner/jit_x86_64.c" -nt "$obj" ]; }); then
-            "$cc" -O3 -g -std=gnu99 -DNDEBUG -D_FILE_OFFSET_BITS=64 $extra -I"$root/firmware/runner" \
-                -Dmain=vpod_runner_main -fPIC -ffunction-sections -fdata-sections \
-                -c "$root/firmware/runner/$src" -o "$obj"
-        fi
+        # shellcheck disable=SC2086
+        "$cc" -O3 -g -std=gnu99 -DNDEBUG -D_FILE_OFFSET_BITS=64 $extra -I"$root/firmware/runner" \
+            -Dmain=vpod_runner_main -fPIC -ffunction-sections -fdata-sections \
+            -c "$root/firmware/runner/$src" -o "$obj"
         objs="$objs $obj"
     done
     jniobj="$out/obj/$abi/vpod_jni.o"
+    # shellcheck disable=SC2086
     "$cc" -O3 -g -std=gnu99 -DNDEBUG -D_FILE_OFFSET_BITS=64 $extra -I"$root/firmware/runner" \
         -I"$JDK/include" -I"$JDK/include/darwin" -fPIC -ffunction-sections -fdata-sections \
         -c "$here/jni/vpod_jni.c" -o "$jniobj"
+    # shellcheck disable=SC2086
     "$cc" -shared -Wl,--gc-sections -o "$out/pkg/lib/$abi/libvpodrunner.so" \
         $objs "$jniobj" -lm -llog -Wl,-soname,libvpodrunner.so
 }
@@ -83,46 +125,34 @@ echo "vpod-android: compiling Java host"
 echo "vpod-android: packaging APK"
 "$BT/aapt2" link -o "$out/base.apk" -I "$PLATFORM" \
     --manifest "$here/AndroidManifest.xml" \
-    --min-sdk-version 21 --target-sdk-version 34
+    --min-sdk-version 21 --target-sdk-version 34 \
+    --version-code "$version_code" --version-name "$version_name" --replace-version
 cp "$out/base.apk" "$out/unsigned.apk"
 cp "$out/dex/classes.dex" "$out/pkg/classes.dex"
-# Bundle firmware assets (sideload build VPOD_STORE_BUILD=0: RepriseOS + OSOS + Rockbox + RockPod + Classic rsrc)
+# Bundle firmware assets (sideload build VPOD_STORE_BUILD=0).
 if [ "${VPOD_STORE_BUILD:-0}" = "0" ]; then
-    cp "$here/assets/reprise.bin" "$out/pkg/assets/reprise.bin"
-    cp "$here/assets/osos.bin" "$out/pkg/assets/osos.bin"
-    [ -f "$here/assets/rockbox.bin" ] && cp "$here/assets/rockbox.bin" "$out/pkg/assets/rockbox.bin"
-    [ -f "$here/assets/rockpod.bin" ] && cp "$here/assets/rockpod.bin" "$out/pkg/assets/rockpod.bin"
-    # RepriseOS and Classic OS need the firmware partition's fonts and resources.
-    fw_resource="$here/assets/classic-rsrc.img"
-    if [ ! -f "$fw_resource" ]; then
-        fw_resource="$root/firmware/.cache/classic/qemu/Firmware-38.9.0.5"
-    fi
-    if [ ! -f "$fw_resource" ]; then
-        common_dir=$(git -C "$root" rev-parse --git-common-dir)
-        case "$common_dir" in /*) ;; *) common_dir="$root/$common_dir" ;; esac
-        fw_resource="$(dirname "$common_dir")/firmware/.cache/classic/qemu/Firmware-38.9.0.5"
-    fi
-    [ -f "$fw_resource" ] || { echo "vpod-android: missing Classic firmware partition (fonts and resources)" >&2; exit 1; }
-    python3 -c 'import hashlib, sys
-with open(sys.argv[1], "rb") as f:
-    h = hashlib.sha256()
-    for block in iter(lambda: f.read(1024 * 1024), b""): h.update(block)
-if h.hexdigest() != "9450c5b51f8785d41c1eef041eac3c7a521d0b325d730f591759b49d041086aa":
-    sys.exit("vpod-android: invalid Classic firmware partition checksum")' "$fw_resource"
-    cp "$fw_resource" "$out/pkg/assets/classic-rsrc.img"
-    cp -r "$here/assets/extensions" "$out/pkg/assets/"
+    cp "$out/assets/reprise.bin" "$out/pkg/assets/reprise.bin"
+    cp "$out/assets/osos.bin" "$out/pkg/assets/osos.bin"
+    [ -f "$out/assets/rockbox.bin" ] && cp "$out/assets/rockbox.bin" "$out/pkg/assets/rockbox.bin"
+    [ -f "$out/assets/rockpod.bin" ] && cp "$out/assets/rockpod.bin" "$out/pkg/assets/rockpod.bin"
+    cp "$out/assets/classic-rsrc.img" "$out/pkg/assets/classic-rsrc.img"
+    cp -R "$out/assets/extensions/." "$out/pkg/assets/extensions/"
 fi
 (cd "$out/pkg" && zip -q -r "$out/unsigned.apk" classes.dex lib assets)
 "$BT/zipalign" -f -p 4 "$out/unsigned.apk" "$out/aligned.apk"
 
-KS="$out/debug.keystore"
+KS="${VPOD_ANDROID_KEYSTORE:-$out/debug.keystore}"
+KS_PASS="${VPOD_ANDROID_KEYSTORE_PASS:-android}"
+KEY_ALIAS="${VPOD_ANDROID_KEY_ALIAS:-androiddebugkey}"
 if [ ! -f "$KS" ]; then
-    "$JDK/bin/keytool" -genkeypair -keystore "$KS" -storepass android -keypass android \
-        -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" \
+    [ -z "${VPOD_ANDROID_KEYSTORE:-}" ] || die "keystore $KS does not exist"
+    "$JDK/bin/keytool" -genkeypair -keystore "$KS" -storepass "$KS_PASS" -keypass "$KS_PASS" \
+        -alias "$KEY_ALIAS" -dname "CN=Android Debug,O=Android,C=US" \
         -keyalg RSA -keysize 2048 -validity 10000 >/dev/null 2>&1
 fi
-"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
-    --ks-key-alias androiddebugkey --out "$out/vpod-debug.apk" "$out/aligned.apk"
-cp "$out/vpod-debug.apk" "$out/vpod-titan2-test.apk"
-"$BT/apksigner" verify --verbose "$out/vpod-debug.apk" | head -4
-echo "vpod-android: built $out/vpod-debug.apk and $out/vpod-titan2-test.apk (arm64-v8a + armeabi-v7a)"
+apk="$out/vpod-$version_name.apk"
+"$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" \
+    --ks-key-alias "$KEY_ALIAS" --out "$apk" "$out/aligned.apk"
+cp "$apk" "$out/vpod-preview.apk"
+"$BT/apksigner" verify --verbose "$apk" | head -4
+echo "vpod-android: built $apk and $out/vpod-preview.apk (arm64-v8a + armeabi-v7a)"

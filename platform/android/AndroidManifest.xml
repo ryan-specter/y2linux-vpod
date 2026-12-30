@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.vpod.classic">
+    package="org.vpod.classic"
+    android:versionCode="1000"
+    android:versionName="0.10.0">
 
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
 
@@ -13,7 +15,7 @@
 
     <application
         android:label="vPod"
-        android:debuggable="true"
+        android:debuggable="false"
         android:allowBackup="false"
         android:requestLegacyExternalStorage="true"
         android:enableOnBackInvokedCallback="false"
