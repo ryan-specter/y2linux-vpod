@@ -229,6 +229,8 @@ void i2s_set_volume(uint32_t left_cb, uint32_t right_cb);
  * A click is not sent to Bluetooth; it follows the route otherwise. */
 void i2s_set_route(char route);
 void i2s_set_external(int on);                 /* 1: the FM relay owns the audio pipe */
+int  i2s_guest_playing(void);                  /* 1 while guest PCM has non-silent samples */
+int  i2s_volume_muted(void);                   /* 1 when both channels are attenuated to silence */
 /* The firmware's clicker preference: Off, Speaker, Headphones or Both. */
 void i2s_set_clicker_route(uint32_t route);
 int i2s_click(void);                            /* the piezo ticked: 1 when PCM started */
