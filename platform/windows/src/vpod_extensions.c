@@ -1,5 +1,6 @@
 /* Portable host extension bridge implementation for Windows. */
 #include "vpod_extensions.h"
+#include "vpod_sync.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +22,8 @@ static int run_tool(const char *tool, const char *verb, const char *arg,
                     char *out_buf, size_t out_cap) {
     if (!tool || !verb || !out_buf || out_cap == 0) return -1;
     out_buf[0] = '\0';
+    if (!vpod_sync_is_safe_arg(tool) || !vpod_sync_is_safe_arg(verb)) return -1;
+    if (arg && *arg && !vpod_sync_is_safe_arg(arg)) return -1;
     char cmd[1024];
     if (arg && *arg)
         snprintf(cmd, sizeof cmd, "\"%s\" %s \"%s\"", tool, verb, arg);

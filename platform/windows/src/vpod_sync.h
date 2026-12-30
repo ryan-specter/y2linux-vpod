@@ -8,6 +8,13 @@
 extern "C" {
 #endif
 
+/* Escape single quotes for PowerShell '...' literals and reject control chars.
+ * Returns 0 on success, -1 on invalid input or buffer overflow. */
+int vpod_sync_escape_ps_single(const char *in, char *out, size_t cap);
+
+/* Return 1 when s is a non-empty argument free of control chars and shell metachars. */
+int vpod_sync_is_safe_arg(const char *s);
+
 /* Mount or dismount a raw/VHD virtual disk image via PowerShell Storage cmdlets. */
 int vpod_sync_mount_image(const char *image_path, char *out_drive, size_t out_cap);
 int vpod_sync_unmount_image(const char *image_path);

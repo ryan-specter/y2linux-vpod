@@ -12,11 +12,14 @@ add_executable(vpod-win WIN32
     src/vpod_win32_shim.c
 )
 
+option(VPOD_STORE_BUILD "Build Store edition (Rockbox UI Simulator, no bundled Apple firmware)" OFF)
+
 target_include_directories(vpod-win PRIVATE src)
 target_compile_definitions(vpod-win PRIVATE
     WIN32_LEAN_AND_MEAN
     _WIN32_WINNT=0x0A00
     _CRT_SECURE_NO_WARNINGS
+    VPOD_STORE_BUILD=$<BOOL:${VPOD_STORE_BUILD}>
 )
 
 target_link_libraries(vpod-win PRIVATE

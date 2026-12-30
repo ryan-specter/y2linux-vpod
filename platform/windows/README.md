@@ -14,6 +14,8 @@ or MinGW-w64.
 .\platform\windows\build.ps1
 # Include the shared runner target using the Win32 POSIX compatibility shim:
 .\platform\windows\build.ps1 -BuildRunner
+# Build the Store edition ("Rockbox UI Simulator", no bundled Apple firmware):
+.\platform\windows\build.ps1 -StoreBuild
 ```
 
 Environment variables:
@@ -21,39 +23,53 @@ Environment variables:
 - `VPOD_RUNNER`: path to `vpod-runner.exe` (default `vpod-runner.exe`).
 - `VPOD_DATA_DIR`: directory holding `reprise.bin` (default), `osos.bin`,
   `rockbox.bin`, `podbox.bin`, or `rockpod.bin`.
-- `VPOD_DISK`: path to `disk.img`.
+- `VPOD_FOLDER`: host folder backed as live FAT32 via `VDISK` (default
+  `%USERPROFILE%\Music\vPod`).
+- `VPOD_DISK`: optional regular-file `disk.img` legacy fallback.
+- `VPOD_STORE_BUILD=1`: enables the Store flavour (`Rockbox UI Simulator`,
+  defaults to Rockbox, adds Developer Menu for firmware/games zip import).
 - `VPOD_SYNC_SRC` / `VPOD_SYNC_MNT` / `VPOD_TOOLS_DIR`: folder-to-iTunesDB sync
-  paths used by the System menu action.
+  paths used by the Quick Menu / System menu action.
 - `VPOD_YOUTUBE_CTL` / `VPOD_EXTENSION_CATALOG`: host extension bridge tools.
 
 ## Features and controls
 
 - Borderless rounded simulator window with Windows 11 Mica backdrop (Acrylic
-  toggleable from the system menu), draggable body, and close button (`X`).
-- System selector menu: **RepriseOS** (default), OSOS, Rockbox, PodBox, RockPod,
-  plus updater, YouTube Music, Get More, and folder sync hooks.
+  toggleable from the Quick Menu), draggable top toolbar, left-toolbar Hold
+  pill switch (`H`), and close button (`X`).
+- Right-click anywhere (or press `F10`) to open the **Quick Menu**: switch
+  system (**RepriseOS** default, OSOS, Rockbox, PodBox, RockPod; Rockbox-only
+  in Store builds until Developer Menu import), toggle Performance / Accurate,
+  toggle Hold, sync folder to iTunesDB, YouTube Music, Get More, check updates,
+  toggle Acrylic backdrop, or quit.
 - Emulation mode toggle: **Performance** (augmented, default) vs **Accurate**
-  (`VPOD_MODE=performance|accurate`, `VPOD_CLASSIC_RAM_MB=96|64`).
+  (`VPOD_EMU_MODE=performance|accurate`, `VPOD_MODE=performance|accurate`,
+  `VPOD_CLASSIC_RAM_MB=96|64`).
+- `EVENT_BACKLIGHT` keeps desktop simulated backlight at 100% and draws a
+  `BACKLIGHT LOW` hint when guest backlight drops to `<= 8/32`.
 - WASAPI stereo 16-bit PCM output driven by `AUDIO_OUT=-`, adapting sample rate
   and gain from `IPE1` events (`EVENT_AUDIO_RATE`, `EVENT_VOLUME`).
-- Click wheel drag (`q`/`e`), ring sectors (MENU/`M`, Prev/`B`, Next/`F`,
-  Play/`P`), center button (Select `\n`/`0`), mouse wheel, and keyboard
-  `W/A/S/D`, arrows, Enter, Space, Backspace/Escape.
+- Capacitive click wheel (`@xx` absolute 0..119 position + `&` lift) works on
+  the wheel ring and anywhere on the body surface for MSI Claw 8 AI+ / touch
+  ergonomics; ring sectors press MENU (`M`), Prev (`B`), Next (`F`), Play (`P`);
+  center presses Select (`\n`/`0`); mouse wheel and single-step keyboard
+  `W/A/S/D`, arrows, Enter, Space, Backspace/Escape, `H` (Hold), `F10` (Quick
+  Menu).
 - Absent hardware capabilities (FM radio, Bluetooth, Wi-Fi, raw USB gadget)
   stay inactive via `VpodExtBridge`.
 
 ## Engine
 
-The portable interpreter (`interp.c`) is the expected engine on Windows x86_64
-and arm64; the existing ARM32 JIT requires an ARM32 host with executable guest
-memory.
+On Windows x86_64 and arm64 hosts, the shared runner selects the host JIT where
+permitted or falls back to the portable interpreter (`interp.c`).
 
 ## Verification status
 
-- **Built/checked on macOS 2026-12-29:** Portable C units (`vpod_extensions.c`,
-  `vpod_wasapi.c`, `vpod_sync.c`) syntax-checked with `clang -Wall -Wextra -fsyntax-only`.
-- **Not verified:** Native Windows compilation (`cl.exe` / MinGW-w64), Mica /
-  Acrylic DWM rendering, WASAPI audio output, PowerShell `Mount-DiskImage` sync,
-  and live `firmware/runner` execution under `vpod_win32_shim.c` were not run on
-  a Windows machine. The full `firmware/runner` Win32 port still requires
-  replacing Linux-only headers/signals inside `runner` builds with the shim.
+- **Built/checked on macOS 2026-12-30:** Portable C units (`vpod_extensions.c`,
+  `vpod_wasapi.c`, `vpod_sync.c`, `vpod_win.c`, `vpod_win32_shim.c`) checked
+  with `clang -Wall -Wextra -Werror -std=gnu99 -fsyntax-only`, and host unit
+  tests verified `vpod_sync_escape_ps_single()` and `vpod_sync_is_safe_arg()`.
+- **Not verified live:** Native Windows compilation (`cl.exe` / MinGW-w64),
+  Mica / Acrylic DWM rendering, MSI Claw 8 AI+ touch/gamepad ergonomics, WASAPI
+  audio output, PowerShell `Mount-DiskImage` sync, and live `firmware/runner`
+  execution under `vpod_win32_shim.c` were not run on a Windows machine.

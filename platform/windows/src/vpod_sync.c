@@ -4,14 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-
 /* Escape single quotes for PowerShell '...' literals and reject control chars. */
-static int escape_ps_single(const char *in, char *out, size_t cap) {
+int vpod_sync_escape_ps_single(const char *in, char *out, size_t cap) {
     if (!in || !*in || !out || cap < 2) return -1;
     size_t j = 0;
     for (size_t i = 0; in[i]; i++) {
@@ -30,14 +24,42 @@ static int escape_ps_single(const char *in, char *out, size_t cap) {
     return 0;
 }
 
-/* Reject quotes/control chars in filenames passed to CreateProcessA. */
-static int is_safe_arg(const char *s) {
+/* Reject control chars and shell metacharacters in paths/args passed to child tools. */
+int vpod_sync_is_safe_arg(const char *s) {
     if (!s || !*s) return 0;
     for (size_t i = 0; s[i]; i++) {
         unsigned char c = (unsigned char)s[i];
-        if (c < 0x20 || c == '"' || c == '`' || c == '|' || c == '&' || c == ';') return 0;
+        if (c < 0x20 || c == 0x7f || c == '"' || c == '\'' || c == '`' ||
+            c == '|' || c == '&' || c == ';' || c == '$' || c == '%' ||
+            c == '<' || c == '>') {
+            return 0;
+        }
     }
     return 1;
+}
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+static void mkdir_p_win(const char *path) {
+    if (!path || !*path) return;
+    char tmp[MAX_PATH];
+    snprintf(tmp, sizeof tmp, "%s", path);
+    size_t n = strlen(tmp);
+    while (n > 1 && (tmp[n - 1] == '\\' || tmp[n - 1] == '/')) tmp[--n] = '\0';
+    for (char *p = tmp; *p; p++) {
+        if (*p == '\\' || *p == '/') {
+            if (p == tmp || (p == tmp + 2 && tmp[1] == ':')) continue;
+            char saved = *p;
+            *p = '\0';
+            CreateDirectoryA(tmp, NULL);
+            *p = saved;
+        }
+    }
+    CreateDirectoryA(tmp, NULL);
 }
 
 static int run_hidden_cmd(const char *cmd, char *out_buf, size_t out_cap) {
@@ -88,7 +110,7 @@ static int run_hidden_cmd(const char *cmd, char *out_buf, size_t out_cap) {
 
 int vpod_sync_mount_image(const char *image_path, char *out_drive, size_t out_cap) {
     char esc[768];
-    if (escape_ps_single(image_path, esc, sizeof esc) != 0) return -1;
+    if (vpod_sync_escape_ps_single(image_path, esc, sizeof esc) != 0) return -1;
     char cmd[1024];
     snprintf(cmd, sizeof cmd,
              "powershell -NoProfile -Command \"$i=Mount-DiskImage -ImagePath '%s' -PassThru; "
@@ -107,7 +129,7 @@ int vpod_sync_mount_image(const char *image_path, char *out_drive, size_t out_ca
 
 int vpod_sync_unmount_image(const char *image_path) {
     char esc[768];
-    if (escape_ps_single(image_path, esc, sizeof esc) != 0) return -1;
+    if (vpod_sync_escape_ps_single(image_path, esc, sizeof esc) != 0) return -1;
     char cmd[1024];
     snprintf(cmd, sizeof cmd,
              "powershell -NoProfile -Command \"Dismount-DiskImage -ImagePath '%s'\"",
@@ -116,15 +138,13 @@ int vpod_sync_unmount_image(const char *image_path) {
 }
 
 int vpod_sync_folder(const char *src_folder, const char *mount_root, const char *tools_dir) {
-    if (!src_folder || !*src_folder || !mount_root || !*mount_root) return -1;
-    char ctl_dir[MAX_PATH], mus_parent[MAX_PATH], music_dir[MAX_PATH], db_path[MAX_PATH], pattern[MAX_PATH];
-    snprintf(ctl_dir, sizeof ctl_dir, "%s\\iPod_Control", mount_root);
-    snprintf(mus_parent, sizeof mus_parent, "%s\\iPod_Control\\Music", mount_root);
+    if (!vpod_sync_is_safe_arg(src_folder) || !vpod_sync_is_safe_arg(mount_root)) return -1;
+    char music_dir[MAX_PATH], itunes_dir[MAX_PATH], db_path[MAX_PATH], pattern[MAX_PATH];
     snprintf(music_dir, sizeof music_dir, "%s\\iPod_Control\\Music\\F00", mount_root);
-    snprintf(db_path, sizeof db_path, "%s\\iPod_Control\\iTunes\\iTunesDB", mount_root);
-    CreateDirectoryA(ctl_dir, NULL);
-    CreateDirectoryA(mus_parent, NULL);
-    CreateDirectoryA(music_dir, NULL);
+    snprintf(itunes_dir, sizeof itunes_dir, "%s\\iPod_Control\\iTunes", mount_root);
+    snprintf(db_path, sizeof db_path, "%s\\iTunesDB", itunes_dir);
+    mkdir_p_win(music_dir);
+    mkdir_p_win(itunes_dir);
 
     snprintf(pattern, sizeof pattern, "%s\\*.*", src_folder);
     WIN32_FIND_DATAA fd;
@@ -133,7 +153,7 @@ int vpod_sync_folder(const char *src_folder, const char *mount_root, const char 
     int synced = 0;
     do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        if (!is_safe_arg(fd.cFileName)) continue;
+        if (!vpod_sync_is_safe_arg(fd.cFileName)) continue;
         const char *ext = strrchr(fd.cFileName, '.');
         if (!ext) continue;
         if (_stricmp(ext, ".mp3") != 0 && _stricmp(ext, ".m4a") != 0 &&
@@ -145,7 +165,8 @@ int vpod_sync_folder(const char *src_folder, const char *mount_root, const char 
         snprintf(dst_file, sizeof dst_file, "%s\\%s", music_dir, fd.cFileName);
         if (!CopyFileA(src_file, dst_file, FALSE)) continue;
 
-        if (tools_dir && *tools_dir && is_safe_arg(tools_dir) && is_safe_arg(db_path) && is_safe_arg(dst_file)) {
+        if (tools_dir && *tools_dir && vpod_sync_is_safe_arg(tools_dir) &&
+            vpod_sync_is_safe_arg(db_path) && vpod_sync_is_safe_arg(dst_file)) {
             char cmd[1536];
             char dev_path[MAX_PATH];
             snprintf(dev_path, sizeof dev_path, ":iPod_Control:Music:F00:%s", fd.cFileName);
