@@ -35,6 +35,10 @@ int hle_run(uint32_t pc, struct arm_cpu *c);
  * this file lets the dispatcher run in a host test with no page mapped. */
 uint32_t hle_trap_word(unsigned i);
 
+/* Sync the Classic output-level hook's cached attenuation after the host
+ * restores or resets volume outside Audio_SetOutputLevel. */
+void hle_classic_volume_sync(uint32_t cb);
+
 /* Number of slots the page reserves for hooks. */
 #define HLE_SLOTS 16
 #endif

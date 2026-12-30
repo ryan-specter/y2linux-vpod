@@ -253,6 +253,68 @@ downloader, one updater and one set of tools serve everybody.
 How to do all this, for people and for tools: `docs/DEVELOPERS.md` and its four guides
 (`y2-ipod-firmware`, `y2-iridium-lab`, `y2-firmware-extensions`, `y2-firmware-release`).
 
+## 2e. Every target has the same features; JIT where possible (hard rule)
+
+vPod is one emulator on many targets: Iridium Linux on Y2, standalone Alpine
+armv7, Y2Reborn / Y2Linux apps, Android, iOS, macOS, Linux and Windows. Every
+feature that works on one target must work on every other target where its
+hardware exists. Missing hardware (for example no FM radio on a phone) makes
+that feature inactive in every way; it never makes a separate feature set.
+Every vPod / Iridium release must ship with matching smartphone (Android APK)
+and computer (macOS / Windows / Linux) builds from the same unified base,
+offering **Performance / Augmented** mode (default) and a toggleable
+**Accurate** mode. CPU translation must use JIT where the host permits it,
+with the interpreter as an honest fallback. Android hosts cover compact and
+keyboard devices (Clicks Communicator, Unihertz Titan 2, Titan 2 Elite) and
+legacy rooted Android as far back as the toolchain allows (Android 4.2+/2+
+where viable). Target work lives on `platform/<target>` branches and merges
+back to `main`. The contract is `docs/PLATFORMS.md`; the agent rule is
+`.agents/rules/platform-parity.md`.
+
+## 2f. Legacy 240p display and backlight rules (hard rule)
+
+vPod runs on obsolete and small devices. These rules apply to every host and
+guest combination.
+
+- **Legacy 240p display smartphones map 1:1.** On a phone whose screen is 240p
+  (for example the HTC Chacha or Samsung keyboard Android phones), the vPod
+display maps one to one to the iPod's display. There is no scaling. The
+  phone's keyboard controls the emulator. The touch screen maps to scrollwheel
+  interaction from any spot: up and down joystick-style swipes send continuous
+clockwise and counter-clockwise scrollwheel movement at a steady pace,
+  circular movements map to the scrollwheel, taps select, and holds are button
+  holds. Swipe from the edge of the screen and the Android back button act as
+  back in vPod guests. Button navigation and hardware navigation buttons are
+  supported; gesture controls are supported on newer Android. Keep the
+  emulator near-native on obsolete 32-bit or 32-bit-running Android phones.
+  If 32-bit code can run on a 64-bit platform without translation, take the
+  path of least resistance.
+- **Backlight on non-phone, non-DAP hosts.** On laptops and tablets, where it
+  does not make sense to control the real screen brightness, the simulated
+  backlight stays at 100 percent until the user changes it in the guest. When
+  the guest backlight is low, show a hint on screen, unless the host is
+  controlling the real backlight brightness. Where the host allows it (rooted
+  or not), vPod controls host Bluetooth, Wi-Fi, audio output and volume. On
+  phones, vPod should control the phone's actual media volume and brightness.
+- **Document everything.** Any rule or feature put in a prompt is documented
+  in the roadmap and communicated to other developers and agentic AI tools via
+  comms/.
+
+## 2g. USB passthrough and track ingestion (hard rule)
+
+- **Y1/Y2 USB passthrough.** On Y1 and Y2, USB passthrough must be supported
+  for Iridium front-end targets and Y2Linux + Reborn app targets. This must
+  have versions for the Iridium SDK and the RepriseOS SDK. On these platforms,
+  people will want to treat the device like an iPod Classic (USB mass storage
+  + iTunes sync).
+- **Other platforms track ingestion helper.** On desktop, smartphone and
+  tablet platforms, a helper utility is needed for ingesting tracks into the
+  vPod's iPod/iTunes DB. USB passthrough is not used there; the helper is
+  the right approach.
+- **Cross-platform parity.** Per §2e, one fix benefits all hosts except
+  obvious exceptions. USB passthrough on Y1/Y2 is an obvious exception for
+  platforms that are not Y1/Y2 (those get the track ingestion helper instead).
+
 ## 2d. Docs and the live site stay current (hard rule)
 
 Documentation is context that future agents and developers trust. A stale
