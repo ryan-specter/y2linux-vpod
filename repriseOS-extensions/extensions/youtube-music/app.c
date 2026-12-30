@@ -21,7 +21,17 @@ enum { TRY_AGAIN_MS = 500 };
 /* Adds one to how often the game with this identifier was played (counts, identifier). */
 #define COUNT_OPENING ((void (*)(void *, void *))0x081b2058)
 
+/* GamesMenuController vtable slot for ScreenController_DispatchNamedEvent
+ * (OSOS 2.0.5): swapped directly in DRAM so RepriseOS 0.5.5's 8 shared raw
+ * hook slots stay free for other extensions and YouTube Music + Get More never
+ * fall through to Apple's stock eApp loader when raw slots are saturated. */
+#define GAMES_LIST_EVENT_SLOT 0x0899c8a8u
+#define GAMES_LIST_EVENT_EXPECTED 0x0812a070u
+
 static rv_extension_handle self;
+static uint32_t (*orig_list_event)(void *, void *);
+static uint32_t orig_list_word;
+static int list_hook_installed;
 
 int app_list_there(void)
 {
@@ -89,7 +99,7 @@ static void *chosen(const char **app_id)
     return (uint8_t *)entry + GameListEntry_identifier;
 }
 
-uint32_t app_on_list_event(void *controller, void *event, const void *next)
+static uint32_t app_on_list_event_impl(void *controller, void *event)
 {
     const struct apps_list_service *service;
     const char *app_id = NULL;
@@ -101,7 +111,7 @@ uint32_t app_on_list_event(void *controller, void *event, const void *next)
     CppString_Destroy(&name);
     /* Apple's page for a game would come next, so the event ends here for this app. */
     if (!identifier)
-        return rv_hook_next(next, (uint32_t)controller, (uint32_t)event, 0, 0, 0, 0);
+        return orig_list_event ? orig_list_event(controller, event) : 0;
     if (!strcmp(app_id, APPS_LIST_ID_GET_MORE)) {
         service = rv_extension_service("extension-manager");
         if (service && service->open_get_more)
@@ -112,4 +122,47 @@ uint32_t app_on_list_event(void *controller, void *event, const void *next)
         return rv_ui_push(self, "ytm-y2-only", NULL) == RV_OK;
     COUNT_OPENING((uint8_t *)GamesService_Get() + GamesService_play_counts, identifier);
     return rv_ui_push(self, APP_ID, NULL) == RV_OK;
+}
+
+/* ARM-mode vtable trampoline matching OSOS 2.0.5's ARM ScreenController ABI
+ * (bit 0 clear like stock 0x0812a070), delegating to Thumb app_on_list_event_impl. */
+__attribute__((target("arm"), noinline))
+static uint32_t app_on_list_event_arm(void *controller, void *event)
+{
+    return app_on_list_event_impl(controller, event);
+}
+
+void app_install_list_hook(rv_extension_handle handle)
+{
+    volatile uint32_t *slot = (volatile uint32_t *)(uintptr_t)GAMES_LIST_EVENT_SLOT;
+    uint32_t current;
+
+    self = handle;
+    if (list_hook_installed)
+        return;
+    __asm__ volatile("" : "+r"(slot));
+    current = *slot;
+    /* Guard against non-2.0.5 firmware: accept stock ScreenController_DispatchNamedEvent
+     * or an already-chained DRAM handler/trampoline so an older extension cannot block us. */
+    if (current != GAMES_LIST_EVENT_EXPECTED &&
+        (current < 0x08000000u || current >= 0x10000000u || (current & 2u)))
+        return;
+    orig_list_word = current;
+    orig_list_event = (uint32_t (*)(void *, void *))(uintptr_t)current;
+    *slot = (uint32_t)(uintptr_t)&app_on_list_event_arm;
+    list_hook_installed = 1;
+}
+
+void app_remove_list_hook(void)
+{
+    volatile uint32_t *slot = (volatile uint32_t *)(uintptr_t)GAMES_LIST_EVENT_SLOT;
+
+    if (!list_hook_installed)
+        return;
+    __asm__ volatile("" : "+r"(slot));
+    if (*slot == (uint32_t)(uintptr_t)&app_on_list_event_arm)
+        *slot = orig_list_word;
+    list_hook_installed = 0;
+    orig_list_event = NULL;
+    orig_list_word = 0;
 }

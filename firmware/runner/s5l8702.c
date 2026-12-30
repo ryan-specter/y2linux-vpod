@@ -57,7 +57,6 @@ void frameout_event(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -364,6 +363,7 @@ static struct {
     uint32_t dmac_cfg[2];
     uint64_t audio_dma_due_us[2][8];
     uint64_t audio_dma_tc_us[2][8];   /* when the tick last raised the channel's terminal count */
+    uint32_t audio_dma_frac[2][8];    /* remainder in 1/i2s_bytes_per_sec us for 0-ppm cadence */
     uint8_t  audio_dma_armed[2][8];
     uint32_t i2s_reg[0x100 / 4];
     uint32_t i2s_bytes_per_sec;
@@ -605,7 +605,9 @@ static int pmu_boot_clock;           /* the clock above has been taken */
 static int pmu_vbus(void);           /* the one cable-state owner */
 static void jack_reset(void);
 static void jack_tick(void);
+static void fm_audio_stop(void);
 static void fm_audio_guard(void);
+static void volume_reset_state(void);
 static int jack_plugged;             /* -1 until the first reset */
 static uint64_t jack_plug_at_us;
 static int jack_trace;
@@ -824,9 +826,16 @@ static void mark_direct(uint8_t *direct, uint32_t start, uint32_t size) {
 void s5l8702_update_direct(uint8_t *direct, int page0_mapped) {
     (void)page0_mapped;
     memset(direct, 0, 1u << 16);
+    /* IRAM [0x2000, 0x40000) is always mmap'd at VA 0x2000..0x3ffff even when
+     * mmap_min_addr denies page 0 (< 0x2000). Mark the whole 256 KiB IRAM window
+     * direct; jit.c (is_direct/emit_check) and interp.c (is_direct) separately
+     * guard [0, PAGE0_END) whenever page 0 is not mapped. The host interpreter
+     * has no fixed mapping there at all: its accesses go through the backing
+     * store, so no block is direct. */
     /* The host can access guest RAM at the same address only when the fixed
      * mappings below 4 GiB succeeded. A host that falls back to movable
-     * backing store (macOS) must send every access through ram_ptr(). */
+     * backing store (e.g. Android, or macOS) must send every access through
+     * ram_ptr(). */
     int fixed_dram = s5l.dram == (uint8_t *)(uintptr_t)S5L_DRAM_BASE;
     int fixed_iram = s5l.iram == (uint8_t *)(uintptr_t)S5L_IRAM_BASE;
 #if defined(__arm__) && !defined(VPOD_HOST_INTERP)
@@ -1697,6 +1706,8 @@ static void peripheral_reset(void) {
     uartc_set_sink(0, uart0_tx_sink, NULL);
     dock_reset();
     acc_reset();
+    fm_audio_stop();
+    volume_reset_state();
     s5l.codec[0x01] = 0x5au;             /* CS42L55 chip ID rev A */
     s5l.codec[0x02] = 0x0fu;             /* PWRCTL1: ADC sections down after reset */
     s5l.codec[0x0a] = 0x03u;             /* ADCCTL: ADCA/ADCB muted after reset */
@@ -2035,6 +2046,9 @@ __attribute__((weak)) void video_note_vpu(void) { }
 __attribute__((weak)) int vpu_submit(const struct vpu_job *job) { (void)job; return -1; }
 __attribute__((weak)) int vpu_finished(int *bad) { (void)bad; return 0; }
 __attribute__((weak)) void vpu_abort(void) { }
+__attribute__((weak)) void hle_classic_volume_sync(uint32_t cb) { (void)cb; }
+__attribute__((weak)) int i2s_guest_playing(void) { return 0; }
+__attribute__((weak)) int i2s_volume_muted(void) { return 0; }
 
 /* The Iridium Video setting decides the film path: the default (alternative
  * on) has video.c play the film on the host into the guest's video plane,
@@ -4648,10 +4662,11 @@ static uint32_t capture_word(void) {
     return (uint32_t)(uint16_t)frame[0] | ((uint32_t)(uint16_t)frame[1] << 16);
 }
 
-static uint32_t dmac_audio_dur(const struct pl080_ch *c, uint32_t bytes) {
-    (void)c;
+static uint32_t dmac_audio_dur(int which, int ch, uint32_t bytes) {
     uint32_t rate = s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC;
-    uint64_t dur_us = (uint64_t)bytes * 1000000ull / rate;
+    uint64_t num = (uint64_t)bytes * 1000000ull + s5l.audio_dma_frac[which][ch];
+    uint64_t dur_us = num / rate;
+    s5l.audio_dma_frac[which][ch] = (uint32_t)(num % rate);
     return dur_us < 200u ? 200u : (uint32_t)dur_us;
 }
 
@@ -4740,9 +4755,7 @@ static void dmac_drain_channel(int which, int ch, uint64_t now_us) {
             }
             if (src) i2s_out(src, bytes);
             if (sinc) c->src += bytes;
-            uint32_t rate = s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC;
-            uint64_t dur_us = (uint64_t)bytes * 1000000ull / rate;
-            if (dur_us < 200u) dur_us = 200u;
+            uint32_t dur_us = dmac_audio_dur(which, ch, bytes);
             s5l.audio_dma_due_us[which][ch] = now_us + dur_us;
             s5l.audio_dma_armed[which][ch] = 1;
             s5l.audio_active_until_us = now_us + dur_us + 200000ull;
@@ -4857,16 +4870,26 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
                 if ((c->cfg & 1u) &&
                     (dmac_audio_dest(c) || dmac_audio_src(c)) && !s5l.audio_dma_armed[w][ch]) {
                     uint64_t now = cpu_guest_time_us();
+                    uint64_t prev_due = s5l.audio_dma_due_us[w][ch];
                     dmac_load_lli(w, ch, val);
+                    uint32_t count = c->ctl & 0xfffu;
+                    if (!count) count = 1u;
+                    uint32_t swidth = 1u << ((c->ctl >> 18) & 3u);
+                    if (swidth > 4u) swidth = 4u;
+                    uint32_t rate = s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC;
+                    uint64_t est_dur = (uint64_t)(count * swidth) * 1000000ull / rate;
+                    /* Anchor ISR-extended chains (Rockbox) to the previous deadline
+                     * when the refill lands within the new item's play window,
+                     * avoiding per-buffer ISR latency drift without letting an
+                     * underrun refill finish its new item in the past. */
+                    uint64_t base = (prev_due && now >= prev_due &&
+                                     now - prev_due < est_dur &&
+                                     now - prev_due <= 100000ull) ? prev_due : now;
                     if ((c->cfg & 1u) && dmac_audio_dest(c) && !s5l.audio_dma_armed[w][ch]) {
-                        dmac_drain_channel(w, ch, now);
+                        dmac_drain_channel(w, ch, base);
                     } else if ((c->cfg & 1u) && dmac_audio_src(c) && !s5l.audio_dma_armed[w][ch]) {
-                        uint32_t count = c->ctl & 0xfffu;
-                        if (!count) count = 1u;
-                        uint32_t swidth = 1u << ((c->ctl >> 18) & 3u);
-                        if (swidth > 4u) swidth = 4u;
                         s5l.cap_hold_valid[w][ch] = 0;
-                        s5l.audio_dma_due_us[w][ch] = now + dmac_audio_dur(c, count * swidth);
+                        s5l.audio_dma_due_us[w][ch] = base + dmac_audio_dur(w, ch, count * swidth);
                         s5l.audio_dma_armed[w][ch] = 1;
                     }
                 } else {
@@ -4888,6 +4911,7 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
                  * lock/unlock helpers rewrite CONF with E already set; a
                  * drain on that write would replay the last audio buffer. */
                 s5l.audio_dma_armed[w][ch] = 0;
+                s5l.audio_dma_frac[w][ch] = 0;
                 /* A zero transfer count is no current item: the channel goes
                  * straight to its link, so a driver may start a chain by
                  * writing only the link register. */
@@ -4900,7 +4924,7 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
                     uint32_t swidth = 1u << ((c->ctl >> 18) & 3u);
                     if (swidth > 4u) swidth = 4u;
                     s5l.cap_hold_valid[w][ch] = 0;
-                    s5l.audio_dma_due_us[w][ch] = now + dmac_audio_dur(c, count * swidth);
+                    s5l.audio_dma_due_us[w][ch] = now + dmac_audio_dur(w, ch, count * swidth);
                     s5l.audio_dma_armed[w][ch] = 1;
                 } else {
                     dmac_drain_channel(w, ch, cpu_guest_time_us());
@@ -5983,16 +6007,36 @@ static uint32_t volume_cb(uint32_t level) {
     return (uint32_t)(-db * 100.0 + 0.5);
 }
 
+static void volume_reset_state(void) {
+    volume_poll_last = 0xffffffffu;
+    volume_poll_next_us = 0;
+    volume_from_hook = 0;
+    hle_classic_volume_sync(0xffffffffu);
+}
+
 void s5l8702_volume_poll(uint64_t now_us) {
     uint32_t level;
     const uint8_t *p;
 
-    if (volume_from_hook || !s5l8702_audio_active() || now_us < volume_poll_next_us) return;
+    if (!s5l8702_audio_active() || now_us < volume_poll_next_us) return;
     volume_poll_next_us = now_us + 100000u;
     p = s5l8702_ram_ptr(OSOS_VOLUME_WORD, 4u);
     if (!p) return;
     memcpy(&level, p, sizeof level);
     if (level > 256u) return;             /* not the volume object */
+    if (volume_from_hook) {
+        /* Voice Memos mutes channel 0 via Audio_SetOutputLevel(0, 0) while
+         * recording without zeroing the saved volume word. Once recording stops
+         * and non-silent playback resumes, restore the listener's gain. */
+        if (i2s_volume_muted() && i2s_guest_playing() && !i2s_rx_running() && level > 0u) {
+            uint32_t cb = volume_cb(level);
+            fprintf(stderr, "classic: restored output level %u/256 -> host %u cB after mute\n",
+                    level, cb);
+            hle_classic_volume_sync(cb);
+            mach_volume(cb, cb);
+        }
+        return;
+    }
     if (volume_poll_last == 0xffffffffu) { /* seed: do not override boot level */
         volume_poll_last = level;
         return;
@@ -6974,7 +7018,7 @@ void s5l8702_tick(uint64_t now_us) {
                         if (!count) count = 1u;
                         uint32_t swidth = 1u << ((c->ctl >> 18) & 3u);
                         if (swidth > 4u) swidth = 4u;
-                        s5l.audio_dma_due_us[w][ch] = due + dmac_audio_dur(c, count * swidth);
+                        s5l.audio_dma_due_us[w][ch] = due + dmac_audio_dur(w, ch, count * swidth);
                         s5l.audio_dma_armed[w][ch] = 1;
                     }
                 } else {
@@ -9043,9 +9087,8 @@ static int fm_audio_pipe_start(const char *capdev) {
 
 static void fm_audio_stop(void) {
     pid_t p[2];
-    int n = 0, was_pipe = fm_audio_pipe;
+    int n = 0;
 
-    fm_audio_pipe = 0;
     if (fm_audio_cap > 0) p[n++] = fm_audio_cap;
     if (fm_audio_play > 0) p[n++] = fm_audio_play;
     fm_audio_cap = 0;
@@ -9067,23 +9110,29 @@ static void fm_audio_stop(void) {
         (void)kill(p[i], SIGKILL);
         while (waitpid(p[i], NULL, 0) < 0 && errno == EINTR) { }
     }
-    if (was_pipe) i2s_set_external(0);
+    /* Release the PCM pipe only after arecord is dead so the two writers can
+     * never interleave and break 4-byte stereo frame alignment. */
+    if (fm_audio_pipe) {
+        fm_audio_pipe = 0;
+        i2s_set_external(0);
+    }
 }
+
+static int fm_audio_running(void);
 
 /* The 3.5 mm plug is the FM antenna and its removal is the Radio Remote
  * disconnecting: stop any guest relay still playing FM, whatever the guest
- * does. */
+ * does. Also reap a crashed arecord child while the plug is in so g_external
+ * never stays latched and silences guest playback. */
 static void fm_audio_guard(void) {
     if (fm_audio_cap <= 0 && fm_audio_play <= 0 && !fm_audio_pipe)
         return;
-    /* Reap a dead capture first even while the jack is present: otherwise
-     * g_external stays set and every guest sample is dropped forever. */
-    if (!fm_audio_running())
+    if (!dock_jack()) {
+        fm_audio_stop();
+        fprintf(stderr, "fm: audio relay off (jack out)\n");
         return;
-    if (dock_jack())
-        return;
-    fm_audio_stop();
-    fprintf(stderr, "fm: audio relay off (jack out)\n");
+    }
+    (void)fm_audio_running();
 }
 
 static int fm_audio_running(void) {
@@ -9284,6 +9333,193 @@ static int32_t radio_fm_rds(uint32_t reply_ptr, uint32_t reply_cap) {
     return 0;
 }
 
+static const char *s5l_env_or(const char *name, const char *fallback) {
+    const char *v = getenv(name);
+    return (v && *v) ? v : fallback;
+}
+
+/* Read first line of a small state file, stripping spaces/tabs/CR/LF. */
+static int s5l_read_first_trim(const char *path, char *out, size_t cap) {
+    char raw[256];
+    size_t j = 0;
+    if (!out || !cap) return -1;
+    out[0] = 0;
+    if (s5l_small_read(path, raw, sizeof raw) <= 0) return -1;
+    for (size_t i = 0; raw[i] && raw[i] != '\n' && j + 1 < cap; i++) {
+        if (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r') continue;
+        out[j++] = raw[i];
+    }
+    out[j] = 0;
+    return 0;
+}
+
+/* Parse /proc/asound/pcm (or PODIUM_ASOUND_PCM in tests) for an "FM Capture"
+ * PCM without forking `arecord -l`. Returns 1 and writes "plughw:C,D" on match. */
+static int fm_find_capture_pcm(char *out, size_t cap) {
+    const char *path = s5l_env_or("PODIUM_ASOUND_PCM", "/proc/asound/pcm");
+    FILE *f = fopen(path, "r");
+    char line[256];
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f)) {
+        if (!strstr(line, "FM Capture")) continue;
+        unsigned card = 0, dev = 0;
+        if (sscanf(line, "%u-%u:", &card, &dev) == 2) {
+            fclose(f);
+            snprintf(out, cap, "plughw:%u,%u", card, dev);
+            return 1;
+        }
+    }
+    fclose(f);
+    return 0;
+}
+
+/* Native zero-fork answer for op 49 (usb-cable-state), matching
+ * podium-radio-ctl:usb-cable-state. Keeps usb-sync-charge's 1 s poll from
+ * stalling guest audio DMA. */
+static int32_t radio_usb_cable_state_fast(uint32_t reply_ptr, uint32_t reply_cap) {
+    int ask = access(s5l_env_or("PODIUM_USB_CABLE_ASK", "/run/podium/usb-cable-ask"), F_OK) == 0 ? 1 : 0;
+    const char *pref = "guest";
+    if (access(s5l_env_or("PODIUM_USB_MTP_FILE", "/data/podium/usb-mtp"), F_OK) == 0)
+        pref = "mtp";
+    else if (access(s5l_env_or("PODIUM_USB_PREF_FILE", "/data/podium/usb-linux-disk"), F_OK) == 0)
+        pref = "linux";
+
+    char ans[64] = "", phase_buf[32] = "", prog_buf[32] = "";
+    (void)s5l_read_first_trim(s5l_env_or("PODIUM_USB_CABLE_ANSWER", "/run/podium/usb-cable-answer"),
+                              ans, sizeof ans);
+    (void)s5l_read_first_trim(s5l_env_or("PODIUM_USB_GUEST_PHASE", "/run/podium/usb-guest-phase"),
+                              phase_buf, sizeof phase_buf);
+    const char *phase = (!strcmp(phase_buf, "connected") || !strcmp(phase_buf, "syncing") ||
+                         !strcmp(phase_buf, "ejecting")) ? phase_buf : "idle";
+
+    int progress = 0;
+    if (s5l_read_first_trim(s5l_env_or("PODIUM_USB_GUEST_PROGRESS", "/run/podium/usb-guest-progress"),
+                            prog_buf, sizeof prog_buf) == 0 && prog_buf[0]) {
+        size_t len = strlen(prog_buf);
+        if (len <= 3u && strspn(prog_buf, "0123456789") == len) {
+            progress = atoi(prog_buf);
+            if (progress > 100) progress = 100;
+        }
+    }
+
+    int battery = -1;
+    char json[4096];
+    if (s5l_small_read(s5l_env_or("PODIUM_POWER_JSON", "/run/y2/power.json"),
+                       json, sizeof json) > 0) {
+        const char *p = strstr(json, "\"percent\"");
+        if (p) {
+            p += 9;
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            if (*p == ':') {
+                p++;
+                while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+                size_t d = strspn(p, "0123456789");
+                if (d > 0 && d <= 4u) {
+                    battery = atoi(p);
+                    if (battery > 100) battery = 100;
+                }
+            }
+        }
+    }
+
+    char out[256];
+    snprintf(out, sizeof out,
+             "ask\t%d\npref\t%s\nanswer\t%s\nphase\t%s\nprogress\t%d\nbattery\t%d\n",
+             ask, pref, ans, phase, progress, battery);
+    guest_reply(reply_ptr, reply_cap, out);
+    return 0;
+}
+
+/* Native zero-fork answer for op 46 (fm-state) in steady state, matching
+ * podium-radio-ctl:fm_state_print. Keeps y2-radio's 1.5 s poll from stalling
+ * guest audio DMA for 220-244 ms on every tick. Returns -1 when a reconcile
+ * or jack-removal power-down edge needs podium-radio-ctl once. */
+static int radio_fm_state_fast(uint32_t reply_ptr, uint32_t reply_cap, const char *ctl_tool) {
+    const char *acc_dir = s5l_env_or("PODIUM_ACCESSORY_DIR", "/data/podium/accessory");
+    const char *fm_sysfs = s5l_env_or("PODIUM_FM_SYSFS", "/sys/devices/platform/18070000.connectivity/fm");
+    const char *fm_mode_file = s5l_env_or("PODIUM_FM_MODE_FILE", "/data/podium/fm-mode");
+    const char *fm_cap_env = getenv("PODIUM_FM_CAPTURE");
+    char mode_raw[32] = "", guest_mode[32] = "", capdev[64] = "plughw:0,2";
+    char path[256], have[32] = "", pwr_buf[16] = "0", khz_buf[32] = "0";
+    struct stat st;
+
+    const char *mode = NULL;
+    if (s5l_read_first_trim(fm_mode_file, mode_raw, sizeof mode_raw) == 0 && mode_raw[0]) {
+        if (!strcmp(mode_raw, "off")) mode = "off";
+        else if (!strcmp(mode_raw, "on") || !strcmp(mode_raw, "native")) mode = "on";
+        else if (!strcmp(mode_raw, "alt") || !strcmp(mode_raw, "iridium")) mode = "alt";
+    }
+    if (!mode) {
+        const char *gm = getenv("PODIUM_MODE");
+        if (!gm || !*gm) {
+            (void)s5l_read_first_trim("/data/podium/mode", guest_mode, sizeof guest_mode);
+            gm = guest_mode;
+        }
+        mode = (!strcmp(gm, "rockbox") || !strncmp(gm, "rockbox:", 8)) ? "alt" : "on";
+    }
+
+    int jack = dock_jack();
+    int pcm_found = fm_find_capture_pcm(capdev, sizeof capdev);
+    int avail = 0;
+    if (fm_cap_env && *fm_cap_env) avail = 1;
+    if (!avail) {
+        snprintf(path, sizeof path, "%s/fm.pcm", acc_dir);
+        if (stat(path, &st) == 0 && st.st_size > 0) avail = 1;
+    }
+    snprintf(path, sizeof path, "%s/power", fm_sysfs);
+    int sysfs_power_exists = (access(path, F_OK) == 0);
+    if (sysfs_power_exists) avail = 1;
+    if (pcm_found) avail = 1;
+
+    int powered = 0;
+    if (avail && sysfs_power_exists) {
+        if (s5l_read_first_trim(path, pwr_buf, sizeof pwr_buf) == 0 && pwr_buf[0])
+            powered = !strcmp(pwr_buf, "1");
+        else
+            snprintf(pwr_buf, sizeof pwr_buf, "0");
+    }
+
+    /* Delegate once to podium-radio-ctl on an edge that mutates state:
+     * acc/fm attach/detach reconcile, or unplugging while tuner/relay is on. */
+    snprintf(path, sizeof path, "%s/fm", acc_dir);
+    (void)s5l_read_first_trim(path, have, sizeof have);
+    int want_on = (!strcmp(mode, "on") && jack && avail);
+    int reconcile_needed = want_on ? (strcmp(have, "on") != 0) : (strcmp(have, "off") != 0);
+    int unplug_needed = !jack && (powered || fm_audio_cap > 0 || fm_audio_play > 0 || fm_audio_pipe);
+    if ((reconcile_needed || unplug_needed) && ctl_tool && access(ctl_tool, X_OK) == 0)
+        return -1;
+
+    char out[1024];
+    int n = snprintf(out, sizeof out, "available\t%d\njack\t%d\nmode\t%s\n", avail, jack, mode);
+    if (n < 0) return -1;
+    if (avail) {
+        snprintf(path, sizeof path, "%s/frequency", fm_sysfs);
+        if (s5l_read_first_trim(path, khz_buf, sizeof khz_buf) != 0 || !khz_buf[0])
+            snprintf(khz_buf, sizeof khz_buf, "0");
+        n += snprintf(out + n, sizeof out - (size_t)n, "powered\t%s\nkhz\t%s\n",
+                      pwr_buf[0] ? pwr_buf : "0", khz_buf);
+        if (powered) {
+            char sig[128];
+            snprintf(path, sizeof path, "%s/signal", fm_sysfs);
+            if (s5l_small_read(path, sig, sizeof sig) > 0 && !strncmp(sig, "rssi_dbm=", 9)) {
+                sig[strcspn(sig, "\r\n")] = 0;
+                const char *dbm = sig + 9;
+                const char *sp = strchr(dbm, ' ');
+                const char *st_pos = strstr(sig, "stereo=");
+                if (sp && st_pos) {
+                    n += snprintf(out + n, sizeof out - (size_t)n,
+                                  "signal\t%.*s\nstereo\t%s\n",
+                                  (int)(sp - dbm), dbm, st_pos + 7);
+                }
+            }
+        }
+    }
+    snprintf(out + n, sizeof out - (size_t)n, "capture\t%s\n", capdev);
+    fm_rds_state_append(out, sizeof out);
+    guest_reply(reply_ptr, reply_cap, out);
+    return 0;
+}
+
 /* One operation of the data call that a program answers. */
 struct radio_cmd {
     const char *env, *tool;     /* the program: a test's own one, else this path */
@@ -9409,210 +9645,6 @@ static int32_t radio_job(uint32_t op, char *req, uint32_t reply_ptr, uint32_t re
     return 0;
 }
 
-/* ---- fast native answers for the two polls extensions run every second ----
- * y2-radio polls op 46 (fm-state) every 1.5 s and usb-sync-charge polls op 49
- * (usb-cable-state) every 1 s. Running podium-radio-ctl for each answer forks
- * a shell and blocks the single guest CPU thread for 100-240 ms, which makes
- * the guest's audio DMA underrun every time. Read the same state files here
- * instead; only a real reconcile edge (remote attach/detach, tuner power-down
- * after unplug) falls back to the helper. VPOD_RADIO_CTL overrides this path
- * for tests. */
-static void s5l_app(char *out, size_t cap, const char *fmt, ...) {
-    size_t n = strlen(out);
-    if (n + 1u >= cap) return;
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(out + n, cap - n, fmt, ap);
-    va_end(ap);
-}
-
-static void s5l_trim(char *s) {
-    size_t n = strlen(s);
-    while (n && (s[n - 1] == '\n' || s[n - 1] == '\r' || s[n - 1] == ' ' || s[n - 1] == '\t')) s[--n] = 0;
-    char *p = s;
-    while (*p == ' ' || *p == '\t') p++;
-    if (p != s) memmove(s, p, strlen(p) + 1u);
-}
-
-static int s5l_file_str(const char *path, char *buf, size_t cap) {
-    buf[0] = 0;
-    if (s5l_small_read(path, buf, cap) <= 0) return 0;
-    s5l_trim(buf);
-    return 1;
-}
-
-static int s5l_file_has(const char *path, const char *needle) {
-    FILE *f = fopen(path, "r");
-    char line[256];
-    int hit = 0;
-    if (!f) return 0;
-    while (fgets(line, sizeof line, f)) if (strstr(line, needle)) { hit = 1; break; }
-    fclose(f);
-    return hit;
-}
-
-static int s5l_fm_jack(void) {
-    const char *v = getenv("PODIUM_DOCK_JACK");
-    if (v && *v) return strcmp(v, "0") != 0;
-    const char *f = getenv("PODIUM_JACK_FILE");
-    char b[32];
-    if (!f || !*f) f = "/run/podium/headphones";
-    if (s5l_file_str(f, b, sizeof b)) {
-        if (!strcmp(b, "1")) return 1;
-        if (!strcmp(b, "0")) return 0;
-    }
-    if (s5l_file_str("/sys/class/switch/h2w/state", b, sizeof b)) {
-        char *end = NULL;
-        long n = strtol(b, &end, 0);
-        if (end && end != b) return (n & 2) != 0;
-    }
-    return 0;
-}
-
-static void s5l_fm_mode(char *out, size_t cap) {
-    const char *f = getenv("PODIUM_FM_MODE_FILE");
-    char b[32];
-    if (!f || !*f) f = "/data/podium/fm-mode";
-    if (s5l_file_str(f, b, sizeof b)) {
-        if (!strcmp(b, "off")) { snprintf(out, cap, "off"); return; }
-        if (!strcmp(b, "on") || !strcmp(b, "native")) { snprintf(out, cap, "on"); return; }
-        if (!strcmp(b, "alt") || !strcmp(b, "iridium")) { snprintf(out, cap, "alt"); return; }
-    }
-    f = getenv("PODIUM_MODE");
-    if (!f || !*f) f = "/data/podium/mode";
-    if (s5l_file_str(f, b, sizeof b) && !strncmp(b, "rockbox", 7)) snprintf(out, cap, "alt");
-    else snprintf(out, cap, "on");
-}
-
-static void s5l_fm_capture(char *out, size_t cap) {
-    FILE *f = fopen("/proc/asound/pcm", "r");
-    char line[256];
-    int card, dev;
-    snprintf(out, cap, "plughw:0,2");
-    if (!f) return;
-    while (fgets(line, sizeof line, f)) {
-        if (strstr(line, "FM Capture") && sscanf(line, "%d-%d:", &card, &dev) == 2) {
-            snprintf(out, cap, "plughw:%d,%d", card, dev);
-            break;
-        }
-    }
-    fclose(f);
-}
-
-/* 1 when the fast answer was produced; 0 asks the caller to run the helper
- * because the Radio Remote state has to be reconciled. */
-static int radio_fm_state_native(char *out, size_t cap) {
-    const char *acc = getenv("PODIUM_ACCESSORY_DIR");
-    const char *sys = getenv("PODIUM_FM_SYSFS");
-    const char *cap_env = getenv("PODIUM_FM_CAPTURE");
-    char path[512], mode[16], b[256];
-    int available = cap_env && *cap_env;
-    if (!acc || !*acc) acc = "/data/podium/accessory";
-    if (!sys || !*sys) sys = "/sys/devices/platform/18070000.connectivity/fm";
-    if (!available) {
-        struct stat st;
-        snprintf(path, sizeof path, "%s/fm.pcm", acc);
-        if (stat(path, &st) == 0 && st.st_size > 0) available = 1;
-    }
-    if (!available) {
-        snprintf(path, sizeof path, "%s/power", sys);
-        if (access(path, F_OK) == 0) available = 1;
-    }
-    if (!available) available = s5l_file_has("/proc/asound/pcm", "FM Capture");
-    int jack = s5l_fm_jack();
-    s5l_fm_mode(mode, sizeof mode);
-    int powered = 0, khz = 0;
-    if (available) {
-        snprintf(path, sizeof path, "%s/power", sys);
-        if (s5l_file_str(path, b, sizeof b)) powered = atoi(b) == 1;
-        snprintf(path, sizeof path, "%s/frequency", sys);
-        if (s5l_file_str(path, b, sizeof b)) khz = atoi(b);
-    }
-    snprintf(path, sizeof path, "%s/fm", acc);
-    s5l_file_str(path, b, sizeof b);
-    int remote_on = !strcmp(b, "on");
-    int desired = !strcmp(mode, "on") && jack && available;
-    if (desired != remote_on || (!jack && powered)) return 0;
-    out[0] = 0;
-    s5l_app(out, cap, "available\t%d\njack\t%d\nmode\t%s\n", available, jack, mode);
-    if (available) {
-        s5l_app(out, cap, "powered\t%d\nkhz\t%d\n", powered, khz);
-        if (powered == 1) {
-            snprintf(path, sizeof path, "%s/signal", sys);
-            if (s5l_file_str(path, b, sizeof b) && !strncmp(b, "rssi_dbm=", 9)) {
-                char *dbm = b + 9, *sp = strchr(dbm, ' ');
-                if (sp) *sp = 0;
-                char *st = strstr(b, "stereo=");
-                if (st) {
-                    st += 7;
-                    char *e = st;
-                    while (*e && !isspace((unsigned char)*e)) e++;
-                    *e = 0;
-                }
-                s5l_app(out, cap, "signal\t%s\nstereo\t%s\n", dbm, st ? st : "0");
-            }
-        }
-    }
-    char capdev[64];
-    s5l_fm_capture(capdev, sizeof capdev);
-    s5l_app(out, cap, "capture\t%s\n", capdev);
-    fm_rds_state_append(out, cap);
-    return 1;
-}
-
-static void radio_usb_state_native(char *out, size_t cap) {
-    const char *p;
-    char path[512], answer[32], phase[32], progress[16], json[4096];
-    p = getenv("PODIUM_USB_CABLE_ASK");
-    if (!p || !*p) p = "/run/podium/usb-cable-ask";
-    int ask = access(p, F_OK) == 0;
-    const char *pref = "guest";
-    p = getenv("PODIUM_USB_MTP_FILE");
-    if (!p || !*p) p = "/data/podium/usb-mtp";
-    if (access(p, F_OK) == 0) pref = "mtp";
-    else {
-        p = getenv("PODIUM_USB_PREF_FILE");
-        if (!p || !*p) p = "/data/podium/usb-linux-disk";
-        if (access(p, F_OK) == 0) pref = "linux";
-    }
-    p = getenv("PODIUM_USB_CABLE_ANSWER");
-    if (!p || !*p) p = "/run/podium/usb-cable-answer";
-    s5l_file_str(p, answer, sizeof answer);
-    p = getenv("PODIUM_USB_GUEST_PHASE");
-    if (!p || !*p) p = "/run/podium/usb-guest-phase";
-    s5l_file_str(p, phase, sizeof phase);
-    if (strcmp(phase, "connected") && strcmp(phase, "syncing") && strcmp(phase, "ejecting"))
-        snprintf(phase, sizeof phase, "idle");
-    p = getenv("PODIUM_USB_GUEST_PROGRESS");
-    if (!p || !*p) p = "/run/podium/usb-guest-progress";
-    s5l_file_str(p, progress, sizeof progress);
-    int prog = 0;
-    size_t plen = strlen(progress);
-    if (plen && plen <= 3) {
-        int digits = 1;
-        for (size_t i = 0; i < plen; i++) if (!isdigit((unsigned char)progress[i])) digits = 0;
-        if (digits) { prog = atoi(progress); if (prog > 100) prog = 100; }
-    }
-    int battery = -1;
-    p = getenv("PODIUM_POWER_JSON");
-    if (!p || !*p) p = "/run/y2/power.json";
-    if (s5l_small_read(p, json, sizeof json) > 0) {
-        const char *v = s5l_json_battery_field(json, "percent");
-        if (v) {
-            while (*v == ' ' || *v == '\t') v++;
-            if (*v >= '0' && *v <= '9') {
-                battery = atoi(v);
-                if (battery > 100) battery = 100;
-            }
-        }
-    }
-    snprintf(path, sizeof path, "%s", p);
-    (void)path;
-    out[0] = 0;
-    s5l_app(out, cap, "ask\t%d\npref\t%s\nanswer\t%s\nphase\t%s\nprogress\t%d\nbattery\t%d\n",
-            ask, pref, answer, phase, prog, battery);
-}
-
 int32_t s5l8702_radio_data(uint32_t block_addr) {
     uint32_t hdr[6] = { 0 };
     char req[1024] = "", out[8192] = "";
@@ -9649,14 +9681,14 @@ int32_t s5l8702_radio_data(uint32_t block_addr) {
     case 36: case 38: case 41: case 44: case 45:
         return -2;              /* longer than a menu may stand still: only as a job */
     }
-    const char *ctl = getenv("VPOD_RADIO_CTL");
-    if (!(ctl && *ctl)) {
-        int fast = 0;
-        if (op == 49) { radio_usb_state_native(out, sizeof out); fast = 1; }
-        else if (op == 46) fast = radio_fm_state_native(out, sizeof out);
-        if (fast) { guest_reply(reply_ptr, reply_cap, out); return 0; }
-    }
     if (radio_cmd(op, req, &c) != 0) return -2;
+    /* Answer periodic background polls (fm-state, usb-cable-state) natively in
+     * C when VPOD_RADIO_CTL is not overridden, avoiding 200+ ms synchronous
+     * shell/arecord forks on the guest CPU thread during audio playback. */
+    if ((op == 46 || op == 49) && (!c.env || !getenv(c.env) || !*getenv(c.env))) {
+        if (op == 49) return radio_usb_cable_state_fast(reply_ptr, reply_cap);
+        if (radio_fm_state_fast(reply_ptr, reply_cap, c.tool) == 0) return 0;
+    }
     /* Legacy 26 has no job reader. Persist only the request in this call;
      * 29/26 still streams the result to the guest through 30 and 32. */
     if (op == 26) {

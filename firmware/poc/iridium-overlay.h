@@ -8,8 +8,10 @@
  *
  * These helpers therefore gate only the host-side gestures:
  *
- *   - Menu + Select together opens the Quick Menu (Menu/Back plus Center in
- *     evdev).
+ *   - Menu/Back + Play/Pause opens the Quick Menu on both Y1 (no power
+ *     button) and Y2 (alongside Y2's 0.5 s Power hold).
+ *   - Menu + Select together also opens the Quick Menu (Menu/Back plus Center
+ *     in evdev) when opted out of Hold Power.
  *   - Left + Right + Play/Pause together toggles guest upscaling, so the
  *     native 320x240 frame can be observed and compared.
  *   - A guest hypercall may ask for the Quick Menu page.
@@ -103,7 +105,7 @@ static inline int iridium_overlay_chord_event(int hold_on, int is_menu,
     if (c->fired)
         return IRIDIUM_OVERLAY_NONE;
 
-    if (c->menu_down && c->select_down) {
+    if (c->menu_down && (c->select_down || c->play_down)) {
         c->fired = 1;
         return IRIDIUM_OVERLAY_MENU;
     }

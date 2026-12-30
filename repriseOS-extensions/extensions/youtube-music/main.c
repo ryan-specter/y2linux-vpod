@@ -1121,21 +1121,23 @@ static const struct rv_menu_entry entries[] = {
                   RV_ROW_ACTION(RV_TEXT(update_ipod_library), update_library_chosen)),
 };
 
-static const struct rv_hook hooks[] = {
-    RV_HOOK_FILTER(RV_RAW_SITE(0), app_on_list_event),
-};
+static void extension_unload(void)
+{
+    app_remove_list_hook();
+}
 
 static const struct rv_descriptor in_apps = {
     .size = sizeof in_apps,
     RV_SCREENS(screens),
-    RV_HOOKS(hooks),
     RV_ENTRIES(settings_entries),
+    .unload = extension_unload,
 };
 
 static const struct rv_descriptor in_extras = {
     .size = sizeof in_extras,
     RV_SCREENS(screens),
     RV_ENTRIES(entries),
+    .unload = extension_unload,
 };
 
 /* On a real iPod Classic: no menu row, no app package; keep the list hook so
@@ -1143,13 +1145,14 @@ static const struct rv_descriptor in_extras = {
 static const struct rv_descriptor off_host = {
     .size = sizeof off_host,
     RV_SCREENS(screens),
-    RV_HOOKS(hooks),
+    .unload = extension_unload,
 };
 
 const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
     self = handle;
     online_init(self);
+    app_install_list_hook(self);
     if (!host_init(handle))
         return &off_host;
     if (!app_list_there())
