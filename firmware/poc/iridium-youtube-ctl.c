@@ -242,6 +242,14 @@ static const char *state_dir(void)
     return (e && e[0]) ? e : STATE_DIR_DEFAULT;
 }
 
+/* Writable temporary directory: respects TMPDIR on macOS/Linux hosts, falls
+ * back to /tmp on the Y2 where TMPDIR is unset. */
+static const char *temp_dir(void)
+{
+    const char *e = getenv("TMPDIR");
+    return (e && e[0]) ? e : "/tmp";
+}
+
 /* Keep a second copy in .iridium-originals/Music/YTMusic so the library can
  * restore a download after a computer sync removes it. On by default; an
  * owner can turn it off so no extra copy is kept. */
@@ -769,7 +777,7 @@ static enum why http_download_stream(const char *url, const char *ua, const char
 
     long long off = 0;
     const char *tmp_chunk = unfinished[0];
-    snprintf(unfinished[0], sizeof(unfinished[0]), "/tmp/yt-part-%ld", (long)getpid());
+    snprintf(unfinished[0], sizeof(unfinished[0]), "%s/yt-part-%ld", temp_dir(), (long)getpid());
     say_download(0, expected_len);
 
     for (int iter = 0; iter < 128; iter++) {
@@ -2599,8 +2607,8 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
         return say_why(why);
 
     const char *tmp_audio = unfinished[1], *tmp_img = unfinished[2];
-    snprintf(unfinished[1], sizeof(unfinished[1]), "/tmp/yt-aud-%ld.m4a", (long)getpid());
-    snprintf(unfinished[2], sizeof(unfinished[2]), "/tmp/yt-img-%ld.jpg", (long)getpid());
+    snprintf(unfinished[1], sizeof(unfinished[1]), "%s/yt-aud-%ld.m4a", temp_dir(), (long)getpid());
+    snprintf(unfinished[2], sizeof(unfinished[2]), "%s/yt-img-%ld.jpg", temp_dir(), (long)getpid());
     signal(SIGTERM, stopped);
     why = http_download_stream(stream_url, stream_ua, tmp_audio, content_len);
     if (why == WHY_STOPPED) {           /* an address runs out: ask for a new one, once */
@@ -2661,7 +2669,12 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
 
     if (!out) {
         char mount[512] = "";
-        FILE *lib = popen(LIBRARY_TOOL " deliver", "r");
+        const char *lib_bin = getenv("IRIDIUM_YT_LIB");
+        if (!lib_bin || !*lib_bin) lib_bin = getenv("VPOD_LIBRARY_CTL");
+        if (!lib_bin || !*lib_bin) lib_bin = LIBRARY_TOOL;
+        char cmd[512];
+        snprintf(cmd, sizeof cmd, "%s deliver", lib_bin);
+        FILE *lib = popen(cmd, "r");
         if (lib) {
             if (!fgets(mount, sizeof mount, lib)) mount[0] = 0;
             if (pclose(lib) != 0) mount[0] = 0;

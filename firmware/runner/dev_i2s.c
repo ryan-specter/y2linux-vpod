@@ -183,6 +183,10 @@ void i2s_set_volume(uint32_t left_cb, uint32_t right_cb) {
     apply_volume();
 }
 
+int i2s_volume_muted(void) {
+    return g_gain_q16[0] == 0u && g_gain_q16[1] == 0u;
+}
+
 /* Hand the audio pipe to an external source (the FM capture relay) or take
  * it back. The guest keeps running its own I2S/DMA code; its samples, and
  * any pending click, are dropped while the pipe belongs to the relay. */
@@ -328,6 +332,10 @@ static void volume_apply(int16_t *pcm, uint32_t frames) {
 static int g_music_playing;
 static uint64_t g_silent_frames;
 
+int i2s_guest_playing(void) {
+    return g_music_playing;
+}
+
 static void note_playback(const void *pcm, uint32_t len) {
     const int16_t *s = pcm;
     uint32_t frames = len / 4;
@@ -423,6 +431,9 @@ static void direct_flush(void) {
 void i2s_reset(void) {
     memset(&i2s, 0, sizeof i2s);
     g_direct_n = 0;
+    g_external = 0;
+    g_music_playing = 0;
+    g_silent_frames = 0;
     g_vol_cb[0] = g_vol_cb[1] = 0;
     g_gain_q16[0] = g_gain_q16[1] = 65536u;
     /* A reset ends whatever the guest was recording: drop the cached
