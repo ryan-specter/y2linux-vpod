@@ -1,6 +1,6 @@
 # vPod for Android
 
-Full-screen Android host for the shared iPod Classic machine (`firmware/runner`),
+Adaptive Android host for the shared iPod Classic machine (`firmware/runner`),
 built as a dual-ABI APK (`arm64-v8a` + `armeabi-v7a`) without Gradle.
 
 ## Build and install
@@ -14,53 +14,77 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 ./platform/android/build.sh
 ```
 
-Output: `platform/android/.build/vpod-debug.apk` containing:
+Output: `platform/android/.build/vpod-debug.apk` (bundled sideload build with
+RepriseOS + OSOS + extensions) containing:
 - `lib/arm64-v8a/libvpodrunner.so` (portable interpreter)
 - `lib/armeabi-v7a/libvpodrunner.so` (`-DVPOD_HOST_INTERP` W^X-safe interpreter)
 
-## Controls & compact keyboard devices
+## Adaptive form factors & controls
 
-Designed for both standard touchscreens and compact/keyboard phones (Clicks
-Communicator, Unihertz Titan 2, Titan 2 Elite):
+- **Portrait / tall phones (`h / w >= 1.38`):** skeumorphic anodized iPod
+  Classic fascia (light/dark material) with crisp 320x240 display on top,
+  interactive on-screen Click Wheel below (circular drag `@xx`/`&`, ring sector
+  taps `MENU`/Prev/Next/Play, recessed center Select, Hold switch), and sleek
+  top-right `Controls` pill.
+- **Square / compact screens (`h / w < 1.38` — Unihertz Titan 2 / Titan 2 Elite,
+  Titan Pocket, BlackBerry Passport, Zinwa Q25, Clicks Communicator, Ikko Mind
+  One, closed Galaxy Z Flip 7 / Moto Razr 60 Ultra):** maximized 4:3 320x240
+  guest panel + subtle AssistiveTouch-like circular button (tap for Controls,
+  long-press for Menu) + anywhere-on-screen circular touch scrollwheel.
+- **Unihertz Titan 2 / Titan 2 Elite "Scroll and Click":** Unihertz's Scroll
+  Assistant projects capacitive QWERTY drags onto the lower-middle screen
+  (`Y_screen = Y_touchpad + 360px` on 1440-height displays). `VpodView` uses an
+  adaptive dynamic circle center for small/medium/large radii with tight
+  dead-zone (`5dp`) and path-length tap guard so small keyboard thumb circles
+  scroll smoothly without phantom taps, paired with a low-alpha thin hairline
+  cue offset away from the fingertip.
+- **Legacy 240p (`minDim <= 240`):** unscaled 1:1 320x240 panel, zero chrome,
+  full-screen wheel.
+- **Hardware keyboards:** `W/A/S/D`, arrows, Enter, Space, Backspace/Escape,
+  volume up/down, media play/pause; unassigned physical keys outside reserved
+  system/modifier keys act as **OK/Select**. Android Back button/swipe sends
+  Menu/Back (`M`/`m`).
 
-- Circular drag anywhere on the screen: wheel detents (`e`/`q`).
-- Single tap anywhere: center Select (`\n`/`0`).
-- Capacitive keyboard / trackpad / mouse omnidirectional scroll
-  (`AXIS_VSCROLL`, `AXIS_HSCROLL`, `AXIS_RELATIVE_X`/`Y`): wheel detents.
-- Hardware keyboard: `W/A/S/D`, arrows, Enter, Space, Backspace/Escape, volume
-  up/down, media play/pause. Unassigned physical keypresses outside reserved
-  system/modifier keys act as **OK/Select**.
-- Android Back button or Back swipe: Menu/Back (`M`/`m`).
+## MediaSession, Android Auto / CarPlay & Backlight
 
-## Host features
+- `MediaSession` routes lock-screen, notification, headset, Bluetooth, and head
+  unit Play/Pause, Next, and Previous controls onto the guest Mikey Remote path.
+- Android Auto / CarPlay full head-unit integration follows the simulated iPod
+  Classic dock broker contract in `docs/PLATFORMS.md` (not yet implemented as a
+  separate `MediaBrowserService` on Android).
+- `EVENT_BACKLIGHT` controls `WindowManager.LayoutParams.screenBrightness` on
+  phones; non-phone hosts stay at 100% and show a low-backlight hint (`<= 8/32`).
+- `AudioTrack` plays stereo 16-bit LE PCM from `audio.fifo`, updating sample
+  rate and gain live from `IPE1` events.
+- MediaTek Android 17 vendor `HandlerThread` priority `SecurityException`s
+  (`Cannot set priority to -2`, e.g. `FramePolicy`) are caught in `MainActivity`
+  before process termination, and Android builds skip fixed low-address
+  `MAP_FIXED`/`PROT_EXEC` page-0 mappings in `s5l8702.c`.
 
-- Top-right `vPod` pill opens controls:
-  - System selector: **RepriseOS** (default), **Rockbox**, plus auto-detected
-    `osos.bin`, `podbox.bin`, `rockpod.bin`.
-  - Emulation mode toggle: **Performance** (augmented, default,
-    `VPOD_CLASSIC_RAM_MB=96`) vs **Accurate** (`VPOD_CLASSIC_RAM_MB=64`).
-  - Media folder / SAF sync hook (`ACTION_OPEN_DOCUMENT_TREE` on API 21+,
-    `SyncDrop` directory fallback on older APIs).
-  - Portable host extension bridges: **YouTube Music** (`iridium-youtube-ctl`)
-    and **Get More** (`iridium-extension-catalog`). Absent hardware (FM radio,
-    raw USB gadget) stays inactive via `nativeGetCapabilities()`.
-- `AudioTrack` stereo 16-bit LE PCM output driven by `audio.fifo`, updating
-  sample rate and gain from `IPE1` events (`EVENT_AUDIO_RATE`, `EVENT_VOLUME`).
+## Engine & live verification (2026-12-30)
 
-## Minimum SDK / ABI constraints
-
-- **Built here:** `minSdkVersion="21"` (Android 5.0+) for both `arm64-v8a` and
-  `armeabi-v7a`. NDK r26 (`26.1.10909125`) dropped pre-API-21 sysroots.
-- **Android 4.2 (API 17) / 4.0–4.4 (API 14–19):** requires an older NDK (r16b or
-  r17c) with `armeabi-v7a` GCC/Clang sysroots and `-DVPOD_HOST_INTERP` plus
-  avoiding API 19+/21+ calls (already guarded in `MainActivity.java`).
-- **Legacy rooted Android 2.x (API 8–10):** requires NDK r10e (last GCC/API-8
-  sysroot), Dalvik-safe Java 6 bytecode, `AudioTrack` deprecated constructor, and
-  omitting `SYSTEM_UI_FLAG_*`. Not built here because those legacy toolchains are
-  not installed on this host.
-
-## Engine
-
-Both `arm64-v8a` and `armeabi-v7a` currently use the portable interpreter
-(`interp.c`, `-DVPOD_HOST_INTERP` on armv7) so untrusted Android app sandboxes
-do not fail on W^X / `MAP_FIXED` low-address rules.
+- **`arm64-v8a`:** Native **ARM64 dynamic recompiler (`jit_arm64.c`)** via
+  RWX / `mprotect` W^X with automatic `-1` fallback to `interp_run()`.
+- **`armeabi-v7a`:** Portable interpreter (`-DVPOD_HOST_INTERP`) for Android
+  W^X safety.
+- **Verified live on Unihertz Titan 2 (Android 17 / API 37, `1076x1200`):**
+  - Dual-ABI sideload APK (`arm64-v8a` + `armeabi-v7a`, bundled `reprise.bin`,
+    `osos.bin`, `rockbox.bin`, `rockpod.bin`, `classic-rsrc.img`, `extensions/`)
+    built and signed (`apksigner` v1/v2/v3 = true).
+  - MediaTek `FramePolicy` `SecurityException: Cannot set priority to -2` caught
+    and swallowed cleanly (`W vPod: Swallowed vendor thread priority exception`).
+  - `cpu: host ARM64 JIT (performance mode, budget=4096)` ran live (`99.96%` JIT,
+    879M+ instructions, `presents 10 -> 11`, `bl=13`, real `screenBrightness`
+    `0.40625`, `audio: guest now playing`, `vdisk` 603 MB / 400 MB free).
+  - Live screenshot confirmed RepriseOS Settings (`400 MB Free`, full Helvetica
+    fonts, subtle top-right AssistiveTouch disc, subtle offset hairline cue,
+    zero `OS PANIC`, zero app crash).
+- **Verified live on Android 14 API 34 arm64 emulator (`emulator-5554`):**
+  - ARM64 JIT booted RepriseOS to Language / Welcome screen in ~4 s and entered
+    Main Menu (`Music`, `Videos`, `Photos`, `Podcasts`, `Extras`, `Voice Memos`,
+    `Settings`, `Shuffle Songs`) inside the anodized portrait Classic fascia
+    with transparent center Select annulus cutout.
+- **Not verified live:** `armeabi-v7a` physical device boot, interactive
+  YouTube Music OAuth / Get More `.rvx` download over device network,
+  Bluetooth/headset `MediaSession` hardware buttons, and Android 4.2 / 2.x
+  legacy NDK builds.

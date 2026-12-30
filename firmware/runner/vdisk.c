@@ -28,12 +28,15 @@
 #define _GNU_SOURCE
 #include "vdisk.h"
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -64,13 +67,52 @@ struct node {
     uint8_t *dir;               /* a folder: its entries, nclusters clusters */
 };
 
-struct run { uint32_t first, n; struct node *node; };
+struct run {
+    uint32_t first, n;
+    struct node *node;                      /* data source for the cluster run */
+    uint64_t host_off;                      /* byte offset in node->host for this run */
+};
+
+/* A write overlay extent. Extents are sorted by lba and never overlap. The
+ * bytes live in a temporary file, so writing a large library through guest
+ * ATA does not grow RAM without bound. */
+struct ov_extent { uint64_t lba; uint32_t n; uint64_t off; };
+
+/* A node of the current FAT32 directory tree, parsed from the volume (base
+ * layout plus the guest's overlay). Used to sync host files and to rebuild
+ * the live cluster map after a flush. */
+struct fnode {
+    char *name;
+    char *path;                             /* relative path with '/', root = "" */
+    char *host;                             /* host path under vd.root (files and dirs) */
+    int is_dir;
+    uint32_t first, nclusters;
+    uint64_t size;
+    uint32_t chain_hash;                    /* cluster chain fingerprint */
+    int hosted;                             /* this path came from the host folder */
+    struct fnode *parent, *child, *next;
+};
+
+/* Cluster runs serving regular files after a flush, plus the synthetic nodes
+ * they point at. Rebuilt together on every successful flush. */
+struct live_node { struct node node; };
+
+static struct fnode *snap_from_base(struct node *n, const char *path, const char *root);
+static void snaptree_free(struct fnode *n);
+static int flush_live(void);
+static void vdisk_base_read(uint64_t lba, uint32_t n, uint8_t *buf);
 
 static struct {
     int active;
+    int live;                               /* 1: host folder receives guest writes */
+    int dirty;                              /* 1: overlay has sectors since last flush */
+    int data_dirty;                         /* 1: volume data region wrote since flush */
     uint64_t sectors;
     int fw_fd;
     uint32_t fw_sectors;
+    uint32_t lsec, lsec_ratio;              /* logical block bytes (512 or 4096) and /512 ratio */
+    uint32_t fw_lba, inner_mbr_lba, part_lba; /* ATA 512B LBA offsets */
+    uint32_t vol_lsecs, fat_lsecs;          /* FAT32 counts in logical sectors */
     uint32_t vol_sectors, spc, fat_sectors, clusters;
     uint32_t alloc_end, bad_end;            /* clusters [alloc_end, bad_end) are bad */
     struct node *root;
@@ -79,9 +121,21 @@ static struct {
     uint32_t layout, serial;
     struct { struct node *node; int fd; unsigned age; } fds[FD_CACHE];
     unsigned age;
-} vd = { .fw_fd = -1 };
+    /* write overlay */
+    int ov_fd;
+    char *ov_path;
+    uint64_t ov_end;
+    struct ov_extent *ov;
+    uint32_t nov, ov_cap;
+    /* snapshot of the volume tree last synced to the folder */
+    struct fnode *snap;
+    struct node **live_nodes;
+    uint32_t nlive_nodes, live_nodes_cap;
+    const char *root_path;
+} vd = { .fw_fd = -1, .ov_fd = -1 };
 
-static uint32_t cluster_bytes(void) { return vd.spc * SECTOR; }
+static uint32_t cluster_bytes(void) { return vd.spc * vd.lsec; }
+static uint32_t cluster_sectors(void) { return vd.spc * vd.lsec_ratio; }
 
 /* ---------- the tree ---------- */
 
@@ -285,6 +339,7 @@ static int add_run(struct node *n) {
     vd.runs[vd.nruns].first = n->first;
     vd.runs[vd.nruns].n = n->nclusters;
     vd.runs[vd.nruns].node = n;
+    vd.runs[vd.nruns].host_off = 0;
     vd.nruns++;
     return 0;
 }
@@ -442,25 +497,45 @@ static uint32_t hash_tree(uint32_t h, const struct node *n) {
 /* the cluster size: the largest that still gives a FAT32 volume */
 static int geometry(void) {
     static const uint32_t spcs[] = { 64, 32, 16, 8, 4, 2, 1 };
-    if (vd.sectors <= PART_LBA + RESERVED + 1024) return -1;
-    vd.vol_sectors = (uint32_t)(vd.sectors - PART_LBA < 0xffffffffu ? vd.sectors - PART_LBA : 0xffffffffu);
+    uint32_t rsv_sec = RESERVED * vd.lsec_ratio;
+    if (vd.sectors <= vd.part_lba + rsv_sec + 1024u * vd.lsec_ratio) return -1;
+    uint64_t avail_lsecs = (vd.sectors - vd.part_lba) / vd.lsec_ratio;
+    vd.vol_lsecs = (uint32_t)(avail_lsecs < 0xffffffffu ? avail_lsecs : 0xffffffffu);
+    vd.vol_sectors = vd.vol_lsecs * vd.lsec_ratio;
     for (unsigned i = 0; i < sizeof spcs / sizeof spcs[0]; i++) {
         uint32_t spc = spcs[i], fs = 1;
         for (;;) {
-            uint32_t data = vd.vol_sectors - RESERVED - NFATS * fs;
-            uint32_t need = (uint32_t)(((uint64_t)data / spc + 2) * 4 + SECTOR - 1) / SECTOR;
+            if (vd.vol_lsecs <= RESERVED + NFATS * fs) { fs = vd.vol_lsecs; break; }
+            uint32_t data = vd.vol_lsecs - RESERVED - NFATS * fs;
+            uint32_t need = (uint32_t)(((uint64_t)data / spc + 2) * 4 + vd.lsec - 1) / vd.lsec;
             if (need <= fs) break;
             fs = need;
         }
-        uint32_t clusters = (vd.vol_sectors - RESERVED - NFATS * fs) / spc;
+        if (vd.vol_lsecs <= RESERVED + NFATS * fs) continue;
+        uint32_t clusters = (vd.vol_lsecs - RESERVED - NFATS * fs) / spc;
         if (clusters >= MIN_CLUSTERS + 16 && clusters < 0x0ffffff0u) {
             vd.spc = spc;
-            vd.fat_sectors = fs;
+            vd.fat_lsecs = fs;
+            vd.fat_sectors = fs * vd.lsec_ratio;
             vd.clusters = clusters;
             return 0;
         }
     }
     return -1;
+}
+
+static int fw_is_classic_4k(int fd) {
+    const char *ss = getenv("VDISK_SECTOR_SIZE");
+    if (ss && atoi(ss) == 4096) return 1;
+    const char *m = getenv("VPOD_MACHINE");
+    if (m && strcmp(m, "classic") == 0) return 1;
+    if (fd >= 0) {
+        uint8_t mag[4];
+        if (pread(fd, mag, 4, 0x100) == 4 &&
+            mag[0] == ']' && mag[1] == 'i' && mag[2] == 'h' && mag[3] == '[')
+            return 1;
+    }
+    return 0;
 }
 
 int vdisk_open(const struct vdisk_config *cfg) {
@@ -479,7 +554,26 @@ int vdisk_open(const struct vdisk_config *cfg) {
         }
         vd.fw_sectors = 0;
     }
-    if (FW_LBA + vd.fw_sectors > PART_LBA || geometry()) goto fail;
+    if (fw_is_classic_4k(vd.fw_fd)) {
+        vd.lsec = 4096u;
+        vd.lsec_ratio = 8u;
+        vd.fw_lba = FW_LBA * 8u;
+        uint32_t fw_blocks = (vd.fw_sectors + 7u) / 8u;
+        vd.inner_mbr_lba = (FW_LBA + fw_blocks) * 8u;
+        vd.part_lba = (FW_LBA + fw_blocks + 1u) * 8u;
+        /* Classic FAT32 with 4096B sectors requires >= 65536 clusters (~256 MiB);
+         * ensure the data volume has at least 512 MiB (131072 4K blocks) after fw. */
+        uint64_t min_total = (uint64_t)vd.part_lba + 131072ull * 8ull;
+        if (vd.sectors < min_total) vd.sectors = min_total;
+    } else {
+        vd.lsec = SECTOR;
+        vd.lsec_ratio = 1u;
+        vd.fw_lba = FW_LBA;
+        vd.inner_mbr_lba = 0;
+        vd.part_lba = PART_LBA;
+        if (vd.fw_lba + vd.fw_sectors > vd.part_lba) goto fail;
+    }
+    if (geometry()) goto fail;
     vd.root = node_new(NULL, NULL, 1);
     if (!vd.root) goto fail;
     scan(cfg->root, vd.root);
@@ -502,6 +596,9 @@ int vdisk_open(const struct vdisk_config *cfg) {
     h = fnv(h, &vd.fw_sectors, sizeof vd.fw_sectors);
     vd.layout = hash_tree(h, vd.root);
     vd.serial = vd.layout ^ 0x1234abcdu;
+    vd.live = getenv("VDISK_READONLY") == NULL;
+    vd.root_path = cfg->root ? strdup(cfg->root) : NULL;
+    vd.snap = snap_from_base(vd.root, "", cfg->root);
     vd.active = 1;
     return 0;
 fail:
@@ -510,17 +607,32 @@ fail:
 }
 
 void vdisk_close(void) {
+    if (vd.active && vd.live && vd.dirty) vdisk_flush();
     for (int i = 0; i < FD_CACHE; i++) if (vd.fds[i].node && vd.fds[i].fd >= 0) close(vd.fds[i].fd);
     if (vd.fw_fd >= 0) close(vd.fw_fd);
+    if (vd.ov_fd >= 0) close(vd.ov_fd);
+    if (vd.ov_path) unlink(vd.ov_path);
+    free(vd.ov_path);
+    free(vd.ov);
+    snaptree_free(vd.snap);
+    for (uint32_t i = 0; i < vd.nlive_nodes; i++) {
+        free(vd.live_nodes[i]->host);
+        free(vd.live_nodes[i]);
+    }
+    free(vd.live_nodes);
+    free((char *)vd.root_path);
     node_free(vd.root);
     free(vd.runs);
     memset(&vd, 0, sizeof vd);
     vd.fw_fd = -1;
+    vd.ov_fd = -1;
 }
 
 int vdisk_active(void) { return vd.active; }
 uint64_t vdisk_sectors(void) { return vd.active ? vd.sectors : 0; }
 uint32_t vdisk_layout_id(void) { return vd.layout; }
+int vdisk_live(void) { return vd.active && vd.live; }
+int vdisk_dirty(void) { return vd.dirty; }
 
 /* ---------- reads ---------- */
 
@@ -539,10 +651,17 @@ static int host_fd(struct node *n) {
 
 static void read_mbr(uint8_t *s) {
     put32(s + 0x1be + 8, FW_LBA);
-    put32(s + 0x1be + 12, vd.fw_sectors);               /* type 0: the firmware */
+    put32(s + 0x1be + 12, (vd.fw_sectors + vd.lsec_ratio - 1u) / vd.lsec_ratio); /* type 0: firmware */
     s[0x1ce + 4] = 0x0b;
-    put32(s + 0x1ce + 8, PART_LBA);
-    put32(s + 0x1ce + 12, vd.vol_sectors);
+    put32(s + 0x1ce + 8, vd.part_lba / vd.lsec_ratio);
+    put32(s + 0x1ce + 12, vd.vol_lsecs);
+    s[510] = 0x55; s[511] = 0xaa;
+}
+
+static void read_inner_mbr(uint8_t *s) {
+    s[0x1be + 4] = 0x0b;
+    put32(s + 0x1be + 8, 1u);
+    put32(s + 0x1be + 12, vd.vol_lsecs);
     s[510] = 0x55; s[511] = 0xaa;
 }
 
@@ -550,16 +669,16 @@ static void read_boot(uint8_t *s) {
     static const uint8_t jump[3] = { 0xeb, 0x58, 0x90 };
     memcpy(s, jump, 3);
     memcpy(s + 3, "MSDOS5.0", 8);
-    put16(s + 11, SECTOR);
+    put16(s + 11, (uint16_t)vd.lsec);
     s[13] = (uint8_t)vd.spc;
     put16(s + 14, RESERVED);
     s[16] = NFATS;
     s[21] = 0xf8;
     put16(s + 24, 63);
     put16(s + 26, 255);
-    put32(s + 28, PART_LBA);
-    put32(s + 32, vd.vol_sectors);
-    put32(s + 36, vd.fat_sectors);
+    put32(s + 28, vd.part_lba / vd.lsec_ratio);
+    put32(s + 32, vd.vol_lsecs);
+    put32(s + 36, vd.fat_lsecs);
     put32(s + 44, 2);                                   /* the root folder */
     put16(s + 48, FSINFO_SECTOR);
     put16(s + 50, BACKUP_SECTOR);
@@ -580,27 +699,32 @@ static void read_fsinfo(uint8_t *s) {
     put32(s + 508, 0xaa550000u);
 }
 
-/* one sector of the volume: v is the sector in the partition */
+/* one 512-byte ATA sector of the volume: v is the 512B sector offset from vd.part_lba */
 static void read_volume(uint32_t v, uint8_t *s) {
-    if (v < RESERVED) {
-        uint32_t r = v >= BACKUP_SECTOR ? v - BACKUP_SECTOR : v;
-        if (r == 0) read_boot(s);
-        else if (r == FSINFO_SECTOR) read_fsinfo(s);
+    uint32_t ls = v / vd.lsec_ratio;
+    uint32_t sub = v % vd.lsec_ratio;
+    if (ls < RESERVED) {
+        uint32_t r = ls >= BACKUP_SECTOR ? ls - BACKUP_SECTOR : ls;
+        if (sub == 0) {
+            if (r == 0) read_boot(s);
+            else if (r == FSINFO_SECTOR) read_fsinfo(s);
+        }
         return;
     }
-    uint32_t f = v - RESERVED;
-    if (f < NFATS * vd.fat_sectors) {
-        uint32_t c0 = (f % vd.fat_sectors) * (SECTOR / 4);
+    uint32_t fls = ls - RESERVED;
+    if (fls < NFATS * vd.fat_lsecs) {
+        uint32_t byte_off = (fls % vd.fat_lsecs) * vd.lsec + sub * SECTOR;
+        uint32_t c0 = byte_off / 4u;
         for (uint32_t i = 0; i < SECTOR / 4; i++)
             if (c0 + i < vd.clusters + 2) put32(s + 4 * i, fat_entry(c0 + i));
         return;
     }
-    uint32_t d = f - NFATS * vd.fat_sectors;
-    uint32_t c = d / vd.spc + 2;
-    if (c >= vd.alloc_end) return;
+    uint64_t d_byte = (uint64_t)(fls - NFATS * vd.fat_lsecs) * vd.lsec + (uint64_t)sub * SECTOR;
+    uint32_t cb = cluster_bytes();
+    uint32_t c = (uint32_t)(d_byte / cb) + 2;
     struct run *r = find_run(c);
     if (!r) return;
-    uint64_t off = (uint64_t)(c - r->first) * cluster_bytes() + (uint64_t)(d % vd.spc) * SECTOR;
+    uint64_t off = r->host_off + (uint64_t)(c - r->first) * cb + (d_byte % cb);
     struct node *n = r->node;
     if (n->is_dir) { memcpy(s, n->dir + off, SECTOR); return; }
     if (off >= n->size) return;
@@ -608,34 +732,24 @@ static void read_volume(uint32_t v, uint8_t *s) {
     if (fd >= 0 && pread(fd, s, SECTOR, (off_t)off) < 0) memset(s, 0, SECTOR);
 }
 
-/* Serve a whole read from one file when all of it lies in one contiguous
- * cluster run: one pread instead of one per sector. A tag database build
- * reads every file in the library, and the per-sector path made that tens of
- * thousands of syscalls per track; this path is what makes the library
- * reachable at the rate the card allows.
- * Inputs: v is the first sector in the volume, n the count, buf the buffer.
- * Returns 1 when the whole request was served, 0 when the caller must fall
- * back to the per-sector path. */
 static int read_volume_run(uint32_t v, uint32_t n, uint8_t *buf) {
-    if (v < RESERVED) return 0;                         /* boot sector and FSInfo: synthesised */
-    uint32_t f = v - RESERVED;
-    if (f < NFATS * vd.fat_sectors) return 0;            /* the FAT: synthesised */
-    uint32_t d = f - NFATS * vd.fat_sectors;
-    uint32_t c = d / vd.spc + 2;
-    if (c >= vd.alloc_end) return 0;
+    uint32_t data_v0 = (RESERVED + NFATS * vd.fat_lsecs) * vd.lsec_ratio;
+    if (v < data_v0) return 0;
+    uint64_t d_byte = (uint64_t)(v - data_v0) * SECTOR;
+    uint32_t cb = cluster_bytes();
+    uint32_t c = (uint32_t)(d_byte / cb) + 2;
     struct run *r = find_run(c);
     if (!r) return 0;
-    uint64_t off = (uint64_t)(c - r->first) * cluster_bytes() + (uint64_t)(d % vd.spc) * SECTOR;
+    uint64_t rel = (uint64_t)(c - r->first) * cb + (d_byte % cb);
+    uint64_t off = r->host_off + rel;
     uint64_t bytes = (uint64_t)n * SECTOR;
     if (bytes == 0) return 1;
-    /* The last byte must still be in this run: a read that crosses into the
-     * next file would return that file's data. */
-    uint32_t last = r->first + (uint32_t)((off + bytes - 1) / cluster_bytes());
+    uint32_t last = r->first + (uint32_t)((rel + bytes - 1) / cb);
     if (last >= r->first + r->n) return 0;
     struct node *node = r->node;
     if (node->is_dir) {
-        if (off + bytes > (uint64_t)node->nclusters * cluster_bytes()) return 0;
-        memcpy(buf, node->dir + off, (size_t)bytes);
+        if (rel + bytes > (uint64_t)node->nclusters * cb) return 0;
+        memcpy(buf, node->dir + rel, (size_t)bytes);
         return 1;
     }
     if (off + bytes > node->size) return 0;
@@ -644,25 +758,854 @@ static int read_volume_run(uint32_t v, uint32_t n, uint8_t *buf) {
     return pread(fd, buf, (size_t)bytes, (off_t)off) == (ssize_t)bytes;
 }
 
+/* ---------- write overlay ---------- */
+
+static int pwrite_all(int fd, const void *buf, size_t len, uint64_t off) {
+    const uint8_t *p = buf;
+    while (len) {
+        ssize_t n = pwrite(fd, p, len, (off_t)off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        p += n; off += (uint64_t)n; len -= (size_t)n;
+    }
+    return 0;
+}
+
+static int pread_all(int fd, void *buf, size_t len, uint64_t off) {
+    uint8_t *p = buf;
+    while (len) {
+        ssize_t n = pread(fd, p, len, (off_t)off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        p += n; off += (uint64_t)n; len -= (size_t)n;
+    }
+    return 0;
+}
+
+static int ov_new_tmp(void) {
+    const char *dir = getenv("RUNNER_TMP");
+    if (!dir || !*dir) dir = getenv("TMPDIR");
+    if (!dir || !*dir) dir = "/tmp";
+    char tpl[PATH_MAX];
+    if (snprintf(tpl, sizeof tpl, "%s/vdisk-write-XXXXXX", dir) >= (int)sizeof tpl) return -1;
+    int fd = mkstemp(tpl);
+    if (fd < 0) {
+        const char *alt = "/tmp";
+        if (snprintf(tpl, sizeof tpl, "%s/vdisk-write-XXXXXX", alt) >= (int)sizeof tpl) return -1;
+        fd = mkstemp(tpl);
+    }
+    if (fd >= 0) unlink(tpl);
+    return fd;
+}
+
+static int ov_ensure(void) {
+    if (vd.ov_fd >= 0) return 0;
+    vd.ov_fd = ov_new_tmp();
+    return vd.ov_fd < 0 ? -1 : 0;
+}
+
+static uint64_t ov_append(const uint8_t *data, size_t len) {
+    if (ov_ensure()) return UINT64_MAX;
+    uint64_t off = vd.ov_end;
+    if (pwrite_all(vd.ov_fd, data, len, off)) return UINT64_MAX;
+    vd.ov_end += len;
+    return off;
+}
+
+static int ov_cmp(const void *a, const void *b) {
+    const struct ov_extent *x = a, *y = b;
+    return x->lba < y->lba ? -1 : x->lba > y->lba ? 1 : 0;
+}
+
+static int ov_replace(uint64_t lba, uint32_t n, const uint8_t *buf) {
+    size_t bytes = (size_t)n * SECTOR;
+    /* Sequential DMA/PIO writes: extend the last extent in place. */
+    if (vd.nov) {
+        struct ov_extent *last = &vd.ov[vd.nov - 1];
+        if (last->lba + last->n == lba && last->off + (uint64_t)last->n * SECTOR == vd.ov_end) {
+            if (ov_append(buf, bytes) == UINT64_MAX) return -1;
+            last->n += n;
+            return 0;
+        }
+        if (last->lba == lba && last->n == n) {           /* rewrite the newest sector block */
+            if (pwrite_all(vd.ov_fd, buf, bytes, last->off)) return -1;
+            return 0;
+        }
+    }
+    /* Rewriting one whole existing extent is common for directory/FAT sectors. */
+    for (uint32_t i = 0; i < vd.nov; i++)
+        if (vd.ov[i].lba == lba && vd.ov[i].n == n) {
+            if (pwrite_all(vd.ov_fd, buf, bytes, vd.ov[i].off)) return -1;
+            return 0;
+        }
+    uint64_t end = lba + n;
+    uint32_t cap = vd.nov + 4;
+    struct ov_extent *out = malloc((size_t)cap * sizeof *out);
+    if (!out) return -1;
+    uint32_t on = 0;
+    for (uint32_t i = 0; i < vd.nov; i++) {
+        struct ov_extent e = vd.ov[i];
+        uint64_t e_end = e.lba + e.n;
+        if (e_end <= lba || e.lba >= end) { out[on++] = e; continue; }
+        if (e.lba < lba) {                                 /* keep left piece */
+            e.n = (uint32_t)(lba - e.lba);
+            out[on++] = e;
+        }
+        if (e_end > end) {                                 /* keep right piece */
+            struct ov_extent r = { end, (uint32_t)(e_end - end), e.off + (end - e.lba) * SECTOR };
+            out[on++] = r;
+        }
+    }
+    uint64_t off = ov_append(buf, bytes);
+    if (off == UINT64_MAX) { free(out); return -1; }
+    out[on++] = (struct ov_extent){ lba, n, off };
+    qsort(out, on, sizeof *out, ov_cmp);
+    uint32_t m = 0;
+    for (uint32_t i = 0; i < on; i++) {
+        struct ov_extent e = out[i];
+        if (m) {
+            struct ov_extent *p = &out[m - 1];
+            if (p->lba + p->n == e.lba && p->off + (uint64_t)p->n * SECTOR == e.off) {
+                p->n += e.n;
+                continue;
+            }
+        }
+        out[m++] = e;
+    }
+    free(vd.ov);
+    vd.ov = out;
+    vd.nov = m;
+    vd.ov_cap = cap;
+    return 0;
+}
+
+static uint32_t ov_first_ending_after(uint64_t lba) {
+    uint32_t lo = 0, hi = vd.nov;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (vd.ov[mid].lba + vd.ov[mid].n <= lba) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static int ov_overlaps(uint64_t lba, uint64_t n) {
+    if (!vd.nov || !n) return 0;
+    uint32_t i = ov_first_ending_after(lba);
+    return i < vd.nov && vd.ov[i].lba < lba + n;
+}
+
+static void ov_apply(uint64_t lba, uint32_t n, uint8_t *buf) {
+    if (!vd.nov || !n) return;
+    uint64_t end = lba + n;
+    for (uint32_t i = ov_first_ending_after(lba); i < vd.nov && vd.ov[i].lba < end; i++) {
+        struct ov_extent *e = &vd.ov[i];
+        uint64_t a = e->lba > lba ? e->lba : lba;
+        uint64_t b = e->lba + e->n < end ? e->lba + e->n : end;
+        if (b > a)
+            (void)pread_all(vd.ov_fd, buf + (size_t)(a - lba) * SECTOR,
+                            (size_t)(b - a) * SECTOR, e->off + (a - e->lba) * SECTOR);
+    }
+}
+
+static void ov_drop_range(uint64_t a, uint64_t b) {
+    if (!vd.nov || b <= a) return;
+    uint32_t m = 0;
+    for (uint32_t i = 0; i < vd.nov; i++) {
+        struct ov_extent e = vd.ov[i];
+        uint64_t e_end = e.lba + e.n;
+        if (e_end <= a || e.lba >= b) { vd.ov[m++] = e; continue; }
+        if (e.lba < a) { e.n = (uint32_t)(a - e.lba); vd.ov[m++] = e; }
+        if (e_end > b) {
+            struct ov_extent r = { b, (uint32_t)(e_end - b), e.off + (b - e.lba) * SECTOR };
+            vd.ov[m++] = r;
+        }
+    }
+    vd.nov = m;
+}
+
+static int ov_compact(void) {
+    if (vd.ov_fd < 0) return 0;
+    if (!vd.nov) { ftruncate(vd.ov_fd, 0); vd.ov_end = 0; return 0; }
+    int nfd = ov_new_tmp();
+    if (nfd < 0) return -1;
+    uint64_t noff = 0;
+    uint8_t buf[16384];
+    for (uint32_t i = 0; i < vd.nov; i++) {
+        uint64_t len = (uint64_t)vd.ov[i].n * SECTOR, done = 0;
+        while (done < len) {
+            size_t chunk = len - done > sizeof buf ? sizeof buf : (size_t)(len - done);
+            if (pread_all(vd.ov_fd, buf, chunk, vd.ov[i].off + done) ||
+                pwrite_all(nfd, buf, chunk, noff + done)) {
+                close(nfd); return -1;
+            }
+            done += chunk;
+        }
+        vd.ov[i].off = noff;
+        noff += len;
+    }
+    close(vd.ov_fd);
+    vd.ov_fd = nfd;
+    vd.ov_end = noff;
+    return 0;
+}
+
+/* ---------- FAT32 parser for folder writeback ---------- */
+
+#define FAT_CACHE_SLOTS 64
+static struct { uint32_t sec; int valid; uint8_t data[SECTOR]; } fat_cache[FAT_CACHE_SLOTS];
+
+static void fat_cache_reset(void) { memset(fat_cache, 0, sizeof fat_cache); }
+
+static uint32_t vrd16(const uint8_t *p) { return p[0] | ((uint32_t)p[1] << 8); }
+static uint32_t vrd32(const uint8_t *p) { return vrd16(p) | ((uint32_t)vrd16(p + 2) << 16); }
+
+static void read_lba_current(uint64_t lba, uint8_t *buf) {
+    vdisk_base_read(lba, 1, buf);
+    ov_apply(lba, 1, buf);
+}
+
+static int read_vol_sector(uint32_t v, uint8_t *s) {
+    if (v >= vd.vol_sectors) { memset(s, 0, SECTOR); return -1; }
+    read_lba_current((uint64_t)vd.part_lba + v, s);
+    return 0;
+}
+
+static uint32_t volume_data_lba(void) {
+    return vd.part_lba + (RESERVED + NFATS * vd.fat_lsecs) * vd.lsec_ratio;
+}
+
+static uint32_t fat_get(uint32_t c) {
+    if (c >= vd.clusters + 2) return EOC;
+    uint32_t byte = c * 4;
+    uint32_t fsec = byte / SECTOR;
+    if (fsec >= vd.fat_sectors) return EOC;
+    uint32_t slot = fsec % FAT_CACHE_SLOTS;
+    if (!fat_cache[slot].valid || fat_cache[slot].sec != fsec) {
+        if (read_vol_sector(RESERVED * vd.lsec_ratio + fsec, fat_cache[slot].data)) return EOC;
+        fat_cache[slot].sec = fsec;
+        fat_cache[slot].valid = 1;
+    }
+    return vrd32(fat_cache[slot].data + (byte % SECTOR)) & 0x0fffffffu;
+}
+
+static int cluster_valid(uint32_t c) { return c >= 2 && c < vd.clusters + 2 && c != BAD_CLUSTER; }
+
+static int cluster_is_end(uint32_t c) {
+    return c >= 0x0ffffff8u || c == 0 || c == BAD_CLUSTER || c < 2 || c >= vd.clusters + 2;
+}
+
+static void read_cluster_raw(uint32_t c, uint8_t *buf) {
+    if (!cluster_valid(c)) { memset(buf, 0, cluster_bytes()); return; }
+    uint32_t cs = cluster_sectors();
+    uint64_t lba = (uint64_t)volume_data_lba() + (uint64_t)(c - 2) * cs;
+    for (uint32_t i = 0; i < cs; i++) read_lba_current(lba + i, buf + (size_t)i * SECTOR);
+}
+
+static uint32_t hash_contig(uint32_t first, uint32_t n) {
+    uint32_t h = 2166136261u;
+    if (!n) return h;
+    uint32_t pair[2] = { first, n };
+    return fnv(h, pair, sizeof pair);
+}
+
+/* Walk a FAT chain: count its clusters and fingerprint contiguous runs. An
+ * unchanged contiguous file matches the snapshot's hash_contig(). */
+static uint32_t chain_hash(uint32_t first, uint32_t *count_out) {
+    uint32_t h = 2166136261u, count = 0;
+    *count_out = 0;
+    if (!cluster_valid(first)) return h;
+    uint32_t c = first, run_first = 0, run_n = 0, guard = 0;
+    while (cluster_valid(c) && guard++ < vd.clusters + 2) {
+        if (!run_n) { run_first = c; run_n = 1; }
+        else if (c == run_first + run_n) run_n++;
+        else {
+            uint32_t pair[2] = { run_first, run_n };
+            h = fnv(h, pair, sizeof pair);
+            run_first = c; run_n = 1;
+        }
+        count++;
+        uint32_t next = fat_get(c);
+        if (cluster_is_end(next)) break;
+        c = next;
+    }
+    if (run_n) {
+        uint32_t pair[2] = { run_first, run_n };
+        h = fnv(h, pair, sizeof pair);
+    }
+    *count_out = count;
+    return h;
+}
+
+static char *path_join(const char *a, const char *b) {
+    char *p = NULL;
+    if (!a || !*a) { if (asprintf(&p, "%s", b) < 0) return NULL; return p; }
+    if (!b || !*b) { if (asprintf(&p, "%s", a) < 0) return NULL; return p; }
+    size_t la = strlen(a), lb = strlen(b);
+    int slash = a[la - 1] != '/';
+    p = malloc(la + (size_t)slash + lb + 1);
+    if (!p) return NULL;
+    memcpy(p, a, la);
+    if (slash) p[la] = '/';
+    memcpy(p + la + slash, b, lb + 1);
+    return p;
+}
+
+static struct fnode *fnode_new(struct fnode *parent, const char *name, int is_dir) {
+    struct fnode *n = calloc(1, sizeof *n);
+    if (!n) return NULL;
+    n->name = strdup(name ? name : "");
+    n->is_dir = is_dir;
+    n->parent = parent;
+    if (parent) {
+        n->path = path_join(parent->path, name);
+        n->host = path_join(vd.root_path ? vd.root_path : "", n->path ? n->path : name);
+        struct fnode **pp = &parent->child;
+        while (*pp) pp = &(*pp)->next;
+        *pp = n;
+    }
+    return n;
+}
+
+static void snaptree_free(struct fnode *n) {
+    while (n) {
+        struct fnode *next = n->next;
+        snaptree_free(n->child);
+        free(n->name);
+        free(n->path);
+        free(n->host);
+        free(n);
+        n = next;
+    }
+}
+
+static struct fnode *snap_from_base(struct node *n, const char *path, const char *root) {
+    (void)root;
+    struct fnode *f = calloc(1, sizeof *f);
+    if (!f) return NULL;
+    f->name = strdup(n->name ? n->name : "");
+    f->path = strdup(path ? path : "");
+    f->host = path_join(vd.root_path ? vd.root_path : "", f->path ? f->path : "");
+    f->is_dir = n->is_dir;
+    f->first = n->first;
+    f->nclusters = n->nclusters;
+    f->size = n->size;
+    f->chain_hash = hash_contig(n->first, n->nclusters);
+    struct stat st;
+    f->hosted = f->host && stat(f->host, &st) == 0;
+    for (struct node *c = n->child; c; c = c->next) {
+        char *cp = path_join(path, c->name);
+        struct fnode *fc = cp ? snap_from_base(c, cp, root) : NULL;
+        free(cp);
+        if (!fc) { snaptree_free(f); return NULL; }
+        fc->parent = f;
+        struct fnode **pp = &f->child;
+        while (*pp) pp = &(*pp)->next;
+        *pp = fc;
+    }
+    return f;
+}
+
+static int sfn_name_ok(const char *s) {
+    if (!s || !*s || !strcmp(s, ".") || !strcmp(s, "..")) return 0;
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '/' || c == '\\' || c < 0x20) return 0;
+    }
+    return 1;
+}
+
+static void utf16_to_utf8(const uint16_t *u, int maxu, char **out) {
+    char *s = malloc((size_t)maxu * 3 + 4);
+    if (!s) { *out = NULL; return; }
+    size_t o = 0;
+    for (int i = 0; i < maxu; i++) {
+        uint32_t c = u[i];
+        if (!c) break;
+        if (c == 0xffff) continue;
+        if (c >= 0xd800 && c <= 0xdbff && i + 1 < maxu && u[i + 1] >= 0xdc00 && u[i + 1] <= 0xdfff) {
+            c = 0x10000 + ((c - 0xd800) << 10) + (u[++i] - 0xdc00);
+        }
+        if (c < 0x80) s[o++] = (char)c;
+        else if (c < 0x800) { s[o++] = (char)(0xc0 | (c >> 6)); s[o++] = (char)(0x80 | (c & 0x3f)); }
+        else if (c < 0x10000) { s[o++] = (char)(0xe0 | (c >> 12)); s[o++] = (char)(0x80 | ((c >> 6) & 0x3f)); s[o++] = (char)(0x80 | (c & 0x3f)); }
+        else { s[o++] = (char)(0xf0 | (c >> 18)); s[o++] = (char)(0x80 | ((c >> 12) & 0x3f)); s[o++] = (char)(0x80 | ((c >> 6) & 0x3f)); s[o++] = (char)(0x80 | (c & 0x3f)); }
+    }
+    s[o] = 0;
+    *out = s;
+}
+
+static char *sfn_to_name(const uint8_t e[32]) {
+    char base[9], ext[4];
+    int nb = 0, ne = 0;
+    int lower_base = e[12] & 0x08, lower_ext = e[12] & 0x10;
+    for (int i = 0; i < 8; i++) {
+        unsigned char c = e[i];
+        if (c == ' ') continue;
+        if (i == 0 && c == 0x05) c = 0xe5;
+        if (lower_base && c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+        base[nb++] = (char)c;
+    }
+    base[nb] = 0;
+    for (int i = 8; i < 11; i++) {
+        unsigned char c = e[i];
+        if (c == ' ') continue;
+        if (lower_ext && c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+        ext[ne++] = (char)c;
+    }
+    ext[ne] = 0;
+    char *s = NULL;
+    if (ne) { if (asprintf(&s, "%s.%s", base, ext) < 0) return NULL; }
+    else s = strdup(base);
+    return s;
+}
+
+static int parse_dir(struct fnode *dir, uint32_t first, int depth, uint8_t *seen) {
+    if (depth > 64 || !cluster_valid(first)) return 0;
+    uint32_t cb = cluster_bytes();
+    uint8_t *cl = malloc(cb);
+    if (!cl) return -1;
+    uint16_t lfn[LFN_MAX];
+    int lfn_total = 0, lfn_ok = 0;
+    uint8_t lfn_sum = 0;
+    int ended = 0, rc = 0;
+    uint32_t c = first, guard = 0;
+    while (!ended && cluster_valid(c) && guard++ < vd.clusters + 2) {
+        if (seen[c >> 3] & (1u << (c & 7))) break;
+        seen[c >> 3] |= (uint8_t)(1u << (c & 7));
+        read_cluster_raw(c, cl);
+        for (uint32_t off = 0; off + DIRENT <= cb; off += DIRENT) {
+            uint8_t *e = cl + off;
+            if (e[0] == 0x00) { ended = 1; break; }
+            if (e[0] == 0xe5) { lfn_total = 0; lfn_ok = 0; continue; }
+            uint8_t attr = e[11];
+            if (attr == 0x0f) {
+                int seq = e[0] & 0x1f;
+                if (e[0] & 0x40) {
+                    lfn_total = seq; lfn_sum = e[13]; lfn_ok = seq > 0 && seq * 13 <= LFN_MAX;
+                }
+                if (lfn_ok && seq >= 1 && seq <= lfn_total) {
+                    for (int i = 0; i < 13; i++) lfn[(seq - 1) * 13 + i] = (uint16_t)vrd16(e + lfn_pos[i]);
+                } else lfn_ok = 0;
+                continue;
+            }
+            if (attr & 0x08) { lfn_total = 0; lfn_ok = 0; continue; }
+            if (!memcmp(e, ".          ", 11) || !memcmp(e, "..         ", 11)) {
+                lfn_total = 0; lfn_ok = 0; continue;
+            }
+            char *name = NULL;
+            if (lfn_ok && lfn_total > 0 && lfn_sum == sfn_checksum(e)) {
+                utf16_to_utf8(lfn, lfn_total * 13, &name);
+                lfn_total = 0; lfn_ok = 0;
+            } else {
+                name = sfn_to_name(e);
+                lfn_total = 0; lfn_ok = 0;
+            }
+            if (!name) { rc = -1; break; }
+            if (!sfn_name_ok(name)) { free(name); continue; }
+            int is_dir = (attr & 0x10) != 0;
+            uint32_t start = ((uint32_t)vrd16(e + 20) << 16) | vrd16(e + 26);
+            uint64_t size = is_dir ? 0 : vrd32(e + 28);
+            struct fnode *fn = fnode_new(dir, name, is_dir);
+            free(name);
+            if (!fn) { rc = -1; break; }
+            fn->first = start;
+            fn->size = size;
+            if (!is_dir) {
+                fn->chain_hash = chain_hash(start, &fn->nclusters);
+            } else if (cluster_valid(start)) {
+                fn->chain_hash = chain_hash(start, &fn->nclusters);
+                if (parse_dir(fn, start, depth + 1, seen)) { rc = -1; break; }
+            }
+        }
+        if (rc) break;
+        if (!ended) {
+            uint32_t next = fat_get(c);
+            if (cluster_is_end(next)) break;
+            c = next;
+        }
+    }
+    free(cl);
+    return rc;
+}
+
+static struct fnode *parse_fat_tree(void) {
+    fat_cache_reset();
+    size_t seen_bytes = ((size_t)vd.clusters + 10) / 8;
+    uint8_t *seen = calloc(seen_bytes ? seen_bytes : 1, 1);
+    if (!seen) return NULL;
+    struct fnode *root = fnode_new(NULL, "", 1);
+    if (!root) { free(seen); return NULL; }
+    root->name = strdup("");
+    root->path = strdup("");
+    root->host = strdup(vd.root_path ? vd.root_path : "");
+    root->first = 2;
+    if (!root->name || !root->path || !root->host) { snaptree_free(root); free(seen); return NULL; }
+    root->chain_hash = chain_hash(2, &root->nclusters);
+    if (parse_dir(root, 2, 0, seen)) { snaptree_free(root); free(seen); return NULL; }
+    free(seen);
+    return root;
+}
+
+static void flatten_collect(struct fnode *dir, struct fnode ***arr, size_t *n, size_t *cap) {
+    for (struct fnode *c = dir->child; c; c = c->next) {
+        if (*n == *cap) {
+            size_t nc = *cap ? *cap * 2 : 256;
+            struct fnode **na = realloc(*arr, nc * sizeof *na);
+            if (!na) return;
+            *arr = na; *cap = nc;
+        }
+        (*arr)[(*n)++] = c;
+        if (c->is_dir) flatten_collect(c, arr, n, cap);
+    }
+}
+
+static int flat_cmp(const void *a, const void *b) {
+    const struct fnode *x = *(struct fnode *const *)a, *y = *(struct fnode *const *)b;
+    int r = strcasecmp(x->path, y->path);
+    return r ? r : strcmp(x->path, y->path);
+}
+
+static int mkdir_p(const char *path) {
+    if (!path || !*path) return 0;
+    char *tmp = strdup(path);
+    if (!tmp) return -1;
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = 0;
+        if (tmp[0] && mkdir(tmp, 0755) != 0 && errno != EEXIST) { free(tmp); return -1; }
+        *p = '/';
+    }
+    if (mkdir(tmp, 0755) != 0 && errno != EEXIST) { free(tmp); return -1; }
+    free(tmp);
+    return 0;
+}
+
+static int host_mkdir_parent(const char *host) {
+    char *p = strdup(host ? host : "");
+    if (!p) return -1;
+    char *slash = strrchr(p, '/');
+    if (!slash) { free(p); return 0; }
+    *slash = 0;
+    int rc = mkdir_p(p);
+    free(p);
+    return rc;
+}
+
+static int host_file_same_size(const struct fnode *n) {
+    char *host = path_join(vd.root_path ? vd.root_path : "", n->path);
+    if (!host) return 0;
+    struct stat st;
+    int ok = stat(host, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size == n->size;
+    free(host);
+    return ok;
+}
+
+static int file_overlay_dirty(const struct fnode *cur) {
+    if (!cur->size) return 0;
+    uint32_t c = cur->first, guard = 0;
+    while (cluster_valid(c) && guard++ < vd.clusters + 2) {
+        uint32_t run_first = c, run_n = 1;
+        uint32_t next = fat_get(c);
+        while (!cluster_is_end(next) && next == run_first + run_n && guard++ < vd.clusters + 2) {
+            c = next; run_n++;
+            next = fat_get(c);
+        }
+        uint64_t lba = (uint64_t)volume_data_lba() + (uint64_t)(run_first - 2) * cluster_sectors();
+        if (ov_overlaps(lba, (uint64_t)run_n * cluster_sectors())) return 1;
+        if (cluster_is_end(next)) break;
+        c = next;
+    }
+    return 0;
+}
+
+static int write_host_file(const struct fnode *cur) {
+    char *host = path_join(vd.root_path ? vd.root_path : "", cur->path);
+    if (!host) return -1;
+    if (host_mkdir_parent(host)) { free(host); return -1; }
+    char *tmp = NULL;
+    if (asprintf(&tmp, "%s.vpod-tmp.%ld", host, (long)getpid()) < 0) { free(host); return -1; }
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) { free(tmp); free(host); return -1; }
+    uint32_t cb = cluster_bytes();
+    uint8_t *buf = malloc(cb);
+    int rc = 0;
+    if (!buf) rc = -1;
+    uint64_t left = cur->size, done = 0;
+    uint32_t c = cur->first, guard = 0;
+    while (!rc && left > 0) {
+        if (!cluster_valid(c) || guard++ > vd.clusters + 2) { rc = -1; break; }
+        read_cluster_raw(c, buf);
+        uint32_t chunk = left > cb ? cb : (uint32_t)left;
+        if (pwrite_all(fd, buf, chunk, done)) { rc = -1; break; }
+        done += chunk; left -= chunk;
+        c = fat_get(c);
+    }
+    free(buf);
+    if (close(fd) != 0) rc = -1;
+    if (!rc && rename(tmp, host) != 0) rc = -1;
+    if (rc) unlink(tmp);
+    free(tmp);
+    free(host);
+    return rc;
+}
+
+static void host_remove_node(const struct fnode *n) {
+    char *host = path_join(vd.root_path ? vd.root_path : "", n->path);
+    if (!host) return;
+    if (n->is_dir) rmdir(host);
+    else unlink(host);
+    free(host);
+}
+
+static int add_live_node(struct node *n) {
+    if (vd.nlive_nodes == vd.live_nodes_cap) {
+        uint32_t nc = vd.live_nodes_cap ? vd.live_nodes_cap * 2 : 64;
+        struct node **nn = realloc(vd.live_nodes, nc * sizeof *nn);
+        if (!nn) return -1;
+        vd.live_nodes = nn; vd.live_nodes_cap = nc;
+    }
+    vd.live_nodes[vd.nlive_nodes++] = n;
+    return 0;
+}
+
+static int add_run_raw(uint32_t first, uint32_t n, struct node *node, uint64_t host_off) {
+    if (!n) return 0;
+    if (vd.nruns == vd.runs_cap) {
+        uint32_t nc = vd.runs_cap ? vd.runs_cap * 2 : 256;
+        struct run *r = realloc(vd.runs, nc * sizeof *r);
+        if (!r) return -1;
+        vd.runs = r; vd.runs_cap = nc;
+    }
+    vd.runs[vd.nruns].first = first;
+    vd.runs[vd.nruns].n = n;
+    vd.runs[vd.nruns].node = node;
+    vd.runs[vd.nruns].host_off = host_off;
+    vd.nruns++;
+    return 0;
+}
+
+static int run_cmp(const void *a, const void *b) {
+    const struct run *x = a, *y = b;
+    return x->first < y->first ? -1 : x->first > y->first ? 1 : 0;
+}
+
+static int runs_overlap(uint32_t first, uint32_t n) {
+    for (uint32_t i = 0; i < vd.nruns; i++)
+        if (first < vd.runs[i].first + vd.runs[i].n && first + n > vd.runs[i].first) return 1;
+    return 0;
+}
+
+static void add_base_dir_runs(struct node *n) {
+    if (n->is_dir && n->nclusters && !runs_overlap(n->first, n->nclusters))
+        (void)add_run_raw(n->first, n->nclusters, n, 0);
+    for (struct node *c = n->child; c; c = c->next)
+        if (c->is_dir) add_base_dir_runs(c);
+}
+
+static int rebuild_runs(struct fnode **flat, size_t nflat) {
+    for (uint32_t i = 0; i < vd.nlive_nodes; i++) {
+        free(vd.live_nodes[i]->host);
+        free(vd.live_nodes[i]);
+    }
+    vd.nlive_nodes = 0;
+    vd.nruns = 0;
+    for (size_t i = 0; i < nflat; i++) {
+        struct fnode *f = flat[i];
+        if (f->is_dir || !cluster_valid(f->first) || !f->size) continue;
+        struct node *sn = calloc(1, sizeof *sn);
+        if (!sn) return -1;
+        sn->host = strdup(f->host ? f->host : "");
+        sn->size = f->size;
+        sn->is_dir = 0;
+        if (!sn->host || add_live_node(sn)) { free(sn->host); free(sn); return -1; }
+        uint32_t c = f->first, idx = 0, guard = 0;
+        while (cluster_valid(c) && guard++ < vd.clusters + 2) {
+            uint32_t rfirst = c, rn = 1;
+            uint32_t next = fat_get(c);
+            while (!cluster_is_end(next) && next == rfirst + rn && guard++ < vd.clusters + 2) {
+                c = next; rn++;
+                next = fat_get(c);
+            }
+            if (add_run_raw(rfirst, rn, sn, (uint64_t)idx * cluster_bytes())) return -1;
+            idx += rn;
+            if (cluster_is_end(next)) break;
+            c = next;
+        }
+    }
+    add_base_dir_runs(vd.root);
+    qsort(vd.runs, vd.nruns, sizeof *vd.runs, run_cmp);
+    return 0;
+}
+
+static void clear_file_overlay(struct fnode **flat, size_t nflat) {
+    for (size_t i = 0; i < nflat; i++) {
+        struct fnode *f = flat[i];
+        if (f->is_dir || !f->size || !cluster_valid(f->first)) continue;
+        uint32_t c = f->first, guard = 0;
+        while (cluster_valid(c) && guard++ < vd.clusters + 2) {
+            uint32_t rfirst = c, rn = 1;
+            uint32_t next = fat_get(c);
+            while (!cluster_is_end(next) && next == rfirst + rn && guard++ < vd.clusters + 2) {
+                c = next; rn++;
+                next = fat_get(c);
+            }
+            uint64_t lba = (uint64_t)volume_data_lba() + (uint64_t)(rfirst - 2) * cluster_sectors();
+            ov_drop_range(lba, lba + (uint64_t)rn * cluster_sectors());
+            if (cluster_is_end(next)) break;
+            c = next;
+        }
+    }
+}
+
+struct del_item { struct fnode *n; };
+
+static int del_cmp(const void *a, const void *b) {
+    const struct fnode *x = ((const struct del_item *)a)->n;
+    const struct fnode *y = ((const struct del_item *)b)->n;
+    size_t lx = strlen(x->path), ly = strlen(y->path);
+    if (lx != ly) return lx < ly ? 1 : -1;        /* deepest paths first */
+    return strcasecmp(x->path, y->path);
+}
+
+static struct fnode *flat_find(struct fnode **a, size_t n, const char *path, int is_dir) {
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        int c = strcasecmp(a[mid]->path, path);
+        if (!c) c = strcmp(a[mid]->path, path);
+        if (c < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < n && !strcmp(a[lo]->path, path) && a[lo]->is_dir == is_dir) return a[lo];
+    return NULL;
+}
+
+static int flush_live(void) {
+    if (!vd.active || !vd.live) return 0;
+    struct fnode *cur = parse_fat_tree();
+    if (!cur) return -1;
+    if (!vd.snap) { vd.snap = snap_from_base(vd.root, "", vd.root_path); if (!vd.snap) { snaptree_free(cur); return -1; } }
+    struct fnode **ca = NULL, **sa = NULL;
+    size_t cn = 0, cc = 0, sn = 0, sc = 0;
+    flatten_collect(cur, &ca, &cn, &cc);
+    flatten_collect(vd.snap, &sa, &sn, &sc);
+    qsort(ca, cn, sizeof *ca, flat_cmp);
+    qsort(sa, sn, sizeof *sa, flat_cmp);
+    struct del_item *dels = NULL;
+    size_t ndel = 0;
+    int rc = 0;
+    /* First collect paths that disappeared, changed type or changed case. */
+    size_t i = 0, j = 0;
+    while (i < cn && j < sn) {
+        int r = strcasecmp(ca[i]->path, sa[j]->path);
+        if (r < 0) i++;
+        else if (r > 0) {
+            dels = realloc(dels, (ndel + 1) * sizeof *dels);
+            if (!dels) { rc = -1; break; }
+            dels[ndel++].n = sa[j++];
+        } else {
+            if (strcmp(ca[i]->path, sa[j]->path) != 0 || ca[i]->is_dir != sa[j]->is_dir) {
+                dels = realloc(dels, (ndel + 1) * sizeof *dels);
+                if (!dels) { rc = -1; break; }
+                dels[ndel++].n = sa[j];
+            }
+            i++; j++;
+        }
+    }
+    while (!rc && j < sn) {
+        dels = realloc(dels, (ndel + 1) * sizeof *dels);
+        if (!dels) { rc = -1; break; }
+        dels[ndel++].n = sa[j++];
+    }
+    if (!rc && ndel) {
+        qsort(dels, ndel, sizeof *dels, del_cmp);
+        for (size_t k = 0; k < ndel; k++) host_remove_node(dels[k].n);
+    }
+    /* Then create directories and write new or changed files. */
+    for (i = 0; !rc && i < cn; i++) {
+        struct fnode *cnode = ca[i];
+        if (cnode->is_dir) {
+            char *h = path_join(vd.root_path ? vd.root_path : "", cnode->path);
+            if (!h || mkdir_p(h)) rc = -1;
+            free(h);
+            cnode->hosted = 1;
+            continue;
+        }
+        struct fnode *snode = flat_find(sa, sn, cnode->path, 0);
+        int need = 0;
+        if (!snode) need = 1;
+        else {
+            if (snode->size != cnode->size || snode->first != cnode->first ||
+                snode->nclusters != cnode->nclusters || snode->chain_hash != cnode->chain_hash)
+                need = 1;
+            else if (snode->hosted && !host_file_same_size(cnode)) need = 1;
+            else if (vd.data_dirty && file_overlay_dirty(cnode)) need = 1;
+        }
+        if (need) {
+            if (write_host_file(cnode)) rc = -1;
+            else cnode->hosted = 1;
+        } else cnode->hosted = snode ? snode->hosted : 0;
+    }
+    if (!rc && rebuild_runs(ca, cn)) rc = -1;
+    if (!rc) {
+        clear_file_overlay(ca, cn);
+        if (vd.ov_end > (16u << 20) && ov_compact()) rc = -1;
+        if (!rc) {
+            snaptree_free(vd.snap);
+            vd.snap = cur;
+            cur = NULL;
+            vd.dirty = 0;
+            vd.data_dirty = 0;
+            /* Folder writes may still have unreferenced data sectors. */
+            if (vd.nov && ov_overlaps(volume_data_lba(), (uint64_t)vd.clusters * cluster_sectors()))
+                vd.data_dirty = 1;
+        }
+    }
+    free(dels);
+    free(ca);
+    free(sa);
+    snaptree_free(cur);
+    return rc;
+}
+
+int vdisk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
+    if (!vd.active || !vd.live || !n || lba >= vd.sectors || n > vd.sectors - lba) return -1;
+    if (ov_replace(lba, n, buf)) return -1;
+    vd.dirty = 1;
+    if (lba + n > (uint64_t)volume_data_lba()) vd.data_dirty = 1;
+    return 0;
+}
+
+int vdisk_flush(void) {
+    if (!vd.active || !vd.live || !vd.dirty) return 0;
+    int rc = flush_live();
+    if (rc) fprintf(stderr, "vdisk: writeback to %s failed\n", vd.root_path ? vd.root_path : "folder");
+    return rc;
+}
+
 void vdisk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
+    vdisk_base_read(lba, n, buf);
+    if (vd.active) ov_apply(lba, n, buf);
+}
+
+static void vdisk_base_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     memset(buf, 0, (size_t)n * SECTOR);
     if (!vd.active) return;
-    /* The common case first: a run of sectors inside one file or one firmware
-     * region, served by one read. The per-sector path below stays for a read
-     * that starts on a boundary sector or crosses two files. */
-    if (lba >= PART_LBA && lba < vd.sectors &&
-        read_volume_run((uint32_t)(lba - PART_LBA), n, buf))
+    if (lba >= vd.part_lba && lba < vd.sectors &&
+        read_volume_run((uint32_t)(lba - vd.part_lba), n, buf))
         return;
-    if (lba >= FW_LBA && lba + n <= FW_LBA + vd.fw_sectors &&
-        pread(vd.fw_fd, buf, (size_t)n * SECTOR, (off_t)((lba - FW_LBA) * SECTOR)) == (ssize_t)n * SECTOR)
+    if (vd.fw_fd >= 0 && lba >= vd.fw_lba && lba + n <= vd.fw_lba + vd.fw_sectors &&
+        pread(vd.fw_fd, buf, (size_t)n * SECTOR, (off_t)((lba - vd.fw_lba) * SECTOR)) == (ssize_t)n * SECTOR)
         return;
     for (uint32_t i = 0; i < n; i++) {
         uint64_t a = lba + i;
         uint8_t *s = buf + (size_t)i * SECTOR;
         if (a == 0) read_mbr(s);
-        else if (a >= FW_LBA && a < FW_LBA + vd.fw_sectors) {
-            if (pread(vd.fw_fd, s, SECTOR, (off_t)((a - FW_LBA) * SECTOR)) < 0) memset(s, 0, SECTOR);
+        else if (vd.inner_mbr_lba && a == vd.inner_mbr_lba) read_inner_mbr(s);
+        else if (vd.fw_fd >= 0 && a >= vd.fw_lba && a < vd.fw_lba + vd.fw_sectors) {
+            if (pread(vd.fw_fd, s, SECTOR, (off_t)((a - vd.fw_lba) * SECTOR)) < 0) memset(s, 0, SECTOR);
         }
-        else if (a >= PART_LBA && a < vd.sectors) read_volume((uint32_t)(a - PART_LBA), s);
+        else if (a >= vd.part_lba && a < vd.sectors) read_volume((uint32_t)(a - vd.part_lba), s);
     }
 }

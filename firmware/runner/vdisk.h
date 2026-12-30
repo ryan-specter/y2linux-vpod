@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 struct vdisk_config {
-    const char *root;           /* the folder of the FAT32 volume (read only, writes go to the overlay) */
+    const char *root;           /* the folder of the FAT32 volume; guest writes persist here by default */
     const char *firmware;       /* the firmware partition: the Firmware-* file of the IPSW */
     const char *manifest;       /* NULL, or lines "path in the volume<TAB>host file": more files */
     const char *manifest_extra; /* NULL, or a second such list, added after the first */
@@ -29,6 +29,19 @@ uint64_t vdisk_sectors(void);
 
 /* Read n sectors from lba. Never fails: a sector without content is zero. */
 void vdisk_read(uint64_t lba, uint32_t n, uint8_t *buf);
+
+/* 1 when the folder is live: guest writes go back into the host folder.
+ * VDISK_READONLY=1 keeps the old read-only folder disk with an IDE overlay. */
+int vdisk_live(void);
+
+/* Write sectors from the guest. Returns 0 when accepted. */
+int vdisk_write(uint64_t lba, uint32_t n, const uint8_t *buf);
+
+/* 1 when sectors changed since the last successful flush. */
+int vdisk_dirty(void);
+
+/* Write guest file changes back to the host folder. Returns 0 on success. */
+int vdisk_flush(void);
 
 /* A hash of the layout (names, sizes, dates, size): written sectors (the
  * overlay) fit only the same layout */

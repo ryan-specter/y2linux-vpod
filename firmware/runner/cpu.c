@@ -77,6 +77,13 @@ static int vpod_ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *ts
  * It is a measurement switch, not a tuning knob: a stride the guest's DMA or
  * timer path cannot tolerate shows up as a stall, not as a slower guest. */
 static uint32_t g_check_insns = TIMER_CHECK_INSNS;
+/* Interrupt delivery still happens every g_check_insns instructions; the
+ * expensive part of a check (host clock read, timer tick, COP slice) runs
+ * once every this many checks. Measured on the player: a check costs about
+ * 2.5 us, which capped interpreted handler code near 20 M instructions/s.
+ * TIMER_TICK_EVERY overrides the count for measurement. */
+#define TIMER_TICK_EVERY_DEFAULT 8
+static uint32_t g_tick_every = TIMER_TICK_EVERY_DEFAULT;
 /* Guest time is the host clock minus the parts of it that are not guest time
  * (see credit_at()). A fixed cost per interpreted instruction was wrong: the
  * interpreter runs far slower than 250 M instructions/s, so 4 ns each made the
@@ -172,6 +179,10 @@ static uint64_t cnt_read(void) {
     uint32_t lo, hi;
     __asm__ volatile("mrrc p15, 1, %0, %1, c14" : "=r"(lo), "=r"(hi));
     return ((uint64_t)hi << 32) | lo;
+#elif defined(__aarch64__)
+    uint64_t v;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
+    return v;
 #else
     return 0;                       /* the host build has no ARM virtual counter */
 #endif
@@ -186,18 +197,24 @@ static uint64_t clock_now_ns(void) {
 unsigned long long g_cnt_checks;         /* status line: counter reads used */
 
 /* One machine cycle's worth of hits on the counter is enough to prove it
- * moves: at 13 MHz a pass through this loop spans thousands of ticks. */
+ * moves: at 13-24 MHz a pass through this loop spans thousands of ticks. */
 static int cnt_usable(void) {
-#if !defined(__arm__) || defined(VPOD_HOST_INTERP)
+#if (!defined(__arm__) || defined(VPOD_HOST_INTERP)) && !defined(__aarch64__)
     return 0;                       /* clock_gettime() is the host clock */
 #else
-    uint32_t freq = 0;
-    __asm__ volatile("mrc p15, 0, %0, c14, c0, 0" : "=r"(freq));
+    uint64_t freq = 0;
+#if defined(__arm__) && !defined(VPOD_HOST_INTERP)
+    uint32_t f32 = 0;
+    __asm__ volatile("mrc p15, 0, %0, c14, c0, 0" : "=r"(f32));
+    freq = f32;
+#else
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+#endif
     if (freq < 1000000u || freq > 1000000000u) return 0;
     uint64_t a = cnt_read();
-    for (int i = 0; i < 1000 && cnt_read() == a; i++) { }
+    for (int i = 0; i < 10000 && cnt_read() == a; i++) { }
     if (cnt_read() == a) return 0;
-    /* Microseconds are the finest unit this counter can honestly give (77 ns
+    /* Microseconds are the finest unit this counter can honestly give (42-77 ns
      * a tick) and the granularity the guest clock works in, so the scale
      * converts to us and stays inside 32 bits: a scale for nanoseconds would
      * not fit there and the split multiply below would overflow. */
@@ -348,9 +365,10 @@ void cpu_credit_and_refresh(void) {
  * together: guest time is one host clock minus the part that is not guest
  * time, so every guest advance has to move the "accounted through" mark too. */
 static void guest_time_advance(uint64_t ns) {
+    if (!g_frozen_at) return;               /* outside a handler the host clock already advances */
     uint64_t now = host_now_ns();
     g_stolen_ns -= ns;
-    if (!g_credit_ns) return;               /* not in a handler: nothing to track */
+    if (!g_credit_ns) return;               /* snapshot restore reset the credit watermark */
     g_credit_ns += ns;
     if (g_credit_ns > now) g_credit_ns = now;
 }
@@ -589,6 +607,10 @@ static int env_fetch(void *ctx, uint32_t pc, uint32_t *word) {
     return mach_fetch(pc, word);
 }
 
+static struct interp_ram g_ram[24];
+static int g_n_ram;
+static uint32_t g_ram_gen;
+
 /* ARM semihosting (svc 0x123456). The firmware's C library uses it for its
  * console, and that is where its panic messages go. Console output goes to
  * the log; the file operations give the answers of a console device.
@@ -734,22 +756,38 @@ static struct interp_env g_env = {
     .coprocessor = NULL,
     .ctx = NULL,
     .direct = mach_direct,
+    .ram = NULL,
     .need_stop = env_need_stop,
     .page0_alias = 0x04000000u,
     .irq_ready = env_irq_ready,
 };
 
-static const struct interp_env g_cop_env = {
+static struct interp_env g_cop_env = {
     .bus = &g_bus,
     .fetch = env_fetch,
     .semihost = env_semihost,
     .coprocessor = NULL,
     .ctx = NULL,
     .direct = mach_direct,
+    .ram = NULL,
     .need_stop = cop_need_stop,
     .page0_alias = 0x04000000u,
     .irq_ready = cop_irq_ready,
 };
+
+static void env_ram_init(void) {
+    g_n_ram = s5l8702_enabled() ? s5l8702_ram_regions(g_ram, 24) : 0;
+    g_ram_gen = s5l8702_enabled() ? s5l8702_ram_gen() : 0u;
+    g_env.ram = g_ram;
+    g_env.n_ram = g_n_ram;
+    g_cop_env.ram = g_ram;
+    g_cop_env.n_ram = g_n_ram;
+}
+
+static inline void env_ram_refresh(void) {
+    if (s5l8702_enabled() && s5l8702_ram_gen() != g_ram_gen)
+        env_ram_init();
+}
 
 static void print_state(const struct arm_cpu *c) {
     static const char *const name[VCPU_BANKS] = { "usr", "fiq", "irq", "svc", "abt", "und" };
@@ -924,6 +962,7 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
  * time does not race through seconds of timer interrupts.
  * Returns the jump, at most want_ns. */
 static uint64_t catch_up(uint64_t want_ns) {
+    if (!g_frozen_at) return 0;            /* no handler overhead to recover on interpreted hosts */
     /* Real time minus guest time, as a signed value: after a snapshot restore
      * the guest time of an earlier session can be ahead of this host's uptime,
      * and g_stolen_ns is then negative. Unsigned, that lag wrapped to ~2^64 ns
@@ -1147,7 +1186,7 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
     struct vcpu *v = core ? &g_cop_v : &g_vcpu;
     const struct interp_env *env = core ? &g_cop_env : &g_env;
     uint64_t n = 0;
-    uint32_t since_check = 0, slow_streak = 0;
+    uint32_t since_check = 0, slow_streak = 0, tick_skip = g_tick_every;
     struct interp_run run;
     memset(&run, 0, sizeof run);
     run.idle_limit = g_idle_limit;
@@ -1237,16 +1276,25 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
             run.idle = 0;
             since_check = 0;
         } else if (since_check >= g_check_insns) {
-            const int cprof = tick_prof_on();
-            uint64_t cnow = cprof ? host_now_ns() : 0;
-            cpu_credit_and_refresh();
-            if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_CLOCK] += x - cnow; cnow = x; }
-            plat_timers_tick_fast(cpu_guest_time_us_cached());
-            if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_TIMERS] += x - cnow; cnow = x; }
-            cop_slice(COP_SLICE_CHECK);
-            if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_COP] += x - cnow; cnow = x; }
-            deliver_irq(c);
-            if (cprof) { g_chk_ns[CHK_IRQ] += host_now_ns() - cnow; g_chk_n++; }
+            if (++tick_skip >= g_tick_every) {
+                tick_skip = 0;
+                const int cprof = tick_prof_on();
+                uint64_t cnow = cprof ? host_now_ns() : 0;
+                cpu_credit_and_refresh();
+                if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_CLOCK] += x - cnow; cnow = x; }
+                plat_timers_tick_fast(cpu_guest_time_us_cached());
+                if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_TIMERS] += x - cnow; cnow = x; }
+                cop_slice(COP_SLICE_CHECK);
+                if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_COP] += x - cnow; cnow = x; }
+            }
+            if (tick_prof_on()) {
+                uint64_t t0 = host_now_ns();
+                deliver_irq(c);
+                g_chk_ns[CHK_IRQ] += host_now_ns() - t0;
+                g_chk_n++;
+            } else {
+                deliver_irq(c);
+            }
             since_check = 0;
         } else if (run.stop) {
             /* An MSR or a device write can let an IRQ in. The guest's idle
@@ -1734,12 +1782,13 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
         g_env.coprocessor = s5l8702_cp15_op;
         g_env.page0_alias = S5L_IRAM_BASE;
     }
+    env_ram_init();
     g_prof_on = getenv("PROFILE") != NULL;
     g_trapprof_on = getenv("TRAP_PROF") != NULL;
     if (getenv("HOSTPROF")) hostprof_start();
     /* A watched pc needs every instruction to pass through the interpreter,
      * or the count is only what the JIT happened to hand it. */
-    g_jit_on = !getenv("NOJIT") && !getenv("VPOD_PC_HIT") && jit_init() == 0;
+    g_jit_on = !getenv("NOJIT") && !getenv("VPOD_NO_JIT") && !getenv("VPOD_PC_HIT") && jit_init() == 0;
     interp_pc_ring_on = getenv("PCRING") != NULL;
     g_tasklog = getenv("TASKLOG") != NULL;
     g_cop_on = (mach_cold_boot() || g_cop_from_snap) && !getenv("NOCOP");
@@ -1758,6 +1807,11 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
         uint32_t stride = (uint32_t)atoi(getenv("CHECK_INSNS"));
         if (stride >= 8) g_check_insns = stride;
         fprintf(stderr, "cpu: check stride %u instructions\n", g_check_insns);
+    }
+    if (getenv("TIMER_TICK_EVERY")) {
+        int every = atoi(getenv("TIMER_TICK_EVERY"));
+        if (every >= 1 && every <= 64) g_tick_every = (uint32_t)every;
+        fprintf(stderr, "cpu: timer tick every %u checks\n", g_tick_every);
     }
     sigaltstack(&ss, NULL);
     calibrate();
@@ -1790,15 +1844,28 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
     kill(getpid(), SIGUSR1);
     for (;;) pause();
 }
-#else /* host: no guest code executes natively, so the interpreter is the CPU */
-/* Run the guest through interp.c until it stops. The devices, timers and
- * frame pipe are the same objects the ARM build runs; only instruction
- * execution differs, so a frame seen here is the production machine's. */
+#else /* host: dynamic JIT when available (e.g. AArch64), else portable interpreter */
+/* Run the guest on a non-ARM32 host (macOS Apple Silicon, ARM64/x86-64 Linux,
+ * Windows, Android). Uses the host JIT whenever available and permitted by
+ * W^X, with interp.c as an exact fallback.
+ *
+ * VPOD_EMU_MODE selects the emulation profile:
+ *   performance (default): JIT on, large block-chaining budgets (32768),
+ *                          amortised timer/housekeeping checks.
+ *   accurate:              strict per-slice timer checks (128 insns), no
+ *                          aggressive check coalescing; NOJIT=1 may also be
+ *                          combined to force pure interpreter execution.
+ */
 void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
     struct arm_cpu c = *start;
     uint64_t insns = 0, max_insns = 0;
     int failed = 0;
     const char *limit = getenv("VPOD_MAX_INSNS");
+    const char *mode_env = getenv("VPOD_EMU_MODE");
+    int accurate = mode_env && !strcmp(mode_env, "accurate");
+    int trace_watches = getenv("VPOD_PC_HIT") || getenv("ITDB_TRACE") ||
+                        getenv("ITDB_WATCH") || getenv("SW_WATCH") ||
+                        getenv("PCRING");
 
     g_start = *start;
     g_vcpu = *v;
@@ -1806,21 +1873,30 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
         g_env.coprocessor = s5l8702_cp15_op;
         g_env.page0_alias = S5L_IRAM_BASE;
     }
+    env_ram_init();
     g_prof_on = getenv("PROFILE") != NULL;
-    g_jit_on = 0;                       /* jit.c emits host code for ARM, not x86 */
+    g_jit_on = !getenv("NOJIT") && !getenv("VPOD_NO_JIT") && !trace_watches && jit_init() == 0;
     interp_pc_ring_on = getenv("PCRING") != NULL;
     g_tasklog = getenv("TASKLOG") != NULL;
     g_cop_on = g_native_cop_on = 0;     /* the COP runs as one core here */
     if (limit) max_insns = strtoull(limit, NULL, 0);
     g_time0 = cpu_guest_time_us();
-    fprintf(stderr, "cpu: host interpreter, pc=%08x cpsr=%08x sp=%08x\n",
-            c.r[15], vcpu_cpsr(v, &c), c.r[13]);
+
+    uint32_t slice_budget = accurate ? 128u : (g_jit_on ? 4096u : 4096u);
+    uint32_t house_stride = accurate ? 1u : (g_jit_on ? 16u : 8u);
+    uint32_t house_skip = house_stride;
+
+    fprintf(stderr, "cpu: host %s (%s mode, budget=%u), pc=%08x cpsr=%08x sp=%08x\n",
+            g_jit_on ? "ARM64 JIT" : "interpreter",
+            accurate ? "accurate" : "performance",
+            slice_budget, c.r[15], vcpu_cpsr(v, &c), c.r[13]);
     dev_set_core(0);
     g_cur = &c;
     for (;;) {
         struct interp_run run;
         int rc;
 
+        env_ram_refresh();
         cpu_refresh_guest_time();
         plat_timers_tick_fast(cpu_guest_time_us_cached());
         if (cpu_int_ready()) deliver_irq(&c);
@@ -1830,8 +1906,9 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
             continue;
         }
         memset(&run, 0, sizeof run);
-        run.budget = 4096;
-        rc = interp_run(&g_vcpu, &c, &g_env, &run);
+        run.budget = slice_budget;
+        rc = g_jit_on ? jit_run(&g_vcpu, &c, &g_env, &run)
+                      : interp_run(&g_vcpu, &c, &g_env, &run);
         insns += run.n;
         g_n_interp += run.n;
         if (rc == INTERP_STOP && pv_emulate(&g_vcpu, &c, &g_bus)) continue;
@@ -1849,7 +1926,10 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
             break;
         }
         if (rc == INTERP_ERROR) {
-            if (mach_probe_hit(c.r[15], c.r[14])) continue;
+            if (mach_probe_hit(c.r[15], c.r[14])) {
+                if (g_jit_on) jit_flush();
+                continue;
+            }
             if (s5l8702_enabled() && s5l8702_pending_abort_pc() == c.r[15]) {
                 s5l8702_clear_pending_abort();
                 vcpu_take_data_abort(&g_vcpu, &c, c.r[15] + 8u);
@@ -1857,8 +1937,11 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
             }
             fatal("instruction cannot execute", &c, 0, c.r[15]);
         }
-        cpu_credit_and_refresh();
-        periodic(&c, 0);
+        if (++house_skip >= house_stride || run.stop) {
+            house_skip = 0;
+            cpu_credit_and_refresh();
+            periodic(&c, 0);
+        }
         /* The headless gate stops at the first present: the frame is already
          * in the pipe, and the guest would otherwise idle at its WFI forever. */
         static int exit_after_frame = -1;

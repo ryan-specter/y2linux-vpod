@@ -35,6 +35,17 @@ static int g_started;
 static char *g_body;
 static char *g_disk;
 
+static void write_all(const void *buf, size_t len) {
+    if (g_key_fd < 0) return;
+    const unsigned char *p = (const unsigned char *)buf;
+    while (len > 0) {
+        ssize_t n = write(g_key_fd, p, len);
+        if (n > 0) { p += n; len -= (size_t)n; }
+        else if (n < 0 && errno == EINTR) continue;
+        else { if (n < 0 && errno != EAGAIN) LOGE("key write: %s", strerror(errno)); return; }
+    }
+}
+
 static void *runner_thread(void *arg) {
     (void)arg;
     char *argv[3];
@@ -43,6 +54,7 @@ static void *runner_thread(void *arg) {
     argv[2] = g_disk;
     int rc = vpod_runner_main(3, argv);
     LOGI("runner exited with %d", rc);
+    g_started = 0;
     return NULL;
 }
 
@@ -73,11 +85,12 @@ static int make_key_pipe(void) {
 
 JNIEXPORT jboolean JNICALL
 Java_org_vpod_classic_MainActivity_nativeStart(JNIEnv *env, jobject thiz,
-        jstring jbody, jstring jdisk, jstring jtmp, jstring jlog, jstring jmode) {
+        jstring jbody, jstring jdisk, jstring jfw, jstring jtmp, jstring jlog, jstring jmode) {
     (void)thiz;
     if (g_started) return JNI_TRUE;
     const char *body = (*env)->GetStringUTFChars(env, jbody, NULL);
     const char *disk = (*env)->GetStringUTFChars(env, jdisk, NULL);
+    const char *fw   = jfw ? (*env)->GetStringUTFChars(env, jfw, NULL) : NULL;
     const char *tmp  = (*env)->GetStringUTFChars(env, jtmp, NULL);
     const char *log  = (*env)->GetStringUTFChars(env, jlog, NULL);
     const char *mode = jmode ? (*env)->GetStringUTFChars(env, jmode, NULL) : NULL;
@@ -85,6 +98,7 @@ Java_org_vpod_classic_MainActivity_nativeStart(JNIEnv *env, jobject thiz,
         LOGE("missing runner paths");
         if (body) (*env)->ReleaseStringUTFChars(env, jbody, body);
         if (disk) (*env)->ReleaseStringUTFChars(env, jdisk, disk);
+        if (fw)   (*env)->ReleaseStringUTFChars(env, jfw, fw);
         if (tmp)  (*env)->ReleaseStringUTFChars(env, jtmp, tmp);
         if (log)  (*env)->ReleaseStringUTFChars(env, jlog, log);
         if (mode) (*env)->ReleaseStringUTFChars(env, jmode, mode);
@@ -94,19 +108,50 @@ Java_org_vpod_classic_MainActivity_nativeStart(JNIEnv *env, jobject thiz,
     g_disk = strdup(disk);
     int accurate = (mode && strcmp(mode, "accurate") == 0);
 
-    char fifo[1024], afifo[1024];
-    const char *sep = (tmp[0] && tmp[strlen(tmp) - 1] == '/') ? "" : "/";
-    snprintf(fifo, sizeof fifo, "%s%sframes.fifo", tmp, sep);
-    snprintf(afifo, sizeof afifo, "%s%saudio.fifo", tmp, sep);
+    char tmp_copy[1024], log_copy[1024], fw_copy[1024];
+    snprintf(tmp_copy, sizeof tmp_copy, "%s", tmp);
+    snprintf(log_copy, sizeof log_copy, "%s", log);
+    fw_copy[0] = '\0';
+    if (fw && *fw) snprintf(fw_copy, sizeof fw_copy, "%s", fw);
+    int folder_drive = 0;
+    struct stat dst;
+    if (stat(disk, &dst) == 0 && S_ISDIR(dst.st_mode)) folder_drive = 1;
 
-    setenv("RUNNER_TMP", tmp, 1);
+    char fifo[1200], afifo[1200], overlay[1200], overlay_tmp[1200];
+    const char *sep = (tmp_copy[0] && tmp_copy[strlen(tmp_copy) - 1] == '/') ? "" : "/";
+    snprintf(fifo, sizeof fifo, "%s%sframes.fifo", tmp_copy, sep);
+    snprintf(afifo, sizeof afifo, "%s%saudio.fifo", tmp_copy, sep);
+    snprintf(overlay, sizeof overlay, "%s%sdisk.overlay", tmp_copy, sep);
+    snprintf(overlay_tmp, sizeof overlay_tmp, "%s%sdisk.overlay.tmp", tmp_copy, sep);
+
+    setenv("RUNNER_TMP", tmp_copy, 1);
     setenv("FRAMES_FIFO", fifo, 1);
     setenv("AUDIO_OUT", afifo, 1);
-    setenv("TMPDIR", tmp, 1);
+    setenv("TMPDIR", tmp_copy, 1);
     setenv("VPOD_MACHINE", "classic", 1);
     setenv("VPOD_MODE", accurate ? "accurate" : "performance", 1);
+    setenv("VPOD_EMU_MODE", accurate ? "accurate" : "performance", 1);
     setenv("VPOD_CLASSIC_RAM_MB", accurate ? "64" : "96", 1);
     setenv("VPOD_USB_VBUS", "1", 1);
+    setenv("VPOD_VPU", accurate ? "0" : "1", 1);
+    if (!accurate) setenv("VPOD_ACCURATE", "0", 1);
+    if (folder_drive) {
+        setenv("VDISK", disk, 1);
+        setenv("VDISK_OVERLAY", overlay, 1);
+        setenv("VDISK_SIZE_MB", "512", 1);
+        setenv("VDISK_FREE_MB", "400", 1);
+        if (fw_copy[0]) {
+            setenv("VDISK_FIRMWARE", fw_copy, 1);
+            setenv("VDISK_SECTOR_SIZE", "4096", 1);
+        } else {
+            unsetenv("VDISK_FIRMWARE");
+        }
+        unlink(overlay_tmp);
+    } else {
+        unsetenv("VDISK");
+        unsetenv("VDISK_OVERLAY");
+        unsetenv("VDISK_FIRMWARE");
+    }
 
     unlink(fifo);
     unlink(afifo);
@@ -114,6 +159,7 @@ Java_org_vpod_classic_MainActivity_nativeStart(JNIEnv *env, jobject thiz,
 
     (*env)->ReleaseStringUTFChars(env, jbody, body);
     (*env)->ReleaseStringUTFChars(env, jdisk, disk);
+    if (fw) (*env)->ReleaseStringUTFChars(env, jfw, fw);
     (*env)->ReleaseStringUTFChars(env, jtmp, tmp);
     (*env)->ReleaseStringUTFChars(env, jlog, log);
     if (mode) (*env)->ReleaseStringUTFChars(env, jmode, mode);
@@ -123,9 +169,10 @@ Java_org_vpod_classic_MainActivity_nativeStart(JNIEnv *env, jobject thiz,
         LOGE("cannot create key pipe");
         return JNI_FALSE;
     }
-    redirect_output(log);
-    LOGI("starting classic runner: body=%s disk=%s tmp=%s mode=%s",
-         g_body, g_disk, tmp, accurate ? "accurate" : "performance");
+    redirect_output(log_copy);
+    LOGI("starting classic runner: body=%s drive=%s (%s) tmp=%s mode=%s",
+         g_body, g_disk, folder_drive ? "folder FAT32" : "image", tmp_copy,
+         accurate ? "accurate" : "performance");
 
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -146,10 +193,38 @@ JNIEXPORT void JNICALL
 Java_org_vpod_classic_MainActivity_nativeSendKey(JNIEnv *env, jobject thiz, jint key) {
     (void)env;
     (void)thiz;
-    if (g_key_fd < 0) return;
     unsigned char c = (unsigned char)key;
-    ssize_t n = write(g_key_fd, &c, 1);
-    if (n < 0 && errno != EAGAIN) LOGE("key write: %s", strerror(errno));
+    write_all(&c, 1);
+}
+
+JNIEXPORT void JNICALL
+Java_org_vpod_classic_MainActivity_nativeSendKeys(JNIEnv *env, jobject thiz, jstring jkeys) {
+    (void)thiz;
+    if (!jkeys || g_key_fd < 0) return;
+    const char *s = (*env)->GetStringUTFChars(env, jkeys, NULL);
+    if (s) {
+        write_all(s, strlen(s));
+        (*env)->ReleaseStringUTFChars(env, jkeys, s);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_org_vpod_classic_MainActivity_nativeSendWheelPos(JNIEnv *env, jobject thiz, jint pos) {
+    (void)env;
+    (void)thiz;
+    static const char hex[] = "0123456789abcdef";
+    int p = pos % 120;
+    if (p < 0) p += 120;
+    char frame[3] = { '@', hex[(p >> 4) & 15], hex[p & 15] };
+    write_all(frame, 3);
+}
+
+JNIEXPORT void JNICALL
+Java_org_vpod_classic_MainActivity_nativeWheelLift(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    unsigned char c = '&';
+    write_all(&c, 1);
 }
 
 JNIEXPORT void JNICALL
