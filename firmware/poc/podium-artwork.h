@@ -372,10 +372,10 @@ static int artwork_has(const struct artwork *a, uint32_t id)
     return 0;
 }
 
-/* Order of pointers into tracks[] by path. */
+/* Order of pointers into tracks[] by path, ignoring case like by_path(). */
 static int by_path_of(const void *a, const void *b)
 {
-    return strcmp((*(struct track *const *)a)->path, (*(struct track *const *)b)->path);
+    return by_path(*(struct track *const *)a, *(struct track *const *)b);
 }
 
 /* File time in nanoseconds, so a song replaced in the same second as the library counts
@@ -420,7 +420,7 @@ static uint32_t *artwork_links_now(const char *disk, const struct artwork *a)
             snprintf(key.path, sizeof key.path, "%s%s", disk, loc);
             for (char *c = key.path + strlen(disk); *c; c++) if (*c == ':') *c = '/';
             struct track **song = bsearch(&want, byname, (size_t)n_tracks, sizeof *byname, by_path_of);
-            if (song && stat((*song)->path, &st) == 0 && ART_MTIME_NS(st) < ART_MTIME_NS(lib)) now[*song - tracks] = id;
+            if (song && stat(TRACK_FILE(*song), &st) == 0 && ART_MTIME_NS(st) < ART_MTIME_NS(lib)) now[*song - tracks] = id;
         }
     }
     free(db);
@@ -494,7 +494,7 @@ static int artwork_apply(const char *disk, uint8_t *db, size_t n, int ours)
         }
         if (unfinished_covers) continue;
         if (hurry || time(NULL) - started > COVER_SECONDS) { unfinished = unfinished_covers = 1; continue; }
-        uint8_t *cover = cover_of(song->path, &bytes);
+        uint8_t *cover = cover_of(TRACK_FILE(song), &bytes);
         int64_t id = cover ? artwork_put(&a, disk, rd64(t + 0x70), cover, bytes) : 0;
         free(cover);
         if (id < 0) { perror("podium-library: album artwork"); unfinished_covers = 1; continue; }
