@@ -1,6 +1,9 @@
-NAME=vPod (iPod Classic)
-ID=vpod
-EXEC=/mnt/sdcard/.vpod/bin/vpod
-DESC=Native iPod Classic / RepriseOS / Rockbox runtime (Nugget 6.18 + InniLib 2.0)
-CATEGORY=player
-DEVICE=y1
+# Nugget Y1 Software Manifest
+name=vPod
+name_ko=vPod
+id=vpod
+version=1.0.0
+exec=vpod
+icon=APP_ICN.PNG
+description=Native iPod Classic, RepriseOS and Rockbox runtime
+description_ko=Native iPod Classic, RepriseOS and Rockbox runtime

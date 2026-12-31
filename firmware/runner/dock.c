@@ -26,10 +26,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -366,6 +368,89 @@ static int dock_read_hw_fm(int *power, unsigned *khz) {
     return 1;
 }
 
+#if defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+/* Helpers for the InniLib radio daemon on Y1. They are only called when the
+ * guest changes power or frequency, so the fork cost is paid on user actions. */
+static int dock_y1_read_int(const char *rel, int *value) {
+    const char *root = getenv("PODIUM_DATA_DIR");
+    char path[512], line[64];
+    FILE *f;
+
+    if (!root || !*root) root = "/mnt/sdcard/.vpod";
+    if (snprintf(path, sizeof path, "%s/%s", root, rel) >= (int)sizeof path) return 0;
+    f = fopen(path, "r");
+    if (!f) return 0;
+    if (!fgets(line, sizeof line, f)) {
+        fclose(f);
+        return 0;
+    }
+    fclose(f);
+    *value = (int)strtol(line, NULL, 10);
+    return 1;
+}
+
+static int dock_ctl_run(const char *verb, const char *arg, char *out, size_t out_size) {
+    const char *tool = getenv("VPOD_RADIO_CTL");
+    int pfd[2] = { -1, -1 };
+    pid_t pid;
+    int status = 0, done = 0;
+
+    if (!tool || !*tool) tool = "/usr/bin/podium-radio-ctl";
+    if (out && out_size) {
+        out[0] = 0;
+        if (pipe(pfd) != 0) return -1;
+    }
+    pid = fork();
+    if (pid < 0) {
+        if (pfd[0] >= 0) { close(pfd[0]); close(pfd[1]); }
+        return -1;
+    }
+    if (pid == 0) {
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            if (!(out && out_size)) dup2(dn, STDOUT_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > 2) close(dn);
+        }
+        if (pfd[0] >= 0) {
+            close(pfd[0]);
+            dup2(pfd[1], STDOUT_FILENO);
+            close(pfd[1]);
+        }
+        if (arg && *arg)
+            execl(tool, "podium-radio-ctl", verb, arg, (char *)NULL);
+        else
+            execl(tool, "podium-radio-ctl", verb, (char *)NULL);
+        _exit(127);
+    }
+    if (pfd[1] >= 0) close(pfd[1]);
+    for (int i = 0; i < 60; i++) {
+        pid_t w = waitpid(pid, &status, WNOHANG);
+        if (w == pid) { done = 1; break; }
+        if (w < 0) break;
+        usleep(50000);
+    }
+    if (!done) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+    }
+    if (pfd[0] >= 0) {
+        if (out && out_size) {
+            size_t len = 0;
+            while (len + 1 < out_size) {
+                ssize_t r = read(pfd[0], out + len, out_size - 1 - len);
+                if (r <= 0) break;
+                len += (size_t)r;
+            }
+            out[len] = 0;
+        }
+        close(pfd[0]);
+    }
+    return (done && WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
+}
+#endif
+
 /* Keep the dock's view of the tuner in step with the kernel. Another owner
  * (the extension's host power/tune, podium-radio-ctl, the Iridium player or
  * an unplug) can change the tuner without going through this accessory, and
@@ -374,6 +459,20 @@ static void dock_sync_hw_fm(void) {
     int power;
     unsigned khz;
 
+#if defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+    /* On Y1 the InniLib radio daemon owns the tuner; its state files are
+     * the platform's tuner record, so the guest sees real power/frequency. */
+    if (!dock_y1_read_int("state/fm-powered", &power)) return;
+    dock.power = power ? 1 : 0;
+    hw_written_power = dock.power;
+    if (dock_y1_read_int("state/fm-freq-khz", &power) && power >= (int)FM_LO_KHZ &&
+        power <= (int)FM_HI_KHZ) {
+        dock.khz = (unsigned)power;
+        hw_written_khz = dock.khz;
+    }
+    (void)khz;
+    return;
+#endif
     if (!dock_read_hw_fm(&power, &khz)) return;
     dock.power = power;
     hw_written_power = power;
@@ -393,6 +492,22 @@ static void dock_hw_fm(void) {
      * not re-drive the tuner (each write re-opens its sysfs attributes). */
     if (dock.power == hw_written_power && (!dock.power || dock.khz == hw_written_khz))
         return;
+#if defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+    /* The guest's SetTunerCtrl/SetTunerFreq drives the InniLib daemon. */
+    if (dock.power) {
+        if (dock.power != hw_written_power &&
+            dock_ctl_run("fm-power", "on", NULL, 0) != 0)
+            return;
+        snprintf(value, sizeof value, "%u", dock.khz);
+        if (dock_ctl_run("fm-tune", value, NULL, 0) != 0)
+            return;
+    } else if (dock_ctl_run("fm-power", "off", NULL, 0) != 0) {
+        return;
+    }
+    hw_written_power = dock.power ? 1 : 0;
+    if (dock.power) hw_written_khz = dock.khz;
+    return;
+#endif
     if (!env || !*env) env = "/sys/devices/platform/18070000.connectivity/fm";
     if (snprintf(path, sizeof path, "%s/power", env) >= (int)sizeof path) return;
     if (access(path, W_OK) != 0) return;
@@ -1022,6 +1137,27 @@ static void dock_seek(uint8_t op) {
     if (from > FM_HI_KHZ) from = FM_HI_KHZ;
     /* A seek with the threshold stops on a station at or above it; without
      * the threshold (0x01-0x04) any station is a valid signal. */
+#if defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+    {
+        char out[256];
+        (void)from;
+        (void)threshold;
+        if (dock_ctl_run("fm-seek", direction > 0 ? "up" : "down", out, sizeof out) == 0) {
+            char *p = strstr(out, "khz\t");
+            if (p) {
+                unsigned k = (unsigned)strtoul(p + 4, NULL, 10);
+                if (k >= FM_LO_KHZ && k <= FM_HI_KHZ) {
+                    dock.khz = k;
+                    dock.rssi = 0x80;
+                    hw_written_khz = k;
+                    dock_write_fm();
+                }
+            }
+        }
+    }
+    dock_ack_ok_then_seek_done();
+    return;
+#endif
     if (dock_seek_step(direction, from, threshold ? dock.seek_rssi : 1, &found)) {
         dock.khz = found;
         dock_write_fm();                    /* the platform's tuner follows */

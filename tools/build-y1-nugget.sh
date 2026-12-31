@@ -15,7 +15,8 @@ STRIP="${CROSS}strip"
 # Default to sibling !nugget/main/innilib if present
 INNILIB_DIR="${INNILIB_DIR:-$ROOT/../!nugget/main/innilib}"
 OUT_DIR="${OUT_DIR:-$ROOT/firmware/out/y1_nugget}"
-STAGE_DIR="$OUT_DIR/stage"
+STAGE_ROOT="$OUT_DIR/stage"
+STAGE_DIR="$STAGE_ROOT/.vpod"
 
 # shellcheck source=../firmware/devices/y1_nugget/build.env
 source "$ROOT/firmware/devices/y1_nugget/build.env"
@@ -28,7 +29,7 @@ die() { echo "build-y1-nugget: $*" >&2; exit 1; }
 command -v "$CC" >/dev/null 2>&1 || die "cross-compiler $CC not found"
 [[ -f "$INNILIB_DIR/include/innilib.h" ]] || die "InniLib 2.0 headers not found at $INNILIB_DIR/include/innilib.h"
 
-rm -rf "$STAGE_DIR"
+rm -rf "$STAGE_ROOT"
 mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/guest/classic" "$STAGE_DIR/rb" "$OUT_DIR"
 
 echo "[1/6] Building InniLib 2.0 static library (build/libinni.a)..."
@@ -61,6 +62,10 @@ fi
 "$STRIP" "$STAGE_DIR/bin/inni-pcm-sink"
 
 echo "[4/6] Building Y1 front-end & guest helper binaries..."
+"$CC" $DEV_ARCH_CFLAGS -std=gnu99 $WARN -static \
+    "$ROOT/firmware/devices/y1_nugget/podium-radio-ctl.c" \
+    -o "$STAGE_DIR/bin/podium-radio-ctl"
+"$STRIP" "$STAGE_DIR/bin/podium-radio-ctl"
 for bin in podium-conduit podium-library podium-radio podium-flagdisk \
            reprise-assemble iridium-rbroot iridium-screenshot; do
     "$CC" $DEV_ARCH_CFLAGS -std=gnu99 $WARN -static $INC \
@@ -93,8 +98,10 @@ else
 fi
 
 echo "[6/6] Packaging Nugget OS app ($OUT_DIR/vpod_y1_nugget.zip)..."
-install -m 0755 "$ROOT/firmware/devices/y1_nugget/vpod" "$STAGE_DIR/bin/vpod"
+install -m 0755 "$ROOT/firmware/devices/y1_nugget/vpod" "$STAGE_DIR/vpod"
 install -m 0644 "$ROOT/firmware/devices/y1_nugget/APP_MANIFEST.NUG" "$STAGE_DIR/APP_MANIFEST.NUG"
+install -m 0644 "$ROOT/firmware/devices/y1_nugget/APP_ICN.PNG" "$STAGE_DIR/APP_ICN.PNG"
 
-(cd "$STAGE_DIR" && zip -qr "$OUT_DIR/vpod_y1_nugget.zip" .)
+rm -f "$OUT_DIR/vpod_y1_nugget.zip"
+(cd "$STAGE_ROOT" && zip -qr "$OUT_DIR/vpod_y1_nugget.zip" .vpod)
 echo "Done: $OUT_DIR/vpod_y1_nugget.zip"

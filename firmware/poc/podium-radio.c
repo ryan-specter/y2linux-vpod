@@ -56,6 +56,11 @@
 
 #define PANEL_PATH "/dev/fb0"
 #define CTL "/usr/bin/podium-radio-ctl"
+#if defined(IR_DEVICE_Y1_NUGGET) && IR_DEVICE_Y1_NUGGET
+#define FM_HAVE_ALSA_CAPTURE 0
+#else
+#define FM_HAVE_ALSA_CAPTURE 1
+#endif
 /* The native YouTube Music screen. IRIDIUM_YOUTUBE_BIN overrides it only for
  * a host-side entry-point test; the production path is fixed. */
 #define YOUTUBE_BIN "/usr/bin/iridium-youtube"
@@ -3242,6 +3247,14 @@ static void fm_volume_apply(int level, int mixer)
 
     if (!mixer)
         return;
+#if !FM_HAVE_ALSA_CAPTURE
+    {
+        char out[128];
+        snprintf(val, sizeof val, "%d", level);
+        ctl(out, sizeof out, NULL, "fm-volume", val, NULL);
+        return;
+    }
+#endif
     if (level <= 0)
         snprintf(val, sizeof val, "mute");
     else {
@@ -3454,7 +3467,7 @@ static void fm_player(void)
         }
     }
     /* The tuner needs a moment after power=1 before it accepts a frequency. */
-    if (!test_dir)
+    if (FM_HAVE_ALSA_CAPTURE && !test_dir)
         usleep(800000);
     fm_read(&s);
     khz = s.khz;
@@ -3479,6 +3492,9 @@ static void fm_player(void)
         fm_tune_khz(khz, &khz);
     fm_read(&s);
     volume = fm_volume_load();
+#if !FM_HAVE_ALSA_CAPTURE
+    fm_volume_apply(volume, mixer);
+#endif
     npresets = fm_presets_load(presets, FM_PRESET_MAX);
     if (npresets == 0) {
         /* The stock World tuning layout starts with its two factory presets. */
@@ -3505,17 +3521,21 @@ static void fm_player(void)
             fm_read(&s);
         }
         if (playing) {
-            fm_route(dev, sizeof dev, &force, out_label, sizeof out_label, s.jack);
-            if (!test_dir &&
-                (!fm_audio_alive(&a) || strcmp(a.dev, dev) || a.force != force)) {
-                if (fm_audio_start(&a, s.capture, dev, force, mixer) == 0) {
-                    /* fm_mixer reset Master to 0 dB: put the listener's level back. */
-                    fm_volume_apply(volume, mixer);
-                    last_volume = volume;
+            if (FM_HAVE_ALSA_CAPTURE) {
+                fm_route(dev, sizeof dev, &force, out_label, sizeof out_label, s.jack);
+                if (!test_dir &&
+                    (!fm_audio_alive(&a) || strcmp(a.dev, dev) || a.force != force)) {
+                    if (fm_audio_start(&a, s.capture, dev, force, mixer) == 0) {
+                        /* fm_mixer reset Master to 0 dB: put the listener's level back. */
+                        fm_volume_apply(volume, mixer);
+                        last_volume = volume;
+                    }
                 }
-            }
-            if (force == 1 && fm_pin == 2)
+                if (force == 1 && fm_pin == 2)
+                    snprintf(out_label, sizeof out_label, "Wired headphones");
+            } else {
                 snprintf(out_label, sizeof out_label, "Wired headphones");
+            }
         }
         host_keep_awake = playing ? 1 : 0;
 
@@ -3627,7 +3647,7 @@ static void fm_player(void)
             if (playing) {
                 /* TogglePlayPause: radio standby, the tuner turns itself off
                  * and the pause glyph replaces the antenna. */
-                if (!test_dir)
+                if (FM_HAVE_ALSA_CAPTURE && !test_dir)
                     fm_audio_stop(&a);
                 {
                     char tmp[128];
@@ -3640,7 +3660,8 @@ static void fm_player(void)
                 host_keep_awake = 0;
             } else {
                 char tmp[128];
-                if (ctl(tmp, sizeof tmp, NULL, "fm-power", "on", NULL) == 0 && !test_dir)
+                if (ctl(tmp, sizeof tmp, NULL, "fm-power", "on", NULL) == 0 &&
+                    FM_HAVE_ALSA_CAPTURE && !test_dir)
                     usleep(800000);
                 int nk = khz;
                 if (fm_tune_khz(khz, &nk))
@@ -3658,7 +3679,7 @@ static void fm_player(void)
             break;
         }
     }
-    if (!test_dir)
+    if (FM_HAVE_ALSA_CAPTURE && !test_dir)
         fm_audio_stop(&a);
     {
         char tmp[128];

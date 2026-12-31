@@ -11,6 +11,7 @@ VPOD_DISK="/mnt/sdcard/vPod Disk"
 
 mkdir -p \
     "$VPOD_ROOT/state" \
+    "$VPOD_ROOT/accessory" \
     "$VPOD_ROOT/config" \
     "$VPOD_ROOT/logs" \
     "$VPOD_ROOT/run" \
@@ -18,6 +19,20 @@ mkdir -p \
     "$VPOD_ROOT/guest/classic" \
     "$VPOD_RUN" \
     "$VPOD_DISK"
+
+# The initramfs normally loads nugget_raw_gadget.ko. Recover the node here if missing.
+if [ ! -e /dev/raw-gadget ]; then
+    if [ -f /lib/modules/nugget_raw_gadget.ko ]; then
+        insmod /lib/modules/nugget_raw_gadget.ko 2>>"$VPOD_ROOT/logs/raw-gadget.log" || true
+    fi
+    if [ ! -e /dev/raw-gadget ] && [ -r /sys/class/misc/raw-gadget/dev ]; then
+        IFS=: read -r rg_maj rg_min < /sys/class/misc/raw-gadget/dev || true
+        if [ -n "${rg_maj:-}" ] && [ -n "${rg_min:-}" ]; then
+            mknod /dev/raw-gadget c "$rg_maj" "$rg_min" 2>/dev/null || true
+            chmod 666 /dev/raw-gadget 2>/dev/null || true
+        fi
+    fi
+fi
 
 # Expose Nugget SD paths at standard Iridium/vPod mountpoints on tmpfs
 mkdir -p /data /run /media /usr/bin
@@ -29,7 +44,8 @@ mkdir -p /data /run /media /usr/bin
 
 # Link helper binaries into /usr/bin on tmpfs so internal exec() calls resolve
 for tool in podium-conduit podium-emulator podium-library podium-radio podium-flagdisk \
-            reprise-assemble iridium-rbroot iridium-screenshot inni-pcm-sink runner-y1; do
+            reprise-assemble iridium-rbroot iridium-screenshot inni-pcm-sink \
+            podium-radio-ctl runner-y1; do
     if [ -x "$VPOD_BIN/$tool" ] && [ ! -e "/usr/bin/$tool" ]; then
         ln -s "$VPOD_BIN/$tool" "/usr/bin/$tool"
     fi
@@ -50,14 +66,39 @@ export PODIUM_RUN_DIR="$VPOD_RUN"
 export PODIUM_CONFIG_DIR="$VPOD_ROOT/config"
 export PODIUM_CARD="/mnt/sdcard"
 export PODIUM_AUDIO_PLAYER="$VPOD_BIN/inni-pcm-sink"
+export PODIUM_RADIO_CTL="$VPOD_BIN/podium-radio-ctl"
+export VPOD_RADIO_CTL="$VPOD_BIN/podium-radio-ctl"
 export PODIUM_POWER_SUPPLY_DIR="/sys/class/power_supply"
 export PODIUM_UDC_DEVICE="musb-hdrc.1.auto"
 
 # Boost Y1 CPU via InniLib 2.0 while guest firmware runs; restore on exit.
-"$VPOD_BIN/inni-pcm-sink" --cpu guest 2>/dev/null || true
+RADIO_DAEMON_PID=""
 cleanup() {
+    daemon_pid=""
+    if [ -r /tmp/vpod/radio-daemon.pid ]; then
+        daemon_pid=$(cat /tmp/vpod/radio-daemon.pid 2>/dev/null || true)
+    fi
+    if [ -n "$daemon_pid" ] && [ -r "/proc/$daemon_pid/cmdline" ] &&
+       tr '\0' ' ' < "/proc/$daemon_pid/cmdline" 2>/dev/null | grep -q -- '--radio-daemon'; then
+        kill "$daemon_pid" 2>/dev/null || true
+        if [ -n "${RADIO_DAEMON_PID:-}" ] && [ "$RADIO_DAEMON_PID" = "$daemon_pid" ]; then
+            wait "$daemon_pid" 2>/dev/null || true
+        fi
+    fi
+    if [ -n "${RADIO_DAEMON_PID:-}" ]; then
+        kill "$RADIO_DAEMON_PID" 2>/dev/null || true
+        wait "$RADIO_DAEMON_PID" 2>/dev/null || true
+    fi
     "$VPOD_BIN/inni-pcm-sink" --cpu idle 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+"$VPOD_BIN/inni-pcm-sink" --cpu guest 2>/dev/null || true
 
-exec "$VPOD_BIN/podium-conduit" /dev/fb0
+# One process owns Bluetooth, FM and the PCM output on Y1.
+"$VPOD_BIN/inni-pcm-sink" --radio-daemon >>"$VPOD_ROOT/logs/radio-daemon.log" 2>&1 &
+RADIO_DAEMON_PID=$!
+
+# Do not use exec: the EXIT trap must run the CPU cleanup after the conduit exits.
+"$VPOD_BIN/podium-conduit" /dev/fb0
