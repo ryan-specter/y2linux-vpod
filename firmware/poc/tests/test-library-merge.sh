@@ -505,7 +505,8 @@ python3 "$tmp/dbtool.py" verify_only "$tmp" "$signer" "$GUID" 6 \
 # 4. Without any GUID, a new download must NOT leave an unsigned native DB;
 #    the pass fails so the watcher retries once the player's GUID is there.
 cp "$db" "$tmp/before_noguid.db"
-rm -f "$tmp/disk/iPod_Control/Device/SysInfo"
+rm -f "$tmp/disk/iPod_Control/Device/SysInfo" "$tmp/disk/iPod_Control/Device/SysInfoExtended" \
+    "$tmp/disk/iPod_Control/Device/SysInfo.fake.bak" "$tmp/disk/iPod_Control/Device/SysInfoExtended.fake.bak"
 python3 "$tmp/dbtool.py" make_wav "$tmp" "$signer" "$GUID" "$tmp/disk/Music/YTMusic/NoGuid.wav"
 rc=0
 run_lib > "$tmp/noguid.txt" 2> "$tmp/noguid.err" || rc=$?
