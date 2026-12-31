@@ -21,6 +21,7 @@ the known problems. Read it before you install.
 - [RockPod (fork) 5.5](https://github.com/y1-community/rockpod-vpod/releases/tag/5.5)
 - [iPod classic 2.0.5](https://github.com/y1-community/ipod-classic-vpod/releases/tag/2.0.5)
 - [Iridium Full (developers and tinkerers) 0.9.0](https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0)
+- [vPod for Mac, Android, Linux, Windows and iOS](https://github.com/ryan-specter/y2linux-vpod/releases/latest) - the vPod emulator builds; single-firmware Y2 builds stay in their own repositories.
 
 [How to get it](https://ryan-specter.github.io/y2linux-vpod/get/) compares them, and the
 [owner's guide](docs/PREVIEW.md) goes through the installation. Each release has the same
@@ -50,6 +51,8 @@ between your iPod and the player's own Linux.
 - **Music.** The second partition of the microSD card is a whole iPod disk. While a
   firmware runs, a computer on the cable sees an iPod. RepriseOS and iPod Classic are
   synced like one; which computers and programs have done it is on the page above.
+  A drive a computer has already synced keeps its own iTunesDB, artwork and identity
+  files inside vPod instead of being replaced by a generated library.
   Rockbox and its forks take files, like any other disk; their themes go into the
   player's `.rockbox` folder.
 - **Remote access.** SSH is off until you turn it on. **Settings > Remote Access** has the
