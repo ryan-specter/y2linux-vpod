@@ -1082,6 +1082,11 @@ static void tick_alarm(int on) {
 #define ARM_CPSR_F (1u << 6)
 #endif
 static uint64_t g_park_poll_ns;
+#ifdef __EMSCRIPTEN__
+/* Set by sleep_until_irq on the web so the cooperative slice returns to the
+ * worker event loop instead of parking the thread. */
+static int g_web_yield;
+#endif
 
 /* 1 when something the runner drives on its own will raise a line: the real
  * audio DSP keeps decoding and its DMA keeps completing while the core
@@ -1136,6 +1141,14 @@ static int sleep_until_irq(const struct arm_cpu *c) {
             }
             break;
         }
+#ifdef __EMSCRIPTEN__
+        /* Cooperative web loop: never block the worker thread while the guest
+         * sleeps; return to the worker event loop so input messages arrive. */
+        if (!cop_runnable()) {
+            g_web_yield = 1;
+            return 0;
+        }
+#endif
         /* A park with no armed wake source never ends on its own (the real
          * DSP and DMA would keep raising lines; the emulated ones only act
          * when this core submits work). Anchor on the first dead iteration,
@@ -1961,6 +1974,117 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
  *                          aggressive check coalescing; NOJIT=1 may also be
  *                          combined to force pure interpreter execution.
  */
+struct cpu_loop_ctx {
+    struct arm_cpu *c;
+    uint64_t insns, max_insns;
+    uint32_t slice_budget, house_stride, house_skip;
+    int failed;
+};
+
+/* One cooperative slice step. Returns 1 to continue, 0 to stop, and 2 on
+ * the web when the guest is parked so the worker loop can service input. */
+static int cpu_step_once(struct cpu_loop_ctx *ctx) {
+    struct arm_cpu *c = ctx->c;
+    for (;;) {
+        struct interp_run run;
+        int rc;
+
+        env_ram_refresh();
+        cpu_refresh_guest_time();
+        plat_timers_tick_fast(cpu_guest_time_us_cached());
+        if (cpu_int_ready()) deliver_irq(c);
+        if (plat_sleeping()) {
+            int woke = sleep_until_irq(c);
+#ifdef __EMSCRIPTEN__
+            if (g_web_yield) {
+                g_web_yield = 0;
+                return 2;
+            }
+#endif
+            if (!woke) continue;
+            deliver_irq(c);
+            continue;
+        }
+        memset(&run, 0, sizeof run);
+        run.budget = ctx->slice_budget;
+        rc = g_jit_on ? jit_run(&g_vcpu, c, &g_env, &run)
+                      : interp_run(&g_vcpu, c, &g_env, &run);
+        ctx->insns += run.n;
+        g_n_interp += run.n;
+        if (rc == INTERP_STOP && pv_emulate(&g_vcpu, c, &g_bus)) continue;
+        if (rc == INTERP_STOP) {
+            /* Name the word that stopped the run: printing a constant here
+             * once read as "the code is zero" and sent a search the wrong way. */
+            uint32_t word = 0;
+            char text[12] = "unreadable";
+            if (mach_fetch(c->r[15], &word)) snprintf(text, sizeof text, "%08x", word);
+            fprintf(stderr, "cpu: cannot interpret %s at pc %08x (%s)\n",
+                    text, c->r[15], (c->cpsr & ARM_CPSR_T) ? "Thumb" : "no model");
+            print_state(c);
+            print_pc_ring();
+            ctx->failed = 1;
+            return 0;
+        }
+        if (rc == INTERP_ERROR) {
+            if (mach_probe_hit(c->r[15], c->r[14])) {
+                if (g_jit_on) jit_flush();
+                continue;
+            }
+            if (s5l8702_enabled() && s5l8702_pending_abort_pc() == c->r[15]) {
+                s5l8702_clear_pending_abort();
+                vcpu_take_data_abort(&g_vcpu, c, c->r[15] + 8u);
+                continue;
+            }
+            fatal("instruction cannot execute", c, 0, c->r[15]);
+        }
+        if (++ctx->house_skip >= ctx->house_stride || run.stop) {
+            ctx->house_skip = 0;
+            cpu_credit_and_refresh();
+            periodic(c, 0);
+        }
+        /* The headless gate stops at the first present: the frame is already
+         * in the pipe, and the guest would otherwise idle at its WFI forever. */
+        static int exit_after_frame = -1;
+        if (exit_after_frame < 0) exit_after_frame = getenv("VPOD_EXIT_AFTER_FRAME") != NULL;
+        if (exit_after_frame && g_frame_presented) {
+            frameout_drain(2000);
+            fprintf(stderr, "stop: first frame presented, VPOD_EXIT_AFTER_FRAME at %llu instructions\n",
+                    (unsigned long long)ctx->insns);
+            return 0;
+        }
+        if (ctx->max_insns && ctx->insns >= ctx->max_insns) {
+            /* The periodic status line is the only other place this counter is
+             * printed, so a hit late in the run was invisible: the last status
+             * tick can be 150 M instructions before the limit. */
+            fprintf(stderr, "stop: instruction limit %llu reached, pcwatch=%llu\n",
+                    (unsigned long long)ctx->insns, (unsigned long long)interp_pc_hit_count());
+            return 0;
+        }
+        return 1;
+    }
+}
+
+#ifdef __EMSCRIPTEN__
+static struct arm_cpu g_web_cpu;
+static struct cpu_loop_ctx g_web_ctx;
+static int g_web_active;
+
+int cpu_web_active(void) { return g_web_active; }
+
+/* Called by the worker pump between event-loop turns. 1 means keep running;
+ * 0 means the guest is parked asleep and the next call can wait longer. */
+int cpu_web_step(void) {
+    if (!g_web_active) return 0;
+    int rc = cpu_step_once(&g_web_ctx);
+    if (rc == 0) {
+        g_web_active = 0;
+        mach_disk_sync();
+        exit(g_web_ctx.failed);
+    }
+    return rc == 1 ? 1 : 0;
+}
+#endif
+
 void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
     struct arm_cpu c = *start;
     uint64_t insns = 0, max_insns = 0;
@@ -1996,77 +2120,37 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
             accurate ? "accurate" : "performance",
             slice_budget, c.r[15], vcpu_cpsr(v, &c), c.r[13]);
     dev_set_core(0);
+#ifdef __EMSCRIPTEN__
+    /* The worker pump calls cpu_web_step between event-loop turns, so page
+     * input messages reach poll_input() while the guest runs or sleeps. */
+    g_web_cpu = c;
+    memset(&g_web_ctx, 0, sizeof g_web_ctx);
+    g_web_ctx.c = &g_web_cpu;
+    g_web_ctx.insns = insns;
+    g_web_ctx.max_insns = max_insns;
+    g_web_ctx.slice_budget = slice_budget;
+    g_web_ctx.house_stride = house_stride;
+    g_web_ctx.house_skip = house_skip;
+    g_web_ctx.failed = failed;
+    g_cur = &g_web_cpu;
+    g_web_active = 1;
+    return;
+#else
     g_cur = &c;
-    for (;;) {
-        struct interp_run run;
-        int rc;
-
-        env_ram_refresh();
-        cpu_refresh_guest_time();
-        plat_timers_tick_fast(cpu_guest_time_us_cached());
-        if (cpu_int_ready()) deliver_irq(&c);
-        if (plat_sleeping()) {
-            if (!sleep_until_irq(&c)) continue;
-            deliver_irq(&c);
-            continue;
-        }
-        memset(&run, 0, sizeof run);
-        run.budget = slice_budget;
-        rc = g_jit_on ? jit_run(&g_vcpu, &c, &g_env, &run)
-                      : interp_run(&g_vcpu, &c, &g_env, &run);
-        insns += run.n;
-        g_n_interp += run.n;
-        if (rc == INTERP_STOP && pv_emulate(&g_vcpu, &c, &g_bus)) continue;
-        if (rc == INTERP_STOP) {
-            /* Name the word that stopped the run: printing a constant here
-             * once read as "the code is zero" and sent a search the wrong way. */
-            uint32_t word = 0;
-            char text[12] = "unreadable";
-            if (mach_fetch(c.r[15], &word)) snprintf(text, sizeof text, "%08x", word);
-            fprintf(stderr, "cpu: cannot interpret %s at pc %08x (%s)\n",
-                    text, c.r[15], (c.cpsr & ARM_CPSR_T) ? "Thumb" : "no model");
-            print_state(&c);
-            print_pc_ring();
-            failed = 1;
-            break;
-        }
-        if (rc == INTERP_ERROR) {
-            if (mach_probe_hit(c.r[15], c.r[14])) {
-                if (g_jit_on) jit_flush();
-                continue;
-            }
-            if (s5l8702_enabled() && s5l8702_pending_abort_pc() == c.r[15]) {
-                s5l8702_clear_pending_abort();
-                vcpu_take_data_abort(&g_vcpu, &c, c.r[15] + 8u);
-                continue;
-            }
-            fatal("instruction cannot execute", &c, 0, c.r[15]);
-        }
-        if (++house_skip >= house_stride || run.stop) {
-            house_skip = 0;
-            cpu_credit_and_refresh();
-            periodic(&c, 0);
-        }
-        /* The headless gate stops at the first present: the frame is already
-         * in the pipe, and the guest would otherwise idle at its WFI forever. */
-        static int exit_after_frame = -1;
-        if (exit_after_frame < 0) exit_after_frame = getenv("VPOD_EXIT_AFTER_FRAME") != NULL;
-        if (exit_after_frame && g_frame_presented) {
-            frameout_drain(2000);
-            fprintf(stderr, "stop: first frame presented, VPOD_EXIT_AFTER_FRAME at %llu instructions\n",
-                    (unsigned long long)insns);
-            break;
-        }
-        if (max_insns && insns >= max_insns) {
-            /* The periodic status line is the only other place this counter is
-             * printed, so a hit late in the run was invisible: the last status
-             * tick can be 150 M instructions before the limit. */
-            fprintf(stderr, "stop: instruction limit %llu reached, pcwatch=%llu\n",
-                    (unsigned long long)insns, (unsigned long long)interp_pc_hit_count());
-            break;
-        }
-    }
+    struct cpu_loop_ctx ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.c = &c;
+    ctx.insns = insns;
+    ctx.max_insns = max_insns;
+    ctx.slice_budget = slice_budget;
+    ctx.house_stride = house_stride;
+    ctx.house_skip = house_skip;
+    ctx.failed = failed;
+    while (cpu_step_once(&ctx)) {}
+    insns = ctx.insns;
+    failed = ctx.failed;
     mach_disk_sync();
     exit(failed);
+#endif
 }
 #endif

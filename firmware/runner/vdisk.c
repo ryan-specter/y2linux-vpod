@@ -154,7 +154,10 @@ static struct {
 
 static uint32_t cluster_bytes(void) { return vd.spc * vd.lsec; }
 static uint32_t cluster_ata(void) { return vd.spc * vd.per_lsec; }
-static uint64_t fw_ata_lba(void) { return (uint64_t)FW_BLOCK * vd.per_lsec; }
+/* Classic (4 KiB blocks): the firmware lives at block 1 like podium-drive's
+ * classic-view and the repaired iPod disk; block 0 is the MBR. Video keeps 63. */
+static uint32_t fw_block(void) { return vd.lsec == 4096u ? 1u : FW_BLOCK; }
+static uint64_t fw_ata_lba(void) { return (uint64_t)fw_block() * vd.per_lsec; }
 static uint64_t fw_ata_sectors(void) { return (uint64_t)vd.fw_blocks * vd.per_lsec; }
 static uint64_t table_ata_lba(void) { return (uint64_t)vd.table_block * vd.per_lsec; }
 static uint64_t part_ata_lba(void) { return (uint64_t)vd.part_block * vd.per_lsec; }
@@ -276,6 +279,8 @@ static void manifest_line(char *line) {
     char *host = tab + 1;
     host[strcspn(host, "\r\n")] = 0;
     struct stat st;
+    if (getenv("VDISK_TRACE"))
+        fprintf(stderr, "vdisk: manifest line '%s' host '%s' stat=%d\n", line, host, stat(host, &st));
     if (stat(host, &st) != 0 || !S_ISREG(st.st_mode) || too_big(host, &st)) return;
     if (vd.store && (uint64_t)st.st_size > vd.room) return;
     add_path(line, host, st);
@@ -642,7 +647,7 @@ int vdisk_open(const struct vdisk_config *cfg) {
          *   block 63 .. 63+fw_blocks-1: firmware partition (ATA LBA 504..)
          *   table_block = 63+fw_blocks: presented 1-entry partition table
          *   part_block = table_block+1: FAT32 data volume (bps=4096) */
-        vd.table_block = FW_BLOCK + vd.fw_blocks;
+        vd.table_block = fw_block() + vd.fw_blocks;
         vd.part_block = vd.table_block + 1u;
     } else {
         vd.table_block = 0;
@@ -719,6 +724,10 @@ int vdisk_open(const struct vdisk_config *cfg) {
     vd.layout = hash_tree(h, vd.root);
     vd.serial = vd.layout ^ 0x1234abcdu;
     vd.root_path = cfg->root ? strdup(cfg->root) : NULL;
+    if (getenv("VDISK_TRACE"))
+        fprintf(stderr, "vdisk: trace lsec %u sectors %llu fw_fd %d fw_bytes %llu fw_blocks %u fw_block %u table %u part %u vol_sec %u spc %u fat %u\n",
+                vd.lsec, (unsigned long long)vd.sectors, vd.fw_fd, (unsigned long long)fw_bytes,
+                vd.fw_blocks, fw_block(), vd.table_block, vd.part_block, vd.vol_sectors, vd.spc, vd.fat_sectors);
     vd.active = 1;
     /* The snapshot is the volume as a flush will read it, so a host name that
      * FAT spells differently never looks deleted. */
@@ -779,17 +788,43 @@ static int host_fd(struct node *n) {
     return vd.fds[oldest].fd;
 }
 
+/* LBA-only CHS marker: FE FF FF, as podium-drive classic-view writes. Zeroed
+ * CHS made the OS treat the table as unformatted and repartition the disk. */
+static void put_chs_ff(uint8_t *e) {
+    e[1] = 0xfe; e[2] = 0xff; e[3] = 0xff;
+    e[5] = 0xfe; e[6] = 0xff; e[7] = 0xff;
+}
+
 static void read_mbr(uint8_t *s) {
-    if (vd.lsec == 4096u) s[0x1be] = 0x80;
-    put32(s + 0x1be + 8, FW_BLOCK);
-    put32(s + 0x1be + 12, vd.fw_blocks);                /* type 0: the firmware */
-    s[0x1ce + 4] = 0x0b;
-    put32(s + 0x1ce + 8, vd.part_block);
-    put32(s + 0x1ce + 12, vd.vol_sectors);
+    if (vd.lsec == 4096u) {
+        /* Same shape as podium-drive classic-view: slot 0 firmware (type 0)
+         * at block 1, slot 1 FAT32 data after the presented table block. */
+        uint8_t *fw = s + 0x1be, *data = s + 0x1ce;
+        put_chs_ff(fw);
+        fw[0] = 0x00; fw[4] = 0x00;
+        put32(fw + 8, fw_block());
+        put32(fw + 12, vd.fw_blocks);
+        put_chs_ff(data);
+        data[0] = 0x00; data[4] = 0x0b;
+        put32(data + 8, vd.part_block);
+        put32(data + 12, vd.vol_sectors);
+    } else {
+        put32(s + 0x1be + 8, FW_BLOCK);
+        put32(s + 0x1be + 12, vd.fw_blocks);            /* type 0: the firmware */
+        s[0x1ce + 4] = 0x0b;
+        put32(s + 0x1ce + 8, vd.part_block);
+        put32(s + 0x1ce + 12, vd.vol_sectors);
+    }
     s[510] = 0x55; s[511] = 0xaa;
+    if (getenv("VDISK_TRACE"))
+        fprintf(stderr, "vdisk: trace mbr %08x %08x %08x %08x | %08x %08x %08x %08x sig %02x%02x\n",
+                *(uint32_t *)(s + 0x1be), *(uint32_t *)(s + 0x1c2), *(uint32_t *)(s + 0x1c6), *(uint32_t *)(s + 0x1ca),
+                *(uint32_t *)(s + 0x1ce), *(uint32_t *)(s + 0x1d2), *(uint32_t *)(s + 0x1d6), *(uint32_t *)(s + 0x1da),
+                s[510], s[511]);
 }
 
 static void read_table(uint8_t *s) {
+    if (vd.lsec == 4096u) put_chs_ff(s + 0x1be);
     s[0x1be + 4] = 0x0b;
     put32(s + 0x1be + 8, 1u);
     put32(s + 0x1be + 12, vd.vol_sectors);
@@ -1887,6 +1922,12 @@ static int flush_live(void) {
 
 int vdisk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
     if (!vd.active || !vd.live || !n || lba >= vd.sectors || n > vd.sectors - lba) return -1;
+    if (getenv("VDISK_TRACE")) {
+        fprintf(stderr, "vdisk: write lba %llu n %u bytes %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                (unsigned long long)lba, (unsigned)n,
+                n ? buf[0] : 0, n ? buf[1] : 0, n ? buf[2] : 0, n ? buf[3] : 0,
+                n ? buf[4] : 0, n ? buf[5] : 0, n ? buf[6] : 0, n ? buf[7] : 0);
+    }
     if (ov_replace(lba, n, buf)) return -1;
     vd.dirty = 1;
     if (lba + n > volume_data_lba()) vd.data_dirty = 1;

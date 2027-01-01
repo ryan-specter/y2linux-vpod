@@ -1369,6 +1369,20 @@ parse_bytes: ;
     if (n > 0 && g_key_log && !g_key_ns) g_key_ns = host_ns();
 }
 
+#ifdef __EMSCRIPTEN__
+int cpu_web_step(void);
+int cpu_web_active(void);
+/* Called by the web worker pump between event-loop turns: drain queued page
+ * input first, then run one cooperative guest slice. */
+EMSCRIPTEN_KEEPALIVE int vpod_web_step(void) {
+    poll_input();
+    return cpu_web_step();
+}
+EMSCRIPTEN_KEEPALIVE int vpod_web_active(void) {
+    return cpu_web_active();
+}
+#endif
+
 /* Export /run/podium/guest-power ("booting", "active", "screen-off-playing",
  * or "idle") at most once per second and only when the state changes so radio
  * powerlink reacts without polling overhead. A guest that has not lit its
