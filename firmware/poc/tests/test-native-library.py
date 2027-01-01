@@ -318,6 +318,36 @@ try:
     assert open(fdb, "rb").read()[:4] == b"mhbd"
     verify_hash58(fdb, SIGN, fresh_guid)
 
+    # 8. Root-layout store: the selected folder itself is the drive with
+    #    metadata in .vpod-store. Its native library and artwork sit at their
+    #    real paths, --store returns the folder, and indexing keeps them.
+    rootloc = os.path.join(ROOT, "root-location")
+    shutil.copytree(loc, rootloc, ignore=shutil.ignore_patterns(".vpod-store"))
+    rootstore = os.path.join(rootloc, ".vpod-store")
+    os.makedirs(rootstore)
+    open(os.path.join(rootstore, "vpod-owned"), "w").write("vpod-store 1\n")
+    r = run(LIB, "--store", rootloc)
+    assert r.returncode == 0 and r.stdout.strip() == rootloc, (r.returncode, r.stdout, r.stderr)
+    assert not os.path.exists(os.path.join(rootstore, "drive")), "root store made a nested drive"
+    rootdb = os.path.join(rootloc, "iPod_Control/iTunes/iTunesDB")
+    assert open(rootdb, "rb").read() == native_db, "root native DB changed"
+    for f, data in native_art.items():
+        p = os.path.join(rootloc, "iPod_Control/Artwork", f)
+        assert os.path.isfile(p) and open(p, "rb").read() == data, "root art changed: " + f
+    rootmanifest = os.path.join(rootstore, "library.manifest")
+    r = run(LIB, "--guid", HOST_GUID, rootloc, rootmanifest,
+            os.path.join(rootloc, "iPod_Control/Music"))
+    assert r.returncode == 0, r.stderr
+    assert os.path.isfile(rootmanifest), "root store manifest missing"
+    assert open(rootdb, "rb").read() == native_db, "root native DB re-signed"
+    verify_hash58(rootdb, SIGN, GUID)
+    assert open(os.path.join(rootloc, "Notes/readme.txt")).read() == "hello\n"
+    r = run(VDISK, rootloc)
+    assert r.returncode == 0, r.stdout + r.stderr
+    for name in ("iPod_Control/iTunes/iTunesDB", "iPod_Control/Artwork/ArtworkDB",
+                 "iPod_Control/Music/F00/ONE.m4a", "Recordings/memo.wav"):
+        assert "OK " + name in r.stdout, "missing from root guest disk: " + name
+
     print("test-native-library: ok")
 finally:
     if os.environ.get("KEEP"):
