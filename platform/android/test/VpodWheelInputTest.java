@@ -292,9 +292,9 @@ public final class VpodWheelInputTest {
     private static void landingDeltaPure() {
         float d = VpodWheelInput.landDelta(40, 100, 100, 100, (float) Math.PI / 2, 5f);
         checkNear(d, -180f, 0.001f, "finger placed across the centre lands at the opposite spot");
-        checkNear(VpodWheelInput.landDelta(190, 100, 100, 100, 90f, 5f), 0f, 0.001f,
+        checkNear(VpodWheelInput.landDelta(190, 100, 100, 100, (float) Math.PI / 2, 5f), 0f, 0.001f,
                 "same-spot re-place lands unchanged");
-        check(VpodWheelInput.landDelta(102, 101, 100, 100, 90f, 5f) == 0f,
+        check(VpodWheelInput.landDelta(102, 101, 100, 100, (float) Math.PI / 2, 5f) == 0f,
                 "touches near the remembered centre give no angle");
         check(VpodWheelInput.landDelta(0, 0, 100, 100, Float.NaN, 5f) == 0f,
                 "no remembered leaving angle, no landing");
