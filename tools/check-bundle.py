@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""check-bundle: enforce the firmware bundling policy on a built artifact.
+
+docs/BUNDLING.md is the policy; tools/bundle-policy.json is the same policy in
+machine-readable form. This tool checks one artifact (an app bundle directory,
+a zip, an apk or a tar.gz) against a target and variant:
+
+    tools/check-bundle.py --target macos --variant direct   --path vPod.app
+    tools/check-bundle.py --target macos --variant appstore --path vPod.app
+    tools/check-bundle.py --target android --variant play   --path vPod.apk
+
+Every variant carries the same firmware payload set. A self-installed variant
+boots RepriseOS by default. A store variant boots Rockbox 4.0 stable (with its
+forks) by default, ships the payloads undisclosed, carries no game or
+click-wheel catalog, and its user-facing copy names the guest "RepriseOS"
+(never iPod, osos or 2.0.5).
+Exit 0 when the artifact conforms, 1 when it does not, 2 when the policy
+itself has no such target or variant.
+
+    --json    print one JSON object instead of the line report
+    --policy  a different bundle-policy.json (default: beside this tool)
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import os
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def natural(path: str) -> str:
+    """Normalise an archive member or path for matching."""
+    p = path.replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p.lstrip("/")
+
+
+def matches(rel: str, pattern: str) -> bool:
+    """A pattern matches a base name, a path component tail, or the whole path."""
+    if fnmatch.fnmatchcase(rel, pattern):
+        return True
+    if "/" not in pattern and fnmatch.fnmatchcase(rel.rsplit("/", 1)[-1], pattern):
+        return True
+    if rel.endswith("/" + pattern):
+        return True
+    return False
+
+
+def collect(path: Path) -> list[tuple[str, int]]:
+    """Every (path, size) inside a directory, zip/apk, or tar archive."""
+    if path.is_dir():
+        out: list[tuple[str, int]] = []
+        for root, _dirs, files in os.walk(path):
+            for name in files:
+                full = Path(root) / name
+                try:
+                    size = full.stat().st_size
+                except OSError:
+                    continue
+                out.append((natural(str(full.relative_to(path))), size))
+        return out
+    name = path.name.lower()
+    if name.endswith((".zip", ".apk", ".aar")):
+        with zipfile.ZipFile(path) as zf:
+            return [(natural(i.filename), i.file_size) for i in zf.infolist() if not i.is_dir()]
+    if name.endswith((".tar", ".tar.gz", ".tgz", ".tar.xz")):
+        with tarfile.open(path) as tf:
+            return [(natural(m.name), m.size) for m in tf.getmembers() if m.isfile()]
+    raise SystemExit(f"{path}: not a directory, zip/apk or tar archive")
+
+
+def check(policy: dict, target: str, variant: str, entries: list[tuple[str, int]]) -> dict:
+    """Evaluate the policy against the collected entries."""
+    targets = policy.get("targets", {})
+    if target not in targets:
+        print(f"unknown target {target!r}; policy has {', '.join(sorted(targets))}", file=sys.stderr)
+        raise SystemExit(2)
+    tinfo = targets[target]
+    variants = tinfo.get("variants", {})
+    if variant not in variants:
+        print(f"unknown variant {variant!r} for {target}; policy has {', '.join(sorted(variants))}", file=sys.stderr)
+        raise SystemExit(2)
+    klass_name = variants[variant]
+    klass = policy["classes"][klass_name]
+
+    requirements = list(klass.get("require", []))
+    requirements += list(tinfo.get("extra_require", []))
+    forbidden = list(klass.get("forbid", [])) + list(tinfo.get("extra_forbid", []))
+
+    failures: list[dict] = []
+    passed: list[dict] = []
+
+    for req in requirements:
+        hits = [(rel, size) for rel, size in entries
+                if any(matches(rel, pat) for pat in req["match"])
+                and size >= int(req.get("min_bytes", 0))]
+        need = int(req.get("min_count", 1))
+        item = {"id": req["id"], "what": req.get("what", req["id"]), "found": len(hits),
+                "needed": need,
+                "sample": sorted(rel for rel, _ in hits)[:3]}
+        if len(hits) >= need:
+            passed.append(item)
+        else:
+            item["expected"] = req["match"]
+            failures.append(item)
+
+    for rule in forbidden:
+        hits = sorted(rel for rel, _ in entries if any(matches(rel, pat) for pat in rule["match"]))
+        if hits:
+            failures.append({"id": rule["id"], "forbidden": True,
+                             "why": rule.get("why", "not allowed in this variant"),
+                             "found": hits[:8], "count": len(hits)})
+
+    if klass_name == "store":
+        failures += check_store_copy(policy, entries)
+
+    return {"schema": 1, "target": target, "variant": variant, "class": klass_name,
+            "default_guest": klass.get("default_guest", ""),
+            "ok": not failures, "passed": passed, "failures": failures,
+            "files": len(entries)}
+
+
+# Store variants ship a store-copy.json built from tools/store-copy.json: the
+# listing description and the guest labels a person sees. The same terms
+# (iPod, osos, 2.0.5) must never reach a store build's Info.plist either.
+COPY_KEYS = ("description", "default_guest")
+
+
+def check_store_copy(policy: dict, entries: list[tuple[str, int]]) -> list[dict]:
+    """Store copy must carry the mandated description, boot Rockbox and stay
+    free of the iPod / osos / 2.0.5 names in app metadata."""
+    copy = policy.get("store_copy", {})
+    want_desc = copy.get("description", "")
+    want_guest = copy.get("default_guest", "Rockbox")
+    terms = [str(t).lower() for t in copy.get("forbid_terms", [])]
+    failures: list[dict] = []
+
+    data = None
+    for rel, size in entries:
+        if rel.rsplit("/", 1)[-1] == "store-copy.json":
+            data = _read_small(rel, size)
+            break
+    try:
+        copy_json = json.loads(data) if data else {}
+    except ValueError:
+        copy_json = {}
+    if data is not None:
+        if copy_json.get("description") != want_desc:
+            failures.append({"id": "store-copy-description", "what": "store listing description",
+                             "expected": want_desc, "found": copy_json.get("description", "(missing)")})
+        if copy_json.get("default_guest") != want_guest:
+            failures.append({"id": "store-copy-default-guest", "what": "default guest",
+                             "expected": want_guest, "found": copy_json.get("default_guest", "(missing)")})
+
+    blobs = []
+    if data:
+        blobs.append(("store-copy.json", data))
+    for rel, _size in entries:
+        base = rel.rsplit("/", 1)[-1]
+        if base in ("Info.plist", "AndroidManifest.xml", "strings.xml") or base.endswith(".xcconfig"):
+            text = _read_small(rel, 0)
+            if text:
+                blobs.append((rel, text))
+    for rel, text in blobs:
+        low = text.lower()
+        for term in terms:
+            if term in low:
+                failures.append({"id": "store-copy-term", "forbidden": True,
+                                 "why": f"a store build must not show '{term}' to the user",
+                                 "found": [rel], "count": 1})
+                break
+    return failures
+
+
+# Files are read from the artifact itself: store-copy.json and Info.plist are
+# tiny, so a bounded read of the real member keeps the check honest.
+_ARTIFACT = None
+
+
+def _read_small(rel: str, size: int) -> str | None:
+    path = _ARTIFACT
+    if path is None or size > 4_000_000:
+        return None
+    try:
+        if path.is_dir():
+            return (path / rel).read_text(encoding="utf-8", errors="replace")
+        if path.name.lower().endswith((".zip", ".apk", ".aar")):
+            with zipfile.ZipFile(path) as zf:
+                for info in zf.infolist():
+                    if natural(info.filename) == rel:
+                        return zf.read(info).decode("utf-8", errors="replace")
+            return None
+        with tarfile.open(path) as tf:
+            for m in tf.getmembers():
+                if m.isfile() and natural(m.name) == rel:
+                    f = tf.extractfile(m)
+                    return f.read().decode("utf-8", errors="replace") if f else None
+    except (OSError, KeyError, zipfile.BadZipFile, tarfile.TarError):
+        return None
+    return None
+
+
+def report(result: dict) -> None:
+    """Human lines for a build log: one line per requirement plus the verdict."""
+    head = f"{result['target']}/{result['variant']} ({result['class']})"
+    for p in result["passed"]:
+        sample = ", ".join(p["sample"])
+        print(f"  ok    {head}: {p['id']} — {p['found']} x {p['what']} ({sample})")
+    for f in result["failures"]:
+        if f.get("forbidden"):
+            print(f"  FAIL  {head}: {f['id']} — {f['count']} forbidden file(s): "
+                  f"{', '.join(f['found'])} ({f['why']})")
+        elif "needed" in f:
+            print(f"  FAIL  {head}: {f['id']} — {f['what']} needs {f['needed']}, "
+                  f"found {f['found']} (expected one of {', '.join(f['expected'])})")
+        else:
+            print(f"  FAIL  {head}: {f['id']} — {f['what']}: expected {f['expected']!r}, "
+                  f"found {f['found']!r}")
+    print(f"{'PASS' if result['ok'] else 'FAIL'} {head}: "
+          f"{len(result['passed'])} requirements met, {len(result['failures'])} failed, "
+          f"{result['files']} files")
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--variant", default="direct")
+    parser.add_argument("--path", required=True, type=Path)
+    parser.add_argument("--policy", type=Path, default=HERE / "bundle-policy.json")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+
+    policy = json.loads(args.policy.read_text(encoding="utf-8"))
+    if not args.path.exists():
+        raise SystemExit(f"{args.path}: no such artifact")
+    global _ARTIFACT
+    _ARTIFACT = args.path
+    result = check(policy, args.target, args.variant, collect(args.path))
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        report(result)
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

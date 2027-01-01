@@ -56,6 +56,23 @@
 # --ram sets VPOD_CLASSIC_RAM_MB (default 96).
 # Power: --power <power.json> (PODIUM_POWER_JSON); a default "80 %
 # discharging" stub is created when the file does not exist.
+#
+# Building the inputs on macOS (what platform/macos/build.sh does for the app):
+#   runner-host: cd vpod-port/firmware/runner && cc -O3 -g -std=gnu99
+#     -D_FILE_OFFSET_BITS=64 -DVPOD_HOST_AUDIOTOOLBOX -I. acc.c armemu.c cable.c
+#     cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c dev_dwc2.c dev_gpio.c
+#     dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c dev_usb.c disk_extent.c dock.c
+#     dram_backing.c frameout.c hle.c hostprof.c image_patch.c interp.c jit.c
+#     jobs.c machine.c main.c media.c privtrap.c pv.c rb_root.c s5l8702.c
+#     uartc.c usb_bridge_stub.c usb_bridge_dwc2.c usb_classic.c usb_role.c
+#     vcpu.c vdisk.c video.c vpu.c -lpthread -lm -framework AudioToolbox
+#     -o runner-host
+#   disk seed: python3 vpod-linux/tools/make-firmware-disk.py disk.img
+#     --minimal-data --rvx vpod-port/firmware/guest/classic-2.0.5/extensions
+#     (mkfs.fat lives in /opt/homebrew/sbin — add it to PATH), or clone the
+#     app's own platform/macos/.build/disk.img with `cp -c` and run against the
+#     copy. staged firmware: the app's .build/staged-firmware (reprise.bin,
+#     osos.bin, extensions/, Firmware-38.9.0.5).
 
 import json
 import os
@@ -137,6 +154,8 @@ class Reader(threading.Thread):
         self.first_frame_at = None
         self.first_seq = None
         self.fd = None
+        self.debug = {"reads": 0, "read_bytes": 0, "resyncs": 0, "eofs": 0,
+                      "events": 0, "frames": 0, "select_timeouts": 0}
 
     def run(self):
         buf = b""
@@ -160,6 +179,7 @@ class Reader(threading.Thread):
                 # No writer data. The runner re-creates the pipe (unlink +
                 # mkfifo) at startup, so a reader holding a stale inode never
                 # sees anything: when the path's inode changed, reopen.
+                self.debug["select_timeouts"] += 1
                 quiet += 0.25
                 if quiet >= 1.0:
                     try:
@@ -183,6 +203,7 @@ class Reader(threading.Thread):
                 continue
             if not chunk:
                 # All writers closed: the runner is gone or restarted.
+                self.debug["eofs"] += 1
                 try:
                     os.close(self.fd)
                 except OSError:
@@ -190,6 +211,8 @@ class Reader(threading.Thread):
                 self.fd = None
                 continue
             buf += chunk
+            self.debug["reads"] += 1
+            self.debug["read_bytes"] += len(chunk)
             t = now()
             while len(buf) >= HEADER:
                 magic = struct.unpack("<I", buf[0:4])[0]
@@ -200,6 +223,7 @@ class Reader(threading.Thread):
                     kind = struct.unpack("<H", buf[4:6])[0]
                     value = struct.unpack("<I", buf[8:12])[0]
                     self.events.append((t, kind, value))
+                    self.debug["events"] += 1
                     if kind == EV_BACKLIGHT:
                         if value == 0:
                             self.backlight_off.set()
@@ -210,6 +234,7 @@ class Reader(threading.Thread):
                     buf = buf[HEADER:]
                     continue
                 if magic != FRAME_MAGIC:
+                    self.debug["resyncs"] += 1
                     buf = buf[1:]              # resync
                     continue
                 need = HEADER + w * h * 2
@@ -294,6 +319,8 @@ class Bench:
             env["VPOD_ROOT"] = self.args["staged"]
         if self.args.get("data"):
             env["VPOD_DATA_DIR"] = self.args["data"]
+        if self.args.get("trace"):
+            env["WHEEL_TRACE"] = "1"
         for arg, envname in (("emu_mode", "VPOD_EMU_MODE"),
                              ("write", "DISK_WRITE"),
                              ("overlay", "VDISK_OVERLAY"),
@@ -437,6 +464,8 @@ class Bench:
 
     def finish(self):
         self.parse_keylog()
+        timeline = [(round(t - self.started, 4), seq, ch)
+                    for (t, seq, ch) in self.reader.timeline]
         self.proc.terminate()
         try:
             self.proc.wait(timeout=10)
@@ -455,6 +484,8 @@ class Bench:
             "boot": boot,
             "scenarios": self.scenarios,
             "keylog_ms": self.keylog,
+            "timeline": timeline if self.args.get("debug") else None,
+            "reader_debug": self.reader.debug,
             "backlight_events": len([e for e in self.reader.events
                                      if e[1] == EV_BACKLIGHT]),
         }
@@ -505,8 +536,11 @@ def main(argv):
     p.add_argument("--clock-scale", help="VPOD_CLOCK_SCALE value")
     p.add_argument("--cpu-percent", help="VPOD_CPU_BUDGET_PERCENT value")
     p.add_argument("--emu-mode", help="VPOD_EMU_MODE (augmented|accurate)")
+    p.add_argument("--trace", action="store_true", help="WHEEL_TRACE=1 (runner wheel packets)")
     p.add_argument("--no-run", action="store_true",
                    help="print the plan and exit")
+    p.add_argument("--debug", action="store_true",
+                   help="include the full frame timeline in report.json")
     a = vars(p.parse_args(argv))
     plan_path = a["plan"] or os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "vpod-bench-plan.json")

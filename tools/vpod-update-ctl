@@ -1,0 +1,676 @@
+#!/usr/bin/env python3
+"""vpod-update-ctl: RepriseOS + vPod extension self-update (shared contract).
+
+Implements docs/SELF-UPDATE.md for every host that can run Python 3. It
+updates two channels into the guest drive:
+
+  reprise   the RepriseOS build: the latest release's OS body (assembled from
+            its OS recipe and the local osos.bin), its released extension set
+            from the RepriseOS project (the official extension catalog) and
+            the latest release version, resolved without the GitHub API
+  own       the RepriseOS extensions made in the vPod project (our catalog);
+            an own id replaces the RepriseOS one of the same id
+
+Verbs:
+  status                     installed + staged + latest-known state
+  check                      resolve the latest release/catalogs (no writes)
+  stage [--channel CH]       download, verify, stage (nothing half-verified)
+  apply --disk PATH          install staged extensions into the guest drive
+  update --disk PATH         check + stage + apply in one step
+
+Sources (no GitHub API, no quota):
+  https://github.com/RepriseOS/repriseos/releases/latest   (302 -> tag)
+  https://raw.githubusercontent.com/RepriseOS/extensions/catalog/catalog-v2.json
+  https://raw.githubusercontent.com/<vpod repo>/main/repriseOS-extensions/packages/catalog-v1.json
+
+Verification: every package is checked against the SHA-256 its catalog
+publishes before it is written to the staging folder; the staging folder is
+swapped in atomically. A failed check leaves the installed set untouched.
+
+Environment:
+  VPOD_DATA_DIR             state folder (default: per OS, see data_dir())
+  VPOD_STORE_BUILD=1        refuse: store builds only take manual imports
+  VPOD_EXCLUDED_EXTENSIONS  file of extension ids this host never installs
+  VPOD_OWN_CATALOG          override the vPod catalog URL/path
+  VPOD_REPRISE_EXT_CATALOG  override the RepriseOS catalog URL/path
+  VPOD_REPRISE_RELEASE_BASE override the RepriseOS releases URL
+  VPOD_REPRISE_ASSET_BASE   override the release asset base URL/path
+  VPOD_OSOS                 override the Apple 2.0.5 osos.bin path
+  VPOD_UPDATE_NO_NETWORK=1  refuse every network call (offline tests)
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import platform
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SCHEMA = 1
+
+REPRISE_RELEASE_BASE = os.environ.get(
+    "VPOD_REPRISE_RELEASE_BASE", "https://github.com/RepriseOS/repriseos/releases"
+).rstrip("/")
+REPRISE_EXT_CATALOG = os.environ.get(
+    "VPOD_REPRISE_EXT_CATALOG",
+    "https://raw.githubusercontent.com/RepriseOS/extensions/catalog/catalog-v2.json",
+)
+OWN_CATALOG = os.environ.get(
+    "VPOD_OWN_CATALOG",
+    "https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main/repriseOS-extensions/packages/catalog-v1.json",
+)
+
+# Hosts a download may use. The GitHub API is deliberately absent: the latest
+# release is found through the releases/latest redirect, which has no quota.
+ALLOWED_HOSTS = {
+    "github.com",
+    "raw.githubusercontent.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "media.githubusercontent.com",
+}
+
+# A battery display extension must never be seeded on a host that models the
+# battery itself; the guest firmware reports it.
+EXCLUDED_IDS = {"battery-percentage"}
+
+
+def data_dir() -> Path:
+    """The host's state folder, matching the app's VPOD_DATA_DIR default."""
+    env = os.environ.get("VPOD_DATA_DIR")
+    if env:
+        return Path(env)
+    if platform.system() == "Darwin":
+        return Path.home() / "Library" / "Application Support" / "vPod"
+    if platform.system() == "Windows":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "vPod"
+    return Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "vPod"
+
+
+DATA_DIR = data_dir()
+UPDATES = DATA_DIR / "updates"
+STATE_FILE = UPDATES / "state.json"
+STAGE_ROOT = UPDATES / "staged"
+
+
+def excluded_ids() -> set[str]:
+    """Ids this host never installs: the firmware-modeled ones plus its file."""
+    out = set(EXCLUDED_IDS)
+    path = os.environ.get("VPOD_EXCLUDED_EXTENSIONS")
+    if path and Path(path).is_file():
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                out.add(line)
+    return out
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _check_url(url: str) -> None:
+    host = urllib.parse.urlparse(url).hostname or ""
+    if host not in ALLOWED_HOSTS:
+        raise RuntimeError(f"refusing to download from {host or url}")
+
+
+def http_bytes(url: str, timeout: int = 120) -> bytes:
+    """GET a https URL on an allowed host; local paths and file:// also work."""
+    if url.startswith("file://"):
+        return Path(urllib.parse.unquote(url[7:])).read_bytes()
+    if "://" not in url:
+        return Path(url).read_bytes()
+    if os.environ.get("VPOD_UPDATE_NO_NETWORK") == "1":
+        raise RuntimeError("network disabled (VPOD_UPDATE_NO_NETWORK=1)")
+    _check_url(url)
+    req = urllib.request.Request(url, headers={"User-Agent": "vpod-update-ctl/1"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _read_text(url: str, timeout: int = 30) -> str:
+    return http_bytes(url, timeout).decode("utf-8", errors="replace")
+
+
+def _base_of(catalog: str) -> str:
+    """The folder a relative package URL is resolved against."""
+    if catalog.startswith("file://"):
+        path = Path(urllib.parse.unquote(catalog[7:]))
+        return path.parent.as_uri().rstrip("/")
+    if "://" not in catalog:
+        return str(Path(catalog).resolve().parent)
+    return catalog.rsplit("/", 1)[0]
+
+
+def _join(base: str, rel: str) -> str:
+    if not rel:
+        return ""
+    if "://" in rel or rel.startswith("file://"):
+        return rel
+    if "://" not in base and not base.startswith("file://"):
+        return str(Path(base) / rel)
+    if base.startswith("file://"):
+        return urllib.parse.urljoin(base + "/", rel)
+    return base.rstrip("/") + "/" + rel.lstrip("/")
+
+
+def latest_release_tag() -> dict:
+    """Resolve the newest RepriseOS release tag via the releases/latest redirect.
+
+    No GitHub API: one HEAD-shaped GET to /releases/latest answers 302 with a
+    Location of the form .../releases/tag/<tag>.
+    """
+    if os.environ.get("VPOD_UPDATE_NO_NETWORK") == "1":
+        raise RuntimeError("network disabled (VPOD_UPDATE_NO_NETWORK=1)")
+    url = REPRISE_RELEASE_BASE + "/latest"
+    _check_url(url)
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(NoRedirect)
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "vpod-update-ctl/1"})
+    tag = ""
+    try:
+        with opener.open(req, timeout=30) as resp:
+            location = resp.headers.get("Location", "")
+    except urllib.error.HTTPError as exc:
+        location = exc.headers.get("Location", "") if exc.headers else ""
+    if location:
+        tag = location.rstrip("/").rsplit("/", 1)[-1]
+    if not tag:
+        raise RuntimeError(f"could not resolve the latest RepriseOS release from {url}")
+    return {"tag": tag}
+
+
+def _pick_release(entry: dict) -> dict | None:
+    """The newest non-prerelease package of one catalog entry."""
+    releases = entry.get("releases")
+    if isinstance(releases, list) and releases:
+        usable = [r for r in releases if isinstance(r, dict) and not r.get("prerelease")]
+        if not usable:
+            usable = [r for r in releases if isinstance(r, dict)]
+        for rel in usable:
+            pkg = rel.get("package") or {}
+            url = pkg.get("url") if isinstance(pkg, dict) else ""
+            if url:
+                return {"version": str(rel.get("version") or ""), "url": str(url),
+                        "sha256": str(pkg.get("sha256") or ""),
+                        "size": int(pkg.get("size") or 0)}
+    pkg = entry.get("package")
+    if isinstance(pkg, dict) and pkg.get("url"):
+        return {"version": str(entry.get("version") or ""), "url": str(pkg["url"]),
+                "sha256": str(pkg.get("sha256") or ""),
+                "size": int(pkg.get("size") or 0)}
+    return None
+
+
+def catalog_plan(catalog: str, label: str) -> dict[str, dict]:
+    """Every installable extension of one catalog: id -> release record."""
+    raw = json.loads(_read_text(catalog))
+    entries = raw.get("extensions") if isinstance(raw, dict) else raw
+    if not isinstance(entries, list):
+        raise RuntimeError(f"{label} catalog names no extensions")
+    base = _base_of(catalog)
+    skip = excluded_ids()
+    plan: dict[str, dict] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        ext_id = str(entry.get("id") or "").strip()
+        if not ext_id or ext_id in skip:
+            continue
+        release = _pick_release(entry)
+        if not release:
+            continue
+        plan[ext_id] = {
+            "id": ext_id,
+            "name": str(entry.get("name") or ext_id),
+            "version": release["version"],
+            "url": _join(base, release["url"]),
+            "sha256": release["sha256"],
+            "size": release["size"],
+        }
+    if not plan:
+        raise RuntimeError(f"{label} catalog is empty after exclusions")
+    return plan
+
+
+def full_plan(release_tag: str | None = None) -> dict:
+    """Both channels merged: own ids replace RepriseOS ids of the same name."""
+    reprise = catalog_plan(REPRISE_EXT_CATALOG, "RepriseOS")
+    own = catalog_plan(OWN_CATALOG, "vPod")
+    merged = dict(reprise)
+    merged.update(own)
+    tag = release_tag
+    if not tag:
+        try:
+            tag = latest_release_tag()["tag"]
+        except Exception as exc:  # the catalogs still stand without a tag
+            tag = ""
+            print(f"vpod-update-ctl: release tag unavailable: {exc}", file=sys.stderr)
+    return {"reprise_tag": tag, "extensions": merged,
+            "counts": {"reprise": len(reprise), "own": len(own), "total": len(merged)}}
+
+
+def load_state() -> dict:
+    if STATE_FILE.is_file():
+        try:
+            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"schema": SCHEMA}
+
+
+def save_state(state: dict) -> None:
+    UPDATES.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.replace(STATE_FILE)
+
+
+def stage(plan: dict, channel: str = "all") -> dict:
+    """Download and verify every planned extension into the staging folder.
+
+    The staging folder is replaced only after every package has verified, so a
+    partial or corrupt download never becomes the pending set.
+    """
+    extensions = plan["extensions"]
+    if channel != "all":
+        # A named channel stages the catalog it names: RepriseOS ids that the
+        # own catalog does not override, or the own catalog's ids.
+        if channel == "own":
+            own = catalog_plan(OWN_CATALOG, "vPod")
+            extensions = {k: v for k, v in extensions.items() if k in own}
+        elif channel == "reprise":
+            own = catalog_plan(OWN_CATALOG, "vPod")
+            extensions = {k: v for k, v in extensions.items() if k not in own}
+        else:
+            raise RuntimeError(f"unknown channel {channel!r}")
+
+    STAGE_ROOT.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix="stage-", dir=str(STAGE_ROOT)))
+    written: dict[str, dict] = {}
+    try:
+        for ext_id, item in sorted(extensions.items()):
+            if not item["url"]:
+                raise RuntimeError(f"{ext_id}: catalog names no package")
+            data = http_bytes(item["url"])
+            digest = sha256_bytes(data)
+            if item["sha256"] and digest != item["sha256"]:
+                raise RuntimeError(f"{ext_id}: SHA-256 {digest[:16]} does not match the catalog")
+            if not item["sha256"]:
+                raise RuntimeError(f"{ext_id}: catalog publishes no SHA-256")
+            (staging / f"{ext_id}.rvx").write_bytes(data)
+            written[ext_id] = {"version": item["version"], "sha256": digest,
+                               "bytes": len(data), "url": item["url"]}
+        (staging / "index.json").write_text(json.dumps({
+            "schema": SCHEMA, "channel": channel, "reprise_tag": plan.get("reprise_tag", ""),
+            "staged_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "extensions": written,
+        }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+    final = STAGE_ROOT / channel
+    old = STAGE_ROOT / (channel + ".old")
+    shutil.rmtree(old, ignore_errors=True)
+    if final.exists():
+        final.replace(old)
+    staging.replace(final)
+    shutil.rmtree(old, ignore_errors=True)
+    return {"staged": len(written), "folder": str(final),
+            "reprise_tag": plan.get("reprise_tag", ""), "extensions": written}
+
+
+def fat_offset(disk: Path) -> int:
+    """Byte offset of partition 1 (the FAT data volume) in a vPod disk image."""
+    with disk.open("rb") as f:
+        mbr = f.read(512)
+    if len(mbr) < 512 or mbr[510:512] != b"\x55\xaa":
+        raise RuntimeError(f"{disk}: missing MBR signature")
+    lba_4k, _ = struct.unpack_from("<II", mbr, 462 + 8)
+    return lba_4k * 4096
+
+
+def apply_staged(disk: Path, channel: str = "all") -> dict:
+    """Install the staged extension set into the guest drive.
+
+    Folder drives take a plain copy. Disk images go through mcopy into
+    ::/Reprise/Extensions. An id in Reprise/Extensions.removed stays removed:
+    the user removed it on purpose.
+    """
+    staged = STAGE_ROOT / channel
+    index = staged / "index.json"
+    if not index.is_file():
+        # fall back to whichever channel folder exists
+        for alt in ("all", "reprise", "own"):
+            if (STAGE_ROOT / alt / "index.json").is_file():
+                staged, index = STAGE_ROOT / alt, STAGE_ROOT / alt / "index.json"
+                channel = alt
+                break
+        else:
+            raise RuntimeError("nothing staged: run `vpod-update-ctl stage` first")
+    meta = json.loads(index.read_text(encoding="utf-8"))
+    files = sorted(p for p in staged.glob("*.rvx"))
+    if not files:
+        raise RuntimeError("the staged set is empty")
+
+    if disk.is_dir():
+        ext_dir = disk / "Reprise" / "Extensions"
+        ext_dir.mkdir(parents=True, exist_ok=True)
+        removed = disk / "Reprise" / "Extensions.removed"
+        count = 0
+        for src in files:
+            if (removed / src.name).exists():
+                continue
+            shutil.copy2(src, ext_dir / src.name)
+            count += 1
+    else:
+        if not shutil.which("mcopy"):
+            raise RuntimeError("mtools (mcopy) is needed to write a disk image drive")
+        base = f"{disk}@@{fat_offset(disk)}"
+        subprocess.run(["mmd", "-i", base, "::/Reprise"], capture_output=True, text=True)
+        subprocess.run(["mmd", "-i", base, "::/Reprise/Extensions"], capture_output=True, text=True)
+        count = 0
+        for src in files:
+            r = subprocess.run(["mcopy", "-o", "-i", base, str(src), "::/Reprise/Extensions/"],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError(f"mcopy failed for {src.name}: {r.stderr.strip()}")
+            count += 1
+
+    state = load_state()
+    entry = {
+        "channel": channel,
+        "reprise_tag": meta.get("reprise_tag", ""),
+        "applied_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "extensions": {k: {"version": v["version"], "sha256": v["sha256"]}
+                       for k, v in meta.get("extensions", {}).items()},
+    }
+    state["reprise"] = entry
+    if channel in ("all", "own"):
+        state["own"] = dict(entry)
+    state["schema"] = SCHEMA
+    save_state(state)
+    return {"installed": count, "folder": str(staged), "reprise_tag": meta.get("reprise_tag", ""),
+            "extensions": len(meta.get("extensions", {}))}
+
+
+def _find_osos() -> Path | None:
+    """Apple's 2.0.5 OS image used by a release's OS recipe."""
+    cands: list[Path] = []
+    env = os.environ.get("VPOD_OSOS")
+    if env:
+        cands.append(Path(env))
+    root = HERE.parent
+    cands.append(root / "firmware" / "guest" / "classic-2.0.5" / "osos.bin")
+    for path in cands:
+        try:
+            if path.is_file() and path.stat().st_size > 0x800:
+                return path
+        except OSError:
+            pass
+    return None
+
+
+def _apply_body_recipe(recipe_bytes: bytes, data_bytes: bytes, osos: bytes) -> bytes:
+    """Apply a release's classic7g-file-v2 OS recipe to osos.bin."""
+    recipe = json.loads(recipe_bytes.decode("utf-8"))
+    if recipe.get("schema") != 2 or recipe.get("interface") != "classic7g-file-v2":
+        raise RuntimeError("release OS recipe is not classic7g-file-v2 schema 2")
+    declared = recipe.get("inputs") or {}
+    if set(declared) != {"osos"}:
+        raise RuntimeError("release OS recipe wants inputs this host lacks: "
+                           + ", ".join(sorted(set(declared) - {"osos"})))
+    fingerprint = declared["osos"]
+    if fingerprint.get("bytes") != len(osos) or fingerprint.get("sha256") != sha256_bytes(osos):
+        raise RuntimeError("osos.bin does not match the release OS recipe fingerprint")
+    data_fp = recipe.get("data") or {}
+    if data_fp.get("bytes") != len(data_bytes) or data_fp.get("sha256") != sha256_bytes(data_bytes):
+        raise RuntimeError("release OS recipe data does not match its fingerprint")
+    for check in recipe.get("checks", []):
+        if check.get("name") != "osos":
+            continue
+        offset = int(check.get("offset", 0))
+        expected = bytes.fromhex(str(check.get("hex", "")))
+        if osos[offset:offset + len(expected)] != expected:
+            raise RuntimeError("release OS recipe preimage check failed")
+    if recipe.get("relocations"):
+        raise RuntimeError("release OS recipe relocates an input: not supported here")
+    if recipe.get("ffs_checksums"):
+        raise RuntimeError("release OS recipe patches flash checksums: not supported here")
+    out = bytearray()
+    for segment in recipe.get("segments", []):
+        kind, size = segment.get("kind"), int(segment.get("bytes", 0))
+        if size <= 0:
+            raise RuntimeError("release OS recipe holds an empty segment")
+        if kind == "zero":
+            out += bytes(size)
+        elif kind == "data":
+            start = int(segment["offset"])
+            if start + size > len(data_bytes):
+                raise RuntimeError("release OS recipe data segment runs past its data file")
+            out += data_bytes[start:start + size]
+        elif kind == "input":
+            if segment.get("name") != "osos":
+                raise RuntimeError("release OS recipe names an input this host lacks")
+            start = int(segment["offset"])
+            if start + size > len(osos):
+                raise RuntimeError("release OS recipe input segment runs past osos.bin")
+            out += osos[start:start + size]
+        else:
+            raise RuntimeError(f"release OS recipe segment kind {kind!r} is not supported")
+    want_bytes = int((recipe.get("output") or {}).get("bytes", -1))
+    if len(out) != want_bytes:
+        raise RuntimeError(f"assembled {len(out)} bytes, recipe says {want_bytes}")
+    want_sha = (recipe.get("output") or {}).get("sha256")
+    body = bytes(out)
+    if want_sha and sha256_bytes(body) != want_sha:
+        raise RuntimeError("assembled RepriseOS body does not match the recipe output digest")
+    if len(body) <= 0x800 or not body.startswith(b"87021.0"):
+        raise RuntimeError("assembled RepriseOS body has no release header")
+    return body
+
+
+def prepare_reprise_body(tag: str, channel: str) -> dict | None:
+    """Download and verify the release bundle, then build its OS body.
+
+    Returns None when this host or release has no body recipe (the bundled
+    body stays in use); network, checksum and recipe failures raise before any
+    installed extension changes.
+    """
+    if channel == "own" or not tag:
+        return None
+    if os.environ.get("VPOD_UPDATE_NO_NETWORK") == "1" and not os.environ.get("VPOD_REPRISE_ASSET_BASE"):
+        return {"updated": False, "skipped": "network disabled; bundled body stays in use"}
+    osos_path = _find_osos()
+    if osos_path is None:
+        return {"updated": False, "skipped": "osos.bin not found; bundled body stays in use"}
+    asset_base = os.environ.get("VPOD_REPRISE_ASSET_BASE") or (REPRISE_RELEASE_BASE + "/download")
+    sums_url = f"{asset_base}/{tag}/SHA256SUMS"
+    bundle_url = f"{asset_base}/{tag}/repriseos-classic.zip"
+    sums = {}
+    for line in _read_text(sums_url).splitlines():
+        parts = line.split()
+        if len(parts) == 2 and len(parts[0]) == 64:
+            sums[parts[1]] = parts[0].lower()
+    zip_bytes = http_bytes(bundle_url)
+    want_zip = sums.get("repriseos-classic.zip")
+    if want_zip and sha256_bytes(zip_bytes) != want_zip:
+        raise RuntimeError("downloaded RepriseOS bundle does not match SHA256SUMS")
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
+        names = set(archive.namelist())
+        if "manifest.json" not in names:
+            raise RuntimeError("RepriseOS release has no manifest.json")
+        manifest = json.loads(archive.read("manifest.json"))
+        for name in sorted(names):
+            if not name.endswith(".blob"):
+                continue
+            digest = name[:-5]
+            if len(digest) != 64 or sha256_bytes(archive.read(name)) != digest:
+                raise RuntimeError(f"{name} failed its checksum")
+            if name in sums and sums[name] != digest:
+                raise RuntimeError(f"{name} does not match SHA256SUMS")
+        files = ((((manifest.get("components") or {}).get("osos") or {}).get("files")) or {})
+        recipe_name, data_name = files.get("recipe"), files.get("data")
+        if not recipe_name or not data_name:
+            return {"updated": False, "skipped": "release has no OS recipe; bundled body stays in use"}
+        if f"{recipe_name}.blob" not in names or f"{data_name}.blob" not in names:
+            raise RuntimeError("RepriseOS release is missing its OS recipe blobs")
+        body = _apply_body_recipe(archive.read(f"{recipe_name}.blob"),
+                                  archive.read(f"{data_name}.blob"), osos_path.read_bytes())
+    return {"updated": True, "tag": tag, "body": body, "sha256": sha256_bytes(body)}
+
+
+def apply_reprise_body(disk: Path, prepared: dict | None) -> dict:
+    """Install a prepared RepriseOS body, with a backup of the old body."""
+    if not prepared or not prepared.get("updated"):
+        return prepared or {"updated": False, "skipped": "release has no OS recipe"}
+    body: bytes = prepared["body"]
+    tag = str(prepared.get("tag") or "")
+    if disk.is_dir():
+        fw = disk / "Reprise" / "Firmware"
+        fw.mkdir(parents=True, exist_ok=True)
+        target = fw / "reprise.bin"
+        changed = not (target.is_file() and target.read_bytes() == body)
+        if changed:
+            if target.is_file():
+                backup = disk / ".vpod" / "backup" / "reprise.bin"
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                if not backup.is_file() or backup.read_bytes() != target.read_bytes():
+                    shutil.copy2(target, backup)
+            tmp = fw / ".reprise.bin.tmp"
+            tmp.write_bytes(body)
+            tmp.replace(target)
+        for marker in (disk / "Reprise" / "Version" / "repriseos",
+                       disk / "Reprise" / "reprise-version"):
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(tag + "\n", encoding="utf-8")
+        return {"updated": changed, "tag": tag, "sha256": sha256_bytes(body),
+                "bytes": len(body), "path": "Reprise/Firmware/reprise.bin"}
+    if not shutil.which("mcopy"):
+        raise RuntimeError("mtools (mcopy) is needed to write a disk image drive")
+    base = f"{disk}@@{fat_offset(disk)}"
+    temp_dir = Path(tempfile.mkdtemp(prefix="vpod-body-", dir=str(disk.parent)))
+    try:
+        out = temp_dir / "reprise.bin"
+        out.write_bytes(body)
+        subprocess.run(["mmd", "-i", base, "::/Reprise"], capture_output=True, text=True)
+        subprocess.run(["mmd", "-i", base, "::/Reprise/Firmware"], capture_output=True, text=True)
+        r = subprocess.run(["mcopy", "-o", "-i", base, str(out), "::/Reprise/Firmware/reprise.bin"],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"mcopy failed for reprise.bin: {r.stderr.strip()}")
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+    return {"updated": True, "tag": tag, "sha256": sha256_bytes(body), "bytes": len(body),
+            "path": "Reprise/Firmware/reprise.bin"}
+
+
+def installed_state(disk: Path | None) -> dict:
+    """The state file plus, when a drive is given, its extension count."""
+    state = load_state()
+    out = {"ok": True, "schema": SCHEMA, "state": state, "data_dir": str(DATA_DIR)}
+    staged = {c: (STAGE_ROOT / c / "index.json").is_file() for c in ("all", "reprise", "own")}
+    out["staged"] = staged
+    if disk is not None:
+        out["drive"] = str(disk)
+        if disk.is_dir():
+            ext = disk / "Reprise" / "Extensions"
+            out["installed"] = len(list(ext.glob("*.rvx"))) if ext.is_dir() else 0
+        else:
+            out["installed"] = None
+    return out
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("verb", choices=["status", "check", "stage", "apply", "update"])
+    parser.add_argument("--channel", default="all", choices=["all", "reprise", "own"])
+    parser.add_argument("--disk", type=Path)
+    parser.add_argument("--release-tag", default="")
+    args = parser.parse_args(argv)
+
+    def fail(msg: str) -> int:
+        print(json.dumps({"ok": False, "error": msg}))
+        return 1
+
+    if os.environ.get("VPOD_STORE_BUILD") == "1":
+        return fail("online updates are off in a store build; import the bin files and game zips by hand")
+
+    try:
+        if args.verb == "status":
+            print(json.dumps(installed_state(args.disk), sort_keys=True))
+            return 0
+        if args.verb == "check":
+            plan = full_plan(args.release_tag or None)
+            state = load_state()
+            applied = state.get("reprise", {}).get("extensions", {})
+            newer = sorted(k for k, v in plan["extensions"].items()
+                           if applied.get(k, {}).get("sha256") != v["sha256"])
+            print(json.dumps({
+                "ok": True,
+                "reprise_tag": plan["reprise_tag"],
+                "installed_tag": state.get("reprise", {}).get("reprise_tag", ""),
+                "available": len(newer),
+                "counts": plan["counts"],
+                "updates": newer,
+            }, sort_keys=True))
+            return 0
+        if args.verb == "stage":
+            plan = full_plan(args.release_tag or None)
+            result = stage(plan, args.channel)
+            print(json.dumps({"ok": True, **result}, sort_keys=True))
+            return 0
+        if args.verb == "apply":
+            if args.disk is None:
+                return fail("apply needs --disk")
+            result = apply_staged(args.disk, args.channel)
+            print(json.dumps({"ok": True, **result}, sort_keys=True))
+            return 0
+        if args.verb == "update":
+            if args.disk is None:
+                return fail("update needs --disk")
+            plan = full_plan(args.release_tag or None)
+            tag = plan.get("reprise_tag", "")
+            body_prepared = prepare_reprise_body(tag, args.channel)
+            staged = stage(plan, args.channel)
+            applied = apply_staged(args.disk, args.channel)
+            body_result = apply_reprise_body(args.disk, body_prepared)
+            message = (f"Updated RepriseOS {staged.get('reprise_tag') or ''} "
+                       f"({applied['installed']} extensions").replace("  ", " ")
+            if body_result.get("updated"):
+                message = f"Updated RepriseOS {tag} (body + {applied['installed']} extensions)".replace("  ", " ")
+            print(json.dumps({"ok": True, "target": "reprise", "message": message,
+                              "extensions": applied["installed"],
+                              "reprise_tag": staged.get("reprise_tag", ""),
+                              "body_updated": bool(body_result.get("updated")),
+                              "body": {k: v for k, v in body_result.items() if k != "body"},
+                              "staged": staged["staged"]}, sort_keys=True))
+            return 0
+    except Exception as exc:
+        return fail(str(exc))
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

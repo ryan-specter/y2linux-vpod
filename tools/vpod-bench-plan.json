@@ -1,0 +1,17 @@
+[
+  {"name": "boot", "at": 0, "window": 24, "snapshot_after": true},
+  {"name": "sel-language", "at": 25, "keys": "T ", "snapshot_after": true},
+  {"name": "home-to-music", "at": 27, "keys": "T ", "snapshot_after": true},
+  {"name": "music-genius", "at": 29, "keys": "e ", "snapshot_after": true},
+  {"name": "music-back", "at": 31.5, "keys": "M", "snapshot_after": true},
+  {"name": "home-to-photos", "at": 33, "keys": "Tee ", "snapshot_after": true},
+  {"name": "photos-back", "at": 36, "keys": "M", "snapshot_after": true},
+  {"name": "home-to-extras", "at": 38, "keys": "Teeee ", "snapshot_after": true},
+  {"name": "extras-back", "at": 41.5, "keys": "M", "snapshot_after": true},
+  {"name": "home-to-settings", "at": 43, "keys": "Teeeeee ", "snapshot_after": true},
+  {"name": "settings-back", "at": 46.5, "keys": "M", "snapshot_after": true},
+  {"name": "wake-select", "at": 48, "wait_event": "backlight_off", "wake_keys": "T ", "window": 14, "snapshot_after": true},
+  {"name": "wake-lone-select", "at": 64, "wait_event": "backlight_off", "wake_keys": " ", "window": 14, "snapshot_after": true},
+  {"name": "wake-wheel-step", "at": 80, "wait_event": "backlight_off", "wake_keys": "e", "window": 14, "snapshot_after": true},
+  {"name": "menu-home-music-10", "at": 96, "keys": "MMeeeeeeee", "window": 14, "snapshot_after": true}
+]

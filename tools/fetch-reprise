@@ -40,7 +40,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parents[1]
 GUEST = ROOT / "firmware" / "guest" / "classic-2.0.5"
 REPO = "RepriseOS/repriseos"
-API = f"https://api.github.com/repos/{REPO}/releases/latest"
+RELEASES = f"https://github.com/{REPO}/releases"
 # Hosts a download may leave through. A redirect to anywhere else is refused,
 # because the bundle is only as trustworthy as where it came from.
 ALLOWED_HOSTS = {"github.com", "api.github.com", "objects.githubusercontent.com",
@@ -67,11 +67,38 @@ def fetch(url: str, timeout: int = 120) -> bytes:
         return response.read()
 
 
+def _location(url: str) -> str:
+    """Read a URL's redirect target without following it (no API quota)."""
+    import urllib.error
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(NoRedirect)
+    request = urllib.request.Request(url, method="HEAD",
+                                     headers={"User-Agent": "iridium-fetch-reprise"})
+    try:
+        with opener.open(request, timeout=30) as response:
+            return response.headers.get("Location", "")
+    except urllib.error.HTTPError as exc:
+        return exc.headers.get("Location", "") if exc.headers else ""
+
+
 def latest() -> dict:
-    """The latest release record: tag, version, and its assets by name."""
-    record = json.loads(fetch(API, 30))
-    assets = {a["name"]: a["browser_download_url"] for a in record.get("assets", [])}
-    return {"tag": record["tag_name"], "assets": assets}
+    """The latest release: tag from the releases/latest redirect, its assets.
+
+    No GitHub API: `releases/latest` answers with a 302 whose Location names
+    the tag, and release assets live under the same tag without quota.
+    """
+    location = _location(f"{RELEASES}/latest")
+    tag = location.rstrip("/").rsplit("/", 1)[-1] if location else ""
+    if not tag:
+        raise SystemExit("could not resolve the latest RepriseOS release tag")
+    names = ("repriseos-classic.zip", "SHA256SUMS")
+    assets = {name: f"{RELEASES}/download/{tag}/{name}" for name in names}
+    return {"tag": tag, "assets": assets}
 
 
 def resolve_extension_suffix(manifest: dict, sha: str) -> str:
