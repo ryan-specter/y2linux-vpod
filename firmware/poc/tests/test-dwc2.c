@@ -67,6 +67,7 @@ void frameout_state(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 void frameout_event(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 void i2s_status(char *buf, int len) { if (len > 0) buf[0] = 0; }
 void i2s_set_route(char route) { (void)route; }
+void i2s_set_external(int on) { (void)on; }
 void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf) {
     (void)lba; (void)n; (void)buf;
 }

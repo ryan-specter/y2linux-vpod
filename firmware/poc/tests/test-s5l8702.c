@@ -703,7 +703,7 @@ static void test_audio_core_fixes(void)
     assert(strstr(reply, "battery\t87\n") != NULL);
 
     /* 2. Native op 46 (fm-state) steady state without VPOD_RADIO_CTL. */
-    char fm_dir[256], acc_dir[256], pcm_path[256], mode_path[256], rds_path[256];
+    char fm_dir[128], acc_dir[128], pcm_path[256], mode_path[256], rds_path[256];
     snprintf(fm_dir, sizeof fm_dir, "%s/fm", dir);
     snprintf(acc_dir, sizeof acc_dir, "%s/acc", dir);
     assert(mkdir(fm_dir, 0755) == 0 && mkdir(acc_dir, 0755) == 0);

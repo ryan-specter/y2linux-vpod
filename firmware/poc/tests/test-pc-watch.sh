@@ -7,6 +7,12 @@
 # machine: with VPOD_PC_HIT the counter must report at least one entry, without
 # it no "pc hit:" line may appear at all.
 set -eu
+# 32-bit ARMv7 hosts (the Y1/Y2): build with the product runner's Cortex-A7
+# NEON/VFPv4 flags; tests also use 64-bit file offsets like the product build.
+arm_flags=""
+case $(uname -m) in
+    armv7*|armv8l) arm_flags="-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -marm" ;;
+esac
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$ROOT"
 tmp=$(mktemp -d)
@@ -14,11 +20,11 @@ trap 'rm -rf "$tmp"' EXIT
 body=firmware/guest/classic-2.0.5/reprise.bin
 [ -f "$body" ] || { echo "test-pc-watch: SKIP - no guest body"; exit 0; }
 echo "test-pc-watch: building the production machine for this host"
-( cd firmware/runner && cc -O2 -std=gnu99 -D_FILE_OFFSET_BITS=64 -I. acc.c armemu.c cable.c cpu.c \
+( cd firmware/runner && cc $arm_flags -O2 -std=gnu99 -D_FILE_OFFSET_BITS=64 -I. acc.c armemu.c cable.c cpu.c \
     dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c \
     dev_ide.c dev_soc.c dev_usb.c disk_extent.c dock.c dram_backing.c frameout.c hle.c \
     hostprof.c image_patch.c interp.c jit.c jobs.c machine.c main.c media.c privtrap.c pv.c rb_root.c \
-    s5l8702.c uartc.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c usb_role.c vcpu.c vdisk.c video.c -lpthread -lm -o "$tmp/runner" ) \
+    s5l8702.c uartc.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c usb_role.c vcpu.c vdisk.c video.c faad/*.o -lpthread -lm -o "$tmp/runner" ) \
     >"$tmp/build.log" 2>&1 || { tail -5 "$tmp/build.log"; echo "FAIL: build"; exit 1; }
 
 run() { VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=64 VPOD_MAX_INSNS=6000000 \

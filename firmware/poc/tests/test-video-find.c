@@ -26,6 +26,9 @@
 #include "vdisk.c"
 #include "video.c"
 
+/* FAT32 partition start of the 512-byte-sector folder drive (vdisk.c). */
+#define PART_LBA 32768u
+
 void frameout_send(const uint8_t *p, uint32_t w, uint32_t h, uint32_t s, uint32_t b)
 {
     (void)p; (void)w; (void)h; (void)s; (void)b;

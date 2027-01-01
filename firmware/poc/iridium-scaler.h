@@ -614,10 +614,11 @@ static __attribute__((noinline)) void fast_vertical_row(const int8_t *r0, const 
         a = vminq_s16(vmaxq_s16(a, zero), max255);
         vst1q_u16(out + x, vreinterpretq_u16_s16(a));
     }
+    uint16_t *o = out + x;
     for (; x < count; x++) {
         int32_t s = (int32_t)r0[x] * wq[0] + (int32_t)r1[x] * wq[1] +
                     (int32_t)r2[x] * wq[2] + (int32_t)r3[x] * wq[3];
-        out[x] = (uint16_t)clamp255(((s + 64) >> 7) + 128);
+        *o++ = (uint16_t)clamp255(((s + 64) >> 7) + 128);
     }
 }
 
