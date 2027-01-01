@@ -62,6 +62,14 @@ scrolling while held away from its start. A swipe in from the left edge is Menu.
 A hardware keyboard uses W/A/S/D, arrows, Enter, Space, Backspace, Escape and H.
 VoiceOver gets the same actions on the iPod screen.
 
+A lifted free scroll keeps its place: the floating wheel stays anchored where
+the finger lifted and the placement dot dims to a ghost marking the wheel
+position the next touch lands relative to. Re-place inside the 1500 ms window
+and the finger lands where it sits on the remembered wheel (a touch across the
+centre reaches the opposite menu item at once); past the window the state is
+idle and the next placement starts fresh at its own angle. A straight swipe
+and a touch on the drawn wheel show no dot.
+
 UIKit feedback generators stand in when Core Haptics cannot start: `.rigid` for
 a press, `.soft` for a release. Ticks closer than 20 ms are merged.
 
