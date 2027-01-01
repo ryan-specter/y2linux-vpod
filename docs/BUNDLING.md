@@ -133,9 +133,49 @@ build as `store-copy.json`:
 
 `tools/check-bundle.py` enforces it on every store artifact: the
 `store-copy.json` inside must carry that exact description and
-`default_guest: "Rockbox"`, and neither `store-copy.json`, `Info.plist`,
-`AndroidManifest.xml` nor a `strings.xml` may contain any word from the
-policy's `forbid_terms` (`ipod`, `osos`, `2.0.5`).
+`default_guest: "Rockbox"`, and the app metadata (`store-copy.json`,
+`Info.plist`, `AndroidManifest.xml`, `strings.xml`) is scanned for the policy's
+`forbid_terms` (`ipod`, `apple`, `osos`, `2.0.5`).
+
+### vPod Play store variants are RepriseOS-first
+
+vPod Play is the games product, so its store variants use the `store-play`
+class (check with `--flavour vpod-play`):
+
+- **Default guest: RepriseOS** — the Play build boots RepriseOS internally
+  because it plays RepriseOS homebrew games and click-wheel games installed
+  from a zip. Rockbox is not offered in vPod Play (Rockbox stays selectable in
+  the regular vPod builds alongside RepriseOS).
+- The homebrew catalog is on in store Play: titles install and update in-app.
+  Click-wheel titles come only from a user-provided file (no click-wheel
+  archive mirror, no preinstalled Apple-owned games).
+- The same payload set is bundled undisclosed, and the same store-copy naming
+  and Apple-free rules apply (App Store strict; Play naming allowed but kept
+  clean).
+
+### RepriseOS is the iPod Classic firmware
+
+In every build the Classic guest is RepriseOS (with the bundled `osos.bin`
+body as the stock option in non-store builds). In a regular App Store build
+the guest is hidden until the user imports a firmware file — a bare
+`reprise.bin` or an unencrypted `osos.bin` zip both unlock it — and it is then
+listed under the store-safe name (RepriseOS in App Store builds, iPod Classic
+in sideload/AltStore builds). Store listing identity is a Rockbox digital
+audio player emulator; Rockbox fork selection stays available in regular vPod.
+
+### App Store is Apple-free; Play Store is allowed to name them
+
+- **App Store variants (`ios/appstore`, `macos/appstore`) are strict**: a hit
+  on any `forbid_terms` word in app metadata fails the build. Apple and iPod
+  are never named anywhere a user can see.
+- **Play Store (`android/play`) is allowed to name Apple and iPod** in store
+  listing material; the checker reports the same term scan as a `WARN` for the
+  Play variant rather than a failure. The in-app copy is kept clean anyway
+  (`VpodSystems` labels the Classic guest "RepriseOS" in store builds).
+- The Play shelf never filters by Apple-owned titles: store builds ship no
+  click-wheel titles at all (Apple-owned games such as Vortex, iPod Quiz and
+  Klondike are never bundled), and the store Play shelf lists only the
+  RepriseOS homebrew games it installs from a local file.
 
 The import flow is the same on every store host:
 

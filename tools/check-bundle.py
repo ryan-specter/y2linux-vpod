@@ -27,6 +27,8 @@ import argparse
 import fnmatch
 import json
 import os
+import plistlib
+import re
 import sys
 import tarfile
 import zipfile
@@ -77,7 +79,8 @@ def collect(path: Path) -> list[tuple[str, int]]:
     raise SystemExit(f"{path}: not a directory, zip/apk or tar archive")
 
 
-def check(policy: dict, target: str, variant: str, entries: list[tuple[str, int]]) -> dict:
+def check(policy: dict, target: str, variant: str, entries: list[tuple[str, int]],
+          flavour: str = "vpod") -> dict:
     """Evaluate the policy against the collected entries."""
     targets = policy.get("targets", {})
     if target not in targets:
@@ -89,6 +92,8 @@ def check(policy: dict, target: str, variant: str, entries: list[tuple[str, int]
         print(f"unknown variant {variant!r} for {target}; policy has {', '.join(sorted(variants))}", file=sys.stderr)
         raise SystemExit(2)
     klass_name = variants[variant]
+    if flavour == "vpod-play" and klass_name == "store":
+        klass_name = "store-play"
     klass = policy["classes"][klass_name]
 
     requirements = list(klass.get("require", []))
@@ -119,13 +124,17 @@ def check(policy: dict, target: str, variant: str, entries: list[tuple[str, int]
                              "why": rule.get("why", "not allowed in this variant"),
                              "found": hits[:8], "count": len(hits)})
 
-    if klass_name == "store":
-        failures += check_store_copy(policy, entries)
+    warnings: list[dict] = []
+    if klass_name in ("store", "store-play"):
+        strict = target in policy.get("store_copy", {}).get("strict_targets", [])
+        copy_failures, copy_warnings = check_store_copy(policy, entries, strict)
+        failures += copy_failures
+        warnings += copy_warnings
 
     return {"schema": 1, "target": target, "variant": variant, "class": klass_name,
-            "default_guest": klass.get("default_guest", ""),
+            "flavour": flavour, "default_guest": klass.get("default_guest", ""),
             "ok": not failures, "passed": passed, "failures": failures,
-            "files": len(entries)}
+            "warnings": warnings, "files": len(entries)}
 
 
 # Store variants ship a store-copy.json built from tools/store-copy.json: the
@@ -134,14 +143,18 @@ def check(policy: dict, target: str, variant: str, entries: list[tuple[str, int]
 COPY_KEYS = ("description", "default_guest")
 
 
-def check_store_copy(policy: dict, entries: list[tuple[str, int]]) -> list[dict]:
+def check_store_copy(policy: dict, entries: list[tuple[str, int]],
+                     strict: bool = True) -> tuple[list[dict], list[dict]]:
     """Store copy must carry the mandated description, boot Rockbox and stay
-    free of the iPod / osos / 2.0.5 names in app metadata."""
+    free of iPod / Apple / osos / 2.0.5 in app metadata. App Store targets are
+    strict (a hit fails the build); a Play Store variant may name them, so a
+    hit is a warning there and the in-app copy stays clean anyway."""
     copy = policy.get("store_copy", {})
     want_desc = copy.get("description", "")
     want_guest = copy.get("default_guest", "Rockbox")
     terms = [str(t).lower() for t in copy.get("forbid_terms", [])]
     failures: list[dict] = []
+    warnings: list[dict] = []
 
     data = None
     for rel, size in entries:
@@ -162,22 +175,51 @@ def check_store_copy(policy: dict, entries: list[tuple[str, int]]) -> list[dict]
 
     blobs = []
     if data:
-        blobs.append(("store-copy.json", data))
+        blobs.append(("store-copy.json", _plist_text(data)))
     for rel, _size in entries:
         base = rel.rsplit("/", 1)[-1]
         if base in ("Info.plist", "AndroidManifest.xml", "strings.xml") or base.endswith(".xcconfig"):
             text = _read_small(rel, 0)
             if text:
-                blobs.append((rel, text))
+                blobs.append((rel, _plist_text(text)))
     for rel, text in blobs:
         low = text.lower()
         for term in terms:
             if term in low:
-                failures.append({"id": "store-copy-term", "forbidden": True,
-                                 "why": f"a store build must not show '{term}' to the user",
-                                 "found": [rel], "count": 1})
+                item = {"id": "store-copy-term", "forbidden": True,
+                        "why": f"a store build must not show '{term}' to the user",
+                        "found": [rel], "count": 1}
+                (failures if strict else warnings).append(item)
                 break
-    return failures
+    return failures, warnings
+
+
+def _plist_text(text: str) -> str:
+    """User-visible values only: for a plist (XML or binary) the string values,
+    never the Apple DOCTYPE/DTD boilerplate or com.apple.* identifiers; for XML
+    manifests the element text and attribute values without namespace URLs."""
+    try:
+        obj = plistlib.loads(text.encode("utf-8"))
+    except Exception:
+        obj = None
+    if isinstance(obj, dict):
+        out: list[str] = []
+        def walk(o: object) -> None:
+            if isinstance(o, str):
+                out.append(o)
+            elif isinstance(o, dict):
+                for k, v in o.items():
+                    if not str(k).startswith("com.apple."):
+                        walk(v)
+            elif isinstance(o, (list, tuple)):
+                for v in o:
+                    walk(v)
+        walk(obj)
+        return "\n".join(out)
+    # Not a plist: strip DOCTYPE/namespace boilerplate, keep text and attributes.
+    text = re.sub(r"<!DOCTYPE[^>]*>", " ", text)
+    text = re.sub(r"xmlns(?::\w+)?=\"[^\"]*\"", " ", text)
+    return text
 
 
 # Files are read from the artifact itself: store-copy.json and Info.plist are
@@ -224,6 +266,8 @@ def report(result: dict) -> None:
         else:
             print(f"  FAIL  {head}: {f['id']} — {f['what']}: expected {f['expected']!r}, "
                   f"found {f['found']!r}")
+    for w in result.get("warnings", []):
+        print(f"  WARN  {head}: {w['id']} — {', '.join(w['found'])} ({w['why']})")
     print(f"{'PASS' if result['ok'] else 'FAIL'} {head}: "
           f"{len(result['passed'])} requirements met, {len(result['failures'])} failed, "
           f"{result['files']} files")
@@ -233,6 +277,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--target", required=True)
     parser.add_argument("--variant", default="direct")
+    parser.add_argument("--flavour", default="vpod", choices=["vpod", "vpod-play"])
     parser.add_argument("--path", required=True, type=Path)
     parser.add_argument("--policy", type=Path, default=HERE / "bundle-policy.json")
     parser.add_argument("--json", action="store_true")
@@ -243,7 +288,7 @@ def main(argv: list[str]) -> int:
         raise SystemExit(f"{args.path}: no such artifact")
     global _ARTIFACT
     _ARTIFACT = args.path
-    result = check(policy, args.target, args.variant, collect(args.path))
+    result = check(policy, args.target, args.variant, collect(args.path), args.flavour)
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
