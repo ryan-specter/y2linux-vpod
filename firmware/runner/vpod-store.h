@@ -34,6 +34,13 @@
 #else
 #define store_mkdir(p) mkdir(p, 0755)
 #endif
+#ifndef O_BINARY
+#ifdef _O_BINARY
+#define O_BINARY _O_BINARY
+#else
+#define O_BINARY 0
+#endif
+#endif
 
 #define STORE_DIR      ".vpod-store"
 #define STORE_DRIVE    "drive"
@@ -151,7 +158,7 @@ static inline int store_claim(const char *location, char *drive, size_t n)
     if (store_join(store, sizeof store, location, STORE_DIR) ||
         store_join(mark, sizeof mark, store, STORE_MARK)) { errno = ENAMETOOLONG; return -1; }
     if (store_mkdir(store) == 0) {
-        int fd = open(mark, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        int fd = open(mark, O_WRONLY | O_CREAT | O_EXCL | O_BINARY, 0644);
         int ok = fd >= 0 && (long)write(fd, STORE_MAGIC "\n", sizeof STORE_MAGIC) == (long)sizeof STORE_MAGIC;
         if (fd >= 0 && close(fd)) ok = 0;
         if (!ok) {
