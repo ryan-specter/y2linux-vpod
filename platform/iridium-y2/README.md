@@ -86,6 +86,17 @@ On the Y2 armv7 host the existing ARM32 native/JIT path is the intended engine
 when kernel settings allow executable guest mappings. Record the engine and
 boot/frame measurement on the player before claiming this target verified.
 
+## Install and restart notices
+
+The front end tells the owner what happens to the guest around installs: after
+a game install finishes (`iridium-install --apply`, including the staged items
+a Quick Menu restart applies), the panel shows `Game installed. The iPod
+restarts.` / `Installs applied. The iPod restarts.` for about two seconds
+before the restart splash; an apply failure shows its error page instead of
+only logging it. Quick Menu Extras already says at install time that an item
+"installs after a restart". Checked by the notice render in
+`test-emulator-ui` and the Extras staging tests.
+
 ## Verified
 
 - Host contract and Reborn GUI host logic are checked by

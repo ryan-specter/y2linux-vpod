@@ -93,6 +93,20 @@ int main(void)
         printf("test-emulator-ui: FAIL (enhance off/on differ in only %d pixels)\n", diff);
         return 1;
     }
+    /* The after-install notice page an owner reads while the front end turns
+     * a finished install into a guest restart must render as a full page. */
+    {
+        struct ir_canvas c = { ui_back, UI_W, UI_H };
+        ir_sky_message(&c, "iPod", IR_SYM_DONE, "Game installed. The iPod restarts.");
+        int nonblack = 0;
+        for (int i = 0; i < UI_W * UI_H; i++)
+            if (c.px[i] & 0xFFFFFF)
+                nonblack++;
+        if (nonblack < 1000) {
+            printf("test-emulator-ui: FAIL (install notice nonblack=%d)\n", nonblack);
+            return 1;
+        }
+    }
     printf("test-emulator-ui: ok\n");
     return 0;
 }

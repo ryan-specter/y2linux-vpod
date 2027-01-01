@@ -195,7 +195,9 @@ static void mode_read(void)
         if (!strcmp(text, "reprise") || !strcmp(text, "classic") || !strcmp(text, "ipod:classic")) {
             g_classic = 1;
             g_classic_retail = strcmp(text, "reprise") != 0;
-            snprintf(g_os_name, sizeof(g_os_name), g_classic_retail ? "iPod Classic" : "RepriseOS");
+            /* One iPod Classic option: the RepriseOS body by default, the
+             * stock firmware when Iridium's RepriseOS toggle is off. */
+            snprintf(g_os_name, sizeof(g_os_name), "iPod Classic");
             return;
         }
         /* A plain "ipod" selection is the Classic guest whenever its image is
@@ -5985,6 +5987,18 @@ static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
                             "The game didn't install. Try again.", err, err_sz);
 }
 
+/* The page an owner sees between an install finishing and the guest coming
+ * back: what happened, and that the iPod restarts now. Holds about 2 s so a
+ * fast install never hides it; a stop request cuts it short. */
+static void install_finished_notice(struct panel *panel, const char *text)
+{
+    struct ir_canvas c = { ui_back, UI_W, UI_H };
+    ir_sky_message(&c, "iPod", IR_SYM_DONE, text);
+    panel_present_ui(panel);
+    for (int w = 0; w < 20 && !stop_requested; w++)
+        usleep(100000);
+}
+
 /* Songs from Iridium's YouTube Music page wait on the internal storage while an
  * iPod runs, because the card is the iPod's then. Put them on the card and into
  * the library before one starts again; "update" is there when the owner asked for
@@ -6884,6 +6898,7 @@ int main(int argc, char **argv)
                                                    sizeof install_err);
                 if (installed) {
                     logline("games: install finished; restarting the guest");
+                    install_finished_notice(&panel, "Game installed. The iPod restarts.");
                 } else {
                     logline("games: install failed: %s",
                             install_err[0] ? install_err : "unknown error");
@@ -6917,9 +6932,19 @@ int main(int argc, char **argv)
                 logline("runner: restart requested from the Quick Menu");
                 backlight_write(hal_wake_level());
                 runner_stop(&runtime);
-                if (access("/data/iridium/staged", F_OK) == 0 &&
-                    !run_game_installer(&panel, apply_err, sizeof apply_err))
-                    logline("runner: get-more apply failed: %s", apply_err);
+                if (access("/data/iridium/staged", F_OK) == 0) {
+                    if (run_game_installer(&panel, apply_err, sizeof apply_err)) {
+                        install_finished_notice(&panel,
+                                                "Installs applied. The iPod restarts.");
+                    } else {
+                        logline("runner: get-more apply failed: %s", apply_err);
+                        struct ir_canvas c = { ui_back, UI_W, UI_H };
+                        ir_sky_message(&c, "iPod", IR_SYM_ALERT, apply_err);
+                        panel_present_ui(&panel);
+                        for (int w = 0; w < 30 && !stop_requested; w++)
+                            usleep(100000);
+                    }
+                }
                 last_percent = -1;
                 last_state = 0;
                 guest_running = guest_start(&runtime, &panel, "Restarting");

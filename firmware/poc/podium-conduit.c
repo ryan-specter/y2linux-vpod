@@ -783,15 +783,21 @@ static void systems_scan(void)
     int n;
 
     N_SYSTEMS = 0;
-    /* The rows follow the installed images: RepriseOS at the top, Rockbox
-     * next, then Apple's unmodified iPod Classic at the bottom of a
-     * triple-boot image. Each row boots with the S5L8702 Classic model and
-     * its own image. A player without the Classic images keeps the older
-     * Video selection instead of offering a row that starts nothing. */
+    /* The rows follow the installed images: one iPod Classic row (the
+     * RepriseOS body by default, the stock firmware when the Developer
+     * RepriseOS toggle is off), Rockbox next, and any other installed
+     * builds. Each row boots with the S5L8702 Classic model and its own
+     * image. A player without the Classic images keeps the older Video
+     * selection instead of offering a row that starts nothing. */
     int has_reprise = access(CLASSIC_REPRISE, R_OK) == 0;
     int has_retail = access(CLASSIC_OSOS, R_OK) == 0;
-    if (has_reprise)
-        system_add("RepriseOS", "Classic 2.0.5", "reprise");
+    /* One iPod Classic row. It boots the RepriseOS body by default; the
+     * Settings > Developer "RepriseOS" toggle switches it to the stock
+     * firmware (the stock image is never a row of its own). */
+    int repriseos_on = file_flag_on(IRIDIUM_STATE "/repriseos", 1);
+    if (has_reprise || (has_retail && !repriseos_on))
+        system_add("iPod Classic", repriseos_on ? "RepriseOS" : "Retail OS 2.0.5",
+                   repriseos_on ? "reprise" : "classic");
     else if (!has_retail)
         system_add("iPod", "", "ipod");
     /* The Rockbox row is the 6G build's own image whenever it is installed:
@@ -839,8 +845,6 @@ static void systems_scan(void)
         free(names[i]);
     }
     free(names);
-    if (has_retail)
-        system_add("iPod Classic", "Retail OS 2.0.5", "classic");
     /* "linux" stays the stored mode of Reborn, so a remembered choice from
      * an older menu still starts it. A firmware-only package hides it. */
     if (xp_reborn)
@@ -1279,6 +1283,7 @@ enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_USB, TOOL_GUEST_MO
                TOOL_FIREFOX, TOOL_PKG_BROWSE, TOOL_PKG_SEARCH, TOOL_PKG_INSTALLED,
                TOOL_PKG_UPDATE, TOOL_PKG_UPGRADE, TOOL_TWEAKS_INSTALL, TOOL_TWEAKS_APPLY,
                TOOL_SETUP_RESET, TOOL_NAME, TOOL_LABEL, TOOL_RAM, TOOL_RESET, TOOL_IRIDIUM_UPDATE,
+               TOOL_REPRISEOS,
                TOOL_FLAVOUR, TOOL_ROCKBOX_SLOT,
                TOOL_RB_UPDATE = 1000 };    /* + the index in SYSTEMS of the build to update */
 
@@ -1852,6 +1857,10 @@ static void menu_build(struct menu *m, int id)
         menu_add(m, "Onboarding and resets make FAT32", NULL, ROW_NOTE, 0);
         if (access("/usr/bin/iridium-flavour", X_OK) == 0)
             menu_add(m, "Flavour", "Developer Only", ROW_TOOL, TOOL_FLAVOUR);
+        if (has_retail || has_reprise)
+            menu_add(m, "RepriseOS", file_flag_on(IRIDIUM_STATE "/repriseos", 1)
+                         ? "iPod Classic boots RepriseOS" : "iPod Classic boots the stock firmware",
+                     ROW_TOOL, TOOL_REPRISEOS);
     } else if (id == SCREEN_REMOTE) {
         m->title = "Remote Access";
         {
@@ -4861,7 +4870,7 @@ static int extras_catalog_page(struct panel *p, struct inputs *in, const char *k
             continue;
         }
         struct ui_hint hints[2] = {
-            { UG_OK, !strcmp(SYSTEMS[start].mode, "reprise") ? "RepriseOS" : "iPod Classic" },
+            { UG_OK, "iPod Classic" },
             { UG_BACK, "Back" },
         };
         inputs_drain(in);
@@ -6998,6 +7007,12 @@ go_back:
                 else if (r->arg == TOOL_RAM) {
                     write_setting(IRIDIUM_STATE "/extra-ram",
                                   file_flag_on(IRIDIUM_STATE "/extra-ram", 1) ? "0\n" : "1\n");
+                }
+                else if (r->arg == TOOL_REPRISEOS) {
+                    /* The RepriseOS toggle: what the iPod Classic row boots.
+                     * Applies at the next guest start. */
+                    write_setting(IRIDIUM_STATE "/repriseos",
+                                  file_flag_on(IRIDIUM_STATE "/repriseos", 1) ? "0\n" : "1\n");
                 }
                 else if (r->arg == TOOL_VNC)
                     flag_set(IRIDIUM_STATE "/vnc-off", access(IRIDIUM_STATE "/vnc-off", F_OK) != 0);

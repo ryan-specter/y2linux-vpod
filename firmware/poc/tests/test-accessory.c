@@ -299,7 +299,14 @@ int main(void)
     assert(setenv("PODIUM_MIC_CAPTURE", path, 1) == 0);
     acc_refresh_now();                      /* opens the FIFO for reading */
     {
-        int wfd = open(path, O_WRONLY);
+        /* No writer yet: a read returns 0 like EOF, but the source must stay
+         * open so the host writer's later non-blocking open succeeds. */
+        int16_t idle[2];
+        assert(acc_capture_frame(idle) == 1);
+        assert(!strcmp(acc_source_name(), "mic"));
+    }
+    {
+        int wfd = open(path, O_WRONLY | O_NONBLOCK);
         static int16_t ramp[9000][2];
         unsigned i;
         assert(wfd >= 0);
