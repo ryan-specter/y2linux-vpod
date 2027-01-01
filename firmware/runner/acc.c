@@ -35,7 +35,7 @@
 #define ACC_DIR_FALLBACK "/run/podium/accessory"   /* when /data is read-only */
 #define ACC_POLL_MS     500u            /* state files and source retries */
 #define ACC_RING_FRAMES 8192u           /* 0.19 s of 44.1 kHz stereo: power of two */
-#define ACC_FILL_LOW    (ACC_RING_FRAMES / 4u)  /* refill only below three quarters full */
+#define ACC_FILL_LOW    64u             /* refill as soon as there is room */
 #define ACC_READ_BYTES  16384u          /* at most one pipe read per fill */
 #define ACC_FM_MIN_KHZ  87500u          /* the FM band, so a stray number is ignored */
 #define ACC_FM_MAX_KHZ  108000u
@@ -312,43 +312,54 @@ static void source_fill(void) {
         acc.read_backoff--;
         return;
     }
-    space = ACC_RING_FRAMES - ring_count();
-    if (space < ACC_FILL_LOW)
-        return;                                  /* the guest is behind: stop pulling */
-    memcpy(buf, acc_hold, acc_hold_n);
-    want = (size_t)space * 4u - acc_hold_n;
-    if (want > ACC_READ_BYTES)
-        want = ACC_READ_BYTES;
-    n = read(acc.fd, buf + acc_hold_n, want);
-    if (n > 0) {
-        size_t total = acc_hold_n + (size_t)n;
-        frames = (unsigned)(total / 4u);
-        if (frames > space)
-            frames = space;
-        ring_push(buf, frames);
-        acc_hold_n = (unsigned)(total - (size_t)frames * 4u);
-        if (acc_hold_n)
-            memcpy(acc_hold, buf + (size_t)frames * 4u, acc_hold_n);
-        acc.read_backoff = 0;
+    /* Read until the pipe is drained or the ring is full. One read per call
+     * was not enough: a host FIFO holds only 8 KiB (2048 frames) on macOS,
+     * while the guest's capture DMA consumes 2048 frames every 46 ms, so a
+     * read that returned less than the ring's free space (a short pipe fill
+     * or a 941-frame chunk) left the ring draining until it repeated frames
+     * and the recording came out stretched. */
+    for (;;) {
+        space = ACC_RING_FRAMES - ring_count();
+        if (space < ACC_FILL_LOW)
+            return;                              /* the guest is behind: stop pulling */
+        memcpy(buf, acc_hold, acc_hold_n);
+        want = (size_t)space * 4u - acc_hold_n;
+        if (want > ACC_READ_BYTES)
+            want = ACC_READ_BYTES;
+        n = read(acc.fd, buf + acc_hold_n, want);
+        if (n > 0) {
+            size_t total = acc_hold_n + (size_t)n;
+            frames = (unsigned)(total / 4u);
+            if (frames > space)
+                frames = space;
+            ring_push(buf, frames);
+            acc_hold_n = (unsigned)(total - (size_t)frames * 4u);
+            if (acc_hold_n)
+                memcpy(acc_hold, buf + (size_t)frames * 4u, acc_hold_n);
+            acc.read_backoff = 0;
+            if ((size_t)n < want)
+                return;                          /* the pipe is drained */
+            continue;                            /* more may be queued */
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            acc.read_backoff = acc.read_backoff < 32u ? (acc.read_backoff ? acc.read_backoff * 2u : 1u) : 32u;
+            return;                                  /* no samples yet: the last frame repeats */
+        }
+        if (n == 0 && acc.loop) {
+            lseek(acc.fd, 0, SEEK_SET);              /* a file source starts again */
+            acc.read_backoff = 0;
+            return;
+        }
+        /* A FIFO with no writer yet reads 0 like EOF. Keep the read end open so
+         * the host writer's next open(O_WRONLY|O_NONBLOCK) succeeds; closing and
+         * reopening here races its 100 ms retry and leaves recording silent. */
+        if (n == 0 && acc.fifo && !acc.child) {
+            acc_last[0] = acc_last[1] = 0;           /* no writer: silence, not a held sample */
+            return;
+        }
+        close_source();                              /* the end of a FIFO or of the child */
         return;
     }
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
-        acc.read_backoff = acc.read_backoff < 32u ? (acc.read_backoff ? acc.read_backoff * 2u : 1u) : 32u;
-        return;                                  /* no samples yet: the last frame repeats */
-    }
-    if (n == 0 && acc.loop) {
-        lseek(acc.fd, 0, SEEK_SET);              /* a file source starts again */
-        acc.read_backoff = 0;
-        return;
-    }
-    /* A FIFO with no writer yet reads 0 like EOF. Keep the read end open so
-     * the host writer's next open(O_WRONLY|O_NONBLOCK) succeeds; closing and
-     * reopening here races its 100 ms retry and leaves recording silent. */
-    if (n == 0 && acc.fifo && !acc.child) {
-        acc_last[0] = acc_last[1] = 0;           /* no writer: silence, not a held sample */
-        return;
-    }
-    close_source();                              /* the end of a FIFO or of the child */
 }
 
 /* 1 or 0 from the tuner's sysfs power, or -1 when the file is missing (an
