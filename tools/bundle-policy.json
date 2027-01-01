@@ -6,9 +6,15 @@
     "default_guest": "Rockbox",
     "forbid_terms": [
       "ipod",
+      "apple",
       "osos",
       "2.0.5"
-    ]
+    ],
+    "strict_targets": [
+      "ios",
+      "macos"
+    ],
+    "note": "App Store variants (ios, macos) must never mention iPod, Apple, osos or 2.0.5 anywhere the user can see. A Play Store variant may name them, but the in-app copy is kept clean too: the checker reports soft findings as warnings for android/play."
   },
   "classes": {
     "self-installed": {
@@ -158,6 +164,135 @@
             "*games-reprise/freedoom.zip"
           ],
           "min_bytes": 1000000
+        }
+      ],
+      "forbid": [
+        {
+          "id": "game-catalog",
+          "match": [
+            "catalog-clickwheel.tsv",
+            "catalog-v1.json",
+            "catalog-v2.json"
+          ],
+          "why": "store builds ship no click-wheel catalog; games install from a file"
+        },
+        {
+          "id": "game-archives",
+          "match": [
+            "games/clickwheel-games/*",
+            "games/clickwheel/*",
+            "*.ipg",
+            "games/clickwheel-games/*.zip"
+          ],
+          "why": "store builds ship no preinstalled games"
+        },
+        {
+          "id": "store-doom-name",
+          "match": [
+            "doom.zip"
+          ],
+          "why": "store builds name the package Freedoom (it ships Freedoom, never the commercial WAD)"
+        },
+        {
+          "id": "game-apple-owned",
+          "match": [
+            "*Vortex*",
+            "*iQuiz*",
+            "*iPod Quiz*",
+            "*Klondike*",
+            "*Reversi*",
+            "*Chinese Checkers*",
+            "*Texas Holdem*"
+          ],
+          "why": "an Apple-owned click-wheel title never ships in a store build"
+        }
+      ]
+    },
+    "store-play": {
+      "summary": "App Store and Play Store vPod Play variants boot RepriseOS internally (homebrew games are the product) and ship the same firmware payloads undisclosed. They carry the same Rockbox and fork payloads, list RepriseOS homebrew games only (installed and updated in-app from the homebrew catalog), take click-wheel games from a user file only, and their user-facing copy never mentions iPod, Apple, osos or 2.0.5.",
+      "default_guest": "RepriseOS",
+      "require": [
+        {
+          "id": "homebrew-games",
+          "what": "preinstalled RepriseOS homebrew games (2048 and the full free set)",
+          "match": [
+            "*games-reprise/*.zip"
+          ],
+          "min_count": 7,
+          "min_bytes": 1000
+        },
+        {
+          "id": "reprise-body",
+          "what": "RepriseOS guest body",
+          "match": [
+            "reprise.bin"
+          ],
+          "min_bytes": 1000000
+        },
+        {
+          "id": "stock-osos",
+          "what": "unencrypted iPod Classic 2.0.5 OS",
+          "match": [
+            "osos.bin"
+          ],
+          "min_bytes": 1000000
+        },
+        {
+          "id": "reprise-extensions",
+          "what": "RepriseOS extension set",
+          "match": [
+            "*.rvx"
+          ],
+          "min_count": 12,
+          "min_bytes": 1000
+        },
+        {
+          "id": "rockbox",
+          "what": "Rockbox build",
+          "match": [
+            "rockbox.bin",
+            "rockbox.ipod"
+          ],
+          "min_bytes": 500000
+        },
+        {
+          "id": "rockbox-forks",
+          "what": "Rockbox fork builds (RockPod, PodBox)",
+          "match": [
+            "rockpod.bin",
+            "podbox.bin",
+            "rockpod/rockbox.ipod",
+            "podbox/rockbox.ipod",
+            "forks/rockpod/rockbox.bin",
+            "forks/podbox/rockbox.bin"
+          ],
+          "min_count": 2,
+          "min_bytes": 500000
+        },
+        {
+          "id": "store-copy",
+          "what": "store listing copy (store-copy.json)",
+          "match": [
+            "store-copy.json"
+          ],
+          "min_bytes": 50
+        },
+        {
+          "id": "homebrew-freedoom",
+          "what": "the Doom package presented as Freedoom",
+          "match": [
+            "*games-reprise/freedoom.zip"
+          ],
+          "min_bytes": 1000000
+        },
+        {
+          "id": "homebrew-catalog",
+          "what": "RepriseOS homebrew catalog (homebrew.json)",
+          "match": [
+            "homebrew.json",
+            "games-homebrew.json"
+          ],
+          "min_bytes": 50
         }
       ],
       "forbid": [
