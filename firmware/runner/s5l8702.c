@@ -2046,6 +2046,9 @@ __attribute__((weak)) void vpu_abort(void) { }
 __attribute__((weak)) void hle_classic_volume_sync(uint32_t cb) { (void)cb; }
 __attribute__((weak)) int i2s_guest_playing(void) { return 0; }
 __attribute__((weak)) int i2s_volume_muted(void) { return 0; }
+/* Tests that link this file without frameout.c (test-aac-songs) get a silent
+ * state event; frameout.c supplies the strong symbol. */
+__attribute__((weak)) void frameout_state(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 
 /* The Iridium Video setting decides the film path: the default (alternative
  * on) has video.c play the film on the host into the guest's video plane,
