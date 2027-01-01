@@ -582,3 +582,12 @@ onward('yellow', './usb/', 'Sync feels slow?', 'Alternative USB mode'))
 # ---- Click Wheel Games Preservation Project archive ------------------------
 import clickwheel
 clickwheel.add_page(page, lead, img, onward, route)
+
+# ---- Downloads and resources -------------------------------------------------
+import downloads
+page('downloads/', 'Downloads and resources: firmware packages, game zips and release files', 'Every downloadable file on the site: the unencrypted iPod classic 2.0.5 firmware zip, RepriseOS, Rockbox and fork releases as .bin packages, and the Click Wheel Games Preservation Project game archive.',
+     'cyan',
+lead('Every file, in one&nbsp;place.', 'The firmware packages, the game zips and the releases: what to download, and what each file is for.', y2('wheel/main-0.png', 480, 360, 'The RepriseOS main menu as the guest draws it'), go=get_buttons()) +
+downloads.downloads_section('../') +
+scene('yellow', '<h2 class="left">Also on this&nbsp;site.</h2><div class="right big"><p>The <a href="../get/">How to get it</a> page compares the firmwares and walks through Innioasis Updater. The <a href="../games/clickwheel/">game archive</a> has a card for every click-wheel package. vPod itself, for Mac, Windows, Linux, Android and the browser, downloads from the buttons above and in the footer of every page.</p><p class="updater-actions"><a class="go" href="../get/">How to get it</a> <a class="go" href="../games/clickwheel/">Game archive</a></p></div>') +
+onward('night', '../get/', 'Not sure which one?', 'How to get it.'))

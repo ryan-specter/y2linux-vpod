@@ -40,6 +40,7 @@ a caption that pictures can look softer on everyday phones and computers than th
 | Every button, every menu, everyday tasks, troubleshooting | `tools/site/guides.py` |
 | The links on top and at the end | `tools/site/gen.py` |
 | What works, what doesn't, known problems | one row in `tools/site/progress.tsv` |
+| The Downloads and resources page | `tools/site/downloads.py` (`PACKAGES` is the file table); linked in the footer Guides group |
 | Colours, type, layout | `www/shared/poster.css` |
 | The wheel | `www/shared/wheel.js`, `www/assets/wheel/walk.js` |
 | The silver player | `tools/site/y2.py` makes `www/assets/y2.webp`; `y2()` in `tools/site/pages.py` puts a screen into it |
@@ -142,6 +143,7 @@ is lost.
 - The Android phone on `/vpod/` is a CSS mockup frame (1080 x 2340) around `www/assets/app-android-main.png`,
   a real capture of the vPod Android app. The caption says plainly that the frame is a drawn mockup
   and the screen is the app's own capture. The iOS page uses the guest's Now Playing capture.
+- `/downloads/` is the resources page: the store-version import path (Install Firmware Files for the .bin firmware, Games > Install from File for game zips) and the file table from `tools/site/downloads.py` (`PACKAGES`): the unencrypted iPod classic 2.0.5 package, RepriseOS 0.5.5, Rockbox 4.0, the forks, Iridium Full 0.9.0, and the Click Wheel Games Preservation Project archive. It names no app marketplace; the store versions are just "the store versions of vPod". Linked from `/get/`, the vPod page, the game archive and the footer.
 - `/vpod/web/` says only what the browser build is meant to be: vPod in the browser as WebAssembly
   with nothing to install, the File System Access API for a local drive folder, streaming the pieces
   it needs, a vPod / vPod Play switcher with vPod as the default landing, and donation buttons.
