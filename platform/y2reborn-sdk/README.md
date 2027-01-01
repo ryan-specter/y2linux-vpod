@@ -37,11 +37,14 @@ instead of as a built-in part of Iridium Linux. It uses the same shared
 ## Storage location and non-destructive host files
 
 - **Y1 / Y2 (Iridium and Y2Linux Reborn app):** encourages the microSD root
-  (`--drive-scope sd-root`, default when `$VPOD_SD_ROOT` / `/media/sd` exists),
-  storing vPod's writable volume exclusively inside `<location>/.vpod-store/drive`
-  guarded by `<location>/.vpod-store/vpod-owned` (`vpod-store 1`), per the
-  shared `.vpod-store` contract. Symlinks or unowned `.vpod-store` directories
-  are refused. Falls back to app-owned `$STATE_DIR/drive` when microSD is absent.
+  (`--drive-scope sd-root`, default when `$VPOD_SD_ROOT` / `/media/sd` exists).
+  The selected folder is the iPod drive: its media and `iPod_Control/` sit at
+  their real paths and vPod keeps only bookkeeping in
+  `<location>/.vpod-store/` (`vpod-owned` marker `vpod-store 1` and
+  `library.manifest`), per the shared `.vpod-store` contract. Symlinks or
+  unowned `.vpod-store` directories are refused. Older installs with
+  `<location>/.vpod-store/drive` keep using their nested drive. Falls back to
+  app-owned `$STATE_DIR/drive` (itself a marked root store) when microSD is absent.
   Users can still choose a dedicated app folder (`--drive-scope folder` or
   explicit `VDISK=<dir>`), **a folder on the card** (`--drive-location PATH`;
   any filesystem the system mounts, FAT32, exFAT or ext4 alike — reported as
@@ -54,20 +57,24 @@ instead of as a built-in part of Iridium Linux. It uses the same shared
   every file), a folder on the card, or vPod's own folder — and saves the
   answer to `$STATE_DIR/storage.choice` for every later launch. When the
   chosen place already holds a vPod library it asks keep (default) or start
-  with an empty iPod; a fresh start erases ONLY `<store>/drive`, never any
-  other file on the card. Nothing is ever erased without that typed answer.
+  with an empty iPod; a fresh start on a root store erases the selected drive
+  folder's contents except `.vpod-store` (and resets its manifest/state), and
+  on a legacy nested store erases only `<store>/drive`. Nothing outside the
+  chosen drive is touched, and nothing is ever erased without that typed answer.
 - **Runs without Iridium services:** the app path needs only the runner and a
   body; with no `podium-library` the launcher claims the store itself (same
   marker), with no `podium-port`/raw-gadget USB passthrough reports
   unavailable and the guest still boots, and with no card it falls back to the
   app-owned drive. Iridium stays integrated but is never required.
-- **Non-destructive guarantee:** never passes `/media/sd` or a user-picked
-  folder directly as `VDISK`; unrelated files stay untouched.
+- **Non-destructive guarantee:** only writes `<location>/.vpod-store`; the
+  chosen folder's existing files stay at their paths and become drive content,
+  and nothing outside the chosen drive is touched except an explicit fresh
+  start on that drive.
 - **Drag-and-drop media import:** `--import-media` (or `VPOD_IMPORT_ON_LAUNCH=1`)
   runs `podium-library` with its 3-argument signature
   (`[--guid HEX] DISK_DIR MANIFEST ROOT...`) against `$VDISK`,
-  `$VDISK/../library.manifest` (or `$STATE_DIR/library.manifest`), and
-  `$VDISK/iPod_Control/Music`.
+  `<store>/library.manifest` (legacy `$VDISK/../library.manifest` when the
+  drive is `.vpod-store/drive`), and `$VDISK/iPod_Control/Music`.
 
 ## Releases
 

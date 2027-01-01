@@ -2,8 +2,9 @@
 # vpod-y2reborn-launch: launch wrapper for vPod inside the Y2Reborn / Y2Linux
 # Beta 10 modular app SDK. Supports both Iridium SDK and RepriseOS SDK modes,
 # preserves Y1/Y2 USB passthrough, encourages microSD root by default on Y1/Y2
-# via the .vpod-store contract (<location>/.vpod-store/drive + vpod-owned
-# marker so unrelated files on the card are never touched), falls back to an
+# via the .vpod-store contract (the selected folder is the drive, with a
+# vpod-owned marker in <location>/.vpod-store; legacy .vpod-store/drive stores
+# stay supported), falls back to an
 # app-owned folder when microSD is absent, honors user-chosen folders or disk
 # images (a folder ON the card included, whatever filesystem it carries),
 # imports media via 3-arg podium-library, runs the storage onboarding ask
@@ -81,18 +82,41 @@ if [ "$drive_scope" = sd-folder ] && [ -z "$drive_location" ]; then
 fi
 
 # Implement comms/20261230T1216Z-grok-storage-choice-contract.md:
-# never expose a user folder or /media/sd directly as VDISK.
+# The chosen folder is the iPod drive; only .vpod-store belongs to vPod. A
+# legacy <location>/.vpod-store/drive install keeps using its nested drive.
+trim_slash() {
+    p=$1
+    while [ "$p" != / ] && [ "${p%/}" != "$p" ]; do p=${p%/}; done
+    printf '%s\n' "$p"
+}
+store_drive() {
+    loc=$(trim_slash "$1")
+    if [ "$loc" = / ]; then legacy=/.vpod-store/drive; else legacy="$loc/.vpod-store/drive"; fi
+    if [ -d "$legacy" ] && [ ! -L "$legacy" ]; then
+        printf '%s\n' "$legacy"
+    else
+        printf '%s\n' "$loc"
+    fi
+}
+manifest_for() {
+    d=$(trim_slash "$1")
+    case "$d" in
+        */.vpod-store/drive) d=${d%/.vpod-store/drive}; [ -n "$d" ] || d=/ ;;
+    esac
+    d=$(trim_slash "$d")
+    if [ "$d" = / ]; then printf '/.vpod-store/library.manifest\n'; else printf '%s/.vpod-store/library.manifest\n' "$d"; fi
+}
 claim_store() {
-    loc=$1
+    loc=$(trim_slash "$1")
     if [ -x "$LIBRARY_TOOL" ]; then
         if out_drive=$("$LIBRARY_TOOL" --store "$loc" 2>/dev/null) && [ -n "$out_drive" ]; then
             printf '%s\n' "$out_drive"
             return 0
         fi
     fi
-    store="$loc/.vpod-store"
+    if [ "$loc" = / ]; then store=/.vpod-store; else store="$loc/.vpod-store"; fi
     mark="$store/vpod-owned"
-    drive="$store/drive"
+    legacy="$store/drive"
     if [ -L "$store" ]; then
         echo "vpod-y2reborn-launch: refusing symlink $store" >&2
         return 1
@@ -104,11 +128,18 @@ claim_store() {
             return 1
         fi
     else
-        mkdir -p "$store" "$drive"
-        printf 'vpod-store 1\n' > "$mark"
+        mkdir -p "$store" || return 1
+        printf 'vpod-store 1\n' > "$mark" || return 1
     fi
-    mkdir -p "$drive"
-    printf '%s\n' "$drive"
+    if [ -L "$legacy" ] || { [ -e "$legacy" ] && [ ! -d "$legacy" ]; }; then
+        echo "vpod-y2reborn-launch: refusing invalid legacy drive $legacy" >&2
+        return 1
+    fi
+    if [ -d "$legacy" ]; then
+        printf '%s\n' "$legacy"
+        return 0
+    fi
+    printf '%s\n' "$loc"
 }
 
 # The onboarding ask (hard rule: a fresh start is only ever an answer the
@@ -116,7 +147,8 @@ claim_store() {
 # (recommended, keeps every file), a folder on the card, or vPod's own
 # folder; when the chosen place already holds a vPod library it asks whether
 # to keep it (default) or start with an empty iPod, and a fresh start
-# erases ONLY <store>/drive. Saves the choice for every later launch.
+# erases only the confirmed drive (the selected folder's contents except
+# .vpod-store, or the legacy .vpod-store/drive). Saves the choice for later.
 onboard_ask() {
     mkdir -p "$STATE_DIR" 2>/dev/null || :
     printf 'Where should vPod keep its files?\n'
@@ -145,21 +177,49 @@ onboard_ask() {
         drive_location=
         ;;
     esac
-    store="$SD_ROOT/.vpod-store"
-    [ -n "$drive_location" ] && store="$drive_location/.vpod-store"
-    if [ -e "$store" ] && [ ! -f "$store/vpod-owned" ]; then
+    case "$drive_scope" in
+        sd-root) loc=$(trim_slash "$SD_ROOT") ;;
+        sd-folder) loc=$(trim_slash "$drive_location") ;;
+        folder) loc="$(trim_slash "$STATE_DIR")/drive" ;;
+    esac
+    if [ "$loc" = / ]; then store=/.vpod-store; else store="$loc/.vpod-store"; fi
+    if [ -L "$store" ] || { [ -e "$store" ] && { [ ! -d "$store" ] || [ ! -f "$store/vpod-owned" ] ||
+        [ "$(sed -n '1p' "$store/vpod-owned" 2>/dev/null)" != "vpod-store 1" ]; }; }; then
         echo "vpod-y2reborn-launch: refusing $store (not vPod's own .vpod-store)" >&2
         return 1
     fi
-    if [ -d "$store/drive" ] && [ -n "$(ls -A "$store/drive" 2>/dev/null)" ]; then
+    drive="$loc"
+    [ -d "$store/drive" ] && [ ! -L "$store/drive" ] && drive="$store/drive"
+    existing=0
+    if [ "$drive" = "$loc" ]; then
+        if [ -f "$store/vpod-owned" ] && [ -d "$drive" ] &&
+           [ -n "$(find "$drive" -mindepth 1 -maxdepth 1 ! -name .vpod-store -print 2>/dev/null | head -n 1)" ]; then
+            existing=1
+        fi
+    elif [ -d "$drive" ] && [ -n "$(ls -A "$drive" 2>/dev/null)" ]; then
+        existing=1
+    fi
+    if [ "$existing" = 1 ]; then
         printf 'This place already holds a vPod library.\n'
         printf 'Keep it [default] or start with an empty iPod?\n'
-        printf "(a fresh start erases only vPod's drive folder; every other file stays) [keep/fresh]: "
+        if [ "$drive" = "$loc" ]; then
+            printf '(a fresh start erases every file in this selected drive folder except .vpod-store; nothing outside it is touched) [keep/fresh]: '
+        else
+            printf "(a fresh start erases only the old vPod drive folder %s; every other file stays) [keep/fresh]: " "$drive"
+        fi
         ans2=keep
         IFS= read -r ans2 || ans2=keep
         if [ "$ans2" = fresh ]; then
-            find "$store/drive" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null
-            echo "vpod-y2reborn-launch: started fresh; only $store/drive was emptied"
+            if [ "$drive" = "$loc" ]; then
+                find "$drive" -mindepth 1 -maxdepth 1 ! -name .vpod-store -exec rm -rf {} + 2>/dev/null
+                rm -f "$store/library.manifest"
+                rm -rf "$store/state" 2>/dev/null || :
+                echo "vpod-y2reborn-launch: started fresh; the selected drive folder was emptied except $store"
+            else
+                find "$drive" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null
+                rm -f "$store/library.manifest"
+                echo "vpod-y2reborn-launch: started fresh; only $drive was emptied"
+            fi
         fi
     fi
     printf 'VPOD_DRIVE_SCOPE=%s\n' "$drive_scope" > "$CHOICE_FILE"
@@ -229,43 +289,35 @@ if [ -n "${VPOD_DISK:-}" ]; then
 else
     if [ -n "${VDISK:-}" ]; then
         active_scope=custom_folder
-        case "${VDISK%/}" in
-            */.vpod-store/drive)
-                VDISK=${VDISK%/}
-                store_dir=${VDISK%/drive}
-                manifest_path="$store_dir/library.manifest"
-                ;;
-            "${STATE_DIR%/}/drive")
-                VDISK=${VDISK%/}
-                manifest_path="$STATE_DIR/library.manifest"
-                ;;
-            *)
-                store_loc=${VDISK%/}
-                VDISK="$store_loc/.vpod-store/drive"
-                manifest_path="$store_loc/.vpod-store/library.manifest"
-                ;;
+        vdisk_in=$(trim_slash "$VDISK")
+        case "$vdisk_in" in
+            */.vpod-store/drive) store_loc=${vdisk_in%/.vpod-store/drive}; [ -n "$store_loc" ] || store_loc=/ ;;
+            *) store_loc=$vdisk_in ;;
         esac
+        VDISK=$(store_drive "$store_loc")
+        manifest_path=$(manifest_for "$VDISK")
     elif [ -n "$drive_location" ]; then
-        # A folder the user picked (on the card or anywhere): vPod's files go
-        # only into <location>/.vpod-store; nothing else there is touched.
+        # The picked folder itself becomes the iPod drive; vPod only adds
+        # <location>/.vpod-store. Legacy .vpod-store/drive installs stay.
         [ -d "$drive_location" ] || { echo "vpod-y2reborn-launch: storage location is not a folder: $drive_location" >&2; exit 2; }
         case "$drive_location" in
             "$SD_ROOT"|"$SD_ROOT"/*) active_scope=sd_folder ;;
             *) active_scope=custom_folder ;;
         esac
-        store_loc=$drive_location
-        VDISK="$store_loc/.vpod-store/drive"
-        manifest_path="$store_loc/.vpod-store/library.manifest"
+        store_loc=$(trim_slash "$drive_location")
+        VDISK=$(store_drive "$store_loc")
+        manifest_path=$(manifest_for "$VDISK")
     elif [ "$drive_scope" = sd-root ] && [ -d "$SD_ROOT" ]; then
-        # Y1/Y2 Reborn app encourages microSD root by default via .vpod-store
-        # so unrelated files on the card are never modified or deleted.
-        store_loc=${SD_ROOT%/}
-        VDISK="$store_loc/.vpod-store/drive"
-        manifest_path="$store_loc/.vpod-store/library.manifest"
+        # Y1/Y2 Reborn app encourages microSD root by default: the whole card
+        # is the drive, with only .vpod-store owned by vPod.
+        store_loc=$(trim_slash "$SD_ROOT")
+        VDISK=$(store_drive "$store_loc")
+        manifest_path=$(manifest_for "$VDISK")
         active_scope=sd_root
     else
-        VDISK="${STATE_DIR%/}/drive"
-        manifest_path="${STATE_DIR%/}/library.manifest"
+        store_loc="$(trim_slash "$STATE_DIR")/drive"
+        VDISK=$(store_drive "$store_loc")
+        manifest_path=$(manifest_for "$VDISK")
         active_scope=folder
     fi
     if [ -z "${VDISK_FIRMWARE:-}" ]; then
@@ -344,9 +396,12 @@ fi
 
 mkdir -p "$STATE_DIR" "${RUNNER_TMP%/}"
 if [ -n "$store_loc" ]; then
-    VDISK=$(claim_store "$store_loc")
+    if [ "$active_scope" = folder ] || [ "$active_scope" = custom_folder ]; then
+        mkdir -p "$store_loc"
+    fi
+    VDISK=$(claim_store "$store_loc") || exit 1
     export VDISK
-    manifest_path="${VDISK%/drive}/library.manifest"
+    manifest_path=$(manifest_for "$VDISK")
 elif [ -n "${VDISK:-}" ]; then
     mkdir -p "$VDISK"
 fi

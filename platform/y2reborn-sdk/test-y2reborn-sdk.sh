@@ -2,7 +2,8 @@
 # Self-test for the Y2Reborn / Y2Linux Beta 10 App SDK package.
 # Validates manifests, USB passthrough hook (podium-port + UDC handoff),
 # Quick Menu chord consistency, capability gating, .vpod-store contract
-# (sd-root -> <sd>/.vpod-store/drive + vpod-owned marker, unowned/symlink
+# (sd-root -> the card itself as drive, metadata in <sd>/.vpod-store and a
+# vpod-owned marker, legacy .vpod-store/drive support, unowned/symlink
 # refusal, folder fallback, 3-arg podium-library import), and exact argv/env
 # delivered to the runner.
 set -eu
@@ -148,7 +149,7 @@ out_sd=$(VPOD_STATE_DIR="$tmp/state" VPOD_RELEASE_DIR="$tmp/rel" \
     "$here/vpod-y2reborn-launch" --sdk reprise --mode accurate --print-env)
 echo "$out_sd" | grep -qx 'SDK=reprise' || fail "missing SDK=reprise"
 echo "$out_sd" | grep -qx 'DRIVE_SCOPE=sd_root' || fail "default with SD root != sd_root"
-echo "$out_sd" | grep -qx "VDISK=$tmp/sd/.vpod-store/drive" || fail "sd-root VDISK must use .vpod-store/drive"
+echo "$out_sd" | grep -qx "VDISK=$tmp/sd" || fail "sd-root VDISK must be the selected folder"
 echo "$out_sd" | grep -qx "LIBRARY_MANIFEST=$tmp/sd/.vpod-store/library.manifest" || fail "sd-root manifest mismatch"
 echo "$out_sd" | grep -qx 'VPOD_EMU_MODE=accurate' || fail "accurate mode override failed"
 echo "$out_sd" | grep -qx 'VPOD_CLASSIC_RAM_MB=64' || fail "accurate RAM != 64"
@@ -179,9 +180,9 @@ cat > "$fake_lib" <<EOF
 printf '%s\n' "\$*" >> "$lib_log"
 if [ "\${1:-}" = "--store" ]; then
     s="\$2/.vpod-store"
-    mkdir -p "\$s/drive"
+    mkdir -p "\$s"
     printf 'vpod-store 1\n' > "\$s/vpod-owned"
-    printf '%s/drive\n' "\$s"
+    printf '%s\n' "\$2"
     exit 0
 fi
 exit 0
@@ -214,7 +215,7 @@ env -i PATH="$PATH" HOME="$tmp" \
 
 grep -qx 'argc=1' "$runner_out" || fail "sd-root mode argc != 1"
 grep -qx "argv1=$tmp/reprise.bin" "$runner_out" || fail "sd-root mode argv1 mismatch"
-grep -qx "VDISK=$tmp/sd/.vpod-store/drive" "$runner_out" || fail "sd-root mode VDISK != .vpod-store/drive"
+grep -qx "VDISK=$tmp/sd" "$runner_out" || fail "sd-root mode VDISK != selected folder"
 grep -qx 'vpod-store 1' "$tmp/sd/.vpod-store/vpod-owned" || fail "missing vpod-owned marker"
 grep -qx "VDISK_FIRMWARE=$tmp/state/Firmware-38.9.0.5" "$runner_out" || fail "sd-root mode VDISK_FIRMWARE mismatch"
 grep -qx "RUNNER_TMP=$tmp/custom-tmp/" "$runner_out" || fail "sd-root mode RUNNER_TMP missing trailing slash"
@@ -224,7 +225,7 @@ grep -qx 'VPOD_EMU_MODE=performance' "$runner_out" || fail "sd-root mode VPOD_EM
 grep -qx 'VPOD_CLASSIC_RAM_MB=96' "$runner_out" || fail "sd-root mode VPOD_CLASSIC_RAM_MB != 96"
 grep -qx 'PODIUM_FM_SYSFS=/nonexistent' "$runner_out" || fail "sd-root mode FM not gated off"
 grep -qx -- "--store $tmp/sd" "$lib_log" || fail "did not call podium-library --store"
-grep -qx -- "--guid 000A270012345678 $tmp/sd/.vpod-store/drive $tmp/sd/.vpod-store/library.manifest $tmp/sd/.vpod-store/drive/iPod_Control/Music" "$lib_log" || fail "--import-media did not invoke 3-arg podium-library"
+grep -qx -- "--guid 000A270012345678 $tmp/sd $tmp/sd/.vpod-store/library.manifest $tmp/sd/iPod_Control/Music" "$lib_log" || fail "--import-media did not invoke 3-arg podium-library"
 [ "$(cat "$tmp/sd/keep.txt")" = "unrelated host file" ] || fail "unrelated host file was altered"
 for dead in VPOD_DISK VPOD_USB_MODE VPOD_QUICK_MENU_COMBO VPOD_POWER_QM_HOLD_MS \
             VPOD_REBORN_GUI_FLAG VPOD_CAP_FM VPOD_CAP_USB_PASSTHROUGH VPOD_SDK VPOD_MODE \
@@ -329,8 +330,8 @@ env -i PATH="$PATH" HOME="$tmp" \
     "$here/vpod-y2reborn-launch" --sdk iridium \
     --drive-location "$tmp/sd/Music" "$tmp/reprise.bin" >/dev/null
 
-grep -qx "VDISK=$tmp/sd/Music/.vpod-store/drive" "$runner_out" ||
-    fail "folder-on-card VDISK must be <location>/.vpod-store/drive"
+grep -qx "VDISK=$tmp/sd/Music" "$runner_out" ||
+    fail "folder-on-card VDISK must be the selected folder"
 grep -qx 'vpod-store 1' "$tmp/sd/Music/.vpod-store/vpod-owned" ||
     fail "folder-on-card claim did not write the vpod-owned marker"
 [ "$(cat "$tmp/sd/Docs/note.txt")" = "user document" ] || fail "user document altered"
@@ -391,7 +392,7 @@ grep -qx "VPOD_DRIVE_SCOPE=sd-folder" "$tmp/state/storage.choice" ||
     fail "onboarding did not save the sd-folder scope"
 grep -qx "VPOD_DRIVE_LOCATION=$tmp/sd/Music" "$tmp/state/storage.choice" ||
     fail "onboarding did not save the chosen folder"
-grep -qx "VDISK=$tmp/sd/Music/.vpod-store/drive" "$runner_out" ||
+grep -qx "VDISK=$tmp/sd/Music" "$runner_out" ||
     fail "onboarded launch did not use the chosen folder"
 
 : > "$runner_out"
@@ -441,6 +442,46 @@ printf '1\nfresh\n' | env -i PATH="$PATH" HOME="$tmp" \
 [ "$(cat "$tmp/keep-card/.vpod-store/vpod-owned")" = "vpod-store 1" ] ||
     fail "fresh start lost the store marker"
 echo "PASS: onboarding keep/fresh start (fresh touches only the store drive)"
+
+# 7b. Root-store onboarding: the selected card is the drive; fresh erases its
+#     contents except .vpod-store, and no nested .vpod-store/drive is created.
+mkdir -p "$tmp/root-card/.vpod-store" "$tmp/root-card/iPod_Control/Music"
+printf 'vpod-store 1\n' > "$tmp/root-card/.vpod-store/vpod-owned"
+printf 'old manifest\n' > "$tmp/root-card/.vpod-store/library.manifest"
+printf 'album\n' > "$tmp/root-card/iPod_Control/Music/x.mp3"
+printf 'card note\n' > "$tmp/root-card/notes.txt"
+
+: > "$runner_out"
+printf '1\nkeep\n' | env -i PATH="$PATH" HOME="$tmp" \
+    FAKE_RUNNER_OUT="$runner_out" VPOD_RUNNER="$fake_runner" \
+    VPOD_STATE_DIR="$tmp/state" VPOD_SD_ROOT="$tmp/root-card" \
+    PODIUM_LIBRARY_TOOL="$tmp/no-lib" \
+    PODIUM_FM_SYSFS="$tmp/no-fm" PODIUM_RAW_GADGET_NODE="$tmp/no-raw" \
+    PODIUM_RAW_GADGET_KO="$tmp/no.ko" PODIUM_PORT_TOOL="$tmp/no-port" \
+    VPOD_ONBOARDING=1 \
+    "$here/vpod-y2reborn-launch" --sdk iridium "$tmp/reprise.bin" >/dev/null
+
+grep -qx "VDISK=$tmp/root-card" "$runner_out" || fail "root-store launch did not use the selected folder"
+grep -qx 'vpod-store 1' "$tmp/root-card/.vpod-store/vpod-owned" || fail "root-store marker missing"
+[ "$(cat "$tmp/root-card/iPod_Control/Music/x.mp3")" = "album" ] || fail "root-store keep altered music"
+[ "$(cat "$tmp/root-card/notes.txt")" = "card note" ] || fail "root-store keep altered a card file"
+[ ! -e "$tmp/root-card/.vpod-store/drive" ] || fail "root store created a nested drive"
+
+printf '1\nfresh\n' | env -i PATH="$PATH" HOME="$tmp" \
+    FAKE_RUNNER_OUT="$runner_out" VPOD_RUNNER="$fake_runner" \
+    VPOD_STATE_DIR="$tmp/state" VPOD_SD_ROOT="$tmp/root-card" \
+    PODIUM_LIBRARY_TOOL="$tmp/no-lib" \
+    PODIUM_FM_SYSFS="$tmp/no-fm" PODIUM_RAW_GADGET_NODE="$tmp/no-raw" \
+    PODIUM_RAW_GADGET_KO="$tmp/no.ko" PODIUM_PORT_TOOL="$tmp/no-port" \
+    VPOD_ONBOARDING=1 \
+    "$here/vpod-y2reborn-launch" --sdk iridium "$tmp/reprise.bin" >/dev/null
+
+[ ! -e "$tmp/root-card/iPod_Control" ] || fail "root-store fresh did not empty the drive"
+[ ! -e "$tmp/root-card/notes.txt" ] || fail "root-store fresh did not empty selected drive content"
+[ ! -e "$tmp/root-card/.vpod-store/library.manifest" ] || fail "root-store fresh kept the manifest"
+[ "$(cat "$tmp/root-card/.vpod-store/vpod-owned")" = "vpod-store 1" ] || fail "root-store fresh lost the marker"
+[ ! -e "$tmp/root-card/.vpod-store/drive" ] || fail "root-store fresh created a nested drive"
+echo "PASS: root-store onboarding keep/fresh (selected folder is the drive)"
 
 # 8. The app path runs on stock Y2Linux/Y2Reborn without any Iridium
 #    service: no podium-library, no podium-port, no raw-gadget, no card.
