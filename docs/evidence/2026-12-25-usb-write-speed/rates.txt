@@ -1,0 +1,15 @@
+2026-12-25T20:05:33Z Mac write 32 MiB + fsync to /Volumes/RYAN'S Y2
+WRITE32MiB_fsync sec=7.159 MBps=4.69 MiBps=4.47
+READ32MiB sec=8.913 MBps=3.76 sha256=b90f962e7b03944d2bac0667aac8b04d175da38e36970247391188e962a39b1a
+scratch deleted
+
+WRITE(10) 20:05:33-20:05:41: 245 cmds, 31793152 bytes, 242 x 32 blocks
+READ(10) 20:05:40-20:05:50: 275 cmds, 264 x 32 blocks
+
+scsi timing 1798229137: 222 cmds / 5016 ms; first 19.1 data 1.1 between 2.4
+scsi timing 1798229142: 169 cmds / 5004 ms; first 15.4 data 11.0 between 3.0
+scsi timing 1798229147: 159 cmds / 5000 ms; first 9.0 data 20.7 between 1.7
+
+runner a75b759f podium-usbd ee0e4492
+iPod 05ac:1261 Device Speed 2
+hub 5-Port USB 2.1 480 Mbit/s

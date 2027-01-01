@@ -91,6 +91,7 @@ kernel-run-podium-uart-path-accessory-link	kernel	/run/podium/uart-path	dock UAR
 mmio-0x38E00000-VIC0	mmio	0x38E00000	VIC0	PL192 interrupt controller, lines 0-31; timers 8 and 7, ATA 29, DMAC0 16, DMAC1 17	firmware/runner/s5l8702.c	0x38E00000u	code
 mmio-0x38E01000-VIC1	mmio	0x38E01000	VIC1	second PL192, daisy-chained into VIC0 line 31	firmware/runner/s5l8702.c	0x38E01000u	code
 mmio-0x3C700000-timers	mmio	0x3C700000	timers	8 channels at 0x20 stride, CON/CMD/DATA0/DATA1/PRE/CNT, TSTAT at +0x118	firmware/runner/s5l8702.c	0x3C700000u	code
+timerA-piezo-click-pitch	mmio	0x3C700000	timer A piezo clicker	writing CMD bit 0 in PWM mode with PCON0[31:24]=0x53 starts a click; pitch = timer clock / ((PRE+1) * DATA1), DATA0 fallback; event value hz<<16 | duration ms	firmware/runner/s5l8702.c	mach_click_tone((uint32_t)hz, 0)	code
 mmio-0x3C600000-I2C0	mmio	0x3C600000	I2C0	IICCON/IICSTAT/IICADD/IICDS, byte ready in IICCON bit 4	firmware/runner/s5l8702.c	s5l.i2c_byte_done ? 0x10u	code
 mmio-0x38700000-ATA	mmio	0x38700000	ATA	CE-ATA host: control at +0x00 (bit 0 enable, bit 1 clocked down), soft reset +0x0C, IRQ latch +0x10 (write one to clear), mask +0x14, config +0x18, task file at +0x54, command at +0x70, READY +0x78, IRQ 29; 512-byte logical sectors	firmware/runner/s5l8702.c	0x38700000u	code
 mmio-0x38200000-DMAC0	mmio	0x38200000	PL080 DMAC0	channels at +0x100 + 0x20, terminal count at +0x04, IRQ 16	firmware/runner/s5l8702.c	0x38200000u	code

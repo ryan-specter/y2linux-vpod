@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""vPod cross-platform parity harness.
+
+Discovers tools/parity/checks/*.sh (owned by feature lanes) and the built-in
+host checks under tools/parity/hosts/, runs them sequentially for every
+selected host, aggregates every result into <out>/matrix.json and regenerates
+docs/PARITY-MATRIX.md from the real results.
+
+Usage:
+    tools/parity/run [options]
+
+Options:
+    --hosts IDS        comma-separated host ids (default: all 8 hosts)
+    --checks NAMES     comma-separated check names (default: all discovered)
+    --out DIR          output directory (default: tools/parity/.out)
+    --quick            fast mode: built-in host checks skip build/boot phases;
+                       check modules see VPOD_PARITY_QUICK=1
+    --no-build         do not build; check modules see VPOD_PARITY_NO_BUILD=1
+    --json             print the matrix JSON to stdout instead of the summary
+    --timeout SEC      per-check timeout (default: 1800, or 600 with --quick)
+    --doc PATH         markdown output path (default: docs/PARITY-MATRIX.md)
+    --no-doc           do not write the markdown matrix
+    --list             list discovered checks, hosts and rows, then exit
+
+Exit status: 0 when every check passed or skipped, 1 when any check failed,
+2 for a usage or setup error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import sys
+from pathlib import Path
+
+PARITY_DIR = Path(__file__).resolve().parent
+ROOT = PARITY_DIR.parent.parent
+if str(PARITY_DIR) not in sys.path:
+    sys.path.insert(0, str(PARITY_DIR))
+
+from lib import matrix as mx  # noqa: E402
+from lib import runner as rn  # noqa: E402
+
+DEFAULT_OUT = PARITY_DIR / ".out"
+DEFAULT_DOC = ROOT / "docs" / "PARITY-MATRIX.md"
+DEFAULT_TMP_ROOT = Path("/tmp/VPOD-49-parity")
+
+
+def _split_values(values: list[str] | None) -> list[str]:
+    items: list[str] = []
+    for value in values or []:
+        for piece in value.split(","):
+            piece = piece.strip()
+            if piece and piece not in items:
+                items.append(piece)
+    return items
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="tools/parity/run",
+        description="Run the vPod parity checks and regenerate the parity matrix.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
+    )
+    parser.add_argument("--hosts", action="append", default=None, metavar="IDS")
+    parser.add_argument("--checks", action="append", default=None, metavar="NAMES")
+    parser.add_argument("--out", default=None, metavar="DIR")
+    parser.add_argument("--quick", action="store_true")
+    parser.add_argument("--no-build", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--timeout", type=float, default=None, metavar="SEC")
+    parser.add_argument("--doc", default=None, metavar="PATH")
+    parser.add_argument("--no-doc", action="store_true")
+    parser.add_argument("--list", action="store_true")
+    args = parser.parse_args(argv)
+    if args.timeout is not None and args.timeout <= 0:
+        parser.error("--timeout must be positive")
+    return args
+
+
+def _resolve_path(value: str | None, default: Path) -> Path:
+    if value is None:
+        return default
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = ROOT / path
+    return path
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    try:
+        specs = rn.discover_checks(ROOT)
+    except ValueError as exc:
+        print(f"tools/parity/run: {exc}", file=sys.stderr)
+        return 2
+
+    if args.list:
+        print("hosts: " + ", ".join(mx.HOSTS))
+        print("rows:")
+        for rid, label in mx.ROWS:
+            print(f"  {rid:14s} {label}")
+        print("checks:")
+        if not specs:
+            print("  (none discovered)")
+        for spec in specs:
+            where = spec.host if spec.kind == "host" else "all hosts"
+            print(f"  {spec.name:24s} {spec.kind:6s} {where:16s} {rn._rel(ROOT, spec.path)}")
+        return 0
+
+    requested_hosts = _split_values(args.hosts)
+    if requested_hosts:
+        unknown = [h for h in requested_hosts if h not in mx.HOSTS]
+        if unknown:
+            print(
+                f"tools/parity/run: unknown host(s): {', '.join(unknown)}; "
+                f"expected one of: {', '.join(mx.HOSTS)}",
+                file=sys.stderr,
+            )
+            return 2
+        selected_hosts = [h for h in mx.HOSTS if h in requested_hosts]
+    else:
+        selected_hosts = list(mx.HOSTS)
+
+    all_names = [spec.name for spec in specs]
+    requested_checks = _split_values(args.checks)
+    if requested_checks:
+        unknown = [c for c in requested_checks if c not in all_names]
+        if unknown:
+            print(
+                f"tools/parity/run: unknown check(s): {', '.join(unknown)}; "
+                f"discovered: {', '.join(all_names) or '(none)'}",
+                file=sys.stderr,
+            )
+            return 2
+        selected_checks = [name for name in all_names if name in requested_checks]
+    else:
+        selected_checks = list(all_names)
+
+    out_dir = _resolve_path(args.out, DEFAULT_OUT)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    doc_path = _resolve_path(args.doc, DEFAULT_DOC)
+    timeout = args.timeout if args.timeout is not None else (600.0 if args.quick else 1800.0)
+    tmp_root = Path(os.environ.get("VPOD_PARITY_TMP_ROOT", str(DEFAULT_TMP_ROOT)))
+
+    results: list[dict] = []
+    for host in selected_hosts:
+        for spec in specs:
+            if spec.kind == "host" and spec.host != host:
+                continue
+            if spec.name not in selected_checks:
+                continue
+            print(f"[parity] {spec.name} on {host} ...", file=sys.stderr, flush=True)
+            result = rn.run_check(
+                spec,
+                host,
+                ROOT,
+                out_dir,
+                timeout=timeout,
+                quick=args.quick,
+                no_build=args.no_build,
+                tmp_root=tmp_root,
+            )
+            results.append(result)
+            print(
+                f"[parity] {spec.name} on {host}: {result['status']} "
+                f"({result['duration_s']:.1f}s) {result['detail']}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    command = "tools/parity/run"
+    raw_args = sys.argv[1:] if argv is None else list(argv)
+    if raw_args:
+        command += " " + " ".join(shlex.quote(a) for a in raw_args)
+
+    options = {
+        "command": command,
+        "hosts": selected_hosts,
+        "checks": selected_checks,
+        "quick": bool(args.quick),
+        "no_build": bool(args.no_build),
+        "timeout": timeout,
+        "out": rn._rel(ROOT, out_dir),
+    }
+    matrix = mx.build_matrix(results, selected_hosts, options)
+    matrix_path = out_dir / "matrix.json"
+    matrix_path.write_text(json.dumps(matrix, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    if not args.no_doc:
+        doc_path.parent.mkdir(parents=True, exist_ok=True)
+        doc_rel = rn._rel(ROOT, doc_path)
+        doc_path.write_text(mx.render_markdown(matrix, doc_rel), encoding="utf-8")
+
+    failed = [r for r in results if r["status"] == "fail"]
+    if args.json:
+        print(json.dumps(matrix, indent=2, ensure_ascii=False))
+    else:
+        print("")
+        print(f"matrix: {rn._rel(ROOT, matrix_path)}")
+        if not args.no_doc:
+            print(f"doc:    {rn._rel(ROOT, doc_path)}")
+        print("")
+        print("| Feature | " + " | ".join(mx.HOSTS) + " |")
+        print("| --- | " + " | ".join(["---"] * len(mx.HOSTS)) + " |")
+        for rid, label in mx.ROWS:
+            cells = [matrix["matrix"][rid][h]["status"] for h in mx.HOSTS]
+            print(f"| {label} | " + " | ".join(cells) + " |")
+        print("")
+        print(f"checks: {len(results)} run, {len(failed)} failed")
+        for r in results:
+            print(f"  [{r['status']:4s}] {r['check']} ({r['host']}): {r['detail']}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

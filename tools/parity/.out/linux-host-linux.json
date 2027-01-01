@@ -1,0 +1,15 @@
+{
+  "check": "linux-host",
+  "host": "linux",
+  "status": "pass",
+  "detail": "platform/linux make test PASS (host self-test)",
+  "evidence": "tools/parity/.out/evidence/linux-host-linux/linux-host.log",
+  "at": "2027-01-01T04:10:11Z",
+  "rows": {
+    "wheel": {
+      "status": "pass",
+      "detail": "linux host self-test PASS: absolute capacitive wheel positions (0/30/60/90) + trackpad virtual wheel (host side)",
+      "evidence": "tools/parity/.out/evidence/linux-host-linux/linux-host.log"
+    }
+  }
+}

@@ -51,4 +51,13 @@ int media_file(char *out, size_t out_len);
  * (mp_play). Returns 0 with out filled, -1 when no movie was ever read. */
 int media_current(char *out, size_t out_len);
 
+/* The music track the guest opened: the first read of an audio file's first
+ * cluster on the same FAT volume record as a movie. media_track_path() fills
+ * the volume-relative path ("iPod_Control/Music/F08/song.mp3") and returns 0,
+ * or -1 before any track was read. media_track_serial() counts track opens
+ * since the start (0 before the first one). The host resolves the metadata
+ * from the drive's own iTunesDB for this path; the guest is never touched. */
+int media_track_serial(void);
+int media_track_path(char *out, size_t out_len);
+
 #endif

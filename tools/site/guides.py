@@ -492,7 +492,8 @@ trouble(('Music sounds like static after a game', 'This is a <a href="../progres
         ('A game does not start', 'Peggle, Bejeweled, Vortex, PAC-MAN, Pirates of the Caribbean, Asphalt 4 and Spore Origins have run on the Y2. Nobody has tried them all. If yours stays black, choose <strong>Restart iPod</strong> in the Quick Menu.'),
         ('The list is empty or the download stops', 'Check Wi-Fi and try again. Free some space on the card if it is full.'),
         ('The game is not in Extras &gt; Games', 'It is installed only after the restart the player asks for. Finish that restart.')) +
-'''<p class="small">Every game name, picture and character belongs to its owner. Click-wheel games come from public archival sources, and you must own a copy lawfully to play them. The Iridium and vPod developers take no responsibility for use that goes against the terms on which a game was sold.</p>
+'''<p><a href="clickwheel/">Browse the Click Wheel Games Preservation Project archive</a> to see every game in the repository with its own icon, launching artwork, developer, version and download link.</p>
+<p class="small">Every game name, picture and character belongs to its owner. Click-wheel games come from public archival sources, and you must own a copy lawfully to play them. The Iridium and vPod developers take no responsibility for use that goes against the terms on which a game was sold.</p>
 </article>''' +
 onward('violet', 'repriseos/', 'You have games on it.', 'What else RepriseOS&nbsp;adds.'))
 
@@ -576,3 +577,8 @@ lead('Something is&nbsp;stuck.', 'Most of the small problems have a short answer
 <p><a href="../sync/">Your music</a> and <a href="usb/">Slow USB transfers</a> cover the cable. <a href="../guide/repriseos/">Getting started with RepriseOS</a>, <a href="../controls/">Every button</a> and <a href="../finding-your-way/">Finding your way</a> cover the basics. <a href="../guide/rockbox/">Getting started with Rockbox</a> is for Rockbox, PodBox and RockPod.</p>
 </article>''' +
 onward('yellow', './usb/', 'Sync feels slow?', 'Alternative USB mode'))
+
+
+# ---- Click Wheel Games Preservation Project archive ------------------------
+import clickwheel
+clickwheel.add_page(page, lead, img, onward, route)

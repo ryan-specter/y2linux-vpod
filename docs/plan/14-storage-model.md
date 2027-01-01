@@ -59,6 +59,28 @@ Rules:
 5. **No hidden second disk.** One LUN, one capacity, one block size per
    identity profile (4096 for Classic, 2048 for 5G).
 
+### Host folder drives and the shared store (2026-12-31, updated 2027-01-01)
+
+On computer and phone hosts the drive is a folder rendered as FAT32 by `vdisk`.
+The store contract (`docs/STORAGE-UNIFIED.md`) is:
+
+- **The chosen folder/card is the drive.** The user picks a dedicated folder or
+  card; vPod keeps its marker and manifest in `<location>/.vpod-store/` inside
+  it, and `.vpod-store` is hidden from the guest. Older
+  `<location>/.vpod-store/drive` installs stay supported through the same
+  marker. Do not choose a Music library folder as the vPod drive; additions
+  use Imports or Wi-Fi sync (planned, `22-itunes-wifi-sync.md`).
+- **Native libraries are adopted.** A drive synced by iTunes, Finder, Apple
+  Devices or libgpod keeps its own `iTunesDB`, `ArtworkDB`/`.ithmb` covers,
+  `SysInfo` and play counts; later imports merge into the native database and
+  artwork works on every ingest path (`4ebf789c`, `test-native-library.sh`).
+- **Real iPod Classic in disk mode.** When a real iPod Classic in disk mode is
+  chosen as the drive, vPod uses its disk directly so guest changes land on
+  the iPod's own disk. Never write to a real iPod during tests; use synthetic
+  drives.
+- **RepriseOS Folder Sync is a default extension** in every guest again, so
+  MP3s in the selected vPod folder can be synced from the guest.
+
 ---
 
 ## 3. The three presentations of the same bytes

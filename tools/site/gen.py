@@ -13,10 +13,46 @@ OUT = os.path.normpath(os.path.join(HERE, '..', '..', 'www'))
 SITE = 'https://ryan-specter.github.io/y2linux-vpod/'
 SHARE_IMAGE = SITE + 'assets/iridium-dark-home.png'
 NAV = [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('guide/repriseos/', 'Getting started'), ('everyday/', 'Everyday tasks'), ('sync/', 'Your music'), ('developers/', 'For developers')]
+# Where the preview builds live. Change these in one place: the hero row, the footer and every download link read them.
+RELEASE_TAG = '0.9.0'
+RELEASE_REPO = 'https://github.com/ryan-specter/y2linux-vpod'
+RELEASE_URL = '%s/releases/tag/%s' % (RELEASE_REPO, RELEASE_TAG)
+RELEASE_FILE = '%s/releases/download/%s/' % (RELEASE_REPO, RELEASE_TAG)
+# (platform key for get.js, label, asset file name in the release)
+GET_BUILDS = (
+    ('macos', 'macOS', 'vPod-macOS-universal-0.10.0.dmg'),
+    ('windows', 'Windows', 'vPod-windows-x64-0.10.0-test.1.zip'),
+    ('linux', 'Linux', 'vPod-linux-x64-0.10.0-test.1.tar.gz'),
+    ('android', 'Android', 'vPod-Android-0.10.0.apk'),
+)
+# "Use On Web": the public browser port, once the web build has a page here (for example https://ryan-specter.github.io/y2linux-vpod/vpod/web/). Empty keeps the button as soon.
+WEB_PORT_URL = ''
+ISSUES_URL = 'https://github.com/ryan-specter/y2linux-vpod/issues/new'
+
+def get_files():
+    """The named files, one per platform: the explicit Mac, Windows, Linux and Android downloads next to the Get it button."""
+    items = ['<a href="%s%s"><strong>%s</strong> %s</a>' % (RELEASE_FILE, name, label, name) for key, label, name in GET_BUILDS]
+    items.append('<a href="%s">All preview releases</a>' % RELEASE_URL)
+    return '<p class="get-files"><strong>Download by platform:</strong> ' + ' · '.join(items) + '</p>'
+
+def get_buttons():
+    """The hero CTA row: Get it for the visitor's platform (www/shared/get.js swaps it), Download Preview, Use On Web, and the named files."""
+    builds = ''.join(' data-%s="%s"' % (key, html.escape(RELEASE_FILE + name, quote=True)) for key, label, name in GET_BUILDS)
+    web = ('<a class="go alt" href="%s">Use On Web</a>' % html.escape(WEB_PORT_URL, quote=True)) if WEB_PORT_URL else '<span class="go soon">Use On Web (soon)</span>'
+    return '<p class="get-row"><a class="go get" href="%s" data-get%s>Get it</a> <a class="go alt" href="%s">Download Preview</a> %s</p>%s' % (RELEASE_URL, builds, RELEASE_URL, web, get_files())
+
+def get_footer():
+    """The footer CTA on every page: one button per platform to the preview release, plus every release."""
+    buttons = ''.join('<a class="go" href="%s%s">%s <small>%s</small></a>' % (RELEASE_FILE, name, label, name) for key, label, name in GET_BUILDS)
+    return ('<div class="end-get"><h2>Get vPod for your computer</h2><p class="get-row">%s</p>'
+            '<p class="small"><a href="%s">Every preview release on GitHub (tag %s)</a>. vPod is a preview: expect bugs, and <a href="%s">tell us what goes wrong</a>.</p></div>'
+            % (buttons, RELEASE_URL, RELEASE_TAG, ISSUES_URL))
+
 # The footer groups every page once: firmware, guides, then the project.
 END_GROUPS = [
-    ('Firmwares and players', [('repriseos/', 'RepriseOS'), ('repriseos/extensions/', 'All extensions'), ('ipod-classic/', 'iPod classic'), ('rockbox/', 'Rockbox'), ('lxde/', 'Iridium Full desktop'), ('classy/', 'Classy compared'), ('cost/', 'Restomod cost')]),
-    ('Guides', [('guide/repriseos/', 'Getting started'), ('guide/', 'All first steps'), ('guide/rockbox/', 'Rockbox first steps'), ('games/', 'Games'), ('everyday/', 'Everyday tasks'), ('controls/', 'Every button'), ('finding-your-way/', 'Every menu'), ('sync/', 'Your music'), ('troubleshooting/', 'Troubleshooting'), ('troubleshooting/usb/', 'Slow USB transfers')]),
+    ('Firmwares and players', [('repriseos/', 'RepriseOS'), ('rockbox/', 'Rockbox'), ('ipod-classic/', 'iPod classic'), ('lxde/', 'Iridium Full desktop'), ('repriseos/extensions/', 'All extensions'), ('classy/', 'Classy compared'), ('cost/', 'Restomod cost')]),
+    ('Guides', [('guide/repriseos/', 'Getting started'), ('guide/', 'All first steps'), ('guide/rockbox/', 'Rockbox first steps'), ('games/', 'Games'), ('games/clickwheel/', 'Click-wheel game archive'), ('everyday/', 'Everyday tasks'), ('controls/', 'Every button'), ('finding-your-way/', 'Every menu'), ('sync/', 'Your music'), ('troubleshooting/', 'Troubleshooting'), ('troubleshooting/usb/', 'Slow USB transfers')]),
+    ('vPod on your device', [('vpod/y2/', 'vPod on the Y2'), ('vpod/mac/', 'vPod on a Mac'), ('vpod/android/', 'vPod on Android'), ('vpod/windows/', 'vPod on Windows'), ('vpod/linux/', 'vPod on Linux'), ('vpod/ios/', 'vPod on iPhone and iPad'), ('vpod/web/', 'vPod on the web'), ('vpod/y2linux/', 'vPod on Y2Linux')]),
     ('The project', [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('days/', 'A week with it'), ('examples/', 'Everyday examples'), ('how-it-was-built/', 'How it was made'), ('progress/', 'What works so far'), ('get/', 'How to get it'), ('developers/', 'For developers'), ('credits/', 'People')]),
 ]
 def bar(up, here):
@@ -29,10 +65,11 @@ def end(up):
     cols = ''.join('<div><h2>%s</h2><ul>%s</ul></div>' % (name, ''.join('<li><a href="%s%s">%s</a></li>' % (up, h, t) for h, t in items)) for name, items in END_GROUPS)
     li = '<li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li>'
     return ('<!-- end --><footer class="end"><div>\n<div class="cols">%s<ul class="links">%s</ul></div>\n'
+            '%s\n'
             '<p class="small"><strong>vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2.</strong> Iridium is the Linux distribution, forked from <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a>, that runs it on the Innioasis Y2.</p>\n'
             '<p class="small">Iridium and vPod are made by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. '
-            'Every screen on this site is a real picture taken from the running software, upscaled from the Y2’s 320 x 240 display with the same smoothing the Y2 uses. On everyday phones and computers the pictures can look softer or less sharp than the real screen on a Y2.</p>\n'
-            '<p class="small"><strong>This is iPod classic firmware throughout, running on an experimental iPod classic emulator that is improving regularly.</strong> If you need help or run into an issue, <a href="https://discord.gg/zHrT2zrcek">join the Discord</a> and send a message, or <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">open an issue on GitHub</a>. Feature requests are welcome too.</p>\n</div></footer><!-- /end -->' % (cols, li))
+            'Every screen on this site is a real picture taken from the running software. Pictures of the Y2 are upscaled from its 320 x 240 display with the same smoothing the Y2 uses; pictures of the Mac and Android apps are shown as the apps drew them, and the Android phone on the vPod page is a drawn mockup frame around the app’s own capture. On everyday phones and computers the pictures can look softer or less sharp than the real screen on a Y2.</p>\n'
+            '<p class="small"><strong>This is iPod classic firmware throughout, running on an experimental iPod classic emulator that is improving regularly.</strong> If you need help or run into an issue, <a href="https://discord.gg/zHrT2zrcek">join the Discord</a> and send a message, or <a href="%s">open an issue on GitHub</a>. Feature requests are welcome too.</p>\n</div></footer><!-- /end -->' % (cols, li, get_footer(), ISSUES_URL))
 KIND = {'days/': 'flip', 'iridium/': 'bleed', 'vpod/': 'flip', 'repriseos/': 'rise', 'ipod-classic/': 'bleed', 'rockbox/': 'flip', 'lxde/': 'rise', 'examples/': 'rise', 'sync/': 'flip', 'how-it-was-built/': 'bleed'}
 IMG_TAG = re.compile(r'<img\b[^>]*>')
 
@@ -122,16 +159,17 @@ def page(path, title, desc, colour, body, scripts='', head=''):
 %s
 </main>
 %s
+<script src="%sshared/get.js" defer></script>
 %s</body>
 </html>
-''' % (t, d_attr, url, t, d_attr, url, SHARE_IMAGE, t, d_attr, SHARE_IMAGE, hexes[colour], up, up, up, head, colour, bar(up, path), body.strip(), end(up), scripts)
+''' % (t, d_attr, url, t, d_attr, url, SHARE_IMAGE, t, d_attr, SHARE_IMAGE, hexes[colour], up, up, up, head, colour, bar(up, path), body.strip(), end(up), up, scripts)
     d = os.path.join(OUT, path); os.makedirs(d, exist_ok=True)
     write_page(os.path.join(d, 'index.html'), html_out)
 if __name__ == '__main__':
-    ns = {'page': page, 'OUT': OUT, 'build_extensions': lambda: build_body(OUT), 'progress': progress}
+    ns = {'page': page, 'OUT': OUT, 'build_extensions': lambda: build_body(OUT), 'progress': progress, 'get_buttons': get_buttons}
     for f in ('pages.py', 'guides.py'): exec(open(os.path.join(HERE, f)).read(), ns)
     s = open(os.path.join(HERE, 'home.html')).read()
-    for name, text in (('bar', bar('', '')), ('pick', ns['pick']('', lambda slug: 'guide/%s/' % slug, 'assets/')), ('end', end(''))):
+    for name, text in (('bar', bar('', '')), ('pick', ns['pick']('', lambda slug: 'guide/%s/' % slug, 'assets/')), ('end', end('')), ('get', get_buttons())):
         s = re.sub(r'<!-- %s -->.*?<!-- /%s -->' % (name, name), lambda m: text, s, flags=re.S)
     write_page(OUT + '/index.html', s)
     pages = []

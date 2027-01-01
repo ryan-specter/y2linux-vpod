@@ -1,0 +1,11 @@
+audio-mic-check  -
+capture      docs/evidence/2026-12-25-realtime/mic-mpegplayer-d/capture.wav (8.0 s)
+output level 40% (-8.0 dB amplitude; re-applied every second while recording)
+level        RMS -50.2 dBFS, peak -29.8 dBFS
+flatness     0.397 (1.0 is white noise, music is far below)
+crest        20.5 (music peaks in a few bands, hiss does not)
+bands        low 100-400 Hz -56.9 dBFS, high 4-10 kHz -57.9 dBFS
+clipping     0.000% of samples at full scale
+dropouts     13 over 8.0 s, longest 228 ms
+room floor   quiet enough
+verdict      stutter

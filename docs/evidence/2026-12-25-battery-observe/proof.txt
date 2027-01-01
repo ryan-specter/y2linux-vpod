@@ -1,0 +1,21 @@
+Proof email for battery
+
+claim      camera shows Rockbox splash, battery gauges not readable
+date       2026-12-25 (UTC)
+agent      ryan@MacBookAir.lan
+evidence   /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-25-battery-observe
+
+commands
+  tools/cam-shot docs/evidence/2026-12-25-battery-observe/cam-y2-battery-4.png
+
+observed
+  - Rockbox splash on Y2 camera; no battery percent; Iridium GUI not on panel
+
+not observed
+  - live power.json; SSH battery; Classic pairing; Iridium fill
+
+attachments (the proof; open these)
+  cam-y2-battery-4.png                        1146943 B  sha256 c3a7ba2c12e28f18eafae28dfda1b793756eec4d16cd161acb01267611f30f7c
+  mic-ambient-4s.wav                           384078 B  sha256 a2b507a63e38043ed1c47c35c4aca6a2cd007b221afb4e8eb6e6519a0b33e839
+
+Next: when SSH works, film both gauges against power.json

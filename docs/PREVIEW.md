@@ -77,6 +77,7 @@ What you see on first boot depends on the card in the slot:
 - If the player is online, it may offer a newer copy of the iPod software. Select is **Install**. Menu is **Use this version**. If a download fails, Select is **Try Again** and Menu is still **Use this version**.
 - Onboarding always formats the card as FAT32, which works with Windows, Linux, macOS and all six firmware options. HFS+ is an experimental option for Mac-only iPod Classic or RepriseOS use: open **Settings > Developer** and choose **Erase as HFS+**. It erases all music and settings on the iPod drive. The default Developer erase row is simply **Erase**.
 - A card that already has a vPod drive is left alone. Iridium detects the existing drive and keeps your music and settings without erasing the card.
+- With the computer and phone apps, pick a **dedicated** vPod folder or card as the drive — not your Music library folder. The chosen folder is the iPod drive (vPod keeps its bookkeeping in `.vpod-store` inside it); older `.vpod-store/drive` locations keep working. Add music with **Import** or the bundled RepriseOS **Folder Sync** extension; iTunes Wi-Fi sync is planned, not shipped.
 - With no card inserted, Iridium shows a notice asking for one and stays in its own menu until you put a card in.
 - To run the first-start questions again later, open **Settings > Reset > Set up again**. That keeps the card, the music and the saved Wi-Fi. **Erase microSD Card** is the full wipe.
 
@@ -152,7 +153,7 @@ To turn it on, open **Settings > Remote Access** (or **Quick Menu > Advanced > D
 - Rockbox, PodBox and RockPod can restart over and over while a computer is on the cable. A repair is built and has not been tried with a cable yet.
 - After Spore Origins or Asphalt 4 the music can sound like static. **Quick Menu > Restart iPod** brings it back.
 - The iPod asks for its language again after some restarts.
-- Folder Sync and **Alternative** USB mode do not work reliably.
+- **Folder Sync** is bundled and enabled by default in RepriseOS again; report a card or folder where it still fails. **Alternative** USB mode does not work reliably.
 - Rockbox builds before r15 kept a second copy of `/Music` in `.iridium-originals/`, so Rockbox's database showed every song twice. This build removes those copies without touching `/Music`; after updating, run **Database > Update Now**.
 - The Y2's own speaker stays silent. Use earphones.
 

@@ -1,0 +1,29 @@
+Proof email for guest video
+
+claim      Videos > Movies lists both synced films in the guest; the film itself stops at the retail TV-out prompt whose On|Off ignores wheel input
+date       2026-12-31 (UTC)
+agent      VPOD-18 (Capy)
+evidence   /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-31-guest-video-vpod18
+
+build
+  runner-host=c1a12de2a63f901c9b09975dcd004de26b4f3f608884b42475321136f8190f86
+  podium-video=3b9d7ba7366165d33873652a3c0f95458c23fc611b064c5da051f9619afd7fac
+
+commands
+  headless runner-host + RepriseOS on a scratch folder drive, driven with press+release key bytes and @xx wheel positions, every present captured
+
+observed
+  - d3: the Movies list renders both synced movie rows and the artwork pane (iTunesDB video rows work end to end)
+  - d4: selecting a film opens the retail Do-you-want-to-enable-TV-out prompt (TV Out = Ask in the seeded Preferences)
+  - d6: Select confirms On; the panel shows TV Out Enabled - Please Connect Video Accessory and the guest stops presenting (0 presents in the following 6 s)
+
+not observed
+  - the prompt's On|Off never moved with e/q keys, F/B or absolute @xx drags in either direction (wheel-trace-dialog.txt: packets emitted and read; frame byte-identical)
+  - movie frames on the panel at 25 fps in the app: blocked by the prompt above; the decode path itself is verified separately (test-video-pace ok, 75/75 at 24.9 fps in this evidence folder)
+
+attachments (the proof; open these)
+  d3-movies-list.png                             9567 B  sha256 fba96ba237c0f8bdb57f7f549d648db80267435a35733f967141a96dda71c017
+  d4-dialog.png                                 11973 B  sha256 d9f3d7dfca61fba223739a5969f0a428e5c08b1121c580fc564471ac7180558f
+  d6-answer.png                                  8223 B  sha256 a584e378dfc7f79131e5f6cfc83222773752d627809d1af3bc480a6dabdb1e26
+
+Next: Runner lane (acc.c/dock.c/s5l8702.c): model a video-capable dock accessory, or accept the guest's TV-out choice with the panel kept, so the host decoder's 25 fps film reaches the panel

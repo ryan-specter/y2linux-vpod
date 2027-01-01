@@ -1,9 +1,11 @@
 #!/bin/sh
-# Test iridium-rbensure against a fake vPod mount: every build uses the one
-# visible .rockbox folder, installed from its internal template or migrated
-# from a legacy .rockbox-<id> folder; the card keeps only one Rockbox folder,
-# existing settings survive a repair of the same build, and switching builds
-# replaces the whole tree.
+# Test iridium-rbensure against a fake vPod mount and a folder drive: every
+# build uses the one visible .rockbox folder, installed from its internal
+# template or migrated from a legacy .rockbox-<id> folder; the card keeps
+# only one Rockbox folder; settings, plugins and themes survive a repair of
+# the same build and are saved/restored per build across switches (including
+# the stock build's sibling backup), with missing template files filled in
+# and rockbox.ipod refreshed from the template.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
@@ -12,7 +14,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 export tmp PATH="$tmp/bin:$PATH" IRIDIUM_VPOD="$tmp/bin/vpod"
 export IRIDIUM_RB_RUN="$tmp/run" IRIDIUM_RB_DATA="$tmp/data" IRIDIUM_RB_MOUNTS="$tmp/mounts"
-unset IRIDIUM_RB_MOUNT IRIDIUM_RB_DISK IRIDIUM_RBENSURE_LOG ROCKBOX_ROOT ROCKBOX_BUILD fault
+unset IRIDIUM_RB_MOUNT IRIDIUM_RB_DISK IRIDIUM_RBENSURE_LOG IRIDIUM_RB_FOLDER ROCKBOX_ROOT ROCKBOX_BUILD fault
 disk=$tmp/data/disk
 card=$tmp/card
 ensure=$here/../iridium-rbensure
@@ -49,7 +51,9 @@ esac
 SH
 cat >"$tmp/bin/cp" <<'SH'
 #!/bin/sh
-grep -q ' vfat rw,' "$tmp/mounts" || exit 2
+if [ -z "${IRIDIUM_RB_FOLDER:-}" ]; then
+    grep -q ' vfat rw,' "$tmp/mounts" || exit 2
+fi
 [ "${fault:-}" != copy ] || exit 1
 exec /bin/cp "$@"
 SH
@@ -176,5 +180,104 @@ echo x >"$tmp/data/rb/noir/.rockbox/rockbox.ipod"
 rm -rf "$card/.rockbox"
 ROCKBOX_BUILD=noir check 0 "$rw" noir
 [ "$(cat "$card/.rockbox/rockbox.ipod")" = x ] || fail "custom build template was not installed"
+
+# --- Per-build user backups across switches ---
+# A -> B saves A's settings, plugins and themes; B starts fresh from its
+# template; B -> A restores A's user files, fills a missing template file and
+# refreshes rockbox.ipod from A's template even if the backup had a stale one.
+rm -rf "$card/.rockbox" "$tmp/data/rb/podbox/.rockbox.user"
+ROCKBOX_BUILD=ipod6g check 0 "$rw" ipod6g
+echo a-settings >"$card/.rockbox/config.cfg"
+echo a-plugin >"$card/.rockbox/rocks/user.rock"
+mkdir -p "$card/.rockbox/themes"
+echo a-theme >"$card/.rockbox/themes/user.cfg"
+ROCKBOX_BUILD=podbox check 0 "$rw" podbox
+[ "$(cat "$tmp/data/rb-current")" = podbox ] || fail "build marker not updated on switch"
+[ "$(cat "$card/.rockbox/config.cfg")" = seed ] || fail "podbox did not start from its template"
+[ -d "$tmp/data/rb/ipod6g/.rockbox.user" ] || fail "ipod6g user backup missing"
+[ "$(cat "$tmp/data/rb/ipod6g/.rockbox.user/config.cfg")" = a-settings ] || fail "backup lost settings"
+[ "$(cat "$tmp/data/rb/ipod6g/.rockbox.user/rocks/user.rock")" = a-plugin ] || fail "backup lost plugin"
+[ "$(cat "$tmp/data/rb/ipod6g/.rockbox.user/themes/user.cfg")" = a-theme ] || fail "backup lost theme"
+[ ! -e "$tmp/data/rb/ipod6g/.rockbox.user/rockbox.ipod" ] || fail "backup kept the boot file"
+echo b-settings >"$card/.rockbox/config.cfg"
+echo b-plugin >"$card/.rockbox/rocks/user.rock"
+rm -f "$tmp/data/rb/ipod6g/.rockbox.user/themes/cabbiev2.cfg"
+echo stale >"$tmp/data/rb/ipod6g/.rockbox.user/rockbox.ipod"
+echo ipod6g-build-2 >"$tmp/data/rb/ipod6g/.rockbox/rockbox.ipod"
+ROCKBOX_BUILD=ipod6g check 0 "$rw" ipod6g
+[ "$(cat "$tmp/data/rb-current")" = ipod6g ] || fail "build marker not updated on switch back"
+[ "$(cat "$card/.rockbox/config.cfg")" = a-settings ] || fail "switch back lost settings"
+[ "$(cat "$card/.rockbox/rocks/user.rock")" = a-plugin ] || fail "switch back lost plugin"
+[ "$(cat "$card/.rockbox/themes/user.cfg")" = a-theme ] || fail "switch back lost theme"
+[ "$(cat "$card/.rockbox/themes/cabbiev2.cfg")" = theme ] || fail "missing template file not filled"
+[ "$(cat "$card/.rockbox/rockbox.ipod")" = ipod6g-build-2 ] || fail "boot file was not refreshed from template"
+ROCKBOX_BUILD=podbox check 0 "$rw" podbox
+[ "$(cat "$tmp/data/rb/podbox/.rockbox.user/config.cfg")" = b-settings ] || fail "podbox user state not saved"
+[ "$(cat "$card/.rockbox/config.cfg")" = b-settings ] || fail "podbox state not restored"
+[ "$(cat "$card/.rockbox/rocks/user.rock")" = b-plugin ] || fail "podbox plugin not restored"
+[ "$(cat "$card/.rockbox/rockbox.ipod")" = podbox-build ] || fail "podbox boot file not from template"
+
+# --- Stock build uses the sibling backup $RB_DIR/.rockbox.user ---
+mkdir -p "$tmp/data/rb/.rockbox/rocks"
+echo stock-build >"$tmp/data/rb/.rockbox/rockbox.ipod"
+echo stock-seed >"$tmp/data/rb/.rockbox/config.cfg"
+echo addon >"$tmp/data/rb/.rockbox/rocks/addon.rock"
+# bash keeps a VAR=val prefix on a shell function; drop the build left by the
+# previous check so this really selects the stock template.
+unset ROCKBOX_BUILD fault
+check 0 "$rw" default
+[ "$(cat "$card/.rockbox/rockbox.ipod")" = stock-build ] || fail "stock template was not installed"
+[ -f "$tmp/data/rb-current" ] && [ -z "$(cat "$tmp/data/rb-current")" ] || fail "stock marker is not blank"
+echo stock-owner >"$card/.rockbox/config.cfg"
+echo stock-plugin >"$card/.rockbox/rocks/user.rock"
+ROCKBOX_BUILD=ipod6g check 0 "$rw" ipod6g
+unset ROCKBOX_BUILD fault
+[ "$(cat "$tmp/data/rb/.rockbox.user/config.cfg")" = stock-owner ] || fail "stock user state not saved"
+[ "$(cat "$tmp/data/rb/.rockbox.user/rocks/user.rock")" = stock-plugin ] || fail "stock plugin not saved"
+[ ! -e "$tmp/data/rb/.rockbox.user/rockbox.ipod" ] || fail "stock backup kept the boot file"
+[ ! -e "$tmp/data/rb/stock" ] || fail "stock backup used a build folder"
+check 0 "$rw" default
+[ "$(cat "$card/.rockbox/config.cfg")" = stock-owner ] || fail "stock settings not restored"
+[ "$(cat "$card/.rockbox/rocks/user.rock")" = stock-plugin ] || fail "stock plugin not restored"
+[ "$(cat "$card/.rockbox/rockbox.ipod")" = stock-build ] || fail "stock boot file not from template"
+# A healthy boot with no marker records the build without touching the card.
+rm -f "$tmp/data/rb-current"
+check 0 "$ro" default
+[ -f "$tmp/data/rb-current" ] && [ -z "$(cat "$tmp/data/rb-current")" ] || fail "healthy boot did not record the stock build"
+
+# --- Folder drive mode: operate on the card root, no iridium-vpod mount ---
+folder=$tmp/folder
+mkdir -p "$folder/Music" "$folder/.rockbox-podbox"
+printf 'song\n' >"$folder/Music/song.mp3"
+echo stale >"$folder/.rockbox-podbox/rockbox.ipod"
+rm -rf "$tmp/data/rb/.rockbox.user" "$tmp/data/rb/ipod6g/.rockbox.user" "$tmp/data/rb/podbox/.rockbox.user"
+IRIDIUM_RB_FOLDER="$folder" ROCKBOX_BUILD=ipod6g check 0 "" ipod6g
+[ "$(cat "$folder/.rockbox/rockbox.ipod")" = ipod6g-build-2 ] || fail "folder drive did not install the template"
+[ ! -e "$folder/.rockbox-podbox" ] || fail "folder drive kept a legacy folder"
+[ "$(cat "$folder/Music/song.mp3")" = song ] || fail "folder drive touched media"
+echo folder-user >"$folder/.rockbox/config.cfg"
+mkdir -p "$folder/.rockbox/themes"
+echo folder-theme >"$folder/.rockbox/themes/user.cfg"
+IRIDIUM_RB_FOLDER="$folder" ROCKBOX_BUILD=podbox check 0 "" podbox
+[ "$(cat "$folder/.rockbox/rockbox.ipod")" = podbox-build ] || fail "folder drive switch did not install podbox"
+[ "$(cat "$tmp/data/rb/ipod6g/.rockbox.user/config.cfg")" = folder-user ] || fail "folder drive did not save outgoing user files"
+IRIDIUM_RB_FOLDER="$folder" ROCKBOX_BUILD=ipod6g check 0 "" ipod6g
+[ "$(cat "$folder/.rockbox/config.cfg")" = folder-user ] || fail "folder drive lost settings on switch back"
+[ "$(cat "$folder/.rockbox/themes/user.cfg")" = folder-theme ] || fail "folder drive lost theme on switch back"
+[ "$(cat "$folder/.rockbox/rockbox.ipod")" = ipod6g-build-2 ] || fail "folder drive did not refresh the boot file"
+[ "$(cat "$folder/Music/song.mp3")" = song ] || fail "folder drive touched media on switch"
+
+# IRIDIUM_RB_FOLDER=1 names the default card root (/media/sd); a missing
+# folder fails cleanly instead of mounting anything.
+if IRIDIUM_RB_FOLDER="$tmp/no-such-folder" ROCKBOX_BUILD=ipod6g IRIDIUM_RB_RUN="$tmp/run" "$ensure" >/dev/null 2>&1; then
+    fail "folder mode accepted a missing folder"
+fi
+
+# Failures in folder mode leave no partial folder or scratch folder behind.
+failfolder=$tmp/folder-fail
+mkdir -p "$failfolder"
+IRIDIUM_RB_FOLDER="$failfolder" ROCKBOX_BUILD=ipod6g fault=copy check 1 "" ipod6g 2>/dev/null || fail "folder mode copy failure leaked"
+[ ! -e "$failfolder/.rockbox" ] || fail "failed folder install left a partial .rockbox"
+[ -z "$(find "$failfolder" -maxdepth 1 -name '.rbcopy.*' -print)" ] || fail "folder mode stage leaked"
 
 echo "test-rbensure: PASS"

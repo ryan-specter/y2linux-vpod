@@ -1,0 +1,11 @@
+audio-mic-check  -
+capture      docs/evidence/2026-12-25-realtime/mic-rockbox6g-e/capture.wav (8.0 s)
+output level 15% (-16.5 dB amplitude; re-applied every second while recording)
+level        RMS -64.0 dBFS, peak -47.4 dBFS
+flatness     0.381 (1.0 is white noise, music is far below)
+crest        25.3 (music peaks in a few bands, hiss does not)
+bands        low 100-400 Hz -75.2 dBFS, high 4-10 kHz -73.4 dBFS
+clipping     0.000% of samples at full scale
+dropouts     63 over 8.0 s, longest 428 ms
+room floor   quiet enough
+verdict      silence

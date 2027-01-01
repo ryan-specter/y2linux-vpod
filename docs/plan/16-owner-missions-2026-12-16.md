@@ -123,6 +123,22 @@ Reference projects may be named here only (Rule 1). Cloned trees are in
 | **M13** | **Track ingestion helper for non-Y1/Y2 platforms.** On desktop, smartphone and tablet platforms, provide a helper utility for ingesting tracks into the vPod's iPod/iTunes DB. | Open. Complements M10: other platforms do not use USB passthrough but still need track ingestion. | Helper ingests tracks into iPod/iTunes DB, verified on desktop/smartphone/tablet. |
 | **M14** | **Firmware staging across all host apps.** Stage reprise.bin, osos.bin, extensions, rockbox.bin, rockpod.bin (and podbox.bin where built) into Android APK, macOS .app, iOS, tvOS, iPadOS and visionOS bundles, with first-run extraction and missing-file reporting. | In progress (Android done). macOS/iOS/tvOS/iPadOS/visionOS pending. | `firmware/stage-manifest.json`, `docs/PLATFORMS.md` firmware staging section, per-platform build. |
 | **M15** | **visionOS spatial vPod with hand occlusion.** Spatial vPod you can hold with hand occlusion on visionOS. | Open (roadmap). | visionOS platform target, spatial rendering, hand occlusion, firmware staging. |
+| **M16** | **iPhone Duo app and touch wheel (2026-12-30).** Run vPod in the iPhone Duo simulator. Give the touch screen the features of the macOS exclusive trackpad wheel, with Taptic Engine feedback, and make it feel delightful on every iPhone form factor and Duo pose. | In progress on `platform/ios` (uncommitted). | Guest boots and answers touch in the Duo simulator; screenshots of each pose and of a small and a large iPhone; haptics felt on a real iPhone. |
+
+## 2027-01-01 owner update
+
+New owner directions since the 2026-12-21 table; they extend the missions
+above and do not change their history.
+
+| ID | Mission | State / gate |
+|---|---|---|
+| **N1** | **Folder Sync default in every RepriseOS guest.** Restore Folder Sync as a standard RepriseOS extension so MP3s in the selected vPod folder can be synced. | Restored in the guest set (`firmware/guest/classic-2.0.5/extensions/folder-sync.rvx`, manifest/version, extension catalog test); every guest/package and platform whitelist must include it. |
+| **N2** | **Selected folder/drive is the drive.** Keep vPod metadata in `<location>/.vpod-store` inside the selected location; keep legacy `.vpod-store/drive` installs usable. Advise users not to select their Music library folder; additions use Imports or Wi-Fi sync. | Shared store contract, vdisk, library and host adapters; emulator iTunes Wi-Fi sync is a plan (`22-itunes-wifi-sync.md`), not shipped. |
+| **N3** | **Native iTunes libraries and artwork on every ingest path.** Adopt the drive's own iTunesDB, ArtworkDB and SysInfo, merge later imports into the native database, and generate/preserve covers for folder sync, Import and native merge. | Landed on master in `4ebf789c` with `test-native-library.sh`; device verification still open. |
+| **N4** | **Real iPod Classic in disk mode as the drive.** vPod changes (games, songs, videos, podcasts) land directly on the iPod's disk. | Never write to a real iPod during tests; use synthetic drives. |
+| **N5** | **Y2 single-firmware apps and Y2Reborn parity.** vPod as a Y2Reborn/Y2Linux app equal to the flagship Iridium/Y2 experience; RepriseOS and Rockbox single-firmware packaged apps; shared microSD/folder drive and drive setup in onboarding; raw USB gadget over regular Y2Linux/Reborn alongside MTP where possible. Only Y1/Y2 get flashable firmware-specific Iridium builds and single-firmware packaged Reborn apps. | `24-y2reborn-vpod-integration.md`; `platform/y2reborn-sdk` lane; on-hardware verification gate remains. |
+| **N6** | **Guest experience workstreams on all firmwares and hosts.** Microphone passthrough/Voice Memos, video playback, game playback, Get More menus and music playback must work well on old/slow and new/fast hosts. | Active lanes; do not claim a fix verified without device/host evidence, and never regress working sync, scroll-wheel, GUI or audio. |
+| **N7** | **Standing parity rule (owner, 2026-12-31 21:14Z).** Every non-platform-specific feature reaches all platform targets where it fits — iOS and Android parity always included — skipping only where it makes no sense (no mouse functionality on the scroll-wheel Y1/Y2 targets). | `docs/PLATFORMS.md`, `.agents/rules/platform-parity.md`; do not boot iOS simulators on this Mac. |
 
 ## Order of attack
 

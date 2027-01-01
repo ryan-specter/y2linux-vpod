@@ -3,10 +3,17 @@
 # Every build uses .rockbox; the selected build is identified by ROCKBOX_BUILD
 # (or the optional argument), and its complete template lives in internal
 # storage at /data/podium/rb/<id>/.rockbox (stock: /data/podium/rb/.rockbox).
-# When the card's .rockbox holds another build, replace it whole from that
-# template; when it already holds the build, repair only missing files and
-# keep the owner's settings, themes and media. Legacy .rockbox-<id> folders
-# are migrated (for the selected build) and removed so one folder remains.
+# The owner's files for each build are kept in a per-build backup next to its
+# template: $RB_DIR/<id>/.rockbox.user (stock: $RB_DIR/.rockbox.user), with the
+# build on the drive recorded in $DATA/rb-current. When the drive holds another
+# build, the outgoing .rockbox is saved into that build's backup first, then
+# the selected build's template is installed, its backup overlaid, missing
+# template files filled in and rockbox.ipod refreshed from the template.
+# When the drive already holds the build, repair only missing files and keep
+# the owner's settings, themes and media. Legacy .rockbox-<id> folders are
+# migrated (for the selected build) and removed so one folder remains.
+# IRIDIUM_RB_FOLDER names a folder drive (the card root) to operate on
+# directly instead of mounting the vPod partition through iridium-vpod.
 # An unavailable seed does not prevent boot. After a failed start, --retry
 # asks whether anything was actually repaired before restarting the guest.
 set -eu
@@ -18,6 +25,9 @@ MOUNTS=${IRIDIUM_RB_MOUNTS:-/proc/mounts}
 LOG=${IRIDIUM_RBENSURE_LOG:-$DATA/logs/rbensure.log}
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 DISK=${IRIDIUM_RB_DISK:-$DATA/disk}
+MARKER=$DATA/rb-current
+FOLDER=${IRIDIUM_RB_FOLDER:-}
+if [ "$FOLDER" = 1 ]; then FOLDER=/media/sd; fi
 skip=0
 build=
 [ -z "${IRIDIUM_RB_MOUNT:-}" ] || exit 2
@@ -43,6 +53,7 @@ if [ -n "$build" ]; then
     esac
     [ "${#build}" -le 32 ] || exit 2
 fi
+work_key=$build
 
 # The selected build's internal template. Older installs kept build trees at
 # /data/podium/disk/.rockbox-<id>; accept that only as a fallback source.
@@ -106,6 +117,7 @@ release() {
 # shellcheck disable=SC2329 # Called by the EXIT trap.
 cleanup() {
     [ -z "${stage:-}" ] || rm -rf "$stage"
+    if [ -n "${FOLDER:-}" ]; then return 0; fi
     if [ "$active" = 1 ] || [ -e "$own" ]; then release || exit 1; fi
     rmdir "$MNT" || exit 1
 }
@@ -139,6 +151,123 @@ clear_openers() {
     old_openers "$1" | while IFS= read -r old; do rm -f "$old"; done
 }
 
+# A build key fits the folder name rules; the empty key is the stock build.
+key_ok() {
+    case "$1" in *[!a-z0-9-]*) return 1 ;; esac
+    [ "${#1}" -le 32 ]
+}
+
+# Where one build's saved user files live inside the internal storage.
+backup_of() {
+    if [ -n "$1" ]; then
+        printf '%s/%s/.rockbox.user' "$RB_DIR" "$1"
+    else
+        printf '%s/.rockbox.user' "$RB_DIR"
+    fi
+}
+
+# Save the outgoing .rockbox under its own build's backup, without the boot
+# file: the selected template refreshes rockbox.ipod when it comes back.
+save_backup() {
+    from=$1 key=$2
+    [ -d "$from" ] || return 0
+    case "$key" in "" ) ;; *[!a-z0-9-]*) return 1 ;; esac
+    [ "${#key}" -le 32 ] || return 1
+    dest=$(backup_of "$key")
+    parent=${dest%/*}
+    bk_new=$parent/.rockbox.user.new.$$
+    mkdir -p "$parent" || return 1
+    rm -rf "$bk_new"
+    mkdir -p "$bk_new" || return 1
+    if ! cp -a "$from/." "$bk_new/"; then
+        rm -rf "$bk_new"
+        log "failed to save user files of ${key:-stock}"
+        return 1
+    fi
+    rm -f "$bk_new/rockbox.ipod"
+    clear_openers "$bk_new"
+    rm -rf "$dest"
+    if ! mv "$bk_new" "$dest"; then
+        rm -rf "$bk_new"
+        return 1
+    fi
+    return 0
+}
+
+# Overlay a build's saved user files onto a freshly copied template. The
+# template's rockbox.ipod always wins.
+apply_backup() {
+    stage_dir=$1 key=$2
+    bak=$(backup_of "$key")
+    [ -d "$bak" ] || return 0
+    for item in "$bak"/* "$bak"/.[!.]* "$bak"/..?*; do
+        [ -e "$item" ] || continue
+        item_name=${item##*/}
+        [ "$item_name" = rockbox.ipod ] && continue
+        cp -a "$item" "$stage_dir/" || return 1
+    done
+    return 0
+}
+
+# Record which build the drive holds. The marker's line is the build id; an
+# empty line is the stock build. Cheap to check, so a healthy boot only writes
+# it when the record is missing or belongs to another build.
+write_marker() {
+    mkdir -p "$DATA" 2>/dev/null || :
+    if [ -e "$MARKER" ]; then
+        now=$(head -n 1 "$MARKER" 2>/dev/null | tr -d '\r' || :)
+        [ "$now" = "$work_key" ] && return 0
+    fi
+    if printf '%s\n' "$work_key" >"$MARKER.tmp" 2>/dev/null; then
+        mv -f "$MARKER.tmp" "$MARKER" 2>/dev/null || rm -f "$MARKER.tmp" 2>/dev/null || :
+    else
+        rm -f "$MARKER.tmp" 2>/dev/null || :
+    fi
+    return 0
+}
+
+# Which build the current .rockbox belongs to: the recorded marker, or the
+# build whose template carries the same boot file. Prints the key (empty for
+# stock) or "?" when it cannot be told.
+current_key() {
+    if [ -e "$MARKER" ]; then
+        key=$(head -n 1 "$MARKER" 2>/dev/null | tr -d '\r' || :)
+        if key_ok "$key"; then
+            printf '%s\n' "$key"
+            return 0
+        fi
+    fi
+    [ -s "$target/rockbox.ipod" ] || { printf '?\n'; return 0; }
+    for t in "$RB_DIR"/*/.rockbox "$DISK"/.rockbox-?*; do
+        [ -d "$t" ] && [ ! -L "$t" ] && [ -s "$t/rockbox.ipod" ] || continue
+        case "$t" in
+            */.rockbox) id=${t%/.rockbox}; id=${id##*/} ;;
+            */.rockbox-?*) id=${t##*/.rockbox-} ;;
+            *) continue ;;
+        esac
+        key_ok "$id" || continue
+        if cmp -s "$target/rockbox.ipod" "$t/rockbox.ipod"; then
+            printf '%s\n' "$id"
+            return 0
+        fi
+    done
+    for t in "$RB_DIR/.rockbox" "$DISK/.rockbox"; do
+        [ -d "$t" ] && [ ! -L "$t" ] && [ -s "$t/rockbox.ipod" ] || continue
+        if cmp -s "$target/rockbox.ipod" "$t/rockbox.ipod"; then
+            printf '\n'
+            return 0
+        fi
+    done
+    printf '?\n'
+}
+
+# True when the card/folder is ready for a write. The vPod partition mount is
+# verified; a folder drive is written directly.
+writable_now() {
+    if [ -n "$FOLDER" ]; then return 0; fi
+    idle && mounted rw
+}
+
 # Copy what is missing from the internal template $1 into $2, and nothing else: settings,
 # themes and media stay as they are. Each piece goes through the scratch folder, so a copy
 # that stops leaves no half file behind. The boot file is left to the caller. After each
@@ -149,7 +278,7 @@ fill() {
         dest=$2/${path##*/}
         [ ! -L "$dest" ] || return 1
         if [ ! -e "$dest" ]; then
-            cp -R "$path" "$stage/part" && idle && mounted rw && mv "$stage/part" "$dest" || return 1
+            cp -R "$path" "$stage/part" && writable_now && mv "$stage/part" "$dest" || return 1
             copied=$((copied + $(find "$path" -type f | wc -l)))
             printf '@progress %s Copying Rockbox files\n' "$((copied * 100 / files))"
         elif [ -d "$path" ] && [ -d "$dest" ]; then
@@ -162,21 +291,31 @@ fill() {
 
 [ -n "$source" ] && clear_openers "$source"
 
-# Hold iridium-vpod's own lock across both mounts, including the gap.
-mkdir -p "$RUN/iridium"
-exec 8>"$RUN/iridium/vpod-mount.lock"
-flock -n 8 || exit 1
-export VPOD_LOCKED=1
-MNT=$(mktemp -d /tmp/rbensure.XXXXXX)
-own=$RUN/iridium/vpod$(printf %s "$MNT" | tr / _).loop
-stage=
-active=0
-trap 'cleanup' EXIT
-trap 'exit 1' HUP INT TERM
-idle || exit 1
-"$VPOD" mount "$MNT" ro 0 0 || exit "$skip"
-active=1
-mounted ro || exit 1
+if [ -n "$FOLDER" ]; then
+    [ -d "$FOLDER" ] || { log "folder drive $FOLDER is not a directory"; exit 1; }
+    MNT=$FOLDER
+    own=
+    stage=
+    active=0
+    trap 'cleanup' EXIT
+    trap 'exit 1' HUP INT TERM
+else
+    # Hold iridium-vpod's own lock across both mounts, including the gap.
+    mkdir -p "$RUN/iridium"
+    exec 8>"$RUN/iridium/vpod-mount.lock"
+    flock -n 8 || exit 1
+    export VPOD_LOCKED=1
+    MNT=$(mktemp -d /tmp/rbensure.XXXXXX)
+    own=$RUN/iridium/vpod$(printf %s "$MNT" | tr / _).loop
+    stage=
+    active=0
+    trap 'cleanup' EXIT
+    trap 'exit 1' HUP INT TERM
+    idle || exit 1
+    "$VPOD" mount "$MNT" ro 0 0 || exit "$skip"
+    active=1
+    mounted ro || exit 1
+fi
 
 target=$MNT/.rockbox
 legacy=
@@ -199,6 +338,10 @@ elif [ -n "$legacy" ]; then
         mode=legacy
     fi
 fi
+cur_key=
+if [ "$mode" = switch ] || [ "$mode" = legacy ]; then
+    cur_key=$(current_key)
+fi
 legacy_any=0
 for d in "$MNT"/.rockbox-?*; do
     if [ -e "$d" ] || [ -L "$d" ]; then legacy_any=1; fi
@@ -207,15 +350,25 @@ repair=0
 [ -z "$mode" ] || repair=1
 [ "$legacy_any" = 0 ] || repair=1
 [ -z "$(old_openers "$target" 2>/dev/null || :)" ] || repair=1
-[ "$repair" = 1 ] || exit "$skip"
+if [ "$repair" = 0 ]; then
+    # A healthy card still records which build it holds, so the next switch
+    # saves the outgoing files under the right build.
+    [ -n "$source" ] && write_marker
+    exit "$skip"
+fi
 log "preparing .rockbox for ${build:-stock}: $mode"
 
-release || exit 1
-idle || exit 1
-"$VPOD" mount "$MNT" rw 0 0 || exit "$skip"
-active=1
-idle && mounted rw || exit 1
-touch "$DATA/vpod-sync.stamp"
+if [ -n "$FOLDER" ]; then
+    [ -d "$MNT" ] || exit 1
+else
+    release || exit 1
+    idle || exit 1
+    "$VPOD" mount "$MNT" rw 0 0 || exit "$skip"
+    active=1
+    idle && mounted rw || exit 1
+fi
+mkdir -p "$DATA" 2>/dev/null || :
+touch "$DATA/vpod-sync.stamp" 2>/dev/null || :
 
 if [ -n "$mode" ]; then
     if [ "$mode" = legacy ]; then
@@ -234,12 +387,19 @@ if [ -n "$mode" ]; then
         fill "$source" "$target" || exit 1
         if [ ! -s "$target/rockbox.ipod" ]; then
             cp "$source/rockbox.ipod" "$stage/image"
-            [ -s "$stage/image" ] && idle && mounted rw || exit 1
+            [ -s "$stage/image" ] && writable_now || exit 1
             mv -f "$stage/image" "$target/rockbox.ipod"
         fi
         rm -rf "$stage"
         stage=
     else
+        if [ "$mode" = switch ] || [ "$mode" = legacy ]; then
+            if [ -d "$target" ] && [ ! -L "$target" ] && [ -s "$target/rockbox.ipod" ]; then
+                out_key=$cur_key
+                if [ "$out_key" = "?" ]; then out_key=unknown; fi
+                save_backup "$target" "$out_key" || exit 1
+            fi
+        fi
         printf '@progress 30 Copying Rockbox files\n'
         stage=$(mktemp -d "$MNT/.rbcopy.XXXXXX")
         if ! cp -a "$src_use/." "$stage/"; then
@@ -247,6 +407,22 @@ if [ -n "$mode" ]; then
             stage=
             log "failed to copy ${build:-stock} into .rockbox"
             exit 1
+        fi
+        if [ "$mode" = legacy ] && [ -n "$source" ] && [ -s "$source/rockbox.ipod" ]; then
+            if ! cp "$source/rockbox.ipod" "$stage/rockbox.ipod"; then
+                rm -rf "$stage"
+                stage=
+                log "failed to refresh rockbox.ipod for ${build:-stock}"
+                exit 1
+            fi
+        fi
+        if [ "$mode" != legacy ]; then
+            if ! apply_backup "$stage" "$work_key"; then
+                rm -rf "$stage"
+                stage=
+                log "failed to restore user files for ${build:-stock}"
+                exit 1
+            fi
         fi
         if [ ! -s "$stage/rockbox.ipod" ]; then
             rm -rf "$stage"
@@ -277,5 +453,8 @@ for d in "$MNT"/.rockbox-?*; do
     [ -e "$d" ] || [ -L "$d" ] || continue
     rm -rf "$d"
 done
+if [ -n "$mode" ] || [ -n "$source" ] || [ -n "$legacy" ]; then
+    write_marker
+fi
 skip=0
 exit "$skip"

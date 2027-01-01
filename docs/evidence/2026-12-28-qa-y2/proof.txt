@@ -1,0 +1,37 @@
+Proof email for qa
+
+claim      Y2 QA baseline captured: RepriseOS panel, FM state, USB speed, microphone, Colima checks
+date       2026-12-28 (UTC)
+agent      qa-y2
+evidence   /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-28-qa-y2
+
+build
+  runner-y2=16471af5
+  podium-emulator=3d49d4ab
+  podium-radio=6e3752a8
+  podium-radio-ctl=682b2084
+  iridium-vpod=cf94184a
+
+commands
+  tools/panel-shot docs/evidence/2026-12-28-qa-y2/panel-y2-baseline.png --host root@<Y2_HOST>
+  ffmpeg -f avfoundation -i :0 -t 4 -ac 1 -ar 48000 docs/evidence/2026-12-28-qa-y2/mic-baseline.wav
+  dd write/read to /Volumes/RYAN'S Y2 (32 MiB)
+
+observed
+  - Y2 panel shows Apple iPod Synchronizing / Do not disconnect (RepriseOS 0.5.5)
+  - FM state available=1 jack=1 mode=off powered=0 khz=87500
+  - Battery 51% Charging, load 3.25-3.69, thermal 61.5/66.2 C
+  - USB write 1.54 MiB/s, read 4.23 MiB/s
+  - Microphone baseline silence because Y2 is idle; mic capture works
+  - Colima vpod-build test-usb-remap, test-bt-route, test-flavour-boot PASS
+
+not observed
+  - Camera frame shows desk and keyboard, not the Y2; camera proof unavailable
+  - Real iPod Classic not attached; not tested on real hardware
+  - No FM station playback, music playback, audio route switch or full Colima guest boot matrix run
+
+attachments (the proof; open these)
+  panel-y2-baseline.png                        128136 B  sha256 1dd8b26ea85f9140efca32b935d26083b9404e415c05fb39c85c5c8d0bef0d26
+  mic-baseline.wav                             384078 B  sha256 a4a0f75dc93d19574f74df151f46c87ac339523b488d24a6b55f699dc77b77aa
+
+Next: Verify each sibling's committed fix on Y2 with panel, microphone and Colima; place Y2 in camera view and attach real Classic for paired proof

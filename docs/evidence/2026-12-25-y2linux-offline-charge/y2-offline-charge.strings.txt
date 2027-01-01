@@ -1,0 +1,588 @@
+Qхtd
+Rхtd\о
+/lib/ld-linux-armhf.so.3
+strcpy
+sync
+snprintf
+clock_gettime
+__stack_chk_fail
+munmap
+poll
+__isoc23_sscanf
+strlen
+read
+strstr
+__isoc23_strtol
+_exit
+open
+__libc_start_main
+reboot
+raise
+__cxa_finalize
+dprintf
+memset
+ioctl
+close
+strcmp
+__errno_location
+write
+abort
+mmap
+__stack_chk_guard
+libc.so.6
+ld-linux-armhf.so.3
+GLIBC_2.4
+GLIBC_2.17
+GLIBC_2.38
+GLIBC_2.34
+_ITM_deregisterTMCloneTable
+__gmon_start__
+_ITM_registerTMCloneTable
+@-щZ
+Ё╛хdз
+тdў╝х
+т\ў╝х
+тTў╝х
+тLў╝х
+тDў╝х
+т<ў╝х
+т4ў╝х
+т,ў╝х
+т$ў╝х
+т№Ў╝х
+тЇЎ╝х
+тьЎ╝х
+тфЎ╝х
+т▄Ў╝х
+т╘Ў╝х
+т╠Ў╝х
+т─Ў╝х
+т╝Ў╝х
+т┤Ў╝х
+тмЎ╝х
+тдЎ╝х
+Ў╝хl%
+рЁO-щ
+ч╤▀MтT%
+0ау_?
+ ├хa
+т7 ау
+т╒  ы
+рЇ%═с\0
+х║  ы№4
+ха ауз
+@ауй
+Pуъ  
+Sу2Pа
+ауd ау
+PUтє  
+Rу▐  ║\0
+Sу█  
+Sу╪  ┌P
+Pут  
+Pу▄  
+Sу┘  ┌\0
+Sу╓  
+█  ъ╘#
+р╪$═с=  ы╕
+Pс,0
+0╤рP
+Sум  
+0ау▄
+х@ ау
+  ы┤
+pас└
+уў■ ы
+ асF
+асё■ ы
+ш╕■ ы<1
+ри■ ы
+ ау:
+■ ы}=
+рш ├хT
+Pуn  
+Sуa  
+т]  ъ
+асg■ ы`0
+ау┤ 
+0ас`
+р6■ ыt
+Xуу  
+0ас@
+■ ы`
+т√¤ ы
+ асэ¤ ы
+р╔¤ ы
+Xу▌  
+аас·?
+0жт,0
+ Tр 0
+0╞р}
+а3Ї1
+хш0╙х
+Tс0 
+#s0яц
+¤ ыX
+¤ ыh2
+асZ?ау
+0ауи
+0жт00
+0ауx0
+хш0╙х
+Sу· а
+v¤ ы
+SуA■ 
+ъ}/ау
+J╙э▓
+pауЎ  ъ
+ючj°ю
+jvюеz╞юBjЁювzwюуzwюзjчю─jЇю
+╩╚jЇю
+└zїю
+·ёю&
+║└z╡ю
+Z╟j7ю
+j╟юцJЇю
+Qур  
+аучz°ю
+zwюеz
+ючz°ю'z7ю
+юCz7юч*°ю
+*'ю╨  ъ└zїю
+┌└z╡ю
+zwю'j╟ю
+zўюзjvю▌  ъ
+└z╡ю
+┌gj▒юgzwю'j╞ю
+zЁюЇ  ъ@z╡юGj▒ю
+·ёю@zїюgjvюбz▀э
+\уazЁ
+зzvю'j╞юеjvю┬  ъ
+є3ч$0
+└ас 0cт80
+х3ьас42
+х~ряц3<асs0яц
+>#р  ау
+\ую  
+ ауq:▀э
+0асpJ
+ZЁюа  ъ
+Xуw  
+4  ъ
+ауG  ъ
+·7▌с8
+░руё№ ы
+аск№ ы
+ы╕ ╘с
+║ ╘с
+Xсш  
+i¤ ъ
+Rу°  
+Qуї  
+аасъ  ъ
+Qуш  
+Vр 0
+ ╔р}
+х╤  ъ
+─dE# 
+Pу▐  
+Zус№ 
+Pу╓  
+х╧  
+Rу├  
+№ ы╠
+0ас`
+рD№ ыь0
+х35ас
+Uуф  
+ауZ?ау
+ ас:
+ас.№ ыx1
+║!№ ы
+с√ ы
+хY  ъ
+ас╤▀
+ч│√ ы·√ ы
+╨√ ъ№
+ /с<
+чy√ ы╩  ы
+╨  ъЁC-щLA
+^╚чч
+pgт<╟ас p
+wас$Q
+^Dчч
+└lт4Lас,└
+`fт~ряц>цас8`
+fас▄P
+рnт @ау4NасDр
+юас╕@
+сдAас
+RсЄ  
+ть  ъ
+╬фє  ъ
+хўO-щ
+╢0╓с
+0ау░
+х|  ы┤0╓с
+ь  ъ
+p@-щ
+ас▐· ы
+Uуї  ┌
+╜шp@-щ
+`асL
+хЁ· ы
+асэ· ы
+ас·· ы
+Pуё  
+ауx 
+0ау╣· ы
+ау╕· ыL0
+ас·?ау
+ср4 
+к· ы
+рЁ@-щL╨Mт
+`ас@ ау
+· ыж· ы
+Rуъ  
+Sсч  
+0╙х<
+Sу▌  
+х▄  ъ
+асL╨
+ ауp 
+р{· ыh
+рs  ы
+р>· ы@ 
+C· ы
+рш0╙х
+p@-щ╝P
+ас1· ы
+║@· ыx
+· ыh0
+хп  ы\0
+рш@├хp
+╜шк  ы
+PуЇ  
+Uуё  ║(· ы$
+рЎ∙ ыъ  ъx
+рч∙ ы
+ау╣  ы · ы
+хЇ∙ ы
+ау·/ау
+асє∙ ы·  ъp
+▄■!C
+ау╝∙ ы
+╜шЁA-щ
+@а1=
+0ас @@т
+Pас ``т
+\с26
+р╬р1F
+е ас
+сг0ас
+`▐рЇ  *
+PUт°  
+р<└ас
+с>рас
+Qр<7
+/sys/class/backlight/y2-backlight/brightness
+Y2CHARGE: backlight write failed
+Y2CHARGE: display unblank failed errno=%d
+Y2CHARGE: display blank failed errno=%d
+Y2CHARGE: source removed; hardware poweroff
+/dev/kmsg
+/sys/firmware/y2_boot/metadata
+valid=%d boot_mode=%d boot_reason=%d offline=%d
+Y2CHARGE: missing valid loader metadata; rescue required
+/sys/class/power_supply/y2-usb-presence/online
+/sys/class/power_supply/BAT0/present
+/sys/class/power_supply/BAT0/voltage_now
+Y2CHARGE: offline mode=%d reason=%d battery=%duV; no switch_root
+powersave
+/sys/devices/system/cpu/cpufreq/policy0/scaling_governor
+/sys/class/power_supply/BAT0/status
+Unknown
+/dev/fb0
+/dev/tty0
+/run/y2-display-state
+module result=0 errno=0
+/sys/devices/system/cpu/cpu%u/online
+/dev/input/event%u
+mtk-pmic-keys
+Charging
+Full
+Y2CHARGE: deliberate Power release; normal boot
+Y2CHARGE: CPU%u restore failed
+Zd╗>╙M"?
+┘о?щ&╤?
+lW@u
+dgm0
+^ag0
+Z]c0
+WZ`1
+QTZ1
+NQV1
+JMR1
+DFK+
+&(,0
+!#'5
+ччщ)
+ччщ)
+ччщ)
+ччщE
+JJM-
+uvx/
+ччщ<
+ччщ<
+ччщ<
+ччщ<
+JJMC
+uvxE
+ччщ)
+ччщ)
+ччщ)
+NNQ`
+щщыn
+щщыn
+щщыo
+░▒│A
+;=C#
+!"&!
+KMSc
+ї■ oD
+√  o
+■  oT
+   o
+Ё  o
+·  o
+        
+    GCC: (toolchains.bootlin.com 2026.08-1) 15.3.0
+aeabi
+ЇL/g
+../../../libgcc
+../.././gcc
+libgcc2.c
+arm-isa.h
+libgcc2.h
+    
+    
+    
+../../../libgcc/config/arm/bpabi.S
+/builds/buildroot.org/toolchains-builder/build/output/build/host-gcc-final-15.3.0/build/arm-buildroot-linux-gnueabihf/libgcc
+GNU AS 2.45.1
+../../../libgcc/config/arm/lib1funcs.S
+__aeabi_ldiv0
+__aeabi_idiv0
+isa_bit_predres
+complex float
+isa_nobit
+isa_bit_mve_float
+isa_bit_fp16
+short int
+isa_bit_sec
+isa_bit_adiv
+isa_bit_iwmmxt2
+isa_bit_quirk_no_volatile_ce
+isa_bit_mp
+isa_bit_armv5t
+isa_bit_armv5te
+isa_bit_neon
+isa_bit_bf16
+fbit_implication
+../../../libgcc/libgcc2.c
+isa_bit_crypto
+isa_bit_tdiv
+cons
+long double
+isa_bit_iwmmxt
+isa_bit_armv4
+long long int
+isa_bit_armv6
+isa_bit_mve
+isa_bit_cdecp0
+isa_bit_cdecp1
+isa_bit_cdecp2
+isa_bit_cdecp3
+isa_bit_cdecp4
+isa_bit_fp_dbl
+isa_bit_cdecp6
+isa_bit_cdecp7
+isa_bit_armv6k
+isa_bit_armv8_1m_main
+ante
+unsigned char
+isa_bit_fpv5
+isa_bit_xscale
+USItype
+long long unsigned int
+isa_bit_quirk_cm3_ldrd
+isa_bit_i8mm
+short unsigned int
+isa_bit_fp_d32
+UDItype
+isa_bit_armv7em
+isa_bit_lpae
+all_implied_fbits
+isa_bit_vfp_base
+isa_bit_armv8_1
+isa_bit_armv8_2
+isa_bit_armv8_3
+isa_bit_armv8_4
+isa_bit_armv8_5
+isa_bit_armv8_6
+__udivmoddi4
+isa_bit_sb
+isa_num_bits
+isa_bit_smallmul
+complex double
+isa_bit_pacbti
+isa_bit_quirk_vlldm
+isa_bit_cdecp5
+isa_bit_vfpv2
+isa_bit_vfpv3
+isa_bit_vfpv4
+isa_bit_thumb
+isa_bit_fp16conv
+isa_feature
+isa_bit_notm
+isa_bit_quirk_armv6kz
+isa_bit_cmse
+isa_bit_crc32
+isa_bit_quirk_no_asmcpu
+GNU C23 15.3.0 -D _FORTIFY_SOURCE=1 -D _FORTIFY_SOURCE=1 -mcpu=cortex-a9 -mfloat-abi=hard -mfpu=vfpv3-d16 -mabi=aapcs-linux -mtls-dialect=gnu -marm -march=armv7-a+mp+sec+fp -g0 -g0 -g -O2 -O2 -O2 -fbuilding-libgcc -fno-stack-protector -fPIC -fno-inline -fexceptions -fvisibility=hidden
+isa_bit_thumb2
+isa_bit_be8
+isa_bit_armv7
+isa_bit_armv8
+isa_bit_armv9
+isa_bit_fp16fml
+isa_bit_quirk_aes_1742098
+isa_bit_dotprod
+/builds/buildroot.org/toolchains-builder/build/output/build/host-gcc-final-15.3.0/build/arm-buildroot-linux-gnueabihf/libgcc
+../../../libgcc/config/arm
+bpabi.S
+lib1funcs.S
+4HWs
+start.os
+abi-note.c
+__abi_tag
+init.c
+crti.o
+call_weak_fn
+crtn.o
+offline-charge.c
+rectangle
+blit
+chg_art_rle
+read_text
+write_text
+milliseconds
+read_number
+brightness
+screen
+power_off
+chg_images
+steps
+logfd
+saved_light
+pixels
+parked_cpus
+crtstuff.c
+all_implied_fbits
+deregister_tm_clones
+__do_global_dtors_aux
+completed.0
+__do_global_dtors_aux_fini_array_entry
+frame_dummy
+__frame_dummy_init_array_entry
+_aeabi_uldivmod.o
+_dvmd_lnx.o
+libgcc2.c
+__FRAME_END__
+__aeabi_uldivmod
+__aeabi_ldiv0
+_DYNAMIC
+__udivmoddi4
+_GLOBAL_OFFSET_TABLE_
+strstr@GLIBC_2.4
+raise@GLIBC_2.4
+__libc_start_main@GLIBC_2.34
+strcmp@GLIBC_2.4
+__cxa_finalize@GLIBC_2.4
+_ITM_deregisterTMCloneTable
+dprintf@GLIBC_2.4
+__bss_start__
+read@GLIBC_2.4
+__isoc23_sscanf@GLIBC_2.38
+__stack_chk_guard@GLIBC_2.4
+clock_gettime@GLIBC_2.17
+_exit@GLIBC_2.4
+_edata
+_fini
+__bss_end__
+__stack_chk_fail@GLIBC_2.4
+reboot@GLIBC_2.4
+poll@GLIBC_2.4
+ioctl@GLIBC_2.4
+strcpy@GLIBC_2.4
+__data_start
+__gmon_start__
+open@GLIBC_2.4
+__dso_handle
+_IO_stdin_used
+strlen@GLIBC_2.4
+mmap@GLIBC_2.4
+__isoc23_strtol@GLIBC_2.38
+__errno_location@GLIBC_2.4
+snprintf@GLIBC_2.4
+memset@GLIBC_2.4
+_end
+write@GLIBC_2.4
+__end__
+__aeabi_idiv0
+__bss_start
+main
+munmap@GLIBC_2.4
+__TMC_END__
+_ITM_registerTMCloneTable
+sync@GLIBC_2.4
+abort@GLIBC_2.4
+_init
+close@GLIBC_2.4
+.symtab
+.strtab
+.shstrtab
+.interp
+.gnu.hash
+.dynsym
+.dynstr
+.gnu.version
+.gnu.version_r
+.rel.dyn
+.rel.plt
+.init
+.text
+.fini
+.rodata
+.ARM.exidx
+.eh_frame
+.note.ABI-tag
+.init_array
+.fini_array
+.dynamic
+.got
+.data
+.bss
+.comment
+.ARM.attributes
+.debug_aranges
+.debug_info
+.debug_abbrev
+.debug_line
+.debug_frame
+.debug_str
+.debug_line_str
+.debug_loclists
+Ў  o
+   o
+■  o

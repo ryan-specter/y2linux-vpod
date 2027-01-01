@@ -81,7 +81,8 @@ static int fixture_online(void) {
 }
 
 int usb_bridge_cable(void) { return fixture_online(); }
-int usb_bridge_vbus(void) { return bridge_claimed; }
+static unsigned vbus_asks;              /* how often dock.c asked who owns USB */
+int usb_bridge_vbus(void) { vbus_asks++; return bridge_claimed; }
 
 /* One housekeeping pass of the stand-in bridge, in the same order as the
  * runtime: dock_poll() drives the role machine, then the bridge sees whether
@@ -1280,6 +1281,60 @@ static void test_jack_priority_and_immediate_sync(void) {
     digest("jack priority and immediate sync", packets);
 }
 
+/* Host work that runs per captured frame or per UART byte must stay off the
+ * file system, and a paused tuner must not restart its capture source. */
+static void test_poll_cost(void) {
+    char path[300];
+    int16_t frame[2];
+
+    /* Inside the 50 ms role interval dock_poll() has no use for the USB owner. */
+    write_state("fm", "off\n0\n");
+    for (int i = 0; i < 3; i++) {       /* a busy host may stall one try past 50 ms */
+        dock_reset();
+        dock_poll();
+        vbus_asks = 0;
+        dock_poll();
+        if (!vbus_asks) break;
+    }
+    if (vbus_asks) fail("dock_poll asked for the USB owner between role polls");
+
+    /* The jack is read with the state files, not once per frame. */
+    snprintf(path, sizeof path, "%s/jack", dir);
+    setenv("PODIUM_JACK_FILE", path, 1);
+    write_state("jack", "1\n");
+    write_state("fm", "on\n98500\n");
+    write_state("fm.pcm", "abcdabcd");
+    write_state("fm-hw/power", "0\n");
+    acc_reset();
+    acc_refresh_now();
+    if (strcmp(acc_source_name(), "fm")) fail("no tuner source with the jack in");
+    write_state("jack", "0\n");
+    if (!acc_capture_frame(frame)) fail("a captured frame re-read the jack file");
+    write_state("jack", "1\n");
+
+    /* After the guard closes a powered-off tuner, it stays closed until power returns. */
+    usleep(1050000);
+    acc_jack_guard();
+    if (*acc_source_name()) fail("the guard left the source of a tuner that is off");
+    acc_refresh_now();
+    for (int i = 0; i < 600; i++) acc_capture_frame(frame);
+    if (*acc_source_name()) fail("the source reopened while the tuner was still off");
+    write_state("fm-hw/power", "1\n");
+    acc_refresh_now();
+    if (strcmp(acc_source_name(), "fm")) fail("the source did not reopen with tuner power");
+    write_state("jack", "0\n");
+    acc_jack_guard();
+    if (*acc_source_name() || acc_capture_active()) fail("the guard missed the pulled plug");
+
+    acc_reset();
+    unsetenv("PODIUM_JACK_FILE");
+    write_state("fm", "off\n0\n");
+    write_state("fm-hw/power", "0\n");
+    snprintf(path, sizeof path, "%s/fm.pcm", dir);
+    unlink(path);
+    digest("poll cost", packets);
+}
+
 int main(void) {
     snprintf(dir, sizeof dir, "/tmp/test-dock-%ld", (long)getpid());
     mkdir(dir, 0700);
@@ -1323,6 +1378,7 @@ int main(void) {
      * presentation to continue. */
     test_car();
     test_jack_priority_and_immediate_sync();
+    test_poll_cost();
 
     /* Anything left over is the accessory talking when it should be silent. */
     {

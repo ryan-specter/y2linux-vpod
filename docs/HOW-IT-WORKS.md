@@ -428,7 +428,50 @@ The iPod lays its music out as short names spread over 50 folders (`F00` to
 iPod's database and sync tools expect, and because one folder with ten thousand
 files is slow on FAT32.
 
-### 5.3 Why no copy is needed
+The database always spells the ending of a track's path in lower case, because
+the iPod software does not start `SONG.MP3`. The file keeps its name, and
+`podium-library` matches paths without regard to case, as FAT does. This is
+checked by host tests only, not yet on a Y2.
+
+### 5.3 A drive a computer has synced
+
+An iPod drive that iTunes, Finder, Apple Devices or a libgpod-based program has
+synced already carries its own library: `iPod_Control/iTunes/iTunesDB` (version
+`0x75` with header `0xf4` on a Classic), `iPod_Control/Artwork/ArtworkDB` with
+its `.ithmb` pictures, `iPod_Control/Device/SysInfo`, `SysInfoExtended` and
+`iPod_Control/iTunes/iTunesPrefs`. Those files belong to the owner's library,
+not to vPod's generated one.
+
+When vPod claims a folder as its store (`--store`, or the Mac app's **Change
+Location**), the chosen folder is the iPod drive and vPod keeps its bookkeeping
+in `.vpod-store` inside it. A native database, artwork, identity files and
+`Play Counts` already on that drive stay where they are; an older
+`.vpod-store/drive` location is still detected through the marker and keeps
+working, with `store_adopt_native` copying the native files into that nested
+drive and removing any stale manifest. `podium-library` recognizes a native
+database and keeps it: songs dropped in `Import` or `Music` are merged into
+the native database and signed with the drive's own `SysInfo` FireWire GUID (a
+`--guid` from the host is only a fallback for a blank drive), while its
+manifest lists only the drive's music tracks for the runtime. Artwork is
+written or preserved on every ingest path, including imports merged into a
+native database. `vdisk.c` maps the real `iPod_Control/Music`, `Games_RO`,
+`Recordings`, `Notes` and `Reprise` paths into the guest's view, so the iPod
+software, artwork and games see the same layout as on the hardware iPod.
+
+A real iPod Classic in disk mode chosen as the drive uses that disk directly,
+so vPod's changes land on the iPod's own disk; tests never write to a real
+iPod and use synthetic drives instead. Pick a dedicated folder or card rather
+than a Music library; `Import` and the bundled RepriseOS **Folder Sync**
+extension add music, and iTunes Wi-Fi sync remains a plan
+(`docs/plan/22-itunes-wifi-sync.md`), not a shipped path.
+
+A freshly made vPod drive gets the same identity files before a computer sees
+it: `podium-library` writes `Device/SysInfo`, `Device/SysInfoExtended` and
+`iTunes/iTunesPrefs` (with disk use enabled) when they are missing or empty and
+signs the generated database for that GUID. An older drive missing them is
+repaired the next time its library is built or the guest starts.
+
+### 5.4 Why no copy is needed
 
 `podium-library` writes two things: the database, and the manifest. The
 manifest maps each short name to the real file. `vdisk.c` then builds the FAT32
@@ -441,14 +484,14 @@ and the music is still there. Delete a track and the next scan notices; it does
 not need a rescan of every file's tags, because the scan's own signature (file
 count, sizes, modification times) is stored and compared.
 
-### 5.4 The tag tree is symlinks, deliberately
+### 5.5 The tag tree is symlinks, deliberately
 
 `--views` writes a tree of absolute **symlinks** — one per track, by artist and
 by genre. A symlink costs a few bytes; the audio does not move. This tree lives
 on `/data` (ext4), not on the card, because FAT32 has no symlinks. That is also
 why every caller passes an explicit views directory instead of assuming one.
 
-### 5.5 Giving each Rockbox build its own settings without copying it
+### 5.6 Giving each Rockbox build its own settings without copying it
 
 Rockbox keeps its programs, themes and settings in `/.rockbox` and expects that
 folder to be its own. Several builds on one disk would fight over it.
@@ -482,7 +525,7 @@ before any guest starts, and refuses to move the entry at all while a guest is
 running, because a running guest remembers the old cluster and would write its
 settings through it into the wrong folder.
 
-### 5.6 The desktop-facing service
+### 5.7 The desktop-facing service
 
 `iridium-library` is a small watcher that keeps the index fresh outside the
 guest: it moves files dropped in `Import` into `iPod_Control/Music`, rebuilds
@@ -490,7 +533,7 @@ the database **in place** (paths preserved, nothing renamed), and refreshes the
 tag views. It never runs while a guest is active — the guest owns the volume
 then — and it takes a directory lock so two rebuilds cannot overlap.
 
-### 5.7 About FUSE
+### 5.8 About FUSE
 
 The library does **not** use FUSE. FUSE is a way to write a filesystem in
 userspace; here the virtual filesystem is built inside the runtime's disk

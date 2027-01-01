@@ -59,8 +59,37 @@ static int peak_between(unsigned from, unsigned to)
     return peak;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--fifo")) {
+        /* A FIFO with no reader yet, then a reader that never drains: the
+         * guest must keep running, and the next reader still gets whole frames. */
+        char path[] = "/tmp/test-clicker-fifo-XXXXXX";
+        int fd = mkstemp(path);
+        assert(fd >= 0);
+        close(fd);
+        unlink(path);
+        assert(mkfifo(path, 0600) == 0);
+        assert(setenv("AUDIO_OUT", path, 1) == 0);
+        int16_t pcm[1024 * 2];
+        for (unsigned i = 0; i < sizeof pcm / sizeof pcm[0]; i++) pcm[i] = 0x1234;
+        alarm(5);                        /* a blocking write would never return */
+        i2s_out(pcm, sizeof pcm);        /* no reader: drop, do not wait */
+        int rd = open(path, O_RDONLY | O_NONBLOCK);
+        assert(rd >= 0);
+        for (int i = 0; i < 512; i++) i2s_out(pcm, sizeof pcm);
+        alarm(0);
+        uint8_t got[8192];
+        ssize_t n = read(rd, got, sizeof got);
+        assert(n > 0 && (n & 3) == 0);
+        for (ssize_t i = 0; i < n; i += 2)
+            assert((int16_t)(got[i] | got[i + 1] << 8) == 0x1234);
+        close(rd);
+        unlink(path);
+        puts("test-clicker fifo: ok");
+        return 0;
+    }
+
     char path[] = "/tmp/test-clicker-XXXXXX";
     int fd = mkstemp(path);
     assert(fd >= 0);

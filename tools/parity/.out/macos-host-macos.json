@@ -1,0 +1,20 @@
+{
+  "check": "macos-host",
+  "host": "macos",
+  "status": "fail",
+  "detail": "test-macos-host.sh exit 1: 12. Checking the toolbar firmware-name drag handle (click vs drag)... error: input file '/Users/ryan/Documents/GitHub/vpod-port/platform/macos/Sources/VpodMac/VpodPlay.swift' was modified during the build error: input file '/Users/ryan/Documents/GitHub/vpod-port/platform/macos/Sources/VpodMac/VpodPlay.swift' was modified during the build ",
+  "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log",
+  "at": "2027-01-01T04:09:59Z",
+  "rows": {
+    "wheel": {
+      "status": "pass",
+      "detail": "macOS host suite step 8 (trackpad wheel / touch wheel) passed before a later failure",
+      "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log"
+    },
+    "buttons": {
+      "status": "pass",
+      "detail": "macOS host suite step 8 (multi-finger button combos) passed before a later failure",
+      "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log"
+    }
+  }
+}

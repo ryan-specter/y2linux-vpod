@@ -1,0 +1,12 @@
+{
+  "wheel": {
+    "status": "pass",
+    "detail": "macOS host suite step 8 (trackpad wheel / touch wheel) passed before a later failure",
+    "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log"
+  },
+  "buttons": {
+    "status": "pass",
+    "detail": "macOS host suite step 8 (multi-finger button combos) passed before a later failure",
+    "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log"
+  }
+}

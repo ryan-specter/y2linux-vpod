@@ -847,6 +847,14 @@ fm_rds_clear_hw() {
         rm -f "$FM_RDS_FILE" 2>/dev/null || :
 }
 
+# Record the calling background subshell's own pid in file $1. Inside ( ... ) &
+# $$ is still the pid of the podium-radio-ctl call that started it, so a later
+# kill of that number missed the worker and could hit an unrelated process.
+# The worker writes it itself so that a quick exit cannot leave a stale file.
+fm_rds_pid_self() {
+    echo "$(exec sh -c 'echo $PPID')" > "$1" 2>/dev/null || :
+}
+
 # Follow the kernel MT6627 decoder's root-only "rds" attribute (pi=, ps=, rt=)
 # while the tuner is on. Hardware RDS wins over the online lookup; when the
 # attribute or its PS/RT is absent, the online lookup path keeps the file.
@@ -858,7 +866,7 @@ fm_rds_hw_watch_bg() {
     fi
     mkdir -p "${FM_RDS_HW_PID%/*}" 2>/dev/null || :
     (
-        echo $$ > "$FM_RDS_HW_PID" 2>/dev/null || :
+        fm_rds_pid_self "$FM_RDS_HW_PID"
         last=
         while [ "$(cat "$FM_SYSFS/power" 2>/dev/null | tr -d ' \r\n')" = 1 ]; do
             hwkhz=$(cat "$FM_SYSFS/frequency" 2>/dev/null | tr -d ' \r\n') || hwkhz=
@@ -896,7 +904,7 @@ fm_rds_lookup_bg() {
     fi
     mkdir -p "${FM_RDS_PID%/*}" 2>/dev/null || :
     (
-        echo $$ > "$FM_RDS_PID" 2>/dev/null || :
+        fm_rds_pid_self "$FM_RDS_PID"
         fm_rds_lookup "$khz" >/dev/null 2>&1 || :
         rm -f "$FM_RDS_PID" 2>/dev/null || :
     ) </dev/null >/dev/null 2>&1 &
@@ -905,7 +913,7 @@ fm_rds_lookup_bg() {
 # Power the tuner down and stop its RDS watchers. The 3.5 mm plug is the
 # Radio Remote's antenna: unplugging it stops the radio, as on the iPod.
 fm_power_down() {
-    local old line card dev d pid cmd
+    local old line card dev pid cmd
     if [ -r "$FM_RDS_HW_PID" ]; then
         old=$(cat "$FM_RDS_HW_PID" 2>/dev/null) || old=
         case "$old" in [0-9]*) kill "$old" 2>/dev/null || : ;; esac
@@ -919,16 +927,14 @@ fm_power_down() {
     [ -e "$FM_SYSFS/power" ] && printf '0\n' > "$FM_SYSFS/power" 2>/dev/null || :
     # Stop any leftover capture of the FM tuner (a killed player or relay can
     # leave arecord running); its aplay then sees end of input. Only the FM
-    # Capture PCM is matched, never the microphone.
+    # Capture PCM is matched, never the microphone. pidof finds the candidates
+    # in one pass: a tr per /proc entry held the guest for every pause.
     line=$(arecord -l 2>/dev/null | grep 'FM Capture' | head -n 1) || :
     card=$(printf '%s\n' "$line" | sed -n 's/^card \([0-9][0-9]*\).*/\1/p')
     dev=$(printf '%s\n' "$line" | sed -n 's/.*device \([0-9][0-9]*\):.*/\1/p')
     if [ -n "$card" ] && [ -n "$dev" ]; then
-        for d in /proc/[0-9]*; do
-            pid=${d#/proc/}
-            [ "$pid" != "$$" ] || continue
-            [ -r "$d/cmdline" ] || continue
-            cmd=$({ tr '\0' ' ' < "$d/cmdline"; } 2>/dev/null) || continue
+        for pid in $(pidof arecord 2>/dev/null); do
+            cmd=$({ tr '\0' ' ' < "/proc/$pid/cmdline"; } 2>/dev/null) || continue
             case "$cmd" in
             arecord*"plughw:$card,$dev"*|arecord*"hw:$card,$dev"*)
                 kill "$pid" 2>/dev/null || : ;;

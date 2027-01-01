@@ -141,6 +141,8 @@ h2 + .big, h1 + .big { margin-top: clamp(1.4rem, 2.6vw, 2.6rem); }
 .frame { display: grid; gap: .9rem; }
 .frame img, .shot { width: 100%; aspect-ratio: 4 / 3; image-rendering: auto; border: clamp(8px, 1.1vw, 16px) solid var(--ink); border-radius: clamp(14px, 1.8vw, 26px); background: var(--ink); }
 .frame.photo img { image-rendering: auto; aspect-ratio: auto; }
+/* App-window captures keep their own shape, at a width that fits beside the words. */
+.app { width: min(100%, 20rem); }
 [data-poster="night"] .frame img { border-color: var(--paper); }
 figcaption { font-size: 1.05rem; line-height: 1.35; max-width: 34em; }
 .strip { display: grid; grid-auto-flow: column; grid-auto-columns: min(78vw, 23rem); gap: clamp(1rem, 2vw, 2rem); overflow-x: auto; scroll-snap-type: x proximity; padding: .5rem var(--gutter) 1.5rem; margin-inline: calc(var(--gutter) * -1); list-style: none; scrollbar-color: var(--label) transparent; scrollbar-width: thin; }
@@ -448,3 +450,42 @@ mark { white-space: nowrap; background: var(--on); color: var(--poster); padding
   .ext:not(.ourown):not(.lyrics) .extshot { border-color: #f2f4f7; background: #000; }
   .ext:not(.ourown):not(.lyrics) .extnote { background: rgb(255 255 255 / .1); }
 }
+
+/* Get it buttons, the download row and the Android phone mockup, added 31 December 2026 */
+.get-row { display: flex; flex-wrap: wrap; gap: .7rem; align-items: center; margin-top: 1.9rem; }
+.big + .get-row { margin-top: 1.9rem; }
+.get-row .go { min-height: 3.2rem; padding: .74rem 1.5rem; font-size: 1.12rem; }
+.get-row .go.alt { background: transparent; color: var(--on); border: 2px solid currentColor; padding: calc(.74rem - 2px) calc(1.5rem - 2px); }
+.get-row .go.soon { background: transparent; color: var(--on); border: 2px solid currentColor; padding: calc(.74rem - 2px) calc(1.5rem - 2px); cursor: default; }
+@media (hover: hover) and (pointer: fine) { .get-row .go.alt:hover { text-decoration: underline; } }
+.get-files { margin-top: 1rem; font-size: 1.02rem; line-height: 1.6; max-width: 44em; opacity: .92; }
+.get-files a { overflow-wrap: anywhere; }
+
+/* The Android phone mockup beside the Y2 on the vPod page: a drawn frame around the app's own capture (1080 x 2340). */
+.phone-stage { container-type: inline-size; display: grid; gap: 1.1rem; justify-items: center; }
+.phone-pair { display: flex; align-items: flex-end; justify-content: center; width: 100%; }
+.phone-pair .player { --w: 44cqw; margin: 0; flex: none; }
+.phone { width: min(100%, 16rem); container-type: inline-size; flex: none; }
+.phone-pair .phone { width: 29cqw; margin: 0 0 2% -3cqw; }
+.phone-device { position: relative; aspect-ratio: 1080 / 2340; padding: 1.7% 1.5%; border-radius: 13cqw;
+  background: linear-gradient(150deg, #3d4046 0%, #17181b 16%, #2d2f34 38%, #0f1012 60%, #25272b 82%, #0b0b0d 100%);
+  box-shadow: inset 0 0 0 .12cqw rgb(255 255 255 / .18), 0 0 0 1px rgb(11 11 13 / .5), 0 1.2cqw 2.6cqw -.8cqw rgb(11 11 13 / .55); }
+.phone-glass { position: relative; height: 100%; border-radius: 11.6cqw; overflow: hidden; background: #f2f3f5; }
+.phone-glass img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.phone-punch { position: absolute; top: 2.2%; left: 50%; width: 3.4%; aspect-ratio: 1; border-radius: 50%; background: #050506; transform: translateX(-50%); }
+.phone-cap { font-size: 1.02rem; line-height: 1.42; max-width: 31rem; opacity: .84; }
+@media (max-width: 55.99rem) {
+  .phone-stage { container-type: normal; }
+  .phone-pair { flex-wrap: wrap; gap: 1.6rem; }
+  .phone-pair .player { --w: min(66vw, 19rem); }
+  .phone-pair .phone { width: min(100%, 16rem); margin: 0; }
+}
+
+/* Footer: Get vPod for your computer */
+.end-get { border-top: 1px solid color-mix(in srgb, var(--paper) 18%, transparent); padding-top: 1.4rem; display: grid; gap: .8rem; }
+.end-get h2 { font-size: 1.35rem; letter-spacing: -.02em; margin: 0; }
+.end-get .get-row { margin-top: 0; }
+.end-get .go { display: inline-flex; align-items: baseline; gap: .5em; background: var(--paper); color: var(--ink); }
+.end-get .go small { font-weight: 400; font-size: .86em; opacity: .75; }
+.end-get .small { color: var(--mist); }
+.end-get .small a { color: var(--paper); }

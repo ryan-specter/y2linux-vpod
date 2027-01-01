@@ -1,0 +1,22 @@
+{
+  "boot": {
+    "status": "fail",
+    "detail": "test-classic-ui: fail (exit status 1)",
+    "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-classic-ui.log"
+  },
+  "save-restore": {
+    "status": "fail",
+    "detail": "test-snapshot-guard: fail (exit status 1)",
+    "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-snapshot-guard.log"
+  },
+  "wheel": {
+    "status": "pass",
+    "detail": "test-wheel-pad: pass",
+    "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-wheel-pad.log"
+  },
+  "video": {
+    "status": "fail",
+    "detail": "test-video-yuv=pass; test-video-mode=pass; test-video-find=fail; test-video-pace=pass",
+    "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-yuv.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-mode.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-find.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-pace.log"
+  }
+}

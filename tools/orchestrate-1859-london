@@ -1,0 +1,106 @@
+#!/bin/sh
+# One-shot Antigravity wake at 18:59 Europe/London with the queued resume prompt.
+#
+# Usage:
+#   tools/orchestrate-1859-london --install   # daily 18:59 LaunchAgent
+#   tools/orchestrate-1859-london --run
+#   tools/orchestrate-1859-london --remove
+#   tools/orchestrate-1859-london --dry-run
+set -eu
+
+LABEL=com.freebuff.orchestrate-1859-london
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LOG=/tmp/orchestrate-1859-london.log
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+PROMPT_FILE="$ROOT/comms/20261225T1859Z-grok-to-antigravity-resume-proof.md"
+CLICK_X=1400
+CLICK_Y=834
+
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+
+ACTION=${1:-}
+case "$ACTION" in
+--install|--run|--remove|--dry-run|--help|-h) ;;
+*) usage ;;
+esac
+
+build_prompt() {
+	if [ ! -f "$PROMPT_FILE" ]; then
+		echo "missing queued prompt: $PROMPT_FILE" >&2
+		exit 1
+	fi
+	cat "$PROMPT_FILE"
+	printf '\n--- fired %s ---\n' "$(TZ=Europe/London date '+%Y-%m-%d %H:%M %Z')"
+}
+
+paste_antigravity() {
+	osascript <<OSA || return 1
+tell application "Antigravity" to activate
+delay 1.5
+tell application "System Events"
+  tell process "Antigravity"
+    set frontmost to true
+    delay 0.5
+    click at {$CLICK_X, $CLICK_Y}
+    delay 0.4
+    keystroke "v" using command down
+    delay 0.8
+    key code 36
+  end tell
+end tell
+OSA
+}
+
+run_worker() {
+	mkdir -p "$(dirname "$LOG")"
+	build_prompt | tee "$ROOT/firmware/.cache/orchestrate-1859-prompt.txt"
+	pbcopy < "$ROOT/firmware/.cache/orchestrate-1859-prompt.txt"
+	{
+		echo "=== $(date -u '+%Y-%m-%dT%H:%M:%SZ') orchestrate-1859 start ==="
+		open -a /Applications/Antigravity.app || open -a Antigravity || true
+		if paste_antigravity; then
+			echo "Antigravity: pasted at $CLICK_X,$CLICK_Y"
+		else
+			echo "Antigravity: paste failed — prompt on clipboard and $ROOT/firmware/.cache/orchestrate-1859-prompt.txt"
+		fi
+		echo "=== done ==="
+	} >>"$LOG" 2>&1
+}
+
+install_plist() {
+	WRAPPER="$ROOT/tools/orchestrate-1859-london"
+	chmod +x "$WRAPPER" 2>/dev/null || true
+	cat >"$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array><string>$WRAPPER</string><string>--run</string></array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>18</integer>
+    <key>Minute</key><integer>59</integer>
+  </dict>
+  <key>StandardOutPath</key><string>$LOG</string>
+  <key>StandardErrorPath</key><string>$LOG</string>
+</dict>
+</plist>
+EOF
+	launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+	launchctl bootstrap "gui/$(id -u)" "$PLIST"
+	echo "installed $PLIST for daily 18:59 Europe/London; log $LOG"
+}
+
+case "$ACTION" in
+--install) install_plist ;;
+--run) run_worker ;;
+--dry-run) build_prompt ;;
+--remove)
+	launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+	rm -f "$PLIST"
+	echo "removed $LABEL"
+	;;
+--help|-h) usage ;;
+esac

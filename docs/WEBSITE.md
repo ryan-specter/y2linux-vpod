@@ -36,12 +36,15 @@ a caption that pictures can look softer on everyday phones and computers than th
 |---|---|
 | Words or pictures of the first page | `tools/site/home.html` |
 | Words or pictures of any other page | `tools/site/pages.py` |
+| The Click Wheel Games Preservation Project archive (`games/clickwheel/`) | `tools/site/clickwheel.py`, built from `games/clickwheel-games/metadata.json` written by `tools/games-assets` |
 | Every button, every menu, everyday tasks, troubleshooting | `tools/site/guides.py` |
 | The links on top and at the end | `tools/site/gen.py` |
 | What works, what doesn't, known problems | one row in `tools/site/progress.tsv` |
 | Colours, type, layout | `www/shared/poster.css` |
 | The wheel | `www/shared/wheel.js`, `www/assets/wheel/walk.js` |
 | The silver player | `tools/site/y2.py` makes `www/assets/y2.webp`; `y2()` in `tools/site/pages.py` puts a screen into it |
+| Download buttons and where the builds live | `get_buttons()`, `get_footer()`, `RELEASE_TAG`, `RELEASE_URL`, `RELEASE_FILE`, `GET_BUILDS` and `WEB_PORT_URL` at the top of `tools/site/gen.py`; `www/shared/get.js` swaps "Get it" to the visitor's platform |
+| The Android phone mockup | `phone()` and `phone_stage()` in `tools/site/pages.py`, `www/assets/app-android-main.png`, and the `.phone*` rules at the end of `www/shared/poster.css` |
 
 After adding or changing a screenshot, run `python3 tools/site/optimize-images.py` first: it writes a `.webp` copy beside the PNG, and `gen.py` links the copy.
 Then run `python3 tools/site/gen.py` and `tools/site-check`, look at the pages at 1280 and 390
@@ -120,6 +123,30 @@ is lost.
   Beside each screenshot PNG of 200 pixels or wider `tools/site/optimize-images.py` writes a WebP copy at
   quality 75; `gen.py` uses that copy in the page, adds `decoding="async"` to every image and
   `loading="lazy"` to images below the fold. The first two images and the main player stay eager.
+  The per-platform pages under `vpod/` may also show captures of the host apps themselves, taken from the
+  built apps by the lanes that made them: they keep their own shape at their own width (class
+  `frame photo app`), and the footer says pictures of the apps are shown as the apps drew them.
+- Download buttons: `get_buttons()` (top of `tools/site/gen.py`) puts the CTA on the vPod page hero,
+  every `vpod/*` per-platform page and the home page preview section: **Get it** (which
+  `www/shared/get.js` turns into **Get it for macOS / Windows / Linux / Android** from
+  `navigator.userAgentData.platform`, `navigator.platform`, `maxTouchPoints` and the user agent,
+  pointing at the asset in `GET_BUILDS`), **Download Preview** (the 0.9.0 preview release), **Use On
+  Web** (kept as soon until `WEB_PORT_URL` is set to the public browser port) and a **Download by
+  platform** line with the explicit named files (macOS `.dmg`, Windows `.zip`, Linux `.tar.gz`,
+  Android `.apk`) so every computer can download without relying on detection. A platform with no
+  build of its own (iOS today) and unknown or unsupported browsers keep **Get it** and lead to the
+  preview release. `end()` adds the same CTA to the footer of every page (`get_footer()`): one button
+  per platform with its asset name, plus the release page. The asset URLs, the release URL, the tag
+  and `WEB_PORT_URL` live only at the top of `tools/site/gen.py`; changing the tag there moves every
+  button.
+- The Android phone on `/vpod/` is a CSS mockup frame (1080 x 2340) around `www/assets/app-android-main.png`,
+  a real capture of the vPod Android app. The caption says plainly that the frame is a drawn mockup
+  and the screen is the app's own capture. The iOS page uses the guest's Now Playing capture.
+- `/vpod/web/` says only what the browser build is meant to be: vPod in the browser as WebAssembly
+  with nothing to install, the File System Access API for a local drive folder, streaming the pieces
+  it needs, a vPod / vPod Play switcher with vPod as the default landing, and donation buttons.
+  It says plainly that the build is in development and has no public page yet; add verified facts
+  only when the web lane reports them.
 - No address, password, file path or owner's name in a picture or on a page. Ryan Specter is named
   as the developer.
 - `/credits/` says who made what we stand on and agrees with `licenses/THIRD-PARTY.md`. Nobody
@@ -152,5 +179,5 @@ without proof, with a missing or uncommitted note, or with a claim its proof doe
 
 ## Firmware lists
 
-Every list of iPod Classic firmwares for the Innioasis Y2 puts the Rockbox forks (PodBox and RockPod) at the top, then RepriseOS (recommended), Rockbox (recommended), iPod classic, and Iridium Full at the bottom for developers and tinkerers. Each list says that these are iPod Classic firmwares available to install on a Y2 and that the project is for running your choice of iPod Classic firmware. The Rockbox page and the Rockbox mini-site say that Rockbox is the most feature-complete and stable Rockbox port for the Y2 because it runs the stable iPod Classic Rockbox firmware.
+Every list of iPod Classic firmwares for the Innioasis Y2 puts RepriseOS (recommended) first, then Rockbox (recommended), then the Rockbox forks (PodBox and RockPod), iPod classic, and Iridium Full at the bottom for developers and tinkerers. RepriseOS and Rockbox sit at the top of every list they appear in, including the footer and the home page's firmware wall. Each list says that these are iPod Classic firmwares available to install on a Y2 and that the project is for running your choice of iPod Classic firmware. The Rockbox page and the Rockbox mini-site say that Rockbox is the most feature-complete and stable Rockbox port for the Y2 because it runs the stable iPod Classic Rockbox firmware.
 - Prices on `/cost/` are illustrative hardcoded examples gathered on 23 December 2026. Update them in `tools/site/pages.py`; do not add em or en dashes to generated pages.

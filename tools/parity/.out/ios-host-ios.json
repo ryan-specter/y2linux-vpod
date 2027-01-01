@@ -1,0 +1,20 @@
+{
+  "check": "ios-host",
+  "host": "ios",
+  "status": "skip",
+  "detail": "platform/ios branch checkout lacks build.sh test-battery.sh test-notices.sh test-storage.sh build.sh test-ios-boot.sh (uncommitted in another lane's worktree .cache/wt-ios); 1 test step(s) ran",
+  "evidence": "tools/parity/.out/evidence/ios-host-ios/summary.log",
+  "at": "2027-01-01T04:10:55Z",
+  "rows": {
+    "wheel": {
+      "status": "pass",
+      "detail": "test-ios-model PASS: capacitive wheel model, @xx bytes, lift/reposition, floating overlay (host side)",
+      "evidence": "tools/parity/.out/evidence/ios-host-ios/test-ios-model.log"
+    },
+    "boot": {
+      "status": "skip",
+      "detail": "test-ios-boot.sh is not present on the platform/ios branch checkout (uncommitted in another lane's worktree .cache/wt-ios)",
+      "evidence": "tools/parity/.out/evidence/ios-host-ios/summary.log"
+    }
+  }
+}

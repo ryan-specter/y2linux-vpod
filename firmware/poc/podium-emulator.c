@@ -81,6 +81,7 @@
 #include "podium-ui-font.h"
 #include "snapshot_guard.h"
 #include "wedge_guard.h"
+#include "../runner/vpod-store.h"
 
 #define SOURCE_WIDTH 320
 #define SOURCE_HEIGHT 240
@@ -502,23 +503,29 @@ static int drive_path(char *out, size_t size)
     return 0;
 }
 
-/* The folder-drive root: the card's own file system root, presented to the
- * guest as a FAT32 volume built from it (vdisk.c), so the card needs no vPod
- * partition and its existing contents stay in place. Usable only when it is a
- * writable directory that is a mount point of its own file system (not a
- * plain folder on the rootfs). PODIUM_CARD overrides the default /media/sd,
- * PODIUM_FOLDER_DRIVE=0 disables folder mode, and an explicit disk image or
- * folder disk keeps the old path. */
+/* The folder-drive root: a protected vPod store inside the card's own file
+ * system, presented to the guest as a FAT32 volume built from it (vdisk.c),
+ * so the card needs no vPod partition and existing files stay in place.
+ * Only <card>/.vpod-store is writable; media elsewhere on the card is read
+ * only. Usable only when the card is a writable mount point of its own file
+ * system (not a plain folder on the rootfs). PODIUM_CARD overrides /media/sd.
+ * Off unless PODIUM_FOLDER_DRIVE=1 (or on, yes, true): a normal card mounts
+ * its small shared partition at /media/sd beside the vPod drive, and taking
+ * that folder would hide the owner's library and skip the drive preparation
+ * and the USB export guard. An explicit disk image or folder disk keeps the
+ * old path. Returns 1 with the root in out, otherwise 0. */
 static int card_folder_drive(char *out, size_t size)
 {
-    const char *off = getenv("PODIUM_FOLDER_DRIVE");
+    const char *on = getenv("PODIUM_FOLDER_DRIVE");
     const char *card;
     struct stat st, parent;
     struct statvfs vfs;
     char parent_path[PATH_MAX];
 
-    if (off && (!strcmp(off, "0") || !strcasecmp(off, "off") ||
-                !strcasecmp(off, "no") || !strcasecmp(off, "false")))
+    /* shortcut: opt-in only, reconsider the default once the folder drive
+     * has passed real iTunes and Finder sync tests on a player. */
+    if (!on || (strcmp(on, "1") && strcasecmp(on, "on") &&
+                strcasecmp(on, "yes") && strcasecmp(on, "true")))
         return 0;
     if (getenv("PODIUM_DISK_IMAGE") || getenv("PODIUM_DISK"))
         return 0;
@@ -535,7 +542,10 @@ static int card_folder_drive(char *out, size_t size)
             (int)sizeof(parent_path) ||
         stat(parent_path, &parent) != 0 || st.st_dev == parent.st_dev)
         return 0;                       /* not a mount point of its own volume */
-    snprintf(out, size, "%s", card);
+    /* Never hand the card root to VDISK: only the marked store can receive
+     * guest writes and deletes. Existing files and the card's root stay. */
+    if (store_claim(card, out, size) != 0)
+        return 0;
     return 1;
 }
 
@@ -5056,7 +5066,7 @@ static int runner_start(struct runtime *runtime, struct panel *panel)
     if (!folder_drive && prepare_drive_before_guest() != 0)
         return -1;
     if (folder_drive)
-        logline("storage: using the card folder %s as the drive", folder_root);
+        logline("storage: using the protected store %s on the card as the drive", folder_root);
 
     /* A Mac's Disk Utility writes an Apple Partition Map with the map and
      * HFS+ data volume, but retailOS also looks for the Apple_MDFW firmware
@@ -5367,6 +5377,14 @@ static int runner_start(struct runtime *runtime, struct panel *panel)
         setenv("RUNNER_TMP", runtime->tmp, 1);
         if (!image) {
             setenv("VDISK", folder_disk, 1);
+            /* The older folder disks (the Mac-format view, the fallback
+             * folder) keep their 512-byte layout and the write overlay:
+             * live writes would go to a read-only mount or to the
+             * provisioning copy, and bypass VDISK_OVERLAY. */
+            if (!folder_drive) {
+                setenv("VDISK_READONLY", "1", 0);
+                setenv("VDISK_SECTOR_SIZE", "512", 0);
+            }
             /* The builder rewrites this folder's iTunesDB, so it must run
              * before the snapshot comparison, not after it. */
             library_update(folder_disk);

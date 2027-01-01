@@ -422,6 +422,26 @@ assert not os.path.exists(vault + "/only.m4a")
 run(disk)
 assert os.path.isfile(vault + "/only.m4a") and os.path.isfile(vault + "/red.m4a")
 print("no extra YouTube Music copies when opted out, and back on again")
+
+# 10. The iPod plays only endings in lower case. The file keeps its name, and
+# its cover is found in both kinds of library and kept by a hurried run.
+for name in ("upper-own", "upper-synced"):
+    disk = fresh(name)
+    if name == "upper-synced":
+        write_finder_db(disk + "/iPod_Control/iTunes/iTunesDB", signer, [
+            (200 + i, 0x2000000000000010 + i, "Finder Song %d" % i, "Artist", "Album",
+             ":iPod_Control:Music:F00:AB%d.m4a" % i, 7, 3800000000, 80, 0) for i in range(3)])
+    loud = disk + "/Music/YTMusic/LOUD.MP3"
+    mp3(loud, "Loud", png(20, 20, (0, 0, 200)))
+    run(disk)
+    assert "LOUD.MP3" in os.listdir(disk + "/Music/YTMusic")
+    songs, _ = library(disk)
+    assert YT + "LOUD.mp3" in songs, list(songs)
+    pic = shows(disk, songs[YT + "LOUD.mp3"], (0, 0, 200))
+    if name == "upper-own":
+        assert run(disk, "podium-library-hurry", ("--force",))
+        assert shows(disk, library(disk)[0][YT + "LOUD.mp3"], (0, 0, 200)) == pic
+print("upper-case endings are listed in lower case, with their covers")
 PY
 cat > "$tmp/red.b64" <<'B64'
 /9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4p

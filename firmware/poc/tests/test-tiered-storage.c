@@ -57,6 +57,7 @@ void mach_backlight(int level) { (void)level; }
 void mach_volume(uint32_t l, uint32_t r) { (void)l; (void)r; }
 void mach_click(void) {}
 void mach_click_host(void) {}
+void mach_click_tone(uint32_t hz, uint32_t dur_ms) { (void)hz; (void)dur_ms; }
 void mach_request_poweroff(void) {}
 void mach_request_reboot(void) {}
 void mach_key_log_present(void) {}

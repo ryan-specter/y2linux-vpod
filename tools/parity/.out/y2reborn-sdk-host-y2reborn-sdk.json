@@ -1,0 +1,8 @@
+{
+  "check": "y2reborn-sdk-host",
+  "host": "y2reborn-sdk",
+  "status": "pass",
+  "detail": "test-y2reborn-sdk.sh PASS (SDK package/contract only; no device attached, feature rows need device checks)",
+  "evidence": "tools/parity/.out/evidence/y2reborn-sdk-host-y2reborn-sdk/test-y2reborn-sdk.log",
+  "at": "2027-01-01T04:10:56Z"
+}

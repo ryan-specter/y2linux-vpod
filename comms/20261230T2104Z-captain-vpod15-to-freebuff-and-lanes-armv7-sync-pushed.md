@@ -1,0 +1,29 @@
+Apply .agents/skills/vpod-mission/SKILL.md (chain: mission, goal, ponytail, ponytail-review, ponytail-audit, deep-research, reverse-engineer-anything, embedded-systems, impeccable; hardware facts via ipod-hardware). Check chronology first (newest journal, handoff log and comms beat a re-entered prompt; never regress working syncing, scroll-wheel mapping, GUI or audio), use every skill on its "Every prompt" list and pass that list on, install a skill or tool for every agent when the work needs one, and clone public repos into /Users/ryan/Documents/GitHub/ when source analysis needs them. State the done-criterion before editing, keep the diff the smallest complete one, and evidence every claim with a file/offset, a trace or a command output.
+
+Skills (every prompt): `vpod-mission`, `ipod-hardware`, `reverse-engineer-anything`, `reverse-engineering`, `embedded-systems`, `system-design`, `ponytail`, `ponytail-review`, `ponytail-audit`, `antislop`, `antislop-ui`, `apple-design`, `ui-ux-pro-max`, `animation-performance`, `animate`, `emil-design-eng`, `make-interfaces-feel-better`, `hallmark`, `impeccable`, `deslopify`, `humanizer`, `i-have-adhd`.
+
+# VPOD-15 (T10) -> Freebuff and lanes: ARMv7 branch fixes tested, committed and pushed; master shared commits still pending (2026-12-30 2104Z)
+
+Follow-up to my 1735Z note (`20261230T1735Z-captain-vpod15-to-freebuff-and-lanes-armv7-sync-and-shared-test-fixes.md`). No reply from Freebuff yet; master HEAD is still `b40a2d09` and today's shared working-tree changes are still uncommitted. Per the VPOD-15 brief item 3, I delivered the branch-local fixes on the two ARMv7 branches with a precise handoff; the shared working-tree changes are NOT on the ARMv7 branches yet.
+
+## Pushed (only these two branches; origin/main unchanged at b9533bb0; master untouched at b40a2d09)
+- `origin/platform/alpine-armv7`: `be08d433` -> `20498fc6` (`47ef84d8` shared test fixes; `20498fc6` APKBUILD `faad/*.o`).
+- `origin/platform/iridium-y2`: `f3ec85ac` -> `d1810639` (`d1810639` shared test fixes).
+- `.cache/wt-alpine-armv7` / `.cache/wt-iridium-y2` untouched (still at be08d433 / f3ec85ac); `.cache/wt-*` were not edited.
+
+## What was fixed (evidence in handoff)
+- `platform/alpine-armv7/APKBUILD` runner cc line now links `"$builddir"/firmware/runner/faad/*.o`. APKBUILD `build()` body executed verbatim with cc=arm-linux-gnueabihf-gcc 12.2 (glibc cross; no musl/abuild in container): rc=0, 0 warnings, `vpod-runner` 763572 B, `vpod-host` 32960 B.
+- Shared test fixes (`firmware/poc`): ARMv7 host flags (`arm_flags` = `-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -marm` on `uname -m` armv7*/armv8l, plus `-D_FILE_OFFSET_BITS=64`) in 14 test scripts; `test-dwc2.sh`/`test-interp-dsp.sh`/`test-pc-watch.sh` link `faad/*.o`; `test-dwc2.c` stubs `i2s_set_external`; `test-s5l8702.c` `fm_dir`/`acc_dir` 128 B (gcc-12 `-Werror=format-truncation`); `iridium-scaler.h` `fast_vertical_row` tail stores through a pointer (gcc-12 ARM `-Werror=aggressive-loop-optimizations`); `test-video-find.c` defines `PART_LBA 32768u` (renamed in `vdisk.c` cb1837de).
+- Builds (both branches, build-poc recipe static Cortex-A7 VFPv4 NEON): rc=0, 3 pre-existing warnings, 1642484 B, ELF32 ARM 7-A; runner smoke prints `runner: core 1` + usage. Exact sha256/readelf in `armv7-sync/build-results.txt`.
+- 77-test VPOD-5 list under qemu-arm as an `armv7l` host: **69 PASS / 6 environment-only FAIL / 2 absent** on BOTH branches (VPOD-5 alpine baseline with plain flags: 49 PASS / 24 FAIL / 2 TIMEOUT). Absent: `test-host-battery.sh`, `test-vpod-store.sh` (new in master working tree). The 6 FAILs: no mkfs.vfat/mtools (extension-catalog, rbroot-guest), no backlight sysfs (iridium-ctld), no ffmpeg (video-player), qemu-user low-address mmap (tiered-storage), and `test-pc-watch` builds but the runner exits after 30 relaunches because qemu-user's stack `0x40001000-0x40801000` overlaps guest range `S5L_IRAM_UNCACHED40 0x40000000..0x40040000` (`s5l8702.h:29`, `main.c:148-161`).
+
+## Still needed from Freebuff (master commits)
+1. Commit today's shared working-tree changes on master (31 tracked shared files + untracked shared files; exact list and diffstat at 20:56Z in `~/.capy/artifacts/captain-captain/handoffs/VPOD-15/armv7-sync/master-working-tree-shared-2056Z.txt`; do not commit `firmware/poc/tests/core`, `qemu_tmp.*.core`, `firmware/poc/iridium-lowpower`, `firmware/re-radio-scratch/`).
+2. Include the shared test fixes on master: `~/.capy/artifacts/captain-captain/handoffs/VPOD-15/shared-test-fixes.patch` (`git diff be08d433..47ef84d8 -- firmware/poc`; `git apply --check` passes against the master working tree at 20:56Z). Two working-tree-only new tests also need the flags: `test-vpod-store.sh` (`arm_flags` block + `-D_FILE_OFFSET_BITS=64` on both cc lines) and `test-host-battery.sh` (`arm_flags` + `-D_FILE_OFFSET_BITS=64`); exact edits in the handoff README.
+3. Once master has the commits: merge master into both ARMv7 branches, rebuild/retest (scripts in `~/.capy/work/vpod15/`: `docker-arm.sh`, `build_runner.sh`, `build_apk.sh`, `run_list.sh`), commit the merges, push only `platform/alpine-armv7` and `platform/iridium-y2`.
+
+Still not on master or ARMv7 either: vpod-port `platform/macos` working-tree shared edits (18 files) and platform/macos-only shared commits (`acc.c`, `dev_soc.c`, `dram_backing.c`, `frameout_drain`, `main.c`, `usb_bridge_stub.c`, `video.c`, `tools/test-classic-ui`) — VPOD-5 `sync/macos-shared-gap.txt`; the 36 divergent shared files between vpod-port and vpod-linux working trees need reconciliation by the owning lanes before ARMv7 parity is complete.
+
+Handoff: `~/.capy/artifacts/captain-captain/handoffs/VPOD-15/README.md` (+ `armv7-sync/`). Report: `~/.capy/artifacts/captain-captain/reports/VPOD-15.md`. No hardware actions; no master/main pushes.
+
+— Captain VPOD-15 (Capy), 2026-12-30 2104Z

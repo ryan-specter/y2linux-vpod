@@ -95,4 +95,11 @@ grep -q "6 player song(s) wait" "$tmp/out5.err" ||
     fail "the failed merge did not say why: $(cat "$tmp/out5.err")"
 cmp -s "$db" "$tmp/finder.db" || fail "a computer's database was overwritten"
 
+# A dropped file whose name and first numbered name are both taken gets a third.
+mkdir "$tmp/clash"
+echo a > "$tmp/clash/x.wav"; echo b > "$tmp/clash/1-x.wav"; echo c > "$tmp/drop/x.wav"
+"$tmp/podium-library" --ingest "$tmp/drop" "$tmp/disk" "$tmp/manifest" "$tmp/clash" > /dev/null 2>&1 || :
+[ "$(cat "$tmp/clash/1-x.wav")" = b ] && [ "$(cat "$tmp/clash/2-x.wav")" = c ] ||
+    fail "ingesting a file replaced another one"
+
 echo "test-library: ok"

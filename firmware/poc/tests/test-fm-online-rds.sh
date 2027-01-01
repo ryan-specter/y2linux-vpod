@@ -23,7 +23,7 @@ printf '95100\n' > "$tmp/fm/frequency"
 
 "$PY" - "$tmp/port" <<'PY' &
 import json, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as HTTPServer
 from urllib.parse import parse_qs, urlparse
 
 class H(BaseHTTPRequestHandler):
@@ -38,6 +38,11 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(body)
+        elif u.path == "/slow":
+            import time
+            time.sleep(2.5)
+            self.send_response(404)
+            self.end_headers()
         elif u.path == "/geosearch":
             nm = qs.get("name", [""])[0]
             if nm == "london":
@@ -106,11 +111,12 @@ run_ctl() {
     PODIUM_FM_LOCATION_FILE="$tmp/fm-location" \
     PODIUM_FM_GEO_CACHE="$tmp/fm-geo.tsv" \
     PODIUM_FM_RDS_PID="$tmp/run/fm-rds.pid" \
+    PODIUM_FM_RDS_HW_PID="$tmp/run/fm-rds-hw.pid" \
     PODIUM_RDS_FILE="$tmp/acc/rds" \
-    PODIUM_GEO_URL="http://127.0.0.1:$port/geo" \
+    PODIUM_GEO_URL="http://127.0.0.1:$port/${geo_path:-geo}" \
     PODIUM_GEO_SEARCH_URL="http://127.0.0.1:$port/geosearch" \
     PODIUM_RADIO_API_URL="http://127.0.0.1:$port/stations" \
-    PODIUM_FM_RDS_SYNC=1 \
+    PODIUM_FM_RDS_SYNC="${rds_sync:-1}" \
         "$ctl" "$@"
 }
 
@@ -191,5 +197,40 @@ fi
 grep -q "No internet connection" "$tmp/search4.txt" ||
     fail "offline search gave the wrong error: $(cat "$tmp/search4.txt")"
 pass "location search reports unknown places and the offline state"
+
+# 9. The pid files name the background workers, so the next tune and a
+# power-off stop them. $$ there named the finished podium-radio-ctl call.
+# live_pid FILE: print the recorded pid once it is a running process.
+live_pid() {
+    for _ in $(seq 1 40); do
+        p=$(cat "$1" 2>/dev/null) || p=
+        [ -n "$p" ] && [ "$p" != "${2:-}" ] && kill -0 "$p" 2>/dev/null && { echo "$p"; return 0; }
+        sleep 0.05
+    done
+    return 1
+}
+# gone PID: wait up to 2 s for the process to end.
+gone() {
+    for _ in $(seq 1 40); do
+        kill -0 "$1" 2>/dev/null || return 0
+        sleep 0.05
+    done
+    return 1
+}
+run_ctl fm-location auto > /dev/null || fail "fm-location auto failed"
+rm -f "$tmp/fm-geo.tsv" "$tmp/acc/rds"
+printf 'pi=1234\nps=\nrt=\n' > "$tmp/fm/rds"
+rds_sync=0 geo_path=slow
+run_ctl fm-tune 95100 > /dev/null || fail "fm-tune with background workers failed"
+hw1=$(live_pid "$tmp/run/fm-rds-hw.pid") || fail "the RDS watcher pid is not a live worker"
+bg1=$(live_pid "$tmp/run/fm-rds.pid") || fail "the RDS lookup pid is not a live worker"
+run_ctl fm-tune 98300 > /dev/null || fail "second fm-tune failed"
+gone "$hw1" || fail "the previous RDS watcher is still running"
+gone "$bg1" || fail "the previous RDS lookup is still running"
+hw2=$(live_pid "$tmp/run/fm-rds-hw.pid" "$hw1") || fail "no new RDS watcher"
+bg2=$(live_pid "$tmp/run/fm-rds.pid" "$bg1") || fail "no new RDS lookup"
+run_ctl fm-power off > /dev/null || fail "fm-power off failed"
+gone "$hw2" && gone "$bg2" || fail "fm-power off left an RDS worker running"
+pass "a new tune and power-off stop the background RDS workers"
 
 echo "test-fm-online-rds: ok"

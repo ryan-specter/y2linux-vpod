@@ -44,11 +44,15 @@ static struct {
     unsigned long long read_ms;         /* host time of the last state read */
     int read_once;                      /* the state was read at least once */
     int on[ACC_KIND_COUNT];             /* the two state files */
+    int jack;                           /* the 3.5 mm plug at the last state read */
+    int fm_held;                        /* the guard closed the tuner source: wait for power */
     unsigned fm_khz;                    /* line 2 of the tuner's file */
     int fd;                             /* the open source, -1 when none */
     int kind;                           /* which accessory acc.fd belongs to */
     int tried;                          /* the accessory the last open was for */
     int loop;                           /* a plain file: start again at its end */
+    int fifo;                           /* a FIFO: no writer yet is not EOF */
+    unsigned read_backoff;              /* frames to skip between empty reads */
     pid_t child;                        /* arecord, 0 when the source is not a pipe */
     char path[320];                     /* what the open source was opened on */
     unsigned long long open_ms;         /* host time of the last open attempt */
@@ -185,6 +189,8 @@ static void close_source(void) {
     acc.fd = -1;
     acc.kind = -1;
     acc.loop = 0;
+    acc.fifo = 0;
+    acc.read_backoff = 0;
     acc_hold_n = 0;
     acc.path[0] = 0;
     /* Drop what is queued: it belongs to the source that is ending, and after
@@ -274,12 +280,18 @@ static int open_source(int kind) {
     source_path(kind, path, sizeof path);
     if (!strncmp(path, "alsa:", 5)) {
         acc.loop = 0;                            /* a capture stream never repeats */
+        acc.fifo = 0;
         return open_alsa(path + 5);
     }
     fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
         return -1;
-    acc.loop = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+    if (fstat(fd, &st) != 0) {
+        close(fd);
+        return -1;
+    }
+    acc.loop = S_ISREG(st.st_mode);
+    acc.fifo = S_ISFIFO(st.st_mode);
     return fd;
 }
 
@@ -293,6 +305,15 @@ static void source_fill(void) {
 
     if (acc.fd < 0)
         return;
+    /* After an empty read, wait a few frames before trying again: a host FIFO
+     * that has not produced a new buffer yet answers EAGAIN immediately, and
+     * reading it on every guest sample burns the guest thread's time. The
+     * backoff caps at 32 frames (0.7 ms at 44.1 kHz), far below the ring's
+     * cushion, and a successful read resets it. */
+    if (acc.read_backoff) {
+        acc.read_backoff--;
+        return;
+    }
     space = ACC_RING_FRAMES - ring_count();
     if (space < ACC_FILL_LOW)
         return;                                  /* the guest is behind: stop pulling */
@@ -310,12 +331,23 @@ static void source_fill(void) {
         acc_hold_n = (unsigned)(total - (size_t)frames * 4u);
         if (acc_hold_n)
             memcpy(acc_hold, buf + (size_t)frames * 4u, acc_hold_n);
+        acc.read_backoff = 0;
         return;
     }
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        acc.read_backoff = acc.read_backoff < 32u ? (acc.read_backoff ? acc.read_backoff * 2u : 1u) : 32u;
         return;                                  /* no samples yet: the last frame repeats */
+    }
     if (n == 0 && acc.loop) {
         lseek(acc.fd, 0, SEEK_SET);              /* a file source starts again */
+        acc.read_backoff = 0;
+        return;
+    }
+    /* A FIFO with no writer yet reads 0 like EOF. Keep the read end open so
+     * the host writer's next open(O_WRONLY|O_NONBLOCK) succeeds; closing and
+     * reopening here races its 100 ms retry and leaves recording silent. */
+    if (n == 0 && acc.fifo && !acc.child) {
+        acc_last[0] = acc_last[1] = 0;           /* no writer: silence, not a held sample */
         return;
     }
     close_source();                              /* the end of a FIFO or of the child */
@@ -348,9 +380,10 @@ static int fm_power_on(void) {
  * microphone; else nothing. The tuner's power is not checked here: the guest
  * opens its capture path as the Radio screen appears, often just before the
  * first power write lands, and must find a source. acc_jack_guard() closes it
- * when the tuner stays off (a paused or closed Radio screen). */
+ * when the tuner stays off (a paused or closed Radio screen). Runs once per
+ * captured frame, so it reads only the cached state. */
 static int wanted_kind(void) {
-    if (acc.on[ACC_FM] && dock_jack()) return ACC_FM;
+    if (acc.on[ACC_FM] && acc.jack) return ACC_FM;
     if (acc.on[ACC_MIC]) return ACC_MIC;
     return -1;
 }
@@ -363,6 +396,8 @@ static void sync_source(void) {
     int want = wanted_kind();
 
     reap_child();
+    if (want != ACC_FM)
+        acc.fm_held = 0;
     if (want < 0) {
         if (acc.kind >= 0 || acc.fd >= 0)
             close_source();
@@ -371,6 +406,13 @@ static void sync_source(void) {
     }
     if (acc.kind >= 0 && acc.kind != want)       /* the other accessory came on */
         close_source();
+    /* Reopening while the tuner is still off would start and kill an arecord
+     * about once a second for as long as the Radio screen stays paused. */
+    if (acc.fm_held) {
+        if (fm_power_on() == 0)
+            return;
+        acc.fm_held = 0;
+    }
     source_path(want, path, sizeof path);
     if (acc.fd >= 0 && strcmp(path, acc.path) != 0) {    /* a different source */
         close_source();
@@ -389,6 +431,7 @@ static void sync_source(void) {
     /* A failed open leaves no source, so the next poll tries again; the time
      * of the attempt is what keeps it to twice a second. */
     acc.kind = acc.fd >= 0 ? want : -1;
+    acc.read_backoff = 0;
     if (acc.fd >= 0)
         snprintf(acc.path, sizeof acc.path, "%s", path);
     acc_hold_n = 0;
@@ -403,6 +446,7 @@ void acc_refresh_now(void) {
     snprintf(path, sizeof path, "%s/fm", acc_dir());
     acc.on[ACC_FM] = read_on(path);
     acc.fm_khz = acc.on[ACC_FM] ? read_fm_khz(path) : 0;
+    acc.jack = acc.on[ACC_FM] && dock_jack();
     acc.read_ms = host_ms();
     acc.read_once = 1;
     sync_source();
@@ -426,11 +470,14 @@ void acc_reset(void) {
     close_source();
     memset(acc.on, 0, sizeof acc.on);
     acc.fm_khz = 0;
+    acc.jack = 0;
+    acc.fm_held = 0;
     acc.read_once = 0;
     acc.read_ms = 0;
     acc.open_ms = 0;
     acc.tried = -1;
     acc.ticks = 0;
+    acc.read_backoff = 0;
     acc_head = acc_tail = 0;
     memset(acc_last, 0, sizeof acc_last);
     acc_hold_n = 0;
@@ -469,10 +516,11 @@ int acc_capture_active(void) {
 }
 
 int acc_capture_frame(int16_t frame[2]) {
-    acc_refresh();
     if (!acc_capture_active())
         return 0;
-    if (acc.kind < 0)                            /* no source yet (or it just died) */
+    /* No source yet (or it just died): retry on the same 256-call stride as
+     * acc_refresh(), because each attempt reads the fm-device/mic-device file. */
+    if (acc.kind < 0 && !acc.ticks)
         sync_source();
     source_fill();
     if (ring_pop(frame)) {
@@ -490,13 +538,16 @@ int acc_capture_frame(int16_t frame[2]) {
  * stopped reading the capture input (a paused Radio screen no longer calls
  * acc_refresh): otherwise the arecord child keeps the FM capture PCM open
  * and the tuner audio path alive. A source that just opened gets one second
- * so the Radio screen's own power-up does not close it. */
+ * so the Radio screen's own power-up does not close it. A source closed for
+ * power stays closed until the tuner is on again. */
 void acc_jack_guard(void) {
     if (acc.kind != ACC_FM)
         return;
-    if (dock_jack() && (fm_power_on() != 0 || !acc.open_ms ||
-                        host_ms() - acc.open_ms < 1000u))
+    acc.jack = dock_jack();
+    if (acc.jack && (fm_power_on() != 0 || !acc.open_ms ||
+                     host_ms() - acc.open_ms < 1000u))
         return;
+    acc.fm_held = acc.jack;
     close_source();
     acc.tried = -1;
 }
