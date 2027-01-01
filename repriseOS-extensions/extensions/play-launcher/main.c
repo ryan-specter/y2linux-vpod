@@ -99,17 +99,10 @@ static void stop_tick(void *arg)
     note("stopped");
 }
 
-static int watching;
-
-/* The Games list is live: from here the host can ask for a stop. */
+/* The Games list is live. */
 static uint32_t on_build_list(void *games, const void *next)
 {
-    uint32_t result = rv_hook_next(next, (uint32_t)games, 0, 0, 0, 0, 0);
-    if (!watching) {
-        watching = 1;
-        rv_timer_start(self, 500, 1, stop_tick, NULL);
-    }
-    return result;
+    return rv_hook_next(next, (uint32_t)games, 0, 0, 0, 0, 0);
 }
 
 /* The guest left a game: tell the host so it can stop the guest and return to
@@ -135,5 +128,8 @@ const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
     self = handle;
     read_request();
+    /* Armed here rather than from a hook: a timer started inside a hook
+     * never fired (measured), the same call from module entry does. */
+    rv_timer_start(self, 750, 1, stop_tick, NULL);
     return &extension;
 }
