@@ -66,7 +66,8 @@ Environment variables:
   defaults to Rockbox, adds Developer Menu for firmware/games zip import).
 - `VPOD_SYNC_SRC` / `VPOD_SYNC_MNT` / `VPOD_TOOLS_DIR`: folder-to-iTunesDB sync
   paths used by the Quick Menu / System menu action.
-- `VPOD_YOUTUBE_CTL` / `VPOD_EXTENSION_CATALOG`: host extension bridge tools.
+- `VPOD_YOUTUBE_CTL` / `VPOD_EXTENSION_CATALOG`: host extension bridge tools
+  (`VPOD_EXTENSION_CATALOG` defaults to `vpod-install-ctl.cmd` beside the exe).
 - `VPOD_BATTERY_PASSTHROUGH=0|1`: override the battery passthrough toggle for
   a run (default from `%APPDATA%\vPod\settings.ini`, ON).
 - `VPOD_SETTINGS_FILE`: settings file path override (tests).
@@ -94,8 +95,8 @@ Environment variables:
   PodBox, RockPod; Rockbox-only in Store builds until Developer Menu
   import), toggle Performance / Accurate, toggle Hold, Trackpad Wheel Mode
   (default ON), Mouse Lock (default OFF), sync folder to iTunesDB, YouTube
-  Music, Get More…, check updates, toggle Acrylic backdrop, battery
-  passthrough, or quit.
+  Music, Get More…, Import Calendar (.ics)..., check updates, toggle Acrylic
+  backdrop, battery passthrough, or quit.
 - **RepriseOS toggle** (Quick Menu check item, shown when iPod Classic is
   the guest on non-Store builds or a Store build unlocked through the
   Developer Menu, like the Linux host; default ON, persisted as
@@ -133,16 +134,37 @@ Environment variables:
   `battery_passthrough=1|0` in `%APPDATA%\vPod\settings.ini`); off writes
   `{"battery":{"enabled":false}}` (100 %, no bolt, no Charged).
 
+## Calendars
+
+Quick Menu **Import Calendar (.ics)...** opens the file picker for a local
+`.ics` calendar, stops the guest, validates and copies it into
+`<drive>/Calendars/<own name>.ics` with the shared C helper
+(`firmware/poc/vpod-calendar.c`), then starts the guest again and reports the
+result in a dialog. `CMakeLists.txt` compiles the shared calendar source into
+`vpod-win`. Windows has no single system calendar API in this target, so it
+imports `.ics` files; see `docs/CALENDARS.md`.
+
 ## Toolbar, trackpad wheel mode and touch screens
 
 The toolbar follows the macOS host: HOLD pill, system selector pill, `+` Get
 More, mute + volume slider, battery pill, settings/sliders, close. `+` opens
-the Get More catalog menu (`iridium-extension-catalog list FILE` then `get ID`,
-or `VPOD_EXTENSION_CATALOG`) with the macOS wording: "Choose an item to
-install or update it", "The catalog is empty" / "Check the network connection
-and try again.", "Could not change <name>". After an install or update
-finishes, a dialog says so and asks "It applies when the guest restarts.
-Restart now?" — Yes restarts the guest, No leaves it to the next restart.
+Get More with the same four groups as the Mac submenus and Android pages:
+**Click-wheel Games**, **Games**, **Apps**, **Extensions**, from the host
+catalog tool `vpod-install-ctl.cmd` (shipped beside `vpod-win.exe`; override
+with `VPOD_EXTENSION_CATALOG`; runs `vpod-install-ctl.ps1` on the built-in
+Windows PowerShell 5.1). **Games** ends with **Install from File…** for a local
+unencrypted zip or `.ipg` bundle (a RepriseOS homebrew package, or a
+click-wheel bundle with no `.sinf` and DRM off), checked before anything is
+staged. Y2-only and host-provided extensions (Wi-Fi, Bluetooth, radio, TV-out,
+YouTube Music, power off, RepriseOS update, ExtDiag, Get More, Voice Memos, USB
+debug, iAP auth, battery percentage) are hidden. Choosing an item asks first
+("Install <name>? … Install & Restart"), stops the guest, downloads and checks
+the package, applies it to the folder drive, restarts the guest and says
+"Installed <name> — vPod restarted to finish." (Remove asks the same way.) The
+catalog tool verbs are `--list all`, `--stage KIND ID`, `--remove KIND ID`,
+`--apply DIR`, `--inspect-file PATH`, `--install-file PATH`, `--pending`,
+`--install-firmware PATH`, `--install-games PATH`, `--update-all` and
+`--update-reprise DIR`.
 "Sync Folder to iTunesDB" warns that the iPod stops while the library updates,
 stops and restarts the guest around the sync, and confirms the track count;
 "Check System Updates" reports what happened and that anything new applies at
@@ -173,6 +195,57 @@ same wheel and toolbar hit-testing as the mouse; a tap selects the wheel
 button under the finger, a circular drag drives the capacitive wheel, and
 touches on toolbar buttons work. Promoted mouse messages are suppressed by
 handling `WM_POINTER` for touch, so a tap does not double-fire.
+
+## vPod Play (games shelf)
+
+Quick Menu has **vPod Play Mode (games shelf)**. It stops the guest and shows
+the installed games from `<drive>\Reprise\Games` in place of the guest screen,
+with each game's icon (`iTunesArtwork`), name, version, developer/publisher,
+release date and description. Metadata comes from `Manifest.plist`,
+`iTunesMetaData` and `iTunesArtwork` inside the installed bundle, enriched by
+`games\clickwheel-games\metadata.json` (beside the exe or from
+`VPOD_GAMES_METADATA`). `W`/`S` or the arrow keys and mouse wheel select a
+game; Enter or clicking the selected card launches it. **Add More** opens the
+combined RepriseOS + click-wheel catalog in direct builds and the local game
+zip picker in Store builds. Launching writes
+`<drive>\Reprise\Data\Extensions\play-launcher\request`, copies
+`play-launcher.rvx` beside the exe into `<drive>\Reprise\Extensions`, seeds
+`<drive>\Reprise\Firmware\reprise.bin` and the bundled extensions, then starts
+the guest straight into the game through the RepriseOS `play-launcher`
+extension. The Quick Menu also offers **Back to vPod Play Shelf** while a game
+runs (the guest stops and the shelf returns) and the Play mode choice is
+persisted as `play_mode=1|0` in `settings.ini`. In a Store build, firmware must
+first be imported from Developer Menu; the shelf then switches to RepriseOS.
+
+## Self-update
+
+Quick Menu **Update RepriseOS & Extensions…** calls `vpod-install-ctl.ps1
+--update-reprise DIR`. It stops the guest, reads the latest `RepriseOS/repriseos`
+release, verifies `repriseos-classic.zip` against `SHA256SUMS`, installs any
+core `.rvx` extensions named by the release manifest (schema 1; schema 2
+releases with no core extension component are accepted without replacing
+extensions), downloads the known-good RepriseOS body from the vPod repo
+(`VPOD_REPRISE_BODY_URL`, backed up in `.vpod\backup\reprise.bin`), updates the
+installed vPod/Iridium extensions from the vpod repo catalog
+(`--update-all`/`--apply`), writes `Reprise\Version\repriseos` and
+`Reprise\REPRISE-VERSION`, and restarts the guest when it was running. Store
+builds refuse online update and catalog verbs; local `--install-file`,
+`--install-firmware` and `--install-games` imports still work. The Developer
+Menu now opens a file picker for firmware and game zips instead of requiring
+`VPOD_FIRMWARE_ZIP`/`VPOD_GAMES_ZIP` environment variables (those overrides
+still work).
+
+## Packaging
+
+`build.ps1` stages `.build\package` beside the built exe. Direct builds copy
+`reprise.bin`, `osos.bin`, the bundled extensions (excluding
+`excluded-extensions.txt` and `play-launcher`), `rockbox.bin`/`rockpod.bin`
+when present, `play-launcher.rvx` and `games\clickwheel-games\metadata.json`.
+Store builds copy only the host, catalog helper, `play-launcher.rvx` and game
+metadata: no proprietary Apple firmware, extensions or games. When the checkout
+has no firmware files, the packager warns and the user can set `VPOD_DATA_DIR`
+to a folder holding them. The host defaults `VPOD_DATA_DIR` to the exe folder
+when firmware is found there.
 
 ## Engine
 
@@ -207,6 +280,23 @@ from this directory. The same helpers run for real on POSIX hosts
 (`platform/linux/test-storage.sh`).
 
 ## Verification status
+
+- **vPod Play, self-update and packaging (2027-01-01):** portable metadata unit
+  test `test-play.c` PASS on macOS `clang -Wall -Wextra -Werror`; `test-input.c`
+  PASS and `test-battery.c` PASS with `-Isrc`; the direct (`VPOD_STORE_BUILD=0`)
+  and Store (`VPOD_STORE_BUILD=1`) hosts cross-compile and link cleanly with
+  MinGW-w64 in Docker `vpod-mingw:latest` using a temporary
+  `struct _stat` fix for the shared
+  `firmware/poc/vpod-calendar.c` (`struct stat` mismatches MinGW `_stat`).
+  **Known shared-file issue:** the checked-in
+  `firmware/poc/vpod-calendar.c` still needs `struct _stat` under `_WIN32`
+  before the Windows build passes with `-Werror`; that file is outside
+  `platform/windows/` and was not changed here. PowerShell syntax was checked
+  only with a brace/quote balance check because `pwsh` is not installed here
+  (the Docker PowerShell image pull failed); the scripts have not been executed.
+  The Play shelf UI, icon decoding on Windows, play-launcher boot, real
+  firmware download/update and zip imports were not run on Windows; no live
+  verification is claimed for them.
 
 - **Built/checked on macOS 2026-12-30:** Portable C units (`vpod_extensions.c`,
   `vpod_wasapi.c`, `vpod_sync.c`, `vpod_win.c`, `vpod_win32_shim.c`) checked

@@ -6,6 +6,8 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 add_executable(vpod-win WIN32
     src/vpod_win.c
+    src/vpod_play.c
+    ../../firmware/poc/vpod-calendar.c
     src/vpod_wasapi.c
     src/vpod_sync.c
     src/vpod_extensions.c
@@ -16,7 +18,7 @@ add_executable(vpod-win WIN32
 
 option(VPOD_STORE_BUILD "Build Store edition (Rockbox UI Simulator, no bundled Apple firmware)" OFF)
 
-target_include_directories(vpod-win PRIVATE src)
+target_include_directories(vpod-win PRIVATE src ../../firmware/poc)
 target_compile_definitions(vpod-win PRIVATE
     WIN32_LEAN_AND_MEAN
     _WIN32_WINNT=0x0A00
@@ -25,6 +27,7 @@ target_compile_definitions(vpod-win PRIVATE
 )
 
 target_link_libraries(vpod-win PRIVATE
+    comdlg32
     dwmapi
     advapi32
     ole32

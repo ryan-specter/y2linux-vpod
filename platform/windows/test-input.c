@@ -152,16 +152,22 @@ int main(void) {
     vpod_battery_label(buf, sizeof buf, 0, 1, 63);
     CHECK(strcmp(buf, "OFF") == 0, "battery off");
 
-    /* Get More catalog TSV rows. */
+    /* Get More catalog TSV rows: kind, id, name, version, bytes, state. */
     VpodGetMoreRow rows[8];
-    const char *tsv = "clickwheel\tClick-wheel Games\t1.0.2\tInstalled\n"
-                      "app\tNotes\t0.4\t\n"
+    const char *tsv = "clickwheel\t22020\tAsphalt 4\t1.0\t100\tinstalled\n"
+                      "game\tdemo\tDemo Game\t1.2\t200\t-\n"
+                      "extension\twifi\tWi-Fi\t1.0\t500\t-\n"
+                      "extension\tequalizer\tEqualizer\t0.2.1\t400\tupdate\n"
                       "bad line without tabs\n";
     int rc = vpod_get_more_parse(tsv, rows, 8);
-    CHECK(rc == 2, "catalog row count");
-    CHECK(strcmp(rows[0].id, "clickwheel") == 0 && strcmp(rows[0].name, "Click-wheel Games") == 0 &&
-          strcmp(rows[0].version, "1.0.2") == 0 && strcmp(rows[0].state, "Installed") == 0, "catalog row 0");
-    CHECK(strcmp(rows[1].id, "app") == 0 && strcmp(rows[1].state, "") == 0, "catalog row 1");
+    CHECK(rc == 3, "catalog row count hides Y2-only rows");
+    CHECK(strcmp(rows[0].kind, "clickwheel") == 0 && strcmp(rows[0].id, "22020") == 0 &&
+          strcmp(rows[0].name, "Asphalt 4") == 0 && strcmp(rows[0].version, "1.0") == 0 &&
+          strcmp(rows[0].state, "installed") == 0, "catalog row 0");
+    CHECK(strcmp(rows[1].kind, "game") == 0 && strcmp(rows[1].state, "-") == 0, "catalog row 1");
+    CHECK(strcmp(rows[2].id, "equalizer") == 0 && strcmp(rows[2].state, "update") == 0, "catalog row 2");
+    CHECK(vpod_get_more_excluded("wifi") && vpod_get_more_excluded("battery-percentage") &&
+          !vpod_get_more_excluded("equalizer"), "Y2-only filter");
 
     /* Settings helpers preserve other keys. */
     {

@@ -294,6 +294,32 @@ static void copy_field(char *dst, size_t cap, const char *src) {
     dst[n] = '\0';
 }
 
+static int gm_ieq(const char *a, const char *b) {
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++, cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+        if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+        if (ca != cb) return 0;
+    }
+    return *a == 0 && *b == 0;
+}
+
+/* Y2-only and host-provided extensions the Windows Get More catalog hides. */
+int vpod_get_more_excluded(const char *id) {
+    static const char *const excluded[] = {
+        "wifi", "bluetooth", "y2-radio", "y2-tvout", "usb-sync-charge",
+        "youtube-music", "power-off", "reprise-update", "ext-diag",
+        "extension-manager", "voice-memos", "usb-debug", "iap-auth-bypass",
+        "battery-percentage", NULL
+    };
+    if (!id || !*id) return 0;
+    for (int i = 0; excluded[i]; i++)
+        if (gm_ieq(id, excluded[i])) return 1;
+    return 0;
+}
+
+/* Rows from vpod-install-ctl --list all: kind, id, name, version, bytes,
+ * state, one per line. Y2-only and host-provided ids are left out. */
 int vpod_get_more_parse(const char *tsv, VpodGetMoreRow *rows, int max_rows) {
     if (!tsv || !rows || max_rows <= 0) return 0;
     int count = 0;
@@ -305,25 +331,21 @@ int vpod_get_more_parse(const char *tsv, VpodGetMoreRow *rows, int max_rows) {
             char line[512];
             memcpy(line, p, len);
             line[len] = '\0';
-            char *id = line;
-            char *name = strchr(id, '\t');
-            if (name) {
-                *name++ = '\0';
-                char *ver = strchr(name, '\t');
-                if (ver) {
-                    *ver++ = '\0';
-                    char *state = strchr(ver, '\t');
-                    if (state) {
-                        *state++ = '\0';
-                        if (*id) {
-                            copy_field(rows[count].id, sizeof rows[count].id, id);
-                            copy_field(rows[count].name, sizeof rows[count].name, name);
-                            copy_field(rows[count].version, sizeof rows[count].version, ver);
-                            copy_field(rows[count].state, sizeof rows[count].state, state);
-                            count++;
-                        }
-                    }
-                }
+            char *f[6];
+            int nf = 0;
+            char *q = line;
+            f[nf++] = q;
+            while (*q && nf < 6) {
+                if (*q == '\t') { *q = 0; f[nf++] = q + 1; }
+                q++;
+            }
+            if (nf == 6 && f[0][0] && f[1][0] && !vpod_get_more_excluded(f[1])) {
+                copy_field(rows[count].kind, sizeof rows[count].kind, f[0]);
+                copy_field(rows[count].id, sizeof rows[count].id, f[1]);
+                copy_field(rows[count].name, sizeof rows[count].name, f[2]);
+                copy_field(rows[count].version, sizeof rows[count].version, f[3]);
+                copy_field(rows[count].state, sizeof rows[count].state, f[5]);
+                count++;
             }
         }
         if (!eol) break;

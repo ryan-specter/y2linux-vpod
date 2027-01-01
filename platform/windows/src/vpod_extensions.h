@@ -37,6 +37,8 @@ int  vpod_ext_youtube_cmd(const VpodExtBridge *b, const char *verb, const char *
                           char *out_buf, size_t out_cap);
 int  vpod_ext_catalog_cmd(const VpodExtBridge *b, const char *verb, const char *arg,
                           char *out_buf, size_t out_cap);
+int  vpod_ext_catalog_cmd2(const VpodExtBridge *b, const char *verb, const char *arg1,
+                           const char *arg2, char *out_buf, size_t out_cap);
 
 #ifdef __cplusplus
 }

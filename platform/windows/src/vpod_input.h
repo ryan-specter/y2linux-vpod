@@ -57,6 +57,7 @@ typedef struct {
 } VpodToolbar;
 
 typedef struct {
+    char kind[12];
     char id[48];
     char name[64];
     char version[24];
@@ -89,6 +90,7 @@ void vpod_toolbar_layout(VpodToolbar *t, int win_w, int sys_text_w, int plus_sup
 void vpod_sys_label(char *buf, size_t cap, const char *sys_name, int accurate, int capture);
 void vpod_battery_label(char *buf, size_t cap, int passthrough, int present, int percent);
 int  vpod_get_more_parse(const char *tsv, VpodGetMoreRow *rows, int max_rows);
+int  vpod_get_more_excluded(const char *id);
 int  vpod_settings_get_bool(const char *path, const char *key, int def);
 int  vpod_settings_get_int(const char *path, const char *key, int def);
 int  vpod_settings_set_bool(const char *path, const char *key, int val);
