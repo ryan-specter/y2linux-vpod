@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "id": "vpod-play",
+  "name": "vPod Play",
+  "version": "0.10.0",
+  "api": 2,
+  "role": "app",
+  "exec": "vpod-app",
+  "args": ["--play"],
+  "description": "Click-wheel games, straight in.",
+  "permissions": ["full_access", "sound"]
+}

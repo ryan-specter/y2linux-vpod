@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "vpod",
+  "name": "vPod",
+  "version": "0.10.0",
+  "api": 2,
+  "role": "app",
+  "exec": "vpod-app",
+  "description": "iPod Classic emulator running RepriseOS.",
+  "permissions": ["full_access", "sound"]
+}

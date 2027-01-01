@@ -906,6 +906,11 @@ static uint8_t *mmu_section_ptr(uint32_t va, uint32_t len) {
     s5l.alias[i].va = sec;
     s5l.alias[i].pa = pa;
     s5l.alias[i].native = 0;
+    /* The Classic OS maps a launched click-wheel game's decrypted image at
+     * virtual 0x18000000 (read live 2026-12-12): report its start; the
+     * revalidation below reports when it ends. */
+    if (sec == 0x18000000u && !g_dev_replay)
+        frameout_event(FRAMEOUT_EVENT_GAME_LIFE, 1);
 #ifdef MAP_FIXED_NOREPLACE
     if (mmap((void *)(uintptr_t)sec, 0x100000u, PROT_READ | PROT_WRITE | PROT_EXEC,
              MAP_SHARED | MAP_FIXED_NOREPLACE, s5l.dram_fd, (off_t)(pa - S5L_DRAM_BASE))
@@ -943,6 +948,8 @@ static void mmu_section_revalidate(void) {
         }
         if (s5l.direct && s5l.alias[i].native)
             memset(s5l.direct + (sec >> 16), 0, 0x100000u >> 16);
+        if (sec == 0x18000000u && !g_dev_replay)
+            frameout_event(FRAMEOUT_EVENT_GAME_LIFE, 0);   /* the game left: back to the guest menu */
         s5l.alias[i--] = s5l.alias[--s5l.n_alias];
     }
     if (changed) {
