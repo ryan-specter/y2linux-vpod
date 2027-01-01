@@ -56,6 +56,9 @@ static const char *T_AMIXER_LOG = "/tmp/podium-test-amixer.log";
 static const char *T_BT_LOG = "/tmp/podium-test-bluetoothctl.log";
 static const char *T_AUDIO_BIN = "/tmp/podium-test-audio-bin";
 static const char *T_POWER_QUICK_MENU = "/tmp/podium-test-power-quick-menu";
+static const char *T_KEYS_FIFO = "/tmp/podium-test-keys.fifo";
+static const char *T_UPSCALE = "/tmp/podium-test-upscale";
+static const char *T_UPSCALE_TMP = "/tmp/podium-test-upscale.tmp";
 
 static long long g_fake_ms = 1000000;
 
@@ -66,6 +69,7 @@ static uint32_t g_pixel_when_lit;
 extern int __real_open(const char *path, int flags, ...);
 extern FILE *__real_fopen(const char *path, const char *mode);
 extern int __real_clock_gettime(clockid_t clk, struct timespec *ts);
+extern int __real_rename(const char *oldpath, const char *newpath);
 
 int __wrap_open(const char *path, int flags, ...)
 {
@@ -99,7 +103,22 @@ int __wrap_open(const char *path, int flags, ...)
         path = T_RAM_FLAG;
     else if (strcmp(path, "/data/podium/drive-boot") == 0)
         path = T_DRIVE_BOOT;
+    else if (strcmp(path, "/data/podium/run/keys.fifo") == 0)
+        path = T_KEYS_FIFO;
+    else if (strcmp(path, "/data/iridium/upscale") == 0)
+        path = T_UPSCALE;
+    else if (strcmp(path, "/data/iridium/upscale.tmp") == 0)
+        path = T_UPSCALE_TMP;
     return __real_open(path, flags, mode);
+}
+
+int __wrap_rename(const char *oldpath, const char *newpath)
+{
+    if (strcmp(oldpath, "/data/iridium/upscale.tmp") == 0)
+        oldpath = T_UPSCALE_TMP;
+    if (strcmp(newpath, "/data/iridium/upscale") == 0)
+        newpath = T_UPSCALE;
+    return __real_rename(oldpath, newpath);
 }
 
 FILE *__wrap_fopen(const char *path, const char *mode)
@@ -110,6 +129,10 @@ FILE *__wrap_fopen(const char *path, const char *mode)
         return __real_fopen(T_HEADPHONES, mode);
     if (strcmp(path, "/data/iridium/power-quick-menu") == 0)
         return __real_fopen(T_POWER_QUICK_MENU, mode);
+    if (strcmp(path, "/data/iridium/upscale") == 0)
+        return __real_fopen(T_UPSCALE, mode);
+    if (strcmp(path, "/data/iridium/upscale.tmp") == 0)
+        return __real_fopen(T_UPSCALE_TMP, mode);
     return __real_fopen(path, mode);
 }
 
@@ -129,6 +152,7 @@ static int g_in[2] = { -1, -1 };
 static struct runtime g_rt;
 static int g_wheel_sv[2] = { -1, -1 };
 static volatile int g_wheel_mask;
+static volatile int g_wheel_mode_writes;   /* test-mode (5=2) writes seen */
 static pthread_t g_wheel_thread;
 
 static void advance_ms(long long ms) { g_fake_ms += ms; }
@@ -288,6 +312,8 @@ static void *wheel_controller_thread(void *arg)
             } else if (buf[i] == 5) {
                 if (i + 1 >= len)
                     break;       /* wait for the mode byte */
+                if (buf[i + 1] == 2)
+                    g_wheel_mode_writes++;
                 i += 2;          /* test-mode write: no response */
             } else {
                 i += 1;
@@ -2136,6 +2162,332 @@ static void test_platform_battery_full(void)
     printf("PASS: platform battery maps finish and full_latched to Charged 100 %%\n");
 }
 
+/* Every physical wheel key and button maps to the host-contract bytes in
+ * docs/PLATFORMS.md: e/q wheel, Select \n+0, Menu M/m, Prev B/b, Next F/f,
+ * Play P/p, and the Y2 volume keys as Mikey remote V/v N/n. */
+static void test_physical_button_contract(void)
+{
+    static const struct { int code; const char *down; const char *up; const char *name; } cases[] = {
+        { KEY_BACK, "M", "m", "Back -> Menu M/m" },
+        { KEY_MENU, "M", "m", "Menu -> M/m" },
+        { KEY_ESC, "M", "m", "Esc -> Menu M/m" },
+        { KEY_LEFT, "B", "b", "Left -> Prev B/b" },
+        { KEY_PREVIOUSSONG, "B", "b", "PreviousSong -> Prev B/b" },
+        { KEY_RIGHT, "F", "f", "Right -> Next F/f" },
+        { KEY_NEXTSONG, "F", "f", "NextSong -> Next F/f" },
+        { KEY_PLAYPAUSE, "P", "p", "Play/Pause -> P/p" },
+        { KEY_ENTER, "\n", "\0", "Select -> newline press then NUL release" },
+        { KEY_VOLUMEUP, "V", "v", "Volume up -> Mikey V/v" },
+        { KEY_VOLUMEDOWN, "N", "n", "Volume down -> Mikey N/n" },
+    };
+
+    reset_state();
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    set_backlight(20);
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        send_key(cases[i].code, 1);
+        expect_guest(cases[i].down, 1, cases[i].name);
+        send_key(cases[i].code, 0);
+        expect_guest(cases[i].up, 1, cases[i].name);
+        advance_ms(40);
+    }
+
+    /* Wheel step keys: up/anticlockwise q, down/clockwise e; a release sends
+     * nothing. Page detents are one row each with a 25 ms debounce. */
+    send_key(KEY_UP, 1);
+    expect_guest("q", 1, "KEY_UP -> q");
+    send_key(KEY_UP, 0);
+    expect_guest_empty("KEY_UP release sends nothing");
+    send_key(KEY_DOWN, 1);
+    expect_guest("e", 1, "KEY_DOWN -> e");
+    send_key(KEY_DOWN, 0);
+    expect_guest_empty("KEY_DOWN release sends nothing");
+    send_key(KEY_PAGEUP, 1);
+    expect_guest("q", 1, "KEY_PAGEUP -> q");
+    send_key(KEY_PAGEUP, 0);
+    expect_guest_empty("KEY_PAGEUP release sends nothing");
+    advance_ms(30);
+    send_key(KEY_PAGEDOWN, 1);
+    expect_guest("e", 1, "KEY_PAGEDOWN -> e");
+    send_key(KEY_PAGEDOWN, 0);
+    expect_guest_empty("KEY_PAGEDOWN release sends nothing");
+    advance_ms(30);
+    send_key(KEY_PAGEUP, 1);
+    expect_guest("q", 1, "KEY_PAGEUP -> q after the debounce");
+    advance_ms(5);
+    send_key(KEY_PAGEDOWN, 1);
+    expect_guest_empty("page detent inside the 25 ms debounce is dropped");
+    advance_ms(30);
+    printf("PASS: physical button and wheel contract bytes\n");
+}
+
+/* The chords: Menu+Select (with Hold Power opted out) and Menu+Play open the
+ * Quick Menu; Left+Right+Play toggles upscaling; the guest gets the chord
+ * keys that were forwarded and every chord key is released, with the rest of
+ * the chord swallowed until all keys are up. Hold blocks every chord. */
+static void test_chord_contract(void)
+{
+    set_power_quick_menu(0);
+    reset_state();
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    set_backlight(20);
+    radio.requested = 0;
+    iridium_overlay_chord_reset(&radio.chord);
+
+    send_key(KEY_BACK, 1);
+    expect_guest("M", 1, "Menu press reaches the guest before Menu+Select");
+    send_key(KEY_ENTER, 1);
+    expect_guest("m\0bfp", 5, "Menu+Select chord releases every chord key");
+    if (radio.requested != 1) {
+        printf("FAIL: Menu+Select did not open the Quick Menu\n");
+        exit(1);
+    }
+    radio.requested = 0;
+    send_key(KEY_ENTER, 0);
+    send_key(KEY_BACK, 0);
+    expect_guest_empty("Menu+Select releases after the chord are swallowed");
+    if (radio.chord.fired || radio.chord.menu_down || radio.chord.select_down) {
+        printf("FAIL: Menu+Select chord state did not reset\n");
+        exit(1);
+    }
+
+    reset_state();
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    set_backlight(20);
+    iridium_overlay_chord_reset(&radio.chord);
+    write_text_file(T_UPSCALE, "1\n");
+    g_guest_upscale = 1;
+    int before = g_guest_upscale;
+    send_key(KEY_LEFT, 1);
+    expect_guest("B", 1, "Left press reaches the guest before Left+Right+Play");
+    send_key(KEY_RIGHT, 1);
+    expect_guest("F", 1, "Right press reaches the guest before Left+Right+Play");
+    send_key(KEY_PLAYPAUSE, 1);
+    expect_guest("m\0bfp", 5, "Left+Right+Play chord releases every chord key");
+    if (g_guest_upscale == before) {
+        printf("FAIL: Left+Right+Play did not toggle upscaling\n");
+        exit(1);
+    }
+    send_key(KEY_PLAYPAUSE, 0);
+    send_key(KEY_RIGHT, 0);
+    send_key(KEY_LEFT, 0);
+    expect_guest_empty("Left+Right+Play releases after the chord are swallowed");
+    g_guest_upscale = before;
+    write_text_file(T_UPSCALE, "1\n");
+
+    set_power_quick_menu(1);
+    reset_state();
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    set_backlight(20);
+    radio.requested = 0;
+    iridium_overlay_chord_reset(&radio.chord);
+    send_key(KEY_BACK, 1);
+    expect_guest("M", 1, "Menu press reaches the guest before Menu+Play");
+    send_key(KEY_PLAYPAUSE, 1);
+    expect_guest("m\0bfp", 5, "Menu+Play chord releases every chord key");
+    if (radio.requested != 1) {
+        printf("FAIL: Menu+Play did not open the Quick Menu\n");
+        exit(1);
+    }
+    radio.requested = 0;
+    send_key(KEY_PLAYPAUSE, 0);
+    send_key(KEY_BACK, 0);
+    expect_guest_empty("Menu+Play releases after the chord are swallowed");
+
+    reset_state();
+    hal.held = 1;
+    hal.dark = 0;
+    set_backlight(20);
+    radio.requested = 0;
+    iridium_overlay_chord_reset(&radio.chord);
+    send_key(KEY_BACK, 1);
+    send_key(KEY_PLAYPAUSE, 1);
+    send_key(KEY_PLAYPAUSE, 0);
+    send_key(KEY_BACK, 0);
+    expect_guest_empty("held guest receives no chord keys");
+    if (radio.requested != 0) {
+        printf("FAIL: hold did not block the chord\n");
+        exit(1);
+    }
+    set_power_quick_menu(0);
+    printf("PASS: chord contract bytes\n");
+}
+
+static void fifo_feed(const char *bytes, size_t len)
+{
+    int fd = open(T_KEYS_FIFO, O_WRONLY | O_NONBLOCK);
+    if (fd < 0) {
+        printf("FAIL: open keys fifo: %s\n", strerror(errno));
+        exit(2);
+    }
+    if (write(fd, bytes, len) != (ssize_t)len) {
+        printf("FAIL: write keys fifo\n");
+        exit(2);
+    }
+    close(fd);
+}
+
+/* The front end's test-key FIFO is the emulated input path the e2e tools
+ * drive: wheel detents e/q, raw touch frames @xx, lifts &, Select C/c and the
+ * button letters reach the guest exactly as physical keys do. */
+static void test_emulated_input_fifo(void)
+{
+    static const struct { const char *in; const char *out; const char *name; } cases[] = {
+        { "e", "e", "fifo wheel down -> e" },
+        { "q", "q", "fifo wheel up -> q" },
+        { "C", "\n", "fifo C -> Select press" },
+        { "c", "\0", "fifo c -> Select release" },
+        { "M", "M", "fifo M -> Menu press" },
+        { "m", "m", "fifo m -> Menu release" },
+        { "B", "B", "fifo B -> Left press" },
+        { "b", "b", "fifo b -> Left release" },
+        { "F", "F", "fifo F -> Right press" },
+        { "f", "f", "fifo f -> Right release" },
+        { "P", "P", "fifo P -> Play press" },
+        { "p", "p", "fifo p -> Play release" },
+        { "@1c", "@1c", "fifo @xx touch frame" },
+        { "&", "&", "fifo & lift" },
+        { "~s", "~s", "fifo ~ route frame" },
+        { "L", "L", "fifo L hold on" },
+        { "U", "U", "fifo U hold off" },
+    };
+
+    reset_state();
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    set_backlight(20);
+    (void)test_keys_open();
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        fifo_feed(cases[i].in, strlen(cases[i].in));
+        test_keys_poll(&g_rt);
+        expect_guest(cases[i].out, strlen(cases[i].in), cases[i].name);
+    }
+    fifo_feed("@", 1);
+    test_keys_poll(&g_rt);
+    expect_guest("@", 1, "fifo split frame first byte");
+    fifo_feed("3c", 2);
+    test_keys_poll(&g_rt);
+    expect_guest("3c", 2, "fifo split frame completes");
+    fifo_feed("X", 1);
+    test_keys_poll(&g_rt);
+    expect_guest_empty("fifo unsupported byte is ignored");
+    printf("PASS: emulated input FIFO contract bytes\n");
+}
+
+/* The pad source: each zone mask becomes the guest's @xx touch position with
+ * a fresh down edge, a sweep sends one @ packet per change and never e/q,
+ * step keys are suppressed while the pad is live, and an idle poll re-asserts
+ * the controller's test mode so the pad source can recover after a kernel
+ * resume that put the controller back to normal mode. */
+static void test_pad_zones_and_idle_recovery(void)
+{
+    static const struct { int mask; const char *frame; const char *name; } zones[] = {
+        { (1 << 4), "&@00", "pad 4 (Menu/top) -> @00" },
+        { (1 << 7) | (1 << 8), "&@1c", "pads 7+8 (Next/right) -> @1c" },
+        { (1 << 11) | (1 << 12), "&@3c", "pads 11+12 (Play/bottom) -> @3c" },
+        { (1 << 0) | (1 << 1), "&@5c", "pads 0+1 (Prev/left) -> @5c" },
+    };
+
+    reset_state();
+    hal.held = 0;
+    hal.dark = 0;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit = 1;
+    set_backlight(20);
+    pad_enable();
+    for (size_t i = 0; i < sizeof zones / sizeof zones[0]; i++) {
+        pad_touch(zones[i].mask);
+        expect_guest(zones[i].frame, 4, zones[i].name);
+        pad_lift();
+        expect_guest("&", 1, "pad lift sends &");
+        advance_ms(700);
+        wheel_pad_poll(&g_rt);
+        expect_guest_empty("idle pad poll sends nothing");
+    }
+
+    pad_touch(1 << 4);
+    expect_guest("&@00", 4, "sweep starts at the top");
+    int last = 0;
+    for (int pad = 5; pad <= 10; pad++) {
+        pad_touch(1 << pad);
+        char buf[32];
+        size_t n = drain_guest(buf, sizeof buf);
+        if (n != 3 || buf[0] != '@' || memchr(buf, 'e', n) || memchr(buf, 'q', n)) {
+            printf("FAIL: pad sweep step %d sent %zu bytes [%.*s], expected one @ packet\n",
+                   pad, n, (int)n, buf);
+            exit(1);
+        }
+        char hex[3] = { buf[1], buf[2], 0 };
+        int pos = (int)strtol(hex, NULL, 16);
+        if (pos <= last) {
+            printf("FAIL: pad sweep pos %d is not after %d\n", pos, last);
+            exit(1);
+        }
+        last = pos;
+    }
+    pad_lift();
+    expect_guest("&", 1, "sweep lift sends &");
+
+    pad_touch(1 << 4);
+    {
+        char tmp[64];
+        drain_guest(tmp, sizeof tmp);
+    }
+    send_key(KEY_DOWN, 1);
+    expect_guest_empty("step wheel is suppressed while the pad source is live");
+    send_key(KEY_DOWN, 0);
+    pad_lift();
+    expect_guest("&", 1, "lift before idle");
+    advance_ms(700);
+    wheel_pad_poll(&g_rt);
+    if (wheel_pad_live) {
+        printf("FAIL: pad source did not go idle\n");
+        exit(1);
+    }
+    send_key(KEY_DOWN, 1);
+    expect_guest("e", 1, "step wheel returns when the pad source is idle");
+    send_key(KEY_DOWN, 0);
+
+    int before = g_wheel_mode_writes;
+    advance_ms(1100);
+    wheel_pad_poll(&g_rt);
+    for (int i = 0; i < 200 && g_wheel_mode_writes == before; i++)
+        usleep(5000);
+    if (g_wheel_mode_writes == before) {
+        printf("FAIL: idle pad poll did not re-assert test mode\n");
+        exit(1);
+    }
+    int after = g_wheel_mode_writes;
+    advance_ms(100);
+    wheel_pad_poll(&g_rt);
+    usleep(30000);
+    if (g_wheel_mode_writes != after) {
+        printf("FAIL: idle test-mode re-assert is not rate limited\n");
+        exit(1);
+    }
+    printf("PASS: pad zones, suppression and idle test-mode re-assert\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2147,6 +2499,12 @@ int main(void)
     unlink(T_TIMEOUT);
     unlink(T_LEVEL);
     unlink(T_GUEST_HOLD);
+    write_text_file(T_UPSCALE, "1\n");
+    unlink(T_KEYS_FIFO);
+    if (mkfifo(T_KEYS_FIFO, 0600) != 0) {
+        printf("FAIL: mkfifo %s: %s\n", T_KEYS_FIFO, strerror(errno));
+        return 2;
+    }
 
     if (pipe(g_in) < 0) {
         printf("FAIL: pipe: %s\n", strerror(errno));
@@ -2198,6 +2556,10 @@ int main(void)
     test_unlocked_wake_and_delivery();
     test_hold_blocks_lit_input();
     test_guest_hold_sync();
+    test_physical_button_contract();
+    test_chord_contract();
+    test_emulated_input_fifo();
+    test_pad_zones_and_idle_recovery();
     test_stale_guest_power_and_immediate_level();
     test_startup_hold_and_quick_menu();
     test_guest_timeout_and_redarken();

@@ -9,7 +9,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 CFLAGS="-O2 -Wall -Wextra -std=gnu99 -U_FORTIFY_SOURCE -ffunction-sections -fdata-sections"
-LDFLAGS="-Wl,--gc-sections -Wl,--wrap=open -Wl,--wrap=fopen -Wl,--wrap=clock_gettime -lm -lpthread"
+LDFLAGS="-Wl,--gc-sections -Wl,--wrap=open -Wl,--wrap=fopen -Wl,--wrap=rename -Wl,--wrap=clock_gettime -lm -lpthread"
 
 if command -v cc >/dev/null 2>&1 && [ -e /usr/include/linux/fb.h ] && [ -e /usr/include/linux/input.h ]; then
     cc $CFLAGS "$here/test-emulator-hal.c" $LDFLAGS -o "$tmp/test-emulator-hal"
@@ -24,6 +24,6 @@ docker run --rm --network host -v "$root":/src -w /src debian:bookworm \
             DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=10 install -y -qq gcc libc6-dev >/dev/null &&
             cc -O2 -Wall -Wextra -std=gnu99 -U_FORTIFY_SOURCE -ffunction-sections -fdata-sections \
                 /src/firmware/poc/tests/test-emulator-hal.c \
-                -Wl,--gc-sections -Wl,--wrap=open -Wl,--wrap=fopen -Wl,--wrap=clock_gettime \
+                -Wl,--gc-sections -Wl,--wrap=open -Wl,--wrap=fopen -Wl,--wrap=rename -Wl,--wrap=clock_gettime \
                 -lm -lpthread -o /tmp/test-emulator-hal &&
             /tmp/test-emulator-hal'
