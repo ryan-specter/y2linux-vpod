@@ -235,6 +235,28 @@ def fetch_bytes(url: str, timeout: int = 120) -> bytes:
         return resp.read()
 
 
+def http_download_to(url: str, dst: Path, label: str, timeout: int = 120) -> None:
+    """Stream one download to dst and print numeric progress for the host:
+    progress	<label>	<percent>	<bytes>\t<total> (percent -1 = size unknown)."""
+    req = urllib.request.Request(url, headers={"User-Agent": "vPod-Alpine/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        last_pct = None
+        with open(dst, "wb") as f:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                pct = (done * 100 // total) if total else -1
+                if pct != last_pct:
+                    last_pct = pct
+                    print(f"progress	{label}	{pct}	{done}	{total}", flush=True)
+        print(f"progress	{label}	100	{done}	{total or done}", flush=True)
+
+
 def local_seed_catalog() -> list[dict]:
     """Fallback catalog from bundled RepriseOS extensions so Get More works offline."""
     ext_dir = ROOT / "firmware" / "guest" / "classic-2.0.5" / "extensions"
@@ -703,9 +725,7 @@ def cmd_stage(kind: str, item_id: str, seen: frozenset = frozenset()) -> int:
                         continue
                     shutil.copy2(local, dst)
                 else:
-                    req = urllib.request.Request(url, headers={"User-Agent": "vPod-macOS/1.0"})
-                    with urllib.request.urlopen(req, timeout=120) as resp:
-                        dst.write_bytes(resp.read())
+                    http_download_to(url, dst, item_id, timeout=120)
                 if dst.read_bytes()[:64].startswith(b"version https://git-lfs.github.com/spec/v1"):
                     dst.unlink(missing_ok=True)
                     last = "Git LFS pointer, not the package"
@@ -733,9 +753,7 @@ def cmd_stage(kind: str, item_id: str, seen: frozenset = frozenset()) -> int:
             elif "://" not in url:
                 shutil.copy2(Path(url), dst)
             else:
-                req = urllib.request.Request(url, headers={"User-Agent": "vPod-macOS/1.0"})
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    dst.write_bytes(resp.read())
+                http_download_to(url, dst, item_id, timeout=60)
         except Exception as exc:
             print(f"error\tDownload failed: {exc}")
             return 1

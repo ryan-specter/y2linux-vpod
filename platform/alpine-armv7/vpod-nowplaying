@@ -1,0 +1,18 @@
+#!/bin/sh
+# vpod-nowplaying — Now Playing text for an Alpine desktop status bar.
+# Reads the host's state (vpod-host --now-playing) and prints one line, e.g.
+#   > Northern Lights      (guest audio is playing)
+#   || Northern Lights     (paused)
+# Prints nothing when the guest has no track open, so a bar can show/hide it.
+set -eu
+HOST=${VPOD_HOST:-/usr/bin/vpod-host}
+[ -x "$HOST" ] || exit 0
+out=$("$HOST" --now-playing 2>/dev/null) || exit 0
+track=$(printf '%s\n' "$out" | sed -n 's/^track=//p')
+state=$(printf '%s\n' "$out" | sed -n 's/^state=//p')
+[ -n "$track" ] || exit 0
+if [ "$state" = playing ]; then
+    printf '> %s\n' "$track"
+else
+    printf '|| %s\n' "$track"
+fi

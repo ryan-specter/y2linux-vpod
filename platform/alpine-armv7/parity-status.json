@@ -1,0 +1,148 @@
+{
+  "schema": "org.vpod.parity-status/v1",
+  "host": "alpine-armv7",
+  "variant": "alpine",
+  "contract": "docs/PARITY-CONTRACT.md (org.vpod.parity-contract/v1)",
+  "generated": "2027-01-01",
+  "branch": "platform/alpine-armv7",
+  "tree": ".cache/wt-alpine-armv7",
+  "surface": "Alpine host front-end: Alpine Night/Alpine Ice palette, three-peak wordmark, status dock, ALPINE QUICK MENU; SDL2 window or headless.",
+  "evidence": "platform/alpine-armv7/test-alpine-host.sh (build, self-test in Alpine Night/Ice/store/Play, storage, Get More, CLI, composed frames, bundle policy)",
+  "capabilities": {
+    "C01": {
+      "status": "implemented",
+      "reason": "guest 320x240 RGB565 frames decoded and shown unmodified in the panel; host raster + frame path self-tested",
+      "evidence": "test-alpine-host.sh; vpod-host --self-test; --compose-frame frames"
+    },
+    "C02": {
+      "status": "implemented",
+      "reason": "keyboard W/A/S/D, arrows, Enter, Space, Backspace/Esc and mouse wheel/click on the shared key bytes",
+      "evidence": "vpod-host --self-test (hit_sector, touch pos); test-alpine-host.sh"
+    },
+    "C03": {
+      "status": "implemented",
+      "reason": "PERFORMANCE/ACCURATE toolbar pill, Quick Menu MODE row and --mode flag",
+      "evidence": "vpod-host --self-test (mode toggle); README"
+    },
+    "C04": {
+      "status": "implemented",
+      "reason": "HOLD toolbar switch, Quick Menu HOLD row and H key; contract L/U/H bytes",
+      "evidence": "vpod-host --self-test"
+    },
+    "C05": {
+      "status": "partial",
+      "reason": "no armv7 runtime measurement on this Mac (abuild runner not built); fps-gate unmeasured",
+      "evidence": ""
+    },
+    "C06": {
+      "status": "implemented",
+      "reason": "Gaming Extras save states: host writes gx.cmd save/load; runner core (machine.c/s5l8702.c) in branch",
+      "evidence": "vpod-host --self-test (gx.cmd quick save/load); docs/GAMING-EXTRAS.md"
+    },
+    "C07": {
+      "status": "implemented",
+      "reason": "Gaming Extras pause/resume row, Pause key and --gx pause|resume; gx.state mirrored in the dock",
+      "evidence": "vpod-host --self-test; test-alpine-host.sh (--gx)"
+    },
+    "C08": {
+      "status": "implemented",
+      "reason": "Gaming Extras rewind back row, F7 and --gx rewind; frame count from gx.state",
+      "evidence": "vpod-host --self-test"
+    },
+    "C09": {
+      "status": "implemented",
+      "reason": "GAMING EXTRAS ON/OFF row persisted (gaming_extras); default ON in Play, OFF in regular vPod",
+      "evidence": "vpod-host --self-test (toggle + persistence)"
+    },
+    "C10": {
+      "status": "implemented",
+      "reason": "combined RepriseOS + click-wheel catalog via vpod-install-ctl / Add More overlay",
+      "evidence": "sh test-get-more.sh"
+    },
+    "C11": {
+      "status": "implemented",
+      "reason": "--update-all / --update-reprise update catalog state with checksum and version checks",
+      "evidence": "sh test-get-more.sh"
+    },
+    "C12": {
+      "status": "implemented",
+      "reason": "numeric download progress: vpod-install-ctl streams chunk progress, host shows DOWNLOADING <id> NN%",
+      "evidence": "vpod-install-ctl http_download_to; gm_tool2 progress parsing"
+    },
+    "C13": {
+      "status": "implemented",
+      "reason": "vPod Play shelf with artwork tiles, metadata, Add More and local ZIP/.ipg import",
+      "evidence": "vpod-host --self-test (Play shelf); --compose-frame shelf"
+    },
+    "C14": {
+      "status": "implemented",
+      "reason": "Play boots to the shelf without painting the guest; paints on the launcher's launched status; exit returns to the shelf; E toggles Expose full firmware",
+      "evidence": "vpod-host --self-test (play_launcher_status, play_shelf_shown)"
+    },
+    "C15": {
+      "status": "implemented",
+      "reason": "Play launch seeds usb-debug records 0003=on / 0002=off when unset (VPOD-99 bytes)",
+      "evidence": "vpod-host --self-test (seed check after Play launch)"
+    },
+    "C16": {
+      "status": "partial",
+      "reason": "check-bundle wired (check-bundle.sh): direct 6/7 (PodBox fork binary absent from the local payload cache); store variant needs a policy entry from the bundling owner",
+      "evidence": "platform/alpine-armv7/check-bundle.sh; APKBUILD"
+    },
+    "C17": {
+      "status": "implemented",
+      "reason": "status dock Now Playing line from TRACK/PLAYSTATE + $RUNNER_TMP/nowplaying; audio media keys; --now-playing and vpod-nowplaying",
+      "evidence": "vpod-host --self-test; test-alpine-host.sh (--now-playing, helper)"
+    },
+    "C18": {
+      "status": "partial",
+      "reason": "host applies the runner's FRAMEOUT_EVENT_VOLUME gain and offers host gain; the guest-volume event needs the shared PV hook, unverified here",
+      "evidence": "vpod-host.c frame_thread volume handling"
+    },
+    "C19": {
+      "status": "implemented",
+      "reason": "SDL_DisableScreenSaver keeps the display awake so the guest's own idle screen stays visible",
+      "evidence": "platform/alpine-armv7/vpod-host.c run_sdl2_ui"
+    },
+    "C20": {
+      "status": "implemented",
+      "reason": "storage_location + .vpod-store claim/reuse/refusal; storage row and onboarding",
+      "evidence": "sh test-storage.sh"
+    },
+    "C21": {
+      "status": "implemented",
+      "reason": "battery passthrough publishing the host battery/AC state; BATTERY row",
+      "evidence": "vpod-host --self-test (host power)"
+    },
+    "C22": {
+      "status": "implemented",
+      "reason": "UPDATE: REPRISEO and --update-reprise install the body + core extensions with backups",
+      "evidence": "sh test-get-more.sh"
+    },
+    "C23": {
+      "status": "implemented",
+      "reason": "fork backup guard copies .rockbox/.podbox/.rockpod into .vpod-store/backups/<stamp> before updates and installs",
+      "evidence": "vpod-host --self-test (fork-backup=ok)"
+    },
+    "C24": {
+      "status": "implemented",
+      "reason": "USB import: --usb-volumes and --import-usb from mounted removable volumes; no USB gadget role on a desktop host",
+      "evidence": "test-alpine-host.sh (--usb-volumes, --import-usb)"
+    },
+    "C25": {
+      "status": "excluded-by-hardware",
+      "reason": "Alpine armv7 desktop host has no trackpad wheel; input is the mouse wheel and keyboard (C02)",
+      "evidence": ""
+    },
+    "C26": {
+      "status": "excluded-by-hardware",
+      "reason": "no touchscreen on this armv7 target; the mouse wheel and keyboard are the input (C02)",
+      "evidence": ""
+    },
+    "C27": {
+      "status": "excluded-by-hardware",
+      "reason": "no physical capacitive click wheel on this desktop host (keys/mouse wheel, C02)",
+      "evidence": ""
+    }
+  }
+}

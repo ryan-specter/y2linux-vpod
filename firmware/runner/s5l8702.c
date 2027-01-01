@@ -226,7 +226,7 @@ struct s5l_spi {
     uint32_t addr_bytes;
 };
 
-static struct {
+static struct s5l_state {
     int enabled;
     int dram_fd;
     int iram_fd;
@@ -9803,3 +9803,76 @@ const char *s5l8702_panic_site_check(uint32_t site_word, uint32_t slot_value) {
         return "the slot is not a DRAM address in the guest's range";
     return NULL;
 }
+
+/* ---------- Gaming Extras: machine state (docs/GAMING-EXTRAS.md) ----------
+ * A save state and a rewind snapshot both need the whole Classic machine:
+ * the register file s5l (VIC, timers, PMU/codec, clickwheel, LCD/DISP,
+ * DMAC/I2S, ATA, SPI/AES and the CP15 core registers), the guest decoder
+ * table dsp and its output rate. DRAM and IRAM are the caller's: it copies
+ * them page by page so the rewind ring can share unchanged pages. The bytes
+ * are only valid for the runner build that saved them (the caller puts the
+ * build stamp in its own header), because they are the structs as compiled. */
+size_t s5l8702_state_size(void) {
+    return sizeof(struct s5l_state) + sizeof(dsp) + sizeof(g_dsp_hz);
+}
+
+/* The host's own pointers and descriptors are never part of the state: the
+ * caller's live ones stay in place across a load. */
+int s5l8702_state_save(void *buf, size_t n) {
+    if (!buf || n < s5l8702_state_size()) return -1;
+    struct s5l_state c = s5l;
+    c.dram = NULL;
+    c.iram = NULL;
+    c.nor = NULL;
+    c.direct = NULL;
+    c.dram_fd = -1;
+    c.iram_fd = -1;
+    uint8_t *p = buf;
+    memcpy(p, &c, sizeof c);
+    p += sizeof c;
+    memcpy(p, &dsp, sizeof dsp);
+    p += sizeof dsp;
+    memcpy(p, &g_dsp_hz, sizeof g_dsp_hz);
+    return 0;
+}
+
+int s5l8702_state_load(const void *buf, size_t n) {
+    if (!buf || n < s5l8702_state_size()) return -1;
+    struct s5l_state c;
+    const uint8_t *p = buf;
+    memcpy(&c, p, sizeof c);
+    p += sizeof c;
+    if (c.dram_size != s5l.dram_size) return -1;
+    uint8_t *dram = s5l.dram, *iram = s5l.iram, *nor = s5l.nor, *direct = s5l.direct;
+    int dram_fd = s5l.dram_fd, iram_fd = s5l.iram_fd;
+    s5l = c;
+    s5l.dram = dram;
+    s5l.iram = iram;
+    s5l.nor = nor;
+    s5l.direct = direct;
+    s5l.dram_fd = dram_fd;
+    s5l.iram_fd = iram_fd;
+    /* An MMU section alias is a host mapping of this process; the guest's
+     * page table (restored with the rest of CP15/DRAM) recreates it on the
+     * first touch, so every alias starts as "through the bus". */
+    for (int i = 0; i < s5l.n_alias; i++) s5l.alias[i].native = 0;
+    memcpy(&dsp, p, sizeof dsp);
+    p += sizeof dsp;
+    memcpy(&g_dsp_hz, p, sizeof g_dsp_hz);
+    /* Guest code and page tables may now differ from the translated blocks. */
+    s5l.ram_gen++;
+    jit_flush();
+    /* Make the next frame poll present the restored picture instead of the
+     * one that was on the panel a moment ago. */
+    s5l.disp_dirty = 1;
+    s5l.fb_dirty = 1;
+    s5l.layer_hash_valid = 0;
+    s5l.last_compose_us = 0;
+    s5l.last_present_us = 0;
+    return 0;
+}
+
+uint8_t *s5l8702_dram_ptr(void) { return s5l.dram; }
+size_t s5l8702_dram_len(void) { return s5l.dram_size; }
+uint8_t *s5l8702_iram_ptr(void) { return s5l.iram; }
+size_t s5l8702_iram_len(void) { return S5L_IRAM_SIZE; }

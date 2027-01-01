@@ -1,22 +1,26 @@
-/* Standalone Linux desktop host for the shared vPod Classic machine.
+/* vPod host for Alpine Linux armv7 — the Alpine front-end around the shared
+ * vPod Classic machine.
  *
- * Renders the iPod Classic simulator shell around the guest's 320x240 RGB565
- * frames from FRAMES_FIFO (IPF1/IPE1), sends the shared key-byte contract to
- * the runner stdin pipe, handles audio output, folder-to-iTunesDB sync, and
- * capability-gated host extensions.
+ * The shell is Alpine's own: the Alpine Ice / Alpine Night materials with the
+ * Alpine blue accent and a three-peak wordmark, a status dock under the guest
+ * panel (system, mode, Now Playing, Gaming Extras state) and no desktop-theme
+ * queries — the host carries its own alpine palette and never copies another
+ * desktop's (GTK/Plasma) chrome. VPOD_THEME=light|dark picks the material;
+ * Alpine Night is the default.
  *
- * The shell follows the desktop theme: GTK_THEME, GTK settings.ini and
- * gsettings on GTK desktops; kreadconfig/kdeglobals on Plasma desktops.
- * Light themes get light glass materials and dark themes get dark materials,
- * including the center Select button. VPOD_THEME=light|dark overrides auto.
+ * It renders the guest's 320x240 RGB565 frames from FRAMES_FIFO (IPF1/IPE1)
+ * unmodified, sends the shared key-byte contract to the runner stdin pipe,
+ * handles audio output, folder-to-iTunesDB sync, the vPod Play shelf, Gaming
+ * Extras (save states, pause, rewind), Now Playing state + media keys, and
+ * the capability-gated host extensions.
  *
  * The drive defaults to a host folder (VDISK), so the guest's FAT32 volume is
- * backed by ~/Music/vPod (or VPOD_FOLDER) and its capacity matches that
- * filesystem. VPOD_DISK=<file.img> keeps the image-disk fallback.
+ * backed by $XDG_DATA_HOME/vpod/drive (or VPOD_FOLDER) and its capacity
+ * matches that filesystem. VPOD_DISK=<file.img> keeps the image-disk fallback.
  *
  * Build modes:
- *   Default (zero external dev headers): gcc -O2 -std=gnu99 vpod-host.c -lm -lpthread -o vpod-host
- *   With SDL2 window + audio:            make USE_SDL2=1
+ *   Headless (zero external dev headers): cc -O2 -std=gnu99 vpod-host.c -lm -lpthread
+ *   With the SDL2 window + audio:        cc -DVPOD_USE_SDL2 ... $(pkg-config --cflags --libs sdl2)
  */
 #define _GNU_SOURCE
 #include "vpod-calendar.h"
@@ -80,6 +84,8 @@
 #define EVENT_VOLUME     2u
 #define EVENT_BACKLIGHT  3u
 #define EVENT_AUDIO_RATE 5u
+#define EVENT_TRACK      9u   /* state: serial of the track the guest opened */
+#define EVENT_PLAYSTATE  10u  /* state: 1 guest audio is playing, 0 paused/stopped */
 
 #ifndef VPOD_STORE_BUILD
 #define VPOD_STORE_BUILD 0
@@ -199,6 +205,25 @@ typedef struct {
     int            audio_rate_hz;
     float          audio_gain;
 
+    /* Now Playing: the runner's TRACK / PLAYSTATE state events + $RUNNER_TMP/nowplaying. */
+    int            now_track_serial;
+    int            now_playing;
+    char           now_track[160];
+
+    /* Gaming Extras (docs/GAMING-EXTRAS.md): setting + the runner's gx.state mirror. */
+    int            gaming_extras;
+    int            gx_enabled;
+    int            gx_paused;
+    int            gx_rewind_frames;
+    int            gx_seq_n;
+    char           gx_last[128];
+    char           gx_slots[96];
+    char           running_tag[80];   /* Play game id while a game runs */
+    int            play_visible;      /* the launcher reported the game running */
+    int            play_expose;       /* Expose full firmware: paint the boot */
+    char           runtime_dir[512];   /* RUNNER_TMP: gx.cmd, gx.state, nowplaying */
+    char           gaming_dir[640];    /* VPOD_GAMING_DIR for the running guest */
+
     pid_t          runner_pid;
     int            key_fd;
     int            audio_fd;
@@ -299,8 +324,13 @@ static int is_safe_shell_arg(const char *s) {
     return 1;
 }
 
-static int play_row_index(const HostState *h) { (void)h; return 5; }
-static int store_dev_row_index(const HostState *h) { (void)h; return 6; }
+static int gx_toggle_row(const HostState *h) { (void)h; return 5; }
+static int gx_pause_row(const HostState *h) { (void)h; return 6; }
+static int gx_save_row(const HostState *h) { (void)h; return 7; }
+static int gx_load_row(const HostState *h) { (void)h; return 8; }
+static int gx_rewind_row(const HostState *h) { (void)h; return 9; }
+static int play_row_index(const HostState *h) { (void)h; return 10; }
+static int store_dev_row_index(const HostState *h) { (void)h; return 11; }
 static int update_row_visible(const HostState *h) { return !h->store_build; }
 static int storage_row_index(const HostState *h) {
     return play_row_index(h) + 1 + (h->store_build ? 1 : 0);
@@ -321,16 +351,20 @@ static int quick_menu_count(const HostState *h) {
 }
 
 static VRect quick_menu_rect(const HostState *h) {
-    return (VRect){ h->screen_rect.x + 12, h->screen_rect.y + 10,
-                    PANEL_W - 24, PANEL_H - 20 };
+    return (VRect){ h->screen_rect.x + 4, h->screen_rect.y + 4,
+                    PANEL_W - 8, PANEL_H - 8 };
 }
 
+/* The Alpine Quick Menu fills the guest panel and derives the row height from
+ * the row count, so the Gaming Extras, Play, storage and update rows all fit
+ * on the 320x240 panel without hiding one. */
 static VRect quick_menu_row_rect(const HostState *h, int idx) {
     VRect card = quick_menu_rect(h);
-    /* The STORAGE and RepriseOS rows added some; keep every row inside the card. */
     int n = quick_menu_count(h);
-    int row_h = n >= 14 ? 12 : n >= 13 ? 13 : n >= 12 ? 15 : n >= 11 ? 17 : 19;
-    return (VRect){ card.x + 10, card.y + 30 + idx * row_h, card.w - 20, row_h - 4 };
+    int row_h = (card.h - 28) / (n > 0 ? n : 1);
+    if (row_h > 19) row_h = 19;
+    if (row_h < 10) row_h = 10;
+    return (VRect){ card.x + 8, card.y + 24 + idx * row_h, card.w - 16, row_h - 3 };
 }
 
 static int start_runner(HostState *h);
@@ -339,6 +373,7 @@ static void play_load_games(HostState *h);
 static void play_render_shelf(HostState *h, const Palette *p);
 static void play_render_catalog(HostState *h, const Palette *p);
 static int play_move(HostState *h, int delta);
+static int play_shelf_shown(const HostState *h);
 static int play_activate(HostState *h);
 static void host_update_reprise(HostState *h, int restart_runner);
 
@@ -354,6 +389,21 @@ static void quick_menu_label(const HostState *h, int idx, char *buf, size_t cap)
         snprintf(buf, cap, "HOLD: %s", h->hold_on ? "ON" : "OFF");
     } else if (idx == 4) {
         snprintf(buf, cap, "THEME: %s", h->theme_target ? "DARK" : "LIGHT");
+    } else if (idx == gx_toggle_row(h)) {
+        snprintf(buf, cap, "GAMING EXTRAS: %s", h->gaming_extras ? "ON" : "OFF");
+    } else if (idx == gx_pause_row(h)) {
+        if (!h->gaming_extras) snprintf(buf, cap, "PAUSE: GAMING EXTRAS OFF");
+        else if (!h->running) snprintf(buf, cap, "PAUSE: NO GUEST");
+        else snprintf(buf, cap, "%s", h->gx_paused ? "RESUME" : "PAUSE");
+    } else if (idx == gx_save_row(h)) {
+        snprintf(buf, cap, "SAVE STATE (QUICK)");
+    } else if (idx == gx_load_row(h)) {
+        snprintf(buf, cap, "LOAD STATE (QUICK)");
+    } else if (idx == gx_rewind_row(h)) {
+        if (h->gx_rewind_frames > 0)
+            snprintf(buf, cap, "REWIND BACK (%d)", h->gx_rewind_frames);
+        else
+            snprintf(buf, cap, "REWIND BACK");
     } else if (idx == play_row_index(h)) {
         const char *state = !h->play_mode ? "OFF" : (h->play_running ? "SHELF" : "ON");
         snprintf(buf, cap, "PLAY: %s", state);
@@ -389,57 +439,59 @@ static uint32_t argb(uint8_t a, uint8_t r, uint8_t g, uint8_t b) {
 static void palette_set(Palette *p, int dark) {
     memset(p, 0, sizeof *p);
     if (!dark) {
-        p->c[P_BG_TOP]      = argb(255, 240, 243, 248);
-        p->c[P_BG_BOT]      = argb(255, 219, 225, 234);
+        /* Alpine Ice: glacier whites with the Alpine blue accent. */
+        p->c[P_BG_TOP]      = argb(255, 238, 244, 248);
+        p->c[P_BG_BOT]      = argb(255, 216, 230, 239);
         p->c[P_GLASS_TOP]   = argb(255, 255, 255, 255);
-        p->c[P_GLASS_BOT]   = argb(255, 235, 239, 245);
+        p->c[P_GLASS_BOT]   = argb(255, 236, 244, 249);
         p->c[P_GLASS_EDGE]  = argb(255, 255, 255, 255);
-        p->c[P_BODY_TOP]    = argb(255, 251, 252, 254);
-        p->c[P_BODY_BOT]    = argb(255, 225, 230, 237);
-        p->c[P_BODY_EDGE]   = argb(255, 166, 175, 187);
-        p->c[P_BEZEL]       = argb(255, 31, 34, 39);
-        p->c[P_BEZEL_EDGE]  = argb(255, 12, 14, 17);
+        p->c[P_BODY_TOP]    = argb(255, 246, 250, 253);
+        p->c[P_BODY_BOT]    = argb(255, 220, 232, 240);
+        p->c[P_BODY_EDGE]   = argb(255, 157, 183, 199);
+        p->c[P_BEZEL]       = argb(255, 10, 27, 38);
+        p->c[P_BEZEL_EDGE]  = argb(255, 4, 16, 26);
         p->c[P_WHEEL_TOP]   = argb(255, 255, 255, 255);
-        p->c[P_WHEEL_BOT]   = argb(255, 231, 235, 241);
-        p->c[P_WHEEL_EDGE]  = argb(255, 188, 195, 205);
+        p->c[P_WHEEL_BOT]   = argb(255, 228, 238, 244);
+        p->c[P_WHEEL_EDGE]  = argb(255, 174, 196, 211);
         p->c[P_PILL_TOP]    = argb(255, 255, 255, 255);
-        p->c[P_PILL_BOT]    = argb(255, 235, 239, 245);
-        p->c[P_PILL_EDGE]   = argb(255, 198, 205, 216);
-        p->c[P_PILL_TEXT]   = argb(255, 28, 33, 40);
-        p->c[P_TEXT]        = argb(255, 24, 28, 34);
-        p->c[P_TEXT_DIM]    = argb(255, 86, 94, 104);
-        p->c[P_HOLD_ON]     = argb(255, 255, 159, 10);
-        p->c[P_HOLD_OFF]    = argb(255, 190, 197, 207);
+        p->c[P_PILL_BOT]    = argb(255, 234, 243, 248);
+        p->c[P_PILL_EDGE]   = argb(255, 182, 203, 217);
+        p->c[P_PILL_TEXT]   = argb(255, 16, 41, 58);
+        p->c[P_TEXT]        = argb(255, 14, 37, 52);
+        p->c[P_TEXT_DIM]    = argb(255, 78, 108, 128);
+        p->c[P_HOLD_ON]     = argb(255, 242, 155, 46);
+        p->c[P_HOLD_OFF]    = argb(255, 185, 201, 213);
         p->c[P_HOLD_KNOB]   = argb(255, 255, 255, 255);
-        p->c[P_HOLD_EDGE]   = argb(255, 205, 212, 222);
-        p->c[P_ACCENT]      = argb(255, 10, 132, 255);
-        p->c[P_CENTER_PRESS] = argb(255, 210, 217, 227);
+        p->c[P_HOLD_EDGE]   = argb(255, 195, 212, 224);
+        p->c[P_ACCENT]      = argb(255, 13, 89, 127);
+        p->c[P_CENTER_PRESS] = argb(255, 211, 226, 236);
     } else {
-        p->c[P_BG_TOP]      = argb(255, 20, 23, 29);
-        p->c[P_BG_BOT]      = argb(255, 11, 13, 17);
-        p->c[P_GLASS_TOP]   = argb(255, 66, 70, 79);
-        p->c[P_GLASS_BOT]   = argb(255, 38, 41, 47);
-        p->c[P_GLASS_EDGE]  = argb(255, 107, 113, 125);
-        p->c[P_BODY_TOP]    = argb(255, 56, 60, 68);
-        p->c[P_BODY_BOT]    = argb(255, 28, 31, 36);
-        p->c[P_BODY_EDGE]   = argb(255, 96, 102, 113);
-        p->c[P_BEZEL]       = argb(255, 20, 22, 26);
-        p->c[P_BEZEL_EDGE]  = argb(255, 5, 6, 8);
-        p->c[P_WHEEL_TOP]   = argb(255, 72, 76, 85);
-        p->c[P_WHEEL_BOT]   = argb(255, 33, 36, 42);
-        p->c[P_WHEEL_EDGE]  = argb(255, 112, 118, 130);
-        p->c[P_PILL_TOP]    = argb(255, 57, 61, 70);
-        p->c[P_PILL_BOT]    = argb(255, 40, 43, 50);
-        p->c[P_PILL_EDGE]   = argb(255, 99, 105, 117);
-        p->c[P_PILL_TEXT]   = argb(255, 244, 246, 249);
-        p->c[P_TEXT]        = argb(255, 245, 247, 250);
-        p->c[P_TEXT_DIM]    = argb(255, 190, 196, 207);
-        p->c[P_HOLD_ON]     = argb(255, 255, 159, 10);
-        p->c[P_HOLD_OFF]    = argb(255, 79, 85, 97);
-        p->c[P_HOLD_KNOB]   = argb(255, 246, 247, 249);
-        p->c[P_HOLD_EDGE]   = argb(255, 120, 127, 140);
-        p->c[P_ACCENT]      = argb(255, 64, 156, 255);
-        p->c[P_CENTER_PRESS] = argb(255, 85, 90, 101);
+        /* Alpine Night: deep slate with the Alpine blue accent lifted. */
+        p->c[P_BG_TOP]      = argb(255, 13, 36, 49);
+        p->c[P_BG_BOT]      = argb(255, 7, 22, 32);
+        p->c[P_GLASS_TOP]   = argb(255, 22, 57, 75);
+        p->c[P_GLASS_BOT]   = argb(255, 14, 40, 54);
+        p->c[P_GLASS_EDGE]  = argb(255, 44, 93, 119);
+        p->c[P_BODY_TOP]    = argb(255, 23, 52, 68);
+        p->c[P_BODY_BOT]    = argb(255, 11, 34, 48);
+        p->c[P_BODY_EDGE]   = argb(255, 59, 109, 134);
+        p->c[P_BEZEL]       = argb(255, 4, 16, 26);
+        p->c[P_BEZEL_EDGE]  = argb(255, 1, 7, 12);
+        p->c[P_WHEEL_TOP]   = argb(255, 28, 67, 88);
+        p->c[P_WHEEL_BOT]   = argb(255, 13, 38, 52);
+        p->c[P_WHEEL_EDGE]  = argb(255, 62, 114, 144);
+        p->c[P_PILL_TOP]    = argb(255, 26, 66, 88);
+        p->c[P_PILL_BOT]    = argb(255, 16, 48, 63);
+        p->c[P_PILL_EDGE]   = argb(255, 58, 111, 139);
+        p->c[P_PILL_TEXT]   = argb(255, 244, 250, 254);
+        p->c[P_TEXT]        = argb(255, 243, 249, 253);
+        p->c[P_TEXT_DIM]    = argb(255, 169, 198, 216);
+        p->c[P_HOLD_ON]     = argb(255, 255, 162, 46);
+        p->c[P_HOLD_OFF]    = argb(255, 61, 90, 107);
+        p->c[P_HOLD_KNOB]   = argb(255, 245, 250, 253);
+        p->c[P_HOLD_EDGE]   = argb(255, 78, 114, 136);
+        p->c[P_ACCENT]      = argb(255, 59, 167, 214);
+        p->c[P_CENTER_PRESS] = argb(255, 30, 78, 102);
     }
 }
 
@@ -466,172 +518,18 @@ static void palette_mix(Palette *out, int dark, float mix) {
         out->c[i] = color_mix(light.c[i], night.c[i], mix);
 }
 
-/* ---------- Desktop theme detection (GTK + Plasma) ---------- */
+/* ---------- Alpine material: Alpine Night / Alpine Ice ---------- */
 
-static int dark_name(const char *s) {
-    if (!s || !*s) return -1;
-    char low[256];
-    size_t n = strlen(s);
-    if (n >= sizeof low) n = sizeof low - 1;
-    for (size_t i = 0; i < n; i++) low[i] = (char)tolower((unsigned char)s[i]);
-    low[n] = 0;
-    if (strstr(low, "dark")) return 1;
-    if (strstr(low, "black")) return 1;
-    if (strstr(low, "midnight")) return 1;
-    if (strstr(low, "nord")) return 1;
-    if (strstr(low, "dracula")) return 1;
-    if (strstr(low, "light")) return 0;
-    return -1;
-}
-
-static int read_file_line_value(const char *path, const char *key, char *out, size_t cap) {
-    FILE *f = fopen(path, "r");
-    if (!f) return 0;
-    char line[512];
-    size_t klen = strlen(key);
-    int found = 0;
-    while (fgets(line, sizeof line, f)) {
-        char *p = line;
-        while (*p && isspace((unsigned char)*p)) p++;
-        if (strncasecmp(p, key, klen) != 0) continue;
-        p += klen;
-        while (*p && (isspace((unsigned char)*p) || *p == '=')) p++;
-        char *e = p + strlen(p);
-        while (e > p && isspace((unsigned char)e[-1])) *--e = 0;
-        if (*p == '"' || *p == '\'') p++;
-        if (e > p && (e[-1] == '"' || e[-1] == '\'')) e[-1] = 0;
-        snprintf(out, cap, "%s", p);
-        found = 1;
-        break;
-    }
-    fclose(f);
-    return found;
-}
-
-static int run_theme_cmd(const char *cmd, char *out, size_t cap) {
-    out[0] = 0;
-    FILE *fp = popen(cmd, "r");
-    if (!fp) return 0;
-    size_t n = fread(out, 1, cap - 1, fp);
-    out[n] = 0;
-    int rc = pclose(fp);
-    char *e = out + strlen(out);
-    while (e > out && isspace((unsigned char)e[-1])) *--e = 0;
-    char *s = out;
-    while (*s && isspace((unsigned char)*s)) s++;
-    if (s != out) memmove(out, s, strlen(s) + 1);
-    return rc == 0 && *out;
-}
-
-static int parse_rgb_value(const char *s, int *r, int *g, int *b) {
-    if (!s) return 0;
-    if (s[0] == '#') {
-        unsigned rr, gg, bb;
-        if (strlen(s) >= 7 && sscanf(s, "#%2x%2x%2x", &rr, &gg, &bb) == 3) {
-            *r = (int)rr; *g = (int)gg; *b = (int)bb;
-            return 1;
-        }
-        return 0;
-    }
-    int rr, gg, bb;
-    if (sscanf(s, "%d,%d,%d", &rr, &gg, &bb) == 3 &&
-        rr >= 0 && rr <= 255 && gg >= 0 && gg <= 255 && bb >= 0 && bb <= 255) {
-        *r = rr; *g = gg; *b = bb;
-        return 1;
-    }
-    return 0;
-}
-
-/* Returns 1 for dark, 0 for light. */
-static int detect_desktop_dark(void) {
+/* The host's own theme, not the desktop's: Alpine Night by default on the
+ * armv7 device, VPOD_THEME=light picks Alpine Ice. There is no GTK/Plasma
+ * query here — the Alpine front-end carries its own look. */
+static int detect_alpine_dark(void) {
     const char *forced = getenv("VPOD_THEME");
     if (forced && *forced) {
-        if (strcasecmp(forced, "dark") == 0) return 1;
         if (strcasecmp(forced, "light") == 0) return 0;
+        if (strcasecmp(forced, "dark") == 0) return 1;
     }
-
-    const char *home = getenv("HOME");
-    if (!home) home = "";
-
-    const char *gtk_env = getenv("GTK_THEME");
-    int d = dark_name(gtk_env);
-    if (d >= 0) return d;
-
-    /* GTK3 / GTK4 settings.ini */
-    const char *cfg = getenv("XDG_CONFIG_HOME");
-    char path[512], val[256];
-    if (cfg && *cfg) snprintf(path, sizeof path, "%s/gtk-3.0/settings.ini", cfg);
-    else snprintf(path, sizeof path, "%s/.config/gtk-3.0/settings.ini", home);
-    if (read_file_line_value(path, "gtk-theme-name", val, sizeof val)) {
-        d = dark_name(val);
-        if (d >= 0) return d;
-    }
-    if (cfg && *cfg) snprintf(path, sizeof path, "%s/gtk-4.0/settings.ini", cfg);
-    else snprintf(path, sizeof path, "%s/.config/gtk-4.0/settings.ini", home);
-    if (read_file_line_value(path, "gtk-theme-name", val, sizeof val)) {
-        d = dark_name(val);
-        if (d >= 0) return d;
-    }
-    if (read_file_line_value(path, "gtk-application-prefer-dark-theme", val, sizeof val)) {
-        if (strcasecmp(val, "1") == 0 || strcasecmp(val, "true") == 0) return 1;
-        if (strcasecmp(val, "0") == 0 || strcasecmp(val, "false") == 0) return 0;
-    }
-
-    /* GNOME / GTK desktop color-scheme preference. */
-    if (run_theme_cmd("gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null", val, sizeof val)) {
-        if (strstr(val, "prefer-dark")) return 1;
-        if (strstr(val, "prefer-light")) return 0;
-        if (strstr(val, "default")) {
-            /* fall through to gtk-theme below */
-        }
-    }
-    if (run_theme_cmd("gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null", val, sizeof val)) {
-        d = dark_name(val);
-        if (d >= 0) return d;
-    }
-
-    /* KDE Plasma: the active color scheme names the theme; kdeglobals also
-     * carries the actual window background color on Plasma 5 and 6. */
-    char scheme[256];
-    snprintf(path, sizeof path, "%s/.config/kdeglobals", home);
-    if (read_file_line_value(path, "ColorScheme", scheme, sizeof scheme)) {
-        d = dark_name(scheme);
-        if (d >= 0) return d;
-    }
-    if (run_theme_cmd("kreadconfig6 --file kdeglobals --group General --key ColorScheme 2>/dev/null || "
-                      "kreadconfig5 --file kdeglobals --group General --key ColorScheme 2>/dev/null",
-                      scheme, sizeof scheme)) {
-        d = dark_name(scheme);
-        if (d >= 0) return d;
-    }
-    /* Parse the [Colors:Window] BackgroundNormal value directly. */
-    FILE *kf = fopen(path, "r");
-    if (kf) {
-        char line[512];
-        int in_window = 0;
-        while (fgets(line, sizeof line, kf)) {
-            char *p = line;
-            while (*p && isspace((unsigned char)*p)) p++;
-            if (*p == '[') {
-                in_window = strncmp(p, "[Colors:Window]", 15) == 0;
-                continue;
-            }
-            if (!in_window) continue;
-            if (strncasecmp(p, "BackgroundNormal", 16) == 0) {
-                char *eq = strchr(p, '=');
-                if (!eq) continue;
-                int r, g, b;
-                if (parse_rgb_value(eq + 1, &r, &g, &b)) {
-                    double lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
-                    fclose(kf);
-                    return lum < 0.48;
-                }
-            }
-        }
-        fclose(kf);
-    }
-    if (getenv("KDE_FULL_SESSION") || getenv("PLASMA_VERSION")) return 0;
-    return 0;
+    return 1;
 }
 
 /* ---------- Raster helpers ---------- */
@@ -897,6 +795,91 @@ static int write_file_atomic(const char *path, const char *text) {
     if (close(fd) != 0) ok = 0;
     if (!ok) { unlink(tmp); return -1; }
     return rename(tmp, path);
+}
+
+static int write_bytes_atomic(const char *path, const void *data, size_t len) {
+    char tmp[1500];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    int ok = (write(fd, data, len) == (ssize_t)len);
+    if (close(fd) != 0) ok = 0;
+    if (!ok) { unlink(tmp); return -1; }
+    return rename(tmp, path);
+}
+
+/* ---------- Alpine runtime: RUNNER_TMP, Now Playing, Gaming Extras ---------- */
+
+/* The runner writes its scratch beside the frames: RUNNER_TMP. The host owns
+ * it (one per host process, or $XDG_RUNTIME_DIR/vpod) so gx.cmd, gx.state and
+ * nowplaying never touch the runner's Android default. */
+static void runtime_dir_ensure(HostState *h) {
+    if (!h->runtime_dir[0]) {
+        const char *xrd = getenv("XDG_RUNTIME_DIR");
+        if (xrd && *xrd)
+            snprintf(h->runtime_dir, sizeof h->runtime_dir, "%s/vpod/", xrd);
+        else
+            snprintf(h->runtime_dir, sizeof h->runtime_dir, "/tmp/vpod-%ld/", (long)getuid());
+    }
+    mkdir_p_simple(h->runtime_dir);
+}
+
+/* Gaming Extras commands: one line per file, written to gx.cmd through the
+ * runner's atomic .tmp -> gx.cmd rename (docs/GAMING-EXTRAS.md). */
+static int gx_send(HostState *h, const char *verb, const char *arg) {
+    if (!h->runtime_dir[0]) return -1;
+    char path[1300], line[256];
+    snprintf(path, sizeof path, "%sgx.cmd", h->runtime_dir);
+    h->gx_seq_n++;
+    if (arg && *arg) snprintf(line, sizeof line, "%d %s %s\n", h->gx_seq_n, verb, arg);
+    else snprintf(line, sizeof line, "%d %s\n", h->gx_seq_n, verb);
+    return write_file_atomic(path, line);
+}
+
+/* gx.state mirror: enabled, paused, seq, last, game, rewind_frames, slots. */
+static void gx_state_read(HostState *h) {
+    char path[1300], buf[4096];
+    if (!h->runtime_dir[0]) return;
+    snprintf(path, sizeof path, "%sgx.state", h->runtime_dir);
+    if (read_small_text(path, buf, sizeof buf) <= 0) return;
+    for (char *p = buf; p && *p; ) {
+        char *nl = strchr(p, '\n');
+        if (nl) { *nl = 0; if (nl > p && nl[-1] == '\r') nl[-1] = 0; }
+        char *eq = strchr(p, '=');
+        if (eq) {
+            *eq = 0;
+            const char *k = p, *v = eq + 1;
+            if (strcmp(k, "enabled") == 0) h->gx_enabled = atoi(v);
+            else if (strcmp(k, "paused") == 0) h->gx_paused = atoi(v);
+            else if (strcmp(k, "rewind_frames") == 0) h->gx_rewind_frames = atoi(v);
+            else if (strcmp(k, "last") == 0) snprintf(h->gx_last, sizeof h->gx_last, "%s", v);
+            else if (strcmp(k, "slots") == 0) snprintf(h->gx_slots, sizeof h->gx_slots, "%s", v);
+        }
+        p = nl ? nl + 1 : NULL;
+    }
+}
+
+/* Now Playing: the runner writes $RUNNER_TMP/nowplaying (line 1 path, line 2
+ * serial) and sends FRAMEOUT_EVENT_TRACK/PLAYSTATE. Show the track's name. */
+static void nowplaying_read(HostState *h) {
+    char path[1300], buf[1024];
+    if (!h->runtime_dir[0]) { h->now_track[0] = 0; return; }
+    snprintf(path, sizeof path, "%snowplaying", h->runtime_dir);
+    if (read_small_text(path, buf, sizeof buf) <= 0) { h->now_track[0] = 0; return; }
+    char *nl = strchr(buf, '\n');
+    if (nl) *nl = 0;
+    const char *base = strrchr(buf, '/');
+    base = base ? base + 1 : buf;
+    snprintf(h->now_track, sizeof h->now_track, "%s", base);
+    char *dot = strrchr(h->now_track, '.');
+    if (dot && dot != h->now_track) *dot = 0;
+    if (strcmp(h->now_track, "(none)") == 0) h->now_track[0] = 0;
+}
+
+/* One-line Now Playing summary shared by the status dock and --now-playing. */
+static void nowplaying_summary(const HostState *h, char *out, size_t cap) {
+    if (!h->now_track[0]) { out[0] = 0; return; }
+    snprintf(out, cap, "%s  %s", h->now_playing ? "PLAYING" : "PAUSED", h->now_track);
 }
 
 /* Read /sys/class/power_supply (VPOD_HOST_POWER_DIR overrides it for tests):
@@ -1292,10 +1275,10 @@ static void init_state(HostState *h) {
     h->audio_fd = -1;
 
     h->toolbar_rect = (VRect){ 10, 8, WIN_W - 20, 40 };
-    h->btn_hold    = (VRect){ 18, 13, 94, 30 };
-    h->btn_sys     = (VRect){ 118, 13, 140, 30 };
-    h->btn_mode    = (VRect){ 264, 13, 144, 30 };
-    h->btn_close   = (VRect){ 414, 13, 28, 30 };
+    h->btn_hold    = (VRect){ 18, 13, 104, 30 };
+    h->btn_sys     = (VRect){ 130, 13, 108, 30 };
+    h->btn_mode    = (VRect){ 246, 13, 156, 30 };
+    h->btn_close   = (VRect){ 410, 13, 32, 30 };
     h->body_rect   = (VRect){ 24, 58, WIN_W - 48, WIN_H - 72 };
     h->screen_rect = (VRect){ (WIN_W - PANEL_W) / 2, 100, PANEL_W, PANEL_H };
     h->wheel_cx    = WIN_W / 2;
@@ -1313,7 +1296,7 @@ static void init_state(HostState *h) {
     if (!h->youtube_ctl || !*h->youtube_ctl) h->youtube_ctl = "iridium-youtube-ctl";
     if (!h->catalog_tool || !*h->catalog_tool) h->catalog_tool = "vpod-install-ctl";
 
-    h->theme_dark = detect_desktop_dark();
+    h->theme_dark = detect_alpine_dark();
     h->theme_target = h->theme_dark;
     h->theme_mix = h->theme_dark ? 1.0f : 0.0f;
     palette_mix(&h->pal, h->theme_dark, h->theme_mix);
@@ -1341,6 +1324,27 @@ static void init_state(HostState *h) {
     else
         settings_get_str(h->settings_path, "storage_location", h->storage_location,
                          sizeof h->storage_location);
+    /* Gaming Extras: ON by default in vPod Play, OFF in regular vPod until the
+     * person enables it. The setting persists; VPOD_GAMING_EXTRAS overrides. */
+    {
+        const char *ge = getenv("VPOD_GAMING_EXTRAS");
+        if (ge && *ge)
+            h->gaming_extras = !(ge[0] == '0' || ge[0] == 'f' || ge[0] == 'F' ||
+                                 ge[0] == 'n' || ge[0] == 'N');
+        else
+            h->gaming_extras = settings_get_bool(h->settings_path, "gaming_extras",
+                                                 h->play_mode ? 1 : 0);
+    }
+    /* RUNNER_TMP: the runner's scratch (gx.cmd, gx.state, nowplaying). */
+    {
+        const char *rt = getenv("RUNNER_TMP");
+        if (rt && *rt) {
+            snprintf(h->runtime_dir, sizeof h->runtime_dir, "%s", rt);
+            size_t n = strlen(h->runtime_dir);
+            if (n + 1 < sizeof h->runtime_dir && h->runtime_dir[n - 1] != '/')
+                strncat(h->runtime_dir, "/", sizeof h->runtime_dir - n - 1);
+        }
+    }
 }
 
 /* Resolve the drive folder. The default is app-owned
@@ -1461,6 +1465,57 @@ static void draw_shell_icons(HostState *h, const Palette *p) {
                     h->canvas[y * WIN_W + x] = p->c[P_TEXT_DIM];
 }
 
+static void draw_peak(uint32_t *buf, int cx, int base_y, int half_w, int height, uint32_t color) {
+    for (int row = 0; row < height; row++) {
+        int span = (row * half_w) / height;
+        int y = base_y - row;
+        for (int x = cx - span; x <= cx + span; x++)
+            if (x >= 0 && x < WIN_W && y >= 0 && y < WIN_H) buf[y * WIN_W + x] = color;
+    }
+}
+
+/* Alpine's three-peak mark: one large peak between two smaller shoulders. */
+static void draw_alpine_mark(uint32_t *buf, int cx, int base_y, int size, uint32_t back, uint32_t front) {
+    int hw = size / 2;
+    draw_peak(buf, cx - hw, base_y, (hw * 2) / 3 + 1, (size * 3) / 4, back);
+    draw_peak(buf, cx + hw, base_y, (hw * 2) / 3 + 1, (size * 3) / 4, back);
+    draw_peak(buf, cx, base_y, (hw * 2) / 3 + 1, size, front);
+}
+
+/* Small state pill drawn from the right edge: HOLD, GAME, PAUSE. */
+static void draw_dock_badge(uint32_t *buf, int right_x, int y, const char *text, int on,
+                            const Palette *p) {
+    int w = text_width(text, 1) + 12;
+    VRect r = { right_x - w, y, w, 13 };
+    fill_round_rect(buf, r, 6, on ? p->c[P_ACCENT] : p->c[P_PILL_BOT], p->c[P_PILL_EDGE]);
+    draw_text(buf, text, r.x + 6, r.y + 3, 1, on ? argb(255, 255, 255, 255) : p->c[P_TEXT_DIM], 0);
+}
+
+/* Alpine status dock under the guest panel: Now Playing or the system line,
+ * with HOLD / GAME / PAUSE state pills on the right. */
+static void render_alpine_dock(HostState *h, const Palette *p) {
+    VRect d = { h->screen_rect.x + 12, h->screen_rect.y + PANEL_H + 10,
+                PANEL_W - 24, 46 };
+    fill_round_rect_grad(h->canvas, d, 14, p->c[P_GLASS_TOP], p->c[P_GLASS_BOT], p->c[P_GLASS_EDGE]);
+    char np[200], line[200];
+    nowplaying_summary(h, np, sizeof np);
+    const char *caption = h->now_track[0] ? "NOW PLAYING" : "vPOD ON ALPINE";
+    draw_text(h->canvas, caption, d.x + 12, d.y + 8, 1, p->c[P_TEXT_DIM], 0);
+    if (np[0]) snprintf(line, sizeof line, "%s", np);
+    else snprintf(line, sizeof line, "%s  %s", SYS_NAMES[h->system],
+                  h->accurate_mode ? "ACCURATE" : "PERFORMANCE");
+    draw_text(h->canvas, line, d.x + 12, d.y + 24, 1, p->c[P_TEXT], d.w - 120);
+
+    int bx = d.x + d.w - 10;
+    draw_dock_badge(h->canvas, bx, d.y + 6, h->hold_on ? "HOLD ON" : "HOLD", h->hold_on, p);
+    bx -= text_width(h->hold_on ? "HOLD ON" : "HOLD", 1) + 18;
+    draw_dock_badge(h->canvas, bx, d.y + 6, h->gaming_extras ? "GAMING" : "GAMING OFF", h->gaming_extras, p);
+    if (h->gx_paused) {
+        bx -= text_width(h->gaming_extras ? "GAMING" : "GAMING OFF", 1) + 18;
+        draw_dock_badge(h->canvas, bx, d.y + 6, "PAUSED", 1, p);
+    }
+}
+
 static void render_shell(HostState *h) {
     Palette local;
     palette_mix(&local, h->theme_dark, h->theme_mix);
@@ -1487,8 +1542,13 @@ static void render_shell(HostState *h) {
     fill_round_rect_grad(h->canvas, h->btn_close, 15,
                          p->c[P_PILL_TOP], p->c[P_PILL_BOT], p->c[P_PILL_EDGE]);
 
-    draw_text(h->canvas, SYS_NAMES[h->system], h->btn_sys.x, h->btn_sys.y + 8,
-              2, p->c[P_PILL_TEXT], h->btn_sys.w);
+    {
+        static const char *const SHORT[SYS_COUNT] = {
+            "CLASSIC", "OSOS", "ROCKBOX", "PODBOX", "ROCKPOD"
+        };
+        draw_text(h->canvas, SHORT[h->system], h->btn_sys.x, h->btn_sys.y + 8,
+                  2, p->c[P_PILL_TEXT], h->btn_sys.w);
+    }
     draw_text(h->canvas, h->accurate_mode ? "ACCURATE" : "PERFORMANCE",
               h->btn_mode.x, h->btn_mode.y + 8, 2, p->c[P_PILL_TEXT], h->btn_mode.w);
     draw_text(h->canvas, "X", h->btn_close.x, h->btn_close.y + 8,
@@ -1498,7 +1558,7 @@ static void render_shell(HostState *h) {
     {
         VRect hr = h->btn_hold;
         draw_text(h->canvas, "HOLD", hr.x + 8, hr.y + 8, 2, p->c[P_TEXT], 0);
-        VRect track = { hr.x + 58, hr.y + 7, 28, 16 };
+        VRect track = { hr.x + 64, hr.y + 7, 28, 16 };
         uint32_t track_fill = h->hold_on ? p->c[P_HOLD_ON] : p->c[P_HOLD_OFF];
         fill_round_rect(h->canvas, track, 8, track_fill, p->c[P_HOLD_EDGE]);
         int knob_x = h->hold_on ? track.x + track.w - 8 : track.x + 8;
@@ -1506,13 +1566,29 @@ static void render_shell(HostState *h) {
                     p->c[P_HOLD_KNOB], p->c[P_HOLD_EDGE]);
     }
 
-    /* Anodized iPod Classic body using the current light/dark material */
+    /* Anodized iPod Classic body using the Alpine Ice / Alpine Night material */
     fill_round_rect_grad(h->canvas, h->body_rect, 46,
                          p->c[P_BODY_TOP], p->c[P_BODY_BOT], p->c[P_BODY_EDGE]);
     VRect inner = { h->body_rect.x + 3, h->body_rect.y + 3,
                     h->body_rect.w - 6, h->body_rect.h - 6 };
     fill_round_rect_grad(h->canvas, inner, 43,
                          p->c[P_BODY_TOP], p->c[P_BODY_BOT], p->c[P_BODY_EDGE]);
+
+    /* Alpine accent pinstripe along the body's top edge. */
+    for (int x = h->body_rect.x + 40; x < h->body_rect.x + h->body_rect.w - 40; x++)
+        for (int y = h->body_rect.y + 4; y < h->body_rect.y + 6; y++)
+            if (x >= 0 && x < WIN_W && y >= 0 && y < WIN_H)
+                h->canvas[y * WIN_W + x] = p->c[P_ACCENT];
+
+    /* The Alpine wordmark: three peaks + ALPINE on the body's top band. */
+    {
+        VRect mark = { h->body_rect.x + (h->body_rect.w - 118) / 2,
+                       h->body_rect.y + 10, 118, 24 };
+        fill_round_rect_grad(h->canvas, mark, 12,
+                             p->c[P_GLASS_TOP], p->c[P_GLASS_BOT], p->c[P_ACCENT]);
+        draw_alpine_mark(h->canvas, mark.x + 22, mark.y + 18, 16, p->c[P_ACCENT], p->c[P_TEXT]);
+        draw_text(h->canvas, "ALPINE", mark.x + 42, mark.y + 9, 2, p->c[P_TEXT], 0);
+    }
 
     /* Glossy screen bezel */
     VRect bezel = { h->screen_rect.x - 7, h->screen_rect.y - 7,
@@ -1534,7 +1610,9 @@ static void render_shell(HostState *h) {
                   1, argb(255, 255, 220, 120), PANEL_W);
     }
 
-    if (h->play_mode && !h->play_running) {
+    render_alpine_dock(h, p);
+
+    if (play_shelf_shown(h)) {
         play_render_shelf(h, p);
         if (h->play_cat_open) play_render_catalog(h, p);
     }
@@ -1544,7 +1622,7 @@ static void render_shell(HostState *h) {
         VRect card = quick_menu_rect(h);
         fill_round_rect_grad(h->canvas, card, 10,
                              p->c[P_GLASS_TOP], p->c[P_GLASS_BOT], p->c[P_ACCENT]);
-        draw_text(h->canvas, h->store_build ? "ROCKBOX QUICK MENU" : "QUICK MENU",
+        draw_text(h->canvas, h->store_build ? "ROCKBOX QUICK MENU" : "ALPINE QUICK MENU",
                   card.x, card.y + 10, 1, p->c[P_TEXT], card.w);
         int count = quick_menu_count(h);
         for (int i = 0; i < count; i++) {
@@ -1666,8 +1744,35 @@ static int gm_tool2(const char *tool, const char *verb, const char *a1, const ch
     else snprintf(cmd, sizeof cmd, "\"%s\" %s 2>&1", tool, verb);
     FILE *fp = popen(cmd, "r");
     if (!fp) return -1;
-    size_t n = fread(out, 1, cap - 1, fp);
-    out[n] = '\0';
+    /* Read line by line so a download's progress lines drive the shelf and the
+     * Add More status ("DOWNLOADING <id> 42%"); every other line is kept in
+     * out for the callers' own result parsing. */
+    size_t used = 0;
+    char line[2048];
+    while (fgets(line, sizeof line, fp)) {
+        if (strncmp(line, "progress\t", 9) == 0) {
+            char *lbl = line + 9;
+            char *tab = strchr(lbl, '\t');
+            if (tab) {
+                *tab = 0;
+                int pct = atoi(tab + 1);
+                if (pct < 0) pct = 0;
+                if (pct > 99) pct = 99;
+                snprintf(g_host.play_cat_status, sizeof g_host.play_cat_status,
+                         "DOWNLOADING %.30s %d%%", lbl, pct);
+                snprintf(g_host.play_status, sizeof g_host.play_status,
+                         "DOWNLOADING %.30s %d%%", lbl, pct);
+            }
+            continue;
+        }
+        size_t len = strlen(line);
+        if (used + len < cap) {
+            memcpy(out + used, line, len);
+            used += len;
+            out[used] = '\0';
+        }
+    }
+    if (used == 0) out[0] = '\0';
     int st = pclose(fp);
     return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
 }
@@ -1990,6 +2095,33 @@ static int audio_ext(const char *name) {
  * iTunesDB with podium-library for the host's GUID. Call with the guest
  * stopped: the library tool rewrites the database and the guest must not
  * hold it open. */
+/* Collect audio from a folder tree (a USB stick keeps its music in
+ * subfolders) into the drive's Import folder. Returns the files copied. */
+static int import_collect_audio(const char *src_dir, const char *imp, int depth) {
+    DIR *d = opendir(src_dir);
+    if (!d) return 0;
+    int copied = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        char src[1400];
+        snprintf(src, sizeof src, "%s/%s", src_dir, e->d_name);
+        struct stat st;
+        if (lstat(src, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < 8) copied += import_collect_audio(src, imp, depth + 1);
+            continue;
+        }
+        if (!S_ISREG(st.st_mode) || !audio_ext(e->d_name)) continue;
+        char dst[1500];
+        snprintf(dst, sizeof dst, "%s/%s", imp, e->d_name);
+        if (copy_file_atomic(src, dst) == 0) copied++;
+        else fprintf(stderr, "vpod-host: import: cannot copy %s\n", src);
+    }
+    closedir(d);
+    return copied;
+}
+
 static int sync_folder_to_itunesdb(HostState *h, const char *src_dir, const char *mount_dir) {
     struct stat st;
     if (stat(src_dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
@@ -2008,23 +2140,15 @@ static int sync_folder_to_itunesdb(HostState *h, const char *src_dir, const char
     char imp[1200];
     snprintf(imp, sizeof imp, "%s/Import", folder);
     mkdir_p_simple(imp);
-    DIR *d = opendir(src_dir);
-    if (!d) {
-        fprintf(stderr, "vpod-host: import: cannot read %s: %s\n", src_dir, strerror(errno));
-        return 1;
+    {
+        DIR *d = opendir(src_dir);
+        if (!d) {
+            fprintf(stderr, "vpod-host: import: cannot read %s: %s\n", src_dir, strerror(errno));
+            return 1;
+        }
+        closedir(d);
     }
-    int copied = 0;
-    struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-        if (!audio_ext(e->d_name)) continue;
-        char src[1400], dst[1400];
-        snprintf(src, sizeof src, "%s/%s", src_dir, e->d_name);
-        if (stat(src, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-        snprintf(dst, sizeof dst, "%s/%s", imp, e->d_name);
-        if (copy_file_atomic(src, dst) == 0) copied++;
-        else fprintf(stderr, "vpod-host: import: cannot copy %s\n", src);
-    }
-    closedir(d);
+    int copied = import_collect_audio(src_dir, imp, 0);
     if (copied == 0) {
         fprintf(stderr, "vpod-host: import: no MP3, M4A, WAV or AIFF files in %s\n", src_dir);
         return 1;
@@ -2114,6 +2238,12 @@ static void *frame_thread_fn(void *arg) {
                 pthread_mutex_unlock(&h->audio_lock);
             } else if (kind == EVENT_BACKLIGHT) {
                 h->backlight_level = (int)(val & 0xffu);
+            } else if (kind == EVENT_TRACK) {
+                h->now_track_serial = (int)val;
+                if (val == 0) h->now_track[0] = 0;
+                else nowplaying_read(h);
+            } else if (kind == EVENT_PLAYSTATE) {
+                h->now_playing = val ? 1 : 0;
             }
             continue;
         }
@@ -2249,6 +2379,44 @@ static int start_runner(HostState *h) {
     mkfifo(fifo_buf, 0666);
     h->fifo_path = fifo_buf;
 
+    /* RUNNER_TMP scratch and the per-guest Gaming Extras slot folder. The
+     * slot folder lives on the drive (owner data), never under /usr. */
+    runtime_dir_ensure(h);
+    {
+        char stale[1300];
+        snprintf(stale, sizeof stale, "%sgx.state", h->runtime_dir); unlink(stale);
+        snprintf(stale, sizeof stale, "%snowplaying", h->runtime_dir); unlink(stale);
+        snprintf(stale, sizeof stale, "%sgx.cmd", h->runtime_dir); unlink(stale);
+    }
+    h->gx_enabled = 0;
+    h->gx_paused = 0;
+    h->gx_rewind_frames = 0;
+    h->gx_last[0] = 0;
+    h->gx_slots[0] = 0;
+    if (h->gaming_extras) {
+        char tag[64];
+        if (h->running_tag[0]) {
+            snprintf(tag, sizeof tag, "%s", h->running_tag);
+        } else {
+            snprintf(tag, sizeof tag, "%s", SYS_FILES[h->system]);
+            char *dot = strrchr(tag, '.');
+            if (dot) *dot = 0;
+        }
+        for (char *c = tag; *c; c++)
+            if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') ||
+                  (*c >= '0' && *c <= '9') || *c == '-' || *c == '_'))
+                *c = '_';
+        if (h->folder_path && *h->folder_path)
+            snprintf(h->gaming_dir, sizeof h->gaming_dir, "%s/.vpod-store/gaming/%s",
+                     h->folder_path, tag);
+        else
+            snprintf(h->gaming_dir, sizeof h->gaming_dir, "%s/gaming/%s",
+                     h->data_dir && *h->data_dir ? h->data_dir : "/tmp/vpod", tag);
+        mkdir_p_simple(h->gaming_dir);
+    } else {
+        h->gaming_dir[0] = 0;
+    }
+
     int in_p[2], out_p[2];
     if (pipe(in_p) != 0 || pipe(out_p) != 0) return -1;
 
@@ -2265,6 +2433,16 @@ static int start_runner(HostState *h) {
         setenv("VPOD_MODE", mode_str, 1);
         setenv("VPOD_CLASSIC_RAM_MB", h->accurate_mode ? "64" : "96", 1);
         setenv("FRAMES_FIFO", fifo_buf, 1);
+        setenv("RUNNER_TMP", h->runtime_dir, 1);
+        if (h->gaming_extras && h->gaming_dir[0]) {
+            setenv("VPOD_GAMING_EXTRAS", "1", 1);
+            setenv("VPOD_GAMING_DIR", h->gaming_dir, 1);
+            setenv("VPOD_GAMING_GAME", h->running_tag[0] ? h->running_tag : "reprise", 1);
+        } else {
+            unsetenv("VPOD_GAMING_EXTRAS");
+            unsetenv("VPOD_GAMING_DIR");
+            unsetenv("VPOD_GAMING_GAME");
+        }
         setenv("AUDIO_OUT", "-", 1);
         setenv("PODIUM_GUID", host_guid(), 1);
         setenv("PODIUM_POWER_JSON", h->power_json_path, 1);
@@ -2387,6 +2565,15 @@ static void play_split_tabs(char *line, char *f[], int maxf) {
     while (n < maxf) f[n++] = NULL;
 }
 
+/* vPod Play no-GUI: the shelf stays on screen until the play-launcher
+ * extension reports the game running, so the guest boots without painting the
+ * iPod GUI; Expose full firmware shows the boot instead. */
+static int play_shelf_shown(const HostState *h) {
+    if (!h->play_mode) return 0;
+    if (!h->play_running) return 1;
+    return !h->play_visible && !h->play_expose;
+}
+
 static int play_total(const HostState *h) {
     return h->play_count + 1;  /* installed games followed by Add More */
 }
@@ -2447,6 +2634,24 @@ static int play_resolve_launcher(char *out, size_t cap) {
     return -1;
 }
 
+/* Play builds keep RepriseOS USB debug on by default: seed the usb-debug
+ * extension's stored Debugging=On / DiskMode=Off records (VPOD-99 contract)
+ * when they are not already set. Bytes: 0003 = 01 04 01 00 00 00,
+ * 0002 = 01 04 00 00 00 00. */
+static void play_seed_usb_debug(HostState *h) {
+    if (!h->folder_path || !*h->folder_path) return;
+    char dir[1300], path[1400];
+    snprintf(dir, sizeof dir, "%s/Reprise/Data/Extensions/usb-debug/.settings",
+             h->folder_path);
+    mkdir_p_simple(dir);
+    static const unsigned char on[6]  = { 0x01, 0x04, 0x01, 0x00, 0x00, 0x00 };
+    static const unsigned char off[6] = { 0x01, 0x04, 0x00, 0x00, 0x00, 0x00 };
+    snprintf(path, sizeof path, "%s/0003", dir);
+    if (access(path, F_OK) != 0) write_bytes_atomic(path, on, sizeof on);
+    snprintf(path, sizeof path, "%s/0002", dir);
+    if (access(path, F_OK) != 0) write_bytes_atomic(path, off, sizeof off);
+}
+
 static int play_launch_game(HostState *h, int idx) {
     if (idx < 0 || idx >= h->play_count) return 0;
     struct play_game *g = &h->play_games[idx];
@@ -2455,6 +2660,7 @@ static int play_launch_game(HostState *h, int idx) {
         snprintf(h->play_status, sizeof h->play_status, "PLAY MODE NEEDS A FOLDER DRIVE");
         return 0;
     }
+    play_seed_usb_debug(h);
     char rvx[1024];
     if (play_resolve_launcher(rvx, sizeof rvx) != 0) {
         snprintf(h->play_status, sizeof h->play_status, "PLAY-LAUNCHER.RVX IS MISSING FROM THIS BUILD");
@@ -2476,6 +2682,12 @@ static int play_launch_game(HostState *h, int idx) {
     char text[100];
     snprintf(text, sizeof text, "%s\n", g->id);
     write_file_atomic(req, text);
+    char statusf[1300];
+    snprintf(statusf, sizeof statusf, "%s/status", dir);
+    unlink(statusf);
+    snprintf(h->running_tag, sizeof h->running_tag, "%s", g->id);
+    h->play_visible = 0;
+    h->gaming_dir[0] = 0;   /* rebuilt with the game tag at start_runner */
     snprintf(dst, sizeof dst, "%s/Reprise/Extensions/play-launcher.rvx", h->folder_path);
     if (sync_file(rvx, dst) != 0) {
         snprintf(h->play_status, sizeof h->play_status, "COULD NOT INSTALL PLAY-LAUNCHER.RVX");
@@ -2488,6 +2700,29 @@ static int play_launch_game(HostState *h, int idx) {
             h->play_running = 0;
             snprintf(h->play_status, sizeof h->play_status, "COULD NOT START %.28s", g->name);
         }
+    }
+    return 0;
+}
+
+/* vPod Play no-GUI boot + exit: the play-launcher extension reports each step
+ * in Reprise/Data/Extensions/play-launcher/status (VPOD-99 contract).
+ * 0 = nothing new, 1 = the game is launching (paint the guest), 2 = the game
+ * ended ("exit") -> back to the shelf, 3 = the launch failed (msg has it). */
+static int play_launcher_status(HostState *h, char *msg, size_t cap) {
+    msg[0] = 0;
+    if (!h->folder_path || !*h->folder_path) return 0;
+    char path[1300], buf[600];
+    snprintf(path, sizeof path, "%s/Reprise/Data/Extensions/play-launcher/status",
+             h->folder_path);
+    if (read_small_text(path, buf, sizeof buf) <= 0) return 0;
+    char *last = buf, *nl;
+    while ((nl = strchr(last, '\n')) != NULL) last = nl + 1;
+    if (strncmp(last, "launched", 8) == 0) return 1;
+    if (strncmp(last, "exit", 4) == 0) return 2;
+    if (strncmp(last, "no-game", 7) == 0 || strncmp(last, "list-failed", 11) == 0 ||
+        strstr(last, "failed") != NULL) {
+        snprintf(msg, cap, "%s", last);
+        return 3;
     }
     return 0;
 }
@@ -2506,6 +2741,126 @@ static void host_notice(const char *title, const char *msg) {
     if (pid > 0) waitpid(pid, NULL, 0);
 }
 
+/* Recursive copy for the fork backup guard. */
+static int copy_tree(const char *src, const char *dst) {
+    struct stat st;
+    if (lstat(src, &st) != 0) return -1;
+    if (S_ISDIR(st.st_mode)) {
+        mkdir_p_simple(dst);
+        DIR *d = opendir(src);
+        if (!d) return -1;
+        struct dirent *e;
+        int rc = 0;
+        while ((e = readdir(d)) != NULL) {
+            if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+            char a[1500], b[1500];
+            snprintf(a, sizeof a, "%s/%s", src, e->d_name);
+            snprintf(b, sizeof b, "%s/%s", dst, e->d_name);
+            if (copy_tree(a, b) != 0) rc = -1;
+        }
+        closedir(d);
+        return rc;
+    }
+    return copy_file_atomic(src, dst);
+}
+
+/* Fork backup guard: before an update or install rewrites on-drive guest data,
+ * copy the Rockbox / fork folders (.rockbox, .podbox, .rockpod) into
+ * <drive>/.vpod-store/backups/<UTC stamp>/ so fork settings and playlists
+ * survive the change. Returns 0 when nothing needed backing up or the backup
+ * succeeded; -1 with a reason when it failed (the caller refuses the change). */
+static int fork_backup_guard(HostState *h, char *err, size_t cap) {
+    if (err && cap) err[0] = 0;
+    if (!h->folder_path || !*h->folder_path) return 0;
+    static const char *const FORKS[] = { ".rockbox", ".podbox", ".rockpod", NULL };
+    int any = 0;
+    for (int i = 0; FORKS[i]; i++) {
+        char path[1300];
+        snprintf(path, sizeof path, "%s/%s", h->folder_path, FORKS[i]);
+        if (access(path, F_OK) == 0) any = 1;
+    }
+    if (!any) return 0;
+    time_t now = time(NULL);
+    struct tm tm;
+    gmtime_r(&now, &tm);
+    char stamp[32];
+    strftime(stamp, sizeof stamp, "%Y%m%dT%H%M%SZ", &tm);
+    char root[1400];
+    snprintf(root, sizeof root, "%s/.vpod-store/backups/%s", h->folder_path, stamp);
+    mkdir_p_simple(root);
+    for (int i = 0; FORKS[i]; i++) {
+        char src[1300], dst[1500];
+        snprintf(src, sizeof src, "%s/%s", h->folder_path, FORKS[i]);
+        if (access(src, F_OK) != 0) continue;
+        snprintf(dst, sizeof dst, "%s/%s", root, FORKS[i]);
+        if (copy_tree(src, dst) != 0) {
+            if (err && cap) snprintf(err, cap, "Could not back up %s", FORKS[i]);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* USB import: mounted removable volumes, from VPOD_USB_ROOTS (a colon list
+ * for tests), or the /run/media/<user> and /media mounts. */
+static int usb_find_volumes(char out[][1024], int max) {
+    int count = 0;
+    const char *roots = getenv("VPOD_USB_ROOTS");
+    char list[1024] = "";
+    if (roots && *roots) {
+        snprintf(list, sizeof list, "%s", roots);
+    } else {
+        const char *user = getenv("USER");
+        if (!user || !*user) user = "root";
+        const char *xdg = getenv("XDG_RUNTIME_DIR");
+        if (xdg && *xdg) snprintf(list, sizeof list, "%s/media:/run/media/%s:/media/<dir>", xdg, user);
+        else snprintf(list, sizeof list, "/run/media/%s:/media/<dir>", user);
+    }
+    char copy[1024];
+    snprintf(copy, sizeof copy, "%s", list);
+    char *save = NULL;
+    for (char *root = strtok_r(copy, ":", &save); root && count < max;
+         root = strtok_r(NULL, ":", &save)) {
+        size_t rl = strlen(root);
+        if (rl >= 6 && strcmp(root + rl - 6, "/<dir>") == 0) {
+            /* /media: its immediate children are the mounted volumes. */
+            char base[1024];
+            snprintf(base, sizeof base, "%.*s", (int)(rl - 6), root);
+            DIR *d = opendir(base);
+            if (!d) continue;
+            struct dirent *e;
+            while ((e = readdir(d)) != NULL && count < max) {
+                if (e->d_name[0] == '.') continue;
+                char p[1300];
+                snprintf(p, sizeof p, "%s/%s", base, e->d_name);
+                struct stat st;
+                if (stat(p, &st) == 0 && S_ISDIR(st.st_mode))
+                    snprintf(out[count++], 1024, "%s", p);
+            }
+            closedir(d);
+            continue;
+        }
+        DIR *d = opendir(root);
+        if (d) {
+            struct dirent *e;
+            while ((e = readdir(d)) != NULL && count < max) {
+                if (e->d_name[0] == '.') continue;
+                char p[1300];
+                snprintf(p, sizeof p, "%s/%s", root, e->d_name);
+                struct stat st;
+                if (stat(p, &st) == 0 && S_ISDIR(st.st_mode))
+                    snprintf(out[count++], 1024, "%s", p);
+            }
+            closedir(d);
+            continue;
+        }
+        struct stat st;
+        if (stat(root, &st) == 0 && S_ISDIR(st.st_mode) && count < max)
+            snprintf(out[count++], 1024, "%s", root);
+    }
+    return count;
+}
+
 static void play_apply_staged(HostState *h, char *err, size_t cap) {
     err[0] = 0;
     if (!h->folder_path || !*h->folder_path) {
@@ -2513,6 +2868,12 @@ static void play_apply_staged(HostState *h, char *err, size_t cap) {
         return;
     }
     if (h->runner_pid > 0 || h->running) stop_runner(h);
+    resolve_drive(h);
+    char bk_err[160];
+    if (fork_backup_guard(h, bk_err, sizeof bk_err) != 0) {
+        snprintf(err, cap, "%s", bk_err[0] ? bk_err : "Fork backup failed");
+        return;
+    }
     char out[2048] = "";
     if (gm_tool2(h->catalog_tool, "--apply", h->folder_path, NULL, out, sizeof out) != 0) {
         char *line = strstr(out, "error\t");
@@ -2819,8 +3180,9 @@ static void play_render_shelf(HostState *h, const Palette *p) {
     if (h->play_status[0]) {
         draw_text(h->canvas, h->play_status, s.x + 8, s.y + s.h - 13, 1, p->c[P_ACCENT], s.w - 16);
     } else {
-        draw_text(h->canvas, "UP/DOWN CHOOSE  ENTER PLAY  F10 MENU", s.x + 8, s.y + s.h - 13, 1,
-                  p->c[P_TEXT_DIM], s.w - 16);
+        draw_text(h->canvas, h->play_expose ? "E EXPOSE ON - GUEST BOOT VISIBLE"
+                                            : "UP/DOWN CHOOSE  ENTER PLAY  E EXPOSE  F10 MENU",
+                  s.x + 8, s.y + s.h - 13, 1, p->c[P_TEXT_DIM], s.w - 16);
     }
 }
 
@@ -2833,6 +3195,14 @@ static void host_update_reprise(HostState *h, int restart_runner) {
     int shelf = h->play_mode && !h->play_running;
     int was_running = h->runner_pid > 0 || h->running;
     if (!h->self_test) stop_runner(h);
+    char bk_err[160];
+    if (!h->self_test) {
+        resolve_drive(h);
+        if (fork_backup_guard(h, bk_err, sizeof bk_err) != 0) {
+            host_notice("vPod Update", bk_err[0] ? bk_err : "Fork backup failed - update cancelled.");
+            return;
+        }
+    }
     char out[2048] = "";
     int rc = gm_tool2(h->catalog_tool, "--update-reprise", NULL, NULL, out, sizeof out);
     if (!h->self_test && was_running && restart_runner && !shelf) start_runner(h);
@@ -2870,6 +3240,20 @@ static int quick_menu_activate(HostState *h, int idx, int restart_runner) {
     } else if (idx == 4) {
         h->theme_target = !h->theme_target;
         h->theme_dark = h->theme_target;
+    } else if (idx == gx_toggle_row(h)) {
+        h->gaming_extras = !h->gaming_extras;
+        settings_set_bool(h->settings_path, "gaming_extras", h->gaming_extras);
+    } else if (idx == gx_pause_row(h)) {
+        if (h->gaming_extras && h->running) {
+            gx_send(h, h->gx_paused ? "resume" : "pause", NULL);
+            h->gx_paused = !h->gx_paused;
+        }
+    } else if (idx == gx_save_row(h)) {
+        if (h->gaming_extras && h->running) gx_send(h, "save", "quick");
+    } else if (idx == gx_load_row(h)) {
+        if (h->gaming_extras && h->running) gx_send(h, "load", "quick");
+    } else if (idx == gx_rewind_row(h)) {
+        if (h->gaming_extras && h->running) gx_send(h, "rewind", "back");
     } else if (idx == play_row_index(h)) {
         if (h->play_mode && h->play_running) {
             stop_runner(h);
@@ -2945,6 +3329,9 @@ static int quick_menu_activate(HostState *h, int idx, int restart_runner) {
 static int run_self_test(void) {
     init_state(&g_host);
     g_host.self_test = 1;
+    /* The shell checks below expect the player, not the Play shelf overlay;
+     * the Play section turns play_mode on for its own rows. */
+    g_host.play_mode = 0;
     /* Verify IPF1 RGB565 decode (pure red 0xF800) */
     uint8_t px[PANEL_W * PANEL_H * 2];
     for (int i = 0; i < PANEL_W * PANEL_H; i++) { px[i * 2] = 0x00; px[i * 2 + 1] = 0xF8; }
@@ -3043,9 +3430,9 @@ static int run_self_test(void) {
         g_host.system = SYS_REPRISE;
         g_host.repriseos = 1;
         if (g_host.store_build && !g_host.dev_unlocked &&
-            quick_menu_count(&g_host) != 11) return 93;  /* App Store build: no toggle */
+            quick_menu_count(&g_host) != 16) return 93;  /* App Store build: no toggle */
         g_host.dev_unlocked = 1;
-        if (quick_menu_count(&g_host) != 12) return 93;
+        if (quick_menu_count(&g_host) != 17) return 93;
         quick_menu_label(&g_host, calendar_row_index(&g_host), lbl, sizeof lbl);
         if (strcmp(lbl, "CALENDAR: IMPORT") != 0) return 111;
         quick_menu_label(&g_host, play_row_index(&g_host), lbl, sizeof lbl);
@@ -3268,6 +3655,17 @@ static int run_self_test(void) {
         snprintf(dst, sizeof dst, "%s/Reprise/Extensions/play-launcher.rvx", pdrive);
         if (read_small_text(req, cmd, sizeof cmd) <= 0 || !strstr(cmd, "22020")) return 158;
         if (access(dst, R_OK) != 0) return 159;
+        {
+            char usb[1400];
+            unsigned char sbuf[8];
+            snprintf(usb, sizeof usb,
+                     "%s/Reprise/Data/Extensions/usb-debug/.settings/0003", pdrive);
+            int fd = open(usb, O_RDONLY);
+            if (fd < 0) return 166;
+            ssize_t n = read(fd, sbuf, sizeof sbuf);
+            close(fd);
+            if (n != 6 || sbuf[0] != 0x01 || sbuf[1] != 0x04 || sbuf[2] != 0x01) return 167;
+        }
         g_host.play_running = 0;
         g_host.play_sel = g_host.play_count;
         play_activate(&g_host);
@@ -3302,7 +3700,190 @@ static int run_self_test(void) {
         unlink(logp);
     }
 
-    printf("vpod-host self-test: PASS (shell=%dx%d, system=%s, mode=%s, store=%d, theme=%s, hold=left, wheel=absolute, quickmenu=ok, drive=folder, storage=store-row, battery=passthrough, play=shelf)\n",
+    /* Alpine material: Alpine Night unless VPOD_THEME=light. */
+    {
+        const char *saved = getenv("VPOD_THEME");
+        char keep[32] = "";
+        if (saved) snprintf(keep, sizeof keep, "%s", saved);
+        unsetenv("VPOD_THEME");
+        if (!detect_alpine_dark()) return 200;
+        setenv("VPOD_THEME", "light", 1);
+        if (detect_alpine_dark()) return 201;
+        setenv("VPOD_THEME", "dark", 1);
+        if (!detect_alpine_dark()) return 202;
+        if (keep[0]) setenv("VPOD_THEME", keep, 1);
+        else unsetenv("VPOD_THEME");
+    }
+
+    /* Gaming Extras: toggle row, gx.cmd, gx.state mirror, Now Playing. */
+    {
+        char rt[] = "/tmp/vpod-alpine-selftest-rt-XXXXXX";
+        if (!mkdtemp(rt)) return 210;
+        snprintf(g_host.runtime_dir, sizeof g_host.runtime_dir, "%s/", rt);
+        snprintf(g_host.settings_path, sizeof g_host.settings_path, "%s/settings.conf", rt);
+        g_host.gaming_extras = 0;
+        g_host.running = 0;
+        g_host.gx_paused = 0;
+        g_host.gx_seq_n = 0;
+        char lbl[96];
+        int gi = gx_toggle_row(&g_host);
+        quick_menu_label(&g_host, gi, lbl, sizeof lbl);
+        if (strcmp(lbl, "GAMING EXTRAS: OFF") != 0) return 211;
+        if (quick_menu_activate(&g_host, gi, 0) != 0 || !g_host.gaming_extras) return 212;
+        if (settings_get_bool(g_host.settings_path, "gaming_extras", 0) != 1) return 213;
+        quick_menu_label(&g_host, gi, lbl, sizeof lbl);
+        if (strcmp(lbl, "GAMING EXTRAS: ON") != 0) return 214;
+        quick_menu_label(&g_host, gx_pause_row(&g_host), lbl, sizeof lbl);
+        if (strcmp(lbl, "PAUSE: NO GUEST") != 0) return 215;
+
+        /* Commands are one line per file, renamed atomically to gx.cmd. */
+        g_host.running = 1;
+        char cmdp[1300], cmdtxt[256], statep[1300];
+        snprintf(cmdp, sizeof cmdp, "%sgx.cmd", g_host.runtime_dir);
+        if (quick_menu_activate(&g_host, gx_pause_row(&g_host), 0) != 0 || !g_host.gx_paused) return 216;
+        if (read_small_text(cmdp, cmdtxt, sizeof cmdtxt) <= 0 || !strstr(cmdtxt, "1 pause")) return 217;
+        quick_menu_label(&g_host, gx_pause_row(&g_host), lbl, sizeof lbl);
+        if (strcmp(lbl, "RESUME") != 0) return 218;
+        if (quick_menu_activate(&g_host, gx_save_row(&g_host), 0) != 0) return 219;
+        if (read_small_text(cmdp, cmdtxt, sizeof cmdtxt) <= 0 || !strstr(cmdtxt, "2 save quick")) return 220;
+        if (quick_menu_activate(&g_host, gx_load_row(&g_host), 0) != 0) return 221;
+        if (read_small_text(cmdp, cmdtxt, sizeof cmdtxt) <= 0 || !strstr(cmdtxt, "3 load quick")) return 222;
+        if (quick_menu_activate(&g_host, gx_rewind_row(&g_host), 0) != 0) return 223;
+        if (read_small_text(cmdp, cmdtxt, sizeof cmdtxt) <= 0 || !strstr(cmdtxt, "4 rewind back")) return 224;
+        if (quick_menu_activate(&g_host, gx_pause_row(&g_host), 0) != 0 || g_host.gx_paused) return 225;
+        if (read_small_text(cmdp, cmdtxt, sizeof cmdtxt) <= 0 || !strstr(cmdtxt, "5 resume")) return 226;
+        if (access("/tmp/gx.cmd.tmp", F_OK) == 0) return 227;   /* no temp left behind */
+
+        /* gx.state mirror drives the dock and the Rewind row. */
+        snprintf(statep, sizeof statep, "%sgx.state", g_host.runtime_dir);
+        write_file_atomic(statep, "enabled=1\npaused=1\nseq=7\nlast=saved quick\n"
+                                  "slots=quick,slot1\nrewind_frames=24\n");
+        gx_state_read(&g_host);
+        if (!g_host.gx_enabled || !g_host.gx_paused || g_host.gx_rewind_frames != 24) return 228;
+        if (strcmp(g_host.gx_last, "saved quick") != 0) return 229;
+        if (strcmp(g_host.gx_slots, "quick,slot1") != 0) return 230;
+        quick_menu_label(&g_host, gx_rewind_row(&g_host), lbl, sizeof lbl);
+        if (strcmp(lbl, "REWIND BACK (24)") != 0) return 231;
+
+        /* Now Playing: path in $RUNNER_TMP/nowplaying, state from PLAYSTATE. */
+        char npp[1300];
+        snprintf(npp, sizeof npp, "%snowplaying", g_host.runtime_dir);
+        write_file_atomic(npp, "/Music/My Song - Artist.mp3\n3\n");
+        nowplaying_read(&g_host);
+        if (strcmp(g_host.now_track, "My Song - Artist") != 0) return 232;
+        g_host.now_playing = 1;
+        char sum[96];
+        nowplaying_summary(&g_host, sum, sizeof sum);
+        if (strcmp(sum, "PLAYING  My Song - Artist") != 0) return 233;
+        g_host.now_playing = 0;
+        nowplaying_summary(&g_host, sum, sizeof sum);
+        if (strcmp(sum, "PAUSED  My Song - Artist") != 0) return 234;
+        write_file_atomic(npp, "(none)\n0\n");
+        nowplaying_read(&g_host);
+        if (g_host.now_track[0]) return 235;
+        g_host.now_track[0] = 0;
+
+        /* Dock renders in both Alpine materials with the game/pause pills. */
+        g_host.gaming_extras = 1;
+        g_host.gx_paused = 1;
+        g_host.hold_on = 1;
+        g_host.has_frame = 1;
+        for (int dark = 0; dark <= 1; dark++) {
+            g_host.theme_dark = dark;
+            g_host.theme_target = dark;
+            g_host.theme_mix = dark ? 1.0f : 0.0f;
+            render_shell(&g_host);
+            VRect d = { g_host.screen_rect.x + 12, g_host.screen_rect.y + PANEL_H + 10,
+                        PANEL_W - 24, 46 };
+            if (g_host.canvas[(d.y + 4) * WIN_W + d.x + 4] == g_host.canvas[(d.y + 20) * WIN_W + d.x + 4])
+                return 236;
+        }
+        g_host.hold_on = 0;
+        g_host.gx_paused = 0;
+        g_host.theme_dark = 1;
+        g_host.theme_target = 1;
+        g_host.theme_mix = 1.0f;
+        g_host.running = 0;
+    }
+
+    /* vPod Play no-GUI boot + exit: the launcher status file decides when the
+     * guest is painted (launched) and when the shelf comes back (exit). */
+    {
+        char drv[] = "/tmp/vpod-alpine-selftest-play2-XXXXXX";
+        if (!mkdtemp(drv)) return 240;
+        char dir[1200], stp[1300], msg[160];
+        snprintf(dir, sizeof dir, "%s/Reprise/Data/Extensions/play-launcher", drv);
+        mkdir_p_simple(dir);
+        snprintf(stp, sizeof stp, "%s/status", dir);
+        g_host.folder_path = drv;
+        g_host.play_mode = 1;
+        g_host.play_running = 1;
+        g_host.play_visible = 0;
+        g_host.play_expose = 0;
+        if (!play_shelf_shown(&g_host)) return 241;      /* still boots without painting */
+        write_file_atomic(stp, "launched 22020 row 1\n");
+        if (play_launcher_status(&g_host, msg, sizeof msg) != 1) return 242;
+        g_host.play_visible = 1;
+        if (play_shelf_shown(&g_host)) return 243;       /* the game is on screen now */
+        write_file_atomic(stp, "exit\n");
+        if (play_launcher_status(&g_host, msg, sizeof msg) != 2) return 244;
+        write_file_atomic(stp, "no-game\n");
+        if (play_launcher_status(&g_host, msg, sizeof msg) != 3) return 245;
+        g_host.play_visible = 0;
+        g_host.play_expose = 1;
+        if (play_shelf_shown(&g_host)) return 246;       /* Expose full firmware paints the boot */
+        g_host.play_expose = 0;
+        g_host.play_mode = 0;
+        g_host.play_running = 0;
+        g_host.play_visible = 0;
+        g_host.folder_path = NULL;
+    }
+
+    /* Fork backup guard: a Rockbox fork folder is copied before a change. */
+    {
+        char drv[] = "/tmp/vpod-alpine-selftest-bk-XXXXXX";
+        if (!mkdtemp(drv)) return 250;
+        char p[1300], inside[1400];
+        snprintf(p, sizeof p, "%s/.rockbox", drv);
+        mkdir_p_simple(p);
+        snprintf(inside, sizeof inside, "%s/config.cfg", p);
+        write_file_atomic(inside, "volume: 7\n");
+        g_host.folder_path = drv;
+        char berr[160];
+        if (fork_backup_guard(&g_host, berr, sizeof berr) != 0) return 251;
+        char glob[1400];
+        snprintf(glob, sizeof glob, "%s/.vpod-store/backups", drv);
+        DIR *d = opendir(glob);
+        if (!d) return 252;
+        int found = 0;
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (e->d_name[0] == '.') continue;
+            char cfg[1600], buf[64];
+            snprintf(cfg, sizeof cfg, "%s/%s/.rockbox/config.cfg", glob, e->d_name);
+            if (read_small_text(cfg, buf, sizeof buf) > 0 && strstr(buf, "volume: 7")) found = 1;
+        }
+        closedir(d);
+        if (!found) return 253;
+        g_host.folder_path = NULL;
+    }
+
+    /* USB import: mounted volumes under VPOD_USB_ROOTS are found. */
+    {
+        char root[] = "/tmp/vpod-alpine-selftest-usb-XXXXXX";
+        if (!mkdtemp(root)) return 260;
+        char vol[1200], mus[1300];
+        snprintf(vol, sizeof vol, "%s/USBDISK", root);
+        snprintf(mus, sizeof mus, "%s/Music", vol);
+        mkdir_p_simple(mus);
+        setenv("VPOD_USB_ROOTS", root, 1);
+        char vols[8][1024];
+        int n = usb_find_volumes(vols, 8);
+        if (n != 1 || strcmp(vols[0], vol) != 0) return 261;
+        unsetenv("VPOD_USB_ROOTS");
+    }
+
+    printf("vpod-host self-test: PASS (shell=%dx%d, system=%s, mode=%s, store=%d, theme=%s, hold=left, wheel=absolute, quickmenu=ok, drive=folder, storage=store-row, battery=passthrough, play=shelf, gaming-extras=ok, nowplaying=ok, compose=ok, fork-backup=ok, usb-import=ok)\n",
            WIN_W, WIN_H, SYS_NAMES[g_host.system],
            g_host.accurate_mode ? "accurate" : "performance",
            g_host.store_build,
@@ -3310,18 +3891,82 @@ static int run_self_test(void) {
     return 0;
 }
 
+/* Headless frame compose: render the Alpine shell around a synthetic 320x240
+ * guest card and write it as a binary PPM, so the bespoke chrome can be
+ * reviewed (and captured as evidence) without a display. The guest panel is
+ * a placeholder card, never a redrawn guest. */
+static int compose_frame(HostState *h, const char *out, const char *theme, const char *what) {
+    init_state(h);
+    int wants_light = theme && strcmp(theme, "light") == 0;
+    h->theme_dark = !wants_light;
+    h->theme_target = h->theme_dark;
+    h->theme_mix = h->theme_dark ? 1.0f : 0.0f;
+    palette_mix(&h->pal, h->theme_dark, h->theme_mix);
+    for (int y = 0; y < PANEL_H; y++) {
+        for (int x = 0; x < PANEL_W; x++) {
+            int r = 20 + (x * 150) / PANEL_W;
+            int g = 90 + (y * 120) / PANEL_H;
+            int b = 150 + ((PANEL_W - x) * 80) / PANEL_W;
+            h->panel_argb[y * PANEL_W + x] = argb(255, (uint8_t)r, (uint8_t)g, (uint8_t)b);
+        }
+    }
+    h->has_frame = 1;
+    if (what && strcmp(what, "menu") == 0) {
+        h->quick_menu_open = 1;
+        h->quick_menu_sel = gx_toggle_row(h);
+    } else if (what && strcmp(what, "shelf") == 0) {
+        h->play_mode = 1;
+        h->play_running = 0;
+        h->play_count = 0;
+        h->play_status[0] = 0;
+    } else if (what && strcmp(what, "nowplaying") == 0) {
+        snprintf(h->now_track, sizeof h->now_track, "Northern Lights");
+        h->now_playing = 1;
+        h->hold_on = 1;
+        h->gaming_extras = 1;
+        h->gx_paused = 1;
+        snprintf(h->gx_last, sizeof h->gx_last, "saved quick");
+    } else {
+        h->gaming_extras = 1;
+    }
+    render_shell(h);
+    FILE *f = fopen(out, "wb");
+    if (!f) {
+        fprintf(stderr, "vpod-host: --compose-frame: cannot write %s\n", out);
+        return 1;
+    }
+    fprintf(f, "P6\n%d %d\n255\n", WIN_W, WIN_H);
+    for (int i = 0; i < WIN_W * WIN_H; i++) {
+        uint32_t c = h->canvas[i];
+        unsigned char rgb[3] = { (unsigned char)((c >> 16) & 0xffu),
+                                 (unsigned char)((c >> 8) & 0xffu),
+                                 (unsigned char)(c & 0xffu) };
+        fwrite(rgb, 1, 3, f);
+    }
+    fclose(f);
+    printf("vpod-host: composed %s (%dx%d, %s, %s)\n", out, WIN_W, WIN_H,
+           h->theme_dark ? "dark" : "light", what ? what : "player");
+    return 0;
+}
+
 static void print_usage(void) {
-    printf("vpod-host (Linux desktop host)\n"
-           "  --self-test             verify shell rasterizer, theme, input and caps\n"
+    printf("vpod-host (vPod Alpine Linux armv7 host)\n"
+           "  --self-test             verify the Alpine shell, palette, input, Play, Gaming Extras and Now Playing\n"
            "  --system NAME           select iPod Classic (reprise, default), rockbox, podbox, rockpod;\n"
            "                          osos means iPod Classic with the stock firmware\n"
            "  --play                  start in the vPod Play game shelf (same as VPOD_PLAY=1)\n"
            "  --mode performance|accurate\n"
            "  --sync SRC MNT          import audio into MNT and rebuild iTunesDB\n"
            "  --import SRC MNT        same as --sync, with the guest stopped\n"
+           "  --import-usb [SRC] [MNT] import music from a mounted USB volume into the drive\n"
            "  --youtube VERB [ARG]    invoke YouTube Music host bridge\n"
            "  --get-more VERB [ARG]   invoke extension catalog host bridge\n"
            "  --import-calendar FILE [MNT] import an .ics calendar into MNT/Calendars\n"
+           "  --now-playing           print the guest's Now Playing track and play state\n"
+           "  --gx VERB [ARG]         Gaming Extras: pause|resume|save SLOT|load SLOT|delete SLOT|\n"
+           "                          rewind back|on|off|state\n"
+           "  --compose-frame FILE [dark|light] [player|menu|shelf|nowplaying]\n"
+           "                          write the Alpine shell as a PPM (headless screenshot)\n"
            "Environment:\n"
            "  VPOD_FOLDER=DIR         host folder used as the FAT32 iPod drive\n"
            "  VPOD_DRIVE_LOCATION=DIR user-chosen storage location (the folder is\n"
@@ -3335,12 +3980,14 @@ static void print_usage(void) {
            "  VPOD_PODIUM_LIBRARY=P   podium-library used by --sync/--import\n"
            "  VPOD_VIDEO=PATH         podium-video H.264 helper\n"
            "  VPOD_AUDIO_CMD=CMD       audio sink; CMD gets the rate as %%d\n"
-           "  VPOD_THEME=light|dark   override automatic GTK/Plasma detection\n"
+           "  VPOD_THEME=light|dark   Alpine Ice or Alpine Night (default Alpine Night)\n"
            "  VPOD_STORE_BUILD=1      Rockbox UI Simulator store flavour\n"
            "  VPOD_BATTERY_PASSTHROUGH=0|1  host battery/charging passthrough (default 1)\n"
            "  VPOD_REPRISEOS=0|1      iPod Classic boots RepriseOS (default 1) or the stock firmware\n"
+           "  VPOD_GAMING_EXTRAS=0|1  Gaming Extras (default ON in vPod Play, OFF in vPod)\n"
            "  VPOD_SETTINGS_FILE=PATH settings file (default $XDG_CONFIG_HOME/vpod/settings.conf)\n"
            "  VPOD_HOST_POWER_DIR=DIR power supplies read instead of /sys/class/power_supply\n"
+           "  RUNNER_TMP=DIR/         runner scratch (gx.cmd, gx.state, nowplaying)\n"
            "  VPOD_PLAY=1             start in the vPod Play game shelf\n"
            "  VPOD_PLAY_RVX=PATH      play-launcher.rvx used by Play launches\n");
 }
@@ -3349,7 +3996,7 @@ static void print_usage(void) {
 static void refresh_theme(HostState *h, int now_ms) {
     if (now_ms - h->theme_checked_ms < 2000) return;
     h->theme_checked_ms = now_ms;
-    int target = detect_desktop_dark();
+    int target = detect_alpine_dark();
     if (target != h->theme_target) h->theme_target = target;
 }
 
@@ -3358,7 +4005,10 @@ static int run_sdl2_ui(HostState *h) {
         fprintf(stderr, "vpod-host: SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
-    const char *win_title = h->store_build ? "Rockbox UI Simulator" : "vPod";
+    /* Keep the player's screen awake while a guest runs (the guest's own idle
+     * screen is what the person should see, not a blanked panel). */
+    SDL_DisableScreenSaver();
+    const char *win_title = h->store_build ? "Rockbox UI Simulator - Alpine" : "vPod - Alpine";
     SDL_Window *win = SDL_CreateWindow(win_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                        WIN_W, WIN_H, SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI);
     SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
@@ -3378,6 +4028,35 @@ static int run_sdl2_ui(HostState *h) {
             if (now - last_power_ms >= 1000u) {
                 last_power_ms = now;
                 host_power_publish(h);
+            }
+        }
+        {
+            static uint32_t last_state_ms;
+            if (now - last_state_ms >= 250u) {
+                last_state_ms = now;
+                gx_state_read(h);
+                if (h->now_track_serial) nowplaying_read(h);
+            }
+        }
+        /* vPod Play no-GUI boot and exit: follow the launcher's status file. */
+        if (h->play_mode && h->play_running) {
+            static uint32_t last_play_ms;
+            if (now - last_play_ms >= 400u) {
+                last_play_ms = now;
+                char lmsg[160];
+                int st = play_launcher_status(h, lmsg, sizeof lmsg);
+                if (st == 1 && !h->play_visible) {
+                    h->play_visible = 1;
+                    h->play_status[0] = '\0';
+                } else if (st == 2 || st == 3) {
+                    stop_runner(h);
+                    h->play_running = 0;
+                    h->play_visible = 0;
+                    h->running_tag[0] = '\0';
+                    play_load_games(h);
+                    snprintf(h->play_status, sizeof h->play_status, "%s",
+                             st == 3 ? lmsg : "GAME EXITED - BACK TO SHELF");
+                }
             }
         }
         float dt = (float)(now - last_tick) / 1000.0f;
@@ -3437,7 +4116,7 @@ static int run_sdl2_ui(HostState *h) {
                     }
                     continue;
                 }
-                if (h->play_mode && !h->play_running) {
+                if (play_shelf_shown(h)) {
                     switch (ev.key.keysym.sym) {
                     case SDLK_w: case SDLK_UP: case SDLK_a: case SDLK_LEFT:
                         play_move(h, -1);
@@ -3451,6 +4130,9 @@ static int run_sdl2_ui(HostState *h) {
                     case SDLK_F10: case SDLK_ESCAPE: case SDLK_BACKSPACE:
                         h->quick_menu_open = 1;
                         h->quick_menu_sel = 0;
+                        break;
+                    case SDLK_e: /* Expose full firmware: paint the guest boot */
+                        h->play_expose = !h->play_expose;
                         break;
                     case SDLK_q: quit = 1; break;
                     default: break;
@@ -3467,12 +4149,32 @@ static int run_sdl2_ui(HostState *h) {
                 case SDLK_BACKSPACE: case SDLK_ESCAPE: send_key(h, 'M'); break;
                 case SDLK_h:                  h->hold_on = !h->hold_on; send_key(h, 'H'); break;
                 case SDLK_F10:                h->quick_menu_open = 1; h->quick_menu_sel = 0; break;
+                /* Media keys drive the guest's own play/pause and skip. */
+                case SDLK_AUDIOPLAY: case SDLK_AUDIOSTOP:
+                                              send_key(h, 'P'); break;
+                case SDLK_AUDIONEXT:          send_key(h, 'F'); break;
+                case SDLK_AUDIOPREV:          send_key(h, 'B'); break;
+                /* Gaming Extras: Pause, Quick Save, Quick Load, Rewind back. */
+                case SDLK_PAUSE:
+                    if (h->gaming_extras && h->running) {
+                        gx_send(h, h->gx_paused ? "resume" : "pause", NULL);
+                        h->gx_paused = !h->gx_paused;
+                    }
+                    break;
+                case SDLK_F5:
+                    if (h->gaming_extras && h->running) gx_send(h, "save", "quick");
+                    break;
+                case SDLK_F6:
+                    if (h->gaming_extras && h->running) gx_send(h, "load", "quick");
+                    break;
+                case SDLK_F7:
+                    if (h->gaming_extras && h->running) gx_send(h, "rewind", "back");
+                    break;
                 case SDLK_q: quit = 1; break;
                 default: break;
                 }
             } else if (ev.type == SDL_KEYUP) {
-                if (h->quick_menu_open || h->play_cat_open ||
-                    (h->play_mode && !h->play_running)) continue;
+                if (h->quick_menu_open || h->play_cat_open || play_shelf_shown(h)) continue;
                 switch (ev.key.keysym.sym) {
                 case SDLK_a: case SDLK_LEFT:  send_key(h, 'b'); break;
                 case SDLK_d: case SDLK_RIGHT: send_key(h, 'f'); break;
@@ -3495,7 +4197,7 @@ static int run_sdl2_ui(HostState *h) {
                     play_cat_move(h, dir == 'q' ? -1 : 1);
                     continue;
                 }
-                if (h->play_mode && !h->play_running && dir) {
+                if (play_shelf_shown(h) && dir) {
                     play_move(h, dir == 'q' ? -1 : 1);
                     continue;
                 }
@@ -3540,7 +4242,7 @@ static int run_sdl2_ui(HostState *h) {
                     }
                     continue;
                 }
-                if (h->play_mode && !h->play_running) {
+                if (play_shelf_shown(h)) {
                     VRect s = h->screen_rect;
                     if (in_rect(s, x, y)) {
                         int gx = x - (s.x + 8), gy = y - (s.y + 18);
@@ -3679,6 +4381,7 @@ static int run_sdl2_ui(HostState *h) {
         SDL_Delay(8);
     }
     stop_runner(h);
+    SDL_EnableScreenSaver();
     SDL_DestroyTexture(tex);
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
@@ -3713,6 +4416,46 @@ int main(int argc, char **argv) {
         } else if ((strcmp(argv[i], "--sync") == 0 || strcmp(argv[i], "--import") == 0) &&
                    i + 2 < argc) {
             return sync_folder_to_itunesdb(&g_host, argv[i + 1], argv[i + 2]);
+        } else if (strcmp(argv[i], "--usb-volumes") == 0) {
+            /* Mounted removable volumes the host would import from. */
+            char vols[8][1024];
+            int n = usb_find_volumes(vols, 8);
+            for (int k = 0; k < n; k++) printf("%s\n", vols[k]);
+            return n > 0 ? 0 : 1;
+        } else if (strcmp(argv[i], "--import-usb") == 0) {
+            /* Import audio from a mounted USB volume into the iPod drive. */
+            const char *src = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : NULL;
+            const char *mnt = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : NULL;
+            char vols[8][1024];
+            int n;
+            if (src) {
+                snprintf(vols[0], sizeof vols[0], "%s", src);
+                n = 1;
+            } else {
+                n = usb_find_volumes(vols, 8);
+            }
+            if (n <= 0) {
+                fprintf(stderr, "vpod-host: import-usb: no mounted USB volume found"
+                                " (set VPOD_USB_ROOTS to scan another folder)\n");
+                return 1;
+            }
+            char drive[1024];
+            if (mnt) {
+                snprintf(drive, sizeof drive, "%s", mnt);
+            } else {
+                resolve_drive(&g_host);
+                if (!g_host.folder_path || !*g_host.folder_path) {
+                    fprintf(stderr, "vpod-host: import-usb: no drive folder\n");
+                    return 1;
+                }
+                snprintf(drive, sizeof drive, "%s", g_host.folder_path);
+            }
+            int rc = 0;
+            for (int k = 0; k < n; k++) {
+                printf("vpod-host: import-usb: %s\n", vols[k]);
+                if (sync_folder_to_itunesdb(&g_host, vols[k], drive) != 0) rc = 1;
+            }
+            return rc;
         } else if (strcmp(argv[i], "--youtube") == 0 && i + 1 < argc) {
             char out[4096];
             int rc = ext_run(g_host.youtube_ctl, argv[i + 1], (i + 2 < argc) ? argv[i + 2] : NULL, out, sizeof out);
@@ -3757,6 +4500,40 @@ int main(int argc, char **argv) {
             g_host.play_mode = 1;
             g_host.play_running = 0;
             if (!g_host.store_build) g_host.system = SYS_REPRISE;
+        } else if (strcmp(argv[i], "--now-playing") == 0) {
+            /* One-line state for a desktop status bar / script. */
+            runtime_dir_ensure(&g_host);
+            nowplaying_read(&g_host);
+            gx_state_read(&g_host);
+            printf("track=%s\nstate=%s\n", g_host.now_track,
+                   g_host.now_playing ? "playing" : "paused");
+            return 0;
+        } else if (strcmp(argv[i], "--gx") == 0 && i + 1 < argc) {
+            /* Gaming Extras command line (pause, resume, save, load, rewind,
+             * delete, or "state" to print the gx.state mirror). */
+            const char *verb = argv[++i];
+            const char *arg = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : NULL;
+            runtime_dir_ensure(&g_host);
+            if (strcmp(verb, "state") == 0) {
+                gx_state_read(&g_host);
+                printf("enabled=%d paused=%d rewind_frames=%d last=%s slots=%s\n",
+                       g_host.gx_enabled, g_host.gx_paused, g_host.gx_rewind_frames,
+                       g_host.gx_last, g_host.gx_slots);
+            } else {
+                if (gx_send(&g_host, verb, arg) != 0) {
+                    fprintf(stderr, "vpod-host: --gx: could not write %sgx.cmd"
+                                    " (set RUNNER_TMP to the runner's folder)\n",
+                            g_host.runtime_dir);
+                    return 1;
+                }
+                printf("sent %s%s%s\n", verb, arg ? " " : "", arg ? arg : "");
+            }
+            return 0;
+        } else if (strcmp(argv[i], "--compose-frame") == 0 && i + 1 < argc) {
+            const char *out = argv[++i];
+            const char *theme = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : "dark";
+            const char *what = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : "player";
+            return compose_frame(&g_host, out, theme, what);
         }
     }
 

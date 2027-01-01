@@ -1,10 +1,39 @@
-# vPod Alpine Linux armv7 package
+# vPod Alpine Linux armv7 host
 
-Packages the shared Classic runner (`/usr/lib/vpod/runner`) and the standalone
-Linux desktop host (`/usr/bin/vpod-host`) as an Alpine `armv7` APK built from
-the local checkout. No release tag is cut or needed.
+Packages the shared Classic runner (`/usr/lib/vpod/runner`) and the Alpine
+host front-end (`/usr/bin/vpod-host`) as an Alpine `armv7` APK built from the
+local checkout. No release tag is cut or needed.
+
+## The Alpine front-end
+
+The host carries its own Alpine look instead of copying another desktop's:
+
+- **Alpine Night** (default) — deep slate chrome with the Alpine blue accent
+  lifted to `#3BA7D6`; **Alpine Ice** (`VPOD_THEME=light`) — glacier whites
+  with the Alpine blue `#0D597F`. There is no GTK/Plasma/gsettings query: the
+  host resolves `VPOD_THEME` and otherwise boots Alpine Night.
+- **Wordmark** — the three-peak Alpine mark and ALPINE pill on the body's top
+  band, an accent pinstripe along the body edge, and the ALPINE QUICK MENU
+  header.
+- **Status dock** under the guest panel — Now Playing (`PLAYING/PAUSED` and the
+  track) or the system line, with HOLD / GAMING / PAUSED state pills on the
+  right. The guest's 320x240 frames still fill the panel unmodified; the host
+  never redraws them.
+- **Toolbar pills** — HOLD switch, CLASSIC/ROCKBOX/… guest selector,
+  PERFORMANCE/ACCURATE and close, sized for the 460x760 window so no label
+  overlaps at double scale.
+- Keyboard and mouse stay as everywhere: `W/A/S/D` or arrows scroll, Enter
+  selects, Space plays/pauses, Backspace/Esc is Menu, `H` toggles Hold, right
+  click or F10 opens the Quick Menu, `E` in the Play shelf toggles Expose full
+  firmware. Media keys (Play/Pause, Stop, Next, Prev) drive the guest.
+- The screen saver is disabled while the host runs (`SDL_DisableScreenSaver`)
+  so the guest's own idle screen stays visible instead of a blanked panel.
 
 ## Files
+
+- `vpod-nowplaying`: one-line Now Playing text for an Alpine desktop status
+  bar, reading `vpod-host --now-playing` (`> track` playing, `|| track`
+  paused, nothing when no track is open).
 
 - `APKBUILD`: builds `vpod-runner` (with `vpu.c` and the vendored fixed-point
   FAAD objects, non-PIE at `0x30000000`) and `vpod-host` (enables SDL2
@@ -56,10 +85,20 @@ from each installed game's `Manifest.plist`, `iTunesMetaData` and
 (packaged at `/usr/share/vpod/games/clickwheel-games/metadata.json`) and the
 click-wheel catalog as fallback.
 
-- **Launch:** choosing a game writes `Reprise/Data/Extensions/play-launcher/
-  request`, installs `play-launcher.rvx` into `Reprise/Extensions/`, and
-  restarts the guest directly into the game. Leaving the game returns to the
-  shelf when the guest restarts, or `PLAY` in the Quick Menu returns to it.
+- **Launch (no-GUI boot):** choosing a game writes `Reprise/Data/Extensions/
+  play-launcher/request`, installs `play-launcher.rvx` into `Reprise/
+  Extensions/`, and restarts the guest directly into the game. The shelf stays
+  on screen while the guest boots — the iPod GUI is not painted — until the
+  extension's `status` file reports `launched`; then the game's own frames are
+  shown. `E` toggles **Expose full firmware** (paint the boot), as the other
+  Play hosts do.
+- **Exit to menu:** when the extension reports `exit` (the guest's game-exit
+  hook) or a failed launch (`no-game`, `list-failed`), the host stops the guest
+  and returns to the shelf, with the reason on the shelf status line. `PLAY`
+  in the Quick Menu still returns to the shelf by hand.
+- **USB debug on by default:** at every Play launch the host seeds the
+  usb-debug extension's records (`Reprise/Data/Extensions/usb-debug/.settings/
+  0003` = `01 04 01 00 00 00`, `0002` = `01 04 00 00 00 00`) when unset.
 - **Add More:** the Add More tile opens one combined RepriseOS + click-wheel
   catalog overlay (from `vpod-install-ctl --list all`). Choosing an item stages
   and applies it while the guest is stopped, then reloads the shelf. The last
@@ -74,6 +113,59 @@ click-wheel catalog as fallback.
   `Esc`/F10 opens the Quick Menu, right-click toggles it; the mouse wheel scrolls
   and mouse clicks select tiles. In a headless build `--play` explains that the
   SDL2 window is needed.
+
+## Gaming Extras (save states, pause, rewind)
+
+The shared Gaming Extras core (`docs/GAMING-EXTRAS.md`) is in this branch's
+runner (`firmware/runner/machine.c`, `s5l8702.c/.h`). The host wires it:
+
+- the setting **GAMING EXTRAS: ON/OFF** in the Quick Menu, persisted as
+  `gaming_extras=1|0`; default **ON in vPod Play**, **OFF in regular vPod**
+  until enabled (`VPOD_GAMING_EXTRAS` overrides). A change takes effect on the
+  next guest start.
+- when on, the runner is launched with `VPOD_GAMING_EXTRAS=1`,
+  `VPOD_GAMING_DIR=<drive>/.vpod-store/gaming/<guest or Play game id>` and
+  `VPOD_GAMING_GAME=<tag>`; one slot folder per guest keeps a game's states
+  together.
+- Quick Menu rows **PAUSE/RESUME**, **SAVE STATE (QUICK)**, **LOAD STATE
+  (QUICK)** and **REWIND BACK** write the one-line command files to
+  `$RUNNER_TMP/gx.cmd` (atomic `.tmp` rename). Keyboard: `Pause` toggles,
+  `F5` quick save, `F6` quick load, `F7` rewind back.
+- `$RUNNER_TMP/gx.state` drives the dock's PAUSED pill and the rewind count
+  in the REWIND row.
+- CLI for scripts: `vpod-classic --gx pause|resume|save SLOT|load SLOT|delete
+  SLOT|rewind back|on|off` and `vpod-classic --gx state`.
+
+## Now Playing
+
+The runner reports the open track (`FRAMEOUT_EVENT_TRACK`) and play state
+(`FRAMEOUT_EVENT_PLAYSTATE`) and writes `$RUNNER_TMP/nowplaying`. The host
+shows it in the status dock, sends the guest's play/pause and skip for the
+media keys, and prints it for scripts (`vpod-host --now-playing` →
+`track=…`, `state=playing|paused`). `vpod-nowplaying` turns that into a status
+bar line.
+
+## Install progress
+
+Downloads made by `vpod-install-ctl` stream in chunks and report numeric
+progress (`progress<TAB>id<TAB>percent`); the host reads those lines while the
+tool runs and shows `DOWNLOADING <id> 42%` on the Play shelf / Add More
+status line instead of a bare prompt.
+
+## Fork backups
+
+Before an update (`UPDATE: REPRISEO`) or a staged game install rewrites
+on-drive guest data, the host copies the Rockbox fork folders (`.rockbox`,
+`.podbox`, `.rockpod`) into `<drive>/.vpod-store/backups/<UTC stamp>/`. A
+failed backup cancels the change with a notice instead of proceeding.
+
+## USB import
+
+`vpod-classic --usb-volumes` lists mounted removable volumes (`/run/media/$USER/*`,
+`/media/*`; `VPOD_USB_ROOTS` overrides the scan roots for tests) and
+`vpod-classic --import-usb [VOLUME] [DRIVE]` imports audio from them through
+the same iTunesDB sync as `--sync`. USB passthrough itself is a Y1/Y2 hardware
+capability; on this desktop host USB is a data source, not a gadget role.
 
 ## Self-update: RepriseOS build and extensions
 
@@ -205,21 +297,34 @@ The shared Classic runner includes the ARM JIT (`jit.c`) and interpreter
 verification did not build the armv7 runner in `abuild`, so the active engine
 and frames per second on Alpine armv7 remain unmeasured here.
 
-Verified on this Mac (macOS `clang`, headless build, 2027-01-01):
+Verified on this Mac (macOS `clang`, 2027-01-01) with `sh test-alpine-host.sh`:
 
-- `cc -O2 -std=gnu99 -Wall -Wextra -Werror` compile of `vpod-host.c` with the
-  shared `vpod-calendar.c` passes.
-- `vpod-host --self-test` passes in default, `VPOD_THEME=light`,
-  `VPOD_THEME=dark` and `VPOD_STORE_BUILD=1` modes, including Play shelf
-  metadata, launcher staging, catalog Add More install and local game import.
+- headless `cc -O2 -std=gnu99 -Wall -Wextra -Werror` build of `vpod-host.c`
+  with the shared `vpod-calendar.c`, and the SDL2 build (`-DVPOD_USE_SDL2`,
+  Homebrew SDL2) compiles clean.
+- `vpod-host --self-test` passes in Alpine Night, Alpine Ice, store and Play
+  modes: shell raster, palette contrast, wheel/keys, Quick Menu rows, Gaming
+  Extras (toggle, `gx.cmd`, `gx.state`), Now Playing, Play no-GUI/exit, fork
+  backup guard, USB volume scan, USB-debug seeding.
 - `sh test-storage.sh` passes (`test-storage: ok (0 checks failed)`).
 - `sh test-get-more.sh` passes, including `--update-all`, `--play-list`,
   local `.ipg`/`.zip` install, `--install-firmware`, `--update-reprise` and
   Store refusal of online updates.
-- `vpod-launch` and `APKBUILD` pass `sh -n`.
+- CLI: `--now-playing`, `--gx`, `--usb-volumes`, `--import-usb` and
+  `--compose-frame` (the composed Alpine Night/Ice frames are the screenshots
+  under the lane's renders folder).
+- `vpod-launch`, `vpod-nowplaying`, `check-bundle.sh` and `APKBUILD` pass
+  `sh -n`.
+- Bundle policy: `sh check-bundle.sh direct <payload root>` stages the package
+  layout and runs `tools/check-bundle.py --target alpine-armv7 --variant
+  direct` — 6 of 7 requirements met on this Mac; `rockbox-forks` needs the
+  PodBox fork binary that the local payload cache does not carry (the
+  `forks/podbox/rockbox.bin` install is wired for a full build). The store
+  flavour's policy entry does not exist yet (`unknown variant 'store' for
+  alpine-armv7`): asked the bundling owner in a comms note.
 
-Not verified in this round: `abuild -r` APK creation and armv7 boot (low disk
-space), live SDL2 Play shelf rendering or click/keyboard interaction, real
-gameplay after the Play launcher request, live GitHub downloads/updates, and
-real icon decoding on an Alpine desktop. The low-disk environment also meant
-no headless camera/screenshot observation of the SDL UI.
+Not verified in this round: `abuild -r` APK creation and armv7 boot, live SDL2
+rendering/click interaction, real gameplay after the Play launcher request,
+live GitHub downloads/updates, and real icon decoding on an Alpine desktop.
+The low-disk environment also meant no headless camera/screenshot observation
+of the SDL UI; the `--compose-frame` PPM output is the rendered shell.
