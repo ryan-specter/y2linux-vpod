@@ -170,11 +170,6 @@ install_set() {
         if [ -e "$stage/iridium-credits-help.rvx" ]; then
             case "$base" in credits.rvx|report-bug.rvx) continue ;; esac
         fi
-        # Folder Sync 0.1.7 is no longer seeded; keep a copy the owner installed.
-        if [ "$base" = folder-sync.rvx ] && [ ! -e "$stage/folder-sync.rvx" ] &&
-            [ "$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)" = 22dccfc1e92a99f023a6a0b0e7cbedbf59984dd98f6c338c7f57f5f1e959da48 ]; then
-            continue
-        fi
         [ -e "$stage/$base" ] || cp "$f" "$stage/$base" || fail "cannot keep $base"
     done
     rm -rf "$R/Extensions.old"
