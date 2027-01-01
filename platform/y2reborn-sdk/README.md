@@ -127,6 +127,17 @@ this SDK package carries no settings UI of its own — it reads the same
    `P`/`p`).
 4. Publish capability state from the SDK; hide FM radio when no FM hardware is
    available instead of opening a radio socket.
+5. Keep the guest's own idle display visible. While the guest plays audio its
+   backlight timer turns the light off (`EVENT_BACKLIGHT` 0) and, on battery,
+   its Now Playing screen switches to its own idle status/time screen (large
+   clock, play icon, battery) about a minute later; on external power the guest
+   keeps the dimmed Now Playing screen instead (the real Classic's firmware
+   rule). The guest draws that frame for a transflective LCD, so the host must
+   keep presenting it and must not dim, hide, sleep or suspend the runner or the
+   surface while the guest is playing: keep the app's surface awake (no idle
+   lock), keep the runner running when the app is unfocused, and on a backlit
+   panel hold a dim readable level instead of switching the display off. Any
+   input wakes the guest and its own brightness level replaces the idle dim.
 
 ## Engine
 
