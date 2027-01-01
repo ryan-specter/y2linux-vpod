@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 id = "play-usb-debug"
 name = "Play USB Debug"
-description = "Keeps RepriseOS's USB Debug switch on so vPod Play can drive the guest without showing its menus. At boot it writes the USB Debug extension's Debugging setting on when it is missing or off, with Disk Mode off. On a build that does not stage it, it does nothing."
-version = "0.1.0"
+description = "Keeps RepriseOS's USB Debug switch on so vPod Play can drive the guest without showing its menus. Six seconds after boot, and again whenever Settings > Reset Settings clears the stores, it writes the USB Debug extension's Debugging setting on with Disk Mode off. On a build that does not stage it, it does nothing."
+version = "0.2.0"
 author = "vPod"
 license = "GPL-3.0-only"
 repository = "https://github.com/RepriseOS/repriseos"

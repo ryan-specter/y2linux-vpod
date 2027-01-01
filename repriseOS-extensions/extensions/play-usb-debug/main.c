@@ -8,14 +8,16 @@
  * each a two-byte header (type, length) and a little-endian int32 value.
  *
  * The Play host writes those two records before every boot (seedUsbDebug in
- * VpodMac). This module is the in-guest guard for what happens after boot: when
- * Settings > Reset Settings empties the stores it writes Debugging back on and
- * Disk Mode off, so a Play build never comes back with the host locked out of
- * the running guest. Writing at module entry stalls the firmware's own boot
- * (observed hidden presents and a stalled main loop), which is why the write
- * hangs off the reset instead of running at load. On any build that does not
- * stage this module nothing happens: the gate is the installed extension,
- * never a firmware or build name. */
+ * VpodMac). This module is the in-guest guard: a six-second timer after load
+ * (a card write at module entry stalls the firmware's own boot, measured)
+ * puts Debugging back on and Disk Mode off on every boot, and when
+ * Settings > Reset Settings empties the stores the reset hook writes them
+ * again, so a Play build never comes back with the host locked out of the
+ * running guest. The boot write is verified live on RepriseOS 0.5.5: with the
+ * usb-debug store deleted, one boot restores .../0003 = 01 04 01 00 00 00 and
+ * .../0002 = 01 04 00 00 00 00 and the guest still presents its main menu.
+ * On any build that does not stage this module nothing happens: the gate is
+ * the installed extension, never a firmware or build name. */
 
 #include "rv_api.h"
 #include "rv_libc.h"
@@ -99,15 +101,31 @@ static void report(const char *text)
     }
 }
 
+static void write_back(const char *when);
+
 /* Settings > Reset Settings emptied the stores: put USB Debug back on. */
 static uint32_t on_reset_all_settings(const void *next)
 {
     uint32_t result = rv_hook_next(next, 0, 0, 0, 0, 0, 0);
+    write_back("reset");
+    return result;
+}
+
+static void boot_tick(void *arg)
+{
+    (void)arg;
+    write_back("boot");
+}
+
+/* Writes both records and reports how the card took them. A card write at
+ * module entry stalls the firmware's own boot, so the boot write waits for a
+ * timer instead. */
+static void write_back(const char *when)
+{
     if (write_bool(DEBUG_FILE, 1) && write_bool(DISK_MODE_FILE, 0))
-        report("set");
+        report(when);
     else
         report("failed");
-    return result;
 }
 
 static const struct rv_hook hooks[] = {
@@ -122,5 +140,6 @@ static const struct rv_descriptor extension = {
 const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
     self = handle;
+    rv_timer_start(self, 6000, 0, boot_tick, NULL);
     return &extension;
 }
