@@ -111,6 +111,7 @@ public class MainActivity extends Activity implements VpodView.EventListener {
 
     private static final int REQ_SYNC_TREE = 1001;
     private static final int REQ_DRIVE_TREE = 1002;
+    private static final int REQ_GAME_FILE = 1003;
     private static final String PREFS = "vpod_prefs";
     private static final String PREF_SYSTEM = "guest_system";
     private static final String PREF_MODE = "emu_mode";
@@ -963,23 +964,92 @@ public class MainActivity extends Activity implements VpodView.EventListener {
                 .show();
     }
 
-    /** Items of one Get More group, with state: installed or restart needed. */
+    /** Items of one Get More group, with state: installed or restart needed.
+     * The Games group also offers Install from File… (unencrypted zip/.ipg). */
     private void showGetMoreKind(final List<VpodAndroidBridge.CatalogItem> all,
                                  final String kind, final String title) {
         final List<VpodAndroidBridge.CatalogItem> items = new ArrayList<>();
         for (VpodAndroidBridge.CatalogItem it : all) if (it.kind.equals(kind)) items.add(it);
-        final String[] labels = new String[items.size()];
+        final boolean games = VpodAndroidBridge.KIND_GAME.equals(kind);
+        final String[] labels = new String[items.size() + (games ? 1 : 0)];
         for (int i = 0; i < items.size(); i++) {
             VpodAndroidBridge.CatalogItem it = items.get(i);
             boolean pending = VpodAndroidBridge.pendingChange(driveFolder, it);
             String state = pending ? " [Restart needed]" : (it.installed ? " [Installed]" : "");
             labels[i] = it.name + (it.version.isEmpty() ? "" : " " + it.version) + state;
         }
+        if (games) labels[items.size()] = "Install from File…";
         new AlertDialog.Builder(this)
                 .setTitle(title + " (" + items.size() + ")")
-                .setItems(labels, (d, which) -> askGetMoreToggle(all, items.get(which)))
+                .setItems(labels, (d, which) -> {
+                    if (games && which == items.size()) pickLocalGameFile();
+                    else askGetMoreToggle(all, items.get(which));
+                })
                 .setNegativeButton("Back", (d, w) -> showGetMoreKinds(all))
                 .show();
+    }
+
+    /** Games > Install from File…: an unencrypted zip or .ipg game bundle. */
+    private void pickLocalGameFile() {
+        Intent i = new Intent(Build.VERSION.SDK_INT >= 19
+                ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_GET_CONTENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        try {
+            startActivityForResult(i, REQ_GAME_FILE);
+        } catch (Exception e) {
+            Toast.makeText(this, "No file picker is available on this device.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Copy the picked file, check it, ask, stage it and offer the restart. */
+    private void importLocalGame(final Uri uri) {
+        Toast.makeText(this, "Checking the game file…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            final File tmp = new File(getCacheDir(), "vpod-game-import");
+            String err = null;
+            VpodAndroidBridge.LocalBundle bundle = null;
+            try {
+                try (java.io.InputStream in = getContentResolver().openInputStream(uri);
+                     FileOutputStream out = new FileOutputStream(tmp)) {
+                    if (in == null) throw new IOException("Could not read that file.");
+                    byte[] buf = new byte[32768];
+                    int n;
+                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                }
+                bundle = VpodAndroidBridge.inspectLocalGame(tmp);
+            } catch (Exception e) {
+                err = e.getMessage() == null ? "That file is not a zip or .ipg game bundle." : e.getMessage();
+            }
+            final VpodAndroidBridge.LocalBundle found = bundle;
+            final String why = err;
+            runOnUiThread(() -> {
+                if (found == null) {
+                    Toast.makeText(this, why, Toast.LENGTH_LONG).show();
+                    tmp.delete();
+                    return;
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle(VpodNotices.installAskTitle(found.name))
+                        .setMessage(VpodNotices.installBeforeBody())
+                        .setPositiveButton(VpodNotices.installConfirmButton(), (d, w) -> {
+                            Toast.makeText(this, "Installing " + found.name + "…", Toast.LENGTH_SHORT).show();
+                            new Thread(() -> {
+                                try {
+                                    VpodAndroidBridge.installLocalGame(driveFolder, tmp);
+                                    runOnUiThread(() -> offerInstallRestart(found.name));
+                                } catch (Exception e) {
+                                    runOnUiThread(() -> Toast.makeText(this,
+                                            "Install failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                                } finally {
+                                    tmp.delete();
+                                }
+                            }, "vpod-game-local").start();
+                        })
+                        .setNegativeButton("Not Now", (d, w) -> tmp.delete())
+                        .show();
+            });
+        }, "vpod-game-check").start();
     }
 
     /** Confirm an install or a removal; it restarts the guest when chosen. */
@@ -1077,6 +1147,11 @@ public class MainActivity extends Activity implements VpodView.EventListener {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_GAME_FILE && resultCode == RESULT_OK && data != null) {
+            final Uri uri = data.getData();
+            if (uri != null) importLocalGame(uri);
+            return;
+        }
         if (requestCode == REQ_DRIVE_TREE && resultCode == RESULT_OK && data != null) {
             final Uri tree = data.getData();
             if (tree == null) return;

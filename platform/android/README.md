@@ -62,8 +62,14 @@ homebrew), and **Extensions**. Choosing an item installs it after its required
 extensions, or removes it when it is installed. Click-wheel and homebrew zips
 land under `Reprise/Games/<id>` or `Reprise/Apps/<id>`; click-wheel manifests
 are cleaned (no `Digest2`, DRM and Verify cleared) and `.sinf`/`.p7b` files are
-dropped, the same as the Y2 and macOS installer. Downloads and removals wait in
-the hidden `.vpod/pending` folder, because the guest owns the drive while it
+dropped, the same as the Y2 and macOS installer. **Games** also has **Install
+from File…**: pick a local unencrypted zip or `.ipg` bundle (a RepriseOS
+homebrew package or a click-wheel bundle with no `.sinf` and DRM off); it is
+checked the way the RepriseOS installer accepts a package before anything is
+staged. Y2-only and host-provided extensions (Wi-Fi, Bluetooth, radio, TV-out,
+YouTube Music, power off, RepriseOS update, ExtDiag, Get More, USB debug, iAP
+auth, battery percentage) are hidden on this host. Downloads and removals wait
+in the hidden `.vpod/pending` folder, because the guest owns the drive while it
 runs. They take effect at the next start. Choosing a system or mode restarts
 vPod. Holding Select opens the guest's context menus.
 
@@ -164,8 +170,9 @@ the runner's host power file (`PODIUM_POWER_JSON`, the contract in
 percentage, the bolt while charging and Charged at full. A device without a
 battery writes `has_battery:false`; `Battery passthrough` switched off in the
 Controls menu (default ON, persisted) writes `enabled:false`; both report
-100 % on battery with no bolt or Charged mark. Get More Extensions offers the
-catalog's Battery Percentage extension. `test-battery.sh` checks the mapping
+100 % on battery with no bolt or Charged mark. The battery percentage row
+is host-provided, so Get More hides the catalog's Battery Percentage extension
+(as macOS and Linux do). `test-battery.sh` checks the mapping
 on the build computer; the guest display is not yet observed on a physical
 phone or emulator.
 
