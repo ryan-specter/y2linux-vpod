@@ -40,11 +40,11 @@
  * EXIT_INTERWORK back to jit_run() so cpsr.T stays consistent with the block.
  */
 #define _GNU_SOURCE
-#if defined(__aarch64__) && !defined(_WIN32)
+#if defined(__aarch64__) && !defined(_WIN32) && !defined(VPOD_HOST_NO_JIT)
 #include "jit_arm64.c"
-#elif defined(__x86_64__) || defined(_M_X64)
+#elif (defined(__x86_64__) || defined(_M_X64)) && !defined(VPOD_HOST_NO_JIT)
 #include "jit_x86_64.c"
-#elif !defined(__arm__)
+#elif !defined(__arm__) || defined(VPOD_HOST_NO_JIT)   /* hosts that forbid generated code */
 #include "jit.h"
 uint64_t jit_n_translated, jit_n_blocks, jit_n_flushes, jit_n_stale, jit_n_collide;
 uint64_t jit_n_page0, jit_n_thumb;

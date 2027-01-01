@@ -45,6 +45,7 @@ static void append_reason(char *why, size_t why_len, const char *reason) {
 /* Create an unnamed RAM file of `size` bytes. Returns the fd, or -1 with a
  * reason in why[]. */
 static int open_memfd(uint64_t size, char *why, size_t why_len) {
+#ifdef __linux__
     int fd = memfd_create("guest-dram", MFD_CLOEXEC);
     if (fd < 0) {
         snprintf(why, why_len, "memfd: %s", strerror(errno));
@@ -57,6 +58,11 @@ static int open_memfd(uint64_t size, char *why, size_t why_len) {
         return -1;
     }
     return fd;
+#else
+    (void)size;
+    snprintf(why, why_len, "memfd: unavailable on this host");
+    return -1;
+#endif
 }
 
 /* Open the Android ashmem device with its size set. Returns the fd, or -1

@@ -103,6 +103,14 @@ Escape, and the platform back gesture or back button mean Menu/Back.
   W/A/S/D/Enter/Backspace map to OK/Select; a single tap maps to center Select;
   Back button and Back swipe map to Menu/Back.
 - **iPhone Duo multi-pose:** iOS layout adapts across folded/unfolded poses.
+  It reads the hinge from UIKit's reserved regions (iOS 27.1+), keeps the
+  hinge clear, and puts the screen on one half and the wheel on the other.
+- **iPhone touch wheel (owner, 2026-12-30):** the iOS app offers the features
+  of macOS Trackpad Wheel Mode on the touch screen: absolute capacitive touch,
+  stepped and relative scrolling, holds, multi-finger button combos, and
+  Taptic Engine feedback for each step and click. It must feel good on every
+  iPhone size and in every iPhone Duo pose. See `platform/ios/README.md` on
+  `platform/ios`.
 - **Legacy Android:** support rooted Android as far back as the toolchain
   allows (Android 4.2+/2+ where viable alongside armv7 and arm64; NDK r26 floor
   is API 21, while API 14-19 and 2.x require legacy NDKs).

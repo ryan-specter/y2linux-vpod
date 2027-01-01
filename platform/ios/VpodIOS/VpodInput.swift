@@ -503,6 +503,9 @@ public final class VpodInput {
     public let capabilities: VpodCapabilities
     public let flavour: VpodBuildFlavour
     public var devUnlocked: Bool
+    /// The RepriseOS toggle: iPod Classic boots RepriseOS (true) or the stock
+    /// firmware (false). Never offered in the App Store flavour.
+    public var rawFirmware: Bool = false
     public var mode: VpodEmulationMode
     public var system: VpodGuestSystem
     public var holdOn: Bool = false
@@ -532,11 +535,17 @@ public final class VpodInput {
     }
 
     public var availableSystems: [VpodGuestSystem] {
-        if flavour == .sideload || devUnlocked {
-            return VpodGuestSystem.allCases
-        }
-        return VpodGuestSystem.allCases.filter { !$0.isProprietaryApple }
+        // One iPod Classic entry (RepriseOS-powered); the stock firmware is
+        // reachable only through the RepriseOS toggle, never as its own row.
+        let base = (flavour == .sideload || devUnlocked)
+            ? VpodGuestSystem.allCases
+            : VpodGuestSystem.allCases.filter { !$0.isProprietaryApple }
+        return base.filter { $0 != .osos }
     }
+
+    /// True when iPod Classic is the active system (the only system the
+    /// RepriseOS toggle applies to).
+    public var repriseosToggleAvailable: Bool { system == .repriseOS && flavour != .storeCompliant }
 
     /// Processes a firmware zip imported via the Store Developer Menu.
     @discardableResult

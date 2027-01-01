@@ -78,10 +78,20 @@ static uint64_t g_last_out_ns, g_max_gap_ns;    /* host time between two outputs
 static uint8_t g_direct[DIRECT_BUF];
 static uint32_t g_direct_n;
 
+#ifdef VPOD_IN_PROCESS
+/* The host app takes PCM in memory: its stdout stays untouched and a short
+ * pipe write cannot shift the stereo frames. */
+extern void vpod_host_pcm(const uint8_t *pcm, uint32_t len);
+#endif
+
 static void out_open(void) {
     const char *e = getenv("AUDIO_OUT");
     g_out_fd = -1;
     if (!e || !*e) return;
+#ifdef VPOD_IN_PROCESS
+    g_out_fd = 0;
+    return;
+#endif
     if (!strcmp(e, "-")) {
         g_out_fd = 1;
         fcntl(1, F_SETFL, fcntl(1, F_GETFL) | O_NONBLOCK);
@@ -408,6 +418,10 @@ static void pcm_write(const void *pcm, uint32_t len) {
      * three bytes into a 4-byte stereo frame, and every later sample would be
      * heard as static. So a slow reader loses whole chunks (a short skip),
      * never alignment. Buffers are multiples of 4 bytes, so chunks are too. */
+#ifdef VPOD_IN_PROCESS
+    vpod_host_pcm(pcm, len);
+    return;
+#endif
     const uint8_t *p = pcm;
     while (len) {
         uint32_t chunk = len < PCM_CHUNK ? len : PCM_CHUNK;

@@ -18,7 +18,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
 #include <sys/prctl.h>
+#endif
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -611,7 +613,9 @@ static int decode_start_at(int start_ms) {
     g_pid = fork();
     if (g_pid == 0) {
         /* The helper gets only stdio: no runner descriptor outlives it. */
+#ifdef __linux__
         prctl(PR_SET_PDEATHSIG, SIGKILL);   /* no stopped orphan after a runner restart */
+#endif
         cloexec_from(3);
         const char *helper = getenv("PODIUM_VIDEO");
         if (!helper || !*helper) helper = "/data/podium/bin/podium-video";

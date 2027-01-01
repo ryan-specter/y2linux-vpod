@@ -42,17 +42,38 @@
 #include <sys/mman.h>
 
 #ifdef __APPLE__
-/* Darwin has poll() but not ppoll(). The wait is in microseconds; round up so
- * a short sleep cannot turn into a busy loop. */
+#include <sys/event.h>
+#include <fcntl.h>
+/* Darwin has poll() but not ppoll(). poll() rounds every wait up to a whole
+ * millisecond and Darwin stretches it further, so the guest's 1 kHz timer lost
+ * ticks. A kqueue timer marked critical ends on time. Serves the two
+ * descriptors and the bounded wait of sleep_until_irq(); falls back to poll(). */
 static int vpod_ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *ts,
                       const sigset_t *sigmask) {
     (void)sigmask;
-    int ms = -1;
-    if (ts) {
-        ms = (int)(ts->tv_sec * 1000 + (ts->tv_nsec + 999999) / 1000000);
-        if (ms < 0) ms = 0;
+    static int kq = -1;
+    long us = ts ? (long)ts->tv_sec * 1000000L + ts->tv_nsec / 1000 : -1;
+    if (kq < 0 && (kq = kqueue()) >= 0) fcntl(kq, F_SETFD, FD_CLOEXEC);
+    if (kq >= 0 && nfds <= 2 && us > 0) {
+        struct kevent ch[3], ev[3];
+        for (nfds_t i = 0; i < nfds; i++) {
+            fds[i].revents = 0;
+            EV_SET(&ch[i], fds[i].fd, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, (void *)(uintptr_t)i);
+        }
+        EV_SET(&ch[nfds], 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_USECONDS | NOTE_CRITICAL, us, NULL);
+        int n = kevent(kq, ch, (int)nfds + 1, ev, (int)nfds + 1, NULL);
+        if (n < 0) return n;
+        int ready = 0, failed = 0;
+        for (int i = 0; i < n; i++) {
+            if (ev[i].flags & EV_ERROR) failed = 1;
+            else if (ev[i].filter == EVFILT_READ) {
+                fds[(uintptr_t)ev[i].udata].revents = (ev[i].flags & EV_EOF) ? POLLHUP : POLLIN;
+                ready++;
+            }
+        }
+        if (!failed) return ready;
     }
-    return poll(fds, nfds, ms);
+    return poll(fds, nfds, us < 0 ? -1 : (int)((us + 999) / 1000));
 }
 #define ppoll(fds, nfds, ts, sigmask) vpod_ppoll((fds), (nfds), (ts), (sigmask))
 #endif

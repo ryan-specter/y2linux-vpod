@@ -1,0 +1,39 @@
+// Host check of VpodStorage: content detection and a fresh start that empties
+// only the drive folder. Run with test-storage.sh on a computer; no simulator
+// or device needed.
+import Foundation
+
+func check(_ ok: Bool, _ what: String) {
+    guard ok else { print("FAIL: \(what)"); exit(1) }
+}
+
+let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+let drive = root.appendingPathComponent("Drive", isDirectory: true)
+let fm = FileManager.default
+try fm.createDirectory(at: drive, withIntermediateDirectories: true)
+
+// A bare drive has no content; media and a library do.
+check(!VpodStorage.driveHasContent(drive), "bare drive has no content")
+let music = drive.appendingPathComponent("Music", isDirectory: true)
+try fm.createDirectory(at: music, withIntermediateDirectories: true)
+try "x".write(to: music.appendingPathComponent("a.mp3"), atomically: true, encoding: .utf8)
+check(VpodStorage.driveHasContent(drive), "media counts as content")
+try fm.removeItem(at: music)
+let itunes = drive.appendingPathComponent("iPod_Control/iTunes", isDirectory: true)
+try fm.createDirectory(at: itunes, withIntermediateDirectories: true)
+try "db".write(to: itunes.appendingPathComponent("iTunesDB"), atomically: true, encoding: .utf8)
+check(VpodStorage.driveHasContent(drive), "library counts as content")
+
+// Beside the drive: the app's own folders that a fresh start must survive.
+let pending = root.appendingPathComponent("Import", isDirectory: true)
+try fm.createDirectory(at: pending, withIntermediateDirectories: true)
+try "wait".write(to: pending.appendingPathComponent("b.mp3"), atomically: true, encoding: .utf8)
+
+let removed = try VpodStorage.startFresh(drive)
+check(removed >= 1, "fresh removed the drive contents (\(removed))")
+check(!VpodStorage.driveHasContent(drive), "drive is fresh")
+check(fm.fileExists(atPath: pending.appendingPathComponent("b.mp3").path),
+      "files outside the drive survive")
+check(try VpodStorage.startFresh(drive) == 0, "fresh on a bare drive removes nothing")
+
+print("ios-storage: PASS (content detection; fresh empties only the drive)")

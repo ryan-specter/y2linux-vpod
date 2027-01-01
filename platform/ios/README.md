@@ -1,69 +1,140 @@
 # vPod for iOS
 
-iOS host contract, adaptive touch/wheel overlay, Now Playing / Mikey remote
-bridge, and CarPlay simulated iPod Classic dock scene for the shared Classic
-machine (`firmware/runner`).
+UIKit host for the shared Classic machine (`firmware/runner`). The runner lives
+inside the app process, because iOS apps cannot start child processes. The app
+targets iPhone and iPad (iOS 17 and later; `UIDeviceFamily` 1 and 2) and adapts
+to the poses of the foldable iPhone Duo.
 
-## Modules (`VpodIOS/`)
+## Build and run
 
-- **`VpodInput.swift`** (zero UIKit/MediaPlayer/CarPlay imports; compiles and
-  runs unit tests directly on macOS):
-  - `VpodKeyByte` / `VpodCapacitiveWheel` / `VpodWheelGesture` / `VpodInput`:
-    real capacitive `@xx` absolute wheel (0..119 clockwise from 12 o'clock +
-    `&` touch lift so slight thumb wiggles hop cleanly between adjacent rows),
-    tap Select (`\n`/`0`), Hold toggle (`H`), and hardware keyboard `W/A/S/D`,
-    arrows, Enter, Space, Backspace/Escape.
-  - `VpodFloatingWheelState`: floating translucent ~3 s re-anchoring virtual
-    scrollwheel overlay with dynamic small/medium/large radii and subtle
-    outward-offset hairline finger-follow cue.
-  - `VpodDevicePose` / `VpodLayoutMetrics`: portrait Classic fascia, compact /
-    square AssistiveTouch full-screen, iPhone Duo dual-pane, and legacy
-    `<= 240 px` 1:1 unscaled rule (`AGENTS.md §2f`).
-  - `VpodBacklightState`: drives real iOS screen brightness (`0.05...1.0`) and
-    media volume on phones; keeps simulated backlight at 100% with a low-level
-    hint (`<= 8/32`) on non-phone hosts (iPad).
-  - `VpodEmulationMode` / `VpodRunnerConfig`: **Performance** (default, 96 MB)
-    vs **Accurate** (64 MB) setting both `VPOD_EMU_MODE` and `VPOD_MODE`,
-    honest `VPOD_NO_JIT=1` (`interp_run`) W^X fallback on non-JIT iOS, and
-    folder-backed `VDISK` (+ optional `VDISK_FIRMWARE`).
-  - `VpodBuildFlavour` / `VpodDeveloperImporter`: `sideload`
-    (`VPOD_STORE_BUILD=0`, defaults to RepriseOS) vs `storeCompliant`
-    (`VPOD_STORE_BUILD=1`, `"Rockbox UI Simulator"`, defaults to Rockbox,
-    bundles no proprietary Apple firmware/games, Developer Menu zip classifier
-    for decrypted OSOS 2.0.5 firmware, Rockbox forks, and Reprise Games).
-  - `VpodMediaImportSource`: local + purchased Apple Music library import
-    (`MPMediaQuery.songs()`, excluding DRM/cloud-only items) plus folder picker.
-  - `VpodCapabilities` & `VpodFrameEvent`: absent FM radio and raw USB gadget
-    stay inactive; parses `IPE1` volume, backlight, and audio-rate events.
-- **`VpodMediaSession.swift`**: `MPNowPlayingInfoCenter` /
-  `MPRemoteCommandCenter` -> Mikey remote bridge (`P`/`p`, `F`/`f`, `B`/`b`,
-  `V`/`v`, `N`/`n`), `AVAudioSession` playback category, and `UIScreen.main.brightness`
-  sync (gated via `#if canImport(...)`).
-- **`VpodCarPlayScene.swift`**: `VpodCarPlayDockBroker` simulated iPod Classic
-  dock browse tree + `VpodCarPlaySceneDelegate` (`CPListTemplate` +
-  `CPNowPlayingTemplate`, gated behind `#if canImport(CarPlay)`).
-- **`VpodOverlayView.swift`**: `VpodFloatingWheelView` true annulus / donut ring
-  cutout (even-odd path so the center OK/Select button stays transparent
-  revealing the glass/faceplate material behind, with a translucent
-  `centerPressed` click-feedback tint) + subtle offset fingertip cue, and
-  `VpodHostViewController` adaptive pose wiring (gated behind
-  `#if canImport(UIKit)`).
+```sh
+sh build.sh                      # .build/vPod.app for the simulator (needs Xcode)
+xcrun simctl install booted .build/vPod.app
+xcrun simctl launch booted org.vpod.classic.ios
+```
+
+`sh build.sh host` builds the runner for macOS and stages firmware only.
+`VPOD_STORE_BUILD=1` stages only Rockbox and names the app "Rockbox UI Simulator".
+The iPhone Duo fold is read when the SDK is iOS 27.1 or later (Xcode 27.1+).
+There is no signed device build yet.
+
+## Click Wheel
+
+The touch wheel carries over the macOS Trackpad Wheel Mode.
+
+| macOS trackpad | iPhone / iPad touch |
+| --- | --- |
+| Finger down sends the absolute `@xx` position | Same |
+| 3.75° of rotation moves one 0..95 raw ring count, mapped to the 0..119 wire position by the exact 5/4 bijection, at most 6 steps per event, jumps of 90° or more ignored | Same (Stepped). Rockbox guests count four raw counts per row in their driver |
+| Two-finger scroll sends `q`/`e` | Relative feel sends `q`/`e`. Absolute feel sends the 1:1 position under the finger |
+| Entering the centre lifts the touch | Same |
+| Physical click | Tap clicks on release. Select uses the 250 ms `\n` click |
+| Press and hold | Rest a finger for 0.5 s to hold that button |
+| Press with several fingers holds the button under each | A second finger on the wheel holds the button under each finger. Each lifts separately |
+| Whole trackpad maps to the wheel | Click Wheel > Use Whole Area maps the whole wheel area |
+| `.alignment` tick per step | Core Haptics transient, intensity 0.45, sharpness 0.85 |
+| `.generic` thump on click | Transient 0.85 / 0.55; combos 1.0 / 0.4 |
+| Guest click event ticks | Ticks too, unless a local tick played in the last 0.25 s |
+| Release on cancel, focus loss, guest stop | Same, plus layout changes and the Hold switch |
+
+Off the wheel, a tap selects and a rest holds Select. A curved drag opens a
+floating wheel for about 3 s. A straight vertical swipe scrolls, and keeps
+scrolling while held away from its start. A swipe in from the left edge is Menu.
+A hardware keyboard uses W/A/S/D, arrows, Enter, Space, Backspace, Escape and H.
+VoiceOver gets the same actions on the iPod screen.
+
+UIKit feedback generators stand in when Core Haptics cannot start. Ticks closer
+than 25 ms are merged.
+
+## Layout
+
+`VpodLayout` works from the safe area and UIKit's reserved regions, never from
+the device model.
+
+- Tall windows stack the screen over the wheel. Wide windows put them side by side.
+  This covers iPad portrait (stacked), iPad landscape (side by side), and iPad
+  Split View and Stage Manager windows.
+- With a fold (`reservedRegions(kind: .division)`), the screen takes the left
+  or upper half and the wheel the right or lower half. The inactive fold counts
+  too, so folding halfway moves nothing. Nothing sits on the hinge.
+- Occlusions such as a camera cut into the usable area.
+- A window too small for a 140 pt wheel shows only the screen and relies on
+  gestures.
 
 ## Engine
 
-iOS sandboxes block unsigned JIT mappings in third-party apps; `VpodRunnerConfig`
-sets `VPOD_NO_JIT=1` so the shared Classic runner cleanly uses the portable
-interpreter (`interp.c`).
+The interpreter. `build.sh` compiles the JIT out (`-DVPOD_HOST_NO_JIT`) and the
+app starts the runner with `VPOD_NO_JIT=1`, in the simulator as on a device.
 
-## Verification status
+`vpod-inproc.h` is force-included in every runner source. `exit` ends only the
+run, signal handlers and child processes are refused, and memory and
+descriptors are released afterwards. `build.sh` moves the runner's globals into
+their own sections so each start begins clean. Exit code 75 (guest reset)
+starts the guest again. A crash inside the runner still ends the app.
 
-- **Verified on macOS 2026-12-30:** `./test-ios-model.sh` type-checked all 4
-  Swift files with `swiftc -warnings-as-errors` and ran all host unit tests
-  (capacitive `@xx` wheel, 3 s floating wheel overlay, adaptive poses + 240p
-  1:1 rule, phone/tablet backlight policy, Mikey remote + CarPlay dock broker,
-  `VPOD_EMU_MODE` + `VPOD_NO_JIT` + `VDISK`, and `VPOD_STORE_BUILD` Developer
-  Menu zip classifier).
-- **Not verified live:** iOS SDK (`iphonesimulator`/`iphoneos`) compilation,
-  UIKit rendering, `AVAudioSession`/`MPNowPlayingInfoCenter`/`CarPlay` runtime,
-  and on-device execution were not verified because Xcode / iOS SDK is not
-  installed on this Mac.
+## Battery
+
+`UIDevice` battery monitoring feeds the runner's host power file
+(`PODIUM_POWER_JSON`, the contract in `docs/BATTERY-PASSTHROUGH.md`:
+`has_battery`, `external_power`, `charging`, `percent`, `status`,
+`full_latched`), so the guest shows the phone's real percentage, the bolt
+while charging and Charged at full. Controls > Battery Passthrough (default
+ON, persisted) writes `enabled:false` and reports 100 % on battery with no
+bolt or Charged. The simulator and desktop have no battery
+(`batteryState == .unknown` or a negative level) and write `has_battery:false`,
+which the runner shows as 100 % on battery. `test-battery.sh` checks the
+mapping and the bridge setter on macOS; not yet run in the iOS simulator or
+on a phone.
+
+## Drive and music
+
+The drive is the app's own `Documents/Drive`, visible in Files. Each start
+seeds `Preferences` and puts `reprise.bin` and the bundled extensions in place.
+`excluded-extensions.txt` lists extensions that need the Y2.
+
+On the first start the app asks once: keep what the drive holds, or start
+fresh. A fresh start is only ever that explicit choice, or Storage →
+Start Fresh… in Controls (asked twice, and it empties only the drive folder —
+everything else in the app, including files waiting in Import, stays). The
+same question and wording appear on macOS and Android; the sandbox is iOS's
+answer to "where should the drive live" (docs/STORAGE-UNIFIED.md).
+
+Import Music takes MP3, M4A and WAV files from Files, or downloaded,
+unprotected songs from the Music library. Files dropped into
+`Documents/Import` are imported at the next start. `podium-library` runs
+in-process and signs the iTunesDB.
+
+Developer > Install Firmware Files accepts loose `reprise.bin`, `osos.bin`,
+`rockbox.bin`, `podbox.bin`, `rockpod.bin` and `Firmware-38.9.0.5`. Zip
+archives and game installs are not implemented.
+
+Brightness changes made in the guest move the phone's brightness relative to
+where it was, since RepriseOS starts at level 3 of 32. The guest volume scales
+the audio; the phone's own volume buttons keep their usual role.
+
+## Files
+
+- `VpodIOS/VpodApp.swift`: app, scene, host view, Controls menu, import.
+- `VpodIOS/VpodTouchWheel.swift`: touch handling and layout, no UIKit.
+- `VpodIOS/VpodWheelArt.swift`, `VpodOverlayView.swift`: drawing.
+- `VpodIOS/VpodHaptics.swift`, `VpodSession.swift`: haptics, lifecycle, frames, audio.
+- `VpodIOS/VpodBattery.swift`: host battery to runner power file and charger flag.
+- `VpodIOS/VpodRunnerBridge.{h,c}`, `vpod-inproc.{h,c}`, `vpod-library.c`: C side.
+- `VpodIOS/VpodInput.swift`: key bytes, systems, modes, floating wheel state.
+  Its older `VpodDevicePose`, `VpodCapacitiveWheel`, `VpodWheelGesture` and
+  `VpodRunnerConfig` are not used by the app.
+- `VpodIOS/VpodMediaSession.swift`: lock screen controls.
+- `VpodIOS/VpodCarPlayScene.swift`: CarPlay model. The app does not wire it up.
+
+## Tests and status
+
+- `./test-ios-model.sh`: unit tests for input, wheel, layout (iPhone, Duo and
+  iPad sizes), the Info.plist device families and orientations, and the bridge
+  against a stub runner.
+- `sh test-battery.sh`: host check of the battery mapping, power file writer
+  and bridge power environment setter.
+- `sh test-ios-boot.sh`: boots RepriseOS, osos 2.0.5 and Rockbox in one macOS
+  process through the bridge and writes frames to
+  `docs/evidence/2026-12-30-ios-duo/`.
+
+<!-- status -->

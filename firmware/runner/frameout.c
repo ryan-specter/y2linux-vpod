@@ -71,9 +71,24 @@ static const char *fifo_path(void) {
     return buf;
 }
 
+#ifdef VPOD_IN_PROCESS
+/* The host app takes each whole message in memory: no FIFO, no partial writes. */
+extern void vpod_host_frame(const uint8_t *msg, uint32_t len);
+static ssize_t host_write(int fd, const void *p, size_t n) {
+    (void)fd;
+    vpod_host_frame(p, (uint32_t)n);
+    return (ssize_t)n;
+}
+#define write host_write
+#endif
+
 /* make the pipe once; open it when a reader is there */
 static int writer(void) {
     if (g_fd >= 0) return 1;
+#ifdef VPOD_IN_PROCESS
+    g_fd = 0;
+    (void)g_made; (void)fifo_path;
+#else
     if (!g_made) {
         g_made = 1;
         signal(SIGPIPE, SIG_IGN);                       /* a reader that leaves must not end the runner */
@@ -84,6 +99,7 @@ static int writer(void) {
     g_fd = open(fifo_path(), O_WRONLY | O_NONBLOCK);    /* ENXIO: no reader yet */
     if (g_fd < 0) return 0;
     fcntl(g_fd, F_SETPIPE_SZ, (int)PIPE_BYTES);
+#endif
     g_cur.off = g_cur.len = 0;                          /* a new reader starts with a whole message */
     g_n_events = 0;                                     /* events for the reader that left */
     for (uint32_t k = 0; k < FRAMEOUT_STATES; k++)      /* the new reader gets the states first */

@@ -834,7 +834,11 @@ static void serial_open(void) {
         memset(&sa, 0, sizeof sa);
         sa.sun_family = AF_UNIX;
         snprintf(sa.sun_path, sizeof sa.sun_path, "%s", path);
-        fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd >= 0) {
+            int fl = fcntl(fd, F_GETFL, 0);
+            if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+        }
         if (fd >= 0 && connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0 && errno != EINPROGRESS) {
             close(fd);
             fd = -1;

@@ -284,6 +284,7 @@ static struct {
     uint8_t  pmu[256];
     uint8_t  codec[256];
     int      codec_adc_on;
+    int      codec_adc_seen;            /* guest has powered the codec ADC */
     uint16_t cap_hold[2][8];           /* a 16-bit sample waiting for its pair */
     uint8_t  cap_hold_valid[2][8];
     /* Mikey headphone remote controller (I2C0 7-bit 0x39, 8-bit 0x72). */
@@ -510,8 +511,15 @@ static int create_mem_fd(const char *tag, uint32_t bytes) {
     fd = (int)syscall(__NR_memfd_create, tag, MFD_CLOEXEC);
 #endif
     if (fd < 0) {
+#ifdef VPOD_IN_PROCESS
+        /* A sandboxed app cannot write /tmp; its host names a folder it owns. */
+        char tmpl[1024];
+        const char *dir = getenv("RUNNER_TMP");
+        snprintf(tmpl, sizeof tmpl, "%s/vpod-%s-XXXXXX", dir && *dir ? dir : "/tmp", tag);
+#else
         char tmpl[128];
         snprintf(tmpl, sizeof tmpl, "/tmp/vpod-%s-XXXXXX", tag);
+#endif
         fd = mkstemp(tmpl);
         if (fd >= 0) unlink(tmpl);
     }
@@ -757,12 +765,16 @@ int s5l8702_init_memory(int *page0_mapped) {
     s5l.nor = calloc(1, S5L_NOR_SIZE);
     if (s5l.dram_fd < 0 || s5l.iram_fd < 0 || !s5l.nor) return -1;
 
+#ifdef VPOD_IN_PROCESS
+    int fixed = 0;      /* MAP_FIXED could replace memory of the host app */
+#else
     int fixed = map_fixed(S5L_DRAM_BASE, s5l.dram_size, s5l.dram_fd, 0, "DRAM") == 0 &&
                 map_fixed(S5L_DRAM_UNCACHED48, s5l.dram_size, s5l.dram_fd, 0, "DRAM48") == 0 &&
                 map_fixed(S5L_DRAM_UNCACHED88, s5l.dram_size, s5l.dram_fd, 0, "DRAM88") == 0 &&
                 map_fixed(S5L_IRAM_BASE, S5L_IRAM_SIZE, s5l.iram_fd, 0, "IRAM") == 0 &&
                 map_fixed(S5L_IRAM_UNCACHED40, S5L_IRAM_SIZE, s5l.iram_fd, 0, "IRAM40") == 0 &&
                 map_fixed(S5L_IRAM_UNCACHED62, S5L_IRAM_SIZE, s5l.iram_fd, 0, "IRAM62") == 0;
+#endif
     if (fixed) {
         s5l.dram = (uint8_t *)(uintptr_t)S5L_DRAM_BASE;
         s5l.iram = (uint8_t *)(uintptr_t)S5L_IRAM_BASE;
@@ -782,6 +794,10 @@ int s5l8702_init_memory(int *page0_mapped) {
 #endif
     }
 
+#ifdef VPOD_IN_PROCESS
+    s5l.page0_mapped = 0;
+    fprintf(stderr, "s5l8702: in-process host skips fixed mappings; page 0 runs interpreted (%u MB DRAM)\n", ram_mb);
+#else
     /* Try mapping IRAM at VA 0; fall back to 0x2000..0x40000 if mmap_min_addr denies page 0. */
     void *p0 = mmap((void *)(uintptr_t)0x0u, S5L_IRAM_SIZE,
                     PROT_READ | PROT_WRITE | PROT_EXEC, MAP_SHARED | MAP_FIXED, s5l.iram_fd, 0);
@@ -803,6 +819,7 @@ int s5l8702_init_memory(int *page0_mapped) {
         fprintf(stderr, "s5l8702: page 0 not mappable (%s); page 0 runs interpreted (%u MB DRAM)\n",
                 strerror(errno), ram_mb);
     }
+#endif
     if (page0_mapped) *page0_mapped = s5l.page0_mapped;
     s5l.ram_gen++;
     return 0;
@@ -1748,6 +1765,8 @@ static void peripheral_reset(void) {
     s5l.sha_h[4] = 0xc3d2e1f0u;
     s5l.i2s_bytes_per_sec = I2S_BYTES_PER_SEC;
     s5l.codec_rate_set = 0;
+    s5l.codec_adc_on = 0;
+    s5l.codec_adc_seen = 0;
     frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, 44100u);
     s5l.rng_state = 0x13572468u;
     s5l8702_wheel_config();
@@ -4646,19 +4665,68 @@ static int i2s_rx_running(void) {
     return (s5l.i2s_reg[0x34u / 4u] & 0x4u) != 0;
 }
 
-static uint32_t capture_word(void) {
-    int16_t frame[2];
-    if (!i2s_rx_running() || !s5l.codec_adc_on || !acc_capture_frame(frame))
-        return 0;
-    return (uint32_t)(uint16_t)frame[0] | ((uint32_t)(uint16_t)frame[1] << 16);
+/* The stock Classic OS never powers the CS42L55 ADC for recording: its Voice
+ * Memos record 22.05 kHz mono through the codec's power-on input path. A
+ * guest that powers the ADC (Rockbox) owns the ADC power, CLKCTL2 rate and
+ * I2S clock. Touching playback registers (volume, DAC power) must not switch
+ * the capture path to guest mode: only an actual ADC power-up counts. The
+ * host's accessory state decides presentation; Mikey bias is not required
+ * because Rockbox never programs the Mikey chip. */
+#define CAPTURE_DEFAULT_HZ 22050u
+
+static int capture_codec_on(void) {
+    return !s5l.codec_adc_seen || s5l.codec_adc_on;
 }
 
-static uint32_t dmac_audio_dur(int which, int ch, uint32_t bytes) {
-    uint32_t rate = s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC;
+static uint32_t capture_word_rate(void) {
+    if (!s5l.codec_adc_seen)
+        return CAPTURE_DEFAULT_HZ * 4u;
+    return s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC;
+}
+
+static uint32_t capture_word(void) {
+    int16_t frame[2], extra[2];
+    uint32_t w = 0;
+    int rx = i2s_rx_running(), adc = capture_codec_on(), got = 0;
+
+    if (rx && adc) {
+        /* The stock OS default ADC path is 22.05 kHz mono: consume two host
+         * 44.1 kHz frames per guest word so pitch and recording length match.
+         * A guest that powered the ADC (Rockbox) supplies its own rate. */
+        int decimate = !s5l.codec_adc_seen;
+        if (acc_capture_frame(frame)) {
+            got = 1;
+            if (decimate && acc_capture_frame(extra)) {
+                frame[0] = (int16_t)(((int32_t)frame[0] + (int32_t)extra[0]) / 2);
+                frame[1] = (int16_t)(((int32_t)frame[1] + (int32_t)extra[1]) / 2);
+            }
+            w = (uint32_t)(uint16_t)frame[0] | ((uint32_t)(uint16_t)frame[1] << 16);
+        }
+    }
+    if (capture_trace_on()) {
+        static unsigned n;
+        if (n++ < 12u)
+            fprintf(stderr, "capture word: rx=%d adc=%d seen=%d got=%d src=%s active=%d rate=%u -> 0x%08x\n",
+                    rx, adc, s5l.codec_adc_seen, got, acc_source_name(),
+                    acc_capture_active(), capture_word_rate(), w);
+    }
+    return w;
+}
+
+static uint32_t dmac_audio_dur_rate(int which, int ch, uint32_t bytes, uint32_t rate) {
     uint64_t num = (uint64_t)bytes * 1000000ull + s5l.audio_dma_frac[which][ch];
     uint64_t dur_us = num / rate;
     s5l.audio_dma_frac[which][ch] = (uint32_t)(num % rate);
     return dur_us < 200u ? 200u : (uint32_t)dur_us;
+}
+
+static uint32_t dmac_audio_dur(int which, int ch, uint32_t bytes) {
+    uint32_t rate = s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC;
+    return dmac_audio_dur_rate(which, ch, bytes, rate);
+}
+
+static uint32_t dmac_capture_dur(int which, int ch, uint32_t bytes) {
+    return dmac_audio_dur_rate(which, ch, bytes, capture_word_rate());
 }
 
 static void dmac_capture_fill(int which, int ch) {
@@ -4867,7 +4935,8 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
                     if (!count) count = 1u;
                     uint32_t swidth = 1u << ((c->ctl >> 18) & 3u);
                     if (swidth > 4u) swidth = 4u;
-                    uint32_t rate = s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC;
+                    uint32_t rate = dmac_audio_src(c) ? capture_word_rate() :
+                        (s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC);
                     uint64_t est_dur = (uint64_t)(count * swidth) * 1000000ull / rate;
                     /* Anchor ISR-extended chains (Rockbox) to the previous deadline
                      * when the refill lands within the new item's play window,
@@ -4880,7 +4949,7 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
                         dmac_drain_channel(w, ch, base);
                     } else if ((c->cfg & 1u) && dmac_audio_src(c) && !s5l.audio_dma_armed[w][ch]) {
                         s5l.cap_hold_valid[w][ch] = 0;
-                        s5l.audio_dma_due_us[w][ch] = base + dmac_audio_dur(w, ch, count * swidth);
+                        s5l.audio_dma_due_us[w][ch] = base + dmac_capture_dur(w, ch, count * swidth);
                         s5l.audio_dma_armed[w][ch] = 1;
                     }
                 } else {
@@ -4915,7 +4984,7 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
                     uint32_t swidth = 1u << ((c->ctl >> 18) & 3u);
                     if (swidth > 4u) swidth = 4u;
                     s5l.cap_hold_valid[w][ch] = 0;
-                    s5l.audio_dma_due_us[w][ch] = now + dmac_audio_dur(w, ch, count * swidth);
+                    s5l.audio_dma_due_us[w][ch] = now + dmac_capture_dur(w, ch, count * swidth);
                     s5l.audio_dma_armed[w][ch] = 1;
                 } else {
                     dmac_drain_channel(w, ch, cpu_guest_time_us());
@@ -6132,6 +6201,7 @@ static void codec_write(uint8_t reg, uint8_t val) {
         int a = !(pwr & 0x02u) && !(adc & 0x01u);
         int b = !(pwr & 0x04u) && !(adc & 0x02u);
         s5l.codec_adc_on = a || b;
+        if (s5l.codec_adc_on) s5l.codec_adc_seen = 1;
     }
     if (capture_trace_on() &&
         (r == 0x02u || r == 0x03u || r == 0x0au || r == 0x0bu || r == 0x0cu ||
@@ -7009,7 +7079,7 @@ void s5l8702_tick(uint64_t now_us) {
                         if (!count) count = 1u;
                         uint32_t swidth = 1u << ((c->ctl >> 18) & 3u);
                         if (swidth > 4u) swidth = 4u;
-                        s5l.audio_dma_due_us[w][ch] = due + dmac_audio_dur(w, ch, count * swidth);
+                        s5l.audio_dma_due_us[w][ch] = due + dmac_capture_dur(w, ch, count * swidth);
                         s5l.audio_dma_armed[w][ch] = 1;
                     }
                 } else {
@@ -8297,6 +8367,67 @@ static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm, unsigned max)
         pcm[2u * i + 1u] = 0x1234;
     }
     return (int)frames;
+}
+#elif defined(VPOD_HOST_AUDIOTOOLBOX)
+/* Apple hosts decode AAC-LC with the system's AudioToolbox, so the build
+ * needs no FAAD2 library. Same contract as the FAAD2 decoder above. */
+#include <AudioToolbox/AudioConverter.h>
+static AudioConverterRef g_aac;                          /* the decoder of this song, NULL before its first frame */
+static unsigned g_aac_rate;                              /* the rate it was opened for, as AAC numbers them */
+static const double aac_hz[12] = { 96000, 88200, 64000, 48000, 44100, 32000,
+                                   24000, 22050, 16000, 12000, 11025, 8000 };
+enum { AAC_NEED_INPUT = 0x6d6f7265 };                    /* any non-zero status: this job's one frame is used up */
+
+/* The one access unit handed to the converter; n is 0 once it was taken. */
+struct aac_unit { const uint8_t *p; UInt32 n; AudioStreamPacketDescription d; };
+
+/* Close this song's decoder; the next frame opens a new one. */
+static void aac_reset(void) {
+    if (g_aac) AudioConverterDispose(g_aac);
+    g_aac = NULL;
+}
+
+/* Give the converter the access unit once, then tell it to wait for the next job. */
+static OSStatus aac_feed(AudioConverterRef c, UInt32 *count, AudioBufferList *io,
+                         AudioStreamPacketDescription **desc, void *arg) {
+    struct aac_unit *u = arg;
+    (void)c;
+    if (!u->n) { *count = 0; return AAC_NEED_INPUT; }
+    io->mBuffers[0] = (AudioBuffer){ 2, u->n, (void *)u->p };
+    u->d = (AudioStreamPacketDescription){ 0, 0, u->n };
+    if (desc) *desc = &u->d;
+    u->n = 0;
+    *count = 1;
+    return noErr;
+}
+
+/* Returns the stereo frames written to pcm, 0 for an empty job or no decoder,
+ * or -1 for a frame that gave no samples. */
+static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm, unsigned max) {
+    if (!n) return 0;
+    unsigned idx = dsp_get16(DSP_PARAM + 6u);
+    if (idx > 11u) idx = 4u;                             /* 44.1 kHz, as aac_rate() above */
+    if (g_aac && g_aac_rate != idx) aac_reset();
+    if (!g_aac) {
+        AudioStreamBasicDescription src = { .mSampleRate = aac_hz[idx], .mFormatID = kAudioFormatMPEG4AAC,
+                                            .mFramesPerPacket = 1024, .mChannelsPerFrame = 2 };
+        AudioStreamBasicDescription dst = { .mSampleRate = aac_hz[idx], .mFormatID = kAudioFormatLinearPCM,
+                                            .mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+                                            .mBytesPerPacket = 4, .mFramesPerPacket = 1, .mBytesPerFrame = 4,
+                                            .mChannelsPerFrame = 2, .mBitsPerChannel = 16 };
+        g_aac_rate = idx;
+        if (AudioConverterNew(&src, &dst, &g_aac) != noErr) {
+            g_aac = NULL;
+            if (!dsp.primed++) fprintf(stderr, "dsp: no AAC decoder for rate %u\n", idx);
+            return 0;
+        }
+        fprintf(stderr, "dsp: AAC decoder opened, %.0f Hz\n", aac_hz[idx]);
+    }
+    struct aac_unit u = { in, n, { 0 } };
+    UInt32 frames = max;
+    AudioBufferList out = { 1, { { 2, max * 4u, pcm } } };
+    AudioConverterFillComplexBuffer(g_aac, aac_feed, &u, &frames, &out, NULL);
+    return frames ? (int)frames : -1;
 }
 #else
 static void aac_reset(void) { }

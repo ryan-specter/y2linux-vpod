@@ -107,13 +107,7 @@ public final class VpodMediaSessionBridge {
     public func applyBacklightAndVolume(from input: VpodInput) {
         lastAppliedBrightness = input.backlight.hostScreenBrightness
         lastAppliedGain = input.audioGain
-        #if canImport(UIKit) && os(iOS)
-        if input.isPhone {
-            DispatchQueue.main.async {
-                UIScreen.main.brightness = CGFloat(input.backlight.hostScreenBrightness)
-            }
-        }
-        #endif
+        // VpodHostViewController applies it to its own scene's screen.
     }
 
     public func activate() {
