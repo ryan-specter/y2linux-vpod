@@ -10,11 +10,12 @@ pkgdesc="iPod Classic emulator for armv7 Linux"
 url="https://github.com/ryan-specter/y2linux-vpod"
 arch="armv7"
 license="GPL-2.0-or-later"
-depends="alsa-utils"
+depends="alsa-utils python3"
 makedepends="gcc musl-dev linux-headers sdl2-dev"
 source=""
 builddir="$startdir/../.."
 options="!check"
+store_build="${VPOD_STORE_BUILD:-0}"
 
 build() {
 	cd "$builddir/firmware/runner"
@@ -37,7 +38,9 @@ build() {
 		host_flags="$host_flags -DVPOD_USE_SDL2 $(pkg-config --cflags sdl2)"
 		host_libs="$host_libs $(pkg-config --libs sdl2)"
 	fi
-	cc $host_flags "$startdir/vpod-host.c" $host_libs -o "$builddir/vpod-host"
+	cc $host_flags -DVPOD_STORE_BUILD="$store_build" -I"$builddir/firmware/poc" \
+		"$startdir/vpod-host.c" "$builddir/firmware/poc/vpod-calendar.c" \
+		$host_libs -o "$builddir/vpod-host"
 }
 
 check() {
@@ -49,25 +52,68 @@ package() {
 		"$pkgdir/usr/lib/vpod/runner"
 	install -Dm755 "$builddir/vpod-host" \
 		"$pkgdir/usr/bin/vpod-host"
-	install -Dm644 "$builddir/firmware/guest/classic-2.0.5/reprise.bin" \
-		"$pkgdir/usr/share/vpod/reprise.bin"
 	install -Dm644 "$builddir/firmware/poc/Preferences.seed" \
 		"$pkgdir/usr/share/vpod/Preferences.seed"
 	install -Dm755 "$startdir/vpod-launch" "$pkgdir/usr/bin/vpod-classic"
+	# Get More catalog tool (shared with the Mac and Linux hosts) and the
+	# Y2-only extension filter it applies.
+	install -Dm755 "$startdir/vpod-install-ctl" "$pkgdir/usr/lib/vpod/vpod-install-ctl"
+	install -Dm644 "$startdir/excluded-extensions.txt" "$pkgdir/usr/lib/vpod/excluded-extensions.txt"
 	install -Dm644 "$startdir/vpod-classic.desktop" \
 		"$pkgdir/usr/share/applications/vpod-classic.desktop"
-	# Bundled desktop extensions. Y2 hardware and online-download extensions
-	# (wifi, bluetooth, y2-radio, y2-tvout, usb-sync-charge, youtube-music,
-	# power-off, reprise-update, extension-manager, voice-memos, usb-debug,
-	# iap-auth-bypass) stay off this host.
-	mkdir -p "$pkgdir/usr/share/vpod/extensions"
-	for rvx in "$builddir"/firmware/guest/classic-2.0.5/extensions/*.rvx; do
-		case "${rvx##*/}" in
-		wifi.rvx|bluetooth.rvx|y2-radio.rvx|y2-tvout.rvx|usb-sync-charge.rvx|\
-		youtube-music.rvx|power-off.rvx|reprise-update.rvx|extension-manager.rvx|\
-		voice-memos.rvx|usb-debug.rvx|iap-auth-bypass.rvx|ext-diag.rvx|\
-		battery-percentage.rvx|get-more.rvx) continue ;;
-		esac
-		install -Dm644 "$rvx" "$pkgdir/usr/share/vpod/extensions/${rvx##*/}"
-	done
+	if [ "$store_build" = "1" ]; then
+		mkdir -p "$pkgdir/usr/share/vpod"
+		printf '1\n' > "$pkgdir/usr/share/vpod/store.flavour"
+	fi
+	# vPod Play launch helper and the extracted game metadata the scanner uses.
+	[ ! -f "$startdir/play-launcher.rvx" ] ||
+		install -Dm644 "$startdir/play-launcher.rvx" "$pkgdir/usr/share/vpod/play-launcher.rvx"
+	if [ -f "$builddir/games/clickwheel-games/metadata.json" ]; then
+		install -Dm644 "$builddir/games/clickwheel-games/metadata.json" \
+			"$pkgdir/usr/share/vpod/games/clickwheel-games/metadata.json"
+	fi
+	if [ -f "$builddir/firmware/poc/games/catalog-clickwheel.tsv" ]; then
+		install -Dm644 "$builddir/firmware/poc/games/catalog-clickwheel.tsv" \
+			"$pkgdir/usr/share/vpod/firmware/poc/games/catalog-clickwheel.tsv"
+	fi
+	if [ "$store_build" = "1" ]; then
+		# Store flavour: open-source Rockbox builds only; no Apple firmware,
+		# RepriseOS body, extensions, catalog downloads or games.
+		[ ! -f "$builddir/firmware/.cache/rockbox/rockbox.bin" ] ||
+			install -Dm644 "$builddir/firmware/.cache/rockbox/rockbox.bin" \
+				"$pkgdir/usr/share/vpod/rockbox.bin"
+		[ ! -f "$builddir/firmware/.cache/rockbox/forks/rockpod-6g/rockbox.bin" ] ||
+			install -Dm644 "$builddir/firmware/.cache/rockbox/forks/rockpod-6g/rockbox.bin" \
+				"$pkgdir/usr/share/vpod/rockpod.bin"
+	else
+		# Direct/sideload flavour: every firmware needed to run offline.
+		install -Dm644 "$builddir/firmware/guest/classic-2.0.5/reprise.bin" \
+			"$pkgdir/usr/share/vpod/reprise.bin"
+		install -Dm644 "$builddir/firmware/guest/classic-2.0.5/osos.bin" \
+			"$pkgdir/usr/share/vpod/osos.bin"
+		[ ! -f "$builddir/firmware/.cache/rockbox/rockbox.bin" ] ||
+			install -Dm644 "$builddir/firmware/.cache/rockbox/rockbox.bin" \
+				"$pkgdir/usr/share/vpod/rockbox.bin"
+		[ ! -f "$builddir/firmware/.cache/rockbox/forks/rockpod-6g/rockbox.bin" ] ||
+			install -Dm644 "$builddir/firmware/.cache/rockbox/forks/rockpod-6g/rockbox.bin" \
+				"$pkgdir/usr/share/vpod/rockpod.bin"
+		[ ! -f "$builddir/firmware/.cache/classic/qemu/Firmware-38.9.0.5" ] ||
+			install -Dm644 "$builddir/firmware/.cache/classic/qemu/Firmware-38.9.0.5" \
+				"$pkgdir/usr/share/vpod/Firmware-38.9.0.5"
+		# Bundled desktop extensions. Y2 hardware and online-download extensions
+		# (wifi, bluetooth, y2-radio, y2-tvout, usb-sync-charge, youtube-music,
+		# power-off, reprise-update, extension-manager, voice-memos, usb-debug,
+		# iap-auth-bypass) stay off this host.
+		mkdir -p "$pkgdir/usr/share/vpod/extensions"
+		for rvx in "$builddir"/firmware/guest/classic-2.0.5/extensions/*.rvx; do
+			[ -f "$rvx" ] || continue
+			case "${rvx##*/}" in
+			wifi.rvx|bluetooth.rvx|y2-radio.rvx|y2-tvout.rvx|usb-sync-charge.rvx|\
+			youtube-music.rvx|power-off.rvx|reprise-update.rvx|extension-manager.rvx|\
+			voice-memos.rvx|usb-debug.rvx|iap-auth-bypass.rvx|ext-diag.rvx|\
+			battery-percentage.rvx|get-more.rvx) continue ;;
+			esac
+			install -Dm644 "$rvx" "$pkgdir/usr/share/vpod/extensions/${rvx##*/}"
+		done
+	fi
 }

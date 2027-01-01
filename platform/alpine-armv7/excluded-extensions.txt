@@ -1,0 +1,19 @@
+# RepriseOS extensions this host neither bundles nor offers. One id per line.
+# Y2 hardware, Y2 services and downloads that only work on the player.
+wifi
+bluetooth
+y2-radio
+y2-tvout
+usb-sync-charge
+youtube-music
+power-off
+reprise-update
+ext-diag
+# Hands off to Iridium's Get More; desktop hosts have their own Get More.
+extension-manager
+# No host microphone is wired to the runner on this host yet.
+voice-memos
+# USB and dock accessories, and a battery row the host passthrough fills.
+usb-debug
+iap-auth-bypass
+battery-percentage

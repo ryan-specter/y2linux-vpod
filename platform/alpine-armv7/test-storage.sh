@@ -22,7 +22,8 @@ CFLAGS=${CFLAGS:--O2 -std=gnu99 -Wall -Wextra -Werror}
 "$tmp/test-storage" || fail "unit checks"
 
 # 2. Build the host headless (no SDL2 needed) and run it with a fake runner.
-"$CC" $CFLAGS -I"$here/../../firmware/runner" "$here/vpod-host.c" -o "$tmp/vpod-host" -lm -lpthread
+"$CC" $CFLAGS -I"$here/../../firmware/runner" -I"$here/../../firmware/poc" \
+    "$here/vpod-host.c" "$here/../../firmware/poc/vpod-calendar.c" -o "$tmp/vpod-host" -lm -lpthread
 
 cat > "$tmp/fake-runner" <<EOF
 #!/bin/sh
