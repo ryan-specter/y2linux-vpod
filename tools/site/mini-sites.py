@@ -258,7 +258,7 @@ def quick_menu_html(f):
     return ('<section id="quick-menu"><div class="wrap two">\n'
             '<div><p class="kicker">Every firmware</p><h2>The Quick&nbsp;Menu.</h2></div>\n'
             '<div>' + wip + '<p><strong>Bluetooth, Wi-Fi, FM Radio and Audio Output settings are always close.</strong> '
-            'Hold <strong>Power</strong> for 0.5 s (with or without releasing) at any time on any screen on any firmware (iPod classic, RepriseOS, Rockbox, PodBox or RockPod) to open the Quick Menu. '
+            'Hold <strong>Power</strong> for 0.5 s (with or without releasing) at any time on any screen on any firmware (RepriseOS, Rockbox, iPod classic, PodBox or RockPod) to open the Quick Menu. '
             'Turn off <strong>Hold Power for Quick Menu</strong> in <strong>Quick Menu &gt; Advanced</strong> to restore <strong>Menu/Back + Select/OK</strong>. '
             'Press Menu/Back to close it without stopping your music.</p>'
             '<p><strong>Power and Hold.</strong> The Y2 has no separate Hold switch. A short press of Power turns Hold on or off on a lit screen. '
@@ -276,7 +276,7 @@ def quick_menu_md(f):
         if repo == "podbox-vpod":
             extra = " PodBox 26.12.19 has no Rockbox plugin loader, so it cannot show Rockbox plugins or `.rock` add-ons at all."
         lines += ["**Bluetooth and Wi-Fi add-ons are a work in progress.** On Rockbox and its forks, the Bluetooth and Wi-Fi add-ons are preview versions. They can change, and not every build carries every part yet." + extra, ""]
-    lines += ["**Bluetooth, Wi-Fi, FM Radio and Audio Output settings are always close.** Hold **Power** for 0.5 s (with or without releasing) at any time on any screen on any firmware (iPod classic, RepriseOS, Rockbox, PodBox or RockPod) to open the Quick Menu. Turn off **Hold Power for Quick Menu** in **Quick Menu > Advanced** to restore **Menu/Back + Select/OK**. Press Menu/Back to close it without stopping your music.", "",
+    lines += ["**Bluetooth, Wi-Fi, FM Radio and Audio Output settings are always close.** Hold **Power** for 0.5 s (with or without releasing) at any time on any screen on any firmware (RepriseOS, Rockbox, iPod classic, PodBox or RockPod) to open the Quick Menu. Turn off **Hold Power for Quick Menu** in **Quick Menu > Advanced** to restore **Menu/Back + Select/OK**. Press Menu/Back to close it without stopping your music.", "",
               "**Power and Hold.** The Y2 has no separate Hold switch. A short press of **Power** turns Hold on or off on a lit screen. While Hold is on, the wheel and buttons are ignored, holding Power for 0.5 s opens the Quick Menu with an <strong>Unlock</strong> row at the top, and music keeps playing. On a dark screen, Power only wakes the screen; press it again while lit to unlock. Hold Power for about 10 seconds to restart the Y2.", "",
               "**FM Radio** runs in **Alt** mode (Iridium Classic Radio player) and **On** mode (native RepriseOS Radio screen) with 3.5 mm headphones plugged in, plus Online Station Info. Voice recording is not supported yet. See [where both stand](" + MAIN + "ipod-classic/#not-yet).", ""]
     return "\n".join(lines)
