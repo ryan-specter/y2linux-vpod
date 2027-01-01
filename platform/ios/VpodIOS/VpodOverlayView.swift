@@ -81,6 +81,20 @@ public final class VpodFloatingWheelView: UIView {
             ctx.addArc(center: cue, radius: 11.0, startAngle: 0, endAngle: .pi * 2, clockwise: false)
             ctx.strokePath()
         }
+
+        // Free-scroll placement dot: the virtual finger's position on the
+        // ring — solid while placed, the staged ghost after liftoff; what the
+        // next re-placement lands relative to. It never outlives the ring.
+        if wheelState.dotAlpha > 0.005 {
+            let ang = CGFloat(wheelState.phaseDeg * .pi / 180)
+            let dot = CGPoint(x: center.x + CGFloat(sin(ang)) * r,
+                              y: center.y - CGFloat(cos(ang)) * r)
+            let da = CGFloat(wheelState.dotAlpha)
+            ctx.setFillColor(UIColor(white: 0.0, alpha: da * 0.43).cgColor)
+            ctx.fillEllipse(in: CGRect(x: dot.x - 3.6, y: dot.y - 3.6, width: 7.2, height: 7.2))
+            ctx.setFillColor(UIColor(white: 1.0, alpha: da * 0.78).cgColor)
+            ctx.fillEllipse(in: CGRect(x: dot.x - 2.4, y: dot.y - 2.4, width: 4.8, height: 4.8))
+        }
         ctx.restoreGState()
     }
 }

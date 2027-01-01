@@ -594,8 +594,9 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
     @objc private func step() {
         let before = wheel.heldButtons
         wheel.tick(time: now)
-        if wheel.floating.isVisible && !wheel.isActive {
-            wheel.floating.tick(now: now)
+        wheel.stampFreeScrollCue(now: now)
+        if wheel.floating.isVisible {
+            if !wheel.isActive { wheel.floating.tick(now: now) }
             overlay.wheelState = wheel.floating
         }
         if before != wheel.heldButtons { refresh() }

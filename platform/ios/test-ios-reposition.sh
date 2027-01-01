@@ -166,6 +166,54 @@ near(VpodWheelReposition.wrap180(w.freeScrollPhaseDeg - rest2.angle(p2)), 0, 0.0
      "fresh curved free-scroll starts at its own absolute angle")
 w.cancel(time: 41)
 
+// 6. The overlay stamp: the floating ring carries the placement dot —
+// solid while placed, staged ghost after liftoff, gone with the window,
+// hidden for straight swipes and the drawn wheel.
+var dotOut = ""
+let cue = VpodTouchWheel()
+cue.fixed = VpodWheelGeometry(center: CGPoint(x: 200, y: 200), radius: 112)
+cue.area = CGRect(x: 0, y: 0, width: 400, height: 800)
+cue.send = { dotOut += String(decoding: $0.filter { $0 != 0 }, as: UTF8.self) }
+let ring3 = VpodWheelGeometry(center: CGPoint(x: 200, y: 620), radius: 60)
+let q0 = ring3.point(angle: 0, radius: 60)
+cue.began([(1, q0)], time: 50)
+var q = q0
+for i in 1...16 {
+    q = ring3.point(angle: Double(i) * 15, radius: 60)
+    cue.moved(1, to: q, time: 50 + Double(i) * 0.02)
+}
+cue.ended(1, time: 51)
+_ = dotOut
+check(cue.floating.isVisible, "overlay ring visible after the lift")
+cue.stampFreeScrollCue(now: 51)
+check(cue.floating.dotAlpha > 0.9, "dot solid at the liftoff moment")
+check(cue.floating.phaseDeg == cue.freeScrollPhaseDeg, "dot rides the landed phase")
+cue.stampFreeScrollCue(now: 51 + 0.225)
+check(cue.floating.dotAlpha > 0.6, "dot dims through the hold")
+cue.stampFreeScrollCue(now: 51 + 0.8)
+check(cue.floating.dotAlpha > 0.3, "ghost holds through the window")
+cue.stampFreeScrollCue(now: 51 + VpodWheelReposition.windowSeconds + 0.19)
+check(cue.floating.dotAlpha < 0.4, "ghost fades once the window closes")
+cue.stampFreeScrollCue(now: 51 + VpodWheelReposition.windowSeconds + 0.2)
+check(cue.floating.dotAlpha == 0, "ghost gone; the ring alone lingers")
+// A straight swipe anchors the ring but never shows the placement dot.
+cue.began([(1, CGPoint(x: 30, y: 400))], time: 60)
+cue.moved(1, to: CGPoint(x: 34, y: 380), time: 60.05)
+cue.moved(1, to: CGPoint(x: 38, y: 350), time: 60.15)
+cue.moved(1, to: CGPoint(x: 42, y: 320), time: 60.3)
+check(cue.floating.isVisible, "straight swipe anchors the ring")
+cue.stampFreeScrollCue(now: 61)
+check(cue.floating.dotAlpha == 0, "straight swipe shows no placement dot")
+cue.ended(1, time: 61)
+_ = dotOut
+// A touch placed on the drawn wheel keeps the overlay dot hidden.
+cue.began([(1, cue.fixed!.point(angle: 0, radius: 90))], time: 70)
+cue.stampFreeScrollCue(now: 70)
+check(cue.floating.dotAlpha == 0, "drawn-wheel placement shows no overlay dot")
+cue.stampFreeScrollCue(now: 70.1)
+check(cue.floating.dotAlpha == 0, "drawn-wheel placement keeps the dot hidden")
+cue.cancel(time: 70.5)
+
 print("ios-reposition-self-test: PASS (relative landing, wrap, idle reset, indicator stages, free-scroll integration)")
 EOF
 

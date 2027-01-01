@@ -373,6 +373,12 @@ public struct VpodFloatingWheelState: Equatable {
     public let timeoutSeconds: TimeInterval = 3.0
     public let restingAlpha: Double = 0.24
     public let fingerCueOffsetPt: Double = 22.0
+    /// Free-scroll placement dot: the virtual finger's angle on the ring
+    /// (degrees, 0 = 12 o'clock) and its staged opacity from the
+    /// VpodWheelReposition model (solid while placed, ghost after liftoff,
+    /// gone once the reposition window closes).
+    public var phaseDeg: Double = 0
+    public var dotAlpha: Double = 0
 
     public init() {}
 

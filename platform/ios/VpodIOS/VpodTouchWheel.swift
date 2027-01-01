@@ -813,6 +813,22 @@ final class VpodTouchWheel {
         freeScrollLanded = false
         if floating.hasFingerCue { floating.endTouch(now: time) }
     }
+
+    /// Stamps the floating overlay's free-scroll placement dot: solid at the
+    /// virtual finger while it rides the floating wheel, the staged ghost dot
+    /// after liftoff — what the next re-placement lands relative to. Hidden
+    /// for anything without a remembered free-scroll wheel (the drawn wheel,
+    /// straight swipes, edge gestures).
+    func stampFreeScrollCue(now: Double) {
+        guard floating.isVisible else { return }
+        guard (isActive && kind == .floating)
+            || (!isActive && reposition.liftedAt != nil && kind == .floating) else {
+            if floating.dotAlpha != 0 { floating.dotAlpha = 0 }
+            return
+        }
+        floating.phaseDeg = reposition.phaseDeg
+        floating.dotAlpha = reposition.dotAlpha(now)
+    }
 }
 
 /// Where the screen, wheel and toolbar go for one window shape.
