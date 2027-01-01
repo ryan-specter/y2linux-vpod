@@ -365,6 +365,14 @@ check(VpodDeveloperImporter.classifyZip(entries: [".rockbox/rockbox.bin"]) == .r
 check(storeInput.handleDeveloperZip(entries: ["osos.bin", "Firmware-38.9.0.5"]) == .decryptedClassic205Firmware, "decrypted 2.0.5 zip")
 check(storeInput.devUnlocked && storeInput.availableSystems.contains(.repriseOS), "developer menu unlock")
 
+// Fresh installs boot RepriseOS (toggle on): only an explicit toggle off or
+// an install carried over from the stock 2.0.5 entry boots osos.bin.
+check(!VpodInput(flavour: .sideload, isPhone: true).rawFirmware, "fresh install RepriseOS toggle on")
+check(!VpodInput.restoredRawFirmware(stored: nil, legacyStock: false), "no stored toggle boots RepriseOS")
+check(!VpodInput.restoredRawFirmware(stored: false, legacyStock: false), "stored toggle on boots RepriseOS")
+check(VpodInput.restoredRawFirmware(stored: true, legacyStock: false), "stored toggle off boots stock")
+check(VpodInput.restoredRawFirmware(stored: nil, legacyStock: true), "legacy stock entry keeps stock body")
+
 // IPE1 EVENT_BACKLIGHT dispatch
 let blHdr: [UInt8] = [0x49, 0x50, 0x45, 0x31, 0x03, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0, 0, 0, 0]
 if let ev = VpodFrameEvent.parse(header16: blHdr) {

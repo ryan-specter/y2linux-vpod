@@ -148,13 +148,13 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
                           devUnlocked: d.bool(forKey: "devUnlocked"))
         // Older installs that had picked the stock firmware fold into iPod
         // Classic with the RepriseOS toggle off.
-        if input.system == .osos {
+        let legacyStock = input.system == .osos
+        if legacyStock {
             input.system = .repriseOS
-            input.rawFirmware = true
             d.set(VpodGuestSystem.repriseOS.rawValue, forKey: "system")
-        } else {
-            input.rawFirmware = d.object(forKey: "rawFirmware") == nil ? true : d.bool(forKey: "rawFirmware")
         }
+        let storedRaw: Bool? = d.object(forKey: "rawFirmware") == nil ? nil : d.bool(forKey: "rawFirmware")
+        input.rawFirmware = VpodInput.restoredRawFirmware(stored: storedRaw, legacyStock: legacyStock)
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }

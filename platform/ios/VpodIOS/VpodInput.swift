@@ -547,6 +547,14 @@ public final class VpodInput {
     /// RepriseOS toggle applies to).
     public var repriseosToggleAvailable: Bool { system == .repriseOS && flavour != .storeCompliant }
 
+    /// The RepriseOS toggle restored from storage (true = boot the stock
+    /// 2.0.5 body). A fresh install leaves the toggle on, so iPod Classic
+    /// boots RepriseOS; only an older install that had picked the stock
+    /// firmware entry, or an explicit toggle off, boots the stock body.
+    public static func restoredRawFirmware(stored: Bool?, legacyStock: Bool) -> Bool {
+        legacyStock ? true : (stored ?? false)
+    }
+
     /// Processes a firmware zip imported via the Store Developer Menu.
     @discardableResult
     public func handleDeveloperZip(entries: [String]) -> VpodZipImportKind {

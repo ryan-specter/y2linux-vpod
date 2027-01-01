@@ -297,7 +297,7 @@ func runPressureWheelTests() {
     haps = []
     w.pressure(1, force: 0, maximum: max3D, time: 6)
     expect([UInt8(ascii: "f")], "release Next after roll")
-    check(haps == [.release(.menu), .press(.next), .release(.next)], "release haptic after roll")
+    check(haps == [.release(.next)], "release haptic after roll")
     w.ended(1, time: 6.1)
     expectText("&", "lift after roll")
     haps = []
@@ -354,6 +354,46 @@ func runPressureWheelTests() {
     m.moved(2, to: at(24), time: 0.9)
     check(mout.filter { $0 == "@" }.count >= 3 && m.heldButtons == [.select], "ring scrolls while Select rest-held (\(mout))")
     m.cancel()
+    mout = ""
+
+    // Regular multitouch (no Force Touch) chord presses on the wheel buttons:
+    // fingers landing together or within the hold delay press every button
+    // under them at once and release separately.
+    m.began([(1, at(0)), (2, at(90))], time: 2)
+    check(mout == "@00MF", "Menu+Next chord together (\(mout))")
+    mout = ""
+    check(m.heldButtons == [.menu, .next], "ring chord held")
+    m.ended(1, time: 2.1)
+    check(mout == "m", "Menu released while Next held")
+    mout = ""
+    m.ended(2, time: 2.2)
+    check(mout == "f&", "Next released and lifted (\(mout))")
+    mout = ""
+    m.began([(1, at(0))], time: 3)
+    mout = ""
+    m.began([(2, at(180))], time: 3.05)
+    check(mout == "MP", "staggered chord within hold delay (\(mout))")
+    mout = ""
+    check(m.heldButtons == [.menu, .play], "staggered chord held")
+    m.cancel()
+    mout = ""
+    // A finger landing after a hold is independent: a tap clicks its button
+    // while the held button stays down, and resting it holds a second button.
+    m.began([(1, g.center)], time: 4)
+    m.tick(time: 4.6)
+    check(mout == "C", "Select rest-held (\(mout))")
+    mout = ""
+    m.began([(2, at(90))], time: 4.7)
+    m.ended(2, time: 4.8)
+    check(mout == "Ff" && m.heldButtons == [.select], "Next clicks while Select held (\(mout))")
+    mout = ""
+    m.began([(3, at(90))], time: 5.0)
+    m.tick(time: 5.6)
+    check(mout == "F" && m.heldButtons == [.select, .next], "second button rest-held into a chord (\(mout))")
+    mout = ""
+    m.cancel()
+    check(mout == "cf", "chord cancel releases both (\(mout))")
+    mout = ""
 
     // Apple Pencil on iPad: finger touches stay multitouch, Pencil pressure
     // presses and releases buttons.

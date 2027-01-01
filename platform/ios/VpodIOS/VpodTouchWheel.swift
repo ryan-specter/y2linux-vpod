@@ -274,7 +274,7 @@ final class VpodTouchWheel {
         guard kind == .fixed ? onFixed(p) : (kind == .floating && wheel.distance(p) <= wheel.radius * 1.3) else { return }
         fingers[id] = p
         if pressureEnabled || !held.isEmpty {
-            if let first = primary, held[first] != nil || pressed[first] != nil {
+            if primary == nil || held[primary!] != nil || pressed[primary!] != nil {
                 adopt(id, p, time: time)
             }
             return
