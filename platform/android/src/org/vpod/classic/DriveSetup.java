@@ -1,5 +1,6 @@
 package org.vpod.classic;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -182,6 +183,25 @@ final class DriveSetup {
      * .vpod-store that vPod did not make, or a link standing in its place, is
      * refused with an IOException the UI shows as a sentence.
      */
+    /** How a claim on this place would go right now: OK when claimStore
+     * would take it, MISSING when the place is not there at all (card out,
+     * folder deleted), FOREIGN when it holds a .vpod-store vPod did not
+     * make, OTHER for every other refusal. Creates nothing. */
+    enum ClaimFail { OK, MISSING, FOREIGN, OTHER }
+
+    static ClaimFail claimOutcome(File location) {
+        if (location == null || !location.exists()) return ClaimFail.MISSING;
+        try {
+            if (isLink(location) || !location.isDirectory()) return ClaimFail.OTHER;
+            File store = storeDir(location);
+            if (store.exists() && (isLink(store) || !store.isDirectory() || !storeOwned(store)))
+                return ClaimFail.FOREIGN;
+            return ClaimFail.OK;
+        } catch (IOException e) {
+            return ClaimFail.OTHER;
+        }
+    }
+
     static File claimStore(File location) throws IOException {
         if (location == null || !location.isDirectory())
             throw new IOException("That is not a folder: choose another place");
@@ -321,6 +341,57 @@ final class DriveSetup {
      */
     static void applyImports(File drive) throws IOException {
         moveTree(new File(pending(drive), "Music"), new File(drive, "Music"));
+    }
+
+    /**
+     * Stage a calendar (.ics) file for the next start. The bytes are validated
+     * and written through a temporary file into the hidden pending folder.
+     */
+    static void queueCalendar(File drive, String name, byte[] data) throws IOException {
+        VpodIcs.validate(data);
+        String safe = VpodIcs.safeName(name);
+        File dir = new File(pending(drive), "Calendars");
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create " + dir);
+        copy(new ByteArrayInputStream(data), new File(dir, safe));
+    }
+
+    /**
+     * Move staged calendar files into <drive>/Calendars. A file of the same
+     * name is replaced (a later sync updates vPod.ics; an import replaces its
+     * own file). Only called while no guest is running.
+     */
+    static void applyCalendars(File drive) throws IOException {
+        File from = new File(pending(drive), "Calendars");
+        File[] files = from.listFiles();
+        if (files == null) return;
+        File to = new File(drive, "Calendars");
+        if (!to.isDirectory() && !to.mkdirs()) throw new IOException("Cannot create " + to);
+        Arrays.sort(files);
+        IOException first = null;
+        for (File f : files) {
+            if (!f.isFile()) continue;
+            String name = f.getName();
+            if (name.startsWith(".") || !name.toLowerCase(java.util.Locale.ROOT).endsWith(".ics")) {
+                f.delete();
+                continue;
+            }
+            try {
+                if (!VpodIcs.isSafeName(name)) throw new IOException("Unsafe calendar file name: " + name);
+                File out = new File(to, name);
+                if (out.exists() && !out.delete()) throw new IOException("Cannot replace " + out);
+                if (!f.renameTo(out)) {
+                    try (InputStream in = new FileInputStream(f)) {
+                        copy(in, out);
+                    }
+                    if (!f.delete()) throw new IOException("Cannot remove " + f);
+                }
+            } catch (IOException e) {
+                if (first == null) first = e;
+            }
+        }
+        File[] left = from.listFiles();
+        if (left == null || left.length == 0) from.delete();
+        if (first != null) throw first;
     }
 
     /**
@@ -623,6 +694,78 @@ final class DriveSetup {
         }
     }
 
+    /** Apple-owned click-wheel titles never stay on a store build's drive. */
+    private static final Set<String> APPLE_OWNED_GAMES = new HashSet<>(Arrays.asList(
+            "vortex", "vortex demo", "ipod quiz", "iquiz", "klondike", "reversi",
+            "chinese checkers", "texas hold'em", "texas holdem"));
+
+    /** Store builds present the Doom package as Freedoom (it ships Freedoom). */
+    private static void renameDoomManifest(File manifest) throws IOException {
+        byte[] raw = java.nio.file.Files.readAllBytes(manifest.toPath());
+        String text = new String(raw, UTF8);
+        if (!text.contains("<string>Doom</string>")) return;
+        copy(new java.io.ByteArrayInputStream(
+                text.replace("<string>Doom</string>", "<string>Freedoom</string>").getBytes(UTF8)), manifest);
+    }
+
+    private static void purgeAppleGames(File drive) throws IOException {
+        for (String group : new String[]{"Games", "Apps"}) {
+            File dir = new File(drive, "Reprise/" + group);
+            File[] folders = dir.listFiles();
+            if (folders == null) continue;
+            for (File f : folders) {
+                if (!f.isDirectory()) continue;
+                String name = f.getName().toLowerCase(java.util.Locale.ROOT);
+                if (!APPLE_OWNED_GAMES.contains(name)) continue;
+                rm(f);
+            }
+        }
+    }
+
+    /**
+     * Install the preinstalled RepriseOS homebrew games (docs/BUNDLING.md) on
+     * the drive once: assets/games-reprise holds the set, a store build ships
+     * Freedoom in place of Doom and purges Apple-owned titles. A game already
+     * on the drive is left alone, so a newer copy the owner installed stays.
+     */
+    static void preinstallGames(Source src, String[] zips, File drive, boolean store) throws IOException {
+        if (zips == null) return;
+        for (String zipName : zips) {
+            if (!zipName.endsWith(".zip")) continue;
+            File work = new File(pending(drive), ".preinstall");
+            rm(work);
+            File tmpZip = new File(pending(drive), ".preinstall.zip");
+            try {
+                try (InputStream in = src.open("games-reprise/" + zipName)) {
+                    copy(in, tmpZip);
+                }
+                unzip(tmpZip, work);
+                tmpZip.delete();
+                File packed = new File(work, "Reprise");
+                File[] groups = packed.listFiles();
+                if (groups == null) continue;
+                for (File g : groups) {
+                    if (!g.isDirectory()) continue;
+                    File[] dirs = g.listFiles();
+                    if (dirs == null) continue;
+                    for (File d : dirs) {
+                        if (!d.isDirectory()) continue;
+                        File target = new File(drive, "Reprise/" + g.getName() + "/" + d.getName());
+                        if (new File(target, "Manifest.plist").isFile()) {
+                            if (store) renameDoomManifest(new File(target, "Manifest.plist"));
+                            continue;
+                        }
+                        copyTree(d, target);
+                    }
+                }
+            } finally {
+                rm(work);
+                tmpZip.delete();
+            }
+        }
+        if (store) purgeAppleGames(drive);
+    }
+
     /**
      * Apply Get More downloads that waited in .vpod/pending while the guest ran:
      * click-wheel and homebrew zips (<id>.<kind>.zip) and removals
@@ -638,6 +781,13 @@ final class DriveSetup {
         for (File f : waiting) {
             if (!f.isFile()) continue;
             String name = f.getName();
+            if (name.equals("reprise.version")) {
+                File marker = new File(drive, "Reprise/reprise-version");
+                if (marker.getParentFile() != null) marker.getParentFile().mkdirs();
+                copy(new FileInputStream(f), marker);
+                f.delete();
+                continue;
+            }
             boolean remove = name.endsWith(".remove");
             boolean zip = !remove && name.endsWith(".zip");
             if (!remove && !zip) continue;

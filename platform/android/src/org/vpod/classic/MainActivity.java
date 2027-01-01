@@ -1,5 +1,6 @@
 package org.vpod.classic;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
@@ -7,8 +8,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioFormat;
@@ -27,6 +31,7 @@ import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.Log;
 import android.util.TypedValue;
@@ -34,19 +39,26 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.io.IOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class MainActivity extends Activity implements VpodView.EventListener {
     private static boolean crashGuardInstalled = false;
@@ -111,6 +123,11 @@ public class MainActivity extends Activity implements VpodView.EventListener {
 
     private static final int REQ_SYNC_TREE = 1001;
     private static final int REQ_DRIVE_TREE = 1002;
+    private static final int REQ_GAME_FILE = 1003;
+    private static final int REQ_CALENDAR_FILE = 1004;
+    private static final int REQ_CALENDAR_PERM = 1005;
+    private static final int REQ_MUSIC_FILES = 1006;
+    private static final int REQ_FIRMWARE_FILE = 1007;
     private static final String PREFS = "vpod_prefs";
     private static final String PREF_SYSTEM = "guest_system";
     private static final String PREF_MODE = "emu_mode";
@@ -131,6 +148,9 @@ public class MainActivity extends Activity implements VpodView.EventListener {
 
     private VpodView view;
     private TextView menuControl;
+    private FrameLayout rootLayout;
+    private View playOverlay;
+    private boolean playAfterLocalInstall;
     private MediaSession mediaSession;
     private final StringBuilder status = new StringBuilder("Starting vPod…");
     private volatile boolean audioRunning;
@@ -149,6 +169,7 @@ public class MainActivity extends Activity implements VpodView.EventListener {
     private boolean waitingForStorage;
     private boolean askedFromMenu;
     private boolean pendingDrivePick;
+    private boolean pendingDriveRepick; /* saved drive place gone: offer re-onboarding */
     private File powerFile;
     private boolean batteryRegistered;
     private String lastPowerJson;
@@ -183,7 +204,8 @@ public class MainActivity extends Activity implements VpodView.EventListener {
             getWindow().setAttributes(lp);
         }
 
-        FrameLayout root = new FrameLayout(this);
+        rootLayout = new FrameLayout(this);
+        FrameLayout root = rootLayout;
         view = new VpodView(this);
         view.setEventListener(this);
         view.setNightMode(isNightMode());
@@ -243,6 +265,10 @@ public class MainActivity extends Activity implements VpodView.EventListener {
             pendingDrivePick = false;
             openDrivePicker();
             return;
+        }
+        if (pendingDriveRepick) {
+            pendingDriveRepick = false;
+            showDriveRepickDialog(); /* the guest still boots on the fallback */
         }
         applyFreshPending();
         extractBundledAssets();
@@ -496,8 +522,13 @@ public class MainActivity extends Activity implements VpodView.EventListener {
             try {
                 return DriveSetup.claimStore(new File(saved));
             } catch (IOException e) {
-                Toast.makeText(this, "vPod's folder there is not usable ("
-                        + e.getMessage() + "); using the app folder", Toast.LENGTH_LONG).show();
+                if (DriveSetup.claimOutcome(new File(saved)) == DriveSetup.ClaimFail.MISSING) {
+                    pendingDriveRepick = true;
+                    Toast.makeText(this, "vPod's folder there is gone; using the app folder until you pick again", Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(this, "vPod's folder there is not usable ("
+                            + e.getMessage() + "); using the app folder", Toast.LENGTH_LONG).show();
+                }
             }
         }
         File shared = null;
@@ -526,6 +557,24 @@ public class MainActivity extends Activity implements VpodView.EventListener {
             return;
         } catch (Exception ignored) { }
         Toast.makeText(this, "This Android offers no folder picker", Toast.LENGTH_LONG).show();
+    }
+
+    /** The re-pick dialog for a drive place that vanished (card out, folder
+     * deleted). The guest booted on the app folder; this offers the picker
+     * or the app folder again. Nothing is erased and the firmware choice
+     * stays. */
+    private void showDriveRepickDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("vPod's drive is gone")
+                .setMessage("The folder or card that held vPod's library is no longer there - it was ejected, unplugged, moved, or deleted. vPod stopped cleanly and nothing outside vPod's store was touched.")
+                .setPositiveButton("Set Up Drive Again…", (d, w) -> openDrivePicker())
+                .setNeutralButton("Use vPod's Folder", (d, w) -> {
+                    prefs.edit().putString(PREF_DRIVE_LOCATION, "").commit();
+                    Toast.makeText(this, "vPod uses its own folder again", Toast.LENGTH_SHORT).show();
+                    restart();
+                })
+                .setNegativeButton("Not Now", null)
+                .show();
     }
 
     /** The real folder a SAF tree points at, when all-files access can reach it. */
@@ -621,6 +670,11 @@ public class MainActivity extends Activity implements VpodView.EventListener {
             // Get More game/app/click-wheel downloads and removals apply for
             // every guest; extensions wait for prepareReprise below.
             DriveSetup.applyCatalog(driveFolder);
+            DriveSetup.applyCalendars(driveFolder);
+            // Preinstalled RepriseOS homebrew games: every build, store builds
+            // without Doom (Freedoom) and without Apple-owned titles.
+            DriveSetup.preinstallGames(getAssets()::open, getAssets().list("games-reprise"),
+                    driveFolder, storeFlavour);
             String name = body.getName();
             if (!"reprise.bin".equals(name) && !"osos.bin".equals(name)) return;
             DriveSetup.seedPreferences(getAssets()::open, driveFolder);
@@ -712,9 +766,30 @@ public class MainActivity extends Activity implements VpodView.EventListener {
             }
         }
         File internal = getFilesDir();
+        File user = new File(new File(internal, "user-firmware"), name);
+        if (user.isFile()) return user;
         File f = new File(internal, name);
         if (f.isFile()) return f;
         return null;
+    }
+
+    /** True when this guest body is available to boot (bundled data or the
+     * user's own imported firmware). */
+    private boolean findDataAvailable(String name) {
+        return findData(name) != null;
+    }
+
+    /** Store builds: import the user's own RepriseOS firmware (reprise.bin).
+     * It is stored in the app's folder so the RepriseOS guest appears. */
+    private void pickRepriseFirmware() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        try {
+            startActivityForResult(i, REQ_FIRMWARE_FILE);
+        } catch (Exception e) {
+            Toast.makeText(this, "No file picker is available on this device.", Toast.LENGTH_LONG).show();
+        }
     }
 
     private boolean folderHasContent(File dir) {
@@ -789,8 +864,9 @@ public class MainActivity extends Activity implements VpodView.EventListener {
 
         for (int i = 0; i < VpodSystems.FILES.length; i++) {
             final String file = VpodSystems.FILES[i];
-            final String label = VpodSystems.LABELS[i];
-            boolean present = (findData(file) != null) || i < 2;
+            final String label = VpodSystems.labelFor(file, storeFlavour);
+            boolean present = (findData(file) != null)
+                    || (storeFlavour ? "rockbox.bin".equals(file) : i < 2);
             if (!present) continue;
             String mark = file.equals(curSys) ? " [active]" : "";
             items.add("System: " + label + mark);
@@ -825,11 +901,40 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         items.add("Import Music Folder");
         actions.add(this::launchFolderSync);
 
+        items.add("Import Music Files…");
+        actions.add(this::launchMusicFiles);
+
+        items.add("Install Game Zip…");
+        actions.add(this::pickLocalGameFile);
+
+        if (storeFlavour) {
+            items.add(findData("reprise.bin") != null
+                    ? "Replace RepriseOS Firmware (reprise.bin)…"
+                    : "Import RepriseOS Firmware (reprise.bin)…");
+            actions.add(this::pickRepriseFirmware);
+        }
+
+        items.add("vPod Play — Games");
+        actions.add(this::showPlayHome);
+
+        items.add("Sync Phone Calendar");
+        actions.add(this::syncPhoneCalendar);
+
+        items.add("Import Calendar (.ics)…");
+        actions.add(this::pickCalendarFile);
+
         items.add("Restart vPod");
         actions.add(this::restart);
 
-        items.add("Get More…");
-        actions.add(this::showGetMoreCatalog);
+        // The shared Get More contract: the RepriseOS guest is selected and
+        // a store flavour never offers the catalog.
+        if (!storeFlavour && VpodSystems.DEFAULT_FILE.equals(curSys) && repriseos
+                && findData(VpodSystems.DEFAULT_FILE) != null) {
+            items.add("Get More…");
+            actions.add(this::showGetMoreCatalog);
+            items.add("Update RepriseOS & Extensions…");
+            actions.add(this::updateRepriseAndExtensions);
+        }
 
         new AlertDialog.Builder(this)
                 .setTitle("vPod Controls")
@@ -950,7 +1055,9 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         for (int k = 0; k < kinds.length; k++) {
             int n = 0;
             for (VpodAndroidBridge.CatalogItem it : all) if (it.kind.equals(kinds[k])) n++;
-            if (n == 0) continue;
+            // The Games group always opens: it carries Install from File…,
+            // which must stay reachable when a catalog source did not load.
+            if (n == 0 && !VpodAndroidBridge.KIND_GAME.equals(kinds[k])) continue;
             labels.add(titles[k] + " (" + n + ")");
             shownKinds.add(kinds[k]);
             shownTitles.add(titles[k]);
@@ -963,23 +1070,114 @@ public class MainActivity extends Activity implements VpodView.EventListener {
                 .show();
     }
 
-    /** Items of one Get More group, with state: installed or restart needed. */
+    /** Items of one Get More group, with state: installed or restart needed.
+     * The Games group also offers Install from File… (unencrypted zip/.ipg). */
     private void showGetMoreKind(final List<VpodAndroidBridge.CatalogItem> all,
                                  final String kind, final String title) {
         final List<VpodAndroidBridge.CatalogItem> items = new ArrayList<>();
         for (VpodAndroidBridge.CatalogItem it : all) if (it.kind.equals(kind)) items.add(it);
-        final String[] labels = new String[items.size()];
+        final boolean games = VpodAndroidBridge.KIND_GAME.equals(kind);
+        final String[] labels = new String[items.size() + (games ? 1 : 0)];
         for (int i = 0; i < items.size(); i++) {
             VpodAndroidBridge.CatalogItem it = items.get(i);
             boolean pending = VpodAndroidBridge.pendingChange(driveFolder, it);
-            String state = pending ? " [Restart needed]" : (it.installed ? " [Installed]" : "");
+            String state = pending ? " [Restart needed]"
+                    : "update".equals(it.state) ? " [Update available]"
+                    : (it.installed ? " [Installed]" : "");
             labels[i] = it.name + (it.version.isEmpty() ? "" : " " + it.version) + state;
         }
+        if (games) labels[items.size()] = "Install from File…";
         new AlertDialog.Builder(this)
                 .setTitle(title + " (" + items.size() + ")")
-                .setItems(labels, (d, which) -> askGetMoreToggle(all, items.get(which)))
+                .setItems(labels, (d, which) -> {
+                    if (games && which == items.size()) pickLocalGameFile();
+                    else askGetMoreToggle(all, items.get(which));
+                })
                 .setNegativeButton("Back", (d, w) -> showGetMoreKinds(all))
                 .show();
+    }
+
+    /** Games > Install from File…: an unencrypted zip or .ipg game bundle. */
+    private void pickLocalGameFile() {
+        playAfterLocalInstall = false;
+        pickLocalGameFileInternal();
+    }
+
+    /** vPod Play's local install: launch the game after it installs. */
+    private void pickPlayLocalGameFile() {
+        playAfterLocalInstall = true;
+        pickLocalGameFileInternal();
+    }
+
+    private void pickLocalGameFileInternal() {
+        Intent i = new Intent(Build.VERSION.SDK_INT >= 19
+                ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_GET_CONTENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        try {
+            startActivityForResult(i, REQ_GAME_FILE);
+        } catch (Exception e) {
+            playAfterLocalInstall = false;
+            Toast.makeText(this, "No file picker is available on this device.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Copy the picked file, check it, ask, stage it and offer the restart. */
+    private void importLocalGame(final Uri uri) {
+        Toast.makeText(this, "Checking the game file…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            final File tmp = new File(getCacheDir(), "vpod-game-import");
+            String err = null;
+            VpodAndroidBridge.LocalBundle bundle = null;
+            try {
+                try (java.io.InputStream in = getContentResolver().openInputStream(uri);
+                     FileOutputStream out = new FileOutputStream(tmp)) {
+                    if (in == null) throw new IOException("Could not read that file.");
+                    byte[] buf = new byte[32768];
+                    int n;
+                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                }
+                bundle = VpodAndroidBridge.inspectLocalGame(tmp);
+            } catch (Exception e) {
+                err = e.getMessage() == null ? "That file is not a zip or .ipg game bundle." : e.getMessage();
+            }
+            final VpodAndroidBridge.LocalBundle found = bundle;
+            final String why = err;
+            runOnUiThread(() -> {
+                if (found == null) {
+                    playAfterLocalInstall = false;
+                    Toast.makeText(this, why, Toast.LENGTH_LONG).show();
+                    tmp.delete();
+                    return;
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle(VpodNotices.installAskTitle(found.name))
+                        .setMessage(VpodNotices.installBeforeBody())
+                        .setPositiveButton(VpodNotices.installConfirmButton(), (d, w) -> {
+                            Toast.makeText(this, "Installing " + found.name + "…", Toast.LENGTH_SHORT).show();
+                            new Thread(() -> {
+                                try {
+                                    VpodAndroidBridge.installLocalGame(driveFolder, tmp);
+                                    if (playAfterLocalInstall) VpodPlay.stageRequest(driveFolder, found.id);
+                                    playAfterLocalInstall = false;
+                                    runOnUiThread(() -> offerInstallRestart(found.name));
+                                } catch (Exception e) {
+                                    playAfterLocalInstall = false;
+                                    VpodPlay.clearRequest(driveFolder);
+                                    runOnUiThread(() -> Toast.makeText(this,
+                                            "Install failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                                } finally {
+                                    tmp.delete();
+                                }
+                            }, "vpod-game-local").start();
+                        })
+                        .setNegativeButton("Not Now", (d, w) -> {
+                            playAfterLocalInstall = false;
+                            tmp.delete();
+                        })
+                        .show();
+            });
+        }, "vpod-game-check").start();
     }
 
     /** Confirm an install or a removal; it restarts the guest when chosen. */
@@ -990,7 +1188,9 @@ public class MainActivity extends Activity implements VpodView.EventListener {
                     "The change to " + item.name + " is ready and waits for a restart.");
             return;
         }
-        if (item.installed) {
+        // An installed item with an older version than the catalog updates
+        // instead of removing; only a current install is offered for removal.
+        if (item.installed && !"update".equals(item.state)) {
             new AlertDialog.Builder(this)
                     .setTitle(VpodNotices.removeAskTitle(item.name))
                     .setMessage(VpodNotices.removeAskBody())
@@ -1040,6 +1240,392 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         offerRestart(VpodNotices.finishInstallTitle(name), VpodNotices.installAskBody());
     }
 
+    /**
+     * Update RepriseOS itself (the release OS body built on the phone from the
+     * release recipe) and every installed extension from the RepriseOS catalog
+     * and vPod's own package folder. Store builds never call this.
+     */
+    private void updateRepriseAndExtensions() {
+        if (storeFlavour) return;
+        Toast.makeText(this, "Checking RepriseOS and extensions…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            VpodRepriseUpdater.Result res = null;
+            String relErr = null;
+            try {
+                File ext = getExternalFilesDir(null);
+                File bodyDir = ext != null ? ext : new File(getFilesDir(), "user-firmware");
+                File current = findData("reprise.bin");
+                File osos = findData("osos.bin");
+                if (osos == null) {
+                    File local = new File(getFilesDir(), "osos.bin");
+                    if (local.isFile()) osos = local;
+                }
+                File assemble = new File(getApplicationInfo().nativeLibraryDir, "libvpodassemble.so");
+                res = VpodRepriseUpdater.update(driveFolder, bodyDir, current, osos, assemble, getCacheDir());
+            } catch (Exception e) {
+                relErr = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+            int staged = 0;
+            String catErr = null;
+            try {
+                List<VpodAndroidBridge.CatalogItem> all = VpodAndroidBridge.fetchCatalog(driveFolder);
+                for (VpodAndroidBridge.CatalogItem it : all) {
+                    if (!VpodAndroidBridge.KIND_EXTENSION.equals(it.kind)
+                            || !"update".equals(it.state)) continue;
+                    VpodAndroidBridge.install(it, all, driveFolder);
+                    staged++;
+                }
+            } catch (Exception e) {
+                catErr = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+            final VpodRepriseUpdater.Result found = res;
+            final String relError = relErr, catError = catErr;
+            final int extCount = staged;
+            final boolean changed = (found != null
+                    && (found.bodyUpdated || found.markerUpdated || found.extensions > 0))
+                    || extCount > 0;
+            StringBuilder msg = new StringBuilder();
+            if (found != null) {
+                msg.append("RepriseOS ").append(found.tag);
+                msg.append(found.bodyUpdated ? ": new OS body installed." : ": OS body current.");
+                if (found.message != null && !found.message.isEmpty()) msg.append(' ').append(found.message);
+                msg.append(' ').append(found.extensions + extCount).append(" extension update(s) staged.");
+            } else {
+                msg.append("RepriseOS update check failed: ").append(relError);
+            }
+            if (catError != null) msg.append(" Extension catalog check failed: ").append(catError);
+            final String text = msg.toString();
+            runOnUiThread(() -> {
+                if (changed) {
+                    offerRestart("Restart vPod to finish the update", text);
+                } else if (found != null) {
+                    Toast.makeText(this, "RepriseOS " + found.tag + " and extensions are up to date.",
+                            Toast.LENGTH_LONG).show();
+                } else {
+                    new AlertDialog.Builder(this)
+                            .setTitle("Update failed")
+                            .setMessage(text)
+                            .setPositiveButton("OK", null)
+                            .show();
+                }
+            });
+        }, "vpod-reprise-update").start();
+    }
+
+    /** vPod Play: the games-only shelf over the same guest and drive. */
+    private void showPlayHome() {
+        if (driveFolder == null) {
+            Toast.makeText(this, "The vPod drive folder is not ready yet.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        closePlayHome();
+        final List<VpodPlay.Game> games = VpodPlay.scan(driveFolder);
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(Color.argb(244, 12, 14, 20));
+        overlay.setClickable(true);
+        final LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(dp(20), dp(18), dp(20), dp(12));
+        overlay.addView(column, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("vPod Play");
+        title.setTextSize(24f);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextColor(Color.WHITE);
+        header.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView add = playPill("Add More", true);
+        add.setOnClickListener(v -> showPlayAddMore());
+        header.addView(add);
+        TextView close = playPill("Back to iPod", false);
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        closeLp.leftMargin = dp(8);
+        close.setOnClickListener(v -> closePlayHome());
+        header.addView(close, closeLp);
+        column.addView(header);
+
+        TextView sub = new TextView(this);
+        sub.setText(games.isEmpty() ? "No games installed yet. Add a game to begin."
+                : games.size() + (games.size() == 1 ? " game · tap a game to start it"
+                : " games · tap a game to start it"));
+        sub.setTextSize(12f);
+        sub.setTextColor(Color.rgb(166, 174, 187));
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = dp(6);
+        subLp.bottomMargin = dp(12);
+        column.addView(sub, subLp);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        if (games.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("Use Add More to browse RepriseOS and click-wheel games, "
+                    + "or install a game zip from this phone.");
+            empty.setTextSize(13f);
+            empty.setTextColor(Color.rgb(200, 206, 216));
+            empty.setPadding(dp(16), dp(20), dp(16), dp(20));
+            list.addView(empty);
+        } else {
+            for (int i = 0; i < games.size(); i++) list.addView(playGameCard(games.get(i)));
+        }
+        scroll.addView(list);
+        column.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        TextView local = playPill("Install Game Zip…", false);
+        LinearLayout.LayoutParams localLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        localLp.gravity = Gravity.CENTER_HORIZONTAL;
+        localLp.topMargin = dp(8);
+        local.setOnClickListener(v -> pickPlayLocalGameFile());
+        column.addView(local, localLp);
+
+        playOverlay = overlay;
+        if (rootLayout != null) rootLayout.addView(overlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        if (menuControl != null) menuControl.setVisibility(View.GONE);
+    }
+
+    private TextView playPill(String label, boolean accent) {
+        TextView pill = new TextView(this);
+        pill.setText(label);
+        pill.setTextSize(12f);
+        pill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        pill.setTextColor(accent ? Color.rgb(10, 20, 38) : Color.WHITE);
+        pill.setGravity(Gravity.CENTER);
+        pill.setPadding(dp(14), dp(8), dp(14), dp(8));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(dp(18));
+        bg.setColor(accent ? Color.rgb(122, 190, 255) : Color.argb(42, 255, 255, 255));
+        bg.setStroke(dp(1), accent ? Color.argb(0, 0, 0, 0) : Color.argb(55, 255, 255, 255));
+        pill.setBackground(bg);
+        pill.setClickable(true);
+        pill.setFocusable(true);
+        return pill;
+    }
+
+    private View playGameCard(final VpodPlay.Game game) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(12), dp(12), dp(12), dp(12));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(dp(14));
+        bg.setColor(Color.rgb(25, 28, 37));
+        bg.setStroke(dp(1), Color.argb(34, 255, 255, 255));
+        card.setBackground(bg);
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cardLp.bottomMargin = dp(10);
+        card.setLayoutParams(cardLp);
+        card.setClickable(true);
+        card.setOnClickListener(v -> launchPlayGame(game));
+
+        Bitmap art = null;
+        if (game.iconPath != null && !game.iconPath.isEmpty()) {
+            try { art = BitmapFactory.decodeFile(game.iconPath); } catch (Throwable ignored) { }
+        }
+        int artSize = dp(68);
+        if (art != null) {
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(art);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            GradientDrawable artBg = new GradientDrawable();
+            artBg.setCornerRadius(dp(10));
+            artBg.setColor(Color.rgb(16, 18, 24));
+            iv.setBackground(artBg);
+            iv.setClipToOutline(true);
+            card.addView(iv, new LinearLayout.LayoutParams(artSize, artSize));
+        } else {
+            TextView ph = new TextView(this);
+            String initial = game.name == null || game.name.isEmpty() ? "?"
+                    : game.name.substring(0, 1).toUpperCase(Locale.ROOT);
+            ph.setText(initial);
+            ph.setTextSize(24f);
+            ph.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            ph.setTextColor(Color.rgb(122, 190, 255));
+            ph.setGravity(Gravity.CENTER);
+            GradientDrawable artBg = new GradientDrawable();
+            artBg.setCornerRadius(dp(10));
+            artBg.setColor(Color.rgb(18, 22, 31));
+            ph.setBackground(artBg);
+            card.addView(ph, new LinearLayout.LayoutParams(artSize, artSize));
+        }
+
+        LinearLayout text = new LinearLayout(this);
+        text.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        textLp.leftMargin = dp(12);
+        TextView name = new TextView(this);
+        name.setText(game.name);
+        name.setTextSize(16f);
+        name.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        name.setTextColor(Color.WHITE);
+        text.addView(name);
+        StringBuilder metaText = new StringBuilder();
+        if (game.publisher != null && !game.publisher.isEmpty()) metaText.append(game.publisher);
+        if (game.version != null && !game.version.isEmpty()) {
+            if (metaText.length() > 0) metaText.append(" · ");
+            metaText.append("v").append(game.version);
+        }
+        if (game.released != null && !game.released.isEmpty()) {
+            if (metaText.length() > 0) metaText.append(" · ");
+            metaText.append(game.released);
+        }
+        if (metaText.length() > 0) {
+            TextView meta = new TextView(this);
+            meta.setText(metaText.toString());
+            meta.setTextSize(11f);
+            meta.setTextColor(Color.rgb(156, 166, 181));
+            text.addView(meta);
+        }
+        TextView desc = new TextView(this);
+        desc.setText(game.description);
+        desc.setTextSize(12f);
+        desc.setTextColor(Color.rgb(202, 209, 220));
+        desc.setMaxLines(3);
+        desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        descLp.topMargin = dp(4);
+        text.addView(desc, descLp);
+        card.addView(text, textLp);
+        return card;
+    }
+
+    private void launchPlayGame(final VpodPlay.Game game) {
+        launchPlayId(game.id, game.name);
+    }
+
+    private void launchPlayId(final String id, final String name) {
+        if (driveFolder == null) {
+            Toast.makeText(this, "The vPod drive folder is not ready yet.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            VpodPlay.stageRequest(driveFolder, id);
+            closePlayHome();
+            Toast.makeText(this, "Starting " + name + "…", Toast.LENGTH_SHORT).show();
+            restart();
+        } catch (Exception e) {
+            Toast.makeText(this,
+                    e.getMessage() == null ? "Could not stage the game." : e.getMessage(),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void closePlayHome() {
+        if (playOverlay != null && rootLayout != null) rootLayout.removeView(playOverlay);
+        playOverlay = null;
+        if (menuControl != null) menuControl.setVisibility(View.VISIBLE);
+    }
+
+    /** vPod Play's Add More: the combined RepriseOS + click-wheel games list. */
+    private void showPlayAddMore() {
+        if (driveFolder == null) return;
+        if (storeFlavour) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Add More Games")
+                    .setMessage("Store builds install games from a local zip file. Online catalogs are off.")
+                    .setPositiveButton("Install Game Zip…", (d, w) -> pickPlayLocalGameFile())
+                    .setNegativeButton("Close", null)
+                    .show();
+            return;
+        }
+        Toast.makeText(this, "Loading the games catalog…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                final List<VpodAndroidBridge.CatalogItem> all =
+                        VpodAndroidBridge.fetchCatalog(driveFolder);
+                final List<VpodAndroidBridge.CatalogItem> games = new ArrayList<>();
+                for (VpodAndroidBridge.CatalogItem it : all) {
+                    if (VpodAndroidBridge.KIND_CLICKWHEEL.equals(it.kind)
+                            || VpodAndroidBridge.KIND_GAME.equals(it.kind)) games.add(it);
+                }
+                java.util.Collections.sort(games, (a, b) -> {
+                    String an = a.name == null ? "" : a.name;
+                    String bn = b.name == null ? "" : b.name;
+                    return an.compareToIgnoreCase(bn);
+                });
+                runOnUiThread(() -> showPlayAddMoreList(all, games));
+            } catch (Exception e) {
+                runOnUiThread(() -> new AlertDialog.Builder(this)
+                        .setTitle("Add More Games")
+                        .setMessage("Could not load the game catalog: " + e.getMessage())
+                        .setPositiveButton("Install Game Zip…", (d, w) -> pickPlayLocalGameFile())
+                        .setNegativeButton("Close", null)
+                        .show());
+            }
+        }, "vpod-play-catalog").start();
+    }
+
+    private void showPlayAddMoreList(final List<VpodAndroidBridge.CatalogItem> all,
+                                     final List<VpodAndroidBridge.CatalogItem> games) {
+        String[] labels = new String[games.size() + 1];
+        for (int i = 0; i < games.size(); i++) {
+            VpodAndroidBridge.CatalogItem it = games.get(i);
+            String state = VpodAndroidBridge.pendingChange(driveFolder, it) ? " [Restart needed]"
+                    : "update".equals(it.state) ? " [Update available]"
+                    : it.installed ? " [Installed]" : "";
+            String meta = it.author != null && !it.author.isEmpty() ? " · " + it.author : "";
+            labels[i] = it.name + (it.version.isEmpty() ? "" : " " + it.version) + meta + state;
+        }
+        labels[games.size()] = "Install Game Zip…";
+        new AlertDialog.Builder(this)
+                .setTitle("Add More Games")
+                .setItems(labels, (d, which) -> {
+                    if (which == games.size()) {
+                        pickPlayLocalGameFile();
+                        return;
+                    }
+                    VpodAndroidBridge.CatalogItem it = games.get(which);
+                    if (VpodAndroidBridge.pendingChange(driveFolder, it)) {
+                        offerRestart("Restart vPod to finish",
+                                "The change to " + it.name + " waits for a restart.");
+                    } else if (it.installed && !"update".equals(it.state)) {
+                        launchPlayId(it.id, it.name);
+                    } else {
+                        confirmPlayInstall(all, it);
+                    }
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void confirmPlayInstall(final List<VpodAndroidBridge.CatalogItem> all,
+                                    final VpodAndroidBridge.CatalogItem item) {
+        new AlertDialog.Builder(this)
+                .setTitle(VpodNotices.installAskTitle(item.name))
+                .setMessage(VpodNotices.installBeforeBody()
+                        + "\n\nWhen it finishes, vPod restarts into the game.")
+                .setPositiveButton(VpodNotices.installConfirmButton(), (d, w) -> {
+                    Toast.makeText(this, "Downloading " + item.name + "…", Toast.LENGTH_SHORT).show();
+                    new Thread(() -> {
+                        try {
+                            VpodAndroidBridge.install(item, all, driveFolder);
+                            VpodPlay.stageRequest(driveFolder, item.id);
+                            runOnUiThread(() -> offerInstallRestart(item.name));
+                        } catch (Exception e) {
+                            VpodPlay.clearRequest(driveFolder);
+                            runOnUiThread(() -> Toast.makeText(this,
+                                    "Install failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                        }
+                    }, "vpod-play-install").start();
+                })
+                .setNegativeButton("Not Now", null)
+                .show();
+    }
+
     /** The ask for an imported library batch. */
     private void offerImportRestart(int n) {
         offerRestart(VpodNotices.importAskTitle(n), VpodNotices.importAskBody());
@@ -1074,9 +1660,144 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         Toast.makeText(this, "Place audio files in " + new File(driveFolder, "Music"), Toast.LENGTH_LONG).show();
     }
 
+    /** Sync the phone's Calendar into Calendars on the drive (needs permission). */
+    private void syncPhoneCalendar() {
+        if (Build.VERSION.SDK_INT >= 23
+                && checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] { Manifest.permission.READ_CALENDAR }, REQ_CALENDAR_PERM);
+            return;
+        }
+        doSyncPhoneCalendar();
+    }
+
+    private void doSyncPhoneCalendar() {
+        final File drive = driveFolder;
+        if (drive == null) {
+            Toast.makeText(this, "The vPod drive folder is not ready yet.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(this, "Reading Calendar…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                String ics = VpodCalendar.build(getContentResolver());
+                byte[] data = ics.getBytes(StandardCharsets.UTF_8);
+                int n = VpodIcs.validate(data);
+                DriveSetup.queueCalendar(drive, VpodIcs.SYNCED_NAME, data);
+                runOnUiThread(() -> offerRestart("Calendars synced",
+                        n + " event(s) are ready. Restart vPod to see them in Calendars."));
+            } catch (Exception e) {
+                final String why = e.getMessage() == null ? "Could not read Calendar." : e.getMessage();
+                runOnUiThread(() -> Toast.makeText(this, why, Toast.LENGTH_LONG).show());
+            }
+        }, "vpod-calendar-sync").start();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_CALENDAR_PERM) return;
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            doSyncPhoneCalendar();
+        } else {
+            Toast.makeText(this, "Allow Calendar access to sync your events.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Import Calendar (.ics)…: pick a local .ics file and stage it on the drive. */
+    private void pickCalendarFile() {
+        Intent i = new Intent(Build.VERSION.SDK_INT >= 19
+                ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_GET_CONTENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        try {
+            startActivityForResult(i, REQ_CALENDAR_FILE);
+        } catch (Exception e) {
+            Toast.makeText(this, "No file picker is available on this device.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void importCalendar(final Uri uri) {
+        final File drive = driveFolder;
+        if (drive == null) {
+            Toast.makeText(this, "The vPod drive folder is not ready yet.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(this, "Checking the calendar file…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                byte[] data;
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new IOException("Could not read that file.");
+                    data = VpodIcs.readLimited(in);
+                }
+                int n = VpodIcs.validate(data);
+                String shown = displayName(uri);
+                String name = shown == null || shown.trim().isEmpty() ? "Calendar.ics" : shown;
+                if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".ics")) name = name + ".ics";
+                String safe = VpodIcs.safeName(name);
+                DriveSetup.queueCalendar(drive, safe, data);
+                runOnUiThread(() -> offerRestart("Calendar imported",
+                        safe + " (" + n + " event(s)) is ready. Restart vPod to see it in Calendars."));
+            } catch (Exception e) {
+                final String why = e.getMessage() == null ? "That file is not a valid .ics calendar." : e.getMessage();
+                runOnUiThread(() -> Toast.makeText(this, why, Toast.LENGTH_LONG).show());
+            }
+        }, "vpod-calendar-import").start();
+    }
+
+    private String displayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri,
+                new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst()) return c.getString(0);
+        } catch (Exception ignored) { }
+        String p = uri.getLastPathSegment();
+        if (p == null) return null;
+        int slash = p.lastIndexOf('/');
+        return slash >= 0 ? p.substring(slash + 1) : p;
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FIRMWARE_FILE) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+            final Uri doc = data.getData();
+            new Thread(() -> {
+                String msg;
+                try {
+                    File dir = new File(getFilesDir(), "user-firmware");
+                    if (!dir.exists()) dir.mkdirs();
+                    File out = new File(dir, "reprise.bin");
+                    java.io.InputStream in = getContentResolver().openInputStream(doc);
+                    if (in == null) throw new IOException("Cannot open the file");
+                    DriveSetup.copy(in, out);
+                    if (out.length() < 1000000) {
+                        out.delete();
+                        throw new IOException("That file is too small to be a RepriseOS firmware (reprise.bin)");
+                    }
+                    msg = "RepriseOS firmware installed. Choose System: RepriseOS in the menu to boot it.";
+                } catch (Exception e) {
+                    msg = "Import failed: " + e.getMessage();
+                }
+                final String outMsg = msg;
+                runOnUiThread(() -> Toast.makeText(this, outMsg, Toast.LENGTH_LONG).show());
+            }, "vpod-firmware-import").start();
+            return;
+        }
+        if (requestCode == REQ_GAME_FILE) {
+            if (resultCode == RESULT_OK && data != null) {
+                final Uri uri = data.getData();
+                if (uri != null) importLocalGame(uri);
+            } else {
+                playAfterLocalInstall = false;
+            }
+            return;
+        }
+        if (requestCode == REQ_CALENDAR_FILE && resultCode == RESULT_OK && data != null) {
+            final Uri uri = data.getData();
+            if (uri != null) importCalendar(uri);
+            return;
+        }
         if (requestCode == REQ_DRIVE_TREE && resultCode == RESULT_OK && data != null) {
             final Uri tree = data.getData();
             if (tree == null) return;
@@ -1124,6 +1845,70 @@ public class MainActivity extends Activity implements VpodView.EventListener {
                 runOnUiThread(() -> Toast.makeText(this, out, Toast.LENGTH_LONG).show());
             }, "vpod-import").start();
         }
+        if (requestCode == REQ_MUSIC_FILES && resultCode == RESULT_OK && data != null) {
+            Toast.makeText(this, "Importing music…", Toast.LENGTH_SHORT).show();
+            new Thread(() -> {
+                String msg;
+                try {
+                    int n = importDocuments(data, new File(DriveSetup.pending(driveFolder), "Music"));
+                    if (n > 0) {
+                        runOnUiThread(() -> offerImportRestart(n));
+                        return;
+                    }
+                    msg = "No new MP3, M4A, M4B, WAV, M4V or MP4 files in that selection";
+                } catch (Exception e) {
+                    msg = "Import failed: " + e.getMessage();
+                }
+                final String out = msg;
+                runOnUiThread(() -> Toast.makeText(this, out, Toast.LENGTH_LONG).show());
+            }, "vpod-import-files").start();
+        }
+    }
+
+    /** Import Music Files: picked songs and videos staged the same way the
+     * folder import stages them (the file-level library import row). */
+    private void launchMusicFiles() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*", "video/*"});
+        try {
+            startActivityForResult(i, REQ_MUSIC_FILES);
+        } catch (Exception e) {
+            Toast.makeText(this, "No file picker is available on this device.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /**
+     * Copy the picked documents that podium-library reads into the staging
+     * folder, the way the folder import does; files already on the drive are
+     * skipped. Returns the number of files copied.
+     */
+    private int importDocuments(Intent data, File dest) throws IOException {
+        List<Uri> docs = new ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int k = 0; k < data.getClipData().getItemCount(); k++) {
+                Uri u = data.getClipData().getItemAt(k).getUri();
+                if (u != null) docs.add(u);
+            }
+        } else if (data.getData() != null) {
+            docs.add(data.getData());
+        }
+        int count = 0;
+        for (Uri doc : docs) {
+            String name = displayName(doc);
+            if (name == null || name.startsWith(".") || name.contains("/")) continue;
+            if (!name.toLowerCase(java.util.Locale.ROOT).matches(".*\\.(mp3|m4a|m4b|wav|m4v|mp4)")) continue;
+            File out = new File(dest, DriveSetup.mediaName(name));
+            String rel = out.getPath().substring(DriveSetup.pending(driveFolder).getPath().length());
+            if (new File(driveFolder, rel).exists()) continue;
+            java.io.InputStream in = getContentResolver().openInputStream(doc);
+            if (in == null) throw new IOException("Cannot open " + name);
+            DriveSetup.copy(in, out);
+            count++;
+        }
+        return count;
     }
 
     /**
@@ -1315,7 +2100,9 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         boolean phoneHost = (getResources().getConfiguration().smallestScreenWidthDp < 600);
         if (view != null) view.setBacklightLevel(level);
         if (!phoneHost) return;
-        float brightness = (level <= 0) ? 0.05f : Math.max(0.05f, Math.min(1.0f, level / 32f));
+        // Guest backlight off (0) keeps a dim readable floor so the guest's own
+        // idle status/time frame stays visible; the phone has no transflective LCD.
+        float brightness = VpodBacklight.screenBrightness(level);
         try {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
             lp.screenBrightness = brightness;
@@ -1339,14 +2126,19 @@ public class MainActivity extends Activity implements VpodView.EventListener {
 
     private void startRunner() {
         migrateSystemChoice();
-        final String chosen = prefs.getString(PREF_SYSTEM, VpodSystems.DEFAULT_FILE);
+        String chosen = prefs.getString(PREF_SYSTEM, VpodSystems.defaultFile(storeFlavour));
+        // Store builds boot Rockbox; the RepriseOS row exists only after the
+        // user imported their own reprise.bin (docs/BUNDLING.md).
+        if (storeFlavour && (chosen == null || !findDataAvailable(chosen))) {
+            chosen = VpodSystems.STORE_DEFAULT_FILE;
+        }
         final boolean repriseos = prefs.getBoolean(PREF_REPRISEOS, true);
         final String mode = prefs.getString(PREF_MODE, "performance");
         final String bodyName = VpodSystems.bodyFile(chosen, repriseos);
         File body = findData(bodyName);
-        if (body == null) body = findData(VpodSystems.DEFAULT_FILE);
+        if (body == null) body = findData(VpodSystems.defaultFile(storeFlavour));
         if (driveFolder == null) driveFolder = resolveDriveFolder();
-        systemLabel = VpodSystems.labelFor(chosen);
+        systemLabel = VpodSystems.labelFor(chosen, storeFlavour);
         view.setSystemLabel(systemLabel);
         final File legacyDisk = findData("disk.img");
         final boolean useFolder = folderHasContent(driveFolder) || legacyDisk == null;
@@ -1407,11 +2199,16 @@ public class MainActivity extends Activity implements VpodView.EventListener {
 
     @Override
     public void onBackPressed() {
+        if (playOverlay != null) {
+            closePlayHome();
+            return;
+        }
         if (view != null) view.sendMenu();
     }
 
     @Override
     protected void onDestroy() {
+        closePlayHome();
         audioRunning = false;
         if (batteryRegistered) {
             try { unregisterReceiver(batteryReceiver); } catch (Exception ignored) { }

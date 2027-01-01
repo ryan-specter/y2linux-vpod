@@ -38,17 +38,35 @@ for f in "$BT/aapt2" "$BT/d8" "$BT/zipalign" "$BT/apksigner" "$PLATFORM" "$NDK" 
     [ -e "$f" ] || die "missing $f"
 done
 
+# Canonical firmware caches (both flavours: store builds boot Rockbox).
+cache_root="$root/firmware/.cache"
+if [ ! -d "$cache_root" ]; then
+    common_dir=$(git -C "$root" rev-parse --git-common-dir)
+    case "$common_dir" in /*) ;; *) common_dir="$root/$common_dir" ;; esac
+    cache_root="$(dirname "$common_dir")/firmware/.cache"
+fi
+FW_RB="$cache_root/rockbox"
+
+# A Rockbox body from its pinned zip when no extracted binary is on disk.
+extract_rockbox_body() {  # zip -> dest file
+    [ -f "$1" ] || return 1
+    tmpd=$(mktemp -d "${TMPDIR:-/tmp}/vpod-rb-extract.XXXXXX")
+    if unzip -qq -o "$1" '.rockbox/rockbox.ipod' -d "$tmpd" 2>/dev/null &&
+        [ -f "$tmpd/.rockbox/rockbox.ipod" ]; then
+        cp "$tmpd/.rockbox/rockbox.ipod" "$2"
+        rm -rf "$tmpd"
+        return 0
+    fi
+    rm -rf "$tmpd"
+    return 1
+}
+
 # Stage firmware from tracked sources plus canonical caches. The old ignored
 # platform/android/assets directory is not used, so stale files cannot leak in.
-if [ "${VPOD_STORE_BUILD:-0}" = "0" ]; then
+# Every variant (store included) carries the same payload set; a store build
+# boots Rockbox and simply does not disclose the Classic payload.
+if true; then
     FW_GUEST="$root/firmware/guest/classic-2.0.5"
-    cache_root="$root/firmware/.cache"
-    if [ ! -d "$cache_root" ]; then
-        common_dir=$(git -C "$root" rev-parse --git-common-dir)
-        case "$common_dir" in /*) ;; *) common_dir="$root/$common_dir" ;; esac
-        cache_root="$(dirname "$common_dir")/firmware/.cache"
-    fi
-    FW_RB="$cache_root/rockbox"
     stage="$out/assets"
     mkdir -p "$stage/extensions"
     [ -f "$FW_GUEST/reprise.bin" ] || die "missing $FW_GUEST/reprise.bin"
@@ -71,8 +89,22 @@ if [ "${VPOD_STORE_BUILD:-0}" = "0" ]; then
         *) basename "$f" >> "$stage/retired-extensions.txt" ;;
         esac
     done
+    # vPod Play's launcher: inert in a full vPod (no request file), used by
+    # the Play shelf to boot straight into an installed game.
+    if [ -f "$here/play-launcher.rvx" ]; then
+        cp "$here/play-launcher.rvx" "$stage/extensions/play-launcher.rvx"
+    else
+        echo "vpod-android: warning: play-launcher.rvx missing; vPod Play launches cannot stage the game" >&2
+    fi
     # Without a valid Preferences file the guest asks for the language at every start.
     cp "$root/firmware/poc/Preferences.seed" "$stage/Preferences.seed"
+    # Preinstalled RepriseOS homebrew games (docs/BUNDLING.md): every variant.
+    # A store build stages Freedoom in place of Doom and no Apple-owned title.
+    if [ "${VPOD_STORE_BUILD:-0}" = "1" ]; then games_variant=store; else games_variant=direct; fi
+    if [ -x "$root/tools/games-preinstall" ]; then
+        rm -rf "$stage/games-reprise"
+        "$root/tools/games-preinstall" --variant "$games_variant" --out "$stage/games-reprise" >/dev/null
+    fi
     if [ -f "$FW_RB/rockbox.bin" ]; then
         cp "$FW_RB/rockbox.bin" "$stage/rockbox.bin"
     else
@@ -102,6 +134,16 @@ interp.c jit.c jobs.c machine.c main.c media.c privtrap.c pv.c rb_root.c
 s5l8702.c uartc.c usb_bridge_stub.c usb_bridge_dwc2.c usb_classic.c usb_role.c
 vcpu.c vdisk.c video.c"
 
+# RepriseOS's OS body assembler (shared portable C). Sparse worktrees may
+# not check out firmware/poc; use the main worktree's tracked source then.
+ASSEMBLE_SRC="$root/firmware/poc/reprise-assemble.c"
+if [ ! -f "$ASSEMBLE_SRC" ]; then
+    common_dir=$(git -C "$root" rev-parse --git-common-dir)
+    case "$common_dir" in /*) ;; *) common_dir="$root/$common_dir" ;; esac
+    ASSEMBLE_SRC="$(dirname "$common_dir")/firmware/poc/reprise-assemble.c"
+fi
+[ -f "$ASSEMBLE_SRC" ] || die "missing firmware/poc/reprise-assemble.c"
+
 build_abi() {
     abi="$1"
     cc="$2"
@@ -129,6 +171,9 @@ build_abi() {
     # execute files from its native library folder, named lib*.so.
     "$cc" -O2 -w -D_FILE_OFFSET_BITS=64 -s "$root/firmware/poc/podium-library.c" \
         -lm -o "$out/pkg/lib/$abi/libvpodlibrary.so"
+    # On-device RepriseOS body builder for self-update (runs as lib*.so).
+    "$cc" -O2 -w -D_FILE_OFFSET_BITS=64 -s "$ASSEMBLE_SRC" \
+        -lm -o "$out/pkg/lib/$abi/libvpodassemble.so"
 }
 
 build_abi arm64-v8a   "$TOOLCHAIN/bin/aarch64-linux-android21-clang"    ""
@@ -160,8 +205,30 @@ if [ "${VPOD_STORE_BUILD:-0}" = "0" ]; then
 else
     # Store flavour marker: the app reads this to hide the RepriseOS toggle
     # and any bundled-firmware behaviour in store builds (VPOD_STORE_BUILD=1).
-    mkdir -p "$out/pkg/assets"
+    # docs/BUNDLING.md: the store build carries the same payload set plus
+    # Rockbox 4.0 stable and its forks as the default guest; no click-wheel
+    # catalog and no preinstalled games. RepriseOS appears only after the user
+    # imports their own reprise.bin.
+    mkdir -p "$out/pkg/assets/extensions"
     : > "$out/pkg/assets/store.flavour"
+    cp "$out/assets/reprise.bin" "$out/pkg/assets/reprise.bin"
+    cp "$out/assets/osos.bin" "$out/pkg/assets/osos.bin"
+    cp "$out/assets/classic-rsrc.img" "$out/pkg/assets/classic-rsrc.img"
+    cp "$out/assets/Preferences.seed" "$out/assets/retired-extensions.txt" "$out/pkg/assets/"
+    cp -R "$out/assets/extensions/." "$out/pkg/assets/extensions/"
+    [ -f "$here/play-launcher.rvx" ] && cp "$here/play-launcher.rvx" "$out/pkg/assets/extensions/play-launcher.rvx"
+    [ -f "$out/assets/rockbox.bin" ] || extract_rockbox_body "$cache_root/ci-inputs/rockbox-ipod6g-4.0.zip" "$out/assets/rockbox.bin" || true
+    [ -f "$out/assets/rockpod.bin" ] || extract_rockbox_body "$cache_root/ci-inputs/rockpod-rockbox-ipod6g.zip" "$out/assets/rockpod.bin" || true
+    [ -f "$out/assets/podbox.bin" ] || extract_rockbox_body "$cache_root/ci-inputs/podbox-rockbox-ipod6g.zip" "$out/assets/podbox.bin" || true
+    for f in rockbox.bin rockpod.bin podbox.bin; do
+        [ -f "$out/assets/$f" ] || die "store build needs $f: Rockbox and its forks boot by default"
+        cp "$out/assets/$f" "$out/pkg/assets/$f"
+    done
+    [ -f "$root/tools/store-copy.json" ] && cp "$root/tools/store-copy.json" "$out/pkg/assets/store-copy.json"
+fi
+if [ -d "$out/assets/games-reprise" ]; then
+    mkdir -p "$out/pkg/assets/games-reprise"
+    cp "$out/assets/games-reprise/"*.zip "$out/pkg/assets/games-reprise/"
 fi
 (cd "$out/pkg" && zip -q -r "$out/unsigned.apk" classes.dex lib assets)
 "$BT/zipalign" -f -p 4 "$out/unsigned.apk" "$out/aligned.apk"
@@ -180,4 +247,8 @@ apk="$out/vpod-$version_name.apk"
     --ks-key-alias "$KEY_ALIAS" --out "$apk" "$out/aligned.apk"
 cp "$apk" "$out/vpod-preview.apk"
 "$BT/apksigner" verify --verbose "$apk" | head -4
+if [ "${VPOD_STORE_BUILD:-0}" = "1" ] && [ -f "$root/tools/check-bundle.py" ]; then
+    python3 "$root/tools/check-bundle.py" --target android --variant play --path "$apk" ||
+        die "bundle does not match docs/BUNDLING.md (play)"
+fi
 echo "vpod-android: built $apk and $out/vpod-preview.apk (arm64-v8a + armeabi-v7a)"
