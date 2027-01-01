@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var capturePath: String?
     private var didScheduleCapture = false
     private var didStartAutoKeys = false
+    private var didShowAccessibilitySheet = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let path = ProcessInfo.processInfo.environment["VPOD_CAPABILITIES_OUT"] {
@@ -51,10 +52,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Store builds boot Rockbox by default: the RepriseOS guest stays locked
         // until the user imports their own reprise.bin.
         if isStoreBuild {
+            #if VPOD_PLAY
+            bridge.selectSystem(.reprise)   // Play store runs RepriseOS (homebrew games)
+            #else
             let stored = UserDefaults.standard.string(forKey: "vpod.guestSystem")
             if stored == nil || (stored == GuestSystem.reprise.rawValue && !bridge.hasUserRepriseFirmware) {
                 bridge.selectSystem(.rockbox)
             }
+            #endif
         }
 
         window = SimulatorWindow(
@@ -102,7 +107,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         let bodyRect = NSRect(x: simPadX, y: simPadBottom, width: chassisW, height: chassisH)
         hardwareView = IPodHardwareView(frame: bodyRect, bridge: bridge)
-        hardwareView.hostHasMouse = inputCapabilities.hasMouse
         if ProcessInfo.processInfo.environment["VPOD_CAPTURE_ANY_WINDOW"] == "1" {
             // Verification hook: scripted captures run from a background shell
             // that cannot make the window key.
@@ -110,7 +114,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         hardwareView.trackpadCaptureEnabled = WheelCaptureSettings.trackpadEnabled(capabilities: inputCapabilities)
         hardwareView.mouseLockEnabled = WheelCaptureSettings.mouseLockEnabled()
-        hardwareView.reserveTrackpadEnabled = WheelCaptureSettings.reserveTrackpadEnabled()
+        hardwareView.onTrackpadLockNeedsAccessibility = { [weak self] in
+            self?.showTrackpadLockAccessibilitySheet()
+        }
         hardwareView.onPowerOnRequested = { [weak self] in self?.startIfDriveReady() }
         hardwareView.onUnmountRequested = { [weak self] in
             self?.bridge.unmountDriveAndResume { _ in }
@@ -285,7 +291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard has else { self.finishOnboarding(); return }
             let alert = NSAlert()
             alert.messageText = "Keep what's on this drive?"
-            alert.informativeText = "Everything stays as it is — recommended. Start fresh only when you want an empty drive: that erases the iPod drive's files, and never anything outside the drive folder."
+            alert.informativeText = isStoreBuild ? "Everything stays as it is — recommended. Start fresh only when you want an empty drive: that erases the drive's files, and never anything outside the drive folder." : "Everything stays as it is — recommended. Start fresh only when you want an empty drive: that erases the iPod drive's files, and never anything outside the drive folder."
             let keep = alert.addButton(withTitle: "Keep Everything")
             keep.keyEquivalent = "\r"
             let fresh = alert.addButton(withTitle: "Start Fresh…")
@@ -465,7 +471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard let self else { return }
             self.hardwareView.panelImage = image
 #if VPOD_PLAY
-            self.play?.frameArrived()
+            self.play?.frameArrived(image)
 #endif
             self.maybeRunAutoKeys()
             self.maybeScheduleCapture()
@@ -595,10 +601,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         add("Capture Trackpad Now", #selector(toggleTrackpadWheelMode))
         add("Capture Trackpad on Click", #selector(toggleTrackpadCapture(_:)))
         add("Mouse Lock on Click", #selector(toggleMouseLock(_:)))
-        let reserve = NSMenuItem(title: "Reserve Trackpad for vPod (Accessibility)", action: #selector(toggleReserveTrackpad(_:)), keyEquivalent: "")
-        reserve.target = self
-        reserve.state = hardwareView.reserveTrackpadEnabled ? .on : .off
-        menu.addItem(reserve)
         let battery = NSMenuItem(title: "Battery Status Passthrough", action: #selector(toggleBatteryPassthrough(_:)), keyEquivalent: "")
         battery.target = self
         battery.state = bridge.batteryPassthroughEnabled ? .on : .off
@@ -706,38 +708,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             bridge: bridge,
             trackpadCaptureEnabled: hardwareView.trackpadCaptureEnabled,
             mouseLockEnabled: hardwareView.mouseLockEnabled,
-            reserveTrackpadEnabled: hardwareView.reserveTrackpadEnabled,
             accessibilityTrusted: TrackpadReservation.isTrusted,
             capabilities: inputCapabilities,
             onTrackpadCaptureChanged: { [weak self] on in
                 self?.hardwareView.trackpadCaptureEnabled = on
                 WheelCaptureSettings.setTrackpadEnabled(on)
+                if on { self?.showTrackpadLockAccessibilitySheet() }
             },
             onMouseLockChanged: { [weak self] on in
                 self?.hardwareView.mouseLockEnabled = on
                 WheelCaptureSettings.setMouseLockEnabled(on)
             },
-            onReserveTrackpadChanged: { [weak self] on in
-                self?.setReserveTrackpad(on)
+            onGrantAccessibility: { [weak self] in
+                self?.showTrackpadLockAccessibilitySheet(force: true)
             }
         )
         togglePopover(from: topBar.settingsBtn, controller: vc)
     }
 
-    /// Toggle the background "Reserve the trackpad for vPod" mode. Without
-    /// Accessibility macOS cannot deliver trackpad input to a background app,
-    /// so enabling it asks for the permission and explains what happens.
-    private func setReserveTrackpad(_ on: Bool) {
-        hardwareView.reserveTrackpadEnabled = on
-        WheelCaptureSettings.setReserveTrackpadEnabled(on)
-        updateTopBar()
-        guard on, !TrackpadReservation.isTrusted else { return }
+    /// Trackpad lock and Accessibility. With Accessibility granted, trackpad
+    /// capture installs the lock event tap: the trackpad drives only the iPod
+    /// wheel, never moves the cursor, and a Bluetooth/USB mouse keeps control
+    /// of the cursor across macOS. Without it, trackpad capture locks the
+    /// cursor (warped, disassociated, hidden) so trackpad input still cannot
+    /// move it. Ask macOS for the permission and explain both states.
+    private func showTrackpadLockAccessibilitySheet(force: Bool = false) {
+        guard force || !didShowAccessibilitySheet else { return }
+        didShowAccessibilitySheet = true
         _ = TrackpadReservation.requestTrust()
         let alert = NSAlert()
-        alert.messageText = "Reserve the trackpad needs Accessibility"
-        alert.informativeText = "macOS only delivers trackpad input to the focused app. To keep using the trackpad on vPod while another app is focused, allow vPod in System Settings › Privacy & Security › Accessibility. Until then, trackpad capture works while vPod is the active app and the cursor stays free."
+        alert.messageText = "Keep using the mouse while the trackpad drives vPod"
+        alert.informativeText = "Trackpad input is locked to vPod and never moves the cursor. Without Accessibility the cursor is locked too while the trackpad is captured. Allow vPod in System Settings › Privacy & Security › Accessibility to keep moving the cursor with your mouse while the trackpad drives the \(isStoreBuild ? "player" : "iPod") wheel."
         alert.addButton(withTitle: "Open System Settings")
-        alert.addButton(withTitle: "Later")
+        alert.addButton(withTitle: "Not Now")
         alert.beginSheetModal(for: window) { response in
             if response == .alertFirstButtonReturn,
                let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
@@ -1084,6 +1087,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         hardwareView.trackpadCaptureEnabled = on
         WheelCaptureSettings.setTrackpadEnabled(on)
         updateTopBar()
+        if on { showTrackpadLockAccessibilitySheet() }
     }
 
     @objc private func toggleMouseLock(_ sender: Any?) {
@@ -1091,10 +1095,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         hardwareView.mouseLockEnabled = on
         WheelCaptureSettings.setMouseLockEnabled(on)
         updateTopBar()
-    }
-
-    @objc private func toggleReserveTrackpad(_ sender: Any?) {
-        setReserveTrackpad(!hardwareView.reserveTrackpadEnabled)
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -1106,9 +1106,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         if menuItem.action == #selector(toggleMouseLock(_:)) {
             menuItem.state = hardwareView.mouseLockEnabled ? .on : .off
-        }
-        if menuItem.action == #selector(toggleReserveTrackpad(_:)) {
-            menuItem.state = hardwareView.reserveTrackpadEnabled ? .on : .off
         }
         let gamingActions = [#selector(gamingTogglePause), #selector(gamingRewindToggle),
                              #selector(gamingStepBack), #selector(gamingStepForward),
@@ -1286,7 +1283,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         devMenu.addItem(withTitle: "Trackpad Wheel Mode (Any Key to Exit)", action: #selector(toggleTrackpadWheelMode), keyEquivalent: "t")
         devMenu.addItem(withTitle: "Capture Trackpad on Click", action: #selector(toggleTrackpadCapture(_:)), keyEquivalent: "")
         devMenu.addItem(withTitle: "Mouse Lock on Click", action: #selector(toggleMouseLock(_:)), keyEquivalent: "")
-        devMenu.addItem(withTitle: "Reserve Trackpad for vPod (Accessibility)", action: #selector(toggleReserveTrackpad(_:)), keyEquivalent: "")
         devMenu.addItem(withTitle: "Battery Status Passthrough", action: #selector(toggleBatteryPassthrough(_:)), keyEquivalent: "")
 #if VPOD_PLAY
         devMenu.addItem(withTitle: "Expose Full Firmware", action: #selector(toggleExposeFirmware), keyEquivalent: "")

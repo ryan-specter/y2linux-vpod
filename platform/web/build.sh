@@ -66,6 +66,24 @@ for asset in index.html styles.css app.js worker.js web-core.js config.js audio-
     cp "$here/$asset" "$out/$asset"
 done
 
+# Rockbox 6G bodies live inside the pinned release zips as .rockbox/rockbox.ipod.
+extract_rockbox_body() {  # zip -> dest file
+    [ -f "$1" ] || return 1
+    tmpd=$(mktemp -d "${TMPDIR:-/tmp}/vpod-rb-extract.XXXXXX")
+    if unzip -qq -o "$1" '.rockbox/rockbox.ipod' -d "$tmpd" 2>/dev/null &&
+        [ -f "$tmpd/.rockbox/rockbox.ipod" ]; then
+        cp "$tmpd/.rockbox/rockbox.ipod" "$2"
+        rm -rf "$tmpd"
+        return 0
+    fi
+    rm -rf "$tmpd"
+    return 1
+}
+mkdir -p "$out/assets/firmware"
+extract_rockbox_body "$root/firmware/.cache/ci-inputs/rockbox-ipod6g-4.0.zip" "$out/assets/firmware/rockbox.bin" || true
+extract_rockbox_body "$root/firmware/.cache/ci-inputs/podbox-rockbox-ipod6g.zip" "$out/assets/firmware/podbox.bin" || true
+extract_rockbox_body "$root/firmware/.cache/ci-inputs/rockpod-rockbox-ipod6g.zip" "$out/assets/firmware/rockpod.bin" || true
+
 if [ "$store" = "1" ]; then
     cat > "$out/config.js" <<EOF
 window.VPOD_WEB_CONFIG = { storeBuild: true, version: "$version" };
@@ -79,8 +97,12 @@ EOF
     python3 - "$out" <<'PY'
 import json, os, sys
 out = sys.argv[1]
+firmware = {}
+for name in ("rockbox.bin", "podbox.bin", "rockpod.bin"):
+    if os.path.isfile(os.path.join(out, "assets", "firmware", name)):
+        firmware[name] = "assets/firmware/" + name
 json.dump({"games": [], "packages": [], "metadata": {}}, open(os.path.join(out, "games", "catalog.json"), "w"))
-json.dump({"store": True, "firmware": {}, "extensions": [], "playLauncher": ""},
+json.dump({"store": True, "firmware": firmware, "extensions": [], "playLauncher": ""},
           open(os.path.join(out, "assets", "manifest.json"), "w"))
 PY
 else
@@ -92,11 +114,6 @@ EOF
     mkdir -p "$out/assets/firmware" "$out/assets/extensions"
     for f in reprise.bin osos.bin; do
         src="$root/firmware/guest/classic-2.0.5/$f"
-        [ -f "$src" ] && cp "$src" "$out/assets/firmware/$f"
-    done
-    for f in rockbox.bin rockpod.bin; do
-        src="$root/firmware/.cache/rockbox/$f"
-        [ "$f" = "rockpod.bin" ] && src="$root/firmware/.cache/rockbox/forks/rockpod-6g/rockbox.bin"
         [ -f "$src" ] && cp "$src" "$out/assets/firmware/$f"
     done
     if [ -d "$root/firmware/guest/classic-2.0.5/extensions" ]; then

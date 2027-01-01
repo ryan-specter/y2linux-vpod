@@ -90,9 +90,18 @@ final class SystemPopoverController: NSViewController {
 
         // Store builds boot Rockbox; the RepriseOS guest is listed only after
         // the user imported their own reprise.bin.
-        let systems: [GuestSystem] = isStoreBuild
-            ? ([.rockbox, .podbox, .rockpod] + (bridge.hasUserRepriseFirmware ? [.reprise] : []))
-            : [.reprise, .rockbox, .podbox, .rockpod]
+        // Store builds: regular vPod boots Rockbox and lists RepriseOS only after
+        // a user import; vPod Play store is RepriseOS-only (homebrew games).
+        let systems: [GuestSystem]
+        if isStoreBuild {
+            #if VPOD_PLAY
+            systems = [.reprise]
+            #else
+            systems = [.rockbox, .podbox, .rockpod] + (bridge.hasUserRepriseFirmware ? [.reprise] : [])
+            #endif
+        } else {
+            systems = [.reprise, .rockbox, .podbox, .rockpod]
+        }
 
         stack.addArrangedSubview(makeSectionHeader(isStoreBuild ? "Rockbox System" : "Guest Firmware"))
 
@@ -363,7 +372,7 @@ final class AudioPopoverController: NSViewController {
         let headRow = NSStackView()
         headRow.orientation = .horizontal
         headRow.distribution = .equalSpacing
-        headRow.addArrangedSubview(makeSectionHeader("iPod Volume"))
+        headRow.addArrangedSubview(makeSectionHeader(isStoreBuild ? "Player Volume" : "iPod Volume"))
         volumeValueLabel = NSTextField(labelWithString: "\(Int(round(bridge.guestVolumePercent * 100)))%")
         volumeValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
         volumeValueLabel.textColor = NSColor.labelColor
@@ -381,13 +390,13 @@ final class AudioPopoverController: NSViewController {
             action: #selector(toggleMute)
         )
         muteButton.isBordered = false
-        muteButton.toolTip = "Mute vPod on this Mac without changing the iPod's volume"
+        muteButton.toolTip = isStoreBuild ? "Mute vPod without changing the player's volume" : "Mute vPod on this Mac without changing the iPod's volume"
         sliderRow.addArrangedSubview(muteButton)
 
         volumeSlider = NSSlider(value: Double(bridge.guestVolumePercent * 100), minValue: 0, maxValue: 100,
                                 target: self, action: #selector(sliderChanged))
         volumeSlider.isContinuous = true
-        volumeSlider.toolTip = "The iPod's own volume. Moving it presses the inline remote's volume keys; the slider follows the guest."
+        volumeSlider.toolTip = isStoreBuild ? "The player's own volume. Moving it presses the volume keys; the slider follows the guest." : "The iPod's own volume. Moving it presses the inline remote's volume keys; the slider follows the guest."
         NotificationCenter.default.addObserver(self, selector: #selector(guestVolumeChanged),
                                                name: .vpodGuestVolumeChanged, object: nil)
         volumeSlider.widthAnchor.constraint(equalToConstant: 205).isActive = true
@@ -570,7 +579,7 @@ final class DriveSyncPopoverController: NSViewController {
         freshRow.orientation = .horizontal
         freshRow.spacing = 8
         freshRow.alignment = .centerY
-        let freshLabel = makeCaption("Empties the iPod drive's files.")
+        let freshLabel = makeCaption(isStoreBuild ? "Empties the drive's files." : "Empties the iPod drive's files.")
         freshLabel.lineBreakMode = .byTruncatingMiddle
         freshLabel.widthAnchor.constraint(equalToConstant: 190).isActive = true
         let startFresh = NSButton(title: "Start Fresh…", target: self, action: #selector(startFreshDrive))
@@ -596,7 +605,7 @@ final class DriveSyncPopoverController: NSViewController {
         let addBtn = NSButton(title: "Add To Library…", target: self, action: #selector(addToLibraryAction))
         addBtn.bezelStyle = .rounded
         addBtn.controlSize = .small
-        let addCap = makeCaption("Copies picked songs into iPod_Control/Music the iTunes way.")
+        let addCap = makeCaption(isStoreBuild ? "Copies picked songs into the drive's music folder." : "Copies picked songs into iPod_Control/Music the iTunes way.")
         addCap.widthAnchor.constraint(equalToConstant: 190).isActive = true
         addRow.addArrangedSubview(addCap)
         addRow.addArrangedSubview(addBtn)
@@ -611,7 +620,7 @@ final class DriveSyncPopoverController: NSViewController {
         syncBtn.controlSize = .small
         actionRow.addArrangedSubview(syncBtn)
 
-        appleMusicBtn = NSButton(title: "Import Apple Music", target: self, action: #selector(importAppleMusic))
+        appleMusicBtn = NSButton(title: isStoreBuild ? "Import from Music Library" : "Import Apple Music", target: self, action: #selector(importAppleMusic))
         appleMusicBtn.bezelStyle = .rounded
         appleMusicBtn.controlSize = .small
         actionRow.addArrangedSubview(appleMusicBtn)
@@ -623,7 +632,7 @@ final class DriveSyncPopoverController: NSViewController {
         actionRow.addArrangedSubview(spinner)
         stack.addArrangedSubview(actionRow)
 
-        statusLabel = makeCaption("Sync builds iPod iTunesDB, Artwork, and Photos Database.")
+        statusLabel = makeCaption(isStoreBuild ? "Sync builds the music library, artwork and photos database." : "Sync builds iPod iTunesDB, Artwork, and Photos Database.")
         statusLabel.widthAnchor.constraint(equalToConstant: 298).isActive = true
         stack.addArrangedSubview(statusLabel)
 
@@ -859,7 +868,7 @@ final class DriveSyncPopoverController: NSViewController {
     /// Read locally downloaded & purchased non-DRM tracks from macOS Music.app
     /// via Apple's native iTunesLibrary framework and sync them into iTunesDB.
     @objc private func importAppleMusic() {
-        setBusy(true, "Reading local Apple Music library…")
+        setBusy(true, isStoreBuild ? "Reading the local music library…" : "Reading local Apple Music library…")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             do {
@@ -875,21 +884,21 @@ final class DriveSyncPopoverController: NSViewController {
                 }
                 if localPaths.isEmpty {
                     DispatchQueue.main.async {
-                        self.setBusy(false, "No local non-DRM tracks found in Apple Music.")
+                        self.setBusy(false, isStoreBuild ? "No local non-DRM tracks found in the music library." : "No local non-DRM tracks found in Apple Music.")
                     }
                     return
                 }
                 let listFile = self.bridge.dataDir + "/apple-music-import.txt"
                 try localPaths.joined(separator: "\n").write(toFile: listFile, atomically: true, encoding: .utf8)
                 DispatchQueue.main.async {
-                    self.statusLabel.stringValue = "Syncing \(localPaths.count) Apple Music tracks…"
+                    self.statusLabel.stringValue = isStoreBuild ? "Syncing \(localPaths.count) tracks…" : "Syncing \(localPaths.count) Apple Music tracks…"
                     let wasRunning = self.bridge.isRunning
                     self.bridge.stop()
                     self.bridge.runDriveCtl(["sync", self.bridge.diskPath, "--filelist", listFile]) { res in
                         try? FileManager.default.removeItem(atPath: listFile)
                         if res.ok {
                             let t = (res.json["tracks"] as? Int) ?? localPaths.count
-                            self.setBusy(false, "Imported \(t) local Apple Music track(s).")
+                            self.setBusy(false, isStoreBuild ? "Imported \(t) local track(s)." : "Imported \(t) local Apple Music track(s).")
                         } else {
                             self.setBusy(false, "Import failed: \(res.message)")
                         }
@@ -901,7 +910,7 @@ final class DriveSyncPopoverController: NSViewController {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    self.setBusy(false, "Apple Music access unavailable: \(error.localizedDescription)")
+                    self.setBusy(false, isStoreBuild ? "Music library access unavailable: \(error.localizedDescription)" : "Apple Music access unavailable: \(error.localizedDescription)")
                 }
             }
         }
@@ -922,34 +931,31 @@ final class SettingsPopoverController: NSViewController {
     private let bridge: RunnerBridge
     private let trackpadCaptureEnabled: Bool
     private let mouseLockEnabled: Bool
-    private let reserveTrackpadEnabled: Bool
     private let accessibilityTrusted: Bool
     private let capabilities: HostInputCapabilities
     private let onTrackpadCaptureChanged: (Bool) -> Void
     private let onMouseLockChanged: (Bool) -> Void
-    private let onReserveTrackpadChanged: (Bool) -> Void
+    private let onGrantAccessibility: () -> Void
     private var trackpadCheckbox: NSButton!
     private var mouseLockCheckbox: NSButton!
-    private var reserveCheckbox: NSButton!
     private var devStatusLabel: NSTextField!
     private var gamingCheckbox: NSButton!
     private var gamingStatusLabel: NSTextField!
 
     init(bridge: RunnerBridge, trackpadCaptureEnabled: Bool,
-         mouseLockEnabled: Bool, reserveTrackpadEnabled: Bool,
+         mouseLockEnabled: Bool,
          accessibilityTrusted: Bool, capabilities: HostInputCapabilities,
          onTrackpadCaptureChanged: @escaping (Bool) -> Void,
          onMouseLockChanged: @escaping (Bool) -> Void,
-         onReserveTrackpadChanged: @escaping (Bool) -> Void) {
+         onGrantAccessibility: @escaping () -> Void) {
         self.bridge = bridge
         self.trackpadCaptureEnabled = trackpadCaptureEnabled
         self.mouseLockEnabled = mouseLockEnabled
-        self.reserveTrackpadEnabled = reserveTrackpadEnabled
         self.accessibilityTrusted = accessibilityTrusted
         self.capabilities = capabilities
         self.onTrackpadCaptureChanged = onTrackpadCaptureChanged
         self.onMouseLockChanged = onMouseLockChanged
-        self.onReserveTrackpadChanged = onReserveTrackpadChanged
+        self.onGrantAccessibility = onGrantAccessibility
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -982,12 +988,18 @@ final class SettingsPopoverController: NSViewController {
         trackpadCheckbox.state = trackpadCaptureEnabled ? .on : .off
         trackpadCheckbox.controlSize = .small
         stack.addArrangedSubview(trackpadCheckbox)
-        let trackpadCaption = makeCaption(capabilities.hasMouse
-            ? "\(capabilities.summary). Click inside the iPod, then drag; the mouse stays free; press any key to release. Auto-releases after 15 s idle."
-            : "\(capabilities.summary). Click inside the iPod, then drag; press any key to release. Auto-releases after 15 s idle.")
-        trackpadCaption.maximumNumberOfLines = 4
+        let trackpadCaption = makeCaption(accessibilityTrusted
+            ? "\(capabilities.summary). Click inside the \(isStoreBuild ? "player" : "iPod"), then drag; the trackpad drives the wheel only and never moves the cursor, the mouse stays free. Press Esc to release. Auto-releases after 15 s idle."
+            : "\(capabilities.summary). Click inside the \(isStoreBuild ? "player" : "iPod"), then drag; press any key to release. Auto-releases after 15 s idle. Without Accessibility the cursor is locked while the trackpad is captured, so trackpad input cannot move it.")
+        trackpadCaption.maximumNumberOfLines = 5
         trackpadCaption.widthAnchor.constraint(equalToConstant: 278).isActive = true
         stack.addArrangedSubview(trackpadCaption)
+        if !accessibilityTrusted {
+            let grantBtn = NSButton(title: "Grant Accessibility for Mouse + Trackpad…", target: self, action: #selector(grantAccessibility))
+            grantBtn.bezelStyle = .rounded
+            grantBtn.controlSize = .small
+            stack.addArrangedSubview(grantBtn)
+        }
 
         mouseLockCheckbox = NSButton(
             checkboxWithTitle: "Mouse Lock on Click (regular mouse)",
@@ -1001,21 +1013,6 @@ final class SettingsPopoverController: NSViewController {
         mouseLockCaption.maximumNumberOfLines = 3
         mouseLockCaption.widthAnchor.constraint(equalToConstant: 278).isActive = true
         stack.addArrangedSubview(mouseLockCaption)
-
-        reserveCheckbox = NSButton(
-            checkboxWithTitle: "Reserve the Trackpad for vPod (background)",
-            target: self,
-            action: #selector(reserveToggled)
-        )
-        reserveCheckbox.state = reserveTrackpadEnabled ? .on : .off
-        reserveCheckbox.controlSize = .small
-        stack.addArrangedSubview(reserveCheckbox)
-        let reserveCaption = makeCaption(accessibilityTrusted
-            ? "Trackpad drives vPod while other apps stay focused; mouse and keyboard stay free. Press Esc to release. Accessibility granted."
-            : "Needs Accessibility (System Settings › Privacy & Security › Accessibility): macOS only sends trackpad input to a focused app, so without it capture works while vPod is active only.")
-        reserveCaption.maximumNumberOfLines = 4
-        reserveCaption.widthAnchor.constraint(equalToConstant: 278).isActive = true
-        stack.addArrangedSubview(reserveCaption)
 
         let sep1 = makeSeparator()
         stack.addArrangedSubview(sep1)
@@ -1056,7 +1053,7 @@ final class SettingsPopoverController: NSViewController {
         )
         gamingCheckbox.state = bridge.gamingExtrasEnabled ? .on : .off
         gamingCheckbox.controlSize = .small
-        gamingCheckbox.toolTip = "Save and restore the whole iPod at any point, pause the guest, and rewind the last minute of play. Default on in vPod Play."
+        gamingCheckbox.toolTip = isStoreBuild ? "Save and restore the whole player at any point, pause the guest, and rewind the last minute of play. Default on in vPod Play." : "Save and restore the whole iPod at any point, pause the guest, and rewind the last minute of play. Default on in vPod Play."
         stack.addArrangedSubview(gamingCheckbox)
         let gamingCaption = makeCaption(bridge.gamingExtrasEnabled
             ? "On. Device menu › Gaming Extras: pause (⌘P), rewind (⌘W), step, save and load slots. States live beside vPod's data."
@@ -1126,8 +1123,8 @@ final class SettingsPopoverController: NSViewController {
         onMouseLockChanged(mouseLockCheckbox.state == .on)
     }
 
-    @objc private func reserveToggled() {
-        onReserveTrackpadChanged(reserveCheckbox.state == .on)
+    @objc private func grantAccessibility() {
+        onGrantAccessibility()
     }
 
     private func gamingStatusLine() -> String {
@@ -1255,7 +1252,7 @@ enum DriveSafety {
             return "vPod's nested drive folder is erased: the music, videos, photos, extras and settings it holds. Files beside it in the selected location are never touched."
         }
         if let location = storeLocation, !location.isEmpty {
-            return "This selected folder is the iPod drive: every file and folder in it is erased (except vPod's .vpod-store metadata), including any files you added there. Nothing outside this folder is touched."
+            return isStoreBuild ? "This selected folder is the player drive: every file and folder in it is erased (except vPod's .vpod-store metadata), including any files you added there. Nothing outside this folder is touched." : "This selected folder is the iPod drive: every file and folder in it is erased (except vPod's .vpod-store metadata), including any files you added there. Nothing outside this folder is touched."
         }
         return "vPod's own drive files are erased: the music, videos, photos, extras and settings in its app folder. Nothing outside vPod's folder is touched."
     }
@@ -1296,7 +1293,7 @@ enum DriveSafety {
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
-        panel.message = "vPod copies the songs into iPod_Control/Music the iTunes way and rebuilds the library."
+        panel.message = isStoreBuild ? "vPod copies the songs into the drive's music folder and rebuilds the library." : "vPod copies the songs into iPod_Control/Music the iTunes way and rebuilds the library."
         panel.prompt = "Add To Library"
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
         var files: [String] = []

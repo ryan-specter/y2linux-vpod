@@ -85,6 +85,21 @@ body {
 .donate-mini a:hover { color: var(--ink); border-bottom-color: var(--lamp, var(--ink)); }
 @media (max-width: 1100px) { .donate-mini { display: none; } }
 
+/* Transfer progress strip (shared by both tabs). */
+.transfer { max-width: 1180px; margin: 14px auto 0; padding: 0 22px; }
+.transfer[hidden] { display: none; }
+.transfer-row { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; margin-bottom: 6px; font-size: 13px; }
+.transfer-row strong { font-weight: 600; }
+.transfer-detail, #transferDetail { color: var(--muted); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; }
+.transfer-track { height: 8px; border-radius: 999px; background: #1c1d22; border: 1px solid var(--line); overflow: hidden; }
+.transfer-bar { height: 100%; width: 0; border-radius: inherit; background: var(--lamp); transition: width 120ms linear; }
+.transfer-bar.unknown { width: 35%; animation: transfer-slide 1s ease-in-out infinite; }
+.transfer.error .transfer-bar { background: #e08d7d; }
+@keyframes transfer-slide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+body:not(.play) .play-pane { display: none; }
+body.play .device-side { display: none; }
+body.play .stage { justify-content: center; }
+
 main, .stage { }
 main {
   max-width: 1180px;

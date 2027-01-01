@@ -1301,6 +1301,7 @@ static void poll_input(void) {
      * drained here on every housekeeping tick. */
     n = vpod_web_poll_keys(buf, sizeof buf);
     if (n > 0) {
+        fprintf(stderr, "keys: %zd web bytes\n", n);
         g_key_wake = 1;
         if (g_key_log && !g_key_ns) g_key_ns = host_ns();
         goto parse_bytes;

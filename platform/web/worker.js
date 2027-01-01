@@ -37,7 +37,7 @@ async function boot(msg) {
   const disk = msg.disk;
   if (disk && disk.kind === "image") {
     runner.FS.mkdirTree("/media/disk");
-    runner.FS.mount(runner.FS.filesystems.WORKERFS, { files: [{ name: "disk.img", data: disk.file }] }, "/media/disk");
+    runner.FS.mount(runner.WORKERFS, { files: [{ name: "disk.img", data: disk.file }] }, "/media/disk");
     args.push("/media/disk/disk.img");
   } else if (disk && disk.kind === "tree") {
     runner.FS.mkdirTree("/media/drive");
@@ -49,7 +49,7 @@ async function boot(msg) {
     }
     if (disk.firmware) {
       runner.FS.mkdirTree("/media/fw");
-      runner.FS.mount(runner.FS.filesystems.WORKERFS, { files: [{ name: "Firmware-38.9.0.5", data: disk.firmware }] }, "/media/fw");
+      runner.FS.mount(runner.WORKERFS, { files: [{ name: "Firmware-38.9.0.5", data: disk.firmware }] }, "/media/fw");
       env.VDISK_FIRMWARE = "/media/fw/Firmware-38.9.0.5";
     }
     if (disk.staged && disk.staged.length) {

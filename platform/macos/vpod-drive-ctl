@@ -596,9 +596,10 @@ def ensure_reprise_runtime(disk: Path) -> None:
     a folder drive an extension is written only when it is missing or is still
     the copy seeded before, and one in Extensions.removed stays removed."""
     if os.environ.get("VPOD_STORE_BUILD") == "1":
-        # Store builds ship no extensions: the user's own reprise.bin is the
-        # only thing that goes onto the drive.
-        user_body = DATA_DIR / "fw" / "user-classic" / "reprise.bin"
+        # Regular store builds put the user's own reprise.bin on the drive;
+        # store Play (RepriseOS is the product) uses the bundled body.
+        user_body = (classic_body("reprise.bin") if store_play()
+                     else DATA_DIR / "fw" / "user-classic" / "reprise.bin")
         if not user_body.is_file():
             return
         if is_folder_mode(disk):
@@ -1051,6 +1052,12 @@ def cmd_unmount(disk: Path) -> dict:
             dmg.unlink(missing_ok=True)
         MOUNT_STATE_FILE.unlink(missing_ok=True)
     return {"ok": True, "was_mounted": True, **synced}
+
+
+def store_play() -> bool:
+    """vPod Play store build: RepriseOS is the product, so its bundled payload
+    boots without a user import (docs/BUNDLING.md store-play)."""
+    return store_build() and os.environ.get("VPOD_PLAY") == "1"
 
 
 def store_build() -> bool:
@@ -2120,7 +2127,7 @@ def cmd_prepare_guest(system: str, disk: Path) -> dict:
             return {"ok": True, "system": "reprise",
                     "label": "iPod Classic (stock Classic firmware)",
                     "body": str(body), "env": dict(base_env)}
-        if store_build() and not (DATA_DIR / "fw" / "user-classic" / "reprise.bin").is_file():
+        if store_build() and not store_play() and not (DATA_DIR / "fw" / "user-classic" / "reprise.bin").is_file():
             # Store builds keep the bundled Classic payload undisclosed: the
             # RepriseOS guest boots only with the user's own imported reprise.bin.
             raise RuntimeError(

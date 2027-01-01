@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 id = "play-launcher"
 name = "Play Launcher"
-description = "At boot, launches the game vPod Play staged in this extension's data folder, exactly as if it had been selected in Extras > Games, and reports game exit to the host. With no request file it does nothing, so the same extension image is inert inside a full vPod."
-version = "0.2.0"
+description = "vPod Play's launch and stop channel: reads the game vPod Play staged in this extension's data folder, stops the running game when the host asks, and reports launch, stop and game exit to the host. With no signal staged it does nothing, so the same extension image is inert inside a full vPod."
+version = "0.3.0"
 author = "vPod"
 license = "GPL-3.0-only"
 repository = "https://github.com/RepriseOS/repriseos"

@@ -13,8 +13,8 @@
 <header class="bar">
   <div class="wordmark">vPod<span class="tag">web</span></div>
   <nav class="xp-switch" aria-label="Experience">
-    <button data-xp="vpod" aria-pressed="true">vPod</button>
-    <button data-xp="play" aria-pressed="false">vPod Play</button>
+    <button data-xp="play" aria-pressed="true">vPod Play</button>
+    <button data-xp="vpod" aria-pressed="false">vPod</button>
   </nav>
   <div class="bar-right">
     <span class="lamp-status"><i class="lamp" id="lamp"></i><span id="statusText">off</span></span>
@@ -27,6 +27,11 @@
     </nav>
   </div>
 </header>
+
+<section id="transfer" class="transfer" hidden aria-live="polite">
+  <div class="transfer-row"><strong id="transferLabel">Downloading…</strong><span id="transferDetail"></span></div>
+  <div class="transfer-track"><div id="transferBar" class="transfer-bar"></div></div>
+</section>
 
 <main>
   <section class="stage">
@@ -56,10 +61,13 @@
         <label class="row">
           <span>System</span>
           <select id="system" aria-label="System">
-            <option value="reprise" selected>RepriseOS 0.5.5</option>
-            <option value="osos">iPod classic 2.0.5</option>
+            <option value="reprise" selected>iPod Classic</option>
+            <option value="rockbox">Rockbox 6G</option>
+            <option value="podbox">PodBox</option>
+            <option value="rockpod">RockPod</option>
           </select>
         </label>
+        <p class="note" id="systemNote">iPod Classic runs the RepriseOS engine. Rockbox builds are also available.</p>
         <label class="row">
           <span>Drive</span>
           <button id="assignDrive" class="ghost">Assign a folder…</button>
@@ -78,10 +86,10 @@
           <summary>More ways to bring a disk</summary>
           <label class="row"><span>Disk image</span><input type="file" id="diskImage" accept=".img,.bin,.iso,application/octet-stream" /></label>
           <label class="row"><span>Firmware partition</span><input type="file" id="fwPartition" accept=".bin,application/octet-stream" /></label>
-          <label class="row"><span>Firmware body</span><input type="file" id="firmwareFile" accept=".bin,application/octet-stream" /></label>
+          <label class="row"><span>Firmware file (.bin or .zip)</span><input type="file" id="firmwareFile" accept=".bin,.zip,application/octet-stream,application/zip" /></label>
         </details>
         <button id="bootBtn" class="primary">Power on</button>
-        <p class="note" id="xpNote">vPod boots the whole iPod. Switch to vPod Play for the game shelf.</p>
+        <p class="note" id="xpNote">vPod boots the whole iPod. Firmware and drive data stream with progress, speed and ETA.</p>
       </section>
     </div>
   </section>
@@ -90,7 +98,7 @@
     <header class="play-head">
       <div>
         <h2>Game shelf</h2>
-        <p id="shelfNote">Pick a game and it boots straight into it — no iPod chrome, the game first.</p>
+        <p id="shelfNote">Pick a game from the repository catalog and it boots straight into it — no folder needed.</p>
       </div>
       <button id="addMore" class="ghost">Add more…</button>
       <button id="installGame" class="ghost">Install game zip…</button>

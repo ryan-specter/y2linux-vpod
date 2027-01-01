@@ -29,14 +29,17 @@ const KEY_BY_BUTTON = { menu: KEY.menu, prev: KEY.prev, next: KEY.next, play: KE
 /* ---------- state ---------- */
 
 const state = {
-  experience: localStorage.getItem("vpod.xp") || "vpod",
+  experience: "play",
   drive: null,             /* {kind:"tree"|"image", label, files?, file?, totalBytes} */
   firmware: null,
   firmwareName: "",
+  firmwareSystem: "",
+  importedClassicFirmware: null, /* store builds: user's own RepriseOS .bin / 2.0.5 .zip */
   firmwarePicker: null,
   booted: false,
   booting: false,
   play: null,              /* the game Play launched */
+  virtualGames: [],        /* local ZIP games imported without a folder drive */
   games: [],
   catalog: { games: [], packages: [], metadata: {}, byId: {} },
   updating: false,
@@ -61,6 +64,115 @@ function logLine(text, error) {
 }
 
 function status(text) { $("statusText").textContent = text; }
+
+/* ---------- downloads: progress bar, speed and ETA ---------- */
+
+function fmtBytes(n) {
+  const v = Number(n) || 0;
+  if (v >= 1048576) return (v / 1048576).toFixed(v >= 10485760 ? 1 : 2) + " MB";
+  if (v >= 1024) return (v / 1024).toFixed(0) + " KB";
+  return v + " B";
+}
+function fmtRate(bps) { return fmtBytes(bps || 0) + "/s"; }
+function fmtEta(sec) {
+  if (!isFinite(sec) || sec < 0) return "—";
+  const s = Math.ceil(sec);
+  if (s < 60) return s + "s";
+  return Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
+}
+let transferGen = 0;
+let transferHideTimer = null;
+function transferShow(label) {
+  const box = $("transfer");
+  if (!box) return 0;
+  if (transferHideTimer) { clearTimeout(transferHideTimer); transferHideTimer = null; }
+  const gen = ++transferGen;
+  box.hidden = false;
+  box.classList.remove("error", "done");
+  $("transferLabel").textContent = label;
+  $("transferDetail").textContent = "starting…";
+  const bar = $("transferBar");
+  bar.style.width = "0%";
+  bar.classList.add("unknown");
+  return gen;
+}
+function transferUpdate(gen, label, loaded, total, started) {
+  if (gen !== transferGen || !$("transfer")) return;
+  const secs = Math.max((performance.now() - started) / 1000, 0.001);
+  const rate = loaded / secs;
+  const pct = total > 0 ? Math.min(100, (loaded / total) * 100) : 0;
+  const bar = $("transferBar");
+  bar.classList.toggle("unknown", !(total > 0));
+  bar.style.width = total > 0 ? pct.toFixed(1) + "%" : "35%";
+  $("transferDetail").textContent = `${fmtBytes(loaded)}${total > 0 ? " / " + fmtBytes(total) : ""} · ${fmtRate(rate)} · ETA ${total > 0 ? fmtEta((total - loaded) / rate) : "—"}`;
+}
+function transferDone(gen, label, bytes, started) {
+  if (gen !== transferGen || !$("transfer")) return;
+  const secs = Math.max((performance.now() - started) / 1000, 0.001);
+  const box = $("transfer");
+  const bar = $("transferBar");
+  bar.classList.remove("unknown");
+  bar.style.width = "100%";
+  box.classList.add("done");
+  $("transferDetail").textContent = `${fmtBytes(bytes)} · ${fmtRate(bytes / secs)} · done`;
+  const my = gen;
+  transferHideTimer = setTimeout(() => {
+    if (my === transferGen && $("transfer")) $("transfer").hidden = true;
+  }, 2200);
+}
+function transferFail(gen, label, message) {
+  if (gen !== transferGen || !$("transfer")) return;
+  const box = $("transfer");
+  box.hidden = false;
+  box.classList.add("error");
+  $("transferLabel").textContent = label;
+  $("transferDetail").textContent = "failed · " + message;
+}
+async function downloadBytes(url, label, expectedBytes = 0, opts = {}) {
+  const res = await fetch(url, opts.headers ? { headers: opts.headers } : undefined);
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const headerLen = Number(res.headers.get("content-length")) || 0;
+  const total = headerLen || Number(expectedBytes) || 0;
+  const minShow = opts.minShow === undefined ? 262144 : opts.minShow;
+  const show = opts.force === true || !total || total >= minShow;
+  const started = performance.now();
+  const gen = show ? transferShow(label) : 0;
+  try {
+    let bytes;
+    if (res.body && res.body.getReader) {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let loaded = 0, last = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        loaded += value.length;
+        const now = performance.now();
+        if (show && now - last >= 100) {
+          transferUpdate(gen, label, loaded, total, started);
+          last = now;
+        }
+      }
+      bytes = new Uint8Array(loaded);
+      let at = 0;
+      for (const c of chunks) { bytes.set(c, at); at += c.length; }
+      if (show) transferUpdate(gen, label, loaded, total, started);
+      if (opts.log !== false) {
+        const secs = Math.max((performance.now() - started) / 1000, 0.001);
+        logLine(`${label}: ${fmtBytes(bytes.length)} at ${fmtRate(bytes.length / secs)}`);
+      }
+      if (show) transferDone(gen, label, bytes.length, started);
+    } else {
+      bytes = new Uint8Array(await res.arrayBuffer());
+      if (show) transferDone(gen, label, bytes.length, started);
+    }
+    return bytes;
+  } catch (err) {
+    if (show) transferFail(gen, label, err.message || String(err));
+    throw err;
+  }
+}
 
 /* ---------- worker ---------- */
 
@@ -94,8 +206,12 @@ function onWorkerMessage(event) {
        * the same wake a real iPod needs — so a touch follows the boot (the
        * app stage parks about four seconds in; a retry covers a slow boot). */
       setTimeout(() => sendInput(KEY.routeSpeaker), 400);
+      /* The app stage parks until a finger and a button wake it (the same
+       * wake a real iPod needs): a touch, then a Menu press, then a retry
+       * when the panel has not come up yet. */
       setTimeout(() => sendInput([0x54]), 4600);
-      if (!frameMeter.times.length) setTimeout(() => sendInput([0x54]), 9000);
+      setTimeout(() => sendInput([0x4d, 0x6d]), 7600);
+      setTimeout(() => sendInput([0x54, 0x4d, 0x6d]), 10000);
       break;
     case "exited": {
       state.booting = false;
@@ -501,21 +617,70 @@ function fmtMB(bytes) { return (bytes / 1048576).toFixed(0) + " MB"; }
 const FIRMWARE_ALIAS = {
   reprise: "assets/firmware/reprise.bin",
   osos: "assets/firmware/osos.bin",
+  rockbox: "assets/firmware/rockbox.bin",
+  podbox: "assets/firmware/podbox.bin",
+  rockpod: "assets/firmware/rockpod.bin",
 };
 
-async function loadFirmware() {
-  const system = $("system").value;
-  if (state.firmware && (state.firmwareName === system || state.firmwareName.startsWith("picked:"))) return true;
-  if (STORE_BUILD) {
-    logLine("store build: choose a firmware file below (reprise.bin or osos.bin)", true);
+function firmwareLabel(system) {
+  switch (system) {
+    case "reprise": return STORE_BUILD ? "RepriseOS" : "iPod Classic";
+    case "rockbox": return "Rockbox 6G";
+    case "podbox": return "PodBox";
+    case "rockpod": return "RockPod";
+    default: return system;
+  }
+}
+
+function refreshSystemOptions(prefer) {
+  const sel = $("system");
+  if (!sel) return;
+  const prev = prefer || sel.value;
+  const choices = STORE_BUILD
+    ? [["rockbox", "Rockbox 6G"], ["podbox", "PodBox"], ["rockpod", "RockPod"]]
+    : [["reprise", "iPod Classic"], ["rockbox", "Rockbox 6G"], ["podbox", "PodBox"], ["rockpod", "RockPod"]];
+  if (STORE_BUILD && state.importedClassicFirmware) choices.push(["reprise", "RepriseOS"]);
+  sel.textContent = "";
+  for (const [value, label] of choices) {
+    const opt = document.createElement("option");
+    opt.value = value;
+    opt.textContent = label;
+    sel.append(opt);
+  }
+  if (choices.some(([v]) => v === prev)) sel.value = prev;
+  else sel.value = choices[0][0];
+  const note = $("systemNote");
+  if (note) note.textContent = STORE_BUILD
+    ? (state.importedClassicFirmware
+        ? "RepriseOS is unlocked by your imported firmware. Choose a Rockbox build or RepriseOS."
+        : "Choose a Rockbox build. Import your own RepriseOS .bin or 2.0.5 .zip below to unlock RepriseOS.")
+    : "iPod Classic runs the RepriseOS engine. Rockbox builds are also available.";
+}
+
+async function loadFirmware(systemOverride = null) {
+  const system = systemOverride || (($("system") && $("system").value) || "reprise");
+  if (STORE_BUILD && system === "reprise") {
+    if (state.importedClassicFirmware) {
+      state.firmware = state.importedClassicFirmware.bytes;
+      state.firmwareName = "reprise";
+      state.firmwareSystem = "reprise";
+      return true;
+    }
+    logLine("store build: import your own firmware file (RepriseOS .bin or 2.0.5 .zip) to unlock RepriseOS", true);
+    return false;
+  }
+  if (state.firmware && (state.firmwareName === system || state.firmwareSystem === system)) return true;
+  const path = FIRMWARE_ALIAS[system];
+  if (!path) {
+    logLine(`unknown system: ${system}`, true);
     return false;
   }
   try {
-    const res = await fetch(FIRMWARE_ALIAS[system]);
-    if (!res.ok) throw new Error("HTTP " + res.status);
-    state.firmware = new Uint8Array(await res.arrayBuffer());
+    state.firmware = await downloadBytes(path, `Firmware ${firmwareLabel(system)}`, 0, { force: true });
     state.firmwareName = system;
-    logLine(`firmware: ${system} body, ${fmtMB(state.firmware.length)} (bundled with this build)`);
+    state.firmwareSystem = system;
+    bundledBytes.set(path, state.firmware);
+    logLine(`firmware: ${firmwareLabel(system)}, ${fmtMB(state.firmware.length)}`);
     return true;
   } catch (err) {
     logLine(`no ${system} body bundled (${err.message}) — pick one below`, true);
@@ -524,9 +689,28 @@ async function loadFirmware() {
 }
 
 async function pickFirmware(file) {
-  state.firmware = new Uint8Array(await file.arrayBuffer());
-  state.firmwareName = "picked:" + file.name;
-  logLine(`firmware: ${file.name} (${fmtMB(file.size)})`);
+  try {
+    let bytes;
+    if (/\.zip$/i.test(file.name)) {
+      const entries = await unzip(new Uint8Array(await file.arrayBuffer()));
+      const bin = entries.find((e) => /(^|\/)osos\.bin$/i.test(e.name))
+        || entries.find((e) => /\.bin$/i.test(e.name));
+      if (!bin) throw new Error("the zip has no firmware .bin (look for osos.bin)");
+      bytes = bin.bytes;
+    } else {
+      bytes = new Uint8Array(await file.arrayBuffer());
+    }
+    if (!bytes.length) throw new Error("the firmware file is empty");
+    state.firmware = bytes;
+    state.firmwareName = "picked:" + file.name;
+    state.firmwareSystem = "reprise";
+    state.importedClassicFirmware = { bytes, name: file.name };
+    refreshSystemOptions("reprise");
+    logLine(`firmware: ${file.name} (${fmtMB(bytes.length)}) — ${firmwareLabel("reprise")} ready`);
+    status(firmwareLabel("reprise") + " firmware imported");
+  } catch (err) {
+    logLine("firmware import failed: " + err.message, true);
+  }
 }
 
 /* ---------- firmware partition for folder drives ---------- */
@@ -556,9 +740,7 @@ async function bundledFile(path) {
   if (!path || STORE_BUILD) return null;
   if (bundledBytes.has(path)) return bundledBytes.get(path);
   try {
-    const res = await fetch(path);
-    if (!res.ok) return null;
-    const bytes = new Uint8Array(await res.arrayBuffer());
+    const bytes = await downloadBytes(path, `Asset ${path.split("/").pop()}`, 0, { force: false, log: false });
     bundledBytes.set(path, bytes);
     return bytes;
   } catch { return null; }
@@ -575,47 +757,56 @@ async function loadPlayLauncher() {
 /* Sideload builds carry the canonical firmware and RepriseOS extensions. Stage
  * them into a folder drive when it does not already hold them, the same way a
  * native host seeds its drive. */
-async function bundledStaging() {
+async function bundledStaging(drive = state.drive, systemOverride = null) {
   await ensureBundled();
   await loadPlayLauncher();
-  if (STORE_BUILD || !bundledManifest || !state.drive || state.drive.kind !== "tree") return [];
+  if (STORE_BUILD || !bundledManifest || !drive || drive.kind !== "tree") return [];
   const staged = [];
-  const have = new Set(state.drive.files.map((f) => f.path));
-  const system = $("system").value;
-  const bodyPath = system === "reprise" ? "Reprise/Firmware/reprise.bin" : "Reprise/Firmware/osos.bin";
-  const bodySource = (bundledManifest.firmware || {})[system === "reprise" ? "reprise.bin" : "osos.bin"];
-  if (bodySource && !have.has(bodyPath)) {
-    const bytes = await bundledFile(bodySource);
-    if (bytes) staged.push({ volume: bodyPath, host: "fw/" + system + ".bin", bytes });
-  }
-  for (const id of bundledManifest.extensions || []) {
-    const path = `Reprise/Extensions/${id}.rvx`;
-    if (have.has(path)) continue;
-    const bytes = await bundledFile(`assets/extensions/${id}.rvx`);
-    if (bytes) staged.push({ volume: path, host: `ext/${id}.rvx`, bytes });
-  }
-  const launcherPath = "Reprise/Extensions/play-launcher.rvx";
-  if (PLAY_LAUNCHER_RVX && !have.has(launcherPath)) {
-    const path = (bundledManifest && bundledManifest.playLauncher) || "assets/extensions/play-launcher.rvx";
-    staged.push({ volume: launcherPath, host: "ext/play-launcher.rvx", bytes: PLAY_LAUNCHER_RVX });
+  const have = new Set(drive.files.map((f) => f.path));
+  const system = systemOverride || (($("system") && $("system").value) || "reprise");
+  if (system === "reprise") {
+    const bodyPath = "Reprise/Firmware/reprise.bin";
+    const bodySource = (bundledManifest.firmware || {})["reprise.bin"];
+    if (bodySource && !have.has(bodyPath)) {
+      const bytes = await bundledFile(bodySource);
+      if (bytes) staged.push({ volume: bodyPath, host: "fw/reprise.bin", bytes });
+    }
+    for (const id of bundledManifest.extensions || []) {
+      const path = `Reprise/Extensions/${id}.rvx`;
+      if (have.has(path)) continue;
+      const bytes = await bundledFile(`assets/extensions/${id}.rvx`);
+      if (bytes) staged.push({ volume: path, host: `ext/${id}.rvx`, bytes });
+    }
+    const launcherPath = "Reprise/Extensions/play-launcher.rvx";
+    if (PLAY_LAUNCHER_RVX && !have.has(launcherPath)) {
+      const path = (bundledManifest && bundledManifest.playLauncher) || "assets/extensions/play-launcher.rvx";
+      staged.push({ volume: launcherPath, host: "ext/play-launcher.rvx", bytes: PLAY_LAUNCHER_RVX });
+    }
   }
   return staged;
 }
 
-async function boot(mode) {
+function createVirtualDrive() {
+  return { kind: "tree", label: "vPod Play", virtual: true, files: [], totalBytes: 0,
+           handle: null, capacityMB: 4096, freeMB: 1024 };
+}
+
+async function boot(mode, driveOverride = null) {
   if (state.booting) return;
   if (state.booted) { logLine("already booted — stop the guest first"); return; }
-  if (!state.firmware && !(await loadFirmware())) return;
-  if (!state.drive) { logLine("assign a drive folder or pick a disk image first"); return; }
+  const system = mode === "play" ? "reprise" : (($("system") && $("system").value) || "reprise");
+  if (!(await loadFirmware(system))) return;
+  const drive = driveOverride || state.drive;
+  if (!drive) { logLine("assign a drive folder or pick a disk image first"); return; }
   state.booting = true;
   state.pendingBoot = mode === "play" ? mode : null;
   status("compiling the runner…");
   if (state.worker) state.worker.terminate();
   state.worker = spawnWorker();
-  const disk = { ...state.drive };
+  const disk = { ...drive };
   if (disk.kind === "tree") {
     disk.firmware = fwPartition;
-    const staged = await bundledStaging();
+    const staged = await bundledStaging(disk, system);
     if (mode === "play") staged.push(...playStaging());
     disk.staged = staged;
   }
@@ -656,26 +847,52 @@ async function refreshShelf() {
   const shelf = $("shelf");
   shelf.textContent = "";
   const games = [];
+  const seen = new Set();
   if (state.drive && state.drive.kind === "tree") {
     for (const f of state.drive.files) {
       if (!f.path.startsWith(GAMES_DIR + "/") || !f.path.endsWith("/Manifest.plist")) continue;
       const folder = f.path.slice(GAMES_DIR.length + 1, f.path.length - "/Manifest.plist".length);
       if (!folder || folder.includes("/")) continue;
-      games.push({ id: folder, folder, manifestHandle: f, drive: state.drive });
+      const g = { id: folder, folder, manifestHandle: f, drive: state.drive, installed: true };
+      await describeGame(g);
+      seen.add(folder.toLowerCase());
+      games.push(g);
     }
   }
-  await loadCatalog();
-  for (const g of games) {
+  for (const g of state.virtualGames || []) {
+    if (seen.has(String(g.id).toLowerCase())) continue;
     await describeGame(g);
-    shelf.append(await gameCard(g));
+    seen.add(String(g.id).toLowerCase());
+    games.push(g);
   }
+  await loadCatalog();
+  for (const item of catalogEntries()) {
+    const key = String(item.id).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    games.push({
+      id: item.id, folder: safeSegment(item.id), catalog: item,
+      name: item.name || item.id,
+      developer: item.developer || item.publisher || "",
+      publisher: item.publisher || "",
+      version: item.version || "",
+      released: item.released || "",
+      description: item.description || "",
+      icon: item.icon || "",
+      splash: item.splash || "",
+      source: item.source || "RepriseOS homebrew",
+      size: item.size || 0,
+      downloadUrl: item.url || "",
+    });
+  }
+  for (const g of games) shelf.append(await gameCard(g));
   if (!games.length) {
     if (STORE_BUILD) {
       shelf.append(hintCard("Store build — import a game zip",
-        "Assign a drive folder, then use Install game zip… with an unencrypted game .zip you own."));
+        "Use Install game zip… with an unencrypted game .zip you own — no drive folder is needed."));
     } else {
-      shelf.append(hintCard("No games on this drive",
-        "Games live in Reprise/Games on the drive. Assign a drive with games, or add some below."));
+      shelf.append(hintCard("No games available",
+        "The game catalog is empty on this build."));
     }
   }
   state.games = games;
@@ -707,7 +924,9 @@ async function describeGame(g) {
     g.executable = matchPlistKey(manifest, "ExecutablePath");
     g.artwork = matchPlistKey(manifest, "LaunchingArtwork");
   } catch { /* manifest unreadable: keep the folder name */ }
-  const metaEntry = state.drive.files.find((f) => f.path === `${GAMES_DIR}/${g.folder}/iTunesMetaData`);
+  const metaEntry = state.drive && state.drive.files
+    ? state.drive.files.find((f) => f.path === `${GAMES_DIR}/${g.folder}/iTunesMetaData`)
+    : null;
   if (metaEntry && core) {
     try {
       const meta = core.parseITunesMetaData(new Uint8Array(await metaEntry.file.arrayBuffer()));
@@ -790,7 +1009,7 @@ async function gameCard(g) {
   dev.className = "developer";
   dev.textContent = g.developer || g.publisher || g.source;
   const small = document.createElement("span");
-  small.textContent = [g.version && "v" + g.version, g.released, g.source].filter(Boolean).join(" · ");
+  small.textContent = [g.version && "v" + g.version, g.released, g.size && fmtBytes(g.size), g.source].filter(Boolean).join(" · ");
   meta.append(strong, dev, small);
   if (g.description) {
     const desc = document.createElement("p");
@@ -816,6 +1035,7 @@ async function artworkFor(g) {
   if (g.icon) return g.icon;
   try {
     const drive = state.drive;
+    if (!drive || !drive.files) throw new Error("no drive");
     const base = `${GAMES_DIR}/${g.folder}`;
     const candidates = ["iTunesArtwork", "iTunesArtwork.png", "iTunesArtwork.jpg", "icon.png", "artwork.png"];
     if (g.artwork) candidates.unshift(g.artwork);
@@ -835,6 +1055,7 @@ async function artworkFor(g) {
 async function splashFor(g) {
   if (g.splash) return g.splash;
   try {
+    if (!state.drive || !state.drive.files) throw new Error("no drive");
     const base = `${GAMES_DIR}/${g.folder}`;
     for (const wanted of ["splash.png", "splash.jpg", "iTunesArtwork.png"]) {
       const entry = state.drive.files.find((f) => f.path === `${base}/${wanted}`);
@@ -845,10 +1066,48 @@ async function splashFor(g) {
 }
 
 async function launch(g) {
-  logLine(`play: launching ${g.name} (${g.id}) — booting straight into it`);
-  $("leaveGame").hidden = false;
-  state.play = g;
-  await boot("play");
+  try {
+    if (state.booted || state.booting) {
+      logLine("play: a guest is already running — press Back to shelf first", true);
+      return;
+    }
+    let drive;
+    let known;
+    if (g.installed && state.drive && state.drive.kind === "tree" && state.drive.handle) {
+      drive = state.drive;
+      known = { id: g.id, name: g.name };
+    } else if (g.virtualZip) {
+      drive = createVirtualDrive();
+      const installed = await installZipBytes(g.virtualZip, g.id, g.name, drive);
+      known = { id: installed.id, name: installed.name };
+    } else {
+      const item = g.catalog || g;
+      if (!item.url) throw new Error("this game has no download URL");
+      if (!window.DecompressionStream) throw new Error("this browser cannot unzip games (needs DecompressionStream)");
+      status(`Downloading ${g.name}…`);
+      const bytes = await downloadBytes(item.url, `Game ${g.name}`, item.size || g.size || 0, { force: true });
+      if (bytes.length >= 40 && bytes.length < 512) {
+        const head = new TextDecoder().decode(bytes.subarray(0, Math.min(bytes.length, 200)));
+        if (head.startsWith("version https://git-lfs.github.com/spec/v1")) {
+          throw new Error("the catalog points at a Git LFS pointer; use a build with media URLs");
+        }
+      }
+      drive = createVirtualDrive();
+      const installed = await installZipBytes(bytes, item.id, item.name || g.name, drive);
+      known = { id: installed.id, name: installed.name };
+      logLine(`game ready: ${known.name} (${installed.id}) from ${g.source || "catalog"}`);
+    }
+    state.play = { id: known.id, name: known.name, source: g.source || "" };
+    $("leaveGame").hidden = false;
+    logLine(`play: launching ${known.name} (${known.id}) — booting straight into it`);
+    status(`Starting ${known.name}…`);
+    await boot("play", drive);
+  } catch (err) {
+    logLine("play failed: " + err.message, true);
+    status("Play failed");
+    state.booting = false;
+    state.pendingBoot = null;
+  }
 }
 
 /* ---------- Add More: combined catalog, local zip import and self-update ---------- */
@@ -875,10 +1134,6 @@ function catalogEntries() {
 async function addMore() {
   if (STORE_BUILD) {
     logLine("store build: online catalog downloads are off — use Install game zip…", true);
-    return;
-  }
-  if (!state.drive || state.drive.kind !== "tree" || !state.drive.handle) {
-    logLine("Add more needs an assigned drive folder (writable).", true);
     return;
   }
   await loadCatalog();
@@ -931,13 +1186,20 @@ async function renderCatalogList() {
       info.append(p);
     }
     const installed = have.has(`${GAMES_DIR}/${item.id}/manifest.plist`.toLowerCase());
+    const canInstall = state.drive && state.drive.kind === "tree" && state.drive.handle;
     const btn = document.createElement("button");
     btn.className = "ghost";
     btn.type = "button";
-    btn.textContent = installed ? "Reinstall" : "Install";
+    btn.textContent = installed && canInstall ? "Reinstall" : "Play";
     btn.disabled = !item.url;
     if (!item.url) btn.title = "No download URL in this catalog";
     btn.addEventListener("click", async () => {
+      if (!canInstall && !installed) {
+        closeCatalog();
+        await launch({ id: item.id, name: item.name, catalog: item, size: item.size,
+                       downloadUrl: item.url, source: item.source || "catalog" });
+        return;
+      }
       btn.disabled = true;
       btn.textContent = "Installing…";
       try { await installCatalogItem(item); btn.textContent = "Installed"; }
@@ -952,9 +1214,7 @@ async function installCatalogItem(item) {
   if (!state.drive || state.drive.kind !== "tree" || !state.drive.handle) throw new Error("Assign a writable folder drive first.");
   if (!item.url) throw new Error("This catalog entry has no download URL.");
   logLine(`installing ${item.name || item.id} (${fmtMB(item.size || 0)}) from ${item.url}`);
-  const res = await fetch(item.url);
-  if (!res.ok) throw new Error("download failed: HTTP " + res.status);
-  const bytes = new Uint8Array(await res.arrayBuffer());
+  const bytes = await downloadBytes(item.url, `Game ${item.name || item.id}`, item.size || 0, { force: true });
   if (bytes.length < 64 || new TextDecoder().decode(bytes.subarray(0, 64)).startsWith("version https://git-lfs")) {
     throw new Error("the repository returned a Git LFS pointer, not the game zip");
   }
@@ -968,17 +1228,34 @@ async function installCatalogItem(item) {
 
 async function installLocalGame(file) {
   try {
-    if (!state.drive || state.drive.kind !== "tree" || !state.drive.handle) {
-      throw new Error("Assign a folder drive first so the game can be written to Reprise/Games.");
-    }
     if (/\.ipg$/i.test(file.name)) {
       throw new Error("Encrypted .ipg bundles cannot be decrypted in the browser. Choose an unencrypted game .zip.");
     }
     if (!/\.zip$/i.test(file.name)) throw new Error("Choose a game .zip file.");
+    if (!window.DecompressionStream) throw new Error("This browser cannot unzip: DecompressionStream is missing.");
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const installed = await installZipBytes(bytes, file.name.replace(/\.zip$/i, ""), file.name);
-    logLine(`installed ${installed.name} (${installed.id}) from ${file.name} — refresh the shelf to see it`);
-    status("Installed " + installed.name);
+    const fallbackId = file.name.replace(/\.zip$/i, "");
+    if (state.drive && state.drive.kind === "tree" && state.drive.handle) {
+      const installed = await installZipBytes(bytes, fallbackId, file.name);
+      logLine(`installed ${installed.name} (${installed.id}) from ${file.name} — refresh the shelf to see it`);
+      status("Installed " + installed.name);
+      await refreshShelf();
+      return;
+    }
+    // No folder assigned: keep the game in memory and boot it from a virtual drive.
+    const temp = createVirtualDrive();
+    const installed = await installZipBytes(bytes, fallbackId, file.name, temp);
+    const manifest = temp.files.find((f) => f.path === `${GAMES_DIR}/${installed.id}/Manifest.plist`);
+    const descriptor = {
+      id: installed.id, folder: installed.id, name: installed.name, source: "Local game zip",
+      virtualZip: bytes,
+      manifestHandle: { getFile: async () => (manifest ? manifest.file : new File([], "Manifest.plist")) },
+    };
+    state.virtualGames = (state.virtualGames || []).filter((g) => g.id !== descriptor.id);
+    state.virtualGames.push(descriptor);
+    await describeGame(descriptor);
+    logLine(`imported ${descriptor.name} (${descriptor.id}) from ${file.name} — ready to play`);
+    status("Imported " + descriptor.name);
     await refreshShelf();
   } catch (err) {
     logLine("install failed: " + err.message, true);
@@ -1030,6 +1307,20 @@ function safeSegment(value) {
 async function writeDrivePath(path, bytes, drive) {
   const parts = String(path).replace(/\\/g, "/").split("/").filter(Boolean);
   if (!parts.length) throw new Error("empty drive path");
+  if (!drive.handle) {
+    if (drive.kind === "tree") {
+      const full = parts.join("/");
+      const name = parts[parts.length - 1];
+      const file = new File([bytes], name, { type: "application/octet-stream" });
+      drive.files = (drive.files || []).filter((f) => f.path !== full);
+      drive.files.push({ path: full, file, size: file.size });
+      drive.totalBytes = (drive.totalBytes || 0) + file.size;
+      return;
+    }
+    if (!drive.file) throw new Error("this drive cannot be written");
+    await writeVolumeFile(drive.file, parts, bytes);
+    return;
+  }
   let dir = drive.handle;
   for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
   const fh = await dir.getFileHandle(parts[parts.length - 1], { create: true });
@@ -1045,7 +1336,9 @@ async function writeDrivePath(path, bytes, drive) {
 /* Write a game zip into the drive. A click-wheel zip with Manifest.plist at
  * its root becomes Reprise/Games/<GUID>; a RepriseOS homebrew zip that already
  * carries Reprise/... paths is written at the drive root. */
-async function installZipBytes(bytes, fallbackId, displayName) {
+async function installZipBytes(bytes, fallbackId, displayName, drive = null) {
+  const target = drive || state.drive;
+  if (!target) throw new Error("no drive assigned");
   const entries = (await unzip(bytes)).filter((e) => !e.name.endsWith("/"));
   if (!entries.length) throw new Error("the zip is empty");
   const safe = entries.map((e) => ({ name: core.safeZipPath(e.name), bytes: e.bytes }));
@@ -1087,7 +1380,7 @@ async function installZipBytes(bytes, fallbackId, displayName) {
     if (entry.name === "Manifest.plist" && manifestEntry && manifestText) {
       data = new TextEncoder().encode(sanitizeClickwheelManifest(manifestText));
     }
-    await writeDrivePath(path, data, state.drive);
+    await writeDrivePath(path, data, target);
   }
   return { id, name };
 }
@@ -1130,9 +1423,7 @@ async function updateRepriseAndExtensions() {
     const plan = core.pickRepriseUpdate(release);
     tag = plan.tag;
     logLine(`update: RepriseOS ${tag}`);
-    const bundleRes = await fetch(plan.bundleUrl);
-    if (!bundleRes.ok) throw new Error("RepriseOS bundle download failed (HTTP " + bundleRes.status + ")");
-    const bundleBytes = new Uint8Array(await bundleRes.arrayBuffer());
+    const bundleBytes = await downloadBytes(plan.bundleUrl, `RepriseOS ${tag} bundle`, 0, { force: true });
     let sumsText = "";
     if (plan.sumsUrl) {
       const sumsRes = await fetch(plan.sumsUrl);
@@ -1202,9 +1493,7 @@ async function updateRepriseAndExtensions() {
         const pkg = core.pickOwnExtension(entry, base);
         if (!pkg || EXCLUDED_EXTENSIONS.includes(pkg.id.toLowerCase())) continue;
         if (installedExt.size && !installedExt.has(pkg.id.toLowerCase())) continue;
-        const dl = await fetch(pkg.url);
-        if (!dl.ok) throw new Error(`${kind} extension ${pkg.id} download failed (HTTP ${dl.status})`);
-        const bytes = new Uint8Array(await dl.arrayBuffer());
+        const bytes = await downloadBytes(pkg.url, `${kind} extension ${pkg.id}`, 0, { force: true });
         if (pkg.sha256) {
           const got = await core.sha256Hex(bytes);
           if (!got || got !== pkg.sha256) throw new Error(`${kind} extension ${pkg.id} failed SHA-256`);
@@ -1221,9 +1510,8 @@ async function updateRepriseAndExtensions() {
     const ownBase = "https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main/repriseOS-extensions/packages";
     ownCount = await updateFromCatalog(ownBase, "vPod");
     if (plan.bodyUrl && !bodyFromRecipe) {
-      const bodyRes = await fetch(plan.bodyUrl);
-      if (!bodyRes.ok) throw new Error("RepriseOS body download failed (HTTP " + bodyRes.status + ")");
-      await writeDrivePath("Reprise/Firmware/reprise.bin", new Uint8Array(await bodyRes.arrayBuffer()), state.drive);
+      const bodyBytes = await downloadBytes(plan.bodyUrl, "RepriseOS body", 0, { force: true });
+      await writeDrivePath("Reprise/Firmware/reprise.bin", bodyBytes, state.drive);
       bodyNote = "reprise.bin updated";
     } else if (bodyFromRecipe) {
       await writeDrivePath("Reprise/Firmware/reprise.bin", bodyFromRecipe, state.drive);
@@ -1293,7 +1581,7 @@ function showExperience(xp) {
   document.body.classList.toggle("play", xp === "play");
   $("xpNote").textContent = xp === "play"
     ? "vPod Play boots a game straight away — pick one below. The full iPod is the other tab."
-    : "vPod boots the whole iPod. Switch to vPod Play for the game shelf.";
+    : "vPod boots the whole iPod. Firmware and drive data stream with progress, speed and ETA.";
   for (const el of document.querySelectorAll(".xp-switch button"))
     el.setAttribute("aria-pressed", String(el.dataset.xp === xp));
 }
@@ -1325,7 +1613,11 @@ function wire() {
   });
   $("diskImage").addEventListener("change", (e) => e.target.files[0] && pickImage(e.target.files[0]));
   $("fwPartition").addEventListener("change", (e) => e.target.files[0] && pickFwPartition(e.target.files[0]));
-  $("firmwareFile").addEventListener("change", (e) => e.target.files[0] && pickFirmware(e.target.files[0]));
+  $("firmwareFile").addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    if (file) pickFirmware(file);
+    e.target.value = "";
+  });
   $("bootBtn").addEventListener("click", () => boot("vpod"));
   $("addMore").addEventListener("click", addMore);
   $("leaveGame").addEventListener("click", leaveGame);
@@ -1352,6 +1644,12 @@ function wire() {
   }
   document.querySelectorAll(".xp-switch button").forEach((el) =>
     el.addEventListener("click", () => showExperience(el.dataset.xp)));
+  refreshSystemOptions(STORE_BUILD ? "rockbox" : "reprise");
+  if (!STORE_BUILD) {
+    loadCatalog();
+    loadPlayLauncher();
+  }
+  refreshShelf();
   showExperience(state.experience);
 }
 

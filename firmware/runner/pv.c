@@ -369,6 +369,10 @@ int pv_init(void) {
      * and emulates the function in the handler — so the page is only the
      * shadow words. A plain allocation plays it; the guest address stays
      * virtual and the stub layout stays byte-identical. */
+    /* A/B switch while the web boot is being tuned: VPOD_WEB_PV=0 runs the
+     * unpatched image (as a native build without the pv page does). */
+    const char *e = getenv("VPOD_WEB_PV");
+    if (e && !atoi(e)) return -1;
     g_page = calloc(1, PV_SIZE);
     if (!g_page) return -1;
 #else
