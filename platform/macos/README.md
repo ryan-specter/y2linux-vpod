@@ -93,79 +93,60 @@ fascia over the guest's live `IPF1`/`IPE1` stream.
   (`AppleMultitouchTrackpadHIDEventDriver` / `AppleMultitouchDevice`;
   `ActuateDetents = 1` marks Force Touch) and regular HID mice (Generic
   Desktop mouse interfaces that are not the internal SPI trackpad/keyboard).
-  On a Mac with a supported trackpad, clicking inside the iPod body captures
-  the trackpad QEMU-style: the top-bar pill becomes **Press any key to
-  release**, and the trackpad drives the wheel (drag in a circle to turn it,
-  click Select/Menu/Next/Play/Pause/Prev, two or more fingers press the
-  buttons under them as a combo, press-and-hold holds the button down).
-  - **Trackpad only**: the pointer is locked and hidden, and restored on
-    release.
-  - **Mouse + trackpad connected**: the cursor stays visible and free for the
-    desktop. The mouse keeps full pointer control and clicks (a mouse click in
-    the iPod body stays an ordinary click; a mouse right-click opens the Quick
-    Menu); trackpad fingers drive the wheel and only freeze the pointer while
-    fingers are down, so lifting them hands the cursor back to the mouse. A
-    local `.gesture` monitor forwards every trackpad gesture event vPod
-    receives to the wheel, so touches the system delivers to vPod still drive
-    the wheel when the pointer has left the vPod window. The pointer freeze
-    refreshes on each touch and lifts 0.35 s after the last finger activity
-    even if fingers rest on the pad, so resting fingers never hold the cursor
-    away from the mouse.
-  - **Sticky mouse detection and reactive hand-back**: the IOKit probe can
-    miss a mouse whose USB receiver is asleep or whose Bluetooth link is not
-    connected yet (seen on this MacBook Air: `mice 0` while the Logitech
-    receiver slept). Once a mouse has been seen, capture stays in
-    shared-cursor mode, the probe is re-run when a capture starts, and if a
-    real mouse event (pointer move, click, drag) arrives during a
-    hidden-cursor trackpad capture, vPod immediately re-associates and unhides
-    the pointer, restores its pre-capture position, and keeps the trackpad
-    captured with the cursor shared. Touch-subtype mouse events (AppKit's
-    copies of trackpad touches) never trigger this.
-  - **Release**: any key (Esc), right-click for Mouse Lock, **15 s without
-    trackpad input or mouse input into vPod** (auto-release, so a forgotten
-    capture never lingers), or when vPod loses focus (switching apps with a
-    hidden cursor never strands it; a reserved trackpad is the exception and
-    stays captured). A fresh click recaptures.
-  - **Reserve the trackpad for vPod (background)**: on macOS, trackpad touches
-    and scrolls are delivered only to the focused app, and no API gives a
-    background app another app's trackpad input without **Accessibility**
-    (an event tap receives zero events when the process is not trusted —
-    verified on this Mac; there is no permission-free background path). With
-    this mode on and Accessibility granted, vPod installs an active HID-level
-    event tap that swallows trackpad-generated events (indirect-touch gesture
-    events, touch-subtype pointer events, and continuous trackpad scrolls
-    while fingers are down) and feeds them to the wheel, while real mouse
-    events and the keyboard pass through to whichever app is focused. The
-    pointer is never warped, disassociated or hidden, focus loss does not
-    release the reservation, the top-bar pill reads **Press Esc to release**,
-    Esc is swallowed globally to release (other keys keep reaching the focused
-    app), and the 15 s idle auto-release still applies. The setting
-    (`vpod.reserveTrackpad`) defaults on where Accessibility is already
-    granted; otherwise it defaults off and enabling it (Settings popover,
-    Device menu, Quick Menu) asks macOS for Accessibility and explains the
-    System Settings › Privacy & Security › Accessibility path. Without
-    Accessibility, trackpad capture keeps working while vPod is the active
-    app only. Verified live on this MacBook Air: the tap installed from a
-    trusted launch, trackpad-subtype events were swallowed and real-mouse
-    events passed through while Finder was focused, and Esc released the tap;
-    forwarding of a physical two-finger gesture was not exercised on hardware
-    (the swallow/pass rule is unit-tested). On Windows the same mode maps to
-    Precision Touchpad HID collections read through Raw Input (`WM_INPUT`,
-    no permission prompt) plus a low-level mouse hook to swallow
-    touchpad-generated pointer events; on Linux it maps to the touchpad's
-    evdev node (`/dev/input/event*`, usually via an input-group/udev rule)
-    with `EVIOCGRAB`/uinput filtering, noting Wayland compositors restrict
-    global grabs. Details in the VPOD-12 comms design note.
-  Mouse clicks never capture the pointer by default.
+  On a Mac with a supported trackpad, clicking the **Click Wheel itself**
+  captures the trackpad QEMU-style: the trackpad drives the wheel (drag in a
+  circle to turn it, click Select/Menu/Next/Play/Pause/Prev, two or more
+  fingers press the buttons under them as a combo, press-and-hold holds the
+  button down) and trackpad input never moves the cursor. Clicks and drags on
+  the rest of the window — the iPod body, bezel and screen — do not capture:
+  they stay normal window interactions, so dragging the liquid-glass chassis
+  moves the window (and a click on the screen while off or mounted still does
+  its recovery action).
+  - **With Accessibility granted (trackpad lock, mouse stays free)**: the
+    capture installs an active HID-level event tap that swallows
+    trackpad-generated events — indirect-touch gesture events, touch-subtype
+    mouse moves/clicks/drags (`NSEventSubtypeTouch`, measured on macOS 27.2
+    for real trackpad moves and clicks) and continuous trackpad scrolls
+    while fingers are down — and routes them to the wheel. The cursor is
+    never warped, disassociated or hidden; real Bluetooth/USB mouse events
+    and the keyboard pass through to whichever app is focused, so the mouse
+    keeps full control of the cursor across macOS and its apps while the
+    trackpad drives only the iPod wheel. Focus loss does not release the
+    lock; the top-bar pill reads **Press Esc to release**; Esc is swallowed
+    globally to release (other keys keep reaching the focused app); the 15 s
+    idle auto-release still applies. Verified live on this MacBook Air: after
+    a wheel click the tap swallowed subtype-3 trackpad moves while subtype-0
+    real-mouse moves passed (downstream session-level tap log), with Finder
+    focused too, and Esc released it.
+  - **Without Accessibility**: trackpad capture falls back to exclusive
+    capture — the pointer is warped to the wheel, disassociated and hidden —
+    so trackpad input still cannot move the cursor (the mouse cannot move it
+    either while captured); the pill reads **Press any key to release**, any
+    key releases, and focus loss releases and restores the cursor. A
+    user-initiated capture (a wheel click or Cmd+T) calls macOS's Accessibility
+    prompt and shows a sheet explaining that allowing vPod in System
+    Settings › Privacy & Security › Accessibility keeps the mouse free while
+    the trackpad drives the wheel; the Settings popover shows the same state
+    with a **Grant Accessibility for Mouse + Trackpad…** button. There is no
+    permission-free way on macOS to stop trackpad input moving the cursor
+    while the mouse keeps it (an untrusted event tap receives zero events —
+    verified on this Mac).
+  - **Release**: Esc (trackpad lock) or any key (exclusive capture and Mouse
+    Lock), right-click for Mouse Lock, **15 s without trackpad input or mouse
+    input into vPod** (auto-release, so a forgotten capture never lingers),
+    or when vPod loses focus in exclusive capture (a hidden cursor is never
+    stranded; the trackpad lock tap survives focus loss by design). A fresh
+    wheel click recaptures.
   **Capture Trackpad on Click** (Device menu, Quick Menu, Settings popover) is
   the persisted opt-out (`vpod.trackpadWheelMode`); it defaults on for every
   Mac with a supported trackpad except **MacBook Neo** (`hw.model Mac17,5`),
   where it is off by default but selectable. **Mouse Lock on Click** (opt-in,
-  `vpod.mouseLock`) captures a regular mouse instead: moving it moves a virtual
-  finger around the wheel, click presses the button under it, and any key or
-  right-click releases. Magic Mouse has no indirect touches, so it is treated
-  as a mouse (use Mouse Lock or the normal pointer). Device > Trackpad Wheel
-  Mode (Cmd+T) still captures the trackpad on demand.
+  `vpod.mouseLock`) captures a regular mouse instead, also only from a click
+  on the Click Wheel: moving it moves a virtual finger around the wheel, click
+  presses the button under it, and any key or right-click releases. Magic
+  Mouse has no indirect touches, so it is treated as a mouse (use Mouse Lock
+  or the normal pointer). Device > Trackpad Wheel Mode (Cmd+T) still captures
+  the trackpad on demand.
 - **Direct touch (touchscreen MacBook Pro, Sidecar on macOS 27)**: direct
   touches arrive only through gesture recognizers, so the iPod body hosts
   `VpodDirectTouchWheelRecognizer` (`allowedTouchTypes = [.direct]`). Touching
@@ -225,8 +206,9 @@ Release builds ship alongside Iridium Full releases on
   Haptics fire exclusively from guest piezo `FRAMEOUT_EVENT_CLICK` events (no
   local synthetic ticks), so list ends, Cover Flow, games, and keyboard bounds
   stay quiet when the guest stops clicking.
-- **Trackpad Wheel Mode**: on a Mac with a supported trackpad, click inside
-  the iPod body and the trackpad is captured at once: move one finger in a
+- **Trackpad Wheel Mode**: on a Mac with a supported trackpad, click the
+  Click Wheel (the ring or centre; the body, bezel and screen stay window
+  drag/click surfaces) and the trackpad is captured: move one finger in a
   circle to turn the wheel, click to press the button under it (press-and-hold
   holds it down). Once a finger is scrolling, crossing the center Select zone
   keeps turning the wheel; a tap or click that starts on the center still
@@ -234,20 +216,17 @@ Release builds ship alongside Iridium Full releases on
   multitouch trackpads (default on except MacBook Neo; the setting is always
   available). A multi-finger click presses the buttons under all fingers
   together on both kinds of trackpad, so three fingers on three button spots
-  and a click hold all three buttons. With a mouse connected the cursor stays visible and free for
-  the desktop: the mouse moves and clicks normally while the trackpad turns
-  the wheel, and trackpad fingers only freeze the pointer while they are down
-  (trackpad-only Macs keep the QEMU-style hidden cursor; a real mouse event
-  during that hidden-cursor capture hands the cursor back at once). Capture
-  releases on any key (`Esc`), after 15 s with no trackpad input and no mouse
-  input into vPod, or when vPod loses focus; a fresh click recaptures. Device
-  > Trackpad Wheel Mode (`Cmd+T`) captures the trackpad on demand; turn
-  **Capture Trackpad on Click** off to stop clicks from capturing (MacBook
-  Neo is off by default). **Mouse Lock on Click** captures a regular mouse the
-  same way; any key or right-click releases it. **Reserve the Trackpad for
-  vPod (background)** (Accessibility) keeps the trackpad on vPod while other
-  apps stay focused: mouse and keyboard stay free, the cursor is never
-  hidden, and Esc releases.
+  and a click hold all three buttons. With Accessibility granted the trackpad
+  drives only the wheel and never moves the cursor while a Bluetooth/USB mouse
+  keeps moving the cursor across macOS and its apps (press Esc to release);
+  without Accessibility the capture locks and hides the cursor (press any
+  key). Capture releases on Esc (trackpad lock) or any key (exclusive capture
+  and Mouse Lock), after 15 s with no trackpad input and no mouse input into
+  vPod, or when vPod loses focus (exclusive capture only); a fresh wheel click
+  recaptures. Device > Trackpad Wheel Mode (`Cmd+T`) captures the trackpad on
+  demand; turn **Capture Trackpad on Click** off to stop clicks from capturing
+  (MacBook Neo is off by default). **Mouse Lock on Click** captures a regular
+  mouse the same way; any key or right-click releases it.
 - **Button combos in Trackpad Wheel Mode**: put two or more fingers on the
   trackpad and press it down. Each finger holds the button under it: middle
   is Select, top Menu, bottom Play/Pause, left Prev, right Next. For Menu +

@@ -1303,6 +1303,7 @@ final class VpodPlayController: NSObject {
 
     private func startLaunchNavigation() {
         guard navTimer == nil, let id = requestedId else { return }
+        navGeneration = launchGeneration
         navPhase = 0
         navListOffset = 0
         navRowBeforeMove = nil
@@ -1319,6 +1320,10 @@ final class VpodPlayController: NSObject {
         navTimer?.invalidate()
         navTimer = nil
     }
+
+    /// The launch generation the running navigation belongs to; a stop, a
+    /// change of game or an exit bumps the generation and cancels the keys.
+    private var navGeneration = 0
 
     /// (selected row, band height) of the Classic list on screen; nil when the
     /// frame has no selection bar (boot splash, game frame, loading screen).
@@ -1361,7 +1366,7 @@ final class VpodPlayController: NSObject {
     }
 
     private func navTick() {
-        guard requestedId != nil else { stopLaunchNavigation(); return }
+        guard navGeneration == launchGeneration, requestedId != nil else { stopLaunchNavigation(); return }
         let navNow = Date()
         guard navNow >= navWaitUntil else { return }
         // Prefer a fresh frame, but do not wedge on a guest that has gone

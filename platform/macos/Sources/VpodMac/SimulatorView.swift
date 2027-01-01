@@ -64,9 +64,9 @@ struct HostInputCapabilities: Equatable {
     /// Click-to-capture Trackpad Wheel Mode defaults on for every Mac with a
     /// supported multitouch trackpad, except MacBook Neo where it stays opt-in.
     var trackpadCaptureDefault: Bool { hasTrackpad && !isMacBookNeo }
-    /// Trackpad capture hides and locks the pointer only on a trackpad-only
-    /// Mac. With a mouse connected the cursor stays free for the desktop and
-    /// only the trackpad drives the wheel.
+    /// Capability summary hint: a trackpad-only Mac has no mouse to move the
+    /// cursor, so trackpad capture locks it; with a mouse connected the lock
+    /// tap keeps the cursor free (see TrackpadReservation).
     var hidesCursorForTrackpadCapture: Bool { !hasMouse }
 
     /// Human-readable hardware line for the Settings popover.
@@ -660,6 +660,13 @@ final class IPodHardwareView: NSView {
     /// True while capture has warped, disassociated and hidden the pointer
     /// (no Accessibility, or Mouse Lock).
     private(set) var cursorCapturedExclusive = false
+    /// True while the trackpad lock has hidden the pointer because the mouse
+    /// is idle (the cursor returns when a real mouse moves or the lock ends).
+    private(set) var cursorHiddenByLock = false
+    private var lastLockMouseActivity: TimeInterval = 0
+    /// How long a mouse move keeps the cursor visible under the lock before
+    /// trackpad activity hides it again.
+    var lockCursorHideDelay: TimeInterval = 0.25
     /// True while the local any-key release monitor is installed (exclusive
     /// capture and Mouse Lock; the tap handles Esc in trackpad lock mode).
     var hasKeyMonitor: Bool { trackpadKeyMonitor != nil }
@@ -709,13 +716,16 @@ final class IPodHardwareView: NSView {
     private var trackpadRoles: [AnyHashable: TrackpadRole] = [:]
     private var trackpadOrder: [AnyHashable] = []
     private var trackpadRingFinger: AnyHashable?
+    /// Sector under the ring finger's angle (kept for scroll continuity even
+    /// while the finger is inside the Select zone).
     private var trackpadRingSector = 0
+    /// Button under the ring finger: 0 (Select) inside the Select zone,
+    /// otherwise the sector at its angle. Rolling a pressed ring finger into
+    /// the Select zone clicks Select like any other button.
+    private var trackpadRingButton = 0
     private var trackpadFingerHits: [AnyHashable: TrackpadWheelHit] = [:]
     /// True while a trackpad click (mouse down) is held.
     private var trackpadClickActive = false
-    /// True while the held click is macOS's two-finger right click (combo):
-    /// its buttons stay held through finger drift until the right click ends.
-    private var trackpadComboActive = false
     /// Wheel buttons whose down key the trackpad sent and not yet released.
     private var trackpadPressed: [Int: TimeInterval] = [:]
     /// Buttons the current click owns (released on click-up or last finger lift).
@@ -1153,29 +1163,30 @@ final class IPodHardwareView: NSView {
         return delay
     }
 
-    /// Buttons the fingers press right now: every button finger's button, or
-    /// the ring finger's sector when it is the only finger down. A second
-    /// finger clicking Select does not also press the sector under the
-    /// circling finger.
+    /// Buttons the fingers press right now: every finger down presses the
+    /// button under it, the ring finger included (Select once it has rolled
+    /// into the Select zone). Rolling a pressed finger across buttons
+    /// releases the old button and presses the new one; a button several
+    /// fingers share is pressed once.
     private func trackpadTargetButtons() -> Set<Int> {
-        let buttonFingers = trackpadOrder.filter { trackpadRoles[$0] == .button }
-        if !buttonFingers.isEmpty {
-            var buttons = Set<Int>()
-            for id in buttonFingers {
-                if let hit = trackpadFingerHits[id] { buttons.insert(trackpadButton(at: hit)) }
+        var buttons = Set<Int>()
+        for id in trackpadOrder {
+            if id == trackpadRingFinger {
+                buttons.insert(trackpadRingButton)
+            } else if let hit = trackpadFingerHits[id] {
+                buttons.insert(trackpadButton(at: hit))
             }
-            return buttons
         }
-        if trackpadRingFinger != nil && trackpadRingSector != 0 { return [trackpadRingSector] }
-        return []
+        return buttons
     }
 
     /// While a click is held, keep the held buttons in line with the fingers:
     /// an extra finger landing adds its button, a lifting finger drops its
-    /// button, and a pressed finger rolling onto another sector releases the
-    /// old button and presses the new one (each edge clicks in the guest).
+    /// button, and a pressed finger rolling onto another button (including
+    /// Select) releases the old button and presses the new one (each edge
+    /// clicks in the guest).
     private func syncTrackpadClickButtons() {
-        guard trackpadClickActive, !trackpadComboActive else { return }
+        guard trackpadClickActive else { return }
         let target = trackpadTargetButtons()
         for b in trackpadClickButtons.subtracting(target).sorted() { releaseTrackpadButton(b) }
         for b in target.subtracting(trackpadClickButtons).sorted() { pressTrackpadButton(b) }
@@ -1200,34 +1211,21 @@ final class IPodHardwareView: NSView {
         trackpadTouchMoved = true // a press is not also a lift tap
         if trackpadClickActive { syncTrackpadClickButtons(); return }
         trackpadClickActive = true
-        trackpadComboActive = false
         trackpadClickButtons = []
         syncTrackpadClickButtons()
         bumpTrackpadOverlay()
         markSurfaceDirty()
     }
 
-    /// A right click is macOS's two-finger press: press the button under every
-    /// finger down and hold them through finger drift until the right click
-    /// ends or the last finger lifts. A single-finger right click is ignored.
+    /// A right click is macOS's two-finger press: the same per-finger click
+    /// as a left click (every finger presses the button under it and rolling
+    /// clicks the buttons it rolls across) with a two-finger minimum. A
+    /// single-finger right click is ignored.
     @discardableResult
     private func trackpadRightClickDown() -> Bool {
-        guard bridge.isRunning, !bridge.isHoldOn, trackpadFingerCount >= 2 else { return false }
-        trackpadTouchMoved = true // a press is not also a lift tap
-        if trackpadClickActive { trackpadClickUp() }
-        trackpadClickActive = true
-        trackpadComboActive = true
-        trackpadClickButtons = []
-        var buttons = Set<Int>()
-        for id in trackpadOrder {
-            if let hit = trackpadFingerHits[id] { buttons.insert(trackpadButton(at: hit)) }
-        }
-        for b in buttons.sorted() { pressTrackpadButton(b) }
-        trackpadClickButtons = buttons
-        syncTrackpadHighlight()
-        bumpTrackpadOverlay()
-        markSurfaceDirty()
-        return true
+        guard trackpadFingerCount >= 2 else { return false }
+        trackpadClickDown()
+        return trackpadClickActive
     }
 
     /// A click up: release every button the click held, keeping sorted order
@@ -1235,7 +1233,6 @@ final class IPodHardwareView: NSView {
     private func trackpadClickUp() {
         guard trackpadClickActive else { return }
         trackpadClickActive = false
-        trackpadComboActive = false
         var delay: TimeInterval = 0
         for b in trackpadClickButtons.sorted() {
             delay = max(delay, releaseTrackpadButton(b, notBefore: delay))
@@ -1249,7 +1246,6 @@ final class IPodHardwareView: NSView {
     /// (capture lost, guest stopped, hold switch, cancel).
     private func cancelTrackpadInput() {
         trackpadClickActive = false
-        trackpadComboActive = false
         trackpadClickButtons = []
         for b in trackpadPressed.keys.sorted() {
             trackpadPressed[b] = nil
@@ -1266,6 +1262,7 @@ final class IPodHardwareView: NSView {
         trackpadOrder.removeAll()
         trackpadRingFinger = nil
         trackpadRingSector = 0
+        trackpadRingButton = 0
         trackpadFingerHits.removeAll()
         trackpadTouchID = nil
         trackpadLastAngle = nil
@@ -1683,6 +1680,7 @@ final class IPodHardwareView: NSView {
         reservation?.stop()
         reservation = nil
         reservedCaptureActive = false
+        showCursorForLock("lock released")
         if cursorCapturedExclusive {
             guard performPointerAction(.associate(true)) else {
                 NSLog("vPod: unable to release wheel capture; press a key to retry")
@@ -1849,6 +1847,7 @@ final class IPodHardwareView: NSView {
         trackIndirectFingers(frame)
         reservation?.fingersDown = !frame.touching.isEmpty
         noteCaptureActivity()
+        handleLockTrackpadActivity()
         if !frame.cancelled.isEmpty {
             handleTouchesCancelled(frame)
         } else {
@@ -1862,11 +1861,12 @@ final class IPodHardwareView: NSView {
         return true
     }
 
-    /// Trackpad click and drag events forwarded from the reservation tap while
-    /// another app is focused. Mirrors the view's trackpad press branches.
+    /// Trackpad click and drag events forwarded from the lock tap. Mirrors the
+    /// view's trackpad press branches.
     func handleReservedTrackpadMouse(_ event: NSEvent) {
         guard trackpadWheelMode, reservedCaptureActive else { return }
         noteCaptureActivity()
+        handleLockTrackpadActivity()
         switch event.type {
         case .leftMouseDown:
             trackpadClickDown()
@@ -1892,6 +1892,15 @@ final class IPodHardwareView: NSView {
     private func moveRingFinger(to hit: TrackpadWheelHit) {
         dragTouchAngle = hit.angle
         dragTouchRadius = hit.radius
+        let sector = hit.onCenter ? sector(forAngle: hit.angle) : hit.sector
+        let button = hit.onCenter ? 0 : hit.sector
+        var buttonChanged = false
+        if sector != trackpadRingSector { trackpadRingSector = sector }
+        if button != trackpadRingButton {
+            trackpadRingButton = button
+            buttonChanged = true
+        }
+        if buttonChanged && trackpadClickActive { syncTrackpadClickButtons() }
         if !bridge.piezoClickerOn {
             if trackpadRingActive {
                 bridge.wheelTouchUp()
@@ -1900,11 +1909,6 @@ final class IPodHardwareView: NSView {
             trackpadLastAngle = hit.angle
             trackpadAccum = 0
             return
-        }
-        let sector = hit.onCenter ? sector(forAngle: hit.angle) : hit.sector
-        if sector != trackpadRingSector {
-            trackpadRingSector = sector
-            if trackpadClickActive { syncTrackpadClickButtons() }
         }
         if !trackpadRingActive {
             trackpadRingActive = true
@@ -1941,6 +1945,7 @@ final class IPodHardwareView: NSView {
         trackpadRoles[identity] = .ring
         trackpadRingFinger = identity
         trackpadRingSector = hit.sector
+        trackpadRingButton = hit.sector
         trackpadLastAngle = hit.angle
         trackpadAccum = 0
         dragTouchAngle = hit.angle
@@ -1971,6 +1976,7 @@ final class IPodHardwareView: NSView {
         if wasRing {
             trackpadRingFinger = nil
             trackpadRingSector = 0
+            trackpadRingButton = 0
             if trackpadRingActive {
                 bridge.wheelTouchUp()
                 trackpadRingActive = false
@@ -1999,15 +2005,52 @@ final class IPodHardwareView: NSView {
         markSurfaceDirty()
     }
 
-    /// Install the reservation event tap. Returns false when macOS refuses it.
+    /// Install the trackpad lock event tap. Returns false when macOS refuses
+    /// it. The cursor is hidden while the lock is on and the mouse is idle;
+    /// real mouse activity (passed through by the tap) brings it back.
     private func startReservedCapture(_ r: TrackpadReservation) -> Bool {
         r.onGesture = { [weak self] event in _ = self?.handleReservedGestureEvent(event) }
         r.onTrackpadMouse = { [weak self] event in self?.handleReservedTrackpadMouse(event) }
         r.onEscape = { [weak self] in self?.handleReservedEscape() }
+        r.onRealMouseMove = { [weak self] in self?.handleLockMouseActivity() }
         guard r.start() else { return false }
         reservation = r
         reservedCaptureActive = true
+        lastLockMouseActivity = 0
+        hideCursorForLock()
         return true
+    }
+
+    /// Hide the pointer while the trackpad is locked and the mouse is idle.
+    private func hideCursorForLock() {
+        guard reservedCaptureActive, !cursorHiddenByLock else { return }
+        if performPointerAction(.hide) {
+            cursorHiddenByLock = true
+            NSLog("vPod: trackpad lock hides cursor")
+        }
+    }
+
+    private func showCursorForLock(_ reason: String) {
+        guard cursorHiddenByLock else { return }
+        if performPointerAction(.unhide) {
+            cursorHiddenByLock = false
+            NSLog("vPod: trackpad lock shows cursor (%@)", reason)
+        }
+    }
+
+    /// Real mouse activity while the trackpad is locked: the cursor comes back
+    /// for the mouse and stays visible while the mouse is in use.
+    func handleLockMouseActivity(now: TimeInterval = CACurrentMediaTime()) {
+        guard reservedCaptureActive else { return }
+        lastLockMouseActivity = now
+        showCursorForLock("mouse moved")
+    }
+
+    /// Trackpad activity while the lock is on: hide the cursor again unless a
+    /// real mouse moved very recently (mouse and trackpad can be used at once).
+    func handleLockTrackpadActivity(now: TimeInterval = CACurrentMediaTime()) {
+        guard reservedCaptureActive else { return }
+        if now - lastLockMouseActivity > lockCursorHideDelay { hideCursorForLock() }
     }
 
     private func trackpadIdentity(_ t: NSTouch) -> AnyHashable? {
@@ -2031,6 +2074,7 @@ final class IPodHardwareView: NSView {
                 trackpadRoles[identity] = .ring
                 trackpadRingFinger = identity
                 trackpadRingSector = hit.sector
+                trackpadRingButton = hit.sector
                 trackpadTouchID = identity
                 trackpadTouchStart = CACurrentMediaTime()
                 trackpadTouchMoved = false
