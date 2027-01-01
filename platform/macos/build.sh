@@ -329,9 +329,11 @@ else
     cal_usage="vPod reads your Mac calendar to copy events to the emulated iPod's Calendars app."
 fi
 
+plist_doctype='<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+if [ "${VPOD_STORE_BUILD:-0}" = "1" ]; then plist_doctype=""; fi
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+$plist_doctype
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
@@ -360,9 +362,11 @@ codesign --force --deep --sign - "$app"
 # builds carry Rockbox and its forks and the store copy.
 bundle_variant=direct
 [ "${VPOD_STORE_BUILD:-0}" = "1" ] && bundle_variant=appstore
+bundle_flavour=vpod
+[ "$play_flavour" = "1" ] && bundle_flavour=vpod-play
 if [ -f "$root/tools/check-bundle.py" ]; then
-    python3 "$root/tools/check-bundle.py" --target macos --variant "$bundle_variant" --path "$app" ||
-        { echo "vpod-macos: bundle does not match docs/BUNDLING.md ($bundle_variant)" >&2; exit 1; }
+    python3 "$root/tools/check-bundle.py" --target macos --variant "$bundle_variant" --flavour "$bundle_flavour" --path "$app" ||
+        { echo "vpod-macos: bundle does not match docs/BUNDLING.md ($bundle_variant/$bundle_flavour)" >&2; exit 1; }
 fi
 
 if [ "${VPOD_BUILD_DMG:-1}" != 0 ]; then

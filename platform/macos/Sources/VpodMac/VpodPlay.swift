@@ -422,20 +422,38 @@ final class PlayLocalFileRowView: NSView {
     }
 }
 
-/// Vertical stack of full-width rows inside a scroll view.
+/// Vertical stack of full-width rows with individual heights.
 final class PlayStackView: NSView {
     override var isFlipped: Bool { true }
 
-    func setRows(_ rows: [NSView], rowHeight: CGFloat, spacing: CGFloat, width: CGFloat) {
+    func setRows(_ rows: [(view: NSView, height: CGFloat)], spacing: CGFloat, width: CGFloat) {
         subviews.forEach { $0.removeFromSuperview() }
         var y: CGFloat = 0
         for row in rows {
-            row.frame = NSRect(x: 0, y: y, width: width, height: rowHeight)
-            addSubview(row)
-            y += rowHeight + spacing
+            row.view.frame = NSRect(x: 0, y: y, width: width, height: row.height)
+            addSubview(row.view)
+            y += row.height + spacing
         }
-        frame = NSRect(x: 0, y: 0, width: width, height: max(y - (rows.isEmpty ? 0 : spacing), rowHeight))
+        frame = NSRect(x: 0, y: 0, width: width, height: max(y - (rows.isEmpty ? 0 : spacing), 1))
     }
+}
+
+/// Empty-catalogue note shown as the first row of the list, so it never
+/// collides with the Install from File row below it.
+final class PlayHintRowView: NSView {
+    init(text: String, width: CGFloat) {
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 44))
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.frame = NSRect(x: 10, y: 4, width: width - 20, height: 36)
+        label.font = NSFont.systemFont(ofSize: 11.5)
+        label.textColor = .secondaryLabelColor
+        label.alignment = .center
+        label.maximumNumberOfLines = 2
+        label.autoresizingMask = [.width]
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 /// Horizontal shelf of installed games inside its own scroll view.
@@ -474,7 +492,6 @@ final class VpodPlayHomeView: NSView {
     private let refreshButton = NSButton()
     private let catalogScroll = NSScrollView()
     private let catalogStack = PlayStackView()
-    private let catalogHint = NSTextField(labelWithString: "")
     private var catalogRows: [String: PlayCatalogRowView] = [:]
     private var hasInstalled = false
 
@@ -559,12 +576,6 @@ final class VpodPlayHomeView: NSView {
         catalogScroll.documentView = catalogStack
         addSubview(catalogScroll)
 
-        catalogHint.font = NSFont.systemFont(ofSize: 11.5)
-        catalogHint.textColor = .secondaryLabelColor
-        catalogHint.alignment = .center
-        catalogHint.maximumNumberOfLines = 3
-        catalogHint.isHidden = true
-        addSubview(catalogHint)
         layoutSections()
     }
 
@@ -585,7 +596,6 @@ final class VpodPlayHomeView: NSView {
         }
         catalogScroll.frame = NSRect(x: 16, y: catalogTop, width: bounds.width - 32,
                                      height: bounds.height - catalogTop - 14)
-        catalogHint.frame = NSRect(x: 16, y: catalogTop + 18, width: listWidth, height: 44)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -607,32 +617,34 @@ final class VpodPlayHomeView: NSView {
         }
         installedStack.setTiles(tiles, tileWidth: tileW, tileHeight: tileH, spacing: 8)
         hasInstalled = !games.isEmpty
-        installedEmpty.stringValue = "No games on your iPod yet — install one from the list below."
+        installedEmpty.stringValue = isStoreBuild ? "No games installed yet — install one from the list below." : "No games on your iPod yet — install one from the list below."
         installedScroll.isHidden = !hasInstalled
         layoutSections()
     }
 
-    /// Rebuild the installable-games list.
+    /// Rebuild the installable-games list: the catalogue rows, then the
+    /// empty-catalogue note (if any), then Install from File.
     func setCatalog(_ items: [PlayCatalogItem], loading: Bool, message: String?) {
         catalogRows.removeAll()
-        var rows: [NSView] = []
+        var rows: [(view: NSView, height: CGFloat)] = []
         for item in items {
             let row = PlayCatalogRowView(item: item, width: listWidth)
             row.onInstall = { [weak self] in self?.onInstall?(item) }
             catalogRows[item.id] = row
-            rows.append(row)
+            rows.append((row, 64))
+        }
+        if let message, !message.isEmpty {
+            rows.append((PlayHintRowView(text: message, width: listWidth), 44))
         }
         let local = PlayLocalFileRowView(width: listWidth,
                                          caption: isStoreBuild
                                             ? "A game ZIP or .ipg you own, from this Mac"
                                             : "A game ZIP or .ipg from this Mac")
         local.onActivate = { [weak self] in self?.onInstallFromFile?() }
-        rows.append(local)
-        catalogStack.setRows(rows, rowHeight: 64, spacing: 6, width: listWidth)
+        rows.append((local, 64))
+        catalogStack.setRows(rows, spacing: 6, width: listWidth)
 
         catalogCount.stringValue = loading ? "Loading…" : (items.isEmpty ? "" : "\(items.count) games")
-        catalogHint.stringValue = message ?? ""
-        catalogHint.isHidden = message == nil
     }
 
     /// One row is installing: show its live phase (nil clears it).
@@ -674,6 +686,7 @@ final class VpodPlayController: NSObject {
     private var launchGeneration = 0
     /// Change game: stop the guest and go back to the game selection screen.
     func changeGame() {
+        stopLaunchNavigation()
         nowPlaying.deactivate()
         launchGeneration &+= 1
         requestedId = nil
@@ -867,7 +880,7 @@ final class VpodPlayController: NSObject {
                 }
             }
             if icon == nil { icon = Self.icon(forMeta: meta) }
-            found.append(PlayGame(id: folder, name: name, version: version, developer: developer,
+            found.append(PlayGame(id: folder, name: Self.storeDisplayName(name), version: version, developer: developer,
                                   released: released, summary: summary, icon: icon))
         }
         return found
@@ -884,6 +897,19 @@ final class VpodPlayController: NSObject {
     private static let appleOwnedIds: Set<String> = [
         "12345", "12346", "12345-COPY2", "11002", "11800", "11802", "33333", "33353",
     ]
+
+    /// Store builds present the Doom package as Freedoom (owner 16:31Z: call
+    /// Doom Freedoom on the App Store / Play Store versions); direct builds
+    /// keep the catalogue name.
+    private static func storeDisplayName(_ name: String) -> String {
+        guard isStoreBuild else { return name }
+        let low = name.lowercased()
+        if low.contains("freedoom") { return name }
+        if low == "doom" || low.hasPrefix("doom ") || low.hasPrefix("doom:") {
+            return name.replacingOccurrences(of: "Doom", with: "Freedoom", options: .caseInsensitive)
+        }
+        return name
+    }
 
     private static func isAppleOwned(_ id: String, _ meta: [String: Any]?) -> Bool {
         if appleOwnedIds.contains(id.uppercased()) { return true }
@@ -951,7 +977,7 @@ final class VpodPlayController: NSObject {
         let released = String((((meta?["released"] as? String) ?? "")).prefix(10))
         let summary = (meta?["description"] as? String)
             ?? (homebrew?["description"] as? String) ?? ""
-        return PlayCatalogItem(kind: kind, id: id, name: name, version: version,
+        return PlayCatalogItem(kind: kind, id: id, name: Self.storeDisplayName(name), version: version,
                                developer: developer, released: released, summary: summary,
                                bytes: bytes, state: state, icon: Self.icon(forMeta: meta))
     }
@@ -1231,31 +1257,151 @@ final class VpodPlayController: NSObject {
 
     private var choreographySent = false
 
-    /// Open Extras > Games on a freshly booted Classic: the Games list build
-    /// is what arms the play-launcher extension's launch, and the path is
-    /// fixed on a fresh boot (selection starts at the top row). Calibrated
-    /// 2027-01-01 against the RepriseOS 2.0.5 guest (Extras is the 5th main
-    /// row, Games the 5th Extras row).
-    private func sendLaunchChoreography() {
-        guard !choreographySent, requestedId != nil else { return }
-        choreographySent = true
-        let generation = launchGeneration
-        fputs("play: choreography armed\n", stderr)
-        func step(_ delay: Double, _ body: @escaping () -> Void) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let self, self.launchGeneration == generation,
-                      self.requestedId != nil else { return }
-                body()
-            }
-        }
-        step(1.2) { [weak self] in self?.bridge.press("M") }              // main menu root
-        step(2.0) { [weak self] in self?.bridge.wheelPulse(down: true, count: 4) }
-        step(2.9) { [weak self] in self?.bridge.press("\n") }             // Extras
-        step(4.2) { [weak self] in self?.bridge.wheelPulse(down: true, count: 4) }
-        step(5.1) { [weak self] in self?.bridge.press("\n") }             // Games: the list builds here
+    /// Drive the guest's own menus to the game: main menu -> Extras -> Games
+    /// -> the game's row -> Select. Closed loop on the guest's frame: the
+    /// selection bar is the blue band of the list pane, so the host knows
+    /// which row is highlighted instead of trusting open-loop timing
+    /// (measured jitter on this Mac: the same key timing landed on Voice
+    /// Memos once). One wheel detent moves one row; 0.55 s between detents
+    /// keeps acceleration off (faster detents move two rows).
+    private var navTimer: Timer?
+    private var navPhase = 0
+    private var navTargetRow = 0
+    private var navWaitUntil = Date.distantPast
+    private var lastFrame: CGImage?
+    private var frameSeq = 0
+    private var navSeenSeq = 0
+    private var navListOffset = 0
+    private var navRowBeforeMove: Int?
+    private var navMovedDown = true
+
+    /// The Manifest name of one installed game: the Games list shows it, not
+    /// the Play catalogue's display name.
+    private static func manifestName(id: String, disk: String) -> String {
+        let path = disk + "/Reprise/Games/" + id + "/Manifest.plist"
+        guard let data = FileManager.default.contents(atPath: path),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return id }
+        return (plist["Name"] as? String) ?? id
     }
 
-    func frameArrived() {
+    /// The row a game takes in the guest's Games list: the installed packages
+    /// plus Apple's three built-ins, sorted case-insensitively by name.
+    private func gamesListRow(for id: String) -> Int {
+        let disk = bridge.diskPath
+        var names = ["iPod Quiz", "Klondike", "Vortex"]
+        let dir = disk + "/Reprise/Games"
+        if let folders = try? FileManager.default.contentsOfDirectory(atPath: dir) {
+            for folder in folders {
+                names.append(Self.manifestName(id: folder, disk: disk))
+            }
+        }
+        let target = Self.manifestName(id: id, disk: disk)
+        let sorted = names.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        return sorted.firstIndex(of: target) ?? 0
+    }
+
+    private func startLaunchNavigation() {
+        guard navTimer == nil, let id = requestedId else { return }
+        navPhase = 0
+        navListOffset = 0
+        navRowBeforeMove = nil
+        navSeenSeq = -1
+        navTargetRow = gamesListRow(for: id)
+        navWaitUntil = Date().addingTimeInterval(1.1)
+        fputs("play: navigation to \(id) row \(navTargetRow)\n", stderr)
+        navTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
+            self?.navTick()
+        }
+    }
+
+    private func stopLaunchNavigation() {
+        navTimer?.invalidate()
+        navTimer = nil
+    }
+
+    /// (selected row, band height) of the Classic list on screen; nil when the
+    /// frame has no selection bar (boot splash, game frame, loading screen).
+    private static func selectionRow(_ cg: CGImage?, wide: Bool) -> (Int, Int)? {
+        guard let cg else { return nil }
+        let w = cg.width, h = cg.height
+        guard w > 0, h > 0 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        let drawn = bytes.withUnsafeMutableBytes { raw -> Bool in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return nil }
+        let x0 = wide ? 60 : 4
+        let x1 = min(wide ? 300 : 140, w)
+        var bands: [(Int, Int)] = []
+        var start: Int?
+        for y in 0..<h {
+            var n = 0
+            var x = x0
+            while x < x1 {
+                let i = (y * w + x) * 4
+                let r = Int(bytes[i]), b = Int(bytes[i + 2])
+                if b > r + 30 && b > 100 { n += 1 }
+                x += 2
+            }
+            let on = n > 20
+            if on && start == nil { start = y }
+            if !on, let s = start {
+                if y - s >= 12 { bands.append((s, y - s)) }
+                start = nil
+            }
+        }
+        guard let (top, height) = bands.first else { return nil }
+        let row = Int(((Double(top) - 20) / (height > 35 ? 55.0 : 25.0)).rounded())
+        return (row, height)
+    }
+
+    private func navTick() {
+        guard requestedId != nil else { stopLaunchNavigation(); return }
+        guard Date() >= navWaitUntil, frameSeq != navSeenSeq else { return }
+        navSeenSeq = frameSeq
+        switch navPhase {
+        case 0, 1: // main menu -> Extras, Extras -> Games: both are the 5th row
+            guard let (row, height) = Self.selectionRow(lastFrame, wide: false), height <= 35 else { return }
+            if row == 4 {
+                bridge.press("\n")
+                navPhase += 1
+                navWaitUntil = Date().addingTimeInterval(navPhase == 1 ? 1.1 : 1.3)
+            } else {
+                bridge.wheelPulse(down: row < 4, count: 1)
+                navWaitUntil = Date().addingTimeInterval(0.55)
+            }
+        case 2: // the Games list: scroll to the game's row and open it
+            guard let (raw, height) = Self.selectionRow(lastFrame, wide: true), height > 35 else { return }
+            if let before = navRowBeforeMove {
+                // The list scrolls when the highlight sits on the bottom (or
+                // top) row: the bar stays put while another row comes in.
+                if raw == before { navListOffset += navMovedDown ? 1 : -1 }
+                navRowBeforeMove = nil
+            }
+            let index = raw + navListOffset
+            if index == navTargetRow {
+                bridge.press("\n")
+                stopLaunchNavigation()
+            } else {
+                let down = index < navTargetRow
+                navRowBeforeMove = raw
+                navMovedDown = down
+                bridge.wheelPulse(down: down, count: 1)
+                navWaitUntil = Date().addingTimeInterval(0.55)
+            }
+        default:
+            stopLaunchNavigation()
+        }
+    }
+
+    func frameArrived(_ image: CGImage? = nil) {
+        lastFrame = image
+        frameSeq += 1
         if !refreshedAfterBoot {
             // The first boot seeds the drive: pick up any games it carried.
             refreshedAfterBoot = true
@@ -1263,18 +1409,18 @@ final class VpodPlayController: NSObject {
         }
         guard !showingGame else { return }
         // First frames of a boot that carries a launch request: drive the
-        // guest to Extras > Games so the launcher can start the game. The
-        // guest's own menus stay hidden unless the user asked to expose the
-        // full firmware.
+        // guest to Extras > Games and the game's row. The guest's own menus
+        // stay hidden unless the user asked to expose the full firmware.
         if requestedId != nil {
             if exposeFirmware { showGame(playing: true) }
-            sendLaunchChoreography()
+            startLaunchNavigation()
         }
     }
 
     func gameLife(_ started: Bool) {
         fputs("play: gameLife(\(started))\n", stderr)
         if started {
+            stopLaunchNavigation()
             if !exposeFirmware { showGame(playing: true) }
             if let id = requestedId, let game = games.first(where: { $0.id == id }) ?? game(named: id) {
                 nowPlaying.activate(name: game.name, icon: game.icon)
@@ -1292,6 +1438,7 @@ final class VpodPlayController: NSObject {
     /// the hardware view until the user turns the toggle off).
     private func handleGameExit() {
         guard showingGame || requestedId != nil else { return }
+        stopLaunchNavigation()
         nowPlaying.deactivate()
         launchGeneration &+= 1
         requestedId = nil
