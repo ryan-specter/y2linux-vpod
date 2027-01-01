@@ -918,6 +918,8 @@ final class SettingsPopoverController: NSViewController {
     private var mouseLockCheckbox: NSButton!
     private var reserveCheckbox: NSButton!
     private var devStatusLabel: NSTextField!
+    private var gamingCheckbox: NSButton!
+    private var gamingStatusLabel: NSTextField!
 
     init(bridge: RunnerBridge, trackpadCaptureEnabled: Bool,
          mouseLockEnabled: Bool, reserveTrackpadEnabled: Bool,
@@ -1032,6 +1034,50 @@ final class SettingsPopoverController: NSViewController {
         stack.addArrangedSubview(sep2)
         sep2.widthAnchor.constraint(equalToConstant: 278).isActive = true
 
+        stack.addArrangedSubview(makeSectionHeader("Gaming Extras"))
+        gamingCheckbox = NSButton(
+            checkboxWithTitle: "Gaming Extras (save states, pause & rewind)",
+            target: self,
+            action: #selector(gamingToggled)
+        )
+        gamingCheckbox.state = bridge.gamingExtrasEnabled ? .on : .off
+        gamingCheckbox.controlSize = .small
+        gamingCheckbox.toolTip = "Save and restore the whole iPod at any point, pause the guest, and rewind the last minute of play. Default on in vPod Play."
+        stack.addArrangedSubview(gamingCheckbox)
+        let gamingCaption = makeCaption(bridge.gamingExtrasEnabled
+            ? "On. Device menu › Gaming Extras: pause (⌘P), rewind (⌘R), step, save and load slots. States live beside vPod's data."
+            : "Off. Turn on to add save states, pause and rewind to the Device menu; the guest restarts once to apply it.")
+        gamingCaption.maximumNumberOfLines = 3
+        gamingCaption.widthAnchor.constraint(equalToConstant: 278).isActive = true
+        stack.addArrangedSubview(gamingCaption)
+        gamingStatusLabel = makeCaption(gamingStatusLine())
+        gamingStatusLabel.widthAnchor.constraint(equalToConstant: 278).isActive = true
+        stack.addArrangedSubview(gamingStatusLabel)
+        let gamingRow = NSStackView()
+        gamingRow.orientation = .horizontal
+        gamingRow.spacing = 8
+        let pauseBtn = NSButton(title: bridge.gamingState?.paused == true ? "Resume" : "Pause",
+                                target: self, action: #selector(gamingPause))
+        pauseBtn.bezelStyle = .rounded
+        pauseBtn.controlSize = .small
+        pauseBtn.isEnabled = bridge.gamingExtrasEnabled
+        let quickSaveBtn = NSButton(title: "Quick Save", target: self, action: #selector(gamingQuickSave))
+        quickSaveBtn.bezelStyle = .rounded
+        quickSaveBtn.controlSize = .small
+        quickSaveBtn.isEnabled = bridge.gamingExtrasEnabled
+        let quickLoadBtn = NSButton(title: "Quick Load", target: self, action: #selector(gamingQuickLoad))
+        quickLoadBtn.bezelStyle = .rounded
+        quickLoadBtn.controlSize = .small
+        quickLoadBtn.isEnabled = bridge.gamingExtrasEnabled
+        gamingRow.addArrangedSubview(pauseBtn)
+        gamingRow.addArrangedSubview(quickSaveBtn)
+        gamingRow.addArrangedSubview(quickLoadBtn)
+        stack.addArrangedSubview(gamingRow)
+
+        let sep3 = makeSeparator()
+        stack.addArrangedSubview(sep3)
+        sep3.widthAnchor.constraint(equalToConstant: 278).isActive = true
+
         stack.addArrangedSubview(makeSectionHeader("macOS Host Capabilities"))
         let capsActive = makeCaption(isStoreBuild ? "Active: 320×240 LCD · CoreAudio" : "Active: 320×240 LCD · CoreAudio · AAC · Get More")
         capsActive.textColor = .secondaryLabelColor
@@ -1068,6 +1114,35 @@ final class SettingsPopoverController: NSViewController {
 
     @objc private func reserveToggled() {
         onReserveTrackpadChanged(reserveCheckbox.state == .on)
+    }
+
+    private func gamingStatusLine() -> String {
+        guard bridge.gamingExtrasEnabled else { return "Save states store about 100 MB per slot; rewind keeps about 48 MB." }
+        guard let st = bridge.gamingState, st.enabled else {
+            return "The runner reports its slots here once the guest is running."
+        }
+        let mb = Double(st.rewindBytes) / 1048576.0
+        var line = st.summary
+        if line.isEmpty { line = "Ready" }
+        line += String(format: " · %d states · %.0f MB", st.rewindFrames, mb)
+        if !st.slots.isEmpty { line += " · slots: " + st.slots.joined(separator: ", ") }
+        return line
+    }
+
+    @objc private func gamingToggled() {
+        bridge.setGamingExtras(gamingCheckbox.state == .on)
+    }
+
+    @objc private func gamingPause() {
+        bridge.gamingTogglePause()
+    }
+
+    @objc private func gamingQuickSave() {
+        bridge.gamingQuickSave()
+    }
+
+    @objc private func gamingQuickLoad() {
+        bridge.gamingQuickLoad()
     }
 
     @objc private func installFirmwareZip() {

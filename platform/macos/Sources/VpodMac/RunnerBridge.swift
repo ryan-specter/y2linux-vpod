@@ -196,6 +196,12 @@ final class RunnerBridge {
     /// Volume path of the track the guest opened ("iPod_Control/Music/...").
     private(set) var nowPlayingPath = ""
     private var runnerTmpPath = ""
+    /// Gaming Extras (docs/GAMING-EXTRAS.md): the runner's latest gx.state
+    /// reading and the command sequence counter.
+    private(set) var gamingState: GamingState?
+    private var gamingSeq = 0
+    private var gamingTimer: DispatchSourceTimer?
+    var onGamingState: ((GamingState) -> Void)?
     private var volumeTargetPercent: Double?
     private var volumeTimer: DispatchSourceTimer?
     private var volumeStallTicks = 0
@@ -643,6 +649,64 @@ final class RunnerBridge {
         onStateChanged?()
     }
 
+    // MARK: - Gaming Extras (save states, pause, rewind)
+
+    var gamingExtrasEnabled: Bool { GamingExtrasSettings.isEnabled() }
+
+    /// Persistent save-state folder, one per guest, so a state survives an
+    /// app restart and a guest switch.
+    var gamingSlotsDir: String { dataDir + "/Gaming/" + activeSystem.rawValue }
+
+    /// Toggle Gaming Extras (persisted). The runner reads the setting at
+    /// launch, so a running guest restarts to pick it up.
+    func setGamingExtras(_ on: Bool) {
+        guard on != GamingExtrasSettings.isEnabled() else { return }
+        GamingExtrasSettings.setEnabled(on)
+        onStateChanged?()
+        if isRunning { restart() }
+    }
+
+    /// Send one command to the runner's Gaming Extras control file.
+    @discardableResult
+    func gamingSend(_ verb: String, _ arg: String = "") -> Bool {
+        guard isRunning, gamingExtrasEnabled, !runnerTmpPath.isEmpty else { return false }
+        gamingSeq = GamingCommand.send(verb, arg, to: runnerTmpPath, seq: gamingSeq)
+        return true
+    }
+
+    func gamingTogglePause() { gamingSend(gamingState?.paused == true ? "resume" : "pause") }
+    func gamingRewindHold(_ on: Bool) { gamingSend("rewind", on ? "on" : "off") }
+    func gamingStep(_ forward: Bool) { gamingSend("rewind", forward ? "fwd" : "back") }
+    func gamingSave(_ slot: String) { gamingSend("save", slot) }
+    func gamingLoad(_ slot: String) { gamingSend("load", slot) }
+    func gamingDelete(_ slot: String) { gamingSend("delete", slot) }
+    func gamingQuickSave() { gamingSend("save", "quick") }
+    func gamingQuickLoad() { gamingSend("load", "quick") }
+
+    private func startGamingWatcher(token: UInt64) {
+        stopGamingWatcher()
+        gamingSeq = 0
+        gamingState = nil
+        guard GamingExtrasSettings.isEnabled() else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 0.15, repeating: 0.2)
+        timer.setEventHandler { [weak self] in
+            guard let self, self.sessionToken == token, self.isRunning else { return }
+            guard let st = GamingCommand.readState(from: self.runnerTmpPath) else { return }
+            if st != self.gamingState {
+                self.gamingState = st
+                self.onGamingState?(st)
+            }
+        }
+        timer.resume()
+        gamingTimer = timer
+    }
+
+    private func stopGamingWatcher() {
+        gamingTimer?.cancel()
+        gamingTimer = nil
+    }
+
     /// Share the Mac's microphone with the guest as a voice-recorder
     /// accessory (Voice Memos). Opt-out preference; applies without a restart.
     func setMicrophoneEnabled(_ on: Bool) {
@@ -852,6 +916,16 @@ final class RunnerBridge {
                 e["VDISK_FIRMWARE"] = cacheFw
             }
         }
+        // Gaming Extras: save states, pause and rewind (docs/GAMING-EXTRAS.md).
+        // The runner stays off unless the setting is on; the slot folder is
+        // persistent so states outlive app restarts and guest switches.
+        if GamingExtrasSettings.isEnabled() {
+            let slots = gamingSlotsDir
+            try? FileManager.default.createDirectory(atPath: slots, withIntermediateDirectories: true)
+            e["VPOD_GAMING_EXTRAS"] = "1"
+            e["VPOD_GAMING_DIR"] = slots
+            e["VPOD_GAMING_GAME"] = activeSystem.rawValue
+        }
         for (k, v) in extraEnv {
             e[k] = v
         }
@@ -862,6 +936,7 @@ final class RunnerBridge {
                 guard let self, self.sessionToken == token else { return }
                 self.isRunning = false
                 self.stopPoweroffWatcher()
+                self.stopGamingWatcher()
                 self.audio.flush()
                 if !self.isPoweredOff {
                     if self.bootFailedOnDrive() {
@@ -933,6 +1008,7 @@ final class RunnerBridge {
 
         startPoweroffWatcher(flagPath: poweroffFlagPath, token: token)
         startDriveWatcher()
+        startGamingWatcher(token: token)
     }
 
     private func startPoweroffWatcher(flagPath: String, token: UInt64) {
@@ -1157,9 +1233,15 @@ final class RunnerBridge {
     }
 
     /// Get More catalog rows: kind, id, name, version, bytes, state.
-    func fetchCatalog(completion: @escaping ([[String]]) -> Void) {
+    /// `forceRefresh` re-fetches the remote catalog first, so newly listed
+    /// titles appear without waiting for the cache TTL.
+    func fetchCatalog(forceRefresh: Bool = false,
+                      completion: @escaping ([[String]]) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
+            if forceRefresh {
+                _ = self.runDriveCtlSync(["--update-all"], helper: "vpod-install-ctl")
+            }
             let res = self.runDriveCtlSync(["--list", "all"], helper: "vpod-install-ctl")
             let rows = res.message.split(separator: "\n")
                 .map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }
@@ -1481,6 +1563,7 @@ final class RunnerBridge {
     func stop() {
         stopPoweroffWatcher()
         stopDriveWatcher()
+        stopGamingWatcher()
         battery.detach()
         microphone?.stop()
         microphone = nil

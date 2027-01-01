@@ -419,6 +419,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         bridge.onPiezoClickerChanged = { [weak self] on in
             self?.hardwareView.piezoClickerChanged(on)
         }
+        bridge.onGamingState = { [weak self] st in
+            guard let self else { return }
+            var line = st.summary
+            if !st.last.isEmpty {
+                line = line.isEmpty ? st.last : line + " · " + st.last
+            }
+            if !line.isEmpty {
+                self.hardwareView.statusText = line
+#if VPOD_PLAY
+                self.play?.status(line)
+#endif
+                self.refreshHardware()
+            }
+        }
         bridge.onStateChanged = { [weak self] in
             guard let self else { return }
             if !self.bridge.isRunning {
@@ -1001,6 +1015,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         bridge.setBatteryPassthrough(!bridge.batteryPassthroughEnabled)
     }
 
+    // MARK: - Gaming Extras (save states, pause, rewind)
+
+    @objc private func gamingTogglePause() {
+        bridge.gamingTogglePause()
+    }
+
+    @objc private func gamingRewindToggle() {
+        let holding = bridge.gamingState?.last == "rewinding"
+        bridge.gamingRewindHold(!holding)
+    }
+
+    @objc private func gamingStepBack() {
+        bridge.gamingStep(false)
+    }
+
+    @objc private func gamingStepForward() {
+        bridge.gamingStep(true)
+    }
+
+    @objc private func gamingQuickSave() {
+        bridge.gamingQuickSave()
+    }
+
+    @objc private func gamingQuickLoad() {
+        bridge.gamingQuickLoad()
+    }
+
+    @objc private func gamingSaveSlot(_ sender: NSMenuItem) {
+        bridge.gamingSave("slot\(sender.tag)")
+    }
+
+    @objc private func gamingLoadSlot(_ sender: NSMenuItem) {
+        bridge.gamingLoad("slot\(sender.tag)")
+    }
+
     @objc private func toggleTrackpadCapture(_ sender: Any?) {
         let on = !hardwareView.trackpadCaptureEnabled
         hardwareView.trackpadCaptureEnabled = on
@@ -1031,6 +1080,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         if menuItem.action == #selector(toggleReserveTrackpad(_:)) {
             menuItem.state = hardwareView.reserveTrackpadEnabled ? .on : .off
+        }
+        let gamingActions = [#selector(gamingTogglePause), #selector(gamingRewindToggle),
+                             #selector(gamingStepBack), #selector(gamingStepForward),
+                             #selector(gamingQuickSave), #selector(gamingQuickLoad),
+                             #selector(gamingSaveSlot(_:)), #selector(gamingLoadSlot(_:))]
+        if let action = menuItem.action, gamingActions.contains(action) {
+            let live = bridge.gamingExtrasEnabled && bridge.isRunning
+            menuItem.isEnabled = live
+            if action == #selector(gamingTogglePause) {
+                menuItem.title = bridge.gamingState?.paused == true ? "Resume" : "Pause"
+            }
+            if action == #selector(gamingRewindToggle) {
+                menuItem.state = bridge.gamingState?.last == "rewinding" ? .on : .off
+            }
+            return live
         }
         return true
     }
@@ -1195,8 +1259,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         devMenu.addItem(withTitle: "Mouse Lock on Click", action: #selector(toggleMouseLock(_:)), keyEquivalent: "")
         devMenu.addItem(withTitle: "Reserve Trackpad for vPod (Accessibility)", action: #selector(toggleReserveTrackpad(_:)), keyEquivalent: "")
         devMenu.addItem(withTitle: "Battery Status Passthrough", action: #selector(toggleBatteryPassthrough(_:)), keyEquivalent: "")
+#if VPOD_PLAY
+        devMenu.addItem(withTitle: "Expose Full Firmware", action: #selector(toggleExposeFirmware), keyEquivalent: "")
+#endif
         devMenu.addItem(withTitle: "Mount / Unmount Finder Drive", action: #selector(toggleMountAction), keyEquivalent: "m")
+        let gamingItem = NSMenuItem()
+        gamingItem.title = "Gaming Extras"
+        let gamingMenu = NSMenu(title: "Gaming Extras")
+        func gadd(_ title: String, _ action: Selector, _ key: String = "") {
+            let it = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            it.target = self
+            gamingMenu.addItem(it)
+        }
+        gadd("Pause / Resume", #selector(gamingTogglePause), "p")
+        gadd("Rewind (press to start, again to stop)", #selector(gamingRewindToggle), "w")
+        gadd("Step Back", #selector(gamingStepBack), "[")
+        gadd("Step Forward", #selector(gamingStepForward), "]")
+        gamingMenu.addItem(.separator())
+        gadd("Quick Save State", #selector(gamingQuickSave), "s")
+        gadd("Quick Load State", #selector(gamingQuickLoad), "S")
+        gamingMenu.addItem(.separator())
+        for i in 1...3 {
+            let save = NSMenuItem(title: "Save Slot \(i)", action: #selector(gamingSaveSlot(_:)), keyEquivalent: "")
+            save.tag = i
+            save.target = self
+            gamingMenu.addItem(save)
+            let load = NSMenuItem(title: "Load Slot \(i)", action: #selector(gamingLoadSlot(_:)), keyEquivalent: "")
+            load.tag = i
+            load.target = self
+            gamingMenu.addItem(load)
+        }
+        gamingItem.submenu = gamingMenu
+        devMenu.addItem(gamingItem)
+#if VPOD_PLAY
+        devMenu.addItem(withTitle: "Change game", action: #selector(changeGameAction), keyEquivalent: "r")
+#else
         devMenu.addItem(withTitle: "Restart Guest", action: #selector(restartGuestAction), keyEquivalent: "r")
+#endif
         devItem.submenu = devMenu
 
         NSApp.mainMenu = mainMenu
