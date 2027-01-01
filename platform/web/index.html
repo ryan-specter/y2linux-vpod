@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>vPod Web — the iPod Classic, in a browser tab</title>
-<meta name="description" content="vPod runs iPod Classic firmware — RepriseOS and unencrypted click-wheel games — in your browser. Assign your vPod drive and it streams straight off it." />
+<meta name="description" content="vPod runs iPod Classic firmware and click-wheel games in your browser: vPod Play boots a game straight away; vPod is the full iPod. Everything is bundled — nothing to install." />
 <meta name="theme-color" content="#b9e628" />
 <link rel="stylesheet" href="styles.css" />
 </head>
@@ -23,24 +23,23 @@
       <a href="https://buymeacoffee.com/ryanspecter" target="_blank" rel="noopener noreferrer">☕ BMAC</a>
       <a href="https://www.patreon.com/ryanspecter" target="_blank" rel="noopener noreferrer">Patreon</a>
       <a href="https://paypal.me/RyanSpecter282" target="_blank" rel="noopener noreferrer">PayPal</a>
-      <a href="https://revolut.me/rspecter" target="_blank" rel="noopener noreferrer">Revolut</a>
     </nav>
   </div>
 </header>
 
-<section id="transfer" class="transfer" hidden aria-live="polite">
-  <div class="transfer-row"><strong id="transferLabel">Downloading…</strong><span id="transferDetail"></span></div>
-  <div class="transfer-track"><div id="transferBar" class="transfer-bar"></div></div>
-</section>
-
 <main>
   <section class="stage">
     <div class="device" id="device">
+      <div class="device-head">
+        <span class="game-title" id="gameTitle"></span>
+        <button id="leaveGame" class="ghost small" hidden>Change game</button>
+      </div>
       <div class="screen-frame">
         <canvas id="screen" width="320" height="240" aria-label="iPod screen"></canvas>
-        <div class="screen-off" id="screenOff"><span>off</span></div>
+        <div class="screen-off" id="screenOff"><span>press play…</span></div>
       </div>
-      <div class="wheel" id="wheel" role="group" aria-label="Click wheel: drag around the ring, press the labels or the centre">
+      <div class="wheel" id="wheel" role="group"
+           aria-label="Click wheel: drag around the ring, press the labels or the centre">
         <span class="label top">MENU</span>
         <span class="label right">⏭</span>
         <span class="label bottom">⏯</span>
@@ -56,68 +55,61 @@
     </div>
 
     <div class="device-side">
-      <section class="card controls">
-        <h2>Bring it up</h2>
-        <label class="row">
-          <span>System</span>
-          <select id="system" aria-label="System">
-            <option value="reprise" selected>iPod Classic</option>
-            <option value="rockbox">Rockbox 6G</option>
-            <option value="podbox">PodBox</option>
-            <option value="rockpod">RockPod</option>
-          </select>
-        </label>
-        <p class="note" id="systemNote">iPod Classic runs the RepriseOS engine. Rockbox builds are also available.</p>
-        <label class="row">
-          <span>Drive</span>
-          <button id="assignDrive" class="ghost">Assign a folder…</button>
-        </label>
-        <p class="note" id="driveNote">Streamed in place over the File System Access API — the boot does not wait on a copy.</p>
-        <label class="row">
-          <span>Calendar (.ics)</span>
-          <input type="file" id="calendarFile" accept=".ics,text/calendar" />
-        </label>
-        <div class="row update-row">
-          <span>Updates</span>
-          <button id="updateBtn" class="ghost">Update RepriseOS &amp; Extensions</button>
+      <!-- vPod Play: the shelf is the whole screen -->
+      <section class="pane" id="pane-play">
+        <header class="pane-head">
+          <h2>Game shelf</h2>
+          <p>Pick a game — it downloads with the progress bar below, unpacks in the
+             page and boots straight into it. No iPod menus, no install step.</p>
+        </header>
+        <div id="shelf" class="shelf" aria-live="polite"></div>
+      </section>
+
+      <!-- vPod: firmware + drive -->
+      <section class="pane" id="pane-vpod" hidden>
+        <header class="pane-head">
+          <h2>Bring up the iPod</h2>
+          <p>Pick the firmware and the drive. Everything else is streamed in with
+             progress — nothing to install, nothing to import unless you want to.</p>
+        </header>
+        <div class="card controls">
+          <label class="row">
+            <span>Firmware</span>
+            <select id="firmware" aria-label="Firmware">
+              <option value="reprise" selected>RepriseOS 0.5.5 (classic)</option>
+              <option value="osos">iPod classic 2.0.5 (Apple stock)</option>
+              <option value="rockbox">Rockbox 4.0 (ipod6g)</option>
+              <option value="podbox">PodBox (fork)</option>
+              <option value="rockpod">RockPod (fork)</option>
+            </select>
+          </label>
+          <div class="row">
+            <span>Drive</span>
+            <span class="drive-actions">
+              <button id="demoStore" class="ghost">Use the demo store</button>
+              <button id="pickDrive" class="ghost">Assign a folder…</button>
+            </span>
+          </div>
+          <label class="row more"><span>Drop files to import</span></label>
+          <input type="file" id="dropZone" multiple
+                 title="Drop songs, videos or game zips — they import into the store" />
+          <details class="row more">
+            <summary>More ways to bring a disk</summary>
+            <label class="row"><span>Disk image</span><input type="file" id="diskImage" accept=".img,.bin,.iso,application/octet-stream" /></label>
+            <label class="row"><span>Firmware partition</span><input type="file" id="fwPartition" accept=".bin,application/octet-stream" /></label>
+            <label class="row"><span>Firmware body</span><input type="file" id="firmwareFile" accept=".bin,.ipod,application/octet-stream" /></label>
+          </details>
+          <p class="note" id="driveNote">The demo store streams into the browser's own storage
+             (OPFS) with progress; an assigned folder streams from disk with no copy at all.</p>
+          <button id="bootBtn" class="primary">Power on</button>
+          <p class="note">vPod boots the whole iPod: music, videos, photos, games, settings.
+             For games only, use vPod Play — it is the other tab.</p>
         </div>
-        <p class="note" id="updateNote">Downloads the latest RepriseOS release and vPod extensions into the assigned drive. Requires a writable folder drive.</p>
-        <details class="row more">
-          <summary>More ways to bring a disk</summary>
-          <label class="row"><span>Disk image</span><input type="file" id="diskImage" accept=".img,.bin,.iso,application/octet-stream" /></label>
-          <label class="row"><span>Firmware partition</span><input type="file" id="fwPartition" accept=".bin,application/octet-stream" /></label>
-          <label class="row"><span>Firmware file (.bin or .zip)</span><input type="file" id="firmwareFile" accept=".bin,.zip,application/octet-stream,application/zip" /></label>
-        </details>
-        <button id="bootBtn" class="primary">Power on</button>
-        <p class="note" id="xpNote">vPod boots the whole iPod. Firmware and drive data stream with progress, speed and ETA.</p>
       </section>
     </div>
   </section>
 
-  <section class="play-pane">
-    <header class="play-head">
-      <div>
-        <h2>Game shelf</h2>
-        <p id="shelfNote">Pick a game from the repository catalog and it boots straight into it — no folder needed.</p>
-      </div>
-      <button id="addMore" class="ghost">Add more…</button>
-      <button id="installGame" class="ghost">Install game zip…</button>
-      <input id="gameFile" type="file" accept=".zip,application/zip,.ipg,application/octet-stream" hidden />
-      <button id="leaveGame" class="ghost" hidden>Back to shelf</button>
-    </header>
-    <div id="shelf" class="shelf" aria-live="polite"></div>
-    <dialog id="catalogDialog" class="catalog-dialog" aria-labelledby="catalogTitle">
-      <header class="catalog-head">
-        <div>
-          <h2 id="catalogTitle">Add games</h2>
-          <p id="catalogNote">Combined RepriseOS homebrew and Click Wheel Games Preservation Project catalog.</p>
-        </div>
-        <button id="closeCatalog" class="ghost">Close</button>
-      </header>
-      <label class="catalog-search"><span>Search</span><input id="catalogSearch" type="search" placeholder="Name, publisher, version…" /></label>
-      <div id="catalogList" class="catalog-list" aria-live="polite"></div>
-    </dialog>
-  </section>
+  <section class="meter-bars" aria-label="Download and boot progress" id="bars"></section>
 
   <aside class="console-pane">
     <section class="card console" aria-label="Live meters">
@@ -150,15 +142,13 @@
     <a class="don-card primary" href="https://ko-fi.com/teamslide" target="_blank" rel="noopener noreferrer"><span><strong>Donate on Ko-fi</strong><small>Support on Ko-fi</small></span></a>
     <a class="don-card bmac" href="https://buymeacoffee.com/ryanspecter" target="_blank" rel="noopener noreferrer"><span aria-hidden="true">☕</span><span><strong>Buy Me a Coffee</strong><small>Support on BMAC</small></span></a>
     <a class="don-card boosty" href="https://boosty.to/ryanspecter" target="_blank" rel="noopener noreferrer"><span><strong>Donate on Boosty</strong><small>Support on Boosty</small></span></a>
-    <a class="don-card" href="https://paypal.me/RyanSpecter282" target="_blank" rel="noopener noreferrer"><span><strong>Donate by PayPal</strong></span></a>
-    <a class="don-card" href="https://revolut.me/rspecter" target="_blank" rel="noopener noreferrer"><span><strong>Donate by Revolut</strong></span></a>
-    <a class="don-card" href="https://www.patreon.com/ryanspecter" target="_blank" rel="noopener noreferrer"><span><strong>Donate on Patreon</strong></span></a>
+    <a class="don-card" href="https://paypal.me/RyanSpecter282" target="_blank" rel="noopener noreferrer">PayPal — Donate</a>
+    <a class="don-card" href="https://revolut.me/rspecter" target="_blank" rel="noopener noreferrer">Revolut — Donate</a>
+    <a class="don-card" href="https://www.patreon.com/ryanspecter" target="_blank" rel="noopener noreferrer">Patreon — Donate</a>
   </div>
   <p class="don-free">No spare change? <a href="https://join.honeygain.com/ITSRY2B5D7" target="_blank" rel="noopener noreferrer">Help for free with Honeygain</a>.</p>
 </footer>
 
-<script src="config.js"></script>
-<script src="web-core.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

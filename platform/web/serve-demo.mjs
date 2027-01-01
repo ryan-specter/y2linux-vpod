@@ -31,8 +31,18 @@ const server = createServer((req, res) => {
   if (path.startsWith("/assets/firmware/")) {
     const body = path.replace("/assets/firmware/", "");
     const map = { "reprise.bin": "firmware/guest/classic-2.0.5/reprise.bin", "osos.bin": "firmware/guest/classic-2.0.5/osos.bin" };
-    if (!map[body]) { res.writeHead(404).end(); return; }
-    return send(join(repo, map[body]));
+    if (map[body]) return send(join(repo, map[body]));
+    /* Other firmware bodies (Rockbox forks, Classic firmware partition) live
+     * in the build output or in the local caches when the copy was skipped. */
+    if (body === "Firmware-38.9.0.5") {
+      const candidates = [
+        join(out, "assets", "firmware", body),
+        join(repo, "firmware", ".cache", "classic", "qemu", body),
+        join(repo, "platform", "macos", ".build", "staged-firmware", body),
+      ];
+      const found = candidates.find((c) => existsSync(c));
+      if (found) return send(found);
+    }
   }
   if (path.startsWith("/games/")) {
     const rel = path.replace("/games/", "");

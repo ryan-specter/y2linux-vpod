@@ -54,8 +54,9 @@ async function boot(msg) {
     }
     if (disk.staged && disk.staged.length) {
       for (const f of disk.staged) {
+        const bytes = f.bytes || new Uint8Array(await (await fetch(f.url)).arrayBuffer());
         runner.FS.mkdirTree("/staging/" + f.host.slice(0, f.host.lastIndexOf("/")));
-        runner.FS.writeFile("/staging/" + f.host, f.bytes);
+        runner.FS.writeFile("/staging/" + f.host, bytes);
       }
       const lines = disk.staged.map((f) => f.volume + "\t/staging/" + f.host).join("\n") + "\n";
       runner.FS.writeFile("/staging/manifest.txt", lines);
@@ -73,13 +74,49 @@ async function boot(msg) {
   let code = null;
   try {
     /* callMain prepends the program name itself: argv[0] is not ours to pass. */
-  runner.callMain(args.slice(1));
+    runner.callMain(args.slice(1));
   } catch (err) {
     if (err && err.status != null) code = err.status;
     else throw err;
   }
+  /* On the web the C runner returns after setup so this worker can service
+   * input messages while the guest runs in cooperative slices. */
+  if (typeof runner._vpod_web_active === "function" && runner._vpod_web_active()) {
+    pumpWeb(runner);
+    return;
+  }
   if (code == null) code = runner.exitCode ?? null;
   self.postMessage({ type: "exited", code });
+}
+
+/* Run the guest in short slices, yielding to the worker event loop between
+ * them so page input messages reach the runner queue. When the guest sleeps,
+ * poll less often and keep polling input so a key wakes it. */
+function pumpWeb(runner) {
+  let stopped = false;
+  const reportExit = (code) => {
+    if (stopped) return;
+    stopped = true;
+    self.postMessage({ type: "exited", code: code ?? 0 });
+  };
+  const tick = () => {
+    if (stopped) return;
+    try {
+      if (!runner._vpod_web_active()) { reportExit(0); return; }
+      const start = performance.now();
+      let active = 1;
+      do {
+        active = runner._vpod_web_step();
+        if (!runner._vpod_web_active()) { reportExit(0); return; }
+      } while (active === 1 && performance.now() - start < 4);
+      setTimeout(tick, active === 1 ? 0 : 4);
+    } catch (err) {
+      if (err && err.status != null) { reportExit(err.status); return; }
+      stopped = true;
+      fail("runner error: " + ((err && err.stack) || String(err)));
+    }
+  };
+  setTimeout(tick, 0);
 }
 
 /* A directory tree of lazy file handles: one WORKERFS mount with every
