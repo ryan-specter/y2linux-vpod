@@ -92,9 +92,10 @@ static int writer(void) {
     if (!g_made) {
         g_made = 1;
         signal(SIGPIPE, SIG_IGN);                       /* a reader that leaves must not end the runner */
-        unlink(fifo_path());
+        /* Never unlink a pipe that is already there: a reader that opened the
+         * path first would hold the old node and never see a byte. */
         if (mkfifo(fifo_path(), 0666) == 0) chmod(fifo_path(), 0666);
-        else fprintf(stderr, "frameout: cannot make %s\n", fifo_path());
+        else if (errno != EEXIST) fprintf(stderr, "frameout: cannot make %s\n", fifo_path());
     }
     g_fd = open(fifo_path(), O_WRONLY | O_NONBLOCK);    /* ENXIO: no reader yet */
     if (g_fd < 0) return 0;
@@ -183,16 +184,22 @@ static void flush(void) {
 }
 
 void frameout_send(const uint8_t *pixels, uint32_t width, uint32_t height, uint32_t stride, uint32_t bpp) {
-    if (!writer()) return;
-    /* a message that did not start yet is replaced; one that started must end first */
-    struct msg *m = (g_cur.off == g_cur.len || g_cur.off == 0) ? &g_cur : &g_next;
-    if (!build(m, pixels, width, height, stride, bpp)) return;
-    if (m == &g_cur) g_next.len = g_next.off = 0;      /* the newest frame is in g_cur */
-    flush();
+    if (writer()) {
+        /* a message that did not start yet is replaced; one that started must end first */
+        struct msg *m = (g_cur.off == g_cur.len || g_cur.off == 0) ? &g_cur : &g_next;
+        if (!build(m, pixels, width, height, stride, bpp)) return;
+        if (m == &g_cur) g_next.len = g_next.off = 0;  /* the newest frame is in g_cur */
+        flush();
+        return;
+    }
+    /* No reader yet: keep the newest frame. A host that opens the pipe after
+     * the guest's last present (a static screen never presents again) must
+     * still get the current picture instead of its boot placeholder forever. */
+    build(&g_next, pixels, width, height, stride, bpp);
 }
 
 void frameout_poll(void) {
-    if (g_fd < 0 && g_any_state) writer();              /* a new reader gets the states */
+    if (g_fd < 0 && (g_any_state || g_next.len)) writer();  /* a new reader gets the states and the newest frame */
     flush();
 }
 
