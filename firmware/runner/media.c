@@ -76,6 +76,16 @@ static const char *const g_volumes[] = {
     "/data/podium/disk",        /* the guest disk's own mount */
 };
 
+/* A folder drive (VDISK naming a directory) is the volume root itself: the
+ * host path of a volume path is VDISK/<vpath>, the same as PODIUM_MEDIA.
+ * A disk-image VDISK is a regular file and stays with the mounts below. */
+static const char *vdisk_folder_root(void) {
+    const char *vd = getenv("VDISK");
+    struct stat st;
+    if (vd && *vd && stat(vd, &st) == 0 && S_ISDIR(st.st_mode)) return vd;
+    return NULL;
+}
+
 #ifdef __linux__
 /* Trim a trailing newline in place. */
 static void chomp(char *s) {
@@ -104,7 +114,7 @@ static int read_line_file(const char *path, char *out, size_t n) {
  * Refresh that mount from the same loop backing file and offset before media
  * paths are resolved, so every movie open sees the disk as it is now. */
 static void refresh_media_mount(void) {
-    if (getenv("PODIUM_MEDIA")) return;        /* a test or config owns the root */
+    if (getenv("PODIUM_MEDIA") || vdisk_folder_root()) return;  /* a test, a config or a folder drive owns the root */
     FILE *f = fopen("/proc/mounts", "re");
     if (!f) return;
     char line[1024], dev[256] = "", mp[256] = "", fstype[32] = "";
@@ -154,6 +164,7 @@ static void refresh_media_mount(void) {}
  * a volume root a test or a config overrides). */
 static void host_path(char *out, size_t n, const char *vpath) {
     const char *env = getenv("PODIUM_MEDIA");
+    if ((!env || !*env) && vdisk_folder_root()) env = vdisk_folder_root();
     if (env && *env) { snprintf(out, n, "%s/%s", env, vpath); return; }
     for (size_t i = 0; i < sizeof g_volumes / sizeof g_volumes[0]; i++) {
         snprintf(out, n, "%s/%s", g_volumes[i], vpath);
@@ -475,6 +486,7 @@ static int first_movie(char *out, size_t out_len) {
     const char *vols[4];
     int nv = 0;
     const char *env = getenv("PODIUM_MEDIA");
+    if ((!env || !*env) && vdisk_folder_root()) env = vdisk_folder_root();
     if (env && *env) {
         vols[nv++] = env;                       /* a test or a config override */
     } else {
