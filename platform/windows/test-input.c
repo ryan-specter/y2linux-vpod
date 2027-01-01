@@ -154,7 +154,7 @@ int main(void) {
 
     /* Get More catalog TSV rows: kind, id, name, version, bytes, state. */
     VpodGetMoreRow rows[8];
-    const char *tsv = "clickwheel\t22020\tAsphalt 4\t1.0\t100\tinstalled\n"
+    const char *tsv = "clickwheel\t22020\tAsphalt 4\t1.0\t4521984\tinstalled\n"
                       "game\tdemo\tDemo Game\t1.2\t200\t-\n"
                       "extension\twifi\tWi-Fi\t1.0\t500\t-\n"
                       "extension\tequalizer\tEqualizer\t0.2.1\t400\tupdate\n"
@@ -168,6 +168,8 @@ int main(void) {
     CHECK(strcmp(rows[2].id, "equalizer") == 0 && strcmp(rows[2].state, "update") == 0, "catalog row 2");
     CHECK(vpod_get_more_excluded("wifi") && vpod_get_more_excluded("battery-percentage") &&
           !vpod_get_more_excluded("equalizer"), "Y2-only filter");
+    CHECK(rows[0].bytes == 4521984LL, "catalog row carries the download size");
+    CHECK(vpod_get_more_update_count(rows, rc) == 1, "one homebrew item reports [Update available]");
 
     /* Settings helpers preserve other keys. */
     {

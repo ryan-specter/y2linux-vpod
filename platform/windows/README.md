@@ -279,6 +279,94 @@ in Docker `vpod-mingw:latest`:
 from this directory. The same helpers run for real on POSIX hosts
 (`platform/linux/test-storage.sh`).
 
+## Wave 1 feature parity (2027-01-01)
+
+The host driver for every capability the hardware supports is in place and
+covered by portable tests (`test-*.c`, run on a POSIX build machine and
+cross-compiled with MinGW `-Wall -Wextra -Werror`). Nothing here is claimed to
+have been run on a Windows PC.
+
+- **Gaming Extras (save states, pause, rewind)** — `src/vpod_gaming.c`. The
+  Quick Menu has **Gaming Extras** (a persisted switch, `gaming_extras=1|0`,
+  default ON in vPod Play and OFF in regular vPod until enabled; a change
+  applies at the next guest start) and its submenu: Pause/Resume, Quick
+  Save/Load, Save/Load Slot 1–3, Step Back, Step Forward, Rewind Hold. The
+  host launches the runner with `VPOD_GAMING_EXTRAS=1`,
+  `VPOD_GAMING_DIR=<data>\gaming\<guest>`, `VPOD_GAMING_GAME=<guest>`,
+  writes each command to `<RUNNER_TMP>\gx.cmd.tmp` and renames it onto
+  `gx.cmd`, and reads `gx.state` every 500 ms; a paused / rewind-span status
+  pill sits between the guest panel and the wheel. `test-gaming.c` covers
+  state parsing, command lines, slot rules and the default. The shared runner
+  core from VPOD-100 (`machine.c` / `s5l8702.c`) is not on this branch yet —
+  sync requested from the runner owner.
+- **Now Playing / media keys (SMTC)** — `src/vpod_media.c`, `src/vpod_smtc.c`.
+  The host takes the System Media Transport Controls for its window through
+  the published WinRT ABI (no C++ projections): `ButtonPressed` becomes the
+  shared media commands routed to guest input bytes (active → Click Wheel
+  `P`/`F`/`B` press + release, background → Mikey centre `K`; a play while
+  playing or pause while paused sends nothing), and the display updater
+  carries the guest's title/artist/album and playback status. The track comes
+  from `<RUNNER_TMP>\nowplaying` looked up read-only in the drive's own
+  `iPod_Control/iTunes/iTunesDB`; without metadata the surface shows
+  `vPod` / `vPod Play`. When SMTC is unavailable the keyboard media keys are
+  registered as window hotkeys instead. `test-media.c` covers the iTunesDB
+  parser (UTF-8 and UTF-16LE strings), lookup, the volume mapping and the
+  routing table. The runner's `FRAMEOUT_EVENT_TRACK` (9) /
+  `FRAMEOUT_EVENT_PLAYSTATE` (10) and `nowplaying` file are newer than the
+  shared runner on this branch — sync requested.
+- **Sleep suppression (idle screen)** — while a guest runs the host holds
+  `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED |
+  ES_DISPLAY_REQUIRED)` and releases it when the guest stops, so the guest's
+  own idle frame (backlight off, then its idle status/time) stays visible
+  instead of the system sleeping the display or the machine.
+- **Numeric install progress** — `src/vpod_install.c`. Catalog changes,
+  Install from File and Update Installed Homebrew run on a worker thread with
+  a progress card over the guest panel: the percentage follows the
+  downloaded payload bytes during staging (`--stage`), then the verify,
+  apply and restart phases (5 → 70 → 72 → 75 → 90 → 95 → 100 %), and a
+  failure shows its reason on the card and in a dialog. `test-install.c`
+  covers the percent ladder and labels.
+- **Play no-GUI launch + exit return** — in vPod Play the guest's own boot
+  GUI is not painted while a game starts (the shelf's *Starting <game>…*
+  card shows the play-launcher status instead) until the extension reports
+  `v7 launch row N`; when the guest leaves the game the extension writes
+  `exit` to `Reprise\Data\Extensions\play-launcher\status`, which stops the
+  guest and returns to the shelf. Quick Menu **Expose Full Firmware in Play**
+  (`play_expose=1|0`, default off) shows the whole guest UI instead.
+- **USB-debug on by default in Play** — every Play boot seeds
+  `Reprise\Data\Extensions\usb-debug\.settings\0003` (Debugging on) and
+  `0002` (Disk Mode off) with the two setting records, and stages the
+  `play-usb-debug.rvx` companion beside `play-launcher.rvx` when it sits
+  next to the exe. `test-play.c` checks the record bytes.
+- **Homebrew catalog update state** — Get More shows `[Update available]`
+  on rows the catalog reports as `update`, and both the Quick Menu and the
+  Get More menu offer **Update Installed Homebrew…** (with the number
+  available): it runs `vpod-install-ctl.ps1 --update-all` and `--apply`
+  behind the progress card, or reports "Everything is already up to date".
+  Hidden in Store builds alongside the other online paths.
+- **Rockbox fork backups** — `src/vpod_forks.c`. On each guest start the
+  drive's `/.rockbox`, `/.rockbox-podbox` and `/.rockbox-rockpod` folders are
+  fingerprinted from their own files and copied to `<data>\rockbox\<fork>\.rockbox`
+  with a `backup.json` (fork, signature, source); an unchanged folder is
+  skipped, a missing fork folder is restored from its own backup, and forks
+  never clobber each other. `test-forks.c` covers fingerprint, signature,
+  backup, isolation and restore.
+- **Storage onboarding** — a first run asks where the library should live
+  (pick a folder or card, or use vPod's own folder under Music); the answer
+  is persisted (`onboarded=1`) and the Quick Menu's **Storage Location…**
+  stays available afterwards.
+- **Bundle policy** — `build.ps1` stages the full payload set (guest bodies,
+  extensions, Rockbox and both fork bodies, catalog, preinstalled homebrew
+  games, classic resource), zips the finished package (`direct` or `-StoreBuild`
+  → `store`) and runs `tools/check-bundle.py --target windows --variant
+  <direct|store>` on the zip. The direct zip passes 8/8 against the policy when
+  the payload is present in the checkout; the policy has no `windows/store`
+  variant yet (requested from the bundling owner).
+
+Tests: `test-input.c`, `test-play.c`, `test-battery.c`, `test-gaming.c`,
+`test-media.c`, `test-forks.c`, `test-install.c` (POSIX `cc -std=gnu99 -Wall
+-Wextra -Werror -Isrc`, or `ctest`), plus `test-store.c` on Windows.
+
 ## Verification status
 
 - **vPod Play, self-update and packaging (2027-01-01):** portable metadata unit
@@ -349,3 +437,27 @@ from this directory. The same helpers run for real on POSIX hosts
   verified on a Windows machine: the folder dialog itself, the store claim
   on a real FAT32/exFAT/NTFS card, the settings round-trip and a guest boot
   onto the store drive.
+
+
+## Wave 1 verification (2027-01-01)
+
+- **Portable tests PASS (macOS clang, `-Wall -Wextra -Werror`)**: `test-input`
+  (incl. catalog bytes + update count), `test-play` (metadata, usb-debug
+  records, play-launcher status), `test-battery`, `test-gaming`,
+  `test-media`, `test-forks`, `test-install`.
+- **MinGW-w64 cross-compile PASS** in Docker `vpod-mingw:latest`
+  (`-std=gnu99 -Wall -Wextra -Werror`): `vpod-win.exe` direct and store, and
+  all eight test executables.
+- **Bundle check PASS**: the payload layout `build.ps1` stages was assembled
+  on this Mac and `tools/check-bundle.py --target windows --variant direct`
+  reported 8/8 requirements, 0 failed (41 files). `--variant store` exits 2:
+  the bundle policy has no `windows/store` variant yet.
+- **Not verified on a Windows PC**: SMTC registration and media keys, the
+  sleep-suppression behavior, the progress card, trackpad wheel capture, the
+  PowerShell build, `vpod-install-ctl.ps1` downloads, GUID/ABI calls at
+  runtime, and the drive/folder dialogs. Built and unit-tested only.
+- **Shared dependencies requested by comms note**: runner sync onto
+  `platform/windows` for Gaming Extras (`VPOD_GAMING_EXTRAS`, `gx.cmd` /
+  `gx.state`) and the media events (`FRAMEOUT_EVENT_TRACK` 9,
+  `FRAMEOUT_EVENT_PLAYSTATE` 10, `$RUNNER_TMP/nowplaying`); a `windows/store`
+  entry in `tools/bundle-policy.json`.

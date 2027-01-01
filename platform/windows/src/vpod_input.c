@@ -345,6 +345,7 @@ int vpod_get_more_parse(const char *tsv, VpodGetMoreRow *rows, int max_rows) {
                 copy_field(rows[count].name, sizeof rows[count].name, f[2]);
                 copy_field(rows[count].version, sizeof rows[count].version, f[3]);
                 copy_field(rows[count].state, sizeof rows[count].state, f[5]);
+                rows[count].bytes = atoll(f[4]);
                 count++;
             }
         }
@@ -426,4 +427,13 @@ int vpod_settings_set_int(const char *path, const char *key, int val) {
     char v[16];
     snprintf(v, sizeof v, "%d", val);
     return settings_write(path, key, v);
+}
+
+/* Homebrew items the catalog reports as having a newer version installed
+ * (C11 update-available rows). */
+int vpod_get_more_update_count(const VpodGetMoreRow *rows, int count) {
+    int n = 0;
+    for (int i = 0; i < count; i++)
+        if (strcmp(rows[i].state, "update") == 0) n++;
+    return n;
 }

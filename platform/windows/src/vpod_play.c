@@ -324,3 +324,35 @@ void vpod_play_enrich(VpodPlayGame *games, int count, const char *metadata_json_
     }
     free(raw);
 }
+
+void vpod_play_usbdebug_settings(unsigned char debug_on[6], unsigned char diskmode_off[6])
+{
+    static const unsigned char on[6]  = { 1, 4, 1, 0, 0, 0 };
+    static const unsigned char off[6] = { 1, 4, 0, 0, 0, 0 };
+    if (debug_on) memcpy(debug_on, on, 6);
+    if (diskmode_off) memcpy(diskmode_off, off, 6);
+}
+
+int vpod_play_status_exit(const char *text)
+{
+    return text && strstr(text, "exit") != NULL;
+}
+
+int vpod_play_status_launched(const char *text)
+{
+    return text && strstr(text, "launch row") != NULL;
+}
+
+void vpod_play_status_line(const char *text, char *buf, size_t cap)
+{
+    if (!buf || cap == 0) return;
+    buf[0] = '\0';
+    if (!text || !*text) return;
+    const char *p = strstr(text, "v7 ");
+    if (p) p += 3;
+    else p = text;
+    size_t n = 0;
+    while (p[n] && p[n] != '\r' && p[n] != '\n' && n + 1 < cap) n++;
+    memcpy(buf, p, n);
+    buf[n] = '\0';
+}

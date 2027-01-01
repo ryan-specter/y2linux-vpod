@@ -35,6 +35,21 @@ void vpod_play_enrich(VpodPlayGame *games, int count, const char *metadata_json_
 /* True when path names a non-empty readable regular file. */
 int vpod_play_file_ok(const char *path);
 
+/* RepriseOS USB Debug on by default for Play (C15): the two setting records
+ * the usb-debug extension reads from its own setting store. "0003" is
+ * Debugging on, "0002" is Disk Mode off; each record is
+ * {type=1 bool, bytes=4} + a little-endian int32 (docs/PLAY-NO-GUI.md). */
+void vpod_play_usbdebug_settings(unsigned char debug_on[6], unsigned char diskmode_off[6]);
+
+/* The play-launcher extension's status file ($drive/Reprise/Data/Extensions/
+ * play-launcher/status): the guest reports a game exit from its
+ * ResetAfterGame hook, which is the host's signal to return to the shelf. */
+int vpod_play_status_exit(const char *text);
+/* True once the extension reached the launch row ("v7 launch row N"). */
+int vpod_play_status_launched(const char *text);
+/* Human status for the shelf while a game is starting ("Launching Doom…"). */
+void vpod_play_status_line(const char *text, char *buf, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif

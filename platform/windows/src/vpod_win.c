@@ -38,8 +38,13 @@
 
 #include "vpod_battery.h"
 #include "vpod_extensions.h"
+#include "vpod_forks.h"
+#include "vpod_gaming.h"
 #include "vpod_input.h"
+#include "vpod_install.h"
+#include "vpod_media.h"
 #include "vpod_play.h"
+#include "vpod_smtc.h"
 #include "vpod_sync.h"
 #include "vpod_wasapi.h"
 #include "vpod_win32_shim.h"
@@ -112,6 +117,10 @@ typedef struct {
 #define EVENT_VOLUME     2u
 #define EVENT_BACKLIGHT  3u
 #define EVENT_AUDIO_RATE 5u
+#define EVENT_TRACK      9u  /* FRAMEOUT_EVENT_TRACK: the guest opened a track */
+#define EVENT_PLAYSTATE 10u  /* FRAMEOUT_EVENT_PLAYSTATE: 1 playing, 0 stopped */
+#define WM_VPOD_TRACK (WM_APP + 3)
+#define WM_VPOD_PLAYSTATE (WM_APP + 4)
 
 #ifndef VPOD_STORE_BUILD
 #define VPOD_STORE_BUILD 0
@@ -122,6 +131,11 @@ typedef struct {
 #define PI_D  3.14159265358979323846
 #define TIMER_POWER 1
 #define TIMER_DRIVE 2
+#define TIMER_GAMING 3
+#define TIMER_INSTALL 4
+#define TIMER_MEDIA_RELEASE 5
+#define WM_VPOD_MEDIA (WM_APP + 1)
+#define WM_VPOD_INSTALL_DONE (WM_APP + 2)
 
 typedef enum {
     SYS_REPRISE = 0,
@@ -223,6 +237,49 @@ typedef struct {
     uint32_t       play_icon[96 * 72];
     int            play_icon_valid;
     char           play_icon_id[48];
+    char           play_launch_name[64];
+    char           play_status[128];   /* play-launcher status file text */
+    int            play_expose;        /* Expose Full Firmware in Play (default off) */
+
+    /* Gaming Extras (C06-C09, docs/GAMING-EXTRAS.md) */
+    int            gaming_extras;      /* persisted switch; ON in Play, off in vPod */
+    VpodGamingState gaming;
+    int            gaming_valid;
+    unsigned       gaming_seq;
+    int            gaming_rewind_held;
+
+    /* Now Playing / media keys (C17, docs/MEDIA-INTEGRATION.md) */
+    int            media_active;
+    int            media_playing;
+    int            media_has_track;
+    int            media_ready;
+    VpodMediaTrack media_track;
+    int            pending_release_byte;
+    int            nowplaying_refresh;
+
+    /* Sleep suppression (C19) */
+    int            sleep_held;
+
+    /* Numeric install progress (C12) */
+    volatile LONG  install_phase;
+    int            install_remove;
+    int            install_job;        /* 0 none, 1 change, 2 install file, 3 update all */
+    int            install_pct;
+    int            install_started_ms;
+    volatile LONG  install_result;
+    long long      install_total;
+    char           install_subject[64];
+    char           install_kind[12];
+    char           install_id[48];
+    char           install_path[700];
+    char           install_error[256];
+    HANDLE         install_thread;
+    int            install_was_running;
+
+    /* Storage onboarding (C20), fork backups and runtime scratch */
+    int            onboarded;
+    char           runner_tmp[512];
+    char           fork_backup_note[128];
 } AppState;
 
 static AppState g_app;
@@ -239,6 +296,13 @@ static void play_add_more(AppState *a);
 static void play_key(AppState *a, WPARAM wp);
 static int play_pointer_down(AppState *a, int x, int y);
 static void paint_play_shelf(AppState *a, HDC hdc);
+static void gm_drive_folder(AppState *a, char *out, size_t cap);
+static void play_seed_usb_debug(AppState *a, const char *drive);
+static void play_poll_status(AppState *a);
+static void gm_update_all(AppState *a);
+static void choose_storage_location(AppState *a);
+static void media_publish(AppState *a);
+static void sleep_suppress(AppState *a, int on);
 
 static int is_store_build(void) {
     const char *env = getenv("VPOD_STORE_BUILD");
@@ -494,6 +558,8 @@ static DWORD WINAPI frame_reader_proc(LPVOID arg) {
                     InterlockedExchange(&a->backlight_level, (LONG)(val & 0xffu));
                     InvalidateRect(a->hwnd, &a->screen_rect, FALSE);
                 }
+                if (kind == EVENT_TRACK) PostMessageA(a->hwnd, WM_VPOD_TRACK, 0, 0);
+                if (kind == EVENT_PLAYSTATE) PostMessageA(a->hwnd, WM_VPOD_PLAYSTATE, val ? 1 : 0, 0);
                 continue;
             }
             if (magic != FRAME_MAGIC) continue;
@@ -521,6 +587,7 @@ static DWORD WINAPI audio_reader_proc(LPVOID arg) {
 }
 
 static void stop_runner(AppState *a) {
+    sleep_suppress(a, 0);
     if (a->key_wr && a->key_wr != INVALID_HANDLE_VALUE) {
         send_byte(a, 'Z');
         CloseHandle(a->key_wr);
@@ -756,6 +823,206 @@ static void battery_publish(AppState *a) {
     vpod_win_setenv("PODIUM_POWER_SUPPLY_DIR", a->power_supply, 1);
 }
 
+/* ---------- Wave 1 host adapters ---------- */
+
+/* vPod's own data folder (settings beside it under %APPDATA%). */
+static void vpod_data_dir(char *out, size_t cap) {
+    if (!out || !cap) return;
+    const char *dd = getenv("VPOD_DATA_DIR");
+    if (dd && *dd) { snprintf(out, cap, "%s", dd); return; }
+    const char *local = getenv("LOCALAPPDATA");
+    if (local && *local) { snprintf(out, cap, "%s\\vPod", local); return; }
+    snprintf(out, cap, "vPod");
+}
+
+/* The machine stays awake while a guest runs so the guest's own idle state
+ * (backlight off, then its idle status/time frame) stays readable on screen
+ * instead of the system sleeping the display or the machine (C19). */
+static void sleep_suppress(AppState *a, int on) {
+    if (on) {
+        if (SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) != 0)
+            a->sleep_held = 1;
+    } else if (a->sleep_held) {
+        SetThreadExecutionState(ES_CONTINUOUS);
+        a->sleep_held = 0;
+    }
+}
+
+/* Publish the guest's Now Playing state to the Windows media surface (C17).
+ * Without metadata the fallback is vPod / vPod Play, per the contract. */
+static void media_publish(AppState *a) {
+    if (!a->media_ready) return;
+    if (!a->media_playing && !a->media_has_track) { vpod_smtc_clear(); return; }
+    const char *fallback = a->play_mode ? "vPod Play" : "vPod";
+    const char *title = (a->media_has_track && a->media_track.title[0]) ? a->media_track.title : fallback;
+    const char *artist = a->media_has_track ? a->media_track.artist : "";
+    const char *album = a->media_has_track ? a->media_track.album : "";
+    vpod_smtc_set_metadata(title, artist, album);
+    vpod_smtc_set_playing(a->media_playing);
+}
+
+/* Re-read $RUNNER_TMP/nowplaying and look the track up in the drive's own
+ * iTunesDB (read-only). */
+static void media_refresh_track(AppState *a) {
+    a->media_has_track = 0;
+    a->media_track.title[0] = a->media_track.artist[0] = a->media_track.album[0] = '\0';
+    char path[600];
+    snprintf(path, sizeof path, "%snowplaying", a->runner_tmp[0] ? a->runner_tmp : "");
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        char text[600];
+        size_t n = fread(text, 1, sizeof text - 1, f);
+        fclose(f);
+        text[n] = '\0';
+        char vpath[512];
+        int serial = 0;
+        if (vpod_media_parse_nowplaying(text, vpath, sizeof vpath, &serial) == 0 && vpath[0]) {
+            char drive[MAX_PATH];
+            gm_drive_folder(a, drive, sizeof drive);
+            if (vpod_media_lookup(drive, vpath, &a->media_track) == 0)
+                a->media_has_track = 1;
+            else
+                snprintf(a->media_track.title, sizeof a->media_track.title, "%s", "vPod");
+        }
+    }
+    media_publish(a);
+}
+
+/* A media command the OS media surface issued: route it through the shared
+ * table to the guest's input bytes (Click Wheel press + release, or the
+ * Mikey centre click in the background). */
+static void media_command(AppState *a, int command) {
+    unsigned char out[4];
+    unsigned char release = 0;
+    int n = vpod_media_command_bytes(command, a->media_active, a->media_playing, out, &release);
+    if (n <= 0) return;
+    send_byte(a, out[0]);
+    if (release) {
+        a->pending_release_byte = release;
+        SetTimer(a->hwnd, TIMER_MEDIA_RELEASE, 85, NULL);
+    }
+}
+
+static void on_media_key(int command, void *user) {
+    AppState *a = (AppState *)user;
+    if (a && a->hwnd) PostMessageA(a->hwnd, WM_VPOD_MEDIA, (WPARAM)command, 0);
+}
+
+/* ---------- Gaming Extras ---------- */
+
+static void gaming_cmd_paths(AppState *a, char *cmd, size_t ccap, char *tmp, size_t tcap) {
+    char base[600];
+    snprintf(base, sizeof base, "%s", a->runner_tmp[0] ? a->runner_tmp : "");
+    snprintf(cmd, ccap, "%sgx.cmd", base);
+    snprintf(tmp, tcap, "%sgx.cmd.tmp", base);
+}
+
+/* One command per atomically renamed file: write gx.cmd.tmp, then move it on
+ * top of gx.cmd; the runner ignores a repeated sequence number. */
+static void gaming_send(AppState *a, const char *verb, const char *arg) {
+    if (!a->gaming_extras) return;
+    char cmd[600], tmp[620];
+    gaming_cmd_paths(a, cmd, sizeof cmd, tmp, sizeof tmp);
+    char line[96];
+    a->gaming_seq++;
+    if (vpod_gaming_cmd(line, sizeof line, a->gaming_seq, verb, arg) < 0) return;
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    fwrite(line, 1, strlen(line), f);
+    fclose(f);
+    MoveFileExA(tmp, cmd, MOVEFILE_REPLACE_EXISTING);
+}
+
+static void gaming_read_state(AppState *a) {
+    char path[620];
+    snprintf(path, sizeof path, "%sgx.state", a->runner_tmp[0] ? a->runner_tmp : "");
+    FILE *f = fopen(path, "rb");
+    if (!f) { a->gaming_valid = 0; return; }
+    char text[1024];
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = '\0';
+    VpodGamingState st;
+    if (vpod_gaming_parse_state(text, &st) == 0) {
+        a->gaming = st;
+        a->gaming_valid = 1;
+    }
+    InvalidateRect(a->hwnd, &a->screen_rect, FALSE);
+}
+
+/* ---------- Rockbox fork folders (C23) ---------- */
+
+static void forks_settle(AppState *a, const char *drive) {
+    if (!drive || !*drive) return;
+    char ddir[400], root[520];
+    vpod_data_dir(ddir, sizeof ddir);
+    snprintf(root, sizeof root, "%s\\rockbox", ddir);
+    static const char *const forks[VPOD_FORK_COUNT] = { "rockbox", "podbox", "rockpod" };
+    for (int i = 0; i < VPOD_FORK_COUNT; i++) {
+        const char *folder = vpod_forks_folder(forks[i]);
+        if (!folder) continue;
+        char fdir[900];
+        snprintf(fdir, sizeof fdir, "%s\\%s", drive, folder);
+        DWORD attr = GetFileAttributesA(fdir);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            char sig[32];
+            int unchanged = 0;
+            int r = vpod_forks_backup(forks[i], fdir, root, sig, sizeof sig, &unchanged);
+            if (r == 1) snprintf(a->fork_backup_note, sizeof a->fork_backup_note,
+                                 "%s backed up (%s)", forks[i], sig);
+        } else if (vpod_forks_backup_exists(forks[i], root)) {
+            /* A missing fork folder comes back from its own backup. */
+            vpod_forks_restore(forks[i], root, fdir);
+        }
+    }
+}
+
+/* ---------- vPod Play: USB-debug on by default (C15) ---------- */
+
+static void play_seed_usb_debug(AppState *a, const char *drive) {
+    (void)a;
+    if (!drive || !*drive) return;
+    char dir[900];
+    snprintf(dir, sizeof dir, "%s\\Reprise\\Data\\Extensions\\usb-debug\\.settings", drive);
+    ensure_dir_win(dir);
+    unsigned char on[6], off[6];
+    vpod_play_usbdebug_settings(on, off);
+    char p[960];
+    snprintf(p, sizeof p, "%s\\0003", dir);
+    FILE *f = fopen(p, "wb");
+    if (f) { fwrite(on, 1, 6, f); fclose(f); }
+    snprintf(p, sizeof p, "%s\\0002", dir);
+    f = fopen(p, "wb");
+    if (f) { fwrite(off, 1, 6, f); fclose(f); }
+}
+
+/* Watch the play-launcher's status file: "exit" means the guest left the game
+ * (its ResetAfterGame hook), which returns vPod Play to the shelf (C14). */
+static void play_poll_status(AppState *a) {
+    if (!a->play_mode) return;
+    char drive[MAX_PATH];
+    gm_drive_folder(a, drive, sizeof drive);
+    char path[900];
+    snprintf(path, sizeof path, "%s\\Reprise\\Data\\Extensions\\play-launcher\\status", drive);
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    char text[160];
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = '\0';
+    if (strcmp(text, a->play_status) != 0) {
+        snprintf(a->play_status, sizeof a->play_status, "%s", text);
+        InvalidateRect(a->hwnd, &a->screen_rect, FALSE);
+    }
+    if (a->play_running && vpod_play_status_exit(text)) {
+        stop_runner(a);
+        a->play_running = 0;
+        a->play_status[0] = '\0';
+        play_reload(a);
+        InvalidateRect(a->hwnd, NULL, FALSE);
+    }
+}
+
 static void start_runner(AppState *a) {
     stop_runner(a);
     const char *runner = getenv("VPOD_RUNNER");
@@ -823,6 +1090,38 @@ static void start_runner(AppState *a) {
     if (active_drive && *active_drive && a->system == SYS_REPRISE && a->repriseos)
         seed_reprise_drive(active_drive, body, data_dir);
 
+    /* Runner scratch dir: gx.cmd / gx.state / nowplaying live here. */
+    {
+        char ddir[400];
+        vpod_data_dir(ddir, sizeof ddir);
+        snprintf(a->runner_tmp, sizeof a->runner_tmp, "%s\\tmp\\", ddir);
+        ensure_dir_win(a->runner_tmp);
+        vpod_win_setenv("RUNNER_TMP", a->runner_tmp, 1);
+    }
+    /* Gaming Extras: the runner turns the capability on with the env; the
+     * host drives it through gx.cmd and reads gx.state. */
+    if (a->gaming_extras) {
+        char ddir[400], gdir[600];
+        vpod_data_dir(ddir, sizeof ddir);
+        char tag[32];
+        snprintf(tag, sizeof tag, "%s", SYS_FILES[a->system]);
+        char *dot = strrchr(tag, '.');
+        if (dot) *dot = '\0';
+        snprintf(gdir, sizeof gdir, "%s\\gaming\\%s", ddir, tag);
+        ensure_dir_win(gdir);
+        vpod_win_setenv("VPOD_GAMING_EXTRAS", "1", 1);
+        vpod_win_setenv("VPOD_GAMING_DIR", gdir, 1);
+        vpod_win_setenv("VPOD_GAMING_GAME", tag, 1);
+        SetTimer(a->hwnd, TIMER_GAMING, 500, NULL);
+    } else {
+        vpod_win_unsetenv("VPOD_GAMING_EXTRAS");
+        KillTimer(a->hwnd, TIMER_GAMING);
+    }
+    if (active_drive && *active_drive) {
+        forks_settle(a, active_drive);
+        if (a->play_mode) play_seed_usb_debug(a, active_drive);
+    }
+
     vpod_win_setenv("VPOD_MACHINE", "classic", 1);
     vpod_win_setenv("VPOD_EMU_MODE", mode_str, 1);
     vpod_win_setenv("VPOD_MODE", mode_str, 1);
@@ -871,6 +1170,10 @@ static void start_runner(AppState *a) {
     a->audio_rd = out_rd;
     if (a->hold_on) send_byte(a, 'H');
     a->audio_thread = CreateThread(NULL, 0, audio_reader_proc, a, 0, NULL);
+    sleep_suppress(a, 1);
+    a->gaming_valid = 0;
+    a->media_playing = 0;
+    a->has_frame = 0;
 }
 
 static void draw_round_rect(HDC hdc, RECT r, int rad, COLORREF fill, COLORREF stroke) {
@@ -1013,6 +1316,63 @@ static void stroke_circle(HDC hdc, int cx, int cy, int r, COLORREF color) {
     SelectObject(hdc, ob);
     SelectObject(hdc, op);
     DeleteObject(pn);
+}
+
+/* Progress card (C12): subject, phase, a determinate percent bar and any
+ * error text, all drawn over the guest panel so an install is never silent. */
+static void paint_install_card(AppState *a, HDC hdc) {
+    COLORREF text, dim, face, edge, ring, accent, fallback;
+    win_palette(a, &text, &dim, &face, &edge, &ring, &accent, &fallback);
+    RECT panel = a->screen_rect;
+    draw_round_rect(hdc, panel, 6, face, edge);
+    char label[160];
+    int pct = a->install_phase == VPOD_INSTALL_FAILED ? -1 : a->install_pct;
+    vpod_install_label(a->install_phase, a->install_subject, a->install_remove, pct, label, sizeof label);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, text);
+    RECT tr = { panel.left + 18, panel.top + 60, panel.right - 18, panel.top + 96 };
+    DrawTextA(hdc, label, -1, &tr, DT_CENTER | DT_WORDBREAK);
+    RECT bar = { panel.left + 40, panel.top + 120, panel.right - 40, panel.top + 132 };
+    draw_round_rect(hdc, bar, 6, edge, edge);
+    int p = a->install_pct;
+    if (p < 0) p = 0;
+    if (p > 100) p = 100;
+    if (p > 0 && a->install_phase != VPOD_INSTALL_FAILED) {
+        RECT fill = bar;
+        fill.right = bar.left + (bar.right - bar.left) * p / 100;
+        if (fill.right > fill.left) draw_round_rect(hdc, fill, 6, accent, accent);
+    }
+    char num[16];
+    snprintf(num, sizeof num, "%d%%", p);
+    RECT nr = { panel.left, bar.bottom + 6, panel.right, bar.bottom + 26 };
+    SetTextColor(hdc, dim);
+    DrawTextA(hdc, num, -1, &nr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (a->install_phase == VPOD_INSTALL_FAILED && a->install_error[0]) {
+        SetTextColor(hdc, text);
+        RECT er = { panel.left + 18, bar.bottom + 30, panel.right - 18, panel.bottom - 12 };
+        DrawTextA(hdc, a->install_error, -1, &er, DT_CENTER | DT_WORDBREAK);
+    }
+}
+
+/* Play is a games-first shell: while a game is starting the guest's own boot
+ * GUI is not painted (C14); the card names the game instead. */
+static void paint_play_starting(AppState *a, HDC hdc) {
+    COLORREF text, dim, face, edge, ring, accent, fallback;
+    win_palette(a, &text, &dim, &face, &edge, &ring, &accent, &fallback);
+    RECT panel = a->screen_rect;
+    draw_round_rect(hdc, panel, 6, face, edge);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, text);
+    char line[96];
+    snprintf(line, sizeof line, "Starting %s\xE2\x80\xA6",
+             a->play_launch_name[0] ? a->play_launch_name : "game");
+    RECT tr = { panel.left + 16, panel.top + 80, panel.right - 16, panel.top + 110 };
+    DrawTextA(hdc, line, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    char st[128];
+    vpod_play_status_line(a->play_status, st, sizeof st);
+    SetTextColor(hdc, dim);
+    RECT sr = { panel.left + 16, panel.top + 116, panel.right - 16, panel.top + 150 };
+    DrawTextA(hdc, st[0] ? st : "Waiting for the game to launch", -1, &sr, DT_CENTER | DT_WORDBREAK);
 }
 
 static void paint_window(AppState *a, HDC hdc) {
@@ -1165,8 +1525,13 @@ static void paint_window(AppState *a, HDC hdc) {
     InflateRect(&bezel, 3, 3);
     stroke_round_rect(hdc, bezel, 6, edge);
 
-    if (a->play_mode && !a->play_running) {
+    if (a->install_phase != VPOD_INSTALL_IDLE) {
+        paint_install_card(a, hdc);
+    } else if (a->play_mode && !a->play_running) {
         paint_play_shelf(a, hdc);
+    } else if (a->play_mode && a->play_running && !a->play_expose &&
+               !vpod_play_status_launched(a->play_status)) {
+        paint_play_starting(a, hdc);
     } else {
     EnterCriticalSection(&a->fb_lock);
     if (a->has_frame) {
@@ -1201,6 +1566,20 @@ static void paint_window(AppState *a, HDC hdc) {
         draw_round_rect(hdc, hint, 8, RGB(28, 24, 16), RGB(214, 176, 86));
         SetTextColor(hdc, RGB(255, 224, 132));
         DrawTextA(hdc, "BACKLIGHT LOW", -1, &hint, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    /* Gaming Extras status pill (paused / rewind span), between the guest
+     * panel and the wheel: the host's own chrome, never over the guest UI. */
+    if (a->gaming_extras && a->gaming_valid) {
+        char summary[96];
+        vpod_gaming_summary(&a->gaming, summary, sizeof summary);
+        if (summary[0]) {
+            RECT pill = { a->wheel_center.x - 92, a->screen_rect.bottom + 16,
+                          a->wheel_center.x + 92, a->screen_rect.bottom + 42 };
+            draw_round_rect(hdc, pill, 13, face, edge);
+            SetTextColor(hdc, text);
+            DrawTextA(hdc, summary, -1, &pill, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
     }
 
     /* Click wheel input surface: hairline ring and center Select on the
@@ -1327,9 +1706,163 @@ static void gm_drive_folder(AppState *a, char *out, size_t cap) {
     vpod_win_setenv("VDISK", out, 1);
 }
 
-/* Ask before anything changes (docs/GUEST-RESTART-NOTICES.md), stop the
- * guest, stage/download, apply to the folder drive, restart, and say what
- * happened. */
+/* Numeric install progress (C12): the catalog tool's stage/apply run on a
+ * worker thread while the host paints a determinate percent from the
+ * downloaded payload bytes and the phase, then restarts the guest. */
+typedef struct {
+    AppState *a;
+    int   job;        /* 1 catalog change, 2 install from file, 3 update all */
+    int   remove;
+    char  kind[12];
+    char  id[48];
+    char  path[700];
+    char  drive[MAX_PATH];
+} InstallJob;
+
+static InstallJob g_job;
+
+static void install_tick(AppState *a);
+static void install_finish(AppState *a);
+
+static DWORD WINAPI install_worker_proc(LPVOID arg) {
+    (void)arg;
+    AppState *a = g_job.a;
+    char out[1024];
+    out[0] = '\0';
+    int rc;
+    InterlockedExchange(&a->install_phase, VPOD_INSTALL_STAGING);
+    if (g_job.job == 1)
+        rc = vpod_ext_catalog_cmd2(&a->ext, g_job.remove ? "--remove" : "--stage", g_job.kind, g_job.id, out, sizeof out);
+    else if (g_job.job == 2)
+        rc = vpod_ext_catalog_cmd2(&a->ext, "--install-file", g_job.path, NULL, out, sizeof out);
+    else
+        rc = vpod_ext_catalog_cmd2(&a->ext, "--update-all", NULL, NULL, out, sizeof out);
+    if (rc == 0 && g_job.job == 3) {
+        int staged = 0;
+        const char *tab = strchr(out, '\t');
+        if (tab) staged = atoi(tab + 1);
+        if (staged <= 0) {
+            snprintf(a->install_error, sizeof a->install_error, "Everything is already up to date.");
+            InterlockedExchange(&a->install_result, 2); /* nothing to do */
+            PostMessageA(a->hwnd, WM_VPOD_INSTALL_DONE, 0, 0);
+            return 0;
+        }
+        snprintf(a->install_subject, sizeof a->install_subject, "%d item%s", staged, staged == 1 ? "" : "s");
+    }
+    if (rc == 0) {
+        InterlockedExchange(&a->install_phase, VPOD_INSTALL_APPLYING);
+        rc = vpod_ext_catalog_cmd2(&a->ext, "--apply", g_job.drive, NULL, out, sizeof out);
+    }
+    if (rc != 0) {
+        const char *why = strncmp(out, "error\t", 6) == 0 ? out + 6
+                        : "Could not apply the change. Check the network connection and try again.";
+        snprintf(a->install_error, sizeof a->install_error, "%s", why);
+        InterlockedExchange(&a->install_result, -1);
+        InterlockedExchange(&a->install_phase, VPOD_INSTALL_FAILED);
+    } else {
+        InterlockedExchange(&a->install_result, 0);
+    }
+    PostMessageA(a->hwnd, WM_VPOD_INSTALL_DONE, 0, 0);
+    return 0;
+}
+
+static void install_begin(AppState *a, int job, const char *kind, const char *id,
+                          int remove, const char *name, const char *path, long long total_bytes) {
+    if (a->install_phase != VPOD_INSTALL_IDLE) return;
+    a->install_job = job;
+    a->install_remove = remove;
+    snprintf(a->install_kind, sizeof a->install_kind, "%s", kind ? kind : "");
+    snprintf(a->install_id, sizeof a->install_id, "%s", id ? id : "");
+    snprintf(a->install_subject, sizeof a->install_subject, "%s", name ? name : "");
+    snprintf(a->install_path, sizeof a->install_path, "%s", path ? path : "");
+    a->install_total = total_bytes;
+    a->install_pct = 0;
+    a->install_error[0] = '\0';
+    a->install_result = -1;
+    a->install_was_running = a->runner_proc != NULL;
+    a->install_started_ms = (int)GetTickCount();
+    stop_runner(a);
+    g_job.a = a;
+    g_job.job = job;
+    g_job.remove = remove;
+    snprintf(g_job.kind, sizeof g_job.kind, "%s", a->install_kind);
+    snprintf(g_job.id, sizeof g_job.id, "%s", a->install_id);
+    snprintf(g_job.path, sizeof g_job.path, "%s", a->install_path);
+    gm_drive_folder(a, g_job.drive, sizeof g_job.drive);
+    InterlockedExchange(&a->install_phase, VPOD_INSTALL_STAGING);
+    SetTimer(a->hwnd, TIMER_INSTALL, 100, NULL);
+    InvalidateRect(a->hwnd, NULL, FALSE);
+    a->install_thread = CreateThread(NULL, 0, install_worker_proc, NULL, 0, NULL);
+}
+
+static void install_tick(AppState *a) {
+    int phase = a->install_phase;
+    if (phase == VPOD_INSTALL_IDLE || phase == VPOD_INSTALL_FAILED ||
+        phase == VPOD_INSTALL_DONE || phase == VPOD_INSTALL_RESTARTING) return;
+    int elapsed = (int)GetTickCount() - a->install_started_ms;
+    long long have = 0;
+    if (phase == VPOD_INSTALL_STAGING && a->install_total > 0 && a->install_id[0]) {
+        char ddir[400], p[900];
+        vpod_data_dir(ddir, sizeof ddir);
+        const char *ext = strcmp(a->install_kind, "extension") == 0 ? "rvx" : "zip";
+        snprintf(p, sizeof p, "%s\\staged\\%s.%s", ddir, a->install_id, ext);
+        WIN32_FILE_ATTRIBUTE_DATA fa;
+        if (GetFileAttributesExA(p, GetFileExInfoStandard, &fa))
+            have = ((long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+    }
+    int pct = vpod_install_percent(phase, have, a->install_total, elapsed);
+    if (pct >= 0) {
+        a->install_pct = pct;
+        InvalidateRect(a->hwnd, &a->screen_rect, FALSE);
+    }
+}
+
+static void install_finish(AppState *a) {
+    KillTimer(a->hwnd, TIMER_INSTALL);
+    if (a->install_thread) {
+        WaitForSingleObject(a->install_thread, 1000);
+        CloseHandle(a->install_thread);
+        a->install_thread = NULL;
+    }
+    int rc = a->install_result;
+    if (rc == 0) {
+        InterlockedExchange(&a->install_phase, VPOD_INSTALL_RESTARTING);
+        a->install_pct = 95;
+        InvalidateRect(a->hwnd, NULL, FALSE);
+        if (a->install_was_running) start_runner(a);
+        a->install_pct = 100;
+        InterlockedExchange(&a->install_phase, VPOD_INSTALL_DONE);
+        InvalidateRect(a->hwnd, NULL, FALSE);
+        char msg[700];
+        if (a->install_remove)
+            snprintf(msg, sizeof msg, a->install_was_running ? "Removed %s \xE2\x80\x94 vPod restarted."
+                                                             : "Removed %s.", a->install_subject);
+        else
+            snprintf(msg, sizeof msg, a->install_was_running
+                     ? "Installed %s \xE2\x80\x94 vPod restarted to finish.\n\nYour music and settings are kept."
+                     : "Installed %s.", a->install_subject);
+        MessageBoxA(a->hwnd, msg, "Get More", MB_OK | MB_ICONINFORMATION);
+    } else if (rc == 2) {
+        if (a->install_was_running) start_runner(a);
+        a->install_pct = 100;
+        MessageBoxA(a->hwnd, a->install_error, "Update Installed Homebrew", MB_OK | MB_ICONINFORMATION);
+    } else {
+        InterlockedExchange(&a->install_phase, VPOD_INSTALL_FAILED);
+        InvalidateRect(a->hwnd, NULL, FALSE);
+        char msg[700];
+        const char *what = a->install_remove ? "remove" : (a->install_job == 3 ? "update" : "install");
+        snprintf(msg, sizeof msg, "Could not %s %s:\n%s", what, a->install_subject,
+                 a->install_error[0] ? a->install_error : "Check the network connection and try again.");
+        MessageBoxA(a->hwnd, msg, "Get More", MB_OK | MB_ICONWARNING);
+    }
+    if (a->play_mode && !a->play_running) play_reload(a);
+    InterlockedExchange(&a->install_phase, VPOD_INSTALL_IDLE);
+    a->install_job = 0;
+    InvalidateRect(a->hwnd, NULL, FALSE);
+}
+
+/* Ask before anything changes (docs/GUEST-RESTART-NOTICES.md), then show
+ * the progress card while the catalog tool stages and applies the change. */
 static void gm_change(AppState *a, const char *kind, const char *id, int remove, const char *name) {
     char q[900];
     if (remove)
@@ -1340,35 +1873,16 @@ static void gm_change(AppState *a, const char *kind, const char *id, int remove,
                  "Your music and settings are kept.\n\n"
                  "Choose OK to install and restart, or Cancel to leave it for later.", name);
     if (MessageBoxA(a->hwnd, q, "Get More", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
-    int was_running = a->runner_proc != NULL;
-    stop_runner(a);
-    char out[1024];
-    int rc = vpod_ext_catalog_cmd2(&a->ext, remove ? "--remove" : "--stage", kind, id, out, sizeof out);
-    char drive[MAX_PATH];
-    gm_drive_folder(a, drive, sizeof drive);
-    if (rc == 0) rc = vpod_ext_catalog_cmd2(&a->ext, "--apply", drive, NULL, out, sizeof out);
-    if (was_running) start_runner(a);
-    if (rc != 0) {
-        char msg[700];
-        const char *why = strncmp(out, "error\t", 6) == 0 ? out + 6 : "Could not apply the change.";
-        snprintf(msg, sizeof msg, "Could not %s %s:\n%s", remove ? "remove" : "install", name, why);
-        MessageBoxA(a->hwnd, msg, "Get More", MB_OK | MB_ICONWARNING);
-    } else {
-        char msg[700];
-        if (remove)
-            snprintf(msg, sizeof msg, was_running ? "Removed %s \xE2\x80\x94 vPod restarted." : "Removed %s.", name);
-        else
-            snprintf(msg, sizeof msg, was_running
-                     ? "Installed %s \xE2\x80\x94 vPod restarted to finish.\n\nYour music and settings are kept."
-                     : "Installed %s.", name);
-        MessageBoxA(a->hwnd, msg, "Get More", MB_OK | MB_ICONINFORMATION);
-    }
-    if (a->play_mode && !a->play_running) { play_reload(a); InvalidateRect(a->hwnd, NULL, FALSE); }
+    long long bytes = 0;
+    for (int i = 0; i < a->gm_count; i++)
+        if (strcmp(a->gm_rows[i].id, id) == 0 && strcmp(a->gm_rows[i].kind, kind) == 0)
+            bytes = a->gm_rows[i].bytes;
+    install_begin(a, 1, kind, id, remove, name, NULL, bytes);
 }
 
 /* Games > Install from File...: pick an unencrypted zip or .ipg bundle,
  * check it the way the RepriseOS homebrew installer accepts a package,
- * ask, then stage it and restart. */
+ * ask, then install it with the progress card. */
 static void gm_install_file(AppState *a) {
     char file[MAX_PATH];
     file[0] = '\0';
@@ -1400,27 +1914,29 @@ static void gm_install_file(AppState *a) {
              "Your music and settings are kept.\n\n"
              "Choose OK to install and restart, or Cancel to leave it for later.", name);
     if (MessageBoxA(a->hwnd, q, "Install from File", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
-    int was_running = a->runner_proc != NULL;
-    stop_runner(a);
-    char res[1024];
-    int rc = vpod_ext_catalog_cmd2(&a->ext, "--install-file", file, NULL, res, sizeof res);
-    char drive[MAX_PATH];
-    gm_drive_folder(a, drive, sizeof drive);
-    if (rc == 0) rc = vpod_ext_catalog_cmd2(&a->ext, "--apply", drive, NULL, res, sizeof res);
-    if (was_running) start_runner(a);
-    if (rc != 0) {
-        char msg[700];
-        const char *why = strncmp(res, "error\t", 6) == 0 ? res + 6 : "Could not install it.";
-        snprintf(msg, sizeof msg, "Could not install %s:\n%s", name, why);
-        MessageBoxA(a->hwnd, msg, "Get More", MB_OK | MB_ICONWARNING);
-    } else {
-        char msg[700];
-        snprintf(msg, sizeof msg, was_running
-                 ? "Installed %s \xE2\x80\x94 vPod restarted to finish.\n\nYour music and settings are kept."
-                 : "Installed %s.", name);
-        MessageBoxA(a->hwnd, msg, "Get More", MB_OK | MB_ICONINFORMATION);
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    long long bytes = 0;
+    if (GetFileAttributesExA(file, GetFileExInfoStandard, &fa))
+        bytes = ((long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+    install_begin(a, 2, kind, id, 0, name, file, bytes);
+}
+
+/* Update every installed RepriseOS extension, game and app that has a newer
+ * version in the catalog (C11): the catalog tool stages each one and the
+ * host applies the whole set behind the same progress card. */
+static void gm_update_all(AppState *a) {
+    if (a->install_phase != VPOD_INSTALL_IDLE) return;
+    if (a->store_build) {
+        MessageBoxA(a->hwnd,
+                    "Online updates are off in the Store edition. Reprise Games and game zips are imported from Developer Menu or vPod Play > Add More.",
+                    "Update Installed Homebrew", MB_OK | MB_ICONINFORMATION);
+        return;
     }
-    if (a->play_mode && !a->play_running) { play_reload(a); InvalidateRect(a->hwnd, NULL, FALSE); }
+    if (MessageBoxA(a->hwnd,
+                    "Update every installed RepriseOS extension, game and app that has a newer version in the catalog?\n\n"
+                    "vPod stops the guest while the files update and restarts it afterwards.",
+                    "Update Installed Homebrew", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    install_begin(a, 3, "extension", "", 0, "homebrew", NULL, 0);
 }
 
 /* Import Calendar (.ics)...: pick a local calendar, stop the guest, copy it
@@ -1612,15 +2128,28 @@ static void play_stage_request(AppState *a, const VpodPlayGame *g)
     char dir[760], path[900];
     snprintf(dir, sizeof dir, "%s\\Reprise\\Data\\Extensions\\play-launcher", drive);
     ensure_dir_win(dir);
+    /* Drop the previous boot's status so an old "exit" never ends this one. */
+    snprintf(path, sizeof path, "%s\\status", dir);
+    DeleteFileA(path);
+    a->play_status[0] = '\0';
     snprintf(path, sizeof path, "%s\\request", dir);
     FILE *f = fopen(path, "wb");
     if (f) { fprintf(f, "%s\n", g->id); fclose(f); }
+    play_seed_usb_debug(a, drive);
     snprintf(dir, sizeof dir, "%s\\Reprise\\Extensions", drive);
     ensure_dir_win(dir);
     char src[700], dst[900];
     play_rvx_source(src, sizeof src);
     snprintf(dst, sizeof dst, "%s\\play-launcher.rvx", dir);
     if (src[0] && GetFileAttributesA(src) != INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesA(dst) == INVALID_FILE_ATTRIBUTES)
+        CopyFileA(src, dst, TRUE);
+    /* The companion extension keeps USB Debug on after a guest settings reset. */
+    char exed[600];
+    exe_dir(exed, sizeof exed);
+    snprintf(src, sizeof src, "%s\\play-usb-debug.rvx", exed);
+    snprintf(dst, sizeof dst, "%s\\play-usb-debug.rvx", dir);
+    if (exed[0] && GetFileAttributesA(src) != INVALID_FILE_ATTRIBUTES &&
         GetFileAttributesA(dst) == INVALID_FILE_ATTRIBUTES)
         CopyFileA(src, dst, TRUE);
 }
@@ -1632,6 +2161,13 @@ static void play_enter(AppState *a, int on)
         stop_runner(a);
         a->play_mode = 1;
         a->play_running = 0;
+        a->play_status[0] = '\0';
+        a->play_launch_name[0] = '\0';
+        {
+            char drive[MAX_PATH];
+            gm_drive_folder(a, drive, sizeof drive);
+            play_seed_usb_debug(a, drive);
+        }
         play_reload(a);
         InvalidateRect(a->hwnd, NULL, FALSE);
     } else {
@@ -1675,6 +2211,7 @@ static void play_launch_selected(AppState *a)
     }
     VpodPlayGame g = a->play_games[a->play_sel];
     play_stage_request(a, &g);
+    snprintf(a->play_launch_name, sizeof a->play_launch_name, "%s", g.name);
     a->play_running = 1;
     start_runner(a);
     InvalidateRect(a->hwnd, NULL, FALSE);
@@ -1840,6 +2377,7 @@ static void show_get_more_at(AppState *a, POINT screen_pt) {
     if (vpod_ext_catalog_cmd2(&a->ext, "--list", "all", NULL, text, sizeof text) != 0) text[0] = '\0';
     int count = vpod_get_more_parse(text, a->gm_rows, 128);
     a->gm_count = count;
+    int updates = vpod_get_more_update_count(a->gm_rows, count);
     if (count == 0) {
         MessageBoxA(a->hwnd, "Check the network connection and try again.",
                     "The catalog is empty", MB_OK | MB_ICONINFORMATION);
@@ -1855,7 +2393,7 @@ static void show_get_more_at(AppState *a, POINT screen_pt) {
         for (int i = 0; i < count; i++) {
             if (strcmp(a->gm_rows[i].kind, kinds[k]) != 0) continue;
             char title[160];
-            const char *suffix = strcmp(a->gm_rows[i].state, "update") == 0 ? "  \xE2\x80\x94 Update"
+            const char *suffix = strcmp(a->gm_rows[i].state, "update") == 0 ? "  [Update available]"
                                : (strcmp(a->gm_rows[i].state, "staged") == 0 ? "  \xE2\x80\x94 Restart needed" : "");
             snprintf(title, sizeof title, "%s  %s%s", a->gm_rows[i].name, a->gm_rows[i].version, suffix);
             UINT flags = MF_STRING | ((strcmp(a->gm_rows[i].state, "installed") == 0 ||
@@ -1871,10 +2409,18 @@ static void show_get_more_at(AppState *a, POINT screen_pt) {
         if (n > 0) AppendMenuA(menu, MF_POPUP, (UINT_PTR)sub, titles[k]);
         else DestroyMenu(sub);
     }
+    if (!a->store_build) {
+        char uptitle[96];
+        if (updates > 0) snprintf(uptitle, sizeof uptitle, "Update Installed Homebrew (%d available)\xE2\x80\xA6", updates);
+        else snprintf(uptitle, sizeof uptitle, "Update Installed Homebrew\xE2\x80\xA6");
+        AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
+        AppendMenuA(menu, MF_STRING, 491, uptitle);
+    }
     int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
                              screen_pt.x, screen_pt.y, 0, a->hwnd, NULL);
     DestroyMenu(menu);
     if (cmd == 490) { gm_install_file(a); return; }
+    if (cmd == 491) { gm_update_all(a); return; }
     if (cmd >= 400 && cmd < 400 + count) {
         int idx = cmd - 400;
         int remove = strcmp(a->gm_rows[idx].state, "installed") == 0;
@@ -2018,12 +2564,36 @@ static void show_quick_menu_at(AppState *a, POINT screen_pt, int include_quit) {
                 a->play_mode ? "vPod Play Mode (leave to full vPod)" : "vPod Play Mode (games shelf)");
     if (a->play_mode && a->play_running)
         AppendMenuA(menu, MF_STRING, 218, "Back to vPod Play Shelf");
+    if (a->play_mode)
+        AppendMenuA(menu, MF_STRING | (a->play_expose ? MF_CHECKED : 0), 219,
+                    "Expose Full Firmware in Play");
+    AppendMenuA(menu, MF_STRING | (a->gaming_extras ? MF_CHECKED : 0), 220,
+                "Gaming Extras (save states, pause, rewind)");
+    if (a->gaming_extras) {
+        HMENU gx = CreatePopupMenu();
+        AppendMenuA(gx, MF_STRING, 221, a->gaming.paused ? "Resume" : "Pause");
+        AppendMenuA(gx, MF_STRING, 222, "Quick Save");
+        AppendMenuA(gx, MF_STRING, 223, "Quick Load");
+        AppendMenuA(gx, MF_STRING, 224, "Save Slot 1");
+        AppendMenuA(gx, MF_STRING, 225, "Load Slot 1");
+        AppendMenuA(gx, MF_STRING, 226, "Save Slot 2");
+        AppendMenuA(gx, MF_STRING, 227, "Load Slot 2");
+        AppendMenuA(gx, MF_STRING, 228, "Save Slot 3");
+        AppendMenuA(gx, MF_STRING, 229, "Load Slot 3");
+        AppendMenuA(gx, MF_SEPARATOR, 0, NULL);
+        AppendMenuA(gx, MF_STRING, 230, "Step Back");
+        AppendMenuA(gx, MF_STRING, 231, "Step Forward");
+        AppendMenuA(gx, MF_STRING | (a->gaming_rewind_held ? MF_CHECKED : 0), 232, "Rewind Hold");
+        AppendMenuA(menu, MF_POPUP, (UINT_PTR)gx, "Gaming Extras");
+    }
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuA(menu, MF_STRING, 200, "Sync Folder to iTunesDB...");
     AppendMenuA(menu, MF_STRING, 201, "YouTube Music (Host Bridge)");
     AppendMenuA(menu, MF_STRING, 202, "Get More\xE2\x80\xA6");
     AppendMenuA(menu, MF_STRING, 216, "Import Calendar (.ics)...");
     AppendMenuA(menu, MF_STRING, 203, "Update RepriseOS & Extensions\xE2\x80\xA6");
+    if (!a->store_build)
+        AppendMenuA(menu, MF_STRING, 233, "Update Installed Homebrew\xE2\x80\xA6");
     AppendMenuA(menu, MF_STRING | (a->backdrop_acrylic ? MF_CHECKED : 0), 204, "Acrylic Backdrop");
     AppendMenuA(menu, MF_STRING | (a->battery_passthrough ? MF_CHECKED : 0), 207,
                 "Battery Status Passthrough");
@@ -2124,6 +2694,39 @@ static void show_quick_menu_at(AppState *a, POINT screen_pt, int include_quit) {
         play_enter(a, !a->play_mode);
     } else if (cmd == 218) {
         play_back_to_shelf(a);
+    } else if (cmd == 219) {
+        a->play_expose = !a->play_expose;
+        vpod_settings_set_bool(a->settings_path, "play_expose", a->play_expose);
+        InvalidateRect(a->hwnd, NULL, FALSE);
+    } else if (cmd == 220) {
+        /* Gaming Extras switch: takes effect the next time the guest starts. */
+        a->gaming_extras = !a->gaming_extras;
+        vpod_gaming_setting_save(a->settings_path, a->gaming_extras);
+        start_runner(a);
+        InvalidateRect(a->hwnd, NULL, FALSE);
+        MessageBoxA(a->hwnd, a->gaming_extras
+                    ? "Gaming Extras is on: save states, pause and rewind are available from the Quick Menu and apply now."
+                    : "Gaming Extras is off. It applies the next time the iPod starts.",
+                    "Gaming Extras", MB_OK | MB_ICONINFORMATION);
+    } else if (cmd >= 221 && cmd <= 232) {
+        if (cmd == 221) gaming_send(a, a->gaming.paused ? "resume" : "pause", NULL);
+        else if (cmd == 222) gaming_send(a, "save", "quick");
+        else if (cmd == 223) gaming_send(a, "load", "quick");
+        else if (cmd == 224) gaming_send(a, "save", "slot1");
+        else if (cmd == 225) gaming_send(a, "load", "slot1");
+        else if (cmd == 226) gaming_send(a, "save", "slot2");
+        else if (cmd == 227) gaming_send(a, "load", "slot2");
+        else if (cmd == 228) gaming_send(a, "save", "slot3");
+        else if (cmd == 229) gaming_send(a, "load", "slot3");
+        else if (cmd == 230) gaming_send(a, "rewind", "back");
+        else if (cmd == 231) gaming_send(a, "rewind", "fwd");
+        else if (cmd == 232) {
+            a->gaming_rewind_held = !a->gaming_rewind_held;
+            gaming_send(a, "rewind", a->gaming_rewind_held ? "on" : "off");
+            InvalidateRect(a->hwnd, NULL, FALSE);
+        }
+    } else if (cmd == 233) {
+        gm_update_all(a);
     } else if (cmd == 204) {
         a->backdrop_acrylic = !a->backdrop_acrylic;
         /* Acrylic off = the FallbackColor solid from the recipe. */
@@ -2483,7 +3086,37 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_TIMER:
         if (wp == TIMER_POWER) battery_publish(a);
-        if (wp == TIMER_DRIVE) drive_watch_tick(a);
+        if (wp == TIMER_DRIVE) { drive_watch_tick(a); if (a->play_mode) play_poll_status(a); }
+        if (wp == TIMER_GAMING) { gaming_read_state(a); if (a->play_mode) play_poll_status(a); }
+        if (wp == TIMER_INSTALL) install_tick(a);
+        if (wp == TIMER_MEDIA_RELEASE) {
+            KillTimer(hwnd, TIMER_MEDIA_RELEASE);
+            if (a->pending_release_byte) {
+                send_byte(a, (unsigned char)a->pending_release_byte);
+                a->pending_release_byte = 0;
+            }
+        }
+        return 0;
+    case WM_HOTKEY: {
+        int command = vpod_smtc_hotkey_command((unsigned)wp);
+        if (command) media_command(a, command);
+        return 0;
+    }
+    case WM_VPOD_MEDIA:
+        media_command(a, (int)wp);
+        return 0;
+    case WM_VPOD_TRACK:
+        media_refresh_track(a);
+        return 0;
+    case WM_VPOD_PLAYSTATE:
+        a->media_playing = wp ? 1 : 0;
+        media_publish(a);
+        return 0;
+    case WM_VPOD_INSTALL_DONE:
+        install_finish(a);
+        return 0;
+    case WM_ACTIVATE:
+        a->media_active = (LOWORD(wp) != WA_INACTIVE) ? 1 : 0;
         return 0;
     case WM_SETTINGCHANGE:
         /* Windows theme or transparency setting moved: re-read the material. */
@@ -2681,6 +3314,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         capture_end(a);
         KillTimer(hwnd, TIMER_POWER);
         KillTimer(hwnd, TIMER_DRIVE);
+        KillTimer(hwnd, TIMER_GAMING);
+        KillTimer(hwnd, TIMER_INSTALL);
+        KillTimer(hwnd, TIMER_MEDIA_RELEASE);
+        vpod_smtc_shutdown();
         InterlockedExchange(&a->running, 0);
         stop_runner(a);
         vpod_wasapi_close(a->wasapi);
@@ -2737,6 +3374,9 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR cmdline, int show) {
      * stock firmware. */
     g_app.repriseos = vpod_settings_get_bool(g_app.settings_path, "repriseos", 1);
     g_app.play_mode = vpod_settings_get_bool(g_app.settings_path, "play_mode", 0);
+    g_app.play_expose = vpod_settings_get_bool(g_app.settings_path, "play_expose", 0);
+    g_app.gaming_extras = vpod_gaming_setting_get(g_app.settings_path, g_app.play_mode);
+    g_app.onboarded = vpod_settings_get_int(g_app.settings_path, "onboarded", -1) > 0;
     g_app.host_volume_pct = vpod_settings_get_int(g_app.settings_path, "host_volume", 100);
     if (g_app.host_volume_pct < 0) g_app.host_volume_pct = 0;
     if (g_app.host_volume_pct > 100) g_app.host_volume_pct = 100;
@@ -2776,6 +3416,20 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR cmdline, int show) {
     SetTimer(g_app.hwnd, TIMER_DRIVE, 2000, NULL);
     ShowWindow(g_app.hwnd, show);
     UpdateWindow(g_app.hwnd);
+    g_app.media_active = 1;
+    g_app.media_ready = (vpod_smtc_init(g_app.hwnd, on_media_key, &g_app) == 0);
+    /* First run: ask where the library lives before the guest boots (C20). */
+    if (!g_app.onboarded && !getenv("VPOD_DRIVE_LOCATION") && !getenv("VPOD_SETTINGS_FILE")) {
+        int r = MessageBoxA(g_app.hwnd,
+            "Where should vPod keep the iPod's library and settings?\n\n"
+            "Yes: choose a folder or a memory card now (it becomes the drive; existing files are kept).\n"
+            "No: use vPod's own folder under Music.\n\n"
+            "You can change this any time from the Quick Menu's Storage Location.",
+            "Welcome to vPod", MB_YESNO | MB_ICONQUESTION);
+        if (r == IDYES) choose_storage_location(&g_app);
+        vpod_settings_set_bool(g_app.settings_path, "onboarded", 1);
+        g_app.onboarded = 1;
+    }
 
     g_app.wasapi = vpod_wasapi_open(44100u);
     apply_host_volume(&g_app);

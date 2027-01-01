@@ -6,6 +6,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "test-tempdir.h"
 
 static int failures = 0;
 static void check(int cond, const char *msg)
@@ -45,7 +46,7 @@ static void put_item(FILE *f, const char *key, const char *text)
 int main(void)
 {
     char dir[] = "/tmp/vpod-play-test.XXXXXX";
-    if (!mkdtemp(dir)) return 2;
+    if (!vpod_test_tmpdir(dir)) return 2;
     char path[700];
     snprintf(path, sizeof path, "%s/Manifest.plist", dir);
     const char *plist =
@@ -126,6 +127,25 @@ int main(void)
     snprintf(path, sizeof path, "%s/Manifest.plist", dir);
     remove(path); remove(meta);
     snprintf(path, sizeof path, "%s/iTunesMetaData", dir); remove(path);
+    /* RepriseOS USB Debug on by default in Play (C15): the two setting
+       records the usb-debug extension reads. */
+    unsigned char on[6], off[6];
+    vpod_play_usbdebug_settings(on, off);
+    static const unsigned char expect_on[6]  = { 1, 4, 1, 0, 0, 0 };
+    static const unsigned char expect_off[6] = { 1, 4, 0, 0, 0, 0 };
+    check(memcmp(on, expect_on, 6) == 0, "usb-debug 0003 = Debugging on");
+    check(memcmp(off, expect_off, 6) == 0, "usb-debug 0002 = Disk Mode off");
+
+    /* play-launcher status file: launch progress and the exit signal (C14). */
+    check(!vpod_play_status_exit("v7 list 2 s|Doom"), "a list scan is not an exit");
+    check(vpod_play_status_exit("v7 exit"), "exit is the return-to-shelf signal");
+    check(vpod_play_status_launched("v7 launch row 1"), "launch row status recognised");
+    check(!vpod_play_status_launched("v7 list 2 s|Doom"), "list scan is not a launch");
+    char status_line[96];
+    vpod_play_status_line("v7 launch row 1", status_line, sizeof status_line);
+    check(strcmp(status_line, "launch row 1") == 0, "status line strips the v7 prefix");
+    vpod_play_status_line("", status_line, sizeof status_line);
+    check(status_line[0] == '\0', "empty status line is empty");
     snprintf(path, sizeof path, "%s/iTunesArtwork", dir); remove(path);
     rmdir(dir);
     if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }

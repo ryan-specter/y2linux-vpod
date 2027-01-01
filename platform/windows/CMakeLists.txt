@@ -14,6 +14,11 @@ add_executable(vpod-win WIN32
     src/vpod_battery.c
     src/vpod_input.c
     src/vpod_win32_shim.c
+    src/vpod_gaming.c
+    src/vpod_media.c
+    src/vpod_smtc.c
+    src/vpod_forks.c
+    src/vpod_install.c
 )
 
 option(VPOD_STORE_BUILD "Build Store edition (Rockbox UI Simulator, no bundled Apple firmware)" OFF)
@@ -36,7 +41,44 @@ target_link_libraries(vpod-win PRIVATE
     gdi32
     user32
     shell32
+    runtimeobject
+    windowsapp
 )
+
+# Portable host tests (POSIX build machines: macOS/Linux). The same sources
+# cross-compile with MinGW for syntax and warning coverage.
+if(NOT WIN32)
+enable_testing()
+foreach(t input play battery gaming media forks install)
+    add_executable(test-${t} test-${t}.c)
+    if(t STREQUAL "input")
+        target_sources(test-${t} PRIVATE src/vpod_input.c)
+        target_link_libraries(test-${t} PRIVATE m)
+    elseif(t STREQUAL "play")
+        target_sources(test-${t} PRIVATE src/vpod_play.c)
+        target_link_libraries(test-${t} PRIVATE m)
+    elseif(t STREQUAL "battery")
+        target_sources(test-${t} PRIVATE src/vpod_battery.c)
+        target_link_libraries(test-${t} PRIVATE m)
+    elseif(t STREQUAL "gaming")
+        target_sources(test-${t} PRIVATE src/vpod_gaming.c src/vpod_input.c)
+        target_link_libraries(test-${t} PRIVATE m)
+    elseif(t STREQUAL "media")
+        target_sources(test-${t} PRIVATE src/vpod_media.c)
+        target_link_libraries(test-${t} PRIVATE m)
+    elseif(t STREQUAL "forks")
+        target_sources(test-${t} PRIVATE src/vpod_forks.c)
+    elseif(t STREQUAL "install")
+        target_sources(test-${t} PRIVATE src/vpod_install.c)
+    endif()
+    target_include_directories(test-${t} PRIVATE src)
+    add_test(NAME ${t} COMMAND test-${t})
+endforeach()
+else()
+enable_testing()
+add_executable(test-store test-store.c)
+add_test(NAME store COMMAND test-store)
+endif()
 
 # Optional: build the shared Classic runner target using the Win32 POSIX shim.
 option(VPOD_BUILD_RUNNER "Build firmware/runner with Win32 compatibility shim" OFF)

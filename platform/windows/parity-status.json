@@ -1,0 +1,205 @@
+{
+  "schema": "org.vpod.parity-contract/v1",
+  "host": "windows",
+  "branch": "platform/windows",
+  "updated": "2027-01-01",
+  "authoritative_doc": "docs/PARITY-CONTRACT.md",
+  "note": "Host-side status recorded by the wave-1 Windows lane. implemented = code + named portable test / MinGW cross-compile PASS; partial = host side done but blocked on a shared dependency or not measurable on this Mac (no Windows hardware).",
+  "capabilities": [
+    {
+      "id": "C01",
+      "label": "Boot to guest frames",
+      "status": "implemented",
+      "reason": "Host boots the shared runner and renders IPF1 frames unmodified; portable tests + MinGW direct/store builds PASS (not run on Windows hardware here).",
+      "evidence": "platform/windows/src/vpod_win.c; platform/windows/test-input.c; platform/windows/test-play.c"
+    },
+    {
+      "id": "C02",
+      "label": "Click-wheel input (scroll + 5 buttons)",
+      "status": "implemented",
+      "reason": "Capacitive wheel, 5 buttons, keyboard W/A/S/D/arrows/Enter/Space/Backspace and trackpad/mouse wheel modes; test-input PASS; MinGW build PASS.",
+      "evidence": "platform/windows/test-input.c; platform/windows/src/vpod_input.c"
+    },
+    {
+      "id": "C03",
+      "label": "Performance / Accurate emulation mode",
+      "status": "implemented",
+      "reason": "Quick Menu Performance/Accurate toggle; VPOD_EMU_MODE=performance|accurate, VPOD_CLASSIC_RAM_MB 96/64.",
+      "evidence": "platform/windows/src/vpod_win.c"
+    },
+    {
+      "id": "C04",
+      "label": "Hold switch",
+      "status": "implemented",
+      "reason": "Left HOLD pill and Quick Menu Hold toggle (H key); sends the L/U/H contract bytes",
+      "evidence": "platform/windows/src/vpod_win.c"
+    },
+    {
+      "id": "C05",
+      "label": "High frame rate (fps gate)",
+      "status": "partial",
+      "reason": "No Windows hardware on this Mac to measure the fps gate; the host presents frames in COLORONCOLOR as they arrive.",
+      "evidence": "platform/windows/README.md (Verification)"
+    },
+    {
+      "id": "C06",
+      "label": "Save states",
+      "status": "partial",
+      "reason": "Host driver complete: VPOD_GAMING_EXTRAS=1 + VPOD_GAMING_DIR/GAME at launch, save/load slot commands via gx.cmd, gx.state read every 500 ms, Slots 1-3 in the Quick Menu; test-gaming PASS. The shared runner's Gaming Extras core (machine.c/s5l8702.c from VPOD-100 aca6d745) is not on platform/windows yet - runner sync requested by comms note.",
+      "evidence": "platform/windows/src/vpod_gaming.c; platform/windows/test-gaming.c"
+    },
+    {
+      "id": "C07",
+      "label": "Pause",
+      "status": "partial",
+      "reason": "Host Pause/Resume via gx.cmd and the paused status pill implemented + test-gaming PASS; runner core sync pending on platform/windows.",
+      "evidence": "platform/windows/src/vpod_gaming.c; platform/windows/test-gaming.c"
+    },
+    {
+      "id": "C08",
+      "label": "Rewind",
+      "status": "partial",
+      "reason": "Host rewind commands (on/off/back/fwd), hold toggle and the rewind-span pill implemented + test-gaming PASS; runner core sync pending.",
+      "evidence": "platform/windows/src/vpod_gaming.c; platform/windows/test-gaming.c"
+    },
+    {
+      "id": "C09",
+      "label": "Gaming Extras toggle",
+      "status": "partial",
+      "reason": "Gaming Extras switch persisted (gaming_extras=1|0): default ON in vPod Play and OFF in regular vPod until enabled, applies at the next guest start; test-gaming PASS; runner core sync pending.",
+      "evidence": "platform/windows/src/vpod_gaming.c; platform/windows/test-gaming.c"
+    },
+    {
+      "id": "C10",
+      "label": "Get More combined catalog",
+      "status": "implemented",
+      "reason": "Get More with the four groups (Click-wheel Games, Games, Apps, Extensions), Install from File at the end of Games, Y2-only items hidden; test-input PASS.",
+      "evidence": "platform/windows/src/vpod_win.c; platform/windows/test-input.c"
+    },
+    {
+      "id": "C11",
+      "label": "RepriseOS homebrew catalog updates",
+      "status": "implemented",
+      "reason": "Catalog rows show [Update available]; Update Installed Homebrew (N available) runs --update-all + --apply behind the progress card; vpod-install-ctl.ps1 has the verbs; test-input covers update count.",
+      "evidence": "platform/windows/src/vpod_win.c; platform/windows/vpod-install-ctl.ps1; platform/windows/test-input.c"
+    },
+    {
+      "id": "C12",
+      "label": "Downloads and install progress",
+      "status": "implemented",
+      "reason": "Numeric progress card (5->70->72->75->90->95->100 %) driven by the downloaded payload bytes and phase, plus error state; test-install PASS.",
+      "evidence": "platform/windows/src/vpod_install.c; platform/windows/test-install.c"
+    },
+    {
+      "id": "C13",
+      "label": "vPod Play shelf",
+      "status": "implemented",
+      "reason": "vPod Play shelf with art/metadata, Add More, Install from File, store gating; test-play PASS.",
+      "evidence": "platform/windows/src/vpod_play.c; platform/windows/test-play.c"
+    },
+    {
+      "id": "C14",
+      "label": "vPod Play no-GUI launch + exit to menu",
+      "status": "implemented",
+      "reason": "Play shell does not paint the guest boot GUI until play-launcher reports launch; exit in the play-launcher status file stops the guest and returns to the shelf; Expose Full Firmware toggle (play_expose) persisted; test-play status helpers PASS.",
+      "evidence": "platform/windows/src/vpod_win.c; platform/windows/src/vpod_play.c; platform/windows/test-play.c"
+    },
+    {
+      "id": "C15",
+      "label": "USB-debug default ON in Play",
+      "status": "implemented",
+      "reason": "Every Play boot seeds usb-debug .settings 0003 (Debugging on) and 0002 (Disk Mode off) and stages play-usb-debug.rvx when present; test-play checks the record bytes.",
+      "evidence": "platform/windows/src/vpod_play.c; platform/windows/test-play.c"
+    },
+    {
+      "id": "C16",
+      "label": "Store-variant rules",
+      "status": "partial",
+      "reason": "build.ps1 stages the full policy payload set, zips direct/store and runs tools/check-bundle.py; direct zip PASS 8/8 on the staged layout. The policy has no windows/store variant yet (exits 2) - requested from the bundling owner.",
+      "evidence": "platform/windows/build.ps1; tools/check-bundle.py --target windows --variant direct"
+    },
+    {
+      "id": "C17",
+      "label": "Now Playing / media keys",
+      "status": "partial",
+      "reason": "Host SMTC implementation (WinRT ABI, ButtonPressed -> media command routing, display updater metadata/playback status), iTunesDB metadata lookup, and media-key hotkey fallback implemented; test-media PASS; MinGW build PASS. The runner's TRACK (9)/PLAYSTATE (10) events and nowplaying file are newer than the runner on this branch - sync requested; not run on Windows hardware.",
+      "evidence": "platform/windows/src/vpod_smtc.c; platform/windows/src/vpod_media.c; platform/windows/test-media.c"
+    },
+    {
+      "id": "C18",
+      "label": "Volume",
+      "status": "partial",
+      "reason": "Host output gain only; the guest's own volume reporting is the open shared runner defect (PV page) - not changed in this lane.",
+      "evidence": "docs/MEDIA-INTEGRATION.md"
+    },
+    {
+      "id": "C19",
+      "label": "Idle screen",
+      "status": "implemented",
+      "reason": "SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) while a guest runs, released on stop; guest idle frame stays visible; MinGW build PASS.",
+      "evidence": "platform/windows/src/vpod_win.c"
+    },
+    {
+      "id": "C20",
+      "label": "Storage location",
+      "status": "implemented",
+      "reason": "First-run onboarding asks for a folder/card (or vPod's own folder); Storage Location picker, .vpod-store claim, default fallback; build PASS (not run on Windows).",
+      "evidence": "platform/windows/src/vpod_win.c; platform/windows/README.md"
+    },
+    {
+      "id": "C21",
+      "label": "Battery passthrough",
+      "status": "implemented",
+      "reason": "vpod_battery.c, GetSystemPowerStatus polling, default ON toggle, test-battery PASS.",
+      "evidence": "platform/windows/src/vpod_battery.c; platform/windows/test-battery.c"
+    },
+    {
+      "id": "C22",
+      "label": "Self-update",
+      "status": "implemented",
+      "reason": "Quick Menu Update RepriseOS & Extensions with guest stop/backup; vpod-install-ctl.ps1 --update-reprise; Store builds refuse online updates.",
+      "evidence": "platform/windows/vpod-install-ctl.ps1; platform/windows/src/vpod_win.c"
+    },
+    {
+      "id": "C23",
+      "label": "Fork backups",
+      "status": "implemented",
+      "reason": "Fork folders fingerprinted from their own files, backed up to <data>\\rockbox\\<fork>\\.rockbox with backup.json, unchanged skipped, missing restored, forks isolated; test-forks PASS.",
+      "evidence": "platform/windows/src/vpod_forks.c; platform/windows/test-forks.c"
+    },
+    {
+      "id": "C24",
+      "label": "USB import / USB role",
+      "status": "partial",
+      "reason": "Import verbs (firmware/game zip, calendar, install from file) and folder drive implemented; no USB passthrough or guest USB mass-storage role on the Windows host.",
+      "evidence": "platform/windows/README.md"
+    },
+    {
+      "id": "C25",
+      "label": "Trackpad wheel + haptics (macOS)",
+      "status": "partial",
+      "reason": "Trackpad Wheel Mode (precision touchpad capture) and opt-in Mouse Lock implemented; haptics are excluded-by-hardware on Windows laptops (no haptic engine).",
+      "evidence": "platform/windows/src/vpod_input.c; platform/windows/test-input.c"
+    },
+    {
+      "id": "C26",
+      "label": "Touch wheel (Android/iOS)",
+      "status": "excluded-by-hardware",
+      "reason": "Not a touch-first host; desktop hosts use mouse/trackpad/keyboard.",
+      "evidence": ""
+    },
+    {
+      "id": "C27",
+      "label": "Tactile wheel (Y1/Y2 hardware)",
+      "status": "excluded-by-hardware",
+      "reason": "No physical wheel; input is mouse/trackpad/keyboard (C02).",
+      "evidence": ""
+    }
+  ],
+  "summary": {
+    "implemented": 15,
+    "partial": 10,
+    "missing": 0,
+    "excluded-by-hardware": 2
+  }
+}
