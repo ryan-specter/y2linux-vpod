@@ -311,8 +311,13 @@ uint64_t cpu_guest_time_us(void) { return g_test_us; }
 void cpu_clock_poll(void) {}
 void mach_backlight(int level) { g_last_bl = level; }
 void mach_volume(uint32_t l, uint32_t r) { g_last_vol_l = l; g_last_vol_r = r; }
+static int g_host_clicks, g_tone_count;
+static uint32_t g_tone_hz, g_tone_dur;
 void mach_click(void) {}
-void mach_click_host(void) {}
+void mach_click_host(void) { g_host_clicks++; }
+void mach_click_tone(uint32_t hz, uint32_t dur_ms) {
+    g_tone_count++; g_tone_hz = hz; g_tone_dur = dur_ms;
+}
 void mach_request_poweroff(void) { g_poweroff_called++; }
 void mach_request_reboot(void) { g_reboot_called++; }
 void mach_key_log_present(void) {}
@@ -434,6 +439,29 @@ static void test_hold_gating(void) {
     drain_wheel_fifo();
     s5l8702_set_hold(0);
     drain_wheel_fifo();
+}
+
+/* Guest piezo is the only click source on S5L8702: wheel touches and key
+ * bytes must not invent host clicks, and Timer A startup reports pitch. */
+static void test_piezo_click_contract(void) {
+    s5l8702_set_hold(0);
+    drain_wheel_fifo();
+    g_host_clicks = 0;
+    wheel_pad_at(10);
+    wheel_pad_at(30);
+    s5l8702_wheel_key('&');
+    assert(g_host_clicks == 0);                  /* no synthetic wheel ticks */
+
+    /* Real Timer A trace: ECLK/4, PRE=29, DATA0=40, DATA1=80 -> 1250 Hz. */
+    g_tone_count = 0; g_tone_hz = 0; g_tone_dur = 1;
+    s5l8702_mem_write(0x3cf00000u, 4, 0x53000000u); /* PCON0: TA_OUT on GPIO */
+    s5l8702_mem_write(0x3c700004u, 4, 2u);       /* TA_CLR */
+    s5l8702_mem_write(0x3c700010u, 4, 0x1du);
+    s5l8702_mem_write(0x3c700000u, 4, 0x2150u);
+    s5l8702_mem_write(0x3c700008u, 4, 0x28u);
+    s5l8702_mem_write(0x3c70000cu, 4, 0x50u);
+    s5l8702_mem_write(0x3c700004u, 4, 1u);       /* TA_EN starts the tone */
+    assert(g_tone_count == 1 && g_tone_hz == 1250u && g_tone_dur == 0u);
 }
 
 /* One Mikey register write/read (device 0x39) over I2C0 like the guest's
@@ -1782,6 +1810,56 @@ int main(void) {
     codec_test_write(0x13, 0x60);                       /* PCM mixer B = -16 dB */
     assert(g_last_vol_l == 1600u && g_last_vol_r == 1600u);
 
+    /* 6a. Stock Classic capture path: the retail OS writes playback codec
+     * registers (volume) but never powers the ADC. Voice Memos still gets
+     * 22.05 kHz mono (two host 44.1 kHz frames per guest word), and Rockbox
+     * does not need Mikey bias. A real ADC power-up switches to guest rate. */
+    {
+        char dir[] = "/tmp/s5l8702-stockcap-XXXXXX";
+        char path[128];
+        assert(mkdtemp(dir) != NULL);
+        static const int16_t pcm[4][2] = {
+            {100, 200}, {300, 400}, {1000, 1000}, {3000, 3000},
+        };
+        snprintf(path, sizeof path, "%s/mic", dir);
+        FILE *mf = fopen(path, "w");
+        assert(mf != NULL);
+        assert(fputs("on\n", mf) >= 0);
+        assert(fclose(mf) == 0);
+        snprintf(path, sizeof path, "%s/mic.pcm", dir);
+        FILE *pf = fopen(path, "wb");
+        assert(pf != NULL);
+        assert(fwrite(pcm, 4, 4, pf) == 4);
+        assert(fclose(pf) == 0);
+        setenv("PODIUM_ACCESSORY_DIR", dir, 1);
+        unsetenv("PODIUM_MIC_CAPTURE");
+        unsetenv("PODIUM_FM_CAPTURE");
+        acc_reset();
+        acc_refresh_now();
+        assert(acc_present() == 1 && !strcmp(acc_source_name(), "mic"));
+        s5l8702_mem_write(0x3ca00000u, 4, 1u);
+        s5l8702_mem_write(0x3ca00030u, 4, 0x1000u);
+        s5l8702_mem_write(0x3ca00034u, 4, 0x6u);
+        uint32_t w = 0;
+        s5l8702_mem_read(0x3ca00038u, 4, &w);
+        assert(w == ((uint32_t)200u | ((uint32_t)300u << 16)));
+        s5l8702_mem_read(0x3ca00038u, 4, &w);
+        assert(w == ((uint32_t)2000u | ((uint32_t)2000u << 16)));
+        /* A playback volume write must not switch capture to guest mode. */
+        codec_test_write(0x18u, 0xd8u);
+        acc_reset();
+        acc_refresh_now();
+        s5l8702_mem_read(0x3ca00038u, 4, &w);
+        assert(w == ((uint32_t)200u | ((uint32_t)300u << 16)));
+        unsetenv("PODIUM_ACCESSORY_DIR");
+        snprintf(path, sizeof path, "%s/mic", dir);
+        assert(unlink(path) == 0);
+        snprintf(path, sizeof path, "%s/mic.pcm", dir);
+        assert(unlink(path) == 0);
+        assert(rmdir(dir) == 0);
+        acc_reset();
+    }
+
     /* 6b. Classic I2S RX capture: a microphone accessory's frames reach the
      * RX data register and a 16-bit DMA channel, gated by the codec's ADC
      * power and mute bits and the I2S RX start bit. */
@@ -1822,6 +1900,10 @@ int main(void) {
         s5l8702_mem_write(0x3ca00000u, 4, 1u);
         s5l8702_mem_write(0x3ca00030u, 4, 0x1000u);
         s5l8702_mem_write(0x3ca00034u, 4, 0x6u);
+        /* Once a guest has powered the ADC it owns ADC power: powering it
+         * down again (as Rockbox does after recording) silences capture. */
+        codec_test_write(0x02u, 0x04u);
+        codec_test_write(0x0au, 0x00u);
         codec_test_write(0x02u, 0x0fu);
         codec_test_write(0x0au, 0x03u);
         uint32_t w = 0xffffffffu;
@@ -3964,6 +4046,7 @@ int main(void) {
     }
 
     test_hold_gating();
+    test_piezo_click_contract();
     test_mikey_headset();
     test_radio_jobs();
     test_audio_core_fixes();

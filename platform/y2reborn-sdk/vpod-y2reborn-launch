@@ -1,17 +1,31 @@
 #!/bin/sh
 # vpod-y2reborn-launch: launch wrapper for vPod inside the Y2Reborn / Y2Linux
 # Beta 10 modular app SDK. Supports both Iridium SDK and RepriseOS SDK modes,
-# preserves Y1/Y2 USB passthrough, exports Quick Menu triggers (Menu/Back +
-# Play/Pause and 3 s Power hold so Reborn's own power menu works normally),
-# and gates optional FM radio hardware cleanly.
+# preserves Y1/Y2 USB passthrough, encourages microSD root by default on Y1/Y2
+# via the .vpod-store contract (<location>/.vpod-store/drive + vpod-owned
+# marker so unrelated files on the card are never touched), falls back to an
+# app-owned folder when microSD is absent, honors user-chosen folders or disk
+# images (a folder ON the card included, whatever filesystem it carries),
+# imports media via 3-arg podium-library, runs the storage onboarding ask
+# (--onboard: whole card / folder on card / app folder, and a fresh start
+# only when the user asks for one), documents the Menu/Back + Play/Pause
+# (menu+play_pause) Quick Menu chord and 3 s Power hold, and gates optional
+# FM radio hardware cleanly.
 #
 # Usage:
-#   vpod-y2reborn-launch [--sdk iridium|reprise] [--mode performance|accurate] [--print-env] [runner args...]
+#   vpod-y2reborn-launch [--sdk iridium|reprise] [--mode performance|accurate]
+#                        [--drive-scope sd-root|sd-folder|folder]
+#                        [--drive-location PATH] [--onboard] [--import-media]
+#                        [--print-env] [--] [runner args...]
 set -eu
 
 sdk=iridium
 mode=${VPOD_EMU_MODE:-performance}
+import_media=${VPOD_IMPORT_ON_LAUNCH:-0}
 print_env=0
+onboard=${VPOD_ONBOARDING:-0}
+arg_scope=""
+arg_loc=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -21,6 +35,16 @@ while [ $# -gt 0 ]; do
     --mode)
         shift; [ $# -gt 0 ] || { echo "missing --mode value" >&2; exit 2; }
         mode=$1 ;;
+    --drive-scope)
+        shift; [ $# -gt 0 ] || { echo "missing --drive-scope value" >&2; exit 2; }
+        arg_scope=$1 ;;
+    --drive-location)
+        shift; [ $# -gt 0 ] || { echo "missing --drive-location value" >&2; exit 2; }
+        arg_loc=$1 ;;
+    --onboard)
+        onboard=1 ;;
+    --import-media)
+        import_media=1 ;;
     --print-env)
         print_env=1 ;;
     --)
@@ -31,71 +55,313 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+STATE_DIR=${VPOD_STATE_DIR:-/data/apps/vpod/state}
+RELEASE_DIR=${VPOD_RELEASE_DIR:-/data/apps/vpod/releases}
+SD_ROOT=${VPOD_SD_ROOT:-/media/sd}
+RUNNER=${VPOD_RUNNER:-/usr/lib/vpod/runner}
+LIBRARY_TOOL=${PODIUM_LIBRARY_TOOL:-/usr/bin/podium-library}
+FIFO=${FRAMES_FIFO:-$STATE_DIR/frames.fifo}
+USB_HOOK=${VPOD_USB_HOOK:-$(dirname "$0")/vpod-y2reborn-usb-hook}
+CHOICE_FILE=${VPOD_STORAGE_CHOICE:-$STATE_DIR/storage.choice}
+
+# A previous onboarding choice is the baseline; the environment and the
+# command line override it, in that order.
+if [ -f "$CHOICE_FILE" ] && [ -r "$CHOICE_FILE" ]; then
+    . "$CHOICE_FILE"
+fi
+drive_scope=${arg_scope:-${VPOD_DRIVE_SCOPE:-sd-root}}
+drive_location=${arg_loc:-${VPOD_DRIVE_LOCATION:-}}
+
 case "$sdk" in iridium|reprise) ;; *) echo "invalid --sdk: $sdk (expected iridium|reprise)" >&2; exit 2;; esac
 case "$mode" in performance|accurate) ;; *) echo "invalid --mode: $mode (expected performance|accurate)" >&2; exit 2;; esac
+case "$drive_scope" in sd-root|sd-folder|folder) ;; *) echo "invalid --drive-scope: $drive_scope (expected sd-root|sd-folder|folder)" >&2; exit 2;; esac
+if [ "$drive_scope" = sd-folder ] && [ -z "$drive_location" ]; then
+    echo "vpod-y2reborn-launch: --drive-scope sd-folder needs --drive-location PATH" >&2
+    exit 2
+fi
 
-STATE_DIR=${VPOD_STATE_DIR:-/data/apps/vpod/state}
-RUNNER=${VPOD_RUNNER:-/usr/lib/vpod/runner}
-FIFO=${FRAMES_FIFO:-$STATE_DIR/frames.fifo}
-FM_SYSFS=${PODIUM_FM_SYSFS:-/sys/devices/platform/mt6627-fm}
-USB_HOOK=${VPOD_USB_HOOK:-$(dirname "$0")/vpod-y2reborn-usb-hook}
-REBORN_GUI_FLAG=${PODIUM_REBORN_GUI_MODE_FILE:-/data/iridium/reborn-gui-mode}
+# Implement comms/20261230T1216Z-grok-storage-choice-contract.md:
+# never expose a user folder or /media/sd directly as VDISK.
+claim_store() {
+    loc=$1
+    if [ -x "$LIBRARY_TOOL" ]; then
+        if out_drive=$("$LIBRARY_TOOL" --store "$loc" 2>/dev/null) && [ -n "$out_drive" ]; then
+            printf '%s\n' "$out_drive"
+            return 0
+        fi
+    fi
+    store="$loc/.vpod-store"
+    mark="$store/vpod-owned"
+    drive="$store/drive"
+    if [ -L "$store" ]; then
+        echo "vpod-y2reborn-launch: refusing symlink $store" >&2
+        return 1
+    fi
+    if [ -e "$store" ]; then
+        if [ ! -d "$store" ] || [ -L "$mark" ] || [ ! -f "$mark" ] ||
+           [ "$(sed -n '1p' "$mark" 2>/dev/null)" != "vpod-store 1" ]; then
+            echo "vpod-y2reborn-launch: $store exists without vpod-owned marker" >&2
+            return 1
+        fi
+    else
+        mkdir -p "$store" "$drive"
+        printf 'vpod-store 1\n' > "$mark"
+    fi
+    mkdir -p "$drive"
+    printf '%s\n' "$drive"
+}
 
-mkdir -p "$STATE_DIR" 2>/dev/null || :
+# The onboarding ask (hard rule: a fresh start is only ever an answer the
+# user types here; nothing is erased on its own). Offers the whole card
+# (recommended, keeps every file), a folder on the card, or vPod's own
+# folder; when the chosen place already holds a vPod library it asks whether
+# to keep it (default) or start with an empty iPod, and a fresh start
+# erases ONLY <store>/drive. Saves the choice for every later launch.
+onboard_ask() {
+    mkdir -p "$STATE_DIR" 2>/dev/null || :
+    printf 'Where should vPod keep its files?\n'
+    printf '  1) The whole microSD card (recommended; keeps every file)\n'
+    printf '  2) A folder on the microSD card\n'
+    printf "  3) vPod's own folder (app storage)\n"
+    printf 'Choose 1-3 [1]: '
+    ans=1
+    if IFS= read -r ans_raw; then
+        [ -n "$ans_raw" ] && ans=$ans_raw
+    fi
+    case "$ans" in
+    2)
+        printf 'Folder path on the card (for example %s/Music): ' "$SD_ROOT"
+        IFS= read -r picked || return 1
+        [ -d "$picked" ] || { echo "vpod-y2reborn-launch: not a folder: $picked" >&2; return 1; }
+        drive_location=$picked
+        drive_scope=sd-folder
+        ;;
+    3)
+        drive_scope=folder
+        drive_location=
+        ;;
+    *)
+        drive_scope=sd-root
+        drive_location=
+        ;;
+    esac
+    store="$SD_ROOT/.vpod-store"
+    [ -n "$drive_location" ] && store="$drive_location/.vpod-store"
+    if [ -e "$store" ] && [ ! -f "$store/vpod-owned" ]; then
+        echo "vpod-y2reborn-launch: refusing $store (not vPod's own .vpod-store)" >&2
+        return 1
+    fi
+    if [ -d "$store/drive" ] && [ -n "$(ls -A "$store/drive" 2>/dev/null)" ]; then
+        printf 'This place already holds a vPod library.\n'
+        printf 'Keep it [default] or start with an empty iPod?\n'
+        printf "(a fresh start erases only vPod's drive folder; every other file stays) [keep/fresh]: "
+        ans2=keep
+        IFS= read -r ans2 || ans2=keep
+        if [ "$ans2" = fresh ]; then
+            find "$store/drive" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null
+            echo "vpod-y2reborn-launch: started fresh; only $store/drive was emptied"
+        fi
+    fi
+    printf 'VPOD_DRIVE_SCOPE=%s\n' "$drive_scope" > "$CHOICE_FILE"
+    printf 'VPOD_DRIVE_LOCATION=%s\n' "$drive_location" >> "$CHOICE_FILE"
+    echo "vpod-y2reborn-launch: saved storage choice in $CHOICE_FILE"
+}
 
 # Capability checks: disable absent hardware instead of branching on OS name.
+if [ -n "${PODIUM_FM_SYSFS:-}" ]; then
+    fm_dir=$PODIUM_FM_SYSFS
+elif [ -d /sys/devices/platform/18070000.connectivity/fm ]; then
+    fm_dir=/sys/devices/platform/18070000.connectivity/fm
+else
+    fm_dir=/sys/devices/platform/mt6627-fm
+fi
+
 cap_fm=0
-[ -d "$FM_SYSFS" ] && cap_fm=1
+if [ -d "$fm_dir" ]; then
+    cap_fm=1
+    PODIUM_FM_SYSFS=$fm_dir
+else
+    # Explicitly override dock.c's default sysfs path when FM is absent.
+    PODIUM_FM_SYSFS=/nonexistent
+fi
+
 cap_usb_pt=0
 if [ -x "$USB_HOOK" ] && "$USB_HOOK" check >/dev/null 2>&1; then
     cap_usb_pt=1
 fi
 
-VPOD_SDK=$sdk
-VPOD_MACHINE=classic
-VPOD_CLASSIC_RAM_MB=96
-VPOD_EMU_MODE=$mode
-VPOD_MODE=$mode
-RUNNER_TMP=${RUNNER_TMP:-$STATE_DIR/tmp}
-TMPDIR=${TMPDIR:-$STATE_DIR/tmp}
-FRAMES_FIFO=$FIFO
-VPOD_QUICK_MENU_COMBO=menu+select
-VPOD_POWER_QM_HOLD_MS=3000
-VPOD_REBORN_GUI_FLAG=$REBORN_GUI_FLAG
-VPOD_USB_MODE=passthrough
-VPOD_CAP_FM=$cap_fm
-VPOD_CAP_USB_PASSTHROUGH=$cap_usb_pt
+if [ "$mode" = accurate ]; then
+    default_ram_mb=64
+else
+    default_ram_mb=96
+fi
 
-# Default folder-backed vPod drive to microSD root when mounted, else app state.
-if [ -z "${VDISK:-}" ] && [ -z "${VPOD_DISK:-}" ]; then
-    if [ -d /media/sd ]; then
-        VDISK=/media/sd
+VPOD_MACHINE=classic
+VPOD_EMU_MODE=$mode
+VPOD_CLASSIC_RAM_MB=${VPOD_CLASSIC_RAM_MB:-$default_ram_mb}
+# frameout.c concatenates RUNNER_TMP and "frames.fifo" directly.
+RUNNER_TMP=${RUNNER_TMP:-$STATE_DIR/tmp}
+RUNNER_TMP="${RUNNER_TMP%/}/"
+TMPDIR=${TMPDIR:-${RUNNER_TMP%/}}
+FRAMES_FIFO=$FIFO
+# Non-blocking stdout PCM per dev_i2s.c; never point at an unread FIFO because
+# dev_i2s.c opens regular/FIFO AUDIO_OUT paths with blocking open().
+AUDIO_OUT=${AUDIO_OUT:--}
+
+disk_image=""
+active_scope=""
+store_loc=""
+manifest_path=""
+if [ "$onboard" = 1 ] && [ "$print_env" != 1 ] && [ -z "${VPOD_DISK:-}" ] && [ -z "${VDISK:-}" ]; then
+    onboard_ask || exit 1
+fi
+if [ -n "${VPOD_DISK:-}" ]; then
+    disk_image=$VPOD_DISK
+    active_scope=image
+    unset VDISK VDISK_FIRMWARE VPOD_DISK
+    DISK_WRITE=${DISK_WRITE:-1}
+    export DISK_WRITE
+    if [ $# -eq 1 ]; then
+        set -- "$1" "$disk_image"
+    elif [ $# -eq 0 ] && [ -n "${VPOD_BODY:-}" ]; then
+        set -- "$VPOD_BODY" "$disk_image"
+    fi
+else
+    if [ -n "${VDISK:-}" ]; then
+        active_scope=custom_folder
+        case "${VDISK%/}" in
+            */.vpod-store/drive)
+                VDISK=${VDISK%/}
+                store_dir=${VDISK%/drive}
+                manifest_path="$store_dir/library.manifest"
+                ;;
+            "${STATE_DIR%/}/drive")
+                VDISK=${VDISK%/}
+                manifest_path="$STATE_DIR/library.manifest"
+                ;;
+            *)
+                store_loc=${VDISK%/}
+                VDISK="$store_loc/.vpod-store/drive"
+                manifest_path="$store_loc/.vpod-store/library.manifest"
+                ;;
+        esac
+    elif [ -n "$drive_location" ]; then
+        # A folder the user picked (on the card or anywhere): vPod's files go
+        # only into <location>/.vpod-store; nothing else there is touched.
+        [ -d "$drive_location" ] || { echo "vpod-y2reborn-launch: storage location is not a folder: $drive_location" >&2; exit 2; }
+        case "$drive_location" in
+            "$SD_ROOT"|"$SD_ROOT"/*) active_scope=sd_folder ;;
+            *) active_scope=custom_folder ;;
+        esac
+        store_loc=$drive_location
+        VDISK="$store_loc/.vpod-store/drive"
+        manifest_path="$store_loc/.vpod-store/library.manifest"
+    elif [ "$drive_scope" = sd-root ] && [ -d "$SD_ROOT" ]; then
+        # Y1/Y2 Reborn app encourages microSD root by default via .vpod-store
+        # so unrelated files on the card are never modified or deleted.
+        store_loc=${SD_ROOT%/}
+        VDISK="$store_loc/.vpod-store/drive"
+        manifest_path="$store_loc/.vpod-store/library.manifest"
+        active_scope=sd_root
     else
-        VDISK=$STATE_DIR/drive
+        VDISK="${STATE_DIR%/}/drive"
+        manifest_path="${STATE_DIR%/}/library.manifest"
+        active_scope=folder
+    fi
+    if [ -z "${VDISK_FIRMWARE:-}" ]; then
+        if [ -f "$STATE_DIR/Firmware-38.9.0.5" ]; then
+            VDISK_FIRMWARE=$STATE_DIR/Firmware-38.9.0.5
+        elif [ -f "$RELEASE_DIR/Firmware-38.9.0.5" ]; then
+            VDISK_FIRMWARE=$RELEASE_DIR/Firmware-38.9.0.5
+        elif [ -f "$RELEASE_DIR/firmware/guest/classic-2.0.5/Firmware-38.9.0.5" ]; then
+            VDISK_FIRMWARE=$RELEASE_DIR/firmware/guest/classic-2.0.5/Firmware-38.9.0.5
+        elif [ -f /data/podium/Firmware-38.9.0.5 ]; then
+            VDISK_FIRMWARE=/data/podium/Firmware-38.9.0.5
+        else
+            VDISK_FIRMWARE=$STATE_DIR/Firmware-38.9.0.5
+        fi
+    fi
+    export VDISK VDISK_FIRMWARE
+    if [ $# -eq 0 ] && [ -n "${VPOD_BODY:-}" ]; then
+        set -- "$VPOD_BODY"
     fi
 fi
 
-export VPOD_SDK VPOD_MACHINE VPOD_CLASSIC_RAM_MB VPOD_EMU_MODE VPOD_MODE \
-    RUNNER_TMP TMPDIR FRAMES_FIFO VPOD_QUICK_MENU_COMBO VPOD_POWER_QM_HOLD_MS \
-    VPOD_REBORN_GUI_FLAG VPOD_USB_MODE VPOD_CAP_FM VPOD_CAP_USB_PASSTHROUGH
+# One iPod Classic entry. When the caller gives no body, the RepriseOS
+# toggle (Iridium's Settings > Developer flag file, default ON) picks the
+# body: reprise.bin on, the stock firmware off. An explicit body on the
+# command line or in $VPOD_BODY still wins.
+if [ "$sdk" = reprise ] && [ $# -eq 0 ] && [ -z "${VPOD_BODY:-}" ] && [ -z "$disk_image" ]; then
+    repriseos_flag=${VPOD_REPRISEOS:-}
+    repriseos_file=$STATE_DIR/repriseos.flag
+    [ -r /data/iridium/repriseos ] && repriseos_file=/data/iridium/repriseos
+    if [ -z "$repriseos_flag" ] && [ -r "$repriseos_file" ]; then
+        repriseos_flag=$(head -c 16 "$repriseos_file" 2>/dev/null)
+    fi
+    case "$repriseos_flag" in
+        0|o[fF]*|[Oo]f*|n*|f*|N*|F*) body_default=firmware/guest/classic-2.0.5/osos.bin ;;
+        *)                           body_default=firmware/guest/classic-2.0.5/reprise.bin ;;
+    esac
+    if [ -f "$RELEASE_DIR/$body_default" ]; then
+        set -- "$RELEASE_DIR/$body_default"
+    fi
+fi
 
-[ -n "${VDISK:-}" ] && export VDISK
-[ -n "${VPOD_DISK:-}" ] && export VPOD_DISK
-[ -n "${VDISK_FIRMWARE:-}" ] && export VDISK_FIRMWARE
+# Strip host-only / unread variables before exec'ing the runner.
+unset VPOD_SDK VPOD_MODE VPOD_QUICK_MENU_COMBO VPOD_POWER_QM_HOLD_MS \
+    VPOD_REBORN_GUI_FLAG VPOD_USB_MODE VPOD_CAP_FM VPOD_CAP_USB_PASSTHROUGH \
+    VPOD_DISK VPOD_DRIVE_SCOPE VPOD_SD_ROOT VPOD_IMPORT_ON_LAUNCH \
+    VPOD_DRIVE_LOCATION VPOD_ONBOARDING VPOD_STORAGE_CHOICE \
+    PODIUM_LIBRARY_TOOL
+
+export VPOD_MACHINE VPOD_CLASSIC_RAM_MB VPOD_EMU_MODE RUNNER_TMP TMPDIR \
+    FRAMES_FIFO AUDIO_OUT PODIUM_FM_SYSFS
 
 if [ "$print_env" = 1 ]; then
-    printf 'VPOD_SDK=%s\n' "$VPOD_SDK"
     printf 'VPOD_MACHINE=%s\n' "$VPOD_MACHINE"
     printf 'VPOD_CLASSIC_RAM_MB=%s\n' "$VPOD_CLASSIC_RAM_MB"
     printf 'VPOD_EMU_MODE=%s\n' "$VPOD_EMU_MODE"
-    printf 'VPOD_QUICK_MENU_COMBO=%s\n' "$VPOD_QUICK_MENU_COMBO"
-    printf 'VPOD_POWER_QM_HOLD_MS=%s\n' "$VPOD_POWER_QM_HOLD_MS"
-    printf 'VPOD_USB_MODE=%s\n' "$VPOD_USB_MODE"
-    printf 'VPOD_CAP_FM=%s\n' "$VPOD_CAP_FM"
-    printf 'VPOD_CAP_USB_PASSTHROUGH=%s\n' "$VPOD_CAP_USB_PASSTHROUGH"
-    [ -n "${VDISK:-}" ] && printf 'VDISK=%s\n' "$VDISK"
+    printf 'RUNNER_TMP=%s\n' "$RUNNER_TMP"
+    printf 'FRAMES_FIFO=%s\n' "$FRAMES_FIFO"
+    printf 'AUDIO_OUT=%s\n' "$AUDIO_OUT"
+    printf 'PODIUM_FM_SYSFS=%s\n' "$PODIUM_FM_SYSFS"
+    if [ -n "$disk_image" ]; then
+        printf 'DISK_IMAGE=%s\n' "$disk_image"
+        printf 'DISK_WRITE=%s\n' "$DISK_WRITE"
+    else
+        printf 'VDISK=%s\n' "$VDISK"
+        printf 'VDISK_FIRMWARE=%s\n' "$VDISK_FIRMWARE"
+        printf 'LIBRARY_MANIFEST=%s\n' "$manifest_path"
+    fi
+    printf 'SDK=%s\n' "$sdk"
+    printf 'DRIVE_SCOPE=%s\n' "$active_scope"
+    printf 'QUICK_MENU_COMBO=menu+play_pause\n'
+    printf 'POWER_QM_HOLD_MS=3000\n'
+    printf 'CAP_FM=%s\n' "$cap_fm"
+    printf 'CAP_USB_PASSTHROUGH=%s\n' "$cap_usb_pt"
     exit 0
 fi
 
-mkdir -p "$RUNNER_TMP" "${VDISK:-$STATE_DIR/drive}"
+mkdir -p "$STATE_DIR" "${RUNNER_TMP%/}"
+if [ -n "$store_loc" ]; then
+    VDISK=$(claim_store "$store_loc")
+    export VDISK
+    manifest_path="${VDISK%/drive}/library.manifest"
+elif [ -n "${VDISK:-}" ]; then
+    mkdir -p "$VDISK"
+fi
+
+if [ "$import_media" = 1 ] && [ -n "${VDISK:-}" ]; then
+    if ! [ -x "$LIBRARY_TOOL" ]; then
+        echo "vpod-y2reborn-launch: --import-media requested but podium-library unavailable at $LIBRARY_TOOL" >&2
+        exit 1
+    fi
+    mkdir -p "$VDISK/iPod_Control/Music"
+    if [ -n "${PODIUM_GUID:-}" ]; then
+        "$LIBRARY_TOOL" --guid "$PODIUM_GUID" "$VDISK" "$manifest_path" "$VDISK/iPod_Control/Music"
+    else
+        "$LIBRARY_TOOL" "$VDISK" "$manifest_path" "$VDISK/iPod_Control/Music"
+    fi
+fi
+
 exec "$RUNNER" "$@"

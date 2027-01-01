@@ -29,7 +29,7 @@
     "keyboard": ["w", "a", "s", "d", "arrows", "enter", "space", "backspace", "escape"]
   },
   "quick_menu": {
-    "combos": ["menu+select"],
+    "combos": ["menu+play_pause"],
     "power_hold_ms": 3000,
     "reborn_power_menu_preserved": true,
     "flag": "/data/iridium/reborn-gui-mode"
@@ -50,6 +50,16 @@
     "body_relpath": "firmware/guest/classic-2.0.5/reprise.bin",
     "disk_env": "VPOD_DISK",
     "folder_drive_env": "VDISK",
-    "firmware_partition_env": "VDISK_FIRMWARE"
+    "firmware_partition_env": "VDISK_FIRMWARE",
+    "drive_scope_default": "sd_root",
+    "drive_scopes": ["sd_root", "sd_folder", "folder", "image"],
+    "drive_location_env": "VPOD_DRIVE_LOCATION",
+    "onboarding": {
+      "ask_on_first_run": true,
+      "storage_choices": ["sd_root", "sd_folder", "folder"],
+      "fresh_start_ask": true
+    },
+    "non_destructive_host_files": true,
+    "drag_drop_library_import": true
   }
 }

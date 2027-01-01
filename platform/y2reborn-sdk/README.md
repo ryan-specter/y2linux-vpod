@@ -9,40 +9,115 @@ instead of as a built-in part of Iridium Linux. It uses the same shared
 - `vpod.application.json` - shared draft manifest (`schema: org.y2reborn.app/v0`,
   id `org.vpod.classic`) linking both SDK variants.
 - `iridium.app.json` - **Iridium SDK** launch manifest (host adapter with
-  optional FM radio, microSD folder-backed `VDISK`, and raw-gadget USB passthrough).
+  optional FM radio, microSD root or folder-backed `VDISK`, and raw-gadget USB passthrough).
 - `reprise.app.json` - **RepriseOS SDK** launch manifest (adds RepriseOS
   extension API `2.21` metadata and `Reprise/Extensions` directory).
 - `vpod-y2reborn-launch` - launch wrapper supporting `--sdk iridium|reprise`,
-  `--mode performance|accurate` (default `performance`), `--print-env`, Quick
-  Menu triggers, capability gating, and microSD `VDISK` default.
+  `--mode performance|accurate` (default `performance`, 96 MB vs 64 MB),
+  `--drive-scope sd-root|sd-folder|folder` (defaults to `sd-root` on Y1/Y2 when
+  microSD exists, falling back to `$STATE_DIR/drive`), `--drive-location PATH`
+  (a folder the user picked — on the card or anywhere — as the store location),
+  `--onboard` (the storage onboarding ask below), `--import-media`
+  (non-destructive `podium-library` import for drag-and-dropped media),
+  `--print-env`, FM sysfs gating, `VPOD_DISK` image forwarding to `argv[2]`
+  with `DISK_WRITE=1`, trailing-slash `RUNNER_TMP`, `VDISK_FIRMWARE`
+  auto-detection, and non-blocking `AUDIO_OUT=-`.
 - `vpod-y2reborn-usb-hook` - USB passthrough hook (`status`, `check`,
-  `passthrough`, `release`) that preserves Y1/Y2 disk and USB passthrough
-  instead of switching Y1/Y2 to track ingestion (`AGENTS.md §2g`).
-- `test-y2reborn-sdk.sh` - standalone host self-test (no root or player needed).
+  `passthrough [pid]`, `release`) that coordinates ownership with `podium-port`
+  (`claim`/`linux-pause`/`release`/`linux-resume`) and unbinds/restores
+  `$GADGET_DIR/UDC`, preserving Y1/Y2 disk and USB passthrough instead of
+  switching Y1/Y2 to track ingestion (`AGENTS.md §2g`).
+- `test-y2reborn-sdk.sh` - standalone host self-test (no root or player needed)
+  covering manifest validation, mock `podium-port` + `UDC` handoff, and
+  fake-runner `argv`/`env` checks across `sd-root`, `sd-folder`
+  (`--drive-location`), `folder`, `--import-media`, `--onboard` (save, replay,
+  keep-vs-fresh start), and `VPOD_DISK` image modes, plus the
+  without-Iridium-services run.
+
+## Storage location and non-destructive host files
+
+- **Y1 / Y2 (Iridium and Y2Linux Reborn app):** encourages the microSD root
+  (`--drive-scope sd-root`, default when `$VPOD_SD_ROOT` / `/media/sd` exists),
+  storing vPod's writable volume exclusively inside `<location>/.vpod-store/drive`
+  guarded by `<location>/.vpod-store/vpod-owned` (`vpod-store 1`), per the
+  shared `.vpod-store` contract. Symlinks or unowned `.vpod-store` directories
+  are refused. Falls back to app-owned `$STATE_DIR/drive` when microSD is absent.
+  Users can still choose a dedicated app folder (`--drive-scope folder` or
+  explicit `VDISK=<dir>`), **a folder on the card** (`--drive-location PATH`;
+  any filesystem the system mounts, FAT32, exFAT or ext4 alike — reported as
+  scope `sd_folder` when it sits under the card root) or a disk image
+  (`VPOD_DISK=<img>`). A previous onboarding choice (`$STATE_DIR/storage.choice`)
+  is the baseline; the environment (`VPOD_DRIVE_LOCATION`) and the command line
+  override it.
+- **Onboarding ask (`--onboard`, or `VPOD_ONBOARDING=1`):** on first run the
+  app asks where vPod keeps its files — the whole card (recommended, keeps
+  every file), a folder on the card, or vPod's own folder — and saves the
+  answer to `$STATE_DIR/storage.choice` for every later launch. When the
+  chosen place already holds a vPod library it asks keep (default) or start
+  with an empty iPod; a fresh start erases ONLY `<store>/drive`, never any
+  other file on the card. Nothing is ever erased without that typed answer.
+- **Runs without Iridium services:** the app path needs only the runner and a
+  body; with no `podium-library` the launcher claims the store itself (same
+  marker), with no `podium-port`/raw-gadget USB passthrough reports
+  unavailable and the guest still boots, and with no card it falls back to the
+  app-owned drive. Iridium stays integrated but is never required.
+- **Non-destructive guarantee:** never passes `/media/sd` or a user-picked
+  folder directly as `VDISK`; unrelated files stay untouched.
+- **Drag-and-drop media import:** `--import-media` (or `VPOD_IMPORT_ON_LAUNCH=1`)
+  runs `podium-library` with its 3-argument signature
+  (`[--guid HEX] DISK_DIR MANIFEST ROOT...`) against `$VDISK`,
+  `$VDISK/../library.manifest` (or `$STATE_DIR/library.manifest`), and
+  `$VDISK/iPod_Control/Music`.
+
+## Releases
+
+Emulator builds release alongside Iridium Full releases on
+`ryan-specter/y2linux-vpod`. Firmware-specific Y2/Y1 repositories stay as is.
 
 ## Quick Menu and USB passthrough contract
 
-- **Quick Menu:** `Menu/Back + Play/Pause` opens the Quick Menu immediately on
-  both Y1 (no power button) and Y2; in exclusive Reborn GUI mode
-  (`/data/iridium/reborn-gui-mode`), holding `Power` or `Menu + Select` for
-  3000 ms opens the Quick Menu so Reborn's own power menu keeps working.
+- **Quick Menu:** `Menu/Back + Play/Pause` (`menu+play_pause`) opens the Quick
+  Menu immediately on both Y1 (no power button) and Y2; in exclusive Reborn
+  GUI mode (`/data/iridium/reborn-gui-mode`), holding `Power` for 3000 ms opens
+  the Quick Menu so Reborn's own power menu keeps working.
 - **USB passthrough:** Y1/Y2 keep raw-gadget USB and disk passthrough via
-  `vpod-y2reborn-usb-hook` (`/run/podium-usb-bridge`, `/usr/bin/podium-port`).
-  Capability checks disable FM radio (`VPOD_CAP_FM=0`) and USB passthrough
-  (`VPOD_CAP_USB_PASSTHROUGH=0`) when the underlying hardware nodes are absent.
+  `vpod-y2reborn-usb-hook` (`/run/podium-usb-bridge`, `/usr/bin/podium-port`,
+  `/sys/kernel/config/usb_gadget/y2/UDC`). Passthrough reports unavailable when
+  either `podium-port` or raw-gadget is missing. FM radio is gated off by
+  setting `PODIUM_FM_SYSFS=/nonexistent` when no hardware sysfs node is found.
 
 ## Lifecycle adapter
 
 The app SDK host adapter needs four functions, matching every vPod host:
 
-1. Start the runner (or `vpod-y2reborn-launch --sdk iridium|reprise`) with the
-   Classic body and disk, setting `RUNNER_TMP`, `FRAMES_FIFO`,
-   `VPOD_MACHINE=classic`, `VPOD_CLASSIC_RAM_MB=96`, `VPOD_EMU_MODE`, and
-   `TMPDIR` to writable app state.
+## The guest selector and the RepriseOS toggle
+
+The launch menu offers one **iPod Classic** entry (RepriseOS-powered) plus the
+Rockbox forks; the stock firmware is not a row of its own. What iPod Classic
+boots follows Iridium's Settings > Developer "RepriseOS" toggle (default ON);
+this SDK package carries no settings UI of its own — it reads the same
+`/data/iridium/repriseos` flag file and passes the matching body
+(`reprise.bin`, or `osos.bin` with the toggle off).
+
+1. Start the runner through `vpod-y2reborn-launch --sdk iridium|reprise <body.bin>`
+   (with optional `--drive-scope sd-root|sd-folder|folder`,
+   `--drive-location PATH`, `--onboard`, `--import-media`, or
+   `VPOD_DISK=<disk.img>` for image mode). The launcher passes only env vars
+   the runner actually reads (`VPOD_MACHINE`, `VPOD_CLASSIC_RAM_MB`,
+   `VPOD_EMU_MODE`, trailing-slash `RUNNER_TMP`, `TMPDIR`, `FRAMES_FIFO`,
+   `AUDIO_OUT=-`, `PODIUM_FM_SYSFS`, plus `VDISK`/`VDISK_FIRMWARE` or `DISK_WRITE=1`).
+   `AUDIO_OUT` defaults to `-` (non-blocking stdout) instead of an unread FIFO
+   because `dev_i2s.c` opens FIFO/file paths with blocking `open()`.
 2. Read `IPF1` frames and hand the 320x240 RGB565 buffer to the SDK display
-   surface; forward `IPE1` events (click, volume, backlight, radio, audio rate).
+   surface; forward `IPE1` events (click/piezo frequency, volume, backlight,
+   radio, audio rate). Host haptics must trigger only from the guest's piezo
+   `IPE1` click events (`FRAMEOUT_EVENT_CLICK`), not from unconditional local
+   step timers, so list ends, Cover Flow, games, and keyboard bounds stay silent
+   when the guest stops clicking.
 3. Map SDK input events to the raw key bytes documented in
-   `docs/PLATFORMS.md` (`q`/`e`, `\n`/`0`, `M`/`m`, `B`/`b`, `F`/`f`, `P`/`p`).
+   `docs/PLATFORMS.md` (`@xx`/`&` capacitive positions at 1-count / 96-per-turn
+   granularity where supported, `q`/`e`, `\n`/`0`, `M`/`m`, `B`/`b`, `F`/`f`,
+   `P`/`p`).
 4. Publish capability state from the SDK; hide FM radio when no FM hardware is
    available instead of opening a radio socket.
 
@@ -58,9 +133,13 @@ same behavior. `VPOD_EMU_MODE=accurate` enables stricter per-slice fidelity.
 Run `sh platform/y2reborn-sdk/test-y2reborn-sdk.sh` on any POSIX host with
 `python3`.
 
-- Verified: host self-test (`test-y2reborn-sdk.sh`) validates all three JSON
-  manifests, `vpod-y2reborn-usb-hook`, and `vpod-y2reborn-launch` env defaults
-  and capability gating.
-- Not verified: live launch inside a Y2Reborn / Y2Linux Beta 10 SDK runtime
-  (upstream SDK schema is not yet published in local checkouts). No upstream PRs
-  were opened; `origin/y1` was not touched.
+- **Built, not verified:** host self-test (`test-y2reborn-sdk.sh`) validates all
+  three JSON manifests (including drive scope, non-destructive, and drag-drop
+  import metadata), `vpod-y2reborn-usb-hook` (`podium-port` + `UDC` mock handoff
+  and unavailable failures), and `vpod-y2reborn-launch` fake-runner `argv`/`env`
+  forwarding (`sd-root`, folder fallback, `--drive-scope folder`,
+  `--import-media`, and `VPOD_DISK` image modes).
+- **Not verified:** real runner boot in container or on Y2 hardware, live launch
+  inside a Y2Reborn / Y2Linux Beta 10 SDK runtime (upstream SDK schema is not
+  yet published in local checkouts). No upstream PRs were opened; `origin/y1`
+  was not touched.
