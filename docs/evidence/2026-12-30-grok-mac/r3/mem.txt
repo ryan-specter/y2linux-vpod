@@ -1,0 +1,22 @@
+status Preparing RepriseOS…
+status Booting RepriseOS…
+reprise t=  0s bridge=9.4MB runner=21.5MB pcm=2868KB loud=156KB frames=23
+reprise t= 15s bridge=9.3MB runner=21.5MB pcm=5456KB loud=2744KB frames=37
+reprise t= 30s bridge=9.5MB runner=21.5MB pcm=8048KB loud=5336KB frames=52
+reprise t= 45s bridge=9.0MB runner=21.5MB pcm=10636KB loud=7908KB frames=67
+reprise t= 60s bridge=9.1MB runner=21.5MB pcm=13224KB loud=10496KB frames=81
+reprise t= 75s bridge=9.4MB runner=21.5MB pcm=15812KB loud=13084KB frames=96
+reprise t= 90s bridge=9.8MB runner=21.5MB pcm=18400KB loud=15656KB frames=111
+reprise t=105s bridge=9.5MB runner=21.5MB pcm=20984KB loud=18240KB frames=125
+reprise t=120s bridge=9.6MB runner=21.5MB pcm=23576KB loud=20816KB frames=140
+status Preparing Rockbox…
+status Booting Rockbox…
+rockbox t=  0s bridge=8.9MB runner=16.1MB pcm=136KB loud=136KB frames=24
+rockbox t= 15s bridge=9.2MB runner=16.0MB pcm=2571KB loud=2571KB frames=94
+rockbox t= 30s bridge=8.7MB runner=16.0MB pcm=5034KB loud=5034KB frames=116
+rockbox t= 45s bridge=8.4MB runner=16.0MB pcm=7613KB loud=7613KB frames=116
+rockbox t= 60s bridge=8.3MB runner=16.0MB pcm=10195KB loud=10195KB frames=116
+rockbox t= 75s bridge=8.4MB runner=16.0MB pcm=12745KB loud=12744KB frames=116
+rockbox t= 90s bridge=8.4MB runner=16.0MB pcm=15166KB loud=15165KB frames=116
+rockbox t=105s bridge=8.3MB runner=16.0MB pcm=17705KB loud=17704KB frames=116
+rockbox t=120s bridge=8.3MB runner=16.0MB pcm=20291KB loud=20290KB frames=116

@@ -1,0 +1,15 @@
+11:39  up 1 day, 11:34, 1 user, load averages: 13.71 13.80 23.57
+first frame 2.92
+lat [73, 76, 50, 78, 62, 197, 109, 169]
+{"k": "S", "n": 10, "lat": 157, "span": 352, "fps": 25.6, "med": 33.6, "max": 84.5, "drop": 0, "xfer": 0.3}
+{"k": "M", "n": 10, "lat": 167, "span": 320, "fps": 28.1, "med": 34.0, "max": 50.4, "drop": 0, "xfer": 0.5}
+{"k": "S", "n": 10, "lat": 149, "span": 313, "fps": 28.7, "med": 34.0, "max": 52.0, "drop": 0, "xfer": 0.4}
+{"k": "M", "n": 10, "lat": 149, "span": 317, "fps": 28.4, "med": 33.6, "max": 50.1, "drop": 0, "xfer": 0.3}
+{"k": "S", "n": 10, "lat": 165, "span": 334, "fps": 26.9, "med": 33.6, "max": 65.9, "drop": 0, "xfer": 0.4}
+{"k": "M", "n": 10, "lat": 171, "span": 350, "fps": 25.7, "med": 33.7, "max": 80.2, "drop": 0, "xfer": 2.5}
+spin {"frames": 29, "fps": 5.7, "dropped": 0, "med": 67.5, "p95": 752.0, "max": 782.6, "xfer": 0.6, "audio_rate": 1.002, "audio_maxgap_ms": 33.6, "loud": 85, "sim_underruns": "1/117", "sim_prebuf": "0/117"}
+ok
+audio {"frames": 10, "fps": 1.0, "dropped": 0, "med": 1039.4, "p95": 1315.1, "max": 1315.1, "xfer": 16.6, "audio_rate": 1.001, "audio_maxgap_ms": 231.8, "loud": 414, "sim_underruns": "7/259", "sim_prebuf": "2/257"}
+ok
+guest/wall 0.9998 over 52.0s
+bye

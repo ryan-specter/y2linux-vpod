@@ -20,7 +20,8 @@
  * frame fits in one write. The writer never blocks: a message that the pipe
  * cannot take waits (frameout_poll), and while it waits a newer frame takes
  * the place of an older one that did not start yet. The reader gets whole
- * messages only. Without a reader the frames are dropped. Events (a click
+ * messages only. A pipe that cannot be grown has a thread of its own that
+ * writes on (drain_thread()). Without a reader the frames are dropped. Events (a click
  * of the clicker, a volume change) are header-only messages: they
  * go before the next frame, after the one that is in the pipe.
  */
@@ -40,16 +41,28 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 EM_JS(void, vpod_web_post_frame, (const void *ptr, int w, int h), {
+    var post = typeof postMessage === "function" ? postMessage : (self && self.postMessage ? self.postMessage.bind(self) : null);
+    if (!post) return;
     var bytes = w * h * 2;
     var view = new Uint8Array(HEAPU8.buffer, ptr, bytes);
     var copy = new Uint8Array(bytes);
     copy.set(view);
-    postMessage({ type: "frame", w: w, h: h, pixels: copy.buffer }, [copy.buffer]);
+    post({ type: "frame", w: w, h: h, pixels: copy.buffer }, [copy.buffer]);
+});
+EM_JS(void, vpod_web_post_event, (uint32_t kind, uint32_t value), {
+    var post = typeof postMessage === "function" ? postMessage : (self && self.postMessage ? self.postMessage.bind(self) : null);
+    if (post) post({ type: "event", kind: kind, value: value });
 });
 #endif
 
 #ifndef F_SETPIPE_SZ
 #define F_SETPIPE_SZ 1031
+/* Darwin holds 8 KiB in a FIFO. Windows keeps its own pipe shim. */
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#define FRAMEOUT_THREAD 1
+#include <poll.h>
+#include <pthread.h>
+#endif
 #endif
 #ifndef RUNNER_TMP
 #define RUNNER_TMP "/data/local/tmp/"   /* as machine.c and dev_bcm.c */
@@ -176,6 +189,54 @@ static void flush(void) {
     }
 }
 
+#ifdef FRAMEOUT_THREAD
+/* Left to the 8 ms housekeeping, the 19 pieces of one 150 KiB frame took
+ * 150 ms on macOS and half of all frames were replaced before they left. The
+ * thread writes each piece as soon as the reader makes room, and the guest
+ * never waits for it. g_lock guards everything above. */
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_wake = PTHREAD_COND_INITIALIZER;
+static int g_thread_on;
+
+/* Whether a frame or an event still waits for room in the pipe. */
+static int pending(void) {
+    return g_fd >= 0 && (g_cur.off < g_cur.len || g_next.len || g_n_events);
+}
+
+/* Sleep until something waits, then write it out as the pipe drains. Only
+ * this thread closes g_fd while a message waits, so it may poll unlocked. */
+static void *drain_thread(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&g_lock);
+    for (;;) {
+        while (!pending()) pthread_cond_wait(&g_wake, &g_lock);
+        struct pollfd pfd = { g_fd, POLLOUT, 0 };
+        pthread_mutex_unlock(&g_lock);
+        poll(&pfd, 1, -1);
+        pthread_mutex_lock(&g_lock);
+        flush();
+    }
+    return NULL;
+}
+
+/* Enter and leave the public calls; leaving hands any backlog to the thread. */
+static void lock(void) { pthread_mutex_lock(&g_lock); }
+static void unlock(void) {
+    if (pending()) {
+        if (!g_thread_on) {
+            pthread_t t;
+            g_thread_on = pthread_create(&t, NULL, drain_thread, NULL) == 0;
+            if (g_thread_on) pthread_detach(t);
+        }
+        pthread_cond_signal(&g_wake);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+#else
+#define lock()
+#define unlock()
+#endif
+
 void frameout_send(const uint8_t *pixels, uint32_t width, uint32_t height, uint32_t stride, uint32_t bpp) {
 #ifdef __EMSCRIPTEN__
     /* Web: no FIFO; convert to RGB565 and hand the frame to the page. */
@@ -184,12 +245,16 @@ void frameout_send(const uint8_t *pixels, uint32_t width, uint32_t height, uint3
     vpod_web_post_frame(m.buf + FRAMEOUT_HEADER, width, height);
     return;
 #else
-    if (!writer()) return;
-    /* a message that did not start yet is replaced; one that started must end first */
-    struct msg *m = (g_cur.off == g_cur.len || g_cur.off == 0) ? &g_cur : &g_next;
-    if (!build(m, pixels, width, height, stride, bpp)) return;
-    if (m == &g_cur) g_next.len = g_next.off = 0;      /* the newest frame is in g_cur */
-    flush();
+    lock();
+    if (writer()) {
+        /* a message that did not start yet is replaced; one that started must end first */
+        struct msg *m = (g_cur.off == g_cur.len || g_cur.off == 0) ? &g_cur : &g_next;
+        if (build(m, pixels, width, height, stride, bpp)) {
+            if (m == &g_cur) g_next.len = g_next.off = 0;  /* the newest frame is in g_cur */
+            flush();
+        }
+    }
+    unlock();
 #endif
 }
 
@@ -197,8 +262,10 @@ void frameout_poll(void) {
 #ifdef __EMSCRIPTEN__
     return;
 #endif
+    lock();
     if (g_fd < 0 && g_any_state) writer();              /* a new reader gets the states */
     flush();
+    unlock();
 }
 
 int frameout_drain(int ms) {
@@ -206,8 +273,11 @@ int frameout_drain(int ms) {
     return 1;
 #endif
     for (int waited = 0; waited <= ms; waited++) {
+        lock();
         flush();
-        if (g_fd < 0 || (g_cur.off == g_cur.len && g_next.len == 0)) return 1;
+        int done = g_fd < 0 || (g_cur.off == g_cur.len && g_next.len == 0);
+        unlock();
+        if (done) return 1;
         usleep(1000);
     }
     return 0;
@@ -224,23 +294,31 @@ static void queue_event(uint32_t kind, uint32_t value) {
 
 void frameout_event(uint32_t kind, uint32_t value) {
 #ifdef __EMSCRIPTEN__
+    vpod_web_post_event(kind, value);
     return;
 #endif
-    if (!writer()) return;
-    queue_event(kind, value);
-    flush();
+    lock();
+    if (writer()) {
+        queue_event(kind, value);
+        flush();
+    }
+    unlock();
 }
 
 void frameout_state(uint32_t kind, uint32_t value) {
 #ifdef __EMSCRIPTEN__
     if (kind < FRAMEOUT_STATES) { g_state[kind] = value; g_state_set[kind] = 1; g_any_state = 1; }
+    vpod_web_post_event(kind, value);
     return;
 #endif
+    lock();
     if (kind < FRAMEOUT_STATES) {
         g_state[kind] = value;
         g_state_set[kind] = 1;
         g_any_state = 1;
     }
-    if (g_fd < 0) { writer(); flush(); return; }    /* a new reader gets all states from writer() */
-    frameout_event(kind, value);
+    if (g_fd >= 0) queue_event(kind, value);
+    else writer();                                  /* a new reader gets all states from writer() */
+    flush();
+    unlock();
 }

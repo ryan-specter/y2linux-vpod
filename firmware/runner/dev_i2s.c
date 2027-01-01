@@ -38,6 +38,7 @@
  */
 #include "acc.h"
 #include "dev.h"
+#include "frameout.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -46,6 +47,17 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+/* The web front end's speaker: one message per buffer, transferred to the
+ * main thread and queued into its WebAudio sink (s16 stereo, 44.1 kHz). */
+EM_JS(void, vpod_web_post_audio, (const void *pcm, uint32_t len), {
+    var copy = new Uint8Array(len);
+    copy.set(HEAPU8.subarray(pcm, pcm + len));
+    postMessage({ type: "audio", pcm: copy.buffer }, [copy.buffer]);
+});
+#endif
 
 #define IIS_CONFIG      0x00
 #define IIS_CLK         0x08
@@ -152,7 +164,7 @@ static uint64_t g_last_click_ns;
 static int g_last_click_host = -1;
 static int g_click_on = -1;
 static char g_route = 'b';                      /* unknown: no click until the front end says */
-static uint32_t g_clicker_route = CLICKER_SPEAKER;
+static uint32_t g_clicker_route;                /* 0: not reported yet; behaves as Speaker */
 static uint32_t g_vol_cb[2] = { 0, 0 };          /* guest attenuation, centibels */
 static uint32_t g_gain_q16[2] = { 65536u, 65536u };
 
@@ -205,9 +217,22 @@ void i2s_set_route(char route) {
 }
 
 void i2s_set_clicker_route(uint32_t route) {
-    if (route == CLICKER_OFF || route == CLICKER_SPEAKER ||
-        route == CLICKER_HEADPHONES || route == CLICKER_BOTH)
-        g_clicker_route = route;
+    if (route != CLICKER_OFF && route != CLICKER_SPEAKER &&
+        route != CLICKER_HEADPHONES && route != CLICKER_BOTH)
+        return;
+    if (route == g_clicker_route) return;
+    g_clicker_route = route;
+    fprintf(stderr, "clicker: route %04x -> piezo %s\n", route,
+            i2s_clicker_active() ? "on" : "off");
+    frameout_state(FRAMEOUT_EVENT_CLICKER, (uint32_t)i2s_clicker_active());
+}
+
+/* The guest's piezo clicker is enabled: its Clicker setting (the route the
+ * clicker-route hook reports) is not Off. This gates the haptic click event
+ * and tells the host whether capacitive wheel input is live. CLICKER=0 is the
+ * host's audio mute and never changes it. */
+int i2s_clicker_active(void) {
+    return g_clicker_route != CLICKER_OFF;
 }
 
 /* Build the tick once: a 3 kHz square wave that dies away in its first
@@ -248,13 +273,10 @@ static uint32_t click_gain_now(void) {
 }
 
 /* Haptic feedback follows the guest piezo pulse whenever the clicker is on,
- * even when PCM is gated for this output (headphones-only on the speaker pin). */
+ * even when PCM is gated for this output (headphones-only on the speaker pin)
+ * and even when the host muted its click audio (CLICKER=0). */
 int i2s_click_feedback(void) {
-    if (g_click_on < 0) {
-        const char *e = getenv("CLICKER");
-        g_click_on = !(e && !atoi(e));
-    }
-    return g_click_on && g_clicker_route != CLICKER_OFF;
+    return i2s_clicker_active();
 }
 
 /* Start one click. host is 1 when the front end generated it, 0 when the
@@ -391,6 +413,12 @@ void i2s_out(const void *pcm, uint32_t len) {
  * whole 4-byte frames again here, because the click's idle path and any other
  * caller must not be able to shift the reader's frame alignment either. */
 static void pcm_write(const void *pcm, uint32_t len) {
+#ifdef __EMSCRIPTEN__
+    /* Web: hand the PCM straight to the page's WebAudio sink; no file, no
+     * stdout pipe. Whole frames only, as on the pipe path. */
+    if (len) { tee_out(pcm, len); g_bytes_out += len; vpod_web_post_audio(pcm, len); }
+    return;
+#endif
     len &= ~3u;
     if (!len) return;
     tee_out(pcm, len);

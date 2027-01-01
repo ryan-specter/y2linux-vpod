@@ -1,0 +1,15 @@
+first frame 10.39
+lat [30, 0, 50, 74, 15, 33, 27, 57]
+{"k": "S", "n": 8, "lat": 46, "span": 1024, "fps": 6.8, "med": 150.8, "max": 159.6, "drop": 10, "xfer": 143.9}
+{"k": "M", "n": 8, "lat": 56, "span": 1006, "fps": 7.0, "med": 143.7, "max": 160.1, "drop": 10, "xfer": 141.5}
+{"k": "S", "n": 7, "lat": 35, "span": 893, "fps": 6.7, "med": 156.2, "max": 174.8, "drop": 9, "xfer": 144.6}
+{"k": "M", "n": 8, "lat": 0, "span": 1010, "fps": 6.9, "med": 146.7, "max": 152.7, "drop": 10, "xfer": 143.9}
+{"k": "S", "n": 8, "lat": 0, "span": 1038, "fps": 6.7, "med": 144.9, "max": 186.0, "drop": 13, "xfer": 145.5}
+{"k": "M", "n": 7, "lat": 77, "span": 915, "fps": 6.6, "med": 156.8, "max": 170.0, "drop": 7, "xfer": 153.8}
+spin {"frames": 46, "fps": 9.1, "dropped": 25, "med": 110.1, "p95": 151.2, "max": 177.9, "xfer": 111.8, "audio_rate": 0.997, "audio_maxgap_ms": 51.6, "loud": 60, "sim_underruns": "0/117", "sim_prebuf": "0/117"}
+guest/wall 1.0001 over 42.0s
+38.202 st pc=22003b70 cpsr=60000013 traps=0 guest=1566285459 interp=443281 jit=1565842178 blocks=1667397/127210/165/0/278 p0=0 thumb=0 exec=0 stop=0 irq=38384 sleep=22589 gt=38011ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118161 l0=08
+40.204 st pc=22003b70 cpsr=60000013 traps=0 guest=1590147046 interp=447169 jit=1589699877 blocks=1715458/127242/165/0/278 p0=0 thumb=0 exec=0 stop=0 irq=39991 sleep=23486 gt=40011ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118161 l0=0a
+42.203 st pc=22003b70 cpsr=60000013 traps=0 guest=1616669249 interp=451152 jit=1616218097 blocks=1770024/127263/165/0/280 p0=0 thumb=0 exec=0 stop=0 irq=41952 sleep=24691 gt=42012ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118161 l0=0a
+ok
+bye

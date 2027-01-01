@@ -43,6 +43,11 @@ int video_active(void);
  * Called from the runner's housekeeping. */
 void video_poll(void);
 
+/* Drain the decoder's pipe as far as it takes bytes and send whole frames
+ * on. The runner's slice loop calls it between housekeeping ticks, so a
+ * frame larger than the pipe (8 KiB on Darwin) keeps moving at 25 fps. */
+void video_drain(void);
+
 /* Install the Classic plane sink (s5l8702_video_write_rgb565) at startup.
  * Without one, frames go to frameout as on VideoCore. */
 void video_set_sink(int (*sink)(const uint8_t *, int, int));

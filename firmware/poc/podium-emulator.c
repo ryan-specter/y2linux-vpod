@@ -4051,7 +4051,7 @@ static void audio_route_wanted(char *out, size_t size)
 #define BT_BUFFER_US "120000"
 /* The player buffer of every route. The kernel default is about 500 ms, which
  * is audible as a pause that takes half a second to go quiet. */
-#define PLAYER_BUFFER_US "120000"
+#define PLAYER_BUFFER_US "250000"
 
 static pid_t audio_spawn(struct runtime *runtime, const char *device)
 {

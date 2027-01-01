@@ -1,0 +1,11 @@
+{
+  "pcm_bytes" : 7917568,
+  "host_volume" : 0.05000000074505806,
+  "audio_underruns" : 0,
+  "sample_rate_hz" : 44100,
+  "mode" : "performance",
+  "system" : "reprise",
+  "pcm_non_silent_bytes" : 5697536,
+  "is_playing" : true,
+  "frames" : 231
+}

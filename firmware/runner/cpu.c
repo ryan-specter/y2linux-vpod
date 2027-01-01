@@ -30,6 +30,7 @@
 #include "timeconv.h"
 #include "frameout.h"
 #include "s5l8702.h"
+#include "video.h"
 #include <signal.h>
 #include <poll.h>
 #include "usb_bridge.h"
@@ -42,17 +43,38 @@
 #include <sys/mman.h>
 
 #ifdef __APPLE__
-/* Darwin has poll() but not ppoll(). The wait is in microseconds; round up so
- * a short sleep cannot turn into a busy loop. */
+#include <sys/event.h>
+#include <fcntl.h>
+/* Darwin has poll() but not ppoll(). poll() rounds every wait up to a whole
+ * millisecond and Darwin stretches it further, so the guest's 1 kHz timer lost
+ * ticks. A kqueue timer marked critical ends on time. Serves the two
+ * descriptors and the bounded wait of sleep_until_irq(); falls back to poll(). */
 static int vpod_ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *ts,
                       const sigset_t *sigmask) {
     (void)sigmask;
-    int ms = -1;
-    if (ts) {
-        ms = (int)(ts->tv_sec * 1000 + (ts->tv_nsec + 999999) / 1000000);
-        if (ms < 0) ms = 0;
+    static int kq = -1;
+    long us = ts ? (long)ts->tv_sec * 1000000L + ts->tv_nsec / 1000 : -1;
+    if (kq < 0 && (kq = kqueue()) >= 0) fcntl(kq, F_SETFD, FD_CLOEXEC);
+    if (kq >= 0 && nfds <= 2 && us > 0) {
+        struct kevent ch[3], ev[3];
+        for (nfds_t i = 0; i < nfds; i++) {
+            fds[i].revents = 0;
+            EV_SET(&ch[i], fds[i].fd, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, (void *)(uintptr_t)i);
+        }
+        EV_SET(&ch[nfds], 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_USECONDS | NOTE_CRITICAL, us, NULL);
+        int n = kevent(kq, ch, (int)nfds + 1, ev, (int)nfds + 1, NULL);
+        if (n < 0) return n;
+        int ready = 0, failed = 0;
+        for (int i = 0; i < n; i++) {
+            if (ev[i].flags & EV_ERROR) failed = 1;
+            else if (ev[i].filter == EVFILT_READ) {
+                fds[(uintptr_t)ev[i].udata].revents = (ev[i].flags & EV_EOF) ? POLLHUP : POLLIN;
+                ready++;
+            }
+        }
+        if (!failed) return ready;
     }
-    return poll(fds, nfds, ms);
+    return poll(fds, nfds, us < 0 ? -1 : (int)((us + 999) / 1000));
 }
 #define ppoll(fds, nfds, ts, sigmask) vpod_ppoll((fds), (nfds), (ts), (sigmask))
 #endif
@@ -863,6 +885,16 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
         if (prof) g_pv_ns[PV_HOUSE] += host_now_ns() - t0;
         g_cop_now = NULL;
     }
+    /* A video frame is larger than the pipe the helper writes it to (8 KiB
+     * on Darwin), so the pipe is drained every slice, not only on the
+     * housekeeping tick, to keep the picture at the helper's 25 fps. The
+     * 250 us gate caps it at 32 MB/s and keeps accurate mode's 128-insn
+     * slices from paying a read() syscall each. */
+    static uint64_t last_video_drain;
+    if (now - last_video_drain >= 250) {
+        last_video_drain = now;
+        video_drain();
+    }
     /* The click wheel's step packets are 4 ms apart on the wire, so its poll
      * cannot wait for the housekeeping period. This runs every slice, on host
      * time, which is the clock those 4 ms are measured in. */
@@ -1029,6 +1061,24 @@ static void tick_alarm(int on) {
 #endif
 }
 
+/* Poll cadence for a park that nothing will ever wake (see sleep_until_irq). */
+#define PARK_POLL_NS 20000000ull
+#ifndef ARM_CPSR_I
+#define ARM_CPSR_I (1u << 7)
+#define ARM_CPSR_F (1u << 6)
+#endif
+static uint64_t g_park_poll_ns;
+
+/* 1 when something the runner drives on its own will raise a line: the real
+ * audio DSP keeps decoding and its DMA keeps completing while the core
+ * sleeps, but the emulated DSP only works when the core submits a job, so a
+ * park whose audio chain has drained and that armed no timer would sleep
+ * forever. */
+static int park_can_wake(void) {
+    if (s5l8702_enabled()) return s5l8702_park_can_wake();
+    return dma_next_deadline_us() != 0;
+}
+
 static int sleep_until_irq(const struct arm_cpu *c) {
     g_n_sleep++;
     tick_alarm(0);
@@ -1054,7 +1104,39 @@ static int sleep_until_irq(const struct arm_cpu *c) {
                 if (!s5l8702_enabled()) timers_debug("sleep", now);
             }
         }
-        if (plat_irq_pending() || plat_fiq_pending() || key_wake || timer_wake) break;
+        if (plat_irq_pending() || plat_fiq_pending() || key_wake || timer_wake) {
+            /* The S5L8702 deep-sleep park masks IRQ and FIQ at the CPU and
+             * hands the park to the chip's wake controller, which delivers a
+             * user event as a fresh exception (an exception entry drops the
+             * CPU masks). The model has no such entry: the wheel line the
+             * wake path raises is pending, but the core returns from wfi
+             * still masked and re-parks, so every key is swallowed and the
+             * app freezes (reproduced on scratch and in the live session,
+             * pc 0x22002e74, sctlr=0001). Deliver a user wake like that
+             * exception: with a line pending and the park masked, drop the
+             * masks so the core takes the interrupt it was parked for. */
+            if (key_wake && s5l8702_enabled() && s5l8702_irq_pending() &&
+                (vcpu_cpsr(&g_vcpu, c) & (ARM_CPSR_I | ARM_CPSR_F)) == (ARM_CPSR_I | ARM_CPSR_F)) {
+                struct arm_cpu *m = (struct arm_cpu *)c;
+                m->cpsr &= ~(ARM_CPSR_I | ARM_CPSR_F);
+            }
+            break;
+        }
+        /* A park with no armed wake source never ends on its own (the real
+         * DSP and DMA would keep raising lines; the emulated ones only act
+         * when this core submits work). Anchor on the first dead iteration,
+         * then hand the core a slice every PARK_POLL_NS so its idle logic
+         * re-evaluates instead of freezing the screen and the keys. */
+        if (plat_timers_next_us() || park_can_wake()) {
+            g_park_poll_ns = 0;
+        } else {
+            uint64_t hn = host_now_ns();
+            if (!g_park_poll_ns) g_park_poll_ns = hn;
+            else if (hn - g_park_poll_ns >= PARK_POLL_NS) {
+                g_park_poll_ns = hn;
+                break;
+            }
+        }
         if (cop_runnable()) {                           /* the COP has work: no sleep */
             if (g_native_cop_on) { tick_alarm(1); return 0; }
             cop_slice(COP_SLICE_TICK);

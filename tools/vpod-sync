@@ -1,0 +1,470 @@
+#!/usr/bin/env python3
+"""vpod-sync: sync media into a vPod disk image, or mount the data volume.
+
+The vPod disk image carries a small MBR whose entries are counted in the
+guest's 4096-byte blocks (see tools/make-firmware-disk.py). This tool finds the
+FAT32 data entry and writes a library into it with mtools (no root, no loop
+device). `mount` exports that volume as an editable host folder and `unmount`
+writes changed/new files back and removes deleted ones.
+
+Usage:
+  vpod-sync sync DISK_IMG [--music DIR] [--videos DIR] [--photos DIR] [--name NAME]
+  vpod-sync mount DISK_IMG [MOUNT_DIR]
+  vpod-sync unmount DISK_IMG|MOUNT_DIR
+
+`sync` builds the music/video library with firmware/poc/make-library.py and the
+photos with firmware/poc/make-photos.py, writes them into the disk, removes
+stale POD* tracks / the old Photos tree, and installs the RepriseOS body at
+/Reprise/Firmware/reprise.bin (extensions load only when that file is present).
+
+The vPod FAT32 volume uses 4096-byte sectors, which macOS will not mount from
+an image through hdiutil. `mount` therefore gives a live folder mirror of the
+volume: edit files there and `unmount` writes changed/new files back with mtools
+and removes deleted ones. No root or loop device is needed.
+
+Close vPod before syncing or mounting.
+"""
+import hashlib
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LIBRARY_TOOL = ROOT / "firmware" / "poc" / "make-library.py"
+PHOTOS_TOOL = ROOT / "firmware" / "poc" / "make-photos.py"
+REPRISE_BODY = ROOT / "firmware" / "guest" / "classic-2.0.5" / "reprise.bin"
+BLOCK = 4096
+FAT_TYPES = (0x0B, 0x0C)
+MEDIA_EXT = {
+    "mp3", "m4a", "aac", "m4b", "wav", "aif", "aiff",
+    "m4v", "mp4", "mov",
+}
+
+
+def extra_paths():
+    """Homebrew tools are not on PATH in a plain macOS shell."""
+    path = os.environ.get("PATH", "")
+    for p in ("/opt/homebrew/sbin", "/opt/homebrew/bin", "/usr/local/sbin", "/usr/local/bin"):
+        if p not in path.split(os.pathsep):
+            path = p + os.pathsep + path
+    os.environ["PATH"] = path
+
+
+def need_tool(name, why="it is required"):
+    path = shutil.which(name)
+    if not path:
+        raise SystemExit(f"vpod-sync: missing {name} ({why})")
+    return path
+
+
+def data_partition(disk):
+    """Return (offset, size) of the FAT32 data partition in a vPod disk image."""
+    disk = Path(disk)
+    if not disk.is_file():
+        raise SystemExit(f"vpod-sync: disk image not found: {disk}")
+    size = disk.stat().st_size
+    with disk.open("rb") as f:
+        mbr = f.read(512)
+    if len(mbr) < 512 or mbr[510:512] != b"\x55\xaa":
+        raise SystemExit(f"vpod-sync: {disk} has no MBR signature; not a vPod disk image")
+    for i in range(4):
+        e = mbr[446 + 16 * i: 462 + 16 * i]
+        typ = e[4]
+        if typ not in FAT_TYPES:
+            continue
+        start, count = struct.unpack_from("<II", e, 8)
+        if start == 0 or count == 0:
+            continue
+        offset, part_size = start * BLOCK, count * BLOCK
+        if offset + part_size > size:
+            raise SystemExit(
+                f"vpod-sync: FAT32 entry {i} is outside {disk} "
+                f"(offset {offset}, size {part_size}, file {size})")
+        return offset, part_size
+    raise SystemExit(
+        f"vpod-sync: no FAT32 partition entry found in {disk}; "
+        "expected a vPod disk built by tools/make-firmware-disk.py")
+
+
+def mt(spec, tool, *args, check=True, capture=True):
+    argv = [tool, "-i", spec, *args]
+    r = subprocess.run(argv, text=True, stdout=subprocess.PIPE if capture else None,
+                       stderr=subprocess.PIPE if capture else None)
+    if check and r.returncode != 0:
+        out = (r.stderr or r.stdout or "").strip()
+        raise SystemExit(f"vpod-sync: {tool} failed: {out}")
+    return r
+
+
+def mt_dir(spec, rel):
+    """Create ::/rel and its parents; existing folders are fine."""
+    parts = [p for p in rel.strip("/").split("/") if p]
+    cur = ""
+    for p in parts:
+        cur += "/" + p
+        mt(spec, "mmd", f"::{cur}", check=False)
+
+
+def mt_list(spec, rel):
+    r = mt(spec, "mdir", "-b", f"::/{rel}", check=False)
+    if r.returncode != 0:
+        return []
+    files = []
+    for line in r.stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("::/"):
+            continue
+        files.append(line)
+    return files
+
+
+def walk_image(spec, rel=""):
+    """Return (files, dirs) under ::/rel as relative POSIX paths."""
+    files, dirs = [], []
+    for line in mt_list(spec, rel):
+        item = line[3:]  # drop '::/'
+        if item.endswith("/"):
+            d = item.rstrip("/")
+            dirs.append(d)
+            sub_files, sub_dirs = walk_image(spec, d)
+            files.extend(sub_files)
+            dirs.extend(sub_dirs)
+        else:
+            files.append(item)
+    return sorted(set(files)), sorted(set(dirs))
+
+
+def media_stage(music, videos, name):
+    """Build make-library.py's outputs in a temp disk folder; return counts."""
+    tmp = Path(tempfile.mkdtemp(prefix="vpod-sync-media-"))
+    media = tmp / "media"
+    disk = tmp / "disk"
+    media.mkdir()
+    disk.mkdir()
+    seen = set()
+    copied = 0
+    try:
+        for folder in (music, videos):
+            if not folder:
+                continue
+            folder = Path(folder)
+            if not folder.is_dir():
+                raise SystemExit(f"vpod-sync: not a directory: {folder}")
+            for base, dirs, files in os.walk(folder):
+                dirs.sort()
+                files.sort()
+                for fn in files:
+                    ext = fn.rsplit(".", 1)[-1].lower() if "." in fn else ""
+                    if ext not in MEDIA_EXT:
+                        continue
+                    src = Path(base) / fn
+                    if not src.is_file():
+                        continue
+                    out = fn
+                    stem, dot, suffix = fn.rpartition(".")
+                    n = 2
+                    while out.lower() in seen:
+                        out = f"{stem}-{n}{dot}{suffix}" if dot else f"{fn}-{n}"
+                        n += 1
+                    seen.add(out.lower())
+                    os.symlink(src.resolve(), media / out)
+                    copied += 1
+        if copied == 0:
+            raise SystemExit("vpod-sync: no supported audio/video files found in --music/--videos")
+        need_tool("ffprobe", "make-library.py needs it for track metadata")
+        r = subprocess.run(
+            [sys.executable, str(LIBRARY_TOOL), str(media), str(disk), name],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if r.returncode != 0:
+            raise SystemExit("vpod-sync: make-library.py failed:\n" + (r.stderr or r.stdout).strip())
+        return tmp, disk, len(list((disk / "iPod_Control" / "Music" / "F00").glob("POD*")))
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+
+def photos_stage(photos):
+    tmp = Path(tempfile.mkdtemp(prefix="vpod-sync-photos-"))
+    disk = tmp / "disk"
+    disk.mkdir()
+    try:
+        if not Path(photos).is_dir():
+            raise SystemExit(f"vpod-sync: not a directory: {photos}")
+        r = subprocess.run(
+            [sys.executable, str(PHOTOS_TOOL), str(photos), str(disk)],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if r.returncode != 0:
+            raise SystemExit("vpod-sync: make-photos.py failed:\n" + (r.stderr or r.stdout).strip())
+        full = disk / "Photos" / "Full Resolution"
+        count = len(list(full.iterdir())) if full.is_dir() else 0
+        return tmp, disk, count
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+
+def cmd_sync(args):
+    import argparse
+    ap = argparse.ArgumentParser(prog="vpod-sync sync")
+    ap.add_argument("disk")
+    ap.add_argument("--music", default="")
+    ap.add_argument("--videos", default="")
+    ap.add_argument("--photos", default="")
+    ap.add_argument("--name", default="iPod")
+    ns = ap.parse_args(args)
+    if not (ns.music or ns.videos or ns.photos):
+        raise SystemExit("vpod-sync sync: give at least one of --music, --videos or --photos")
+    for t in ("mcopy", "mmd", "mdir", "mdel", "mdeltree"):
+        need_tool(t, "mtools and dosfstools are required (brew install mtools dosfstools)")
+    if ns.photos and not Path(PHOTOS_TOOL).is_file():
+        raise SystemExit(f"vpod-sync: missing {PHOTOS_TOOL}")
+    if (ns.music or ns.videos) and not Path(LIBRARY_TOOL).is_file():
+        raise SystemExit(f"vpod-sync: missing {LIBRARY_TOOL}")
+
+    offset, _ = data_partition(ns.disk)
+    spec = f"{ns.disk}@@{offset}"
+    print(f"vpod-sync: data volume at byte {offset} ({ns.disk}@@{offset})")
+    print("vpod-sync: close vPod before syncing.")
+
+    if ns.music or ns.videos:
+        tmp, stage_disk, n = media_stage(ns.music, ns.videos, ns.name)
+        try:
+            f00 = "iPod_Control/Music/F00"
+            old = [p for p in mt_list(spec, f00)
+                   if p.rsplit("/", 1)[-1].upper().startswith("POD")
+                   and not p.endswith("/")]
+            for p in old:
+                mt(spec, "mdel", p)
+            mt_dir(spec, f00)
+            mt_dir(spec, "iPod_Control/iTunes")
+            files = sorted((stage_disk / f00).glob("POD*"))
+            for path in files:
+                mt(spec, "mcopy", "-o", str(path), f"::/{f00}/{path.name}")
+            db = stage_disk / "iPod_Control" / "iTunes" / "iTunesDB"
+            mt(spec, "mcopy", "-o", str(db), "::/iPod_Control/iTunes/iTunesDB")
+            print(f"vpod-sync: music/videos {n} tracks, replaced {len(old)} stale POD file(s), iTunesDB written")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    if ns.photos:
+        tmp, stage_disk, n = photos_stage(ns.photos)
+        try:
+            if mt_dir_exists(spec, "Photos"):
+                mt(spec, "mdeltree", "::/Photos")
+            photos = stage_disk / "Photos"
+            dirs = sorted([p for p in photos.rglob("*") if p.is_dir()],
+                          key=lambda p: len(p.parts))
+            mt_dir(spec, "Photos")
+            for d in dirs:
+                rel = d.relative_to(stage_disk).as_posix()
+                mt_dir(spec, rel)
+            for p in sorted(photos.rglob("*")):
+                if p.is_file():
+                    rel = p.relative_to(stage_disk).as_posix()
+                    mt(spec, "mcopy", "-o", str(p), "::/" + rel)
+            print(f"vpod-sync: photos {n} written with Photo Database and thumbs")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    if Path(REPRISE_BODY).is_file():
+        mt_dir(spec, "Reprise/Firmware")
+        mt(spec, "mcopy", "-o", str(REPRISE_BODY), "::/Reprise/Firmware/reprise.bin")
+        print(f"vpod-sync: RepriseOS body installed at /Reprise/Firmware/reprise.bin ({REPRISE_BODY.stat().st_size} bytes)")
+    else:
+        print(f"vpod-sync: warning: {REPRISE_BODY} is missing; /Reprise/Firmware/reprise.bin was not updated")
+    print("vpod-sync: sync complete")
+
+
+def mt_dir_exists(spec, rel):
+    return mt(spec, "mdir", f"::/{rel}", check=False).returncode == 0
+
+
+def state_base():
+    base = Path(os.environ.get("VPOD_MOUNT_CACHE") or (Path.home() / ".cache" / "vpod-mount"))
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        return base
+    except OSError:
+        base = Path(tempfile.gettempdir()) / "vpod-mount"
+        base.mkdir(parents=True, exist_ok=True)
+        return base
+
+
+def state_for(disk):
+    key = hashlib.sha256(str(Path(disk).resolve()).encode()).hexdigest()[:16]
+    return state_base() / key
+
+
+def load_state(directory):
+    p = Path(directory) / "state.json"
+    if not p.is_file():
+        return None
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def default_mountpoint(disk):
+    if sys.platform == "darwin":
+        p = Path("/Volumes/vPod")
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+        except OSError:
+            pass
+        p = Path.home() / "Volumes" / "vPod"
+    else:
+        p = Path.home() / "vPod"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def host_snapshot(root):
+    """Return ({rel: [mtime_ns, size]}, [rel_dirs]) for a host mirror folder."""
+    files, dirs = {}, []
+    root = Path(root)
+    for base, dnames, fnames in os.walk(root):
+        dnames.sort()
+        fnames.sort()
+        relbase = Path(base).relative_to(root).as_posix()
+        for d in dnames:
+            dirs.append("/".join(filter(None, ["" if relbase == "." else relbase, d])))
+        for f in fnames:
+            p = Path(base) / f
+            rel = "/".join(filter(None, ["" if relbase == "." else relbase, f]))
+            st = p.stat()
+            files[rel] = [st.st_mtime_ns, st.st_size]
+    return files, sorted(dirs)
+
+
+def cmd_mount(args):
+    import argparse
+    ap = argparse.ArgumentParser(prog="vpod-sync mount")
+    ap.add_argument("disk")
+    ap.add_argument("mount_dir", nargs="?")
+    ns = ap.parse_args(args)
+    disk = Path(ns.disk).resolve()
+    offset, size = data_partition(disk)
+    state_dir = state_for(disk)
+    st = load_state(state_dir)
+    if st:
+        mp = st.get("mountpoint", "")
+        print(f"vpod-sync: already mounted at {mp} (run 'vpod-sync unmount {disk}') "
+              if mp else f"vpod-sync: mount state already exists for {disk}")
+        return
+    mp = Path(ns.mount_dir).expanduser() if ns.mount_dir else default_mountpoint(disk)
+    mp = mp.resolve()
+    mp.mkdir(parents=True, exist_ok=True)
+    existing = [p for p in mp.iterdir()]
+    if existing:
+        raise SystemExit(f"vpod-sync: mount directory is not empty: {mp}")
+    spec = f"{disk}@@{offset}"
+    print(f"vpod-sync: exporting the data volume from byte {offset} to {mp}")
+    files, dirs = walk_image(spec)
+    for rel in dirs:
+        (mp / rel).mkdir(parents=True, exist_ok=True)
+    for rel in files:
+        dst = mp / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        r = mt(spec, "mcopy", f"::/{rel}", str(dst), check=False)
+        if r.returncode != 0:
+            shutil.rmtree(mp, ignore_errors=True)
+            raise SystemExit(f"vpod-sync: could not export ::/{rel}: {(r.stderr or r.stdout).strip()}")
+    initial, initial_dirs = host_snapshot(mp)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    st = {
+        "disk": str(disk), "offset": offset, "size": size,
+        "mountpoint": str(mp), "mode": "mirror",
+        "files": initial, "dirs": initial_dirs,
+    }
+    (state_dir / "state.json").write_text(json.dumps(st, indent=2) + "\n")
+    print(f"vpod-sync: mounted at {mp} (folder mirror backed by the disk image)")
+    print("vpod-sync: edit files there, then run 'vpod-sync unmount DISK_IMG' to write changes back")
+
+
+def find_state(arg):
+    disk = Path(arg).expanduser()
+    if disk.exists():
+        st = load_state(state_for(disk))
+        if st:
+            return state_for(disk), disk.resolve(), st
+    target = str(Path(arg).expanduser().resolve())
+    for d in state_base().iterdir():
+        if not d.is_dir():
+            continue
+        st = load_state(d)
+        if st and (st.get("disk") == target or st.get("mountpoint") == target):
+            return d, Path(st["disk"]), st
+    return None, None, None
+
+
+def cmd_unmount(args):
+    import argparse
+    ap = argparse.ArgumentParser(prog="vpod-sync unmount")
+    ap.add_argument("target", help="disk image or mount directory")
+    ns = ap.parse_args(args)
+    state_dir, disk, st = find_state(ns.target)
+    if not st:
+        raise SystemExit(f"vpod-sync: no mount state for {ns.target}")
+    mp = Path(st["mountpoint"])
+    if not mp.is_dir():
+        raise SystemExit(f"vpod-sync: mount folder is gone: {mp}")
+    disk = disk.resolve()
+    offset = int(st["offset"])
+    spec = f"{disk}@@{offset}"
+    old_files = st.get("files", {})
+    new_files, new_dirs = host_snapshot(mp)
+    old_dirs = set(st.get("dirs", []))
+    need_tool("mcopy", "mtools and dosfstools are required")
+    need_tool("mdeltree", "mtools and dosfstools are required")
+    changed = [rel for rel, meta in new_files.items()
+               if rel not in old_files or old_files[rel] != meta]
+    removed = sorted(set(old_files) - set(new_files))
+    removed_dirs = sorted(old_dirs - set(new_dirs), key=lambda p: p.count("/"))
+    if not changed and not removed and not removed_dirs and old_dirs == set(new_dirs):
+        print("vpod-sync: no changes in the mounted folder")
+    for rel in removed:
+        mt(spec, "mdel", f"::/{rel}", check=False)
+    for rel in removed_dirs:
+        if any(rel.startswith(other + "/") for other in removed_dirs):
+            continue
+        if mt_dir_exists(spec, rel):
+            mt(spec, "mdeltree", f"::/{rel}", check=False)
+    for rel in sorted(set(new_dirs) - old_dirs):
+        mt_dir(spec, rel)
+    for rel in sorted(changed):
+        parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
+        if parent:
+            mt_dir(spec, parent)
+        mt(spec, "mcopy", "-o", str(mp / rel), "::/" + rel)
+    print(f"vpod-sync: wrote {len(changed)} changed, removed {len(removed)} file(s); mirror synced")
+    shutil.rmtree(mp, ignore_errors=True)
+    shutil.rmtree(state_for(disk), ignore_errors=True)
+    print(f"vpod-sync: unmounted; changes are in {disk}")
+
+
+def main():
+    extra_paths()
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    cmd, rest = sys.argv[1], sys.argv[2:]
+    if cmd == "sync":
+        cmd_sync(rest)
+    elif cmd == "mount":
+        cmd_mount(rest)
+    elif cmd == "unmount":
+        cmd_unmount(rest)
+    else:
+        raise SystemExit(f"vpod-sync: unknown command {cmd!r} (use sync, mount or unmount)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

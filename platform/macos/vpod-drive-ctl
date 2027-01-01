@@ -7,8 +7,9 @@ enforces macOS capability gating for RepriseOS host extensions, mounts/unmounts
 a Finder-accessible FAT32 volume cleanly while the guest is paused, syncs Mac
 Music / Videos / Photos folders directly into iTunesDB + Artwork + Photo
 Database via native `podium-library` and `make-photos.py`, and prepares or
-updates guest firmwares (RepriseOS, iPod Classic OS 2.0.5, Rockbox 6G, PodBox,
-RockPod).
+updates guest firmwares (RepriseOS, Rockbox 6G, PodBox,
+RockPod). The stock Apple Classic 2.0.5 body ships for the RepriseOS
+toggle's OFF state and is not a selector entry.
 
 Commands:
   init DISK                     Create/initialize persistent vpod-drive.img

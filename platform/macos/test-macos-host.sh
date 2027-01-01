@@ -293,4 +293,7 @@ echo "11. Checking Rockbox fork folders, backups, fork identity and real-iPod ha
 echo "12. Checking the toolbar firmware-name drag handle (click vs drag)..."
 "$here/test-toolbar-drag.sh"
 
+echo "13. Checking drive-loss fail-soft: vanish watcher, clean stop, re-onboarding..."
+"$here/test-drive-recovery.sh"
+
 echo "test-macos-host: PASS"

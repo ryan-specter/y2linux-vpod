@@ -1,0 +1,20 @@
+Sort by top of stack, same collapsed (when >= 5):
+        poll  (in libsystem_kernel.dylib)        1706
+        cerror_nocancel  (in libsystem_kernel.dylib)        16
+        cpu_run  (in runner-base)        16
+        __open  (in libsystem_kernel.dylib)        15
+        vcpu_emu_priv  (in runner-base)        12
+        s5l8702_ram_ptr  (in runner-base)        10
+        s5l8702_mem_read  (in runner-base)        8
+        read  (in libsystem_kernel.dylib)        7
+        s5l8702_wheel_poll  (in runner-base)        7
+        dev_read32_hw  (in runner-base)        6
+        os_unfair_lock_lock_with_options  (in libsystem_platform.dylib)        6
+        s5l8702_tick  (in runner-base)        6
+        vic_read  (in runner-base)        6
+        ???  (in <unknown binary>)          5
+        bus_read  (in runner-base)        5
+        disp_ui_hash  (in runner-base)        5
+        jit_run  (in runner-base)        5
+        write  (in libsystem_kernel.dylib)        5
+

@@ -11,6 +11,7 @@
  * double-click), Bluetooth never carries simulated piezo PCM.
  */
 #include "dev.h"
+#include "frameout.h"
 #include <assert.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -21,6 +22,17 @@
 #include <unistd.h>
 
 int g_dev_replay;
+
+/* The clicker state event: the host gates trackpad wheel input on it. */
+static uint32_t g_clicker_state = 99u;
+static unsigned g_clicker_state_calls;
+void frameout_state(uint32_t kind, uint32_t value)
+{
+    if (kind == FRAMEOUT_EVENT_CLICKER) {
+        g_clicker_state = value;
+        g_clicker_state_calls++;
+    }
+}
 
 int snap_rw(FILE *f, void *p, size_t n, int save)
 {
@@ -43,7 +55,7 @@ static unsigned file_n;
 static void read_frames(const char *path)
 {
     FILE *f = fopen(path, "rb");
-    assert(f != NULL);
+    if (!f) { file_n = 0; return; }      /* muted: no PCM output at all */
     file_n = (unsigned)fread(file_frames, sizeof file_frames[0], 8192, f);
     fclose(f);
 }
@@ -59,8 +71,45 @@ static int peak_between(unsigned from, unsigned to)
     return peak;
 }
 
-int main(void)
+/* CLICKER=0 is the host's audio mute: the PCM tick is silent, but the guest's
+ * piezo clicker still drives the haptic event and the host wheel gate. */
+static void test_muted(void)
 {
+    char path[] = "/tmp/test-clicker-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    close(fd);
+    unlink(path);
+    assert(setenv("AUDIO_OUT", path, 1) == 0);
+    unsetenv("CLICKER_LEVEL");
+    assert(setenv("CLICKER", "0", 1) == 0);
+    i2s_set_route('s');
+    i2s_set_clicker_route(CLICKER_SPEAKER);
+    i2s_set_volume(0, 0);
+    i2s_click();
+    read_frames(path);
+    assert(file_n == 0);                 /* host audio muted */
+    assert(i2s_clicker_active());
+    assert(i2s_click_feedback());        /* guest piezo still rumbles */
+    assert(g_clicker_state == 1u);
+    i2s_set_clicker_route(CLICKER_OFF);
+    assert(!i2s_clicker_active());
+    assert(!i2s_click_feedback());
+    assert(g_clicker_state == 0u);
+    i2s_set_clicker_route(CLICKER_BOTH);
+    assert(i2s_clicker_active());
+    assert(i2s_click_feedback());
+    assert(g_clicker_state == 1u);
+    unlink(path);
+    puts("test-clicker: ok (host audio muted, guest piezo live)");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1 && strcmp(argv[1], "muted") == 0) {
+        test_muted();
+        return 0;
+    }
     char path[] = "/tmp/test-clicker-XXXXXX";
     int fd = mkstemp(path);
     assert(fd >= 0);
@@ -72,6 +121,8 @@ int main(void)
     i2s_set_route('s');                  /* speaker, full guest volume */
     i2s_set_clicker_route(CLICKER_SPEAKER);
     i2s_set_volume(0, 0);
+    assert(i2s_clicker_active() && i2s_click_feedback());
+    assert(g_clicker_state == 1u);       /* route Speaker: host wheel input live */
 
     /* Idle: the click alone, and a second pulse at once is the same click. */
     i2s_click();
@@ -139,8 +190,12 @@ int main(void)
     i2s_click();
     read_frames(path);
     assert(file_n == at);
+    assert(!i2s_clicker_active() && !i2s_click_feedback());
+    assert(g_clicker_state == 0u);       /* Clicker Off: no haptics, no wheel input */
+    assert(g_clicker_state_calls >= 2u);
 
     i2s_set_clicker_route(CLICKER_HEADPHONES);
+    assert(i2s_clicker_active() && g_clicker_state == 1u);
     usleep(60000);
     i2s_click();
     read_frames(path);

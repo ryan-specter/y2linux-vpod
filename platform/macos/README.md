@@ -27,10 +27,12 @@ fascia over the guest's live `IPF1`/`IPE1` stream.
   Its state persists across guest restarts. The guest LCD stays at full
   brightness on desktop; phone hosts can set `VPOD_SIMULATE_BACKLIGHT=1` for
   Guided Access or pinned-app dimming.
-- **System Selector, Modes & Updaters**: switch live between **iPod Classic**
-  (default; the RepriseOS engine that enables extensions and click-wheel
-  games), **iPod Classic OS 2.0.5**, **Rockbox 6G**, **PodBox**, and
-  **RockPod**; toggle **Performance (Augmented, default)** vs **Accurate**
+- **System Selector, Modes & Updaters**: one **iPod Classic** entry (default;
+  the RepriseOS engine that enables extensions and click-wheel games) plus
+  **Rockbox 6G**, **PodBox**, and **RockPod**; a **RepriseOS** settings
+  toggle (hidden in the App Store flavour) decides whether iPod Classic
+  boots RepriseOS or the stock Classic 2.0.5 firmware; toggle **Performance
+  (Augmented, default)** vs **Accurate**
   emulation mode; the direct build updates RepriseOS and Rockbox from the GUI,
   while store builds disable online updates.
 - **Battery & Charging Passthrough**: reads the Mac's power source through IOKit

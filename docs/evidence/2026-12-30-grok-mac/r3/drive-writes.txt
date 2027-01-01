@@ -1,0 +1,36 @@
+3a4,6
+> d03a3793c9fe44f6233c36a34ea82c82 ./Reprise/Data/Extensions/album-artists/.settings/0001
+> 8310d4d648ac1d561df764933a45413d ./Reprise/Data/Extensions/album-artists/.settings/0002
+> 83e3e0eb2b83eb0524688ef7a80c0b6d ./Reprise/Data/Extensions/appearance/.settings/0002
+4a8,9
+> 338f53c44f8fb2797acb93eb05a31584 ./Reprise/Data/Extensions/equalizer/.settings/0001
+> 8310d4d648ac1d561df764933a45413d ./Reprise/Data/Extensions/equalizer/.settings/0002
+5a11,12
+> d03a3793c9fe44f6233c36a34ea82c82 ./Reprise/Data/Extensions/playback-queue/.settings/0001
+> 8310d4d648ac1d561df764933a45413d ./Reprise/Data/Extensions/playback-queue/.settings/0002
+39c46
+< 7ea0c51ef2c5095d9084dc0bf9c11243 ./iPod_Control/Device/Preferences
+---
+> 6585045b435e48e415dfd1569239c939 ./iPod_Control/Device/Preferences
+40a48
+> 48711de47b61564911a5d7e6bca3806f ./iPod_Control/Device/alarms
+2c2,4
+< 200ea43ab181f7cc8f2dd66d8a3c4a8d ./.rockbox/.resume.cfg.new
+---
+> 7f9301e804ae68d7d862b7083965d4c3 ./.rockbox/.playlist_control
+> 200ea43ab181f7cc8f2dd66d8a3c4a8d ./.rockbox/.resume.cfg
+> 3294249bcde326437febe63420fa33d5 ./.rockbox/.resume.cfg.new
+53a56
+> a5712e9caf12d0bc5207184d35a58276 ./.rockbox/config.cfg.new
+54a58,68
+> 7ef907c147284a8dbe12890bb1d2add6 ./.rockbox/database_0.tcd
+> d593d30f41f561aa5182b8d34f6239cc ./.rockbox/database_1.tcd
+> 7ef907c147284a8dbe12890bb1d2add6 ./.rockbox/database_12.tcd
+> 5d8929ad2d2fb531c72eecc9850237f0 ./.rockbox/database_2.tcd
+> f904e96651d27df7318450f843767574 ./.rockbox/database_3.tcd
+> c4fdad17288577b72ff247638d8b390e ./.rockbox/database_4.tcd
+> 34ad1d95ea535595e9848d667ec2b95e ./.rockbox/database_5.tcd
+> 34ad1d95ea535595e9848d667ec2b95e ./.rockbox/database_6.tcd
+> 34ad1d95ea535595e9848d667ec2b95e ./.rockbox/database_7.tcd
+> 77dd3c41f1174150e6c37afd891ff68b ./.rockbox/database_8.tcd
+> dcdf5be37ac1946853feae46ee736180 ./.rockbox/database_idx.tcd

@@ -19,6 +19,7 @@
 #include <stdio.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#include <pthread/qos.h>
 #endif
 #include <stdlib.h>
 #include <string.h>
@@ -190,7 +191,13 @@ int main(int argc, char **argv) {
     struct rlimit nl = { 20, 20 };
     if (setrlimit(RLIMIT_NICE, &nl)) perror("runner: setrlimit RLIMIT_NICE");
 #endif
+#ifdef __APPLE__
+    /* Darwin refuses a negative nice to an ordinary user. The interactive
+     * class keeps the guest on the fast cores and shortens its timer slack. */
+    if (nice < 0) pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#else
     if (setpriority(PRIO_PROCESS, 0, nice)) perror("runner: setpriority");
+#endif
     fprintf(stderr, "runner: nice %d\n", nice);
     struct runner *r = runner_create();
     /* the disk first: a snapshot fits only its layout */

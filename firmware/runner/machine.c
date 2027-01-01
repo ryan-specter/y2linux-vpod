@@ -23,6 +23,7 @@
 #include "dram_backing.h"
 #include "frameout.h"
 #include "hle.h"
+#include "media.h"
 #include "rb_root.h"
 #include "usb_bridge.h"
 #include "video.h"
@@ -1149,24 +1150,25 @@ static uint64_t host_ns(void) {
  * firmware's audio: 11.4 ms (502 samples at 44.1 kHz, measured). The click
  * is heard through the audio output (dev_i2s.c, i2s_click); the event stays
  * for a front end that also wants to vibrate. It is sent only when a tick
- * really started: Clicker Off and CLICKER=0 must be silent on the motor too. */
-#define CLICK_US 11380u
+ * really started: Clicker Off and CLICKER=0 must be silent on the motor too.
+ * hz 0 is the default tick (Video's piezo GPIO, or a legacy caller). */
 
-void mach_click(void) {
+void mach_click_tone(uint32_t hz, uint32_t dur_ms) {
     if (g_dev_replay) return;
     i2s_click();
     if (i2s_click_feedback())
-        frameout_event(FRAMEOUT_EVENT_CLICK, CLICK_US);
+        frameout_event(FRAMEOUT_EVENT_CLICK,
+                       ((hz & 0xffffu) << 16) | (dur_ms & 0xffffu));
 }
 
-/* The front end saw a key or wheel row. The Classic firmware's piezo GPIO/PWM
- * is not modelled, so its click is generated here from the preference the
- * clicker-route hook reports; dev_i2s.c drops the second report when the guest
- * also pulses its piezo. */
+void mach_click(void) { mach_click_tone(0, 0); }
+
+/* Front-end fallback for a guest with no modelled piezo (Video). S5L8702
+ * guests drive Timer A themselves, so they never come here. */
 void mach_click_host(void) {
     if (g_dev_replay) return;
     if (i2s_click_host())
-        frameout_event(FRAMEOUT_EVENT_CLICK, CLICK_US);
+        frameout_event(FRAMEOUT_EVENT_CLICK, 0);
 }
 
 /* The headphone volume of the codec: the app applies it to its audio track,
@@ -1250,10 +1252,32 @@ static int click_key(char c) {
            c == 'F' || c == 'P' || c == '\n' || c == '\r' || c == ' ';
 }
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+/* The web front end stages control bytes in a JS queue; the page sends the
+ * same bytes the native app writes into the "keys" file (wheel frames,
+ * hold presses and releases, detents). */
+EM_JS(int, vpod_web_poll_keys, (char *buf, int max), {
+    var q = Module._vpodKeys || (Module._vpodKeys = []);
+    if (!q.length) return 0;
+    var take = Math.min(q.length, max);
+    for (var i = 0; i < take; i++) HEAPU8[buf + i] = q[i] & 0xff;
+    q.splice(0, take);
+    return take;
+});
+/* One beat a second: guest microseconds against wall milliseconds, so the
+ * page can show emulation speed without the worker answering messages while
+ * the guest loop runs. */
+EM_JS(void, vpod_web_beat, (uint64_t guest_us, uint64_t wall_ms), {
+    var post = typeof postMessage === "function" ? postMessage : (self && self.postMessage ? self.postMessage.bind(self) : null);
+    if (post) post({ type: "beat", guest_us: guest_us, wall_ms: wall_ms });
+});
+#endif
+
 static void key_dispatch(char c) {
     if (s5l8702_enabled()) s5l8702_wheel_key(c);
     else wheel_key(c);
-    if (click_key(c) && !(s5l8702_enabled() && s5l8702_hold_on()))
+    if (click_key(c) && !s5l8702_enabled())
         mach_click_host();
 }
 
@@ -1269,6 +1293,28 @@ static void poll_input(void) {
     if (g_key_log < 0) g_key_log = getenv("KEY_LOG") != NULL;
     char buf[64];
     ssize_t n;
+#ifdef __EMSCRIPTEN__
+    /* Web: the page posts the same control bytes the front end writes into
+     * the keys file (wheel frames, hold presses, detents); the queue is
+     * drained here on every housekeeping tick. */
+    n = vpod_web_poll_keys(buf, sizeof buf);
+    if (n > 0) {
+        g_key_wake = 1;
+        if (g_key_log && !g_key_ns) g_key_ns = host_ns();
+        goto parse_bytes;
+    }
+    /* A beat a second keeps the page's speed meter alive while the guest
+     * loop occupies this worker. */
+    {
+        static uint64_t next_beat_ns;
+        uint64_t now = host_ns();
+        if (now >= next_beat_ns) {
+            next_beat_ns = now + 1000000000ull;
+            vpod_web_beat(cpu_guest_time_us(), now / 1000000ull);
+        }
+    }
+    return;
+#endif
     if (!nonblock) {
         int fl = fcntl(0, F_GETFL, 0);
         if (fl >= 0) fcntl(0, F_SETFL, fl | O_NONBLOCK);
@@ -1290,6 +1336,7 @@ static void poll_input(void) {
             keys_fd = -1;
         }
     }
+parse_bytes: ;
     for (ssize_t i = 0; i < n; i++) {
         char ch = buf[i];
         if (frame_kind) {
@@ -1366,6 +1413,43 @@ static void guest_power_poll(void) {
         (void)rename("/run/podium/.guest-power.tmp", "/run/podium/guest-power");
     }
     snprintf(last_state, sizeof(last_state), "%s", state);
+}
+
+/* Now Playing for the host: the track the guest opened (media.c follows the
+ * guest's own disk reads) and whether the guest's audio is playing. Both are
+ * frameout states, so a new reader gets them again; the track's volume path
+ * goes to $RUNNER_TMP/nowplaying (line 1 path, line 2 serial) for the host to
+ * resolve metadata from the drive's own iTunesDB, never touching the guest. */
+static int np_track_serial = -1, np_playing = -1;
+static uint64_t np_next_us;
+
+static void nowplaying_poll(void) {
+    uint64_t now = host_ns() / 1000u;
+    if (now < np_next_us) return;
+    np_next_us = now + 200000u;
+    int serial = media_track_serial();
+    if (serial != np_track_serial) {
+        np_track_serial = serial;
+        char path[256];
+        path[0] = 0;
+        if (serial > 0 && media_track_path(path, sizeof path) == 0) {
+            FILE *f = fopen(rpath("nowplaying.tmp"), "w");
+            if (f) {
+                fprintf(f, "%s\n%d\n", path, serial);
+                fclose(f);
+                rename(rpath("nowplaying.tmp"), rpath("nowplaying"));
+            }
+            fprintf(stderr, "nowplaying: %s\n", path);
+        }
+        if (!g_dev_replay) frameout_state(FRAMEOUT_EVENT_TRACK, (uint32_t)serial);
+    }
+    int playing = s5l8702_enabled()
+        ? (s5l8702_audio_active() && i2s_guest_playing())
+        : (dma_next_deadline_us() != 0 && i2s_guest_playing());
+    if (playing != np_playing) {
+        np_playing = playing;
+        if (!g_dev_replay) frameout_state(FRAMEOUT_EVENT_PLAYSTATE, (uint32_t)playing);
+    }
 }
 
 /* 1 once since the last call if a key arrived while the core was asleep. */
@@ -1446,6 +1530,7 @@ void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
         bcm_frame_poll(cpu_guest_time_us());
     }
     guest_power_poll();
+    nowplaying_poll();
     if (hprof) {
         uint64_t n = house_prof_ns();
         acc[8] += n - ht;
