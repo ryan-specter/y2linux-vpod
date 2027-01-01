@@ -317,3 +317,23 @@ running in a simulator or phone (the owner's rule keeps iOS simulators off
 this Mac), live Play shelf/launcher/guest gameplay, and a live GitHub download
 or assembled RepriseOS body on a device. Automatic return from a game to the
 Play shelf awaits a game-exit event in the iOS runner bridge.
+<!-- status -->
+
+## Get More
+
+Controls > **Get More** (iPod Classic with RepriseOS) opens the same four
+catalog groups as the Mac and Android hosts — **Click-wheel Games**, **Games**,
+**Apps**, **Extensions** — from the RepriseOS extensions and homebrew
+catalogs, the vPod package catalog and the click-wheel games TSV. **Games**
+ends with **Install from File…** for a local unencrypted zip or `.ipg` bundle
+(a RepriseOS homebrew package, or a click-wheel bundle with no `.sinf` and DRM
+off). Y2-only and host-provided extensions (Wi-Fi, Bluetooth, radio, TV-out,
+YouTube Music, power off, RepriseOS update, ExtDiag, Get More, Voice Memos,
+USB debug, iAP auth, battery percentage) are hidden.
+
+Installs follow the restart-notice contract: the ask names the item before
+anything changes, the guest stops, the item is downloaded, checked and written
+to the drive, and the guest starts again with a done notice. The zip reader,
+plist cleaner and bundle checks are verified by a host check of the same Swift
+code; the UI is typechecked against the iOS 15 simulator SDK and has not been
+run in a simulator yet.

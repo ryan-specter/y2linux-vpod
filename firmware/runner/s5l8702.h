@@ -161,6 +161,7 @@ int  s5l8702_backlight_level(void);
 int  s5l8702_audio_active(void);
 uint64_t s5l8702_dsp_jobs(void);
 void s5l8702_set_movie_audio_rate(unsigned rate);
+void s5l8702_dsp_decoded_rate(unsigned hz);
 
 void s5l8702_tick(uint64_t now_us);
 uint64_t s5l8702_next_deadline_us(void);
