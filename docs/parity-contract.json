@@ -1,0 +1,1834 @@
+{
+  "schema": "org.vpod.parity-contract/v1",
+  "generated": "2027-01-01",
+  "owner": "swarm wave 0 (per-platform UI + feature parity contract)",
+  "authoritative_doc": "docs/PARITY-CONTRACT.md",
+  "host_order": [
+    "macos",
+    "windows",
+    "linux",
+    "android",
+    "ios",
+    "alpine-iridium",
+    "y1",
+    "y2reborn"
+  ],
+  "statuses": {
+    "implemented": "Shipped on that target's branch and covered by a check, test or evidence run named in the cell.",
+    "partial": "Present but incomplete, one half of a split target, or unverified on hardware; the cell reason says which.",
+    "missing": "Not built on this target yet; the owning wave is named in the wave plan.",
+    "excluded-by-hardware": "The target's hardware or platform has no such thing; a one-line reason is recorded so the gap is never silent."
+  },
+  "harness_rows_to_capabilities": {
+    "boot": [
+      "C01"
+    ],
+    "wheel": [
+      "C02",
+      "C25",
+      "C26",
+      "C27"
+    ],
+    "buttons": [
+      "C02",
+      "C04",
+      "C27"
+    ],
+    "audio": [
+      "C18"
+    ],
+    "video": [],
+    "video-seek": [],
+    "homebrew": [
+      "C10",
+      "C11",
+      "C13",
+      "C14"
+    ],
+    "games": [
+      "C10",
+      "C13"
+    ],
+    "fps": [
+      "C03",
+      "C05"
+    ],
+    "save-restore": [
+      "C06",
+      "C07",
+      "C08",
+      "C09"
+    ]
+  },
+  "hosts": [
+    {
+      "id": "macos",
+      "label": "macOS",
+      "short": "macOS",
+      "branch": "platform/macos",
+      "tree": "vpod-port worktree (platform/macos)",
+      "wave": "wave-1-macos"
+    },
+    {
+      "id": "windows",
+      "label": "Windows",
+      "short": "Windows",
+      "branch": "platform/windows",
+      "tree": ".cache/wt-windows",
+      "wave": "wave-1-windows"
+    },
+    {
+      "id": "linux",
+      "label": "Linux desktop",
+      "short": "Linux",
+      "branch": "platform/linux",
+      "tree": ".cache/wt-linux",
+      "wave": "wave-1-linux"
+    },
+    {
+      "id": "android",
+      "label": "Android",
+      "short": "Android",
+      "branch": "platform/android",
+      "tree": ".cache/wt-android",
+      "wave": "wave-1-android"
+    },
+    {
+      "id": "ios",
+      "label": "iOS",
+      "short": "iOS",
+      "branch": "platform/ios",
+      "tree": ".cache/wt-ios",
+      "wave": "wave-1-ios"
+    },
+    {
+      "id": "alpine-iridium",
+      "label": "Alpine / Y2 Iridium",
+      "short": "Alpine / Y2 Iridium",
+      "branch": "platform/alpine-armv7 + platform/iridium-y2",
+      "tree": ".cache/wt-alpine-armv7 + .cache/wt-iridium-y2",
+      "wave": "wave-1-alpine-iridium"
+    },
+    {
+      "id": "y1",
+      "label": "Y1 (Innioasis)",
+      "short": "Y1",
+      "branch": "y1 (port author)",
+      "tree": "none on this Mac",
+      "wave": "wave-1-y1"
+    },
+    {
+      "id": "y2reborn",
+      "label": "Y2 Reborn SDK",
+      "short": "Y2 Reborn",
+      "branch": "platform/y2reborn-sdk",
+      "tree": ".cache/wt-y2reborn-sdk",
+      "wave": "wave-1-y2reborn"
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "C01",
+      "group": "machine",
+      "label": "Boot to guest frames",
+      "what": "The guest boots and its own 320x240 RGB565 frames render on the host display (IPF1/IPE1 contract).",
+      "harness": [
+        "boot"
+      ],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "test-macos-host PASS; boot-canary on platform/macos boots 2 frames, no panic",
+          "evidence": "platform/macos/test-macos-host.sh; tools/parity/hosts/boot-canary.sh"
+        },
+        "windows": {
+          "status": "implemented",
+          "reason": "windows-host portable tests + Docker MinGW build PASS (not run on Windows hardware here)",
+          "evidence": "platform/windows/test-input.c, test-play.c"
+        },
+        "linux": {
+          "status": "implemented",
+          "reason": "linux-host make test PASS",
+          "evidence": "platform/linux/Makefile"
+        },
+        "android": {
+          "status": "implemented",
+          "reason": "android-host: 5 javac tests + dual-ABI APK build PASS; not run on a device",
+          "evidence": "platform/android/build.sh"
+        },
+        "ios": {
+          "status": "implemented",
+          "reason": "ios-host: simulator build + in-process runner boot, no panic",
+          "evidence": "platform/ios/test-ios-boot.sh"
+        },
+        "alpine-iridium": {
+          "status": "partial",
+          "reason": "Alpine shares the Linux host; Y2 Iridium contract test only, host adapter lives in the Iridium repo",
+          "evidence": "platform/iridium-y2/test-iridium-contract.sh",
+          "variants": {
+            "alpine": "implemented",
+            "iridium-y2": "partial"
+          }
+        },
+        "y1": {
+          "status": "partial",
+          "reason": "port author's y1 branch; read-only contract review PASS; no Y1 on this Mac",
+          "evidence": "docs/PARITY-MATRIX.md y1-host skip"
+        },
+        "y2reborn": {
+          "status": "partial",
+          "reason": "SDK package self-test PASS (manifest/launcher); needs Y2 hardware to boot",
+          "evidence": "platform/y2reborn-sdk/test-y2reborn-sdk.sh"
+        }
+      }
+    },
+    {
+      "id": "C02",
+      "group": "machine",
+      "label": "Click-wheel input (scroll + 5 buttons)",
+      "what": "Scroll, Select, Menu/Back, Prev, Next, Play/Pause on the shared key-byte contract; keyboard W/A/S/D, arrows, Enter, Backspace everywhere.",
+      "harness": [
+        "wheel",
+        "buttons"
+      ],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "wheel-buttons + trackpad/mouse/keyboard tests PASS",
+          "evidence": "platform/macos/test-macos-host.sh"
+        },
+        "windows": {
+          "status": "implemented",
+          "reason": "test-input PASS; wheel-buttons check PASS",
+          "evidence": "platform/windows/test-input.c"
+        },
+        "linux": {
+          "status": "implemented",
+          "reason": "wheel-buttons check PASS; host self-test",
+          "evidence": "platform/linux/Makefile"
+        },
+        "android": {
+          "status": "implemented",
+          "reason": "VpodWheelInputTest + test-wheel-input PASS (circular wheel, back = Menu)",
+          "evidence": "platform/android/test/VpodWheelInputTest.java"
+        },
+        "ios": {
+          "status": "implemented",
+          "reason": "VpodTouchWheel tests + test-ios-model PASS",
+          "evidence": "platform/ios/test-touch-wheel.swift"
+        },
+        "alpine-iridium": {
+          "status": "partial",
+          "reason": "Alpine shares Linux input; Y2 Iridium host-side adapter mapping test FAILED at 13:15Z, device unreachable",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-iridium-y2/check.log",
+          "variants": {
+            "alpine": "implemented",
+            "iridium-y2": "partial"
+          }
+        },
+        "y1": {
+          "status": "partial",
+          "reason": "origin/y1 8-pad geometry + contract bytes review PASS; no Y1 hardware here",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-y1/check.log"
+        },
+        "y2reborn": {
+          "status": "partial",
+          "reason": "SDK self-test PASS; wheel mapping helper (vpod-y2reborn-input) not in this checkout",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-y2reborn-sdk/check.log"
+        }
+      }
+    },
+    {
+      "id": "C03",
+      "group": "machine",
+      "label": "Performance / Accurate emulation mode",
+      "what": "Toggle between HLE fast paths (default) and strict hardware-accurate mode.",
+      "harness": [
+        "fps"
+      ],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "System popover segmented control Performance/Accurate",
+          "evidence": "platform/macos/Sources/VpodMac/Popovers.swift"
+        },
+        "windows": {
+          "status": "implemented",
+          "reason": "Quick Menu toggle, VPOD_EMU_MODE=performance|accurate",
+          "evidence": "platform/windows/src/vpod_win.c"
+        },
+        "linux": {
+          "status": "implemented",
+          "reason": "MODE row; VPOD_CLASSIC_RAM_MB 96/64",
+          "evidence": "platform/linux/vpod-host.c"
+        },
+        "android": {
+          "status": "implemented",
+          "reason": "Controls Mode toggle (PREF_MODE)",
+          "evidence": "platform/android/src/org/vpod/classic/MainActivity.java"
+        },
+        "ios": {
+          "status": "implemented",
+          "reason": "VpodEmulationMode selector in menu",
+          "evidence": "platform/ios/VpodIOS/VpodInput.swift"
+        },
+        "alpine-iridium": {
+          "status": "implemented",
+          "reason": "Alpine uses the Linux host mode row; Y2 uses launcher flags",
+          "evidence": "platform/alpine-armv7/vpod-host.c",
+          "variants": {
+            "alpine": "implemented",
+            "iridium-y2": "partial"
+          }
+        },
+        "y1": {
+          "status": "partial",
+          "reason": "Iridium layer mode flags; not verified on Y1 here",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "implemented",
+          "reason": "vpod-y2reborn-launch --mode performance|accurate (96 vs 64 MB), self-test",
+          "evidence": "platform/y2reborn-sdk/test-y2reborn-sdk.sh"
+        }
+      }
+    },
+    {
+      "id": "C04",
+      "group": "machine",
+      "label": "Hold switch",
+      "what": "Freeze the wheel and buttons (host Hold control or physical switch), toggle/state on the contract bytes L/U/H.",
+      "harness": [
+        "buttons"
+      ],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "Hold pill in left toolbar + Quick Menu + H key",
+          "evidence": "platform/macos/Sources/VpodMac/SimulatorView.swift"
+        },
+        "windows": {
+          "status": "implemented",
+          "reason": "Quick Menu Hold toggle",
+          "evidence": "platform/windows/src/vpod_win.c"
+        },
+        "linux": {
+          "status": "implemented",
+          "reason": "HOLD: ON/OFF row (toggle_hold)",
+          "evidence": "platform/linux/vpod-host.c"
+        },
+        "android": {
+          "status": "implemented",
+          "reason": "Hold control in guest view/Controls",
+          "evidence": "platform/android/src/org/vpod/classic/VpodView.java"
+        },
+        "ios": {
+          "status": "implemented",
+          "reason": "Hold switch in session/overlay",
+          "evidence": "platform/ios/VpodIOS/VpodSession.swift"
+        },
+        "alpine-iridium": {
+          "status": "implemented",
+          "reason": "same host contract; Y2 has a physical hold switch",
+          "evidence": "platform/iridium-y2/host-capabilities.json",
+          "variants": {
+            "alpine": "implemented",
+            "iridium-y2": "implemented"
+          }
+        },
+        "y1": {
+          "status": "implemented",
+          "reason": "Y1 has the physical hold switch",
+          "evidence": "platform/iridium-y2/host-capabilities.json"
+        },
+        "y2reborn": {
+          "status": "partial",
+          "reason": "host hook exists; hardware switch state untested",
+          "evidence": "platform/y2reborn-sdk/README.md"
+        }
+      }
+    },
+    {
+      "id": "C05",
+      "group": "machine",
+      "label": "High frame rate (fps gate)",
+      "what": "Guest gameplay hits the fps baseline on the target (parity harness fps-gate row).",
+      "harness": [
+        "fps"
+      ],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "fps-gate PASS (macOS headless runner)",
+          "evidence": "tools/parity/checks/fps-gate.sh"
+        },
+        "windows": {
+          "status": "missing",
+          "reason": "no runtime measurement on this Mac",
+          "evidence": ""
+        },
+        "linux": {
+          "status": "missing",
+          "reason": "no runtime measurement on this Mac",
+          "evidence": ""
+        },
+        "android": {
+          "status": "missing",
+          "reason": "no device measurement on this Mac",
+          "evidence": ""
+        },
+        "ios": {
+          "status": "missing",
+          "reason": "no device measurement; simulator only",
+          "evidence": ""
+        },
+        "alpine-iridium": {
+          "status": "partial",
+          "reason": "Alpine: not measured this run; Y2: needs device, SSH unreachable at 13:15Z",
+          "evidence": "tools/parity/.out/evidence/fps-gate-y2reborn-sdk/skip.txt",
+          "variants": {
+            "alpine": "missing",
+            "iridium-y2": "partial"
+          }
+        },
+        "y1": {
+          "status": "partial",
+          "reason": "needs a Y1 device to measure",
+          "evidence": "tools/parity/.out/evidence/fps-gate-y1/skip.txt"
+        },
+        "y2reborn": {
+          "status": "partial",
+          "reason": "needs the Y2 hardware to boot a guest",
+          "evidence": "tools/parity/.out/evidence/fps-gate-y2reborn-sdk/skip.txt"
+        }
+      }
+    },
+    {
+      "id": "C06",
+      "group": "gaming-extras",
+      "label": "Save states",
+      "what": "Save and restore the whole iPod at any point (named slots, ~100 MB per slot, stored beside vPod's data).",
+      "harness": [
+        "save-restore"
+      ],
+      "cells": {
+        "macos": {
+          "status": "partial",
+          "reason": "in flight in the uncommitted vpod-port worktree (code + test present); not yet committed on platform/macos",
+          "evidence": "GamingExtras.swift + Device menu slots, gx.state contract (in flight in vpod-port worktree, test-gaming-extras.sh)"
+        },
+        "windows": {
+          "status": "missing",
+          "reason": "no host UI or runner env wiring",
+          "evidence": ""
+        },
+        "linux": {
+          "status": "missing",
+          "reason": "no host UI or runner env wiring",
+          "evidence": ""
+        },
+        "android": {
+          "status": "missing",
+          "reason": "no host UI or runner env wiring",
+          "evidence": ""
+        },
+        "ios": {
+          "status": "missing",
+          "reason": "no host UI or runner env wiring",
+          "evidence": ""
+        },
+        "alpine-iridium": {
+          "status": "missing",
+          "reason": "no Gaming Extras host UI on either host",
+          "evidence": "",
+          "variants": {
+            "alpine": "missing",
+            "iridium-y2": "missing"
+          }
+        },
+        "y1": {
+          "status": "missing",
+          "reason": "not built on y1; guest saves on the drive are unrelated",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "missing",
+          "reason": "not built in the launcher/app",
+          "evidence": ""
+        }
+      }
+    },
+    {
+      "id": "C07",
+      "group": "gaming-extras",
+      "label": "Pause",
+      "what": "Pause the running guest instantly and resume it (host action, not a guest screen).",
+      "harness": [
+        "save-restore"
+      ],
+      "cells": {
+        "macos": {
+          "status": "partial",
+          "reason": "in flight in the uncommitted vpod-port worktree (code + test present); not yet committed on platform/macos",
+          "evidence": "Device menu pause (Cmd-P), Gaming Extras gated"
+        },
+        "windows": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "linux": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "android": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "ios": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "alpine-iridium": {
+          "status": "missing",
+          "reason": "",
+          "evidence": "",
+          "variants": {
+            "alpine": "missing",
+            "iridium-y2": "missing"
+          }
+        },
+        "y1": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        }
+      }
+    },
+    {
+      "id": "C08",
+      "group": "gaming-extras",
+      "label": "Rewind",
+      "what": "Rewind the last minute of play (rolling ~48 MB frame/state ring) and continue from there.",
+      "harness": [
+        "save-restore"
+      ],
+      "cells": {
+        "macos": {
+          "status": "partial",
+          "reason": "in flight in the uncommitted vpod-port worktree (code + test present); not yet committed on platform/macos",
+          "evidence": "Device menu rewind (Cmd-R); rewind span reported in gx.state"
+        },
+        "windows": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "linux": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "android": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "ios": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "alpine-iridium": {
+          "status": "missing",
+          "reason": "",
+          "evidence": "",
+          "variants": {
+            "alpine": "missing",
+            "iridium-y2": "missing"
+          }
+        },
+        "y1": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        }
+      }
+    },
+    {
+      "id": "C09",
+      "group": "gaming-extras",
+      "label": "Gaming Extras toggle",
+      "what": "One persisted switch that turns save states, pause and rewind on; default ON in vPod Play, OFF in regular vPod until enabled (guest restarts once to apply).",
+      "harness": [
+        "save-restore"
+      ],
+      "cells": {
+        "macos": {
+          "status": "partial",
+          "reason": "in flight in the uncommitted vpod-port worktree (code + test present); not yet committed on platform/macos",
+          "evidence": "Settings & Developer checkbox vpod.gamingExtras; defaultOn true under VPOD_PLAY"
+        },
+        "windows": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "linux": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "android": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "ios": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "alpine-iridium": {
+          "status": "missing",
+          "reason": "",
+          "evidence": "",
+          "variants": {
+            "alpine": "missing",
+            "iridium-y2": "missing"
+          }
+        },
+        "y1": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        }
+      }
+    },
+    {
+      "id": "C10",
+      "group": "games-store",
+      "label": "Get More combined catalog",
+      "what": "One combined games list: click-wheel archive + RepriseOS homebrew games/apps + extensions, with Install from File (local .zip/.ipg) at the bottom.",
+      "harness": [
+        "homebrew",
+        "games"
+      ],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "Add More merges click-wheel + RepriseOS homebrew catalogs; Install from File; Apple-owned titles filtered in every build",
+          "evidence": "platform/macos/Sources/VpodMac/VpodPlay.swift"
+        },
+        "windows": {
+          "status": "implemented",
+          "reason": "Get More: 4 groups + Games ends with Install from File",
+          "evidence": "platform/windows/README.md"
+        },
+        "linux": {
+          "status": "implemented",
+          "reason": "Add More combined RepriseOS + click-wheel catalog; local ZIP/.ipg import",
+          "evidence": "platform/linux/vpod-host.c"
+        },
+        "android": {
+          "status": "implemented",
+          "reason": "Get More: Click-wheel Games, Games, Apps, Extensions + Install from File; Install Game Zip",
+          "evidence": "platform/android/README.md"
+        },
+        "ios": {
+          "status": "implemented",
+          "reason": "VpodGetMore: combined catalog + Install from File",
+          "evidence": "platform/ios/VpodIOS/VpodGetMore.swift"
+        },
+        "alpine-iridium": {
+          "status": "implemented",
+          "reason": "Alpine ships the same host shelf; Y2 Get More is the in-guest extension manager gated to Y2 services",
+          "evidence": "platform/alpine-armv7/vpod-host.c",
+          "variants": {
+            "alpine": "implemented",
+            "iridium-y2": "partial"
+          }
+        },
+        "y1": {
+          "status": "partial",
+          "reason": "Y1/Y2 in-guest extension manager; host-side catalog not built for Y1",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "missing",
+          "reason": "no Get More UI in the Reborn app package",
+          "evidence": ""
+        }
+      }
+    },
+    {
+      "id": "C11",
+      "group": "games-store",
+      "label": "RepriseOS homebrew catalog updates",
+      "what": "Refresh the RepriseOS homebrew catalog, show update-available rows, and update installed homebrew in one action (off in store builds).",
+      "harness": [
+        "homebrew"
+      ],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "vpod-install-ctl update paths + VpodPlay update rows",
+          "evidence": "platform/macos/vpod-install-ctl"
+        },
+        "windows": {
+          "status": "partial",
+          "reason": "vpod-install-ctl.ps1 has --update-all / --update-reprise; no homebrew version-state UI confirmed",
+          "evidence": "platform/windows/vpod-install-ctl.ps1"
+        },
+        "linux": {
+          "status": "implemented",
+          "reason": "vpod-install-ctl --update-reprise and update rows",
+          "evidence": "platform/linux/README.md"
+        },
+        "android": {
+          "status": "implemented",
+          "reason": "Update RepriseOS extensions: stages every installed extension newer in the catalog, [Update available] rows",
+          "evidence": "platform/android/README.md"
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "VpodRepriseUpdate exists; device compile blocked on this Mac",
+          "evidence": "platform/ios/VpodIOS/VpodRepriseUpdate.swift"
+        },
+        "alpine-iridium": {
+          "status": "implemented",
+          "reason": "Alpine has --update-reprise; Y2 uses the in-guest extension-manager catalog",
+          "evidence": "platform/alpine-armv7/vpod-install-ctl",
+          "variants": {
+            "alpine": "implemented",
+            "iridium-y2": "partial"
+          }
+        },
+        "y1": {
+          "status": "partial",
+          "reason": "in-guest extension-manager only",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "missing",
+          "reason": "no catalog/update UI in the Reborn app package",
+          "evidence": ""
+        }
+      }
+    },
+    {
+      "id": "C12",
+      "group": "games-store",
+      "label": "Downloads and install progress",
+      "what": "Visible progress and error state for downloads, installs, updates and removals (never a silent stall).",
+      "harness": [],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "VpodPlay + Popovers progress states",
+          "evidence": "platform/macos/Sources/VpodMac/VpodPlay.swift"
+        },
+        "windows": {
+          "status": "partial",
+          "reason": "install prompts/restart notices; no numeric progress state seen",
+          "evidence": "platform/windows/src/vpod_win.c"
+        },
+        "linux": {
+          "status": "partial",
+          "reason": "INSTALL & RESTART prompt; no numeric progress state seen",
+          "evidence": "platform/linux/README.md"
+        },
+        "android": {
+          "status": "missing",
+          "reason": "no progress state in the shelf/installer UI",
+          "evidence": ""
+        },
+        "ios": {
+          "status": "missing",
+          "reason": "no progress state in the shelf/installer UI",
+          "evidence": ""
+        },
+        "alpine-iridium": {
+          "status": "partial",
+          "reason": "Alpine inherits the Linux prompt; Y2 has none",
+          "evidence": "platform/alpine-armv7/vpod-host.c",
+          "variants": {
+            "alpine": "partial",
+            "iridium-y2": "missing"
+          }
+        },
+        "y1": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        }
+      }
+    },
+    {
+      "id": "C13",
+      "group": "games-store",
+      "label": "vPod Play shelf",
+      "what": "The games-first shelf: installed games with art/metadata (name, version, publisher, release date, description), Add More (combined list; RepriseOS-homebrew-only in store builds) and Install from File.",
+      "harness": [
+        "homebrew",
+        "games"
+      ],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "VpodPlayController grid, metadata, Add More, store filter (VPOD-97)",
+          "evidence": "platform/macos/Sources/VpodMac/VpodPlay.swift"
+        },
+        "windows": {
+          "status": "implemented",
+          "reason": "vpod_play.c shelf + test-play.c",
+          "evidence": "platform/windows/src/vpod_play.c"
+        },
+        "linux": {
+          "status": "implemented",
+          "reason": "--play shelf with art/metadata; Quick Menu PLAY: OFF/ON/SHELF",
+          "evidence": "platform/linux/vpod-host.c"
+        },
+        "android": {
+          "status": "implemented",
+          "reason": "Controls > vPod Play; shelf with artwork/metadata; no auto-return on exit",
+          "evidence": "platform/android/src/org/vpod/classic/VpodPlay.java"
+        },
+        "ios": {
+          "status": "implemented",
+          "reason": "VpodPlay.swift shelf + combined catalog",
+          "evidence": "platform/ios/VpodIOS/VpodPlay.swift"
+        },
+        "alpine-iridium": {
+          "status": "implemented",
+          "reason": "Alpine host has the shelf (vpod-host.c synced); Y2 has no shelf UI (play-launcher extension only)",
+          "evidence": "platform/alpine-armv7/vpod-host.c",
+          "variants": {
+            "alpine": "implemented",
+            "iridium-y2": "partial"
+          }
+        },
+        "y1": {
+          "status": "partial",
+          "reason": "play-launcher extension exists on Y1/Y2; no shelf UI",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "missing",
+          "reason": "no Play shelf in the Reborn app package",
+          "evidence": ""
+        }
+      }
+    },
+    {
+      "id": "C14",
+      "group": "games-store",
+      "label": "vPod Play no-GUI launch + exit to menu",
+      "what": "Play builds boot the guest silently (no iPod GUI painted) until a game runs, launch the named game with no navigation, and return to the Play menu when the game exits inside the guest; Expose full firmware toggle.",
+      "harness": [
+        "homebrew"
+      ],
+      "cells": {
+        "macos": {
+          "status": "partial",
+          "reason": "in flight in the uncommitted vpod-port worktree (code + test present); not yet committed on platform/macos",
+          "evidence": "VPOD-99 work in flight: VpodPlay.swift no-GUI boot, launch status file, handleGameExit, Expose full firmware toggle (uncommitted in vpod-port)"
+        },
+        "windows": {
+          "status": "missing",
+          "reason": "launches via play-launcher; no no-GUI boot or exit return",
+          "evidence": ""
+        },
+        "linux": {
+          "status": "missing",
+          "reason": "launches via play-launcher; no no-GUI boot or exit return",
+          "evidence": ""
+        },
+        "android": {
+          "status": "partial",
+          "reason": "launches via play-launcher; README states the shelf does not return on game exit",
+          "evidence": "platform/android/README.md"
+        },
+        "ios": {
+          "status": "missing",
+          "reason": "no no-GUI boot or exit return",
+          "evidence": ""
+        },
+        "alpine-iridium": {
+          "status": "missing",
+          "reason": "play-launcher staged; no no-GUI boot/exit path",
+          "evidence": "",
+          "variants": {
+            "alpine": "missing",
+            "iridium-y2": "missing"
+          }
+        },
+        "y1": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        }
+      }
+    },
+    {
+      "id": "C15",
+      "group": "games-store",
+      "label": "USB-debug default ON in Play",
+      "what": "Play builds keep the RepriseOS USB-debug extension enabled (Debugging=On, DiskMode=Off) at boot so a connected host can drive the guest.",
+      "harness": [],
+      "cells": {
+        "macos": {
+          "status": "partial",
+          "reason": "in flight in the uncommitted vpod-port worktree (code + test present); not yet committed on platform/macos",
+          "evidence": "host seeds /Reprise/Data/Extensions/usb-debug/.settings at Play boot + play-usb-debug extension (VPOD-99, in flight)"
+        },
+        "windows": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "linux": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "android": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "ios": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "alpine-iridium": {
+          "status": "missing",
+          "reason": "",
+          "evidence": "",
+          "variants": {
+            "alpine": "missing",
+            "iridium-y2": "missing"
+          }
+        },
+        "y1": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "missing",
+          "reason": "",
+          "evidence": ""
+        }
+      }
+    },
+    {
+      "id": "C16",
+      "group": "games-store",
+      "label": "Store-variant rules",
+      "what": "Store builds boot Rockbox by default, unlock RepriseOS only after the user imports a reprise.bin, carry no click-wheel catalog / Apple-owned games / Apple terms, list RepriseOS homebrew only in Play, keep online updates/catalogs off, and have no drive folder choice.",
+      "harness": [],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "check-bundle PASS 7/7 (57 files); store copy/Info.plist neutral; Developer import; Play list homebrew-only",
+          "evidence": "tools/check-bundle.py"
+        },
+        "windows": {
+          "status": "partial",
+          "reason": "Store flavour + build.ps1 -StoreBuild + test-store; check-bundle call not wired into the build script",
+          "evidence": "platform/windows/test-store.c"
+        },
+        "linux": {
+          "status": "partial",
+          "reason": "Store build + local-only import; check-bundle not wired into the build script",
+          "evidence": "platform/linux/README.md"
+        },
+        "android": {
+          "status": "implemented",
+          "reason": "store bundle PASS 6/6; VpodSystems.defaultFile(store) -> rockbox.bin; Play gating; import path",
+          "evidence": "platform/android/README.md"
+        },
+        "ios": {
+          "status": "implemented",
+          "reason": "store bundle PASS 6/6; direct/altstore/jailbreak/appstore modes",
+          "evidence": "platform/ios/build.sh"
+        },
+        "alpine-iridium": {
+          "status": "partial",
+          "reason": "Alpine: store build local-only import, check-bundle not wired; Iridium/Y1/Y2: no store variant (self-installed firmware targets only)",
+          "evidence": "docs/BUNDLING.md",
+          "variants": {
+            "alpine": "partial",
+            "iridium-y2": "missing"
+          }
+        },
+        "y1": {
+          "status": "partial",
+          "reason": "no store variant on Y1 hardware; self-installed only",
+          "evidence": "docs/BUNDLING.md"
+        },
+        "y2reborn": {
+          "status": "partial",
+          "reason": "no store variant on Y2 Reborn; self-installed only",
+          "evidence": "docs/BUNDLING.md"
+        }
+      }
+    },
+    {
+      "id": "C17",
+      "group": "host-surface",
+      "label": "Now Playing / media keys",
+      "what": "Guest Now Playing metadata (title, artist, album, artwork) in the host's media surface and media keys/headphone/lock-screen controls driving the guest.",
+      "harness": [],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "NowPlayingCenter + MediaPlayer command center; NowPlaying.swift",
+          "evidence": "platform/macos/Sources/VpodMac/NowPlayingCenter.swift"
+        },
+        "windows": {
+          "status": "missing",
+          "reason": "no SMTC integration found",
+          "evidence": ""
+        },
+        "linux": {
+          "status": "missing",
+          "reason": "no MPRIS integration found",
+          "evidence": ""
+        },
+        "android": {
+          "status": "implemented",
+          "reason": "MediaSession notification/lock-screen/headset controls wired in MainActivity",
+          "evidence": "platform/android/src/org/vpod/classic/MainActivity.java"
+        },
+        "ios": {
+          "status": "implemented",
+          "reason": "VpodMediaSession + CarPlay scene",
+          "evidence": "platform/ios/VpodIOS/VpodMediaSession.swift"
+        },
+        "alpine-iridium": {
+          "status": "missing",
+          "reason": "Alpine: none; Y2: guest media via Reborn media library only (no AVRCP host broker confirmed)",
+          "evidence": "platform/y2reborn-sdk/README.md",
+          "variants": {
+            "alpine": "missing",
+            "iridium-y2": "partial"
+          }
+        },
+        "y1": {
+          "status": "partial",
+          "reason": "in-guest media only; no host media broker",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "partial",
+          "reason": "media library shared through Y2Reborn; no host Now Playing broker",
+          "evidence": "platform/y2reborn-sdk/README.md"
+        }
+      }
+    },
+    {
+      "id": "C18",
+      "group": "host-surface",
+      "label": "Volume",
+      "what": "Guest volume level mirrors into the host slider and the slider drives the guest (closed loop); single-task hosts map guest dB to OS media volume; no double attenuation.",
+      "harness": [
+        "audio"
+      ],
+      "cells": {
+        "macos": {
+          "status": "partial",
+          "reason": "closed-loop slider exists but guest volume reporting is not installed (PV page unmapped at 0x21000000 -> no FRAMEOUT_EVENT_VOLUME, PCM RMS unchanged)",
+          "evidence": "docs/MEDIA-INTEGRATION.md"
+        },
+        "windows": {
+          "status": "partial",
+          "reason": "host output gain only, independent of guest volume; no closed loop",
+          "evidence": "platform/windows/src/vpod_wasapi.c"
+        },
+        "linux": {
+          "status": "partial",
+          "reason": "host output gain only; no closed loop",
+          "evidence": "platform/linux/vpod-host.c"
+        },
+        "android": {
+          "status": "partial",
+          "reason": "onVolume/syncDeviceVolume maps guest dB to STREAM_MUSIC; depends on the same missing runner reporting",
+          "evidence": "docs/MEDIA-INTEGRATION.md"
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "media session volume path present; same runner reporting dependency",
+          "evidence": "platform/ios/VpodIOS/VpodMediaSession.swift"
+        },
+        "alpine-iridium": {
+          "status": "partial",
+          "reason": "Alpine: host gain only; Y2: classic-output PV hook reports guest volume where the PV page exists",
+          "evidence": "docs/MEDIA-INTEGRATION.md",
+          "variants": {
+            "alpine": "partial",
+            "iridium-y2": "implemented"
+          }
+        },
+        "y1": {
+          "status": "partial",
+          "reason": "device volume keys map to guest; host gain path not the PV hook",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "partial",
+          "reason": "OS volume mapping in the launcher, not verified on device",
+          "evidence": "platform/y2reborn-sdk/README.md"
+        }
+      }
+    },
+    {
+      "id": "C19",
+      "group": "host-surface",
+      "label": "Idle screen",
+      "what": "The guest's own idle state (backlight off, then idle status/time) stays readable and the machine stays awake: no black panel, no system sleep while idle or playing.",
+      "harness": [],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "HostPower holds an activity (no App Nap, no idle sleep while playing); guest's idle frame stays on the LCD view",
+          "evidence": "platform/macos/Sources/VpodMac/HostPower.swift"
+        },
+        "windows": {
+          "status": "partial",
+          "reason": "guest idle frame shown; no host sleep-suppression found",
+          "evidence": ""
+        },
+        "linux": {
+          "status": "partial",
+          "reason": "guest idle frame shown; no host sleep-suppression found",
+          "evidence": ""
+        },
+        "android": {
+          "status": "implemented",
+          "reason": "FLAG_KEEP_SCREEN_ON + idle status/time frame stays visible (no transflective LCD)",
+          "evidence": "platform/android/src/org/vpod/classic/MainActivity.java"
+        },
+        "ios": {
+          "status": "implemented",
+          "reason": "isIdleTimerDisabled while awake",
+          "evidence": "platform/ios/VpodIOS/VpodApp.swift"
+        },
+        "alpine-iridium": {
+          "status": "partial",
+          "reason": "Alpine: no sleep suppression found; Y2: Iridium keeps the guest's idle dim on the backlit panel while playing, dark on hold/pause",
+          "evidence": "platform/iridium-y2/README.md",
+          "variants": {
+            "alpine": "partial",
+            "iridium-y2": "implemented"
+          }
+        },
+        "y1": {
+          "status": "partial",
+          "reason": "Iridium panel rules; not verified on Y1 here",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "partial",
+          "reason": "panel keep-awake not verified on device",
+          "evidence": ""
+        }
+      }
+    },
+    {
+      "id": "C20",
+      "group": "host-surface",
+      "label": "Storage location",
+      "what": "The user picks a folder or microSD card that becomes the iPod drive (`.vpod-store` metadata, never erased); onboarding ask; Start Fresh only as an explicit, guarded choice; no volume root erased.",
+      "harness": [],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "onboarding (location, keep-or-fresh, confirm), Drive popover, vpod-drive-ctl fresh guard, test-drive-safety PASS",
+          "evidence": "platform/macos/test-drive-safety.sh"
+        },
+        "windows": {
+          "status": "partial",
+          "reason": "app-owned folder %USERPROFILE%\\Music\\vPod only; no in-app picker/onboarding yet",
+          "evidence": "docs/STORAGE-UNIFIED.md §3"
+        },
+        "linux": {
+          "status": "implemented",
+          "reason": "Quick Menu STORAGE row picker, /media scan, store contract",
+          "evidence": "platform/linux/README.md"
+        },
+        "android": {
+          "status": "implemented",
+          "reason": "DriveSetup claims the store layout; folder drive; test-drive-setup PASS",
+          "evidence": "platform/android/test/DriveSetupTest.java"
+        },
+        "ios": {
+          "status": "implemented",
+          "reason": "Storage menu + Documents/Drive sandbox; shared store contract; test-storage.sh",
+          "evidence": "platform/ios/VpodIOS/VpodStorage.swift"
+        },
+        "alpine-iridium": {
+          "status": "implemented",
+          "reason": "Alpine: storage_location + onboarding; Y2: card-root store + .vpod-store bookkeeping",
+          "evidence": "platform/alpine-armv7/vpod-launch",
+          "variants": {
+            "alpine": "implemented",
+            "iridium-y2": "implemented"
+          }
+        },
+        "y1": {
+          "status": "partial",
+          "reason": "Y2-style card-root store; Y1 port author's branch",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "implemented",
+          "reason": "onboarding ask, sd-root/sd-folder/folder scopes, self-test PASS",
+          "evidence": "platform/y2reborn-sdk/test-y2reborn-sdk.sh"
+        }
+      }
+    },
+    {
+      "id": "C21",
+      "group": "host-surface",
+      "label": "Battery passthrough",
+      "what": "Host battery/charging state reaches the guest through PODIUM_POWER_JSON; toggle defaults on and off shows 100% on battery; no-battery hosts report has_battery:false; Y1/Y2 always on.",
+      "harness": [],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "BatteryPassthrough.swift + toggle, test-battery-passthrough",
+          "evidence": "platform/macos/test-battery-passthrough.sh"
+        },
+        "windows": {
+          "status": "implemented",
+          "reason": "vpod_battery.c, default ON, Quick Menu toggle, test-battery",
+          "evidence": "platform/windows/test-battery.c"
+        },
+        "linux": {
+          "status": "implemented",
+          "reason": "/sys/class/power_supply poll, BATTERY: ON/OFF row",
+          "evidence": "platform/linux/vpod-host.c"
+        },
+        "android": {
+          "status": "implemented",
+          "reason": "VpodBattery + BatteryTest PASS",
+          "evidence": "platform/android/test/BatteryTest.java"
+        },
+        "ios": {
+          "status": "implemented",
+          "reason": "VpodBattery + test-battery.sh",
+          "evidence": "platform/ios/test-battery.sh"
+        },
+        "alpine-iridium": {
+          "status": "implemented",
+          "reason": "Alpine: same Linux battery row; Y2: always-on hardware passthrough",
+          "evidence": "platform/iridium-y2/host-capabilities.json",
+          "variants": {
+            "alpine": "implemented",
+            "iridium-y2": "implemented"
+          }
+        },
+        "y1": {
+          "status": "implemented",
+          "reason": "always-on hardware passthrough (hardware)",
+          "evidence": "platform/iridium-y2/host-capabilities.json"
+        },
+        "y2reborn": {
+          "status": "implemented",
+          "reason": "hardware battery passthrough via Y2Reborn",
+          "evidence": "platform/y2reborn-sdk/README.md"
+        }
+      }
+    },
+    {
+      "id": "C22",
+      "group": "host-surface",
+      "label": "Self-update",
+      "what": "Update the RepriseOS body, RepriseOS extensions and vPod's own extensions from the release recipe (digest-checked, guest-stopped, backup/rollback); disabled in store builds.",
+      "harness": [],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "Update RepriseOS (vpod-drive-ctl update reprise -> vpod-update-ctl), test-self-update.sh",
+          "evidence": "platform/macos/test-self-update.sh"
+        },
+        "windows": {
+          "status": "implemented",
+          "reason": "vpod-install-ctl.ps1 --update-reprise; Quick Menu update with guest stop + backup",
+          "evidence": "platform/windows/vpod-install-ctl.ps1"
+        },
+        "linux": {
+          "status": "implemented",
+          "reason": "UPDATE: REPRISEO row, vpod-install-ctl --update-reprise",
+          "evidence": "platform/linux/README.md"
+        },
+        "android": {
+          "status": "implemented",
+          "reason": "Update RepriseOS & Extensions in Direct builds",
+          "evidence": "platform/android/src/org/vpod/classic/VpodRepriseUpdater.java"
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "VpodRepriseUpdate present; device compile blocked on this Mac",
+          "evidence": "platform/ios/VpodIOS/VpodRepriseUpdate.swift"
+        },
+        "alpine-iridium": {
+          "status": "implemented",
+          "reason": "Alpine: --update-reprise; Y2: in-guest reprise-update.rvx on device",
+          "evidence": "platform/alpine-armv7/vpod-install-ctl",
+          "variants": {
+            "alpine": "implemented",
+            "iridium-y2": "partial"
+          }
+        },
+        "y1": {
+          "status": "partial",
+          "reason": "in-guest reprise-update extension only",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "partial",
+          "reason": "Extension present on Y2; host-side updater not in the app package",
+          "evidence": ""
+        }
+      }
+    },
+    {
+      "id": "C23",
+      "group": "host-surface",
+      "label": "Fork backups",
+      "what": "Rockbox fork folders (Rockbox/PodBox/RockPod) on the drive are fingerprinted, preserved and backed up beside vPod's data, restored after a fresh drive, and never clobber each other.",
+      "harness": [],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "RockboxForkGuard + vpod-drive-ctl rockbox-status/backup.json (docs/ROCKBOX-FORKS.md)",
+          "evidence": "platform/macos/test-rockbox-forks.sh"
+        },
+        "windows": {
+          "status": "partial",
+          "reason": "fork picker present; backup/preservation rules not implemented per host",
+          "evidence": "platform/windows/src/vpod_win.c"
+        },
+        "linux": {
+          "status": "partial",
+          "reason": "fork picker present; backup/preservation rules not implemented per host",
+          "evidence": "platform/linux/README.md"
+        },
+        "android": {
+          "status": "partial",
+          "reason": "fork picker present; backup/preservation rules not implemented per host",
+          "evidence": "platform/android/README.md"
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "fork picker present; backup/preservation rules not implemented per host",
+          "evidence": "platform/ios/VpodIOS/VpodStorage.swift"
+        },
+        "alpine-iridium": {
+          "status": "partial",
+          "reason": "fork folders rely on the shared drive; no per-host backup guard",
+          "evidence": "",
+          "variants": {
+            "alpine": "partial",
+            "iridium-y2": "partial"
+          }
+        },
+        "y1": {
+          "status": "partial",
+          "reason": "device-owned; no host backup guard",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "partial",
+          "reason": "device-owned; no host backup guard",
+          "evidence": ""
+        }
+      }
+    },
+    {
+      "id": "C24",
+      "group": "host-surface",
+      "label": "USB import / USB role",
+      "what": "Bring files in over USB (firmware zip/bin, game zip/.ipg, media): desktop/phone hosts use the OS file import and a folder-backed vdisk; Y1/Y2 keep USB mass-storage passthrough (the device appears as an iPod).",
+      "harness": [],
+      "cells": {
+        "macos": {
+          "status": "partial",
+          "reason": "host drive mount + folder sync + Drive import work; guest's own USB mass-storage stack is still broken (guest TUR fails, arbiter never releases)",
+          "evidence": "docs/PARITY-MATRIX.md G08"
+        },
+        "windows": {
+          "status": "partial",
+          "reason": "import verbs + folder drive; no USB passthrough or guest USB mode",
+          "evidence": "platform/windows/README.md"
+        },
+        "linux": {
+          "status": "partial",
+          "reason": "import verbs + folder drive; no USB passthrough",
+          "evidence": "platform/linux/README.md"
+        },
+        "android": {
+          "status": "partial",
+          "reason": "SAF import for games/media; no USB role",
+          "evidence": "platform/android/README.md"
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "document picker import; no USB role",
+          "evidence": "platform/ios/VpodIOS/VpodGetMore.swift"
+        },
+        "alpine-iridium": {
+          "status": "partial",
+          "reason": "Alpine: import verbs; Y2: raw-gadget USB bridge + disk passthrough (includes full USB debug)",
+          "evidence": "platform/iridium-y2/host-capabilities.json",
+          "variants": {
+            "alpine": "partial",
+            "iridium-y2": "implemented"
+          }
+        },
+        "y1": {
+          "status": "implemented",
+          "reason": "USB passthrough stays as shipped on Y1/Y2 hardware",
+          "evidence": "platform/iridium-y2/host-capabilities.json"
+        },
+        "y2reborn": {
+          "status": "partial",
+          "reason": "USB hook coordinates with podium-port (mock-tested only, no device)",
+          "evidence": "platform/y2reborn-sdk/vpod-y2reborn-usb-hook"
+        }
+      }
+    },
+    {
+      "id": "C25",
+      "group": "input-hardware",
+      "label": "Trackpad wheel + haptics (macOS)",
+      "what": "Trackpad Wheel Mode: the whole trackpad maps to the wheel until Esc, Taptic Engine tick per detent, subtle translucent overlay for ~3 s re-anchoring.",
+      "harness": [
+        "wheel"
+      ],
+      "cells": {
+        "macos": {
+          "status": "implemented",
+          "reason": "TrackpadReservation, VpodDirectTouchWheel, TapticClicker; test-trackpad-combo PASS",
+          "evidence": "platform/macos/test-trackpad-combo.sh"
+        },
+        "windows": {
+          "status": "partial",
+          "reason": "trackpad wheel capture exists; no haptics on Windows laptops",
+          "evidence": "platform/windows/src/vpod_win.c"
+        },
+        "linux": {
+          "status": "partial",
+          "reason": "single-finger touchpad capture exists; no haptics",
+          "evidence": "platform/linux/README.md"
+        },
+        "android": {
+          "status": "excluded-by-hardware",
+          "reason": "no trackpad; touch wheel is the input (C26)",
+          "evidence": ""
+        },
+        "ios": {
+          "status": "excluded-by-hardware",
+          "reason": "no trackpad; touch wheel is the input (C26)",
+          "evidence": ""
+        },
+        "alpine-iridium": {
+          "status": "excluded-by-hardware",
+          "reason": "no trackpad on Y2 (physical wheel, C27)",
+          "evidence": "",
+          "variants": {
+            "alpine": "excluded-by-hardware",
+            "iridium-y2": "excluded-by-hardware"
+          }
+        },
+        "y1": {
+          "status": "excluded-by-hardware",
+          "reason": "no trackpad (physical wheel, C27)",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "excluded-by-hardware",
+          "reason": "no trackpad (physical wheel on Y2, C27)",
+          "evidence": ""
+        }
+      }
+    },
+    {
+      "id": "C26",
+      "group": "input-hardware",
+      "label": "Touch wheel (Android/iOS)",
+      "what": "Anywhere-on-screen circular wheel: absolute positions, stepped/relative scroll, tap = Select, hold = press, back = Menu, haptics per step and click; adaptive layouts (portrait fascia, compact full-screen + floating overlay, Titan Scroll-and-Click, 240p 1:1, iPhone Duo poses).",
+      "harness": [
+        "wheel"
+      ],
+      "cells": {
+        "macos": {
+          "status": "excluded-by-hardware",
+          "reason": "no touchscreen; trackpad wheel mode is the macOS input (C25)",
+          "evidence": ""
+        },
+        "windows": {
+          "status": "excluded-by-hardware",
+          "reason": "not a touch-first host; desktop hosts use mouse/trackpad/keyboard",
+          "evidence": ""
+        },
+        "linux": {
+          "status": "excluded-by-hardware",
+          "reason": "not a touch-first host; desktop hosts use mouse/trackpad/keyboard",
+          "evidence": ""
+        },
+        "android": {
+          "status": "implemented",
+          "reason": "VpodWheelInput anywhere circular wheel, keyboard + back, adaptive layouts, 240p rules",
+          "evidence": "platform/android/test/VpodWheelInputTest.java"
+        },
+        "ios": {
+          "status": "implemented",
+          "reason": "VpodTouchWheel with Force Touch pressure buttons, Core Haptics, iPhone Duo poses",
+          "evidence": "platform/ios/test-touch-wheel.swift"
+        },
+        "alpine-iridium": {
+          "status": "excluded-by-hardware",
+          "reason": "no touchscreen on Y2; physical wheel (C27)",
+          "evidence": "",
+          "variants": {
+            "alpine": "excluded-by-hardware",
+            "iridium-y2": "excluded-by-hardware"
+          }
+        },
+        "y1": {
+          "status": "excluded-by-hardware",
+          "reason": "no touchscreen; physical capacitive wheel (C27)",
+          "evidence": ""
+        },
+        "y2reborn": {
+          "status": "excluded-by-hardware",
+          "reason": "no touchscreen; physical wheel (C27)",
+          "evidence": ""
+        }
+      }
+    },
+    {
+      "id": "C27",
+      "group": "input-hardware",
+      "label": "Tactile wheel (Y1/Y2 hardware)",
+      "what": "The real capacitive click wheel and 5 buttons on Y1/Y2 mapped to the shared key bytes (1.8-degree firmware patch, 8-pad geometry, contract bytes identical across targets).",
+      "harness": [
+        "wheel",
+        "buttons"
+      ],
+      "cells": {
+        "macos": {
+          "status": "excluded-by-hardware",
+          "reason": "no physical wheel; wheel comes from trackpad/mouse/keyboard (C02, C25)",
+          "evidence": ""
+        },
+        "windows": {
+          "status": "excluded-by-hardware",
+          "reason": "no physical wheel; input is mouse/trackpad/keyboard (C02)",
+          "evidence": ""
+        },
+        "linux": {
+          "status": "excluded-by-hardware",
+          "reason": "no physical wheel; input is mouse/touchpad/keyboard (C02)",
+          "evidence": ""
+        },
+        "android": {
+          "status": "excluded-by-hardware",
+          "reason": "no physical iPod wheel; touch wheel (C26) is the input",
+          "evidence": ""
+        },
+        "ios": {
+          "status": "excluded-by-hardware",
+          "reason": "no physical iPod wheel; touch wheel (C26) is the input",
+          "evidence": ""
+        },
+        "alpine-iridium": {
+          "status": "partial",
+          "reason": "Y2 hardware wheel: evdev mapping exists, adapter mapping test failed at 13:15Z, device unreachable; Alpine desktop has no physical wheel",
+          "evidence": "platform/iridium-y2/host-capabilities.json",
+          "variants": {
+            "alpine": "partial",
+            "iridium-y2": "partial"
+          }
+        },
+        "y1": {
+          "status": "partial",
+          "reason": "8-pad geometry + contract bytes review PASS; no Y1 hardware on this Mac",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-y1/check.log"
+        },
+        "y2reborn": {
+          "status": "partial",
+          "reason": "SDK contract PASS; wheel mapping helper missing in this checkout",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-y2reborn-sdk/check.log"
+        }
+      }
+    }
+  ],
+  "bespoke_ui": {
+    "macos": {
+      "title": "macOS — native AppKit, vibrancy, Taptic trackpad",
+      "guidelines": [
+        "AppKit NSWindow with a transparent titlebar and NSVisualEffectView vibrancy behind the LCD; the guest's 320x240 frames are drawn 2x integer nearest-neighbor — never redrawn or restyled.",
+        "Left toolbar pills: Hold (high contrast, not on the body), mute + volume, battery pill, System button. Device menu carries Gaming Extras (pause Cmd-P, rewind Cmd-R, slots, step).",
+        "Right-click = Quick Menu (Restart Guest, System & Updates, Audio & Volume, Drive & Folder Sync, Get More, Settings & Developer, Hold Switch). System popover: guest picker, Performance/Accurate, Update RepriseOS/Rockbox, Restart.",
+        "Trackpad Wheel Mode: whole trackpad maps to the wheel until Esc; Taptic Engine tick per detent; subtle translucent wheel overlay for ~3 s re-anchoring; 15 s idle auto-release.",
+        "SF Pro text, system controls, automatic light/dark; VoiceOver labels on the LCD; menus and shortcuts in the standard menu bar (Cmd-, etc.). Store builds show the same shell with neutral copy and the RepriseOS import path only.",
+        "Owns: platform/macos/Sources/VpodMac/*, platform/macos/test-*.sh/swift, platform/macos/README.md."
+      ]
+    },
+    "windows": {
+      "title": "Windows — WinUI 3 / Win32, DWM acrylic",
+      "guidelines": [
+        "Window material is the OS acrylic: Win11 22H2+ DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW behind an extended client frame; Win10 1703+ ACCENT_ENABLE_ACRYLICBLURBEHIND with the icy-blue tint (220,240,255) at ~0.05; solid FallbackColor when transparency is off or Battery Saver is on.",
+        "The acrylic is the iPod fascia: the click-wheel ring sits on an opaque WinUI base/card surface, the centre Select stays transparent so the fascia shows through. Chrome follows AppsUseLightTheme; press/volume fill uses COLOR_HIGHLIGHT.",
+        "Segoe UI Variable; custom title bar (ExtendsContentIntoTitleBar); Quick Menu on right-click or F10; a WinUI 3 port maps apply_window_material() to DesktopAcrylicController one-to-one.",
+        "Host controls: mute + volume slider, battery pill (opens battery passthrough), settings/sliders, close; System menu for guest picker and Performance/Accurate; Get More on the same four groups as macOS.",
+        "System media transport controls (SMTC) and a sleep-suppression policy (SetThreadExecutionState) are wave work, not present yet.",
+        "Owns: platform/windows/src/*, platform/windows/test-*.c, build.ps1, CMakeLists.txt, README.md."
+      ]
+    },
+    "linux": {
+      "title": "Linux — GTK/Qt theme-neutral SDL2 window",
+      "guidelines": [
+        "The window is the desktop's own theme colours — no painted iPod shell, no hard-coded palette; light/dark follows the desktop (VPOD_THEME override for neutral materials).",
+        "In-window floating strip for mute + volume slider, battery pill, settings/sliders and close; Quick Menu on right-click or F10 with STORAGE, CALENDAR: IMPORT, UPDATE: REPRISEO, BATTERY, PLAY, Hold, RepriseOS toggle.",
+        "Desktop dialogs via zenity then kdialog for file pickers and messages; system UI font (Cantarell/Noto Sans) and GNOME/KDE conventions.",
+        "Keyboard contract W/A/S/D, arrows, Enter, Space, Backspace opens the Quick Menu; touchpad single-finger capture for wheel mode; no haptics.",
+        "Wave work: MPRIS (org.mpris.MediaPlayer2.vpod), a sleep-inhibit call so the guest idle screen stays visible, and numeric install progress. Follow the desktop packaging and launcher conventions in platform/linux/README.md and platform/linux/Makefile.",
+        "Owns: platform/linux/vpod-host.c, platform/linux/vpod-install-ctl, platform/linux/Makefile, platform/linux/test-*, slide notes in README.md."
+      ]
+    },
+    "android": {
+      "title": "Android — Material 3 adaptive host",
+      "guidelines": [
+        "Portrait / tall phones: the skeuomorphic iPod Classic fascia with an on-screen Click Wheel. Square/compact screens (Unihertz Titan 2 / Titan 2 Elite, Titan Pocket, Passport, Q25, Clicks, Mind One, closed flip phones): full-screen 320x240 guest display with a subtle AssistiveTouch-like floating button and anywhere-on-screen circular scrollwheel.",
+        "Titan 2 / Titan 2 Elite Scroll-and-Click mode: dynamic small/medium/large circle radii, hairline finger-follow cue offset from the fingertip. Physical keys outside W/A/S/D/Enter/Backspace = OK/Select; Back button/swipe = Menu. Legacy 240p screens map 1:1 with no filtering.",
+        "Material 3 chrome around the guest display: Controls sheet (bottom sheet) with sections Guest, Mode, Get More, Install Game Zip, Storage, Calendar, Updates, vPod Play, Gaming Extras. Dynamic color (Material You) for chrome only — never over the guest frame. Edge-to-edge.",
+        "Haptics per detent/click via the system haptic API; MediaSession notification and lock-screen controls; FLAG_KEEP_SCREEN_ON keeps the guest idle frame visible. TalkBack labels on the LCD.",
+        "Owns: platform/android/src/org/vpod/classic/*.java, platform/android/jni/*, platform/android/build.sh, platform/android/test/*, README.md."
+      ]
+    },
+    "ios": {
+      "title": "iOS — UIKit / HIG, touch wheel on glass",
+      "guidelines": [
+        "UIKit app target (iOS 15+; iPhone 6s and later, iPad, iPhone Duo poses). Full-screen 320x240 guest display and a touch wheel on glass with Force Touch pressure buttons, Core Haptics ticks and a Taptic fallback; iPhone Duo keeps the hinge clear and splits screen/wheel across halves.",
+        "Native chrome: top-right Menu with Systems, Audio, Storage, Get More, Play, Gaming Extras, Updates; Alerts/sheets for confirmations; SF Symbols; SF Pro. Dynamic Type for host lists, never over the guest frame.",
+        "Back gesture = Menu; hardware keyboard W/A/S/D, arrows, Enter, Space, Backspace, Escape, H. CarPlay scene + Now Playing via MPNowPlayingInfoCenter. Idle timer disabled while awake so the guest idle screen stays visible.",
+        "Store builds (App Store) open with Rockbox and expose RepriseOS only after importing a reprise.bin; Store strings carry no Apple terms.",
+        "Owns: platform/ios/VpodIOS/*.swift, platform/ios/*.c/h, build.sh, test-*, README.md."
+      ]
+    },
+    "alpine-iridium": {
+      "title": "Alpine + Y2 Iridium — device-native surfaces",
+      "guidelines": [
+        "Y2 Iridium: Iridium owns the panel; vPod never paints a shell. Guest 320x240 frames fill the 480x360 panel; the physical capacitive wheel and 5 buttons are the only input; Quick Menu gesture is Menu+Select (Y2 also a 0.5 s Power hold); the guest's idle dim stays readable on the backlit panel while playing, hold/pause stays dark.",
+        "Host-facing surfaces on the device live in the Iridium Quick Menu rows (Get More, Power Off hand-off, Reborn GUI, USB debug) and the in-guest RepriseOS extensions (extension-manager, play-launcher, reprise-update); no mouse, touch or trackpad chrome exists or should be simulated. Hardware capabilities come from host-capabilities.json (FM radio optional, USB role, always-on battery passthrough).",
+        "Alpine armv7: standalone desktop-style host (same SDL2 window conventions as Linux, GTK-neutral), launcher /usr/bin/vpod-classic with .desktop entry, storage onboarding, Play shelf via --play, RepriseOS toggle; excluded Y2 extensions left out.",
+        "Y1/Y2 firmware stay self-installed only: no store variant, no folder-picker in the Play flow, card-root store is the default location, full USB/disk passthrough preserved.",
+        "Owns: platform/alpine-armv7/*, platform/iridium-y2/*. Coordination: the Iridium layer files (podium-*, /usr/bin/iridium-vpod, /data/iridium) are owned by the Y2 lane — send comms notes, never edit them from this wave."
+      ]
+    },
+    "y1": {
+      "title": "Y1 (Innioasis, MT6572) — port-author host",
+      "guidelines": [
+        "The Y1 target is the Iridium Linux layer on Y1 hardware: physical 8-pad capacitive wheel (1.8-degree firmware patch), no touch, no trackpad, no mouse, no power button (Menu+Play opens the Quick Menu), real FM tuner, disk-mode/USB passthrough, always-on battery passthrough, power-off host hand-off.",
+        "Its front-end is Iridium's selector plus the guest's own screen; vPod adds no painted chrome. Features that need a host app surface (Gaming Extras, Play shelf, Now Playing broker, self-update UI) must be delivered as in-guest RepriseOS extensions or Iridium menu rows, not as a desktop window.",
+        "The y1 branch belongs to its port author: never rewrite or push it. This wave's Y1 thread only audits and writes a gap note plus comms to the Y1 owner; shared host-capability work stays in the Iridium-layer lane.",
+        "Owns: nothing in this repo except comms notes and a status file under docs/ or comms/ named for the contract."
+      ]
+    },
+    "y2reborn": {
+      "title": "Y2 Reborn SDK — app-package host",
+      "guidelines": [
+        "Packaged as a Y2Reborn/Y2Linux application (org.y2reborn.app/v0): app card/tile, launch manifests iridium.app.json (Iridium SDK, FM/radio, USB passthrough) and reprise.app.json (RepriseOS SDK, extensions), plus vpod.application.json.",
+        "Launcher UI: --sdk iridium|reprise, --mode performance|accurate, --drive-scope sd-root|sd-folder|folder, --drive-location, --onboard storage ask (onboarding), --import-media, --print-env; splash then the guest's full-screen frames on the Y2 panel.",
+        "Input is the Y2 physical wheel + buttons (the wheel mapping helper vpod-y2reborn-input must ship with the package); USB ownership coordinates with podium-port via vpod-y2reborn-usb-hook. Shares the Y2Reborn media library; Reborn is an optional exclusive interface, not a vPod requirement.",
+        "Bespoke surface: app-tile art, launch splash, Y2 panel metrics, storage onboarding screens in the launcher, storage-choice persistence. No desktop window.",
+        "Owns: platform/y2reborn-sdk/* (manifests, launchers, tests, README)."
+      ]
+    }
+  },
+  "waves": [
+    {
+      "id": "wave-0",
+      "host": "contract",
+      "title": "Wave 0 — parity contract (this thread)",
+      "owns": [
+        "docs/PARITY-CONTRACT.md",
+        "docs/parity-contract.json",
+        "comms note that announces the contract",
+        "artifacts report + renders/PARITY-CONTRACT.md"
+      ],
+      "done": [
+        "Contract merged; JSON validates; every host column filled or explicitly wave-1."
+      ]
+    },
+    {
+      "id": "wave-1-macos",
+      "host": "macos",
+      "title": "Wave 1 — macOS (reference host)",
+      "owns": [
+        "platform/macos/Sources/VpodMac/*",
+        "platform/macos/test-*",
+        "platform/macos/README.md",
+        "platform/macos/parity-status.json"
+      ],
+      "done": [
+        "Volume closed loop verified end-to-end (or the shared runner defect is filed to the runner owner and the contract stays partial honestly).",
+        "Gaming Extras, Play no-GUI/exit, USB-debug default and Play shelf rows flipped to implemented with evidence.",
+        "test-macos-host.sh, test-bridge-memory.sh, test-drive-safety.sh, test-gaming-extras.sh PASS.",
+        "tools/parity/run --hosts macos reports no failed row without a filed cause."
+      ]
+    },
+    {
+      "id": "wave-1-windows",
+      "host": "windows",
+      "title": "Wave 1 — Windows",
+      "owns": [
+        "platform/windows/src/*",
+        "platform/windows/test-*.c",
+        "platform/windows/build.ps1",
+        "platform/windows/CMakeLists.txt",
+        "platform/windows/README.md",
+        "platform/windows/parity-status.json"
+      ],
+      "done": [
+        "Gaming Extras toggle/driver in the host (VPOD_GAMING_EXTRAS env, slot UI, gx.state read) + test.",
+        "SMTC Now Playing, sleep suppression, numeric install progress, Play no-GUI + exit return, RepriseOS homebrew catalog update state.",
+        "build.ps1 runs tools/check-bundle.py on the store and direct zips.",
+        "Docker MinGW build + portable tests PASS; no on-device claim without a Windows box."
+      ]
+    },
+    {
+      "id": "wave-1-linux",
+      "host": "linux",
+      "title": "Wave 1 — Linux desktop",
+      "owns": [
+        "platform/linux/vpod-host.c",
+        "platform/linux/vpod-install-ctl",
+        "platform/linux/Makefile",
+        "platform/linux/test-*",
+        "platform/linux/README.md",
+        "platform/linux/parity-status.json"
+      ],
+      "done": [
+        "Gaming Extras, MPRIS Now Playing, sleep inhibit, numeric install progress, Play no-GUI + exit return.",
+        "make -C platform/linux test PASS (with the calendar header fix noted in the parity run).",
+        "Store build runs tools/check-bundle.py."
+      ]
+    },
+    {
+      "id": "wave-1-android",
+      "host": "android",
+      "title": "Wave 1 — Android",
+      "owns": [
+        "platform/android/src/org/vpod/classic/*.java",
+        "platform/android/jni/*",
+        "platform/android/build.sh",
+        "platform/android/test/*",
+        "platform/android/README.md",
+        "platform/android/parity-status.json"
+      ],
+      "done": [
+        "Play no-GUI launch + auto-return on game exit; Gaming Extras sheet; install/download progress; Now Playing / MediaSession verified.",
+        "Volume closed loop verified or honestly partial; 5 javac tests + dual-ABI APK build + check-bundle PASS.",
+        "Before/after frames captured from a device or stated as unverified."
+      ]
+    },
+    {
+      "id": "wave-1-ios",
+      "host": "ios",
+      "title": "Wave 1 — iOS",
+      "owns": [
+        "platform/ios/VpodIOS/*.swift",
+        "platform/ios/*.c",
+        "platform/ios/*.h",
+        "platform/ios/build.sh",
+        "platform/ios/test-*",
+        "platform/ios/README.md",
+        "platform/ios/parity-status.json"
+      ],
+      "done": [
+        "Gaming Extras, Play no-GUI + exit return, install progress, homebrew update state, volume loop.",
+        "test-ios-model.sh + store bundle check PASS; device compile blocked on this Mac must be stated, simulator build PASS.",
+        "No simulator boot on this 8 GB Mac — keep parity in code and builds."
+      ]
+    },
+    {
+      "id": "wave-1-alpine-iridium",
+      "host": "alpine-iridium",
+      "title": "Wave 1 — Alpine / Y2 Iridium",
+      "owns": [
+        "platform/alpine-armv7/*",
+        "platform/iridium-y2/* (contract + capability files only)",
+        "platform/alpine-armv7/parity-status.json",
+        "platform/iridium-y2/parity-status.json"
+      ],
+      "done": [
+        "Rekindle the host-side wheel mapping test; fix or report the iridium-y2 hw-wheel-buttons failure.",
+        "Get More / Play / Gaming Extras on the device delivered only as in-guest extensions or Iridium rows; Alpine keeps the desktop host parity.",
+        "IRIDIUM-layer edits (podium-*, /usr/bin/iridium-vpod) go through the Y2 lane; no store variant invented for Y1/Y2.",
+        "Part of this thread stays excluded-by-hardware (touch/trackpad) with reasons in the status file."
+      ]
+    },
+    {
+      "id": "wave-1-y1",
+      "host": "y1",
+      "title": "Wave 1 — Y1 (audit only)",
+      "owns": [
+        "comms notes only; no edits to the y1 branch",
+        "handoff gap list for the Y1 port author"
+      ],
+      "done": [
+        "Every contract row for Y1 either verified by read-only review + comms or listed as a gap for the Y1 port author.",
+        "Nothing rewritten on the y1 branch; no Y1 hardware assumptions claimed."
+      ]
+    },
+    {
+      "id": "wave-1-y2reborn",
+      "host": "y2reborn",
+      "title": "Wave 1 — Y2 Reborn SDK",
+      "owns": [
+        "platform/y2reborn-sdk/*",
+        "platform/y2reborn-sdk/parity-status.json"
+      ],
+      "done": [
+        "Wheel mapping helper (vpod-y2reborn-input) shipped + tested; Play shelf / Get More / Gaming Extras either implemented as app-package screens or recorded as hardware-target exclusions.",
+        "test-y2reborn-sdk.sh PASS; USB hook mock tests PASS; no device claims without the Y2."
+      ]
+    }
+  ]
+}
