@@ -376,20 +376,27 @@ int pv_init(void) {
     g_page = calloc(1, PV_SIZE);
     if (!g_page) return -1;
 #else
-    /* Apple Silicon maps writable+executable memory only with MAP_JIT: a
-     * signed process without it gets EPERM and the whole page never installs
-     * ("loader: no paravirtual page"). Probed on this Mac 2027-01-01: the
-     * same mmap fails errno 13 without the flag and succeeds with it. */
-    int jit = 0;
-#ifdef __APPLE__
-    jit = MAP_JIT;
-#endif
+    /* The page prefers to live at the guest's own PV_BASE (Linux honours the
+     * hint, and stub code sits executable there), but the CPU model never
+     * requires it: the guest calls the stubs at the guest VA PV_BASE and the
+     * model enters them through pv_emulate(), with the shadow words reached
+     * through g_page. On Apple Silicon the low 4 GB of the address space is
+     * reserved for the process: a hint there is ignored, MAP_FIXED is
+     * refused, and a writable+executable page needs MAP_JIT, which always
+     * picks its own address (probed 2027-01-01: hint ignored, MAP_FIXED
+     * EINVAL/ENOMEM, W+X without MAP_JIT EPERM). So take the preferred page
+     * when the kernel grants it and fall back to a kernel-chosen one,
+     * executable where the platform allows it and plain writable otherwise. */
     void *p = mmap((void *)(uintptr_t)PV_BASE, PV_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC,
-                   MAP_PRIVATE | MAP_ANONYMOUS | jit, -1, 0);
-    if (p == MAP_FAILED) return -1;
-    if ((uintptr_t)p != PV_BASE) {                      /* the hint was not free: no paravirtualization */
-        munmap(p, PV_SIZE);
-        return -1;
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED || (uintptr_t)p != PV_BASE) {   /* hint refused or moved */
+        if (p != MAP_FAILED) munmap(p, PV_SIZE);
+        /* A writable page is enough on the fallback path: the stubs are
+         * entered through pv_emulate() and nothing jumps into the page. A
+         * MAP_JIT page would additionally need the pthread W^X toggle around
+         * every write (measured SIGBUS without it), so it is not used. */
+        p = mmap(NULL, PV_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) return -1;
     }
     g_page = p;
 #endif
