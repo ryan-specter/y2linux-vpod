@@ -129,6 +129,7 @@ static int g_in[2] = { -1, -1 };
 static struct runtime g_rt;
 static int g_wheel_sv[2] = { -1, -1 };
 static volatile int g_wheel_mask;
+static volatile int g_wheel_mode_writes;   /* test-mode writes on the fake bus */
 static pthread_t g_wheel_thread;
 
 static void advance_ms(long long ms) { g_fake_ms += ms; }
@@ -288,6 +289,7 @@ static void *wheel_controller_thread(void *arg)
             } else if (buf[i] == 5) {
                 if (i + 1 >= len)
                     break;       /* wait for the mode byte */
+                g_wheel_mode_writes++;
                 i += 2;          /* test-mode write: no response */
             } else {
                 i += 1;
@@ -778,6 +780,74 @@ static void test_wheel_one_packet_per_change(void)
     pad_lift();
     expect_guest("&", 1, "pad lift sends one release");
     printf("PASS: wheel one packet per pad change\n");
+}
+
+/* The fake controller counts test-mode writes on its own thread; give it a
+ * moment to read what the poll wrote. */
+static int wheel_mode_writes_settled(void)
+{
+    usleep(30000);
+    return g_wheel_mode_writes;
+}
+
+static void test_wheel_idle_keeps_test_mode(void)
+{
+    /* The kernel puts the controller back in normal mode when it resumes it,
+     * and normal mode hides the pad mask. A valid zero-mask frame while the
+     * pad source is idle must therefore re-assert test mode, at most once a
+     * second, so a session that spans a sleep keeps its touch surface. */
+    int before;
+    reset_state();
+    pad_enable();
+    wheel_pad_live = 0;             /* idle: the step keys carry the wheel */
+    g_wheel_mask = 0;
+    advance_ms(2000);
+    before = wheel_mode_writes_settled();
+    wheel_pad_poll(&g_rt);
+    if (wheel_mode_writes_settled() != before + 1) {
+        printf("FAIL: idle pad poll did not re-assert test mode\n");
+        exit(1);
+    }
+    advance_ms(100);
+    wheel_pad_poll(&g_rt);
+    if (wheel_mode_writes_settled() != before + 1) {
+        printf("FAIL: idle pad poll wrote test mode again within a second\n");
+        exit(1);
+    }
+    advance_ms(1100);
+    wheel_pad_poll(&g_rt);
+    if (wheel_mode_writes_settled() != before + 2) {
+        printf("FAIL: idle pad poll did not re-assert test mode a second later\n");
+        exit(1);
+    }
+    printf("PASS: idle pad poll re-asserts test mode once a second\n");
+}
+
+static void test_wheel_touch_fast_poll(void)
+{
+    /* A thumb that lands while the pad source is idle starts the 4 ms cadence
+     * at once. The idle probe scheduled the next read 250 ms out before this
+     * one saw the touch, so a move or lift inside that gap was read late or
+     * missed. */
+    char tmp[64];
+    reset_state();
+    pad_enable();
+    wheel_pad_live = 0;
+    g_wheel_mask = 0;
+    advance_ms(2000);
+    wheel_pad_poll(&g_rt);          /* idle probe: zero mask, next read 250 ms out */
+    drain_guest(tmp, sizeof tmp);
+
+    g_wheel_mask = 1 << 4;          /* a thumb lands while the probe sleeps */
+    advance_ms(250);                /* the probe's next read arrives */
+    wheel_pad_poll(&g_rt);
+    expect_guest_has('&', "idle touch starts a touch-down");
+
+    g_wheel_mask = 1 << 5;          /* the thumb moves one pad on */
+    advance_ms(4);
+    wheel_pad_poll(&g_rt);
+    expect_guest_has('@', "a move right after the touch is read on the 4 ms cadence");
+    printf("PASS: pad touch starts the 4 ms poll cadence\n");
 }
 
 static void test_unlocked_wake_and_delivery(void)
@@ -2195,6 +2265,8 @@ int main(void)
     test_locked_dark_button_wake();
     test_locked_dark_wheel_wakes_and_swallows();
     test_wheel_one_packet_per_change();
+    test_wheel_idle_keeps_test_mode();
+    test_wheel_touch_fast_poll();
     test_unlocked_wake_and_delivery();
     test_hold_blocks_lit_input();
     test_guest_hold_sync();

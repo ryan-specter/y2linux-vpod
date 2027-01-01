@@ -2844,6 +2844,11 @@ static void wheel_pad_poll(struct runtime *runtime)
         next_ms = now + WHEEL_PAD_IDLE_PROBE_MS;   /* slow touch wake only */
     int mask = iwp_mask(&wheel_pad);
     wheel_touch = mask > 0;
+    /* A finger on the ring starts the 4 ms cadence at once: the idle probe
+     * above scheduled the next read 250 ms out before this one saw the touch,
+     * and a lift or a fast slide inside that gap was read late or missed. */
+    if (mask > 0)
+        next_ms = now + 4;
     if (mask < 0) {
         if (wheel_pad_live) {
             wheel_pad_live = 0;
@@ -2852,20 +2857,28 @@ static void wheel_pad_poll(struct runtime *runtime)
         next_ms = now + 500;   /* do not hammer a stuck bus */
         return;
     }
+    /* The kernel puts the controller back to normal mode when it resumes it.
+     * With no finger down, re-assert test mode at once after a sleep and then
+     * once a second, so a session that spans one keeps its mask source. */
+    static long long mode_ms;
     if (mask == 0 && !wheel_pad_live) {
-        /* Probing after a key event: the controller answers, but no finger is
-         * down yet. Stay with the step keys until a touch arrives. */
+        /* Probing after a key event or while idle: the controller answers,
+         * but no finger is down yet. Stay with the step keys until a touch
+         * arrives, and re-assert test mode once a second on these valid
+         * zero-mask frames: after a kernel resume the controller is back in
+         * normal mode and hides the mask, so without this write the pad
+         * source could never come back live after an idle sleep. */
         mode_seen = 0;
+        if (now - mode_ms >= 1000) {
+            mode_ms = now;
+            iwp_test_mode(&wheel_pad);
+        }
         return;
     }
     if (!wheel_pad_live)
         logline("wheel: pad source live");
     wheel_pad_live = 1;
     wheel_pad_live_ms = now;
-    /* The kernel puts the controller back to normal mode when it resumes it.
-     * With no finger down, re-assert test mode at once after a sleep and then
-     * once a second, so a session that spans one keeps its mask source. */
-    static long long mode_ms;
     if (mask) {
         mode_seen = 1;
     } else if (!mode_seen || now - mode_ms >= 1000) {

@@ -1,0 +1,243 @@
+{
+  "schema": "org.vpod.parity-status/v1",
+  "host": "y1",
+  "label": "Y1 (Innioasis, MT6572, Nugget OS / Iridium layer)",
+  "contract": "docs/PARITY-CONTRACT.md (org.vpod.parity-contract/v1)",
+  "branch": "platform/y1, forked from the port author's y1 branch (864dc399)",
+  "updated": "2027-01-01",
+  "note": "Status vocabulary is the contract's. 'implemented' means shipped on this branch AND covered by a named check here; no Y1 device is attached to this Mac, so no row rests on a hardware run. Rows marked partial need the device, a shared-runner sync, or an in-guest surface that the y1 branch does not carry yet.",
+  "capabilities": [
+    {
+      "id": "C01",
+      "label": "Boot to guest frames",
+      "status": "implemented",
+      "reason": "runner-y1 boots the guest and the front end scales the guest's own 320x240 frame onto the 480x360 panel on the CPU path; ARMv7 static build + host presentation tests pass (no Y1 device run).",
+      "evidence": [
+        "firmware/poc/tests/test-emulator-ui.sh (Y1 profile)",
+        "firmware/poc/tests/test-emulator-hal.sh",
+        "tools/build-y1-nugget.sh"
+      ]
+    },
+    {
+      "id": "C02",
+      "label": "Click-wheel input (scroll + 5 buttons)",
+      "status": "implemented",
+      "reason": "8-pad capacitive wheel mapped to the shared key bytes (scroll rows + the 5 buttons); the ring geometry is tested for the Y1 profile and the VPOD-54/80 poll fixes (idle test-mode re-assert, 4 ms touch cadence) are applied with tests.",
+      "evidence": [
+        "firmware/poc/iridium-wheel-pad.h",
+        "firmware/poc/tests/test-wheel-pad.sh (8-pad geometry)",
+        "firmware/poc/tests/test-y1-host.sh",
+        "firmware/poc/tests/test-emulator-hal.sh (idle test-mode, fast poll)"
+      ]
+    },
+    {
+      "id": "C03",
+      "label": "Performance / Accurate emulation mode",
+      "status": "partial",
+      "reason": "The runner honours VPOD_EMU_MODE=performance|accurate, but the Y1 launcher has no mode file or menu row to pick it; default is performance.",
+      "evidence": [
+        "firmware/runner/cpu.c",
+        "firmware/devices/y1_nugget/vpod"
+      ]
+    },
+    {
+      "id": "C04",
+      "label": "Hold switch",
+      "status": "implemented",
+      "reason": "Physical hold is the Y1's own switch: the front end mirrors the guest hold state on the contract bytes L/U/H and gates every host gesture while held; tested on the host.",
+      "evidence": [
+        "firmware/poc/podium-emulator.c",
+        "firmware/poc/tests/test-emulator-hal.sh"
+      ]
+    },
+    {
+      "id": "C05",
+      "label": "High frame rate (fps gate)",
+      "status": "partial",
+      "reason": "Needs a Y1 device on the MT6572 to measure; only the host-side scaler path is tested.",
+      "evidence": [
+        "firmware/poc/tests/test-emulator-ui.sh"
+      ]
+    },
+    {
+      "id": "C06",
+      "label": "Save states",
+      "status": "missing",
+      "reason": "No runner save/restore on the y1 branch; VPOD-100's runner state save/load is on master and not synced to y1 (sync requested from the Y1 port author).",
+      "evidence": []
+    },
+    {
+      "id": "C07",
+      "label": "Pause",
+      "status": "missing",
+      "reason": "No pause control on the y1 branch; host side is a shared-runner feature (same sync request as C06).",
+      "evidence": []
+    },
+    {
+      "id": "C08",
+      "label": "Rewind",
+      "status": "missing",
+      "reason": "No rewind ring on the y1 branch; shared-runner feature (same sync request as C06).",
+      "evidence": []
+    },
+    {
+      "id": "C09",
+      "label": "Gaming Extras toggle",
+      "status": "missing",
+      "reason": "No Gaming Extras surface on the y1 branch; depends on the shared runner sync above.",
+      "evidence": []
+    },
+    {
+      "id": "C10",
+      "label": "Get More combined catalog",
+      "status": "partial",
+      "reason": "In-guest RepriseOS extension manager only (extension-manager.rvx in the guest payload); the Y1 front end has no host-side combined catalog.",
+      "evidence": [
+        "firmware/guest/classic-2.0.5/extensions/extension-manager.rvx"
+      ]
+    },
+    {
+      "id": "C11",
+      "label": "RepriseOS homebrew catalog updates",
+      "status": "partial",
+      "reason": "In-guest extension manager and reprise-update.rvx only; no host update row or version state.",
+      "evidence": [
+        "firmware/guest/classic-2.0.5/extensions/reprise-update.rvx"
+      ]
+    },
+    {
+      "id": "C12",
+      "label": "Downloads and install progress",
+      "status": "missing",
+      "reason": "No host progress surface on the y1 branch; the in-guest installer's own screens are the only feedback.",
+      "evidence": []
+    },
+    {
+      "id": "C13",
+      "label": "vPod Play shelf",
+      "status": "missing",
+      "reason": "No Play shelf and no play-launcher.rvx in the y1 branch's guest payload or extension set.",
+      "evidence": []
+    },
+    {
+      "id": "C14",
+      "label": "vPod Play no-GUI launch + exit to menu",
+      "status": "missing",
+      "reason": "No Play flow on the y1 branch.",
+      "evidence": []
+    },
+    {
+      "id": "C15",
+      "label": "USB-debug default ON in Play",
+      "status": "missing",
+      "reason": "No Play flow on the y1 branch to seed the usb-debug setting for.",
+      "evidence": []
+    },
+    {
+      "id": "C16",
+      "label": "Store-variant rules",
+      "status": "excluded-by-hardware",
+      "reason": "Y1 is a self-installed firmware target with no app store; the store-variant rules do not apply (card-root store, no folder choice).",
+      "evidence": [
+        "firmware/devices/y1_nugget/device.h"
+      ]
+    },
+    {
+      "id": "C17",
+      "label": "Now Playing / media keys",
+      "status": "excluded-by-hardware",
+      "reason": "Y1 is a dedicated player with no OS media session, lock screen or media keys; the guest's own Now Playing screen is the only media surface.",
+      "evidence": []
+    },
+    {
+      "id": "C18",
+      "label": "Volume",
+      "status": "partial",
+      "reason": "No device volume keys on the Y1 (IR_DEV_HAS_VOLUME_KEYS 0): volume is set in-guest and the Y1 host short-circuits its own gain so the runner's guest attenuation is the only stage; closed loop not measured on a Y1 device.",
+      "evidence": [
+        "firmware/poc/podium-emulator.c",
+        "firmware/runner/dev_i2s.c"
+      ]
+    },
+    {
+      "id": "C19",
+      "label": "Idle screen",
+      "status": "implemented",
+      "reason": "The guest's own idle dim/frame stays on the panel while playing, the front end keeps the last frame and its wake/timeout rules are covered by the HAL test.",
+      "evidence": [
+        "firmware/poc/tests/test-emulator-hal.sh"
+      ]
+    },
+    {
+      "id": "C20",
+      "label": "Storage location",
+      "status": "implemented",
+      "reason": "Card-root store is the default and only location (IR_DEV_FOLDER_DISK_ONLY): the launcher creates the vPod disk folder on the card and exports it as the drive; no folder picker by design.",
+      "evidence": [
+        "firmware/devices/y1_nugget/vpod",
+        "firmware/poc/tests/test-y1-host.sh"
+      ]
+    },
+    {
+      "id": "C21",
+      "label": "Battery passthrough",
+      "status": "implemented",
+      "reason": "Always-on hardware passthrough from the battery and USB power supplies; the battery map (finish / full_latched -> Charged 100 %) is covered by the HAL test.",
+      "evidence": [
+        "firmware/devices/y1_nugget/device.h",
+        "firmware/poc/tests/test-emulator-hal.sh"
+      ]
+    },
+    {
+      "id": "C22",
+      "label": "Self-update",
+      "status": "partial",
+      "reason": "In-guest reprise-update.rvx only; no host-side updater on the y1 branch.",
+      "evidence": [
+        "firmware/guest/classic-2.0.5/extensions/reprise-update.rvx"
+      ]
+    },
+    {
+      "id": "C23",
+      "label": "Fork backups",
+      "status": "partial",
+      "reason": "Fork folders are device-owned on the card; no host backup guard on the y1 branch.",
+      "evidence": []
+    },
+    {
+      "id": "C24",
+      "label": "USB import / USB role",
+      "status": "implemented",
+      "reason": "USB mass-storage passthrough stays as shipped: raw-gadget on musb-hdrc.1.auto (IR_DEV_HAS_RAW_GADGET 1) with the launcher recovering the node; the device appears as an iPod to a host.",
+      "evidence": [
+        "firmware/devices/y1_nugget/vpod",
+        "firmware/poc/tests/test-y1-host.sh"
+      ]
+    },
+    {
+      "id": "C25",
+      "label": "Trackpad wheel + haptics (macOS)",
+      "status": "excluded-by-hardware",
+      "reason": "Y1 has no trackpad; the physical capacitive wheel (C27) is the input.",
+      "evidence": []
+    },
+    {
+      "id": "C26",
+      "label": "Touch wheel (Android/iOS)",
+      "status": "excluded-by-hardware",
+      "reason": "Y1 has no touchscreen; the physical capacitive wheel (C27) is the input.",
+      "evidence": []
+    },
+    {
+      "id": "C27",
+      "label": "Tactile wheel (Y1/Y2 hardware)",
+      "status": "implemented",
+      "reason": "8-pad capacitive ring read from /proc/y1_wheel_pads: geometry (pad 2 at 12 o'clock, 16 positions, 8 rows a turn), the follower and the contract key bytes are covered by the wheel-pad and Y1 host tests.",
+      "evidence": [
+        "firmware/poc/iridium-wheel-pad.h",
+        "firmware/poc/tests/test-wheel-pad.sh",
+        "firmware/poc/tests/test-y1-host.sh"
+      ]
+    }
+  ]
+}

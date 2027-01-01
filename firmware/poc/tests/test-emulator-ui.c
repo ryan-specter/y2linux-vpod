@@ -19,6 +19,28 @@ int iridium_gpu_present_xrgb_native(struct iridium_gpu *g, const uint32_t *p, in
 { (void)g; (void)p; (void)w; (void)h; return -1; }
 void iridium_gpu_close(struct iridium_gpu *g) { (void)g; }
 
+/* Optional frame evidence: VPOD_UI_FRAME_DIR names a folder to write the
+ * presented 480x360 pixels into as binary PPM (P6) files. */
+static void dump_frame(const char *name, const uint32_t *px)
+{
+    const char *dir = getenv("VPOD_UI_FRAME_DIR");
+    if (!dir || !*dir)
+        return;
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s.ppm", dir, name);
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        return;
+    fprintf(f, "P6\n%d %d\n255\n", 480, 360);
+    for (int i = 0; i < 480 * 360; i++) {
+        unsigned char rgb[3] = { (unsigned char)(px[i] >> 16),
+                                 (unsigned char)(px[i] >> 8),
+                                 (unsigned char)(px[i]) };
+        fwrite(rgb, 1, 3, f);
+    }
+    fclose(f);
+}
+
 int main(void)
 {
     static struct panel p;
@@ -54,6 +76,7 @@ int main(void)
         printf("test-emulator-ui: FAIL (boot UI nonblack=%d white=%d)\n", nonblack, white);
         return 1;
     }
+    dump_frame("boot-screen", px);
 
     /* A guest frame after the UI must still scale with valid, unpoisoned
      * tables: dark left half, bright right half as in test-scale-columns.
@@ -76,6 +99,7 @@ int main(void)
         printf("test-emulator-ui: FAIL (guest frame after UI has %d bad columns)\n", bad);
         return 1;
     }
+    dump_frame("guest-frame-scaled", px);
 
     /* Scalar path parity: enhance off uses plain bilinear, enhance on the
      * sharpened Catmull-Rom path, so their outputs must differ. */
