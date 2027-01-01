@@ -4,6 +4,7 @@
 
 import Cocoa
 import CoreGraphics
+import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     var window: SimulatorWindow!
@@ -713,17 +714,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             for (kind, title) in [("clickwheel", "Click-wheel Games"), ("game", "Games"), ("app", "Apps"), ("extension", "Extensions")] {
                 let sub = NSMenu(title: title)
                 for row in rows where row[0] == kind {
-                    let item = NSMenuItem(title: "\(row[2])  \(row[3])", action: #selector(self.getMoreChosen(_:)), keyEquivalent: "")
+                    let item = NSMenuItem(title: self.getMoreTitle(row), action: #selector(self.getMoreChosen(_:)), keyEquivalent: "")
                     item.target = self
                     item.representedObject = row
-                    item.state = row[5] == "installed" ? .on : .off
+                    item.state = (row[5] == "installed" || row[5] == "update") ? .on : .off
                     sub.addItem(item)
+                }
+                // The Games submenu also installs a local unencrypted zip or
+                // .ipg game bundle, beside the RepriseOS homebrew games.
+                if kind == "game" {
+                    if !sub.items.isEmpty { sub.addItem(.separator()) }
+                    let pick = NSMenuItem(title: "Install from File…", action: #selector(self.getMoreInstallFromFile(_:)), keyEquivalent: "")
+                    pick.target = self
+                    sub.addItem(pick)
                 }
                 guard !sub.items.isEmpty else { continue }
                 menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = sub
             }
             menu.popUp(positioning: nil, at: NSPoint(x: self.topBar.getMoreBtn.frame.midX, y: self.topBar.bounds.minY), in: self.topBar)
         }
+    }
+
+    private func getMoreTitle(_ row: [String]) -> String {
+        var title = "\(row[2])  \(row[3])"
+        switch row[5] {
+        case "update": title += "  — Update"
+        case "staged": title += "  — Restart needed"
+        default: break
+        }
+        return title
     }
 
     @objc private func getMoreChosen(_ sender: NSMenuItem) {
@@ -741,6 +760,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         alert.beginSheetModal(for: window) { [weak self] reply in
             guard reply == .alertFirstButtonReturn else { return }
             self?.runGetMoreChange(row: row, remove: remove)
+        }
+    }
+
+    /// Games > Install from File…: pick an unencrypted zip or .ipg game
+    /// bundle, check it the way the RepriseOS installer accepts homebrew,
+    /// ask, then stage it and restart into it.
+    @objc private func getMoreInstallFromFile(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.title = "Install a Game from a File"
+        panel.prompt = "Choose"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        var types: [UTType] = [.zip]
+        if let ipg = UTType(filenameExtension: "ipg") { types.append(ipg) }
+        panel.allowedContentTypes = types
+        panel.beginSheetModal(for: window) { [weak self] reply in
+            guard reply == .OK, let url = panel.url else { return }
+            self?.inspectAndAskLocalGame(url)
+        }
+    }
+
+    private func inspectAndAskLocalGame(_ url: URL) {
+        topBar.systemBtn.title = "Checking \(url.lastPathComponent)…"
+        bridge.inspectLocalGame(path: url.path) { [weak self] info, why in
+            guard let self else { return }
+            self.updateTopBar()
+            guard let info, info.count >= 3 else {
+                self.showGetMoreAlert("Could not install \(url.lastPathComponent)",
+                                      why ?? "That file is not a zip or .ipg game bundle.")
+                return
+            }
+            let kind = info[0], name = info[2]
+            let notice = RestartNotice(kind: RestartNoticeKind(catalogKind: kind, remove: false),
+                                       subjects: [name], phase: .before)
+            let alert = NSAlert()
+            alert.messageText = notice.beforeTitle()
+            alert.informativeText = notice.beforeBody()
+            alert.addButton(withTitle: notice.beforeConfirmButton())
+            alert.addButton(withTitle: "Not Now")
+            alert.beginSheetModal(for: self.window) { [weak self] reply in
+                guard reply == .alertFirstButtonReturn else { return }
+                self?.runLocalGameInstall(url: url, kind: kind, name: name)
+            }
+        }
+    }
+
+    private func runLocalGameInstall(url: URL, kind: String, name: String) {
+        topBar.systemBtn.title = "Installing \(name)…"
+        bridge.installLocalGame(path: url.path, kind: kind, name: name) { [weak self] res in
+            guard let self else { return }
+            if res.ok {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6.5) { [weak self] in
+                    self?.updateTopBar()
+                }
+            } else {
+                self.updateTopBar()
+                let why = res.message.replacingOccurrences(of: "error\t", with: "")
+                self.showGetMoreAlert("Could not install \(name)", why)
+            }
         }
     }
 

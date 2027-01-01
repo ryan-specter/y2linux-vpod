@@ -1269,7 +1269,7 @@ EM_JS(int, vpod_web_poll_keys, (char *buf, int max), {
  * page can show emulation speed without the worker answering messages while
  * the guest loop runs. */
 EM_JS(void, vpod_web_beat, (uint64_t guest_us, uint64_t wall_ms), {
-    var post = typeof postMessage === "function" ? postMessage : (self && self.postMessage ? self.postMessage.bind(self) : null);
+    var post = typeof postMessage === "function" ? postMessage : (globalThis && globalThis.postMessage ? globalThis.postMessage.bind(globalThis) : null);
     if (post) post({ type: "beat", guest_us: guest_us, wall_ms: wall_ms });
 });
 #endif

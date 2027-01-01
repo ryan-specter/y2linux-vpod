@@ -1168,6 +1168,40 @@ final class RunnerBridge {
         }
     }
 
+    /// Check a local zip or .ipg game bundle before asking: returns the
+    /// bundle's kind, id and name, or nil with the reason it was refused.
+    func inspectLocalGame(path: String, completion: @escaping ([String]?, String?) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let res = self.runDriveCtlSync(["--inspect-file", path], helper: "vpod-install-ctl")
+            DispatchQueue.main.async {
+                let cols = res.message.split(separator: "\n").first?
+                    .split(separator: "\t", omittingEmptySubsequences: false).map(String.init) ?? []
+                if res.ok, cols.count >= 4, cols[0] == "ok" {
+                    completion([cols[1], cols[2], cols[3]], nil)
+                } else {
+                    completion(nil, res.message.replacingOccurrences(of: "error\t", with: ""))
+                }
+            }
+        }
+    }
+
+    /// Stage a local zip or .ipg game bundle, apply it with the guest
+    /// stopped and restart, under the restart-notice contract.
+    func installLocalGame(path: String, kind: String, name: String,
+                          completion: @escaping (HelperResult) -> Void) {
+        let noticeKind = RestartNoticeKind(catalogKind: kind, remove: false)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let res = self.runDriveCtlSync(["--install-file", path], helper: "vpod-install-ctl")
+            DispatchQueue.main.async {
+                if res.ok {
+                    self.applyStagedAndRestart(kind: noticeKind, subjects: [name], completion: completion)
+                } else { completion(res) }
+            }
+        }
+    }
+
     /// Keep only the newest frame waiting for the main thread. A busy main
     /// loop then drops stale frames instead of building input/frame lag.
     private func enqueueFrame(_ image: CGImage, token: UInt64) {

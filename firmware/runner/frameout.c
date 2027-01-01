@@ -41,7 +41,7 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 EM_JS(void, vpod_web_post_frame, (const void *ptr, int w, int h), {
-    var post = typeof postMessage === "function" ? postMessage : (self && self.postMessage ? self.postMessage.bind(self) : null);
+    var post = typeof postMessage === "function" ? postMessage : (globalThis && globalThis.postMessage ? globalThis.postMessage.bind(globalThis) : null);
     if (!post) return;
     var bytes = w * h * 2;
     var view = new Uint8Array(HEAPU8.buffer, ptr, bytes);
@@ -50,7 +50,7 @@ EM_JS(void, vpod_web_post_frame, (const void *ptr, int w, int h), {
     post({ type: "frame", w: w, h: h, pixels: copy.buffer }, [copy.buffer]);
 });
 EM_JS(void, vpod_web_post_event, (uint32_t kind, uint32_t value), {
-    var post = typeof postMessage === "function" ? postMessage : (self && self.postMessage ? self.postMessage.bind(self) : null);
+    var post = typeof postMessage === "function" ? postMessage : (globalThis && globalThis.postMessage ? globalThis.postMessage.bind(globalThis) : null);
     if (post) post({ type: "event", kind: kind, value: value });
 });
 #endif
