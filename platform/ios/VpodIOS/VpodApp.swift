@@ -703,8 +703,13 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
                 input.mode = m; defaults.set(m.rawValue, forKey: "mode"); boot()
             }
         })
+        var getMore: [UIMenuElement] = []
+        if input.system == .repriseOS && !input.rawFirmware && session.firmware("reprise.bin") != nil {
+            getMore.append(item("Get More…", "plus.circle") { [unowned self] in openGetMore() })
+        }
         return [
             UIMenu(title: "System", image: UIImage(systemName: "ipod"), children: systemMenu),
+            UIMenu(title: "Get More", image: UIImage(systemName: "square.grid.2x2"), children: getMore),
             UIMenu(title: "Import Music", image: UIImage(systemName: "music.note"), children: [
                 item("From Files", "folder") { [unowned self] in pick([.audio, .mpeg4Movie, .folder], firmware: false) },
                 item("From Music Library", "music.note.list") { [unowned self] in pickLibrary() },
@@ -731,6 +736,19 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
                 item("Install Firmware Files") { [unowned self] in pick([.data], firmware: true) },
             ]),
         ]
+    }
+
+    private var getMore: VpodGetMoreController?
+
+    /// Get More: the catalog groups (Click-wheel Games, Games, Apps,
+    /// Extensions), Games > Install from File…, and installs under the
+    /// restart-notice contract.
+    private func openGetMore() {
+        let more = VpodGetMoreController(session: session, drive: session.drive) { [unowned self] in
+            self.boot()
+        }
+        getMore = more
+        more.present(from: self)
     }
 
     private func alert(_ title: String, _ text: String) {

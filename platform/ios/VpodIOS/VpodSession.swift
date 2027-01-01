@@ -176,6 +176,16 @@ final class VpodSession {
         }
     }
 
+    /// Stop the guest so a host install (Get More) can write the drive; the
+    /// caller starts it again with start(...) when the files are in place.
+    func stopForInstall(_ done: @escaping (Bool) -> Void) {
+        work.async { [self] in
+            let ok = stopRunner()
+            if ok { running = false }
+            DispatchQueue.main.async { done(ok) }
+        }
+    }
+
     private var pumpDone: DispatchSemaphore?
 
     private func status(_ s: String, _ gen: Int) {
