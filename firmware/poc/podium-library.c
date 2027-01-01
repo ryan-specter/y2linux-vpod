@@ -51,6 +51,11 @@
  *
  * Usage: podium-library [--force] [--ingest DIR] [--views DIR] [--beside DIR]
  *            [--in-place] [--state FILE] DISK_DIR MANIFEST ROOT...
+ *        podium-library --store LOCATION
+ * --store makes vPod's own folder in LOCATION (vpod-store.h) and prints the
+ * path of its drive. Given that drive as DISK_DIR, this program also lists
+ * the media elsewhere in LOCATION, which it only reads, writes its manifest
+ * beside the drive and ignores roots, --ingest and --views outside the store.
  * --in-place and --state are accepted for the library service, whose older
  * callers pass them: scanning is always in place, and the manifest's .sig
  * file is already the persistent state. Exit status: 0 built or unchanged,
@@ -69,6 +74,12 @@
 #include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
+/* A build that copies this file alone has no store support. */
+#if defined(__has_include)
+#if __has_include("../runner/vpod-store.h")
+#include "../runner/vpod-store.h"
+#endif
+#endif
 
 #define MAX_TRACKS 20000
 #define TEXT_MAX 256              /* bytes of UTF-8 kept per tag */
@@ -94,7 +105,11 @@ struct track {
     const char *type_text;        /* the type name the iPod shows */
     int cover;                    /* the file carries a picture */
     uint32_t place;               /* where it stood in the library before (keep_places) */
+    const char *shared;           /* media outside a store: the real file; `path` is where the guest sees it */
 };
+
+/* The host file that holds track t's bytes. */
+#define TRACK_FILE(t) ((t)->shared ? (t)->shared : (t)->path)
 
 static struct track *tracks;
 static int n_tracks;
@@ -104,6 +119,10 @@ static const char *beside;        /* --beside: the folder for what a running iPo
 static int keep_yt_originals = 1; /* 0 after --no-yt-originals: no hidden copy of Music/YTMusic */
 static char made[8][64];          /* and its files so far, in the order the iPod has to write them */
 static int n_made;
+#ifdef VPOD_STORE_H
+static char store_loc[STORE_PATH];        /* the location around a store's drive, "" otherwise */
+static char store_disk[STORE_PATH], store_list[STORE_PATH];
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
@@ -465,7 +484,11 @@ static void walk(const char *dir, uint32_t media, int depth)
         char p[1024];
         struct stat st;
         if (snprintf(p, sizeof(p), "%s/%s", dir, e->d_name) >= (int)sizeof(p)) continue;
+#ifdef VPOD_STORE_H
+        if (store_loc[0] ? store_lstat(p, &st) : stat(p, &st)) continue;
+#else
         if (stat(p, &st)) continue;
+#endif
         if (S_ISDIR(st.st_mode)) walk(p, media, depth + 1);
         else if (S_ISREG(st.st_mode) && st.st_size > 0)
             add_file(p, e->d_name, (uint32_t)st.st_size, media);
@@ -473,10 +496,12 @@ static void walk(const char *dir, uint32_t media, int depth)
     closedir(d);
 }
 
-/* Order tracks by path so the iPod names stay stable between rebuilds. */
+/* Order tracks by path so the iPod names stay stable between rebuilds. Case
+ * is ignored, as on the card: a location from the database, whose ending
+ * track_location() lowers, finds its file. */
 static int by_path(const void *a, const void *b)
 {
-    return strcmp(((const struct track *)a)->path, ((const struct track *)b)->path);
+    return strcasecmp(((const struct track *)a)->path, ((const struct track *)b)->path);
 }
 
 /* ------------------------------------------------------------------ */
@@ -715,7 +740,7 @@ static int write_views(const char *dir)
         path_component(album, sizeof album, t->album[0] ? t->album : "Unknown Album", "Unknown Album");
         path_component(genre, sizeof genre, t->genre[0] ? t->genre : "Unknown Genre", "Unknown Genre");
         path_component(title, sizeof title, t->title, "Track");
-        if (!realpath(t->path, target)) continue;
+        if (!realpath(TRACK_FILE(t), target)) continue;
         snprintf(path, sizeof path, "%s/Artists/%s/%s", dir, artist, album);
         if (make_dirs(path)) return -1;
         if (put_link(path, nn, title, t->ext, i + 1, target)) made++;
@@ -786,7 +811,7 @@ static int ingest(const char *dir, const char *dest)
         if (e->d_name[0] == '.' || !supported(e->d_name)) continue;
         if (snprintf(src, sizeof src, "%s/%s", dir, e->d_name) >= (int)sizeof src) continue;
         if (snprintf(dst, sizeof dst, "%s/%s", dest, e->d_name) >= (int)sizeof dst) continue;
-        if (access(dst, F_OK) == 0)
+        while (access(dst, F_OK) == 0)              /* "1-name" may be taken too */
             snprintf(dst, sizeof dst, "%s/%u-%s", dest, (unsigned)++clash, e->d_name);
         if (rename(src, dst) == 0 ||
             (errno == EXDEV && copy_file(src, dst) == 0 && unlink(src) == 0))
@@ -813,10 +838,10 @@ static void track_location(int i, const struct track *t, const char *disk,
         colon[o] = 0;
     } else
         ipod_name(i, t, colon, cn, slash, sn);
-    /* The iPod's film check wants ".m4v" or ".mp4" and does not lower every
-     * letter of a longer path, so FILM.MP4 never started. A FAT or HFS+ card
-     * finds the file under either spelling. */
-    char *dot = t->media == MEDIA_MOVIE ? strrchr(colon, '.') : NULL;
+    /* The iPod's type check wants ".m4v", ".mp3" and so on and does not lower
+     * every letter of a longer path, so FILM.MP4 and SONG.MP3 never started.
+     * A FAT or HFS+ card finds the file under either spelling. */
+    char *dot = strrchr(colon, '.');
     for (; dot && *dot; dot++)
         if (*dot >= 'A' && *dot <= 'Z') *dot += 'a' - 'A';
 }
@@ -1566,6 +1591,79 @@ static int load_vpod_name(const char *disk)
     return 0;
 }
 
+/* Give a freshly made drive the identity files a properly synced iPod has:
+ * Device/SysInfo and SysInfoExtended (model, serial, FireWire GUID) and
+ * iTunes/iTunesPrefs with disk use enabled (byte 0x1F), so Finder, Music,
+ * iTunes, Apple Devices and libgpod see an iPod and keep it mounted. Never
+ * replaces a file that is already there and not empty. */
+static int ensure_drive_identity(const char *disk, const char *guid_hex)
+{
+    char dir[1200], path[1300];
+    uint8_t g[8];
+    int have_guid = (guid_hex && guid_from_text(guid_hex, g)) || read_device_guid(disk, g);
+    snprintf(dir, sizeof dir, "%s/iPod_Control", disk);
+    (void)mkdir(dir, 0700);
+    snprintf(dir, sizeof dir, "%s/iPod_Control/Device", disk);
+    (void)mkdir(dir, 0700);
+    snprintf(dir, sizeof dir, "%s/iPod_Control/iTunes", disk);
+    (void)mkdir(dir, 0700);
+
+    snprintf(path, sizeof path, "%s/iPod_Control/iTunes/iTunesPrefs", disk);
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size < 32) {
+        uint8_t prefs[128] = { 0 };
+        memcpy(prefs, "frpd", 4);
+        prefs[0x1f] = 1;                            /* Enable Disk Use */
+        if (replace_file(path, prefs, sizeof prefs) != 0) return -1;
+    }
+    if (!have_guid) return 0;
+    char guid[17], serial[16];
+    snprintf(guid, sizeof guid, "%02X%02X%02X%02X%02X%02X%02X%02X",
+             g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7]);
+    snprintf(serial, sizeof serial, "VP%02X%02X%02X%02X%X", g[4], g[5], g[6], g[7], g[3] & 0xf);
+    snprintf(path, sizeof path, "%s/iPod_Control/Device/SysInfo", disk);
+    if (stat(path, &st) != 0 || st.st_size == 0) {
+        char text[768];
+        int n = snprintf(text, sizeof text,
+            "BoardHwName: iPod P39\n"
+            "pszSerialNumber: %s\n"
+            "ModelNumStr: xB565\n"
+            "FireWireGuid: 0x%s\n"
+            "BoardHwSwInterfaceRev: 0x00130100 (2.0.5)\n"
+            "policyFlags: 0x00000001\n"
+            "visibleBuildID: 2.0.5\n"
+            "FireWireVersion: 1.62\n"
+            "FamilyID: 11\n"
+            "UpdaterFamilyID: 38\n"
+            "ModelFamily: iPod Classic\n"
+            "Generation: 6.5th Gen\n"
+            "Capacity: 120GB\n"
+            "Color: Black\n"
+            "USBProductID: 0x1261\n", serial, guid);
+        if (n <= 0 || n >= (int)sizeof text || replace_file(path, text, (size_t)n) != 0) return -1;
+    }
+    snprintf(path, sizeof path, "%s/iPod_Control/Device/SysInfoExtended", disk);
+    if (stat(path, &st) != 0 || st.st_size == 0) {
+        char plist[1400];
+        int n = snprintf(plist, sizeof plist,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\">\n<dict>\n"
+            "\t<key>FireWireGUID</key>\n\t<string>%s</string>\n"
+            "\t<key>SerialNumber</key>\n\t<string>%s</string>\n"
+            "\t<key>FamilyID</key>\n\t<integer>11</integer>\n"
+            "\t<key>UpdaterFamilyID</key>\n\t<integer>38</integer>\n"
+            "\t<key>BuildID</key>\n\t<integer>33882112</integer>\n"
+            "\t<key>VisibleBuildID</key>\n\t<string>2.0.5</string>\n"
+            "\t<key>DBVersion</key>\n\t<integer>48</integer>\n"
+            "\t<key>ProductType</key>\n\t<string>iPod Classic</string>\n"
+            "\t<key>VolumeFormat</key>\n\t<string>FAT32</string>\n"
+            "</dict>\n</plist>\n", guid, serial);
+        if (n <= 0 || n >= (int)sizeof plist || replace_file(path, plist, (size_t)n) != 0) return -1;
+    }
+    return 0;
+}
+
 /* Write the database and the manifest atomically (temporary file + rename).
  * With the iPod's GUID (guid_hex, else the card's SysInfo) the database is
  * signed for it, as version 0x30: without that a Classic shows "No Music" and
@@ -1622,6 +1720,7 @@ static int write_outputs(const char *disk, const char *manifest, const char *gui
     rec_end(&b, db);
     (void)artwork_apply(disk, b.p, b.n, 1);
     (void)playlists_apply(disk, &b.p, &b.n);
+    if (!beside) (void)ensure_drive_identity(disk, guid_hex);
     if ((guid_hex && guid_from_text(guid_hex, guid)) || read_device_guid(disk, guid)) {
         b.p[db + 0x10] = 0x30;
         hash58_sign(b.p + db, b.n - db, guid);
@@ -1645,7 +1744,7 @@ static int write_outputs(const char *disk, const char *manifest, const char *gui
     if (!(mf = fopen(tmp, "w"))) { perror("podium-library: manifest"); return -1; }
     for (int i = 0; i < n_tracks; i++) {
         track_location(i, &tracks[i], disk, dlen, colon, sizeof(colon), slash, sizeof(slash));
-        fprintf(mf, "%s\t%s\n", slash, tracks[i].path);
+        fprintf(mf, "%s\t%s\n", slash, TRACK_FILE(&tracks[i]));
     }
     if (fclose(mf) || rename(tmp, manifest)) { perror("podium-library: manifest"); return -1; }
     if (named && !beside)
@@ -1687,6 +1786,60 @@ static void sig_walk(const char *dir, int depth)
     }
     closedir(d);
 }
+
+#ifdef VPOD_STORE_H
+/* 1 when a media file from outside the store belongs to the music library.
+ * On an iPod volume a computer synced, its native database already lists the
+ * music; game sounds and voice memos are files of the drive, not songs. */
+static int shared_library_path(const char *vol)
+{
+    if (store_loc[0] && store_native_ipod(store_loc)) {
+        if (!strncasecmp(vol, "iPod_Control/Music/", 19)) return 1;
+        if (!strncasecmp(vol, "iPod_Control/", 13) || !strncasecmp(vol, "Reprise/", 8) ||
+            !strncasecmp(vol, "Recordings/", 11)) return 0;
+        return 1;
+    }
+    if (!strncasecmp(vol, "Reprise/", 8) || !strncasecmp(vol, "Shared/Reprise/", 15) ||
+        !strncasecmp(vol, "Recordings/", 11)) return 0;
+    return 1;
+}
+
+/* Fold one media file from outside the store into the signature. */
+static void shared_sig(void *ctx, const char *host, const char *vol, const struct stat *st)
+{
+    (void)ctx;
+    if (!shared_library_path(vol) || !supported(host)) return;
+    sig_mix(host, strlen(host));
+    sig_mix(&st->st_size, sizeof(st->st_size));
+    sig_mix(&st->st_mtime, sizeof(st->st_mtime));
+}
+
+/* Add one media file from outside the store at the place where vdisk.c
+ * shows it. A file of the drive itself keeps that place. */
+static void shared_add(void *ctx, const char *host, const char *vol, const struct stat *st)
+{
+    char at[STORE_PATH];
+    struct stat own;
+    (void)ctx;
+    if (!shared_library_path(vol) || !supported(host)) return;
+    if (store_join(at, sizeof at, store_disk, vol) || lstat(at, &own) == 0) return;
+    const char *base = strrchr(host, '/');
+    int before = n_tracks;
+    add_file(host, base ? base + 1 : host, (uint32_t)st->st_size,
+             strncasecmp(vol, "Audiobooks/", 11) ? MEDIA_MUSIC : MEDIA_AUDIOBOOK);
+    if (n_tracks == before) return;
+    struct track *t = &tracks[before];
+    if (!(t->shared = strdup(host))) { n_tracks--; return; }
+    snprintf(t->path, sizeof t->path, "%s", at);
+}
+
+/* 1 when `path` lies inside the folder `dir`, with no way back out. */
+static int inside(const char *path, const char *dir)
+{
+    size_t n = strlen(dir);
+    return !strncmp(path, dir, n) && path[n] == '/' && !strstr(path + n, "/..");
+}
+#endif
 
 /* ---- Native iTunesDB merge -----------------------------------------
  *
@@ -2088,6 +2241,20 @@ static int merge_native_db(const char *disk, const char *guid_hex,
         uint32_t media = (base && !strcasecmp(base + 1, "Audiobooks")) ? MEDIA_AUDIOBOOK : MEDIA_MUSIC;
         walk(argv[i], media, 0);
     }
+#ifdef VPOD_STORE_H
+    if (store_loc[0]) {
+        (void)store_scan(store_loc, shared_add, NULL);
+        /* The list tells the next run which records came from outside. */
+        struct buf list = { 0 };
+        for (int i = 0; i < n_tracks; i++) {
+            char line[2 * STORE_PATH + 2];
+            int len = snprintf(line, sizeof line, "%s\t%s\n", tracks[i].path + dlen + 1, TRACK_FILE(&tracks[i]));
+            put(&list, line, (size_t)len);
+        }
+        if (db && replace_file(store_list, list.p ? (void *)list.p : "", list.n)) unfinished = 1;
+        free(list.p);
+    }
+#endif
 
     /* Player-local songs are waiting but the database cannot take them:
      * leave it alone, say so, and let the caller retry. Nothing is stamped
@@ -2149,7 +2316,9 @@ static int merge_native_db(const char *disk, const char *guid_hex,
     loc_list_free(&locs);
 
     uint8_t guid[8];
-    int have_guid = (guid_hex && guid_from_text(guid_hex, guid)) || read_device_guid(disk, guid);
+    /* A native database is signed for the drive's own SysInfo GUID; a host's
+     * --guid can be a fresh identity that does not match this drive yet. */
+    int have_guid = read_device_guid(disk, guid) || (guid_hex && guid_from_text(guid_hex, guid));
     if (!have_guid) {
         if (n_add) fprintf(stderr, "podium-library: no GUID; cannot re-sign merged native iTunesDB\n");
         unfinished = 1;
@@ -2616,6 +2785,12 @@ static void sync_vault(const char *disk, int first_root, int argc, char **argv,
 
     struct loc_list seen = { 0 };
     for (int i = first_root; i < argc; i++) {
+#ifdef VPOD_STORE_H
+        if (store_loc[0] && !strcmp(argv[i], disk)) {
+            vault_scan_work(disk, dlen, argv[i], 0, active, &seen, vault_root);
+            continue;
+        }
+#endif
         if (dlen == 0 || strncmp(argv[i], disk, dlen) != 0 || argv[i][dlen] != '/')
             continue;
         const char *rel = argv[i] + dlen + 1;
@@ -2739,7 +2914,7 @@ static int prune_native_db(const char *disk, const char *guid_hex, const struct 
     if (!db || !itunesdb_valid(db, db_n)) { free(db); return 0; }
 
     uint8_t guid[8];
-    int have_guid = (guid_hex && guid_from_text(guid_hex, guid)) || read_device_guid(disk, guid);
+    int have_guid = read_device_guid(disk, guid) || (guid_hex && guid_from_text(guid_hex, guid));
     if (!have_guid) { free(db); return 0; }
 
     struct loc_list del_colons = { 0 };
@@ -2847,12 +3022,15 @@ static uint64_t library_files(const char *disk, int native, int first_root, int 
 {
     char p[1100];
     sig_hash = 1469598103934665603ull;
-    sig_mix("vault only downloads", 20);              /* what this version writes: a new one looks again */
+    sig_mix("lower-case endings", 18);              /* what this version writes: a new one looks again */
     sig_mix("yt originals", (uint64_t)keep_yt_originals);
     for (int i = first_root; i < argc; i++)
         if (!native || !strstr(argv[i], "/iPod_Control")) sig_walk(argv[i], 0);
     snprintf(p, sizeof(p), "%s/Playlists", disk);
     sig_walk(p, 0);
+#ifdef VPOD_STORE_H
+    if (store_loc[0]) (void)store_scan(store_loc, shared_sig, NULL);
+#endif
     return sig_hash;
 }
 
@@ -2983,9 +3161,44 @@ static void finish_beside(const char *disk)
 /* Entry point: see the file comment for arguments and options. */
 static void on_term(int sig) { (void)sig; hurry = 1; }
 
+#ifdef VPOD_STORE_H
+/* Add to `gone` each track of the last list whose file is no longer there,
+ * outside the store or in the drive. */
+static void shared_gone(struct loc_list *gone)
+{
+    char line[2 * STORE_PATH + 2], at[STORE_PATH];
+    FILE *f = fopen(store_list, "r");
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) {
+        char *tab = strchr(line, '\t');
+        if (!tab) continue;
+        *tab = 0;
+        tab[strcspn(tab, "\n")] = 0;
+        if (access(tab + 1, F_OK) && !store_join(at, sizeof at, store_disk, line) && access(at, F_OK))
+            (void)loc_list_add(gone, line);
+    }
+    fclose(f);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     signal(SIGTERM, on_term);
+#ifdef VPOD_STORE_H
+    store_loc[0] = 0;
+    if (argc == 3 && !strcmp(argv[1], "--store")) {
+        char drive[STORE_PATH];
+        if (store_claim(argv[2], drive, sizeof drive)) {
+            fprintf(stderr, "podium-library: cannot keep vPod's files in %s: %s\n", argv[2],
+                    errno == EEXIST ? STORE_DIR " is there and is not vPod's" : strerror(errno));
+            return 1;
+        }
+        if (store_adopt_native(argv[2], drive) < 0)
+            fprintf(stderr, "podium-library: could not adopt the iTunes library at %s\n", argv[2]);
+        printf("%s\n", drive);
+        return 0;
+    }
+#endif
     /* A successful scan can preserve a native DB unchanged or vault a track
      * until space returns. Only acknowledge deliveries actually indexed. */
     if (argc == 4 && !strcmp(argv[1], "--contains")) {
@@ -3057,6 +3270,36 @@ int main(int argc, char **argv)
         }
         return 1;
     }
+#ifdef VPOD_STORE_H
+    int in_store = argc - i >= 2 ? store_location(argv[i], store_loc, sizeof store_loc) : 0;
+    if (in_store < 0) {
+        fprintf(stderr, "podium-library: %s is not a store that vPod made\n", argv[i]);
+        return 1;
+    }
+    if (in_store) {
+        char store[STORE_PATH];
+        /* A running guest's volume is fixed at its start: new media waits. */
+        if (beside) { printf("ok\n"); return 0; }
+        snprintf(store_disk, sizeof store_disk, "%s", argv[i]);
+        for (size_t n = strlen(store_disk); n > 1 && store_disk[n - 1] == '/'; n--) store_disk[n - 1] = 0;
+        if (store_join(store, sizeof store, store_loc, STORE_DIR) ||
+            store_join(store_list, sizeof store_list, store, STORE_MANIFEST)) return 1;
+        if (store_adopt_native(store_loc, store_disk) < 0)
+            fprintf(stderr, "podium-library: could not adopt the iTunes library at %s\n", store_loc);
+        if (views && !inside(views, store)) views = NULL;
+        /* Only roots inside the drive; the drive itself when none is given. */
+        char **own = calloc((size_t)argc + 2, sizeof *own);
+        if (!own) return 1;
+        int n = 0;
+        own[n++] = store_disk;
+        own[n++] = store_list;
+        for (int k = i + 2; k < argc; k++)
+            if (inside(argv[k], store_disk) || !strcmp(argv[k], store_disk)) own[n++] = argv[k];
+        if (n == 2) own[n++] = store_disk;
+        if (drop && !(inside(drop, store_disk) && inside(own[2], store_disk))) drop = NULL;
+        argv = own; argc = n; i = 0;
+    }
+#endif
     if (argc - i < 3) {
         fprintf(stderr, "usage: %s [--force] [--refresh-views] [--ingest DIR] [--views DIR] "
                         "[--in-place] [--state FILE] [--guid HEX] [--name DISK [NAME]] DISK_DIR MANIFEST ROOT...\n", argv[0]);
@@ -3087,6 +3330,9 @@ int main(int argc, char **argv)
      * run; an existing one is still valid for the same library. An explicit
      * --refresh-views rebuilds it even when the library is unchanged. */
     int views_missing = views && access(views, F_OK) != 0;
+#ifdef VPOD_STORE_H
+    if (store_loc[0] && access(manifest, R_OK)) views_missing = 1;
+#endif
     if (!force && !refresh_views && !views_missing && !strcmp(old, now) && (native || access(manifest, R_OK) == 0)) {
         printf("podium-library: unchanged (%s)\n", now);
         return 0;
@@ -3105,6 +3351,9 @@ int main(int argc, char **argv)
     }
 
     if (native) {
+#ifdef VPOD_STORE_H
+        if (store_loc[0]) shared_gone(&vdeleted);
+#endif
         int pruned = beside ? 0 : prune_native_db(disk, name_guid, &vdeleted);
         if (pruned < 0) {
             loc_list_free(&vprev.active); loc_list_free(&vactive); loc_list_free(&vdeleted);
@@ -3152,6 +3401,10 @@ int main(int argc, char **argv)
         uint32_t media = (base && !strcasecmp(base + 1, "Audiobooks")) ? MEDIA_AUDIOBOOK : MEDIA_MUSIC;
         walk(argv[i], media, 0);
     }
+#ifdef VPOD_STORE_H
+    if (store_loc[0] && store_scan(store_loc, shared_add, NULL))
+        fprintf(stderr, "podium-library: %s is too large to search whole; some media is left out\n", store_loc);
+#endif
     qsort(tracks, (size_t)n_tracks, sizeof(*tracks), by_path);
     keep_places(disk);
     if (write_outputs(disk, manifest, name_guid)) {
