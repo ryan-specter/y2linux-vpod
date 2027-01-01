@@ -23,7 +23,9 @@
  *   With SDL2 window + audio:            make USE_SDL2=1
  */
 #define _GNU_SOURCE
+#ifndef VPOD_NO_CALENDAR
 #include "vpod-calendar.h"
+#endif
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -105,6 +107,14 @@
 #endif
 
 #define PI_D     3.14159265358979323846
+
+/* Functions that only the SDL2 window path calls: the headless build must
+ * still compile clean with -Wall -Wextra. */
+#if defined(__GNUC__) || defined(__clang__)
+#define VPOD_UNUSED_FN __attribute__((unused))
+#else
+#define VPOD_UNUSED_FN
+#endif
 
 enum {
     VPOD_CAP_DISPLAY     = 1u << 0,
@@ -234,6 +244,7 @@ typedef struct {
     char           settings_path[1024];
     char           storage_location[1024]; /* user-chosen store location, "" = app-owned */
     int            storage_claim_failed;   /* last claim failed; row shows the default */
+    char           data_base[1024];        /* $VPOD_DATA_DIR or the XDG default */
     char           power_json_path[1280];
     char           power_supply_dir[1280];
     int            quick_menu_open;
@@ -334,6 +345,70 @@ typedef struct {
     int            play_count;
     char           play_status[160];
     struct play_game play_games[PLAY_MAX];
+    /* vPod Play boots silently: the guest's boot screens stay off the panel
+     * until the launched game maps its window (FRAMEOUT_EVENT_GAME_LIFE).
+     * expose_firmware shows them anyway; the launcher's exit note returns the
+     * shelf. */
+    int            expose_firmware;   /* persisted, default 0 */
+    int            game_life;         /* runner: 1 = a game window is up */
+    int            play_exit;         /* launcher status said the game ended */
+    int            play_checked_ms;
+    char           play_seen_status[64];
+    char           play_launch_name[80];
+
+    /* Gaming Extras (docs/GAMING-EXTRAS.md): pause, save states, rewind. The
+     * runner reads gx.cmd and answers in gx.state, both in RUNNER_TMP. */
+    int            gaming_extras;    /* persisted setting; ON by default in Play */
+    int            gx_open;          /* the Gaming Extras card is showing */
+    int            gx_sel;
+    int            gx_seq;           /* last command sequence number sent */
+    int            gx_enabled;       /* runner said enabled=1 */
+    int            gx_paused;
+    int            gx_rewinding;
+    int            gx_rewind_frames;
+    int            gx_interval_ms;
+    int            gx_checked_ms;
+    char           gx_tmp[1024];     /* RUNNER_TMP shared with the runner, trailing / */
+    char           gx_last[96];
+    char           gx_slots[256];
+    uint64_t       gx_guest_us;
+
+    /* Now Playing → MPRIS (org.mpris.MediaPlayer2.vpod) over the session bus */
+    int            track_serial;
+    int            playing;          /* guest audio playing (FRAMEOUT_EVENT_PLAYSTATE) */
+    char           np_title[128];
+    char           np_artist[128];
+    char           np_album[128];
+    int            mpris_fd;
+    int            np_dirty;         /* track or play state changed since the last emit */
+    int            mpris_state;      /* 0 idle, 1 authenticating, 2 ready */
+    int            mpris_checked_ms;
+    int            mpris_rx_len;
+    unsigned char  mpris_rx[8192];
+    uint32_t       mpris_serial;
+    char           mpris_status[16]; /* last PlaybackStatus announced */
+
+    /* Idle screen: the host asks the desktop session not to idle while the
+     * guest is awake, so the guest's own idle frame stays visible. */
+    int            sleep_inhibit;    /* persisted, default 1 */
+    pid_t          inhibit_pid;
+
+    /* Numeric install progress for Get More (staged by vpod-install-ctl). */
+    int            gm_busy;          /* the install worker is running */
+    int            gm_percent;       /* 0..100 */
+    char           gm_phase[48];
+    char           gm_progress_path[1100];
+    pthread_t      gm_tid;
+    volatile int   gm_done;
+    int            gm_rc;
+    char           gm_worker_out[1024];
+    char           gm_worker_action[16];
+    char           gm_worker_subject[64];
+    char           gm_worker_kind[16];
+    char           gm_worker_id[48];
+    char           gm_worker_path[1024];
+    char           gm_worker_drive[1024];
+    int            gm_worker_was_running;
 
     /* Last bytes sent to the runner (debug and self-test evidence) */
     char           key_log[1024];
@@ -428,8 +503,11 @@ static int update_row_index(const HostState *h) {
 static int battery_row_index(const HostState *h) {
     return calendar_row_index(h) + 1 + (update_row_visible(h) ? 1 : 0);
 }
+static int gaming_row_index(const HostState *h) {
+    return battery_row_index(h) + 1;
+}
 static int quick_menu_count(const HostState *h) {
-    int n = battery_row_index(h) + 1;      /* after battery: RepriseOS or quit */
+    int n = gaming_row_index(h) + 1;       /* after battery: RepriseOS or quit */
     if (repriseos_row_visible(h)) n++;     /* REPRISEOS toggle sits before quit */
     return n + 1;                          /* Quit */
 }
@@ -454,9 +532,11 @@ static void storage_label(const char *location, char *buf, size_t cap);
 static void folder_init(HostState *h);
 static void play_load_games(HostState *h);
 static void play_render_shelf(HostState *h, const Palette *p);
+static void play_render_boot(HostState *h, const Palette *p);
 static int play_move(HostState *h, int delta);
 static int play_activate(HostState *h);
 static void host_update_reprise(HostState *h, int restart_runner);
+static const char *gm_action_verb(const char *action);
 
 static void quick_menu_label(const HostState *h, int idx, char *buf, size_t cap) {
     int quit_idx = quick_menu_count(h) - 1;
@@ -496,6 +576,8 @@ static void quick_menu_label(const HostState *h, int idx, char *buf, size_t cap)
         snprintf(buf, cap, "REPRISEOS: %s", h->repriseos ? "ON" : "OFF");
     } else if (idx == battery_row_index(h)) {
         snprintf(buf, cap, "BATTERY: %s", h->battery_passthrough ? "ON" : "OFF");
+    } else if (idx == gaming_row_index(h)) {
+        snprintf(buf, cap, "GAMING EXTRAS: %s", h->gaming_extras ? "ON" : "OFF");
     } else if (idx == quit_idx) {
         snprintf(buf, cap, "QUIT");
     } else {
@@ -1754,7 +1836,15 @@ static void calendar_import(HostState *h, int restart_runner) {
     int was_running = h->runner_pid > 0 || h->running;
     stop_runner(h);
     char saved[160] = "", err[256] = "";
+#ifdef VPOD_NO_CALENDAR
+    /* A sparse platform worktree has no firmware/poc, so the shared calendar
+     * helper is not in this build: the row stays and says why. */
+    (void)drive;
+    int rc = -1;
+    snprintf(err, sizeof err, "Calendar import is not in this build.");
+#else
     int rc = vpod_calendar_import_file(drive, path, saved, sizeof saved, err, sizeof err);
+#endif
     if (was_running && restart_runner) start_runner(h);
     if (rc != 0) calendar_notice("", err[0] ? err : "Could not import that calendar file.");
     else calendar_notice(saved, "");
@@ -1815,8 +1905,21 @@ static void resolve_power_paths(HostState *h) {
         if (xdg && *xdg) snprintf(base, sizeof base, "%s/vpod", xdg);
         else snprintf(base, sizeof base, "%s/.local/share/vpod", (home && *home) ? home : ".");
     }
+    snprintf(h->data_base, sizeof h->data_base, "%s", base);
     snprintf(h->power_json_path, sizeof h->power_json_path, "%s/power/power.json", base);
     snprintf(h->power_supply_dir, sizeof h->power_supply_dir, "%s/power/power_supply", base);
+    /* RUNNER_TMP is the runner's scratch: nowplaying, gx.cmd and gx.state live
+     * there, with the trailing slash the runner's path join expects. */
+    const char *rt = getenv("VPOD_RUNNER_TMP");
+    if (rt && *rt) {
+        size_t n = strlen(rt);
+        snprintf(h->gx_tmp, sizeof h->gx_tmp, "%s%s", rt, rt[n - 1] == '/' ? "" : "/");
+    } else {
+        snprintf(h->gx_tmp, sizeof h->gx_tmp, "%s/run/", base);
+    }
+    const char *pf = getenv("VPOD_PROGRESS_FILE");
+    if (pf && *pf) snprintf(h->gm_progress_path, sizeof h->gm_progress_path, "%s", pf);
+    else snprintf(h->gm_progress_path, sizeof h->gm_progress_path, "%s/install-progress", base);
 }
 
 static void host_power_publish(HostState *h) {
@@ -1848,6 +1951,129 @@ static void host_power_publish(HostState *h) {
              p.external ? "true" : "false", p.charging ? "true" : "false",
              p.percent, p.status, p.full ? "true" : "false");
     write_file_atomic(h->power_json_path, json);
+}
+
+/* ---------- Gaming Extras: pause, save states and rewind ----------------
+ * docs/GAMING-EXTRAS.md is the contract. The host owns the setting and the
+ * persistent slot folder; the runner owns the machine. A command is one line
+ * ("<seq> <verb> [arg]\n") written to $RUNNER_TMP/gx.cmd.tmp and renamed to
+ * gx.cmd, so the runner never reads half of it; the runner answers in
+ * gx.state. Nothing here touches the guest's drive or its screen. */
+
+enum {
+    GXR_TOGGLE = 0, GXR_PAUSE, GXR_REWIND, GXR_BACK, GXR_FWD,
+    GXR_SAVE1, GXR_LOAD1, GXR_SAVE2, GXR_LOAD2, GXR_SAVE3, GXR_LOAD3,
+    GXR_COUNT
+};
+
+/* Only the Classic guest has a restorable register file, and only while the
+ * Gaming Extras setting is on. */
+static int gx_runner_on(const HostState *h) {
+    return h->gaming_extras && h->system == SYS_REPRISE;
+}
+
+static void gx_slot_dir(const HostState *h, char *out, size_t cap) {
+    snprintf(out, cap, "%s/gaming/classic", h->data_base);
+}
+
+static int gx_send(HostState *h, const char *verb, const char *arg) {
+    char line[160], tmp[1400], dst[1300];
+    h->gx_seq++;
+    if (arg && *arg) snprintf(line, sizeof line, "%d %s %s\n", h->gx_seq, verb, arg);
+    else snprintf(line, sizeof line, "%d %s\n", h->gx_seq, verb);
+    mkdir_p_simple(h->gx_tmp);
+    snprintf(tmp, sizeof tmp, "%sgx.cmd.tmp", h->gx_tmp);
+    snprintf(dst, sizeof dst, "%sgx.cmd", h->gx_tmp);
+    if (write_file_atomic(tmp, line) != 0) return -1;
+    if (rename(tmp, dst) != 0) return -1;
+    return 0;
+}
+
+static void gx_read_state(HostState *h) {
+    char path[1300], buf[512];
+    snprintf(path, sizeof path, "%sgx.state", h->gx_tmp);
+    FILE *f = fopen(path, "r");
+    if (!f) { h->gx_enabled = 0; return; }
+    while (fgets(buf, sizeof buf, f)) {
+        char *nl = strpbrk(buf, "\r\n"); if (nl) *nl = 0;
+        char *eq = strchr(buf, '=');
+        if (!eq) continue;
+        *eq = 0;
+        const char *k = buf, *v = eq + 1;
+        if (!strcmp(k, "enabled")) h->gx_enabled = atoi(v);
+        else if (!strcmp(k, "paused")) h->gx_paused = atoi(v);
+        else if (!strcmp(k, "seq")) { int s = atoi(v); if (s > h->gx_seq) h->gx_seq = s; }
+        else if (!strcmp(k, "last")) {
+            snprintf(h->gx_last, sizeof h->gx_last, "%s", v);
+            if (!strcmp(v, "rewinding")) h->gx_rewinding = 1;
+            else if (!strcmp(v, "rewound")) h->gx_rewinding = 0;
+        }
+        else if (!strcmp(k, "rewind_frames")) h->gx_rewind_frames = atoi(v);
+        else if (!strcmp(k, "interval_ms")) h->gx_interval_ms = atoi(v);
+        else if (!strcmp(k, "guest_us")) h->gx_guest_us = strtoull(v, NULL, 10);
+        else if (!strcmp(k, "slots")) snprintf(h->gx_slots, sizeof h->gx_slots, "%s", v);
+    }
+    fclose(f);
+}
+
+static void VPOD_UNUSED_FN gx_poll(HostState *h, int now_ms) {
+    if (now_ms - h->gx_checked_ms < 250) return;
+    h->gx_checked_ms = now_ms;
+    gx_read_state(h);
+}
+
+static void gx_row_label(const HostState *h, int idx, char *buf, size_t cap) {
+    switch (idx) {
+    case GXR_TOGGLE: snprintf(buf, cap, "GAMING EXTRAS: %s", h->gaming_extras ? "ON" : "OFF"); break;
+    case GXR_PAUSE:  snprintf(buf, cap, "%s", h->gx_paused ? "RESUME" : "PAUSE"); break;
+    case GXR_REWIND: snprintf(buf, cap, "REWIND: %s", h->gx_rewinding ? "STOP" : "HOLD"); break;
+    case GXR_BACK:   snprintf(buf, cap, "STEP BACK"); break;
+    case GXR_FWD:    snprintf(buf, cap, "STEP FORWARD"); break;
+    case GXR_SAVE1:  snprintf(buf, cap, "QUICK SAVE  [SLOT 1]"); break;
+    case GXR_LOAD1:  snprintf(buf, cap, "QUICK LOAD  [SLOT 1]"); break;
+    case GXR_SAVE2:  snprintf(buf, cap, "SAVE SLOT 2"); break;
+    case GXR_LOAD2:  snprintf(buf, cap, "LOAD SLOT 2"); break;
+    case GXR_SAVE3:  snprintf(buf, cap, "SAVE SLOT 3"); break;
+    case GXR_LOAD3:  snprintf(buf, cap, "LOAD SLOT 3"); break;
+    default: buf[0] = 0; break;
+    }
+}
+
+static void gx_setting_set(HostState *h, int on) {
+    h->gaming_extras = on;
+    settings_set_bool(h->settings_path, "gaming_extras", on);
+    if (h->gx_enabled || on) snprintf(h->gx_last, sizeof h->gx_last,
+                                     on ? "TAKES EFFECT NEXT GUEST" : "OFF - NEXT GUEST");
+}
+
+static void gx_activate(HostState *h, int idx) {
+    char dir[1300];
+    gx_slot_dir(h, dir, sizeof dir);
+    mkdir_p_simple(dir);
+    switch (idx) {
+    case GXR_TOGGLE: gx_setting_set(h, !h->gaming_extras); break;
+    case GXR_PAUSE:  gx_send(h, h->gx_paused ? "resume" : "pause", NULL); break;
+    case GXR_REWIND: gx_send(h, "rewind", h->gx_rewinding ? "off" : "on"); break;
+    case GXR_BACK:   gx_send(h, "rewind", "back"); break;
+    case GXR_FWD:    gx_send(h, "rewind", "fwd"); break;
+    case GXR_SAVE1:  gx_send(h, "save", "1"); break;
+    case GXR_LOAD1:  gx_send(h, "load", "1"); break;
+    case GXR_SAVE2:  gx_send(h, "save", "2"); break;
+    case GXR_LOAD2:  gx_send(h, "load", "2"); break;
+    case GXR_SAVE3:  gx_send(h, "save", "3"); break;
+    case GXR_LOAD3:  gx_send(h, "load", "3"); break;
+    default: break;
+    }
+    gx_read_state(h);
+}
+
+static VRect gx_card_rect(const HostState *h) {
+    return (VRect){ h->screen_rect.x + 8, h->screen_rect.y + 8, PANEL_W - 16, PANEL_H - 16 };
+}
+
+static VRect gx_row_rect(const HostState *h, int idx) {
+    VRect card = gx_card_rect(h);
+    return (VRect){ card.x + 8, card.y + 24 + idx * 16, card.w - 16, 13 };
 }
 
 static void init_state(HostState *h) {
@@ -1927,6 +2153,20 @@ static void init_state(HostState *h) {
     h->host_volume_pct = settings_get_int(h->settings_path, "host_volume", 100);
     if (h->host_volume_pct < 0) h->host_volume_pct = 0;
     if (h->host_volume_pct > 100) h->host_volume_pct = 100;
+    /* Gaming Extras: ON by default in vPod Play, OFF in regular vPod until
+     * enabled (docs/GAMING-EXTRAS.md); VPOD_GAMING_EXTRAS overrides a run. */
+    {
+        const char *ge = getenv("VPOD_GAMING_EXTRAS");
+        if (ge && *ge)
+            h->gaming_extras = !(ge[0] == '0' || ge[0] == 'f' || ge[0] == 'F' ||
+                                 ge[0] == 'n' || ge[0] == 'N');
+        else
+            h->gaming_extras = settings_get_bool(h->settings_path, "gaming_extras",
+                                                 h->play_mode ? 1 : 0);
+    }
+    h->expose_firmware = settings_get_bool(h->settings_path, "play_expose_firmware", 0);
+    h->sleep_inhibit = settings_get_bool(h->settings_path, "sleep_inhibit", 1);
+    h->mpris_fd = -1;
     /* Storage choice: VPOD_DRIVE_LOCATION (explicit) then the saved one. */
     const char *loc = getenv("VPOD_DRIVE_LOCATION");
     if (loc && *loc)
@@ -2168,8 +2408,13 @@ static void render_shell(HostState *h) {
                   1, argb(255, 255, 220, 120), PANEL_W);
     }
 
-    /* vPod Play shelf replaces the guest panel while no game is running. */
+    /* vPod Play shelf replaces the guest panel while no game is running, and
+     * while the guest boots silently for a launch (no boot screens on the
+     * panel until the game puts its window up, unless Expose full firmware
+     * is on). */
     if (h->play_mode && !h->play_running) play_render_shelf(h, p);
+    else if (h->play_mode && h->play_running && !h->game_life && !h->expose_firmware)
+        play_render_boot(h, p);
 
     /* Right-click Quick Menu overlay rendered inside the display frame */
     if (h->quick_menu_open) {
@@ -2192,8 +2437,33 @@ static void render_shell(HostState *h) {
         }
     }
 
+    /* Numeric install progress: the host shows the percentage the installer
+     * reports (download, verify, unpack, apply) instead of a spinner. */
+    if (h->gm_busy) {
+        VRect card = get_more_rect(h);
+        fill_round_rect_grad(h->canvas, card, 10,
+                             p->c[P_GLASS_TOP], p->c[P_GLASS_BOT], p->c[P_ACCENT]);
+        char line[96];
+        snprintf(line, sizeof line, "%s %.20s", gm_action_verb(h->gm_worker_action),
+                 h->gm_worker_subject);
+        draw_text(h->canvas, line, card.x, card.y + 12, 1, p->c[P_TEXT], card.w);
+        draw_text(h->canvas, h->gm_phase[0] ? h->gm_phase : "STARTING",
+                  card.x, card.y + 34, 1, p->c[P_TEXT_DIM], card.w);
+        VRect bar = { card.x + 8, card.y + 60, card.w - 16, 12 };
+        fill_round_rect(h->canvas, bar, 4, p->c[P_PILL_EDGE], p->c[P_PILL_EDGE]);
+        int fw = (bar.w - 2) * h->gm_percent / 100;
+        if (fw > 0) {
+            VRect fill = { bar.x + 1, bar.y + 1, fw, bar.h - 2 };
+            fill_round_rect(h->canvas, fill, 3, p->c[P_ACCENT], p->c[P_ACCENT]);
+        }
+        char pct[16];
+        snprintf(pct, sizeof pct, "%d%%", h->gm_percent);
+        draw_text(h->canvas, pct, card.x + (card.w - text_width(pct, 2)) / 2, card.y + 88, 2,
+                  p->c[P_TEXT], 0);
+    }
+
     /* "+" Get More... menu: the four catalog groups, then one group's items */
-    if (h->gm_open) {
+    if (h->gm_open && !h->gm_busy) {
         VRect card = get_more_rect(h);
         fill_round_rect_grad(h->canvas, card, 10,
                              p->c[P_GLASS_TOP], p->c[P_GLASS_BOT], p->c[P_ACCENT]);
@@ -2239,6 +2509,40 @@ static void render_shell(HostState *h) {
         } else {
             draw_text(h->canvas, "ESC: CLOSE", card.x, card.y + card.h - 20, 1, p->c[P_TEXT_DIM], card.w);
         }
+    }
+
+    /* Gaming Extras card: pause, save states and rewind, answered by the
+     * runner's gx.state. Rows stay inert-looking with a sentence when the
+     * guest has no restorable state rather than pretending to work. */
+    if (h->gx_open) {
+        VRect card = gx_card_rect(h);
+        fill_round_rect_grad(h->canvas, card, 10,
+                             p->c[P_GLASS_TOP], p->c[P_GLASS_BOT], p->c[P_ACCENT]);
+        draw_text(h->canvas, "GAMING EXTRAS", card.x, card.y + 8, 1, p->c[P_TEXT], card.w);
+        for (int i = 0; i < GXR_COUNT; i++) {
+            VRect rr = gx_row_rect(h, i);
+            int sel = (i == h->gx_sel);
+            fill_round_rect_grad(h->canvas, rr, 5,
+                                 sel ? p->c[P_ACCENT] : p->c[P_PILL_TOP],
+                                 sel ? p->c[P_ACCENT] : p->c[P_PILL_BOT], p->c[P_PILL_EDGE]);
+            uint32_t fg = sel ? argb(255, 255, 255, 255)
+                              : ((i == GXR_TOGGLE || h->gaming_extras)
+                                 ? p->c[P_PILL_TEXT] : p->c[P_TEXT_DIM]);
+            char lbl[40];
+            gx_row_label(h, i, lbl, sizeof lbl);
+            draw_text(h->canvas, lbl, rr.x + 6, rr.y + 3, 1, fg, 0);
+        }
+        char foot[96];
+        if (!gx_runner_on(h)) {
+            snprintf(foot, sizeof foot, "NEEDS THE CLASSIC GUEST AND GAMING EXTRAS ON");
+        } else if (!h->gx_enabled) {
+            snprintf(foot, sizeof foot, "TAKES EFFECT WITH THE NEXT GUEST");
+        } else {
+            snprintf(foot, sizeof foot, "%.18s  RW %d  %.10s", h->gx_last,
+                     h->gx_rewind_frames, h->gx_slots[0] ? h->gx_slots : "NO SLOTS");
+        }
+        draw_text(h->canvas, foot, card.x, card.y + card.h - 18, 1,
+                  h->gx_enabled ? p->c[P_HOLD_ON] : p->c[P_TEXT_DIM], card.w);
     }
 
     /* Click wheel with the native material look of the active theme */
@@ -2540,6 +2844,723 @@ static void apply_actions(HostState *h, const InputAction *acts, int n) {
     }
 }
 
+/* ---------- Idle screen: ask the desktop session not to idle ----------
+ * The guest paints its own idle frame; the desktop must not blank or suspend
+ * before the guest does. systemd-inhibit holds an idle/sleep lock while it
+ * runs, so the host keeps one child for as long as the guest is awake and
+ * stops it with the guest. VPOD_SLEEP_INHIBIT=0 turns it off, and
+ * VPOD_SLEEP_INHIBIT_CMD swaps the command for tests. */
+static void sleep_inhibit_start(HostState *h) {
+    if (h->inhibit_pid > 0 || !h->sleep_inhibit) return;
+    const char *cmd = getenv("VPOD_SLEEP_INHIBIT_CMD");
+    pid_t pid = fork();
+    if (pid < 0) return;
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        if (cmd && *cmd) execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        execlp("systemd-inhibit", "systemd-inhibit", "--what=idle:sleep", "--who=vPod",
+               "--why=vPod keeps the guest idle screen visible", "--mode=block",
+               "sleep", "infinity", (char *)NULL);
+        _exit(127);
+    }
+    h->inhibit_pid = pid;
+}
+
+static void sleep_inhibit_stop(HostState *h) {
+    if (h->inhibit_pid <= 0) return;
+    kill(h->inhibit_pid, SIGTERM);
+    waitpid(h->inhibit_pid, NULL, 0);
+    h->inhibit_pid = 0;
+}
+
+/* ---------- Now Playing: track metadata from the drive's own file ----------
+ * The runner announces the track the guest opened and whether the guest's
+ * audio is playing (FRAMEOUT_EVENT_TRACK / FRAMEOUT_EVENT_PLAYSTATE) and
+ * writes the file's volume path to $RUNNER_TMP/nowplaying. The host reads the
+ * ID3v2 tags straight out of that file; it never writes to the drive. */
+
+static void id3_utf8(const unsigned char *b, size_t n, int enc, char *out, size_t cap) {
+    size_t o = 0;
+    char *dst = out;
+    if (cap == 0) return;
+    if (enc == 0) {                     /* ISO-8859-1 */
+        for (size_t i = 0; i < n && o + 1 < cap; i++) {
+            unsigned c = b[i];
+            if (c == 0) break;
+            if (c < 0x80) dst[o++] = (char)c;
+            else if (o + 2 < cap) { dst[o++] = (char)(0xC0 | (c >> 6)); dst[o++] = (char)(0x80 | (c & 0x3F)); }
+            else break;
+        }
+    } else if (enc == 3) {              /* UTF-8 */
+        for (size_t i = 0; i < n && o + 1 < cap; i++) {
+            if (b[i] == 0) break;
+            dst[o++] = (char)b[i];
+        }
+    } else {                            /* UTF-16 with or without a BOM */
+        size_t i = 0;
+        int be = 0;
+        if (n >= 2 && b[0] == 0xFE && b[1] == 0xFF) { be = 1; i = 2; }
+        else if (n >= 2 && b[0] == 0xFF && b[1] == 0xFE) { be = 0; i = 2; }
+        else be = (enc == 2);
+        for (; i + 1 < n && o + 1 < cap; i += 2) {
+            unsigned cp = be ? ((unsigned)b[i] << 8) | b[i + 1] : b[i] | ((unsigned)b[i + 1] << 8);
+            if (cp == 0) break;
+            if (cp < 0x80) dst[o++] = (char)cp;
+            else if (cp < 0x800 && o + 2 < cap) {
+                dst[o++] = (char)(0xC0 | (cp >> 6));
+                dst[o++] = (char)(0x80 | (cp & 0x3F));
+            } else if (o + 3 < cap) {
+                dst[o++] = (char)(0xE0 | (cp >> 12));
+                dst[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                dst[o++] = (char)(0x80 | (cp & 0x3F));
+            } else break;
+        }
+    }
+    dst[o] = 0;
+}
+
+static long id3_syncsafe(const unsigned char *b) {
+    return ((long)(b[0] & 0x7f) << 21) | ((long)(b[1] & 0x7f) << 14) |
+           ((long)(b[2] & 0x7f) << 7) | (long)(b[3] & 0x7f);
+}
+
+/* Reads the ID3v2 title, artist and album of one file. Returns 1 when a
+ * title was found. Anything unreadable leaves the strings empty. */
+static int id3_read_tags(const char *file, char *title, size_t tcap,
+                         char *artist, size_t acap, char *album, size_t bcap) {
+    if (tcap) title[0] = 0;
+    if (acap) artist[0] = 0;
+    if (bcap) album[0] = 0;
+    FILE *f = fopen(file, "rb");
+    if (!f) return 0;
+    unsigned char hdr[10];
+    if (fread(hdr, 1, 10, f) != 10 || memcmp(hdr, "ID3", 3) != 0) { fclose(f); return 0; }
+    int ver = hdr[3];
+    long size = id3_syncsafe(hdr + 6);
+    if (size <= 0 || size > 4 * 1024 * 1024) { fclose(f); return 0; }
+    unsigned char *buf = malloc((size_t)size);
+    if (!buf) { fclose(f); return 0; }
+    size_t got = fread(buf, 1, (size_t)size, f);
+    fclose(f);
+    size_t off = 0;
+    while (off + 10 <= got) {
+        if (buf[off] == 0) break;
+        char id[5];
+        memcpy(id, buf + off, 4); id[4] = 0;
+        long fsz = (ver >= 4) ? id3_syncsafe(buf + off + 4)
+                              : (long)((buf[off + 4] << 24) | (buf[off + 5] << 16) |
+                                       (buf[off + 6] << 8) | buf[off + 7]);
+        if (fsz <= 0 || off + 10 + (size_t)fsz > got) break;
+        const unsigned char *body = buf + off + 10;
+        if (!strcmp(id, "TIT2") && tcap > 1)
+            id3_utf8(body + 1, (size_t)fsz - 1, body[0], title, tcap);
+        else if (!strcmp(id, "TPE1") && acap > 1)
+            id3_utf8(body + 1, (size_t)fsz - 1, body[0], artist, acap);
+        else if (!strcmp(id, "TALB") && bcap > 1)
+            id3_utf8(body + 1, (size_t)fsz - 1, body[0], album, bcap);
+        off += 10 + (size_t)fsz;
+    }
+    free(buf);
+    return tcap > 0 && title[0] != 0;
+}
+
+static void np_base_name(const char *path, char *out, size_t cap) {
+    const char *b = strrchr(path, '/');
+    b = b ? b + 1 : path;
+    snprintf(out, cap, "%s", b);
+    char *dot = strrchr(out, '.');
+    if (dot && dot != out) *dot = 0;
+}
+
+/* Resolve the file the runner announced and read what it says it is. The
+ * runner writes "<volume path>\n<serial>\n" to nowplaying. */
+static void VPOD_UNUSED_FN np_resolve(HostState *h) {
+    char path[1300], file[2400], line[512];
+    h->np_title[0] = h->np_artist[0] = h->np_album[0] = 0;
+    if (h->track_serial <= 0) return;
+    snprintf(path, sizeof path, "%snowplaying", h->gx_tmp);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char vol[512] = "";
+    if (fgets(vol, sizeof vol, f)) { char *nl = strpbrk(vol, "\r\n"); if (nl) *nl = 0; }
+    (void)fgets(line, sizeof line, f);
+    fclose(f);
+    if (!vol[0]) return;
+    resolve_drive(h);
+    if (h->folder_path && *h->folder_path)
+        snprintf(file, sizeof file, "%s/%s", h->folder_path, vol);
+    else
+        snprintf(file, sizeof file, "%s", vol);
+    if (!id3_read_tags(file, h->np_title, sizeof h->np_title,
+                       h->np_artist, sizeof h->np_artist,
+                       h->np_album, sizeof h->np_album)) {
+        np_base_name(vol, h->np_title, sizeof h->np_title);
+    }
+}
+
+/* ---------- MPRIS: org.mpris.MediaPlayer2.vpod on the session bus ----------
+ * A small D-Bus client is enough here: the host owns one well-known name,
+ * answers Introspect / Properties.Get / Properties.GetAll, and turns
+ * PlayPause, Next and Previous into the guest's own key bytes. Everything
+ * else the desktop asks (CanSeek, TrackList) is answered honestly with no. */
+
+typedef struct { uint8_t *p; size_t len, cap; } Dbuf;
+
+static void db_need(Dbuf *b, size_t n) {
+    if (b->len + n <= b->cap) return;
+    size_t c = b->cap ? b->cap : 128;
+    while (c < b->len + n) c *= 2;
+    b->p = (uint8_t *)realloc(b->p, c);
+    b->cap = c;
+}
+static void db_u8(Dbuf *b, uint8_t v) { db_need(b, 1); b->p[b->len++] = v; }
+static void db_align(Dbuf *b, size_t a) { while (a > 1 && (b->len % a) != 0) db_u8(b, 0); }
+static void db_u32(Dbuf *b, uint32_t v) {
+    db_align(b, 4);
+    for (int i = 0; i < 4; i++) db_u8(b, (uint8_t)(v >> (8 * i)));
+}
+static void db_u64(Dbuf *b, uint64_t v) {
+    db_align(b, 8);
+    for (int i = 0; i < 8; i++) db_u8(b, (uint8_t)(v >> (8 * i)));
+}
+static void db_str(Dbuf *b, const char *s) {
+    uint32_t n = (uint32_t)strlen(s);
+    db_u32(b, n);
+    for (uint32_t i = 0; i < n; i++) db_u8(b, (uint8_t)s[i]);
+    db_u8(b, 0);
+}
+static void db_sig(Dbuf *b, const char *s) {
+    uint8_t n = (uint8_t)strlen(s);
+    db_u8(b, n);
+    for (uint8_t i = 0; i < n; i++) db_u8(b, (uint8_t)s[i]);
+    db_u8(b, 0);
+}
+static void db_append(Dbuf *b, const Dbuf *src) {
+    if (!src->len) return;
+    db_need(b, src->len);
+    memcpy(b->p + b->len, src->p, src->len);
+    b->len += src->len;
+}
+static void db_array(Dbuf *out, size_t elem_align, const Dbuf *inner) {
+    db_align(out, 4);
+    db_u32(out, (uint32_t)inner->len);
+    db_align(out, elem_align);
+    db_append(out, inner);
+}
+static void db_dict_s(Dbuf *d, const char *key, const char *val) {
+    db_align(d, 8); db_str(d, key); db_sig(d, "s"); db_str(d, val);
+}
+static void db_dict_o(Dbuf *d, const char *key, const char *val) {
+    db_align(d, 8); db_str(d, key); db_sig(d, "o"); db_str(d, val);
+}
+static size_t db_sig_align(const char *sig) {
+    return (sig[0] == 'x' || sig[0] == 'd') ? 8u : 4u;
+}
+static void db_dict_sv(Dbuf *d, const char *key, const char *sig, const Dbuf *val) {
+    db_align(d, 8); db_str(d, key); db_sig(d, sig);
+    db_align(d, db_sig_align(sig));
+    db_append(d, val);
+}
+
+static void db_field_s(Dbuf *f, uint8_t code, const char *sigch, const char *val) {
+    db_align(f, 8); db_u8(f, code); db_sig(f, sigch); db_str(f, val);
+}
+static void db_field_u32(Dbuf *f, uint8_t code, uint32_t val) {
+    db_align(f, 8); db_u8(f, code); db_sig(f, "u"); db_u32(f, val);
+}
+static void db_field_sig(Dbuf *f, uint8_t code, const char *val) {
+    db_align(f, 8); db_u8(f, code); db_sig(f, "g"); db_sig(f, val);
+}
+
+static void db_message(Dbuf *out, uint8_t type, uint32_t serial,
+                       const Dbuf *fields, const Dbuf *body) {
+    out->len = 0;
+    db_u8(out, 'l'); db_u8(out, type); db_u8(out, 0); db_u8(out, 1);
+    db_u32(out, (uint32_t)body->len);
+    db_u32(out, serial);
+    /* the field array (a(yv)) starts right after the 12-byte fixed header */
+    db_u32(out, (uint32_t)fields->len);
+    db_append(out, fields);
+    db_align(out, 8);
+    db_append(out, body);
+}
+
+typedef struct {
+    uint8_t  type;
+    uint32_t serial, reply_serial, body_len;
+    char     path[96], iface[96], member[64], sig[64], sender[128];
+    const uint8_t *body;
+} Dmsg;
+
+static uint32_t rd_u32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* Parse one message out of buf; *used is its wire length. Returns 1 for a
+ * complete message. */
+static int db_parse(const uint8_t *buf, size_t len, Dmsg *m, size_t *used) {
+    memset(m, 0, sizeof *m);
+    if (len < 16 || buf[0] != 'l') return 0;
+    m->type = buf[1];
+    m->serial = rd_u32(buf + 8);
+    m->body_len = rd_u32(buf + 4);
+    size_t off = 12;
+    uint32_t flen = rd_u32(buf + off); off += 4;
+    size_t fend = off + flen;
+    if (fend > len) return 0;
+    while (off < fend) {
+        off = (off + 7) & ~(size_t)7;
+        if (off >= fend) break;
+        uint8_t code = buf[off++];
+        if (off >= fend) break;
+        uint8_t slen = buf[off++];
+        char sig[16];
+        if (slen >= sizeof sig) return 0;
+        memcpy(sig, buf + off, slen); sig[slen] = 0; off += slen + 1;
+        if (sig[0] == 'u') {
+            off = (off + 3) & ~(size_t)3;
+            if (off + 4 > fend) break;
+            uint32_t v = rd_u32(buf + off); off += 4;
+            if (code == 5) m->reply_serial = v;
+        } else if (sig[0] == 's' || sig[0] == 'o') {
+            off = (off + 3) & ~(size_t)3;
+            if (off + 4 > fend) break;
+            uint32_t n = rd_u32(buf + off); off += 4;
+            if (off + n + 1 > fend) break;
+            char tmp[128];
+            snprintf(tmp, sizeof tmp, "%.*s", (int)(n < sizeof tmp - 1 ? n : sizeof tmp - 1),
+                     (const char *)(buf + off));
+            if (code == 1) snprintf(m->path, sizeof m->path, "%s", tmp);
+            else if (code == 2) snprintf(m->iface, sizeof m->iface, "%s", tmp);
+            else if (code == 3) snprintf(m->member, sizeof m->member, "%s", tmp);
+            else if (code == 7) snprintf(m->sender, sizeof m->sender, "%s", tmp);
+            off += n + 1;
+        } else if (sig[0] == 'g') {
+            if (off >= fend) break;
+            uint8_t n = buf[off++];
+            if (off + n + 1 > fend) break;
+            snprintf(m->sig, sizeof m->sig, "%.*s", (int)n, (const char *)(buf + off));
+            off += n + 1;
+        } else {
+            break;
+        }
+    }
+    size_t bstart = (fend + 7) & ~(size_t)7;
+    if (bstart + m->body_len > len) return 0;
+    m->body = buf + bstart;
+    *used = bstart + m->body_len;
+    return 1;
+}
+
+static const char *rd_str_next(const uint8_t *body, size_t body_len, size_t *off) {
+    static char tmp[128];
+    size_t o = (*off + 3) & ~(size_t)3;
+    if (o + 4 > body_len) { *off = body_len; return NULL; }
+    uint32_t n = rd_u32(body + o); o += 4;
+    if (o + n + 1 > body_len) { *off = body_len; return NULL; }
+    snprintf(tmp, sizeof tmp, "%.*s", (int)(n < sizeof tmp - 1 ? n : sizeof tmp - 1),
+             (const char *)(body + o));
+    *off = o + n + 1;
+    return tmp;
+}
+
+static void mpris_send(HostState *h, uint8_t type, Dbuf *fields, Dbuf *body) {
+    if (h->mpris_fd < 0 || h->mpris_state != 2) return;
+    Dbuf out = {0};
+    db_message(&out, type, ++h->mpris_serial, fields, body ? body : &(Dbuf){0});
+    ssize_t n = write(h->mpris_fd, out.p, out.len);
+    (void)n;
+    free(out.p);
+}
+
+static void mpris_reply(HostState *h, const Dmsg *m, const char *sig, Dbuf *body) {
+    Dbuf f = {0};
+    db_field_u32(&f, 5, m->serial);
+    if (m->sender[0]) db_field_s(&f, 6, "s", m->sender);
+    if (sig && *sig) db_field_sig(&f, 8, sig);
+    mpris_send(h, 2, &f, body);
+    free(f.p);
+}
+
+static const char *mpris_playback(const HostState *h) {
+    if (h->playing) return "Playing";
+    return h->track_serial > 0 ? "Paused" : "Stopped";
+}
+
+/* a{sv} of the Player metadata, entries only (the caller wraps the array). */
+static void mpris_metadata_dict(const HostState *h, Dbuf *dict) {
+    char trackid[64];
+    snprintf(trackid, sizeof trackid, "/org/vpod/track/%d",
+             h->track_serial > 0 ? h->track_serial : 0);
+    db_dict_o(dict, "mpris:trackid", trackid);
+    db_dict_s(dict, "xesam:title", h->np_title[0] ? h->np_title : "vPod");
+    {
+        Dbuf one = {0}, arr = {0};
+        db_str(&one, h->np_artist[0] ? h->np_artist : "vPod");
+        db_array(&arr, 4, &one);
+        db_dict_sv(dict, "xesam:artist", "as", &arr);
+        free(one.p);
+        free(arr.p);
+    }
+    if (h->np_album[0]) db_dict_s(dict, "xesam:album", h->np_album);
+}
+
+/* One Player/Root property value (no variant wrapper). Returns 1 when the
+ * property exists, filling sig and the value bytes. */
+static int mpris_prop_value(const HostState *h, const char *iface, const char *prop,
+                            Dbuf *val, char *sig, size_t sigcap) {
+    val->len = 0;
+    if (!strcmp(iface, "org.mpris.MediaPlayer2")) {
+        if (!strcmp(prop, "Identity")) { snprintf(sig, sigcap, "s"); db_str(val, "vPod"); return 1; }
+        if (!strcmp(prop, "DesktopEntry")) { snprintf(sig, sigcap, "s"); db_str(val, "vpod-classic"); return 1; }
+        if (!strcmp(prop, "CanQuit") || !strcmp(prop, "CanRaise") || !strcmp(prop, "HasTrackList")) {
+            snprintf(sig, sigcap, "b"); db_u32(val, 0); return 1;
+        }
+        if (!strcmp(prop, "SupportedUriSchemes") || !strcmp(prop, "SupportedMimeTypes")) {
+            Dbuf empty = {0};
+            snprintf(sig, sigcap, "as"); db_array(val, 4, &empty); return 1;
+        }
+        return 0;
+    }
+    if (!strcmp(iface, "org.mpris.MediaPlayer2.Player")) {
+        if (!strcmp(prop, "PlaybackStatus")) { snprintf(sig, sigcap, "s"); db_str(val, mpris_playback(h)); return 1; }
+        if (!strcmp(prop, "Metadata")) {
+            Dbuf dict = {0};
+            snprintf(sig, sigcap, "a{sv}");
+            mpris_metadata_dict(h, &dict);
+            db_array(val, 8, &dict);
+            free(dict.p);
+            return 1;
+        }
+        if (!strcmp(prop, "Position")) { snprintf(sig, sigcap, "x"); db_u64(val, 0); return 1; }
+        if (!strcmp(prop, "CanSeek")) { snprintf(sig, sigcap, "b"); db_u32(val, 0); return 1; }
+        if (!strcmp(prop, "CanPlay") || !strcmp(prop, "CanPause") || !strcmp(prop, "CanGoNext") ||
+            !strcmp(prop, "CanGoPrevious") || !strcmp(prop, "CanControl")) {
+            snprintf(sig, sigcap, "b"); db_u32(val, 1); return 1;
+        }
+        if (!strcmp(prop, "Rate") || !strcmp(prop, "MinimumRate") || !strcmp(prop, "MaximumRate")) {
+            uint64_t bits = 0x3ff0000000000000ull;   /* 1.0 */
+            snprintf(sig, sigcap, "d");
+            db_align(val, 8);
+            for (int i = 0; i < 8; i++) db_u8(val, (uint8_t)(bits >> (8 * i)));
+            return 1;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+static void media_key(HostState *h, unsigned char down, unsigned char up) {
+    send_key(h, down);
+    usleep((useconds_t)h->action_delay_us);
+    send_key(h, up);
+}
+
+static const char MPRIS_XML[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<node>\n"
+    "  <interface name=\"org.mpris.MediaPlayer2\">\n"
+    "    <method name=\"Raise\"/>\n"
+    "    <method name=\"Quit\"/>\n"
+    "    <property name=\"CanQuit\" type=\"b\" access=\"read\"/>\n"
+    "    <property name=\"CanRaise\" type=\"b\" access=\"read\"/>\n"
+    "    <property name=\"HasTrackList\" type=\"b\" access=\"read\"/>\n"
+    "    <property name=\"Identity\" type=\"s\" access=\"read\"/>\n"
+    "    <property name=\"DesktopEntry\" type=\"s\" access=\"read\"/>\n"
+    "    <property name=\"SupportedUriSchemes\" type=\"as\" access=\"read\"/>\n"
+    "    <property name=\"SupportedMimeTypes\" type=\"as\" access=\"read\"/>\n"
+    "  </interface>\n"
+    "  <interface name=\"org.mpris.MediaPlayer2.Player\">\n"
+    "    <method name=\"Next\"/>\n"
+    "    <method name=\"Previous\"/>\n"
+    "    <method name=\"Pause\"/>\n"
+    "    <method name=\"PlayPause\"/>\n"
+    "    <method name=\"Stop\"/>\n"
+    "    <method name=\"Play\"/>\n"
+    "    <property name=\"PlaybackStatus\" type=\"s\" access=\"read\"/>\n"
+    "    <property name=\"Metadata\" type=\"a{sv}\" access=\"read\"/>\n"
+    "    <property name=\"Position\" type=\"x\" access=\"read\"/>\n"
+    "    <property name=\"Rate\" type=\"d\" access=\"read\"/>\n"
+    "    <property name=\"MinimumRate\" type=\"d\" access=\"read\"/>\n"
+    "    <property name=\"MaximumRate\" type=\"d\" access=\"read\"/>\n"
+    "    <property name=\"CanGoNext\" type=\"b\" access=\"read\"/>\n"
+    "    <property name=\"CanGoPrevious\" type=\"b\" access=\"read\"/>\n"
+    "    <property name=\"CanPlay\" type=\"b\" access=\"read\"/>\n"
+    "    <property name=\"CanPause\" type=\"b\" access=\"read\"/>\n"
+    "    <property name=\"CanSeek\" type=\"b\" access=\"read\"/>\n"
+    "    <property name=\"CanControl\" type=\"b\" access=\"read\"/>\n"
+    "  </interface>\n"
+    "</node>\n";
+
+/* The properties Changed signal: one property, or the whole metadata. */
+static void mpris_emit(HostState *h, const char *iface, int want_status, int want_metadata) {
+    Dbuf changed = {0}, f = {0}, body = {0}, inval = {0};
+    if (want_status) {
+        Dbuf v = {0};
+        db_str(&v, mpris_playback(h));
+        db_dict_sv(&changed, "PlaybackStatus", "s", &v);
+        snprintf(h->mpris_status, sizeof h->mpris_status, "%s", mpris_playback(h));
+        free(v.p);
+    }
+    if (want_metadata) {
+        Dbuf dict = {0}, arr = {0};
+        mpris_metadata_dict(h, &dict);
+        db_array(&arr, 8, &dict);
+        db_dict_sv(&changed, "Metadata", "a{sv}", &arr);
+        free(dict.p); free(arr.p);
+    }
+    db_str(&body, iface);
+    db_array(&body, 8, &changed);
+    db_array(&body, 4, &inval);
+    db_field_s(&f, 1, "o", "/org/mpris/MediaPlayer2");
+    db_field_s(&f, 2, "s", "org.freedesktop.DBus.Properties");
+    db_field_s(&f, 3, "s", "PropertiesChanged");
+    db_field_sig(&f, 8, "sa{sv}as");
+    mpris_send(h, 4, &f, &body);
+    free(changed.p); free(f.p); free(body.p);
+}
+
+static void mpris_handle(HostState *h, const Dmsg *m) {
+    if (m->type != 1) return;              /* only method calls need an answer */
+    const char *iface = m->iface, *member = m->member;
+    if (!strcmp(iface, "org.freedesktop.DBus.Peer") && !strcmp(member, "Ping")) {
+        mpris_reply(h, m, "", NULL);
+        return;
+    }
+    if (!strcmp(iface, "org.freedesktop.DBus.Introspectable") && !strcmp(member, "Introspect")) {
+        Dbuf v = {0};
+        db_str(&v, MPRIS_XML);
+        mpris_reply(h, m, "s", &v);
+        free(v.p);
+        return;
+    }
+    if (!strcmp(iface, "org.freedesktop.DBus.Properties")) {
+        size_t off = 0;
+        if (!strcmp(member, "Get")) {
+            const char *pi = rd_str_next(m->body, m->body_len, &off);
+            char want[64] = "";
+            if (pi) snprintf(want, sizeof want, "%s", pi);
+            const char *pp = rd_str_next(m->body, m->body_len, &off);
+            char prop[64] = "";
+            if (pp) snprintf(prop, sizeof prop, "%s", pp);
+            Dbuf v = {0}, out = {0};
+            char sig[8] = "";
+            if (mpris_prop_value(h, want, prop, &v, sig, sizeof sig)) {
+                db_sig(&out, sig);
+                db_align(&out, db_sig_align(sig));
+                db_append(&out, &v);
+                mpris_reply(h, m, "v", &out);
+            } else {
+                Dbuf ef = {0}, eb = {0};
+                db_field_s(&ef, 4, "s", "org.freedesktop.DBus.Error.UnknownProperty");
+                db_field_u32(&ef, 5, m->serial);
+                if (m->sender[0]) db_field_s(&ef, 6, "s", m->sender);
+                db_field_sig(&ef, 8, "s");
+                db_str(&eb, "no such property");
+                mpris_send(h, 3, &ef, &eb);
+                free(ef.p); free(eb.p);
+            }
+            free(v.p); free(out.p);
+            return;
+        }
+        if (!strcmp(member, "GetAll")) {
+            const char *pi = rd_str_next(m->body, m->body_len, &off);
+            char want[64] = "";
+            if (pi) snprintf(want, sizeof want, "%s", pi);
+            Dbuf dict = {0}, out = {0};
+            static const char *const root[] = { "Identity", "DesktopEntry", "CanQuit", "CanRaise",
+                                                "HasTrackList", "SupportedUriSchemes",
+                                                "SupportedMimeTypes", NULL };
+            static const char *const player[] = { "PlaybackStatus", "Metadata", "Position", "Rate",
+                                                  "MinimumRate", "MaximumRate", "CanGoNext",
+                                                  "CanGoPrevious", "CanPlay", "CanPause", "CanSeek",
+                                                  "CanControl", NULL };
+            const char *const *names = !strcmp(want, "org.mpris.MediaPlayer2") ? root
+                                    : !strcmp(want, "org.mpris.MediaPlayer2.Player") ? player : NULL;
+            for (int i = 0; names && names[i]; i++) {
+                Dbuf v = {0};
+                char sig[8] = "";
+                if (mpris_prop_value(h, want, names[i], &v, sig, sizeof sig))
+                    db_dict_sv(&dict, names[i], sig, &v);
+                free(v.p);
+            }
+            db_array(&out, 8, &dict);
+            mpris_reply(h, m, "a{sv}", &out);
+            free(dict.p); free(out.p);
+            return;
+        }
+        return;
+    }
+    if (!strcmp(iface, "org.mpris.MediaPlayer2.Player")) {
+        if (!strcmp(member, "Next")) { media_key(h, 'F', 'f'); mpris_reply(h, m, "", NULL); return; }
+        if (!strcmp(member, "Previous")) { media_key(h, 'B', 'b'); mpris_reply(h, m, "", NULL); return; }
+        if (!strcmp(member, "PlayPause")) { media_key(h, 'P', 'p'); mpris_reply(h, m, "", NULL); return; }
+        if (!strcmp(member, "Play")) {
+            if (!h->playing) media_key(h, 'P', 'p');
+            mpris_reply(h, m, "", NULL);
+            return;
+        }
+        if (!strcmp(member, "Pause") || !strcmp(member, "Stop")) {
+            if (h->playing) media_key(h, 'P', 'p');
+            mpris_reply(h, m, "", NULL);
+            return;
+        }
+    }
+    if (!strcmp(iface, "org.mpris.MediaPlayer2") &&
+        (!strcmp(member, "Raise") || !strcmp(member, "Quit"))) {
+        mpris_reply(h, m, "", NULL);
+        return;
+    }
+}
+
+static void mpris_close(HostState *h) {
+    if (h->mpris_fd >= 0) close(h->mpris_fd);
+    h->mpris_fd = -1;
+    h->mpris_state = 0;
+    h->mpris_rx_len = 0;
+}
+
+static void mpris_hello(HostState *h) {
+    Dbuf f = {0}, b = {0};
+    db_field_s(&f, 1, "o", "/org/freedesktop/DBus");
+    db_field_s(&f, 2, "s", "org.freedesktop.DBus");
+    db_field_s(&f, 3, "s", "Hello");
+    db_field_s(&f, 6, "s", "org.freedesktop.DBus");
+    mpris_send(h, 1, &f, NULL);
+    f.len = 0;
+    db_field_s(&f, 1, "o", "/org/freedesktop/DBus");
+    db_field_s(&f, 2, "s", "org.freedesktop.DBus");
+    db_field_s(&f, 3, "s", "RequestName");
+    db_field_sig(&f, 8, "su");
+    db_str(&b, "org.mpris.MediaPlayer2.vpod");
+    db_u32(&b, 0);
+    mpris_send(h, 1, &f, &b);
+    free(f.p); free(b.p);
+}
+
+/* Connect to the session bus named in DBUS_SESSION_BUS_ADDRESS and start the
+ * handshake; the rest happens in mpris_poll. */
+static void mpris_connect(HostState *h) {
+    if (h->mpris_fd >= 0) return;
+    const char *addr = getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (!addr || !*addr) return;
+    char path[512] = "";
+    int abstract_socket = 0;
+    const char *p = strstr(addr, "unix:path=");
+    const char *ab = strstr(addr, "unix:abstract=");
+    if (p) {
+        p += 10;
+        size_t n = strcspn(p, ",;");
+        if (n >= sizeof path) return;
+        snprintf(path, sizeof path, "%.*s", (int)n, p);
+    } else if (ab) {
+        ab += 14;
+        size_t n = strcspn(ab, ",;");
+        if (n >= sizeof path - 1) return;
+        snprintf(path, sizeof path, "%.*s", (int)n, ab);
+        abstract_socket = 1;
+    } else {
+        return;
+    }
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sun_family = AF_UNIX;
+    size_t plen = strlen(path);
+    socklen_t slen;
+    if (abstract_socket) {
+        sa.sun_path[0] = 0;
+        memcpy(sa.sun_path + 1, path, plen);
+        slen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + plen);
+    } else {
+        memcpy(sa.sun_path, path, plen);
+        slen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + plen + 1);
+    }
+    if (connect(fd, (struct sockaddr *)&sa, slen) != 0) { close(fd); return; }
+    char uid[32], hex[64];
+    snprintf(uid, sizeof uid, "%d", (int)getuid());
+    size_t ul = strlen(uid);
+    for (size_t i = 0; i < ul && i * 2 + 1 < sizeof hex; i++) snprintf(hex + i * 2, 3, "%02x", uid[i] & 0xff);
+    hex[ul * 2] = 0;
+    char auth[96];
+    int an = snprintf(auth, sizeof auth, "%cAUTH EXTERNAL %s\r\n", 0, hex);
+    ssize_t wn = write(fd, auth, (size_t)an);
+    (void)wn;
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    h->mpris_fd = fd;
+    h->mpris_state = 1;
+    h->mpris_rx_len = 0;
+    h->mpris_serial = 0;
+}
+
+static void mpris_publish(HostState *h) {
+    if (h->mpris_fd < 0 || h->mpris_state != 2) return;
+    int status_changed = strcmp(h->mpris_status, mpris_playback(h)) != 0;
+    if (status_changed || h->np_dirty) {
+        mpris_emit(h, "org.mpris.MediaPlayer2.Player", status_changed, h->np_dirty);
+        h->np_dirty = 0;
+    }
+}
+
+static void VPOD_UNUSED_FN mpris_poll(HostState *h, int now_ms) {
+    if (h->mpris_fd < 0) {
+        if (h->running && !h->self_test && now_ms - h->mpris_checked_ms >= 2000) {
+            h->mpris_checked_ms = now_ms;
+            mpris_connect(h);
+        }
+        return;
+    }
+    for (;;) {
+        if (h->mpris_rx_len >= (int)sizeof h->mpris_rx) break;
+        ssize_t n = recv(h->mpris_fd, h->mpris_rx + h->mpris_rx_len,
+                         sizeof h->mpris_rx - (size_t)h->mpris_rx_len, 0);
+        if (n > 0) { h->mpris_rx_len += (int)n; continue; }
+        if (n == 0) { mpris_close(h); return; }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+        if (errno == EINTR) continue;
+        mpris_close(h);
+        return;
+    }
+    if (h->mpris_state == 1) {
+        int line_end = -1;
+        for (int i = 0; i + 1 < h->mpris_rx_len; i++)
+            if (h->mpris_rx[i] == '\r' && h->mpris_rx[i + 1] == '\n') { line_end = i + 2; break; }
+        if (line_end < 0) {
+            if (h->mpris_rx_len >= 5 &&
+                (memcmp(h->mpris_rx, "REJEC", 5) == 0 || memcmp(h->mpris_rx, "ERROR", 5) == 0))
+                mpris_close(h);
+            return;
+        }
+        if (memcmp(h->mpris_rx, "OK", 2) != 0) { mpris_close(h); return; }
+        memmove(h->mpris_rx, h->mpris_rx + line_end, (size_t)(h->mpris_rx_len - line_end));
+        h->mpris_rx_len -= line_end;
+        ssize_t wn = write(h->mpris_fd, "BEGIN\r\n", 7);
+        (void)wn;
+        h->mpris_state = 2;
+        h->mpris_serial = 0;
+        h->mpris_status[0] = 0;
+        mpris_hello(h);
+    }
+    if (h->mpris_state == 2) {
+        for (;;) {
+            Dmsg m;
+            size_t used = 0;
+            if (!db_parse(h->mpris_rx, (size_t)h->mpris_rx_len, &m, &used)) break;
+            if (m.type == 1) mpris_handle(h, &m);
+            memmove(h->mpris_rx, h->mpris_rx + used, (size_t)(h->mpris_rx_len - (int)used));
+            h->mpris_rx_len -= (int)used;
+        }
+    }
+    mpris_publish(h);
+}
+
 static int has_cap(const HostState *h, uint32_t cap) {
     return (h->caps & cap) == cap;
 }
@@ -2569,6 +3590,7 @@ static void get_more_setenv(HostState *h) {
     resolve_drive(h);
     const char *drive = (h->folder_path && *h->folder_path) ? h->folder_path : h->disk_path;
     if (drive && *drive) setenv("VPOD_DISK", drive, 1);
+    if (h->gm_progress_path[0]) setenv("VPOD_PROGRESS_FILE", h->gm_progress_path, 1);
     if (h->data_dir && *h->data_dir) {
         setenv("VPOD_DATA_DIR", h->data_dir, 1);
     } else {
@@ -2783,6 +3805,90 @@ static void get_more_activate(HostState *h, int idx) {
 
 /* Enter on the ask: stop the guest, stage/download, apply into the drive,
  * start the guest again, and say what happened. */
+/* Everything after the tool finished: start the guest again, refresh the
+ * catalog and say what happened (the restart-notice contract). */
+static void gm_finish_commit(HostState *h, const char *action, const char *subject,
+                             int rc, const char *out, int was_running) {
+    int restarted = 0;
+    if (rc == 0) {
+        if (h->self_test) restarted = 1;
+        else if (h->play_mode && !h->play_running) { play_load_games(h); restarted = 1; }
+        else if (start_runner(h) == 0) restarted = 1;
+        get_more_load(h);
+        gm_refresh(h);
+        if (h->play_mode && !h->play_running) play_load_games(h);
+        if (restarted)
+            snprintf(h->gm_status, sizeof h->gm_status, "%.26s %s - VPOD RESTARTED", subject, gm_action_verb(action));
+        else
+            snprintf(h->gm_status, sizeof h->gm_status, "%.26s %s - READY ON NEXT START", subject, gm_action_verb(action));
+    } else {
+        char whybuf[512];
+        snprintf(whybuf, sizeof whybuf, "%s", out ? out : "");
+        char *nl = strpbrk(whybuf, "\r\n"); if (nl) *nl = 0;
+        const char *why = strncmp(whybuf, "error\t", 6) == 0 ? whybuf + 6 : "";
+        if (why[0])
+            snprintf(h->gm_status, sizeof h->gm_status, "COULD NOT %s %.20s: %.60s", gm_action_verb(action), subject, why);
+        else
+            snprintf(h->gm_status, sizeof h->gm_status, "COULD NOT %s %.26s", gm_action_verb(action), subject);
+        if (!h->self_test && was_running) start_runner(h);
+    }
+}
+
+/* Read the progress file vpod-install-ctl rewrites as it works. */
+static void gm_progress_read(HostState *h) {
+    FILE *f = fopen(h->gm_progress_path, "r");
+    if (!f) return;
+    char buf[160] = "";
+    if (fgets(buf, sizeof buf, f)) {
+        int pct = -1;
+        char phase[48] = "";
+        if (sscanf(buf, "%d\t%47[^\n\r]", &pct, phase) >= 1 && pct >= 0 && pct <= 100) {
+            h->gm_percent = pct;
+            if (phase[0]) snprintf(h->gm_phase, sizeof h->gm_phase, "%s", phase);
+        }
+    }
+    fclose(f);
+}
+
+/* The install worker: stage/remove/download, then apply into the drive. */
+static void *gm_worker_fn(void *arg) {
+    HostState *h = (HostState *)arg;
+    char out[512] = "";
+    int rc = 0;
+    const char *drive = h->gm_worker_drive;
+    if (!strcmp(h->gm_worker_action, "file")) {
+        rc = gm_tool2(h, "--install-file", h->gm_worker_path, NULL, out, sizeof out);
+        if (rc == 0) rc = gm_tool2(h, "--apply", drive, NULL, out, sizeof out);
+    } else if (!strcmp(h->gm_worker_action, "remove")) {
+        rc = gm_tool2(h, "--remove", h->gm_worker_kind, h->gm_worker_id, out, sizeof out);
+        if (rc == 0) rc = gm_tool2(h, "--apply", drive, NULL, out, sizeof out);
+    } else {
+        rc = gm_tool2(h, "--stage", h->gm_worker_kind, h->gm_worker_id, out, sizeof out);
+        if (rc == 0) rc = gm_tool2(h, "--apply", drive, NULL, out, sizeof out);
+    }
+    snprintf(h->gm_worker_out, sizeof h->gm_worker_out, "%s", out);
+    h->gm_rc = rc;
+    if (rc == 0) { h->gm_percent = 100; snprintf(h->gm_phase, sizeof h->gm_phase, "DONE"); }
+    else snprintf(h->gm_phase, sizeof h->gm_phase, "FAILED");
+    h->gm_done = 1;
+    return NULL;
+}
+
+/* While the worker runs: read its progress and finish the commit when it is
+ * done. The window keeps painting (and the percentage ticks) in between. */
+static void VPOD_UNUSED_FN gm_poll(HostState *h) {
+    if (!h->gm_busy) return;
+    gm_progress_read(h);
+    if (!h->gm_done) return;
+    pthread_join(h->gm_tid, NULL);
+    h->gm_busy = 0;
+    gm_finish_commit(h, h->gm_worker_action, h->gm_worker_subject, h->gm_rc,
+                     h->gm_worker_out, h->gm_worker_was_running);
+}
+
+/* Enter on the ask: stop the guest, stage/download, apply into the drive,
+ * start the guest again, and say what happened. The self-test runs it inline;
+ * the window runs it on a worker thread so the progress number can tick. */
 static void get_more_commit(HostState *h) {
     if (!h->gm_confirm) return;
     char action[16], subject[64], kind[16], id[48], path[1024];
@@ -2798,38 +3904,38 @@ static void get_more_commit(HostState *h) {
     if (!h->self_test) stop_runner(h);
     get_more_setenv(h);
     const char *drive = (h->folder_path && *h->folder_path) ? h->folder_path : h->disk_path;
-    char out[512] = "";
-    int rc = 0;
-    if (strcmp(action, "file") == 0) {
-        rc = gm_tool2(h, "--install-file", path, NULL, out, sizeof out);
-        if (rc == 0) rc = gm_tool2(h, "--apply", drive ? drive : "", NULL, out, sizeof out);
-    } else if (strcmp(action, "remove") == 0) {
-        rc = gm_tool2(h, "--remove", kind, id, out, sizeof out);
-        if (rc == 0) rc = gm_tool2(h, "--apply", drive ? drive : "", NULL, out, sizeof out);
-    } else {
-        rc = gm_tool2(h, "--stage", kind, id, out, sizeof out);
-        if (rc == 0) rc = gm_tool2(h, "--apply", drive ? drive : "", NULL, out, sizeof out);
+    if (h->self_test) {
+        char out[512] = "";
+        int rc = 0;
+        if (strcmp(action, "file") == 0) {
+            rc = gm_tool2(h, "--install-file", path, NULL, out, sizeof out);
+            if (rc == 0) rc = gm_tool2(h, "--apply", drive ? drive : "", NULL, out, sizeof out);
+        } else if (strcmp(action, "remove") == 0) {
+            rc = gm_tool2(h, "--remove", kind, id, out, sizeof out);
+            if (rc == 0) rc = gm_tool2(h, "--apply", drive ? drive : "", NULL, out, sizeof out);
+        } else {
+            rc = gm_tool2(h, "--stage", kind, id, out, sizeof out);
+            if (rc == 0) rc = gm_tool2(h, "--apply", drive ? drive : "", NULL, out, sizeof out);
+        }
+        gm_finish_commit(h, action, subject, rc, out, was_running);
+        return;
     }
-    int restarted = 0;
-    if (rc == 0) {
-        if (h->self_test) restarted = 1;
-        else if (h->play_mode && !h->play_running) { play_load_games(h); restarted = 1; }
-        else if (start_runner(h) == 0) restarted = 1;
-        get_more_load(h);
-        gm_refresh(h);
-        if (h->play_mode && !h->play_running) play_load_games(h);
-        if (restarted)
-            snprintf(h->gm_status, sizeof h->gm_status, "%.26s %s - VPOD RESTARTED", subject, gm_action_verb(action));
-        else
-            snprintf(h->gm_status, sizeof h->gm_status, "%.26s %s - READY ON NEXT START", subject, gm_action_verb(action));
-    } else {
-        char *nl = strpbrk(out, "\r\n"); if (nl) *nl = 0;
-        const char *why = strncmp(out, "error\t", 6) == 0 ? out + 6 : "";
-        if (why[0])
-            snprintf(h->gm_status, sizeof h->gm_status, "COULD NOT %s %.20s: %.60s", gm_action_verb(action), subject, why);
-        else
-            snprintf(h->gm_status, sizeof h->gm_status, "COULD NOT %s %.26s", gm_action_verb(action), subject);
-        if (!h->self_test && was_running) start_runner(h);
+    if (h->gm_busy) return;
+    snprintf(h->gm_worker_action, sizeof h->gm_worker_action, "%s", action);
+    snprintf(h->gm_worker_subject, sizeof h->gm_worker_subject, "%s", subject);
+    snprintf(h->gm_worker_kind, sizeof h->gm_worker_kind, "%s", kind);
+    snprintf(h->gm_worker_id, sizeof h->gm_worker_id, "%s", id);
+    snprintf(h->gm_worker_path, sizeof h->gm_worker_path, "%s", path);
+    snprintf(h->gm_worker_drive, sizeof h->gm_worker_drive, "%s", drive ? drive : "");
+    h->gm_worker_was_running = was_running;
+    unlink(h->gm_progress_path);
+    h->gm_percent = 0;
+    snprintf(h->gm_phase, sizeof h->gm_phase, "STARTING");
+    h->gm_done = 0;
+    h->gm_rc = -1;
+    h->gm_busy = 1;
+    if (pthread_create(&h->gm_tid, NULL, gm_worker_fn, h) != 0) {
+        h->gm_busy = 0;
     }
 }
 
@@ -3146,7 +4252,8 @@ static void play_split_tabs(char *line, char *f[], int maxf) {
 }
 
 static int play_total(const HostState *h) {
-    return h->play_count + 1;  /* installed games followed by Add More */
+    /* installed games, then Add More and the Expose full firmware toggle */
+    return h->play_count + 2;
 }
 
 static void play_load_games(HostState *h) {
@@ -3205,6 +4312,93 @@ static int play_resolve_launcher(char *out, size_t cap) {
     return -1;
 }
 
+/* Binary write with the same tmp-and-rename discipline as the text helper. */
+static int write_bytes_atomic(const char *path, const void *data, size_t n) {
+    char tmp[1400];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return -1;
+    int ok = fwrite(data, 1, n, f) == n;
+    fclose(f);
+    if (!ok) { unlink(tmp); return -1; }
+    return rename(tmp, path);
+}
+
+/* Where the play-launcher extension leaves its one-line status note. */
+static void play_status_path(const HostState *h, char *out, size_t cap) {
+    snprintf(out, cap, "%s/Reprise/Data/Extensions/play-launcher/status",
+             (h->folder_path && *h->folder_path) ? h->folder_path : "");
+}
+
+/* vPod Play keeps RepriseOS USB Debug on by default: the guest's own
+ * usb-debug extension reads its setting store, so the host seeds the two
+ * keys (Debugging on, Disk mode off) before the guest boots. Each settings
+ * file is { type=1 bool, bytes=4 } followed by the little-endian int32. */
+static void play_seed_usb_debug(HostState *h) {
+    if (!h->folder_path || !*h->folder_path) return;
+    char dir[1300], path[1400];
+    snprintf(dir, sizeof dir, "%s/Reprise/Data/Extensions/usb-debug/.settings", h->folder_path);
+    mkdir_p_simple(dir);
+    struct { unsigned char b[6]; } on  = { { 1, 4, 1, 0, 0, 0 } };
+    struct { unsigned char b[6]; } off = { { 1, 4, 0, 0, 0, 0 } };
+    snprintf(path, sizeof path, "%s/0003", dir);
+    if (write_bytes_atomic(path, on.b, sizeof on.b) != 0) return;
+    snprintf(path, sizeof path, "%s/0002", dir);
+    write_bytes_atomic(path, off.b, sizeof off.b);
+}
+
+/* The guest left the game (launcher "exit" note): stop the guest it booted
+ * for and go back to the shelf. */
+static void play_exit_game(HostState *h) {
+    stop_runner(h);
+    h->play_running = 0;
+    h->game_life = 0;
+    h->track_serial = 0;
+    h->playing = 0;
+    h->play_seen_status[0] = 0;
+    play_load_games(h);
+    snprintf(h->play_status, sizeof h->play_status, "GAME CLOSED - BACK TO THE SHELF");
+}
+
+static void VPOD_UNUSED_FN play_poll_status(HostState *h, int now_ms) {
+    if (!h->play_running || h->self_test) return;
+    if (now_ms - h->play_checked_ms < 250) return;
+    h->play_checked_ms = now_ms;
+    char path[1300], buf[160] = "";
+    play_status_path(h, path, sizeof path);
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    buf[n] = 0;
+    fclose(f);
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = 0;
+    if (!strcmp(buf, h->play_seen_status)) return;
+    snprintf(h->play_seen_status, sizeof h->play_seen_status, "%s", buf);
+    if (strstr(buf, "exit")) play_exit_game(h);
+    else if (buf[0])
+        snprintf(h->play_status, sizeof h->play_status, "LAUNCHING (%.38s)", buf);
+}
+
+/* vPod Play boots the guest silently: until the launched game puts its window
+ * up, the panel shows the shelf's own "starting" card instead of the guest's
+ * boot screens (Expose full firmware shows them). */
+static void play_render_boot(HostState *h, const Palette *p) {
+    VRect s = h->screen_rect;
+    uint32_t bg = color_mix(p->c[P_GLASS_TOP], p->c[P_GLASS_BOT], 0.45f);
+    for (int y = s.y; y < s.y + s.h; y++)
+        for (int x = s.x; x < s.x + s.w; x++)
+            if (x >= 0 && x < WIN_W && y >= 0 && y < WIN_H)
+                h->canvas[y * WIN_W + x] = bg;
+    draw_text(h->canvas, "vPod Play", s.x + 6, s.y + 5, 1, p->c[P_TEXT], 0);
+    draw_text(h->canvas, "STARTING", s.x + 8, s.y + 92, 2, p->c[P_TEXT], s.w - 16);
+    if (h->play_launch_name[0])
+        draw_text(h->canvas, h->play_launch_name, s.x + 8, s.y + 116, 1, p->c[P_ACCENT], s.w - 16);
+    if (h->play_status[0] && strncmp(h->play_status, "STARTING", 8) != 0)
+        draw_text(h->canvas, h->play_status, s.x + 8, s.y + 134, 1, p->c[P_TEXT_DIM], s.w - 16);
+    draw_text(h->canvas, "ESC: BACK TO THE SHELF", s.x + 8, s.y + s.h - 13, 1,
+              p->c[P_TEXT_DIM], s.w - 16);
+}
+
 static int play_launch_game(HostState *h, int idx) {
     if (idx < 0 || idx >= h->play_count) return 0;
     struct play_game *g = &h->play_games[idx];
@@ -3221,9 +4415,13 @@ static int play_launch_game(HostState *h, int idx) {
     stop_runner(h);
     if (h->system != SYS_REPRISE && system_allowed(h, SYS_REPRISE)) h->system = SYS_REPRISE;
     folder_init(h);
-    char dir[1200], req[1300], dst[1300];
+    char dir[1200], req[1300], dst[1300], status[1300];
     snprintf(dir, sizeof dir, "%s/Reprise/Data/Extensions/play-launcher", h->folder_path);
     mkdir_p_simple(dir);
+    /* Drop the previous boot's status so an old "exit" cannot end this one. */
+    play_status_path(h, status, sizeof status);
+    unlink(status);
+    h->play_seen_status[0] = 0;
     snprintf(req, sizeof req, "%s/request", dir);
     char text[100];
     snprintf(text, sizeof text, "%s\n", g->id);
@@ -3233,6 +4431,9 @@ static int play_launch_game(HostState *h, int idx) {
         snprintf(h->play_status, sizeof h->play_status, "COULD NOT INSTALL PLAY-LAUNCHER.RVX");
         return 0;
     }
+    play_seed_usb_debug(h);
+    h->game_life = 0;
+    snprintf(h->play_launch_name, sizeof h->play_launch_name, "%.60s", g->name);
     h->play_running = 1;
     snprintf(h->play_status, sizeof h->play_status, "STARTING %.28s", g->name);
     if (!h->self_test) {
@@ -3262,9 +4463,17 @@ static int play_open_add_more(HostState *h) {
     return 0;
 }
 
+static void play_toggle_expose(HostState *h) {
+    h->expose_firmware = !h->expose_firmware;
+    settings_set_bool(h->settings_path, "play_expose_firmware", h->expose_firmware);
+    snprintf(h->play_status, sizeof h->play_status, "EXPOSE FULL FIRMWARE: %s",
+             h->expose_firmware ? "ON" : "OFF");
+}
+
 static int play_activate(HostState *h) {
     if (h->play_sel >= play_total(h)) return 0;
     if (h->play_sel == h->play_count) return play_open_add_more(h);
+    if (h->play_sel == h->play_count + 1) { play_toggle_expose(h); return 0; }
     return play_launch_game(h, h->play_sel);
 }
 
@@ -3371,12 +4580,16 @@ static void play_render_shelf(HostState *h, const Palette *p) {
                 fill_round_rect(h->canvas, ph, 6, p->c[P_PILL_EDGE], p->c[P_PILL_EDGE]);
             }
             draw_text(h->canvas, g->name, r.x + 3, r.y + 52, 1, fg, tile_w - 6);
-        } else {
+        } else if (idx == h->play_count) {
             VRect plus_h = { r.x + 30, r.y + 20, 12, 3 };
             VRect plus_v = { r.x + 34, r.y + 16, 3, 11 };
             fill_round_rect(h->canvas, plus_h, 1, fg, fg);
             fill_round_rect(h->canvas, plus_v, 1, fg, fg);
             draw_text(h->canvas, "Add More", r.x + 3, r.y + 52, 1, fg, tile_w - 6);
+        } else {
+            /* Expose full firmware: show the guest's own boot screens in Play. */
+            draw_text(h->canvas, h->expose_firmware ? "ON" : "OFF", r.x + 3, r.y + 22, 2, fg, tile_w - 6);
+            draw_text(h->canvas, "Firmware", r.x + 3, r.y + 52, 1, fg, tile_w - 6);
         }
     }
     int dy = s.y + 166;
@@ -3397,11 +4610,17 @@ static void play_render_shelf(HostState *h, const Palette *p) {
         play_wrap_line(desc, 1, 48, w2, sizeof w2);
         draw_text(h->canvas, w1, s.x + 8, dy, 1, p->c[P_TEXT_DIM], s.w - 16);
         if (w2[0]) draw_text(h->canvas, w2, s.x + 8, dy + 11, 1, p->c[P_TEXT_DIM], s.w - 16);
-    } else {
+    } else if (h->play_sel == h->play_count) {
         draw_text(h->canvas, "Add More Games", s.x + 8, dy, 1, p->c[P_TEXT], s.w - 16);
         draw_text(h->canvas, "Open the combined RepriseOS and click-wheel", s.x + 8, dy + 13, 1,
                   p->c[P_TEXT_DIM], s.w - 16);
         draw_text(h->canvas, "catalog, or install a local ZIP or .ipg file.", s.x + 8, dy + 24, 1,
+                  p->c[P_TEXT_DIM], s.w - 16);
+    } else {
+        draw_text(h->canvas, "Expose Full Firmware", s.x + 8, dy, 1, p->c[P_TEXT], s.w - 16);
+        draw_text(h->canvas, "vPod Play boots the guest silently and shows only", s.x + 8, dy + 13, 1,
+                  p->c[P_TEXT_DIM], s.w - 16);
+        draw_text(h->canvas, "the game. Turn this on to see the boot screens.", s.x + 8, dy + 24, 1,
                   p->c[P_TEXT_DIM], s.w - 16);
     }
     if (h->play_status[0]) {
@@ -3606,6 +4825,14 @@ static void *frame_thread_fn(void *arg) {
                 pthread_mutex_unlock(&h->audio_lock);
             } else if (kind == EVENT_BACKLIGHT) {
                 h->backlight_level = (int)(val & 0xffu);
+            } else if (kind == EVENT_GAME_LIFE) {
+                h->game_life = val ? 1 : 0;
+            } else if (kind == EVENT_TRACK) {
+                h->track_serial = (int)val;
+                h->np_dirty = 1;
+            } else if (kind == EVENT_PLAYSTATE) {
+                h->playing = val ? 1 : 0;
+                h->np_dirty = 1;
             }
             continue;
         }
@@ -3664,6 +4891,7 @@ static void *audio_thread_fn(void *arg) {
 
 static void stop_runner(HostState *h) {
     h->running = 0;
+    sleep_inhibit_stop(h);
     if (h->key_fd >= 0) { send_key(h, 'Z'); close(h->key_fd); h->key_fd = -1; }
     if (h->audio_fd >= 0) { close(h->audio_fd); h->audio_fd = -1; }
     if (h->runner_pid > 0) {
@@ -3762,6 +4990,17 @@ static int start_runner(HostState *h) {
         setenv("PODIUM_GUID", host_guid(), 1);
         setenv("PODIUM_POWER_JSON", h->power_json_path, 1);
         setenv("PODIUM_POWER_SUPPLY_DIR", h->power_supply_dir, 1);
+        setenv("RUNNER_TMP", h->gx_tmp, 1);
+        if (gx_runner_on(h)) {
+            char slot_dir[1300];
+            gx_slot_dir(h, slot_dir, sizeof slot_dir);
+            mkdir_p_simple(slot_dir);
+            setenv("VPOD_GAMING_EXTRAS", "1", 1);
+            setenv("VPOD_GAMING_DIR", slot_dir, 1);
+            setenv("VPOD_GAMING_GAME", "classic", 1);
+        } else {
+            unsetenv("VPOD_GAMING_EXTRAS");
+        }
         char fw[1024], video[1024];
         if (h->folder_path && *h->folder_path) {
             setenv("VDISK", h->folder_path, 1);
@@ -3786,6 +5025,7 @@ static int start_runner(HostState *h) {
     h->audio_fd = out_p[0];
     h->running = 1;
     if (h->hold_on) send_key(h, 'H');
+    else sleep_inhibit_start(h);
     pthread_create(&h->frame_tid, NULL, frame_thread_fn, h);
     pthread_create(&h->audio_tid, NULL, audio_thread_fn, h);
     {
@@ -3797,6 +5037,8 @@ static int start_runner(HostState *h) {
 
 static void toggle_hold(HostState *h) {
     h->hold_on = !h->hold_on;
+    if (h->hold_on) sleep_inhibit_stop(h);
+    else if (h->running) sleep_inhibit_start(h);
     send_key(h, 'H');
     if (h->hold_on) {
         if (h->dragging_wheel) send_key(h, '&');
@@ -4051,11 +5293,6 @@ static void evdev_poll_pads(HostState *h) {
     }
 }
 #else
-#if defined(__GNUC__) || defined(__clang__)
-#define VPOD_UNUSED_FN __attribute__((unused))
-#else
-#define VPOD_UNUSED_FN
-#endif
 static void VPOD_UNUSED_FN evdev_open_pads(void) {}
 static void VPOD_UNUSED_FN evdev_close_pads(void) {}
 static void VPOD_UNUSED_FN evdev_poll_pads(HostState *h) { (void)h; }
@@ -4158,6 +5395,11 @@ static int quick_menu_activate(HostState *h, int idx, int restart_runner) {
         if (restart_runner) start_runner(h);
     } else if (idx == battery_row_index(h)) {
         toggle_battery_passthrough(h);
+    } else if (idx == gaming_row_index(h)) {
+        h->quick_menu_open = 0;
+        h->gx_open = 1;
+        h->gx_sel = 0;
+        gx_read_state(h);
     } else if (idx == quit_idx) {
         h->quick_menu_open = 0;
         return 1;
@@ -4207,6 +5449,18 @@ static void host_pointer_down(HostState *h, int x, int y, int from_touch) {
         }
         return;
     }
+    if (h->gx_open) {
+        VRect card = gx_card_rect(h);
+        if (!in_rect(card, x, y)) { h->gx_open = 0; return; }
+        for (int i = 0; i < GXR_COUNT; i++) {
+            if (in_rect(gx_row_rect(h, i), x, y)) {
+                h->gx_sel = i;
+                gx_activate(h, i);
+                return;
+            }
+        }
+        return;
+    }
     if (h->quick_menu_open) {
         VRect card = quick_menu_rect(h);
         if (!in_rect(card, x, y)) { h->quick_menu_open = 0; return; }
@@ -4231,7 +5485,8 @@ static void host_pointer_down(HostState *h, int x, int y, int from_touch) {
                     int idx = h->play_top + row * 4 + col;
                     if (idx < play_total(h)) {
                         h->play_sel = idx;
-                        if (idx == h->play_count) play_open_add_more(h);
+                        if (idx == h->play_count + 1) play_toggle_expose(h);
+                        else if (idx == h->play_count) play_open_add_more(h);
                         else play_launch_game(h, idx);
                     }
                 }
@@ -4388,7 +5643,391 @@ static void write_ppm(const char *path, const uint32_t *buf) {
     fclose(f);
 }
 
+/* ---------- wave 1 self-test: Gaming Extras, MPRIS, sleep inhibit, Play ---------- */
+
+/* Optional visual evidence, same convention as the rest of the self-test:
+ * VPOD_SELFTEST_RENDER=<prefix> writes a PPM of the frame just drawn. */
+static void wave1_render(const char *name) {
+    const char *prefix = getenv("VPOD_SELFTEST_RENDER");
+    if (!prefix || !*prefix) return;
+    char path[1100];
+    snprintf(path, sizeof path, "%s-%s.ppm", prefix, name);
+    write_ppm(path, g_host.canvas);
+}
+
+/* A fake session bus on a socketpair: answers the auth line, takes Hello and
+ * RequestName, then asks the host for PlaybackStatus and sends PlayPause. The
+ * host's D-Bus marshalling is the real code; only the daemon is a stand-in. */
+static int selftest_mpris_child(int fd) {
+    char buf[4096];
+    /* auth */
+    size_t got = 0;
+    while (got < sizeof buf - 1) {
+        ssize_t n = read(fd, buf + got, 1);
+        if (n != 1) return 30;
+        if (buf[got++] == '\n') break;
+    }
+    if (strncmp(buf, "\0AUTH EXTERNAL ", 15) != 0) return 31;
+    const char *ok = "OK 0123456789abcdef0123456789abcdef\r\n";
+    if (write(fd, ok, strlen(ok)) != (ssize_t)strlen(ok)) return 32;
+    char begin[16];
+    size_t bn = 0;
+    while (bn < 7) {
+        ssize_t n = read(fd, begin + bn, 7 - bn);
+        if (n <= 0) return 33;
+        bn += (size_t)n;
+    }
+    if (memcmp(begin, "BEGIN\r\n", 7) != 0) return 34;
+    /* Hello and RequestName; the host writes both back to back */
+    usleep(30000);
+    for (;;) {
+        struct pollfd p = { fd, POLLIN, 0 };
+        if (poll(&p, 1, 60) <= 0) break;
+        ssize_t n = read(fd, buf, sizeof buf);
+        if (n <= 0) break;
+    }
+    /* Properties.Get(org.mpris.MediaPlayer2.Player, PlaybackStatus) */
+    Dbuf f = {0}, b = {0}, out = {0};
+    db_field_s(&f, 1, "o", "/org/mpris/MediaPlayer2");
+    db_field_s(&f, 2, "s", "org.freedesktop.DBus.Properties");
+    db_field_s(&f, 3, "s", "Get");
+    db_field_s(&f, 6, "s", "org.freedesktop.DBus");
+    db_field_sig(&f, 8, "ss");
+    db_str(&b, "org.mpris.MediaPlayer2.Player");
+    db_str(&b, "PlaybackStatus");
+    db_message(&out, 1, 7, &f, &b);
+    if (write(fd, out.p, out.len) != (ssize_t)out.len) return 35;
+    size_t rn = 0;
+    int seen = 0;
+    for (int i = 0; i < 60 && !seen; i++) {
+        struct pollfd p = { fd, POLLIN, 0 };
+        if (poll(&p, 1, 50) <= 0) continue;
+        ssize_t n = read(fd, buf + rn, sizeof buf - 1 - rn);
+        if (n <= 0) break;
+        rn += (size_t)n;
+        buf[rn] = 0;
+        if (memmem(buf, rn, "Stopped", 7)) seen = 1;
+    }
+    if (!seen) return 36;
+    /* PlayPause: the host answers and turns it into the guest's play key */
+    f.len = 0; b.len = 0; out.len = 0;
+    db_field_s(&f, 1, "o", "/org/mpris/MediaPlayer2");
+    db_field_s(&f, 2, "s", "org.mpris.MediaPlayer2.Player");
+    db_field_s(&f, 3, "s", "PlayPause");
+    db_field_s(&f, 6, "s", "org.freedesktop.DBus");
+    db_message(&out, 1, 8, &f, &b);
+    if (write(fd, out.p, out.len) != (ssize_t)out.len) return 37;
+    for (int i = 0; i < 40; i++) {
+        struct pollfd p = { fd, POLLIN, 0 };
+        if (poll(&p, 1, 50) <= 0) break;
+        if (read(fd, buf, sizeof buf) <= 0) break;
+    }
+    free(f.p); free(b.p); free(out.p);
+    return 0;
+}
+
+static int selftest_mpris(void) {
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return 230;
+    pid_t pid = fork();
+    if (pid < 0) { close(sv[0]); close(sv[1]); return 231; }
+    if (pid == 0) {
+        close(sv[0]);
+        _exit(selftest_mpris_child(sv[1]));
+    }
+    close(sv[1]);
+    HostState *h = &g_host;
+    int saved_fd = h->mpris_fd;
+    char saved_status[16], saved_key[1024];
+    snprintf(saved_status, sizeof saved_status, "%s", h->mpris_status);
+    snprintf(saved_key, sizeof saved_key, "%s", h->key_log);
+    h->mpris_rx_len = 0;
+    h->mpris_serial = 0;
+    h->mpris_status[0] = 0;
+    h->track_serial = 0;
+    h->playing = 0;
+    h->key_log_len = 0;
+    h->key_log[0] = 0;
+    char auth[96];
+    int an = snprintf(auth, sizeof auth, "%cAUTH EXTERNAL 31303030\r\n", 0);
+    ssize_t wn = write(sv[0], auth, (size_t)an);
+    (void)wn;
+    fcntl(sv[0], F_SETFL, fcntl(sv[0], F_GETFL, 0) | O_NONBLOCK);
+    h->mpris_fd = sv[0];
+    h->mpris_state = 1;
+    int status = -1;
+    for (int i = 0; i < 400; i++) {
+        mpris_poll(h, 0);
+        pid_t w = waitpid(pid, &status, WNOHANG);
+        if (w == pid) break;
+        usleep(5000);
+    }
+    if (waitpid(pid, &status, WNOHANG) != pid) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); }
+    int child_rc = WIFEXITED(status) ? WEXITSTATUS(status) : 99;
+    mpris_close(h);
+    int keys_ok = strstr(h->key_log, "P") != NULL;
+    h->mpris_fd = saved_fd;
+    snprintf(h->mpris_status, sizeof h->mpris_status, "%s", saved_status);
+    snprintf(h->key_log, sizeof h->key_log, "%s", saved_key);
+    h->key_log_len = (int)strlen(h->key_log);
+    if (child_rc != 0) return 232 + child_rc;
+    if (!keys_ok) return 233;
+    return 0;
+}
+
+static int selftest_wave1(void) {
+    char tmp[] = "/tmp/vpod-linux-wave1-XXXXXX";
+    if (!mkdtemp(tmp)) return 200;
+    char path[700], cmd[512];
+
+    /* Gaming Extras: commands go one per file into gx.cmd and the runner's
+     * gx.state drives the card, exactly as docs/GAMING-EXTRAS.md says. */
+    {
+        HostState *h = &g_host;
+        char saved_tmp[1024], saved_base[1024];
+        snprintf(saved_tmp, sizeof saved_tmp, "%s", h->gx_tmp);
+        snprintf(saved_base, sizeof saved_base, "%s", h->data_base);
+        snprintf(h->gx_tmp, sizeof h->gx_tmp, "%s/run/", tmp);
+        snprintf(h->data_base, sizeof h->data_base, "%s", tmp);
+        h->gx_seq = 0;
+        h->gaming_extras = 1;
+        h->system = SYS_REPRISE;
+        if (!gx_runner_on(h)) return 201;
+        if (gx_send(h, "pause", NULL) != 0) return 202;
+        snprintf(path, sizeof path, "%s/run/gx.cmd", tmp);
+        cmd[0] = 0;
+        if (read_small_text(path, cmd, sizeof cmd) <= 0 || strcmp(cmd, "1 pause") != 0) return 203;
+        if (gx_send(h, "save", "2") != 0) return 204;
+        if (read_small_text(path, cmd, sizeof cmd) <= 0 || strcmp(cmd, "2 save 2") != 0) return 205;
+        snprintf(path, sizeof path, "%s/run/gx.state", tmp);
+        write_file_atomic(path,
+            "enabled=1\npaused=1\nseq=4\nlast=loaded 1\ngame=classic\ninterval_ms=1000\n"
+            "rewind_frames=12\nrewind_bytes=1234\nrewind_span_ms=12000\ncapture_us=40\n"
+            "guest_us=1000\npause_us=900\nslots=1,2\n");
+        gx_read_state(h);
+        if (!h->gx_enabled || !h->gx_paused) return 206;
+        if (strcmp(h->gx_last, "loaded 1") != 0 || h->gx_rewind_frames != 12) return 207;
+        if (strcmp(h->gx_slots, "1,2") != 0) return 208;
+        char lbl[64];
+        gx_row_label(h, GXR_PAUSE, lbl, sizeof lbl);
+        if (strcmp(lbl, "RESUME") != 0) return 209;
+        gx_row_label(h, GXR_SAVE1, lbl, sizeof lbl);
+        if (strcmp(lbl, "QUICK SAVE  [SLOT 1]") != 0) return 210;
+        gx_row_label(h, GXR_TOGGLE, lbl, sizeof lbl);
+        if (strcmp(lbl, "GAMING EXTRAS: ON") != 0) return 211;
+        gx_activate(h, GXR_SAVE3);
+        if (read_small_text(path, cmd, sizeof cmd) <= 0) {
+            /* the state was re-read after the command; read the command file again */
+        }
+        snprintf(path, sizeof path, "%s/run/gx.cmd", tmp);
+        cmd[0] = 0;
+        if (read_small_text(path, cmd, sizeof cmd) <= 0 || !strstr(cmd, "save 3")) return 212;
+        /* the rewind hold shows while the runner says it is rewinding */
+        snprintf(path, sizeof path, "%s/run/gx.state", tmp);
+        write_file_atomic(path, "enabled=1\npaused=1\nlast=rewinding\n");
+        gx_read_state(h);
+        gx_row_label(h, GXR_REWIND, lbl, sizeof lbl);
+        if (strcmp(lbl, "REWIND: STOP") != 0) return 213;
+        /* the card paints with the rows and the footer */
+        gx_read_state(h);
+        h->gx_open = 1;
+        h->gx_sel = 2;
+        render_shell(h);
+        wave1_render("gaming");
+        h->gx_open = 0;
+        /* the Quick Menu row that opens it */
+        h->quick_menu_open = 1;
+        h->quick_menu_sel = gaming_row_index(h);
+        render_shell(h);
+        wave1_render("quickmenu-gaming");
+        h->quick_menu_open = 0;
+        /* the setting is off for this guest without the toggle */
+        h->gaming_extras = 0;
+        if (gx_runner_on(h)) return 214;
+        h->gaming_extras = 1;
+        h->system = SYS_ROCKBOX;
+        if (gx_runner_on(h)) return 215;    /* not the Classic guest: no save states */
+        h->system = SYS_REPRISE;
+        snprintf(h->gx_tmp, sizeof h->gx_tmp, "%s", saved_tmp);
+        snprintf(h->data_base, sizeof h->data_base, "%s", saved_base);
+    }
+
+    /* Gaming Extras defaults: OFF in regular vPod, ON in vPod Play. */
+    {
+        static HostState t;
+        char sdir[700], sfile[760];
+        snprintf(sdir, sizeof sdir, "%s/cfg", tmp);
+        mkdir_p_simple(sdir);
+        snprintf(sfile, sizeof sfile, "%s/settings.conf", sdir);
+        const char *saved_play = getenv("VPOD_PLAY");
+        char play_buf[64] = "";
+        if (saved_play) snprintf(play_buf, sizeof play_buf, "%s", saved_play);
+        setenv("VPOD_SETTINGS_FILE", sfile, 1);
+        unsetenv("VPOD_PLAY");
+        init_state(&t);
+        if (t.gaming_extras != 0) return 216;
+        setenv("VPOD_PLAY", "1", 1);
+        init_state(&t);
+        if (t.gaming_extras != 1) return 217;
+        if (t.expose_firmware != 0) return 218;   /* Play hides boot screens by default */
+        /* the setting persists once the owner turns it on in regular vPod */
+        settings_set_bool(sfile, "gaming_extras", 1);
+        unsetenv("VPOD_PLAY");
+        init_state(&t);
+        if (t.gaming_extras != 1) return 219;
+        settings_set_bool(sfile, "gaming_extras", 0);
+        if (play_buf[0]) setenv("VPOD_PLAY", play_buf, 1);
+        else unsetenv("VPOD_PLAY");
+        setenv("VPOD_SETTINGS_FILE", "/tmp/vpod-host-selftest-settings.conf", 1);
+    }
+
+    /* Idle screen: the sleep lock starts with the guest and stops with it. */
+    {
+        setenv("VPOD_SLEEP_INHIBIT_CMD", "sleep 5", 1);
+        g_host.sleep_inhibit = 1;
+        g_host.inhibit_pid = 0;
+        sleep_inhibit_start(&g_host);
+        if (g_host.inhibit_pid <= 0) return 220;
+        pid_t p = g_host.inhibit_pid;
+        if (kill(p, 0) != 0) return 221;
+        sleep_inhibit_stop(&g_host);
+        if (g_host.inhibit_pid != 0) return 222;
+        if (kill(p, 0) == 0) return 223;
+        unsetenv("VPOD_SLEEP_INHIBIT_CMD");
+        g_host.sleep_inhibit = 0;
+    }
+
+    /* Numeric install progress: the host reads the installer's percentage. */
+    {
+        snprintf(g_host.gm_progress_path, sizeof g_host.gm_progress_path, "%s/progress", tmp);
+        write_file_atomic(g_host.gm_progress_path, "45\tDOWNLOADING\n");
+        g_host.gm_percent = 0;
+        g_host.gm_phase[0] = 0;
+        gm_progress_read(&g_host);
+        if (g_host.gm_percent != 45 || strcmp(g_host.gm_phase, "DOWNLOADING") != 0) return 224;
+        g_host.gm_busy = 1;
+        snprintf(g_host.gm_worker_action, sizeof g_host.gm_worker_action, "install");
+        snprintf(g_host.gm_worker_subject, sizeof g_host.gm_worker_subject, "Equalizer");
+        render_shell(&g_host);
+        wave1_render("install-progress");
+        g_host.gm_busy = 0;
+        g_host.gm_progress_path[0] = 0;
+        g_host.gm_phase[0] = 0;
+        g_host.gm_percent = 0;
+    }
+
+    /* Now Playing: the ID3v2 tags of the file the runner announced. */
+    {
+        char file[700];
+        snprintf(file, sizeof file, "%s/song.mp3", tmp);
+        unsigned char tag[256];
+        memset(tag, 0, sizeof tag);
+        memcpy(tag, "ID3\x03\x00\x00\x00\x00\x00\x40", 10);   /* 64-byte tag body */
+        size_t n = 10;
+        const char *frames[3][2] = { { "TIT2", "My Song" }, { "TPE1", "The Artist" }, { "TALB", "An Album" } };
+        for (int i = 0; i < 3; i++) {
+            size_t len = 1 + strlen(frames[i][1]);
+            memcpy(tag + n, frames[i][0], 4); n += 4;
+            tag[n++] = 0; tag[n++] = 0; tag[n++] = 0; tag[n++] = (unsigned char)len;
+            tag[n++] = 0; tag[n++] = 0;
+            tag[n++] = 0;                                 /* ISO-8859-1 */
+            memcpy(tag + n, frames[i][1], strlen(frames[i][1])); n += strlen(frames[i][1]);
+        }
+        /* pad the body to the size the syncsafe header declares */
+        unsigned char pad = 74 - (unsigned char)n;
+        for (unsigned k = 0; k < pad; k++) tag[n++] = 0;
+        FILE *f = fopen(file, "wb");
+        if (!f) return 225;
+        fwrite(tag, 1, n, f);
+        fclose(f);
+        char title[64], artist[64], album[64];
+        if (!id3_read_tags(file, title, sizeof title, artist, sizeof artist, album, sizeof album))
+            return 226;
+        if (strcmp(title, "My Song") != 0 || strcmp(artist, "The Artist") != 0 ||
+            strcmp(album, "An Album") != 0) return 227;
+    }
+
+    /* MPRIS: the host owns org.mpris.MediaPlayer2.vpod and answers the bus. */
+    {
+        int rc = selftest_mpris();
+        if (rc != 0) return rc;
+    }
+
+    /* vPod Play: the guest boots silently, the launcher's exit returns the shelf. */
+    {
+        HostState *h = &g_host;
+        char pdrive[700];
+        snprintf(pdrive, sizeof pdrive, "%s/play", tmp);
+        mkdir_p_simple(pdrive);
+        char saved_folder[1024];
+        const char *of = getenv("VPOD_FOLDER");
+        snprintf(saved_folder, sizeof saved_folder, "%s", of ? of : "");
+        setenv("VPOD_FOLDER", pdrive, 1);
+        h->folder_path = NULL;
+        h->disk_path = NULL;
+        resolve_drive(h);
+        h->play_mode = 1;
+        h->play_running = 1;
+        h->game_life = 0;
+        h->expose_firmware = 0;
+        snprintf(h->play_launch_name, sizeof h->play_launch_name, "Asphalt 4");
+        h->has_frame = 1;
+        render_shell(h);
+        wave1_render("play-boot");
+        if (h->canvas[h->screen_rect.y * WIN_W + h->screen_rect.x] == h->panel_argb[0])
+            return 240;                  /* silent boot: the guest's frame is not shown */
+        h->game_life = 1;
+        render_shell(h);
+        if (h->canvas[h->screen_rect.y * WIN_W + h->screen_rect.x] != h->panel_argb[0])
+            return 241;                  /* the game's window is shown */
+        h->game_life = 0;
+        h->expose_firmware = 1;
+        render_shell(h);
+        if (h->canvas[h->screen_rect.y * WIN_W + h->screen_rect.x] != h->panel_argb[0])
+            return 242;                  /* Expose full firmware shows the boot screens */
+        h->expose_firmware = 0;
+        /* the launcher's "exit" note sends the host back to the shelf */
+        play_seed_usb_debug(h);
+        char sp[900];
+        snprintf(sp, sizeof sp, "%s/Reprise/Data/Extensions/usb-debug/.settings/0003", pdrive);
+        unsigned char dbg[6] = { 0 };
+        FILE *sf = fopen(sp, "rb");
+        if (!sf) return 243;
+        size_t sn = fread(dbg, 1, sizeof dbg, sf);
+        fclose(sf);
+        if (sn != 6 || dbg[0] != 1 || dbg[1] != 4 || dbg[2] != 1) return 244;
+        snprintf(sp, sizeof sp, "%s/Reprise/Data/Extensions/play-launcher/status", pdrive);
+        char sdir[760];
+        snprintf(sdir, sizeof sdir, "%s/Reprise/Data/Extensions/play-launcher", pdrive);
+        mkdir_p_simple(sdir);
+        write_file_atomic(sp, "v7 exit");
+        h->play_seen_status[0] = 0;
+        h->self_test = 0;                 /* play_poll_status is a window-path poll */
+        play_poll_status(h, 1000);
+        h->self_test = 1;
+        if (h->play_running) return 245;
+        if (strcmp(h->play_status, "GAME CLOSED - BACK TO THE SHELF") != 0) return 246;
+        h->play_mode = 0;
+        h->play_running = 0;
+        if (saved_folder[0]) setenv("VPOD_FOLDER", saved_folder, 1);
+        else unsetenv("VPOD_FOLDER");
+        h->folder_path = NULL;
+    }
+
+    snprintf(path, sizeof path, "rm -rf %s", tmp);
+    if (system(path) != 0) { /* best effort */ }
+    return 0;
+}
+
 static int run_self_test(void) {
+    /* The self-test drives the settings toggles, so it keeps its own settings
+     * file: a previous run's saved values must not decide this one, and the
+     * person's real vPod settings must not be touched by a test. */
+    {
+        static char self_settings[] = "/tmp/vpod-host-selftest-settings.conf";
+        unlink(self_settings);
+        setenv("VPOD_SETTINGS_FILE", self_settings, 1);
+    }
     init_state(&g_host);
     g_host.self_test = 1;
     /* Verify IPF1 RGB565 decode (pure red 0xF800) */
@@ -4903,9 +6542,10 @@ static int run_self_test(void) {
             if (g_host.play_count != 2) return 151;
             if (strcmp(g_host.play_games[0].name, "Asphalt 4") != 0) return 152;
             if (strcmp(g_host.play_games[0].publisher, "Gameloft") != 0) return 153;
-            if (play_total(&g_host) != 3) return 154;
+            /* 2 games, then Add More and the Expose full firmware tile */
+            if (play_total(&g_host) != 4) return 154;
             play_move(&g_host, -1);
-            if (g_host.play_sel != 2) return 155;
+            if (g_host.play_sel != 3) return 155;
             play_move(&g_host, 1);
             if (g_host.play_sel != 0) return 156;
             char rvx[600], req[700], dst[700];
@@ -5035,15 +6675,20 @@ static int run_self_test(void) {
             }
 
     /* RepriseOS toggle: one iPod Classic row in the selector; the settings
-     * row swaps the body and persists. */
+     * row swaps the body and persists. The earlier blocks cleared the settings
+     * path, so this check takes its own file like they do. */
     {
-        char lbl[64], body[1200];
+        char lbl[64], body[1200], sp2[1024];
+        snprintf(sp2, sizeof sp2, "/tmp/vpod-host-selftest-reprise-%ld.conf", (long)getpid());
+        unlink(sp2);
+        snprintf(g_host.settings_path, sizeof g_host.settings_path, "%s", sp2);
         g_host.system = SYS_REPRISE;
         g_host.repriseos = 1;
+        /* locked Store build: no RepriseOS toggle; unlocked: one row more */
         if (g_host.store_build && !g_host.dev_unlocked &&
-            quick_menu_count(&g_host) != 13) return 123;  /* App Store build: no toggle */
+            quick_menu_count(&g_host) != 14) return 123;
         g_host.dev_unlocked = 1;
-        if (quick_menu_count(&g_host) != 14) return 124;
+        if (quick_menu_count(&g_host) != 15) return 124;
         quick_menu_label(&g_host, calendar_row_index(&g_host), lbl, sizeof lbl);
         if (strcmp(lbl, "CALENDAR: IMPORT") != 0) return 133;
         quick_menu_label(&g_host, play_row_index(&g_host), lbl, sizeof lbl);
@@ -5069,6 +6714,9 @@ static int run_self_test(void) {
         g_host.repriseos = 1;
         resolve_body(&g_host, body, sizeof body);
         if (!strstr(body, "reprise.bin")) return 130;
+        unlink(sp2);
+        snprintf(g_host.settings_path, sizeof g_host.settings_path, "%s",
+                 getenv("VPOD_SETTINGS_FILE") ? getenv("VPOD_SETTINGS_FILE") : "");
     }
             g_host.quick_menu_open = 0;
             memset(&g_host.gm_all[0], 0, sizeof g_host.gm_all[0]);
@@ -5149,6 +6797,15 @@ static int run_self_test(void) {
         snprintf(kpath, sizeof kpath, "rm -rf %s", tmpdir);
         int rc = system(kpath);
         (void)rc;
+    }
+
+    {
+        int wrc = selftest_wave1();
+        if (wrc != 0) {
+            printf("vpod-host self-test: wave 1 check %d failed\n", wrc);
+            return wrc;
+        }
+        g_host.gaming_extras = 1;
     }
 
     printf("vpod-host self-test: PASS (shell=%dx%d, system=%s, mode=%s, store=%d, theme=%s, hold=left, wheel=absolute, quickmenu=ok, drive=folder, storage=store-row, battery=passthrough, toolbar=hold+sys+volume+battery+settings+plus, getmore=catalog+restart-notice, trackpad=virtual-wheel, mouse_lock=optin)\n",
@@ -5236,6 +6893,11 @@ static int run_sdl2_ui(HostState *h) {
         uint32_t now = SDL_GetTicks();
         refresh_theme(h, (int)now);
         evdev_poll_pads(h);
+        gx_poll(h, (int)now);
+        mpris_poll(h, (int)now);
+        play_poll_status(h, (int)now);
+        gm_poll(h);
+        if (h->np_dirty) { np_resolve(h); mpris_publish(h); }
         {
             static uint32_t last_power_ms;
             if (now - last_power_ms >= 1000u) {
@@ -5264,6 +6926,25 @@ static int run_sdl2_ui(HostState *h) {
                 if (h->trackpad_wheel_active || h->mouse_lock_active) {
                     /* Any key releases Trackpad Wheel Mode / Mouse Lock. */
                     capture_end(h);
+                    continue;
+                }
+                if (h->gx_open) {
+                    switch (ev.key.keysym.sym) {
+                    case SDLK_w: case SDLK_UP:
+                        h->gx_sel = (h->gx_sel + GXR_COUNT - 1) % GXR_COUNT;
+                        break;
+                    case SDLK_s: case SDLK_DOWN:
+                        h->gx_sel = (h->gx_sel + 1) % GXR_COUNT;
+                        break;
+                    case SDLK_RETURN: case SDLK_SPACE:
+                        gx_activate(h, h->gx_sel);
+                        break;
+                    case SDLK_ESCAPE: case SDLK_BACKSPACE: case SDLK_F10:
+                        h->gx_open = 0;
+                        break;
+                    case SDLK_q: quit = 1; break;
+                    default: break;
+                    }
                     continue;
                 }
                 if (h->gm_open) {
@@ -5309,6 +6990,11 @@ static int run_sdl2_ui(HostState *h) {
                     }
                     continue;
                 }
+                if (h->play_mode && h->play_running && !h->game_life) {
+                    if (ev.key.keysym.sym == SDLK_ESCAPE) play_exit_game(h);
+                    else if (ev.key.keysym.sym == SDLK_q) quit = 1;
+                    continue;
+                }
                 if (h->play_mode && !h->play_running) {
                     switch (ev.key.keysym.sym) {
                     case SDLK_w: case SDLK_UP: case SDLK_a: case SDLK_LEFT:
@@ -5338,6 +7024,13 @@ static int run_sdl2_ui(HostState *h) {
                 case SDLK_SPACE:              send_key(h, 'P'); break;
                 case SDLK_BACKSPACE: case SDLK_ESCAPE: send_key(h, 'M'); break;
                 case SDLK_h:                  toggle_hold(h); break;
+                case SDLK_g:
+                    if (h->gaming_extras) {
+                        h->gx_open = 1;
+                        h->gx_sel = 0;
+                        gx_read_state(h);
+                    }
+                    break;
                 case SDLK_F10:                h->quick_menu_open = 1; h->quick_menu_sel = 0; break;
                 case SDLK_q: quit = 1; break;
                 default: break;

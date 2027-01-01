@@ -1,0 +1,229 @@
+{
+  "schema": "org.vpod.parity-status/v1",
+  "host": "linux",
+  "host_label": "Linux desktop",
+  "thread": "VPOD-106",
+  "wave": 1,
+  "updated": "2027-01-01",
+  "branch": "platform/linux",
+  "contract": "docs/PARITY-CONTRACT.md",
+  "owns": [
+    "platform/linux/vpod-host.c",
+    "platform/linux/vpod-install-ctl",
+    "platform/linux/Makefile",
+    "platform/linux/test-*",
+    "platform/linux/README.md",
+    "platform/linux/parity-status.json"
+  ],
+  "bespoke_ui": "GTK/Qt theme-neutral SDL2 window: desktop theme colours, in-window floating toolbar, Quick Menu on right-click/F10, zenity then kdialog file dialogs, system UI font, systemd-inhibit idle lock, MPRIS org.mpris.MediaPlayer2.vpod",
+  "tests": [
+    "make -C platform/linux test (self-test default/light/dark/store, test-get-more.sh, test-wave1.sh)"
+  ],
+  "renders": "captain-vee-vpod-captain/renders/VPOD-106/",
+  "summary": {
+    "implemented": 12,
+    "missing": 1,
+    "partial": 12,
+    "excluded-by-hardware": 2
+  },
+  "capabilities": [
+    {
+      "id": "C01",
+      "label": "Boot to guest frames",
+      "status": "implemented",
+      "reason": "make -C platform/linux test PASS: host self-test boots the shell and decodes IPF1 RGB565 frames",
+      "evidence": "platform/linux/Makefile test; vpod-host --self-test"
+    },
+    {
+      "id": "C02",
+      "label": "Click-wheel input (scroll + 5 buttons)",
+      "status": "implemented",
+      "reason": "wheel-buttons check PASS; host self-test drives wire positions, sectors and keys",
+      "evidence": "platform/linux/vpod-host.c (apply_actions, hit_sector); make test"
+    },
+    {
+      "id": "C03",
+      "label": "Performance / Accurate emulation mode",
+      "status": "implemented",
+      "reason": "MODE row toggles VPOD_EMU_MODE/VPOD_MODE and VPOD_CLASSIC_RAM_MB 96/64",
+      "evidence": "platform/linux/vpod-host.c (quick_menu_activate); vpod-host --self-test"
+    },
+    {
+      "id": "C04",
+      "label": "Hold switch",
+      "status": "implemented",
+      "reason": "HOLD pill and Quick Menu HOLD: ON/OFF row send the runner's hold toggle; stops wheel input and the sleep lock",
+      "evidence": "platform/linux/vpod-host.c (toggle_hold)"
+    },
+    {
+      "id": "C05",
+      "label": "High frame rate (fps gate)",
+      "status": "missing",
+      "reason": "no fps-gate measurement on a Linux desktop; this build machine is macOS so no runtime number is claimed",
+      "evidence": "tools/parity/checks/fps-gate.sh (needs a Linux runner)"
+    },
+    {
+      "id": "C06",
+      "label": "Save states",
+      "status": "partial",
+      "reason": "host side shipped: QUICK SAVE/LOAD slots 1-3 write <seq> save|load <slot> into $RUNNER_TMP/gx.cmd and read gx.state; the runner's Gaming Extras core (platform/macos aca6d745) is not merged into platform/linux yet",
+      "evidence": "platform/linux/vpod-host.c (gx_send/gx_read_state/gx_activate); vpod-host --self-test wave 1; comms note to firmware/runner owner"
+    },
+    {
+      "id": "C07",
+      "label": "Pause",
+      "status": "partial",
+      "reason": "host row sends pause/resume and shows the runner's paused state; same pending runner merge as C06",
+      "evidence": "platform/linux/vpod-host.c (gx_activate GXR_PAUSE); vpod-host --self-test wave 1"
+    },
+    {
+      "id": "C08",
+      "label": "Rewind",
+      "status": "partial",
+      "reason": "host rows send rewind on|off|back|fwd and show rewind_frames; same pending runner merge as C06",
+      "evidence": "platform/linux/vpod-host.c (gx_activate GXR_REWIND/BACK/FWD)"
+    },
+    {
+      "id": "C09",
+      "label": "Gaming Extras toggle",
+      "status": "partial",
+      "reason": "GAMING EXTRAS: ON/OFF row + card; default OFF in regular vPod, ON in vPod Play, persisted as gaming_extras, VPOD_GAMING_EXTRAS/VPOD_GAMING_DIR/VPOD_GAMING_GAME/RUNNER_TMP passed to the runner; the runner half of the enable flag is the pending merge",
+      "evidence": "platform/linux/vpod-host.c (init_state, start_runner, quick_menu_activate); vpod-host --self-test wave 1"
+    },
+    {
+      "id": "C10",
+      "label": "Get More combined catalog",
+      "status": "implemented",
+      "reason": "Add More combined RepriseOS + click-wheel catalog; local ZIP/.ipg install; hidden Y2-only and host-provided extensions",
+      "evidence": "platform/linux/vpod-host.c (get_more_*); sh test-get-more.sh PASS"
+    },
+    {
+      "id": "C11",
+      "label": "RepriseOS homebrew catalog updates",
+      "status": "implemented",
+      "reason": "UPDATE: REPRISEO row and vpod-install-ctl --update-reprise/--update-all with staged/installed state",
+      "evidence": "platform/linux/vpod-install-ctl; sh test-get-more.sh PASS"
+    },
+    {
+      "id": "C12",
+      "label": "Downloads and install progress",
+      "status": "implemented",
+      "reason": "vpod-install-ctl writes <percent><TAB><phase> to VPOD_PROGRESS_FILE (5 DOWNLOADING .. 75 STAGED -> 80 INSTALLING -> 100 DONE/FAILED); the host runs the install on a worker and paints a numeric progress card with bar and NN%",
+      "evidence": "platform/linux/vpod-install-ctl (progress); platform/linux/vpod-host.c (gm_worker_fn, gm_progress_read, progress card); sh test-wave1.sh PASS; vpod-host --self-test wave 1; renders/VPOD-106/linux-install-progress.png"
+    },
+    {
+      "id": "C13",
+      "label": "vPod Play shelf",
+      "status": "implemented",
+      "reason": "--play shelf with art/metadata/description, Add More, Expose full firmware row; Quick Menu PLAY: OFF/ON/SHELF",
+      "evidence": "platform/linux/vpod-host.c (play_*); vpod-host --self-test"
+    },
+    {
+      "id": "C14",
+      "label": "vPod Play no-GUI launch + exit to menu",
+      "status": "partial",
+      "reason": "host shipped: silent Play boot card until FRAMEOUT_EVENT_GAME_LIFE(1), Expose full firmware toggle, launcher status 'exit' returns the shelf; the guest half (play-launcher extension writing status, runner GAME_LIFE event) is not on platform/linux yet",
+      "evidence": "platform/linux/vpod-host.c (play_render_boot, play_poll_status, play_exit_game, play_toggle_expose); vpod-host --self-test wave 1; renders/VPOD-106/linux-play-boot.png; comms note to runner/extension owners"
+    },
+    {
+      "id": "C15",
+      "label": "USB-debug default ON in Play",
+      "status": "partial",
+      "reason": "host seeds Reprise/Data/Extensions/usb-debug/.settings 0003=on 0002=off before a Play launch; the companion play-usb-debug extension is not on platform/linux yet",
+      "evidence": "platform/linux/vpod-host.c (play_seed_usb_debug); vpod-host --self-test wave 1"
+    },
+    {
+      "id": "C16",
+      "label": "Store-variant rules",
+      "status": "partial",
+      "reason": "make stage runs tools/check-bundle.py on the artifact (direct PASS in test-wave1.sh) and a STORE_BUILD=1 stage carries the same firmware payload set, adds store-copy.json and no click-wheel catalog; bundle-policy.json has no linux store variant yet so the store artifact is checked by the host's own store rules",
+      "evidence": "platform/linux/Makefile (stage, bundle-check); sh test-wave1.sh PASS; comms note to bundling owner VPOD-96"
+    },
+    {
+      "id": "C17",
+      "label": "Now Playing / media keys",
+      "status": "partial",
+      "reason": "host owns org.mpris.MediaPlayer2.vpod on the session bus (own small D-Bus client), publishes PlaybackStatus/Metadata, answers Properties.Get/GetAll/Introspect and maps PlayPause/Next/Previous/Play/Pause to the guest's key bytes; ID3v2 tags read from the drive's file. Track and play-state events (FRAMEOUT_EVENT_TRACK/PLAYSTATE) are not on platform/linux's runner yet, so live metadata waits on the runner merge",
+      "evidence": "platform/linux/vpod-host.c (mpris_*, id3_read_tags); vpod-host --self-test wave 1 (stand-in bus round trip); comms note to runner owner"
+    },
+    {
+      "id": "C18",
+      "label": "Volume",
+      "status": "partial",
+      "reason": "host output gain only (toolbar slider, persisted host_volume); no guest-volume closed loop (shared runner defect, top gap 2)",
+      "evidence": "platform/linux/vpod-host.c (set_host_volume_pct)"
+    },
+    {
+      "id": "C19",
+      "label": "Idle screen",
+      "status": "implemented",
+      "reason": "host holds a systemd-inhibit idle:sleep lock while the guest is awake (stops with the guest and while HOLD is on) so the guest's own idle frame stays visible; VPOD_SLEEP_INHIBIT=0 turns it off",
+      "evidence": "platform/linux/vpod-host.c (sleep_inhibit_start/stop); vpod-host --self-test wave 1"
+    },
+    {
+      "id": "C20",
+      "label": "Storage location",
+      "status": "implemented",
+      "reason": "Quick Menu STORAGE row, /media and /run/media scan, Choose Folder dialog, store contract; sh test-storage.sh PASS",
+      "evidence": "platform/linux/vpod-host.c (storage_*); platform/linux/test-storage.sh"
+    },
+    {
+      "id": "C21",
+      "label": "Battery passthrough",
+      "status": "implemented",
+      "reason": "/sys/class/power_supply every 1 s into the shared battery contract; BATTERY: ON/OFF row",
+      "evidence": "platform/linux/vpod-host.c (host_power_read/host_power_publish)"
+    },
+    {
+      "id": "C22",
+      "label": "Self-update",
+      "status": "implemented",
+      "reason": "UPDATE: REPRISEO row, vpod-install-ctl --update-reprise; sh test-get-more.sh PASS",
+      "evidence": "platform/linux/vpod-host.c (host_update_reprise); sh test-get-more.sh"
+    },
+    {
+      "id": "C23",
+      "label": "Fork backups",
+      "status": "partial",
+      "reason": "Rockbox/RockPod/PodBox bodies and fork picker present; per-host fork fingerprint/backup guard not implemented (macOS has it)",
+      "evidence": "platform/linux/README.md; platform/macos RockboxForkGuard (reference)"
+    },
+    {
+      "id": "C24",
+      "label": "USB import / USB role",
+      "status": "partial",
+      "reason": "import verbs (--sync/--import) and a folder drive; no USB passthrough on a desktop host",
+      "evidence": "platform/linux/vpod-host.c (sync_folder_to_itunesdb)"
+    },
+    {
+      "id": "C25",
+      "label": "Trackpad wheel + haptics (macOS)",
+      "status": "partial",
+      "reason": "single-finger touchpad capture and mouse lock drive the wheel; a desktop host has no haptic engine so haptics are not implemented (never simulated)",
+      "evidence": "platform/linux/vpod-host.c (evdev_poll_pads, vwheel_*); vpod-host --self-test"
+    },
+    {
+      "id": "C26",
+      "label": "Touch wheel (Android/iOS)",
+      "status": "excluded-by-hardware",
+      "reason": "not a touch-first host; desktop hosts use mouse/trackpad/keyboard",
+      "evidence": "docs/PARITY-CONTRACT.md 2.1"
+    },
+    {
+      "id": "C27",
+      "label": "Tactile wheel (Y1/Y2 hardware)",
+      "status": "excluded-by-hardware",
+      "reason": "no physical wheel; input is mouse/touchpad/keyboard (C02)",
+      "evidence": "docs/PARITY-CONTRACT.md 2.1"
+    }
+  ],
+  "wave1_done_check": {
+    "gaming_extras": "host implemented + tested; runner core pending merge from platform/macos aca6d745",
+    "mpris_now_playing": "host implemented + tested on a stand-in bus; TRACK/PLAYSTATE events pending runner merge",
+    "sleep_inhibit": "implemented + tested",
+    "numeric_install_progress": "implemented + tested",
+    "play_no_gui_and_exit_return": "host implemented + tested; play-launcher status and GAME_LIFE event pending on this branch",
+    "make_test": "PASS",
+    "store_bundle_check": "wired into make stage (direct PASS); linux store variant missing in bundle-policy.json (requested)"
+  }
+}

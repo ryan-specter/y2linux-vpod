@@ -96,6 +96,22 @@ def ensure_dirs() -> None:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def progress(percent: int, phase: str) -> None:
+    """Report install progress to the host: "<percent>\t<phase>" in
+    $VPOD_PROGRESS_FILE, rewritten atomically so the host never reads half a
+    line. Absent the variable nothing is written and the tool behaves as before."""
+    path = os.environ.get("VPOD_PROGRESS_FILE", "")
+    if not path:
+        return
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(f"{max(0, min(100, int(percent)))}\t{phase}\n")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def fat_offset(disk: Path) -> int:
     """Return byte offset of partition 1 (FAT32 data volume) in a vPod disk image."""
     with disk.open("rb") as f:
@@ -668,6 +684,7 @@ def cmd_play_list() -> int:
 def cmd_stage(kind: str, item_id: str, seen: frozenset = frozenset()) -> int:
     """Download one item and the extensions it needs into the staging folder."""
     ensure_dirs()
+    progress(5 if not seen else 30, "DOWNLOADING")
     match = None
     for item in load_catalog():
         if item["id"] == item_id and (not kind or item["kind"] == kind.lower()):
@@ -742,15 +759,18 @@ def cmd_stage(kind: str, item_id: str, seen: frozenset = frozenset()) -> int:
     else:
         print("error\tNo download URL available for this item.")
         return 1
+    progress(55 if not seen else 70, "VERIFYING")
     want = match.get("sha256")
     if match["kind"] != "clickwheel" and want and not match.get("local_file") and hashlib.sha256(dst.read_bytes()).hexdigest() != want.lower():
         dst.unlink(missing_ok=True)
+        progress(100 if not seen else 0, "FAILED")
         print(f"error\t{item_id} does not match its catalog checksum")
         return 1
     meta = {"id": item_id, "kind": match["kind"], "action": "install", "payload": str(dst),
             "name": match["name"]}
     (STAGE_DIR / f"{item_id}.json").write_text(json.dumps(meta))
     if not seen:
+        progress(75, "STAGED")
         print("ok")
     return 0
 
@@ -1122,6 +1142,7 @@ def cmd_install_file(path: str) -> int:
         return 1
     suffix = ".ipg" if src.suffix.lower() == ".ipg" else ".zip"
     payload = STAGE_DIR / f"{info['id']}{suffix}"
+    progress(40, "COPYING")
     try:
         shutil.copy2(src, payload)
     except Exception as exc:
@@ -1130,6 +1151,7 @@ def cmd_install_file(path: str) -> int:
     meta = {"id": info["id"], "kind": info["kind"], "action": "install",
             "payload": str(payload), "name": info["name"], "source": "file"}
     (STAGE_DIR / f"{info['id']}.json").write_text(json.dumps(meta))
+    progress(70, "STAGED")
     print(f"ok\t{info['kind']}\t{info['id']}\t{info['name']}")
     return 0
 
@@ -1161,6 +1183,7 @@ def cmd_apply(disk_path: str) -> int:
     if not disk.exists():
         print(f"error\tDisk not found: {disk}")
         return 1
+    progress(80, "INSTALLING")
     folder_mode = disk.is_dir()
     off = 0 if folder_mode else fat_offset(disk)
     base = "" if folder_mode else f"{disk}@@{off}"
@@ -1227,10 +1250,12 @@ def cmd_apply(disk_path: str) -> int:
                                        capture_output=True)
                 applied += 1
         except Exception as exc:
+            progress(100, "FAILED")
             print(f"error\tApply failed for {item_id}: {exc}")
             meta_file.unlink(missing_ok=True)
             return 1
         meta_file.unlink(missing_ok=True)
+    progress(100, "DONE")
     print(f"ok\t{applied}")
     return 0
 

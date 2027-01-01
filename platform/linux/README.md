@@ -370,7 +370,116 @@ saved setting.
 available; `make STORE_BUILD=1 stage` carries only open-source Rockbox bodies
 and leaves firmware/game installation to local ZIP import.
 
+## Gaming Extras (pause, save states, rewind)
+
+Quick Menu **GAMING EXTRAS** (also `G` while the guest runs) opens the card
+from `docs/GAMING-EXTRAS.md`: the ON/OFF toggle, Pause/Resume, Rewind hold and
+step back/forward, and Quick Save/Load plus slots 2 and 3. The setting is
+stored as `gaming_extras` (`VPOD_GAMING_EXTRAS` overrides a run) and defaults
+**off** in regular vPod and **on** in vPod Play, matching the contract.
+
+The host only talks to the runner: a command is one line `<seq> <verb> [arg]`
+written to `$RUNNER_TMP/gx.cmd.tmp` and renamed to `gx.cmd`, and the runner
+answers in `gx.state`, which drives the labels (`PAUSE`/`RESUME`,
+`REWIND: HOLD`/`STOP`, the slot list and the rewind frame count). Starting the
+guest sets `RUNNER_TMP`, `VPOD_GAMING_EXTRAS=1`, `VPOD_GAMING_DIR` (the
+per-guest slot folder under `$XDG_DATA_HOME/vpod/gaming/classic`) and
+`VPOD_GAMING_GAME`. The runner half of that protocol is being merged into
+`platform/linux` from the platform/macos work (comms note) — until it lands the
+card says "TAKES EFFECT WITH THE NEXT GUEST" and the rows are inert.
+
+## Now Playing (MPRIS)
+
+The host owns `org.mpris.MediaPlayer2.vpod` on the session bus named in
+`DBUS_SESSION_BUS_ADDRESS`: `org.mpris.MediaPlayer2` (Identity, DesktopEntry
+`vpod-classic`, CanQuit false) and `org.mpris.MediaPlayer2.Player`
+(PlaybackStatus, Metadata, Position, Rate, the Can* flags). PlayPause, Next,
+Previous, Play, Pause and Stop become the guest's own key bytes
+(`P`/`F`/`B`), so the desktop's media keys work without the host touching the
+guest. Metadata comes from the file the runner announced
+(`$RUNNER_TMP/nowplaying`), read as ID3v2 `TIT2`/`TPE1`/`TALB` from the
+drive — read only, never written — with the file name as a fallback.
+
+The D-Bus client is ~300 lines of the host's own code (no libdbus); the
+self-test runs it against a stand-in bus over a socketpair: auth, Hello,
+RequestName, Properties.Get returning `Stopped`, and PlayPause landing in the
+key log. Live track and play-state events come from the runner's
+`FRAMEOUT_EVENT_TRACK`/`FRAMEOUT_EVENT_PLAYSTATE`, which are not on this branch
+yet, so a running guest shows `Stopped` until they arrive.
+
+## Idle screen: sleep lock
+
+While the guest is awake the host keeps one `systemd-inhibit --what=idle:sleep
+--who=vPod --mode=block` child, so the desktop does not blank or suspend before
+the guest shows its own idle frame. It stops with the guest and while HOLD is
+on. `VPOD_SLEEP_INHIBIT=0` turns it off; `VPOD_SLEEP_INHIBIT_CMD` replaces the
+command for tests.
+
+## Numeric install progress
+
+`vpod-install-ctl` reports its progress as `<percent><TAB><phase>` in
+`$VPOD_PROGRESS_FILE`, rewritten atomically: `5 DOWNLOADING`, `55 VERIFYING`,
+`75 STAGED`, `80 INSTALLING`, `100 DONE` (or `FAILED`). The host runs Get More
+installs on a worker thread and paints a card with the phase, a bar and the
+number (`INSTALL EQUALIZER / DOWNLOADING / 45%`) until the tool finishes, then
+restarts the guest with the same restart notice as before. Without
+`VPOD_PROGRESS_FILE` the tool behaves exactly as it did.
+
+## vPod Play: silent boot, exit return, Expose full firmware
+
+In `--play` the guest boots **silently**: the panel shows the shelf's
+`STARTING <game>` card and the guest's boot screens until the launched game
+puts its window up (`FRAMEOUT_EVENT_GAME_LIFE` = 1), so the owner only ever
+sees the game and the Play window. When the guest leaves the game the
+play-launcher extension writes `exit` to
+`<drive>/Reprise/Data/Extensions/play-launcher/status`; the host stops that
+guest and returns to the shelf with `GAME CLOSED - BACK TO THE SHELF`. `Esc`
+during a silent boot also returns to the shelf. The shelf's second tile,
+**Expose full firmware** (persisted `play_expose_firmware`, default off),
+shows the guest's own boot screens.
+
+A Play launch also seeds RepriseOS USB Debug on by default for that boot
+(`Reprise/Data/Extensions/usb-debug/.settings` `0003` = on, `0002` = off, the
+guest extension's own setting store) so a Play build keeps USB debug on.
+
+## Store build: bundle check
+
+`make stage` ends with `tools/check-bundle.py --target linux --variant
+<direct|store> --path .stage` (override `CHECK_BUNDLE`, `BUNDLE_POLICY`; the
+check is skipped with `BUNDLE_CHECK=0`). Both variants stage the same firmware
+payload set; a `STORE_BUILD=1` stage adds `store-copy.json` and ships no
+click-wheel catalog or game archives. `tools/bundle-policy.json` has no linux
+store variant yet (comms note to the bundling owner), so a store stage is
+checked by the host's own store rules — store-copy present, no catalog, no
+`.ipg` — and the build says so; once the policy gains the store class the
+checker enforces it.
+
 ## Verification
+
+- Wave 1 (VPOD-106, 2027-01-01): `make -C platform/linux test` PASS on this
+  Mac (clang, `-Wall -Wextra`): self-test in default, light, dark and Store
+  modes with new checks for Gaming Extras (gx.cmd lines, gx.state parsing,
+  labels, slot verbs, default OFF in vPod and ON in vPod Play), the MPRIS
+  server against a stand-in session bus (auth, Hello, RequestName, Get →
+  `Stopped`, PlayPause → key log), ID3v2 title/artist/album, the sleep lock
+  starting and stopping a real child, the numeric progress card at 45%, the
+  Play silent boot / game window / Expose full firmware frames, the
+  usb-debug seed bytes and the launcher `exit` note returning the shelf;
+  `sh test-get-more.sh` PASS; `sh test-wave1.sh` PASS (install-ctl progress
+  file reaching `100 DONE`, direct stage passing `tools/check-bundle.py`,
+  store stage carrying `store-copy.json` and no catalog, and the store check
+  refusing a leaked catalog). The SDL2 build (`-DVPOD_USE_SDL2`) also compiles
+  clean on this Mac. Renders: `renders/VPOD-106/` (`linux-gaming.png`,
+  `linux-quickmenu-gaming.png`, `linux-install-progress.png`,
+  `linux-play-boot.png` plus the existing toolbar/get-more frames). Built, not
+  verified: a live SDL2 window on a Linux desktop, a real D-Bus session bus
+  (only the stand-in socketpair bus), systemd-inhibit against a real logind,
+  a real guest answering gx.cmd/gx.state, and a real play-launcher status note
+  — all of those need the runner merge and a Linux machine.
+- Sparse worktree (2027-01-01): `make -C platform/linux` builds without
+  `firmware/poc/vpod-calendar.c` (the Makefile defines `VPOD_NO_CALENDAR` and
+  the CALENDAR row says the helper is not in this build), so a sparse
+  platform checkout builds and tests.
 
 - Edited under the 2026-12-30 low-disk limit: a single-file host compile with
   `-Wall -Wextra -Werror` and `vpod-host --self-test` pass; the full
