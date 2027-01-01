@@ -1,0 +1,28 @@
+vPod and the runner are distributed under GPL-2.0; the runner source tree in
+the main repository carries its licence and the licence file that travels with
+a source release.
+
+This app folder carries binaries and payloads with their own licences:
+
+- `runner/runner-y2`, `tools/podium-library` — built from the main vPod tree,
+  GPL-2.0 as a whole.
+- `firmware/guest/classic-2.0.5/reprise.bin` — RepriseOS, made by its
+  maintainers at repriseos.com; this folder carries the same body the
+  RepriseOS 0.5.5 release publishes.
+- `firmware/guest/classic-2.0.5/osos.bin` — the unencrypted iPod Classic 2.0.5
+  operating system image, shipped inside the package by owner decision so a
+  player is set up in one install and RepriseOS can always be (re)installed on
+  the player itself.
+- `extensions/*.rvx` — the RepriseOS extension set (official extensions by the
+  RepriseOS maintainers, vPod extensions by this project).
+- `rockbox/rockbox.bin` — Rockbox 4.0 for iPod classic (GPL-2.0, by the
+  Rockbox contributors, rockbox.org).
+- `rockbox/rockpod.bin`, `rockbox/podbox.bin` — Rockbox forks built by the
+  RockPod and PodBox projects (GPL-2.0 as forks of Rockbox).
+- `games-reprise/*.zip` — homebrew click-wheel games for RepriseOS by their
+  own authors, plus this project's packagings.
+- FAAD2 (the AAC decoder objects linked into the runner) — GPL-2.0,
+  Copyright (C) 2003-2005 M. Bakker and contributors, github.com/knik0/faad2.
+
+Nothing in this folder may be redistributed in a way any of those licences
+forbid. Store builds of vPod carry none of these payloads.

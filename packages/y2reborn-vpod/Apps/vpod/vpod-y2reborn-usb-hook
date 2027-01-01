@@ -1,0 +1,102 @@
+#!/bin/sh
+# vpod-y2reborn-usb-hook: preserve Y1/Y2 disk and USB passthrough under the
+# Y2Reborn / Y2Linux Beta 10 app SDK (never replace Y1/Y2 with track ingestion).
+# Coordinates controller ownership through podium-port and unbinds/restores
+# the gadget UDC around guest passthrough sessions.
+#
+# Usage:
+#   vpod-y2reborn-usb-hook status             print mode and availability
+#   vpod-y2reborn-usb-hook check              exit 0 when passthrough is ready
+#   vpod-y2reborn-usb-hook passthrough [pid]  claim port, pause linux, unbind UDC
+#   vpod-y2reborn-usb-hook release            remove bridge request, release port, restore UDC
+set -eu
+
+BRIDGE_REQ=${PODIUM_BRIDGE_REQUEST:-/run/podium-usb-bridge}
+PORT_TOOL=${PODIUM_PORT_TOOL:-/usr/bin/podium-port}
+RAW_NODE=${PODIUM_RAW_GADGET_NODE:-/dev/raw-gadget}
+RAW_KO=${PODIUM_RAW_GADGET_KO:-/data/podium/kmod/raw_gadget.ko}
+GADGET_DIR=${PODIUM_GADGET_DIR:-/sys/kernel/config/usb_gadget/y2}
+UDC_FILE=${PODIUM_UDC_FILE:-/run/podium-usb.udc}
+USB_ROLE_FILE=${PODIUM_USB_ROLE_FILE:-/data/podium/usb-present}
+
+has_raw_gadget() {
+    [ -e "$RAW_NODE" ] || [ -f "$RAW_KO" ]
+}
+
+has_passthrough() {
+    [ -x "$PORT_TOOL" ] && has_raw_gadget
+}
+
+role_now() {
+    if [ -r "$USB_ROLE_FILE" ]; then
+        tr -d ' \t\r\n' < "$USB_ROLE_FILE"
+    else
+        echo "computer"
+    fi
+}
+
+port_owner() {
+    if [ -x "$PORT_TOOL" ]; then
+        "$PORT_TOOL" status 2>/dev/null | awk 'NR==1{print $1}'
+    else
+        echo "unavailable"
+    fi
+}
+
+case "${1:-status}" in
+status)
+    avail=0
+    has_passthrough && avail=1
+    printf 'mode=passthrough\tavailable=%s\trole=%s\trequested=%s\tport_owner=%s\n' \
+        "$avail" "$(role_now)" "$([ -e "$BRIDGE_REQ" ] && echo 1 || echo 0)" "$(port_owner)"
+    ;;
+check)
+    if ! [ -x "$PORT_TOOL" ]; then
+        echo "vpod-y2reborn-usb-hook: USB passthrough unavailable (missing executable podium-port at $PORT_TOOL)" >&2
+        exit 1
+    fi
+    if ! has_raw_gadget; then
+        echo "vpod-y2reborn-usb-hook: USB passthrough unavailable (no raw-gadget node or module)" >&2
+        exit 1
+    fi
+    if ! "$PORT_TOOL" check guest >/dev/null 2>&1; then
+        echo "vpod-y2reborn-usb-hook: USB passthrough unavailable (podium-port refused guest)" >&2
+        exit 1
+    fi
+    ;;
+passthrough)
+    has_passthrough || {
+        echo "vpod-y2reborn-usb-hook: USB passthrough unavailable (need podium-port and raw-gadget)" >&2
+        exit 1
+    }
+    "$PORT_TOOL" claim guest y2reborn "${2:-$$}" >/dev/null || exit 1
+    "$PORT_TOOL" linux-pause >/dev/null 2>&1 || :
+    if [ -f "$GADGET_DIR/UDC" ]; then
+        cur_udc=$(tr -d '\r\n' < "$GADGET_DIR/UDC" 2>/dev/null || :)
+        if [ -n "$cur_udc" ]; then
+            mkdir -p "$(dirname "$UDC_FILE")"
+            printf '%s\n' "$cur_udc" > "$UDC_FILE"
+            printf '' > "$GADGET_DIR/UDC"
+        fi
+    fi
+    mkdir -p "$(dirname "$BRIDGE_REQ")"
+    : > "$BRIDGE_REQ"
+    echo "ok"
+    ;;
+release)
+    rm -f "$BRIDGE_REQ"
+    if [ -x "$PORT_TOOL" ]; then
+        "$PORT_TOOL" release guest >/dev/null 2>&1 || :
+        "$PORT_TOOL" linux-resume >/dev/null 2>&1 || :
+    fi
+    if [ -s "$UDC_FILE" ] && [ -w "$GADGET_DIR/UDC" ]; then
+        cat "$UDC_FILE" > "$GADGET_DIR/UDC" 2>/dev/null || :
+        rm -f "$UDC_FILE"
+    fi
+    echo "ok"
+    ;;
+*)
+    echo "usage: $0 status|check|passthrough|release" >&2
+    exit 2
+    ;;
+esac
