@@ -1,20 +1,41 @@
 {
   "schema": "org.vpod.host-capabilities/v0",
   "target": "iridium-y2",
-  "display": {"width": 480, "height": 360, "panel": "y2"},
-  "guest_display": {"width": 320, "height": 240, "format": "RGB565"},
+  "display": {
+    "width": 480,
+    "height": 360,
+    "panel": "y2",
+    "guest_fill": true
+  },
+  "guest_display": {
+    "width": 320,
+    "height": 240,
+    "format": "RGB565"
+  },
   "input": {
     "physical_wheel": true,
     "touch": false,
     "keyboard": true,
-    "keys": ["menu", "select", "left", "right", "play_pause"]
+    "keys": [
+      "menu",
+      "select",
+      "left",
+      "right",
+      "play_pause"
+    ],
+    "wheel_pads": 15,
+    "wheel_positions_per_turn": 30
   },
   "hardware": {
     "audio_out": true,
     "microphone": true,
     "storage": true,
     "usb_role": true,
-    "fm_radio": {"optional": true, "detect": "runtime", "inactive_when_absent": true},
+    "fm_radio": {
+      "optional": true,
+      "detect": "runtime",
+      "inactive_when_absent": true
+    },
     "power": true,
     "backlight": true,
     "hold_switch": true
@@ -22,22 +43,81 @@
   "reborn": {
     "installable_from_menu": true,
     "acknowledgement_required": true,
-    "acknowledgement_covers": ["mtp_usb_differences", "library_media_available", "exclusive_quick_menu_gesture"],
+    "acknowledgement_covers": [
+      "mtp_usb_differences",
+      "library_media_available",
+      "exclusive_quick_menu_gesture"
+    ],
     "media_library_available_in_reborn": true,
     "works_on_single_firmware_flavour": true,
     "exclusive_interface": true,
     "exclusive_flag": "/data/iridium/reborn-gui-mode",
     "quick_menu": {
-      "combos": ["menu+select", "power"],
+      "combos": [
+        "menu+select",
+        "power"
+      ],
       "power_hold_ms": 3000,
       "reborn_power_menu_preserved": true
     },
-    "branding_preserved": ["logos", "battery_charging", "preboot_screens"],
+    "branding_preserved": [
+      "logos",
+      "battery_charging",
+      "preboot_screens"
+    ],
     "upstream_tracking": {
       "project": "Y2Reborn / Y2Linux",
       "baseline": "beta 10",
       "policy": "selective; keep Iridium branding and vPod USB/disk passthrough"
     }
   },
-  "notes": "Iridium Linux owns these services on the Y2. Every optional capability is enabled only when the hardware is detected; FM features stay inactive without FM hardware. Reborn is an installable exclusive interface on this host, not a vPod requirement."
+  "notes": "Iridium Linux owns these services on the Y2. Every optional capability is enabled only when the hardware is detected; FM features stay inactive without FM hardware. Reborn is an installable exclusive interface on this host, not a vPod requirement.",
+  "quick_menu": {
+    "combos": [
+      "menu+select",
+      "power"
+    ],
+    "power_hold_ms": 500
+  },
+  "surface": {
+    "panel_owner": "iridium",
+    "vpod_paints_shell": false,
+    "host_rows": [
+      "Get More",
+      "Power Off",
+      "Reborn GUI",
+      "USB debug"
+    ],
+    "in_guest_extensions": [
+      "extension-manager",
+      "play-launcher",
+      "reprise-update"
+    ]
+  },
+  "gaming_extras": {
+    "runner_core": true,
+    "default": "ON-in-Play-OFF-in-vPod",
+    "delivery": "in-guest extension / Iridium row (Y2 lane)",
+    "env": [
+      "VPOD_GAMING_EXTRAS",
+      "VPOD_GAMING_DIR",
+      "VPOD_GAMING_GAME"
+    ],
+    "files": [
+      "$RUNNER_TMP/gx.cmd",
+      "$RUNNER_TMP/gx.state"
+    ]
+  },
+  "now_playing": {
+    "events": [
+      "FRAMEOUT_EVENT_TRACK",
+      "FRAMEOUT_EVENT_PLAYSTATE"
+    ],
+    "file": "$RUNNER_TMP/nowplaying"
+  },
+  "flavour": {
+    "variant": "direct",
+    "store_variant": false,
+    "why": "self-installed firmware target: no store variant exists or is offered"
+  }
 }

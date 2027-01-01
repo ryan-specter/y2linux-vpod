@@ -31,6 +31,37 @@ for asset in ("logos", "battery_charging", "preboot_screens"):
     assert asset in r["branding_preserved"], asset
 assert r["upstream_tracking"]["policy"].startswith("selective")
 
+# Wave 1 capability contract: the device surfaces and shared capabilities.
+assert d["display"]["guest_fill"] is True
+assert d["input"]["wheel_pads"] == 15 and d["input"]["wheel_positions_per_turn"] == 30
+assert d["input"]["touch"] is False
+qm = d["quick_menu"]
+assert "menu+select" in qm["combos"] and "power" in qm["combos"], qm
+assert qm["power_hold_ms"] == 500
+surf = d["surface"]
+assert surf["panel_owner"] == "iridium" and surf["vpod_paints_shell"] is False
+for ext in ("extension-manager", "play-launcher", "reprise-update"):
+    assert ext in surf["in_guest_extensions"], ext
+gx = d["gaming_extras"]
+assert gx["runner_core"] is True
+assert gx["default"] == "ON-in-Play-OFF-in-vPod"
+for var in ("VPOD_GAMING_EXTRAS", "VPOD_GAMING_DIR", "VPOD_GAMING_GAME"):
+    assert var in gx["env"], var
+np = d["now_playing"]
+assert "FRAMEOUT_EVENT_TRACK" in np["events"]
+assert np["file"].endswith("nowplaying")
+fl = d["flavour"]
+assert fl["variant"] == "direct" and fl["store_variant"] is False
+assert (root / "parity-status.json").is_file()
+status = json.loads((root / "parity-status.json").read_text())
+assert status["schema"] == "org.vpod.parity-status/v1"
+assert status["variant"] == "iridium-y2"
+assert len(status["capabilities"]) == 27
+for cap in ("C25", "C26"):
+    assert status["capabilities"][cap]["status"] == "excluded-by-hardware", cap
+for cap in ("C06", "C07", "C08", "C09"):
+    assert status["capabilities"][cap]["status"] in ("partial", "implemented"), cap
+
 for doc in ("README.md", "REPO-SPLIT.md"):
     text = (root / doc).read_text()
     assert text.strip(), doc

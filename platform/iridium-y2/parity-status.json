@@ -1,0 +1,148 @@
+{
+  "schema": "org.vpod.parity-status/v1",
+  "host": "iridium-y2",
+  "variant": "iridium-y2",
+  "contract": "docs/PARITY-CONTRACT.md (org.vpod.parity-contract/v1)",
+  "generated": "2027-01-01",
+  "branch": "platform/iridium-y2",
+  "tree": ".cache/wt-iridium-y2",
+  "surface": "Iridium owns the 480x360 panel and the capacitive 5-button wheel; the host paints no shell. Host-facing surfaces are the Iridium Quick Menu rows and the in-guest RepriseOS extensions (extension-manager, play-launcher, reprise-update).",
+  "evidence": "platform/iridium-y2/test-iridium-contract.sh; tools/parity/checks/hw-wheel-buttons.sh --host iridium-y2 (host-side adapter mapping PASS, rows skip: no device)",
+  "capabilities": {
+    "C01": {
+      "status": "partial",
+      "reason": "Iridium host adapter passes guest frames to the panel; contract + host-side adapter tests pass, no Y2 device reachable this session",
+      "evidence": "platform/iridium-y2/test-iridium-contract.sh"
+    },
+    "C02": {
+      "status": "partial",
+      "reason": "host-side adapter mapping PASS (evdev wheel/buttons -> contract bytes, chords, FIFO, pad zones); hardware passthrough unverified, device unreachable",
+      "evidence": "tools/parity/checks/hw-wheel-buttons.sh --host iridium-y2"
+    },
+    "C03": {
+      "status": "partial",
+      "reason": "launcher mode flags (performance/accurate, 96/64 MB); not run on the Y2",
+      "evidence": "platform/iridium-y2/host-capabilities.json"
+    },
+    "C04": {
+      "status": "implemented",
+      "reason": "Y2 has the physical hold switch; host contract carries it",
+      "evidence": "platform/iridium-y2/host-capabilities.json"
+    },
+    "C05": {
+      "status": "partial",
+      "reason": "needs the Y2 to measure; SSH unreachable at 13:15Z",
+      "evidence": "tools/parity/.out/evidence/fps-gate-y2reborn-sdk/skip.txt"
+    },
+    "C06": {
+      "status": "partial",
+      "reason": "Gaming Extras runner core is in the branch; on-device controls come as in-guest extension / Iridium rows (Y2 lane), not device-run here",
+      "evidence": "firmware/runner/machine.c; docs/GAMING-EXTRAS.md"
+    },
+    "C07": {
+      "status": "partial",
+      "reason": "runner pause core in branch; on-device control delivered in-guest (Y2 lane), not device-run here",
+      "evidence": "docs/GAMING-EXTRAS.md"
+    },
+    "C08": {
+      "status": "partial",
+      "reason": "runner rewind ring in branch; on-device control delivered in-guest (Y2 lane), not device-run here",
+      "evidence": "docs/GAMING-EXTRAS.md"
+    },
+    "C09": {
+      "status": "partial",
+      "reason": "Gaming Extras toggle is an in-guest/Iridium row on the device (Y2 lane); not present in this lane's host files",
+      "evidence": "docs/GAMING-EXTRAS.md"
+    },
+    "C10": {
+      "status": "partial",
+      "reason": "Get More is the in-guest extension-manager catalog gated to Y2 services; no Y2 device run",
+      "evidence": "platform/iridium-y2/README.md"
+    },
+    "C11": {
+      "status": "partial",
+      "reason": "in-guest extension-manager catalog; no Y2 device run",
+      "evidence": "platform/iridium-y2/README.md"
+    },
+    "C12": {
+      "status": "missing",
+      "reason": "no install-progress host surface on the device yet",
+      "evidence": ""
+    },
+    "C13": {
+      "status": "partial",
+      "reason": "play-launcher extension only; no Play shelf UI on the device",
+      "evidence": "platform/iridium-y2/README.md"
+    },
+    "C14": {
+      "status": "missing",
+      "reason": "no no-GUI Play boot / exit-to-menu path on the device yet",
+      "evidence": ""
+    },
+    "C15": {
+      "status": "partial",
+      "reason": "usb-debug extension exists on the device; the Play companion seeding is staged in vpod-port, not installed by this lane",
+      "evidence": "comms/20270101T1736Z-captain-vpod99-..."
+    },
+    "C16": {
+      "status": "excluded-by-hardware",
+      "reason": "Y2 is a self-installed firmware target: no store variant exists or is offered",
+      "evidence": "docs/BUNDLING.md"
+    },
+    "C17": {
+      "status": "partial",
+      "reason": "runner emits FRAMEOUT_EVENT_TRACK/PLAYSTATE and $RUNNER_TMP/nowplaying; the Iridium-layer Now Playing surface is the Y2 lane's",
+      "evidence": "firmware/runner/frameout.h; firmware/runner/machine.c"
+    },
+    "C18": {
+      "status": "implemented",
+      "reason": "classic-output PV hook reports guest volume where the PV page exists",
+      "evidence": "docs/MEDIA-INTEGRATION.md"
+    },
+    "C19": {
+      "status": "implemented",
+      "reason": "Iridium keeps the guest's idle dim on the backlit panel while playing; dark on hold/pause",
+      "evidence": "platform/iridium-y2/README.md"
+    },
+    "C20": {
+      "status": "implemented",
+      "reason": "card-root store + .vpod-store bookkeeping",
+      "evidence": "platform/iridium-y2/host-capabilities.json"
+    },
+    "C21": {
+      "status": "implemented",
+      "reason": "always-on hardware battery passthrough",
+      "evidence": "platform/iridium-y2/host-capabilities.json"
+    },
+    "C22": {
+      "status": "partial",
+      "reason": "in-guest reprise-update.rvx on the device; not device-verified this session",
+      "evidence": "platform/iridium-y2/README.md"
+    },
+    "C23": {
+      "status": "partial",
+      "reason": "fork backup guard is in the Alpine host; Y2 device backups are the Iridium layer's, not verified here",
+      "evidence": "platform/alpine-armv7/vpod-host.c"
+    },
+    "C24": {
+      "status": "implemented",
+      "reason": "raw-gadget USB bridge + disk passthrough (includes USB debug)",
+      "evidence": "platform/iridium-y2/host-capabilities.json"
+    },
+    "C25": {
+      "status": "excluded-by-hardware",
+      "reason": "no trackpad on Y2 (physical wheel, C27)",
+      "evidence": ""
+    },
+    "C26": {
+      "status": "excluded-by-hardware",
+      "reason": "no touchscreen on Y2; physical wheel (C27)",
+      "evidence": ""
+    },
+    "C27": {
+      "status": "partial",
+      "reason": "host-side wheel adapter mapping PASS (15 pads, contract bytes, chords); hardware passthrough unverified, device unreachable",
+      "evidence": "tools/parity/checks/hw-wheel-buttons.sh --host iridium-y2"
+    }
+  }
+}

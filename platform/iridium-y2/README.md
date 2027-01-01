@@ -100,13 +100,48 @@ only logging it. Quick Menu Extras already says at install time that an item
 "installs after a restart". Checked by the notice render in
 `test-emulator-ui` and the Extras staging tests.
 
+## Wave 1 parity status (2027-01-01)
+
+`parity-status.json` in this directory records every capability of
+`docs/PARITY-CONTRACT.md` for the Y2 variant. What the device hardware
+supports is closed on the shared side of this branch; the on-device surfaces
+stay with the Iridium layer (`podium-*`, `/usr/bin/iridium-vpod`) — no shell
+is painted here and no store variant exists.
+
+- **Wheel and buttons (C02, C27):** the host-side adapter mapping passes:
+  `sh tools/parity/checks/hw-wheel-buttons.sh --host iridium-y2` drives the
+  real `firmware/poc/podium-emulator.c` input path with synthetic evdev and a
+  fake I2C controller and asserts the guest contract bytes for the wheel,
+  every button and alias, the chords, the emulated input FIFO and the pad
+  `@xx` zones (plus `test-wheel-pad.sh`, `test-overlay-gate.sh` and the
+  `test-emulator-hal` path). The hardware rows stay `skip` until a Y2 device
+  is reachable — the probe is read-only and nothing is flashed or rebooted.
+- **Gaming Extras (C06–C09):** the shared runner core (save states, pause,
+  rewind ring; `docs/GAMING-EXTRAS.md`) is in this branch's
+  `firmware/runner/machine.c` and `s5l8702.c/.h`; the device controls are
+  delivered as an in-guest RepriseOS extension or an Iridium Quick Menu row by
+  the Y2 lane (`host-capabilities.json` → `gaming_extras`).
+- **Now Playing (C17):** the runner emits `FRAMEOUT_EVENT_TRACK` and
+  `FRAMEOUT_EVENT_PLAYSTATE` and writes `$RUNNER_TMP/nowplaying`; the
+  Iridium-layer surface reads them (`host-capabilities.json` → `now_playing`).
+- **Hardware exceptions:** the capacitive 5-button wheel and the 480x360 panel
+  are the whole UI (guest frames fill the panel, `guest_fill: true`), so the
+  trackpad-wheel (C25) and touch-wheel (C26) rows are `excluded-by-hardware`
+  and never appear in the UI. Y2 is a self-installed firmware target, so there
+  is no store variant (C16 excluded).
+- **Quick Menu gesture:** Menu+Select, or a 0.5 s Power hold
+  (`host-capabilities.json` → `quick_menu`).
+
 ## Verified
 
 - Host contract and Reborn GUI host logic are checked by
   `sh firmware/poc/tests/test-reborn-gui.sh` (exclusive Quick Menu hold logic,
   3 s constant and flag, menu setting verb, acknowledgement copy) and the
   Iridium present/control tests in `firmware/poc/tests/test-present.sh`.
-- This branch carries the contract only; no new Iridium image build or live Y2
-  run was made in this session. Risk items: Reborn was not installed live on
-  the Y2 here, and MTP behaviour in Reborn GUI mode has not been observed on
-  hardware in this session.
+- `sh test-iridium-contract.sh` passes (host contract, wave-1 capability
+  fields and `parity-status.json`); `hw-wheel-buttons --host iridium-y2`
+  passes with the hardware rows `skip` (no Y2 device reachable).
+- This branch carries the contract and shared runner core only; no new Iridium
+  image build or live Y2 run was made in this session. Risk items: Reborn was
+  not installed live on the Y2 here, and MTP behaviour in Reborn GUI mode has
+  not been observed on hardware in this session.
