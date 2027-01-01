@@ -32,6 +32,12 @@
 #
 # Usage: sh firmware/poc/tests/test-library-merge.sh
 set -eu
+# 32-bit ARMv7 hosts (the Y1/Y2): build with the product runner's Cortex-A7
+# NEON/VFPv4 flags; tests also use 64-bit file offsets like the product build.
+arm_flags=""
+case $(uname -m) in
+    armv7*|armv8l) arm_flags="-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -marm" ;;
+esac
 
 here=$(cd "$(dirname "$0")" && pwd)
 src="$here/../podium-library.c"
@@ -41,7 +47,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-cc -std=gnu99 -O2 -Wall -Wextra -Werror -o "$tmp/podium-library" "$src" || fail "build failed"
+cc $arm_flags -D_FILE_OFFSET_BITS=64 -std=gnu99 -O2 -Wall -Wextra -Werror -o "$tmp/podium-library" "$src" || fail "build failed"
 
 mkdir -p "$tmp/disk/iPod_Control/iTunes" \
          "$tmp/disk/iPod_Control/Device" \
@@ -499,7 +505,8 @@ python3 "$tmp/dbtool.py" verify_only "$tmp" "$signer" "$GUID" 6 \
 # 4. Without any GUID, a new download must NOT leave an unsigned native DB;
 #    the pass fails so the watcher retries once the player's GUID is there.
 cp "$db" "$tmp/before_noguid.db"
-rm -f "$tmp/disk/iPod_Control/Device/SysInfo"
+rm -f "$tmp/disk/iPod_Control/Device/SysInfo" "$tmp/disk/iPod_Control/Device/SysInfoExtended" \
+    "$tmp/disk/iPod_Control/Device/SysInfo.fake.bak" "$tmp/disk/iPod_Control/Device/SysInfoExtended.fake.bak"
 python3 "$tmp/dbtool.py" make_wav "$tmp" "$signer" "$GUID" "$tmp/disk/Music/YTMusic/NoGuid.wav"
 rc=0
 run_lib > "$tmp/noguid.txt" 2> "$tmp/noguid.err" || rc=$?

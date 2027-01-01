@@ -27,7 +27,7 @@ build() {
 		hle.c hostprof.c image_patch.c interp.c jit.c jobs.c machine.c \
 		main.c media.c privtrap.c pv.c rb_root.c s5l8702.c uartc.c \
 		usb_bridge.c usb_bridge_dwc2.c usb_classic.c usb_role.c \
-		vcpu.c vdisk.c video.c vpu.c faad/*.o \
+		vcpu.c vdisk.c video.c vpu.c "$builddir"/firmware/runner/faad/*.o \
 		-no-pie -Wl,-Ttext-segment=0x30000000 -Wl,-z,noseparate-code \
 		-lpthread -lm -o vpod-runner
 
