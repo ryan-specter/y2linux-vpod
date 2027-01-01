@@ -554,7 +554,7 @@ final class DriveSyncPopoverController: NSViewController {
         freshRow.orientation = .horizontal
         freshRow.spacing = 8
         freshRow.alignment = .centerY
-        let freshLabel = makeCaption("Empties vPod's own drive files.")
+        let freshLabel = makeCaption("Empties the iPod drive's files.")
         freshLabel.lineBreakMode = .byTruncatingMiddle
         freshLabel.widthAnchor.constraint(equalToConstant: 190).isActive = true
         let startFresh = NSButton(title: "Start Fresh…", target: self, action: #selector(startFreshDrive))
@@ -783,8 +783,8 @@ final class DriveSyncPopoverController: NSViewController {
     }
 
     /// Start fresh from the Drive settings: an explicit choice, asked twice,
-    /// that empties only vPod's own drive files — never a drive root, never
-    /// anything beside the store.
+    /// that empties the iPod drive (a root store's whole selected folder
+    /// except .vpod-store, or a legacy nested drive) — never a volume root.
     @objc private func startFreshDrive() {
         guard !bridge.isDriveMounted else {
             statusLabel.stringValue = "Close the Open Drive first, then start fresh."
@@ -796,7 +796,7 @@ final class DriveSyncPopoverController: NSViewController {
         }
         let confirm = NSAlert()
         confirm.messageText = "Start fresh from an empty drive?"
-        var bodyText = "vPod's own drive files are erased: the music, videos, photos, extensions and settings it put there. Files you added to the folder around the store are never touched."
+        var bodyText = DriveSafety.freshEraseLine(diskPath: bridge.diskPath, storeLocation: bridge.storeLocation)
         if let stakes = DriveSafety.musicLibraryStakesLine(forLocation: bridge.storeLocation) {
             bodyText += "\n\n" + stakes
         }
@@ -1147,7 +1147,22 @@ enum DriveSafety {
         let music = URL(fileURLWithPath: NSHomeDirectory() + "/Music").standardizedFileURL.path
         let std = URL(fileURLWithPath: location).standardizedFileURL.path
         guard std == music || std.hasPrefix(music + "/") else { return nil }
-        return "This folder is your Mac's Music library — vPod will delete what it placed there and reset its database."
+        return "This folder is your Mac's Music library — Start Fresh erases every file in it except vPod's .vpod-store metadata. Choose a dedicated folder or your Music library will lose files."
+    }
+
+    /// Honest Start Fresh scope: a root store's selected folder is the drive,
+    /// so its files (including ones the user added there) are erased; a legacy
+    /// nested store erases only `.vpod-store/drive`; the app folder erases only
+    /// vPod's own folder.
+    static func freshEraseLine(diskPath: String, storeLocation: String?) -> String {
+        let disk = URL(fileURLWithPath: diskPath).standardizedFileURL.path
+        if disk.hasSuffix("/.vpod-store/drive") {
+            return "vPod's nested drive folder is erased: the music, videos, photos, extras and settings it holds. Files beside it in the selected location are never touched."
+        }
+        if let location = storeLocation, !location.isEmpty {
+            return "This selected folder is the iPod drive: every file and folder in it is erased (except vPod's .vpod-store metadata), including any files you added there. Nothing outside this folder is touched."
+        }
+        return "vPod's own drive files are erased: the music, videos, photos, extras and settings in its app folder. Nothing outside vPod's folder is touched."
     }
 
     /// "Make One for Me": a new "vPod Music" folder in Documents (numbered

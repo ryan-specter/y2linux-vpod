@@ -1,10 +1,9 @@
 #!/bin/sh
 # vpod-library-ctl: macOS library bridge wired via VPOD_LIBRARY_CTL.
 #
-# Handles op 41 ("beside") from RepriseOS extensions such as YouTube Music so
-# newly downloaded tracks are indexed into an iTunesDB bundle without racing
-# the running guest on the virtual disk, and also accepts "sync" / "add" when
-# invoked by iridium-youtube-ctl after a download finishes.
+# Handles op 41 ("beside") from RepriseOS extensions so new tracks are indexed
+# into an iTunesDB bundle without racing the running guest on the virtual
+# disk, and also accepts "sync" / "add".
 #
 # Inputs:
 #   $1                    Verb (beside | sync | add | status)

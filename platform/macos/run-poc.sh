@@ -1,11 +1,11 @@
 #!/bin/sh
-# Run the macOS vPod Simulator: Liquid Glass iPod Classic shell + CoreAudio PCM +
-# virtual drive sync + capability-gated RepriseOS/Rockbox host bridge.
+# Run the macOS vPod Simulator: native window material shell (Liquid Glass /
+# vibrancy) + CoreAudio PCM + virtual drive sync + capability-gated
+# RepriseOS/Rockbox host bridge.
 #
 # Optional environment variables:
 #   VPOD_SYSTEM=reprise|osos|rockbox|podbox|rockpod   Guest OS to boot
 #   VPOD_ACCURATE=1                                   Use Accurate mode
-#   VPOD_FINISH=liquid-silver|liquid-black|anodized-silver
 #   VPOD_VOLUME=0.25                                  Host volume (0.0..1.0)
 #   VPOD_DISK=/path/to/vpod-drive.img                 Persistent virtual drive
 #   VPOD_CAPTURE_PATH=/tmp/vpod.png                   Save window PNG after boot

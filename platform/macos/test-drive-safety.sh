@@ -164,6 +164,22 @@ same "$loc2/keepme/album.wav" keep
 [ "$(find "$loc2" -maxdepth 1 -mindepth 1 ! -name '.vpod-store' | wc -l | tr -d ' ')" = 1 ] || \
     fail "fresh changed the folder around the store"
 
+# Root store: the selected folder is the drive, so fresh --yes empties its
+# contents (except .vpod-store metadata) and never creates a nested drive.
+loc_root="$tmp/root fresh"
+mkdir -p "$loc_root/Album"
+echo album > "$loc_root/Album/song.wav"
+echo note > "$loc_root/notes.txt"
+VPOD_DRIVE_MODE=folder ctl init "$loc_root" --location
+same "$loc_root/Album/song.wav" album
+same "$loc_root/notes.txt" note
+VPOD_DRIVE_MODE=folder ctl fresh "$loc_root" --yes
+[ ! -e "$loc_root/Album" ] || fail "root fresh kept music in the selected drive"
+[ ! -e "$loc_root/notes.txt" ] || fail "root fresh kept a file in the selected drive"
+[ -d "$loc_root/iPod_Control" ] || fail "root fresh did not re-seed the drive"
+[ "$(cat "$loc_root/.vpod-store/vpod-owned")" = "vpod-store 1" ] || fail "root fresh lost the store marker"
+[ ! -e "$loc_root/.vpod-store/drive" ] || fail "root fresh created a nested drive"
+
 # A drive open in Finder refuses to start fresh.
 VPOD_DRIVE_MODE=folder ctl mount "$loc2/.vpod-store/drive"
 VPOD_DRIVE_MODE=folder python3 "$tmp/ctl/vpod-drive-ctl" fresh "$loc2/.vpod-store/drive" --yes \

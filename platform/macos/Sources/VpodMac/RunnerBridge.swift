@@ -474,9 +474,10 @@ final class RunnerBridge {
         }
     }
 
-    /// Start fresh: empty vPod's own drive files and re-seed the folders.
-    /// The caller stops the guest and closes the drive first; files anywhere
-    /// outside vPod's store are never touched.
+    /// Start fresh: empty the iPod drive (a root store's selected folder
+    /// except .vpod-store, a legacy nested drive, or the app Drive) and
+    /// re-seed the folders. The caller stops the guest and closes the drive
+    /// first; files outside the selected drive folder are never touched.
     func freshDrive(_ completion: @escaping (HelperResult) -> Void) {
         runDriveCtl(["fresh", diskPath, "--yes"], completion: completion)
     }

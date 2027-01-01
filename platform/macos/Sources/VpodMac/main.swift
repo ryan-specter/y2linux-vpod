@@ -277,7 +277,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard has else { self.finishOnboarding(); return }
             let alert = NSAlert()
             alert.messageText = "Keep what's on this drive?"
-            alert.informativeText = "Everything stays as it is — recommended. Start fresh only when you want an empty drive: that erases vPod's own drive files, and never the files you added to the folder around the store."
+            alert.informativeText = "Everything stays as it is — recommended. Start fresh only when you want an empty drive: that erases the iPod drive's files, and never anything outside the drive folder."
             let keep = alert.addButton(withTitle: "Keep Everything")
             keep.keyEquivalent = "\r"
             let fresh = alert.addButton(withTitle: "Start Fresh…")
@@ -295,7 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func presentConfirmStage() {
         let alert = NSAlert()
         alert.messageText = "Start fresh from an empty drive?"
-        var confirmCopy = "vPod's own drive files are erased: the music, videos, photos, extras and settings it put there. Files you added to the folder around the store are never touched."
+        var confirmCopy = DriveSafety.freshEraseLine(diskPath: bridge.diskPath, storeLocation: bridge.storeLocation)
         if let place = UserDefaults.standard.string(forKey: RunnerBridge.storeLocationKey(dataDir: bridge.dataDir)),
            let stakes = DriveSafety.musicLibraryStakesLine(forLocation: place) {
             confirmCopy += "\n\n" + stakes

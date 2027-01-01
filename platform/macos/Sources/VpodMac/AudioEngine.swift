@@ -31,6 +31,10 @@ final class CoreAudioPCMPlayer {
     private(set) var nonSilentBytesReceived: UInt64 = 0
     private(set) var isPlayingAudio: Bool = false
     private var lastNonSilentTime: TimeInterval = 0
+    private(set) var underruns = 0      // times the ring ran dry during playback
+    private var priming = true          // hold output until a cushion has built up
+    private var primingSince: TimeInterval = 0
+    private var carry = Data()          // bytes of a frame split across two pipe reads
 
     var onStateChange: ((Double, Bool) -> Void)?
 
@@ -47,10 +51,13 @@ final class CoreAudioPCMPlayer {
     }
 
     /// Enqueue raw S16_LE stereo PCM bytes from the runner's stdout pipe.
-    /// Truncates to whole 4-byte stereo frames and drops oldest bytes on overflow
+    /// Keeps a split frame for the next read and drops oldest bytes on overflow
     /// so the guest never blocks or loses frame alignment.
-    func enqueue(_ data: Data) {
+    func enqueue(_ chunk: Data) {
+        var data = chunk
+        if !carry.isEmpty { data = carry + chunk }
         let count = data.count & ~3
+        carry = Data(data.suffix(data.count - count))
         guard count > 0 else { return }
 
         var nonSilent = false
@@ -129,6 +136,8 @@ final class CoreAudioPCMPlayer {
         readPos = 0
         writePos = 0
         buffered = 0
+        priming = true
+        primingSince = 0
         let playing = isPlayingAudio
         lock.unlock()
         setupQueue(rate: clamped)
@@ -155,6 +164,8 @@ final class CoreAudioPCMPlayer {
         readPos = 0
         writePos = 0
         buffered = 0
+        priming = true
+        primingSince = 0
         isPlayingAudio = false
         lock.unlock()
         DispatchQueue.main.async { [weak self] in
@@ -218,7 +229,17 @@ final class CoreAudioPCMPlayer {
         let dst = buffer.pointee.mAudioData.assumingMemoryBound(to: UInt8.self)
 
         lock.lock()
-        let available = min(want, buffered) & ~3
+        // The runner delivers PCM in bursts at real-time pace. Start with 120 ms
+        // in hand, or after 150 ms so a lone click still sounds.
+        if priming && buffered > 0 {
+            let now = Date().timeIntervalSinceReferenceDate
+            if primingSince == 0 { primingSince = now }
+            if buffered >= Int(sampleRate * 0.12) * 4 || now - primingSince > 0.15 {
+                priming = false
+                primingSince = 0
+            }
+        }
+        let available = priming ? 0 : min(want, buffered) & ~3
         var copied = 0
         while copied < available {
             let chunk = min(available - copied, capacity - readPos)
@@ -229,6 +250,10 @@ final class CoreAudioPCMPlayer {
             copied += chunk
         }
         buffered -= copied
+        if !priming && copied < want {
+            priming = true
+            if isPlayingAudio { underruns += 1 }
+        }
         let gain: Float = isMuted ? 0.0 : volume
         lock.unlock()
 

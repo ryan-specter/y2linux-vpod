@@ -3,30 +3,44 @@
 Native AppKit & CoreAudio iPod Classic Simulator over the production S5L8702
 runner (`firmware/runner`).
 
-The Simulator renders an authentic borderless iPod Classic chassis with macOS
-Liquid Glass (`NSGlassEffectView` `.clear` on macOS 26+, with an
-`NSVisualEffectView` fallback for Ventura through macOS 15), a floating top
-Simulator control bar, a pixel-exact 320x240 display (`interpolationQuality = .none`),
-and a tactile Click Wheel over the guest's live `IPF1`/`IPE1` stream. The Click
-Wheel uses the current window background material (`NSVisualEffectView`
-`.windowBackground`).
+The Simulator renders a borderless window whose raw macOS window material is
+the iPod's fascia — Liquid Glass (`NSGlassEffectView` `.clear` on macOS 26+)
+or under-window vibrancy (`NSVisualEffectView` on Ventura through macOS 15) —
+with no painted chassis or window tint. The drawn iPod silhouette and the
+floating control bar sit on that material, the Click Wheel ring reads on the
+Settings/Finder sidebar material (semi-translucent, mostly opaque,
+wallpaper-tinted) with the center Select button fully transparent, and a
+pixel-exact 320x240 display (`interpolationQuality = .none`) sits on the
+fascia over the guest's live `IPF1`/`IPE1` stream.
 
 ## Features
 
-- **Liquid Glass Simulator Shell**: borderless iPod Classic silhouette with
-  high-translucency macOS Liquid Glass (`Liquid Silver`, `Liquid Obsidian`, and
-  opaque `Anodized Silver` finishes), a window-background-material Click Wheel,
-  draggable chassis and top control bar, standard top-left Close/Minimize
-  chrome, and haptic Click Wheel feedback.
-- **Hold Switch**: the physical top-right hold switch is drawn on the chassis.
-  Click it (or press `Option+H`) to lock or unlock the Click Wheel and all guest
-  input. Its state persists across guest restarts. The guest LCD stays at full
+- **Native Window Material Shell**: the user's OS window material is the iPod
+  fascia — Liquid Glass on macOS 26+, vibrancy on Ventura-macOS 15 — with the
+  drawn silhouette, guest LCD, control bar and Click Wheel rims/glyphs on it;
+  the wheel ring uses the sidebar material and the center button shows the
+  fascia straight through. No painted chassis, finishes or tints. Draggable
+  window, standard top-left Close/Minimize chrome, and haptic Click Wheel
+  feedback.
+- **Hold Switch**: the toolbar Hold pill (top-left of the control bar)
+  locks or unlocks the Click Wheel and all guest input (or press `Option+H`).
+  Its state persists across guest restarts. The guest LCD stays at full
   brightness on desktop; phone hosts can set `VPOD_SIMULATE_BACKLIGHT=1` for
   Guided Access or pinned-app dimming.
-- **System Selector, Modes & Updaters**: switch live between **RepriseOS**
-  (default), **iPod Classic OS 2.0.5**, **Rockbox 6G**, **PodBox**, and
+- **System Selector, Modes & Updaters**: switch live between **iPod Classic**
+  (default; the RepriseOS engine that enables extensions and click-wheel
+  games), **iPod Classic OS 2.0.5**, **Rockbox 6G**, **PodBox**, and
   **RockPod**; toggle **Performance (Augmented, default)** vs **Accurate**
-  emulation mode; update RepriseOS and Rockbox directly from the GUI.
+  emulation mode; the direct build updates RepriseOS and Rockbox from the GUI,
+  while store builds disable online updates.
+- **Battery & Charging Passthrough**: reads the Mac's power source through IOKit
+  and publishes it to the runner's `PODIUM_POWER_JSON` (`has_battery`,
+  `external_power`, `charging`, `percent`, `status`): the guest shows the real
+  percentage on battery, the charging bolt on power, and 100 % Charged at full;
+  a Mac with no battery shows 100 % on battery with no bolt or Charged mark.
+  **Device > Battery Status Passthrough** (also in the Quick Menu) turns it off
+  (default on, persisted in `vpod.batteryPassthrough`); off shows 100 % on
+  battery. Plug and unplug edges update within about a second.
 - **Native CoreAudio PCM Output**: streams the runner's `AUDIO_OUT=-` S16_LE
   stereo PCM into `AudioQueue`, responds dynamically to `IPE1` sample-rate
   changes (44.1 / 48 kHz), and defaults to quiet host volume (25%) with a live
@@ -38,13 +52,75 @@ Wheel uses the current window background material (`NSVisualEffectView`
   **Videos**, and **Photos** folders into binary `iTunesDB`, `Artwork`, and
   `Photos/Photo Database` (`podium-library` + `make-photos.py`), or import
   local/purchased non-DRM tracks from Apple Music (`iTunesLibrary.framework`).
-- **Capability-Gated Extension Bridge**: wires `VPOD_RADIO_CTL`
-  (`vpod-host-ctl`), `VPOD_YOUTUBE_CTL` (`iridium-youtube-ctl`),
-  `VPOD_INSTALL_CTL` (`vpod-install-ctl`), and `VPOD_LIBRARY_CTL`
-  (`vpod-library-ctl`) so **YouTube Music**, **Get More...**, **Credits**, and
-  **Power Off** run natively on macOS while absent hardware (FM tuner, Y2
-  Wi-Fi/Bluetooth hardware controllers, USB OTG gadget, TV-Out) stays hidden
-  per `.agents/rules/platform-parity.md`.
+  The database is signed for the GUID the guest reports. Files dropped in the
+  drive's `Import` folder join the library at the next start or unmount, and
+  files already in the library keep their names. A database made by iTunes,
+  Finder or another tool, or one that lists tracks outside
+  `iPod_Control/Music`, is left alone until you sync. AAC audio is decoded
+  with the system's AudioToolbox. Use **Device > Drive & Folder Sync > Change
+  Location…** to keep vPod's files in a chosen folder or removable drive. vPod
+  creates and owns only `<location>/.vpod-store/{vpod-owned,drive,library.manifest}`;
+  other files in that location stay byte-for-byte untouched and join the
+  library as read-only media. A foreign `.vpod-store` is refused.
+- **Extensions and Get More**: the app seeds the bundled RepriseOS extensions
+  once and leaves out the ones listed in `excluded-extensions.txt` (Y2 hardware,
+  YouTube Music, online updates and others that need Iridium). In the direct
+  build, Device > Get More (Cmd+G) installs and removes extensions, games and
+  apps from the RepriseOS catalog, with their dependencies. The top control bar
+  carries a **+** button between the firmware pill and Audio that opens the
+  same Get More menu; it is shown only when the guest firmware supports Get
+  More (RepriseOS in the direct build) and is disabled while the Finder drive is
+  mounted. Removed and
+  excluded extensions go to `Reprise/Extensions.removed` and stay removed;
+  their app rows go to `Reprise/Apps.removed` or `Games.removed`. An extension
+  you installed yourself is kept, and a different `reprise.bin` found on the
+  drive is saved in `.vpod/backup`. `VPOD_RADIO_CTL`
+  (`vpod-host-ctl`), `VPOD_INSTALL_CTL` (`vpod-install-ctl`) and
+  `VPOD_LIBRARY_CTL` (`vpod-library-ctl`) answer the runner's host requests.
+- **Trackpad Wheel Mode (standard on supported Macs)**: the app detects a
+  Force Touch / multitouch trackpad through IOKit
+  (`AppleMultitouchTrackpadHIDEventDriver` / `AppleMultitouchDevice`;
+  `ActuateDetents = 1` marks Force Touch) and regular HID mice (Generic
+  Desktop mouse interfaces that are not the internal SPI trackpad/keyboard).
+  On a Mac with a supported trackpad, clicking inside the iPod body captures
+  the trackpad QEMU-style: the top-bar pill becomes **Press any key to
+  release**, and the trackpad drives the wheel (drag in a circle to turn it,
+  click Select/Menu/Next/Play/Pause/Prev, two or more fingers press the
+  buttons under them as a combo, press-and-hold holds the button down).
+  - **Trackpad only**: the pointer is locked and hidden, and restored on
+    release.
+  - **Mouse + trackpad connected**: the cursor stays visible and free for the
+    desktop. The mouse keeps full pointer control and clicks (a mouse click in
+    the iPod body stays an ordinary click; a mouse right-click opens the Quick
+    Menu); trackpad fingers drive the wheel and only freeze the pointer while
+    fingers are down, so lifting them hands the cursor back to the mouse. A
+    local `.gesture` monitor forwards every trackpad gesture event vPod
+    receives to the wheel, so touches the system delivers to vPod still drive
+    the wheel when the pointer has left the vPod window.
+  - **Release**: any key (Esc), right-click for Mouse Lock, **15 s without
+    trackpad input or mouse input into vPod** (auto-release, so a forgotten
+    capture never lingers), or when vPod loses focus (switching apps with a
+    hidden cursor never strands it). A fresh click recaptures.
+  Mouse clicks never capture the pointer by default.
+  **Capture Trackpad on Click** (Device menu, Quick Menu, Settings popover) is
+  the persisted opt-out (`vpod.trackpadWheelMode`); it defaults on for every
+  Mac with a supported trackpad except **MacBook Neo** (`hw.model Mac17,5`),
+  where it is off by default but selectable. **Mouse Lock on Click** (opt-in,
+  `vpod.mouseLock`) captures a regular mouse instead: moving it moves a virtual
+  finger around the wheel, click presses the button under it, and any key or
+  right-click releases. Magic Mouse has no indirect touches, so it is treated
+  as a mouse (use Mouse Lock or the normal pointer). Device > Trackpad Wheel
+  Mode (Cmd+T) still captures the trackpad on demand.
+- **Direct touch (touchscreen MacBook Pro, Sidecar on macOS 27)**: direct
+  touches arrive only through gesture recognizers, so the iPod body hosts
+  `VpodDirectTouchWheelRecognizer` (`allowedTouchTypes = [.direct]`). Touching
+  the drawn wheel and dragging in a circle turns it with the same 3.75° per
+  raw count / 0..95 -> 0..119 `@xx` contract as the iOS and Android hosts; a
+  tap selects (center or off-wheel) or clicks the ring sector under the finger,
+  resting 0.5 s holds the button, and two fingers hold a combo. AppKit's
+  emulated mouse copies of a direct touch are ignored so they never trigger
+  Trackpad Wheel Mode. Built and unit-tested on this MacBook Air, which has no
+  touch display or Sidecar iPad; live touch delivery is not verified here.
 
 ## Build flavours
 
@@ -59,10 +135,12 @@ From the same codebase:
 VPOD_STORE_BUILD=1 ./platform/macos/build.sh
 ```
 
-In `VPOD_STORE_BUILD=1`, no proprietary firmware or games are bundled; the
-**Developer Menu** provides **Install Firmware Zip…** (detects decrypted
-OSOS 2.0.5 firmware files or Rockbox forks) and **Reprise Games…** (installs
-click-wheel game zips into `/iPod_Control/Games_RO`).
+In `VPOD_STORE_BUILD=1`, no proprietary firmware, Reprise extensions, game
+catalog or games are bundled; the online downloader/updater is disabled and
+refuses requests. The **Developer Menu** provides **Install Firmware Zip…**
+(detects decrypted OSOS 2.0.5 firmware files or Rockbox forks) and **Reprise
+Games…** (installs local click-wheel game zips into `/Reprise/Games` or
+`/Reprise/Apps`, or `/iPod_Control/Games_RO` for other bundles).
 
 The macOS build is a universal binary (`arm64` + `x86_64`) with a macOS 13.0
 (Ventura) deployment target. Set `VPOD_UNIVERSAL=0` to build only this Mac's
@@ -81,15 +159,50 @@ download quarantine with
 Requirements on macOS: Command Line Tools (`swiftc`, `cc`), Python 3,
 `dosfstools`, `mtools`, and `ffmpeg` (`brew install dosfstools mtools ffmpeg`).
 
+Release builds ship alongside Iridium Full releases on
+`ryan-specter/y2linux-vpod` while firmware-specific Y2/Y1 repositories stay as is.
+
 ## Controls
 
-- **Click Wheel**: circular mouse/trackpad drag (`18 deg`/detent with haptics),
-  two-finger trackpad scroll, ring clicks (`MENU`, `Prev`, `Next`, `Play/Pause`),
-  and center button (`Select`).
-- **Trackpad Wheel Mode**: Choose Device > Trackpad Wheel Mode (`Cmd+T`),
-  then move one finger on the trackpad to turn the wheel. The cursor stays
-  still while the mode is active. Press any key to release it. The cursor
-  also releases when vPod loses focus.
+- **Click Wheel**: circular mouse/trackpad drag (`3.75 deg`/raw count, 96 per
+  turn, exact `0..95 -> 0..119` mapping), two-finger trackpad scroll, ring
+  clicks (`MENU`, `Prev`, `Next`, `Play/Pause`), and center button (`Select`).
+  Haptics fire exclusively from guest piezo `FRAMEOUT_EVENT_CLICK` events (no
+  local synthetic ticks), so list ends, Cover Flow, games, and keyboard bounds
+  stay quiet when the guest stops clicking.
+- **Trackpad Wheel Mode**: on a Mac with a supported trackpad, click inside
+  the iPod body and the trackpad is captured at once: move one finger in a
+  circle to turn the wheel, click to press the button under it (press-and-hold
+  holds it down). Once a finger is scrolling, crossing the center Select zone
+  keeps turning the wheel; a tap or click that starts on the center still
+  selects. Trackpad Wheel Mode works on Force Touch and non-Force Touch
+  multitouch trackpads (default on except MacBook Neo; the setting is always
+  available). A multi-finger click presses the buttons under all fingers
+  together on both kinds of trackpad, so three fingers on three button spots
+  and a click hold all three buttons. With a mouse connected the cursor stays visible and free for
+  the desktop: the mouse moves and clicks normally while the trackpad turns
+  the wheel, and trackpad fingers only freeze the pointer while they are down
+  (trackpad-only Macs keep the QEMU-style hidden cursor). Capture releases on
+  any key (`Esc`), after 15 s with no trackpad input and no mouse input into
+  vPod, or when vPod loses focus; a fresh click recaptures. Device > Trackpad
+  Wheel Mode (`Cmd+T`) captures the trackpad on demand; turn **Capture
+  Trackpad on Click** off to stop clicks from capturing (MacBook Neo is off by
+  default). **Mouse Lock on Click** captures a regular mouse the same way; any
+  key or right-click releases it.
+- **Button combos in Trackpad Wheel Mode**: put two or more fingers on the
+  trackpad and press it down. Each finger holds the button under it: middle
+  is Select, top Menu, bottom Play/Pause, left Prev, right Next. For Menu +
+  Select, place one finger in the middle and one above it. The buttons stay
+  held, and tinted on the wheel, until you let go. Leaving the mode, losing
+  focus, a cancelled touch or a stopped guest also releases them. A
+  two-finger press does not open the Quick Menu in this mode. Limits: macOS
+  keeps its three- and four-finger swipes and pinches (Mission Control,
+  switching desktops, Show Desktop), so hold those fingers still or turn the
+  gestures off in System Settings > Trackpad. With Three Finger Drag on,
+  moving three fingers counts as a press. A thumb resting on the trackpad
+  counts as a finger. The runner passes the held buttons to the guest but
+  does not emulate the hardware reset of a long Menu + Select hold; use
+  `Cmd+R` to restart. Not yet tried on a physical trackpad.
 - **Keyboard**: `W`/`S` or `Up`/`Down` (wheel), `A`/`D` or `Left`/`Right`
   (Prev/Next), `Enter`/`Return` (Select), `Space` (Play/Pause),
   `Backspace`/`Escape` (Menu/Back), `Option+H` (Hold Switch),
@@ -105,6 +218,12 @@ Run the automated host self-check:
 
 ```sh
 ./platform/macos/test-macos-host.sh
+# Only the folder drive safety check (no guest):
+./platform/macos/test-drive-safety.sh
+# Only the memory check of the runner bridge (stand-in runner):
+./platform/macos/test-bridge-memory.sh
+# Only the trackpad button combo check (synthetic touches, no guest):
+./platform/macos/test-trackpad-combo.sh
 ```
 
 Evidence screenshots and runtime telemetry are recorded in

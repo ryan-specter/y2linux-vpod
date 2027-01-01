@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """vpod-install-ctl: portable macOS Get More... catalog & installer bridge.
 
-Wired to the runner via VPOD_INSTALL_CTL so RepriseOS's Get More... extension
-(extension-manager.rvx) can browse, inspect, stage, remove, update, and apply
-extensions, apps, and games on macOS without Y2-only rootfs paths.
+The Mac app's Get More menu (Device > Get More) uses it to browse, install and
+remove RepriseOS extensions, homebrew games and apps, and the click-wheel
+games from the Y2 catalog (installed under Reprise/Games for Homebrew). It is also wired to
+the runner as VPOD_INSTALL_CTL for guest extensions that speak this protocol.
 
 Supported verbs (matching the guest extension protocol in s5l8702.c):
   --list KIND         Print tab-separated lines: kind id name version bytes state
@@ -11,6 +12,7 @@ Supported verbs (matching the guest extension protocol in s5l8702.c):
   --stage KIND ID     Download/stage an item into $VPOD_DATA_DIR/staged/
   --remove KIND ID    Stage removal of an installed item
   --update-all        Stage updates for installed extensions with newer versions
+  --pending           Print staged actions: id, kind, action, name (no network)
   --apply DISK_IMG    Apply staged installs/removals into DISK_IMG via mtools
 
 Environment:
@@ -20,8 +22,10 @@ Environment:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import plistlib
 import shutil
 import struct
 import subprocess
@@ -42,8 +46,8 @@ DATA_DIR = Path(os.environ.get(
 ))
 STAGE_DIR = DATA_DIR / "staged"
 CACHE_DIR = DATA_DIR / "install-cache"
-# v2 cache: earlier caches lost nested package URLs and mislabelled catalog categories.
-CACHE_FILE = CACHE_DIR / "catalog-v2.json"
+# v3 cache: earlier caches lack dependencies and hold excluded extensions.
+CACHE_FILE = CACHE_DIR / "catalog-v3.json"
 CACHE_TTL_S = 1800
 
 OWN_PACKAGES = os.environ.get(
@@ -59,10 +63,27 @@ REPRISE_HB_CATALOG = os.environ.get(
     "VPOD_REPRISE_HB_CATALOG",
     "https://raw.githubusercontent.com/RepriseOS/homebrew/catalog/catalog-v1.json",
 )
+GAMES_REPO = os.environ.get(
+    "VPOD_GAMES_REPO", "https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main"
+).rstrip("/")
+_RAW_PREFIX = "https://raw.githubusercontent.com/"
+if os.environ.get("VPOD_GAMES_MEDIA"):
+    GAMES_MEDIA = os.environ["VPOD_GAMES_MEDIA"].rstrip("/")
+elif GAMES_REPO.startswith(_RAW_PREFIX):
+    GAMES_MEDIA = "https://media.githubusercontent.com/media/" + GAMES_REPO[len(_RAW_PREFIX):]
+else:
+    GAMES_MEDIA = GAMES_REPO
+CLICKWHEEL_CATALOG = os.environ.get(
+    "VPOD_CLICKWHEEL_CATALOG", f"{GAMES_REPO}/firmware/poc/games/catalog-clickwheel.tsv"
+)
+CLICKWHEEL_CACHE = CACHE_DIR / "clickwheel-catalog.tsv"
+MIRROR_REPO = "https://raw.githubusercontent.com/y1-community/y2linux-vpod/main"
+MIRROR_MEDIA = "https://media.githubusercontent.com/media/y1-community/y2linux-vpod/main"
 
-# Extensions tied to absent Y2 hardware are excluded on macOS per platform-parity.md.
+# Shared with vpod-drive-ctl and build.sh.
 MAC_EXCLUDED_IDS = {
-    "battery-percentage", "wifi", "bluetooth", "y2-radio", "usb-sync-charge", "y2-tvout"
+    line.strip() for line in (HERE / "excluded-extensions.txt").read_text().splitlines()
+    if line.strip() and not line.startswith("#")
 }
 
 
@@ -249,9 +270,9 @@ def normalize_catalog_entries(raw: object, default_kind: str, base_url: str = ""
             kind = "extension"
         elif kind in ("apps", "application"):
             kind = "app"
-        elif kind in ("games", "homebrew-game", "clickwheel"):
+        elif kind in ("games", "homebrew-game"):
             kind = "game"
-        elif kind not in ("extension", "app", "game"):
+        elif kind not in ("extension", "app", "game", "clickwheel"):
             continue
         url, size, sha, rel_version = _package_url(e, str(e.get("version") or ""))
         url = _join_url(base_url, url)
@@ -267,6 +288,88 @@ def normalize_catalog_entries(raw: object, default_kind: str, base_url: str = ""
             "bytes": int(e.get("bytes") or e.get("size") or size or 0),
             "url": url,
             "sha256": sha,
+            # Homebrew runs only with the Homebrew extension loaded.
+            "requires": [str(r) for r in e.get("requires") or []] if kind == "extension" else ["homebrew"],
+        })
+    return out
+
+
+def _read_text(url: str, timeout: int = 8) -> str | None:
+    """Read a text URL, file:// URL or local path; return None on any error."""
+    try:
+        if url.startswith("file://"):
+            return Path(url[7:]).read_text(encoding="utf-8", errors="replace")
+        if "://" not in url:
+            return Path(url).read_text(encoding="utf-8", errors="replace")
+        req = urllib.request.Request(url, headers={"User-Agent": "vPod-macOS/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read().decode("utf-8", errors="replace")
+    except Exception:
+        return None
+
+
+def _local_path(url: str) -> Path | None:
+    if url.startswith("file://"):
+        return Path(urllib.parse.unquote(url[7:]))
+    if "://" not in url:
+        return Path(url)
+    return None
+
+
+def _clickwheel_items() -> list[dict]:
+    """Click-wheel store games from the catalog-clickwheel.tsv the Y2 uses."""
+    text = None
+    if CLICKWHEEL_CACHE.is_file() and time.time() - CLICKWHEEL_CACHE.stat().st_mtime < CACHE_TTL_S:
+        try:
+            text = CLICKWHEEL_CACHE.read_text(encoding="utf-8")
+        except Exception:
+            text = None
+    if text is None:
+        text = _read_text(CLICKWHEEL_CATALOG)
+        if text is not None:
+            try:
+                CLICKWHEEL_CACHE.parent.mkdir(parents=True, exist_ok=True)
+                CLICKWHEEL_CACHE.write_text(text, encoding="utf-8")
+            except Exception:
+                pass
+    if text is None and CLICKWHEEL_CACHE.is_file():
+        text = CLICKWHEEL_CACHE.read_text(encoding="utf-8", errors="replace")
+    if text is None:
+        local = ROOT / "firmware/poc/games/catalog-clickwheel.tsv"
+        if local.is_file():
+            text = local.read_text(encoding="utf-8", errors="replace")
+    if not text:
+        return []
+    out: list[dict] = []
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) < 9 or parts[0] != "clickwheel":
+            continue
+        _, item_id, name, version, file, sha, size, publisher, released = parts[:9]
+        item_id, file = item_id.strip(), file.strip()
+        if not item_id or not file or item_id in MAC_EXCLUDED_IDS:
+            continue
+        quoted = urllib.parse.quote(file)
+        rel = f"games/clickwheel-games/{quoted}"
+        when = f", released {released}" if released else ""
+        out.append({
+            "kind": "clickwheel",
+            "id": item_id,
+            "name": name or item_id,
+            "version": version or "1.0",
+            "author": publisher or "iTunes Store",
+            "description": f"A click-wheel game from the iTunes Store{when}. You play it with the wheel and the buttons.",
+            "bytes": int(size or 0),
+            "url": f"{GAMES_REPO}/{rel}",
+            "media_url": f"{GAMES_MEDIA}/{rel}",
+            "raw_url": f"{GAMES_REPO}/{rel}",
+            "mirror_url": f"{MIRROR_MEDIA}/{rel}",
+            "mirror_raw_url": f"{MIRROR_REPO}/{rel}",
+            "sha256": sha.strip(),
+            "file": file,
+            "requires": ["homebrew"],
         })
     return out
 
@@ -301,6 +404,9 @@ def load_catalog(force_refresh: bool = False) -> list[dict]:
                 if old is not None and old.get("local_file") and not item.get("url"):
                     item["local_file"] = old["local_file"]
                 by_id[key] = item
+
+    for item in _clickwheel_items():
+        by_id[(item["kind"], item["id"])] = item
 
     merged = sorted(by_id.values(), key=lambda x: (x["kind"], x["name"].lower()))
     try:
@@ -347,13 +453,16 @@ def cmd_info(kind: str, item_id: str) -> int:
             print(f"author\t{item['author']}")
             print(f"description\t{item['description'].replace(chr(10), ' ')}")
             print(f"bytes\t{item['bytes']}")
+            print(f"size\t{item['bytes']}")
+            print(f"needs\t{','.join(item.get('requires', []))}")
             print(f"state\t{item_state(item, inst, stg)}")
             return 0
     print(f"error\tItem not found: {item_id}")
     return 1
 
 
-def cmd_stage(kind: str, item_id: str) -> int:
+def cmd_stage(kind: str, item_id: str, seen: frozenset = frozenset()) -> int:
+    """Download one item and the extensions it needs into the staging folder."""
     ensure_dirs()
     match = None
     for item in load_catalog():
@@ -366,9 +475,51 @@ def cmd_stage(kind: str, item_id: str) -> int:
     if "/" in item_id or "\\" in item_id or item_id in (".", ".."):
         print(f"error\tInvalid item id: {item_id}")
         return 1
-    is_homebrew = match["kind"] in ("game", "app")
+    disk_env = os.environ.get("VPOD_DISK", "")
+    have = installed_extensions(Path(disk_env) if disk_env else None) | set(staged_ids())
+    known = {i["id"] for i in load_catalog() if i["kind"] == "extension"}
+    for need in match.get("requires", []):
+        if need in known and need not in have and need not in seen:
+            if cmd_stage("extension", need, seen | {item_id}) != 0:
+                return 1
+    is_homebrew = match["kind"] in ("game", "app", "clickwheel")
     dst = STAGE_DIR / f"{item_id}.{'zip' if is_homebrew else 'rvx'}"
-    if match.get("local_file") and Path(match["local_file"]).is_file():
+    if match["kind"] == "clickwheel":
+        # The public repo keeps game zips in Git LFS; media.githubusercontent.com
+        # serves the file. Try the local tree, then both hosts and their mirrors.
+        urls = [match.get(k, "") for k in ("url", "media_url", "raw_url", "mirror_url", "mirror_raw_url")]
+        last = "no download URL"
+        got = False
+        for url in dict.fromkeys(u for u in urls if u):
+            dst.unlink(missing_ok=True)
+            try:
+                local = _local_path(url)
+                if local is not None:
+                    if not local.is_file():
+                        continue
+                    shutil.copy2(local, dst)
+                else:
+                    req = urllib.request.Request(url, headers={"User-Agent": "vPod-macOS/1.0"})
+                    with urllib.request.urlopen(req, timeout=120) as resp:
+                        dst.write_bytes(resp.read())
+                if dst.read_bytes()[:64].startswith(b"version https://git-lfs.github.com/spec/v1"):
+                    dst.unlink(missing_ok=True)
+                    last = "Git LFS pointer, not the package"
+                    continue
+                want = match.get("sha256")
+                if want and hashlib.sha256(dst.read_bytes()).hexdigest() != want.lower():
+                    dst.unlink(missing_ok=True)
+                    last = "does not match its catalog checksum"
+                    continue
+                got = True
+                break
+            except Exception as exc:
+                last = str(exc)
+        if not got:
+            dst.unlink(missing_ok=True)
+            print(f"error\tDownload failed: {item_id} ({last})")
+            return 1
+    elif match.get("local_file") and Path(match["local_file"]).is_file():
         shutil.copy2(match["local_file"], dst)
     elif match.get("url"):
         try:
@@ -387,14 +538,24 @@ def cmd_stage(kind: str, item_id: str) -> int:
     else:
         print("error\tNo download URL available for this item.")
         return 1
-    meta = {"id": item_id, "kind": match["kind"], "action": "install", "payload": str(dst)}
+    want = match.get("sha256")
+    if match["kind"] != "clickwheel" and want and not match.get("local_file") and hashlib.sha256(dst.read_bytes()).hexdigest() != want.lower():
+        dst.unlink(missing_ok=True)
+        print(f"error\t{item_id} does not match its catalog checksum")
+        return 1
+    meta = {"id": item_id, "kind": match["kind"], "action": "install", "payload": str(dst),
+            "name": match["name"]}
     (STAGE_DIR / f"{item_id}.json").write_text(json.dumps(meta))
-    print("ok")
+    if not seen:
+        print("ok")
     return 0
 
 
 def cmd_remove(kind: str, item_id: str) -> int:
     ensure_dirs()
+    if "/" in item_id or "\\" in item_id or item_id in (".", ".."):
+        print(f"error\tInvalid item id: {item_id}")
+        return 1
     meta = {"id": item_id, "kind": kind or "extension", "action": "remove"}
     (STAGE_DIR / f"{item_id}.json").write_text(json.dumps(meta))
     print("ok")
@@ -458,6 +619,135 @@ def _install_homebrew_zip(disk: Path, folder_mode: bool, base: str, kind: str, i
                 _copy_tree_into_fat(base, src_dir, f"/Reprise/{group}/{safe_name}")
 
 
+GAME_MANIFEST_KEYS = {
+    "BuildID", "BuildIdentifier", "DRM", "DRMLevel", "Digest", "ExecutablePath",
+    "Files", "GUID", "HeapSize", "LaunchingArtwork", "LocalizedNames", "Name",
+    "Path", "PlatformID", "PlatformVersion", "Platforms", "Size", "UserDataPath",
+    "Verify", "Version",
+}
+
+
+def _plain_game_manifest(path: Path) -> None:
+    """Make the manifest one the Classic OS can read. Its reader loses its
+    place at unknown keys (Digest2, GameMode, Supersede); drop those, clear
+    DRM and Verify for the plain catalog program, keep LocalizedNames."""
+    data = plistlib.loads(path.read_bytes())
+    if not isinstance(data, dict):
+        raise RuntimeError("Manifest.plist is not a dictionary")
+
+    def keep(obj: object) -> object:
+        if isinstance(obj, dict):
+            out: dict = {}
+            for key, val in obj.items():
+                if key == "LocalizedNames":
+                    out[key] = val
+                elif key in GAME_MANIFEST_KEYS:
+                    out[key] = False if key in ("DRM", "Verify") and isinstance(val, bool) else keep(val)
+            return out
+        if isinstance(obj, list):
+            return [keep(x) for x in obj]
+        return obj
+
+    data = keep(data)
+    platforms = data.get("Platforms")
+    classic = any(isinstance(p, dict) and p.get("PlatformID") == 3
+                  for p in platforms) if isinstance(platforms, list) else False
+    if not classic and data.get("PlatformID") != 3:
+        raise RuntimeError("no iPod classic (platform 3) executable")
+    path.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_XML))
+
+
+def _install_clickwheel_zip(disk: Path, folder_mode: bool, base: str,
+                            item_id: str, payload: Path) -> None:
+    """Install a click-wheel game zip into Reprise/Games/<id> for the
+    Homebrew extension, as the Y2 installer does: clean manifest, no .sinf."""
+    with tempfile.TemporaryDirectory(prefix="vpod-clickwheel-") as td:
+        root = Path(td)
+        with zipfile.ZipFile(payload, "r") as zf:
+            for member in zf.infolist():
+                name = member.filename.replace("\\", "/")
+                if name.startswith("/") or ".." in name.split("/"):
+                    raise RuntimeError(f"Unsafe path in package: {member.filename}")
+            zf.extractall(root)
+        manifests = sorted(root.rglob("Manifest.plist"))
+        if not manifests:
+            raise RuntimeError(f"{item_id}: no Manifest.plist in click-wheel game zip")
+        bundle = manifests[0].parent
+        if bundle != root and bundle.parent != root:
+            raise RuntimeError(f"{item_id}: unexpected game folder shape")
+        try:
+            _plain_game_manifest(bundle / "Manifest.plist")
+        except RuntimeError as exc:
+            raise RuntimeError(f"{item_id}: {exc}") from None
+        for p in sorted(bundle.rglob("*")):
+            if not p.is_file():
+                continue
+            name = p.name
+            if (name.endswith(".sinf") or name == "Manifest.plist.p7b"
+                    or name.startswith("._") or name == ".DS_Store"):
+                p.unlink()
+        target = f"Reprise/Games/{item_id}"
+        if folder_mode:
+            dst = disk / target
+            if dst.exists():
+                shutil.rmtree(dst)
+            shutil.copytree(bundle, dst)
+        else:
+            subprocess.run(["mdeltree", "-i", base, f"::/{target}"],
+                           stdin=subprocess.DEVNULL, capture_output=True)
+            _copy_tree_into_fat(base, bundle, f"/{target}")
+
+
+def _consume_game_request(disk: Path, folder_mode: bool, base: str) -> None:
+    """Stage the game the guest's Game Installer extension asked for. The
+    extension writes its request file and calls the host; the front end then
+    runs --apply while the guest is stopped."""
+    rel = "Reprise/Data/Extensions/game-installer/request"
+    text = ""
+    try:
+        if folder_mode:
+            req = disk / rel
+            if req.is_file():
+                text = req.read_text(encoding="utf-8", errors="replace")
+                req.unlink(missing_ok=True)
+        elif shutil.which("mtype"):
+            r = subprocess.run(["mtype", "-i", base, f"::/{rel}"],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+            if r.returncode == 0 and r.stdout.strip():
+                text = r.stdout
+            subprocess.run(["mdel", "-i", base, f"::/{rel}"],
+                           stdin=subprocess.DEVNULL, capture_output=True)
+    except Exception:
+        return
+    words = text.strip().split()
+    if len(words) < 2:
+        return
+    kind = "game" if words[0] == "reprise" else words[0]
+    if kind in ("clickwheel", "game", "app"):
+        cmd_stage(kind, words[1])
+
+
+def cmd_pending() -> int:
+    """Print staged actions as id<TAB>kind<TAB>action<TAB>name, with the name
+    empty when the stage meta predates it. Reads only the staging folder, so
+    the host can name a pending restart without touching the network."""
+    if not STAGE_DIR.is_dir():
+        return 0
+    for meta_file in sorted(STAGE_DIR.glob("*.json")):
+        try:
+            meta = json.loads(meta_file.read_text())
+        except Exception:
+            continue
+        item_id = str(meta.get("id", ""))
+        if not item_id:
+            continue
+        kind = str(meta.get("kind") or "extension").lower()
+        action = str(meta.get("action") or "install").lower()
+        name = str(meta.get("name") or "")
+        print(f"{item_id}\t{kind}\t{action}\t{name}")
+    return 0
+
+
 def cmd_apply(disk_path: str) -> int:
     ensure_dirs()
     disk = Path(disk_path)
@@ -467,6 +757,7 @@ def cmd_apply(disk_path: str) -> int:
     folder_mode = disk.is_dir()
     off = 0 if folder_mode else fat_offset(disk)
     base = "" if folder_mode else f"{disk}@@{off}"
+    _consume_game_request(disk, folder_mode, base)
     applied = 0
     for meta_file in sorted(STAGE_DIR.glob("*.json")):
         try:
@@ -489,11 +780,16 @@ def cmd_apply(disk_path: str) -> int:
                         ext_dir = disk / "Reprise" / "Extensions"
                         ext_dir.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(payload, ext_dir / f"{item_id}.rvx")
+                        (disk / "Reprise" / "Extensions.removed" / f"{item_id}.rvx").unlink(missing_ok=True)
                     else:
                         _fat_mkdirs(base, "/Reprise/Extensions")
                         subprocess.run(["mcopy", "-o", "-i", base, str(payload),
                                         f"::/Reprise/Extensions/{item_id}.rvx"], check=True,
                                        stdin=subprocess.DEVNULL, capture_output=True)
+                    payload.unlink(missing_ok=True)
+                    applied += 1
+                elif kind == "clickwheel":
+                    _install_clickwheel_zip(disk, folder_mode, base, item_id, payload)
                     payload.unlink(missing_ok=True)
                     applied += 1
                 else:
@@ -503,12 +799,20 @@ def cmd_apply(disk_path: str) -> int:
             elif action == "remove":
                 if kind == "extension":
                     if folder_mode:
-                        (disk / "Reprise" / "Extensions" / f"{item_id}.rvx").unlink(missing_ok=True)
+                        # Kept aside so vpod-drive-ctl does not seed it again.
+                        src = disk / "Reprise" / "Extensions" / f"{item_id}.rvx"
+                        removed = disk / "Reprise" / "Extensions.removed"
+                        if src.is_file():
+                            removed.mkdir(exist_ok=True)
+                            old = removed / src.name
+                            if old.exists() and old.read_bytes() != src.read_bytes():
+                                old.rename(removed / f"{src.name}.{time.time_ns()}")
+                            os.replace(src, old)
                     else:
                         subprocess.run(["mdel", "-i", base, f"::/Reprise/Extensions/{item_id}.rvx"],
                                        capture_output=True)
                 else:
-                    group = "Games" if kind == "game" else "Apps"
+                    group = "Games" if kind in ("game", "clickwheel") else "Apps"
                     if folder_mode:
                         shutil.rmtree(disk / "Reprise" / group / item_id, ignore_errors=True)
                     else:
@@ -528,6 +832,10 @@ def main(argv: list[str]) -> int:
     if not argv:
         print("error\tUsage: vpod-install-ctl --list|--info|--stage|--remove|--update-all|--apply")
         return 2
+    if os.environ.get("VPOD_STORE_BUILD") == "1":
+        print("error\tOnline catalog downloads are off in a store build. "
+              "Use Developer > Install Games… to import a ZIP file.")
+        return 1
     cmd = argv[0]
     if cmd == "--list":
         return cmd_list(argv[1] if len(argv) > 1 else "all")
@@ -541,6 +849,8 @@ def main(argv: list[str]) -> int:
         load_catalog(force_refresh=True)
         print("ok")
         return 0
+    if cmd == "--pending":
+        return cmd_pending()
     if cmd == "--apply" and len(argv) >= 2:
         return cmd_apply(argv[1])
     print(f"error\tUnsupported install verb: {cmd}")

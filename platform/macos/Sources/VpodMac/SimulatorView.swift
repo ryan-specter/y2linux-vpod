@@ -1,10 +1,14 @@
-// SimulatorView.swift: Borderless Apple Simulator-style iPod Classic shell
-// with macOS Liquid Glass (NSVisualEffectView behindWindow vibrancy), floating
-// top simulator control capsule, pixel-exact 320x240 display, and tactile
-// Click Wheel supporting circular drag, trackpad scroll, and keyboard input.
+// SimulatorView.swift: Borderless iPod Classic simulator window built from
+// raw OS materials only — the window material is the iPod fascia, the drawn
+// silhouette and floating toolbar capsule sit on it, and the wheel ring uses
+// the Settings/Finder sidebar material (semi-translucent, mostly opaque). No
+// self-tinted window surfaces or painted chassis. Hosts the pixel-exact
+// 320x240 display and the tactile Click Wheel input surface
+// (circular drag, trackpad scroll, and keyboard input).
 
 import Cocoa
 import CoreGraphics
+import IOKit
 import QuartzCore
 
 let simPadX: CGFloat = 24
@@ -14,8 +18,167 @@ let topBarH: CGFloat = 38
 let barChassisGap: CGFloat = 12
 let chassisW: CGFloat = 388
 let chassisH: CGFloat = 626
+let chassisCorner: CGFloat = 46
 let windowW: CGFloat = chassisW + simPadX * 2
 let windowH: CGFloat = simPadTop + topBarH + barChassisGap + chassisH + simPadBottom
+
+/// Pointer capture mode for wheel input. `.trackpad` maps indirect trackpad
+/// touches onto the wheel; `.mouse` (opt-in Mouse Lock) maps relative mouse
+/// motion onto a virtual finger.
+enum WheelCapture {
+    case trackpad, mouse
+}
+
+/// What a click inside the hardware view should capture.
+enum ClickCapture: Equatable {
+    case none, trackpad, mouse
+}
+
+/// Which capture a click starts: a trackpad click captures when Trackpad Wheel
+/// Mode is enabled; a mouse click only when the opt-in Mouse Lock is enabled.
+func wheelCaptureDecision(fromTrackpad: Bool, trackpadEnabled: Bool, mouseLockEnabled: Bool) -> ClickCapture {
+    if fromTrackpad { return trackpadEnabled ? .trackpad : .none }
+    return mouseLockEnabled ? .mouse : .none
+}
+
+/// Host input hardware that decides the default wheel-capture behaviour.
+struct HostInputCapabilities: Equatable {
+    let model: String
+    let trackpadCount: Int
+    let forceTouch: Bool
+    /// Regular HID mice (USB, Bluetooth, Magic Mouse), excluding the built-in
+    /// trackpad's mouse-usage interface.
+    let mouseCount: Int
+
+    init(model: String, trackpadCount: Int, forceTouch: Bool, mouseCount: Int = 0) {
+        self.model = model
+        self.trackpadCount = trackpadCount
+        self.forceTouch = forceTouch
+        self.mouseCount = mouseCount
+    }
+
+    var hasTrackpad: Bool { trackpadCount > 0 }
+    var hasMouse: Bool { mouseCount > 0 }
+    /// MacBook Neo (A18 Pro 13-inch, 2026): model identifier Mac17,5.
+    var isMacBookNeo: Bool { model == "Mac17,5" }
+    /// Click-to-capture Trackpad Wheel Mode defaults on for every Mac with a
+    /// supported multitouch trackpad, except MacBook Neo where it stays opt-in.
+    var trackpadCaptureDefault: Bool { hasTrackpad && !isMacBookNeo }
+    /// Trackpad capture hides and locks the pointer only on a trackpad-only
+    /// Mac. With a mouse connected the cursor stays free for the desktop and
+    /// only the trackpad drives the wheel.
+    var hidesCursorForTrackpadCapture: Bool { !hasMouse }
+
+    /// Human-readable hardware line for the Settings popover.
+    var summary: String {
+        let mouse = hasMouse ? " · mouse connected" : ""
+        if !hasTrackpad { return "No multitouch trackpad detected\(mouse)" }
+        let kind = forceTouch ? "Force Touch trackpad" : "multitouch trackpad"
+        let base = isMacBookNeo ? "MacBook Neo · \(kind), click capture off by default" : "\(model) · \(kind)"
+        return base + mouse
+    }
+
+    /// IOKit reports the built-in and external multitouch trackpads as
+    /// AppleMultitouchTrackpadHIDEventDriver / AppleMultitouchDevice services;
+    /// ApplePreferencesDefaultPreferences["ActuateDetents"] marks Force Touch.
+    /// Regular mice are HID Generic Desktop mouse interfaces (usage page 1,
+    /// usage 2) that are not the internal SPI trackpad/keyboard.
+    static func current() -> HostInputCapabilities {
+        var size = 0
+        sysctlbyname("hw.model", nil, &size, nil, 0)
+        var buf = [CChar](repeating: 0, count: max(size, 1))
+        sysctlbyname("hw.model", &buf, &size, nil, 0)
+        let model = String(cString: buf)
+        var count = 0
+        var forceTouch = false
+        for cls in ["AppleMultitouchTrackpadHIDEventDriver", "AppleMultitouchDevice"] {
+            var iter: io_iterator_t = 0
+            guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(cls), &iter) == KERN_SUCCESS else { continue }
+            var service = IOIteratorNext(iter)
+            while service != 0 {
+                count += 1
+                if !forceTouch,
+                   let props = IORegistryEntryCreateCFProperty(service, "ApplePreferencesDefaultPreferences" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? [String: Any],
+                   let detents = props["ActuateDetents"] as? Int, detents != 0 {
+                    forceTouch = true
+                }
+                IOObjectRelease(service)
+                service = IOIteratorNext(iter)
+            }
+            IOObjectRelease(iter)
+        }
+        var mice = 0
+        if let matching = IOServiceMatching("IOHIDDevice") {
+            var iter: io_iterator_t = 0
+            if IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) == KERN_SUCCESS {
+                var service = IOIteratorNext(iter)
+                while service != 0 {
+                    func prop(_ key: String) -> Any? {
+                        IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+                    }
+                    let usagePage = prop("PrimaryUsagePage") as? Int
+                    let usage = prop("PrimaryUsage") as? Int
+                    let transport = (prop("Transport") as? String) ?? ""
+                    let product = ((prop("Product") as? String) ?? "").lowercased()
+                    if usagePage == 1 && usage == 2,
+                       transport != "SPI", !product.contains("trackpad"), !product.contains("internal keyboard") {
+                        mice += 1
+                    }
+                    IOObjectRelease(service)
+                    service = IOIteratorNext(iter)
+                }
+                IOObjectRelease(iter)
+            }
+        }
+        return HostInputCapabilities(model: model, trackpadCount: count, forceTouch: forceTouch, mouseCount: mice)
+    }
+}
+
+/// Cursor operations performed while a wheel capture is active. The hook lets
+/// tests observe them without moving or hiding the real pointer.
+enum PointerAction: Equatable {
+    case warp(CGPoint)
+    case associate(Bool)
+    case hide
+    case unhide
+}
+
+/// Persisted wheel-capture settings: Trackpad Wheel Mode is opt-out on Macs
+/// with a supported trackpad (default off on MacBook Neo); Mouse Lock is opt-in.
+enum WheelCaptureSettings {
+    static let trackpadKey = "vpod.trackpadWheelMode"
+    static let mouseLockKey = "vpod.mouseLock"
+    static let reserveTrackpadKey = "vpod.reserveTrackpad"
+
+    static func trackpadEnabled(_ defaults: UserDefaults = .standard, capabilities: HostInputCapabilities) -> Bool {
+        if defaults.object(forKey: trackpadKey) != nil { return defaults.bool(forKey: trackpadKey) }
+        return capabilities.trackpadCaptureDefault
+    }
+
+    static func mouseLockEnabled(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: mouseLockKey)
+    }
+
+    /// Reserve the trackpad for vPod while other apps stay focused. Standard
+    /// wherever Accessibility is already granted (the tap needs it); otherwise
+    /// opt-in with the Accessibility prompt.
+    static func reserveTrackpadEnabled(_ defaults: UserDefaults = .standard, trusted: Bool = TrackpadReservation.isTrusted) -> Bool {
+        if defaults.object(forKey: reserveTrackpadKey) != nil { return defaults.bool(forKey: reserveTrackpadKey) }
+        return trusted
+    }
+
+    static func setTrackpadEnabled(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: trackpadKey)
+    }
+
+    static func setMouseLockEnabled(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: mouseLockKey)
+    }
+
+    static func setReserveTrackpadEnabled(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: reserveTrackpadKey)
+    }
+}
 
 /// Custom borderless NSWindow that accepts key events and drags smoothly.
 final class SimulatorWindow: NSWindow {
@@ -187,13 +350,98 @@ final class HoldSwitchControl: NSControl {
     }
 }
 
-/// Top floating Liquid Glass Simulator bar (vibrancy capsule above the iPod).
+/// Firmware-name pill in the toolbar. It doubles as the window's drag handle:
+/// a press that moves at least 3 pt hands the drag to the Window Server, while
+/// a plain click still opens the firmware menu exactly like a button.
+final class FirmwareHandleButton: NSButton {
+    static let dragThreshold: CGFloat = 3
+    static let idleFill = NSColor(white: 1.0, alpha: 0.09)
+    static let hoverFill = NSColor(white: 1.0, alpha: 0.14)
+    static let pressedFill = NSColor(white: 1.0, alpha: 0.22)
+    static let handleCursor: NSCursor = .openHand
+
+    /// Native window drag hand-off; tests replace it to observe the call.
+    var beginWindowDrag: ((NSEvent) -> Void)?
+
+    private var downPoint: NSPoint?
+    private var downEvent: NSEvent?
+    private var pressed = false
+    private var hovered = false
+    private var dragging = false
+    private var trackingArea: NSTrackingArea?
+
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let ta = trackingArea { removeTrackingArea(ta) }
+        let ta = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways], owner: self)
+        addTrackingArea(ta)
+        trackingArea = ta
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: Self.handleCursor)
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true; updateFill() }
+    override func mouseExited(with event: NSEvent) { hovered = false; updateFill() }
+
+    private func updateFill() {
+        let fill = pressed ? Self.pressedFill : (hovered ? Self.hoverFill : Self.idleFill)
+        layer?.backgroundColor = fill.cgColor
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        downPoint = event.locationInWindow
+        downEvent = event
+        pressed = true
+        dragging = false
+        updateFill()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard pressed, !dragging, let start = downPoint, let down = downEvent else { return }
+        let now = event.locationInWindow
+        guard abs(now.x - start.x) + abs(now.y - start.y) >= Self.dragThreshold else { return }
+        // The drag hands off to the Window Server right away and a mouseUp may
+        // never arrive, so clear the press state before handing over.
+        dragging = true
+        pressed = false
+        downPoint = nil
+        downEvent = nil
+        updateFill()
+        if let beginWindowDrag {
+            beginWindowDrag(down)
+        } else {
+            window?.performDrag(with: down)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let wasPressed = pressed
+        let wasDragging = dragging
+        dragging = false
+        pressed = false
+        downPoint = nil
+        downEvent = nil
+        hovered = bounds.contains(convert(event.locationInWindow, from: nil))
+        updateFill()
+        guard wasPressed, !wasDragging, hovered, let action else { return }
+        NSApp.sendAction(action, to: target, from: self)
+    }
+}
+
+/// Floating Liquid Glass Simulator bar: a native-material capsule above the
+/// iPod, with no tint layers of its own.
 final class SimulatorTopBar: NSView {
     private let effectView = NSVisualEffectView()
     let closeBtn: TrafficLightButton
     let minBtn: TrafficLightButton
-    let holdControl = HoldSwitchControl(frame: NSRect(x: 57, y: 6, width: 70, height: 26))
-    let systemBtn = NSButton()
+    let holdControl = HoldSwitchControl(frame: NSRect(x: 55, y: 6, width: 70, height: 26))
+    let systemBtn = FirmwareHandleButton()
+    let getMoreBtn = NSButton()
     let audioBtn = NSButton()
     let driveBtn = NSButton()
     let settingsBtn = NSButton()
@@ -202,7 +450,7 @@ final class SimulatorTopBar: NSView {
 
     init(frame: NSRect, target: AnyObject,
          closeAction: Selector, minAction: Selector,
-         systemAction: Selector, audioAction: Selector,
+         systemAction: Selector, getMoreAction: Selector, audioAction: Selector,
          driveAction: Selector, settingsAction: Selector) {
         closeBtn = TrafficLightButton(kind: .close, target: target, action: closeAction)
         minBtn = TrafficLightButton(kind: .minimize, target: target, action: minAction)
@@ -211,6 +459,7 @@ final class SimulatorTopBar: NSView {
         layer?.cornerRadius = topBarH / 2
         layer?.masksToBounds = false
 
+        // The capsule is the raw .hudWindow material; no custom border or tint.
         effectView.frame = bounds
         effectView.autoresizingMask = [.width, .height]
         effectView.material = .hudWindow
@@ -219,11 +468,9 @@ final class SimulatorTopBar: NSView {
         effectView.wantsLayer = true
         effectView.layer?.cornerRadius = topBarH / 2
         effectView.layer?.masksToBounds = true
-        effectView.layer?.borderWidth = 0.85
-        effectView.layer?.borderColor = NSColor(white: 1.0, alpha: 0.24).cgColor
         addSubview(effectView)
 
-        // Subtle elevation shadow for the floating glass bar.
+        // Elevation shadow for the floating capsule.
         let shadow = NSShadow()
         shadow.shadowOffset = NSSize(width: 0, height: -6)
         shadow.shadowBlurRadius = 16
@@ -234,7 +481,7 @@ final class SimulatorTopBar: NSView {
         minBtn.frame = NSRect(x: 34, y: (topBarH - 16) / 2, width: 16, height: 16)
         effectView.addSubview(closeBtn)
         effectView.addSubview(minBtn)
-        holdControl.frame = NSRect(x: 57, y: (topBarH - 26) / 2, width: 70, height: 26)
+        holdControl.frame = NSRect(x: 55, y: (topBarH - 26) / 2, width: 70, height: 26)
         effectView.addSubview(holdControl)
 
         // Center clickable firmware selector pill.
@@ -243,22 +490,24 @@ final class SimulatorTopBar: NSView {
         systemBtn.isBordered = false
         systemBtn.wantsLayer = true
         systemBtn.layer?.cornerRadius = 11
-        systemBtn.layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.09).cgColor
-        systemBtn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        systemBtn.layer?.backgroundColor = FirmwareHandleButton.idleFill.cgColor
+        systemBtn.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
         systemBtn.contentTintColor = NSColor.labelColor
         systemBtn.imagePosition = .imageTrailing
         systemBtn.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold))
-        systemBtn.frame = NSRect(x: 130, y: 7, width: 146, height: 24)
-        systemBtn.toolTip = "Switch Guest Firmware & Updates"
+        systemBtn.frame = NSRect(x: 128, y: 7, width: 133, height: 24)
+        systemBtn.toolTip = "Switch Guest Firmware & Updates — drag to move vPod"
         effectView.addSubview(systemBtn)
 
-        configureIconButton(audioBtn, symbol: "speaker.wave.2", x: bounds.width - 96,
+        configureIconButton(getMoreBtn, symbol: "plus", x: bounds.width - 123,
+                            target: target, action: getMoreAction, tip: "Get More… (⌘G)")
+        configureIconButton(audioBtn, symbol: "speaker.wave.2", x: bounds.width - 94,
                             target: target, action: audioAction, tip: "Audio & Quiet Volume")
-        configureIconButton(driveBtn, symbol: "externaldrive", x: bounds.width - 66,
+        configureIconButton(driveBtn, symbol: "externaldrive", x: bounds.width - 65,
                             target: target, action: driveAction, tip: "Virtual Drive & Folder Sync")
         configureIconButton(settingsBtn, symbol: "slider.horizontal.3", x: bounds.width - 36,
-                            target: target, action: settingsAction, tip: "Shell Finish & Developer Menu")
+                            target: target, action: settingsAction, tip: "Settings & Developer Menu")
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -280,16 +529,43 @@ final class SimulatorTopBar: NSView {
         super.viewDidChangeEffectiveAppearance()
         holdControl.needsDisplay = true
         systemBtn.contentTintColor = NSColor.labelColor
+        getMoreBtn.contentTintColor = NSColor.labelColor.withAlphaComponent(getMoreBtn.isEnabled ? 0.88 : 0.4)
         audioBtn.contentTintColor = NSColor.labelColor.withAlphaComponent(0.88)
         driveBtn.contentTintColor = NSColor.labelColor.withAlphaComponent(0.88)
         settingsBtn.contentTintColor = NSColor.labelColor.withAlphaComponent(0.88)
     }
 
-    func update(system: GuestSystem, mode: EmulationMode, muted: Bool, playing: Bool, mounted: Bool, holdOn: Bool) {
+    func update(system: GuestSystem, mode: EmulationMode, muted: Bool, playing: Bool, mounted: Bool,
+                holdOn: Bool, getMoreAvailable: Bool, capture: WheelCapture?, captureReserved: Bool = false) {
         holdControl.isOn = holdOn
-        let modeSuffix = (mode == .accurate) ? " · Acc" : ""
-        let brandPrefix = isStoreBuild ? "vPod · " : ""
-        systemBtn.title = " \(brandPrefix)\(system.shortName)\(modeSuffix) "
+        if let capture {
+            // Captured for wheel input: the pill becomes the release hint. A
+            // reserved trackpad is released with Esc because other apps keep
+            // the keyboard.
+            systemBtn.title = captureReserved ? "Press Esc to release" : "Press any key to release"
+            systemBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+            systemBtn.image = nil
+            if captureReserved {
+                systemBtn.toolTip = "Trackpad reserved for vPod while other apps stay focused — press Esc to release"
+            } else {
+                systemBtn.toolTip = capture == .trackpad
+                    ? "Press any key to release the trackpad capture"
+                    : "Press any key to release the mouse capture"
+            }
+        } else {
+            let modeSuffix = (mode == .accurate) ? " · Acc" : ""
+            let brandPrefix = isStoreBuild ? "vPod · " : ""
+            systemBtn.title = "\(brandPrefix)\(system.shortName)\(modeSuffix)"
+            systemBtn.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+            systemBtn.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold))
+            systemBtn.toolTip = "Switch Guest Firmware & Updates — drag to move vPod"
+        }
+
+        getMoreBtn.isHidden = !getMoreAvailable
+        getMoreBtn.isEnabled = !mounted
+        getMoreBtn.toolTip = mounted ? "Get More… (unmount the Finder drive first)" : "Get More… (⌘G)"
+        getMoreBtn.contentTintColor = NSColor.labelColor.withAlphaComponent(mounted ? 0.4 : 0.88)
 
         let audioSym = muted ? "speaker.slash" : (playing ? "speaker.wave.3.fill" : "speaker.wave.2")
         audioBtn.image = NSImage(systemSymbolName: audioSym, accessibilityDescription: "Audio")?
@@ -328,11 +604,12 @@ final class SimulatorTopBar: NSView {
     }
 }
 
-/// Interactive hardware body of the iPod Classic Simulator (chassis + screen + Click Wheel).
+/// Interactive body of the iPod Classic Simulator (screen + Click Wheel input
+/// surface), shaped as the drawn silhouette on the raw window material, with
+/// the sidebar material annulus under the wheel ring and no painted chassis
+/// fill.
 final class IPodHardwareView: NSView {
     let bridge: RunnerBridge
-    private let vibrancyView = NSVisualEffectView()
-    private var glassBodyView: NSView?
     private let panelView = NSView()
     private var panelLayerVisible = false
     var panelViewRef: NSView { panelView }
@@ -345,25 +622,15 @@ final class IPodHardwareView: NSView {
     var panelImage: CGImage? {
         didSet { updatePanelLayer() }
     }
-    var statusText: String = "Booting RepriseOS…"
+    var statusText: String = "Booting iPod Classic…"
     var backlightLevel: Int = 32
-    var finish: ShellFinish = .liquidSilver {
-        didSet {
-            guard finish != oldValue else { return }
-            updateVibrancyMaterial()
-            animateFinishTransition()
-            needsDisplay = true
-        }
-    }
 
-    /// The chassis material follows the macOS appearance, not the finish name,
-    /// so a dark finish turns light in Light Mode and a silver finish darkens in
-    /// Dark Mode, matching the other native window materials.
+    /// Wheel rim and glyph colors follow the window's appearance so they stay
+    /// legible on the native window material in Light and Dark Mode.
     private var isDarkAppearance: Bool {
         effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     }
 
-    private let chassisCorner: CGFloat = 46
     private let screenRect: NSRect
     private let wheelCenter: NSPoint
     private let wheelRadius: CGFloat = 112
@@ -380,10 +647,75 @@ final class IPodHardwareView: NSView {
     private var scrollAccum: CGFloat = 0
     private var windowDragOrigin: NSPoint?
 
-    private(set) var trackpadWheelMode = false
+    /// Settable only so the combo test can enter the mode without capturing the cursor.
+    var trackpadWheelMode = false
+    /// True while an opt-in Mouse Lock has captured a regular mouse. Settable
+    /// only so the combo test can enter the mode without capturing the cursor.
+    var mouseLockMode = false
+    /// Virtual wheel finger in view coordinates while Mouse Lock is active.
+    private var mouseLockPoint = NSPoint.zero
+    /// Persisted click-to-capture behaviour, wired by AppDelegate.
+    var trackpadCaptureEnabled = true
+    var mouseLockEnabled = false
+    /// A regular mouse is connected or has been seen: trackpad capture keeps
+    /// the cursor visible and free for the desktop, and only the trackpad
+    /// drives the wheel. Sticky: once a mouse is seen it stays true, so a
+    /// mouse that was asleep at launch can never flip capture back to the
+    /// hidden-cursor path.
+    var hostHasMouse = false
+    /// Opt-in "Reserve the trackpad for vPod": while trackpad capture is on
+    /// and Accessibility is granted, an event tap keeps the trackpad routed to
+    /// vPod while other apps stay focused and the mouse keeps the cursor.
+    var reserveTrackpadEnabled = false
+    /// True while the reservation event tap is installed and owning the
+    /// trackpad (capture survives focus loss and never captures the cursor).
+    private(set) var reservedCaptureActive = false
+    private var reservation: TrackpadReservation?
+    /// Test seam: supplies the reservation tap. When nil (production) a real
+    /// tap is created only if Accessibility is already trusted.
+    var makeReservation: (() -> TrackpadReservation?)?
+    /// Test seam: re-probe for a mouse when a capture starts.
+    var probeMouse: () -> Bool = { HostInputCapabilities.current().hasMouse }
+    /// True while capture has warped, disassociated and hidden the pointer
+    /// (trackpad-only Macs and Mouse Lock).
+    private(set) var cursorCapturedExclusive = false
+    /// True while fingers on the trackpad have temporarily disassociated the
+    /// pointer so they turn the wheel instead of dragging the cursor.
+    private(set) var pointerFrozenByTrackpad = false
+    /// Seconds after the last trackpad finger activity before the pointer is
+    /// handed back to the mouse, so resting fingers never hold the cursor.
+    var pointerFreezeIdleTimeout: TimeInterval = 0.35
+    private var lastTrackpadTouchTime: TimeInterval = 0
+    /// Seconds without trackpad input or mouse input into vPod before a capture
+    /// releases itself. Settable so tests can shorten it.
+    var captureIdleTimeout: TimeInterval = 15
+    private var captureIdleTimer: Timer?
+    private var pointerFreezeTimer: Timer?
+    private var lastCaptureActivity: Date?
+    private var sharedGestureMonitor: Any?
+    /// Test seam: decides whether the window may start a capture. Defaults to
+    /// the key-window check.
+    var captureWindowIsActive: ((NSWindow) -> Bool)?
+    /// Test seam: records cursor actions instead of performing them.
+    var pointerActionHook: ((PointerAction) -> Bool)?
+    /// Non-resting indirect fingers currently on the trackpad.
+    private var trackpadFingerCount = 0
+    /// Direct-touch recognizer (touchscreen MacBook Pro / Sidecar, macOS 27+).
+    private var directTouchRecognizer: VpodDirectTouchWheelRecognizer?
+    /// Time of the last direct-touch callback, to swallow AppKit's emulated
+    /// mouse copies of that touch.
+    private var directTouchLastEvent: TimeInterval = 0
+    /// Captured single press for the Mouse Lock virtual finger.
+    private var wheelPressActive = false
+    private var wheelPressCenter = false
+    private var wheelPressSector = 0
+    private var wheelPressStart: TimeInterval = 0
+    private var wheelPressPendingUpGen = 0
+    private var wheelPressPendingUps: [String: Int] = [:]
+    private static let wheelHoldKeys = ["C", "M", "F", "P", "B"]
     private var trackpadKeyMonitor: Any?
     private var trackpadOriginalCursor: CGPoint?
-    private var trackpadTouchID: AnyHashable?
+    private var trackpadTouchID: AnyHashable?      // primary finger, for lift taps
     private var trackpadTouchStart: TimeInterval = 0
     private var trackpadTouchMoved = false
     private var trackpadLastAngle: CGFloat?
@@ -394,8 +726,33 @@ final class IPodHardwareView: NSView {
     private var trackpadRingActive = false
     private var trackpadFingerOnCenter = false
     private var trackpadFingerSector = 0
-    private var trackpadClickOnCenter = false
-    private var trackpadClickSector = 0
+    /// Trackpad Wheel Mode fingers: the ring finger (the first finger down on
+    /// the ring; latched to the ring until it lifts, even across the Select
+    /// zone) and button fingers (any other finger; presses the button under
+    /// it while a click is held).
+    private enum TrackpadRole: Equatable { case ring, button }
+    private var trackpadRoles: [AnyHashable: TrackpadRole] = [:]
+    private var trackpadOrder: [AnyHashable] = []
+    private var trackpadRingFinger: AnyHashable?
+    private var trackpadRingSector = 0
+    private var trackpadFingerHits: [AnyHashable: TrackpadWheelHit] = [:]
+    /// True while a trackpad click (mouse down) is held.
+    private var trackpadClickActive = false
+    /// Wheel buttons whose down key the trackpad sent and not yet released.
+    private var trackpadPressed: [Int: TimeInterval] = [:]
+    /// Buttons the current click owns (released on click-up or last finger lift).
+    private var trackpadClickButtons: Set<Int> = []
+    private var trackpadUpGen = 0
+    private var trackpadPendingUps: [String: Int] = [:]
+    /// Runner hold keys indexed by wheel button (0 = Select, 1...4 = sectors); lowercase releases.
+    private static let trackpadComboKeys = ["C", "M", "F", "P", "B"]
+    /// Select hit zone: a tall rectangle with the 40 pt circle drawn over it.
+    /// Area 4 * 31 * 42.5 = 5270 vs the circle's 5026 (+4.8%): slightly taller
+    /// so a finger aiming for Select that lands low presses Select instead of
+    /// Play/Pause, and narrower so sideways drift does not add accidental
+    /// Select presses. Shared with the touch hosts via the pressure contract.
+    static let selectHalfWidth: CGFloat = 31
+    static let selectHalfHeight: CGFloat = 42.5
     private var dragTouchRadius: CGFloat?
 
     var onPowerOnRequested: (() -> Void)?
@@ -413,20 +770,67 @@ final class IPodHardwareView: NSView {
         wantsLayer = true
         layer?.masksToBounds = false
 
-        // Real macOS Liquid Glass vibrancy layer masked to the exact iPod Classic silhouette.
-        vibrancyView.frame = bounds
-        vibrancyView.autoresizingMask = [.width, .height]
-        vibrancyView.blendingMode = .behindWindow
-        vibrancyView.state = .active
-        vibrancyView.wantsLayer = true
-        vibrancyView.layer?.cornerRadius = chassisCorner
-        vibrancyView.layer?.cornerCurve = .continuous
-        vibrancyView.layer?.masksToBounds = true
-        addSubview(vibrancyView)
+        // The chassis silhouette is a raw OS material — Liquid Glass on
+        // macOS 26+, under-window vibrancy on macOS 13-15 — clipped to the
+        // rounded iPod shape. No painted fill or tint of our own.
+        let chassis: NSView
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView(frame: NSRect(x: 0, y: 0, width: frame.width, height: frame.height))
+            glass.autoresizingMask = [.width, .height]
+            glass.cornerRadius = chassisCorner
+            glass.style = .clear
+            let inside = NSView(frame: NSRect(x: 0, y: 0, width: frame.width, height: frame.height))
+            inside.wantsLayer = true
+            inside.layer?.backgroundColor = NSColor.clear.cgColor
+            glass.contentView = inside
+            chassis = glass
+        } else {
+            let vibrancy = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: frame.width, height: frame.height))
+            vibrancy.autoresizingMask = [.width, .height]
+            vibrancy.material = .underWindowBackground
+            vibrancy.blendingMode = .behindWindow
+            vibrancy.state = .active
+            vibrancy.wantsLayer = true
+            vibrancy.layer?.cornerRadius = chassisCorner
+            vibrancy.layer?.cornerCurve = .continuous
+            vibrancy.layer?.masksToBounds = true
+            chassis = vibrancy
+        }
+        addSubview(chassis)
+
+        // The wheel ring is the Settings/Finder sidebar material — semi-
+        // translucent, mostly opaque, tinted by the wallpaper — masked to
+        // the annulus so the center Select button stays fully transparent
+        // and shows the chassis material.
+        let ringRect = wheelRect
+        let ring = NSVisualEffectView(frame: ringRect)
+        ring.material = .sidebar
+        ring.blendingMode = .behindWindow
+        ring.state = .active
+        ring.wantsLayer = true
+        ring.wantsLayer = true
+        let annulus = CAShapeLayer()
+        annulus.fillRule = .evenOdd
+        let ringPath = CGMutablePath()
+        ringPath.addEllipse(in: NSRect(x: 0, y: 0, width: ringRect.width, height: ringRect.height))
+        let rc = wheelRadius
+        ringPath.addEllipse(in: NSRect(x: rc - centerRadius, y: rc - centerRadius,
+                                       width: centerRadius * 2, height: centerRadius * 2))
+        annulus.path = ringPath
+        ring.layer?.mask = annulus
+        addSubview(ring)
+
+        // Elevation shadow for the floating silhouette.
+        let chassisShadow = NSShadow()
+        chassisShadow.shadowOffset = NSSize(width: 0, height: -8)
+        chassisShadow.shadowBlurRadius = 24
+        chassisShadow.shadowColor = NSColor(white: 0, alpha: 0.30)
+        self.shadow = chassisShadow
 
         // The click wheel and center Select button have no backing fill of
-        // their own: the chassis Liquid Glass shows straight through them, and
-        // the overlay draws only rims, glyphs and press tints.
+        // their own beyond the ring material: the chassis material shows
+        // through everywhere else, and the overlay draws only rims, glyphs
+        // and press tints.
         let overlay = HardwareSurfaceOverlay(owner: self)
         overlay.frame = bounds
         overlay.autoresizingMask = [.width, .height]
@@ -447,20 +851,36 @@ final class IPodHardwareView: NSView {
         panelView.isHidden = true
         addSubview(panelView)
 
-        // Grounded ambient elevation shadow beneath the floating iPod chassis.
-        let shadow = NSShadow()
-        shadow.shadowOffset = NSSize(width: 0, height: -14)
-        shadow.shadowBlurRadius = 26
-        shadow.shadowColor = NSColor(white: 0, alpha: 0.36)
-        self.shadow = shadow
-
         // Trackpad Wheel Mode takes indirect touches exclusively: the pointer
         // is disassociated and hidden while a finger drives the wheel ring.
         acceptsTouchEvents = true
         allowedTouchTypes = [.indirect]
         wantsRestingTouches = true
 
-        updateVibrancyMaterial()
+        // Direct touches (touchscreen MacBook Pro, Sidecar on macOS 27) reach
+        // apps only through gesture recognizers; the recognizer drives the
+        // same wheel contract as the iOS and Android touch hosts.
+        if #available(macOS 27.0, *) {
+            let recognizer = VpodDirectTouchWheelRecognizer(target: nil, action: nil)
+            recognizer.wheel.fixed = VpodDirectWheelGeometry(
+                center: CGPoint(x: wheelCenter.x, y: frame.height - wheelCenter.y),
+                radius: wheelRadius)
+            recognizer.wheel.send = { [weak self] bytes in
+                guard let self, !self.bridge.isHoldOn else { return }
+                self.bridge.sendRaw(String(decoding: bytes, as: UTF8.self))
+            }
+            recognizer.onUpdate = { [weak self, weak recognizer] in
+                guard let self, let recognizer else { return }
+                self.directTouchLastEvent = CACurrentMediaTime()
+                if recognizer.wheel.isActive {
+                    if self.bridge.isDriveMounted { self.onUnmountRequested?() }
+                    else if self.bridge.isPoweredOff { self.onPowerOnRequested?() }
+                }
+                self.syncDirectTouchOverlay(recognizer.wheel)
+            }
+            directTouchRecognizer = recognizer
+            addGestureRecognizer(recognizer)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -470,53 +890,12 @@ final class IPodHardwareView: NSView {
                width: wheelRadius * 2, height: wheelRadius * 2)
     }
 
-    private func updateVibrancyMaterial() {
-        glassBodyView?.removeFromSuperview()
-        glassBodyView = nil
-        let dark = (finish == .liquidBlack) || isDarkAppearance
-        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        if #available(macOS 26.0, *) {
-            vibrancyView.isHidden = true
-            if finish != .anodizedSilver {
-                // macOS 26+ Liquid Glass follows the active appearance. Keep
-                // the tint light so desktop colors show through the glass.
-                let glass = NSGlassEffectView(frame: bounds)
-                glass.autoresizingMask = [.width, .height]
-                glass.cornerRadius = chassisCorner
-                glass.style = .clear
-                if dark {
-                    glass.tintColor = finish == .liquidBlack
-                        ? NSColor(calibratedWhite: 0.10, alpha: 0.28)
-                        : NSColor(calibratedWhite: 0.30, alpha: 0.13)
-                } else {
-                    glass.tintColor = finish == .liquidBlack
-                        ? NSColor(calibratedWhite: 0.88, alpha: 0.30)
-                        : NSColor(calibratedWhite: 0.99, alpha: 0.22)
-                }
-                glass.appearance = appearance
-                let inside = NSView(frame: bounds)
-                inside.wantsLayer = true
-                inside.layer?.backgroundColor = NSColor.clear.cgColor
-                glass.contentView = inside
-                addSubview(glass, positioned: .below, relativeTo: vibrancyView)
-                glassBodyView = glass
-            }
-        } else {
-            // macOS 13 Ventura through macOS 15: under-window vibrancy gives
-            // the same see-through glass body without a newer SDK.
-            if finish == .anodizedSilver {
-                vibrancyView.isHidden = true
-            } else {
-                vibrancyView.isHidden = false
-                vibrancyView.material = .underWindowBackground
-                vibrancyView.appearance = appearance
-            }
-        }
-    }
-
     /// Refresh the LCD layer without redrawing the static glass chrome.
     private func updatePanelLayer() {
-        let visible = panelImage != nil && !bridge.isPoweredOff && !bridge.isDriveMounted
+        // The guest's last frame must never linger as a frozen picture: while
+        // a planned stop is under way (Start Fresh, install, sync, firmware,
+        // restart), the LCD shows the status splash instead.
+        let visible = panelImage != nil && bridge.isRunning && !bridge.isPoweredOff && !bridge.isDriveMounted
         panelView.isHidden = !visible
         if visible != panelLayerVisible {
             panelLayerVisible = visible
@@ -533,27 +912,42 @@ final class IPodHardwareView: NSView {
     }
 
     func syncPanelState() {
+        if !bridge.isRunning {
+            cancelTrackpadInput()
+            cancelWheelPress()
+        }
         updatePanelLayer()
     }
 
-    private func animateFinishTransition() {
-        guard let layer = surfaceOverlay?.layer else { return }
-        let fade = CATransition()
-        fade.type = .fade
-        fade.duration = 0.22
-        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        layer.add(fade, forKey: "vpod.finish.fade")
+    /// The guest's Clicker setting turned off (or back on). While it is off
+    /// the trackpad feeds no capacitive wheel input; button presses still
+    /// work. A ring already down lifts at once, and the finger stays latched
+    /// to the ring so the next move after it comes back starts scrolling again.
+    func piezoClickerChanged(_ on: Bool) {
+        guard !on else { return }
+        if trackpadRingActive {
+            bridge.wheelTouchUp()
+            trackpadRingActive = false
+        }
+        trackpadAccum = 0
+        if let ring = trackpadRingFinger, let hit = trackpadFingerHits[ring] {
+            trackpadLastAngle = hit.angle
+        }
+        markWheelDirty()
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateVibrancyMaterial()
-        animateFinishTransition()
         markSurfaceDirty()
     }
 
     @objc func toggleHoldSwitch() {
         bridge.toggleHold()
+        if bridge.isHoldOn {
+            cancelTrackpadInput()
+            cancelWheelPress()
+            directTouchRecognizer?.cancelGesture()
+        }
         markSurfaceDirty()
     }
 
@@ -572,22 +966,33 @@ final class IPodHardwareView: NSView {
     }
 
     private func sector(_ p: NSPoint) -> Int {
+        sector(forAngle: angle(p))
+    }
+
+    private func sector(forAngle a: CGFloat) -> Int {
         // 1: top (MENU), 2: right (Next), 3: bottom (Play/Pause), 4: left (Prev)
-        let a = angle(p) * 180 / .pi
-        if a >= 45 && a < 135 { return 1 }
-        if a >= -45 && a < 45 { return 2 }
-        if a >= -135 && a < -45 { return 3 }
+        let deg = a * 180 / .pi
+        if deg >= 45 && deg < 135 { return 1 }
+        if deg >= -45 && deg < 45 { return 2 }
+        if deg >= -135 && deg < -45 { return 3 }
         return 4
     }
 
-    private func padPosition(forAngle a: CGFloat) -> Int {
+    private func raw96(forAngle a: CGFloat) -> Int {
         var cw = (90.0 - a * 180.0 / .pi).truncatingRemainder(dividingBy: 360.0)
         if cw < 0 { cw += 360.0 }
-        return min(119, Int(cw / 3.0))
+        return min(95, Int(cw / 3.75))
     }
 
-    private func clockwisePadPosition(_ p: NSPoint) -> Int {
-        padPosition(forAngle: angle(p))
+    /// Exact bijection mapping 0..95 hardware wheel counts to 0..119 wire @xx
+    /// positions so s5l8702.c `(pos * 96) / 120` recovers every single count.
+    private func wirePos(forRaw96 raw: Int) -> Int {
+        let r = ((raw % 96) + 96) % 96
+        return ((r * 5 + 3) / 4) % 120
+    }
+
+    private func markWheelDirty() {
+        surfaceOverlay?.setNeedsDisplay(wheelRect.insetBy(dx: -24, dy: -24))
     }
 
     private func markSurfaceDirty() {
@@ -595,7 +1000,22 @@ final class IPodHardwareView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        guard !trackpadWheelMode else { return }
+        // AppKit emulates a long direct touch as a right click; the touch
+        // recognizer owns that gesture.
+        if directTouchActive && event.subtype == .touch { return }
+        if trackpadWheelMode && cursorCapturedExclusive && isRealMouseButton(event) {
+            switchExclusiveTrackpadCaptureToSharedCursor()
+        }
+        // macOS reports a two-finger press as a right click. With a mouse
+        // connected, a mouse right-click is ordinary mouse input (Quick Menu).
+        if trackpadWheelMode && (isTrackpadClick(event) || hidesCursorForTrackpadCapture) {
+            noteCaptureActivity()
+            trackpadClickDown()
+            return
+        }
+        if isRealMouseButton(event) { hostHasMouse = true }
+        if mouseLockMode { setWheelCapture(nil); return } // right-click releases Mouse Lock
+        if trackpadWheelMode { noteCaptureActivity() }
         if let handler = onQuickMenuRequested {
             handler(event)
         } else {
@@ -603,19 +1023,379 @@ final class IPodHardwareView: NSView {
         }
     }
 
+    override func rightMouseUp(with event: NSEvent) {
+        if directTouchActive && event.subtype == .touch { return }
+        if trackpadWheelMode && cursorCapturedExclusive && isRealMouseButton(event) {
+            switchExclusiveTrackpadCaptureToSharedCursor()
+        }
+        if isRealMouseButton(event) { hostHasMouse = true }
+        if trackpadWheelMode && (isTrackpadClick(event) || hidesCursorForTrackpadCapture) {
+            if trackpadClickActive { trackpadClickUp() } else { super.rightMouseUp(with: event) }
+        } else if !mouseLockMode {
+            super.rightMouseUp(with: event)
+        }
+    }
+
+    /// Trackpad capture hides and locks the cursor only on a trackpad-only Mac.
+    var hidesCursorForTrackpadCapture: Bool { !hostHasMouse }
+
+    /// True while a shared-cursor trackpad capture (mouse + trackpad) is active.
+    var isSharedTrackpadCapture: Bool { trackpadWheelMode && !cursorCapturedExclusive }
+
+    /// True while the shared-capture gesture monitor is installed.
+    var sharedGestureMonitorInstalled: Bool { sharedGestureMonitor != nil }
+
+    /// True when an event came from a real mouse rather than the trackpad:
+    /// macOS marks touch-generated mouse events with `NSEventSubtypeTouch`.
+    private func isRealMouseButton(_ event: NSEvent) -> Bool {
+        guard !directTouchActive else { return false }
+        return event.subtype != .touch && trackpadFingerCount == 0
+    }
+
+    /// Pointer movement is only attributable to the trackpad through its touch
+    /// subtype; resting fingers must not stop a real mouse from being noticed.
+    private func isRealMouseMove(_ event: NSEvent) -> Bool {
+        guard !directTouchActive else { return false }
+        return event.subtype != .touch
+    }
+
+    /// A real mouse event arrived during an exclusive (hidden-cursor) trackpad
+    /// capture: the IOKit probe missed the mouse (asleep receiver, Bluetooth
+    /// mouse not connected yet, or a mouse plugged in after launch). Hand the
+    /// cursor straight back — re-associate, unhide, restore its pre-capture
+    /// position — and keep the trackpad captured with the cursor shared.
+    private func switchExclusiveTrackpadCaptureToSharedCursor() {
+        guard trackpadWheelMode, cursorCapturedExclusive else { return }
+        hostHasMouse = true
+        if performPointerAction(.associate(true)) { pointerFrozenByTrackpad = false }
+        if let cursor = trackpadOriginalCursor { _ = performPointerAction(.warp(cursor)) }
+        trackpadOriginalCursor = nil
+        _ = performPointerAction(.unhide)
+        cursorCapturedExclusive = false
+        installSharedGestureMonitor()
+        onTrackpadWheelModeChanged?(true)
+    }
+
+    /// Install the local `.gesture` monitor that owns trackpad touches while
+    /// the cursor is shared. Returns true when it is installed.
+    @discardableResult
+    private func installSharedGestureMonitor() -> Bool {
+        if sharedGestureMonitor != nil { return true }
+        sharedGestureMonitor = NSEvent.addLocalMonitorForEvents(matching: .gesture) { [weak self] event in
+            guard let self else { return event }
+            return self.handleSharedGestureEvent(event) ? nil : event
+        }
+        return sharedGestureMonitor != nil
+    }
+
+    /// True while a direct touch is down or just ended, so AppKit's emulated
+    /// mouse copies of a touchscreen / Sidecar gesture are ignored.
+    var directTouchActive: Bool {
+        if let recognizer = directTouchRecognizer, recognizer.wheel.isActive { return true }
+        return CACurrentMediaTime() - directTouchLastEvent < 0.25
+    }
+
+    /// Mirror the direct-touch wheel state onto the on-screen highlight and cue.
+    private func syncDirectTouchOverlay(_ wheel: VpodDirectTouchWheel) {
+        let held = wheel.heldButtons.map(\.rawValue).sorted()
+        // Quadrant cues mark presses only, never a resting finger's position.
+        highlightedSector = held.first(where: { $0 != 0 }) ?? 0
+        centerPressed = wheel.heldButtons.contains(.select)
+        if let finger = wheel.finger {
+            // The recognizer works in y-down coordinates; the view is y-up.
+            let p = NSPoint(x: finger.x, y: bounds.height - finger.y)
+            dragTouchAngle = atan2(p.y - wheelCenter.y, p.x - wheelCenter.x)
+            dragTouchRadius = hypot(p.x - wheelCenter.x, p.y - wheelCenter.y)
+        } else {
+            dragTouchAngle = nil
+            dragTouchRadius = nil
+        }
+        bumpTrackpadOverlay()
+        markWheelDirty()
+    }
+
+    /// Hold the wheel button under a captured press: the down key reaches the
+    /// guest at press time so holding a button works like the physical wheel;
+    /// the up key follows on release, no sooner than the button's minimum
+    /// press width (Select needs about 200 ms to register).
+    private func beginWheelPress(center: Bool, sector: Int) {
+        guard !wheelPressActive, !bridge.isHoldOn, center || sector != 0 else { return }
+        wheelPressActive = true
+        wheelPressCenter = center
+        wheelPressSector = sector
+        wheelPressStart = CACurrentMediaTime()
+        let down = Self.wheelHoldKeys[center ? 0 : sector]
+        wheelPressPendingUps[down.lowercased()] = nil
+        bridge.sendRaw(down)
+    }
+
+    private func finishWheelPress() {
+        guard wheelPressActive else { return }
+        wheelPressActive = false
+        let center = wheelPressCenter
+        let sector = wheelPressSector
+        wheelPressCenter = false
+        wheelPressSector = 0
+        if center && trackpadFingerOnCenter && bridge.isPoweredOff { onPowerOnRequested?() }
+        guard center || sector != 0 else { return }
+        let up = Self.wheelHoldKeys[center ? 0 : sector].lowercased()
+        let elapsed = CACurrentMediaTime() - wheelPressStart
+        let minHold: TimeInterval = center ? 0.22 : 0.085
+        if elapsed >= minHold {
+            bridge.sendRaw(up)
+        } else {
+            wheelPressPendingUpGen &+= 1
+            let gen = wheelPressPendingUpGen
+            wheelPressPendingUps[up] = gen
+            DispatchQueue.main.asyncAfter(deadline: .now() + (minHold - elapsed)) { [weak self] in
+                guard let self, self.wheelPressPendingUps[up] == gen else { return }
+                self.wheelPressPendingUps[up] = nil
+                self.bridge.sendRaw(up)
+            }
+        }
+    }
+
+    /// Release a held press at once (capture lost, guest stopped, hold switch).
+    private func cancelWheelPress() {
+        guard wheelPressActive else { return }
+        wheelPressActive = false
+        let center = wheelPressCenter
+        let sector = wheelPressSector
+        wheelPressCenter = false
+        wheelPressSector = 0
+        guard center || sector != 0 else { return }
+        let up = Self.wheelHoldKeys[center ? 0 : sector].lowercased()
+        wheelPressPendingUps[up] = nil
+        bridge.sendRaw(up)
+    }
+
+    /// Deliver one wheel button click: Select on the center (powering the
+    /// guest on when it is off), otherwise the sector button under the finger.
+    private func clickWheelButton(center: Bool, sector: Int) {
+        if center {
+            if bridge.isPoweredOff {
+                onPowerOnRequested?()
+            } else {
+                bridge.press("\n", releaseDelay: 0.055)
+            }
+        } else if sector != 0 {
+            switch sector {
+            case 1: bridge.press("M", releaseDelay: 0.085)
+            case 2: bridge.press("F", releaseDelay: 0.085)
+            case 3: bridge.press("P", releaseDelay: 0.085)
+            default: bridge.press("B", releaseDelay: 0.085)
+            }
+        }
+    }
+
+    /// Wheel button under a mapped point: Select inside the rectangular Select
+    /// zone, otherwise the sector at the point's angle.
+    private func trackpadButton(at hit: TrackpadWheelHit) -> Int {
+        hit.onCenter ? 0 : hit.sector
+    }
+
+    /// Send one wheel button down (no-op when it is already held or the hold
+    /// switch is on). Every press and release is its own guest key edge, so
+    /// the guest's own piezo clicker gives the press and release haptics.
+    private func pressTrackpadButton(_ button: Int) {
+        guard !bridge.isHoldOn, button >= 0, button < Self.trackpadComboKeys.count else { return }
+        guard trackpadPressed[button] == nil else { return }
+        let down = Self.trackpadComboKeys[button]
+        trackpadPendingUps[down.lowercased()] = nil
+        trackpadPressed[button] = CACurrentMediaTime()
+        bridge.sendRaw(down)
+    }
+
+    /// Release one held wheel button. Select keeps its ~200 ms press width and
+    /// a sector its 85 ms width, so a quick tap still registers in the guest.
+    private func releaseTrackpadButton(_ button: Int) {
+        guard let start = trackpadPressed[button] else { return }
+        trackpadPressed[button] = nil
+        let up = Self.trackpadComboKeys[button].lowercased()
+        let elapsed = CACurrentMediaTime() - start
+        let minHold: TimeInterval = (button == 0) ? 0.22 : 0.085
+        if elapsed >= minHold {
+            bridge.sendRaw(up)
+        } else {
+            trackpadUpGen &+= 1
+            let gen = trackpadUpGen
+            trackpadPendingUps[up] = gen
+            DispatchQueue.main.asyncAfter(deadline: .now() + (minHold - elapsed)) { [weak self] in
+                guard let self, self.trackpadPendingUps[up] == gen else { return }
+                self.trackpadPendingUps[up] = nil
+                self.bridge.sendRaw(up)
+            }
+        }
+    }
+
+    /// Buttons the fingers press right now: every button finger's button, or
+    /// the ring finger's sector when it is the only finger down. A second
+    /// finger clicking Select does not also press the sector under the
+    /// circling finger.
+    private func trackpadTargetButtons() -> Set<Int> {
+        let buttonFingers = trackpadOrder.filter { trackpadRoles[$0] == .button }
+        if !buttonFingers.isEmpty {
+            var buttons = Set<Int>()
+            for id in buttonFingers {
+                if let hit = trackpadFingerHits[id] { buttons.insert(trackpadButton(at: hit)) }
+            }
+            return buttons
+        }
+        if trackpadRingFinger != nil && trackpadRingSector != 0 { return [trackpadRingSector] }
+        return []
+    }
+
+    /// While a click is held, keep the held buttons in line with the fingers:
+    /// an extra finger landing adds its button, a lifting finger drops its
+    /// button, and a pressed finger rolling onto another sector releases the
+    /// old button and presses the new one (each edge clicks in the guest).
+    private func syncTrackpadClickButtons() {
+        guard trackpadClickActive else { return }
+        let target = trackpadTargetButtons()
+        for b in trackpadClickButtons.subtracting(target).sorted() { releaseTrackpadButton(b) }
+        for b in target.subtracting(trackpadClickButtons).sorted() { pressTrackpadButton(b) }
+        trackpadClickButtons = target
+        syncTrackpadHighlight()
+    }
+
+    /// Quadrant and Select highlights mark pressed buttons only, never a
+    /// finger resting or hovering over a button.
+    private func syncTrackpadHighlight() {
+        let pressed = Set(trackpadPressed.keys)
+        highlightedSector = pressed.filter { $0 != 0 }.sorted().first ?? 0
+        centerPressed = pressed.contains(0)
+    }
+
+    /// A click down in Trackpad Wheel Mode: press the button under every
+    /// finger down (or the ring finger's sector when it is alone). Extra
+    /// fingers landing while the click stays held add their buttons through
+    /// syncTrackpadClickButtons.
+    private func trackpadClickDown() {
+        guard bridge.isRunning, !bridge.isHoldOn else { return }
+        trackpadTouchMoved = true // a press is not also a lift tap
+        if trackpadClickActive { syncTrackpadClickButtons(); return }
+        trackpadClickActive = true
+        trackpadClickButtons = []
+        syncTrackpadClickButtons()
+        bumpTrackpadOverlay()
+        markSurfaceDirty()
+    }
+
+    /// A click up: release every button the click held.
+    private func trackpadClickUp() {
+        guard trackpadClickActive else { return }
+        trackpadClickActive = false
+        for b in trackpadClickButtons.sorted() { releaseTrackpadButton(b) }
+        trackpadClickButtons = []
+        syncTrackpadHighlight()
+        markSurfaceDirty()
+    }
+
+    /// Release every held trackpad button and drop the finger model at once
+    /// (capture lost, guest stopped, hold switch, cancel).
+    private func cancelTrackpadInput() {
+        trackpadClickActive = false
+        trackpadClickButtons = []
+        for b in trackpadPressed.keys.sorted() {
+            trackpadPressed[b] = nil
+            let up = Self.trackpadComboKeys[b].lowercased()
+            trackpadPendingUps[up] = nil
+            bridge.sendRaw(up)
+        }
+        trackpadPendingUps.removeAll()
+        if trackpadRingActive {
+            bridge.wheelTouchUp()
+            trackpadRingActive = false
+        }
+        trackpadRoles.removeAll()
+        trackpadOrder.removeAll()
+        trackpadRingFinger = nil
+        trackpadRingSector = 0
+        trackpadFingerHits.removeAll()
+        trackpadTouchID = nil
+        trackpadLastAngle = nil
+        trackpadAccum = 0
+        trackpadTouchMoved = false
+        trackpadFingerOnCenter = false
+        trackpadFingerSector = 0
+        dragTouchAngle = nil
+        dragTouchRadius = nil
+        highlightedSector = 0
+        centerPressed = false
+        markSurfaceDirty()
+    }
+
+    /// Touch phases of the indirect fingers in one AppKit or gesture event.
+    private struct IndirectTouches {
+        let touching: [NSTouch]
+        let began: [NSTouch]
+        let moved: [NSTouch]
+        let ended: [NSTouch]
+        let cancelled: [NSTouch]
+
+        init(touching: [NSTouch], began: [NSTouch], moved: [NSTouch], ended: [NSTouch], cancelled: [NSTouch]) {
+            self.touching = touching
+            self.began = began
+            self.moved = moved
+            self.ended = ended
+            self.cancelled = cancelled
+        }
+
+        init(all: [NSTouch]) {
+            touching = all.filter { !$0.phase.isDisjoint(with: .touching) }
+            began = all.filter { $0.phase.contains(.began) }
+            moved = all.filter { $0.phase.contains(.moved) }
+            ended = all.filter { $0.phase.contains(.ended) }
+            cancelled = all.filter { $0.phase.contains(.cancelled) }
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
-        if trackpadWheelMode {
+        if directTouchActive && event.subtype == .touch { return }
+        if trackpadWheelMode && cursorCapturedExclusive && isRealMouseButton(event) {
+            switchExclusiveTrackpadCaptureToSharedCursor()
+        }
+        if trackpadWheelMode && (isTrackpadClick(event) || hidesCursorForTrackpadCapture) {
             window?.makeFirstResponder(self)
-            guard trackpadTouchID != nil else { return }
-            if trackpadFingerOnCenter {
-                trackpadClickOnCenter = true
+            noteCaptureActivity()
+            trackpadClickDown()
+            return
+        }
+        if isRealMouseButton(event) { hostHasMouse = true }
+        if trackpadWheelMode {
+            // Mouse click with a mouse connected: ordinary mouse input; the
+            // trackpad capture stays active and the mouse keeps its cursor.
+            noteCaptureActivity()
+        }
+        if mouseLockMode {
+            window?.makeFirstResponder(self)
+            let hit = wheelHit(at: mouseLockPoint)
+            if hit.onCenter {
                 centerPressed = true
-            } else if trackpadFingerSector != 0 {
-                trackpadClickSector = trackpadFingerSector
-                highlightedSector = trackpadClickSector
+                beginWheelPress(center: true, sector: 0)
+            } else if hit.sector != 0 {
+                highlightedSector = hit.sector
+                beginWheelPress(center: false, sector: hit.sector)
             }
             markSurfaceDirty()
             return
+        }
+        // QEMU-style click-to-capture: a trackpad click in the window grabs
+        // the trackpad for the wheel when Trackpad Wheel Mode is on, and the
+        // opt-in Mouse Lock grabs a regular mouse. The grabbing click is
+        // swallowed; the next drag or click drives the guest.
+        if !bridge.isPoweredOff && !bridge.isDriveMounted {
+            let fromTrackpad = isTrackpadClick(event)
+            switch wheelCaptureDecision(fromTrackpad: fromTrackpad,
+                                        trackpadEnabled: trackpadCaptureEnabled,
+                                        mouseLockEnabled: mouseLockEnabled) {
+            case .trackpad, .mouse:
+                window?.makeKey()
+                NSApp.activate(ignoringOtherApps: true)
+                if setWheelCapture(fromTrackpad ? .trackpad : .mouse) { return }
+            case .none:
+                break
+            }
         }
         window?.makeFirstResponder(self)
         let p = convert(event.locationInWindow, from: nil)
@@ -642,13 +1422,13 @@ final class IPodHardwareView: NSView {
             dragLastAngle = angle(p)
             dragAccum = 0
             dragMoved = false
-            if d <= centerRadius {
+            if isSelectZone(p) {
                 centerPressed = true
             } else {
                 dragStartSector = sector(p)
                 highlightedSector = dragStartSector
-                dragVirtualPos = clockwisePadPosition(p)
-                bridge.wheelTouchAt(dragVirtualPos) // absolute capacitive touch down
+                dragVirtualPos = raw96(forAngle: angle(p))
+                bridge.wheelTouchAt(wirePos(forRaw96: dragVirtualPos)) // absolute capacitive touch down
             }
             markSurfaceDirty()
         } else {
@@ -658,7 +1438,22 @@ final class IPodHardwareView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard !trackpadWheelMode else { return }
+        if directTouchActive && event.subtype == .touch { return }
+        if trackpadWheelMode && cursorCapturedExclusive && isRealMouseButton(event) {
+            switchExclusiveTrackpadCaptureToSharedCursor()
+        }
+        if trackpadWheelMode {
+            // Trackpad drags are driven by touches; with a mouse connected a
+            // mouse drag is ordinary mouse input while capture stays on.
+            if isTrackpadClick(event) || hidesCursorForTrackpadCapture { return }
+            noteCaptureActivity()
+            if pointerFrozenByTrackpad { unfreezePointerAfterTrackpad() }
+        }
+        if mouseLockMode {
+            noteCaptureActivity()
+            moveMouseLock(by: event)
+            return
+        }
 
         if let origin = windowDragOrigin, let win = window {
             let cur = event.locationInWindow
@@ -671,8 +1466,7 @@ final class IPodHardwareView: NSView {
 
         guard let last = dragLastAngle else { return }
         let p = convert(event.locationInWindow, from: nil)
-        let d = hypot(p.x - wheelCenter.x, p.y - wheelCenter.y)
-        if centerPressed && d <= centerRadius + 8 { return }
+        if centerPressed && isSelectZone(p) { return }
 
         let a = angle(p)
         let delta = normalize(last - a) // clockwise drag = positive movement
@@ -680,52 +1474,42 @@ final class IPodHardwareView: NSView {
         dragAccum += delta * 180 / .pi
         dragTouchAngle = a
 
-        // Absolute capacitive touch model: 12 degrees of thumb movement is
-        // one virtual wheel row (8 raw ring counts = 10 @-pad units). A small
-        // back-and-forth wiggle therefore hops exactly one adjacent item.
-        let stepDeg: CGFloat = 12.0
-        let padUnitsPerStep = 10
+        // Fine 1-raw-count wheel mapping: 360° / 96 = 3.75° per count so volume
+        // meters and fine lists glide smoothly instead of jumping 8 counts at a time.
+        // Haptics come exclusively from guest piezo FRAMEOUT_EVENT_CLICK events.
+        let stepDeg: CGFloat = 3.75
         var emitted = 0
-        while abs(dragAccum) >= stepDeg && emitted < 6 {
+        while abs(dragAccum) >= stepDeg && emitted < 24 {
             let dir: Int = dragAccum > 0 ? 1 : -1
             dragAccum -= CGFloat(dir) * stepDeg
-            dragVirtualPos = ((dragVirtualPos + dir * padUnitsPerStep) % 120 + 120) % 120
-            bridge.wheelTouchAt(dragVirtualPos)
-            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            dragVirtualPos = ((dragVirtualPos + dir) % 96 + 96) % 96
+            bridge.wheelTouchAt(wirePos(forRaw96: dragVirtualPos))
             dragMoved = true
             highlightedSector = 0
             centerPressed = false
             emitted += 1
         }
-        markSurfaceDirty()
+        markWheelDirty()
     }
 
     override func mouseUp(with event: NSEvent) {
-        if trackpadWheelMode {
-            let wasCenter = trackpadClickOnCenter
-            let sec = trackpadClickSector
-            trackpadClickOnCenter = false
-            trackpadClickSector = 0
+        if directTouchActive && event.subtype == .touch { return }
+        if trackpadWheelMode && cursorCapturedExclusive && isRealMouseButton(event) {
+            switchExclusiveTrackpadCaptureToSharedCursor()
+        }
+        if trackpadWheelMode && (isTrackpadClick(event) || hidesCursorForTrackpadCapture) {
+            noteCaptureActivity()
+            trackpadClickUp()
+            return
+        }
+        if isRealMouseButton(event) { hostHasMouse = true }
+        if trackpadWheelMode { noteCaptureActivity() }
+        if mouseLockMode {
+            noteCaptureActivity()
             centerPressed = false
-            highlightedSector = trackpadFingerSector
-            defer { markSurfaceDirty() }
-            guard trackpadTouchID != nil else { return }
-            if wasCenter && trackpadFingerOnCenter {
-                if bridge.isPoweredOff {
-                    onPowerOnRequested?()
-                } else {
-                    NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
-                    bridge.press("\n", releaseDelay: 0.055)
-                }
-            } else if sec != 0 {
-                NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
-                switch sec {
-                case 1: bridge.press("M", releaseDelay: 0.085)
-                case 2: bridge.press("F", releaseDelay: 0.085)
-                case 3: bridge.press("P", releaseDelay: 0.085)
-                default: bridge.press("B", releaseDelay: 0.085)
-                }
-            }
+            highlightedSector = 0
+            finishWheelPress()
+            markSurfaceDirty()
             return
         }
         if windowDragOrigin != nil {
@@ -748,83 +1532,297 @@ final class IPodHardwareView: NSView {
         let p = convert(event.locationInWindow, from: nil)
         let d = hypot(p.x - wheelCenter.x, p.y - wheelCenter.y)
         if !dragMoved && d <= wheelRadius {
-            if d <= centerRadius {
-                if bridge.isPoweredOff {
-                    onPowerOnRequested?()
-                } else {
-                    NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
-                    bridge.press("\n", releaseDelay: 0.055)
-                }
-            } else {
-                NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
-                switch dragStartSector {
-                case 1: bridge.press("M", releaseDelay: 0.085)
-                case 2: bridge.press("F", releaseDelay: 0.085)
-                case 3: bridge.press("P", releaseDelay: 0.085)
-                default: bridge.press("B", releaseDelay: 0.085)
-                }
-            }
+            clickWheelButton(center: isSelectZone(p), sector: dragStartSector)
         }
     }
 
-    /// Capture pointer movement while the window is active; any key releases it.
-    @discardableResult
-    func setTrackpadWheelMode(_ enabled: Bool) -> Bool {
-        guard enabled != trackpadWheelMode else { return true }
-        if enabled {
-            guard let window, window.isKeyWindow, let cursor = CGEvent(source: nil)?.location,
-                  let primaryScreen = NSScreen.screens.first else { return false }
-            let point = window.convertPoint(toScreen: convert(wheelCenter, to: nil))
-            let target = CGPoint(x: point.x, y: primaryScreen.frame.maxY - point.y)
-            guard CGWarpMouseCursorPosition(target) == .success else { return false }
-            guard CGAssociateMouseAndMouseCursorPosition(boolean_t(0)) == .success else {
-                CGWarpMouseCursorPosition(cursor)
-                return false
-            }
-            trackpadOriginalCursor = cursor
-            trackpadWheelMode = true
-            window.makeFirstResponder(self)
-            NSCursor.hide()
-            trackpadKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, self.trackpadWheelMode else { return event }
-                if !self.setTrackpadWheelMode(false) { NSSound.beep() }
-                return nil
-            }
-            if trackpadKeyMonitor == nil {
-                setTrackpadWheelMode(false)
-                return false
-            }
+    override func mouseMoved(with event: NSEvent) {
+        if mouseLockMode {
+            noteCaptureActivity()
+            moveMouseLock(by: event)
         } else {
-            guard CGAssociateMouseAndMouseCursorPosition(boolean_t(1)) == .success else {
-                NSLog("vPod: unable to release trackpad capture; press a key to retry")
+            if trackpadWheelMode {
+                if cursorCapturedExclusive && isRealMouseMove(event) {
+                    switchExclusiveTrackpadCaptureToSharedCursor()
+                }
+                if isRealMouseMove(event) { hostHasMouse = true }
+                noteCaptureActivity()
+                if pointerFrozenByTrackpad { unfreezePointerAfterTrackpad() }
+            }
+            super.mouseMoved(with: event)
+        }
+    }
+
+    /// Place the Mouse Lock virtual finger on the top of the wheel ring
+    /// (the Menu sector) and start its capacitive ring there.
+    func resetMouseLockFinger() {
+        mouseLockPoint = NSPoint(x: wheelCenter.x, y: wheelCenter.y + wheelRadius * 0.78)
+        trackpadRingActive = false
+        trackpadLastAngle = nil
+        trackpadAccum = 0
+        moveWheelFinger(to: wheelHit(at: mouseLockPoint))
+    }
+
+    /// Move the Mouse Lock virtual finger by the captured mouse's relative
+    /// motion (NSEvent deltas are device-space: positive deltaY is downward).
+    private func moveMouseLock(by event: NSEvent) {
+        mouseLockPoint.x += event.deltaX
+        mouseLockPoint.y -= event.deltaY
+        let box = wheelRect.insetBy(dx: 4, dy: 4)
+        mouseLockPoint.x = min(max(mouseLockPoint.x, box.minX), box.maxX)
+        mouseLockPoint.y = min(max(mouseLockPoint.y, box.minY), box.maxY)
+        moveWheelFinger(to: wheelHit(at: mouseLockPoint))
+        if wheelPressActive { highlightedSector = wheelPressCenter ? 0 : wheelPressSector }
+        if wheelPressActive && wheelPressCenter { centerPressed = trackpadFingerOnCenter }
+        bumpTrackpadOverlay()
+        markWheelDirty()
+    }
+
+    /// True when a click came from a trackpad finger rather than a mouse:
+    /// non-resting indirect touches are the primary signal, and macOS's
+    /// NSEventSubtypeTouch marks touch-generated mouse events as a fallback.
+    /// AppKit also gives direct-touch (touchscreen / Sidecar) emulated clicks
+    /// that subtype, so those are excluded while a direct touch is active.
+    func isTrackpadClick(_ event: NSEvent) -> Bool {
+        trackpadFingerCount > 0 || (event.subtype == .touch && !directTouchActive)
+    }
+
+    /// Capture the pointer for wheel input while the window is active; any
+    /// key releases it. `.trackpad` maps indirect touches onto the wheel;
+    /// `.mouse` (opt-in Mouse Lock) maps relative mouse motion onto a virtual
+    /// finger. Passing nil releases whichever capture is active.
+    @discardableResult
+    func setWheelCapture(_ mode: WheelCapture?) -> Bool {
+        let current: WheelCapture? = trackpadWheelMode ? .trackpad : (mouseLockMode ? .mouse : nil)
+        guard mode != current else { return true }
+        if let mode {
+            if current != nil, !releaseWheelCapture() { return false }
+            guard let window, captureWindowIsActive?(window) ?? window.isKeyWindow else {
+                NSLog("vPod: capture refused — window not key (app active=\(NSApp.isActive))")
                 return false
             }
-            if let monitor = trackpadKeyMonitor { NSEvent.removeMonitor(monitor) }
-            trackpadKeyMonitor = nil
-            if trackpadRingActive { bridge.wheelTouchUp() }
-            trackpadTouchID = nil
-            trackpadLastAngle = nil
-            trackpadAccum = 0
-            trackpadTouchMoved = false
-            trackpadRingActive = false
-            trackpadFingerOnCenter = false
-            trackpadFingerSector = 0
-            trackpadClickOnCenter = false
-            trackpadClickSector = 0
-            dragTouchAngle = nil
-            dragTouchRadius = nil
-            highlightedSector = 0
-            centerPressed = false
-            trackpadOverlayAlpha = 0
-            trackpadFadeGen &+= 1
-            trackpadWheelMode = false
-            if let cursor = trackpadOriginalCursor { CGWarpMouseCursorPosition(cursor) }
-            trackpadOriginalCursor = nil
-            NSCursor.unhide()
+            // A mouse seen now or at any earlier time keeps the cursor free;
+            // the probe can miss a mouse whose receiver or Bluetooth link is
+            // asleep. The reserved tap also never captures the cursor.
+            if probeMouse() { hostHasMouse = true }
+            let reservationCandidate: TrackpadReservation? = mode == .trackpad && reserveTrackpadEnabled
+                ? (makeReservation?() ?? (TrackpadReservation.isTrusted ? TrackpadReservation() : nil))
+                : nil
+            let reserved = reservationCandidate != nil
+            // Trackpad-only Macs capture the cursor (QEMU-style). With a mouse
+            // connected (or a reserved trackpad) the cursor stays visible and
+            // free for the desktop. Mouse Lock always captures.
+            let exclusive = mode == .mouse || (!reserved && hidesCursorForTrackpadCapture)
+            if exclusive {
+                guard let cursor = CGEvent(source: nil)?.location,
+                      let primaryScreen = NSScreen.screens.first else {
+                    NSLog("vPod: capture refused — no cursor or screen")
+                    return false
+                }
+                let point = window.convertPoint(toScreen: convert(wheelCenter, to: nil))
+                let target = CGPoint(x: point.x, y: primaryScreen.frame.maxY - point.y)
+                guard performPointerAction(.warp(target)) else {
+                    NSLog("vPod: capture refused — cursor warp failed")
+                    return false
+                }
+                guard performPointerAction(.associate(false)) else {
+                    _ = performPointerAction(.warp(cursor))
+                    NSLog("vPod: capture refused — cursor associate failed")
+                    return false
+                }
+                trackpadOriginalCursor = cursor
+                cursorCapturedExclusive = true
+            }
+            switch mode {
+            case .trackpad:
+                trackpadWheelMode = true
+            case .mouse:
+                mouseLockMode = true
+                resetMouseLockFinger()
+            }
+            if let candidate = reservationCandidate {
+                guard startReservedCapture(candidate) else {
+                    trackpadWheelMode = false
+                    if cursorCapturedExclusive {
+                        _ = performPointerAction(.associate(true))
+                        if let cursor = trackpadOriginalCursor { _ = performPointerAction(.warp(cursor)) }
+                        trackpadOriginalCursor = nil
+                        _ = performPointerAction(.unhide)
+                        cursorCapturedExclusive = false
+                    }
+                    NSLog("vPod: reserved trackpad capture refused — event tap unavailable")
+                    return false
+                }
+            }
+            window.makeFirstResponder(self)
+            if exclusive { _ = performPointerAction(.hide) }
+            if !reserved {
+                trackpadKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    guard let self, self.captureMode != nil else { return event }
+                    if !self.setWheelCapture(nil) { NSSound.beep() }
+                    return nil
+                }
+                if trackpadKeyMonitor == nil {
+                    setWheelCapture(nil)
+                    return false
+                }
+            }
+            if mode == .trackpad && !exclusive && !reserved {
+                // macOS attaches trackpad touches to the view under the pointer;
+                // this local monitor catches gesture events delivered to vPod
+                // even when the pointer has left the vPod window, and owns the
+                // wheel while the cursor is shared.
+                installSharedGestureMonitor()
+                if trackpadFingerCount > 0 { freezePointerForTrackpad() }
+            }
+            startCaptureIdleTimer()
+            bumpTrackpadOverlay()
+            onTrackpadWheelModeChanged?(true)
+            markSurfaceDirty()
+            return true
         }
-        onTrackpadWheelModeChanged?(trackpadWheelMode)
+        return releaseWheelCapture()
+    }
+
+    /// Active pointer capture, if any.
+    var captureMode: WheelCapture? {
+        trackpadWheelMode ? .trackpad : (mouseLockMode ? .mouse : nil)
+    }
+
+    /// Release capture when vPod stops being the active window: macOS delivers
+    /// trackpad touches to the active app, and a hidden cursor must never be
+    /// left stranded behind another app.
+    func handleFocusLoss() {
+        guard captureMode != nil, !reservedCaptureActive else { return }
+        _ = setWheelCapture(nil)
+    }
+
+    /// Remember input into vPod so the idle timer only releases a capture that
+    /// has had no trackpad and no mouse input for a while.
+    func noteCaptureActivity(now: Date = Date()) {
+        guard captureMode != nil else { return }
+        lastCaptureActivity = now
+    }
+
+    /// Release the capture once the idle window passes with no trackpad input
+    /// and no mouse input into vPod. Tests drive this with an explicit clock.
+    func checkCaptureIdle(now: Date = Date()) {
+        guard captureMode != nil, let last = lastCaptureActivity else { return }
+        if now.timeIntervalSince(last) >= captureIdleTimeout { _ = setWheelCapture(nil) }
+    }
+
+    private func startCaptureIdleTimer() {
+        lastCaptureActivity = Date()
+        captureIdleTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.checkCaptureIdle() }
+        timer.tolerance = 0.1
+        RunLoop.main.add(timer, forMode: .common)
+        captureIdleTimer = timer
+        pointerFreezeTimer?.invalidate()
+        let freezeTimer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.checkPointerFreezeIdle() }
+        freezeTimer.tolerance = 0.05
+        RunLoop.main.add(freezeTimer, forMode: .common)
+        pointerFreezeTimer = freezeTimer
+    }
+
+    private func stopCaptureIdleTimer() {
+        captureIdleTimer?.invalidate()
+        captureIdleTimer = nil
+        pointerFreezeTimer?.invalidate()
+        pointerFreezeTimer = nil
+        lastCaptureActivity = nil
+    }
+
+    /// Freeze the pointer while trackpad fingers are moving in shared capture:
+    /// the fingers turn the wheel instead of dragging the cursor. Each touch
+    /// refreshes the freeze and it lifts after `pointerFreezeIdleTimeout` so
+    /// resting fingers never hold the cursor away from the mouse. The cursor
+    /// is never hidden here.
+    private func freezePointerForTrackpad() {
+        guard trackpadWheelMode, !cursorCapturedExclusive, !reservedCaptureActive else { return }
+        lastTrackpadTouchTime = CACurrentMediaTime()
+        if !pointerFrozenByTrackpad {
+            guard performPointerAction(.associate(false)) else { return }
+            pointerFrozenByTrackpad = true
+        }
+    }
+
+    private func unfreezePointerAfterTrackpad() {
+        guard pointerFrozenByTrackpad else { return }
+        if performPointerAction(.associate(true)) { pointerFrozenByTrackpad = false }
+    }
+
+    /// Hand the pointer back to the mouse once trackpad fingers have been
+    /// still for `pointerFreezeIdleTimeout`. Tests drive this with an explicit
+    /// clock.
+    func checkPointerFreezeIdle(now: TimeInterval = CACurrentMediaTime()) {
+        guard pointerFrozenByTrackpad, !cursorCapturedExclusive else { return }
+        if now - lastTrackpadTouchTime >= pointerFreezeIdleTimeout {
+            unfreezePointerAfterTrackpad()
+        }
+    }
+
+    private func performPointerAction(_ action: PointerAction) -> Bool {
+        if let hook = pointerActionHook { return hook(action) }
+        switch action {
+        case .warp(let point):
+            return CGWarpMouseCursorPosition(point) == .success
+        case .associate(let connected):
+            return CGAssociateMouseAndMouseCursorPosition(boolean_t(connected ? 1 : 0)) == .success
+        case .hide:
+            NSCursor.hide()
+            return true
+        case .unhide:
+            NSCursor.unhide()
+            return true
+        }
+    }
+
+    @discardableResult
+    private func releaseWheelCapture() -> Bool {
+        cancelTrackpadInput()
+        cancelWheelPress()
+        directTouchRecognizer?.cancelGesture()
+        reservation?.stop()
+        reservation = nil
+        reservedCaptureActive = false
+        if cursorCapturedExclusive || pointerFrozenByTrackpad {
+            guard performPointerAction(.associate(true)) else {
+                NSLog("vPod: unable to release wheel capture; press a key to retry")
+                return false
+            }
+            pointerFrozenByTrackpad = false
+        }
+        if let monitor = trackpadKeyMonitor { NSEvent.removeMonitor(monitor) }
+        trackpadKeyMonitor = nil
+        if let monitor = sharedGestureMonitor { NSEvent.removeMonitor(monitor) }
+        sharedGestureMonitor = nil
+        stopCaptureIdleTimer()
+        mouseLockMode = false
+        dragTouchAngle = nil
+        dragTouchRadius = nil
+        highlightedSector = 0
+        centerPressed = false
+        trackpadOverlayAlpha = 0
+        trackpadFadeGen &+= 1
+        trackpadWheelMode = false
+        if cursorCapturedExclusive {
+            if let cursor = trackpadOriginalCursor { _ = performPointerAction(.warp(cursor)) }
+            trackpadOriginalCursor = nil
+            _ = performPointerAction(.unhide)
+            cursorCapturedExclusive = false
+        }
+        onTrackpadWheelModeChanged?(false)
         markSurfaceDirty()
         return true
+    }
+
+    /// Manual toggle (Device menu / Cmd+T): enter Trackpad Wheel Mode now, or
+    /// release whichever capture is active.
+    @discardableResult
+    func setTrackpadWheelMode(_ enabled: Bool) -> Bool {
+        if enabled { return setWheelCapture(.trackpad) }
+        return captureMode == nil ? true : releaseWheelCapture()
     }
 
     private func bumpTrackpadOverlay() {
@@ -845,6 +1843,27 @@ final class IPodHardwareView: NSView {
         let sector: Int
     }
 
+    /// Rectangular Select hit zone (the drawn center button stays a circle).
+    /// Area 4 * 31 * 42.5 = 5270 vs the 40 pt circle's 5026 (+4.8%): slightly
+    /// taller so a finger aiming Select that lands low presses Select instead
+    /// of Play/Pause, and narrower at the sides so sideways drift does not add
+    /// accidental Select presses.
+    private func isSelectZone(_ q: NSPoint) -> Bool {
+        abs(q.x - wheelCenter.x) <= Self.selectHalfWidth &&
+            abs(q.y - wheelCenter.y) <= Self.selectHalfHeight
+    }
+
+    /// Wheel button under a point in view coordinates.
+    private func wheelHit(at q: NSPoint) -> TrackpadWheelHit {
+        let dx = q.x - wheelCenter.x
+        let dy = q.y - wheelCenter.y
+        let d = hypot(dx, dy)
+        let a = atan2(dy, dx)
+        let onCenter = isSelectZone(q)
+        return TrackpadWheelHit(angle: a, radius: d, onCenter: onCenter,
+                                sector: onCenter ? 0 : sector(q))
+    }
+
     /// Map the physical trackpad onto the on-screen Click Wheel. The virtual
     /// wheel is centered on the trackpad and fills its short side, so a finger
     /// left of center lands on Previous, top on Menu, right on Next, bottom on
@@ -858,80 +1877,35 @@ final class IPodHardwareView: NSView {
         let v = (p.y - 0.5) * dh
         let halfMin = min(dw, dh) * 0.49
         let scale = wheelRadius / max(halfMin, 0.001)
-        let q = NSPoint(x: wheelCenter.x + u * scale, y: wheelCenter.y + v * scale)
-        let dx = q.x - wheelCenter.x
-        let dy = q.y - wheelCenter.y
-        let d = hypot(dx, dy)
-        let a = atan2(dy, dx)
-        let onCenter = d <= centerRadius
-        return TrackpadWheelHit(angle: a, radius: d, onCenter: onCenter,
-                                sector: onCenter ? 0 : sector(q))
+        return wheelHit(at: NSPoint(x: wheelCenter.x + u * scale, y: wheelCenter.y + v * scale))
     }
 
-    override func touchesBegan(with event: NSEvent) {
-        guard trackpadWheelMode else { super.touchesBegan(with: event); return }
-        let touching = event.touches(matching: .touching, in: self)
-        guard trackpadTouchID == nil, touching.count <= 1,
-              let t = event.touches(matching: .began, in: self).first ?? touching.first,
-              let identity = t.identity as? AnyHashable else { return }
-        let hit = trackpadWheelHit(for: t)
-        trackpadTouchID = identity
-        trackpadLastAngle = hit.angle
-        trackpadAccum = 0
-        trackpadTouchStart = CACurrentMediaTime()
-        trackpadTouchMoved = false
-        trackpadFingerOnCenter = hit.onCenter
-        trackpadFingerSector = hit.sector
+    /// Move the captured wheel finger to `hit`: start or turn the capacitive
+    /// ring, or lift it over the center button. Shared by Trackpad Wheel Mode
+    /// and the Mouse Lock virtual finger. With `keepScrollingThroughCenter`, an
+    /// active scroll gesture keeps turning while the finger crosses the center
+    /// zone, so a tight circular motion never stops at the Select button.
+    private func moveWheelFinger(to hit: TrackpadWheelHit, keepScrollingThroughCenter: Bool = false) {
+        let onCenter = hit.onCenter && !(keepScrollingThroughCenter && trackpadRingActive)
+        trackpadFingerOnCenter = onCenter
+        trackpadFingerSector = onCenter ? 0 : (hit.onCenter ? sector(forAngle: hit.angle) : hit.sector)
         dragTouchAngle = hit.angle
         dragTouchRadius = hit.radius
-        highlightedSector = hit.sector
-        if hit.onCenter {
-            trackpadRingActive = false
-        } else {
-            trackpadVirtualPos = padPosition(forAngle: hit.angle)
-            trackpadRingActive = true
-            bridge.wheelTouchAt(trackpadVirtualPos)
-        }
-        bumpTrackpadOverlay()
-        markSurfaceDirty()
-    }
-
-    override func touchesMoved(with event: NSEvent) {
-        guard trackpadWheelMode else { super.touchesMoved(with: event); return }
-        if event.touches(matching: .touching, in: self).count > 1 {
-            trackpadLastAngle = nil
-            return
-        }
-        guard let identity = trackpadTouchID,
-              let t = event.touches(matching: .moved, in: self).first(where: {
-                  ($0.identity as? AnyHashable) == identity
-              }) else { return }
-        let hit = trackpadWheelHit(for: t)
-        trackpadFingerOnCenter = hit.onCenter
-        trackpadFingerSector = hit.sector
-        dragTouchAngle = hit.angle
-        dragTouchRadius = hit.radius
-        if hit.onCenter {
+        if onCenter {
             if trackpadRingActive {
                 bridge.wheelTouchUp()
                 trackpadRingActive = false
             }
-            highlightedSector = 0
             trackpadLastAngle = hit.angle
             trackpadAccum = 0
-            bumpTrackpadOverlay()
-            markSurfaceDirty()
             return
         }
-        highlightedSector = hit.sector
         if !trackpadRingActive {
             trackpadRingActive = true
-            trackpadVirtualPos = padPosition(forAngle: hit.angle)
-            bridge.wheelTouchAt(trackpadVirtualPos)
+            trackpadVirtualPos = raw96(forAngle: hit.angle)
+            bridge.wheelTouchAt(wirePos(forRaw96: trackpadVirtualPos))
             trackpadLastAngle = hit.angle
             trackpadAccum = 0
-            bumpTrackpadOverlay()
-            markSurfaceDirty()
             return
         }
         guard let last = trackpadLastAngle else {
@@ -942,65 +1916,364 @@ final class IPodHardwareView: NSView {
         if abs(delta) < .pi / 2 {
             trackpadAccum += delta * 180 / .pi
         }
-        let stepDeg: CGFloat = 12.0
+        let stepDeg: CGFloat = 3.75
         var emitted = 0
-        while abs(trackpadAccum) >= stepDeg && emitted < 6 {
+        while abs(trackpadAccum) >= stepDeg && emitted < 24 {
             let dir: Int = trackpadAccum > 0 ? 1 : -1
             trackpadAccum -= CGFloat(dir) * stepDeg
-            trackpadVirtualPos = ((trackpadVirtualPos + dir * 10) % 120 + 120) % 120
-            bridge.wheelTouchAt(trackpadVirtualPos)
-            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            trackpadVirtualPos = ((trackpadVirtualPos + dir) % 96 + 96) % 96
+            bridge.wheelTouchAt(wirePos(forRaw96: trackpadVirtualPos))
             trackpadTouchMoved = true
             emitted += 1
         }
         trackpadLastAngle = hit.angle
+    }
+
+    /// Count non-resting indirect fingers so a click can be told apart from a
+    /// mouse click even before Trackpad Wheel Mode is entered.
+    private func trackIndirectFingers(_ frame: IndirectTouches) {
+        trackpadFingerCount = frame.touching.filter { $0.type == .indirect && !$0.isResting }.count
+    }
+
+    private func indirectTouches(from event: NSEvent) -> IndirectTouches {
+        IndirectTouches(
+            touching: Array(event.touches(matching: .touching, in: self)),
+            began: Array(event.touches(matching: .began, in: self)),
+            moved: Array(event.touches(matching: .moved, in: self)),
+            ended: Array(event.touches(matching: .ended, in: self)),
+            cancelled: Array(event.touches(matching: .cancelled, in: self)))
+    }
+
+    /// Freeze the pointer while fingers are down in shared capture, and
+    /// re-associate it as soon as the trackpad is let go. The reserved tap
+    /// already swallows the trackpad's pointer events, so it never freezes.
+    private func updateTrackpadPointerFreeze(_ frame: IndirectTouches) {
+        guard trackpadWheelMode, !cursorCapturedExclusive, !reservedCaptureActive else { return }
+        if frame.touching.contains(where: { !$0.isResting }) {
+            freezePointerForTrackpad()
+        } else {
+            unfreezePointerAfterTrackpad()
+        }
+    }
+
+    /// Feed a trackpad gesture event into the wheel while the cursor is shared.
+    /// The local `.gesture` monitor (or the reservation tap in the background)
+    /// calls this for every gesture event routed to vPod. Returns true when
+    /// the event was swallowed.
+    @discardableResult
+    func handleSharedGestureEvent(_ event: NSEvent) -> Bool {
+        guard trackpadWheelMode, !cursorCapturedExclusive else { return false }
+        let all = event.touches(matching: .any, in: nil).filter { $0.type == .indirect }
+        guard !all.isEmpty else { return false }
+        let frame = IndirectTouches(all: Array(all))
+        trackIndirectFingers(frame)
+        reservation?.fingersDown = !frame.touching.isEmpty
+        noteCaptureActivity()
+        updateTrackpadPointerFreeze(frame)
+        if !frame.cancelled.isEmpty {
+            handleTouchesCancelled(frame)
+        } else {
+            if !frame.began.isEmpty { handleTouchesBegan(frame) }
+            if !frame.moved.isEmpty { handleTouchesMoved(frame) }
+            if !frame.ended.isEmpty { handleTouchesEnded(frame) }
+        }
         bumpTrackpadOverlay()
+        markWheelDirty()
+        return true
+    }
+
+    /// Trackpad click and drag events forwarded from the reservation tap while
+    /// another app is focused. Mirrors the view's trackpad press branches.
+    func handleReservedTrackpadMouse(_ event: NSEvent) {
+        guard trackpadWheelMode, reservedCaptureActive else { return }
+        noteCaptureActivity()
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown:
+            trackpadClickDown()
+        case .leftMouseUp, .rightMouseUp:
+            trackpadClickUp()
+        default:
+            break
+        }
+    }
+
+    /// Esc pressed while the trackpad is reserved (other apps keep the keys).
+    func handleReservedEscape() {
+        guard reservedCaptureActive else { return }
+        _ = setWheelCapture(nil)
+    }
+
+    /// The latched ring finger: keeps turning the capacitive ring even when it
+    /// drifts into the Select zone, until it lifts. Emits wheel positions only
+    /// while the guest's piezo clicker is on; with it off the finger stays
+    /// latched and silent, and scrolling resumes on the next move once it is on.
+    private func moveRingFinger(to hit: TrackpadWheelHit) {
+        dragTouchAngle = hit.angle
+        dragTouchRadius = hit.radius
+        if !bridge.piezoClickerOn {
+            if trackpadRingActive {
+                bridge.wheelTouchUp()
+                trackpadRingActive = false
+            }
+            trackpadLastAngle = hit.angle
+            trackpadAccum = 0
+            return
+        }
+        let sector = hit.onCenter ? sector(forAngle: hit.angle) : hit.sector
+        if sector != trackpadRingSector {
+            trackpadRingSector = sector
+            if trackpadClickActive { syncTrackpadClickButtons() }
+        }
+        if !trackpadRingActive {
+            trackpadRingActive = true
+            trackpadVirtualPos = raw96(forAngle: hit.angle)
+            bridge.wheelTouchAt(wirePos(forRaw96: trackpadVirtualPos))
+            trackpadLastAngle = hit.angle
+            trackpadAccum = 0
+            return
+        }
+        guard let last = trackpadLastAngle else {
+            trackpadLastAngle = hit.angle
+            return
+        }
+        let delta = normalize(last - hit.angle)
+        if abs(delta) < .pi / 2 {
+            trackpadAccum += delta * 180 / .pi
+        }
+        let stepDeg: CGFloat = 3.75
+        var emitted = 0
+        while abs(trackpadAccum) >= stepDeg && emitted < 24 {
+            let dir: Int = trackpadAccum > 0 ? 1 : -1
+            trackpadAccum -= CGFloat(dir) * stepDeg
+            trackpadVirtualPos = ((trackpadVirtualPos + dir) % 96 + 96) % 96
+            bridge.wheelTouchAt(wirePos(forRaw96: trackpadVirtualPos))
+            trackpadTouchMoved = true
+            emitted += 1
+        }
+        trackpadLastAngle = hit.angle
+    }
+
+    /// A lone finger that landed on Select (button role) and then slid out to
+    /// the ring becomes the ring finger, so it scrolls and stays latched.
+    private func promoteToRing(_ identity: AnyHashable, hit: TrackpadWheelHit) {
+        trackpadRoles[identity] = .ring
+        trackpadRingFinger = identity
+        trackpadRingSector = hit.sector
+        trackpadLastAngle = hit.angle
+        trackpadAccum = 0
+        dragTouchAngle = hit.angle
+        dragTouchRadius = hit.radius
+        if bridge.piezoClickerOn && !trackpadRingActive {
+            trackpadVirtualPos = raw96(forAngle: hit.angle)
+            bridge.wheelTouchAt(wirePos(forRaw96: trackpadVirtualPos))
+            trackpadRingActive = true
+        }
+        if trackpadClickActive { syncTrackpadClickButtons() }
+    }
+
+    /// One finger lifted or cancelled. A quick tap with no movement on Select
+    /// (no ring finger down, no click held) still sends Select; held buttons
+    /// for this finger are released while buttons other fingers still press
+    /// stay held.
+    private func trackpadFingerUp(_ identity: AnyHashable, cancelled: Bool) {
+        guard let role = trackpadRoles[identity] else { return }
+        let hit = trackpadFingerHits[identity]
+        let wasPrimary = trackpadTouchID == identity
+        let wasRing = trackpadRingFinger == identity
+        let tap = !cancelled && wasPrimary && role == .button && !trackpadTouchMoved &&
+            CACurrentMediaTime() - trackpadTouchStart < 0.30 &&
+            (hit?.onCenter ?? false) && trackpadRingFinger == nil
+        trackpadRoles[identity] = nil
+        trackpadFingerHits[identity] = nil
+        trackpadOrder.removeAll { $0 == identity }
+        if wasRing {
+            trackpadRingFinger = nil
+            trackpadRingSector = 0
+            if trackpadRingActive {
+                bridge.wheelTouchUp()
+                trackpadRingActive = false
+            }
+            trackpadLastAngle = nil
+            trackpadAccum = 0
+        }
+        if wasPrimary {
+            trackpadTouchID = trackpadOrder.first
+            trackpadTouchStart = 0 // a finger that was already down is not a tap
+        }
+        syncTrackpadClickButtons()
+        if trackpadOrder.isEmpty {
+            trackpadClickUp()
+            trackpadTouchMoved = false
+            trackpadFingerOnCenter = false
+            trackpadFingerSector = 0
+            dragTouchAngle = nil
+            dragTouchRadius = nil
+        }
+        if cancelled { cancelWheelPress() }
+        if tap {
+            bridge.press("\n", releaseDelay: 0.055)
+        }
+        syncTrackpadHighlight()
         markSurfaceDirty()
     }
 
-    private func endTrackpadTouch(_ event: NSEvent, phase: NSTouch.Phase) {
-        guard let identity = trackpadTouchID,
-              event.touches(matching: phase, in: self).contains(where: {
-                  ($0.identity as? AnyHashable) == identity
-              }) else { return }
-        let tap = phase == .ended && !trackpadTouchMoved &&
-            CACurrentMediaTime() - trackpadTouchStart < 0.30 && trackpadFingerOnCenter
-        if trackpadRingActive {
-            bridge.wheelTouchUp()
-            trackpadRingActive = false
+    /// Install the reservation event tap. Returns false when macOS refuses it.
+    private func startReservedCapture(_ r: TrackpadReservation) -> Bool {
+        r.onGesture = { [weak self] event in _ = self?.handleSharedGestureEvent(event) }
+        r.onTrackpadMouse = { [weak self] event in self?.handleReservedTrackpadMouse(event) }
+        r.onEscape = { [weak self] in self?.handleReservedEscape() }
+        guard r.start() else { return false }
+        reservation = r
+        reservedCaptureActive = true
+        return true
+    }
+
+    private func trackpadIdentity(_ t: NSTouch) -> AnyHashable? {
+        t.identity as? AnyHashable
+    }
+
+    /// Every new finger becomes a role: the first finger of a gesture that
+    /// lands on the ring is the ring finger (latched until it lifts); every
+    /// other finger is a button finger that presses the button under it while
+    /// a click is held. A finger landing while a click is already held adds
+    /// its button to the chord.
+    private func handleTouchesBegan(_ frame: IndirectTouches) {
+        let candidates = frame.began.isEmpty ? frame.touching : frame.began + frame.touching
+        for t in candidates {
+            guard let identity = trackpadIdentity(t), trackpadRoles[identity] == nil else { continue }
+            let hit = trackpadWheelHit(for: t)
+            trackpadFingerHits[identity] = hit
+            trackpadOrder.append(identity)
+            if trackpadOrder.count == 1, frame.touching.count <= 1,
+               !hit.onCenter, trackpadRingFinger == nil {
+                trackpadRoles[identity] = .ring
+                trackpadRingFinger = identity
+                trackpadRingSector = hit.sector
+                trackpadTouchID = identity
+                trackpadTouchStart = CACurrentMediaTime()
+                trackpadTouchMoved = false
+                trackpadLastAngle = hit.angle
+                trackpadAccum = 0
+                dragTouchAngle = hit.angle
+                dragTouchRadius = hit.radius
+                if bridge.piezoClickerOn && !trackpadRingActive {
+                    trackpadVirtualPos = raw96(forAngle: hit.angle)
+                    bridge.wheelTouchAt(wirePos(forRaw96: trackpadVirtualPos))
+                    trackpadRingActive = true
+                }
+            } else {
+                trackpadRoles[identity] = .button
+                if trackpadTouchID == nil {
+                    trackpadTouchID = identity
+                    trackpadTouchStart = CACurrentMediaTime()
+                    trackpadTouchMoved = false
+                }
+                trackpadFingerOnCenter = hit.onCenter
+                trackpadFingerSector = hit.onCenter ? 0 : hit.sector
+            }
         }
-        trackpadTouchID = nil
-        trackpadLastAngle = nil
-        trackpadAccum = 0
-        trackpadTouchMoved = false
-        trackpadFingerOnCenter = false
-        trackpadFingerSector = 0
-        dragTouchAngle = nil
-        dragTouchRadius = nil
-        if trackpadClickOnCenter { centerPressed = false }
-        trackpadClickOnCenter = false
-        trackpadClickSector = 0
-        highlightedSector = 0
-        if tap {
-            NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
-            bridge.press("\n", releaseDelay: 0.055)
+        if trackpadTouchID == nil, let first = trackpadOrder.first {
+            trackpadTouchID = first
+            trackpadTouchStart = 0
         }
-        markSurfaceDirty()
+        if trackpadClickActive { syncTrackpadClickButtons() }
+        bumpTrackpadOverlay()
+        markWheelDirty()
+    }
+
+    private func handleTouchesMoved(_ frame: IndirectTouches) {
+        var changed = false
+        for t in frame.moved {
+            guard let identity = trackpadIdentity(t), let role = trackpadRoles[identity] else { continue }
+            let hit = trackpadWheelHit(for: t)
+            trackpadFingerHits[identity] = hit
+            if identity == trackpadRingFinger {
+                moveRingFinger(to: hit)
+            } else {
+                trackpadFingerOnCenter = hit.onCenter
+                trackpadFingerSector = hit.onCenter ? 0 : hit.sector
+                if role == .button, !hit.onCenter, trackpadOrder.count == 1,
+                   trackpadRingFinger == nil {
+                    promoteToRing(identity, hit: hit)
+                } else if trackpadClickActive {
+                    syncTrackpadClickButtons()
+                }
+            }
+            changed = true
+        }
+        if changed {
+            bumpTrackpadOverlay()
+            markWheelDirty()
+        }
+    }
+
+    private func handleTouchesEnded(_ frame: IndirectTouches) {
+        for t in frame.ended {
+            guard let identity = trackpadIdentity(t) else { continue }
+            trackpadFingerHits[identity] = trackpadWheelHit(for: t)
+            trackpadFingerUp(identity, cancelled: false)
+        }
+        for identity in trackpadOrder where !frame.touching.contains(where: { trackpadIdentity($0) == identity }) {
+            trackpadFingerUp(identity, cancelled: false)
+        }
+    }
+
+    private func handleTouchesCancelled(_ frame: IndirectTouches) {
+        cancelTrackpadInput()
+        cancelWheelPress()
+    }
+
+    override func touchesBegan(with event: NSEvent) {
+        let frame = indirectTouches(from: event)
+        trackIndirectFingers(frame)
+        guard trackpadWheelMode else { super.touchesBegan(with: event); return }
+        noteCaptureActivity()
+        updateTrackpadPointerFreeze(frame)
+        handleTouchesBegan(frame)
+    }
+
+    override func touchesMoved(with event: NSEvent) {
+        let frame = indirectTouches(from: event)
+        trackIndirectFingers(frame)
+        guard trackpadWheelMode else { super.touchesMoved(with: event); return }
+        noteCaptureActivity()
+        updateTrackpadPointerFreeze(frame)
+        handleTouchesMoved(frame)
     }
 
     override func touchesEnded(with event: NSEvent) {
-        if trackpadWheelMode { endTrackpadTouch(event, phase: .ended) }
+        let frame = indirectTouches(from: event)
+        trackIndirectFingers(frame)
+        if trackpadWheelMode {
+            noteCaptureActivity()
+            updateTrackpadPointerFreeze(frame)
+            handleTouchesEnded(frame)
+        }
         else { super.touchesEnded(with: event) }
     }
 
     override func touchesCancelled(with event: NSEvent) {
-        if trackpadWheelMode { endTrackpadTouch(event, phase: .cancelled) }
+        let frame = indirectTouches(from: event)
+        trackIndirectFingers(frame)
+        if trackpadWheelMode {
+            updateTrackpadPointerFreeze(frame)
+            handleTouchesCancelled(frame)
+        }
         else { super.touchesCancelled(with: event) }
     }
 
     override func scrollWheel(with event: NSEvent) {
-        // Touches already drive the wheel in exclusive mode.
-        guard !trackpadWheelMode else { return }
+        // Touches already drive the wheel in exclusive mode; drop AppKit's
+        // emulated scroll copies of a direct touch.
+        guard !directTouchActive else { return }
+        if trackpadWheelMode {
+            noteCaptureActivity()
+            // Trackpad two-finger scrolls belong to the wheel gesture stream;
+            // a mouse wheel still scrolls while the trackpad is captured.
+            if hidesCursorForTrackpadCapture || trackpadFingerCount > 0 { return }
+            // Guest Clicker off: no trackpad capacitive scrolling input at all.
+            if !bridge.piezoClickerOn && event.hasPreciseScrollingDeltas { return }
+        }
         let delta = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
             ? event.scrollingDeltaY
             : event.scrollingDeltaX
@@ -1016,8 +2289,8 @@ final class IPodHardwareView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if trackpadWheelMode {
-            setTrackpadWheelMode(false)
+        if captureMode != nil {
+            setWheelCapture(nil)
             return
         }
         if event.modifierFlags.contains(.option),
@@ -1058,84 +2331,11 @@ final class IPodHardwareView: NSView {
 
     /// Render the iPod Classic Liquid Glass shell, crisp display bezel, and Click Wheel.
     fileprivate func drawHardware(in ctx: CGContext) {
-        let bodyRect = bounds
-        let bodyPath = CGPath(roundedRect: bodyRect, cornerWidth: chassisCorner, cornerHeight: chassisCorner, transform: nil)
-        let isDark = (finish == .liquidBlack) || isDarkAppearance
+        let isDark = isDarkAppearance
 
-        // 1. Translucent Liquid Glass or Anodized metal surface tint. Both
-        // liquid finishes follow the window appearance: light glass in Light
-        // Mode, dark glass in Dark Mode, with a subtle finish tint.
-        ctx.saveGState()
-        ctx.addPath(bodyPath)
-        ctx.clip()
-        let bodyColors: [CGColor]
-        switch finish {
-        case .liquidSilver:
-            bodyColors = isDark ? [
-                NSColor(calibratedWhite: 0.40, alpha: 0.08).cgColor,
-                NSColor(calibratedWhite: 0.25, alpha: 0.05).cgColor,
-                NSColor(calibratedWhite: 0.15, alpha: 0.02).cgColor,
-            ] : [
-                NSColor(calibratedWhite: 0.99, alpha: 0.11).cgColor,
-                NSColor(calibratedWhite: 0.92, alpha: 0.045).cgColor,
-                NSColor(calibratedWhite: 0.85, alpha: 0.015).cgColor,
-            ]
-        case .liquidBlack:
-            bodyColors = isDark ? [
-                NSColor(calibratedRed: 0.12, green: 0.13, blue: 0.15, alpha: 0.17).cgColor,
-                NSColor(calibratedRed: 0.07, green: 0.08, blue: 0.10, alpha: 0.10).cgColor,
-                NSColor(calibratedRed: 0.04, green: 0.05, blue: 0.06, alpha: 0.05).cgColor,
-            ] : [
-                NSColor(calibratedWhite: 0.93, alpha: 0.10).cgColor,
-                NSColor(calibratedWhite: 0.87, alpha: 0.05).cgColor,
-                NSColor(calibratedWhite: 0.82, alpha: 0.02).cgColor,
-            ]
-        case .anodizedSilver:
-            bodyColors = isDark ? [
-                NSColor(calibratedWhite: 0.35, alpha: 1.0).cgColor,
-                NSColor(calibratedWhite: 0.25, alpha: 1.0).cgColor,
-                NSColor(calibratedWhite: 0.19, alpha: 1.0).cgColor,
-            ] : [
-                NSColor(calibratedWhite: 0.96, alpha: 1.0).cgColor,
-                NSColor(calibratedWhite: 0.87, alpha: 1.0).cgColor,
-                NSColor(calibratedWhite: 0.78, alpha: 1.0).cgColor,
-            ]
-        }
-        let bodyGrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                  colors: bodyColors as CFArray,
-                                  locations: [0.0, 0.52, 1.0])!
-        ctx.drawLinearGradient(bodyGrad,
-                               start: CGPoint(x: bodyRect.minX, y: bodyRect.maxY),
-                               end: CGPoint(x: bodyRect.maxX, y: bodyRect.minY),
-                               options: [])
-
-        // Subtle diagonal Liquid Glass specular sheen across top chamfer.
-        let topSheen = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                  colors: [
-                                      NSColor(white: 1.0, alpha: isDark ? 0.14 : 0.38).cgColor,
-                                      NSColor(white: 1.0, alpha: 0.0).cgColor,
-                                  ] as CFArray,
-                                  locations: [0.0, 1.0])!
-        ctx.drawLinearGradient(topSheen,
-                               start: CGPoint(x: bodyRect.midX, y: bodyRect.maxY),
-                               end: CGPoint(x: bodyRect.midX, y: bodyRect.maxY - 120),
-                               options: [])
-        ctx.restoreGState()
-
-        // Outer glass rim + machined inner highlight bevel.
-        ctx.addPath(bodyPath)
-        ctx.setStrokeColor(NSColor(white: isDark ? 0.58 : 1.0, alpha: isDark ? 0.36 : 0.62).cgColor)
-        ctx.setLineWidth(1.2)
-        ctx.strokePath()
-
-        let innerRim = CGPath(roundedRect: bodyRect.insetBy(dx: 1.6, dy: 1.6),
-                              cornerWidth: chassisCorner - 1.6, cornerHeight: chassisCorner - 1.6, transform: nil)
-        ctx.addPath(innerRim)
-        ctx.setStrokeColor(NSColor(white: 1.0, alpha: isDark ? 0.24 : 0.78).cgColor)
-        ctx.setLineWidth(1.0)
-        ctx.strokePath()
-
-        // 2. Recessed Obsidian Display Bezel (concentric radii: 11 pt outer, 4 pt inner).
+        // Recessed Obsidian Display Bezel (concentric radii: 11 pt outer, 4 pt
+        // inner) — a drawn hardware element around the display only; the
+        // window material around it stays untouched.
         let bezelRect = screenRect.insetBy(dx: -7, dy: -7)
         let bezelPath = CGPath(roundedRect: bezelRect, cornerWidth: 11, cornerHeight: 11, transform: nil)
         let lcdClip = CGPath(roundedRect: screenRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
@@ -1173,10 +2373,9 @@ final class IPodHardwareView: NSView {
         }
         ctx.restoreGState()
 
-        // 3. Tactile Click Wheel: true annulus (outer ring minus center Select
-        // cutout). The ring carries a subtle frosted glass tint while the center
-        // OK/Select cutout stays 100% transparent, revealing the chassis Liquid
-        // Glass material straight through it.
+        // Tactile Click Wheel: an input surface on the window material, not a
+        // painted ring. Only hairline rims, glyphs and press tints are drawn;
+        // the material shows through everywhere else.
         let outerRect = wheelRect
         let centerRect = NSRect(x: wheelCenter.x - centerRadius, y: wheelCenter.y - centerRadius,
                                 width: centerRadius * 2, height: centerRadius * 2)
@@ -1184,19 +2383,12 @@ final class IPodHardwareView: NSView {
         annulusPath.addEllipse(in: outerRect)
         annulusPath.addEllipse(in: centerRect)
 
-        ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: 10,
-                      color: NSColor(white: 0, alpha: isDark ? 0.38 : 0.14).cgColor)
-        ctx.addPath(annulusPath)
-        ctx.setFillColor((isDark ? NSColor(calibratedWhite: 0.22, alpha: 0.22)
-                                 : NSColor(calibratedWhite: 0.98, alpha: 0.30)).cgColor)
-        ctx.fillPath(using: .evenOdd)
-        ctx.restoreGState()
-
         // Active sector press tint (clipped strictly to the outer ring annulus).
-        if highlightedSector != 0 {
+        var tintedSectors = Set(trackpadPressed.keys)
+        if highlightedSector != 0 { tintedSectors.insert(highlightedSector) }
+        for tinted in tintedSectors.sorted() where tinted != 0 {
             let angles: (CGFloat, CGFloat)
-            switch highlightedSector {
+            switch tinted {
             case 1: angles = (45, 135)
             case 2: angles = (-45, 45)
             case 3: angles = (-135, -45)
@@ -1215,8 +2407,8 @@ final class IPodHardwareView: NSView {
             ctx.restoreGState()
         }
 
-        // Subtle translucent ~3 s floating virtual scrollwheel cue while in Trackpad Wheel Mode.
-        if trackpadWheelMode && trackpadOverlayAlpha > 0.01 {
+        // Subtle translucent ~3 s floating virtual scrollwheel cue while captured.
+        if captureMode != nil && trackpadOverlayAlpha > 0.01 {
             let cueR: CGFloat = wheelRadius + 7
             let cueRect = NSRect(x: wheelCenter.x - cueR, y: wheelCenter.y - cueR,
                                  width: cueR * 2, height: cueR * 2)
@@ -1285,10 +2477,13 @@ final class IPodHardwareView: NSView {
         let subline: String
         if bridge.isDriveMounted {
             headline = "vPod Drive Mounted in Finder"
-            subline = "Drag music, videos, or photos into /Volumes/VPOD.\nClick here or use the Drive button to unmount & resume."
+            subline = "Drag songs, videos, or photos into /Volumes/VPOD.\nClick here or use the Drive button to unmount & resume."
         } else if bridge.isPoweredOff {
             headline = "Powered Off"
             subline = "Click the center button or screen to power on."
+        } else if !bridge.isRunning && bridge.restartNoticeState == .restarting {
+            headline = "Restarting iPod…"
+            subline = "vPod comes back on its own — your music and settings are kept."
         } else {
             headline = statusText
             subline = "\(bridge.activeSystem.displayName) · \(bridge.emulationMode.displayName) mode"

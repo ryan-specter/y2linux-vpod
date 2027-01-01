@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""vpod-media-ctl: read-only Now Playing metadata for the macOS host.
+
+Reads the drive's own library database (iPod_Control/iTunes/iTunesDB) and
+artwork (iPod_Control/Artwork/ArtworkDB + F<fmt>_N.ithmb) to answer what the
+guest is playing. Never writes to the drive, never touches the guest.
+
+  vpod-media-ctl track <drive> <volume-path>
+  vpod-media-ctl nowplaying <runner-tmp> <drive> [--artwork-out PATH]
+
+<volume-path> is the runner's nowplaying path ("iPod_Control/Music/F08/x.mp3").
+Output is one JSON object: ok, title, artist, album, genre, duration_ms,
+track_path, artwork (PNG path or ""), artwork_id. See docs/MEDIA-INTEGRATION.md.
+"""
+import json
+import os
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+AUDIO_META_KINDS = {1: "title", 3: "album", 4: "artist", 5: "genre", 2: "location"}
+
+
+def u32(b, o):
+    return struct.unpack_from("<I", b, o)[0]
+
+
+def mhod_string(rec):
+    """One mhod string record: (kind, text) or None."""
+    if len(rec) < 0x28 or rec[:4] != b"mhod":
+        return None
+    kind = u32(rec, 0x0c)
+    n, enc = struct.unpack_from("<II", rec, 0x1c)
+    if n > len(rec) - 0x28:
+        return None
+    raw = rec[0x28:0x28 + n]
+    try:
+        text = raw.decode("utf-8" if enc == 2 else "utf-16le", "replace")
+    except Exception:
+        return None
+    return kind, text.rstrip("\x00")
+
+
+def parse_itunesdb(db):
+    """Tracks from the mhsd type 1 dataset: list of dicts with the raw fields."""
+    if len(db) < 0x68 or db[:4] != b"mhbd":
+        return []
+    total = u32(db, 8)
+    if total > len(db) or total < u32(db, 4):
+        total = len(db)
+    tracks = []
+    o = u32(db, 4)
+    while o + 12 <= total:
+        if db[o:o + 4] != b"mhsd":
+            break
+        hdr, ln, kind = u32(db, o + 4), u32(db, o + 8), u32(db, o + 12)
+        if ln < hdr or o + ln > total:
+            break
+        if kind == 1:
+            p = o + hdr
+            if db[p:p + 4] == b"mhlt" and p + 12 <= o + ln:
+                count = u32(db, p + 8)
+                p += u32(db, p + 4)
+                end = o + ln
+                while count > 0 and p + 12 <= end:
+                    if db[p:p + 4] != b"mhit":
+                        break
+                    mhdr, mlen = u32(db, p + 4), u32(db, p + 8)
+                    if mlen < 12 or p + mlen > end:
+                        break
+                    rec = db[p:p + mlen]
+                    t = {
+                        "title": "", "artist": "", "album": "", "genre": "",
+                        "location": "", "duration_ms": 0, "track_number": 0,
+                        "dbid": 0, "artwork_id": 0, "media": 0,
+                    }
+                    if len(rec) >= 0x30:
+                        t["duration_ms"] = u32(rec, 0x28)
+                        t["track_number"] = u32(rec, 0x2c) & 0xffff
+                    if len(rec) >= 0x78:
+                        t["dbid"] = struct.unpack_from("<Q", rec, 0x70)[0]
+                    if len(rec) >= 0xd4:
+                        t["media"] = u32(rec, 0xd0)
+                    if mhdr >= 0x164 and len(rec) >= 0x164:
+                        t["artwork_id"] = u32(rec, 0x160)
+                    q = mhdr
+                    n_strings = u32(rec, 0x0c) if len(rec) >= 0x10 else 0
+                    while q + 12 <= len(rec):
+                        if rec[q:q + 4] != b"mhod":
+                            break
+                        hlen, tlen = u32(rec, q + 4), u32(rec, q + 8)
+                        if tlen < hlen or q + tlen > len(rec):
+                            break
+                        s = mhod_string(rec[q:q + tlen])
+                        if s and s[0] in AUDIO_META_KINDS:
+                            t[AUDIO_META_KINDS[s[0]]] = s[1]
+                        q += tlen
+                        n_strings -= 1
+                        if n_strings <= 0:
+                            break
+                    tracks.append(t)
+                    p += mlen
+                    count -= 1
+        o += ln
+    return tracks
+
+
+def norm_path(p):
+    """Volume path to a comparable form: 'a/b.mp3' and ':a:b.mp3' match."""
+    p = p.strip().replace("\\", "/")
+    if p.startswith(":"):
+        p = p.replace(":", "/")
+    return "/".join(x for x in p.split("/") if x).lower()
+
+
+def find_track(tracks, volume_path):
+    want = norm_path(volume_path)
+    for t in tracks:
+        if norm_path(t["location"]) == want:
+            return t
+    base = want.rsplit("/", 1)[-1]
+    hits = [t for t in tracks if norm_path(t["location"]).rsplit("/", 1)[-1] == base]
+    return hits[0] if len(hits) == 1 else None
+
+
+def write_png(path, w, h, rgb):
+    def chunk(tag, data):
+        c = struct.pack(">I", len(data)) + tag + data
+        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    raw = b"".join(b"\x00" + rgb[y * w * 3:(y + 1) * w * 3] for y in range(h))
+    png = (b"\x89PNG\r\n\x1a\n" +
+           chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
+           chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+    Path(path).write_bytes(png)
+
+
+def artwork_png(drive, picture_id, out_path):
+    """Extract picture_id from ArtworkDB + ithmb as a PNG. Returns path or ''."""
+    if not picture_id:
+        return ""
+    art_dir = Path(drive) / "iPod_Control" / "Artwork"
+    try:
+        db = (art_dir / "ArtworkDB").read_bytes()
+    except OSError:
+        return ""
+    if len(db) < 132 or db[:4] != b"mhfd":
+        return ""
+    best = None  # (rank, format, offset, bytes, width, height, filename)
+    o = u32(db, 4)
+    while o + 12 <= len(db):
+        if db[o:o + 4] != b"mhsd":
+            break
+        hdr, ln, kind = u32(db, o + 4), u32(db, o + 8), u32(db, o + 12)
+        if ln < 12 or o + ln > len(db):
+            break
+        if kind == 1:
+            p = o + hdr
+            if db[p:p + 4] == b"mhli" and p + 12 <= o + ln:
+                count = u32(db, p + 8)
+                p += u32(db, p + 4)
+                end = o + ln
+                while count > 0 and p + 24 <= end:
+                    if db[p:p + 4] != b"mhii":
+                        break
+                    mhdr, mlen = u32(db, p + 4), u32(db, p + 8)
+                    if mlen < 24 or p + mlen > end:
+                        break
+                    if u32(db, p + 16) == picture_id:
+                        q = p + mhdr
+                        while q + 24 + 40 <= p + mlen:
+                            if db[q:q + 4] != b"mhod":
+                                break
+                            qlen = u32(db, q + 8)
+                            if qlen < 24 or q + qlen > p + mlen:
+                                break
+                            if u32(db, q + 12) == 2 and db[q + 24:q + 28] == b"mhni":
+                                im = q + 24
+                                ihdr = u32(db, im + 4)
+                                fmt, off, nbytes = u32(db, im + 16), u32(db, im + 20), u32(db, im + 24)
+                                w = struct.unpack_from("<H", db, im + 32)[0] if len(db) >= im + 34 else 0
+                                h = struct.unpack_from("<H", db, im + 34)[0] if len(db) >= im + 36 else 0
+                                fname = ""
+                                c = im + ihdr
+                                if c + 0x28 <= p + mlen and db[c:c + 4] == b"mhod":
+                                    s = mhod_string(db[c:c + u32(db, c + 8)])
+                                    if s:
+                                        fname = s[1].lstrip(":")
+                                rank = {1060: 3, 1055: 2, 1061: 1}.get(fmt, 0)
+                                if rank and nbytes and (best is None or rank > best[0]):
+                                    best = (rank, fmt, off, nbytes, w, h, fname)
+                            q += qlen
+                    p += mlen
+                    count -= 1
+        o += ln
+    if best is None:
+        return ""
+    _, fmt, off, nbytes, w, h, fname = best
+    if not fname:
+        fname = "F%d_1.ithmb" % fmt
+    try:
+        with open(art_dir / fname, "rb") as f:
+            f.seek(off)
+            raw = f.read(nbytes)
+    except OSError:
+        return ""
+    if fmt not in (1055, 1060, 1061) or w == 0 or h == 0:
+        return ""
+    # raw RGB565 little-endian, rows padded to the picture's own width (1061 is
+    # 55x55 stored in 56-wide rows): 2 bytes per pixel
+    need = w * h * 2
+    if len(raw) < need:
+        return ""
+    rgb = bytearray(w * h * 3)
+    i = 0
+    for y in range(h):
+        for x in range(w):
+            v = raw[i] | (raw[i + 1] << 8)
+            i += 2
+            r, g, b = (v >> 11) & 31, (v >> 5) & 63, v & 31
+            o3 = (y * w + x) * 3
+            rgb[o3] = (r * 255 + 15) // 31
+            rgb[o3 + 1] = (g * 255 + 31) // 63
+            rgb[o3 + 2] = (b * 255 + 15) // 31
+    try:
+        write_png(out_path, w, h, bytes(rgb))
+    except OSError:
+        return ""
+    return str(out_path)
+
+
+def track_json(drive, volume_path, artwork_out=""):
+    db_path = Path(drive) / "iPod_Control" / "iTunes" / "iTunesDB"
+    try:
+        db = db_path.read_bytes()
+    except OSError as e:
+        return {"ok": False, "error": "cannot read iTunesDB: %s" % e, "track_path": volume_path}
+    tracks = parse_itunesdb(db)
+    t = find_track(tracks, volume_path)
+    if t is None:
+        return {"ok": False, "error": "track not in iTunesDB", "track_path": volume_path}
+    art = artwork_png(drive, t["artwork_id"], artwork_out) if artwork_out else ""
+    return {
+        "ok": True,
+        "title": t["title"] or Path(volume_path).stem,
+        "artist": t["artist"],
+        "album": t["album"],
+        "genre": t["genre"],
+        "duration_ms": t["duration_ms"],
+        "track_path": volume_path,
+        "artwork_id": t["artwork_id"],
+        "artwork": art,
+    }
+
+
+def main(argv):
+    if len(argv) < 2:
+        print(json.dumps({"ok": False, "error": "usage: track <drive> <path> | nowplaying <tmp> <drive>"}))
+        return 2
+    cmd = argv[1]
+    if cmd == "track" and len(argv) >= 4:
+        art_out = ""
+        if "--artwork-out" in argv:
+            i = argv.index("--artwork-out")
+            if i + 1 < len(argv):
+                art_out = argv[i + 1]
+        print(json.dumps(track_json(argv[2], argv[3], art_out)))
+        return 0
+    if cmd == "nowplaying" and len(argv) >= 4:
+        tmp, drive = argv[2], argv[3]
+        art_out = ""
+        if "--artwork-out" in argv:
+            i = argv.index("--artwork-out")
+            if i + 1 < len(argv):
+                art_out = argv[i + 1]
+        try:
+            lines = Path(tmp, "nowplaying").read_text().splitlines()
+        except OSError:
+            print(json.dumps({"ok": False, "error": "no nowplaying file"}))
+            return 0
+        if not lines or not lines[0].strip():
+            print(json.dumps({"ok": False, "error": "empty nowplaying file"}))
+            return 0
+        res = track_json(drive, lines[0].strip(), art_out)
+        if len(lines) > 1:
+            res["serial"] = int(lines[1]) if lines[1].strip().isdigit() else 0
+        print(json.dumps(res))
+        return 0
+    print(json.dumps({"ok": False, "error": "usage: track <drive> <path> | nowplaying <tmp> <drive>"}))
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

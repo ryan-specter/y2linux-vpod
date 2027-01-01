@@ -6,13 +6,12 @@
 # extensions through s5l8702_radio_data(). Hardware absent on macOS (FM tuner,
 # dedicated Wi-Fi/Bluetooth daemon controls, USB OTG cable switcher) reports
 # unavailable per .agents/rules/platform-parity.md, while supported host
-# capabilities (network reachability, YouTube Music helper, clean guest power
+# capabilities (network reachability, clean guest power
 # off, CoreAudio default output route) answer natively.
 #
 # Inputs:
 #   $1      Verb (features, wifi-state, wifi-online, fm-state, bt-state,
 #           audio-routes, audio-route, route, usb-cable-state, system-poweroff, ...)
-#   VPOD_YOUTUBE_CTL    Path to native iridium-youtube-ctl binary (optional)
 #   VPOD_POWEROFF_FLAG  Path touched on system-poweroff so VpodMac stops cleanly
 #
 # Outputs:
@@ -27,22 +26,12 @@ is_online() {
     route -n get default >/dev/null 2>&1
 }
 
-youtube_available() {
-    if [ -n "${VPOD_YOUTUBE_CTL:-}" ] && [ -x "${VPOD_YOUTUBE_CTL}" ]; then
-        return 0
-    fi
-    command -v iridium-youtube-ctl >/dev/null 2>&1
-}
-
 case "$verb" in
 features)
     printf 'remote\tyes\n'
     printf 'wireless\tno\n'
-    if youtube_available; then
-        printf 'youtube\tyes\n'
-    else
-        printf 'youtube\tno\n'
-    fi
+    # YouTube Music stays on the Y2.
+    printf 'youtube\tno\n'
     ;;
 
 wifi-state)

@@ -1569,7 +1569,7 @@ def _fat_ensure_stock(base: str) -> bool:
         copy_tree_into_fat(base, rockbox_backup_dir("rockbox") / ".rockbox", "/.rockbox")
         if _fat_has(base, "/.rockbox/rockbox.ipod"):
             return True
-    z = cached_rockbox_zip("rockbox")
+    z = None if store_build() else cached_rockbox_zip("rockbox")
     if z is None and not store_build():
         try:
             z = locate_rockbox_zip("rockbox")
