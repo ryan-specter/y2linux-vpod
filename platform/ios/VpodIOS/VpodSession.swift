@@ -67,6 +67,15 @@ final class VpodSession {
     private var generation = 0
     private var pumping = false
     private let audio = VpodAudio()
+    /// True when init found Documents/Drive missing and made it again —
+    /// the Drive folder was deleted in Files. The app shows one alert about
+    /// it after onboarding would have run (never on a fresh install).
+    var driveRecreated = false
+
+    /// True while the Drive folder exists. A deletion in Files while the
+    /// guest runs leaves it writing into air; the app checks this.
+    var drivePresent: Bool { FileManager.default.fileExists(atPath: drive.path) }
+
     private(set) var running = false
 
     var muted: Bool {
@@ -75,6 +84,7 @@ final class VpodSession {
     }
 
     init() {
+        driveRecreated = !FileManager.default.fileExists(atPath: drive.path)
         for d in [drive, pending, userFirmware] {
             try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         }
@@ -158,12 +168,13 @@ final class VpodSession {
             guard vpod_ios_prepare_drive(dir.path, drive.path, bodyName) == 0 else {
                 status("Could not prepare the vPod drive.", gen); return
             }
+            Self.preinstallGames(drive: drive, bundle: dir)
             let part = system.isProprietaryApple ? (partition(in: userFirmware) ?? partition(in: bundled)) : nil
             let tmp = NSTemporaryDirectory() + "vpod"
             let strings = [body.path, drive.path, part?.path ?? "", tmp, mode.rawValue].map { strdup($0)! }
             defer { strings.forEach { free($0) } }
             var cfg = vpod_ios_config_t(body_path: strings[0], drive_path: strings[1], firmware_part_path: strings[2],
-                                        tmp_dir: strings[3], emu_mode: strings[4], is_folder_drive: 1, jit_entitled: 0)
+                                        tmp_dir: strings[3], emu_mode: strings[4], is_folder_drive: 1, jit_entitled: VpodJitProbe.available ? 1 : 0)
             guard vpod_ios_start(&cfg) == 0 else { status("\(system.title) could not start.", gen); return }
             lock.lock(); pumping = true; lock.unlock()
             let done = DispatchSemaphore(value: 0)
@@ -173,6 +184,107 @@ final class VpodSession {
             t.qualityOfService = .userInteractive
             t.start()
             DispatchQueue.main.async { if gen == self.generation { self.running = true } }
+        }
+    }
+
+    /// Apple-owned click-wheel titles never stay on a store build's drive.
+    private static let appleOwnedGames: Set<String> = [
+        "vortex", "vortex demo", "ipod quiz", "iquiz", "klondike", "reversi",
+        "chinese checkers", "texas hold'em", "texas holdem",
+    ]
+
+    private static var storeBuild: Bool {
+        #if VPOD_STORE_BUILD
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// Install the preinstalled RepriseOS homebrew games (docs/BUNDLING.md) on
+    /// the drive once: the bundle's games-reprise set (2048 and the rest). A
+    /// store build ships Freedoom in place of Doom, renames an older Doom
+    /// manifest and removes Apple-owned titles; a game already on the drive is
+    /// left alone so a newer copy the owner installed stays.
+    private static func preinstallGames(drive: URL, bundle: URL) {
+        let fm = FileManager.default
+        let store = storeBuild
+        let candidates = [bundle.appendingPathComponent("games-reprise"),
+                          Bundle.main.bundleURL.appendingPathComponent("firmware/games-reprise")]
+        guard let staged = candidates.first(where: { fm.fileExists(atPath: $0.path) }),
+              let names = try? fm.contentsOfDirectory(atPath: staged.path) else { return }
+        for name in names.sorted() where name.hasSuffix(".zip") {
+            guard let data = try? Data(contentsOf: staged.appendingPathComponent(name)),
+                  let archive = try? ZipArchive(data: data) else { continue }
+            var folders: [String: [ZipEntry]] = [:]
+            for e in archive.entries where !e.name.hasSuffix("/") {
+                let rel = e.name.replacingOccurrences(of: "\\", with: "/")
+                let parts = rel.split(separator: "/").map(String.init)
+                guard parts.count >= 4, parts[0] == "Reprise", parts[1] == "Games" || parts[1] == "Apps" else { continue }
+                folders["Reprise/\(parts[1])/\(parts[2])", default: []].append(e)
+            }
+            for (destPath, entries) in folders {
+                let dest = drive.appendingPathComponent(destPath)
+                let manifest = dest.appendingPathComponent("Manifest.plist")
+                if fm.fileExists(atPath: manifest.path) {
+                    if store { renameDoomManifest(manifest) }
+                    continue
+                }
+                try? fm.createDirectory(at: dest, withIntermediateDirectories: true)
+                for e in entries {
+                    let rel = e.name.replacingOccurrences(of: "\\", with: "/")
+                    guard rel.hasPrefix(destPath + "/") else { continue }
+                    let inner = String(rel.dropFirst(destPath.count + 1))
+                    let target = dest.appendingPathComponent(inner)
+                    guard let body = try? archive.data(for: e) else { continue }
+                    try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try? body.write(to: target, options: .atomic)
+                }
+            }
+        }
+        if store {
+            renameDoomManifests(in: drive)
+            purgeAppleGames(in: drive)
+        }
+    }
+
+    /// Rewrite a Doom manifest Name to Freedoom (store builds ship Freedoom).
+    private static func renameDoomManifest(_ manifest: URL) {
+        guard let data = try? Data(contentsOf: manifest),
+              var text = String(data: data, encoding: .utf8),
+              text.contains("<string>Doom</string>") else { return }
+        text = text.replacingOccurrences(of: "<string>Doom</string>", with: "<string>Freedoom</string>")
+        try? Data(text.utf8).write(to: manifest, options: .atomic)
+    }
+
+    private static func renameDoomManifests(in drive: URL) {
+        for group in ["Games", "Apps"] {
+            let base = drive.appendingPathComponent("Reprise/\(group)")
+            let folders = (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []
+            for f in folders {
+                renameDoomManifest(base.appendingPathComponent(f).appendingPathComponent("Manifest.plist"))
+            }
+        }
+    }
+
+    private static func purgeAppleGames(in drive: URL) {
+        let fm = FileManager.default
+        for group in ["Games", "Apps"] {
+            let base = drive.appendingPathComponent("Reprise/\(group)")
+            let folders = (try? fm.contentsOfDirectory(atPath: base.path)) ?? []
+            for f in folders where appleOwnedGames.contains(f.lowercased()) {
+                try? fm.removeItem(at: base.appendingPathComponent(f))
+            }
+        }
+    }
+
+    /// Stop the guest so a host install (Get More) can write the drive; the
+    /// caller starts it again with start(...) when the files are in place.
+    func stopForInstall(_ done: @escaping (Bool) -> Void) {
+        work.async { [self] in
+            let ok = stopRunner()
+            if ok { running = false }
+            DispatchQueue.main.async { done(ok) }
         }
     }
 
