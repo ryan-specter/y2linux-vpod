@@ -1,0 +1,30 @@
+Proof email for boot
+
+claim      Classic charging and boot screens are in the r2 packages
+date       2026-12-25 (UTC)
+agent      ryan@MacBookAir.lan
+evidence   /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-25-charge-boot
+
+build
+  master=37f8fe39
+  origin-main=84bee4bf
+  iridium-r2=dab7b17d
+  reprise-r2=ba610262
+
+commands
+  unzip -l cycle2 zips; cmp logo.bin; debugfs dump iridium-splash
+
+observed
+  - Host frames: Iridium wordmark Powered by Y2Linux; Charging and Charged Classic batteries; Full boot Iridium; child boot Apple. Packages carry logo.bin, LOGO scatter download, Classic charger, child Apple splash, Full Iridium splash.
+
+not observed
+  - Y2 camera after flash; Classic paired GUI; powered-off charging on the player
+
+attachments (the proof; open these)
+  pkg-slot-00.png                                3673 B  sha256 454baef350bad4adf823f68857169892c9422ec8443ce36690b200ccf139e716
+  pkg-slot-02.png                               29930 B  sha256 4839680cb86a3e48bec0b63be9763cd0e9a8a997bc0eaf50692028c987eb8646
+  pkg-slot-37.png                               28341 B  sha256 8f65b0a389588afea15efa6ccaae4e6948e28b66a008d0a5d814d6ca7adfbd46
+  boot-full.png                                 26915 B  sha256 d3ef4aa37d1128c70e4da6cbe6b6d49153c76b34868ca50f504d02d2e13ee0a1
+  boot-apple.png                                29997 B  sha256 4f632a555c572a3387bfeaaa26209b0799f793841af7209d955762783581c248
+
+Next: flash only with owner go-ahead, then camera the power-off charge and first boot

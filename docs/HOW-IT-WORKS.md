@@ -443,16 +443,27 @@ its `.ithmb` pictures, `iPod_Control/Device/SysInfo`, `SysInfoExtended` and
 not to vPod's generated one.
 
 When vPod claims a folder as its store (`--store`, or the Mac app's **Change
-Location**), `store_adopt_native` copies the native database, artwork, identity
-files and `Play Counts` into `.vpod-store/drive` and removes any stale
-manifest. The original files stay where they are. `podium-library` recognizes a
-native database and keeps it: songs dropped in `Import` or `Music` are merged
-into the native database and signed with the drive's own `SysInfo` FireWire
-GUID (a `--guid` from the host is only a fallback for a blank drive), while its
-manifest lists only the drive's music tracks for the runtime. `vdisk.c` maps the
-real `iPod_Control/Music`, `Games_RO`, `Recordings`, `Notes` and `Reprise` paths
-into the guest's view, so the iPod software, artwork and games see the same
-layout as on the hardware iPod.
+Location**), the chosen folder is the iPod drive and vPod keeps its bookkeeping
+in `.vpod-store` inside it. A native database, artwork, identity files and
+`Play Counts` already on that drive stay where they are; an older
+`.vpod-store/drive` location is still detected through the marker and keeps
+working, with `store_adopt_native` copying the native files into that nested
+drive and removing any stale manifest. `podium-library` recognizes a native
+database and keeps it: songs dropped in `Import` or `Music` are merged into
+the native database and signed with the drive's own `SysInfo` FireWire GUID (a
+`--guid` from the host is only a fallback for a blank drive), while its
+manifest lists only the drive's music tracks for the runtime. Artwork is
+written or preserved on every ingest path, including imports merged into a
+native database. `vdisk.c` maps the real `iPod_Control/Music`, `Games_RO`,
+`Recordings`, `Notes` and `Reprise` paths into the guest's view, so the iPod
+software, artwork and games see the same layout as on the hardware iPod.
+
+A real iPod Classic in disk mode chosen as the drive uses that disk directly,
+so vPod's changes land on the iPod's own disk; tests never write to a real
+iPod and use synthetic drives instead. Pick a dedicated folder or card rather
+than a Music library; `Import` and the bundled RepriseOS **Folder Sync**
+extension add music, and iTunes Wi-Fi sync remains a plan
+(`docs/plan/22-itunes-wifi-sync.md`), not a shipped path.
 
 A freshly made vPod drive gets the same identity files before a computer sees
 it: `podium-library` writes `Device/SysInfo`, `Device/SysInfoExtended` and

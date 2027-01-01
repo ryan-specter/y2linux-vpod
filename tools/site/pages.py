@@ -1,6 +1,33 @@
 """The words and pictures of every page except the home page (home.html). Run gen.py after a change."""
 import os
+import html
 DOC = 'https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/'
+# Where the experimental builds live. Change these in one place.
+RELEASE_URL = 'https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0'
+RELEASE_FILE = 'https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/'
+GET_BUILDS = (
+    ('macos', 'macOS', RELEASE_FILE + 'vPod-macOS-universal-0.10.0.dmg'),
+    ('windows', 'Windows', RELEASE_URL),
+    ('linux', 'Linux', RELEASE_URL),
+    ('android', 'Android', RELEASE_FILE + 'vPod-Android-0.10.0.apk'),
+)
+# "Use On Web": the public browser port, once the web build has a page here (for example https://ryan-specter.github.io/y2linux-vpod/vpod/web/). Empty keeps the button as soon.
+WEB_PORT_URL = ''
+
+def get_buttons():
+    """The download row: Get it for the visitor's platform (www/shared/get.js swaps it), Download Preview, Use On Web."""
+    builds = ''.join(' data-%s="%s"' % (key, html.escape(url, quote=True)) for key, name, url in GET_BUILDS)
+    web = ('<a class="go alt" href="%s">Use On Web</a>' % html.escape(WEB_PORT_URL, quote=True)) if WEB_PORT_URL else '<span class="go soon">Use On Web (soon)</span>'
+    return '<p class="get-row"><a class="go get" href="%s" data-get%s>Get it</a> <a class="go alt" href="%s">Download Preview</a> %s</p>' % (RELEASE_URL, builds, RELEASE_URL, web)
+
+def duo(src, w, h, alt, cap='', up='../../assets/'):
+    """The iPhone Duo, open in its book pose, around an app picture. The frame follows the published sizes: 164.6 x 117.8 mm open, 3.45 mm of bezel around the 7.6 inch inner display."""
+    return ('<figure class="duo"><div class="duo-device"><div class="duo-glass"><img src="%s%s" width="%d" height="%d" alt="%s">'
+            '<span class="duo-cam" aria-hidden="true"></span><span class="duo-crease" aria-hidden="true"></span></div></div>%s</figure>') % (up, src, w, h, alt, '<figcaption>%s</figcaption>' % cap if cap else '')
+
+def duo_stage(y2_pic, duo_pic, cap):
+    """The Y2 hero with the iPhone Duo beside it, showing the same vPod screen."""
+    return '<div class="duo-stage"><div class="duo-pair">%s%s</div><p class="duo-cap">%s</p></div>' % (y2_pic, duo_pic, cap)
 def img(src, w, h, alt, up='../assets/', cap='', cls='frame', lazy=True):
     return '<figure class="%s"><img src="%s%s" width="%d" height="%d"%s alt="%s">%s</figure>' % (cls, up, src, w, h, ' loading="lazy"' if lazy else ' fetchpriority="high"', alt, '<figcaption>%s</figcaption>' % cap if cap else '')
 def y2(src, w, h, alt, up='../assets/'):
@@ -244,13 +271,216 @@ scene('cyan', '<h2 class="left">It packs the&nbsp;bag.</h2><div class="right big
 onward('yellow', 'vpod/', 'How does an iPod run on a Y2?', 'See how vPod works.'))
 
 page('vpod/', 'vPod: the iPod Classic emulator for the Innioasis Y2', 'vPod is an iPod Classic emulator on the Innioasis Y2. It runs iPod firmware on top of Iridium, the Linux distribution forked from Y2Linux.', 'yellow',
-lead('The hardware&nbsp;layer.', 'vPod is an iPod Classic emulator. It recreates the iPod classic’s board in software so iPod firmware runs natively on the Y2.', y2('wheel/now-0.png', 480, 360, 'Now Playing on the iPod software running on vPod, the iPod Classic emulator')) +
+lead('The hardware&nbsp;layer.', 'vPod is an iPod Classic emulator. It recreates the iPod classic’s board in software so iPod firmware runs natively on the Y2.',
+     duo_stage(y2('wheel/now-0.png', 480, 360, 'Now Playing on the iPod software running on vPod, the iPod Classic emulator'),
+               duo('vpod-iphone-duo.png', 951, 669, 'The vPod iPhone app laid out for iPhone Duo: Now Playing on the left half of the inner display and the touch wheel on the right', up='../assets/'),
+               'The same Now Playing screen on an iPhone Duo, in the iPhone and iPad app’s own layout: the iPod’s screen takes one half of the open inner display, and the touch wheel takes the other. The picture is the app’s layout preview; a capture from the iPhone Duo simulator will replace it.'),
+     go=get_buttons()) +
 scene('night', '<h2 class="left">They speak the same&nbsp;language.</h2><div class="right big"><p>Here is the lucky part. The chip inside the iPod classic and the chip inside the Y2 come from the same family. A sentence written for one makes sense to the other.</p><p>So nothing is translated. The iPod’s program runs on the Y2’s processor directly, at full speed, word for word as Apple wrote it.</p></div>') +
 scene('yellow', '<div class="left"><h2>Then it reaches for something.</h2><p class="big">A program doesn’t only think. It touches things: the screen, the wheel, the disk. And the moment the iPod’s software reaches out, its hand closes on nothing, because none of those parts are here.</p><p class="big">That is where vPod stands.</p></div><dl class="talk off"><div><dt>“Draw this picture.”</dt><dd>vPod carries it to the Y2’s own screen, dot by dot.</dd></div><div><dt>“Read song number 212.”</dt><dd>It fetches the right piece of your memory card and calls it a hard disk.</dd></div><div><dt>“Send this to the headphone chip.”</dt><dd>It hands the sound to Linux, which knows where your headphones are.</dd></div><div><dt>“Somebody plugged in a cable.”</dt><dd>It lets the iPod do the talking. The computer hears an iPod because it is one.</dd></div></dl>') +
 scene('pink', '<h2>Four storeys, one&nbsp;song.</h2><ul class="layers"><li data-poster="paper"><strong>The iPod</strong><span>Apple’s software, RepriseOS or Rockbox. It believes everything it is told.</span></li><li data-poster="yellow"><strong>vPod</strong><span>Plays every part of an iPod’s circuit board that isn’t the processor.</span></li><li data-poster="violet"><strong>Iridium and Linux</strong><span>Run the real screen, the real wheel, Wi-Fi, Bluetooth, the card and the battery.</span></li><li data-poster="night"><strong>The Y2</strong><span>Metal, glass and a wheel. The only thing here you can drop.</span></li></ul>') +
 scene('cyan', '<div class="left"><h2>Fast enough for real-time&nbsp;audio.</h2><p class="big">Every hardware register read traps briefly into vPod. Early builds ran with Linux’s <code>user_debug=31</code> logging enabled, which wrote a full register dump on every trap and dragged playback down to one-seventh speed.</p><p class="big">Disabling that kernel logging dropped each trap from 155 microseconds to 4 microseconds and brought real-time audio back.</p></div>') +
 scene('lime', '<h2 class="off">It never takes&nbsp;sides.</h2><div class="off big"><p>vPod copies the machine and never the person using it. It stands on the shared research of <a href="https://github.com/davidmonterocrespo24/qemu-ipod-classic">qemu-ipod-classic</a>, <a href="https://github.com/spirk0/retailos-y1">retailos-y1</a>, <a href="https://github.com/xXJSONDeruloXx/fliwheel">fliwheel</a>, and <a href="https://github.com/daniel5151/clicky">clicky</a>, and has no idea whether it is talking to Apple’s software, to RepriseOS or to Rockbox. It never edits any of them to make its own life easier. If one of them asks a question an iPod would answer, vPod answers it.</p><p>When it gets an answer wrong, that’s our bug, and we go and find it. <a href="../how-it-was-built/">Some of those hunts are good stories.</a></p></div>') +
+scene('violet', '<h2 class="left">It runs on more than the&nbsp;Y2.</h2><div class="right big"><p>The same iPod, the same firmware, on the devices you already own. Each one has its own page, because each one holds the wheel differently.</p><ul class="hosts"><li><a href="y2/">On the Y2</a></li><li><a href="mac/">On a Mac</a></li><li><a href="android/">On Android</a></li><li><a href="windows/">On Windows</a></li><li><a href="linux/">On Linux</a></li><li><a href="ios/">On iPhone and iPad</a></li><li><a href="y2linux/">On Y2Linux</a></li><li><a href="web/">In a browser</a></li></ul></div>') +
 onward('cyan', 'sync/', 'It even fools your computer.', 'Plug it in.'))
+
+# --- vPod on each device it runs on ---
+# One usage page per platform, written from the platform READMEs and the newest comms notes.
+# Anything not yet shipped or not yet verified is labelled, never promised. Facts only.
+page('vpod/y2/', 'Using vPod on the Innioasis Y2', 'How to use vPod, the iPod Classic emulator, on the Innioasis Y2: the real wheel and buttons, the Quick Menu, Get More, the memory card and the battery.', 'lime',
+lead('The player it was made&nbsp;for.', 'On a Y2, vPod is not a window on a computer. It fills the screen, and the wheel under your thumb is the real one.', y2('wheel/main-0.png', 480, 360, 'The RepriseOS main menu on the Y2', '../../assets/'), go=get_buttons()) +
+'''<article class="read">
+<p class="small">This page is about using vPod on the Y2 day to day. For the first install, <a href="../../get/">How to get it</a> and the <a href="../../guide/">getting started guides</a> take it step by step.</p>
+''' + emulator_note() + '''
+<h2>Turn it on</h2>
+<p>Hold <strong>Power</strong> for about 1.5 seconds to switch the Y2 on; a shorter press does nothing. If it ever stops answering, holding Power for about 10 seconds restarts it, and your music stays where it is.</p>
+<h2>The wheel is the real one</h2>
+<p>Nothing here is drawn on a touchscreen. The Y2’s own wheel does the scrolling, the four buttons around it press like they always did, and Select/OK sits in the middle. Turn the wheel to walk down a list, or, while a song plays, to make it louder. Press Select/OK to open the line you are on; hold it on a song for the song’s menu.</p>
+<p>The Volume buttons on the side work on every screen, and pressed together they take a screenshot that waits in the Photos folder once you shut the iPod software down. Every press, long press and pair of buttons is on <a href="../../controls/">Every button</a>.</p>
+<h2>The Quick Menu</h2>
+<p>Hold <strong>Power</strong> for 0.5 s on any screen (or <strong>Menu/Back + Select/OK</strong>, if you opted out in <strong>Advanced</strong>) and the Quick Menu slides over whatever is running: Bluetooth, Wi-Fi, FM Radio, Audio Output, USB and Restart iPod. Press <strong>Menu/Back</strong> to close it without stopping your music. While Hold is on, holding Power opens it with an <strong>Unlock</strong> row at the top.</p>
+<p>FM radio needs 3.5 mm headphones plugged in, because they are its antenna. Unplugging them stops the radio.</p>
+<h2>Get More, on the player</h2>
+<p>The shelf of games, small apps and additions lives on the Y2 itself. In RepriseOS it is in <strong>Extras</strong>; the iPod classic finds it in the Quick Menu; Iridium’s own menu carries it too. Every item has a page of its own: what it is, who made it, how big it is. The player shows how far along a download is, and it asks before it restarts the iPod to finish an install.</p>
+<p><strong>Update Extensions</strong> brings every installed extension and add-on up to date in one go. It lives in Get More and in the Quick Menu.</p>
+''' + strip([
+  ('extras-item.png', 480, 360, 'An item’s page in Get More with its description, size and what it needs', 'Every item has a page before you say yes.'),
+  ('extras-restart-confirm.png', 480, 360, 'A question: restart your iPod to finish?', 'And it asks before it interrupts the music.'),
+], '../../assets/') + '''
+<p class="capture-note">Pictures of the firmware screens the Y2 shows, smoothed the way the Y2 smooths them.</p>
+<h2>The battery is the Y2’s own</h2>
+<p>The iPod reads the battery inside the Y2: its percentage, the cable, whether it is charging. On the Y2 this is always on, and there is no switch for it. On the cable, the iPod shows its charging bolt; a full battery shows the plug. <a href="../../progress/">What works so far</a> says where the battery picture stands today.</p>
+<h2>Everything lives on the card</h2>
+<p>Your songs, your library and your settings all live on the microSD card. Move the card to another Y2 and your iPod moves with it. The player sets a new card up by itself, in the last step of the first start, and asks before it erases anything: <a href="../../guide/#card">what happens to the card</a>. The card has two parts, the ordinary storage a computer can open and the iPod’s own disk, and the player keeps them apart.</p>
+<p>In <strong>Settings &gt; Reset</strong>, <strong>Set up again</strong> runs the first questions again and keeps your music; <strong>Erase microSD Card</strong> starts clean, and makes sure you meant it.</p>
+<h2>What Iridium adds to a plain Y2Linux</h2>
+<p>A Y2 can run Y2Linux on its own. Iridium is what turns it into an iPod: it starts the firmware you chose, asks your name and your iPod’s name on the first start, splits the card for the iPod, and runs the small services the iPod’s extensions talk to, such as Wi-Fi, Bluetooth, the radio and the audio output. It carries Get More and the updates, and Iridium Full adds a whole Linux desktop. You never need a terminal for any of it. <a href="../../iridium/">More about Iridium</a>.</p>
+</article>''' +
+scene('yellow', '<h2 class="left">The same iPod, wherever it&nbsp;runs.</h2><div class="right big"><p>The Y2 is where vPod feels most like an iPod, because everything about it is real: the wheel, the buttons, the battery, the cable. On other devices, vPod brings the same iPod to a window or a phone.</p><ul class="hosts"><li><a href="../mac/">On a Mac</a></li><li><a href="../android/">On Android</a></li><li><a href="../windows/">On Windows</a></li><li><a href="../linux/">On Linux</a></li><li><a href="../ios/">On iPhone and iPad</a></li><li><a href="../y2linux/">On Y2Linux</a></li><li><a href="../web/">In a browser</a></li></ul></div>') +
+onward('yellow', '../mac/', 'The same iPod on your desk.', 'vPod on a Mac'))
+
+page('vpod/mac/', 'Using vPod on a Mac', 'vPod, the iPod Classic emulator, on macOS: the wheel from a Force Touch trackpad, Mouse Lock for a mouse, your Mac battery in the iPod, Get More and Voice Memos.', 'yellow',
+lead('An iPod on your&nbsp;desk.', 'vPod for macOS draws an iPod Classic on your screen and runs the firmware inside it. The wheel is your trackpad. The music is your Mac’s.', img('app-mac-window.png', 872, 1432, 'The vPod window on macOS: the black iPod Classic body, and the top bar with Hold, the firmware pill, Get More and the speaker', up='../../assets/', cls='frame photo app'), go=get_buttons()) +
+'''<article class="read">
+<p class="small">The Mac app is a preview, published with Iridium Full: <a href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">vPod 0.10.0 for macOS</a>. It is not notarized, so the first time you open it, right-click it and choose <strong>Open</strong>. Everything it needs is inside: no account, nothing to sign in to. This is iPod classic firmware throughout, running on an experimental iPod classic emulator that is improving regularly; bugs are expected, and <a href="https://discord.gg/zHrT2zrcek">the Discord</a> and <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">GitHub issues</a> are where they get fixed.</p>
+<h2>The window</h2>
+<p>vPod opens as a borderless iPod Classic: a metal body, the screen on top, the wheel below. A slim bar sits above it. On the left is the <strong>Hold</strong> switch; click it (or press <kbd>Option</kbd>+<kbd>H</kbd>) and the wheel and buttons go quiet while the music plays on. Beside it, the firmware pill names what is running: <strong>RepriseOS</strong> at first, and you can switch to iPod Classic OS 2.0.5, Rockbox, PodBox or RockPod. The <strong>+</strong> opens Get More. On the right sit the speaker with its volume, a battery pill, settings and close.</p>
+<p>There are two ways for the emulator to run: <strong>Performance</strong>, the quick default, and <strong>Accurate</strong>, which sticks to the original hardware’s timings. You can change it any time, in the same menus as the firmware choice.</p>
+<h2>The wheel from a Force Touch trackpad</h2>
+<p>This is the trick to learn, because it turns the trackpad into the wheel. On a MacBook with a Force Touch trackpad, click anywhere inside the iPod’s body. The pointer disappears, the top bar reads <strong>Press any key to release</strong>, and the trackpad is the click wheel:</p>
+<ul>
+<li><strong>Move one finger in a circle</strong> to turn the wheel, like a thumb on the ring. A small circle steps one item at a time; a wide sweep runs down a list.</li>
+<li><strong>Click</strong> to press the button your finger is over: the middle is Select/OK, the top Menu/Back, the bottom Play/Pause, the left Previous, the right Next.</li>
+<li><strong>Hold the click down</strong> and the button stays pressed, the way a long press works on an iPod.</li>
+<li><strong>Put two or more fingers down and click</strong>, and each finger holds the button under it. One finger in the middle and one above it is Menu/Back and Select/OK together.</li>
+<li><strong>Press any key</strong> (Esc is a good one) and the trackpad goes back to being a trackpad. So does clicking another app.</li>
+</ul>
+<p>The trackpad ticks as you turn the wheel, and only when the iPod itself clicks: a list that has run out stays quiet. macOS keeps its own three- and four-finger swipes while you are captured, so hold those fingers still, or turn the gestures down in System Settings.</p>
+''' + img('app-mac-trackpad-capture.png', 872, 1432, 'The vPod window while the trackpad is captured: the top bar reads Press any key to release, and a ring cue circles the wheel', up='../../assets/', cap='Captured: the bar asks for any key to release.', cls='frame photo app') + '''
+<p>If you would rather clicks never captured the trackpad, untick <strong>Capture Trackpad on Click</strong> in the settings popover, the Device menu or the Quick Menu. The choice stays. <kbd>Cmd</kbd>+<kbd>T</kbd> takes the trackpad for the wheel whenever you want it, no click needed.</p>
+<div class="aside"><p>This trick is new, and every trackpad is a little different. If yours does something odd, <a href="https://discord.gg/zHrT2zrcek">tell the Discord</a> what happened and which Mac it was.</p></div>
+<h2>A MacBook Neo is a little different</h2>
+<p>The MacBook Neo has only a multitouch trackpad, like the MacBooks before Force Touch. There, click-to-capture starts switched off, so an ordinary click stays an ordinary click. If you want the wheel trick anyway, switch <strong>Capture Trackpad on Click</strong> on in the settings popover, the Device menu or the Quick Menu.</p>
+<h2>A regular mouse</h2>
+<p>A mouse click never captures anything by default: the pointer stays a pointer. If you want the mouse to drive the wheel, switch on <strong>Mouse Lock on Click</strong> in the same three places. Then a click takes the mouse for the wheel: moving it moves a finger around the ring, clicking presses the button under that finger, and any key or a right-click hands the mouse back. A Magic Mouse counts as a mouse here, so give it Mouse Lock too.</p>
+<h2>Touch, when your Mac has it</h2>
+<p>On a MacBook Pro with a touch screen, or with an iPad beside the Mac over Sidecar, you can touch the drawn wheel itself: drag in a circle to turn it, tap to press, and rest a finger for half a second to hold the button down. Two fingers hold two buttons. This is built and lab-tested; a real touch screen or Sidecar screen is still to be tried, so if yours does it, tell us how it feels.</p>
+<h2>Your music, your Mac’s way</h2>
+<p>The iPod’s disk is a folder on your Mac. Press <kbd>Cmd</kbd>+<kbd>M</kbd> and it appears in the Finder like a drive; unmount it and vPod takes it back. The app fills the iPod’s library from the <strong>Music</strong>, <strong>Videos</strong> and <strong>Photos</strong> folders you already have, and anything you drop into the drive’s <strong>Import</strong> folder joins the library at the next start. Songs you bought or ripped come over; streaming-only rentals never did work on an iPod, and they do not start here either.</p>
+<p><strong>Device &gt; Drive &amp; Folder Sync &gt; Change Location…</strong> moves vPod’s files wherever you like, a removable drive included. vPod keeps everything of its own inside a <code>.vpod-store</code> folder there and leaves the rest of that folder exactly as it was; a <code>.vpod-store</code> that already belongs to another vPod is refused, not mixed.</p>
+<h2>Get More on the +</h2>
+<p>The <strong>+</strong> in the top bar, between the firmware pill and the speaker, opens the same shelf as <strong>Device &gt; Get More</strong> (<kbd>Cmd</kbd>+<kbd>G</kbd>): extensions, games and apps from the RepriseOS catalog, each with its page and its size, installed and removed for you. It shows when the running firmware has a shelf, which in this build means RepriseOS, and it waits while the Finder drive is mounted. Taking something off keeps it off; an extension you installed yourself stays.</p>
+''' + strip([
+  ('extras-item.png', 480, 360, 'An item’s page in Get More: what it is, who made it, how big it is', 'The shelf, with a page for every item.'),
+  ('game-bejeweled.png', 480, 360, 'Bejeweled on the iPod: a full board, one red gem selected', 'A click-wheel game, played with the trackpad as the wheel.'),
+], '../../assets/') + '''
+<p class="capture-note">The window pictures are the Mac app itself; the shelf pictures are the guest’s own screens, smoothed the way the Y2 smooths them.</p>
+<h2>The battery in the guest is yours</h2>
+<p>The iPod reads your Mac’s battery: the percentage, the cable, charging. On the cable the iPod shows the bolt; full shows the plug; on battery it shows the real number. A Mac without a battery shows 100 % on battery. This is on by default, and <strong>Device &gt; Battery Status Passthrough</strong> (also in the Quick Menu) turns it off, which pins the guest at 100 % on battery. Plug in or unplug, and the iPod notices within about a second.</p>
+''' + img('app-mac-battery-charging.png', 872, 1432, 'The vPod window while the Mac charges: the guest status bar shows the charging bolt', up='../../assets/', cap='The Mac on the cable, and the guest shows the bolt.', cls='frame photo app') + '''
+<h2>Voice Memos, from the Mac’s microphone</h2>
+<p>The Audio popover carries a switch, <strong>Share Mac microphone (Voice Memos)</strong>, and it is on by default. With it, the guest’s Voice Memos hears the Mac’s microphone. Recording a memo end to end is still being finished; the switch and the sound path are in.</p>
+<h2>Films</h2>
+<p>The Mac build carries the pieces that decode a film and keep its picture with its sound. Watching one start to finish inside the app is not proven yet. <a href="../../progress/">What works so far</a> keeps the score.</p>
+<h2>The keyboard, for a quick hand</h2>
+<div class="scroll"><table><thead><tr><th>Keys</th><th>What they do</th></tr></thead><tbody>
+<tr><th><kbd>W</kbd>/<kbd>S</kbd> or <kbd>Up</kbd>/<kbd>Down</kbd></th><td>Turn the wheel.</td></tr>
+<tr><th><kbd>A</kbd>/<kbd>D</kbd> or <kbd>Left</kbd>/<kbd>Right</kbd></th><td>Previous and Next.</td></tr>
+<tr><th><kbd>Enter</kbd> or <kbd>Return</kbd></th><td>Select.</td></tr>
+<tr><th><kbd>Space</kbd></th><td>Play/Pause.</td></tr>
+<tr><th><kbd>Backspace</kbd> or <kbd>Escape</kbd></th><td>Menu/Back.</td></tr>
+<tr><th><kbd>Option</kbd>+<kbd>H</kbd></th><td>The Hold switch.</td></tr>
+<tr><th><kbd>Cmd</kbd>+<kbd>R</kbd></th><td>Restart the iPod.</td></tr>
+<tr><th><kbd>Cmd</kbd>+<kbd>M</kbd></th><td>Mount or unmount the drive in the Finder.</td></tr>
+<tr><th><kbd>Cmd</kbd>+<kbd>G</kbd></th><td>Get More.</td></tr>
+<tr><th><kbd>Cmd</kbd>+<kbd>T</kbd></th><td>Take the trackpad for the wheel.</td></tr>
+<tr><th><kbd>Cmd</kbd>+<kbd>Q</kbd></th><td>Quit vPod.</td></tr>
+</tbody></table></div>
+</article>''' +
+onward('cyan', '../android/', 'The same iPod, in your pocket.', 'vPod on Android'))
+
+page('vpod/android/', 'Using vPod on Android', 'vPod, the iPod Classic emulator, on Android: the touch wheel, hardware keys and Back, battery passthrough, Get More and the click you can feel.', 'orange',
+lead('An iPod in your&nbsp;pocket.', 'The phone you already carry runs the iPod Classic firmware, wheel and all. The wheel is your finger now.', img('app-android-main.png', 1080, 2340, 'The vPod app on Android: the light iPod Classic body, the RepriseOS main menu on the screen, and the touch wheel below', up='../../assets/', cls='frame photo app'), go=get_buttons()) +
+'''<article class="read">
+<p class="small">The Android app is a preview, published with Iridium Full: <a href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">vPod 0.10.0 for Android</a>, an APK you install yourself. Let the phone install apps from outside its store, open the file, and it appears with everything inside. It runs on 64-bit and 32-bit phones. This is iPod classic firmware throughout, running on an experimental iPod classic emulator that is improving regularly; bugs are expected, and <a href="https://discord.gg/zHrT2zrcek">the Discord</a> and <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">GitHub issues</a> are where they get fixed.</p>
+<h2>The first start</h2>
+<p>On Android 11 and later the app asks once for access to all files, so its iPod drive can live in a folder you can see. Say yes and the drive is <code>/storage/emulated/0/vPod</code>; say no and it lives inside the app’s own space instead. Nothing is erased either way.</p>
+<h2>The shape it takes</h2>
+<p>On a normal phone, vPod draws the iPod Classic body: screen on top, wheel below, the way it sits in your memory. On a small or square screen (the Unihertz Titan 2, the Titan Pocket, a BlackBerry Passport, a closed Galaxy Z Flip, and their kind) the iPod’s picture fills the screen and a small round button floats at the edge: tap it for the controls, hold it for Menu/Back, and draw circles anywhere on the screen to scroll. On a phone whose screen is exactly 240 pixels tall, the iPod’s picture sits on it one to one, unscaled.</p>
+''' + img('app-android-titan2.png', 1076, 1200, 'The app on a Unihertz Titan 2: the iPod fills the screen, with the round controls button at the top right', up='../../assets/', cap='On a square screen, the iPod fills it and the controls float at the edge.', cls='frame photo app') + '''
+<h2>The touch wheel</h2>
+<p>Drag a finger in a circle on the wheel to scroll, and the wheel follows your finger: stop, and it stops. Tap a spot to press the button under it, or the middle for Select/OK. Rest a finger for half a second to hold that button down. A tap anywhere else counts as the middle button. While you drag, a faint ring traces your finger, so you can see the circle you are making; it fades when you let go.</p>
+<p>On the Titan 2 and Titan 2 Elite, the little pad beside the keyboard drives the wheel as well: a circle of the thumb on the lower half of the screen turns the iPod’s wheel without ever tapping a key.</p>
+<h2>Hardware keys, and Back</h2>
+<p>The phone’s own <strong>Back</strong> button or swipe is Menu/Back. The volume keys set the iPod’s volume. The lock screen, the notification, Bluetooth headphones and a car’s steering wheel can pause, skip and go back a track, and those presses reach the iPod. A hardware keyboard works the usual way: <kbd>W</kbd>, <kbd>A</kbd>, <kbd>S</kbd>, <kbd>D</kbd> and the arrows, <kbd>Enter</kbd> for Select/OK, <kbd>Space</kbd> for Play/Pause, <kbd>Backspace</kbd> or <kbd>Escape</kbd> for Menu/Back, and any key the iPod has no use for counts as Select/OK.</p>
+<h2>The battery is the phone’s own</h2>
+<p>The iPod reads the phone’s battery: the real percentage, the cable, charging. In the <strong>Controls</strong> menu, <strong>Battery passthrough</strong> is on by default; switching it off pins the guest at 100 % on battery. A device without a battery shows the same 100 %.</p>
+<h2>Get More</h2>
+<p><strong>Get More Extensions</strong> brings extensions from the RepriseOS catalog onto the iPod. The iPod owns its drive while it runs, so a finished install waits in a hidden folder and joins at the next start. <strong>Import Music Folder</strong> brings a folder of songs in the same way. There is no game downloader in the app yet.</p>
+<h2>You can feel the clicks</h2>
+<p>The iPod’s own clicks drive the vibration, not a timer. A tick for a wheel click; quiet when the iPod goes quiet, at the end of a list, the edge of a game board or the last letter of a word.</p>
+<h2>The drive</h2>
+<p>Songs in the phone’s <strong>Music</strong>, <strong>Audiobooks</strong> and <strong>Movies</strong> folders are indexed into the iPod’s library, covers and all. The iPod’s own disk stays in the folder from the first start, and vPod keeps its installing and its library work out of your way otherwise.</p>
+<h2>Two engines</h2>
+<p>As on the desktop, <strong>Performance</strong> is the quick default and <strong>Accurate</strong> sticks to the original timings. Choosing another firmware or the other engine restarts vPod.</p>
+<h2>Known gaps, said plainly</h2>
+<div class="aside"><p>Songs in AAC (the format iTunes and iPhones use) do not play in this build yet. A setting changed a moment before vPod stops can be lost. And on a Titan 2 Elite the app can crash while starting. All three are known and being worked on; <a href="https://discord.gg/zHrT2zrcek">the Discord</a> knows where each stands.</p></div>
+</article>''' +
+onward('cyan', '../windows/', 'The same iPod on a big screen.', 'vPod on Windows'))
+
+page('vpod/windows/', 'Using vPod on Windows', 'vPod, the iPod Classic emulator, on Windows: the Quick Menu, Trackpad Wheel Mode, Mouse Lock, touch screens and your PC battery in the guest.', 'cyan',
+lead('An iPod on the&nbsp;PC.', 'The Windows build runs the same iPod Classic in its own window, with the wheel mapped to your trackpad, a touch screen or the mouse.', img('wheel/main-0.png', 480, 360, 'The RepriseOS main menu as the guest draws it', up='../../assets/'), go=get_buttons()) +
+'''<article class="read">
+<p class="small"><strong>Close to ready.</strong> The Windows app builds cleanly and its checks pass, but it has not been run on a Windows PC yet, so treat this page as the plan it is built to. There is no download for it yet; it builds from the source, and <a href="../../developers/">For developers</a> says where.</p>
+<h2>The window</h2>
+<p>A borderless iPod Classic with a bar on top: the <strong>Hold</strong> switch, the firmware pill (<strong>RepriseOS</strong> first, then iPod Classic OS 2.0.5, Rockbox, PodBox or RockPod), a <strong>+</strong> for Get More, the speaker with a volume slider of its own, a battery pill, settings and close. <strong>Performance</strong> and <strong>Accurate</strong> modes sit in the same menus. A right-click anywhere (or <kbd>F10</kbd>) opens the Quick Menu: switch the firmware, choose the mode, toggle Hold, sync your music folder, Get More, battery passthrough, and the acrylic look of the window itself.</p>
+<h2>The wheel</h2>
+<p>On a laptop with a precision touchpad, a click inside the iPod takes the touchpad for the wheel, the same trick as on the Mac: move a finger in a circle to scroll, click to press the button under it, and any key or a right-click gives the touchpad back. On Windows 10 the app cannot tell a touchpad from a mouse by the click, so use <strong>Mouse Lock</strong> instead: switch it on, click the wheel, and the mouse becomes the finger. On a touch screen, tap to press and drag in a circle to scroll. A plain mouse never gets captured unless you ask for Mouse Lock, and moving one hands a captured touchpad straight back.</p>
+<h2>Battery and music</h2>
+<p>The iPod reads the PC’s battery through the Quick Menu’s <strong>Battery Status Passthrough</strong>, on by default: the real percentage, the bolt on charge, 100 % Charged when full, and 100 % on battery with no mark on a desktop PC without a battery. Music goes into a folder drive (your <strong>Music</strong> folder by default) and the Quick Menu syncs it into the iPod’s library.</p>
+<h2>Keyboard</h2>
+<p><kbd>W</kbd>, <kbd>A</kbd>, <kbd>S</kbd>, <kbd>D</kbd> and the arrows turn the wheel and skip, <kbd>Enter</kbd> is Select/OK, <kbd>Space</kbd> is Play/Pause, <kbd>Backspace</kbd> or <kbd>Escape</kbd> is Menu/Back, <kbd>H</kbd> is Hold and <kbd>F10</kbd> opens the Quick Menu.</p>
+</article>''' +
+onward('pink', '../linux/', 'And on Linux, the same again.', 'vPod on Linux'))
+
+page('vpod/linux/', 'Using vPod on Linux and Alpine', 'vPod, the iPod Classic emulator, on Linux desktops and on Alpine armv7: the folder drive, importing music, the Quick Menu and battery passthrough.', 'violet',
+lead('The same iPod, on your own&nbsp;terms.', 'On a Linux desktop the iPod runs in a window that follows your theme. On Alpine, it is a package for small ARM boards.', img('wheel/main-0.png', 480, 360, 'The RepriseOS main menu as the guest draws it', up='../../assets/'), go=get_buttons()) +
+'''<article class="read">
+<p class="small">Both builds come from the source; there is no package to download yet. <a href="../../developers/">For developers</a> says where they live and how they are built.</p>
+<h2>On a Linux desktop</h2>
+<p>Build it with <code>make -C platform/linux</code> and run <code>vpod-host</code>. With SDL2 installed you get the windowed iPod; without it, the same host runs headless. The window follows your desktop’s light or dark theme (GTK and Plasma are read), and the toolbar carries the Hold switch, the firmware pill, the <strong>+</strong> for Get More, the speaker with its own volume slider, a battery pill and settings.</p>
+<p>The iPod’s disk is a folder: <code>~/.local/share/vpod/drive</code> by default, or any folder you point it at. <code>vpod-host --sync</code> copies MP3, M4A, M4B, WAV and AIFF files in and writes the iPod’s library; <code>--import</code> adds more later. The guest writes its changes straight back into that folder.</p>
+<p>A right-click (or <kbd>F10</kbd>) opens the Quick Menu: switch the firmware or the mode, Hold, Trackpad Wheel Mode, Mouse Lock, the theme, battery and quit. On a laptop, a touchpad click or contact inside the window takes the touchpad for the wheel, the Mac way; any key gives it back, and a mouse is never captured unless you switch <strong>Mouse Lock</strong> on. On a touch screen, tap to press and drag circles to scroll.</p>
+<p>The iPod reads the laptop’s battery every second: the percentage, the cable, charging, full. <strong>BATTERY: ON/OFF</strong> in the Quick Menu turns that off, and it stays off. A desktop without a battery shows 100 % on battery.</p>
+<p>Films need a separate helper program, <code>podium-video</code>, which this target does not build yet; without it the film screens open but show no picture.</p>
+<h2>On Alpine, on small ARM boards</h2>
+<p>The Alpine armv7 package carries the same host and the same runner for 32-bit ARM boards. It installs <code>vpod-classic</code> with a desktop entry, keeps its files under your data folder, and picks its drive the same way: a folder by default, or an existing disk image. Where the board allows executable guest memory, the fast path runs; where it does not, the interpreter takes over and the behaviour stays the same.</p>
+</article>''' +
+onward('lime', '../ios/', 'And in a pocket again.', 'vPod on iPhone and iPad'))
+
+page('vpod/ios/', 'Using vPod on iPhone and iPad', 'Where vPod, the iPod Classic emulator, stands on iPhone and iPad: a touch wheel that works like the Mac trackpad, and no installable build yet.', 'lime',
+lead('Not in your pocket&nbsp;yet.', 'The iPhone and iPad build exists and boots the iPod in the lab, but there is nothing to install on a device yet. Here is what it will be.',
+     duo('vpod-iphone-duo.png', 951, 669, 'The vPod iPhone app laid out for iPhone Duo: Now Playing on the left half of the inner display and the touch wheel on the right', cap='The iPhone and iPad app laid out for iPhone Duo: the same Now Playing screen as the Y2, with the touch wheel beside it. The picture is the app’s layout preview; a capture from the iPhone Duo simulator will replace it.'),
+     go=get_buttons()) +
+'''<article class="read">
+<p class="small">There is no signed iPhone or iPad build today. The app builds for the simulator from the source, and that is the honest state of it. When there is something to install, this page will say how to use it.</p>
+<h2>What it will be</h2>
+<ul>
+<li><strong>The touch wheel carries over from the Mac.</strong> A finger down puts the wheel where your finger is; a circle turns it step by step; a tap presses; resting a finger for half a second holds the button; a second finger holds a second button. The whole screen can act as the wheel if you want it.</li>
+<li><strong>The screen and the wheel share the space well.</strong> On an iPhone the wheel sits under the screen; on an iPad they sit side by side in landscape and stack in portrait; Split View and Stage Manager windows work. On a folding iPhone the screen takes one half of the hinge and the wheel the other, and nothing crosses the hinge.</li>
+<li><strong>Haptics you can feel.</strong> Each step and click of the wheel ticks the Taptic Engine, driven by the iPod’s own clicks.</li>
+<li><strong>Your battery, honestly.</strong> The iPod reads the iPhone’s real battery, with the switch to turn that off.</li>
+</ul>
+</article>''' +
+onward('violet', '../y2linux/', 'And back where it started.', 'vPod on Y2Linux'))
+
+page('vpod/web/', 'vPod on the web: the iPod Classic emulator in a browser tab', 'vPod, the iPod Classic emulator, in a browser tab: the same iPod firmware and the same wheel, with no install. How the browser build will work and where it stands.', 'cyan',
+lead('An iPod in a browser&nbsp;tab.', 'The same iPod Classic emulator, running in the browser as WebAssembly. Nothing to install: the page opens, and the wheel is there.', img('wheel/main-0.png', 480, 360, 'The RepriseOS main menu as the guest draws it', up='../../assets/'), go=get_buttons()) +
+'''<article class="read">
+<p class="small"><strong>Being built.</strong> The browser build is in development, and there is no public page for it yet. This page says how it will work. When it opens, <strong>Use On Web</strong> on the <a href="../">vPod page</a> will bring you here.</p>
+<h2>What it is</h2>
+<p>vPod runs in the browser as WebAssembly: the same iPod Classic emulator that runs on the Y2, a Mac or a phone. There is nothing to install. The emulator and the firmware load in the tab, and the click wheel is on the page.</p>
+<h2>Your drive</h2>
+<p>Your songs and your iPod’s library live in a folder on your computer. The browser’s File System Access API lets you hand vPod a local folder as its drive, and vPod streams the pieces it needs as it runs.</p>
+<h2>vPod and vPod Play</h2>
+<p>A switcher chooses what loads. <strong>vPod</strong>, the whole iPod Classic emulator, is the default landing; <strong>vPod Play</strong> loads the click-wheel games on their own. The app also carries donation buttons if you want to support the project.</p>
+</article>''' +
+onward('night', '../', 'That is every place it runs.', 'Back to vPod'))
+
+page('vpod/y2linux/', 'Using vPod on Y2Linux and Y2Reborn', 'vPod, the iPod Classic emulator, as an app for Y2Linux and Y2Reborn instead of inside Iridium: the drive on the microSD, USB passthrough and the Quick Menu.', 'violet',
+lead('An app, not the whole&nbsp;player.', 'On Y2Linux and Y2Reborn, vPod runs as one app among others: your drive on the memory card, your computer still seeing an iPod, and the rest of the system left alone.', img('wheel/main-0.png', 480, 360, 'The RepriseOS main menu as the guest draws it', up='../../assets/'), go=get_buttons()) +
+'''<article class="read">
+<p class="small">This target is being built: its pieces are written and their self-tests pass, but it has not run inside a published Y2Linux or Y2Reborn system yet, so there is nothing to install today. This page says how it is meant to work.</p>
+<h2>How it is meant to work</h2>
+<ul>
+<li><strong>The drive lives on your memory card.</strong> vPod keeps its iPod disk inside a <code>.vpod-store</code> folder at the root of the microSD card, next to your other files, and refuses a folder that already belongs to another vPod. Nothing on the card is erased. You can point it at a folder instead, or at a disk image.</li>
+<li><strong>Your computer still sees an iPod.</strong> USB passthrough stays with the player: the iPod’s own USB answers the cable, as it does on the Y2 today.</li>
+<li><strong>Drag songs onto the card and they arrive.</strong> Files you drop in are indexed into the iPod’s library at the next start.</li>
+<li><strong>The Quick Menu opens with Menu/Back + Play/Pause.</strong> Held together, it opens over the iPod at once.</li>
+<li><strong>And the Reborn player can share the same library.</strong> In Iridium, a menu row can switch the player to the Reborn interface, and the music library stays shared between the two.</li>
+</ul>
+</article>''' +
+onward('night', '../', 'That is every place it runs.', 'Back to vPod'))
 
 page('repriseos/', 'RepriseOS on the Y2 with vPod, the iPod Classic emulator', 'RepriseOS on the Innioasis Y2: vPod, the iPod Classic emulator, runs it on Iridium, the Linux distribution forked from Y2Linux, with Wi-Fi and YouTube Music.', 'pink',
 lead('The iPod, continued.', 'Apple put down the pen in 2014. A handful of people picked it up again and called the next chapter RepriseOS.', y2('wheel/c-05.png', 480, 360, 'Cover Flow in RepriseOS')) +

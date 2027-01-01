@@ -311,8 +311,13 @@ uint64_t cpu_guest_time_us(void) { return g_test_us; }
 void cpu_clock_poll(void) {}
 void mach_backlight(int level) { g_last_bl = level; }
 void mach_volume(uint32_t l, uint32_t r) { g_last_vol_l = l; g_last_vol_r = r; }
+static int g_host_clicks, g_tone_count;
+static uint32_t g_tone_hz, g_tone_dur;
 void mach_click(void) {}
-void mach_click_host(void) {}
+void mach_click_host(void) { g_host_clicks++; }
+void mach_click_tone(uint32_t hz, uint32_t dur_ms) {
+    g_tone_count++; g_tone_hz = hz; g_tone_dur = dur_ms;
+}
 void mach_request_poweroff(void) { g_poweroff_called++; }
 void mach_request_reboot(void) { g_reboot_called++; }
 void mach_key_log_present(void) {}
@@ -434,6 +439,29 @@ static void test_hold_gating(void) {
     drain_wheel_fifo();
     s5l8702_set_hold(0);
     drain_wheel_fifo();
+}
+
+/* Guest piezo is the only click source on S5L8702: wheel touches and key
+ * bytes must not invent host clicks, and Timer A startup reports pitch. */
+static void test_piezo_click_contract(void) {
+    s5l8702_set_hold(0);
+    drain_wheel_fifo();
+    g_host_clicks = 0;
+    wheel_pad_at(10);
+    wheel_pad_at(30);
+    s5l8702_wheel_key('&');
+    assert(g_host_clicks == 0);                  /* no synthetic wheel ticks */
+
+    /* Real Timer A trace: ECLK/4, PRE=29, DATA0=40, DATA1=80 -> 1250 Hz. */
+    g_tone_count = 0; g_tone_hz = 0; g_tone_dur = 1;
+    s5l8702_mem_write(0x3cf00000u, 4, 0x53000000u); /* PCON0: TA_OUT on GPIO */
+    s5l8702_mem_write(0x3c700004u, 4, 2u);       /* TA_CLR */
+    s5l8702_mem_write(0x3c700010u, 4, 0x1du);
+    s5l8702_mem_write(0x3c700000u, 4, 0x2150u);
+    s5l8702_mem_write(0x3c700008u, 4, 0x28u);
+    s5l8702_mem_write(0x3c70000cu, 4, 0x50u);
+    s5l8702_mem_write(0x3c700004u, 4, 1u);       /* TA_EN starts the tone */
+    assert(g_tone_count == 1 && g_tone_hz == 1250u && g_tone_dur == 0u);
 }
 
 /* One Mikey register write/read (device 0x39) over I2C0 like the guest's
@@ -3963,7 +3991,113 @@ int main(void) {
         (void)pmu_i2c_read(0x04u);
     }
 
+    /* 11h. The general-host contract in PODIUM_POWER_JSON (docs/
+     * BATTERY-PASSTHROUGH.md): a host drives percent, charging, full and
+     * external power with no cable switch (the macOS/Windows stub keeps
+     * usb_bridge_cable() at 0). Charging below full is the bolt (MBCS1 0x07,
+     * MBCS2 0x23, MBCS3 0xd0, pin 92 low) with no USB data session (OOCSTAT
+     * stays 0xe1); full on external power is 100 % Charged; the unplug edge
+     * latches INT2.EXT2ON2F and returns to battery; a no-battery host and
+     * toggle-off both show 100 % on battery with no bolt and no Charged mark. */
+    {
+        uint32_t pend = 0, chg = 0, ins = 0;
+        const char *on_batt = "{\"battery\":{\"percent\":57,\"external_power\":false,"
+                              "\"charging\":false,\"status\":\"Discharging\"}}";
+        const char *charging = "{\"battery\":{\"percent\":57,\"external_power\":true,"
+                               "\"charging\":true,\"status\":\"Charging\"}}";
+        const char *full = "{\"battery\":{\"percent\":100,\"external_power\":true,"
+                           "\"charging\":false,\"status\":\"Full\"}}";
+        const char *nobatt = "{\"battery\":{\"has_battery\":false,\"percent\":42,"
+                             "\"external_power\":true,\"charging\":true}}";
+        const char *off = "{\"battery\":{\"enabled\":false,\"percent\":42,"
+                          "\"external_power\":true,\"charging\":true}}";
+
+        g_test_cable = 0;
+        wheel_wait_us(260000u);
+        write_live_power_json(on_batt);
+        poll_live_power();
+        assert(pmu_i2c_read(0x4bu) == 0x00u);
+        assert(pmu_i2c_read(0x4cu) == 0x00u && pmu_i2c_read(0x4du) == 0xc0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);                     /* on battery: not charging */
+        assert(pmu_batt_mv() == 3800u);                  /* 57 % on the cell curve */
+
+        /* Plug: external power + charging while the cable switch stays 0. */
+        (void)pmu_i2c_read(0x03u);
+        (void)pmu_i2c_read(0x04u);
+        (void)pmu_i2c_read(0x12u);
+        write_live_power_json(charging);
+        poll_live_power();
+        s5l8702_mem_read(0x39a000acu, 4, &pend);
+        assert((pend & (1u << 3)) != 0u);                /* PMU INT reached the guest */
+        assert(pmu_i2c_read(0x03u) == 0x10u);            /* INT2.EXT2ON2R */
+        assert(pmu_i2c_read(0x4bu) == 0x07u);
+        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
+        assert((pmu_i2c_read(0x12u) & 0x04u) == 0u);     /* no USB data session */
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) == 0u);                     /* bolt: charger pin low */
+        s5l8702_mem_read(0x3cf00184u, 4, &ins);
+        assert((ins & 0x08u) == 0u);                     /* USB-inserted stays low */
+
+        /* Unplug edge: battery again, EXT2ON2F latched, registers clear. */
+        write_live_power_json(on_batt);
+        poll_live_power();
+        assert(pmu_i2c_read(0x03u) == 0x20u);            /* INT2.EXT2ON2F */
+        assert(pmu_i2c_read(0x4bu) == 0x00u);
+        assert(pmu_i2c_read(0x4cu) == 0x00u && pmu_i2c_read(0x4du) == 0xc0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);
+
+        /* Full on external power: 100 % Charged, BAT_FULL latched. */
+        (void)pmu_i2c_read(0x04u);
+        write_live_power_json(full);
+        poll_live_power();
+        assert(pmu_i2c_read(0x4bu) == 0x07u);
+        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0xe0u);
+        assert((pmu_i2c_read(0x04u) & 0x01u) != 0u);     /* INT3.BATFULL */
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
+        assert(pmu_batt_mv() == 4011u);                  /* 100 % */
+
+        /* A host with no battery: 100 % on battery, no bolt, no Charged. */
+        write_live_power_json(nobatt);
+        poll_live_power();
+        assert(pmu_i2c_read(0x4bu) == 0x00u);
+        assert(pmu_i2c_read(0x4cu) == 0x00u && pmu_i2c_read(0x4du) == 0xc0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);
+        assert(pmu_batt_mv() == 4011u);
+
+        /* Toggle off: fixed 100 % on battery even while the host file still
+         * carries charging/full bits; toggling back on resumes the reading. */
+        write_live_power_json(charging);
+        poll_live_power();
+        assert(pmu_i2c_read(0x4cu) == 0x23u);
+        write_live_power_json(off);
+        poll_live_power();
+        assert(pmu_i2c_read(0x4bu) == 0x00u);
+        assert(pmu_i2c_read(0x4cu) == 0x00u && pmu_i2c_read(0x4du) == 0xc0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);
+        assert(pmu_batt_mv() == 4011u);
+        write_live_power_json(charging);
+        poll_live_power();
+        assert(pmu_i2c_read(0x4bu) == 0x07u);
+        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) == 0u);
+
+        /* Leave the machine on battery for the tests below. */
+        write_live_power_json(on_batt);
+        poll_live_power();
+        setenv("PODIUM_POWER_JSON", "/nonexistent-s5l8702-test-power", 1);
+        send_battery_frame("%100u");
+        (void)pmu_i2c_read(0x03u);
+        (void)pmu_i2c_read(0x04u);
+    }
+
     test_hold_gating();
+    test_piezo_click_contract();
     test_mikey_headset();
     test_radio_jobs();
     test_audio_core_fixes();

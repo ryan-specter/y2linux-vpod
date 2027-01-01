@@ -52,9 +52,20 @@ between your iPod and the player's own Linux.
   firmware runs, a computer on the cable sees an iPod. RepriseOS and iPod Classic are
   synced like one; which computers and programs have done it is on the page above.
   A drive a computer has already synced keeps its own iTunesDB, artwork and identity
-  files inside vPod instead of being replaced by a generated library.
+  files; later imports merge into it with artwork, and a real iPod Classic in disk
+  mode chosen as the drive receives vPod changes on its own disk. RepriseOS ships
+  **Folder Sync** as a default extension so MP3s in the selected vPod folder can be
+  synced. On the computer and phone apps the folder or card you pick is the drive
+  itself (bookkeeping lives in `.vpod-store` inside it; older `.vpod-store/drive`
+  locations keep working): pick a dedicated folder or card, not your Music library
+  folder, and add music with **Import** or Folder Sync. iTunes Wi-Fi sync is planned.
   Rockbox and its forks take files, like any other disk; their themes go into the
   player's `.rockbox` folder.
+- **Y2 apps.** On the Y2, vPod runs in Iridium, as single-firmware RepriseOS and
+  Rockbox apps, and as a Y2Reborn/Y2Linux app with its shared microSD/folder drive
+  and drive setup in onboarding. Only Y1/Y2 get flashable firmware-specific Iridium
+  builds and single-firmware packaged Reborn apps; every other target runs the
+  emulator hosts.
 - **Remote access.** SSH is off until you turn it on. **Settings > Remote Access** has the
   switches and shows the address, the user name and the password.
 

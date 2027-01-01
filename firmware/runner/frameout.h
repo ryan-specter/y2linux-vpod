@@ -25,18 +25,20 @@ void frameout_poll(void);
  * "IPE1", kind as 16 bit, value as 32 bit at offset 8). It goes after the
  * frame that is in the pipe. Without a reader it is dropped. */
 #define FRAMEOUT_EVENT_MAGIC 0x31455049u    /* "IPE1" */
-#define FRAMEOUT_EVENT_CLICK 1              /* value: the click length in us */
+#define FRAMEOUT_EVENT_CLICK 1              /* value: piezo pitch Hz << 16 | duration ms (0 = unknown) */
 #define FRAMEOUT_EVENT_VOLUME 2             /* value: left | right << 16, attenuation in cB, 0xffff = mute */
 #define FRAMEOUT_EVENT_BACKLIGHT 3          /* value: 0 = dark, 1-32 = the brightness level */
 #define FRAMEOUT_EVENT_RADIO 4              /* value: the radio menu page the guest asked for (pv call 0x100) */
 #define FRAMEOUT_EVENT_AUDIO_RATE 5         /* value: the I2S sample rate in Hz (8000..96000) */
 #define FRAMEOUT_EVENT_GAME 6               /* value: 0; the guest asked Iridium to install the requested games */
+#define FRAMEOUT_EVENT_TRACK 9              /* state: serial of the track the guest opened; its path is in $RUNNER_TMP/nowplaying */
+#define FRAMEOUT_EVENT_PLAYSTATE 10         /* state: 1 the guest's audio is playing, 0 paused or stopped */
 void frameout_event(uint32_t kind, uint32_t value);
 
 /* A state for the app (volume, backlight): an event now, and the last
  * value of each kind again to each new reader (the app after a resume, or
  * a new app). Kinds below FRAMEOUT_STATES. */
-#define FRAMEOUT_STATES 8
+#define FRAMEOUT_STATES 11
 void frameout_state(uint32_t kind, uint32_t value);
 
 #endif

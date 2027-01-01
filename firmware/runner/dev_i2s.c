@@ -87,8 +87,13 @@ static void out_open(void) {
         fcntl(1, F_SETFL, fcntl(1, F_GETFL) | O_NONBLOCK);
         return;
     }
-    g_out_fd = open(e, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (g_out_fd < 0) fprintf(stderr, "audio: cannot open %s: %s\n", e, strerror(errno));
+    /* Never let a FIFO without a reader yet, or a slow reader, stall the
+     * guest. A missing reader answers ENXIO; try again on the next chunk. */
+    g_out_fd = open(e, O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK, 0644);
+    if (g_out_fd < 0) {
+        if (errno == ENXIO || errno == EAGAIN) { g_out_fd = -2; return; }
+        fprintf(stderr, "audio: cannot open %s: %s\n", e, strerror(errno));
+    }
 }
 
 /* AUDIO_TEE=<file>: also write the first AUDIO_TEE_MAX bytes of PCM to a

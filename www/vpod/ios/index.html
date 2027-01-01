@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Using vPod on iPhone and iPad</title>
+<meta name="description" content="Where vPod, the iPod Classic emulator, stands on iPhone and iPad: a touch wheel that works like the Mac trackpad, and no installable build yet.">
+<link rel="canonical" href="https://ryan-specter.github.io/y2linux-vpod/vpod/ios/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Iridium and vPod">
+<meta property="og:title" content="Using vPod on iPhone and iPad">
+<meta property="og:description" content="Where vPod, the iPod Classic emulator, stands on iPhone and iPad: a touch wheel that works like the Mac trackpad, and no installable build yet.">
+<meta property="og:url" content="https://ryan-specter.github.io/y2linux-vpod/vpod/ios/">
+<meta property="og:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Using vPod on iPhone and iPad">
+<meta name="twitter:description" content="Where vPod, the iPod Classic emulator, stands on iPhone and iPad: a touch wheel that works like the Mac trackpad, and no installable build yet.">
+<meta name="twitter:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
+<meta name="theme-color" content="#b9e628">
+<link rel="preload" href="../../assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../shared/poster.css">
+<script src="../../shared/route.js"></script>
+</head>
+<body data-poster="lime">
+<!-- bar --><a class="skip" href="#main">Skip to the story</a>
+<header class="bar"><a class="name" href="../../">Iridium &amp; vPod</a>
+<nav aria-label="Pages"><details><summary>Menu</summary><ul><li><a href="../../iridium/">Iridium</a></li><li><a href="../../vpod/">vPod</a></li><li><a href="../../guide/repriseos/">Getting started</a></li><li><a href="../../everyday/">Everyday tasks</a></li><li><a href="../../sync/">Your music</a></li><li><a href="../../developers/">For developers</a></li></ul></details></nav></header><!-- /bar -->
+<main id="main">
+<section class="poster lead"><div class="in"><div class="left"><h1>Not in your pocket&nbsp;yet.</h1><p class="big">The iPhone and iPad build exists and boots the iPod in the lab, but there is nothing to install on a device yet. Here is what it will be.</p><p class="get-row"><a class="go get" href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0" data-get data-macos="https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/vPod-macOS-universal-0.10.0.dmg" data-windows="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0" data-linux="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0" data-android="https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/vPod-Android-0.10.0.apk">Get it</a> <a class="go alt" href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">Download Preview</a> <span class="go soon">Use On Web (soon)</span></p></div><div class="right"><figure class="duo"><div class="duo-device"><div class="duo-glass"><img src="../../assets/vpod-iphone-duo.webp" width="951" height="669" alt="The vPod iPhone app laid out for iPhone Duo: Now Playing on the left half of the inner display and the touch wheel on the right" decoding="async"><span class="duo-cam" aria-hidden="true"></span><span class="duo-crease" aria-hidden="true"></span></div></div><figcaption>The iPhone and iPad app laid out for iPhone Duo: the same Now Playing screen as the Y2, with the touch wheel beside it. The picture is the app’s layout preview; a capture from the iPhone Duo simulator will replace it.</figcaption></figure></div></div></section><article class="read">
+<p class="small">There is no signed iPhone or iPad build today. The app builds for the simulator from the source, and that is the honest state of it. When there is something to install, this page will say how to use it.</p>
+<h2>What it will be</h2>
+<ul>
+<li><strong>The touch wheel carries over from the Mac.</strong> A finger down puts the wheel where your finger is; a circle turns it step by step; a tap presses; resting a finger for half a second holds the button; a second finger holds a second button. The whole screen can act as the wheel if you want it.</li>
+<li><strong>The screen and the wheel share the space well.</strong> On an iPhone the wheel sits under the screen; on an iPad they sit side by side in landscape and stack in portrait; Split View and Stage Manager windows work. On a folding iPhone the screen takes one half of the hinge and the wheel the other, and nothing crosses the hinge.</li>
+<li><strong>Haptics you can feel.</strong> Each step and click of the wheel ticks the Taptic Engine, driven by the iPod’s own clicks.</li>
+<li><strong>Your battery, honestly.</strong> The iPod reads the iPhone’s real battery, with the switch to turn that off.</li>
+<li><strong>Your drive, in the Files app.</strong> The iPod disk lives in the app’s sandbox at <code>Documents/Drive</code>, with vPod’s bookkeeping in <code>.vpod-store</code> inside it, so music and files are visible in Files. It follows the same shared drive and native-library rules as the other hosts where the hardware fits.</li>
+</ul>
+</article><a class="onward" data-poster="violet" href="../y2linux/"><span>And back where it started.</span><strong>vPod on Y2Linux</strong></a>
+</main>
+<!-- end --><footer class="end"><div>
+<div class="cols"><div><h2>Firmwares and players</h2><ul><li><a href="../../repriseos/">RepriseOS</a></li><li><a href="../../repriseos/extensions/">All extensions</a></li><li><a href="../../ipod-classic/">iPod classic</a></li><li><a href="../../rockbox/">Rockbox</a></li><li><a href="../../lxde/">Iridium Full desktop</a></li><li><a href="../../classy/">Classy compared</a></li><li><a href="../../cost/">Restomod cost</a></li></ul></div><div><h2>Guides</h2><ul><li><a href="../../guide/repriseos/">Getting started</a></li><li><a href="../../guide/">All first steps</a></li><li><a href="../../guide/rockbox/">Rockbox first steps</a></li><li><a href="../../games/">Games</a></li><li><a href="../../everyday/">Everyday tasks</a></li><li><a href="../../controls/">Every button</a></li><li><a href="../../finding-your-way/">Every menu</a></li><li><a href="../../sync/">Your music</a></li><li><a href="../../troubleshooting/">Troubleshooting</a></li><li><a href="../../troubleshooting/usb/">Slow USB transfers</a></li></ul></div><div><h2>vPod on your device</h2><ul><li><a href="../../vpod/y2/">vPod on the Y2</a></li><li><a href="../../vpod/mac/">vPod on a Mac</a></li><li><a href="../../vpod/android/">vPod on Android</a></li><li><a href="../../vpod/windows/">vPod on Windows</a></li><li><a href="../../vpod/linux/">vPod on Linux</a></li><li><a href="../../vpod/ios/">vPod on iPhone and iPad</a></li><li><a href="../../vpod/web/">vPod on the web</a></li><li><a href="../../vpod/y2linux/">vPod on Y2Linux</a></li></ul></div><div><h2>The project</h2><ul><li><a href="../../iridium/">Iridium</a></li><li><a href="../../vpod/">vPod</a></li><li><a href="../../days/">A week with it</a></li><li><a href="../../examples/">Everyday examples</a></li><li><a href="../../how-it-was-built/">How it was made</a></li><li><a href="../../progress/">What works so far</a></li><li><a href="../../get/">How to get it</a></li><li><a href="../../developers/">For developers</a></li><li><a href="../../credits/">People</a></li></ul></div><ul class="links"><li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul></div>
+<p class="small"><strong>vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2.</strong> Iridium is the Linux distribution, forked from <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a>, that runs it on the Innioasis Y2.</p>
+<p class="small">Iridium and vPod are made by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. Every screen on this site is a real picture taken from the running software. Pictures of the Y2 are upscaled from its 320 x 240 display with the same smoothing the Y2 uses; pictures of the Mac and Android apps are shown as the apps drew them, and the iPhone Duo picture is the iPhone app’s own layout preview around a captured screen. On everyday phones and computers the pictures can look softer or less sharp than the real screen on a Y2.</p>
+<p class="small"><strong>This is iPod classic firmware throughout, running on an experimental iPod classic emulator that is improving regularly.</strong> If you need help or run into an issue, <a href="https://discord.gg/zHrT2zrcek">join the Discord</a> and send a message, or <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">open an issue on GitHub</a>. Feature requests are welcome too.</p>
+</div></footer><!-- /end -->
+<script src="../../shared/get.js" defer></script>
+</body>
+</html>

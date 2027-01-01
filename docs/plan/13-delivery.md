@@ -22,6 +22,12 @@ The zip never contains a decrypted Apple image. The owner supplies the firmware
 they already own; the builder records its hash and refuses a mismatched build
 unless the patch set is removed (`11-hal-contract.md` §4).
 
+**Single-firmware apps (owner, 2026-12-31):** only Y1/Y2 get flashable
+firmware-specific Iridium builds and single-firmware packaged Reborn apps
+(RepriseOS, Rockbox). All other UI hosts ship multi-firmware vPod emulator
+builds from the shared code, with iOS/Android parity wherever the hardware
+fits (`docs/PLATFORMS.md`).
+
 ## 2. Install and recovery
 
 | Path | Steps | Proof |

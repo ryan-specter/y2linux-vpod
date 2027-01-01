@@ -1,0 +1,11 @@
+audio-mic-check  -
+capture      docs/evidence/2026-12-25-realtime/mic-brickmania/capture.wav (10.0 s)
+output level 40% (-8.0 dB amplitude; re-applied every second while recording)
+level        RMS -62.6 dBFS, peak -35.7 dBFS
+flatness     0.420 (1.0 is white noise, music is far below)
+crest        35.3 (music peaks in a few bands, hiss does not)
+bands        low 100-400 Hz -70.9 dBFS, high 4-10 kHz -75.6 dBFS
+clipping     0.000% of samples at full scale
+dropouts     46 over 10.0 s, longest 695 ms
+room floor   quiet enough
+verdict      silence

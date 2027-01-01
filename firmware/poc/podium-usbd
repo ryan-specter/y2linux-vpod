@@ -2086,11 +2086,13 @@ while :; do
     if ! disk_fn_exists; then
         log "the disk function was removed; leaving disk mode"
         leave "$guest"; in_disk=0; off=0; configured=0; bound_seen=0; out_polls=0; wait_unplug=1
-    elif disk_ejected; then
+    elif disk_ejected && [ "$off" -lt 3 ]; then
         # macOS Music unmounts and ejects after it has read the iPod. A real
         # iPod stays on OK to Disconnect until the cable comes out; leaving
         # here restarted the guest under the still-connected computer
         # (2026-12-25 20:33Z: AMPDevicesAgent unmount, then Iridium cold boot).
+        # The eject mark outlives the cable, so a confirmed cable-out has to
+        # fall through to the next branch or disk mode never ends.
         if [ "$eject_said" = 0 ]; then
             log "host ejected the iPod volume; staying in disk mode until the cable is out"
             eject_said=1

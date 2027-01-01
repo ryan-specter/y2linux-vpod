@@ -11,6 +11,7 @@ firmware/out/
 *.ko
 *.so
 runner-y2
+runner-host
 
 # Chat attachment copies, kept out of the tree.
 .cloud-attachments/
@@ -105,6 +106,8 @@ passwords*
 # Local build scratch and logs.
 firmware/.tmp/
 firmware/.venv/
+firmware/re-radio-scratch/
+.tmp-fmshot/
 *.log
 
 # Owner notes and dumps that are not part of the product. The Reality Check

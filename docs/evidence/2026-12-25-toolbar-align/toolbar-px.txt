@@ -1,0 +1,23 @@
+Host geometry check (gcc chip.c on Mac, 2026-12-25). Classic pair: not tested.
+
+ir_dialog_at light theme (320x240, IR_DIALOG_BAR=175, chip IR_DIALOG_CHIP_H=29):
+
+  Before                          After
+  opt_y (chip top)     188 (bar+13)  189 (bar + (58-29)/2)
+  text baseline        207 (opt_y+19) 207 (opt_y + (29-13)/2 + ascent 10)
+  glyph top            192 (bar+17)  198 (scaled to font h=12, not native 20)
+  glyph height         20 native     12 scaled
+  margin above glyph   4 px          9 px
+  margin below glyph   5 px          8 px
+
+extras_info / Quick Menu action bar (row_h=25, UI_ROW 17px / ascent 13):
+  Before: 20x20 UG_OK at gy=row+3 (top margin 3), text baseline row+17
+  After: ir_glyph_draw at same baseline row+17 (glyph top row+5, h=16)
+
+Remote VNC footer (FOOT_H=23 usable, UI_SMALL):
+  Before: glyphs at fy+7 row top (20px native)
+  After: ui_button_draw scaled in strip fy+1 .. fy+23
+
+repriseOS shared/keyboard.c hint glyphs: max scaled height 14 (was 16).
+
+Checks: test-osos-bar.sh PASS; dialog inset assert PASS; test-iridium-240p.sh not run (/data mkdir on this host).

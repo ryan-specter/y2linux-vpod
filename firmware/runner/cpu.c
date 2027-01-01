@@ -30,6 +30,7 @@
 #include "timeconv.h"
 #include "frameout.h"
 #include "s5l8702.h"
+#include "video.h"
 #include <signal.h>
 #include <poll.h>
 #include "usb_bridge.h"
@@ -862,6 +863,16 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
         if (s5l8702_enabled()) s5l8702_pmu_tick();   /* cable edges, no guest read */
         if (prof) g_pv_ns[PV_HOUSE] += host_now_ns() - t0;
         g_cop_now = NULL;
+    }
+    /* A video frame is larger than the pipe the helper writes it to (8 KiB
+     * on Darwin), so the pipe is drained every slice, not only on the
+     * housekeeping tick, to keep the picture at the helper's 25 fps. The
+     * 250 us gate caps it at 32 MB/s and keeps accurate mode's 128-insn
+     * slices from paying a read() syscall each. */
+    static uint64_t last_video_drain;
+    if (now - last_video_drain >= 250) {
+        last_video_drain = now;
+        video_drain();
     }
     /* The click wheel's step packets are 4 ms apart on the wire, so its poll
      * cannot wait for the housekeeping period. This runs every slice, on host

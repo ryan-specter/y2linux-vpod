@@ -48,7 +48,7 @@ KEEP = [
     'Menu Covers', 'Up Next', 'Play Next', 'Play Last', 'Play Count', 'Play all', 'Play from beginning',
     'Play or Save', 'Play and Save', 'Play starts', 'Play and skip counts',
     'Next on the list', 'Next Track', 'Select Album', 'Select All',
-    'Button drawings', 'button drawings',
+    'Button drawings', 'button drawings', 'vPod Play',
 ]
 SKIP_TAGS = {'pre', 'code', 'kbd', 'script', 'style', 'svg', 'textarea', 'title', 'summary'}
 

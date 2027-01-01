@@ -222,13 +222,18 @@ foreign plugin out rather than adding one that will not link.
 
 The runtime can serve a folder as a writable FAT32 disk and copy the guest's
 changes back into that folder. On the player `podium-emulator` does not use
-this unless it is started with `PODIUM_FOLDER_DRIVE=1`. When enabled, it does
-not hand the card root to the guest: it claims `<card>/.vpod-store/drive`
-through the store contract, so only vPod's marked folder is writable and the
-rest of the card stays as read-only media. A normal card has its shared
-partition mounted at `/media/sd` beside the vPod drive; enabling this mode
-still skips the drive preparation and USB export guard, so it stays off until
-it has passed real iTunes, Finder and USB sync tests on a player.
+this unless it is started with `PODIUM_FOLDER_DRIVE=1`. Under the store
+contract (`docs/STORAGE-UNIFIED.md`), the folder the user picks is the drive
+itself and vPod's marker and manifest live in `<location>/.vpod-store` inside
+it; `.vpod-store` is host metadata and is not shown in the guest. Older
+locations made as `<location>/.vpod-store/drive` are detected through the same
+marker and keep working, with the rest of that location kept as read-only
+media. A normal card has its shared partition mounted at `/media/sd` beside
+the vPod drive; enabling this mode still skips the drive preparation and USB
+export guard, so it stays off until it has passed real iTunes, Finder and USB
+sync tests on a player. Do not choose a Music library folder as the vPod
+drive; pick a dedicated folder or card and use `Import` or Wi-Fi sync (planned)
+for additions.
 
 The older folder disks (the Mac-format view above, `/data/podium/disk` and an
 explicit `PODIUM_DISK`) keep their 512-byte layout and the write overlay:
@@ -240,18 +245,23 @@ This has been checked on a computer only, not on a Y2.
 When iTunes, Finder, Apple Devices or a libgpod-based program has synced the
 iPod volume, its `iPod_Control/iTunes/iTunesDB`, `Artwork/ArtworkDB` with its
 `.ithmb` pictures and `Device/{SysInfo,SysInfoExtended}` are the source of
-truth. vPod adopts them into `<location>/.vpod-store/drive` instead of
-generating a new library: `store_adopt_native` copies the native database,
-artwork, identity files and `Play Counts`; `podium-library` merges later
-imports into the native database and signs it with the drive's own FireWire
-GUID; `vdisk.c` serves the original media paths from the location (read-only)
-so the guest shows the same tracks, videos and covers as the hardware iPod.
-Files outside `.vpod-store` are never moved or modified.
+truth. vPod adopts them instead of generating a new library: on a new
+root-drive store the native files stay in the chosen drive itself; on a legacy
+`.vpod-store/drive` store `store_adopt_native` copies the native database,
+artwork, identity files and `Play Counts` into that nested drive and removes
+any stale manifest. `podium-library` merges later imports into the native
+database and signs it with the drive's own FireWire GUID; `vdisk.c` serves
+native Music, Games_RO, Recordings, Notes and Reprise paths so the guest shows
+the same tracks, videos and covers as the hardware iPod. Artwork is generated
+or preserved on every ingest path (Import, folder sync, native merge) and
+covers are served by the guest's ArtworkDB. The location's files are never
+moved or modified outside the drive's own bookkeeping.
 
 A freshly made vPod drive gets `Device/SysInfo`, `Device/SysInfoExtended` and
 `iTunes/iTunesPrefs` (with disk use enabled) before a computer sees it, so
 Finder, Music/iTunes, Apple Devices and libgpod accept it. Host regression
-coverage is `firmware/poc/tests/test-native-library.sh`.
+coverage is `firmware/poc/tests/test-native-library.sh` and
+`firmware/poc/tests/test-vpod-store.sh`.
 
 ## When the card is missing or pulled
 

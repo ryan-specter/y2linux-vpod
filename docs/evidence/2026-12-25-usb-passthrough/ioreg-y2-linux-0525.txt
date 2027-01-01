@@ -1,0 +1,21 @@
+    |       "bMaxPacketSize0" = 64
+    |       "iProduct" = 2
+    |       "iSerialNumber" = 3
+    |       "bNumConfigurations" = 1
+    |       "UsbDeviceSignature" = <2505aaa459324c494e55582d4445562d30310000000206000a0000>
+    |       "USB Product Name" = "Y2"
+    |       "locationID" = 17891328
+    |       "bDeviceSubClass" = 0
+    |       "bcdUSB" = 512
+    |       "kUSBSerialNumberString" = "Y2LINUX-DEV-01"
+    |       "USB Address" = 4
+    |       "IOCFPlugInTypes" = {"9dc7b780-9ec0-11d4-a54f-000a27052861"="IOUSBHostFamily.kext/Contents/PlugIns/IOUSBLib.bundle"}
+    |       "UsbPowerSinkAllocation" = 500
+    |       "bDeviceProtocol" = 0
+    |       "USBPortType" = 0
+    |       "IOServiceDEXTEntitlements" = (("com.apple.developer.driverkit.transport.usb"))
+    |       "kUSBCurrentConfiguration" = 1
+    |       "USB Vendor Name" = "Y2Linux"
+    |       "Device Speed" = 2
+    |       "idVendor" = 1317
+    |       "kUSBProductString" = "Y2"

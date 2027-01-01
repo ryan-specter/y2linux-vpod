@@ -120,6 +120,9 @@ is lost.
   Beside each screenshot PNG of 200 pixels or wider `tools/site/optimize-images.py` writes a WebP copy at
   quality 75; `gen.py` uses that copy in the page, adds `decoding="async"` to every image and
   `loading="lazy"` to images below the fold. The first two images and the main player stay eager.
+  The per-platform pages under `vpod/` may also show captures of the host apps themselves, taken from the
+  built apps by the lanes that made them: they keep their own shape at their own width (class
+  `frame photo app`), and the footer says pictures of the apps are shown as the apps drew them.
 - No address, password, file path or owner's name in a picture or on a page. Ryan Specter is named
   as the developer.
 - `/credits/` says who made what we stand on and agrees with `licenses/THIRD-PARTY.md`. Nobody

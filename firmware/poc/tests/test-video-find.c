@@ -184,6 +184,8 @@ int main(void)
     feed(cluster_lba(f08_n));
     assert(media_serial() == 0);                  /* a folder read is not a movie */
     assert(media_current(out, sizeof out) < 0);
+    assert(media_track_serial() == 0);            /* nor is it a track */
+    assert(media_track_path(out, sizeof out) < 0);
     feed(cluster_lba(chosen));
     assert(media_file(out, sizeof out) == 0);
     assert(strcmp(out, chosen->host) == 0);       /* the URL the host serves */
@@ -222,6 +224,13 @@ int main(void)
     feed(cluster_lba(f08_n));
     feed(cluster_lba(song));
     assert(media_file(out, sizeof out) < 0);
+    /* the same read is the guest opening that track: its volume path and a
+     * serial for the host's Now Playing metadata lookup, without touching the
+     * movie identity */
+    assert(media_track_serial() > 0);
+    assert(media_track_path(out, sizeof out) == 0);
+    assert(strcmp(out, "iPod_Control/Music/F08/song.mp3") == 0);
+    assert(media_current(out, sizeof out) < 0 || strstr(out, ".mp3") == NULL);
 
     /* the tagged fallback: a guest that read no movie file gets the first
      * movie on the host's directory listing, here a flat one; the docs do not

@@ -1,0 +1,30 @@
+Proof email for battery
+
+claim      Colima RepriseOS shows Charging at 99% and Charged at 100% on a cable
+date       2026-12-25 (UTC)
+agent      grok
+evidence   /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-25-charged-signals
+
+build
+  runner-host=9b9a1173
+  s5l8702.c=f4e990bc
+
+commands
+  Colima runner-host with PODIUM_POWER_JSON 99% and 100% Not charging, cable in, USB host off
+
+observed
+  - Reprise 99% idle frame title Charging with bolt
+  - Reprise 100% idle frame title Charged with plug
+  - Reprise menu bolt at 99% and plug at 100%
+
+not observed
+  - Y2 Iridium panel, Y2 guest, paired Classic, live power.json
+
+attachments (the proof; open these)
+  frame-0020.png                                25415 B  sha256 5fd51af3f0756745c38d3adf46904dc63a8a6b6ba9285a5a4a6df958d19ba8f7
+  frame-0021.png                                25136 B  sha256 f5d3b8f6888e7749234458fa140aa5769c14f1db6f1681a53cdc58cd58cd261b
+  menu-status.png                                2622 B  sha256 f2f3b54fbf005b983283ae34b8490a4ee9d9d5292935c6f47fea24ba0ae075bd
+  menu-status.png                                2599 B  sha256 7715de624ce09bcd1de303cfa8ad1cab0738ae2bb81937431df98b7cc647d34b
+  cam-y2-1625.png                             1156469 B  sha256 a7c196d44ee62fa7d4d86e0b1a3bdab9ba999374248b4c783ee76ad032b9e760
+
+Next: Restore Y2 SSH, deploy this HAL, film Iridium and a guest under 100% and at 100%

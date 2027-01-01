@@ -16,9 +16,9 @@ device model or replaces the guest firmware's UI with its own.
 
 | Branch | Target | Owns |
 | --- | --- | --- |
-| `main` | Public integration | Merged target work. Published with `tools/push-public`; do not push `master` directly. |
+| `main` | Public integration | Merged target work. Shared changes are synced, committed and pushed to every active platform branch (owner rule 2026-12-31); public copies use `tools/push-public`. |
 | `platform/alpine-armv7` | Alpine Linux on armv7 | APKBUILD, musl runner build, launcher and runtime data layout. |
-| `platform/y2reborn-sdk` | Y2Reborn / Y2Linux application SDK | Application manifest, lifecycle adapter, display/input bridge, optional Y2 hardware capabilities. |
+| `platform/y2reborn-sdk` | Y2Reborn / Y2Linux application SDK | Application manifest, lifecycle adapter, display/input bridge, optional Y2 hardware capabilities; vPod as a Y2Reborn app and single-firmware RepriseOS/Rockbox apps are a top priority equal to Iridium/Y2. |
 | `platform/iridium-y2` | Iridium Linux on Innioasis Y2 | Hardware host integration: physical wheel, audio, power, FM radio bridge, Iridium services. |
 | `y1` | Innioasis Y1 | Existing target branch owned by its port author; never rewrite it. |
 | `platform/macos` | macOS | Native AppKit iPod Classic host and host-build portability. |
@@ -31,6 +31,12 @@ device model or replaces the guest firmware's UI with its own.
 Each target branch merges back to `main` after it passes the parity checklist
 below. A fix in shared code is merged once and reaches all branches; a target
 branch keeps only its own host and packaging files.
+
+**Standing parity rule (owner, 2026-12-31 21:14Z):** every non-platform-specific
+feature must reach all platform targets where it fits — iOS and Android parity
+always included. Skip only where it makes no sense (for example, no mouse
+functionality on the scroll-wheel Y1/Y2 targets). Only Y1/Y2 get flashable
+firmware-specific Iridium builds and single-firmware packaged Reborn apps.
 
 ## How vPod and Iridium differ
 
@@ -82,6 +88,18 @@ bytes. Keyboard navigation on every desktop and phone with a keyboard must
 support **W/A/S/D, the four arrow keys, Enter, and Backspace**. Backspace,
 Escape, and the platform back gesture or back button mean Menu/Back.
 
+### Battery and charging passthrough
+
+Every host reports its battery through `PODIUM_POWER_JSON`: `percent`,
+`external_power`, `charging` and `has_battery` in the `"battery"` object. A host
+with no battery writes `{"battery":{"has_battery":false}}` and the guest shows
+100 % on battery with no bolt or Charged mark; toggling passthrough off writes
+`{"battery":{"enabled":false}}` and shows the same fixed 100 %. The setting
+defaults on (opt-out) on general-purpose hosts; Innioasis Y1 and Y2 hardware
+targets stay always on with no toggle. External power drives the charger path
+only, never a USB data session. Full contract, state table and examples:
+`docs/BATTERY-PASSTHROUGH.md`.
+
 ### Adaptive layouts, gesture hosts, and compact/keyboard phones
 
 - **Portrait / tall phones:** show the skeumorphic iPod Classic body/fascia
@@ -103,6 +121,14 @@ Escape, and the platform back gesture or back button mean Menu/Back.
   W/A/S/D/Enter/Backspace map to OK/Select; a single tap maps to center Select;
   Back button and Back swipe map to Menu/Back.
 - **iPhone Duo multi-pose:** iOS layout adapts across folded/unfolded poses.
+  It reads the hinge from UIKit's reserved regions (iOS 27.1+), keeps the
+  hinge clear, and puts the screen on one half and the wheel on the other.
+- **iPhone touch wheel (owner, 2026-12-30):** the iOS app offers the features
+  of macOS Trackpad Wheel Mode on the touch screen: absolute capacitive touch,
+  stepped and relative scrolling, holds, multi-finger button combos, and
+  Taptic Engine feedback for each step and click. It must feel good on every
+  iPhone size and in every iPhone Duo pose. See `platform/ios/README.md` on
+  `platform/ios`.
 - **Legacy Android:** support rooted Android as far back as the toolchain
   allows (Android 4.2+/2+ where viable alongside armv7 and arm64; NDK r26 floor
   is API 21, while API 14-19 and 2.x require legacy NDKs).
@@ -164,11 +190,25 @@ phone's actual media volume and brightness (`EVENT_BACKLIGHT` ->
 
 - **Y1 and Y2** (both **Iridium** front-end and **Y2Linux + Reborn** app
   targets, with Iridium SDK and RepriseOS SDK versions) support USB
-  passthrough / mass storage so computers see a native iPod Classic.
+  passthrough / mass storage so computers see a native iPod Classic, using the
+  raw USB gadget over regular Y2Linux/Y2Reborn alongside MTP where possible.
+  Iridium's front end keeps the real vPod drive; the writable card folder
+  drive is opt-in (`PODIUM_FOLDER_DRIVE=1`, `docs/STORAGE.md`).
 - **Desktop, smartphone, and tablet hosts** use a **Track Ingestion helper**
   (`podium-library` / `vpod-library-ctl` / Android SAF / Apple Music
   `iTunesLibrary` on macOS and `MediaPlayer` on iOS) feeding a folder-backed
   virtual FAT32 (`vdisk`) drive.
+- **One drive model everywhere:** the folder/card the user picks is the vPod
+  drive, with vPod's marker and manifest in `<location>/.vpod-store` inside it;
+  older `<location>/.vpod-store/drive` stores stay supported. Pick a dedicated
+  folder or card, **not a Music library folder**; additions use Imports or
+  Wi-Fi sync (the iTunes Wi-Fi sync broker is still a plan,
+  `docs/plan/22-itunes-wifi-sync.md`). A drive already synced by iTunes, Finder,
+  Apple Devices or libgpod keeps its own `iTunesDB`, `ArtworkDB` and `SysInfo`;
+  later imports merge into the native database and artwork works on every
+  ingest path. A real iPod Classic in disk mode chosen as the drive receives
+  vPod changes directly on its disk; tests never write to a real iPod. Details:
+  `docs/STORAGE-UNIFIED.md`.
 
 ### Emulation modes and cohesive release parity
 
@@ -244,15 +284,21 @@ portable interpreter (`interp.c`).
 
 ### Y2Reborn / Y2Linux application SDK
 
-- The app manifest is an application, not a system service: stable id
-  `org.vpod.classic`, display name `vPod`, one main window, and declared input
-  and hardware capabilities.
+- The app manifest is an application, not a system service: align it to upstream
+  schema 1 (`id: vpod`, folder `Apps/vpod/`, `api: 2`, optional `buttons:
+  game`; vPod Play uses `id: vpod-play`), display name `vPod`, one main window,
+  and declared input and hardware capabilities. The draft file is
+  `platform/y2reborn-sdk/vpod.application.json`.
+- vPod as a Y2Reborn/Y2Linux app is a top priority equal to the flagship
+  Iridium/Y2 experience; single-firmware RepriseOS and Rockbox packaged apps
+  are first-class too, and only Y1/Y2 get those flashable/packaged builds.
 - The SDK bridge supplies display, input, lifecycle, audio, storage, and optional
   Y2 hardware. vPod degrades to full-screen gesture plus keyboard input when
   the SDK has no physical wheel.
-- `platform/y2reborn-sdk/vpod.application.json` is the draft manifest. Align
-  its field names with the upstream SDK schema when that schema is published,
-  without changing the capability list.
+- The chosen microSD/folder is the shared drive (metadata in
+  `<location>/.vpod-store`, legacy `.vpod-store/drive` supported), and drive
+  setup is part of onboarding. `docs/plan/24-y2reborn-vpod-integration.md`
+  records the permission model and phases.
 
 ### Iridium Linux Y2 hardware target
 
@@ -272,7 +318,11 @@ data" or missing-font failures. The canonical list and sources are in
 Required (every sideload/direct build):
 - `reprise.bin` (RepriseOS)
 - `osos.bin` (iPod Classic OS 2.0.5)
-- `extensions/` (RepriseOS RVX extensions)
+- `extensions/` (RepriseOS RVX extensions, including `folder-sync.rvx` as a
+  default extension in every guest)
+- Only Y1/Y2 packages ship flashable firmware-specific Iridium builds and
+  single-firmware packaged Reborn apps; other targets ship multi-firmware
+  emulator builds.
 
 Optional (when the build includes them):
 - `rockbox.bin` (Rockbox)

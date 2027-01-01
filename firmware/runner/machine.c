@@ -23,6 +23,7 @@
 #include "dram_backing.h"
 #include "frameout.h"
 #include "hle.h"
+#include "media.h"
 #include "rb_root.h"
 #include "usb_bridge.h"
 #include "video.h"
@@ -1149,24 +1150,25 @@ static uint64_t host_ns(void) {
  * firmware's audio: 11.4 ms (502 samples at 44.1 kHz, measured). The click
  * is heard through the audio output (dev_i2s.c, i2s_click); the event stays
  * for a front end that also wants to vibrate. It is sent only when a tick
- * really started: Clicker Off and CLICKER=0 must be silent on the motor too. */
-#define CLICK_US 11380u
+ * really started: Clicker Off and CLICKER=0 must be silent on the motor too.
+ * hz 0 is the default tick (Video's piezo GPIO, or a legacy caller). */
 
-void mach_click(void) {
+void mach_click_tone(uint32_t hz, uint32_t dur_ms) {
     if (g_dev_replay) return;
     i2s_click();
     if (i2s_click_feedback())
-        frameout_event(FRAMEOUT_EVENT_CLICK, CLICK_US);
+        frameout_event(FRAMEOUT_EVENT_CLICK,
+                       ((hz & 0xffffu) << 16) | (dur_ms & 0xffffu));
 }
 
-/* The front end saw a key or wheel row. The Classic firmware's piezo GPIO/PWM
- * is not modelled, so its click is generated here from the preference the
- * clicker-route hook reports; dev_i2s.c drops the second report when the guest
- * also pulses its piezo. */
+void mach_click(void) { mach_click_tone(0, 0); }
+
+/* Front-end fallback for a guest with no modelled piezo (Video). S5L8702
+ * guests drive Timer A themselves, so they never come here. */
 void mach_click_host(void) {
     if (g_dev_replay) return;
     if (i2s_click_host())
-        frameout_event(FRAMEOUT_EVENT_CLICK, CLICK_US);
+        frameout_event(FRAMEOUT_EVENT_CLICK, 0);
 }
 
 /* The headphone volume of the codec: the app applies it to its audio track,
@@ -1253,7 +1255,7 @@ static int click_key(char c) {
 static void key_dispatch(char c) {
     if (s5l8702_enabled()) s5l8702_wheel_key(c);
     else wheel_key(c);
-    if (click_key(c) && !(s5l8702_enabled() && s5l8702_hold_on()))
+    if (click_key(c) && !s5l8702_enabled())
         mach_click_host();
 }
 
@@ -1368,6 +1370,43 @@ static void guest_power_poll(void) {
     snprintf(last_state, sizeof(last_state), "%s", state);
 }
 
+/* Now Playing for the host: the track the guest opened (media.c follows the
+ * guest's own disk reads) and whether the guest's audio is playing. Both are
+ * frameout states, so a new reader gets them again; the track's volume path
+ * goes to $RUNNER_TMP/nowplaying (line 1 path, line 2 serial) for the host to
+ * resolve metadata from the drive's own iTunesDB, never touching the guest. */
+static int np_track_serial = -1, np_playing = -1;
+static uint64_t np_next_us;
+
+static void nowplaying_poll(void) {
+    uint64_t now = host_ns() / 1000u;
+    if (now < np_next_us) return;
+    np_next_us = now + 200000u;
+    int serial = media_track_serial();
+    if (serial != np_track_serial) {
+        np_track_serial = serial;
+        char path[256];
+        path[0] = 0;
+        if (serial > 0 && media_track_path(path, sizeof path) == 0) {
+            FILE *f = fopen(rpath("nowplaying.tmp"), "w");
+            if (f) {
+                fprintf(f, "%s\n%d\n", path, serial);
+                fclose(f);
+                rename(rpath("nowplaying.tmp"), rpath("nowplaying"));
+            }
+            fprintf(stderr, "nowplaying: %s\n", path);
+        }
+        if (!g_dev_replay) frameout_state(FRAMEOUT_EVENT_TRACK, (uint32_t)serial);
+    }
+    int playing = s5l8702_enabled()
+        ? (s5l8702_audio_active() && i2s_guest_playing())
+        : (dma_next_deadline_us() != 0 && i2s_guest_playing());
+    if (playing != np_playing) {
+        np_playing = playing;
+        if (!g_dev_replay) frameout_state(FRAMEOUT_EVENT_PLAYSTATE, (uint32_t)playing);
+    }
+}
+
 /* 1 once since the last call if a key arrived while the core was asleep. */
 int mach_key_wake(void) {
     int r = g_key_wake;
@@ -1446,6 +1485,7 @@ void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
         bcm_frame_poll(cpu_guest_time_us());
     }
     guest_power_poll();
+    nowplaying_poll();
     if (hprof) {
         uint64_t n = house_prof_ns();
         acc[8] += n - ht;

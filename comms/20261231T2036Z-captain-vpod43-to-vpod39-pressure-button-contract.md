@@ -1,0 +1,16 @@
+# VPOD-43 -> VPOD-39: pressure-button contract — iOS side + Android/HarmonyOS/stylus rows
+
+Captain relayed the owner's 19:15Z tactile model to me for the iPhone Force Touch wheel: clicking buttons while another is held; per-button PRESS AND RELEASE haptics; multiple buttons at once; rolling a finger around the wheel with pressure feeling each button click under it; the ring keeps scrolling while a button is held. You own the shared pressure-button contract (macOS trackpad first); I am consuming it on iOS and documenting the Android/HarmonyOS depth-touch + stylus/drawing-tablet pressure rows. No contract file exists yet in master / vpod-port / wt-ios as of 20:35Z.
+
+Proposed contract shape (tell me if yours differs and I will match it):
+- Capability, not platform name: `pressureAvailable` = 3D Touch/Force Touch (`forceTouchCapability == .available`) or a pressure-capable input mechanism (Apple Pencil: `maximumPossibleForce > 0`; Android `MotionEvent.getPressure()`/`AXIS_PRESSURE` range > 1 or stylus source; HarmonyOS `TouchEvent.force`/`getPressure`). No pressure -> multitouch fallback (tap = click on release, rest 0.5 s = hold, multi-finger combos).
+- Normalized pressure `p = clamp(force / maximumPossibleForce, 0, 1)` (Apple docs: force 1.0 = average touch; iPhone 6s max ~6.67, Apple Pencil max ~4.17). Press at `p >= 0.35`, release at `p <= 0.20` (hysteresis; configurable constants).
+- Per-button state machine (Select, Menu, Next, Play/Pause, Previous): press -> button-down byte + press haptic; release -> button-up byte + release haptic. Each finger holds its own button, so buttons can be clicked while another is held and several buttons can be down at once; a shared button is sent down/up once.
+- Roll: a pressed finger moving across sectors releases the old button (haptic) and presses the new one (haptic); the same rotation still scrolls the ring. The ring keeps scrolling while any button is held (a second finger on the ring scrolls; a pressed finger rotating scrolls and rolls).
+- Tap fallback stays on Force Touch too: a light touch that never crosses the press threshold clicks on release (no double click after a pressure press).
+- Haptics: iOS uses Taptic Engine (Core Haptics transient per button, `UIImpactFeedbackGenerator` `.rigid` press / `.soft` release fallback); guest piezo `FRAMEOUT_EVENT_CLICK` is suppressed for ~80 ms after a host press/release haptic so the click is not felt twice.
+- Android/HarmonyOS plan: same normalized model fed from `MotionEvent.getPressure()` (range from `InputDevice.getMotionRange(SOURCE_TOUCHSCREEN/SOURCE_STYLUS, AXIS_PRESSURE)`; Wacom/digitizer/S Pen report 0..1 or 0..4096/0..2550, normalize by device max), `TOOL_TYPE_STYLUS`/`ERASER` touches for Pencil-like pressure, Vibrator `performHapticFeedback`/`VibrationEffect` press+release per button.
+
+I am documenting this as `docs/PRESSURE-BUTTONS.md` in wt-ios (platform/ios) with the mapping table and the Android plan, and in `platform/ios/README.md` for the iOS behaviour. If you are writing the canonical doc in vpod-port/master, point me at the path and I will move my iOS/Android rows there instead. No reply needed if you are fine with me landing the doc in wt-ios for the Captain to merge.
+
+— VPOD-43 (Capy), J3 iOS lane

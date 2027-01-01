@@ -10,8 +10,8 @@
 #
 #   * files put in <vPod>/Import (by a file manager, MTP, or a downloader) are
 #     moved into iPod_Control/Music/F00;
-#   * the existing files are scanned in place and iTunesDB is rebuilt with the
-#     exact paths, without copying or renaming anything;
+#   * the existing files are scanned in place and iTunesDB is rebuilt with their
+#     paths (endings in lower case), without copying or renaming anything;
 #   * Art.../Album/Genre/All symlink views are refreshed on the Linux side.
 #
 # It never writes while a guest runtime is active: the guest owns the volume

@@ -1410,8 +1410,7 @@ static void dock_dispatch(uint8_t lingo, uint8_t cmd, const uint8_t *d, unsigned
 /* ---------- the guest's side ---------- */
 
 int dock_guest_read(uint8_t *c) {
-    if (!dock.presented || dock_link_published()) return 0;
-    if (!dock.tx_n) return 0;
+    if (!dock.presented || !dock.tx_n || dock_link_published()) return 0;
     *c = dock.tx[dock.tx_next++];
     if (dock.tx_next == dock.tx_n) {
         dock.tx_next = 0;
@@ -1421,11 +1420,12 @@ int dock_guest_read(uint8_t *c) {
 }
 
 int dock_guest_available(void) {
-    return dock.presented && !dock_link_published() && dock.tx_n > 0;
+    /* tx_n first: this runs on every UART0 access and the link check is a syscall. */
+    return dock.presented && dock.tx_n > 0 && !dock_link_published();
 }
 
 unsigned dock_guest_pending(void) {
-    if (!dock.presented || dock_link_published() || dock.tx_next >= dock.tx_n)
+    if (!dock.presented || dock.tx_next >= dock.tx_n || dock_link_published())
         return 0;
     return dock.tx_n - dock.tx_next;
 }
@@ -1498,7 +1498,7 @@ static void dock_notify(void) {
 /* Apply the role machine's decision to the guest-visible accessory.  The
  * role machine owns the ordering; this function starts a fresh identification
  * on attach and drops the whole link on withdraw. */
-static void dock_sync_role(unsigned khz, int host_owned, int fresh_read) {
+static void dock_sync_role(unsigned khz, int fresh_read) {
     int attached = cable_accessory_present();
 
     if (attached == dock.presented) return;
@@ -1515,22 +1515,21 @@ static void dock_sync_role(unsigned khz, int host_owned, int fresh_read) {
         if (fresh_read && khz) dock.khz = khz;
         dock_identify();
     } else {
-        dock_withdraw(host_owned);
+        dock_withdraw(dock_usb_host_owns());    /* reads sysfs: only on a withdraw */
     }
 }
 
 void dock_poll(void) {
     static unsigned long long role_ms;
     unsigned long long now = dock_ms();
-    int power, host_owned;
+    int power;
     unsigned khz;
 
-    host_owned = dock_usb_host_owns();
     if (dock.read_once && now - dock.read_ms < DOCK_POLL_MS) {
         if (now - role_ms >= DOCK_ROLE_POLL_MS) {
             role_ms = now;
             dock_role_poll();
-            dock_sync_role(0, host_owned, 0);
+            dock_sync_role(0, 0);
         }
         if (dock.presented && dock.phase == 0) dock_identify();
         dock_idps_steps(now);
@@ -1541,7 +1540,7 @@ void dock_poll(void) {
     dock.read_once = 1;
     dock.fm_power = dock_read_fm(&power, &khz);
     dock_role_poll();
-    dock_sync_role(khz, host_owned, 1);
+    dock_sync_role(khz, 1);
     dock_sync_hw_fm();
     if (dock.presented && dock.phase == 0) dock_identify();
     dock_idps_steps(now);

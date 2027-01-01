@@ -17,6 +17,7 @@ NAV = [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('guide/repriseos/', 'Getting
 END_GROUPS = [
     ('Firmwares and players', [('repriseos/', 'RepriseOS'), ('repriseos/extensions/', 'All extensions'), ('ipod-classic/', 'iPod classic'), ('rockbox/', 'Rockbox'), ('lxde/', 'Iridium Full desktop'), ('classy/', 'Classy compared'), ('cost/', 'Restomod cost')]),
     ('Guides', [('guide/repriseos/', 'Getting started'), ('guide/', 'All first steps'), ('guide/rockbox/', 'Rockbox first steps'), ('games/', 'Games'), ('everyday/', 'Everyday tasks'), ('controls/', 'Every button'), ('finding-your-way/', 'Every menu'), ('sync/', 'Your music'), ('troubleshooting/', 'Troubleshooting'), ('troubleshooting/usb/', 'Slow USB transfers')]),
+    ('vPod on your device', [('vpod/y2/', 'vPod on the Y2'), ('vpod/mac/', 'vPod on a Mac'), ('vpod/android/', 'vPod on Android'), ('vpod/windows/', 'vPod on Windows'), ('vpod/linux/', 'vPod on Linux'), ('vpod/ios/', 'vPod on iPhone and iPad'), ('vpod/web/', 'vPod on the web'), ('vpod/y2linux/', 'vPod on Y2Linux')]),
     ('The project', [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('days/', 'A week with it'), ('examples/', 'Everyday examples'), ('how-it-was-built/', 'How it was made'), ('progress/', 'What works so far'), ('get/', 'How to get it'), ('developers/', 'For developers'), ('credits/', 'People')]),
 ]
 def bar(up, here):
@@ -31,7 +32,7 @@ def end(up):
     return ('<!-- end --><footer class="end"><div>\n<div class="cols">%s<ul class="links">%s</ul></div>\n'
             '<p class="small"><strong>vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2.</strong> Iridium is the Linux distribution, forked from <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a>, that runs it on the Innioasis Y2.</p>\n'
             '<p class="small">Iridium and vPod are made by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. '
-            'Every screen on this site is a real picture taken from the running software, upscaled from the Y2’s 320 x 240 display with the same smoothing the Y2 uses. On everyday phones and computers the pictures can look softer or less sharp than the real screen on a Y2.</p>\n'
+            'Every screen on this site is a real picture taken from the running software. Pictures of the Y2 are upscaled from its 320 x 240 display with the same smoothing the Y2 uses; pictures of the Mac and Android apps are shown as the apps drew them, and the iPhone Duo picture is the iPhone app’s own layout preview around a captured screen. On everyday phones and computers the pictures can look softer or less sharp than the real screen on a Y2.</p>\n'
             '<p class="small"><strong>This is iPod classic firmware throughout, running on an experimental iPod classic emulator that is improving regularly.</strong> If you need help or run into an issue, <a href="https://discord.gg/zHrT2zrcek">join the Discord</a> and send a message, or <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">open an issue on GitHub</a>. Feature requests are welcome too.</p>\n</div></footer><!-- /end -->' % (cols, li))
 KIND = {'days/': 'flip', 'iridium/': 'bleed', 'vpod/': 'flip', 'repriseos/': 'rise', 'ipod-classic/': 'bleed', 'rockbox/': 'flip', 'lxde/': 'rise', 'examples/': 'rise', 'sync/': 'flip', 'how-it-was-built/': 'bleed'}
 IMG_TAG = re.compile(r'<img\b[^>]*>')
@@ -122,16 +123,17 @@ def page(path, title, desc, colour, body, scripts='', head=''):
 %s
 </main>
 %s
+<script src="%sshared/get.js" defer></script>
 %s</body>
 </html>
-''' % (t, d_attr, url, t, d_attr, url, SHARE_IMAGE, t, d_attr, SHARE_IMAGE, hexes[colour], up, up, up, head, colour, bar(up, path), body.strip(), end(up), scripts)
+''' % (t, d_attr, url, t, d_attr, url, SHARE_IMAGE, t, d_attr, SHARE_IMAGE, hexes[colour], up, up, up, head, colour, bar(up, path), body.strip(), end(up), up, scripts)
     d = os.path.join(OUT, path); os.makedirs(d, exist_ok=True)
     write_page(os.path.join(d, 'index.html'), html_out)
 if __name__ == '__main__':
     ns = {'page': page, 'OUT': OUT, 'build_extensions': lambda: build_body(OUT), 'progress': progress}
     for f in ('pages.py', 'guides.py'): exec(open(os.path.join(HERE, f)).read(), ns)
     s = open(os.path.join(HERE, 'home.html')).read()
-    for name, text in (('bar', bar('', '')), ('pick', ns['pick']('', lambda slug: 'guide/%s/' % slug, 'assets/')), ('end', end(''))):
+    for name, text in (('bar', bar('', '')), ('pick', ns['pick']('', lambda slug: 'guide/%s/' % slug, 'assets/')), ('end', end('')), ('get', ns['get_buttons']())):
         s = re.sub(r'<!-- %s -->.*?<!-- /%s -->' % (name, name), lambda m: text, s, flags=re.S)
     write_page(OUT + '/index.html', s)
     pages = []

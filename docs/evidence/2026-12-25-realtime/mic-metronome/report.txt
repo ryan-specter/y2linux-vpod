@@ -1,0 +1,11 @@
+audio-mic-check  -
+capture      docs/evidence/2026-12-25-realtime/mic-metronome/capture.wav (8.0 s)
+output level 40% (-8.0 dB amplitude; re-applied every second while recording)
+level        RMS -57.8 dBFS, peak -33.2 dBFS
+flatness     0.389 (1.0 is white noise, music is far below)
+crest        51.0 (music peaks in a few bands, hiss does not)
+bands        low 100-400 Hz -62.0 dBFS, high 4-10 kHz -70.0 dBFS
+clipping     0.000% of samples at full scale
+dropouts     65 over 8.0 s, longest 383 ms
+room floor   quiet enough
+verdict      silence

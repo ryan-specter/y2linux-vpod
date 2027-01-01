@@ -1,0 +1,1 @@
+test_credits_ui: PASS (3 pages, lh 12..20, dots at 200..206, QR clear of text, credits scroll 0..0)

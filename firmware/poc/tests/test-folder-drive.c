@@ -124,9 +124,28 @@ static char *read_host_file(const char *path, size_t *len_out) {
     return buf;
 }
 
-static void test_video_512(void) {
-    char base[] = "/tmp/vpod-folder-test-XXXXXX";
+/* Make a scratch folder below $TMPDIR or /tmp, so the test can run on a card. */
+static void make_base(char *base, size_t n, const char *pattern) {
+    const char *tmp = getenv("TMPDIR");
+    snprintf(base, n, "%s/%s", tmp && *tmp ? tmp : "/tmp", pattern);
     assert(mkdtemp(base) != NULL);
+}
+
+/* Whether the scratch folder is on FAT, which has no sparse files, no file
+ * modes and no backslash in a name. */
+static int on_fat(void) {
+    char base[256], path[300];
+    make_base(base, sizeof base, "vpod-folder-probe-XXXXXX");
+    snprintf(path, sizeof path, "%s/x\\y", base);
+    int fd = open(path, O_WRONLY | O_CREAT, 0644);
+    if (fd >= 0) { close(fd); unlink(path); }
+    rmdir(base);
+    return fd < 0;
+}
+
+static void test_video_512(void) {
+    char base[256];
+    make_base(base, sizeof base, "vpod-folder-test-XXXXXX");
     setenv("RUNNER_TMP", base, 1);
     char root[512], fw[512], path[600];
     snprintf(root, sizeof root, "%s/card", base);
@@ -282,8 +301,8 @@ static void test_video_512(void) {
 /* ---------- 4096-byte Classic logical block mode ---------- */
 
 static void test_classic_4k(void) {
-    char base[] = "/tmp/vpod-folder-4k-XXXXXX";
-    assert(mkdtemp(base) != NULL);
+    char base[256];
+    make_base(base, sizeof base, "vpod-folder-4k-XXXXXX");
     setenv("RUNNER_TMP", base, 1);
     char root[512], fw[512], path[600];
     snprintf(root, sizeof root, "%s/card", base);
@@ -456,8 +475,8 @@ static void test_classic_4k(void) {
 }
 
 static void test_host_free_space(void) {
-    char base[] = "/tmp/vpod-folder-free-XXXXXX";
-    assert(mkdtemp(base) != NULL);
+    char base[256];
+    make_base(base, sizeof base, "vpod-folder-free-XXXXXX");
     setenv("RUNNER_TMP", base, 1);
     setenv("VPOD_MACHINE", "classic", 1);
     unsetenv("VDISK_SECTOR_SIZE");
@@ -498,7 +517,283 @@ static void test_host_free_space(void) {
     printf("test-folder-drive (host free space): PASS\n");
 }
 
+/* A flush must leave the FAT as the guest wrote it, also when the files span
+ * more FAT sectors than the 64 that vdisk.c caches (over 256 MiB of files). */
+static void test_fat_survives_flush(void) {
+    if (on_fat()) { printf("test-folder-drive (FAT after flush): skipped, no sparse files\n"); return; }
+    char base[256];
+    make_base(base, sizeof base, "vpod-folder-fat-XXXXXX");
+    setenv("RUNNER_TMP", base, 1);
+    char root[512], path[600];
+    snprintf(root, sizeof root, "%s/card", base);
+    assert(mkdir(root, 0755) == 0);
+    for (int i = 0; i < 4; i++) {
+        snprintf(path, sizeof path, "%s/F%d.BIN", root, i);
+        put_file(path, "x", 1);
+        assert(truncate(path, 100 << 20) == 0);           /* sparse: 400 MiB, 100 FAT sectors */
+    }
+    struct vdisk_config cfg = { root, NULL, NULL, NULL, 64ull << 30, 4ull << 30, 4096 };
+    assert(vdisk_open(&cfg) == 0);
+    uint8_t sec[SECTOR];
+    read_sector(0, sec);
+    uint64_t part = (uint64_t)rd32(sec + 0x1ce + 8) * 8u;
+    read_sector(part, sec);
+    uint64_t fat = part + 32u * 8u, data = fat + 2u * (uint64_t)rd32(sec + 36) * 8u;
+    static uint8_t before[128 * SECTOR], after[128 * SECTOR];
+    vdisk_read(fat, 128, before);
+    read_sector(data, sec);
+    write_sector(data, sec);
+    assert(vdisk_flush() == 0);
+    vdisk_read(fat, 128, after);
+    assert(!memcmp(before, after, sizeof before));
+    vdisk_close();
+    char cmd[700];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", base);
+    assert(system(cmd) == 0);
+    printf("test-folder-drive (FAT after flush): PASS\n");
+}
+
+static char safe_root[512];
+
+/* Host path of `name` in the folder of test_safe_writeback(). */
+static const char *at(const char *name) {
+    static char path[4][900];
+    static int k;
+    k = (k + 1) % 4;
+    snprintf(path[k], sizeof path[k], "%s/%s", safe_root, name);
+    return path[k];
+}
+
+/* Fail unless host file `name` holds `want`, or is absent when want is NULL. */
+static void expect_host(const char *name, const char *want) {
+    size_t len = 0;
+    char *got = read_host_file(at(name), &len);
+    if (want ? !got || strcmp(got, want) : got != NULL) {
+        fprintf(stderr, "%s: got '%s', want '%s'\n", name, got ? got : "(none)", want ? want : "(none)");
+        assert(0);
+    }
+    free(got);
+}
+
+/* First cluster of the 8.3 entry `name11` in folder `dir`. */
+static uint32_t start_of(uint32_t dir, const char name11[11]) {
+    uint32_t start = 0, size = 0;
+    int found = 0;
+    find_dir_entry(dir, name11, &start, &size, &found);
+    assert(found);
+    return start;
+}
+
+/* Give an entry another 8.3 name, or delete it when `to` is NULL. */
+static void guest_rename(uint32_t dir, const char from[11], const char *to) {
+    uint8_t sec[SECTOR];
+    for (uint32_t s = 0; s < geo.spc; s++) {
+        read_sector(cluster_lba(dir) + s, sec);
+        for (uint32_t off = 0; off < SECTOR; off += 32) {
+            if (memcmp(sec + off, from, 11)) continue;
+            if (to) memcpy(sec + off, to, 11); else sec[off] = 0xe5;
+            write_sector(cluster_lba(dir) + s, sec);
+            return;
+        }
+    }
+    assert(0 && "no such entry");
+}
+
+/* Overwrite the start of file `name11` in folder `dir` as the guest would. */
+static void guest_write(uint32_t dir, const char name11[11], const char *text) {
+    uint8_t sec[SECTOR] = { 0 };
+    memcpy(sec, text, strlen(text));
+    write_sector(cluster_lba(start_of(dir, name11)), sec);
+}
+
+/* Write-back keeps what the host changed, loses nothing when a write fails,
+ * and still carries the guest's own writes, renames and deletes. */
+static void test_safe_writeback(void) {
+    char base[256];
+    make_base(base, sizeof base, "vpod-folder-safe-XXXXXX");
+    setenv("RUNNER_TMP", base, 1);
+    snprintf(safe_root, sizeof safe_root, "%s/card", base);
+    assert(mkdir(safe_root, 0755) == 0 && mkdir(at("SUB"), 0755) == 0);
+    char longest[256];
+    memset(longest, 'n', 255); longest[255] = 0;        /* needs all 20 long-name entries */
+    const char *names[] = { "A.TXT", "B.TXT", "C.TXT", "D.TXT", "E.TXT", "F.TXT", "SUB/G.TXT", longest };
+    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) put_file(at(names[i]), "old", 3);
+    int fat = on_fat();
+    if (!fat) put_file(at("x\\y.txt"), "old", 3);
+#ifndef _WIN32
+    if (!fat) {
+        put_file(at("HUGE.BIN"), "", 0);
+        assert(truncate(at("HUGE.BIN"), 5ll << 30) == 0);   /* sparse */
+    }
+#endif
+    char outside[600], manifest[600], line[700];
+    snprintf(outside, sizeof outside, "%s/outside", base);
+    snprintf(manifest, sizeof manifest, "%s/manifest", base);
+    put_file(outside, "ext", 3);
+    snprintf(line, sizeof line, "M.TXT\t%s\n", outside);
+    put_file(manifest, line, strlen(line));
+    struct vdisk_config cfg = { safe_root, NULL, manifest, NULL, 4ull << 30, 1ull << 30, 512 };
+    assert(vdisk_open(&cfg) == 0);
+    read_geo();
+
+    /* The guest's own changes arrive. */
+    guest_write(2, "A       TXT", "new");
+    guest_rename(2, "B       TXT", "Z       TXT");
+    guest_rename(2, "C       TXT", NULL);
+    assert(vdisk_flush() == 0);
+    expect_host("A.TXT", "new");
+    expect_host("B.TXT", NULL);
+    expect_host("Z.TXT", "old");
+    expect_host("C.TXT", NULL);
+    if (!fat) expect_host("x\\y.txt", "old");
+    expect_host(longest, "old");
+    uint8_t sec[SECTOR];
+    read_sector(cluster_lba(start_of(2, "M       TXT")), sec);
+    assert(!memcmp(sec, "ext", 3));                     /* a manifest's file stays readable */
+    /* Root on Linux drops the inode cache, so FAT reads its times from disk. */
+    if (geteuid() == 0 && access("/proc/sys/vm/drop_caches", W_OK) == 0) { sync(); put_file("/proc/sys/vm/drop_caches", "3", 1); }
+    guest_write(2, "A       TXT", "two");               /* our own write is no host change */
+    assert(vdisk_flush() == 0);
+    expect_host("A.TXT", "two");
+
+    /* Two names swapped in one flush. */
+    guest_rename(2, "A       TXT", "T       TXT");
+    guest_rename(2, "Z       TXT", "A       TXT");
+    guest_rename(2, "T       TXT", "Z       TXT");
+    assert(vdisk_flush() == 0);
+    expect_host("A.TXT", "old");
+    expect_host("Z.TXT", "two");
+
+    /* A change of case only, through the lower-case flag of the 8.3 entry. */
+    for (uint32_t s = 0; s < geo.spc; s++) {
+        read_sector(cluster_lba(2) + s, sec);
+        for (uint32_t off = 0; off < SECTOR; off += 32)
+            if (!memcmp(sec + off, "Z       TXT", 11)) { sec[off + 12] = 0x18; write_sector(cluster_lba(2) + s, sec); }
+    }
+    assert(vdisk_flush() == 0);
+    expect_host("z.txt", "two");
+    char cmd[700];
+    snprintf(cmd, sizeof cmd, "ls '%s' | grep -qx z.txt", safe_root);
+    assert(system(cmd) == 0);
+
+    /* What the host changed meanwhile stays, whether the guest left it,
+     * wrote it or deleted it. */
+    put_file(at("D.TXT"), "host grew", 9);
+    put_file(at("E.TXT"), "host", 4);
+    put_file(at("F.TXT"), "host", 4);
+    guest_write(2, "E       TXT", "gst");
+    guest_rename(2, "F       TXT", NULL);
+    assert(vdisk_flush() == 0);
+    expect_host("D.TXT", "host grew");
+    expect_host("E.TXT", "host");
+    expect_host("F.TXT", "host");
+    read_sector(cluster_lba(start_of(2, "E       TXT")), sec);
+    assert(!memcmp(sec, "gst", 3));                     /* the guest still reads its own */
+
+    /* A rename whose write fails keeps the source and succeeds later. */
+    int modes = geteuid() != 0 && !fat;
+    if (modes) {
+        uint32_t sub = start_of(2, "SUB        ");
+        assert(chmod(at("SUB"), 0555) == 0);
+        guest_rename(sub, "G       TXT", "H       TXT");
+        assert(vdisk_flush() != 0);
+        expect_host("SUB/G.TXT", "old");
+        assert(chmod(at("SUB"), 0755) == 0);
+        assert(vdisk_flush() == 0);
+        expect_host("SUB/G.TXT", NULL);
+        expect_host("SUB/H.TXT", "old");
+    }
+
+    /* Renaming a folder moves its files. */
+    guest_rename(2, "SUB        ", "MOVED      ");
+    assert(vdisk_flush() == 0);
+    assert(access(at("SUB"), F_OK) != 0);
+    expect_host(modes ? "MOVED/H.TXT" : "MOVED/G.TXT", "old");
+    /* Moving a file into a new folder whose name the host has taken keeps
+     * the content, and the move completes once the name is free. */
+    uint32_t moved = start_of(2, "MOVED      "), fresh = find_free_cluster();
+    const char *inner = modes ? "H       TXT" : "G       TXT";
+    uint8_t dirsec[SECTOR] = { 0 };
+    read_sector(cluster_lba(moved), dirsec);
+    memcpy(dirsec, ".          ", 11); dirsec[11] = 0x10; put16(dirsec + 20, fresh >> 16); put16(dirsec + 26, fresh);
+    memcpy(dirsec + 32, "..         ", 11); dirsec[43] = 0x10;
+    write_sector(cluster_lba(fresh), dirsec);
+    fat_set(fresh, EOC);
+    guest_rename(moved, inner, NULL);
+    read_sector(cluster_lba(2), sec);
+    memcpy(sec + 32, "TAKEN      ", 11);                /* in place of z.txt */
+    memset(sec + 43, 0, 21); sec[43] = 0x10; put16(sec + 52, fresh >> 16); put16(sec + 58, fresh);
+    write_sector(cluster_lba(2), sec);
+    put_file(at("TAKEN"), "host", 4);
+    assert(vdisk_flush() != 0);
+    snprintf(cmd, sizeof cmd, "cat '%s'/.vpod-tmp.* | grep -qx old", safe_root);
+    assert(system(cmd) == 0);
+    assert(unlink(at("TAKEN")) == 0);
+    assert(vdisk_flush() == 0);
+    expect_host(modes ? "TAKEN/H.TXT" : "TAKEN/G.TXT", "old");
+    snprintf(cmd, sizeof cmd, "! ls -A '%s' | grep -q vpod-tmp", safe_root);
+    assert(system(cmd) == 0);
+    vdisk_close();
+#ifndef _WIN32
+    struct stat st;
+    if (!fat) assert(stat(at("HUGE.BIN"), &st) == 0 && st.st_size == 5ll << 30);
+#endif
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", base);
+    assert(system(cmd) == 0);
+    printf("test-folder-drive (safe write-back): PASS\n");
+}
+
+/* Move the time of host file `name` without writing to it. */
+static void retime(const char *name, time_t when) {
+    struct timespec t[2] = { { when, 0 }, { when, 0 } };
+    assert(utimensat(AT_FDCWD, at(name), t, 0) == 0);
+}
+
+/* A moved time on content the guest wrote, and a change of case outside
+ * ASCII, are no host changes. Other content of the same size still is. */
+static void test_false_conflicts(void) {
+    char base[256], cmd[700];
+    make_base(base, sizeof base, "vpod-folder-same-XXXXXX");
+    setenv("RUNNER_TMP", base, 1);
+    snprintf(safe_root, sizeof safe_root, "%s/card", base);
+    assert(mkdir(safe_root, 0755) == 0);
+    put_file(at("A.TXT"), "old", 3);
+    put_file(at("\xc3\x84.txt"), "old", 3);             /* "Ä.txt" */
+    struct vdisk_config cfg = { safe_root, NULL, NULL, NULL, 64ull << 20, 20ull << 20, 512 };
+    assert(vdisk_open(&cfg) == 0);
+    read_geo();
+
+    guest_write(2, "A       TXT", "one");
+    assert(vdisk_flush() == 0);
+    retime("A.TXT", 1000000000);
+    guest_write(2, "A       TXT", "two");
+    assert(vdisk_flush() == 0);
+    expect_host("A.TXT", "two");
+
+    uint8_t sec[SECTOR];
+    read_sector(cluster_lba(2), sec);
+    for (uint32_t off = 0; off < SECTOR; off += 32)
+        if (sec[off + 11] == 0x0f && sec[off + 1] == 0xc4) sec[off + 1] = 0xe4;    /* Ä -> ä */
+    write_sector(cluster_lba(2), sec);
+    guest_write(2, "__~1    TXT", "new");
+    assert(vdisk_flush() == 0);
+    expect_host("\xc3\xa4.txt", "new");
+
+    put_file(at("A.TXT"), "hst", 3);
+    retime("A.TXT", 1000000000);
+    guest_write(2, "A       TXT", "gst");
+    assert(vdisk_flush() == 0);
+    expect_host("A.TXT", "hst");
+    vdisk_close();
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", base);
+    assert(system(cmd) == 0);
+    printf("test-folder-drive (false conflicts): PASS\n");
+}
+
 int main(void) {
+    test_false_conflicts();
+    test_safe_writeback();
+    test_fat_survives_flush();
     test_video_512();
     test_classic_4k();
     test_host_free_space();

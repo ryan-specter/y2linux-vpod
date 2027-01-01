@@ -3,7 +3,7 @@
 **Status:** Plan — nothing here is implemented or tried on a player or on
 a computer with iTunes/Finder. Protocol names below are what to verify,
 not claims of a working implementation.  
-**Date:** 2026-12-26.  
+**Date:** 2026-12-26, updated 2027-01-01.  
 **Request:** Owner, 26 December 2026: add support for iTunes Wi-Fi sync
 by pretending to be an iOS device (like an iPod touch). An on-device
 broker presents a virtual USB device to the guest, briefly disables USB
@@ -12,6 +12,13 @@ over USB, unaware that iTunes thinks it is an iPhone. Do not allow
 renaming of the guest iPod from iTunes (or pass the name to the simulated
 iOS device only). Optionally identify as an iPod classic over the
 protocol if that still works.
+
+**Owner update (2027-01-01):** the emulator hosts should eventually present
+iTunes Wi-Fi sync to a computer and convert it into the guest's format, on all
+platforms where it fits. Until then, user guidance is: pick a dedicated vPod
+folder or drive — **not your Music library folder** — and add music with
+`Import` or a normal USB/iTunes/Finder/Rhythmbox sync. A computer-synced drive
+keeps its own `iTunesDB`, artwork and identity, and new imports merge into it.
 
 **Related:** `docs/plan/20-iridium-apk-packages.md` (USB/IP modules
 already shipped), `docs/IRIDIUM-REPRISE-BRIDGE.md`,
