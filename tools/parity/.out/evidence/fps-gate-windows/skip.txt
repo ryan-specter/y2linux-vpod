@@ -1,0 +1,2 @@
+fps-gate: host windows skipped
+no Windows host attached; the shared runner does not cross-compile for Windows yet (VPOD-38: vpod-runner.exe absent), so no guest FPS exists to measure on this Mac

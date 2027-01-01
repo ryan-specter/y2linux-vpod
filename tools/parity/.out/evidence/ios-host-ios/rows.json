@@ -5,8 +5,8 @@
     "evidence": "tools/parity/.out/evidence/ios-host-ios/test-ios-model.log"
   },
   "boot": {
-    "status": "skip",
-    "detail": "test-ios-boot.sh is not present on the platform/ios branch checkout (uncommitted in another lane's worktree .cache/wt-ios)",
-    "evidence": "tools/parity/.out/evidence/ios-host-ios/summary.log"
+    "status": "pass",
+    "detail": "test-ios-boot PASS: in-process host runner booted the real guest to frames (interpreter); no panic in log",
+    "evidence": "tools/parity/.out/evidence/ios-host-ios/test-ios-boot.log"
   }
 }

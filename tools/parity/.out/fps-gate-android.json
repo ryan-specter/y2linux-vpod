@@ -1,0 +1,8 @@
+{
+  "check": "fps-gate",
+  "host": "android",
+  "status": "skip",
+  "detail": "no Android device or emulator attached to this Mac; Android host guest FPS must be measured on an Android host",
+  "evidence": "tools/parity/.out/evidence/fps-gate-android/skip.txt",
+  "at": "2027-01-01T13:13:27Z"
+}

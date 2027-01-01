@@ -1,0 +1,20 @@
+{
+  "check": "games-smoke",
+  "host": "android",
+  "status": "skip",
+  "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'android' is not exercised from here (no runner/guest image for it on this Mac)",
+  "evidence": "tools/parity/.out/logs/games-smoke-android.log",
+  "at": "2027-01-01T13:13:27Z",
+  "rows": {
+    "games": {
+      "status": "skip",
+      "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'android' is not exercised from here (no runner/guest image for it on this Mac)",
+      "evidence": "tools/parity/.out/logs/games-smoke-android.log"
+    },
+    "homebrew": {
+      "status": "skip",
+      "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'android' is not exercised from here (no runner/guest image for it on this Mac)",
+      "evidence": "tools/parity/.out/logs/games-smoke-android.log"
+    }
+  }
+}

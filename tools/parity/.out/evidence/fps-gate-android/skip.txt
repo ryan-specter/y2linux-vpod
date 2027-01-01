@@ -1,0 +1,2 @@
+fps-gate: host android skipped
+no Android device or emulator attached to this Mac; Android host guest FPS must be measured on an Android host

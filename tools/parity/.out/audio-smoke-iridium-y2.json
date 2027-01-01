@@ -1,0 +1,8 @@
+{
+  "check": "audio-smoke",
+  "host": "iridium-y2",
+  "status": "skip",
+  "detail": "Y2 SSH unreachable at 2027-01-01T13:15:03Z (y2pod 192.168.1.72 and y2pod-usb 10.42.0.1 timed out); skipped",
+  "evidence": "",
+  "at": "2027-01-01T13:15:13Z"
+}

@@ -1,0 +1,2 @@
+fps-gate: host y2reborn-sdk skipped
+no Y2 device reachable (y2pod SSH timeout); the Y2Reborn SDK host needs the Y2 hardware to boot a guest

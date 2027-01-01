@@ -12,7 +12,7 @@ parity_parse "y2reborn-sdk-host" "$@"
 evdir="$PARITY_EVIDENCE_DIR"
 log="$evdir/test-y2reborn-sdk.log"
 
-wt=$(parity_worktree platform/y2reborn-sdk wt-y2reborn-sdk) || {
+wt=$(parity_worktree platform/y2reborn-sdk wt-y2reborn-sdk platform/y2reborn-sdk) || {
     printf 'could not create a detached worktree of platform/y2reborn-sdk\n' >"$log"
     logrel=$(parity_rel "$log")
     parity_emit skip "could not create a detached worktree of platform/y2reborn-sdk" "$logrel"

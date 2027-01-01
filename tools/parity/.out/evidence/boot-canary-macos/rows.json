@@ -1,0 +1,7 @@
+{
+  "boot": {
+    "status": "fail",
+    "detail": "master (master@717b71d4+dirty): fail - compile (no usb_bridge_stub.c in the integration tree; bridge usb_bridge.c): dev_soc.c:837:44: error: use of undeclared identifier 'SOCK_NONBLOCK'; platform-macos (platform/macos@16f8e163): pass - 2 frames >=64 colours (min_colours 348), no panic in runner log; platform-linux (platform/linux@4a71145e): skip - not host-buildable on macOS: dev_soc.c:837:44: error: use of undeclared identifier 'SOCK_NONBLOCK'; not booted here: android/windows/iridium-y2/y2reborn-sdk/y1 need their host or device, ios boot is in ios-host",
+    "evidence": "tools/parity/.out/evidence/boot-canary-macos/summary.log"
+  }
+}

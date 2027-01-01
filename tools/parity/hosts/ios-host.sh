@@ -29,7 +29,7 @@ if [ "$sdk_ok" = 0 ]; then
     exit 0
 fi
 
-wt=$(parity_worktree platform/ios wt-ios) || {
+wt=$(parity_worktree platform/ios wt-ios platform/ios firmware/runner firmware/poc firmware/guest) || {
     reason="could not create a detached worktree of platform/ios"
     printf '%s\n' "$reason" >>"$summary"
     srel=$(parity_rel "$summary")
@@ -111,7 +111,7 @@ else:
     if model_state == "missing":
         rows["wheel"] = {
             "status": "skip",
-            "detail": "test-ios-model.sh is not present on the platform/ios branch checkout (uncommitted in another lane's worktree .cache/wt-ios)",
+            "detail": "test-ios-model.sh not on platform/ios branch checkout (uncommitted in lane worktree .cache/wt-ios)",
             "evidence": srel,
         }
     elif model_rc == 0:
@@ -129,15 +129,32 @@ else:
     if boot_state == "missing":
         rows["boot"] = {
             "status": "skip",
-            "detail": "test-ios-boot.sh is not present on the platform/ios branch checkout (uncommitted in another lane's worktree .cache/wt-ios)",
+            "detail": "test-ios-boot.sh not on platform/ios branch checkout (uncommitted in lane worktree .cache/wt-ios)",
             "evidence": srel,
         }
     elif boot_rc == 0:
-        rows["boot"] = {
-            "status": "pass",
-            "detail": "test-ios-boot PASS: in-process host runner booted the real guest to frames (interpreter)",
-            "evidence": rel(os.path.join(evdir, "test-ios-boot.log")),
-        }
+        import re
+        boot_log = os.path.join(evdir, "test-ios-boot.log")
+        panic = ""
+        try:
+            for line in open(boot_log, errors="replace").read().splitlines():
+                if re.search(r"panic|data abort|prefetch abort|undefined instruction|abort mode", line, re.I):
+                    panic = line.strip()[:200]
+                    break
+        except OSError:
+            pass
+        if panic:
+            rows["boot"] = {
+                "status": "fail",
+                "detail": f"test-ios-boot log shows a guest panic: {panic}",
+                "evidence": rel(boot_log),
+            }
+        else:
+            rows["boot"] = {
+                "status": "pass",
+                "detail": "test-ios-boot PASS: in-process host runner booted the real guest to frames (interpreter); no panic in log",
+                "evidence": rel(boot_log),
+            }
     else:
         rows["boot"] = {
             "status": "fail",

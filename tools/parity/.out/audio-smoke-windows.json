@@ -1,0 +1,8 @@
+{
+  "check": "audio-smoke",
+  "host": "windows",
+  "status": "skip",
+  "detail": "Windows host cannot run on this macOS device and no MinGW cross-compiler is installed; no measured audio path",
+  "evidence": "",
+  "at": "2027-01-01T13:12:50Z"
+}

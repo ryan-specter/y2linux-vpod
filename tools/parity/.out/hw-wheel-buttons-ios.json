@@ -1,0 +1,8 @@
+{
+  "check": "hw-wheel-buttons",
+  "host": "ios",
+  "status": "skip",
+  "detail": "ios has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+  "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-ios/check.log",
+  "at": "2027-01-01T13:14:51Z"
+}

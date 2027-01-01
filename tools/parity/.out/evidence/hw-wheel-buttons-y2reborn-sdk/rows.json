@@ -1,0 +1,10 @@
+{
+  "wheel": {
+    "status": "skip",
+    "detail": "SDK package self-test PASS; the wheel mapping helper (vpod-y2reborn-input / test-y2reborn-wheel.sh) is not in this checkout \u2014 wheel contract not yet mapped"
+  },
+  "buttons": {
+    "status": "skip",
+    "detail": "SDK package self-test PASS; the wheel mapping helper (vpod-y2reborn-input / test-y2reborn-wheel.sh) is not in this checkout \u2014 wheel contract not yet mapped"
+  }
+}

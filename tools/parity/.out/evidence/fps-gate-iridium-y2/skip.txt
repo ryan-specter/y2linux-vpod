@@ -1,0 +1,2 @@
+fps-gate: host iridium-y2 skipped
+Y2 unreachable over SSH (tried root@y2pod 192.168.1.72 and root@y2pod-usb 10.42.0.1, ConnectTimeout=5): y2pod (192.168.1.72): ssh: connect to host 192.168.1.72 port 22: No route to host; y2pod-usb (10.42.0.1): ssh: connect to host 10.42.0.1 port 22: Operation timed out. tools/classic-fps.sh needs the Y2 over SSH; skipped with reason.

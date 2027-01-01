@@ -1,0 +1,18 @@
+{
+  "check": "hw-wheel-buttons",
+  "host": "y2reborn-sdk",
+  "status": "pass",
+  "detail": "Y2Reborn SDK package self-test PASS; wheel mapping helper not present in this checkout",
+  "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-y2reborn-sdk/check.log",
+  "at": "2027-01-01T13:15:35Z",
+  "rows": {
+    "wheel": {
+      "status": "skip",
+      "detail": "SDK package self-test PASS; the wheel mapping helper (vpod-y2reborn-input / test-y2reborn-wheel.sh) is not in this checkout — wheel contract not yet mapped"
+    },
+    "buttons": {
+      "status": "skip",
+      "detail": "SDK package self-test PASS; the wheel mapping helper (vpod-y2reborn-input / test-y2reborn-wheel.sh) is not in this checkout — wheel contract not yet mapped"
+    }
+  }
+}

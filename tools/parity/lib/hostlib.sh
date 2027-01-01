@@ -64,14 +64,35 @@ parity_emit() {
 }
 
 parity_worktree() {
-    # parity_worktree BRANCH DIRNAME -> prints the detached worktree path.
+    # parity_worktree BRANCH DIRNAME [SPARSE_PATH...] -> prints the detached
+    # worktree path. Sparse cone checkout keeps only the host platform dir and
+    # the firmware trees it needs, so several host worktrees stay small.
     _pwbranch=$1
     _pwname=$2
+    shift 2
     _pwroot=${VPOD_PARITY_WORK_ROOT:-"$HOME/.capy/work/VPOD-49"}
     _pwdir="$_pwroot/$_pwname"
     if [ ! -e "$_pwdir/.git" ]; then
         mkdir -p "$_pwroot"
-        git -C "$PARITY_ROOT" worktree add --detach "$_pwdir" "$_pwbranch" >/dev/null 2>&1 || return 1
+        git -C "$PARITY_ROOT" worktree add --detach --no-checkout "$_pwdir" "$_pwbranch" >/dev/null 2>&1 || return 1
+        git -C "$_pwdir" sparse-checkout init --cone >/dev/null 2>&1 || true
+        if [ $# -gt 0 ]; then
+            git -C "$_pwdir" sparse-checkout set "$@" >/dev/null 2>&1 || true
+        fi
+        git -C "$_pwdir" checkout --detach "$_pwbranch" >/dev/null 2>&1 || return 1
+    else
+        if [ $# -gt 0 ]; then
+            git -C "$_pwdir" sparse-checkout set "$@" >/dev/null 2>&1 || true
+        fi
+        git -C "$_pwdir" checkout --detach "$_pwbranch" >/dev/null 2>&1 || {
+            git -C "$PARITY_ROOT" worktree remove --force "$_pwdir" >/dev/null 2>&1 || true
+            git -C "$PARITY_ROOT" worktree add --detach --no-checkout "$_pwdir" "$_pwbranch" >/dev/null 2>&1 || return 1
+            git -C "$_pwdir" sparse-checkout init --cone >/dev/null 2>&1 || true
+            if [ $# -gt 0 ]; then
+                git -C "$_pwdir" sparse-checkout set "$@" >/dev/null 2>&1 || true
+            fi
+            git -C "$_pwdir" checkout --detach "$_pwbranch" >/dev/null 2>&1 || return 1
+        }
     fi
     printf '%s\n' "$_pwdir"
 }

@@ -1,6 +1,6 @@
 {
   "schema": "org.vpod.parity-matrix/v1",
-  "generated_at": "2027-01-01T04:10:56Z",
+  "generated_at": "2027-01-01T13:15:38Z",
   "hosts": [
     "macos",
     "linux",
@@ -66,6 +66,7 @@
       "y1"
     ],
     "checks": [
+      "boot-canary",
       "macos-host",
       "shared-runner",
       "linux-host",
@@ -74,7 +75,12 @@
       "ios-host",
       "iridium-y2-host",
       "y2reborn-sdk-host",
-      "y1-host"
+      "y1-host",
+      "audio-smoke",
+      "fps-gate",
+      "games-smoke",
+      "hw-wheel-buttons",
+      "wheel-buttons"
     ],
     "quick": false,
     "no_build": false,
@@ -85,9 +91,10 @@
     "boot": {
       "macos": {
         "status": "fail",
-        "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-classic-ui.log",
-        "detail": "shared-runner: test-classic-ui: fail (exit status 1)",
+        "evidence": "tools/parity/.out/evidence/boot-canary-macos/summary.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-classic-ui.log",
+        "detail": "boot-canary: master (master@717b71d4+dirty): fail - compile (no usb_bridge_stub.c in the integration tree; bridge usb_bridge.c): dev_soc.c:837:44: error: use of undeclared identifier 'SOCK_NONBLOCK'; platform-macos (platform/macos@16f8e163): pass - 2 frames >=64 colours (min_colours 348), no panic in runner log; platform-linux (platform/linux@4a71145e): skip - not host-buildable on macOS: dev_soc.c:837:44: error: use of undeclared identifier 'SOCK_NONBLOCK'; not booted here: android/windows/iridium-y2/y2reborn-sdk/y1 need their host or device, ios boot is in ios-host; shared-runner: test-classic-ui: fail (dev_soc.c:837:44: error: use of undeclared identifier 'SOCK_NONBLOCK')",
         "checks": [
+          "boot-canary",
           "shared-runner"
         ]
       },
@@ -98,12 +105,10 @@
         "checks": []
       },
       "windows": {
-        "status": "skip",
-        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-        "checks": [
-          "windows-host"
-        ]
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
       },
       "android": {
         "status": "not-run",
@@ -112,9 +117,9 @@
         "checks": []
       },
       "ios": {
-        "status": "skip",
-        "evidence": "tools/parity/.out/evidence/ios-host-ios/summary.log",
-        "detail": "ios-host: test-ios-boot.sh is not present on the platform/ios branch checkout (uncommitted in another lane's worktree .cache/wt-ios)",
+        "status": "pass",
+        "evidence": "tools/parity/.out/evidence/ios-host-ios/test-ios-boot.log",
+        "detail": "ios-host: test-ios-boot PASS: in-process host runner booted the real guest to frames (interpreter); no panic in log",
         "checks": [
           "ios-host"
         ]
@@ -134,7 +139,7 @@
       "y1": {
         "status": "skip",
         "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
-        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac",
         "checks": [
           "y1-host"
         ]
@@ -143,181 +148,233 @@
     "wheel": {
       "macos": {
         "status": "pass",
-        "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-wheel-pad.log",
-        "detail": "macos-host: macOS host suite step 8 (trackpad wheel / touch wheel) passed before a later failure; shared-runner: test-wheel-pad: pass",
+        "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-wheel-pad.log, tools/parity/.out/evidence/hw-wheel-buttons-macos/check.log, tools/parity/.out/evidence/wheel-buttons-macos/report.txt",
+        "detail": "macos-host: macOS host suite PASS: trackpad wheel mode + direct touch wheel model (host side); shared-runner: test-wheel-pad: pass; hw-wheel-buttons: macos has no hardware wheel path (emulated wheel input is the wheel-buttons check); wheel-buttons: 9/9 checks pass",
         "checks": [
           "macos-host",
-          "shared-runner"
+          "shared-runner",
+          "hw-wheel-buttons",
+          "wheel-buttons"
         ]
       },
       "linux": {
         "status": "pass",
-        "evidence": "tools/parity/.out/evidence/linux-host-linux/linux-host.log",
-        "detail": "linux-host: linux host self-test PASS: absolute capacitive wheel positions (0/30/60/90) + trackpad virtual wheel (host side)",
+        "evidence": "tools/parity/.out/evidence/linux-host-linux/linux-host.log, tools/parity/.out/evidence/hw-wheel-buttons-linux/check.log, tools/parity/.out/logs/wheel-buttons-linux.log",
+        "detail": "linux-host: linux host self-test PASS: absolute capacitive wheel positions (0/30/60/90) + trackpad virtual wheel (host side); hw-wheel-buttons: linux has no hardware wheel path (emulated wheel input is the wheel-buttons check); wheel-buttons: platform/linux make test PASS (vpod-host --self-test x4: light, dark, dark theme, store): host-side input model — absolute capacitive wheel positions 0/30/60/90, trackpad virtual wheel, tap select, sector press, quick menu, hold switch",
         "checks": [
-          "linux-host"
+          "linux-host",
+          "hw-wheel-buttons",
+          "wheel-buttons"
         ]
       },
       "windows": {
-        "status": "skip",
-        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "status": "pass",
+        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log, tools/parity/.out/evidence/hw-wheel-buttons-windows/check.log, tools/parity/.out/logs/wheel-buttons-windows.log",
+        "detail": "windows-host: portable unit tests: input=pass battery=pass store=skip (Win32-only test; cross-compiled with MinGW); Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store) (runtime not executed: no Windows host or Wine on this Mac); hw-wheel-buttons: windows has no hardware wheel path (emulated wheel input is the wheel-buttons check); wheel-buttons: Windows portable input test PASS (native /usr/bin/clang, vpod_input.c: wire positions 0..119, trackpad sectors Menu/Next/Play/Prev, hold/tap, toolbar); cross-build: Docker vpod-mingw:latest cross-compiled test-input.exe (not executed: no Windows/Wine on this Mac)",
         "checks": [
-          "windows-host"
+          "windows-host",
+          "hw-wheel-buttons",
+          "wheel-buttons"
         ]
       },
       "android": {
-        "status": "skip",
-        "evidence": "tools/parity/.out/evidence/android-host-android/summary.log",
-        "detail": "android-host: test-wheel-input.sh is not present on the platform/android branch checkout (uncommitted in another lane's worktree .cache/wt-android)",
+        "status": "pass",
+        "evidence": "tools/parity/.out/evidence/android-host-android/test-wheel-input.log, tools/parity/.out/evidence/hw-wheel-buttons-android/check.log, tools/parity/.out/logs/wheel-buttons-android.log",
+        "detail": "android-host: VpodWheelInputTest PASS: display-only capacitive wheel model (host side); hw-wheel-buttons: android has no hardware wheel path (emulated wheel input is the wheel-buttons check); wheel-buttons: VpodWheelInputTest PASS (javac host test): display-only capacitive wheel model — placement indicator, liftoff/reposition window, relative landing, velocity decay, phase wrap, force rest",
         "checks": [
-          "android-host"
+          "android-host",
+          "hw-wheel-buttons",
+          "wheel-buttons"
         ]
       },
       "ios": {
         "status": "pass",
-        "evidence": "tools/parity/.out/evidence/ios-host-ios/test-ios-model.log",
-        "detail": "ios-host: test-ios-model PASS: capacitive wheel model, @xx bytes, lift/reposition, floating overlay (host side)",
+        "evidence": "tools/parity/.out/evidence/ios-host-ios/test-ios-model.log, tools/parity/.out/evidence/hw-wheel-buttons-ios/check.log, tools/parity/.out/logs/wheel-buttons-ios.log",
+        "detail": "ios-host: test-ios-model PASS: capacitive wheel model, @xx bytes, lift/reposition, floating overlay (host side); hw-wheel-buttons: ios has no hardware wheel path (emulated wheel input is the wheel-buttons check); wheel-buttons: test-ios-model.sh PASS (host Swift self-test, no simulator booted): capacitive wheel @xx bytes + thumb wiggle, touch holds+combos+haptics, floating 3 s overlay, CarPlay playDown/playUp",
         "checks": [
-          "ios-host"
+          "ios-host",
+          "hw-wheel-buttons",
+          "wheel-buttons"
         ]
       },
       "iridium-y2": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "fail",
+        "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-iridium-y2/check.log, tools/parity/.out/logs/wheel-buttons-iridium-y2.log",
+        "detail": "hw-wheel-buttons: host-side adapter mapping test failed; see log; wheel-buttons: Y2 SSH unreachable (y2pod 192.168.1.72, y2pod-usb 10.42.0.1); hardware wheel passthrough is hw-wheel-buttons.sh (D0); emulated-key check needs the live Y2",
+        "checks": [
+          "hw-wheel-buttons",
+          "wheel-buttons"
+        ]
       },
       "y2reborn-sdk": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-y2reborn-sdk/check.log, tools/parity/.out/logs/wheel-buttons-y2reborn-sdk.log",
+        "detail": "hw-wheel-buttons: SDK package self-test PASS; the wheel mapping helper (vpod-y2reborn-input / test-y2reborn-wheel.sh) is not in this checkout — wheel contract not yet mapped; wheel-buttons: y2reborn-sdk is a hardware/SDK target with no emulated-input runtime on this Mac; hardware wheel passthrough rows are covered by hw-wheel-buttons.sh (D0)",
+        "checks": [
+          "hw-wheel-buttons",
+          "wheel-buttons"
+        ]
       },
       "y1": {
         "status": "skip",
-        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
-        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log, tools/parity/.out/evidence/hw-wheel-buttons-y1/check.log, tools/parity/.out/logs/wheel-buttons-y1.log",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; hw-wheel-buttons: read-only review of origin/y1 PASS (8-pad geometry, contract bytes identical to platform/iridium-y2); no Y1 hardware on this Mac — hardware not verified; findings: branch test-wheel-pad fails under -DIR_DEVICE_Y1_NUGGET=1 (fail), /proc format unverified, same wheel_pad_poll fixes needed; wheel-buttons: y1 is a hardware/SDK target with no emulated-input runtime on this Mac; hardware wheel passthrough rows are covered by hw-wheel-buttons.sh (D0)",
         "checks": [
-          "y1-host"
+          "y1-host",
+          "hw-wheel-buttons",
+          "wheel-buttons"
         ]
       }
     },
     "buttons": {
       "macos": {
         "status": "pass",
-        "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log",
-        "detail": "macos-host: macOS host suite step 8 (multi-finger button combos) passed before a later failure",
+        "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log, tools/parity/.out/evidence/hw-wheel-buttons-macos/check.log, tools/parity/.out/evidence/wheel-buttons-macos/report.txt",
+        "detail": "macos-host: macOS host suite PASS: multi-finger button combos + bridge input (host side); hw-wheel-buttons: macos has no hardware wheel path (emulated wheel input is the wheel-buttons check); wheel-buttons: 18/18 checks pass",
         "checks": [
-          "macos-host"
+          "macos-host",
+          "hw-wheel-buttons",
+          "wheel-buttons"
         ]
       },
       "linux": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "pass",
+        "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-linux/check.log, tools/parity/.out/logs/wheel-buttons-linux.log",
+        "detail": "hw-wheel-buttons: linux has no hardware wheel path (emulated wheel input is the wheel-buttons check); wheel-buttons: platform/linux make test PASS (vpod-host --self-test x4: light, dark, dark theme, store): host-side input model — absolute capacitive wheel positions 0/30/60/90, trackpad virtual wheel, tap select, sector press, quick menu, hold switch",
+        "checks": [
+          "hw-wheel-buttons",
+          "wheel-buttons"
+        ]
       },
       "windows": {
-        "status": "skip",
-        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "status": "pass",
+        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log, tools/parity/.out/evidence/hw-wheel-buttons-windows/check.log, tools/parity/.out/logs/wheel-buttons-windows.log",
+        "detail": "windows-host: portable unit tests: input=pass battery=pass store=skip (Win32-only test; cross-compiled with MinGW); Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store) (runtime not executed: no Windows host or Wine on this Mac); hw-wheel-buttons: windows has no hardware wheel path (emulated wheel input is the wheel-buttons check); wheel-buttons: Windows portable input test PASS (native /usr/bin/clang, vpod_input.c: wire positions 0..119, trackpad sectors Menu/Next/Play/Prev, hold/tap, toolbar); cross-build: Docker vpod-mingw:latest cross-compiled test-input.exe (not executed: no Windows/Wine on this Mac)",
         "checks": [
-          "windows-host"
+          "windows-host",
+          "hw-wheel-buttons",
+          "wheel-buttons"
         ]
       },
       "android": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-android/check.log, tools/parity/.out/logs/wheel-buttons-android.log",
+        "detail": "hw-wheel-buttons: android has no hardware wheel path (emulated wheel input is the wheel-buttons check); wheel-buttons: no Android host button test runnable on this Mac (VpodWheelInputTest covers the wheel indicator model only; APK/device input not run)",
+        "checks": [
+          "hw-wheel-buttons",
+          "wheel-buttons"
+        ]
       },
       "ios": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "pass",
+        "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-ios/check.log, tools/parity/.out/logs/wheel-buttons-ios.log",
+        "detail": "hw-wheel-buttons: ios has no hardware wheel path (emulated wheel input is the wheel-buttons check); wheel-buttons: test-ios-model.sh PASS (host Swift self-test, no simulator booted): capacitive wheel @xx bytes + thumb wiggle, touch holds+combos+haptics, floating 3 s overlay, CarPlay playDown/playUp",
+        "checks": [
+          "hw-wheel-buttons",
+          "wheel-buttons"
+        ]
       },
       "iridium-y2": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "fail",
+        "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-iridium-y2/check.log, tools/parity/.out/logs/wheel-buttons-iridium-y2.log",
+        "detail": "hw-wheel-buttons: host-side adapter mapping test failed; see log; wheel-buttons: Y2 SSH unreachable (y2pod 192.168.1.72, y2pod-usb 10.42.0.1); hardware wheel passthrough is hw-wheel-buttons.sh (D0); emulated-key check needs the live Y2",
+        "checks": [
+          "hw-wheel-buttons",
+          "wheel-buttons"
+        ]
       },
       "y2reborn-sdk": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-y2reborn-sdk/check.log, tools/parity/.out/logs/wheel-buttons-y2reborn-sdk.log",
+        "detail": "hw-wheel-buttons: SDK package self-test PASS; the wheel mapping helper (vpod-y2reborn-input / test-y2reborn-wheel.sh) is not in this checkout — wheel contract not yet mapped; wheel-buttons: y2reborn-sdk is a hardware/SDK target with no emulated-input runtime on this Mac; hardware wheel passthrough rows are covered by hw-wheel-buttons.sh (D0)",
+        "checks": [
+          "hw-wheel-buttons",
+          "wheel-buttons"
+        ]
       },
       "y1": {
         "status": "skip",
-        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
-        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log, tools/parity/.out/evidence/hw-wheel-buttons-y1/check.log, tools/parity/.out/logs/wheel-buttons-y1.log",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; hw-wheel-buttons: read-only review of origin/y1 PASS (8-pad geometry, contract bytes identical to platform/iridium-y2); no Y1 hardware on this Mac — hardware not verified; findings: branch test-wheel-pad fails under -DIR_DEVICE_Y1_NUGGET=1 (fail), /proc format unverified, same wheel_pad_poll fixes needed; wheel-buttons: y1 is a hardware/SDK target with no emulated-input runtime on this Mac; hardware wheel passthrough rows are covered by hw-wheel-buttons.sh (D0)",
         "checks": [
-          "y1-host"
+          "y1-host",
+          "hw-wheel-buttons",
+          "wheel-buttons"
         ]
       }
     },
     "audio": {
       "macos": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "fail",
+        "evidence": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/audio-smoke-macos/report.txt",
+        "detail": "audio-smoke: headless Classic runner+RepriseOS: host-codecs pass (native AudioToolbox AAC); music pass (tracks matched: 01-waltz.mp3x1, 02-arpeggio.mp3x1, 03-left-right.m4ax1, 04-tone.wavx1); elapsed pass (elapsed time text +123 px, strip +616 px between repaints 3 s apart; PCM 44464.2 frames/s); volume fail (02-arpeggio.mp3: guest volume-down x6 changed PCM RMS by -0.01 dB (base 4850.3 -> keys 4853.9, wheel 4847.5); HLE classic-output volume hook not installed on macOS (runner: 'loader: no paravirtual page at 0x21000000'))",
+        "checks": [
+          "audio-smoke"
+        ]
       },
       "linux": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "fail",
+        "evidence": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/audio-smoke-linux/report.txt",
+        "detail": "audio-smoke: Linux host vpod-host.c failed to build on macOS: 1 error generated.",
+        "checks": [
+          "audio-smoke"
+        ]
       },
       "windows": {
         "status": "skip",
-        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "evidence": "tools/parity/.out/logs/audio-smoke-windows.log",
+        "detail": "audio-smoke: Windows host cannot run on this macOS device and no MinGW cross-compiler is installed; no measured audio path",
         "checks": [
-          "windows-host"
+          "audio-smoke"
         ]
       },
       "android": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/logs/audio-smoke-android.log",
+        "detail": "audio-smoke: android host cannot run on this macOS device; no audio path measured here (needs the android target's own runtime/host tests)",
+        "checks": [
+          "audio-smoke"
+        ]
       },
       "ios": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/logs/audio-smoke-ios.log",
+        "detail": "audio-smoke: ios host cannot run on this macOS device; no audio path measured here (needs the ios target's own runtime/host tests)",
+        "checks": [
+          "audio-smoke"
+        ]
       },
       "iridium-y2": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/logs/audio-smoke-iridium-y2.log",
+        "detail": "audio-smoke: Y2 SSH unreachable at 2027-01-01T13:15:03Z (y2pod 192.168.1.72 and y2pod-usb 10.42.0.1 timed out); skipped",
+        "checks": [
+          "audio-smoke"
+        ]
       },
       "y2reborn-sdk": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/logs/audio-smoke-y2reborn-sdk.log",
+        "detail": "audio-smoke: y2reborn-sdk host is not runnable on this macOS device; no measured audio path here",
+        "checks": [
+          "audio-smoke"
+        ]
       },
       "y1": {
         "status": "skip",
-        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
-        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log, tools/parity/.out/logs/audio-smoke-y1.log",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; audio-smoke: y1 host is not runnable on this macOS device; no measured audio path here",
         "checks": [
-          "y1-host"
+          "y1-host",
+          "audio-smoke"
         ]
       }
     },
     "video": {
       "macos": {
         "status": "fail",
-        "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-yuv.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-mode.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-find.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-pace.log",
-        "detail": "shared-runner: test-video-yuv=pass; test-video-mode=pass; test-video-find=fail; test-video-pace=pass",
+        "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-yuv.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-mode.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-find.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-pace.log",
+        "detail": "shared-runner: test-video-yuv=pass; test-video-mode=pass; test-video-find=fail (/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:61:12: error: use of undeclared identifier 'PART_LBA'); test-video-pace=pass",
         "checks": [
           "shared-runner"
         ]
@@ -329,12 +386,10 @@
         "checks": []
       },
       "windows": {
-        "status": "skip",
-        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-        "checks": [
-          "windows-host"
-        ]
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
       },
       "android": {
         "status": "not-run",
@@ -363,7 +418,7 @@
       "y1": {
         "status": "skip",
         "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
-        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac",
         "checks": [
           "y1-host"
         ]
@@ -383,12 +438,10 @@
         "checks": []
       },
       "windows": {
-        "status": "skip",
-        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-        "checks": [
-          "windows-host"
-        ]
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
       },
       "android": {
         "status": "not-run",
@@ -417,7 +470,7 @@
       "y1": {
         "status": "skip",
         "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
-        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac",
         "checks": [
           "y1-host"
         ]
@@ -425,171 +478,210 @@
     },
     "homebrew": {
       "macos": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "pass",
+        "evidence": "tools/parity/.out/evidence/games-smoke-macos/summary.json",
+        "detail": "games-smoke: 2/2 RepriseOS homebrew titles installed, launched and advanced frames",
+        "checks": [
+          "games-smoke"
+        ]
       },
       "linux": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/logs/games-smoke-linux.log",
+        "detail": "games-smoke: games-smoke drives the macOS headless Classic runner on this machine; host 'linux' is not exercised from here (no runner/guest image for it on this Mac)",
+        "checks": [
+          "games-smoke"
+        ]
       },
       "windows": {
         "status": "skip",
-        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "evidence": "tools/parity/.out/logs/games-smoke-windows.log",
+        "detail": "games-smoke: games-smoke drives the macOS headless Classic runner on this machine; host 'windows' is not exercised from here (no runner/guest image for it on this Mac)",
         "checks": [
-          "windows-host"
+          "games-smoke"
         ]
       },
       "android": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/logs/games-smoke-android.log",
+        "detail": "games-smoke: games-smoke drives the macOS headless Classic runner on this machine; host 'android' is not exercised from here (no runner/guest image for it on this Mac)",
+        "checks": [
+          "games-smoke"
+        ]
       },
       "ios": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/logs/games-smoke-ios.log",
+        "detail": "games-smoke: games-smoke drives the macOS headless Classic runner on this machine; host 'ios' is not exercised from here (no runner/guest image for it on this Mac)",
+        "checks": [
+          "games-smoke"
+        ]
       },
       "iridium-y2": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/logs/games-smoke-iridium-y2.log",
+        "detail": "games-smoke: games-smoke drives the macOS headless Classic runner on this machine; host 'iridium-y2' is not exercised from here (no runner/guest image for it on this Mac)",
+        "checks": [
+          "games-smoke"
+        ]
       },
       "y2reborn-sdk": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/logs/games-smoke-y2reborn-sdk.log",
+        "detail": "games-smoke: games-smoke drives the macOS headless Classic runner on this machine; host 'y2reborn-sdk' is not exercised from here (no runner/guest image for it on this Mac)",
+        "checks": [
+          "games-smoke"
+        ]
       },
       "y1": {
         "status": "skip",
-        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
-        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log, tools/parity/.out/logs/games-smoke-y1.log",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; games-smoke: games-smoke drives the macOS headless Classic runner on this machine; host 'y1' is not exercised from here (no runner/guest image for it on this Mac)",
         "checks": [
-          "y1-host"
+          "y1-host",
+          "games-smoke"
         ]
       }
     },
     "games": {
       "macos": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "pass",
+        "evidence": "tools/parity/.out/evidence/games-smoke-macos/summary.json",
+        "detail": "games-smoke: 4/4 click-wheel titles installed, launched and advanced frames",
+        "checks": [
+          "games-smoke"
+        ]
       },
       "linux": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/logs/games-smoke-linux.log",
+        "detail": "games-smoke: games-smoke drives the macOS headless Classic runner on this machine; host 'linux' is not exercised from here (no runner/guest image for it on this Mac)",
+        "checks": [
+          "games-smoke"
+        ]
       },
       "windows": {
         "status": "skip",
-        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "evidence": "tools/parity/.out/logs/games-smoke-windows.log",
+        "detail": "games-smoke: games-smoke drives the macOS headless Classic runner on this machine; host 'windows' is not exercised from here (no runner/guest image for it on this Mac)",
         "checks": [
-          "windows-host"
+          "games-smoke"
         ]
       },
       "android": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/logs/games-smoke-android.log",
+        "detail": "games-smoke: games-smoke drives the macOS headless Classic runner on this machine; host 'android' is not exercised from here (no runner/guest image for it on this Mac)",
+        "checks": [
+          "games-smoke"
+        ]
       },
       "ios": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/logs/games-smoke-ios.log",
+        "detail": "games-smoke: games-smoke drives the macOS headless Classic runner on this machine; host 'ios' is not exercised from here (no runner/guest image for it on this Mac)",
+        "checks": [
+          "games-smoke"
+        ]
       },
       "iridium-y2": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/logs/games-smoke-iridium-y2.log",
+        "detail": "games-smoke: games-smoke drives the macOS headless Classic runner on this machine; host 'iridium-y2' is not exercised from here (no runner/guest image for it on this Mac)",
+        "checks": [
+          "games-smoke"
+        ]
       },
       "y2reborn-sdk": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/logs/games-smoke-y2reborn-sdk.log",
+        "detail": "games-smoke: games-smoke drives the macOS headless Classic runner on this machine; host 'y2reborn-sdk' is not exercised from here (no runner/guest image for it on this Mac)",
+        "checks": [
+          "games-smoke"
+        ]
       },
       "y1": {
         "status": "skip",
-        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
-        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log, tools/parity/.out/logs/games-smoke-y1.log",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; games-smoke: games-smoke drives the macOS headless Classic runner on this machine; host 'y1' is not exercised from here (no runner/guest image for it on this Mac)",
         "checks": [
-          "y1-host"
+          "y1-host",
+          "games-smoke"
         ]
       }
     },
     "fps": {
       "macos": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "pass",
+        "evidence": "tools/parity/.out/evidence/fps-gate-macos/summary.json",
+        "detail": "fps-gate: menu_idle 0.00 fps (baseline 0.00); wheel_scroll 24.53 fps (baseline 23.56); video_playback 25.00 fps (baseline 25.03)",
+        "checks": [
+          "fps-gate"
+        ]
       },
       "linux": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/fps-gate-linux/skip.txt",
+        "detail": "fps-gate: no Linux host attached to this macOS machine; the Linux target needs a Linux build/run (platform/linux) to measure guest FPS (cross-host numbers come from VPOD-28's rig when its report lands)",
+        "checks": [
+          "fps-gate"
+        ]
       },
       "windows": {
         "status": "skip",
-        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "evidence": "tools/parity/.out/evidence/fps-gate-windows/skip.txt",
+        "detail": "fps-gate: no Windows host attached; the shared runner does not cross-compile for Windows yet (VPOD-38: vpod-runner.exe absent), so no guest FPS exists to measure on this Mac",
         "checks": [
-          "windows-host"
+          "fps-gate"
         ]
       },
       "android": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/fps-gate-android/skip.txt",
+        "detail": "fps-gate: no Android device or emulator attached to this Mac; Android host guest FPS must be measured on an Android host",
+        "checks": [
+          "fps-gate"
+        ]
       },
       "ios": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/fps-gate-ios/skip.txt",
+        "detail": "fps-gate: no iOS device attached and iOS simulator runs are forbidden on this Mac (Captain Vee 2026-12-31 21:22Z); iOS guest FPS must be measured on an iOS host",
+        "checks": [
+          "fps-gate"
+        ]
       },
       "iridium-y2": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/fps-gate-iridium-y2/skip.txt",
+        "detail": "fps-gate: Y2 unreachable over SSH (tried root@y2pod 192.168.1.72 and root@y2pod-usb 10.42.0.1, ConnectTimeout=5): y2pod (192.168.1.72): ssh: connect to host 192.168.1.72 port 22: No route to host; y2pod-usb (10.42.0.1): ssh: connect to host 10.42.0.1 port 22: Operation timed out. tools/classic-fps.sh needs the Y2 over SSH; skipped with reason.",
+        "checks": [
+          "fps-gate"
+        ]
       },
       "y2reborn-sdk": {
-        "status": "not-run",
-        "evidence": "",
-        "detail": "no check reported this row for this host in this run",
-        "checks": []
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/fps-gate-y2reborn-sdk/skip.txt",
+        "detail": "fps-gate: no Y2 device reachable (y2pod SSH timeout); the Y2Reborn SDK host needs the Y2 hardware to boot a guest",
+        "checks": [
+          "fps-gate"
+        ]
       },
       "y1": {
         "status": "skip",
-        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
-        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log, tools/parity/.out/evidence/fps-gate-y1/skip.txt",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; fps-gate: no Innioasis Y1 device attached to this Mac; Y1 guest FPS must be measured on a Y1 device",
         "checks": [
-          "y1-host"
+          "y1-host",
+          "fps-gate"
         ]
       }
     },
     "save-restore": {
       "macos": {
         "status": "fail",
-        "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-snapshot-guard.log",
-        "detail": "shared-runner: test-snapshot-guard: fail (exit status 1)",
+        "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-snapshot-guard.log",
+        "detail": "shared-runner: test-snapshot-guard: fail (/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/../snapshot_guard.c:25:12: error: no member named 'st_mtim' in 'struct stat')",
         "checks": [
           "shared-runner"
         ]
@@ -601,12 +693,10 @@
         "checks": []
       },
       "windows": {
-        "status": "skip",
-        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-        "checks": [
-          "windows-host"
-        ]
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
       },
       "android": {
         "status": "not-run",
@@ -635,7 +725,7 @@
       "y1": {
         "status": "skip",
         "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
-        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac",
         "checks": [
           "y1-host"
         ]
@@ -644,26 +734,46 @@
   },
   "checks": [
     {
-      "check": "macos-host",
+      "check": "boot-canary",
       "host": "macos",
       "kind": "host",
       "status": "fail",
-      "detail": "test-macos-host.sh exit 1: 12. Checking the toolbar firmware-name drag handle (click vs drag)... error: input file '/Users/ryan/Documents/GitHub/vpod-port/platform/macos/Sources/VpodMac/VpodPlay.swift' was modified during the build error: input file '/Users/ryan/Documents/GitHub/vpod-port/platform/macos/Sources/VpodMac/VpodPlay.swift' was modified during the build ",
-      "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log",
-      "at": "2027-01-01T04:09:59Z",
+      "detail": "boot-canary FAIL: master (master@717b71d4+dirty): fail - compile (no usb_bridge_stub.c in the integration tree; bridge usb_bridge.c): dev_soc.c:837:44: error: use of undeclared identifier 'SOCK_NONBLOCK'; platform-macos (platform/macos@16f8e163): pass - 2 frames >=64 colours (min_colours 348), no panic in runner log; platform-linux (platform/linux@4a71145e): skip - not host-buildable on macOS: dev_soc.c:837:44: error: use of undeclared identifier 'SOCK_NONBLOCK'",
+      "evidence": "tools/parity/.out/evidence/boot-canary-macos/summary.log",
+      "at": "2027-01-01T13:03:08Z",
       "exit": 1,
-      "duration_s": 136.093,
+      "duration_s": 31.1,
+      "log": "tools/parity/.out/logs/boot-canary-macos.log",
+      "rows": {
+        "boot": {
+          "status": "fail",
+          "detail": "master (master@717b71d4+dirty): fail - compile (no usb_bridge_stub.c in the integration tree; bridge usb_bridge.c): dev_soc.c:837:44: error: use of undeclared identifier 'SOCK_NONBLOCK'; platform-macos (platform/macos@16f8e163): pass - 2 frames >=64 colours (min_colours 348), no panic in runner log; platform-linux (platform/linux@4a71145e): skip - not host-buildable on macOS: dev_soc.c:837:44: error: use of undeclared identifier 'SOCK_NONBLOCK'; not booted here: android/windows/iridium-y2/y2reborn-sdk/y1 need their host or device, ios boot is in ios-host",
+          "evidence": "tools/parity/.out/evidence/boot-canary-macos/summary.log",
+          "check": "boot-canary"
+        }
+      }
+    },
+    {
+      "check": "macos-host",
+      "host": "macos",
+      "kind": "host",
+      "status": "pass",
+      "detail": "test-macos-host.sh PASS (host bridge, drive/sync, trackpad combos, mic path, battery, notices)",
+      "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log",
+      "at": "2027-01-01T13:05:06Z",
+      "exit": 0,
+      "duration_s": 117.701,
       "log": "tools/parity/.out/logs/macos-host-macos.log",
       "rows": {
         "wheel": {
           "status": "pass",
-          "detail": "macOS host suite step 8 (trackpad wheel / touch wheel) passed before a later failure",
+          "detail": "macOS host suite PASS: trackpad wheel mode + direct touch wheel model (host side)",
           "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log",
           "check": "macos-host"
         },
         "buttons": {
           "status": "pass",
-          "detail": "macOS host suite step 8 (multi-finger button combos) passed before a later failure",
+          "detail": "macOS host suite PASS: multi-finger button combos + bridge input (host side)",
           "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log",
           "check": "macos-host"
         }
@@ -676,34 +786,152 @@
       "status": "fail",
       "detail": "tools/test-all exit 1 (failed: test-classic-ui, test-snapshot-guard, test-video-find)",
       "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all.json",
-      "at": "2027-01-01T04:10:11Z",
+      "at": "2027-01-01T13:05:26Z",
       "exit": 1,
-      "duration_s": 11.776,
+      "duration_s": 20.031,
       "log": "tools/parity/.out/logs/shared-runner-macos.log",
       "rows": {
         "boot": {
           "status": "fail",
-          "detail": "test-classic-ui: fail (exit status 1)",
-          "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-classic-ui.log",
+          "detail": "test-classic-ui: fail (dev_soc.c:837:44: error: use of undeclared identifier 'SOCK_NONBLOCK')",
+          "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-classic-ui.log",
           "check": "shared-runner"
         },
         "save-restore": {
           "status": "fail",
-          "detail": "test-snapshot-guard: fail (exit status 1)",
-          "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-snapshot-guard.log",
+          "detail": "test-snapshot-guard: fail (/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/../snapshot_guard.c:25:12: error: no member named 'st_mtim' in 'struct stat')",
+          "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-snapshot-guard.log",
           "check": "shared-runner"
         },
         "wheel": {
           "status": "pass",
           "detail": "test-wheel-pad: pass",
-          "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-wheel-pad.log",
+          "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-wheel-pad.log",
           "check": "shared-runner"
         },
         "video": {
           "status": "fail",
-          "detail": "test-video-yuv=pass; test-video-mode=pass; test-video-find=fail; test-video-pace=pass",
-          "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-yuv.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-mode.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-find.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-pace.log",
+          "detail": "test-video-yuv=pass; test-video-mode=pass; test-video-find=fail (/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:61:12: error: use of undeclared identifier 'PART_LBA'); test-video-pace=pass",
+          "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-yuv.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-mode.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-find.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-pace.log",
           "check": "shared-runner"
+        }
+      }
+    },
+    {
+      "check": "audio-smoke",
+      "host": "macos",
+      "kind": "module",
+      "status": "fail",
+      "detail": "headless Classic runner+RepriseOS: host-codecs pass (native AudioToolbox AAC); music pass (tracks matched: 01-waltz.mp3x1, 02-arpeggio.mp3x1, 03-left-right.m4ax1, 04-tone.wavx1); elapsed pass (elapsed time text +123 px, strip +616 px between repaints 3 s apart; PCM 44464.2 frames/s); volume fail (02-arpeggio.mp3: guest volume-down x6 changed PCM RMS by -0.01 dB (base 4850.3 -> keys 4853.9, wheel 4847.5); HLE classic-output volume hook not installed on macOS (runner: 'loader: no paravirtual page at 0x21000000'))",
+      "evidence": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/audio-smoke-macos/report.txt",
+      "at": "2027-01-01T13:06:52Z",
+      "exit": 1,
+      "duration_s": 86.949,
+      "log": "tools/parity/.out/logs/audio-smoke-macos.log",
+      "rows": {
+        "audio": {
+          "status": "fail",
+          "detail": "headless Classic runner+RepriseOS: host-codecs pass (native AudioToolbox AAC); music pass (tracks matched: 01-waltz.mp3x1, 02-arpeggio.mp3x1, 03-left-right.m4ax1, 04-tone.wavx1); elapsed pass (elapsed time text +123 px, strip +616 px between repaints 3 s apart; PCM 44464.2 frames/s); volume fail (02-arpeggio.mp3: guest volume-down x6 changed PCM RMS by -0.01 dB (base 4850.3 -> keys 4853.9, wheel 4847.5); HLE classic-output volume hook not installed on macOS (runner: 'loader: no paravirtual page at 0x21000000'))",
+          "evidence": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/audio-smoke-macos/report.txt",
+          "check": "audio-smoke"
+        }
+      }
+    },
+    {
+      "check": "fps-gate",
+      "host": "macos",
+      "kind": "module",
+      "status": "pass",
+      "detail": "menu_idle 0.00 fps (baseline 0.00); wheel_scroll 24.53 fps (baseline 23.56); video_playback 25.00 fps (baseline 25.03)",
+      "evidence": "tools/parity/.out/evidence/fps-gate-macos/summary.json",
+      "at": "2027-01-01T13:07:59Z",
+      "exit": 0,
+      "duration_s": 66.194,
+      "log": "tools/parity/.out/logs/fps-gate-macos.log",
+      "rows": {
+        "fps": {
+          "status": "pass",
+          "detail": "menu_idle 0.00 fps (baseline 0.00); wheel_scroll 24.53 fps (baseline 23.56); video_playback 25.00 fps (baseline 25.03)",
+          "evidence": "tools/parity/.out/evidence/fps-gate-macos/summary.json",
+          "check": "fps-gate"
+        }
+      }
+    },
+    {
+      "check": "games-smoke",
+      "host": "macos",
+      "kind": "module",
+      "status": "pass",
+      "detail": "6/6 titles installed, launched and advanced frames over the driven window; click-wheel 4/4, RepriseOS homebrew 2/2",
+      "evidence": "tools/parity/.out/evidence/games-smoke-macos/summary.json",
+      "at": "2027-01-01T13:11:32Z",
+      "exit": 0,
+      "duration_s": 213.429,
+      "log": "tools/parity/.out/logs/games-smoke-macos.log",
+      "rows": {
+        "games": {
+          "status": "pass",
+          "detail": "4/4 click-wheel titles installed, launched and advanced frames",
+          "evidence": "tools/parity/.out/evidence/games-smoke-macos/summary.json",
+          "check": "games-smoke"
+        },
+        "homebrew": {
+          "status": "pass",
+          "detail": "2/2 RepriseOS homebrew titles installed, launched and advanced frames",
+          "evidence": "tools/parity/.out/evidence/games-smoke-macos/summary.json",
+          "check": "games-smoke"
+        }
+      }
+    },
+    {
+      "check": "hw-wheel-buttons",
+      "host": "macos",
+      "kind": "module",
+      "status": "skip",
+      "detail": "macos has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+      "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-macos/check.log",
+      "at": "2027-01-01T13:11:32Z",
+      "exit": 0,
+      "duration_s": 0.068,
+      "log": "tools/parity/.out/logs/hw-wheel-buttons-macos.log",
+      "rows": {
+        "wheel": {
+          "status": "skip",
+          "detail": "macos has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-macos/check.log",
+          "check": "hw-wheel-buttons"
+        },
+        "buttons": {
+          "status": "skip",
+          "detail": "macos has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-macos/check.log",
+          "check": "hw-wheel-buttons"
+        }
+      }
+    },
+    {
+      "check": "wheel-buttons",
+      "host": "macos",
+      "kind": "module",
+      "status": "pass",
+      "detail": "headless Classic runner + RepriseOS (real guest, folder drive, 2 WAV tracks, boot 2.5s); 27/27 checks pass; guest stayed awake (no display-blank park)",
+      "evidence": "tools/parity/.out/evidence/wheel-buttons-macos/report.txt",
+      "at": "2027-01-01T13:12:32Z",
+      "exit": 0,
+      "duration_s": 59.616,
+      "log": "tools/parity/.out/logs/wheel-buttons-macos.log",
+      "rows": {
+        "wheel": {
+          "status": "pass",
+          "detail": "9/9 checks pass",
+          "evidence": "tools/parity/.out/evidence/wheel-buttons-macos/report.txt",
+          "check": "wheel-buttons"
+        },
+        "buttons": {
+          "status": "pass",
+          "detail": "18/18 checks pass",
+          "evidence": "tools/parity/.out/evidence/wheel-buttons-macos/report.txt",
+          "check": "wheel-buttons"
         }
       }
     },
@@ -714,9 +942,9 @@
       "status": "pass",
       "detail": "platform/linux make test PASS (host self-test)",
       "evidence": "tools/parity/.out/evidence/linux-host-linux/linux-host.log",
-      "at": "2027-01-01T04:10:11Z",
+      "at": "2027-01-01T13:12:34Z",
       "exit": 0,
-      "duration_s": 0.285,
+      "duration_s": 2.166,
       "log": "tools/parity/.out/logs/linux-host-linux.log",
       "rows": {
         "wheel": {
@@ -728,76 +956,264 @@
       }
     },
     {
+      "check": "audio-smoke",
+      "host": "linux",
+      "kind": "module",
+      "status": "fail",
+      "detail": "Linux host vpod-host.c failed to build on macOS: 1 error generated.",
+      "evidence": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/audio-smoke-linux/report.txt",
+      "at": "2027-01-01T13:12:34Z",
+      "exit": 1,
+      "duration_s": 0.235,
+      "log": "tools/parity/.out/logs/audio-smoke-linux.log",
+      "rows": {
+        "audio": {
+          "status": "fail",
+          "detail": "Linux host vpod-host.c failed to build on macOS: 1 error generated.",
+          "evidence": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/audio-smoke-linux/report.txt",
+          "check": "audio-smoke"
+        }
+      }
+    },
+    {
+      "check": "fps-gate",
+      "host": "linux",
+      "kind": "module",
+      "status": "skip",
+      "detail": "no Linux host attached to this macOS machine; the Linux target needs a Linux build/run (platform/linux) to measure guest FPS (cross-host numbers come from VPOD-28's rig when its report lands)",
+      "evidence": "tools/parity/.out/evidence/fps-gate-linux/skip.txt",
+      "at": "2027-01-01T13:12:35Z",
+      "exit": 0,
+      "duration_s": 0.088,
+      "log": "tools/parity/.out/logs/fps-gate-linux.log",
+      "rows": {
+        "fps": {
+          "status": "skip",
+          "detail": "no Linux host attached to this macOS machine; the Linux target needs a Linux build/run (platform/linux) to measure guest FPS (cross-host numbers come from VPOD-28's rig when its report lands)",
+          "evidence": "tools/parity/.out/evidence/fps-gate-linux/skip.txt",
+          "check": "fps-gate"
+        }
+      }
+    },
+    {
+      "check": "games-smoke",
+      "host": "linux",
+      "kind": "module",
+      "status": "skip",
+      "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'linux' is not exercised from here (no runner/guest image for it on this Mac)",
+      "evidence": "tools/parity/.out/logs/games-smoke-linux.log",
+      "at": "2027-01-01T13:12:35Z",
+      "exit": 0,
+      "duration_s": 0.088,
+      "log": "tools/parity/.out/logs/games-smoke-linux.log",
+      "rows": {
+        "games": {
+          "status": "skip",
+          "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'linux' is not exercised from here (no runner/guest image for it on this Mac)",
+          "evidence": "tools/parity/.out/logs/games-smoke-linux.log",
+          "check": "games-smoke"
+        },
+        "homebrew": {
+          "status": "skip",
+          "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'linux' is not exercised from here (no runner/guest image for it on this Mac)",
+          "evidence": "tools/parity/.out/logs/games-smoke-linux.log",
+          "check": "games-smoke"
+        }
+      }
+    },
+    {
+      "check": "hw-wheel-buttons",
+      "host": "linux",
+      "kind": "module",
+      "status": "skip",
+      "detail": "linux has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+      "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-linux/check.log",
+      "at": "2027-01-01T13:12:35Z",
+      "exit": 0,
+      "duration_s": 0.064,
+      "log": "tools/parity/.out/logs/hw-wheel-buttons-linux.log",
+      "rows": {
+        "wheel": {
+          "status": "skip",
+          "detail": "linux has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-linux/check.log",
+          "check": "hw-wheel-buttons"
+        },
+        "buttons": {
+          "status": "skip",
+          "detail": "linux has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-linux/check.log",
+          "check": "hw-wheel-buttons"
+        }
+      }
+    },
+    {
+      "check": "wheel-buttons",
+      "host": "linux",
+      "kind": "module",
+      "status": "pass",
+      "detail": "platform/linux make test PASS (vpod-host --self-test x4: light, dark, dark theme, store): host-side input model — absolute capacitive wheel positions 0/30/60/90, trackpad virtual wheel, tap select, sector press, quick menu, hold switch",
+      "evidence": "tools/parity/.out/logs/wheel-buttons-linux.log",
+      "at": "2027-01-01T13:12:36Z",
+      "exit": 0,
+      "duration_s": 1.297,
+      "log": "tools/parity/.out/logs/wheel-buttons-linux.log",
+      "rows": {
+        "wheel": {
+          "status": "pass",
+          "detail": "platform/linux make test PASS (vpod-host --self-test x4: light, dark, dark theme, store): host-side input model — absolute capacitive wheel positions 0/30/60/90, trackpad virtual wheel, tap select, sector press, quick menu, hold switch",
+          "evidence": "tools/parity/.out/logs/wheel-buttons-linux.log",
+          "check": "wheel-buttons"
+        },
+        "buttons": {
+          "status": "pass",
+          "detail": "platform/linux make test PASS (vpod-host --self-test x4: light, dark, dark theme, store): host-side input model — absolute capacitive wheel positions 0/30/60/90, trackpad virtual wheel, tap select, sector press, quick menu, hold switch",
+          "evidence": "tools/parity/.out/logs/wheel-buttons-linux.log",
+          "check": "wheel-buttons"
+        }
+      }
+    },
+    {
       "check": "windows-host",
       "host": "windows",
       "kind": "host",
       "status": "pass",
-      "detail": "Windows host cross-build PASS: Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store); no runtime run (no Windows host/Wine); portable test sources absent on branch",
+      "detail": "Windows host check PASS: portable unit tests: input=pass battery=pass store=skip (Win32-only test; cross-compiled with MinGW); Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store) (runtime not executed: no Windows host or Wine on this Mac)",
       "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-      "at": "2027-01-01T04:10:16Z",
+      "at": "2027-01-01T13:12:49Z",
       "exit": 0,
-      "duration_s": 5.399,
+      "duration_s": 13.47,
       "log": "tools/parity/.out/logs/windows-host-windows.log",
       "rows": {
-        "boot": {
-          "status": "skip",
-          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-          "check": "windows-host"
-        },
         "wheel": {
-          "status": "skip",
-          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+          "status": "pass",
+          "detail": "portable unit tests: input=pass battery=pass store=skip (Win32-only test; cross-compiled with MinGW); Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store) (runtime not executed: no Windows host or Wine on this Mac)",
           "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
           "check": "windows-host"
         },
         "buttons": {
-          "status": "skip",
-          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+          "status": "pass",
+          "detail": "portable unit tests: input=pass battery=pass store=skip (Win32-only test; cross-compiled with MinGW); Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store) (runtime not executed: no Windows host or Wine on this Mac)",
           "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
           "check": "windows-host"
-        },
+        }
+      }
+    },
+    {
+      "check": "audio-smoke",
+      "host": "windows",
+      "kind": "module",
+      "status": "skip",
+      "detail": "Windows host cannot run on this macOS device and no MinGW cross-compiler is installed; no measured audio path",
+      "evidence": "tools/parity/.out/logs/audio-smoke-windows.log",
+      "at": "2027-01-01T13:12:50Z",
+      "exit": 0,
+      "duration_s": 0.062,
+      "log": "tools/parity/.out/logs/audio-smoke-windows.log",
+      "rows": {
         "audio": {
           "status": "skip",
-          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-          "check": "windows-host"
-        },
-        "video": {
+          "detail": "Windows host cannot run on this macOS device and no MinGW cross-compiler is installed; no measured audio path",
+          "evidence": "tools/parity/.out/logs/audio-smoke-windows.log",
+          "check": "audio-smoke"
+        }
+      }
+    },
+    {
+      "check": "fps-gate",
+      "host": "windows",
+      "kind": "module",
+      "status": "skip",
+      "detail": "no Windows host attached; the shared runner does not cross-compile for Windows yet (VPOD-38: vpod-runner.exe absent), so no guest FPS exists to measure on this Mac",
+      "evidence": "tools/parity/.out/evidence/fps-gate-windows/skip.txt",
+      "at": "2027-01-01T13:12:50Z",
+      "exit": 0,
+      "duration_s": 0.075,
+      "log": "tools/parity/.out/logs/fps-gate-windows.log",
+      "rows": {
+        "fps": {
           "status": "skip",
-          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-          "check": "windows-host"
-        },
-        "video-seek": {
+          "detail": "no Windows host attached; the shared runner does not cross-compile for Windows yet (VPOD-38: vpod-runner.exe absent), so no guest FPS exists to measure on this Mac",
+          "evidence": "tools/parity/.out/evidence/fps-gate-windows/skip.txt",
+          "check": "fps-gate"
+        }
+      }
+    },
+    {
+      "check": "games-smoke",
+      "host": "windows",
+      "kind": "module",
+      "status": "skip",
+      "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'windows' is not exercised from here (no runner/guest image for it on this Mac)",
+      "evidence": "tools/parity/.out/logs/games-smoke-windows.log",
+      "at": "2027-01-01T13:12:50Z",
+      "exit": 0,
+      "duration_s": 0.101,
+      "log": "tools/parity/.out/logs/games-smoke-windows.log",
+      "rows": {
+        "games": {
           "status": "skip",
-          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-          "check": "windows-host"
+          "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'windows' is not exercised from here (no runner/guest image for it on this Mac)",
+          "evidence": "tools/parity/.out/logs/games-smoke-windows.log",
+          "check": "games-smoke"
         },
         "homebrew": {
           "status": "skip",
-          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-          "check": "windows-host"
-        },
-        "games": {
+          "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'windows' is not exercised from here (no runner/guest image for it on this Mac)",
+          "evidence": "tools/parity/.out/logs/games-smoke-windows.log",
+          "check": "games-smoke"
+        }
+      }
+    },
+    {
+      "check": "hw-wheel-buttons",
+      "host": "windows",
+      "kind": "module",
+      "status": "skip",
+      "detail": "windows has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+      "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-windows/check.log",
+      "at": "2027-01-01T13:12:50Z",
+      "exit": 0,
+      "duration_s": 0.076,
+      "log": "tools/parity/.out/logs/hw-wheel-buttons-windows.log",
+      "rows": {
+        "wheel": {
           "status": "skip",
-          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-          "check": "windows-host"
+          "detail": "windows has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-windows/check.log",
+          "check": "hw-wheel-buttons"
         },
-        "fps": {
+        "buttons": {
           "status": "skip",
-          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-          "check": "windows-host"
+          "detail": "windows has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-windows/check.log",
+          "check": "hw-wheel-buttons"
+        }
+      }
+    },
+    {
+      "check": "wheel-buttons",
+      "host": "windows",
+      "kind": "module",
+      "status": "pass",
+      "detail": "Windows portable input test PASS (native /usr/bin/clang, vpod_input.c: wire positions 0..119, trackpad sectors Menu/Next/Play/Prev, hold/tap, toolbar); cross-build: Docker vpod-mingw:latest cross-compiled test-input.exe (not executed: no Windows/Wine on this Mac)",
+      "evidence": "tools/parity/.out/logs/wheel-buttons-windows.log",
+      "at": "2027-01-01T13:12:51Z",
+      "exit": 0,
+      "duration_s": 1.438,
+      "log": "tools/parity/.out/logs/wheel-buttons-windows.log",
+      "rows": {
+        "wheel": {
+          "status": "pass",
+          "detail": "Windows portable input test PASS (native /usr/bin/clang, vpod_input.c: wire positions 0..119, trackpad sectors Menu/Next/Play/Prev, hold/tap, toolbar); cross-build: Docker vpod-mingw:latest cross-compiled test-input.exe (not executed: no Windows/Wine on this Mac)",
+          "evidence": "tools/parity/.out/logs/wheel-buttons-windows.log",
+          "check": "wheel-buttons"
         },
-        "save-restore": {
-          "status": "skip",
-          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
-          "check": "windows-host"
+        "buttons": {
+          "status": "pass",
+          "detail": "Windows portable input test PASS (native /usr/bin/clang, vpod_input.c: wire positions 0..119, trackpad sectors Menu/Next/Play/Prev, hold/tap, toolbar); cross-build: Docker vpod-mingw:latest cross-compiled test-input.exe (not executed: no Windows/Wine on this Mac)",
+          "evidence": "tools/parity/.out/logs/wheel-buttons-windows.log",
+          "check": "wheel-buttons"
         }
       }
     },
@@ -806,18 +1222,136 @@
       "host": "android",
       "kind": "host",
       "status": "pass",
-      "detail": "Android host check PASS: 1 javac/build step(s); APK build: pass; missing on branch: test-wheel-input.sh test-systems.sh test-battery.sh test-drive-setup.sh test-notices.sh",
+      "detail": "Android host check PASS: 6 javac/build step(s); APK build: pass; missing on branch:",
       "evidence": "tools/parity/.out/evidence/android-host-android/summary.log",
-      "at": "2027-01-01T04:10:50Z",
+      "at": "2027-01-01T13:13:27Z",
       "exit": 0,
-      "duration_s": 33.921,
+      "duration_s": 35.57,
       "log": "tools/parity/.out/logs/android-host-android.log",
       "rows": {
         "wheel": {
-          "status": "skip",
-          "detail": "test-wheel-input.sh is not present on the platform/android branch checkout (uncommitted in another lane's worktree .cache/wt-android)",
-          "evidence": "tools/parity/.out/evidence/android-host-android/summary.log",
+          "status": "pass",
+          "detail": "VpodWheelInputTest PASS: display-only capacitive wheel model (host side)",
+          "evidence": "tools/parity/.out/evidence/android-host-android/test-wheel-input.log",
           "check": "android-host"
+        }
+      }
+    },
+    {
+      "check": "audio-smoke",
+      "host": "android",
+      "kind": "module",
+      "status": "skip",
+      "detail": "android host cannot run on this macOS device; no audio path measured here (needs the android target's own runtime/host tests)",
+      "evidence": "tools/parity/.out/logs/audio-smoke-android.log",
+      "at": "2027-01-01T13:13:27Z",
+      "exit": 0,
+      "duration_s": 0.055,
+      "log": "tools/parity/.out/logs/audio-smoke-android.log",
+      "rows": {
+        "audio": {
+          "status": "skip",
+          "detail": "android host cannot run on this macOS device; no audio path measured here (needs the android target's own runtime/host tests)",
+          "evidence": "tools/parity/.out/logs/audio-smoke-android.log",
+          "check": "audio-smoke"
+        }
+      }
+    },
+    {
+      "check": "fps-gate",
+      "host": "android",
+      "kind": "module",
+      "status": "skip",
+      "detail": "no Android device or emulator attached to this Mac; Android host guest FPS must be measured on an Android host",
+      "evidence": "tools/parity/.out/evidence/fps-gate-android/skip.txt",
+      "at": "2027-01-01T13:13:27Z",
+      "exit": 0,
+      "duration_s": 0.072,
+      "log": "tools/parity/.out/logs/fps-gate-android.log",
+      "rows": {
+        "fps": {
+          "status": "skip",
+          "detail": "no Android device or emulator attached to this Mac; Android host guest FPS must be measured on an Android host",
+          "evidence": "tools/parity/.out/evidence/fps-gate-android/skip.txt",
+          "check": "fps-gate"
+        }
+      }
+    },
+    {
+      "check": "games-smoke",
+      "host": "android",
+      "kind": "module",
+      "status": "skip",
+      "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'android' is not exercised from here (no runner/guest image for it on this Mac)",
+      "evidence": "tools/parity/.out/logs/games-smoke-android.log",
+      "at": "2027-01-01T13:13:27Z",
+      "exit": 0,
+      "duration_s": 0.09,
+      "log": "tools/parity/.out/logs/games-smoke-android.log",
+      "rows": {
+        "games": {
+          "status": "skip",
+          "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'android' is not exercised from here (no runner/guest image for it on this Mac)",
+          "evidence": "tools/parity/.out/logs/games-smoke-android.log",
+          "check": "games-smoke"
+        },
+        "homebrew": {
+          "status": "skip",
+          "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'android' is not exercised from here (no runner/guest image for it on this Mac)",
+          "evidence": "tools/parity/.out/logs/games-smoke-android.log",
+          "check": "games-smoke"
+        }
+      }
+    },
+    {
+      "check": "hw-wheel-buttons",
+      "host": "android",
+      "kind": "module",
+      "status": "skip",
+      "detail": "android has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+      "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-android/check.log",
+      "at": "2027-01-01T13:13:27Z",
+      "exit": 0,
+      "duration_s": 0.054,
+      "log": "tools/parity/.out/logs/hw-wheel-buttons-android.log",
+      "rows": {
+        "wheel": {
+          "status": "skip",
+          "detail": "android has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-android/check.log",
+          "check": "hw-wheel-buttons"
+        },
+        "buttons": {
+          "status": "skip",
+          "detail": "android has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-android/check.log",
+          "check": "hw-wheel-buttons"
+        }
+      }
+    },
+    {
+      "check": "wheel-buttons",
+      "host": "android",
+      "kind": "module",
+      "status": "pass",
+      "detail": "VpodWheelInputTest PASS (javac host test): display-only capacitive wheel model — placement indicator, liftoff/reposition window, relative landing, velocity decay, phase wrap, force rest; buttons: no Android host button test runnable on this Mac (VpodWheelInputTest covers the wheel indicator model only; APK/device input not run)",
+      "evidence": "tools/parity/.out/logs/wheel-buttons-android.log",
+      "at": "2027-01-01T13:13:28Z",
+      "exit": 0,
+      "duration_s": 0.602,
+      "log": "tools/parity/.out/logs/wheel-buttons-android.log",
+      "rows": {
+        "wheel": {
+          "status": "pass",
+          "detail": "VpodWheelInputTest PASS (javac host test): display-only capacitive wheel model — placement indicator, liftoff/reposition window, relative landing, velocity decay, phase wrap, force rest",
+          "evidence": "tools/parity/.out/logs/wheel-buttons-android.log",
+          "check": "wheel-buttons"
+        },
+        "buttons": {
+          "status": "skip",
+          "detail": "no Android host button test runnable on this Mac (VpodWheelInputTest covers the wheel indicator model only; APK/device input not run)",
+          "evidence": "tools/parity/.out/logs/wheel-buttons-android.log",
+          "check": "wheel-buttons"
         }
       }
     },
@@ -825,12 +1359,12 @@
       "check": "ios-host",
       "host": "ios",
       "kind": "host",
-      "status": "skip",
-      "detail": "platform/ios branch checkout lacks build.sh test-battery.sh test-notices.sh test-storage.sh build.sh test-ios-boot.sh (uncommitted in another lane's worktree .cache/wt-ios); 1 test step(s) ran",
+      "status": "pass",
+      "detail": "iOS host check PASS: 6 step(s) (simulator build + host tests + in-process boot); missing on branch:",
       "evidence": "tools/parity/.out/evidence/ios-host-ios/summary.log",
-      "at": "2027-01-01T04:10:55Z",
+      "at": "2027-01-01T13:14:50Z",
       "exit": 0,
-      "duration_s": 4.767,
+      "duration_s": 82.796,
       "log": "tools/parity/.out/logs/ios-host-ios.log",
       "rows": {
         "wheel": {
@@ -840,10 +1374,128 @@
           "check": "ios-host"
         },
         "boot": {
-          "status": "skip",
-          "detail": "test-ios-boot.sh is not present on the platform/ios branch checkout (uncommitted in another lane's worktree .cache/wt-ios)",
-          "evidence": "tools/parity/.out/evidence/ios-host-ios/summary.log",
+          "status": "pass",
+          "detail": "test-ios-boot PASS: in-process host runner booted the real guest to frames (interpreter); no panic in log",
+          "evidence": "tools/parity/.out/evidence/ios-host-ios/test-ios-boot.log",
           "check": "ios-host"
+        }
+      }
+    },
+    {
+      "check": "audio-smoke",
+      "host": "ios",
+      "kind": "module",
+      "status": "skip",
+      "detail": "ios host cannot run on this macOS device; no audio path measured here (needs the ios target's own runtime/host tests)",
+      "evidence": "tools/parity/.out/logs/audio-smoke-ios.log",
+      "at": "2027-01-01T13:14:51Z",
+      "exit": 0,
+      "duration_s": 0.082,
+      "log": "tools/parity/.out/logs/audio-smoke-ios.log",
+      "rows": {
+        "audio": {
+          "status": "skip",
+          "detail": "ios host cannot run on this macOS device; no audio path measured here (needs the ios target's own runtime/host tests)",
+          "evidence": "tools/parity/.out/logs/audio-smoke-ios.log",
+          "check": "audio-smoke"
+        }
+      }
+    },
+    {
+      "check": "fps-gate",
+      "host": "ios",
+      "kind": "module",
+      "status": "skip",
+      "detail": "no iOS device attached and iOS simulator runs are forbidden on this Mac (Captain Vee 2026-12-31 21:22Z); iOS guest FPS must be measured on an iOS host",
+      "evidence": "tools/parity/.out/evidence/fps-gate-ios/skip.txt",
+      "at": "2027-01-01T13:14:51Z",
+      "exit": 0,
+      "duration_s": 0.088,
+      "log": "tools/parity/.out/logs/fps-gate-ios.log",
+      "rows": {
+        "fps": {
+          "status": "skip",
+          "detail": "no iOS device attached and iOS simulator runs are forbidden on this Mac (Captain Vee 2026-12-31 21:22Z); iOS guest FPS must be measured on an iOS host",
+          "evidence": "tools/parity/.out/evidence/fps-gate-ios/skip.txt",
+          "check": "fps-gate"
+        }
+      }
+    },
+    {
+      "check": "games-smoke",
+      "host": "ios",
+      "kind": "module",
+      "status": "skip",
+      "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'ios' is not exercised from here (no runner/guest image for it on this Mac)",
+      "evidence": "tools/parity/.out/logs/games-smoke-ios.log",
+      "at": "2027-01-01T13:14:51Z",
+      "exit": 0,
+      "duration_s": 0.084,
+      "log": "tools/parity/.out/logs/games-smoke-ios.log",
+      "rows": {
+        "games": {
+          "status": "skip",
+          "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'ios' is not exercised from here (no runner/guest image for it on this Mac)",
+          "evidence": "tools/parity/.out/logs/games-smoke-ios.log",
+          "check": "games-smoke"
+        },
+        "homebrew": {
+          "status": "skip",
+          "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'ios' is not exercised from here (no runner/guest image for it on this Mac)",
+          "evidence": "tools/parity/.out/logs/games-smoke-ios.log",
+          "check": "games-smoke"
+        }
+      }
+    },
+    {
+      "check": "hw-wheel-buttons",
+      "host": "ios",
+      "kind": "module",
+      "status": "skip",
+      "detail": "ios has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+      "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-ios/check.log",
+      "at": "2027-01-01T13:14:51Z",
+      "exit": 0,
+      "duration_s": 0.065,
+      "log": "tools/parity/.out/logs/hw-wheel-buttons-ios.log",
+      "rows": {
+        "wheel": {
+          "status": "skip",
+          "detail": "ios has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-ios/check.log",
+          "check": "hw-wheel-buttons"
+        },
+        "buttons": {
+          "status": "skip",
+          "detail": "ios has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-ios/check.log",
+          "check": "hw-wheel-buttons"
+        }
+      }
+    },
+    {
+      "check": "wheel-buttons",
+      "host": "ios",
+      "kind": "module",
+      "status": "pass",
+      "detail": "test-ios-model.sh PASS (host Swift self-test, no simulator booted): capacitive wheel @xx bytes + thumb wiggle, touch holds+combos+haptics, floating 3 s overlay, CarPlay playDown/playUp",
+      "evidence": "tools/parity/.out/logs/wheel-buttons-ios.log",
+      "at": "2027-01-01T13:15:03Z",
+      "exit": 0,
+      "duration_s": 11.731,
+      "log": "tools/parity/.out/logs/wheel-buttons-ios.log",
+      "rows": {
+        "wheel": {
+          "status": "pass",
+          "detail": "test-ios-model.sh PASS (host Swift self-test, no simulator booted): capacitive wheel @xx bytes + thumb wiggle, touch holds+combos+haptics, floating 3 s overlay, CarPlay playDown/playUp",
+          "evidence": "tools/parity/.out/logs/wheel-buttons-ios.log",
+          "check": "wheel-buttons"
+        },
+        "buttons": {
+          "status": "pass",
+          "detail": "test-ios-model.sh PASS (host Swift self-test, no simulator booted): capacitive wheel @xx bytes + thumb wiggle, touch holds+combos+haptics, floating 3 s overlay, CarPlay playDown/playUp",
+          "evidence": "tools/parity/.out/logs/wheel-buttons-ios.log",
+          "check": "wheel-buttons"
         }
       }
     },
@@ -854,11 +1506,129 @@
       "status": "pass",
       "detail": "test-iridium-contract.sh PASS (host contract only; no Y2 device attached, feature rows need device checks)",
       "evidence": "tools/parity/.out/evidence/iridium-y2-host-iridium-y2/test-iridium-contract.log",
-      "at": "2027-01-01T04:10:55Z",
+      "at": "2027-01-01T13:15:03Z",
       "exit": 0,
-      "duration_s": 0.13,
+      "duration_s": 0.42,
       "log": "tools/parity/.out/logs/iridium-y2-host-iridium-y2.log",
       "rows": {}
+    },
+    {
+      "check": "audio-smoke",
+      "host": "iridium-y2",
+      "kind": "module",
+      "status": "skip",
+      "detail": "Y2 SSH unreachable at 2027-01-01T13:15:03Z (y2pod 192.168.1.72 and y2pod-usb 10.42.0.1 timed out); skipped",
+      "evidence": "tools/parity/.out/logs/audio-smoke-iridium-y2.log",
+      "at": "2027-01-01T13:15:13Z",
+      "exit": 0,
+      "duration_s": 10.148,
+      "log": "tools/parity/.out/logs/audio-smoke-iridium-y2.log",
+      "rows": {
+        "audio": {
+          "status": "skip",
+          "detail": "Y2 SSH unreachable at 2027-01-01T13:15:03Z (y2pod 192.168.1.72 and y2pod-usb 10.42.0.1 timed out); skipped",
+          "evidence": "tools/parity/.out/logs/audio-smoke-iridium-y2.log",
+          "check": "audio-smoke"
+        }
+      }
+    },
+    {
+      "check": "fps-gate",
+      "host": "iridium-y2",
+      "kind": "module",
+      "status": "skip",
+      "detail": "Y2 unreachable over SSH (tried root@y2pod 192.168.1.72 and root@y2pod-usb 10.42.0.1, ConnectTimeout=5): y2pod (192.168.1.72): ssh: connect to host 192.168.1.72 port 22: No route to host; y2pod-usb (10.42.0.1): ssh: connect to host 10.42.0.1 port 22: Operation timed out. tools/classic-fps.sh needs the Y2 over SSH; skipped with reason.",
+      "evidence": "tools/parity/.out/evidence/fps-gate-iridium-y2/skip.txt",
+      "at": "2027-01-01T13:15:18Z",
+      "exit": 0,
+      "duration_s": 5.109,
+      "log": "tools/parity/.out/logs/fps-gate-iridium-y2.log",
+      "rows": {
+        "fps": {
+          "status": "skip",
+          "detail": "Y2 unreachable over SSH (tried root@y2pod 192.168.1.72 and root@y2pod-usb 10.42.0.1, ConnectTimeout=5): y2pod (192.168.1.72): ssh: connect to host 192.168.1.72 port 22: No route to host; y2pod-usb (10.42.0.1): ssh: connect to host 10.42.0.1 port 22: Operation timed out. tools/classic-fps.sh needs the Y2 over SSH; skipped with reason.",
+          "evidence": "tools/parity/.out/evidence/fps-gate-iridium-y2/skip.txt",
+          "check": "fps-gate"
+        }
+      }
+    },
+    {
+      "check": "games-smoke",
+      "host": "iridium-y2",
+      "kind": "module",
+      "status": "skip",
+      "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'iridium-y2' is not exercised from here (no runner/guest image for it on this Mac)",
+      "evidence": "tools/parity/.out/logs/games-smoke-iridium-y2.log",
+      "at": "2027-01-01T13:15:18Z",
+      "exit": 0,
+      "duration_s": 0.114,
+      "log": "tools/parity/.out/logs/games-smoke-iridium-y2.log",
+      "rows": {
+        "games": {
+          "status": "skip",
+          "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'iridium-y2' is not exercised from here (no runner/guest image for it on this Mac)",
+          "evidence": "tools/parity/.out/logs/games-smoke-iridium-y2.log",
+          "check": "games-smoke"
+        },
+        "homebrew": {
+          "status": "skip",
+          "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'iridium-y2' is not exercised from here (no runner/guest image for it on this Mac)",
+          "evidence": "tools/parity/.out/logs/games-smoke-iridium-y2.log",
+          "check": "games-smoke"
+        }
+      }
+    },
+    {
+      "check": "hw-wheel-buttons",
+      "host": "iridium-y2",
+      "kind": "module",
+      "status": "fail",
+      "detail": "host-side adapter mapping FAIL (see /Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/hw-wheel-buttons-iridium-y2/hal-test.log); device: unreachable",
+      "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-iridium-y2/check.log",
+      "at": "2027-01-01T13:15:23Z",
+      "exit": 1,
+      "duration_s": 4.794,
+      "log": "tools/parity/.out/logs/hw-wheel-buttons-iridium-y2.log",
+      "rows": {
+        "wheel": {
+          "status": "fail",
+          "detail": "host-side adapter mapping test failed; see log",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-iridium-y2/check.log",
+          "check": "hw-wheel-buttons"
+        },
+        "buttons": {
+          "status": "fail",
+          "detail": "host-side adapter mapping test failed; see log",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-iridium-y2/check.log",
+          "check": "hw-wheel-buttons"
+        }
+      }
+    },
+    {
+      "check": "wheel-buttons",
+      "host": "iridium-y2",
+      "kind": "module",
+      "status": "skip",
+      "detail": "Y2 SSH unreachable (y2pod 192.168.1.72, y2pod-usb 10.42.0.1); hardware wheel passthrough is hw-wheel-buttons.sh (D0); emulated-key check needs the live Y2",
+      "evidence": "tools/parity/.out/logs/wheel-buttons-iridium-y2.log",
+      "at": "2027-01-01T13:15:28Z",
+      "exit": 0,
+      "duration_s": 5.161,
+      "log": "tools/parity/.out/logs/wheel-buttons-iridium-y2.log",
+      "rows": {
+        "wheel": {
+          "status": "skip",
+          "detail": "Y2 SSH unreachable (y2pod 192.168.1.72, y2pod-usb 10.42.0.1); hardware wheel passthrough is hw-wheel-buttons.sh (D0); emulated-key check needs the live Y2",
+          "evidence": "tools/parity/.out/logs/wheel-buttons-iridium-y2.log",
+          "check": "wheel-buttons"
+        },
+        "buttons": {
+          "status": "skip",
+          "detail": "Y2 SSH unreachable (y2pod 192.168.1.72, y2pod-usb 10.42.0.1); hardware wheel passthrough is hw-wheel-buttons.sh (D0); emulated-key check needs the live Y2",
+          "evidence": "tools/parity/.out/logs/wheel-buttons-iridium-y2.log",
+          "check": "wheel-buttons"
+        }
+      }
     },
     {
       "check": "y2reborn-sdk-host",
@@ -867,11 +1637,129 @@
       "status": "pass",
       "detail": "test-y2reborn-sdk.sh PASS (SDK package/contract only; no device attached, feature rows need device checks)",
       "evidence": "tools/parity/.out/evidence/y2reborn-sdk-host-y2reborn-sdk/test-y2reborn-sdk.log",
-      "at": "2027-01-01T04:10:56Z",
+      "at": "2027-01-01T13:15:33Z",
       "exit": 0,
-      "duration_s": 0.281,
+      "duration_s": 4.43,
       "log": "tools/parity/.out/logs/y2reborn-sdk-host-y2reborn-sdk.log",
       "rows": {}
+    },
+    {
+      "check": "audio-smoke",
+      "host": "y2reborn-sdk",
+      "kind": "module",
+      "status": "skip",
+      "detail": "y2reborn-sdk host is not runnable on this macOS device; no measured audio path here",
+      "evidence": "tools/parity/.out/logs/audio-smoke-y2reborn-sdk.log",
+      "at": "2027-01-01T13:15:33Z",
+      "exit": 0,
+      "duration_s": 0.08,
+      "log": "tools/parity/.out/logs/audio-smoke-y2reborn-sdk.log",
+      "rows": {
+        "audio": {
+          "status": "skip",
+          "detail": "y2reborn-sdk host is not runnable on this macOS device; no measured audio path here",
+          "evidence": "tools/parity/.out/logs/audio-smoke-y2reborn-sdk.log",
+          "check": "audio-smoke"
+        }
+      }
+    },
+    {
+      "check": "fps-gate",
+      "host": "y2reborn-sdk",
+      "kind": "module",
+      "status": "skip",
+      "detail": "no Y2 device reachable (y2pod SSH timeout); the Y2Reborn SDK host needs the Y2 hardware to boot a guest",
+      "evidence": "tools/parity/.out/evidence/fps-gate-y2reborn-sdk/skip.txt",
+      "at": "2027-01-01T13:15:33Z",
+      "exit": 0,
+      "duration_s": 0.112,
+      "log": "tools/parity/.out/logs/fps-gate-y2reborn-sdk.log",
+      "rows": {
+        "fps": {
+          "status": "skip",
+          "detail": "no Y2 device reachable (y2pod SSH timeout); the Y2Reborn SDK host needs the Y2 hardware to boot a guest",
+          "evidence": "tools/parity/.out/evidence/fps-gate-y2reborn-sdk/skip.txt",
+          "check": "fps-gate"
+        }
+      }
+    },
+    {
+      "check": "games-smoke",
+      "host": "y2reborn-sdk",
+      "kind": "module",
+      "status": "skip",
+      "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'y2reborn-sdk' is not exercised from here (no runner/guest image for it on this Mac)",
+      "evidence": "tools/parity/.out/logs/games-smoke-y2reborn-sdk.log",
+      "at": "2027-01-01T13:15:33Z",
+      "exit": 0,
+      "duration_s": 0.109,
+      "log": "tools/parity/.out/logs/games-smoke-y2reborn-sdk.log",
+      "rows": {
+        "games": {
+          "status": "skip",
+          "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'y2reborn-sdk' is not exercised from here (no runner/guest image for it on this Mac)",
+          "evidence": "tools/parity/.out/logs/games-smoke-y2reborn-sdk.log",
+          "check": "games-smoke"
+        },
+        "homebrew": {
+          "status": "skip",
+          "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'y2reborn-sdk' is not exercised from here (no runner/guest image for it on this Mac)",
+          "evidence": "tools/parity/.out/logs/games-smoke-y2reborn-sdk.log",
+          "check": "games-smoke"
+        }
+      }
+    },
+    {
+      "check": "hw-wheel-buttons",
+      "host": "y2reborn-sdk",
+      "kind": "module",
+      "status": "pass",
+      "detail": "Y2Reborn SDK package self-test PASS; wheel mapping helper not present in this checkout",
+      "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-y2reborn-sdk/check.log",
+      "at": "2027-01-01T13:15:35Z",
+      "exit": 0,
+      "duration_s": 1.715,
+      "log": "tools/parity/.out/logs/hw-wheel-buttons-y2reborn-sdk.log",
+      "rows": {
+        "wheel": {
+          "status": "skip",
+          "detail": "SDK package self-test PASS; the wheel mapping helper (vpod-y2reborn-input / test-y2reborn-wheel.sh) is not in this checkout — wheel contract not yet mapped",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-y2reborn-sdk/check.log",
+          "check": "hw-wheel-buttons"
+        },
+        "buttons": {
+          "status": "skip",
+          "detail": "SDK package self-test PASS; the wheel mapping helper (vpod-y2reborn-input / test-y2reborn-wheel.sh) is not in this checkout — wheel contract not yet mapped",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-y2reborn-sdk/check.log",
+          "check": "hw-wheel-buttons"
+        }
+      }
+    },
+    {
+      "check": "wheel-buttons",
+      "host": "y2reborn-sdk",
+      "kind": "module",
+      "status": "skip",
+      "detail": "y2reborn-sdk is a hardware/SDK target with no emulated-input runtime on this Mac; hardware wheel passthrough rows are covered by hw-wheel-buttons.sh (D0)",
+      "evidence": "tools/parity/.out/logs/wheel-buttons-y2reborn-sdk.log",
+      "at": "2027-01-01T13:15:35Z",
+      "exit": 0,
+      "duration_s": 0.127,
+      "log": "tools/parity/.out/logs/wheel-buttons-y2reborn-sdk.log",
+      "rows": {
+        "wheel": {
+          "status": "skip",
+          "detail": "y2reborn-sdk is a hardware/SDK target with no emulated-input runtime on this Mac; hardware wheel passthrough rows are covered by hw-wheel-buttons.sh (D0)",
+          "evidence": "tools/parity/.out/logs/wheel-buttons-y2reborn-sdk.log",
+          "check": "wheel-buttons"
+        },
+        "buttons": {
+          "status": "skip",
+          "detail": "y2reborn-sdk is a hardware/SDK target with no emulated-input runtime on this Mac; hardware wheel passthrough rows are covered by hw-wheel-buttons.sh (D0)",
+          "evidence": "tools/parity/.out/logs/wheel-buttons-y2reborn-sdk.log",
+          "check": "wheel-buttons"
+        }
+      }
     },
     {
       "check": "y1-host",
@@ -880,70 +1768,188 @@
       "status": "skip",
       "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
       "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
-      "at": "2027-01-01T04:10:56Z",
+      "at": "2027-01-01T13:15:35Z",
       "exit": 0,
-      "duration_s": 0.115,
+      "duration_s": 0.151,
       "log": "tools/parity/.out/logs/y1-host-y1.log",
       "rows": {
         "boot": {
           "status": "skip",
-          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac",
           "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
           "check": "y1-host"
         },
         "wheel": {
           "status": "skip",
-          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac",
           "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
           "check": "y1-host"
         },
         "buttons": {
           "status": "skip",
-          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac",
           "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
           "check": "y1-host"
         },
         "audio": {
           "status": "skip",
-          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac",
           "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
           "check": "y1-host"
         },
         "video": {
           "status": "skip",
-          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac",
           "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
           "check": "y1-host"
         },
         "video-seek": {
           "status": "skip",
-          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac",
           "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
           "check": "y1-host"
         },
         "homebrew": {
           "status": "skip",
-          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac",
           "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
           "check": "y1-host"
         },
         "games": {
           "status": "skip",
-          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac",
           "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
           "check": "y1-host"
         },
         "fps": {
           "status": "skip",
-          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac",
           "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
           "check": "y1-host"
         },
         "save-restore": {
           "status": "skip",
-          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac",
           "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
           "check": "y1-host"
+        }
+      }
+    },
+    {
+      "check": "audio-smoke",
+      "host": "y1",
+      "kind": "module",
+      "status": "skip",
+      "detail": "y1 host is not runnable on this macOS device; no measured audio path here",
+      "evidence": "tools/parity/.out/logs/audio-smoke-y1.log",
+      "at": "2027-01-01T13:15:35Z",
+      "exit": 0,
+      "duration_s": 0.094,
+      "log": "tools/parity/.out/logs/audio-smoke-y1.log",
+      "rows": {
+        "audio": {
+          "status": "skip",
+          "detail": "y1 host is not runnable on this macOS device; no measured audio path here",
+          "evidence": "tools/parity/.out/logs/audio-smoke-y1.log",
+          "check": "audio-smoke"
+        }
+      }
+    },
+    {
+      "check": "fps-gate",
+      "host": "y1",
+      "kind": "module",
+      "status": "skip",
+      "detail": "no Innioasis Y1 device attached to this Mac; Y1 guest FPS must be measured on a Y1 device",
+      "evidence": "tools/parity/.out/evidence/fps-gate-y1/skip.txt",
+      "at": "2027-01-01T13:15:35Z",
+      "exit": 0,
+      "duration_s": 0.119,
+      "log": "tools/parity/.out/logs/fps-gate-y1.log",
+      "rows": {
+        "fps": {
+          "status": "skip",
+          "detail": "no Innioasis Y1 device attached to this Mac; Y1 guest FPS must be measured on a Y1 device",
+          "evidence": "tools/parity/.out/evidence/fps-gate-y1/skip.txt",
+          "check": "fps-gate"
+        }
+      }
+    },
+    {
+      "check": "games-smoke",
+      "host": "y1",
+      "kind": "module",
+      "status": "skip",
+      "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'y1' is not exercised from here (no runner/guest image for it on this Mac)",
+      "evidence": "tools/parity/.out/logs/games-smoke-y1.log",
+      "at": "2027-01-01T13:15:35Z",
+      "exit": 0,
+      "duration_s": 0.13,
+      "log": "tools/parity/.out/logs/games-smoke-y1.log",
+      "rows": {
+        "games": {
+          "status": "skip",
+          "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'y1' is not exercised from here (no runner/guest image for it on this Mac)",
+          "evidence": "tools/parity/.out/logs/games-smoke-y1.log",
+          "check": "games-smoke"
+        },
+        "homebrew": {
+          "status": "skip",
+          "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'y1' is not exercised from here (no runner/guest image for it on this Mac)",
+          "evidence": "tools/parity/.out/logs/games-smoke-y1.log",
+          "check": "games-smoke"
+        }
+      }
+    },
+    {
+      "check": "hw-wheel-buttons",
+      "host": "y1",
+      "kind": "module",
+      "status": "pass",
+      "detail": "read-only Y1 review PASS (8-pad geometry + contract bytes); no Y1 hardware — not verified on device; findings in log",
+      "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-y1/check.log",
+      "at": "2027-01-01T13:15:38Z",
+      "exit": 0,
+      "duration_s": 2.296,
+      "log": "tools/parity/.out/logs/hw-wheel-buttons-y1.log",
+      "rows": {
+        "wheel": {
+          "status": "skip",
+          "detail": "read-only review of origin/y1 PASS (8-pad geometry, contract bytes identical to platform/iridium-y2); no Y1 hardware on this Mac — hardware not verified; findings: branch test-wheel-pad fails under -DIR_DEVICE_Y1_NUGGET=1 (fail), /proc format unverified, same wheel_pad_poll fixes needed",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-y1/check.log",
+          "check": "hw-wheel-buttons"
+        },
+        "buttons": {
+          "status": "skip",
+          "detail": "read-only review of origin/y1 PASS (8-pad geometry, contract bytes identical to platform/iridium-y2); no Y1 hardware on this Mac — hardware not verified; findings: branch test-wheel-pad fails under -DIR_DEVICE_Y1_NUGGET=1 (fail), /proc format unverified, same wheel_pad_poll fixes needed",
+          "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-y1/check.log",
+          "check": "hw-wheel-buttons"
+        }
+      }
+    },
+    {
+      "check": "wheel-buttons",
+      "host": "y1",
+      "kind": "module",
+      "status": "skip",
+      "detail": "y1 is a hardware/SDK target with no emulated-input runtime on this Mac; hardware wheel passthrough rows are covered by hw-wheel-buttons.sh (D0)",
+      "evidence": "tools/parity/.out/logs/wheel-buttons-y1.log",
+      "at": "2027-01-01T13:15:38Z",
+      "exit": 0,
+      "duration_s": 0.103,
+      "log": "tools/parity/.out/logs/wheel-buttons-y1.log",
+      "rows": {
+        "wheel": {
+          "status": "skip",
+          "detail": "y1 is a hardware/SDK target with no emulated-input runtime on this Mac; hardware wheel passthrough rows are covered by hw-wheel-buttons.sh (D0)",
+          "evidence": "tools/parity/.out/logs/wheel-buttons-y1.log",
+          "check": "wheel-buttons"
+        },
+        "buttons": {
+          "status": "skip",
+          "detail": "y1 is a hardware/SDK target with no emulated-input runtime on this Mac; hardware wheel passthrough rows are covered by hw-wheel-buttons.sh (D0)",
+          "evidence": "tools/parity/.out/logs/wheel-buttons-y1.log",
+          "check": "wheel-buttons"
         }
       }
     }

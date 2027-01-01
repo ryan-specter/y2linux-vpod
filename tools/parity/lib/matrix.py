@@ -279,8 +279,8 @@ def _cell_md(cell: dict) -> str:
     if ev:
         for piece in [p.strip() for p in ev.split(", ") if p.strip()]:
             parts.append(f"`{_md_code(piece)}`")
-    if status == "skip" and cell.get("detail"):
-        parts.append(_md_escape(cell["detail"])[:160])
+    if status in ("skip", "fail") and cell.get("detail"):
+        parts.append(_md_escape(cell["detail"])[:180])
     return "<br>".join(parts)
 
 

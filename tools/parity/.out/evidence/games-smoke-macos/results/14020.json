@@ -1,0 +1,87 @@
+{
+  "id": "14020",
+  "name": "PAC-MAN",
+  "kind": "clickwheel",
+  "zip": "/Users/ryan/Documents/GitHub/vpod-linux/games/clickwheel-games/PAC-MAN 1.1 [14020].zip",
+  "at": "2027-01-01T13:09:24Z",
+  "install": {
+    "ok": true,
+    "games": [
+      "14020"
+    ],
+    "message": "Installed 1 game(s): 14020"
+  },
+  "list_name": "PAC-MAN",
+  "list_row": 2,
+  "launched": true,
+  "launch_s": 0.6,
+  "gameplay": {
+    "frames": 30,
+    "distinct": 13,
+    "fps": 3.65,
+    "distinct_fps": 1.63,
+    "p95_gap_ms": 739.2,
+    "max_gap_ms": 1525.5,
+    "colors_min": 216,
+    "colors_max": 263,
+    "first_hash": "cc9b0a737216c7111b8750a669f301333cd92e58",
+    "last_hash": "73fe91eb5ae1b78b2d35a052bbbdc51be6cb988e",
+    "seconds": 8.0,
+    "buckets": [
+      {
+        "at": 0.0,
+        "seconds": 2.0,
+        "frames": 6,
+        "distinct": 6,
+        "fps": 2.68,
+        "colors_max": 263
+      },
+      {
+        "at": 2.0,
+        "seconds": 2.0,
+        "frames": 1,
+        "distinct": 1,
+        "fps": 0.0,
+        "colors_max": 251
+      },
+      {
+        "at": 4.0,
+        "seconds": 2.0,
+        "frames": 11,
+        "distinct": 3,
+        "fps": 12.76,
+        "colors_max": 251
+      },
+      {
+        "at": 6.0,
+        "seconds": 2.0,
+        "frames": 12,
+        "distinct": 4,
+        "fps": 6.83,
+        "colors_max": 216
+      }
+    ]
+  },
+  "audio": {
+    "bytes": 1458176,
+    "samples": 729088,
+    "nonzero_pct": 0.0,
+    "rates": []
+  },
+  "responsive_inputs": "12/17",
+  "failure": "",
+  "frames": {
+    "main_menu": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14020/00-main-menu.png",
+    "list_selected": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14020/02-list-selected.png",
+    "launch": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14020/03-launch.png",
+    "ready": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14020/04-ready.png",
+    "gameplay_mid": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14020/05-gameplay-mid.png",
+    "gameplay_end": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14020/06-gameplay-end.png"
+  },
+  "runner_exit": null,
+  "notable_log": [
+    "s5l8702: mmap DRAM @ 0x08000000 (+0x6000000) failed: Operation not permitted",
+    "s5l8702: mmap IRAM0_HI @ 0x00002000 (+0x3e000) failed: Invalid argument"
+  ],
+  "log_tail": "B (0 KB lost, gap 23 ms)\ntime: handlers 0 (0 ms, of it asleep 1848 ms, COP 0 ms, caught up 0 ms) jit: step 5417516 read 3215070 write 3859582 link 122009 validate 0 priv 4082018 stepcls 0/0/0/5417516 cop 0 at 00000000 (asleep) native 0 presents 347\nirqs: L1=120 L8=1997 L16=87 L21=40 L23=22 dspjobs=0  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000\nstop: hibernated (input asked for it)\n"
+}

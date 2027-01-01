@@ -1,0 +1,2 @@
+fps-gate: host linux skipped
+no Linux host attached to this macOS machine; the Linux target needs a Linux build/run (platform/linux) to measure guest FPS (cross-host numbers come from VPOD-28's rig when its report lands)

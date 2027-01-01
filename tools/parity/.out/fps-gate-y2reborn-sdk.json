@@ -1,0 +1,8 @@
+{
+  "check": "fps-gate",
+  "host": "y2reborn-sdk",
+  "status": "skip",
+  "detail": "no Y2 device reachable (y2pod SSH timeout); the Y2Reborn SDK host needs the Y2 hardware to boot a guest",
+  "evidence": "tools/parity/.out/evidence/fps-gate-y2reborn-sdk/skip.txt",
+  "at": "2027-01-01T13:15:33Z"
+}

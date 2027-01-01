@@ -1,0 +1,12 @@
+{
+  "wheel": {
+    "status": "pass",
+    "detail": "test-ios-model.sh PASS (host Swift self-test, no simulator booted): capacitive wheel @xx bytes + thumb wiggle, touch holds+combos+haptics, floating 3 s overlay, CarPlay playDown/playUp",
+    "evidence": "tools/parity/.out/logs/wheel-buttons-ios.log"
+  },
+  "buttons": {
+    "status": "pass",
+    "detail": "test-ios-model.sh PASS (host Swift self-test, no simulator booted): capacitive wheel @xx bytes + thumb wiggle, touch holds+combos+haptics, floating 3 s overlay, CarPlay playDown/playUp",
+    "evidence": "tools/parity/.out/logs/wheel-buttons-ios.log"
+  }
+}

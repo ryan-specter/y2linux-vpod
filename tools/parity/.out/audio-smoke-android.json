@@ -1,0 +1,8 @@
+{
+  "check": "audio-smoke",
+  "host": "android",
+  "status": "skip",
+  "detail": "android host cannot run on this macOS device; no audio path measured here (needs the android target's own runtime/host tests)",
+  "evidence": "",
+  "at": "2027-01-01T13:13:27Z"
+}

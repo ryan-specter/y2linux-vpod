@@ -1,0 +1,42 @@
+# kind	id	name	version	file	smoke
+clickwheel	12100	Bejeweled	1.1	games/clickwheel-games/Bejeweled 1.1 [12100].zip	1
+clickwheel	21004	Block Breaker Deluxe	1.0	games/clickwheel-games/Block Breaker Deluxe 1.0 [21004].zip	0
+clickwheel	20000	Bomberman	1.0	games/clickwheel-games/Bomberman 1.0 [20000].zip	0
+clickwheel	21000	Brain Challenge	1.0	games/clickwheel-games/Brain Challenge 1.0 [21000].zip	0
+clickwheel	21008	Bubble Bash	1.0	games/clickwheel-games/Bubble Bash 1.0 [21008].zip	0
+clickwheel	25002	Cake Mania 3	1.0	games/clickwheel-games/Cake Mania 3 1.0 [25002].zip	0
+clickwheel	23000	Chalkboard Sports Baseball	1.0	games/clickwheel-games/Chalkboard Sports Baseball 1.0 [23000].zip	0
+clickwheel	11802	Chinese Checkers	1.0	games/clickwheel-games/Chinese Checkers 1.0 [11802].zip	0
+clickwheel	24002	Crystal Defenders	1.0	games/clickwheel-games/CRYSTAL DEFENDERS 1.0 [24002].zip	0
+clickwheel	13100	Cubis 2	1.1	games/clickwheel-games/Cubis 2 1.1 [13100].zip	0
+clickwheel	20002	Lode Runner	1.0	games/clickwheel-games/Lode Runner 1.0 [20002].zip	0
+clickwheel	77770	Mahjong	1.1	games/clickwheel-games/Mahjong 1.1 [77770].zip	0
+clickwheel	88908	Mini Golf	1.1	games/clickwheel-games/Mini Golf 1.1 [88908].zip	0
+clickwheel	15040	Monopoly	1.0	games/clickwheel-games/Monopoly 1.0 [15040].zip	0
+clickwheel	14024	Ms. PAC-MAN	1.2	games/clickwheel-games/Ms. PAC-MAN 1.2 [14024].zip	1
+clickwheel	22010	Mystery Mansion Pinball	1.0	games/clickwheel-games/Mystery Mansion Pinball 1.0 [22010].zip	0
+clickwheel	14020	PAC-MAN	1.1	games/clickwheel-games/PAC-MAN 1.1 [14020].zip	1
+clickwheel	22000	Pirates of the Caribbean: Aegir's Fire	1.0	games/clickwheel-games/Pirates Of The Caribbean 1.0 [22000].zip	0
+clickwheel	22018	Real Soccer 2009	1.0	games/clickwheel-games/Real Soccer 2009 1.0 [22018].zip	0
+clickwheel	11800	Reversi	1.0	games/clickwheel-games/Reversi 1.0 [11800].zip	0
+clickwheel	11072	SAT Prep Math 2008	1.1	games/clickwheel-games/SAT Prep Mathematics - 2008 1.1 [11072].zip	0
+clickwheel	11070	SAT Prep Reading 2008	1.1	games/clickwheel-games/SAT Prep Reading - 2008 1.1 [11070].zip	0
+clickwheel	11071	SAT Prep Writing 2008	1.1	games/clickwheel-games/SAT Prep Writing - 2008 1.1 [11071].zip	0
+clickwheel	15012	Scrabble	1.0	games/clickwheel-games/Scrabble 1.0 [15012].zip	0
+clickwheel	25000	Slyder Adventures	1.0	games/clickwheel-games/Slyder Adventures 1.0 [25000].zip	0
+clickwheel	15010	Spore Origins	1.2	games/clickwheel-games/Spore Origins 1.2 [15010].zip	0
+clickwheel	14006	Star Trigon	1.0	games/clickwheel-games/Star Trigon 1.0 [14006].zip	0
+clickwheel	50533	Sudoku	1.2	games/clickwheel-games/Sudoku 1.2 [50533].zip	0
+clickwheel	14008	Tamagotchi: 'Round the World	1.0	games/clickwheel-games/Tamagotchi Round the World 1.0 [14008].zip	0
+clickwheel	66686	Tetris	1.2	games/clickwheel-games/Tetris 1.2 [66686].zip	1
+clickwheel	33353	Texas Hold'em	1.1	games/clickwheel-games/Texas Holdem 1.1 [33353].zip	0
+clickwheel	15038	Tiger Woods PGA Tour	1.0	games/clickwheel-games/Tiger Woods PGA TOUR 1.0 [15038].zip	0
+clickwheel	15042	Trivial Pursuit	1.0	games/clickwheel-games/Trivial Pursuit 1.0 [15042].zip	0
+clickwheel	22022	Wonder Blocks	1.0	games/clickwheel-games/Wonder Blocks 1.0 [22022].zip	0
+clickwheel	15014	Yahtzee	1.0.0	games/clickwheel-games/Yahtzee 1.0.0 [15014].zip	0
+reprise	2048	2048	1.0	games/reprise/2048.zip	1
+reprise	bounce	bounce	1.0	games/reprise/bounce.zip	0
+reprise	doom	doom	1.0	games/reprise/doom.zip	1
+reprise	gravity-defied	gravity-defied	1.0	games/reprise/gravity-defied.zip	0
+reprise	invadrox	invadrox	1.0	games/reprise/invadrox.zip	0
+reprise	spacerocks	spacerocks	1.0	games/reprise/spacerocks.zip	0

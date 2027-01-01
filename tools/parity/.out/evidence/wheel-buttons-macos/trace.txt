@@ -1,0 +1,876 @@
+wheel: vic23 raw=0 en=0 fiq=0 wfi=0 t=41231161023
+wheel: vic23 raw=0 en=0 fiq=0 wfi=0 t=41231161073
+wheel: vic23 raw=0 en=0 fiq=0 wfi=0 t=41231161084
+wheel: vic23 raw=0 en=0 fiq=0 wfi=0 t=41231161092
+wheel: vic23 raw=0 en=0 fiq=0 wfi=0 t=41231161099
+wheel: vic23 raw=0 en=0 fiq=0 wfi=0 t=41231161104
+wheel: cmd 0000023a -> 8000023a t=41231162119
+wheel: emit 8000023a pos=0 touch=0 queue=0
+wheel: vic23 raw=0 en=0 fiq=0 wfi=0 t=41231162134
+wheel: read data 8000023a pos=0 t=41231162144
+wheel: vic23 raw=0 en=0 fiq=0 wfi=0 t=41231162149
+wheel: vic23 raw=0 en=0 fiq=0 wfi=0 t=41231162154
+wheel: vic23 raw=0 en=0 fiq=0 wfi=0 t=41231162159
+wheel: vic23 raw=0 en=0 fiq=0 wfi=0 t=41231162168
+wheel: emit 8000011a pos=0 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41234474628
+wheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41234474635
+wheel: read data 8000011a pos=0 t=41234474647
+wheel: irq=0 enable=00000001 status=00000000 t=41234474653
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41234474657
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41234474664
+audio: guest now playing (first non-silent samples)
+wheel: emit 8000001a pos=0 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41234725378
+wheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41234725394
+wheel: read data 8000001a pos=0 t=41234725433
+wheel: irq=0 enable=00000001 status=00000000 t=41234725500
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41234725519
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41234725533
+key: present 310 ms after the key
+audio: guest playback stopped after silence
+wheel: emit 8000101a pos=0 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41235748848
+wheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41235748852
+wheel: read data 8000101a pos=0 t=41235748862
+wheel: irq=0 enable=00000001 status=00000000 t=41235748866
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41235748870
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41235748874
+audio: guest now playing (first non-silent samples)
+wheel: emit 8000001a pos=0 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41235916459
+wheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41235916469
+wheel: read data 8000001a pos=0 t=41235916486
+wheel: irq=0 enable=00000001 status=00000000 t=41235916494
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41235916501
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41235916509
+key: present 225 ms after the key
+audio: guest playback stopped after silence
+wheel: emit 8000101a pos=0 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41236859526
+wheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41236859541
+wheel: read data 8000101a pos=0 t=41236859568
+wheel: irq=0 enable=00000001 status=00000000 t=41236859579
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41236859588
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41236859598
+audio: guest now playing (first non-silent samples)
+wheel: emit 8000001a pos=0 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41237026006
+wheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41237026024
+wheel: read data 8000001a pos=0 t=41237026050
+wheel: irq=0 enable=00000001 status=00000000 t=41237026063
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41237026073
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41237026084
+audio: guest playback stopped after silence
+wheel: emit c000001a pos=0 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41240145738
+wheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41240145744
+wheel: key e touch=1 queue=0 move=8 unread=1 next=41240165694 now=41240145694
+wheel: read data c000001a pos=0 t=41240145762
+wheel: irq=0 enable=00000001 status=00000000 t=41240145767
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41240145771
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41240145775
+wheel: emit c004001a pos=4 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41240165759
+wheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41240165765
+wheel: read data c004001a pos=4 t=41240165772
+wheel: irq=0 enable=00000001 status=00000000 t=41240165777
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41240165814
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41240165821
+wheel: emit c006001a pos=6 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41240169761
+wheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41240169766
+wheel: read data c006001a pos=6 t=41240169772
+wheel: irq=0 enable=00000001 status=00000000 t=41240169776
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41240169780
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41240169785
+wheel: emit c008001a pos=8 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41240173808
+wheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41240173813
+wheel: read data c008001a pos=8 t=41240173821
+wheel: irq=0 enable=00000001 status=00000000 t=41240173826
+wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41240173830
+wheel: emit c00a001a pos=10 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41240177943
+wheel: read data c00a001a pos=10 t=41240177952
+wheel: irq=0 enable=00000001 status=00000000 t=41240177958
+wheel: emit c00c001a pos=12 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41240181923
+wheel: read data c00c001a pos=12 t=41240181930
+wheel: irq=0 enable=00000001 status=00000000 t=41240181936
+audio: guest now playing (first non-silent samples)
+key: present 3362 ms after the key
+wheel: emit 800c001a pos=12 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41240432039
+wheel: read data 800c001a pos=12 t=41240432058
+wheel: irq=0 enable=00000001 status=00000000 t=41240432070
+audio: guest playback stopped after silence
+wheel: emit c00c001a pos=12 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41241732176
+wheel: key e touch=1 queue=0 move=8 unread=1 next=41241752158 now=41241732158
+wheel: read data c00c001a pos=12 t=41241732196
+wheel: irq=0 enable=00000001 status=00000000 t=41241732201
+wheel: emit c010001a pos=16 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41241752214
+wheel: read data c010001a pos=16 t=41241752222
+wheel: irq=0 enable=00000001 status=00000000 t=41241752227
+wheel: emit c012001a pos=18 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41241756227
+wheel: read data c012001a pos=18 t=41241756232
+wheel: irq=0 enable=00000001 status=00000000 t=41241756237
+wheel: emit c014001a pos=20 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41241760301
+wheel: read data c014001a pos=20 t=41241760312
+wheel: irq=0 enable=00000001 status=00000000 t=41241760319
+wheel: emit c016001a pos=22 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41241764336
+wheel: read data c016001a pos=22 t=41241764344
+wheel: irq=0 enable=00000001 status=00000000 t=41241764350
+wheel: emit c018001a pos=24 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41241768314
+wheel: read data c018001a pos=24 t=41241768320
+wheel: irq=0 enable=00000001 status=00000000 t=41241768325
+audio: guest now playing (first non-silent samples)
+key: present 85 ms after the key
+wheel: emit 8018001a pos=24 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41242018419
+wheel: read data 8018001a pos=24 t=41242018437
+wheel: irq=0 enable=00000001 status=00000000 t=41242018448
+audio: guest playback stopped after silence
+wheel: emit c018001a pos=24 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41243268864
+wheel: key q touch=1 queue=0 move=-8 unread=1 next=41243288842 now=41243268842
+wheel: read data c018001a pos=24 t=41243268883
+wheel: irq=0 enable=00000001 status=00000000 t=41243268889
+wheel: emit c014001a pos=20 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41243288935
+wheel: read data c014001a pos=20 t=41243288944
+wheel: irq=0 enable=00000001 status=00000000 t=41243288950
+wheel: emit c012001a pos=18 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41243292996
+wheel: read data c012001a pos=18 t=41243293021
+wheel: irq=0 enable=00000001 status=00000000 t=41243293047
+wheel: emit c010001a pos=16 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41243296966
+wheel: read data c010001a pos=16 t=41243296980
+wheel: irq=0 enable=00000001 status=00000000 t=41243296986
+wheel: emit c00e001a pos=14 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41243300962
+wheel: read data c00e001a pos=14 t=41243300968
+wheel: irq=0 enable=00000001 status=00000000 t=41243300974
+wheel: emit c00c001a pos=12 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41243305014
+wheel: read data c00c001a pos=12 t=41243305019
+wheel: irq=0 enable=00000001 status=00000000 t=41243305027
+audio: guest now playing (first non-silent samples)
+key: present 84 ms after the key
+wheel: emit 800c001a pos=12 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41243555098
+wheel: read data 800c001a pos=12 t=41243555115
+wheel: irq=0 enable=00000001 status=00000000 t=41243555127
+audio: guest playback stopped after silence
+wheel: emit c00c001a pos=12 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41244823832
+wheel: key q touch=1 queue=0 move=-8 unread=1 next=41244843810 now=41244823810
+wheel: read data c00c001a pos=12 t=41244823846
+wheel: irq=0 enable=00000001 status=00000000 t=41244823858
+wheel: emit c008001a pos=8 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41244843921
+wheel: read data c008001a pos=8 t=41244843931
+wheel: irq=0 enable=00000001 status=00000000 t=41244843937
+wheel: emit c006001a pos=6 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41244847966
+wheel: read data c006001a pos=6 t=41244847975
+wheel: irq=0 enable=00000001 status=00000000 t=41244847980
+wheel: emit c004001a pos=4 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41244851958
+wheel: read data c004001a pos=4 t=41244851965
+wheel: irq=0 enable=00000001 status=00000000 t=41244851971
+wheel: emit c002001a pos=2 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41244855997
+wheel: read data c002001a pos=2 t=41244856005
+wheel: irq=0 enable=00000001 status=00000000 t=41244856010
+wheel: emit c000001a pos=0 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41244860075
+wheel: read data c000001a pos=0 t=41244860083
+wheel: irq=0 enable=00000001 status=00000000 t=41244860089
+audio: guest now playing (first non-silent samples)
+key: present 89 ms after the key
+wheel: emit 8000001a pos=0 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41245110120
+wheel: read data 8000001a pos=0 t=41245110135
+wheel: irq=0 enable=00000001 status=00000000 t=41245110144
+wheel: emit c000001a pos=0 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41245333403
+wheel: key q touch=1 queue=0 move=-8 unread=1 next=41245353333 now=41245333333
+wheel: read data c000001a pos=0 t=41245333437
+wheel: irq=0 enable=00000001 status=00000000 t=41245333448
+wheel: emit c05c001a pos=92 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41245353432
+wheel: read data c05c001a pos=92 t=41245353450
+wheel: irq=0 enable=00000001 status=00000000 t=41245353461
+wheel: emit c05a001a pos=90 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41245357464
+wheel: read data c05a001a pos=90 t=41245357480
+wheel: irq=0 enable=00000001 status=00000000 t=41245357490
+wheel: emit c058001a pos=88 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41245361778
+wheel: read data c058001a pos=88 t=41245361806
+wheel: irq=0 enable=00000001 status=00000000 t=41245361817
+wheel: emit c056001a pos=86 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41245365792
+wheel: read data c056001a pos=86 t=41245365805
+wheel: irq=0 enable=00000001 status=00000000 t=41245365814
+wheel: emit c054001a pos=84 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41245369822
+wheel: read data c054001a pos=84 t=41245369833
+wheel: irq=0 enable=00000001 status=00000000 t=41245369841
+key: present 94 ms after the key
+wheel: emit 8054001a pos=84 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41245619868
+wheel: read data 8054001a pos=84 t=41245619879
+wheel: irq=0 enable=00000001 status=00000000 t=41245619887
+wheel: emit 8054011a pos=84 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41245893802
+wheel: read data 8054011a pos=84 t=41245893881
+wheel: irq=0 enable=00000001 status=00000000 t=41245893907
+key: present 44 ms after the key
+wheel: emit 8054001a pos=84 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41246144685
+wheel: read data 8054001a pos=84 t=41246144734
+wheel: irq=0 enable=00000001 status=00000000 t=41246144749
+key: present 26 ms after the key
+audio: guest playback stopped after silence
+wheel: emit c054001a pos=84 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41247119107
+wheel: key e touch=1 queue=0 move=8 unread=1 next=41247139087 now=41247119087
+wheel: read data c054001a pos=84 t=41247119197
+wheel: irq=0 enable=00000001 status=00000000 t=41247119204
+wheel: emit c058001a pos=88 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41247139129
+wheel: read data c058001a pos=88 t=41247139138
+wheel: irq=0 enable=00000001 status=00000000 t=41247139144
+wheel: emit c05a001a pos=90 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41247143210
+wheel: read data c05a001a pos=90 t=41247143245
+wheel: irq=0 enable=00000001 status=00000000 t=41247143330
+wheel: emit c05c001a pos=92 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41247147168
+wheel: read data c05c001a pos=92 t=41247147175
+wheel: irq=0 enable=00000001 status=00000000 t=41247147180
+wheel: emit c05e001a pos=94 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41247151176
+wheel: read data c05e001a pos=94 t=41247151277
+wheel: irq=0 enable=00000001 status=00000000 t=41247151282
+wheel: emit c000001a pos=0 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41247155203
+wheel: read data c000001a pos=0 t=41247155209
+wheel: irq=0 enable=00000001 status=00000000 t=41247155216
+key: present 68 ms after the key
+audio: guest now playing (first non-silent samples)
+wheel: emit 8000001a pos=0 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41247405280
+wheel: read data 8000001a pos=0 t=41247405292
+wheel: irq=0 enable=00000001 status=00000000 t=41247405299
+audio: guest playback stopped after silence
+wheel: emit c000001a pos=0 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41248321730
+wheel: key e touch=1 queue=0 move=8 unread=1 next=41248341706 now=41248321706
+wheel: read data c000001a pos=0 t=41248321746
+wheel: irq=0 enable=00000001 status=00000000 t=41248321751
+wheel: emit c004001a pos=4 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41248341817
+wheel: read data c004001a pos=4 t=41248341861
+wheel: irq=0 enable=00000001 status=00000000 t=41248341877
+wheel: emit c006001a pos=6 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41248345830
+wheel: read data c006001a pos=6 t=41248345839
+wheel: irq=0 enable=00000001 status=00000000 t=41248345845
+wheel: emit c008001a pos=8 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41248349959
+wheel: read data c008001a pos=8 t=41248349968
+wheel: irq=0 enable=00000001 status=00000000 t=41248349998
+wheel: emit c00a001a pos=10 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41248353924
+wheel: read data c00a001a pos=10 t=41248353930
+wheel: irq=0 enable=00000001 status=00000000 t=41248353934
+wheel: emit c00c001a pos=12 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41248357998
+wheel: read data c00c001a pos=12 t=41248358005
+wheel: irq=0 enable=00000001 status=00000000 t=41248358009
+key: present 45 ms after the key
+audio: guest now playing (first non-silent samples)
+wheel: emit 800c001a pos=12 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41248608064
+wheel: read data 800c001a pos=12 t=41248608087
+wheel: irq=0 enable=00000001 status=00000000 t=41248608102
+audio: guest playback stopped after silence
+wheel: emit c00c001a pos=12 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41249567036
+wheel: key e touch=1 queue=0 move=8 unread=1 next=41249587002 now=41249567002
+wheel: read data c00c001a pos=12 t=41249567054
+wheel: irq=0 enable=00000001 status=00000000 t=41249567059
+wheel: emit c010001a pos=16 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41249587423
+wheel: read data c010001a pos=16 t=41249587436
+wheel: irq=0 enable=00000001 status=00000000 t=41249587463
+wheel: emit c012001a pos=18 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41249591273
+wheel: read data c012001a pos=18 t=41249591285
+wheel: irq=0 enable=00000001 status=00000000 t=41249591903
+wheel: emit c014001a pos=20 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41249595204
+wheel: read data c014001a pos=20 t=41249595225
+wheel: irq=0 enable=00000001 status=00000000 t=41249595239
+wheel: emit c016001a pos=22 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41249599339
+wheel: read data c016001a pos=22 t=41249599506
+wheel: irq=0 enable=00000001 status=00000000 t=41249599752
+wheel: emit c018001a pos=24 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41249603309
+wheel: read data c018001a pos=24 t=41249603319
+wheel: irq=0 enable=00000001 status=00000000 t=41249603324
+key: present 56 ms after the key
+audio: guest now playing (first non-silent samples)
+wheel: emit 8018001a pos=24 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41249853283
+wheel: read data 8018001a pos=24 t=41249853293
+wheel: irq=0 enable=00000001 status=00000000 t=41249853298
+audio: guest playback stopped after silence
+wheel: emit c018001a pos=24 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41250762833
+wheel: key e touch=1 queue=0 move=8 unread=1 next=41250782791 now=41250762791
+wheel: read data c018001a pos=24 t=41250762855
+wheel: irq=0 enable=00000001 status=00000000 t=41250762861
+wheel: emit c01c001a pos=28 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41250782895
+wheel: read data c01c001a pos=28 t=41250782902
+wheel: irq=0 enable=00000001 status=00000000 t=41250782907
+wheel: emit c01e001a pos=30 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41250786941
+wheel: read data c01e001a pos=30 t=41250786947
+wheel: irq=0 enable=00000001 status=00000000 t=41250786952
+wheel: emit c020001a pos=32 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41250791032
+wheel: read data c020001a pos=32 t=41250791042
+wheel: irq=0 enable=00000001 status=00000000 t=41250791049
+wheel: emit c022001a pos=34 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41250795061
+wheel: read data c022001a pos=34 t=41250795068
+wheel: irq=0 enable=00000001 status=00000000 t=41250795073
+wheel: emit c024001a pos=36 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41250799092
+wheel: read data c024001a pos=36 t=41250799098
+wheel: irq=0 enable=00000001 status=00000000 t=41250799102
+key: present 57 ms after the key
+audio: guest now playing (first non-silent samples)
+wheel: emit 8024001a pos=36 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41251049151
+wheel: read data 8024001a pos=36 t=41251049159
+wheel: irq=0 enable=00000001 status=00000000 t=41251049164
+audio: guest playback stopped after silence
+wheel: emit c024001a pos=36 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41252001025
+wheel: key e touch=1 queue=0 move=8 unread=1 next=41252020964 now=41252000964
+wheel: read data c024001a pos=36 t=41252001082
+wheel: irq=0 enable=00000001 status=00000000 t=41252001099
+wheel: emit c028001a pos=40 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41252021020
+wheel: read data c028001a pos=40 t=41252021028
+wheel: irq=0 enable=00000001 status=00000000 t=41252021034
+wheel: emit c02a001a pos=42 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41252025121
+wheel: read data c02a001a pos=42 t=41252025130
+wheel: irq=0 enable=00000001 status=00000000 t=41252025135
+wheel: emit c02c001a pos=44 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41252029166
+wheel: read data c02c001a pos=44 t=41252029189
+wheel: irq=0 enable=00000001 status=00000000 t=41252029195
+wheel: emit c02e001a pos=46 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41252033186
+wheel: read data c02e001a pos=46 t=41252033235
+wheel: irq=0 enable=00000001 status=00000000 t=41252033241
+wheel: emit c030001a pos=48 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41252037221
+wheel: read data c030001a pos=48 t=41252037229
+wheel: irq=0 enable=00000001 status=00000000 t=41252037234
+key: present 67 ms after the key
+audio: guest now playing (first non-silent samples)
+wheel: emit 8030001a pos=48 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41252287247
+wheel: read data 8030001a pos=48 t=41252287256
+wheel: irq=0 enable=00000001 status=00000000 t=41252287261
+audio: guest playback stopped after silence
+wheel: emit c030001a pos=48 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41253351544
+wheel: key e touch=1 queue=0 move=8 unread=1 next=41253371446 now=41253351446
+wheel: read data c030001a pos=48 t=41253351573
+wheel: irq=0 enable=00000001 status=00000000 t=41253351579
+wheel: emit c034001a pos=52 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41253371486
+wheel: read data c034001a pos=52 t=41253371493
+wheel: irq=0 enable=00000001 status=00000000 t=41253371498
+wheel: emit c036001a pos=54 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41253375568
+wheel: read data c036001a pos=54 t=41253375650
+wheel: irq=0 enable=00000001 status=00000000 t=41253375710
+wheel: emit c038001a pos=56 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41253379531
+wheel: read data c038001a pos=56 t=41253379538
+wheel: irq=0 enable=00000001 status=00000000 t=41253379543
+wheel: emit c03a001a pos=58 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41253383561
+wheel: read data c03a001a pos=58 t=41253383572
+wheel: irq=0 enable=00000001 status=00000000 t=41253383577
+wheel: emit c03c001a pos=60 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41253387594
+wheel: read data c03c001a pos=60 t=41253387601
+wheel: irq=0 enable=00000001 status=00000000 t=41253387605
+key: present 51 ms after the key
+audio: guest now playing (first non-silent samples)
+wheel: emit 803c001a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41253637685
+wheel: read data 803c001a pos=60 t=41253637709
+wheel: irq=0 enable=00000001 status=00000000 t=41253637723
+audio: guest playback stopped after silence
+wheel: emit 803c011a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41254753768
+wheel: read data 803c011a pos=60 t=41254753869
+wheel: irq=0 enable=00000001 status=00000000 t=41254753878
+audio: guest now playing (first non-silent samples)
+wheel: emit 803c001a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41255003993
+wheel: read data 803c001a pos=60 t=41255004021
+wheel: irq=0 enable=00000001 status=00000000 t=41255004039
+key: present 351 ms after the key
+audio: guest playback stopped after silence
+wheel: emit 803c011a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41256062223
+wheel: read data 803c011a pos=60 t=41256062330
+wheel: irq=0 enable=00000001 status=00000000 t=41256062336
+audio: guest now playing (first non-silent samples)
+wheel: emit 803c001a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41256313019
+wheel: read data 803c001a pos=60 t=41256313040
+wheel: irq=0 enable=00000001 status=00000000 t=41256313053
+key: present 1027 ms after the key
+wheel: emit 803c081a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41259452409
+wheel: read data 803c081a pos=60 t=41259452421
+wheel: irq=0 enable=00000001 status=00000000 t=41259452426
+wheel: emit 803c001a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41259616538
+wheel: read data 803c001a pos=60 t=41259616554
+wheel: irq=0 enable=00000001 status=00000000 t=41259616564
+key: present 246 ms after the key
+audio: guest playback stopped after silence
+wheel: emit 803c081a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41261382166
+wheel: read data 803c081a pos=60 t=41261382184
+wheel: irq=0 enable=00000001 status=00000000 t=41261382192
+audio: guest now playing (first non-silent samples)
+wheel: emit 803c001a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41261551154
+wheel: read data 803c001a pos=60 t=41261551177
+wheel: irq=0 enable=00000001 status=00000000 t=41261551189
+key: present 235 ms after the key
+wheel: emit 803c021a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41263307868
+wheel: read data 803c021a pos=60 t=41263307893
+wheel: irq=0 enable=00000001 status=00000000 t=41263307899
+wheel: emit 803c001a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41263476222
+wheel: read data 803c001a pos=60 t=41263476235
+wheel: irq=0 enable=00000001 status=00000000 t=41263476241
+key: present 223 ms after the key
+wheel: emit 803c041a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41264069289
+wheel: read data 803c041a pos=60 t=41264069299
+wheel: irq=0 enable=00000001 status=00000000 t=41264069306
+key: present 141 ms after the key
+wheel: emit 803c001a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41264232244
+wheel: read data 803c001a pos=60 t=41264232262
+wheel: irq=0 enable=00000001 status=00000000 t=41264232271
+key: present 85 ms after the key
+key: present 55 ms after the key
+key: present 51 ms after the key
+wheel: emit 803c101a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41266130390
+wheel: read data 803c101a pos=60 t=41266130413
+wheel: irq=0 enable=00000001 status=00000000 t=41266130421
+wheel: emit 803c001a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41266298141
+wheel: read data 803c001a pos=60 t=41266298165
+wheel: irq=0 enable=00000001 status=00000000 t=41266298177
+key: present 538 ms after the key
+wheel: emit 803c101a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41267186464
+wheel: read data 803c101a pos=60 t=41267186475
+wheel: irq=0 enable=00000001 status=00000000 t=41267186480
+wheel: emit 803c001a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41267348114
+wheel: read data 803c001a pos=60 t=41267348141
+wheel: irq=0 enable=00000001 status=00000000 t=41267348156
+key: present 280 ms after the key
+wheel: emit 803c101a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41268356612
+wheel: read data 803c101a pos=60 t=41268356627
+wheel: irq=0 enable=00000001 status=00000000 t=41268356631
+wheel: emit 803c001a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41268520381
+wheel: read data 803c001a pos=60 t=41268520393
+wheel: irq=0 enable=00000001 status=00000000 t=41268520399
+key: present 224 ms after the key
+wheel: emit 803c101a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41269442829
+wheel: read data 803c101a pos=60 t=41269442845
+wheel: irq=0 enable=00000001 status=00000000 t=41269442851
+wheel: emit c03c101a pos=60 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41269741245
+wheel: key e touch=1 queue=0 move=8 unread=1 next=41269761226 now=41269741226
+wheel: read data c03c101a pos=60 t=41269741266
+wheel: irq=0 enable=00000001 status=00000000 t=41269741271
+wheel: emit c040101a pos=64 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41269761279
+wheel: read data c040101a pos=64 t=41269761289
+wheel: irq=0 enable=00000001 status=00000000 t=41269761296
+wheel: emit c042101a pos=66 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41269765273
+wheel: read data c042101a pos=66 t=41269765283
+wheel: irq=0 enable=00000001 status=00000000 t=41269765291
+wheel: emit c044101a pos=68 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41269769301
+wheel: read data c044101a pos=68 t=41269769308
+wheel: irq=0 enable=00000001 status=00000000 t=41269769313
+wheel: emit c046101a pos=70 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41269773322
+wheel: read data c046101a pos=70 t=41269773330
+wheel: irq=0 enable=00000001 status=00000000 t=41269773335
+wheel: emit c048101a pos=72 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41269777369
+wheel: read data c048101a pos=72 t=41269777385
+wheel: irq=0 enable=00000001 status=00000000 t=41269777391
+key: present 391 ms after the key
+wheel: emit 8048101a pos=72 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41270027393
+wheel: read data 8048101a pos=72 t=41270027410
+wheel: irq=0 enable=00000001 status=00000000 t=41270027420
+wheel: emit 8048181a pos=72 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41270344136
+key: present 0 ms after the key
+wheel: read data 8048181a pos=72 t=41270344289
+wheel: irq=0 enable=00000001 status=00000000 t=41270344294
+wheel: emit 8048101a pos=72 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41270797714
+wheel: read data 8048101a pos=72 t=41270797728
+wheel: irq=0 enable=00000001 status=00000000 t=41270797754
+key: present 54 ms after the key
+wheel: emit 8048001a pos=72 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41270948222
+wheel: read data 8048001a pos=72 t=41270948238
+wheel: irq=0 enable=00000001 status=00000000 t=41270948246
+audio: guest playback stopped after silence
+wheel: emit c048001a pos=72 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41273503887
+wheel: key q touch=1 queue=0 move=-8 unread=1 next=41273523870 now=41273503870
+wheel: read data c048001a pos=72 t=41273503903
+wheel: irq=0 enable=00000001 status=00000000 t=41273503909
+wheel: emit c044001a pos=68 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41273523974
+wheel: read data c044001a pos=68 t=41273523983
+wheel: irq=0 enable=00000001 status=00000000 t=41273523989
+wheel: emit c042001a pos=66 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41273528014
+wheel: read data c042001a pos=66 t=41273528076
+wheel: irq=0 enable=00000001 status=00000000 t=41273528094
+wheel: emit c040001a pos=64 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41273531988
+wheel: read data c040001a pos=64 t=41273531996
+wheel: irq=0 enable=00000001 status=00000000 t=41273532001
+wheel: emit c03e001a pos=62 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41273536121
+wheel: read data c03e001a pos=62 t=41273536130
+wheel: irq=0 enable=00000001 status=00000000 t=41273536136
+wheel: emit c03c001a pos=60 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41273540177
+wheel: read data c03c001a pos=60 t=41273540183
+wheel: irq=0 enable=00000001 status=00000000 t=41273540188
+audio: guest now playing (first non-silent samples)
+key: present 2638 ms after the key
+wheel: emit 803c001a pos=60 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41273790262
+wheel: read data 803c001a pos=60 t=41273790279
+wheel: irq=0 enable=00000001 status=00000000 t=41273790290
+wheel: emit c03c001a pos=60 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41274066435
+wheel: emit 803c001a pos=60 touch=0 queue=0
+wheel: read data c03c001a pos=60 t=41274066451
+wheel: read data 803c001a pos=60 t=41274066460
+wheel: irq=0 enable=00000001 status=00000000 t=41274066464
+key: present 25 ms after the key
+wheel: emit c03c001a pos=60 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41274460429
+wheel: key e touch=1 queue=1 move=0 unread=1 next=41274490414 now=41274460435
+wheel: read data c03c001a pos=60 t=41274460452
+wheel: irq=0 enable=00000001 status=00000000 t=41274460457
+wheel: emit c040001a pos=64 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41274464480
+wheel: read data c040001a pos=64 t=41274464487
+wheel: irq=0 enable=00000001 status=00000000 t=41274464492
+wheel: emit c042001a pos=66 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41274468480
+wheel: read data c042001a pos=66 t=41274468486
+wheel: irq=0 enable=00000001 status=00000000 t=41274468490
+wheel: emit c044001a pos=68 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41274472475
+wheel: read data c044001a pos=68 t=41274472480
+wheel: irq=0 enable=00000001 status=00000000 t=41274472484
+wheel: emit c046001a pos=70 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41274476661
+wheel: read data c046001a pos=70 t=41274476705
+wheel: irq=0 enable=00000001 status=00000000 t=41274476721
+wheel: emit c048001a pos=72 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41274480562
+wheel: read data c048001a pos=72 t=41274480570
+wheel: irq=0 enable=00000001 status=00000000 t=41274480576
+key: present 83 ms after the key
+wheel: emit 8048001a pos=72 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41274730658
+wheel: read data 8048001a pos=72 t=41274730696
+wheel: irq=0 enable=00000001 status=00000000 t=41274730746
+wheel: emit c048001a pos=72 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41275094760
+wheel: touch lift
+wheel: emit 8048001a pos=72 touch=0 queue=0
+wheel: read data c048001a pos=72 t=41275094778
+wheel: read data 8048001a pos=72 t=41275094784
+wheel: irq=0 enable=00000001 status=00000000 t=41275094788
+key: present 291 ms after the key
+audio: guest playback stopped after silence
+wheel: touch wire 0 raw 0
+wheel: emit c000001a pos=0 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41275696861
+wheel: read data c000001a pos=0 t=41275696906
+wheel: irq=0 enable=00000001 status=00000000 t=41275696949
+wheel: touch wire 2 raw 1
+wheel: emit c001001a pos=1 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41275725978
+wheel: read data c001001a pos=1 t=41275725990
+wheel: irq=0 enable=00000001 status=00000000 t=41275725995
+wheel: touch wire 4 raw 3
+wheel: emit c003001a pos=3 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41275756025
+wheel: read data c003001a pos=3 t=41275756037
+wheel: irq=0 enable=00000001 status=00000000 t=41275756046
+wheel: touch wire 6 raw 4
+wheel: emit c004001a pos=4 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41275783524
+wheel: read data c004001a pos=4 t=41275783553
+wheel: irq=0 enable=00000001 status=00000000 t=41275783559
+wheel: touch wire 8 raw 6
+wheel: emit c006001a pos=6 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41275810800
+wheel: read data c006001a pos=6 t=41275810843
+wheel: irq=0 enable=00000001 status=00000000 t=41275810879
+wheel: touch wire 10 raw 8
+wheel: emit c008001a pos=8 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41275832857
+wheel: read data c008001a pos=8 t=41275832894
+wheel: irq=0 enable=00000001 status=00000000 t=41275832927
+wheel: touch wire 12 raw 9
+wheel: emit c009001a pos=9 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41275859009
+wheel: read data c009001a pos=9 t=41275859029
+wheel: irq=0 enable=00000001 status=00000000 t=41275859046
+wheel: touch wire 14 raw 11
+wheel: emit c00b001a pos=11 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41275880101
+wheel: read data c00b001a pos=11 t=41275880125
+wheel: irq=0 enable=00000001 status=00000000 t=41275880132
+key: present 194 ms after the key
+audio: guest now playing (first non-silent samples)
+wheel: touch wire 16 raw 12
+wheel: emit c00c001a pos=12 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41275908982
+wheel: read data c00c001a pos=12 t=41275909075
+wheel: irq=0 enable=00000001 status=00000000 t=41275909082
+wheel: touch wire 18 raw 14
+wheel: emit c00e001a pos=14 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41275934818
+wheel: read data c00e001a pos=14 t=41275934828
+wheel: irq=0 enable=00000001 status=00000000 t=41275934834
+key: present 47 ms after the key
+wheel: touch wire 20 raw 16
+wheel: emit c010001a pos=16 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41275962575
+wheel: read data c010001a pos=16 t=41275962594
+wheel: irq=0 enable=00000001 status=00000000 t=41275962600
+wheel: touch wire 22 raw 17
+wheel: emit c011001a pos=17 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41275989989
+wheel: read data c011001a pos=17 t=41275990000
+wheel: irq=0 enable=00000001 status=00000000 t=41275990008
+wheel: touch wire 24 raw 19
+wheel: emit c013001a pos=19 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41276020079
+wheel: read data c013001a pos=19 t=41276020108
+wheel: irq=0 enable=00000001 status=00000000 t=41276020118
+key: present 76 ms after the key
+wheel: touch wire 26 raw 20
+wheel: emit c014001a pos=20 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41276043065
+wheel: read data c014001a pos=20 t=41276043112
+wheel: irq=0 enable=00000001 status=00000000 t=41276043169
+wheel: touch wire 28 raw 22
+wheel: emit c016001a pos=22 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41276070127
+wheel: read data c016001a pos=22 t=41276070139
+wheel: irq=0 enable=00000001 status=00000000 t=41276070185
+wheel: touch wire 30 raw 24
+wheel: emit c018001a pos=24 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41276096165
+wheel: read data c018001a pos=24 t=41276096185
+wheel: irq=0 enable=00000001 status=00000000 t=41276096200
+key: present 60 ms after the key
+wheel: touch lift
+wheel: emit 8018001a pos=24 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41276156032
+wheel: read data 8018001a pos=24 t=41276156051
+wheel: irq=0 enable=00000001 status=00000000 t=41276156064
+key: present 5 ms after the key
+audio: guest playback stopped after silence
+wheel: touch wire 30 raw 24
+wheel: emit c018001a pos=24 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41277651093
+wheel: read data c018001a pos=24 t=41277651104
+wheel: irq=0 enable=00000001 status=00000000 t=41277651110
+wheel: touch wire 28 raw 22
+wheel: emit c016001a pos=22 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41277681064
+wheel: read data c016001a pos=22 t=41277681079
+wheel: irq=0 enable=00000001 status=00000000 t=41277681084
+wheel: touch wire 26 raw 20
+wheel: emit c014001a pos=20 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41277708488
+wheel: read data c014001a pos=20 t=41277708592
+wheel: irq=0 enable=00000001 status=00000000 t=41277708632
+wheel: touch wire 24 raw 19
+wheel: emit c013001a pos=19 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41277738511
+wheel: read data c013001a pos=19 t=41277738524
+wheel: irq=0 enable=00000001 status=00000000 t=41277738532
+wheel: touch wire 22 raw 17
+wheel: emit c011001a pos=17 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41277765218
+wheel: read data c011001a pos=17 t=41277765349
+wheel: irq=0 enable=00000001 status=00000000 t=41277765357
+wheel: touch wire 20 raw 16
+wheel: emit c010001a pos=16 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41277793146
+wheel: read data c010001a pos=16 t=41277793169
+wheel: irq=0 enable=00000001 status=00000000 t=41277793178
+wheel: touch wire 18 raw 14
+wheel: emit c00e001a pos=14 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41277823316
+wheel: read data c00e001a pos=14 t=41277823328
+wheel: irq=0 enable=00000001 status=00000000 t=41277823336
+audio: guest now playing (first non-silent samples)
+wheel: touch wire 16 raw 12
+wheel: emit c00c001a pos=12 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41277848765
+wheel: read data c00c001a pos=12 t=41277848783
+wheel: irq=0 enable=00000001 status=00000000 t=41277848792
+key: present 215 ms after the key
+wheel: touch wire 14 raw 11
+wheel: emit c00b001a pos=11 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41277873058
+wheel: read data c00b001a pos=11 t=41277873077
+wheel: irq=0 enable=00000001 status=00000000 t=41277873138
+wheel: touch wire 12 raw 9
+wheel: emit c009001a pos=9 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41277894905
+wheel: read data c009001a pos=9 t=41277894924
+wheel: irq=0 enable=00000001 status=00000000 t=41277894934
+key: present 28 ms after the key
+wheel: touch wire 10 raw 8
+wheel: emit c008001a pos=8 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41277921178
+wheel: read data c008001a pos=8 t=41277921223
+wheel: irq=0 enable=00000001 status=00000000 t=41277921247
+wheel: touch wire 8 raw 6
+wheel: emit c006001a pos=6 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41277942768
+wheel: read data c006001a pos=6 t=41277942839
+wheel: irq=0 enable=00000001 status=00000000 t=41277942847
+wheel: touch wire 6 raw 4
+wheel: emit c004001a pos=4 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41277963226
+wheel: read data c004001a pos=4 t=41277963238
+wheel: irq=0 enable=00000001 status=00000000 t=41277963243
+key: present 46 ms after the key
+wheel: touch wire 4 raw 3
+wheel: emit c003001a pos=3 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41277993909
+wheel: read data c003001a pos=3 t=41277993923
+wheel: irq=0 enable=00000001 status=00000000 t=41277993930
+wheel: touch wire 2 raw 1
+wheel: emit c001001a pos=1 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41278023156
+wheel: read data c001001a pos=1 t=41278023169
+wheel: irq=0 enable=00000001 status=00000000 t=41278023201
+key: present 41 ms after the key
+wheel: touch wire 0 raw 0
+wheel: emit c000001a pos=0 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41278043635
+wheel: read data c000001a pos=0 t=41278043671
+wheel: irq=0 enable=00000001 status=00000000 t=41278043679
+wheel: touch lift
+wheel: emit 8000001a pos=0 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41278096003
+wheel: read data 8000001a pos=0 t=41278096038
+wheel: irq=0 enable=00000001 status=00000000 t=41278096089
+key: present 58 ms after the key
+audio: guest playback stopped after silence
+wheel: emit 8000001a pos=0 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41279621887
+wheel: read data 8000001a pos=0 t=41279622091
+wheel: irq=0 enable=00000001 status=00000000 t=41279622123
+key: present 88 ms after the key
+wheel: emit 8000001a pos=0 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41281022496
+wheel: read data 8000001a pos=0 t=41281022522
+wheel: irq=0 enable=00000001 status=00000000 t=41281022535
+key: present 1048 ms after the key
+wheel: emit c000001a pos=0 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41281379217
+wheel: key e touch=1 queue=0 move=8 unread=1 next=41281399139 now=41281379139
+wheel: read data c000001a pos=0 t=41281379366
+wheel: irq=0 enable=00000001 status=00000000 t=41281379440
+wheel: emit c004001a pos=4 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41281399246
+wheel: read data c004001a pos=4 t=41281399264
+wheel: irq=0 enable=00000001 status=00000000 t=41281399278
+wheel: emit c006001a pos=6 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41281403242
+wheel: read data c006001a pos=6 t=41281403257
+wheel: irq=0 enable=00000001 status=00000000 t=41281403268
+wheel: emit c008001a pos=8 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41281407316
+wheel: read data c008001a pos=8 t=41281407334
+wheel: irq=0 enable=00000001 status=00000000 t=41281407351
+wheel: emit c00a001a pos=10 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41281411389
+wheel: read data c00a001a pos=10 t=41281411407
+wheel: irq=0 enable=00000001 status=00000000 t=41281411424
+wheel: emit c00c001a pos=12 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41281415394
+wheel: read data c00c001a pos=12 t=41281415409
+wheel: irq=0 enable=00000001 status=00000000 t=41281415420
+audio: guest now playing (first non-silent samples)
+key: present 87 ms after the key
+wheel: emit 800c001a pos=12 touch=0 queue=0
+wheel: irq=1 enable=00000001 status=00000001 t=41281665411
+wheel: read data 800c001a pos=12 t=41281665421
+wheel: irq=0 enable=00000001 status=00000000 t=41281665428
+stop: hibernated (input asked for it)

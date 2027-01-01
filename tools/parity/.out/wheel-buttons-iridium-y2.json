@@ -1,0 +1,20 @@
+{
+  "check": "wheel-buttons",
+  "host": "iridium-y2",
+  "status": "skip",
+  "detail": "Y2 SSH unreachable (y2pod 192.168.1.72, y2pod-usb 10.42.0.1); hardware wheel passthrough is hw-wheel-buttons.sh (D0); emulated-key check needs the live Y2",
+  "evidence": "tools/parity/.out/logs/wheel-buttons-iridium-y2.log",
+  "at": "2027-01-01T13:15:28Z",
+  "rows": {
+    "wheel": {
+      "status": "skip",
+      "detail": "Y2 SSH unreachable (y2pod 192.168.1.72, y2pod-usb 10.42.0.1); hardware wheel passthrough is hw-wheel-buttons.sh (D0); emulated-key check needs the live Y2",
+      "evidence": "tools/parity/.out/logs/wheel-buttons-iridium-y2.log"
+    },
+    "buttons": {
+      "status": "skip",
+      "detail": "Y2 SSH unreachable (y2pod 192.168.1.72, y2pod-usb 10.42.0.1); hardware wheel passthrough is hw-wheel-buttons.sh (D0); emulated-key check needs the live Y2",
+      "evidence": "tools/parity/.out/logs/wheel-buttons-iridium-y2.log"
+    }
+  }
+}

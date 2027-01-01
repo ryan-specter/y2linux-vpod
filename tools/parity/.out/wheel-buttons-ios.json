@@ -1,0 +1,20 @@
+{
+  "check": "wheel-buttons",
+  "host": "ios",
+  "status": "pass",
+  "detail": "test-ios-model.sh PASS (host Swift self-test, no simulator booted): capacitive wheel @xx bytes + thumb wiggle, touch holds+combos+haptics, floating 3 s overlay, CarPlay playDown/playUp",
+  "evidence": "tools/parity/.out/logs/wheel-buttons-ios.log",
+  "at": "2027-01-01T13:15:03Z",
+  "rows": {
+    "wheel": {
+      "status": "pass",
+      "detail": "test-ios-model.sh PASS (host Swift self-test, no simulator booted): capacitive wheel @xx bytes + thumb wiggle, touch holds+combos+haptics, floating 3 s overlay, CarPlay playDown/playUp",
+      "evidence": "tools/parity/.out/logs/wheel-buttons-ios.log"
+    },
+    "buttons": {
+      "status": "pass",
+      "detail": "test-ios-model.sh PASS (host Swift self-test, no simulator booted): capacitive wheel @xx bytes + thumb wiggle, touch holds+combos+haptics, floating 3 s overlay, CarPlay playDown/playUp",
+      "evidence": "tools/parity/.out/logs/wheel-buttons-ios.log"
+    }
+  }
+}

@@ -1,22 +1,22 @@
 {
   "boot": {
     "status": "fail",
-    "detail": "test-classic-ui: fail (exit status 1)",
-    "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-classic-ui.log"
+    "detail": "test-classic-ui: fail (dev_soc.c:837:44: error: use of undeclared identifier 'SOCK_NONBLOCK')",
+    "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-classic-ui.log"
   },
   "save-restore": {
     "status": "fail",
-    "detail": "test-snapshot-guard: fail (exit status 1)",
-    "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-snapshot-guard.log"
+    "detail": "test-snapshot-guard: fail (/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/../snapshot_guard.c:25:12: error: no member named 'st_mtim' in 'struct stat')",
+    "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-snapshot-guard.log"
   },
   "wheel": {
     "status": "pass",
     "detail": "test-wheel-pad: pass",
-    "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-wheel-pad.log"
+    "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-wheel-pad.log"
   },
   "video": {
     "status": "fail",
-    "detail": "test-video-yuv=pass; test-video-mode=pass; test-video-find=fail; test-video-pace=pass",
-    "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-yuv.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-mode.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-find.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-pace.log"
+    "detail": "test-video-yuv=pass; test-video-mode=pass; test-video-find=fail (/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:61:12: error: use of undeclared identifier 'PART_LBA'); test-video-pace=pass",
+    "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-yuv.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-mode.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-find.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-pace.log"
   }
 }

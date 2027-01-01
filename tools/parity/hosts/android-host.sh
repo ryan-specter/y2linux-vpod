@@ -33,7 +33,7 @@ PY
 fi
 export JAVA_HOME="$jdk"
 
-wt=$(parity_worktree platform/android wt-android) || {
+wt=$(parity_worktree platform/android wt-android platform/android firmware/runner firmware/poc firmware/guest) || {
     reason="could not create a detached worktree of platform/android"
     printf '%s\n' "$reason" >>"$summary"
     srel=$(parity_rel "$summary")
@@ -113,7 +113,7 @@ elif state == "fail":
     row = {"status": "fail", "detail": "VpodWheelInputTest failed", "evidence": wheel_log}
 else:
     row = {"status": "skip",
-           "detail": "test-wheel-input.sh is not present on the platform/android branch checkout (uncommitted in another lane's worktree .cache/wt-android)",
+           "detail": "test-wheel-input.sh not on platform/android branch checkout (uncommitted in lane worktree .cache/wt-android)",
            "evidence": srel}
 json.dump({"wheel": row}, open(rowsfile, "w"), indent=2)
 PY

@@ -12,7 +12,7 @@ parity_parse "iridium-y2-host" "$@"
 evdir="$PARITY_EVIDENCE_DIR"
 log="$evdir/test-iridium-contract.log"
 
-wt=$(parity_worktree platform/iridium-y2 wt-iridium-y2) || {
+wt=$(parity_worktree platform/iridium-y2 wt-iridium-y2 platform/iridium-y2) || {
     printf 'could not create a detached worktree of platform/iridium-y2\n' >"$log"
     logrel=$(parity_rel "$log")
     parity_emit skip "could not create a detached worktree of platform/iridium-y2" "$logrel"

@@ -1,0 +1,9 @@
+$ /usr/bin/cc -O2 -std=gnu99 -Wall -Wextra /Users/ryan/Documents/GitHub/vpod-linux/.cache/wt-linux/platform/linux/vpod-host.c -lm -lpthread -o /tmp/audio-smoke-linux-a5_w4rh7/vpod-host
+rc=1
+/Users/ryan/Documents/GitHub/vpod-linux/.cache/wt-linux/platform/linux/vpod-host.c:26:10: fatal error: 'vpod-calendar.h' file not found
+   26 | #include "vpod-calendar.h"
+      |          ^~~~~~~~~~~~~~~~~
+1 error generated.
+
+
+result: fail: Linux host vpod-host.c failed to build on macOS: 1 error generated.

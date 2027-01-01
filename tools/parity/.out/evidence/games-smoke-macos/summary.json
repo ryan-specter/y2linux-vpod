@@ -1,0 +1,230 @@
+{
+  "check": "games-smoke",
+  "at": "2027-01-01T13:11:32Z",
+  "status": "pass",
+  "detail": "6/6 titles installed, launched and advanced frames over the driven window; click-wheel 4/4, RepriseOS homebrew 2/2",
+  "counts": {
+    "total": 6,
+    "passed": 6,
+    "clickwheel": [
+      4,
+      4
+    ],
+    "homebrew": [
+      2,
+      2
+    ]
+  },
+  "titles": [
+    {
+      "id": "12100",
+      "name": "Bejeweled",
+      "catalog_name": "Bejeweled",
+      "kind": "clickwheel",
+      "version": "1.1",
+      "file": "games/clickwheel-games/Bejeweled 1.1 [12100].zip",
+      "install_ok": true,
+      "launched": true,
+      "launch_s": 0.62,
+      "frames": 110,
+      "distinct": 110,
+      "fps": 13.55,
+      "peak_bucket_fps": 28.49,
+      "seconds": 8.05,
+      "colors_max": 2877,
+      "audio_pct": 99.4,
+      "audio_bytes": 1433600,
+      "responsive_inputs": "14/18",
+      "failure": "",
+      "blank_tail": false,
+      "notable_log": [
+        "s5l8702: mmap DRAM @ 0x08000000 (+0x6000000) failed: Operation not permitted",
+        "s5l8702: mmap IRAM0_HI @ 0x00002000 (+0x3e000) failed: Invalid argument"
+      ],
+      "frames_saved": {
+        "main_menu": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/12100/00-main-menu.png",
+        "list_selected": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/12100/02-list-selected.png",
+        "launch": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/12100/03-launch.png",
+        "ready": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/12100/04-ready.png",
+        "gameplay_mid": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/12100/05-gameplay-mid.png",
+        "gameplay_end": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/12100/06-gameplay-end.png"
+      },
+      "ok": true
+    },
+    {
+      "id": "14024",
+      "name": "Ms. PAC-MAN",
+      "catalog_name": "Ms. PAC-MAN",
+      "kind": "clickwheel",
+      "version": "1.2",
+      "file": "games/clickwheel-games/Ms. PAC-MAN 1.2 [14024].zip",
+      "install_ok": true,
+      "launched": true,
+      "launch_s": 0.61,
+      "frames": 12,
+      "distinct": 12,
+      "fps": 1.49,
+      "peak_bucket_fps": 2.86,
+      "seconds": 8.01,
+      "colors_max": 741,
+      "audio_pct": 0.0,
+      "audio_bytes": 1421312,
+      "responsive_inputs": "12/20",
+      "failure": "",
+      "blank_tail": false,
+      "notable_log": [
+        "s5l8702: mmap DRAM @ 0x08000000 (+0x6000000) failed: Operation not permitted",
+        "s5l8702: mmap IRAM0_HI @ 0x00002000 (+0x3e000) failed: Invalid argument"
+      ],
+      "frames_saved": {
+        "main_menu": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14024/00-main-menu.png",
+        "list_selected": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14024/02-list-selected.png",
+        "launch": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14024/03-launch.png",
+        "ready": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14024/04-ready.png",
+        "gameplay_mid": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14024/05-gameplay-mid.png",
+        "gameplay_end": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14024/06-gameplay-end.png"
+      },
+      "ok": true
+    },
+    {
+      "id": "14020",
+      "name": "PAC-MAN",
+      "catalog_name": "PAC-MAN",
+      "kind": "clickwheel",
+      "version": "1.1",
+      "file": "games/clickwheel-games/PAC-MAN 1.1 [14020].zip",
+      "install_ok": true,
+      "launched": true,
+      "launch_s": 0.6,
+      "frames": 30,
+      "distinct": 13,
+      "fps": 3.65,
+      "peak_bucket_fps": 12.76,
+      "seconds": 8.0,
+      "colors_max": 263,
+      "audio_pct": 0.0,
+      "audio_bytes": 1458176,
+      "responsive_inputs": "12/17",
+      "failure": "",
+      "blank_tail": false,
+      "notable_log": [
+        "s5l8702: mmap DRAM @ 0x08000000 (+0x6000000) failed: Operation not permitted",
+        "s5l8702: mmap IRAM0_HI @ 0x00002000 (+0x3e000) failed: Invalid argument"
+      ],
+      "frames_saved": {
+        "main_menu": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14020/00-main-menu.png",
+        "list_selected": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14020/02-list-selected.png",
+        "launch": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14020/03-launch.png",
+        "ready": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14020/04-ready.png",
+        "gameplay_mid": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14020/05-gameplay-mid.png",
+        "gameplay_end": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/14020/06-gameplay-end.png"
+      },
+      "ok": true
+    },
+    {
+      "id": "66686",
+      "name": "Tetris",
+      "catalog_name": "Tetris",
+      "kind": "clickwheel",
+      "version": "1.2",
+      "file": "games/clickwheel-games/Tetris 1.2 [66686].zip",
+      "install_ok": true,
+      "launched": true,
+      "launch_s": 0.6,
+      "frames": 237,
+      "distinct": 237,
+      "fps": 29.72,
+      "peak_bucket_fps": 29.8,
+      "seconds": 8.0,
+      "colors_max": 1243,
+      "audio_pct": 99.8,
+      "audio_bytes": 1421312,
+      "responsive_inputs": "20/20",
+      "failure": "",
+      "blank_tail": false,
+      "notable_log": [
+        "s5l8702: mmap DRAM @ 0x08000000 (+0x6000000) failed: Operation not permitted",
+        "s5l8702: mmap IRAM0_HI @ 0x00002000 (+0x3e000) failed: Invalid argument"
+      ],
+      "frames_saved": {
+        "main_menu": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/66686/00-main-menu.png",
+        "list_selected": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/66686/02-list-selected.png",
+        "launch": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/66686/03-launch.png",
+        "ready": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/66686/04-ready.png",
+        "gameplay_mid": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/66686/05-gameplay-mid.png",
+        "gameplay_end": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/66686/06-gameplay-end.png"
+      },
+      "ok": true
+    },
+    {
+      "id": "2048",
+      "name": "2048",
+      "catalog_name": "2048",
+      "kind": "reprise",
+      "version": "1.0",
+      "file": "games/reprise/2048.zip",
+      "install_ok": true,
+      "launched": true,
+      "launch_s": 0.62,
+      "frames": 10,
+      "distinct": 7,
+      "fps": 1.13,
+      "peak_bucket_fps": 14.62,
+      "seconds": 8.01,
+      "colors_max": 112,
+      "audio_pct": 0.0,
+      "audio_bytes": 1421312,
+      "responsive_inputs": "10/16",
+      "failure": "",
+      "blank_tail": false,
+      "notable_log": [
+        "s5l8702: mmap DRAM @ 0x08000000 (+0x6000000) failed: Operation not permitted",
+        "s5l8702: mmap IRAM0_HI @ 0x00002000 (+0x3e000) failed: Invalid argument"
+      ],
+      "frames_saved": {
+        "main_menu": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/2048/00-main-menu.png",
+        "list_selected": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/2048/02-list-selected.png",
+        "launch": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/2048/03-launch.png",
+        "ready": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/2048/04-ready.png",
+        "gameplay_mid": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/2048/05-gameplay-mid.png",
+        "gameplay_end": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/2048/06-gameplay-end.png"
+      },
+      "ok": true
+    },
+    {
+      "id": "doom",
+      "name": "Doom",
+      "catalog_name": "doom",
+      "kind": "reprise",
+      "version": "1.0",
+      "file": "games/reprise/doom.zip",
+      "install_ok": true,
+      "launched": true,
+      "launch_s": 0.6,
+      "frames": 20,
+      "distinct": 14,
+      "fps": 3.64,
+      "peak_bucket_fps": 24.79,
+      "seconds": 8.0,
+      "colors_max": 174,
+      "audio_pct": 63.1,
+      "audio_bytes": 1421312,
+      "responsive_inputs": "8/20",
+      "failure": "",
+      "blank_tail": false,
+      "notable_log": [
+        "s5l8702: mmap DRAM @ 0x08000000 (+0x6000000) failed: Operation not permitted",
+        "s5l8702: mmap IRAM0_HI @ 0x00002000 (+0x3e000) failed: Invalid argument"
+      ],
+      "frames_saved": {
+        "main_menu": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/doom/00-main-menu.png",
+        "list_selected": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/doom/02-list-selected.png",
+        "launch": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/doom/03-launch.png",
+        "ready": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/doom/04-ready.png",
+        "gameplay_mid": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/doom/05-gameplay-mid.png",
+        "gameplay_end": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/doom/06-gameplay-end.png"
+      },
+      "ok": true
+    }
+  ]
+}
