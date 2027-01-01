@@ -175,7 +175,7 @@ if [ "$failed" -gt 0 ]; then
     exit 1
 fi
 if [ "$mode" = full ] && [ "${state_build:-missing}" = missing ]; then
-    reason="platform/ios branch checkout lacks build.sh$missing (uncommitted in another lane's worktree .cache/wt-ios); $ran test step(s) ran"
+    reason="platform/ios branch checkout lacks build.sh and other scripts:$missing (uncommitted in another lane's worktree .cache/wt-ios); $ran test step(s) ran"
     parity_emit skip "$reason" "$srel" "$rowsfile"
     exit 0
 fi

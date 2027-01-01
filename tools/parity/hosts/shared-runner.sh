@@ -79,6 +79,16 @@ def status_of(t):
 def evidence_of(t, fallback):
     return t.get("log") or fallback
 
+def failure_reason(t):
+    log = t.get("log") or ""
+    if not os.path.isfile(log):
+        return t.get("detail") or ""
+    lines = [ln.strip() for ln in open(log, errors="replace").read().splitlines() if ln.strip()]
+    for ln in lines:
+        if ln.startswith("FAIL") or "error:" in ln or ln.startswith("SKIP"):
+            return ln[:180]
+    return lines[-1][:180] if lines else (t.get("detail") or "")
+
 if report is None:
     reason = f"tools/test-all produced no report (exit {rc}); see check log"
     for rid in ("boot", "save-restore", "video", "wheel"):
@@ -90,7 +100,11 @@ else:
             t = tests[name]
             st = status_of(t)
             det = f"{name}: {st}"
-            if t.get("detail"):
+            if st == "fail":
+                reason = failure_reason(t)
+                if reason:
+                    det += f" ({reason})"
+            elif t.get("detail"):
                 det += f" ({t['detail']})"
             rows[rid] = {"status": st, "detail": det, "evidence": evidence_of(t, report_rel)}
         elif rid == "boot" and skipped_classic:

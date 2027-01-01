@@ -107,11 +107,6 @@ def rgb565_to_image(data: bytes, w: int, h: int) -> Image.Image:
     px = img.load()
     for i in range(w * h):
         v = data[2 * i] | (data[2 * i + 1] << 8)
-        px[i % w, i // w] = ((v >> 11) & 0x1F) * 255 // 31,
-        # placeholder overwritten below
-    px = img.load()
-    for i in range(w * h):
-        v = data[2 * i] | (data[2 * i + 1] << 8)
         px[i % w, i // w] = (((v >> 11) & 0x1F) * 255 // 31,
                              ((v >> 5) & 0x3F) * 255 // 63,
                              (v & 0x1F) * 255 // 31)
