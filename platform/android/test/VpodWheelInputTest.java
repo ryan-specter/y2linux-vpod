@@ -15,12 +15,14 @@ public final class VpodWheelInputTest {
         liftoffReplaceContinues();
         landingLandsRelatively();
         windowExpiryRests();
+        idleResetFreshPlacement();
         indicatorStagesAfterLiftoff();
         liftoffDuringEntranceScales();
         velocityDecaysAfterLiftoff();
         phaseWraps();
         pulseTailGuard();
         midFadeReplaceContinues();
+        landingDeltaPure();
         forceRest();
         System.out.println("VpodWheelInputTest: all checks passed");
     }
@@ -59,11 +61,41 @@ public final class VpodWheelInputTest {
         w.addTurn(-10f, t + 640);
         checkNear(w.phaseDeg(), 55f, 0.001f, "deltas stay relative after re-place");
 
-        // Even a re-place long after the window continues; only the indicator leaves.
+        // Once the window has closed the state is idle: a fresh placement resets
+        // from idle instead of keeping the old phase.
         w.onTouchUp(t + 700);
-        w.onTouchDown(t + 60_000);
-        w.addTurn(5f, t + 60_010);
-        checkNear(w.phaseDeg(), 60f, 0.001f, "phase never re-anchors, even after rest");
+        long idleAt = t + 700 + VpodWheelInput.REPOSITION_WINDOW_MS + 100;
+        check(!w.inRepositionWindow(idleAt), "window closed after expiry");
+        w.resetFromIdle();
+        w.onTouchDown(idleAt);
+        w.freshPlace(200f);
+        checkNear(w.phaseDeg(), 200f, 0.001f, "fresh placement after idle lands at its own angle");
+        w.addTurn(5f, idleAt + 10);
+        checkNear(w.phaseDeg(), 205f, 0.001f, "deltas after fresh placement stay relative to it");
+    }
+
+    // Past the window the model resets from idle: stale lift motion is dropped
+    // and the next placement aligns the virtual finger with its own angle.
+    private static void idleResetFreshPlacement() {
+        VpodWheelInput w = new VpodWheelInput();
+        long t = 25_000;
+        w.onTouchDown(t);
+        for (int i = 1; i <= 10; i++) w.addTurn(12f, t + i * 16);
+        w.onTouchUp(t + 200);
+        long expired = t + 200 + VpodWheelInput.REPOSITION_WINDOW_MS + 1;
+        check(!w.inRepositionWindow(expired), "window closed");
+        w.resetFromIdle();
+        check(w.atRest(expired), "reset from idle drops stale lift state and velocity");
+        w.onTouchDown(expired + 1);
+        check(w.pulseRequested(), "fresh placement asks for its own presence pulse");
+        w.freshPlace(200f);
+        checkNear(w.phaseDeg(), 200f, 0.001f, "phase aligns with the new finger angle");
+        w.addTurn(15f, expired + 10);
+        checkNear(w.phaseDeg(), 215f, 0.001f, "turn after reset is relative to the fresh angle");
+        w.freshPlace(-90f);
+        checkNear(w.phaseDeg(), 270f, 0.001f, "fresh placement normalizes negative angles");
+        w.freshPlace(360f);
+        checkNear(w.phaseDeg(), 0f, 0.001f, "fresh placement wraps a full turn");
     }
 
     // A re-placed finger lands where it sits on the remembered wheel: the
@@ -249,5 +281,26 @@ public final class VpodWheelInputTest {
         checkNear(w.ringAlpha(t + 100), 0f, 0.001f, "ring gone immediately");
         checkNear(w.dotAlpha(t + 100), 0f, 0.001f, "dot gone immediately");
         check(w.atRest(t + 100), "model at rest immediately");
+    }
+
+    // The pure landing rule both touch paths share (the portrait fascia's
+    // screen area and the display-only wheel): a re-placed finger takes the
+    // angle it sits at around the remembered gesture centre minus the angle
+    // the finger lifted at, as the shortest jump. The owner's example works:
+    // a finger that lifted at Next and is placed back left of the prior spot
+    // along the horizontal through the centre lands at Prev.
+    private static void landingDeltaPure() {
+        float d = VpodWheelInput.landDelta(40, 100, 100, 100, (float) Math.PI / 2, 5f);
+        checkNear(d, -180f, 0.001f, "finger placed across the centre lands at the opposite spot");
+        checkNear(VpodWheelInput.landDelta(190, 100, 100, 100, 90f, 5f), 0f, 0.001f,
+                "same-spot re-place lands unchanged");
+        check(VpodWheelInput.landDelta(102, 101, 100, 100, 90f, 5f) == 0f,
+                "touches near the remembered centre give no angle");
+        check(VpodWheelInput.landDelta(0, 0, 100, 100, Float.NaN, 5f) == 0f,
+                "no remembered leaving angle, no landing");
+        checkNear(VpodWheelInput.landDelta(100, 40, 100, 100, (float) Math.toRadians(350), 5f), 10f, 0.01f,
+                "landing takes the shortest jump across the 0/360 seam");
+        float half = VpodWheelInput.landDelta(100, 160, 100, 100, 0f, 5f);
+        checkNear(Math.abs(half), 180f, 0.01f, "half-turn landing normalizes to 180");
     }
 }

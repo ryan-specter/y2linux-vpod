@@ -55,8 +55,25 @@ public final class VpodSystems {
      * (VPOD_STORE_BUILD=1). Store builds offer no RepriseOS toggle. */
     public static final String STORE_FLAVOUR_MARKER = "store.flavour";
 
+    /** The store-safe label for the unlockable guest: never "iPod Classic". */
+    public static final String STORE_REPRISE_LABEL = "RepriseOS";
+    /** The body a store build boots by default (docs/BUNDLING.md). */
+    public static final String STORE_DEFAULT_FILE = "rockbox.bin";
+
     /** True when the APK's bundled asset list says store flavour. */
     public static boolean storeFlavour(java.util.List<String> bundledAssets) {
         return bundledAssets != null && bundledAssets.contains(STORE_FLAVOUR_MARKER);
+    }
+
+    /** The guest a build starts on: Rockbox in a store build, else RepriseOS. */
+    public static String defaultFile(boolean store) {
+        return store ? STORE_DEFAULT_FILE : REPRISE_FILE;
+    }
+
+    /** The user-facing row label: a store build calls the Classic guest
+     * "RepriseOS" and lists it only once the user imported reprise.bin. */
+    public static String labelFor(String file, boolean store) {
+        if (store && REPRISE_FILE.equals(canonicalFile(file))) return STORE_REPRISE_LABEL;
+        return labelFor(file);
     }
 }

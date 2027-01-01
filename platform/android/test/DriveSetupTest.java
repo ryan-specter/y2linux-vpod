@@ -122,6 +122,17 @@ public final class DriveSetupTest {
         check(refused, "foreign store refused");
         check(get(new File(foreign, ".vpod-store/mine.txt")).equals("m"), "foreign store untouched");
 
+        // Claim outcomes (the drive-loss fail-soft classifier): a place that
+        // is not there at all, a foreign store, and a healthy place.
+        File gonePlace = new File(t, "place that is gone");
+        check(DriveSetup.claimOutcome(gonePlace) == DriveSetup.ClaimFail.MISSING, "missing place classified MISSING");
+        check(!gonePlace.exists(), "outcome check created nothing");
+        check(DriveSetup.claimOutcome(foreign) == DriveSetup.ClaimFail.FOREIGN, "foreign store classified FOREIGN");
+        check(DriveSetup.claimOutcome(loc) == DriveSetup.ClaimFail.OK, "owned store classified OK");
+        File notDirPlace = new File(t, "a file not a folder");
+        put(notDirPlace, "x");
+        check(DriveSetup.claimOutcome(notDirPlace) == DriveSetup.ClaimFail.OTHER, "file place classified OTHER");
+
         int removed = DriveSetup.startFresh(store, false);
         check(removed > 0, "fresh removed the drive files");
         check(!new File(store, "Music/x.mp3").exists(), "drive emptied");
@@ -215,6 +226,36 @@ public final class DriveSetupTest {
         DriveSetup.applyCatalog(hb);
         check(new File(hb, "Reprise/Apps/MyApp/Manifest.plist").isFile(), "app installed");
         check(!new File(hb, "Reprise/Games/MyApp").exists(), "app not in Games");
+
+        // RepriseOS self-update marker waits in pending and applies on the next start.
+        File mark = new File(t, "marker drive");
+        File markerPending = new File(DriveSetup.pending(mark), "reprise.version");
+        put(markerPending, "v9.9.9\n");
+        DriveSetup.applyCatalog(mark);
+        check(!markerPending.exists(), "reprise version marker consumed");
+        check(get(new File(mark, "Reprise/reprise-version")).equals("v9.9.9\n"),
+                "reprise version marker applied");
+
+        // Calendars: sync and import stage in pending/Calendars and apply on the next start.
+        File cal = new File(t, "cal drive");
+        String ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:1\r\n"
+                + "DTSTART:20270101T120000Z\r\nDTEND:20270101T130000Z\r\n"
+                + "SUMMARY:Test, one\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        DriveSetup.queueCalendar(cal, "vPod.ics", ics.getBytes("UTF-8"));
+        check(get(new File(DriveSetup.pending(cal), "Calendars/vPod.ics")).equals(ics), "calendar staged");
+        DriveSetup.applyCalendars(cal);
+        check(get(new File(cal, "Calendars/vPod.ics")).equals(ics), "calendar applied");
+        check(!new File(DriveSetup.pending(cal), "Calendars").exists(), "calendar staging emptied");
+        String ics2 = ics.replace("Test, one", "Changed");
+        DriveSetup.queueCalendar(cal, "vPod.ics", ics2.getBytes("UTF-8"));
+        DriveSetup.queueCalendar(cal, "Trip.ics", ics.getBytes("UTF-8"));
+        DriveSetup.applyCalendars(cal);
+        check(get(new File(cal, "Calendars/vPod.ics")).equals(ics2), "sync replaced");
+        check(new File(cal, "Calendars/Trip.ics").isFile(), "import kept its name");
+        boolean badIcs = false;
+        try { DriveSetup.queueCalendar(cal, "bad.ics", "not a calendar".getBytes("UTF-8")); }
+        catch (IOException e) { badIcs = e.getMessage().contains("iCalendar"); }
+        check(badIcs, "bad calendar refused");
         System.out.println("PASS drive setup");
     }
 }

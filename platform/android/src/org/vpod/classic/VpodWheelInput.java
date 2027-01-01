@@ -10,7 +10,9 @@ package org.vpod.classic;
  * reposition window. A finger placed again inside the window lands relative to
  * where the last touch ended — its angle on the remembered wheel (the last
  * gesture's centre and the angle the finger left at) is applied to the held
- * phase, never an arbitrary reset. The tracked velocity decays after liftoff
+ * phase, never an arbitrary reset. Once the window closes the state is idle:
+ * the next placement resets from idle and starts at its own absolute angle,
+ * instead of carrying a stale phase. The tracked velocity decays after liftoff
  * the way the capacitive wheel settles; it never moves the wheel by itself — a
  * real Classic scrolls only while the finger moves.
  *
@@ -82,7 +84,24 @@ final class VpodWheelInput {
         velocityDps = 0f;
     }
 
-    /** Relative wheel delta from the finger's own motion; the phase is never re-anchored. */
+    /** Idle reset: the reposition window has closed, so the stale lift geometry
+     * and tracked motion are dropped before the next fresh placement. */
+    void resetFromIdle() {
+        liftedAtMs = 0;
+        velocityDps = 0f;
+        lastMoveMs = 0;
+    }
+
+    /** A fresh placement's absolute finger position on its new gesture centre:
+     * after idle the virtual finger starts here instead of keeping the old phase. */
+    void freshPlace(float angleDeg) {
+        phaseDeg = ((angleDeg % 360f) + 360f) % 360f;
+        velocityDps = 0f;
+        lastMoveMs = 0;
+    }
+
+    /** Relative wheel delta from the finger's own motion; the phase is not
+     * re-anchored during a gesture or inside the reposition window. */
     void addTurn(float deltaDeg, long now) {
         phaseDeg = ((phaseDeg + deltaDeg) % 360f + 360f) % 360f;
         float dtMs = lastMoveMs == 0 ? 16f : Math.max(1f, now - lastMoveMs);
@@ -98,6 +117,24 @@ final class VpodWheelInput {
         phaseDeg = ((phaseDeg + deltaDeg) % 360f + 360f) % 360f;
     }
 
+    /** A re-placed finger's landing delta on the remembered wheel: the angle
+     * the touch sits at around the remembered gesture centre, relative to the
+     * angle the finger lifted at, in degrees as the shortest jump in
+     * [-180, 180). Zero when the wheel was never turned (no remembered
+     * leaving angle) or the touch is too near the remembered centre to give a
+     * reliable angle. `restAngle` is radians, exactly what the view stores at
+     * liftoff. Pure, so both Android touch paths and the host JVM test share
+     * one landing rule. */
+    static float landDelta(float x, float y, float restCx, float restCy, float restAngle, float slopPx) {
+        if (Float.isNaN(restAngle)) return 0f;
+        float rdx = x - restCx;
+        float rdy = y - restCy;
+        if ((float) Math.hypot(rdx, rdy) < slopPx) return 0f;
+        float ra = (float) Math.atan2(rdx, -rdy); // 0 = top, +CW, same as the view
+        float d = (ra - restAngle) * 180f / (float) Math.PI;
+        return ((d % 360f) + 540f) % 360f - 180f;
+    }
+
     /** Wheel byte reached the runner (@xx position, lift or placement pulse). */
     void noteWheelTraffic(long now) {
         lastWheelTrafficMs = now;
@@ -109,7 +146,7 @@ final class VpodWheelInput {
         return pulseRequested;
     }
 
-    /** Inside the window after a liftoff: a re-placed finger continues the wheel. */
+    /** Inside the window after a liftoff: a re-placed finger lands relative to it. */
     boolean inRepositionWindow(long now) {
         return liftedAtMs != 0 && now - liftedAtMs < REPOSITION_WINDOW_MS;
     }

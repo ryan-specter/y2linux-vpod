@@ -91,10 +91,10 @@ public class VpodView extends View {
     private float wheelCx, wheelCy, wheelR, selectR;
 
     // Subtle offset cue for wheel gestures that start off the drawn Click Wheel.
+    // The cue is anchored at a fresh placement and stays put through a
+    // re-placement inside the reposition window; its ring and dot alphas come
+    // from the VpodWheelInput staged lifecycle.
     private float cueCx, cueCy, cueR;
-    private float cueDotAngle;
-    private float cueAlpha = 0f;
-    private long cueHideAt = 0;
 
     // Display-only mode (square/compact hosts): the wheel state survives a liftoff
     // for a reposition window and the placement indicator is fixed, not
@@ -107,6 +107,13 @@ public class VpodView extends View {
     // this remembered wheel instead of resetting (NaN = gesture never turned).
     private float restCx, restCy;
     private float restAngle = Float.NaN;
+    // Fresh placement after the reposition window closed: the first angle
+    // reading aligns the virtual finger with this new touch's own position.
+    private boolean freshWheel;
+    // True while the active gesture is the off-wheel free scroll (any layout:
+    // display-only wheel, the portrait fascia's screen area, a 240p panel) —
+    // it drives the model instead of the raw fascia-wheel phase.
+    private boolean freeScroll;
 
     // Active touch/scroll state (supports both on-screen Click Wheel and Titan 2 Scroll-and-Click).
     private boolean wheelTracking;
@@ -528,18 +535,18 @@ public class VpodView extends View {
      * finger never obscures it and it never clutters the Classic screen.
      */
     private void drawSubtleOffsetCue(Canvas canvas) {
-        if (cueAlpha <= 0.01f || cueR <= 0f) return;
-        drawWheelCue(canvas, cueCx, cueCy, cueR, cueDotAngle, cueAlpha);
-
+        // The free scroll's ring-and-dot cue is driven by the remembered-wheel
+        // model's staged lifecycle: full while placed (fading in with the
+        // entrance ramp), hold, ghost dot through the reposition window, then
+        // the ring alone fading out after more idle time.
         long now = SystemClock.uptimeMillis();
-        if (!wheelTracking) {
-            if (now >= cueHideAt) {
-                cueAlpha = 0f;
-            } else {
-                cueAlpha = Math.max(0f, Math.min(1f, (cueHideAt - now) / 2400f));
-                postInvalidateDelayed(32);
-            }
-        }
+        float ringA = wheel.ringAlpha(now);
+        float dotA = wheel.dotAlpha(now);
+        if (cueR <= 0f || (ringA <= 0.01f && dotA <= 0.01f)) return;
+        drawWheelCue(canvas, cueCx, cueCy, cueR, (float) Math.toRadians(wheel.phaseDeg()), ringA, dotA);
+
+        long delay = wheel.alphaRedrawDelayMs(now);
+        if (delay != Long.MAX_VALUE) postInvalidateDelayed(delay == 0 ? 32 : delay);
     }
 
     /**
@@ -631,7 +638,7 @@ public class VpodView extends View {
     }
 
     private void emitPhaseWheelPos() {
-        float phaseDeg = displayOnly ? wheel.phaseDeg() : virtualPhaseDeg;
+        float phaseDeg = freeScroll ? wheel.phaseDeg() : virtualPhaseDeg;
         int pos = Math.round(phaseDeg / 3f) % 120;
         if (pos < 0) pos += 120;
         if (pos != lastSentWheelPos) {
@@ -758,8 +765,7 @@ public class VpodView extends View {
         if (holdOn && wheelTracking) {
             MainActivity.nativeWheelLift();
             wheelTracking = false;
-            cueAlpha = 0f;
-            wheel.forceRest();
+            wheel.forceRest(); // the staged cue settles away at once
         }
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         invalidate();
@@ -802,6 +808,9 @@ public class VpodView extends View {
                         fasciaPressSector = sec;
                         ringSector = sec;
                         postDelayed(ringHold, 300);
+                        // On the drawn wheel the placement is intrinsic; the
+                        // remembered-wheel model is not in charge here.
+                        freeScroll = false;
                         gestureOnFasciaWheel = true;
                         wheelTracking = true;
                         dynCx = wheelCx;
@@ -816,44 +825,52 @@ public class VpodView extends View {
                     }
                 }
 
-                // Compact / square screens (Titan 2 / Scroll-and-Click) or screen-area touch:
-                // Start adaptive dynamic-center circular wheel gesture anywhere on screen.
+                // Compact / square screens (Titan 2 / Scroll-and-Click), the
+                // portrait fascia's screen area, or a 240p panel: a circular
+                // gesture anywhere off the drawn wheel is the free scroll, and
+                // it carries the remembered-wheel model wherever the layout.
                 gestureOnFasciaWheel = false;
+                freeScroll = true;
                 wheelTracking = true;
                 dynCx = x;
                 dynCy = y;
                 lastSentWheelPos = -1;
                 long nowMs = SystemClock.uptimeMillis();
-                if (displayOnly) {
-                    wheel.onTouchDown(nowMs);
-                    if (wheel.inRepositionWindow(nowMs)) {
-                        // Re-place inside the window: the finger lands where it
-                        // sits on the remembered wheel — its angle around the
-                        // last gesture's centre, relative to the angle the
-                        // finger left at, applied to the held phase (a touch
-                        // placed left of a Next-position finger, along the
-                        // horizontal through the centre, lands at Prev). Never
-                        // an arbitrary reset.
-                        if (!Float.isNaN(restAngle)) {
-                            float rdx = x - restCx;
-                            float rdy = y - restCy;
-                            if ((float) Math.hypot(rdx, rdy) >= dp(5)) {
-                                float ra = (float) Math.atan2(rdx, -rdy); // 0 = top, +CW
-                                wheel.land(norm(ra - restAngle) * 180f / (float) Math.PI);
-                            }
-                        }
-                        emitPhaseWheelPos(); // registers the re-touch at the landed position
-                    } else if (wheel.pulseRequested()) {
+                boolean reposition = wheel.inRepositionWindow(nowMs);
+                if (!reposition) {
+                    // Past the window the state is idle: drop the stale lift
+                    // geometry so this placement starts fresh, not from the
+                    // old phase.
+                    wheel.resetFromIdle();
+                    restAngle = Float.NaN;
+                }
+                wheel.onTouchDown(nowMs);
+                if (reposition) {
+                    // Re-place inside the window: the finger lands where it
+                    // sits on the remembered wheel — its angle around the
+                    // last gesture's centre, relative to the angle the
+                    // finger left at, applied to the held phase (a touch
+                    // placed left of a Next-position finger, along the
+                    // horizontal through the centre, lands at Prev). Never
+                    // an arbitrary reset. The cue stays anchored where the
+                    // finger lifted: the ghost dot on it is what the next
+                    // placement lands relative to.
+                    freshWheel = false;
+                    if (!Float.isNaN(restAngle)) {
+                        float delta = VpodWheelInput.landDelta(x, y, restCx, restCy, restAngle, dp(5));
+                        if (delta != 0f) wheel.land(delta);
+                    }
+                    emitPhaseWheelPos(); // registers the re-touch at the landed position
+                } else {
+                    freshWheel = true;
+                    updateOffsetCuePosition(x, y);
+                    if (wheel.pulseRequested()) {
                         // The runners' rest-and-lift touch byte: mere finger presence
-                        // reaches the guest, like the capacitive wheel answering
+                        // reaches the guest, like the fascia wheel answering
                         // without movement.
                         MainActivity.nativeSendKey('T');
                         wheel.noteWheelTraffic(nowMs);
                     }
-                } else {
-                    updateOffsetCuePosition(x, y);
-                    cueAlpha = 1f;
-                    cueHideAt = nowMs + 2400;
                 }
                 postDelayed(longTouch, 500);
                 invalidate();
@@ -907,25 +924,31 @@ public class VpodView extends View {
                     if (!hasAngle) {
                         lastAngle = a;
                         hasAngle = true;
-                        if (!displayOnly) {
-                            cueDotAngle = a;
-                            if (lastSentWheelPos < 0) {
-                                virtualPhaseDeg = (float) (a * 180.0 / Math.PI);
-                                emitPhaseWheelPos();
+                        if (freeScroll) {
+                            if (freshWheel) {
+                                // Fresh placement after the window closed: align the
+                                // virtual finger with this touch's absolute angle
+                                // around its own new gesture centre.
+                                freshWheel = false;
+                                wheel.freshPlace((float) (a * 180.0 / Math.PI));
                             }
+                            // A re-placed finger already landed at touch-down;
+                            // emitPhaseWheelPos dedupes, so this is a no-op then.
+                            emitPhaseWheelPos();
+                        } else if (lastSentWheelPos < 0) {
+                            virtualPhaseDeg = (float) (a * 180.0 / Math.PI);
+                            emitPhaseWheelPos();
                         }
-                        // Display-only: the first reading only fixes the delta
-                        // reference; the virtual finger keeps its position across
-                        // liftoff (VpodWheelInput), so a re-placed finger continues
-                        // from where the last touch ended instead of resetting.
+                        // Inside the reposition window: the landing already set
+                        // the phase at touch-down; this first reading only fixes
+                        // the delta reference.
                     } else {
                         float delta = norm(a - lastAngle);
                         lastAngle = a;
-                        if (!displayOnly) cueDotAngle = a;
                         float deltaDeg = delta * 180f / (float) Math.PI;
                         if (Math.abs(deltaDeg) > 0.4f) {
                             dragged = true;
-                            if (displayOnly) {
+                            if (freeScroll) {
                                 wheel.addTurn(deltaDeg, SystemClock.uptimeMillis());
                             } else {
                                 virtualPhaseDeg += deltaDeg;
@@ -962,7 +985,7 @@ public class VpodView extends View {
                     }
                     wheelTracking = false;
                     scrollAccum = 0f;
-                    if (displayOnly) {
+                    if (freeScroll) {
                         // Remember the gesture's wheel geometry so a re-placed
                         // finger lands relative to where the last touch ended.
                         restCx = dynCx;
@@ -970,6 +993,7 @@ public class VpodView extends View {
                         restAngle = hasAngle ? lastAngle : Float.NaN;
                         wheel.onTouchUp(upMs);
                     }
+                    freeScroll = false;
 
                     if (isUp && !holdOn && !wasHeld) {
                         if (gestureOnFasciaWheel && !dragged && fasciaPressSector >= 1 && fasciaPressSector <= 4) {
@@ -980,9 +1004,6 @@ public class VpodView extends View {
                         }
                     }
                     fasciaPressSector = 0;
-                    if (!displayOnly) {
-                        cueHideAt = upMs + 2400;
-                    }
                     invalidate();
                     return true;
                 }

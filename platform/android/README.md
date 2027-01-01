@@ -23,6 +23,9 @@ canonical cache Rockbox/RockPod binaries
 when present. It contains:
 - `lib/arm64-v8a/libvpodrunner.so` (ARM64 JIT with interpreter fallback)
 - `lib/armeabi-v7a/libvpodrunner.so` (`-DVPOD_HOST_INTERP` W^X-safe interpreter)
+- `lib/<abi>/libvpodassemble.so` (portable `reprise-assemble.c`, used by the on-phone RepriseOS update)
+- `assets/extensions/play-launcher.rvx` (vPod Play's launch helper; inert in a full vPod)
+- the bundled RepriseOS/Classic OS bodies, extensions, Rockbox/RockPod and Classic resource image in the Direct build; Store builds carry only `store.flavour`, the empty retired list and the open-source Play launcher.
 
 Asset staging happens under `.build/assets` from tracked
 `firmware/guest/classic-2.0.5` files and the documented canonical caches
@@ -62,10 +65,78 @@ homebrew), and **Extensions**. Choosing an item installs it after its required
 extensions, or removes it when it is installed. Click-wheel and homebrew zips
 land under `Reprise/Games/<id>` or `Reprise/Apps/<id>`; click-wheel manifests
 are cleaned (no `Digest2`, DRM and Verify cleared) and `.sinf`/`.p7b` files are
-dropped, the same as the Y2 and macOS installer. Downloads and removals wait in
-the hidden `.vpod/pending` folder, because the guest owns the drive while it
+dropped, the same as the Y2 and macOS installer. **Games** also has **Install
+from File…**: pick a local unencrypted zip or `.ipg` bundle (a RepriseOS
+homebrew package or a click-wheel bundle with no `.sinf` and DRM off); it is
+checked the way the RepriseOS installer accepts a package before anything is
+staged. Y2-only and host-provided extensions (Wi-Fi, Bluetooth, radio, TV-out,
+YouTube Music, power off, RepriseOS update, ExtDiag, Get More, USB debug, iAP
+auth, battery percentage) are hidden on this host. Downloads and removals wait
+in the hidden `.vpod/pending` folder, because the guest owns the drive while it
 runs. They take effect at the next start. Choosing a system or mode restarts
 vPod. Holding Select opens the guest's context menus.
+
+**Install Game Zip…** is also a direct Controls item, matching the desktop
+manual install: it opens the same local file picker for a zip or `.ipg` game
+bundle without loading the online catalog, so it works offline. In Store builds
+(`VPOD_STORE_BUILD=1`, packed `store.flavour` marker) the online **Get More…**
+entry is hidden while **Install Game Zip…** stays, as is **Update RepriseOS
+extensions…**, which stages every installed extension whose catalog copy is
+newer in one go and offers the restart. Catalog rows show **[Update
+available]** when the drive holds an older copy than the catalog — a
+different extension checksum or a game/app Manifest.plist `Version` that
+differs, the same rule the desktop installer applies — and choosing such a
+row updates instead of removing. **Import Music Files…** picks songs and
+videos directly and stages them the way **Import Music Folder** does.
+
+**Calendars:** Controls has **Sync Phone Calendar** and **Import Calendar
+(.ics)…**. Sync requests the runtime `READ_CALENDAR` permission, reads
+`CalendarContract.Instances` from the last year through the next two years (up
+to 5000, recurring occurrences expanded) and stages `Calendars/vPod.ics`.
+Import picks a local `.ics` through the Storage Access Framework, validates it
+and stages it under its own sanitized `.ics` name. `VpodIcs.java` mirrors the
+shared `firmware/poc/vpod-calendar.c` rules (8 MiB limit, text check,
+`VCALENDAR` with a `VEVENT`/`VTODO`, 74-octet UTF-8 folding, safe names).
+Staged calendars wait in `.vpod/pending/Calendars` while the guest runs and
+`DriveSetup.applyCalendars` moves them into `<drive>/Calendars` at the next
+start; the app then offers **Restart now**. The guest's iPod Classic Calendars
+app reads `Calendars/*.ics` (see `docs/CALENDARS.md`). `test-ics.sh` and
+`test-drive-setup.sh` cover validation, names and staging.
+
+## vPod Play and self-update
+
+**vPod Play** is available from Controls → **vPod Play — Games**. It is an
+overlay shelf over the same guest and drive: each game under `Reprise/Games`
+shows its artwork (`iTunesArtwork`), name, version, publisher and release date
+from `Manifest.plist`/`iTunesMetaData`, plus a short description. Tapping a
+game stages `Reprise/Data/Extensions/play-launcher/request`, restores the
+guest to it through the bundled `play-launcher.rvx`, and restarts vPod.
+**Add More** opens the combined RepriseOS + click-wheel games list (install,
+update, or play an installed game), and **Install Game Zip…** installs a local
+zip/`.ipg` offline. Store builds keep the shelf and local zip install but hide
+online catalog downloads. The shelf does not yet return to the cards
+automatically when a game exits; reopen Controls → vPod Play.
+
+**Update RepriseOS & Extensions…** (Direct build only) checks
+`https://github.com/RepriseOS/repriseos/releases/latest`, downloads
+`repriseos-classic.zip` and `SHA256SUMS`, verifies every content-addressed blob,
+and builds the release OS body on the phone with `libvpodassemble.so` from the
+release OS recipe and the bundled `osos.bin`. A new body is verified and saved
+as the user firmware (`reprise.bin`, with `reprise.bin.bak`), so it takes
+priority over the next APK's bundled seed. The release tag is staged as
+`Reprise/reprise-version`. Installed extensions are updated from both the
+RepriseOS extension catalog and vPod's own `repriseOS-extensions/packages`
+catalog (the shared update rule). Everything waits in `.vpod/pending` and is
+offered as a restart. The upstream v0.5.5 release ships no `.rvx` set, so core
+extensions come from the catalogs; older releases' bundled `.rvx` set is
+handled too. Store builds keep online update off and use manual Developer zip
+imports.
+
+Build checks: `test-play.sh` covers shelf metadata and launch-request safety;
+`test-drive-setup.sh` covers the staged release marker; full `javac` and both
+ABI `build.sh` builds pass (Direct and Store). The shelf UI, the updater's
+network/assembly path and the play-launcher boot flow were not run on a
+physical phone or emulator in this pass.
 
 ## The guest selector
 
@@ -164,8 +235,9 @@ the runner's host power file (`PODIUM_POWER_JSON`, the contract in
 percentage, the bolt while charging and Charged at full. A device without a
 battery writes `has_battery:false`; `Battery passthrough` switched off in the
 Controls menu (default ON, persisted) writes `enabled:false`; both report
-100 % on battery with no bolt or Charged mark. Get More Extensions offers the
-catalog's Battery Percentage extension. `test-battery.sh` checks the mapping
+100 % on battery with no bolt or Charged mark. The battery percentage row
+is host-provided, so Get More hides the catalog's Battery Percentage extension
+(as macOS and Linux do). `test-battery.sh` checks the mapping
 on the build computer; the guest display is not yet observed on a physical
 phone or emulator.
 
