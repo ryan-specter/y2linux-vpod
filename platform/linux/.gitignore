@@ -1,3 +1,4 @@
 vpod-host
 vpod-runner
 podium-library
+*.tmp
