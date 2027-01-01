@@ -1,0 +1,5 @@
+9160397a0ee8b47061866887ebdab53755b0139a205c2edfb76571461ae3b53e  platform/ios/.build/host/test-ios-boot
+e17fe6af1c5ee1e092d3a1554810e3148f00d4a69741d5f7b6a12fcb8f8a6f5c  platform/ios/.build/host/runner.o
+660eb6ff5f498bb1a75e85f1f9921bf0c753525a8bca9b4fa47ed260e5ad0f1e  platform/ios/.build/firmware/osos.bin
+1a172158e6f0109c6bcec3f38c3121960438ec23a27e5f33d9d117b19540249b  platform/ios/.build/firmware/reprise.bin
+2c12956545f516f81d464f04d711e0eb223589b14df5c397a4f9cf070708beac  platform/ios/.build/firmware/rockbox.bin

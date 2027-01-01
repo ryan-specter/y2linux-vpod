@@ -1,0 +1,69 @@
+# VpodTouchWheel output fed to the in-process runner on macOS. Numbers are the y pixel of the highlighted row.
+# slow: 0.5 s per detent, fast +4: 0.2 s, fast -6 was 8 detents at 0.1 s, flick: 20 ms. combo: Menu+Select held 8 s.
+## rockbox.bin
+0.0 ev 5 44100
+first frame 0.10090303421020508
+0.5 ev 5 44100
+0.5 ev 5 44100
+start row 26
+stepped slow +3 [41, 56, 71] -> 71 clicks 1
+stepped slow -3 [56, 41, 26] -> 26 clicks 1
+stepped fast +4 [] -> 86 clicks 1
+stepped fast -6 [] -> 26 clicks 2
+relative slow +3 [41, 56, 71] -> 71 clicks 3
+relative slow -3 [56, 41, 26] -> 26 clicks 3
+relative fast +4 [] -> 86 clicks 4
+relative fast -6 [] -> 26 clicks 8
+one [41] -> 41 clicks 0
+back [26] -> 26 clicks 0
+select 26
+menu 26
+flick one [] -> 41 clicks 0
+flick back [] -> 26 clicks 0
+rel flick one [] -> 41 clicks 1
+rel flick back [] -> 26 clicks 1
+combo running 1
+stop 0
+## reprise.bin
+0.0 ev 5 44100
+first frame 12.249929904937744
+start row 22
+stepped slow +3 [45, 70, 95] -> 95 clicks 2
+stepped slow -3 [70, 45, 22] -> 22 clicks 2
+stepped fast +4 [] -> 144 clicks 2
+stepped fast -6 [] -> 22 clicks 5
+relative slow +3 [45, 70, 95] -> 95 clicks 3
+relative slow -3 [70, 22, 22] -> 22 clicks 3
+relative fast +4 [] -> 168 clicks 4
+relative fast -6 [] -> 22 clicks 8
+one [45] -> 45 clicks 0
+back [22] -> 22 clicks 0
+select 22
+menu 22
+flick one [] -> 45 clicks 0
+flick back [] -> 45 clicks 0
+rel flick one [] -> 70 clicks 1
+rel flick back [] -> 45 clicks 1
+combo running 1
+stop 0
+## reprise.bin raw @xx: flick DIR SECONDS_BEFORE_LIFT ROW; gap SECONDS ROW after 4 detents (120 = 4 rows)
+flick 1 0.0 22
+flick -1 0.0 22
+flick 1 0.0 22
+flick -1 0.0 22
+flick 1 0.005 45
+flick -1 0.005 45
+flick 1 0.005 45
+flick -1 0.005 45
+flick 1 0.02 45
+flick -1 0.02 22
+flick 1 0.02 45
+flick -1 0.02 45
+flick 1 0.05 45
+flick -1 0.05 22
+flick 1 0.05 45
+flick -1 0.05 22
+gap 0.1 95
+gap 0.15 168
+gap 0.25 144
+gap 0.35 120
