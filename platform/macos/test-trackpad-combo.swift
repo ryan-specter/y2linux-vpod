@@ -397,8 +397,8 @@ view.pointerActionHook = { pointerActions.append($0); return true }
 check(view.handleSharedGestureEvent(touches([(40, top, .began)])),
       "shared capture: trackpad gesture reaches the wheel")
 expect("@00", "shared capture: finger on the wheel starts the ring")
-check(view.pointerFrozenByTrackpad && pointerActions.contains(.associate(false)),
-      "shared capture: fingers on the trackpad freeze the pointer")
+check(view.pointerFrozenByTrackpad && !pointerActions.contains(.associate(false)),
+      "shared capture: trackpad fingers freeze the pointer without freezing an external mouse")
 view.handleSharedGestureEvent(touches([(40, NSPoint(x: 0.6, y: 0.66), .moved)]))
 let turned = takeAll()
 check(turned.hasPrefix("@") && turned.count > 1, "shared capture: circular drag turns the wheel")

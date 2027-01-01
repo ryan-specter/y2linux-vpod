@@ -17,7 +17,7 @@ cp "$here/test-trackpad-combo.swift" "$tmp/main.swift"
 swiftc -suppress-warnings -swift-version 5 \
     -framework Cocoa -framework CoreGraphics -framework ImageIO \
     -framework AudioToolbox -framework Accelerate -framework iTunesLibrary \
-    "$src/VpodPlay.swift" "$src/NowPlaying.swift" "$src/NowPlayingCenter.swift" "$src/AudioEngine.swift" "$src/BatteryPassthrough.swift" "$src/HostMicrophone.swift" "$src/RestartNotice.swift" "$src/RockboxForkGuard.swift" "$src/TapticClicker.swift" "$src/RunnerBridge.swift" "$src/Popovers.swift" \
+    "$src/VpodPlay.swift" "$src/GamingExtras.swift" "$src/NowPlaying.swift" "$src/NowPlayingCenter.swift" "$src/AudioEngine.swift" "$src/BatteryPassthrough.swift" "$src/HostMicrophone.swift" "$src/RestartNotice.swift" "$src/RockboxForkGuard.swift" "$src/TapticClicker.swift" "$src/RunnerBridge.swift" "$src/Popovers.swift" \
     "$src/TrackpadReservation.swift" "$src/VpodDirectTouchWheel.swift" "$src/SimulatorView.swift" \
     "$here/test-direct-touch-wheel.swift" "$tmp/main.swift" -o "$tmp/test"
 

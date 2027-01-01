@@ -42,7 +42,7 @@ src="$here/Sources/VpodMac"
 swiftc -suppress-warnings -swift-version 5 \
     -framework Cocoa -framework CoreGraphics -framework ImageIO \
     -framework AudioToolbox -framework Accelerate -framework iTunesLibrary \
-    "$src/VpodPlay.swift" "$src/NowPlaying.swift" "$src/NowPlayingCenter.swift" "$src/AudioEngine.swift" "$src/BatteryPassthrough.swift" "$src/HostMicrophone.swift" \
+    "$src/VpodPlay.swift" "$src/GamingExtras.swift" "$src/NowPlaying.swift" "$src/NowPlayingCenter.swift" "$src/AudioEngine.swift" "$src/BatteryPassthrough.swift" "$src/HostMicrophone.swift" \
     "$src/RestartNotice.swift" "$src/RockboxForkGuard.swift" "$src/TapticClicker.swift" "$src/RunnerBridge.swift" "$tmp/main.swift" -o "$tmp/test"
 
 VPOD_ROOT="$tmp" VPOD_DATA_DIR="$tmp/data" VPOD_DRIVE_MODE=folder \
