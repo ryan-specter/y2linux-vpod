@@ -218,6 +218,41 @@ matched on the API byte in the plugin header): stock 4.0 gets it (API 0x11);
 a fork whose plugins are another API does not, and the installer leaves the
 foreign plugin out rather than adding one that will not link.
 
+## The writable card folder drive (off by default)
+
+The runtime can serve a folder as a writable FAT32 disk and copy the guest's
+changes back into that folder. On the player `podium-emulator` does not use
+this unless it is started with `PODIUM_FOLDER_DRIVE=1`. When enabled, it does
+not hand the card root to the guest: it claims `<card>/.vpod-store/drive`
+through the store contract, so only vPod's marked folder is writable and the
+rest of the card stays as read-only media. A normal card has its shared
+partition mounted at `/media/sd` beside the vPod drive; enabling this mode
+still skips the drive preparation and USB export guard, so it stays off until
+it has passed real iTunes, Finder and USB sync tests on a player.
+
+The older folder disks (the Mac-format view above, `/data/podium/disk` and an
+explicit `PODIUM_DISK`) keep their 512-byte layout and the write overlay:
+the front end starts them with `VDISK_READONLY=1` and `VDISK_SECTOR_SIZE=512`.
+This has been checked on a computer only, not on a Y2.
+
+## A drive synced by a real computer
+
+When iTunes, Finder, Apple Devices or a libgpod-based program has synced the
+iPod volume, its `iPod_Control/iTunes/iTunesDB`, `Artwork/ArtworkDB` with its
+`.ithmb` pictures and `Device/{SysInfo,SysInfoExtended}` are the source of
+truth. vPod adopts them into `<location>/.vpod-store/drive` instead of
+generating a new library: `store_adopt_native` copies the native database,
+artwork, identity files and `Play Counts`; `podium-library` merges later
+imports into the native database and signs it with the drive's own FireWire
+GUID; `vdisk.c` serves the original media paths from the location (read-only)
+so the guest shows the same tracks, videos and covers as the hardware iPod.
+Files outside `.vpod-store` are never moved or modified.
+
+A freshly made vPod drive gets `Device/SysInfo`, `Device/SysInfoExtended` and
+`iTunes/iTunesPrefs` (with disk use enabled) before a computer sees it, so
+Finder, Music/iTunes, Apple Devices and libgpod accept it. Host regression
+coverage is `firmware/poc/tests/test-native-library.sh`.
+
 ## When the card is missing or pulled
 
 - **No usable drive at boot:** the guest does not start, and a page in the
