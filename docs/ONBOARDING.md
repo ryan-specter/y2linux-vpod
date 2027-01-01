@@ -87,21 +87,25 @@ stock-OS label (owner 11:02Z naming rule).
 
 | Platform | Welcome | Drive choice | Keep/fresh | Firmware step | Drive-loss recovery | State |
 | --- | --- | --- | --- | --- | --- | --- |
-| macOS (`vpod-port/platform/macos`) | first-run sheet opens straight at drive choice; welcome line folded into the drive sheet | sheet + picker | sheet + Drive popover | System popover (not part of onboarding yet) | NEW: startup check + vanish watcher, stop notice, recovery sheet | recovery built; firmware-in-onboarding pending |
-| Windows (`wt-windows`) | — | Storage Location… dialog | Start-fresh confirm | System menu rows | NEW: missing-location dialog at boot | built, not verified on a PC |
-| Linux / Alpine ARMv7 | Quick Menu STORAGE row (card/menu) | row cycles app folder → mounts → chooser | no erase path | row | NEW: gone-location row label + hint | built; alpine self-tests pass |
-| Android (`wt-android`) | first-run dialog | Pick a folder or card… (SAF) | keep-or-fresh question | system rows | NEW: gone-location re-pick queued on boot | built, not run on a device |
-| iOS (`wt-ios`) | first-run alert | sandbox Documents/Drive | keep-or-fresh alert | system rows | NEW: recreated + told when the drive was deleted in Files | built, not run in a simulator |
+| macOS (`vpod-port/platform/macos`) | first-run sheet opens straight at drive choice; welcome line folded into the drive sheet | sheet + picker | sheet + Drive popover | System popover (not part of onboarding yet) | startup check + 2 s vanish watcher, clean stop via `drive-removed` notices, recovery sheet (re-pick / default / not now), boot-failure on an unreadable store gets the same sheet | verified: test-drive-recovery.sh + live force-eject with capture |
+| Windows (`wt-windows`) | — | Storage Location… dialog | Start-fresh confirm | System menu rows | missing-location dialog at boot + 2 s watcher that stops the guest and offers the same dialog mid-run | built (cross-compiled), not verified on a PC |
+| Linux / Alpine ARMv7 | Quick Menu STORAGE row (card/menu) | row cycles app folder → mounts → chooser | no erase path | row | STORAGE row shows NOT FOUND when the saved claim fails (re-judged every boot), fallback explained on stderr, 2 s watcher stops the guest with a bounded stop and the spec's two lines | test-storage.sh 2e/2f pass on both worktrees; self-tests pass |
+| Android (`wt-android`) | first-run dialog | Pick a folder or card… (SAF) | keep-or-fresh question | system rows | claim-reason classifier (OK/MISSING/FOREIGN/OTHER); a saved-missing place queues the re-pick dialog on next boot (boot continues on the app folder) | DriveSetupTest passes incl. classifier; not run on a device |
+| iOS (`wt-ios`) | first-run alert | sandbox Documents/Drive | keep-or-fresh alert | system rows | drive deleted in Files: recreated + one alert at launch (never on a fresh install); deleted mid-run: guest stopped the normal way, folder recreated, one alert | test-storage.sh passes the delete/recreate sequence; not run in a simulator |
 | Y2 / Y1 (Iridium, Alpine host, single-firmware RepriseOS/Rockbox and Y2Reborn apps) | first-boot card setup | whole-card split, folder or card; chosen place is the drive with `.vpod-store` metadata | explicit erase pages | firmware page | — | shipped on Iridium; Y2Reborn single-firmware apps are a priority alongside Iridium |
 | Wi-Fi / Bluetooth steps | — | — | — | — | Y2/Y1 onboarding only | per §1 step 4; never on computers |
 
 ## 5. Not verified, and next
 
 - The macOS recovery sheet and vanish watcher are verified by
-  `platform/macos/test-drive-recovery.sh` (logic, no guest) and the eject
-  run recorded in the journal; the sheets are captured but not clicked by a
-  human yet.
-- Android/iOS flows are built against the spec but have not run on a device
-  or simulator on this Mac.
+  `platform/macos/test-drive-recovery.sh` and a live force-eject of a real
+  sparse volume (clean stop within ~5 s, sheet captured in the VPOD-30
+  renders); nobody has clicked the sheet by hand yet.
+- Windows is cross-compiled clean (`-Wall -Wextra -Werror`) but has not run
+  on a PC; its dialog copy and timer path are compile-verified only.
+- Android flows have not run on a device; iOS has not run in a simulator
+  (the iPhone 11 simulator is too slow on this Mac, per the crew rules).
+- Android mid-run removal (a StorageManager eject listener) is a handoff
+  item: today Android recovers at the next boot, not mid-run.
 - The Y2/Y1 Wi-Fi/BT onboarding steps are named here but owned by the
   Iridium lanes; this page only pins where they are allowed to appear.

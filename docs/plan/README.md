@@ -162,6 +162,8 @@ ledger with a date and an evidence path (`00-mental-model.md` §10).
 | `04-retail-and-reprise-internals.md` | Retail 2.0.5 and RepriseOS, with addresses |
 | `05-sync-and-library.md` | iTunes/Finder sync, databases, hashing, the arbiter |
 | `06-reference-implementations.md` | What the other iPod projects prove and what may be reused |
+| `ipod-emulators-analysis.md` | Every emulator on the wiki list: status, licence, generation, approach, gap-fill plan |
+| `fliwheel-analysis.md` | Fliwheel v1.4.0 deep-dive: CPU machines, interface, metadata, plan delta to surpass it |
 | `07-validation-lab.md` | The camera/mic/USB test ladder and evidence format |
 | `08-agent-protocol.md` | Binding rules for every agent and tool |
 | `09-device-map.md` | Every window, interrupt, DMA channel and contract the HAL owes |

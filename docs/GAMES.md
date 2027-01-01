@@ -199,6 +199,36 @@ the source is a volume backup. A source with no game bundle is refused before
 the image is allocated, so a typo cannot produce a disk with an empty library.
 The auth file is copied byte for byte and never read.
 
+### Preinstalled RepriseOS homebrew games
+
+Every vPod and vPod Play build is ready to play on first launch: it preinstalls
+the free RepriseOS homebrew set from `games/reprise` — 2048, Bounce, Dice, Doom,
+Gravity Defied, Invadrox and Spacerocks — under `/Reprise/Games` (apps such as
+Dice under `/Reprise/Apps`), where the RepriseOS Homebrew extension lists them
+under Extras > Games.
+
+`tools/games-preinstall` is the shared staging step; `docs/BUNDLING.md` has the
+policy. A build stages the set into `games-reprise/` in its artifact and the
+host's drive helper installs those packages the first time a guest drive is
+prepared, leaving any newer copy the owner installed alone:
+
+```sh
+tools/games-preinstall --variant direct --out games-reprise   # direct/sideload
+tools/games-preinstall --variant store  --out games-reprise   # store variants
+```
+
+A **store** build (App Store, Play Store) presents the Doom package as
+**Freedoom** — the package ships Freedoom, never the commercial WAD — so its
+archive is `freedoom.zip` with the manifest `Name` rewritten to Freedoom, and
+its homebrew catalogue names it Freedoom too. A store build never exposes or
+preinstalls an Apple-owned click-wheel title: `tools/games-preinstall
+--purge-apple DRIVE` removes Vortex, iPod Quiz, Klondike, iQuiz, Reversi,
+Chinese Checkers and Texas Hold'em from a store drive, and the drive helper
+runs that purge.
+
+The Classic firmware's own default games (iPod Quiz, Klondike, Vortex) stay on
+every self-installed build.
+
 ## 4. What runs today, and what does not
 
 | Part | State |

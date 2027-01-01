@@ -12,6 +12,11 @@ shared contract written in `firmware/runner/vpod-store.h` (`store_claim`,
 (`vpod-drive-ctl`), the Y2Reborn SDK launcher, and the Android and iOS hosts
 share it. Older `<location>/.vpod-store/drive` installs stay supported.
 
+Revision 3 adds two owner requirements of 2026-12-31 11:58Z: a volume root is
+never erased or reset (§1.1), and Add To Library exists on every front-end
+(§6). The macOS implementation of both is built and shell-verified; the other
+hosts follow the same rule and wording (handoff notes in §6.4).
+
 ## 1. The one model
 
 The user chooses where vPod keeps its drive, once, in ordinary words:
@@ -57,6 +62,33 @@ The user chooses where vPod keeps its drive, once, in ordinary words:
 6. **iOS keeps everything in the app sandbox.** Its Documents/Drive is the
    platform's answer to "where should the drive live"; the shared store
    contract, metadata layout and fresh-start wording are identical otherwise.
+
+### 1.1 A volume root is never erased (owner 2026-12-31 11:58Z)
+
+Erase/Reset (Start Fresh and every equivalent) applies **only** to vPod's own
+place: the app-owned drive folder, a chosen drive folder's own files, or a
+legacy marked `.vpod-store/drive`. Where vPod is the device's main interface
+(vPod on Iridium on Y1/Y2 hardware) the card-format authority stays as shipped;
+the Reborn APP variant is not a main interface and gets the general-platform
+protections.
+
+- **A drive root can never be a fresh-start target.** When the erase target
+  resolves to the root of a mounted volume, vPod refuses with a sentence that
+  names the rule and points at a vPod folder ("Make One for Me"). macOS
+  enforces this in `vpod-drive-ctl fresh` (a st_dev mount-boundary check, so a
+  nested mounted volume inside a store is refused too) and again in the Drive
+  popover, which disables Start Fresh and says why.
+- **Erasing folder contents is allowed, with the stakes spelled out.** The
+  double confirmation keeps its copy, and when the chosen place is the host's
+  own Music library the confirmation adds the exact sentence:
+  "This folder is your Mac's Music library — vPod will delete what it placed
+  there and reset its database, not your files." (per-platform voice in each
+  host's strings file).
+- **Steering copy.** Wherever a drive place is surfaced, the recommendation is
+  vPod's own folder (Application Support on macOS, the app's own folder on
+  Windows), and a whole external volume earns one more line: vPod keeps its
+  files in a `.vpod-store` folder there and never erases the card or device.
+  A real iPod Classic chosen as the drive is the case to steer away from.
 
 ## 2. The shared wording
 
@@ -140,3 +172,63 @@ host filesystem's limits become these, and only these:
   simulators on this Mac).
 - Windows, Linux, Alpine and the Y2Linux/Y2Reborn host UI: shared store
   contract and host wording are being synced; on-device/VM runs are not done.
+
+## 6. Add To Library (owner 2026-12-31 11:58Z)
+
+Every front-end can import music from outside the vPod drive by copying it in
+the way iPod/iTunes expects it placed, and every drive picker offers
+"Make One for Me" (a new dedicated folder — "vPod Music" in Documents, or the
+host's equivalent) so nobody has to pick a system folder.
+
+### 6.1 The shared flow
+
+1. Pick files or folders (or a USB-transfer drop on phones/tablets).
+2. Copy — never move — each media file into the drive the iTunes way:
+   `iPod_Control/Music/F<bucket>/VP<hash>.<ext>` (the F00..F49 layout
+   `podium-library` writes), lower-case ending included.
+3. Rebuild or merge the signed iTunesDB with the guest stopped, under the
+   restart-notice contract (`docs/GUEST-RESTART-NOTICES.md`, kind
+   `library-sync`: announce before, "Library synced — vPod restarted." after).
+4. **Artwork travels with the import** (owner 2026-12-31 16:40Z): a cover
+   inside the song (ID3 `APIC`/`PIC`, MP4 `covr`) is extracted and written to
+   `iPod_Control/Artwork` so Cover Flow and album covers keep working. The
+   artwork database is **append-only**: existing pictures keep their ids and
+   bytes, song records that already carry artwork are left alone, and a
+   damaged or foreign-format ArtworkDB is never rewritten. `podium-library`
+   does this on every ingest path;
+   `firmware/poc/tests/test-library-covers.sh` proves a computer-written
+   library's records and pictures stay byte-identical.
+5. The originals stay where the user picked them.
+
+### 6.2 Where it lives per platform
+
+| Platform | Entry point | State |
+| --- | --- | --- |
+| macOS | Device menu "Add To Library…" (⌘L) + Drive popover button; files/folders panel; `vpod-drive-ctl sync --filelist` underneath | Built 2026-12-31/2027-01-01; shell-verified (test-drive-safety.sh Add To Library section); UI captures pending |
+| Windows | Settings row + file picker, `Make One for Me` in the drive picker; same `podium-library` conventions | Handoff (VPOD-22's lane holds the Windows picker) |
+| Linux / Alpine | Host menu row + `--add` file list on the library helper; `Make One for Me` in the storage menu | Handoff |
+| Android | SAF import (files/folders → staged copy → `DriveSetup.applyImports` moves them into the drive's Music folder), row in the Controls menu; the imported folder path is the drive folder, visible via the host's USB sharing | Import flow exists (built); a labelled "Add To Library" entry + artwork verify = handoff |
+| iOS | Files-app import into the sandbox drive (imports staged until the guest stops); the Documents/Drive path is user-visible in Files | Import flow exists (built, not run); a labelled entry = handoff |
+| Y2 / Iridium (device main interface) | Add To Library in Iridium's menus reads from the card and copies into the iPod drive; only the microSD or a folder within it may be selected | Documented row; Iridium menu work is the device lane's |
+| Y2Reborn SDK / Reborn APP variant | Same general-platform flow; the launcher's `--import-media` path; the APP variant is NOT a main interface, so it gets the §1.1 protections | Documented row |
+
+### 6.3 Show the vPod folder (owner 2026-12-31 15:33Z)
+
+Wherever the vPod folder is surfaced, a "Show vPod folder in Finder / Explorer
+/ file manager" affordance opens it (macOS Drive popover: "Show vPod Folder").
+The recommendation copy points at vPod's own folder by default and at a
+dedicated folder over a real iPod's disk.
+
+### 6.4 Handoff notes for the mobile and desktop hosts
+
+- The exact strings to reuse live in the macOS pass (`RestartNotice.swift`
+  copy stays in its table; the Add To Library picker message is "vPod copies
+  the songs into iPod_Control/Music the iTunes way and rebuilds the
+  library."; the done line is the `library-sync` done notice).
+- Android/iOS: keep imports staged while the guest runs and apply them with
+  the guest stopped (both hosts already do), then fire the `library-sync`
+  notices. Verify artwork reaches the guest once the store-aware runner sync
+  lands on those branches (§5).
+- Windows/Linux: the fresh-start verb does not exist there by design (erase
+  is an explicit setup choice); when a picker lands, keep §1.1's root guard
+  in the same change.
