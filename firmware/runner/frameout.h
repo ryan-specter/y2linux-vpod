@@ -25,7 +25,7 @@ void frameout_poll(void);
  * "IPE1", kind as 16 bit, value as 32 bit at offset 8). It goes after the
  * frame that is in the pipe. Without a reader it is dropped. */
 #define FRAMEOUT_EVENT_MAGIC 0x31455049u    /* "IPE1" */
-#define FRAMEOUT_EVENT_CLICK 1              /* value: the click length in us */
+#define FRAMEOUT_EVENT_CLICK 1              /* value: piezo pitch Hz << 16 | duration ms (0 = unknown) */
 #define FRAMEOUT_EVENT_VOLUME 2             /* value: left | right << 16, attenuation in cB, 0xffff = mute */
 #define FRAMEOUT_EVENT_BACKLIGHT 3          /* value: 0 = dark, 1-32 = the brightness level */
 #define FRAMEOUT_EVENT_RADIO 4              /* value: the radio menu page the guest asked for (pv call 0x100) */

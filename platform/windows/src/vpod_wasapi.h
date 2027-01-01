@@ -15,6 +15,7 @@ typedef struct VpodWasapi VpodWasapi;
 VpodWasapi *vpod_wasapi_open(uint32_t sample_rate_hz);
 void        vpod_wasapi_set_rate(VpodWasapi *ctx, uint32_t sample_rate_hz);
 void        vpod_wasapi_set_volume(VpodWasapi *ctx, uint32_t packed_cb);
+void        vpod_wasapi_set_host_volume(VpodWasapi *ctx, float gain);
 void        vpod_wasapi_write(VpodWasapi *ctx, const int16_t *stereo_pcm, uint32_t frames);
 void        vpod_wasapi_close(VpodWasapi *ctx);
 

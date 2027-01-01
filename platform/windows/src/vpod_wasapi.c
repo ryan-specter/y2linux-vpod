@@ -30,6 +30,7 @@ struct VpodWasapi {
     uint32_t             pending_rate_hz;
     uint32_t             buf_frames;
     float                gain;
+    float                host_gain;
     CRITICAL_SECTION     lock;
     int16_t              ring[RING_FRAMES * 2u];
     uint32_t             rpos;
@@ -113,7 +114,7 @@ static DWORD WINAPI audio_thread_proc(LPVOID arg) {
             EnterCriticalSection(&ctx->lock);
             uint32_t used = ring_used(ctx);
             uint32_t copy = avail < used ? avail : used;
-            float gain = ctx->gain;
+            float gain = ctx->gain * ctx->host_gain;
             for (uint32_t i = 0; i < copy; i++) {
                 uint32_t idx = ((ctx->rpos + i) % RING_FRAMES) * 2u;
                 int32_t l = (int32_t)((float)ctx->ring[idx] * gain);
@@ -146,6 +147,7 @@ VpodWasapi *vpod_wasapi_open(uint32_t sample_rate_hz) {
     if (!ctx) return NULL;
     ctx->rate_hz = (sample_rate_hz >= 8000u && sample_rate_hz <= 96000u) ? sample_rate_hz : 44100u;
     ctx->gain = 1.0f;
+    ctx->host_gain = 1.0f;
     InitializeCriticalSection(&ctx->lock);
     ctx->stop_evt = CreateEventA(NULL, TRUE, FALSE, NULL);
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
@@ -175,6 +177,13 @@ void vpod_wasapi_set_volume(VpodWasapi *ctx, uint32_t packed_cb) {
         float db = -((float)left_cb / 10.0f);
         ctx->gain = powf(10.0f, db / 20.0f);
     }
+}
+
+void vpod_wasapi_set_host_volume(VpodWasapi *ctx, float gain) {
+    if (!ctx) return;
+    if (gain < 0.0f) gain = 0.0f;
+    if (gain > 1.0f) gain = 1.0f;
+    ctx->host_gain = gain;
 }
 
 void vpod_wasapi_write(VpodWasapi *ctx, const int16_t *stereo_pcm, uint32_t frames) {
@@ -210,6 +219,7 @@ struct VpodWasapi { uint32_t rate_hz; };
 VpodWasapi *vpod_wasapi_open(uint32_t rate) { (void)rate; return NULL; }
 void vpod_wasapi_set_rate(VpodWasapi *ctx, uint32_t rate) { (void)ctx; (void)rate; }
 void vpod_wasapi_set_volume(VpodWasapi *ctx, uint32_t cb) { (void)ctx; (void)cb; }
+void vpod_wasapi_set_host_volume(VpodWasapi *ctx, float gain) { (void)ctx; (void)gain; }
 void vpod_wasapi_write(VpodWasapi *ctx, const int16_t *p, uint32_t n) { (void)ctx; (void)p; (void)n; }
 void vpod_wasapi_close(VpodWasapi *ctx) { (void)ctx; }
 

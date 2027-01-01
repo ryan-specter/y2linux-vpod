@@ -1,0 +1,101 @@
+/* Portable host input and toolbar logic for the vPod Windows host.
+ *
+ * Trackpad Wheel Mode and the opt-in Mouse Lock drive a virtual click wheel
+ * with the same mapping as the macOS host: 96 counts per turn (3.75 degrees
+ * each) mapped onto the runner's 0..119 absolute touch positions. The pure
+ * functions here are unit-tested by test-input.c on any host. */
+#ifndef VPOD_INPUT_H
+#define VPOD_INPUT_H
+
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum {
+    VPOD_ACT_NONE = 0,
+    VPOD_ACT_TOUCH_POS,   /* value: wire position 0..119 -> "@xx" */
+    VPOD_ACT_TOUCH_LIFT,  /* "&" */
+    VPOD_ACT_SELECT,      /* "\n" then release byte 0 */
+    VPOD_ACT_SECTOR       /* value 1..4: Menu / Next / Play / Prev press+release */
+};
+
+typedef struct {
+    int kind;
+    int value;
+} VpodInputAction;
+
+typedef struct {
+    int    active;
+    int    ring_active;
+    int    moved;
+    int    on_center;
+    int    sector;
+    int    raw96;
+    double last_angle;
+    double accum;
+    double vx, vy;
+    int    click_on_center;
+    int    click_sector;
+} VpodVirtualWheel;
+
+typedef struct { int x, y, w, h; } VpodRect;
+
+/* Click-vs-drag for the toolbar firmware-name handle: 3 px of movement turns
+ * a press into a window drag; less than that stays a click. */
+#define VPOD_DRAG_THRESHOLD 3
+typedef struct {
+    int active;
+    int moved;
+    int down_x, down_y;
+} VpodPressDrag;
+
+typedef struct {
+    VpodRect toolbar, hold, sys, mute, vol_track, battery, settings, plus, close;
+    int      plus_visible;
+} VpodToolbar;
+
+typedef struct {
+    char id[48];
+    char name[64];
+    char version[24];
+    char state[16];
+} VpodGetMoreRow;
+
+int  vpod_wheel_wire_pos(int raw96);
+int  vpod_wheel_raw96_from_xy(double dx, double dy);
+int  vpod_wheel_sector_from_xy(double dx, double dy);
+void vpod_vwheel_reset(VpodVirtualWheel *w);
+void vpod_trackpad_map(double nx, double ny, double aspect,
+                       double *qx, double *qy, int *on_center, int *sector);
+int  vpod_trackpad_contact_down(VpodVirtualWheel *w, double nx, double ny,
+                                double aspect, VpodInputAction *out);
+int  vpod_trackpad_contact_move(VpodVirtualWheel *w, double nx, double ny,
+                                double aspect, VpodInputAction *out);
+int  vpod_trackpad_contact_up(VpodVirtualWheel *w, VpodInputAction *out);
+void vpod_vwheel_relative_begin(VpodVirtualWheel *w);
+int  vpod_vwheel_relative_move(VpodVirtualWheel *w, double dx, double dy,
+                               VpodInputAction *out);
+void vpod_vwheel_press(VpodVirtualWheel *w);
+int  vpod_vwheel_release(VpodVirtualWheel *w, VpodInputAction *out);
+
+void vpod_press_down(VpodPressDrag *p, int x, int y);
+int  vpod_press_move(VpodPressDrag *p, int x, int y);
+int  vpod_press_up(VpodPressDrag *p);
+void vpod_press_reset(VpodPressDrag *p);
+
+void vpod_toolbar_layout(VpodToolbar *t, int win_w, int sys_text_w, int plus_supported);
+void vpod_sys_label(char *buf, size_t cap, const char *sys_name, int accurate, int capture);
+void vpod_battery_label(char *buf, size_t cap, int passthrough, int present, int percent);
+int  vpod_get_more_parse(const char *tsv, VpodGetMoreRow *rows, int max_rows);
+int  vpod_settings_get_bool(const char *path, const char *key, int def);
+int  vpod_settings_get_int(const char *path, const char *key, int def);
+int  vpod_settings_set_bool(const char *path, const char *key, int val);
+int  vpod_settings_set_int(const char *path, const char *key, int val);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* VPOD_INPUT_H */

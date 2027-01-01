@@ -9,6 +9,8 @@ add_executable(vpod-win WIN32
     src/vpod_wasapi.c
     src/vpod_sync.c
     src/vpod_extensions.c
+    src/vpod_battery.c
+    src/vpod_input.c
     src/vpod_win32_shim.c
 )
 
@@ -24,11 +26,13 @@ target_compile_definitions(vpod-win PRIVATE
 
 target_link_libraries(vpod-win PRIVATE
     dwmapi
+    advapi32
     ole32
     uuid
     avrt
     gdi32
     user32
+    shell32
 )
 
 # Optional: build the shared Classic runner target using the Win32 POSIX shim.
