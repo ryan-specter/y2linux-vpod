@@ -156,6 +156,20 @@ int main(int argc, char **argv) {
     snprintf(p, sizeof p, "%s/NEW.MP3", legacy);
     assert(access(p, F_OK) != 0);
 
+    /* Guest changes to the shared legacy volume are kept inside the nested
+     * drive as copies/whiteouts; files beside .vpod-store stay untouched. */
+    snprintf(p, sizeof p, "%s/UP.MP3", legacy); put(p, "upup");
+    snprintf(p, sizeof p, "%s/GONE.MP3", legacy); put(p, "gone");
+    snprintf(p, sizeof p, "%s/OLD.MP3", legacy); put(p, "old!");
+    open_disk();
+    assert(entry(2, "UP      MP3") && entry(2, "GONE    MP3") && entry(2, "OLD     MP3"));
+    guest_changes("UP      MP3", "GONE    MP3", "OLD     MP3");
+    snprintf(p, sizeof p, "%s/UP.MP3", legacy); assert(holds(p, "upup"));
+    snprintf(p, sizeof p, "%s/GONE.MP3", legacy); assert(holds(p, "gone"));
+    snprintf(p, sizeof p, "%s/OLD.MP3", legacy); assert(holds(p, "old!"));
+    assert(holds(own("UP.MP3"), "XXXX") && holds(own("ZLD.MP3"), "old!"));
+    vdisk_close();
+
     /* The scan stops at its limit. */
     for (int i = 0; i < STORE_MAX_ENTRIES + 20; i++) {
         snprintf(p, sizeof p, "%s/%03d.mp3", other, i);
