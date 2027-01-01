@@ -8,7 +8,10 @@ macOS, Linux, Windows) use the same shared runner and never depend on Iridium.
 ## Hardware host adapter (Iridium side)
 
 - **Display:** passes the guest's 320x240 `IPF1` frames to the Y2 panel; never
-  redraws the Classic UI.
+  redraws the Classic UI. While the guest plays audio, its own idle state
+  (backlight off, then its idle status/time screen) stays readable on the
+  backlit panel at the guest's own idle dim instead of going black; hold and
+  pause/stop keep the existing dark-panel behaviour.
 - **Physical click wheel and buttons:** map the Y2 wheel and keys onto the
   shared key bytes (`q`/`e`, `\n`/`0`, `M`/`m`, `B`/`b`, `F`/`f`, `P`/`p`).
   The existing Iridium evdev mapping is the reference.
