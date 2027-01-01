@@ -2,9 +2,13 @@ package org.vpod.classic;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioFormat;
@@ -13,14 +17,21 @@ import android.media.AudioTrack;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -32,7 +43,6 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.nio.charset.Charset;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -93,16 +103,31 @@ public class MainActivity extends Activity implements VpodView.EventListener {
     static native void nativeSendWheelPos(int pos);
     static native void nativeWheelLift();
     private static native void nativeStop();
+    private static native void nativeSaveForRestart();
     private static native int nativeGetCapabilities();
+    private static native String nativeGuid();
     private static native String nativeExtensionCmd(String tool, String verb, String arg);
+    private static native void nativeSetHostPower(String path);
 
     private static final int REQ_SYNC_TREE = 1001;
+    private static final int REQ_DRIVE_TREE = 1002;
     private static final String PREFS = "vpod_prefs";
     private static final String PREF_SYSTEM = "guest_system";
     private static final String PREF_MODE = "emu_mode";
-
-    private static final String[] SYSTEM_LABELS = { "RepriseOS", "Rockbox", "OSOS", "PodBox", "RockPod" };
-    private static final String[] SYSTEM_FILES  = { "reprise.bin", "rockbox.bin", "osos.bin", "podbox.bin", "rockpod.bin" };
+    private static final String PREF_STORAGE_ASKED = "storage_asked";
+    private static final String PREF_BATTERY = "battery_passthrough";
+    private static final String PREF_DRIVE_LOCATION = "drive_location";
+    private static final String PREF_ONBOARDED = "storage_onboarded";
+    private static final String PREF_FRESH_PENDING = "fresh_pending";
+    /** The RepriseOS toggle: iPod Classic boots RepriseOS (on) or the stock firmware (off). */
+    private static final String PREF_REPRISEOS = "repriseos";
+    /** True when this APK carries the store-flavour marker (no RepriseOS toggle). */
+    private boolean storeFlavour;
+    /** The runner and its drive belong to the process, so they are set up once. */
+    private static boolean runnerStarted;
+    /** Only RepriseOS writes its settings on sleep and wakes again afterwards. */
+    private static boolean savesInBackground;
+    private boolean restarting;
 
     private VpodView view;
     private TextView menuControl;
@@ -111,18 +136,45 @@ public class MainActivity extends Activity implements VpodView.EventListener {
     private volatile boolean audioRunning;
     private volatile int audioRateHz = 44100;
     private volatile float audioGain = 1.0f;
+    /** Guest volume drives the phone's media volume; AudioTrack stays full scale. */
+    private volatile boolean deviceVolumeSynced;
+    private AudioManager audioManager;
+    private int lastMediaVolume = -1;
     private volatile boolean restartAudio;
     private Thread audioThread;
     private SharedPreferences prefs;
     private File driveFolder;
     private boolean bundledResourceValid;
-    private String systemLabel = "RepriseOS";
+    private String systemLabel = "iPod Classic";
+    private boolean waitingForStorage;
+    private boolean askedFromMenu;
+    private boolean pendingDrivePick;
+    private File powerFile;
+    private boolean batteryRegistered;
+    private String lastPowerJson;
+    private final Handler batteryHandler = new Handler(Looper.getMainLooper());
+
+    private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            applyBattery(intent);
+        }
+    };
+
+    private final Runnable batteryTick = new Runnable() {
+        @Override public void run() {
+            refreshBattery();
+            batteryHandler.postDelayed(this, 1000);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         installVendorPriorityCrashGuard();
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+        powerFile = new File(new File(getFilesDir(), "run"), "power.json");
+        startBattery();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         if (Build.VERSION.SDK_INT >= 28) {
@@ -135,9 +187,6 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         view = new VpodView(this);
         view.setEventListener(this);
         view.setNightMode(isNightMode());
-        driveFolder = resolveDriveFolder();
-        extractBundledAssets();
-        view.setDriveLabel(driveFolder != null ? driveFolder.getAbsolutePath() : "");
         root.addView(view, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
@@ -161,7 +210,174 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         setContentView(root);
         hideSystemUi();
         setupMediaSession();
+        // Without all-files access the shared /vPod folder and a card's real
+        // path are unreachable, so ask once before the first start picks a drive.
+        if (Build.VERSION.SDK_INT >= 30 && !runnerStarted && !Environment.isExternalStorageManager()
+                && !prefs.getBoolean(PREF_STORAGE_ASKED, false)) {
+            prefs.edit().putBoolean(PREF_STORAGE_ASKED, true).apply();
+            new AlertDialog.Builder(this)
+                    .setTitle("Where should vPod keep its drive?")
+                    .setMessage("vPod's own folder is private to the app. With all-files access, the vPod folder on your phone's storage works too, where you can copy music into it — and you can pick a folder or a microSD card: the folder itself becomes the vPod drive and vPod keeps its metadata in .vpod-store inside it. Avoid picking your Music library folder.")
+                    .setCancelable(false)
+                    .setPositiveButton("Allow", (d, w) -> {
+                        waitingForStorage = true;
+                        if (!requestAllFilesAccess()) begin();
+                    })
+                    .setNeutralButton("Pick a folder or card…", (d, w) -> {
+                        waitingForStorage = true;
+                        pendingDrivePick = true;
+                        if (!requestAllFilesAccess()) begin();
+                    })
+                    .setNegativeButton("Not now", (d, w) -> begin())
+                    .show();
+            return;
+        }
+        begin();
+    }
+
+    /** Pick the drive, install bundled firmware and start the guest. */
+    private void begin() {
+        waitingForStorage = false;
+        driveFolder = resolveDriveFolder();
+        if (pendingDrivePick) {
+            pendingDrivePick = false;
+            openDrivePicker();
+            return;
+        }
+        applyFreshPending();
+        extractBundledAssets();
+        view.setDriveLabel(driveFolder.getAbsolutePath());
+        // The onboarding question runs once, before the first start on a drive
+        // that already holds content: keep everything, or start fresh.
+        if (!prefs.getBoolean(PREF_ONBOARDED, false) && DriveSetup.driveHasContent(driveFolder)) {
+            askKeepOrFresh(driveFolder, isAppOwnedDrive(driveFolder),
+                    () -> {
+                        prefs.edit().putBoolean(PREF_ONBOARDED, true).apply();
+                        startRunner();
+                    });
+            return;
+        }
+        prefs.edit().putBoolean(PREF_ONBOARDED, true).apply();
         startRunner();
+    }
+
+    /** Apply a fresh start queued from the Controls menu, before the runner opens the drive. */
+    private void applyFreshPending() {
+        if (!prefs.getBoolean(PREF_FRESH_PENDING, false)) return;
+        prefs.edit().putBoolean(PREF_FRESH_PENDING, false).commit();
+        try {
+            DriveSetup.startFresh(driveFolder, isAppOwnedDrive(driveFolder));
+        } catch (IOException e) {
+            Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private boolean batteryEnabled() {
+        return prefs.getBoolean(PREF_BATTERY, true);
+    }
+
+    /** Follow the phone's battery and charger state for the runner's power file. */
+    private void startBattery() {
+        if (batteryRegistered) return;
+        try {
+            IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(batteryReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(batteryReceiver, filter);
+            }
+            batteryRegistered = true;
+        } catch (Exception e) {
+            Log.w("vPod", "Battery receiver unavailable: " + e);
+            refreshBattery();
+        }
+    }
+
+    /** Map one battery broadcast into the runner's host power file. */
+    private void applyBattery(Intent b) {
+        if (powerFile == null) return;
+        VpodBattery state;
+        if (b == null) {
+            state = VpodBattery.ABSENT;
+        } else {
+            state = VpodBattery.fromBroadcast(batteryEnabled(),
+                    b.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true),
+                    b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1),
+                    b.getIntExtra(BatteryManager.EXTRA_SCALE, 0),
+                    b.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN),
+                    b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0),
+                    b.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1));
+        }
+        String json = state.toJson();
+        if (!json.equals(lastPowerJson)) {
+            try {
+                state.write(powerFile);
+                lastPowerJson = json;
+            } catch (IOException e) {
+                Log.w("vPod", "power file: " + e);
+            }
+        }
+        nativeSetHostPower(powerFile.getAbsolutePath());
+    }
+
+    private void refreshBattery() {
+        Intent b = null;
+        try {
+            b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        } catch (Exception ignored) { }
+        applyBattery(b);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (waitingForStorage) begin();
+        // Access granted from the Controls menu: move to the shared drive.
+        else if (askedFromMenu && Environment.isExternalStorageManager()) restart();
+        askedFromMenu = false;
+    }
+
+    /** Wake the guest that onStop put to sleep. */
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (savesInBackground) nativeSendKey('W');
+        batteryHandler.removeCallbacks(batteryTick);
+        batteryHandler.postDelayed(batteryTick, 1000);
+    }
+
+    /**
+     * Android may end a background app without onDestroy, so the guest saves
+     * its settings now. The runner skips this while music plays.
+     */
+    @Override
+    protected void onStop() {
+        batteryHandler.removeCallbacks(batteryTick);
+        if (savesInBackground && !restarting && !isFinishing()) nativeSendKey('S');
+        super.onStop();
+    }
+
+    /**
+     * Save the drive and start again in a new process. The runner cannot be
+     * started twice in one process, so the new activity is requested only
+     * after the guest has saved its settings and the drive is flushed.
+     */
+    private void restart() {
+        if (restarting) return;
+        restarting = true;
+        final Runnable relaunch = () -> {
+            startActivity(Intent.makeRestartActivityTask(getComponentName()));
+            android.os.Process.killProcess(android.os.Process.myPid());
+        };
+        if (!runnerStarted) {
+            relaunch.run();
+            return;
+        }
+        Toast.makeText(this, "Saving and restarting…", Toast.LENGTH_LONG).show();
+        new Thread(() -> {
+            nativeSaveForRestart();
+            runOnUiThread(relaunch);
+        }, "vpod-restart").start();
     }
 
     /**
@@ -271,6 +487,19 @@ public class MainActivity extends Activity implements VpodView.EventListener {
     }
 
     private File resolveDriveFolder() {
+        // A folder the user picked through the onboarding or the Controls menu
+        // wins: the folder itself is the drive with metadata in .vpod-store
+        // (legacy nested .vpod-store/drive is still used). A place that is
+        // gone or not vPod's falls back.
+        String saved = prefs.getString(PREF_DRIVE_LOCATION, "");
+        if (!saved.isEmpty()) {
+            try {
+                return DriveSetup.claimStore(new File(saved));
+            } catch (IOException e) {
+                Toast.makeText(this, "vPod's folder there is not usable ("
+                        + e.getMessage() + "); using the app folder", Toast.LENGTH_LONG).show();
+            }
+        }
         File shared = null;
         File root = Environment.getExternalStorageDirectory();
         if (root != null) shared = new File(root, "vPod");
@@ -282,6 +511,39 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         File internal = new File(getFilesDir(), "vPod");
         ensureFolder(internal);
         return internal;
+    }
+
+    /** True when the drive is a folder the app made itself, not a user-picked
+     * store: a fresh start may empty the whole folder. */
+    private static boolean isAppOwnedDrive(File drive) {
+        return !DriveSetup.isStoreDrive(drive);
+    }
+
+    /** Open the system folder picker for the drive location. */
+    private void openDrivePicker() {
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_DRIVE_TREE);
+            return;
+        } catch (Exception ignored) { }
+        Toast.makeText(this, "This Android offers no folder picker", Toast.LENGTH_LONG).show();
+    }
+
+    /** The real folder a SAF tree points at, when all-files access can reach it. */
+    private String pathFromTreeUri(Uri tree) {
+        String id = DocumentsContract.getTreeDocumentId(tree);
+        int colon = id.indexOf(':');
+        if (colon < 0) return null;
+        String volume = id.substring(0, colon);
+        String rest = id.substring(colon + 1);
+        String base;
+        if ("primary".equals(volume)) {
+            File root = Environment.getExternalStorageDirectory();
+            if (root == null) return null;
+            base = root.getAbsolutePath();
+        } else {
+            base = "/storage/" + volume;
+        }
+        return rest.isEmpty() ? base : new File(base, rest).getPath();
     }
 
     private static final String CLASSIC_RESOURCE_SHA256 =
@@ -335,36 +597,88 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         try {
             File base = getFilesDir();
             extractClassicResource(base);
-            String[] assets = { "reprise.bin", "osos.bin", "rockbox.bin", "rockpod.bin" };
-            for (String name : assets) {
-                File out = new File(base, name);
-                if (out.exists() && out.length() > 0) continue;
-                try (java.io.InputStream is = getAssets().open(name);
-                     FileOutputStream fos = new FileOutputStream(out)) {
-                    byte[] buf = new byte[32768];
-                    int n;
-                    while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
-                } catch (IOException ignored) { }
+            // Only this method writes these copies, so the bundle always wins.
+            List<String> bundled = java.util.Arrays.asList(getAssets().list(""));
+            storeFlavour = VpodSystems.storeFlavour(bundled);
+            List<String> bodies = new java.util.ArrayList<>(java.util.Arrays.asList(VpodSystems.FILES));
+            bodies.add(VpodSystems.STOCK_FILE);   // the RepriseOS toggle's stock body
+            for (String name : bodies) {
+                if (bundled.contains(name)) DriveSetup.refresh(getAssets()::open, name, new File(base, name));
             }
-            // Seed bundled RepriseOS .rvx extensions into <driveFolder>/Reprise/Extensions/
-            File extTarget = (driveFolder != null)
-                    ? new File(new File(driveFolder, "Reprise"), "Extensions")
-                    : new File(base, "extensions");
-            extTarget.mkdirs();
-            String[] extFiles = getAssets().list("extensions");
-            if (extFiles != null) {
-                for (String name : extFiles) {
-                    File out = new File(extTarget, name);
-                    if (out.exists() && out.length() > 0) continue;
-                    try (java.io.InputStream is = getAssets().open("extensions/" + name);
-                         FileOutputStream fos = new FileOutputStream(out)) {
-                        byte[] buf = new byte[8192];
-                        int n;
-                        while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
-                    } catch (IOException ignored) { }
-                }
+        } catch (IOException e) {
+            Log.e("vPod", "Cannot install bundled firmware", e);
+        }
+    }
+
+    /**
+     * Write what the guest expects on its drive. Runs before the runner opens
+     * the folder; a failure is logged and the guest still starts.
+     */
+    private void prepareDrive(File body) {
+        String applied = pendingInstallNames();
+        try {
+            DriveSetup.applyImports(driveFolder);
+            // Get More game/app/click-wheel downloads and removals apply for
+            // every guest; extensions wait for prepareReprise below.
+            DriveSetup.applyCatalog(driveFolder);
+            String name = body.getName();
+            if (!"reprise.bin".equals(name) && !"osos.bin".equals(name)) return;
+            DriveSetup.seedPreferences(getAssets()::open, driveFolder);
+            if ("reprise.bin".equals(name)) {
+                DriveSetup.prepareReprise(getAssets()::open, getAssets().list("extensions"), body, driveFolder);
             }
-        } catch (Exception ignored) { }
+        } catch (IOException e) {
+            Log.e("vPod", "Cannot prepare the drive", e);
+        }
+        buildLibrary();
+        announceAppliedInstalls(applied);
+    }
+
+    /** Names of the extensions waiting in the pending folder, without .rvx. */
+    private String pendingInstallNames() {
+        return driveFolder == null ? "" : VpodNotices.pendingNames(DriveSetup.pending(driveFolder));
+    }
+
+    /**
+     * The done-notice: the restart completed the installs this app had asked
+     * about (docs/GUEST-RESTART-NOTICES.md). Empty names mean nothing was
+     * pending, so there is nothing to announce.
+     */
+    private void announceAppliedInstalls(String names) {
+        if (names.isEmpty()) return;
+        runOnUiThread(() -> Toast.makeText(this, VpodNotices.doneLine(names), Toast.LENGTH_LONG).show());
+    }
+
+    /** Index the drive's media folders into its iTunesDB with podium-library. */
+    private void buildLibrary() {
+        File state = DriveSetup.stateDir(driveFolder);
+        state.mkdirs();
+        File log = new File(state, "library.log");
+        List<String> cmd = new ArrayList<>(java.util.Arrays.asList(
+                getApplicationInfo().nativeLibraryDir + "/libvpodlibrary.so",
+                "--no-yt-originals", "--guid", nativeGuid()));
+        if (new File(driveFolder, "iPod_Control/iTunes/iTunesDB").length() == 0) cmd.add("--force");
+        cmd.add(driveFolder.getAbsolutePath());
+        cmd.add(new File(state, "library.manifest").getAbsolutePath());
+        if (DriveSetup.isRootStore(driveFolder)) {
+            // The selected folder is the whole drive; podium-library skips
+            // game sounds, voice memos and non-Music iPod_Control data.
+            cmd.add(driveFolder.getAbsolutePath());
+        } else {
+            for (String dir : new String[] { "Music", "Audiobooks", "Movies", "iPod_Control/Music" }) {
+                File f = new File(driveFolder, dir);
+                if (f.isDirectory()) cmd.add(f.getAbsolutePath());
+            }
+        }
+        try {
+            // redirectOutput(File) needs API 26, so the output is copied here.
+            Process proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            DriveSetup.copy(proc.getInputStream(), log);
+            int rc = proc.waitFor();
+            if (rc != 0) Log.w("vPod", "Library build failed (" + rc + "), see " + log);
+        } catch (IOException | InterruptedException e) {
+            Log.w("vPod", "Library build failed: " + e);
+        }
     }
 
     private boolean ensureFolder(File dir) {
@@ -419,21 +733,44 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         return false;
     }
 
-    private void requestAllFilesAccess() {
+    /** Open the all-files access page; false when this Android has none. */
+    private boolean requestAllFilesAccess() {
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
                 i.setData(Uri.parse("package:" + getPackageName()));
                 startActivity(i);
-                return;
+                return true;
             } catch (Exception ignored) { }
         }
         Toast.makeText(this, "Folder: " + (driveFolder != null ? driveFolder.getAbsolutePath() : "unavailable"),
                 Toast.LENGTH_LONG).show();
+        return false;
+    }
+
+    /** Fold the removed stock-firmware row into iPod Classic and carry the
+     * RepriseOS toggle state over, once per process. */
+    private void migrateSystemChoice() {
+        String stored = prefs.getString(PREF_SYSTEM, null);
+        if (stored == null) return;
+        SharedPreferences.Editor e = prefs.edit();
+        boolean changed = false;
+        if (VpodSystems.startsStockFirmware(stored)) {
+            e.putBoolean(PREF_REPRISEOS, false);
+            changed = true;
+        }
+        String canon = VpodSystems.canonicalFile(stored);
+        if (!canon.equals(stored)) {
+            e.putString(PREF_SYSTEM, canon);
+            changed = true;
+        }
+        if (changed) e.apply();
     }
 
     private void showControlsMenu() {
-        final String curSys = prefs.getString(PREF_SYSTEM, "reprise.bin");
+        migrateSystemChoice();
+        final String curSys = prefs.getString(PREF_SYSTEM, VpodSystems.DEFAULT_FILE);
+        final boolean repriseos = prefs.getBoolean(PREF_REPRISEOS, true);
         final String curMode = prefs.getString(PREF_MODE, "performance");
         final List<String> items = new ArrayList<>();
         final List<Runnable> actions = new ArrayList<>();
@@ -444,37 +781,54 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         actions.add(() -> { if (view != null) view.sendPlayPause(); });
         items.add("Hold Switch: " + (view != null && view.isHoldOn() ? "ON -> OFF" : "OFF -> ON"));
         actions.add(() -> { if (view != null) view.toggleHold(); });
+        items.add("Battery passthrough: " + (batteryEnabled() ? "ON -> OFF" : "OFF -> ON"));
+        actions.add(() -> {
+            prefs.edit().putBoolean(PREF_BATTERY, !batteryEnabled()).commit();
+            refreshBattery();
+        });
 
-        for (int i = 0; i < SYSTEM_FILES.length; i++) {
-            final String file = SYSTEM_FILES[i];
-            final String label = SYSTEM_LABELS[i];
+        for (int i = 0; i < VpodSystems.FILES.length; i++) {
+            final String file = VpodSystems.FILES[i];
+            final String label = VpodSystems.LABELS[i];
             boolean present = (findData(file) != null) || i < 2;
             if (!present) continue;
             String mark = file.equals(curSys) ? " [active]" : "";
             items.add("System: " + label + mark);
             actions.add(() -> {
-                prefs.edit().putString(PREF_SYSTEM, file).apply();
-                Toast.makeText(this, "Restart vPod to boot " + label, Toast.LENGTH_SHORT).show();
+                // commit(): the process ends right after this.
+                prefs.edit().putString(PREF_SYSTEM, file).commit();
+                restart();
+            });
+        }
+
+        // The RepriseOS toggle decides what iPod Classic boots. Store builds
+        // never offer it; elsewhere the stock body must be present for the
+        // off state to boot anything.
+        if (!storeFlavour && VpodSystems.DEFAULT_FILE.equals(curSys) && findData(VpodSystems.STOCK_FILE) != null) {
+            items.add("RepriseOS: " + (repriseos ? "ON -> OFF" : "OFF -> ON"));
+            actions.add(() -> {
+                prefs.edit().putBoolean(PREF_REPRISEOS, !repriseos).commit();
+                restart();
             });
         }
 
         final String nextMode = "accurate".equals(curMode) ? "performance" : "accurate";
         items.add("Mode: " + ("accurate".equals(curMode) ? "Accurate -> Performance" : "Performance -> Accurate"));
         actions.add(() -> {
-            prefs.edit().putString(PREF_MODE, nextMode).apply();
-            Toast.makeText(this, "Mode saved (" + nextMode + "). Restart vPod to apply.", Toast.LENGTH_SHORT).show();
+            prefs.edit().putString(PREF_MODE, nextMode).commit();
+            restart();
         });
 
         items.add("Drive folder: " + (driveFolder != null ? driveFolder.getAbsolutePath() : "unavailable"));
-        actions.add(this::requestAllFilesAccess);
+        actions.add(this::showDriveMenu);
 
-        items.add("Sync Media Folder to iTunesDB");
+        items.add("Import Music Folder");
         actions.add(this::launchFolderSync);
 
-        items.add("YouTube Music");
-        actions.add(this::showYouTubeDialog);
+        items.add("Restart vPod");
+        actions.add(this::restart);
 
-        items.add("Get More Extensions");
+        items.add("Get More…");
         actions.add(this::showGetMoreCatalog);
 
         new AlertDialog.Builder(this)
@@ -484,80 +838,99 @@ public class MainActivity extends Activity implements VpodView.EventListener {
                 .show();
     }
 
-    private void showYouTubeDialog() {
-        String summary = VpodAndroidBridge.youtubeStatusSummary(this);
+    /** The vPod drive: pick a folder or a microSD card, use the app folder, or
+     * start fresh. Only vPod's own drive files are ever erased. */
+    private void showDriveMenu() {
+        final boolean allFiles = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager();
+        List<String> items = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        items.add("Choose a folder or microSD…" + (allFiles ? "" : " (needs all-files access)"));
+        actions.add(() -> {
+            if (!allFiles) {
+                boolean had = false;
+                askedFromMenu = requestAllFilesAccess() && !had;
+                return;
+            }
+            openDrivePicker();
+        });
+        items.add("Use the app folder");
+        actions.add(() -> {
+            prefs.edit().putString(PREF_DRIVE_LOCATION, "").commit();
+            Toast.makeText(this, "vPod uses its own folder again", Toast.LENGTH_SHORT).show();
+            restart();
+        });
+        items.add("Start fresh…");
+        actions.add(() -> {
+            if (driveFolder == null) return;
+            confirmStartFresh(driveFolder, isAppOwnedDrive(driveFolder), this::restart);
+        });
         new AlertDialog.Builder(this)
-                .setTitle("YouTube Music")
-                .setMessage(summary)
-                .setPositiveButton("Search YouTube Music", (d, w) -> {
-                    final android.widget.EditText input = new android.widget.EditText(this);
-                    input.setHint("Song or artist...");
-                    new AlertDialog.Builder(this)
-                            .setTitle("Search YouTube Music")
-                            .setView(input)
-                            .setPositiveButton("Search", (d2, w2) -> {
-                                final String q = input.getText().toString().trim();
-                                if (q.isEmpty()) return;
-                                Toast.makeText(this, "Searching YouTube Music…", Toast.LENGTH_SHORT).show();
-                                new Thread(() -> {
-                                    String msg;
-                                    try {
-                                        msg = VpodAndroidBridge.youtubeSearch(q);
-                                    } catch (Exception e) {
-                                        msg = "YouTube Music search failed: " + e.getMessage();
-                                    }
-                                    final String out = msg;
-                                    runOnUiThread(() -> new AlertDialog.Builder(this)
-                                            .setTitle("YouTube Music Results")
-                                            .setMessage(out)
-                                            .setPositiveButton("OK", null)
-                                            .show());
-                                }, "vpod-yt").start();
-                            })
-                            .setNegativeButton("Cancel", null)
-                            .show();
-                })
+                .setTitle("vPod Drive")
+                .setItems(items.toArray(new String[0]), (d, which) -> actions.get(which).run())
                 .setNegativeButton("Close", null)
                 .show();
     }
 
-    private void showGetMoreCatalog() {
-        Toast.makeText(this, "Loading RepriseOS extension catalog…", Toast.LENGTH_SHORT).show();
-        final File extDir = (driveFolder != null)
-                ? new File(new File(driveFolder, "Reprise"), "Extensions")
-                : new File(getFilesDir(), "extensions");
+    /** Onboarding question: keep what is on the drive (recommended), or start
+     * fresh. A fresh start is only ever this explicit choice. */
+    private void askKeepOrFresh(File drive, boolean appOwned, Runnable afterKeep) {
+        new AlertDialog.Builder(this)
+                .setTitle("Keep what's on this drive?")
+                .setMessage("Everything stays as it is — recommended. Start fresh only when you want an empty drive: that erases the files in the selected vPod drive folder (or vPod's own app folder).")
+                .setPositiveButton("Keep Everything", (d, w) -> {
+                    prefs.edit().putBoolean(PREF_ONBOARDED, true).apply();
+                    afterKeep.run();
+                })
+                .setNegativeButton("Start Fresh…", (d, w) -> confirmStartFresh(drive, appOwned, afterKeep))
+                .show();
+    }
+
+    /** Second, destructive confirmation before anything is erased. */
+    private void confirmStartFresh(File drive, boolean appOwned, Runnable afterKeep) {
+        new AlertDialog.Builder(this)
+                .setTitle("Start fresh from an empty drive?")
+                .setMessage("The selected vPod drive folder is emptied: music, videos, photos, extensions, settings and any other files in it are erased. Use a dedicated folder for vPod.")
+                .setPositiveButton("Erase vPod's Drive Files", (d, w) -> {
+                    // A running guest owns the drive: queue the erase for the
+                    // next start, after it has saved its settings.
+                    if (runnerStarted) {
+                        prefs.edit().putBoolean(PREF_FRESH_PENDING, true).commit();
+                        restart();
+                        return;
+                    }
+                    runFreshNow(drive, appOwned, afterKeep);
+                })
+                .setNegativeButton("Keep Everything", (d, w) -> {
+                    prefs.edit().putBoolean(PREF_ONBOARDED, true).apply();
+                    afterKeep.run();
+                })
+                .show();
+    }
+
+    private void runFreshNow(File drive, boolean appOwned, Runnable after) {
         new Thread(() -> {
             try {
-                final List<VpodAndroidBridge.CatalogItem> items = VpodAndroidBridge.fetchExtensionCatalog(extDir);
-                final String[] labels = new String[items.size()];
-                for (int i = 0; i < items.size(); i++) {
-                    VpodAndroidBridge.CatalogItem it = items.get(i);
-                    labels[i] = it.name + (it.version.isEmpty() ? "" : " " + it.version)
-                            + (it.installed ? " [Installed]" : "");
-                }
-                runOnUiThread(() -> new AlertDialog.Builder(this)
-                        .setTitle("Get More Extensions (" + items.size() + ")")
-                        .setItems(labels, (d, which) -> {
-                            final VpodAndroidBridge.CatalogItem chosen = items.get(which);
-                            Toast.makeText(this, "Installing " + chosen.name + "…", Toast.LENGTH_SHORT).show();
-                            new Thread(() -> {
-                                String msg;
-                                try {
-                                    File saved = VpodAndroidBridge.downloadExtension(chosen, extDir);
-                                    msg = "Installed " + chosen.name + " to " + saved.getName()
-                                            + ". Restart vPod to load.";
-                                } catch (Exception e) {
-                                    msg = "Install failed: " + e.getMessage();
-                                }
-                                final String fmsg = msg;
-                                runOnUiThread(() -> Toast.makeText(this, fmsg, Toast.LENGTH_LONG).show());
-                            }, "vpod-ext-dl").start();
-                        })
-                        .setNegativeButton("Close", null)
-                        .show());
+                DriveSetup.startFresh(drive, appOwned);
+            } catch (IOException e) {
+                runOnUiThread(() -> Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+            runOnUiThread(() -> {
+                prefs.edit().putBoolean(PREF_ONBOARDED, true).apply();
+                after.run();
+            });
+        }, "vpod-fresh").start();
+    }
+
+    /** Get More: click-wheel games, homebrew games and apps, and extensions. */
+    private void showGetMoreCatalog() {
+        Toast.makeText(this, "Loading the Get More catalog…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                final List<VpodAndroidBridge.CatalogItem> items = VpodAndroidBridge.fetchCatalog(driveFolder);
+                runOnUiThread(() -> showGetMoreKinds(items));
             } catch (Exception e) {
                 runOnUiThread(() -> new AlertDialog.Builder(this)
-                        .setTitle("Get More Extensions")
+                        .setTitle("Get More")
                         .setMessage("Could not load catalog: " + e.getMessage())
                         .setPositiveButton("OK", null)
                         .show());
@@ -565,35 +938,231 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         }, "vpod-catalog").start();
     }
 
+    /** First Get More page: the four catalog groups, like the Mac submenus. */
+    private void showGetMoreKinds(final List<VpodAndroidBridge.CatalogItem> all) {
+        final String[] kinds = {
+                VpodAndroidBridge.KIND_CLICKWHEEL, VpodAndroidBridge.KIND_GAME,
+                VpodAndroidBridge.KIND_APP, VpodAndroidBridge.KIND_EXTENSION};
+        final String[] titles = {"Click-wheel Games", "Games", "Apps", "Extensions"};
+        final List<String> labels = new ArrayList<>();
+        final List<String> shownKinds = new ArrayList<>();
+        final List<String> shownTitles = new ArrayList<>();
+        for (int k = 0; k < kinds.length; k++) {
+            int n = 0;
+            for (VpodAndroidBridge.CatalogItem it : all) if (it.kind.equals(kinds[k])) n++;
+            if (n == 0) continue;
+            labels.add(titles[k] + " (" + n + ")");
+            shownKinds.add(kinds[k]);
+            shownTitles.add(titles[k]);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Get More…")
+                .setItems(labels.toArray(new String[0]), (d, which) ->
+                        showGetMoreKind(all, shownKinds.get(which), shownTitles.get(which)))
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    /** Items of one Get More group, with state: installed or restart needed. */
+    private void showGetMoreKind(final List<VpodAndroidBridge.CatalogItem> all,
+                                 final String kind, final String title) {
+        final List<VpodAndroidBridge.CatalogItem> items = new ArrayList<>();
+        for (VpodAndroidBridge.CatalogItem it : all) if (it.kind.equals(kind)) items.add(it);
+        final String[] labels = new String[items.size()];
+        for (int i = 0; i < items.size(); i++) {
+            VpodAndroidBridge.CatalogItem it = items.get(i);
+            boolean pending = VpodAndroidBridge.pendingChange(driveFolder, it);
+            String state = pending ? " [Restart needed]" : (it.installed ? " [Installed]" : "");
+            labels[i] = it.name + (it.version.isEmpty() ? "" : " " + it.version) + state;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(title + " (" + items.size() + ")")
+                .setItems(labels, (d, which) -> askGetMoreToggle(all, items.get(which)))
+                .setNegativeButton("Back", (d, w) -> showGetMoreKinds(all))
+                .show();
+    }
+
+    /** Confirm an install or a removal; it restarts the guest when chosen. */
+    private void askGetMoreToggle(final List<VpodAndroidBridge.CatalogItem> all,
+                                  final VpodAndroidBridge.CatalogItem item) {
+        if (VpodAndroidBridge.pendingChange(driveFolder, item)) {
+            offerRestart("Restart vPod to finish",
+                    "The change to " + item.name + " is ready and waits for a restart.");
+            return;
+        }
+        if (item.installed) {
+            new AlertDialog.Builder(this)
+                    .setTitle(VpodNotices.removeAskTitle(item.name))
+                    .setMessage(VpodNotices.removeAskBody())
+                    .setPositiveButton(VpodNotices.removeConfirmButton(), (d, w) -> {
+                        Toast.makeText(this, "Removing " + item.name + "…", Toast.LENGTH_SHORT).show();
+                        new Thread(() -> {
+                            try {
+                                VpodAndroidBridge.remove(item, driveFolder);
+                                runOnUiThread(() -> offerRestart(
+                                        "Finish removing " + item.name + "?",
+                                        VpodNotices.removeAskBody()));
+                            } catch (Exception e) {
+                                runOnUiThread(() -> Toast.makeText(this,
+                                        "Remove failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                            }
+                        }, "vpod-remove").start();
+                    })
+                    .setNegativeButton("Not Now", null)
+                    .show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(VpodNotices.installAskTitle(item.name))
+                .setMessage(VpodNotices.installBeforeBody()
+                        + (item.size > 0 ? "\n\nSize: " + (item.size / (1024 * 1024) + 1) + " MB" : ""))
+                .setPositiveButton(VpodNotices.installConfirmButton(), (d, w) -> {
+                    Toast.makeText(this, "Downloading " + item.name + "…", Toast.LENGTH_SHORT).show();
+                    new Thread(() -> {
+                        try {
+                            VpodAndroidBridge.install(item, all, driveFolder);
+                            runOnUiThread(() -> offerInstallRestart(item.name));
+                        } catch (Exception e) {
+                            runOnUiThread(() -> Toast.makeText(this,
+                                    "Install failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                        }
+                    }, "vpod-getmore-dl").start();
+                })
+                .setNegativeButton("Not Now", null)
+                .show();
+    }
+
+    /**
+     * Ask whether to restart now so the downloaded item reaches the guest
+     * (docs/GUEST-RESTART-NOTICES.md: the install ask).
+     */
+    private void offerInstallRestart(String name) {
+        offerRestart(VpodNotices.finishInstallTitle(name), VpodNotices.installAskBody());
+    }
+
+    /** The ask for an imported library batch. */
+    private void offerImportRestart(int n) {
+        offerRestart(VpodNotices.importAskTitle(n), VpodNotices.importAskBody());
+    }
+
+    /** Ask whether to restart now so staged files reach the guest. */
+    private void offerRestart(String title, String body) {
+        if (isFinishing()) return;
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(body)
+                .setPositiveButton("Restart now", (d, w) -> restart())
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
+    /** True when the extension waits in the pending folder, not on the drive yet. */
+    private boolean pendingOnly(String id) {
+        return driveFolder != null
+                && !new File(driveFolder, "Reprise/Extensions/" + id + ".rvx").isFile()
+                && new File(DriveSetup.pending(driveFolder), id + ".rvx").isFile();
+    }
+
     private void launchFolderSync() {
         if (Build.VERSION.SDK_INT >= 21) {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             try {
                 startActivityForResult(i, REQ_SYNC_TREE);
                 return;
             } catch (Exception ignored) { }
         }
-        File ext = getExternalFilesDir("SyncDrop");
-        Toast.makeText(this, "Place audio files in " + (ext != null ? ext.getAbsolutePath() : "SyncDrop"), Toast.LENGTH_LONG).show();
+        Toast.makeText(this, "Place audio files in " + new File(driveFolder, "Music"), Toast.LENGTH_LONG).show();
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_DRIVE_TREE && resultCode == RESULT_OK && data != null) {
+            final Uri tree = data.getData();
+            if (tree == null) return;
+            new Thread(() -> {
+                String err;
+                try {
+                    String path = pathFromTreeUri(tree);
+                    if (path == null) throw new IOException("That folder's real path is not reachable");
+                    if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager())
+                        throw new IOException("Allow all-files access so vPod can use the folder you picked");
+                    File loc = new File(path);
+                    File drive = DriveSetup.claimStore(loc);
+                    prefs.edit().putString(PREF_DRIVE_LOCATION, loc.getAbsolutePath()).commit();
+                    if (DriveSetup.driveHasContent(drive)) {
+                        runOnUiThread(() -> askKeepOrFresh(drive, false, this::restart));
+                        return;
+                    }
+                    runOnUiThread(this::restart);
+                    return;
+                } catch (Exception e) {
+                    err = e.getMessage();
+                }
+                final String out = err;
+                runOnUiThread(() -> Toast.makeText(this, out, Toast.LENGTH_LONG).show());
+            }, "vpod-drive-pick").start();
+        }
         if (requestCode == REQ_SYNC_TREE && resultCode == RESULT_OK && data != null) {
-            Uri tree = data.getData();
-            if (tree != null) {
-                File base = getExternalFilesDir(null);
-                File out = new File(base != null ? base : getFilesDir(), "sync-source.uri");
-                try (FileOutputStream fos = new FileOutputStream(out)) {
-                    fos.write((tree.toString() + "\n").getBytes(Charset.forName("UTF-8")));
-                    Toast.makeText(this, "Sync folder saved for iTunesDB hook", Toast.LENGTH_SHORT).show();
-                } catch (IOException e) {
-                    Toast.makeText(this, "Sync hook failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            final Uri tree = data.getData();
+            if (tree == null) return;
+            Toast.makeText(this, "Importing music…", Toast.LENGTH_SHORT).show();
+            new Thread(() -> {
+                String msg;
+                try {
+                    int n = importTree(tree, DocumentsContract.getTreeDocumentId(tree),
+                            new File(DriveSetup.pending(driveFolder), "Music"));
+                    if (n > 0) {
+                        runOnUiThread(() -> offerImportRestart(n));
+                        return;
+                    }
+                    msg = "No new MP3, M4A, M4B, WAV, M4V or MP4 files in that folder";
+                } catch (Exception e) {
+                    msg = "Import failed: " + e.getMessage();
+                }
+                final String out = msg;
+                runOnUiThread(() -> Toast.makeText(this, out, Toast.LENGTH_LONG).show());
+            }, "vpod-import").start();
+        }
+    }
+
+    /**
+     * Copy the media files podium-library reads from a picked folder into the
+     * staging folder. Files already in the drive's Music folder are skipped.
+     * Returns the number of files copied.
+     */
+    private int importTree(Uri tree, String docId, File dest) throws IOException {
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId);
+        String[] cols = { DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE };
+        int count = 0;
+        try (Cursor c = getContentResolver().query(children, cols, null, null, null)) {
+            while (c != null && c.moveToNext()) {
+                String id = c.getString(0);
+                String name = c.getString(1);
+                if (name == null || name.startsWith(".") || name.contains("/")) continue;
+                File out = new File(dest, name);
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(2))) {
+                    count += importTree(tree, id, out);
+                } else if (name.toLowerCase(java.util.Locale.ROOT).matches(".*\\.(mp3|m4a|m4b|wav|m4v|mp4)")) {
+                    out = new File(dest, DriveSetup.mediaName(name));
+                    String rel = out.getPath().substring(DriveSetup.pending(driveFolder).getPath().length());
+                    if (new File(driveFolder, rel).exists()) continue;
+                    java.io.InputStream in = getContentResolver().openInputStream(
+                            DocumentsContract.buildDocumentUriUsingTree(tree, id));
+                    if (in == null) throw new IOException("Cannot open " + name);
+                    DriveSetup.copy(in, out);
+                    count++;
                 }
             }
         }
+        return count;
+    }
+
+    private static void releaseTrack(AudioTrack track) {
+        if (track == null) return;
+        try { track.stop(); } catch (Throwable ignored) { }
+        try { track.release(); } catch (Throwable ignored) { }
     }
 
     private void startAudioReader(final String audioFifoPath) {
@@ -612,27 +1181,82 @@ public class MainActivity extends Activity implements VpodView.EventListener {
                     int n = in.read(buf);
                     if (n <= 0) break;
                     if (track == null || restartAudio || activeRate != audioRateHz) {
-                        if (track != null) { track.stop(); track.release(); }
+                        releaseTrack(track);
+                        track = null;
                         activeRate = Math.max(8000, Math.min(96000, audioRateHz));
                         restartAudio = false;
-                        int minBuf = AudioTrack.getMinBufferSize(
-                                activeRate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
-                        track = new AudioTrack(
-                                AudioManager.STREAM_MUSIC, activeRate,
-                                AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT,
-                                Math.max(minBuf, 16384), AudioTrack.MODE_STREAM);
-                        track.setStereoVolume(audioGain, audioGain);
-                        track.play();
+                        try {
+                            int minBuf = AudioTrack.getMinBufferSize(
+                                    activeRate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
+                            AudioTrack next = new AudioTrack(
+                                    AudioManager.STREAM_MUSIC, activeRate,
+                                    AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT,
+                                    Math.max(minBuf, 16384), AudioTrack.MODE_STREAM);
+                            if (next.getState() == AudioTrack.STATE_INITIALIZED) {
+                                next.setStereoVolume(audioGain, audioGain);
+                                next.play();
+                                track = next;
+                            } else {
+                                releaseTrack(next);
+                            }
+                        } catch (Throwable ignored) { }
                     }
-                    track.setStereoVolume(audioGain, audioGain);
-                    track.write(buf, 0, n);
+                    if (track == null) continue;
+                    try {
+                        track.setStereoVolume(audioGain, audioGain);
+                        if (track.write(buf, 0, n) < 0) {
+                            releaseTrack(track);
+                            track = null;
+                        }
+                    } catch (Throwable ignored) {
+                        releaseTrack(track);
+                        track = null;
+                    }
                 }
             } catch (IOException ignored) {
             } finally {
-                if (track != null) { track.stop(); track.release(); }
+                releaseTrack(track);
             }
         }, "vpod-audio");
         audioThread.start();
+    }
+
+    private Vibrator guestVibrator;
+    private long lastGuestClickMs;
+
+    /** Guest piezo clicker pulse: (hz << 16) | duration_ms. No host-invented ticks. */
+    @Override
+    public void onGuestClick(int value) {
+        long now = SystemClock.uptimeMillis();
+        if (now - lastGuestClickMs < 18) return;
+        lastGuestClickMs = now;
+        int hz = (value >>> 16) & 0xffff;
+        int durMs = value & 0xffff;
+        if (guestVibrator == null) {
+            try { guestVibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE); } catch (Exception ignored) { }
+        }
+        try {
+            if (guestVibrator != null && guestVibrator.hasVibrator()) {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    VibrationEffect fx;
+                    if (durMs >= 20) {
+                        fx = VibrationEffect.createOneShot(Math.max(20, Math.min(durMs, 150)), 200);
+                    } else if (hz > 0 && hz < 400) {
+                        fx = VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK);
+                    } else {
+                        fx = VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK);
+                    }
+                    guestVibrator.vibrate(fx);
+                } else {
+                    guestVibrator.vibrate(durMs >= 20 ? 30 : 8);
+                }
+                return;
+            }
+        } catch (Exception ignored) { }
+        if (view != null) {
+            view.performHapticFeedback(durMs >= 20
+                    ? HapticFeedbackConstants.VIRTUAL_KEY : HapticFeedbackConstants.CLOCK_TICK);
+        }
     }
 
     @Override
@@ -646,7 +1270,44 @@ public class MainActivity extends Activity implements VpodView.EventListener {
     @Override
     public void onVolume(int packedCb) {
         int leftCb = packedCb & 0xffff;
-        audioGain = (leftCb == 0xffff) ? 0f : (float) Math.pow(10.0, -(leftCb / 200.0));
+        syncDeviceVolume(leftCb);
+        // When the media stream follows the guest, AudioTrack stays at full
+        // scale so the volume is not lowered twice.
+        audioGain = deviceVolumeSynced ? 1.0f
+                : (leftCb == 0xffff) ? 0f : (float) Math.pow(10.0, -(leftCb / 200.0));
+    }
+
+    /**
+     * Map the guest's attenuation (hundredths of a decade: gain = 10^(-cb/200))
+     * to the phone's media volume on a 60 dB taper, so changing volume in the
+     * guest or with the phone's volume keys moves the Android device volume
+     * as well. Falls back to AudioTrack gain if the stream cannot be set.
+     */
+    private void syncDeviceVolume(int leftCb) {
+        if (audioManager == null) {
+            deviceVolumeSynced = false;
+            return;
+        }
+        try {
+            int max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            int min = Build.VERSION.SDK_INT >= 28
+                    ? audioManager.getStreamMinVolume(AudioManager.STREAM_MUSIC) : 0;
+            float frac;
+            if (leftCb == 0xffff) {
+                frac = 0f;
+            } else {
+                float db = -(leftCb / 20.0f);
+                frac = Math.max(0f, Math.min(1f, 1f + db / 60f));
+            }
+            int idx = min + Math.round(frac * (max - min));
+            if (idx != lastMediaVolume) {
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, idx, 0);
+                lastMediaVolume = idx;
+            }
+            deviceVolumeSynced = true;
+        } catch (Exception e) {
+            deviceVolumeSynced = false;
+        }
     }
 
     @Override
@@ -662,21 +1323,38 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         } catch (Exception ignored) { }
     }
 
+    /**
+     * The guest (op 33) asked the host to finish its staged installs and
+     * restart. Answered with the notify notice plus the restart only when
+     * files actually wait in the pending folder; with nothing pending there
+     * is nothing to finish and the guest keeps running.
+     */
+    @Override
+    public void onGuestInstallRequest() {
+        String names = pendingInstallNames();
+        if (names.isEmpty()) return;
+        Toast.makeText(this, VpodNotices.guestRequestBefore(names), Toast.LENGTH_LONG).show();
+        restart();
+    }
+
     private void startRunner() {
-        final String chosen = prefs.getString(PREF_SYSTEM, "reprise.bin");
+        migrateSystemChoice();
+        final String chosen = prefs.getString(PREF_SYSTEM, VpodSystems.DEFAULT_FILE);
+        final boolean repriseos = prefs.getBoolean(PREF_REPRISEOS, true);
         final String mode = prefs.getString(PREF_MODE, "performance");
-        File body = findData(chosen);
-        if (body == null) body = findData("reprise.bin");
+        final String bodyName = VpodSystems.bodyFile(chosen, repriseos);
+        File body = findData(bodyName);
+        if (body == null) body = findData(VpodSystems.DEFAULT_FILE);
         if (driveFolder == null) driveFolder = resolveDriveFolder();
-        for (int i = 0; i < SYSTEM_LABELS.length; i++) {
-            if (SYSTEM_FILES[i].equals(chosen)) systemLabel = SYSTEM_LABELS[i];
-        }
+        systemLabel = VpodSystems.labelFor(chosen);
         view.setSystemLabel(systemLabel);
         final File legacyDisk = findData("disk.img");
         final boolean useFolder = folderHasContent(driveFolder) || legacyDisk == null;
         final File disk = useFolder ? driveFolder : legacyDisk;
         final File tmp = new File(getFilesDir(), "run");
         if (!tmp.exists()) tmp.mkdirs();
+        powerFile = new File(tmp, "power.json");
+        refreshBattery();
         if (body == null || disk == null) {
             String ext = getExternalFilesDir(null) != null
                     ? getExternalFilesDir(null).getAbsolutePath()
@@ -700,7 +1378,12 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         final String fwPath = (fwFile != null) ? fwFile.getAbsolutePath() : "";
         File extDir = getExternalFilesDir(null);
         final String logPath = new File(extDir != null ? extDir : tmp, "runner.log").getAbsolutePath();
+        final File bodyFile = body;
+        final boolean first = !runnerStarted;
+        runnerStarted = true;
+        if (first) savesInBackground = "reprise.bin".equals(body.getName());
         Thread t = new Thread(() -> {
+            if (first && useFolder) prepareDrive(bodyFile);
             boolean ok = nativeStart(bodyPath, diskPath, fwPath, tmpPath, logPath, mode);
             if (!ok) {
                 runOnUiThread(() -> {
@@ -730,6 +1413,10 @@ public class MainActivity extends Activity implements VpodView.EventListener {
     @Override
     protected void onDestroy() {
         audioRunning = false;
+        if (batteryRegistered) {
+            try { unregisterReceiver(batteryReceiver); } catch (Exception ignored) { }
+            batteryRegistered = false;
+        }
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();

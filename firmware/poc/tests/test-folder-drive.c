@@ -498,7 +498,43 @@ static void test_host_free_space(void) {
     printf("test-folder-drive (host free space): PASS\n");
 }
 
+/* A flush must leave the FAT as the guest wrote it, also when the files span
+ * more FAT sectors than the 64 that vdisk.c caches (over 256 MiB of files). */
+static void test_fat_survives_flush(void) {
+    char base[] = "/tmp/vpod-folder-fat-XXXXXX";
+    assert(mkdtemp(base) != NULL);
+    setenv("RUNNER_TMP", base, 1);
+    char root[512], path[600];
+    snprintf(root, sizeof root, "%s/card", base);
+    assert(mkdir(root, 0755) == 0);
+    for (int i = 0; i < 4; i++) {
+        snprintf(path, sizeof path, "%s/F%d.BIN", root, i);
+        put_file(path, "x", 1);
+        assert(truncate(path, 100 << 20) == 0);           /* sparse: 400 MiB, 100 FAT sectors */
+    }
+    struct vdisk_config cfg = { root, NULL, NULL, NULL, 64ull << 30, 4ull << 30, 4096 };
+    assert(vdisk_open(&cfg) == 0);
+    uint8_t sec[SECTOR];
+    read_sector(0, sec);
+    uint64_t part = (uint64_t)rd32(sec + 0x1ce + 8) * 8u;
+    read_sector(part, sec);
+    uint64_t fat = part + 32u * 8u, data = fat + 2u * (uint64_t)rd32(sec + 36) * 8u;
+    static uint8_t before[128 * SECTOR], after[128 * SECTOR];
+    vdisk_read(fat, 128, before);
+    read_sector(data, sec);
+    write_sector(data, sec);
+    assert(vdisk_flush() == 0);
+    vdisk_read(fat, 128, after);
+    assert(!memcmp(before, after, sizeof before));
+    vdisk_close();
+    char cmd[700];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", base);
+    assert(system(cmd) == 0);
+    printf("test-folder-drive (FAT after flush): PASS\n");
+}
+
 int main(void) {
+    test_fat_survives_flush();
     test_video_512();
     test_classic_4k();
     test_host_free_space();

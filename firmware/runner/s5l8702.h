@@ -78,6 +78,20 @@ const char *s5l8702_guid(void);
  * housekeeping calls it, because the guest stops polling after boot. */
 void s5l8702_pmu_tick(void);
 
+/* Make the guest write its settings the way an owner would: external power
+ * goes away and Play is held until the guest sleeps or switches off.
+ * S5L_SAVE_SLEEP keeps the guest asleep afterwards and is skipped while music
+ * plays, while the hold switch is on, or when no input came since the last
+ * save; S5L_SAVE_EXIT always runs and lifts the hold switch;
+ * S5L_SAVE_WAKE gives power back and wakes the guest. `now` is host
+ * microseconds on the same clock for both calls. */
+enum { S5L_SAVE_WAKE, S5L_SAVE_SLEEP, S5L_SAVE_EXIT };
+void s5l8702_save_request(int what, uint64_t now);
+/* Advance the sequence from housekeeping. Returns S5L_SAVE_SLEEP once when the
+ * disk should be flushed, S5L_SAVE_EXIT when the runner should flush and exit
+ * (also after the guest switched itself off), otherwise 0. */
+int  s5l8702_save_poll(uint64_t now);
+
 /* Populate runner mach_direct[] for S5L8702 DRAM and IRAM aliases. */
 void s5l8702_update_direct(uint8_t *direct, int page0_mapped);
 

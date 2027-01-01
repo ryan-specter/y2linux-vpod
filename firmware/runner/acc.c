@@ -49,6 +49,8 @@ static struct {
     int kind;                           /* which accessory acc.fd belongs to */
     int tried;                          /* the accessory the last open was for */
     int loop;                           /* a plain file: start again at its end */
+    int fifo;                           /* a FIFO: no writer yet is not EOF */
+    unsigned read_backoff;              /* frames to skip between empty reads */
     pid_t child;                        /* arecord, 0 when the source is not a pipe */
     char path[320];                     /* what the open source was opened on */
     unsigned long long open_ms;         /* host time of the last open attempt */
@@ -185,6 +187,8 @@ static void close_source(void) {
     acc.fd = -1;
     acc.kind = -1;
     acc.loop = 0;
+    acc.fifo = 0;
+    acc.read_backoff = 0;
     acc_hold_n = 0;
     acc.path[0] = 0;
     /* Drop what is queued: it belongs to the source that is ending, and after
@@ -276,12 +280,18 @@ static int open_source(int kind) {
     source_path(kind, path, sizeof path);
     if (!strncmp(path, "alsa:", 5)) {
         acc.loop = 0;                            /* a capture stream never repeats */
+        acc.fifo = 0;
         return open_alsa(path + 5);
     }
     fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
         return -1;
-    acc.loop = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+    if (fstat(fd, &st) != 0) {
+        close(fd);
+        return -1;
+    }
+    acc.loop = S_ISREG(st.st_mode);
+    acc.fifo = S_ISFIFO(st.st_mode);
     return fd;
 }
 
@@ -295,6 +305,15 @@ static void source_fill(void) {
 
     if (acc.fd < 0)
         return;
+    /* After an empty read, wait a few frames before trying again: a host FIFO
+     * that has not produced a new buffer yet answers EAGAIN immediately, and
+     * reading it on every guest sample burns the guest thread's time. The
+     * backoff caps at 32 frames (0.7 ms at 44.1 kHz), far below the ring's
+     * cushion, and a successful read resets it. */
+    if (acc.read_backoff) {
+        acc.read_backoff--;
+        return;
+    }
     space = ACC_RING_FRAMES - ring_count();
     if (space < ACC_FILL_LOW)
         return;                                  /* the guest is behind: stop pulling */
@@ -312,12 +331,23 @@ static void source_fill(void) {
         acc_hold_n = (unsigned)(total - (size_t)frames * 4u);
         if (acc_hold_n)
             memcpy(acc_hold, buf + (size_t)frames * 4u, acc_hold_n);
+        acc.read_backoff = 0;
         return;
     }
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        acc.read_backoff = acc.read_backoff < 32u ? (acc.read_backoff ? acc.read_backoff * 2u : 1u) : 32u;
         return;                                  /* no samples yet: the last frame repeats */
+    }
     if (n == 0 && acc.loop) {
         lseek(acc.fd, 0, SEEK_SET);              /* a file source starts again */
+        acc.read_backoff = 0;
+        return;
+    }
+    /* A FIFO with no writer yet reads 0 like EOF. Keep the read end open so
+     * the host writer's next open(O_WRONLY|O_NONBLOCK) succeeds; closing and
+     * reopening here races its 100 ms retry and leaves recording silent. */
+    if (n == 0 && acc.fifo && !acc.child) {
+        acc_last[0] = acc_last[1] = 0;           /* no writer: silence, not a held sample */
         return;
     }
     close_source();                              /* the end of a FIFO or of the child */
@@ -391,6 +421,7 @@ static void sync_source(void) {
     /* A failed open leaves no source, so the next poll tries again; the time
      * of the attempt is what keeps it to twice a second. */
     acc.kind = acc.fd >= 0 ? want : -1;
+    acc.read_backoff = 0;
     if (acc.fd >= 0)
         snprintf(acc.path, sizeof acc.path, "%s", path);
     acc_hold_n = 0;
@@ -433,6 +464,7 @@ void acc_reset(void) {
     acc.open_ms = 0;
     acc.tried = -1;
     acc.ticks = 0;
+    acc.read_backoff = 0;
     acc_head = acc_tail = 0;
     memset(acc_last, 0, sizeof acc_last);
     acc_hold_n = 0;
@@ -471,10 +503,11 @@ int acc_capture_active(void) {
 }
 
 int acc_capture_frame(int16_t frame[2]) {
-    acc_refresh();
     if (!acc_capture_active())
         return 0;
-    if (acc.kind < 0)                            /* no source yet (or it just died) */
+    /* No source yet (or it just died): retry on the same 256-call stride as
+     * acc_refresh(), because each attempt reads the fm-device/mic-device file. */
+    if (acc.kind < 0 && !acc.ticks)
         sync_source();
     source_fill();
     if (ring_pop(frame)) {

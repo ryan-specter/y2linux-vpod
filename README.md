@@ -54,6 +54,17 @@ between your iPod and the player's own Linux.
   player's `.rockbox` folder.
 - **Remote access.** SSH is off until you turn it on. **Settings > Remote Access** has the
   switches and shows the address, the user name and the password.
+- **The wheel on square screens (Android).** On Android hosts with a square-ish or
+  keyboard-screen form factor — the Galaxy Z Flip cover display, the Unihertz Titan and
+  their kin — vPod runs display-only: the iPod's screen fills the display and the whole
+  glass works as the Click Wheel. Draw a circle of any size, anywhere, to scroll; a tap
+  is Select/OK; the system back button or back swipe is Menu/Back. A small ring in a
+  corner of the screen shows the wheel position the moment a finger touches, even
+  without scrolling, the way the real wheel answers mere presence. Lift your finger and
+  scrolling stops at once, but the wheel remembers where the finger was for about a
+  second and a half: place it again inside that time and scrolling continues from where
+  it left off — the ring's dot dims to a ghost so you can see what the next placement
+  lands relative to, and the ring itself fades away after the idle time.
 
 ## Make your own
 

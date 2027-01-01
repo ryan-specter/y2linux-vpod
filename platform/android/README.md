@@ -16,8 +16,10 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 
 Output: `platform/android/.build/vpod-0.10.0.apk` and the identical
 `.build/vpod-preview.apk` (versionName `0.10.0`, versionCode `1000`, minSdk 21,
-non-debuggable sideload preview). The bundled Direct build includes RepriseOS,
-Classic OS 2.0.5, extensions, and the canonical cache Rockbox/RockPod binaries
+non-debuggable sideload preview). The bundled Direct build includes RepriseOS
+(the iPod Classic default body), the stock Classic 2.0.5 firmware (the body
+the RepriseOS toggle boots when OFF), the extensions listed below, and the
+canonical cache Rockbox/RockPod binaries
 when present. It contains:
 - `lib/arm64-v8a/libvpodrunner.so` (ARM64 JIT with interpreter fallback)
 - `lib/armeabi-v7a/libvpodrunner.so` (`-DVPOD_HOST_INTERP` W^X-safe interpreter)
@@ -31,6 +33,79 @@ Signing uses the ignored local `.build/debug.keystore` by default (CN=Android
 Debug, not a Play Store upload key). For another key, set
 `VPOD_ANDROID_KEYSTORE`, `VPOD_ANDROID_KEY_ALIAS`, and
 `VPOD_ANDROID_KEYSTORE_PASS`; never commit a keystore or password.
+
+## RepriseOS drive, extensions and music
+
+Before the guest starts, `DriveSetup` prepares the folder drive the way the
+Y2 launcher does (`test-drive-setup.sh` checks it on the build computer):
+
+- The body about to boot is copied to `Reprise/Firmware/reprise.bin`. The
+  RepriseOS core loads no extension without that copy.
+- A drive with missing or all-zero `iPod_Control/Device/Preferences` gets
+  `firmware/poc/Preferences.seed`, so the language question does not return
+  at every start.
+- `build.sh` bundles only extensions that work off the Y2: album-artists,
+  appearance, better-keyboard, clicker-modes, dsp, equalizer, eu-volume-limit,
+  extension-info, file-info, folder-sync, homebrew, iridium-credits-help,
+  playback-queue. Folder Sync lets RepriseOS add songs in the drive's `Music`
+  folder to the library. The rest of the set needs the Y2's host services, USB,
+  a dock or a microphone. Copies of those that an older APK installed move once to
+  `Reprise/Extensions.removed`.
+- Bundled firmware and extensions are refreshed when the APK carries a new
+  version. A newer extension downloaded from Get More is kept until then.
+- `podium-library` (shipped as `libvpodlibrary.so`) indexes `Music`,
+  `Audiobooks`, `Movies` and `iPod_Control/Music` into a signed iTunesDB.
+
+**Get More…** in Controls offers the full catalog: **Click-wheel Games** (the
+iTunes Store games from the vPod repository), **Games** and **Apps** (RepriseOS
+homebrew), and **Extensions**. Choosing an item installs it after its required
+extensions, or removes it when it is installed. Click-wheel and homebrew zips
+land under `Reprise/Games/<id>` or `Reprise/Apps/<id>`; click-wheel manifests
+are cleaned (no `Digest2`, DRM and Verify cleared) and `.sinf`/`.p7b` files are
+dropped, the same as the Y2 and macOS installer. Downloads and removals wait in
+the hidden `.vpod/pending` folder, because the guest owns the drive while it
+runs. They take effect at the next start. Choosing a system or mode restarts
+vPod. Holding Select opens the guest's context menus.
+
+## The guest selector
+
+Controls offers one **System: iPod Classic** entry — RepriseOS-powered — with
+Rockbox, PodBox and RockPod as secondary options. There is no separate
+RepriseOS or stock-2.0.5 entry any more. What iPod Classic boots is decided by
+the **RepriseOS** toggle in the same Controls menu (default ON, persisted):
+ON boots RepriseOS (click-wheel games, extensions), OFF boots the stock
+Classic firmware. Store builds (`VPOD_STORE_BUILD=1`) pack a `store.flavour`
+marker asset and never offer the toggle — the App Store rule — and always
+boot the standard way for their flavour. In the Direct build the toggle
+appears when the stock firmware body is present.
+`test-systems.sh` checks the row set, the toggle's body swap, the store
+marker detection and the fold of
+older installs that had picked the stock row.
+
+## Where the drive lives
+
+On the first start the app asks once: use vPod's own folder, share the vPod
+folder on the phone's storage (all-files access), or pick a folder on the
+phone's storage or a microSD card. A picked folder holds vPod's files in one
+`.vpod-store` folder it creates there — the marker file inside says vPod made
+it — and everything else in that folder is never touched: files beside the
+store show up in the guest as read-only media once the store-aware runner is
+synced to this branch. The onboarding also asks, when the drive already holds
+content, whether to keep everything (recommended) or start fresh; a fresh
+start empties only vPod's own drive files and is asked twice. The same three
+choices and the same wording are in Controls → vPod Drive at any time
+(docs/STORAGE-UNIFIED.md; `test-drive-setup.sh` checks the store, refusal,
+content and fresh-start behaviour on the build computer).
+
+Known gaps: no AAC decoder is linked, so AAC tracks have no decoder. A
+setting changed in the guest shortly before vPod stops or restarts can be lost,
+because stopping only flushes what the guest has already written. The store
+build carries no Preferences seed and does not offer the online Get More
+catalog. Import Music Folder lowers file endings; a file copied into `Music` by
+hand as `.MP3` stays at 0:00 until its ending is lower case.
+
+On Android 11 and later the app asks once for all-files access to use
+`/storage/emulated/0/vPod`. Without it the drive is in the app's own folder.
 
 ## Adaptive form factors & controls
 
@@ -50,7 +125,8 @@ Debug, not a Play Store upload key). For another key, set
   adaptive dynamic circle center for small/medium/large radii with tight
   dead-zone (`5dp`) and path-length tap guard so small keyboard thumb circles
   scroll smoothly without phantom taps, paired with a low-alpha thin hairline
-  cue offset away from the fingertip.
+  cue anchored beside the point where the touch began. The cue also shows for
+  gestures off the drawn wheel in portrait.
 - **Legacy 240p (`minDim <= 240`):** unscaled 1:1 320x240 panel, zero chrome,
   full-screen wheel.
 - **Hardware keyboards:** `W/A/S/D`, arrows, Enter, Space, Backspace/Escape,
@@ -69,10 +145,29 @@ Debug, not a Play Store upload key). For another key, set
   phones; non-phone hosts stay at 100% and show a low-backlight hint (`<= 8/32`).
 - `AudioTrack` plays stereo 16-bit LE PCM from `audio.fifo`, updating sample
   rate and gain live from `IPE1` events.
+- The runner no longer lowers `RLIMIT_NICE` on Android (`firmware/runner/main.c`).
+  Doing so inside the app process made later framework threads fail with
+  "No permission to set the priority".
 - MediaTek Android 17 vendor `HandlerThread` priority `SecurityException`s
   (`Cannot set priority to -2`, e.g. `FramePolicy`) are caught in `MainActivity`
   before process termination, and Android builds skip fixed low-address
   `MAP_FIXED`/`PROT_EXEC` page-0 mappings in `s5l8702.c`.
+
+## Battery passthrough
+
+The host follows the phone's or tablet's battery from the system
+`ACTION_BATTERY_CHANGED` broadcast (`EXTRA_LEVEL`/`EXTRA_SCALE`,
+`EXTRA_STATUS`, `EXTRA_PLUGGED`, `EXTRA_VOLTAGE`, `EXTRA_PRESENT`) and writes
+the runner's host power file (`PODIUM_POWER_JSON`, the contract in
+`docs/BATTERY-PASSTHROUGH.md`: `has_battery`, `external_power`, `charging`,
+`percent`, `status`, `full_latched`, `voltage_uv`). The guest shows the real
+percentage, the bolt while charging and Charged at full. A device without a
+battery writes `has_battery:false`; `Battery passthrough` switched off in the
+Controls menu (default ON, persisted) writes `enabled:false`; both report
+100 % on battery with no bolt or Charged mark. Get More Extensions offers the
+catalog's Battery Percentage extension. `test-battery.sh` checks the mapping
+on the build computer; the guest display is not yet observed on a physical
+phone or emulator.
 
 ## Engine & verification
 
@@ -83,8 +178,13 @@ Debug, not a Play Store upload key). For another key, set
 - **Verified on this Mac for the 0.10.0 preview:** shared audio-core tests
   (`test-s5l8702.sh`: PASS), folder-drive/free-space tests
   (`test-folder-drive.sh`: ALL PASS), both Android ABIs compiled, APK version
-  badging and `apksigner` v1/v2/v3 verification PASS. **Not installed or
-  tested on the attached Titan 2 or emulator for this build.**
+  badging and `apksigner` v1/v2/v3 verification PASS.
+- **Verified on the Android 14 arm64 emulator (2026-12-30):** after an update
+  over 0.10.0, RepriseOS starts at the main menu, Settings > Extensions lists
+  all 12 bundled extensions as active, Help & Credits, Appearance, File Info,
+  Album Artists, Edit EQ and a homebrew game open, Get More installs an
+  extension, and Import Music Folder adds an MP3. The guest clock ran at 1.00x
+  and Cover Flow at about 19 fps. Not tested on a physical phone.
 - **Earlier build verified live on Unihertz Titan 2 (Android 17 / API 37, `1076x1200`):**
   - Dual-ABI sideload APK (`arm64-v8a` + `armeabi-v7a`, bundled `reprise.bin`,
     `osos.bin`, `rockbox.bin`, `rockpod.bin`, `classic-rsrc.img`, `extensions/`)
@@ -103,9 +203,8 @@ Debug, not a Play Store upload key). For another key, set
     Main Menu (`Music`, `Videos`, `Photos`, `Podcasts`, `Extras`, `Voice Memos`,
     `Settings`, `Shuffle Songs`) inside the anodized portrait Classic fascia
     with transparent center Select annulus cutout.
-- **Not verified live:** the 0.10.0 preview on a device, `armeabi-v7a`
-  physical device boot, interactive YouTube Music OAuth / Get More `.rvx`
-  download over device network, Bluetooth/headset `MediaSession` hardware
+- **Not verified live:** this build on a physical device, `armeabi-v7a`
+  physical device boot, Bluetooth/headset `MediaSession` hardware
   buttons, and Android 4.2 / 2.x legacy NDK builds.
 
 ## 0.10.0 parity updates
@@ -113,5 +212,5 @@ Debug, not a Play Store upload key). For another key, set
 This preview includes the shared 2026-12-30 runner work: exact host free space
 for the folder-backed vDisk, native fast answers for op 46/49, exact 0-ppm
 audio DMA cadence, Voice Memos mute restore and Classic volume-cache sync,
-live folder-vDisk writes through `dev_ide.c`, the updated RepriseOS extensions
-(YouTube Music 0.5.5, Voice Memos 0.1.0), and the shared parity rule/contract.
+live folder-vDisk writes through `dev_ide.c`, and the shared parity
+rule/contract.

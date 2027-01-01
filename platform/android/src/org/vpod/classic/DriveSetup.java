@@ -1,0 +1,749 @@
+package org.vpod.classic;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.Charset;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Properties;
+import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.transform.OutputKeys;
+import javax.xml.transform.Transformer;
+import javax.xml.transform.TransformerFactory;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.transform.stream.StreamResult;
+
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
+
+/**
+ * Prepares the files the guest boots from, the way the Y2 launcher does
+ * (iridium-reprise-sync, iridium-profile). Plain Java so test-drive-setup.sh
+ * can run it on a computer. Call only while no guest is running: the guest
+ * owns the folder drive and writes its own view of it back.
+ */
+final class DriveSetup {
+    private static final Charset UTF8 = Charset.forName("UTF-8");
+
+    /** Opens one bundled file by its path inside the APK's assets. */
+    interface Source {
+        InputStream open(String name) throws IOException;
+    }
+
+    private DriveSetup() {}
+
+    /** Lower-case hex SHA-256 of a file. */
+    static String sha256(File file) throws IOException {
+        try (InputStream in = new FileInputStream(file)) {
+            return sha256(in);
+        }
+    }
+
+    /** Lower-case hex SHA-256 of everything left in a stream. */
+    static String sha256(InputStream in) throws IOException {
+        MessageDigest hash;
+        try {
+            hash = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IOException(e);
+        }
+        byte[] buf = new byte[32768];
+        int n;
+        while ((n = in.read(buf)) != -1) hash.update(buf, 0, n);
+        StringBuilder value = new StringBuilder(64);
+        for (byte b : hash.digest()) value.append(String.format(java.util.Locale.ROOT, "%02x", b & 0xff));
+        return value.toString();
+    }
+
+    /** Copy a stream to out through a temporary file, so a failed copy leaves the old file. */
+    static void copy(InputStream in, File out) throws IOException {
+        try {
+            File dir = out.getParentFile();
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create " + dir);
+            File tmp = new File(dir, out.getName() + ".new");
+            try {
+                try (OutputStream os = new FileOutputStream(tmp)) {
+                    byte[] buf = new byte[32768];
+                    int n;
+                    while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
+                }
+                if (!tmp.renameTo(out)) throw new IOException("Cannot write " + out);
+            } finally {
+                tmp.delete();
+            }
+        } finally {
+            in.close();
+        }
+    }
+
+    /** Make out equal to the bundled file; an unchanged file is not rewritten. */
+    static void refresh(Source src, String name, File out) throws IOException {
+        String want;
+        try (InputStream in = src.open(name)) {
+            want = sha256(in);
+        }
+        if (!out.isFile() || !want.equals(sha256(out))) copy(src.open(name), out);
+    }
+
+    /** Folder on the drive, hidden from the guest, for downloads applied at the next start. */
+    static File pending(File drive) {
+        return new File(stateDir(drive), "pending");
+    }
+
+    /** True when drive is the chosen folder itself, with metadata in .vpod-store. */
+    static boolean isRootStore(File drive) {
+        return drive != null && storeOwnedQuiet(storeDir(drive));
+    }
+
+    /** vPod's own state folder: .vpod-store for a root store, .vpod otherwise. */
+    static File stateDir(File drive) {
+        return isRootStore(drive) ? storeDir(drive) : new File(drive, ".vpod");
+    }
+
+    /** True when drive is a chosen vPod store (new root layout or legacy nested). */
+    static boolean isStoreDrive(File drive) {
+        if (isRootStore(drive)) return true;
+        File p = drive == null ? null : drive.getParentFile();
+        return p != null && ".vpod-store".equals(p.getName());
+    }
+
+    private static boolean storeOwnedQuiet(File store) {
+        try {
+            return store.isDirectory() && storeOwned(store);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    // The storage contract (docs/STORAGE-UNIFIED.md): a place the user picked
+    // holds vPod's own files in one folder it made, and nothing else there is
+    // ever changed, moved or removed.
+
+    static final String STORE_MAGIC = "vpod-store 1";
+
+    static File storeDir(File location) {
+        return new File(location, ".vpod-store");
+    }
+
+    static File storeDrive(File location) {
+        return new File(storeDir(location), "drive");
+    }
+
+    private static File legacyDrive(File location) {
+        File d = storeDrive(location);
+        return d.isDirectory() ? d : null;
+    }
+
+    /** True when the folder carries vPod's marker: only vPod made it. */
+    static boolean storeOwned(File store) throws IOException {
+        File mark = new File(store, "vpod-owned");
+        if (!mark.isFile()) return false;
+        try (java.io.InputStream in = new FileInputStream(mark)) {
+            byte[] want = (STORE_MAGIC + "\n").getBytes(UTF8);
+            byte[] got = new byte[want.length];
+            int n = 0;
+            while (n < got.length) {
+                int r = in.read(got, n, got.length - n);
+                if (r < 0) return false;
+                n += r;
+            }
+            return java.util.Arrays.equals(got, want);
+        }
+    }
+
+    /** True when path stands in the tree as a symlink, junction or the like:
+     * its own canonical path differs from its parent's canonical path plus
+     * its name, which also catches a link whose target is missing. */
+    static boolean isLink(File f) throws IOException {
+        File parent = f.getParentFile();
+        if (parent == null) return false;
+        String want = new File(parent.getCanonicalFile(), f.getName()).getPath();
+        return !f.getCanonicalPath().equals(want);
+    }
+
+    /**
+     * Claim the store inside a place the user picked and return the path of
+     * its drive folder. Creates only .vpod-store and what is in it; a
+     * .vpod-store that vPod did not make, or a link standing in its place, is
+     * refused with an IOException the UI shows as a sentence.
+     */
+    static File claimStore(File location) throws IOException {
+        if (location == null || !location.isDirectory())
+            throw new IOException("That is not a folder: choose another place");
+        if (isLink(location)) throw new IOException("Refusing a linked folder: choose another place");
+        File store = storeDir(location);
+        if (store.exists()) {
+            if (isLink(store) || !store.isDirectory())
+                throw new IOException(".vpod-store is not a folder vPod can use; choose another place");
+            if (!storeOwned(store))
+                throw new IOException(".vpod-store was not made by vPod; choose another place");
+        } else {
+            if (!store.mkdir()) throw new IOException("Cannot create " + store);
+            File mark = new File(store, "vpod-owned");
+            try {
+                copy(new java.io.ByteArrayInputStream((STORE_MAGIC + "\n").getBytes(UTF8)), mark);
+            } catch (IOException e) {
+                store.delete();
+                throw new IOException("Cannot mark the store in " + location);
+            }
+        }
+        // Old installs keep their nested drive; new stores use the chosen
+        // folder itself as the drive and keep metadata in .vpod-store.
+        File legacy = legacyDrive(location);
+        if (legacy != null) doubleCheck(legacy);
+        return legacy != null ? legacy : location;
+    }
+
+    private static void doubleCheck(File drive) throws IOException {
+        if (isLink(drive)) throw new IOException("Refusing a linked drive path");
+        if (drive.exists() && !drive.isDirectory())
+            throw new IOException("The drive folder is a file; choose another place");
+    }
+
+    /**
+     * True when the drive holds real content — a library database with tracks
+     * or anything at all in its media folders — rather than the empty folders
+     * vPod seeds. Drives the keep-or-fresh question during onboarding.
+     */
+    static boolean driveHasContent(File drive) {
+        File db = new File(drive, "iPod_Control/iTunes/iTunesDB");
+        if (db.isFile() && db.length() > 0) return true;
+        File music = new File(drive, "Music");
+        File[] files = music.listFiles();
+        if (files != null) {
+            for (File f : files) if (f.isFile() && f.length() > 0) return true;
+        }
+        for (String dir : new String[]{"Recordings", "Photos"}) {
+            File[] more = new File(drive, dir).listFiles();
+            if (more != null) {
+                for (File f : more) if (f.isFile() && f.length() > 0) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Start fresh: remove vPod's own drive files and leave the drive ready to
+     * seed again. For a store drive only .vpod-store is emptied, and the
+     * marker stays; anything the user added beside it is never touched.
+     * Returns the number of items removed. Only call while no guest is
+     * running: the guest owns the drive.
+     */
+    static int startFresh(File drive, boolean appOwned) throws IOException {
+        if (isLink(drive)) throw new IOException("Refusing a linked drive");
+        if (isRootStore(drive)) {
+            // The chosen folder is the drive: empty its contents except the
+            // store marker, then remove vPod metadata from .vpod-store.
+            File[] files = drive.listFiles();
+            if (files == null) throw new IOException("Cannot read " + drive);
+            File store = storeDir(drive);
+            int n = 0;
+            for (File f : files) {
+                if (f.equals(store)) continue;
+                if (isLink(f)) throw new IOException("Refusing a link inside the drive: " + f.getName());
+                n += f.isDirectory() ? countTree(f) : 1;
+                deleteTree(f);
+            }
+            File[] meta = store.listFiles();
+            if (meta != null) for (File f : meta) {
+                if (f.getName().equals("vpod-owned")) continue;
+                if (isLink(f)) throw new IOException("Refusing a link inside the store: " + f.getName());
+                n += f.isDirectory() ? countTree(f) : 1;
+                deleteTree(f);
+            }
+            return n;
+        }
+        File[] files = drive.listFiles();
+        if (files == null) throw new IOException("Cannot read " + drive);
+        int n = 0;
+        for (File f : files) {
+            if (isLink(f)) throw new IOException("Refusing a link inside the drive: " + f.getName());
+            n += f.isDirectory() ? countTree(f) : 1;
+            deleteTree(f);
+        }
+        if (!appOwned) {
+            File manifest = new File(drive.getParentFile(), "library.manifest");
+            if (manifest.isFile()) n++;
+            deleteTree(manifest);
+        }
+        return n;
+    }
+
+    /** Files and folders under f, itself included. */
+    private static int countTree(File f) {
+        int n = 1;
+        File[] files = f.listFiles();
+        if (files != null) for (File c : files) n += c.isDirectory() ? countTree(c) : 1;
+        return n;
+    }
+
+    /** Remove a file or a whole folder; folders come down leaf-first. */
+    private static void deleteTree(File f) throws IOException {
+        File[] files = f.listFiles();
+        if (files != null) for (File c : files) deleteTree(c);
+        if (!f.delete() && f.exists()) throw new IOException("Cannot remove " + f);
+    }
+
+    /**
+     * Move imported music from the staging folder into the drive's Music
+     * folder. A file that already exists there is kept and its import dropped.
+     */
+    static void applyImports(File drive) throws IOException {
+        moveTree(new File(pending(drive), "Music"), new File(drive, "Music"));
+    }
+
+    /**
+     * The name an imported media file gets on the drive: the ending in lower
+     * case, because the Classic opens a track indexed as ".MP3" and stays at 0:00.
+     */
+    static String mediaName(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot < 0 ? name : name.substring(0, dot) + name.substring(dot).toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** Merge the tree from into to, never replacing an existing file. */
+    private static void moveTree(File from, File to) throws IOException {
+        File[] files = from.listFiles();
+        if (files == null) return;
+        if (!to.isDirectory() && !to.mkdirs()) throw new IOException("Cannot create " + to);
+        for (File f : files) {
+            File out = new File(to, f.getName());
+            if (f.isDirectory()) moveTree(f, out);
+            else if (out.exists()) f.delete();
+            else if (!f.renameTo(out)) throw new IOException("Cannot move " + f);
+        }
+        from.delete();
+    }
+
+    /** True when the file holds at least one non-zero byte, the Y2's test for valid Preferences. */
+    private static boolean prefsValid(File f) throws IOException {
+        if (!f.isFile()) return false;
+        try (InputStream in = new FileInputStream(f)) {
+            int b;
+            while ((b = in.read()) != -1) if (b != 0) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Give the drive valid Preferences when it has none. A missing seed (store
+     * build) leaves the drive alone and the guest asks for the language.
+     */
+    static void seedPreferences(Source src, File drive) throws IOException {
+        File prefs = new File(drive, "iPod_Control/Device/Preferences");
+        if (prefsValid(prefs)) return;
+        InputStream in;
+        try {
+            in = src.open("Preferences.seed");
+        } catch (IOException e) {
+            return;
+        }
+        copy(in, prefs);
+    }
+
+    // ---- Get More catalog installs (games, click-wheel games, apps) ----
+
+    /** Manifest keys the Classic OS can read. Unknown keys (Digest2, GameMode,
+     * Supersede) make its reader lose its place, so they are dropped, as the
+     * Y2 installer and macOS vpod-install-ctl do. */
+    private static final Set<String> GAME_MANIFEST_KEYS = new HashSet<>(Arrays.asList(
+            "BuildID", "BuildIdentifier", "DRM", "DRMLevel", "Digest", "ExecutablePath",
+            "Files", "GUID", "HeapSize", "LaunchingArtwork", "LocalizedNames", "Name",
+            "Path", "PlatformID", "PlatformVersion", "Platforms", "Size", "UserDataPath",
+            "Verify", "Version"));
+
+    /** Remove a file or a whole folder without reporting an error. */
+    private static void rm(File f) {
+        try {
+            if (f.exists()) deleteTree(f);
+        } catch (IOException ignored) { }
+    }
+
+    /** Extract a zip, refusing absolute paths, drive letters and .. escapes. */
+    private static void unzip(File zip, File dir) throws IOException {
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create " + dir);
+        String base = dir.getCanonicalPath();
+        try (ZipInputStream zin = new ZipInputStream(new FileInputStream(zip))) {
+            ZipEntry e;
+            while ((e = zin.getNextEntry()) != null) {
+                String name = e.getName().replace('\\', '/');
+                if (name.startsWith("/") || name.contains("..") || name.matches("^[A-Za-z]:.*"))
+                    throw new IOException("Unsafe path in package: " + e.getName());
+                File out = new File(dir, name);
+                String can = out.getCanonicalPath();
+                if (!can.equals(base) && !can.startsWith(base + File.separator))
+                    throw new IOException("Unsafe path in package: " + e.getName());
+                if (e.isDirectory()) {
+                    if (!out.isDirectory() && !out.mkdirs()) throw new IOException("Cannot create " + out);
+                    continue;
+                }
+                File parent = out.getParentFile();
+                if (parent != null && !parent.isDirectory() && !parent.mkdirs())
+                    throw new IOException("Cannot create " + parent);
+                try (OutputStream os = new FileOutputStream(out)) {
+                    byte[] buf = new byte[32768];
+                    int n;
+                    while ((n = zin.read(buf)) != -1) os.write(buf, 0, n);
+                }
+            }
+        }
+    }
+
+    private static void collectManifests(File dir, List<File> out) {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.isDirectory()) collectManifests(f, out);
+            else if (f.getName().equals("Manifest.plist")) out.add(f);
+        }
+    }
+
+    /** Copy a folder tree into a new place. */
+    private static void copyTree(File from, File to) throws IOException {
+        if (!to.isDirectory() && !to.mkdirs()) throw new IOException("Cannot create " + to);
+        File[] files = from.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            File out = new File(to, f.getName());
+            if (f.isDirectory()) copyTree(f, out);
+            else copy(new FileInputStream(f), out);
+        }
+    }
+
+    /** First element child of a node, or null. */
+    private static Element elementChild(Node parent) {
+        for (Node n = parent.getFirstChild(); n != null; n = n.getNextSibling()) {
+            if (n.getNodeType() == Node.ELEMENT_NODE) return (Element) n;
+        }
+        return null;
+    }
+
+    private static List<Element> elementChildren(Node parent) {
+        List<Element> out = new ArrayList<>();
+        for (Node n = parent.getFirstChild(); n != null; n = n.getNextSibling()) {
+            if (n.getNodeType() == Node.ELEMENT_NODE) out.add((Element) n);
+        }
+        return out;
+    }
+
+    /** Keep only readable plist keys, recurse into values, clear DRM and Verify. */
+    private static void keepManifestValue(Element value) {
+        String tag = value.getTagName();
+        if (tag.equals("dict")) {
+            keepManifestDict(value);
+        } else if (tag.equals("array")) {
+            for (Element child : elementChildren(value)) keepManifestValue(child);
+        }
+    }
+
+    private static void keepManifestDict(Element dict) {
+        List<Element> kids = elementChildren(dict);
+        for (int i = 0; i < kids.size(); i++) {
+            Element keyEl = kids.get(i);
+            if (!keyEl.getTagName().equals("key")) continue;
+            if (i + 1 >= kids.size()) break;
+            Element val = kids.get(i + 1);
+            String key = keyEl.getTextContent();
+            if (!GAME_MANIFEST_KEYS.contains(key)) {
+                dict.removeChild(keyEl);
+                dict.removeChild(val);
+                i++;
+                continue;
+            }
+            if ((key.equals("DRM") || key.equals("Verify")) && val.getTagName().equals("true")) {
+                Element f = dict.getOwnerDocument().createElement("false");
+                dict.replaceChild(f, val);
+            } else {
+                keepManifestValue(val);
+            }
+            i++;
+        }
+    }
+
+    private static String dictValue(Element dict, String key) {
+        List<Element> kids = elementChildren(dict);
+        for (int i = 0; i + 1 < kids.size(); i++) {
+            Element k = kids.get(i);
+            if (k.getTagName().equals("key") && k.getTextContent().equals(key)) {
+                return kids.get(i + 1).getTextContent();
+            }
+        }
+        return null;
+    }
+
+    /** Make Manifest.plist one the Classic OS can read and require platform 3. */
+    private static void plainGameManifest(File manifest) throws IOException {
+        try {
+            DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
+            f.setFeature("http://xml.org/sax/features/external-general-entities", false);
+            f.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+            Document doc = f.newDocumentBuilder().parse(manifest);
+            Element dict = elementChild(doc.getDocumentElement());
+            if (dict == null || !dict.getTagName().equals("dict"))
+                throw new IOException("Manifest.plist is not a dictionary");
+            keepManifestDict(dict);
+            boolean classic = "3".equals(dictValue(dict, "PlatformID"));
+            List<Element> kids = elementChildren(dict);
+            for (int i = 0; !classic && i + 1 < kids.size(); i++) {
+                if (kids.get(i).getTagName().equals("key")
+                        && kids.get(i).getTextContent().equals("Platforms")) {
+                    Element arr = kids.get(i + 1);
+                    if (arr.getTagName().equals("array")) {
+                        for (Element p : elementChildren(arr)) {
+                            if (p.getTagName().equals("dict")
+                                    && "3".equals(dictValue(p, "PlatformID"))) {
+                                classic = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (!classic) throw new IOException("no iPod classic (platform 3) executable");
+            Transformer t = TransformerFactory.newInstance().newTransformer();
+            t.setOutputProperty(OutputKeys.ENCODING, "UTF-8");
+            t.setOutputProperty(OutputKeys.INDENT, "yes");
+            t.setOutputProperty(OutputKeys.DOCTYPE_PUBLIC, "-//Apple//DTD PLIST 1.0//EN");
+            t.setOutputProperty(OutputKeys.DOCTYPE_SYSTEM, "http://www.apple.com/DTDs/PropertyList-1.0.dtd");
+            t.transform(new DOMSource(doc), new StreamResult(manifest));
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("Cannot read Manifest.plist: " + e.getMessage(), e);
+        }
+    }
+
+    /** Delete DRM signatures and Finder droppings from a game folder. */
+    private static void stripClickwheelFiles(File dir) {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.isDirectory()) {
+                stripClickwheelFiles(f);
+                continue;
+            }
+            String name = f.getName();
+            if (name.endsWith(".sinf") || name.equals("Manifest.plist.p7b")
+                    || name.startsWith("._") || name.equals(".DS_Store")) {
+                f.delete();
+            }
+        }
+    }
+
+    /** Install a Click-wheel game zip into Reprise/Games/<id>. */
+    private static void installClickwheel(File drive, String id, File zip) throws IOException {
+        File work = new File(pending(drive), ".extract-" + id);
+        rm(work);
+        try {
+            unzip(zip, work);
+            List<File> manifests = new ArrayList<>();
+            collectManifests(work, manifests);
+            if (manifests.isEmpty())
+                throw new IOException(id + ": no Manifest.plist in click-wheel game zip");
+            File bundle = manifests.get(0).getParentFile();
+            if (!bundle.equals(work) && !work.equals(bundle.getParentFile()))
+                throw new IOException(id + ": unexpected game folder shape");
+            plainGameManifest(new File(bundle, "Manifest.plist"));
+            stripClickwheelFiles(bundle);
+            File target = new File(drive, "Reprise/Games/" + id);
+            rm(target);
+            copyTree(bundle, target);
+        } finally {
+            rm(work);
+        }
+    }
+
+    /** Install a RepriseOS homebrew game or app zip into Reprise/Games or Apps. */
+    private static void installHomebrew(File drive, String kind, String id, File zip) throws IOException {
+        String group = kind.equals("app") ? "Apps" : "Games";
+        File work = new File(pending(drive), ".extract-" + id);
+        rm(work);
+        try {
+            unzip(zip, work);
+            List<File> manifests = new ArrayList<>();
+            collectManifests(work, manifests);
+            boolean done = false;
+            File packed = new File(work, "Reprise/" + group);
+            File[] dirs = packed.listFiles();
+            if (dirs != null) {
+                for (File d : dirs) {
+                    if (!d.isDirectory()) continue;
+                    File target = new File(drive, "Reprise/" + group + "/" + d.getName());
+                    rm(target);
+                    copyTree(d, target);
+                    done = true;
+                }
+            }
+            if (!done) {
+                for (File mf : manifests) {
+                    File parent = mf.getParentFile();
+                    if (parent == null) continue;
+                    String name = parent.equals(work) ? id : parent.getName();
+                    if (name.isEmpty() || name.equals(".") || name.equals("..")) name = id;
+                    File target = new File(drive, "Reprise/" + group + "/" + name);
+                    rm(target);
+                    copyTree(parent, target);
+                    done = true;
+                }
+            }
+            if (!done) throw new IOException("No RepriseOS homebrew game/app folder found in zip");
+        } finally {
+            rm(work);
+        }
+    }
+
+    /**
+     * Apply Get More downloads that waited in .vpod/pending while the guest ran:
+     * click-wheel and homebrew zips (<id>.<kind>.zip) and removals
+     * (<id>.<kind>.remove). Extension .rvx files are applied by prepareReprise.
+     * Only call while no guest is running.
+     */
+    static void applyCatalog(File drive) throws IOException {
+        File pending = pending(drive);
+        File[] waiting = pending.listFiles();
+        if (waiting == null) return;
+        Arrays.sort(waiting);
+        IOException first = null;
+        for (File f : waiting) {
+            if (!f.isFile()) continue;
+            String name = f.getName();
+            boolean remove = name.endsWith(".remove");
+            boolean zip = !remove && name.endsWith(".zip");
+            if (!remove && !zip) continue;
+            String stem = name.substring(0, name.length() - (remove ? 7 : 4));
+            int dot = stem.lastIndexOf('.');
+            if (dot <= 0) continue;
+            String id = stem.substring(0, dot);
+            String kind = stem.substring(dot + 1);
+            boolean known = kind.equals("extension") || kind.equals("clickwheel")
+                    || kind.equals("game") || kind.equals("app");
+            if (!known || !id.matches("[A-Za-z0-9_-]{1,63}")) {
+                f.delete();
+                continue;
+            }
+            try {
+                if (remove) {
+                    if (kind.equals("extension")) {
+                        File src = new File(drive, "Reprise/Extensions/" + id + ".rvx");
+                        File removed = new File(drive, "Reprise/Extensions.removed");
+                        if (src.isFile()) {
+                            if (!removed.isDirectory() && !removed.mkdirs())
+                                throw new IOException("Cannot create " + removed);
+                            File old = new File(removed, src.getName());
+                            if (old.exists() && !sha256(old).equals(sha256(src))) {
+                                old.renameTo(new File(removed, src.getName() + "." + System.nanoTime()));
+                            }
+                            if (!src.renameTo(old)) {
+                                copy(new FileInputStream(src), old);
+                                if (!src.delete()) throw new IOException("Cannot remove " + src);
+                            }
+                        }
+                    } else {
+                        String group = kind.equals("app") ? "Apps" : "Games";
+                        rm(new File(drive, "Reprise/" + group + "/" + id));
+                    }
+                    f.delete();
+                } else {
+                    if (kind.equals("clickwheel")) installClickwheel(drive, id, f);
+                    else if (kind.equals("game") || kind.equals("app")) installHomebrew(drive, kind, id, f);
+                    else { f.delete(); continue; }
+                    f.delete();
+                }
+            } catch (IOException e) {
+                if (first == null) first = e;
+            }
+        }
+        if (first != null) throw first;
+    }
+
+    /**
+     * Install the RepriseOS files the core needs before it loads extensions.
+     * body is the image about to boot. bundled names the .rvx files under
+     * assets/extensions. A bundled extension is written when it is missing or
+     * when the bundle changed since the last start, so a newer copy the owner
+     * downloaded survives. Extensions in Reprise/Extensions.removed stay
+     * removed. Files the bundle does not know are never touched.
+     */
+    static void prepareReprise(Source src, String[] bundled, File body, File drive) throws IOException {
+        // The core loads no extension unless the running body is also here.
+        File onDrive = new File(drive, "Reprise/Firmware/reprise.bin");
+        if (!onDrive.isFile() || !sha256(body).equals(sha256(onDrive))) {
+            copy(new FileInputStream(body), onDrive);
+        }
+        File exts = new File(drive, "Reprise/Extensions");
+        File removed = new File(drive, "Reprise/Extensions.removed");
+        if (!exts.isDirectory() && !exts.mkdirs()) throw new IOException("Cannot create " + exts);
+
+        File stateFile = new File(stateDir(drive), "seeded.properties");
+        Properties state = new Properties();
+        if (stateFile.isFile()) {
+            try (InputStream in = new FileInputStream(stateFile)) {
+                state.load(in);
+            }
+        }
+
+        if (bundled.length > 0 && state.getProperty("retired") == null) {
+            for (String name : readAll(src.open("retired-extensions.txt")).split("\n")) {
+                File f = new File(exts, name);
+                if (name.isEmpty() || !f.isFile()) continue;
+                removed.mkdirs();
+                if (!f.renameTo(new File(removed, name))) throw new IOException("Cannot move " + f);
+            }
+            state.setProperty("retired", "1");
+        }
+
+        for (String name : bundled) {
+            if (new File(removed, name).exists()) continue;
+            File out = new File(exts, name);
+            String want;
+            try (InputStream in = src.open("extensions/" + name)) {
+                want = sha256(in);
+            }
+            if (out.length() == 0 || !want.equals(state.getProperty(name))) {
+                refresh(src, "extensions/" + name, out);
+                state.setProperty(name, want);
+            }
+        }
+
+        File[] waiting = pending(drive).listFiles();
+        if (waiting != null) {
+            for (File f : waiting) {
+                if (!f.getName().endsWith(".rvx")) continue;
+                if (!f.renameTo(new File(exts, f.getName()))) throw new IOException("Cannot install " + f);
+                new File(removed, f.getName()).delete();
+            }
+        }
+
+        ByteArrayOutputStream text = new ByteArrayOutputStream();
+        state.store(text, null);
+        copy(new java.io.ByteArrayInputStream(text.toByteArray()), stateFile);
+    }
+
+    /** Read a small text stream and close it. */
+    private static String readAll(InputStream in) throws IOException {
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            return new String(out.toByteArray(), UTF8);
+        } finally {
+            in.close();
+        }
+    }
+}

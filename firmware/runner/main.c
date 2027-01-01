@@ -188,7 +188,10 @@ int main(int argc, char **argv) {
      * Root may raise the limit; a runner started by the front end inherits it
      * from podium-emulator's guest_schedule(). */
     int nice = runner_nice_value(getenv("RUNNER_NICE"));
-#ifdef RLIMIT_NICE
+/* An Android app already has a higher limit and runs the runner in its own
+ * process. Lowering it there makes later framework threads die with
+ * "No permission to set the priority". */
+#if defined(RLIMIT_NICE) && !defined(__ANDROID__)
     struct rlimit nl = { 20, 20 };
     if (setrlimit(RLIMIT_NICE, &nl)) perror("runner: setrlimit RLIMIT_NICE");
 #endif

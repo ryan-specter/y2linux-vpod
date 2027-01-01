@@ -56,7 +56,23 @@ if [ "${VPOD_STORE_BUILD:-0}" = "0" ]; then
     [ -d "$FW_GUEST/extensions" ] || die "missing $FW_GUEST/extensions"
     cp "$FW_GUEST/reprise.bin" "$stage/reprise.bin"
     cp "$FW_GUEST/osos.bin" "$stage/osos.bin"
-    cp -R "$FW_GUEST/extensions/." "$stage/extensions/"
+    # RepriseOS guests need Folder Sync so songs in the vPod drive's Music
+    # folder join the library. The rest work without the Y2's host services,
+    # USB port, dock or microphone capture. Every other file of the set is
+    # listed as retired, so the app moves copies an older APK seeded out of
+    # Reprise/Extensions.
+    : > "$stage/retired-extensions.txt"
+    for f in "$FW_GUEST"/extensions/*.rvx; do
+        case "$(basename "$f" .rvx)" in
+        album-artists|appearance|better-keyboard|clicker-modes|dsp|equalizer|\
+        eu-volume-limit|extension-info|file-info|folder-sync|homebrew|\
+        iridium-credits-help|playback-queue)
+            cp "$f" "$stage/extensions/" ;;
+        *) basename "$f" >> "$stage/retired-extensions.txt" ;;
+        esac
+    done
+    # Without a valid Preferences file the guest asks for the language at every start.
+    cp "$root/firmware/poc/Preferences.seed" "$stage/Preferences.seed"
     if [ -f "$FW_RB/rockbox.bin" ]; then
         cp "$FW_RB/rockbox.bin" "$stage/rockbox.bin"
     else
@@ -106,8 +122,13 @@ build_abi() {
         -I"$JDK/include" -I"$JDK/include/darwin" -fPIC -ffunction-sections -fdata-sections \
         -c "$here/jni/vpod_jni.c" -o "$jniobj"
     # shellcheck disable=SC2086
-    "$cc" -shared -Wl,--gc-sections -o "$out/pkg/lib/$abi/libvpodrunner.so" \
-        $objs "$jniobj" -lm -llog -Wl,-soname,libvpodrunner.so
+    # --no-undefined: a missing symbol would otherwise fail only at app start.
+    "$cc" -shared -Wl,--gc-sections -Wl,--no-undefined -o "$out/pkg/lib/$abi/libvpodrunner.so" \
+        $objs "$jniobj" -lm -llog -lmediandk -Wl,-soname,libvpodrunner.so
+    # The iTunesDB builder runs as its own process. Android only lets an app
+    # execute files from its native library folder, named lib*.so.
+    "$cc" -O2 -w -D_FILE_OFFSET_BITS=64 -s "$root/firmware/poc/podium-library.c" \
+        -lm -o "$out/pkg/lib/$abi/libvpodlibrary.so"
 }
 
 build_abi arm64-v8a   "$TOOLCHAIN/bin/aarch64-linux-android21-clang"    ""
@@ -116,9 +137,7 @@ build_abi armeabi-v7a "$TOOLCHAIN/bin/armv7a-linux-androideabi21-clang" "-DVPOD_
 echo "vpod-android: compiling Java host"
 "$JDK/bin/javac" -source 8 -target 8 -Xlint:-options \
     -classpath "$PLATFORM" -d "$out/classes" \
-    "$here/src/org/vpod/classic/MainActivity.java" \
-    "$here/src/org/vpod/classic/VpodView.java" \
-    "$here/src/org/vpod/classic/VpodAndroidBridge.java"
+    "$here"/src/org/vpod/classic/*.java
 "$BT/d8" --lib "$PLATFORM" --min-api 21 --output "$out/dex" \
     $(find "$out/classes" -name '*.class')
 
@@ -136,7 +155,13 @@ if [ "${VPOD_STORE_BUILD:-0}" = "0" ]; then
     [ -f "$out/assets/rockbox.bin" ] && cp "$out/assets/rockbox.bin" "$out/pkg/assets/rockbox.bin"
     [ -f "$out/assets/rockpod.bin" ] && cp "$out/assets/rockpod.bin" "$out/pkg/assets/rockpod.bin"
     cp "$out/assets/classic-rsrc.img" "$out/pkg/assets/classic-rsrc.img"
+    cp "$out/assets/Preferences.seed" "$out/assets/retired-extensions.txt" "$out/pkg/assets/"
     cp -R "$out/assets/extensions/." "$out/pkg/assets/extensions/"
+else
+    # Store flavour marker: the app reads this to hide the RepriseOS toggle
+    # and any bundled-firmware behaviour in store builds (VPOD_STORE_BUILD=1).
+    mkdir -p "$out/pkg/assets"
+    : > "$out/pkg/assets/store.flavour"
 fi
 (cd "$out/pkg" && zip -q -r "$out/unsigned.apk" classes.dex lib assets)
 "$BT/zipalign" -f -p 4 "$out/unsigned.apk" "$out/aligned.apk"

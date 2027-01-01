@@ -20,6 +20,7 @@
 
 #include "pmu_cable.h"
 #include "battery_anchor.h"
+#include "host_battery.h"
 #include "vpu.h"
 #include "interp.h"
 #include "s5l8702.h"
@@ -284,6 +285,7 @@ static struct {
     uint8_t  pmu[256];
     uint8_t  codec[256];
     int      codec_adc_on;
+    int      codec_adc_seen;            /* guest has powered the codec ADC */
     uint16_t cap_hold[2][8];           /* a 16-bit sample waiting for its pair */
     uint8_t  cap_hold_valid[2][8];
     /* Mikey headphone remote controller (I2C0 7-bit 0x39, 8-bit 0x72). */
@@ -603,6 +605,17 @@ static uint64_t pmu_unplug_us;       /* cable removed this long after it (0: nev
 static uint64_t pmu_replug_us;       /* and put back here (0: never) */
 static int pmu_boot_clock;           /* the clock above has been taken */
 static int pmu_vbus(void);           /* the one cable-state owner */
+
+/* The save sequence (s5l8702_save_request): external power is taken away and
+ * Play is held until the guest sleeps or switches off, which is when guests
+ * write their settings. Times are host microseconds. */
+enum { SAVE_IDLE, SAVE_LISTEN, SAVE_UNPLUG, SAVE_HOLD, SAVE_QUIET, SAVE_DONE, SAVE_OFF };
+static struct {
+    int phase, exiting, pressed, touched;
+    uint32_t disk_ops, disk_seen;        /* ATA transfers so far, and at the last poll */
+    uint64_t start_us, at_us;            /* when the sequence and its phase began */
+} save;
+static int save_input(char ch);
 static void jack_reset(void);
 static void jack_tick(void);
 static void fm_audio_stop(void);
@@ -1275,13 +1288,16 @@ static void pmu_refresh_mbcs23(void) {
 }
 
 /* ---------- live host battery ----------
- * The Y2 platform publishes its calibrated gauge in /run/y2/power.json.
- * RepriseOS and RetailOS run on this S5L8702 machine, so the guest's battery
- * and charger state must follow that file (and the live cable switch) here,
- * not only when the front end sends a battery frame. A saved "Charging"
- * cannot outlive an unplug, and a wall adapter has no USB data session.
- * Returns 0 when a host source gave a reading, -1 when none is available
- * (the front end's %NNNc/f/u frames remain the fallback). */
+ * The Y2 platform publishes its calibrated gauge in /run/y2/power.json, and a
+ * general-purpose host publishes its own battery in the same JSON contract
+ * (docs/BATTERY-PASSTHROUGH.md: has_battery, external_power, charging,
+ * enabled). RepriseOS and RetailOS run on this S5L8702 machine, so the guest's
+ * battery and charger state must follow that file here, not only when the
+ * front end sends a battery frame. A saved "Charging" cannot outlive an unplug,
+ * and a wall adapter has no USB data session. host_battery_parse() owns the
+ * decision; this function reads the file and supplies the live cable switch
+ * and the finish mark. Returns 0 when a host source gave a reading, -1 when
+ * none is available (the front end's %NNNc/f/u frames remain the fallback). */
 
 static void pmu_update_battery(void);
 
@@ -1297,22 +1313,17 @@ static int s5l_small_read(const char *path, char *buf, size_t len) {
     return (int)n;
 }
 
-static const char *s5l_json_battery_field(const char *json, const char *key) {
-    const char *b = strstr(json, "\"battery\"");
-    char pattern[48];
-
-    if (!b) return NULL;
-    snprintf(pattern, sizeof pattern, "\"%s\":", key);
-    b = strstr(b, pattern);
-    return b ? b + strlen(pattern) : NULL;
-}
+/* 1 while the last JSON reading came from the generic host contract
+ * (external_power, has_battery or enabled). That JSON owns external power, so
+ * the live cable switch must not force a re-read every housekeeping tick. */
+static int s5l_host_contract;
 
 static int pmu_live_cable(void);     /* the cable, sampled every PMU_CABLE_POLL_US */
 
 static int s5l_host_battery(int *percent, char *state) {
     static char json[4096];
     char buf[64];
-    const char *v, *path = getenv("PODIUM_POWER_JSON");
+    const char *path = getenv("PODIUM_POWER_JSON");
     int test_path = path && *path;
     /* The same sample OOCSTAT answers from. With a fresher one the edge ran
      * ahead of the level by up to PMU_CABLE_POLL_US: a guest that reads
@@ -1322,52 +1333,19 @@ static int s5l_host_battery(int *percent, char *state) {
 
     if (!test_path) path = "/run/y2/power.json";
     if (s5l_small_read(path, json, sizeof json) > 0) {
-        v = s5l_json_battery_field(json, "percent");
-        if (v && *v >= '0' && *v <= '9') {
-            int pct = atoi(v);
-            char st;
-            const char *battery = strstr(json, "\"battery\"");
-            int charging = battery && (strstr(battery, "\"charging\":true") ||
-                                       strstr(battery, "\"status\":\"Charging\""));
-            int full = battery && (strstr(battery, "\"status\":\"Full\"") ||
-                                   (strstr(battery, "\"full_latched\":true") && !charging));
-            const char *vv = s5l_json_battery_field(json, "voltage_uv");
-            int uv = vv && *vv >= '0' ? atoi(vv) : -1;
-            const char *mark = getenv("PODIUM_CHARGED_MARK");
-            int mark_on = mark && *mark ? access(mark, F_OK) == 0
-                                        : !test_path && access("/run/podium/charged", F_OK) == 0;
-            if (pct < 0) pct = 0;
-            if (pct > 100) pct = 100;
-            {
-                int anchor = podium_full_anchor(battery);
-                int shown = podium_full_scaled(pct, anchor);
+        const char *mark = getenv("PODIUM_CHARGED_MARK");
+        int mark_on = mark && *mark ? access(mark, F_OK) == 0
+                                    : !test_path && access("/run/podium/charged", F_OK) == 0;
+        struct host_battery_reading r;
 
-                /* Classic charge UI 0x080498b8 returns Charged (3) when
-                 * 0x082b3094 reads GPIO pin 92 high, and Charging (1) when it
-                 * is low. Pin 92 follows batt_state 'c'. Charged is 100 % on a
-                 * cable; below that a charge source stays 'c' so the guest
-                 * draws the bolt, not the plug. 99 % or more on a cable, a full
-                 * pack, the platform's Full status or podium-charge's
-                 * end-of-charge mark (with a high pack) is Charged at 100 %
-                 * (the Y2 gauge often rests at 99 % when the cell is full).
-                 * The finish anchor scales the gauge up so an unplugged full
-                 * pack keeps showing 100 %, but it never makes a charging cable
-                 * Charged. */
-                if (!cable)
-                    st = 'u';
-                else if (pct >= 99 || full ||
-                         (mark_on && (pct >= 90 || uv >= 4000000))) {
-                    st = 'f';
-                    shown = 100;
-                } else {
-                    st = 'c';
-                }
-                *percent = shown;
-                *state = st;
-            }
+        if (host_battery_parse(json, cable, mark_on, &r) == 0) {
+            s5l_host_contract = r.contract;
+            *percent = r.percent;
+            *state = r.state;
             return 0;
         }
     }
+    s5l_host_contract = 0;
     if (test_path)
         return -1;                  /* hermetic unit test: no host sysfs fallback */
     if (s5l_small_read("/sys/class/power_supply/BAT0/capacity", buf, sizeof buf) > 0) {
@@ -1682,6 +1660,7 @@ static void peripheral_reset(void) {
     pmu_unplug_us = (uint64_t)read_env_u32("VPOD_USB_UNPLUG_AFTER_MS", 0u) * 1000u;
     pmu_replug_us = (uint64_t)read_env_u32("VPOD_USB_REPLUG_AFTER_MS", 0u) * 1000u;
     pmu_boot_clock = 0;                  /* the boot clock is taken on the first read */
+    memset(&save, 0, sizeof save);
     pmu_update_battery();
     /* Positive control for the trace: the value the launcher set is visible
      * here, so a run without trace lines proves the guest did not read the
@@ -1757,6 +1736,8 @@ static void peripheral_reset(void) {
     s5l.sha_h[4] = 0xc3d2e1f0u;
     s5l.i2s_bytes_per_sec = I2S_BYTES_PER_SEC;
     s5l.codec_rate_set = 0;
+    s5l.codec_adc_on = 0;
+    s5l.codec_adc_seen = 0;
     frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, 44100u);
     s5l.rng_state = 0x13572468u;
     s5l8702_wheel_config();
@@ -2638,7 +2619,16 @@ static void timer_write(uint32_t off, uint32_t val) {
             uint64_t hnow = wheel_host_us();
             if (hnow - last_piezo_us >= 25000ull) {
                 last_piezo_us = hnow;
-                mach_click();
+                /* Timer A piezo: pitch = clock / ((PRE + 1) * period). The
+                 * stock trace has ECLK/4, PRE=29, DATA1=80 -> 1250 Hz. */
+                uint64_t clk_hz, div;
+                timer_rate(t, &clk_hz, &div);
+                uint32_t period = t->data1 ? t->data1 : t->data0;
+                uint64_t hz = 0;
+                if (period && div) hz = clk_hz / (div * (uint64_t)period);
+                if (hz < 1) hz = 1;
+                if (hz > 65535) hz = 65535;
+                mach_click_tone((uint32_t)hz, 0);
             }
         }
         break;
@@ -4655,19 +4645,68 @@ static int i2s_rx_running(void) {
     return (s5l.i2s_reg[0x34u / 4u] & 0x4u) != 0;
 }
 
-static uint32_t capture_word(void) {
-    int16_t frame[2];
-    if (!i2s_rx_running() || !s5l.codec_adc_on || !acc_capture_frame(frame))
-        return 0;
-    return (uint32_t)(uint16_t)frame[0] | ((uint32_t)(uint16_t)frame[1] << 16);
+/* The stock Classic OS never powers the CS42L55 ADC for recording: its Voice
+ * Memos record 22.05 kHz mono through the codec's power-on input path. A
+ * guest that powers the ADC (Rockbox) owns the ADC power, CLKCTL2 rate and
+ * I2S clock. Touching playback registers (volume, DAC power) must not switch
+ * the capture path to guest mode: only an actual ADC power-up counts. The
+ * host's accessory state decides presentation; Mikey bias is not required
+ * because Rockbox never programs the Mikey chip. */
+#define CAPTURE_DEFAULT_HZ 22050u
+
+static int capture_codec_on(void) {
+    return !s5l.codec_adc_seen || s5l.codec_adc_on;
 }
 
-static uint32_t dmac_audio_dur(int which, int ch, uint32_t bytes) {
-    uint32_t rate = s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC;
+static uint32_t capture_word_rate(void) {
+    if (!s5l.codec_adc_seen)
+        return CAPTURE_DEFAULT_HZ * 4u;
+    return s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC;
+}
+
+static uint32_t capture_word(void) {
+    int16_t frame[2], extra[2];
+    uint32_t w = 0;
+    int rx = i2s_rx_running(), adc = capture_codec_on(), got = 0;
+
+    if (rx && adc) {
+        /* The stock OS default ADC path is 22.05 kHz mono: consume two host
+         * 44.1 kHz frames per guest word so pitch and recording length match.
+         * A guest that powered the ADC (Rockbox) supplies its own rate. */
+        int decimate = !s5l.codec_adc_seen;
+        if (acc_capture_frame(frame)) {
+            got = 1;
+            if (decimate && acc_capture_frame(extra)) {
+                frame[0] = (int16_t)(((int32_t)frame[0] + (int32_t)extra[0]) / 2);
+                frame[1] = (int16_t)(((int32_t)frame[1] + (int32_t)extra[1]) / 2);
+            }
+            w = (uint32_t)(uint16_t)frame[0] | ((uint32_t)(uint16_t)frame[1] << 16);
+        }
+    }
+    if (capture_trace_on()) {
+        static unsigned n;
+        if (n++ < 12u)
+            fprintf(stderr, "capture word: rx=%d adc=%d seen=%d got=%d src=%s active=%d rate=%u -> 0x%08x\n",
+                    rx, adc, s5l.codec_adc_seen, got, acc_source_name(),
+                    acc_capture_active(), capture_word_rate(), w);
+    }
+    return w;
+}
+
+static uint32_t dmac_audio_dur_rate(int which, int ch, uint32_t bytes, uint32_t rate) {
     uint64_t num = (uint64_t)bytes * 1000000ull + s5l.audio_dma_frac[which][ch];
     uint64_t dur_us = num / rate;
     s5l.audio_dma_frac[which][ch] = (uint32_t)(num % rate);
     return dur_us < 200u ? 200u : (uint32_t)dur_us;
+}
+
+static uint32_t dmac_audio_dur(int which, int ch, uint32_t bytes) {
+    uint32_t rate = s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC;
+    return dmac_audio_dur_rate(which, ch, bytes, rate);
+}
+
+static uint32_t dmac_capture_dur(int which, int ch, uint32_t bytes) {
+    return dmac_audio_dur_rate(which, ch, bytes, capture_word_rate());
 }
 
 static void dmac_capture_fill(int which, int ch) {
@@ -4876,7 +4915,8 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
                     if (!count) count = 1u;
                     uint32_t swidth = 1u << ((c->ctl >> 18) & 3u);
                     if (swidth > 4u) swidth = 4u;
-                    uint32_t rate = s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC;
+                    uint32_t rate = dmac_audio_src(c) ? capture_word_rate() :
+                        (s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC);
                     uint64_t est_dur = (uint64_t)(count * swidth) * 1000000ull / rate;
                     /* Anchor ISR-extended chains (Rockbox) to the previous deadline
                      * when the refill lands within the new item's play window,
@@ -4889,7 +4929,7 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
                         dmac_drain_channel(w, ch, base);
                     } else if ((c->cfg & 1u) && dmac_audio_src(c) && !s5l.audio_dma_armed[w][ch]) {
                         s5l.cap_hold_valid[w][ch] = 0;
-                        s5l.audio_dma_due_us[w][ch] = base + dmac_audio_dur(w, ch, count * swidth);
+                        s5l.audio_dma_due_us[w][ch] = base + dmac_capture_dur(w, ch, count * swidth);
                         s5l.audio_dma_armed[w][ch] = 1;
                     }
                 } else {
@@ -4924,7 +4964,7 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
                     uint32_t swidth = 1u << ((c->ctl >> 18) & 3u);
                     if (swidth > 4u) swidth = 4u;
                     s5l.cap_hold_valid[w][ch] = 0;
-                    s5l.audio_dma_due_us[w][ch] = now + dmac_audio_dur(w, ch, count * swidth);
+                    s5l.audio_dma_due_us[w][ch] = now + dmac_capture_dur(w, ch, count * swidth);
                     s5l.audio_dma_armed[w][ch] = 1;
                 } else {
                     dmac_drain_channel(w, ch, cpu_guest_time_us());
@@ -5245,11 +5285,6 @@ static int wheel_input_msg(char c) {
     return 1;
 }
 
-/* One row is 12 counts on the guest's 0..95 ring (8 rows a turn). The Classic
- * clicker GPIO/PWM is not modelled, so the runner owns the tick for a pad row
- * just as for a wheel key; the clicker-route preference and CLICKER gate it. */
-static int wheel_touch_click_acc, wheel_touch_click_last, wheel_touch_click_have;
-
 /* A finger resting on the wheel, from the front end's pad source: one packet
  * with the touch bit and the ring position it reports. The stock wheel sends
  * this on every packet while a thumb is down, even when it does not move, and
@@ -5261,7 +5296,7 @@ static int wheel_touch_click_acc, wheel_touch_click_last, wheel_touch_click_have
  * finger is down. Nothing is sent while the packet ring is full; a tap is not
  * worth losing a queued press over. */
 static void wheel_touch_at(unsigned pos) {
-    if (s5l.hold_on) return;
+    if (s5l.hold_on || save_input('T')) return;
     if (wheel_unread() >= 15) return;
     /* The front end's message is 0..119 clockwise from 12 o'clock; the
      * guest's raw ring count is 0..95 clockwise from the same point
@@ -5276,22 +5311,6 @@ static void wheel_touch_at(unsigned pos) {
     } else {
         s5l.wheel_settle = s5l.wheel_cfg_settle;
     }
-    if (s5l.wheel_touching && wheel_touch_click_have) {
-        int d = (int)raw - wheel_touch_click_last;
-        if (d > 48) d -= 96;
-        else if (d < -48) d += 96;
-        if (d && ((d > 0) != (wheel_touch_click_acc > 0)))
-            wheel_touch_click_acc = 0;
-        wheel_touch_click_acc += d;
-        while (wheel_touch_click_acc >= 12 || wheel_touch_click_acc <= -12) {
-            wheel_touch_click_acc += wheel_touch_click_acc > 0 ? -12 : 12;
-            mach_click_host();
-        }
-    } else {
-        wheel_touch_click_acc = 0;
-    }
-    wheel_touch_click_last = (int)raw;
-    wheel_touch_click_have = 1;
     if (wheel_trace_on()) {
         fprintf(stderr, "wheel: touch wire %u raw %u\n", pos % 120u, raw);
         fflush(stderr);   /* the check reads the trace while the runner runs */
@@ -5318,8 +5337,6 @@ static void wheel_touch_lift(void) {
     s5l.wheel_touching = 0;
     s5l.wheel_move = 0;
     s5l.wheel_queue = 0;
-    wheel_touch_click_acc = 0;
-    wheel_touch_click_have = 0;
     s5l.wheel_quiet_until_us = 0;
     s5l.wheel_next_us = wheel_host_us() + s5l.wheel_cfg_lift_us;
     s5l.wheel_host_gate_us = wheel_host_us() + s5l.wheel_cfg_lift_us;
@@ -5395,6 +5412,7 @@ void s5l8702_wheel_key(char ch) {
     uint32_t hbit = wheel_hold_bit(ch, &rel);
 
     if (wheel_input_msg(ch)) return;
+    if (save_input(ch)) return;
     if (ch == '&') {
         wheel_touch_lift();
         return;
@@ -5683,6 +5701,8 @@ static void pmu_write(uint8_t reg, uint8_t val) {
         s5l.backlight_level = en ? (int)((br * 32u + 31u) / 63u) : 0;
         mach_backlight(s5l.backlight_level);
     } else if (reg == 0x0cu && (val & 1u)) {
+        /* A guest that switched off during a save cannot be woken again. */
+        if (save.phase >= SAVE_UNPLUG && save.phase <= SAVE_DONE) save.phase = SAVE_OFF;
         mach_request_poweroff();
     }
 }
@@ -5720,6 +5740,7 @@ static int pmu_live_cable(void) {
 
 static int pmu_vbus(void) {
     if (!pmu_boot_clock) { pmu_boot_us = wheel_host_us(); pmu_boot_clock = 1; }
+    if (save.phase >= SAVE_UNPLUG && save.phase <= SAVE_DONE) return 0;
     /* VPOD_USB_VBUS pins the level for a test, with the front end's charge
      * letter able to raise it as before. Otherwise the cable is the live
      * switch, never that letter: 'u' means "not charging", which is also a
@@ -5745,6 +5766,7 @@ static int pmu_charge_power(void) {
      * missed the charging state that arrived a moment later. OOCSTAT and the
      * USB PHY still use pmu_vbus() directly, so host enumeration and sync are
      * unaffected. A test may force external power with VPOD_USB_VBUS. */
+    if (save.phase >= SAVE_UNPLUG && save.phase <= SAVE_DONE) return 0;
     if (s5l.batt_state == 'c' || s5l.batt_state == 'f' ||
         s5l.batt_state == 'r')
         return 1;
@@ -5889,6 +5911,147 @@ static void word_watch_tick(void) {
     fprintf(stderr, "\n");
 }
 
+/* ---------- Saving the guest's settings ----------
+ * Guests keep changed settings in RAM and write them when they go to sleep or
+ * switch off, and holding Play does neither while external power is present.
+ * This sequence does what an owner does: pull the cable, hold Play, wait. It
+ * reads only hardware state, so it serves every guest. All times are host
+ * microseconds. */
+#define SAVE_LISTEN_US   1500000ull  /* a click's sound ends within 1 s, music does not */
+#define SAVE_UNPLUG_US    500000ull  /* the guest's power task takes in the lost cable */
+#define SAVE_HOLD_US     5000000ull  /* longest Play hold; guests react after 2 to 4 s */
+#define SAVE_QUIET_US     500000ull  /* no disk transfer for this long ends the save */
+#define SAVE_LIMIT_US    8000000ull  /* the whole sequence, whatever the guest does */
+
+/* Standby: backlight off with the system tick and the wheel masked in VIC0.
+ * A booting guest also has its backlight off, but its tick runs. */
+static int save_asleep(void) {
+    return !s5l.backlight_level &&
+           !(s5l.vic[0].intenable & ((1u << IRQ_TIMER_ABCD) | (1u << IRQ_WHEEL)));
+}
+
+/* Enter a phase at `now`. */
+static void save_enter(int phase, uint64_t now) {
+    save.phase = phase;
+    save.at_us = now;
+}
+
+/* Press or release Play below the hold switch and the input gate. Play stays
+ * down while the guest sleeps, because its release wakes the guest. */
+static void save_play(int down) {
+    const uint32_t bit = 1u << 11;       /* Play on the wheel's wire */
+    if (save.pressed == down) return;
+    save.pressed = down;
+    if (down) s5l.wheel_held |= bit;
+    else      s5l.wheel_held &= ~bit;
+    wheel_sync_buttons();
+    wheel_wake_standby();
+}
+
+/* Take external power away and start waiting. A guest that is asleep already
+ * or does not listen to the wheel yet (still booting) goes straight to the end. */
+static void save_begin(uint64_t now) {
+    save.start_us = now;
+    save.disk_seen = save.disk_ops;
+    if (!(s5l.vic[0].intenable & (1u << IRQ_WHEEL))) {
+        save_enter(SAVE_QUIET, now);
+        return;
+    }
+    int powered = pmu_charge_power() || pmu_vbus();
+    wheel_cancel_input();
+    int locked = s5l.hold_on;            /* only an exit gets here locked */
+    if (locked) s5l8702_set_hold(0);
+    save_enter(SAVE_UNPLUG, powered || locked ? now : now - SAVE_UNPLUG_US);
+    pmu_cable_edge();
+}
+
+/* End the sequence: release Play, which wakes a sleeping guest, and give
+ * external power back. */
+static void save_wake(void) {
+    save.phase = SAVE_IDLE;
+    save_play(0);
+    pmu_cable_edge();
+}
+
+/* Gate for host input. Returns 1 when the byte is swallowed because a save
+ * runs. A press after a finished save wakes the guest and is passed on. */
+static int save_input(char ch) {
+    int rel;
+    if (!ch) return 0;
+    if (save.phase >= SAVE_UNPLUG && save.phase <= SAVE_QUIET) return 1;
+    if (ch == '&' || (wheel_hold_bit(ch, &rel) && rel)) return 0;
+    if (save.phase == SAVE_DONE) {
+        if (save.exiting) return 1;
+        save_wake();
+    }
+    save.touched = 1;
+    return 0;
+}
+
+void s5l8702_save_request(int what, uint64_t now) {
+    if (save.exiting || save.phase == SAVE_OFF) return;
+    if (what == S5L_SAVE_WAKE) {
+        if (save.phase != SAVE_IDLE) save_wake();
+        return;
+    }
+    save.exiting = what == S5L_SAVE_EXIT;
+    if (save.phase >= SAVE_UNPLUG) return;       /* the running save serves both */
+    if (!save.exiting) {
+        /* shortcut: no background save while the hold switch is on, because
+         * putting it back right after the wake sends the guest to sleep again;
+         * the exit save still runs. Revisit with a delayed relock if needed. */
+        if (!save.touched || s5l.hold_on || !(s5l.vic[0].intenable & (1u << IRQ_WHEEL))) return;
+        if (s5l8702_audio_active() && i2s_guest_playing()) {
+            save_enter(SAVE_LISTEN, now);
+            return;
+        }
+    }
+    save_begin(now);
+}
+
+int s5l8702_save_poll(uint64_t now) {
+    uint64_t in_phase = now > save.at_us ? now - save.at_us : 0;
+    switch (save.phase) {
+    case SAVE_OFF:
+        return S5L_SAVE_EXIT;
+    case SAVE_DONE:
+        return save.exiting ? S5L_SAVE_EXIT : 0;
+    case SAVE_LISTEN:
+        if (!s5l8702_audio_active() || !i2s_guest_playing()) save_begin(now);
+        else if (in_phase >= SAVE_LISTEN_US) {
+            fprintf(stderr, "save: skipped, the guest is playing\n");
+            save.phase = SAVE_IDLE;
+        }
+        break;
+    case SAVE_UNPLUG:
+        if (in_phase < SAVE_UNPLUG_US) break;
+        save_play(1);
+        save_enter(SAVE_HOLD, now);
+        break;
+    case SAVE_HOLD:
+        if (save_asleep()) {
+            save_enter(SAVE_QUIET, now);
+        } else if (in_phase >= SAVE_HOLD_US) {
+            fprintf(stderr, "save: the guest did not sleep\n");
+            save_play(0);
+            save_enter(SAVE_QUIET, now);
+        }
+        break;
+    case SAVE_QUIET:
+        if (save.disk_ops != save.disk_seen) {
+            save.disk_seen = save.disk_ops;
+            save.at_us = now;
+            in_phase = 0;
+        }
+        if (in_phase < SAVE_QUIET_US && now - save.start_us < SAVE_LIMIT_US) break;
+        fprintf(stderr, "save: done after %llu ms\n", (unsigned long long)((now - save.start_us) / 1000u));
+        if (save_asleep()) save.touched = 0;
+        save_enter(SAVE_DONE, now);
+        return save.exiting ? S5L_SAVE_EXIT : S5L_SAVE_SLEEP;
+    }
+    return 0;
+}
+
 /* Called from housekeeping: the cable and 30-pin dock can change while idle,
  * and pending dock bytes must reach UART0 with its IRQ line updated. */
 void s5l8702_pmu_tick(void) {
@@ -5896,9 +6059,11 @@ void s5l8702_pmu_tick(void) {
     static unsigned power_poll_ticks = 49;   /* ~1 s at 100 housekeeping ticks/s */
 
     /* A moved cable does not wait for the next gauge reading: a quick pull and
-     * replug between two readings would be no edge at all for the guest. */
+     * replug between two readings would be no edge at all for the guest. A
+     * host that reports external_power in its JSON owns that state, so its 1 s
+     * poll is enough and the cable switch cannot force a read every tick. */
     if (++power_poll_ticks >= 50u ||
-        pmu_live_cable() != (s5l.batt_state != 'u')) {
+        (!s5l_host_contract && pmu_live_cable() != (s5l.batt_state != 'u'))) {
         power_poll_ticks = 0;
         s5l_host_power_poll();
     }
@@ -6141,6 +6306,7 @@ static void codec_write(uint8_t reg, uint8_t val) {
         int a = !(pwr & 0x02u) && !(adc & 0x01u);
         int b = !(pwr & 0x04u) && !(adc & 0x02u);
         s5l.codec_adc_on = a || b;
+        if (s5l.codec_adc_on) s5l.codec_adc_seen = 1;
     }
     if (capture_trace_on() &&
         (r == 0x02u || r == 0x03u || r == 0x0au || r == 0x0bu || r == 0x0cu ||
@@ -6524,6 +6690,7 @@ static void ata_trace(const char *how, uint64_t lba, uint32_t n) {
 /* Read n 512-byte ATA sectors from lba and apply in-RAM RO overlay + ROCKBOX_ROOT exchange. */
 static void s5l_ata_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     ata_trace("read", lba, n);
+    save.disk_ops++;
     mach_disk_read(lba, n, buf);
     /* The movie identity tap is the same on both machines. Without it a
      * Classic/Rockbox movie never reaches the host decoder, because those
@@ -6538,6 +6705,7 @@ static void s5l_ata_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
     uint8_t *copy = NULL;
 
     ata_trace("write", lba, n);
+    save.disk_ops++;
     const uint8_t *out = rb_root_write(lba, n, buf, &copy);
     if (getenv("DISK_RO_OVERLAY"))
         ro_ov_put(lba, n, out, 0);
@@ -7018,7 +7186,7 @@ void s5l8702_tick(uint64_t now_us) {
                         if (!count) count = 1u;
                         uint32_t swidth = 1u << ((c->ctl >> 18) & 3u);
                         if (swidth > 4u) swidth = 4u;
-                        s5l.audio_dma_due_us[w][ch] = due + dmac_audio_dur(w, ch, count * swidth);
+                        s5l.audio_dma_due_us[w][ch] = due + dmac_capture_dur(w, ch, count * swidth);
                         s5l.audio_dma_armed[w][ch] = 1;
                     }
                 } else {
@@ -8165,8 +8333,9 @@ static int aac_channels(const uint8_t *in, uint32_t n) {
  * firmware/runner/faad (ARM, no runtime decoder library). The guest sends raw
  * access units; the decoder gets the song's rate from the program's own block.
  * The unit test takes the seam below on any host, ARM included, because it
- * links without the FAAD objects. */
-#if (defined(__arm__) || defined(VPOD_HOST_FAAD)) && !defined(S5L8702_TEST_AAC)
+ * links without the FAAD objects. Those objects are hard-float and the
+ * Android build does not link them; it uses the system's decoder below. */
+#if ((defined(__arm__) && !defined(__ANDROID__)) || defined(VPOD_HOST_FAAD)) && !defined(S5L8702_TEST_AAC)
 #ifdef VPOD_HOST_FAAD
 #include <neaacdec.h>
 typedef NeAACDecHandle aac_handle;
@@ -8306,6 +8475,126 @@ static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm, unsigned max)
         pcm[2u * i + 1u] = 0x1234;
     }
     return (int)frames;
+}
+#elif defined(__ANDROID__)
+/* Android hosts decode AAC-LC with the system's MediaCodec, so the build
+ * needs no FAAD2 library. Same contract as the FAAD2 decoder above. The codec
+ * runs in another process, so a few frames stay in flight and a job collects
+ * the samples of an earlier one without waiting for the round trip. */
+#include <media/NdkMediaCodec.h>
+#include <media/NdkMediaFormat.h>
+static AMediaCodec *g_aac;                               /* the decoder of this song, NULL before its first frame */
+static unsigned g_aac_rate;                              /* the rate it was opened for, as AAC numbers them */
+static int32_t g_aac_ch, g_aac_out_hz;                   /* layout of the samples it returns */
+static unsigned g_aac_misses;                            /* jobs in a row that gave no samples */
+static unsigned g_aac_flight;                            /* frames queued whose samples were not taken */
+static int g_aac_failed;                                 /* opening failed for this song */
+static uint64_t g_aac_pts;
+static const int32_t aac_hz[12] = { 96000, 88200, 64000, 48000, 44100, 32000,
+                                    24000, 22050, 16000, 12000, 11025, 8000 };
+
+/* Close this song's decoder; the next frame opens a new one. */
+static void aac_reset(void) {
+    if (g_aac) {
+        AMediaCodec_stop(g_aac);
+        AMediaCodec_delete(g_aac);
+    }
+    g_aac = NULL;
+    g_aac_misses = 0;
+    g_aac_failed = 0;
+}
+
+/* Open a decoder for raw stereo AAC-LC at rate index idx. Returns 1 on success. */
+static int aac_open(unsigned idx) {
+    /* AudioSpecificConfig: object type 2 (LC), rate index, 2 channels, then
+     * the sync extension 0x2b7 saying "no SBR", so that songs up to 24 kHz
+     * keep 1024 samples a frame at their own rate. */
+    uint64_t v = (uint64_t)(2u << 11 | idx << 7 | 2u << 3) << 24 | 0x2b7u << 13 | 5u << 8;
+    uint8_t asc[5];
+    for (int i = 0; i < 5; i++) asc[i] = (uint8_t)(v >> (32 - 8 * i));
+    AMediaFormat *f = AMediaFormat_new();
+    AMediaFormat_setString(f, "mime", "audio/mp4a-latm");
+    AMediaFormat_setInt32(f, "sample-rate", aac_hz[idx]);
+    AMediaFormat_setInt32(f, "channel-count", 2);
+    AMediaFormat_setInt32(f, "max-input-size", 8192);
+    AMediaFormat_setInt32(f, "aac-max-output-channel_count", 2);
+    AMediaFormat_setBuffer(f, "csd-0", asc, sizeof asc);
+    g_aac = AMediaCodec_createDecoderByType("audio/mp4a-latm");
+    int ok = g_aac && AMediaCodec_configure(g_aac, f, NULL, NULL, 0) == AMEDIA_OK &&
+             AMediaCodec_start(g_aac) == AMEDIA_OK;
+    AMediaFormat_delete(f);
+    if (!ok) {
+        if (g_aac) AMediaCodec_delete(g_aac);
+        g_aac = NULL;
+        return 0;
+    }
+    g_aac_rate = idx;
+    g_aac_ch = 2;
+    g_aac_out_hz = aac_hz[idx];
+    g_aac_pts = 0;
+    g_aac_flight = 0;
+    fprintf(stderr, "dsp: AAC decoder opened, %d Hz\n", (int)aac_hz[idx]);
+    return 1;
+}
+
+/* Returns the stereo frames written to pcm, 0 for an empty job or no decoder,
+ * or -1 for a frame that gave no samples yet. */
+static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm, unsigned max) {
+    if (!n || g_aac_failed) return 0;
+    unsigned idx = dsp_get16(DSP_PARAM + 6u);
+    if (idx > 11u) idx = 4u;                             /* 44.1 kHz, as aac_rate() above */
+    if (g_aac && g_aac_rate != idx) aac_reset();
+    if (!g_aac && !aac_open(idx)) {
+        g_aac_failed = 1;
+        fprintf(stderr, "dsp: no AAC decoder for rate %u\n", idx);
+        return 0;
+    }
+    size_t cap = 0;
+    ssize_t i = AMediaCodec_dequeueInputBuffer(g_aac, g_aac_misses < 8u ? 20000 : 0);
+    if (i >= 0) {
+        uint8_t *b = AMediaCodec_getInputBuffer(g_aac, (size_t)i, &cap);
+        uint32_t len = b && n <= cap ? n : 0u;
+        if (len) memcpy(b, in, len);
+        AMediaCodec_queueInputBuffer(g_aac, (size_t)i, 0, len, g_aac_pts, 0);
+        g_aac_pts += 1024u * 1000000ull / (uint64_t)aac_hz[idx];
+        g_aac_flight++;
+    }
+    /* Three frames (70 ms) in flight cover the round trip. After eight misses
+     * in a row the codec is not answering; waiting would stall the guest. */
+    int64_t wait = g_aac_flight > 3u && g_aac_misses < 8u ? 20000 : 0;
+    for (;;) {
+        AMediaCodecBufferInfo info;
+        ssize_t o = AMediaCodec_dequeueOutputBuffer(g_aac, &info, wait);
+        if (o == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) continue;
+        if (o == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
+            AMediaFormat *f = AMediaCodec_getOutputFormat(g_aac);
+            AMediaFormat_getInt32(f, "channel-count", &g_aac_ch);
+            AMediaFormat_getInt32(f, "sample-rate", &g_aac_out_hz);
+            AMediaFormat_delete(f);
+            if (g_aac_ch < 1) g_aac_ch = 1;
+            fprintf(stderr, "dsp: AAC output %d channel(s), %d Hz\n", (int)g_aac_ch, (int)g_aac_out_hz);
+            continue;
+        }
+        if (o < 0) break;
+        const uint8_t *b = AMediaCodec_getOutputBuffer(g_aac, (size_t)o, &cap);
+        /* A decoder that doubled the rate anyway is brought back by taking every other frame. */
+        unsigned step = g_aac_out_hz == 2 * aac_hz[idx] ? 2u : 1u, ch = (unsigned)g_aac_ch;
+        unsigned frames = b && info.size > 0 ? (unsigned)info.size / (2u * ch * step) : 0u;
+        if (frames > max) frames = max;
+        for (unsigned k = 0; k < frames; k++) {
+            int16_t lr[2];
+            memcpy(lr, b + info.offset + (size_t)k * step * ch * 2u, ch > 1u ? 4u : 2u);
+            pcm[2u * k] = lr[0];
+            pcm[2u * k + 1u] = ch > 1u ? lr[1] : lr[0];
+        }
+        AMediaCodec_releaseOutputBuffer(g_aac, (size_t)o, false);
+        if (!frames) continue;
+        g_aac_misses = 0;
+        if (g_aac_flight) g_aac_flight--;
+        return (int)frames;
+    }
+    g_aac_misses++;
+    return -1;
 }
 #else
 static void aac_reset(void) { }

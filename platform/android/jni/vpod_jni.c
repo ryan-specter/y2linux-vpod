@@ -29,6 +29,7 @@
 #define VPOD_CAP_STORAGE     (1 << 5)
 
 extern int vpod_runner_main(int argc, char **argv);
+extern const char *s5l8702_guid(void);
 
 static int g_key_fd = -1;
 static int g_started;
@@ -133,6 +134,11 @@ Java_org_vpod_classic_MainActivity_nativeStart(JNIEnv *env, jobject thiz,
     setenv("VPOD_EMU_MODE", accurate ? "accurate" : "performance", 1);
     setenv("VPOD_CLASSIC_RAM_MB", accurate ? "64" : "96", 1);
     setenv("VPOD_USB_VBUS", "1", 1);
+    /* Before exiting, and on 'S', the runner lets the guest write its settings. */
+    setenv("VPOD_SAVE_ON_STOP", "1", 1);
+    /* Keep the guest thread at normal priority: the app's UI thread shares
+     * this process, and nice -10 was never in effect here before. */
+    setenv("RUNNER_NICE", "0", 1);
     setenv("VPOD_VPU", accurate ? "0" : "1", 1);
     if (!accurate) setenv("VPOD_ACCURATE", "0", 1);
     if (folder_drive) {
@@ -240,6 +246,34 @@ Java_org_vpod_classic_MainActivity_nativeStop(JNIEnv *env, jobject thiz) {
     }
 }
 
+static volatile int g_runner_done;
+
+/* Runs when the runner calls exit(): keeps the process alive until the app
+ * has asked for its new activity and ends the process itself. */
+static void hold_exit(void) {
+    g_runner_done = 1;
+    sleep(3);
+}
+
+/* Ask the runner to save and stop, and block until its disk is flushed or
+ * 10 s have passed (its own save gives up after 8 s). The caller then ends
+ * the process. */
+JNIEXPORT void JNICALL
+Java_org_vpod_classic_MainActivity_nativeSaveForRestart(JNIEnv *env, jobject thiz) {
+    if (!g_started) return;
+    atexit(hold_exit);
+    Java_org_vpod_classic_MainActivity_nativeStop(env, thiz);
+    for (int i = 0; i < 200 && g_started && !g_runner_done; i++) usleep(50000);
+}
+
+/* The FireWire GUID the guest will report; the iTunesDB must be signed with
+ * it. Valid before the runner starts, because Android has no stored identity. */
+JNIEXPORT jstring JNICALL
+Java_org_vpod_classic_MainActivity_nativeGuid(JNIEnv *env, jobject thiz) {
+    (void)thiz;
+    return (*env)->NewStringUTF(env, s5l8702_guid());
+}
+
 JNIEXPORT jint JNICALL
 Java_org_vpod_classic_MainActivity_nativeGetCapabilities(JNIEnv *env, jobject thiz) {
     (void)env;
@@ -247,6 +281,22 @@ Java_org_vpod_classic_MainActivity_nativeGetCapabilities(JNIEnv *env, jobject th
     /* Absent FM radio and raw USB gadget stay inactive on Android hosts */
     return VPOD_CAP_DISPLAY | VPOD_CAP_TOUCH_WHEEL | VPOD_CAP_KEYBOARD
          | VPOD_CAP_AUDIO_OUT | VPOD_CAP_STORAGE;
+}
+
+/* Host battery passthrough: the Java host writes power.json (the battery
+ * object in docs/BATTERY-PASSTHROUGH.md) and points the runner at it through
+ * PODIUM_POWER_JSON. Called before nativeStart and on every change; the
+ * runner polls the file while the guest runs. */
+JNIEXPORT void JNICALL
+Java_org_vpod_classic_MainActivity_nativeSetHostPower(JNIEnv *env, jobject thiz,
+        jstring jpath) {
+    (void)thiz;
+    if (!jpath) return;
+    const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+    if (!path) return;
+    if (*path) setenv("PODIUM_POWER_JSON", path, 1);
+    else unsetenv("PODIUM_POWER_JSON");
+    (*env)->ReleaseStringUTFChars(env, jpath, path);
 }
 
 JNIEXPORT jstring JNICALL

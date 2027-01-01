@@ -44,15 +44,21 @@ public class VpodView extends View {
         void onAudioRate(int rateHz);
         void onVolume(int packedCb);
         void onBacklight(int level);
+        void onGuestClick(int value);
+        /** The guest asked the host to finish its staged installs (op 33). */
+        void onGuestInstallRequest();
     }
 
     private static final int PANEL_W = 320;
     private static final int PANEL_H = 240;
     private static final int FRAME_MAGIC = 0x31465049; // IPF1
     private static final int EVENT_MAGIC = 0x31455049; // IPE1
+    private static final int EVENT_CLICK = 1;
     private static final int EVENT_VOLUME = 2;
     private static final int EVENT_BACKLIGHT = 3;
     private static final int EVENT_AUDIO_RATE = 5;
+    /** The guest asked the host to apply staged installs and restart (op 33). */
+    private static final int EVENT_GAME = 6;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint screenPaint = new Paint();
@@ -73,7 +79,7 @@ public class VpodView extends View {
     private boolean portraitFascia = false;
     private int backlightLevel = 32;
 
-    private String systemLabel = "RepriseOS";
+    private String systemLabel = "iPod Classic";
     private String driveLabel = "";
 
     private final RectF bodyRect = new RectF();
@@ -84,11 +90,23 @@ public class VpodView extends View {
     private final RectF holdRect = new RectF();
     private float wheelCx, wheelCy, wheelR, selectR;
 
-    // Subtle offset finger-follow cue (used in compact/square anywhere-wheel mode).
+    // Subtle offset cue for wheel gestures that start off the drawn Click Wheel.
     private float cueCx, cueCy, cueR;
     private float cueDotAngle;
     private float cueAlpha = 0f;
     private long cueHideAt = 0;
+
+    // Display-only mode (square/compact hosts): the wheel state survives a liftoff
+    // for a reposition window and the placement indicator is fixed, not
+    // finger-following (VpodWheelInput holds the model; test-wheel-input.sh tests it).
+    private final VpodWheelInput wheel = new VpodWheelInput();
+    private boolean displayOnly;
+    private float indCx, indCy, indR;
+    // Wheel geometry the last display-only gesture ended with (centre + the
+    // angle the finger left at): a re-placed finger lands where it sits on
+    // this remembered wheel instead of resetting (NaN = gesture never turned).
+    private float restCx, restCy;
+    private float restAngle = Float.NaN;
 
     // Active touch/scroll state (supports both on-screen Click Wheel and Titan 2 Scroll-and-Click).
     private boolean wheelTracking;
@@ -196,9 +214,11 @@ public class VpodView extends View {
                                 | ((header[10] & 0xff) << 16) | ((header[11] & 0xff) << 24);
                         final EventListener l = listener;
                         if (l != null) {
-                            if (kind == EVENT_AUDIO_RATE) main.post(() -> l.onAudioRate(val));
+                            if (kind == EVENT_CLICK) main.post(() -> l.onGuestClick(val));
+                            else if (kind == EVENT_AUDIO_RATE) main.post(() -> l.onAudioRate(val));
                             else if (kind == EVENT_VOLUME) main.post(() -> l.onVolume(val));
                             else if (kind == EVENT_BACKLIGHT) main.post(() -> l.onBacklight(val));
+                            else if (kind == EVENT_GAME) main.post(l::onGuestInstallRequest);
                         }
                         continue;
                     }
@@ -261,6 +281,8 @@ public class VpodView extends View {
     private void computeLayout(int w, int h) {
         if (w <= 0 || h <= 0) return;
         portraitFascia = !legacy240p && (h >= w * 1.38f);
+        displayOnly = !legacy240p && !portraitFascia;
+        indR = 0f;
 
         if (legacy240p) {
             int px = Math.max(0, (w - PANEL_W) / 2);
@@ -328,6 +350,35 @@ public class VpodView extends View {
             selectR = wheelR * 0.30f;
             wheelRect.set(wheelCx - wheelR, wheelCy - wheelR, wheelCx + wheelR, wheelCy + wheelR);
             selectRect.set(wheelCx - selectR, wheelCy - selectR, wheelCx + selectR, wheelCy + selectR);
+
+            // Fixed placement indicator: anchored once in the letterbox dead space,
+            // hugging a screen corner away from the guest panel — the bottom-right
+            // corner when there is a bottom band (the Classic's wheel sits below
+            // its screen), else the roomiest side band's corner. It never follows
+            // the finger; the dot on it is the wheel-relative position.
+            indR = dp(16);
+            float indPad = indR + dp(4);
+            float indNeed = indR * 2f + dp(6);
+            float topBand = screenRect.top;
+            float bottomBand = h - screenRect.bottom;
+            float leftBand = screenRect.left;
+            float rightBand = w - screenRect.right;
+            if (bottomBand >= indNeed) {
+                indCx = w - indPad;
+                indCy = Math.min(h - indPad, Math.max(indPad, screenRect.bottom + bottomBand / 2f));
+            } else if (rightBand >= indNeed) {
+                indCx = Math.min(w - indPad, Math.max(indPad, screenRect.right + rightBand / 2f));
+                indCy = h - indPad;
+            } else if (topBand >= indNeed) {
+                indCx = w - indPad;
+                indCy = Math.min(h - indPad, Math.max(indPad, topBand / 2f));
+            } else if (leftBand >= indNeed) {
+                indCx = Math.min(w - indPad, Math.max(indPad, leftBand / 2f));
+                indCy = h - indPad;
+            } else {
+                indCx = w - indPad;
+                indCy = h - indPad;
+            }
         }
     }
 
@@ -340,6 +391,10 @@ public class VpodView extends View {
         } else {
             canvas.drawColor(Color.BLACK);
             drawGuestPanel(canvas);
+        }
+        if (displayOnly) {
+            drawPlacementIndicator(canvas);
+        } else {
             drawSubtleOffsetCue(canvas);
         }
 
@@ -474,19 +529,7 @@ public class VpodView extends View {
      */
     private void drawSubtleOffsetCue(Canvas canvas) {
         if (cueAlpha <= 0.01f || cueR <= 0f) return;
-        paint.setShader(null);
-        int ringAlpha = Math.round(cueAlpha * 56f); // very subtle (~22% max opacity)
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(Math.max(1f, dp(0.9f)));
-        paint.setColor(Color.argb(ringAlpha, 235, 240, 248));
-        canvas.drawCircle(cueCx, cueCy, cueR, paint);
-
-        // Tiny hairline directional indicator dot on the offset ring.
-        float dotX = cueCx + (float) Math.sin(cueDotAngle) * cueR;
-        float dotY = cueCy - (float) Math.cos(cueDotAngle) * cueR;
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.argb(Math.round(cueAlpha * 92f), 235, 240, 248));
-        canvas.drawCircle(dotX, dotY, dp(2.2f), paint);
+        drawWheelCue(canvas, cueCx, cueCy, cueR, cueDotAngle, cueAlpha);
 
         long now = SystemClock.uptimeMillis();
         if (!wheelTracking) {
@@ -499,9 +542,69 @@ public class VpodView extends View {
         }
     }
 
+    /**
+     * Shared cue renderer: a dark hairline ring under a light one (visible on
+     * white menus and dark screens) with a tiny directional dot on the ring.
+     */
+    private void drawWheelCue(Canvas canvas, float cx, float cy, float r, float dotAngleRad, float alpha) {
+        drawWheelCue(canvas, cx, cy, r, dotAngleRad, alpha, alpha);
+    }
+
+    /**
+     * Shared cue renderer: a dark hairline ring under a light one (visible on
+     * white menus and dark screens) with a tiny directional dot on the ring.
+     * The ring and the dot fade separately (alpha, dotAlpha) so the display-only
+     * indicator can linger as a ghost dot on the ring, then as the ring alone.
+     */
+    private void drawWheelCue(Canvas canvas, float cx, float cy, float r, float dotAngleRad, float alpha, float dotAlpha) {
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(2.4f));
+        paint.setColor(Color.argb(Math.round(alpha * 50f), 20, 24, 30));
+        canvas.drawCircle(cx, cy, r, paint);
+        paint.setStrokeWidth(Math.max(1f, dp(0.9f)));
+        paint.setColor(Color.argb(Math.round(alpha * 110f), 235, 240, 248));
+        canvas.drawCircle(cx, cy, r, paint);
+
+        float dotX = cx + (float) Math.sin(dotAngleRad) * r;
+        float dotY = cy - (float) Math.cos(dotAngleRad) * r;
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(Color.argb(Math.round(dotAlpha * 110f), 20, 24, 30));
+        canvas.drawCircle(dotX, dotY, dp(3.6f), paint);
+        paint.setColor(Color.argb(Math.round(dotAlpha * 200f), 235, 240, 248));
+        canvas.drawCircle(dotX, dotY, dp(2.4f), paint);
+    }
+
+    /**
+     * Fixed placement indicator for display-only mode: anchored once in a
+     * letterbox corner away from the guest panel, it appears when a finger is
+     * placed — even without movement, the way the capacitive wheel answers mere
+     * presence. On liftoff the guest input has already stopped; the ring holds
+     * briefly while the dot dims to a ghost marking what the next placement
+     * lands relative to, the ghost fades as the window closes, and the subtle
+     * ring lingers out of the way before fading after more idle time.
+     */
+    private void drawPlacementIndicator(Canvas canvas) {
+        long now = SystemClock.uptimeMillis();
+        float ringA = wheel.ringAlpha(now);
+        float dotA = wheel.dotAlpha(now);
+        if ((ringA <= 0.01f && dotA <= 0.01f) || indR <= 0f) return;
+        // Reference tick at 12 o'clock: the fixed wheel's Menu position.
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(1.4f));
+        paint.setColor(Color.argb(Math.round(ringA * 80f), 235, 240, 248));
+        canvas.drawLine(indCx, indCy - indR + dp(3f), indCx, indCy - indR + dp(7f), paint);
+        drawWheelCue(canvas, indCx, indCy, indR, (float) Math.toRadians(wheel.phaseDeg()), ringA, dotA);
+
+        long delay = wheel.alphaRedrawDelayMs(now);
+        if (delay != Long.MAX_VALUE) postInvalidateDelayed(delay == 0 ? 32 : delay);
+    }
+
+    /** Anchor the cue beside the touch-down point; it stays there for the whole gesture. */
     private void updateOffsetCuePosition(float fingerX, float fingerY) {
         cueR = dp(18);
-        float offset = cueR + dp(32);
+        float offset = cueR + dp(48);
         float w = getWidth(), h = getHeight();
         float targetY = (fingerY > h * 0.28f) ? (fingerY - offset) : (fingerY + offset);
         float pad = cueR + dp(8);
@@ -528,11 +631,13 @@ public class VpodView extends View {
     }
 
     private void emitPhaseWheelPos() {
-        int pos = Math.round(virtualPhaseDeg / 3f) % 120;
+        float phaseDeg = displayOnly ? wheel.phaseDeg() : virtualPhaseDeg;
+        int pos = Math.round(phaseDeg / 3f) % 120;
         if (pos < 0) pos += 120;
         if (pos != lastSentWheelPos) {
             lastSentWheelPos = pos;
             MainActivity.nativeSendWheelPos(pos);
+            wheel.noteWheelTraffic(SystemClock.uptimeMillis());
         }
     }
 
@@ -548,6 +653,71 @@ public class VpodView extends View {
         keys("\n");
         postDelayed(() -> key(0), 60);
     }
+
+    private long selectDownAt;
+    private boolean selectHeld;
+    private final Runnable selectRelease = () -> key('c');
+
+    /** Press Select and keep it down until selectUp(), so holding opens context menus. */
+    private void selectDown() {
+        if (selectHeld) return;
+        removeCallbacks(selectRelease);
+        selectHeld = true;
+        selectDownAt = SystemClock.uptimeMillis();
+        key('C');
+    }
+
+    /** Release Select, no sooner than the 250 ms the guest needs to see a click. */
+    private void selectUp() {
+        if (!selectHeld) return;
+        selectHeld = false;
+        postDelayed(selectRelease, Math.max(0, 250 - (SystemClock.uptimeMillis() - selectDownAt)));
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        // A dialog takes the release event, which would leave Select down.
+        if (!focused) {
+            selectUp();
+            removeCallbacks(ringHold);
+            ringUp();
+            wheel.forceRest();
+        }
+    }
+
+    /** Runner keys of the ring sectors 1 to 4: Menu, Next, Play, Previous. */
+    private static final char[] RING_KEYS = { 0, 'M', 'F', 'P', 'B' };
+    private int ringSector;
+    private char ringHeld;
+
+    /**
+     * A finger resting on a ring sector presses that button until it lifts.
+     * The press waits 300 ms so that a scroll starting there presses nothing.
+     */
+    private final Runnable ringHold = () -> {
+        if (!wheelTracking || !gestureOnFasciaWheel || ringSector == 0 || holdOn) return;
+        ringHeld = RING_KEYS[ringSector];
+        fasciaPressSector = ringSector;
+        MainActivity.nativeWheelLift();
+        lastSentWheelPos = -1;
+        key(ringHeld);
+        invalidate();
+    };
+
+    /** Release a held ring button; false when none was held. */
+    private boolean ringUp() {
+        if (ringHeld == 0) return false;
+        key(ringHeld + 32);
+        ringHeld = 0;
+        ringSector = 0;
+        return true;
+    }
+
+    /** A still finger off the wheel for 500 ms becomes a held Select. */
+    private final Runnable longTouch = () -> {
+        if (wheelTracking && !dragged && !gestureOnFasciaWheel && !holdOn) selectDown();
+    };
 
     private void button(char press) {
         keys(String.valueOf(press));
@@ -577,11 +747,19 @@ public class VpodView extends View {
 
     public void toggleHold() {
         holdOn = !holdOn;
-        keys(holdOn ? "H" : "L");
+        if (holdOn) {
+            // The runner ignores releases while locked, so release first.
+            selectHeld = false;
+            removeCallbacks(selectRelease);
+            key('c');
+            ringUp();
+        }
+        keys(holdOn ? "L" : "U"); // the runner's lock and unlock; 'H' toggles
         if (holdOn && wheelTracking) {
             MainActivity.nativeWheelLift();
             wheelTracking = false;
             cueAlpha = 0f;
+            wheel.forceRest();
         }
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         invalidate();
@@ -608,6 +786,7 @@ public class VpodView extends View {
                 hasAngle = false;
                 selectPressed = false;
                 fasciaPressSector = 0;
+                ringSector = 0;
                 scrollAccum = 0f;
 
                 if (portraitFascia) {
@@ -616,11 +795,13 @@ public class VpodView extends View {
                         selectPressed = true;
                         fasciaPressSector = 5;
                         wheelTracking = false;
-                        keys("\n");
+                        selectDown();
                         invalidate();
                         return true;
                     } else if (sec >= 1) {
                         fasciaPressSector = sec;
+                        ringSector = sec;
+                        postDelayed(ringHold, 300);
                         gestureOnFasciaWheel = true;
                         wheelTracking = true;
                         dynCx = wheelCx;
@@ -642,15 +823,47 @@ public class VpodView extends View {
                 dynCx = x;
                 dynCy = y;
                 lastSentWheelPos = -1;
-                updateOffsetCuePosition(x, y);
-                cueAlpha = 1f;
-                cueHideAt = SystemClock.uptimeMillis() + 2400;
+                long nowMs = SystemClock.uptimeMillis();
+                if (displayOnly) {
+                    wheel.onTouchDown(nowMs);
+                    if (wheel.inRepositionWindow(nowMs)) {
+                        // Re-place inside the window: the finger lands where it
+                        // sits on the remembered wheel — its angle around the
+                        // last gesture's centre, relative to the angle the
+                        // finger left at, applied to the held phase (a touch
+                        // placed left of a Next-position finger, along the
+                        // horizontal through the centre, lands at Prev). Never
+                        // an arbitrary reset.
+                        if (!Float.isNaN(restAngle)) {
+                            float rdx = x - restCx;
+                            float rdy = y - restCy;
+                            if ((float) Math.hypot(rdx, rdy) >= dp(5)) {
+                                float ra = (float) Math.atan2(rdx, -rdy); // 0 = top, +CW
+                                wheel.land(norm(ra - restAngle) * 180f / (float) Math.PI);
+                            }
+                        }
+                        emitPhaseWheelPos(); // registers the re-touch at the landed position
+                    } else if (wheel.pulseRequested()) {
+                        // The runners' rest-and-lift touch byte: mere finger presence
+                        // reaches the guest, like the capacitive wheel answering
+                        // without movement.
+                        MainActivity.nativeSendKey('T');
+                        wheel.noteWheelTraffic(nowMs);
+                    }
+                } else {
+                    updateOffsetCuePosition(x, y);
+                    cueAlpha = 1f;
+                    cueHideAt = nowMs + 2400;
+                }
+                postDelayed(longTouch, 500);
                 invalidate();
                 return true;
 
             case MotionEvent.ACTION_MOVE:
-                if (selectPressed) return true;
+                if (selectPressed || selectHeld || ringHeld != 0) return true;
                 if (!wheelTracking) return true;
+                // Distance, not path length: a resting finger jitters.
+                if (ringSector != 0 && Math.hypot(x - downX, y - downY) > dp(10)) ringSector = 0;
 
                 float stepPx = (float) Math.hypot(x - prevTouchX, y - prevTouchY);
                 totalPathPx += stepPx;
@@ -678,9 +891,6 @@ public class VpodView extends View {
                         dynCx = dynCx * 0.72f + boxCx * 0.28f;
                         dynCy = dynCy * 0.72f + boxCy * 0.28f;
                     }
-                    updateOffsetCuePosition(x, y);
-                    cueAlpha = 1f;
-                    cueHideAt = SystemClock.uptimeMillis() + 2400;
                 } else {
                     if (totalPathPx > dp(10)) {
                         dragged = true;
@@ -697,19 +907,29 @@ public class VpodView extends View {
                     if (!hasAngle) {
                         lastAngle = a;
                         hasAngle = true;
-                        cueDotAngle = a;
-                        if (lastSentWheelPos < 0) {
-                            virtualPhaseDeg = (float) (a * 180.0 / Math.PI);
-                            emitPhaseWheelPos();
+                        if (!displayOnly) {
+                            cueDotAngle = a;
+                            if (lastSentWheelPos < 0) {
+                                virtualPhaseDeg = (float) (a * 180.0 / Math.PI);
+                                emitPhaseWheelPos();
+                            }
                         }
+                        // Display-only: the first reading only fixes the delta
+                        // reference; the virtual finger keeps its position across
+                        // liftoff (VpodWheelInput), so a re-placed finger continues
+                        // from where the last touch ended instead of resetting.
                     } else {
                         float delta = norm(a - lastAngle);
                         lastAngle = a;
-                        cueDotAngle = a;
+                        if (!displayOnly) cueDotAngle = a;
                         float deltaDeg = delta * 180f / (float) Math.PI;
                         if (Math.abs(deltaDeg) > 0.4f) {
                             dragged = true;
-                            virtualPhaseDeg += deltaDeg;
+                            if (displayOnly) {
+                                wheel.addTurn(deltaDeg, SystemClock.uptimeMillis());
+                            } else {
+                                virtualPhaseDeg += deltaDeg;
+                            }
                             emitPhaseWheelPos();
                         }
                     }
@@ -719,34 +939,50 @@ public class VpodView extends View {
 
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
+                removeCallbacks(longTouch);
+                removeCallbacks(ringHold);
+                boolean wasHeld = ringUp();
+                ringSector = 0;
                 if (selectPressed) {
                     selectPressed = false;
                     fasciaPressSector = 0;
-                    key(0);
+                    selectUp();
                     invalidate();
                     return true;
                 }
                 if (wheelTracking) {
-                    long dt = SystemClock.uptimeMillis() - downAt;
+                    selectUp();
+                    long upMs = SystemClock.uptimeMillis();
+                    long dt = upMs - downAt;
                     boolean isUp = (e.getActionMasked() == MotionEvent.ACTION_UP);
                     if (lastSentWheelPos >= 0) {
                         MainActivity.nativeWheelLift();
                         lastSentWheelPos = -1;
+                        wheel.noteWheelTraffic(upMs);
                     }
                     wheelTracking = false;
                     scrollAccum = 0f;
+                    if (displayOnly) {
+                        // Remember the gesture's wheel geometry so a re-placed
+                        // finger lands relative to where the last touch ended.
+                        restCx = dynCx;
+                        restCy = dynCy;
+                        restAngle = hasAngle ? lastAngle : Float.NaN;
+                        wheel.onTouchUp(upMs);
+                    }
 
-                    if (isUp && !holdOn) {
+                    if (isUp && !holdOn && !wasHeld) {
                         if (gestureOnFasciaWheel && !dragged && fasciaPressSector >= 1 && fasciaPressSector <= 4) {
-                            char[] map = { 0, 'M', 'F', 'P', 'B' };
-                            button(map[fasciaPressSector]);
+                            button(RING_KEYS[fasciaPressSector]);
                         } else if (!gestureOnFasciaWheel && !dragged && totalPathPx < dp(12) && dt < 360) {
                             // Single tap anywhere -> center Select (no phantom taps after keyboard circles).
                             select();
                         }
                     }
                     fasciaPressSector = 0;
-                    cueHideAt = SystemClock.uptimeMillis() + 2400;
+                    if (!displayOnly) {
+                        cueHideAt = upMs + 2400;
+                    }
                     invalidate();
                     return true;
                 }
@@ -850,8 +1086,8 @@ public class VpodView extends View {
             case KeyEvent.KEYCODE_ENTER:
             case KeyEvent.KEYCODE_NUMPAD_ENTER:
             case KeyEvent.KEYCODE_DPAD_CENTER:
-                if (first) key('\n');
-                if (up) key(0);
+                if (first) selectDown();
+                if (up) selectUp();
                 return true;
             case KeyEvent.KEYCODE_SPACE:
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
@@ -874,8 +1110,8 @@ public class VpodView extends View {
                 return true;
             default:
                 if (!isReservedSystemKey(code)) {
-                    if (first) key('\n');
-                    if (up) key(0);
+                    if (first) selectDown();
+                    if (up) selectUp();
                     return true;
                 }
                 return false;
