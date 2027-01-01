@@ -15,7 +15,7 @@ extension VpodGuestSystem {
         switch self {
         case .repriseOS: return "iPod Classic"
         case .rockbox: return "Rockbox"
-        case .osos: return "iPod OS 2.0.5"
+        case .osos: return "iPod Classic"
         case .podbox: return "PodBox"
         case .rockpod: return "RockPod"
         }
