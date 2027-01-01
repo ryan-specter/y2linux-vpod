@@ -4100,6 +4100,11 @@ static int run_self_test(void) {
             render_shell(&g_host);
             snprintf(path, sizeof path, "%s-toolbar.ppm", prefix);
             write_ppm(path, g_host.canvas);
+            g_host.sys_press = 1;
+            render_shell(&g_host);
+            snprintf(path, sizeof path, "%s-toolbar-pressed.ppm", prefix);
+            write_ppm(path, g_host.canvas);
+            g_host.sys_press = 0;
             g_host.accurate_mode = 1;
             render_shell(&g_host);
             snprintf(path, sizeof path, "%s-accurate.ppm", prefix);
