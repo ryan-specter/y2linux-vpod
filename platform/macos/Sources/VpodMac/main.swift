@@ -5,19 +5,39 @@
 import Cocoa
 import CoreGraphics
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     var window: SimulatorWindow!
     var rootView: NSView!
     var topBar: SimulatorTopBar!
     var hardwareView: IPodHardwareView!
     let bridge = RunnerBridge()
+    let inputCapabilities: HostInputCapabilities = {
+        let live = HostInputCapabilities.current()
+        // Verification hook: renders and tests the mouse + trackpad layout
+        // (1) or the trackpad-only layout (0) on any Mac.
+        guard let forced = ProcessInfo.processInfo.environment["VPOD_MOUSE_CONNECTED"] else { return live }
+        return HostInputCapabilities(model: live.model, trackpadCount: max(live.trackpadCount, 1),
+                                     forceTouch: live.forceTouch,
+                                     mouseCount: forced == "1" ? max(live.mouseCount, 1) : 0)
+    }()
     var activePopover: NSPopover?
+    /// Control Center / media keys for the guest (MediaPlayer + routing).
+    let nowPlaying = NowPlayingCenter()
+    private var nowPlayingLookupGen = 0
+#if VPOD_PLAY
+    // The games-only variety (VPOD_PLAY=1): home screen, launch and quit.
+    var play: VpodPlayController?
+#endif
 
     private var capturePath: String?
     private var didScheduleCapture = false
     private var didStartAutoKeys = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let path = ProcessInfo.processInfo.environment["VPOD_CAPABILITIES_OUT"] {
+            let line = "\(inputCapabilities.summary) · trackpads \(inputCapabilities.trackpadCount) · mice \(inputCapabilities.mouseCount) · forceTouch \(inputCapabilities.forceTouch)"
+            try? line.write(toFile: path, atomically: true, encoding: .utf8)
+        }
         capturePath = ProcessInfo.processInfo.environment["VPOD_CAPTURE_PATH"]
         if let appearance = ProcessInfo.processInfo.environment["VPOD_APPEARANCE"]?.lowercased(),
            appearance == "dark" || appearance == "light" {
@@ -35,12 +55,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
+#if VPOD_PLAY
+        window.title = "vPod Play"
+#else
         window.title = isStoreBuild ? "Rockbox UI Simulator" : "vPod — iPod Classic Simulator"
+#endif
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
         window.isMovableByWindowBackground = false
         window.isReleasedWhenClosed = false
+        window.acceptsMouseMovedEvents = true // Mouse Lock tracks relative motion
         window.delegate = self
 
         rootView = NSView(frame: NSRect(x: 0, y: 0, width: windowW, height: windowH))
@@ -60,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             closeAction: #selector(closeApp),
             minAction: #selector(minimizeApp),
             systemAction: #selector(toggleSystemPopover),
+            getMoreAction: #selector(showGetMore),
             audioAction: #selector(toggleAudioPopover),
             driveAction: #selector(toggleDrivePopover),
             settingsAction: #selector(toggleSettingsPopover)
@@ -68,12 +94,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let bodyRect = NSRect(x: simPadX, y: simPadBottom, width: chassisW, height: chassisH)
         hardwareView = IPodHardwareView(frame: bodyRect, bridge: bridge)
-        if let fRaw = ProcessInfo.processInfo.environment["VPOD_FINISH"]
-            ?? UserDefaults.standard.string(forKey: "vpod.finish"),
-           let f = ShellFinish(rawValue: fRaw) {
-            hardwareView.finish = f
+        hardwareView.hostHasMouse = inputCapabilities.hasMouse
+        if ProcessInfo.processInfo.environment["VPOD_CAPTURE_ANY_WINDOW"] == "1" {
+            // Verification hook: scripted captures run from a background shell
+            // that cannot make the window key.
+            hardwareView.captureWindowIsActive = { _ in true }
         }
-        hardwareView.onPowerOnRequested = { [weak self] in self?.bridge.start() }
+        hardwareView.trackpadCaptureEnabled = WheelCaptureSettings.trackpadEnabled(capabilities: inputCapabilities)
+        hardwareView.mouseLockEnabled = WheelCaptureSettings.mouseLockEnabled()
+        hardwareView.reserveTrackpadEnabled = WheelCaptureSettings.reserveTrackpadEnabled()
+        hardwareView.onPowerOnRequested = { [weak self] in self?.startIfDriveReady() }
         hardwareView.onUnmountRequested = { [weak self] in
             self?.bridge.unmountDriveAndResume { _ in }
         }
@@ -88,6 +118,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         topBar.holdControl.onToggle = { [weak self] in
             self?.hardwareView.toggleHoldSwitch()
         }
+#if VPOD_PLAY
+        // vPod Play: the games home replaces the idle Classic, the launch
+        // contract boots straight into a game, and the guest ends on exit.
+        play = VpodPlayController(bridge: bridge, window: window,
+                                  hardware: hardwareView, topBar: topBar, root: rootView)
+        play?.install()
+#endif
 
         bindBridge()
         setupMainMenu()
@@ -98,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
 
         updateTopBar()
-        bridge.start()
+        startAfterOnboarding()
         // Fallback timeout only if the guest never delivers a first frame.
         if capturePath != nil {
             let timeout = Double(env("VPOD_CAPTURE_TIMEOUT", "60.0")) ?? 60.0
@@ -108,34 +145,384 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    // MARK: - First-run storage onboarding
+
+    /// The onboarding asks once, on the first run: where the drive lives, and
+    /// whether an existing drive keeps its files or starts fresh. A fresh
+    /// start is only ever an explicit choice, here or from the Drive settings.
+    ///
+    /// Capture stages for the storage onboarding, seeded by scripts:
+    /// VPOD_ONBOARDING=1 shows the location sheet, =2 the keep-or-fresh sheet
+    /// on a drive that already holds content, =3 the start-fresh confirmation.
+    private func startAfterOnboarding() {
+#if VPOD_PLAY
+        // vPod Play has no onboarding and no drive choice: it keeps its own
+        // folder, and install() already booted the guest.
+        return
+#endif
+        let defaults = UserDefaults.standard
+        let forced = ProcessInfo.processInfo.environment["VPOD_ONBOARDING"] ?? ""
+        switch forced {
+        case "1": presentLocationStage(); return
+        case "2": presentContentStage(); return
+        case "3": presentConfirmStage(); return
+        case "4": toggleDrivePopover(); return
+        case "5": presentDriveRecovery(); return
+        default: break
+        }
+        let scripted = ["VPOD_DISK", "VPOD_DRIVE_LOCATION", "VPOD_DRIVE_FOLDER",
+                        "VPOD_DRIVE_MODE", "VPOD_SYSTEM", "VPOD_DATA_DIR",
+                        "VPOD_CAPTURE_PATH"].contains {
+            !(ProcessInfo.processInfo.environment[$0] ?? "").isEmpty
+        }
+        if !defaults.bool(forKey: "vpod.onboarded") && scripted {
+            bridge.start()
+            return
+        }
+        if defaults.bool(forKey: "vpod.onboarded") && forced.isEmpty {
+            startIfDriveReady()
+            return
+        }
+        presentLocationStage()
+    }
+
+    private func presentLocationStage() {
+        let defaults = UserDefaults.standard
+        let alert = NSAlert()
+        alert.messageText = "Where should vPod keep its drive?"
+        alert.informativeText = "vPod's folder is private to the app. A folder or a whole microSD card works too: the folder itself becomes the vPod drive and vPod keeps its metadata in .vpod-store inside it. Avoid choosing your Music library folder; use folder sync or Add To Library instead."
+        alert.addButton(withTitle: "Use vPod's Folder")
+        alert.addButton(withTitle: "Choose Folder or microSD…")
+        alert.addButton(withTitle: "Make One for Me")
+        alert.addButton(withTitle: "Not Now")
+        alert.beginSheetModal(for: window) { [weak self] res in
+            guard let self else { return }
+            switch res {
+            case .alertFirstButtonReturn:
+                self.presentContentStage()
+            case .alertSecondButtonReturn:
+                self.chooseOnboardingLocation()
+            case .alertThirdButtonReturn:
+                self.makeOneAndChoose()
+            default:
+                defaults.set(true, forKey: "vpod.onboarded")
+                self.startIfDriveReady()
+            }
+        }
+    }
+
+    /// Create a fresh empty place for vPod ("Make One for Me"): a new
+    /// "vPod Music" folder in Documents, never over an existing one.
+    private func makeOneAndChoose() {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory() + "/Documents")
+        var candidate = dir.appendingPathComponent("vPod Music", isDirectory: true)
+        var n = 2
+        while candidate.path != "/" && FileManager.default.fileExists(atPath: candidate.path) {
+            candidate = dir.appendingPathComponent("vPod Music \(n)", isDirectory: true)
+            n += 1
+        }
+        do {
+            try FileManager.default.createDirectory(at: candidate, withIntermediateDirectories: true)
+        } catch {
+            hardwareView.statusText = "Could not create \(candidate.lastPathComponent): \(error.localizedDescription)"
+            presentLocationStage()
+            return
+        }
+        claimDriveLocation(candidate.path)
+    }
+
+    /// Claim a chosen place for the drive: mark the store, save the choice,
+    /// and relaunch. Used by the folder picker and Make One for Me alike.
+    private func claimDriveLocation(_ selected: String) {
+        let defaults = UserDefaults.standard
+        hardwareView.statusText = "Preparing vPod's store…"
+        bridge.runDriveCtl(["init", "--location", selected]) { [weak self] res in
+            guard let self else { return }
+            if res.ok, (res.json["store"] as? Bool) == true {
+                defaults.set(true, forKey: "vpod.onboarded")
+                defaults.set(selected, forKey: RunnerBridge.storeLocationKey(dataDir: self.bridge.dataDir))
+                let alert = NSAlert()
+                alert.messageText = "Drive location saved"
+                alert.informativeText = "vPod will quit now. Reopen it to use \((selected as NSString).abbreviatingWithTildeInPath)."
+                alert.addButton(withTitle: "Quit vPod")
+                alert.runModal()
+                NSApp.terminate(nil)
+            } else {
+                self.hardwareView.statusText = "Could not use that location: \(res.message)"
+                self.presentLocationStage()
+            }
+        }
+    }
+
+    private func chooseOnboardingLocation() {
+        let defaults = UserDefaults.standard
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Use This Location"
+        panel.message = "The folder itself becomes the vPod drive; vPod keeps its metadata in .vpod-store inside it."
+        guard panel.runModal() == .OK, let url = panel.url else {
+            defaults.set(true, forKey: "vpod.onboarded")
+            bridge.start()
+            return
+        }
+        claimDriveLocation(url.path)
+    }
+
+    private func presentContentStage() {
+        bridge.driveHasContent { [weak self] has in
+            guard let self else { return }
+            guard has else { self.finishOnboarding(); return }
+            let alert = NSAlert()
+            alert.messageText = "Keep what's on this drive?"
+            alert.informativeText = "Everything stays as it is — recommended. Start fresh only when you want an empty drive: that erases vPod's own drive files, and never the files you added to the folder around the store."
+            let keep = alert.addButton(withTitle: "Keep Everything")
+            keep.keyEquivalent = "\r"
+            let fresh = alert.addButton(withTitle: "Start Fresh…")
+            fresh.hasDestructiveAction = true
+            alert.beginSheetModal(for: self.window) { res in
+                if res == .alertSecondButtonReturn {
+                    self.presentConfirmStage()
+                } else {
+                    self.finishOnboarding()
+                }
+            }
+        }
+    }
+
+    private func presentConfirmStage() {
+        let alert = NSAlert()
+        alert.messageText = "Start fresh from an empty drive?"
+        var confirmCopy = "vPod's own drive files are erased: the music, videos, photos, extras and settings it put there. Files you added to the folder around the store are never touched."
+        if let place = UserDefaults.standard.string(forKey: RunnerBridge.storeLocationKey(dataDir: bridge.dataDir)),
+           let stakes = DriveSafety.musicLibraryStakesLine(forLocation: place) {
+            confirmCopy += "\n\n" + stakes
+        }
+        alert.informativeText = confirmCopy
+        let erase = alert.addButton(withTitle: "Erase vPod's Drive Files")
+        erase.hasDestructiveAction = true
+        let keep = alert.addButton(withTitle: "Keep Everything")
+        keep.keyEquivalent = "\r"
+        alert.beginSheetModal(for: window) { [weak self] res in
+            guard let self else { return }
+            guard res == .alertFirstButtonReturn else { self.finishOnboarding(); return }
+            self.bridge.stop()
+            self.bridge.beginPlannedRestart("Starting fresh…")
+            self.hardwareView.statusText = "Starting fresh…"
+            self.bridge.freshDrive { res in
+                self.hardwareView.statusText = res.ok ? "Drive is fresh." : "Could not start fresh: \(res.message)"
+                self.bridge.endPlannedRestart()
+                self.finishOnboarding()
+            }
+        }
+    }
+
+    private func finishOnboarding() {
+        // Capture stages never record the answer: the owner's app asks its own
+        // first-run question, and the defaults domain is shared by every build
+        // on this Mac.
+        if ProcessInfo.processInfo.environment["VPOD_ONBOARDING"] == nil {
+            UserDefaults.standard.set(true, forKey: "vpod.onboarded")
+        }
+        startIfDriveReady()
+    }
+
+    // MARK: - Drive loss recovery (ejected card / unplugged stick / deleted folder)
+
+    /// Boot only when the drive's place is reachable. A vanished folder or
+    /// card gets the set-up-again sheet instead of a failing guest — the same
+    /// drive-choice step as onboarding, nothing erased, firmware unchanged.
+    private func startIfDriveReady() {
+        if bridge.driveAvailable() {
+            bridge.start()
+            return
+        }
+        presentDriveRecovery()
+    }
+
+    /// The recovery sheet for a vanished drive place, offered at boot and
+    /// when the watcher stops the guest. The `drive-removed` stop notices
+    /// (effect `stop`) have already run through the restart-notice channel.
+    private func presentDriveRecovery() {
+        let alert = NSAlert()
+        alert.messageText = "vPod's drive is gone"
+        alert.informativeText = "The folder or card that held vPod's library is no longer there — it was ejected, unplugged, moved, or deleted. vPod stopped cleanly and nothing outside vPod's store was touched."
+        alert.addButton(withTitle: "Set Up Drive Again…")
+        alert.addButton(withTitle: "Use vPod's Folder")
+        alert.addButton(withTitle: "Not Now")
+        alert.beginSheetModal(for: window) { [weak self] res in
+            guard let self else { return }
+            switch res {
+            case .alertFirstButtonReturn:
+                self.rechooseDriveLocation()
+            case .alertSecondButtonReturn:
+                let ok = self.bridge.reapplyDriveLocation(nil)
+                if ok.ok {
+                    self.startIfDriveReady()
+                } else {
+                    self.hardwareView.statusText = "Could not use vPod's folder: \(ok.message)"
+                }
+            default:
+                self.hardwareView.statusText = "No drive — set up vPod's drive from Drive & Folder Sync."
+                self.refreshHardware()
+            }
+        }
+    }
+
+    /// Re-pick the folder or card after a removal: the picker copy is the
+    /// store contract's, the place is claimed through the normal onboarding,
+    /// and the guest boots on the remembered firmware.
+    private func rechooseDriveLocation() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = "Use This Location"
+        panel.message = "The folder itself becomes the vPod drive; vPod keeps its metadata in .vpod-store inside it."
+        panel.beginSheetModal(for: window) { [weak self] res in
+            guard let self, res == .OK, let url = panel.url else { return }
+            let selected = url.path
+            self.hardwareView.statusText = "Preparing vPod's store…"
+            let ok = self.bridge.reapplyDriveLocation(selected)
+            if ok.ok {
+                self.startIfDriveReady()
+            } else {
+                self.hardwareView.statusText = "Could not use that location: \(ok.message)"
+            }
+        }
+    }
+
     private func bindBridge() {
         bridge.onStatus = { [weak self] text in
             guard let self else { return }
             self.hardwareView.statusText = text
+#if VPOD_PLAY
+            self.play?.status(text)
+#endif
             self.refreshHardware()
         }
         bridge.onBacklight = { [weak self] level in
-            guard let self else { return }
+            // The guest repeats the same level often; each redraw is costly.
+            guard let self, self.hardwareView.backlightLevel != level else { return }
             self.hardwareView.backlightLevel = level
             self.refreshHardware()
         }
+        bridge.onPiezoClickerChanged = { [weak self] on in
+            self?.hardwareView.piezoClickerChanged(on)
+        }
         bridge.onStateChanged = { [weak self] in
-            self?.updateTopBar()
-            self?.refreshHardware()
+            guard let self else { return }
+            if !self.bridge.isRunning {
+                self.nowPlaying.setPlaying(false)
+            }
+            self.updateTopBar()
+            self.refreshHardware()
+        }
+        bridge.onRestartNotice = { [weak self] notice in
+            guard let self else { return }
+            switch notice.phase {
+            case .before:
+                // announce/notify: inline text, no gate. The ask sheets are
+                // shown by the control that starts the action.
+                self.topBar.systemBtn.title = notice.beforeLine()
+                self.hardwareView.statusText = notice.beforeLine()
+                self.refreshHardware()
+            case .done:
+                let line = notice.doneLine()
+                self.topBar.systemBtn.title = line
+                self.hardwareView.statusText = line
+                self.refreshHardware()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                    self?.updateTopBar()
+                }
+            }
         }
         bridge.onFrame = { [weak self] image in
             guard let self else { return }
             self.hardwareView.panelImage = image
+#if VPOD_PLAY
+            self.play?.frameArrived()
+#endif
             self.maybeRunAutoKeys()
             self.maybeScheduleCapture()
         }
+#if VPOD_PLAY
+        bridge.onGameLife = { [weak self] started in
+            self?.play?.gameLife(started)
+        }
+#endif
         bridge.onExit = { [weak self] code in
             guard let self else { return }
-            self.hardwareView.statusText = "Guest exited (\(code))"
+            if code == 75 { // the firmware asked for a restart
+                self.bridge.restart()
+                return
+            }
+            self.hardwareView.statusText = self.bridge.explainExit(code)
             self.refreshHardware()
+        }
+        bridge.onDriveRemoved = { [weak self] in
+            // The watcher already ran the drive-removed stop notices; this
+            // offers the set-up-again sheet on top of them.
+            self?.presentDriveRecovery()
+        }
+        bridge.onBootFailed = { [weak self] in
+            // The store did not open at boot (an uncleanly ejected card back
+            // in place, a moved folder). Same sheet, no stop notices — the
+            // guest never came up.
+            self?.hardwareView.statusText = "vPod stopped. Set up its drive again to continue."
+            self?.presentDriveRecovery()
         }
         bridge.audio.onStateChange = { [weak self] _, _ in
             self?.updateTopBar()
+        }
+        bridge.onGuestVolume = { [weak self] _ in
+            NotificationCenter.default.post(name: .vpodGuestVolumeChanged, object: nil)
+            self?.updateTopBar()
+        }
+        bridge.onPlayStateChanged = { [weak self] playing in
+            self?.nowPlaying.setPlaying(playing)
+        }
+        bridge.onTrackChanged = { [weak self] path in
+            self?.refreshNowPlaying(path: path)
+        }
+        nowPlaying.onCommand = { [weak self] command in
+            guard let self else { return false }
+            return self.bridge.handleMediaCommand(command, active: NSApp.isActive)
+        }
+    }
+
+    /// Resolve the track the guest opened from the drive's own iTunesDB and
+    /// ArtworkDB (read-only vpod-media-ctl) and publish it to Now Playing.
+    private func refreshNowPlaying(path: String) {
+        nowPlayingLookupGen += 1
+        let gen = nowPlayingLookupGen
+        guard !path.isEmpty else {
+            nowPlaying.setTrack(nil)
+            return
+        }
+        let drive = bridge.diskPath
+        let helper = bridge.macosDir + "/vpod-media-ctl"
+        let outDir = bridge.dataDir + "/media"
+        try? FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+        let artworkOut = outDir + "/vpod-nowplaying.png"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            p.arguments = [helper, "track", drive, path, "--artwork-out", artworkOut]
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = FileHandle.nullDevice
+            var data = Data()
+            if (try? p.run()) != nil {
+                data = out.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+            }
+            let meta = TrackMetadata.parse(data)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.nowPlayingLookupGen == gen else { return }
+                self.nowPlaying.setTrack(meta)
+            }
         }
     }
 
@@ -157,16 +544,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         add("Restart Guest", #selector(restartGuestAction))
         menu.addItem(.separator())
+#if !VPOD_PLAY
         add("System & Updates…", #selector(toggleSystemPopover))
+#endif
         add("Audio & Volume…", #selector(toggleAudioPopover))
+#if !VPOD_PLAY
         add("Drive & Folder Sync…", #selector(toggleDrivePopover))
-        add("Shell & Developer…", #selector(toggleSettingsPopover))
+        if !isStoreBuild { add("Get More…", #selector(showGetMore)) }
+        add("Settings & Developer…", #selector(toggleSettingsPopover))
+#endif
         menu.addItem(.separator())
         let hold = NSMenuItem(title: "Hold Switch", action: #selector(toggleHoldFromMenu), keyEquivalent: "")
         hold.target = self
         hold.state = bridge.isHoldOn ? .on : .off
         menu.addItem(hold)
-        add("Trackpad Wheel Mode", #selector(toggleTrackpadWheelMode))
+        add("Capture Trackpad Now", #selector(toggleTrackpadWheelMode))
+        add("Capture Trackpad on Click", #selector(toggleTrackpadCapture(_:)))
+        add("Mouse Lock on Click", #selector(toggleMouseLock(_:)))
+        let reserve = NSMenuItem(title: "Reserve Trackpad for vPod (Accessibility)", action: #selector(toggleReserveTrackpad(_:)), keyEquivalent: "")
+        reserve.target = self
+        reserve.state = hardwareView.reserveTrackpadEnabled ? .on : .off
+        menu.addItem(reserve)
+        let battery = NSMenuItem(title: "Battery Status Passthrough", action: #selector(toggleBatteryPassthrough(_:)), keyEquivalent: "")
+        battery.target = self
+        battery.state = bridge.batteryPassthroughEnabled ? .on : .off
+        menu.addItem(battery)
         add(bridge.isDriveMounted ? "Unmount Finder Drive" : "Mount Finder Drive", #selector(toggleMountAction))
         NSMenu.popUpContextMenu(menu, with: event, for: view)
     }
@@ -176,6 +578,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         updateTopBar()
     }
 
+    /// The "+" toolbar button and Get More need the RepriseOS guest (the
+    /// stock 2.0.5 body has no catalog) and the direct build's catalog.
+    private var getMoreAvailable: Bool { !isStoreBuild && bridge.activeSystem == .reprise && bridge.repriseosEnabled }
+
     private func updateTopBar() {
         topBar.update(
             system: bridge.activeSystem,
@@ -183,10 +589,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             muted: bridge.audio.isMuted,
             playing: bridge.audio.isPlayingAudio,
             mounted: bridge.isDriveMounted,
-            holdOn: bridge.isHoldOn
+            holdOn: bridge.isHoldOn,
+            getMoreAvailable: getMoreAvailable,
+            capture: hardwareView.captureMode,
+            captureReserved: hardwareView.reservedCaptureActive
         )
-        if hardwareView.trackpadWheelMode {
-            topBar.systemBtn.title = "Press any key to exit"
+        // A staged install waits for a restart: keep that visible until it is
+        // resolved (cleared by the next successful install).
+        if let pending = bridge.pendingNoticeLine {
+            topBar.systemBtn.title = pending
         }
     }
 
@@ -240,26 +651,148 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func toggleSettingsPopover() {
         let vc = SettingsPopoverController(
             bridge: bridge,
-            finish: hardwareView.finish,
-            trackpadWheelActive: hardwareView.trackpadWheelMode,
-            onFinishChanged: { [weak self] newFinish in
-                guard let self else { return }
-                self.hardwareView.finish = newFinish
-                UserDefaults.standard.set(newFinish.rawValue, forKey: "vpod.finish")
-                self.refreshHardware()
+            trackpadCaptureEnabled: hardwareView.trackpadCaptureEnabled,
+            mouseLockEnabled: hardwareView.mouseLockEnabled,
+            reserveTrackpadEnabled: hardwareView.reserveTrackpadEnabled,
+            accessibilityTrusted: TrackpadReservation.isTrusted,
+            capabilities: inputCapabilities,
+            onTrackpadCaptureChanged: { [weak self] on in
+                self?.hardwareView.trackpadCaptureEnabled = on
+                WheelCaptureSettings.setTrackpadEnabled(on)
             },
-            onTrackpadWheelChanged: { [weak self] active in
-                guard let self else { return }
-                self.activePopover?.performClose(nil)
-                self.activePopover = nil
-                self.enableTrackpadWheelMode(active)
+            onMouseLockChanged: { [weak self] on in
+                self?.hardwareView.mouseLockEnabled = on
+                WheelCaptureSettings.setMouseLockEnabled(on)
+            },
+            onReserveTrackpadChanged: { [weak self] on in
+                self?.setReserveTrackpad(on)
             }
         )
         togglePopover(from: topBar.settingsBtn, controller: vc)
     }
 
+    /// Toggle the background "Reserve the trackpad for vPod" mode. Without
+    /// Accessibility macOS cannot deliver trackpad input to a background app,
+    /// so enabling it asks for the permission and explains what happens.
+    private func setReserveTrackpad(_ on: Bool) {
+        hardwareView.reserveTrackpadEnabled = on
+        WheelCaptureSettings.setReserveTrackpadEnabled(on)
+        updateTopBar()
+        guard on, !TrackpadReservation.isTrusted else { return }
+        _ = TrackpadReservation.requestTrust()
+        let alert = NSAlert()
+        alert.messageText = "Reserve the trackpad needs Accessibility"
+        alert.informativeText = "macOS only delivers trackpad input to the focused app. To keep using the trackpad on vPod while another app is focused, allow vPod in System Settings › Privacy & Security › Accessibility. Until then, trackpad capture works while vPod is the active app and the cursor stays free."
+        alert.addButton(withTitle: "Open System Settings")
+        alert.addButton(withTitle: "Later")
+        alert.beginSheetModal(for: window) { response in
+            if response == .alertFirstButtonReturn,
+               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
+
+    // MARK: - Get More
+
+    /// Show the RepriseOS catalog as a menu. Choosing an item installs it, or
+    /// removes it when checked, and restarts the guest.
+    @objc private func showGetMore() {
+        guard bridge.activeSystem == .reprise, bridge.repriseosEnabled, !bridge.isDriveMounted else {
+            showGetMoreAlert("Get More needs iPod Classic", "Start iPod Classic with RepriseOS and unmount the Finder drive first.")
+            return
+        }
+        bridge.fetchCatalog { [weak self] rows in
+            guard let self else { return }
+            guard !rows.isEmpty else {
+                self.showGetMoreAlert("The catalog is empty", "Check the network connection and try again.")
+                return
+            }
+            let menu = NSMenu(title: "Get More")
+            menu.addItem(withTitle: "Choose an item to install or remove it", action: nil, keyEquivalent: "")
+            for (kind, title) in [("clickwheel", "Click-wheel Games"), ("game", "Games"), ("app", "Apps"), ("extension", "Extensions")] {
+                let sub = NSMenu(title: title)
+                for row in rows where row[0] == kind {
+                    let item = NSMenuItem(title: "\(row[2])  \(row[3])", action: #selector(self.getMoreChosen(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = row
+                    item.state = row[5] == "installed" ? .on : .off
+                    sub.addItem(item)
+                }
+                guard !sub.items.isEmpty else { continue }
+                menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = sub
+            }
+            menu.popUp(positioning: nil, at: NSPoint(x: self.topBar.getMoreBtn.frame.midX, y: self.topBar.bounds.minY), in: self.topBar)
+        }
+    }
+
+    @objc private func getMoreChosen(_ sender: NSMenuItem) {
+        guard let row = sender.representedObject as? [String] else { return }
+        let remove = row[5] == "installed"
+        // The before-notice is an ask: the user can decline or delay before
+        // anything is downloaded and the guest restarts.
+        let notice = RestartNotice(kind: RestartNoticeKind(catalogKind: row[0], remove: remove),
+                                   subjects: [row[2]], phase: .before)
+        let alert = NSAlert()
+        alert.messageText = notice.beforeTitle()
+        alert.informativeText = notice.beforeBody()
+        alert.addButton(withTitle: notice.beforeConfirmButton())
+        alert.addButton(withTitle: "Not Now")
+        alert.beginSheetModal(for: window) { [weak self] reply in
+            guard reply == .alertFirstButtonReturn else { return }
+            self?.runGetMoreChange(row: row, remove: remove)
+        }
+    }
+
+    private func runGetMoreChange(row: [String], remove: Bool) {
+        topBar.systemBtn.title = remove ? "Removing \(row[2])…" : "Downloading \(row[2])…"
+        bridge.changeCatalogItem(kind: row[0], id: row[1], remove: remove, subjects: [row[2]]) { [weak self] res in
+            guard let self else { return }
+            if res.ok {
+                // The done notice owns the top bar line for a few seconds.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6.5) { [weak self] in
+                    self?.updateTopBar()
+                }
+            } else {
+                self.updateTopBar()
+                let why = res.message.replacingOccurrences(of: "error\t", with: "")
+                self.showGetMoreAlert("Could not change \(row[2])", why)
+            }
+        }
+    }
+
+    private func showGetMoreAlert(_ title: String, _ text: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        alert.beginSheetModal(for: window)
+    }
+
     @objc private func restartGuestAction() {
         bridge.restart()
+    }
+
+    /// Device menu Add To Library: the same flow as the Drive popover's —
+    /// the songs are copied into iPod_Control/Music the iTunes way, artwork
+    /// from their tags lands in iPod_Control/Artwork, and the library syncs
+    /// under the restart-notice contract.
+    @objc private func addToLibraryFromMenu() {
+        guard !bridge.isDriveMounted else {
+            hardwareView.statusText = "Close the Open Drive first, then add to the library."
+            refreshHardware()
+            return
+        }
+        hardwareView.statusText = "vPod will stop the guest, add to the library, then restart it."
+        refreshHardware()
+        DriveSafety.pickMediaAndAdd(toLibrary: bridge, progress: { [weak self] line in
+            self?.hardwareView.statusText = line
+            self?.refreshHardware()
+        }, completion: { [weak self] res in
+            guard let self else { return }
+            self.hardwareView.statusText = res.ok ? "Library synced — vPod restarted."
+                                                  : "Could not add to the library: \(res.message)"
+            self.refreshHardware()
+        })
     }
 
     private func enableTrackpadWheelMode(_ enabled: Bool) {
@@ -276,6 +809,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func toggleTrackpadWheelMode() {
         enableTrackpadWheelMode(!hardwareView.trackpadWheelMode)
+    }
+
+    @objc private func toggleBatteryPassthrough(_ sender: Any?) {
+        bridge.setBatteryPassthrough(!bridge.batteryPassthroughEnabled)
+    }
+
+    @objc private func toggleTrackpadCapture(_ sender: Any?) {
+        let on = !hardwareView.trackpadCaptureEnabled
+        hardwareView.trackpadCaptureEnabled = on
+        WheelCaptureSettings.setTrackpadEnabled(on)
+        updateTopBar()
+    }
+
+    @objc private func toggleMouseLock(_ sender: Any?) {
+        let on = !hardwareView.mouseLockEnabled
+        hardwareView.mouseLockEnabled = on
+        WheelCaptureSettings.setMouseLockEnabled(on)
+        updateTopBar()
+    }
+
+    @objc private func toggleReserveTrackpad(_ sender: Any?) {
+        setReserveTrackpad(!hardwareView.reserveTrackpadEnabled)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleBatteryPassthrough(_:)) {
+            menuItem.state = bridge.batteryPassthroughEnabled ? .on : .off
+        }
+        if menuItem.action == #selector(toggleTrackpadCapture(_:)) {
+            menuItem.state = hardwareView.trackpadCaptureEnabled ? .on : .off
+        }
+        if menuItem.action == #selector(toggleMouseLock(_:)) {
+            menuItem.state = hardwareView.mouseLockEnabled ? .on : .off
+        }
+        if menuItem.action == #selector(toggleReserveTrackpad(_:)) {
+            menuItem.state = hardwareView.reserveTrackpadEnabled ? .on : .off
+        }
+        return true
     }
 
     @objc private func toggleMountAction() {
@@ -317,9 +888,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 case "popover:drive": self.toggleDrivePopover()
                 case "popover:settings": self.toggleSettingsPopover()
                 case "hold": self.bridge.toggleHold()
+                case "getmore": self.showGetMore()
+                case "capture:trackpad": self.attemptCapture(.trackpad)
+                case "capture:mouse": self.attemptCapture(.mouse)
+                case "release": self.hardwareView.setWheelCapture(nil)
                 default: break
                 }
             }
+        }
+    }
+
+    /// Scripted captures wait for the window to become active; a background
+    /// launch can still be waiting for activation when the auto-key fires.
+    private func attemptCapture(_ mode: WheelCapture, attempts: Int = 16) {
+        if hardwareView.setWheelCapture(mode) { return }
+        guard attempts > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.attemptCapture(mode, attempts: attempts - 1)
         }
     }
 
@@ -342,6 +927,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     "pcm_non_silent_bytes": self.bridge.audio.nonSilentBytesReceived,
                     "is_playing": self.bridge.audio.isPlayingAudio,
                     "host_volume": self.bridge.audio.volume,
+                    "guest_volume_cb": self.bridge.guestVolumeCb,
+                    "guest_volume_percent": self.bridge.guestVolumePercent,
+                    "guest_playing": self.bridge.guestPlaying,
+                    "now_playing_path": self.bridge.nowPlayingPath,
+                    "now_playing_title": self.nowPlaying.model.title,
+                    "now_playing_artist": self.nowPlaying.model.artist,
+                    "now_playing_album": self.nowPlaying.model.album,
+                    "now_playing_playing": self.nowPlaying.model.playing,
+                    "now_playing_published": self.nowPlaying.model.shouldPublish,
+                    "audio_underruns": self.bridge.audio.underruns,
                 ]
                 if let d = try? JSONSerialization.data(withJSONObject: stats, options: .prettyPrinted) {
                     try? d.write(to: URL(fileURLWithPath: statsPath))
@@ -391,12 +986,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let devItem = NSMenuItem()
         mainMenu.addItem(devItem)
         let devMenu = NSMenu(title: "Device")
+#if !VPOD_PLAY
         devMenu.addItem(withTitle: "System & Updates…", action: #selector(toggleSystemPopover), keyEquivalent: "1")
+#endif
         devMenu.addItem(withTitle: "Audio & Volume…", action: #selector(toggleAudioPopover), keyEquivalent: "2")
+#if !VPOD_PLAY
         devMenu.addItem(withTitle: "Drive & Folder Sync…", action: #selector(toggleDrivePopover), keyEquivalent: "3")
-        devMenu.addItem(withTitle: "Shell & Developer…", action: #selector(toggleSettingsPopover), keyEquivalent: ",")
+        devMenu.addItem(withTitle: "Add To Library…", action: #selector(addToLibraryFromMenu), keyEquivalent: "l")
+        if !isStoreBuild {
+            devMenu.addItem(withTitle: "Get More…", action: #selector(showGetMore), keyEquivalent: "g")
+        }
+        devMenu.addItem(withTitle: "Settings & Developer…", action: #selector(toggleSettingsPopover), keyEquivalent: ",")
+#endif
         devMenu.addItem(NSMenuItem.separator())
         devMenu.addItem(withTitle: "Trackpad Wheel Mode (Any Key to Exit)", action: #selector(toggleTrackpadWheelMode), keyEquivalent: "t")
+        devMenu.addItem(withTitle: "Capture Trackpad on Click", action: #selector(toggleTrackpadCapture(_:)), keyEquivalent: "")
+        devMenu.addItem(withTitle: "Mouse Lock on Click", action: #selector(toggleMouseLock(_:)), keyEquivalent: "")
+        devMenu.addItem(withTitle: "Reserve Trackpad for vPod (Accessibility)", action: #selector(toggleReserveTrackpad(_:)), keyEquivalent: "")
+        devMenu.addItem(withTitle: "Battery Status Passthrough", action: #selector(toggleBatteryPassthrough(_:)), keyEquivalent: "")
         devMenu.addItem(withTitle: "Mount / Unmount Finder Drive", action: #selector(toggleMountAction), keyEquivalent: "m")
         devMenu.addItem(withTitle: "Restart Guest", action: #selector(restartGuestAction), keyEquivalent: "r")
         devItem.submenu = devMenu
@@ -405,15 +1012,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        hardwareView?.setTrackpadWheelMode(false)
+        hardwareView?.handleFocusLoss()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        nowPlaying.setActive(true)
     }
 
     func applicationDidResignActive(_ notification: Notification) {
-        hardwareView?.setTrackpadWheelMode(false)
+        nowPlaying.setActive(false)
+        hardwareView?.handleFocusLoss()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        hardwareView?.setTrackpadWheelMode(false)
+        _ = hardwareView?.setWheelCapture(nil)
         bridge.stop()
     }
 

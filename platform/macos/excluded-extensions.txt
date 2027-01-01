@@ -1,0 +1,17 @@
+# RepriseOS extensions the Mac neither bundles nor offers. One id per line.
+# Y2 hardware, Y2 services and downloads that only work on the player.
+wifi
+bluetooth
+y2-radio
+y2-tvout
+usb-sync-charge
+youtube-music
+power-off
+reprise-update
+ext-diag
+# Hands off to Iridium's Get More; the Mac has its own in the Device menu.
+extension-manager
+# USB and dock accessories, and a battery row the runner cannot fill.
+usb-debug
+iap-auth-bypass
+battery-percentage

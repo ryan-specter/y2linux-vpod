@@ -122,6 +122,7 @@ static int n_made;
 #ifdef VPOD_STORE_H
 static char store_loc[STORE_PATH];        /* the location around a store's drive, "" otherwise */
 static char store_disk[STORE_PATH], store_list[STORE_PATH];
+static int store_shared;           /* 1 for legacy stores whose media sits outside the drive */
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -485,6 +486,14 @@ static void walk(const char *dir, uint32_t media, int depth)
         struct stat st;
         if (snprintf(p, sizeof(p), "%s/%s", dir, e->d_name) >= (int)sizeof(p)) continue;
 #ifdef VPOD_STORE_H
+        if (store_loc[0]) {
+            /* Game sounds and voice memos are not music; inside iPod_Control
+             * only Music becomes library records. */
+            const char *base = strrchr(dir, '/');
+            base = base ? base + 1 : dir;
+            if (!strcasecmp(e->d_name, "Reprise") || !strcasecmp(e->d_name, "Recordings")) continue;
+            if (!strcasecmp(base, "iPod_Control") && strcasecmp(e->d_name, "Music")) continue;
+        }
         if (store_loc[0] ? store_lstat(p, &st) : stat(p, &st)) continue;
 #else
         if (stat(p, &st)) continue;
@@ -2243,7 +2252,7 @@ static int merge_native_db(const char *disk, const char *guid_hex,
     }
 #ifdef VPOD_STORE_H
     if (store_loc[0]) {
-        (void)store_scan(store_loc, shared_add, NULL);
+        if (store_shared) (void)store_scan(store_loc, shared_add, NULL);
         /* The list tells the next run which records came from outside. */
         struct buf list = { 0 };
         for (int i = 0; i < n_tracks; i++) {
@@ -3029,7 +3038,7 @@ static uint64_t library_files(const char *disk, int native, int first_root, int 
     snprintf(p, sizeof(p), "%s/Playlists", disk);
     sig_walk(p, 0);
 #ifdef VPOD_STORE_H
-    if (store_loc[0]) (void)store_scan(store_loc, shared_sig, NULL);
+    if (store_loc[0] && store_shared) (void)store_scan(store_loc, shared_sig, NULL);
 #endif
     return sig_hash;
 }
@@ -3186,6 +3195,7 @@ int main(int argc, char **argv)
     signal(SIGTERM, on_term);
 #ifdef VPOD_STORE_H
     store_loc[0] = 0;
+    store_shared = 0;
     if (argc == 3 && !strcmp(argv[1], "--store")) {
         char drive[STORE_PATH];
         if (store_claim(argv[2], drive, sizeof drive)) {
@@ -3193,7 +3203,7 @@ int main(int argc, char **argv)
                     errno == EEXIST ? STORE_DIR " is there and is not vPod's" : strerror(errno));
             return 1;
         }
-        if (store_adopt_native(argv[2], drive) < 0)
+        if (!store_same_path(argv[2], drive) && store_adopt_native(argv[2], drive) < 0)
             fprintf(stderr, "podium-library: could not adopt the iTunes library at %s\n", argv[2]);
         printf("%s\n", drive);
         return 0;
@@ -3282,9 +3292,10 @@ int main(int argc, char **argv)
         if (beside) { printf("ok\n"); return 0; }
         snprintf(store_disk, sizeof store_disk, "%s", argv[i]);
         for (size_t n = strlen(store_disk); n > 1 && store_disk[n - 1] == '/'; n--) store_disk[n - 1] = 0;
+        store_shared = !store_same_path(store_loc, store_disk);
         if (store_join(store, sizeof store, store_loc, STORE_DIR) ||
             store_join(store_list, sizeof store_list, store, STORE_MANIFEST)) return 1;
-        if (store_adopt_native(store_loc, store_disk) < 0)
+        if (store_shared && store_adopt_native(store_loc, store_disk) < 0)
             fprintf(stderr, "podium-library: could not adopt the iTunes library at %s\n", store_loc);
         if (views && !inside(views, store)) views = NULL;
         /* Only roots inside the drive; the drive itself when none is given. */
@@ -3296,7 +3307,8 @@ int main(int argc, char **argv)
         for (int k = i + 2; k < argc; k++)
             if (inside(argv[k], store_disk) || !strcmp(argv[k], store_disk)) own[n++] = argv[k];
         if (n == 2) own[n++] = store_disk;
-        if (drop && !(inside(drop, store_disk) && inside(own[2], store_disk))) drop = NULL;
+        if (drop && !(inside(drop, store_disk) &&
+                      (inside(own[2], store_disk) || !strcmp(own[2], store_disk)))) drop = NULL;
         argv = own; argc = n; i = 0;
     }
 #endif
@@ -3402,7 +3414,7 @@ int main(int argc, char **argv)
         walk(argv[i], media, 0);
     }
 #ifdef VPOD_STORE_H
-    if (store_loc[0] && store_scan(store_loc, shared_add, NULL))
+    if (store_loc[0] && store_shared && store_scan(store_loc, shared_add, NULL))
         fprintf(stderr, "podium-library: %s is too large to search whole; some media is left out\n", store_loc);
 #endif
     qsort(tracks, (size_t)n_tracks, sizeof(*tracks), by_path);

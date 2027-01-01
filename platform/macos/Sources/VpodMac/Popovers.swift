@@ -9,8 +9,8 @@
 //   - DriveSyncPopoverController: Finder hdiutil mount/unmount, Mac Music/Videos/
 //     Photos folder-to-iTunesDB sync, and local/purchased Apple Music library
 //     import via iTunesLibrary.framework.
-//   - SettingsPopoverController: Liquid Glass / Anodized chassis finish,
-//     Developer Menu (Install Firmware Zip / Install Reprise Games Zip), and
+//   - SettingsPopoverController: wheel input capture toggles, Developer Menu
+//     (Install Firmware Zip / Install Reprise Games Zip), and
 //     capability-gating summary per .agents/rules/platform-parity.md.
 
 import Cocoa
@@ -23,21 +23,6 @@ let isStoreBuild = true
 #else
 let isStoreBuild = false
 #endif
-
-/// Visual finish options for the iPod Classic Simulator shell.
-enum ShellFinish: String, CaseIterable {
-    case liquidSilver = "liquid-silver"
-    case liquidBlack = "liquid-black"
-    case anodizedSilver = "anodized-silver"
-
-    var label: String {
-        switch self {
-        case .liquidSilver: return "Liquid Silver"
-        case .liquidBlack: return "Liquid Obsidian"
-        case .anodizedSilver: return "Anodized Silver"
-        }
-    }
-}
 
 private func makeSectionHeader(_ text: String) -> NSTextField {
     let label = NSTextField(labelWithString: text)
@@ -69,7 +54,7 @@ final class SystemPopoverController: NSViewController {
     private var statusLabel: NSTextField!
     private var modeSegment: NSSegmentedControl!
     private var updateRepriseBtn: NSButton?
-    private var updateRockboxBtn: NSButton!
+    private var updateRockboxBtn: NSButton?
     private var spinner: NSProgressIndicator!
 
     init(bridge: RunnerBridge, onDismiss: @escaping () -> Void) {
@@ -100,7 +85,7 @@ final class SystemPopoverController: NSViewController {
 
         let systems: [GuestSystem] = isStoreBuild
             ? [.rockbox, .podbox, .rockpod]
-            : GuestSystem.allCases
+            : [.reprise, .rockbox, .podbox, .rockpod]
 
         stack.addArrangedSubview(makeSectionHeader(isStoreBuild ? "Rockbox System" : "Guest Firmware"))
 
@@ -114,6 +99,20 @@ final class SystemPopoverController: NSViewController {
             row.widthAnchor.constraint(equalToConstant: 278).isActive = true
         }
         stack.addArrangedSubview(sysList)
+
+        if !isStoreBuild {
+            // The RepriseOS setting: what the single iPod Classic entry boots.
+            // App Store builds never see it and always boot RepriseOS.
+            let repriseosToggle = NSButton(
+                checkboxWithTitle: "RepriseOS (stock Classic firmware when off)",
+                target: self,
+                action: #selector(toggleRepriseos(_:))
+            )
+            repriseosToggle.state = bridge.repriseosEnabled ? .on : .off
+            repriseosToggle.controlSize = .small
+            repriseosToggle.toolTip = "What the iPod Classic entry boots. On: the RepriseOS engine and homebrew games. Off: the stock Apple Classic 2.0.5 firmware."
+            stack.addArrangedSubview(repriseosToggle)
+        }
 
         let sep1 = makeSeparator()
         stack.addArrangedSubview(sep1)
@@ -151,10 +150,13 @@ final class SystemPopoverController: NSViewController {
             updRow.addArrangedSubview(rBtn)
         }
 
-        updateRockboxBtn = NSButton(title: "Update Rockbox", target: self, action: #selector(updateRockbox))
-        updateRockboxBtn.bezelStyle = .rounded
-        updateRockboxBtn.controlSize = .small
-        updRow.addArrangedSubview(updateRockboxBtn)
+        if !isStoreBuild {
+            let bBtn = NSButton(title: "Update Rockbox", target: self, action: #selector(updateRockbox))
+            bBtn.bezelStyle = .rounded
+            bBtn.controlSize = .small
+            updateRockboxBtn = bBtn
+            updRow.addArrangedSubview(bBtn)
+        }
 
         spinner = NSProgressIndicator()
         spinner.style = .spinning
@@ -231,8 +233,34 @@ final class SystemPopoverController: NSViewController {
         let idx = sender.tag
         guard idx >= 0 && idx < GuestSystem.allCases.count else { return }
         let sys = GuestSystem.allCases[idx]
+        if let warning = bridge.realIpodForkWarning(for: sys), !confirmRealIpodChange(warning) {
+            return
+        }
         bridge.selectSystem(sys)
         onDismiss()
+    }
+
+    @objc private func toggleRepriseos(_ sender: NSButton) {
+        bridge.setRepriseosEnabled(sender.state == .on)
+    }
+
+    /// Confirm a Rockbox build/fork change on an actual iPod Classic. The
+    /// warning copy recommends vPod's own folder; "Show vPod Folder" reuses
+    /// DriveSafety's reveal affordance.
+    private func confirmRealIpodChange(_ message: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "This drive is an iPod Classic"
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Continue")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Show vPod Folder")
+        let res = alert.runModal()
+        if res == .alertThirdButtonReturn {
+            DriveSafety.reveal(bridge.storeLocation ?? bridge.dataDir)
+            return false
+        }
+        return res == .alertFirstButtonReturn
     }
 
     @objc private func modeChanged() {
@@ -246,6 +274,7 @@ final class SystemPopoverController: NSViewController {
     }
 
     @objc private func updateRockbox() {
+        guard !isStoreBuild else { return }
         let target = (bridge.activeSystem == .podbox || bridge.activeSystem == .rockpod)
             ? bridge.activeSystem.rawValue
             : "rockbox"
@@ -253,15 +282,20 @@ final class SystemPopoverController: NSViewController {
     }
 
     private func runUpdate(target: String, label: String) {
+        if ["rockbox", "podbox", "rockpod"].contains(target),
+           let warning = bridge.realIpodUpdateWarning(), !confirmRealIpodChange(warning) {
+            return
+        }
         updateRepriseBtn?.isEnabled = false
-        updateRockboxBtn.isEnabled = false
+        updateRockboxBtn?.isEnabled = false
         spinner.startAnimation(nil)
-        statusLabel.stringValue = "Checking & updating \(label)…"
-        bridge.updateFirmware(target: target) { [weak self] res in
+        // The before-notice: the guest stops and restarts for this update.
+        statusLabel.stringValue = "vPod will stop the guest, update \(label), then restart it."
+        bridge.updateFirmware(target: target, label: label) { [weak self] res in
             guard let self else { return }
             self.spinner.stopAnimation(nil)
             self.updateRepriseBtn?.isEnabled = true
-            self.updateRockboxBtn.isEnabled = true
+            self.updateRockboxBtn?.isEnabled = true
             self.statusLabel.stringValue = res.ok ? res.message : "Update failed: \(res.message)"
         }
     }
@@ -282,6 +316,7 @@ final class AudioPopoverController: NSViewController {
     private var muteButton: NSButton!
     private var rateLabel: NSTextField!
     private var clickerCheckbox: NSButton!
+    private var microphoneCheckbox: NSButton!
 
     init(bridge: RunnerBridge, onUpdateIcon: @escaping () -> Void) {
         self.bridge = bridge
@@ -312,8 +347,8 @@ final class AudioPopoverController: NSViewController {
         let headRow = NSStackView()
         headRow.orientation = .horizontal
         headRow.distribution = .equalSpacing
-        headRow.addArrangedSubview(makeSectionHeader("CoreAudio Output"))
-        volumeValueLabel = NSTextField(labelWithString: "\(Int(round(bridge.audio.volume * 100)))%")
+        headRow.addArrangedSubview(makeSectionHeader("iPod Volume"))
+        volumeValueLabel = NSTextField(labelWithString: "\(Int(round(bridge.guestVolumePercent * 100)))%")
         volumeValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
         volumeValueLabel.textColor = NSColor.labelColor
         headRow.addArrangedSubview(volumeValueLabel)
@@ -330,11 +365,15 @@ final class AudioPopoverController: NSViewController {
             action: #selector(toggleMute)
         )
         muteButton.isBordered = false
+        muteButton.toolTip = "Mute vPod on this Mac without changing the iPod's volume"
         sliderRow.addArrangedSubview(muteButton)
 
-        volumeSlider = NSSlider(value: Double(bridge.audio.volume * 100), minValue: 0, maxValue: 100,
+        volumeSlider = NSSlider(value: Double(bridge.guestVolumePercent * 100), minValue: 0, maxValue: 100,
                                 target: self, action: #selector(sliderChanged))
         volumeSlider.isContinuous = true
+        volumeSlider.toolTip = "The iPod's own volume. Moving it presses the inline remote's volume keys; the slider follows the guest."
+        NotificationCenter.default.addObserver(self, selector: #selector(guestVolumeChanged),
+                                               name: .vpodGuestVolumeChanged, object: nil)
         volumeSlider.widthAnchor.constraint(equalToConstant: 205).isActive = true
         sliderRow.addArrangedSubview(volumeSlider)
         stack.addArrangedSubview(sliderRow)
@@ -353,19 +392,38 @@ final class AudioPopoverController: NSViewController {
         clickerCheckbox.controlSize = .small
         stack.addArrangedSubview(clickerCheckbox)
 
+        microphoneCheckbox = NSButton(checkboxWithTitle: "Share Mac microphone (Voice Memos)", target: self, action: #selector(toggleMicrophone))
+        microphoneCheckbox.state = bridge.microphoneEnabled ? .on : .off
+        microphoneCheckbox.controlSize = .small
+        microphoneCheckbox.toolTip = "Presents a voice recorder accessory to the guest and feeds it this Mac's microphone input."
+        stack.addArrangedSubview(microphoneCheckbox)
+
         self.view = root
     }
 
     @objc private func sliderChanged() {
-        let pct = Float(volumeSlider.doubleValue / 100.0)
-        bridge.audio.setVolume(pct)
-        UserDefaults.standard.set(pct, forKey: "vpod.hostVolume")
+        let pct = volumeSlider.doubleValue / 100.0
+        bridge.setGuestVolume(percent: pct)
         if bridge.audio.isMuted && pct > 0.01 {
             bridge.audio.setMuted(false)
             muteButton.image = NSImage(systemSymbolName: "speaker.wave.2.fill", accessibilityDescription: "Mute")
         }
         volumeValueLabel.stringValue = "\(Int(round(pct * 100)))%"
         onUpdateIcon()
+    }
+
+    /// The guest reported a new volume: mirror it unless the user is dragging.
+    @objc private func guestVolumeChanged() {
+        let pct = bridge.guestVolumePercent * 100.0
+        if !(volumeSlider.cell?.isHighlighted ?? false) {
+            volumeSlider.doubleValue = pct
+        }
+        volumeValueLabel.stringValue = "\(Int(round(bridge.guestVolumePercent * 100)))%"
+        onUpdateIcon()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     @objc private func toggleMute() {
@@ -381,6 +439,10 @@ final class AudioPopoverController: NSViewController {
     @objc private func toggleClicker() {
         bridge.setClickerEnabled(clickerCheckbox.state == .on)
     }
+
+    @objc private func toggleMicrophone() {
+        bridge.setMicrophoneEnabled(microphoneCheckbox.state == .on)
+    }
 }
 
 // MARK: - Virtual Drive, Folder Sync & Apple Music Import Popover
@@ -389,6 +451,7 @@ final class DriveSyncPopoverController: NSViewController {
     private let bridge: RunnerBridge
     private let onUpdateIcon: () -> Void
     private var statsLabel: NSTextField!
+    private var locationLabel: NSTextField!
     private var mountBtn: NSButton!
     private var musicPathLabel: NSTextField!
     private var videosPathLabel: NSTextField!
@@ -397,6 +460,7 @@ final class DriveSyncPopoverController: NSViewController {
     private var appleMusicBtn: NSButton!
     private var statusLabel: NSTextField!
     private var spinner: NSProgressIndicator!
+    private var locationNote: NSTextField!
 
     private var musicFolder: String {
         get { UserDefaults.standard.string(forKey: "vpod.sync.music") ?? "" }
@@ -451,6 +515,55 @@ final class DriveSyncPopoverController: NSViewController {
         mountBtn.controlSize = .small
         stack.addArrangedSubview(mountBtn)
 
+        let locationRow = NSStackView()
+        locationRow.orientation = .horizontal
+        locationRow.spacing = 8
+        locationRow.alignment = .centerY
+        locationLabel = makeCaption(bridge.storeLocation.map { ($0 as NSString).abbreviatingWithTildeInPath }
+            ?? "App Support (private vPod folder)")
+        locationLabel.lineBreakMode = .byTruncatingMiddle
+        locationLabel.widthAnchor.constraint(equalToConstant: 190).isActive = true
+        let chooseLocation = NSButton(title: "Change Location…", target: self,
+                                      action: #selector(chooseDriveLocation))
+        chooseLocation.bezelStyle = .rounded
+        chooseLocation.controlSize = .mini
+        let makeLocation = NSButton(title: "Make One for Me", target: self,
+                                    action: #selector(makeDriveFolderAction))
+        makeLocation.bezelStyle = .rounded
+        makeLocation.controlSize = .mini
+        let showLocation = NSButton(title: "Show vPod Folder", target: self,
+                                    action: #selector(showDriveFolderAction))
+        showLocation.bezelStyle = .rounded
+        showLocation.controlSize = .mini
+        locationRow.addArrangedSubview(locationLabel)
+        locationRow.addArrangedSubview(chooseLocation)
+        stack.addArrangedSubview(locationRow)
+
+        let locationActions = NSStackView()
+        locationActions.orientation = .horizontal
+        locationActions.spacing = 8
+        locationActions.addArrangedSubview(makeLocation)
+        locationActions.addArrangedSubview(showLocation)
+        stack.addArrangedSubview(locationActions)
+
+        locationNote = makeCaption("vPod's own folder (Application Support) is the recommended home.")
+        locationNote.widthAnchor.constraint(equalToConstant: 298).isActive = true
+        stack.addArrangedSubview(locationNote)
+
+        let freshRow = NSStackView()
+        freshRow.orientation = .horizontal
+        freshRow.spacing = 8
+        freshRow.alignment = .centerY
+        let freshLabel = makeCaption("Empties vPod's own drive files.")
+        freshLabel.lineBreakMode = .byTruncatingMiddle
+        freshLabel.widthAnchor.constraint(equalToConstant: 190).isActive = true
+        let startFresh = NSButton(title: "Start Fresh…", target: self, action: #selector(startFreshDrive))
+        startFresh.bezelStyle = .rounded
+        startFresh.controlSize = .mini
+        freshRow.addArrangedSubview(freshLabel)
+        freshRow.addArrangedSubview(startFresh)
+        stack.addArrangedSubview(freshRow)
+
         let sep1 = makeSeparator()
         stack.addArrangedSubview(sep1)
         sep1.widthAnchor.constraint(equalToConstant: 298).isActive = true
@@ -459,6 +572,19 @@ final class DriveSyncPopoverController: NSViewController {
         musicPathLabel = makeFolderRow(title: "Music", current: musicFolder, tag: 1, in: stack)
         videosPathLabel = makeFolderRow(title: "Videos", current: videosFolder, tag: 2, in: stack)
         photosPathLabel = makeFolderRow(title: "Photos", current: photosFolder, tag: 3, in: stack)
+
+        let addRow = NSStackView()
+        addRow.orientation = .horizontal
+        addRow.spacing = 8
+        addRow.alignment = .centerY
+        let addBtn = NSButton(title: "Add To Library…", target: self, action: #selector(addToLibraryAction))
+        addBtn.bezelStyle = .rounded
+        addBtn.controlSize = .small
+        let addCap = makeCaption("Copies picked songs into iPod_Control/Music the iTunes way.")
+        addCap.widthAnchor.constraint(equalToConstant: 190).isActive = true
+        addRow.addArrangedSubview(addCap)
+        addRow.addArrangedSubview(addBtn)
+        stack.addArrangedSubview(addRow)
 
         let actionRow = NSStackView()
         actionRow.orientation = .horizontal
@@ -532,6 +658,8 @@ final class DriveSyncPopoverController: NSViewController {
             self.mountBtn.title = (info.mountedPath != nil)
                 ? "Close Drive & Resume Guest"
                 : (info.isFolder ? "Open Drive Folder & Pause Guest" : "Mount vPod Drive in Finder")
+            self.locationNote.stringValue = DriveSafety.recommendationLine(forLocation: self.bridge.storeLocation)
+                ?? DriveSafety.recommendedLine
             self.onUpdateIcon()
         }
     }
@@ -580,19 +708,131 @@ final class DriveSyncPopoverController: NSViewController {
         }
     }
 
+    /// Add To Library: pick files or folders; vPod stops the guest, copies
+    /// the songs into iPod_Control/Music the iTunes way (podium-library),
+    /// rebuilds the signed iTunesDB, then restarts — the library-sync notice.
+    @objc private func addToLibraryAction() {
+        guard !bridge.isDriveMounted else {
+            statusLabel.stringValue = "Close the Open Drive first, then add to the library."
+            return
+        }
+        setBusy(true, "vPod will stop the guest, add the songs, then restart it.")
+        DriveSafety.pickMediaAndAdd(toLibrary: bridge, progress: { [weak self] line in
+            self?.statusLabel.stringValue = line
+        }, completion: { [weak self] res in
+            guard let self else { return }
+            if res.ok {
+                let t = (res.json["tracks"] as? Int) ?? 0
+                self.setBusy(false, t > 0 ? "Added \(t) item(s) — library synced, vPod restarted."
+                                           : "Library synced — vPod restarted.")
+            } else {
+                self.setBusy(false, "Could not add to the library: \(res.message)")
+            }
+            self.refreshInfo()
+        })
+    }
+
+    /// "Make One for Me": create a fresh "vPod Music" folder in Documents and
+    /// claim it — no picking around in system folders required.
+    @objc private func makeDriveFolderAction() {
+        guard let made = DriveSafety.makeFolder() else {
+            statusLabel.stringValue = "Could not create the folder in Documents."
+            return
+        }
+        claimLocation(made)
+    }
+
+    /// Show vPod folder in Finder: the chosen place, or vPod's own folder.
+    @objc private func showDriveFolderAction() {
+        DriveSafety.reveal(bridge.storeLocation ?? bridge.dataDir)
+    }
+
+    /// Point the drive at `location` (shared by the picker and Make One).
+    private func claimLocation(_ selected: String) {
+        bridge.stop()
+        statusLabel.stringValue = "Preparing vPod's store…"
+        bridge.runDriveCtl(["init", "--location", selected]) { [weak self] res in
+            guard let self else { return }
+            if res.ok, (res.json["store"] as? Bool) == true {
+                UserDefaults.standard.set(selected, forKey: RunnerBridge.storeLocationKey(dataDir: self.bridge.dataDir))
+                let alert = NSAlert()
+                alert.messageText = "Drive location saved"
+                alert.informativeText = "vPod will quit now. Reopen it to use \((selected as NSString).abbreviatingWithTildeInPath)."
+                alert.addButton(withTitle: "Quit vPod")
+                alert.runModal()
+                NSApp.terminate(nil)
+            } else {
+                self.statusLabel.stringValue = "Could not use that location: \(res.message)"
+            }
+        }
+    }
+
+    @objc private func chooseDriveLocation() {
+        guard !bridge.isDriveMounted else {
+            statusLabel.stringValue = "Close the Open Drive first, then choose a location."
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Use This Location"
+        panel.message = "The folder itself becomes the vPod drive; vPod keeps its metadata in .vpod-store inside it."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        claimLocation(url.path)
+    }
+
+    /// Start fresh from the Drive settings: an explicit choice, asked twice,
+    /// that empties only vPod's own drive files — never a drive root, never
+    /// anything beside the store.
+    @objc private func startFreshDrive() {
+        guard !bridge.isDriveMounted else {
+            statusLabel.stringValue = "Close the Open Drive first, then start fresh."
+            return
+        }
+        if DriveSafety.isVolumeRoot(bridge.diskPath) {
+            statusLabel.stringValue = "vPod never erases a drive root — choose Change Location… or Make One for Me."
+            return
+        }
+        let confirm = NSAlert()
+        confirm.messageText = "Start fresh from an empty drive?"
+        var bodyText = "vPod's own drive files are erased: the music, videos, photos, extensions and settings it put there. Files you added to the folder around the store are never touched."
+        if let stakes = DriveSafety.musicLibraryStakesLine(forLocation: bridge.storeLocation) {
+            bodyText += "\n\n" + stakes
+        }
+        if let steer = DriveSafety.recommendationLine(forLocation: bridge.storeLocation) {
+            bodyText += "\n\n" + steer
+        }
+        confirm.informativeText = bodyText
+        let erase = confirm.addButton(withTitle: "Empty vPod's Drive Files")
+        erase.hasDestructiveAction = true
+        confirm.addButton(withTitle: "Keep Everything")
+        guard confirm.runModal() == .alertFirstButtonReturn else { return }
+        bridge.beginPlannedRestart("Starting fresh…")
+        setBusy(true, "Starting fresh…")
+        bridge.freshDrive { [weak self] res in
+            guard let self else { return }
+            self.setBusy(false, res.ok ? "Drive is fresh." : "Could not start fresh: \(res.message)")
+            self.bridge.endPlannedRestart()
+            self.bridge.start()
+            self.refreshInfo()
+        }
+    }
+
     @objc private func syncFolders() {
         if musicFolder.isEmpty && videosFolder.isEmpty && photosFolder.isEmpty {
             statusLabel.stringValue = "Choose at least one Music, Videos, or Photos folder first."
             return
         }
-        setBusy(true, "Building iTunesDB & Artwork…")
+        // The before-notice: the guest stops for the sync and restarts after.
+        setBusy(true, "vPod will stop the guest, sync the library, then restart it.")
         bridge.syncFolders(music: musicFolder, videos: videosFolder, photos: photosFolder) { [weak self] res in
             guard let self else { return }
             if res.ok {
                 let t = (res.json["tracks"] as? Int) ?? 0
                 let v = (res.json["videos"] as? Int) ?? 0
                 let p = (res.json["photos"] as? Int) ?? 0
-                self.setBusy(false, "Synced \(t) tracks, \(v) videos, \(p) photos.")
+                self.setBusy(false, "Synced \(t) tracks, \(v) videos, \(p) photos — vPod restarted.")
             } else {
                 self.setBusy(false, "Sync failed: \(res.message)")
             }
@@ -664,22 +904,34 @@ final class DriveSyncPopoverController: NSViewController {
 
 final class SettingsPopoverController: NSViewController {
     private let bridge: RunnerBridge
-    private let currentFinish: ShellFinish
-    private let trackpadWheelActive: Bool
-    private let onFinishChanged: (ShellFinish) -> Void
-    private let onTrackpadWheelChanged: (Bool) -> Void
-    private var finishSegment: NSSegmentedControl!
+    private let trackpadCaptureEnabled: Bool
+    private let mouseLockEnabled: Bool
+    private let reserveTrackpadEnabled: Bool
+    private let accessibilityTrusted: Bool
+    private let capabilities: HostInputCapabilities
+    private let onTrackpadCaptureChanged: (Bool) -> Void
+    private let onMouseLockChanged: (Bool) -> Void
+    private let onReserveTrackpadChanged: (Bool) -> Void
     private var trackpadCheckbox: NSButton!
+    private var mouseLockCheckbox: NSButton!
+    private var reserveCheckbox: NSButton!
     private var devStatusLabel: NSTextField!
 
-    init(bridge: RunnerBridge, finish: ShellFinish, trackpadWheelActive: Bool,
-         onFinishChanged: @escaping (ShellFinish) -> Void,
-         onTrackpadWheelChanged: @escaping (Bool) -> Void) {
+    init(bridge: RunnerBridge, trackpadCaptureEnabled: Bool,
+         mouseLockEnabled: Bool, reserveTrackpadEnabled: Bool,
+         accessibilityTrusted: Bool, capabilities: HostInputCapabilities,
+         onTrackpadCaptureChanged: @escaping (Bool) -> Void,
+         onMouseLockChanged: @escaping (Bool) -> Void,
+         onReserveTrackpadChanged: @escaping (Bool) -> Void) {
         self.bridge = bridge
-        self.currentFinish = finish
-        self.trackpadWheelActive = trackpadWheelActive
-        self.onFinishChanged = onFinishChanged
-        self.onTrackpadWheelChanged = onTrackpadWheelChanged
+        self.trackpadCaptureEnabled = trackpadCaptureEnabled
+        self.mouseLockEnabled = mouseLockEnabled
+        self.reserveTrackpadEnabled = reserveTrackpadEnabled
+        self.accessibilityTrusted = accessibilityTrusted
+        self.capabilities = capabilities
+        self.onTrackpadCaptureChanged = onTrackpadCaptureChanged
+        self.onMouseLockChanged = onMouseLockChanged
+        self.onReserveTrackpadChanged = onReserveTrackpadChanged
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -703,25 +955,49 @@ final class SettingsPopoverController: NSViewController {
             stack.widthAnchor.constraint(equalToConstant: 310),
         ])
 
-        stack.addArrangedSubview(makeSectionHeader("Simulator Shell"))
-        finishSegment = NSSegmentedControl(
-            labels: ShellFinish.allCases.map { $0.label },
-            trackingMode: .selectOne,
-            target: self,
-            action: #selector(finishChanged)
-        )
-        finishSegment.selectedSegment = ShellFinish.allCases.firstIndex(of: currentFinish) ?? 0
-        finishSegment.widthAnchor.constraint(equalToConstant: 278).isActive = true
-        stack.addArrangedSubview(finishSegment)
-
+        stack.addArrangedSubview(makeSectionHeader("Wheel Input"))
         trackpadCheckbox = NSButton(
-            checkboxWithTitle: "Trackpad Wheel Mode (any key to exit)",
+            checkboxWithTitle: "Capture Trackpad on Click",
             target: self,
             action: #selector(trackpadToggled)
         )
-        trackpadCheckbox.state = trackpadWheelActive ? .on : .off
+        trackpadCheckbox.state = trackpadCaptureEnabled ? .on : .off
         trackpadCheckbox.controlSize = .small
         stack.addArrangedSubview(trackpadCheckbox)
+        let trackpadCaption = makeCaption(capabilities.hasMouse
+            ? "\(capabilities.summary). Click inside the iPod, then drag; the mouse stays free; press any key to release. Auto-releases after 15 s idle."
+            : "\(capabilities.summary). Click inside the iPod, then drag; press any key to release. Auto-releases after 15 s idle.")
+        trackpadCaption.maximumNumberOfLines = 4
+        trackpadCaption.widthAnchor.constraint(equalToConstant: 278).isActive = true
+        stack.addArrangedSubview(trackpadCaption)
+
+        mouseLockCheckbox = NSButton(
+            checkboxWithTitle: "Mouse Lock on Click (regular mouse)",
+            target: self,
+            action: #selector(mouseLockToggled)
+        )
+        mouseLockCheckbox.state = mouseLockEnabled ? .on : .off
+        mouseLockCheckbox.controlSize = .small
+        stack.addArrangedSubview(mouseLockCheckbox)
+        let mouseLockCaption = makeCaption("Opt-in: captures a regular mouse so moving it turns the wheel; press any key (or right-click) to release.")
+        mouseLockCaption.maximumNumberOfLines = 3
+        mouseLockCaption.widthAnchor.constraint(equalToConstant: 278).isActive = true
+        stack.addArrangedSubview(mouseLockCaption)
+
+        reserveCheckbox = NSButton(
+            checkboxWithTitle: "Reserve the Trackpad for vPod (background)",
+            target: self,
+            action: #selector(reserveToggled)
+        )
+        reserveCheckbox.state = reserveTrackpadEnabled ? .on : .off
+        reserveCheckbox.controlSize = .small
+        stack.addArrangedSubview(reserveCheckbox)
+        let reserveCaption = makeCaption(accessibilityTrusted
+            ? "Trackpad drives vPod while other apps stay focused; mouse and keyboard stay free. Press Esc to release. Accessibility granted."
+            : "Needs Accessibility (System Settings › Privacy & Security › Accessibility): macOS only sends trackpad input to a focused app, so without it capture works while vPod is active only.")
+        reserveCaption.maximumNumberOfLines = 4
+        reserveCaption.widthAnchor.constraint(equalToConstant: 278).isActive = true
+        stack.addArrangedSubview(reserveCaption)
 
         let sep1 = makeSeparator()
         stack.addArrangedSubview(sep1)
@@ -754,7 +1030,7 @@ final class SettingsPopoverController: NSViewController {
         sep2.widthAnchor.constraint(equalToConstant: 278).isActive = true
 
         stack.addArrangedSubview(makeSectionHeader("macOS Host Capabilities"))
-        let capsActive = makeCaption("Active: 320×240 LCD · CoreAudio · YouTube Music · Get More · Power Off")
+        let capsActive = makeCaption(isStoreBuild ? "Active: 320×240 LCD · CoreAudio" : "Active: 320×240 LCD · CoreAudio · AAC · Get More")
         capsActive.textColor = .secondaryLabelColor
         capsActive.widthAnchor.constraint(equalToConstant: 278).isActive = true
         stack.addArrangedSubview(capsActive)
@@ -779,14 +1055,16 @@ final class SettingsPopoverController: NSViewController {
         self.view = root
     }
 
-    @objc private func finishChanged() {
-        let idx = finishSegment.selectedSegment
-        guard idx >= 0 && idx < ShellFinish.allCases.count else { return }
-        onFinishChanged(ShellFinish.allCases[idx])
+    @objc private func trackpadToggled() {
+        onTrackpadCaptureChanged(trackpadCheckbox.state == .on)
     }
 
-    @objc private func trackpadToggled() {
-        onTrackpadWheelChanged(trackpadCheckbox.state == .on)
+    @objc private func mouseLockToggled() {
+        onMouseLockChanged(mouseLockCheckbox.state == .on)
+    }
+
+    @objc private func reserveToggled() {
+        onReserveTrackpadChanged(reserveCheckbox.state == .on)
     }
 
     @objc private func installFirmwareZip() {
@@ -830,5 +1108,106 @@ final class SettingsPopoverController: NSViewController {
     @objc private func openRunnerLog() {
         guard !bridge.logPath.isEmpty else { return }
         NSWorkspace.shared.open(URL(fileURLWithPath: bridge.logPath))
+    }
+}
+
+// MARK: - Drive place helpers (root protection, steering copy, Make One)
+
+/// Shared rules for the drive place, matching docs/STORAGE-UNIFIED.md: a
+/// volume root is never erased, Start Fresh applies only to vPod's own
+/// place, and the copy steers toward vPod's recommended home.
+enum DriveSafety {
+    /// Shown in the Drive popover under the location row.
+    static let recommendedLine = "vPod's own folder (Application Support) is the recommended home."
+
+    /// True when path is the root of a mounted volume — a card, stick, or a
+    /// real device's disk. vPod never erases or resets a drive root.
+    static func isVolumeRoot(_ path: String) -> Bool {
+        let target = URL(fileURLWithPath: path).standardizedFileURL.path
+        let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil) ?? []
+        return volumes.contains { $0.standardizedFileURL.path == target }
+    }
+
+    /// True when the volume holding path is not the boot disk.
+    static func isExternalVolume(_ path: String) -> Bool {
+        let values = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeIsInternalKey])
+        return !(values?.volumeIsInternal ?? true)
+    }
+
+    /// Steering copy for a chosen place that is a whole external volume.
+    static func recommendationLine(forLocation location: String?) -> String? {
+        guard let location, !location.isEmpty else { return nil }
+        guard isVolumeRoot(location) || isExternalVolume(location) else { return nil }
+        return "vPod keeps its metadata in .vpod-store inside the chosen folder — vPod's own folder is still the recommended home."
+    }
+
+    /// The exact stakes sentence when the vPod place is the Mac's Music library.
+    static func musicLibraryStakesLine(forLocation location: String?) -> String? {
+        guard let location, !location.isEmpty else { return nil }
+        let music = URL(fileURLWithPath: NSHomeDirectory() + "/Music").standardizedFileURL.path
+        let std = URL(fileURLWithPath: location).standardizedFileURL.path
+        guard std == music || std.hasPrefix(music + "/") else { return nil }
+        return "This folder is your Mac's Music library — vPod will delete what it placed there and reset its database."
+    }
+
+    /// "Make One for Me": a new "vPod Music" folder in Documents (numbered
+    /// when the name is taken). Returns the created path.
+    static func makeFolder(named base: String = "vPod Music") -> String? {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory() + "/Documents")
+        var candidate = docs.appendingPathComponent(base, isDirectory: true)
+        var n = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            candidate = docs.appendingPathComponent("\(base) \(n)", isDirectory: true)
+            n += 1
+        }
+        do {
+            try FileManager.default.createDirectory(at: candidate, withIntermediateDirectories: true)
+            return candidate.path
+        } catch {
+            return nil
+        }
+    }
+
+    /// Show vPod folder in Finder.
+    static func reveal(_ path: String) {
+        NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true))
+    }
+
+    static let mediaExtensions: Set<String> = ["mp3", "m4a", "m4b", "wav", "aif", "aiff", "mp4", "m4v"]
+
+    /// Add To Library: pick songs or folders; an explicit file list goes to
+    /// addToLibrary (sync --filelist) so podium-library places every file the
+    /// iTunes way and rebuilds the signed iTunesDB.
+    static func pickMediaAndAdd(toLibrary bridge: RunnerBridge,
+                                progress: @escaping (String) -> Void,
+                                completion: @escaping (HelperResult) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.message = "vPod copies the songs into iPod_Control/Music the iTunes way and rebuilds the library."
+        panel.prompt = "Add To Library"
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        var files: [String] = []
+        for picked in panel.urls {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: picked.path, isDirectory: &isDir), isDir.boolValue {
+                let en = FileManager.default.enumerator(at: picked, includingPropertiesForKeys: nil)
+                while let item = en?.nextObject() as? URL {
+                    if mediaExtensions.contains(item.pathExtension.lowercased()) { files.append(item.path) }
+                }
+            } else if mediaExtensions.contains(picked.pathExtension.lowercased()) {
+                files.append(picked.path)
+            }
+        }
+        guard !files.isEmpty else {
+            completion(HelperResult(ok: false, message: "No songs or videos in the chosen items.", json: [:]))
+            return
+        }
+        progress("vPod will stop the guest, add \(files.count) item(s), then restart it.")
+        bridge.addToLibrary(files) { res in
+            completion(res)
+        }
     }
 }

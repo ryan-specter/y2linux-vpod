@@ -79,6 +79,8 @@ int s5l8702_clock_from_write_buffer(const uint8_t payload[12])
  * no guest clock or host NTP sync. */
 void host_clock_save_rtc(void) {}
 void host_time_sync_request(void) {}
+void frameout_state(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
+void frameout_event(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 
 /* ---- the guest's view of the two models ---- */
 
@@ -299,7 +301,14 @@ int main(void)
     assert(setenv("PODIUM_MIC_CAPTURE", path, 1) == 0);
     acc_refresh_now();                      /* opens the FIFO for reading */
     {
-        int wfd = open(path, O_WRONLY);
+        /* No writer yet: a read returns 0 like EOF, but the source must stay
+         * open so the host writer's later non-blocking open succeeds. */
+        int16_t idle[2];
+        assert(acc_capture_frame(idle) == 1);
+        assert(!strcmp(acc_source_name(), "mic"));
+    }
+    {
+        int wfd = open(path, O_WRONLY | O_NONBLOCK);
         static int16_t ramp[9000][2];
         unsigned i;
         assert(wfd >= 0);

@@ -98,6 +98,26 @@ python3 -c 'import sys; sys.exit("Album:First.wav".encode("utf-16le") not in ope
 loc_after=$(cd "$loc" && find . ! -path './.vpod-store*' ! -path . | sort && cksum notes.txt Album/First.wav)
 [ "$loc_before" = "$loc_after" ] || fail "the store changed a foreign file"
 
+# New root layout: the selected folder itself is the drive, metadata in
+# .vpod-store; media in it joins the library where it lies.
+loc_root="$tmp/root location"
+mkdir -p "$loc_root/Album"
+echo keep > "$loc_root/notes.txt"
+cp "$d/iPod_Control/Music/LOUD.WAV" "$loc_root/Album/Root.wav"
+VPOD_DRIVE_MODE=folder ctl init --location "$loc_root"
+[ -d "$loc_root/.vpod-store" ] || fail "root store missing"
+[ ! -e "$loc_root/.vpod-store/drive" ] || fail "root store made a nested drive"
+grep -qx 'vpod-store 1' "$loc_root/.vpod-store/vpod-owned" || fail "root store marker"
+VPOD_DRIVE_MODE=folder ctl unmount "$loc_root"
+grep -q '^Album/Root.wav' "$loc_root/.vpod-store/library.manifest" || fail "root song not listed"
+python3 -c 'import sys; sys.exit("Album:Root.wav".encode("utf-16le") not in open(sys.argv[1], "rb").read())' "$loc_root/iPod_Control/iTunes/iTunesDB" ||
+    fail "root song not in iTunesDB"
+same "$loc_root/notes.txt" keep
+ln -s "$tmp/outside" "$loc_root/Album/sneaky"
+if VPOD_DRIVE_MODE=folder python3 "$tmp/ctl/vpod-drive-ctl" fresh "$loc_root" --yes >"$tmp/rs-out" 2>"$tmp/rs-err"; then
+    fail "fresh accepted a symlink inside the root drive"
+fi
+
 # A store build never offers catalog downloads and seeds no extensions.
 if VPOD_STORE_BUILD=1 python3 "$here/vpod-install-ctl" --list all >"$tmp/store-out" 2>"$tmp/store-err"; then
     fail "store build allowed the online catalog"
@@ -164,4 +184,86 @@ if VPOD_DRIVE_MODE=folder python3 "$tmp/ctl/vpod-drive-ctl" fresh "$plain" --yes
     fail "fresh ran on a folder that is not vPod's"
 fi
 
+# Add To Library: sync --filelist copies picked songs into iPod_Control/Music
+# the iTunes way, imports their embedded artwork into iPod_Control/Artwork,
+# and never touches artwork or records the library already had. The original
+# files stay where the user picked them.
+loc3="$tmp/library location"
+mkdir -p "$loc3/Notes"
+echo keeper > "$loc3/Notes/keepme.txt"
+store3="$loc3/.vpod-store/drive"
+VPOD_DRIVE_MODE=folder ctl init "$store3"
+python3 - "$tmp" <<'PY'
+import struct, sys, zlib, os
+tmp = sys.argv[1]
+os.makedirs(tmp + "/picked", exist_ok=True)
+
+def png(w, h, rgb):
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress((b"\0" + bytes(rgb) * w) * h)) + chunk(b"IEND", b""))
+
+def mp3(path, title, cover=None):
+    def frame(kind, body):
+        return kind + struct.pack(">I", len(body)) + b"\0\0" + body
+    frames = frame(b"TIT2", b"\0" + title.encode())
+    if cover is not None:
+        frames += frame(b"APIC", b"\x01image/png\0\x03" + "Front".encode("utf-16") + b"\0\0" + cover)
+    n = len(frames)
+    size = bytes([n >> 21 & 127, n >> 14 & 127, n >> 7 & 127, n >> 0 & 127])
+    open(path, "wb").write(b"ID3\x03\0\0" + size + frames + (b"\xff\xfb\x90\x64" + b"\0" * 413) * 40)
+
+mp3(tmp + "/picked/red.mp3", "Red Song", png(20, 20, (255, 0, 0)))
+mp3(tmp + "/picked/bare.mp3", "Bare Song")
+mp3(tmp + "/picked/blue.mp3", "Blue Song", png(20, 20, (0, 0, 255)))
+PY
+list="$tmp/add-list.txt"
+: > "$list"
+python3 - "$tmp" >>"$list" <<'PY'
+import sys
+print(sys.argv[1] + "/picked/red.mp3")
+print(sys.argv[1] + "/picked/bare.mp3")
+PY
+VPOD_DRIVE_MODE=folder ctl sync "$store3" --filelist "$list"
+[ -f "$store3/iPod_Control/iTunes/iTunesDB" ] || fail "the library was not written"
+python3 - "$store3" <<'PY'
+import sys, os
+store = sys.argv[1]
+db = open(store + "/iPod_Control/iTunes/iTunesDB", "rb").read()
+assert db[:4] == b"mhbd", db[:4]
+assert db[0x30] == 1, "the library is not signed for the drive"
+assert ":iPod_Control:Music:".encode("utf-16le") in db, "the imported song is not listed"
+art = open(store + "/iPod_Control/Artwork/ArtworkDB", "rb").read()
+assert art[:4] == b"mhfd" and b"mhii" in art, "the artwork database is missing or empty"
+assert art.count(b"mhii") == 1, f"expected one picture record, got {art.count(b'mhii')}"
+pic = store + "/iPod_Control/Artwork/F1055_1.ithmb"
+data = open(pic, "rb").read()
+assert len(data) == 128 * 128 * 2, f"F1055_1.ithmb is {len(data)} bytes"
+open(pic + ".first", "wb").write(data)
+PY
+# The originals stay where the user picked them; Add To Library copies.
+[ -f "$tmp/picked/red.mp3" ] && [ -f "$tmp/picked/bare.mp3" ] || fail "a picked file was moved instead of copied"
+[ "$(cat "$loc3/Notes/keepme.txt")" = keeper ] || fail "a file beside the store changed"
+
+# A second import adds a new picture without disturbing the first: the
+# picture file only grows, and the first record keeps its bytes.
+list2="$tmp/add-list-2.txt"
+python3 - "$tmp" >"$list2" <<'PY'
+import sys
+print(sys.argv[1] + "/picked/blue.mp3")
+PY
+VPOD_DRIVE_MODE=folder ctl sync "$store3" --filelist "$list2"
+python3 - "$store3" <<'PY'
+import sys
+store = sys.argv[1]
+art = open(store + "/iPod_Control/Artwork/ArtworkDB", "rb").read()
+assert art.count(b"mhii") == 2, f"expected two picture records, got {art.count(b'mhii')}"
+pic = store + "/iPod_Control/Artwork/F1055_1.ithmb"
+data = open(pic, "rb").read()
+assert len(data) == 2 * 128 * 128 * 2, f"F1055_1.ithmb is {len(data)} bytes"
+first = open(pic + ".first", "rb").read()
+assert data[:len(first)] == first, "the first import's picture was rewritten"
+assert art.index(b"mhii") >= 0 and art.rindex(b"mhii") > art.index(b"mhii"), "picture order not append-only"
+PY
 echo "test-drive-safety: PASS"

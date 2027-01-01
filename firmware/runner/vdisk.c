@@ -207,7 +207,7 @@ static void set_file(struct node *n, const char *host, const struct stat *st) {
  * are all kept. */
 static int scan_skip(const char *name) {
     static const char *const skip[] = {
-        ".vpod", ".Spotlight-V100", ".fseventsd", ".Trashes", "lost+found",
+        ".vpod", ".vpod-store", ".Spotlight-V100", ".fseventsd", ".Trashes", "lost+found",
         "$RECYCLE.BIN", "System Volume Information",
     };
     for (unsigned i = 0; i < sizeof skip / sizeof skip[0]; i++)
@@ -664,10 +664,11 @@ int vdisk_open(const struct vdisk_config *cfg) {
         fprintf(stderr, "vdisk: %s is not a store that vPod made\n", cfg->root);
         goto fail;
     }
+    int nested = in_store && !store_same_path(location, cfg->root);
     if (in_store) {
         char store[STORE_PATH];
         if (store_join(store, sizeof store, location, STORE_DIR) || !(vd.store = strdup(store))) goto fail;
-        if (store_adopt_native(location, cfg->root) < 0)
+        if (nested && store_adopt_native(location, cfg->root) < 0)
             fprintf(stderr, "vdisk: could not adopt the iTunes library at %s\n", location);
     }
     scan(cfg->root, vd.root);
@@ -675,10 +676,12 @@ int vdisk_open(const struct vdisk_config *cfg) {
         uint64_t cap = (uint64_t)vd.clusters * cluster_bytes(), used = tree_bytes(vd.root);
         cap -= cap / 16;                                /* room for folders and the guest's own files */
         vd.room = cap > used ? cap - used : 0;
-        if (store_scan(location, add_shared, NULL))
-            fprintf(stderr, "vdisk: %s is too large to search whole; some media is left out\n", location);
-        char *own = NULL;
-        if (asprintf(&own, "%s/" STORE_MANIFEST, vd.store) >= 0) { read_manifest(own); free(own); }
+        if (nested) {
+            if (store_scan(location, add_shared, NULL))
+                fprintf(stderr, "vdisk: %s is too large to search whole; some media is left out\n", location);
+            char *own = NULL;
+            if (asprintf(&own, "%s/" STORE_MANIFEST, vd.store) >= 0) { read_manifest(own); free(own); }
+        }
     }
     read_manifest(cfg->manifest);
     /* A second list, because two independent things add files to a generated

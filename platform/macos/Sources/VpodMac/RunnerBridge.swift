@@ -1,7 +1,7 @@
 // RunnerBridge: supervises the production S5L8702 runner process, decodes the
 // IPF1/IPE1 frame & event stream, routes stdout PCM to CoreAudioPCMPlayer, and
-// connects macOS capability-gated host helpers (YouTube Music, Get More...,
-// library sync, power-off, virtual drive & firmware switching).
+// connects macOS capability-gated host helpers (Get More, library sync,
+// power-off, virtual drive & firmware switching).
 
 import Cocoa
 import CoreGraphics
@@ -15,7 +15,10 @@ func env(_ name: String, _ fallback: String) -> String {
     ProcessInfo.processInfo.environment[name].flatMap { $0.isEmpty ? nil : $0 } ?? fallback
 }
 
-/// Guest firmware choices available in the Simulator System Selector.
+/// Guest firmware choices available in the Simulator System Selector. The
+/// stock Apple 2.0.5 firmware is no longer a selectable guest: `.osos`
+/// survives as the RepriseOS toggle's off body (and the VPOD_SYSTEM=osos dev
+/// path) and renders under the iPod Classic name wherever it surfaces.
 enum GuestSystem: String, CaseIterable {
     case reprise = "reprise"
     case osos = "osos"
@@ -25,8 +28,8 @@ enum GuestSystem: String, CaseIterable {
 
     var displayName: String {
         switch self {
-        case .reprise: return "RepriseOS"
-        case .osos: return "iPod Classic OS 2.0.5"
+        case .reprise: return "iPod Classic"
+        case .osos: return "iPod Classic"
         case .rockbox: return "Rockbox 6G"
         case .podbox: return "PodBox"
         case .rockpod: return "RockPod"
@@ -35,8 +38,8 @@ enum GuestSystem: String, CaseIterable {
 
     var shortName: String {
         switch self {
-        case .reprise: return "RepriseOS"
-        case .osos: return "Classic 2.0.5"
+        case .reprise: return "iPod Classic"
+        case .osos: return "iPod Classic"
         case .rockbox: return "Rockbox"
         case .podbox: return "PodBox"
         case .rockpod: return "RockPod"
@@ -45,7 +48,7 @@ enum GuestSystem: String, CaseIterable {
 
     var subtitle: String {
         switch self {
-        case .reprise: return "Default · Extensions, YouTube Music & Get More"
+        case .reprise: return "Default · RepriseOS engine & homebrew games"
         case .osos: return "Stock Apple Classic 2.0.5 firmware"
         case .rockbox: return "Open-source audio player (6G)"
         case .podbox: return "Rockbox Classic theme edition"
@@ -86,7 +89,11 @@ struct DriveInfo {
     var photos: Int = 0
     var extensions: Int = 0
     var mountedPath: String? = nil
-    var youtubeAvailable: Bool = false
+    var realIpod: Bool = false
+    var rockboxPresent: Bool = false
+    var rockboxFork: String = ""
+    var rockboxLabel: String = ""
+    var rockboxVersion: String = ""
 }
 
 /// Result of running a helper script asynchronously.
@@ -101,11 +108,38 @@ final class RunnerBridge {
     let macosDir: String
     let buildDir: String
     let dataDir: String
-    let diskPath: String
+    /// Path of the guest drive (folder tree or legacy image); re-pointed by
+    /// reapplyDriveLocation after onboarding.
+    private(set) var diskPath: String
     /// True when the vPod drive is a host folder mounted as FAT32 by the
     /// runner (VDISK); false when legacy disk.img mode is requested.
-    let driveUsesFolder: Bool
+    private(set) var driveUsesFolder: Bool
+    /// The user's chosen location when the selected folder is the vPod drive;
+    /// nil for the app-managed default folder.
+    private(set) var storeLocation: String?
+
+    /// The drive path for a chosen location: the folder itself, or its legacy
+    /// `.vpod-store/drive` when an old install still keeps the drive there.
+    static func resolvedDrivePath(forLocation location: String) -> String {
+        let legacy = (location as NSString).appendingPathComponent(".vpod-store/drive")
+        let mark = (location as NSString).appendingPathComponent(".vpod-store/vpod-owned")
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: mark),
+           FileManager.default.fileExists(atPath: legacy, isDirectory: &isDir), isDir.boolValue {
+            return legacy
+        }
+        return location
+    }
     let audio: CoreAudioPCMPlayer
+    /// Trackpad click feedback for the guest's piezo clicker (FRAMEOUT_EVENT_CLICK).
+    let taptic = TapticClicker()
+    /// Host battery/charging passthrough (IOKit -> PODIUM_POWER_JSON).
+    let battery = BatteryPassthrough()
+    /// Host microphone capture into the runner's PODIUM_MIC_CAPTURE FIFO.
+    private var microphone: HostMicrophone?
+    private var micFifoPath: String = ""
+    private var accessoryDir: String = ""
+    private(set) var microphoneEnabled: Bool = true
 
     private var process: Process?
     private var inputPipe: Pipe?
@@ -119,12 +153,26 @@ final class RunnerBridge {
     private var pendingDisplayImage: CGImage?
     private var displayScheduled = false
     private var poweroffTimer: DispatchSourceTimer?
+    /// Drive-place watcher: a 2 s reachability poll while a guest runs, so an
+    /// ejected card, unplugged stick or deleted folder stops the guest and
+    /// offers re-onboarding instead of failing the runner.
+    private var driveWatcher: DispatchSourceTimer?
+    private var driveVanishFired = false
     private var wheelTouching = false
     private var wheelPulseGen = 0
+    private var lastHapticTime: TimeInterval = 0
 
     private(set) var activeSystem: GuestSystem = .reprise
+    /// What the iPod Classic entry boots: the RepriseOS engine (default) or
+    /// the stock Apple Classic 2.0.5 firmware. App Store builds never show
+    /// the toggle and always boot RepriseOS.
+    private(set) var repriseosEnabled: Bool = true
     private(set) var emulationMode: EmulationMode = .performance
     private(set) var clickerEnabled: Bool = true
+    /// The guest's own piezo clicker state (FRAMEOUT_EVENT_CLICKER): true until
+    /// the guest's Clicker setting reports Off. Gates the trackpad's capacitive
+    /// wheel input; CLICKER=0 (host audio mute) never changes it.
+    private(set) var piezoClickerOn: Bool = true
     private(set) var isRunning: Bool = false
     private(set) var isPoweredOff: Bool = false
     private(set) var isDriveMounted: Bool = false
@@ -134,10 +182,55 @@ final class RunnerBridge {
     private(set) var frameCount: UInt64 = 0
 
     var onFrame: ((CGImage) -> Void)?
+    var onPiezoClickerChanged: ((Bool) -> Void)?
+    /// Guest volume from FRAMEOUT_EVENT_VOLUME: attenuation in cB (0xffff mute).
+    private(set) var guestVolumeCb: UInt32 = GuestVolume.mute
+    /// 0...1 level the host volume slider shows for the guest's own volume.
+    var guestVolumePercent: Double { GuestVolume.percent(leftCb: guestVolumeCb) }
+    /// True while the guest's audio is playing (FRAMEOUT_EVENT_PLAYSTATE).
+    private(set) var guestPlaying = false
+    /// Volume path of the track the guest opened ("iPod_Control/Music/...").
+    private(set) var nowPlayingPath = ""
+    private var runnerTmpPath = ""
+    private var volumeTargetPercent: Double?
+    private var volumeTimer: DispatchSourceTimer?
+    private var volumeStallTicks = 0
+    private var volumeLastStepCb: UInt32 = GuestVolume.mute
+
     var onBacklight: ((Int) -> Void)?
     var onStatus: ((String) -> Void)?
+    /// Guest volume changed (cB): the slider/indicator mirror it.
+    var onGuestVolume: ((UInt32) -> Void)?
+    /// The guest opened a track; path is the volume-relative file path.
+    var onTrackChanged: ((String) -> Void)?
+    /// The guest's audio started (true) or paused/stopped (false).
+    var onPlayStateChanged: ((Bool) -> Void)?
     var onStateChanged: (() -> Void)?
     var onExit: ((Int32) -> Void)?
+    /// Restart/stop notices (docs/GUEST-RESTART-NOTICES.md). The app binds
+    /// this to show the before/after copy; asks stay in the caller's hands.
+    var onRestartNotice: ((RestartNotice) -> Void)?
+    /// A click-wheel game mapped (true) or dropped (false) its guest window
+    /// (FRAMEOUT_EVENT_GAME_LIFE). vPod Play uses it to leave and return to
+    /// its games home; the full Simulator ignores it.
+    var onGameLife: ((Bool) -> Void)?
+    /// The guest's drive place vanished while it ran (card ejected, stick
+    /// unplugged, folder deleted). Fired on the main queue after the guest is
+    /// stopped; the app offers re-onboarding here.
+    var onDriveRemoved: (() -> Void)?
+    /// The runner could not open the drive's store at boot (an uncleanly
+    /// ejected card back in place, a moved folder). Fired on the main queue
+    /// instead of the generic "Guest exited" line; the app offers
+    /// re-onboarding here.
+    var onBootFailed: (() -> Void)?
+    /// Contract state across an install/sync/update (idle while powered off).
+    private(set) var restartNoticeState: RestartNoticeState = .idle
+    /// The needs-restart banner line while staged items wait; nil when none.
+    private(set) var pendingNoticeLine: String?
+
+    static func storeLocationKey(dataDir: String) -> String {
+        "vpod.storeLocation." + dataDir
+    }
 
     private static func defaultRoot(cwd: String) -> String {
         if let resources = Bundle.main.resourceURL {
@@ -155,17 +248,30 @@ final class RunnerBridge {
         macosDir = rootDir + "/platform/macos"
         buildDir = macosDir + "/.build"
 
+        #if VPOD_PLAY
+        // The Play variety manages its own folder; no shared vPod state.
+        let appFolderName = "vPod Play"
+        #else
+        let appFolderName = "vPod"
+        #endif
         let appSupport = (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.path
-                          ?? (NSHomeDirectory() + "/Library/Application Support")) + "/vPod"
+                          ?? (NSHomeDirectory() + "/Library/Application Support")) + "/" + appFolderName
         dataDir = env("VPOD_DATA_DIR", appSupport)
         try? FileManager.default.createDirectory(atPath: dataDir, withIntermediateDirectories: true)
-        try? FileManager.default.createDirectory(atPath: dataDir + "/ytmusic", withIntermediateDirectories: true)
 
         // Default to a folder-backed FAT32 drive (capacity and free space
         // follow the host volume). Keep explicit disk images working for
         // existing installs and tests via VPOD_DRIVE_MODE=image or VPOD_DISK=<file>.
         let explicitDisk = ProcessInfo.processInfo.environment["VPOD_DISK"].flatMap { $0.isEmpty ? nil : $0 }
+        let explicitFolder = ProcessInfo.processInfo.environment["VPOD_DRIVE_FOLDER"].flatMap { $0.isEmpty ? nil : $0 }
         let requestedMode = ProcessInfo.processInfo.environment["VPOD_DRIVE_MODE"]
+        let envLocation = ProcessInfo.processInfo.environment["VPOD_DRIVE_LOCATION"].flatMap { $0.isEmpty ? nil : $0 }
+        // Only use the saved choice when neither explicit test/script folder
+        // setting nor a saved location key for another data folder applies.
+        let savedLocation = envLocation
+            ?? (explicitFolder == nil
+                ? UserDefaults.standard.string(forKey: RunnerBridge.storeLocationKey(dataDir: dataDir))
+                : nil)
         if let disk = explicitDisk {
             var isDir: ObjCBool = false
             let exists = FileManager.default.fileExists(atPath: disk, isDirectory: &isDir)
@@ -179,28 +285,41 @@ final class RunnerBridge {
                 driveUsesFolder = !disk.lowercased().hasSuffix(".img")
             }
             diskPath = disk
+            storeLocation = nil
         } else if requestedMode == "image" {
             driveUsesFolder = false
             diskPath = dataDir + "/vpod-drive.img"
+            storeLocation = nil
+        } else if let location = savedLocation, !location.isEmpty {
+            driveUsesFolder = true
+            storeLocation = location
+            diskPath = RunnerBridge.resolvedDrivePath(forLocation: location)
         } else {
             driveUsesFolder = true
-            diskPath = env("VPOD_DRIVE_FOLDER", dataDir + "/Drive")
+            storeLocation = nil
+            diskPath = explicitFolder ?? (dataDir + "/Drive")
         }
-        if driveUsesFolder {
+        // A chosen location must get its marker from the helper, never from a
+        // plain mkdir here: an unmarked .vpod-store is refused by the runner.
+        if driveUsesFolder && storeLocation == nil {
             try? FileManager.default.createDirectory(atPath: diskPath, withIntermediateDirectories: true)
         }
 
-        let savedVol = UserDefaults.standard.object(forKey: "vpod.hostVolume") as? Float
+        // Host output runs at unity: the listener volume is the guest's own
+        // (docs/MEDIA-INTEGRATION.md); the Audio popover slider drives it.
         let envVol = ProcessInfo.processInfo.environment["VPOD_VOLUME"].flatMap { Float($0) }
-        audio = CoreAudioPCMPlayer(initialVolume: envVol ?? savedVol ?? 0.25)
+        audio = CoreAudioPCMPlayer(initialVolume: envVol ?? 1.0)
 
+        if UserDefaults.standard.object(forKey: "vpod.repriseos") != nil {
+            repriseosEnabled = UserDefaults.standard.bool(forKey: "vpod.repriseos")
+        }
         if let s = UserDefaults.standard.string(forKey: "vpod.guestSystem"),
            let g = GuestSystem(rawValue: s) {
-            activeSystem = g
+            applyGuestSystem(g, persist: g == .osos)
         }
         if let eSys = ProcessInfo.processInfo.environment["VPOD_SYSTEM"],
            let g = GuestSystem(rawValue: eSys.lowercased()) {
-            activeSystem = g
+            applyGuestSystem(g, persist: false)
         }
         if let m = UserDefaults.standard.string(forKey: "vpod.emulationMode"),
            let em = EmulationMode(rawValue: m) {
@@ -211,6 +330,9 @@ final class RunnerBridge {
         }
         if UserDefaults.standard.object(forKey: "vpod.clicker") != nil {
             clickerEnabled = UserDefaults.standard.bool(forKey: "vpod.clicker")
+        }
+        if UserDefaults.standard.object(forKey: "vpod.microphone") != nil {
+            microphoneEnabled = UserDefaults.standard.bool(forKey: "vpod.microphone")
         }
     }
 
@@ -227,30 +349,39 @@ final class RunnerBridge {
         }
     }
 
-    func runDriveCtlSync(_ args: [String]) -> HelperResult {
+    /// Run one Python helper to completion. JSON output fills `json`; plain
+    /// output (vpod-install-ctl's tab-separated lines) comes back as `message`.
+    func runDriveCtlSync(_ args: [String], helper: String = "vpod-drive-ctl", extraEnv: [String: String] = [:]) -> HelperResult {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        p.arguments = [macosDir + "/vpod-drive-ctl"] + args
+        p.arguments = [macosDir + "/" + helper] + args
         p.currentDirectoryURL = URL(fileURLWithPath: rootDir)
         var e = ProcessInfo.processInfo.environment
         e["VPOD_ROOT"] = rootDir
         e["VPOD_DATA_DIR"] = dataDir
         e["VPOD_DISK"] = diskPath
         e["VPOD_DRIVE_MODE"] = driveUsesFolder ? "folder" : "image"
+#if VPOD_STORE_BUILD
+        e["VPOD_STORE_BUILD"] = "1"
+#else
+        e["VPOD_STORE_BUILD"] = "0"
+#endif
+        if let location = storeLocation { e["VPOD_DRIVE_LOCATION"] = location }
+        for (key, value) in extraEnv { e[key] = value }
         e["PATH"] = "/opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin:" + (e["PATH"] ?? "/usr/bin:/bin")
         p.environment = e
         let out = Pipe()
-        let err = Pipe()
         p.standardOutput = out
-        p.standardError = err
+        p.standardError = FileHandle.nullDevice
         do {
             try p.run()
-            p.waitUntilExit()
         } catch {
             return HelperResult(ok: false, message: error.localizedDescription, json: [:])
         }
+        // Read before waiting: a full pipe would otherwise block the helper for good.
         let outData = out.fileHandleForReading.readDataToEndOfFile()
-        let errStr = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        p.waitUntilExit()
+        let errStr = "\(helper) exited with status \(p.terminationStatus)"
         if let obj = try? JSONSerialization.jsonObject(with: outData) as? [String: Any] {
             let ok = (obj["ok"] as? Bool) ?? (p.terminationStatus == 0)
             let msg = (obj["message"] as? String) ?? (obj["error"] as? String) ?? (ok ? "Done" : errStr)
@@ -276,18 +407,205 @@ final class RunnerBridge {
             info.photos = (res.json["photos"] as? Int) ?? 0
             info.extensions = (res.json["extensions"] as? Int) ?? 0
             info.mountedPath = res.json["mounted"] as? String
-            if let caps = res.json["capabilities"] as? [String: Any] {
-                info.youtubeAvailable = (caps["youtube_music"] as? Bool) ?? false
+            info.realIpod = (res.json["real_ipod"] as? Bool) ?? false
+            if let rb = res.json["rockbox"] as? [String: Any] {
+                info.rockboxPresent = (rb["present"] as? Bool) ?? false
+                info.rockboxFork = (rb["fork"] as? String) ?? ""
+                info.rockboxLabel = (rb["label"] as? String) ?? ""
+                info.rockboxVersion = (rb["version"] as? String) ?? ""
             }
             self.isDriveMounted = (info.mountedPath != nil)
             completion(info)
         }
     }
 
+    /// Live Rockbox fork status for this drive: fork identity (podbox, rockpod,
+    /// rockbox/generic), backups and whether the drive is an actual iPod Classic.
+    func rockboxStatusSync() -> [String: Any] {
+        runDriveCtlSync(["rockbox-status", diskPath]).json
+    }
+
+    /// Warning before changing the Rockbox build/fork on an actual iPod Classic.
+    /// Picking Rockbox itself (which boots the Rockbox on the iPod) or the fork
+    /// the iPod already runs is not a change and returns nil.
+    func realIpodForkWarning(for system: GuestSystem) -> String? {
+        guard [.rockbox, .podbox, .rockpod].contains(system) else { return nil }
+        let st = rockboxStatusSync()
+        let real = (st["real_ipod"] as? Bool) ?? false
+        let detected = (st["fork"] as? String) ?? "rockbox"
+        return RockboxForkGuard.forkSwitchWarning(picked: system.rawValue, detected: detected, realIpod: real)
+    }
+
+    /// Warning before updating Rockbox on an actual iPod Classic.
+    func realIpodUpdateWarning() -> String? {
+        let st = rockboxStatusSync()
+        return RockboxForkGuard.updateWarning(realIpod: (st["real_ipod"] as? Bool) ?? false)
+    }
+
+    /// Human explanation for a runner exit status, from the tail of its log.
+    func explainExit(_ code: Int32) -> String {
+        var last: String?
+        if let fh = try? FileHandle(forReadingFrom: URL(fileURLWithPath: logPath)) {
+            defer { try? fh.close() }
+            let end = (try? fh.seekToEnd()) ?? 0
+            let start = end > 65536 ? end - 65536 : 0
+            try? fh.seek(toOffset: start)
+            let data = (try? fh.readToEnd()) ?? Data()
+            if let text = String(data: data, encoding: .utf8) {
+                for line in text.split(separator: "\n").reversed() {
+                    let s = String(line)
+                    if s.hasPrefix("runner:") || s.hasPrefix("rockbox root:") || s.hasPrefix("vdisk:") {
+                        last = s
+                        break
+                    }
+                }
+            }
+        }
+        return RockboxForkGuard.explainExit(code, lastRunnerLine: last, diskPath: diskPath)
+    }
+
+    /// True when the drive holds real content — media, artwork or recordings —
+    /// beyond the folders and settings vPod seeds. Drives the onboarding
+    /// question between keeping what is there and starting fresh.
+    func driveHasContent(_ completion: @escaping (Bool) -> Void) {
+        runDriveCtl(["info", diskPath]) { res in
+            let counts = ["tracks", "videos", "photos"].map { (res.json[$0] as? Int) ?? 0 }
+            completion(counts.contains { $0 > 0 })
+        }
+    }
+
+    /// Start fresh: empty vPod's own drive files and re-seed the folders.
+    /// The caller stops the guest and closes the drive first; files anywhere
+    /// outside vPod's store are never touched.
+    func freshDrive(_ completion: @escaping (HelperResult) -> Void) {
+        runDriveCtl(["fresh", diskPath, "--yes"], completion: completion)
+    }
+
+    /// Announce a planned guest stop (Start Fresh, Restart Guest): the LCD
+    /// shows the restart splash and this status line while vPod is down,
+    /// never the frozen last frame.
+    func beginPlannedRestart(_ line: String) {
+        onStatus?(line)
+        restartNoticeState = .restarting
+        onStateChanged?()
+    }
+
+    /// A planned stop resolved; the caller boots the guest itself.
+    func endPlannedRestart() {
+        restartNoticeState = .idle
+        onStateChanged?()
+    }
+
+    // MARK: Drive place (ejection / removal recovery)
+
+    /// True while the drive's place is still reachable — the folder drive's
+    /// directory or the legacy image file. A card ejected, a stick unplugged
+    /// or a folder deleted makes this false and the guest cannot run.
+    func driveAvailable() -> Bool {
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: diskPath, isDirectory: &isDir)
+        return driveUsesFolder ? (exists && isDir.boolValue) : exists
+    }
+
+    /// True when the boot that just ended died because the runner could not
+    /// open the drive's store — the signature the runner logs before exit
+    /// (an uncleanly ejected card back in place, a moved or damaged folder).
+    /// Scoped to this boot's log: each start() writes a fresh runner.log.
+    private func bootFailedOnDrive() -> Bool {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: logPath)) else { return false }
+        return String(decoding: data.suffix(8192), as: UTF8.self)
+            .contains("cannot build the disk")
+    }
+
+    /// Re-point the guest after onboarding: `nil` returns to vPod's own
+    /// folder. Saves the choice like first-run onboarding does and keeps
+    /// path, mode and store consistent without relaunching the app. The
+    /// caller stops the guest first and boots it itself when this returns ok.
+    @discardableResult
+    func reapplyDriveLocation(_ location: String?) -> HelperResult {
+        if let location, !location.isEmpty {
+            let res = runDriveCtlSync(["init", "--location", location])
+            guard res.ok, (res.json["store"] as? Bool) == true else { return res }
+            UserDefaults.standard.set(location, forKey: RunnerBridge.storeLocationKey(dataDir: dataDir))
+            storeLocation = location
+            diskPath = RunnerBridge.resolvedDrivePath(forLocation: location)
+            driveUsesFolder = true
+        } else {
+            UserDefaults.standard.removeObject(forKey: RunnerBridge.storeLocationKey(dataDir: dataDir))
+            storeLocation = nil
+            diskPath = dataDir + "/Drive"
+            driveUsesFolder = true
+            try? FileManager.default.createDirectory(atPath: diskPath, withIntermediateDirectories: true)
+        }
+        return HelperResult(ok: true, message: "Drive location saved", json: ["store": true])
+    }
+
+    /// Watch the drive's place while a guest runs: one 2 s poll, one fire.
+    /// Fires the drive-removed stop notices, stops the guest the normal way
+    /// (never a force-kill first), then hands the app `onDriveRemoved`.
+    private func startDriveWatcher() {
+        stopDriveWatcher()
+        driveVanishFired = false
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 2, repeating: 2)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            guard self.isRunning, self.process?.isRunning == true else {
+                self.stopDriveWatcher()
+                return
+            }
+            guard !self.driveVanishFired, !self.driveAvailable() else { return }
+            self.driveVanishFired = true
+            self.stopDriveWatcher()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isRunning else { return }
+                self.onRestartNotice?(RestartNotice(kind: .driveRemoved, subjects: [],
+                                                    phase: .before, effect: .stop))
+                self.stop()
+                self.onRestartNotice?(RestartNotice(kind: .driveRemoved, subjects: [],
+                                                    phase: .done, effect: .stop))
+                self.onDriveRemoved?()
+            }
+        }
+        timer.resume()
+        driveWatcher = timer
+    }
+
+    private func stopDriveWatcher() {
+        driveWatcher?.cancel()
+        driveWatcher = nil
+    }
+
+
     /// Switch active guest firmware and reboot immediately.
     func selectSystem(_ system: GuestSystem) {
-        activeSystem = system
-        UserDefaults.standard.set(system.rawValue, forKey: "vpod.guestSystem")
+        applyGuestSystem(system, persist: true)
+        restart()
+    }
+
+    /// The stock 2.0.5 firmware is no longer a guest of its own: a stored or
+    /// env-forced `.osos` folds into the single iPod Classic entry with the
+    /// RepriseOS toggle off.
+    private func applyGuestSystem(_ system: GuestSystem, persist: Bool) {
+        if system == .osos {
+            activeSystem = .reprise
+            repriseosEnabled = false
+        } else {
+            activeSystem = system
+        }
+        if persist {
+            UserDefaults.standard.set(activeSystem.rawValue, forKey: "vpod.guestSystem")
+            if system == .osos {
+                UserDefaults.standard.set(false, forKey: "vpod.repriseos")
+            }
+        }
+    }
+
+    /// Persist the RepriseOS toggle and reboot the guest.
+    func setRepriseosEnabled(_ on: Bool) {
+        guard on != repriseosEnabled else { return }
+        repriseosEnabled = on
+        UserDefaults.standard.set(on, forKey: "vpod.repriseos")
         restart()
     }
 
@@ -306,16 +624,75 @@ final class RunnerBridge {
         restart()
     }
 
+    var batteryPassthroughEnabled: Bool { battery.isEnabled }
+
+    /// Toggle host battery/charging passthrough (opt-out, persisted).
+    func setBatteryPassthrough(_ on: Bool) {
+        battery.setEnabled(on)
+        onStateChanged?()
+    }
+
+    /// Share the Mac's microphone with the guest as a voice-recorder
+    /// accessory (Voice Memos). Opt-out preference; applies without a restart.
+    func setMicrophoneEnabled(_ on: Bool) {
+        microphoneEnabled = on
+        UserDefaults.standard.set(on, forKey: "vpod.microphone")
+        if on {
+            if microphone == nil && !micFifoPath.isEmpty {
+                microphone = HostMicrophone(fifoPath: micFifoPath)
+            }
+            startMicrophone()
+        } else {
+            microphone?.stop()
+            microphone = nil
+            writeMicrophoneState(false)
+        }
+        onStateChanged?()
+    }
+
+    /// Start capture and mirror its state into $PODIUM_ACCESSORY_DIR/mic: the
+    /// runner presents the accessory only while capture actually runs.
+    private func startMicrophone() {
+        guard microphoneEnabled, let mic = microphone else { return }
+        mic.onStateChange = { [weak self] state in
+            guard let self, self.microphone === mic else { return }
+            self.writeMicrophoneState(state.isCapturing)
+            self.onStateChanged?()
+        }
+        mic.start()
+    }
+
+    /// Write the runner's accessory state file whole ("on"/"off"), so a
+    /// half-written file can never half-enable the capture input (acc.c).
+    private func writeMicrophoneState(_ on: Bool) {
+        guard !accessoryDir.isEmpty else { return }
+        let path = accessoryDir + "/mic"
+        let tmp = path + ".tmp"
+        try? (on ? "on\n" : "off\n").write(toFile: tmp, atomically: false, encoding: .utf8)
+        try? FileManager.default.removeItem(atPath: path)
+        try? FileManager.default.moveItem(atPath: tmp, toPath: path)
+    }
+
     /// Start the active guest firmware inside the production S5L8702 runner.
     func start() {
         stop()
         isPoweredOff = false
+        // A stored location on a volume that is gone must say so, not spawn a
+        // runner that exits 1 ("Guest exited (1)").
+        guard driveAvailable() else {
+            restartNoticeState = .idle
+            onStatus?("Drive folder not found: \(diskPath) — connect the volume or choose a location in Drive & Folder Sync.")
+            onStateChanged?()
+            return
+        }
         onStatus?("Preparing \(activeSystem.shortName)…")
         onStateChanged?()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let prep = self.runDriveCtlSync(["prepare-guest", self.activeSystem.rawValue, self.diskPath])
+            let prep = self.runDriveCtlSync(
+                ["prepare-guest", self.activeSystem.rawValue, self.diskPath],
+                extraEnv: ["VPOD_REPRISEOS": self.repriseosEnabled ? "1" : "0"])
             guard prep.ok, let bodyPath = prep.json["body"] as? String else {
                 DispatchQueue.main.async {
                     self.onStatus?("Prepare failed: \(prep.message)")
@@ -324,18 +701,35 @@ final class RunnerBridge {
                 return
             }
             let extraEnv = (prep.json["env"] as? [String: String]) ?? [:]
+            let bootRaw = (prep.json["system"] as? String) ?? self.activeSystem.rawValue
+            let requested = (prep.json["requested"] as? String) ?? self.activeSystem.rawValue
+            let label = (prep.json["label"] as? String) ?? self.activeSystem.shortName
+            let realIpod = (prep.json["real_ipod"] as? Bool) ?? false
             DispatchQueue.main.async {
+                if let bootSystem = GuestSystem(rawValue: bootRaw), bootSystem != self.activeSystem {
+                    // The fork detected on the drive (e.g. PodBox on a real iPod)
+                    // drives which Rockbox variant boots.
+                    self.activeSystem = bootSystem
+                    UserDefaults.standard.set(bootSystem.rawValue, forKey: "vpod.guestSystem")
+                    self.onStateChanged?()
+                }
+                if realIpod && requested != bootRaw {
+                    self.onStatus?("Using \(label) from the iPod — booting…")
+                }
                 self.launchRunner(bodyPath: bodyPath, extraEnv: extraEnv)
             }
         }
     }
 
-    /// Stop and re-launch the active guest cleanly.
+    /// Stop and re-launch the active guest cleanly. A confirmed restart gets
+    /// the graceful splash: the LCD says "Restarting iPod…" while vPod is
+    /// down, never the frozen last frame.
     func restart() {
         guard !isDriveMounted else {
             onStatus?("Unmount drive in Finder before booting")
             return
         }
+        beginPlannedRestart("Restarting iPod…")
         start()
     }
 
@@ -348,8 +742,17 @@ final class RunnerBridge {
         let tmp = env("VPOD_RUNNER_TMP", "/tmp/vpod-mac-\(getpid())-\(token)/")
         try? FileManager.default.createDirectory(atPath: tmp, withIntermediateDirectories: true)
         fifoPath = tmp + "frames.fifo"
+        runnerTmpPath = tmp
         logPath = tmp + "runner.log"
         poweroffFlagPath = tmp + "poweroff.flag"
+        let powerJSONPath = tmp + "power.json"
+        battery.attach(path: powerJSONPath)
+        let videoHelperPath = buildDir + "/podium-video"
+        let micFifo = tmp + "mic.fifo"
+        accessoryDir = tmp + "accessory"
+        try? FileManager.default.createDirectory(atPath: accessoryDir, withIntermediateDirectories: true)
+        unlink(micFifo)
+        micFifoPath = mkfifo(micFifo, 0o600) == 0 ? micFifo : ""
         unlink(fifoPath)
         unlink(poweroffFlagPath)
         FileManager.default.createFile(atPath: logPath, contents: nil)
@@ -371,12 +774,23 @@ final class RunnerBridge {
         e["RUNNER_TMP"] = tmp
         e["FRAMES_FIFO"] = fifoPath
         e["AUDIO_OUT"] = "-"
+        // The runner saves its disk and exits when this app goes away.
+        e["HIBERNATE_ON_EOF"] = "1"
         e["CLICKER"] = clickerEnabled ? "1" : "0"
         e["VPOD_MACHINE"] = "classic"
         e["VPOD_ROOT"] = rootDir
         e["VPOD_DATA_DIR"] = dataDir
         e["VPOD_DISK"] = diskPath
-        e["VPOD_USB_VBUS"] = e["VPOD_USB_VBUS"] ?? "1"
+        e["VPOD_USB_VBUS"] = e["VPOD_USB_VBUS"] ?? "0"
+        e["PODIUM_POWER_JSON"] = powerJSONPath
+        // Host video decode (VideoToolbox helper) and host microphone capture.
+        if FileManager.default.fileExists(atPath: videoHelperPath) {
+            e["PODIUM_VIDEO"] = videoHelperPath
+        }
+        e["PODIUM_ACCESSORY_DIR"] = accessoryDir
+        if !micFifoPath.isEmpty {
+            e["PODIUM_MIC_CAPTURE"] = micFifoPath
+        }
 
         // Performance (Augmented, default) vs Accurate mode flags (shared contract with cpu.c / jit_arm64.c).
         if emulationMode == .accurate {
@@ -394,16 +808,16 @@ final class RunnerBridge {
         }
 
         // Cross-platform capability-gated host extension bridge.
+#if VPOD_STORE_BUILD
+        e["VPOD_STORE_BUILD"] = "1"
+#else
+        e["VPOD_STORE_BUILD"] = "0"
+#endif
+        if let location = storeLocation { e["VPOD_DRIVE_LOCATION"] = location }
         e["VPOD_RADIO_CTL"] = macosDir + "/vpod-host-ctl"
         e["VPOD_INSTALL_CTL"] = macosDir + "/vpod-install-ctl"
         e["VPOD_LIBRARY_CTL"] = macosDir + "/vpod-library-ctl"
-        e["IRIDIUM_YT_LIB"] = macosDir + "/vpod-library-ctl"
         e["VPOD_POWEROFF_FLAG"] = poweroffFlagPath
-        let ytBin = buildDir + "/iridium-youtube-ctl"
-        if FileManager.default.isExecutableFile(atPath: ytBin) {
-            e["VPOD_YOUTUBE_CTL"] = ytBin
-        }
-        e["IRIDIUM_YT_STATE_DIR"] = dataDir + "/ytmusic"
         e["PATH"] = "/opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin:" + (e["PATH"] ?? "/usr/bin:/bin")
 
         if driveUsesFolder {
@@ -411,6 +825,10 @@ final class RunnerBridge {
             e["VDISK_SECTOR_SIZE"] = "4096"
             e.removeValue(forKey: "VDISK_SIZE_MB")
             e.removeValue(forKey: "VDISK_FREE_MB")
+            // media.c resolves the movie the guest opened to a host path
+            // through PODIUM_MEDIA (the folder drive is the volume root);
+            // without it the host decoder never finds the film on the Mac.
+            e["PODIUM_MEDIA"] = diskPath
             let stagedFw = buildDir + "/staged-firmware/Firmware-38.9.0.5"
             let cacheFw = rootDir + "/firmware/.cache/classic/qemu/Firmware-38.9.0.5"
             if FileManager.default.fileExists(atPath: stagedFw) {
@@ -431,7 +849,11 @@ final class RunnerBridge {
                 self.stopPoweroffWatcher()
                 self.audio.flush()
                 if !self.isPoweredOff {
-                    self.onExit?(p.terminationStatus)
+                    if self.bootFailedOnDrive() {
+                        self.onBootFailed?()
+                    } else {
+                        self.onExit?(p.terminationStatus)
+                    }
                 }
                 self.onStateChanged?()
             }
@@ -453,8 +875,20 @@ final class RunnerBridge {
         }
 
         isRunning = true
+        if !piezoClickerOn { applyClickerState(true) } // a fresh runner starts with the clicker on
+        // A planned stop (Start Fresh, Restart Guest) resolved: the boot is
+        // the completion, so the restarting splash hands back to the guest.
+        restartNoticeState = (restartNoticeState == .restarting) ? .running : restartNoticeState
         if isHoldOn { send(UInt8(ascii: "L")) } // restore physical switch position
         onStatus?("Booting \(activeSystem.shortName)…")
+        // The voice-recorder accessory stays hidden until capture is running.
+        writeMicrophoneState(false)
+        if !micFifoPath.isEmpty && microphoneEnabled {
+            microphone = HostMicrophone(fifoPath: micFifoPath)
+            startMicrophone()
+        } else {
+            microphone = nil
+        }
         onStateChanged?()
 
         // Tell the runner our audio route is speaker ('s') so clicker ticks mix cleanly.
@@ -464,10 +898,15 @@ final class RunnerBridge {
         let pcmHandle = outPcm.fileHandleForReading
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             while true {
-                let chunk = pcmHandle.availableData
-                if chunk.isEmpty { break }
-                guard let self, self.sessionToken == token else { break }
-                self.audio.enqueue(chunk)
+                // This block lives as long as the guest. Without a pool of its
+                // own, every chunk read stays in memory until the guest stops.
+                let more = autoreleasepool { () -> Bool in
+                    let chunk = pcmHandle.availableData
+                    guard !chunk.isEmpty, let self, self.sessionToken == token else { return false }
+                    self.audio.enqueue(chunk)
+                    return true
+                }
+                if !more { break }
             }
         }
 
@@ -478,6 +917,7 @@ final class RunnerBridge {
         }
 
         startPoweroffWatcher(flagPath: poweroffFlagPath, token: token)
+        startDriveWatcher()
     }
 
     private func startPoweroffWatcher(flagPath: String, token: UInt64) {
@@ -552,11 +992,61 @@ final class RunnerBridge {
         }
     }
 
+    /// One guest piezo pulse: the only source of trackpad click feedback.
+    /// Pulses closer than 20 ms merge into one; the pitch and length shape
+    /// the tone or the public haptic pattern.
+    func applyPiezoClick(hz: Int, durMs: Int, now: TimeInterval = CACurrentMediaTime()) {
+        if now - lastHapticTime < 0.020 { return }
+        lastHapticTime = now
+        taptic.click(hz: hz, durMs: durMs)
+    }
+
+    /// The guest's Clicker setting changed (FRAMEOUT_EVENT_CLICKER).
+    func applyClickerState(_ on: Bool) {
+        guard piezoClickerOn != on else { return }
+        piezoClickerOn = on
+        onPiezoClickerChanged?(on)
+    }
+
     private func handleEvent(kind: UInt16, value: UInt32, token: UInt64) {
         switch kind {
-        case 1: // FRAMEOUT_EVENT_CLICK — tactile haptic tick on Force Touch trackpad
-            DispatchQueue.main.async {
-                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        case 2: // FRAMEOUT_EVENT_VOLUME — guest listener volume (cB, 0xffff mute)
+            let cb = value & 0xffff
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.sessionToken == token else { return }
+                self.guestVolumeCb = cb
+                self.volumeStallTicks = 0
+                self.onGuestVolume?(cb)
+            }
+        case 9: // FRAMEOUT_EVENT_TRACK — the guest opened a track; path in $RUNNER_TMP/nowplaying
+            let tmp = runnerTmpPath
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let path = RunnerBridge.readNowPlayingPath(tmp)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.sessionToken == token else { return }
+                    self.nowPlayingPath = path
+                    self.onTrackChanged?(path)
+                }
+            }
+        case 10: // FRAMEOUT_EVENT_PLAYSTATE — guest audio playing (1) or paused/stopped (0)
+            let playing = value != 0
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.sessionToken == token else { return }
+                self.guestPlaying = playing
+                self.onPlayStateChanged?(playing)
+            }
+        case 1: // FRAMEOUT_EVENT_CLICK — haptics driven strictly by guest piezo (hz<<16 | durMs)
+            let hz = Int((value >> 16) & 0xffff)
+            let durMs = Int(value & 0xffff)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.sessionToken == token else { return }
+                self.applyPiezoClick(hz: hz, durMs: durMs)
+            }
+        case 8: // FRAMEOUT_EVENT_CLICKER — the guest's piezo clicker state (1 on, 0 Off)
+            let on = value != 0
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.sessionToken == token else { return }
+                self.applyClickerState(on)
             }
         case 3: // FRAMEOUT_EVENT_BACKLIGHT (0..32)
             DispatchQueue.main.async { [weak self] in
@@ -572,31 +1062,107 @@ final class RunnerBridge {
                 guard let self, self.sessionToken == token else { return }
                 self.applyStagedAndRestart()
             }
+        case 7: // FRAMEOUT_EVENT_GAME_LIFE — a click-wheel game started (1) or ended (0)
+            let started = value == 1
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.sessionToken == token else { return }
+                self.onGameLife?(started)
+            }
         default:
             break
         }
     }
 
-    /// Apply staged Get More... extensions/apps while guest is stopped, then reboot.
-    private func applyStagedAndRestart() {
-        stop()
-        onStatus?("Installing staged items…")
+    /// Apply staged Get More items while guest is stopped, then reboot. The
+    /// caller passes kind/subjects when the user picked them in this app; a
+    /// guest-requested apply names itself from the staged metas (--pending).
+    private func applyStagedAndRestart(kind: RestartNoticeKind = .guestRequest,
+                                       subjects: [String]? = nil,
+                                       completion: ((HelperResult) -> Void)? = nil) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            p.arguments = [self.macosDir + "/vpod-install-ctl", "--apply", self.diskPath]
-            var e = ProcessInfo.processInfo.environment
-            e["VPOD_ROOT"] = self.rootDir
-            e["VPOD_DATA_DIR"] = self.dataDir
-            e["VPOD_DISK"] = self.diskPath
-            e["VPOD_DRIVE_MODE"] = self.driveUsesFolder ? "folder" : "image"
-            e["PATH"] = "/opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin:" + (e["PATH"] ?? "/usr/bin:/bin")
-            p.environment = e
-            try? p.run()
-            p.waitUntilExit()
+            let rows = subjects != nil ? [] : self.pendingInstalls()
+            let names = subjects ?? self.subjectNames(rows)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                // Before-notice for the guest-requested path only: the host
+                // asked paths were confirmed (or announced) by their caller.
+                if !names.isEmpty && kind.notifiesBeforeRunning {
+                    self.onRestartNotice?(RestartNotice(kind: kind, subjects: names, phase: .before))
+                    self.onStatus?("Finishing \(names.joined(separator: ", "))…")
+                }
+                self.restartNoticeState = .restarting
+                self.pendingNoticeLine = nil
+                self.onStateChanged?()
+                self.stop()
+                self.onStatus?("Installing staged items…")
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    guard let self else { return }
+                    let res = self.runDriveCtlSync(["--apply", self.diskPath], helper: "vpod-install-ctl")
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.start()
+                        if res.ok {
+                            self.restartNoticeState = .running
+                            if !names.isEmpty {
+                                self.onRestartNotice?(RestartNotice(kind: kind, subjects: names, phase: .done))
+                            }
+                        } else {
+                            self.restartNoticeState = names.isEmpty ? .running : .needsRestart
+                            if !names.isEmpty {
+                                self.pendingNoticeLine = RestartNotice(kind: kind, subjects: names,
+                                                                       phase: .before).pendingLine()
+                            }
+                        }
+                        self.onStateChanged?()
+                        completion?(res)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Staged actions as (id, kind, action, name) rows from --pending: reads
+    /// only the staging folder, so it names a pending restart offline.
+    func pendingInstalls() -> [(id: String, kind: String, action: String, name: String)] {
+        let res = runDriveCtlSync(["--pending"], helper: "vpod-install-ctl")
+        return res.message.split(separator: "\n").compactMap { line in
+            let col = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard col.count >= 3, !col[0].isEmpty else { return nil }
+            return (col[0], col[1], col[2], col.count > 3 ? col[3] : "")
+        }
+    }
+
+    /// Catalog names for a notice, falling back to ids the meta predates.
+    private func subjectNames(_ rows: [(id: String, kind: String, action: String, name: String)]) -> [String] {
+        rows.map { $0.name.isEmpty ? $0.id : $0.name }
+    }
+
+    /// Get More catalog rows: kind, id, name, version, bytes, state.
+    func fetchCatalog(completion: @escaping ([[String]]) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let res = self.runDriveCtlSync(["--list", "all"], helper: "vpod-install-ctl")
+            let rows = res.message.split(separator: "\n")
+                .map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }
+                .filter { $0.count == 6 }
+            DispatchQueue.main.async { completion(rows) }
+        }
+    }
+
+    /// Download or mark one catalog item while the guest keeps running, then
+    /// apply it with the guest stopped and restart. A failed download leaves
+    /// the guest alone. `subjects` carries the catalog names for the notice.
+    func changeCatalogItem(kind: String, id: String, remove: Bool, subjects: [String]? = nil,
+                           completion: @escaping (HelperResult) -> Void) {
+        let noticeKind = RestartNoticeKind(catalogKind: kind, remove: remove)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let res = self.runDriveCtlSync([remove ? "--remove" : "--stage", kind, id], helper: "vpod-install-ctl")
             DispatchQueue.main.async {
-                self.start()
+                if res.ok {
+                    self.applyStagedAndRestart(kind: noticeKind, subjects: subjects, completion: completion)
+                } else { completion(res) }
             }
         }
     }
@@ -673,6 +1239,77 @@ final class RunnerBridge {
 
     func sendRaw(_ str: String) {
         for b in str.utf8 { send(b) }
+    }
+
+    /// The track path the runner wrote for its last FRAMEOUT_EVENT_TRACK.
+    private static func readNowPlayingPath(_ tmp: String) -> String {
+        guard let text = try? String(contentsOfFile: tmp + "nowplaying", encoding: .utf8) else { return "" }
+        return text.split(separator: "\n", maxSplits: 1).first.map(String.init)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    /// Drive the guest's volume from the host slider (0...1). The runner sends
+    /// the Mikey inline-remote volume keys (V/N) and the guest's own reported
+    /// level closes the loop, so the slider never runs ahead of the guest.
+    func setGuestVolume(percent: Double) {
+        volumeTargetPercent = max(0, min(1, percent))
+        volumeStallTicks = 0
+        volumeLastStepCb = guestVolumeCb
+        startVolumeTimer()
+        stepGuestVolume()
+    }
+
+    private func startVolumeTimer() {
+        guard volumeTimer == nil else { return }
+        let t = DispatchSource.makeTimerSource(queue: .main)
+        t.schedule(deadline: .now() + 0.04, repeating: 0.04)
+        t.setEventHandler { [weak self] in self?.stepGuestVolume() }
+        t.resume()
+        volumeTimer = t
+    }
+
+    private func stopVolumeTimer() {
+        volumeTimer?.cancel()
+        volumeTimer = nil
+    }
+
+    /// One closed-loop step: press the Mikey volume key the guest's reported
+    /// level calls for, at most one press per 40 ms. Stops at the target or
+    /// when the guest stops responding (its volume limit caps the level).
+    private func stepGuestVolume() {
+        guard let target = volumeTargetPercent else { stopVolumeTimer(); return }
+        guard isRunning, !isHoldOn else { return }
+        if guestVolumeCb != volumeLastStepCb {
+            volumeLastStepCb = guestVolumeCb
+            volumeStallTicks = 0
+        }
+        let step = GuestVolume.step(fromCb: guestVolumeCb, toPercent: target)
+        switch step {
+        case .none:
+            stopVolumeTimer()
+        case .up, .down:
+            if volumeStallTicks >= 15 { stopVolumeTimer(); return }
+            volumeStallTicks += 1
+            sendRaw(step == .up ? "Vv" : "Nn")
+        }
+    }
+
+    /// A transport command from Now Playing / media keys. Active app: Click
+    /// Wheel buttons; background: the Mikey inline-remote signal for
+    /// play/pause. Routing table: docs/MEDIA-INTEGRATION.md.
+    @discardableResult
+    func handleMediaCommand(_ command: MediaCommand, active: Bool) -> Bool {
+        guard isRunning, !isHoldOn else { return false }
+        switch MediaKeys.action(for: command, active: active, playing: guestPlaying) {
+        case .none:
+            return true
+        case .raw(let bytes):
+            sendRaw(bytes)
+            return true
+        case .press(let bytes, let delay):
+            press(bytes, releaseDelay: delay)
+            return true
+        }
     }
 
     /// Move the iPod hold switch. The runner blocks guest keys and wheel input
@@ -754,6 +1391,10 @@ final class RunnerBridge {
 
     func stop() {
         stopPoweroffWatcher()
+        stopDriveWatcher()
+        battery.detach()
+        microphone?.stop()
+        microphone = nil
         lock.lock()
         sessionToken &+= 1
         let proc = process
@@ -765,15 +1406,19 @@ final class RunnerBridge {
         lock.unlock()
 
         isRunning = false
+        stopVolumeTimer()
+        volumeTargetPercent = nil
+        guestPlaying = false
         audio.flush()
-        try? lh?.close()
-
+        // Callers edit the drive or quit right after this, so wait until the
+        // runner has written its disk back. Three seconds bounds a hung guest.
         if let proc, proc.isRunning {
             proc.terminate()
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) {
-                if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
-            }
+            let deadline = Date().addingTimeInterval(3)
+            while proc.isRunning && Date() < deadline { usleep(10_000) }
+            if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
         }
+        try? lh?.close()
     }
 
     /// Pause guest and mount vpod-drive.img in Finder via hdiutil.
@@ -802,28 +1447,64 @@ final class RunnerBridge {
     }
 
     /// Sync selected Mac Music / Videos / Photos folders into iTunesDB and resume.
-    func syncFolders(music: String?, videos: String?, photos: String?, completion: @escaping (HelperResult) -> Void) {
+    /// `files` carries an Add To Library pick: an explicit list of songs,
+    /// copied into iPod_Control/Music the iTunes way by the same helper.
+    func syncFolders(music: String?, videos: String?, photos: String?,
+                     files: [String]? = nil, completion: @escaping (HelperResult) -> Void) {
         let wasRunning = isRunning
+        if wasRunning {
+            onRestartNotice?(RestartNotice(kind: .librarySync, subjects: [], phase: .before))
+            restartNoticeState = .restarting
+            onStateChanged?()
+        }
         stop()
-        onStatus?("Syncing library to iTunesDB…")
+        onStatus?(files != nil ? "Adding to the library…" : "Syncing library to iTunesDB…")
         var args = ["sync", diskPath]
         if let m = music, !m.isEmpty { args += ["--music", m] }
         if let v = videos, !v.isEmpty { args += ["--videos", v] }
         if let p = photos, !p.isEmpty { args += ["--photos", p] }
+        var pickedList: String?
+        if let files, !files.isEmpty {
+            let list = dataDir + "/add-to-library.txt"
+            try? files.joined(separator: "\n").write(toFile: list, atomically: true, encoding: .utf8)
+            args += ["--filelist", list]
+            pickedList = list
+        }
         runDriveCtl(args) { [weak self] res in
             guard let self else { return }
+            if let pickedList { try? FileManager.default.removeItem(atPath: pickedList) }
             completion(res)
             if wasRunning && !self.isDriveMounted {
                 self.start()
-            } else {
-                self.onStateChanged?()
+                if res.ok {
+                    self.restartNoticeState = .running
+                    self.onRestartNotice?(RestartNotice(kind: .librarySync, subjects: [], phase: .done))
+                }
+            } else if !wasRunning {
+                self.restartNoticeState = .idle
             }
+            self.onStateChanged?()
         }
     }
 
+    /// Add To Library (Drive popover + Device menu): the user picks songs or
+    /// folders; the same flow stops the guest, copies the files into
+    /// iPod_Control/Music the iTunes way, rebuilds the signed iTunesDB and
+    /// brings the guest back under the library-sync notice.
+    func addToLibrary(_ paths: [String], completion: @escaping (HelperResult) -> Void) {
+        syncFolders(music: nil, videos: nil, photos: nil, files: paths, completion: completion)
+    }
+
     /// Trigger RepriseOS or Rockbox update from the GUI and resume cleanly.
-    func updateFirmware(target: String, completion: @escaping (HelperResult) -> Void) {
+    /// `label` is the user-facing name for the notice ("RepriseOS", "Rockbox").
+    func updateFirmware(target: String, label: String? = nil, completion: @escaping (HelperResult) -> Void) {
+        let display = label ?? target
         let wasRunning = isRunning
+        if wasRunning {
+            onRestartNotice?(RestartNotice(kind: .firmwareUpdate, subjects: [display], phase: .before))
+            restartNoticeState = .restarting
+            onStateChanged?()
+        }
         stop()
         onStatus?("Updating \(target)…")
         runDriveCtl(["update", target, diskPath]) { [weak self] res in
@@ -831,9 +1512,14 @@ final class RunnerBridge {
             completion(res)
             if wasRunning && !self.isDriveMounted {
                 self.start()
-            } else {
-                self.onStateChanged?()
+                if res.ok {
+                    self.restartNoticeState = .running
+                    self.onRestartNotice?(RestartNotice(kind: .firmwareUpdate, subjects: [display], phase: .done))
+                }
+            } else if !wasRunning {
+                self.restartNoticeState = .idle
             }
+            self.onStateChanged?()
         }
     }
 }

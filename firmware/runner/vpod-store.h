@@ -1,16 +1,15 @@
 /* vpod-store.h: vPod's own storage inside a place the user chose.
  *
- * The user may pick any folder or a whole drive. vPod writes only inside one
- * folder it made there itself:
+ * The user may pick any folder or a whole drive. The folder itself is the
+ * iPod volume and vPod keeps its metadata in .vpod-store inside it:
  *
  *   <location>/.vpod-store/vpod-owned         says vPod made this folder
- *   <location>/.vpod-store/drive/             the iPod volume
  *   <location>/.vpod-store/library.manifest   podium-library's list of tracks
  *
- * Media elsewhere in <location> is only read. The guest sees it at the same
- * relative path. vdisk.c and podium-library.c share this file so that both
- * find the same files under the same names. Nothing here changes, moves or
- * removes a file outside .vpod-store. */
+ * Older installs that keep the volume in <location>/.vpod-store/drive are
+ * still accepted and stay readable/writable there. vdisk.c and
+ * podium-library.c share this file so that both find the same files under the
+ * same names. */
 #ifndef VPOD_STORE_H
 #define VPOD_STORE_H
 #include <dirent.h>
@@ -87,6 +86,21 @@ static inline int store_join(char *out, size_t n, const char *a, const char *b)
     return r < 0 || (size_t)r >= n ? -1 : 0;
 }
 
+/* 1 when both paths name the same folder, ignoring trailing separators. */
+static inline int store_same_path(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    size_t la = strlen(a), lb = strlen(b);
+    while (la > 1 && store_sep(a[la - 1])) la--;
+    while (lb > 1 && store_sep(b[lb - 1])) lb--;
+    if (la != lb) return 0;
+#ifdef _WIN32
+    return strncasecmp(a, b, la) == 0;
+#else
+    return memcmp(a, b, la) == 0;
+#endif
+}
+
 #ifndef _WIN32
 /* 1 when the tree below dir has no symlink component. */
 static inline int store_tree_clean(const char *dir, int depth) {
@@ -124,17 +138,18 @@ static inline int store_owned(const char *store)
 }
 
 /* Find or make the store in `location` and put the path of its drive in
- * `drive`. Makes only .vpod-store and what is in it. Returns 0, or -1 with
- * errno: EEXIST when something vPod did not make has that name. */
+ * `drive`. New stores use `location` itself as the drive; old stores that
+ * already have .vpod-store/drive keep using it. Makes only .vpod-store and
+ * what is in it. Returns 0, or -1 with errno: EEXIST when something vPod did
+ * not make has that name. */
 static inline int store_claim(const char *location, char *drive, size_t n)
 {
-    char store[STORE_PATH], mark[STORE_PATH];
+    char store[STORE_PATH], mark[STORE_PATH], legacy[STORE_PATH];
     struct stat st;
     if (stat(location, &st)) return -1;
     if (!S_ISDIR(st.st_mode)) { errno = ENOTDIR; return -1; }
     if (store_join(store, sizeof store, location, STORE_DIR) ||
-        store_join(mark, sizeof mark, store, STORE_MARK) ||
-        store_join(drive, n, store, STORE_DRIVE)) { errno = ENAMETOOLONG; return -1; }
+        store_join(mark, sizeof mark, store, STORE_MARK)) { errno = ENAMETOOLONG; return -1; }
     if (store_mkdir(store) == 0) {
         int fd = open(mark, O_WRONLY | O_CREAT | O_EXCL, 0644);
         int ok = fd >= 0 && (long)write(fd, STORE_MAGIC "\n", sizeof STORE_MAGIC) == (long)sizeof STORE_MAGIC;
@@ -152,11 +167,21 @@ static inline int store_claim(const char *location, char *drive, size_t n)
         errno = EEXIST;
         return -1;
     }
-    if (store_mkdir(drive) && errno != EEXIST) return -1;
-    if (!store_is_dir(drive)) { errno = EEXIST; return -1; }
+    /* Backward compatibility: an install that already made its drive beside
+     * the store keeps it instead of moving files. */
+    if (!store_join(legacy, sizeof legacy, store, STORE_DRIVE) && store_is_dir(legacy)) {
+        if (strlen(legacy) >= n) { errno = ENAMETOOLONG; return -1; }
+        strcpy(drive, legacy);
 #ifndef _WIN32
-    if (!store_tree_clean(drive, 16)) { errno = EEXIST; return -1; }
+        if (!store_tree_clean(drive, 16)) { errno = EEXIST; return -1; }
 #endif
+        return 0;
+    }
+    size_t ll = strlen(location);
+    while (ll > 1 && store_sep(location[ll - 1])) ll--;
+    if (ll >= n) { errno = ENAMETOOLONG; return -1; }
+    memcpy(drive, location, ll);
+    drive[ll] = 0;
     return 0;
 }
 
@@ -168,24 +193,41 @@ static inline int store_location(const char *drive, char *location, size_t n)
     static const char tail[] = STORE_DIR "/" STORE_DRIVE;
     size_t len = drive ? strlen(drive) : 0, tl = sizeof tail - 1;
     while (len > 1 && store_sep(drive[len - 1])) len--;
-    if (len < tl) return 0;
-    const char *t = drive + len - tl;
-    for (size_t i = 0; i < tl; i++)
-        if (tail[i] == '/' ? !store_sep(t[i]) : strncasecmp(t + i, tail + i, 1)) return 0;
-    if (t > drive && !store_sep(t[-1])) return 0;
-    size_t keep = (size_t)(t - drive);
-    char store[STORE_PATH], real[STORE_PATH];
-    size_t sl = len - (sizeof STORE_DRIVE);
-    if (sl >= sizeof store || len >= sizeof real || keep + 2 > n) return -1;
-    memcpy(store, drive, sl); store[sl] = 0;
+    if (!len) return 0;
+    char real[STORE_PATH];
+    if (len >= sizeof real) return -1;
     memcpy(real, drive, len); real[len] = 0;
-    if (!store_owned(store) || !store_is_dir(real)) return -1;
-    if (!keep) { strcpy(location, "."); return 1; }
-    /* "/" and "C:/" keep their separator. */
-    if (keep > 1 && drive[keep - 2] != ':') keep--;
-    memcpy(location, drive, keep);
-    location[keep] = 0;
-    return 1;
+    if (len >= tl) {
+        const char *t = drive + len - tl;
+        int match = 1;
+        for (size_t i = 0; i < tl && match; i++)
+            if (tail[i] == '/' ? !store_sep(t[i]) : strncasecmp(t + i, tail + i, 1)) match = 0;
+        if (match && (t == drive || store_sep(t[-1]))) {
+            size_t keep = (size_t)(t - drive);
+            char store[STORE_PATH];
+            size_t sl = len - (sizeof STORE_DRIVE);
+            if (sl >= sizeof store || keep + 2 > n) return -1;
+            memcpy(store, drive, sl); store[sl] = 0;
+            if (!store_owned(store) || !store_is_dir(real)) return -1;
+            if (!keep) { strcpy(location, "."); return 1; }
+            /* "/" and "C:/" keep their separator. */
+            if (keep > 1 && drive[keep - 2] != ':') keep--;
+            memcpy(location, drive, keep);
+            location[keep] = 0;
+            return 1;
+        }
+    }
+    /* Root layout: the chosen folder itself has a marked .vpod-store. */
+    char store[STORE_PATH];
+    if (store_join(store, sizeof store, real, STORE_DIR)) return -1;
+    struct stat st;
+    if (store_lstat(store, &st) == 0) {
+        if (!store_owned(store) || !store_is_dir(real)) return -1;
+        if (len >= n) return -1;
+        strcpy(location, real);
+        return 1;
+    }
+    return 0;
 }
 
 /* 2 for an iTunesDB a computer wrote (version >= 0x30, longer header), 1 for
@@ -338,6 +380,9 @@ static inline int store_adopt_native(const char *location, const char *drive)
          loc_art[STORE_PATH], dst_art[STORE_PATH], store[STORE_PATH];
     static const char *const dev_files[] = { "SysInfo", "SysInfoExtended" };
     static const char *const it_files[] = { "iTunesPrefs", "Play Counts" };
+    /* The selected folder is the drive: its own library and identity are
+     * already where the guest sees them, so there is nothing to copy. */
+    if (store_same_path(location, drive)) return 0;
     if (!store_native_ipod(location)) return 0;
     if (store_join(loc_db, sizeof loc_db, location, "iPod_Control/iTunes/iTunesDB") ||
         store_join(dst_db, sizeof dst_db, drive, "iPod_Control/iTunes/iTunesDB") ||

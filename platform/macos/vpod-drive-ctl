@@ -15,11 +15,18 @@ Commands:
   info DISK                     Print JSON summary (tracks, videos, photos, state)
   mount DISK [--open]           Create/sync Finder DMG mirror & attach via hdiutil
   unmount DISK                  Detach Finder mirror, write changes back & re-index
-  sync DISK [--music D] [--videos D] [--photos D]
-                                Sync Mac folders into iTunesDB & Photo Database
+  sync DISK [--music D] [--videos D] [--photos D] [--filelist F]
+                                Sync Mac folders (or a picked list of files) into
+                                iTunesDB & Photo Database — Add To Library reuses
+                                --filelist to copy songs in the iTunes way
   beside DISK OUT_DIR           Build a --beside library pack for a running guest
   prepare-guest SYSTEM DISK     Prepare body + env for reprise|osos|rockbox|podbox|rockpod
+                                (Rockbox: fork identity, on-demand .rockbox, per-fork
+                                backups; a real iPod Classic is never written to)
   update TARGET DISK            Update reprise|rockbox|podbox|rockpod from upstream/backup
+  fresh DISK [--yes]            Start fresh: empty vPod's own drive files only —
+                                never a drive root or anything beside the store
+  rockbox-status DISK           Rockbox fork identity, folders, backups and real-iPod flag
 """
 from __future__ import annotations
 
@@ -134,21 +141,74 @@ def is_folder_mode(disk: Path) -> bool:
 STORE_MAGIC = "vpod-store 1"
 
 
-def ensure_store_layout(disk: Path) -> Path | None:
-    """For LOCATION/.vpod-store/drive, create or verify the marked store and
-    return LOCATION. vPod writes only inside .vpod-store; other files in
-    LOCATION stay read-only media. Return None for an ordinary folder."""
-    if disk.name != "drive" or disk.parent.name != ".vpod-store":
+def ensure_store_layout(disk: Path, create_root: bool = False) -> Path | None:
+    """For a chosen location, create or verify the marked .vpod-store and
+    return LOCATION. New stores use the selected folder itself as the drive;
+    old LOCATION/.vpod-store/drive installs keep their nested drive. Return
+    None for an ordinary folder such as the app-managed Drive."""
+    if disk.name == "drive" and disk.parent.name == ".vpod-store":
+        store, location = disk.parent, disk.parent.parent
+        for p in (location, store, disk):
+            if p.is_symlink():
+                raise RuntimeError(f"Refusing a linked drive path: {p}")
+        if not location.is_dir():
+            raise RuntimeError(f"The chosen location is not a folder: {location}")
+        mark = store / "vpod-owned"
+        if store.exists():
+            if not store.is_dir():
+                raise RuntimeError(f"{store} is not a folder; choose another location")
+            try:
+                first = mark.read_text(encoding="utf-8").splitlines()[0]
+            except (OSError, IndexError):
+                first = ""
+            if mark.is_symlink() or first != STORE_MAGIC:
+                raise RuntimeError(f"{store} was not made by vPod; choose another location")
+        else:
+            plib = BUILD_DIR / "podium-library"
+            if plib.is_file():
+                run([str(plib), "--store", str(location)], check=True)
+            else:
+                store.mkdir()
+                fd = os.open(str(mark), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                try:
+                    os.write(fd, (STORE_MAGIC + "\n").encode())
+                finally:
+                    os.close(fd)
+        if disk.exists() and not disk.is_dir():
+            raise RuntimeError(f"{disk} is not a folder")
+        disk.mkdir(exist_ok=True)
+        # The FAT drive lives in vPod's own folder and never needs symlinks.
+        # Refuse one anywhere inside it so sync/DB writes cannot escape.
+        for root, dirs, files in os.walk(disk):
+            for name in dirs + files:
+                if (Path(root) / name).is_symlink():
+                    raise RuntimeError(f"Refusing a symlink inside the drive: {Path(root) / name}")
+        return location
+    if disk.is_symlink():
+        raise RuntimeError(f"Refusing a linked drive path: {disk}")
+    app_drive = (DATA_DIR / "Drive").resolve()
+    try:
+        is_app = disk.resolve() == app_drive
+    except OSError:
+        is_app = False
+    if not create_root and not (disk / ".vpod-store" / "vpod-owned").is_file():
         return None
-    store, location = disk.parent, disk.parent.parent
-    for p in (location, store, disk):
-        if p.is_symlink():
-            raise RuntimeError(f"Refusing a linked drive path: {p}")
-    if not location.is_dir():
-        raise RuntimeError(f"The chosen location is not a folder: {location}")
+    if is_app and not (disk / ".vpod-store" / "vpod-owned").is_file():
+        return None
+    if not disk.is_dir():
+        if disk.exists():
+            raise RuntimeError(f"The chosen location is not a folder: {disk}")
+        disk.mkdir(parents=True, exist_ok=True)
+    store = disk / ".vpod-store"
     mark = store / "vpod-owned"
+    claimed_now = not store.exists()
+    if claimed_now:
+        for root, dirs, files in os.walk(disk):
+            for name in dirs + files:
+                if (Path(root) / name).is_symlink():
+                    raise RuntimeError(f"Refusing a symlink inside the drive: {Path(root) / name}")
     if store.exists():
-        if not store.is_dir():
+        if store.is_symlink() or not store.is_dir():
             raise RuntimeError(f"{store} is not a folder; choose another location")
         try:
             first = mark.read_text(encoding="utf-8").splitlines()[0]
@@ -159,7 +219,7 @@ def ensure_store_layout(disk: Path) -> Path | None:
     else:
         plib = BUILD_DIR / "podium-library"
         if plib.is_file():
-            run([str(plib), "--store", str(location)], check=True)
+            run([str(plib), "--store", str(disk)], check=True)
         else:
             store.mkdir()
             fd = os.open(str(mark), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
@@ -167,16 +227,12 @@ def ensure_store_layout(disk: Path) -> Path | None:
                 os.write(fd, (STORE_MAGIC + "\n").encode())
             finally:
                 os.close(fd)
-    if disk.exists() and not disk.is_dir():
-        raise RuntimeError(f"{disk} is not a folder")
-    disk.mkdir(exist_ok=True)
-    # The FAT drive lives in vPod's own folder and never needs symlinks.
-    # Refuse one anywhere inside it so sync/DB writes cannot escape.
-    for root, dirs, files in os.walk(disk):
-        for name in dirs + files:
-            if (Path(root) / name).is_symlink():
-                raise RuntimeError(f"Refusing a symlink inside the drive: {Path(root) / name}")
-    return location
+    return disk
+
+
+def drive_state_dir(disk: Path) -> Path:
+    """vPod's own state folder: inside .vpod-store for root stores, .vpod otherwise."""
+    return disk / ".vpod-store" / "state" if store_location_of(disk) == disk else disk / ".vpod"
 
 
 def export_image_to_folder(image: Path, folder: Path) -> bool:
@@ -226,9 +282,9 @@ def folder_ensure_dirs(folder: Path) -> None:
         (folder / rel).mkdir(parents=True, exist_ok=True)
 
 
-def folder_init(disk: Path) -> dict:
+def folder_init(disk: Path, as_store: bool = False) -> dict:
     folder = disk
-    location = ensure_store_layout(folder)
+    location = ensure_store_layout(folder, create_root=as_store)
     folder.mkdir(parents=True, exist_ok=True)
     marker = folder / ".vpod-folder-drive"
     created = not marker.exists()
@@ -300,8 +356,8 @@ def folder_index(folder: Path, force: bool = False) -> None:
     unchanged library costs one directory walk, and a database from iTunes,
     Finder or another tool, or one with tracks elsewhere on the drive, is kept
     along with the files waiting in Import. Call with the guest stopped."""
-    state = folder / ".vpod"
-    state.mkdir(exist_ok=True)
+    state = drive_state_dir(folder)
+    state.mkdir(parents=True, exist_ok=True)
     db = folder / "iPod_Control/iTunes/iTunesDB"
     native = db.is_file() and db_is_native(db)
     if not force and db.is_file():
@@ -317,7 +373,10 @@ def folder_index(folder: Path, force: bool = False) -> None:
     cmd = [str(podium_library_bin()), "--guid", guid, "--ingest", str(folder / "Import")]
     if force:
         cmd.append("--force")
-    cmd += [str(folder), str(state / f"library-{guid}"), str(folder / "iPod_Control/Music")]
+    # A root store is the whole selected folder, so walk it (podium-library
+    # skips game sounds, voice memos and non-Music iPod_Control data).
+    roots = [str(folder)] if store_location_of(folder) == folder else [str(folder / "iPod_Control/Music")]
+    cmd += [str(folder), str(state / f"library-{guid}")] + roots
     res = run(cmd, check=False)
     if res.returncode != 0:
         raise RuntimeError(f"podium-library failed: {res.stderr.strip() or res.stdout.strip()}")
@@ -394,8 +453,7 @@ def folder_info(disk: Path) -> dict:
         return {"exists": False, "disk": str(folder), "mode": "folder"}
     usage = shutil.disk_usage(folder)
     music = folder / "iPod_Control/Music"
-    location = (folder.parent.parent if folder.name == "drive" and folder.parent.name == ".vpod-store"
-                else None)
+    location = store_location_of(folder)
     manifest = location / ".vpod-store/library.manifest" if location is not None else None
     tracks = videos = photos = 0
     if manifest is not None and manifest.is_file():
@@ -403,7 +461,7 @@ def folder_info(disk: Path) -> dict:
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
-            ext = Path(line).suffix.lower()
+            ext = Path(line.split("\t", 1)[0]).suffix.lower()
             if ext in AUDIO_EXTS:
                 tracks += 1
             elif ext in VIDEO_EXTS:
@@ -423,9 +481,11 @@ def folder_info(disk: Path) -> dict:
                 mounted = st["mountpoint"]
         except Exception:
             pass
+    rk = rockbox_status(folder)
     return {
         "exists": True, "disk": str(folder), "mode": "folder",
         **({"store": True, "location": str(location)} if location is not None else {}),
+        "real_ipod": rk["real_ipod"], "rockbox": rk,
         "size_mb": round(usage.total / (1024 * 1024), 1),
         "volume_mb": round(usage.total / (1024 * 1024), 1),
         "free_mb": round(usage.free / (1024 * 1024), 1),
@@ -540,7 +600,7 @@ def ensure_reprise_runtime(disk: Path) -> None:
         exts, removed = rep_dir / "Extensions", rep_dir / "Extensions.removed"
         (rep_dir / "Firmware").mkdir(parents=True, exist_ok=True)
         exts.mkdir(parents=True, exist_ok=True)
-        state_file = disk / ".vpod/seeded.json"
+        state_file = drive_state_dir(disk) / "seeded.json"
         try:
             seeded = json.loads(state_file.read_text())
         except (OSError, ValueError):
@@ -551,7 +611,7 @@ def ensure_reprise_runtime(disk: Path) -> None:
             have = hashlib.sha256(on_drive.read_bytes()).hexdigest() if on_drive.is_file() else None
             if have != want:
                 if have and have != seeded.get("reprise.bin"):
-                    set_aside(on_drive, disk / ".vpod/backup")
+                    set_aside(on_drive, drive_state_dir(disk) / "backup")
                 shutil.copy2(body, on_drive)
             seeded["reprise.bin"] = want
         for ext in EXCLUDED_EXTENSIONS:
@@ -594,19 +654,19 @@ def ensure_reprise_runtime(disk: Path) -> None:
         fat_install_file(base, rvx, f"Reprise/Extensions/{rvx.name}")
 
 
-def cmd_init(disk: Path) -> dict:
+def cmd_init(disk: Path, as_store: bool = False) -> dict:
     """Initialize persistent vpod-drive.img if missing, seed Preferences & Mac caps."""
     lock = drive_lock(disk)
     try:
-        return _cmd_init_locked(disk)
+        return _cmd_init_locked(disk, as_store=as_store)
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
 
 
-def _cmd_init_locked(disk: Path) -> dict:
+def _cmd_init_locked(disk: Path, as_store: bool = False) -> dict:
     if is_folder_mode(disk):
-        return folder_init(disk)
+        return folder_init(disk, as_store=as_store)
     disk.parent.mkdir(parents=True, exist_ok=True)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     created = False
@@ -681,6 +741,7 @@ def cmd_info(disk: Path) -> dict:
         "photos": photos,
         "extensions": len(exts),
         "mounted": mounted,
+        "rockbox": rockbox_status(disk),
         "capabilities": {
             "display": True,
             "click_wheel": True,
@@ -976,32 +1037,840 @@ def store_build() -> bool:
     return os.environ.get("VPOD_STORE_BUILD") == "1"
 
 
-def locate_rockbox_zip(system: str) -> Path:
-    """Find cached Rockbox/PodBox/RockPod zip across workspace or fetch it."""
-    names = {
-        "rockbox": ("rockbox-6g", "rockbox-ipod6g-4.0.zip"),
-        "podbox": ("podbox", "podbox-rockbox-ipod6g.zip"),
-        "rockpod": ("rockpod", "rockpod-rockbox-ipod6g.zip"),
-    }
-    key, fname = names[system]
-    if store_build():
-        raise RuntimeError("Online Rockbox downloads are off in a store build. "
-                           "Install a local firmware ZIP from the Developer Menu.")
-    candidates = [
+# ---------------------------------------------------------------------------
+# Rockbox fork folders: fork identity, per-fork backups, on-demand establish
+# ---------------------------------------------------------------------------
+# One folder per build on the drive: /.rockbox for the stock build (or a
+# generic/custom fork) and /.rockbox-<id> for each known fork. The shared runner
+# shows the selected fork's folder as /.rockbox to the guest (ROCKBOX_ROOT,
+# firmware/runner/rb_root.c), so switching forks never copies a folder. Each
+# fork's folder is backed up (copied) into vPod's data folder at
+# DATA_DIR/rockbox/<fork>/.rockbox so settings survive a swapped or missing
+# drive folder; a missing folder is restored from its backup or installed from
+# the cached template on demand. See docs/ROCKBOX-FORKS.md.
+
+ROCKBOX_SYSTEMS = ("rockbox", "podbox", "rockpod")
+ROCKBOX_FOLDERS = {"rockbox": ".rockbox", "podbox": ".rockbox-podbox", "rockpod": ".rockbox-rockpod"}
+ROCKBOX_LABELS = {"rockbox": "Rockbox 6G", "podbox": "PodBox", "rockpod": "RockPod"}
+ROCKBOX_FORK_LABELS = {"rockbox": "Rockbox", "podbox": "PodBox", "rockpod": "RockPod", "generic": "Rockbox"}
+ROCKBOX_BACKUP_ROOT = DATA_DIR / "rockbox"
+ROCKBOX_ZIPS = {
+    "rockbox": "rockbox-ipod6g-4.0.zip",
+    "podbox": "podbox-rockbox-ipod6g.zip",
+    "rockpod": "rockpod-rockbox-ipod6g.zip",
+}
+ROCKBOX_KEYS = {"rockbox": "rockbox-6g", "podbox": "podbox", "rockpod": "rockpod"}
+
+
+def rockbox_zip_candidates(system: str) -> list[Path]:
+    fname = ROCKBOX_ZIPS[system]
+    return [
         ROOT / "firmware" / ".cache" / "ci-inputs" / fname,
         ROOT.parent / "vpod-linux" / "firmware" / ".cache" / "ci-inputs" / fname,
         DATA_DIR / "firmware" / ".cache" / "ci-inputs" / fname,
         DATA_DIR / "fw-cache" / fname,
     ]
-    for c in candidates:
+
+
+def cached_rockbox_zip(system: str) -> Path | None:
+    for c in rockbox_zip_candidates(system):
         if c.is_file():
             return c
+    return None
+
+
+def locate_rockbox_zip(system: str) -> Path:
+    """Find cached Rockbox/PodBox/RockPod zip across workspace or fetch it."""
+    if store_build():
+        raise RuntimeError("Online Rockbox downloads are off in a store build. "
+                           "Install a local firmware ZIP from the Developer Menu.")
+    cached = cached_rockbox_zip(system)
+    if cached is not None:
+        return cached
     # Fetch into the writable host data directory: an installed .app bundle is read-only.
-    run([sys.executable, str(ROOT / "tools" / "latest-inputs"), "--root", str(DATA_DIR), "fetch", key], check=True)
+    fname = ROCKBOX_ZIPS[system]
+    run([sys.executable, str(ROOT / "tools" / "latest-inputs"), "--root", str(DATA_DIR),
+         "fetch", ROCKBOX_KEYS[system]], check=True)
     fetched = DATA_DIR / "firmware" / ".cache" / "ci-inputs" / fname
     if not fetched.is_file():
         raise RuntimeError(f"{fname} was not fetched into {fetched.parent}")
     return fetched
+
+
+def _read_rockbox_version(folder: Path) -> str:
+    try:
+        for line in (folder / "rockbox-info.txt").read_text(errors="replace").splitlines():
+            if line.lower().startswith("version:"):
+                return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _rockbox_binary_names_podbox(folder: Path) -> bool:
+    try:
+        with (folder / "rockbox.ipod").open("rb") as fh:
+            return b"PodBox" in fh.read(4 * 1024 * 1024)
+    except OSError:
+        return False
+
+
+def classify_rockbox(version: str, markers: set[str], podbox_binary: bool) -> tuple[str, str]:
+    """(fork, evidence) from the build's own version string, marker files and
+    binary. Known forks are podbox and rockpod; stock and any unrecognised
+    build fall back to fork 'rockbox' (the generic Rockbox variant)."""
+    if podbox_binary:
+        return "podbox", "rockbox.ipod names PodBox"
+    if "scrim" in markers or "iclassic_square" in markers or "default-config" in markers:
+        return "podbox", "PodBox default-config/themes marker"
+    if "Themify_2" in markers or "h264_poc" in markers:
+        return "rockpod", "RockPod Themify_2/h264_poc marker"
+    if version.startswith("4."):
+        return "rockbox", f"rockbox-info.txt Version: {version}"
+    if version:
+        return "rockbox", f"generic Rockbox (Version: {version})"
+    return "rockbox", "generic Rockbox (no rockbox-info.txt)"
+
+
+def rockbox_fingerprint(folder: Path) -> dict:
+    """Which Rockbox build a .rockbox folder holds, from its own files."""
+    out = {"present": False, "has_binary": False, "fork": "rockbox",
+           "label": ROCKBOX_FORK_LABELS["rockbox"], "version": "", "evidence": ""}
+    if not folder.is_dir():
+        return out
+    out["present"] = True
+    out["has_binary"] = (folder / "rockbox.ipod").is_file()
+    version = _read_rockbox_version(folder)
+    markers: set[str] = set()
+    if (folder / "default-config.cfg").is_file():
+        markers.add("default-config")
+    themes = folder / "themes"
+    if (themes / "scrim.cfg").is_file():
+        markers.add("scrim")
+    if (themes / "iclassic_square.cfg").is_file():
+        markers.add("iclassic_square")
+    if (themes / "Themify_2.cfg").is_file():
+        markers.add("Themify_2")
+    if (folder / "rocks" / "h264_poc.rock").is_file():
+        markers.add("h264_poc")
+    fork, evidence = classify_rockbox(
+        version, markers, _rockbox_binary_names_podbox(folder) if out["has_binary"] else False)
+    out.update({"fork": fork, "label": ROCKBOX_FORK_LABELS.get(fork, "Rockbox"),
+                "version": version, "evidence": evidence})
+    return out
+
+
+def rockbox_fingerprint_fat(base: str, fat_root: str) -> dict:
+    """rockbox_fingerprint for a folder inside a FAT32 image (legacy image mode)."""
+    out = {"present": False, "has_binary": False, "fork": "rockbox",
+           "label": ROCKBOX_FORK_LABELS["rockbox"], "version": "", "evidence": ""}
+    if run(["mdir", "-i", base, f"::{fat_root}/rockbox.ipod"], check=False).returncode != 0:
+        return out
+    out["present"] = True
+    out["has_binary"] = True
+    version = ""
+    r = run(["mtype", "-i", base, f"::{fat_root}/rockbox-info.txt"], check=False)
+    if r.returncode == 0:
+        for line in r.stdout.splitlines():
+            if line.lower().startswith("version:"):
+                version = line.split(":", 1)[1].strip()
+                break
+    markers: set[str] = set()
+    if run(["mdir", "-i", base, f"::{fat_root}/default-config.cfg"], check=False).returncode == 0:
+        markers.add("default-config")
+    t = run(["mdir", "-b", "-i", base, f"::{fat_root}/themes"], check=False)
+    if t.returncode == 0:
+        names = {Path(l.strip()).name.lower() for l in t.stdout.splitlines() if l.strip()}
+        if "scrim.cfg" in names:
+            markers.add("scrim")
+        if "iclassic_square.cfg" in names:
+            markers.add("iclassic_square")
+        if "themify_2.cfg" in names:
+            markers.add("Themify_2")
+    if run(["mdir", "-i", base, f"::{fat_root}/rocks/h264_poc.rock"], check=False).returncode == 0:
+        markers.add("h264_poc")
+    fork, evidence = classify_rockbox(version, markers, False)
+    out.update({"fork": fork, "label": ROCKBOX_FORK_LABELS.get(fork, "Rockbox"),
+                "version": version, "evidence": evidence})
+    return out
+
+
+def store_location_of(disk: Path) -> Path | None:
+    """When disk is the drive of a marked vPod store, return its location.
+    New stores use the selected folder itself; old stores use
+    LOCATION/.vpod-store/drive."""
+    if disk.name == "drive" and disk.parent.name == ".vpod-store":
+        mark = disk.parent / "vpod-owned"
+        try:
+            if mark.is_file() and mark.read_text(encoding="utf-8").splitlines()[0].strip() == STORE_MAGIC:
+                return disk.parent.parent
+        except (OSError, IndexError):
+            pass
+        return None
+    mark = disk / ".vpod-store" / "vpod-owned"
+    try:
+        if (disk.is_dir() and mark.is_file() and not mark.is_symlink() and
+                mark.read_text(encoding="utf-8").splitlines()[0].strip() == STORE_MAGIC):
+            return disk
+    except (OSError, IndexError):
+        pass
+    return None
+
+
+def ipod_identity(path: Path) -> dict:
+    """iPod Classic identity markers at the root of a drive or chosen location."""
+    out = {"ipod": False, "guid": ""}
+    dev = path / "iPod_Control" / "Device"
+    for name in ("SysInfo", "SysInfoExtended"):
+        f = dev / name
+        try:
+            if f.is_file() and f.stat().st_size > 0:
+                out["ipod"] = True
+                m = re.search(r"(?:FireWireGUID|FirewireGuid)[^0-9A-Fa-f]*(?:0x)?([0-9A-Fa-f]{16})",
+                              f.read_text(errors="replace"))
+                if m:
+                    out["guid"] = m.group(1).upper()
+                break
+        except OSError:
+            pass
+    if not out["ipod"] and (path / "iPod_Control" / "Music").is_dir() and \
+            (path / "iPod_Control" / "iTunes" / "iTunesDB").is_file():
+        out["ipod"] = True
+    return out
+
+
+def real_ipod_kind(disk: Path) -> dict:
+    """Whether the vPod drive is an actual iPod Classic (never write to it).
+
+    A store drive (LOCATION/.vpod-store/drive) is an iPod when LOCATION itself is
+    an iPod volume (identity files at its root, or a mounted volume carrying an
+    iPod layout). A drive root holding iPod identity that vPod did not make
+    (.vpod-folder-drive absent) is an iPod volume too."""
+    out = {"real_ipod": False, "kind": "", "location": "", "guid": ""}
+    loc = store_location_of(disk)
+    if loc is not None:
+        ident = ipod_identity(loc)
+        if ident["ipod"] or (is_volume_root(loc) and ((loc / "iPod_Control").is_dir() or (loc / ".rockbox").is_dir())):
+            try:
+                root_store = loc.resolve() == disk.resolve()
+            except OSError:
+                root_store = loc == disk
+            out.update(real_ipod=True, kind="ipod-volume" if root_store else "ipod-store",
+                       location=str(loc), guid=ident["guid"])
+        return out
+    # Root store layout: the drive is the chosen location itself, with the
+    # marked .vpod-store beside its files. An iPod there is read-only too.
+    if (disk / ".vpod-store" / "vpod-owned").is_file():
+        ident = ipod_identity(disk)
+        if ident["ipod"]:
+            out.update(real_ipod=True, kind="ipod-volume", location=str(disk), guid=ident["guid"])
+        return out
+    if not disk.is_dir() or (disk / ".vpod-folder-drive").exists():
+        return out
+    try:
+        if disk.resolve() == (DATA_DIR / "Drive").resolve():
+            return out
+    except OSError:
+        pass
+    ident = ipod_identity(disk)
+    if ident["ipod"]:
+        out.update(real_ipod=True, kind="ipod-volume", location=str(disk), guid=ident["guid"])
+    return out
+
+
+def rockbox_backup_dir(fork: str) -> Path:
+    return ROCKBOX_BACKUP_ROOT / fork
+
+
+def tree_signature(root: Path) -> dict:
+    """{relative path: [size, mtime_ns]} for every regular file under root."""
+    sig: dict = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        for fn in sorted(filenames):
+            p = Path(dirpath) / fn
+            try:
+                st = p.lstat()
+            except OSError:
+                continue
+            if p.is_symlink() or not p.is_file():
+                continue
+            sig[str(p.relative_to(root))] = [st.st_size, st.st_mtime_ns]
+    return sig
+
+
+def copy_tree_all(src: Path, dst: Path) -> None:
+    """Copy every file of src into dst (creating dst), dotfiles included,
+    overwriting same-named files and keeping any other files already in dst."""
+    for dirpath, dirnames, filenames in os.walk(src):
+        out = dst / Path(dirpath).relative_to(src)
+        out.mkdir(parents=True, exist_ok=True)
+        for fn in filenames:
+            s = Path(dirpath) / fn
+            if s.is_file() and not s.is_symlink():
+                shutil.copy2(s, out / fn)
+
+
+def clone_tree(src: Path, dst: Path) -> None:
+    """Copy a .rockbox tree into dst (replacing it). On macOS APFS a same-volume
+    copy is a copy-on-write clone (cp -cR); otherwise a recursive copy. Used for
+    backups and backup restores only — folder swaps are renames."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + ".vpod-new")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    ok = False
+    if sys.platform == "darwin":
+        r = run(["cp", "-c", "-R", "-p", str(src), str(tmp)], check=False)
+        ok = r.returncode == 0 and tmp.is_dir()
+        if not ok and tmp.exists():
+            shutil.rmtree(tmp)
+    if not ok:
+        shutil.copytree(src, tmp, symlinks=False)
+    try:
+        if dst.exists():
+            shutil.rmtree(dst)
+        tmp.rename(dst)
+    except OSError:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+
+def rockbox_backup(fork: str, src: Path, origin: str, fp: dict) -> dict:
+    """Back up one fork's .rockbox folder into vPod's data folder (copy only).
+    The copy is skipped when the drive folder is unchanged since the last backup."""
+    if not src.is_dir():
+        return {"backed_up": False, "reason": "no folder"}
+    root = rockbox_backup_dir(fork)
+    dst = root / ".rockbox"
+    meta_path = root / "backup.json"
+    sig = tree_signature(src)
+    try:
+        old = json.loads(meta_path.read_text())
+    except (OSError, ValueError):
+        old = {}
+    if dst.is_dir() and old.get("source") == str(src) and old.get("files") == sig:
+        return {"backed_up": False, "unchanged": True, "fork": fork,
+                "path": str(dst), "files": len(sig)}
+    clone_tree(src, dst)
+    meta = {"fork": fork, "source": str(src), "origin": origin,
+            "version": fp.get("version", ""), "evidence": fp.get("evidence", ""),
+            "file_count": len(sig), "files": sig,
+            "backed_up_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    meta_path.write_text(json.dumps(meta))
+    return {"backed_up": True, "unchanged": False, "fork": fork,
+            "path": str(dst), "files": len(sig)}
+
+
+def rockbox_backup_exists(fork: str) -> bool:
+    return (rockbox_backup_dir(fork) / ".rockbox" / "rockbox.ipod").is_file()
+
+
+def rockbox_restore(fork: str, dst: Path) -> bool:
+    """Restore a fork's backup into dst (a copy of the backup; keeps the backup)."""
+    src = rockbox_backup_dir(fork) / ".rockbox"
+    if not (src / "rockbox.ipod").is_file():
+        return False
+    clone_tree(src, dst)
+    return True
+
+
+def stage_rockbox_body(fork: str, folder: Path) -> Path:
+    """Put the build's own rockbox.ipod where the runner loads it from."""
+    src = folder / "rockbox.ipod"
+    if not src.is_file():
+        raise RuntimeError(f"{folder}: no rockbox.ipod in the fork's .rockbox folder")
+    out_dir = DATA_DIR / "fw" / fork
+    out_dir.mkdir(parents=True, exist_ok=True)
+    body = out_dir / "rockbox.ipod"
+    if not body.is_file() or body.stat().st_size != src.stat().st_size or body.read_bytes() != src.read_bytes():
+        shutil.copy2(src, body)
+    return body
+
+
+def _extract_rockbox_zip(zpath: Path, td: Path) -> Path:
+    with zipfile.ZipFile(zpath, "r") as zf:
+        zf.extractall(td)
+    rb_dir = td / ".rockbox"
+    if not rb_dir.is_dir():
+        raise RuntimeError(f"{zpath}: archive has no .rockbox directory")
+    if not (rb_dir / "rockbox.ipod").is_file():
+        raise RuntimeError(f"{zpath}: missing .rockbox/rockbox.ipod")
+    return rb_dir
+
+
+def install_rockbox_folder(fork: str, folder: Path, zpath: Path) -> None:
+    """Install a fork's template into its folder on a folder drive. A fresh
+    folder is copied whole; an existing folder keeps the owner's settings and
+    only receives the template's files."""
+    with tempfile.TemporaryDirectory(prefix=f"vpod-rb-{fork}-") as td:
+        rb_dir = _extract_rockbox_zip(zpath, Path(td))
+        if folder.exists():
+            copy_tree_all(rb_dir, folder)
+        else:
+            clone_tree(rb_dir, folder)
+
+
+def _unique_path(disk: Path, name: str) -> Path:
+    p = disk / name
+    n = 2
+    while p.exists():
+        p = disk / f"{name}{n}"
+        n += 1
+    return p
+
+
+def _relocate(disk: Path, src: Path, dst: Path) -> Path:
+    """Move a .rockbox folder to another name on the same drive (rename — no copy).
+    A folder already at dst is kept under a .old name rather than replaced."""
+    if str(src) == str(dst):
+        return src
+    if dst.exists():
+        os.rename(dst, _unique_path(disk, dst.name + ".old"))
+    os.rename(src, dst)
+    return dst
+
+
+def _stock_source_available() -> bool:
+    return rockbox_backup_exists("rockbox") or (not store_build() and cached_rockbox_zip("rockbox") is not None)
+
+
+def _stock_missing_error() -> RuntimeError:
+    if store_build():
+        return RuntimeError("Online Rockbox downloads are off in a store build. "
+                            "Install a local firmware ZIP from the Developer Menu.")
+    return RuntimeError(
+        "Rockbox 6G is not on this drive and no cached copy is available. "
+        "Connect to the internet once, or install a Rockbox ZIP from Settings → Developer.")
+
+
+def _ensure_stock_folder(disk: Path) -> bool:
+    """Make sure the drive's /.rockbox holds a bootable build. Restores the
+    backup first, then installs the stock template; keeps any user files already
+    in a partial folder. Returns False when no source is available."""
+    vis = disk / ".rockbox"
+    if (vis / "rockbox.ipod").is_file():
+        return True
+    if rockbox_backup_exists("rockbox"):
+        src = rockbox_backup_dir("rockbox") / ".rockbox"
+        if vis.is_dir():
+            copy_tree_all(src, vis)
+        else:
+            clone_tree(src, vis)
+        if (vis / "rockbox.ipod").is_file():
+            return True
+    z = None if store_build() else cached_rockbox_zip("rockbox")
+    if z is None and not store_build():
+        try:
+            z = locate_rockbox_zip("rockbox")
+        except Exception:
+            z = None
+    if z is not None:
+        install_rockbox_folder("rockbox", vis, z)
+    return (vis / "rockbox.ipod").is_file()
+
+
+def _boot_folder(disk: Path, fork: str, res: dict) -> tuple[Path, dict]:
+    """Pick the folder and ROCKBOX_ROOT for a fork already established on the drive."""
+    vis = disk / ".rockbox"
+    target = disk / ROCKBOX_FOLDERS[fork]
+    if fork == "rockbox":
+        res["use_visible"] = True
+        return vis, {}
+    if res.get("use_visible"):
+        return vis, {}
+    if (target / "rockbox.ipod").is_file() and (vis / "rockbox.ipod").is_file():
+        return target, {"ROCKBOX_ROOT": ROCKBOX_FOLDERS[fork]}
+    if (target / "rockbox.ipod").is_file():
+        # no stock .rockbox to hide: move the fork's folder to /.rockbox and boot it
+        moved = _relocate(disk, target, vis)
+        res.setdefault("moved", []).append((str(target), str(moved)))
+        res["use_visible"] = True
+        return moved, {}
+    if (vis / "rockbox.ipod").is_file():
+        res["use_visible"] = True
+        return vis, {}
+    raise RuntimeError(f"{ROCKBOX_LABELS.get(fork, fork)} has no .rockbox folder on this drive")
+
+
+def _ensure_drive_fork(disk: Path, fork: str) -> dict:
+    """Settle the selected fork's folder on a vPod-owned folder drive: move a
+    visible .rockbox that belongs to another fork under its own name (rename),
+    restore the fork's backup, else install its template; keep /.rockbox present
+    beside a fork folder because the runner's root mapping needs both."""
+    res: dict = {"moved": [], "restored": None, "installed": None, "backup": [], "use_visible": False}
+    vis = disk / ".rockbox"
+    target = disk / ROCKBOX_FOLDERS[fork]
+    vis_fp = rockbox_fingerprint(vis)
+    vis_fork = vis_fp["fork"] if vis_fp["has_binary"] else None
+
+    if fork == "rockbox":
+        if (vis / "rockbox.ipod").is_file() and vis_fork in ("rockbox", None):
+            res["use_visible"] = True
+        elif (vis / "rockbox.ipod").is_file() and vis_fork in ("podbox", "rockpod"):
+            other = disk / ROCKBOX_FOLDERS[vis_fork]
+            moved = _relocate(disk, vis, other)
+            res["moved"].append((str(vis), str(moved)))
+            res["backup"].append(rockbox_backup(vis_fork, moved, "drive", vis_fp))
+            if not _ensure_stock_folder(disk):
+                raise _stock_missing_error()
+            res["use_visible"] = True
+        else:
+            if not _ensure_stock_folder(disk):
+                raise _stock_missing_error()
+            res["use_visible"] = True
+        return res
+
+    if (target / "rockbox.ipod").is_file():
+        pass
+    elif vis_fork == fork and (vis / "rockbox.ipod").is_file():
+        if _stock_source_available():
+            moved = _relocate(disk, vis, target)
+            res["moved"].append((str(vis), str(moved)))
+            if not _ensure_stock_folder(disk):
+                os.rename(moved, vis)
+                res["moved"].pop()
+                res["use_visible"] = True
+        else:
+            # no stock copy to sit beside the fork folder: boot the visible one as is
+            res["use_visible"] = True
+    else:
+        if rockbox_restore(fork, target):
+            res["restored"] = fork
+        else:
+            z = locate_rockbox_zip(fork)
+            install_rockbox_folder(fork, target, z)
+            res["installed"] = fork
+        if not (target / "rockbox.ipod").is_file():
+            raise RuntimeError(f"{ROCKBOX_LABELS.get(fork, fork)} could not be installed on the drive")
+    if not res["use_visible"] and not (vis / "rockbox.ipod").is_file():
+        if not _ensure_stock_folder(disk):
+            moved = _relocate(disk, target, vis)
+            res["moved"].append((str(target), str(moved)))
+            res["use_visible"] = True
+    return res
+
+
+def _fat_has(base: str, fat_path: str) -> bool:
+    return run(["mdir", "-i", base, f"::{fat_path}"], check=False).returncode == 0
+
+
+def _fat_install_from_zip(fork: str, base: str, fat_root: str, zpath: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix=f"vpod-rb-{fork}-") as td:
+        rb_dir = _extract_rockbox_zip(zpath, Path(td))
+        copy_tree_into_fat(base, rb_dir, fat_root)
+
+
+def _fat_ensure_stock(base: str) -> bool:
+    if _fat_has(base, "/.rockbox/rockbox.ipod"):
+        return True
+    if rockbox_backup_exists("rockbox"):
+        copy_tree_into_fat(base, rockbox_backup_dir("rockbox") / ".rockbox", "/.rockbox")
+        if _fat_has(base, "/.rockbox/rockbox.ipod"):
+            return True
+    z = cached_rockbox_zip("rockbox")
+    if z is None and not store_build():
+        try:
+            z = locate_rockbox_zip("rockbox")
+        except Exception:
+            z = None
+    if z is not None:
+        _fat_install_from_zip("rockbox", base, "/.rockbox", z)
+    return _fat_has(base, "/.rockbox/rockbox.ipod")
+
+
+def _fat_body(base: str, fat_root: str) -> bytes:
+    raw = subprocess.run(["mtype", "-i", base, f"::{fat_root}/rockbox.ipod"], env=tool_env(),
+                         stdin=subprocess.DEVNULL, capture_output=True)
+    if raw.returncode != 0 or not raw.stdout:
+        raise RuntimeError(f"{fat_root}/rockbox.ipod could not be read from the drive")
+    return raw.stdout
+
+
+def _fat_backup(fork: str, base: str, fat_root: str, origin: str) -> dict:
+    """Copy one fork folder out of a FAT32 image into vPod's data folder."""
+    root = rockbox_backup_dir(fork)
+    dst = root / ".rockbox"
+    with tempfile.TemporaryDirectory(prefix=f"vpod-rb-bak-{fork}-") as td:
+        tmp = Path(td) / "rb"
+        extract_fat_subdir(base, fat_root, tmp)
+        if not (tmp / "rockbox.ipod").is_file():
+            return {"backed_up": False, "reason": "no folder"}
+        sig = tree_signature(tmp)
+        try:
+            old = json.loads((root / "backup.json").read_text())
+        except (OSError, ValueError):
+            old = {}
+        if dst.is_dir() and old.get("source") == f"image:{fat_root}" and old.get("files") == sig:
+            return {"backed_up": False, "unchanged": True, "fork": fork, "path": str(dst), "files": len(sig)}
+        clone_tree(tmp, dst)
+        fp = rockbox_fingerprint(dst)
+        (root / "backup.json").write_text(json.dumps({
+            "fork": fork, "source": f"image:{fat_root}", "origin": origin,
+            "version": fp.get("version", ""), "evidence": fp.get("evidence", ""),
+            "file_count": len(sig), "files": sig,
+            "backed_up_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
+        return {"backed_up": True, "unchanged": False, "fork": fork, "path": str(dst), "files": len(sig)}
+
+
+def _fat_move_visible_aside(base: str, other: str) -> bool:
+    """Copy an image's /.rockbox (another fork) to /.rockbox-<other> and clear
+    the visible folder so the stock template can take its place."""
+    other_root = "/" + ROCKBOX_FOLDERS[other]
+    if not _fat_has(base, f"{other_root}/rockbox.ipod"):
+        with tempfile.TemporaryDirectory(prefix="vpod-rb-mv-") as td:
+            tmp = Path(td) / "rb"
+            extract_fat_subdir(base, "/.rockbox", tmp)
+            if not (tmp / "rockbox.ipod").is_file():
+                return False
+            copy_tree_into_fat(base, tmp, other_root)
+    if not _fat_has(base, f"{other_root}/rockbox.ipod"):
+        return False
+    run(["mdeltree", "-i", base, "::/.rockbox"], check=False)
+    return not _fat_has(base, "/.rockbox/rockbox.ipod")
+
+
+def prepare_rockbox_image(disk: Path, system: str) -> dict:
+    """Prepare a Rockbox build on a legacy FAT32 image drive."""
+    requested = system if system in ROCKBOX_SYSTEMS else "rockbox"
+    base = mtools_base(disk)
+    result: dict = {"requested": requested, "real_ipod": False, "moved": [],
+                    "restored": None, "installed": None, "backup": [], "adopted": None}
+    if requested == "rockbox":
+        fp0 = rockbox_fingerprint_fat(base, "/.rockbox")
+        if fp0["has_binary"] and fp0["fork"] in ("podbox", "rockpod"):
+            result["backup"].append(_fat_backup(fp0["fork"], base, "/.rockbox", "image"))
+            if _fat_move_visible_aside(base, fp0["fork"]):
+                result["moved"].append(("/.rockbox", "/" + ROCKBOX_FOLDERS[fp0["fork"]]))
+        if not _fat_has(base, "/.rockbox/rockbox.ipod"):
+            if rockbox_backup_exists("rockbox"):
+                copy_tree_into_fat(base, rockbox_backup_dir("rockbox") / ".rockbox", "/.rockbox")
+                result["restored"] = "rockbox"
+            else:
+                _fat_install_from_zip("rockbox", base, "/.rockbox", locate_rockbox_zip("rockbox"))
+                result["installed"] = "rockbox"
+        fork, fat_root, env = "rockbox", "/.rockbox", {}
+    else:
+        fork = requested
+        fat_root = "/" + ROCKBOX_FOLDERS[fork]
+        if not _fat_has(base, f"{fat_root}/rockbox.ipod"):
+            fp0 = rockbox_fingerprint_fat(base, "/.rockbox")
+            if fp0["has_binary"] and fp0["fork"] == fork:
+                with tempfile.TemporaryDirectory(prefix="vpod-rb-vis-") as td:
+                    tmp = Path(td) / "rb"
+                    extract_fat_subdir(base, "/.rockbox", tmp)
+                    copy_tree_into_fat(base, tmp, fat_root)
+                result["moved"].append(("/.rockbox", fat_root))
+            elif fp0["has_binary"] and fp0["fork"] in ("podbox", "rockpod"):
+                result["backup"].append(_fat_backup(fp0["fork"], base, "/.rockbox", "image"))
+            if not _fat_has(base, f"{fat_root}/rockbox.ipod"):
+                if rockbox_backup_exists(fork):
+                    copy_tree_into_fat(base, rockbox_backup_dir(fork) / ".rockbox", fat_root)
+                    result["restored"] = fork
+                else:
+                    _fat_install_from_zip(fork, base, fat_root, locate_rockbox_zip(fork))
+                    result["installed"] = fork
+        if not _fat_ensure_stock(base):
+            # no stock copy to sit beside the fork folder: copy it into /.rockbox and boot that
+            with tempfile.TemporaryDirectory(prefix="vpod-rb-fb-") as td:
+                tmp = Path(td) / "rb"
+                extract_fat_subdir(base, fat_root, tmp)
+                copy_tree_into_fat(base, tmp, "/.rockbox")
+            fork, fat_root, env = "rockbox", "/.rockbox", {}
+            result["note"] = "stock .rockbox unavailable; booted the fork as /.rockbox"
+        else:
+            env = {"ROCKBOX_ROOT": ROCKBOX_FOLDERS[fork]}
+    fw_out = DATA_DIR / "fw" / fork
+    fw_out.mkdir(parents=True, exist_ok=True)
+    body = fw_out / "rockbox.ipod"
+    raw = _fat_body(base, fat_root)
+    if not body.is_file() or body.read_bytes() != raw:
+        body.write_bytes(raw)
+    result["backup"].append(_fat_backup(fork, base, fat_root, "image"))
+    backed_keys = {fork}
+    for name in ROCKBOX_FOLDERS.values():
+        if name == fat_root.lstrip("/") or not _fat_has(base, f"/{name}/rockbox.ipod"):
+            continue
+        fp_i = rockbox_fingerprint_fat(base, f"/{name}")
+        key = fp_i["fork"] if fp_i["fork"] in ROCKBOX_SYSTEMS else "rockbox"
+        if key in backed_keys:
+            continue
+        result["backup"].append(_fat_backup(key, base, f"/{name}", "image"))
+        backed_keys.add(key)
+    fp = rockbox_fingerprint_fat(base, fat_root)
+    result.update({"system": fork, "label": ROCKBOX_LABELS.get(fork, "Rockbox"), "fork": fork,
+                   "body": str(body), "env": env, "detected": fp, "fingerprint": fp})
+    return result
+
+
+def prepare_rockbox_folder(disk: Path, system: str) -> dict:
+    """Prepare a Rockbox build on a folder drive: fork identity, on-demand
+    establish, per-fork backups and rename swap. An actual iPod Classic is
+    read-only: its own Rockbox setup is adopted (copied into vPod's store, or
+    booted in place with VDISK_READONLY) and never modified."""
+    requested = system if system in ROCKBOX_SYSTEMS else "rockbox"
+    rk = real_ipod_kind(disk)
+    result: dict = {"requested": requested, "real_ipod": bool(rk["real_ipod"]),
+                    "drive_kind": rk.get("kind") or "vpod",
+                    "moved": [], "restored": None, "installed": None,
+                    "backup": [], "adopted": None}
+
+    if rk["real_ipod"] and rk["kind"] == "ipod-volume":
+        ipod_rb = disk / ".rockbox"
+        fp = rockbox_fingerprint(ipod_rb)
+        result["detected"] = fp
+        if not fp["has_binary"]:
+            raise RuntimeError(
+                "This drive is an iPod Classic with no Rockbox in its .rockbox folder. "
+                "vPod never writes to the iPod — install Rockbox on the iPod, or give vPod "
+                "its own folder in Drive & Folder Sync.")
+        fork = fp["fork"] if fp["fork"] in ("podbox", "rockpod") else "rockbox"
+        result["backup"].append(rockbox_backup(fork, ipod_rb, "ipod", fp))
+        result.update({"system": fork, "label": ROCKBOX_LABELS.get(fork, fp["label"]),
+                       "fork": fork, "body": str(ipod_rb / "rockbox.ipod"),
+                       "env": {"VDISK_READONLY": "1"}, "boot_folder": str(ipod_rb),
+                       "fingerprint": fp, "note": "booted the iPod's own Rockbox read-only"})
+        return result
+
+    ipod_fp: dict | None = None
+    detected = "rockbox"
+    if rk["real_ipod"] and rk["kind"] == "ipod-store":
+        ipod_rb = Path(rk["location"]) / ".rockbox"
+        ipod_fp = rockbox_fingerprint(ipod_rb)
+        if ipod_fp["has_binary"]:
+            detected = ipod_fp["fork"] if ipod_fp["fork"] in ("podbox", "rockpod") else "rockbox"
+            result["detected"] = ipod_fp
+            result["detected_fork"] = detected
+            ipod_folder = disk / ROCKBOX_FOLDERS[detected]
+            # Adopt the iPod's own setup into vPod's store (copy, read-only from the
+            # iPod) under its fork folder; the detected fork drives which variant boots.
+            if not (ipod_folder / "rockbox.ipod").is_file() or \
+                    tree_signature(ipod_rb) != tree_signature(ipod_folder):
+                if ipod_folder.is_dir():
+                    copy_tree_all(ipod_rb, ipod_folder)
+                else:
+                    clone_tree(ipod_rb, ipod_folder)
+                result["adopted"] = detected
+            result["backup"].append(rockbox_backup(detected, ipod_rb, "ipod", ipod_fp))
+
+    if rk["real_ipod"] and rk["kind"] == "ipod-store" and ipod_fp and ipod_fp["has_binary"]:
+        boot_fork = detected if requested == "rockbox" else requested
+        if boot_fork != detected:
+            target = disk / ROCKBOX_FOLDERS[boot_fork]
+            if not (target / "rockbox.ipod").is_file():
+                try:
+                    sub = _ensure_drive_fork(disk, boot_fork)
+                    result["moved"] += sub.get("moved", [])
+                    result["restored"] = sub.get("restored")
+                    result["installed"] = sub.get("installed")
+                    result["backup"] += sub.get("backup", [])
+                    if sub.get("use_visible"):
+                        result["use_visible"] = True
+                except Exception:
+                    boot_fork = detected
+                    result["note"] = (f"{ROCKBOX_LABELS.get(requested, requested)} is not available; "
+                                      f"booted the iPod's {ROCKBOX_LABELS.get(detected, detected)}")
+        if boot_fork == detected and boot_fork != "rockbox":
+            if not (disk / ".rockbox" / "rockbox.ipod").is_file():
+                if not _ensure_stock_folder(disk):
+                    # no stock copy: keep the iPod's folder in the stock slot too so
+                    # the runner's root mapping has /.rockbox to exchange with
+                    clone_tree(disk / ROCKBOX_FOLDERS[detected], disk / ".rockbox")
+        fork = boot_fork
+        boot, env = _boot_folder(disk, fork, result)
+    else:
+        sub = _ensure_drive_fork(disk, requested)
+        result["moved"] += sub.get("moved", [])
+        result["restored"] = sub.get("restored")
+        result["installed"] = sub.get("installed")
+        result["backup"] += sub.get("backup", [])
+        result["use_visible"] = sub.get("use_visible", False)
+        fork = requested
+        boot, env = _boot_folder(disk, fork, result)
+
+    fp = rockbox_fingerprint(boot)
+    body = stage_rockbox_body(fork, boot)
+    origin = "ipod" if (rk["real_ipod"] and rk["kind"] == "ipod-store" and fork == detected) else "drive"
+    result["backup"].append(rockbox_backup(fork, boot, origin, fp))
+    # Every fork folder on the drive is backed up (copy only; skipped when
+    # unchanged), so edits made in one fork are saved when the user switches.
+    backed_keys = {fork}
+    for name in ROCKBOX_FOLDERS.values():
+        p = disk / name
+        if str(p) == str(boot) or not (p / "rockbox.ipod").is_file():
+            continue
+        fp_i = rockbox_fingerprint(p)
+        key = fp_i["fork"] if fp_i["fork"] in ROCKBOX_SYSTEMS else "rockbox"
+        if key in backed_keys:
+            continue
+        result["backup"].append(rockbox_backup(key, p, "drive", fp_i))
+        backed_keys.add(key)
+    result.update({"system": fork, "label": ROCKBOX_LABELS.get(fork, fp["label"]),
+                   "fork": fork, "body": str(body), "env": env,
+                   "boot_folder": str(boot), "fingerprint": fp})
+    if "detected" not in result:
+        result["detected"] = fp
+    return result
+
+
+def rockbox_status(disk: Path) -> dict:
+    """Fork identity, folders and backups for the drive, and whether the drive
+    is an actual iPod Classic."""
+    out: dict = {"real_ipod": False, "kind": "vpod", "location": "", "guid": "",
+                 "fork": "rockbox", "label": "Rockbox", "version": "", "evidence": "",
+                 "present": False, "source": "", "folders": {}, "backups": {}}
+    if is_folder_mode(disk):
+        rk = real_ipod_kind(disk)
+        out.update({"real_ipod": bool(rk["real_ipod"]), "kind": rk.get("kind") or "vpod",
+                    "location": rk.get("location", ""), "guid": rk.get("guid", "")})
+        folders: dict = {}
+        for name in ROCKBOX_FOLDERS.values():
+            p = disk / name
+            if p.is_dir():
+                folders[name] = rockbox_fingerprint(p)
+        fp = None
+        if rk["real_ipod"] and rk["kind"] == "ipod-store":
+            ipod_rb = Path(rk["location"]) / ".rockbox"
+            if (ipod_rb / "rockbox.ipod").is_file():
+                fp = rockbox_fingerprint(ipod_rb)
+                out["source"] = "ipod"
+        elif rk["real_ipod"] and rk["kind"] == "ipod-volume":
+            if (disk / ".rockbox" / "rockbox.ipod").is_file():
+                fp = folders.get(".rockbox") or rockbox_fingerprint(disk / ".rockbox")
+                out["source"] = "ipod"
+        if fp is None and (disk / ".rockbox" / "rockbox.ipod").is_file():
+            fp = folders.get(".rockbox") or rockbox_fingerprint(disk / ".rockbox")
+            out["source"] = "drive"
+        if fp is not None:
+            out.update({"present": True, "fork": fp["fork"], "label": fp["label"],
+                        "version": fp["version"], "evidence": fp["evidence"]})
+        out["folders"] = folders
+    elif disk.is_file():
+        try:
+            base = mtools_base(disk)
+            fp = rockbox_fingerprint_fat(base, "/.rockbox")
+            out["folders"][".rockbox"] = fp
+            if fp["present"]:
+                out.update({"present": True, "fork": fp["fork"], "label": fp["label"],
+                            "version": fp["version"], "evidence": fp["evidence"], "source": "drive"})
+            for name in ROCKBOX_FOLDERS.values():
+                if name != ".rockbox" and _fat_has(base, f"/{name}/rockbox.ipod"):
+                    out["folders"][name] = rockbox_fingerprint_fat(base, f"/{name}")
+        except Exception:
+            pass
+    for fork in ROCKBOX_SYSTEMS:
+        b = rockbox_backup_dir(fork)
+        if (b / ".rockbox" / "rockbox.ipod").is_file():
+            try:
+                meta = json.loads((b / "backup.json").read_text())
+            except (OSError, ValueError):
+                meta = {}
+            out["backups"][fork] = {"path": str(b / ".rockbox"), "version": meta.get("version", ""),
+                                    "origin": meta.get("origin", ""),
+                                    "backed_up_at": meta.get("backed_up_at", ""),
+                                    "file_count": meta.get("file_count", 0)}
+    return out
 
 
 def install_rockbox_payload(system: str, disk: Path, zpath: Path) -> Path:
@@ -1013,38 +1882,43 @@ def install_rockbox_payload(system: str, disk: Path, zpath: Path) -> Path:
     base = None if is_folder_mode(disk) else mtools_base(disk)
 
     with tempfile.TemporaryDirectory(prefix=f"vpod-rb-{system}-") as td:
-        with zipfile.ZipFile(zpath, "r") as zf:
-            zf.extractall(td)
-        rb_dir = Path(td) / ".rockbox"
-        if not rb_dir.is_dir():
-            raise RuntimeError(f"{zpath}: archive has no .rockbox directory")
-        ipod_bin = rb_dir / "rockbox.ipod"
-        if not ipod_bin.is_file():
-            raise RuntimeError(f"{zpath}: missing .rockbox/rockbox.ipod")
-        shutil.copy2(ipod_bin, body)
+        rb_dir = _extract_rockbox_zip(zpath, Path(td))
+        shutil.copy2(rb_dir / "rockbox.ipod", body)
         # Only copy the folder tree into disk if not already present or on update.
         if is_folder_mode(disk):
             dst = disk / fat_root.lstrip("/")
             if not (dst / "rockbox.ipod").is_file():
                 folder_copy_tree(rb_dir, dst)
         else:
-            chk = run(["mdir", "-i", base, f"::{fat_root}/rockbox.ipod"], check=False)
-            if chk.returncode != 0:
+            if not _fat_has(base, f"{fat_root}/rockbox.ipod"):
                 copy_tree_into_fat(base, rb_dir, fat_root)
     return body
+
+
+def is_volume_root(path: Path) -> bool:
+    """True when path is the root of a mounted volume (its own st_dev): vPod
+    never erases or resets a drive root — only the app-owned drive folder or a
+    chosen location's marked vPod drive is ever a fresh-start target."""
+    try:
+        return os.stat(path).st_dev != os.stat(path.parent).st_dev
+    except OSError:
+        return False
 
 
 def cmd_fresh(disk: Path, yes: bool) -> dict:
     """Start fresh: empty vPod's own drive files and re-seed the drive.
 
-    Applies only to the app-owned Drive folder or a chosen location's marked
-    `.vpod-store/drive`. Files anywhere else in a chosen location are never
-    read, changed or removed. The drive must be closed and the guest stopped;
-    the app stops the guest and asks twice before calling this with --yes.
+    Applies only to the app-owned Drive folder or a chosen folder marked as a
+    vPod drive. The drive must be closed and the guest stopped; the app stops
+    the guest and asks twice before calling this with --yes.
     """
     if disk.is_symlink():
         raise RuntimeError(f"Refusing a linked drive path: {disk}")
     disk = disk.resolve()
+    if is_volume_root(disk):
+        raise RuntimeError(
+            "vPod never erases a drive root: Start Fresh empties only vPod's "
+            "own folder (the app's Drive or the chosen vPod folder)")
     app_drive = (DATA_DIR / "Drive").resolve()
     if disk == app_drive:
         owner = "app"
@@ -1053,8 +1927,8 @@ def cmd_fresh(disk: Path, yes: bool) -> dict:
         location = ensure_store_layout(disk)
         if location is None:
             raise RuntimeError(
-                "Start fresh applies to vPod's app folder or a chosen location's "
-                ".vpod-store/drive; nothing else is ever erased")
+                "Start fresh applies to vPod's app folder or a chosen vPod folder; "
+                "nothing else is ever erased")
         owner = "store"
     if MOUNT_STATE_FILE.is_file():
         try:
@@ -1081,6 +1955,8 @@ def cmd_fresh(disk: Path, yes: bool) -> dict:
             "run passes --yes")
     cleared = 0
     for p in items:
+        if not p.exists() and not p.is_symlink():
+            continue
         if p.is_symlink():
             p.unlink()
         elif p.is_dir():
@@ -1088,16 +1964,20 @@ def cmd_fresh(disk: Path, yes: bool) -> dict:
         else:
             p.unlink()
         cleared += 1
-    folder_init(disk)
+    folder_init(disk, as_store=(location == disk))
     return {"ok": True, "fresh": True, "owner": owner, "cleared": cleared,
             "disk": str(disk), "mode": "folder"}
 
 
 def cmd_prepare_guest(system: str, disk: Path) -> dict:
     """Prepare firmware body and runner environment for the chosen guest OS,
-    preferring M14 staged firmware payloads when present."""
-    cmd_init(disk)
+    preferring M14 staged firmware payloads when present. A real iPod Classic
+    used as the drive is never written to."""
     system = system.lower()
+    rk = real_ipod_kind(disk) if is_folder_mode(disk) else {"real_ipod": False, "kind": ""}
+    readonly_ipod = bool(rk.get("real_ipod") and rk.get("kind") == "ipod-volume")
+    if not readonly_ipod:
+        cmd_init(disk)
     base_env = {"VDISK": str(disk)} if is_folder_mode(disk) else {}
     if system in ("reprise", "osos"):
         base_env["PODIUM_GUID"] = drive_guid(disk)
@@ -1105,25 +1985,38 @@ def cmd_prepare_guest(system: str, disk: Path) -> dict:
         if is_folder_mode(disk):
             if user_fw.is_file():
                 base_env["VDISK_FIRMWARE"] = str(user_fw)
-            try:
-                folder_index(disk)
-            except RuntimeError as exc:
-                # A library that cannot be indexed must not keep the guest from booting.
-                print(f"vpod-drive-ctl: {exc}", file=sys.stderr)
+            if not readonly_ipod:
+                try:
+                    folder_index(disk)
+                except RuntimeError as exc:
+                    # A library that cannot be indexed must not keep the guest from booting.
+                    print(f"vpod-drive-ctl: {exc}", file=sys.stderr)
     if system == "reprise":
+        if os.environ.get("VPOD_REPRISEOS", "1") == "0":
+            # The app's RepriseOS setting routes the single iPod Classic entry
+            # at the stock Apple Classic 2.0.5 body; the guest system itself
+            # stays "reprise" so no stock entry ever reappears.
+            body = classic_body("osos.bin")
+            return {"ok": True, "system": "reprise",
+                    "label": "iPod Classic (stock Classic firmware)",
+                    "body": str(body), "env": dict(base_env)}
         body = classic_body("reprise.bin")
         return {"ok": True, "system": "reprise", "label": "RepriseOS", "body": str(body), "env": dict(base_env)}
     if system == "osos":
         body = classic_body("osos.bin")
-        return {"ok": True, "system": "osos", "label": "iPod Classic OS 2.0.5", "body": str(body), "env": dict(base_env)}
-    if system in ("rockbox", "podbox", "rockpod"):
-        zpath = locate_rockbox_zip(system)
-        body = install_rockbox_payload(system, disk, zpath)
+        return {"ok": True, "system": "osos",
+                "label": "iPod Classic (stock Classic firmware)",
+                "body": str(body), "env": dict(base_env)}
+    if system in ROCKBOX_SYSTEMS:
+        res = prepare_rockbox_folder(disk, system) if is_folder_mode(disk) else prepare_rockbox_image(disk, system)
         env = dict(base_env)
-        if system != "rockbox":
-            env["ROCKBOX_ROOT"] = f".rockbox-{system}"
-        labels = {"rockbox": "Rockbox 6G", "podbox": "PodBox", "rockpod": "RockPod"}
-        return {"ok": True, "system": system, "label": labels[system], "body": str(body), "env": env}
+        for k, v in (res.pop("env", None) or {}).items():
+            if v:
+                env[k] = v
+        out = {"ok": True}
+        out.update(res)
+        out["env"] = env
+        return out
     raise RuntimeError(f"Unknown guest system: {system}")
 
 
@@ -1164,24 +2057,44 @@ def cmd_update(target: str, disk: Path) -> dict:
                     count += 1
             return {"ok": True, "target": "reprise", "extensions": count, "message": note}
     if target in ("rockbox", "podbox", "rockpod"):
-        key = "rockbox-6g" if target == "rockbox" else target
+        key = ROCKBOX_KEYS[target]
         r = run([sys.executable, str(ROOT / "tools" / "latest-inputs"), "fetch", key], check=False)
         zpath = locate_rockbox_zip(target)
-        # Force refresh into FAT32 volume.
+        msg = (r.stdout.strip().splitlines() or [f"Refreshed {target} from {zpath.name}"])[-1]
+        if is_folder_mode(disk):
+            rk = real_ipod_kind(disk)
+            if rk["real_ipod"] and rk["kind"] == "ipod-volume":
+                raise RuntimeError("vPod never writes to an iPod Classic — update Rockbox on the "
+                                   "iPod itself, or give vPod its own folder in Drive & Folder Sync.")
+            sub = _ensure_drive_fork(disk, target)
+            folder = disk / ".rockbox" if sub.get("use_visible") else disk / ROCKBOX_FOLDERS[target]
+            fp = rockbox_fingerprint(folder)
+            if (folder / "rockbox.ipod").is_file():
+                rockbox_backup(target, folder, "drive", fp)
+            install_rockbox_folder(target, folder, zpath)
+            boot, env = _boot_folder(disk, target, sub)
+            body = stage_rockbox_body(target, boot)
+            rockbox_backup(target, boot, "drive", rockbox_fingerprint(boot))
+            return {"ok": True, "target": target, "body": str(body), "fork": target,
+                    "env": env, "message": msg}
+        base = mtools_base(disk)
+        fat_root = "/.rockbox" if target == "rockbox" else f"/.rockbox-{target}"
+        if target == "rockbox":
+            fp = rockbox_fingerprint_fat(base, "/.rockbox")
+            if fp["has_binary"] and fp["fork"] in ("podbox", "rockpod"):
+                _fat_backup(fp["fork"], base, "/.rockbox", "image")
+                _fat_move_visible_aside(base, fp["fork"])
+        elif not _fat_ensure_stock(base):
+            fat_root = "/.rockbox"
+        with tempfile.TemporaryDirectory(prefix=f"vpod-rb-upd-{target}-") as td:
+            rb_dir = _extract_rockbox_zip(zpath, Path(td))
+            copy_tree_into_fat(base, rb_dir, fat_root)
+        raw = _fat_body(base, fat_root)
         fw_out = DATA_DIR / "fw" / target
         fw_out.mkdir(parents=True, exist_ok=True)
         body = fw_out / "rockbox.ipod"
-        fat_root = "/.rockbox" if target == "rockbox" else f"/.rockbox-{target}"
-        with tempfile.TemporaryDirectory(prefix=f"vpod-rb-upd-{target}-") as td:
-            with zipfile.ZipFile(zpath, "r") as zf:
-                zf.extractall(td)
-            rb_dir = Path(td) / ".rockbox"
-            shutil.copy2(rb_dir / "rockbox.ipod", body)
-            if is_folder_mode(disk):
-                folder_copy_tree(rb_dir, disk / fat_root.lstrip("/"))
-            else:
-                copy_tree_into_fat(mtools_base(disk), rb_dir, fat_root)
-        msg = (r.stdout.strip().splitlines() or [f"Refreshed {target} from {zpath.name}"])[-1]
+        if not body.is_file() or body.read_bytes() != raw:
+            body.write_bytes(raw)
         return {"ok": True, "target": target, "body": str(body), "message": msg}
     raise RuntimeError(f"Unknown update target: {target}")
 
@@ -1201,19 +2114,78 @@ def cmd_install_zip(zip_path: Path, disk: Path) -> dict:
         rb_bins = list(root.rglob("rockbox.ipod"))
         if rb_bins:
             rb_dir = rb_bins[0].parent
-            slug = zip_path.stem.lower().replace(" ", "-")[:20] or "custom"
-            fw_dir = DATA_DIR / "fw" / f"custom-{slug}"
-            fw_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(rb_bins[0], fw_dir / "rockbox.ipod")
+            fp = rockbox_fingerprint(rb_dir)
+            fork = fp["fork"] if fp["fork"] in ("podbox", "rockpod") else "rockbox"
             if is_folder_mode(disk):
-                folder_copy_tree(rb_dir, disk / ".rockbox")
-            else:
-                copy_tree_into_fat(mtools_base(disk), rb_dir, "/.rockbox")
+                rk = real_ipod_kind(disk)
+                if rk["real_ipod"] and rk["kind"] == "ipod-volume":
+                    raise RuntimeError("vPod never writes to an iPod Classic — give vPod its own "
+                                       "folder in Drive & Folder Sync to install a Rockbox ZIP.")
+                if fork == "rockbox":
+                    vis = disk / ".rockbox"
+                    vis_fp = rockbox_fingerprint(vis)
+                    if vis_fp["has_binary"] and vis_fp["fork"] in ("podbox", "rockpod"):
+                        rockbox_backup(vis_fp["fork"], vis, "drive", vis_fp)
+                        _relocate(disk, vis, disk / ROCKBOX_FOLDERS[vis_fp["fork"]])
+                    if vis.exists():
+                        copy_tree_all(rb_dir, vis)
+                    else:
+                        clone_tree(rb_dir, vis)
+                    boot = vis
+                else:
+                    target = disk / ROCKBOX_FOLDERS[fork]
+                    if target.exists():
+                        copy_tree_all(rb_dir, target)
+                    else:
+                        clone_tree(rb_dir, target)
+                    if _ensure_stock_folder(disk):
+                        boot = target
+                    else:
+                        # no stock copy to sit beside the fork folder: install as the
+                        # visible generic build instead (no mapping needed)
+                        if (disk / ".rockbox").exists():
+                            copy_tree_all(rb_dir, disk / ".rockbox")
+                        else:
+                            clone_tree(rb_dir, disk / ".rockbox")
+                        fork = "rockbox"
+                        boot = disk / ".rockbox"
+                fp2 = rockbox_fingerprint(boot)
+                body = stage_rockbox_body(fork, boot)
+                rockbox_backup(fork, boot, "drive", fp2)
+                if fork != "rockbox":
+                    vis = disk / ".rockbox"
+                    if (vis / "rockbox.ipod").is_file():
+                        rockbox_backup("rockbox", vis, "drive", rockbox_fingerprint(vis))
+                return {
+                    "ok": True,
+                    "kind": "rockbox",
+                    "fork": fork,
+                    "body": str(body),
+                    "message": f"Installed {ROCKBOX_LABELS.get(fork, 'Rockbox')} firmware from {zip_path.name}",
+                }
+            base = mtools_base(disk)
+            fat_root = "/.rockbox" if fork == "rockbox" else f"/.rockbox-{fork}"
+            if fork == "rockbox":
+                vis_fp = rockbox_fingerprint_fat(base, "/.rockbox")
+                if vis_fp["has_binary"] and vis_fp["fork"] in ("podbox", "rockpod"):
+                    _fat_backup(vis_fp["fork"], base, "/.rockbox", "zip")
+                    _fat_move_visible_aside(base, vis_fp["fork"])
+            elif not _fat_ensure_stock(base):
+                fat_root, fork = "/.rockbox", "rockbox"
+            copy_tree_into_fat(base, rb_dir, fat_root)
+            raw = _fat_body(base, fat_root)
+            fw_out = DATA_DIR / "fw" / fork
+            fw_out.mkdir(parents=True, exist_ok=True)
+            body = fw_out / "rockbox.ipod"
+            if not body.is_file() or body.read_bytes() != raw:
+                body.write_bytes(raw)
+            _fat_backup(fork, base, fat_root, "zip")
             return {
                 "ok": True,
                 "kind": "rockbox",
-                "body": str(fw_dir / "rockbox.ipod"),
-                "message": f"Installed Rockbox firmware from {zip_path.name}",
+                "fork": fork,
+                "body": str(body),
+                "message": f"Installed {ROCKBOX_LABELS.get(fork, 'Rockbox')} firmware from {zip_path.name}",
             }
         # Case 2: Decrypted OSOS 2.0.5 / RepriseOS firmware bundle
         fw_out = DATA_DIR / "fw" / "user-classic"
@@ -1348,6 +2320,8 @@ def main() -> int:
 
     p_init = sub.add_parser("init")
     p_init.add_argument("disk", type=Path)
+    p_init.add_argument("--location", action="store_true", dest="as_store",
+                         help="create/verify the marked store in this chosen folder")
 
     p_info = sub.add_parser("info")
     p_info.add_argument("disk", type=Path)
@@ -1390,10 +2364,13 @@ def main() -> int:
     p_fresh.add_argument("disk", type=Path)
     p_fresh.add_argument("--yes", action="store_true")
 
+    p_rbstat = sub.add_parser("rockbox-status")
+    p_rbstat.add_argument("disk", type=Path)
+
     args = ap.parse_args()
     try:
         if args.cmd == "init":
-            res = cmd_init(args.disk)
+            res = cmd_init(args.disk, as_store=args.as_store)
         elif args.cmd == "info":
             res = cmd_info(args.disk)
         elif args.cmd == "mount":
@@ -1421,6 +2398,8 @@ def main() -> int:
             res = cmd_install_games(args.zip_path, args.disk)
         elif args.cmd == "fresh":
             res = cmd_fresh(args.disk, args.yes)
+        elif args.cmd == "rockbox-status":
+            res = {"ok": True, **rockbox_status(args.disk)}
         else:
             raise RuntimeError(f"Unknown command: {args.cmd}")
         print(json.dumps(res))
