@@ -23,6 +23,7 @@
  *   With SDL2 window + audio:            make USE_SDL2=1
  */
 #define _GNU_SOURCE
+#include "vpod-calendar.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -38,12 +39,29 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <time.h>
 #include <unistd.h>
 
 /* Shared .vpod-store contract helpers (same header the runner and
  * podium-library include, so every side finds the same names). */
 #include "../../firmware/runner/vpod-store.h"
+
+/* Game artwork in the vPod Play shelf (iTunesArtwork PNG/JPEG). */
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#endif
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 #ifdef __linux__
 #include <linux/input.h>
@@ -75,6 +93,12 @@
 #define EVENT_VOLUME     2u
 #define EVENT_BACKLIGHT  3u
 #define EVENT_AUDIO_RATE 5u
+/* Shared frameout events the runner publishes when a guest asks for them
+ * (firmware/runner/frameout.h). The numbers are the contract, so the host
+ * compiles against a runner that predates them. */
+#define EVENT_GAME_LIFE  7u   /* 1 a click-wheel game window is up, 0 it dropped */
+#define EVENT_TRACK      9u   /* the guest opened a track (path in RUNNER_TMP/nowplaying) */
+#define EVENT_PLAYSTATE 10u   /* the guest's audio is playing (1) or not (0) */
 
 #ifndef VPOD_STORE_BUILD
 #define VPOD_STORE_BUILD 0
@@ -166,6 +190,38 @@ typedef struct VirtualWheel {
     int    click_sector;
 } VirtualWheel;
 
+struct gm_row {
+    char kind[12];
+    char id[48];
+    char name[64];
+    char version[24];
+    char bytes[16];
+    char state[16];
+};
+
+#define PLAY_MAX 64
+#define PLAY_VISIBLE 8
+struct play_game {
+    char id[80];
+    char name[80];
+    char version[32];
+    char publisher[80];
+    char released[16];
+    char description[240];
+    char icon_path[1024];
+    char folder[1024];
+    unsigned char *icon;   /* decoded RGBA thumbnail, loaded on demand */
+    int icon_w, icon_h;
+};
+
+static const struct { const char *kind, *title; } GM_KINDS[4] = {
+    { "clickwheel", "Click-wheel Games" },
+    { "game", "Games" },
+    { "app", "Apps" },
+    { "extension", "Extensions" },
+};
+#define GM_VISIBLE 9
+
 typedef struct {
     uint32_t       caps;
     VpodSystem     system;
@@ -254,18 +310,30 @@ typedef struct {
     int            touch_finger;           /* active SDL finger id, -1 none */
     int            action_delay_us;        /* key hold time for taps/clicks */
 
-    /* Get More... overlay rows from the extension catalog */
+    /* Get More... overlay: the four catalog groups, then one group's items */
     int            gm_open;
     int            gm_sel;
-    int            gm_count;
-    char           gm_status[96];
-    int            gm_pending_restart; /* 1 = an item just installed; Enter restarts now */
-    struct {
-        char id[48];
-        char name[64];
-        char version[24];
-        char state[16];
-    } gm_rows[16];
+    int            gm_top;
+    int            gm_kind;      /* -1 = the groups, 0..3 = one group */
+    int            gm_count;     /* rows in the current view */
+    int            gm_all_count; /* rows in the loaded catalog */
+    int            gm_confirm;   /* 1 = the ask is showing; Enter commits */
+    char           gm_status[160];
+    char           gm_action[16];   /* install | update | remove | file */
+    char           gm_subject[64];
+    char           gm_item_kind[16];
+    char           gm_item_id[48];
+    char           gm_pick[1024];   /* local game file for Install from File */
+    struct gm_row  gm_all[160];
+
+    /* vPod Play: game-centric shelf and straight-into-game launch. */
+    int            play_mode;      /* 1 = Play shelf is available */
+    int            play_running;   /* 1 = a game launched from the shelf is on screen */
+    int            play_sel;
+    int            play_top;
+    int            play_count;
+    char           play_status[160];
+    struct play_game play_games[PLAY_MAX];
 
     /* Last bytes sent to the runner (debug and self-test evidence) */
     char           key_log[1024];
@@ -287,6 +355,8 @@ typedef struct {
     const char    *youtube_ctl;
     const char    *catalog_tool;
 } HostState;
+
+static int gm_view_row(const HostState *h, int idx, struct gm_row *out);
 
 static HostState g_host;
 
@@ -343,13 +413,25 @@ static int get_more_supported(const HostState *h) {
     return h->system == SYS_REPRISE && (!h->store_build || h->dev_unlocked);
 }
 
-static int quick_menu_count(const HostState *h) {
-    return (h->store_build ? 11 : 10) + (repriseos_row_visible(h) ? 1 : 0);
+static int play_row_index(const HostState *h) { (void)h; return 7; }
+static int store_dev_row_index(const HostState *h) { (void)h; return 8; }
+static int update_row_visible(const HostState *h) { return !h->store_build; }
+static int storage_row_index(const HostState *h) {
+    return play_row_index(h) + 1 + (h->store_build ? 1 : 0);
 }
-
+static int calendar_row_index(const HostState *h) {
+    return storage_row_index(h) + 1;
+}
+static int update_row_index(const HostState *h) {
+    return calendar_row_index(h) + 1;
+}
 static int battery_row_index(const HostState *h) {
-    int quit_idx = quick_menu_count(h) - 1;
-    return quit_idx - (repriseos_row_visible(h) ? 2 : 1);
+    return calendar_row_index(h) + 1 + (update_row_visible(h) ? 1 : 0);
+}
+static int quick_menu_count(const HostState *h) {
+    int n = battery_row_index(h) + 1;      /* after battery: RepriseOS or quit */
+    if (repriseos_row_visible(h)) n++;     /* REPRISEOS toggle sits before quit */
+    return n + 1;                          /* Quit */
 }
 
 static VRect quick_menu_rect(const HostState *h) {
@@ -361,18 +443,20 @@ static VRect quick_menu_row_rect(const HostState *h, int idx) {
     VRect card = quick_menu_rect(h);
     /* The STORAGE and RepriseOS rows added some; keep every row inside the card. */
     int n = quick_menu_count(h);
-    int row_h = n >= 12 ? 15 : n >= 11 ? 17 : 19;
+    int row_h = n >= 14 ? 12 : n >= 13 ? 13 : n >= 12 ? 15 : n >= 11 ? 17 : 19;
     return (VRect){ card.x + 10, card.y + 30 + idx * row_h, card.w - 20, row_h - 3 };
 }
 
-static int storage_row_index(const HostState *h) {
-    return h->store_build ? 8 : 7;
-}
-
-static int storage_row_index(const HostState *h);
-
 static int start_runner(HostState *h);
+static void stop_runner(HostState *h);
+static int extension_excluded(const char *stem);
 static void storage_label(const char *location, char *buf, size_t cap);
+static void folder_init(HostState *h);
+static void play_load_games(HostState *h);
+static void play_render_shelf(HostState *h, const Palette *p);
+static int play_move(HostState *h, int delta);
+static int play_activate(HostState *h);
+static void host_update_reprise(HostState *h, int restart_runner);
 
 static void quick_menu_label(const HostState *h, int idx, char *buf, size_t cap) {
     int quit_idx = quick_menu_count(h) - 1;
@@ -391,8 +475,15 @@ static void quick_menu_label(const HostState *h, int idx, char *buf, size_t cap)
     } else if (idx == 6) {
         snprintf(buf, cap, "THEME: %s", h->theme_follow ? "DESKTOP"
                 : (h->theme_target ? "DARK" : "LIGHT"));
-    } else if (h->store_build && idx == 7) {
+    } else if (idx == play_row_index(h)) {
+        const char *state = !h->play_mode ? "OFF" : (h->play_running ? "SHELF" : "ON");
+        snprintf(buf, cap, "PLAY: %s", state);
+    } else if (h->store_build && idx == store_dev_row_index(h)) {
         snprintf(buf, cap, "DEV: %s", h->dev_unlocked ? "UNLOCKED" : "INSTALL ZIP");
+    } else if (idx == calendar_row_index(h)) {
+        snprintf(buf, cap, "CALENDAR: IMPORT");
+    } else if (update_row_visible(h) && idx == update_row_index(h)) {
+        snprintf(buf, cap, "UPDATE: REPRISEO");
     } else if (idx == storage_row_index(h)) {
         char where[48];
         if (h->storage_claim_failed) {
@@ -1602,6 +1693,73 @@ static int storage_pick_folder(char *out, size_t cap) {
     return -1;
 }
 
+/* Ask the desktop for an .ics file (zenity, then kdialog). Returns 0 with
+ * the path in `out`, or -1 when no picker answered. */
+static int calendar_pick_file(char *out, size_t cap) {
+    static const char *const cmds[] = {
+        "zenity --file-selection --title=\"Import Calendar\" "
+        "--file-filter=\"iCalendar files | *.ics\" "
+        "--file-filter=\"All files | *\" 2>/dev/null",
+        "kdialog --getopenfilename $HOME \"*.ics|iCalendar files\" "
+        "--title \"Import Calendar\" 2>/dev/null",
+        NULL,
+    };
+    for (int i = 0; cmds[i]; i++) {
+        FILE *fp = popen(cmds[i], "r");
+        if (!fp) continue;
+        size_t n = fread(out, 1, cap - 1, fp);
+        out[n] = '\0';
+        int rc = pclose(fp);
+        n = strlen(out);
+        while (n && (out[n - 1] == '\n' || out[n - 1] == '\r' || out[n - 1] == ' ')) out[--n] = '\0';
+        if (rc == 0 && n && access(out, R_OK) == 0) return 0;
+    }
+    out[0] = '\0';
+    return -1;
+}
+
+/* Tell the user what the calendar import did. Uses zenity/kdialog when
+ * present; the message always goes to stderr too. */
+static void calendar_notice(const char *saved, const char *err) {
+    char msg[512];
+    if (err && *err)
+        snprintf(msg, sizeof msg, "Could not import calendar: %.400s", err);
+    else
+        snprintf(msg, sizeof msg, "%s was added to Calendars on the vPod drive.", saved);
+    fprintf(stderr, "vpod-host: %s\n", msg);
+    int have = access("/usr/bin/zenity", X_OK) == 0 || access("/usr/bin/kdialog", X_OK) == 0;
+    if (!have) return;
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (access("/usr/bin/zenity", X_OK) == 0)
+            execlp("zenity", "zenity", "--info", "--title", "Calendars", "--text", msg, (char *)NULL);
+        execlp("kdialog", "kdialog", "--title", "Calendars", "--msgbox", msg, (char *)NULL);
+        _exit(127);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
+}
+
+/* Import Calendar (.ics)…: stop the guest, copy the file into
+ * <drive>/Calendars/<own name>.ics with the shared C calendar helper, then
+ * start the guest again. */
+static void calendar_import(HostState *h, int restart_runner) {
+    char path[1024] = "";
+    if (calendar_pick_file(path, sizeof path) != 0) return;
+    if (!h->folder_path || !*h->folder_path) {
+        calendar_notice("", "The vPod drive folder is not ready yet.");
+        return;
+    }
+    char drive[1024];
+    snprintf(drive, sizeof drive, "%s", h->folder_path);
+    int was_running = h->runner_pid > 0 || h->running;
+    stop_runner(h);
+    char saved[160] = "", err[256] = "";
+    int rc = vpod_calendar_import_file(drive, path, saved, sizeof saved, err, sizeof err);
+    if (was_running && restart_runner) start_runner(h);
+    if (rc != 0) calendar_notice("", err[0] ? err : "Could not import that calendar file.");
+    else calendar_notice(saved, "");
+}
+
 /* Every choice the STORAGE row can cycle to: the app-owned default first,
  * then the mounts found, then Choose Folder when a picker exists. */
 static int storage_choices(const HostState *h, struct storage_choice *out, int max) {
@@ -1701,6 +1859,15 @@ static void init_state(HostState *h) {
               VPOD_CAP_AUDIO_OUT | VPOD_CAP_STORAGE | VPOD_CAP_CHARGING;
     h->store_build = is_store_build();
     h->system = h->store_build ? SYS_ROCKBOX : SYS_REPRISE;
+    {
+        const char *play_env = getenv("VPOD_PLAY");
+        if (play_env && *play_env && !(play_env[0] == '0' || play_env[0] == 'f' ||
+                                       play_env[0] == 'F' || play_env[0] == 'n' ||
+                                       play_env[0] == 'N')) {
+            h->play_mode = 1;
+            if (!h->store_build) h->system = SYS_REPRISE;
+        }
+    }
     h->accurate_mode = 0;
     h->audio_rate_hz = 44100;
     h->audio_gain = 1.0f;
@@ -1727,7 +1894,7 @@ static void init_state(HostState *h) {
     h->catalog_tool  = getenv("VPOD_EXTENSION_CATALOG");
     if (!h->runner_bin || !*h->runner_bin) h->runner_bin = "vpod-runner";
     if (!h->youtube_ctl || !*h->youtube_ctl) h->youtube_ctl = "iridium-youtube-ctl";
-    if (!h->catalog_tool || !*h->catalog_tool) h->catalog_tool = "iridium-extension-catalog";
+    if (!h->catalog_tool || !*h->catalog_tool) h->catalog_tool = "vpod-install-ctl";
 
     h->theme_dark = detect_desktop_dark();
     h->theme_target = h->theme_dark;
@@ -2001,6 +2168,9 @@ static void render_shell(HostState *h) {
                   1, argb(255, 255, 220, 120), PANEL_W);
     }
 
+    /* vPod Play shelf replaces the guest panel while no game is running. */
+    if (h->play_mode && !h->play_running) play_render_shelf(h, p);
+
     /* Right-click Quick Menu overlay rendered inside the display frame */
     if (h->quick_menu_open) {
         VRect card = quick_menu_rect(h);
@@ -2022,34 +2192,53 @@ static void render_shell(HostState *h) {
         }
     }
 
-    /* "+" Get More... menu: catalog rows from the extension catalog tool */
+    /* "+" Get More... menu: the four catalog groups, then one group's items */
     if (h->gm_open) {
         VRect card = get_more_rect(h);
         fill_round_rect_grad(h->canvas, card, 10,
                              p->c[P_GLASS_TOP], p->c[P_GLASS_BOT], p->c[P_ACCENT]);
-        draw_text(h->canvas, "GET MORE", card.x, card.y + 8, 1, p->c[P_TEXT], card.w);
+        const char *heading = h->gm_kind < 0 ? "GET MORE" : GM_KINDS[h->gm_kind].title;
+        draw_text(h->canvas, heading, card.x, card.y + 8, 1, p->c[P_TEXT], card.w);
         if (h->gm_count == 0) {
             draw_text(h->canvas, "THE CATALOG IS EMPTY", card.x, card.y + 70, 1, p->c[P_TEXT], card.w);
             draw_text(h->canvas, "CHECK THE NETWORK CONNECTION", card.x, card.y + 86, 1, p->c[P_TEXT_DIM], card.w);
             draw_text(h->canvas, "AND TRY AGAIN", card.x, card.y + 100, 1, p->c[P_TEXT_DIM], card.w);
         } else {
-            for (int i = 0; i < h->gm_count; i++) {
-                VRect row = get_more_row_rect(h, i);
-                int sel = (i == h->gm_sel);
-                fill_round_rect_grad(h->canvas, row, 5,
+            for (int i = 0; i < GM_VISIBLE; i++) {
+                int abs = h->gm_top + i;
+                if (abs >= h->gm_count) break;
+                struct gm_row row;
+                if (!gm_view_row(h, abs, &row)) continue;
+                VRect rr = get_more_row_rect(h, i);
+                int sel = (abs == h->gm_sel);
+                fill_round_rect_grad(h->canvas, rr, 5,
                                      sel ? p->c[P_ACCENT] : p->c[P_PILL_TOP],
                                      sel ? p->c[P_ACCENT] : p->c[P_PILL_BOT], p->c[P_PILL_EDGE]);
                 uint32_t fg = sel ? argb(255, 255, 255, 255) : p->c[P_PILL_TEXT];
-                char lbl[96];
-                snprintf(lbl, sizeof lbl, "%.26s %.8s%s", h->gm_rows[i].name, h->gm_rows[i].version,
-                         strcmp(h->gm_rows[i].state, "Installed") == 0 ? " INSTALLED" : "");
-                draw_text(h->canvas, lbl, row.x + 6, row.y + (row.h - 7) / 2, 1, fg, 0);
+                char lbl[112];
+                if (strcmp(row.kind, "group") == 0) {
+                    snprintf(lbl, sizeof lbl, "%.30s", row.name);
+                } else if (strcmp(row.kind, "file") == 0) {
+                    snprintf(lbl, sizeof lbl, "%.30s", row.name);
+                } else {
+                    const char *st = strcmp(row.state, "installed") == 0 ? " INSTALLED"
+                                   : (strcmp(row.state, "update") == 0 ? " UPDATE"
+                                   : (strcmp(row.state, "staged") == 0 ? " RESTART NEEDED" : ""));
+                    snprintf(lbl, sizeof lbl, "%.26s %.8s%s", row.name, row.version, st);
+                }
+                draw_text(h->canvas, lbl, rr.x + 6, rr.y + (rr.h - 7) / 2, 1, fg, 0);
             }
         }
-        if (h->gm_status[0])
+        if (h->gm_status[0]) {
             draw_text(h->canvas, h->gm_status, card.x, card.y + card.h - 20, 1, p->c[P_HOLD_ON], card.w);
-        else
-            draw_text(h->canvas, "ENTER: INSTALL  ESC: CLOSE", card.x, card.y + card.h - 20, 1, p->c[P_TEXT_DIM], card.w);
+        } else if (h->gm_count > 0) {
+            char hint[96];
+            snprintf(hint, sizeof hint, "%d/%d  ENTER: CHOOSE  ESC: %s",
+                     h->gm_sel + 1, h->gm_count, h->gm_kind < 0 ? "CLOSE" : "BACK");
+            draw_text(h->canvas, hint, card.x, card.y + card.h - 20, 1, p->c[P_TEXT_DIM], card.w);
+        } else {
+            draw_text(h->canvas, "ESC: CLOSE", card.x, card.y + card.h - 20, 1, p->c[P_TEXT_DIM], card.w);
+        }
     }
 
     /* Click wheel with the native material look of the active theme */
@@ -2370,75 +2559,277 @@ static int ext_run(const char *tool, const char *verb, const char *arg, char *ou
     return pclose(fp);
 }
 
-/* ---------- "+" Get More... menu (extension catalog) ---------- */
+/* ---------- "+" Get More... menu (host catalog tool) ---------- */
 
-static int get_more_load(HostState *h) {
-    h->gm_count = 0;
-    char path[256];
-    snprintf(path, sizeof path, "/tmp/vpod-get-more-%ld.tsv", (long)getpid());
-    char out[512];
-    ext_run(h->catalog_tool, "list", path, out, sizeof out);
-    FILE *f = fopen(path, "r");
-    if (f) {
-        char line[512];
-        while (fgets(line, sizeof line, f) && h->gm_count < 10) {
-            char *nl = strpbrk(line, "\r\n");
-            if (nl) *nl = 0;
-            char *id = line;
-            char *name = strchr(id, '\t'); if (!name) continue; *name++ = 0;
-            char *ver = strchr(name, '\t'); if (!ver) continue; *ver++ = 0;
-            char *state = strchr(ver, '\t'); if (!state) continue; *state++ = 0;
-            if (!*id) continue;
-            snprintf(h->gm_rows[h->gm_count].id, sizeof h->gm_rows[0].id, "%s", id);
-            snprintf(h->gm_rows[h->gm_count].name, sizeof h->gm_rows[0].name, "%s", name);
-            snprintf(h->gm_rows[h->gm_count].version, sizeof h->gm_rows[0].version, "%s", ver);
-            snprintf(h->gm_rows[h->gm_count].state, sizeof h->gm_rows[0].state, "%s", state);
-            h->gm_count++;
-        }
-        fclose(f);
+#define GM_MAX_ROWS 160
+
+/* The catalog tool (vpod-install-ctl) works on the folder drive and keeps
+ * its staging under the data folder, like the Mac host. */
+static void get_more_setenv(HostState *h) {
+    resolve_drive(h);
+    const char *drive = (h->folder_path && *h->folder_path) ? h->folder_path : h->disk_path;
+    if (drive && *drive) setenv("VPOD_DISK", drive, 1);
+    if (h->data_dir && *h->data_dir) {
+        setenv("VPOD_DATA_DIR", h->data_dir, 1);
+    } else {
+        const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+        char buf[1024];
+        if (xdg && *xdg) snprintf(buf, sizeof buf, "%s/vpod", xdg);
+        else if (home && *home) snprintf(buf, sizeof buf, "%s/.local/share/vpod", home);
+        else buf[0] = 0;
+        if (buf[0]) setenv("VPOD_DATA_DIR", buf, 1);
     }
-    unlink(path);
-    return h->gm_count;
+}
+
+static int gm_tool2(HostState *h, const char *verb, const char *a1, const char *a2,
+                    char *out, size_t cap) {
+    get_more_setenv(h);
+    char cmd[1800];
+    if (a2 && *a2) snprintf(cmd, sizeof cmd, "\"%s\" %s \"%s\" \"%s\" 2>&1", h->catalog_tool, verb, a1, a2);
+    else if (a1 && *a1) snprintf(cmd, sizeof cmd, "\"%s\" %s \"%s\" 2>&1", h->catalog_tool, verb, a1);
+    else snprintf(cmd, sizeof cmd, "\"%s\" %s 2>&1", h->catalog_tool, verb);
+    FILE *fp = popen(cmd, "r");
+    if (!fp) return -1;
+    size_t n = 0;
+    if (out && cap > 1) { n = fread(out, 1, cap - 1, fp); out[n] = 0; }
+    else { char sink[256]; while (fread(sink, 1, sizeof sink, fp) > 0) {} }
+    int st = pclose(fp);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+}
+
+/* Load the whole catalog (kind, id, name, version, bytes, state), hiding
+ * Y2-only and host-provided extensions. */
+static int get_more_load(HostState *h) {
+    h->gm_all_count = 0;
+    get_more_setenv(h);
+    char cmd[1400];
+    snprintf(cmd, sizeof cmd, "\"%s\" --list all 2>/dev/null", h->catalog_tool);
+    FILE *fp = popen(cmd, "r");
+    if (fp) {
+        char line[512];
+        while (fgets(line, sizeof line, fp) && h->gm_all_count < GM_MAX_ROWS) {
+            char *nl = strpbrk(line, "\r\n"); if (nl) *nl = 0;
+            char *f[6]; int nf = 0; char *q = line; f[nf++] = q;
+            while (*q && nf < 6) { if (*q == '\t') { *q = 0; f[nf++] = q + 1; } q++; }
+            if (nf < 6 || !f[0][0] || !f[1][0]) continue;
+            int k = 0; for (; k < 4; k++) if (strcmp(f[0], GM_KINDS[k].kind) == 0) break;
+            if (k == 4) continue;
+            if (extension_excluded(f[1])) continue;
+            struct gm_row *r = &h->gm_all[h->gm_all_count++];
+            snprintf(r->kind, sizeof r->kind, "%s", f[0]);
+            snprintf(r->id, sizeof r->id, "%s", f[1]);
+            snprintf(r->name, sizeof r->name, "%s", f[2]);
+            snprintf(r->version, sizeof r->version, "%s", f[3]);
+            snprintf(r->bytes, sizeof r->bytes, "%s", f[4]);
+            snprintf(r->state, sizeof r->state, "%s", f[5]);
+        }
+        pclose(fp);
+    }
+    return h->gm_all_count;
+}
+
+static int gm_view_count(const HostState *h) {
+    if (h->gm_kind < 0) return 4;
+    const char *kind = GM_KINDS[h->gm_kind].kind;
+    int n = 0;
+    for (int i = 0; i < h->gm_all_count; i++)
+        if (strcmp(h->gm_all[i].kind, kind) == 0) n++;
+    if (h->gm_kind == 1) n++;   /* Games: Install from File... */
+    return n;
+}
+
+static int gm_view_row(const HostState *h, int idx, struct gm_row *out) {
+    memset(out, 0, sizeof *out);
+    if (h->gm_kind < 0) {
+        if (idx < 0 || idx >= 4) return 0;
+        snprintf(out->kind, sizeof out->kind, "group");
+        snprintf(out->id, sizeof out->id, "%s", GM_KINDS[idx].kind);
+        snprintf(out->name, sizeof out->name, "%s", GM_KINDS[idx].title);
+        return 1;
+    }
+    const char *kind = GM_KINDS[h->gm_kind].kind;
+    int n = 0;
+    for (int i = 0; i < h->gm_all_count; i++) {
+        if (strcmp(h->gm_all[i].kind, kind) != 0) continue;
+        if (n == idx) { *out = h->gm_all[i]; return 1; }
+        n++;
+    }
+    if (h->gm_kind == 1 && idx == n) {
+        snprintf(out->kind, sizeof out->kind, "file");
+        snprintf(out->name, sizeof out->name, "Install from File...");
+        return 1;
+    }
+    return 0;
+}
+
+static void gm_refresh(HostState *h) {
+    h->gm_count = gm_view_count(h);
+    if (h->gm_sel >= h->gm_count) h->gm_sel = h->gm_count ? h->gm_count - 1 : 0;
+    if (h->gm_sel < 0) h->gm_sel = 0;
+    if (h->gm_sel < h->gm_top) h->gm_top = h->gm_sel;
+    if (h->gm_sel >= h->gm_top + GM_VISIBLE) h->gm_top = h->gm_sel - GM_VISIBLE + 1;
+    if (h->gm_top < 0) h->gm_top = 0;
 }
 
 static void get_more_open(HostState *h) {
     if (!get_more_supported(h)) return;
     h->quick_menu_open = 0;
     h->gm_open = 1;
+    h->gm_kind = -1;
     h->gm_sel = 0;
+    h->gm_top = 0;
     h->gm_status[0] = '\0';
-    h->gm_pending_restart = 0;
+    h->gm_confirm = 0;
+    h->gm_action[0] = '\0';
     get_more_load(h);
+    gm_refresh(h);
 }
 
-/* The after-install notice state: what happened, and that the guest restarts
- * before the item runs. Enter restarts now, Esc leaves it to the next one. */
-static void get_more_notice_installed(HostState *h, const char *name, int updated) {
-    snprintf(h->gm_status, sizeof h->gm_status, "%.18s %s - ENTER: RESTART NOW, ESC: LATER",
-             name, updated ? "UPDATED" : "INSTALLED");
-    h->gm_pending_restart = 1;
+static void get_more_enter_kind(HostState *h, int k) {
+    h->gm_kind = k;
+    h->gm_sel = 0;
+    h->gm_top = 0;
+    h->gm_status[0] = '\0';
+    h->gm_confirm = 0;
+    gm_refresh(h);
 }
 
-static void get_more_notice_restarting(HostState *h) {
-    snprintf(h->gm_status, sizeof h->gm_status, "RESTARTING THE GUEST...");
-    h->gm_pending_restart = 0;
+static void get_more_cancel(HostState *h) {
+    h->gm_confirm = 0;
+    h->gm_action[0] = '\0';
+    h->gm_status[0] = '\0';
+}
+
+static void get_more_back(HostState *h) {
+    h->gm_confirm = 0;
+    h->gm_status[0] = '\0';
+    if (h->gm_kind >= 0) {
+        h->gm_kind = -1;
+        h->gm_sel = 0;
+        h->gm_top = 0;
+        gm_refresh(h);
+    } else {
+        h->gm_open = 0;
+    }
+}
+
+static const char *gm_action_verb(const char *action) {
+    if (strcmp(action, "remove") == 0) return "REMOVE";
+    if (strcmp(action, "update") == 0) return "UPDATE";
+    return "INSTALL";
+}
+
+/* The before-notice is an ask: Enter installs/removes and restarts, Esc or a
+ * click outside cancels. Nothing is downloaded until the owner confirms. */
+static void get_more_ask(HostState *h, const char *action, const char *kind,
+                         const char *id, const char *name, const char *path) {
+    snprintf(h->gm_action, sizeof h->gm_action, "%s", action);
+    snprintf(h->gm_subject, sizeof h->gm_subject, "%.40s", name);
+    snprintf(h->gm_item_kind, sizeof h->gm_item_kind, "%s", kind ? kind : "");
+    snprintf(h->gm_item_id, sizeof h->gm_item_id, "%s", id ? id : "");
+    snprintf(h->gm_pick, sizeof h->gm_pick, "%s", path ? path : "");
+    h->gm_confirm = 1;
+    snprintf(h->gm_status, sizeof h->gm_status, "%.26s %s? ENTER: %s & RESTART  ESC: NOT NOW",
+             name, gm_action_verb(action), gm_action_verb(action));
+}
+
+static void get_more_check_file(HostState *h, const char *path) {
+    char out[512] = "";
+    if (gm_tool2(h, "--inspect-file", path, NULL, out, sizeof out) != 0) {
+        char *nl = strpbrk(out, "\r\n"); if (nl) *nl = 0;
+        const char *why = strncmp(out, "error\t", 6) == 0 ? out + 6 : "THAT FILE CANNOT BE INSTALLED";
+        snprintf(h->gm_status, sizeof h->gm_status, "%.*s", (int)sizeof h->gm_status - 1, why);
+        return;
+    }
+    char kind[16] = "", id[48] = "", name[64] = "";
+    if (sscanf(out, "ok\t%15[^\t]\t%47[^\t]\t%63[^\n]", kind, id, name) != 3) {
+        snprintf(h->gm_status, sizeof h->gm_status, "THAT FILE CANNOT BE INSTALLED");
+        return;
+    }
+    get_more_ask(h, "file", kind, id, name, path);
+}
+
+static void get_more_pick_file(HostState *h) {
+    const char *cmds[] = {
+        "zenity --file-selection --title=\"Install a Game from a File\" "
+        "--file-filter=\"Game bundles | *.zip *.ipg\" 2>/dev/null",
+        "kdialog --getopenfilename $HOME \"*.zip *.ipg|Game bundles\" "
+        "--title \"Install a Game from a File\" 2>/dev/null",
+    };
+    char path[1024] = "";
+    for (int i = 0; i < 2 && !path[0]; i++) {
+        FILE *fp = popen(cmds[i], "r");
+        if (!fp) continue;
+        if (fgets(path, sizeof path, fp)) { char *nl = strpbrk(path, "\r\n"); if (nl) *nl = 0; }
+        pclose(fp);
+    }
+    if (!path[0]) { h->gm_status[0] = '\0'; return; }
+    get_more_check_file(h, path);
 }
 
 static void get_more_activate(HostState *h, int idx) {
-    if (idx < 0 || idx >= h->gm_count) return;
-    char name[64];
-    snprintf(name, sizeof name, "%s", h->gm_rows[idx].name);
-    int updated = strcmp(h->gm_rows[idx].state, "Update") == 0;
-    char out[512];
-    int rc = ext_run(h->catalog_tool, "get", h->gm_rows[idx].id, out, sizeof out);
-    if (rc == 0) {
-        /* The item is on the drive but the guest loads extensions and games
-         * only at boot: say so, and let the owner restart now or later. */
-        get_more_notice_installed(h, name, updated);
-        get_more_load(h);
-        if (h->gm_sel >= h->gm_count) h->gm_sel = h->gm_count ? h->gm_count - 1 : 0;
+    struct gm_row row;
+    if (!gm_view_row(h, idx, &row)) return;
+    if (strcmp(row.kind, "group") == 0) {
+        int k = 0; for (; k < 4; k++) if (strcmp(row.id, GM_KINDS[k].kind) == 0) break;
+        if (k < 4) get_more_enter_kind(h, k);
+        return;
+    }
+    if (strcmp(row.kind, "file") == 0) { get_more_pick_file(h); return; }
+    const char *action = strcmp(row.state, "installed") == 0 ? "remove"
+                       : (strcmp(row.state, "update") == 0 ? "update" : "install");
+    get_more_ask(h, action, row.kind, row.id, row.name, "");
+}
+
+/* Enter on the ask: stop the guest, stage/download, apply into the drive,
+ * start the guest again, and say what happened. */
+static void get_more_commit(HostState *h) {
+    if (!h->gm_confirm) return;
+    char action[16], subject[64], kind[16], id[48], path[1024];
+    snprintf(action, sizeof action, "%s", h->gm_action);
+    snprintf(subject, sizeof subject, "%s", h->gm_subject);
+    snprintf(kind, sizeof kind, "%s", h->gm_item_kind);
+    snprintf(id, sizeof id, "%s", h->gm_item_id);
+    snprintf(path, sizeof path, "%s", h->gm_pick);
+    h->gm_confirm = 0;
+    h->gm_action[0] = '\0';
+
+    int was_running = (h->running && h->runner_pid > 0);
+    if (!h->self_test) stop_runner(h);
+    get_more_setenv(h);
+    const char *drive = (h->folder_path && *h->folder_path) ? h->folder_path : h->disk_path;
+    char out[512] = "";
+    int rc = 0;
+    if (strcmp(action, "file") == 0) {
+        rc = gm_tool2(h, "--install-file", path, NULL, out, sizeof out);
+        if (rc == 0) rc = gm_tool2(h, "--apply", drive ? drive : "", NULL, out, sizeof out);
+    } else if (strcmp(action, "remove") == 0) {
+        rc = gm_tool2(h, "--remove", kind, id, out, sizeof out);
+        if (rc == 0) rc = gm_tool2(h, "--apply", drive ? drive : "", NULL, out, sizeof out);
     } else {
-        snprintf(h->gm_status, sizeof h->gm_status, "COULD NOT INSTALL");
+        rc = gm_tool2(h, "--stage", kind, id, out, sizeof out);
+        if (rc == 0) rc = gm_tool2(h, "--apply", drive ? drive : "", NULL, out, sizeof out);
+    }
+    int restarted = 0;
+    if (rc == 0) {
+        if (h->self_test) restarted = 1;
+        else if (h->play_mode && !h->play_running) { play_load_games(h); restarted = 1; }
+        else if (start_runner(h) == 0) restarted = 1;
+        get_more_load(h);
+        gm_refresh(h);
+        if (h->play_mode && !h->play_running) play_load_games(h);
+        if (restarted)
+            snprintf(h->gm_status, sizeof h->gm_status, "%.26s %s - VPOD RESTARTED", subject, gm_action_verb(action));
+        else
+            snprintf(h->gm_status, sizeof h->gm_status, "%.26s %s - READY ON NEXT START", subject, gm_action_verb(action));
+    } else {
+        char *nl = strpbrk(out, "\r\n"); if (nl) *nl = 0;
+        const char *why = strncmp(out, "error\t", 6) == 0 ? out + 6 : "";
+        if (why[0])
+            snprintf(h->gm_status, sizeof h->gm_status, "COULD NOT %s %.20s: %.60s", gm_action_verb(action), subject, why);
+        else
+            snprintf(h->gm_status, sizeof h->gm_status, "COULD NOT %s %.26s", gm_action_verb(action), subject);
+        if (!h->self_test && was_running) start_runner(h);
     }
 }
 
@@ -2730,6 +3121,337 @@ static void folder_init(HostState *h) {
             closedir(d);
         }
     }
+}
+
+/* ---------- vPod Play: game shelf, metadata, icons and launch ---------- */
+
+static void play_clear_icons(HostState *h) {
+    for (int i = 0; i < h->play_count && i < PLAY_MAX; i++) {
+        free(h->play_games[i].icon);
+        h->play_games[i].icon = NULL;
+        h->play_games[i].icon_w = h->play_games[i].icon_h = 0;
+    }
+}
+
+static void play_split_tabs(char *line, char *f[], int maxf) {
+    int n = 0;
+    f[n++] = line;
+    for (char *q = line; *q && n < maxf; q++) {
+        if (*q == '\t') {
+            *q = 0;
+            f[n++] = q + 1;
+        }
+    }
+    while (n < maxf) f[n++] = NULL;
+}
+
+static int play_total(const HostState *h) {
+    return h->play_count + 1;  /* installed games followed by Add More */
+}
+
+static void play_load_games(HostState *h) {
+    play_clear_icons(h);
+    h->play_count = 0;
+    h->play_sel = 0;
+    h->play_top = 0;
+    h->play_status[0] = 0;
+    resolve_drive(h);
+    if (h->folder_path && *h->folder_path) folder_init(h);
+    char out[32768];
+    if (gm_tool2(h, "--play-list", NULL, NULL, out, sizeof out) != 0) return;
+    char *save = NULL;
+    for (char *line = strtok_r(out, "\n", &save); line && h->play_count < PLAY_MAX;
+         line = strtok_r(NULL, "\n", &save)) {
+        if (!*line) continue;
+        char *f[8];
+        play_split_tabs(line, f, 8);
+        if (!f[0] || !*f[0]) continue;
+        struct play_game *g = &h->play_games[h->play_count++];
+        memset(g, 0, sizeof *g);
+        snprintf(g->id, sizeof g->id, "%s", f[0]);
+        snprintf(g->name, sizeof g->name, "%s", f[1] ? f[1] : f[0]);
+        snprintf(g->version, sizeof g->version, "%s", f[2] ? f[2] : "");
+        snprintf(g->publisher, sizeof g->publisher, "%s", f[3] ? f[3] : "");
+        snprintf(g->released, sizeof g->released, "%s", f[4] ? f[4] : "");
+        snprintf(g->description, sizeof g->description, "%s", f[5] ? f[5] : "");
+        snprintf(g->icon_path, sizeof g->icon_path, "%s", f[6] ? f[6] : "");
+        snprintf(g->folder, sizeof g->folder, "%s", f[7] ? f[7] : "");
+    }
+    if (h->play_sel >= play_total(h)) h->play_sel = 0;
+    h->play_top = (h->play_sel / PLAY_VISIBLE) * PLAY_VISIBLE;
+}
+
+static int play_resolve_launcher(char *out, size_t cap) {
+    const char *env = getenv("VPOD_PLAY_RVX");
+    if (env && *env && access(env, R_OK) == 0) { snprintf(out, cap, "%s", env); return 0; }
+    char exe[512], cand[1200];
+    if (exe_dir(exe, sizeof exe)) {
+        static const char *const rel[] = {
+            "/play-launcher.rvx",
+            "/../share/vpod/play-launcher.rvx",
+            "/../../repriseOS-extensions/extensions/play-launcher/build/play-launcher.rvx",
+            NULL
+        };
+        for (int i = 0; rel[i]; i++) {
+            snprintf(cand, sizeof cand, "%s%s", exe, rel[i]);
+            if (access(cand, R_OK) == 0) { snprintf(out, cap, "%s", cand); return 0; }
+        }
+    }
+    static const char *const global[] = {
+        "/usr/share/vpod/play-launcher.rvx", "/usr/lib/vpod/play-launcher.rvx", NULL
+    };
+    for (int i = 0; global[i]; i++)
+        if (access(global[i], R_OK) == 0) { snprintf(out, cap, "%s", global[i]); return 0; }
+    return -1;
+}
+
+static int play_launch_game(HostState *h, int idx) {
+    if (idx < 0 || idx >= h->play_count) return 0;
+    struct play_game *g = &h->play_games[idx];
+    resolve_drive(h);
+    if (!h->folder_path || !*h->folder_path) {
+        snprintf(h->play_status, sizeof h->play_status, "PLAY MODE NEEDS A FOLDER DRIVE");
+        return 0;
+    }
+    char rvx[1024];
+    if (play_resolve_launcher(rvx, sizeof rvx) != 0) {
+        snprintf(h->play_status, sizeof h->play_status, "PLAY-LAUNCHER.RVX IS MISSING FROM THIS BUILD");
+        return 0;
+    }
+    stop_runner(h);
+    if (h->system != SYS_REPRISE && system_allowed(h, SYS_REPRISE)) h->system = SYS_REPRISE;
+    folder_init(h);
+    char dir[1200], req[1300], dst[1300];
+    snprintf(dir, sizeof dir, "%s/Reprise/Data/Extensions/play-launcher", h->folder_path);
+    mkdir_p_simple(dir);
+    snprintf(req, sizeof req, "%s/request", dir);
+    char text[100];
+    snprintf(text, sizeof text, "%s\n", g->id);
+    write_file_atomic(req, text);
+    snprintf(dst, sizeof dst, "%s/Reprise/Extensions/play-launcher.rvx", h->folder_path);
+    if (sync_file(rvx, dst) != 0) {
+        snprintf(h->play_status, sizeof h->play_status, "COULD NOT INSTALL PLAY-LAUNCHER.RVX");
+        return 0;
+    }
+    h->play_running = 1;
+    snprintf(h->play_status, sizeof h->play_status, "STARTING %.28s", g->name);
+    if (!h->self_test) {
+        if (start_runner(h) != 0) {
+            h->play_running = 0;
+            snprintf(h->play_status, sizeof h->play_status, "COULD NOT START %.28s", g->name);
+        }
+    }
+    return 0;
+}
+
+static int play_open_add_more(HostState *h) {
+    h->quick_menu_open = 0;
+    if (get_more_supported(h)) { get_more_open(h); return 0; }
+    if (h->store_build) {
+        /* Store build: manual ZIP import only, no online catalog. */
+        h->gm_open = 1;
+        h->gm_kind = 1;
+        h->gm_sel = 0;
+        h->gm_top = 0;
+        h->gm_all_count = 0;
+        h->gm_confirm = 0;
+        h->gm_status[0] = 0;
+        gm_refresh(h);
+        get_more_pick_file(h);
+    }
+    return 0;
+}
+
+static int play_activate(HostState *h) {
+    if (h->play_sel >= play_total(h)) return 0;
+    if (h->play_sel == h->play_count) return play_open_add_more(h);
+    return play_launch_game(h, h->play_sel);
+}
+
+static int play_move(HostState *h, int delta) {
+    int total = play_total(h);
+    if (total <= 0) return 0;
+    h->play_sel = (h->play_sel + delta + total) % total;
+    h->play_top = (h->play_sel / PLAY_VISIBLE) * PLAY_VISIBLE;
+    h->play_status[0] = 0;
+    return 1;
+}
+
+static void play_draw_icon(uint32_t *canvas, const unsigned char *px, int iw, int ih,
+                           int x, int y, int box) {
+    if (!px || iw <= 0 || ih <= 0) return;
+    double scale = (double)(iw < ih ? iw : ih) / (double)box;
+    if (scale < 1.0) scale = 1.0;
+    int sw = (int)(box * scale);
+    int sh = (int)(box * scale);
+    if (sw > iw) sw = iw;
+    if (sh > ih) sh = ih;
+    int ox = (iw - sw) / 2, oy = (ih - sh) / 2;
+    for (int dy = 0; dy < box; dy++) {
+        int sy = oy + dy * sh / box;
+        if (sy < 0 || sy >= ih) continue;
+        for (int dx = 0; dx < box; dx++) {
+            int sx = ox + dx * sw / box;
+            if (sx < 0 || sx >= iw) continue;
+            const unsigned char *c = px + ((size_t)sy * iw + sx) * 4;
+            int cx = x + dx, cy = y + dy;
+            if (cx < 0 || cx >= WIN_W || cy < 0 || cy >= WIN_H) continue;
+            uint32_t dst = canvas[cy * WIN_W + cx];
+            unsigned a = c[3];
+            unsigned r = ((unsigned)((dst >> 16) & 0xff) * (255 - a) + c[0] * a) / 255;
+            unsigned g = ((unsigned)((dst >> 8) & 0xff) * (255 - a) + c[1] * a) / 255;
+            unsigned b = ((unsigned)(dst & 0xff) * (255 - a) + c[2] * a) / 255;
+            canvas[cy * WIN_W + cx] = argb(255, r, g, b);
+        }
+    }
+}
+
+static void play_wrap_line(const char *src, int line_no, int width, char *out, size_t cap) {
+    while (*src == ' ') src++;
+    for (int l = 0; l < line_no && *src; l++) {
+        int n = 0;
+        while (src[n] && n < width) n++;
+        while (n > 0 && src[n - 1] != ' ' && src[n] && src[n] != ' ') n--;
+        if (n <= 0) n = width;
+        src += n;
+        while (*src == ' ') src++;
+    }
+    int n = 0;
+    while (src[n] && n < width) n++;
+    if (src[n] && n > 0) {
+        int cut = n;
+        while (cut > 0 && src[cut - 1] != ' ') cut--;
+        if (cut > width / 2) n = cut;
+    }
+    if (n >= (int)cap) n = (int)cap - 1;
+    memcpy(out, src, (size_t)n);
+    out[n] = 0;
+}
+
+static void play_render_shelf(HostState *h, const Palette *p) {
+    VRect s = h->screen_rect;
+    uint32_t bg = color_mix(p->c[P_GLASS_TOP], p->c[P_GLASS_BOT], 0.45f);
+    for (int y = s.y; y < s.y + s.h; y++)
+        for (int x = s.x; x < s.x + s.w; x++)
+            if (x >= 0 && x < WIN_W && y >= 0 && y < WIN_H)
+                h->canvas[y * WIN_W + x] = bg;
+    draw_text(h->canvas, "vPod Play", s.x + 6, s.y + 5, 1, p->c[P_TEXT], 0);
+    char count[32];
+    snprintf(count, sizeof count, "%d GAMES", h->play_count);
+    draw_text(h->canvas, count, s.x + s.w - 6 * (int)strlen(count) - 6, s.y + 5, 1,
+              p->c[P_TEXT_DIM], 0);
+
+    const int cols = 4, tile_w = 72, tile_h = 68, gap = 4;
+    int grid_x = s.x + 8, grid_y = s.y + 18;
+    int total = play_total(h);
+    int page = (h->play_sel / PLAY_VISIBLE) * PLAY_VISIBLE;
+    h->play_top = page;
+    for (int i = 0; i < PLAY_VISIBLE; i++) {
+        int idx = page + i;
+        if (idx >= total) break;
+        int col = i % cols, row = i / cols;
+        VRect r = { grid_x + col * (tile_w + gap), grid_y + row * (tile_h + gap), tile_w, tile_h };
+        int sel = idx == h->play_sel;
+        fill_round_rect_grad(h->canvas, r, 6,
+                             sel ? p->c[P_ACCENT] : p->c[P_PILL_TOP],
+                             sel ? p->c[P_ACCENT] : p->c[P_PILL_BOT],
+                             sel ? p->c[P_ACCENT] : p->c[P_PILL_EDGE]);
+        uint32_t fg = sel ? argb(255, 255, 255, 255) : p->c[P_PILL_TEXT];
+        if (idx < h->play_count) {
+            struct play_game *g = &h->play_games[idx];
+            if (!g->icon && g->icon_path[0]) {
+                int w = 0, hh = 0, comp = 0;
+                unsigned char *px = stbi_load(g->icon_path, &w, &hh, &comp, 4);
+                if (px) { g->icon = px; g->icon_w = w; g->icon_h = hh; }
+            }
+            if (g->icon) {
+                play_draw_icon(h->canvas, g->icon, g->icon_w, g->icon_h, r.x + 14, r.y + 3, 44);
+            } else {
+                VRect ph = { r.x + 14, r.y + 3, 44, 44 };
+                fill_round_rect(h->canvas, ph, 6, p->c[P_PILL_EDGE], p->c[P_PILL_EDGE]);
+            }
+            draw_text(h->canvas, g->name, r.x + 3, r.y + 52, 1, fg, tile_w - 6);
+        } else {
+            VRect plus_h = { r.x + 30, r.y + 20, 12, 3 };
+            VRect plus_v = { r.x + 34, r.y + 16, 3, 11 };
+            fill_round_rect(h->canvas, plus_h, 1, fg, fg);
+            fill_round_rect(h->canvas, plus_v, 1, fg, fg);
+            draw_text(h->canvas, "Add More", r.x + 3, r.y + 52, 1, fg, tile_w - 6);
+        }
+    }
+    int dy = s.y + 166;
+    if (h->play_sel < h->play_count) {
+        struct play_game *g = &h->play_games[h->play_sel];
+        char line[160];
+        if (g->version[0]) snprintf(line, sizeof line, "%s  v%s", g->name, g->version);
+        else snprintf(line, sizeof line, "%s", g->name);
+        draw_text(h->canvas, line, s.x + 8, dy, 1, p->c[P_TEXT], s.w - 16);
+        dy += 12;
+        snprintf(line, sizeof line, "%s%s%s", g->publisher,
+                 (g->publisher[0] && g->released[0]) ? "  " : "", g->released);
+        if (line[0]) { draw_text(h->canvas, line, s.x + 8, dy, 1, p->c[P_TEXT_DIM], s.w - 16); }
+        dy += 12;
+        const char *desc = g->description[0] ? g->description : "Click-wheel game";
+        char w1[64], w2[64];
+        play_wrap_line(desc, 0, 48, w1, sizeof w1);
+        play_wrap_line(desc, 1, 48, w2, sizeof w2);
+        draw_text(h->canvas, w1, s.x + 8, dy, 1, p->c[P_TEXT_DIM], s.w - 16);
+        if (w2[0]) draw_text(h->canvas, w2, s.x + 8, dy + 11, 1, p->c[P_TEXT_DIM], s.w - 16);
+    } else {
+        draw_text(h->canvas, "Add More Games", s.x + 8, dy, 1, p->c[P_TEXT], s.w - 16);
+        draw_text(h->canvas, "Open the combined RepriseOS and click-wheel", s.x + 8, dy + 13, 1,
+                  p->c[P_TEXT_DIM], s.w - 16);
+        draw_text(h->canvas, "catalog, or install a local ZIP or .ipg file.", s.x + 8, dy + 24, 1,
+                  p->c[P_TEXT_DIM], s.w - 16);
+    }
+    if (h->play_status[0]) {
+        draw_text(h->canvas, h->play_status, s.x + 8, s.y + s.h - 13, 1, p->c[P_ACCENT], s.w - 16);
+    } else {
+        draw_text(h->canvas, "UP/DOWN CHOOSE  ENTER PLAY  F10 MENU", s.x + 8, s.y + s.h - 13, 1,
+                  p->c[P_TEXT_DIM], s.w - 16);
+    }
+}
+
+/* Update the RepriseOS body/extensions and our own extensions on the drive. */
+static void host_notice(const char *title, const char *msg) {
+    fprintf(stderr, "vpod-host: %s\n", msg);
+    int have = access("/usr/bin/zenity", X_OK) == 0 || access("/usr/bin/kdialog", X_OK) == 0;
+    if (!have) return;
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (access("/usr/bin/zenity", X_OK) == 0)
+            execlp("zenity", "zenity", "--info", "--title", title, "--text", msg, (char *)NULL);
+        execlp("kdialog", "kdialog", "--title", title, "--msgbox", msg, (char *)NULL);
+        _exit(127);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
+}
+
+static void host_update_reprise(HostState *h, int restart_runner) {
+    if (h->store_build) {
+        host_notice("vPod Update", "Online updates are off in a store build. Use the Developer Menu to import firmware and games.");
+        return;
+    }
+    int shelf = h->play_mode && !h->play_running;
+    int was_running = h->runner_pid > 0 || h->running;
+    if (!h->self_test) stop_runner(h);
+    get_more_setenv(h);
+    char out[2048] = "";
+    int rc = gm_tool2(h, "--update-reprise", NULL, NULL, out, sizeof out);
+    if (!h->self_test && was_running && restart_runner && !shelf) start_runner(h);
+    char *last = NULL, *save = NULL;
+    for (char *line = strtok_r(out, "\r\n", &save); line; line = strtok_r(NULL, "\r\n", &save))
+        if (*line) last = line;
+    char msg[320];
+    if (rc == 0) {
+        snprintf(msg, sizeof msg, "%s%s", (last && *last) ? last : "RepriseOS updated.",
+                 shelf ? "" : " - vPod restarted.");
+    } else {
+        const char *why = (last && strncmp(last, "error\t", 6) == 0) ? last + 6 : "RepriseOS update failed.";
+        snprintf(msg, sizeof msg, "Could not update RepriseOS: %.260s", why);
+    }
+    host_notice("vPod Update", msg);
+    if (h->play_mode && !h->play_running) play_load_games(h);
 }
 
 static int run_tool(char *const argv[]) {
@@ -3343,6 +4065,8 @@ static int VPOD_UNUSED_FN take_touchpad_click(void) { return 0; }
 /* Execute the selected Quick Menu row. Returns 1 when Quit is requested. */
 static int quick_menu_activate(HostState *h, int idx, int restart_runner) {
     int quit_idx = quick_menu_count(h) - 1;
+    int allow_start = restart_runner;
+    if (h->play_mode && !h->play_running) restart_runner = 0;
     if (idx == 0) {
         h->quick_menu_open = 0;
     } else if (idx == 1) {
@@ -3372,15 +4096,62 @@ static int quick_menu_activate(HostState *h, int idx, int restart_runner) {
             h->theme_target = !h->theme_target;
             h->theme_dark = h->theme_target;
         }
-    } else if (h->store_build && idx == 7) {
+    } else if (idx == play_row_index(h)) {
+        if (h->play_mode && h->play_running) {
+            stop_runner(h);
+            h->play_running = 0;
+            play_load_games(h);
+        } else if (h->play_mode) {
+            h->play_mode = 0;
+            h->play_running = 0;
+            if (allow_start) start_runner(h);
+        } else {
+            h->play_mode = 1;
+            h->play_running = 0;
+            if (!h->store_build) h->system = SYS_REPRISE;
+            stop_runner(h);
+            play_load_games(h);
+        }
+        h->quick_menu_open = 0;
+    } else if (h->store_build && idx == store_dev_row_index(h)) {
+        char picked[1024] = "";
         const char *zip = getenv("VPOD_FIRMWARE_ZIP");
+        if (!zip || !*zip) {
+            static const char *const cmds[] = {
+                "zenity --file-selection --title=\"Install Firmware\" "
+                "--file-filter=\"Firmware archives | *.zip *.bin\" 2>/dev/null",
+                "kdialog --getopenfilename $HOME \"*.zip *.bin|Firmware archives\" "
+                "--title \"Install Firmware\" 2>/dev/null",
+                NULL,
+            };
+            for (int i = 0; cmds[i]; i++) {
+                FILE *fp = popen(cmds[i], "r");
+                if (!fp) continue;
+                if (fgets(picked, sizeof picked, fp)) {
+                    char *nl = strpbrk(picked, "\r\n");
+                    if (nl) *nl = 0;
+                }
+                pclose(fp);
+                if (picked[0]) break;
+            }
+            zip = picked;
+        }
         if (zip && *zip) {
             char out[512];
-            if (ext_run(h->catalog_tool, "install-firmware", zip, out, sizeof out) == 0)
+            get_more_setenv(h);
+            if (ext_run(h->catalog_tool, "install-firmware", zip, out, sizeof out) == 0) {
                 h->dev_unlocked = 1;
+                play_load_games(h);
+            }
         }
     } else if (idx == storage_row_index(h)) {
         cycle_storage(h, restart_runner);
+    } else if (idx == calendar_row_index(h)) {
+        h->quick_menu_open = 0;
+        calendar_import(h, restart_runner);
+    } else if (update_row_visible(h) && idx == update_row_index(h)) {
+        h->quick_menu_open = 0;
+        host_update_reprise(h, restart_runner);
     } else if (repriseos_row_visible(h) && idx == quit_idx - 1) {
         h->repriseos = !h->repriseos;
         settings_set_bool(h->settings_path, "repriseos", h->repriseos);
@@ -3419,17 +4190,18 @@ static void host_pointer_down(HostState *h, int x, int y, int from_touch) {
     layout_toolbar(h);
     if (h->gm_open) {
         VRect card = get_more_rect(h);
-        if (!in_rect(card, x, y)) { h->gm_open = 0; return; }
-        if (h->gm_pending_restart) {
-            /* Any click in the card takes the restart offer; outside closes. */
-            get_more_notice_restarting(h);
-            start_runner(h);
+        if (!in_rect(card, x, y)) {
+            if (h->gm_confirm) get_more_cancel(h);
+            else get_more_back(h);
             return;
         }
-        for (int i = 0; i < h->gm_count; i++) {
+        if (h->gm_confirm) { get_more_commit(h); return; }
+        for (int i = 0; i < GM_VISIBLE; i++) {
+            int abs = h->gm_top + i;
+            if (abs >= h->gm_count) break;
             if (in_rect(get_more_row_rect(h, i), x, y)) {
-                h->gm_sel = i;
-                get_more_activate(h, i);
+                h->gm_sel = abs;
+                get_more_activate(h, abs);
                 return;
             }
         }
@@ -3447,6 +4219,26 @@ static void host_pointer_down(HostState *h, int x, int y, int from_touch) {
             }
         }
         return;
+    }
+    if (h->play_mode && !h->play_running) {
+        VRect s = h->screen_rect;
+        if (in_rect(s, x, y)) {
+            int gx = x - (s.x + 8), gy = y - (s.y + 18);
+            const int tw = 72, th = 68, gap = 4;
+            if (gx >= 0 && gy >= 0) {
+                int col = gx / (tw + gap), row = gy / (th + gap);
+                if (col < 4 && row < 2 && gx % (tw + gap) < tw && gy % (th + gap) < th) {
+                    int idx = h->play_top + row * 4 + col;
+                    if (idx < play_total(h)) {
+                        h->play_sel = idx;
+                        if (idx == h->play_count) play_open_add_more(h);
+                        else play_launch_game(h, idx);
+                    }
+                }
+            }
+            return;
+        }
+        if (in_rect(h->body_rect, x, y)) return;
     }
     if (in_rect(h->btn_close, x, y)) { h->want_quit = 1; return; }
     if (in_rect(h->btn_hold, x, y)) { toggle_hold(h); return; }
@@ -3986,7 +4778,7 @@ static int run_self_test(void) {
         host_pointer_up(&g_host, g_host.wheel_cx, g_host.wheel_cy + 180);
         if (strncmp(g_host.key_log, "@1e@3c&", 7) != 0) return 106;
     }
-    /* "+" Get More overlay: catalog rows via the catalog tool, install via get ID. */
+    /* "+" Get More overlay: catalog groups -> items, ask -> install -> restart. */
     {
         char tool[256], logp[256], cmd[600];
         snprintf(tool, sizeof tool, "/tmp/vpod-host-selftest-catalog-%ld.sh", (long)getpid());
@@ -3995,8 +4787,27 @@ static int run_self_test(void) {
         FILE *f = fopen(tool, "w");
         if (!f) return 81;
         fprintf(f, "#!/bin/sh\n"
-                   "if [ \"$1\" = list ]; then printf 'clickwheel\\tClick-wheel Games\\t1.0.2\\tInstalled\\napp\\tNotes\\t0.4\\t\\n' > \"$2\"; exit 0; fi\n"
-                   "if [ \"$1\" = get ]; then echo \"get $2\" >> \"%s\"; exit 0; fi\n"
+                   "log=\"%s\"\n"
+                   "case \"$1\" in\n"
+                   "  --list) printf 'clickwheel\\t22020\\tAsphalt 4\\t1.0\\t100\\tinstalled\\n"
+                   "game\\tdemo\\tDemo Game\\t1.2\\t200\\t-\\n"
+                   "app\\tcalc\\tCalc\\t1.0\\t300\\t-\\n"
+                   "extension\\tequalizer\\tEqualizer\\t0.2.1\\t400\\tupdate\\n"
+                   "extension\\twifi\\tWi-Fi\\t1.0\\t500\\t-\\n'; exit 0 ;;\n"
+                   "  --stage) echo \"stage $2 $3\" >> \"$log\"; exit 0 ;;\n"
+                   "  --remove) echo \"remove $2 $3\" >> \"$log\"; exit 0 ;;\n"
+                   "  --apply) echo \"apply\" >> \"$log\"; exit 0 ;;\n"
+                   "  --install-file) echo \"install-file $2\" >> \"$log\"; exit 0 ;;\n"
+                   "  --inspect-file)\n"
+                   "    if [ \"$2\" = \"/tmp/vpod-selftest-local.ipg\" ]; then\n"
+                   "      printf 'ok\\tgame\\tdemo\\tLocal Game\\n'; exit 0\n"
+                   "    fi\n"
+                   "    printf 'error\\tThat game is encrypted. Only unencrypted zip and .ipg bundles can be installed from a file.\\n'\n"
+                   "    exit 1 ;;\n"
+                   "  --play-list) printf '22020\\tAsphalt 4\\t1.0\\tGameloft\\t2008-12-02\\tRace your car.\\t\\t/tmp\\n'\n"
+                   "                 printf 'demo\\tDemo Game\\t1.2\\tTest Dev\\t2008-01-02\\tPuzzle game.\\t\\t/tmp\\n'; exit 0 ;;\n"
+                   "  --update-reprise) echo \"update-reprise\" >> \"$log\"; exit 0 ;;\n"
+                   "esac\n"
                    "exit 1\n", logp);
         fclose(f);
         chmod(tool, 0755);
@@ -4006,26 +4817,68 @@ static int run_self_test(void) {
         layout_toolbar(&g_host);
         host_pointer_down(&g_host, g_host.btn_plus.x + 5, g_host.btn_plus.y + 8, 0);
         if (!g_host.gm_open) return 82;
-        if (g_host.gm_count != 2) return 83;
-        if (strcmp(g_host.gm_rows[0].id, "clickwheel") != 0 || strcmp(g_host.gm_rows[1].name, "Notes") != 0) return 84;
+        /* The four catalog groups, like the Mac submenus. */
+        if (g_host.gm_kind != -1 || g_host.gm_count != 4) return 83;
+        struct gm_row row;
+        if (!gm_view_row(&g_host, 0, &row) || strcmp(row.name, "Click-wheel Games") != 0) return 84;
+        /* Y2-only extensions from the catalog are hidden on this host. */
+        if (g_host.gm_all_count != 4) return 86;
+        for (int i = 0; i < g_host.gm_all_count; i++)
+            if (strcmp(g_host.gm_all[i].id, "wifi") == 0) return 131;
         render_shell(&g_host);
-        g_host.gm_sel = 1;
+        /* Games: the RepriseOS homebrew rows plus Install from File... */
         get_more_activate(&g_host, 1);
-        if (read_small_text(logp, cmd, sizeof cmd) <= 0 || strcmp(cmd, "get app") != 0) return 85;
-        if (!g_host.gm_open || g_host.gm_count != 2) return 86;
-        /* After an install the card says what happened and offers the restart
-         * that applies it (Enter now, Esc later); a fresh open clears it. */
-        if (!g_host.gm_pending_restart) return 109;
-        if (!strstr(g_host.gm_status, " INSTALLED - ENTER: RESTART NOW")) return 110;
-        get_more_notice_restarting(&g_host);
-        if (g_host.gm_pending_restart ||
-            strcmp(g_host.gm_status, "RESTARTING THE GUEST...") != 0) return 111;
-        get_more_open(&g_host);
-        if (g_host.gm_pending_restart || g_host.gm_status[0]) return 112;
-        /* An update of an installed item says UPDATED, not INSTALLED. */
-        snprintf(g_host.gm_rows[0].state, sizeof g_host.gm_rows[0].state, "Update");
+        if (g_host.gm_kind != 1 || g_host.gm_count != 2) return 85;
+        if (!gm_view_row(&g_host, 0, &row) || strcmp(row.id, "demo") != 0) return 132;
+        if (!gm_view_row(&g_host, 1, &row) || strcmp(row.name, "Install from File...") != 0) return 133;
+        /* Choosing an item asks first: nothing is downloaded until Enter. */
         get_more_activate(&g_host, 0);
-        if (!strstr(g_host.gm_status, " UPDATED - ENTER: RESTART NOW")) return 113;
+        if (!g_host.gm_confirm || !strstr(g_host.gm_status, "Demo Game INSTALL? ENTER: INSTALL & RESTART")) return 109;
+        if (read_small_text(logp, cmd, sizeof cmd) > 0 && strstr(cmd, "stage")) return 134;
+        get_more_commit(&g_host);
+        if (read_small_text(logp, cmd, sizeof cmd) <= 0 ||
+            !strstr(cmd, "stage game demo") || !strstr(cmd, "apply")) return 110;
+        if (!strstr(g_host.gm_status, "Demo Game INSTALL - VPOD RESTARTED")) return 111;
+        if (g_host.gm_confirm) return 112;
+        /* Esc on the ask cancels without touching the tool. */
+        unlink(logp);
+        get_more_activate(&g_host, 0);
+        if (!g_host.gm_confirm) return 135;
+        get_more_cancel(&g_host);
+        if (g_host.gm_confirm || g_host.gm_status[0] || g_host.gm_kind != 1) return 136;
+        /* Extensions: an item with a newer package asks UPDATE, then installs. */
+        get_more_back(&g_host);
+        get_more_activate(&g_host, 3);
+        if (g_host.gm_kind != 3 || g_host.gm_count != 1) return 137;
+        get_more_activate(&g_host, 0);
+        if (!strstr(g_host.gm_status, "Equalizer UPDATE? ENTER: UPDATE & RESTART")) return 113;
+        get_more_commit(&g_host);
+        if (read_small_text(logp, cmd, sizeof cmd) <= 0 ||
+            !strstr(cmd, "stage extension equalizer") || !strstr(cmd, "apply")) return 138;
+        if (!strstr(g_host.gm_status, "Equalizer UPDATE - VPOD RESTARTED")) return 139;
+        /* Installed items ask REMOVE. */
+        snprintf(g_host.gm_all[3].state, sizeof g_host.gm_all[3].state, "installed");
+        get_more_activate(&g_host, 0);
+        if (!strstr(g_host.gm_status, "Equalizer REMOVE? ENTER: REMOVE & RESTART")) return 140;
+        get_more_commit(&g_host);
+        if (read_small_text(logp, cmd, sizeof cmd) <= 0 ||
+            !strstr(cmd, "remove extension equalizer") || !strstr(cmd, "apply")) return 141;
+        if (!strstr(g_host.gm_status, "Equalizer REMOVE - VPOD RESTARTED")) return 142;
+        /* Games > Install from File...: check the file, ask, then stage it. */
+        unlink(logp);
+        get_more_check_file(&g_host, "/tmp/vpod-selftest-local.ipg");
+        if (!g_host.gm_confirm || !strstr(g_host.gm_status, "Local Game INSTALL?")) return 143;
+        get_more_commit(&g_host);
+        if (read_small_text(logp, cmd, sizeof cmd) <= 0 ||
+            !strstr(cmd, "install-file /tmp/vpod-selftest-local.ipg") || !strstr(cmd, "apply")) return 144;
+        if (!strstr(g_host.gm_status, "Local Game INSTALL - VPOD RESTARTED")) return 145;
+        /* An encrypted bundle is refused with its reason, nothing staged. */
+        unlink(logp);
+        get_more_check_file(&g_host, "/tmp/vpod-selftest-enc.ipg");
+        if (g_host.gm_confirm || !strstr(g_host.gm_status, "encrypted")) return 146;
+        /* A fresh open clears the status and starts at the groups. */
+        get_more_open(&g_host);
+        if (g_host.gm_kind != -1 || g_host.gm_status[0] || g_host.gm_confirm) return 147;
         host_pointer_down(&g_host, 0, 0, 0);
         if (g_host.gm_open) return 107;
         /* "+" is inert for firmware that does not support Get More. */
@@ -4033,9 +4886,60 @@ static int run_self_test(void) {
         get_more_open(&g_host);
         if (g_host.gm_open) return 108;
         g_host.system = SYS_REPRISE;
+        /* vPod Play shelf: metadata rows, navigation, launch request and launcher copy. */
+        {
+            char pdrive[] = "/tmp/vpod-host-selftest-play-XXXXXX";
+            if (!mkdtemp(pdrive)) return 150;
+            const char *oldf = getenv("VPOD_FOLDER");
+            char savef[512] = "";
+            if (oldf) snprintf(savef, sizeof savef, "%s", oldf);
+            setenv("VPOD_FOLDER", pdrive, 1);
+            g_host.folder_path = NULL;
+            g_host.disk_path = NULL;
+            g_host.play_mode = 1;
+            g_host.play_running = 0;
+            g_host.play_sel = 0;
+            play_load_games(&g_host);
+            if (g_host.play_count != 2) return 151;
+            if (strcmp(g_host.play_games[0].name, "Asphalt 4") != 0) return 152;
+            if (strcmp(g_host.play_games[0].publisher, "Gameloft") != 0) return 153;
+            if (play_total(&g_host) != 3) return 154;
+            play_move(&g_host, -1);
+            if (g_host.play_sel != 2) return 155;
+            play_move(&g_host, 1);
+            if (g_host.play_sel != 0) return 156;
+            char rvx[600], req[700], dst[700];
+            snprintf(rvx, sizeof rvx, "%s/fake-launcher.rvx", pdrive);
+            write_file_atomic(rvx, "RVX-launcher\n");
+            setenv("VPOD_PLAY_RVX", rvx, 1);
+            play_activate(&g_host);
+            if (!g_host.play_running) return 157;
+            snprintf(req, sizeof req, "%s/Reprise/Data/Extensions/play-launcher/request", pdrive);
+            snprintf(dst, sizeof dst, "%s/Reprise/Extensions/play-launcher.rvx", pdrive);
+            if (read_small_text(req, cmd, sizeof cmd) <= 0 || !strstr(cmd, "22020")) return 158;
+            if (access(dst, R_OK) != 0) return 159;
+            g_host.play_running = 0;
+            g_host.play_sel = g_host.play_count;
+            play_activate(&g_host);
+            if (!g_host.gm_open) return 160;
+            get_more_back(&g_host);
+            render_shell(&g_host);
+            if (g_host.canvas[g_host.screen_rect.y * WIN_W + g_host.screen_rect.x] == g_host.panel_argb[0]) return 161;
+            unsetenv("VPOD_PLAY_RVX");
+            if (savef[0]) setenv("VPOD_FOLDER", savef, 1);
+            else unsetenv("VPOD_FOLDER");
+            g_host.play_mode = 0;
+            g_host.play_running = 0;
+            play_clear_icons(&g_host);
+            g_host.play_count = 0;
+            g_host.folder_path = NULL;
+            snprintf(cmd, sizeof cmd, "rm -rf %s", pdrive);
+            int cleanup_rc = system(cmd);
+            (void)cleanup_rc;
+        }
         unlink(tool);
         unlink(logp);
-        g_host.catalog_tool = "iridium-extension-catalog";
+        g_host.catalog_tool = "vpod-install-ctl";
     }
     /* Trackpad virtual wheel: 96 counts/turn mapped to the 0..119 wire positions, sectors, taps. */
     {
@@ -4137,9 +5041,17 @@ static int run_self_test(void) {
         g_host.system = SYS_REPRISE;
         g_host.repriseos = 1;
         if (g_host.store_build && !g_host.dev_unlocked &&
-            quick_menu_count(&g_host) != 11) return 123;  /* App Store build: no toggle */
+            quick_menu_count(&g_host) != 13) return 123;  /* App Store build: no toggle */
         g_host.dev_unlocked = 1;
-        if (quick_menu_count(&g_host) != (g_host.store_build ? 12 : 11)) return 124;
+        if (quick_menu_count(&g_host) != 14) return 124;
+        quick_menu_label(&g_host, calendar_row_index(&g_host), lbl, sizeof lbl);
+        if (strcmp(lbl, "CALENDAR: IMPORT") != 0) return 133;
+        quick_menu_label(&g_host, play_row_index(&g_host), lbl, sizeof lbl);
+        if (strcmp(lbl, "PLAY: OFF") != 0) return 148;
+        if (!g_host.store_build) {
+            quick_menu_label(&g_host, update_row_index(&g_host), lbl, sizeof lbl);
+            if (strcmp(lbl, "UPDATE: REPRISEO") != 0) return 149;
+        }
         quick_menu_label(&g_host, quick_menu_count(&g_host) - 2, lbl, sizeof lbl);
         if (strcmp(lbl, "REPRISEOS: ON") != 0) return 125;
         if (quick_menu_activate(&g_host, quick_menu_count(&g_host) - 2, 0) != 0 ||
@@ -4159,25 +5071,34 @@ static int run_self_test(void) {
         if (!strstr(body, "reprise.bin")) return 130;
     }
             g_host.quick_menu_open = 0;
-            g_host.gm_open = 1; g_host.gm_sel = 0; g_host.gm_count = 2;
-            snprintf(g_host.gm_rows[0].id, sizeof g_host.gm_rows[0].id, "clickwheel");
-            snprintf(g_host.gm_rows[0].name, sizeof g_host.gm_rows[0].name, "Click-wheel Games");
-            snprintf(g_host.gm_rows[0].version, sizeof g_host.gm_rows[0].version, "1.0.2");
-            snprintf(g_host.gm_rows[0].state, sizeof g_host.gm_rows[0].state, "Installed");
-            snprintf(g_host.gm_rows[1].id, sizeof g_host.gm_rows[1].id, "notes");
-            snprintf(g_host.gm_rows[1].name, sizeof g_host.gm_rows[1].name, "Notes");
-            snprintf(g_host.gm_rows[1].version, sizeof g_host.gm_rows[1].version, "0.4");
-            g_host.gm_rows[1].state[0] = '\0';
+            memset(&g_host.gm_all[0], 0, sizeof g_host.gm_all[0]);
+            g_host.gm_all_count = 1;
+            snprintf(g_host.gm_all[0].kind, sizeof g_host.gm_all[0].kind, "clickwheel");
+            snprintf(g_host.gm_all[0].id, sizeof g_host.gm_all[0].id, "22020");
+            snprintf(g_host.gm_all[0].name, sizeof g_host.gm_all[0].name, "Asphalt 4: Elite Racing");
+            snprintf(g_host.gm_all[0].version, sizeof g_host.gm_all[0].version, "1.0");
+            snprintf(g_host.gm_all[0].state, sizeof g_host.gm_all[0].state, "installed");
+            g_host.gm_kind = -1;
+            g_host.gm_sel = 0;
+            g_host.gm_top = 0;
+            g_host.gm_confirm = 0;
+            g_host.gm_status[0] = '\0';
+            gm_refresh(&g_host);
+            g_host.gm_open = 1;
             render_shell(&g_host);
             snprintf(path, sizeof path, "%s-getmore.ppm", prefix);
             write_ppm(path, g_host.canvas);
-            /* The after-install notice: what happened + the restart offer. */
-            get_more_notice_installed(&g_host, g_host.gm_rows[1].name, 0);
+            /* One group's items, then the after-install notice. */
+            get_more_enter_kind(&g_host, 0);
+            render_shell(&g_host);
+            snprintf(path, sizeof path, "%s-getmore-items.ppm", prefix);
+            write_ppm(path, g_host.canvas);
+            snprintf(g_host.gm_status, sizeof g_host.gm_status,
+                     "Asphalt 4: Elite Racing INSTALL - VPOD RESTARTED");
             render_shell(&g_host);
             snprintf(path, sizeof path, "%s-getmore-notice.ppm", prefix);
             write_ppm(path, g_host.canvas);
             g_host.gm_status[0] = '\0';
-            g_host.gm_pending_restart = 0;
             g_host.gm_open = 0;
             g_host.store_build = saved_store;
             render_shell(&g_host);
@@ -4243,6 +5164,7 @@ static void print_usage(void) {
            "  --self-test             verify shell rasterizer, theme, input and caps\n"
            "  --system NAME           select iPod Classic (reprise, default), rockbox, podbox, rockpod;\n"
            "                          osos means iPod Classic with the stock firmware\n"
+           "  --play                  start in the vPod Play game shelf (same as VPOD_PLAY=1)\n"
            "  --mode performance|accurate\n"
            "  --sync SRC MNT          import audio into MNT and rebuild iTunesDB\n"
            "  --import SRC MNT        same as --sync, with the guest stopped\n"
@@ -4265,7 +5187,9 @@ static void print_usage(void) {
            "  VPOD_STORE_BUILD=1      Rockbox UI Simulator store flavour\n"
            "  VPOD_BATTERY_PASSTHROUGH=0|1  host battery/charging passthrough (default 1)\n"
            "  VPOD_SETTINGS_FILE=PATH settings file (default $XDG_CONFIG_HOME/vpod/settings.conf)\n"
-           "  VPOD_HOST_POWER_DIR=DIR power supplies read instead of /sys/class/power_supply\n");
+           "  VPOD_HOST_POWER_DIR=DIR power supplies read instead of /sys/class/power_supply\n"
+           "  VPOD_PLAY=1              start in the vPod Play shelf\n"
+           "  VPOD_PLAY_RVX=PATH      play-launcher.rvx used by Play launches\n");
 }
 
 #ifdef VPOD_USE_SDL2
@@ -4303,7 +5227,8 @@ static int run_sdl2_ui(HostState *h) {
     SDL_Cursor *shown_cursor = arrow_cursor;
     h->win = win;
     evdev_open_pads();
-    start_runner(h);
+    if (h->play_mode) play_load_games(h);
+    else start_runner(h);
     uint32_t last_tick = SDL_GetTicks();
 
     int quit = 0;
@@ -4344,21 +5269,20 @@ static int run_sdl2_ui(HostState *h) {
                 if (h->gm_open) {
                     switch (ev.key.keysym.sym) {
                     case SDLK_w: case SDLK_UP:
-                        if (h->gm_count > 0) h->gm_sel = (h->gm_sel + h->gm_count - 1) % h->gm_count;
+                        if (h->gm_confirm) break;
+                        if (h->gm_count > 0) { h->gm_sel = (h->gm_sel + h->gm_count - 1) % h->gm_count; gm_refresh(h); }
                         break;
                     case SDLK_s: case SDLK_DOWN:
-                        if (h->gm_count > 0) h->gm_sel = (h->gm_sel + 1) % h->gm_count;
+                        if (h->gm_confirm) break;
+                        if (h->gm_count > 0) { h->gm_sel = (h->gm_sel + 1) % h->gm_count; gm_refresh(h); }
                         break;
                     case SDLK_RETURN: case SDLK_SPACE:
-                        if (h->gm_pending_restart) {
-                            get_more_notice_restarting(h);
-                            start_runner(h);
-                        } else {
-                            get_more_activate(h, h->gm_sel);
-                        }
+                        if (h->gm_confirm) get_more_commit(h);
+                        else get_more_activate(h, h->gm_sel);
                         break;
                     case SDLK_ESCAPE: case SDLK_BACKSPACE: case SDLK_F10:
-                        h->gm_open = 0;
+                        if (h->gm_confirm) get_more_cancel(h);
+                        else get_more_back(h);
                         break;
                     case SDLK_q: quit = 1; break;
                     default: break;
@@ -4379,6 +5303,26 @@ static int run_sdl2_ui(HostState *h) {
                         break;
                     case SDLK_ESCAPE: case SDLK_BACKSPACE: case SDLK_F10:
                         h->quick_menu_open = 0;
+                        break;
+                    case SDLK_q: quit = 1; break;
+                    default: break;
+                    }
+                    continue;
+                }
+                if (h->play_mode && !h->play_running) {
+                    switch (ev.key.keysym.sym) {
+                    case SDLK_w: case SDLK_UP: case SDLK_a: case SDLK_LEFT:
+                        play_move(h, -1);
+                        break;
+                    case SDLK_s: case SDLK_DOWN: case SDLK_d: case SDLK_RIGHT:
+                        play_move(h, 1);
+                        break;
+                    case SDLK_RETURN: case SDLK_SPACE:
+                        play_activate(h);
+                        break;
+                    case SDLK_F10: case SDLK_ESCAPE: case SDLK_BACKSPACE:
+                        h->quick_menu_open = 1;
+                        h->quick_menu_sel = 0;
                         break;
                     case SDLK_q: quit = 1; break;
                     default: break;
@@ -4419,6 +5363,10 @@ static int run_sdl2_ui(HostState *h) {
                     int n = quick_menu_count(h);
                     h->quick_menu_sel = (dir == 'q') ? (h->quick_menu_sel + n - 1) % n
                                                      : (h->quick_menu_sel + 1) % n;
+                    continue;
+                }
+                if (h->play_mode && !h->play_running && dir) {
+                    play_move(h, dir == 'q' ? -1 : 1);
                     continue;
                 }
                 if (dir) send_key(h, (unsigned char)dir);
@@ -4531,15 +5479,22 @@ int main(int argc, char **argv) {
             fputs(out, stdout);
             return rc;
         } else if (strcmp(argv[i], "--get-more") == 0 && i + 1 < argc) {
-            char out[4096];
-            int rc = ext_run(g_host.catalog_tool, argv[i + 1], (i + 2 < argc) ? argv[i + 2] : NULL, out, sizeof out);
+            char out[8192];
+            const char *verb = argv[++i];
+            const char *a1 = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : NULL;
+            const char *a2 = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : NULL;
+            int rc = gm_tool2(&g_host, verb, a1, a2, out, sizeof out);
             fputs(out, stdout);
             /* The runner reads extensions and games at boot: say when that is. */
-            if (rc == 0 && strcmp(argv[i + 1], "list") != 0)
+            if (rc == 0 && strcmp(verb, "--list") != 0)
                 fprintf(stderr, "vpod-host: done - the change takes effect when the guest restarts\n");
             return rc;
         } else if (strcmp(argv[i], "--folder") == 0 && i + 1 < argc) {
             setenv("VPOD_FOLDER", argv[++i], 1);
+        } else if (strcmp(argv[i], "--play") == 0) {
+            g_host.play_mode = 1;
+            g_host.play_running = 0;
+            if (!g_host.store_build) g_host.system = SYS_REPRISE;
         }
     }
 

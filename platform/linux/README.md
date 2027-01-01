@@ -41,6 +41,56 @@ extensions and library tool beside itself, then in `../../firmware/...` of a
 repository checkout, then in `/usr/share/vpod` and `/usr/lib/vpod`. Every
 lookup has an environment override (see `--help`).
 
+## Importing a calendar (.ics)
+
+Quick Menu **CALENDAR: IMPORT** opens the desktop file picker (zenity, then
+kdialog) for an `.ics` file, stops the guest, validates and copies it into
+`<drive>/Calendars/<own name>.ics` with the shared C helper
+(`firmware/poc/vpod-calendar.c`), then starts the guest again. Success and
+errors go to stderr and a zenity/kdialog message when available. Ubuntu, KDE
+and other desktops have no single system calendar API, so this target imports
+`.ics` files rather than syncing a system calendar; see `docs/CALENDARS.md`.
+The host self-test checks the new `CALENDAR: IMPORT` Quick Menu row and row
+counts; `make -C platform/linux` compiles the shared calendar helper into
+`vpod-host`.
+
+## vPod Play game shelf
+
+Start with `./vpod-host --play` (or `VPOD_PLAY=1`) to open a game-centric
+shelf in the 320x240 panel inside the normal Linux host. The shelf lists
+installed games from `<drive>/Reprise/Games` with their `iTunesArtwork` icon
+(decoded by the vendored `platform/linux/stb_image.h`), name, version,
+developer/publisher, release date and description. Metadata comes from each
+bundle's `Manifest.plist`, `iTunesMetaData` and `iTunesArtwork`, with
+`firmware/poc/games/catalog-clickwheel.tsv` and
+`games/clickwheel-games/metadata.json` as fallbacks, through
+`vpod-install-ctl --play-list`.
+
+Use **W/S**, **Up/Down**, the wheel or a click on a tile to select a game;
+**Enter/Space** plays it. **Add More** opens the combined RepriseOS and
+click-wheel Get More catalog; in a Store build it offers local ZIP/`.ipg`
+installation only. Playing stages
+`Reprise/Data/Extensions/play-launcher/request` and copies
+`play-launcher.rvx` into `Reprise/Extensions/`, then starts the guest straight
+into that game. The Quick Menu row **PLAY: OFF / ON / SHELF** toggles the shelf
+and returns from a running game to the shelf; **F10**, right-click or
+Backspace opens the Quick Menu.
+
+## Self-update (RepriseOS and our extensions)
+
+In a direct/sideload build, Quick Menu **UPDATE: REPRISEO** stops the guest,
+checks the latest RepriseOS release (`RepriseOS/repriseos`), verifies and
+installs its core extensions from `repriseos-classic.zip` + `SHA256SUMS`,
+updates `Reprise/Firmware/reprise.bin` from the vpod repository's tracked
+build, keeps the previous body in `.vpod/backup/reprise.bin`, records the
+release in `Reprise/Version/repriseos`, and applies newer copies of our own
+RepriseOS extensions from the vpod repository catalog (`--update-all`).
+The same operations are available headless as
+`vpod-classic --get-more --update-reprise` or
+`vpod-install-ctl --update-reprise`. `VPOD_REPRISE_API` and
+`VPOD_REPRISE_BODY_URL` override the release/body sources for tests. Store
+builds disable all online update verbs and keep manual firmware/game import;\nthe Store Quick Menu **DEV** row opens a picker for a local firmware ZIP or\n`.bin` and imports `reprise.bin`, `osos.bin`, `rockbox.bin`, `rockpod.bin`\nor `podbox.bin` into the host data folder, and the Play shelf's **Add More**\nopens the local game ZIP/`.ipg` picker only.
+
 ## Drive: app-owned folder as FAT32 (default)
 
 The guest's iPod drive is a host folder, not a disk image:
@@ -125,8 +175,10 @@ reaching the guest.
   `Backspace`/`Escape`: Menu/Back; `H`: hold switch; `Q`: quit.
 - Right-click anywhere (or press `F10`) to open the in-window **Quick Menu**
   (Resume, Switch System, Mode: Performance/Accurate, Hold, Trackpad Wheel
-  Mode, Mouse Lock, Theme: Light/Dark, Developer Menu in Store builds,
-  Battery: On/Off, RepriseOS toggle for the iPod Classic guest, Quit).
+  Mode, Mouse Lock, Theme: Light/Dark, Play mode on/off/shelf, Developer
+  Menu in Store builds, Storage, Calendar: Import, Update RepriseOS
+  [direct builds only], Battery: On/Off, RepriseOS toggle for the iPod
+  Classic guest, Quit).
 - Drag the glass toolbar to move the borderless window; `X` closes it.
 - iPod Classic naming + RepriseOS toggle (2026-12-31): host compiles clean
   with `-Wall -Wextra -Werror` on macOS `clang`; `--self-test` passes in
@@ -164,14 +216,22 @@ with an inline host volume slider, battery pill (`63%` / `AC` / `OFF`,
 toggles passthrough), settings/sliders (opens the Quick Menu) and close. The
 volume slider sets the host output gain (0..100 %, persisted as
 `host_volume` in the settings file); the guest volume stays independent. `+`
-opens the Get More catalog menu (`iridium-extension-catalog list FILE` then
-`get ID`, or `VPOD_EXTENSION_CATALOG`) with the macOS wording: "Choose an item
-to install or update it", "The catalog is empty", "Could not change <name>".
-After an install or update finishes, the card says so and that the guest
-restarts before the item runs: `"<name> INSTALLED - ENTER: RESTART NOW,
-ESC: LATER"`. Enter restarts the guest now (`"RESTARTING THE GUEST..."`), Esc
-or closing the card leaves the restart to the next one. The same notice rides
-the `--get-more get|update` CLI verb on stderr.
+opens Get More with the same four groups as the Mac submenus and Android
+pages: **Click-wheel Games**, **Games**, **Apps**, **Extensions**. Enter on a
+group lists its items from the host catalog tool (`vpod-install-ctl`, shipped
+beside the host; override with `VPOD_EXTENSION_CATALOG`), 9 rows at a time
+with `n/total` in the footer. **Games** ends with **Install from File…**, which
+opens the desktop file picker (zenity, then kdialog) for a local unencrypted
+zip or `.ipg` bundle. Choosing an item asks first: `"<name> INSTALL? ENTER:
+INSTALL & RESTART  ESC: NOT NOW"` (or UPDATE / REMOVE); Enter stops the guest,
+downloads and checks the package, applies it to the folder drive, starts the
+guest again and says `"<name> INSTALLED - VPOD RESTARTED"` (the restart-notice
+contract, docs/GUEST-RESTART-NOTICES.md). Esc cancels without touching the
+drive. Y2-only and host-provided extensions (Wi-Fi, Bluetooth, radio, TV-out,
+YouTube Music, power off, RepriseOS update, ExtDiag, Get More, Voice Memos, USB
+debug, iAP auth, battery percentage) never appear. The same tool verbs ride the
+CLI (`--get-more --list all`, `--stage KIND ID`, `--remove KIND ID`, `--apply
+DIR`, `--inspect-file PATH`, `--install-file PATH`).
 
 **Trackpad Wheel Mode** (default ON, persisted `trackpad_wheel=1|0`, toggle
 in the Quick Menu): a single-finger touchpad contact while the window is
@@ -301,6 +361,15 @@ from the same source. Pi OS desktop's automounts appear under
 row; headless boards get the same choice via `VPOD_DRIVE_LOCATION` or the
 saved setting.
 
+## Packaging
+
+`make -C platform/linux stage` builds a self-contained tree under
+`platform/linux/.stage`: host, runner, `podium-library`, helpers and
+`play-launcher.rvx` when present. Direct builds also carry `reprise.bin`,
+`osos.bin`, the bundled desktop extensions and Rockbox/RockPod bodies when
+available; `make STORE_BUILD=1 stage` carries only open-source Rockbox bodies
+and leaves firmware/game installation to local ZIP import.
+
 ## Verification
 
 - Edited under the 2026-12-30 low-disk limit: a single-file host compile with
@@ -333,14 +402,32 @@ saved setting.
   hardware: real `/dev/input` touchpad classification and reading, a real
   touch screen via SDL finger events, live pointer confinement/hidden cursor,
   and live PipeWire/ALSA output through the host volume slider.
-- Restart/stop notices (2026-12-30): after a Get More install or update the
-  card shows `"<name> INSTALLED - ENTER: RESTART NOW, ESC: LATER"`; Enter
-  restarts the guest (`"RESTARTING THE GUEST..."`), Esc or closing leaves the
-  restart to the next one. `--self-test` (codes 109-113) checks the notice
-  state machine against the fake catalog tool and `VPOD_SELFTEST_RENDER` draws
-  `getmore-notice.ppm`; the CLI `--get-more get|update` notice prints on
-  stderr. Built, not verified: the actual restart around the notice on a live
-  Linux desktop (no SDL session here).
+- vPod Play shelf + self-update (2027-01-01): host compiles clean with
+  `make -C platform/linux vpod-host` (`-Wall -Wextra`); `--self-test` passes
+  in default/light/dark/Store and checks the Play row, shelf metadata rows,
+  selection, launch request, `play-launcher.rvx` copy and Add More behavior;
+  `test-get-more.sh` covers `--update-all`, `--play-list`, `--update-reprise`
+  with a fake RepriseOS release/body (extension/body/backup/version/own update
+  apply) and Store refusal. Built, not verified: a live SDL window, real
+  icon decode on a Linux desktop, live GitHub download, and guest gameplay
+  after a Play launch.
+- Calendar import (2027-01-01): Quick Menu **CALENDAR: IMPORT** uses the
+  shared `firmware/poc/vpod-calendar.c` helper. Verified on this Mac: host
+  compiles with `-Wall -Wextra` and `make -C platform/linux test` passes
+  (self-test in default/light/dark/Store and `test-get-more.sh`). Built, not
+  verified: the live SDL window and zenity/kdialog picker on a Linux desktop.
+- Get More groups + Install from File (VPOD-65, 2027-01-01): the "+" card now
+  has the four catalog groups and one group's items, with the shared host
+  catalog tool (`vpod-install-ctl`, same states and acceptance rules as the
+  Mac host: RepriseOS homebrew package zip and unencrypted click-wheel .ipg,
+  encrypted `.sinf`/DRM/p7b bundles refused before staging). Choosing an item
+  shows the ask, Enter stops the guest, stages, applies and restarts, Esc
+  cancels. `--self-test` checks the groups, hidden Y2-only rows, ask/cancel,
+  install/update/remove, Install from File and refusal codes 82-86, 107-113,
+  131-147; `test-get-more.sh` checks the tool end to end. Verified on this Mac
+  with clang `-Wall -Wextra -Werror` and the self-test; built, not verified:
+  the live SDL window, zenity/kdialog picker and guest restart on a Linux
+  desktop.
 - Not run in this round: a Linux boot of RepriseOS from a fresh folder drive,
   MP3/AAC playback, Python-free import against a built `podium-library`, live
   SDL2 window materials and PipeWire/ALSA output. Treat the boot path as
