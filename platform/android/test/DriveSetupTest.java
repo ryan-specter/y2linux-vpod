@@ -125,8 +125,25 @@ public final class DriveSetupTest {
         int removed = DriveSetup.startFresh(store, false);
         check(removed > 0, "fresh removed the drive files");
         check(!new File(store, "Music/x.mp3").exists(), "drive emptied");
+        check(!keep.exists(), "root fresh empties the selected folder");
         check(new File(loc, ".vpod-store/vpod-owned").isFile(), "marker kept");
         check(DriveSetup.stateDir(loc).equals(new File(loc, ".vpod-store")), "state in .vpod-store");
+
+        // A nested symlink inside the selected folder is refused before any
+        // deletion and its target outside the drive is never followed.
+        put(new File(store, "Music/z.mp3"), "z");
+        File outside = new File(t, "outside target");
+        put(new File(outside, "keep.txt"), "safe");
+        File linkDir = new File(store, "Linked");
+        java.nio.file.Files.createSymbolicLink(linkDir.toPath(), outside.toPath());
+        boolean linkRefused = false;
+        try { DriveSetup.startFresh(store, false); } catch (IOException e) {
+            linkRefused = e.getMessage().contains("Refusing a link");
+        }
+        check(linkRefused, "nested symlink refused by fresh");
+        check(get(new File(outside, "keep.txt")).equals("safe"), "symlink target untouched");
+        check(new File(store, "Music/z.mp3").exists(), "fresh refused before deleting");
+        linkDir.delete();
 
         put(new File(loc, ".vpod-store/library.manifest"), "m");
         put(new File(store, "Music/y.mp3"), "y");

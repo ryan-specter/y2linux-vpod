@@ -238,9 +238,11 @@ final class DriveSetup {
     }
 
     /**
-     * Start fresh: remove vPod's own drive files and leave the drive ready to
-     * seed again. For a store drive only .vpod-store is emptied, and the
-     * marker stays; anything the user added beside it is never touched.
+     * Start fresh: remove the drive's files and leave it ready to seed again.
+     * A root store's selected folder is the drive, so everything except the
+     * .vpod-store marker is erased (including files added there); a legacy
+     * nested .vpod-store/drive store empties only that nested folder and keeps
+     * files beside it. Links anywhere inside are refused untouched.
      * Returns the number of items removed. Only call while no guest is
      * running: the guest owns the drive.
      */
@@ -252,17 +254,19 @@ final class DriveSetup {
             File[] files = drive.listFiles();
             if (files == null) throw new IOException("Cannot read " + drive);
             File store = storeDir(drive);
+            File[] meta = store.listFiles();
+            for (File f : files) if (!f.equals(store)) assertNoLinks(f);
+            if (meta != null) for (File f : meta) {
+                if (!f.getName().equals("vpod-owned")) assertNoLinks(f);
+            }
             int n = 0;
             for (File f : files) {
                 if (f.equals(store)) continue;
-                if (isLink(f)) throw new IOException("Refusing a link inside the drive: " + f.getName());
                 n += f.isDirectory() ? countTree(f) : 1;
                 deleteTree(f);
             }
-            File[] meta = store.listFiles();
             if (meta != null) for (File f : meta) {
                 if (f.getName().equals("vpod-owned")) continue;
-                if (isLink(f)) throw new IOException("Refusing a link inside the store: " + f.getName());
                 n += f.isDirectory() ? countTree(f) : 1;
                 deleteTree(f);
             }
@@ -270,9 +274,9 @@ final class DriveSetup {
         }
         File[] files = drive.listFiles();
         if (files == null) throw new IOException("Cannot read " + drive);
+        for (File f : files) assertNoLinks(f);
         int n = 0;
         for (File f : files) {
-            if (isLink(f)) throw new IOException("Refusing a link inside the drive: " + f.getName());
             n += f.isDirectory() ? countTree(f) : 1;
             deleteTree(f);
         }
@@ -292,8 +296,20 @@ final class DriveSetup {
         return n;
     }
 
-    /** Remove a file or a whole folder; folders come down leaf-first. */
+    /** Refuse any symlink anywhere below f before deleting a fresh target. */
+    private static void assertNoLinks(File f) throws IOException {
+        if (isLink(f)) throw new IOException("Refusing a link inside the drive: " + f.getName());
+        File[] files = f.listFiles();
+        if (files != null) for (File c : files) assertNoLinks(c);
+    }
+
+    /** Remove a file or a whole folder; folders come down leaf-first and a
+     * link is unlinked itself, never followed outside the drive. */
     private static void deleteTree(File f) throws IOException {
+        if (isLink(f)) {
+            if (!f.delete() && (f.exists() || isLink(f))) throw new IOException("Cannot remove " + f);
+            return;
+        }
         File[] files = f.listFiles();
         if (files != null) for (File c : files) deleteTree(c);
         if (!f.delete() && f.exists()) throw new IOException("Cannot remove " + f);
