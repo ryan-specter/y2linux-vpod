@@ -567,7 +567,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item.target = self
             menu.addItem(item)
         }
+#if VPOD_PLAY
+        add("Change game", #selector(changeGameAction))
+#else
         add("Restart Guest", #selector(restartGuestAction))
+#endif
 #if VPOD_PLAY
         if !isStoreBuild { add("Update RepriseOS & Extensions…", #selector(updateRepriseFromMenu)) }
 #endif
@@ -599,6 +603,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         battery.target = self
         battery.state = bridge.batteryPassthroughEnabled ? .on : .off
         menu.addItem(battery)
+        if bridge.gamingExtrasEnabled {
+            menu.addItem(.separator())
+            add(bridge.gamingState?.paused == true ? "Resume" : "Pause", #selector(gamingTogglePause))
+            add(bridge.gamingState?.last == "rewinding" ? "Stop Rewind" : "Rewind", #selector(gamingRewindToggle))
+            add("Step Back", #selector(gamingStepBack))
+            add("Step Forward", #selector(gamingStepForward))
+            add("Quick Save State", #selector(gamingQuickSave))
+            add("Quick Load State", #selector(gamingQuickLoad))
+        }
         add(bridge.isDriveMounted ? "Unmount Finder Drive" : "Mount Finder Drive", #selector(toggleMountAction))
         NSMenu.popUpContextMenu(menu, with: event, for: view)
     }
@@ -661,6 +674,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self?.activePopover?.performClose(nil)
             self?.activePopover = nil
         }
+#if VPOD_PLAY
+        vc.onChangeGame = { [weak self] in self?.play?.changeGame() }
+#endif
         togglePopover(from: topBar.systemBtn, controller: vc)
     }
 
@@ -677,6 +693,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         togglePopover(from: topBar.driveBtn, controller: vc)
     }
+
+#if VPOD_PLAY
+    @objc private func toggleExposeFirmware() {
+        let on = !UserDefaults.standard.bool(forKey: "vpod.play.exposeFirmware")
+        play?.setExposeFirmware(on)
+    }
+#endif
 
     @objc private func toggleSettingsPopover() {
         let vc = SettingsPopoverController(
@@ -971,6 +994,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func restartGuestAction() {
         bridge.restart()
     }
+
+#if VPOD_PLAY
+    @objc private func changeGameAction() {
+        play?.changeGame()
+    }
+#endif
 
     /// Device menu Add To Library: the same flow as the Drive popover's —
     /// the songs are copied into iPod_Control/Music the iTunes way, artwork

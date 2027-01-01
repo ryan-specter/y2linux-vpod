@@ -671,6 +671,13 @@ final class IPodHardwareView: NSView {
     /// trackpad (capture survives focus loss and never captures the cursor).
     private(set) var reservedCaptureActive = false
     private var reservation: TrackpadReservation?
+    /// Shared-capture cursor guard: swallows only trackpad-originated pointer
+    /// motion so an external mouse keeps the cursor and other apps usable.
+    private var cursorShield: TrackpadCursorShield?
+    /// Local fallback used without Accessibility, when the tap cannot start.
+    private var sharedCursorMonitor: Any?
+    /// Cursor position the guard keeps the pointer at while trackpad moves.
+    private var sharedCursorAnchor: CGPoint?
     /// Test seam: supplies the reservation tap. When nil (production) a real
     /// tap is created only if Accessibility is already trusted.
     var makeReservation: (() -> TrackpadReservation?)?
@@ -1076,6 +1083,7 @@ final class IPodHardwareView: NSView {
         _ = performPointerAction(.unhide)
         cursorCapturedExclusive = false
         installSharedGestureMonitor()
+        startSharedCursorGuard()
         onTrackpadWheelModeChanged?(true)
     }
 
@@ -1089,6 +1097,47 @@ final class IPodHardwareView: NSView {
             return self.handleSharedGestureEvent(event) ? nil : event
         }
         return sharedGestureMonitor != nil
+    }
+
+    /// Start guarding the free (shared) cursor from trackpad pointer motion.
+    /// With Accessibility an active event tap swallows only touch-subtype
+    /// pointer events; without it a local monitor warps the cursor back to
+    /// its anchor for those moves. Normal mouse events always pass through.
+    private func startSharedCursorGuard() {
+        if sharedCursorAnchor == nil {
+            sharedCursorAnchor = CGEvent(source: nil)?.location
+        }
+        if cursorShield == nil, TrackpadReservation.isTrusted {
+            let shield = TrackpadCursorShield()
+            if shield.start() { cursorShield = shield }
+        }
+        if cursorShield == nil && sharedCursorMonitor == nil {
+            sharedCursorMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]) { [weak self] event in
+                guard let self else { return event }
+                return self.handleSharedCursorEvent(event)
+            }
+        }
+    }
+
+    private func stopSharedCursorGuard() {
+        cursorShield?.stop()
+        cursorShield = nil
+        if let monitor = sharedCursorMonitor { NSEvent.removeMonitor(monitor) }
+        sharedCursorMonitor = nil
+        sharedCursorAnchor = nil
+    }
+
+    /// Local fallback: swallow trackpad pointer motion and snap the cursor to
+    /// its anchor; real mouse motion updates the anchor and passes through.
+    private func handleSharedCursorEvent(_ event: NSEvent) -> NSEvent? {
+        guard trackpadWheelMode, !cursorCapturedExclusive, !reservedCaptureActive else { return event }
+        if event.subtype == .touch {
+            if let anchor = sharedCursorAnchor { _ = performPointerAction(.warp(anchor)) }
+            return nil
+        }
+        sharedCursorAnchor = CGEvent(source: nil)?.location
+        return event
     }
 
     /// True while a direct touch is down or just ended, so AppKit's emulated
@@ -1483,9 +1532,16 @@ final class IPodHardwareView: NSView {
         if trackpadWheelMode {
             // Trackpad drags are driven by touches; with a mouse connected a
             // mouse drag is ordinary mouse input while capture stays on.
-            if isTrackpadClick(event) || hidesCursorForTrackpadCapture { return }
+            if isTrackpadClick(event) || hidesCursorForTrackpadCapture {
+                if !cursorCapturedExclusive && !reservedCaptureActive,
+                   event.subtype == .touch, let anchor = sharedCursorAnchor {
+                    _ = performPointerAction(.warp(anchor))
+                }
+                return
+            }
             noteCaptureActivity()
             if pointerFrozenByTrackpad { unfreezePointerAfterTrackpad() }
+            if cursorShield == nil { sharedCursorAnchor = CGEvent(source: nil)?.location }
         }
         if mouseLockMode {
             noteCaptureActivity()
@@ -1583,9 +1639,17 @@ final class IPodHardwareView: NSView {
                 if cursorCapturedExclusive && isRealMouseMove(event) {
                     switchExclusiveTrackpadCaptureToSharedCursor()
                 }
-                if isRealMouseMove(event) { hostHasMouse = true }
-                noteCaptureActivity()
-                if pointerFrozenByTrackpad { unfreezePointerAfterTrackpad() }
+                if isRealMouseMove(event) {
+                    hostHasMouse = true
+                    noteCaptureActivity()
+                    if pointerFrozenByTrackpad { unfreezePointerAfterTrackpad() }
+                    if cursorShield == nil { sharedCursorAnchor = CGEvent(source: nil)?.location }
+                } else if !cursorCapturedExclusive && !reservedCaptureActive {
+                    // Trackpad pointer motion must not drag the cursor while
+                    // it turns the wheel; the external mouse still moves it.
+                    if let anchor = sharedCursorAnchor { _ = performPointerAction(.warp(anchor)) }
+                    return
+                }
             }
             super.mouseMoved(with: event)
         }
@@ -1711,6 +1775,7 @@ final class IPodHardwareView: NSView {
                 // even when the pointer has left the vPod window, and owns the
                 // wheel while the cursor is shared.
                 installSharedGestureMonitor()
+                startSharedCursorGuard()
                 if trackpadFingerCount > 0 { freezePointerForTrackpad() }
             }
             startCaptureIdleTimer()
@@ -1779,15 +1844,19 @@ final class IPodHardwareView: NSView {
     private func freezePointerForTrackpad() {
         guard trackpadWheelMode, !cursorCapturedExclusive, !reservedCaptureActive else { return }
         lastTrackpadTouchTime = CACurrentMediaTime()
-        if !pointerFrozenByTrackpad {
-            guard performPointerAction(.associate(false)) else { return }
-            pointerFrozenByTrackpad = true
+        if cursorShield == nil && sharedCursorMonitor == nil {
+            startSharedCursorGuard()
         }
+        // Never disassociate the cursor globally here: that would freeze an
+        // external Bluetooth/USB mouse too. The cursor guard pins the pointer
+        // against trackpad motion only; the mouse keeps its cursor.
+        pointerFrozenByTrackpad = true
     }
 
     private func unfreezePointerAfterTrackpad() {
         guard pointerFrozenByTrackpad else { return }
-        if performPointerAction(.associate(true)) { pointerFrozenByTrackpad = false }
+        _ = performPointerAction(.associate(true))
+        pointerFrozenByTrackpad = false
     }
 
     /// Hand the pointer back to the mouse once trackpad fingers have been
@@ -1824,6 +1893,7 @@ final class IPodHardwareView: NSView {
         reservation?.stop()
         reservation = nil
         reservedCaptureActive = false
+        stopSharedCursorGuard()
         if cursorCapturedExclusive || pointerFrozenByTrackpad {
             guard performPointerAction(.associate(true)) else {
                 NSLog("vPod: unable to release wheel capture; press a key to retry")

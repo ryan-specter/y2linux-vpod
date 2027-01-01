@@ -670,8 +670,27 @@ final class VpodPlayController: NSObject {
     private var showingGame = false
     /// The game the host staged a launch request for on the current boot.
     private var requestedId: String?
+    /// Invalidates delayed launch keystrokes and pending boot work.
+    private var launchGeneration = 0
+    /// Change game: stop the guest and go back to the game selection screen.
+    func changeGame() {
+        nowPlaying.deactivate()
+        launchGeneration &+= 1
+        requestedId = nil
+        choreographySent = false
+        lastLauncherStatus = ""
+        homeView.statusText = ""
+        showGame(playing: false)
+        homeView.resetScroll()
+        refreshInstalledGames()
+        refreshCatalog()
+        bridge.stop()
+    }
+
     private var installSubject: String?
     private var autoInstallTried = false
+    private var refreshedAfterBoot = false
+    private var statusTimer: Timer?
 
     init(bridge: RunnerBridge, window: NSWindow, hardware: IPodHardwareView,
          topBar: SimulatorTopBar, root: NSView) {
@@ -687,7 +706,7 @@ final class VpodPlayController: NSObject {
         homeView.onInstallFromFile = { [weak self] in self?.catalogInstallFromFile(nil) }
         homeView.onRefresh = { [weak self] in
             self?.refreshInstalledGames()
-            self?.refreshCatalog()
+            self?.refreshCatalog(forceRefresh: true)
         }
         nowPlaying.onTogglePause = { [weak self] in self?.bridge.press("P") }
     }
@@ -702,7 +721,7 @@ final class VpodPlayController: NSObject {
         topBar.driveBtn.isHidden = true
         topBar.settingsBtn.isHidden = true
         refreshInstalledGames()
-        refreshCatalog()
+        refreshCatalog(forceRefresh: true)
         bootLastGame()
     }
 
@@ -882,14 +901,16 @@ final class VpodPlayController: NSObject {
 
     /// The combined RepriseOS + click-wheel catalogue as the main window's
     /// installable list: one row per game with its metadata and install state.
-    func refreshCatalog() {
+    /// `forceRefresh` re-fetches the homebrew and click-wheel catalogs so newly
+    /// listed titles appear.
+    func refreshCatalog(forceRefresh: Bool = false) {
         guard !catalogLoading else { return }
         catalogLoading = true
         if catalog.isEmpty {
             homeView.setCatalog([], loading: true, message: nil)
             homeView.statusText = "Loading the game catalogue…"
         }
-        bridge.fetchCatalog { [weak self] rows in
+        bridge.fetchCatalog(forceRefresh: forceRefresh) { [weak self] rows in
             guard let self else { return }
             self.catalogLoading = false
             self.catalog = rows
@@ -945,35 +966,111 @@ final class VpodPlayController: NSObject {
 
     // MARK: - Boot and launch
 
+    /// The status file the play-launcher extension writes as it reads the
+    /// request, launches the row and sees the guest leave the game.
+    private var launcherStatusPath: String {
+        bridge.diskPath + "/Reprise/Data/Extensions/" + playExtensionId + "/status"
+    }
+
     /// The request file the play-launcher extension reads at boot. The
     /// extension deletes it after the attempt, so every boot is one launch.
     private func stageLaunchRequest(_ id: String) {
         let dir = bridge.diskPath + "/Reprise/Data/Extensions/" + playExtensionId
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        // Drop the previous boot's status so an old "exit" never ends this one.
+        try? FileManager.default.removeItem(atPath: launcherStatusPath)
         try? (id + "\n").write(toFile: dir + "/request", atomically: true, encoding: .utf8)
+        seedUsbDebug()
     }
 
-    /// Copy the launcher extension onto the drive once; the runner's seeding
-    /// keeps user-installed extensions, so this is an install, not a seed.
+    /// RepriseOS USB Debug on by default for Play: the guest's extension
+    /// reads its own setting store, so the host seeds the two keys (enabled
+    /// true, disk mode false) before the guest boots. Settings layout:
+    /// <key hex4> = {type=1 bool, bytes=4} + little-endian int32.
+    private func seedUsbDebug() {
+        let dir = bridge.diskPath + "/Reprise/Data/Extensions/usb-debug/.settings"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        func put(_ key: String, _ value: Int32) {
+            var data = Data([1, 4])
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+            try? data.write(to: URL(fileURLWithPath: dir + "/" + key), options: .atomic)
+        }
+        put("0003", 1)
+        put("0002", 0)
+    }
+
+    /// Install or refresh the launcher extension on the drive. The runner's
+    /// seeding keeps user-installed extensions, so this is an install, not a
+    /// seed; an older copy is replaced so fixes reach existing drives.
     private func installLauncherExtensionOnce() {
-        let dst = bridge.diskPath + "/Reprise/Extensions/" + playExtensionId + ".rvx"
-        guard !FileManager.default.fileExists(atPath: dst) else { return }
-        let src = env("VPOD_PLAY_RVX", Bundle.main.resourceURL?
-            .appendingPathComponent("vpod/platform/macos/.build/" + playExtensionId + ".rvx").path ?? "")
-        guard !src.isEmpty, FileManager.default.fileExists(atPath: src) else { return }
+        let built = Bundle.main.resourceURL?
+            .appendingPathComponent("vpod/platform/macos/.build").path ?? ""
+        installPlayExtension(playExtensionId,
+                             env("VPOD_PLAY_RVX", built + "/" + playExtensionId + ".rvx"))
+        installPlayExtension("play-usb-debug", built + "/play-usb-debug.rvx")
+    }
+
+    /// Install or refresh one of vPod Play's extensions on the drive when it
+    /// differs from the bundled copy; an older copy is replaced so fixes land.
+    private func installPlayExtension(_ id: String, _ src: String) {
+        let dst = bridge.diskPath + "/Reprise/Extensions/" + id + ".rvx"
+        guard !src.isEmpty, FileManager.default.fileExists(atPath: src),
+              let fresh = try? Data(contentsOf: URL(fileURLWithPath: src)) else { return }
+        if let old = try? Data(contentsOf: URL(fileURLWithPath: dst)), old == fresh { return }
         try? FileManager.default.createDirectory(atPath: bridge.diskPath + "/Reprise/Extensions",
                                                  withIntermediateDirectories: true)
-        try? FileManager.default.copyItem(atPath: src, toPath: dst)
+        try? fresh.write(to: URL(fileURLWithPath: dst), options: .atomic)
     }
 
     private func bootLastGame() {
         installLauncherExtensionOnce()
+        seedUsbDebug()
         if let last = UserDefaults.standard.string(forKey: playDefaultsLastGame),
            games.contains(where: { $0.id == last }) {
             requestedId = last
             stageLaunchRequest(last)
         }
+        startStatusPolling()
         bridge.start()
+    }
+
+    /// Watch the launcher's status file: the guest reports a game exit from
+    /// its ResetAfterGame hook, which is not the same as the game's window
+    /// drop, so this is the reliable signal to leave the guest.
+    private func startStatusPolling() {
+        statusTimer?.invalidate()
+        statusTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.pollLauncherStatus()
+        }
+    }
+
+    private var lastLauncherStatus = ""
+
+    private func pollLauncherStatus() {
+        let text = (try? String(contentsOfFile: launcherStatusPath, encoding: .utf8)) ?? ""
+        guard text != lastLauncherStatus else { return }
+        lastLauncherStatus = text
+        if text.contains("exit") && (showingGame || requestedId != nil) {
+            handleGameExit()
+        } else if text.contains("no-row") || text.contains("build-failed") || text.contains("svc-null") {
+            if !showingGame && requestedId != nil {
+                homeView.statusText = "Launching game (guest: \(text.replacingOccurrences(of: "v7 ", with: "")))…"
+            }
+        }
+    }
+
+    /// Expose the whole RepriseOS firmware in Play (default off: only the
+    /// game and the Play window are ever shown).
+    var exposeFirmware: Bool {
+        get { UserDefaults.standard.bool(forKey: "vpod.play.exposeFirmware") }
+        set { UserDefaults.standard.set(newValue, forKey: "vpod.play.exposeFirmware") }
+    }
+
+    func setExposeFirmware(_ on: Bool) {
+        exposeFirmware = on
+        if on && bridge.isRunning { showGame(playing: true) }
+        if !on && requestedId == nil && showingGame { showGame(playing: false) }
     }
 
     /// Play a game: stage its request and boot the guest straight into it.
@@ -982,10 +1079,13 @@ final class VpodPlayController: NSObject {
             homeView.statusText = "Unmount the drive in Finder to play."
             return
         }
+        launchGeneration &+= 1
+        choreographySent = false
         requestedId = game.id
+        showGame(playing: false)
         UserDefaults.standard.set(game.id, forKey: playDefaultsLastGame)
-        stageLaunchRequest(game.id)
         installLauncherExtensionOnce()
+        stageLaunchRequest(game.id)
         homeView.statusText = "Starting \(game.name)…"
         if bridge.isRunning {
             bridge.restart()
@@ -1139,25 +1239,35 @@ final class VpodPlayController: NSObject {
     private func sendLaunchChoreography() {
         guard !choreographySent, requestedId != nil else { return }
         choreographySent = true
+        let generation = launchGeneration
         fputs("play: choreography armed\n", stderr)
         func step(_ delay: Double, _ body: @escaping () -> Void) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: body)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.launchGeneration == generation,
+                      self.requestedId != nil else { return }
+                body()
+            }
         }
-        step(1.2) { self.bridge.press("M") }              // main menu root
-        step(2.0) { self.bridge.wheelPulse(down: true, count: 4) }
-        step(2.9) { self.bridge.press("\n") }             // Extras
-        step(4.2) { self.bridge.wheelPulse(down: true, count: 4) }
-        step(5.1) { self.bridge.press("\n") }             // Games: the list builds here
+        step(1.2) { [weak self] in self?.bridge.press("M") }              // main menu root
+        step(2.0) { [weak self] in self?.bridge.wheelPulse(down: true, count: 4) }
+        step(2.9) { [weak self] in self?.bridge.press("\n") }             // Extras
+        step(4.2) { [weak self] in self?.bridge.wheelPulse(down: true, count: 4) }
+        step(5.1) { [weak self] in self?.bridge.press("\n") }             // Games: the list builds here
     }
 
     func frameArrived() {
-        fputs("play: frameArrived showingGame=\(showingGame) requested=\(requestedId ?? "-")\n", stderr)
+        if !refreshedAfterBoot {
+            // The first boot seeds the drive: pick up any games it carried.
+            refreshedAfterBoot = true
+            refreshInstalledGames()
+        }
         guard !showingGame else { return }
         // First frames of a boot that carries a launch request: drive the
-        // guest to Extras > Games so the launcher can start the game, and
-        // show the Classic while it runs.
+        // guest to Extras > Games so the launcher can start the game. The
+        // guest's own menus stay hidden unless the user asked to expose the
+        // full firmware.
         if requestedId != nil {
-            showGame(playing: true)
+            if exposeFirmware { showGame(playing: true) }
             sendLaunchChoreography()
         }
     }
@@ -1165,7 +1275,7 @@ final class VpodPlayController: NSObject {
     func gameLife(_ started: Bool) {
         fputs("play: gameLife(\(started))\n", stderr)
         if started {
-            showGame(playing: true)
+            if !exposeFirmware { showGame(playing: true) }
             if let id = requestedId, let game = games.first(where: { $0.id == id }) ?? game(named: id) {
                 nowPlaying.activate(name: game.name, icon: game.icon)
             } else if let id = requestedId {
@@ -1173,15 +1283,28 @@ final class VpodPlayController: NSObject {
             }
             homeView.statusText = ""
         } else {
-            // The guest left the game: end the guest and return to the main window.
-            nowPlaying.deactivate()
-            requestedId = nil
-            choreographySent = false
-            bridge.stop()
-            showGame(playing: false)
-            refreshInstalledGames()
-            refreshCatalog()
+            handleGameExit()
         }
+    }
+
+    /// The guest left the game: end the guest and return to the Play window,
+    /// unless the full firmware is exposed (then the guest keeps running on
+    /// the hardware view until the user turns the toggle off).
+    private func handleGameExit() {
+        guard showingGame || requestedId != nil else { return }
+        nowPlaying.deactivate()
+        launchGeneration &+= 1
+        requestedId = nil
+        choreographySent = false
+        lastLauncherStatus = ""
+        if exposeFirmware {
+            showGame(playing: true)
+            return
+        }
+        showGame(playing: false)
+        refreshInstalledGames()
+        refreshCatalog()
+        bridge.stop()
     }
 
     func status(_ text: String) {

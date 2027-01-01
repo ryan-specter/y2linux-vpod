@@ -89,12 +89,13 @@ function onWorkerMessage(event) {
       state.booted = true;
       $("lamp").classList.add("on");
       $("screenOff").classList.add("dim");
-      /* The clicker route: speaker, so the wheel ticks ride the guest's own PCM.
-       * And a touch wake: without a finger the guest blanks the panel after
-       * boot (backlight 0, presents stop) exactly like a device in your
-       * pocket; a touch lights the first screen. */
+      /* The clicker route: speaker, so the wheel ticks ride the guest's own
+       * PCM. The app stage parks its wait until a finger touches the wheel —
+       * the same wake a real iPod needs — so a touch follows the boot (the
+       * app stage parks about four seconds in; a retry covers a slow boot). */
       setTimeout(() => sendInput(KEY.routeSpeaker), 400);
-      setTimeout(() => sendInput([0x54]), 1400);
+      setTimeout(() => sendInput([0x54]), 4600);
+      if (!frameMeter.times.length) setTimeout(() => sendInput([0x54]), 9000);
       break;
     case "exited": {
       state.booting = false;

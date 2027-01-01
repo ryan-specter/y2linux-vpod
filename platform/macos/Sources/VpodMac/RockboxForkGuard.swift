@@ -29,7 +29,11 @@ enum RockboxForkGuard {
     static func explainExit(_ code: Int32, lastRunnerLine: String?, diskPath: String) -> String {
         let reason = lastRunnerLine?.trimmingCharacters(in: .whitespacesAndNewlines)
         if code == 78 {
+#if VPOD_PLAY
+            return "Rockbox fork folder is missing on the drive — choose Change game to retry."
+#else
             return "Rockbox fork folder is missing on the drive — restart the guest to repair it."
+#endif
         }
         if code == 1 {
             if let reason, reason.hasPrefix("runner: cannot build the disk") {
@@ -38,7 +42,11 @@ enum RockboxForkGuard {
             if let reason, !reason.isEmpty {
                 return "Guest exited (1): \(reason.replacingOccurrences(of: "runner: ", with: ""))"
             }
+#if VPOD_PLAY
+            return "Guest exited (1) — the drive could not be opened. Choose Change game to retry."
+#else
             return "Guest exited (1) — the drive could not be opened. Restart the guest to retry."
+#endif
         }
         if let reason, !reason.isEmpty, code != 0 {
             return "Guest exited (\(code)): \(reason.replacingOccurrences(of: "runner: ", with: ""))"

@@ -122,6 +122,27 @@ store = [r for r in games if r[0] == "game" and r[1] not in apple_ids]
 assert all(r[0] == "game" for r in store), "store list must be homebrew games only"
 print(f"list filters: direct {len(direct)} rows (no Apple titles), store {len(store)} homebrew rows")
 
+# 2c. In vPod Play the guest action is "Change game", not "Restart Guest",
+#     and it stops the guest and returns to the game selection screen.
+app_src = (here / "Sources/VpodMac/main.swift").read_text()
+pop_src = (here / "Sources/VpodMac/Popovers.swift").read_text()
+for needle in (
+    'add("Change game", #selector(changeGameAction))',
+    'withTitle: "Change game", action: #selector(changeGameAction)',
+):
+    assert needle in app_src, f"Play menu missing {needle}"
+assert 'footerTitle = "Change game"' in pop_src, "System popover footer is not Change game"
+assert "onChangeGame?()" in pop_src, "System popover does not route Change game to Play"
+start = view_src.index("func changeGame()")
+end = view_src.index("\n    }", start)
+change_body = view_src[start:end]
+for needle in ("nowPlaying.deactivate()", "launchGeneration &+= 1", "requestedId = nil", "bridge.stop()", "showGame(playing: false)"):
+    assert needle in change_body, f"changeGame() missing {needle}"
+assert "self.launchGeneration == generation" in view_src, "delayed launch keys are not cancelled"
+bridge_src = (here / "Sources/VpodMac/RunnerBridge.swift").read_text()
+assert bridge_src.count("isCurrentSession(token)") >= 3, "pending boot can still launch after stop"
+print("Play change game: stops guest and returns to the game picker")
+
 # 3. The build bundles the icon set and homebrew metadata the main window reads.
 build = (here / "build.sh").read_text()
 for needle in ("games-icons", "games-homebrew.json", "games-metadata.json"):

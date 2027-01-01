@@ -145,7 +145,17 @@ if [ "${VPOD_STORE_BUILD:-0}" = "1" ]; then
     done
 fi
 
-swift_sources="$here/Sources/VpodMac/VpodPlay.swift $here/Sources/VpodMac/AudioEngine.swift $here/Sources/VpodMac/BatteryPassthrough.swift $here/Sources/VpodMac/CalendarSync.swift $here/Sources/VpodMac/HostMicrophone.swift $here/Sources/VpodMac/HostPower.swift $here/Sources/VpodMac/NowPlaying.swift $here/Sources/VpodMac/NowPlayingCenter.swift $here/Sources/VpodMac/RestartNotice.swift $here/Sources/VpodMac/RockboxForkGuard.swift $here/Sources/VpodMac/TapticClicker.swift $here/Sources/VpodMac/RunnerBridge.swift $here/Sources/VpodMac/Popovers.swift $here/Sources/VpodMac/TrackpadReservation.swift $here/Sources/VpodMac/VpodDirectTouchWheel.swift $here/Sources/VpodMac/SimulatorView.swift $here/Sources/VpodMac/main.swift"
+# Preinstalled RepriseOS homebrew games (docs/BUNDLING.md): every variant
+# stages the set through the shared tool; a store variant gets Freedoom in
+# place of Doom and no Apple-owned title. The drive helper installs these
+# into /Reprise/Games the first time a guest disk is prepared.
+if [ "${VPOD_STORE_BUILD:-0}" = "1" ]; then games_variant=store; else games_variant=direct; fi
+if [ -x "$root/tools/games-preinstall" ]; then
+    rm -rf "$stage_dir/games-reprise"
+    "$root/tools/games-preinstall" --variant "$games_variant" --out "$stage_dir/games-reprise" >/dev/null
+fi
+
+swift_sources="$here/Sources/VpodMac/VpodPlay.swift $here/Sources/VpodMac/GamingExtras.swift $here/Sources/VpodMac/AudioEngine.swift $here/Sources/VpodMac/BatteryPassthrough.swift $here/Sources/VpodMac/CalendarSync.swift $here/Sources/VpodMac/HostMicrophone.swift $here/Sources/VpodMac/HostPower.swift $here/Sources/VpodMac/NowPlaying.swift $here/Sources/VpodMac/NowPlayingCenter.swift $here/Sources/VpodMac/RestartNotice.swift $here/Sources/VpodMac/RockboxForkGuard.swift $here/Sources/VpodMac/TapticClicker.swift $here/Sources/VpodMac/RunnerBridge.swift $here/Sources/VpodMac/Popovers.swift $here/Sources/VpodMac/TrackpadReservation.swift $here/Sources/VpodMac/VpodDirectTouchWheel.swift $here/Sources/VpodMac/SimulatorView.swift $here/Sources/VpodMac/main.swift"
 build_swift_target() {
     arch="$1"
     target_out="$2"
@@ -249,6 +259,8 @@ fi
 if [ "$play_flavour" = "1" ] && [ "${VPOD_STORE_BUILD:-0}" != "1" ]; then
     play_rvx="$root/repriseOS-extensions/extensions/play-launcher/build/play-launcher.rvx"
     [ -f "$play_rvx" ] && cp "$play_rvx" "$res/platform/macos/.build/play-launcher.rvx"
+    play_usb_rvx="$root/repriseOS-extensions/extensions/play-usb-debug/build/play-usb-debug.rvx"
+    [ -f "$play_usb_rvx" ] && cp "$play_usb_rvx" "$res/platform/macos/.build/play-usb-debug.rvx"
 fi
 
 for helper in vpod-host-ctl vpod-install-ctl vpod-library-ctl vpod-drive-ctl vpod-media-ctl; do
@@ -259,6 +271,11 @@ cp "$here/excluded-extensions.txt" "$res/platform/macos/"
 cp "$out/runner-host" "$out/podium-library" "$res/platform/macos/.build/"
 [ -f "$out/podium-video" ] && cp "$out/podium-video" "$res/platform/macos/.build/"
 cp -R "$out/staged-firmware" "$res/platform/macos/.build/staged-firmware"
+if [ -d "$stage_dir/games-reprise" ]; then
+    rm -rf "$res/platform/macos/.build/games-reprise"
+    mkdir -p "$res/platform/macos/.build/games-reprise"
+    cp "$stage_dir/games-reprise/"*.zip "$stage_dir/games-reprise/preinstall.json" "$res/platform/macos/.build/games-reprise/"
+fi
 for f in Preferences.seed make-photos.py; do
     [ -f "$root/firmware/poc/$f" ] && cp "$root/firmware/poc/$f" "$res/firmware/poc/$f"
 done
@@ -293,9 +310,10 @@ if [ "${VPOD_STORE_BUILD:-0}" != "1" ]; then
 fi
 if [ "${VPOD_STORE_BUILD:-0}" = "1" ]; then
     # vPod Play (store): RepriseOS homebrew games list only — no click-wheel
-    # archive mirror, no Apple-owned games.
-    [ -f "$root/firmware/poc/games/homebrew.json" ] &&
-        cp "$root/firmware/poc/games/homebrew.json" "$res/platform/macos/.build/games-homebrew.json" || true
+    # archive mirror, no Apple-owned games. The catalogue names the Doom
+    # package Freedoom, as the store variant ships it.
+    [ -f "$root/firmware/poc/games/homebrew.json" ] && [ -x "$root/tools/games-preinstall" ] &&
+        "$root/tools/games-preinstall" --variant store --catalog-json "$res/platform/macos/.build/games-homebrew.json" || true
 fi
 if [ "${VPOD_STORE_BUILD:-0}" = "1" ] && [ -f "$root/tools/store-copy.json" ]; then
     cp "$root/tools/store-copy.json" "$res/store-copy.json"

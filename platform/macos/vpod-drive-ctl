@@ -2096,6 +2096,8 @@ def cmd_prepare_guest(system: str, disk: Path) -> dict:
     readonly_ipod = bool(rk.get("real_ipod") and rk.get("kind") == "ipod-volume")
     if not readonly_ipod:
         cmd_init(disk)
+    if not readonly_ipod:
+        preinstall_games(disk)
     base_env = {"VDISK": str(disk)} if is_folder_mode(disk) else {}
     if system in ("reprise", "osos"):
         base_env["PODIUM_GUID"] = drive_guid(disk)
@@ -2481,6 +2483,108 @@ def cmd_install_games(zip_path: Path, disk: Path) -> dict:
             "games": installed,
             "message": f"Installed {len(installed)} game(s): {', '.join(installed)}",
         }
+
+
+PREINSTALL_GAMES_DIR = Path(os.environ.get("VPOD_PREINSTALL_GAMES", str(BUILD_DIR / "games-reprise")))
+
+
+def _zip_game_target(zip_path: Path) -> str:
+    """Where a homebrew package lands on the drive: Reprise/Games/<id> or Apps."""
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for member in zf.namelist():
+            rel = member.replace("\\", "/").strip("/")
+            parts = rel.split("/")
+            if len(parts) >= 4 and parts[0] == "Reprise" and parts[1] in ("Games", "Apps") \
+                    and parts[3] == "Manifest.plist":
+                return f"Reprise/{parts[1]}/{parts[2]}"
+    return ""
+
+
+def _drive_game_manifest(disk: Path, dest: str) -> str | None:
+    """The Manifest.plist text of an installed game, or None when absent."""
+    if is_folder_mode(disk):
+        path = disk / dest / "Manifest.plist"
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+    r = run(["mtype", "-i", mtools_base(disk), f"::/{dest}/Manifest.plist"], check=False)
+    return r.stdout if r.returncode == 0 else None
+
+
+def preinstall_games(disk: Path) -> dict:
+    """Install the bundled RepriseOS homebrew set on the drive, once.
+
+    Every build stages the set (tools/games-preinstall -> .build/games-reprise):
+    a direct build the published packages, a store build Freedoom in place of
+    Doom. A store build also removes Apple-owned titles from the drive and
+    renames an older Doom manifest to Freedoom. A title already on the drive is
+    left alone, so a user's own newer copy is never downgraded.
+    """
+    installed: list[str] = []
+    if not PREINSTALL_GAMES_DIR.is_dir():
+        return {"installed": installed, "missing": True}
+    store = store_build()
+    for zpath in sorted(PREINSTALL_GAMES_DIR.glob("*.zip")):
+        dest = _zip_game_target(zpath)
+        if not dest:
+            continue
+        manifest = _drive_game_manifest(disk, dest)
+        name = ""
+        if manifest:
+            m = re.search(r"<key>Name</key>\s*<string>([^<]*)</string>", manifest)
+            name = m.group(1) if m else ""
+        if manifest is not None and not (store and name.casefold() == "doom"):
+            if store and name == "Doom" and is_folder_mode(disk):
+                (disk / dest / "Manifest.plist").write_text(
+                    manifest.replace("<string>Doom</string>", "<string>Freedoom</string>"),
+                    encoding="utf-8")
+            continue
+        try:
+            cmd_install_games(zpath, disk)
+            installed.append(dest)
+        except Exception as exc:
+            print(f"vpod-drive-ctl: preinstall {zpath.name}: {exc}", file=sys.stderr)
+    removed: list[str] = []
+    if store:
+        removed = purge_apple_games(disk)
+    return {"installed": installed, "removed": removed}
+
+
+# Apple-owned click-wheel titles never remain on a store build's drive.
+APPLE_OWNED_GAMES = {"vortex", "vortex demo", "ipod quiz", "iquiz", "klondike",
+                     "reversi", "chinese checkers", "texas hold'em", "texas holdem"}
+APPLE_OWNED_GUIDS = {"12345", "12346", "11002", "11800", "11802", "33333", "33353"}
+
+
+def purge_apple_games(disk: Path) -> list[str]:
+    """Delete Apple-owned game folders from a store build's drive."""
+    removed: list[str] = []
+    folder = is_folder_mode(disk)
+    base = None if folder else mtools_base(disk)
+    for group in ("Games", "Apps"):
+        parent = f"Reprise/{group}"
+        if folder:
+            root = disk / parent
+            names = sorted(p.name for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+        else:
+            r = run(["mdir", "-b", "-i", base, f"::/{parent}"], check=False)
+            names = [Path(line.strip().rstrip("/")).name for line in r.stdout.splitlines() if line.strip()] \
+                if r.returncode == 0 else []
+        for name in names:
+            dest = f"{parent}/{name}"
+            manifest = _drive_game_manifest(disk, dest) or ""
+            guid = ""
+            m = re.search(r"<key>GUID</key>\s*<string>([^<]*)</string>", manifest)
+            if m:
+                guid = m.group(1)
+            if name.casefold() in APPLE_OWNED_GAMES or guid in APPLE_OWNED_GUIDS:
+                if folder:
+                    shutil.rmtree(disk / dest, ignore_errors=True)
+                else:
+                    run(["mdeltree", "-i", base, f"::/{dest}"], check=False)
+                removed.append(dest)
+    return removed
 
 
 def main() -> int:

@@ -51,6 +51,11 @@ private func makeCaption(_ text: String) -> NSTextField {
 final class SystemPopoverController: NSViewController {
     private let bridge: RunnerBridge
     private let onDismiss: () -> Void
+#if VPOD_PLAY
+    /// vPod Play's footer action returns to the game picker instead of
+    /// restarting the guest in place.
+    var onChangeGame: (() -> Void)?
+#endif
     private var statusLabel: NSTextField!
     private var modeSegment: NSSegmentedControl!
     private var updateRepriseBtn: NSButton?
@@ -174,7 +179,12 @@ final class SystemPopoverController: NSViewController {
         let footerRow = NSStackView()
         footerRow.orientation = .horizontal
         footerRow.spacing = 8
-        let restartBtn = NSButton(title: "Restart Guest", target: self, action: #selector(restartGuest))
+#if VPOD_PLAY
+        let footerTitle = "Change game"
+#else
+        let footerTitle = "Restart Guest"
+#endif
+        let restartBtn = NSButton(title: footerTitle, target: self, action: #selector(restartOrChangeGame))
         restartBtn.bezelStyle = .rounded
         restartBtn.controlSize = .small
         footerRow.addArrangedSubview(restartBtn)
@@ -302,8 +312,12 @@ final class SystemPopoverController: NSViewController {
         }
     }
 
-    @objc private func restartGuest() {
+    @objc private func restartOrChangeGame() {
+#if VPOD_PLAY
+        onChangeGame?()
+#else
         bridge.restart()
+#endif
         onDismiss()
     }
 }
@@ -1045,7 +1059,7 @@ final class SettingsPopoverController: NSViewController {
         gamingCheckbox.toolTip = "Save and restore the whole iPod at any point, pause the guest, and rewind the last minute of play. Default on in vPod Play."
         stack.addArrangedSubview(gamingCheckbox)
         let gamingCaption = makeCaption(bridge.gamingExtrasEnabled
-            ? "On. Device menu › Gaming Extras: pause (⌘P), rewind (⌘R), step, save and load slots. States live beside vPod's data."
+            ? "On. Device menu › Gaming Extras: pause (⌘P), rewind (⌘W), step, save and load slots. States live beside vPod's data."
             : "Off. Turn on to add save states, pause and rewind to the Device menu; the guest restarts once to apply it.")
         gamingCaption.maximumNumberOfLines = 3
         gamingCaption.widthAnchor.constraint(equalToConstant: 278).isActive = true

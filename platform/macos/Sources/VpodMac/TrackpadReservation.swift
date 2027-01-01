@@ -163,6 +163,10 @@ class TrackpadReservation {
         case .swallow:
             return nil
         case .swallowAndForward:
+            // Trackpad pointer motion is swallowed here; nothing in vPod
+            // needs a forwarded copy, and not forwarding keeps the cursor
+            // pinned while the fingers drive the wheel.
+            if type == .mouseMoved { return nil }
             forward(type: type, event: event)
             return nil
         }
@@ -184,5 +188,98 @@ class TrackpadReservation {
                 self.onTrackpadMouse?(ns)
             }
         }
+    }
+}
+
+/// Swallows trackpad-generated pointer motion while a shared-cursor trackpad
+/// capture is active. Normal Bluetooth/USB mouse movement passes through, so
+/// an external mouse still moves the macOS cursor across every app. Unlike
+/// CGAssociateMouseAndMouseCursorPosition(false) this is scoped to the
+/// trackpad's touch-subtype events and never freezes the mouse.
+final class TrackpadCursorShield {
+    private var tap: CFMachPort?
+    private var runLoop: CFRunLoop?
+    private var thread: Thread?
+    private var running = false
+
+    /// Pure rule: true when an event is trackpad-originated pointer motion.
+    static func shouldSwallow(type: CGEventType, subtype: Int64) -> Bool {
+        switch type {
+        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            return subtype == Int64(NSEvent.EventSubtype.touch.rawValue)
+        default:
+            return false
+        }
+    }
+
+    private static var eventMask: CGEventMask {
+        let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        var mask = CGEventMask(0)
+        for type in types { mask |= CGEventMask(1) << CGEventMask(type.rawValue) }
+        return mask
+    }
+
+    /// Install the tap and start its run loop thread. Returns false when macOS
+    /// refuses the tap (no Accessibility permission).
+    func start() -> Bool {
+        guard !running else { return true }
+        let mask = Self.eventMask
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let created = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
+                                        options: .defaultTap, eventsOfInterest: mask,
+                                        callback: Self.tapCallback, userInfo: refcon)
+        guard let tap = created,
+              let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else { return false }
+        self.tap = tap
+        let ready = DispatchSemaphore(value: 0)
+        let thread = Thread { [weak self] in
+            guard let self else { return }
+            let rl = CFRunLoopGetCurrent()
+            self.runLoop = rl
+            CFRunLoopAddSource(rl, source, .commonModes)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            ready.signal()
+            CFRunLoopRun()
+            withExtendedLifetime(self) {}
+        }
+        thread.name = "org.vpod.trackpad-cursor-shield"
+        thread.qualityOfService = .userInteractive
+        self.thread = thread
+        thread.start()
+        _ = ready.wait(timeout: .now() + 1.0)
+        running = true
+        return true
+    }
+
+    func stop() {
+        guard running || tap != nil else { return }
+        running = false
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
+        if let runLoop {
+            CFRunLoopStop(runLoop)
+            CFRunLoopWakeUp(runLoop)
+        }
+        tap = nil
+        runLoop = nil
+        thread = nil
+    }
+
+    private static let tapCallback: CGEventTapCallBack = { _, type, event, refcon in
+        guard let refcon else { return Unmanaged.passUnretained(event) }
+        let shield = Unmanaged<TrackpadCursorShield>.fromOpaque(refcon).takeUnretainedValue()
+        return shield.handle(type: type, event: event)
+    }
+
+    private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        let pass = Unmanaged.passUnretained(event)
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            return pass
+        }
+        let subtype = event.getIntegerValueField(.mouseEventSubtype)
+        return Self.shouldSwallow(type: type, subtype: subtype) ? nil : pass
     }
 }

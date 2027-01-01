@@ -154,6 +154,14 @@ final class RunnerBridge {
     private(set) var logPath: String = ""
     private var sessionToken: UInt64 = 0
     private let lock = NSLock()
+
+    /// True while `token` is still the active runner session. `stop()` and
+    /// every `start()` advance the token, so stale async work can bow out.
+    private func isCurrentSession(_ token: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return sessionToken == token
+    }
     private var pendingDisplayImage: CGImage?
     private var displayScheduled = false
     private var poweroffTimer: DispatchSourceTimer?
@@ -751,6 +759,7 @@ final class RunnerBridge {
     /// Start the active guest firmware inside the production S5L8702 runner.
     func start() {
         stop()
+        let token = sessionToken
         isPoweredOff = false
         // A stored location on a volume that is gone must say so, not spawn a
         // runner that exits 1 ("Guest exited (1)").
@@ -764,12 +773,13 @@ final class RunnerBridge {
         onStateChanged?()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
+            guard let self, self.isCurrentSession(token) else { return }
             let prep = self.runDriveCtlSync(
                 ["prepare-guest", self.activeSystem.rawValue, self.diskPath],
                 extraEnv: ["VPOD_REPRISEOS": self.repriseosEnabled ? "1" : "0"])
             guard prep.ok, let bodyPath = prep.json["body"] as? String else {
                 DispatchQueue.main.async {
+                    guard self.isCurrentSession(token) else { return }
                     self.onStatus?("Prepare failed: \(prep.message)")
                     self.onStateChanged?()
                 }
@@ -781,6 +791,7 @@ final class RunnerBridge {
             let label = (prep.json["label"] as? String) ?? self.activeSystem.shortName
             let realIpod = (prep.json["real_ipod"] as? Bool) ?? false
             DispatchQueue.main.async {
+                guard self.isCurrentSession(token) else { return }
                 if let bootSystem = GuestSystem(rawValue: bootRaw), bootSystem != self.activeSystem {
                     // The fork detected on the drive (e.g. PodBox on a real iPod)
                     // drives which Rockbox variant boots.
@@ -1187,6 +1198,7 @@ final class RunnerBridge {
                 self.pendingNoticeLine = nil
                 self.onStateChanged?()
                 self.stop()
+                let token = self.sessionToken
                 self.onStatus?("Installing staged items…")
                 onPhase?("applying")
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -1194,6 +1206,14 @@ final class RunnerBridge {
                     let res = self.runDriveCtlSync(["--apply", self.diskPath], helper: "vpod-install-ctl")
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
+                        // Change game or another stop cancelled this restart:
+                        // leave the guest stopped. The staged apply still ran.
+                        if !self.isCurrentSession(token) {
+                            self.restartNoticeState = .idle
+                            self.onStateChanged?()
+                            completion?(res)
+                            return
+                        }
                         onPhase?("restarting")
                         self.start()
                         if res.ok {

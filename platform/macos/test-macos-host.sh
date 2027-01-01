@@ -306,6 +306,7 @@ echo "16. Checking calendar .ics import/sync into the drive Calendars folder..."
 "$here/test-calendar.sh"
 
 echo "17. Checking the vPod Play main window catalogue join and install phases..."
+"$here/test-preinstall-games.sh"
 "$here/test-play-catalog.sh"
 
 echo "test-macos-host: PASS"

@@ -372,8 +372,16 @@ int pv_init(void) {
     g_page = calloc(1, PV_SIZE);
     if (!g_page) return -1;
 #else
+    /* Apple Silicon maps writable+executable memory only with MAP_JIT: a
+     * signed process without it gets EPERM and the whole page never installs
+     * ("loader: no paravirtual page"). Probed on this Mac 2027-01-01: the
+     * same mmap fails errno 13 without the flag and succeeds with it. */
+    int jit = 0;
+#ifdef __APPLE__
+    jit = MAP_JIT;
+#endif
     void *p = mmap((void *)(uintptr_t)PV_BASE, PV_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC,
-                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                   MAP_PRIVATE | MAP_ANONYMOUS | jit, -1, 0);
     if (p == MAP_FAILED) return -1;
     if ((uintptr_t)p != PV_BASE) {                      /* the hint was not free: no paravirtualization */
         munmap(p, PV_SIZE);
