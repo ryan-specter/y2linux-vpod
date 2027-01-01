@@ -1,14 +1,18 @@
 /* Standalone Linux desktop host for the shared vPod Classic machine.
  *
- * Renders the iPod Classic simulator shell around the guest's 320x240 RGB565
+ * Renders the iPod Classic simulator around the guest's 320x240 RGB565
  * frames from FRAMES_FIFO (IPF1/IPE1), sends the shared key-byte contract to
  * the runner stdin pipe, handles audio output, folder-to-iTunesDB sync, and
  * capability-gated host extensions.
  *
- * The shell follows the desktop theme: GTK_THEME, GTK settings.ini and
- * gsettings on GTK desktops; kreadconfig/kdeglobals on Plasma desktops.
- * Light themes get light glass materials and dark themes get dark materials,
- * including the center Select button. VPOD_THEME=light|dark overrides auto.
+ * The window is the user's own desktop theme: window, text, button and
+ * selection colors are read from kdeglobals ([Colors:Window], [Colors:Button],
+ * [Colors:Selection]) on Plasma desktops and from the GTK gtk-color-scheme
+ * setting on GTK desktops, so a Plasma Windows 95 theme gives a
+ * Windows-95-looking window. VPOD_THEME=light|dark overrides the theme with
+ * neutral light/dark materials. There is no painted iPod body or bezel: the
+ * 320x240 guest LCD and the Click Wheel input surface sit directly on the
+ * theme window background.
  *
  * The drive defaults to a host folder (VDISK), so the guest's FAT32 volume is
  * backed by ~/Music/vPod (or VPOD_FOLDER) and its capacity matches that
@@ -20,6 +24,7 @@
  */
 #define _GNU_SOURCE
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -35,6 +40,15 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+/* Shared .vpod-store contract helpers (same header the runner and
+ * podium-library include, so every side finds the same names). */
+#include "../../firmware/runner/vpod-store.h"
+
+#ifdef __linux__
+#include <linux/input.h>
+#include <sys/ioctl.h>
+#endif
 
 #ifdef VPOD_USE_SDL2
 #if defined(__has_include)
@@ -92,7 +106,7 @@ typedef enum {
 } VpodSystem;
 
 static const char *const SYS_NAMES[SYS_COUNT] = {
-    "RepriseOS", "OSOS", "Rockbox", "PodBox", "RockPod"
+    "iPod Classic", "OSOS", "Rockbox", "PodBox", "RockPod"
 };
 static const char *const SYS_FILES[SYS_COUNT] = {
     "reprise.bin", "osos.bin", "rockbox.bin", "podbox.bin", "rockpod.bin"
@@ -102,8 +116,10 @@ typedef struct {
     int x, y, w, h;
 } VRect;
 
-/* Theme palette slots. The center Select button uses the same glass slots as
- * the toolbar and window material, so light/dark transitions stay coherent. */
+/* Theme palette slots, all derived from the desktop theme: the window slots
+ * come from the theme's window background, the pill/button slots from its
+ * button background, and text slots from its window text. Neutral fallbacks
+ * keep legibility when the theme colors cannot be read. */
 enum {
     P_BG_TOP, P_BG_BOT,
     P_GLASS_TOP, P_GLASS_BOT, P_GLASS_EDGE,
@@ -121,6 +137,35 @@ typedef struct {
     uint32_t c[P_COUNT];
 } Palette;
 
+/* Input actions produced by the trackpad/mouse-lock virtual click wheel and
+ * translated to the runner's key bytes by apply_actions(). */
+enum {
+    ACT_NONE = 0,
+    ACT_TOUCH_POS,   /* value: wire position 0..119 -> "@xx" */
+    ACT_TOUCH_LIFT,  /* "&" */
+    ACT_SELECT,      /* "\n" then "0" */
+    ACT_SECTOR       /* value 1..4: Menu / Next / Play / Prev press+release */
+};
+
+typedef struct {
+    int kind;
+    int value;
+} InputAction;
+
+typedef struct VirtualWheel {
+    int    active;       /* a contact or captured pointer is driving the wheel */
+    int    ring_active;  /* an absolute "@xx" touch is down */
+    int    moved;        /* contact moved enough to be a drag, not a tap */
+    int    on_center;
+    int    sector;
+    int    raw96;        /* 0..95 clockwise from 12 o'clock, 3.75 deg per count */
+    double last_angle;
+    double accum;
+    double vx, vy;       /* relative virtual finger position for mouse lock */
+    int    click_on_center;
+    int    click_sector;
+} VirtualWheel;
+
 typedef struct {
     uint32_t       caps;
     VpodSystem     system;
@@ -128,6 +173,13 @@ typedef struct {
     int            store_build;   /* 1 = Rockbox UI Simulator store flavour */
     int            dev_unlocked;  /* 1 = firmware zip installed via Developer Menu */
     int            hold_on;
+    int            battery_passthrough; /* 1 = pass host battery/charging (default) */
+    int            repriseos;     /* 1 = iPod Classic boots RepriseOS (default), 0 = stock firmware */
+    char           settings_path[1024];
+    char           storage_location[1024]; /* user-chosen store location, "" = app-owned */
+    int            storage_claim_failed;   /* last claim failed; row shows the default */
+    char           power_json_path[1280];
+    char           power_supply_dir[1280];
     int            quick_menu_open;
     int            quick_menu_sel;
     int            backlight_level;
@@ -142,7 +194,9 @@ typedef struct {
     FILE          *audio_pipe;
     pthread_t      frame_tid;
     pthread_t      audio_tid;
+    int            drive_watch_active;     /* drive watcher still explaining on stderr */
     pthread_mutex_t fb_lock;
+    pthread_mutex_t audio_lock;
 
     uint32_t       panel_argb[PANEL_W * PANEL_H];
     uint32_t       canvas[WIN_W * WIN_H];
@@ -152,11 +206,21 @@ typedef struct {
     int            theme_target;
     float          theme_mix;
     int            theme_checked_ms;
+    /* 1 = follow the desktop's own theme colors (default); 0 = the manual
+     * VPOD_THEME light/dark override or the Quick Menu toggle. */
+    int            theme_follow;
 
     VRect          toolbar_rect;
     VRect          btn_hold;
     VRect          btn_sys;
-    VRect          btn_mode;
+    /* Effective system-pill text scale chosen by layout_toolbar: long
+     * labels (e.g. "iPod Classic · Acc") step down instead of clipping. */
+    int            sys_scale;
+    VRect          btn_mute;
+    VRect          vol_track;
+    VRect          btn_battery;
+    VRect          btn_settings;
+    VRect          btn_plus;
     VRect          btn_close;
     VRect          body_rect;
     VRect          screen_rect;
@@ -164,14 +228,55 @@ typedef struct {
 
     int            dragging_wheel;
     int            dragging_window;
+    int            dragging_volume;
     int            wheel_moved;
     int            wheel_down_x, wheel_down_y;
     int            drag_off_x, drag_off_y;
+    int            sys_press;      /* mouse held on the firmware pill, drag not yet decided */
+    int            sys_down_x, sys_down_y;
     int            press_sector; /* 0 none, 1 menu, 2 next, 3 play, 4 prev, 5 center */
     int            wheel_down_pos;
     int            wheel_pos;
     int            show_touch;
     double         touch_angle;
+
+    /* Toolbar volume/battery and host input modes */
+    int            host_volume_pct;      /* 0..100 host output volume (persisted) */
+    int            host_muted;
+    int            batt_present, batt_percent, batt_charging, batt_external, batt_full;
+    int            trackpad_wheel_enabled; /* persisted, default 1 */
+    int            trackpad_wheel_active;  /* runtime capture */
+    int            mouse_lock_enabled;     /* persisted, default 0 */
+    int            mouse_lock_active;      /* runtime capture */
+    int            capture_skip_motion;
+    int            want_quit;
+    int            self_test;              /* 1 while --self-test runs: never spawn the runner */
+    int            touch_finger;           /* active SDL finger id, -1 none */
+    int            action_delay_us;        /* key hold time for taps/clicks */
+
+    /* Get More... overlay rows from the extension catalog */
+    int            gm_open;
+    int            gm_sel;
+    int            gm_count;
+    char           gm_status[96];
+    int            gm_pending_restart; /* 1 = an item just installed; Enter restarts now */
+    struct {
+        char id[48];
+        char name[64];
+        char version[24];
+        char state[16];
+    } gm_rows[16];
+
+    /* Last bytes sent to the runner (debug and self-test evidence) */
+    char           key_log[1024];
+    int            key_log_len;
+
+    /* Trackpad/mouse-lock virtual click wheel */
+    struct VirtualWheel vwheel;
+
+#ifdef VPOD_USE_SDL2
+    SDL_Window    *win;
+#endif
 
     const char    *runner_bin;
     const char    *data_dir;
@@ -181,7 +286,6 @@ typedef struct {
     const char    *fifo_path;
     const char    *youtube_ctl;
     const char    *catalog_tool;
-    const char    *tools_dir;
 } HostState;
 
 static HostState g_host;
@@ -201,14 +305,26 @@ static int system_allowed(const HostState *h, VpodSystem s) {
     return s != SYS_REPRISE && s != SYS_OSOS;
 }
 
+/* The stock firmware is not a selector row: the RepriseOS toggle decides
+ * what iPod Classic boots, so cycling never lands on SYS_OSOS. */
+static int selector_allowed(VpodSystem s) {
+    return s != SYS_OSOS;
+}
+
 static void cycle_system(HostState *h) {
     for (int step = 1; step <= SYS_COUNT; step++) {
         VpodSystem cand = (VpodSystem)((h->system + step) % SYS_COUNT);
-        if (system_allowed(h, cand)) {
+        if (system_allowed(h, cand) && selector_allowed(cand)) {
             h->system = cand;
             return;
         }
     }
+}
+
+/* The RepriseOS toggle row shows for the iPod Classic guest on non-store
+ * builds (or unlocked store builds), like the other guest settings. */
+static int repriseos_row_visible(const HostState *h) {
+    return h->system == SYS_REPRISE && (!h->store_build || h->dev_unlocked);
 }
 
 static int is_safe_shell_arg(const char *s) {
@@ -223,8 +339,17 @@ static int is_safe_shell_arg(const char *s) {
     return 1;
 }
 
+static int get_more_supported(const HostState *h) {
+    return h->system == SYS_REPRISE && (!h->store_build || h->dev_unlocked);
+}
+
 static int quick_menu_count(const HostState *h) {
-    return h->store_build ? 7 : 6;
+    return (h->store_build ? 11 : 10) + (repriseos_row_visible(h) ? 1 : 0);
+}
+
+static int battery_row_index(const HostState *h) {
+    int quit_idx = quick_menu_count(h) - 1;
+    return quit_idx - (repriseos_row_visible(h) ? 2 : 1);
 }
 
 static VRect quick_menu_rect(const HostState *h) {
@@ -234,9 +359,20 @@ static VRect quick_menu_rect(const HostState *h) {
 
 static VRect quick_menu_row_rect(const HostState *h, int idx) {
     VRect card = quick_menu_rect(h);
-    int row_h = h->store_build ? 24 : 28;
-    return (VRect){ card.x + 10, card.y + 32 + idx * row_h, card.w - 20, row_h - 4 };
+    /* The STORAGE and RepriseOS rows added some; keep every row inside the card. */
+    int n = quick_menu_count(h);
+    int row_h = n >= 12 ? 15 : n >= 11 ? 17 : 19;
+    return (VRect){ card.x + 10, card.y + 30 + idx * row_h, card.w - 20, row_h - 3 };
 }
+
+static int storage_row_index(const HostState *h) {
+    return h->store_build ? 8 : 7;
+}
+
+static int storage_row_index(const HostState *h);
+
+static int start_runner(HostState *h);
+static void storage_label(const char *location, char *buf, size_t cap);
 
 static void quick_menu_label(const HostState *h, int idx, char *buf, size_t cap) {
     int quit_idx = quick_menu_count(h) - 1;
@@ -249,14 +385,42 @@ static void quick_menu_label(const HostState *h, int idx, char *buf, size_t cap)
     } else if (idx == 3) {
         snprintf(buf, cap, "HOLD: %s", h->hold_on ? "ON" : "OFF");
     } else if (idx == 4) {
-        snprintf(buf, cap, "THEME: %s", h->theme_target ? "DARK" : "LIGHT");
-    } else if (h->store_build && idx == 5) {
+        snprintf(buf, cap, "TRACKPAD: %s", h->trackpad_wheel_enabled ? "ON" : "OFF");
+    } else if (idx == 5) {
+        snprintf(buf, cap, "MOUSE LOCK: %s", h->mouse_lock_enabled ? "ON" : "OFF");
+    } else if (idx == 6) {
+        snprintf(buf, cap, "THEME: %s", h->theme_follow ? "DESKTOP"
+                : (h->theme_target ? "DARK" : "LIGHT"));
+    } else if (h->store_build && idx == 7) {
         snprintf(buf, cap, "DEV: %s", h->dev_unlocked ? "UNLOCKED" : "INSTALL ZIP");
+    } else if (idx == storage_row_index(h)) {
+        char where[48];
+        if (h->storage_claim_failed) {
+            snprintf(where, sizeof where, "NOT FOUND");
+        } else {
+            storage_label(h->storage_location, where, sizeof where);
+        }
+        snprintf(buf, cap, "STORAGE: %s", where);
+    } else if (repriseos_row_visible(h) && idx == quit_idx - 1) {
+        snprintf(buf, cap, "REPRISEOS: %s", h->repriseos ? "ON" : "OFF");
+    } else if (idx == battery_row_index(h)) {
+        snprintf(buf, cap, "BATTERY: %s", h->battery_passthrough ? "ON" : "OFF");
     } else if (idx == quit_idx) {
         snprintf(buf, cap, "QUIT");
     } else {
         buf[0] = '\0';
     }
+}
+
+static VRect get_more_rect(const HostState *h) {
+    return (VRect){ h->screen_rect.x + 8, h->screen_rect.y + 8,
+                    PANEL_W - 16, PANEL_H - 16 };
+}
+
+static VRect get_more_row_rect(const HostState *h, int idx) {
+    VRect card = get_more_rect(h);
+    int row_h = 18;
+    return (VRect){ card.x + 8, card.y + 24 + idx * row_h, card.w - 16, row_h - 3 };
 }
 
 static uint32_t argb(uint8_t a, uint8_t r, uint8_t g, uint8_t b) {
@@ -267,20 +431,20 @@ static void palette_set(Palette *p, int dark) {
     memset(p, 0, sizeof *p);
     if (!dark) {
         p->c[P_BG_TOP]      = argb(255, 240, 243, 248);
-        p->c[P_BG_BOT]      = argb(255, 219, 225, 234);
+        p->c[P_BG_BOT]      = argb(255, 240, 243, 248);
         p->c[P_GLASS_TOP]   = argb(255, 255, 255, 255);
-        p->c[P_GLASS_BOT]   = argb(255, 235, 239, 245);
+        p->c[P_GLASS_BOT]   = argb(255, 246, 248, 251);
         p->c[P_GLASS_EDGE]  = argb(255, 255, 255, 255);
         p->c[P_BODY_TOP]    = argb(255, 251, 252, 254);
-        p->c[P_BODY_BOT]    = argb(255, 225, 230, 237);
+        p->c[P_BODY_BOT]    = argb(255, 246, 248, 251);
         p->c[P_BODY_EDGE]   = argb(255, 166, 175, 187);
-        p->c[P_BEZEL]       = argb(255, 31, 34, 39);
-        p->c[P_BEZEL_EDGE]  = argb(255, 12, 14, 17);
+        p->c[P_BEZEL]       = argb(255, 240, 243, 248);
+        p->c[P_BEZEL_EDGE]  = argb(255, 216, 219, 224);
         p->c[P_WHEEL_TOP]   = argb(255, 255, 255, 255);
-        p->c[P_WHEEL_BOT]   = argb(255, 231, 235, 241);
+        p->c[P_WHEEL_BOT]   = argb(255, 255, 255, 255);
         p->c[P_WHEEL_EDGE]  = argb(255, 188, 195, 205);
         p->c[P_PILL_TOP]    = argb(255, 255, 255, 255);
-        p->c[P_PILL_BOT]    = argb(255, 235, 239, 245);
+        p->c[P_PILL_BOT]    = argb(255, 246, 248, 251);
         p->c[P_PILL_EDGE]   = argb(255, 198, 205, 216);
         p->c[P_PILL_TEXT]   = argb(255, 28, 33, 40);
         p->c[P_TEXT]        = argb(255, 24, 28, 34);
@@ -293,17 +457,17 @@ static void palette_set(Palette *p, int dark) {
         p->c[P_CENTER_PRESS] = argb(255, 210, 217, 227);
     } else {
         p->c[P_BG_TOP]      = argb(255, 20, 23, 29);
-        p->c[P_BG_BOT]      = argb(255, 11, 13, 17);
-        p->c[P_GLASS_TOP]   = argb(255, 66, 70, 79);
+        p->c[P_BG_BOT]      = argb(255, 20, 23, 29);
+        p->c[P_GLASS_TOP]   = argb(255, 40, 44, 52);
         p->c[P_GLASS_BOT]   = argb(255, 38, 41, 47);
         p->c[P_GLASS_EDGE]  = argb(255, 107, 113, 125);
-        p->c[P_BODY_TOP]    = argb(255, 56, 60, 68);
-        p->c[P_BODY_BOT]    = argb(255, 28, 31, 36);
+        p->c[P_BODY_TOP]    = argb(255, 40, 44, 52);
+        p->c[P_BODY_BOT]    = argb(255, 38, 41, 47);
         p->c[P_BODY_EDGE]   = argb(255, 96, 102, 113);
-        p->c[P_BEZEL]       = argb(255, 20, 22, 26);
-        p->c[P_BEZEL_EDGE]  = argb(255, 5, 6, 8);
-        p->c[P_WHEEL_TOP]   = argb(255, 72, 76, 85);
-        p->c[P_WHEEL_BOT]   = argb(255, 33, 36, 42);
+        p->c[P_BEZEL]       = argb(255, 20, 23, 29);
+        p->c[P_BEZEL_EDGE]  = argb(255, 44, 47, 53);
+        p->c[P_WHEEL_TOP]   = argb(255, 40, 44, 52);
+        p->c[P_WHEEL_BOT]   = argb(255, 40, 44, 52);
         p->c[P_WHEEL_EDGE]  = argb(255, 112, 118, 130);
         p->c[P_PILL_TOP]    = argb(255, 57, 61, 70);
         p->c[P_PILL_BOT]    = argb(255, 40, 43, 50);
@@ -511,6 +675,242 @@ static int detect_desktop_dark(void) {
     return 0;
 }
 
+/* Read the desktop theme's own colors: the window background, button
+ * background and window text from kdeglobals ([Colors:Window],
+ * [Colors:Button], [Colors:Selection]) on Plasma, or from GTK's
+ * gtk-color-scheme XSETTINGS/setting on GTK desktops (fg_color /
+ * bg_color keys). Missing slots stay -1 so the caller keeps its fallback. */
+static int hex2byte(const char *s) {
+    int v = 0;
+    for (int i = 0; i < 2; i++) {
+        char c = s[i];
+        int d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else return -1;
+        v = v * 16 + d;
+    }
+    return v;
+}
+
+/* Accepts "#rrggbb", "r,g,b" and Plasma's 4-component "r,g,b,a" (the
+ * trailing component is ignored; the window material is always opaque).
+ * Returns 1 and stores the ARGB pattern in *out; validity is the return,
+ * never the sign, because every opaque ARGB pattern has the top bit set. */
+static int theme_color_parse(const char *s, uint32_t *out) {
+    if (!s || !*s) return 0;
+    int r, g, b;
+    if (s[0] == '#') {
+        if (hex2byte(s + 1) < 0 || hex2byte(s + 3) < 0 || hex2byte(s + 5) < 0) return 0;
+        r = hex2byte(s + 1); g = hex2byte(s + 3); b = hex2byte(s + 5);
+    } else {
+        int extra = 0;
+        if (sscanf(s, "%d,%d,%d,%d", &r, &g, &b, &extra) < 3) return 0;
+        if (r < 0 || r > 255 || g < 0 || g > 255 || b < 0 || b > 255) return 0;
+    }
+    *out = argb(255, (uint8_t)r, (uint8_t)g, (uint8_t)b);
+    return 1;
+}
+
+/* Pull one color value out of a "[Colors:Group]" section of kdeglobals as
+ * text ("236,236,236" or "#ffffff"). */
+static int kdeglobals_value(const char *path, const char *group, const char *key,
+                            char *out, size_t cap) {
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char line[512];
+    int in = 0, found = 0;
+    while (fgets(line, sizeof line, f)) {
+        char *p = line;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (*p == '[') {
+            char name[64];
+            if (sscanf(p, "[%63[^]]]", name) == 1) in = strcmp(name, group) == 0;
+            continue;
+        }
+        if (!in) continue;
+        if (strncasecmp(p, key, strlen(key)) != 0) continue;
+        char *eq = strchr(p, '=');
+        if (!eq) continue;
+        snprintf(out, cap, "%s", eq + 1);
+        size_t n = strlen(out);
+        while (n > 0 && isspace((unsigned char)out[n - 1])) out[--n] = 0;
+        found = 1;
+        break;
+    }
+    fclose(f);
+    return found;
+}
+
+/* Fill palette slots the window theme exposes. bg is the theme window
+ * background: every material slot that the old glass wash covered now sits
+ * on it, and text colors stay the theme's own so a Plasma Windows 95 theme
+ * renders a Windows-95-looking window. The wheel ring reads as a more
+ * opaque control surface on the theme's button color. Slots the theme does
+ * not name keep their neutral light/dark fallbacks. */
+static void palette_apply_theme(Palette *p, const char *win_bg,
+                                const char *btn_bg, const char *win_fg,
+                                const char *sel_bg) {
+    uint32_t bg = 0, btn = 0, fg = 0, sel = 0;
+    int have_bg = theme_color_parse(win_bg, &bg);
+    int have_btn = theme_color_parse(btn_bg, &btn);
+    int have_fg = theme_color_parse(win_fg, &fg);
+    int have_sel = theme_color_parse(sel_bg, &sel);
+    int lum_bg = -1, lum_fg = -1;
+    if (have_bg) {
+        int r = (int)((bg >> 16) & 0xff), g = (int)((bg >> 8) & 0xff), b = (int)(bg & 0xff);
+        lum_bg = (int)((0.2126 * r + 0.7152 * g + 0.0722 * b) / 2.55);
+    }
+    if (have_fg) {
+        int r = (int)((fg >> 16) & 0xff), g = (int)((fg >> 8) & 0xff), b = (int)(fg & 0xff);
+        lum_fg = (int)((0.2126 * r + 0.7152 * g + 0.0722 * b) / 2.55);
+    }
+    if (have_bg) {
+        /* A flat theme window color: the window and every material that
+         * used to be a painted wash now show the theme background. */
+        p->c[P_BG_TOP] = bg;
+        p->c[P_BG_BOT] = bg;
+        p->c[P_GLASS_TOP] = bg;
+        p->c[P_GLASS_BOT] = bg;
+        p->c[P_BODY_TOP] = bg;
+        p->c[P_BODY_BOT] = bg;
+        p->c[P_BEZEL] = bg;
+        /* The wheel ring is the one deliberately more opaque surface: the
+         * theme's button color when it names one, else mixed toward the
+         * theme text so it stays distinct from the chassis. */
+        if (have_btn && btn != bg) {
+            p->c[P_WHEEL_TOP] = btn;
+            p->c[P_WHEEL_BOT] = btn;
+        } else if (have_fg) {
+            uint32_t wheel = color_mix(bg, fg, 0.12f);
+            p->c[P_WHEEL_TOP] = wheel;
+            p->c[P_WHEEL_BOT] = wheel;
+        }
+        if (lum_bg >= 0) {
+            /* Rim/edge derivation from the theme color itself, not fixed
+             * grays: slightly darker on light themes, lighter on dark ones. */
+            int step = lum_bg >= 128 ? 24 : -24;
+            int er = (int)((bg >> 16) & 0xff), eg = (int)((bg >> 8) & 0xff), eb = (int)(bg & 0xff);
+            er += step; eg += step; eb += step;
+            if (er < 0) er = 0; if (er > 255) er = 255;
+            if (eg < 0) eg = 0; if (eg > 255) eg = 255;
+            if (eb < 0) eb = 0;
+            if (eb > 255) eb = 255;
+            uint32_t edgec = argb(255, (uint8_t)er, (uint8_t)eg, (uint8_t)eb);
+            p->c[P_GLASS_EDGE] = edgec;
+            p->c[P_BODY_EDGE] = edgec;
+            p->c[P_BEZEL_EDGE] = edgec;
+            p->c[P_WHEEL_EDGE] = edgec;
+        }
+    }
+    if (have_btn) {
+        p->c[P_PILL_TOP] = btn;
+        p->c[P_PILL_BOT] = btn;
+    }
+    if (have_fg) {
+        p->c[P_TEXT] = fg;
+        p->c[P_PILL_TEXT] = fg;
+        if (have_bg) {
+            /* Dim text: 40% toward the background, keeping the theme hues. */
+            int r = (int)((fg >> 16) & 0xff), g = (int)((fg >> 8) & 0xff), b = (int)(fg & 0xff);
+            int br = (int)((bg >> 16) & 0xff), bg2 = (int)((bg >> 8) & 0xff), bb = (int)(bg & 0xff);
+            r = r + (br - r) * 2 / 5;
+            g = g + (bg2 - g) * 2 / 5;
+            b = b + (bb - b) * 2 / 5;
+            p->c[P_TEXT_DIM] = argb(255, (uint8_t)r, (uint8_t)g, (uint8_t)b);
+        }
+    }
+    if (have_sel) {
+        /* Selection color doubles as the press highlight, the way the
+         * desktop itself marks the active row. */
+        p->c[P_ACCENT] = sel;
+        p->c[P_CENTER_PRESS] = sel;
+        p->c[P_HOLD_ON] = sel;
+    }
+    if (have_bg && have_fg) {
+        /* Switch track and knob derive from the theme as well. */
+        p->c[P_HOLD_OFF] = argb(255,
+            (uint8_t)(((bg >> 16) & 0xff) * 3 / 4 + ((fg >> 16) & 0xff) / 4),
+            (uint8_t)(((bg >> 8) & 0xff) * 3 / 4 + ((fg >> 8) & 0xff) / 4),
+            (uint8_t)((bg & 0xff) * 3 / 4 + (fg & 0xff) / 4));
+        p->c[P_HOLD_KNOB] = have_btn ? btn : bg;
+    }
+    if (lum_fg >= 0 && lum_bg >= 0 && abs(lum_fg - lum_bg) < 40) {
+        /* Low-contrast theme: keep the theme surfaces but fall back to the
+         * neutral text pair so labels stay legible. */
+        p->c[P_TEXT] = lum_bg < 128 ? argb(255, 245, 247, 250)
+                                    : argb(255, 24, 28, 34);
+    }
+}
+
+/* Find "token:" at a word boundary inside a GTK color-scheme string
+ * ("bg_color:#ffffff\nfg_color:#000000"), skipping matches inside longer
+ * names like selected_bg_color. */
+static const char *scheme_token(const char *s, const char *token) {
+    const char *hit = s;
+    while ((hit = strcasestr(hit, token)) != NULL) {
+        if (hit == s || (isalnum((unsigned char)hit[-1]) == 0 && hit[-1] != '_')) return hit;
+        hit += 1;
+    }
+    return NULL;
+}
+
+/* Cached desktop theme colors, read at startup and on the 2 s theme check —
+ * never per render frame. */
+static struct {
+    int valid;
+    char win[128], btn[128], fg[128], sel[128];
+} g_theme;
+
+static void theme_read_desktop(void) {
+    memset(&g_theme, 0, sizeof g_theme);
+    const char *home = getenv("HOME");
+    if (!home || !*home) return;
+
+    /* Plasma: the desktop's own window, button, text and selection colors. */
+    char path[512];
+    snprintf(path, sizeof path, "%s/.config/kdeglobals", home);
+    if (kdeglobals_value(path, "Colors:Window", "BackgroundNormal",
+                         g_theme.win, sizeof g_theme.win)) {
+        kdeglobals_value(path, "Colors:Button", "BackgroundNormal",
+                         g_theme.btn, sizeof g_theme.btn);
+        kdeglobals_value(path, "Colors:Window", "ForegroundNormal",
+                         g_theme.fg, sizeof g_theme.fg);
+        kdeglobals_value(path, "Colors:Selection", "BackgroundNormal",
+                         g_theme.sel, sizeof g_theme.sel);
+        g_theme.valid = 1;
+        return;
+    }
+
+    /* GTK desktops: the theme's own color scheme when the settings file
+     * carries one (bg_color / fg_color / selected_bg_color tokens). */
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    char gpath[512], scheme[1024];
+    if (xdg && *xdg) snprintf(gpath, sizeof gpath, "%s/gtk-3.0/settings.ini", xdg);
+    else snprintf(gpath, sizeof gpath, "%s/.config/gtk-3.0/settings.ini", home);
+    if (!read_file_line_value(gpath, "gtk-color-scheme", scheme, sizeof scheme)) {
+        if (xdg && *xdg) snprintf(gpath, sizeof gpath, "%s/gtk-4.0/settings.ini", xdg);
+        else snprintf(gpath, sizeof gpath, "%s/.config/gtk-4.0/settings.ini", home);
+        if (!read_file_line_value(gpath, "gtk-color-scheme", scheme, sizeof scheme)) return;
+    }
+    const char *bghit = scheme_token(scheme, "bg_color:");
+    if (!bghit) return;
+    const char *fghit = scheme_token(scheme, "fg_color:");
+    const char *selhit = scheme_token(scheme, "selected_bg_color:");
+    snprintf(g_theme.win, sizeof g_theme.win, "%.24s", bghit + strlen("bg_color:"));
+    if (fghit) snprintf(g_theme.fg, sizeof g_theme.fg, "%.24s", fghit + strlen("fg_color:"));
+    if (selhit) snprintf(g_theme.sel, sizeof g_theme.sel, "%.24s", selhit + strlen("selected_bg_color:"));
+    g_theme.valid = 1;
+}
+
+/* Overlay the desktop's own colors onto the current palette. Called with the
+ * cached theme so render frames stay free of file I/O. */
+static void palette_follow_desktop(Palette *p) {
+    if (!g_theme.valid) return;
+    palette_apply_theme(p, g_theme.win, g_theme.btn, g_theme.fg, g_theme.sel);
+}
+
 /* ---------- Raster helpers ---------- */
 
 static void fill_round_rect_grad(uint32_t *buf, VRect r, int rad,
@@ -566,8 +966,8 @@ static void fill_circle(uint32_t *buf, int cx, int cy, int rad, uint32_t fill, u
     fill_circle_grad(buf, cx, cy, rad, fill, fill, stroke);
 }
 
-/* 5x7 bitmap font, uppercase and digits. Lowercase maps to uppercase. */
-static const char *const GLYPHS[36] = {
+/* 5x7 bitmap font, uppercase, digits and the few symbols the toolbar needs. */
+static const char *const GLYPHS[42] = {
     "01110/10001/10001/11111/10001/10001/10001", /* A */
     "11110/10001/10001/11110/10001/10001/11110", /* B */
     "01110/10001/10000/10000/10000/10001/01110", /* C */
@@ -603,7 +1003,13 @@ static const char *const GLYPHS[36] = {
     "00110/01000/10000/11110/10001/10001/01110", /* 6 */
     "11111/00001/00010/00100/01000/01000/01000", /* 7 */
     "01110/10001/10001/01110/10001/10001/01110", /* 8 */
-    "01110/10001/10001/01111/00001/00010/01100"  /* 9 */
+    "01110/10001/10001/01111/00001/00010/01100", /* 9 */
+    "00000/00000/00000/11111/00000/00000/00000", /* - */
+    "00000/00000/00000/00000/00000/00110/00110", /* . */
+    "00000/00100/00000/00000/00000/00100/00000", /* : */
+    "00000/00100/00100/11111/00100/00100/00000", /* + */
+    "11001/11010/00010/00100/01000/01011/10011", /* % */
+    "00000/00000/00000/00100/00000/00000/00000"  /* middle dot */
 };
 
 static int glyph_index(char ch) {
@@ -613,14 +1019,37 @@ static int glyph_index(char ch) {
     if (ch == '-') return 36;
     if (ch == '.') return 37;
     if (ch == ':') return 38;
+    if (ch == '+') return 39;
+    if (ch == '%') return 40;
     return -1;
 }
 
 static int text_width(const char *s, int scale) {
     int n = 0;
-    for (; *s; s++) if (*s != ' ') n++;
+    for (; *s; s++) {
+        if ((unsigned char)s[0] == 0xC2 && (unsigned char)s[1] == 0xB7) s++;
+        n++;
+    }
     if (n == 0) return 0;
     return n * 6 * scale - scale;
+}
+
+static void draw_glyph(uint32_t *buf, int x, int y, int scale, uint32_t color, const char *g) {
+    int row = 0, col = 0;
+    for (const char *p = g; *p; p++) {
+        if (*p == '/') { row++; col = 0; continue; }
+        if (*p == '1') {
+            for (int sy = 0; sy < scale; sy++) {
+                int yy = y + row * scale + sy;
+                if (yy < 0 || yy >= WIN_H) continue;
+                for (int sx = 0; sx < scale; sx++) {
+                    int xx = x + col * scale + sx;
+                    if (xx >= 0 && xx < WIN_W) buf[yy * WIN_W + xx] = color;
+                }
+            }
+        }
+        if (++col >= 5) col = 0;
+    }
 }
 
 static void draw_text(uint32_t *buf, const char *s, int x, int y, int scale,
@@ -629,73 +1058,142 @@ static void draw_text(uint32_t *buf, const char *s, int x, int y, int scale,
     int w = text_width(s, scale);
     if (center_w > 0) x += (center_w - w) / 2;
     for (; *s; s++) {
+        if ((unsigned char)s[0] == 0xC2 && (unsigned char)s[1] == 0xB7) {
+            draw_glyph(buf, x, y, scale, color, GLYPHS[41]);
+            s++;
+            x += 6 * scale;
+            continue;
+        }
         char ch = *s;
         if (ch == ' ') { x += 6 * scale; continue; }
         int gi = glyph_index(ch);
         if (gi < 0) { x += 6 * scale; continue; }
-        if (gi >= 36) { /* simple dash/dot/colon glyphs */
-            if (ch == '-' || gi == 36) {
-                for (int px = 0; px < 5; px++)
-                    for (int py = 3; py < 4; py++)
-                        for (int sy = 0; sy < scale; sy++)
-                            for (int sx = 0; sx < scale; sx++) {
-                                int xx = x + px * scale + sx, yy = y + py * scale + sy;
-                                if (xx >= 0 && xx < WIN_W && yy >= 0 && yy < WIN_H)
-                                    buf[yy * WIN_W + xx] = color;
-                            }
-                x += 6 * scale; continue;
-            }
-            if (gi == 37) {
-                for (int py = 5; py < 7; py++)
-                    for (int px = 2; px < 4; px++)
-                        for (int sy = 0; sy < scale; sy++)
-                            for (int sx = 0; sx < scale; sx++) {
-                                int xx = x + px * scale + sx, yy = y + py * scale + sy;
-                                if (xx >= 0 && xx < WIN_W && yy >= 0 && yy < WIN_H)
-                                    buf[yy * WIN_W + xx] = color;
-                            }
-                x += 6 * scale; continue;
-            }
-            if (gi == 38) {
-                for (int py = 1; py < 2; py++)
-                    for (int px = 2; px < 3; px++)
-                        for (int sy = 0; sy < scale; sy++)
-                            for (int sx = 0; sx < scale; sx++) {
-                                int xx = x + px * scale + sx, yy = y + py * scale + sy;
-                                if (xx >= 0 && xx < WIN_W && yy >= 0 && yy < WIN_H)
-                                    buf[yy * WIN_W + xx] = color;
-                            }
-                for (int py = 5; py < 6; py++)
-                    for (int px = 2; px < 3; px++)
-                        for (int sy = 0; sy < scale; sy++)
-                            for (int sx = 0; sx < scale; sx++) {
-                                int xx = x + px * scale + sx, yy = y + py * scale + sy;
-                                if (xx >= 0 && xx < WIN_W && yy >= 0 && yy < WIN_H)
-                                    buf[yy * WIN_W + xx] = color;
-                            }
-                x += 6 * scale; continue;
-            }
-            x += 6 * scale;
-            continue;
-        }
-        const char *g = GLYPHS[gi];
-        int row = 0, col = 0;
-        for (const char *p = g; *p; p++) {
-            if (*p == '/') { row++; col = 0; continue; }
-            if (*p == '1') {
-                for (int sy = 0; sy < scale; sy++) {
-                    int yy = y + row * scale + sy;
-                    if (yy < 0 || yy >= WIN_H) continue;
-                    for (int sx = 0; sx < scale; sx++) {
-                        int xx = x + col * scale + sx;
-                        if (xx >= 0 && xx < WIN_W) buf[yy * WIN_W + xx] = color;
-                    }
-                }
-            }
-            if (++col >= 5) col = 0;
-        }
+        draw_glyph(buf, x, y, scale, color, GLYPHS[gi]);
         x += 6 * scale;
     }
+}
+
+static void put_px(uint32_t *buf, int x, int y, uint32_t c) {
+    if (x >= 0 && x < WIN_W && y >= 0 && y < WIN_H) buf[y * WIN_W + x] = c;
+}
+
+static void draw_icon_speaker(uint32_t *buf, int cx, int cy, int muted, uint32_t color) {
+    for (int y = cy - 2; y <= cy + 2; y++)
+        for (int x = cx - 7; x <= cx - 4; x++) put_px(buf, x, y, color);
+    for (int i = 0; i <= 5; i++) {
+        int half = 2 + (i * 3) / 5;
+        for (int y = cy - half; y <= cy + half; y++) put_px(buf, cx - 4 + i, y, color);
+    }
+    if (muted) {
+        for (int i = -3; i <= 3; i++) {
+            put_px(buf, cx + 3 + i, cy + i, color);
+            put_px(buf, cx + 4 + i, cy + i, color);
+        }
+    } else {
+        for (int r = 4; r <= 7; r += 3)
+            for (int deg = -45; deg <= 45; deg += 15) {
+                double a = deg * PI_D / 180.0;
+                put_px(buf, cx + 2 + (int)lrint(cos(a) * r), cy + (int)lrint(sin(a) * r), color);
+            }
+    }
+}
+
+static void draw_icon_sliders(uint32_t *buf, int cx, int cy, uint32_t color) {
+    static const int knob[3] = { -3, 2, -1 };
+    for (int i = 0; i < 3; i++) {
+        int ly = cy - 5 + i * 5;
+        for (int x = cx - 7; x <= cx + 7; x++)
+            for (int t = 0; t < 2; t++) put_px(buf, x, ly + t, color);
+        fill_circle(buf, cx + knob[i], ly, 2, color, color);
+    }
+}
+
+static void draw_icon_plus(uint32_t *buf, int cx, int cy, uint32_t color) {
+    for (int i = -5; i <= 5; i++) {
+        put_px(buf, cx + i, cy, color); put_px(buf, cx + i, cy + 1, color);
+        put_px(buf, cx, cy + i, color); put_px(buf, cx + 1, cy + i, color);
+    }
+}
+
+static void draw_icon_battery(uint32_t *buf, int x, int y, int present, int pct, int charging,
+                              uint32_t stroke, uint32_t fill, uint32_t accent) {
+    for (int i = 0; i < 9; i++) { put_px(buf, x, y + i, stroke); put_px(buf, x + 11, y + i, stroke); }
+    for (int i = 0; i < 12; i++) { put_px(buf, x + i, y, stroke); put_px(buf, x + i, y + 8, stroke); }
+    for (int i = 2; i < 7; i++) { put_px(buf, x + 12, y + i, stroke); put_px(buf, x + 13, y + i, stroke); }
+    if (present) {
+        int w = (pct * 9 + 50) / 100;
+        if (w < 1 && pct > 0) w = 1;
+        for (int i = 0; i < w; i++)
+            for (int j = 0; j < 7; j++) put_px(buf, x + 1 + i, y + 1 + j, fill);
+    }
+    if (charging) {
+        static const char *bolt[7] = { "..1..", ".11..", "1111.", "..1..", ".11..", "11...", "....." };
+        for (int r = 0; r < 7; r++)
+            for (int c = 0; c < 5; c++)
+                if (bolt[r][c] == '1') put_px(buf, x + 3 + c, y + 1 + r, accent);
+    }
+}
+
+static void toolbar_sys_label(const HostState *h, char *buf, size_t cap) {
+    if (h->trackpad_wheel_active || h->mouse_lock_active)
+        snprintf(buf, cap, "Press any key to release");
+    else if (h->accurate_mode)
+        snprintf(buf, cap, "%s · Acc", SYS_NAMES[h->system]);
+    else
+        snprintf(buf, cap, "%s", SYS_NAMES[h->system]);
+}
+
+static int toolbar_sys_scale(const HostState *h) {
+    return (h->trackpad_wheel_active || h->mouse_lock_active) ? 1 : 2;
+}
+
+static void layout_toolbar(HostState *h) {
+    const int y = 13, bh = 30, gap = 3;
+    h->toolbar_rect = (VRect){ 10, 8, WIN_W - 20, 40 };
+    h->btn_hold = (VRect){ 12, y, 80, bh };
+    int right = WIN_W - 12;
+    h->btn_close = (VRect){ right - 20, y, 20, bh };
+    int x = h->btn_close.x - gap;
+    h->btn_settings = (VRect){ x - 20, y, 20, bh };
+    x = h->btn_settings.x - gap;
+    h->btn_battery = (VRect){ x - 42, y, 42, bh };
+    x = h->btn_battery.x - gap;
+    int vol_w = 16 + 28 + 2;
+    int vol_x = x - vol_w;
+    h->btn_mute = (VRect){ vol_x, y, 16, bh };
+    h->vol_track = (VRect){ vol_x + 16, y + 12, 28, 6 };
+    x = vol_x - gap;
+    if (get_more_supported(h)) {
+        h->btn_plus = (VRect){ x - 20, y, 20, bh };
+        x = h->btn_plus.x - gap;
+    } else {
+        h->btn_plus = (VRect){ 0, 0, 0, 0 };
+    }
+    char label[48];
+    toolbar_sys_label(h, label, sizeof label);
+    int scale = toolbar_sys_scale(h);
+    int tw = text_width(label, scale);
+    int sw = tw + 14;
+    if (sw < 118) sw = 118;
+    int left = h->btn_hold.x + h->btn_hold.w + gap;
+    int avail = x - left;
+    /* A long label steps down a scale instead of clipping inside the
+     * clamped pill. */
+    while (scale > 1 && tw + 14 > avail) {
+        scale--;
+        tw = text_width(label, scale);
+        sw = (tw + 14 < 118) ? 118 : tw + 14;
+    }
+    if (sw > avail) sw = avail;
+    if (sw < 40) sw = 40;
+    h->btn_sys = (VRect){ left + (avail - sw) / 2, y, sw, bh };
+    h->sys_scale = scale;
+}
+
+static void battery_pill_label(const HostState *h, char *buf, size_t cap) {
+    if (!h->battery_passthrough) snprintf(buf, cap, "OFF");
+    else if (!h->batt_present) snprintf(buf, cap, "AC");
+    else snprintf(buf, cap, "%d%%", h->batt_percent);
 }
 
 static double srgb_lum(uint32_t c) {
@@ -734,12 +1232,473 @@ static void mkdir_p_simple(const char *path) {
     mkdir(tmp, 0755);
 }
 
+/* ---------- Host battery passthrough ----------
+ * The host publishes the laptop's real battery/charger state in the shared
+ * battery contract (firmware/runner/host_battery.h, docs/BATTERY-PASSTHROUGH.md)
+ * through PODIUM_POWER_JSON, and points PODIUM_POWER_SUPPLY_DIR at an offline
+ * AC supply so the runner's USB cable switch stays off (no USB passthrough on
+ * desktop hosts). A host with no battery, or the user's toggle off, publishes
+ * has_battery:false / enabled:false: 100 % on battery, no bolt, no Charged. */
+
+typedef struct {
+    int  present;
+    int  percent;
+    int  charging;
+    int  full;
+    int  external;
+    char status[16];
+} HostPower;
+
+static int read_small_text(const char *path, char *buf, size_t cap) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    ssize_t n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n <= 0) return -1;
+    buf[n] = 0;
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' '))
+        buf[--n] = 0;
+    return (int)n;
+}
+
+static int write_file_atomic(const char *path, const char *text) {
+    char tmp[1500];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    size_t len = strlen(text);
+    ssize_t n = write(fd, text, len);
+    int ok = (n == (ssize_t)len);
+    if (close(fd) != 0) ok = 0;
+    if (!ok) { unlink(tmp); return -1; }
+    return rename(tmp, path);
+}
+
+/* Read /sys/class/power_supply (VPOD_HOST_POWER_DIR overrides it for tests):
+ * the BAT* battery with a capacity (fallback: any Battery supply, never a
+ * peripheral's battery while BAT* exists) and the online state of any AC
+ * supply. */
+static void host_power_read(HostPower *p) {
+    const char *dir = getenv("VPOD_HOST_POWER_DIR");
+    if (!dir || !*dir) dir = "/sys/class/power_supply";
+    HostPower fallback;
+    int have_fallback = 0;
+    memset(p, 0, sizeof *p);
+    memset(&fallback, 0, sizeof fallback);
+    p->percent = 100;
+    snprintf(p->status, sizeof p->status, "Discharging");
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        char path[1200], val[64], type[32] = "";
+        snprintf(path, sizeof path, "%s/%s/type", dir, e->d_name);
+        read_small_text(path, type, sizeof type);
+        int is_bat = strcasecmp(type, "Battery") == 0 || strncasecmp(e->d_name, "BAT", 3) == 0;
+        if (is_bat) {
+            int named_bat = strncasecmp(e->d_name, "BAT", 3) == 0;
+            if (named_bat ? p->present : (p->present || have_fallback)) continue;
+            if (!named_bat) {
+                /* A peripheral's battery (mouse, gamepad) is not the host's. */
+                char scope[32] = "";
+                snprintf(path, sizeof path, "%s/%s/scope", dir, e->d_name);
+                if (read_small_text(path, scope, sizeof scope) > 0 &&
+                    strcasecmp(scope, "Device") == 0)
+                    continue;
+            }
+            snprintf(path, sizeof path, "%s/%s/capacity", dir, e->d_name);
+            if (read_small_text(path, val, sizeof val) <= 0) continue;
+            char *end = NULL;
+            long pct = strtol(val, &end, 10);
+            if (end == val || pct < 0 || pct > 100) continue;
+            HostPower *dst = named_bat ? p : &fallback;
+            dst->present = 1;
+            dst->percent = (int)pct;
+            snprintf(path, sizeof path, "%s/%s/status", dir, e->d_name);
+            if (read_small_text(path, val, sizeof val) > 0)
+                snprintf(dst->status, sizeof dst->status, "%.15s", val);
+            if (!named_bat) have_fallback = 1;
+        } else {
+            snprintf(path, sizeof path, "%s/%s/online", dir, e->d_name);
+            if (read_small_text(path, val, sizeof val) > 0 && atoi(val) != 0)
+                p->external = 1;
+        }
+    }
+    closedir(d);
+    if (!p->present && have_fallback) {
+        p->present = 1;
+        p->percent = fallback.percent;
+        snprintf(p->status, sizeof p->status, "%s", fallback.status);
+    }
+    if (!p->present) {
+        p->percent = 100;
+        p->external = 0;
+        snprintf(p->status, sizeof p->status, "Discharging");
+        return;
+    }
+    if (!strcasecmp(p->status, "Charging")) { p->charging = 1; p->external = 1; }
+    else if (!strcasecmp(p->status, "Full")) { p->full = 1; p->external = 1; }
+    else if (!strcasecmp(p->status, "Not charging")) p->external = 1;
+    if (!p->external) {
+        p->charging = 0;
+        p->full = 0;
+        snprintf(p->status, sizeof p->status, "Discharging");
+    } else if (p->charging) {
+        snprintf(p->status, sizeof p->status, "Charging");
+    } else if (p->full) {
+        snprintf(p->status, sizeof p->status, "Full");
+    } else {
+        snprintf(p->status, sizeof p->status, "Not charging");
+    }
+}
+
+static void resolve_settings_path(HostState *h) {
+    const char *env = getenv("VPOD_SETTINGS_FILE");
+    if (env && *env) { snprintf(h->settings_path, sizeof h->settings_path, "%s", env); return; }
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    if (xdg && *xdg) snprintf(h->settings_path, sizeof h->settings_path, "%s/vpod/settings.conf", xdg);
+    else snprintf(h->settings_path, sizeof h->settings_path, "%s/.config/vpod/settings.conf",
+                  (home && *home) ? home : ".");
+}
+
+static int settings_get_bool(const char *path, const char *key, int def) {
+    FILE *f = fopen(path, "r");
+    if (!f) return def;
+    char line[256];
+    size_t kl = strlen(key);
+    int val = def;
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, key, kl) == 0 && line[kl] == '=') {
+            const char *v = line + kl + 1;
+            while (*v == ' ' || *v == '\t') v++;
+            if (*v == '0' || *v == 'f' || *v == 'F' || *v == 'n' || *v == 'N') val = 0;
+            else if (*v == '1' || *v == 't' || *v == 'T' || *v == 'y' || *v == 'Y') val = 1;
+        }
+    }
+    fclose(f);
+    return val;
+}
+
+static int settings_get_int(const char *path, const char *key, int def) {
+    FILE *f = fopen(path, "r");
+    if (!f) return def;
+    char line[256];
+    size_t kl = strlen(key);
+    int val = def;
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, key, kl) == 0 && line[kl] == '=') {
+            char *end = NULL;
+            long v = strtol(line + kl + 1, &end, 10);
+            if (end != line + kl + 1) val = (int)v;
+        }
+    }
+    fclose(f);
+    return val;
+}
+
+static int settings_write_value(const char *path, const char *key, const char *val) {
+    char dir[1024], tmp[1300];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (slash) { *slash = 0; mkdir_p_simple(dir); }
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *out = fopen(tmp, "w");
+    if (!out) return -1;
+    FILE *in = fopen(path, "r");
+    size_t kl = strlen(key);
+    char line[512];
+    if (in) {
+        while (fgets(line, sizeof line, in)) {
+            if (strncmp(line, key, kl) == 0 && line[kl] == '=') continue;
+            fputs(line, out);
+        }
+        fclose(in);
+    }
+    fprintf(out, "%s=%s\n", key, val);
+    int ok = (fclose(out) == 0);
+    if (!ok) { unlink(tmp); return -1; }
+    return rename(tmp, path);
+}
+
+static int settings_set_bool(const char *path, const char *key, int val) {
+    return settings_write_value(path, key, val ? "1" : "0");
+}
+
+static int settings_set_int(const char *path, const char *key, int val) {
+    char v[16];
+    snprintf(v, sizeof v, "%d", val);
+    return settings_write_value(path, key, v);
+}
+
+static int settings_get_str(const char *path, const char *key, char *out, size_t cap) {
+    if (!out || cap == 0) return -1;
+    out[0] = '\0';
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    char line[1200];
+    size_t kl = strlen(key);
+    int found = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, key, kl) == 0 && line[kl] == '=') {
+            const char *v = line + kl + 1;
+            while (*v == ' ' || *v == '\t') v++;
+            size_t n = strlen(v);
+            while (n && (v[n - 1] == '\n' || v[n - 1] == '\r')) n--;
+            if (n >= cap) n = cap - 1;
+            memcpy(out, v, n);
+            out[n] = '\0';
+            found = 1;
+        }
+    }
+    fclose(f);
+    return found ? 0 : -1;
+}
+
+static int settings_set_str(const char *path, const char *key, const char *val) {
+    return settings_write_value(path, key, val ? val : "");
+}
+
+/* ---------- Unified storage location (.vpod-store contract) ----------
+ *
+ * The user picks a drive (a microSD card included, whatever filesystem the
+ * host mounts it as) or a folder on it. The chosen folder itself is the
+ * iPod drive; vPod keeps its metadata in <location>/.vpod-store behind the
+ * vpod-owned marker. Older <location>/.vpod-store/drive installs keep their
+ * nested drive. A fresh start is never automatic; erasing stays a
+ * clearly-asked choice in setup (Iridium/macOS), never a host side effect
+ * here. See comms/20261230T1216Z-grok-storage-choice-contract.md. */
+
+/* Claim (or reuse) the store at `location`; the drive path goes in `drive`.
+ * Never writes outside .vpod-store. Returns 0, or -1 and explains on stderr
+ * when the location is unusable (unowned .vpod-store, link, not a folder). */
+static int storage_claim(const char *location, char *drive, size_t cap) {
+    if (store_claim(location, drive, cap) == 0) return 0;
+    char why[256] = "";
+    if (errno == EEXIST) snprintf(why, sizeof why, "holds a .vpod-store that vPod did not create (refusing to touch it)");
+    else if (errno == ENOTDIR) snprintf(why, sizeof why, "is not a folder");
+    else snprintf(why, sizeof why, "%s", strerror(errno));
+    fprintf(stderr, "vpod-host: storage: %s %s; keeping the app-owned drive\n", location, why);
+    return -1;
+}
+
+/* Short row label for a storage location: "VPOD FOLDER" for the app-owned
+ * default, "SD CARD" for the player's card mount, else the folder's name. */
+static void storage_label(const char *location, char *buf, size_t cap) {
+    if (!location || !*location) { snprintf(buf, cap, "VPOD FOLDER"); return; }
+    if (!strcmp(location, "/media/sd")) { snprintf(buf, cap, "SD CARD"); return; }
+    char base[STORE_PATH];
+    snprintf(base, sizeof base, "%s", location);
+    size_t n = strlen(base);
+    while (n > 1 && base[n - 1] == '/') base[--n] = '\0';
+    const char *slash = strrchr(base, '/');
+    snprintf(buf, cap, "%s", slash ? slash + 1 : base);
+    char *dot = strrchr(buf, '.');
+    (void)dot;
+}
+
+/* One candidate storage mount the user could switch to. */
+struct storage_choice {
+    char path[1024];
+    char label[40];
+};
+
+/* 1 when `path` can take a store: a real writable folder with no
+ * .vpod-store, or one vPod made. */
+static int storage_takeable(const char *path) {
+    struct stat st;
+    if (store_lstat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+    if (access(path, W_OK) != 0) return 0;
+    char store[STORE_PATH];
+    if (store_join(store, sizeof store, path, STORE_DIR) != 0) return 0;
+    struct stat ss;
+    if (store_lstat(store, &ss) == 0 && !store_owned(store)) return 0;
+    return 1;
+}
+
+/* Add one candidate if new. */
+static void storage_add(struct storage_choice *out, int *count, int max,
+                        const char *path, const char *label) {
+    if (*count >= max) return;
+    for (int i = 0; i < *count; i++)
+        if (!strcmp(out[i].path, path)) return;
+    snprintf(out[*count].path, sizeof out[0].path, "%s", path);
+    snprintf(out[*count].label, sizeof out[0].label, "%.36s", label);
+    (*count)++;
+}
+
+/* Find mounted storage the user could pick: the card mount (/media/sd)
+ * first, then user-mounted volumes under /media and /run/media/<user> (the
+ * layouts desktop Linux, Alpine and Raspberry Pi OS all use). Only real,
+ * writable folders; a folder whose .vpod-store is not vPod's is skipped, so
+ * the menu never offers a choice that claim would refuse. Returns the count
+ * found, at most `max`. */
+static int storage_scan_mounts(struct storage_choice *out, int max) {
+    int count = 0;
+    const char *user = getenv("USER");
+    if (storage_takeable("/media/sd"))
+        storage_add(out, &count, max, "/media/sd", "SD CARD");
+
+    const char *roots[2] = { "/media", NULL };
+    char user_root[STORE_PATH];
+    if (user && *user) {
+        snprintf(user_root, sizeof user_root, "/run/media/%s", user);
+        roots[1] = user_root;
+    }
+    for (int r = 0; r < 2 && count < max; r++) {
+        if (!roots[r]) continue;
+        DIR *d = opendir(roots[r]);
+        if (!d) continue;
+        struct dirent *e;
+        char path[STORE_PATH];
+        while ((e = readdir(d)) && count < max) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            if (snprintf(path, sizeof path, "%s/%s", roots[r], e->d_name) >= (int)sizeof path) continue;
+            struct stat st;
+            if (store_lstat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+            /* /run/media/<user>/<volume>: the user level holds volumes. */
+            if (r == 1) {
+                DIR *d2 = opendir(path);
+                if (!d2) continue;
+                struct dirent *e2;
+                char sub[STORE_PATH];
+                while ((e2 = readdir(d2)) && count < max) {
+                    if (!strcmp(e2->d_name, ".") || !strcmp(e2->d_name, "..")) continue;
+                    if (snprintf(sub, sizeof sub, "%s/%s", path, e2->d_name) >= (int)sizeof sub) continue;
+                    if (!storage_takeable(sub)) continue;
+                    storage_add(out, &count, max, sub, e2->d_name);
+                }
+                closedir(d2);
+                continue;
+            }
+            if (!storage_takeable(path)) continue;
+            storage_add(out, &count, max, path, e->d_name);
+        }
+        closedir(d);
+    }
+    return count;
+}
+
+/* Ask the desktop for a folder (zenity, then kdialog). Returns 0 with the
+ * trimmed path in `out`, or -1 when no picker answered. */
+static int storage_pick_folder(char *out, size_t cap) {
+    static const char *const cmds[] = {
+        "zenity --file-selection --directory --title=\"Choose where vPod keeps its files\" 2>/dev/null",
+        "kdialog --getexistingdirectory $HOME --title \"Choose where vPod keeps its files\" 2>/dev/null",
+        NULL,
+    };
+    for (int i = 0; cmds[i]; i++) {
+        FILE *fp = popen(cmds[i], "r");
+        if (!fp) continue;
+        size_t n = fread(out, 1, cap - 1, fp);
+        out[n] = '\0';
+        int rc = pclose(fp);
+        n = strlen(out);
+        while (n && (out[n - 1] == '\n' || out[n - 1] == '\r' || out[n - 1] == ' ')) out[--n] = '\0';
+        if (rc == 0 && n && store_is_dir(out)) return 0;
+    }
+    out[0] = '\0';
+    return -1;
+}
+
+/* Every choice the STORAGE row can cycle to: the app-owned default first,
+ * then the mounts found, then Choose Folder when a picker exists. */
+static int storage_choices(const HostState *h, struct storage_choice *out, int max) {
+    int count = 0;
+    out[count].path[0] = '\0';
+    snprintf(out[count].label, sizeof out[0].label, "VPOD FOLDER");
+    count++;
+    count += storage_scan_mounts(out + count, max - count);
+    if (access("/usr/bin/zenity", X_OK) == 0 || access("/usr/bin/kdialog", X_OK) == 0) {
+        snprintf(out[count].path, sizeof out[0].path, "\x01");
+        snprintf(out[count].label, sizeof out[0].label, "CHOOSE FOLDER");
+        count++;
+    }
+    (void)h;
+    return count;
+}
+
+/* Persist a storage choice and restart the runner so the guest mounts the
+ * chosen drive. `path` is "" for the app-owned default, or a location that
+ * store_claim can take. */
+static void storage_select(HostState *h, const char *path, int restart_runner) {
+    snprintf(h->storage_location, sizeof h->storage_location, "%s", path ? path : "");
+    settings_set_str(h->settings_path, "storage_location", h->storage_location);
+    if (restart_runner) start_runner(h);
+}
+
+/* Activate the STORAGE row: move to the next choice and apply it. */
+static void cycle_storage(HostState *h, int restart_runner) {
+    struct storage_choice choices[8];
+    int n = storage_choices(h, choices, 8);
+    if (n <= 0) return;
+    int cur = 0;
+    for (int i = 1; i < n; i++)
+        if (!strcmp(choices[i].path, h->storage_location)) cur = i;
+    const char *next = choices[(cur + 1) % n].path;
+    if (next[0] == '\x01') { /* Choose Folder... */
+        char picked[1024];
+        if (storage_pick_folder(picked, sizeof picked) != 0) return;
+        storage_select(h, picked, restart_runner);
+        return;
+    }
+    storage_select(h, next, restart_runner);
+}
+
+
+static void resolve_power_paths(HostState *h) {
+    char base[1024];
+    if (h->data_dir && *h->data_dir) {
+        snprintf(base, sizeof base, "%s", h->data_dir);
+    } else {
+        const char *xdg = getenv("XDG_DATA_HOME");
+        const char *home = getenv("HOME");
+        if (xdg && *xdg) snprintf(base, sizeof base, "%s/vpod", xdg);
+        else snprintf(base, sizeof base, "%s/.local/share/vpod", (home && *home) ? home : ".");
+    }
+    snprintf(h->power_json_path, sizeof h->power_json_path, "%s/power/power.json", base);
+    snprintf(h->power_supply_dir, sizeof h->power_supply_dir, "%s/power/power_supply", base);
+}
+
+static void host_power_publish(HostState *h) {
+    HostPower p;
+    char acdir[1400], acpath[1420], json[512];
+    host_power_read(&p);
+    h->batt_present = p.present;
+    h->batt_percent = p.percent;
+    h->batt_charging = p.charging;
+    h->batt_external = p.external;
+    h->batt_full = p.full;
+    /* Desktop hosts have no USB passthrough: keep the runner's USB cable
+     * switch off so charging comes from external_power alone. */
+    snprintf(acdir, sizeof acdir, "%s/AC", h->power_supply_dir);
+    mkdir_p_simple(acdir);
+    snprintf(acpath, sizeof acpath, "%s/online", acdir);
+    write_file_atomic(acpath, "0\n");
+    if (!h->battery_passthrough) {
+        write_file_atomic(h->power_json_path, "{\"battery\":{\"enabled\":false}}\n");
+        return;
+    }
+    if (!p.present) {
+        write_file_atomic(h->power_json_path, "{\"battery\":{\"has_battery\":false}}\n");
+        return;
+    }
+    snprintf(json, sizeof json,
+             "{\"battery\":{\"has_battery\":true,\"external_power\":%s,\"charging\":%s,"
+             "\"percent\":%d,\"status\":\"%s\",\"full_latched\":%s}}\n",
+             p.external ? "true" : "false", p.charging ? "true" : "false",
+             p.percent, p.status, p.full ? "true" : "false");
+    write_file_atomic(h->power_json_path, json);
+}
+
 static void init_state(HostState *h) {
     memset(h, 0, sizeof *h);
     pthread_mutex_init(&h->fb_lock, NULL);
+    pthread_mutex_init(&h->audio_lock, NULL);
     /* Absent hardware (FM radio, raw USB gadget) stays inactive on desktop */
     h->caps = VPOD_CAP_DISPLAY | VPOD_CAP_TOUCH_WHEEL | VPOD_CAP_KEYBOARD |
-              VPOD_CAP_AUDIO_OUT | VPOD_CAP_STORAGE;
+              VPOD_CAP_AUDIO_OUT | VPOD_CAP_STORAGE | VPOD_CAP_CHARGING;
     h->store_build = is_store_build();
     h->system = h->store_build ? SYS_ROCKBOX : SYS_REPRISE;
     h->accurate_mode = 0;
@@ -748,12 +1707,11 @@ static void init_state(HostState *h) {
     h->backlight_level = 32;
     h->key_fd = -1;
     h->audio_fd = -1;
+    h->touch_finger = -1;
+    h->action_delay_us = 40000;
+    h->host_volume_pct = 100;
+    h->batt_percent = 100;
 
-    h->toolbar_rect = (VRect){ 10, 8, WIN_W - 20, 40 };
-    h->btn_hold    = (VRect){ 18, 13, 94, 30 };
-    h->btn_sys     = (VRect){ 118, 13, 140, 30 };
-    h->btn_mode    = (VRect){ 264, 13, 144, 30 };
-    h->btn_close   = (VRect){ 414, 13, 28, 30 };
     h->body_rect   = (VRect){ 24, 58, WIN_W - 48, WIN_H - 72 };
     h->screen_rect = (VRect){ (WIN_W - PANEL_W) / 2, 100, PANEL_W, PANEL_H };
     h->wheel_cx    = WIN_W / 2;
@@ -767,19 +1725,55 @@ static void init_state(HostState *h) {
     h->data_dir      = getenv("VPOD_DATA_DIR");
     h->youtube_ctl   = getenv("VPOD_YOUTUBE_CTL");
     h->catalog_tool  = getenv("VPOD_EXTENSION_CATALOG");
-    h->tools_dir     = getenv("VPOD_TOOLS_DIR");
     if (!h->runner_bin || !*h->runner_bin) h->runner_bin = "vpod-runner";
     if (!h->youtube_ctl || !*h->youtube_ctl) h->youtube_ctl = "iridium-youtube-ctl";
     if (!h->catalog_tool || !*h->catalog_tool) h->catalog_tool = "iridium-extension-catalog";
-    if (!h->tools_dir || !*h->tools_dir)   h->tools_dir = "tools";
 
     h->theme_dark = detect_desktop_dark();
     h->theme_target = h->theme_dark;
     h->theme_mix = h->theme_dark ? 1.0f : 0.0f;
+    h->theme_follow = !(getenv("VPOD_THEME") && *getenv("VPOD_THEME"));
+    theme_read_desktop();
     palette_mix(&h->pal, h->theme_dark, h->theme_mix);
+    if (h->theme_follow) palette_follow_desktop(&h->pal);
+
+    resolve_settings_path(h);
+    resolve_power_paths(h);
+    const char *bp = getenv("VPOD_BATTERY_PASSTHROUGH");
+    if (bp && *bp)
+        h->battery_passthrough = !(bp[0] == '0' || bp[0] == 'f' || bp[0] == 'F' ||
+                                   bp[0] == 'n' || bp[0] == 'N');
+    else
+        h->battery_passthrough = settings_get_bool(h->settings_path, "battery_passthrough", 1);
+    /* The RepriseOS toggle: iPod Classic boots RepriseOS (default) or the
+     * stock firmware. VPOD_REPRISEOS overrides the saved setting. */
+    {
+        const char *rp = getenv("VPOD_REPRISEOS");
+        if (rp && *rp)
+            h->repriseos = !(rp[0] == '0' || rp[0] == 'f' || rp[0] == 'F' ||
+                             rp[0] == 'n' || rp[0] == 'N');
+        else
+            h->repriseos = settings_get_bool(h->settings_path, "repriseos", 1);
+    }
+    h->trackpad_wheel_enabled = settings_get_bool(h->settings_path, "trackpad_wheel", 1);
+    h->mouse_lock_enabled = settings_get_bool(h->settings_path, "mouse_lock", 0);
+    h->host_volume_pct = settings_get_int(h->settings_path, "host_volume", 100);
+    if (h->host_volume_pct < 0) h->host_volume_pct = 0;
+    if (h->host_volume_pct > 100) h->host_volume_pct = 100;
+    /* Storage choice: VPOD_DRIVE_LOCATION (explicit) then the saved one. */
+    const char *loc = getenv("VPOD_DRIVE_LOCATION");
+    if (loc && *loc)
+        snprintf(h->storage_location, sizeof h->storage_location, "%s", loc);
+    else
+        settings_get_str(h->settings_path, "storage_location", h->storage_location,
+                         sizeof h->storage_location);
+    layout_toolbar(h);
 }
 
-/* Resolve the drive folder. Explicit image disks keep the legacy fallback. */
+/* Resolve the drive folder. The default is app-owned
+ * ($XDG_DATA_HOME/vpod/drive) because the live folder drive can rewrite host
+ * files; point VPOD_FOLDER at another folder only when the guest may change
+ * it. Explicit image disks keep the legacy fallback. */
 static void resolve_drive(HostState *h) {
     const char *folder = getenv("VPOD_FOLDER");
     if (!folder || !*folder) {
@@ -791,11 +1785,30 @@ static void resolve_drive(HostState *h) {
                 folder = NULL;
         }
     }
+    /* The user's storage choice comes before the app-owned default: the
+     * chosen folder is the drive and metadata stays in .vpod-store (legacy
+     * nested drives keep working). When the location cannot be claimed (card
+     * absent, unowned store) the app-owned default below stays. */
+    h->storage_claim_failed = 0; /* re-judged every boot: a card back in its slot claims again */
+    if (!folder && h->storage_location[0]) {
+        static char store_drive[STORE_PATH];
+        if (storage_claim(h->storage_location, store_drive, sizeof store_drive) == 0)
+            folder = store_drive;
+        else
+            h->storage_claim_failed = 1;
+    }
     if (!folder || !*folder) {
+        const char *xdg = getenv("XDG_DATA_HOME");
         const char *home = getenv("HOME");
         static char def[1024];
-        if (home && *home) snprintf(def, sizeof def, "%s/Music/vPod", home);
-        else snprintf(def, sizeof def, "vPodDrive");
+        if (h->data_dir && *h->data_dir)
+            snprintf(def, sizeof def, "%s/drive", h->data_dir);
+        else if (xdg && *xdg)
+            snprintf(def, sizeof def, "%s/vpod/drive", xdg);
+        else if (home && *home)
+            snprintf(def, sizeof def, "%s/.local/share/vpod/drive", home);
+        else
+            snprintf(def, sizeof def, "vPodDrive");
         folder = def;
     }
     if (!h->disk_path || !*h->disk_path) {
@@ -878,6 +1891,10 @@ static void draw_shell_icons(HostState *h, const Palette *p) {
 static void render_shell(HostState *h) {
     Palette local;
     palette_mix(&local, h->theme_dark, h->theme_mix);
+    /* When the desktop publishes its own theme colors the window follows
+     * them instead of the neutral materials (VPOD_THEME or the Quick Menu
+     * THEME row turn this off). */
+    if (h->theme_follow) palette_follow_desktop(&local);
     h->pal = local;
     const Palette *p = &h->pal;
 
@@ -889,49 +1906,85 @@ static void render_shell(HostState *h) {
         for (int x = 0; x < WIN_W; x++) dst[x] = row;
     }
 
-    /* Unified glass toolbar */
+    /* Unified glass toolbar: HOLD, system selector, volume, battery, settings, "+" Get More, close */
+    layout_toolbar(h);
     fill_round_rect_grad(h->canvas, h->toolbar_rect, 20,
                          p->c[P_GLASS_TOP], p->c[P_GLASS_BOT], p->c[P_GLASS_EDGE]);
 
-    /* Pills sit on the glass toolbar and use the matching material */
+    /* Pills sit on the glass toolbar and use the matching material; the
+     * firmware pill brightens while held (it is also the window drag handle). */
     fill_round_rect_grad(h->canvas, h->btn_sys, 15,
-                         p->c[P_PILL_TOP], p->c[P_PILL_BOT], p->c[P_PILL_EDGE]);
-    fill_round_rect_grad(h->canvas, h->btn_mode, 15,
+                         h->sys_press ? color_mix(p->c[P_PILL_TOP], p->c[P_PILL_TEXT], 0.20f) : p->c[P_PILL_TOP],
+                         h->sys_press ? color_mix(p->c[P_PILL_BOT], p->c[P_PILL_TEXT], 0.20f) : p->c[P_PILL_BOT],
+                         p->c[P_PILL_EDGE]);
+    fill_round_rect_grad(h->canvas, h->btn_battery, 15,
                          p->c[P_PILL_TOP], p->c[P_PILL_BOT], p->c[P_PILL_EDGE]);
     fill_round_rect_grad(h->canvas, h->btn_close, 15,
                          p->c[P_PILL_TOP], p->c[P_PILL_BOT], p->c[P_PILL_EDGE]);
-
-    draw_text(h->canvas, SYS_NAMES[h->system], h->btn_sys.x, h->btn_sys.y + 8,
-              2, p->c[P_PILL_TEXT], h->btn_sys.w);
-    draw_text(h->canvas, h->accurate_mode ? "ACCURATE" : "PERFORMANCE",
-              h->btn_mode.x, h->btn_mode.y + 8, 2, p->c[P_PILL_TEXT], h->btn_mode.w);
+    fill_round_rect_grad(h->canvas, h->btn_settings, 15,
+                         p->c[P_PILL_TOP], p->c[P_PILL_BOT], p->c[P_PILL_EDGE]);
+    draw_icon_sliders(h->canvas, h->btn_settings.x + 10, h->btn_settings.y + 15, p->c[P_PILL_TEXT]);
+    if (get_more_supported(h)) {
+        fill_round_rect_grad(h->canvas, h->btn_plus, 15,
+                             p->c[P_PILL_TOP], p->c[P_PILL_BOT], p->c[P_PILL_EDGE]);
+        draw_icon_plus(h->canvas, h->btn_plus.x + 9, h->btn_plus.y + 14, p->c[P_PILL_TEXT]);
+    }
+    fill_round_rect_grad(h->canvas, h->btn_mute, 12,
+                         p->c[P_PILL_TOP], p->c[P_PILL_BOT], p->c[P_PILL_EDGE]);
+    draw_icon_speaker(h->canvas, h->btn_mute.x + 8, h->btn_mute.y + 15,
+                      h->host_muted, p->c[P_PILL_TEXT]);
+    {
+        VRect tr = h->vol_track;
+        fill_round_rect(h->canvas, tr, 3, p->c[P_PILL_EDGE], p->c[P_PILL_EDGE]);
+        int pct = h->host_muted ? 0 : h->host_volume_pct;
+        int fill_w = (tr.w - 1) * pct / 100;
+        if (fill_w > 0) {
+            VRect fr = { tr.x, tr.y, fill_w + 1, tr.h };
+            fill_round_rect(h->canvas, fr, 3, p->c[P_ACCENT], p->c[P_ACCENT]);
+        }
+        int kx = tr.x + (tr.w - 1) * pct / 100;
+        fill_circle(h->canvas, kx, tr.y + tr.h / 2, 4, p->c[P_HOLD_KNOB], p->c[P_PILL_EDGE]);
+    }
+    {
+        char blbl[16];
+        battery_pill_label(h, blbl, sizeof blbl);
+        draw_icon_battery(h->canvas, h->btn_battery.x + 3, h->btn_battery.y + 10,
+                          h->battery_passthrough && h->batt_present, h->batt_percent,
+                          h->battery_passthrough && h->batt_charging,
+                          p->c[P_PILL_TEXT], p->c[P_ACCENT], p->c[P_HOLD_ON]);
+        draw_text(h->canvas, blbl, h->btn_battery.x + 18, h->btn_battery.y + 11,
+                  1, p->c[P_PILL_TEXT], 0);
+    }
+    {
+        char label[48];
+        toolbar_sys_label(h, label, sizeof label);
+        int sc = h->sys_scale > 0 ? h->sys_scale : toolbar_sys_scale(h);
+        draw_text(h->canvas, label, h->btn_sys.x, h->btn_sys.y + (sc == 1 ? 11 : 8),
+                  sc, p->c[P_PILL_TEXT], h->btn_sys.w);
+    }
     draw_text(h->canvas, "X", h->btn_close.x, h->btn_close.y + 8,
               2, p->c[P_PILL_TEXT], h->btn_close.w);
 
     /* Hold switch stays on the left of the toolbar, in both themes. */
     {
         VRect hr = h->btn_hold;
-        draw_text(h->canvas, "HOLD", hr.x + 8, hr.y + 8, 2, p->c[P_TEXT], 0);
-        VRect track = { hr.x + 58, hr.y + 7, 28, 16 };
+        draw_text(h->canvas, "HOLD", hr.x + 4, hr.y + 8, 2, p->c[P_TEXT], 0);
+        VRect track = { hr.x + 52, hr.y + 8, 22, 14 };
         uint32_t track_fill = h->hold_on ? p->c[P_HOLD_ON] : p->c[P_HOLD_OFF];
-        fill_round_rect(h->canvas, track, 8, track_fill, p->c[P_HOLD_EDGE]);
-        int knob_x = h->hold_on ? track.x + track.w - 8 : track.x + 8;
-        fill_circle(h->canvas, knob_x, track.y + 8, 6,
+        fill_round_rect(h->canvas, track, 7, track_fill, p->c[P_HOLD_EDGE]);
+        int knob_x = h->hold_on ? track.x + track.w - 6 : track.x + 6;
+        fill_circle(h->canvas, knob_x, track.y + 7, 5,
                     p->c[P_HOLD_KNOB], p->c[P_HOLD_EDGE]);
     }
 
-    /* Anodized iPod Classic body using the current light/dark material */
-    fill_round_rect_grad(h->canvas, h->body_rect, 46,
-                         p->c[P_BODY_TOP], p->c[P_BODY_BOT], p->c[P_BODY_EDGE]);
-    VRect inner = { h->body_rect.x + 3, h->body_rect.y + 3,
-                    h->body_rect.w - 6, h->body_rect.h - 6 };
-    fill_round_rect_grad(h->canvas, inner, 43,
-                         p->c[P_BODY_TOP], p->c[P_BODY_BOT], p->c[P_BODY_EDGE]);
+    /* No painted iPod body: the theme's own window background is the shell.
+     * The 320x240 guest panel and the wheel input surface sit directly on
+     * it, so the window keeps whatever look the user's desktop theme has. */
 
-    /* Glossy screen bezel */
+    /* Hairline bezel ring around the guest panel, in theme-derived colors */
     VRect bezel = { h->screen_rect.x - 7, h->screen_rect.y - 7,
                     PANEL_W + 14, PANEL_H + 14 };
-    fill_round_rect(h->canvas, bezel, 8, p->c[P_BEZEL], p->c[P_BEZEL_EDGE]);
+    fill_round_rect_grad(h->canvas, bezel, 8, p->c[P_BEZEL], p->c[P_BEZEL], p->c[P_BEZEL_EDGE]);
 
     /* Sharp non-smoothed 320x240 guest panel */
     pthread_mutex_lock(&h->fb_lock);
@@ -967,6 +2020,36 @@ static void render_shell(HostState *h) {
             quick_menu_label(h, i, lbl, sizeof lbl);
             draw_text(h->canvas, lbl, row.x + 8, row.y + (row.h - 7) / 2, 1, fg, 0);
         }
+    }
+
+    /* "+" Get More... menu: catalog rows from the extension catalog tool */
+    if (h->gm_open) {
+        VRect card = get_more_rect(h);
+        fill_round_rect_grad(h->canvas, card, 10,
+                             p->c[P_GLASS_TOP], p->c[P_GLASS_BOT], p->c[P_ACCENT]);
+        draw_text(h->canvas, "GET MORE", card.x, card.y + 8, 1, p->c[P_TEXT], card.w);
+        if (h->gm_count == 0) {
+            draw_text(h->canvas, "THE CATALOG IS EMPTY", card.x, card.y + 70, 1, p->c[P_TEXT], card.w);
+            draw_text(h->canvas, "CHECK THE NETWORK CONNECTION", card.x, card.y + 86, 1, p->c[P_TEXT_DIM], card.w);
+            draw_text(h->canvas, "AND TRY AGAIN", card.x, card.y + 100, 1, p->c[P_TEXT_DIM], card.w);
+        } else {
+            for (int i = 0; i < h->gm_count; i++) {
+                VRect row = get_more_row_rect(h, i);
+                int sel = (i == h->gm_sel);
+                fill_round_rect_grad(h->canvas, row, 5,
+                                     sel ? p->c[P_ACCENT] : p->c[P_PILL_TOP],
+                                     sel ? p->c[P_ACCENT] : p->c[P_PILL_BOT], p->c[P_PILL_EDGE]);
+                uint32_t fg = sel ? argb(255, 255, 255, 255) : p->c[P_PILL_TEXT];
+                char lbl[96];
+                snprintf(lbl, sizeof lbl, "%.26s %.8s%s", h->gm_rows[i].name, h->gm_rows[i].version,
+                         strcmp(h->gm_rows[i].state, "Installed") == 0 ? " INSTALLED" : "");
+                draw_text(h->canvas, lbl, row.x + 6, row.y + (row.h - 7) / 2, 1, fg, 0);
+            }
+        }
+        if (h->gm_status[0])
+            draw_text(h->canvas, h->gm_status, card.x, card.y + card.h - 20, 1, p->c[P_HOLD_ON], card.w);
+        else
+            draw_text(h->canvas, "ENTER: INSTALL  ESC: CLOSE", card.x, card.y + card.h - 20, 1, p->c[P_TEXT_DIM], card.w);
     }
 
     /* Click wheel with the native material look of the active theme */
@@ -1016,21 +2099,257 @@ static int hit_sector(const HostState *h, int x, int y) {
     return 4;                                   /* Prev */
 }
 
+static void key_log_append(HostState *h, const char *s, size_t n) {
+    if (h->key_log_len + (int)n > (int)sizeof h->key_log) return;
+    memcpy(h->key_log + h->key_log_len, s, n);
+    h->key_log_len += (int)n;
+}
+
 static void send_key(HostState *h, unsigned char b) {
+    char c = (char)b;
+    key_log_append(h, &c, 1);
     if (h->key_fd < 0) return;
     ssize_t n = write(h->key_fd, &b, 1);
     (void)n;
 }
 
-#ifdef VPOD_USE_SDL2
 static void send_touch_pos(HostState *h, int pos) {
-    if (h->key_fd < 0) return;
     char msg[4];
     snprintf(msg, sizeof msg, "@%02x", pos & 0x7f);
+    key_log_append(h, msg, 3);
+    if (h->key_fd < 0) return;
     ssize_t n = write(h->key_fd, msg, 3);
     (void)n;
 }
-#endif
+
+/* Virtual click wheel shared by trackpad wheel mode and mouse lock. Positions
+ * match the macOS mapping: 96 counts per turn (3.75 deg each), mapped to the
+ * runner's 0..119 wire positions by the same bijection macOS uses. */
+static int wire_pos_from_raw96(int raw) {
+    int r = ((raw % 96) + 96) % 96;
+    return ((r * 5 + 3) / 4) % 120;
+}
+
+static int raw96_from_xy(double dx, double dy) {
+    double cw = atan2(dx, -dy) * 180.0 / PI_D;
+    if (cw < 0) cw += 360.0;
+    int r = (int)(cw / 3.75);
+    if (r >= 96) r = 95;
+    return r;
+}
+
+static int sector_from_xy(double dx, double dy) {
+    double deg = atan2(dy, dx) * 180.0 / PI_D;
+    if (deg >= -135.0 && deg < -45.0) return 1; /* Menu */
+    if (deg >= -45.0  && deg < 45.0)  return 2; /* Next */
+    if (deg >= 45.0   && deg < 135.0) return 3; /* Play */
+    return 4;                                   /* Prev */
+}
+
+static double normalize_angle(double a) {
+    while (a > PI_D) a -= 2.0 * PI_D;
+    while (a < -PI_D) a += 2.0 * PI_D;
+    return a;
+}
+
+static void vwheel_reset(VirtualWheel *w) { memset(w, 0, sizeof *w); }
+
+/* Map a normalized finger position on a trackpad (0..1, 0..1) onto a virtual
+ * click wheel centred on the pad and filling its short side, like macOS. */
+static void trackpad_map(double nx, double ny, double aspect,
+                         double *qx, double *qy, int *on_center, int *sector) {
+    double ar = aspect > 0.1 ? aspect : 1.6;
+    double u = (nx - 0.5) * ar;
+    double v = (ny - 0.5);
+    double half_min = 0.49 * (ar < 1.0 ? ar : 1.0);
+    *qx = u / half_min;
+    *qy = v / half_min;
+    double d = hypot(*qx, *qy);
+    *on_center = d <= 0.36;
+    *sector = *on_center ? 0 : sector_from_xy(*qx, *qy);
+}
+
+static int vwheel_accumulate(VirtualWheel *w, double angle, InputAction *out) {
+    double delta = normalize_angle(angle - w->last_angle);
+    if (fabs(delta) <= PI_D / 2.0) w->accum += delta * 180.0 / PI_D;
+    const double step = 3.75;
+    int n = 0;
+    while (fabs(w->accum) >= step && n < 24) {
+        int dir = w->accum > 0 ? 1 : -1;
+        w->accum -= (double)dir * step;
+        w->raw96 = ((w->raw96 + dir) % 96 + 96) % 96;
+        out[n].kind = ACT_TOUCH_POS;
+        out[n].value = wire_pos_from_raw96(w->raw96);
+        n++;
+    }
+    w->last_angle = angle;
+    return n;
+}
+
+/* One absolute trackpad contact: down / move / up produce runner actions. */
+static int trackpad_contact_down(VirtualWheel *w, double nx, double ny, double aspect, InputAction *out) {
+    vwheel_reset(w);
+    double qx, qy;
+    int oc, sec;
+    trackpad_map(nx, ny, aspect, &qx, &qy, &oc, &sec);
+    w->active = 1;
+    w->on_center = oc;
+    w->sector = sec;
+    w->last_angle = atan2(qy, qx);
+    if (oc) { w->ring_active = 0; return 0; }
+    w->raw96 = raw96_from_xy(qx, qy);
+    w->ring_active = 1;
+    out[0].kind = ACT_TOUCH_POS;
+    out[0].value = wire_pos_from_raw96(w->raw96);
+    return 1;
+}
+
+static int trackpad_contact_move(VirtualWheel *w, double nx, double ny, double aspect, InputAction *out) {
+    if (!w->active) return 0;
+    double qx, qy;
+    int oc, sec;
+    trackpad_map(nx, ny, aspect, &qx, &qy, &oc, &sec);
+    w->on_center = oc;
+    w->sector = sec;
+    int n = 0;
+    if (oc) {
+        if (w->ring_active) {
+            out[n].kind = ACT_TOUCH_LIFT; out[n].value = 0; n++;
+            w->ring_active = 0;
+        }
+        w->last_angle = atan2(qy, qx);
+        w->accum = 0;
+        return n;
+    }
+    double angle = atan2(qy, qx);
+    if (!w->ring_active) {
+        w->ring_active = 1;
+        w->raw96 = raw96_from_xy(qx, qy);
+        out[n].kind = ACT_TOUCH_POS;
+        out[n].value = wire_pos_from_raw96(w->raw96);
+        n++;
+        w->last_angle = angle;
+        w->accum = 0;
+        return n;
+    }
+    n += vwheel_accumulate(w, angle, out + n);
+    if (n > 0) w->moved = 1;
+    return n;
+}
+
+static int trackpad_contact_up(VirtualWheel *w, InputAction *out) {
+    if (!w->active) return 0;
+    int n = 0;
+    if (w->ring_active) {
+        out[n].kind = ACT_TOUCH_LIFT; out[n].value = 0; n++;
+        w->ring_active = 0;
+    }
+    if (!w->moved) {
+        if (w->on_center) {
+            out[n].kind = ACT_SELECT; out[n].value = 0; n++;
+        } else if (w->sector >= 1 && w->sector <= 4) {
+            out[n].kind = ACT_SECTOR; out[n].value = w->sector; n++;
+        }
+    }
+    w->active = 0;
+    return n;
+}
+
+/* Captured pointer (mouse lock, or relative touchpad motion): relative motion
+ * moves a virtual finger inside a virtual wheel. */
+static void vwheel_relative_begin(VirtualWheel *w) {
+    vwheel_reset(w);
+    w->active = 1;
+    w->on_center = 1;
+}
+
+static int vwheel_relative_move(VirtualWheel *w, double dx, double dy, InputAction *out) {
+    if (!w->active) return 0;
+    w->vx += dx;
+    w->vy += dy;
+    double r = hypot(w->vx, w->vy);
+    const double radius = 70.0;
+    if (r > radius) { w->vx *= radius / r; w->vy *= radius / r; r = radius; }
+    int oc = r <= 22.0;
+    w->on_center = oc;
+    w->sector = oc ? 0 : sector_from_xy(w->vx, w->vy);
+    int n = 0;
+    if (r < 1.0) { w->last_angle = 0.0; return 0; }
+    double angle = atan2(w->vy, w->vx);
+    if (oc) {
+        if (w->ring_active) {
+            out[n].kind = ACT_TOUCH_LIFT; out[n].value = 0; n++;
+            w->ring_active = 0;
+        }
+        w->last_angle = angle;
+        w->accum = 0;
+        return n;
+    }
+    if (!w->ring_active) {
+        w->ring_active = 1;
+        w->raw96 = raw96_from_xy(w->vx, w->vy);
+        out[n].kind = ACT_TOUCH_POS;
+        out[n].value = wire_pos_from_raw96(w->raw96);
+        n++;
+        w->last_angle = angle;
+        w->accum = 0;
+        return n;
+    }
+    n += vwheel_accumulate(w, angle, out + n);
+    return n;
+}
+
+static void vwheel_press(VirtualWheel *w) {
+    if (!w->active) return;
+    w->click_on_center = w->on_center;
+    w->click_sector = w->sector;
+}
+
+static int vwheel_release(VirtualWheel *w, InputAction *out) {
+    if (!w->active) return 0;
+    int n = 0;
+    if (w->ring_active) {
+        out[n].kind = ACT_TOUCH_LIFT; out[n].value = 0; n++;
+        w->ring_active = 0;
+    }
+    if (w->click_on_center) {
+        out[n].kind = ACT_SELECT; out[n].value = 0; n++;
+    } else if (w->click_sector >= 1 && w->click_sector <= 4) {
+        out[n].kind = ACT_SECTOR; out[n].value = w->click_sector; n++;
+    }
+    w->click_on_center = 0;
+    w->click_sector = 0;
+    return n;
+}
+
+static void apply_actions(HostState *h, const InputAction *acts, int n) {
+    static const unsigned char dn[5] = { 0, 'M', 'F', 'P', 'B' };
+    static const unsigned char up[5] = { 0, 'm', 'f', 'p', 'b' };
+    for (int i = 0; i < n; i++) {
+        switch (acts[i].kind) {
+        case ACT_TOUCH_POS:
+            send_touch_pos(h, acts[i].value);
+            break;
+        case ACT_TOUCH_LIFT:
+            send_key(h, '&');
+            break;
+        case ACT_SELECT:
+            send_key(h, '\n');
+            usleep((useconds_t)h->action_delay_us);
+            send_key(h, 0);
+            break;
+        case ACT_SECTOR:
+            if (acts[i].value >= 1 && acts[i].value <= 4) {
+                send_key(h, dn[acts[i].value]);
+                usleep((useconds_t)h->action_delay_us);
+                send_key(h, up[acts[i].value]);
+            }
+            break;
+        default:
+            break;
+        }
+    }
+}
 
 static int has_cap(const HostState *h, uint32_t cap) {
     return (h->caps & cap) == cap;
@@ -1051,28 +2370,468 @@ static int ext_run(const char *tool, const char *verb, const char *arg, char *ou
     return pclose(fp);
 }
 
-static int sync_folder_to_itunesdb(const HostState *h, const char *src_dir, const char *mount_dir) {
-    if (!is_safe_shell_arg(src_dir) || !is_safe_shell_arg(mount_dir) ||
-        !is_safe_shell_arg(h->tools_dir)) {
-        return -1;
+/* ---------- "+" Get More... menu (extension catalog) ---------- */
+
+static int get_more_load(HostState *h) {
+    h->gm_count = 0;
+    char path[256];
+    snprintf(path, sizeof path, "/tmp/vpod-get-more-%ld.tsv", (long)getpid());
+    char out[512];
+    ext_run(h->catalog_tool, "list", path, out, sizeof out);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        char line[512];
+        while (fgets(line, sizeof line, f) && h->gm_count < 10) {
+            char *nl = strpbrk(line, "\r\n");
+            if (nl) *nl = 0;
+            char *id = line;
+            char *name = strchr(id, '\t'); if (!name) continue; *name++ = 0;
+            char *ver = strchr(name, '\t'); if (!ver) continue; *ver++ = 0;
+            char *state = strchr(ver, '\t'); if (!state) continue; *state++ = 0;
+            if (!*id) continue;
+            snprintf(h->gm_rows[h->gm_count].id, sizeof h->gm_rows[0].id, "%s", id);
+            snprintf(h->gm_rows[h->gm_count].name, sizeof h->gm_rows[0].name, "%s", name);
+            snprintf(h->gm_rows[h->gm_count].version, sizeof h->gm_rows[0].version, "%s", ver);
+            snprintf(h->gm_rows[h->gm_count].state, sizeof h->gm_rows[0].state, "%s", state);
+            h->gm_count++;
+        }
+        fclose(f);
     }
-    char cmd[1536];
-    snprintf(cmd, sizeof cmd,
-             "mkdir -p \"%s/iPod_Control/Music/F00\" \"%s/iPod_Control/iTunes\" && "
-             "for f in \"%s\"/*.mp3 \"%s\"/*.m4a; do "
-             "[ -f \"$f\" ] || continue; b=$(basename \"$f\"); "
-             "cp \"$f\" \"%s/iPod_Control/Music/F00/$b\" && "
-             "python3 \"%s/itunesdb-add-track.py\" \"%s/iPod_Control/iTunes/iTunesDB\" "
-             "\"%s/iPod_Control/Music/F00/$b\" \"$b\" \"Synced\" \":iPod_Control:Music:F00:$b\"; "
-             "done",
-             mount_dir, mount_dir, src_dir, src_dir, mount_dir, h->tools_dir, mount_dir, mount_dir);
-    return system(cmd);
+    unlink(path);
+    return h->gm_count;
 }
 
-static void open_audio_pipe(HostState *h) {
-    if (h->audio_pipe) { pclose(h->audio_pipe); h->audio_pipe = NULL; }
+static void get_more_open(HostState *h) {
+    if (!get_more_supported(h)) return;
+    h->quick_menu_open = 0;
+    h->gm_open = 1;
+    h->gm_sel = 0;
+    h->gm_status[0] = '\0';
+    h->gm_pending_restart = 0;
+    get_more_load(h);
+}
+
+/* The after-install notice state: what happened, and that the guest restarts
+ * before the item runs. Enter restarts now, Esc leaves it to the next one. */
+static void get_more_notice_installed(HostState *h, const char *name, int updated) {
+    snprintf(h->gm_status, sizeof h->gm_status, "%.18s %s - ENTER: RESTART NOW, ESC: LATER",
+             name, updated ? "UPDATED" : "INSTALLED");
+    h->gm_pending_restart = 1;
+}
+
+static void get_more_notice_restarting(HostState *h) {
+    snprintf(h->gm_status, sizeof h->gm_status, "RESTARTING THE GUEST...");
+    h->gm_pending_restart = 0;
+}
+
+static void get_more_activate(HostState *h, int idx) {
+    if (idx < 0 || idx >= h->gm_count) return;
+    char name[64];
+    snprintf(name, sizeof name, "%s", h->gm_rows[idx].name);
+    int updated = strcmp(h->gm_rows[idx].state, "Update") == 0;
+    char out[512];
+    int rc = ext_run(h->catalog_tool, "get", h->gm_rows[idx].id, out, sizeof out);
+    if (rc == 0) {
+        /* The item is on the drive but the guest loads extensions and games
+         * only at boot: say so, and let the owner restart now or later. */
+        get_more_notice_installed(h, name, updated);
+        get_more_load(h);
+        if (h->gm_sel >= h->gm_count) h->gm_sel = h->gm_count ? h->gm_count - 1 : 0;
+    } else {
+        snprintf(h->gm_status, sizeof h->gm_status, "COULD NOT INSTALL");
+    }
+}
+
+/* ---------- Host files: runner, body, firmware, seed, extensions ---------- */
+
+/* Synthetic FireWire GUID. The Classic ignores an iTunesDB that is not signed
+ * for the GUID its firmware reads, so the runner and the import tool share it. */
+#define VPOD_HOST_GUID_DEFAULT "000A270012345678"
+
+static const char *host_guid(void) {
+    const char *g = getenv("PODIUM_GUID");
+    if (g && strlen(g) == 16 && strspn(g, "0123456789abcdefABCDEF") == 16) return g;
+    return VPOD_HOST_GUID_DEFAULT;
+}
+
+static int exe_dir(char *out, size_t cap) {
+    char buf[1024];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    char *slash = strrchr(buf, '/');
+    if (!slash) return 0;
+    *slash = 0;
+    snprintf(out, cap, "%s", buf);
+    return 1;
+}
+
+static const char *resolve_runner(char *out, size_t cap) {
+    const char *env = getenv("VPOD_RUNNER");
+    if (env && *env) { snprintf(out, cap, "%s", env); return out; }
+    char exe[512], cand[1024];
+    if (exe_dir(exe, sizeof exe)) {
+        snprintf(cand, sizeof cand, "%s/vpod-runner", exe);
+        if (access(cand, X_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+    }
+    if (access("/usr/lib/vpod/runner", X_OK) == 0) {
+        snprintf(out, cap, "/usr/lib/vpod/runner");
+        return out;
+    }
+    snprintf(out, cap, "vpod-runner");
+    return out;
+}
+
+static const char *resolve_body(const HostState *h, char *out, size_t cap) {
+    /* The RepriseOS toggle swaps the iPod Classic body: RepriseOS on, the
+     * stock firmware off. Forks always boot their own body. */
+    const char *file = (h->system == SYS_REPRISE && !h->repriseos) ? "osos.bin"
+                                                                   : SYS_FILES[h->system];
+    const char *env = getenv("VPOD_BODY");
+    if (h->system == SYS_REPRISE && env && *env) { snprintf(out, cap, "%s", env); return out; }
+    char cand[1200], exe[512];
+    if (h->data_dir && *h->data_dir) {
+        snprintf(cand, sizeof cand, "%s/%s", h->data_dir, file);
+        if (access(cand, R_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+    }
+    if (exe_dir(exe, sizeof exe)) {
+        snprintf(cand, sizeof cand, "%s/%s", exe, file);
+        if (access(cand, R_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+        snprintf(cand, sizeof cand, "%s/../../firmware/guest/classic-2.0.5/%s", exe, file);
+        if (access(cand, R_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+    }
+    const char *xdg = getenv("XDG_DATA_HOME");
+    const char *home = getenv("HOME");
+    if (xdg && *xdg) snprintf(cand, sizeof cand, "%s/vpod/%s", xdg, file);
+    else snprintf(cand, sizeof cand, "%s/.local/share/vpod/%s", (home && *home) ? home : ".", file);
+    if (access(cand, R_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+    snprintf(cand, sizeof cand, "/usr/share/vpod/%s", file);
+    if (access(cand, R_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+    snprintf(out, cap, "%s", file);
+    return out;
+}
+
+/* The firmware partition (Firmware-38.9.0.5 of the IPSW) carries the Classic
+ * fonts and resources RepriseOS needs. It is not shipped with vPod; a host
+ * points at a copy with VPOD_FIRMWARE. Without it the guest boots without
+ * fonts. */
+static const char *resolve_firmware(HostState *h, char *out, size_t cap) {
+    const char *env = getenv("VPOD_FIRMWARE");
+    if (!env || !*env) env = getenv("VDISK_FIRMWARE");
+    char cand[1200], exe[512];
+    if (env && *env) {
+        if (access(env, R_OK) == 0) { snprintf(out, cap, "%s", env); return out; }
+        fprintf(stderr, "vpod-host: firmware partition %s is not readable\n", env);
+    }
+    if (h->data_dir && *h->data_dir) {
+        snprintf(cand, sizeof cand, "%s/fw/user-classic/Firmware-38.9.0.5", h->data_dir);
+        if (access(cand, R_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+    }
+    if (exe_dir(exe, sizeof exe)) {
+        snprintf(cand, sizeof cand, "%s/Firmware-38.9.0.5", exe);
+        if (access(cand, R_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+        snprintf(cand, sizeof cand, "%s/../../firmware/.cache/classic/qemu/Firmware-38.9.0.5", exe);
+        if (access(cand, R_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+    }
+    const char *xdg = getenv("XDG_DATA_HOME");
+    const char *home = getenv("HOME");
+    if (xdg && *xdg) snprintf(cand, sizeof cand, "%s/vpod/Firmware-38.9.0.5", xdg);
+    else snprintf(cand, sizeof cand, "%s/.local/share/vpod/Firmware-38.9.0.5", (home && *home) ? home : ".");
+    if (access(cand, R_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+    snprintf(cand, sizeof cand, "/usr/share/vpod/Firmware-38.9.0.5");
+    if (access(cand, R_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+    return NULL;
+}
+
+/* Preferences.seed makes the guest skip the first-boot language question. */
+static const char *resolve_seed(char *out, size_t cap) {
+    const char *env = getenv("VPOD_PREFERENCES_SEED");
+    if (env && *env && access(env, R_OK) == 0) { snprintf(out, cap, "%s", env); return out; }
+    char cand[1200], exe[512];
+    if (exe_dir(exe, sizeof exe)) {
+        snprintf(cand, sizeof cand, "%s/Preferences.seed", exe);
+        if (access(cand, R_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+        snprintf(cand, sizeof cand, "%s/../../firmware/poc/Preferences.seed", exe);
+        if (access(cand, R_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+    }
+    snprintf(cand, sizeof cand, "/usr/share/vpod/Preferences.seed");
+    if (access(cand, R_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+    return NULL;
+}
+
+static const char *resolve_extensions_dir(char *out, size_t cap) {
+    const char *env = getenv("VPOD_EXTENSIONS_DIR");
+    char cand[1200], exe[512];
+    struct stat st;
+    if (env && *env && stat(env, &st) == 0 && S_ISDIR(st.st_mode)) {
+        snprintf(out, cap, "%s", env);
+        return out;
+    }
+    if (exe_dir(exe, sizeof exe)) {
+        snprintf(cand, sizeof cand, "%s/extensions", exe);
+        if (stat(cand, &st) == 0 && S_ISDIR(st.st_mode)) { snprintf(out, cap, "%s", cand); return out; }
+        snprintf(cand, sizeof cand, "%s/../../firmware/guest/classic-2.0.5/extensions", exe);
+        if (stat(cand, &st) == 0 && S_ISDIR(st.st_mode)) { snprintf(out, cap, "%s", cand); return out; }
+    }
+    snprintf(cand, sizeof cand, "/usr/share/vpod/extensions");
+    if (stat(cand, &st) == 0 && S_ISDIR(st.st_mode)) { snprintf(out, cap, "%s", cand); return out; }
+    return NULL;
+}
+
+static const char *resolve_video_helper(char *out, size_t cap) {
+    const char *env = getenv("VPOD_VIDEO");
+    if (env && *env && access(env, X_OK) == 0) { snprintf(out, cap, "%s", env); return out; }
+    char exe[512], cand[1024];
+    if (exe_dir(exe, sizeof exe)) {
+        snprintf(cand, sizeof cand, "%s/podium-video", exe);
+        if (access(cand, X_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+    }
+    if (access("/usr/lib/vpod/podium-video", X_OK) == 0) {
+        snprintf(out, cap, "/usr/lib/vpod/podium-video");
+        return out;
+    }
+    if (access("/data/podium/bin/podium-video", X_OK) == 0) {
+        snprintf(out, cap, "/data/podium/bin/podium-video");
+        return out;
+    }
+    return NULL;
+}
+
+static const char *resolve_library_tool(char *out, size_t cap) {
+    const char *env = getenv("VPOD_PODIUM_LIBRARY");
+    if (!env || !*env) env = getenv("VPOD_LIBRARY_TOOL");
+    if (env && *env) { snprintf(out, cap, "%s", env); return out; }
+    char exe[512], cand[1024];
+    if (exe_dir(exe, sizeof exe)) {
+        snprintf(cand, sizeof cand, "%s/podium-library", exe);
+        if (access(cand, X_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+        snprintf(cand, sizeof cand, "%s/../../firmware/poc/podium-library", exe);
+        if (access(cand, X_OK) == 0) { snprintf(out, cap, "%s", cand); return out; }
+    }
+    snprintf(out, cap, "podium-library");
+    return out;
+}
+
+static int same_content(const char *a, const char *b) {
+    struct stat sa, sb;
+    if (stat(a, &sa) != 0 || stat(b, &sb) != 0) return 0;
+    if (sa.st_size != sb.st_size) return 0;
+    FILE *fa = fopen(a, "rb"), *fb = fopen(b, "rb");
+    if (!fa || !fb) {
+        if (fa) fclose(fa);
+        if (fb) fclose(fb);
+        return 0;
+    }
+    unsigned char ba[4096], bb[4096];
+    size_t na;
+    int same = 1;
+    while ((na = fread(ba, 1, sizeof ba, fa)) > 0) {
+        if (fread(bb, 1, na, fb) != na || memcmp(ba, bb, na) != 0) { same = 0; break; }
+    }
+    if (same && fread(bb, 1, 1, fb) != 0) same = 0;
+    fclose(fa);
+    fclose(fb);
+    return same;
+}
+
+static int copy_file_atomic(const char *src, const char *dst) {
+    FILE *in = fopen(src, "rb");
+    if (!in) return -1;
+    char tmp[1400];
+    snprintf(tmp, sizeof tmp, "%s.vpod-tmp", dst);
+    FILE *out = fopen(tmp, "wb");
+    if (!out) { fclose(in); return -1; }
+    unsigned char buf[65536];
+    size_t n;
+    int ok = 1;
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) { ok = 0; break; }
+    }
+    if (ferror(in)) ok = 0;
+    if (fclose(out) != 0) ok = 0;
+    fclose(in);
+    if (!ok) { unlink(tmp); return -1; }
+    return rename(tmp, dst) == 0 ? 0 : (unlink(tmp), -1);
+}
+
+/* Copy src to dst when dst is missing or differs. */
+static int sync_file(const char *src, const char *dst) {
+    if (same_content(src, dst)) return 0;
+    return copy_file_atomic(src, dst);
+}
+
+/* Extensions that need the Y2 or hardware this host lacks; the list matches
+ * the Mac host's excluded-extensions.txt so every non-Y2 host seeds the same
+ * set. */
+static int extension_excluded(const char *stem) {
+    static const char *const excluded[] = {
+        "wifi", "bluetooth", "y2-radio", "y2-tvout", "usb-sync-charge",
+        "youtube-music", "power-off", "reprise-update", "ext-diag",
+        "extension-manager", "voice-memos", "usb-debug", "iap-auth-bypass",
+        "battery-percentage", NULL
+    };
+    for (int i = 0; excluded[i]; i++)
+        if (strcasecmp(stem, excluded[i]) == 0) return 1;
+    return 0;
+}
+
+/* Prepare a folder drive the way the guest expects it: Preferences.seed so
+ * the first boot skips the language question, the RepriseOS body at
+ * /Reprise/Firmware/reprise.bin (the core loads no extension without it), and
+ * the bundled desktop extensions. Called with the guest stopped. */
+static void folder_init(HostState *h) {
+    if (!h->folder_path || !*h->folder_path) return;
+    static const char *const dirs[] = {
+        "iPod_Control/iTunes", "iPod_Control/Device", "iPod_Control/Music/F00",
+        "iPod_Control/Artwork", "Photos/Full Resolution", "Import", "Playlists",
+        "Reprise/Firmware", "Reprise/Extensions", "Reprise/Data/Extensions", "Reprise/Apps",
+        "Reprise/Games", NULL
+    };
+    char path[1200];
+    for (int i = 0; dirs[i]; i++) {
+        snprintf(path, sizeof path, "%s/%s", h->folder_path, dirs[i]);
+        mkdir_p_simple(path);
+    }
+    if (h->system == SYS_REPRISE && h->repriseos) {
+        char body[1024];
+        resolve_body(h, body, sizeof body);
+        if (access(body, R_OK) == 0) {
+            snprintf(path, sizeof path, "%s/Reprise/Firmware/reprise.bin", h->folder_path);
+            if (sync_file(body, path) != 0)
+                fprintf(stderr, "vpod-host: cannot stage %s\n", path);
+        }
+    }
+    char seed[1024];
+    if (resolve_seed(seed, sizeof seed)) {
+        snprintf(path, sizeof path, "%s/iPod_Control/Device/Preferences", h->folder_path);
+        if (access(path, F_OK) != 0 && copy_file_atomic(seed, path) != 0)
+            fprintf(stderr, "vpod-host: cannot seed %s\n", path);
+    }
+    char extdir[1024];
+    if (resolve_extensions_dir(extdir, sizeof extdir)) {
+        DIR *d = opendir(extdir);
+        if (d) {
+            struct dirent *e;
+            while ((e = readdir(d)) != NULL) {
+                size_t len = strlen(e->d_name);
+                if (len < 5 || strcasecmp(e->d_name + len - 4, ".rvx") != 0) continue;
+                char stem[300];
+                size_t sl = len - 4;
+                if (sl >= sizeof stem) sl = sizeof stem - 1;
+                memcpy(stem, e->d_name, sl);
+                stem[sl] = 0;
+                if (extension_excluded(stem)) continue;
+                char src[1400], dst[1400];
+                snprintf(src, sizeof src, "%s/%s", extdir, e->d_name);
+                snprintf(dst, sizeof dst, "%s/Reprise/Extensions/%s", h->folder_path, e->d_name);
+                if (sync_file(src, dst) != 0)
+                    fprintf(stderr, "vpod-host: cannot stage %s\n", dst);
+            }
+            closedir(d);
+        }
+    }
+}
+
+static int run_tool(char *const argv[]) {
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        execvp(argv[0], argv);
+        fprintf(stderr, "vpod-host: cannot run %s: %s\n", argv[0], strerror(errno));
+        _exit(127);
+    }
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+}
+
+static int audio_ext(const char *name) {
+    const char *dot = strrchr(name, '.');
+    if (!dot) return 0;
+    static const char *const exts[] = {
+        ".mp3", ".m4a", ".m4b", ".wav", ".aif", ".aiff", NULL
+    };
+    for (int i = 0; exts[i]; i++)
+        if (strcasecmp(dot, exts[i]) == 0) return 1;
+    return 0;
+}
+
+/* Import audio from SRC into MNT (the folder drive) and rebuild the signed
+ * iTunesDB with podium-library for the host's GUID. Call with the guest
+ * stopped: the library tool rewrites the database and the guest must not
+ * hold it open. */
+static int sync_folder_to_itunesdb(HostState *h, const char *src_dir, const char *mount_dir) {
+    struct stat st;
+    if (stat(src_dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        fprintf(stderr, "vpod-host: import: %s is not a folder\n", src_dir);
+        return 1;
+    }
+    static char folder[1024];
+    snprintf(folder, sizeof folder, "%s", mount_dir);
+    size_t fl = strlen(folder);
+    while (fl > 1 && folder[fl - 1] == '/') folder[--fl] = 0;
+    mkdir_p_simple(folder);
+    h->folder_path = folder;
+    h->disk_path = NULL;
+    folder_init(h);
+
+    char imp[1200];
+    snprintf(imp, sizeof imp, "%s/Import", folder);
+    mkdir_p_simple(imp);
+    DIR *d = opendir(src_dir);
+    if (!d) {
+        fprintf(stderr, "vpod-host: import: cannot read %s: %s\n", src_dir, strerror(errno));
+        return 1;
+    }
+    int copied = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (!audio_ext(e->d_name)) continue;
+        char src[1400], dst[1400];
+        snprintf(src, sizeof src, "%s/%s", src_dir, e->d_name);
+        if (stat(src, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        snprintf(dst, sizeof dst, "%s/%s", imp, e->d_name);
+        if (copy_file_atomic(src, dst) == 0) copied++;
+        else fprintf(stderr, "vpod-host: import: cannot copy %s\n", src);
+    }
+    closedir(d);
+    if (copied == 0) {
+        fprintf(stderr, "vpod-host: import: no MP3, M4A, WAV or AIFF files in %s\n", src_dir);
+        return 1;
+    }
+
+    char state[1300], manifest[1500], music[1300], tool[1024], guid[32];
+    snprintf(state, sizeof state, "%s/.vpod", folder);
+    mkdir_p_simple(state);
+    snprintf(guid, sizeof guid, "%s", host_guid());
+    snprintf(manifest, sizeof manifest, "%s/library-%s", state, guid);
+    snprintf(music, sizeof music, "%s/iPod_Control/Music", folder);
+    resolve_library_tool(tool, sizeof tool);
+    char *args[] = { tool, "--guid", guid, "--ingest", imp, folder, manifest, music, NULL };
+    int rc = run_tool(args);
+    if (rc != 0) {
+        fprintf(stderr, "vpod-host: import failed (podium-library exit %d)\n", rc);
+        return rc ? rc : 1;
+    }
+    printf("vpod-host: imported %d file(s) into %s\n", copied, folder);
+    return 0;
+}
+
+/* ---------- Audio sink ----------
+ * Only the audio thread opens, writes and closes the sink. The frame thread
+ * publishes the guest's sample rate and volume under audio_lock, and the
+ * audio thread swaps its sink at the new rate on its next block. That keeps
+ * a reopen from closing a pipe another thread is writing to. */
+static void audio_pipe_close(HostState *h) {
+    if (!h->audio_pipe) return;
+    fflush(h->audio_pipe);
+    pclose(h->audio_pipe);
+    h->audio_pipe = NULL;
+}
+
+static void audio_pipe_open(HostState *h, int rate) {
+    audio_pipe_close(h);
     if (!has_cap(h, VPOD_CAP_AUDIO_OUT)) return;
-    int rate = (h->audio_rate_hz >= 8000 && h->audio_rate_hz <= 96000) ? h->audio_rate_hz : 44100;
     char cmd[256];
     const char *custom = getenv("VPOD_AUDIO_CMD");
     if (custom && *custom) snprintf(cmd, sizeof cmd, custom, rate);
@@ -1115,11 +2874,14 @@ static void *frame_thread_fn(void *arg) {
             uint32_t val  = (uint32_t)hdr[8] | ((uint32_t)hdr[9] << 8)
                           | ((uint32_t)hdr[10] << 16) | ((uint32_t)hdr[11] << 24);
             if (kind == EVENT_AUDIO_RATE && val >= 8000u && val <= 96000u) {
+                pthread_mutex_lock(&h->audio_lock);
                 h->audio_rate_hz = (int)val;
-                open_audio_pipe(h);
+                pthread_mutex_unlock(&h->audio_lock);
             } else if (kind == EVENT_VOLUME) {
                 uint32_t cb = val & 0xffffu;
+                pthread_mutex_lock(&h->audio_lock);
                 h->audio_gain = (cb == 0xffffu) ? 0.0f : powf(10.0f, -((float)cb / 200.0f));
+                pthread_mutex_unlock(&h->audio_lock);
             } else if (kind == EVENT_BACKLIGHT) {
                 h->backlight_level = (int)(val & 0xffu);
             }
@@ -1138,22 +2900,43 @@ static void *frame_thread_fn(void *arg) {
 
 static void *audio_thread_fn(void *arg) {
     HostState *h = (HostState *)arg;
-    open_audio_pipe(h);
     int16_t buf[1024 * 2];
+    int opened_rate = 0;
     while (h->running && h->audio_fd >= 0) {
+        pthread_mutex_lock(&h->audio_lock);
+        int rate = (h->audio_rate_hz >= 8000 && h->audio_rate_hz <= 96000)
+                   ? h->audio_rate_hz : 44100;
+        if (rate != opened_rate) {
+            audio_pipe_open(h, rate);
+            opened_rate = rate;
+        }
+        pthread_mutex_unlock(&h->audio_lock);
         ssize_t n = read(h->audio_fd, buf, sizeof buf);
-        if (n <= 0) break;
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
         int samples = (int)(n / 2);
-        if (h->audio_gain < 0.999f) {
+        pthread_mutex_lock(&h->audio_lock);
+        float gain = h->audio_gain;
+        gain *= h->host_muted ? 0.0f : (float)h->host_volume_pct / 100.0f;
+        if (gain < 0.999f) {
             for (int i = 0; i < samples; i++)
-                buf[i] = (int16_t)((float)buf[i] * h->audio_gain);
+                buf[i] = (int16_t)((float)buf[i] * gain);
         }
-        if (h->audio_pipe) {
-            fwrite(buf, 1, (size_t)n, h->audio_pipe);
-            fflush(h->audio_pipe);
+        if (h->audio_pipe &&
+            (fwrite(buf, 1, (size_t)n, h->audio_pipe) != (size_t)n ||
+             fflush(h->audio_pipe) != 0)) {
+            /* The sink exited (aplay closed, broken pipe): drop it and try
+             * again on the next block. */
+            audio_pipe_close(h);
+            opened_rate = 0;
         }
+        pthread_mutex_unlock(&h->audio_lock);
     }
-    if (h->audio_pipe) { pclose(h->audio_pipe); h->audio_pipe = NULL; }
+    pthread_mutex_lock(&h->audio_lock);
+    audio_pipe_close(h);
+    pthread_mutex_unlock(&h->audio_lock);
     return NULL;
 }
 
@@ -1167,16 +2950,69 @@ static void stop_runner(HostState *h) {
     }
 }
 
+/* Stop for a broken drive place: the runner may be wedged on the vanished
+ * store, so the hibernate ask is bounded — SIGTERM after `seconds`, SIGKILL
+ * one second later. The normal stop stays unbounded. */
+static void stop_runner_bounded(HostState *h, int seconds) {
+    h->running = 0;
+    if (h->key_fd >= 0) { send_key(h, 'Z'); close(h->key_fd); h->key_fd = -1; }
+    if (h->audio_fd >= 0) { close(h->audio_fd); h->audio_fd = -1; }
+    if (h->runner_pid <= 0) return;
+    pid_t pid = h->runner_pid;
+    int st;
+    time_t deadline = time(NULL) + seconds;
+    while (waitpid(pid, &st, WNOHANG) == 0 && time(NULL) < deadline) usleep(20000);
+    if (waitpid(pid, &st, WNOHANG) == 0) {
+        kill(pid, SIGTERM);
+        deadline = time(NULL) + 1;
+        while (waitpid(pid, &st, WNOHANG) == 0 && time(NULL) < deadline) usleep(20000);
+        if (waitpid(pid, &st, WNOHANG) == 0) {
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        }
+    }
+    h->runner_pid = 0;
+}
+
+/* Watch the drive's place while the guest runs (2 s poll, one fire): a card
+ * ejected, a stick unplugged or the store folder deleted stops the guest the
+ * normal way and marks the STORAGE row NOT FOUND. Nothing is erased. The
+ * headless host waits on drive_watch_active before exiting so the stopped /
+ * set-up-again line always reaches stderr. */
+static void *drive_watch_fn(void *arg) {
+    HostState *h = arg;
+    h->drive_watch_active = 1;
+    pid_t started_pid = h->runner_pid;
+    const char *watch = (h->folder_path && *h->folder_path) ? h->folder_path : h->disk_path;
+    int st;
+    if (!watch || !*watch || access(watch, F_OK) != 0) {
+        h->drive_watch_active = 0;
+        return NULL;
+    }
+    while (h->running && h->runner_pid == started_pid) {
+        usleep(2000000);
+        if (!h->running || h->runner_pid != started_pid) break;
+        if (waitpid(started_pid, &st, WNOHANG) != 0) break; /* the guest left on its own */
+        if (access(watch, F_OK) == 0) continue;
+        fprintf(stderr, "vpod-host: vPod's drive folder is gone — vPod will stop cleanly.\n");
+        h->storage_claim_failed = 1;
+        stop_runner_bounded(h, 3);
+        fprintf(stderr, "vpod-host: vPod stopped. Set up its drive again to continue.\n");
+        break;
+    }
+    h->drive_watch_active = 0;
+    return NULL;
+}
+
 static int start_runner(HostState *h) {
     stop_runner(h);
     resolve_drive(h);
-    char body[512];
-    if (h->body_override && *h->body_override && h->system == SYS_REPRISE)
-        snprintf(body, sizeof body, "%s", h->body_override);
-    else if (h->data_dir && *h->data_dir)
-        snprintf(body, sizeof body, "%s/%s", h->data_dir, SYS_FILES[h->system]);
-    else
-        snprintf(body, sizeof body, "%s", SYS_FILES[h->system]);
+    folder_init(h);
+    host_power_publish(h);
+    char body[1024];
+    resolve_body(h, body, sizeof body);
+    char rbin[1024];
+    resolve_runner(rbin, sizeof rbin);
 
     static char fifo_buf[512];
     snprintf(fifo_buf, sizeof fifo_buf, "/tmp/vpod-frames-%ld.fifo", (long)getpid());
@@ -1201,12 +3037,24 @@ static int start_runner(HostState *h) {
         setenv("VPOD_CLASSIC_RAM_MB", h->accurate_mode ? "64" : "96", 1);
         setenv("FRAMES_FIFO", fifo_buf, 1);
         setenv("AUDIO_OUT", "-", 1);
+        setenv("PODIUM_GUID", host_guid(), 1);
+        setenv("PODIUM_POWER_JSON", h->power_json_path, 1);
+        setenv("PODIUM_POWER_SUPPLY_DIR", h->power_supply_dir, 1);
+        char fw[1024], video[1024];
         if (h->folder_path && *h->folder_path) {
             setenv("VDISK", h->folder_path, 1);
-            execl(h->runner_bin, h->runner_bin, body, (char *)NULL);
-        } else {
-            execl(h->runner_bin, h->runner_bin, body, h->disk_path, (char *)NULL);
+            if (resolve_firmware(h, fw, sizeof fw)) setenv("VDISK_FIRMWARE", fw, 1);
+            else unsetenv("VDISK_FIRMWARE");
         }
+        if (resolve_video_helper(video, sizeof video)) setenv("PODIUM_VIDEO", video, 1);
+        if (h->folder_path && *h->folder_path) {
+            char *args[] = { rbin, body, NULL };
+            execvp(rbin, args);
+        } else {
+            char *args[] = { rbin, body, (char *)h->disk_path, NULL };
+            execvp(rbin, args);
+        }
+        fprintf(stderr, "vpod-host: cannot start %s: %s\n", rbin, strerror(errno));
         _exit(127);
     }
     close(in_p[0]);
@@ -1218,8 +3066,279 @@ static int start_runner(HostState *h) {
     if (h->hold_on) send_key(h, 'H');
     pthread_create(&h->frame_tid, NULL, frame_thread_fn, h);
     pthread_create(&h->audio_tid, NULL, audio_thread_fn, h);
+    {
+        pthread_t drive_tid;
+        pthread_create(&drive_tid, NULL, drive_watch_fn, h);
+    }
     return 0;
 }
+
+static void toggle_hold(HostState *h) {
+    h->hold_on = !h->hold_on;
+    send_key(h, 'H');
+    if (h->hold_on) {
+        if (h->dragging_wheel) send_key(h, '&');
+        h->dragging_wheel = 0; h->wheel_moved = 0; h->show_touch = 0; h->press_sector = 0;
+    }
+}
+
+static void toggle_battery_passthrough(HostState *h) {
+    h->battery_passthrough = !h->battery_passthrough;
+    settings_set_bool(h->settings_path, "battery_passthrough", h->battery_passthrough);
+    host_power_publish(h);
+}
+
+static void set_host_volume_pct(HostState *h, int pct, int persist) {
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    pthread_mutex_lock(&h->audio_lock);
+    h->host_volume_pct = pct;
+    if (pct > 0) h->host_muted = 0;
+    pthread_mutex_unlock(&h->audio_lock);
+    if (persist) settings_set_int(h->settings_path, "host_volume", pct);
+}
+
+static void toggle_host_mute(HostState *h) {
+    pthread_mutex_lock(&h->audio_lock);
+    h->host_muted = !h->host_muted;
+    pthread_mutex_unlock(&h->audio_lock);
+}
+
+static void set_host_volume_from_x(HostState *h, int x, int persist) {
+    VRect tr = h->vol_track;
+    int span = tr.w > 1 ? tr.w - 1 : 1;
+    set_host_volume_pct(h, (x - tr.x) * 100 / span, persist);
+}
+
+#ifdef VPOD_USE_SDL2
+/* QEMU-style capture for Trackpad Wheel Mode (mode 1) and Mouse Lock (mode 2):
+ * hide and confine the pointer; any key releases it. */
+static void capture_begin(HostState *h, int mode) {
+    if (!h->win || h->trackpad_wheel_active || h->mouse_lock_active) return;
+    if (mode == 1) h->trackpad_wheel_active = 1;
+    else { h->mouse_lock_active = 1; SDL_SetRelativeMouseMode(SDL_TRUE); }
+    h->capture_skip_motion = 1;
+    SDL_ShowCursor(SDL_DISABLE);
+    SDL_SetWindowGrab(h->win, SDL_TRUE);
+    vwheel_relative_begin(&h->vwheel);
+    h->dragging_wheel = 0; h->wheel_moved = 0; h->show_touch = 0; h->press_sector = 0;
+}
+
+static void capture_end(HostState *h) {
+    if (!h->win) return;
+    if (!h->trackpad_wheel_active && !h->mouse_lock_active) return;
+    if (h->vwheel.ring_active) {
+        send_key(h, '&');
+        h->vwheel.ring_active = 0;
+    }
+    if (h->mouse_lock_active) SDL_SetRelativeMouseMode(SDL_FALSE);
+    h->trackpad_wheel_active = 0;
+    h->mouse_lock_active = 0;
+    vwheel_reset(&h->vwheel);
+    SDL_SetWindowGrab(h->win, SDL_FALSE);
+    SDL_ShowCursor(SDL_ENABLE);
+}
+#else
+static void capture_begin(HostState *h, int mode) { (void)h; (void)mode; }
+static void capture_end(HostState *h) {
+    if (!h->trackpad_wheel_active && !h->mouse_lock_active) return;
+    if (h->vwheel.ring_active) { send_key(h, '&'); h->vwheel.ring_active = 0; }
+    h->trackpad_wheel_active = 0;
+    h->mouse_lock_active = 0;
+    vwheel_reset(&h->vwheel);
+}
+#endif
+
+#if defined(__linux__) && defined(VPOD_USE_SDL2)
+#define VPOD_EV_MAX 4
+typedef struct {
+    int fd;
+    int xmin, xmax, ymin, ymax;
+    int slot;
+    int tracking[10];
+    int px[10], py[10];
+    int active_count;
+    int primary_tracking;
+} EvdevPad;
+static EvdevPad g_pads[VPOD_EV_MAX];
+static int g_pad_count;
+static int g_touchpad_click_ms = -1;
+
+#define VPOD_BIT(bits, b) (((bits)[(b) / (8 * sizeof(unsigned long))] >> ((b) % (8 * sizeof(unsigned long)))) & 1UL)
+
+static void evdev_open_pads(void) {
+    g_pad_count = 0;
+    for (int i = 0; i < 32 && g_pad_count < VPOD_EV_MAX; i++) {
+        char path[48];
+        snprintf(path, sizeof path, "/dev/input/event%d", i);
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        unsigned long propbits[(INPUT_PROP_MAX / (8 * sizeof(unsigned long))) + 1];
+        unsigned long evbits[(EV_MAX / (8 * sizeof(unsigned long))) + 1];
+        unsigned long absbits[(ABS_MAX / (8 * sizeof(unsigned long))) + 1];
+        unsigned long keybits[(KEY_MAX / (8 * sizeof(unsigned long))) + 1];
+        memset(propbits, 0, sizeof propbits);
+        memset(evbits, 0, sizeof evbits);
+        memset(absbits, 0, sizeof absbits);
+        memset(keybits, 0, sizeof keybits);
+        if (ioctl(fd, EVIOCGPROP(sizeof propbits), propbits) < 0 ||
+            ioctl(fd, EVIOCGBIT(0, sizeof evbits), evbits) < 0 ||
+            ioctl(fd, EVIOCGBIT(EV_ABS, sizeof absbits), absbits) < 0 ||
+            ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keybits), keybits) < 0) {
+            close(fd);
+            continue;
+        }
+        int has_mt = VPOD_BIT(absbits, ABS_MT_POSITION_X) && VPOD_BIT(absbits, ABS_MT_POSITION_Y);
+        int direct = VPOD_BIT(propbits, INPUT_PROP_DIRECT);
+        int pointer = VPOD_BIT(propbits, INPUT_PROP_POINTER);
+        int buttonpad = VPOD_BIT(propbits, INPUT_PROP_BUTTONPAD);
+        int tool_finger = VPOD_BIT(keybits, BTN_TOOL_FINGER);
+        if (!has_mt || direct || !(pointer || buttonpad) || !(tool_finger || buttonpad)) {
+            close(fd);
+            continue;
+        }
+        struct input_absinfo xi, yi;
+        if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &xi) < 0 ||
+            ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &yi) < 0 ||
+            xi.maximum <= xi.minimum || yi.maximum <= yi.minimum) {
+            close(fd);
+            continue;
+        }
+        EvdevPad *p = &g_pads[g_pad_count++];
+        memset(p, 0, sizeof *p);
+        p->fd = fd;
+        p->xmin = xi.minimum; p->xmax = xi.maximum;
+        p->ymin = yi.minimum; p->ymax = yi.maximum;
+        p->primary_tracking = -1;
+        for (int k = 0; k < 10; k++) p->tracking[k] = -1;
+    }
+}
+
+static void evdev_close_pads(void) {
+    for (int i = 0; i < g_pad_count; i++) if (g_pads[i].fd >= 0) close(g_pads[i].fd);
+    g_pad_count = 0;
+}
+
+static int take_touchpad_click(void) {
+    if (g_touchpad_click_ms < 0) return 0;
+    int recent = (int)SDL_GetTicks() - g_touchpad_click_ms < 150;
+    g_touchpad_click_ms = -1;
+    return recent;
+}
+
+static void pad_contact(HostState *h, EvdevPad *p, int kind) {
+    int slot = -1;
+    for (int s = 0; s < 10; s++) if (p->tracking[s] >= 0) { slot = s; break; }
+    double nx = 0.5, ny = 0.5;
+    if (slot >= 0) {
+        nx = (double)(p->px[slot] - p->xmin) / (double)(p->xmax - p->xmin);
+        ny = (double)(p->py[slot] - p->ymin) / (double)(p->ymax - p->ymin);
+        if (nx < 0.0) nx = 0.0;
+        if (nx > 1.0) nx = 1.0;
+        if (ny < 0.0) ny = 0.0;
+        if (ny > 1.0) ny = 1.0;
+    }
+    InputAction acts[32];
+    int n = 0;
+    if (!h->trackpad_wheel_active) {
+        if (kind != 0 || !h->trackpad_wheel_enabled || !h->win) return;
+        int mx = 0, my = 0;
+        SDL_GetMouseState(&mx, &my);
+        int inside = mx >= 0 && mx < WIN_W && my >= 0 && my < WIN_H;
+        int focused = SDL_GetKeyboardFocus() == h->win;
+        int clicked = g_touchpad_click_ms >= 0 && (int)SDL_GetTicks() - g_touchpad_click_ms < 150;
+        if (!(inside && (focused || clicked))) return;
+        capture_begin(h, 1);
+        if (!h->trackpad_wheel_active) return;
+    }
+    if (kind == 0) n = trackpad_contact_down(&h->vwheel, nx, ny, 1.6, acts);
+    else if (kind == 1) n = trackpad_contact_move(&h->vwheel, nx, ny, 1.6, acts);
+    else n = trackpad_contact_up(&h->vwheel, acts);
+    apply_actions(h, acts, n);
+}
+
+static void evdev_poll_pads(HostState *h) {
+    for (int d = 0; d < g_pad_count; d++) {
+        EvdevPad *p = &g_pads[d];
+        struct input_event evs[64];
+        ssize_t n;
+        int saw_syn = 0;
+        while ((n = read(p->fd, evs, sizeof evs)) > 0) {
+            int cnt = (int)(n / (ssize_t)sizeof(struct input_event));
+            for (int i = 0; i < cnt; i++) {
+                struct input_event *ev = &evs[i];
+                if (ev->type == EV_ABS) {
+                    switch (ev->code) {
+                    case ABS_MT_SLOT:
+                        if (ev->value >= 0 && ev->value < 10) p->slot = ev->value;
+                        break;
+                    case ABS_MT_TRACKING_ID:
+                        if (p->slot < 10) {
+                            if (ev->value >= 0) {
+                                if (p->tracking[p->slot] < 0) p->active_count++;
+                                p->tracking[p->slot] = ev->value;
+                            } else if (p->tracking[p->slot] >= 0) {
+                                p->tracking[p->slot] = -1;
+                                p->active_count--;
+                            }
+                        }
+                        break;
+                    case ABS_MT_POSITION_X:
+                        if (p->slot < 10) p->px[p->slot] = ev->value;
+                        break;
+                    case ABS_MT_POSITION_Y:
+                        if (p->slot < 10) p->py[p->slot] = ev->value;
+                        break;
+                    default:
+                        break;
+                    }
+                } else if (ev->type == EV_KEY && ev->code == BTN_LEFT) {
+                    if (ev->value == 1) {
+                        g_touchpad_click_ms = (int)SDL_GetTicks();
+                        if (h->trackpad_wheel_active) vwheel_press(&h->vwheel);
+                    } else if (ev->value == 0 && h->trackpad_wheel_active) {
+                        InputAction acts[8];
+                        int k = vwheel_release(&h->vwheel, acts);
+                        apply_actions(h, acts, k);
+                    }
+                } else if (ev->type == EV_SYN && ev->code == SYN_REPORT) {
+                    saw_syn = 1;
+                }
+            }
+        }
+        if (!saw_syn) continue;
+        int slot = -1;
+        for (int s = 0; s < 10; s++) if (p->tracking[s] >= 0) { slot = s; break; }
+        int single = p->active_count == 1 && slot >= 0;
+        if (single) {
+            int tid = p->tracking[slot];
+            if (p->primary_tracking < 0) {
+                p->primary_tracking = tid;
+                pad_contact(h, p, 0);
+            } else if (p->primary_tracking != tid) {
+                pad_contact(h, p, 2);
+                p->primary_tracking = tid;
+                pad_contact(h, p, 0);
+            } else {
+                pad_contact(h, p, 1);
+            }
+        } else if (p->primary_tracking >= 0) {
+            pad_contact(h, p, 2);
+            p->primary_tracking = -1;
+        }
+    }
+}
+#else
+#if defined(__GNUC__) || defined(__clang__)
+#define VPOD_UNUSED_FN __attribute__((unused))
+#else
+#define VPOD_UNUSED_FN
+#endif
+static void VPOD_UNUSED_FN evdev_open_pads(void) {}
+static void VPOD_UNUSED_FN evdev_close_pads(void) {}
+static void VPOD_UNUSED_FN evdev_poll_pads(HostState *h) { (void)h; }
+static int VPOD_UNUSED_FN take_touchpad_click(void) { return 0; }
+#endif
 
 /* Execute the selected Quick Menu row. Returns 1 when Quit is requested. */
 static int quick_menu_activate(HostState *h, int idx, int restart_runner) {
@@ -1233,18 +3352,41 @@ static int quick_menu_activate(HostState *h, int idx, int restart_runner) {
         h->accurate_mode = !h->accurate_mode;
         if (restart_runner) start_runner(h);
     } else if (idx == 3) {
-        h->hold_on = !h->hold_on;
-        send_key(h, 'H');
+        toggle_hold(h);
     } else if (idx == 4) {
-        h->theme_target = !h->theme_target;
-        h->theme_dark = h->theme_target;
-    } else if (h->store_build && idx == 5) {
+        h->trackpad_wheel_enabled = !h->trackpad_wheel_enabled;
+        settings_set_bool(h->settings_path, "trackpad_wheel", h->trackpad_wheel_enabled);
+        if (!h->trackpad_wheel_enabled && h->trackpad_wheel_active) capture_end(h);
+    } else if (idx == 5) {
+        h->mouse_lock_enabled = !h->mouse_lock_enabled;
+        settings_set_bool(h->settings_path, "mouse_lock", h->mouse_lock_enabled);
+        if (!h->mouse_lock_enabled && h->mouse_lock_active) capture_end(h);
+    } else if (idx == 6) {
+        /* Toggle between following the desktop theme and the manual
+         * neutral light/dark material. */
+        h->theme_follow = !h->theme_follow;
+        if (h->theme_follow) {
+            h->theme_dark = detect_desktop_dark();
+            h->theme_target = h->theme_dark;
+        } else {
+            h->theme_target = !h->theme_target;
+            h->theme_dark = h->theme_target;
+        }
+    } else if (h->store_build && idx == 7) {
         const char *zip = getenv("VPOD_FIRMWARE_ZIP");
         if (zip && *zip) {
             char out[512];
             if (ext_run(h->catalog_tool, "install-firmware", zip, out, sizeof out) == 0)
                 h->dev_unlocked = 1;
         }
+    } else if (idx == storage_row_index(h)) {
+        cycle_storage(h, restart_runner);
+    } else if (repriseos_row_visible(h) && idx == quit_idx - 1) {
+        h->repriseos = !h->repriseos;
+        settings_set_bool(h->settings_path, "repriseos", h->repriseos);
+        if (restart_runner) start_runner(h);
+    } else if (idx == battery_row_index(h)) {
+        toggle_battery_passthrough(h);
     } else if (idx == quit_idx) {
         h->quick_menu_open = 0;
         return 1;
@@ -1252,8 +3394,211 @@ static int quick_menu_activate(HostState *h, int idx, int restart_runner) {
     return 0;
 }
 
+static void start_window_drag(HostState *h) {
+#ifdef VPOD_USE_SDL2
+    if (h->win) {
+        int wx, wy, gx, gy;
+        SDL_GetWindowPosition(h->win, &wx, &wy);
+        SDL_GetGlobalMouseState(&gx, &gy);
+        h->drag_off_x = gx - wx;
+        h->drag_off_y = gy - wy;
+    }
+#else
+    (void)h;
+#endif
+    h->dragging_window = 1;
+}
+
+/* Single click on the firmware-name pill: the guest selector as before. */
+static void sys_pill_click(HostState *h) {
+    cycle_system(h);
+    if (!h->self_test) start_runner(h);
+}
+
+static void host_pointer_down(HostState *h, int x, int y, int from_touch) {
+    layout_toolbar(h);
+    if (h->gm_open) {
+        VRect card = get_more_rect(h);
+        if (!in_rect(card, x, y)) { h->gm_open = 0; return; }
+        if (h->gm_pending_restart) {
+            /* Any click in the card takes the restart offer; outside closes. */
+            get_more_notice_restarting(h);
+            start_runner(h);
+            return;
+        }
+        for (int i = 0; i < h->gm_count; i++) {
+            if (in_rect(get_more_row_rect(h, i), x, y)) {
+                h->gm_sel = i;
+                get_more_activate(h, i);
+                return;
+            }
+        }
+        return;
+    }
+    if (h->quick_menu_open) {
+        VRect card = quick_menu_rect(h);
+        if (!in_rect(card, x, y)) { h->quick_menu_open = 0; return; }
+        int n = quick_menu_count(h);
+        for (int r = 0; r < n; r++) {
+            if (in_rect(quick_menu_row_rect(h, r), x, y)) {
+                h->quick_menu_sel = r;
+                if (quick_menu_activate(h, r, 1)) h->want_quit = 1;
+                return;
+            }
+        }
+        return;
+    }
+    if (in_rect(h->btn_close, x, y)) { h->want_quit = 1; return; }
+    if (in_rect(h->btn_hold, x, y)) { toggle_hold(h); return; }
+    if (in_rect(h->btn_sys, x, y)) {
+        if (from_touch) { sys_pill_click(h); return; }
+        /* Mouse: wait for the release so a drag can move the window instead. */
+        h->sys_press = 1;
+        h->sys_down_x = x;
+        h->sys_down_y = y;
+        return;
+    }
+    if (get_more_supported(h) && in_rect(h->btn_plus, x, y)) { get_more_open(h); return; }
+    if (in_rect(h->btn_settings, x, y)) { h->quick_menu_open = 1; h->quick_menu_sel = 0; return; }
+    if (in_rect(h->btn_battery, x, y)) { toggle_battery_passthrough(h); return; }
+    if (in_rect(h->btn_mute, x, y)) { toggle_host_mute(h); return; }
+    if (x >= h->vol_track.x - 2 && x < h->vol_track.x + h->vol_track.w + 2 &&
+        y >= h->btn_mute.y && y < h->btn_mute.y + h->btn_mute.h) {
+        h->dragging_volume = 1;
+        set_host_volume_from_x(h, x, 0);
+        return;
+    }
+    if (!from_touch && in_rect(h->toolbar_rect, x, y)) {
+        start_window_drag(h);
+        return;
+    }
+    if (h->hold_on) return;
+    if (!from_touch && h->mouse_lock_enabled && !h->mouse_lock_active && !h->trackpad_wheel_active &&
+        in_rect(h->body_rect, x, y)) {
+        capture_begin(h, 2);
+        return;
+    }
+    int s = hit_sector(h, x, y);
+    if (s == 5) {
+        h->press_sector = 5;
+        send_key(h, '\n');
+    } else if (s >= 1 && s <= 4) {
+        h->press_sector = s;
+        h->dragging_wheel = 1;
+        h->wheel_moved = 0;
+        h->wheel_down_x = x;
+        h->wheel_down_y = y;
+        h->wheel_down_pos = touch_pos_from_xy(h, x, y);
+        h->wheel_pos = h->wheel_down_pos;
+        h->touch_angle = atan2((double)(y - h->wheel_cy), (double)(x - h->wheel_cx));
+        h->show_touch = 1;
+    } else if (s == 0) {
+        h->press_sector = 0;
+        h->dragging_wheel = 1;
+        h->wheel_moved = 0;
+        h->wheel_down_x = x;
+        h->wheel_down_y = y;
+        h->wheel_down_pos = touch_pos_from_xy(h, x, y);
+        h->wheel_pos = h->wheel_down_pos;
+        h->touch_angle = atan2((double)(y - h->wheel_cy), (double)(x - h->wheel_cx));
+        h->show_touch = 1;
+    }
+}
+
+static void host_pointer_move(HostState *h, int x, int y) {
+    if (h->dragging_volume) {
+        set_host_volume_from_x(h, x, 0);
+        return;
+    }
+    if (h->sys_press) {
+        /* 3 px of movement turns the press into a window drag; less stays a click. */
+        if (abs(x - h->sys_down_x) + abs(y - h->sys_down_y) >= 3) {
+            h->sys_press = 0;
+            start_window_drag(h);
+        }
+        return;
+    }
+    if (h->dragging_window) {
+#ifdef VPOD_USE_SDL2
+        if (h->win) {
+            int gx, gy;
+            SDL_GetGlobalMouseState(&gx, &gy);
+            SDL_SetWindowPosition(h->win, gx - h->drag_off_x, gy - h->drag_off_y);
+        }
+#endif
+        return;
+    }
+    if (h->dragging_wheel) {
+        if (!h->wheel_moved &&
+            abs(x - h->wheel_down_x) + abs(y - h->wheel_down_y) >= 3) {
+            h->wheel_moved = 1;
+            h->touch_angle = atan2((double)(y - h->wheel_cy), (double)(x - h->wheel_cx));
+            send_touch_pos(h, h->wheel_down_pos);
+            h->wheel_pos = h->wheel_down_pos;
+        }
+        if (h->wheel_moved) {
+            int pos = touch_pos_from_xy(h, x, y);
+            h->touch_angle = atan2((double)(y - h->wheel_cy), (double)(x - h->wheel_cx));
+            if (pos != h->wheel_pos) {
+                h->wheel_pos = pos;
+                send_touch_pos(h, pos);
+            }
+        }
+    }
+}
+
+static void host_pointer_up(HostState *h, int x, int y) {
+    static const unsigned char dn[5] = { 0, 'M', 'F', 'P', 'B' };
+    static const unsigned char up[5] = { 0, 'm', 'f', 'p', 'b' };
+    if (h->dragging_volume) {
+        set_host_volume_from_x(h, x, 1);
+        h->dragging_volume = 0;
+        return;
+    }
+    if (h->sys_press) {
+        int click = in_rect(h->btn_sys, x, y);
+        h->sys_press = 0;
+        if (click) sys_pill_click(h);
+        return;
+    }
+    if (h->dragging_window) {
+        h->dragging_window = 0;
+        return;
+    }
+    if (h->press_sector == 5) {
+        send_key(h, 0);
+        h->press_sector = 0;
+    } else if (h->dragging_wheel) {
+        if (h->wheel_moved) {
+            send_key(h, '&');
+        } else if (h->press_sector >= 1 && h->press_sector <= 4) {
+            send_key(h, dn[h->press_sector]);
+            usleep((useconds_t)h->action_delay_us);
+            send_key(h, up[h->press_sector]);
+        }
+        h->press_sector = 0;
+        h->dragging_wheel = 0;
+        h->wheel_moved = 0;
+        h->show_touch = 0;
+    }
+}
+
+static void write_ppm(const char *path, const uint32_t *buf) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n%d %d\n255\n", WIN_W, WIN_H);
+    for (int i = 0; i < WIN_W * WIN_H; i++) {
+        unsigned char px[3] = { (unsigned char)((buf[i] >> 16) & 0xff),
+                                (unsigned char)((buf[i] >> 8) & 0xff),
+                                (unsigned char)(buf[i] & 0xff) };
+        fwrite(px, 1, 3, f);
+    }
+    fclose(f);
+}
+
 static int run_self_test(void) {
     init_state(&g_host);
+    g_host.self_test = 1;
     /* Verify IPF1 RGB565 decode (pure red 0xF800) */
     uint8_t px[PANEL_W * PANEL_H * 2];
     for (int i = 0; i < PANEL_W * PANEL_H; i++) { px[i * 2] = 0x00; px[i * 2 + 1] = 0xF8; }
@@ -1346,7 +3691,541 @@ static int run_self_test(void) {
         return 32;
     }
 
-    printf("vpod-host self-test: PASS (shell=%dx%d, system=%s, mode=%s, store=%d, theme=%s, hold=left, wheel=absolute, quickmenu=ok, drive=folder)\n",
+    /* Host GUID and folder-drive staging */
+    if (strlen(host_guid()) != 16) return 33;
+    static char selftest_drive[] = "/tmp/vpod-host-selftest-drive";
+    mkdir_p_simple(selftest_drive);
+    g_host.folder_path = selftest_drive;
+    g_host.disk_path = NULL;
+    g_host.system = SYS_REPRISE;
+    folder_init(&g_host);
+    char probe[160];
+    snprintf(probe, sizeof probe, "%s/Import", selftest_drive);
+    if (access(probe, F_OK) != 0) return 34;
+    snprintf(probe, sizeof probe, "%s/Reprise/Firmware", selftest_drive);
+    if (access(probe, F_OK) != 0) return 35;
+    g_host.folder_path = NULL;
+
+    /* Host battery passthrough: real battery/AC, no battery, toggle off. */
+    if (!has_cap(&g_host, VPOD_CAP_CHARGING)) return 36;
+    {
+        char root[] = "/tmp/vpod-host-selftest-power-XXXXXX";
+        if (!mkdtemp(root)) return 37;
+        char dir[1200], p[1300], buf[512];
+        snprintf(dir, sizeof dir, "%s/BAT0", root);
+        mkdir_p_simple(dir);
+        snprintf(p, sizeof p, "%s/capacity", dir);
+        write_file_atomic(p, "63\n");
+        snprintf(p, sizeof p, "%s/status", dir);
+        write_file_atomic(p, "Charging\n");
+        snprintf(dir, sizeof dir, "%s/AC", root);
+        mkdir_p_simple(dir);
+        snprintf(p, sizeof p, "%s/online", dir);
+        write_file_atomic(p, "1\n");
+        /* A peripheral battery (scope Device) must not win over BAT0. */
+        snprintf(dir, sizeof dir, "%s/hidpp_battery_0", root);
+        mkdir_p_simple(dir);
+        snprintf(p, sizeof p, "%s/type", dir);
+        write_file_atomic(p, "Battery\n");
+        snprintf(p, sizeof p, "%s/scope", dir);
+        write_file_atomic(p, "Device\n");
+        snprintf(p, sizeof p, "%s/capacity", dir);
+        write_file_atomic(p, "15\n");
+        snprintf(p, sizeof p, "%s/status", dir);
+        write_file_atomic(p, "Discharging\n");
+        setenv("VPOD_HOST_POWER_DIR", root, 1);
+        HostPower hp;
+        host_power_read(&hp);
+        if (!hp.present || hp.percent != 63 || !hp.charging || !hp.external ||
+            strcmp(hp.status, "Charging") != 0) return 38;
+        snprintf(p, sizeof p, "%s/BAT0/status", root);
+        write_file_atomic(p, "Full\n");
+        host_power_read(&hp);
+        if (!hp.full || hp.charging || !hp.external || strcmp(hp.status, "Full") != 0) return 39;
+        write_file_atomic(p, "Discharging\n");
+        snprintf(p, sizeof p, "%s/AC/online", root);
+        write_file_atomic(p, "0\n");
+        host_power_read(&hp);
+        if (hp.external || hp.charging || hp.percent != 63 ||
+            strcmp(hp.status, "Discharging") != 0) return 40;
+
+        snprintf(g_host.power_json_path, sizeof g_host.power_json_path, "%s/rt/power.json", root);
+        snprintf(g_host.power_supply_dir, sizeof g_host.power_supply_dir, "%s/rt/power_supply", root);
+        g_host.battery_passthrough = 1;
+        snprintf(p, sizeof p, "%s/BAT0/status", root);
+        write_file_atomic(p, "Charging\n");
+        host_power_publish(&g_host);
+        if (read_small_text(g_host.power_json_path, buf, sizeof buf) <= 0) return 41;
+        if (!strstr(buf, "\"has_battery\":true") || !strstr(buf, "\"external_power\":true") ||
+            !strstr(buf, "\"percent\":63") || !strstr(buf, "\"charging\":true") ||
+            !strstr(buf, "\"status\":\"Charging\"") || !strstr(buf, "\"full_latched\":false")) return 42;
+        snprintf(p, sizeof p, "%s/AC/online", g_host.power_supply_dir);
+        if (read_small_text(p, buf, sizeof buf) <= 0 || strcmp(buf, "0") != 0) return 43;
+        g_host.battery_passthrough = 0;
+        host_power_publish(&g_host);
+        if (read_small_text(g_host.power_json_path, buf, sizeof buf) <= 0) return 44;
+        if (strcmp(buf, "{\"battery\":{\"enabled\":false}}") != 0) return 45;
+        if (read_small_text(p, buf, sizeof buf) <= 0 || strcmp(buf, "0") != 0) return 46;
+        snprintf(dir, sizeof dir, "%s/nobat", root);
+        mkdir_p_simple(dir);
+        setenv("VPOD_HOST_POWER_DIR", dir, 1);
+        g_host.battery_passthrough = 1;
+        host_power_publish(&g_host);
+        if (read_small_text(g_host.power_json_path, buf, sizeof buf) <= 0) return 47;
+        if (strcmp(buf, "{\"battery\":{\"has_battery\":false}}") != 0) return 48;
+        if (read_small_text(p, buf, sizeof buf) <= 0 || strcmp(buf, "0") != 0) return 49;
+        /* A system battery not named BAT* (macsmc-battery) is used as fallback. */
+        snprintf(dir, sizeof dir, "%s/macsmc", root);
+        mkdir_p_simple(dir);
+        snprintf(p, sizeof p, "%s/macsmc-battery", dir);
+        mkdir_p_simple(p);
+        snprintf(p, sizeof p, "%s/macsmc-battery/type", dir);
+        write_file_atomic(p, "Battery\n");
+        snprintf(p, sizeof p, "%s/macsmc-battery/scope", dir);
+        write_file_atomic(p, "System\n");
+        snprintf(p, sizeof p, "%s/macsmc-battery/capacity", dir);
+        write_file_atomic(p, "42\n");
+        snprintf(p, sizeof p, "%s/macsmc-battery/status", dir);
+        write_file_atomic(p, "Discharging\n");
+        setenv("VPOD_HOST_POWER_DIR", dir, 1);
+        host_power_read(&hp);
+        if (!hp.present || hp.percent != 42 || hp.external ||
+            strcmp(hp.status, "Discharging") != 0) return 58;
+        unsetenv("VPOD_HOST_POWER_DIR");
+
+        /* Settings file: default ON, off persists, other keys kept. */
+        char sp[1024];
+        snprintf(sp, sizeof sp, "%s/settings.conf", root);
+        if (settings_get_bool(sp, "battery_passthrough", 1) != 1) return 50;
+        write_file_atomic(sp, "theme=dark\n");
+        if (settings_set_bool(sp, "battery_passthrough", 0) != 0) return 51;
+        if (settings_get_bool(sp, "battery_passthrough", 1) != 0) return 52;
+        if (read_small_text(sp, buf, sizeof buf) <= 0 || !strstr(buf, "theme=dark")) return 53;
+        if (settings_set_bool(sp, "battery_passthrough", 1) != 0 ||
+            settings_get_bool(sp, "battery_passthrough", 0) != 1) return 54;
+        /* Quick Menu battery row toggles and persists. */
+        snprintf(g_host.settings_path, sizeof g_host.settings_path, "%s", sp);
+        g_host.battery_passthrough = 1;
+        int bi = battery_row_index(&g_host);
+        if (quick_menu_activate(&g_host, bi, 0) != 0 || g_host.battery_passthrough != 0) return 55;
+        if (settings_get_bool(sp, "battery_passthrough", 1) != 0) return 56;
+        if (quick_menu_activate(&g_host, bi, 0) != 0 || g_host.battery_passthrough != 1) return 57;
+    }
+
+    /* Toolbar (macOS order): HOLD left, system pill, "+" Get More, volume, battery, settings, close. */
+    g_host.system = SYS_REPRISE;
+    g_host.store_build = 0;
+    g_host.dev_unlocked = 0;
+    g_host.accurate_mode = 0;
+    g_host.trackpad_wheel_active = 0;
+    g_host.mouse_lock_active = 0;
+    g_host.action_delay_us = 0;
+    layout_toolbar(&g_host);
+    if (!(g_host.btn_hold.x < g_host.btn_sys.x && g_host.btn_sys.x + g_host.btn_sys.w <= g_host.btn_plus.x &&
+          g_host.btn_plus.x + g_host.btn_plus.w <= g_host.btn_mute.x &&
+          g_host.btn_mute.x + g_host.btn_mute.w <= g_host.vol_track.x + 1 &&
+          g_host.vol_track.x + g_host.vol_track.w <= g_host.btn_battery.x &&
+          g_host.btn_battery.x + g_host.btn_battery.w <= g_host.btn_settings.x &&
+          g_host.btn_settings.x + g_host.btn_settings.w <= g_host.btn_close.x &&
+          g_host.btn_close.x + g_host.btn_close.w <= g_host.toolbar_rect.x + g_host.toolbar_rect.w)) return 59;
+    if (g_host.btn_plus.w <= 0) return 60;
+    /* "+" Get More is shown only for the iPod Classic (RepriseOS) guest on
+     * non-Store builds (or unlocked Store). */
+    g_host.system = SYS_ROCKBOX;
+    layout_toolbar(&g_host);
+    if (g_host.btn_plus.w != 0) return 61;
+    g_host.system = SYS_REPRISE;
+    g_host.store_build = 1;
+    layout_toolbar(&g_host);
+    if (g_host.btn_plus.w != 0) return 62;
+    g_host.dev_unlocked = 1;
+    layout_toolbar(&g_host);
+    if (g_host.btn_plus.w <= 0) return 63;
+    g_host.store_build = 0;
+    g_host.dev_unlocked = 0;
+    layout_toolbar(&g_host);
+    /* Accurate mode folds into the system pill like macOS: "iPod Classic · Acc". */
+    {
+        char lbl[48];
+        g_host.accurate_mode = 1;
+        layout_toolbar(&g_host);
+        toolbar_sys_label(&g_host, lbl, sizeof lbl);
+        if (strcmp(lbl, "iPod Classic · Acc") != 0) return 64;
+        if (g_host.btn_sys.x + g_host.btn_sys.w > g_host.btn_mute.x) return 65;
+        if (g_host.sys_scale != 1) return 121; /* long label steps down, no clipping */
+        g_host.accurate_mode = 0;
+        layout_toolbar(&g_host);
+        toolbar_sys_label(&g_host, lbl, sizeof lbl);
+        if (strcmp(lbl, "iPod Classic") != 0) return 103;
+        if (g_host.sys_scale != 2) return 122;
+    }
+    /* Firmware-name pill: 3 px drag moves the window, a click still selects. */
+    {
+        int saved_store = g_host.store_build;
+        g_host.system = SYS_REPRISE;
+        g_host.store_build = 0;
+        g_host.dev_unlocked = 0;
+        g_host.accurate_mode = 0;
+        g_host.sys_press = 0;
+        g_host.dragging_window = 0;
+        layout_toolbar(&g_host);
+        int cx = g_host.btn_sys.x + g_host.btn_sys.w / 2;
+        int cy = g_host.btn_sys.y + g_host.btn_sys.h / 2;
+        host_pointer_down(&g_host, cx, cy, 0);
+        if (!g_host.sys_press || g_host.system != SYS_REPRISE || g_host.dragging_window) return 131;
+        host_pointer_move(&g_host, cx + 2, cy);
+        if (!g_host.sys_press || g_host.dragging_window) return 132;
+        host_pointer_up(&g_host, cx + 2, cy);
+        if (g_host.sys_press || g_host.dragging_window || g_host.system == SYS_REPRISE) return 133;
+        VpodSystem held = g_host.system;
+        host_pointer_down(&g_host, cx, cy, 0);
+        host_pointer_move(&g_host, cx + 3, cy);
+        if (g_host.sys_press || !g_host.dragging_window || g_host.system != held) return 134;
+        host_pointer_move(&g_host, cx + 30, cy + 12);
+        if (!g_host.dragging_window || g_host.system != held) return 135;
+        host_pointer_up(&g_host, cx + 30, cy + 12);
+        if (g_host.dragging_window || g_host.system != held) return 136;
+        host_pointer_down(&g_host, cx, cy, 0);
+        host_pointer_move(&g_host, cx + 1, cy + 1);
+        host_pointer_up(&g_host, g_host.btn_close.x, g_host.btn_close.y);
+        if (g_host.system != held || g_host.sys_press) return 137;
+        /* Held pill draws brighter than the idle pill. */
+        g_host.system = SYS_REPRISE;
+        layout_toolbar(&g_host);
+        g_host.sys_press = 0;
+        render_shell(&g_host);
+        uint32_t idle_px = g_host.canvas[(g_host.btn_sys.y + 15) * WIN_W + g_host.btn_sys.x + 4];
+        g_host.sys_press = 1;
+        render_shell(&g_host);
+        uint32_t press_px = g_host.canvas[(g_host.btn_sys.y + 15) * WIN_W + g_host.btn_sys.x + 4];
+        g_host.sys_press = 0;
+        if (idle_px == press_px) return 138;
+        g_host.store_build = saved_store;
+        g_host.system = g_host.store_build ? SYS_ROCKBOX : SYS_REPRISE;
+        g_host.dragging_window = 0;
+        layout_toolbar(&g_host);
+    }
+    /* Battery pill reflects the host reading and the passthrough toggle. */
+    {
+        char blbl[16];
+        g_host.battery_passthrough = 1;
+        g_host.batt_present = 1; g_host.batt_percent = 63; g_host.batt_charging = 1;
+        battery_pill_label(&g_host, blbl, sizeof blbl);
+        if (strcmp(blbl, "63%") != 0) return 66;
+        g_host.batt_present = 0;
+        battery_pill_label(&g_host, blbl, sizeof blbl);
+        if (strcmp(blbl, "AC") != 0) return 67;
+        g_host.battery_passthrough = 0;
+        battery_pill_label(&g_host, blbl, sizeof blbl);
+        if (strcmp(blbl, "OFF") != 0) return 68;
+        g_host.battery_passthrough = 1;
+        g_host.batt_present = 1; g_host.batt_percent = 80;
+    }
+    /* Toolbar volume slider and mute: pointer clicks set the host volume and persist. */
+    {
+        char sp[1024];
+        snprintf(sp, sizeof sp, "/tmp/vpod-host-selftest-settings-%ld.conf", (long)getpid());
+        unlink(sp);
+        snprintf(g_host.settings_path, sizeof g_host.settings_path, "%s", sp);
+        g_host.host_volume_pct = 100; g_host.host_muted = 0;
+        host_pointer_down(&g_host, g_host.vol_track.x + g_host.vol_track.w - 1, g_host.vol_track.y + 2, 0);
+        host_pointer_up(&g_host, g_host.vol_track.x + g_host.vol_track.w - 1, g_host.vol_track.y + 2);
+        if (g_host.host_volume_pct != 100) return 69;
+        host_pointer_down(&g_host, g_host.vol_track.x, g_host.vol_track.y + 2, 0);
+        host_pointer_up(&g_host, g_host.vol_track.x, g_host.vol_track.y + 2);
+        if (g_host.host_volume_pct != 0) return 70;
+        host_pointer_down(&g_host, g_host.vol_track.x + g_host.vol_track.w / 2, g_host.vol_track.y + 2, 0);
+        host_pointer_up(&g_host, g_host.vol_track.x + g_host.vol_track.w / 2, g_host.vol_track.y + 2);
+        if (g_host.host_volume_pct < 40 || g_host.host_volume_pct > 60) return 71;
+        if (settings_get_int(sp, "host_volume", -1) != g_host.host_volume_pct) return 72;
+        host_pointer_down(&g_host, g_host.btn_mute.x + 4, g_host.btn_mute.y + 10, 0);
+        if (!g_host.host_muted) return 73;
+        host_pointer_down(&g_host, g_host.btn_mute.x + 4, g_host.btn_mute.y + 10, 0);
+        if (g_host.host_muted) return 74;
+        host_pointer_down(&g_host, g_host.btn_mute.x + 4, g_host.btn_mute.y + 10, 0);
+        host_pointer_down(&g_host, g_host.vol_track.x + g_host.vol_track.w - 1, g_host.vol_track.y + 2, 0);
+        if (g_host.host_muted || g_host.host_volume_pct != 100) return 75;
+        host_pointer_up(&g_host, g_host.vol_track.x + g_host.vol_track.w - 1, g_host.vol_track.y + 2);
+        unlink(sp);
+        g_host.settings_path[0] = '\0';
+    }
+    /* Settings/sliders button opens the Quick Menu; trackpad and mouse-lock rows toggle and persist. */
+    {
+        char sp[1024];
+        snprintf(sp, sizeof sp, "/tmp/vpod-host-selftest-settings-%ld.conf", (long)getpid());
+        unlink(sp);
+        snprintf(g_host.settings_path, sizeof g_host.settings_path, "%s", sp);
+        g_host.quick_menu_open = 0;
+        host_pointer_down(&g_host, g_host.btn_settings.x + 4, g_host.btn_settings.y + 8, 0);
+        if (!g_host.quick_menu_open) return 76;
+        g_host.quick_menu_open = 0;
+        g_host.trackpad_wheel_enabled = 1;
+        g_host.mouse_lock_enabled = 0;
+        if (quick_menu_activate(&g_host, 4, 0) != 0 || g_host.trackpad_wheel_enabled != 0) return 77;
+        if (settings_get_bool(sp, "trackpad_wheel", 1) != 0) return 78;
+        if (quick_menu_activate(&g_host, 5, 0) != 0 || g_host.mouse_lock_enabled != 1) return 79;
+        if (settings_get_bool(sp, "mouse_lock", 0) != 1) return 80;
+        g_host.trackpad_wheel_enabled = 1;
+        g_host.mouse_lock_enabled = 0;
+        unlink(sp);
+        g_host.settings_path[0] = '\0';
+    }
+    /* Touch screen / pointer path: tap selects, tap on a sector presses it, body circles drive the wheel. */
+    {
+        g_host.key_log_len = 0;
+        host_pointer_down(&g_host, g_host.wheel_cx, g_host.wheel_cy, 1);
+        host_pointer_up(&g_host, g_host.wheel_cx, g_host.wheel_cy);
+        if (g_host.key_log_len != 2 || g_host.key_log[0] != '\n' || g_host.key_log[1] != 0) return 104;
+        g_host.key_log_len = 0;
+        host_pointer_down(&g_host, g_host.wheel_cx, g_host.wheel_cy - 90, 1);
+        host_pointer_up(&g_host, g_host.wheel_cx, g_host.wheel_cy - 90);
+        if (g_host.key_log_len != 2 || g_host.key_log[0] != 'M' || g_host.key_log[1] != 'm') return 105;
+        g_host.key_log_len = 0;
+        host_pointer_down(&g_host, g_host.wheel_cx + 180, g_host.wheel_cy, 1);
+        host_pointer_move(&g_host, g_host.wheel_cx, g_host.wheel_cy + 180);
+        host_pointer_up(&g_host, g_host.wheel_cx, g_host.wheel_cy + 180);
+        if (strncmp(g_host.key_log, "@1e@3c&", 7) != 0) return 106;
+    }
+    /* "+" Get More overlay: catalog rows via the catalog tool, install via get ID. */
+    {
+        char tool[256], logp[256], cmd[600];
+        snprintf(tool, sizeof tool, "/tmp/vpod-host-selftest-catalog-%ld.sh", (long)getpid());
+        snprintf(logp, sizeof logp, "/tmp/vpod-host-selftest-catalog-%ld.log", (long)getpid());
+        unlink(logp);
+        FILE *f = fopen(tool, "w");
+        if (!f) return 81;
+        fprintf(f, "#!/bin/sh\n"
+                   "if [ \"$1\" = list ]; then printf 'clickwheel\\tClick-wheel Games\\t1.0.2\\tInstalled\\napp\\tNotes\\t0.4\\t\\n' > \"$2\"; exit 0; fi\n"
+                   "if [ \"$1\" = get ]; then echo \"get $2\" >> \"%s\"; exit 0; fi\n"
+                   "exit 1\n", logp);
+        fclose(f);
+        chmod(tool, 0755);
+        g_host.catalog_tool = tool;
+        g_host.system = SYS_REPRISE;
+        g_host.store_build = 0;
+        layout_toolbar(&g_host);
+        host_pointer_down(&g_host, g_host.btn_plus.x + 5, g_host.btn_plus.y + 8, 0);
+        if (!g_host.gm_open) return 82;
+        if (g_host.gm_count != 2) return 83;
+        if (strcmp(g_host.gm_rows[0].id, "clickwheel") != 0 || strcmp(g_host.gm_rows[1].name, "Notes") != 0) return 84;
+        render_shell(&g_host);
+        g_host.gm_sel = 1;
+        get_more_activate(&g_host, 1);
+        if (read_small_text(logp, cmd, sizeof cmd) <= 0 || strcmp(cmd, "get app") != 0) return 85;
+        if (!g_host.gm_open || g_host.gm_count != 2) return 86;
+        /* After an install the card says what happened and offers the restart
+         * that applies it (Enter now, Esc later); a fresh open clears it. */
+        if (!g_host.gm_pending_restart) return 109;
+        if (!strstr(g_host.gm_status, " INSTALLED - ENTER: RESTART NOW")) return 110;
+        get_more_notice_restarting(&g_host);
+        if (g_host.gm_pending_restart ||
+            strcmp(g_host.gm_status, "RESTARTING THE GUEST...") != 0) return 111;
+        get_more_open(&g_host);
+        if (g_host.gm_pending_restart || g_host.gm_status[0]) return 112;
+        /* An update of an installed item says UPDATED, not INSTALLED. */
+        snprintf(g_host.gm_rows[0].state, sizeof g_host.gm_rows[0].state, "Update");
+        get_more_activate(&g_host, 0);
+        if (!strstr(g_host.gm_status, " UPDATED - ENTER: RESTART NOW")) return 113;
+        host_pointer_down(&g_host, 0, 0, 0);
+        if (g_host.gm_open) return 107;
+        /* "+" is inert for firmware that does not support Get More. */
+        g_host.system = SYS_ROCKBOX;
+        get_more_open(&g_host);
+        if (g_host.gm_open) return 108;
+        g_host.system = SYS_REPRISE;
+        unlink(tool);
+        unlink(logp);
+        g_host.catalog_tool = "iridium-extension-catalog";
+    }
+    /* Trackpad virtual wheel: 96 counts/turn mapped to the 0..119 wire positions, sectors, taps. */
+    {
+        VirtualWheel w;
+        InputAction acts[32];
+        int n;
+        for (int r = 0; r < 96; r++) {
+            int wire = wire_pos_from_raw96(r);
+            if (wire < 0 || wire >= 120) return 87;
+            if ((wire * 96) / 120 != r) return 88;
+        }
+        if (wire_pos_from_raw96(0) != 0 || wire_pos_from_raw96(24) != 30 ||
+            wire_pos_from_raw96(48) != 60 || wire_pos_from_raw96(72) != 90) return 89;
+        double qx, qy; int oc, sec;
+        trackpad_map(0.5, 0.5, 1.6, &qx, &qy, &oc, &sec);
+        if (!oc || sec != 0) return 90;
+        trackpad_map(0.5, 0.2, 1.6, &qx, &qy, &oc, &sec); if (oc || sec != 1) return 91;
+        trackpad_map(0.8, 0.5, 1.6, &qx, &qy, &oc, &sec); if (oc || sec != 2) return 92;
+        trackpad_map(0.5, 0.8, 1.6, &qx, &qy, &oc, &sec); if (oc || sec != 3) return 93;
+        trackpad_map(0.2, 0.5, 1.6, &qx, &qy, &oc, &sec); if (oc || sec != 4) return 94;
+        /* Right edge -> bottom edge clockwise: 90 deg = 24 counts, wire 30 -> 60, lift. */
+        g_host.key_log_len = 0;
+        n = trackpad_contact_down(&w, 0.8, 0.5, 1.6, acts); apply_actions(&g_host, acts, n);
+        n = trackpad_contact_move(&w, 0.5, 0.8, 1.6, acts); apply_actions(&g_host, acts, n);
+        n = trackpad_contact_up(&w, acts); apply_actions(&g_host, acts, n);
+        if (strncmp(g_host.key_log, "@1e", 3) != 0) return 95;
+        if (!strstr(g_host.key_log, "@3c") || g_host.key_log[g_host.key_log_len - 1] != '&') return 96;
+        /* Tap on the virtual centre selects; tap on the top sector presses Menu. */
+        g_host.key_log_len = 0;
+        n = trackpad_contact_down(&w, 0.5, 0.5, 1.6, acts); apply_actions(&g_host, acts, n);
+        n = trackpad_contact_up(&w, acts); apply_actions(&g_host, acts, n);
+        if (g_host.key_log_len != 2 || g_host.key_log[0] != '\n' || g_host.key_log[1] != 0) return 97;
+        g_host.key_log_len = 0;
+        n = trackpad_contact_down(&w, 0.5, 0.2, 1.6, acts); apply_actions(&g_host, acts, n);
+        n = trackpad_contact_up(&w, acts); apply_actions(&g_host, acts, n);
+        if (strncmp(g_host.key_log, "@00&Mm", 6) != 0) return 98;
+        /* Mouse lock: relative motion moves a virtual finger around the virtual wheel. */
+        g_host.key_log_len = 0;
+        vwheel_relative_begin(&w);
+        n = vwheel_relative_move(&w, 60, 0, acts); apply_actions(&g_host, acts, n);
+        n = vwheel_relative_move(&w, -60, 60, acts); apply_actions(&g_host, acts, n);
+        if (strncmp(g_host.key_log, "@1e", 3) != 0) return 99;
+        if (!strstr(g_host.key_log, "@3c")) return 100;
+        vwheel_press(&w);
+        g_host.key_log_len = 0;
+        n = vwheel_release(&w, acts); apply_actions(&g_host, acts, n);
+        if (strncmp(g_host.key_log, "&Pp", 3) != 0) return 101;
+    }
+    /* Optional visual evidence: VPOD_SELFTEST_RENDER=<prefix> writes PPM frames. */
+    {
+        const char *prefix = getenv("VPOD_SELFTEST_RENDER");
+        if (prefix && *prefix) {
+            int saved_store = g_host.store_build;
+            char path[512];
+            g_host.system = SYS_REPRISE; g_host.store_build = 0; g_host.dev_unlocked = 0;
+            g_host.accurate_mode = 0; g_host.hold_on = 0;
+            g_host.battery_passthrough = 1; g_host.batt_present = 1;
+            g_host.batt_percent = 80; g_host.batt_charging = 1;
+            g_host.host_volume_pct = 70; g_host.host_muted = 0;
+            g_host.gm_open = 0; g_host.quick_menu_open = 0;
+            g_host.trackpad_wheel_active = 0; g_host.mouse_lock_active = 0;
+            render_shell(&g_host);
+            snprintf(path, sizeof path, "%s-toolbar.ppm", prefix);
+            write_ppm(path, g_host.canvas);
+            g_host.accurate_mode = 1;
+            render_shell(&g_host);
+            snprintf(path, sizeof path, "%s-accurate.ppm", prefix);
+            write_ppm(path, g_host.canvas);
+            g_host.accurate_mode = 0;
+            g_host.quick_menu_open = 1; g_host.quick_menu_sel = 4;
+            render_shell(&g_host);
+            snprintf(path, sizeof path, "%s-quickmenu.ppm", prefix);
+            write_ppm(path, g_host.canvas);
+            /* Storage row: label matches the chosen location; cycling lands
+             * back on the app-owned default in a headless run. */
+            {
+                char lbl[64];
+                quick_menu_label(&g_host, storage_row_index(&g_host), lbl, sizeof lbl);
+                if (strncmp(lbl, "STORAGE: ", 9) != 0) return 91;
+                snprintf(g_host.storage_location, sizeof g_host.storage_location, "/media/sd");
+                quick_menu_label(&g_host, storage_row_index(&g_host), lbl, sizeof lbl);
+                if (strcmp(lbl, "STORAGE: SD CARD") != 0) return 92;
+                g_host.storage_claim_failed = 1; /* a vanished card place says so */
+                quick_menu_label(&g_host, storage_row_index(&g_host), lbl, sizeof lbl);
+                if (strcmp(lbl, "STORAGE: NOT FOUND") != 0) return 93;
+                g_host.storage_claim_failed = 0;
+                g_host.storage_location[0] = '\0';
+            }
+
+    /* RepriseOS toggle: one iPod Classic row in the selector; the settings
+     * row swaps the body and persists. */
+    {
+        char lbl[64], body[1200];
+        g_host.system = SYS_REPRISE;
+        g_host.repriseos = 1;
+        if (g_host.store_build && !g_host.dev_unlocked &&
+            quick_menu_count(&g_host) != 11) return 123;  /* App Store build: no toggle */
+        g_host.dev_unlocked = 1;
+        if (quick_menu_count(&g_host) != (g_host.store_build ? 12 : 11)) return 124;
+        quick_menu_label(&g_host, quick_menu_count(&g_host) - 2, lbl, sizeof lbl);
+        if (strcmp(lbl, "REPRISEOS: ON") != 0) return 125;
+        if (quick_menu_activate(&g_host, quick_menu_count(&g_host) - 2, 0) != 0 ||
+            g_host.repriseos != 0 ||
+            settings_get_bool(g_host.settings_path, "repriseos", 1) != 0) return 126;
+        quick_menu_label(&g_host, quick_menu_count(&g_host) - 2, lbl, sizeof lbl);
+        if (strcmp(lbl, "REPRISEOS: OFF") != 0) return 127;
+        resolve_body(&g_host, body, sizeof body);
+        if (!strstr(body, "osos.bin")) return 128;
+        /* The selector never offers the stock firmware as its own row. */
+        g_host.system = SYS_OSOS;
+        cycle_system(&g_host);
+        if (g_host.system == SYS_OSOS) return 129;
+        g_host.system = SYS_REPRISE;
+        g_host.repriseos = 1;
+        resolve_body(&g_host, body, sizeof body);
+        if (!strstr(body, "reprise.bin")) return 130;
+    }
+            g_host.quick_menu_open = 0;
+            g_host.gm_open = 1; g_host.gm_sel = 0; g_host.gm_count = 2;
+            snprintf(g_host.gm_rows[0].id, sizeof g_host.gm_rows[0].id, "clickwheel");
+            snprintf(g_host.gm_rows[0].name, sizeof g_host.gm_rows[0].name, "Click-wheel Games");
+            snprintf(g_host.gm_rows[0].version, sizeof g_host.gm_rows[0].version, "1.0.2");
+            snprintf(g_host.gm_rows[0].state, sizeof g_host.gm_rows[0].state, "Installed");
+            snprintf(g_host.gm_rows[1].id, sizeof g_host.gm_rows[1].id, "notes");
+            snprintf(g_host.gm_rows[1].name, sizeof g_host.gm_rows[1].name, "Notes");
+            snprintf(g_host.gm_rows[1].version, sizeof g_host.gm_rows[1].version, "0.4");
+            g_host.gm_rows[1].state[0] = '\0';
+            render_shell(&g_host);
+            snprintf(path, sizeof path, "%s-getmore.ppm", prefix);
+            write_ppm(path, g_host.canvas);
+            /* The after-install notice: what happened + the restart offer. */
+            get_more_notice_installed(&g_host, g_host.gm_rows[1].name, 0);
+            render_shell(&g_host);
+            snprintf(path, sizeof path, "%s-getmore-notice.ppm", prefix);
+            write_ppm(path, g_host.canvas);
+            g_host.gm_status[0] = '\0';
+            g_host.gm_pending_restart = 0;
+            g_host.gm_open = 0;
+            g_host.store_build = saved_store;
+            render_shell(&g_host);
+        }
+    }
+
+    /* Window materials follow the desktop theme: kdeglobals window/button/
+     * selection colors override the neutral palette, no hardcoded paint. */
+    {
+        char home_backup[512];
+        const char *home = getenv("HOME");
+        snprintf(home_backup, sizeof home_backup, "%s", home ? home : "");
+        char tmpdir[] = "/tmp/vpod-theme-selftest.XXXXXX";
+        if (!mkdtemp(tmpdir)) return 114;
+        char kpath[600];
+        snprintf(kpath, sizeof kpath, "%s/.config", tmpdir);
+        mkdir(kpath, 0755);
+        snprintf(kpath, sizeof kpath, "%s/.config/kdeglobals", tmpdir);
+        FILE *kf = fopen(kpath, "w");
+        if (!kf) { rmdir(tmpdir); return 115; }
+        /* A Windows-95-flavored scheme: gray window, black text, navy selection. */
+        fprintf(kf,
+                "[General]\nColorScheme=Boring\n"
+                "[Colors:Window]\nBackgroundNormal=192,192,192\nForegroundNormal=0,0,0\n"
+                "[Colors:Button]\nBackgroundNormal=200,200,200\n"
+                "[Colors:Selection]\nBackgroundNormal=0,0,128\n");
+        fclose(kf);
+        setenv("HOME", tmpdir, 1);
+        theme_read_desktop();
+        Palette themed, plain;
+        palette_set(&plain, 0);
+        palette_follow_desktop(&themed);
+        if (themed.c[P_BG_TOP] != argb(255, 192, 192, 192)) { unsetenv("HOME"); theme_read_desktop(); return 116; }
+        if (themed.c[P_TEXT] != argb(255, 0, 0, 0)) { unsetenv("HOME"); theme_read_desktop(); return 117; }
+        if (themed.c[P_ACCENT] != argb(255, 0, 0, 128)) { unsetenv("HOME"); theme_read_desktop(); return 118; }
+        /* The wheel ring fills with the theme's own button color. */
+        if (themed.c[P_WHEEL_TOP] != argb(255, 200, 200, 200) ||
+            themed.c[P_WHEEL_BOT] != argb(255, 200, 200, 200)) { unsetenv("HOME"); theme_read_desktop(); return 123; }
+        /* The LCD still paints at the same spot over the themed shell. */
+        render_shell(&g_host);
+        if (g_host.canvas[g_host.screen_rect.y * WIN_W + g_host.screen_rect.x] !=
+            g_host.panel_argb[0]) { unsetenv("HOME"); theme_read_desktop(); return 119; }
+        /* The guest frame pixel must be untouched by the theme overlay. */
+        if (themed.c[P_BG_TOP] == plain.c[P_BG_TOP]) { unsetenv("HOME"); theme_read_desktop(); return 120; }
+        if (home_backup[0]) setenv("HOME", home_backup, 1);
+        else unsetenv("HOME");
+        theme_read_desktop();
+        snprintf(kpath, sizeof kpath, "rm -rf %s", tmpdir);
+        int rc = system(kpath);
+        (void)rc;
+    }
+
+    printf("vpod-host self-test: PASS (shell=%dx%d, system=%s, mode=%s, store=%d, theme=%s, hold=left, wheel=absolute, quickmenu=ok, drive=folder, storage=store-row, battery=passthrough, toolbar=hold+sys+volume+battery+settings+plus, getmore=catalog+restart-notice, trackpad=virtual-wheel, mouse_lock=optin)\n",
            WIN_W, WIN_H, SYS_NAMES[g_host.system],
            g_host.accurate_mode ? "accurate" : "performance",
            g_host.store_build,
@@ -1357,27 +4236,52 @@ static int run_self_test(void) {
 static void print_usage(void) {
     printf("vpod-host (Linux desktop host)\n"
            "  --self-test             verify shell rasterizer, theme, input and caps\n"
-           "  --system NAME           select reprise (default), osos, rockbox, podbox, rockpod\n"
+           "  --system NAME           select iPod Classic (reprise, default), rockbox, podbox, rockpod;\n"
+           "                          osos means iPod Classic with the stock firmware\n"
            "  --mode performance|accurate\n"
-           "  --sync SRC MNT          sync audio folder into iTunesDB\n"
+           "  --sync SRC MNT          import audio into MNT and rebuild iTunesDB\n"
+           "  --import SRC MNT        same as --sync, with the guest stopped\n"
            "  --youtube VERB [ARG]    invoke YouTube Music host bridge\n"
            "  --get-more VERB [ARG]   invoke extension catalog host bridge\n"
            "Environment:\n"
            "  VPOD_FOLDER=DIR         host folder used as the FAT32 iPod drive\n"
+           "  VPOD_DRIVE_LOCATION=DIR user-chosen storage location (the folder is\n"
+           "                          the drive; metadata lives in DIR/.vpod-store)\n"
            "  VPOD_DISK=FILE.img      legacy disk image fallback\n"
+           "  VPOD_RUNNER=PATH        runner binary (default: beside vpod-host)\n"
+           "  VPOD_BODY=PATH          guest body (default: reprise.bin beside host)\n"
+           "  VPOD_FIRMWARE=FILE      Firmware-38.9.0.5 firmware partition for fonts\n"
+           "  VPOD_PREFERENCES_SEED=F seed Preferences for a fresh drive\n"
+           "  VPOD_EXTENSIONS_DIR=DIR desktop .rvx extensions to stage\n"
+           "  VPOD_PODIUM_LIBRARY=P   podium-library used by --sync/--import\n"
+           "  VPOD_VIDEO=PATH         podium-video H.264 helper\n"
+           "  VPOD_AUDIO_CMD=CMD       audio sink; CMD gets the rate as %%d\n"
            "  VPOD_THEME=light|dark   override automatic GTK/Plasma detection\n"
-           "  VPOD_STORE_BUILD=1      Rockbox UI Simulator store flavour\n");
+           "  VPOD_STORE_BUILD=1      Rockbox UI Simulator store flavour\n"
+           "  VPOD_BATTERY_PASSTHROUGH=0|1  host battery/charging passthrough (default 1)\n"
+           "  VPOD_SETTINGS_FILE=PATH settings file (default $XDG_CONFIG_HOME/vpod/settings.conf)\n"
+           "  VPOD_HOST_POWER_DIR=DIR power supplies read instead of /sys/class/power_supply\n");
 }
 
 #ifdef VPOD_USE_SDL2
 static void refresh_theme(HostState *h, int now_ms) {
     if (now_ms - h->theme_checked_ms < 2000) return;
     h->theme_checked_ms = now_ms;
+    if (h->theme_follow) {
+        /* The desktop theme colors can change without a light/dark flip;
+         * re-read them alongside the mode detection. render_shell rebuilds
+         * the palette from the cache on its next pass. */
+        theme_read_desktop();
+        return;
+    }
     int target = detect_desktop_dark();
     if (target != h->theme_target) h->theme_target = target;
 }
 
 static int run_sdl2_ui(HostState *h) {
+#ifdef SDL_HINT_TOUCH_MOUSE_EVENTS
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
         fprintf(stderr, "vpod-host: SDL_Init failed: %s\n", SDL_GetError());
         return 1;
@@ -1389,6 +4293,11 @@ static int run_sdl2_ui(HostState *h) {
     if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, WIN_W, WIN_H);
     SDL_EventState(SDL_SYSWMEVENT, SDL_IGNORE);
+    SDL_Cursor *arrow_cursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW);
+    SDL_Cursor *move_cursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_SIZEALL);
+    SDL_Cursor *shown_cursor = arrow_cursor;
+    h->win = win;
+    evdev_open_pads();
     start_runner(h);
     uint32_t last_tick = SDL_GetTicks();
 
@@ -1396,6 +4305,14 @@ static int run_sdl2_ui(HostState *h) {
     while (!quit) {
         uint32_t now = SDL_GetTicks();
         refresh_theme(h, (int)now);
+        evdev_poll_pads(h);
+        {
+            static uint32_t last_power_ms;
+            if (now - last_power_ms >= 1000u) {
+                last_power_ms = now;
+                host_power_publish(h);
+            }
+        }
         float dt = (float)(now - last_tick) / 1000.0f;
         last_tick = now;
         if (dt > 0.1f) dt = 0.1f;
@@ -1414,6 +4331,35 @@ static int run_sdl2_ui(HostState *h) {
             if (ev.type == SDL_QUIT) { quit = 1; break; }
             if (ev.type == SDL_KEYDOWN) {
                 if (ev.key.repeat) continue; /* one key press = one step */
+                if (h->trackpad_wheel_active || h->mouse_lock_active) {
+                    /* Any key releases Trackpad Wheel Mode / Mouse Lock. */
+                    capture_end(h);
+                    continue;
+                }
+                if (h->gm_open) {
+                    switch (ev.key.keysym.sym) {
+                    case SDLK_w: case SDLK_UP:
+                        if (h->gm_count > 0) h->gm_sel = (h->gm_sel + h->gm_count - 1) % h->gm_count;
+                        break;
+                    case SDLK_s: case SDLK_DOWN:
+                        if (h->gm_count > 0) h->gm_sel = (h->gm_sel + 1) % h->gm_count;
+                        break;
+                    case SDLK_RETURN: case SDLK_SPACE:
+                        if (h->gm_pending_restart) {
+                            get_more_notice_restarting(h);
+                            start_runner(h);
+                        } else {
+                            get_more_activate(h, h->gm_sel);
+                        }
+                        break;
+                    case SDLK_ESCAPE: case SDLK_BACKSPACE: case SDLK_F10:
+                        h->gm_open = 0;
+                        break;
+                    case SDLK_q: quit = 1; break;
+                    default: break;
+                    }
+                    continue;
+                }
                 if (h->quick_menu_open) {
                     int n = quick_menu_count(h);
                     switch (ev.key.keysym.sym) {
@@ -1442,13 +4388,13 @@ static int run_sdl2_ui(HostState *h) {
                 case SDLK_RETURN:             send_key(h, '\n'); break;
                 case SDLK_SPACE:              send_key(h, 'P'); break;
                 case SDLK_BACKSPACE: case SDLK_ESCAPE: send_key(h, 'M'); break;
-                case SDLK_h:                  h->hold_on = !h->hold_on; send_key(h, 'H'); break;
+                case SDLK_h:                  toggle_hold(h); break;
                 case SDLK_F10:                h->quick_menu_open = 1; h->quick_menu_sel = 0; break;
                 case SDLK_q: quit = 1; break;
                 default: break;
                 }
             } else if (ev.type == SDL_KEYUP) {
-                if (h->quick_menu_open) continue;
+                if (h->quick_menu_open || h->gm_open || h->trackpad_wheel_active || h->mouse_lock_active) continue;
                 switch (ev.key.keysym.sym) {
                 case SDLK_a: case SDLK_LEFT:  send_key(h, 'b'); break;
                 case SDLK_d: case SDLK_RIGHT: send_key(h, 'f'); break;
@@ -1457,7 +4403,10 @@ static int run_sdl2_ui(HostState *h) {
                 case SDLK_BACKSPACE: case SDLK_ESCAPE: send_key(h, 'm'); break;
                 default: break;
                 }
+            } else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                capture_end(h);
             } else if (ev.type == SDL_MOUSEWHEEL) {
+                if (h->trackpad_wheel_active || h->mouse_lock_active) continue;
                 int dir = ev.wheel.y > 0 ? 'q' : (ev.wheel.y < 0 ? 'e' : 0);
                 if (!dir && ev.wheel.preciseY != 0.0f)
                     dir = ev.wheel.preciseY > 0 ? 'q' : 'e';
@@ -1468,139 +4417,60 @@ static int run_sdl2_ui(HostState *h) {
                     continue;
                 }
                 if (dir) send_key(h, (unsigned char)dir);
+            } else if (ev.type == SDL_FINGERDOWN || ev.type == SDL_FINGERMOTION || ev.type == SDL_FINGERUP) {
+                /* Touch screens: circular drags drive the wheel, tap selects. */
+                if (h->trackpad_wheel_active || h->mouse_lock_active) continue;
+                int fx = (int)lrintf(ev.tfinger.x * (float)WIN_W);
+                int fy = (int)lrintf(ev.tfinger.y * (float)WIN_H);
+                int fid = (int)ev.tfinger.fingerId;
+                if (ev.type == SDL_FINGERDOWN) {
+                    if (h->touch_finger < 0) {
+                        h->touch_finger = fid;
+                        host_pointer_down(h, fx, fy, 1);
+                    }
+                } else if (ev.type == SDL_FINGERMOTION) {
+                    if (fid == h->touch_finger) host_pointer_move(h, fx, fy);
+                } else if (fid == h->touch_finger) {
+                    host_pointer_up(h, fx, fy);
+                    h->touch_finger = -1;
+                }
             } else if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_RIGHT) {
+                if (h->trackpad_wheel_active || h->mouse_lock_active) { capture_end(h); continue; }
                 h->quick_menu_open = !h->quick_menu_open;
+                h->gm_open = 0;
                 h->quick_menu_sel = 0;
                 if (h->dragging_wheel && h->wheel_moved) send_key(h, '&');
                 h->dragging_wheel = 0; h->wheel_moved = 0; h->show_touch = 0; h->press_sector = 0;
             } else if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT) {
-                int x = ev.button.x, y = ev.button.y;
-                if (h->quick_menu_open) {
-                    VRect card = quick_menu_rect(h);
-                    if (!in_rect(card, x, y)) {
-                        h->quick_menu_open = 0;
-                    } else {
-                        int n = quick_menu_count(h);
-                        for (int r = 0; r < n; r++) {
-                            if (in_rect(quick_menu_row_rect(h, r), x, y)) {
-                                h->quick_menu_sel = r;
-                                if (quick_menu_activate(h, r, 1)) quit = 1;
-                                break;
-                            }
-                        }
-                    }
-                    continue;
-                }
-                if (in_rect(h->btn_close, x, y)) { quit = 1; break; }
-                if (in_rect(h->btn_hold, x, y)) {
-                    h->hold_on = !h->hold_on;
-                    send_key(h, 'H');
-                    if (h->hold_on) {
-                        if (h->dragging_wheel) send_key(h, '&');
-                        h->dragging_wheel = 0; h->show_touch = 0; h->press_sector = 0;
-                    }
-                    continue;
-                }
-                if (in_rect(h->btn_sys, x, y)) {
-                    cycle_system(h);
-                    start_runner(h);
-                    continue;
-                }
-                if (in_rect(h->btn_mode, x, y)) {
-                    h->accurate_mode = !h->accurate_mode;
-                    start_runner(h);
-                    continue;
-                }
-                if (in_rect(h->toolbar_rect, x, y)) {
-                    int wx, wy, gx, gy;
-                    SDL_GetWindowPosition(win, &wx, &wy);
-                    SDL_GetGlobalMouseState(&gx, &gy);
-                    h->dragging_window = 1;
-                    h->drag_off_x = gx - wx;
-                    h->drag_off_y = gy - wy;
-                    continue;
-                }
-                int s = hit_sector(h, x, y);
-                if (s == 5) {
-                    h->press_sector = 5;
-                    send_key(h, '\n');
-                } else if (s >= 1 && s <= 4) {
-                    /* Ring buttons are distinct from wheel drag: only send a
-                     * touch after the pointer actually moves, so a click still
-                     * presses Menu/Next/Play/Prev as on the stock wheel. */
-                    h->press_sector = s;
-                    h->dragging_wheel = 1;
-                    h->wheel_moved = 0;
-                    h->wheel_down_x = x;
-                    h->wheel_down_y = y;
-                    h->wheel_down_pos = touch_pos_from_xy(h, x, y);
-                    h->wheel_pos = h->wheel_down_pos;
-                    h->touch_angle = atan2((double)(y - h->wheel_cy),
-                                           (double)(x - h->wheel_cx));
-                    h->show_touch = 1;
-                } else if (s == 0) {
-                    /* Circling anywhere on the surface drives the wheel (trackpad
-                     * mode): origin is the wheel center, angle from center. */
-                    h->press_sector = 0;
-                    h->dragging_wheel = 1;
-                    h->wheel_moved = 0;
-                    h->wheel_down_x = x;
-                    h->wheel_down_y = y;
-                    h->wheel_down_pos = touch_pos_from_xy(h, x, y);
-                    h->wheel_pos = h->wheel_down_pos;
-                    h->touch_angle = atan2((double)(y - h->wheel_cy),
-                                           (double)(x - h->wheel_cx));
-                    h->show_touch = 1;
-                }
+                if (h->trackpad_wheel_active) continue; /* touchpad contacts/clicks drive the wheel */
+                if (h->mouse_lock_active) { vwheel_press(&h->vwheel); continue; }
+                host_pointer_down(h, ev.button.x, ev.button.y, take_touchpad_click());
             } else if (ev.type == SDL_MOUSEMOTION) {
-                int x = ev.motion.x, y = ev.motion.y;
-                if (h->dragging_window) {
-                    int gx, gy;
-                    SDL_GetGlobalMouseState(&gx, &gy);
-                    SDL_SetWindowPosition(win, gx - h->drag_off_x, gy - h->drag_off_y);
+                if (h->trackpad_wheel_active) continue;
+                if (h->mouse_lock_active) {
+                    if (h->capture_skip_motion) { h->capture_skip_motion = 0; continue; }
+                    InputAction acts[24];
+                    int n = vwheel_relative_move(&h->vwheel, ev.motion.xrel, ev.motion.yrel, acts);
+                    apply_actions(h, acts, n);
                     continue;
                 }
-                if (h->dragging_wheel) {
-                    if (!h->wheel_moved &&
-                        abs(x - h->wheel_down_x) + abs(y - h->wheel_down_y) >= 3) {
-                        h->wheel_moved = 1;
-                        h->touch_angle = atan2((double)(y - h->wheel_cy),
-                                               (double)(x - h->wheel_cx));
-                        send_touch_pos(h, h->wheel_down_pos);
-                        h->wheel_pos = h->wheel_down_pos;
-                    }
-                    if (h->wheel_moved) {
-                        int pos = touch_pos_from_xy(h, x, y);
-                        h->touch_angle = atan2((double)(y - h->wheel_cy),
-                                               (double)(x - h->wheel_cx));
-                        if (pos != h->wheel_pos) {
-                            h->wheel_pos = pos;
-                            send_touch_pos(h, pos);
-                        }
-                    }
-                }
+                host_pointer_move(h, ev.motion.x, ev.motion.y);
+                /* The firmware pill is a drag handle: move cursor over it or while dragging. */
+                SDL_Cursor *want = (h->sys_press || h->dragging_window ||
+                                    in_rect(h->btn_sys, ev.motion.x, ev.motion.y))
+                                   ? move_cursor : arrow_cursor;
+                if (want && want != shown_cursor) { SDL_SetCursor(want); shown_cursor = want; }
             } else if (ev.type == SDL_MOUSEBUTTONUP && ev.button.button == SDL_BUTTON_LEFT) {
-                static const unsigned char dn[5] = { 0, 'M', 'F', 'P', 'B' };
-                static const unsigned char up[5] = { 0, 'm', 'f', 'p', 'b' };
-                if (h->dragging_window) {
-                    h->dragging_window = 0;
-                } else if (h->press_sector == 5) {
-                    send_key(h, 0);
-                    h->press_sector = 0;
-                } else if (h->dragging_wheel) {
-                    if (h->wheel_moved) {
-                        send_key(h, '&');
-                    } else if (h->press_sector >= 1 && h->press_sector <= 4) {
-                        send_key(h, dn[h->press_sector]);
-                        usleep(40000);
-                        send_key(h, up[h->press_sector]);
-                    }
-                    h->press_sector = 0;
-                    h->dragging_wheel = 0;
-                    h->wheel_moved = 0;
-                    h->show_touch = 0;
+                if (h->trackpad_wheel_active) continue;
+                if (h->mouse_lock_active) {
+                    InputAction acts[8];
+                    int n = vwheel_release(&h->vwheel, acts);
+                    apply_actions(h, acts, n);
+                    continue;
                 }
+                host_pointer_up(h, ev.button.x, ev.button.y);
             }
+            if (h->want_quit) { quit = 1; break; }
         }
 
         render_shell(h);
@@ -1610,27 +4480,45 @@ static int run_sdl2_ui(HostState *h) {
         SDL_RenderPresent(ren);
         SDL_Delay(8);
     }
+    capture_end(h);
+    evdev_close_pads();
+    h->win = NULL;
     stop_runner(h);
     SDL_DestroyTexture(tex);
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
+    if (arrow_cursor) SDL_FreeCursor(arrow_cursor);
+    if (move_cursor) SDL_FreeCursor(move_cursor);
     SDL_Quit();
     return 0;
 }
 #endif
 
 int main(int argc, char **argv) {
+    /* A closed audio sink (aplay exited, route switched) must not kill the host. */
+    signal(SIGPIPE, SIG_IGN);
     init_state(&g_host);
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--self-test") == 0) return run_self_test();
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) { print_usage(); return 0; }
         if (strcmp(argv[i], "--system") == 0 && i + 1 < argc) {
             const char *s = argv[++i];
-            for (int k = 0; k < SYS_COUNT; k++)
-                if (strcasecmp(s, SYS_NAMES[k]) == 0) g_host.system = (VpodSystem)k;
+            /* One iPod Classic row: "reprise" and "osos" both mean it, with
+             * "osos" booting the stock firmware (the RepriseOS toggle off). */
+            if (strcasecmp(s, "reprise") == 0 || strcasecmp(s, "ipod classic") == 0 ||
+                strcasecmp(s, SYS_NAMES[SYS_REPRISE]) == 0) {
+                g_host.system = SYS_REPRISE;
+            } else if (strcasecmp(s, "osos") == 0) {
+                g_host.system = SYS_REPRISE;
+                g_host.repriseos = 0;
+            } else {
+                for (int k = 0; k < SYS_COUNT; k++)
+                    if (strcasecmp(s, SYS_NAMES[k]) == 0) g_host.system = (VpodSystem)k;
+            }
         } else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
             g_host.accurate_mode = (strcmp(argv[++i], "accurate") == 0);
-        } else if (strcmp(argv[i], "--sync") == 0 && i + 2 < argc) {
+        } else if ((strcmp(argv[i], "--sync") == 0 || strcmp(argv[i], "--import") == 0) &&
+                   i + 2 < argc) {
             return sync_folder_to_itunesdb(&g_host, argv[i + 1], argv[i + 2]);
         } else if (strcmp(argv[i], "--youtube") == 0 && i + 1 < argc) {
             char out[4096];
@@ -1641,6 +4529,9 @@ int main(int argc, char **argv) {
             char out[4096];
             int rc = ext_run(g_host.catalog_tool, argv[i + 1], (i + 2 < argc) ? argv[i + 2] : NULL, out, sizeof out);
             fputs(out, stdout);
+            /* The runner reads extensions and games at boot: say when that is. */
+            if (rc == 0 && strcmp(argv[i + 1], "list") != 0)
+                fprintf(stderr, "vpod-host: done - the change takes effect when the guest restarts\n");
             return rc;
         } else if (strcmp(argv[i], "--folder") == 0 && i + 1 < argc) {
             setenv("VPOD_FOLDER", argv[++i], 1);
@@ -1658,6 +4549,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "vpod-host: headless runner started (system=%s mode=%s)\n",
             SYS_NAMES[g_host.system], g_host.accurate_mode ? "accurate" : "performance");
     waitpid(g_host.runner_pid, NULL, 0);
+    /* The drive watcher may still be stopping the guest and explaining on
+     * stderr; let it finish its lines before the headless host exits. */
+    while (g_host.drive_watch_active) usleep(50000);
     return 0;
 #endif
 }

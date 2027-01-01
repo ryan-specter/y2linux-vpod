@@ -39,6 +39,7 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+#include "vpod-store.h"
 
 #define ATA_SECTOR      512u
 #define FW_BLOCK        63u
@@ -91,6 +92,13 @@ struct fnode {
     uint64_t size;
     uint32_t chain_hash;                    /* cluster chain fingerprint */
     int hosted;                             /* this path came from the host folder */
+    int odd;                                /* a name no guest may create */
+    int held;                               /* the host owns this path: guest data stays in the overlay */
+    int retry;                              /* the last flush could not put this file in place */
+    uint64_t stamp;                         /* the host file as last seen, 0 when absent */
+    uint64_t sum;                           /* content we last wrote there, 0 when unknown */
+    char *tmp;                              /* staged content during a flush */
+    const char *src;                        /* a manifest's file elsewhere, read until the guest changes it */
     struct fnode *parent, *child, *next;
 };
 
@@ -98,7 +106,8 @@ struct fnode {
  * they point at. Rebuilt together on every successful flush. */
 struct live_node { struct node node; };
 
-static struct fnode *snap_from_base(struct node *n, const char *path, const char *root);
+static struct fnode *parse_fat_tree(void);
+static int adopt_base(struct fnode *f, struct node *n);
 static void snaptree_free(struct fnode *n);
 static int flush_live(void);
 static void vdisk_base_read(uint64_t lba, uint32_t n, uint8_t *buf);
@@ -120,6 +129,11 @@ static struct {
     struct node *root;
     struct run *runs;
     uint32_t nruns, runs_cap;
+    /* The runs as laid out at open. The base FAT comes from these alone: every
+     * later change of the guest is in the overlay, and rebuild_runs() walks
+     * that FAT while it replaces `runs`. */
+    struct run *fat_runs;
+    uint32_t nfat_runs;
     uint32_t layout, serial;
     struct { struct node *node; int fd; unsigned age; } fds[FD_CACHE];
     unsigned age;
@@ -134,6 +148,8 @@ static struct {
     struct node **live_nodes;
     uint32_t nlive_nodes, live_nodes_cap;
     const char *root_path;
+    char *store;                            /* .vpod-store when the root is a store's drive */
+    uint64_t room;                          /* bytes left for media from outside the store */
 } vd = { .fw_fd = -1, .ov_fd = -1 };
 
 static uint32_t cluster_bytes(void) { return vd.spc * vd.lsec; }
@@ -191,12 +207,20 @@ static void set_file(struct node *n, const char *host, const struct stat *st) {
  * are all kept. */
 static int scan_skip(const char *name) {
     static const char *const skip[] = {
-        ".vpod", ".Spotlight-V100", ".fseventsd", ".Trashes", "lost+found",
+        ".vpod", ".vpod-store", ".Spotlight-V100", ".fseventsd", ".Trashes", "lost+found",
         "$RECYCLE.BIN", "System Volume Information",
     };
     for (unsigned i = 0; i < sizeof skip / sizeof skip[0]; i++)
         if (!strcmp(name, skip[i])) return 1;
     return 0;
+}
+
+/* Whether a live volume must leave a host file out: FAT32 holds under 4 GiB,
+ * and writing a clamped file back would cut it short. */
+static int too_big(const char *path, const struct stat *st) {
+    if (!vd.live || (uint64_t)st->st_size <= 0xffffffffu) return 0;
+    fprintf(stderr, "vdisk: %s is over 4 GiB and stays off the volume\n", path);
+    return 1;
 }
 
 static void scan(const char *path, struct node *dir) {
@@ -209,11 +233,11 @@ static void scan(const char *path, struct node *dir) {
         char *p;
         struct stat st;
         if (asprintf(&p, "%s/%s", path, e->d_name) < 0) continue;
-        if (stat(p, &st) == 0) {
+        if ((vd.store ? store_lstat(p, &st) : stat(p, &st)) == 0) {
             if (S_ISDIR(st.st_mode)) {
                 struct node *n = node_new(dir, e->d_name, 1);
                 if (n) { n->mtime = st.st_mtime; scan(p, n); }
-            } else if (S_ISREG(st.st_mode)) {
+            } else if (S_ISREG(st.st_mode) && !too_big(p, &st)) {
                 struct node *n = node_new(dir, e->d_name, 0);
                 if (n) set_file(n, p, &st);
             }
@@ -223,15 +247,8 @@ static void scan(const char *path, struct node *dir) {
     closedir(d);
 }
 
-/* one manifest line: "path in the volume<TAB>host file" */
-static void manifest_line(char *line) {
-    char *tab = strchr(line, '\t');
-    if (!tab) return;
-    *tab = 0;
-    char *host = tab + 1;
-    host[strcspn(host, "\r\n")] = 0;
-    struct stat st;
-    if (stat(host, &st) != 0 || !S_ISREG(st.st_mode)) return;
+/* Show the host file at `line` in the volume. `line` is cut up on the way. */
+static void add_path(char *line, const char *host, struct stat st) {
     struct node *dir = vd.root;
     char *save = NULL;
     char *part = strtok_r(line, "/", &save);
@@ -243,12 +260,44 @@ static void manifest_line(char *line) {
             if (!c->is_dir) return;
             dir = c;
         } else {
-            if (c && c->is_dir) return;
+            if (c && (c->is_dir || vd.store)) return;   /* in a store the first file keeps its place */
             if (!c) c = node_new(dir, part, 0);
             if (c) set_file(c, host, &st);
         }
         part = next;
     }
+}
+
+/* one manifest line: "path in the volume<TAB>host file" */
+static void manifest_line(char *line) {
+    char *tab = strchr(line, '\t');
+    if (!tab) return;
+    *tab = 0;
+    char *host = tab + 1;
+    host[strcspn(host, "\r\n")] = 0;
+    struct stat st;
+    if (stat(host, &st) != 0 || !S_ISREG(st.st_mode) || too_big(host, &st)) return;
+    if (vd.store && (uint64_t)st.st_size > vd.room) return;
+    add_path(line, host, st);
+}
+
+/* Bytes the tree below n takes on the volume, rounded up per file. */
+static uint64_t tree_bytes(const struct node *n) {
+    uint64_t sum = (n->size + 0x7fff) & ~(uint64_t)0x7fff;
+    for (const struct node *c = n->child; c; c = c->next) sum += tree_bytes(c);
+    return sum;
+}
+
+/* A media file from outside the store joins the volume where it stands. It
+ * is only read: adopt_base() marks it as a file from elsewhere. */
+static void add_shared(void *ctx, const char *host, const char *vol, const struct stat *st) {
+    (void)ctx;
+    char line[STORE_PATH];
+    uint64_t need = ((uint64_t)st->st_size + 0x7fff) & ~(uint64_t)0x7fff;
+    if (need > vd.room) return;
+    vd.room -= need;
+    snprintf(line, sizeof line, "%s", vol);
+    add_path(line, host, *st);
 }
 
 static void read_manifest(const char *path) {
@@ -344,7 +393,8 @@ static int utf16(const char *s, uint16_t *out, int max) {
 
 static int lfn_entries(const struct node *n) {
     uint16_t u[LFN_MAX];
-    return n->lfn ? (utf16(n->name, u, LFN_MAX) + 12) / 13 : 0;
+    int len = n->lfn ? utf16(n->name, u, LFN_MAX) : 0;
+    return len ? len / 13 + 1 : 0;
 }
 
 /* ---------- clusters ---------- */
@@ -388,22 +438,25 @@ static int allocate(struct node *n) {
     return 0;
 }
 
-static struct run *find_run(uint32_t c) {
-    uint32_t lo = 0, hi = vd.nruns;
+/* The run of the sorted array `runs` that holds cluster c, or NULL. */
+static struct run *run_in(struct run *runs, uint32_t n, uint32_t c) {
+    uint32_t lo = 0, hi = n;
     while (lo < hi) {
         uint32_t mid = (lo + hi) / 2;
-        if (c < vd.runs[mid].first) hi = mid;
-        else if (c >= vd.runs[mid].first + vd.runs[mid].n) lo = mid + 1;
-        else return &vd.runs[mid];
+        if (c < runs[mid].first) hi = mid;
+        else if (c >= runs[mid].first + runs[mid].n) lo = mid + 1;
+        else return &runs[mid];
     }
     return NULL;
 }
+
+static struct run *find_run(uint32_t c) { return run_in(vd.runs, vd.nruns, c); }
 
 static uint32_t fat_entry(uint32_t c) {
     if (c == 0) return 0x0ffffff8u;                     /* the media byte */
     if (c == 1) return EOC;
     if (c < vd.alloc_end) {
-        struct run *r = find_run(c);
+        struct run *r = run_in(vd.fat_runs, vd.nfat_runs, c);
         if (!r) return 0;
         return c + 1 < r->first + r->n ? c + 1 : EOC;
     }
@@ -450,7 +503,7 @@ static const int lfn_pos[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 }
 
 static uint8_t *lfn_put(uint8_t *e, const struct node *n) {
     uint16_t u[LFN_MAX];
-    int len = utf16(n->name, u, LFN_MAX), count = (len + 12) / 13;
+    int len = utf16(n->name, u, LFN_MAX), count = len ? len / 13 + 1 : 0;
     uint8_t sum = sfn_checksum(n->sfn);
     for (int k = count; k >= 1; k--, e += DIRENT) {
         memset(e, 0, DIRENT);
@@ -604,7 +657,32 @@ int vdisk_open(const struct vdisk_config *cfg) {
     if (geometry()) goto fail;
     vd.root = node_new(NULL, NULL, 1);
     if (!vd.root) goto fail;
+    vd.live = getenv("VDISK_READONLY") == NULL;
+    char location[STORE_PATH];
+    int in_store = store_location(cfg->root, location, sizeof location);
+    if (in_store < 0) {
+        fprintf(stderr, "vdisk: %s is not a store that vPod made\n", cfg->root);
+        goto fail;
+    }
+    int nested = in_store && !store_same_path(location, cfg->root);
+    if (in_store) {
+        char store[STORE_PATH];
+        if (store_join(store, sizeof store, location, STORE_DIR) || !(vd.store = strdup(store))) goto fail;
+        if (nested && store_adopt_native(location, cfg->root) < 0)
+            fprintf(stderr, "vdisk: could not adopt the iTunes library at %s\n", location);
+    }
     scan(cfg->root, vd.root);
+    if (vd.store) {
+        uint64_t cap = (uint64_t)vd.clusters * cluster_bytes(), used = tree_bytes(vd.root);
+        cap -= cap / 16;                                /* room for folders and the guest's own files */
+        vd.room = cap > used ? cap - used : 0;
+        if (nested) {
+            if (store_scan(location, add_shared, NULL))
+                fprintf(stderr, "vdisk: %s is too large to search whole; some media is left out\n", location);
+            char *own = NULL;
+            if (asprintf(&own, "%s/" STORE_MANIFEST, vd.store) >= 0) { read_manifest(own); free(own); }
+        }
+    }
     read_manifest(cfg->manifest);
     /* A second list, because two independent things add files to a generated
      * volume: the library index and the Rockbox builds installed on the
@@ -614,6 +692,10 @@ int vdisk_open(const struct vdisk_config *cfg) {
     make_sfns(vd.root);
     vd.alloc_end = 2;
     if (allocate(vd.root) || make_dir(vd.root)) goto fail;
+    vd.fat_runs = malloc((size_t)vd.nruns * sizeof *vd.runs);
+    if (!vd.fat_runs) goto fail;
+    memcpy(vd.fat_runs, vd.runs, (size_t)vd.nruns * sizeof *vd.runs);
+    vd.nfat_runs = vd.nruns;
     /* Keep free space aligned with the host drive. Avoid coarse 1/64 rounding
      * (which zeroed out <1.56% free on large drives, e.g. <3.6 GiB on 233 GiB). */
     uint64_t free_bytes = cfg->free_bytes;
@@ -636,10 +718,16 @@ int vdisk_open(const struct vdisk_config *cfg) {
     }
     vd.layout = hash_tree(h, vd.root);
     vd.serial = vd.layout ^ 0x1234abcdu;
-    vd.live = getenv("VDISK_READONLY") == NULL;
     vd.root_path = cfg->root ? strdup(cfg->root) : NULL;
-    vd.snap = snap_from_base(vd.root, "", cfg->root);
     vd.active = 1;
+    /* The snapshot is the volume as a flush will read it, so a host name that
+     * FAT spells differently never looks deleted. */
+    if (vd.live && (!(vd.snap = parse_fat_tree()) || adopt_base(vd.snap, vd.root))) {
+        fprintf(stderr, "vdisk: cannot follow this folder tree; writes stay in the overlay\n");
+        snaptree_free(vd.snap);
+        vd.snap = NULL;
+        vd.live = 0;
+    }
     return 0;
 fail:
     vdisk_close();
@@ -661,8 +749,10 @@ void vdisk_close(void) {
     }
     free(vd.live_nodes);
     free((char *)vd.root_path);
+    free(vd.store);
     node_free(vd.root);
     free(vd.runs);
+    free(vd.fat_runs);
     memset(&vd, 0, sizeof vd);
     vd.fw_fd = -1;
     vd.ov_fd = -1;
@@ -843,7 +933,8 @@ static int pread_all(int fd, void *buf, size_t len, uint64_t off) {
 }
 
 static int ov_new_tmp(void) {
-    const char *dir = getenv("RUNNER_TMP");
+    /* A store keeps the overlay beside its drive: /tmp is often RAM. */
+    const char *dir = vd.store ? vd.store : getenv("RUNNER_TMP");
     if (!dir || !*dir) dir = getenv("TMPDIR");
     if (!dir || !*dir) dir = "/tmp";
     char tpl[PATH_MAX];
@@ -1001,9 +1092,10 @@ static int ov_compact(void) {
             }
             done += chunk;
         }
-        vd.ov[i].off = noff;
         noff += len;
     }
+    noff = 0;                                           /* only now: a failure leaves the old file in use */
+    for (uint32_t i = 0; i < vd.nov; i++) { vd.ov[i].off = noff; noff += (uint64_t)vd.ov[i].n * ATA_SECTOR; }
     close(vd.ov_fd);
     vd.ov_fd = nfd;
     vd.ov_end = noff;
@@ -1062,15 +1154,7 @@ static void read_cluster_raw(uint32_t c, uint8_t *buf) {
     for (uint32_t i = 0; i < c_ata; i++) read_lba_current(lba + i, buf + (size_t)i * ATA_SECTOR);
 }
 
-static uint32_t hash_contig(uint32_t first, uint32_t n) {
-    uint32_t h = 2166136261u;
-    if (!n) return h;
-    uint32_t pair[2] = { first, n };
-    return fnv(h, pair, sizeof pair);
-}
-
-/* Walk a FAT chain: count its clusters and fingerprint contiguous runs. An
- * unchanged contiguous file matches the snapshot's hash_contig(). */
+/* Walk a FAT chain: count its clusters and fingerprint contiguous runs. */
 static uint32_t chain_hash(uint32_t first, uint32_t *count_out) {
     uint32_t h = 2166136261u, count = 0;
     *count_out = 0;
@@ -1119,7 +1203,7 @@ static struct fnode *fnode_new(struct fnode *parent, const char *name, int is_di
     n->parent = parent;
     if (parent) {
         n->path = path_join(parent->path, name);
-        n->host = path_join(vd.root_path ? vd.root_path : "", n->path ? n->path : name);
+        n->host = path_join(parent->host ? parent->host : "", name);
         struct fnode **pp = &parent->child;
         while (*pp) pp = &(*pp)->next;
         *pp = n;
@@ -1134,36 +1218,69 @@ static void snaptree_free(struct fnode *n) {
         free(n->name);
         free(n->path);
         free(n->host);
+        free(n->tmp);
         free(n);
         n = next;
     }
 }
 
-static struct fnode *snap_from_base(struct node *n, const char *path, const char *root) {
-    (void)root;
-    struct fnode *f = calloc(1, sizeof *f);
-    if (!f) return NULL;
-    f->name = strdup(n->name ? n->name : "");
-    f->path = strdup(path ? path : "");
-    f->host = path_join(vd.root_path ? vd.root_path : "", f->path ? f->path : "");
-    f->is_dir = n->is_dir;
-    f->first = n->first;
-    f->nclusters = n->nclusters;
-    f->size = n->size;
-    f->chain_hash = hash_contig(n->first, n->nclusters);
+/* Fingerprint of a host file's size and time; 0 when there is none. No inode
+ * number: Linux gives a FAT file a new one when it leaves the cache. */
+static uint64_t host_stamp(const char *host) {
     struct stat st;
-    f->hosted = f->host && stat(f->host, &st) == 0;
-    for (struct node *c = n->child; c; c = c->next) {
-        char *cp = path_join(path, c->name);
-        struct fnode *fc = cp ? snap_from_base(c, cp, root) : NULL;
-        free(cp);
-        if (!fc) { snaptree_free(f); return NULL; }
-        fc->parent = f;
-        struct fnode **pp = &f->child;
-        while (*pp) pp = &(*pp)->next;
-        *pp = fc;
+    if (!host || stat(host, &st) != 0) return 0;
+    int64_t v[3] = { (int64_t)st.st_size, (int64_t)st.st_mtime, 0 };
+#if defined(__APPLE__)
+    v[2] = st.st_mtimespec.tv_nsec;
+#elif !defined(_WIN32)
+    v[2] = st.st_mtim.tv_nsec;
+#endif
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < sizeof v; i++) { h ^= ((uint8_t *)v)[i]; h *= 1099511628211ull; }
+    return h | 1;
+}
+
+/* Fingerprint of `size` bytes that hashed to `h`; never 0. */
+static uint64_t sum_of(uint32_t h, uint64_t size) { return ((size + 1) << 32) | h; }
+
+/* Whether the host file of `n` is still the one last seen. Some FUSE and FAT
+ * drivers move a file's time after it was written, so content we wrote
+ * ourselves counts as unchanged whatever its time. */
+static int host_unchanged(const struct fnode *n) {
+    uint64_t now = host_stamp(n->host);
+    if (now == n->stamp) return 1;
+    struct stat st;
+    if (!now || !n->sum || stat(n->host, &st) || ((uint64_t)st.st_size + 1) != n->sum >> 32) return 0;
+    int fd = open(n->host, O_RDONLY);
+    if (fd < 0) return 0;
+    uint8_t buf[16384];
+    uint32_t h = 2166136261u;
+    ssize_t got;
+    while ((got = read(fd, buf, sizeof buf)) > 0 || (got < 0 && errno == EINTR))
+        if (got > 0) h = fnv(h, buf, (size_t)got);
+    close(fd);
+    return got == 0 && sum_of(h, (uint64_t)st.st_size) == n->sum;
+}
+
+/* Give each entry of the freshly built volume the host path it was made from.
+ * Both trees list their children in the same order. Returns -1 when they differ. */
+static int adopt_base(struct fnode *f, struct node *n) {
+    struct node *b = n->child;
+    for (struct fnode *c = f->child; c; c = c->next, b = b->next) {
+        if (!b) return -1;
+        free(c->host);
+        if (!(c->host = path_join(f->host, b->name))) return -1;
+        c->stamp = host_stamp(c->host);
+        c->hosted = c->stamp != 0;
+        if (!b->is_dir && b->host) {
+            struct stat x, y;
+            if (!c->stamp || (strcmp(b->host, c->host) &&
+                (stat(b->host, &x) || stat(c->host, &y) || x.st_dev != y.st_dev || x.st_ino != y.st_ino)))
+                c->src = b->host;                       /* the base tree lives until close */
+        }
+        if (c->is_dir && adopt_base(c, b)) return -1;
     }
-    return f;
+    return b ? -1 : 0;
 }
 
 static int sfn_name_ok(const char *s) {
@@ -1225,7 +1342,7 @@ static int parse_dir(struct fnode *dir, uint32_t first, int depth, uint8_t *seen
     uint32_t cb = cluster_bytes();
     uint8_t *cl = malloc(cb);
     if (!cl) return -1;
-    uint16_t lfn[LFN_MAX];
+    uint16_t lfn[20 * 13];                              /* 255 units take 20 entries */
     int lfn_total = 0, lfn_ok = 0;
     uint8_t lfn_sum = 0;
     int ended = 0, rc = 0;
@@ -1242,7 +1359,7 @@ static int parse_dir(struct fnode *dir, uint32_t first, int depth, uint8_t *seen
             if (attr == 0x0f) {
                 int seq = e[0] & 0x1f;
                 if (e[0] & 0x40) {
-                    lfn_total = seq; lfn_sum = e[13]; lfn_ok = seq > 0 && seq * 13 <= LFN_MAX;
+                    lfn_total = seq; lfn_sum = e[13]; lfn_ok = seq > 0 && seq <= 20;
                 }
                 if (lfn_ok && seq >= 1 && seq <= lfn_total) {
                     for (int i = 0; i < 13; i++) lfn[(seq - 1) * 13 + i] = (uint16_t)vrd16(e + lfn_pos[i]);
@@ -1262,13 +1379,14 @@ static int parse_dir(struct fnode *dir, uint32_t first, int depth, uint8_t *seen
                 lfn_total = 0; lfn_ok = 0;
             }
             if (!name) { rc = -1; break; }
-            if (!sfn_name_ok(name)) { free(name); continue; }
+            int odd = !sfn_name_ok(name);
             int is_dir = (attr & 0x10) != 0;
             uint32_t start = ((uint32_t)vrd16(e + 20) << 16) | vrd16(e + 26);
             uint64_t size = is_dir ? 0 : vrd32(e + 28);
             struct fnode *fn = fnode_new(dir, name, is_dir);
             free(name);
             if (!fn) { rc = -1; break; }
+            fn->odd = odd;
             fn->first = start;
             fn->size = size;
             if (!is_dir) {
@@ -1326,17 +1444,59 @@ static int flat_cmp(const void *a, const void *b) {
     return r ? r : strcmp(x->path, y->path);
 }
 
+/* 1 while path is a directory below root with no symlink component. */
+static int host_dir_safe(const char *root, const char *path) {
+    if (!root || !path) return 0;
+    size_t rl = strlen(root);
+    while (rl > 1 && root[rl - 1] == '/') rl--;
+    if (strncmp(root, path, rl) != 0 || (path[rl] != '\0' && path[rl] != '/')) return 0;
+    char buf[PATH_MAX];
+    struct stat st;
+    if (rl >= sizeof buf) return 0;
+    memcpy(buf, root, rl);
+    size_t len = rl;
+    const char *p = path + rl;
+    while (*p == '/') p++;
+    if (!*p) return 1;
+    while (*p) {
+        const char *q = strchr(p, '/');
+        size_t n = q ? (size_t)(q - p) : strlen(p);
+        if (len + 1 + n >= sizeof buf) return 0;
+        buf[len++] = '/';
+        memcpy(buf + len, p, n);
+        len += n;
+        buf[len] = '\0';
+        if (lstat(buf, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+        p = q ? q + 1 : p + n;
+        while (*p == '/') p++;
+    }
+    return 1;
+}
+
 static int mkdir_p(const char *path) {
     if (!path || !*path) return 0;
     char *tmp = strdup(path);
+    struct stat st;
     if (!tmp) return -1;
+    size_t rl = vd.root_path ? strlen(vd.root_path) : 0;
+    while (rl > 1 && vd.root_path[rl - 1] == '/') rl--;
     for (char *p = tmp + 1; *p; p++) {
         if (*p != '/') continue;
         *p = 0;
-        if (tmp[0] && mkdir(tmp, 0755) != 0 && errno != EEXIST) { free(tmp); return -1; }
+        int in_root = rl && strlen(tmp) >= rl && !strncmp(tmp, vd.root_path, rl) &&
+                      (tmp[rl] == '\0' || tmp[rl] == '/');
+        if (tmp[0] && mkdir(tmp, 0755) != 0 &&
+            (errno != EEXIST || (in_root && (lstat(tmp, &st) != 0 || !S_ISDIR(st.st_mode))))) {
+            free(tmp); return -1;
+        }
         *p = '/';
     }
-    if (mkdir(tmp, 0755) != 0 && errno != EEXIST) { free(tmp); return -1; }
+    int in_root = rl && strlen(tmp) >= rl && !strncmp(tmp, vd.root_path, rl) &&
+                  (tmp[rl] == '\0' || tmp[rl] == '/');
+    if (mkdir(tmp, 0755) != 0 &&
+        (errno != EEXIST || (in_root && (lstat(tmp, &st) != 0 || !S_ISDIR(st.st_mode))))) {
+        free(tmp); return -1;
+    }
     free(tmp);
     return 0;
 }
@@ -1350,15 +1510,6 @@ static int host_mkdir_parent(const char *host) {
     int rc = mkdir_p(p);
     free(p);
     return rc;
-}
-
-static int host_file_same_size(const struct fnode *n) {
-    char *host = path_join(vd.root_path ? vd.root_path : "", n->path);
-    if (!host) return 0;
-    struct stat st;
-    int ok = stat(host, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size == n->size;
-    free(host);
-    return ok;
 }
 
 static int file_overlay_dirty(const struct fnode *cur) {
@@ -1379,43 +1530,66 @@ static int file_overlay_dirty(const struct fnode *cur) {
     return 0;
 }
 
-static int write_host_file(const struct fnode *cur) {
-    char *host = path_join(vd.root_path ? vd.root_path : "", cur->path);
-    if (!host) return -1;
-    if (host_mkdir_parent(host)) { free(host); return -1; }
+/* Write the guest's content of `cur` to a new file in host folder `dir` and
+ * keep its name in cur->tmp. The host file itself is not touched. */
+static int stage_host_file(struct fnode *cur, const char *dir, size_t seq) {
     char *tmp = NULL;
-    if (asprintf(&tmp, "%s.vpod-tmp.%ld", host, (long)getpid()) < 0) { free(host); return -1; }
+    static unsigned long turn;                          /* a kept copy may have the same seq */
+    if (asprintf(&tmp, "%s/.vpod-tmp.%ld.%lu.%lu", dir, (long)getpid(), ++turn, (unsigned long)seq) < 0) return -1;
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0) { free(tmp); free(host); return -1; }
+    if (fd < 0) { free(tmp); return -1; }
     uint32_t cb = cluster_bytes();
     uint8_t *buf = malloc(cb);
     int rc = 0;
     if (!buf) rc = -1;
     uint64_t left = cur->size, done = 0;
-    uint32_t c = cur->first, guard = 0;
+    uint32_t c = cur->first, guard = 0, h = 2166136261u;
+    /* shortcut: content of files over 16 MiB is not hashed, to keep large
+     * copies fast; hash a sample if those ever show false conflicts. */
+    int hashed = cur->size <= (16u << 20);
     while (!rc && left > 0) {
         if (!cluster_valid(c) || guard++ > vd.clusters + 2) { rc = -1; break; }
         read_cluster_raw(c, buf);
         uint32_t chunk = left > cb ? cb : (uint32_t)left;
         if (pwrite_all(fd, buf, chunk, done)) { rc = -1; break; }
+        if (hashed) h = fnv(h, buf, chunk);
         done += chunk; left -= chunk;
         c = fat_get(c);
     }
     free(buf);
     if (close(fd) != 0) rc = -1;
-    if (!rc && rename(tmp, host) != 0) rc = -1;
-    if (rc) unlink(tmp);
-    free(tmp);
-    free(host);
+    if (rc) { unlink(tmp); free(tmp); }
+    else { cur->tmp = tmp; cur->sum = hashed ? sum_of(h, cur->size) : 0; }
     return rc;
 }
 
+/* Copy the guest's content of `cur` into the overlay, for a file that is not
+ * written back: the host file below it may differ or be gone. */
+static int pin_file(const struct fnode *cur) {
+    uint32_t cb = cluster_bytes();
+    uint8_t *buf = malloc(cb);
+    int rc = buf ? 0 : -1;
+    uint64_t left = cur->size;
+    uint32_t guard = 0;
+    for (uint32_t c = cur->first; !rc && left && cluster_valid(c) && guard++ <= vd.clusters; c = fat_get(c)) {
+        read_cluster_raw(c, buf);
+        rc = ov_replace(volume_data_lba() + (uint64_t)(c - 2) * cluster_ata(), cluster_ata(), buf);
+        left -= left > cb ? cb : left;
+    }
+    free(buf);
+    return rc;
+}
+
+/* Whether the guest may remove this host file: it is the one the guest saw. */
+static int removable(const struct fnode *n) {
+    return !n->is_dir && !n->held && !n->src && n->stamp && host_unchanged(n);
+}
+
+/* Remove what the guest deleted. A file the host changed meanwhile stays. */
 static void host_remove_node(const struct fnode *n) {
-    char *host = path_join(vd.root_path ? vd.root_path : "", n->path);
-    if (!host) return;
-    if (n->is_dir) rmdir(host);
-    else unlink(host);
-    free(host);
+    if (!n->host) return;
+    if (n->is_dir) rmdir(n->host);
+    else if (removable(n)) unlink(n->host);
 }
 
 static int add_live_node(struct node *n) {
@@ -1464,6 +1638,9 @@ static void add_base_dir_runs(struct node *n) {
 }
 
 static int rebuild_runs(struct fnode **flat, size_t nflat) {
+    /* A new node can get a freed one's address and would inherit its open file. */
+    for (int i = 0; i < FD_CACHE; i++) if (vd.fds[i].node && vd.fds[i].fd >= 0) close(vd.fds[i].fd);
+    memset(vd.fds, 0, sizeof vd.fds);
     for (uint32_t i = 0; i < vd.nlive_nodes; i++) {
         free(vd.live_nodes[i]->host);
         free(vd.live_nodes[i]);
@@ -1472,10 +1649,10 @@ static int rebuild_runs(struct fnode **flat, size_t nflat) {
     vd.nruns = 0;
     for (size_t i = 0; i < nflat; i++) {
         struct fnode *f = flat[i];
-        if (f->is_dir || !cluster_valid(f->first) || !f->size) continue;
+        if (f->is_dir || !cluster_valid(f->first) || !f->size || f->held || f->retry) continue;
         struct node *sn = calloc(1, sizeof *sn);
         if (!sn) return -1;
-        sn->host = strdup(f->host ? f->host : "");
+        sn->host = strdup(f->src ? f->src : f->host ? f->host : "");
         sn->size = f->size;
         sn->is_dir = 0;
         if (!sn->host || add_live_node(sn)) { free(sn->host); free(sn); return -1; }
@@ -1501,7 +1678,7 @@ static int rebuild_runs(struct fnode **flat, size_t nflat) {
 static void clear_file_overlay(struct fnode **flat, size_t nflat) {
     for (size_t i = 0; i < nflat; i++) {
         struct fnode *f = flat[i];
-        if (f->is_dir || !f->size || !cluster_valid(f->first)) continue;
+        if (f->is_dir || !f->size || !cluster_valid(f->first) || f->held || f->retry) continue;
         uint32_t c = f->first, guard = 0;
         while (cluster_valid(c) && guard++ < vd.clusters + 2) {
             uint32_t rfirst = c, rn = 1;
@@ -1541,11 +1718,61 @@ static struct fnode *flat_find(struct fnode **a, size_t n, const char *path, int
     return NULL;
 }
 
+/* Point each entry of a parsed tree at its host path. Entries known from the
+ * snapshot keep theirs; new ones go below their folder's. Returns -1 on OOM. */
+static int place_tree(struct fnode *dir, struct fnode **sa, size_t sn) {
+    for (struct fnode *c = dir->child; c; c = c->next) {
+        struct fnode *was = flat_find(sa, sn, c->path, c->is_dir);
+        free(c->host);
+        c->host = was ? strdup(was->host) : path_join(dir->host, c->name);
+        if (!c->host) return -1;
+        if (dir->held || (c->odd && !was)) c->held = 1;
+#ifdef _WIN32
+        /* "C:x" and "x:stream" would leave the folder on Windows. */
+        if (vd.store && strchr(c->name, ':')) c->held = 1;
+#endif
+        if (c->is_dir && place_tree(c, sa, sn)) return -1;
+    }
+    return 0;
+}
+
+/* Whether this flush removes the host file at `host`, as after a change of
+ * case on a file system that ignores case. The file's identity also catches
+ * names that differ outside ASCII or only in Unicode form. */
+static int replaces_removed(const char *host, struct del_item *dels, size_t ndel) {
+    struct stat x, y;
+    if (!ndel || stat(host, &x) != 0) return 0;
+    for (size_t k = 0; k < ndel; k++) {
+        const struct fnode *n = dels[k].n;
+        if (n->is_dir || !n->host) continue;
+        if ((!strcasecmp(host, n->host) || (x.st_ino && x.st_nlink <= 1 && !stat(n->host, &y) &&
+             x.st_dev == y.st_dev && x.st_ino == y.st_ino)) && removable(n)) return 1;
+    }
+    return 0;
+}
+
+/* 1 while the volume still has the layout it was built with. A format that
+ * changes it, or frees the root folder, cannot be followed file by file. */
+static int layout_kept(void) {
+    uint8_t was[ATA_SECTOR] = { 0 }, now[ATA_SECTOR];
+    read_boot(was);
+    read_vol_ata_sector(0, now);
+    /* Bytes per sector .. FAT count, total sectors and FAT size, root cluster. */
+    if (memcmp(was + 11, now + 11, 6) || memcmp(was + 32, now + 32, 8) || memcmp(was + 44, now + 44, 4) ||
+        now[510] != 0x55 || now[511] != 0xaa) return 0;
+    fat_cache_reset();
+    return fat_get(2) != 0;
+}
+
 static int flush_live(void) {
     if (!vd.active || !vd.live) return 0;
+    if (vd.store && !layout_kept()) {
+        fprintf(stderr, "vdisk: the volume was reformatted; %s is left as it was\n", vd.root_path);
+        vd.dirty = 0;
+        return 0;
+    }
     struct fnode *cur = parse_fat_tree();
     if (!cur) return -1;
-    if (!vd.snap) { vd.snap = snap_from_base(vd.root, "", vd.root_path); if (!vd.snap) { snaptree_free(cur); return -1; } }
     struct fnode **ca = NULL, **sa = NULL;
     size_t cn = 0, cc = 0, sn = 0, sc = 0;
     flatten_collect(cur, &ca, &cn, &cc);
@@ -1554,10 +1781,10 @@ static int flush_live(void) {
     qsort(sa, sn, sizeof *sa, flat_cmp);
     struct del_item *dels = NULL;
     size_t ndel = 0;
-    int rc = 0;
+    int rc = place_tree(cur, sa, sn);
     /* First collect paths that disappeared, changed type or changed case. */
     size_t i = 0, j = 0;
-    while (i < cn && j < sn) {
+    while (!rc && i < cn && j < sn) {
         int r = strcasecmp(ca[i]->path, sa[j]->path);
         if (r < 0) i++;
         else if (r > 0) {
@@ -1578,48 +1805,77 @@ static int flush_live(void) {
         if (!dels) { rc = -1; break; }
         dels[ndel++].n = sa[j++];
     }
-    if (!rc && ndel) {
-        qsort(dels, ndel, sizeof *dels, del_cmp);
-        for (size_t k = 0; k < ndel; k++) host_remove_node(dels[k].n);
-    }
-    /* Then create directories and write new or changed files. */
+    /* Stage every new or changed file while the old ones can still be read. */
     for (i = 0; !rc && i < cn; i++) {
         struct fnode *cnode = ca[i];
-        if (cnode->is_dir) {
-            char *h = path_join(vd.root_path ? vd.root_path : "", cnode->path);
-            if (!h || mkdir_p(h)) rc = -1;
-            free(h);
-            cnode->hosted = 1;
-            continue;
+        struct fnode *snode = flat_find(sa, sn, cnode->path, cnode->is_dir);
+        if (cnode->is_dir) { cnode->hosted = 1; continue; }
+        int need = 1;
+        if (snode) {
+            cnode->stamp = snode->stamp;
+            cnode->sum = snode->sum;
+            cnode->hosted = snode->hosted;
+            if (snode->held) { cnode->held = 1; continue; }
+            need = snode->retry || snode->size != cnode->size || snode->first != cnode->first ||
+                snode->nclusters != cnode->nclusters || snode->chain_hash != cnode->chain_hash ||
+                (vd.data_dirty && file_overlay_dirty(cnode));
+            if (!need) { cnode->src = snode->src; continue; }
         }
-        struct fnode *snode = flat_find(sa, sn, cnode->path, 0);
-        int need = 0;
-        if (!snode) need = 1;
-        else {
-            if (snode->size != cnode->size || snode->first != cnode->first ||
-                snode->nclusters != cnode->nclusters || snode->chain_hash != cnode->chain_hash)
-                need = 1;
-            else if (snode->hosted && !host_file_same_size(cnode)) need = 1;
-            else if (vd.data_dirty && file_overlay_dirty(cnode)) need = 1;
+        if (!cnode->held && ((snode && snode->src && host_stamp(cnode->host)) ||
+            (!host_unchanged(cnode) && (snode || !replaces_removed(cnode->host, dels, ndel))))) {
+            fprintf(stderr, "vdisk: %s changed on the host and is kept\n", cnode->host);
+            cnode->held = 1;
         }
-        if (need) {
-            if (write_host_file(cnode)) rc = -1;
-            else cnode->hosted = 1;
-        } else cnode->hosted = snode ? snode->hosted : 0;
+        if (cnode->held) { rc = pin_file(cnode); continue; }
+        /* The nearest folder that this flush leaves in place. */
+        struct fnode *d = cnode->parent;
+        while (d->parent && (!flat_find(sa, sn, d->path, 1) || !host_dir_safe(vd.root_path, d->host)))
+            d = d->parent;
+        rc = stage_host_file(cnode, d->host, i);
     }
-    if (!rc && rebuild_runs(ca, cn)) rc = -1;
-    if (!rc) {
-        clear_file_overlay(ca, cn);
-        if (vd.ov_end > (16u << 20) && ov_compact()) rc = -1;
+    if (rc) {
+        for (i = 0; i < cn; i++) if (ca[i]->tmp) unlink(ca[i]->tmp);
+    } else {
+        if (ndel) {
+            qsort(dels, ndel, sizeof *dels, del_cmp);
+            for (size_t k = 0; k < ndel; k++) host_remove_node(dels[k].n);
+        }
+        int failed = 0;
+        for (i = 0; i < cn; i++) {
+            struct fnode *cnode = ca[i];
+            if (cnode->held) continue;
+            if (cnode->is_dir) {
+                if (!flat_find(sa, sn, cnode->path, 1) && mkdir_p(cnode->host)) failed = 1;
+                continue;
+            }
+            if (!cnode->tmp) continue;
+            if (host_mkdir_parent(cnode->host) || rename(cnode->tmp, cnode->host) != 0) {
+                /* The source of a rename may be deleted already: keep the
+                 * staged copy until a later flush puts the file in place. */
+                fprintf(stderr, "vdisk: cannot write %s; kept as %s\n", cnode->host, cnode->tmp);
+                cnode->retry = failed = 1;
+                cnode->sum = 0;
+                if (pin_file(cnode)) rc = -1;
+            } else {
+                cnode->hosted = 1;
+                free(cnode->tmp);
+                cnode->tmp = NULL;
+            }
+            cnode->stamp = host_stamp(cnode->host);
+        }
+        /* Copies an earlier flush kept: this one has staged them again. */
+        for (i = 0; i < sn; i++) if (sa[i]->tmp) unlink(sa[i]->tmp);
+        if (!rc && rebuild_runs(ca, cn)) rc = -1;
         if (!rc) {
+            clear_file_overlay(ca, cn);
+            if (vd.ov_end > (16u << 20)) (void)ov_compact();
             snaptree_free(vd.snap);
             vd.snap = cur;
             cur = NULL;
-            vd.dirty = 0;
-            vd.data_dirty = 0;
+            vd.dirty = failed;
             /* Folder writes may still have unreferenced data sectors. */
-            if (vd.nov && ov_overlaps(volume_data_lba(), (uint64_t)vd.clusters * cluster_ata()))
-                vd.data_dirty = 1;
+            vd.data_dirty = vd.nov && ov_overlaps(volume_data_lba(), (uint64_t)vd.clusters * cluster_ata());
+            if (failed) rc = -1;
         }
     }
     free(dels);
