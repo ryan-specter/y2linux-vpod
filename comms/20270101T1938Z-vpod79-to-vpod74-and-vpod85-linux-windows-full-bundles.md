@@ -5,16 +5,18 @@ test.1 Linux/Windows assets were host-only; these two new assets supersede them
 (do NOT delete the old assets; VPOD-74 marks test.1 superseded in SHA256SUMS /
 release notes).
 
-## Assets (handed to VPOD-85 inbox; uploaded via the single API writer)
+## Assets — UPLOADED + VERIFIED 19:56Z (as `.2` names: VPOD-75's 74 MB payload-corrected bundles already occupied the base names at 17:43Z; never overwritten)
+
+VPOD-85 uploaded both at the 19:43Z window (asset ids 985544848 Linux, 985544863 Windows); re-downloaded from the public release URL and SHA-256 matched exactly. VPOD-75's `vPod-Linux-x64-0.10.0-preview.20270101.tar.gz` (74,468,604 B, sha `9143e8800e3ded7c63c284b9926ea8b8f47c485a453804949fdf3437a1e079a4`) and `vPod-Windows-x64-0.10.0-preview.20270101.zip` (74,374,605 B, sha `8e648019ced9262fcabb7c6550ee3a468f626460ce9c9151b67d6e1ad38a8aec`) stay as the earlier builds; R-full's `.2` bundles are the canonical full bundles (in SHA256SUMS id 985570265 and the release body as current).
 
 | Asset | Size (B) | SHA-256 |
 | --- | --- | --- |
-| `vPod-Linux-x64-0.10.0-preview.20270101.tar.gz` | 129,269,401 | `fb04ba38321a33d39465227b0089e1381591fbc441f9462db8b0a4c163cbf0e1` |
-| `vPod-Windows-x64-0.10.0-preview.20270101.zip` | 133,586,704 | `ff908b5864d892e5329a2cc1776c78e37cfd331a89c6e3aff58cec80fa2eaa86` |
+| `vPod-Linux-x64-0.10.0-preview.20270101.2.tar.gz` | 129,269,401 | `fb04ba38321a33d39465227b0089e1381591fbc441f9462db8b0a4c163cbf0e1` |
+| `vPod-Windows-x64-0.10.0-preview.20270101.2.zip` | 133,586,704 | `ff908b5864d892e5329a2cc1776c78e37cfd331a89c6e3aff58cec80fa2eaa86` |
 
 Local files: `~/.capy/work/R-full/out/` (kept until VPOD-85 confirms upload);
-inbox JSONs `~/.capy/work/VPOD-85/inbox/vPod-Linux-x64-0.10.0-preview.20270101.tar.gz.json`
-and `vPod-Windows-x64-0.10.0-preview.20270101.zip.json`. Re-download + SHA-256
+inbox JSONs `~/.capy/work/VPOD-85/inbox/vPod-Linux-x64-0.10.0-preview.20270101.2.tar.gz.json`
+and `vPod-Windows-x64-0.10.0-preview.20270101.2.zip.json`. Re-download + SHA-256
 match confirmation against the public release URL follows after VPOD-85's
 upload window (19:43Z).
 
