@@ -296,4 +296,16 @@ echo "12. Checking the toolbar firmware-name drag handle (click vs drag)..."
 echo "13. Checking drive-loss fail-soft: vanish watcher, clean stop, re-onboarding..."
 "$here/test-drive-recovery.sh"
 
+echo "14. Checking Get More catalog states and Games > Install from File (zip/.ipg)..."
+"$here/test-get-more.sh"
+
+echo "15. Checking media integration: guest volume mapping, media-key routing, Now Playing metadata..."
+"$here/test-media.sh"
+
+echo "16. Checking calendar .ics import/sync into the drive Calendars folder..."
+"$here/test-calendar.sh"
+
+echo "17. Checking the vPod Play main window catalogue join and install phases..."
+"$here/test-play-catalog.sh"
+
 echo "test-macos-host: PASS"

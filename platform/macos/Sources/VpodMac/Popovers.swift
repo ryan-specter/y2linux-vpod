@@ -83,8 +83,10 @@ final class SystemPopoverController: NSViewController {
             stack.widthAnchor.constraint(equalToConstant: 310),
         ])
 
+        // Store builds boot Rockbox; the RepriseOS guest is listed only after
+        // the user imported their own reprise.bin.
         let systems: [GuestSystem] = isStoreBuild
-            ? [.rockbox, .podbox, .rockpod]
+            ? ([.rockbox, .podbox, .rockpod] + (bridge.hasUserRepriseFirmware ? [.reprise] : []))
             : [.reprise, .rockbox, .podbox, .rockpod]
 
         stack.addArrangedSubview(makeSectionHeader(isStoreBuild ? "Rockbox System" : "Guest Firmware"))
@@ -1007,7 +1009,8 @@ final class SettingsPopoverController: NSViewController {
         let devRow = NSStackView()
         devRow.orientation = .horizontal
         devRow.spacing = 8
-        let fwZipBtn = NSButton(title: "Install Firmware Zip…", target: self, action: #selector(installFirmwareZip))
+        let fwZipBtn = NSButton(title: isStoreBuild ? "Import RepriseOS Firmware…" : "Install Firmware Zip…",
+                                target: self, action: #selector(installFirmwareZip))
         fwZipBtn.bezelStyle = .rounded
         fwZipBtn.controlSize = .small
         let gamesZipBtn = NSButton(title: "Reprise Games…", target: self, action: #selector(installGamesZip))
@@ -1019,7 +1022,7 @@ final class SettingsPopoverController: NSViewController {
 
         devStatusLabel = makeCaption(
             isStoreBuild
-                ? "Store flavour · Supply your own decrypted OSOS 2.0.5 or Rockbox zip."
+                ? "RepriseOS needs your own reprise.bin. Rockbox joins from its zip."
                 : "Detects decrypted OSOS 2.0.5, Rockbox forks, or game bundles."
         )
         devStatusLabel.widthAnchor.constraint(equalToConstant: 278).isActive = true
@@ -1071,15 +1074,18 @@ final class SettingsPopoverController: NSViewController {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.zip]
-        panel.prompt = "Install Firmware"
+        var types: [UTType] = [.zip]
+        if let bin = UTType(filenameExtension: "bin") { types.append(bin) }
+        panel.allowedContentTypes = types
+        panel.prompt = isStoreBuild ? "Import" : "Install Firmware"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         devStatusLabel.stringValue = "Inspecting \(url.lastPathComponent)…"
         let wasRunning = bridge.isRunning
         bridge.stop()
-        bridge.runDriveCtl(["install-zip", url.path, bridge.diskPath]) { [weak self] res in
+        bridge.runDriveCtl(["install-firmware", url.path, bridge.diskPath]) { [weak self] res in
             guard let self else { return }
             self.devStatusLabel.stringValue = res.ok ? res.message : "Failed: \(res.message)"
+            self.bridge.onStateChanged?()
             if wasRunning { self.bridge.start() }
         }
     }

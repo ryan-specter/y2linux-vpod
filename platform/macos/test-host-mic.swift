@@ -60,23 +60,32 @@ let seconds = args.count > 2 ? (Double(args[2]) ?? 2.0) : 2.0
 if mode == "writer" {
     // test-mic-path.c is the runner side here: it owns the FIFO and its read
     // end. Feed the 440 Hz tone through HostMicrophone at the microphone's
-    // real rate (1024 frames at 48 kHz is 21.3 ms), as the tap would.
+    // real rate (the tap's buffer size: 1024 frames by default, or 4800 frames
+    // every 100 ms as AVAudioEngine delivers on this Mac). The phase runs
+    // across buffers (a restart at every buffer is a click and a pitch error)
+    // and the pace is deadline-based so a late wake-up catches up instead of
+    // stretching the stream, as the hardware tap does.
+    let tapFrames = args.count > 3 ? (Int(args[3]) ?? 1024) : 1024
     let mic = HostMicrophone(fifoPath: fifo, checkUsageDescription: false)
     guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 1, interleaved: false),
-          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024) else {
+          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(tapFrames)) else {
         fail("cannot build the synthetic buffer")
     }
     guard mic.configureConverter(from: format) else { fail("cannot build the 48 kHz -> 44.1 kHz converter") }
-    buffer.frameLength = 1024
+    mic.startWriter()
+    buffer.frameLength = AVAudioFrameCount(tapFrames)
     let samples = buffer.floatChannelData![0]
-    for i in 0..<1024 {
-        samples[i] = 0.5 * sinf(2.0 * .pi * 440.0 * Float(i) / 48000.0)
-    }
-    let buffers = max(1, Int(seconds * 48000.0 / 1024.0))
-    let period = useconds_t(1024.0 / 48000.0 * 1_000_000.0)
-    for _ in 0..<buffers {
+    let buffers = max(1, Int(seconds * 48000.0 / Double(tapFrames)))
+    let start = Date()
+    for b in 0..<buffers {
+        for i in 0..<tapFrames {
+            let n = Double(b * tapFrames + i)
+            samples[i] = 0.5 * sinf(2.0 * .pi * 440.0 * Float(n) / 48000.0)
+        }
+        let target = start.addingTimeInterval(Double(b) * Double(tapFrames) / 48000.0)
+        let wait = target.timeIntervalSinceNow
+        if wait > 0 { usleep(useconds_t(wait * 1_000_000.0)) }
         mic.process(buffer)
-        usleep(period)
     }
     print("writer: fed \(buffers) buffers, bytes written \(mic.bytesWritten)")
     exit(mic.bytesWritten > 0 ? 0 : 1)

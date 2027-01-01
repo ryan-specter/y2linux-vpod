@@ -62,6 +62,15 @@ final class HostMicrophone {
     private let pendingLimit = 1 << 16
     /// Bytes handed to the FIFO since start (self-test and status telemetry).
     private(set) var bytesWritten: UInt64 = 0
+    /// The tap delivers ~100 ms buffers (4800 frames at 48 kHz = 17640 bytes
+    /// after conversion), but a macOS FIFO holds only 8 KiB. Writing only
+    /// from the tap callback therefore pushed 8 KiB per 100 ms into the pipe
+    /// while the guest's capture DMA consumes 17640 bytes per 100 ms: the
+    /// pipe ran dry, the runner repeated its last frame and recordings came
+    /// out stretched and glitchy. This thread keeps the pipe fed as soon as
+    /// the runner drains it, so the tap's cadence no longer limits capture.
+    private var writerThread: Thread?
+    private var writerRunning = false
 
     /// Create a capture into `fifoPath` (the runner's PODIUM_MIC_CAPTURE).
     init(fifoPath: String, checkUsageDescription: Bool = true) {
@@ -113,6 +122,8 @@ final class HostMicrophone {
         converter = nil
         targetFormat = nil
         lock.lock()
+        writerRunning = false
+        writerThread = nil
         if fifoFd >= 0 {
             close(fifoFd)
             fifoFd = -1
@@ -159,6 +170,47 @@ final class HostMicrophone {
             return
         }
         setState(.running)
+        startWriter()
+    }
+
+    /// Run the FIFO writer thread that drains `pending` as the runner reads.
+    /// Internal so the self-test harness can exercise the same path as
+    /// `beginCapture()` without an input device.
+    func startWriter() {
+        lock.lock()
+        if !writerRunning {
+            writerRunning = true
+            let thread = Thread { [weak self] in self?.writerLoop() }
+            thread.name = "HostMicrophoneWriter"
+            thread.qualityOfService = .userInteractive
+            writerThread = thread
+            thread.start()
+        }
+        lock.unlock()
+    }
+
+    /// Drain `pending` into the FIFO, waiting for the pipe to have room
+    /// between writes. Exits when `stop()` clears `writerRunning`.
+    private func writerLoop() {
+        while true {
+            lock.lock()
+            let running = writerRunning
+            if !running {
+                lock.unlock()
+                return
+            }
+            let hasPending = !pending.isEmpty
+            if hasPending { drainPending() }
+            let fd = fifoFd
+            let left = !pending.isEmpty
+            lock.unlock()
+            if fd >= 0 && left {
+                var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                _ = poll(&pfd, 1, 20)
+            } else {
+                usleep(hasPending ? 1_000 : 5_000)
+            }
+        }
     }
 
     /// Build the converter from an input format to the guest's capture format

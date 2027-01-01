@@ -58,6 +58,16 @@ final class FakeMouseMove: NSEvent {
     override var deltaY: CGFloat { dy }
 }
 
+/// A trackpad (precise) scroll event with a chosen vertical delta.
+final class FakeScroll: NSEvent {
+    let dy: CGFloat
+    init(dy: CGFloat) { self.dy = dy; super.init() }
+    required init?(coder: NSCoder) { fatalError() }
+    override var scrollingDeltaY: CGFloat { dy }
+    override var scrollingDeltaX: CGFloat { 0 }
+    override var hasPreciseScrollingDeltas: Bool { true }
+}
+
 var failures = 0
 func check(_ cond: Bool, _ what: String) {
     if cond { print("ok   \(what)") } else { print("FAIL \(what)"); failures += 1 }
@@ -544,6 +554,225 @@ check(view.captureMode == nil && !view.reservedCaptureActive && fakeTap.stopped,
 view.makeReservation = nil
 view.reserveTrackpadEnabled = false
 view.hostHasMouse = true
+
+// 10. Guest-piezo haptics, piezo-off gating, multi-button chords, latched
+// ring continuity, press-only highlights and the rectangular Select zone.
+view.hostHasMouse = true
+view.trackpadWheelMode = true
+var acts: [TapticActuation] = []
+var fallbacks: [NSHapticFeedbackManager.FeedbackPattern] = []
+bridge.taptic.actuationSink = { acts.append($0) }
+bridge.taptic.fallbackSink = { fallbacks.append($0) }
+bridge.onPiezoClickerChanged = { view.piezoClickerChanged($0) }
+check(bridge.piezoClickerOn, "piezo: clicker starts on")
+
+// 10a. Haptics come only from guest piezo events, never from a host press.
+view.touchesBegan(with: touches([(100, top, .began)]))
+expect("@00", "piezo: ring touch-down")
+view.mouseDown(with: click(.leftMouseDown))
+expect("M", "piezo: press sends Menu down")
+check(acts.isEmpty && fallbacks.isEmpty, "piezo: a press alone fires no trackpad haptic")
+bridge.applyPiezoClick(hz: 0, durMs: 0, now: 10.0)
+check(acts == [TapticActuation(hz: 1250, durationMs: 6, level: 0.8)],
+      "piezo: guest press pulse plays one 1250 Hz click tone")
+bridge.applyPiezoClick(hz: 880, durMs: 0, now: 10.010)
+check(acts.count == 1, "piezo: pulses within 20 ms merge into one")
+bridge.applyPiezoClick(hz: 880, durMs: 0, now: 10.05)
+check(acts.count == 2 && acts[1].hz == 880, "piezo: a later pulse keeps its own pitch")
+bridge.applyPiezoClick(hz: 0, durMs: 0, now: 10.3)
+check(acts.count == 3, "piezo: the guest release pulse is its own actuation")
+view.mouseUp(with: click(.leftMouseUp))
+expect("m", "piezo: release")
+check(acts.count == 3 && fallbacks.isEmpty, "piezo: no host haptic on press or release")
+view.touchesEnded(with: touches([(100, top, .ended)]))
+expect("&", "piezo: lift")
+check(acts.count == 3, "piezo: lift fires no host haptic")
+check(TapticClicker.actuation(hz: 50, durMs: 0).hz == 80, "tone: low pitch clamps to 80 Hz")
+check(TapticClicker.actuation(hz: 9000, durMs: 0).hz == 4000, "tone: high pitch clamps to 4 kHz")
+check(TapticClicker.actuation(hz: 1250, durMs: 500).durationMs == 150, "tone: long tone caps at 150 ms")
+check(TapticClicker.actuation(hz: 1250, durMs: 80).level == 0.5
+      && TapticClicker.actuation(hz: 1250, durMs: 80).durationMs == 80, "tone: 80 ms alert tone shape")
+check(TapticClicker.pattern(hz: 0, durMs: 0) == .alignment
+      && TapticClicker.pattern(hz: 300, durMs: 0) == .generic
+      && TapticClicker.pattern(hz: 1250, durMs: 80) == .levelChange
+      && TapticClicker.pattern(hz: 0, durMs: 80) == .alignment, "fallback: piezo pitch/length mapping")
+
+// 10b. Guest Clicker off: no trackpad capacitive input, buttons still work.
+bridge.applyClickerState(false)
+check(!bridge.piezoClickerOn, "clicker off: bridge follows FRAMEOUT_EVENT_CLICKER")
+view.touchesBegan(with: touches([(101, top, .began)]))
+check(takeAll().isEmpty, "clicker off: ring touch-down emits no wheel input")
+view.touchesMoved(with: touches([(101, NSPoint(x: 0.55, y: 0.8), .moved)]))
+check(takeAll().isEmpty, "clicker off: circling emits no wheel input")
+view.mouseDown(with: click(.leftMouseDown))
+expect("M", "clicker off: button press still works")
+spin(0.15)
+view.mouseUp(with: click(.leftMouseUp))
+expect("m", "clicker off: button release still works")
+view.touchesEnded(with: touches([(101, top, .ended)]))
+check(takeAll().isEmpty, "clicker off: lifting emits no ring lift")
+view.scrollWheel(with: FakeScroll(dy: -30))
+check(takeAll().isEmpty, "clicker off: precise trackpad scroll emits no wheel input")
+
+// Turning the clicker off mid-scroll lifts the ring; the finger stays
+// latched and scrolling resumes on the next move once it is back on.
+view.touchesBegan(with: touches([(102, top, .began)]))
+check(takeAll().isEmpty, "clicker off: a fresh ring finger stays silent")
+view.touchesEnded(with: touches([(102, top, .ended)]))
+view.touchesBegan(with: touches([(105, top, .began)]))
+check(takeAll().isEmpty, "clicker off mid-ring: still silent")
+bridge.applyClickerState(true)
+check(bridge.piezoClickerOn, "clicker on: state restored")
+view.touchesMoved(with: touches([(105, NSPoint(x: 0.55, y: 0.8), .moved)]))
+let resumed = takeAll()
+check(resumed.hasPrefix("@") && !resumed.contains("&"),
+      "clicker back on: the latched finger re-anchors the ring on its next move")
+view.touchesEnded(with: touches([(105, top, .ended)]))
+expect("&", "clicker on: lift ends the ring")
+view.scrollWheel(with: FakeScroll(dy: -30))
+let scrolled = takeAll()
+check(scrolled.contains("e"), "clicker on: precise trackpad scroll drives the wheel")
+
+// 10c. Latched ring across the Select zone + a second finger clicking Select.
+let inSelect60 = NSPoint(x: 0.5 + 10.9375 / 320, y: 0.5 + 18.945 / 200)
+let inSelect30 = NSPoint(x: 0.5 + 18.945 / 320, y: 0.5 + 10.9375 / 200)
+view.touchesBegan(with: touches([(103, top, .began)]))
+expect("@00", "latch: ring touch-down")
+view.touchesMoved(with: touches([(103, inSelect60, .moved)]))
+let intoSelect = takeAll()
+check(!intoSelect.contains("&") && intoSelect.filter { $0 == "@" }.count >= 7,
+      "latch: the ring keeps scrolling into the Select zone")
+view.touchesBegan(with: touches([(103, inSelect60, .stationary), (104, center, .began)]))
+check(takeAll().isEmpty, "second finger: touch-down alone presses nothing")
+view.mouseDown(with: click(.leftMouseDown))
+expect("C", "second finger: clicking Select while the ring finger circles presses Select only")
+view.touchesMoved(with: touches([(103, inSelect30, .moved), (104, center, .stationary)]))
+let whileHeld = takeAll()
+check(whileHeld.filter { $0 == "@" }.count >= 7 && !whileHeld.contains("&"),
+      "second finger: the ring keeps scrolling while Select is held")
+var nonWheel = whileHeld
+while let r = nonWheel.range(of: "@") {
+    let end = nonWheel.index(r.lowerBound, offsetBy: 3, limitedBy: nonWheel.endIndex) ?? nonWheel.endIndex
+    nonWheel.removeSubrange(r.lowerBound..<end)
+}
+check(nonWheel.isEmpty, "second finger: only wheel positions are sent while Select is held")
+spin(0.25)
+view.mouseUp(with: click(.leftMouseUp))
+expect("c", "second finger: Select releases")
+view.touchesEnded(with: touches([(103, inSelect30, .stationary), (104, center, .ended)]))
+check(takeAll().isEmpty, "second finger: lifting it leaves the ring finger circling")
+view.touchesMoved(with: touches([(103, right, .moved)]))
+let afterSecond = takeAll()
+check(afterSecond.filter { $0 == "@" }.count >= 7 && !afterSecond.contains("&"),
+      "latch: the ring finger keeps circling after the second finger lifted")
+view.touchesEnded(with: touches([(103, right, .ended)]))
+expect("&", "latch: lifting the ring finger ends the ring")
+
+// 10d. Multi-button chords: extra fingers added while a click is held and
+// independent per-button release, then roll-to-press across sectors.
+let actsBeforeChords = acts.count
+view.touchesBegan(with: touches([(110, center, .began)]))
+check(takeAll().isEmpty, "chord: a finger on Select alone starts no ring")
+view.mouseDown(with: click(.leftMouseDown))
+expect("C", "chord: click presses Select")
+view.touchesBegan(with: touches([(110, center, .stationary), (111, top, .began)]))
+expect("M", "chord: an extra finger landing while held adds Menu")
+view.touchesBegan(with: touches([(110, center, .stationary), (111, top, .stationary), (112, right, .began)]))
+expect("F", "chord: a third finger adds Next")
+spin(0.25)
+view.touchesEnded(with: touches([(110, center, .stationary), (111, top, .ended), (112, right, .stationary)]))
+expect("m", "chord: lifting the Menu finger releases Menu only")
+view.mouseUp(with: click(.leftMouseUp))
+expect("cf", "chord: click release releases the remaining buttons in order")
+view.touchesEnded(with: touches([(110, center, .ended), (112, right, .ended)]))
+check(takeAll().isEmpty, "chord: lifting the remaining fingers sends nothing extra")
+check(acts.count == actsBeforeChords && fallbacks.isEmpty,
+      "chord: no host haptic on any press or release edge")
+
+view.touchesBegan(with: touches([(120, bottom, .began), (121, top, .began)]))
+check(takeAll().isEmpty, "roll: two fingers landing on buttons start no ring")
+view.mouseDown(with: click(.leftMouseDown))
+expect("MP", "roll: two fingers press Menu and Play/Pause together")
+spin(0.25)
+view.touchesMoved(with: touches([(120, bottom, .stationary), (121, right, .moved)]))
+expect("mF", "roll: rolling the pressed finger to Next releases Menu and presses Next")
+spin(0.25)
+view.touchesMoved(with: touches([(120, bottom, .stationary), (121, left, .moved)]))
+expect("fB", "roll: rolling on to Previous releases Next and presses Previous")
+spin(0.25)
+view.mouseUp(with: click(.leftMouseUp))
+expect("pb", "roll: click release lets go of the remaining buttons in order")
+view.touchesEnded(with: touches([(120, bottom, .ended), (121, left, .ended)]))
+check(takeAll().isEmpty, "roll: lift sends nothing extra")
+
+// 10e. Press-only highlights: a finger resting or circling highlights nothing.
+view.touchesBegan(with: touches([(130, top, .began)]))
+expect("@00", "highlight: ring touch-down")
+check(view.highlightedSector == 0 && !view.centerPressed,
+      "highlight: a finger resting on Menu highlights nothing")
+view.mouseDown(with: click(.leftMouseDown))
+expect("M", "highlight: press sends Menu")
+check(view.highlightedSector == 1 && !view.centerPressed,
+      "highlight: Menu highlights on press only")
+spin(0.15)
+view.mouseUp(with: click(.leftMouseUp))
+expect("m", "highlight: release")
+check(view.highlightedSector == 0 && !view.centerPressed,
+      "highlight: the highlight clears on release")
+view.touchesEnded(with: touches([(130, top, .ended)]))
+expect("&", "highlight: lift")
+
+// 10f. Rectangular Select hit zone on the trackpad mapping (+4.8% area over
+// the drawn 40 pt circle; the drawn shape stays circular).
+func pad(_ dx: CGFloat, _ dy: CGFloat) -> NSPoint {
+    NSPoint(x: 0.5 + dx * 7 / (320 * 8), y: 0.5 + dy * 7 / (200 * 8))
+}
+let selBottomIn = pad(0, -41.5), selBottomOut = pad(0, -43.5)
+view.touchesBegan(with: touches([(140, selBottomIn, .began)]))
+check(takeAll().isEmpty, "select zone: 1 pt inside the bottom edge is the center button")
+view.mouseDown(with: click(.leftMouseDown))
+expect("C", "select zone: 1 pt inside the bottom edge presses Select (used to hit Play/Pause)")
+spin(0.15)
+view.mouseUp(with: click(.leftMouseUp))
+expect("c", "select zone: Select release")
+view.touchesEnded(with: touches([(140, selBottomIn, .ended)]))
+
+view.touchesBegan(with: touches([(141, selBottomOut, .began)]))
+expect("@3C", "select zone: 1 pt below the bottom edge starts the ring at Play/Pause")
+view.mouseDown(with: click(.leftMouseDown))
+expect("P", "select zone: 1 pt below the bottom edge presses Play/Pause")
+spin(0.15)
+view.mouseUp(with: click(.leftMouseUp))
+expect("p", "select zone: Play/Pause release")
+view.touchesEnded(with: touches([(141, selBottomOut, .ended)]))
+expect("&", "select zone: Play/Pause ring lift")
+
+let sideOldCircle = pad(38, 12)
+view.touchesBegan(with: touches([(142, sideOldCircle, .began)]))
+expect("@18", "select zone: a point inside the old circle right of the rectangle starts the ring at Next")
+view.mouseDown(with: click(.leftMouseDown))
+expect("F", "select zone: that point presses Next, not Select")
+spin(0.15)
+view.mouseUp(with: click(.leftMouseUp))
+expect("f", "select zone: Next release")
+view.touchesEnded(with: touches([(142, sideOldCircle, .ended)]))
+expect("&", "select zone: Next ring lift")
+
+let selCorner = pad(30, -40)
+view.touchesBegan(with: touches([(143, selCorner, .began)]))
+check(takeAll().isEmpty, "select zone: bottom-right corner inside the rectangle is the center button")
+view.mouseDown(with: click(.leftMouseDown))
+expect("C", "select zone: that corner presses Select (used to hit Play/Pause)")
+spin(0.15)
+view.mouseUp(with: click(.leftMouseUp))
+expect("c", "select zone: corner Select release")
+view.touchesEnded(with: touches([(143, selCorner, .ended)]))
+check(takeAll().isEmpty, "select zone: lift sends nothing extra")
+
+bridge.taptic.actuationSink = nil
+bridge.taptic.fallbackSink = nil
+bridge.onPiezoClickerChanged = nil
+view.trackpadWheelMode = false
 
 win.orderOut(nil)
 view.pointerActionHook = { _ in true }

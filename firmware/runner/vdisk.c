@@ -630,7 +630,7 @@ int vdisk_open(const struct vdisk_config *cfg) {
         }
     }
     vd.lsec = resolve_lsec(cfg, fw_bytes);
-    if (!vd.lsec) goto fail;
+    if (!vd.lsec) { fprintf(stderr, "vdisk: no logical sector size\n"); goto fail; }
     vd.per_lsec = vd.lsec / ATA_SECTOR;
     vd.sectors = (cfg->size_bytes / vd.lsec) * vd.per_lsec;
     /* Some Classic-only folder launches have no firmware partition;
@@ -647,16 +647,16 @@ int vdisk_open(const struct vdisk_config *cfg) {
     } else {
         vd.table_block = 0;
         vd.part_block = VIDEO_PART_LBA;
-        if (FW_BLOCK + vd.fw_blocks > vd.part_block) goto fail;
+        if (FW_BLOCK + vd.fw_blocks > vd.part_block) { fprintf(stderr, "vdisk: firmware partition overlaps FAT\n"); goto fail; }
     }
     /* Clamp volumes larger than FAT32's 32 KiB-cluster limit (~7.9 TiB) so 8 TB+
      * host drives still mount cleanly instead of failing geometry(). */
     uint64_t max_data_bytes = FAT32_MAX_CLUST * 32768ULL;
     uint64_t max_sectors = (max_data_bytes / vd.lsec + vd.part_block + RESERVED + 16384ULL) * vd.per_lsec;
     if (vd.sectors > max_sectors) vd.sectors = max_sectors;
-    if (geometry()) goto fail;
+    if (geometry()) { fprintf(stderr, "vdisk: no FAT geometry (size %llu MB)\n", (unsigned long long)(cfg->size_bytes >> 20)); goto fail; }
     vd.root = node_new(NULL, NULL, 1);
-    if (!vd.root) goto fail;
+    if (!vd.root) { fprintf(stderr, "vdisk: no root node\n"); goto fail; }
     vd.live = getenv("VDISK_READONLY") == NULL;
     char location[STORE_PATH];
     int in_store = store_location(cfg->root, location, sizeof location);
@@ -671,7 +671,7 @@ int vdisk_open(const struct vdisk_config *cfg) {
         if (nested && store_adopt_native(location, cfg->root) < 0)
             fprintf(stderr, "vdisk: could not adopt the iTunes library at %s\n", location);
     }
-    scan(cfg->root, vd.root);
+    fprintf(stderr, "vdisk: scanning %s\n", cfg->root); scan(cfg->root, vd.root);
     if (vd.store) {
         uint64_t cap = (uint64_t)vd.clusters * cluster_bytes(), used = tree_bytes(vd.root);
         cap -= cap / 16;                                /* room for folders and the guest's own files */
@@ -691,7 +691,7 @@ int vdisk_open(const struct vdisk_config *cfg) {
     read_manifest(cfg->manifest_extra);
     make_sfns(vd.root);
     vd.alloc_end = 2;
-    if (allocate(vd.root) || make_dir(vd.root)) goto fail;
+    if (allocate(vd.root) || make_dir(vd.root)) { fprintf(stderr, "vdisk: allocation failed\n"); goto fail; }
     vd.fat_runs = malloc((size_t)vd.nruns * sizeof *vd.runs);
     if (!vd.fat_runs) goto fail;
     memcpy(vd.fat_runs, vd.runs, (size_t)vd.nruns * sizeof *vd.runs);

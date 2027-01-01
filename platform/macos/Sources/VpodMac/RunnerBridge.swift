@@ -28,8 +28,8 @@ enum GuestSystem: String, CaseIterable {
 
     var displayName: String {
         switch self {
-        case .reprise: return "iPod Classic"
-        case .osos: return "iPod Classic"
+        case .reprise: return isStoreBuild ? "RepriseOS" : "iPod Classic"
+        case .osos: return isStoreBuild ? "RepriseOS" : "iPod Classic"
         case .rockbox: return "Rockbox 6G"
         case .podbox: return "PodBox"
         case .rockpod: return "RockPod"
@@ -38,8 +38,8 @@ enum GuestSystem: String, CaseIterable {
 
     var shortName: String {
         switch self {
-        case .reprise: return "iPod Classic"
-        case .osos: return "iPod Classic"
+        case .reprise: return isStoreBuild ? "RepriseOS" : "iPod Classic"
+        case .osos: return isStoreBuild ? "RepriseOS" : "iPod Classic"
         case .rockbox: return "Rockbox"
         case .podbox: return "PodBox"
         case .rockpod: return "RockPod"
@@ -48,9 +48,13 @@ enum GuestSystem: String, CaseIterable {
 
     var subtitle: String {
         switch self {
-        case .reprise: return "Default · RepriseOS engine & homebrew games"
-        case .osos: return "Stock Apple Classic 2.0.5 firmware"
-        case .rockbox: return "Open-source audio player (6G)"
+        case .reprise: return isStoreBuild
+            ? "Your own reprise.bin unlocked the RepriseOS guest"
+            : "Default · RepriseOS engine & homebrew games"
+        case .osos: return isStoreBuild
+            ? "RepriseOS stock firmware"
+            : "Stock Apple Classic 2.0.5 firmware"
+        case .rockbox: return isStoreBuild ? "Default · open-source audio player (6G)" : "Open-source audio player (6G)"
         case .podbox: return "Rockbox Classic theme edition"
         case .rockpod: return "Rockbox modern fork"
         }
@@ -578,6 +582,12 @@ final class RunnerBridge {
     }
 
 
+    /// True when the user supplied their own RepriseOS firmware body. App Store
+    /// builds ship none, so the RepriseOS guest row appears only after an import.
+    var hasUserRepriseFirmware: Bool {
+        FileManager.default.fileExists(atPath: dataDir + "/fw/user-classic/reprise.bin")
+    }
+
     /// Switch active guest firmware and reboot immediately.
     func selectSystem(_ system: GuestSystem) {
         applyGuestSystem(system, persist: true)
@@ -775,6 +785,10 @@ final class RunnerBridge {
         e["RUNNER_TMP"] = tmp
         e["FRAMES_FIFO"] = fifoPath
         e["AUDIO_OUT"] = "-"
+        // Host output latency the movie picture compensates: measured 258 ms
+        // mean on CoreAudioPCMPlayer (ring cushion ~120 ms + four 1536-frame
+        // AudioQueue buffers ~112 ms + device ~14 ms; renders/VPOD-46).
+        e["VPOD_AV_LAG_MS"] = e["VPOD_AV_LAG_MS"] ?? "255"
         // The runner saves its disk and exits when this app goes away.
         e["HIBERNATE_ON_EOF"] = "1"
         e["CLICKER"] = clickerEnabled ? "1" : "0"
@@ -1079,6 +1093,7 @@ final class RunnerBridge {
     /// guest-requested apply names itself from the staged metas (--pending).
     private func applyStagedAndRestart(kind: RestartNoticeKind = .guestRequest,
                                        subjects: [String]? = nil,
+                                       onPhase: ((String) -> Void)? = nil,
                                        completion: ((HelperResult) -> Void)? = nil) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -1097,11 +1112,13 @@ final class RunnerBridge {
                 self.onStateChanged?()
                 self.stop()
                 self.onStatus?("Installing staged items…")
+                onPhase?("applying")
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                     guard let self else { return }
                     let res = self.runDriveCtlSync(["--apply", self.diskPath], helper: "vpod-install-ctl")
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
+                        onPhase?("restarting")
                         self.start()
                         if res.ok {
                             self.restartNoticeState = .running
@@ -1155,15 +1172,49 @@ final class RunnerBridge {
     /// apply it with the guest stopped and restart. A failed download leaves
     /// the guest alone. `subjects` carries the catalog names for the notice.
     func changeCatalogItem(kind: String, id: String, remove: Bool, subjects: [String]? = nil,
+                           onPhase: ((String) -> Void)? = nil,
                            completion: @escaping (HelperResult) -> Void) {
         let noticeKind = RestartNoticeKind(catalogKind: kind, remove: remove)
+        DispatchQueue.main.async { onPhase?("staging") }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             let res = self.runDriveCtlSync([remove ? "--remove" : "--stage", kind, id], helper: "vpod-install-ctl")
             DispatchQueue.main.async {
                 if res.ok {
-                    self.applyStagedAndRestart(kind: noticeKind, subjects: subjects, completion: completion)
+                    self.applyStagedAndRestart(kind: noticeKind, subjects: subjects,
+                                               onPhase: onPhase, completion: completion)
                 } else { completion(res) }
+            }
+        }
+    }
+
+    /// Stop the guest, write a validated .ics calendar to the drive with
+    /// vpod-drive-ctl, then start the guest again. `name` nil keeps the
+    /// picked file's name (import); otherwise writes Calendars/<name> (sync).
+    func saveCalendar(icsPath: String, name: String?, completion: @escaping (HelperResult) -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard !self.isDriveMounted else {
+                completion(HelperResult(ok: false,
+                                        message: "Close the Open Drive first, then try the calendar again.",
+                                        json: [:]))
+                return
+            }
+            let wasRunning = self.isRunning
+            if wasRunning { self.stop() }
+            let disk = self.diskPath
+            self.onStatus?("Writing the calendar…")
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self else { return }
+                let args = name != nil
+                    ? ["calendar-sync", icsPath, disk]
+                    : ["calendar-import", icsPath, disk]
+                let res = self.runDriveCtlSync(args)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    if wasRunning { self.start() }
+                    completion(res)
+                }
             }
         }
     }
@@ -1189,14 +1240,17 @@ final class RunnerBridge {
     /// Stage a local zip or .ipg game bundle, apply it with the guest
     /// stopped and restart, under the restart-notice contract.
     func installLocalGame(path: String, kind: String, name: String,
+                          onPhase: ((String) -> Void)? = nil,
                           completion: @escaping (HelperResult) -> Void) {
         let noticeKind = RestartNoticeKind(catalogKind: kind, remove: false)
+        DispatchQueue.main.async { onPhase?("staging") }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             let res = self.runDriveCtlSync(["--install-file", path], helper: "vpod-install-ctl")
             DispatchQueue.main.async {
                 if res.ok {
-                    self.applyStagedAndRestart(kind: noticeKind, subjects: [name], completion: completion)
+                    self.applyStagedAndRestart(kind: noticeKind, subjects: [name],
+                                               onPhase: onPhase, completion: completion)
                 } else { completion(res) }
             }
         }

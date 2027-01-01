@@ -88,31 +88,64 @@ fi
 stage_dir="$out/staged-firmware"
 rm -rf "$stage_dir"
 mkdir -p "$stage_dir"
-if [ "${VPOD_STORE_BUILD:-0}" = "1" ]; then
-    echo "vpod-macos: compiling Swift front end (App Store Rockbox flavour — Apple-binary-free)"
-    swift_flags="-DVPOD_STORE_BUILD"
-    # Stage only open-source Rockbox builds when present; never bundle proprietary Apple firmware.
-    for rb in "$root/firmware/.cache/rockbox/rockbox.bin" "$root/firmware/.cache/rockbox/forks/rockpod-6g/rockbox.bin"; do
-        [ -f "$rb" ] && cp "$rb" "$stage_dir/" || true
-    done
-else
-    echo "vpod-macos: compiling Swift front end (Direct/Sideload flavour — M14 firmware staging)"
-    # Stage canonical firmware files per firmware/stage-manifest.json for offline boot.
-    for f in "$root/firmware/guest/classic-2.0.5/reprise.bin" "$root/firmware/guest/classic-2.0.5/osos.bin"; do
-        [ -f "$f" ] && cp "$f" "$stage_dir/" || true
-    done
-    if [ -d "$root/firmware/guest/classic-2.0.5/extensions" ]; then
-        copy_extensions "$stage_dir/extensions"
-    fi
-    if [ -f "$root/firmware/.cache/classic/qemu/Firmware-38.9.0.5" ]; then
-        cp -c "$root/firmware/.cache/classic/qemu/Firmware-38.9.0.5" "$stage_dir/Firmware-38.9.0.5" 2>/dev/null || \
-            cp "$root/firmware/.cache/classic/qemu/Firmware-38.9.0.5" "$stage_dir/Firmware-38.9.0.5"
-    fi
-    [ -f "$root/firmware/.cache/rockbox/rockbox.bin" ] && cp "$root/firmware/.cache/rockbox/rockbox.bin" "$stage_dir/rockbox.bin" || true
-    [ -f "$root/firmware/.cache/rockbox/forks/rockpod-6g/rockbox.bin" ] && cp "$root/firmware/.cache/rockbox/forks/rockpod-6g/rockbox.bin" "$stage_dir/rockpod.bin" || true
+# Firmware inputs live in this tree's firmware/, or in a master checkout beside
+# it when the platform branch does not carry the cached firmware files.
+fw_root="$root/firmware"
+[ -n "${VPOD_FIRMWARE_ROOT:-}" ] && [ -d "${VPOD_FIRMWARE_ROOT}" ] && fw_root="$VPOD_FIRMWARE_ROOT"
+if [ ! -f "$fw_root/.cache/rockbox/rockbox.bin" ] && [ -f "$root/../vpod-linux/firmware/.cache/rockbox/rockbox.bin" ]; then
+    fw_root="$root/../vpod-linux/firmware"
 fi
 
-swift_sources="$here/Sources/VpodMac/VpodPlay.swift $here/Sources/VpodMac/AudioEngine.swift $here/Sources/VpodMac/BatteryPassthrough.swift $here/Sources/VpodMac/HostMicrophone.swift $here/Sources/VpodMac/NowPlaying.swift $here/Sources/VpodMac/NowPlayingCenter.swift $here/Sources/VpodMac/RestartNotice.swift $here/Sources/VpodMac/RockboxForkGuard.swift $here/Sources/VpodMac/TapticClicker.swift $here/Sources/VpodMac/RunnerBridge.swift $here/Sources/VpodMac/Popovers.swift $here/Sources/VpodMac/TrackpadReservation.swift $here/Sources/VpodMac/VpodDirectTouchWheel.swift $here/Sources/VpodMac/SimulatorView.swift $here/Sources/VpodMac/main.swift"
+# A fork body from its pinned zip when no extracted binary is on disk.
+extract_rockbox_body() {  # zip -> dest file
+    [ -f "$1" ] || return 1
+    tmpd=$(mktemp -d "${TMPDIR:-/tmp}/vpod-rockbox-extract.XXXXXX")
+    if unzip -qq -o "$1" '.rockbox/rockbox.ipod' -d "$tmpd" 2>/dev/null &&
+        [ -f "$tmpd/.rockbox/rockbox.ipod" ]; then
+        cp "$tmpd/.rockbox/rockbox.ipod" "$2"
+        rm -rf "$tmpd"
+        return 0
+    fi
+    rm -rf "$tmpd"
+    return 1
+}
+
+# Rockbox and its forks: the default guest of a store build, and one of the
+# guests a self-installed build carries.
+stage_rockbox() {
+    [ -f "$fw_root/.cache/rockbox/rockbox.bin" ] && cp "$fw_root/.cache/rockbox/rockbox.bin" "$stage_dir/rockbox.bin" || true
+    [ -f "$fw_root/.cache/rockbox/forks/rockpod-6g/rockbox.bin" ] && cp "$fw_root/.cache/rockbox/forks/rockpod-6g/rockbox.bin" "$stage_dir/rockpod.bin" || true
+    [ -f "$stage_dir/rockbox.bin" ] || extract_rockbox_body "$fw_root/.cache/ci-inputs/rockbox-ipod6g-4.0.zip" "$stage_dir/rockbox.bin" || true
+    [ -f "$stage_dir/rockpod.bin" ] || extract_rockbox_body "$fw_root/.cache/ci-inputs/rockpod-rockbox-ipod6g.zip" "$stage_dir/rockpod.bin" || true
+    [ -f "$stage_dir/podbox.bin" ] || extract_rockbox_body "$fw_root/.cache/ci-inputs/podbox-rockbox-ipod6g.zip" "$stage_dir/podbox.bin" || true
+}
+
+# Every variant carries the same firmware payload set (docs/BUNDLING.md). The
+# store variant boots Rockbox and does not disclose the Classic payload.
+if [ "${VPOD_STORE_BUILD:-0}" = "1" ]; then
+    echo "vpod-macos: compiling Swift front end (App Store flavour — Rockbox default, store naming)"
+    swift_flags="$swift_flags -DVPOD_STORE_BUILD"
+else
+    echo "vpod-macos: compiling Swift front end (Direct/Sideload flavour — M14 firmware staging)"
+fi
+for f in "$root/firmware/guest/classic-2.0.5/reprise.bin" "$root/firmware/guest/classic-2.0.5/osos.bin"; do
+    [ -f "$f" ] && cp "$f" "$stage_dir/" || true
+done
+if [ -d "$root/firmware/guest/classic-2.0.5/extensions" ]; then
+    copy_extensions "$stage_dir/extensions"
+fi
+if [ -f "$fw_root/.cache/classic/qemu/Firmware-38.9.0.5" ]; then
+    cp -c "$fw_root/.cache/classic/qemu/Firmware-38.9.0.5" "$stage_dir/Firmware-38.9.0.5" 2>/dev/null || \
+        cp "$fw_root/.cache/classic/qemu/Firmware-38.9.0.5" "$stage_dir/Firmware-38.9.0.5"
+fi
+stage_rockbox
+if [ "${VPOD_STORE_BUILD:-0}" = "1" ]; then
+    for f in rockbox.bin rockpod.bin podbox.bin; do
+        [ -f "$stage_dir/$f" ] || { echo "vpod-macos: store build needs $f (Rockbox and its forks boot by default)" >&2; exit 1; }
+    done
+fi
+
+swift_sources="$here/Sources/VpodMac/VpodPlay.swift $here/Sources/VpodMac/AudioEngine.swift $here/Sources/VpodMac/BatteryPassthrough.swift $here/Sources/VpodMac/CalendarSync.swift $here/Sources/VpodMac/HostMicrophone.swift $here/Sources/VpodMac/HostPower.swift $here/Sources/VpodMac/NowPlaying.swift $here/Sources/VpodMac/NowPlayingCenter.swift $here/Sources/VpodMac/RestartNotice.swift $here/Sources/VpodMac/RockboxForkGuard.swift $here/Sources/VpodMac/TapticClicker.swift $here/Sources/VpodMac/RunnerBridge.swift $here/Sources/VpodMac/Popovers.swift $here/Sources/VpodMac/TrackpadReservation.swift $here/Sources/VpodMac/VpodDirectTouchWheel.swift $here/Sources/VpodMac/SimulatorView.swift $here/Sources/VpodMac/main.swift"
 build_swift_target() {
     arch="$1"
     target_out="$2"
@@ -171,17 +204,33 @@ chmod +x "$here/vpod-host-ctl" "$here/vpod-install-ctl" "$here/vpod-library-ctl"
 
 version="${VPOD_VERSION:-0.10.0}"
 if [ "$play_flavour" = "1" ]; then
-    app="$out/vPod Play.app"
-    app_name="vPod Play"
-    app_display="vPod Play — Click Wheel & Homebrew Games"
-    app_id="org.vpod.play.macos"
-    dmg_stem="vPod-Play-macOS-universal"
+    if [ "${VPOD_STORE_BUILD:-0}" = "1" ]; then
+        app="$out/vPod Play App Store.app"
+        app_name="vPod Play"
+        app_display="vPod Play — Digital Audio Player"
+        app_id="org.vpod.play.macos.store"
+        dmg_stem="vPod-Play-App-Store-macOS-universal"
+    else
+        app="$out/vPod Play.app"
+        app_name="vPod Play"
+        app_display="vPod Play — Click Wheel and Homebrew Games"
+        app_id="org.vpod.play.macos"
+        dmg_stem="vPod-Play-macOS-universal"
+    fi
 else
-    app="$out/vPod.app"
-    app_name="vPod"
-    app_display="vPod — iPod Classic Simulator"
-    app_id="org.vpod.classic.macos"
-    dmg_stem="vPod-macOS-universal"
+    if [ "${VPOD_STORE_BUILD:-0}" = "1" ]; then
+        app="$out/vPod App Store.app"
+        app_name="vPod"
+        app_display="vPod — Digital Audio Player"
+        app_id="org.vpod.classic.macos.store"
+        dmg_stem="vPod-App-Store-macOS-universal"
+    else
+        app="$out/vPod.app"
+        app_name="vPod"
+        app_display="vPod — iPod Classic Simulator"
+        app_id="org.vpod.classic.macos"
+        dmg_stem="vPod-macOS-universal"
+    fi
 fi
 res="$app/Contents/Resources/vpod"
 rm -rf "$app"
@@ -189,7 +238,15 @@ mkdir -p "$app/Contents/MacOS" "$res/platform/macos/.build" \
     "$res/firmware/guest/classic-2.0.5" "$res/firmware/poc" "$res/tools"
 cp "$out/vpod-mac" "$app/Contents/MacOS/vPod"
 chmod +x "$app/Contents/MacOS/vPod"
-if [ "$play_flavour" = "1" ]; then
+# Store builds carry the Rockbox zips inside the app: the drive helper installs
+# the default Rockbox and its forks from them with no download.
+if [ "${VPOD_STORE_BUILD:-0}" = "1" ]; then
+    mkdir -p "$res/firmware/.cache/ci-inputs"
+    for z in rockbox-ipod6g-4.0.zip rockpod-rockbox-ipod6g.zip podbox-rockbox-ipod6g.zip; do
+        [ -f "$fw_root/.cache/ci-inputs/$z" ] && cp "$fw_root/.cache/ci-inputs/$z" "$res/firmware/.cache/ci-inputs/$z"
+    done
+fi
+if [ "$play_flavour" = "1" ] && [ "${VPOD_STORE_BUILD:-0}" != "1" ]; then
     play_rvx="$root/repriseOS-extensions/extensions/play-launcher/build/play-launcher.rvx"
     [ -f "$play_rvx" ] && cp "$play_rvx" "$res/platform/macos/.build/play-launcher.rvx"
 fi
@@ -208,23 +265,51 @@ done
 mkdir -p "$res/firmware/poc/games"
 # Direct builds carry firmware, extensions, the game catalog and network tools;
 # store builds carry only local Developer Menu ZIP import helpers.
+# Payload set for every variant (docs/BUNDLING.md); store builds get no
+# click-wheel catalog, game metadata, icons or online tools.
+for f in reprise.bin osos.bin; do
+    [ -f "$root/firmware/guest/classic-2.0.5/$f" ] && cp "$root/firmware/guest/classic-2.0.5/$f" "$res/firmware/guest/classic-2.0.5/$f"
+done
+if [ -d "$root/firmware/guest/classic-2.0.5/extensions" ]; then
+    copy_extensions "$res/firmware/guest/classic-2.0.5/extensions"
+fi
+[ -f "$root/firmware/latest-inputs.json" ] && cp "$root/firmware/latest-inputs.json" "$res/firmware/latest-inputs.json"
 if [ "${VPOD_STORE_BUILD:-0}" != "1" ]; then
-    for f in reprise.bin osos.bin; do
-        [ -f "$root/firmware/guest/classic-2.0.5/$f" ] && cp "$root/firmware/guest/classic-2.0.5/$f" "$res/firmware/guest/classic-2.0.5/$f"
-    done
-    if [ -d "$root/firmware/guest/classic-2.0.5/extensions" ]; then
-        copy_extensions "$res/firmware/guest/classic-2.0.5/extensions"
-    fi
     [ -f "$root/firmware/poc/games/catalog-clickwheel.tsv" ] &&
         cp "$root/firmware/poc/games/catalog-clickwheel.tsv" "$res/firmware/poc/games/catalog-clickwheel.tsv"
-    [ -f "$root/firmware/latest-inputs.json" ] && cp "$root/firmware/latest-inputs.json" "$res/firmware/latest-inputs.json"
-    for f in latest-inputs fetch-reprise; do
+    [ -f "$root/games/clickwheel-games/metadata.json" ] &&
+        cp "$root/games/clickwheel-games/metadata.json" "$res/platform/macos/.build/games-metadata.json"
+    if [ -d "$root/games/clickwheel-games/assets/icons" ]; then
+        mkdir -p "$res/platform/macos/.build/games-icons"
+        cp "$root/games/clickwheel-games/assets/icons/"* "$res/platform/macos/.build/games-icons/" 2>/dev/null || true
+    fi
+    [ -f "$root/firmware/poc/games/homebrew.json" ] &&
+        cp "$root/firmware/poc/games/homebrew.json" "$res/platform/macos/.build/games-homebrew.json" || true
+    for f in latest-inputs fetch-reprise vpod-update-ctl; do
+        [ -f "$root/tools/$f" ] || continue
         cp "$root/tools/$f" "$res/tools/$f"
         chmod +x "$res/tools/$f"
     done
 fi
+if [ "${VPOD_STORE_BUILD:-0}" = "1" ]; then
+    # vPod Play (store): RepriseOS homebrew games list only — no click-wheel
+    # archive mirror, no Apple-owned games.
+    [ -f "$root/firmware/poc/games/homebrew.json" ] &&
+        cp "$root/firmware/poc/games/homebrew.json" "$res/platform/macos/.build/games-homebrew.json" || true
+fi
+if [ "${VPOD_STORE_BUILD:-0}" = "1" ] && [ -f "$root/tools/store-copy.json" ]; then
+    cp "$root/tools/store-copy.json" "$res/store-copy.json"
+fi
 cp "$root/tools/make-firmware-disk.py" "$res/tools/make-firmware-disk.py"
 chmod +x "$res/tools/make-firmware-disk.py"
+
+if [ "${VPOD_STORE_BUILD:-0}" = "1" ]; then
+    mic_usage="vPod uses this Mac's microphone as the emulated player's voice-recorder input for Voice Memos."
+    cal_usage="vPod reads your Mac calendar to copy events to the emulated player's Calendars app."
+else
+    mic_usage="vPod uses this Mac's microphone as the emulated iPod's voice-recorder input for Voice Memos."
+    cal_usage="vPod reads your Mac calendar to copy events to the emulated iPod's Calendars app."
+fi
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -242,13 +327,25 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$version</string>
     <key>LSMinimumSystemVersion</key><string>$macos_min</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSMicrophoneUsageDescription</key><string>vPod uses this Mac's microphone as the emulated iPod's voice-recorder input for Voice Memos.</string>
+    <key>NSMicrophoneUsageDescription</key><string>$mic_usage</string>
+    <key>NSCalendarsUsageDescription</key><string>$cal_usage</string>
+    <key>NSCalendarsFullAccessUsageDescription</key><string>$cal_usage</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>
 </plist>
 PLIST
 
 codesign --force --deep --sign - "$app"
+
+# docs/BUNDLING.md: the bundle must match the firmware bundling policy before
+# it is packaged. Direct builds carry the complete firmware set; App Store
+# builds carry Rockbox and its forks and the store copy.
+bundle_variant=direct
+[ "${VPOD_STORE_BUILD:-0}" = "1" ] && bundle_variant=appstore
+if [ -f "$root/tools/check-bundle.py" ]; then
+    python3 "$root/tools/check-bundle.py" --target macos --variant "$bundle_variant" --path "$app" ||
+        { echo "vpod-macos: bundle does not match docs/BUNDLING.md ($bundle_variant)" >&2; exit 1; }
+fi
 
 if [ "${VPOD_BUILD_DMG:-1}" != 0 ]; then
     dmg="$out/$dmg_stem-$version.dmg"

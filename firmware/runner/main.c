@@ -96,8 +96,28 @@ static void peek_guest(void) {
     free(copy);
 }
 
+/* Web: the page hands its settings over as --env=K=V arguments, applied
+ * after the C environment exists (the JS ENV object only seeds environ,
+ * and a putenv from JS is lost to that seed). */
+static void apply_web_env(int argc, char **argv) {
+#ifdef __EMSCRIPTEN__
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (strncmp(a, "--env=", 6)) continue;
+        char *pair = strdup(a + 6);
+        char *eq = strchr(pair, '=');
+        if (eq) {
+            *eq = 0;
+            setenv(pair, eq + 1, 1);
+        }
+        free(pair);
+    }
+#endif
+}
+
 int main(int argc, char **argv) {
     setbuf(stderr, NULL);
+    apply_web_env(argc, argv);
     media_init();       /* the movie identity's owner: see media.h */
     /* The guest writes its DAC output to stdout when the front end supplies an
      * audio sink. If that sink is closed or replaced (aplay exits, a route is
@@ -152,7 +172,10 @@ int main(int argc, char **argv) {
     s5l8702_detect_at_startup(argv[1]);
     /* The host loader puts the program and its libraries at random addresses.
      * If one of them is in a guest range (including 0x38000000..0x40000000),
-     * start again for a new layout before reserving the peripheral window. */
+     * start again for a new layout before reserving the peripheral window.
+     * Web: no /proc/self/maps and no exec to relaunch with; linear memory is
+     * private to this instance, so there is nothing to collide with. */
+#ifndef __EMSCRIPTEN__
     if (!guest_ranges_free()) {
         const char *e = getenv("RUNNER_RELAUNCH");
         int n = e ? atoi(e) : 0;
@@ -173,6 +196,8 @@ int main(int argc, char **argv) {
         perror("runner: execv");
         return 1;
     }
+#endif
+    fprintf(stderr, "main: s5l8702=%d machine=%s\n", s5l8702_enabled(), getenv("VPOD_MACHINE") ? getenv("VPOD_MACHINE") : "(unset)");
     if (s5l8702_enabled()) {
         video_set_sink(s5l8702_video_write_rgb565);
         video_set_yuv_sink(s5l8702_video_write_yuv);
@@ -217,6 +242,7 @@ int main(int argc, char **argv) {
         else perror("runner: open disk");
         return 1;
     }
+    fprintf(stderr, "main: disk=%d argc=%d argv1=%s\n", disk, argc, argv[1] ? argv[1] : "(none)");
     if (runner_load_osos(r, argv[1]) != 0) { perror("runner: load osos"); return 1; }
     atexit(peek_guest);
     runner_run(r);

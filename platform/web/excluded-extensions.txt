@@ -1,0 +1,15 @@
+# RepriseOS extensions the web host neither bundles nor offers.
+# Y2 hardware, Y2 services and downloads that only work on the player.
+wifi
+bluetooth
+y2-radio
+y2-tvout
+usb-sync-charge
+youtube-music
+power-off
+reprise-update
+ext-diag
+extension-manager
+usb-debug
+iap-auth-bypass
+battery-percentage

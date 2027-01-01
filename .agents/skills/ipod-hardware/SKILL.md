@@ -1,6 +1,6 @@
 ---
 name: ipod-hardware
-description: The device map for Iridium. Use before touching anything that reads or writes iPod memory, MMIO registers, interrupt lines, NOR identity, USB/SCSI behaviour or dock contacts, and whenever a task perfects a function whose addresses or bits were not already recorded. Pairs with vpod-mission (mission, goal, ponytail, deep-research, reverse-engineer-anything, impeccable).
+description: The device map for Iridium. Use before touching anything that reads or writes iPod memory, MMIO registers, interrupt lines, NOR identity, USB/SCSI behaviour or dock contacts, and whenever a task perfects a function whose addresses or bits were not already recorded. Pairs with vpod-mission when a task needs hardware facts.
 metadata:
   version: "1"
 ---

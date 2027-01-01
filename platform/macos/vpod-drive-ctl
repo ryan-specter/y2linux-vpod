@@ -28,6 +28,10 @@ Commands:
   fresh DISK [--yes]            Start fresh: empty vPod's own drive files only —
                                 never a drive root or anything beside the store
   rockbox-status DISK           Rockbox fork identity, folders, backups and real-iPod flag
+  calendar-sync ICS DISK        Validate an iCalendar file and write it to
+                                Calendars/vPod.ics (replaces the last sync)
+  calendar-import ICS DISK      Validate a local .ics file and copy it to
+                                Calendars/<file>.ics on the drive
 """
 from __future__ import annotations
 
@@ -592,6 +596,21 @@ def ensure_reprise_runtime(disk: Path) -> None:
     a folder drive an extension is written only when it is missing or is still
     the copy seeded before, and one in Extensions.removed stays removed."""
     if os.environ.get("VPOD_STORE_BUILD") == "1":
+        # Store builds ship no extensions: the user's own reprise.bin is the
+        # only thing that goes onto the drive.
+        user_body = DATA_DIR / "fw" / "user-classic" / "reprise.bin"
+        if not user_body.is_file():
+            return
+        if is_folder_mode(disk):
+            rep = disk / "Reprise" / "Firmware"
+            rep.mkdir(parents=True, exist_ok=True)
+            on_drive = rep / "reprise.bin"
+            if not on_drive.is_file() or on_drive.read_bytes() != user_body.read_bytes():
+                shutil.copy2(user_body, on_drive)
+        else:
+            base = mtools_base(disk)
+            mmd_p(base, "Reprise/Firmware")
+            fat_install_file(base, user_body, "Reprise/Firmware/reprise.bin")
         return
     body = classic_body("reprise.bin")
     ext_dir = ROOT / "firmware" / "guest" / "classic-2.0.5" / "extensions"
@@ -1081,13 +1100,15 @@ def cached_rockbox_zip(system: str) -> Path | None:
 
 
 def locate_rockbox_zip(system: str) -> Path:
-    """Find cached Rockbox/PodBox/RockPod zip across workspace or fetch it."""
-    if store_build():
-        raise RuntimeError("Online Rockbox downloads are off in a store build. "
-                           "Install a local firmware ZIP from the Developer Menu.")
+    """Find cached Rockbox/PodBox/RockPod zip across workspace or fetch it.
+    A store build ships its Rockbox zips inside the app (the default guest);
+    the online fetch stays off there."""
     cached = cached_rockbox_zip(system)
     if cached is not None:
         return cached
+    if store_build():
+        raise RuntimeError("Online Rockbox downloads are off in a store build. "
+                           "Install a local firmware ZIP from the Developer Menu.")
     # Fetch into the writable host data directory: an installed .app bundle is read-only.
     fname = ROCKBOX_ZIPS[system]
     run([sys.executable, str(ROOT / "tools" / "latest-inputs"), "--root", str(DATA_DIR),
@@ -1434,7 +1455,7 @@ def _relocate(disk: Path, src: Path, dst: Path) -> Path:
 
 
 def _stock_source_available() -> bool:
-    return rockbox_backup_exists("rockbox") or (not store_build() and cached_rockbox_zip("rockbox") is not None)
+    return rockbox_backup_exists("rockbox") or cached_rockbox_zip("rockbox") is not None
 
 
 def _stock_missing_error() -> RuntimeError:
@@ -1461,7 +1482,7 @@ def _ensure_stock_folder(disk: Path) -> bool:
             clone_tree(src, vis)
         if (vis / "rockbox.ipod").is_file():
             return True
-    z = None if store_build() else cached_rockbox_zip("rockbox")
+    z = cached_rockbox_zip("rockbox")   # bundled in a store build
     if z is None and not store_build():
         try:
             z = locate_rockbox_zip("rockbox")
@@ -1570,7 +1591,7 @@ def _fat_ensure_stock(base: str) -> bool:
         copy_tree_into_fat(base, rockbox_backup_dir("rockbox") / ".rockbox", "/.rockbox")
         if _fat_has(base, "/.rockbox/rockbox.ipod"):
             return True
-    z = None if store_build() else cached_rockbox_zip("rockbox")
+    z = cached_rockbox_zip("rockbox")   # bundled in a store build
     if z is None and not store_build():
         try:
             z = locate_rockbox_zip("rockbox")
@@ -1906,6 +1927,102 @@ def is_volume_root(path: Path) -> bool:
         return False
 
 
+
+# ---- Calendars folder (.ics): iPod Classic reads Calendars/*.ics ----
+
+MAX_ICS_BYTES = 8 * 1024 * 1024
+
+
+def calendar_validate(data: bytes) -> int:
+    """Return the event count of a valid iCalendar stream, or raise."""
+    if not data:
+        raise RuntimeError("The calendar file is empty.")
+    if len(data) > MAX_ICS_BYTES:
+        raise RuntimeError("The calendar file is too large.")
+    if b"\0" in data:
+        raise RuntimeError("The calendar file is not text.")
+    in_cal = saw_cal = saw_end = 0
+    count = 0
+    for raw in data.split(b"\n"):
+        line = raw[:-1] if raw.endswith(b"\r") else raw
+        if not line or line[:1] in (b" ", b"\t"):
+            continue
+        upper = line.upper()
+        if upper == b"BEGIN:VCALENDAR":
+            in_cal = 1
+            saw_cal = 1
+        elif upper == b"END:VCALENDAR":
+            if not in_cal:
+                raise RuntimeError("The calendar file is malformed.")
+            in_cal = 0
+            saw_end = 1
+        elif in_cal and upper in (b"BEGIN:VEVENT", b"BEGIN:VTODO"):
+            count += 1
+    if not saw_cal or not saw_end:
+        raise RuntimeError("That file is not an iCalendar (.ics) file.")
+    if count == 0:
+        raise RuntimeError("The calendar file has no events.")
+    return count
+
+
+def calendar_name(path: Path, forced: str | None = None) -> str:
+    """A safe .ics file name kept inside the drive's Calendars folder."""
+    base = forced if forced is not None else path.name
+    base = base.replace("\\", "/").split("/")[-1]
+    if not base:
+        raise RuntimeError("Choose an .ics calendar file.")
+    if not base.lower().endswith(".ics"):
+        raise RuntimeError("Choose a calendar file that ends in .ics.")
+    if base.startswith("."):
+        raise RuntimeError("That calendar file name cannot start with a dot.")
+    safe = "".join(c if (c.isalnum() or c in " .-_()&'") else "_" for c in base)
+    if len(safe.encode("utf-8")) > 120:
+        raise RuntimeError("That calendar file name is too long.")
+    if not safe.lower().endswith(".ics"):
+        raise RuntimeError("Choose a calendar file that ends in .ics.")
+    return safe
+
+
+def cmd_calendar_write(ics_path: Path, disk: Path, name: str | None = None) -> dict:
+    """Write a validated .ics file into the drive's Calendars folder."""
+    if not ics_path.is_file():
+        raise RuntimeError(f"Calendar file not found: {ics_path}")
+    data = ics_path.read_bytes()
+    events = calendar_validate(data)
+    safe = calendar_name(ics_path, name)
+    if is_folder_mode(disk):
+        if not disk.is_dir():
+            raise RuntimeError(f"Drive folder not found: {disk}")
+        caldir = disk / "Calendars"
+        caldir.mkdir(parents=True, exist_ok=True)
+        out = caldir / safe
+        tmp = caldir / (safe + ".new")
+        tmp.write_bytes(data)
+        os.replace(tmp, out)
+    else:
+        base = mtools_base(disk)
+        mmd_p(base, "Calendars")
+        with tempfile.TemporaryDirectory(prefix="vpod-cal-") as td:
+            tmp = Path(td) / safe
+            tmp.write_bytes(data)
+            res = run(["mcopy", "-o", "-i", base, str(tmp), f"::/Calendars/{safe}"], check=False)
+            if res.returncode != 0:
+                raise RuntimeError(res.stderr.strip() or "Cannot write the calendar to the drive.")
+    return {"ok": True, "file": f"Calendars/{safe}", "events": events}
+
+
+def cmd_calendar_sync(ics_path: Path, disk: Path) -> dict:
+    res = cmd_calendar_write(ics_path, disk, "vPod.ics")
+    res["message"] = f"Synced {res['events']} calendar event(s) to vPod."
+    return res
+
+
+def cmd_calendar_import(ics_path: Path, disk: Path) -> dict:
+    res = cmd_calendar_write(ics_path, disk, None)
+    res["message"] = f"Imported {res['file']} ({res['events']} event(s))."
+    return res
+
+
 def cmd_fresh(disk: Path, yes: bool) -> dict:
     """Start fresh: empty vPod's own drive files and re-seed the drive.
 
@@ -2001,7 +2118,21 @@ def cmd_prepare_guest(system: str, disk: Path) -> dict:
             return {"ok": True, "system": "reprise",
                     "label": "iPod Classic (stock Classic firmware)",
                     "body": str(body), "env": dict(base_env)}
+        if store_build() and not (DATA_DIR / "fw" / "user-classic" / "reprise.bin").is_file():
+            # Store builds keep the bundled Classic payload undisclosed: the
+            # RepriseOS guest boots only with the user's own imported reprise.bin.
+            raise RuntimeError(
+                "RepriseOS needs a reprise.bin firmware file. Import your own in "
+                "Settings & Developer > Import RepriseOS Firmware."
+            )
         body = classic_body("reprise.bin")
+        if not body.is_file():
+            raise RuntimeError(
+                "RepriseOS needs a reprise.bin firmware file. Import your own in "
+                "Settings & Developer > Import RepriseOS Firmware."
+            )
+        if not readonly_ipod:
+            ensure_reprise_runtime(disk)
         return {"ok": True, "system": "reprise", "label": "RepriseOS", "body": str(body), "env": dict(base_env)}
     if system == "osos":
         body = classic_body("osos.bin")
@@ -2029,34 +2160,34 @@ def cmd_update(target: str, disk: Path) -> dict:
     cmd_init(disk)
     target = target.lower()
     if target == "reprise":
-        with tempfile.TemporaryDirectory(prefix="vpod-reprise-upd-") as td:
-            # fetch-reprise writes REPRISE-VERSION beside the folder it is given.
-            fetched = Path(td) / "extensions"
-            r = run([sys.executable, str(ROOT / "tools" / "fetch-reprise"), "--rvx", str(fetched)], check=False)
-            if r.returncode != 0:
-                # Fall back to tracked extension set if offline.
-                rvx_src = ROOT / "firmware" / "guest" / "classic-2.0.5" / "extensions"
-                note = "Offline fallback: refreshed from tracked RepriseOS bundle"
-            else:
-                rvx_src = fetched
-                note = (r.stdout.strip().splitlines() or ["Updated RepriseOS from upstream"])[-1]
-            count = 0
-            wanted = [p for p in sorted(rvx_src.glob("*.rvx")) if p.stem not in EXCLUDED_EXTENSIONS]
-            if is_folder_mode(disk):
-                ext_dir = disk / "Reprise/Extensions"
-                ext_dir.mkdir(parents=True, exist_ok=True)
-                for p in wanted:
-                    if (disk / "Reprise/Extensions.removed" / p.name).exists():
-                        continue
-                    shutil.copy2(p, ext_dir / p.name)
-                    count += 1
-            else:
-                base = mtools_base(disk)
-                mmd_p(base, "Reprise/Extensions")
-                for p in wanted:
-                    run(["mcopy", "-o", "-i", base, str(p), "::/Reprise/Extensions/"], check=True)
-                    count += 1
-            return {"ok": True, "target": "reprise", "extensions": count, "message": note}
+        # docs/SELF-UPDATE.md: the shared updater stages and verifies the
+        # RepriseOS extension set plus the vPod-made extensions, then installs
+        # them into the drive. It refuses to install anything that does not
+        # verify, and it never polls the GitHub API.
+        updater = ROOT / "tools" / "vpod-update-ctl"
+        if not updater.is_file():
+            raise RuntimeError("the RepriseOS updater (tools/vpod-update-ctl) is missing")
+        env = tool_env()
+        env["VPOD_DATA_DIR"] = str(DATA_DIR)
+        env["VPOD_EXCLUDED_EXTENSIONS"] = str(ROOT / "platform" / "macos" / "excluded-extensions.txt")
+        r = subprocess.run([sys.executable, str(updater), "update", "--disk", str(disk)],
+                           env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=600)
+        payload = None
+        for line in reversed((r.stdout or "").strip().splitlines()):
+            try:
+                payload = json.loads(line)
+                break
+            except ValueError:
+                continue
+        if payload is None:
+            detail = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or ["no output"]
+            raise RuntimeError(f"RepriseOS update failed: {detail[0]}")
+        if not payload.get("ok"):
+            raise RuntimeError(payload.get("error") or "RepriseOS update failed")
+        return {"ok": True, "target": "reprise",
+                "extensions": int(payload.get("extensions") or 0),
+                "message": payload.get("message") or "Updated RepriseOS"}
     if target in ("rockbox", "podbox", "rockpod"):
         key = ROCKBOX_KEYS[target]
         r = run([sys.executable, str(ROOT / "tools" / "latest-inputs"), "fetch", key], check=False)
@@ -2101,11 +2232,13 @@ def cmd_update(target: str, disk: Path) -> dict:
 
 
 def cmd_install_zip(zip_path: Path, disk: Path) -> dict:
-    """Developer Menu: inspect a user-supplied firmware zip and install either
-    a Rockbox fork (.rockbox/rockbox.ipod) or decrypted OSOS 2.0.5 / RepriseOS
-    firmware files into local user data."""
+    """Developer Menu: install a user-supplied firmware file. A bare
+    reprise.bin (the RepriseOS firmware the user brings) is the store build's
+    RepriseOS unlock; a zip carries a Rockbox fork or firmware files."""
     if not zip_path.is_file():
-        raise RuntimeError(f"Zip not found: {zip_path}")
+        raise RuntimeError(f"Firmware file not found: {zip_path}")
+    if zip_path.suffix.lower() == ".bin":
+        return cmd_install_bin(zip_path, disk)
     cmd_init(disk)
     with tempfile.TemporaryDirectory(prefix="vpod-fwzip-") as td:
         with zipfile.ZipFile(zip_path, "r") as zf:
@@ -2216,12 +2349,47 @@ def cmd_install_zip(zip_path: Path, disk: Path) -> dict:
                 "ok": True,
                 "kind": "classic-firmware",
                 "files": found,
-                "message": f"Detected & installed Classic firmware files: {', '.join(found)}",
+                "message": f"Installed firmware files: {', '.join(found)}",
             }
         raise RuntimeError(
-            "No recognized decrypted OSOS 2.0.5 (osos.bin / reprise.bin / Firmware-38.9.0.5) "
-            "or Rockbox (.rockbox/rockbox.ipod) payload found in zip."
+            "No recognizable firmware in the zip: expected reprise.bin, "
+            "Firmware-38.9.0.5 or a Rockbox .rockbox/rockbox.ipod."
         )
+
+
+def cmd_install_bin(path: Path, disk: Path) -> dict:
+    """Import one firmware binary the user supplied. Only reprise.bin (the
+    RepriseOS firmware) is accepted: it is stored in the app's own folder and
+    added to the drive so the RepriseOS guest appears and can boot."""
+    name = path.name.lower()
+    if name not in ("reprise.bin", "repriseos.bin", "reprise.bin.bin"):
+        raise RuntimeError(
+            f"{path.name} is not a RepriseOS firmware file. Name the file reprise.bin and import it again."
+        )
+    if path.stat().st_size < 1000000:
+        raise RuntimeError(f"{path.name} is too small to be a RepriseOS firmware file.")
+    cmd_init(disk)
+    fw_out = DATA_DIR / "fw" / "user-classic"
+    fw_out.mkdir(parents=True, exist_ok=True)
+    target = fw_out / "reprise.bin"
+    if target.exists() and target.read_bytes() != path.read_bytes():
+        set_aside(target, DATA_DIR / "fw" / "backup")
+    if not target.exists():
+        shutil.copy2(path, target)
+    if is_folder_mode(disk):
+        rep = disk / "Reprise" / "Firmware"
+        rep.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(target, rep / "reprise.bin")
+    else:
+        base = mtools_base(disk)
+        mmd_p(base, "Reprise/Firmware")
+        fat_install_file(base, target, "Reprise/Firmware/reprise.bin")
+    return {
+        "ok": True,
+        "kind": "repriseos",
+        "file": "reprise.bin",
+        "message": "RepriseOS firmware installed. Choose RepriseOS in System & Updates to boot it.",
+    }
 
 
 GAME_MANIFEST_KEYS = {
@@ -2357,6 +2525,10 @@ def main() -> int:
     p_izip.add_argument("zip_path", type=Path)
     p_izip.add_argument("disk", type=Path)
 
+    p_ifw = sub.add_parser("install-firmware")
+    p_ifw.add_argument("fw_path", type=Path)
+    p_ifw.add_argument("disk", type=Path)
+
     p_igame = sub.add_parser("install-games")
     p_igame.add_argument("zip_path", type=Path)
     p_igame.add_argument("disk", type=Path)
@@ -2367,6 +2539,14 @@ def main() -> int:
 
     p_rbstat = sub.add_parser("rockbox-status")
     p_rbstat.add_argument("disk", type=Path)
+
+    p_calsync = sub.add_parser("calendar-sync")
+    p_calsync.add_argument("ics_path", type=Path)
+    p_calsync.add_argument("disk", type=Path)
+
+    p_calimport = sub.add_parser("calendar-import")
+    p_calimport.add_argument("ics_path", type=Path)
+    p_calimport.add_argument("disk", type=Path)
 
     args = ap.parse_args()
     try:
@@ -2395,12 +2575,18 @@ def main() -> int:
             res = cmd_update(args.target, args.disk)
         elif args.cmd == "install-zip":
             res = cmd_install_zip(args.zip_path, args.disk)
+        elif args.cmd == "install-firmware":
+            res = cmd_install_zip(args.fw_path, args.disk)
         elif args.cmd == "install-games":
             res = cmd_install_games(args.zip_path, args.disk)
         elif args.cmd == "fresh":
             res = cmd_fresh(args.disk, args.yes)
         elif args.cmd == "rockbox-status":
             res = {"ok": True, **rockbox_status(args.disk)}
+        elif args.cmd == "calendar-sync":
+            res = cmd_calendar_sync(args.ics_path, args.disk)
+        elif args.cmd == "calendar-import":
+            res = cmd_calendar_import(args.ics_path, args.disk)
         else:
             raise RuntimeError(f"Unknown command: {args.cmd}")
         print(json.dumps(res))

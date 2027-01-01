@@ -65,6 +65,15 @@
           <button id="assignDrive" class="ghost">Assign a folder…</button>
         </label>
         <p class="note" id="driveNote">Streamed in place over the File System Access API — the boot does not wait on a copy.</p>
+        <label class="row">
+          <span>Calendar (.ics)</span>
+          <input type="file" id="calendarFile" accept=".ics,text/calendar" />
+        </label>
+        <div class="row update-row">
+          <span>Updates</span>
+          <button id="updateBtn" class="ghost">Update RepriseOS &amp; Extensions</button>
+        </div>
+        <p class="note" id="updateNote">Downloads the latest RepriseOS release and vPod extensions into the assigned drive. Requires a writable folder drive.</p>
         <details class="row more">
           <summary>More ways to bring a disk</summary>
           <label class="row"><span>Disk image</span><input type="file" id="diskImage" accept=".img,.bin,.iso,application/octet-stream" /></label>
@@ -84,9 +93,22 @@
         <p id="shelfNote">Pick a game and it boots straight into it — no iPod chrome, the game first.</p>
       </div>
       <button id="addMore" class="ghost">Add more…</button>
+      <button id="installGame" class="ghost">Install game zip…</button>
+      <input id="gameFile" type="file" accept=".zip,application/zip,.ipg,application/octet-stream" hidden />
       <button id="leaveGame" class="ghost" hidden>Back to shelf</button>
     </header>
     <div id="shelf" class="shelf" aria-live="polite"></div>
+    <dialog id="catalogDialog" class="catalog-dialog" aria-labelledby="catalogTitle">
+      <header class="catalog-head">
+        <div>
+          <h2 id="catalogTitle">Add games</h2>
+          <p id="catalogNote">Combined RepriseOS homebrew and Click Wheel Games Preservation Project catalog.</p>
+        </div>
+        <button id="closeCatalog" class="ghost">Close</button>
+      </header>
+      <label class="catalog-search"><span>Search</span><input id="catalogSearch" type="search" placeholder="Name, publisher, version…" /></label>
+      <div id="catalogList" class="catalog-list" aria-live="polite"></div>
+    </dialog>
   </section>
 
   <aside class="console-pane">
@@ -127,6 +149,8 @@
   <p class="don-free">No spare change? <a href="https://join.honeygain.com/ITSRY2B5D7" target="_blank" rel="noopener noreferrer">Help for free with Honeygain</a>.</p>
 </footer>
 
+<script src="config.js"></script>
+<script src="web-core.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

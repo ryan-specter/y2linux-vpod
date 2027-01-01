@@ -641,8 +641,8 @@ final class IPodHardwareView: NSView {
     private var dragMoved = false
     private var dragStartSector = 0
     private var dragVirtualPos = 0
-    private var highlightedSector = 0
-    private var centerPressed = false
+    private(set) var highlightedSector = 0
+    private(set) var centerPressed = false
     private var dragTouchAngle: CGFloat?
     private var scrollAccum: CGFloat = 0
     private var windowDragOrigin: NSPoint?
@@ -2014,6 +2014,7 @@ final class IPodHardwareView: NSView {
             if !frame.began.isEmpty { handleTouchesBegan(frame) }
             if !frame.moved.isEmpty { handleTouchesMoved(frame) }
             if !frame.ended.isEmpty { handleTouchesEnded(frame) }
+            pruneVanishedTrackpadFingers(frame.touching)
         }
         bumpTrackpadOverlay()
         markWheelDirty()
@@ -2253,7 +2254,12 @@ final class IPodHardwareView: NSView {
             trackpadFingerHits[identity] = trackpadWheelHit(for: t)
             trackpadFingerUp(identity, cancelled: false)
         }
-        for identity in trackpadOrder where !frame.touching.contains(where: { trackpadIdentity($0) == identity }) {
+    }
+
+    /// A complete touch frame (the background reservation tap carries every
+    /// finger) lets a finger that vanished without an ended event let go.
+    private func pruneVanishedTrackpadFingers(_ touching: [NSTouch]) {
+        for identity in trackpadOrder where !touching.contains(where: { trackpadIdentity($0) == identity }) {
             trackpadFingerUp(identity, cancelled: false)
         }
     }

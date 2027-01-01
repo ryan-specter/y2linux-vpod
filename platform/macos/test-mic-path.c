@@ -150,7 +150,7 @@ int main(int argc, char **argv)
     pid_t pid = fork();
     if (pid < 0) fail("fork");
     if (pid == 0) {
-        execl(tool, tool, "writer", fifo, secs, (char *)NULL);
+        execl(tool, tool, "writer", fifo, secs, "4800", (char *)NULL);
         _exit(127);
     }
 

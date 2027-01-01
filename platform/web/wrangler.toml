@@ -1,0 +1,21 @@
+# vPod Web on Cloudflare Pages — alternative host. GitHub Pages is the
+# primary target (see gh-pages/); this config is kept ready but is NOT
+# deployed by the web lane: the Captain handles Cloudflare with Ryan.
+#
+#   npx wrangler pages deploy platform/web/build --project-name vpod-web
+#   (auth first: wrangler login — do not run from this lane)
+
+name = "vpod-web"
+compatibility_date = "2026-12-31"
+
+[pages]
+# Directory of static assets: relative paths only, no server dependency.
+output = "platform/web/build"
+
+[[kv_namespaces]]
+# Reserved for a future cache of large assets (firmware, game packages).
+binding = "ASSETS"
+id = "PLACEHOLDER-set-on-first-deploy"
+
+[env.production]
+routes = [{ pattern = "vpod.innioasis.app", zone_name = "innioasis.app" }]

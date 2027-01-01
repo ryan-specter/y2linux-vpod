@@ -1,0 +1,281 @@
+{
+  "schema": 3,
+  "description": "Firmware bundling policy (docs/BUNDLING.md). Every build carries the same firmware payload set. A self-installed target boots RepriseOS by default; a store variant boots Rockbox 4.0 stable (with its forks) by default, ships the payloads undisclosed, and reveals the RepriseOS guest only after the user imports a reprise.bin.",
+  "store_copy": {
+    "description": "Digital audio player emulator with support for Click Wheel Games",
+    "default_guest": "Rockbox",
+    "forbid_terms": [
+      "ipod",
+      "osos",
+      "2.0.5"
+    ]
+  },
+  "classes": {
+    "self-installed": {
+      "summary": "Desktop OSes, Alpine/Y2 Linux, Iridium, Reborn, web and sideload builds carry the complete firmware set and boot RepriseOS by default.",
+      "default_guest": "RepriseOS",
+      "require": [
+        {
+          "id": "reprise-body",
+          "what": "RepriseOS guest body",
+          "match": [
+            "reprise.bin"
+          ],
+          "min_bytes": 1000000
+        },
+        {
+          "id": "stock-osos",
+          "what": "unencrypted iPod Classic 2.0.5 OS",
+          "match": [
+            "osos.bin"
+          ],
+          "min_bytes": 1000000
+        },
+        {
+          "id": "reprise-extensions",
+          "what": "RepriseOS extension set",
+          "match": [
+            "*.rvx"
+          ],
+          "min_count": 12,
+          "min_bytes": 1000
+        },
+        {
+          "id": "rockbox",
+          "what": "Rockbox build",
+          "match": [
+            "rockbox.bin",
+            "rockbox.ipod"
+          ],
+          "min_bytes": 500000
+        },
+        {
+          "id": "rockbox-forks",
+          "what": "Rockbox fork builds (RockPod, PodBox)",
+          "match": [
+            "rockpod.bin",
+            "podbox.bin",
+            "rockpod/rockbox.ipod",
+            "podbox/rockbox.ipod",
+            "forks/rockpod/rockbox.bin",
+            "forks/podbox/rockbox.bin"
+          ],
+          "min_count": 2,
+          "min_bytes": 500000
+        },
+        {
+          "id": "game-catalog",
+          "what": "click-wheel game catalog",
+          "match": [
+            "catalog-clickwheel.tsv"
+          ],
+          "min_bytes": 1000
+        }
+      ]
+    },
+    "store": {
+      "summary": "App Store and Play Store variants ship the same firmware payloads as every other build, undisclosed to the user, plus Rockbox 4.0 stable and its forks as the default guest. No preinstalled games or click-wheel catalog. The RepriseOS guest appears in the UI only after the user imports their own reprise.bin; user-facing copy never mentions iPod, iPod classic, osos or 2.0.5.",
+      "default_guest": "Rockbox",
+      "require": [
+        {
+          "id": "reprise-body",
+          "what": "RepriseOS guest body",
+          "match": [
+            "reprise.bin"
+          ],
+          "min_bytes": 1000000
+        },
+        {
+          "id": "stock-osos",
+          "what": "unencrypted iPod Classic 2.0.5 OS",
+          "match": [
+            "osos.bin"
+          ],
+          "min_bytes": 1000000
+        },
+        {
+          "id": "reprise-extensions",
+          "what": "RepriseOS extension set",
+          "match": [
+            "*.rvx"
+          ],
+          "min_count": 12,
+          "min_bytes": 1000
+        },
+        {
+          "id": "rockbox",
+          "what": "Rockbox build",
+          "match": [
+            "rockbox.bin",
+            "rockbox.ipod"
+          ],
+          "min_bytes": 500000
+        },
+        {
+          "id": "rockbox-forks",
+          "what": "Rockbox fork builds (RockPod, PodBox)",
+          "match": [
+            "rockpod.bin",
+            "podbox.bin",
+            "rockpod/rockbox.ipod",
+            "podbox/rockbox.ipod",
+            "forks/rockpod/rockbox.bin",
+            "forks/podbox/rockbox.bin"
+          ],
+          "min_count": 2,
+          "min_bytes": 500000
+        },
+        {
+          "id": "store-copy",
+          "what": "store listing copy (store-copy.json)",
+          "match": [
+            "store-copy.json"
+          ],
+          "min_bytes": 50
+        }
+      ],
+      "forbid": [
+        {
+          "id": "game-catalog",
+          "match": [
+            "catalog-clickwheel.tsv",
+            "catalog-v1.json",
+            "catalog-v2.json"
+          ],
+          "why": "store builds ship no click-wheel catalog; games install from a file"
+        },
+        {
+          "id": "game-archives",
+          "match": [
+            "games/*.zip",
+            "games/*.ipg",
+            "clickwheel-games/*",
+            "*.ipg"
+          ],
+          "why": "store builds ship no preinstalled games"
+        }
+      ]
+    }
+  },
+  "targets": {
+    "macos": {
+      "variants": {
+        "direct": "self-installed",
+        "appstore": "store"
+      },
+      "extra_require": [
+        {
+          "id": "classic-resource",
+          "what": "Classic firmware resource image",
+          "match": [
+            "Firmware-*",
+            "classic-rsrc.img"
+          ],
+          "min_bytes": 10000000
+        }
+      ],
+      "extra_forbid": []
+    },
+    "windows": {
+      "variants": {
+        "direct": "self-installed"
+      },
+      "extra_require": [
+        {
+          "id": "classic-resource",
+          "what": "Classic firmware resource image",
+          "match": [
+            "Firmware-*",
+            "classic-rsrc.img"
+          ],
+          "min_bytes": 10000000
+        }
+      ],
+      "extra_forbid": []
+    },
+    "linux": {
+      "variants": {
+        "direct": "self-installed"
+      },
+      "extra_require": [
+        {
+          "id": "classic-resource",
+          "what": "Classic firmware resource image",
+          "match": [
+            "Firmware-*",
+            "classic-rsrc.img"
+          ],
+          "min_bytes": 10000000
+        }
+      ],
+      "extra_forbid": []
+    },
+    "alpine-armv7": {
+      "variants": {
+        "direct": "self-installed"
+      },
+      "extra_require": [],
+      "extra_forbid": []
+    },
+    "android": {
+      "variants": {
+        "direct": "self-installed",
+        "play": "store"
+      },
+      "extra_require": [
+        {
+          "id": "classic-resource",
+          "what": "Classic firmware resource image",
+          "match": [
+            "classic-rsrc.img",
+            "Firmware-*"
+          ],
+          "min_bytes": 10000000
+        }
+      ],
+      "extra_forbid": []
+    },
+    "ios": {
+      "variants": {
+        "direct": "self-installed",
+        "altstore": "self-installed",
+        "jailbreak": "self-installed",
+        "appstore": "store"
+      },
+      "extra_require": [],
+      "extra_forbid": []
+    },
+    "iridium-y2": {
+      "variants": {
+        "direct": "self-installed"
+      },
+      "extra_require": [],
+      "extra_forbid": []
+    },
+    "y2reborn-sdk": {
+      "variants": {
+        "direct": "self-installed"
+      },
+      "extra_require": [],
+      "extra_forbid": []
+    },
+    "y1": {
+      "variants": {
+        "direct": "self-installed"
+      },
+      "extra_require": [],
+      "extra_forbid": []
+    },
+    "web": {
+      "variants": {
+        "direct": "self-installed"
+      },
+      "extra_require": [],
+      "extra_forbid": []
+    }
+  },
+  "flavours": [
+    "vpod",
+    "vpod-play"
+  ]
+}

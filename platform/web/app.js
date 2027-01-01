@@ -5,6 +5,9 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
+const CONFIG = (typeof window !== "undefined" && window.VPOD_WEB_CONFIG) || {};
+const STORE_BUILD = CONFIG.storeBuild === true;
+const core = (typeof window !== "undefined" && window.VPODWebCore) || null;
 
 /* ---------- control bytes (the runner "keys" wire protocol) ---------- */
 
@@ -35,7 +38,15 @@ const state = {
   booting: false,
   play: null,              /* the game Play launched */
   games: [],
+  catalog: { games: [], packages: [], metadata: {}, byId: {} },
+  updating: false,
 };
+
+const EXCLUDED_EXTENSIONS = [
+  "wifi", "bluetooth", "y2-radio", "y2-tvout", "usb-sync-charge", "youtube-music",
+  "power-off", "reprise-update", "ext-diag", "extension-manager", "usb-debug",
+  "iap-auth-bypass", "battery-percentage",
+];
 
 /* ---------- console pane ---------- */
 
@@ -73,6 +84,31 @@ function onWorkerMessage(event) {
     case "log": logLine(msg.text, msg.error); break;
     case "status": status(msg.text); logLine(msg.text); break;
     case "beat": onBeat(msg); break;
+    case "up":
+      state.booting = false;
+      state.booted = true;
+      $("lamp").classList.add("on");
+      $("screenOff").classList.add("dim");
+      /* The clicker route: speaker, so the wheel ticks ride the guest's own PCM.
+       * And a touch wake: without a finger the guest blanks the panel after
+       * boot (backlight 0, presents stop) exactly like a device in your
+       * pocket; a touch lights the first screen. */
+      setTimeout(() => sendInput(KEY.routeSpeaker), 400);
+      setTimeout(() => sendInput([0x54]), 1400);
+      break;
+    case "exited": {
+      state.booting = false;
+      state.booted = false;
+      $("lamp").classList.remove("on");
+      $("screenOff").classList.remove("dim");
+      status("guest stopped");
+      if (state.pendingBoot) {
+        logLine("guest rebooted — bringing it back up");
+        state.pendingBoot = false;
+        boot(state.pendingBoot);
+      }
+      break;
+    }
     case "fail":
       state.booting = false;
       status(msg.text);
@@ -132,8 +168,8 @@ let speedEma = 0;
 
 function onBeat(msg) {
   if (lastBeat) {
-    const guestMs = (msg.guest_us - lastBeat.guest_us) / 1000;
-    const wallMs = msg.wall_ms - lastBeat.wall_ms;
+    const guestMs = Number(msg.guest_us - lastBeat.guest_us) / 1000;
+    const wallMs = Number(msg.wall_ms - lastBeat.wall_ms);
     if (wallMs > 100) {
       const speed = guestMs / wallMs;
       speedEma = speedEma ? speedEma * 0.8 + speed * 0.2 : speed;
@@ -158,7 +194,7 @@ function guestEvent(kind, value) {
     ? "muted" : ((value & 0xffff) / 100).toFixed(1) + " dB";
   else if (kind === 8) $("meterClicker").textContent = value ? "on" : "off";
   else if (kind === 9) $("nowPlaying").textContent = "track #" + value;
-  else if (kind === 10) $("meterPlaystate").textContent = value ? "playing" : "paused";
+  else if (kind === 10) $("meterTransport").textContent = value ? "playing" : "paused";
   else if (kind === 7 && value === 0 && state.experience === "play" && state.play) leaveGame();
 }
 
@@ -382,6 +418,75 @@ async function walkHandle(dir, prefix, out) {
   return total;
 }
 
+/* ---------- calendars (.ics) ---------- */
+
+/* Validate and sanitize an .ics import with the same rules as the shared
+ * firmware/poc/vpod-calendar.c helper: 8 MiB max, no NUL, VCALENDAR with at
+ * least one VEVENT or VTODO, and a safe ASCII .ics file name. */
+function validateIcsBytes(bytes) {
+  if (!bytes.length) throw new Error("The calendar file is empty.");
+  if (bytes.length > 8 * 1024 * 1024) throw new Error("The calendar file is too large.");
+  if (bytes.includes(0)) throw new Error("The calendar file is not text.");
+  const text = new TextDecoder().decode(bytes);
+  let inCal = false, sawCal = false, sawEnd = false, count = 0;
+  for (let raw of text.split("\n")) {
+    if (raw.endsWith("\r")) raw = raw.slice(0, -1);
+    if (!raw.length || raw[0] === " " || raw[0] === "\t") continue;
+    const upper = raw.toUpperCase();
+    if (upper === "BEGIN:VCALENDAR") { inCal = true; sawCal = true; }
+    else if (upper === "END:VCALENDAR") {
+      if (!inCal) throw new Error("The calendar file is malformed.");
+      inCal = false; sawEnd = true;
+    } else if (inCal && upper === "BEGIN:VEVENT") count++;
+    else if (inCal && upper === "BEGIN:VTODO") count++;
+  }
+  if (!sawCal || !sawEnd) throw new Error("That file is not an iCalendar (.ics) file.");
+  if (!count) throw new Error("The calendar file has no events.");
+  return count;
+}
+
+function icsSafeName(raw) {
+  let base = String(raw || "");
+  const cut = Math.max(base.lastIndexOf("/"), base.lastIndexOf("\\"));
+  if (cut >= 0) base = base.slice(cut + 1);
+  if (!base) throw new Error("Choose an .ics calendar file.");
+  if (!/\.ics$/i.test(base)) throw new Error("Choose a calendar file that ends in .ics.");
+  if (new TextEncoder().encode(base).length >= 120) throw new Error("That calendar file name is too long.");
+  if (base.startsWith(".")) throw new Error("That calendar file name cannot start with a dot.");
+  let out = "";
+  for (const b of new TextEncoder().encode(base)) {
+    const ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+      || b === 32 || b === 46 || b === 45 || b === 95 || b === 40 || b === 41 || b === 38 || b === 39;
+    out += ok ? String.fromCharCode(b) : "_";
+  }
+  if (!/\.ics$/i.test(out)) throw new Error("Choose a calendar file that ends in .ics.");
+  return out;
+}
+
+async function importCalendarFile(file) {
+  try {
+    if (!state.drive || state.drive.kind !== "tree" || !state.drive.handle) {
+      throw new Error("Assign a folder drive first so the calendar can be saved to its Calendars folder.");
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const count = validateIcsBytes(bytes);
+    const name = icsSafeName(file.name);
+    const dir = await state.drive.handle.getDirectoryHandle("Calendars", { create: true });
+    const fh = await dir.getFileHandle(name, { create: true });
+    const w = await fh.createWritable();
+    await w.write(bytes);
+    await w.close();
+    const entry = await fh.getFile();
+    const path = `Calendars/${name}`;
+    state.drive.files = state.drive.files.filter((f) => f.path !== path);
+    state.drive.files.push({ path, file: entry, size: entry.size });
+    logLine(`calendar: imported ${name} (${count} event${count === 1 ? "" : "s"}) into Calendars/ — power on again to see it on the iPod`);
+    status("Calendar imported: " + name);
+  } catch (err) {
+    logLine("calendar import failed: " + err.message, true);
+  }
+}
+
 function pickImage(file) {
   state.drive = { kind: "image", label: file.name, file, totalBytes: file.size };
   logLine("disk image: " + file.name + " (" + fmtMB(file.size) + ")");
@@ -393,23 +498,26 @@ function fmtMB(bytes) { return (bytes / 1048576).toFixed(0) + " MB"; }
 /* ---------- firmware ---------- */
 
 const FIRMWARE_ALIAS = {
-  reprise: "/assets/firmware/reprise.bin",
-  reprise: "/assets/firmware/reprise.bin",
-  osos: "/assets/firmware/osos.bin",
+  reprise: "assets/firmware/reprise.bin",
+  osos: "assets/firmware/osos.bin",
 };
 
 async function loadFirmware() {
   const system = $("system").value;
-  if (state.firmware && state.firmwareName === system) return true;
+  if (state.firmware && (state.firmwareName === system || state.firmwareName.startsWith("picked:"))) return true;
+  if (STORE_BUILD) {
+    logLine("store build: choose a firmware file below (reprise.bin or osos.bin)", true);
+    return false;
+  }
   try {
     const res = await fetch(FIRMWARE_ALIAS[system]);
     if (!res.ok) throw new Error("HTTP " + res.status);
     state.firmware = new Uint8Array(await res.arrayBuffer());
     state.firmwareName = system;
-    logLine(`firmware: ${system} body, ${fmtMB(state.firmware.length)} (served by the local test server)`);
+    logLine(`firmware: ${system} body, ${fmtMB(state.firmware.length)} (bundled with this build)`);
     return true;
   } catch (err) {
-    logLine(`no ${system} body on the server (${err.message}) — pick one below`, true);
+    logLine(`no ${system} body bundled (${err.message}) — pick one below`, true);
     return false;
   }
 }
@@ -431,18 +539,84 @@ async function pickFwPartition(file) {
 
 /* ---------- boot ---------- */
 
+let bundledManifest = null;
+const bundledBytes = new Map();
+let PLAY_LAUNCHER_RVX = null;
+
+async function ensureBundled() {
+  if (STORE_BUILD || bundledManifest) return;
+  try {
+    const res = await fetch("assets/manifest.json");
+    if (res.ok) bundledManifest = await res.json();
+  } catch { /* build without staged assets: fall back to manual files */ }
+}
+
+async function bundledFile(path) {
+  if (!path || STORE_BUILD) return null;
+  if (bundledBytes.has(path)) return bundledBytes.get(path);
+  try {
+    const res = await fetch(path);
+    if (!res.ok) return null;
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    bundledBytes.set(path, bytes);
+    return bytes;
+  } catch { return null; }
+}
+
+async function loadPlayLauncher() {
+  if (STORE_BUILD || PLAY_LAUNCHER_RVX) return;
+  await ensureBundled();
+  const path = (bundledManifest && bundledManifest.playLauncher) || "assets/extensions/play-launcher.rvx";
+  const bytes = await bundledFile(path);
+  if (bytes) PLAY_LAUNCHER_RVX = bytes;
+}
+
+/* Sideload builds carry the canonical firmware and RepriseOS extensions. Stage
+ * them into a folder drive when it does not already hold them, the same way a
+ * native host seeds its drive. */
+async function bundledStaging() {
+  await ensureBundled();
+  await loadPlayLauncher();
+  if (STORE_BUILD || !bundledManifest || !state.drive || state.drive.kind !== "tree") return [];
+  const staged = [];
+  const have = new Set(state.drive.files.map((f) => f.path));
+  const system = $("system").value;
+  const bodyPath = system === "reprise" ? "Reprise/Firmware/reprise.bin" : "Reprise/Firmware/osos.bin";
+  const bodySource = (bundledManifest.firmware || {})[system === "reprise" ? "reprise.bin" : "osos.bin"];
+  if (bodySource && !have.has(bodyPath)) {
+    const bytes = await bundledFile(bodySource);
+    if (bytes) staged.push({ volume: bodyPath, host: "fw/" + system + ".bin", bytes });
+  }
+  for (const id of bundledManifest.extensions || []) {
+    const path = `Reprise/Extensions/${id}.rvx`;
+    if (have.has(path)) continue;
+    const bytes = await bundledFile(`assets/extensions/${id}.rvx`);
+    if (bytes) staged.push({ volume: path, host: `ext/${id}.rvx`, bytes });
+  }
+  const launcherPath = "Reprise/Extensions/play-launcher.rvx";
+  if (PLAY_LAUNCHER_RVX && !have.has(launcherPath)) {
+    const path = (bundledManifest && bundledManifest.playLauncher) || "assets/extensions/play-launcher.rvx";
+    staged.push({ volume: launcherPath, host: "ext/play-launcher.rvx", bytes: PLAY_LAUNCHER_RVX });
+  }
+  return staged;
+}
+
 async function boot(mode) {
   if (state.booting) return;
-  if (state.booted) { logLine("already booted"); return; }
+  if (state.booted) { logLine("already booted — stop the guest first"); return; }
   if (!state.firmware && !(await loadFirmware())) return;
   if (!state.drive) { logLine("assign a drive folder or pick a disk image first"); return; }
   state.booting = true;
+  state.pendingBoot = mode === "play" ? mode : null;
   status("compiling the runner…");
-  if (!state.worker) state.worker = spawnWorker();
+  if (state.worker) state.worker.terminate();
+  state.worker = spawnWorker();
   const disk = { ...state.drive };
   if (disk.kind === "tree") {
     disk.firmware = fwPartition;
-    disk.staged = mode === "play" ? playStaging() : [];
+    const staged = await bundledStaging();
+    if (mode === "play") staged.push(...playStaging());
+    disk.staged = staged;
   }
   state.worker.postMessage({
     type: "boot",
@@ -473,15 +647,9 @@ function playStaging() {
   return staged;
 }
 
-function leaveGame() {
-  state.play = null;
-  showExperience("play");
-}
-
 /* ---------- the shelf ---------- */
 
 const GAMES_DIR = "Reprise/Games";
-const PLAY_LAUNCHER_RVX = null; /* filled at build time when staged locally */
 
 async function refreshShelf() {
   const shelf = $("shelf");
@@ -489,61 +657,111 @@ async function refreshShelf() {
   const games = [];
   if (state.drive && state.drive.kind === "tree") {
     for (const f of state.drive.files) {
-      if (!f.path.startsWith(GAMES_DIR) || !f.path.endsWith("Manifest.plist")) continue;
+      if (!f.path.startsWith(GAMES_DIR + "/") || !f.path.endsWith("/Manifest.plist")) continue;
       const folder = f.path.slice(GAMES_DIR.length + 1, f.path.length - "/Manifest.plist".length);
-      games.push({
-        id: folder,
-        folder,
-        manifestHandle: f,
-        drive: state.drive,
-      });
+      if (!folder || folder.includes("/")) continue;
+      games.push({ id: folder, folder, manifestHandle: f, drive: state.drive });
     }
   }
+  await loadCatalog();
   for (const g of games) {
     await describeGame(g);
-    shelf.append(gameCard(g));
+    shelf.append(await gameCard(g));
   }
   if (!games.length) {
-    shelf.append(hintCard("No games on this drive",
-      "Games live in Reprise/Games on the drive. Assign a drive with games, or add some below."));
+    if (STORE_BUILD) {
+      shelf.append(hintCard("Store build — import a game zip",
+        "Assign a drive folder, then use Install game zip… with an unencrypted game .zip you own."));
+    } else {
+      shelf.append(hintCard("No games on this drive",
+        "Games live in Reprise/Games on the drive. Assign a drive with games, or add some below."));
+    }
   }
   state.games = games;
 }
 
-/* Name, publisher and icon, read from the game's own files: Manifest.plist
- * first, then the built-in catalogue for the names Apple never wrote. */
+/* Name, publisher/developer, description, version, icon and splash, read from
+ * the game's own Manifest.plist, iTunesMetaData and iTunesArtwork, with the
+ * built-in catalog/metadata as fallback for click-wheel titles. */
 async function describeGame(g) {
   g.name = g.folder;
+  g.guid = "";
   g.publisher = "";
+  g.developer = "";
   g.version = "";
-  g.source = /^[0-9]+$/.test(g.folder) ? "Apple click-wheel game" : "RepriseOS homebrew";
+  g.released = "";
+  g.description = "";
+  g.icon = "";
+  g.splash = "";
+  g.source = /^[0-9]+$/.test(g.folder) || /^[0-9A-Fa-f]+$/.test(g.folder) ? "Apple click-wheel game" : "RepriseOS homebrew";
+  let manifest = "";
   try {
-    const text = await (await g.manifestHandle.getFile()).text();
-    g.name = (matchPlistKey(text, "Name") || g.name).trim();
-    g.publisher = (matchPlistKey(text, "Author") || matchPlistKey(text, "Publisher") || "").trim();
-    g.version = (matchPlistKey(text, "Version") || "").trim();
-    g.executable = matchPlistKey(text, "ExecutablePath");
-    g.artwork = matchPlistKey(text, "LaunchingArtwork");
+    manifest = await (await g.manifestHandle.getFile()).text();
+    g.name = (matchPlistKey(manifest, "Name") || g.name).trim();
+    g.publisher = (matchPlistKey(manifest, "Author") || matchPlistKey(manifest, "Publisher") || "").trim();
+    g.developer = (matchPlistKey(manifest, "Developer") || matchPlistKey(manifest, "Author") || matchPlistKey(manifest, "Publisher") || "").trim();
+    g.version = (matchPlistKey(manifest, "Version") || "").trim();
+    g.description = (matchPlistKey(manifest, "Description") || "").trim();
+    g.guid = matchPlistKey(manifest, "GUID").trim();
+    g.executable = matchPlistKey(manifest, "ExecutablePath");
+    g.artwork = matchPlistKey(manifest, "LaunchingArtwork");
   } catch { /* manifest unreadable: keep the folder name */ }
-  const known = CATALOG[g.id];
-  if (known) {
-    if (!g.name || g.name === g.folder) g.name = known.name;
-    g.source = known.source;
+  const metaEntry = state.drive.files.find((f) => f.path === `${GAMES_DIR}/${g.folder}/iTunesMetaData`);
+  if (metaEntry && core) {
+    try {
+      const meta = core.parseITunesMetaData(new Uint8Array(await metaEntry.file.arrayBuffer()));
+      if (meta.name) g.name = meta.name;
+      if (!g.publisher && meta.publisher) g.publisher = meta.publisher;
+      if (!g.developer && (meta.developer || meta.publisher)) g.developer = meta.developer || meta.publisher;
+      if (!g.released && meta.released) g.released = meta.released;
+      if (!g.description && meta.description) g.description = meta.description;
+      if (!g.version && meta.genre === "iPod Games") { /* genre is not a version */ }
+    } catch { /* metadata unreadable: keep manifest/catalog values */ }
   }
+  const keys = [g.folder, g.guid, g.name].filter(Boolean);
+  const known = core ? (keys.map((k) => CATALOG.byId[String(k).toLowerCase()]).find(Boolean) || null) : null;
+  if (known) {
+    if ((!g.name || g.name === g.folder) && known.name) g.name = known.name;
+    if (known.name) g.name = known.name;
+    if (known.version) g.version = known.version;
+    if (known.publisher) g.publisher = known.publisher;
+    if (known.developer || known.author) g.developer = known.developer || known.author;
+    if (known.released) g.released = known.released;
+    if (known.description) g.description = known.description;
+    if (known.icon) g.icon = known.icon;
+    if (known.splash) g.splash = known.splash;
+    if (known.source) g.source = known.source;
+  }
+  g.developer = g.developer || g.publisher;
 }
 
 function matchPlistKey(text, key) {
-  const re = new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`);
-  const m = text.match(re);
-  return m ? m[1] : "";
+  return core ? core.matchPlistKey(text, key) : "";
 }
 
-/* The built-in catalogue, generated from the click-wheel catalog at build
- * time; served next to the page. */
-let CATALOG = {};
-fetch("games/catalog.json").then((r) => (r.ok ? r.json() : {}))
-  .then((j) => { CATALOG = j.games || {}; })
-  .catch(() => {});
+/* The built-in catalogue, generated at build time; served next to the page. */
+let CATALOG = { games: [], packages: [], metadata: {}, byId: {} };
+let catalogPromise = null;
+function loadCatalog() {
+  if (catalogPromise) return catalogPromise;
+  catalogPromise = (async () => {
+    if (STORE_BUILD) {
+      CATALOG = core ? core.normalizeCatalog({}) : CATALOG;
+      state.catalog = CATALOG;
+      return CATALOG;
+    }
+    try {
+      const res = await fetch("games/catalog.json");
+      CATALOG = core ? core.normalizeCatalog(res.ok ? await res.json() : {}) : CATALOG;
+    } catch (err) {
+      logLine("catalog unavailable: " + err.message, true);
+      CATALOG = core ? core.normalizeCatalog({}) : CATALOG;
+    }
+    state.catalog = CATALOG;
+    return CATALOG;
+  })();
+  return catalogPromise;
+}
 
 function hintCard(title, text) {
   const div = document.createElement("div");
@@ -558,29 +776,52 @@ async function gameCard(g) {
   const card = document.createElement("button");
   card.className = "game";
   card.type = "button";
+  card.title = `Play ${g.name}`;
   const art = document.createElement("img");
-  art.alt = "";
+  art.alt = g.name + " icon";
   art.loading = "lazy";
   art.src = await artworkFor(g);
   const meta = document.createElement("div");
   meta.className = "meta";
   const strong = document.createElement("strong");
   strong.textContent = g.name;
+  const dev = document.createElement("span");
+  dev.className = "developer";
+  dev.textContent = g.developer || g.publisher || g.source;
   const small = document.createElement("span");
-  small.textContent = [g.publisher, g.version && "v" + g.version, g.source].filter(Boolean).join(" · ");
-  meta.append(strong, small);
-  card.append(art, g.meta = meta);
+  small.textContent = [g.version && "v" + g.version, g.released, g.source].filter(Boolean).join(" · ");
+  meta.append(strong, dev, small);
+  if (g.description) {
+    const desc = document.createElement("p");
+    desc.className = "desc";
+    desc.textContent = g.description;
+    meta.append(desc);
+  }
+  card.append(art, meta);
+  const splash = await splashFor(g);
+  if (splash) {
+    const img = document.createElement("img");
+    img.className = "splash";
+    img.alt = g.name + " splash";
+    img.loading = "lazy";
+    img.src = splash;
+    meta.append(img);
+  }
   card.addEventListener("click", () => launch(g));
   return card;
 }
 
 async function artworkFor(g) {
+  if (g.icon) return g.icon;
   try {
     const drive = state.drive;
     const base = `${GAMES_DIR}/${g.folder}`;
-    const wanted = g.artwork || "iTunesArtwork";
-    const entry = drive.files.find((f) => f.path === `${base}/${wanted}`);
-    if (entry) return URL.createObjectURL(await entry.file);
+    const candidates = ["iTunesArtwork", "iTunesArtwork.png", "iTunesArtwork.jpg", "icon.png", "artwork.png"];
+    if (g.artwork) candidates.unshift(g.artwork);
+    for (const wanted of candidates) {
+      const entry = drive.files.find((f) => f.path === `${base}/${wanted}`);
+      if (entry) return URL.createObjectURL(await entry.file);
+    }
   } catch { /* fall through to the drawn tile */ }
   const initials = g.name.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() || "·?";
   const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='88' height='88'>
@@ -590,49 +831,420 @@ async function artworkFor(g) {
   return "data:image/svg+xml," + encodeURIComponent(svg);
 }
 
+async function splashFor(g) {
+  if (g.splash) return g.splash;
+  try {
+    const base = `${GAMES_DIR}/${g.folder}`;
+    for (const wanted of ["splash.png", "splash.jpg", "iTunesArtwork.png"]) {
+      const entry = state.drive.files.find((f) => f.path === `${base}/${wanted}`);
+      if (entry) return URL.createObjectURL(await entry.file);
+    }
+  } catch { /* no splash image */ }
+  return "";
+}
+
 async function launch(g) {
   logLine(`play: launching ${g.name} (${g.id}) — booting straight into it`);
+  $("leaveGame").hidden = false;
   state.play = g;
   await boot("play");
 }
 
-/* Add more: fetch a package, unpack it in the page, install it into the
- * assigned drive folder. Requires the drive to be writable. */
+/* ---------- Add More: combined catalog, local zip import and self-update ---------- */
+
+function catalogEntries() {
+  const packages = new Map((CATALOG.packages || []).map((p) => [String(p.id).toLowerCase(), p]));
+  const seen = new Set();
+  const out = [];
+  for (const g of CATALOG.games || []) {
+    if (!g || !g.id) continue;
+    const key = String(g.id).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const item = Object.assign({}, g);
+    const pkg = packages.get(key);
+    if (!item.url && pkg) item.url = pkg.url;
+    if (!item.size && pkg) item.size = pkg.size;
+    if (!item.url && item.source === "Apple click-wheel game") item.url = "";
+    out.push(item);
+  }
+  return out.sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id), undefined, { sensitivity: "base" }));
+}
+
 async function addMore() {
+  if (STORE_BUILD) {
+    logLine("store build: online catalog downloads are off — use Install game zip…", true);
+    return;
+  }
   if (!state.drive || state.drive.kind !== "tree" || !state.drive.handle) {
     logLine("Add more needs an assigned drive folder (writable).", true);
     return;
   }
-  let catalog;
-  try { catalog = await (await fetch("games/catalog.json")).json(); }
-  catch { logLine("no catalogue served here", true); return; }
-  const pick = catalog.packages || [];
-  if (!pick.length) { logLine("catalogue has no packages", true); return; }
-  const choice = pick[pickCursor++ % pick.length];
-  logLine(`installing ${choice.name} (${fmtMB(choice.size)}) from ${choice.url}`);
-  try {
-    const bytes = new Uint8Array(await (await fetch(choice.url)).arrayBuffer());
-    const entries = await unzip(bytes);
-    const dir = await state.drive.handle.getDirectoryHandle("Reprise", { create: true });
-    const gamesDir = await dir.getDirectoryHandle("Games", { create: true });
-    const gameDir = await gamesDir.getDirectoryHandle(choice.id, { create: true });
-    for (const entry of entries) {
-      if (entry.dir) continue;
-      const path = entry.name.replace(/^\/+/, "").split("/");
-      let at = gameDir;
-      for (const part of path.slice(0, -1)) at = await at.getDirectoryHandle(part, { create: true });
-      const fh = await at.getFileHandle(path[path.length - 1], { create: true });
-      const w = await fh.createWritable();
-      await w.write(entry.bytes);
-      await w.close();
+  await loadCatalog();
+  const dialog = $("catalogDialog");
+  $("catalogNote").textContent = `Combined RepriseOS homebrew and Click Wheel Games Preservation Project catalog — ${catalogEntries().length} games.`;
+  $("catalogSearch").value = "";
+  await renderCatalogList();
+  if (dialog.showModal) dialog.showModal(); else dialog.setAttribute("open", "");
+}
+
+function closeCatalog() {
+  const dialog = $("catalogDialog");
+  if (dialog.close) dialog.close(); else dialog.removeAttribute("open");
+}
+
+async function renderCatalogList() {
+  const list = $("catalogList");
+  list.textContent = "";
+  const query = ($("catalogSearch").value || "").trim().toLowerCase();
+  const items = catalogEntries().filter((item) => {
+    if (!query) return true;
+    return [item.name, item.id, item.version, item.publisher, item.developer, item.description]
+      .some((v) => String(v || "").toLowerCase().includes(query));
+  });
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "catalog-empty";
+    empty.textContent = CATALOG.games.length ? "No games match that search." : "The catalog is empty on this build.";
+    list.append(empty);
+    return;
+  }
+  const have = new Set((state.drive && state.drive.files || []).map((f) => f.path.toLowerCase()));
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = "catalog-item";
+    const art = document.createElement("img");
+    art.alt = "";
+    art.loading = "lazy";
+    art.src = item.icon || await artworkFor({ name: item.name, icon: "", folder: item.id, artwork: "", drive: state.drive });
+    const info = document.createElement("div");
+    info.className = "info";
+    const title = document.createElement("strong");
+    title.textContent = item.name || item.id;
+    const meta = document.createElement("span");
+    meta.textContent = [item.developer || item.publisher, item.version && "v" + item.version, item.released, item.source, item.size && fmtMB(item.size)].filter(Boolean).join(" · ");
+    info.append(title, meta);
+    if (item.description) {
+      const p = document.createElement("p");
+      p.textContent = item.description;
+      info.append(p);
     }
-    logLine(`installed ${choice.name} — refresh the shelf to see it`);
-    refreshShelf();
+    const installed = have.has(`${GAMES_DIR}/${item.id}/manifest.plist`.toLowerCase());
+    const btn = document.createElement("button");
+    btn.className = "ghost";
+    btn.type = "button";
+    btn.textContent = installed ? "Reinstall" : "Install";
+    btn.disabled = !item.url;
+    if (!item.url) btn.title = "No download URL in this catalog";
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      btn.textContent = "Installing…";
+      try { await installCatalogItem(item); btn.textContent = "Installed"; }
+      catch { btn.textContent = "Retry"; btn.disabled = false; }
+    });
+    row.append(art, info, btn);
+    list.append(row);
+  }
+}
+
+async function installCatalogItem(item) {
+  if (!state.drive || state.drive.kind !== "tree" || !state.drive.handle) throw new Error("Assign a writable folder drive first.");
+  if (!item.url) throw new Error("This catalog entry has no download URL.");
+  logLine(`installing ${item.name || item.id} (${fmtMB(item.size || 0)}) from ${item.url}`);
+  const res = await fetch(item.url);
+  if (!res.ok) throw new Error("download failed: HTTP " + res.status);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.length < 64 || new TextDecoder().decode(bytes.subarray(0, 64)).startsWith("version https://git-lfs")) {
+    throw new Error("the repository returned a Git LFS pointer, not the game zip");
+  }
+  const installed = await installZipBytes(bytes, item.id, item.name || item.id);
+  logLine(`installed ${installed.name} (${installed.id}) — refresh the shelf to see it`);
+  status("Installed " + installed.name);
+  await refreshShelf();
+  if ($("catalogDialog").open) await renderCatalogList();
+  return installed;
+}
+
+async function installLocalGame(file) {
+  try {
+    if (!state.drive || state.drive.kind !== "tree" || !state.drive.handle) {
+      throw new Error("Assign a folder drive first so the game can be written to Reprise/Games.");
+    }
+    if (/\.ipg$/i.test(file.name)) {
+      throw new Error("Encrypted .ipg bundles cannot be decrypted in the browser. Choose an unencrypted game .zip.");
+    }
+    if (!/\.zip$/i.test(file.name)) throw new Error("Choose a game .zip file.");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const installed = await installZipBytes(bytes, file.name.replace(/\.zip$/i, ""), file.name);
+    logLine(`installed ${installed.name} (${installed.id}) from ${file.name} — refresh the shelf to see it`);
+    status("Installed " + installed.name);
+    await refreshShelf();
   } catch (err) {
     logLine("install failed: " + err.message, true);
   }
 }
-let pickCursor = 0;
+
+function sanitizeClickwheelManifest(text) {
+  if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") return text;
+  try {
+    const doc = new DOMParser().parseFromString(text, "application/xml");
+    if (doc.querySelector("parsererror")) return text;
+    const allowed = new Set([
+      "BuildID", "BuildIdentifier", "DRM", "DRMLevel", "Digest", "ExecutablePath",
+      "Files", "GUID", "HeapSize", "LaunchingArtwork", "LocalizedNames", "Name",
+      "Path", "PlatformID", "PlatformVersion", "Platforms", "Size", "UserDataPath",
+      "Verify", "Version",
+    ]);
+    function cleanValue(node) {
+      if (node.nodeType !== 1) return;
+      if (node.tagName === "dict") {
+        const kids = Array.from(node.children);
+        for (let i = 0; i < kids.length; i++) {
+          const keyEl = kids[i];
+          if (keyEl.tagName !== "key" || i + 1 >= kids.length) continue;
+          const val = kids[i + 1];
+          const key = keyEl.textContent;
+          if (!allowed.has(key)) {
+            node.removeChild(keyEl); node.removeChild(val); i++; continue;
+          }
+          if ((key === "DRM" || key === "Verify") && val.tagName === "true") {
+            const f = doc.createElement("false"); node.replaceChild(f, val);
+          } else cleanValue(val);
+          i++;
+        }
+      } else if (node.tagName === "array") {
+        for (const child of Array.from(node.children)) cleanValue(child);
+      }
+    }
+    const rootDict = doc.documentElement && doc.documentElement.querySelector("dict");
+    if (rootDict) cleanValue(rootDict);
+    return new XMLSerializer().serializeToString(doc);
+  } catch { return text; }
+}
+
+function safeSegment(value) {
+  return String(value || "").replace(/[^A-Za-z0-9._ ()-]/g, "_").replace(/^\.+/, "").slice(0, 80) || "game";
+}
+
+async function writeDrivePath(path, bytes, drive) {
+  const parts = String(path).replace(/\\/g, "/").split("/").filter(Boolean);
+  if (!parts.length) throw new Error("empty drive path");
+  let dir = drive.handle;
+  for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
+  const fh = await dir.getFileHandle(parts[parts.length - 1], { create: true });
+  const w = await fh.createWritable();
+  await w.write(bytes);
+  await w.close();
+  const file = await fh.getFile();
+  const full = parts.join("/");
+  drive.files = drive.files.filter((f) => f.path !== full);
+  drive.files.push({ path: full, file, size: file.size });
+}
+
+/* Write a game zip into the drive. A click-wheel zip with Manifest.plist at
+ * its root becomes Reprise/Games/<GUID>; a RepriseOS homebrew zip that already
+ * carries Reprise/... paths is written at the drive root. */
+async function installZipBytes(bytes, fallbackId, displayName) {
+  const entries = (await unzip(bytes)).filter((e) => !e.name.endsWith("/"));
+  if (!entries.length) throw new Error("the zip is empty");
+  const safe = entries.map((e) => ({ name: core.safeZipPath(e.name), bytes: e.bytes }));
+  const manifestEntry = safe.find((e) => e.name === "Manifest.plist");
+  let targetPrefix = "";
+  let manifestText = "";
+  let id = safeSegment(fallbackId || displayName || "game");
+  let name = displayName || id;
+  if (manifestEntry) {
+    manifestText = new TextDecoder().decode(manifestEntry.bytes);
+    id = safeSegment(core.matchPlistKey(manifestText, "GUID") || fallbackId || name);
+    name = core.matchPlistKey(manifestText, "Name") || name;
+    targetPrefix = `${GAMES_DIR}/${id}/`;
+  } else if (safe.some((e) => e.name.startsWith("Reprise/"))) {
+    targetPrefix = "";
+    const first = safe.find((e) => /^Reprise\/(Games|Apps)\/[^/]+\//.test(e.name));
+    if (first) {
+      const m = first.name.match(/^Reprise\/(?:Games|Apps)\/([^/]+)\//);
+      if (m) id = safeSegment(m[1]);
+    }
+  } else {
+    const top = safe[0].name.split("/")[0];
+    const topManifest = safe.find((e) => e.name === top + "/Manifest.plist");
+    if (!topManifest) throw new Error("the zip is not a game bundle (no Manifest.plist or Reprise/ folder)");
+    manifestText = new TextDecoder().decode(topManifest.bytes);
+    id = safeSegment(core.matchPlistKey(manifestText, "GUID") || top || fallbackId);
+    name = core.matchPlistKey(manifestText, "Name") || name;
+    targetPrefix = `${GAMES_DIR}/${id}/`;
+    safe.forEach((e) => { e.name = e.name.slice(top.length + 1); });
+  }
+  for (const entry of safe) {
+    if (entry.name.includes("..")) throw new Error("Unsafe path in package: " + entry.name);
+    if (manifestEntry || targetPrefix) {
+      if (entry.name.startsWith("_") || entry.name === ".DS_Store" || entry.name.endsWith(".sinf") || entry.name === "Manifest.plist.p7b") continue;
+    }
+    const path = targetPrefix + entry.name;
+    if (path.includes("..")) throw new Error("Unsafe path in package: " + entry.name);
+    let data = entry.bytes;
+    if (entry.name === "Manifest.plist" && manifestEntry && manifestText) {
+      data = new TextEncoder().encode(sanitizeClickwheelManifest(manifestText));
+    }
+    await writeDrivePath(path, data, state.drive);
+  }
+  return { id, name };
+}
+
+async function updateRepriseAndExtensions() {
+  if (state.updating) return;
+  const note = $("updateNote");
+  if (STORE_BUILD) {
+    note.textContent = "Store build: online updates are off. Use Developer ZIP imports.";
+    return;
+  }
+  if (!state.drive || state.drive.kind !== "tree" || !state.drive.handle) {
+    note.textContent = "Assign a writable folder drive before updating.";
+    logLine("update needs an assigned drive folder", true);
+    return;
+  }
+  state.updating = true;
+  $("updateBtn").disabled = true;
+  stopGuest();
+  const updated = [];
+  let tag = "";
+  let coreCount = 0;
+  let officialCount = 0;
+  let ownCount = 0;
+  let bodyNote = "";
+  try {
+    await ensureBundled();
+    const installedExt = new Set();
+    for (const f of state.drive.files) {
+      const m = f.path.match(/^Reprise\/Extensions\/([^/]+)\.rvx$/i);
+      if (m) installedExt.add(m[1].toLowerCase());
+    }
+    for (const id of (bundledManifest && bundledManifest.extensions) || []) installedExt.add(String(id).toLowerCase());
+    note.textContent = "Checking the latest RepriseOS release…";
+    const relRes = await fetch("https://api.github.com/repos/RepriseOS/repriseos/releases/latest", {
+      headers: { Accept: "application/vnd.github+json" },
+    });
+    if (!relRes.ok) throw new Error("RepriseOS release check failed (HTTP " + relRes.status + ")");
+    const release = await relRes.json();
+    const plan = core.pickRepriseUpdate(release);
+    tag = plan.tag;
+    logLine(`update: RepriseOS ${tag}`);
+    const bundleRes = await fetch(plan.bundleUrl);
+    if (!bundleRes.ok) throw new Error("RepriseOS bundle download failed (HTTP " + bundleRes.status + ")");
+    const bundleBytes = new Uint8Array(await bundleRes.arrayBuffer());
+    let sumsText = "";
+    if (plan.sumsUrl) {
+      const sumsRes = await fetch(plan.sumsUrl);
+      if (sumsRes.ok) sumsText = await sumsRes.text();
+    }
+    if (sumsText) {
+      const want = (sumsText.match(/^([0-9a-f]{64})\s+repriseos-classic\.zip$/mi) || [])[1];
+      if (want) {
+        const gotBundle = await core.sha256Hex(bundleBytes);
+        if (!gotBundle || gotBundle !== want.toLowerCase()) {
+          throw new Error("RepriseOS bundle SHA-256 does not match SHA256SUMS");
+        }
+      }
+    }
+    const zipEntries = await unzip(bundleBytes);
+    const byName = new Map(zipEntries.map((e) => [e.name.replace(/^\/+/, ""), e.bytes]));
+    const manifestText = byName.has("manifest.json")
+      ? new TextDecoder().decode(byName.get("manifest.json"))
+      : "";
+    if (!manifestText) throw new Error("RepriseOS bundle has no manifest.json");
+    const { extensions } = core.releaseExtensions(manifestText, sumsText, EXCLUDED_EXTENSIONS);
+    let bodyFromRecipe = null;
+    if (!plan.bodyUrl) {
+      const manifestObj = JSON.parse(manifestText);
+      const ososFiles = (((manifestObj.components || {}).osos || {}).files) || {};
+      if (ososFiles.recipe && ososFiles.data) {
+        const recipeBlob = byName.get(ososFiles.recipe + ".blob");
+        const dataBlob = byName.get(ososFiles.data + ".blob");
+        if (!recipeBlob || !dataBlob) throw new Error("RepriseOS bundle is missing its OS recipe blobs");
+        for (const [name, bytes] of byName) {
+          if (!name.endsWith(".blob")) continue;
+          const want = name.slice(0, -5);
+          const got = await core.sha256Hex(bytes);
+          if (!got || got !== want) throw new Error(name + " failed SHA-256");
+        }
+        await ensureBundled();
+        const ososPath = (bundledManifest && bundledManifest.firmware && bundledManifest.firmware["osos.bin"])
+          || "assets/firmware/osos.bin";
+        const ososBytes = await bundledFile(ososPath);
+        if (!ososBytes) {
+          throw new Error("the bundled osos.bin needed to rebuild RepriseOS is missing");
+        }
+        bodyFromRecipe = await core.applyOsosRecipe(recipeBlob, dataBlob, ososBytes);
+        logLine("update: assembled the RepriseOS body from the release OS recipe");
+      }
+    }
+    for (const ext of extensions) {
+      const blob = byName.get(ext.blob);
+      if (!blob) throw new Error("RepriseOS bundle is missing " + ext.blob);
+      const got = await core.sha256Hex(blob);
+      if (!got || got !== ext.sha) throw new Error("RepriseOS extension " + ext.id + " failed SHA-256");
+      await writeDrivePath(`Reprise/Extensions/${ext.id}.rvx`, blob, state.drive);
+      updated.push(ext.id);
+      coreCount++;
+    }
+    // A schema-2 release carries recipes/assets but no .rvx set; the official
+    // RepriseOS extension catalog carries the current RVX bundles.
+    const updateFromCatalog = async (base, kind) => {
+      let count = 0;
+      const res = await fetch(base + "catalog-v1.json");
+      if (!res.ok) {
+        logLine(`update: ${kind} catalog unavailable (HTTP ${res.status}) — skipped`, true);
+        return 0;
+      }
+      const catalog = await res.json();
+      for (const entry of Array.isArray(catalog.extensions) ? catalog.extensions : []) {
+        const pkg = core.pickOwnExtension(entry, base);
+        if (!pkg || EXCLUDED_EXTENSIONS.includes(pkg.id.toLowerCase())) continue;
+        if (installedExt.size && !installedExt.has(pkg.id.toLowerCase())) continue;
+        const dl = await fetch(pkg.url);
+        if (!dl.ok) throw new Error(`${kind} extension ${pkg.id} download failed (HTTP ${dl.status})`);
+        const bytes = new Uint8Array(await dl.arrayBuffer());
+        if (pkg.sha256) {
+          const got = await core.sha256Hex(bytes);
+          if (!got || got !== pkg.sha256) throw new Error(`${kind} extension ${pkg.id} failed SHA-256`);
+        }
+        await writeDrivePath(`Reprise/Extensions/${pkg.id}.rvx`, bytes, state.drive);
+        updated.push(pkg.id);
+        count++;
+      }
+      return count;
+    };
+    const officialBase = "https://raw.githubusercontent.com/RepriseOS/extensions/catalog/";
+    officialCount = await updateFromCatalog(officialBase, "RepriseOS");
+    // vPod/Iridium extensions from the vpod repository packages directory.
+    const ownBase = "https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main/repriseOS-extensions/packages";
+    ownCount = await updateFromCatalog(ownBase, "vPod");
+    if (plan.bodyUrl && !bodyFromRecipe) {
+      const bodyRes = await fetch(plan.bodyUrl);
+      if (!bodyRes.ok) throw new Error("RepriseOS body download failed (HTTP " + bodyRes.status + ")");
+      await writeDrivePath("Reprise/Firmware/reprise.bin", new Uint8Array(await bodyRes.arrayBuffer()), state.drive);
+      bodyNote = "reprise.bin updated";
+    } else if (bodyFromRecipe) {
+      await writeDrivePath("Reprise/Firmware/reprise.bin", bodyFromRecipe, state.drive);
+      bodyNote = "reprise.bin rebuilt from the release OS recipe";
+    } else {
+      bodyNote = "latest release has no reprise.bin asset or OS recipe; kept installed/bundled body";
+    }
+    const coreText = coreCount ? `${coreCount} core bundle extensions` : "schema-2 release has no core .rvx bundle";
+    note.textContent = `RepriseOS ${tag}: ${coreText}, ${officialCount} RepriseOS catalog + ${ownCount} vPod extensions updated; ${bodyNote}.`;
+    await refreshShelf();
+    logLine(`update: installed ${updated.length} extensions from RepriseOS ${tag} and vPod (${bodyNote})`);
+    status(`Updated RepriseOS ${tag} (${updated.length} extensions)`);
+  } catch (err) {
+    logLine("update failed: " + err.message, true);
+    note.textContent = "Update failed: " + err.message + " (browser/CORS or network limit; nothing was faked).";
+    status("Update failed");
+  } finally {
+    state.updating = false;
+    $("updateBtn").disabled = false;
+  }
+}
+
 
 /* A small zip reader: central directory + STORE or deflate-raw entries,
  * enough for the game packages. */
@@ -678,19 +1290,65 @@ function showExperience(xp) {
   state.experience = xp;
   localStorage.setItem("vpod.xp", xp);
   document.body.classList.toggle("play", xp === "play");
-  document.body.classList.toggle("booted", xp === "play" && state.play != null ? false : state.booted);
+  $("xpNote").textContent = xp === "play"
+    ? "vPod Play boots a game straight away — pick one below. The full iPod is the other tab."
+    : "vPod boots the whole iPod. Switch to vPod Play for the game shelf.";
   for (const el of document.querySelectorAll(".xp-switch button"))
     el.setAttribute("aria-pressed", String(el.dataset.xp === xp));
+}
+
+function stopGuest() {
+  if (state.worker) { state.worker.terminate(); state.worker = null; }
+  state.booted = false;
+  state.booting = false;
+  state.pendingBoot = null;
+  $("lamp").classList.remove("on");
+  $("screenOff").classList.remove("dim");
+  status("guest stopped");
+}
+
+function leaveGame() {
+  stopGuest();
+  state.play = null;
+  showExperience("play");
 }
 
 /* ---------- wire up ---------- */
 
 function wire() {
   $("assignDrive").addEventListener("click", assignFolder);
-  $("imageFile").addEventListener("change", (e) => e.target.files[0] && pickImage(e.target.files[0]));
+  $("calendarFile").addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    if (file) importCalendarFile(file);
+    e.target.value = "";
+  });
+  $("diskImage").addEventListener("change", (e) => e.target.files[0] && pickImage(e.target.files[0]));
   $("fwPartition").addEventListener("change", (e) => e.target.files[0] && pickFwPartition(e.target.files[0]));
   $("firmwareFile").addEventListener("change", (e) => e.target.files[0] && pickFirmware(e.target.files[0]));
   $("bootBtn").addEventListener("click", () => boot("vpod"));
+  $("addMore").addEventListener("click", addMore);
+  $("leaveGame").addEventListener("click", leaveGame);
+  $("updateBtn").addEventListener("click", updateRepriseAndExtensions);
+  $("installGame").addEventListener("click", () => $("gameFile").click());
+  $("gameFile").addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    if (file) installLocalGame(file);
+    e.target.value = "";
+  });
+  $("closeCatalog").addEventListener("click", closeCatalog);
+  $("catalogSearch").addEventListener("input", () => { renderCatalogList().catch(() => {}); });
+  $("catalogDialog").addEventListener("click", (e) => {
+    if (e.target === $("catalogDialog")) closeCatalog();
+  });
+  if (STORE_BUILD) {
+    $("addMore").hidden = true;
+    $("updateBtn").disabled = true;
+    $("updateNote").textContent = "Store build: online updates and catalog downloads are off. Import firmware and game ZIPs by hand.";
+    $("shelfNote").textContent = "Pick a game you imported and it boots straight into it. Store builds use manual ZIP imports only.";
+  } else {
+    loadCatalog();
+    loadPlayLauncher();
+  }
   document.querySelectorAll(".xp-switch button").forEach((el) =>
     el.addEventListener("click", () => showExperience(el.dataset.xp)));
   showExperience(state.experience);

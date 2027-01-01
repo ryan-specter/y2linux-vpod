@@ -22,6 +22,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                      mouseCount: forced == "1" ? max(live.mouseCount, 1) : 0)
     }()
     var activePopover: NSPopover?
+    /// No App Nap / idle system sleep while a guest runs; no idle display
+    /// sleep while it plays, so the guest's own idle screen stays visible.
+    private let hostPower = HostPower()
     /// Control Center / media keys for the guest (MediaPlayer + routing).
     let nowPlaying = NowPlayingCenter()
     private var nowPlayingLookupGen = 0
@@ -45,9 +48,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             NSApp.appearance = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
         }
 
-        // Default to Rockbox on App Store compliant builds unless user installed firmware.
-        if isStoreBuild && UserDefaults.standard.string(forKey: "vpod.guestSystem") == nil {
-            bridge.selectSystem(.rockbox)
+        // Store builds boot Rockbox by default: the RepriseOS guest stays locked
+        // until the user imports their own reprise.bin.
+        if isStoreBuild {
+            let stored = UserDefaults.standard.string(forKey: "vpod.guestSystem")
+            if stored == nil || (stored == GuestSystem.reprise.rawValue && !bridge.hasUserRepriseFirmware) {
+                bridge.selectSystem(.rockbox)
+            }
         }
 
         window = SimulatorWindow(
@@ -59,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 #if VPOD_PLAY
         window.title = "vPod Play"
 #else
-        window.title = isStoreBuild ? "Rockbox UI Simulator" : "vPod — iPod Classic Simulator"
+        window.title = isStoreBuild ? "vPod — Digital Audio Player" : "vPod — iPod Classic Simulator"
 #endif
         window.isOpaque = false
         window.backgroundColor = .clear
@@ -417,6 +424,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if !self.bridge.isRunning {
                 self.nowPlaying.setPlaying(false)
             }
+            self.hostPower.update(running: self.bridge.isRunning, playing: self.bridge.guestPlaying)
             self.updateTopBar()
             self.refreshHardware()
         }
@@ -483,6 +491,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         bridge.onPlayStateChanged = { [weak self] playing in
             self?.nowPlaying.setPlaying(playing)
+            guard let self else { return }
+            self.hostPower.update(running: self.bridge.isRunning, playing: playing)
         }
         bridge.onTrackChanged = { [weak self] path in
             self?.refreshNowPlaying(path: path)
@@ -544,6 +554,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             menu.addItem(item)
         }
         add("Restart Guest", #selector(restartGuestAction))
+#if VPOD_PLAY
+        if !isStoreBuild { add("Update RepriseOS & Extensions…", #selector(updateRepriseFromMenu)) }
+#endif
         menu.addItem(.separator())
 #if !VPOD_PLAY
         add("System & Updates…", #selector(toggleSystemPopover))
@@ -552,6 +565,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 #if !VPOD_PLAY
         add("Drive & Folder Sync…", #selector(toggleDrivePopover))
         if !isStoreBuild { add("Get More…", #selector(showGetMore)) }
+        add("Sync Calendars from Mac…", #selector(syncCalendarsFromMac))
+        add("Import Calendar (.ics)…", #selector(importCalendarFile))
         add("Settings & Developer…", #selector(toggleSettingsPopover))
 #endif
         menu.addItem(.separator())
@@ -847,6 +862,98 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         alert.beginSheetModal(for: window)
     }
 
+    /// Device menu: read Mac Calendar with EventKit, write Calendars/vPod.ics
+    /// on the guest drive, restart the guest.
+    @objc private func syncCalendarsFromMac() {
+        VpodCalendarSync.buildICS { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let why):
+                self.showGetMoreAlert("Could not read Mac Calendar", why)
+            case .success(let ics):
+                let tmp = NSTemporaryDirectory() + "vpod-calendar-\(UUID().uuidString).ics"
+                do {
+                    try ics.write(toFile: tmp, atomically: true, encoding: .utf8)
+                } catch {
+                    self.showGetMoreAlert("Could not prepare the calendar", error.localizedDescription)
+                    return
+                }
+                self.topBar.systemBtn.title = "Syncing calendars…"
+                self.bridge.saveCalendar(icsPath: tmp, name: VpodCalendarSync.syncedName) { [weak self] res in
+                    try? FileManager.default.removeItem(atPath: tmp)
+                    guard let self else { return }
+                    self.updateTopBar()
+                    if res.ok {
+                        self.showGetMoreAlert("Calendars synced",
+                            (res.json["events"] as? Int).map { "\($0) event(s) copied to vPod's Calendars app." }
+                                ?? "Events copied to vPod's Calendars app.")
+                    } else {
+                        self.showGetMoreAlert("Could not sync calendars", res.message)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Device menu: import a local iCalendar file into Calendars/.
+    @objc private func importCalendarFile() {
+        let panel = NSOpenPanel()
+        panel.title = "Import a Calendar (.ics)"
+        panel.prompt = "Import"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        if let ics = UTType(filenameExtension: "ics") {
+            panel.allowedContentTypes = [ics]
+        } else {
+            panel.allowedFileTypes = ["ics"]
+        }
+        panel.beginSheetModal(for: window) { [weak self] reply in
+            guard reply == .OK, let url = panel.url, let self else { return }
+            self.topBar.systemBtn.title = "Importing calendar…"
+            self.bridge.saveCalendar(icsPath: url.path, name: nil) { [weak self] res in
+                guard let self else { return }
+                self.updateTopBar()
+                if res.ok {
+                    let events = (res.json["events"] as? Int).map { " (\($0) event(s))" } ?? ""
+                    self.showGetMoreAlert("Calendar imported", "\(url.lastPathComponent)\(events) is now in Calendars on the vPod drive.")
+                } else {
+                    self.showGetMoreAlert("Could not import calendar", res.message)
+                }
+            }
+        }
+    }
+
+    /// Device/Quick Menu: download the latest RepriseOS release and vPod
+    /// extensions, stop the guest, apply while stopped, then restart.
+    @objc private func updateRepriseFromMenu() {
+        guard !isStoreBuild else { return }
+        guard !bridge.isDriveMounted else {
+            showGetMoreAlert("Close the Open Drive first", "Unmount the Finder drive, then update RepriseOS.")
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Update RepriseOS and extensions?"
+        alert.informativeText = "vPod will download the latest RepriseOS release and the vPod extensions, verify them, stop the guest, install them, then restart it. Your drive and games stay in place."
+        alert.addButton(withTitle: "Update")
+        alert.addButton(withTitle: "Not Now")
+        alert.beginSheetModal(for: window) { [weak self] reply in
+            guard reply == .alertFirstButtonReturn, let self else { return }
+            self.topBar.systemBtn.title = "Updating RepriseOS…"
+            self.bridge.updateFirmware(target: "reprise", label: "RepriseOS") { [weak self] res in
+                guard let self else { return }
+                self.updateTopBar()
+#if VPOD_PLAY
+                if res.ok { self.play?.status(res.message) }
+#endif
+                if !res.ok {
+                    self.showGetMoreAlert("Could not update RepriseOS",
+                                         res.message.replacingOccurrences(of: "error\t", with: ""))
+                }
+            }
+        }
+    }
+
     @objc private func restartGuestAction() {
         bridge.restart()
     }
@@ -1072,11 +1179,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 #if !VPOD_PLAY
         devMenu.addItem(withTitle: "Drive & Folder Sync…", action: #selector(toggleDrivePopover), keyEquivalent: "3")
         devMenu.addItem(withTitle: "Add To Library…", action: #selector(addToLibraryFromMenu), keyEquivalent: "l")
+        devMenu.addItem(withTitle: "Sync Calendars from Mac…", action: #selector(syncCalendarsFromMac), keyEquivalent: "")
+        devMenu.addItem(withTitle: "Import Calendar (.ics)…", action: #selector(importCalendarFile), keyEquivalent: "")
         if !isStoreBuild {
             devMenu.addItem(withTitle: "Get More…", action: #selector(showGetMore), keyEquivalent: "g")
         }
         devMenu.addItem(withTitle: "Settings & Developer…", action: #selector(toggleSettingsPopover), keyEquivalent: ",")
 #endif
+        if !isStoreBuild {
+            devMenu.addItem(withTitle: "Update RepriseOS & Extensions…", action: #selector(updateRepriseFromMenu), keyEquivalent: "u")
+        }
         devMenu.addItem(NSMenuItem.separator())
         devMenu.addItem(withTitle: "Trackpad Wheel Mode (Any Key to Exit)", action: #selector(toggleTrackpadWheelMode), keyEquivalent: "t")
         devMenu.addItem(withTitle: "Capture Trackpad on Click", action: #selector(toggleTrackpadCapture(_:)), keyEquivalent: "")
@@ -1104,6 +1216,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        hostPower.end()
         _ = hardwareView?.setWheelCapture(nil)
         bridge.stop()
     }

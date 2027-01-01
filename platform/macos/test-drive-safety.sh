@@ -125,10 +125,14 @@ fi
 grep -q 'store build' "$tmp/store-out" || fail "store refusal did not explain itself"
 sb="$tmp/store-build-drive"
 VPOD_STORE_BUILD=1 VPOD_DRIVE_MODE=folder ctl init "$sb"
+# docs/BUNDLING.md: a store build boots Rockbox by default from its local
+# Rockbox zip, with no download; only the online fetch is off.
 if VPOD_STORE_BUILD=1 VPOD_ROOT="$root" VPOD_DATA_DIR="$tmp/data" python3 "$tmp/ctl/vpod-drive-ctl" prepare-guest rockbox "$sb" >"$tmp/rb-out" 2>"$tmp/rb-err"; then
-    fail "store build allowed an online Rockbox download"
+    grep -q '"ok": true' "$tmp/rb-out" || { cat "$tmp/rb-out"; fail "store Rockbox prepare returned no body"; }
+else
+    cat "$tmp/rb-out" "$tmp/rb-err"
+    fail "store build could not boot Rockbox from its local zip"
 fi
-cat "$tmp/rb-out" "$tmp/rb-err" | grep -q 'store build' || fail "Rockbox refusal did not explain itself"
 if VPOD_STORE_BUILD=1 VPOD_ROOT="$root" VPOD_DATA_DIR="$tmp/data" python3 "$tmp/ctl/vpod-drive-ctl" update rockbox "$sb" >"$tmp/up-out" 2>"$tmp/up-err"; then
     fail "store build allowed an online firmware update"
 fi

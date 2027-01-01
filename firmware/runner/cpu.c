@@ -33,6 +33,21 @@
 #include "video.h"
 #include <signal.h>
 #include <poll.h>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+/* Park the worker for a few hundred microseconds to a few milliseconds. The
+ * futex wait blocks the thread without burning CPU; a browser that refuses a
+ * non-shared futex falls back to a timed spin. */
+EM_JS(void, vpod_web_park, (int wait_us), {
+    var ms = wait_us / 1000;
+    if (ms > 0.5) {
+        try { Atomics.wait(new Int32Array(new ArrayBuffer(4)), 0, 0, Math.ceil(ms)); return; } catch (e) {}
+    }
+    var until = performance.now() + ms;
+    while (performance.now() < until) {}
+});
+#endif
 #include "usb_bridge.h"
 #include <stdlib.h>
 #include <stdio.h>
@@ -868,8 +883,7 @@ static void deliver_irq(struct arm_cpu *c) {
 }
 
 /* now_ns: the host time if the caller has it, else 0 */
-static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
-    static uint64_t last_status, last_housekeep;
+static void periodic(const struct arm_cpu *native, uint64_t now_ns) {    static uint64_t last_status, last_housekeep;
     const struct arm_cpu *c = g_native_cop ? &g_cpu_parked : native;      /* the CPU */
     const struct arm_cpu *cop = g_native_cop ? native : &g_cop;
     uint64_t now = ns_to_us(now_ns ? now_ns : host_now_ns());
@@ -1156,6 +1170,13 @@ static int sleep_until_irq(const struct arm_cpu *c) {
         if (wait < SLEEP_MIN_US) wait = SLEEP_MIN_US;     /* guest time jumped: check the timers again */
         struct timespec ts = { 0, (long)wait * 1000 };
         uint64_t t0 = host_now_ns();
+#ifdef __EMSCRIPTEN__
+        /* Web: no ppoll; the worker parks on a futex with a timeout (or a
+         * timed spin when the browser refuses one), so guest time stays near
+         * wall time and the interpreter stops racing ahead of it. */
+        vpod_web_park((int)wait);
+        uint64_t t1 = host_now_ns();
+#else
         /* Wait on stdin (the front end's key stream) and the USB bridge's
          * eventfd so a key or computer command reaches the guest at once
          * instead of after this sleep timeout. */
@@ -1181,7 +1202,9 @@ static int sleep_until_irq(const struct arm_cpu *c) {
             if (stdin_i >= 0 && (pfd[stdin_i].revents & (POLLIN | POLLHUP)))
                 mach_housekeeping(c, &g_vcpu);
         }
-        uint64_t t1 = host_now_ns(), slept = t1 - t0;
+        uint64_t t1 = host_now_ns();
+#endif
+        uint64_t slept = t1 - t0;
         guest_time_advance(slept);              /* the wait is guest time */
         g_ns_sleep += slept;
         periodic(c, t1);

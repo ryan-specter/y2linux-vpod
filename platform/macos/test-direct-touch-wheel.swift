@@ -91,6 +91,20 @@ func runDirectTouchWheelTests() {
     w.began([(1, g.center)], time: 13); w.cancel()
     expect("", "cancel never clicks")
 
+    // Regular multitouch chords (no Force Touch): a second finger landing
+    // while the first is held presses its own button, and each finger lifts
+    // independently. This is the touch-screen chord contract shared with the
+    // iOS, Android and HarmonyOS on-screen wheels.
+    w.began([(1, at(0))], time: 13.5)
+    expect("@00", "multitouch chord: first finger starts the ring at Menu")
+    w.began([(2, at(90))], time: 13.6)
+    expect("MF", "multitouch chord: a second finger landing adds Next while Menu stays held")
+    dtCheck(w.heldButtons == [.menu, .next], "multitouch chord state")
+    w.ended(2, time: 13.7)
+    expect("f", "multitouch chord: lifting the second finger releases only Next")
+    w.ended(1, time: 13.8)
+    expect("m&", "multitouch chord: lifting the first finger releases Menu and lifts the ring")
+
     // Crossing the centre lifts and re-anchors.
     w.began([(1, at(0))], time: 14)
     w.moved(1, to: g.center, time: 14.1)

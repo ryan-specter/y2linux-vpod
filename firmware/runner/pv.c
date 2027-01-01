@@ -364,6 +364,14 @@ static const uint32_t stub_sys_enable[] = {
 static volatile uint32_t *g_page;
 
 int pv_init(void) {
+#ifdef __EMSCRIPTEN__
+    /* Web: the interpreter never executes the stubs — it stops at the page
+     * and emulates the function in the handler — so the page is only the
+     * shadow words. A plain allocation plays it; the guest address stays
+     * virtual and the stub layout stays byte-identical. */
+    g_page = calloc(1, PV_SIZE);
+    if (!g_page) return -1;
+#else
     void *p = mmap((void *)(uintptr_t)PV_BASE, PV_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC,
                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) return -1;
@@ -371,24 +379,25 @@ int pv_init(void) {
         munmap(p, PV_SIZE);
         return -1;
     }
-    memcpy((uint8_t *)p + (PV_DISABLE - PV_BASE), stub_disable, sizeof stub_disable);
-    memcpy((uint8_t *)p + (PV_RESTORE - PV_BASE), stub_restore, sizeof stub_restore);
-    memcpy((uint8_t *)p + (PV_MASK_SAVE - PV_BASE), stub_mask_save, sizeof stub_mask_save);
-    memcpy((uint8_t *)p + (PV_IF_DISABLE - PV_BASE), stub_if_disable, sizeof stub_if_disable);
-    memcpy((uint8_t *)p + (PV_IF_RESTORE - PV_BASE), stub_if_restore, sizeof stub_if_restore);
-    memcpy((uint8_t *)p + (PV_IRQ_ENABLED - PV_BASE), stub_irq_enabled, sizeof stub_irq_enabled);
-    memcpy((uint8_t *)p + (PV_IN_INT - PV_BASE), stub_in_int, sizeof stub_in_int);
-    memcpy((uint8_t *)p + (PV_IF_DISABLE_PTR - PV_BASE), stub_if_disable_ptr, sizeof stub_if_disable_ptr);
-    memcpy((uint8_t *)p + (PV_IF_DISABLE_FULL - PV_BASE), stub_if_disable_full, sizeof stub_if_disable_full);
-    memcpy((uint8_t *)p + (PV_RB_IRQ_SAVE - PV_BASE), stub_rb_irq_save, sizeof stub_rb_irq_save);
-    memcpy((uint8_t *)p + (PV_RB_IRQ_OFF - PV_BASE), stub_rb_irq_off, sizeof stub_rb_irq_off);
-    memcpy((uint8_t *)p + (PV_RB_IRQ_ON - PV_BASE), stub_rb_irq_on, sizeof stub_rb_irq_on);
-    memcpy((uint8_t *)p + (PV_CL_RESTORE - PV_BASE), stub_cl_restore, sizeof stub_cl_restore);
-    memcpy((uint8_t *)p + (PV_CL_DISABLE - PV_BASE), stub_cl_disable, sizeof stub_cl_disable);
-    memcpy((uint8_t *)p + (PV_SYS_ENTER - PV_BASE), stub_sys_enter, sizeof stub_sys_enter);
-    memcpy((uint8_t *)p + (PV_SYS_ENABLE - PV_BASE), stub_sys_enable, sizeof stub_sys_enable);
-    __builtin___clear_cache((char *)p, (char *)p + PV_SIZE);
     g_page = p;
+#endif
+    memcpy((uint8_t *)g_page + (PV_DISABLE - PV_BASE), stub_disable, sizeof stub_disable);
+    memcpy((uint8_t *)g_page + (PV_RESTORE - PV_BASE), stub_restore, sizeof stub_restore);
+    memcpy((uint8_t *)g_page + (PV_MASK_SAVE - PV_BASE), stub_mask_save, sizeof stub_mask_save);
+    memcpy((uint8_t *)g_page + (PV_IF_DISABLE - PV_BASE), stub_if_disable, sizeof stub_if_disable);
+    memcpy((uint8_t *)g_page + (PV_IF_RESTORE - PV_BASE), stub_if_restore, sizeof stub_if_restore);
+    memcpy((uint8_t *)g_page + (PV_IRQ_ENABLED - PV_BASE), stub_irq_enabled, sizeof stub_irq_enabled);
+    memcpy((uint8_t *)g_page + (PV_IN_INT - PV_BASE), stub_in_int, sizeof stub_in_int);
+    memcpy((uint8_t *)g_page + (PV_IF_DISABLE_PTR - PV_BASE), stub_if_disable_ptr, sizeof stub_if_disable_ptr);
+    memcpy((uint8_t *)g_page + (PV_IF_DISABLE_FULL - PV_BASE), stub_if_disable_full, sizeof stub_if_disable_full);
+    memcpy((uint8_t *)g_page + (PV_RB_IRQ_SAVE - PV_BASE), stub_rb_irq_save, sizeof stub_rb_irq_save);
+    memcpy((uint8_t *)g_page + (PV_RB_IRQ_OFF - PV_BASE), stub_rb_irq_off, sizeof stub_rb_irq_off);
+    memcpy((uint8_t *)g_page + (PV_RB_IRQ_ON - PV_BASE), stub_rb_irq_on, sizeof stub_rb_irq_on);
+    memcpy((uint8_t *)g_page + (PV_CL_RESTORE - PV_BASE), stub_cl_restore, sizeof stub_cl_restore);
+    memcpy((uint8_t *)g_page + (PV_CL_DISABLE - PV_BASE), stub_cl_disable, sizeof stub_cl_disable);
+    memcpy((uint8_t *)g_page + (PV_SYS_ENTER - PV_BASE), stub_sys_enter, sizeof stub_sys_enter);
+    memcpy((uint8_t *)g_page + (PV_SYS_ENABLE - PV_BASE), stub_sys_enable, sizeof stub_sys_enable);
+    __builtin___clear_cache((char *)g_page, (char *)g_page + PV_SIZE);
     return 0;
 }
 

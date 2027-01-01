@@ -346,12 +346,12 @@ struct VideoPacer {
     static let latePaintUs: Int64 = 120_000
     /// With nothing painted for this long, paint one late picture anyway.
     static let stallUs: Int64 = 500_000
-    /// A write longer than this means the runner is holding frames back, so
-    /// its clock is behind ours: follow it. macOS FIFOs hold only 8 KiB and
-    /// the runner polls them every 8 ms, so one 115 KiB picture legitimately
-    /// takes ~100 ms through the pipe; that is throughput, not a hold, and
-    /// must not move the clock (the helper drops frames to stay on time).
-    static let slowWriteUs: Int64 = 250_000
+    /// A write longer than this means the runner is holding frames back on
+    /// its sound clock, so its clock is behind ours: follow it instead of
+    /// skipping the pictures it will release a moment later. A normal write
+    /// through the runner's per-slice drain is 5-12 ms (measured 2027-01-01);
+    /// a held write blocks for the whole hold.
+    static let slowWriteUs: Int64 = 60_000
 
     var zeroUs: Int64
     var paintedUs: Int64 = 0

@@ -21,6 +21,7 @@ async function boot(msg) {
   status("compiling the runner");
   importScripts(msg.runnerJs || "./vpod-runner.js");
   runner = await createVpodRunner({
+    ENV: env,
     print: (line) => self.postMessage({ type: "log", text: String(line) }),
     printErr: (line) => self.postMessage({ type: "log", error: true, text: String(line) }),
     onAbort: (what) => fail("runner aborted: " + what),
@@ -29,13 +30,14 @@ async function boot(msg) {
 
   const args = ["runner", "/osos.bin"];
   runner.FS.writeFile("/osos.bin", msg.firmware);
+  status("osos staged: " + runner.FS.stat("/osos.bin").size + " bytes");
   /* The guest reads control bytes from this array (machine.c EM_JS). */
   runner._vpodKeys = queue;
 
   const disk = msg.disk;
   if (disk && disk.kind === "image") {
     runner.FS.mkdirTree("/media/disk");
-    runner.FS.mount(runner.WORKERFS, { files: [{ name: "disk.img", data: disk.file }] }, "/media/disk");
+    runner.FS.mount(runner.FS.filesystems.WORKERFS, { files: [{ name: "disk.img", data: disk.file }] }, "/media/disk");
     args.push("/media/disk/disk.img");
   } else if (disk && disk.kind === "tree") {
     runner.FS.mkdirTree("/media/drive");
@@ -47,7 +49,7 @@ async function boot(msg) {
     }
     if (disk.firmware) {
       runner.FS.mkdirTree("/media/fw");
-      runner.FS.mount(runner.WORKERFS, { files: [{ name: "Firmware-38.9.0.5", data: disk.firmware }] }, "/media/fw");
+      runner.FS.mount(runner.FS.filesystems.WORKERFS, { files: [{ name: "Firmware-38.9.0.5", data: disk.firmware }] }, "/media/fw");
       env.VDISK_FIRMWARE = "/media/fw/Firmware-38.9.0.5";
     }
     if (disk.staged && disk.staged.length) {
@@ -56,17 +58,28 @@ async function boot(msg) {
         runner.FS.writeFile("/staging/" + f.host, f.bytes);
       }
       const lines = disk.staged.map((f) => f.volume + "\t/staging/" + f.host).join("\n") + "\n";
+      runner.FS.writeFile("/staging/manifest.txt", lines);
       env.VDISK_MANIFEST_EXTRA = "/staging/manifest.txt";
     }
   }
   if (msg.mode === "accurate") env.VPOD_EMU_MODE = "accurate";
-  if (runner.ENV) for (const k in env) runner.ENV[k] = String(env[k]);
-  else for (const k in env) runner._putenv(k + "=" + env[k]);
+  /* The settings travel as --env=K=V arguments; the runner applies them with
+   * setenv() once the C environment exists (the JS ENV object only seeds
+   * environ, and a putenv from JS is lost to that seed). */
+  for (const [k, v] of Object.entries(env)) args.push("--env=" + k + "=" + v);
 
   status("starting the guest (" + (msg.mode === "accurate" ? "accurate" : "performance") + " interpreter)");
   self.postMessage({ type: "up" });
-  runner.callMain(args);
-  status("runner exited");
+  let code = null;
+  try {
+    /* callMain prepends the program name itself: argv[0] is not ours to pass. */
+  runner.callMain(args.slice(1));
+  } catch (err) {
+    if (err && err.status != null) code = err.status;
+    else throw err;
+  }
+  if (code == null) code = runner.exitCode ?? null;
+  self.postMessage({ type: "exited", code });
 }
 
 /* A directory tree of lazy file handles: one WORKERFS mount with every
