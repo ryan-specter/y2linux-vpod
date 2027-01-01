@@ -384,6 +384,14 @@ final class RunnerBridge {
 #else
         e["VPOD_STORE_BUILD"] = "0"
 #endif
+#if VPOD_PLAY && VPOD_STORE_BUILD
+        // Store Play installs/updates RepriseOS homebrew from its catalogue;
+        // click-wheel and extensions stay off (homebrew + local files only).
+        e["VPOD_STORE_PLAY"] = "1"
+#endif
+#if VPOD_PLAY
+        e["VPOD_PLAY"] = "1"
+#endif
         if let location = storeLocation { e["VPOD_DRIVE_LOCATION"] = location }
         for (key, value) in extraEnv { e[key] = value }
         e["PATH"] = "/opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin:" + (e["PATH"] ?? "/usr/bin:/bin")
@@ -800,7 +808,7 @@ final class RunnerBridge {
                     self.onStateChanged?()
                 }
                 if realIpod && requested != bootRaw {
-                    self.onStatus?("Using \(label) from the iPod — booting…")
+                    self.onStatus?("Using \(label) — booting…")
                 }
                 self.launchRunner(bodyPath: bodyPath, extraEnv: extraEnv)
             }
@@ -815,7 +823,7 @@ final class RunnerBridge {
             onStatus?("Unmount drive in Finder before booting")
             return
         }
-        beginPlannedRestart("Restarting iPod…")
+        beginPlannedRestart(isStoreBuild ? "Restarting…" : "Restarting iPod…")
         start()
     }
 
@@ -902,6 +910,14 @@ final class RunnerBridge {
         e["VPOD_STORE_BUILD"] = "1"
 #else
         e["VPOD_STORE_BUILD"] = "0"
+#endif
+#if VPOD_PLAY && VPOD_STORE_BUILD
+        // Store Play installs/updates RepriseOS homebrew from its catalogue;
+        // click-wheel and extensions stay off (homebrew + local files only).
+        e["VPOD_STORE_PLAY"] = "1"
+#endif
+#if VPOD_PLAY
+        e["VPOD_PLAY"] = "1"
 #endif
         if let location = storeLocation { e["VPOD_DRIVE_LOCATION"] = location }
         e["VPOD_RADIO_CTL"] = macosDir + "/vpod-host-ctl"

@@ -50,6 +50,7 @@ make_store() {
     mv "$f/platform/macos/.build/games-reprise/doom.zip" \
        "$f/platform/macos/.build/games-reprise/freedoom.zip"
     cp "$root/tools/store-copy.json" "$f/store-copy.json"
+    printf '{"games": [{"id": "2048"}, {"id": "freedoom"}, {"id": "rockbox-solitaire"}]}\n' > "$f/homebrew.json"
     cat > "$d/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -110,6 +111,16 @@ for need in ("rockbox", "rockbox-forks", "store-copy", "reprise-body", "stock-os
     assert need in ids, (need, ids)
 PY
 ok "store bundle passes with the full payload set and boots Rockbox by default"
+
+# vPod Play store: same bundle, RepriseOS default (homebrew games are the product).
+"$check" --target macos --variant appstore --flavour vpod-play --path "$tmp/store/Clean.app" --json > "$tmp/j" ||
+    { cat "$tmp/j"; fail "vPod Play store bundle was rejected"; }
+python3 - "$tmp/j" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["ok"] and r["class"] == "store-play" and r["default_guest"] == "RepriseOS", r
+PY
+ok "vPod Play store bundle is store-play with RepriseOS default"
 
 # A store build without Rockbox is refused: Rockbox is the default guest.
 make_store "$tmp/store/NoRb.app"
@@ -198,6 +209,38 @@ if "$check" --target android --variant play --path "$tmp/play-catalog.apk" > "$t
     cat "$tmp/out"; fail "Play apk shipping the click-wheel catalog was accepted"
 fi
 ok "Play Store apk shipping the click-wheel catalog is refused"
+
+# App Store variants are strictly Apple-free (iPod, Apple, osos, 2.0.5); a
+# Play Store apk may name them, so the same term is only a warning there.
+make_store "$tmp/store/AppleNamed.app"
+python3 - "$tmp/store/AppleNamed.app/Contents/Info.plist" <<'PY'
+import sys
+p = sys.argv[1]
+text = open(p).read().replace("vPod uses", "Apple iPod Classic uses")
+open(p, "w").write(text)
+PY
+if "$check" --target ios --variant appstore --path "$tmp/store/AppleNamed.app" > "$tmp/out" 2>&1; then
+    fail "iOS appstore bundle mentioning Apple/iPod was accepted"
+fi
+if "$check" --target macos --variant appstore --path "$tmp/store/AppleNamed.app" > "$tmp/out" 2>&1; then
+    fail "macOS appstore bundle mentioning Apple/iPod was accepted"
+fi
+ok "appstore variants mentioning Apple or iPod are refused"
+
+python3 - "$tmp/play.apk" "$tmp/play-soft.apk" <<'PY'
+import sys, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(src) as zi, zipfile.ZipFile(dst, "w") as zo:
+    for info in zi.infolist():
+        data = zi.read(info)
+        if info.filename == "AndroidManifest.xml":
+            data = b"<manifest><application android:label=\"iPod Classic\"/></manifest>"
+        zo.writestr(info, data)
+PY
+"$check" --target android --variant play --path "$tmp/play-soft.apk" > "$tmp/out" 2>&1 ||
+    { cat "$tmp/out"; fail "Play apk naming the iPod was rejected (it should only warn)"; }
+grep -q 'WARN' "$tmp/out" || { cat "$tmp/out"; fail "Play apk naming the iPod produced no warning"; }
+ok "Play Store apk naming the iPod passes with a warning"
 
 # iOS: the App Store variant is a store build; AltStore and jailbreak
 # sideloads are self-installed builds.

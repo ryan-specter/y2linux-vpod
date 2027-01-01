@@ -486,8 +486,12 @@ def cmd_list(kind: str) -> int:
     details = installed_details(disk)
     stg = staged_ids()
     want = kind.lower()
+    store_play = os.environ.get("VPOD_STORE_PLAY") == "1"
     for item in load_catalog():
         if want and want != "all" and item["kind"] != want:
+            continue
+        # Store Play lists RepriseOS homebrew only; click-wheel is a local file.
+        if store_play and item["kind"] == "clickwheel":
             continue
         state = item_state(item, inst, stg, details)
         name = item["name"].replace("\t", " ")
@@ -1087,11 +1091,24 @@ def cmd_apply(disk_path: str) -> int:
     return 0
 
 
+def store_play_allowed(cmd: str, argv: list[str]) -> bool:
+    """Store vPod Play boots RepriseOS internally: its homebrew catalogue and
+    the user's own game files are allowed; click-wheel archive rows and
+    extensions stay off in a store build."""
+    if os.environ.get("VPOD_STORE_PLAY") != "1":
+        return False
+    if cmd in ("--list", "--update-all", "--pending", "--apply", "--inspect-file", "--install-file"):
+        return True
+    if cmd in ("--stage", "--remove", "--info") and len(argv) >= 3:
+        return argv[1].lower() == "game"
+    return False
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print("error\tUsage: vpod-install-ctl --list|--info|--stage|--remove|--update-all|--apply|--inspect-file|--install-file")
         return 2
-    if os.environ.get("VPOD_STORE_BUILD") == "1":
+    if os.environ.get("VPOD_STORE_BUILD") == "1" and not store_play_allowed(argv[0], argv):
         print("error\tOnline catalog downloads are off in a store build. "
               "Use Developer > Install Games… to import a ZIP file.")
         return 1
