@@ -115,15 +115,6 @@ merge=0
 [ "$merge" = 1 ] && for b in credits.rvx report-bug.rvx; do
     [ -e "$R/$b" ] && need=1
 done
-# Folder Sync 0.1.7 was in the set until 2026-12-27. YouTube Music does not
-# need it, so it is no longer seeded; a copy of that old default is removed
-# once, and a copy the owner installs later from Get More is carried forward.
-FOLDER_SYNC=22dccfc1e92a99f023a6a0b0e7cbedbf59984dd98f6c338c7f57f5f1e959da48
-old_folder_sync() {
-    [ ! -f "$SEED/folder-sync.rvx" ] &&
-        [ "$(sha256sum "$R/folder-sync.rvx" 2>/dev/null | cut -d' ' -f1)" = "$FOLDER_SYNC" ]
-}
-old_folder_sync && need=1
 # fm-radio 0.1.0 was the Classic Radio launcher until 2026-12-28. Y2 Radio
 # (y2-radio) replaces it: a card that still holds the old default loses it
 # once, and a copy the owner installs later from Get More is carried forward.
@@ -226,7 +217,6 @@ for f in "$R"/*.rvx; do
     if [ "$merge" = 1 ]; then
         case "$b" in credits.rvx|report-bug.rvx) continue ;; esac
     fi
-    if [ "$b" = "folder-sync.rvx" ] && old_folder_sync; then continue; fi
     if [ "$b" = "fm-radio.rvx" ] && old_fm_radio; then continue; fi
     [ -e "$STAGE/$b" ] || cp "$f" "$STAGE/$b" || { echo "error: cannot keep $b" >&2; exit 1; }
 done
