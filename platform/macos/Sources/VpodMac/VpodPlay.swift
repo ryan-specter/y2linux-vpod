@@ -1362,7 +1362,11 @@ final class VpodPlayController: NSObject {
 
     private func navTick() {
         guard requestedId != nil else { stopLaunchNavigation(); return }
-        guard Date() >= navWaitUntil, frameSeq != navSeenSeq else { return }
+        let navNow = Date()
+        guard navNow >= navWaitUntil else { return }
+        // Prefer a fresh frame, but do not wedge on a guest that has gone
+        // silent (a list stop can stop repainting): fall through after a grace.
+        if frameSeq == navSeenSeq && navNow < navWaitUntil.addingTimeInterval(0.6) { return }
         navSeenSeq = frameSeq
         switch navPhase {
         case 0, 1: // main menu -> Extras, Extras -> Games: both are the 5th row
