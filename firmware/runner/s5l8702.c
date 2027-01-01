@@ -285,6 +285,7 @@ static struct {
     uint8_t  pmu[256];
     uint8_t  codec[256];
     int      codec_adc_on;
+    int      codec_adc_seen;            /* guest has powered the codec ADC */
     uint16_t cap_hold[2][8];           /* a 16-bit sample waiting for its pair */
     uint8_t  cap_hold_valid[2][8];
     /* Mikey headphone remote controller (I2C0 7-bit 0x39, 8-bit 0x72). */
@@ -1714,6 +1715,8 @@ static void peripheral_reset(void) {
     s5l.sha_h[4] = 0xc3d2e1f0u;
     s5l.i2s_bytes_per_sec = I2S_BYTES_PER_SEC;
     s5l.codec_rate_set = 0;
+    s5l.codec_adc_on = 0;
+    s5l.codec_adc_seen = 0;
     frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, 44100u);
     s5l.rng_state = 0x13572468u;
     s5l8702_wheel_config();
@@ -4621,19 +4624,66 @@ static int i2s_rx_running(void) {
     return (s5l.i2s_reg[0x34u / 4u] & 0x4u) != 0;
 }
 
-static uint32_t capture_word(void) {
-    int16_t frame[2];
-    if (!i2s_rx_running() || !s5l.codec_adc_on || !acc_capture_frame(frame))
-        return 0;
-    return (uint32_t)(uint16_t)frame[0] | ((uint32_t)(uint16_t)frame[1] << 16);
+/* The stock Classic OS never powers the CS42L55 ADC for recording: its Voice
+ * Memos record 22.05 kHz mono through the codec's power-on input path. A
+ * guest that powers the ADC (Rockbox) owns the ADC power, CLKCTL2 rate and
+ * I2S clock. Touching playback registers (volume, DAC power) must not switch
+ * the capture path to guest mode: only an actual ADC power-up counts. */
+#define CAPTURE_DEFAULT_HZ 22050u
+
+static int capture_codec_on(void) {
+    return !s5l.codec_adc_seen || s5l.codec_adc_on;
 }
 
-static uint32_t dmac_audio_dur(int which, int ch, uint32_t bytes) {
-    uint32_t rate = s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC;
+static uint32_t capture_word_rate(void) {
+    if (!s5l.codec_adc_seen)
+        return CAPTURE_DEFAULT_HZ * 4u;
+    return s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC;
+}
+
+static uint32_t capture_word(void) {
+    int16_t frame[2], extra[2];
+    uint32_t w = 0;
+    int rx = i2s_rx_running(), adc = capture_codec_on(), got = 0;
+
+    if (rx && adc) {
+        /* The stock OS default ADC path is 22.05 kHz mono: consume two host
+         * 44.1 kHz frames per guest word so pitch and recording length match.
+         * A guest that powered the ADC (Rockbox) supplies its own rate. */
+        int decimate = !s5l.codec_adc_seen;
+        if (acc_capture_frame(frame)) {
+            got = 1;
+            if (decimate && acc_capture_frame(extra)) {
+                frame[0] = (int16_t)(((int32_t)frame[0] + (int32_t)extra[0]) / 2);
+                frame[1] = (int16_t)(((int32_t)frame[1] + (int32_t)extra[1]) / 2);
+            }
+            w = (uint32_t)(uint16_t)frame[0] | ((uint32_t)(uint16_t)frame[1] << 16);
+        }
+    }
+    if (capture_trace_on()) {
+        static unsigned n;
+        if (n++ < 12u)
+            fprintf(stderr, "capture word: rx=%d adc=%d seen=%d got=%d src=%s active=%d rate=%u -> 0x%08x\n",
+                    rx, adc, s5l.codec_adc_seen, got, acc_source_name(),
+                    acc_capture_active(), capture_word_rate(), w);
+    }
+    return w;
+}
+
+static uint32_t dmac_audio_dur_rate(int which, int ch, uint32_t bytes, uint32_t rate) {
     uint64_t num = (uint64_t)bytes * 1000000ull + s5l.audio_dma_frac[which][ch];
     uint64_t dur_us = num / rate;
     s5l.audio_dma_frac[which][ch] = (uint32_t)(num % rate);
     return dur_us < 200u ? 200u : (uint32_t)dur_us;
+}
+
+static uint32_t dmac_audio_dur(int which, int ch, uint32_t bytes) {
+    uint32_t rate = s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC;
+    return dmac_audio_dur_rate(which, ch, bytes, rate);
+}
+
+static uint32_t dmac_capture_dur(int which, int ch, uint32_t bytes) {
+    return dmac_audio_dur_rate(which, ch, bytes, capture_word_rate());
 }
 
 static void dmac_capture_fill(int which, int ch) {
@@ -4842,7 +4892,8 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
                     if (!count) count = 1u;
                     uint32_t swidth = 1u << ((c->ctl >> 18) & 3u);
                     if (swidth > 4u) swidth = 4u;
-                    uint32_t rate = s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC;
+                    uint32_t rate = dmac_audio_src(c) ? capture_word_rate() :
+                        (s5l.i2s_bytes_per_sec ? s5l.i2s_bytes_per_sec : I2S_BYTES_PER_SEC);
                     uint64_t est_dur = (uint64_t)(count * swidth) * 1000000ull / rate;
                     /* Anchor ISR-extended chains (Rockbox) to the previous deadline
                      * when the refill lands within the new item's play window,
@@ -4855,7 +4906,7 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
                         dmac_drain_channel(w, ch, base);
                     } else if ((c->cfg & 1u) && dmac_audio_src(c) && !s5l.audio_dma_armed[w][ch]) {
                         s5l.cap_hold_valid[w][ch] = 0;
-                        s5l.audio_dma_due_us[w][ch] = base + dmac_audio_dur(w, ch, count * swidth);
+                        s5l.audio_dma_due_us[w][ch] = base + dmac_capture_dur(w, ch, count * swidth);
                         s5l.audio_dma_armed[w][ch] = 1;
                     }
                 } else {
@@ -4890,7 +4941,7 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
                     uint32_t swidth = 1u << ((c->ctl >> 18) & 3u);
                     if (swidth > 4u) swidth = 4u;
                     s5l.cap_hold_valid[w][ch] = 0;
-                    s5l.audio_dma_due_us[w][ch] = now + dmac_audio_dur(w, ch, count * swidth);
+                    s5l.audio_dma_due_us[w][ch] = now + dmac_capture_dur(w, ch, count * swidth);
                     s5l.audio_dma_armed[w][ch] = 1;
                 } else {
                     dmac_drain_channel(w, ch, cpu_guest_time_us());
@@ -6087,6 +6138,7 @@ static void codec_write(uint8_t reg, uint8_t val) {
         int a = !(pwr & 0x02u) && !(adc & 0x01u);
         int b = !(pwr & 0x04u) && !(adc & 0x02u);
         s5l.codec_adc_on = a || b;
+        if (s5l.codec_adc_on) s5l.codec_adc_seen = 1;
     }
     if (capture_trace_on() &&
         (r == 0x02u || r == 0x03u || r == 0x0au || r == 0x0bu || r == 0x0cu ||
@@ -6964,7 +7016,7 @@ void s5l8702_tick(uint64_t now_us) {
                         if (!count) count = 1u;
                         uint32_t swidth = 1u << ((c->ctl >> 18) & 3u);
                         if (swidth > 4u) swidth = 4u;
-                        s5l.audio_dma_due_us[w][ch] = due + dmac_audio_dur(w, ch, count * swidth);
+                        s5l.audio_dma_due_us[w][ch] = due + dmac_capture_dur(w, ch, count * swidth);
                         s5l.audio_dma_armed[w][ch] = 1;
                     }
                 } else {

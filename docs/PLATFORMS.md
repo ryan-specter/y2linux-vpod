@@ -320,9 +320,6 @@ Required (every sideload/direct build):
 - `osos.bin` (iPod Classic OS 2.0.5)
 - `extensions/` (RepriseOS RVX extensions, including `folder-sync.rvx` as a
   default extension in every guest)
-- Only Y1/Y2 packages ship flashable firmware-specific Iridium builds and
-  single-firmware packaged Reborn apps; other targets ship multi-firmware
-  emulator builds.
 
 Optional (when the build includes them):
 - `rockbox.bin` (Rockbox)
@@ -330,6 +327,9 @@ Optional (when the build includes them):
 - `podbox.bin` (PodBox, from its own build)
 
 Rules:
+- Only Y1/Y2 packages ship flashable firmware-specific Iridium builds and
+  single-firmware packaged Reborn apps; other targets ship multi-firmware
+  emulator builds.
 - A host extracts bundled firmware into its writable data dir at first run and
   never overwrites a non-empty existing file.
 - A missing required file is surfaced to the user with the expected path.

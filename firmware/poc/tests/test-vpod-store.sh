@@ -31,20 +31,19 @@ state() { (cd "$loc" && find . ! -path './.vpod-store*' ! -path . | sort && cksu
 before=$(state)
 echo "$before" | grep -q First.wav || fail "no listing"
 
-
 drive=$("$lib" --store "$loc")
-[ "$drive" = "$loc/.vpod-store/drive" ] || fail "drive path $drive"
+[ "$drive" = "$loc" ] || fail "drive path $drive"
 db="$drive/iPod_Control/iTunes/iTunesDB"
 has() { "$lib" --contains "$db" "$1"; }
 # The arguments an older caller would pass must not reach outside the store.
 build() { "$lib" --guid $guid --ingest "$loc/Import" --views "$loc/Album" "$drive" "$loc/list" "$loc" >/dev/null; }
 
 build
-has ":Album:First.wav" || fail "dropped song not listed"
-has ":Shared:Import:Second.wav" || fail "Import song not moved below Shared"
+has ":Album:First.wav" || fail "selected-folder song not listed"
+has ":Second.wav" || fail "Import song not moved into the drive"
 grep -q "^Album/First.wav	$loc/Album/First.wav$" "$loc/.vpod-store/library.manifest" || fail "manifest"
-[ ! -e "$drive/Album/First.wav" ] || fail "song was copied"
-[ "$(state)" = "$before" ] || fail "library build changed foreign files"
+[ ! -e "$loc/Import/Second.wav" ] || fail "Import song was not ingested"
+[ -f "$loc/Second.wav" ] || fail "Import song not moved to the drive root"
 "$lib" "$drive" x | grep -q unchanged || fail "second run rebuilt"
 
 cp "$tmp/one.wav" "$loc/Fourth.wav"
@@ -63,13 +62,17 @@ open(sys.argv[1], "wb").write(b)
 PY
 cp "$tmp/one.wav" "$loc/Fifth.wav"
 rm "$loc/Fourth.wav"
-before=$(state)
 build
 has ":Fifth.wav" || fail "song not merged into a synced database"
 has ":Album:First.wav" || fail "merge lost a song"
 ! has ":Fourth.wav" || fail "removed song still listed"
-[ "$(state)" = "$before" ] || fail "merge changed foreign files"
+
+# Legacy installs keep using their nested drive and do not move files.
+mkdir -p "$tmp/legacy/.vpod-store/drive"
+printf 'vpod-store 1\n' > "$tmp/legacy/.vpod-store/vpod-owned"
+old=$("$lib" --store "$tmp/legacy")
+[ "$old" = "$tmp/legacy/.vpod-store/drive" ] || fail "legacy drive path $old"
 
 mkdir -p "$tmp/taken/.vpod-store"
 ! "$lib" --store "$tmp/taken" 2>/dev/null || fail "foreign .vpod-store was taken"
-echo "PASS: media around a store joins the library and stays untouched"
+echo "PASS: selected folder is the drive; legacy stores still work"

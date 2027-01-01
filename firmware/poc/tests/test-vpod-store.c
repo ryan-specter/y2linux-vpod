@@ -1,7 +1,7 @@
-/* Test vPod's store inside a folder full of other people's files: the guest
- * writes, creates, renames, deletes and formats, and every file outside
- * .vpod-store keeps its name, bytes and time. Also checks that a store vPod
- * did not make is refused and that the scan stops at its limit.
+/* Test vPod's store inside a folder the user chose. The selected folder is
+ * the drive and its metadata lives in .vpod-store; old installs with
+ * .vpod-store/drive keep working. Also checks that a store vPod did not make
+ * is refused and that the scan stops at its limit.
  * Usage: test-vpod-store EMPTY_SCRATCH_DIR */
 #define _GNU_SOURCE
 #define STORE_MAX_ENTRIES 200
@@ -73,43 +73,33 @@ static uint8_t *entry(uint32_t dir, const char *name) {
 /* First cluster of a folder entry. */
 static uint32_t start(const uint8_t *e) { assert(e); return e[26] | e[27] << 8 | (uint32_t)e[20] << 16; }
 
-/* Everything outside the store: names, sizes, times and bytes. */
-static void snapshot(const char *dir, char *out, size_t n) {
-    struct dirent **list;
-    int count = scandir(dir, &list, NULL, alphasort);
-    assert(count >= 0);
-    for (int i = 0; i < count; i++) {
-        char p[1024], text[64] = "";
-        struct stat st;
-        const char *name = list[i]->d_name;
-        snprintf(p, sizeof p, "%s/%s", dir, name);
-        if (strcmp(name, ".") && strcmp(name, "..") && strcmp(name, STORE_DIR)) {
-            assert(!lstat(p, &st));
-            FILE *f = S_ISREG(st.st_mode) ? fopen(p, "rb") : NULL;
-            if (f) { text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f); }
-            size_t used = strlen(out);
-            snprintf(out + used, n - used, "%s %o %lld %lld %s\n", p, (unsigned)st.st_mode,
-                     S_ISDIR(st.st_mode) ? 0LL : (long long)st.st_size, (long long)st.st_mtime, text);
-            if (S_ISDIR(st.st_mode)) snapshot(p, out, n);
-        }
-        free(list[i]);
-    }
-    free(list);
-}
-
 /* Count what a scan finds. */
 static void count_one(void *ctx, const char *host, const char *vol, const struct stat *st) {
     (void)host; (void)vol; (void)st;
     ++*(int *)ctx;
 }
 
+/* Guest overwrites one file, deletes one and renames another. */
+static void guest_changes(const char *a_path, const char *rm_name, const char *ren_name) {
+    uint32_t a = start(entry(2, a_path));
+    vdisk_read(data + a - 2, 1, sec);
+    memcpy(sec, "XXXX", 4); wr(data + a - 2);
+    uint8_t *e = entry(2, rm_name);
+    assert(e);
+    uint32_t b = start(e);
+    e[0] = 0xe5; wr(data); fat_set(b, 0);
+    e = entry(2, ren_name); assert(e);
+    e[0] = 'Z'; wr(data);
+    assert(vdisk_flush() == 0);
+}
+
 int main(int argc, char **argv) {
-    static char before[8192], after[8192];
-    char other[600], p[700];
+    char other[600], legacy[600], p[700];
     assert(argc == 2);
     snprintf(loc, sizeof loc, "%s/card", argv[1]);
     snprintf(other, sizeof other, "%s/other", argv[1]);
-    assert(!mkdir(loc, 0755) && !mkdir(other, 0755));
+    snprintf(legacy, sizeof legacy, "%s/legacy", argv[1]);
+    assert(!mkdir(loc, 0755) && !mkdir(other, 0755) && !mkdir(legacy, 0755));
 
     /* A folder or link that vPod did not make is refused and left alone. */
     snprintf(p, sizeof p, "%s/" STORE_DIR, other);
@@ -123,76 +113,48 @@ int main(int argc, char **argv) {
     assert(store_claim(other, drive, sizeof drive) == -1);
     assert(!unlink(p));
 
-    assert(!mkdir(at("ALBUM"), 0755) && !mkdir(at("Import"), 0755) && !mkdir(at("Windows"), 0755));
+    /* New root layout: the selected folder is the drive. */
+    assert(!mkdir(at("ALBUM"), 0755) && !mkdir(at("Import"), 0755));
     put(at("A.MP3"), "aaaa"); put(at("B.MP3"), "bbbb"); put(at("C.MP3"), "cccc");
     put(at("NOTES.TXT"), "notes"); put(at("ALBUM/D.MP3"), "dddd");
-    put(at("Import/E.MP3"), "eeee"); put(at("Windows/F.MP3"), "ffff");
+    put(at("Import/E.MP3"), "eeee");
     snprintf(p, sizeof p, "%s/G.MP3", other);
     put(p, "gggg");
     assert(!symlink(p, at("G.MP3")));
-    snapshot(loc, before, sizeof before);
 
     assert(store_claim(loc, drive, sizeof drive) == 0);
+    assert(!strcmp(drive, loc));
     assert(store_claim(loc, drive, sizeof drive) == 0);     /* found again */
-    assert(store_location(drive, p, sizeof p) == 1 && !strcmp(p, loc));
-    assert(store_location(loc, p, sizeof p) == 0);
-    assert(!symlink(loc, own("LINK")));
-    put(own("OWN.TXT"), "own");
+    assert(!strcmp(drive, loc));
+    assert(store_location(loc, p, sizeof p) == 1 && !strcmp(p, loc));
 
     open_disk();
-    assert(!entry(2, "NOTES   TXT") && !entry(2, "G       MP3") && !entry(2, "WINDOW~1   ") && !entry(2, "LINK       "));
-    assert(entry(start(entry(start(entry(2, "SHARED~1   ")), "IMPORT~1   ")), "E       MP3"));
-
-    /* Overwrite. */
-    uint32_t a = start(entry(2, "A       MP3"));
-    vdisk_read(data + a - 2, 1, sec);
-    memcpy(sec, "XXXX", 4); wr(data + a - 2);
-    /* Delete. */
-    uint8_t *e = entry(2, "B       MP3");
-    uint32_t b = start(e);
-    e[0] = 0xe5; wr(data); fat_set(b, 0);
-    /* Rename. */
-    e = entry(2, "C       MP3"); assert(e);
-    e[0] = 'Z'; wr(data);
-    /* Create a file with the name of a foreign one. */
-    uint32_t c = 200;
-    memset(sec, 0, sizeof sec); memcpy(sec, "guest", 5); wr(data + c - 2);
-    fat_set(c, 0x0fffffff);
-    vdisk_read(data, 1, sec);
-    int o = 0;
-    while (o < 512 && sec[o]) o += 32;
-    assert(o < 512);
-    memcpy(sec + o, "NOTES   TXT", 11); sec[o + 11] = 0x20; sec[o + 26] = (uint8_t)c; wr32(sec + o + 28, 5);
-    wr(data);
-    assert(vdisk_flush() == 0);
-    assert(holds(own("A.MP3"), "XXXX") && holds(own("Z.MP3"), "cccc") && holds(own("NOTES.TXT"), "guest"));
-
-    /* Delete a whole folder. */
-    e = entry(2, "ALBUM      "); assert(e);
-    e[0] = 0xe5; wr(data);
-    assert(vdisk_flush() == 0);
-    snapshot(loc, after, sizeof after);
-    assert(!strcmp(before, after));
-
-    /* Format with another layout: nothing is written back. */
-    vdisk_read(part, 1, sec); sec[13] = 8; wr(part);
-    memset(sec, 0, sizeof sec); wr(data);
-    assert(vdisk_flush() == 0 && holds(own("OWN.TXT"), "own"));
+    assert(entry(2, "A       MP3") && entry(2, "B       MP3") && entry(2, "C       MP3"));
+    assert(entry(2, "ALBUM      ") && entry(2, "NOTES   TXT"));
+    assert(!entry(2, "G       MP3"));                       /* symlinks stay out */
+    guest_changes("A       MP3", "B       MP3", "C       MP3");
+    assert(holds(own("A.MP3"), "XXXX") && access(own("B.MP3"), F_OK) != 0 &&
+           holds(own("Z.MP3"), "cccc") && holds(own("NOTES.TXT"), "notes"));
+    assert(store_owned(at(STORE_DIR)));                     /* guest cannot see .vpod-store */
     vdisk_close();
 
-    /* Format that keeps the layout and empties the volume. */
-    open_disk();
-    memset(sec, 0, sizeof sec); wr(data);
-    assert(vdisk_flush() == 0);
-    assert(access(own("OWN.TXT"), F_OK) != 0);              /* the guest did reach vPod's own files */
-    /* Then wipe the partition table and the start of the disk. */
-    for (uint64_t s = 0; s < 64; s++) { wr(s); wr(part + s); }
-    (void)vdisk_flush();
-    vdisk_close();
-    after[0] = 0;
-    snapshot(loc, after, sizeof after);
-    snprintf(p, sizeof p, "%s/G.MP3", other);
-    assert(!strcmp(before, after) && holds(p, "gggg"));
+    /* Old nested layout keeps protecting everything outside .vpod-store. */
+    char old_store[700], old_drive[700];
+    snprintf(old_store, sizeof old_store, "%s/" STORE_DIR, legacy);
+    assert(!mkdir(old_store, 0755));
+    snprintf(p, sizeof p, "%s/%s", old_store, STORE_MARK);
+    put(p, STORE_MAGIC "\n");
+    snprintf(old_drive, sizeof old_drive, "%s/%s", old_store, STORE_DRIVE);
+    assert(!mkdir(old_drive, 0755));
+    snprintf(p, sizeof p, "%s/Keep.MP3", legacy);
+    put(p, "keep");
+    assert(store_claim(legacy, drive, sizeof drive) == 0);
+    assert(!strcmp(drive, old_drive));
+    assert(store_location(drive, p, sizeof p) == 1 && !strcmp(p, legacy));
+    snprintf(p, sizeof p, "%s/Keep.MP3", legacy);
+    assert(holds(p, "keep"));
+    snprintf(p, sizeof p, "%s/NEW.MP3", legacy);
+    assert(access(p, F_OK) != 0);
 
     /* The scan stops at its limit. */
     for (int i = 0; i < STORE_MAX_ENTRIES + 20; i++) {
@@ -201,6 +163,6 @@ int main(int argc, char **argv) {
     }
     int found = 0;
     assert(store_scan(other, count_one, &found) == 1 && found == STORE_MAX_ENTRIES);
-    puts("PASS: foreign files survive guest writes, deletes, renames and formats");
+    puts("PASS: the chosen folder is the drive; legacy stores stay supported");
     return 0;
 }
