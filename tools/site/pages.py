@@ -7,8 +7,8 @@ RELEASE_URL = 'https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0'
 RELEASE_FILE = 'https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/'
 GET_BUILDS = (
     ('macos', 'macOS', RELEASE_FILE + 'vPod-macOS-universal-0.10.0.dmg'),
-    ('windows', 'Windows', RELEASE_URL),
-    ('linux', 'Linux', RELEASE_URL),
+    ('windows', 'Windows', RELEASE_FILE + 'vPod-windows-x64-0.10.0-test.1.zip'),
+    ('linux', 'Linux', RELEASE_FILE + 'vPod-linux-x64-0.10.0-test.1.tar.gz'),
     ('android', 'Android', RELEASE_FILE + 'vPod-Android-0.10.0.apk'),
 )
 # "Use On Web": the public browser port, once the web build has a page here (for example https://ryan-specter.github.io/y2linux-vpod/vpod/web/). Empty keeps the button as soon.
@@ -22,7 +22,7 @@ def get_buttons():
 
 def duo(src, w, h, alt, cap='', up='../../assets/'):
     """The iPhone Duo, open in its book pose, around an app picture. The frame follows the published sizes: 164.6 x 117.8 mm open, 3.45 mm of bezel around the 7.6 inch inner display."""
-    return ('<figure class="duo"><div class="duo-device"><div class="duo-glass"><img src="%s%s" width="%d" height="%d" alt="%s">'
+    return ('<figure class="duo"><div class="duo-device"><div class="duo-glass"><img src="%s%s" width="%d" height="%d" fetchpriority="high" alt="%s">'
             '<span class="duo-cam" aria-hidden="true"></span><span class="duo-crease" aria-hidden="true"></span></div></div>%s</figure>') % (up, src, w, h, alt, '<figcaption>%s</figcaption>' % cap if cap else '')
 
 def duo_stage(y2_pic, duo_pic, cap):
@@ -271,7 +271,7 @@ scene('cyan', '<h2 class="left">It packs the&nbsp;bag.</h2><div class="right big
 onward('yellow', 'vpod/', 'How does an iPod run on a Y2?', 'See how vPod works.'))
 
 page('vpod/', 'vPod: the iPod Classic emulator for the Innioasis Y2', 'vPod is an iPod Classic emulator on the Innioasis Y2. It runs iPod firmware on top of Iridium, the Linux distribution forked from Y2Linux.', 'yellow',
-lead('The hardware&nbsp;layer.', 'vPod is an iPod Classic emulator. It recreates the iPod classic’s board in software so iPod firmware runs natively on the Y2.',
+lead('The hardware layer.', 'vPod is an iPod Classic emulator. It recreates the iPod classic’s board in software so iPod firmware runs natively on the Y2.',
      duo_stage(y2('wheel/now-0.png', 480, 360, 'Now Playing on the iPod software running on vPod, the iPod Classic emulator'),
                duo('vpod-iphone-duo.png', 951, 669, 'The vPod iPhone app laid out for iPhone Duo: Now Playing on the left half of the inner display and the touch wheel on the right', up='../assets/'),
                'The same Now Playing screen on an iPhone Duo, in the iPhone and iPad app’s own layout: the iPod’s screen takes one half of the open inner display, and the touch wheel takes the other. The picture is the app’s layout preview; a capture from the iPhone Duo simulator will replace it.'),
@@ -411,7 +411,7 @@ onward('cyan', '../windows/', 'The same iPod on a big screen.', 'vPod on Windows
 page('vpod/windows/', 'Using vPod on Windows', 'vPod, the iPod Classic emulator, on Windows: the Quick Menu, Trackpad Wheel Mode, Mouse Lock, touch screens and your PC battery in the guest.', 'cyan',
 lead('An iPod on the&nbsp;PC.', 'The Windows build runs the same iPod Classic in its own window, with the wheel mapped to your trackpad, a touch screen or the mouse.', img('wheel/main-0.png', 480, 360, 'The RepriseOS main menu as the guest draws it', up='../../assets/'), go=get_buttons()) +
 '''<article class="read">
-<p class="small"><strong>Close to ready.</strong> The Windows app builds cleanly and its checks pass, but it has not been run on a Windows PC yet, so treat this page as the plan it is built to. There is no download for it yet; it builds from the source, and <a href="../../developers/">For developers</a> says where.</p>
+<p class="small"><strong>Close to ready.</strong> A Windows test build is on the <a href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">0.9.0 preview release</a> (<code>vPod-windows-x64-0.10.0-test.1.zip</code>), and it has not been run on a Windows PC yet, so treat this page as the plan it is built to. The test build is the host only: it opens the window, but it does not carry a runner yet, so the iPod cannot start until one is supplied with <code>VPOD_RUNNER</code>. <a href="../../developers/">For developers</a> says where the source lives.</p>
 <h2>The window</h2>
 <p>A borderless iPod Classic with a bar on top: the <strong>Hold</strong> switch, the firmware pill (<strong>RepriseOS</strong> first, then iPod Classic OS 2.0.5, Rockbox, PodBox or RockPod), a <strong>+</strong> for Get More, the speaker with a volume slider of its own, a battery pill, settings and close. <strong>Performance</strong> and <strong>Accurate</strong> modes sit in the same menus. A right-click anywhere (or <kbd>F10</kbd>) opens the Quick Menu: switch the firmware, choose the mode, toggle Hold, sync your music folder, Get More, battery passthrough, and the acrylic look of the window itself.</p>
 <h2>The wheel</h2>
@@ -426,7 +426,7 @@ onward('pink', '../linux/', 'And on Linux, the same again.', 'vPod on Linux'))
 page('vpod/linux/', 'Using vPod on Linux and Alpine', 'vPod, the iPod Classic emulator, on Linux desktops and on Alpine armv7: the folder drive, importing music, the Quick Menu and battery passthrough.', 'violet',
 lead('The same iPod, on your own&nbsp;terms.', 'On a Linux desktop the iPod runs in a window that follows your theme. On Alpine, it is a package for small ARM boards.', img('wheel/main-0.png', 480, 360, 'The RepriseOS main menu as the guest draws it', up='../../assets/'), go=get_buttons()) +
 '''<article class="read">
-<p class="small">Both builds come from the source; there is no package to download yet. <a href="../../developers/">For developers</a> says where they live and how they are built.</p>
+<p class="small">A Linux x86-64 test build is on the <a href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">0.9.0 preview release</a> (<code>vPod-linux-x64-0.10.0-test.1.tar.gz</code>): unpack it and run <code>./vpod-host</code>. It needs glibc 2.36 or later, SDL2 and FAAD2. Its self-test passes; it has not been run on a native Linux desktop yet. The Alpine package still comes from the source, and <a href="../../developers/">For developers</a> says where the source lives and how it is built.</p>
 <h2>On a Linux desktop</h2>
 <p>Build it with <code>make -C platform/linux</code> and run <code>vpod-host</code>. With SDL2 installed you get the windowed iPod; without it, the same host runs headless. The window follows your desktop’s light or dark theme (GTK and Plasma are read), and the toolbar carries the Hold switch, the firmware pill, the <strong>+</strong> for Get More, the speaker with its own volume slider, a battery pill and settings.</p>
 <p>The iPod’s disk is a folder: <code>~/.local/share/vpod/drive</code> by default, or any folder you point it at. <code>vpod-host --sync</code> copies MP3, M4A, M4B, WAV and AIFF files in and writes the iPod’s library; <code>--import</code> adds more later. The guest writes its changes straight back into that folder.</p>

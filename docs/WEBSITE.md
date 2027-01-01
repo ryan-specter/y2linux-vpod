@@ -42,6 +42,8 @@ a caption that pictures can look softer on everyday phones and computers than th
 | Colours, type, layout | `www/shared/poster.css` |
 | The wheel | `www/shared/wheel.js`, `www/assets/wheel/walk.js` |
 | The silver player | `tools/site/y2.py` makes `www/assets/y2.webp`; `y2()` in `tools/site/pages.py` puts a screen into it |
+| Download buttons and where the builds live | `get_buttons()`, `RELEASE_URL`, `RELEASE_FILE`, `GET_BUILDS` and `WEB_PORT_URL` at the top of `tools/site/pages.py`; `www/shared/get.js` swaps "Get it" to the visitor's platform |
+| The iPhone Duo picture | `duo()` and `duo_stage()` in `tools/site/pages.py`, `www/assets/vpod-iphone-duo.png`, and the `.duo*` rules at the end of `www/shared/poster.css` |
 
 After adding or changing a screenshot, run `python3 tools/site/optimize-images.py` first: it writes a `.webp` copy beside the PNG, and `gen.py` links the copy.
 Then run `python3 tools/site/gen.py` and `tools/site-check`, look at the pages at 1280 and 390
@@ -123,6 +125,26 @@ is lost.
   The per-platform pages under `vpod/` may also show captures of the host apps themselves, taken from the
   built apps by the lanes that made them: they keep their own shape at their own width (class
   `frame photo app`), and the footer says pictures of the apps are shown as the apps drew them.
+- Download buttons: `get_buttons()` puts one row on the vPod page hero, every `vpod/*` per-platform
+  page and the home page preview section: **Get it** (which `www/shared/get.js` turns into **Get it for
+  macOS / Windows / Linux / Android** from `navigator.userAgentData.platform`, `navigator.platform`,
+  `maxTouchPoints` and the user agent, pointing at the asset in `GET_BUILDS`), **Download Preview**
+  (the 0.9.0 preview release) and **Use On Web** (kept as soon until `WEB_PORT_URL` is set to the
+  public browser port). A platform with no build of its own (iOS today) and unknown or unsupported
+  browsers keep **Get it** and lead to the preview release. The asset URLs, the release URL and
+  `WEB_PORT_URL` live only at the top of `tools/site/pages.py`.
+- The iPhone Duo picture on `/vpod/` and `/vpod/ios/` is a CSS frame built from the published sizes
+  (164.6 x 117.8 mm open, 3.45 mm of bezel around the 7.6 inch inner display) around
+  `www/assets/vpod-iphone-duo.png`, the iPhone app's own layout preview at 951 x 669 with the real
+  Now Playing capture. It is labelled on the page as the app's layout preview and says a capture
+  from the iPhone Duo simulator will replace it. Apple's official product bezel images are not
+  shipped: their licence forbids embedding or serving them. Swap the PNG when the simulator capture
+  lands, and keep the 951 x 669 size or update the width and height in `duo()`.
+- `/vpod/web/` says only what the browser build is meant to be: vPod in the browser as WebAssembly
+  with nothing to install, the File System Access API for a local drive folder, streaming the pieces
+  it needs, a vPod / vPod Play switcher with vPod as the default landing, and donation buttons.
+  It says plainly that the build is in development and has no public page yet; add verified facts
+  only when the web lane reports them.
 - No address, password, file path or owner's name in a picture or on a page. Ryan Specter is named
   as the developer.
 - `/credits/` says who made what we stand on and agrees with `licenses/THIRD-PARTY.md`. Nobody
