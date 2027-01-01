@@ -12,6 +12,8 @@ Supported verbs (matching the guest extension protocol in s5l8702.c):
   --stage KIND ID     Download/stage an item into $VPOD_DATA_DIR/staged/
   --remove KIND ID    Stage removal of an installed item
   --update-all        Stage updates for installed extensions with newer versions
+  --inspect-file PATH Check a local zip/.ipg game bundle; print ok kind id name
+  --install-file PATH Stage a local zip/.ipg game bundle for --apply
   --pending           Print staged actions: id, kind, action, name (no network)
   --apply DISK_IMG    Apply staged installs/removals into DISK_IMG via mtools
 
@@ -26,6 +28,7 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import shutil
 import struct
 import subprocess
@@ -152,6 +155,44 @@ def installed_extensions(disk: Path | None) -> set[str]:
         except Exception:
             pass
     return found
+
+
+def installed_details(disk: Path | None) -> dict[str, dict]:
+    """Installed items with what an update check needs: the extension file's
+    SHA-256 and a game or app's Manifest.plist Version (folder drives only)."""
+    details: dict[str, dict] = {}
+    for item_id in installed_extensions(disk):
+        details[item_id] = {"sha256": None, "version": None}
+    if disk and disk.is_dir():
+        try:
+            ext_dir = disk / "Reprise" / "Extensions"
+            if ext_dir.is_dir():
+                for p in ext_dir.iterdir():
+                    if p.is_file() and p.suffix.lower() == ".rvx":
+                        details.setdefault(p.stem.lower(), {})["sha256"] = hashlib.sha256(
+                            p.read_bytes()).hexdigest()
+            for group in ("Games", "Apps"):
+                d = disk / "Reprise" / group
+                if not d.is_dir():
+                    continue
+                for p in d.iterdir():
+                    if not p.is_dir():
+                        continue
+                    ver = None
+                    manifest = p / "Manifest.plist"
+                    if manifest.is_file():
+                        try:
+                            data = plistlib.loads(manifest.read_bytes())
+                            if isinstance(data, dict):
+                                v = data.get("Version", data.get("version"))
+                                if v is not None:
+                                    ver = str(v).strip()
+                        except Exception:
+                            ver = None
+                    details.setdefault(p.name.lower(), {})["version"] = ver
+        except Exception:
+            pass
+    return details
 
 
 def staged_ids() -> dict[str, str]:
@@ -416,25 +457,39 @@ def load_catalog(force_refresh: bool = False) -> list[dict]:
     return merged
 
 
-def item_state(item: dict, installed: set[str], staged: dict[str, str]) -> str:
-    """Compute item state string expected by extension-manager.rvx."""
+def item_state(item: dict, installed: set[str], staged: dict[str, str],
+               details: dict[str, dict] | None = None) -> str:
+    """Compute item state string expected by extension-manager.rvx:
+    staged, update (a newer catalog version is out), installed, or -."""
     if item["id"] in staged:
         return "staged"
-    if item["id"].lower() in installed:
-        return "installed"
-    return "-"
+    if item["id"].lower() not in installed:
+        return "-"
+    info = (details or {}).get(item["id"].lower()) or {}
+    if item["kind"] == "extension":
+        want = str(item.get("sha256") or "").lower()
+        have = str(info.get("sha256") or "").lower()
+        if want and have and have != want:
+            return "update"
+    elif item["kind"] in ("game", "app"):
+        have_v = str(info.get("version") or "").strip()
+        want_v = str(item.get("version") or "").strip()
+        if have_v and want_v and have_v != want_v:
+            return "update"
+    return "installed"
 
 
 def cmd_list(kind: str) -> int:
     disk_env = os.environ.get("VPOD_DISK", "")
     disk = Path(disk_env) if disk_env else None
     inst = installed_extensions(disk)
+    details = installed_details(disk)
     stg = staged_ids()
     want = kind.lower()
     for item in load_catalog():
         if want and want != "all" and item["kind"] != want:
             continue
-        state = item_state(item, inst, stg)
+        state = item_state(item, inst, stg, details)
         name = item["name"].replace("\t", " ")
         ver = item["version"].replace("\t", " ")
         print(f"{item['kind']}\t{item['id']}\t{name}\t{ver}\t{item['bytes']}\t{state}")
@@ -445,6 +500,7 @@ def cmd_info(kind: str, item_id: str) -> int:
     disk_env = os.environ.get("VPOD_DISK", "")
     disk = Path(disk_env) if disk_env else None
     inst = installed_extensions(disk)
+    details = installed_details(disk)
     stg = staged_ids()
     for item in load_catalog():
         if item["id"] == item_id and (not kind or item["kind"] == kind.lower()):
@@ -455,7 +511,7 @@ def cmd_info(kind: str, item_id: str) -> int:
             print(f"bytes\t{item['bytes']}")
             print(f"size\t{item['bytes']}")
             print(f"needs\t{','.join(item.get('requires', []))}")
-            print(f"state\t{item_state(item, inst, stg)}")
+            print(f"state\t{item_state(item, inst, stg, details)}")
             return 0
     print(f"error\tItem not found: {item_id}")
     return 1
@@ -727,6 +783,209 @@ def _consume_game_request(disk: Path, folder_mode: bool, base: str) -> None:
         cmd_stage(kind, words[1])
 
 
+MAX_ZIP = 128 << 20
+MAX_EXPANDED = 256 << 20
+MAX_ENTRIES = 4096
+
+
+def _safe_member(name: str) -> bool:
+    """A path the iPod and the host can both hold: no climb, no drive or
+    device names, nothing Windows or FAT cannot store."""
+    for part in name.replace("\\", "/").split("/"):
+        if not part or part in (".", "..") or part.endswith((" ", ".")):
+            return False
+        if any(ord(c) < 32 or ord(c) == 127 or c in ':*?"<>|' for c in part):
+            return False
+        stem = part.split(".")[0].upper()
+        if stem in ("CON", "NUL", "PRN", "AUX"):
+            return False
+        if len(stem) == 4 and stem[:3] in ("COM", "LPT") and stem[3].isdigit():
+            return False
+    return True
+
+
+def _valid_game_id(item_id: str) -> bool:
+    return (0 < len(item_id) <= 32 and item_id[0] in "abcdefghijklmnopqrstuvwxyz0123456789"
+            and all(c in "abcdefghijklmnopqrstuvwxyz0123456789-_" for c in item_id))
+
+
+def _manifest_name(data: dict) -> str:
+    for key in ("Name", "name", "CFBundleDisplayName", "CFBundleName"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _inspect_game_file(path: Path) -> dict:
+    """Check a local .zip or .ipg game bundle the way the RepriseOS homebrew
+    installer accepts a package, and return kind, id, name and version.
+
+    Two shapes are accepted:
+      - a RepriseOS homebrew package: every file under Reprise/Games/<id>/ (or
+        Reprise/Apps/<id>/), Manifest.plist with GUID, Version and the exact
+        Files list;
+      - an unencrypted click-wheel bundle: Manifest.plist at its root (or in
+        one top-level folder), platform 3 executable, no DRM and no .sinf.
+    """
+    if not path.is_file():
+        raise RuntimeError(f"File not found: {path}")
+    if path.stat().st_size > MAX_ZIP:
+        raise RuntimeError("That file is larger than 128 MB.")
+    if not zipfile.is_zipfile(path):
+        raise RuntimeError("That file is not a zip or .ipg game bundle.")
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_ENTRIES:
+                raise RuntimeError("That file has too many files inside it.")
+            expanded = 0
+            files: dict[str, int] = {}
+            seen: set[str] = set()
+            for member in infos:
+                raw = member.filename.replace("\\", "/")
+                if raw.endswith("/"):
+                    raw = raw.rstrip("/")
+                    if not raw:
+                        continue
+                if not _safe_member(raw):
+                    raise RuntimeError("That file has an unsafe path inside it.")
+                if (member.external_attr >> 16) & 0o170000 == 0o120000:
+                    raise RuntimeError("That file has a link inside it.")
+                expanded += member.file_size
+                if expanded > MAX_EXPANDED:
+                    raise RuntimeError("That file unpacks to more than 256 MB.")
+                low = raw.lower()
+                if low in seen:
+                    raise RuntimeError("That file holds two files with the same name.")
+                seen.add(low)
+                base = raw.rsplit("/", 1)[-1]
+                if base.lower().endswith(".sinf") or base.lower() == "manifest.plist.p7b":
+                    raise RuntimeError(
+                        "That game is encrypted. Only unencrypted zip and .ipg bundles can be installed from a file.")
+                if not member.is_dir():
+                    files[raw] = member.file_size
+
+            def read_manifest(rel: str) -> dict:
+                data = plistlib.loads(zf.read(rel))
+                if not isinstance(data, dict):
+                    raise RuntimeError("That game's Manifest.plist cannot be read.")
+                if data.get("DRM") is True:
+                    raise RuntimeError(
+                        "That game is encrypted. Only unencrypted zip and .ipg bundles can be installed from a file.")
+                return data
+
+            # RepriseOS homebrew package: one folder under Reprise/Games or Reprise/Apps.
+            roots = set()
+            package_shape = True
+            for f in files:
+                parts = f.split("/")
+                if len(parts) < 3 or parts[0] != "Reprise" or parts[1] not in ("Games", "Apps"):
+                    package_shape = False
+                    break
+                roots.add((parts[0], parts[1], parts[2]))
+            if package_shape and len(roots) == 1:
+                group, item_id = next(iter(roots))[1], next(iter(roots))[2]
+                if not _valid_game_id(item_id):
+                    raise RuntimeError("That package's name is not a valid game id.")
+                manifest_rel = f"Reprise/{group}/{item_id}/Manifest.plist"
+                if manifest_rel not in files:
+                    raise RuntimeError("That package has no Manifest.plist.")
+                data = read_manifest(manifest_rel)
+                guid = str(data.get("GUID") or "").strip()
+                version = str(data.get("Version") or "").strip()
+                listed = data.get("Files")
+                if guid != item_id or not version or not isinstance(listed, list):
+                    raise RuntimeError("That package does not match its Manifest.plist.")
+                prefix = f"Reprise/{group}/{item_id}/"
+                actual = {f[len(prefix):].lower(): size for f, size in files.items()
+                          if f != manifest_rel}
+                want: dict[str, int] = {}
+                for entry in listed:
+                    if not isinstance(entry, dict):
+                        raise RuntimeError("That package does not match its Manifest.plist.")
+                    p = str(entry.get("Path") or "")
+                    if not p or not _safe_member(p):
+                        raise RuntimeError("That package does not match its Manifest.plist.")
+                    want[p.lower()] = int(entry.get("Size") or 0)
+                if actual != want:
+                    raise RuntimeError("That package does not match its Manifest.plist.")
+                kind = "game" if group == "Games" else "app"
+                return {"kind": kind, "id": item_id,
+                        "name": _manifest_name(data) or item_id, "version": version}
+
+            # Unencrypted click-wheel bundle: Manifest.plist at the root or in one folder.
+            manifests = sorted(f for f in files if f.rsplit("/", 1)[-1].lower() == "manifest.plist")
+            if not manifests:
+                raise RuntimeError("No Manifest.plist found. That file is not a game bundle.")
+            bundle = manifests[0].rsplit("/", 1)[0] if "/" in manifests[0] else ""
+            if bundle and any(not f.startswith(bundle + "/") for f in files):
+                raise RuntimeError("That file is not a game bundle.")
+            if bundle.count("/") > 0:
+                raise RuntimeError("That file is not a game bundle.")
+            data = read_manifest(manifests[0])
+            classic = None
+            platforms = data.get("Platforms")
+            if isinstance(platforms, list):
+                for entry in platforms:
+                    if isinstance(entry, dict) and entry.get("PlatformID") == 3:
+                        classic = entry
+                        break
+            elif data.get("PlatformID") == 3:
+                classic = data
+            exe = str((classic or {}).get("ExecutablePath") or data.get("ExecutablePath") or "").strip()
+            if classic is None or not exe:
+                raise RuntimeError("That game bundle has no iPod classic executable.")
+            exe_rel = f"{bundle}/{exe}" if bundle else exe
+            if exe_rel not in files:
+                raise RuntimeError("That game bundle is missing its executable.")
+            guid = str(data.get("GUID") or "").strip()
+            safe = re.sub(r"[^A-Za-z0-9._-]", "_", guid) if guid else ""
+            if not safe or safe in (".", "..") or len(safe) > 48:
+                safe = re.sub(r"[^A-Za-z0-9._-]", "_", path.stem) or "game"
+            name = _manifest_name(data) or path.stem
+            version = str(data.get("Version") or "").strip() or "1.0"
+            return {"kind": "clickwheel", "id": safe, "name": name, "version": version}
+    except zipfile.BadZipFile:
+        raise RuntimeError("That file is not a zip or .ipg game bundle.") from None
+    except plistlib.InvalidFileException:
+        raise RuntimeError("That game's Manifest.plist cannot be read.") from None
+
+
+def cmd_inspect_file(path: str) -> int:
+    try:
+        info = _inspect_game_file(Path(path))
+    except RuntimeError as exc:
+        print(f"error\t{exc}")
+        return 1
+    print(f"ok\t{info['kind']}\t{info['id']}\t{info['name']}")
+    return 0
+
+
+def cmd_install_file(path: str) -> int:
+    """Stage a local zip or .ipg game bundle; the host asks first, then
+    --apply installs it while the guest is stopped and restarts."""
+    ensure_dirs()
+    src = Path(path)
+    try:
+        info = _inspect_game_file(src)
+    except RuntimeError as exc:
+        print(f"error\t{exc}")
+        return 1
+    suffix = ".ipg" if src.suffix.lower() == ".ipg" else ".zip"
+    payload = STAGE_DIR / f"{info['id']}{suffix}"
+    try:
+        shutil.copy2(src, payload)
+    except Exception as exc:
+        print(f"error\tCould not read that file: {exc}")
+        return 1
+    meta = {"id": info["id"], "kind": info["kind"], "action": "install",
+            "payload": str(payload), "name": info["name"], "source": "file"}
+    (STAGE_DIR / f"{info['id']}.json").write_text(json.dumps(meta))
+    print(f"ok\t{info['kind']}\t{info['id']}\t{info['name']}")
+    return 0
+
+
 def cmd_pending() -> int:
     """Print staged actions as id<TAB>kind<TAB>action<TAB>name, with the name
     empty when the stage meta predates it. Reads only the staging folder, so
@@ -830,7 +1089,7 @@ def cmd_apply(disk_path: str) -> int:
 
 def main(argv: list[str]) -> int:
     if not argv:
-        print("error\tUsage: vpod-install-ctl --list|--info|--stage|--remove|--update-all|--apply")
+        print("error\tUsage: vpod-install-ctl --list|--info|--stage|--remove|--update-all|--apply|--inspect-file|--install-file")
         return 2
     if os.environ.get("VPOD_STORE_BUILD") == "1":
         print("error\tOnline catalog downloads are off in a store build. "
@@ -853,6 +1112,10 @@ def main(argv: list[str]) -> int:
         return cmd_pending()
     if cmd == "--apply" and len(argv) >= 2:
         return cmd_apply(argv[1])
+    if cmd == "--inspect-file" and len(argv) >= 2:
+        return cmd_inspect_file(argv[1])
+    if cmd == "--install-file" and len(argv) >= 2:
+        return cmd_install_file(argv[1])
     print(f"error\tUnsupported install verb: {cmd}")
     return 1
 

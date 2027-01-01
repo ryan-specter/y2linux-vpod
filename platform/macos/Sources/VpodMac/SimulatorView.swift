@@ -738,6 +738,9 @@ final class IPodHardwareView: NSView {
     private var trackpadFingerHits: [AnyHashable: TrackpadWheelHit] = [:]
     /// True while a trackpad click (mouse down) is held.
     private var trackpadClickActive = false
+    /// True while the held click is macOS's two-finger right click (combo):
+    /// its buttons stay held through finger drift until the right click ends.
+    private var trackpadComboActive = false
     /// Wheel buttons whose down key the trackpad sent and not yet released.
     private var trackpadPressed: [Int: TimeInterval] = [:]
     /// Buttons the current click owns (released on click-up or last finger lift).
@@ -1010,7 +1013,7 @@ final class IPodHardwareView: NSView {
         // connected, a mouse right-click is ordinary mouse input (Quick Menu).
         if trackpadWheelMode && (isTrackpadClick(event) || hidesCursorForTrackpadCapture) {
             noteCaptureActivity()
-            trackpadClickDown()
+            trackpadRightClickDown()
             return
         }
         if isRealMouseButton(event) { hostHasMouse = true }
@@ -1048,15 +1051,15 @@ final class IPodHardwareView: NSView {
     /// True when an event came from a real mouse rather than the trackpad:
     /// macOS marks touch-generated mouse events with `NSEventSubtypeTouch`.
     private func isRealMouseButton(_ event: NSEvent) -> Bool {
-        guard !directTouchActive else { return false }
-        return event.subtype != .touch && trackpadFingerCount == 0
+        event.subtype != .touch && trackpadFingerCount == 0
     }
 
     /// Pointer movement is only attributable to the trackpad through its touch
     /// subtype; resting fingers must not stop a real mouse from being noticed.
+    /// AppKit marks touch-generated copies with the touch subtype too, so a
+    /// direct touch in progress does not hide a real mouse.
     private func isRealMouseMove(_ event: NSEvent) -> Bool {
-        guard !directTouchActive else { return false }
-        return event.subtype != .touch
+        event.subtype != .touch
     }
 
     /// A real mouse event arrived during an exclusive (hidden-cursor) trackpad
@@ -1208,24 +1211,29 @@ final class IPodHardwareView: NSView {
 
     /// Release one held wheel button. Select keeps its ~200 ms press width and
     /// a sector its 85 ms width, so a quick tap still registers in the guest.
-    private func releaseTrackpadButton(_ button: Int) {
-        guard let start = trackpadPressed[button] else { return }
+    /// `notBefore` delays this release so a multi-button chord stays in sorted
+    /// order (Select before its sector) while both debounces elapse.
+    @discardableResult
+    private func releaseTrackpadButton(_ button: Int, notBefore: TimeInterval = 0) -> TimeInterval {
+        guard let start = trackpadPressed[button] else { return 0 }
         trackpadPressed[button] = nil
         let up = Self.trackpadComboKeys[button].lowercased()
         let elapsed = CACurrentMediaTime() - start
         let minHold: TimeInterval = (button == 0) ? 0.22 : 0.085
-        if elapsed >= minHold {
+        let delay = max(minHold - elapsed, notBefore)
+        if delay <= 0 {
             bridge.sendRaw(up)
-        } else {
-            trackpadUpGen &+= 1
-            let gen = trackpadUpGen
-            trackpadPendingUps[up] = gen
-            DispatchQueue.main.asyncAfter(deadline: .now() + (minHold - elapsed)) { [weak self] in
-                guard let self, self.trackpadPendingUps[up] == gen else { return }
-                self.trackpadPendingUps[up] = nil
-                self.bridge.sendRaw(up)
-            }
+            return 0
         }
+        trackpadUpGen &+= 1
+        let gen = trackpadUpGen
+        trackpadPendingUps[up] = gen
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.trackpadPendingUps[up] == gen else { return }
+            self.trackpadPendingUps[up] = nil
+            self.bridge.sendRaw(up)
+        }
+        return delay
     }
 
     /// Buttons the fingers press right now: every button finger's button, or
@@ -1250,7 +1258,7 @@ final class IPodHardwareView: NSView {
     /// button, and a pressed finger rolling onto another sector releases the
     /// old button and presses the new one (each edge clicks in the guest).
     private func syncTrackpadClickButtons() {
-        guard trackpadClickActive else { return }
+        guard trackpadClickActive, !trackpadComboActive else { return }
         let target = trackpadTargetButtons()
         for b in trackpadClickButtons.subtracting(target).sorted() { releaseTrackpadButton(b) }
         for b in target.subtracting(trackpadClickButtons).sorted() { pressTrackpadButton(b) }
@@ -1275,17 +1283,46 @@ final class IPodHardwareView: NSView {
         trackpadTouchMoved = true // a press is not also a lift tap
         if trackpadClickActive { syncTrackpadClickButtons(); return }
         trackpadClickActive = true
+        trackpadComboActive = false
         trackpadClickButtons = []
         syncTrackpadClickButtons()
         bumpTrackpadOverlay()
         markSurfaceDirty()
     }
 
-    /// A click up: release every button the click held.
+    /// A right click is macOS's two-finger press: press the button under every
+    /// finger down and hold them through finger drift until the right click
+    /// ends or the last finger lifts. A single-finger right click is ignored.
+    @discardableResult
+    private func trackpadRightClickDown() -> Bool {
+        guard bridge.isRunning, !bridge.isHoldOn, trackpadFingerCount >= 2 else { return false }
+        trackpadTouchMoved = true // a press is not also a lift tap
+        if trackpadClickActive { trackpadClickUp() }
+        trackpadClickActive = true
+        trackpadComboActive = true
+        trackpadClickButtons = []
+        var buttons = Set<Int>()
+        for id in trackpadOrder {
+            if let hit = trackpadFingerHits[id] { buttons.insert(trackpadButton(at: hit)) }
+        }
+        for b in buttons.sorted() { pressTrackpadButton(b) }
+        trackpadClickButtons = buttons
+        syncTrackpadHighlight()
+        bumpTrackpadOverlay()
+        markSurfaceDirty()
+        return true
+    }
+
+    /// A click up: release every button the click held, keeping sorted order
+    /// even when two debounced releases fall due at once.
     private func trackpadClickUp() {
         guard trackpadClickActive else { return }
         trackpadClickActive = false
-        for b in trackpadClickButtons.sorted() { releaseTrackpadButton(b) }
+        trackpadComboActive = false
+        var delay: TimeInterval = 0
+        for b in trackpadClickButtons.sorted() {
+            delay = max(delay, releaseTrackpadButton(b, notBefore: delay))
+        }
         trackpadClickButtons = []
         syncTrackpadHighlight()
         markSurfaceDirty()
@@ -1295,6 +1332,7 @@ final class IPodHardwareView: NSView {
     /// (capture lost, guest stopped, hold switch, cancel).
     private func cancelTrackpadInput() {
         trackpadClickActive = false
+        trackpadComboActive = false
         trackpadClickButtons = []
         for b in trackpadPressed.keys.sorted() {
             trackpadPressed[b] = nil
@@ -1988,8 +2026,10 @@ final class IPodHardwareView: NSView {
         guard trackpadWheelMode, reservedCaptureActive else { return }
         noteCaptureActivity()
         switch event.type {
-        case .leftMouseDown, .rightMouseDown:
+        case .leftMouseDown:
             trackpadClickDown()
+        case .rightMouseDown:
+            trackpadRightClickDown()
         case .leftMouseUp, .rightMouseUp:
             trackpadClickUp()
         default:

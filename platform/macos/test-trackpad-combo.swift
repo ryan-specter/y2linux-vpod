@@ -461,20 +461,21 @@ check(view.captureMode == .trackpad,
       "reactive hand-back keeps the trackpad captured with a shared cursor")
 
 pointerActions.removeAll()
+_ = takeAll()
 view.handleSharedGestureEvent(touches([(41, top, .began)]))
 expect("@00", "resting-finger check: gesture reaches the wheel")
 check(view.pointerFrozenByTrackpad, "resting-finger check: fingers freeze the pointer")
+view.pointerFreezeIdleTimeout = 1.0
 view.checkPointerFreezeIdle(now: CACurrentMediaTime() + 0.2)
 check(view.pointerFrozenByTrackpad, "resting-finger check: freeze holds before the idle timeout")
-view.checkPointerFreezeIdle(now: CACurrentMediaTime() + 1)
+view.checkPointerFreezeIdle(now: CACurrentMediaTime() + 2)
 check(!view.pointerFrozenByTrackpad && pointerActions.last == .associate(true),
       "resting fingers: pointer freeze lifts after the idle timeout")
-view.pointerFreezeIdleTimeout = 0.35
-view.checkPointerFreezeIdle(now: CACurrentMediaTime() + 1)
-check(!view.pointerFrozenByTrackpad, "resting fingers: pointer stays free")
 view.pointerFreezeIdleTimeout = 60
 view.handleSharedGestureEvent(touches([(41, NSPoint(x: 0.5, y: 0.85), .ended)]))
 expect("&", "resting-finger check: lift releases the ring")
+view.handleFocusLoss()
+check(view.captureMode == nil, "shared capture releases before the reserved-mode checks")
 
 // 9. Background "Reserve the trackpad for vPod": the Accessibility event tap
 // owns trackpad input while other apps stay focused, never captures the

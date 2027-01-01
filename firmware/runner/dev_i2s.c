@@ -53,9 +53,11 @@
 /* The web front end's speaker: one message per buffer, transferred to the
  * main thread and queued into its WebAudio sink (s16 stereo, 44.1 kHz). */
 EM_JS(void, vpod_web_post_audio, (const void *pcm, uint32_t len), {
+    var post = typeof postMessage === "function" ? postMessage : (globalThis && globalThis.postMessage ? globalThis.postMessage.bind(globalThis) : null);
+    if (!post) return;
     var copy = new Uint8Array(len);
     copy.set(HEAPU8.subarray(pcm, pcm + len));
-    postMessage({ type: "audio", pcm: copy.buffer }, [copy.buffer]);
+    post({ type: "audio", pcm: copy.buffer }, [copy.buffer]);
 });
 #endif
 
