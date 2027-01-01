@@ -102,9 +102,10 @@ public class VpodView extends View {
     private final VpodWheelInput wheel = new VpodWheelInput();
     private boolean displayOnly;
     private float indCx, indCy, indR;
-    // Wheel geometry the last display-only gesture ended with (centre + the
-    // angle the finger left at): a re-placed finger lands where it sits on
-    // this remembered wheel instead of resetting (NaN = gesture never turned).
+    // Virtual wheel geometry the last display-only gesture ended with: the
+    // fixed wheel centre and the angle the finger left at. A re-placed finger
+    // lands where it sits around that centre instead of resetting (NaN = the
+    // finger lifted too near the centre to give a reliable angle).
     private float restCx, restCy;
     private float restAngle = Float.NaN;
     // Fresh placement after the reposition window closed: the first angle
@@ -845,16 +846,16 @@ public class VpodView extends View {
                     restAngle = Float.NaN;
                 }
                 wheel.onTouchDown(nowMs);
+                boolean pulse = wheel.pulseRequested();
                 if (reposition) {
                     // Re-place inside the window: the finger lands where it
-                    // sits on the remembered wheel — its angle around the
-                    // last gesture's centre, relative to the angle the
-                    // finger left at, applied to the held phase (a touch
-                    // placed left of a Next-position finger, along the
-                    // horizontal through the centre, lands at Prev). Never
-                    // an arbitrary reset. The cue stays anchored where the
-                    // finger lifted: the ghost dot on it is what the next
-                    // placement lands relative to.
+                    // sits on the virtual wheel — its angle around the fixed
+                    // wheel centre, relative to the angle the finger left at,
+                    // applied to the held phase (a touch placed left of a
+                    // Next-position finger lands at Prev). Never an arbitrary
+                    // reset. The cue stays anchored where the finger lifted:
+                    // the ghost dot on it is what the next placement lands
+                    // relative to.
                     freshWheel = false;
                     if (!Float.isNaN(restAngle)) {
                         float delta = VpodWheelInput.landDelta(x, y, restCx, restCy, restAngle, dp(5));
@@ -864,13 +865,23 @@ public class VpodView extends View {
                 } else {
                     freshWheel = true;
                     updateOffsetCuePosition(x, y);
-                    if (wheel.pulseRequested()) {
-                        // The runners' rest-and-lift touch byte: mere finger presence
-                        // reaches the guest, like the fascia wheel answering
-                        // without movement.
-                        MainActivity.nativeSendKey('T');
-                        wheel.noteWheelTraffic(nowMs);
+                    // Finger positioning: a fresh placement reports its own
+                    // absolute wheel angle at touch-down, before any movement,
+                    // so putting a finger down left of the last spot reaches
+                    // the guest at once.
+                    float placedDeg = VpodWheelInput.placementAngleDeg(x, y, wheelCx, wheelCy, dp(5));
+                    if (!Float.isNaN(placedDeg)) {
+                        wheel.freshPlace(placedDeg);
+                        freshWheel = false;
+                        emitPhaseWheelPos();
                     }
+                }
+                if (pulse) {
+                    // The runners' rest-and-lift touch byte: mere finger presence
+                    // reaches the guest, like the fascia wheel answering
+                    // without movement.
+                    MainActivity.nativeSendKey('T');
+                    wheel.noteWheelTraffic(nowMs);
                 }
                 postDelayed(longTouch, 500);
                 invalidate();
@@ -986,11 +997,15 @@ public class VpodView extends View {
                     wheelTracking = false;
                     scrollAccum = 0f;
                     if (freeScroll) {
-                        // Remember the gesture's wheel geometry so a re-placed
-                        // finger lands relative to where the last touch ended.
-                        restCx = dynCx;
-                        restCy = dynCy;
-                        restAngle = hasAngle ? lastAngle : Float.NaN;
+                        // Remember the fixed virtual wheel geometry and the
+                        // angle the finger left at, so a re-placed finger
+                        // lands relative to the wheel's real centre (a left
+                        // placement reads left, not as the stale dynamic
+                        // gesture centre used for relative movement).
+                        restCx = wheelCx;
+                        restCy = wheelCy;
+                        float liftDeg = VpodWheelInput.placementAngleDeg(e.getX(), e.getY(), wheelCx, wheelCy, dp(5));
+                        restAngle = Float.isNaN(liftDeg) ? Float.NaN : (float) Math.toRadians(liftDeg);
                         wheel.onTouchUp(upMs);
                     }
                     freeScroll = false;

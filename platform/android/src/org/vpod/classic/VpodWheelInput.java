@@ -135,6 +135,18 @@ final class VpodWheelInput {
         return ((d % 360f) + 540f) % 360f - 180f;
     }
 
+    /** Absolute wheel angle of a touch around the virtual wheel's fixed centre:
+     * 0 = top, +clockwise, degrees in [-180, 180]. NaN when the touch sits too
+     * near the centre to give a reliable angle. The free-scroll layouts map the
+     * finger's placement on the glass to this angle, so a finger put down left
+     * of the previous spot reads as a leftward wheel position (Prev side), not
+     * as an unchanged radial point around a forgotten gesture centre. */
+    static float placementAngleDeg(float x, float y, float cx, float cy, float slopPx) {
+        float dx = x - cx, dy = y - cy;
+        if ((float) Math.hypot(dx, dy) < slopPx) return Float.NaN;
+        return (float) (Math.atan2(dx, -dy) * 180.0 / Math.PI);
+    }
+
     /** Wheel byte reached the runner (@xx position, lift or placement pulse). */
     void noteWheelTraffic(long now) {
         lastWheelTrafficMs = now;

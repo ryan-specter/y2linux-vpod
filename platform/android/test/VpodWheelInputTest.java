@@ -23,6 +23,7 @@ public final class VpodWheelInputTest {
         pulseTailGuard();
         midFadeReplaceContinues();
         landingDeltaPure();
+        placementAbsolute();
         forceRest();
         System.out.println("VpodWheelInputTest: all checks passed");
     }
@@ -302,5 +303,36 @@ public final class VpodWheelInputTest {
                 "landing takes the shortest jump across the 0/360 seam");
         float half = VpodWheelInput.landDelta(100, 160, 100, 100, 0f, 5f);
         checkNear(Math.abs(half), 180f, 0.01f, "half-turn landing normalizes to 180");
+    }
+
+    // A fresh placement reports its own absolute position around the fixed
+    // virtual wheel centre at touch-down: putting a finger down left of the
+    // last spot lands on the Prev side without needing any drag.
+    private static void placementAbsolute() {
+        checkNear(VpodWheelInput.placementAngleDeg(140, 100, 100, 100, 5f), 90f, 0.001f,
+                "right of centre is Next (90)");
+        checkNear(VpodWheelInput.placementAngleDeg(40, 100, 100, 100, 5f), -90f, 0.001f,
+                "left of centre is Prev (-90)");
+        checkNear(VpodWheelInput.placementAngleDeg(100, 40, 100, 100, 5f), 0f, 0.001f,
+                "above centre is 0");
+        checkNear(VpodWheelInput.placementAngleDeg(100, 160, 100, 100, 5f), 180f, 0.001f,
+                "below centre is 180");
+        check(Float.isNaN(VpodWheelInput.placementAngleDeg(102, 101, 100, 100, 5f)),
+                "touch near the centre has no reliable placement angle");
+
+        // Lift at the right side, place left of it: the landing turns the
+        // wheel a half turn left instead of staying put around a stale spot.
+        VpodWheelInput w = new VpodWheelInput();
+        long t = 90_000;
+        w.onTouchDown(t);
+        float right = VpodWheelInput.placementAngleDeg(140, 100, 100, 100, 5f);
+        w.freshPlace(right);
+        checkNear(w.phaseDeg(), 90f, 0.001f, "fresh right placement is Next");
+        w.onTouchUp(t + 100);
+        float left = VpodWheelInput.placementAngleDeg(40, 100, 100, 100, 5f);
+        float delta = VpodWheelInput.landDelta(40, 100, 100, 100, (float) Math.toRadians(right), 5f);
+        w.land(delta);
+        checkNear(w.phaseDeg(), 270f, 0.001f, "re-placed left of the previous spot lands at Prev");
+        checkNear(left, -90f, 0.001f, "left placement is measured from the fixed centre");
     }
 }
